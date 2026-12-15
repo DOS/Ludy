@@ -37,6 +37,7 @@ import { MeetingDecisions } from '../components/meeting-decisions.tsx';
 import { EMPTY_OPEN_ACTIONS_FILTERS, MeetingOpenActions, openActionsInput } from '../components/meeting-open-actions.tsx';
 import { MeetingSearch } from '../components/meeting-search.tsx';
 import { MeetingAsk } from '../components/meeting-ask.tsx';
+import { MeetingCustomerVoice } from '../components/meeting-customer-voice.tsx';
 import { MeetingDigest } from '../components/meeting-digest.tsx';
 import { MeetingLoad } from '../components/meeting-load.tsx';
 import { TrackersWeek } from '../components/meeting-trackers.tsx';
@@ -93,7 +94,7 @@ const STATUS_VARIANTS: Record<string, 'success' | 'secondary' | 'outline' | 'des
 };
 
 type MeetingsTab = 'recorded' | 'today' | 'upcoming' | 'decisions' | 'actions';
-type UtilityTool = 'digest' | 'ask' | 'search' | 'load' | 'trackers';
+type UtilityTool = 'digest' | 'customerVoice' | 'ask' | 'search' | 'load' | 'trackers';
 
 // The org's three retention periods (ADR-0047 point 7, plan section 9). Everyone who reads meetings sees them; an owner or admin changes them. A change
 // applies to meetings recorded afterwards. The AI coworker has no part here: the periods are the org's own, and the core works with AI off.
@@ -922,6 +923,18 @@ export function MeetingsPage() {
               </Button>
               <Button
                 type="button"
+                variant={activeTool === 'customerVoice' ? 'secondary' : 'outline'}
+                size="sm"
+                className="max-md:min-h-11"
+                aria-expanded={activeTool === 'customerVoice'}
+                aria-controls="meetings-tool-panel-customer-voice"
+                data-testid="meetings-tool-customer-voice"
+                onClick={() => toggleTool('customerVoice')}
+              >
+                {t('tools.customerVoice')}
+              </Button>
+              <Button
+                type="button"
                 variant={activeTool === 'ask' ? 'secondary' : 'outline'}
                 size="sm"
                 className="max-md:min-h-11"
@@ -973,6 +986,9 @@ export function MeetingsPage() {
             </div>
             <div id="meetings-tool-panel-digest" hidden={activeTool !== 'digest'}>
               {openedTools.has('digest') && <MeetingDigest slug={slug} />}
+            </div>
+            <div id="meetings-tool-panel-customer-voice" hidden={activeTool !== 'customerVoice'}>
+              {openedTools.has('customerVoice') && <MeetingCustomerVoice slug={slug} />}
             </div>
             <div id="meetings-tool-panel-ask" hidden={activeTool !== 'ask'} className="rounded-lg border border-border bg-card p-4">
               {openedTools.has('ask') && <MeetingAsk slug={slug} />}

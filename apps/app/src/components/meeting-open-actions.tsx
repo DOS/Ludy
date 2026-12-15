@@ -227,20 +227,42 @@ export function isCleanBulkAcceptable(row: OpenActionItemRow): boolean {
   return !row.assigned && row.clean === true && (row.positions?.length ?? 0) === 1 && row.title.trim() !== '';
 }
 
+/** Whether an open action row is eligible for recorder non-destructive bulk dismiss (#9022). */
+export function isBulkDismissEligible(row: OpenActionItemRow): boolean {
+  return row.isRecorder && !row.assigned;
+}
+
 function errorCodeOf(error: unknown): string | null {
   const e = error as { code?: unknown; data?: { code?: unknown }; message?: unknown } | null;
   if (typeof e?.code === 'string' && e.code !== '') return e.code;
   if (typeof e?.data?.code === 'string' && e.data.code !== '') return e.data.code;
-  if (error instanceof Error && (error.message === 'DRAFT_STALE' || error.message === 'ACTION_ITEM_ACCEPTED')) {
+  if (
+    error instanceof Error &&
+    (error.message === 'DRAFT_STALE' ||
+      error.message === 'ACTION_ITEM_ACCEPTED' ||
+      error.message === 'ACTION_ITEM_DISMISSED' ||
+      error.message === 'ACTION_ITEM_NOT_FOUND')
+  ) {
     return error.message;
   }
   return null;
 }
 
-/** Whether a per-item accept failure is a benign concurrent conflict that bulk accept skips cleanly (#8912). */
+/** Whether a per-item accept failure is a benign concurrent conflict that bulk accept skips cleanly (#8912, #9022). */
 export function isSkippableBulkAcceptError(error: unknown): boolean {
   const code = errorCodeOf(error);
-  return code === 'DRAFT_STALE' || code === 'ACTION_ITEM_ACCEPTED';
+  return code === 'DRAFT_STALE' || code === 'ACTION_ITEM_ACCEPTED' || code === 'ACTION_ITEM_DISMISSED';
+}
+
+/** Whether a per-item dismiss failure is a benign concurrent conflict that bulk dismiss skips cleanly (#9022). */
+export function isSkippableBulkDismissError(error: unknown): boolean {
+  const code = errorCodeOf(error);
+  return (
+    code === 'ACTION_ITEM_DISMISSED' ||
+    code === 'ACTION_ITEM_ACCEPTED' ||
+    code === 'ACTION_ITEM_NOT_FOUND' ||
+    code === 'DRAFT_STALE'
+  );
 }
 
 function hasNotesModule(): boolean {
@@ -255,6 +277,8 @@ function invalidateOpenActionQueries(): void {
   void queryClient.invalidateQueries({ queryKey: orpc.meetings.actionItems.openList.key() });
   void queryClient.invalidateQueries({ queryKey: orpc.meetings.list.key() });
   void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.key() });
+  void queryClient.invalidateQueries({ queryKey: orpc.meetings.series.openItems.key() });
+  void queryClient.invalidateQueries({ queryKey: orpc.meetings.agenda.prep.key() });
   void queryClient.invalidateQueries({ queryKey: orpc.tasks.key() });
 }
 
@@ -504,11 +528,14 @@ function OpenActionCard({
   notesOn,
   aiOff,
   acceptedExternally,
-  bulkAccepting,
+  dismissedExternally,
+  selected,
+  bulkBusy,
   showMeetingMeta = true,
   showScheduleAction = false,
   onScheduleFollowup,
   onAccepted,
+  onToggleSelect,
 }: {
   slug: string;
   row: OpenActionItemRow;
@@ -518,11 +545,14 @@ function OpenActionCard({
   notesOn: boolean;
   aiOff: boolean;
   acceptedExternally: boolean;
-  bulkAccepting: boolean;
+  dismissedExternally: boolean;
+  selected: boolean;
+  bulkBusy: boolean;
   showMeetingMeta?: boolean;
   showScheduleAction?: boolean;
   onScheduleFollowup?: ((target: { meetingId: string; meetingTitle: string }) => void) | undefined;
   onAccepted: (itemId: string) => void;
+  onToggleSelect: (itemId: string, next: boolean) => void;
 }) {
   const t = useTranslations('meetings.openActions');
   const tFilters = useTranslations('meetings.filters');
@@ -532,9 +562,11 @@ function OpenActionCard({
   const [acceptedLocal, setAcceptedLocal] = useState(false);
 
   const isAssigned = row.assigned || acceptedLocal || acceptedExternally;
+  const isClosed = isAssigned || dismissedExternally;
+  const canSelectForDismiss = canAccept && !isClosed && isBulkDismissEligible(row);
   const singleSeat = row.positions?.length === 1 ? (row.positions[0] as { id: string; title: string }) : null;
   // The 1-click task only for a clean item (no flag, an attendee matched, a date parsed, one seat: the rule of accept_clean); a flagged or incomplete one goes through the form, where a person looks at it (#8857).
-  const canQuickAccept = !isAssigned && canAccept && row.clean && singleSeat !== null && row.title.trim() !== '';
+  const canQuickAccept = !isClosed && canAccept && row.clean && singleSeat !== null && row.title.trim() !== '';
   const formId = `open-action-accept-form-${row.id}`;
 
   const quickAccept = useMutation({
@@ -573,17 +605,31 @@ function OpenActionCard({
       data-overdue={row.overdue ? 'true' : 'false'}
     >
       <div className="flex min-w-0 max-w-full flex-wrap items-start justify-between gap-2">
-        <p className="min-w-0 flex-1 whitespace-pre-wrap break-words text-sm font-medium text-foreground">
-          {markMatches(row.title, typed).map((part, i) =>
-            part.mark ? (
-              <mark key={i} className="rounded bg-warning/25 px-0.5 text-foreground">
-                {part.text}
-              </mark>
-            ) : (
-              <span key={i}>{part.text}</span>
-            ),
+        <div className="flex min-w-0 flex-1 items-start gap-2">
+          {canSelectForDismiss && (
+            <div className={`inline-flex shrink-0 items-center justify-center max-md:min-w-11 ${PHONE_TARGET}`}>
+              <Checkbox
+                checked={selected}
+                disabled={bulkBusy}
+                aria-label={t('dismiss.selectItem', { title: row.title })}
+                data-testid="open-action-select"
+                data-item-id={row.id}
+                onCheckedChange={(checked) => onToggleSelect(row.id, Boolean(checked))}
+              />
+            </div>
           )}
-        </p>
+          <p className="min-w-0 flex-1 whitespace-pre-wrap break-words text-sm font-medium text-foreground">
+            {markMatches(row.title, typed).map((part, i) =>
+              part.mark ? (
+                <mark key={i} className="rounded bg-warning/25 px-0.5 text-foreground">
+                  {part.text}
+                </mark>
+              ) : (
+                <span key={i}>{part.text}</span>
+              ),
+            )}
+          </p>
+        </div>
         {row.overdue && (
           <Badge variant="destructive" className="shrink-0" data-testid="open-action-overdue-badge">
             {t('overdueBadge')}
@@ -675,7 +721,7 @@ function OpenActionCard({
         </div>
       )}
 
-      {!isAssigned && canAccept && (
+      {!isClosed && canAccept && (
         <div className="space-y-2 pt-1" data-testid="open-action-accept-controls">
           <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
             {canQuickAccept && !formOpen && (
@@ -684,7 +730,7 @@ function OpenActionCard({
                 size="sm"
                 className="max-md:min-h-11"
                 loading={quickAccept.isPending}
-                disabled={quickAccept.isPending || bulkAccepting}
+                disabled={quickAccept.isPending || bulkBusy}
                 onClick={() => quickAccept.mutate()}
                 data-testid="open-action-quick-accept"
               >
@@ -698,7 +744,7 @@ function OpenActionCard({
               className="max-md:min-h-11"
               aria-expanded={formOpen}
               aria-controls={formId}
-              disabled={quickAccept.isPending || bulkAccepting}
+              disabled={quickAccept.isPending || bulkBusy}
               onClick={() => {
                 quickAccept.reset();
                 setFormOpen((open) => !open);
@@ -804,8 +850,12 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
   const [page, setPage] = useState(0);
   const [askOpen, setAskOpen] = useState(false);
   const [acceptedIds, setAcceptedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [dismissedIds, setDismissedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [bulkConfirmOpen, setBulkConfirmOpen] = useState(false);
   const [bulkAccepting, setBulkAccepting] = useState(false);
+  const [dismissConfirmOpen, setDismissConfirmOpen] = useState(false);
+  const [bulkDismissing, setBulkDismissing] = useState(false);
   const [bulkError, setBulkError] = useState<unknown>(null);
   const bulkRunningRef = useRef(false);
   const mountedRef = useRef(true);
@@ -842,6 +892,7 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
   const change = (patch: Partial<OpenActionsFilters>) => {
     setFilters((current) => ({ ...current, ...patch }));
     setPage(0);
+    setSelectedIds(new Set());
     setBulkError(null);
   };
 
@@ -854,6 +905,7 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
     setFilters(EMPTY_OPEN_ACTIONS_FILTERS);
     setTyped('');
     setPage(0);
+    setSelectedIds(new Set());
     setBulkError(null);
   };
 
@@ -867,19 +919,44 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
 
   const turn = (delta: -1 | 1) => {
     setPage((p) => Math.max(0, p + delta));
+    setSelectedIds(new Set());
     listRef.current?.focus();
   };
 
   const showAiToggle = ai.status !== 'off';
   // The click of "what to do first" reads the first rows of the list with these filters; a result belongs to the filters it was made with, so it is dropped (the component remounts) when they change.
   const focusAsk = openActionsFilterInput(filters);
-  const eligibleCleanRows = (data?.rows ?? []).filter((row) => !acceptedIds.has(row.id) && isCleanBulkAcceptable(row));
+  const eligibleCleanRows = (data?.rows ?? []).filter(
+    (row) => !acceptedIds.has(row.id) && !dismissedIds.has(row.id) && isCleanBulkAcceptable(row),
+  );
+  const dismissEligibleRows = (data?.rows ?? []).filter(
+    (row) => !acceptedIds.has(row.id) && !dismissedIds.has(row.id) && isBulkDismissEligible(row),
+  );
+  const selectedEligibleRows = dismissEligibleRows.filter((row) => selectedIds.has(row.id));
+  const allDismissEligibleSelected =
+    dismissEligibleRows.length > 0 && selectedEligibleRows.length === dismissEligibleRows.length;
+  const bulkBusy = bulkAccepting || bulkDismissing;
 
   const markAccepted = (itemId: string) => {
     setAcceptedIds((prev) => {
       if (prev.has(itemId)) return prev;
       const next = new Set(prev);
       next.add(itemId);
+      return next;
+    });
+    setSelectedIds((prev) => {
+      if (!prev.has(itemId)) return prev;
+      const next = new Set(prev);
+      next.delete(itemId);
+      return next;
+    });
+  };
+
+  const toggleSelect = (itemId: string, nextChecked: boolean) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (nextChecked) next.add(itemId);
+      else next.delete(itemId);
       return next;
     });
   };
@@ -929,6 +1006,11 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
             for (const id of createdIds) next.add(id);
             return next;
           });
+          setSelectedIds((prev) => {
+            const next = new Set(prev);
+            for (const id of createdIds) next.delete(id);
+            return next;
+          });
         }
         if (fatalError !== null) {
           setBulkError(fatalError);
@@ -947,6 +1029,72 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
         toast(t('bulk.createdPartial', { created: String(createdIds.length), skipped: String(skipped) }), 'success');
       } else if (skipped > 0) {
         toast(t('bulk.noneCreated', { skipped: String(skipped) }), 'error');
+      }
+    }
+  };
+
+  const runBulkDismiss = async (rowsToDismiss: readonly OpenActionItemRow[]) => {
+    if (bulkRunningRef.current || rowsToDismiss.length === 0) return;
+    bulkRunningRef.current = true;
+    setBulkDismissing(true);
+    setDismissConfirmOpen(false);
+    setBulkError(null);
+    const dismissedNow: string[] = [];
+    const skippedIds: string[] = [];
+    let fatalError: unknown = null;
+    try {
+      for (const row of rowsToDismiss) {
+        try {
+          await orpc.meetings.actionItems.dismiss.call({
+            itemId: row.id,
+            confirmed: true,
+          });
+          dismissedNow.push(row.id);
+        } catch (error: unknown) {
+          if (isSkippableBulkDismissError(error)) {
+            skippedIds.push(row.id);
+            continue;
+          }
+          fatalError = error;
+          break;
+        }
+      }
+    } finally {
+      bulkRunningRef.current = false;
+      if (mountedRef.current) {
+        setBulkDismissing(false);
+        const resolved = [...dismissedNow, ...skippedIds];
+        if (dismissedNow.length > 0) {
+          setDismissedIds((prev) => {
+            const next = new Set(prev);
+            for (const id of dismissedNow) next.add(id);
+            return next;
+          });
+        }
+        if (resolved.length > 0) {
+          setSelectedIds((prev) => {
+            const next = new Set(prev);
+            for (const id of resolved) next.delete(id);
+            return next;
+          });
+        }
+        if (fatalError !== null) {
+          setBulkError(fatalError);
+        }
+      }
+      invalidateOpenActionQueries();
+      if (fatalError !== null) {
+        if (dismissedNow.length > 0) {
+          toast(t('dismiss.stopped', { dismissed: dismissedNow.length }), 'error');
+        } else {
+          toast(errorMessage(fatalError), 'error');
+        }
+      } else if (dismissedNow.length > 0 && skippedIds.length === 0) {
+        toast(t('dismiss.doneAll', { count: dismissedNow.length }), 'success');
+      } else if (dismissedNow.length > 0 && skippedIds.length > 0) {
+        toast(t('dismiss.donePartial', { dismissed: dismissedNow.length, skipped: skippedIds.length }), 'success');
+      } else if (skippedIds.length > 0) {
+        toast(t('dismiss.noneDone', { skipped: skippedIds.length }), 'error');
       }
     }
   };
@@ -970,11 +1118,14 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
           notesOn={notesOn}
           aiOff={ai.status === 'off'}
           acceptedExternally={acceptedIds.has(row.id)}
-          bulkAccepting={bulkAccepting}
+          dismissedExternally={dismissedIds.has(row.id)}
+          selected={selectedIds.has(row.id)}
+          bulkBusy={bulkBusy}
           showMeetingMeta={opts.showMeetingMeta}
           showScheduleAction={opts.showScheduleAction}
           onScheduleFollowup={setScheduleTarget}
           onAccepted={markAccepted}
+          onToggleSelect={toggleSelect}
         />
       ))}
     </ul>
@@ -1020,33 +1171,86 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
               </Badge>
             )}
           </div>
-          {canAccept && eligibleCleanRows.length >= 2 && (
-            <ConfirmDialog
-              open={bulkConfirmOpen}
-              onOpenChange={(next) => {
-                if (!bulkAccepting) setBulkConfirmOpen(next);
-              }}
-              disabled={bulkAccepting || query.isPlaceholderData}
-              title={t('bulk.confirmTitle', { count: String(eligibleCleanRows.length) })}
-              description={t('bulk.confirmDescription', { count: String(eligibleCleanRows.length) })}
-              confirm={t('bulk.confirmAction', { count: String(eligibleCleanRows.length) })}
-              cancel={t('accept.cancel')}
-              render={
-                <Button
-                  type="button"
-                  size="sm"
-                  className={`max-w-full ${PHONE_TARGET}`}
-                  loading={bulkAccepting}
-                  data-testid="open-actions-bulk-accept"
-                />
-              }
-              onConfirm={() => {
-                void runBulkAccept(eligibleCleanRows);
-              }}
-            >
-              {t('bulk.button', { count: String(eligibleCleanRows.length) })}
-            </ConfirmDialog>
-          )}
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+            {canAccept && eligibleCleanRows.length >= 2 && (
+              <ConfirmDialog
+                open={bulkConfirmOpen}
+                onOpenChange={(next) => {
+                  if (!bulkBusy) setBulkConfirmOpen(next);
+                }}
+                disabled={bulkBusy || query.isPlaceholderData}
+                title={t('bulk.confirmTitle', { count: String(eligibleCleanRows.length) })}
+                description={t('bulk.confirmDescription', { count: String(eligibleCleanRows.length) })}
+                confirm={t('bulk.confirmAction', { count: String(eligibleCleanRows.length) })}
+                cancel={t('accept.cancel')}
+                render={
+                  <Button
+                    type="button"
+                    size="sm"
+                    className={`max-w-full ${PHONE_TARGET}`}
+                    loading={bulkAccepting}
+                    disabled={bulkBusy || query.isPlaceholderData}
+                    data-testid="open-actions-bulk-accept"
+                  />
+                }
+                onConfirm={() => {
+                  void runBulkAccept(eligibleCleanRows);
+                }}
+              >
+                {t('bulk.button', { count: String(eligibleCleanRows.length) })}
+              </ConfirmDialog>
+            )}
+            {canAccept && dismissEligibleRows.length >= 2 && (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className={`max-w-full ${PHONE_TARGET}`}
+                disabled={bulkBusy || query.isPlaceholderData}
+                data-testid="open-actions-select-all-dismiss"
+                onClick={() => {
+                  if (allDismissEligibleSelected) {
+                    setSelectedIds(new Set());
+                  } else {
+                    setSelectedIds(new Set(dismissEligibleRows.map((row) => row.id)));
+                  }
+                }}
+              >
+                {allDismissEligibleSelected
+                  ? t('dismiss.clearSelection')
+                  : t('dismiss.selectAll', { count: dismissEligibleRows.length })}
+              </Button>
+            )}
+            {canAccept && selectedEligibleRows.length > 0 && (
+              <ConfirmDialog
+                open={dismissConfirmOpen}
+                onOpenChange={(next) => {
+                  if (!bulkBusy) setDismissConfirmOpen(next);
+                }}
+                disabled={bulkBusy || query.isPlaceholderData}
+                title={t('dismiss.confirmTitle', { count: selectedEligibleRows.length })}
+                description={t('dismiss.confirmDescription', { count: selectedEligibleRows.length })}
+                confirm={t('dismiss.confirmAction', { count: selectedEligibleRows.length })}
+                cancel={t('accept.cancel')}
+                render={
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className={`max-w-full ${PHONE_TARGET}`}
+                    loading={bulkDismissing}
+                    disabled={bulkBusy || query.isPlaceholderData}
+                    data-testid="open-actions-bulk-dismiss"
+                  />
+                }
+                onConfirm={() => {
+                  void runBulkDismiss(selectedEligibleRows);
+                }}
+              >
+                {t('dismiss.button', { count: selectedEligibleRows.length })}
+              </ConfirmDialog>
+            )}
+          </div>
         </div>
       )}
 

@@ -27,7 +27,7 @@ export function customerInitials(name: string): string {
   return `${first}${last}`.toUpperCase() || '?';
 }
 
-function toneForName(name: string): string {
+export function toneForName(name: string): string {
   let hash = 0;
   for (let i = 0; i < name.length; i += 1) {
     hash = (hash * 31 + name.charCodeAt(i)) >>> 0;

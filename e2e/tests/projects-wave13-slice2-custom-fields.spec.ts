@@ -88,14 +88,18 @@ test('custom fields end-to-end: settings, task detail, card pills, list columns,
   await expect(cfDialog).toContainText('Spec nội bộ');
   await page.keyboard.press('Escape');
 
-  // 2) Quick-add 2 tasks
-  for (const title of ['Deliverable One', 'Deliverable Two']) {
-    await page.getByTestId('quick-add-todo').click();
-    const form = page.getByTestId('quick-add-form-todo');
-    await form.getByLabel('Tên việc').fill(title);
-    await form.getByRole('button', { name: 'Thêm', exact: true }).click();
-    await expect(form).toBeHidden();
-  }
+  // 2) Add 2 tasks (1st from onboarding canvas, 2nd via inline quick-add)
+  await page.getByTestId('empty-onboarding-add-task').click();
+  const addDialog = page.getByTestId('project-header-add-task-dialog');
+  await addDialog.getByTestId('project-header-add-task-title').fill('Deliverable One');
+  await addDialog.getByTestId('project-header-add-task-submit').click();
+  await expect(addDialog).toBeHidden();
+
+  await page.getByTestId('quick-add-todo').click();
+  const form = page.getByTestId('quick-add-form-todo');
+  await form.getByLabel('Tên việc').fill('Deliverable Two');
+  await form.getByRole('button', { name: 'Thêm', exact: true }).click();
+  await expect(form).toBeHidden();
 
   const boardCard = (title: string) =>
     page.locator('[data-testid="project-board"] [data-testid="project-task-card"]', { hasText: title });
@@ -179,6 +183,8 @@ test('custom fields end-to-end: settings, task detail, card pills, list columns,
   await expect(boardCard('Deliverable Two')).toContainText('2,200,000 VND');
 
   // 7) Create Client Portal link, curate Deliverable One, verify show_in_portal = true visible & show_in_portal = false hidden
+  await page.getByTestId('project-tabs-more-trigger').click();
+  await expect(page.getByTestId('view-toggle-portal')).toBeVisible();
   await page.getByTestId('view-toggle-portal').click();
   await page.getByTestId('portal-create-link-btn').click();
   await page.getByTestId('portal-create-label').fill('Acme Review');

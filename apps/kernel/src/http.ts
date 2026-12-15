@@ -1517,6 +1517,29 @@ export function createHttpApp(deps: HttpDeps) {
     });
   }
 
+  // OpenAI Apps / Connectors Directory domain verification challenge (#9027, docs/plan/mcp-directory-submission.md):
+  // registered unconditionally before the SPA fallback so unset returns 404 instead of index.html.
+  app.all('/.well-known/openai-apps-challenge', (c) => {
+    const token = config.OPENAI_APPS_CHALLENGE_TOKEN;
+    if (token === undefined) return c.body(null, 404);
+    if (c.req.method === 'GET') {
+      return c.body(token, 200, {
+        'content-type': 'text/plain; charset=utf-8',
+        'cache-control': 'public, max-age=300',
+        'x-content-type-options': 'nosniff',
+      });
+    }
+    if (c.req.method === 'HEAD') {
+      return c.body(null, 200, {
+        'content-type': 'text/plain; charset=utf-8',
+        'content-length': String(Buffer.byteLength(token, 'utf8')),
+        'cache-control': 'public, max-age=300',
+        'x-content-type-options': 'nosniff',
+      });
+    }
+    return c.body(null, 405, { allow: 'GET, HEAD' });
+  });
+
   const allowedExtensionIds = config.EXTENSION_IDS ?? [...DEFAULT_EXTENSION_IDS];
   app.get('/api/config', (c) =>
     c.json({

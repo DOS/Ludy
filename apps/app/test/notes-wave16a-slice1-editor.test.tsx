@@ -2,10 +2,11 @@
 // Wave 16A Slice 1 (#7872, Refs #7871): expanded slash palette with categories and templates,
 // extended markdown formatting and shortcuts, Write/Split/Preview switcher, and NoteSelectionBar.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import type { ReactNode } from 'react';
+import { act, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 import {
   DEFAULT_TIME_ZONE,
   MODULE_SCREENS,
@@ -113,7 +114,18 @@ vi.mock('@tanstack/react-router', () => ({
   useNavigate: () => () => Promise.resolve(),
 }));
 
+const bootstrapDom = createScopedDomHarness();
+bootstrapDom.installScopedDom();
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
+(globalThis.document as unknown as Record<string, unknown>).onchange = null;
+const { createRoot } = await import('react-dom/client');
+await bootstrapDom.teardownScopedDom();
+
 const { NotesPage } = await import('../src/routes/notes.tsx');
+
+const domHarness = createScopedDomHarness(() => {
+  state.client.clear();
+});
 
 function renderWithIntl(locale: 'vi' | 'en', node: ReactNode): string {
   return renderToStaticMarkup(
@@ -180,7 +192,8 @@ function seedNotesCache(note: Note = makeNote()): void {
   state.client.setQueryData(['notes', 'get', { noteId: note.id }], note);
 }
 
-afterEach(() => {
+afterEach(async () => {
+  await domHarness.teardownScopedDom();
   clearPendingNotesNav();
   state.search = {};
   state.searchStr = '';
@@ -354,22 +367,48 @@ describe('Wave 16A Slice 1 (#7872): expanded slash palette, formatting shortcuts
     expect(enHtml).not.toContain('data-testid="note-selection-make-todo"');
   });
 
-  it('renders Write / Split / Preview mode switcher in NotesPage for editable notes', () => {
+  it('reveals Write / Split / Preview mode switcher behind Aa format toggle in NotesPage for editable notes', async () => {
     seedNotesCache();
     state.search = { list: 'mine', note: NOTE_ID };
 
-    const viHtml = renderWithIntl('vi', <NotesPage />);
-    expect(viHtml).toContain('data-testid="note-mode-write"');
-    expect(viHtml).toContain('data-testid="note-mode-split"');
-    expect(viHtml).toContain('data-testid="note-mode-preview"');
-    expect(viHtml).toContain('Viết');
-    expect(viHtml).toContain('Chia đôi');
-    expect(viHtml).toContain('Xem trước');
+    // Format bar stays collapsed by default behind Aa toggle.
+    const defaultVi = renderWithIntl('vi', <NotesPage />);
+    expect(defaultVi).toContain('data-testid="note-format-toggle"');
+    expect(defaultVi).not.toContain('data-testid="note-mode-write"');
 
-    const enHtml = renderWithIntl('en', <NotesPage />);
-    expect(enHtml).toContain('Write');
-    expect(enHtml).toContain('Split');
-    expect(enHtml).toContain('Preview');
+    const body = domHarness.installScopedDom();
+    for (const [locale, labels] of [
+      ['vi', ['Viết', 'Chia đôi', 'Xem trước']],
+      ['en', ['Write', 'Split', 'Preview']],
+    ] as const) {
+      const container = new FakeDomNode(1, 'div');
+      body.appendChild(container);
+      const root = createRoot(container as unknown as Element);
+      domHarness.setMountedRoot(root);
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={state.client}>
+            <IntlProvider locale={locale} timeZone={DEFAULT_TIME_ZONE} messages={catalog(locale)}>
+              <NotesPage />
+            </IntlProvider>
+          </QueryClientProvider>,
+        );
+      });
+      const toggleBtn = container.querySelector('[data-testid="note-format-toggle"]')!;
+      await act(async () => {
+        toggleBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      });
+      const writeBtn = container.querySelector('[data-testid="note-mode-write"]');
+      const splitBtn = container.querySelector('[data-testid="note-mode-split"]');
+      const previewBtn = container.querySelector('[data-testid="note-mode-preview"]');
+      expect(writeBtn?.textContent).toContain(labels[0]);
+      expect(splitBtn?.textContent).toContain(labels[1]);
+      expect(previewBtn?.textContent).toContain(labels[2]);
+      await act(async () => {
+        root.unmount();
+      });
+      container.parentNode?.removeChild(container);
+    }
   });
 
   it('maintains exact EN/VI i18n key parity for all Wave 16A Slice 1 keys', () => {

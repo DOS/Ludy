@@ -238,12 +238,17 @@ interface TokenAnswer {
 interface PermissionsAnswer {
   data?: { permission?: unknown; status?: unknown }[];
 }
+export interface MetaPagePicture {
+  url?: unknown;
+  is_silhouette?: unknown;
+}
 export interface MetaPageRow {
   id?: unknown;
   name?: unknown;
   access_token?: unknown;
   tasks?: unknown;
-  instagram_business_account?: { id?: unknown; username?: unknown; name?: unknown };
+  picture?: { data?: MetaPagePicture } | MetaPagePicture;
+  instagram_business_account?: { id?: unknown; username?: unknown; name?: unknown; profile_picture_url?: unknown };
 }
 interface AccountsAnswer {
   data?: MetaPageRow[];
@@ -331,6 +336,49 @@ export class MetaLogin {
 }
 
 const NUMERIC_ID = /^\d{1,32}$/;
+const AVATAR_URL_MAX = 2048;
+
+export function safeHttpsMetaUrl(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > AVATAR_URL_MAX) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' || !parsed.hostname || parsed.username || parsed.password) return undefined;
+    return parsed.toString();
+  } catch {
+    return undefined;
+  }
+}
+
+export function facebookPagePictureUrl(row: { picture?: MetaPageRow['picture'] }): string | undefined {
+  const raw = row.picture;
+  if (!raw || typeof raw !== 'object') return undefined;
+  const pic = 'data' in raw && raw.data && typeof raw.data === 'object' ? raw.data : (raw as MetaPagePicture);
+  if (pic.is_silhouette === true) return undefined;
+  return safeHttpsMetaUrl(pic.url);
+}
+
+/** Looks up a connected Facebook Page's current avatar URL using an existing Page token (#9013). */
+export async function fetchFacebookPageAvatarUrl(
+  graphOrApp: Graph | (Pick<MetaAppConfig, 'appSecret' | 'graphVersion'> & { fetchImpl?: Fetch }),
+  externalAccountId: string,
+  secret: string,
+): Promise<string | null> {
+  if (!NUMERIC_ID.test(externalAccountId)) return null;
+  const token = pageToken(secret);
+  if (!token) return null;
+  const graph = graphOrApp instanceof Graph ? graphOrApp : new Graph(graphOrApp.appSecret, graphOrApp.graphVersion, graphOrApp.fetchImpl);
+  try {
+    const res = await graph.call<{ picture?: MetaPageRow['picture'] }>('GET', externalAccountId, {
+      token,
+      params: { fields: 'picture.width(160).height(160){url,is_silhouette}' },
+    });
+    return facebookPagePictureUrl(res) ?? null;
+  } catch {
+    return null;
+  }
+}
 // Alt text per image, as Instagram and Threads cap it.
 // How much alt text this adapter sends; ALT_TEXT_LIMITS of the Social module follows it (alt-text-limits.test.ts, #1126).
 export const FACEBOOK_ALT_TEXT_MAX = 1000;
@@ -350,10 +398,7 @@ export class FacebookPageConnector implements OAuthConnector {
     return this.login.authorizeUrl(input, input.comments ? FACEBOOK_PAGE_INBOX_SCOPES : []);
   }
 
-  async exchange(input: ExchangeInput): Promise<ConnectedAccount[]> {
-    const { token, scopes } = await this.login.userToken(input, FACEBOOK_PAGE_INBOX_SCOPES);
-    const me = await this.login.graph.call<{ id?: unknown }>('GET', 'me', { token, params: { fields: 'id' } }).catch(() => ({ id: undefined }));
-    const grantedByHash = typeof me.id === 'string' && NUMERIC_ID.test(me.id) ? platformUserHash(this.app.appSecret, me.id) : undefined;
+  private async subscribePage(pageId: string, pageAccessToken: string, scopes: readonly string[]): Promise<void> {
     const baseSubscribedFields = [
       ...(scopes.includes('pages_read_user_content') ? ['feed'] : []),
       ...(scopes.includes('pages_messaging') ? ['messages', 'message_echoes'] : []),
@@ -363,24 +408,39 @@ export class FacebookPageConnector implements OAuthConnector {
       ...(scopes.includes('leads_retrieval') ? ['leadgen'] : []),
     ];
     const subscribedFields = subscribedFieldsList.join(',');
-    const canSubscribe = scopes.includes('pages_manage_metadata') && subscribedFields !== '';
+    if (!scopes.includes('pages_manage_metadata') || subscribedFields === '') return;
+    const subErr = await this.login.graph
+      .call('POST', `${pageId}/subscribed_apps`, { token: pageAccessToken, form: { subscribed_fields: subscribedFields } })
+      .then(() => null, (err: unknown) => err);
+    if (subErr && scopes.includes('leads_retrieval') && baseSubscribedFields.length > 0) {
+      await this.login.graph
+        .call('POST', `${pageId}/subscribed_apps`, { token: pageAccessToken, form: { subscribed_fields: baseSubscribedFields.join(',') } })
+        .catch(() => undefined);
+    }
+  }
+
+  async subscribe(account: ConnectedAccount): Promise<void> {
+    if (account.provider !== 'facebook_page' || !NUMERIC_ID.test(account.externalAccountId)) return;
+    const token = pageToken(account.secret);
+    if (!token) return;
+    await this.subscribePage(account.externalAccountId, token, account.scopes);
+  }
+
+  async exchange(input: ExchangeInput): Promise<ConnectedAccount[]> {
+    const { token, scopes } = await this.login.userToken(input, FACEBOOK_PAGE_INBOX_SCOPES);
+    const me = await this.login.graph.call<{ id?: unknown }>('GET', 'me', { token, params: { fields: 'id' } }).catch(() => ({ id: undefined }));
+    const grantedByHash = typeof me.id === 'string' && NUMERIC_ID.test(me.id) ? platformUserHash(this.app.appSecret, me.id) : undefined;
     const accounts: ConnectedAccount[] = [];
-    for (const row of await this.login.pages(token, 'id,name,access_token,tasks')) {
+    for (const row of await this.login.pages(token, 'id,name,access_token,tasks,picture.width(160).height(160){url,is_silhouette}')) {
       // Posting needs the CREATE_CONTENT task on the Page; a Page the user only moderates cannot be connected.
       const tasks = Array.isArray(row.tasks) ? row.tasks : [];
       if (typeof row.id !== 'string' || !NUMERIC_ID.test(row.id) || typeof row.access_token !== 'string' || !row.access_token) continue;
       if (!tasks.includes('CREATE_CONTENT')) continue;
-      if (canSubscribe) {
-        const subErr = await this.login.graph
-          .call('POST', `${row.id}/subscribed_apps`, { token: row.access_token, form: { subscribed_fields: subscribedFields } })
-          .then(() => null, (err: unknown) => err);
-        if (subErr && scopes.includes('leads_retrieval') && baseSubscribedFields.length > 0) {
-          await this.login.graph
-            .call('POST', `${row.id}/subscribed_apps`, { token: row.access_token, form: { subscribed_fields: baseSubscribedFields.join(',') } })
-            .catch(() => undefined);
-        }
+      if (!input.deferSubscribe) {
+        await this.subscribePage(row.id, row.access_token, scopes);
       }
       const name = typeof row.name === 'string' && row.name.trim() ? row.name.trim().slice(0, 200) : `Facebook Page ${row.id}`;
+      const avatarUrl = facebookPagePictureUrl(row);
       accounts.push({
         provider: 'facebook_page',
         externalAccountId: row.id,
@@ -389,6 +449,7 @@ export class FacebookPageConnector implements OAuthConnector {
         expiresAt: null,
         secret: JSON.stringify({ accessToken: row.access_token }),
         ...(grantedByHash ? { grantedByHash } : {}),
+        ...(avatarUrl ? { avatarUrl } : {}),
       });
     }
     return accounts;
@@ -495,6 +556,10 @@ export class FacebookPagePublisher implements Publisher {
     if (!app.appSecret) throw new Error('missing Meta app secret');
     this.graph = new Graph(app.appSecret, app.graphVersion, fetchImpl);
     this.conversations = new FacebookPageConversations(this.graph);
+  }
+
+  async avatarUrl(input: { externalAccountId: string; secret: string }): Promise<string | null> {
+    return fetchFacebookPageAvatarUrl(this.graph, input.externalAccountId, input.secret);
   }
 
   async publish(input: PublishInput): Promise<PublishResult> {

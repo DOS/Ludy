@@ -70,6 +70,30 @@ describe('checkChapters', () => {
     expect(out.dropped).toBe(9);
   });
 
+  it('drops a chapter whose title writes a bare-domain link or an IP, even one the transcript says, and only that chapter (#9002)', () => {
+    // The transcript itself says every one of these words (so the figure guard lets "1.2.3.4" and "360.cn" through): a chapter title may write a link only from the glossary, not from what anyone said.
+    const lines = [seg(0, 20, 'Lan', 'Họp về forms.gle/abc, rb.gy/x, goo.gl/x, abc.app, s.id/x, goo.GL, goo.gl, 1.2.3.4, 360.cn, ／／evil và crove.example nhé.'), seg(20, 50, 'Nam', 'Em sẽ gửi báo giá.'), seg(65, 80, 'Lan', 'Chốt giữ giá cũ.')];
+    for (const title of ['Điền forms.gle/abc', 'Chốt rb.gy/x', 'Xem goo.gl/x', 'Mở abc.app', 'Họp s.id/x', 'Xem goo.GL x', 'Xem goo。gl', 'Xem goo．gl', 'Xem goo\u200b.gl', 'Máy 1.2.3.4', 'Mở 360.cn', 'Xem ／／evil', 'Xem / /evil']) {
+      const out = checkChapters(json({ chapters: [{ title, startSecond: 0 }, { title: 'Chốt giữ giá', startSecond: 20 }] }), lines);
+      expect(out, title).toEqual({ chapters: [{ title: 'Chốt giữ giá', startSeconds: 20 }], dropped: 1 });
+    }
+  });
+
+  it('keeps a chapter whose title has a slash word, an abbreviation or a lone slash (#9002)', () => {
+    const lines = [seg(0, 20, 'Lan', 'Chào mọi người, họp Q&A hỏi đáp, mua bán, thử A B ở TP.HCM.'), seg(20, 50, 'Nam', 'Em sẽ gửi báo giá.')];
+    for (const title of ['Q&A / Hỏi đáp', 'Mua/Bán', 'A/B', 'Họp ở TP.HCM']) {
+      expect(checkChapters(json({ chapters: [{ title, startSecond: 0 }] }), lines).chapters, title).toEqual([{ title, startSeconds: 0 }]);
+    }
+  });
+
+  it('lets a chapter write a domain only from the glossary: one said in the transcript is refused (#9002)', () => {
+    const lines = [seg(0, 20, 'Lan', 'Chào mọi người, mình vào ludy.app để xem báo giá.'), seg(20, 50, 'Nam', 'Em sẽ gửi báo giá.')];
+    expect(codeOf(() => checkChapters(json({ chapters: [{ title: 'Vào ludy.app xem giá', startSecond: 0 }] }), lines))).toBe('CHAPTERS_EMPTY');
+    expect(codeOf(() => checkChapters(json({ chapters: [{ title: 'Vào ludy.app xem giá', startSecond: 0 }] }), lines, ['abc.app']))).toBe('CHAPTERS_EMPTY');
+    expect(checkChapters(json({ chapters: [{ title: 'Mở abc.app', startSecond: 20 }] }), lines, ['abc.app']).chapters).toEqual([{ title: 'Mở abc.app', startSeconds: 20 }]);
+    expect(codeOf(() => checkChapters(json({ chapters: [{ title: 'Mở abc.app', startSecond: 20 }] }), lines))).toBe('CHAPTERS_EMPTY');
+  });
+
   it('drops a title with a link, an email, a phone, a run of digits or a figure the transcript does not say', () => {
     const answer = {
       chapters: [

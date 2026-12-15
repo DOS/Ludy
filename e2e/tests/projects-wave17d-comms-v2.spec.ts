@@ -110,17 +110,20 @@ test('Wave 17D Project Comms v2 E2E: FTS + Cmd+K, scheduled send, bookmarks, att
   await page.keyboard.press('Escape');
   await expect(paletteDialog).toBeHidden();
 
-  // 4) Scheduled async send (tomorrow 08:30 preset -> scheduled strip -> send now)
+  // 4) Scheduled async send (tomorrow 08:30 preset -> scheduled popover -> send now)
   await page.getByTestId('comms-reply-input').fill('Nhắc gửi bản đối chiếu sáng mai.');
+  await page.getByTestId('comms-composer-plus-trigger').click();
   await page.getByTestId('comms-schedule-toggle').click();
   await page.getByTestId('comms-schedule-preset-tomorrow').click();
   await page.getByTestId('comms-reply-submit').click();
+  await page.getByTestId('comms-scheduled-popover-trigger').click();
   await expect(page.getByTestId('comms-scheduled-strip')).toContainText('Nhắc gửi bản đối chiếu sáng mai.');
   await page.locator('[data-testid^="comms-scheduled-send-now-"]').first().click();
   await expect(page.locator('article[data-testid^="comms-message-"]')).toHaveCount(2);
 
   // 5) Isolated Comms attachment upload (PNG image) -> inline preview + download + delete
   const firstMessage = page.locator('article[data-testid^="comms-message-"]').first();
+  await firstMessage.hover();
   await firstMessage.locator('input[data-testid^="comms-message-file-input-"]').setInputFiles({
     name: 'chup-man-hinh.png',
     mimeType: 'image/png',
@@ -140,6 +143,7 @@ test('Wave 17D Project Comms v2 E2E: FTS + Cmd+K, scheduled send, bookmarks, att
   await expect(attCard).toBeHidden();
 
   // 6) Personal Bookmarks: toggle Save -> "Đã lưu" filter -> remove
+  await firstMessage.hover();
   const bookmarkToggle = firstMessage.locator('[data-testid^="comms-bookmark-toggle-"]');
   await bookmarkToggle.click();
   await expect(bookmarkToggle).toHaveAttribute('aria-pressed', 'true');
@@ -149,6 +153,7 @@ test('Wave 17D Project Comms v2 E2E: FTS + Cmd+K, scheduled send, bookmarks, att
   await page.getByTestId('comms-filter-bookmarks').click();
 
   // 7) @Vy Decision Note Draft -> edit title -> Save as Note -> verify saved note link
+  await page.getByTestId('comms-vy-menu-trigger').click();
   await page.getByTestId('comms-decision-note-button').click();
   const decisionDialog = page.getByTestId('comms-decision-note-dialog');
   await expect(decisionDialog).toBeVisible();

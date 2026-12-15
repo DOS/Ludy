@@ -87,6 +87,116 @@ export function filterReparentTargets<
   return out;
 }
 
+export interface NoteReparentPickerProps {
+  note: Pick<Note, 'id' | 'title' | 'parentNoteId' | 'visibility' | 'authorUserId' | 'deletedAt'>;
+  notes: readonly NoteSummary[];
+  isOrgManager: boolean;
+  pending?: boolean | undefined;
+  disabled?: boolean | undefined;
+  errorText?: string | null | undefined;
+  onReparent: (nextParentNoteId: string | null) => void;
+  onClose: () => void;
+}
+
+export function NoteReparentPicker({
+  note,
+  notes,
+  isOrgManager,
+  pending,
+  disabled,
+  errorText,
+  onReparent,
+  onClose,
+}: NoteReparentPickerProps) {
+  const t = useTranslations('notes');
+  const selectId = useId();
+  const currentParentValue = note.parentNoteId ?? '';
+  const [selectedParentId, setSelectedParentId] = useState<string>(currentParentValue);
+
+  useEffect(() => {
+    setSelectedParentId(note.parentNoteId ?? '');
+  }, [note.id, note.parentNoteId]);
+
+  const reparentTargets = useMemo(
+    () => filterReparentTargets(note, notes, { isOrgManager }),
+    [note, notes, isOrgManager],
+  );
+  const trail = useMemo(() => buildNoteBreadcrumbs(note.id, notes), [note.id, notes]);
+  const ancestors = trail.length > 1 ? trail.slice(0, -1) : [];
+  const hasCurrentParentInTargets =
+    currentParentValue === '' || reparentTargets.some((target) => target.note.id === currentParentValue);
+  const currentParentFallbackLabel =
+    ancestors.length > 0 ? ancestors[ancestors.length - 1]!.title : t('wiki.openParentPage');
+  const hasChange = selectedParentId !== currentParentValue;
+
+  const handleApply = () => {
+    if (!hasChange || pending || disabled) return;
+    onReparent(selectedParentId === '' ? null : selectedParentId);
+  };
+
+  return (
+    <div className="space-y-1.5">
+      <div
+        role="group"
+        aria-label={t('wiki.reparentPickerLabel')}
+        data-testid="note-reparent-picker"
+        className="flex min-w-0 flex-wrap items-center gap-2 rounded-md border border-border bg-muted/30 px-2.5 py-2 text-xs"
+      >
+        <label htmlFor={selectId} className="shrink-0 font-medium text-foreground">
+          {t('wiki.reparentSelectLabel')}
+        </label>
+        <NativeSelect
+          id={selectId}
+          size="sm"
+          value={selectedParentId}
+          disabled={Boolean(pending || disabled)}
+          onChange={(e) => setSelectedParentId(e.target.value)}
+          data-testid="note-reparent-select"
+          className="min-w-0 flex-1 text-xs text-foreground max-md:min-h-11 sm:max-w-72"
+        >
+          <NativeSelectOption value="">{t('wiki.reparentRootOption')}</NativeSelectOption>
+          {!hasCurrentParentInTargets && (
+            <NativeSelectOption value={currentParentValue} disabled>
+              {currentParentFallbackLabel}
+            </NativeSelectOption>
+          )}
+          {reparentTargets.map((target) => (
+            <NativeSelectOption key={target.note.id} value={target.note.id}>
+              {target.pathLabel}
+            </NativeSelectOption>
+          ))}
+        </NativeSelect>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <Button
+            type="button"
+            size="sm"
+            variant="default"
+            loading={Boolean(pending)}
+            disabled={!hasChange || Boolean(pending || disabled)}
+            onClick={handleApply}
+            className="max-md:min-h-11"
+            data-testid="note-reparent-apply-btn"
+          >
+            {t('wiki.reparentApply')}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={Boolean(pending)}
+            onClick={onClose}
+            className="max-md:min-h-11"
+            data-testid="note-reparent-cancel-btn"
+          >
+            {t('wiki.reparentCancel')}
+          </Button>
+        </div>
+      </div>
+      {errorText ? <ErrorText>{errorText}</ErrorText> : null}
+    </div>
+  );
+}
+
 export interface NoteBreadcrumbsProps {
   note: Pick<Note, 'id' | 'title' | 'parentNoteId' | 'visibility' | 'authorUserId' | 'deletedAt'>;
   notes: readonly NoteSummary[];
@@ -94,6 +204,7 @@ export interface NoteBreadcrumbsProps {
   back: NotesSearch;
   canReparent: boolean;
   isOrgManager: boolean;
+  showReparentTrigger?: boolean | undefined;
   pending?: boolean | undefined;
   disabled?: boolean | undefined;
   errorText?: string | null | undefined;
@@ -107,19 +218,17 @@ export function NoteBreadcrumbs({
   back,
   canReparent,
   isOrgManager,
+  showReparentTrigger = true,
   pending,
   disabled,
   errorText,
   onReparent,
 }: NoteBreadcrumbsProps) {
   const t = useTranslations('notes');
-  const selectId = useId();
   const [pickerOpen, setPickerOpen] = useState(false);
-  const [selectedParentId, setSelectedParentId] = useState<string>(note.parentNoteId ?? '');
   const prevParentRef = useRef<string | null | undefined>(note.parentNoteId);
 
   useEffect(() => {
-    setSelectedParentId(note.parentNoteId ?? '');
     if (prevParentRef.current !== note.parentNoteId) {
       prevParentRef.current = note.parentNoteId;
       setPickerOpen(false);
@@ -154,30 +263,8 @@ export function NoteBreadcrumbs({
   const ancestors = trail.length > 1 ? trail.slice(0, -1) : [];
   const hasUnloadedParent = Boolean(note.parentNoteId) && ancestors.length === 0;
 
-  const reparentTargets = useMemo(
-    () => (canReparent ? filterReparentTargets(note, notes, { isOrgManager }) : []),
-    [canReparent, note, notes, isOrgManager],
-  );
-
-  const currentParentValue = note.parentNoteId ?? '';
-  const hasCurrentParentInTargets =
-    currentParentValue === '' || reparentTargets.some((target) => target.note.id === currentParentValue);
-  const currentParentFallbackLabel =
-    ancestors.length > 0 ? ancestors[ancestors.length - 1]!.title : t('wiki.openParentPage');
-  const hasChange = selectedParentId !== currentParentValue;
-
-  const handleTogglePicker = () => {
-    setSelectedParentId(currentParentValue);
-    setPickerOpen((open) => !open);
-  };
-
-  const handleApply = () => {
-    if (!hasChange || pending || disabled) return;
-    onReparent(selectedParentId === '' ? null : selectedParentId);
-  };
-
   return (
-    <div className="space-y-2" data-testid="note-breadcrumbs">
+    <div className="min-w-0 space-y-2" data-testid="note-breadcrumbs">
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
         <nav aria-label={t('wiki.breadcrumbsLabel')} className="min-w-0 flex-1">
           <ol className="flex min-w-0 flex-wrap items-center gap-1 text-xs text-subtle-foreground">
@@ -247,14 +334,14 @@ export function NoteBreadcrumbs({
           </ol>
         </nav>
 
-        {canReparent && (
+        {canReparent && showReparentTrigger && (
           <Button
             type="button"
             size="sm"
             variant="ghost"
             aria-expanded={pickerOpen}
             disabled={Boolean(disabled || pending)}
-            onClick={handleTogglePicker}
+            onClick={() => setPickerOpen((open) => !open)}
             className="h-8 shrink-0 gap-1 px-2 text-xs text-subtle-foreground hover:text-foreground max-md:min-h-11"
             data-testid="note-reparent-trigger"
           >
@@ -264,66 +351,20 @@ export function NoteBreadcrumbs({
         )}
       </div>
 
-      {canReparent && pickerOpen && (
-        <div
-          role="group"
-          aria-label={t('wiki.reparentPickerLabel')}
-          data-testid="note-reparent-picker"
-          className="flex min-w-0 flex-wrap items-center gap-2 rounded-md border border-border bg-muted/30 px-2.5 py-2 text-xs"
-        >
-          <label htmlFor={selectId} className="shrink-0 font-medium text-foreground">
-            {t('wiki.reparentSelectLabel')}
-          </label>
-          <NativeSelect
-            id={selectId}
-            size="sm"
-            value={selectedParentId}
-            disabled={Boolean(pending || disabled)}
-            onChange={(e) => setSelectedParentId(e.target.value)}
-            data-testid="note-reparent-select"
-            className="min-w-0 flex-1 text-xs text-foreground max-md:min-h-11 sm:max-w-72"
-          >
-            <NativeSelectOption value="">{t('wiki.reparentRootOption')}</NativeSelectOption>
-            {!hasCurrentParentInTargets && (
-              <NativeSelectOption value={currentParentValue} disabled>
-                {currentParentFallbackLabel}
-              </NativeSelectOption>
-            )}
-            {reparentTargets.map((target) => (
-              <NativeSelectOption key={target.note.id} value={target.note.id}>
-                {target.pathLabel}
-              </NativeSelectOption>
-            ))}
-          </NativeSelect>
-          <div className="flex shrink-0 items-center gap-1.5">
-            <Button
-              type="button"
-              size="sm"
-              variant="default"
-              loading={Boolean(pending)}
-              disabled={!hasChange || Boolean(pending || disabled)}
-              onClick={handleApply}
-              className="max-md:min-h-11"
-              data-testid="note-reparent-apply-btn"
-            >
-              {t('wiki.reparentApply')}
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={Boolean(pending)}
-              onClick={() => setPickerOpen(false)}
-              className="max-md:min-h-11"
-              data-testid="note-reparent-cancel-btn"
-            >
-              {t('wiki.reparentCancel')}
-            </Button>
-          </div>
-        </div>
+      {canReparent && showReparentTrigger && pickerOpen && (
+        <NoteReparentPicker
+          note={note}
+          notes={notes}
+          isOrgManager={isOrgManager}
+          pending={pending}
+          disabled={disabled}
+          errorText={errorText}
+          onReparent={onReparent}
+          onClose={() => setPickerOpen(false)}
+        />
       )}
 
-      {errorText ? <ErrorText>{errorText}</ErrorText> : null}
+      {!(canReparent && showReparentTrigger && pickerOpen) && errorText ? <ErrorText>{errorText}</ErrorText> : null}
     </div>
   );
 }

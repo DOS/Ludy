@@ -21,9 +21,19 @@ import { useEffect, useRef, useState, type DragEvent, type FormEvent, type Keybo
 import { useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@ludy/ui/components/dropdown-menu';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
+import { Popover, PopoverContent, PopoverTrigger } from '@ludy/ui/components/popover';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/tooltip';
 import { ConfirmDialog } from './confirm-dialog.tsx';
@@ -596,6 +606,7 @@ function TaskSoftwareMetaBadges({
   canEdit = false,
   parentTitle,
   displayPrefs = DEFAULT_PROJECT_DISPLAY_PREFS,
+  hideEmptyMetaUntilHover = false,
 }: {
   task: ProjectTaskCard;
   projectId?: string | undefined;
@@ -603,6 +614,7 @@ function TaskSoftwareMetaBadges({
   canEdit?: boolean | undefined;
   parentTitle?: string | undefined;
   displayPrefs?: ProjectDisplayPrefs | undefined;
+  hideEmptyMetaUntilHover?: boolean | undefined;
 }) {
   const t = useTranslations('projects');
   const priority = task.priority ?? 'none';
@@ -658,7 +670,12 @@ function TaskSoftwareMetaBadges({
         </Tooltip>
       )}
       {showPriority && (
-        <InlinePriorityEditor task={task} projectId={projectId} canEdit={canEdit} />
+        <InlinePriorityEditor
+          task={task}
+          projectId={projectId}
+          canEdit={canEdit}
+          hideWhenUnsetUntilHover={hideEmptyMetaUntilHover}
+        />
       )}
       {showIssueType && (
         <Badge
@@ -677,6 +694,7 @@ function TaskSoftwareMetaBadges({
           projectId={projectId}
           milestones={milestones}
           canEdit={canEdit}
+          hideWhenUnsetUntilHover={hideEmptyMetaUntilHover}
         />
       )}
       {visibleLabels.map((lbl) => (
@@ -752,6 +770,7 @@ function TaskMetaBadges({
   cycleName,
   parentTitle,
   canEdit = false,
+  hideEmptyMetaUntilHover = false,
   onSetTaskPoints,
 }: {
   task: ProjectTaskCard;
@@ -766,6 +785,7 @@ function TaskMetaBadges({
   cycleName?: string | undefined;
   parentTitle?: string | undefined;
   canEdit?: boolean;
+  hideEmptyMetaUntilHover?: boolean | undefined;
   onSetTaskPoints?: ((taskId: string, storyPoints: number | null) => void) | undefined;
 }) {
   const t = useTranslations('projects');
@@ -783,6 +803,7 @@ function TaskMetaBadges({
         canEdit={canEdit}
         parentTitle={parentTitle}
         displayPrefs={displayPrefs}
+        hideEmptyMetaUntilHover={hideEmptyMetaUntilHover}
       />
       {displayPrefs.properties.milestone && cyclesEnabled && cycleName && (
         <Badge variant="outline" className="h-5 px-1.5 text-xs" data-testid="task-cycle-badge">
@@ -969,6 +990,303 @@ function dropPlaceForCard(
   return ratio < 0.5 ? 'before' : 'after';
 }
 
+function TaskCardOverflowMenu({
+  task,
+  customColumns,
+  resolvedColumnId,
+  triggerTestId,
+  contentTestId,
+  includeVyItem = false,
+  open,
+  onOpenChange,
+  onMoveStatus,
+  onMoveColumn,
+  onEdit,
+  onQuickVy,
+  onRemove,
+}: {
+  task: ProjectTaskCard;
+  customColumns: readonly ProjectColumn[];
+  resolvedColumnId: string | null;
+  triggerTestId: string;
+  contentTestId: string;
+  includeVyItem?: boolean | undefined;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onMoveStatus: (taskId: string, nextStatus: TaskStatus) => void;
+  onMoveColumn?: ((taskId: string, column: ProjectColumn) => void) | undefined;
+  onEdit: (task: ProjectTaskCard) => void;
+  onQuickVy?: ((task: ProjectTaskCard) => void) | undefined;
+  onRemove: (task: ProjectTaskCard) => void;
+}) {
+  const t = useTranslations('projects');
+  const tt = useTranslations('tasks');
+  const hasCustomCols = customColumns.length > 0 && onMoveColumn !== undefined;
+  const currentMoveValue = hasCustomCols
+    ? task.status === 'cancelled'
+      ? '__cancelled__'
+      : (resolvedColumnId ?? `__unmapped__:${task.status}`)
+    : task.status;
+
+  return (
+    <DropdownMenu open={open} onOpenChange={onOpenChange}>
+      <DropdownMenuTrigger
+        data-testid={triggerTestId}
+        aria-label={t('task.cardMenuAria', { title: taskTitleText(task) })}
+        onClick={(e) => e.stopPropagation()}
+        render={
+          <button
+            type="button"
+            className="grid size-11 shrink-0 place-items-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-7"
+          />
+        }
+      >
+        <svg viewBox="0 0 16 16" className="size-3.5" fill="currentColor" aria-hidden="true">
+          <circle cx="3.5" cy="8" r="1.25" />
+          <circle cx="8" cy="8" r="1.25" />
+          <circle cx="12.5" cy="8" r="1.25" />
+        </svg>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        align="end"
+        className="w-52"
+        data-testid={contentTestId}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <DropdownMenuItem
+          onClick={() => onEdit(task)}
+          data-testid="task-menu-edit-item"
+          aria-label={t('task.editTaskOf', { title: taskTitleText(task) })}
+          className="max-md:min-h-11"
+        >
+          <ProjectIcon name="edit" className="size-3.5" />
+          <span>{t('task.editAction')}</span>
+        </DropdownMenuItem>
+        {includeVyItem && onQuickVy && (
+          <DropdownMenuItem
+            onClick={() => onQuickVy(task)}
+            data-testid="task-quick-vy-button"
+            aria-label={t('workToolbar.quickVyTaskAria', { title: taskTitleText(task) })}
+            className="max-md:min-h-11 text-primary"
+          >
+            <ProjectIcon name="sparkles" className="size-3.5" />
+            <span>{t('workToolbar.vyLabel')}</span>
+          </DropdownMenuItem>
+        )}
+        <DropdownMenuSeparator />
+        <p
+          aria-hidden="true"
+          className="px-2 py-1 text-xs font-medium text-muted-foreground"
+          data-testid="card-move-column-heading"
+        >
+          {hasCustomCols ? t('task.moveToColumn') : t('task.moveToStatus')}
+        </p>
+        <DropdownMenuRadioGroup
+          aria-label={hasCustomCols ? t('task.moveToColumn') : t('task.moveToStatus')}
+          value={currentMoveValue}
+          onValueChange={(nextVal) => {
+            if (task.checkedOut) return;
+            if (hasCustomCols && onMoveColumn) {
+              if (nextVal === '__cancelled__') {
+                onMoveStatus(task.id, 'cancelled');
+                return;
+              }
+              const target = customColumns.find((col) => col.id === nextVal);
+              if (target) onMoveColumn(task.id, target);
+              return;
+            }
+            onMoveStatus(task.id, nextVal as TaskStatus);
+          }}
+        >
+          {hasCustomCols
+            ? (
+              <>
+                {customColumns.map((col) => (
+                  <DropdownMenuRadioItem
+                    key={col.id}
+                    value={col.id}
+                    disabled={task.checkedOut}
+                    data-testid={`card-move-column-option-${col.id}`}
+                    className="max-md:min-h-11 text-xs"
+                  >
+                    <span className={`size-2 shrink-0 rounded-full ${COLUMN_COLOR_DOT_CLASS[col.color]}`} aria-hidden="true" />
+                    <span className="truncate">{col.name}</span>
+                  </DropdownMenuRadioItem>
+                ))}
+                <DropdownMenuRadioItem
+                  value="__cancelled__"
+                  disabled={task.checkedOut}
+                  data-testid="card-move-column-option-cancelled"
+                  className="max-md:min-h-11 text-xs"
+                >
+                  <span className={`size-2 shrink-0 rounded-full ${COLUMN_DOT_CLASS.cancelled}`} aria-hidden="true" />
+                  <span className="truncate">{tt('status.cancelled')}</span>
+                </DropdownMenuRadioItem>
+              </>
+            )
+            : TASK_STATUSES.map((st) => (
+                <DropdownMenuRadioItem
+                  key={st}
+                  value={st}
+                  disabled={task.checkedOut}
+                  data-testid={`card-move-status-option-${st}`}
+                  className="max-md:min-h-11 text-xs"
+                >
+                  <span className={`size-2 shrink-0 rounded-full ${COLUMN_DOT_CLASS[st]}`} aria-hidden="true" />
+                  <span className="truncate">{tt(`status.${st}`)}</span>
+                </DropdownMenuRadioItem>
+              ))}
+        </DropdownMenuRadioGroup>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem
+          onClick={() => onRemove(task)}
+          data-testid="task-menu-remove-item"
+          aria-label={t('task.removeFromProjectOf', { title: taskTitleText(task) })}
+          className="max-md:min-h-11 text-destructive focus:text-destructive"
+        >
+          <ProjectIcon name="unlink" className="size-3.5" />
+          <span>{t('task.removeAction')}</span>
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+function ListRowStatusControl({
+  task,
+  customColumns,
+  canEdit,
+  onMoveStatus,
+  onMoveColumn,
+}: {
+  task: ProjectTaskCard;
+  customColumns: readonly ProjectColumn[];
+  canEdit: boolean;
+  onMoveStatus: (taskId: string, nextStatus: TaskStatus) => void;
+  onMoveColumn?: ((taskId: string, column: ProjectColumn) => void) | undefined;
+}) {
+  const t = useTranslations('projects');
+  const tt = useTranslations('tasks');
+  const [open, setOpen] = useState(false);
+  const hasCustomCols = customColumns.length > 0;
+  const resolvedColId = hasCustomCols ? resolveBoardColumnId(customColumns, task) : null;
+  const resolvedCol = resolvedColId ? customColumns.find((c) => c.id === resolvedColId) : undefined;
+  const dotClass = resolvedCol ? COLUMN_COLOR_DOT_CLASS[resolvedCol.color] : COLUMN_DOT_CLASS[task.status];
+  const labelText = resolvedCol ? resolvedCol.name : tt(`status.${task.status}`);
+  const ariaLabel = hasCustomCols
+    ? t('task.changeColumnOf', { title: taskTitleText(task) })
+    : t('task.changeStatusOf', { title: taskTitleText(task) });
+
+  if (!canEdit) {
+    return (
+      <Badge variant={taskStatusVariant(task.status)} className="h-5 shrink-0 gap-1 px-1.5 text-xs">
+        <span className={`size-1.5 shrink-0 rounded-full ${dotClass}`} aria-hidden="true" />
+        <span>{labelText}</span>
+      </Badge>
+    );
+  }
+
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger
+        disabled={task.checkedOut}
+        data-testid="list-row-status-trigger"
+        aria-label={ariaLabel}
+        onClick={(e) => e.stopPropagation()}
+        render={
+          <button
+            type="button"
+            className="grid size-11 shrink-0 place-items-center rounded-md transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50 md:size-6"
+          />
+        }
+      >
+        <span className={`size-2.5 shrink-0 rounded-full ${dotClass}`} aria-hidden="true" />
+      </PopoverTrigger>
+      <PopoverContent
+        align="start"
+        data-testid="list-row-status-popover"
+        aria-label={ariaLabel}
+        className="w-48 p-1"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="space-y-0.5" role="group" aria-label={ariaLabel}>
+          {hasCustomCols && onMoveColumn ? (
+            <>
+              {customColumns.map((col) => {
+                const active = resolvedColId === col.id && task.status !== 'cancelled';
+                return (
+                  <button
+                    key={col.id}
+                    type="button"
+                    aria-pressed={active}
+                    data-testid={`list-column-option-${col.id}`}
+                    onClick={() => {
+                      setOpen(false);
+                      onMoveColumn(task.id, col);
+                    }}
+                    className={`flex min-h-11 w-full items-center justify-between gap-2 rounded-md px-2 text-left text-xs transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-8 ${
+                      active ? 'bg-primary/10 font-medium text-primary' : 'text-foreground hover:bg-muted'
+                    }`}
+                  >
+                    <span className="inline-flex min-w-0 items-center gap-2">
+                      <span className={`size-2 shrink-0 rounded-full ${COLUMN_COLOR_DOT_CLASS[col.color]}`} aria-hidden="true" />
+                      <span className="truncate">{col.name}</span>
+                    </span>
+                    {active && <ProjectIcon name="check" className="size-3.5 shrink-0" />}
+                  </button>
+                );
+              })}
+              <button
+                type="button"
+                aria-pressed={task.status === 'cancelled'}
+                data-testid="list-column-option-cancelled"
+                onClick={() => {
+                  setOpen(false);
+                  onMoveStatus(task.id, 'cancelled');
+                }}
+                className={`flex min-h-11 w-full items-center justify-between gap-2 rounded-md px-2 text-left text-xs transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-8 ${
+                  task.status === 'cancelled' ? 'bg-primary/10 font-medium text-primary' : 'text-foreground hover:bg-muted'
+                }`}
+              >
+                <span className="inline-flex min-w-0 items-center gap-2">
+                  <span className={`size-2 shrink-0 rounded-full ${COLUMN_DOT_CLASS.cancelled}`} aria-hidden="true" />
+                  <span className="truncate">{tt('status.cancelled')}</span>
+                </span>
+                {task.status === 'cancelled' && <ProjectIcon name="check" className="size-3.5 shrink-0" />}
+              </button>
+            </>
+          ) : (
+            TASK_STATUSES.map((st) => {
+              const active = task.status === st;
+              return (
+                <button
+                  key={st}
+                  type="button"
+                  aria-pressed={active}
+                  data-testid={`list-status-option-${st}`}
+                  onClick={() => {
+                    setOpen(false);
+                    onMoveStatus(task.id, st);
+                  }}
+                  className={`flex min-h-11 w-full items-center justify-between gap-2 rounded-md px-2 text-left text-xs transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-8 ${
+                    active ? 'bg-primary/10 font-medium text-primary' : 'text-foreground hover:bg-muted'
+                  }`}
+                >
+                  <span className="inline-flex min-w-0 items-center gap-2">
+                    <span className={`size-2 shrink-0 rounded-full ${COLUMN_DOT_CLASS[st]}`} aria-hidden="true" />
+                    <span className="truncate">{tt(`status.${st}`)}</span>
+                  </span>
+                  {active && <ProjectIcon name="check" className="size-3.5 shrink-0" />}
+                </button>
+              );
+            })
+          )}
+        </div>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
 function TaskBoardCard({
   slug,
   projectId,
@@ -1047,8 +1365,8 @@ function TaskBoardCard({
   onRemove: (task: ProjectTaskCard) => void;
 }) {
   const t = useTranslations('projects');
-  const tt = useTranslations('tasks');
   const [copiedCardBranch, setCopiedCardBranch] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const draggable = canEdit && !task.checkedOut;
   const resolvedColumnId = resolveBoardColumnId(customColumns, task);
   const cardBranchName =
@@ -1105,7 +1423,11 @@ function TaskBoardCard({
                 e.stopPropagation();
                 onToggleSelect(e.shiftKey);
               }}
-              className="grid size-11 shrink-0 place-items-center rounded text-muted-foreground hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-6"
+              className={`grid size-11 shrink-0 place-items-center rounded text-muted-foreground transition-opacity hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-6 ${
+                selected || menuOpen
+                  ? 'opacity-100'
+                  : 'md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 focus-visible:opacity-100'
+              }`}
             >
               <span
                 aria-hidden="true"
@@ -1164,7 +1486,13 @@ function TaskBoardCard({
           </Link>
         </div>
         {canEdit && (
-          <div className="flex shrink-0 items-center gap-0.5">
+          <div
+            className={`flex shrink-0 items-center gap-0.5 transition-opacity ${
+              menuOpen
+                ? 'opacity-100'
+                : 'md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 focus-within:opacity-100'
+            }`}
+          >
             {showReorder && (
               <>
                 <Tooltip>
@@ -1231,14 +1559,19 @@ function TaskBoardCard({
             >
               <ProjectIcon name="edit" className="size-3.5" />
             </button>
-            <button
-              type="button"
-              onClick={() => onRemove(task)}
-              aria-label={t('task.removeFromProjectOf', { title: taskTitleText(task) })}
-              className="grid size-11 place-items-center rounded text-muted-foreground hover:bg-destructive/10 hover:text-destructive focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-7"
-            >
-              <ProjectIcon name="unlink" className="size-3.5" />
-            </button>
+            <TaskCardOverflowMenu
+              task={task}
+              customColumns={customColumns}
+              resolvedColumnId={resolvedColumnId}
+              triggerTestId="task-card-menu-trigger"
+              contentTestId="task-card-menu-content"
+              open={menuOpen}
+              onOpenChange={setMenuOpen}
+              onMoveStatus={onMoveStatus}
+              onMoveColumn={onMoveColumn}
+              onEdit={onEdit}
+              onRemove={onRemove}
+            />
           </div>
         )}
       </div>
@@ -1257,58 +1590,10 @@ function TaskBoardCard({
           cycleName={cycleName}
           parentTitle={parentTitle}
           canEdit={canEdit}
+          hideEmptyMetaUntilHover
           onSetTaskPoints={onSetTaskPoints}
         />
       </div>
-
-      {canEdit && (
-        <div className="mt-2.5 border-t border-border/60 pt-2">
-          {customColumns.length > 0 && onMoveColumn ? (
-            <NativeSelect
-              aria-label={t('task.changeColumnOf', { title: taskTitleText(task) })}
-              data-testid="card-column-switcher"
-              disabled={task.checkedOut}
-              value={task.status === 'cancelled' ? '__cancelled__' : (resolvedColumnId ?? `__unmapped__:${task.status}`)}
-              onChange={(e) => {
-                const next = e.target.value;
-                if (next === '__cancelled__') {
-                  onMoveStatus(task.id, 'cancelled');
-                  return;
-                }
-                const target = customColumns.find((col) => col.id === next);
-                if (target) onMoveColumn(task.id, target);
-              }}
-              className="w-full [&_select]:min-h-11 [&_select]:text-xs"
-            >
-              {resolvedColumnId === null && task.status !== 'cancelled' && (
-                <NativeSelectOption value={`__unmapped__:${task.status}`} disabled>
-                  {tt(`status.${task.status}`)}
-                </NativeSelectOption>
-              )}
-              {customColumns.map((col) => (
-                <NativeSelectOption key={col.id} value={col.id}>
-                  {col.name}
-                </NativeSelectOption>
-              ))}
-              <NativeSelectOption value="__cancelled__">{tt('status.cancelled')}</NativeSelectOption>
-            </NativeSelect>
-          ) : (
-            <NativeSelect
-              aria-label={t('task.changeStatusOf', { title: taskTitleText(task) })}
-              disabled={task.checkedOut}
-              value={task.status}
-              onChange={(e) => onMoveStatus(task.id, e.target.value as TaskStatus)}
-              className="h-8 w-full text-xs"
-            >
-              {TASK_STATUSES.map((st) => (
-                <NativeSelectOption key={st} value={st}>
-                  {tt(`status.${st}`)}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
-          )}
-        </div>
-      )}
     </li>
   );
 }
@@ -1453,6 +1738,10 @@ export function ProjectBoardView({
   onQuickVyTask,
   onEditTask,
   onRemoveTask,
+  isFiltered = false,
+  onOpenAddTask,
+  onOpenVyPropose,
+  onOpenFromTemplate,
 }: {
   slug: string;
   projectId?: string | undefined;
@@ -1506,6 +1795,10 @@ export function ProjectBoardView({
   onQuickVyTask?: ((task: ProjectTaskCard) => void) | undefined;
   onEditTask: (task: ProjectTaskCard) => void;
   onRemoveTask: (taskId: string) => void;
+  isFiltered?: boolean | undefined;
+  onOpenAddTask?: (() => void) | undefined;
+  onOpenVyPropose?: (() => void) | undefined;
+  onOpenFromTemplate?: (() => void) | undefined;
 }) {
   const t = useTranslations('projects');
   const tt = useTranslations('tasks');
@@ -1516,6 +1809,8 @@ export function ProjectBoardView({
   const [overBucketKey, setOverBucketKey] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<{ anchorId: string; place: 'before' | 'after' } | null>(null);
   const [confirmRemove, setConfirmRemove] = useState<ProjectTaskCard | null>(null);
+  const [openListMenuTaskId, setOpenListMenuTaskId] = useState<string | null>(null);
+  const [onboardingQuickAddOpen, setOnboardingQuickAddOpen] = useState(false);
   const [subIssueListMode, setSubIssueListMode] = useState<SubIssueListMode>(defaultSubIssueListMode);
   const [persistedCollapsedCols, togglePersistedCollapsedCol] = useCollapsedBoardColumns(projectId);
   const [localCollapsedCols, setLocalCollapsedCols] = useState<string[]>([]);
@@ -2188,71 +2483,82 @@ export function ProjectBoardView({
     const indentedChild = isChildRow && subIssueListMode === 'grouped';
     const rowSelected = selectedSet.has(task.id);
     const rowKbdActive = activeTaskId === task.id;
+    const rowMenuOpen = openListMenuTaskId === task.id;
+    const resolvedListColId = hasCustomColumns ? resolveBoardColumnId(customColumns, task) : null;
     return (
       <li
         key={task.id}
         data-testid={indentedChild ? 'list-sub-issue-row' : 'project-list-row'}
         data-task-id={task.id}
+        data-task-status={task.status}
         data-kbd-active={rowKbdActive ? 'true' : undefined}
         tabIndex={rowKbdActive ? 0 : -1}
-        className={`flex flex-col gap-2.5 p-3.5 transition-colors hover:bg-muted/30 sm:flex-row sm:items-center sm:justify-between sm:gap-4 ${
+        className={`group flex min-h-11 flex-wrap items-center justify-between gap-2 px-3 py-1.5 transition-colors hover:bg-muted/30 sm:flex-nowrap ${
           indentedChild ? 'border-l-2 border-l-primary/40 bg-muted/10 pl-8' : ''
         } ${rowSelected ? 'bg-primary/5 ring-1 ring-inset ring-primary/50' : ''} ${
           rowKbdActive ? 'ring-2 ring-inset ring-primary' : ''
         }`}
       >
-        <div className="min-w-0 flex-1 space-y-1.5">
-          <div className="flex flex-wrap items-center gap-2">
-            {canEdit && onToggleTaskSelect && (
-              <button
-                type="button"
-                role="checkbox"
-                aria-checked={rowSelected}
-                aria-label={t('softwareMeta.bulk.selectTaskAria', { title: taskTitleText(task) })}
-                data-testid="task-bulk-select"
-                data-task-id={task.id}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onToggleTaskSelect(task.id, {
-                    shiftKey: e.shiftKey,
-                    orderedIds: orderedListIds,
-                  });
-                }}
-                className="grid size-11 shrink-0 place-items-center rounded text-muted-foreground hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-6"
-              >
-                <span
-                  aria-hidden="true"
-                  className={`grid size-4 place-items-center rounded-[4px] border transition-colors ${
-                    rowSelected
-                      ? 'border-primary bg-primary text-primary-foreground'
-                      : 'border-input bg-background'
-                  }`}
-                >
-                  {rowSelected && <span className="text-xs leading-none font-bold">✓</span>}
-                </span>
-              </button>
-            )}
-            {indentedChild && (
-              <ProjectIcon name="cornerDownRight" className="size-3.5 shrink-0 text-muted-foreground" />
-            )}
-            {(() => {
-              const listDotColId = hasCustomColumns ? resolveBoardColumnId(customColumns, task) : null;
-              const listDotCol = listDotColId ? customColumns.find((c) => c.id === listDotColId) : undefined;
-              const dot = listDotCol ? COLUMN_COLOR_DOT_CLASS[listDotCol.color] : COLUMN_DOT_CLASS[task.status];
-              return <span className={`size-2 shrink-0 rounded-full ${dot}`} aria-hidden="true" />;
-            })()}
-            <Link
-              to="/$slug/tasks/$id"
-              params={{ slug, id: task.id }}
-              className="min-w-0 break-words rounded text-sm font-medium text-foreground hover:text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+          {canEdit && onToggleTaskSelect && (
+            <button
+              type="button"
+              role="checkbox"
+              aria-checked={rowSelected}
+              aria-label={t('softwareMeta.bulk.selectTaskAria', { title: taskTitleText(task) })}
+              data-testid="task-bulk-select"
+              data-task-id={task.id}
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleTaskSelect(task.id, {
+                  shiftKey: e.shiftKey,
+                  orderedIds: orderedListIds,
+                });
+              }}
+              className={`grid size-11 shrink-0 place-items-center rounded text-muted-foreground transition-opacity hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-6 ${
+                rowSelected || rowMenuOpen
+                  ? 'opacity-100'
+                  : 'md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 focus-visible:opacity-100'
+              }`}
             >
-              {taskTitleText(task)}
-            </Link>
-            {displayPrefs.properties.id && githubEnabled && task.taskKey && (
-              <Badge variant="outline" className="h-5 px-1.5 font-mono text-xs" data-testid="task-github-key">
-                {task.taskKey}
-              </Badge>
-            )}
+              <span
+                aria-hidden="true"
+                className={`grid size-4 place-items-center rounded-[4px] border transition-colors ${
+                  rowSelected
+                    ? 'border-primary bg-primary text-primary-foreground'
+                    : 'border-input bg-background'
+                }`}
+              >
+                {rowSelected && <span className="text-xs leading-none font-bold">✓</span>}
+              </span>
+            </button>
+          )}
+          {indentedChild && (
+            <ProjectIcon name="cornerDownRight" className="size-3.5 shrink-0 text-muted-foreground" />
+          )}
+          <ListRowStatusControl
+            task={task}
+            customColumns={customColumns}
+            canEdit={canEdit}
+            onMoveStatus={(taskId, nextStatus) => requestMoveStatus(taskId, nextStatus)}
+            onMoveColumn={onMoveColumn ? (taskId, col) => requestMoveColumn(taskId, col) : undefined}
+          />
+          {displayPrefs.properties.id && githubEnabled && task.taskKey && (
+            <Badge variant="outline" className="h-5 shrink-0 px-1.5 font-mono text-xs" data-testid="task-github-key">
+              {task.taskKey}
+            </Badge>
+          )}
+          <Link
+            to="/$slug/tasks/$id"
+            params={{ slug, id: task.id }}
+            className="min-w-0 truncate rounded text-sm font-medium text-foreground hover:text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+          >
+            {taskTitleText(task)}
+          </Link>
+        </div>
+
+        <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5 max-sm:w-full max-sm:justify-between sm:flex-nowrap">
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs text-muted-foreground sm:flex-nowrap">
             {task.tainted && (
               <Tooltip>
                 <TooltipTrigger render={<Badge variant="warning" className="h-5 px-1.5 text-xs" />}>
@@ -2300,6 +2606,7 @@ export function ProjectBoardView({
               canEdit={canEdit}
               parentTitle={parentTitle}
               displayPrefs={displayPrefs}
+              hideEmptyMetaUntilHover
             />
             <StoryPointsChip
               task={task}
@@ -2307,8 +2614,6 @@ export function ProjectBoardView({
               canEdit={canEdit}
               onSetTaskPoints={onSetTaskPoints}
             />
-          </div>
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
             {displayPrefs.properties.assignee && (
               <InlineAssigneeEditor task={task} seats={seats} canEdit={canEdit} variant="list" />
             )}
@@ -2321,7 +2626,7 @@ export function ProjectBoardView({
             {task.commentCount > 0 && (
               <span className="inline-flex items-center gap-1 tabular-nums">
                 <NavIcon name="comments" className="size-3.5" />
-                <span>{t('task.commentsCount', { count: String(task.commentCount) })}</span>
+                <span>{task.commentCount}</span>
               </span>
             )}
             {githubEnabled && displayPrefs.properties.github && (task.githubLinkCount ?? 0) > 0 && (
@@ -2363,10 +2668,8 @@ export function ProjectBoardView({
                 );
               })()
             )}
-          </div>
-          {displayPrefs.properties.customFields && activeCustomFields.length > 0 && (
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 pt-0.5 text-xs">
-              {activeCustomFields.map((cf) => {
+            {displayPrefs.properties.customFields &&
+              activeCustomFields.map((cf) => {
                 const val = (task.customFields ?? []).find((item) => item.fieldId === cf.id);
                 return (
                   <ProjectListInlineCustomFieldCell
@@ -2383,66 +2686,16 @@ export function ProjectBoardView({
                   />
                 );
               })}
-            </div>
-          )}
-        </div>
+          </div>
 
-        <div className="flex flex-wrap items-center gap-2 sm:shrink-0">
-          {(() => {
-            const listColId = hasCustomColumns ? resolveBoardColumnId(customColumns, task) : null;
-            const listCol = listColId ? customColumns.find((c) => c.id === listColId) : undefined;
-            if (canEdit) {
-              if (hasCustomColumns && onMoveColumn) {
-                return (
-                  <NativeSelect
-                    aria-label={t('task.changeColumnOf', { title: taskTitleText(task) })}
-                    disabled={task.checkedOut}
-                    value={task.status === 'cancelled' ? '__cancelled__' : (listColId ?? `__unmapped__:${task.status}`)}
-                    onChange={(e) => {
-                      const nextVal = e.target.value;
-                      if (nextVal === '__cancelled__') {
-                        requestMoveStatus(task.id, 'cancelled');
-                        return;
-                      }
-                      const target = customColumns.find((col) => col.id === nextVal);
-                      if (target) requestMoveColumn(task.id, target);
-                    }}
-                    className="min-w-36 [&_select]:min-h-11 [&_select]:text-xs"
-                  >
-                    {listColId === null && task.status !== 'cancelled' && (
-                      <NativeSelectOption value={`__unmapped__:${task.status}`} disabled>
-                        {tt(`status.${task.status}`)}
-                      </NativeSelectOption>
-                    )}
-                    {customColumns.map((col) => (
-                      <NativeSelectOption key={col.id} value={col.id}>
-                        {col.name}
-                      </NativeSelectOption>
-                    ))}
-                    <NativeSelectOption value="__cancelled__">{tt('status.cancelled')}</NativeSelectOption>
-                  </NativeSelect>
-                );
-              }
-              return (
-                <NativeSelect
-                  aria-label={t('task.changeStatusOf', { title: taskTitleText(task) })}
-                  disabled={task.checkedOut}
-                  value={task.status}
-                  onChange={(e) => requestMoveStatus(task.id, e.target.value as TaskStatus)}
-                  className="h-10 min-w-32 text-xs sm:h-8"
-                >
-                  {TASK_STATUSES.map((st) => (
-                    <NativeSelectOption key={st} value={st}>
-                      {tt(`status.${st}`)}
-                    </NativeSelectOption>
-                  ))}
-                </NativeSelect>
-              );
-            }
-            return <Badge variant={taskStatusVariant(task.status)}>{listCol ? listCol.name : tt(`status.${task.status}`)}</Badge>;
-          })()}
           {canEdit && (
-            <div className="flex items-center gap-1">
+            <div
+              className={`flex shrink-0 items-center gap-0.5 transition-opacity ${
+                rowMenuOpen
+                  ? 'opacity-100'
+                  : 'md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 focus-within:opacity-100'
+              }`}
+            >
               {showReorder && (
                 <>
                   <Tooltip>
@@ -2461,10 +2714,11 @@ export function ProjectBoardView({
                               onReorderTask(task.id, { place: 'before', anchorId: prev.id });
                             }
                           }}
+                          className="size-11 p-0 md:size-7"
                         />
                       }
                     >
-                      <ProjectIcon name="arrowUp" />
+                      <ProjectIcon name="arrowUp" className="size-3.5" />
                     </TooltipTrigger>
                     <TooltipContent>{customSortActive ? t('task.reorderDisabledBySort') : t('task.moveUp')}</TooltipContent>
                   </Tooltip>
@@ -2484,58 +2738,43 @@ export function ProjectBoardView({
                               onReorderTask(task.id, { place: 'after', anchorId: next.id });
                             }
                           }}
+                          className="size-11 p-0 md:size-7"
                         />
                       }
                     >
-                      <ProjectIcon name="arrowDown" />
+                      <ProjectIcon name="arrowDown" className="size-3.5" />
                     </TooltipTrigger>
                     <TooltipContent>{customSortActive ? t('task.reorderDisabledBySort') : t('task.moveDown')}</TooltipContent>
                   </Tooltip>
                 </>
               )}
-              {onQuickVyTask && (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  aria-label={t('workToolbar.quickVyTaskAria', { title: taskTitleText(task) })}
-                  data-testid="task-quick-vy-button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onQuickVyTask(task);
-                  }}
-                  className="max-sm:min-h-11 max-sm:min-w-11 text-primary hover:bg-primary/10 hover:text-primary"
-                >
-                  <ProjectIcon name="sparkles" />
-                  <span className="sr-only sm:not-sr-only">{t('workToolbar.vyLabel')}</span>
-                </Button>
-              )}
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                aria-label={t('task.editTaskOf', { title: taskTitleText(task) })}
-                onClick={() => onEditTask(task)}
-              >
-                <ProjectIcon name="edit" />
-                <span className="sr-only sm:not-sr-only">{t('task.editAction')}</span>
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                aria-label={t('task.removeFromProjectOf', { title: taskTitleText(task) })}
-                onClick={() => setConfirmRemove(task)}
-              >
-                <ProjectIcon name="unlink" />
-                <span className="sr-only sm:not-sr-only">{t('task.removeAction')}</span>
-              </Button>
+              <TaskCardOverflowMenu
+                task={task}
+                customColumns={customColumns}
+                resolvedColumnId={resolvedListColId}
+                triggerTestId="list-row-menu-trigger"
+                contentTestId="list-row-menu-content"
+                includeVyItem
+                open={rowMenuOpen}
+                onOpenChange={(nextOpen) => setOpenListMenuTaskId(nextOpen ? task.id : null)}
+                onMoveStatus={(taskId, nextStatus) => requestMoveStatus(taskId, nextStatus)}
+                onMoveColumn={onMoveColumn ? (taskId, col) => requestMoveColumn(taskId, col) : undefined}
+                onEdit={onEditTask}
+                onQuickVy={onQuickVyTask}
+                onRemove={setConfirmRemove}
+              />
             </div>
           )}
         </div>
       </li>
     );
   };
+
+  const showOnboardingCanvas =
+    tasks.length === 0 &&
+    !isFiltered &&
+    (view === 'board' || view === 'list') &&
+    displayPrefs.showEmptyCols;
 
   return (
     <>
@@ -2591,7 +2830,80 @@ export function ProjectBoardView({
         </p>
       )}
 
-      {view === 'board' ? (
+      {showOnboardingCanvas ? (
+        canEdit ? (
+          <div
+            data-testid="project-empty-onboarding"
+            className="mx-auto my-6 flex max-w-xl flex-col items-center justify-center gap-4 rounded-xl border border-border bg-card px-6 py-12 text-center"
+          >
+            <div className="flex size-11 items-center justify-center rounded-full border border-border bg-muted/50 text-primary">
+              <ProjectIcon name="board" className="size-5" />
+            </div>
+            <div className="space-y-1.5">
+              <h2 className="text-base font-semibold text-foreground">{t('board.emptyCanvasTitle')}</h2>
+              <p className="text-xs leading-relaxed text-muted-foreground">{t('board.emptyCanvasHint')}</p>
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                data-testid="empty-onboarding-add-task"
+                onClick={() => {
+                  if (onOpenAddTask) onOpenAddTask();
+                  else setOnboardingQuickAddOpen((prev) => !prev);
+                }}
+                className="min-h-11 gap-1.5 px-3.5 text-xs md:min-h-9"
+              >
+                <ProjectIcon name="plus" className="size-3.5" />
+                <span>{t('board.emptyCanvasAddTask')}</span>
+              </Button>
+              {onOpenVyPropose && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  data-testid="empty-onboarding-vy-propose"
+                  onClick={onOpenVyPropose}
+                  className="min-h-11 gap-1.5 px-3.5 text-xs md:min-h-9"
+                >
+                  <ProjectIcon name="sparkles" className="size-3.5 text-primary" />
+                  <span>{t('board.emptyCanvasVyPropose')}</span>
+                </Button>
+              )}
+              {onOpenFromTemplate && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  data-testid="empty-onboarding-template"
+                  onClick={onOpenFromTemplate}
+                  className="min-h-11 gap-1.5 px-3.5 text-xs md:min-h-9"
+                >
+                  <ProjectIcon name="template" className="size-3.5" />
+                  <span>{t('board.emptyCanvasFromTemplate')}</span>
+                </Button>
+              )}
+            </div>
+            {onboardingQuickAddOpen && !onOpenAddTask && (
+              <div className="w-full max-w-md pt-2 text-left">
+                <QuickAddTask
+                  slug={slug}
+                  projectId={projectId}
+                  status="todo"
+                  seats={seats}
+                  labels={labels}
+                  milestones={milestones}
+                  issueTemplates={issueTemplates}
+                  busy={creatingTask}
+                  onCreate={onCreateTask}
+                />
+              </div>
+            )}
+          </div>
+        ) : (
+          <Empty title={t('detail.emptyBoard')} hint={t('detail.emptyBoardHint')} />
+        )
+      ) : view === 'board' ? (
         swimlaneBy !== 'none' ? (
           boardSwimlanes.length === 0 ? (
             <div

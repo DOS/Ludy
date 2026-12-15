@@ -107,6 +107,7 @@ test('async project comms end-to-end: channel, thread, reply, react, convert-to-
 
   // 5) Toggle 👍 quick reaction on the first message
   const firstMessage = messageArticles.nth(0);
+  await firstMessage.hover();
   await firstMessage.locator('[data-testid^="comms-react-toggle-"]').click();
   await firstMessage.locator('[data-testid^="comms-quick-react-"][data-testid$="-👍"]').click();
   const thumbsReaction = firstMessage.locator('[data-testid^="comms-reaction-"][data-testid$="-👍"]');
@@ -114,11 +115,13 @@ test('async project comms end-to-end: channel, thread, reply, react, convert-to-
   await expect(thumbsReaction).toHaveAttribute('aria-pressed', 'true');
 
   // 6) 1-click convert first message to task
+  await firstMessage.hover();
   await firstMessage.locator('[data-testid^="comms-convert-task-"]').click();
   await expect(page.getByTestId('comms-thread-linked-task')).toBeVisible();
   await expect(firstMessage.locator('[data-testid^="comms-message-linked-task-"]')).toBeVisible();
 
   // 7) Run @Vy Thread Digest & approve 1 suggested task
+  await page.getByTestId('comms-vy-menu-trigger').click();
   await page.getByTestId('comms-thread-digest-button').click();
   const digestPanel = page.getByTestId('comms-digest-panel');
   await expect(digestPanel).toBeVisible();

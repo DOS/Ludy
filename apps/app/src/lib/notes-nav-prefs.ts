@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Per-user Notes workspace preferences and sidebar navigation sync (Wave 14D Slice 1, #6953, DESIGN.md §3.8):
-// Persists Focus Mode (hides Note List + Right Inspector), collapsible Right Inspector (defaults open on desktop),
+// Persists Focus Mode (hides Note List + Right Inspector), collapsible Right Inspector (defaults closed),
 // and nested Notes sidebar expansion. Every window listener/event/storage access is guarded for SSR and JSDOM stubs.
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 
@@ -92,11 +92,11 @@ export function useNotesFocusMode(): readonly [boolean, (enabled: boolean) => vo
 }
 
 export function getNotesInspectorOpen(): boolean {
-  if (!canUseStorage()) return true;
+  if (!canUseStorage()) return false;
   try {
-    return window.localStorage.getItem(NOTES_INSPECTOR_OPEN_STORAGE_KEY) !== 'false';
+    return window.localStorage.getItem(NOTES_INSPECTOR_OPEN_STORAGE_KEY) === 'true';
   } catch {
-    return true;
+    return false;
   }
 }
 
@@ -112,7 +112,7 @@ export function setNotesInspectorOpen(open: boolean): void {
 }
 
 export function useNotesInspectorOpen(): readonly [boolean, (open: boolean) => void] {
-  const open = useSyncExternalStore(subscribePrefs, getNotesInspectorOpen, getServerTrue);
+  const open = useSyncExternalStore(subscribePrefs, getNotesInspectorOpen, getServerFalse);
   const update = useCallback((next: boolean) => {
     setNotesInspectorOpen(next);
   }, []);

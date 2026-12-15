@@ -49,6 +49,8 @@ const state = vi.hoisted(() => ({
   chartPositions: [] as Array<{ id: string; title: string; status: string }>,
   acceptCalls: [] as Array<Record<string, unknown>>,
   acceptHandler: null as null | ((input: Record<string, unknown>) => Promise<{ itemId: string; taskId: string }>),
+  dismissCalls: [] as Array<Record<string, unknown>>,
+  dismissHandler: null as null | ((input: Record<string, unknown>) => Promise<{ itemId: string; dismissed: true }>),
   assigneeStatus: { enabled: true } as { enabled: boolean } | null,
   assigneeSuggestCalls: [] as Array<{ itemId: string }>,
   assigneeSuggestHandler: null as null | ((input: { itemId: string }) => Promise<AssigneeAnswer>),
@@ -64,6 +66,32 @@ const state = vi.hoisted(() => ({
 vi.mock('../src/lib/auth.ts', () => ({
   getConfig: () => ({ modules: state.modules, aiEnabled: true }),
 }));
+
+vi.mock('@ludy/ui/components/checkbox', async () => {
+  const { createElement } = await import('react');
+  return {
+    Checkbox: ({
+      checked,
+      disabled,
+      onCheckedChange,
+      ...rest
+    }: Record<string, unknown> & {
+      checked?: boolean;
+      disabled?: boolean;
+      onCheckedChange?: (next: boolean) => void;
+    }) =>
+      createElement('button', {
+        type: 'button',
+        role: 'checkbox',
+        'aria-checked': String(Boolean(checked)),
+        disabled: Boolean(disabled),
+        onClick: () => {
+          if (!disabled) onCheckedChange?.(!checked);
+        },
+        ...rest,
+      }),
+  };
+});
 
 vi.mock('@ludy/ui/components/dialog', async () => {
   const { cloneElement, createContext, createElement, isValidElement, useContext, useState } = await import('react');
@@ -306,6 +334,12 @@ vi.mock('../src/lib/api.ts', async () => {
               if (state.acceptHandler) return state.acceptHandler(payload);
               return { itemId: String(payload.itemId ?? ''), taskId: '55555555-5555-4555-8555-555555555555' };
             }
+            if (route === 'meetings.actionItems.dismiss') {
+              const payload = input ?? {};
+              state.dismissCalls.push(payload);
+              if (state.dismissHandler) return state.dismissHandler(payload);
+              return { itemId: String(payload.itemId ?? ''), dismissed: true as const };
+            }
             if (route === 'meetings.openFocus.pick') {
               state.focusCalls.push(input ?? {});
               if (state.focusHandler) return state.focusHandler();
@@ -355,6 +389,9 @@ const {
   canTurnNext,
   groupOpenActionsByMeeting,
   groupOpenActionsByOwner,
+  isBulkDismissEligible,
+  isSkippableBulkAcceptError,
+  isSkippableBulkDismissError,
   meetingOpenAgendaTitles,
   openActionsInput,
 } = await import('../src/components/meeting-open-actions.tsx');
@@ -461,6 +498,8 @@ describe('MeetingOpenActions (#8773)', () => {
     ];
     state.acceptCalls = [];
     state.acceptHandler = null;
+    state.dismissCalls = [];
+    state.dismissHandler = null;
     state.assigneeStatus = { enabled: true };
     state.assigneeSuggestCalls = [];
     state.assigneeSuggestHandler = null;
@@ -1850,5 +1889,246 @@ describe('MeetingOpenActions (#8773)', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('gating & pure helpers restrict bulk dismiss to unaccepted recorder rows (#9022)', () => {
+    const base: OpenActionItemRow = {
+      id: '00000000-0000-4000-8000-000000000951',
+      meetingId: MEETING_ID_1,
+      meetingTitle: 'Họp giao ban',
+      heldAt: '2026-12-01T02:00:00.000Z',
+      title: 'Gửi biên bản',
+      who: '',
+      whoUserId: null,
+      assigneeSeat: null,
+      when: '',
+      whenDate: null,
+      overdue: false,
+      assigned: false,
+      flags: [],
+      clean: false,
+      taskStatus: null,
+      links: [],
+      isRecorder: true,
+    };
+    expect(isBulkDismissEligible(base)).toBe(true);
+    expect(isBulkDismissEligible({ ...base, isRecorder: false })).toBe(false);
+    expect(isBulkDismissEligible({ ...base, assigned: true })).toBe(false);
+    expect(isBulkDismissEligible({ ...base, isRecorder: false, assigned: true })).toBe(false);
+
+    expect(isSkippableBulkDismissError({ code: 'ACTION_ITEM_DISMISSED' })).toBe(true);
+    expect(isSkippableBulkDismissError({ code: 'ACTION_ITEM_ACCEPTED' })).toBe(true);
+    expect(isSkippableBulkDismissError({ code: 'ACTION_ITEM_NOT_FOUND' })).toBe(true);
+    expect(isSkippableBulkDismissError({ code: 'DRAFT_STALE' })).toBe(true);
+    expect(isSkippableBulkDismissError({ code: 'FORBIDDEN' })).toBe(false);
+    expect(isSkippableBulkAcceptError({ code: 'ACTION_ITEM_DISMISSED' })).toBe(true);
+  });
+
+  it('supports non-destructive bulk dismiss for eligible recorder rows with ConfirmDialog, 44px touch targets, VI+EN i18n, partial-conflict handling, and AI off (#9022)', async () => {
+    const idRecOpenClean1 = '00000000-0000-4000-8000-000000000a01';
+    const idRecOpenClean2 = '00000000-0000-4000-8000-000000000a02';
+    const idRecAssigned = '00000000-0000-4000-8000-000000000a03';
+    const idOtherOpen = '00000000-0000-4000-8000-000000000a04';
+
+    const makeRow = (over: Partial<OpenActionItemRow> & { id: string; title: string }): OpenActionItemRow => ({
+      meetingId: MEETING_ID_1,
+      meetingTitle: 'Họp tuần 4',
+      heldAt: '2026-12-01T02:00:00.000Z',
+      who: 'Lan',
+      whoUserId: USER_LAN,
+      assigneeSeat: null,
+      when: '20/12',
+      whenDate: '2026-12-20',
+      overdue: false,
+      assigned: false,
+      flags: [],
+      clean: true,
+      taskStatus: null,
+      links: [],
+      positions: [SEAT_LAN],
+      updatedAt: '2026-12-01T02:00:00.000Z',
+      isRecorder: true,
+      ...over,
+    });
+
+    const rows: OpenActionItemRow[] = [
+      makeRow({ id: idRecOpenClean1, title: 'Việc ghi 1' }),
+      makeRow({ id: idRecOpenClean2, title: 'Việc ghi 2' }),
+      makeRow({ id: idRecAssigned, title: 'Việc đã nhận', assigned: true, clean: false, taskStatus: 'todo', positions: [] }),
+      makeRow({ id: idOtherOpen, title: 'Việc người khác ghi', isRecorder: false, meetingId: MEETING_ID_2 }),
+    ];
+
+    state.aiMeter = { ...OK_METER, aiOn: false, state: 'none', percent: null };
+    state.openHandler = async () => ({
+      ...SAMPLE_RESPONSE,
+      rows,
+      totalOpen: 4,
+      overdueCount: 0,
+    });
+
+    const viContainer = await mountOpenActions('vi');
+    await waitUntil(() => viContainer.querySelectorAll('[data-testid="open-action-select"]').length === 2, 'only 2 eligible checkboxes');
+
+    // Only unaccepted recorder rows render checkboxes, never accepted or non-recorder rows.
+    const boxes = viContainer.querySelectorAll('[data-testid="open-action-select"]');
+    expect(boxes.map((b) => b.getAttribute('data-item-id'))).toEqual([idRecOpenClean1, idRecOpenClean2]);
+    for (const box of boxes) {
+      expect(box.parentNode?.className).toContain('max-md:min-h-11');
+      expect(box.parentNode?.className).toContain('max-md:min-w-11');
+    }
+
+    // Both bulk-accept and select-all-dismiss appear; bulk-dismiss stays hidden until at least one item is ticked.
+    expect(viContainer.querySelector('[data-testid="open-actions-bulk-accept"]')).not.toBeNull();
+    expect(viContainer.querySelector('[data-testid="open-actions-select-all-dismiss"]')).not.toBeNull();
+    expect(viContainer.querySelector('[data-testid="open-actions-bulk-dismiss"]')).toBeNull();
+
+    // Tick the two eligible rows one by one.
+    await act(async () => {
+      if (boxes[0]) clickNode(boxes[0]);
+      await flushAsync();
+    });
+    const bulkDismissBtn1 = viContainer.querySelector('[data-testid="open-actions-bulk-dismiss"]');
+    expect(bulkDismissBtn1?.textContent).toBe('Bỏ qua 1 việc');
+    expect(bulkDismissBtn1?.className).toContain('max-md:min-h-11');
+
+    await act(async () => {
+      if (boxes[1]) clickNode(boxes[1]);
+      await flushAsync();
+    });
+    const bulkDismissBtn2 = viContainer.querySelector('[data-testid="open-actions-bulk-dismiss"]');
+    expect(bulkDismissBtn2?.textContent).toBe('Bỏ qua 2 việc');
+
+    // Open ConfirmDialog and cancel -> 0 RPC calls.
+    await act(async () => {
+      if (bulkDismissBtn2) clickNode(bulkDismissBtn2);
+      await flushAsync();
+    });
+    expect(viContainer.querySelector('[data-testid="confirm-dialog-title"]')?.textContent).toBe('Bỏ qua 2 việc cần làm?');
+    expect(viContainer.querySelector('[data-testid="confirm-dialog-description"]')?.textContent).toContain('Ẩn 2 việc khỏi Việc tồn đọng');
+    expect(viContainer.querySelector('[data-testid="confirm-dialog-description"]')?.textContent).toContain('biên bản họp');
+    await act(async () => {
+      const cancelBtn = viContainer.querySelector('[data-testid="confirm-dialog-cancel"]');
+      if (cancelBtn) clickNode(cancelBtn);
+      await flushAsync();
+    });
+    expect(state.dismissCalls).toEqual([]);
+    expect(viContainer.querySelector('[data-testid="confirm-dialog-content"]')).toBeNull();
+
+    // Re-open ConfirmDialog and confirm -> sequential RPCs, toast, invalidation, selection cleared.
+    const openCallsBefore = state.openCalls.length;
+    await act(async () => {
+      const trigger = viContainer.querySelector('[data-testid="open-actions-bulk-dismiss"]');
+      if (trigger) clickNode(trigger);
+      await flushAsync();
+    });
+    await act(async () => {
+      const confirmBtn = viContainer.querySelector('[data-testid="confirm-dialog-confirm"]');
+      if (confirmBtn) clickNode(confirmBtn);
+      await flushAsync();
+    });
+    expect(state.dismissCalls).toEqual([
+      { itemId: idRecOpenClean1, confirmed: true },
+      { itemId: idRecOpenClean2, confirmed: true },
+    ]);
+    await waitUntil(() => state.openCalls.length > openCallsBefore, 'openList invalidated after dismiss');
+    expect(currentToasts().at(-1)).toMatchObject({
+      tone: 'success',
+      message: 'Đã bỏ qua 2 việc khỏi Việc tồn đọng.',
+    });
+    expect(viContainer.querySelector('[data-testid="open-actions-bulk-dismiss"]')).toBeNull();
+    await domHarness.teardownScopedDom();
+
+    // Viewer role hides all dismiss checkboxes and buttons even when rows mock isRecorder: true.
+    state.queryClient.clear();
+    state.orgRole = 'viewer';
+    const viewerContainer = await mountOpenActions('vi');
+    await waitUntil(() => viewerContainer.querySelectorAll('[data-testid="open-action-card"]').length === 4, '4 viewer cards');
+    expect(viewerContainer.querySelectorAll('[data-testid="open-action-select"]')).toHaveLength(0);
+    expect(viewerContainer.querySelector('[data-testid="open-actions-select-all-dismiss"]')).toBeNull();
+    expect(viewerContainer.querySelector('[data-testid="open-actions-bulk-dismiss"]')).toBeNull();
+    await domHarness.teardownScopedDom();
+
+    // English locale + select-all + partial conflict handling + fatal stop on error.
+    state.queryClient.clear();
+    state.orgRole = 'member';
+    state.dismissCalls = [];
+    for (const item of currentToasts()) dismissToast(item.id);
+    const idC = '00000000-0000-4000-8000-000000000a05';
+    state.openHandler = async () => ({
+      ...SAMPLE_RESPONSE,
+      rows: [
+        makeRow({ id: idRecOpenClean1, title: 'Dismiss 1' }),
+        makeRow({ id: idRecOpenClean2, title: 'Already handled 2' }),
+        makeRow({ id: idC, title: 'Dismiss 3' }),
+      ],
+      totalOpen: 3,
+      overdueCount: 0,
+    });
+    state.dismissHandler = async (payload) => {
+      if (payload.itemId === idRecOpenClean2) {
+        throw Object.assign(new Error('already accepted'), { code: 'ACTION_ITEM_ACCEPTED' });
+      }
+      return { itemId: String(payload.itemId), dismissed: true as const };
+    };
+    const enContainer = await mountOpenActions('en');
+    await waitUntil(() => enContainer.querySelector('[data-testid="open-actions-select-all-dismiss"]') !== null, 'en select all');
+    await act(async () => {
+      const selAll = enContainer.querySelector('[data-testid="open-actions-select-all-dismiss"]');
+      if (selAll) clickNode(selAll);
+      await flushAsync();
+    });
+    expect(enContainer.querySelector('[data-testid="open-actions-bulk-dismiss"]')?.textContent).toBe('Dismiss 3 items');
+    await act(async () => {
+      const trigger = enContainer.querySelector('[data-testid="open-actions-bulk-dismiss"]');
+      if (trigger) clickNode(trigger);
+      await flushAsync();
+    });
+    expect(enContainer.querySelector('[data-testid="confirm-dialog-title"]')?.textContent).toBe('Dismiss 3 action items?');
+    expect(enContainer.querySelector('[data-testid="confirm-dialog-description"]')?.textContent).toContain('Meeting minutes and created tasks stay');
+    await act(async () => {
+      const confirmBtn = enContainer.querySelector('[data-testid="confirm-dialog-confirm"]');
+      if (confirmBtn) clickNode(confirmBtn);
+      await flushAsync();
+    });
+    expect(state.dismissCalls.map((c) => c.itemId)).toEqual([idRecOpenClean1, idRecOpenClean2, idC]);
+    expect(currentToasts().at(-1)).toMatchObject({
+      tone: 'success',
+      message: 'Dismissed 2, skipped 1 changed items.',
+    });
+    await domHarness.teardownScopedDom();
+
+    // Fatal FORBIDDEN stops subsequent calls and exposes bulk error.
+    state.queryClient.clear();
+    state.dismissCalls = [];
+    for (const item of currentToasts()) dismissToast(item.id);
+    state.dismissHandler = async (payload) => {
+      if (payload.itemId === idRecOpenClean2) {
+        throw Object.assign(new Error('Only the meeting recorder can dismiss its action items'), { code: 'FORBIDDEN' });
+      }
+      return { itemId: String(payload.itemId), dismissed: true as const };
+    };
+    const fatalContainer = await mountOpenActions('en');
+    await waitUntil(() => fatalContainer.querySelector('[data-testid="open-actions-select-all-dismiss"]') !== null, 'fatal select all');
+    await act(async () => {
+      const selAll = fatalContainer.querySelector('[data-testid="open-actions-select-all-dismiss"]');
+      if (selAll) clickNode(selAll);
+      await flushAsync();
+    });
+    await act(async () => {
+      const trigger = fatalContainer.querySelector('[data-testid="open-actions-bulk-dismiss"]');
+      if (trigger) clickNode(trigger);
+      await flushAsync();
+    });
+    await act(async () => {
+      const confirmBtn = fatalContainer.querySelector('[data-testid="confirm-dialog-confirm"]');
+      if (confirmBtn) clickNode(confirmBtn);
+      await flushAsync();
+    });
+    expect(state.dismissCalls.map((c) => c.itemId)).toEqual([idRecOpenClean1, idRecOpenClean2]);
+    expect(fatalContainer.querySelector('[data-testid="open-actions-bulk-error"]')).not.toBeNull();
+    expect(currentToasts().at(-1)).toMatchObject({
+      tone: 'error',
+      message: 'Dismissed 1; stopped on error.',
+    });
   });
 });

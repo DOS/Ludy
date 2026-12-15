@@ -77,8 +77,14 @@ test('solo owner creates a project, adds 5 tasks, drags one to Done, works keybo
   const projectUrl = new URL(page.url()).pathname;
 
   await test.step('quick-add 5 tasks into Cần làm', async () => {
+    await expect(page.getByTestId('project-empty-onboarding')).toBeVisible();
+    await page.getByTestId('empty-onboarding-add-task').click();
+    const addDialog = page.getByTestId('project-header-add-task-dialog');
+    await addDialog.getByTestId('project-header-add-task-title').fill('Việc dự án 1');
+    await addDialog.getByTestId('project-header-add-task-submit').click();
+    await expect(addDialog).toBeHidden();
     await expect(page.getByTestId('project-board')).toBeVisible();
-    for (let i = 1; i <= 5; i++) {
+    for (let i = 2; i <= 5; i++) {
       await page.getByTestId('quick-add-todo').click();
       const form = page.getByTestId('quick-add-form-todo');
       await form.getByLabel('Tên việc').fill(`Việc dự án ${i}`);
@@ -89,7 +95,7 @@ test('solo owner creates a project, adds 5 tasks, drags one to Done, works keybo
     await expect(todoCards).toHaveCount(5);
   });
 
-  await test.step('drag task 1 to Xong (done) and move task 2 with keyboard select', async () => {
+  await test.step('drag task 1 to Xong (done) and move task 2 via card overflow menu', async () => {
     const todoCol = page.locator('[data-testid="project-column"][data-status="todo"]');
     const inProgressCol = page.locator('[data-testid="project-column"][data-status="in_progress"]');
     const doneCol = page.locator('[data-testid="project-column"][data-status="done"]');
@@ -99,10 +105,11 @@ test('solo owner creates a project, adds 5 tasks, drags one to Done, works keybo
     await expect(doneCol.locator('[data-testid="project-task-card"]', { hasText: 'Việc dự án 1' })).toBeVisible();
     await expect(todoCol.locator('[data-testid="project-task-card"]')).toHaveCount(4);
 
-    // Move task 2 using focused NativeSelect.
-    const statusSelect = todoCol.getByLabel('Đổi trạng thái cho Việc dự án 2');
-    await statusSelect.focus();
-    await statusSelect.selectOption('in_progress');
+    // Move task 2 via card "..." overflow menu.
+    const card2 = todoCol.locator('[data-testid="project-task-card"]', { hasText: 'Việc dự án 2' });
+    await card2.getByTestId('task-card-menu-trigger').click();
+    await expect(page.getByTestId('card-move-status-option-in_progress')).toBeVisible();
+    await page.getByTestId('card-move-status-option-in_progress').click();
     await expect(inProgressCol.locator('[data-testid="project-task-card"]', { hasText: 'Việc dự án 2' })).toBeVisible();
 
     // Reload and verify persisted backend state.
@@ -253,7 +260,8 @@ test('solo owner creates a project, adds 5 tasks, drags one to Done, works keybo
     expect(problems).toEqual([]);
 
     // FormPanel Sheet spans full width on 360px phone with >= 44px footer touch targets.
-    await page.getByRole('button', { name: 'Sửa Việc dự án 3' }).click();
+    await page.locator('[data-testid="project-list-row"]', { hasText: 'Việc dự án 3' }).getByTestId('list-row-menu-trigger').click();
+    await page.getByRole('menuitem', { name: 'Sửa Việc dự án 3' }).click();
     const mobilePanel = page.getByTestId('edit-project-task-dialog');
     await expect(mobilePanel).toBeVisible();
     const panelBox = await mobilePanel.boundingBox();

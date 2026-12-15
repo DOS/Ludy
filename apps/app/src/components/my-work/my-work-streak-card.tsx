@@ -12,9 +12,10 @@ export interface MyWorkStreakCardProps {
   readonly summary: WeeklyStreakSummary;
   readonly today: string;
   readonly locale: Locale;
+  readonly embedded?: boolean | undefined;
 }
 
-export function MyWorkStreakCard({ summary, today, locale }: MyWorkStreakCardProps) {
+export function MyWorkStreakCard({ summary, today, locale, embedded = false }: MyWorkStreakCardProps) {
   const t = useTranslations('myWork.streak');
   const maxDayCount = Math.max(1, ...summary.days.map((d) => d.count));
 
@@ -22,7 +23,11 @@ export function MyWorkStreakCard({ summary, today, locale }: MyWorkStreakCardPro
     <section
       aria-label={t('regionLabel')}
       data-testid="my-work-streak-card"
-      className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card px-3 py-2"
+      className={cn(
+        embedded
+          ? 'flex flex-col gap-2.5'
+          : 'flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card px-3 py-2',
+      )}
     >
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-xs font-semibold text-foreground">{t('title')}</span>

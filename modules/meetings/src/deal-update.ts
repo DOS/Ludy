@@ -65,6 +65,7 @@ async function publishedMinutes(
     .executeTakeFirst();
   const items = await trx
     .selectFrom('ludy_meetings.action_item')
+    .where('status', '=', 'suggested')
     .where('task_id', 'is', null)
     .select(['id', 'title', 'who_drafted', 'when_drafted', sql<string | null>`when_parsed::text`.as('when_parsed'), 'updated_at'])
     .where('org_id', '=', orgId)

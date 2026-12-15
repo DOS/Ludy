@@ -5,6 +5,8 @@ import {
   allowlistedFetch,
   ConnectorError,
   FacebookPageConnector,
+  FacebookPagePublisher,
+  fetchFacebookPageAvatarUrl,
   Graph,
   GraphError,
   META_BUC_MAX_RETRY_MINUTES,
@@ -204,9 +206,98 @@ describe('FacebookPageConnector', () => {
     ]);
   });
 
+  it('defers webhook subscription during exchange when deferSubscribe is true, and subscribes only selected Pages via subscribe() (#9012)', async () => {
+    const deferred = graphFake({
+      ...happy,
+      '/v24.0/me/permissions': {
+        body: {
+          data: [
+            { permission: 'pages_show_list', status: 'granted' },
+            { permission: 'pages_manage_posts', status: 'granted' },
+            { permission: 'pages_read_engagement', status: 'granted' },
+            { permission: 'pages_read_user_content', status: 'granted' },
+            { permission: 'pages_manage_metadata', status: 'granted' },
+            { permission: 'pages_messaging', status: 'granted' },
+          ],
+        },
+      },
+      '/v24.0/111/subscribed_apps': { body: { success: true } },
+      '/v24.0/333/subscribed_apps': { body: { success: true } },
+    });
+    const connector = new FacebookPageConnector(APP, deferred.fetchImpl);
+    const accounts = await connector.exchange({ code: 'the-code', redirectUri: REDIRECT, codeVerifier: null, deferSubscribe: true });
+    expect(accounts).toHaveLength(2);
+    expect(deferred.seen.filter((s) => s.url.pathname.endsWith('/subscribed_apps'))).toEqual([]);
+
+    // Only subscribe the second Page ('333'); Page '111' remains unsubscribed.
+    await connector.subscribe(accounts[1]!);
+    const subscriptions = deferred.seen.filter((s) => s.url.pathname.endsWith('/subscribed_apps'));
+    expect(subscriptions.map((s) => ({ path: s.url.pathname, method: s.method, fields: s.form.get('subscribed_fields'), auth: s.authorization }))).toEqual([
+      { path: '/v24.0/333/subscribed_apps', method: 'POST', fields: 'feed,messages,message_echoes', auth: 'Bearer page-token-333' },
+    ]);
+  });
+
   it('refuses a malformed app id or Graph version', () => {
     expect(() => new FacebookPageConnector({ ...APP, appId: 'abc' })).toThrow();
     expect(() => new FacebookPageConnector({ ...APP, graphVersion: '24' })).toThrow();
+  });
+
+  it('extracts non-silhouette HTTPS Page avatars during OAuth exchange and publisher lookup (#9013)', async () => {
+    const pageAvatar = 'https://scontent.xx.fbcdn.net/v/t39.30808-1/page-111.jpg';
+    const { seen, fetchImpl } = graphFake({
+      ...happy,
+      '/v24.0/me/accounts': {
+        body: {
+          data: [
+            {
+              id: '111',
+              name: 'Quán Cà Phê A',
+              access_token: 'page-token-111',
+              tasks: ['CREATE_CONTENT'],
+              picture: { data: { url: pageAvatar, is_silhouette: false } },
+            },
+            {
+              id: '222',
+              name: 'Silhouette Page',
+              access_token: 'page-token-222',
+              tasks: ['CREATE_CONTENT'],
+              picture: { data: { url: 'https://scontent.xx.fbcdn.net/silhouette.png', is_silhouette: true } },
+            },
+            {
+              id: '444',
+              name: 'Http Page',
+              access_token: 'page-token-444',
+              tasks: ['CREATE_CONTENT'],
+              picture: { data: { url: 'http://scontent.xx.fbcdn.net/insecure.jpg', is_silhouette: false } },
+            },
+          ],
+        },
+      },
+      '/v24.0/111': {
+        body: { id: '111', picture: { data: { url: pageAvatar, is_silhouette: false } } },
+      },
+      '/v24.0/222': {
+        body: { id: '222', picture: { data: { url: 'https://scontent.xx.fbcdn.net/default.png', is_silhouette: true } } },
+      },
+    });
+
+    const accounts = await new FacebookPageConnector(APP, fetchImpl).exchange({
+      code: 'the-code',
+      redirectUri: REDIRECT,
+      codeVerifier: null,
+    });
+    expect(accounts.map((a) => ({ id: a.externalAccountId, avatarUrl: a.avatarUrl }))).toEqual([
+      { id: '111', avatarUrl: pageAvatar },
+      { id: '222', avatarUrl: undefined },
+      { id: '444', avatarUrl: undefined },
+    ]);
+    const accountsReq = seen.find((s) => s.url.pathname === '/v24.0/me/accounts');
+    expect(accountsReq?.url.searchParams.get('fields')).toContain('picture.width(160).height(160){url,is_silhouette}');
+
+    const publisher = new FacebookPagePublisher(APP, fetchImpl);
+    await expect(publisher.avatarUrl({ externalAccountId: '111', secret: JSON.stringify({ accessToken: 'page-token-111' }) })).resolves.toBe(pageAvatar);
+    await expect(publisher.avatarUrl({ externalAccountId: '222', secret: JSON.stringify({ accessToken: 'page-token-222' }) })).resolves.toBeNull();
+    await expect(fetchFacebookPageAvatarUrl(new Graph(APP.appSecret, 'v24.0', fetchImpl), '111', JSON.stringify({ accessToken: 'page-token-111' }))).resolves.toBe(pageAvatar);
   });
 });
 

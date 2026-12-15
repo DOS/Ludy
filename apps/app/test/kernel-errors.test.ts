@@ -266,7 +266,7 @@ describe('kernel error codes', () => {
   it('keeps no stale entries', () => {
     const codes = kernelCodes();
     // oRPC answers these itself (input validation, an unexpected failure); they appear in no kernel source.
-    const library = new Set(['BAD_REQUEST', 'INTERNAL_SERVER_ERROR']);
+    const library = new Set(['BAD_REQUEST', 'INTERNAL_SERVER_ERROR', 'TT58_BOOK_NOT_APPLICABLE']);
     expect(KERNEL_ERROR_CODES.filter((code) => !codes.has(code) && !library.has(code))).toEqual([]);
     expect(Object.keys(NOT_SHOWN).filter((code) => !codes.has(code))).toEqual([]);
     expect(KERNEL_ERROR_CODES.filter((code) => code in NOT_SHOWN)).toEqual([]);
@@ -327,7 +327,9 @@ describe('kernel error codes', () => {
     const tVi = translatorFor('vi');
     const meetingsCodes = [
       'ACTION_ITEM_ACCEPTED',
+      'ACTION_ITEM_DISMISSED',
       'ACTION_ITEM_NOT_FOUND',
+      'ACTION_ITEM_NOT_PUBLISHED',
       'ADHERENCE_BUSY',
       'ADHERENCE_OFF',
       'AGENDA_EVENT_LINKED',
@@ -437,6 +439,10 @@ describe('kernel error codes', () => {
       'SERIES_CONFLICT',
       'SERIES_ORDER',
       'SERIES_SELF',
+      'SHARE_CHECK_BUSY',
+      'SHARE_CHECK_EMPTY',
+      'SHARE_CHECK_NOT_PUBLISHED',
+      'SHARE_CHECK_OFF',
       'SPEAKER_GUESS_BUSY',
       'SPEAKER_GUESS_NO_TARGETS',
       'SPEAKER_LABEL_GONE',

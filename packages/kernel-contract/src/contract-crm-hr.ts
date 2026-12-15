@@ -21,6 +21,16 @@ import {
   zContactProfileSuggestions,
 } from './contact-profile.ts';
 import {
+  zCrmEnrichmentApplyOutput,
+  zCrmEnrichmentApplyRpcInput,
+  zCrmEnrichmentCoverageOutput,
+  zCrmEnrichmentDyHintOutput,
+  zCrmEnrichmentPreviewInput,
+  zCrmEnrichmentPreviewOutput,
+  zCrmEnrichmentWebsiteProbeInput,
+  zCrmEnrichmentWebsiteProbeOutput,
+} from './crm-enrichment.ts';
+import {
   zHrCandidateEmailDeliveryView,
   zHrCandidateEmailDraftAsk,
   zHrCandidateEmailDraftResult,
@@ -1106,6 +1116,14 @@ export const crmContract = {
     // SG1 contact "Can chu y" list and per-member "Da xem" marks (#4993).
     attention: oc.input(zPartyAttentionQuery).output(zPartyAttentionList),
     markAttentionSeen: oc.input(zPartyAttentionMarkSeen).output(zPartyAttentionSeen),
+  },
+  // CRM Data Enrichment Coverage & PDPL-compliant enricher (#8943): 100% single-tenant first-party + public B2B lookups.
+  enrichment: {
+    coverage: oc.input(z.strictObject({})).output(zCrmEnrichmentCoverageOutput),
+    preview: oc.input(zCrmEnrichmentPreviewInput).output(zCrmEnrichmentPreviewOutput),
+    websiteProbe: oc.input(zCrmEnrichmentWebsiteProbeInput).output(zCrmEnrichmentWebsiteProbeOutput),
+    apply: oc.input(zCrmEnrichmentApplyRpcInput).output(zCrmEnrichmentApplyOutput),
+    dyHint: oc.input(z.strictObject({})).output(zCrmEnrichmentDyHintOutput),
   },
   // Contact import (K5, #2229): rows read from a CSV in the browser are staged and classified without writing a party; the
   // person reads the preview, then commits (creating the new parties) or cancels. Owners, admins and members; every

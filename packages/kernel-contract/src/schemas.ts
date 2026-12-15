@@ -584,6 +584,13 @@ export const zChannelConnection = z.object({
 
 // Providers connected through an OAuth dialog (Social plan S6), and the attempt's state: 32 random bytes, base64url.
 export const OAUTH_CHANNEL_PROVIDERS = ['facebook_page', 'instagram', 'zalo_oa', 'threads', 'linkedin', 'youtube', 'tiktok', 'x', 'google_business', 'pinterest', 'linkedin_page'] as const;
+// Social OAuth providers where one user grant can cover multiple pages/locations and requires an explicit picker when > 1 (#9012).
+export const OAUTH_MULTI_ACCOUNT_PROVIDERS = ['facebook_page', 'instagram', 'linkedin_page', 'google_business'] as const;
+export type OAuthMultiAccountProvider = (typeof OAUTH_MULTI_ACCOUNT_PROVIDERS)[number];
+export const zOAuthMultiAccountProvider = z.enum(OAUTH_MULTI_ACCOUNT_PROVIDERS);
+export function isOAuthMultiAccountProvider(provider: string): provider is OAuthMultiAccountProvider {
+  return (OAUTH_MULTI_ACCOUNT_PROVIDERS as readonly string[]).includes(provider);
+}
 // Accounts one OAuth grant connects in a request, one command each (#375): a Meta user may manage hundreds of Pages.
 export const OAUTH_MAX_ACCOUNTS_PER_GRANT = 100;
 // The ad platforms connected the same way (ADR-0040, #2218, #2220): the Ads screen offers them, never the Social channels one.
@@ -591,6 +598,59 @@ export const OAUTH_MAX_ACCOUNTS_PER_GRANT = 100;
 export const OAUTH_AD_PROVIDERS = ['meta_ads', 'google_ads', 'linkedin_ads', 'tiktok_ads', 'x_ads', 'metawrite_ads', 'googlewrite_ads', 'tiktokwrite_ads', 'xwrite_ads'] as const;
 export const zOAuthProvider = z.enum([...OAUTH_CHANNEL_PROVIDERS, ...OAUTH_AD_PROVIDERS]);
 export const zOAuthState = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
+
+export const zOAuthConnectionResult = z.object({
+  connectionId: zId,
+  displayName: z.string(),
+  reconnected: z.boolean(),
+});
+
+export const zOAuthFailedAccount = z.object({
+  displayName: z.string(),
+  code: z.string(),
+});
+
+export const zOAuthSelectionCandidate = z.object({
+  externalAccountId: z.string(),
+  displayName: z.string(),
+  alreadyConnected: z.boolean(),
+});
+
+export const zOAuthFinishResult = z.discriminatedUnion('status', [
+  z.object({
+    status: z.literal('connected'),
+    connections: z.array(zOAuthConnectionResult),
+    // Accounts of the grant that did not connect, with the error code; the others stay connected.
+    failed: z.array(zOAuthFailedAccount),
+    // Accounts of the grant beyond what one request connects.
+    skipped: z.number().int().min(0),
+  }),
+  z.object({
+    status: z.literal('select'),
+    selectionId: zId,
+    expiresAt: z.iso.datetime({ offset: true }),
+    candidates: z.array(zOAuthSelectionCandidate),
+    connections: z.array(zOAuthConnectionResult),
+    failed: z.array(zOAuthFailedAccount),
+    skipped: z.number().int().min(0),
+  }),
+]);
+
+export const zOAuthSelectInput = z.object({
+  provider: zOAuthMultiAccountProvider,
+  selectionId: zId,
+  externalAccountIds: z
+    .array(z.string().trim().min(1).max(200))
+    .min(1)
+    .max(OAUTH_MAX_ACCOUNTS_PER_GRANT)
+    .refine((ids) => new Set(ids).size === ids.length, 'each account once'),
+});
+
+export const zOAuthSelectResult = z.object({
+  connections: z.array(zOAuthConnectionResult),
+  failed: z.array(zOAuthFailedAccount),
+  skipped: z.number().int().min(0),
+});
 
 // A Supabase Auth session as Ludy tracks it (ADR-0028).
 export const zSession = z.object({

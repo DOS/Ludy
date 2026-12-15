@@ -137,7 +137,7 @@ export function MyWorkInlinePriorityPopover({
             {t('priorityShort', { level: String(priority) })}
           </Badge>
         ) : (
-          <span className="inline-flex items-center gap-1 rounded-md border border-transparent px-1.5 py-0.5 text-xs text-muted-foreground hover:border-border hover:bg-muted/60 hover:text-foreground">
+          <span className="inline-flex items-center gap-1 rounded-md border border-transparent px-1.5 py-0.5 text-xs text-muted-foreground transition-opacity hover:border-border hover:bg-muted/60 hover:text-foreground md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100">
             <PriorityFlagIcon />
             <span>{t('priorityShort', { level: String(priority) })}</span>
           </span>

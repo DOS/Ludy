@@ -87,7 +87,8 @@ test('Wave 19B Slice 4: Document comments, @mentions, SOP read-receipts & govern
     const titleInput = page.getByLabel('Tiêu đề', { exact: true });
     const bodyInput = page.getByLabel('Nội dung', { exact: true });
 
-    await page.getByRole('button', { name: 'Ghi chú mới', exact: true }).first().click();
+    await page.getByTestId('notes-new-menu-btn').click();
+    await page.getByTestId('notes-new-blank-btn').click();
     await expect(titleInput).toBeVisible();
     await titleInput.fill(sopTitle);
     await bodyInput.fill('## Bước 1: Kiểm tra chứng từ\nKiểm tra hóa đơn VAT trước khi trình duyệt.\n\n## Bước 2: Phê duyệt\nQuản lý xác nhận trong 24 giờ.');
@@ -95,26 +96,33 @@ test('Wave 19B Slice 4: Document comments, @mentions, SOP read-receipts & govern
     sopNoteId = new URL(page.url()).searchParams.get('note') ?? '';
     expect(sopNoteId).toMatch(/^[0-9a-f-]{36}$/i);
 
-    // Private notes must never show Comments Panel or SOP Read-Receipt tracker
-    await expect(page.getByTestId('notes-right-inspector')).toBeVisible();
-    await expect(page.getByTestId('note-comments-panel')).toBeHidden();
+    // Private notes keep Inspector closed by default and never show Comments trigger/panel or SOP Read-Receipt tracker.
+    await expect(page.getByTestId('notes-right-inspector')).toBeHidden();
+    await expect(page.getByTestId('note-doc-comments-btn')).toBeHidden();
+    await expect(page.getByTestId('note-sop-control-bar')).toBeHidden();
     await expect(page.getByTestId('note-sop-read-receipt')).toBeHidden();
 
-    // Share note with organization
-    await page.getByRole('button', { name: 'Chuyển thành dùng chung', exact: true }).click();
+    // Share note with organization via Share popover, then open Comments tab in Inspector.
+    await page.getByTestId('note-share-popover-trigger').click();
+    await page.getByTestId('note-share-org-btn').click();
     const shareDialog = page.getByRole('alertdialog');
     await expect(shareDialog).toBeVisible();
     await shareDialog.getByRole('button', { name: 'Chuyển thành dùng chung', exact: true }).click();
+    await expect(page.getByTestId('note-doc-comments-btn')).toBeVisible({ timeout: 10_000 });
+    await page.getByTestId('note-doc-comments-btn').click();
     await expect(page.getByTestId('note-comments-panel')).toBeVisible({ timeout: 10_000 });
 
-    // Promote to Active SOP
+    // Promote to Active SOP via ... menu + Manage popover.
+    await page.getByTestId('note-doc-more-btn').click();
     await page.getByTestId('note-sop-promote-btn').click();
     const sopControlBar = page.getByTestId('note-sop-control-bar');
     await expect(sopControlBar).toBeVisible({ timeout: 10_000 });
+    await page.getByTestId('note-sop-manage-trigger').click();
     await page.getByTestId('note-sop-status-select').selectOption('active');
     await expect(sopControlBar.getByTestId('note-sop-status-badge')).toHaveAttribute('data-sop-state', 'active', {
       timeout: 10_000,
     });
+    await page.keyboard.press('Escape');
     await expect(page.getByTestId('note-sop-read-receipt')).toBeVisible({ timeout: 10_000 });
   });
 
@@ -234,12 +242,16 @@ test('Wave 19B Slice 4: Document comments, @mentions, SOP read-receipts & govern
     const govPath = `/${slug}/notes?view=governance`;
 
     const auditDoc = async (viewportLabel: string, theme: 'light' | 'dark', isMobile: boolean) => {
+      await page.evaluate(() => localStorage.removeItem('ludy:notes:inspector-open'));
       await applyThemeAndGoto(page, docPath, theme);
       await expect(page.getByTestId('note-sop-read-receipt')).toBeVisible({ timeout: 10_000 });
+      await expect(page.getByTestId('notes-right-inspector')).toBeHidden();
+      await page.getByTestId('note-doc-comments-btn').click();
       await expect(page.getByTestId('note-comments-panel')).toBeVisible({ timeout: 10_000 });
 
       if (isMobile) {
         for (const tid of [
+          'note-doc-comments-btn',
           'note-sop-ack-tracker-trigger',
           'note-comments-filter-open',
           'note-comment-submit',
@@ -253,6 +265,8 @@ test('Wave 19B Slice 4: Document comments, @mentions, SOP read-receipts & govern
 
       problems.push(...(await checkHorizontalOverflow(page, `${viewportLabel} ${theme} doc`, 'note-comments-panel')));
       problems.push(...(await runAxeAudit(page, `${viewportLabel} ${theme} doc`, true)));
+      await page.getByTestId('note-inspector-close-btn').click();
+      await expect(page.getByTestId('notes-right-inspector')).toBeHidden();
     };
 
     const auditGov = async (viewportLabel: string, theme: 'light' | 'dark', isMobile: boolean) => {
