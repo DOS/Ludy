@@ -13,6 +13,7 @@ import {
   stripStealthControls,
 } from '../injection-guards.ts';
 import { privateText, revealPrivateText, type PrivateText } from '../private-text.ts';
+import { inventsLink } from './link-guard.ts';
 import { numbersIn } from './meeting-summary.ts';
 import { contactsIn } from './meeting-translation.ts';
 import { type BoundPorts } from './ports.ts';
@@ -371,11 +372,12 @@ export function hasPromptTagLeak(raw: string): boolean {
   );
 }
 
-function hasUngroundedContact(candidate: string, allowedContacts: Set<string>): boolean {
+// A contact the note does not write, or a short link, a bare domain, an IP address or a word with a slash that the note does not hold letter for letter (#8965).
+function hasUngroundedContact(candidate: string, allowedContacts: Set<string>, sourceText: string): boolean {
   for (const contact of contactsIn(candidate)) {
     if (!allowedContacts.has(contact)) return true;
   }
-  return false;
+  return inventsLink(candidate, sourceText);
 }
 
 function splitSentences(text: string): string[] {
@@ -445,7 +447,7 @@ export function checkNoteSummary(raw: string, sourceText: string): CheckedNoteSu
       const cleaned = sanitizeNoteAiText(sentence, NOTE_AI_LIMITS.maxSummaryChars);
       if (cleaned.length === 0) continue;
       if (
-        hasUngroundedContact(cleaned, allowedContacts) ||
+        hasUngroundedContact(cleaned, allowedContacts, sourceText) ||
         hasUngroundedNumber(cleaned, allowedFigures) ||
         hasObfuscatedContactOrLink(cleaned, trustedNoteContacts) ||
         hasAutonomousActionDirective(cleaned) ||
@@ -473,7 +475,7 @@ export function checkNoteSummary(raw: string, sourceText: string): CheckedNoteSu
       continue;
     }
     if (
-      hasUngroundedContact(cleaned, allowedContacts) ||
+      hasUngroundedContact(cleaned, allowedContacts, sourceText) ||
       hasUngroundedNumber(cleaned, allowedFigures) ||
       hasObfuscatedContactOrLink(cleaned, trustedNoteContacts) ||
       hasAutonomousActionDirective(cleaned) ||
@@ -532,7 +534,7 @@ export function checkTodoSuggestions(
     const title = sanitizeNoteAiText(row.title, NOTE_AI_LIMITS.maxTodoTitleChars);
     if (
       title.length === 0 ||
-      hasUngroundedContact(title, allowedContacts) ||
+      hasUngroundedContact(title, allowedContacts, sourceText) ||
       hasUngroundedNumber(title, allowedFigures) ||
       hasObfuscatedContactOrLink(title, trustedNoteContacts) ||
       hasAutonomousActionDirective(title) ||
@@ -554,7 +556,7 @@ export function checkTodoSuggestions(
     let details = row.details ? sanitizeNoteAiText(row.details, NOTE_AI_LIMITS.maxTodoDetailsChars) : '';
     if (
       details.length > 0 &&
-      (hasUngroundedContact(details, allowedContacts) ||
+      (hasUngroundedContact(details, allowedContacts, sourceText) ||
         hasUngroundedNumber(details, allowedFigures) ||
         hasObfuscatedContactOrLink(details, trustedNoteContacts) ||
         hasAutonomousActionDirective(details) ||

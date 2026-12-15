@@ -736,6 +736,14 @@ import {
   zHrSelfPayslipVarianceExplainResult,
 } from './hr-stage28b.ts';
 import {
+  zHrPayrollCloseHubAiStatusInput,
+  zHrPayrollCloseHubAiStatusResult,
+  zHrPayrollCloseHubAuditInput,
+  zHrPayrollCloseHubAuditResult,
+  zHrPayrollCloseHubReadInput,
+  zHrPayrollCloseHubResult,
+} from './hr-stage28c.ts';
+import {
   zHrCertificateComplianceSummaryAsk,
   zHrCertificateComplianceSummaryResult,
   zHrCertificateCreate,
@@ -1793,6 +1801,12 @@ export const hrContract = {
     bhxhReconcile: {
       read: oc.input(zHrPayrollBhxhReconcileReadInput).output(zHrPayrollBhxhReconcileResult),
       explain: oc.input(zHrPayrollBhxhReconcileExplainInput).output(zHrPayrollBhxhReconcileExplainResult),
+    },
+    // Stage 28C (S28C-1, #9005): Unified Monthly Payroll Close Hub & zero-PII metered Ly pre-disbursement audit.
+    closeHub: {
+      read: oc.input(zHrPayrollCloseHubReadInput).output(zHrPayrollCloseHubResult),
+      aiStatus: oc.input(zHrPayrollCloseHubAiStatusInput).output(zHrPayrollCloseHubAiStatusResult),
+      audit: oc.input(zHrPayrollCloseHubAuditInput).output(zHrPayrollCloseHubAuditResult),
     },
     lines: {
       setInputs: oc.input(zHrLineInputsSet).output(zHrRunWritten),

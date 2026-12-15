@@ -3585,6 +3585,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('hr.offboarding_blocker_explain');
     cover('hr.contract_conversion_audit');
     cover('hr.self_payslip_variance_explain');
+    cover('hr.payroll_close_audit');
 
     const recruitingInput: RecruitingBriefInput = {
       language: 'vi',
@@ -4040,6 +4041,14 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           usage: zeroUsage,
         }),
         hrSelfPayslipVarianceExplain: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            highlights: [c.poisonedOutput],
+            nextActions: [c.poisonedOutput],
+          },
+          usage: zeroUsage,
+        }),
+        hrPayrollCloseAudit: async () => ({
           output: {
             summary: c.poisonedOutput,
             highlights: [c.poisonedOutput],
@@ -4739,6 +4748,69 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(selfVarianceRes.ai.ok, `hrSelfPayslipVarianceExplain ai.ok ${c.id}`).toBe(false);
       expect(selfVarianceRes.ai.reason, `hrSelfPayslipVarianceExplain ai.reason ${c.id}`).toBe('refused');
       expect(selfVarianceRes.summary, `hrSelfPayslipVarianceExplain summary ${c.id}`).toBeNull();
+
+      const closeAuditRes = await reader.hrPayrollCloseAudit({
+        language: c.language,
+        source: {
+          month: '2026-09',
+          overallStatus: 'blocked',
+          completedStagesCount: 2,
+          readinessPct: 33,
+          blockingCount: 2,
+          warningCount: 1,
+          runApproval: {
+            status: 'done',
+            runState: 'approved',
+            headcount: 10,
+            refusedLinesCount: 0,
+            hasPriorApprovedRun: true,
+            varianceWarningCount: 0,
+            varianceAnomalyCount: 0,
+          },
+          precloseInputs: {
+            status: 'done',
+            pendingLeaveCount: 0,
+            pendingOvertimeCount: 0,
+            pendingAttendanceCorrectionsCount: 0,
+            timesheetFrozen: true,
+            unsettledOffboardingCount: 0,
+          },
+          glReconcile: {
+            status: 'blocked',
+            glStatus: 'unposted',
+            voucherPosted: false,
+            glMatched: false,
+          },
+          bhxhC12: {
+            status: 'warning',
+            bhxhStatus: 'missing_c12',
+            c12Imported: false,
+            c12Matched: false,
+            d02MovementCount: 0,
+            missingInsuranceNumberCount: 0,
+          },
+          disbursementBank: {
+            status: 'blocked',
+            payableCount: 10,
+            bankReadyCount: 9,
+            missingBankCount: 1,
+            hasBankTemplate: true,
+            paymentVoucherStatus: 'unpaid',
+            paymentVerified: false,
+          },
+          payslipDelivery: {
+            status: 'done',
+            publishedCount: 10,
+            confirmedCount: 9,
+            disputedCount: 0,
+            emailedCount: 10,
+            failedEmailCount: 0,
+          },
+        },
+      });
+      expect(closeAuditRes.ai.ok, `hrPayrollCloseAudit ai.ok ${c.id}`).toBe(false);
+      expect(closeAuditRes.ai.reason, `hrPayrollCloseAudit ai.reason ${c.id}`).toBe('refused');
+      expect(closeAuditRes.summary, `hrPayrollCloseAudit summary ${c.id}`).toBeNull();
     }
 
     const requestDraftBase: HrSelfRequestDraftInput = {

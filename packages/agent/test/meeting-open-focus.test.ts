@@ -125,7 +125,7 @@ describe('checkOpenFocus', () => {
   });
 
   it('drops a reason that writes a link the row does not hold: a bare domain, a word with a slash, a markdown link', () => {
-    for (const reason of ['Quá hạn, xem goo.gl/x.', 'Quá hạn, điền forms.gle/abc.', 'Quá hạn, mở abc.app.', 'Quá hạn, xem shorturl.at.', 'Quá hạn, xem thêm tại docs/bao-gia.', 'Quá hạn, [xem](https://a.b).']) {
+    for (const reason of ['Quá hạn, xem goo.gl/x.', 'Quá hạn, điền forms.gle/abc.', 'Quá hạn, mở abc.app.', 'Quá hạn, xem shorturl.at.', 'Quá hạn, xem thêm tại /admin.', 'Quá hạn, [xem](https://a.b).']) {
       expect(checkOpenFocus(answer([{ n: 1, reason }]), rows), reason).toEqual({ picks: [], dropped: 1 });
     }
     // A date with a slash is a date, not a path.
@@ -155,7 +155,7 @@ describe('checkOpenFocus', () => {
       'Quá hạn, điền forms.gle/x.',
       'Quá hạn, mở abc.app.',
       'Quá hạn, [xem](abc.app/x).',
-      'Quá hạn, xem docs/bao-gia.',
+      'Quá hạn, xem /admin.',
     ];
     for (const reason of strings) {
       expect(checkOpenFocus(answer([{ n: 1, reason }]), row), reason).toEqual({ picks: [], dropped: 1 });
