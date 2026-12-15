@@ -128,7 +128,127 @@ export function factsHeldBack(texts: readonly string[], hold: FactHold = {}, opt
   const alone = texts.map((text, index) => !factEligible(text, shown) || (link !== undefined && link(reads[index] as string)));
   const floor = heldBackWith(texts, hold, options, false, cache, reads, alone);
   const wider = heldBackWith(texts, hold, options, true, cache, reads, alone);
-  return floor.map((value, index) => value || (wider[index] as boolean));
+  const result = floor.map((value, index) => value || (wider[index] as boolean));
+  holdSentSequence(reads, result, hold.holdsLink);
+  return result;
+}
+
+// The facts that are left are what the model is sent, one after the other in their sent form. The rules above read pairs and triples of neighbours, in rounds that stop (MAX_PASSES): a number or an address cut over four
+// facts or more, and an outer pair that only becomes neighbours once an inner pair is taken out for the fifth time, are not read. This last phase reads the whole sequence: it holds back every fact that is part of a
+// shortest run of facts that makes a contact detail (a run of any width), takes them out, and reads what is left again, until what is left holds none. It only adds to `held`: the earlier phases are its floor.
+// The work is bounded: the reads of the runs may add up to SEQUENCE_WORK_FACTOR times the text of the facts, and the rounds are at most SEQUENCE_ROUNDS_MAX; past either, every fact that is left is held back (a list
+// that nests contact details that deep, or that holds that many, is not one a person wrote).
+const SEQUENCE_ROUNDS_MAX = 6;
+const SEQUENCE_WORK_FACTOR = 40;
+const SEQUENCE_WORK_FLOOR = 20_000;
+
+class SequenceWorkExhausted extends Error {}
+
+// Which of `count` facts, in order, belong to a shortest run that `holds`: the runs are found from the left, each by two binary searches (the smallest end for a start, then the largest start for that end), and the next
+// search starts after the start of the run found. `holds(first, last)` reads the facts first..last joined; a run that holds still holds when it is made wider.
+function factsOfHoldingRuns(count: number, holds: (first: number, last: number) => boolean): boolean[] {
+  const flags = Array.from({ length: count }, () => false);
+  let from = 0;
+  while (from < count && holds(from, count - 1)) {
+    let low = from;
+    let high = count - 1;
+    while (low < high) {
+      const mid = (low + high) >> 1;
+      if (holds(from, mid)) high = mid;
+      else low = mid + 1;
+    }
+    // The ends were found by halving: a read that does not agree (a rule that is not monotone) widens the run to what is left rather than looping or leaving it.
+    const last = holds(from, low) ? low : count - 1;
+    let start = from;
+    let top = last;
+    while (start < top) {
+      const mid = (start + top + 1) >> 1;
+      if (holds(mid, last)) start = mid;
+      else top = mid - 1;
+    }
+    const first = holds(start, last) ? start : from;
+    for (let k = first; k <= last; k += 1) flags[k] = true;
+    from = first + 1;
+  }
+  return flags;
+}
+
+function holdSentSequence(reads: readonly string[], held: boolean[], holdsLink: ((text: string) => boolean) | undefined): void {
+  const total = reads.reduce((sum, read) => sum + read.length + 1, 0);
+  let work = SEQUENCE_WORK_FACTOR * (total + SEQUENCE_WORK_FLOOR);
+  for (let round = 0; round <= SEQUENCE_ROUNDS_MAX; round += 1) {
+    const sent = reads.flatMap((read, index) => (read === '' || held[index] === true ? [] : [index]));
+    if (sent.length < 2) return;
+    const trimmed = sent.map((index) => trimFactEdges(reads[index] as string));
+    const holds = (first: number, last: number): boolean => {
+      const runReads = sent.slice(first, last + 1).map((index) => reads[index] as string);
+      work -= 3 * runReads.reduce((sum, read) => sum + read.length + 1, 0);
+      if (work < 0) throw new SequenceWorkExhausted();
+      const spaced = runReads.join(' ');
+      const glued = trimmed.slice(first, last + 1).join('');
+      // For the link check a fact that opens like a sentence is not glued onto the one before it (as in the pairs and the triples).
+      const linkGlued = holdsLink === undefined ? '' : trimmed.slice(first, last + 1).reduce((joined, part, at) => (at === 0 || opensSentence(part) ? `${joined} ${part}` : `${joined}${part}`), '');
+      // The reads are flat and in NFKC already, so the spaced join is read once; the glued join is read again in NFKC only when joining changed it (a mark at the start of a fact joins the letter before it).
+      const gluedNfkc = glued.normalize('NFKC');
+      return (
+        holdsContactDetail(spaced) ||
+        holdsContactDetail(glued) ||
+        (gluedNfkc !== glued && holdsContactDetail(gluedNfkc)) ||
+        (holdsLink !== undefined && (holdsLink(spaced) || holdsLink(linkGlued)))
+      );
+    };
+    let found: boolean[];
+    try {
+      found = factsOfHoldingRuns(sent.length, holds);
+    } catch (error) {
+      if (!(error instanceof SequenceWorkExhausted)) throw error;
+      for (const index of sent) held[index] = true;
+      return;
+    }
+    if (!found.includes(true)) return;
+    // Still holding after the last round: hold what is left.
+    if (round === SEQUENCE_ROUNDS_MAX) {
+      for (const index of sent) held[index] = true;
+      return;
+    }
+    found.forEach((flag, at) => {
+      if (flag) held[sent[at] as number] = true;
+    });
+  }
+}
+
+/**
+ * The facts of several lists (the meetings of one feature, each already read on its own by `factsHeldBack`), taken in rounds (the first fact of each list, then the second of each, and so on) up to `max`, as the
+ * model is sent them one after the other, and read again as ONE sequence in that order: the last fact of one meeting sits beside the first of the next, so a number or an address cut across two meetings is only seen
+ * here (#9150). A fact the sequence holds back is taken out of its list and the rounds are taken again, since the facts after it move up (and new ones may now fit under `max`); this goes on until the sequence holds
+ * nothing, in at most SENT_ROUNDS_MAX turns, and past that no fact is given. `text` is the fact in the form that is sent. It only takes facts out: what each list's own read held back is not here to begin with.
+ */
+const SENT_ROUNDS_MAX = 6;
+export function sentInRounds<T extends { text: string }>(lists: ReadonlyArray<readonly T[]>, max: number, perListMax: number, hold: FactHold = {}): Array<{ list: number; entry: T }> {
+  const gone = lists.map(() => new Set<number>());
+  const take = (): Array<{ list: number; at: number; entry: T }> => {
+    const left = lists.map((list, index) => list.flatMap((entry, at) => (gone[index]?.has(at) === true ? [] : [{ at, entry }])));
+    const out: Array<{ list: number; at: number; entry: T }> = [];
+    for (let round = 0; out.length < max && round < perListMax; round += 1) {
+      for (let index = 0; index < left.length; index += 1) {
+        const next = left[index]?.[round];
+        if (next !== undefined && out.length < max) out.push({ list: index, at: next.at, entry: next.entry });
+      }
+    }
+    return out;
+  };
+  for (let round = 0; round <= SENT_ROUNDS_MAX; round += 1) {
+    const sent = take();
+    if (sent.length < 2) return sent.map(({ list, entry }) => ({ list, entry }));
+    const held = factsHeldBack(sent.map(({ entry }) => entry.text), hold);
+    if (!held.includes(true)) return sent.map(({ list, entry }) => ({ list, entry }));
+    // Still holding after the last round: give nothing.
+    if (round === SENT_ROUNDS_MAX) return [];
+    sent.forEach(({ list, at }, index) => {
+      if (held[index] === true) gone[list]?.add(at);
+    });
+  }
+  return [];
 }
 
 // One run of the rules. `widened`: the glued joins are read from the facts without their edges, and a fact held only by a join (a pair or a triple) stays in the list of neighbours for the passes after it.

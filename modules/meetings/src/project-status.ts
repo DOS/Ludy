@@ -18,7 +18,6 @@ import {
   PROJECT_STATUS_OPEN_PER_MEETING_MAX,
   PROJECT_STATUS_FACT_CHARS_MAX,
   projectStatusCut,
-  projectStatusFlat,
   zAskStarted,
   zBriefEmpty,
   zProjectStatusFacts,
@@ -177,11 +176,9 @@ export const projectStatusFacts = defineQuery({
       const openTitles = openAll.filter((item) => !flaggedIds.has(item.id)).map((item) => projectStatusCut(item.title.trim(), PROJECT_STATUS_FACT_CHARS_MAX)).filter((title) => title !== '');
       const shownOpen = openTitles.slice(0, PROJECT_STATUS_OPEN_PER_MEETING_MAX);
       const facts = all.slice(0, PROJECT_STATUS_FACTS_PER_MEETING_MAX);
-      // The cap must not cut a number or an address in the middle: a kept fact that ends in a digit or an "@" may be the first half of one whose second half is the fact cut off, and the neighbour check never sees that
-      // half. The trailing run of such facts is left out too.
-      if (all.length > facts.length) {
-        while (facts.length > 0 && /[\d@]$/u.test(projectStatusFlat((facts[facts.length - 1] as { text: string }).text).normalize('NFKC'))) facts.pop();
-      }
+      // The cap must not cut a number or an address in the middle: the last two facts kept of a cut list may be the first pieces of one whose other pieces were cut off, and the guard never reads those. They are left out
+      // (#9150; it was only a trailing fact that ends in a digit or an "@"). They still count for the meetings that were cut.
+      if (all.length > facts.length) facts.splice(-2);
       // The open items the cap above left out, the ones the open-items read itself stopped at, and the ones flagged for a contact: said, never hidden.
       const openMore = openTitles.length - shownOpen.length + flaggedOpen + (open.cut.has(meeting.id) ? 1 : 0);
       // A meeting with nothing to give and nothing to show but open items that are kept out still has its row: the card must not say nothing is open.

@@ -11,7 +11,7 @@
 // This file holds the shapes and the pure code both sides use (the model call is in packages/agent, the card in apps/app). No model call, database or network access here.
 import { z } from 'zod';
 import { zAskStatus } from './meeting-ask.ts';
-import { MEETING_FACT_RAW_CHARS_MAX, MEETING_FACT_TEXT_CHARS, cutUtf16, factEligible, factFlat, factsHeldBack, type FactHold } from './meeting-fact-guard.ts';
+import { MEETING_FACT_RAW_CHARS_MAX, MEETING_FACT_TEXT_CHARS, cutUtf16, factEligible, factFlat, factsHeldBack, sentInRounds, type FactHold } from './meeting-fact-guard.ts';
 import { PROJECT_MEETINGS_MAX, zProjectMeetingsInput } from './meetings.ts';
 import { zId } from './schemas.ts';
 
@@ -179,14 +179,17 @@ export function projectStatusLines(facts: ProjectStatusFacts, hold: ProjectStatu
     meetingId: meeting.meetingId,
     entries: eligibleFactsOf(meeting, hold),
   }));
-  const lines: Omit<ProjectStatusLine, 'n'>[] = [];
-  for (let round = 0; lines.length < PROJECT_STATUS_FACTS_MAX && round < PROJECT_STATUS_FACTS_PER_MEETING_MAX; round += 1) {
-    for (const meeting of perMeeting) {
-      const entry = meeting.entries[round];
-      if (entry !== undefined && lines.length < PROJECT_STATUS_FACTS_MAX) lines.push({ meetingId: meeting.meetingId, kind: entry.kind, text: entry.text, ...meeting.where });
-    }
-  }
-  return lines.map((line, index) => ({ ...line, n: index + 1 }));
+  // The lines are read once more as the one sequence the model is sent, in the order sent and in the form sent (#9150): the facts of two meetings sit side by side in it.
+  const sent = sentInRounds(
+    perMeeting.map((meeting) => meeting.entries),
+    PROJECT_STATUS_FACTS_MAX,
+    PROJECT_STATUS_FACTS_PER_MEETING_MAX,
+    hold,
+  );
+  return sent.map(({ list, entry }, index) => {
+    const meeting = perMeeting[list] as (typeof perMeeting)[number];
+    return { meetingId: meeting.meetingId, kind: entry.kind, text: entry.text, ...meeting.where, n: index + 1 };
+  });
 }
 
 /**

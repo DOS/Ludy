@@ -419,11 +419,11 @@ suite('Vy writing the status of a project from its meetings (#9051)', () => {
     expect(out).toMatchObject({ meetings: 15, facts: 75, offered: 60, cut: true });
   });
 
-  it('reads at most the cap of facts of one meeting and says it cut', async () => {
+  it('reads at most the cap of facts of one meeting, leaves out the last two it kept (they may be the first pieces of a number cut off) and says it cut', async () => {
     const lines = Array.from({ length: 15 }, (_, i) => `Ý kiến số ${i + 1} của nhóm`);
     await projectMeeting(-100, 'Họp Alpha dài', { summary: lines.join('\n') });
     const out = await status('nam');
-    expect((sent[0] as SentFact[]).length).toBe(12);
-    expect(out).toMatchObject({ meetings: 1, offered: 12, cut: true });
+    expect((sent[0] as SentFact[]).length).toBe(10);
+    expect(out).toMatchObject({ meetings: 1, offered: 10, cut: true });
   });
 });
