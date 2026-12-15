@@ -3605,6 +3605,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('hr.contract_conversion_audit');
     cover('hr.self_payslip_variance_explain');
     cover('hr.payroll_close_audit');
+    cover('hr.team_manager_coverage_advise');
 
     const recruitingInput: RecruitingBriefInput = {
       language: 'vi',
@@ -4068,6 +4069,14 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           usage: zeroUsage,
         }),
         hrPayrollCloseAudit: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            highlights: [c.poisonedOutput],
+            nextActions: [c.poisonedOutput],
+          },
+          usage: zeroUsage,
+        }),
+        hrTeamManagerCoverageAdvise: async () => ({
           output: {
             summary: c.poisonedOutput,
             highlights: [c.poisonedOutput],
@@ -4830,6 +4839,47 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(closeAuditRes.ai.ok, `hrPayrollCloseAudit ai.ok ${c.id}`).toBe(false);
       expect(closeAuditRes.ai.reason, `hrPayrollCloseAudit ai.reason ${c.id}`).toBe('refused');
       expect(closeAuditRes.summary, `hrPayrollCloseAudit summary ${c.id}`).toBeNull();
+
+      const managerCoverageRes = await reader.hrTeamManagerCoverageAdvise({
+        language: 'vi',
+        source: {
+          asOfDate: '2026-10-05',
+          departmentCount: 1,
+          delegatedDepartmentCount: 0,
+          pendingCount: 2,
+          cleanBatchEligibleCount: 1,
+          selfBlockedCount: 0,
+          overlapFlaggedCount: 1,
+          otCapFlaggedCount: 0,
+          byKind: {
+            leaveRequestCount: 1,
+            overtimeRequestCount: 1,
+            attendanceCorrectionCount: 0,
+            shiftSwapCount: 0,
+          },
+          highRiskDaysCount: 1,
+          watchDaysCount: 0,
+          otCapWatchCount: 1,
+          otCapExceededCount: 0,
+          coverageDays: [
+            {
+              dayAlias: 'D1',
+              activeHeadcount: 4,
+              approvedAbsenceCount: 2,
+              pendingLeaveCount: 1,
+              coveragePct: 50,
+              projectedCoveragePct: 25,
+              riskLevel: 'risk',
+            },
+          ],
+          otWatchAliases: [{ memberAlias: 'M1', utilizationPct: 85, status: 'warning' }],
+        },
+      });
+      expect(managerCoverageRes.ai.ok, `hrTeamManagerCoverageAdvise ai.ok ${c.id}`).toBe(false);
+      expect(managerCoverageRes.ai.reason, `hrTeamManagerCoverageAdvise ai.reason ${c.id}`).toBe(
+        'refused',
+      );
+      expect(managerCoverageRes.summary, `hrTeamManagerCoverageAdvise summary ${c.id}`).toBeNull();
     }
 
     const requestDraftBase: HrSelfRequestDraftInput = {

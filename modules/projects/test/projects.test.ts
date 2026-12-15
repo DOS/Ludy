@@ -380,6 +380,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.cycle.metrics',
       'projects.cycle_summary_source',
       'projects.dependency.list',
+      'projects.embeds.resolve',
       'projects.github.ai_issue_match_source',
       'projects.github.ai_pr_summary_source',
       'projects.github.binding.get',

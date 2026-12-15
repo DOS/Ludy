@@ -127,7 +127,7 @@ describe('the OAUTH_SERVER settings', () => {
     expect(() => loadConfig({ ...base, OAUTH_SERVER: '', OAUTH_JWKS: '', OAUTH_COOKIE_KEYS: '' })).toThrow();
   });
 
-  it('on, needs ES256 private keys with a kid, cookie secrets of 32 characters and the same origin for the app', () => {
+  it('on, needs ES256 private keys with a kid, cookie secrets of 32 characters, and valid origin rules (including split-origin HTTPS)', () => {
     expect(loadConfig({ ...base, OAUTH_SERVER: 'on', OAUTH_JWKS: jwk, OAUTH_COOKIE_KEYS: cookies }).OAUTH_SERVER).toBe('on');
     expect(() => loadConfig({ ...base, OAUTH_SERVER: 'on', OAUTH_COOKIE_KEYS: cookies })).toThrow(/OAUTH_JWKS/);
     expect(() => loadConfig({ ...base, OAUTH_SERVER: 'on', OAUTH_JWKS: 'not json', OAUTH_COOKIE_KEYS: cookies })).toThrow(/valid JSON/);
@@ -136,7 +136,26 @@ describe('the OAUTH_SERVER settings', () => {
     expect(() => loadConfig({ ...base, OAUTH_SERVER: 'on', OAUTH_JWKS: jwk })).toThrow(/OAUTH_COOKIE_KEYS/);
     expect(() => loadConfig({ ...base, OAUTH_SERVER: 'on', OAUTH_JWKS: jwk, OAUTH_COOKIE_KEYS: 'short' })).toThrow(/OAUTH_COOKIE_KEYS/);
     expect(() => loadConfig({ ...base, OAUTH_SERVER: 'on', OAUTH_JWKS: jwk, OAUTH_COOKIE_KEYS: cookies, PUBLIC_URL: 'http://localhost:8080', APP_URL: 'http://localhost:5173', CORS_ALLOWED_ORIGINS: 'http://localhost:5173' })).toThrow(/own origin/);
+    expect(() => loadConfig({ ...base, OAUTH_SERVER: 'on', OAUTH_JWKS: jwk, OAUTH_COOKIE_KEYS: cookies, PUBLIC_URL: 'http://localhost:8080', APP_URL: 'https://app.ludy.vn', CORS_ALLOWED_ORIGINS: 'https://app.ludy.vn' })).toThrow(/https/);
+    expect(() => loadConfig({ ...base, OAUTH_SERVER: 'on', OAUTH_JWKS: jwk, OAUTH_COOKIE_KEYS: cookies, PUBLIC_URL: 'not-a-url' })).toThrow(/valid http\(s\) PUBLIC_URL/);
+    expect(() => loadConfig({ ...base, OAUTH_SERVER: 'on', OAUTH_JWKS: jwk, OAUTH_COOKIE_KEYS: cookies, PUBLIC_URL: 'https://user:pass@api.ludy.vn' })).toThrow(/user information/);
     expect(loadConfig({ ...base, OAUTH_SERVER: 'on', OAUTH_JWKS: jwk, OAUTH_COOKIE_KEYS: cookies, PUBLIC_URL: 'http://localhost:8080', APP_URL: 'http://localhost:8080' }).OAUTH_SERVER).toBe('on');
+    const publicBase = {
+      ...base,
+      OAUTH_SERVER: 'on',
+      OAUTH_JWKS: jwk,
+      OAUTH_COOKIE_KEYS: cookies,
+      AUTH_SESSION_CHECK: 'jwt',
+      PUBLIC_AUTH_URL: 'https://auth.ludy.vn',
+      ADS_SANDBOX: 'false',
+      EINVOICE_SANDBOX: 'false',
+    };
+    const split = loadConfig({ ...publicBase, PUBLIC_URL: 'https://api.ludy.vn', APP_URL: 'https://app.ludy.vn', CORS_ALLOWED_ORIGINS: 'https://app.ludy.vn' });
+    expect(split.OAUTH_SERVER).toBe('on');
+    expect(split.PUBLIC_URL).toBe('https://api.ludy.vn');
+    expect(split.APP_URL).toBe('https://app.ludy.vn');
+    expect(() => loadConfig({ ...publicBase, PUBLIC_URL: 'https://api.ludy.vn', APP_URL: 'https://app.ludy.vn' })).toThrow(/CORS_ALLOWED_ORIGINS/);
+    expect(() => loadConfig({ ...publicBase, PUBLIC_URL: 'http://api.ludy.vn' })).toThrow(/https PUBLIC_URL/);
   });
 
   it('takes the allowed origins as origins only', () => {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // SSR & mounted DOM render tests for CrmEnrichmentPanel (#8943) in Vietnamese and English.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, type ReactNode } from 'react';
+import { act, type ReactElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
@@ -9,6 +9,7 @@ import type {
   CrmEnrichmentDyHintOutput,
   CrmEnrichmentPreviewOutput,
   CrmEnrichmentWebsiteProbeOutput,
+  CrmHygieneSummaryOutput,
 } from '@ludy/kernel-contract';
 import { I18nProvider } from '../src/i18n/provider.tsx';
 import { setActiveLocale } from '../src/i18n/runtime.ts';
@@ -85,6 +86,7 @@ const testState = vi.hoisted(() => ({
   queryClient: null as unknown as QueryClient,
   coverage: null as CrmEnrichmentCoverageOutput | null,
   preview: null as CrmEnrichmentPreviewOutput | null,
+  hygiene: null as CrmHygieneSummaryOutput | null,
   dyHint: null as CrmEnrichmentDyHintOutput | null,
   websiteProbe: null as CrmEnrichmentWebsiteProbeOutput | null,
   applyCalls: [] as Array<Record<string, unknown>>,
@@ -109,6 +111,7 @@ vi.mock('../src/lib/api.ts', async () => {
               queryFn: async () => {
                 if (route === 'crm.enrichment.coverage') return testState.coverage;
                 if (route === 'crm.enrichment.preview') return testState.preview;
+                if (route === 'crm.enrichment.hygiene') return testState.hygiene;
                 if (route === 'chart.get') return { agents: [] };
                 if (route === 'chart.templates') return [];
                 return {};
@@ -154,10 +157,19 @@ vi.mock('@ludy/ui/components/sheet', async () => {
   };
 });
 
-vi.mock('@ludy/ui/components/dialog', async () => {
-  const { createElement: h } = await import('react');
+vi.mock('@ludy/ui/components/dialog', async (importOriginal) => {
+  const { cloneElement, createElement: h, isValidElement } = await import('react');
+  const renderAs = (renderProp: unknown, props: Record<string, unknown>, children?: ReactNode) =>
+    isValidElement(renderProp)
+      ? cloneElement(renderProp as ReactElement<Record<string, unknown>>, props, children)
+      : h('button', { type: 'button', ...props }, children);
   return {
+    ...(await importOriginal<object>()),
     Dialog: ({ open, children }: { open: boolean; children?: ReactNode }) => (open ? h('div', { 'data-slot': 'dialog' }, children) : null),
+    DialogTrigger: ({ render: r, disabled, children }: { render?: unknown; disabled?: boolean; children?: ReactNode }) =>
+      renderAs(r, { disabled }, children),
+    DialogClose: ({ render: r, onClick, children }: { render?: unknown; onClick?: () => void; children?: ReactNode }) =>
+      renderAs(r, { onClick }, children),
     DialogContent: ({ children, closeLabel, ...rest }: { children?: ReactNode; closeLabel: string; [k: string]: unknown }) =>
       h('section', { role: 'dialog', 'data-close-label': closeLabel, ...rest }, children),
     DialogHeader: ({ children }: { children?: ReactNode }) => h('header', null, children),
@@ -213,6 +225,53 @@ describe('CrmEnrichmentPanel (#8943)', () => {
   beforeEach(() => {
     testState.coverage = makeCoverage();
     testState.preview = makePreview();
+    testState.hygiene = {
+      bouncedEmails: [
+        {
+          partyId: '00000000-0000-4000-8000-000000000021',
+          partyKind: 'person',
+          partyName: 'Tran Bounced',
+          partyVersion: 2,
+          email: 'bounced@example.test',
+          suppressed: true,
+          suppressionScope: 'all',
+          suppressionReason: 'hard_bounce',
+          suppressedAt: '2026-12-10T01:00:00.000Z',
+          mxStatus: 'unchecked',
+          hasOpenDeal: true,
+          hasSentQuote: false,
+          latestDealId: '00000000-0000-4000-8000-000000000091',
+        },
+      ],
+      mstRisks: [
+        {
+          partyId: '00000000-0000-4000-8000-000000000022',
+          partyKind: 'organization',
+          partyName: 'Cong ty Rủi Ro MST',
+          partyVersion: 4,
+          taxCode: '0301234567',
+          cacheId: '00000000-0000-4000-8000-000000000081',
+          mstStatus: 'suspended',
+          statusText: 'Tạm ngừng kinh doanh',
+          storedAddress: '10 Nguyễn Huệ, Quận 1',
+          registeredAddress: '20 Lê Lợi, Quận 1',
+          addressDrifted: true,
+          fetchedAt: '2026-12-10T01:00:00.000Z',
+          hasOpenDeal: true,
+          hasSentQuote: true,
+          latestDealId: '00000000-0000-4000-8000-000000000092',
+        },
+      ],
+      summary: {
+        bouncedCount: 1,
+        mstRiskCount: 1,
+        mstAddressDriftCount: 1,
+        impactedOpenDeals: 2,
+      },
+      taxLookupEnabled: true,
+      taxLookupApplied: false,
+      taxLookupStopReason: null,
+    };
     testState.dyHint = { ai: 'off', summary: null, priorities: [], tainted: true };
     testState.websiteProbe = {
       normalizedUrl: 'https://acme.com.vn/',
@@ -245,6 +304,7 @@ describe('CrmEnrichmentPanel (#8943)', () => {
     setActiveLocale(locale);
     const qc = new QueryClient();
     qc.setQueryData(['crm', 'enrichment', 'coverage', {}], testState.coverage);
+    qc.setQueryData(['crm', 'enrichment', 'hygiene', { includeTaxLookup: false, limit: 25 }], testState.hygiene);
     const tree: ReactNode = (
       <QueryClientProvider client={qc}>
         <I18nProvider>
@@ -316,5 +376,74 @@ describe('CrmEnrichmentPanel (#8943)', () => {
     });
     await waitUntil(() => Boolean(rootNode.querySelector('[data-testid="enrichment-dy-card"]')), 'dy hint card');
     expect(rootNode.querySelector('[data-testid="enrichment-dy-card"]')?.textContent).toContain('AI đang tắt');
+  });
+
+  it('renders Data Hygiene & Risk Shield alerts cleanly with AI off and applies tax-registered address on user click (#9083)', async () => {
+    const viHtml = renderSsr('vi');
+    expect(viHtml).toContain('data-testid="enrichment-shield-card"');
+    expect(viHtml).toContain('Lá chắn vệ sinh dữ liệu &amp; rủi ro');
+    expect(viHtml).toContain('bounced@example.test');
+    expect(viHtml).toContain('0301234567');
+    expect(viHtml).toContain('Tạm ngừng kinh doanh');
+    expect(viHtml).toContain('20 Lê Lợi, Quận 1');
+    expect(viHtml).toContain('Cập nhật địa chỉ theo MST');
+
+    // Viewers see alerts in English with write buttons hidden.
+    const viewerHtml = renderSsr('en', false);
+    expect(viewerHtml).toContain('Data hygiene &amp; risk shield');
+    expect(viewerHtml).toContain('Temporarily suspended');
+    expect(viewerHtml).not.toContain('data-testid="shield-apply-address"');
+    expect(viewerHtml).not.toContain('data-testid="shield-refresh-mst"');
+
+    // Also works when taxLookupEnabled = false (shows opt-out notice).
+    testState.coverage = makeCoverage({ taxLookupEnabled: false });
+    testState.hygiene = {
+      ...testState.hygiene!,
+      taxLookupEnabled: false,
+    };
+    const offHtml = renderSsr('vi', true);
+    expect(offHtml).toContain('data-testid="shield-mst-off-note"');
+    expect(offHtml).not.toContain('data-testid="shield-refresh-mst"');
+
+    // Interactive DOM click applies registered address via crm.enrichment.apply.
+    testState.coverage = makeCoverage({ taxLookupEnabled: true });
+    testState.hygiene = {
+      ...testState.hygiene!,
+      taxLookupEnabled: true,
+    };
+    domHarness.installScopedDom();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    activeRoot = createRoot(container);
+    setActiveLocale('vi');
+
+    await act(async () => {
+      activeRoot!.render(
+        <QueryClientProvider client={testState.queryClient}>
+          <I18nProvider>
+            <CrmEnrichmentPanel canEdit />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    const rootNode = container as unknown as FakeDomNode;
+    await waitUntil(() => Boolean(rootNode.querySelector('[data-testid="shield-apply-address"]')), 'shield apply button');
+    const applyBtn = rootNode.querySelector('[data-testid="shield-apply-address"]') as FakeDomNode;
+    await act(async () => {
+      clickNode(applyBtn);
+    });
+    await waitUntil(() => testState.applyCalls.length === 1, 'apply called');
+    expect(testState.applyCalls[0]).toMatchObject({
+      items: [
+        {
+          partyId: '00000000-0000-4000-8000-000000000022',
+          expectedVersion: 4,
+          field: 'address',
+          value: '20 Lê Lợi, Quận 1',
+          source: 'vietnam_mst_lookup',
+        },
+      ],
+    });
   });
 });

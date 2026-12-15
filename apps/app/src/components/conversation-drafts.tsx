@@ -8,8 +8,11 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { useTranslations } from 'use-intl';
 import {
   contactNameOf,
-  fillNamePlaceholder,
+  fillSavedReplyPlaceholders,
   SAVED_REPLY_BODY_MAX,
+  SAVED_REPLY_BOOKING_PLACEHOLDER,
+  SAVED_REPLY_COMPANY_PLACEHOLDER,
+  SAVED_REPLY_DEAL_PLACEHOLDER,
   SAVED_REPLY_NAME_PLACEHOLDER,
   SAVED_REPLY_KEYWORDS_MAX,
   SAVED_REPLY_TITLE_MAX,
@@ -32,14 +35,34 @@ import * as apiModule from '../lib/api.ts';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { getConfig } from '../lib/auth.ts';
 import { TOUCH_BUTTON } from '../lib/conversation-touch.ts';
+import { formatDateTime } from '../lib/format.ts';
+import type { Locale } from '../i18n/locale.ts';
 
 const activeOrg = () => (apiModule as { getCurrentOrg?: () => string | null }).getCurrentOrg?.() ?? null;
 
 export { contactNameOf };
 
-// The text a saved reply or a draft puts in the reply box: its words with the contact's name in place of `{tên}`, so the person reads the final text
-// before pressing Send.
-export const replyTextFor = (body: string, detail: ConversationDetail): string => fillNamePlaceholder(body, contactNameOf(detail.conversation.contact));
+// The text a saved reply or a draft puts in the reply box: its words with the customer's name, company, next booking time,
+// and open deal title filled as plain text so the person reads the final text before pressing Send (#3102, #9086).
+export function replyTextFor(
+  body: string,
+  detail: ConversationDetail,
+  options?: { nextBookingTime?: string | null; locale?: Locale },
+): string {
+  const ctx = detail.savedReplyContext;
+  const bookingText =
+    options?.nextBookingTime !== undefined
+      ? options.nextBookingTime
+      : ctx?.nextBookingAt
+        ? formatDateTime(ctx.nextBookingAt, options?.locale ?? 'vi')
+        : null;
+  return fillSavedReplyPlaceholders(body, {
+    contactName: contactNameOf(detail.conversation.contact),
+    companyName: ctx?.companyName ?? null,
+    nextBookingTime: bookingText,
+    openDealTitle: ctx?.openDealTitle ?? null,
+  });
+}
 
 const refresh = () => void queryClient.invalidateQueries({ queryKey: orpc.conversations.key() });
 
@@ -332,6 +355,13 @@ export function SavedRepliesPanel({ canWrite, state }: { canWrite: boolean; stat
         <p className="text-xs text-subtle-foreground">{t('saved.hint')}</p>
         <p className="text-xs text-subtle-foreground" data-testid="saved-reply-name-hint">
           {t('saved.nameHint', { placeholder: SAVED_REPLY_NAME_PLACEHOLDER })}
+        </p>
+        <p className="text-xs text-subtle-foreground" data-testid="saved-reply-merge-hint">
+          {t('saved.mergeHint', {
+            company: SAVED_REPLY_COMPANY_PLACEHOLDER,
+            booking: SAVED_REPLY_BOOKING_PLACEHOLDER,
+            deal: SAVED_REPLY_DEAL_PLACEHOLDER,
+          })}
         </p>
       </div>
       {list.isError && <ErrorText>{errorMessage(list.error)}</ErrorText>}
