@@ -98,7 +98,7 @@ import {
   type TranslationSource, type TranslationTarget, type TranslationStatus, type TitleAnswer,
   type CommitmentsAnswer, type OpenPointsAnswer, type ProcedureAnswer, type ProcedureFacts,
   CATCH_UP_ESTIMATE, type CatchUpAnswer, type CatchUpFacts, type CatchUpStatus,
-  CHAT_RECAP_ESTIMATE, chatRecapLines, type ChatRecapAnswer, type ChatRecapFacts, type ChatRecapStatus,
+  CHAT_RECAP_ESTIMATE, chatRecapLines, holdsContactDetail, type ChatRecapAnswer, type ChatRecapFacts, type ChatRecapStatus,
   NOTES_MINUTES_ESTIMATE, type NotesMinutesAnswer, type NotesMinutesFacts, type NotesMinutesStatus,
   type SalesInsightAnswer, type SalesInsightStatus, type TemplateVyAnswer,
   zQuoteCheckAnswer, type QuoteCheckAnswer, type QuoteCheckFacts, type QuoteCheckStatus,
@@ -5964,6 +5964,8 @@ export async function runMeetingChatRecap(
     } catch (error: unknown) {
       return await fail(chatRecapCodeOf(error));
     }
+    // The shared contact rule of the contract package, applied to what Vy wrote as it is to the published rows: a line that holds a link, an address or a phone number is a failed check, and the recap is all or nothing.
+    if (result.lines.some((line) => holdsContactDetail(line))) result = { lines: [], dropped: result.dropped + 1 };
 
     let stored: { stored: boolean; status: 'ready' | 'failed' };
     try {

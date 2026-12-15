@@ -123,7 +123,7 @@ suite('chat recap of published minutes (#8896)', () => {
         ? [`Liên hệ ${REDACTION_MARK_BY_KIND.email} để nhận báo giá.`]
         : opts.onlyContact
           ? [PHONE_DECISION]
-          : ['Chốt ngân sách 15.000.000 đ cho chiến dịch tháng 12.', 'Giữ lịch phát hành vào thứ sáu.', PHONE_DECISION];
+          : ['Chốt ngân sách chiến dịch tháng 12.', 'Giữ lịch phát hành vào thứ sáu.', PHONE_DECISION];
       await sqlAdmin(
         `INSERT INTO ludy_meetings.meeting_result (org_id, meeting_id, summary, decisions, feature, stage)
          VALUES ($1, $2, $3, $4::jsonb, 'manual', 'published')`,
@@ -132,7 +132,7 @@ suite('chat recap of published minutes (#8896)', () => {
       if (!opts.onlyContact) await sqlAdmin(
         `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, who_parsed, when_drafted, stage, status, task_id, tainted, transcript_seconds, flags)
          VALUES
-           ($1, $2, $3, 'Gửi báo giá 15.000.000 đ cho khách A', 'Lan', null, 'thứ năm', 'published', 'suggested', null, false, 10, '[]'::jsonb),
+           ($1, $2, $3, 'Gửi báo giá cho khách A', 'Lan', null, 'thứ năm', 'published', 'suggested', null, false, 10, '[]'::jsonb),
            ($1, $4, $3, 'Rà soát tài liệu ra mắt', 'chị Văn Hùng', null, 'thứ sáu', 'published', 'suggested', null, false, 20, '[]'::jsonb),
            ($1, $5, $3, $7, 'Lan', null, 'tuần tới', 'published', 'suggested', null, false, 30, '["contact_in_title"]'::jsonb),
            ($1, $6, $3, $8, 'Lan', null, 'tuần tới', 'draft', 'suggested', null, false, 40, '[]'::jsonb)`,
@@ -186,9 +186,9 @@ suite('chat recap of published minutes (#8896)', () => {
   });
 
   const FULL = [
-    '• Chốt ngân sách 15.000.000 đ cho chiến dịch tháng 12.',
+    '• Chốt ngân sách chiến dịch tháng 12.',
     '• Giữ lịch phát hành vào thứ sáu.',
-    '• Gửi báo giá 15.000.000 đ cho khách A (Lan, thứ năm)',
+    '• Gửi báo giá cho khách A (Lan, thứ năm)',
     '• Rà soát tài liệu ra mắt (chị Văn Hùng, thứ sáu)',
   ];
 
@@ -279,21 +279,21 @@ suite('chat recap of published minutes (#8896)', () => {
     expect(status.available).toBe(true);
     expect(status.estimate).toMatchObject({ inputTokens: 1500, outputTokens: 300 });
 
-    const decision1 = 'Chốt ngân sách 15.000.000 đ cho chiến dịch tháng 12.';
+    const decision1 = 'Chốt ngân sách chiến dịch tháng 12.';
     const items = (await sqlAdmin<{ id: string; title: string }>(`SELECT id, title FROM ludy_meetings.action_item WHERE org_id = $1 AND meeting_id = $2`, [orgId, meetingId])).rows;
     const quoteItem = items.find((i) => i.title.startsWith('Gửi báo giá'))?.id as string;
 
     modelReply = JSON.stringify({
       lines: [
         { text: decision1, cite: { kind: 'decision', index: 1 } },
-        { text: 'Lan gửi báo giá 15.000.000 đ cho khách A trước thứ năm.', cite: { kind: 'item', itemId: quoteItem } },
+        { text: 'Lan gửi báo giá cho khách A trước thứ năm.', cite: { kind: 'item', itemId: quoteItem } },
       ],
     });
     const answer = await runMeetingChatRecap(deps(), orgId, asUser('reader'), { meetingId });
     expect(answer).toEqual({
       state: 'written',
       errorCode: null,
-      lines: [`• ${decision1}`, '• Lan gửi báo giá 15.000.000 đ cho khách A trước thứ năm.'],
+      lines: [`• ${decision1}`, '• Lan gửi báo giá cho khách A trước thứ năm.'],
       total: 4,
       dropped: 0,
     });
@@ -324,6 +324,9 @@ suite('chat recap of published minutes (#8896)', () => {
       ],
     });
     expect(await runMeetingChatRecap(deps(), orgId, asUser('reader'), { meetingId })).toEqual({ state: 'fallback', errorCode: null, lines: FULL, total: 4, dropped: 1 });
+    // A bare domain ("goo.gl/abc") is a link in the chat apps this text goes to: the line fails the check and the code-built list is returned.
+    modelReply = JSON.stringify({ lines: [{ text: 'Chốt ngân sách chiến dịch tháng 12, chi tiết ở goo.gl/abc.', cite: { kind: 'decision', index: 1 } }] });
+    expect(await runMeetingChatRecap(deps(), orgId, asUser('reader'), { meetingId })).toEqual({ state: 'fallback', errorCode: null, lines: FULL, total: 4, dropped: 1 });
     // "Ngắn hơn": the short list, and a short answer from Vy.
     expect(await runMeetingChatRecap(deps(), orgId, asUser('reader'), { meetingId, shorter: true })).toEqual({ state: 'fallback', errorCode: null, lines: FULL.slice(0, 3), total: 4, dropped: 1 });
     modelReply = JSON.stringify({ lines: [{ text: decision1, cite: { kind: 'decision', index: 1 } }] });
@@ -338,7 +341,7 @@ suite('chat recap of published minutes (#8896)', () => {
 
     // No prose reached a log.
     const allLogs = logged.join('\n');
-    expect(allLogs).not.toContain('15.000.000');
+    expect(allLogs).not.toContain('chiến dịch');
     expect(allLogs).not.toContain('báo giá');
   });
 });

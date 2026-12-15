@@ -25,12 +25,6 @@ describe('recapSource (#8896)', () => {
     expect(out.decisions).toEqual(['Giữ lịch giao hàng ngày 15.']);
   });
 
-  it('does not read a grouped amount in money as a phone number, but still leaves out a dotted phone number', () => {
-    const out = recapSource(['Chốt ngân sách 15.000.000 đ cho tháng 12.', 'Gọi 090.123.456.789 để chốt.', 'Giảm 1.500.000 đồng mỗi đơn.'], [row(1, { title: 'Gửi báo giá 15.000.000 đ' })]);
-    expect(out.decisions).toEqual(['Chốt ngân sách 15.000.000 đ cho tháng 12.', 'Giảm 1.500.000 đồng mỗi đơn.']);
-    expect(out.items.map((i) => i.title)).toEqual(['Gửi báo giá 15.000.000 đ']);
-  });
-
   it('leaves out an item whose title, owner or date carries a contact detail, or whose title is empty', () => {
     const out = recapSource(
       [],

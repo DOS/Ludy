@@ -42,9 +42,10 @@ const fold = (text: string): string =>
     .replace(/Đ/gu, 'D')
     .toLowerCase();
 
-const edgeTrim = (token: string): string => token.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
 // A capitalised word, "An", "Bình", "Zalo" or "VAT": a name, a product or an acronym (a word of digits only is a figure, which the number check holds).
 const capitalised = (word: string): boolean => /^\p{Lu}/u.test(word) && /\p{L}/u.test(word);
+// What separates the words of a text: anything that is not a letter or a digit.
+const WORD_SPLIT = /[^\p{L}\p{N}]+/u;
 
 // Capitalised words a sentence may start with although the cited text does not hold them: ordinary openers, never a person. Folded (no case, no accents). A name is not here: a line that starts with a name
 // that its cited text does not hold ("Hùng gửi báo giá" over an item of Lan) fails the check and the caller shows the code-built list.
@@ -56,17 +57,44 @@ const SENTENCE_OPENERS: ReadonlySet<string> = new Set(['nhom', 'doi', 'can', 'da
  * (SENTENCE_OPENERS). A name written in lower case is not told from a word, and a claim in plain words is not checked (the catch-up checks do not either); a line that fails falls back to the code-built list.
  */
 export function namesGrounded(text: string, citedText: string): boolean {
-  const cited = new Set(citedText.split(/\s+/u).map((raw) => fold(edgeTrim(raw))).filter((w) => w !== ''));
+  const cited = new Set(citedText.split(WORD_SPLIT).map((w) => fold(w)).filter((w) => w !== ''));
   let sentenceStart = true;
   for (const raw of text.split(/\s+/u)) {
-    const word = edgeTrim(raw);
-    if (word !== '' && capitalised(word)) {
-      const folded = fold(word);
-      if (!cited.has(folded) && !(sentenceStart && SENTENCE_OPENERS.has(folded))) return false;
+    // A word glued to another by a slash, a dash or the like ("chị/Hùng", "anh-Hùng") is still a word of its own: each part is looked at, and only the first of a sentence may be an opener.
+    let first = true;
+    for (const word of raw.split(WORD_SPLIT)) {
+      if (word === '') continue;
+      if (capitalised(word)) {
+        const folded = fold(word);
+        if (!cited.has(folded) && !(sentenceStart && first && SENTENCE_OPENERS.has(folded))) return false;
+      }
+      first = false;
     }
     sentenceStart = /[.!?:;]$/u.test(raw);
   }
   return true;
+}
+
+// A domain-like word: letters, then a dot and at least two letters ("goo.gl", "forms.gle", "abc.app", "shorturl.at").
+const DOMAIN_LIKE = /\p{L}[\p{L}\p{N}-]*\.\p{L}{2,}/u;
+// A date written with slashes ("5/3", "05/03/2026") is a date, not a path.
+const SLASH_DATE = /^\d{1,2}\/\d{1,2}(?:\/\d{2,4})?$/u;
+
+/**
+ * Whether a line writes a link the cited text does not hold. The checks of the catch-up find a link written with a scheme, "www." or an "@", and a fixed list of top-level domains; the chat apps this text goes to
+ * (Zalo, Messenger) also turn a bare domain into a link ("goo.gl/abc", "forms.gle/x", "abc.app", a markdown "[xem](abc.app/x)"). So a word that looks like a domain, or holds a slash (a date aside), or a markdown
+ * link, is refused unless the cited text holds the very same word (compared without case).
+ */
+export function inventsLink(text: string, citedText: string): boolean {
+  const held = new Set(citedText.split(/\s+/u).map((w) => w.toLowerCase()));
+  if (text.includes('](') && !citedText.includes('](')) return true;
+  for (const raw of text.split(/\s+/u)) {
+    const word = raw.toLowerCase().replace(/^[("'\[]+|[.,;:!?)"'\]]+$/gu, '');
+    if (word === '' || held.has(word) || held.has(raw.toLowerCase())) continue;
+    if (SLASH_DATE.test(word)) continue;
+    if (word.includes('/') || DOMAIN_LIKE.test(word)) return true;
+  }
+  return false;
 }
 
 export interface ChatRecapChecked {
@@ -95,7 +123,7 @@ export function checkChatRecap(raw: string, source: Pick<ChatRecapSource, 'decis
             const item = itemById.get(line.cite.itemId);
             return item ? [item.title, item.who, item.when].filter((part) => part.trim() !== '').join(' ') : '';
           })();
-    if (!namesGrounded(line.text, cited)) {
+    if (!namesGrounded(line.text, cited) || inventsLink(line.text, cited)) {
       dropped += 1;
       continue;
     }

@@ -12,6 +12,7 @@ import {
   CHAT_RECAP_ITEMS_MAX,
   REDACTION_MARK_BY_KIND,
   chatRecapLines,
+  holdsContactDetail,
   zChatRecapFacts,
   zChatRecapStarted,
   zChatRecapStatus,
@@ -21,22 +22,13 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { vyReason } from './ask.ts';
-import { itemFlags } from './results.ts';
 import { ROLES, openMeeting, userOf } from './transcript.ts';
 
 const CHAT_RECAP_FEATURE = 'meetings.chat_recap';
 const REDACTION_MARKS = Object.values(REDACTION_MARK_BY_KIND);
 
-// A grouped amount written with its currency ("15.000.000 đ") is a figure, not a phone number, and a decision about a budget must not be left out of the recap for its ten characters. The same rule as hasShownContact
-// of the member-Vy checks (packages/agent, which a module may not import): an amount is set aside unless a phone prefix stands right before it ("+84 901.234.567 đ").
-const CURRENCY_GROUPED_AMOUNT_RE = /(?:^|(?<=[\s(]))(?!84\.)[1-9]\d{0,2}(?:\.\d{3}){2,}(?=[ \t]{0,4}(?:đồng|vnđ|vnd|usd|eur|đ|₫)(?![\p{L}\p{N}]))/giu;
-const PHONE_PREFIX_RE = /(?:^|[^\p{L}\p{N}])(?:\+?84|\(\+?84\)|0\d{0,3}|\(0\d{0,3}\))[ \t.-]{1,6}$/u;
-
-/** Whether a text carries a phone number, an email address or a link (the rule that flags an action item `contact_in_title`, without reading a grouped amount in money as a phone number). */
-const carriesContact = (text: string): boolean => {
-  const masked = text.replace(CURRENCY_GROUPED_AMOUNT_RE, (match, offset: number, full: string) => (PHONE_PREFIX_RE.test(full.slice(Math.max(0, offset - 12), offset)) ? match : ' '));
-  return itemFlags(masked).includes('contact_in_title');
-};
+/** Whether a text carries a phone number, an email address or a link: the shared rule of the contract package (`holdsContactDetail`), the one that flags an action item `contact_in_title`. */
+const carriesContact = (text: string): boolean => holdsContactDetail(text);
 
 /** Whether any published text holds a redaction mark (the minutes are then not recapped). */
 export function recapRedacted(texts: readonly string[]): boolean {

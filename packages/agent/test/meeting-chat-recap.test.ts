@@ -6,6 +6,7 @@ import {
   ChatRecapError,
   bindPorts,
   checkChatRecap,
+  inventsLink,
   namesGrounded,
   noKnowledge,
   writeChatRecap,
@@ -69,6 +70,12 @@ describe('namesGrounded (#8896)', () => {
     expect(namesGrounded('Đã chốt: Hùng gửi báo giá.', cited)).toBe(false);
   });
 
+  it('looks at a name glued to another word by a slash or a dash', () => {
+    expect(namesGrounded('Gửi báo giá, chị/Hùng phụ trách.', cited)).toBe(false);
+    expect(namesGrounded('Gửi báo giá, anh-Hùng phụ trách.', cited)).toBe(false);
+    expect(namesGrounded('Gửi báo giá, chị/An phụ trách.', cited)).toBe(true);
+  });
+
   it('refuses a capitalised word in the middle of a sentence that the cited text does not hold', () => {
     expect(namesGrounded('Gửi báo giá cho Bình.', cited)).toBe(false);
     expect(namesGrounded('Gửi báo giá qua Zalo.', cited)).toBe(false);
@@ -78,6 +85,33 @@ describe('namesGrounded (#8896)', () => {
     expect(namesGrounded('Cần gửi báo giá cho khách A.', cited)).toBe(true);
     expect(namesGrounded('Nhóm gửi báo giá cho khách A.', cited)).toBe(true);
     expect(namesGrounded('gửi báo giá cho khách hàng', cited)).toBe(true);
+  });
+});
+
+describe('inventsLink (#8896)', () => {
+  const cited = 'Chốt ngân sách chiến dịch tháng 12, họp lại ngày 5/3';
+
+  it('refuses a bare domain, a shortener, a path and a markdown link that the cited text does not hold', () => {
+    for (const text of [
+      'Chi tiết ở goo.gl/abc',
+      'Điền form ở forms.gle/xyz',
+      'Xem rb.gy/abc',
+      'Xem is.gd/abc',
+      'Xem shorturl.at/abc',
+      'Tải app tại abc.app',
+      'Tài liệu ở abc.dev',
+      'Chi tiết [xem](abc.app/x)',
+      'Gửi vào thư mục /bao-gia/2026',
+    ]) {
+      expect(inventsLink(text, cited), text).toBe(true);
+    }
+  });
+
+  it('lets a line through that holds no link, a date written with slashes, and a word the cited text holds', () => {
+    expect(inventsLink('Chốt ngân sách chiến dịch tháng 12.', cited)).toBe(false);
+    expect(inventsLink('Họp lại ngày 5/3.', cited)).toBe(false);
+    expect(inventsLink('Xem tại goo.gl/abc', 'Xem tại goo.gl/abc nhé')).toBe(false);
+    expect(inventsLink('Xong tháng này, cảm ơn cả nhóm!', cited)).toBe(false);
   });
 });
 
@@ -109,6 +143,8 @@ describe('checkChatRecap (#8896)', () => {
       decision('Giữ lịch giao hàng ngày 16.', 2),
       decision('Gọi 0901234567 để chốt lịch giao hàng ngày 15.', 2),
       decision('Xem https://example.com về lịch giao hàng ngày 15.', 2),
+      decision('Giữ lịch giao hàng ngày 15, chi tiết ở goo.gl/abc.', 2),
+      decision('Giữ lịch giao hàng ngày 15, xem [tại đây](abc.app/x).', 2),
       decision('Giữ lịch giao hàng ngày 15.', 99),
       item('Gửi báo giá cho khách A.', '0198a0b4-3c5d-7e6f-8a9b-000000000000'),
     ]) {
