@@ -13,6 +13,7 @@
 // So even a model that tried to state a price or to point at another address cannot put a figure or a link in front of a customer that the books do not hold. Nothing is sent here.
 import { money } from '@ludy/l10n-vn';
 import { draftFiguresOutside, draftLinksOutside } from './conversation.ts';
+import { NAME_GLUE } from './member-vy/theme-guard.ts';
 import { reminderTextProblem } from './reminder.ts';
 
 export type CrmFollowupReason =
@@ -232,8 +233,9 @@ export function inventsName(text: string): boolean {
   for (const sentence of text.split(/(?<=[.!?:])\s+|\n+/u)) {
     const words = sentence.trim().split(/\s+/u);
     for (const raw of words.slice(1)) {
-      const word = raw.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
-      if (/^\p{Lu}/u.test(word) && !CAPITAL_OK.has(word.split('/')[0] ?? word)) return true;
+      const stripped = raw.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
+      // A name behind a letter with no case, or a digit ("ʼHùng", "中Hùng", "2Hùng"), is a word of its own (#9114).
+      for (const word of stripped.split(NAME_GLUE)) if (/^\p{Lu}/u.test(word) && !CAPITAL_OK.has(word.split('/')[0] ?? word)) return true;
     }
   }
   return false;

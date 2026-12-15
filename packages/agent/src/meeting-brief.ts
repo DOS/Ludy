@@ -17,6 +17,7 @@
 // fenced as untrusted data. Nothing is stored or sent here; the brief is computed when it is read.
 import { draftFiguresOutside, draftLinksOutside } from './conversation.ts';
 import { crmFollowupDong } from './crm-followup.ts';
+import { NAME_GLUE } from './member-vy/theme-guard.ts';
 import {
   hasAutonomousActionDirective,
   hasObfuscatedContactOrLink,
@@ -180,10 +181,13 @@ const CAPITAL_OK = new Set(['VAT', 'Zalo', 'Ludy', 'Dy']);
 function inventsName(text: string, known: ReadonlySet<string>): boolean {
   for (const sentence of text.split(/(?<=[.!?:;])\s+|\n+/u)) {
     for (const raw of sentence.trim().split(/\s+/u).slice(1)) {
-      const word = raw.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
-      if (!/^\p{Lu}/u.test(word) || CAPITAL_OK.has(word)) continue;
-      const parts = wordsOf(word);
-      if (parts.length > 0 && !parts.every((p) => known.has(p))) return true;
+      const stripped = raw.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
+      // A name behind a letter with no case, or a digit ("ʼHùng", "中Hùng", "2Hùng"), is a word of its own (#9114).
+      for (const word of stripped.split(NAME_GLUE)) {
+        if (!/^\p{Lu}/u.test(word) || CAPITAL_OK.has(word)) continue;
+        const parts = wordsOf(word);
+        if (parts.length > 0 && !parts.every((p) => known.has(p))) return true;
+      }
     }
   }
   return false;
