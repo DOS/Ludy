@@ -33,6 +33,12 @@ describe('scrubContactDetails: a number next to a removed link, with a word or l
     }
   });
 
+  it('keeps what dev scrubbed to nothing: several removed tokens and numbers on both sides, letterless addresses, glued letters on later tokens (PO security review)', () => {
+    for (const text of ['https://zalo.me 12/12/2026 zalo.me 5 x912/345/678', 'acme.com 912 1@2.3 91/23/45 x912/345/678', 'a@b.vn \u0661\u0662\u0663 1.500.000 912/345/678 Tel:Zalo:', 'Tel:Zalo: 0912345678 12:30 www.x 91/23/45 x912/345/678']) {
+      expect(scrubContactDetails(text, 300), text).toBe('');
+    }
+  });
+
   it('holds the numbers cut into more groups, and with digits of another script', () => {
     const fullWidth = (digits: string): string => Array.from(digits, (ch) => (ch >= '0' && ch <= '9' ? String.fromCodePoint(ch.charCodeAt(0) + 0xfee0) : ch)).join('');
     for (const text of ['zalo.me 912/345/678/000', 'zalo.me 91/23/45/67/8', '91/23/45/67/8 zalo.me', `zalo.me em ${fullWidth('912/345/678')}`, `${fullWidth('912/345/678')} zalo.me`]) {

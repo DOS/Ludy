@@ -987,14 +987,17 @@ export function scrubContactDetails(raw: string, maxCodePoints: number): string 
   // markRemoved: where a link, an address or a scheme word is taken out right in front of the digits of a phone number (a run of 7 or more, in one token or cut into groups), a phone sign (`Tel:`) stands in the text that is judged
   // (not in what is returned), so the number that the removed token announced is held and not returned ("https://zalo.me 912/345/678", "zalo.me 912 345/678", #9140): the groups of such a number are joined by a character the
   // phone runs do not strip.
-  const strip = (clean: string, keepScheme = false, marks = true, markRemoved = false): string => {
+  const strip = (clean: string, keepScheme = false, marks = true, markRemoved = false, placed = false): string => {
     const tokens = (marks ? clean.replace(MARK_IN_NUMBER, '') : clean).split(' ');
     const keptTokens: string[] = [];
-    if (!markRemoved) {
-      for (const token of tokens) {
-        if (token === '') continue;
+    if (!placed) {
+      // The strip as it was before this change (dev's own): the sign stands where the removed token stood, in front of a run that starts right behind it. It is kept as its own view, so nothing it judged is lost.
+      const runs = markRemoved ? digitRuns(tokens) : [];
+      tokens.forEach((token, at) => {
+        if (token === '') return;
         if ((keepScheme && isBareScheme(token)) || !isContactToken(token)) keptTokens.push(token);
-      }
+        else if (markRemoved && (runs[at + 1] as number) >= PHONE_RUN_DIGITS_MIN) keptTokens.push(REMOVED_TOKEN_MARK);
+      });
       return stripPhoneRuns(keptTokens.join(' ')).replace(/\s+/g, ' ').trim();
     }
     // (#9140) The number may follow the removed token right away, after a short word or two, or with letters stuck to it, or stand in front of it ("912/345/678 zalo.me"): the judged text gets the phone sign where the number
@@ -1002,7 +1005,6 @@ export function scrubContactDetails(raw: string, maxCodePoints: number): string 
     const bare = tokens.map((token) => token.replace(GLUED_LETTERS, ''));
     const ahead = digitRuns(bare);
     const behind = digitRunsBefore(bare);
-    const plainAhead = digitRuns(tokens);
     // The first token at or after each index that has a letter in it (the end of the run that starts there), and the count of tokens with digits that are no date or time of day, up to each index.
     const letterAt: number[] = Array.from({ length: tokens.length + 1 }, () => tokens.length);
     for (let i = tokens.length - 1; i >= 0; i -= 1) letterAt[i] = /\p{L}/u.test(bare[i] as string) ? i : (letterAt[i + 1] as number);
@@ -1029,9 +1031,7 @@ export function scrubContactDetails(raw: string, maxCodePoints: number): string 
       }
       if ((ahead[next] as number) >= PHONE_RUN_DIGITS_MIN) {
         const last = (letterAt[next] as number) - 1;
-        // Where dev already put the sign (the number right after the token, no letters stuck to it) it stays; elsewhere a run of dates and times is left alone.
-        if (next === at + 1 && (plainAhead[next] as number) >= PHONE_RUN_DIGITS_MIN) mark(next, last);
-        else if (!calendarOnly(next, last)) mark(next, last);
+        if (!calendarOnly(next, last)) mark(next, last);
       }
       let back = at - 1;
       gap = 0;
@@ -1076,7 +1076,7 @@ export function scrubContactDetails(raw: string, maxCodePoints: number): string 
   for (const view of devViews) {
     const own = strip(view);
     if (own === '' || holds(own)) return '';
-    for (const variant of [strip(view, true), strip(view, false, true, true)]) if (variant !== own && holds(variant)) return '';
+    for (const variant of [strip(view, true), strip(view, false, true, true), strip(view, false, true, true, true)]) if (variant !== own && holds(variant)) return '';
   }
   // (#9117) The text stripped the way it was before the marks were taken off (a mark kept where it stands), as written and with the digits read as ASCII: a mark that made the old strip join a chain and fail closed is
   // not simply dropped now. Fails closed when either still holds. Without a mark in the text it is the same strip as below.
@@ -1094,5 +1094,8 @@ export function scrubContactDetails(raw: string, maxCodePoints: number): string 
   // (#9140) The text stripped with a phone word where a link, an address or a scheme word was taken out in front of a mobile-sized number: fails closed when that holds. It only adds holds.
   const withMark = strip(folded, false, true, true);
   if (withMark !== collapsed && holds(withMark)) return '';
+  // (#9140) And with the sign where the number begins when it stands in front of the removed token, or a short word or letters stand between them: a view of its own next to the one above, so it can only add holds.
+  const withPlaced = strip(folded, false, true, true, true);
+  if (withPlaced !== collapsed && withPlaced !== withMark && holds(withPlaced)) return '';
   return [...collapsed].slice(0, maxCodePoints).join('').trim();
 }
