@@ -8,7 +8,7 @@
 // `{gm}` assignee suggestion when AI is available.
 import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   ITEM_TITLE_MAX,
@@ -23,6 +23,15 @@ import {
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@ludy/ui/components/dialog';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -30,6 +39,7 @@ import { ConfirmDialog } from './confirm-dialog.tsx';
 import { DateInput, hasInvalidDate } from './date-input.tsx';
 import { MeetingActionTimebox } from './meeting-action-timebox.tsx';
 import { MeetingAsk } from './meeting-ask.tsx';
+import { MeetingNextMeeting } from './meeting-next.tsx';
 import { MeetingOpenFocus } from './meeting-open-focus.tsx';
 import { memberLabel } from './meeting-results.tsx';
 import { notesInstalled } from './notes-panel.tsx';
@@ -94,6 +104,122 @@ interface MemberItem {
   userId: string;
   displayName: string | null;
   email: string;
+}
+
+export const OPEN_ACTIONS_GROUP_MODES = ['none', 'meeting', 'owner'] as const;
+export type OpenActionsGroupMode = (typeof OPEN_ACTIONS_GROUP_MODES)[number];
+
+export interface OpenActionMeetingGroup {
+  key: string;
+  meetingId: string;
+  meetingTitle: string;
+  heldAt: string;
+  isRecorder: boolean;
+  rows: OpenActionItemRow[];
+}
+
+export interface OpenActionOwnerGroup {
+  key: string;
+  label: string;
+  unassigned: boolean;
+  rows: OpenActionItemRow[];
+}
+
+/** Groups loaded open action items by meeting while preserving first-appearance urgency order (#8981). */
+export function groupOpenActionsByMeeting(rows: readonly OpenActionItemRow[]): OpenActionMeetingGroup[] {
+  const groups = new Map<string, OpenActionMeetingGroup>();
+  for (const row of rows) {
+    const existing = groups.get(row.meetingId);
+    if (existing) {
+      if (row.isRecorder) existing.isRecorder = true;
+      existing.rows.push(row);
+    } else {
+      groups.set(row.meetingId, {
+        key: row.meetingId,
+        meetingId: row.meetingId,
+        meetingTitle: row.meetingTitle,
+        heldAt: row.heldAt,
+        isRecorder: row.isRecorder,
+        rows: [row],
+      });
+    }
+  }
+  return [...groups.values()];
+}
+
+/** Resolves the deterministic owner grouping key and label for a loaded open action item (#8981). */
+export function openActionOwnerMeta(
+  row: OpenActionItemRow,
+  members: readonly MemberItem[],
+  unassignedLabel: string,
+): { key: string; label: string; unassigned: boolean } {
+  if (row.whoUserId) {
+    const label = memberLabel(members, row.whoUserId, row.who).trim() || (row.assigneeSeat?.trim() ?? '');
+    return {
+      key: `user:${row.whoUserId}`,
+      label: label !== '' ? label : unassignedLabel,
+      unassigned: false,
+    };
+  }
+  const seat = row.assigneeSeat?.trim() ?? '';
+  if (seat !== '') {
+    return {
+      key: `seat:${seat.normalize('NFC').toLowerCase()}`,
+      label: seat,
+      unassigned: false,
+    };
+  }
+  const spoken = row.who.trim();
+  if (spoken !== '') {
+    return {
+      key: `spoken:${spoken.normalize('NFC').toLowerCase()}`,
+      label: spoken,
+      unassigned: false,
+    };
+  }
+  return {
+    key: 'unassigned',
+    label: unassignedLabel,
+    unassigned: true,
+  };
+}
+
+/** Groups loaded open action items by assignee/owner while preserving first-appearance urgency order (#8981). */
+export function groupOpenActionsByOwner(
+  rows: readonly OpenActionItemRow[],
+  members: readonly MemberItem[],
+  unassignedLabel: string,
+): OpenActionOwnerGroup[] {
+  const groups = new Map<string, OpenActionOwnerGroup>();
+  for (const row of rows) {
+    const meta = openActionOwnerMeta(row, members, unassignedLabel);
+    const existing = groups.get(meta.key);
+    if (existing) {
+      existing.rows.push(row);
+    } else {
+      groups.set(meta.key, {
+        key: meta.key,
+        label: meta.label,
+        unassigned: meta.unassigned,
+        rows: [row],
+      });
+    }
+  }
+  return [...groups.values()];
+}
+
+/** Unique non-empty open item titles for a meeting on the current page, used as a follow-up agenda fallback (#8981). */
+export function meetingOpenAgendaTitles(rows: readonly OpenActionItemRow[], meetingId: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const row of rows) {
+    if (row.meetingId !== meetingId) continue;
+    const title = row.title.trim();
+    if (title === '' || seen.has(title)) continue;
+    seen.add(title);
+    out.push(title);
+  }
+  return out;
 }
 
 /** Whether an open action row qualifies for clean 1-click / bulk task creation (#8857, #8912). */
@@ -379,6 +505,9 @@ function OpenActionCard({
   aiOff,
   acceptedExternally,
   bulkAccepting,
+  showMeetingMeta = true,
+  showScheduleAction = false,
+  onScheduleFollowup,
   onAccepted,
 }: {
   slug: string;
@@ -390,6 +519,9 @@ function OpenActionCard({
   aiOff: boolean;
   acceptedExternally: boolean;
   bulkAccepting: boolean;
+  showMeetingMeta?: boolean;
+  showScheduleAction?: boolean;
+  onScheduleFollowup?: ((target: { meetingId: string; meetingTitle: string }) => void) | undefined;
   onAccepted: (itemId: string) => void;
 }) {
   const t = useTranslations('meetings.openActions');
@@ -514,19 +646,34 @@ function OpenActionCard({
         ))}
       </div>
 
-      <div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-        <time dateTime={row.heldAt} className="tabular-nums">
-          {f.date(row.heldAt)}
-        </time>
-        <Link
-          to="/$slug/meetings/$id"
-          params={{ slug, id: row.meetingId }}
-          className="inline-flex max-md:min-h-11 items-center break-words font-medium text-foreground underline-offset-2 hover:underline focus-visible:underline"
-          data-testid="open-action-meeting-link"
-        >
-          {t('openMeeting', { title: row.meetingTitle })}
-        </Link>
-      </div>
+      {showMeetingMeta && (
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+          <time dateTime={row.heldAt} className="tabular-nums">
+            {f.date(row.heldAt)}
+          </time>
+          <Link
+            to="/$slug/meetings/$id"
+            params={{ slug, id: row.meetingId }}
+            className="inline-flex max-md:min-h-11 items-center break-words font-medium text-foreground underline-offset-2 hover:underline focus-visible:underline"
+            data-testid="open-action-meeting-link"
+          >
+            {t('openMeeting', { title: row.meetingTitle })}
+          </Link>
+          {showScheduleAction && row.isRecorder && onScheduleFollowup && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="max-md:min-h-11"
+              onClick={() => onScheduleFollowup({ meetingId: row.meetingId, meetingTitle: row.meetingTitle })}
+              data-testid="open-action-schedule-followup"
+              data-meeting-id={row.meetingId}
+            >
+              {t('schedule.button')}
+            </Button>
+          )}
+        </div>
+      )}
 
       {!isAssigned && canAccept && (
         <div className="space-y-2 pt-1" data-testid="open-action-accept-controls">
@@ -595,10 +742,64 @@ function OpenActionCard({
   );
 }
 
+function OpenActionGroupSection({
+  headingId,
+  testId,
+  meetingId,
+  title,
+  meta,
+  itemCount,
+  overdueCount,
+  action,
+  children,
+}: {
+  headingId: string;
+  testId: string;
+  meetingId?: string | undefined;
+  title: ReactNode;
+  meta?: ReactNode | undefined;
+  itemCount: number;
+  overdueCount: number;
+  action?: ReactNode | undefined;
+  children: ReactNode;
+}) {
+  const t = useTranslations('meetings.openActions');
+  return (
+    <section
+      aria-labelledby={headingId}
+      className="overflow-hidden rounded-lg border border-border bg-card"
+      data-testid={testId}
+      {...(meetingId !== undefined ? { 'data-meeting-id': meetingId } : {})}
+    >
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/40 px-4 py-3">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+          <h3 id={headingId} className="min-w-0 text-sm font-semibold text-foreground">
+            {title}
+          </h3>
+          {meta}
+          <Badge variant="secondary" className="tabular-nums" data-testid="open-actions-group-count">
+            {t('group.count', { count: itemCount })}
+          </Badge>
+          {overdueCount > 0 && (
+            <Badge variant="destructive" className="tabular-nums" data-testid="open-actions-group-overdue">
+              {t('overdueCount', { count: overdueCount })}
+            </Badge>
+          )}
+        </div>
+        {action}
+      </div>
+      {children}
+    </section>
+  );
+}
+
 export function MeetingOpenActions({ slug }: { slug: string }) {
+  const root = useTranslations();
   const t = useTranslations('meetings.openActions');
   const f = useFormat();
   const [filters, setFilters] = useState<OpenActionsFilters>(EMPTY_OPEN_ACTIONS_FILTERS);
+  const [groupBy, setGroupBy] = useState<OpenActionsGroupMode>('none');
+  const [scheduleTarget, setScheduleTarget] = useState<{ meetingId: string; meetingTitle: string } | null>(null);
   const [typed, setTyped] = useState('');
   const [page, setPage] = useState(0);
   const [askOpen, setAskOpen] = useState(false);
@@ -623,6 +824,7 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
   const orgQuery = useQuery(orpc.org.get.queryOptions());
   const members = orgQuery.data?.members ?? [];
   const canAccept = orgQuery.data?.role !== undefined && orgQuery.data.role !== 'viewer';
+  const canSchedule = orgQuery.data?.role !== 'viewer';
 
   const query = useQuery({
     ...orpc.meetings.actionItems.openList.queryOptions({ input: openActionsInput(filters, page) }),
@@ -748,6 +950,35 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
       }
     }
   };
+
+  const renderRowList = (
+    rows: readonly OpenActionItemRow[],
+    opts: { showMeetingMeta: boolean; showScheduleAction: boolean; listClassName?: string; listTestId?: string },
+  ) => (
+    <ul
+      className={opts.listClassName ?? 'divide-y'}
+      {...(opts.listTestId !== undefined ? { 'data-testid': opts.listTestId } : {})}
+    >
+      {rows.map((row) => (
+        <OpenActionCard
+          key={row.id}
+          slug={slug}
+          row={row}
+          typed={filters.q}
+          members={members}
+          canAccept={canAccept}
+          notesOn={notesOn}
+          aiOff={ai.status === 'off'}
+          acceptedExternally={acceptedIds.has(row.id)}
+          bulkAccepting={bulkAccepting}
+          showMeetingMeta={opts.showMeetingMeta}
+          showScheduleAction={opts.showScheduleAction}
+          onScheduleFollowup={setScheduleTarget}
+          onAccepted={markAccepted}
+        />
+      ))}
+    </ul>
+  );
 
   return (
     <section className="space-y-4" aria-labelledby="open-actions-title" data-testid="meeting-open-actions">
@@ -956,6 +1187,23 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
         )}
       </form>
 
+      <div className="flex min-w-0 max-w-full flex-wrap items-end justify-between gap-2" data-testid="open-actions-view-controls">
+        <div className="min-w-0 w-full space-y-1 sm:w-56">
+          <Label htmlFor="open-actions-group-by">{t('group.label')}</Label>
+          <NativeSelect
+            id="open-actions-group-by"
+            value={groupBy}
+            onChange={(e) => setGroupBy(e.target.value as OpenActionsGroupMode)}
+            className="w-full [&_select]:max-md:min-h-11"
+            data-testid="open-actions-group-select"
+          >
+            <NativeSelectOption value="none">{t('group.none')}</NativeSelectOption>
+            <NativeSelectOption value="meeting">{t('group.meeting')}</NativeSelectOption>
+            <NativeSelectOption value="owner">{t('group.owner')}</NativeSelectOption>
+          </NativeSelect>
+        </div>
+      </div>
+
       <p role="status" className="sr-only">
         {!query.error && data ? t('status', { count: f.number(data.rows.length) }) : ''}
       </p>
@@ -971,24 +1219,77 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
             title={filtered ? t('noneFiltered') : t('none')}
             hint={filtered ? undefined : t('noneHint')}
           />
-        ) : (
-          <ul className="divide-y rounded-lg border border-border bg-card" data-testid="open-actions-list">
-            {data.rows.map((row) => (
-              <OpenActionCard
-                key={row.id}
-                slug={slug}
-                row={row}
-                typed={filters.q}
-                members={members}
-                canAccept={canAccept}
-                notesOn={notesOn}
-                aiOff={ai.status === 'off'}
-                acceptedExternally={acceptedIds.has(row.id)}
-                bulkAccepting={bulkAccepting}
-                onAccepted={markAccepted}
-              />
+        ) : groupBy === 'meeting' ? (
+          <div className="space-y-4" data-testid="open-actions-grouped-meeting">
+            {groupOpenActionsByMeeting(data.rows).map((group) => (
+              <OpenActionGroupSection
+                key={group.key}
+                headingId={`open-actions-meeting-group-${group.meetingId}`}
+                testId="open-actions-meeting-group"
+                meetingId={group.meetingId}
+                title={
+                  <Link
+                    to="/$slug/meetings/$id"
+                    params={{ slug, id: group.meetingId }}
+                    className={`break-words underline-offset-2 hover:underline focus-visible:underline ${PHONE_TARGET}`}
+                    data-testid="open-actions-group-meeting-link"
+                  >
+                    {group.meetingTitle}
+                  </Link>
+                }
+                meta={
+                  <time dateTime={group.heldAt} className="text-xs text-muted-foreground tabular-nums" data-testid="open-actions-group-date">
+                    {f.date(group.heldAt)}
+                  </time>
+                }
+                itemCount={group.rows.length}
+                overdueCount={group.rows.filter((r) => r.overdue).length}
+                action={
+                  canSchedule && group.isRecorder ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="shrink-0 max-md:min-h-11"
+                      onClick={() => setScheduleTarget({ meetingId: group.meetingId, meetingTitle: group.meetingTitle })}
+                      data-testid="open-actions-schedule-followup"
+                      data-meeting-id={group.meetingId}
+                    >
+                      {t('schedule.button')}
+                    </Button>
+                  ) : null
+                }
+              >
+                {renderRowList(group.rows, { showMeetingMeta: false, showScheduleAction: false })}
+              </OpenActionGroupSection>
             ))}
-          </ul>
+          </div>
+        ) : groupBy === 'owner' ? (
+          <div className="space-y-4" data-testid="open-actions-grouped-owner">
+            {groupOpenActionsByOwner(data.rows, members, t('group.unassignedOwner')).map((group, idx) => (
+              <OpenActionGroupSection
+                key={group.key}
+                headingId={`open-actions-owner-group-${idx}`}
+                testId="open-actions-owner-group"
+                title={
+                  <span className="break-words" data-testid="open-actions-group-owner-name">
+                    {group.label}
+                  </span>
+                }
+                itemCount={group.rows.length}
+                overdueCount={group.rows.filter((r) => r.overdue).length}
+              >
+                {renderRowList(group.rows, { showMeetingMeta: true, showScheduleAction: canSchedule })}
+              </OpenActionGroupSection>
+            ))}
+          </div>
+        ) : (
+          renderRowList(data.rows, {
+            showMeetingMeta: true,
+            showScheduleAction: canSchedule,
+            listClassName: 'divide-y rounded-lg border border-border bg-card',
+            listTestId: 'open-actions-list',
+          })
         )}
 
         {!query.error && data && (page > 0 || data.hasMore) && (
@@ -1017,6 +1318,47 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
           </div>
         )}
       </div>
+
+      <Dialog
+        open={scheduleTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setScheduleTarget(null);
+        }}
+      >
+        <DialogContent
+          closeLabel={root('common.close')}
+          className="max-h-[90vh] overflow-y-auto sm:max-w-lg"
+          data-testid="open-actions-followup-dialog"
+        >
+          <DialogHeader>
+            <DialogTitle>{t('schedule.dialogTitle')}</DialogTitle>
+            {scheduleTarget && <DialogDescription>{scheduleTarget.meetingTitle}</DialogDescription>}
+          </DialogHeader>
+          {scheduleTarget && (
+            <MeetingNextMeeting
+              key={scheduleTarget.meetingId}
+              meetingId={scheduleTarget.meetingId}
+              inDialog
+              fallbackTitle={scheduleTarget.meetingTitle}
+              fallbackAgenda={meetingOpenAgendaTitles(data?.rows ?? [], scheduleTarget.meetingId)}
+            />
+          )}
+          <DialogFooter>
+            <DialogClose
+              render={
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="max-md:min-h-11"
+                  data-testid="open-actions-followup-close"
+                />
+              }
+            >
+              {t('schedule.close')}
+            </DialogClose>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </section>
   );
 }

@@ -543,8 +543,10 @@ suite('meetings entity filters and open action items (#8773)', () => {
     const rowAccepted = before.rows.find((r) => r.id === idAccepted);
 
     expect(rowSingle?.assigned).toBe(false);
+    expect(rowSingle?.isRecorder).toBe(true);
     expect(typeof rowSingle?.updatedAt).toBe('string');
     expect(rowSingle?.positions).toEqual([{ id: lanSeat, title: 'Vị trí thử Kế toán' }]);
+    expect((await openActions('nam')).rows.find((r) => r.id === idSingle)?.isRecorder).toBe(false);
 
     expect(rowMulti?.assigned).toBe(false);
     expect(typeof rowMulti?.updatedAt).toBe('string');
