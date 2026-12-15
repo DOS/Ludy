@@ -815,7 +815,7 @@ export const paymentReminderSend = defineCommand({
         : undefined;
     const recent = recentLog ?? recentMail;
     if (recent && input.confirm !== true) {
-      throw new DomainError('ALREADY_REMINDED', 409, `Khách hàng này đã được nhắc ở mức này trong ${REMINDER_REPEAT_DAYS} ngày qua; gửi lại cần xác nhận`, {
+      throw new DomainError('ALREADY_REMINDED', 409, `Khách hàng này đã được nhắc ở mức này trong ${REMINDER_REPEAT_DAYS} ngày qua; gửi lại cần xác nhận`, undefined, {
         audit: { level, stage, channel },
       });
     }

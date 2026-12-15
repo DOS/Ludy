@@ -469,7 +469,25 @@ suite('customer payment reminders (#2488)', () => {
     await sale(o, p, '21', dated(4), '800000');
     const d = await draft(o, p);
     await execute(o, 'finance.payment_reminder.send', sendInput(d));
-    await expect(execute(o, 'finance.payment_reminder.send', sendInput(d))).rejects.toMatchObject({ code: 'ALREADY_REMINDED' });
+    const refusal = await execute(o, 'finance.payment_reminder.send', sendInput(d)).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    expect(refusal).toMatchObject({ code: 'ALREADY_REMINDED' });
+    // The level, stage and channel are audit facts (options.audit), never error details the client receives (#8924).
+    expect((refusal as { details?: unknown }).details).toBeUndefined();
+    const refused = await admin(
+      async (c) =>
+        (
+          await c.query<{ detail: Record<string, unknown> }>(
+            "SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'finance.payment_reminder.send' AND outcome = 'failed' AND detail ->> 'code' = 'ALREADY_REMINDED' ORDER BY occurred_at",
+            [o.orgId],
+          )
+        ).rows,
+    );
+    expect(refused.length, `refusal rows: ${JSON.stringify(refused)}`).toBeGreaterThan(0);
+    expect(refused[0]?.detail).toMatchObject({ stage: expect.any(String), channel: 'email' });
+    expect(String(refused[0]?.detail.level)).toBe(String(d.level));
     expect(await mails(o, p)).toHaveLength(1);
     const again = await execute<PaymentReminderSent>(o, 'finance.payment_reminder.send', sendInput(d, { confirm: true }));
     expect(again.status).toBe('queued');
