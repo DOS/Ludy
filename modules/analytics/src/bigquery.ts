@@ -518,7 +518,7 @@ export async function executeBigQueryLiveQuery(
   }
 
   if (!Number.isSafeInteger(response.bytesBilled) || response.bytesBilled < 0) {
-    throw new DomainError('BIGQUERY_INVALID_RESPONSE', 502, 'BigQuery client returned an invalid bytesBilled value');
+    throw new DomainError('BIGQUERY_INVALID_RESPONSE', 503, 'BigQuery client returned an invalid bytesBilled value');
   }
 
   const rows = response.rows.slice(0, maxResults);

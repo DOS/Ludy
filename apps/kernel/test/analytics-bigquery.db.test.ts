@@ -141,7 +141,7 @@ suite('Analytics V1 Wave 1 Slice 2B BigQuery push-down and D-3 byte caps (#9128)
           location: 'asia-southeast1',
           defaultDataset: 'telemetry',
           private_key: 'SUPER-SECRET-PRIVATE-KEY-MUST-NEVER-LEAK',
-          serviceAccountJson: '{"client_email":"secret@example.iam.gserviceaccount.com"}',
+          serviceAccountJson: '{"client_email":"service-account@example.com"}',
         },
       },
       { actor: asUser(owner), orgId: org.orgId, idempotencyKey: randomUUID() },
