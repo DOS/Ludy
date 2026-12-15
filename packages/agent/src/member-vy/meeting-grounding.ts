@@ -116,17 +116,22 @@ function sourceReadings(text: string): string[] {
 
 // A figure written right after a number with a sign between ("0912/345/678/12", "0912:345:678/12") joins it in the reading above: the digits of the groups are taken from the start of a run of groups that make a phone-shaped
 // number, however many groups come after it (at most six groups are put together, and a phone has at most twelve digits).
+const AMOUNT_RUN_RE = /^[1-9]\d{0,2}(?: \d{3}){2,}$/;
 function phoneShapedRuns(reading: string): string[] {
   const phones: string[] = [];
   for (const run of reading.match(/[0-9]+(?: [0-9]+)*/g) ?? []) {
+    // A run that is an amount as a whole ("1 050 123 456": one to three digits, then groups of three) has no number inside it (the Codex review of #9158); in any other run a number may start at any group
+    // ("Phòng 12 0901 234 567": a small figure, then the number).
+    if (AMOUNT_RUN_RE.test(run)) continue;
     const groups = run.split(' ');
-    // A run starts at its first group only: a group inside a grouped amount or a code ("1 050 123 456") is not the start of a number (the review of #9158).
-    if (!/^(?:0|84)/.test(groups[0] as string)) continue;
-    let digits = '';
-    for (let to = 0; to < Math.min(groups.length, 6); to += 1) {
-      digits += groups[to] as string;
-      if (digits.length > 12) break;
-      if (PHONE_SHAPE_RE.test(digits)) phones.push(digits);
+    for (let from = 0; from < groups.length; from += 1) {
+      if (!/^(?:0|84)/.test(groups[from] as string)) continue;
+      let digits = '';
+      for (let to = from; to < Math.min(groups.length, from + 6); to += 1) {
+        digits += groups[to] as string;
+        if (digits.length > 12) break;
+        if (PHONE_SHAPE_RE.test(digits)) phones.push(digits);
+      }
     }
   }
   return phones;
@@ -200,22 +205,23 @@ export function digitRunsHeld(texts: readonly string[], pieces: ReadonlySet<stri
   return held;
 }
 
-// A line with a figure that is not part of the number ("phòng 3") between the lines that give it must not break the run: up to SKIPS_MAX such lines are stepped over, looking at the next LINES_AHEAD lines.
+// A line with a figure that is not part of the number ("phòng 3") between the lines that give it must not break the run: up to SKIPS_MAX such lines are stepped over, and only within the next LINES_AHEAD lines of
+// the start (the walk without a skip goes to the last line, as before: a number can have any number of lines with no digits between its pieces).
 const SKIPS_MAX = 2;
 const LINES_AHEAD = 40;
 function runsHeld(groups: ReadonlyArray<readonly string[]>, pieces: ReadonlySet<string>, held: boolean[]): void {
   for (let start = 0; start < groups.length; start += 1) {
     if ((groups[start] as readonly string[]).length === 0) continue;
-    const end = Math.min(groups.length, start + LINES_AHEAD);
+    const skipUntil = start + LINES_AHEAD;
     const walk = (from: number, digits: string, giving: readonly number[], skips: number, reached: boolean): void => {
       let taken = digits;
       let giver = giving;
       let seven = reached;
-      for (let at = from; at < end; at += 1) {
+      for (let at = from; at < groups.length; at += 1) {
         const here = groups[at] as readonly string[];
         if (here.length === 0) continue;
         // A line with digits may be a decoy: the run goes on without it (once the run has begun).
-        if (skips > 0 && giver.length > 0) walk(at + 1, taken, giver, skips - 1, seven);
+        if (skips > 0 && giver.length > 0 && at < skipUntil) walk(at + 1, taken, giver, skips - 1, seven);
         taken += here.join('');
         giver = [...giver, at];
         // Under three digits there is nothing to compare yet; from three on the digits must stay a piece of a number.
