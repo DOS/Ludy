@@ -255,9 +255,17 @@ suite('the MCP endpoint and its authorization server (#2975)', () => {
     await root.end();
   });
 
-  it('publishes its metadata: the resource, the issuer, S256 only, registration, revocation', async () => {
-    const protectedResource = (await (await fetch(`${base}/.well-known/oauth-protected-resource/mcp`)).json()) as Record<string, unknown>;
+  it('publishes its metadata: the resource, the issuer, S256 only, registration, revocation, and the root RFC 9728 alias', async () => {
+    const suffixedResponse = await fetch(`${base}/.well-known/oauth-protected-resource/mcp`);
+    const rootResponse = await fetch(`${base}/.well-known/oauth-protected-resource`);
+    expect(suffixedResponse.status).toBe(200);
+    expect(rootResponse.status).toBe(200);
+    expect(rootResponse.headers.get('cache-control')).toBe(suffixedResponse.headers.get('cache-control'));
+    expect(rootResponse.headers.get('content-type')).toBe(suffixedResponse.headers.get('content-type'));
+    const protectedResource = (await suffixedResponse.json()) as Record<string, unknown>;
+    const rootProtectedResource = (await rootResponse.json()) as Record<string, unknown>;
     expect(protectedResource).toMatchObject({ resource, authorization_servers: [base], scopes_supported: ['ludy.read', 'ludy.member.read', 'ludy.social.draft', 'ludy.engage.write', 'ludy.ads.draft', 'ludy.notes.draft_write'] });
+    expect(rootProtectedResource).toEqual(protectedResource);
     for (const path of ['/.well-known/oauth-authorization-server', '/.well-known/openid-configuration']) {
       const meta = (await (await fetch(`${base}${path}`)).json()) as Record<string, any>;
       expect(meta.issuer).toBe(base);
@@ -761,6 +769,77 @@ suite('the MCP endpoint and its authorization server (#2975)', () => {
     expect((await attempt({ redirect_uris: ['https://app.example.com/cb'], grant_types: ['client_credentials'] })).status).toBe(400);
     const good = await attempt({ redirect_uris: ['https://app.example.com/cb'] });
     expect(good.status).toBe(201);
+  });
+
+  it('pins Claude callback exact matching and port-agnostic native loopback redirect matching (#9026)', async () => {
+    const claudeCallback = 'https://claude.ai/api/mcp/auth_callback';
+    const claudeReg = await fetch(`${base}/oauth/register`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        client_name: 'Claude',
+        token_endpoint_auth_method: 'none',
+        application_type: 'web',
+        grant_types: ['authorization_code', 'refresh_token'],
+        response_types: ['code'],
+        redirect_uris: [claudeCallback],
+      }),
+    });
+    expect(claudeReg.status).toBe(201);
+    const claudeClientId = String(((await claudeReg.json()) as Record<string, unknown>).client_id);
+
+    const authorizeWith = async (clientId: string, redirectUri: string) => {
+      const verifier = randomBytes(32).toString('base64url');
+      return fetch(
+        `${base}/oauth/authorize?${new URLSearchParams({
+          client_id: clientId,
+          response_type: 'code',
+          redirect_uri: redirectUri,
+          scope: 'ludy.read',
+          resource,
+          code_challenge: challengeOf(verifier),
+          code_challenge_method: 'S256',
+          state: 'pin-test',
+        })}`,
+        { redirect: 'manual' },
+      );
+    };
+
+    const claudeOk = await authorizeWith(claudeClientId, claudeCallback);
+    expect(claudeOk.status).toBe(303);
+    const claudeLocation = claudeOk.headers.get('location') ?? '';
+    expect(claudeLocation).toMatch(/^\/oauth\/interaction\/[A-Za-z0-9_-]+$/);
+    const claudeSetCookies = claudeOk.headers.getSetCookie();
+    expect(claudeSetCookies.some((c) => c.includes(`path=${claudeLocation}`) && /httponly/i.test(c) && !/domain=/i.test(c))).toBe(true);
+
+    const claudeMismatch = await authorizeWith(claudeClientId, 'https://claude.ai/api/mcp/other');
+    expect(claudeMismatch.status).toBe(400);
+    expect(claudeMismatch.headers.get('location') ?? '').not.toContain('/oauth/interaction/');
+
+    const nativeReg = await fetch(`${base}/oauth/register`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        client_name: 'Claude Code',
+        token_endpoint_auth_method: 'none',
+        application_type: 'native',
+        grant_types: ['authorization_code', 'refresh_token'],
+        response_types: ['code'],
+        redirect_uris: ['http://localhost/callback', 'http://127.0.0.1/callback'],
+      }),
+    });
+    expect(nativeReg.status).toBe(201);
+    const nativeClientId = String(((await nativeReg.json()) as Record<string, unknown>).client_id);
+
+    for (const loopbackRedirect of ['http://localhost:43123/callback', 'http://127.0.0.1:43124/callback']) {
+      const ok = await authorizeWith(nativeClientId, loopbackRedirect);
+      expect(ok.status, loopbackRedirect).toBe(303);
+      expect(ok.headers.get('location') ?? '', loopbackRedirect).toMatch(/^\/oauth\/interaction\/[A-Za-z0-9_-]+$/);
+    }
+
+    const loopbackBadPath = await authorizeWith(nativeClientId, 'http://localhost:43123/other');
+    expect(loopbackBadPath.status).toBe(400);
+    expect(loopbackBadPath.headers.get('location') ?? '').not.toContain('/oauth/interaction/');
   });
 
   it('refuses a request with no PKCE challenge, the plain method, a wrong resource and a redirect that is not registered', async () => {
