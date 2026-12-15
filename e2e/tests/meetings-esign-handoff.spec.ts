@@ -29,11 +29,12 @@ test('the recorder sends the shared minutes to eSign, the envelope has the atten
   const slug = await createOrg(page, 'Công ty Ký Biên Bản');
   const lanPage = await signInColleague(browser, slug, lanEmail);
 
-  const meeting = seedMeeting(slug, ownerEmail, TITLE, { readers: [lanEmail], segments: [] });
-  publishOutcome(meeting, ['Chốt giá mới cho quý bốn'], ['Gửi bảng giá cho khách A'], 'Lan');
-  const minutesPage = `/${slug}/print/meeting-minutes/${meeting}`;
-
   try {
+    const meeting = seedMeeting(slug, ownerEmail, TITLE, { readers: [lanEmail], segments: [] });
+    publishOutcome(meeting, ['Chốt giá mới cho quý bốn'], ['Gửi bảng giá cho khách A'], 'Lan');
+    // The org setting "Ký biên bản họp" (#4703) is off by default: while it is off the server refuses a new minutes envelope, whatever the page shows.
+    exec(`UPDATE ludy_kernel.tenant SET meeting_minutes_esign = true WHERE slug = :'slug'`, { slug });
+    const minutesPage = `/${slug}/print/meeting-minutes/${meeting}`;
     let envelopeId = '';
 
     await test.step('with the minutes shared the recorder is offered the signature, and a click makes the envelope and opens it', async () => {
@@ -90,7 +91,8 @@ test('the recorder sends the shared minutes to eSign, the envelope has the atten
       await lanPage.goto(minutesPage);
       await expect(lanPage.getByTestId('minutes-sheet')).toBeVisible();
       await expect(lanPage.getByTestId('minutes-action')).toHaveCount(1);
-      await lanPage.waitForLoadState('networkidle');
+      // A reader reads the envelope of minutes shared with them: its status link shows once the sign read has come back, so the missing button below is not a page that has not rendered yet.
+      await expect(lanPage.getByTestId('meeting-minutes-sign-status')).toBeVisible({ timeout: 30_000 });
       await expect(lanPage.getByTestId('meeting-minutes-send-esign')).toHaveCount(0);
     });
   } finally {

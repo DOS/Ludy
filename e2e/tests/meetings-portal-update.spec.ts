@@ -2,7 +2,7 @@
 // The client portal status update drafted from published minutes, end to end (Meetings #6674, #7194, #7249, #8908): for a meeting linked to a project that has a live portal link, the published minutes' card
 // prefills a draft built in code (no AI is involved): the title names the meeting and its day, the body holds the published decisions and the ACCEPTED items only, the free-text summary is never copied, and a
 // decision that carries a phone number is left out and said so. The recorder edits the title and saves; the draft is stored as a draft of that portal link (nothing is published, so the client sees nothing).
-// A meeting with no project, and a meeting not published, has no card. The project and its portal link are made through the app's own API as in the projects specs; the meetings and rows are written straight to
+// A published meeting with no project has no card. The project and its portal link are made through the app's own API as in the projects specs; the meetings and rows are written straight to
 // the database. Its own user and org.
 import { expect, test } from '@playwright/test';
 import { exec, sql } from '../lib/db.ts';
@@ -113,9 +113,11 @@ test('a meeting linked to a project with a portal link prefills a draft from the
   });
 
   await test.step('a published meeting with no project has no card', async () => {
+    // The card draws only from the answer of the source read, so wait for that answer before checking it is absent.
+    const answered = page.waitForResponse((r) => /portal[_-]?update/i.test(r.url()));
     await page.goto(`/${slug}/meetings/${unlinked}`);
+    await answered;
     await expect(page.getByTestId('meeting-results')).toBeVisible();
-    await page.waitForLoadState('networkidle');
     await expect(page.getByTestId('meeting-portal-update')).toHaveCount(0);
   });
 });
