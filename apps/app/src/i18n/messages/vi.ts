@@ -121,6 +121,7 @@ export const vi = {
     email: 'Email Marketing',
     hr: 'Nhân sự',
     sign: 'eSign',
+    analytics: 'Phân tích',
   },
   nav: {
     legalEntity: 'Pháp nhân',
@@ -34774,6 +34775,15 @@ export const vi = {
   // The label of every registered command and query, by its name (#1654), for the audit log and its export.
   // apps/kernel/test/command-labels.test.ts fails on a registered name without one.
   commands: {
+    analytics: {
+      source: {
+        list: 'Xem danh sách nguồn dữ liệu phân tích',
+        create: 'Thêm nguồn dữ liệu phân tích',
+      },
+      overview: {
+        get: 'Xem tổng quan phân tích liên ứng dụng',
+      },
+    },
     email: {
       audience: {
         create: 'Tạo danh sách tĩnh hoặc phân khúc người nhận email',
@@ -44846,6 +44856,7 @@ export const vi = {
       finance: 'Đồng nghiệp AI Tài chính',
       sales: 'Đồng nghiệp AI Bán hàng',
       marketing: 'Đồng nghiệp AI Marketing',
+      analytics: 'Đồng nghiệp AI Phân tích',
     },
     sourceTags: {
       rule: 'Theo quy tắc',

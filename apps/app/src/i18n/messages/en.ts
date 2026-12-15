@@ -123,6 +123,7 @@ export const en = {
     email: 'Email Marketing',
     hr: 'HR',
     sign: 'eSign',
+    analytics: 'Analytics',
   },
   nav: {
     legalEntity: 'Legal entity',
@@ -34770,6 +34771,15 @@ export const en = {
   // The label of every registered command and query, by its name (#1654), for the audit log and its export.
   // apps/kernel/test/command-labels.test.ts fails on a registered name without one.
   commands: {
+    analytics: {
+      source: {
+        list: 'List analytics data sources',
+        create: 'Create an analytics data source',
+      },
+      overview: {
+        get: 'Read cross-app analytics overview',
+      },
+    },
     email: {
       audience: {
         create: 'Create an email audience list or segment',
@@ -44842,6 +44852,7 @@ export const en = {
       finance: 'Finance AI coworker',
       sales: 'Sales AI coworker',
       marketing: 'Marketing AI coworker',
+      analytics: 'Analytics AI coworker',
     },
     sourceTags: {
       rule: 'By rule',
