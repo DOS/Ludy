@@ -1,59 +1,336 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useState, type FormEvent } from 'react';
-import { useTranslations } from 'use-intl';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useLocale, useTranslations } from 'use-intl';
 import {
   EMAIL_AUDIENCE_KINDS,
   EMAIL_BEHAVIOUR_DEFAULT_DAYS,
   EMAIL_BEHAVIOUR_MAX_DAYS,
   EMAIL_BEHAVIOUR_MIN_DAYS,
   EMAIL_BEHAVIOUR_PRESETS,
+  EMAIL_SEGMENT_DEAL_STATUSES,
+  EMAIL_SEGMENT_MATCH_MODES,
+  EMAIL_SEGMENT_MAX_DAYS,
+  EMAIL_SEGMENT_MIN_DAYS,
+  PARTY_SEARCH_LIMIT,
+  type EmailAudience,
   type EmailAudienceKind,
   type EmailBehaviourPreset,
+  type EmailSegmentDealStatus,
+  type EmailSegmentFilter,
+  type EmailSegmentMatchMode,
   type EmailTopic,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
+import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
-import { Sheet, SheetBody, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
+import { SegmentedControl, SegmentedControlItem } from '@ludy/ui/components/segmented-control';
+import {
+  Sheet,
+  SheetBody,
+  SheetContent,
+  SheetDescription,
+  SheetFooter,
+  SheetHeader,
+  SheetTitle,
+} from '@ludy/ui/components/sheet';
+import { Switch } from '@ludy/ui/components/switch';
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
+import { AiActionButton } from './ai-action-button.tsx';
 import { CardSkeleton, Empty, ErrorText, Field } from './ui.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { installedModules } from '../lib/org-modules.ts';
 import { toast } from '../lib/toast.ts';
 import { TOUCH_BUTTON } from '../lib/touch.ts';
+
+export type EmailSegmentPresetKey = 'b2bTaxCode' | 'newLeadsNeverEmailed' | 'openDeals' | 'clickedLinks60d';
+
+export interface EmailSegmentPresetDefinition {
+  key: EmailSegmentPresetKey;
+  filter: EmailSegmentFilter;
+}
+
+export const EMAIL_SEGMENT_PRESETS: readonly EmailSegmentPresetDefinition[] = [
+  {
+    key: 'b2bTaxCode',
+    filter: {
+      matchMode: 'all',
+      partyKind: 'organization',
+      hasTaxCode: true,
+    },
+  },
+  {
+    key: 'newLeadsNeverEmailed',
+    filter: {
+      matchMode: 'all',
+      createdWithinDays: 30,
+      neverEmailed: true,
+    },
+  },
+  {
+    key: 'openDeals',
+    filter: {
+      matchMode: 'all',
+      dealStatus: 'open',
+    },
+  },
+  {
+    key: 'clickedLinks60d',
+    filter: {
+      matchMode: 'all',
+      clickedWithinDays: 60,
+    },
+  },
+];
+
+type TaxCodeChoice = '' | 'yes' | 'no';
+
+const PREVIEW_DEBOUNCE_MS = 300;
+
+const isCrmInstalled = (): boolean => {
+  try {
+    return installedModules().includes('crm');
+  } catch {
+    return false;
+  }
+};
 
 const refreshAudiences = () => {
   void queryClient.invalidateQueries({ queryKey: orpc.email.audiences.key() });
   void queryClient.invalidateQueries({ queryKey: orpc.email.audience.key() });
 };
 
-export function EmailAudiencesPanel({ topics }: { topics: readonly EmailTopic[] }) {
+function parseOptionalBoundedDays(
+  raw: string,
+  min: number,
+  max: number,
+): { ok: true; value: number | undefined } | { ok: false } {
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: true, value: undefined };
+  const parsed = Number(trimmed);
+  if (!Number.isInteger(parsed) || parsed < min || parsed > max) {
+    return { ok: false };
+  }
+  return { ok: true, value: parsed };
+}
+
+export interface EmailAudiencesPanelProps {
+  topics: readonly EmailTopic[];
+  initialEditorOpen?: boolean;
+  initialKind?: EmailAudienceKind;
+  initialFilter?: EmailSegmentFilter;
+}
+
+export function EmailAudiencesPanel({
+  topics,
+  initialEditorOpen = false,
+  initialKind = 'list',
+  initialFilter,
+}: EmailAudiencesPanelProps) {
   const t = useTranslations('email.audiences');
   const tCommon = useTranslations('common');
-  const [createOpen, setCreateOpen] = useState(false);
+  const locale = useLocale();
+
+  const [editorOpen, setEditorOpen] = useState(initialEditorOpen);
+  const [editingId, setEditingId] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [kind, setKind] = useState<EmailAudienceKind>('list');
+
+  const [kind, setKind] = useState<EmailAudienceKind>(initialKind);
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
-  const [filterTopicId, setFilterTopicId] = useState('');
-  const [filterVerifiedOnly, setFilterVerifiedOnly] = useState(false);
-  const [filterPartyKind, setFilterPartyKind] = useState<'' | 'person' | 'organization'>('');
-  const [filterQuery, setFilterQuery] = useState('');
-  const [filterBehaviourPreset, setFilterBehaviourPreset] = useState<'' | EmailBehaviourPreset>('');
-  const [filterBehaviourDays, setFilterBehaviourDays] = useState(String(EMAIL_BEHAVIOUR_DEFAULT_DAYS));
+
+  const [matchMode, setMatchMode] = useState<EmailSegmentMatchMode>(initialFilter?.matchMode ?? 'all');
+  const [filterTopicId, setFilterTopicId] = useState(initialFilter?.topicId ?? '');
+  const [filterVerifiedOnly, setFilterVerifiedOnly] = useState(initialFilter?.verifiedOnly ?? false);
+  const [filterPartyKind, setFilterPartyKind] = useState<'' | 'person' | 'organization'>(initialFilter?.partyKind ?? '');
+  const [filterQuery, setFilterQuery] = useState(initialFilter?.query ?? '');
+  const [filterBehaviourPreset, setFilterBehaviourPreset] = useState<'' | EmailBehaviourPreset>(
+    initialFilter?.behaviour?.preset ?? '',
+  );
+  const [filterBehaviourDays, setFilterBehaviourDays] = useState(
+    String(initialFilter?.behaviour?.withinDays ?? EMAIL_BEHAVIOUR_DEFAULT_DAYS),
+  );
+  const [filterDealStatus, setFilterDealStatus] = useState<'' | EmailSegmentDealStatus>(
+    initialFilter?.dealStatus ?? '',
+  );
+  const [filterDealStageIds, setFilterDealStageIds] = useState<string[]>(initialFilter?.dealStageIds ?? []);
+  const [filterCompanyIds, setFilterCompanyIds] = useState<string[]>(initialFilter?.companyIds ?? []);
+  const [filterAddressQuery, setFilterAddressQuery] = useState(initialFilter?.addressQuery ?? '');
+  const [filterHasTaxCode, setFilterHasTaxCode] = useState<TaxCodeChoice>(
+    initialFilter?.hasTaxCode === true ? 'yes' : initialFilter?.hasTaxCode === false ? 'no' : '',
+  );
+  const [filterCreatedWithinDays, setFilterCreatedWithinDays] = useState(
+    initialFilter?.createdWithinDays !== undefined ? String(initialFilter.createdWithinDays) : '',
+  );
+  const [filterReceivedWithinDays, setFilterReceivedWithinDays] = useState(
+    initialFilter?.receivedWithinDays !== undefined ? String(initialFilter.receivedWithinDays) : '',
+  );
+  const [filterClickedWithinDays, setFilterClickedWithinDays] = useState(
+    initialFilter?.clickedWithinDays !== undefined ? String(initialFilter.clickedWithinDays) : '',
+  );
+  const [filterNeverEmailed, setFilterNeverEmailed] = useState(initialFilter?.neverEmailed ?? false);
+
+  const [aiDescription, setAiDescription] = useState('');
+  const [aiDraftApplied, setAiDraftApplied] = useState(false);
+
   const [previewTopicId, setPreviewTopicId] = useState('');
   const [contactSearch, setContactSearch] = useState('');
   const [selectedContactIds, setSelectedContactIds] = useState<string[]>([]);
   const [localError, setLocalError] = useState<string | null>(null);
   const [behaviourDaysError, setBehaviourDaysError] = useState<string | null>(null);
+  const [createdDaysError, setCreatedDaysError] = useState<string | null>(null);
+  const [receivedDaysError, setReceivedDaysError] = useState<string | null>(null);
+  const [clickedDaysError, setClickedDaysError] = useState<string | null>(null);
 
   const selectAudience = (nextId: string | null) => {
     setSelectedId(nextId);
     setSelectedContactIds([]);
   };
+
+  const applyFilterState = (next: EmailSegmentFilter, syncPreviewNow = false) => {
+    setMatchMode(next.matchMode ?? 'all');
+    setFilterTopicId(next.topicId ?? '');
+    setFilterVerifiedOnly(next.verifiedOnly === true);
+    setFilterPartyKind(next.partyKind ?? '');
+    setFilterQuery(next.query ?? '');
+    setFilterBehaviourPreset(next.behaviour?.preset ?? '');
+    setFilterBehaviourDays(String(next.behaviour?.withinDays ?? EMAIL_BEHAVIOUR_DEFAULT_DAYS));
+    setFilterDealStatus(next.dealStatus ?? '');
+    setFilterDealStageIds(next.dealStageIds ? [...next.dealStageIds] : []);
+    setFilterCompanyIds(next.companyIds ? [...next.companyIds] : []);
+    setFilterAddressQuery(next.addressQuery ?? '');
+    setFilterHasTaxCode(next.hasTaxCode === true ? 'yes' : next.hasTaxCode === false ? 'no' : '');
+    setFilterCreatedWithinDays(next.createdWithinDays !== undefined ? String(next.createdWithinDays) : '');
+    setFilterReceivedWithinDays(next.receivedWithinDays !== undefined ? String(next.receivedWithinDays) : '');
+    setFilterClickedWithinDays(next.clickedWithinDays !== undefined ? String(next.clickedWithinDays) : '');
+    setFilterNeverEmailed(next.neverEmailed === true);
+    setBehaviourDaysError(null);
+    setCreatedDaysError(null);
+    setReceivedDaysError(null);
+    setClickedDaysError(null);
+    if (syncPreviewNow) {
+      setDebouncedPreviewInput({ filter: next });
+    }
+  };
+
+  const resetEditor = () => {
+    setEditingId(null);
+    setKind('list');
+    setName('');
+    setDescription('');
+    applyFilterState({});
+    setAiDescription('');
+    setAiDraftApplied(false);
+    setLocalError(null);
+    createMutation.reset();
+    updateMutation.reset();
+    aiDraftMutation.reset();
+  };
+
+  const openCreateSheet = () => {
+    resetEditor();
+    setEditorOpen(true);
+  };
+
+  const openEditSegment = (aud: EmailAudience) => {
+    resetEditor();
+    setEditingId(aud.id);
+    setKind('segment');
+    setName(aud.name);
+    setDescription(aud.description ?? '');
+    applyFilterState(aud.filter, true);
+    setEditorOpen(true);
+  };
+
+  const draftFilterResult = useMemo(() => {
+    const behaviourDays = filterBehaviourPreset
+      ? parseOptionalBoundedDays(filterBehaviourDays, EMAIL_BEHAVIOUR_MIN_DAYS, EMAIL_BEHAVIOUR_MAX_DAYS)
+      : { ok: true as const, value: undefined };
+    const createdDays = parseOptionalBoundedDays(
+      filterCreatedWithinDays,
+      EMAIL_SEGMENT_MIN_DAYS,
+      EMAIL_SEGMENT_MAX_DAYS,
+    );
+    const receivedDays = parseOptionalBoundedDays(
+      filterReceivedWithinDays,
+      EMAIL_SEGMENT_MIN_DAYS,
+      EMAIL_SEGMENT_MAX_DAYS,
+    );
+    const clickedDays = parseOptionalBoundedDays(
+      filterClickedWithinDays,
+      EMAIL_SEGMENT_MIN_DAYS,
+      EMAIL_SEGMENT_MAX_DAYS,
+    );
+
+    const valid =
+      (!filterBehaviourPreset || (behaviourDays.ok && behaviourDays.value !== undefined)) &&
+      createdDays.ok &&
+      receivedDays.ok &&
+      clickedDays.ok;
+
+    const filter: EmailSegmentFilter = {
+      ...(matchMode === 'any' ? { matchMode: 'any' } : {}),
+      ...(filterTopicId ? { topicId: filterTopicId } : {}),
+      ...(filterVerifiedOnly ? { verifiedOnly: true } : {}),
+      ...(filterPartyKind ? { partyKind: filterPartyKind } : {}),
+      ...(filterQuery.trim() ? { query: filterQuery.trim() } : {}),
+      ...(filterBehaviourPreset && behaviourDays.ok && behaviourDays.value !== undefined
+        ? {
+            behaviour: {
+              preset: filterBehaviourPreset,
+              withinDays: behaviourDays.value,
+            },
+          }
+        : {}),
+      ...(filterDealStageIds.length > 0 ? { dealStageIds: filterDealStageIds } : {}),
+      ...(filterDealStatus ? { dealStatus: filterDealStatus } : {}),
+      ...(filterCompanyIds.length > 0 ? { companyIds: filterCompanyIds } : {}),
+      ...(filterAddressQuery.trim() ? { addressQuery: filterAddressQuery.trim() } : {}),
+      ...(filterHasTaxCode === 'yes' ? { hasTaxCode: true } : filterHasTaxCode === 'no' ? { hasTaxCode: false } : {}),
+      ...(createdDays.ok && createdDays.value !== undefined ? { createdWithinDays: createdDays.value } : {}),
+      ...(receivedDays.ok && receivedDays.value !== undefined ? { receivedWithinDays: receivedDays.value } : {}),
+      ...(clickedDays.ok && clickedDays.value !== undefined ? { clickedWithinDays: clickedDays.value } : {}),
+      ...(filterNeverEmailed ? { neverEmailed: true } : {}),
+    };
+
+    return { valid, filter, behaviourDays, createdDays, receivedDays, clickedDays };
+  }, [
+    matchMode,
+    filterTopicId,
+    filterVerifiedOnly,
+    filterPartyKind,
+    filterQuery,
+    filterBehaviourPreset,
+    filterBehaviourDays,
+    filterDealStageIds,
+    filterDealStatus,
+    filterCompanyIds,
+    filterAddressQuery,
+    filterHasTaxCode,
+    filterCreatedWithinDays,
+    filterReceivedWithinDays,
+    filterClickedWithinDays,
+    filterNeverEmailed,
+  ]);
+
+  const draftPreviewKey = useMemo(() => JSON.stringify(draftFilterResult.filter), [draftFilterResult.filter]);
+  const [debouncedPreviewInput, setDebouncedPreviewInput] = useState<{
+    filter: EmailSegmentFilter;
+  }>(() => ({
+    filter: draftFilterResult.filter,
+  }));
+
+  useEffect(() => {
+    if (!editorOpen || kind !== 'segment' || !draftFilterResult.valid) return;
+    const handle = setTimeout(() => {
+      setDebouncedPreviewInput({ filter: draftFilterResult.filter });
+    }, PREVIEW_DEBOUNCE_MS);
+    return () => clearTimeout(handle);
+  }, [draftPreviewKey, editorOpen, kind, draftFilterResult.valid, draftFilterResult.filter]);
 
   const audiencesQuery = useQuery(orpc.email.audiences.queryOptions({ input: { includeArchived: false } }));
   const detailQuery = useQuery({
@@ -75,23 +352,42 @@ export function EmailAudiencesPanel({ topics }: { topics: readonly EmailTopic[] 
     }),
     enabled: Boolean(selectedId && detailQuery.data?.audience.kind === 'list'),
   });
+  const previewCountQuery = useQuery({
+    ...orpc.email.previewAudienceCount.queryOptions({
+      input: debouncedPreviewInput,
+    }),
+    enabled: editorOpen && kind === 'segment' && draftFilterResult.valid,
+  });
+  const crmAvailable = isCrmInstalled();
+  const crmStagesQuery = useQuery({
+    ...orpc.crm.pipeline.stages.queryOptions({ input: {} }),
+    enabled: editorOpen && kind === 'segment' && crmAvailable,
+    retry: false,
+  });
+  const crmPartiesQuery = useQuery({
+    ...orpc.crm.parties.search.queryOptions({ input: { q: '', limit: PARTY_SEARCH_LIMIT } }),
+    enabled: editorOpen && kind === 'segment' && crmAvailable,
+    retry: false,
+  });
 
   const createMutation = useMutation(
     orpc.email.createAudience.mutationOptions({
       onSuccess: () => {
-        setName('');
-        setDescription('');
-        setFilterTopicId('');
-        setFilterVerifiedOnly(false);
-        setFilterPartyKind('');
-        setFilterQuery('');
-        setFilterBehaviourPreset('');
-        setFilterBehaviourDays(String(EMAIL_BEHAVIOUR_DEFAULT_DAYS));
-        setLocalError(null);
-        setBehaviourDaysError(null);
-        setCreateOpen(false);
+        setEditorOpen(false);
+        resetEditor();
         refreshAudiences();
         toast(t('createdToast'));
+      },
+    }),
+  );
+
+  const updateMutation = useMutation(
+    orpc.email.updateAudience.mutationOptions({
+      onSuccess: () => {
+        setEditorOpen(false);
+        resetEditor();
+        refreshAudiences();
+        toast(t('updatedToast'));
       },
     }),
   );
@@ -125,55 +421,77 @@ export function EmailAudiencesPanel({ topics }: { topics: readonly EmailTopic[] 
     }),
   );
 
-  const handleCreate = (e: FormEvent) => {
+  const aiDraftMutation = useMutation(orpc.email.draftSegmentFilterWithAi.mutationOptions());
+
+  const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
     const trimmed = name.trim();
     if (!trimmed) {
       setLocalError(t('nameNeeded'));
-      setBehaviourDaysError(null);
-      return;
-    }
-    const parsedDays = Number(filterBehaviourDays);
-    if (
-      kind === 'segment' &&
-      filterBehaviourPreset &&
-      (!Number.isInteger(parsedDays) || parsedDays < EMAIL_BEHAVIOUR_MIN_DAYS || parsedDays > EMAIL_BEHAVIOUR_MAX_DAYS)
-    ) {
-      setLocalError(null);
-      setBehaviourDaysError(
-        t('behaviourDaysInvalid', {
-          min: String(EMAIL_BEHAVIOUR_MIN_DAYS),
-          max: String(EMAIL_BEHAVIOUR_MAX_DAYS),
-        }),
-      );
       return;
     }
     setLocalError(null);
-    setBehaviourDaysError(null);
+
+    if (kind === 'segment') {
+      let hasFieldError = false;
+      if (filterBehaviourPreset && (!draftFilterResult.behaviourDays.ok || draftFilterResult.behaviourDays.value === undefined)) {
+        setBehaviourDaysError(
+          t('behaviourDaysInvalid', {
+            min: String(EMAIL_BEHAVIOUR_MIN_DAYS),
+            max: String(EMAIL_BEHAVIOUR_MAX_DAYS),
+          }),
+        );
+        hasFieldError = true;
+      } else {
+        setBehaviourDaysError(null);
+      }
+      const segmentDaysMsg = t('segmentDaysInvalid', {
+        min: String(EMAIL_SEGMENT_MIN_DAYS),
+        max: String(EMAIL_SEGMENT_MAX_DAYS),
+      });
+      if (!draftFilterResult.createdDays.ok) {
+        setCreatedDaysError(segmentDaysMsg);
+        hasFieldError = true;
+      } else {
+        setCreatedDaysError(null);
+      }
+      if (!draftFilterResult.receivedDays.ok) {
+        setReceivedDaysError(segmentDaysMsg);
+        hasFieldError = true;
+      } else {
+        setReceivedDaysError(null);
+      }
+      if (!draftFilterResult.clickedDays.ok) {
+        setClickedDaysError(segmentDaysMsg);
+        hasFieldError = true;
+      } else {
+        setClickedDaysError(null);
+      }
+      if (hasFieldError) return;
+    }
+
+    if (editingId) {
+      updateMutation.mutate({
+        id: editingId,
+        name: trimmed,
+        description: description.trim() || null,
+        filter: draftFilterResult.filter,
+        idempotencyKey: crypto.randomUUID(),
+      });
+      return;
+    }
+
     createMutation.mutate({
       kind,
       name: trimmed,
       description: description.trim() || null,
-      ...(kind === 'segment'
-        ? {
-            filter: {
-              ...(filterTopicId ? { topicId: filterTopicId } : {}),
-              ...(filterVerifiedOnly ? { verifiedOnly: true } : {}),
-              ...(filterPartyKind ? { partyKind: filterPartyKind } : {}),
-              ...(filterQuery.trim() ? { query: filterQuery.trim() } : {}),
-              ...(filterBehaviourPreset
-                ? {
-                    behaviour: {
-                      preset: filterBehaviourPreset,
-                      withinDays: parsedDays,
-                    },
-                  }
-                : {}),
-            },
-          }
-        : {}),
+      ...(kind === 'segment' ? { filter: draftFilterResult.filter } : {}),
       idempotencyKey: crypto.randomUUID(),
     });
+  };
+
+  const toggleIdInList = (id: string, list: string[], setter: (next: string[]) => void) => {
+    setter(list.includes(id) ? list.filter((item) => item !== id) : [...list, id]);
   };
 
   const audiences = audiencesQuery.data?.audiences ?? [];
@@ -182,6 +500,10 @@ export function EmailAudiencesPanel({ topics }: { topics: readonly EmailTopic[] 
   const addableContacts = (contactsQuery.data?.contacts ?? []).filter(
     (c) => c.erasedAt === null && Boolean(c.valueNorm) && !currentMemberSet.has(c.id),
   );
+  const crmStages = crmStagesQuery.data ?? [];
+  const crmCompanies = (crmPartiesQuery.data ?? []).filter((p) => p.kind === 'organization');
+  const submitPending = createMutation.isPending || updateMutation.isPending;
+  const submitError = editingId ? updateMutation.error : createMutation.error;
 
   const togglePickContact = (id: string) => {
     setSelectedContactIds((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]));
@@ -194,7 +516,7 @@ export function EmailAudiencesPanel({ topics }: { topics: readonly EmailTopic[] 
           <h2 className="text-base font-medium text-foreground">{t('listTitle')}</h2>
           <p className="text-sm text-muted-foreground">{t('subtitle')}</p>
         </div>
-        <Button type="button" className={TOUCH_BUTTON} onClick={() => setCreateOpen(true)}>
+        <Button type="button" className={TOUCH_BUTTON} onClick={openCreateSheet}>
           {t('newButton')}
         </Button>
       </div>
@@ -217,6 +539,33 @@ export function EmailAudiencesPanel({ topics }: { topics: readonly EmailTopic[] 
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-medium text-foreground">{aud.name}</span>
                   <Badge variant="outline">{t(`kinds.${aud.kind}`)}</Badge>
+                  {aud.filter.matchMode === 'any' && <Badge variant="outline">{t('matchAnyBadge')}</Badge>}
+                  {aud.filter.dealStatus && (
+                    <Badge variant="outline">
+                      {t('dealStatusBadge', { status: t(`dealStatuses.${aud.filter.dealStatus}`) })}
+                    </Badge>
+                  )}
+                  {aud.filter.hasTaxCode === true && <Badge variant="outline">{t('hasTaxCodeBadge')}</Badge>}
+                  {aud.filter.hasTaxCode === false && <Badge variant="outline">{t('noTaxCodeBadge')}</Badge>}
+                  {aud.filter.addressQuery && (
+                    <Badge variant="outline">{t('addressBadge', { query: aud.filter.addressQuery })}</Badge>
+                  )}
+                  {aud.filter.createdWithinDays !== undefined && (
+                    <Badge variant="outline">
+                      {t('createdWithinBadge', { days: String(aud.filter.createdWithinDays) })}
+                    </Badge>
+                  )}
+                  {aud.filter.receivedWithinDays !== undefined && (
+                    <Badge variant="outline">
+                      {t('receivedWithinBadge', { days: String(aud.filter.receivedWithinDays) })}
+                    </Badge>
+                  )}
+                  {aud.filter.clickedWithinDays !== undefined && (
+                    <Badge variant="outline">
+                      {t('clickedWithinBadge', { days: String(aud.filter.clickedWithinDays) })}
+                    </Badge>
+                  )}
+                  {aud.filter.neverEmailed && <Badge variant="outline">{t('neverEmailedBadge')}</Badge>}
                   {aud.filter.behaviour && (
                     <Badge variant="outline">
                       {t('behaviourBadge', {
@@ -230,6 +579,16 @@ export function EmailAudiencesPanel({ topics }: { topics: readonly EmailTopic[] 
                 {aud.description && <p className="text-sm text-muted-foreground">{aud.description}</p>}
               </div>
               <div className="flex flex-wrap gap-2">
+                {aud.kind === 'segment' && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className={TOUCH_BUTTON}
+                    onClick={() => openEditSegment(aud)}
+                  >
+                    {t('editButton')}
+                  </Button>
+                )}
                 <Button
                   type="button"
                   variant={selectedId === aud.id ? 'default' : 'outline'}
@@ -243,7 +602,9 @@ export function EmailAudiencesPanel({ topics }: { topics: readonly EmailTopic[] 
                   variant="outline"
                   className={TOUCH_BUTTON}
                   disabled={archiveMutation.isPending}
-                  onClick={() => archiveMutation.mutate({ id: aud.id, archived: true, idempotencyKey: crypto.randomUUID() })}
+                  onClick={() =>
+                    archiveMutation.mutate({ id: aud.id, archived: true, idempotencyKey: crypto.randomUUID() })
+                  }
                 >
                   {t('archiveButton')}
                 </Button>
@@ -254,31 +615,18 @@ export function EmailAudiencesPanel({ topics }: { topics: readonly EmailTopic[] 
       )}
 
       <Sheet
-        open={createOpen}
+        open={editorOpen}
         onOpenChange={(open) => {
-          setCreateOpen(open);
-          if (!open) {
-            setKind('list');
-            setName('');
-            setDescription('');
-            setFilterTopicId('');
-            setFilterVerifiedOnly(false);
-            setFilterPartyKind('');
-            setFilterQuery('');
-            setFilterBehaviourPreset('');
-            setFilterBehaviourDays(String(EMAIL_BEHAVIOUR_DEFAULT_DAYS));
-            setLocalError(null);
-            setBehaviourDaysError(null);
-            createMutation.reset();
-          }
+          setEditorOpen(open);
+          if (!open) resetEditor();
         }}
       >
-        <SheetContent closeLabel={tCommon('close')} className="sm:max-w-lg" data-testid="email-audience-create-sheet">
+        <SheetContent closeLabel={tCommon('close')} className="sm:max-w-2xl" data-testid="email-audience-create-sheet">
           <SheetHeader>
-            <SheetTitle>{t('createTitle')}</SheetTitle>
+            <SheetTitle>{editingId ? t('editTitle') : t('createTitle')}</SheetTitle>
             <SheetDescription>{t('subtitle')}</SheetDescription>
           </SheetHeader>
-          <form className="flex min-h-0 flex-1 flex-col" onSubmit={handleCreate} noValidate>
+          <form className="flex min-h-0 flex-1 flex-col" onSubmit={handleSubmit} noValidate>
             <SheetBody className="space-y-4">
               <div className="grid gap-4 sm:grid-cols-2">
                 <Field label={t('kindLabel')} id="email-audience-kind">
@@ -287,6 +635,7 @@ export function EmailAudiencesPanel({ topics }: { topics: readonly EmailTopic[] 
                       {...control}
                       className="min-h-11 w-full"
                       value={kind}
+                      disabled={Boolean(editingId)}
                       onChange={(e) => setKind(e.target.value as EmailAudienceKind)}
                     >
                       {EMAIL_AUDIENCE_KINDS.map((k) => (
@@ -323,110 +672,442 @@ export function EmailAudiencesPanel({ topics }: { topics: readonly EmailTopic[] 
               </Field>
 
               {kind === 'segment' && (
-                <div className="space-y-3 rounded-md border border-border p-3">
-                  <p className="text-sm font-medium text-foreground">{t('segmentRulesTitle')}</p>
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    <Field label={t('filterTopic')} id="email-segment-topic">
-                      {(control) => (
-                        <NativeSelect
-                          {...control}
-                          className="min-h-11 w-full"
-                          value={filterTopicId}
-                          onChange={(e) => setFilterTopicId(e.target.value)}
+                <div className="space-y-4 rounded-md border border-border p-3" data-testid="email-segment-builder">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <p className="text-sm font-medium text-foreground">{t('segmentRulesTitle')}</p>
+                      {aiDraftApplied && <Badge variant="secondary">{t('aiDraftBadge')}</Badge>}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs text-muted-foreground">{t('matchModeLabel')}</span>
+                      <SegmentedControl
+                        value={matchMode}
+                        onValueChange={(next) => setMatchMode(next)}
+                        aria-label={t('matchModeLabel')}
+                        data-testid="email-segment-match-mode"
+                      >
+                        {EMAIL_SEGMENT_MATCH_MODES.map((mode) => (
+                          <SegmentedControlItem
+                            key={mode}
+                            value={mode}
+                            data-testid={`email-segment-match-${mode}`}
+                          >
+                            {t(`matchModes.${mode}`)}
+                          </SegmentedControlItem>
+                        ))}
+                      </SegmentedControl>
+                    </div>
+                  </div>
+
+                  {/* Live pre-save recipient count preview */}
+                  <div
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/40 px-3 py-2"
+                    data-testid="email-segment-live-preview"
+                  >
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-xs font-medium text-foreground">{t('previewTitle')}</span>
+                      <InfoPopover label={t('previewInfoLabel')} title={t('previewTitle')}>
+                        {t('previewInfo')}
+                      </InfoPopover>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {!draftFilterResult.valid ? null : previewCountQuery.isLoading ? (
+                        <Badge variant="outline">{t('previewLoading')}</Badge>
+                      ) : previewCountQuery.isError ? (
+                        <span className="text-xs text-destructive">{t('previewError')}</span>
+                      ) : previewCountQuery.data ? (
+                        <>
+                          <Badge
+                            variant="outline"
+                            className={previewCountQuery.isFetching ? 'opacity-60' : undefined}
+                            data-testid="email-segment-preview-total"
+                          >
+                            {t('previewTotalBadge', { count: String(previewCountQuery.data.totalMatched) })}
+                          </Badge>
+                          <Badge
+                            variant="secondary"
+                            className={previewCountQuery.isFetching ? 'opacity-60' : undefined}
+                            data-testid="email-segment-preview-mailable"
+                          >
+                            {t('previewMailableBadge', { count: String(previewCountQuery.data.subscribedMailable) })}
+                          </Badge>
+                        </>
+                      ) : null}
+                    </div>
+                  </div>
+
+                  {/* 1-click SME presets */}
+                  <div className="space-y-1.5">
+                    <p className="text-xs font-medium text-muted-foreground">{t('presetsLabel')}</p>
+                    <div className="flex flex-wrap gap-2" data-testid="email-segment-presets">
+                      {EMAIL_SEGMENT_PRESETS.map((preset) => (
+                        <Button
+                          key={preset.key}
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className={TOUCH_BUTTON}
+                          data-testid={`email-segment-preset-${preset.key}`}
+                          onClick={() => {
+                            applyFilterState(preset.filter, true);
+                            setAiDraftApplied(false);
+                            if (!name.trim()) {
+                              setName(t(`presets.${preset.key}`));
+                            }
+                          }}
                         >
-                          <NativeSelectOption value="">{t('anyTopic')}</NativeSelectOption>
-                          {topics
-                            .filter((tp) => !tp.archivedAt)
-                            .map((tp) => (
-                              <NativeSelectOption key={tp.id} value={tp.id}>
-                                {tp.name}
+                          {t(`presets.${preset.key}`)}
+                        </Button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Optional AI coworker suggestion */}
+                  <div className="space-y-1.5 rounded-md border border-border bg-muted/20 p-2.5">
+                    <label htmlFor="email-segment-ai-input" className="block text-xs font-medium text-foreground">
+                      {t('aiSuggestLabel')}
+                    </label>
+                    <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                      <Input
+                        id="email-segment-ai-input"
+                        maxLength={1000}
+                        className="min-h-11 flex-1"
+                        value={aiDescription}
+                        placeholder={t('aiSuggestPlaceholder')}
+                        onChange={(e) => setAiDescription(e.target.value)}
+                        data-testid="email-segment-ai-input"
+                      />
+                      <AiActionButton
+                        aiModule="email"
+                        type="button"
+                        variant="outline"
+                        className={`${TOUCH_BUTTON} shrink-0`}
+                        disabled={aiDraftMutation.isPending || !aiDescription.trim()}
+                        data-testid="email-segment-ai-button"
+                        onClick={() => {
+                          aiDraftMutation.mutate(
+                            {
+                              description: aiDescription.trim(),
+                              language: locale === 'en' ? 'en' : 'vi',
+                            },
+                            {
+                              onSuccess: (res) => {
+                                applyFilterState(res.filter, true);
+                                if (!name.trim() && res.suggestedName) {
+                                  setName(res.suggestedName);
+                                }
+                                setAiDraftApplied(true);
+                                toast(t('aiDraftAppliedToast'), 'success');
+                              },
+                            },
+                          );
+                        }}
+                      >
+                        {aiDraftMutation.isPending ? t('aiSuggestingButton') : t('aiSuggestButton')}
+                      </AiActionButton>
+                    </div>
+                    {aiDraftMutation.error && <ErrorText>{errorMessage(aiDraftMutation.error)}</ErrorText>}
+                  </div>
+
+                  {/* Contact & CRM rules */}
+                  <div className="space-y-3">
+                    <p className="text-xs font-medium text-muted-foreground">{t('crmRulesTitle')}</p>
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <Field label={t('filterTopic')} id="email-segment-topic">
+                        {(control) => (
+                          <NativeSelect
+                            {...control}
+                            className="min-h-11 w-full"
+                            value={filterTopicId}
+                            onChange={(e) => setFilterTopicId(e.target.value)}
+                          >
+                            <NativeSelectOption value="">{t('anyTopic')}</NativeSelectOption>
+                            {topics
+                              .filter((tp) => !tp.archivedAt)
+                              .map((tp) => (
+                                <NativeSelectOption key={tp.id} value={tp.id}>
+                                  {tp.name}
+                                </NativeSelectOption>
+                              ))}
+                          </NativeSelect>
+                        )}
+                      </Field>
+                      <Field label={t('filterPartyKind')} id="email-segment-party-kind">
+                        {(control) => (
+                          <NativeSelect
+                            {...control}
+                            className="min-h-11 w-full"
+                            value={filterPartyKind}
+                            onChange={(e) => setFilterPartyKind(e.target.value as '' | 'person' | 'organization')}
+                          >
+                            <NativeSelectOption value="">{t('anyPartyKind')}</NativeSelectOption>
+                            <NativeSelectOption value="person">{t('partyKinds.person')}</NativeSelectOption>
+                            <NativeSelectOption value="organization">{t('partyKinds.organization')}</NativeSelectOption>
+                          </NativeSelect>
+                        )}
+                      </Field>
+                    </div>
+
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <Field label={t('filterHasTaxCode')} id="email-segment-tax-code">
+                        {(control) => (
+                          <NativeSelect
+                            {...control}
+                            className="min-h-11 w-full"
+                            value={filterHasTaxCode}
+                            onChange={(e) => setFilterHasTaxCode(e.target.value as TaxCodeChoice)}
+                          >
+                            <NativeSelectOption value="">{t('taxCodeOptions.any')}</NativeSelectOption>
+                            <NativeSelectOption value="yes">{t('taxCodeOptions.yes')}</NativeSelectOption>
+                            <NativeSelectOption value="no">{t('taxCodeOptions.no')}</NativeSelectOption>
+                          </NativeSelect>
+                        )}
+                      </Field>
+                      <Field label={t('filterDealStatus')} id="email-segment-deal-status">
+                        {(control) => (
+                          <NativeSelect
+                            {...control}
+                            className="min-h-11 w-full"
+                            value={filterDealStatus}
+                            onChange={(e) => setFilterDealStatus(e.target.value as '' | EmailSegmentDealStatus)}
+                          >
+                            <NativeSelectOption value="">{t('anyDealStatus')}</NativeSelectOption>
+                            {EMAIL_SEGMENT_DEAL_STATUSES.map((status) => (
+                              <NativeSelectOption key={status} value={status}>
+                                {t(`dealStatuses.${status}`)}
                               </NativeSelectOption>
                             ))}
-                        </NativeSelect>
-                      )}
-                    </Field>
-                    <Field label={t('filterPartyKind')} id="email-segment-party-kind">
-                      {(control) => (
-                        <NativeSelect
-                          {...control}
-                          className="min-h-11 w-full"
-                          value={filterPartyKind}
-                          onChange={(e) => setFilterPartyKind(e.target.value as '' | 'person' | 'organization')}
-                        >
-                          <NativeSelectOption value="">{t('anyPartyKind')}</NativeSelectOption>
-                          <NativeSelectOption value="person">{t('partyKinds.person')}</NativeSelectOption>
-                          <NativeSelectOption value="organization">{t('partyKinds.organization')}</NativeSelectOption>
-                        </NativeSelect>
-                      )}
-                    </Field>
-                  </div>
-                  <Field label={t('filterQuery')} id="email-segment-query">
-                    {(control) => (
-                      <Input
-                        {...control}
-                        className="min-h-11"
-                        value={filterQuery}
-                        placeholder={t('filterQueryPlaceholder')}
-                        onChange={(e) => setFilterQuery(e.target.value)}
-                      />
-                    )}
-                  </Field>
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    <Field label={t('filterBehaviourPreset')} id="email-segment-behaviour-preset">
-                      {(control) => (
-                        <NativeSelect
-                          {...control}
-                          className="min-h-11 w-full"
-                          value={filterBehaviourPreset}
-                          onChange={(e) => setFilterBehaviourPreset(e.target.value as '' | EmailBehaviourPreset)}
-                        >
-                          <NativeSelectOption value="">{t('anyBehaviourPreset')}</NativeSelectOption>
-                          {EMAIL_BEHAVIOUR_PRESETS.map((preset) => (
-                            <NativeSelectOption key={preset} value={preset}>
-                              {t(`behaviourPresets.${preset}`)}
-                            </NativeSelectOption>
-                          ))}
-                        </NativeSelect>
-                      )}
-                    </Field>
-                    {filterBehaviourPreset && (
-                      <Field label={t('filterBehaviourDays')} id="email-segment-behaviour-days" error={behaviourDaysError ?? undefined}>
+                          </NativeSelect>
+                        )}
+                      </Field>
+                    </div>
+
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <Field label={t('filterAddressQuery')} id="email-segment-address">
+                        {(control) => (
+                          <Input
+                            {...control}
+                            className="min-h-11"
+                            maxLength={120}
+                            value={filterAddressQuery}
+                            placeholder={t('filterAddressPlaceholder')}
+                            onChange={(e) => setFilterAddressQuery(e.target.value)}
+                          />
+                        )}
+                      </Field>
+                      <Field
+                        label={t('filterCreatedWithinDays')}
+                        id="email-segment-created-days"
+                        error={createdDaysError ?? undefined}
+                      >
                         {(control) => (
                           <Input
                             {...control}
                             type="number"
                             inputMode="numeric"
-                            min={EMAIL_BEHAVIOUR_MIN_DAYS}
-                            max={EMAIL_BEHAVIOUR_MAX_DAYS}
+                            min={EMAIL_SEGMENT_MIN_DAYS}
+                            max={EMAIL_SEGMENT_MAX_DAYS}
                             className="min-h-11"
-                            value={filterBehaviourDays}
+                            value={filterCreatedWithinDays}
                             onChange={(e) => {
-                              setFilterBehaviourDays(e.target.value);
-                              setBehaviourDaysError(null);
+                              setFilterCreatedWithinDays(e.target.value);
+                              setCreatedDaysError(null);
                             }}
                           />
                         )}
                       </Field>
+                    </div>
+
+                    <Field label={t('filterQuery')} id="email-segment-query">
+                      {(control) => (
+                        <Input
+                          {...control}
+                          className="min-h-11"
+                          maxLength={120}
+                          value={filterQuery}
+                          placeholder={t('filterQueryPlaceholder')}
+                          onChange={(e) => setFilterQuery(e.target.value)}
+                        />
+                      )}
+                    </Field>
+
+                    {crmStages.length > 0 && (
+                      <div className="space-y-1.5">
+                        <p className="text-xs font-medium text-foreground">{t('filterDealStages')}</p>
+                        <div className="flex flex-wrap gap-2" role="group" aria-label={t('filterDealStages')}>
+                          {crmStages.map((stage) => {
+                            const selected = filterDealStageIds.includes(stage.id);
+                            return (
+                              <Button
+                                key={stage.id}
+                                type="button"
+                                size="sm"
+                                variant={selected ? 'default' : 'outline'}
+                                className={TOUCH_BUTTON}
+                                aria-pressed={selected}
+                                onClick={() => toggleIdInList(stage.id, filterDealStageIds, setFilterDealStageIds)}
+                              >
+                                {stage.name}
+                              </Button>
+                            );
+                          })}
+                        </div>
+                      </div>
                     )}
+
+                    {crmCompanies.length > 0 && (
+                      <div className="space-y-1.5">
+                        <p className="text-xs font-medium text-foreground">{t('filterCompanies')}</p>
+                        <div className="flex max-h-32 flex-wrap gap-2 overflow-y-auto" role="group" aria-label={t('filterCompanies')}>
+                          {crmCompanies.map((company) => {
+                            const selected = filterCompanyIds.includes(company.id);
+                            return (
+                              <Button
+                                key={company.id}
+                                type="button"
+                                size="sm"
+                                variant={selected ? 'default' : 'outline'}
+                                className={TOUCH_BUTTON}
+                                aria-pressed={selected}
+                                onClick={() => toggleIdInList(company.id, filterCompanyIds, setFilterCompanyIds)}
+                              >
+                                {company.name}
+                              </Button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <Field label={t('filterBehaviourPreset')} id="email-segment-behaviour-preset">
+                        {(control) => (
+                          <NativeSelect
+                            {...control}
+                            className="min-h-11 w-full"
+                            value={filterBehaviourPreset}
+                            onChange={(e) => {
+                              const nextPreset = e.target.value as '' | EmailBehaviourPreset;
+                              setFilterBehaviourPreset(nextPreset);
+                              if (!nextPreset) setBehaviourDaysError(null);
+                            }}
+                          >
+                            <NativeSelectOption value="">{t('anyBehaviourPreset')}</NativeSelectOption>
+                            {EMAIL_BEHAVIOUR_PRESETS.map((preset) => (
+                              <NativeSelectOption key={preset} value={preset}>
+                                {t(`behaviourPresets.${preset}`)}
+                              </NativeSelectOption>
+                            ))}
+                          </NativeSelect>
+                        )}
+                      </Field>
+                      {filterBehaviourPreset && (
+                        <Field
+                          label={t('filterBehaviourDays')}
+                          id="email-segment-behaviour-days"
+                          error={behaviourDaysError ?? undefined}
+                        >
+                          {(control) => (
+                            <Input
+                              {...control}
+                              type="number"
+                              inputMode="numeric"
+                              min={EMAIL_BEHAVIOUR_MIN_DAYS}
+                              max={EMAIL_BEHAVIOUR_MAX_DAYS}
+                              className="min-h-11"
+                              value={filterBehaviourDays}
+                              onChange={(e) => {
+                                setFilterBehaviourDays(e.target.value);
+                                setBehaviourDaysError(null);
+                              }}
+                            />
+                          )}
+                        </Field>
+                      )}
+                    </div>
                   </div>
-                  <label className="flex min-h-[44px] items-center gap-2 text-sm text-foreground cursor-pointer">
-                    <Checkbox
-                      checked={filterVerifiedOnly}
-                      onCheckedChange={(checked) => setFilterVerifiedOnly(checked === true)}
-                    />
-                    <span>{t('filterVerifiedOnly')}</span>
-                  </label>
+
+                  {/* Opt-in email activity rules */}
+                  <div className="space-y-3 border-t border-border pt-3">
+                    <div className="flex items-center gap-1.5">
+                      <p className="text-xs font-medium text-muted-foreground">{t('activityRulesTitle')}</p>
+                      <InfoPopover label={t('activityInfoLabel')} title={t('activityRulesTitle')}>
+                        {t('activityInfo')}
+                      </InfoPopover>
+                    </div>
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <Field
+                        label={t('filterReceivedWithinDays')}
+                        id="email-segment-received-days"
+                        error={receivedDaysError ?? undefined}
+                      >
+                        {(control) => (
+                          <Input
+                            {...control}
+                            type="number"
+                            inputMode="numeric"
+                            min={EMAIL_SEGMENT_MIN_DAYS}
+                            max={EMAIL_SEGMENT_MAX_DAYS}
+                            className="min-h-11"
+                            value={filterReceivedWithinDays}
+                            onChange={(e) => {
+                              setFilterReceivedWithinDays(e.target.value);
+                              setReceivedDaysError(null);
+                            }}
+                          />
+                        )}
+                      </Field>
+                      <Field
+                        label={t('filterClickedWithinDays')}
+                        id="email-segment-clicked-days"
+                        error={clickedDaysError ?? undefined}
+                      >
+                        {(control) => (
+                          <Input
+                            {...control}
+                            type="number"
+                            inputMode="numeric"
+                            min={EMAIL_SEGMENT_MIN_DAYS}
+                            max={EMAIL_SEGMENT_MAX_DAYS}
+                            className="min-h-11"
+                            value={filterClickedWithinDays}
+                            onChange={(e) => {
+                              setFilterClickedWithinDays(e.target.value);
+                              setClickedDaysError(null);
+                            }}
+                          />
+                        )}
+                      </Field>
+                    </div>
+
+                    <div className="space-y-2">
+                      <label className="flex min-h-11 cursor-pointer items-center justify-between gap-3 rounded-md border border-border px-3 py-2 text-sm text-foreground">
+                        <span>{t('filterNeverEmailed')}</span>
+                        <Switch
+                          checked={filterNeverEmailed}
+                          onCheckedChange={(checked) => setFilterNeverEmailed(checked === true)}
+                        />
+                      </label>
+                      <label className="flex min-h-11 cursor-pointer items-center justify-between gap-3 rounded-md border border-border px-3 py-2 text-sm text-foreground">
+                        <span>{t('filterVerifiedOnly')}</span>
+                        <Switch
+                          checked={filterVerifiedOnly}
+                          onCheckedChange={(checked) => setFilterVerifiedOnly(checked === true)}
+                        />
+                      </label>
+                    </div>
+                  </div>
                 </div>
               )}
 
-              {createMutation.error && <ErrorText>{errorMessage(createMutation.error)}</ErrorText>}
+              {submitError && <ErrorText>{errorMessage(submitError)}</ErrorText>}
             </SheetBody>
             <SheetFooter>
-              <Button type="button" variant="outline" className={TOUCH_BUTTON} onClick={() => setCreateOpen(false)}>
+              <Button type="button" variant="outline" className={TOUCH_BUTTON} onClick={() => setEditorOpen(false)}>
                 {tCommon('cancel')}
               </Button>
-              <Button type="submit" className={TOUCH_BUTTON} disabled={createMutation.isPending}>
-                {t('createButton')}
+              <Button type="submit" className={TOUCH_BUTTON} disabled={submitPending}>
+                {editingId ? t('saveButton') : t('createButton')}
               </Button>
             </SheetFooter>
           </form>
@@ -503,7 +1184,7 @@ export function EmailAudiencesPanel({ topics }: { topics: readonly EmailTopic[] 
                       <>
                         <div className="max-h-48 space-y-1 overflow-y-auto">
                           {addableContacts.map((c) => (
-                            <label key={c.id} className="flex min-h-[44px] items-center gap-2 text-sm text-foreground cursor-pointer">
+                            <label key={c.id} className="flex min-h-11 cursor-pointer items-center gap-2 text-sm text-foreground">
                               <Checkbox
                                 checked={selectedContactIds.includes(c.id)}
                                 onCheckedChange={() => togglePickContact(c.id)}
