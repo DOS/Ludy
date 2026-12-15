@@ -19,8 +19,12 @@ describe('portalMinutesOf (#9110)', () => {
     }
   });
 
-  it('leaves out a decision that holds a contact detail alone', () => {
-    expect(portalMinutesOf(['Gọi 0901234567 để chốt', 'Chốt 20 bộ'], []).decisions).toEqual(['Chốt 20 bộ']);
+  it('leaves out a decision that holds a contact detail alone, and counts the decisions it kept out', () => {
+    const out = portalMinutesOf(['Gọi 0901234567 để chốt', 'Chốt 20 bộ'], []);
+    expect(out.decisions).toEqual(['Chốt 20 bộ']);
+    expect(out.decisionsKeptOut).toBe(1);
+    expect(portalMinutesOf(['Chốt 20 bộ', 'Gọi 0901', '234 567'], []).decisionsKeptOut).toBe(2);
+    expect(portalMinutesOf(['Chốt 20 bộ', ''], []).decisionsKeptOut).toBe(0);
   });
 
   it('leaves out item titles that make a phone number or an address together', () => {

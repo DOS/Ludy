@@ -35,7 +35,7 @@ const SILENT_PROJECT_ERRORS = new Set(['PROJECT_NOT_FOUND', 'FORBIDDEN', 'MODULE
 export function portalMinutesOf(
   rawDecisions: unknown,
   itemRows: ReadonlyArray<{ id: string; title: string; when_parsed: string | null }>,
-): { decisions: string[]; items: Array<{ id: string; title: string; whenDate: string | null }> } {
+): { decisions: string[]; decisionsKeptOut: number; items: Array<{ id: string; title: string; whenDate: string | null }> } {
   const texts = Array.isArray(rawDecisions)
     ? (rawDecisions as unknown[])
         .filter((d): d is string => typeof d === 'string')
@@ -43,11 +43,14 @@ export function portalMinutesOf(
         .filter(Boolean)
     : [];
   const decisionHeld = factsHeldBack(texts);
-  const decisions = texts.filter((_text, index) => decisionHeld[index] !== true).slice(0, MEETING_PORTAL_UPDATE_DECISIONS_MAX);
+  const kept = texts.filter((_text, index) => decisionHeld[index] !== true);
+  const decisions = kept.slice(0, MEETING_PORTAL_UPDATE_DECISIONS_MAX);
+  // The draft says how many decisions were kept out for a contact detail, as it did when it read them itself.
+  const decisionsKeptOut = texts.length - kept.length;
   const rows = itemRows.map((row) => ({ id: row.id, title: row.title.trim(), whenDate: row.when_parsed !== null && DAY_RE.test(row.when_parsed) ? row.when_parsed : null }));
   const itemHeld = factsHeldBack(rows.map((row) => row.title));
   const items = rows.filter((row, index) => row.title !== '' && itemHeld[index] !== true && !holdsContactDetail(row.title)).slice(0, MEETING_PORTAL_UPDATE_ITEMS_MAX);
-  return { decisions, items };
+  return { decisions, decisionsKeptOut, items };
 }
 
 export const portalUpdateSource = defineQuery({
@@ -114,7 +117,7 @@ export const portalUpdateSource = defineQuery({
     ]);
 
     const summary = (publishedResult?.summary ?? '').trim();
-    const { decisions, items } = portalMinutesOf(publishedResult?.decisions, acceptedItemRows);
+    const { decisions, decisionsKeptOut, items } = portalMinutesOf(publishedResult?.decisions, acceptedItemRows);
 
     const hasPublishedMinutes =
       (publishedResult !== undefined && (summary !== '' || decisions.length > 0)) || items.length > 0;
@@ -190,6 +193,7 @@ export const portalUpdateSource = defineQuery({
       summary: minutes.summary,
       decisions: minutes.decisions,
       items: minutes.items,
+      decisionsKeptOut,
     });
 
     return zMeetingPortalUpdateSource.parse({
