@@ -384,7 +384,7 @@ describe('normaliseContactText', () => {
     expect(normaliseContactText('0901,234,567')).toBe('0901.234.567');
     expect(normaliseContactText('090)1234567')).toBe('090.1234567');
     expect(normaliseContactText('0901\u034f234\u2800567')).toBe('0901234 567');
-    expect(normaliseContactText('a\uff20b\u3002vn')).toBe('a@b.vn');
+    expect(normaliseContactText('user\uff20example\u3002com')).toBe('user@example.com');
     expect(normaliseContactText('evil\u2024pro evil\ufe52pro evil\uff61pro')).toBe('evil.pro evil.pro evil.pro');
     expect(normaliseContactText('1,500,000đ')).toBe('1.500.000đ');
     expect(normaliseContactText('12/2026 và 5/3')).toBe('12.2026 và 5.3');
