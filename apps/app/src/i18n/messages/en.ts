@@ -14677,6 +14677,11 @@ export const en = {
         selectItemAria: 'Select {field} update for {name}',
         applySelected: 'Apply selected ({count})',
         applying: 'Applying…',
+        mstStop: {
+          rate_limit: 'MST lookup rate limit reached; first-party suggestions are still available.',
+          unavailable: 'MST lookup is temporarily unavailable; first-party suggestions are still available.',
+          disabled: 'MST lookup is not turned on for this organization.',
+        },
       },
       websiteProbe: {
         title: 'Public B2B website metadata check',
@@ -23517,6 +23522,7 @@ export const en = {
       crm_meeting_brief: 'Writing a summary and a few points to raise before a meeting linked to a deal',
       crm_meeting_research: 'Having {sales} summarize pre-meeting facts and optionally read the company homepage',
       crm_contact_profile_extract: 'Having {sales} read inbound message signatures to suggest missing contact details',
+      crm_enrichment_prioritize: 'Having {sales} prioritize missing CRM contact and company fields to enrich',
       finance_payment_reminder: 'Wording the opening and closing of a payment reminder',
       finance_reminder_draft: 'Ly drafting polite 3-stage payment reminder wording',
       finance_stock_match: 'Suggesting items for unassigned invoice lines',

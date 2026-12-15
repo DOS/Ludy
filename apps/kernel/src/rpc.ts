@@ -4762,7 +4762,11 @@ export function createRpcHandler(
       },
       enrichment: {
         coverage: os.crm.enrichment.coverage.handler(({ context }) =>
-          inCrm(context, (orgId, actor) => runtime.query<CrmEnrichmentCoverageOutput>('crm.enrichment.coverage', {}, { actor, orgId })),
+          inCrm(context, async (orgId, actor) => {
+            const cov = await runtime.query<CrmEnrichmentCoverageOutput>('crm.enrichment.coverage', {}, { actor, orgId });
+            const provider = getPartyTaxLookupAdapter(runtime)?.provider;
+            return { ...cov, taxLookupEnabled: cov.taxLookupEnabled && provider !== undefined && provider.id !== 'off' };
+          }),
         ),
         preview: os.crm.enrichment.preview.handler(({ context, input }) =>
           inCrm(context, (orgId, actor) =>

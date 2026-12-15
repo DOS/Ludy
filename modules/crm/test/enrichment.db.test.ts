@@ -176,7 +176,7 @@ suite('crm.enrichment (#8943)', () => {
     const orgB = await org();
 
     await execute(orgA, 'crm.pipeline.setup', {});
-    const stages = await rt.query<Array<{ id: string; kind: string }>>('crm.pipeline.stages', {}, { actor: asUser(orgA.owner), orgId: orgA.orgId });
+    const stages = await rt.query<Array<{ id: string; kind: string }>>('crm.stage.list', {}, { actor: asUser(orgA.owner), orgId: orgA.orgId });
     const openStage = stages.find((s) => s.kind === 'open')!;
     const wonStage = stages.find((s) => s.kind === 'won')!;
 
@@ -221,15 +221,17 @@ suite('crm.enrichment (#8943)', () => {
       title: 'Hop dong cung cap',
       amount: '50000000',
       stageId: openStage.id,
+      expectedClose: null,
     });
-    const wonDeal = await execute<{ dealId: string; version: number }>(orgA, 'crm.deal.create', {
+    const wonDeal = await execute<{ id: string; version: number }>(orgA, 'crm.deal.create', {
       partyId: person1.partyId,
       title: 'Goi tu van',
       amount: '15000000',
       stageId: openStage.id,
+      expectedClose: null,
     });
     await execute(orgA, 'crm.deal.move', {
-      dealId: wonDeal.dealId,
+      dealId: wonDeal.id,
       stageId: wonStage.id,
       version: wonDeal.version,
     });
@@ -239,7 +241,7 @@ suite('crm.enrichment (#8943)', () => {
       kind: 'person',
       name: 'Khach Org B',
       email: 'secret@orgb.test',
-      phone: '0988777666',
+      phone: '02838220000',
     });
     await execute(orgB, 'kernel.party.create', {
       kind: 'organization',
@@ -460,10 +462,10 @@ suite('crm.enrichment (#8943)', () => {
 
     // 7. Audit row stores counts/fields/sources only: never raw PII values.
     const { rows: auditRows } = await adminPool.query(
-      "SELECT payload FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'crm.enrichment.apply' ORDER BY seq DESC LIMIT 1",
+      "SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'crm.enrichment.apply' ORDER BY occurred_at DESC, id DESC LIMIT 1",
       [o.orgId],
     );
-    const payloadStr = JSON.stringify(auditRows[0]?.payload ?? {});
+    const payloadStr = JSON.stringify(auditRows[0]?.detail ?? {});
     expect(payloadStr).not.toContain('confirmed-new@saomai.test');
     expect(payloadStr).not.toContain('hello@saomai.test');
     expect(payloadStr).toContain('appliedCount');

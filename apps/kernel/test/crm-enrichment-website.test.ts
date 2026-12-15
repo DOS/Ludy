@@ -3,7 +3,7 @@
 // and optional Dy enrichment prioritization (apps/kernel/src/crm-enrichment-ai.ts, packages/agent/src/crm-enrichment.ts) (#8943).
 import { describe, expect, it, vi } from 'vitest';
 import { AiBudgetExhaustedError, verifyEnrichmentPrioritizeOutput } from '@ludy/agent';
-import { EgressError, type EgressResponse } from '@ludy/kernel-runtime';
+import { EgressError, type EgressOptions, type EgressResponse, type GuardedRequest } from '@ludy/kernel-runtime';
 import type { CrmEnrichmentCoverageOutput } from '@ludy/kernel-contract';
 import { suggestionBudget } from '../src/ai-draft-limit.ts';
 import { crmEnrichmentAi, prioritizeCrmEnrichmentWithDy } from '../src/crm-enrichment-ai.ts';
@@ -143,15 +143,15 @@ describe('crm-enrichment-website SSRF & metadata security (#8943)', () => {
   it('extracts safe public B2B metadata only, scrubs accidental personal emails/phones, and rejects unsafe logo URLs', async () => {
     const html = [
       '<!doctype html><html><head>',
-      '<title>Cong ty Acme Viet Nam | contact ceo@acme.test 0912345678</title>',
+      '<title>Cong ty Acme Viet Nam | contact ceo@acme.test (+84) 912 345 678</title>',
       '<meta property="og:site_name" content="Acme &amp; Partners" />',
-      '<meta name="description" content="Nha cung cap thiet bi cong nghiep B2B. Hotline 0912 345 678 hoac sales@acme.test" />',
+      '<meta name="description" content="Nha cung cap thiet bi cong nghiep B2B. Hotline (028) 3822 1234 hoac sales@acme.test" />',
       '<link rel="icon" href="javascript:alert(1)" />',
       '<link rel="apple-touch-icon" href="/assets/logo.png" />',
       '</head><body>Private body text should never be read</body></html>',
     ].join('');
 
-    const mockRequest = vi.fn(async (_url, req, opts): Promise<EgressResponse> => {
+    const mockRequest = vi.fn(async (_url: string, req: GuardedRequest, opts: EgressOptions): Promise<EgressResponse> => {
       // Must never send cookies or authorization headers; must enforce httpsOnly, maxRedirects=0, maxBytes <= 512 KiB, timeoutMs <= 8s.
       expect(req.method).toBe('GET');
       expect(req.headers?.cookie).toBeUndefined();
@@ -179,10 +179,10 @@ describe('crm-enrichment-website SSRF & metadata security (#8943)', () => {
     expect(res.siteName).toBe('Acme & Partners');
     expect(res.title).toContain('Cong ty Acme Viet Nam');
     expect(res.title).not.toContain('ceo@acme.test');
-    expect(res.title).not.toContain('0912345678');
+    expect(res.title).not.toContain('912');
     expect(res.description).toContain('Nha cung cap thiet bi cong nghiep B2B.');
     expect(res.description).not.toContain('sales@acme.test');
-    expect(res.description).not.toContain('0912');
+    expect(res.description).not.toContain('3822');
     expect(res.logoUrl).toBe('https://acme.com.vn/assets/logo.png');
   });
 

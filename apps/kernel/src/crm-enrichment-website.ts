@@ -137,11 +137,12 @@ export function normalizePublicHttpsUrl(raw: string): URL | null {
   if (parsed.port !== '' && parsed.port !== '443') return null;
   if (!parsed.hostname || isPrivateOrReservedHost(parsed.hostname)) return null;
   parsed.hash = '';
+  if (parsed.toString().length > WEBSITE_PROBE_LOGO_URL_MAX) return null;
   return parsed;
 }
 
 const EMAIL_SCRUB_RE = /[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+/gi;
-const PHONE_SCRUB_RE = /(?<![\d+])(?:\+?84|0)(?:[ .()-]?\d){8,11}(?!\d)/g;
+const PHONE_SCRUB_RE = /(?<![\d+])\(?(?:\+?84|0)\)?(?:[ .()-]*\d){8,11}(?!\d)/g;
 
 function cleanPublicMetaText(raw: string | null | undefined, maxLen: number): string | null {
   if (!raw) return null;

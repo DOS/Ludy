@@ -14678,6 +14678,11 @@ export const vi = {
         selectItemAria: 'Chọn cập nhật {field} cho {name}',
         applySelected: 'Áp dụng ({count})',
         applying: 'Đang áp dụng…',
+        mstStop: {
+          rate_limit: 'Đã đạt giới hạn tra cứu MST tạm thời; các gợi ý nội bộ vẫn hiển thị bình thường.',
+          unavailable: 'Dịch vụ tra cứu MST tạm không phản hồi; các gợi ý nội bộ vẫn hiển thị bình thường.',
+          disabled: 'Tra cứu MST chưa bật cho tổ chức này.',
+        },
       },
       websiteProbe: {
         title: 'Tra cứu thông tin công khai website doanh nghiệp',
@@ -23520,6 +23525,7 @@ export const vi = {
       crm_meeting_brief: 'Viết tóm tắt và vài điểm cần nêu trước cuộc hẹn gắn với một cơ hội',
       crm_meeting_research: 'Nhờ {sales} tóm tắt và nêu điểm trao đổi trước cuộc họp (tùy chọn đọc trang chủ công ty)',
       crm_contact_profile_extract: 'Nhờ {sales} đọc chữ ký tin nhắn đến để gợi ý thông tin liên hệ còn thiếu',
+      crm_enrichment_prioritize: 'Nhờ {sales} gợi ý ưu tiên bổ sung trường dữ liệu liên hệ còn thiếu',
       finance_payment_reminder: 'Soạn lời mở đầu và kết thư nhắc thu nợ',
       finance_reminder_draft: 'Ly soạn lời nhắc thanh toán lịch sự theo 3 giai đoạn',
       finance_stock_match: 'Gợi ý mặt hàng cho các dòng hóa đơn chưa gán',

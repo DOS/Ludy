@@ -292,6 +292,11 @@ function PreviewEnrichSheet({
           </div>
 
           {applyError && <ErrorText>{applyError}</ErrorText>}
+          {preview.data?.taxLookupStopReason && (
+            <p className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground" role="status">
+              {t(`preview.mstStop.${preview.data.taxLookupStopReason}`)}
+            </p>
+          )}
 
           {preview.isLoading ? (
             <p className="text-sm text-muted-foreground">{t('loading')}</p>
@@ -349,7 +354,7 @@ function PreviewEnrichSheet({
                           <p className="text-xs text-muted-foreground">{item.sourceLabel}</p>
                         )}
                         {needsVerifiedAck && checked && (
-                          <label className="mt-1 inline-flex cursor-pointer items-center gap-2 text-xs text-destructive">
+                          <label className={`mt-1 inline-flex cursor-pointer items-center gap-2 text-xs text-destructive ${PHONE_TARGET}`}>
                             <Checkbox
                               checked={verifiedAck}
                               onCheckedChange={(next) =>
@@ -427,8 +432,16 @@ function WebsiteProbeDialog({
     probeMutation.mutate(url);
   };
 
+  const handleOpenChange = (nextOpen: boolean) => {
+    if (!nextOpen) {
+      setResult(null);
+      setProbeError(null);
+    }
+    onOpenChange(nextOpen);
+  };
+
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent closeLabel={common('close')} className="sm:max-w-lg" data-testid="enrichment-website-dialog">
         <DialogHeader>
           <DialogTitle>{t('websiteProbe.title')}</DialogTitle>

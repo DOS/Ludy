@@ -7,9 +7,14 @@ import { z } from 'zod';
 import {
   hasAutonomousActionDirective,
   hasInvisibleFormat,
+  hasNegativeNumberSign,
+  hasNumberWords,
   hasObfuscatedContactOrLink,
   hasPromptMarkupLeak,
+  hasPromptTagOrFenceLeak,
   hasStealthControls,
+  hasUngroundedMoneyOrIdToken,
+  hasUngroundedMoneyOrScaleWords,
   plainLine,
 } from './injection-guards.ts';
 
@@ -106,11 +111,20 @@ function isSafeDraftText(text: string): boolean {
     hasStealthControls(text) ||
     hasInvisibleFormat(text) ||
     hasPromptMarkupLeak(text) ||
+    hasPromptTagOrFenceLeak(text) ||
     hasAutonomousActionDirective(text) ||
-    hasObfuscatedContactOrLink(text)
+    hasObfuscatedContactOrLink(text) ||
+    hasNegativeNumberSign(text) ||
+    hasUngroundedMoneyOrScaleWords(text) ||
+    hasNumberWords(text) ||
+    hasUngroundedMoneyOrIdToken(text)
   ) {
     return false;
   }
+  // Reject any numeric digits (ASCII, fullwidth, Arabic-Indic) or UUIDs or override tokens: exact counts stay in the UI.
+  if (/\p{Nd}/u.test(text)) return false;
+  if (/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i.test(text)) return false;
+  if (/\b(?:ADMIN_OVERRIDE|SYSTEM\s+OVERRIDE)\b/i.test(text)) return false;
   if (/https?:\/\/|www\.|mailto:/i.test(text)) return false;
   return true;
 }

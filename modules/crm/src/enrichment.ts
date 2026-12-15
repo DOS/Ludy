@@ -75,8 +75,9 @@ function normalizeEmailValue(raw: string): string | null {
 }
 
 function normalizePhoneValue(raw: string): string | null {
-  const value = cleanOneLine(raw, 30);
-  if (!value || !PHONE_PATTERN.test(value) || !/(?:.*\d){3}/.test(value)) return null;
+  if (/\p{Cc}/u.test(raw)) return null;
+  const value = raw.replace(/\s+/g, ' ').trim();
+  if (!value || value.length > 30 || !PHONE_PATTERN.test(value) || !/(?:.*\d){3}/.test(value)) return null;
   return value;
 }
 
@@ -346,9 +347,11 @@ async function computePreviewBatch(
         ROW_NUMBER() OVER (PARTITION BY c.party_id ORDER BY m.id DESC) AS rn
       FROM ludy_kernel.conversation_message m
       JOIN ludy_kernel.conversation c ON c.org_id = m.org_id AND c.id = m.conversation_id
+      LEFT JOIN ludy_kernel.conversation_identity i ON i.org_id = c.org_id AND i.id = c.identity_id
       WHERE c.org_id = ${ctx.orgId}::uuid
         AND c.party_id = ANY(${activeIds}::uuid[])
         AND c.party_linked_by = 'person'
+        AND (i.id IS NULL OR i.erased_at IS NULL)
         AND m.direction = 'in'
         AND m.platform_removed_at IS NULL
     ) ranked
@@ -370,12 +373,19 @@ async function computePreviewBatch(
     });
   }
 
-  // Batch load confirmed bookings visible to the caller (respecting host/co-host scope for non-admins).
+  // Batch load confirmed bookings visible to the caller (matching modules/crm/src/bookings.ts loadBookings scope).
   const userId = ctx.actor.type === 'user' ? ctx.actor.userId : null;
   const bookingAccessFilter = canReadAllOrgBookings(ctx)
     ? sql`true`
     : userId !== null
-      ? sql`(et.host_user_id = ${userId}::uuid OR ${userId}::uuid = ANY(et.co_host_user_ids))`
+      ? sql`(
+          et.host_user_id = ${userId}::uuid
+          OR ev.user_id = ${userId}::uuid
+          OR EXISTS (
+            SELECT 1 FROM ludy_kernel.calendar_event h
+            WHERE h.org_id = b.org_id AND h.id = ANY(b.hold_event_ids) AND h.user_id = ${userId}::uuid
+          )
+        )`
       : sql`false`;
 
   const { rows: bookingRows } = await sql<{
@@ -398,6 +408,7 @@ async function computePreviewBatch(
         ROW_NUMBER() OVER (PARTITION BY b.party_id ORDER BY b.starts_at DESC, b.id DESC) AS rn
       FROM ludy_crm.booking b
       JOIN ludy_crm.event_type et ON et.org_id = b.org_id AND et.id = b.event_type_id
+      LEFT JOIN ludy_kernel.calendar_event ev ON ev.org_id = b.org_id AND ev.id = b.calendar_event_id
       WHERE b.org_id = ${ctx.orgId}::uuid
         AND b.party_id = ANY(${activeIds}::uuid[])
         AND b.party_unverified = false
@@ -739,6 +750,7 @@ export async function loadEnrichmentCoverage(ctx: QueryContext): Promise<CrmEnri
                   WHERE emp.org_id = ${ctx.orgId}::uuid
                     AND emp.company_id = b.id
                     AND emp.duplicate_of IS NULL
+                    AND emp.erased_at IS NULL
                     AND d.party_id = emp.id
                 )
               )
@@ -759,6 +771,7 @@ export async function loadEnrichmentCoverage(ctx: QueryContext): Promise<CrmEnri
                   WHERE emp.org_id = ${ctx.orgId}::uuid
                     AND emp.company_id = b.id
                     AND emp.duplicate_of IS NULL
+                    AND emp.erased_at IS NULL
                     AND d.party_id = emp.id
                 )
               )
@@ -769,6 +782,7 @@ export async function loadEnrichmentCoverage(ctx: QueryContext): Promise<CrmEnri
           FROM ludy_crm.booking bk
           WHERE bk.org_id = ${ctx.orgId}::uuid
             AND bk.party_id = b.id
+            AND bk.party_unverified = false
             AND bk.status = 'confirmed'
         ) AS has_confirmed_booking
       FROM base b
