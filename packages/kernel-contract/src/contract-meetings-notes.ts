@@ -362,6 +362,7 @@ import { zVoiceCueDraft, zVoiceCueDrafted } from './meeting-voice-cue.ts';
 import { zDecisionConflictAnswer } from './meeting-decision-conflict.ts';
 import { zOpenPointsAnswer } from './meeting-open-points.ts';
 import { zOpenFocusAnswer, zOpenFocusAsk } from './meeting-open-focus.ts';
+import { zCustomerVoiceAnswer, zCustomerVoiceStatus } from './meeting-customer-voice.ts';
 import { zProjectStatusAnswer, zProjectStatusInput, zProjectStatusStatus } from './meeting-project-status.ts';
 import { zProcedureAnswer, zProcedureSave, zProcedureSaved } from './meeting-procedure.ts';
 import {
@@ -921,6 +922,13 @@ export const meetingsContract = {
   // reads, each with a one-line reason built from the row's own facts, or, with AI off, the budget spent or no pick holding up, the code-built top five. Nothing is stored or sent.
   openFocus: {
     pick: oc.input(zOpenFocusAsk).output(zOpenFocusAnswer),
+  },
+  // "Khách nói gì tháng này" (#9050): `gather` is the click (the card shows with AI off too) that has the caller's own Vy roll up what customers keep raising across the customer meetings of the last 30 days, at most six
+  // themes citing the published minutes, or, with AI off, the budget spent or no theme holding up, the code-only list of tracked words per customer meeting. Nothing is stored or sent.
+  customerVoice: {
+    // The card's button: whether Vy may be asked now and what one roll-up is expected to cost.
+    status: oc.input(zBriefEmpty).output(zCustomerVoiceStatus),
+    gather: oc.input(zBriefEmpty).output(zCustomerVoiceAnswer),
   },
   // "Tiến độ dự án qua các cuộc họp" (#9051): `write` is the click (the button shows with AI off too) that has the caller's own Vy write the status of one project from the published minutes of its meetings of the last
   // 30 days: at most four points of what was decided and four of what may be at risk, each citing the minutes; what is still open is code's, and with AI off, the budget spent or no point holding up the answer is the

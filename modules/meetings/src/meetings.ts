@@ -57,6 +57,7 @@ import { briefDraftCommands, briefDraftQueries } from './brief-draft.ts';
 import { dealMinutesQueries } from './deal-minutes.ts';
 import { digestCommands, digestQueries } from './digest.ts';
 import { openFocusCommands, openFocusQueries } from './open-focus.ts';
+import { customerVoiceCommands, customerVoiceQueries } from './customer-voice.ts';
 import { projectStatusCommands, projectStatusQueries } from './project-status.ts';
 import { highlightsCommands, highlightsQueries } from './highlights.ts';
 import { labelsCommands, labelsQueries } from './labels.ts';
@@ -1397,6 +1398,7 @@ export const meetingsCommands = [
   ...briefDraftCommands,
   ...digestCommands,
   ...openFocusCommands,
+  ...customerVoiceCommands,
   ...projectStatusCommands,
   ...voiceCueCommands,
   ...morningCommands,
@@ -1477,6 +1479,7 @@ export const meetingsQueries = [
   ...briefDraftQueries,
   ...digestQueries,
   ...openFocusQueries,
+  ...customerVoiceQueries,
   ...projectStatusQueries,
   ...dealMinutesQueries,
   ...loadQueries,

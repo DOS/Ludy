@@ -103,6 +103,8 @@ function createStubRuntime() {
         });
       } else if (feature === 'meetings.open_focus') {
         text = JSON.stringify({ picks: [{ n: 1, reason: 'Quá hạn, chưa giao cho ai.' }] });
+      } else if (feature === 'meetings.customer_voice') {
+        text = JSON.stringify({ themes: [{ text: 'Khách chê giá cao.', cites: [1] }] });
       } else if (feature === 'meetings.project_status') {
         text = JSON.stringify({ decided: [{ text: 'Chot ke hoach giao hang tuan sau.', cites: [1] }], risks: [] });
       } else if (feature === 'meetings.assignee') {

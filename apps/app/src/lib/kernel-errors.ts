@@ -1135,6 +1135,9 @@ export const KERNEL_ERROR_CODES = [
   'DIGEST_BUSY',
   // Vy picking which open action items to do first (#8899).
   'OPEN_FOCUS_OFF',
+  // Vy rolling up what customers said across customer meetings (#9050).
+  'CUSTOMER_VOICE_OFF',
+  'CUSTOMER_VOICE_BUSY',
   // Vy writing the status of a project from its meetings (#9051).
   'PROJECT_STATUS_OFF',
   'PROJECT_STATUS_BUSY',
@@ -3048,6 +3051,8 @@ const LIBRARY_CODES: ReadonlySet<KernelErrorCode> = new Set([
   'CHAT_RECAP_NOT_PUBLISHED',
   'CHAT_RECAP_OFF',
   'CHAT_RECAP_REDACTED',
+  'CUSTOMER_VOICE_BUSY',
+  'CUSTOMER_VOICE_OFF',
   'COMMITMENTS_BUSY',
   'CONSENT_METHOD_NOT_ALLOWED',
   'DEAL_LINK_UNAVAILABLE',
