@@ -122,7 +122,8 @@ test('the chat recap is built in code from the published rows, leaves out phone 
     await expect(page.getByTestId('chat-recap-open')).toHaveCount(0);
     const answered = page.waitForResponse((r) => /chat[_-]?recap/i.test(r.url()));
     await page.goto(`/${slug}/meetings/${onlyPhone}`);
-    await answered;
+    // The status answer says why there is nothing to recap; the button is then absent, not merely not rendered yet.
+    expect(await (await answered).text()).toContain('empty');
     await expect(page.getByTestId('meeting-results')).toBeVisible();
     await expect(page.getByTestId('chat-recap-open')).toHaveCount(0);
   });
