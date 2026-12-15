@@ -880,7 +880,14 @@ function InlineSpreadsheetLabelsCell({
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger
         data-testid={`spreadsheet-labels-cell-${task.id}`}
-        aria-label={t('spreadsheet.editLabelsAria')}
+        aria-label={
+          taskLabels.length > 0
+            ? `${t('spreadsheet.editLabelsAria')}: ${taskLabels
+                .slice(0, 3)
+                .map((l) => l.name)
+                .join(' ')}`
+            : t('spreadsheet.editLabelsAria')
+        }
         onClick={(e) => e.stopPropagation()}
         render={
           <button
@@ -1709,7 +1716,6 @@ export function ProjectSpreadsheetView({
           <Popover>
             <PopoverTrigger
               data-testid="spreadsheet-columns-picker-trigger"
-              aria-label={t('spreadsheet.columnsPickerButton')}
               render={
                 <Button
                   type="button"

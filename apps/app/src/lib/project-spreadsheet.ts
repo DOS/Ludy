@@ -4,7 +4,6 @@
 // row grouping, and non-trapping keyboard grid navigation.
 import { useCallback, useMemo, useSyncExternalStore } from 'react';
 import {
-  PROJECT_CUSTOM_FIELD_DECIMAL_PATTERN,
   PROJECT_CUSTOM_FIELD_DEFAULT_CURRENCY,
   type ProjectColumn,
   type ProjectCustomField,
@@ -360,7 +359,7 @@ function compareTaskKeys(a: string, b: string): number {
 function parseValidDecimal(raw: string | null | undefined): DecimalValue | null {
   if (raw === null || raw === undefined) return null;
   const trimmed = raw.trim();
-  if (!trimmed || !PROJECT_CUSTOM_FIELD_DECIMAL_PATTERN.test(trimmed)) return null;
+  if (!trimmed) return null;
   try {
     return money(trimmed);
   } catch {
