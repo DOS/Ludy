@@ -414,12 +414,18 @@ suite('Circular 58/2026 micro-enterprise profile (#8905)', () => {
     });
     const rowId = saved.active?.id as string;
 
-    // Cross-org isolation: orgB cannot see orgA's profile rows or entity.
+    // Cross-org isolation: orgB cannot see orgA's profile rows or query orgA's legal entity.
     const orgBView = await qry<Tt58ProfileView>(orgB, 'finance.tt58.profile_get', {
       legalEntityId: orgB.company,
       date: '2027-01-01',
     });
     expect(orgBView.history).toEqual([]);
+    await expect(
+      qry<Tt58ProfileView>(orgB, 'finance.tt58.profile_get', {
+        legalEntityId: orgA.company,
+        date: '2027-01-01',
+      }),
+    ).rejects.toThrow();
 
     // Append-only DB immutability: UPDATE and DELETE are refused for ludy_tenant and even table owner trigger.
     await expect(
