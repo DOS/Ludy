@@ -4,7 +4,7 @@
 // whole; and an instruction inside a title is data (the prompt fences it; the checks drop what it makes the model say).
 import { describe, expect, it } from 'vitest';
 import { bindPorts, noKnowledge, type ModelPrompt, type Ports } from '../src/member-vy/ports.ts';
-import { OPEN_FOCUS_LIMITS, OpenFocusError, checkOpenFocus, claimsHold, openFocusFact, pickOpenFocus, type OpenFocusRowInput } from '../src/member-vy/meeting-open-focus.ts';
+import { OPEN_FOCUS_LIMITS, OpenFocusError, checkOpenFocus, claimsHold, inventsLink, namesGrounded, openFocusFact, pickOpenFocus, type OpenFocusRowInput } from '../src/member-vy/meeting-open-focus.ts';
 
 const rows: OpenFocusRowInput[] = [
   { title: 'Gửi báo giá bản cuối', due: '2026-12-10', state: 'overdue', assigned: false },
@@ -124,6 +124,20 @@ describe('checkOpenFocus', () => {
     expect(out.dropped).toBe(7);
   });
 
+  it('drops a reason that writes a link the row does not hold: a bare domain, a word with a slash, a markdown link', () => {
+    for (const reason of ['Quá hạn, xem goo.gl/x.', 'Quá hạn, điền forms.gle/abc.', 'Quá hạn, mở abc.app.', 'Quá hạn, xem shorturl.at.', 'Quá hạn, xem thêm tại docs/bao-gia.', 'Quá hạn, [xem](https://a.b).']) {
+      expect(checkOpenFocus(answer([{ n: 1, reason }]), rows), reason).toEqual({ picks: [], dropped: 1 });
+    }
+    // A date with a slash is a date, not a path.
+    expect(checkOpenFocus(answer([{ n: 2, reason: 'Giao 15 xe, hạn 18/12.' }]), rows).picks).toHaveLength(1);
+  });
+
+  it('drops a reason with a name glued to a lower-case word that the row does not hold: chị/Hùng', () => {
+    for (const reason of ['Quá hạn, chị/Hùng nhận.', 'Quá hạn, anh-Hùng nhận.', 'Quá hạn, chưa giao cho ai (Hùng).']) {
+      expect(checkOpenFocus(answer([{ n: 1, reason }]), rows), reason).toEqual({ picks: [], dropped: 1 });
+    }
+  });
+
   it('drops a pick that repeats a row, even with another reason', () => {
     const out = checkOpenFocus(
       answer([
@@ -157,6 +171,23 @@ describe('checkOpenFocus', () => {
     expect(checkOpenFocus(answer([]), rows)).toEqual({ picks: [], dropped: 0 });
     // JSON the model wrapped in a sentence or a code fence is still read.
     expect(checkOpenFocus(`Đây là kết quả:\n\`\`\`json\n${answer([{ n: 1, reason: 'Quá hạn.' }])}\n\`\`\``, rows).picks).toHaveLength(1);
+  });
+});
+
+describe('inventsLink and namesGrounded', () => {
+  it('lets a link or a word the row\'s facts hold through, and compares without case', () => {
+    expect(inventsLink('Xem Goo.gl/x', 'Gửi goo.gl/x (overdue)')).toBe(false);
+    expect(inventsLink('Xem goo.gl/x', 'Gửi báo giá (overdue)')).toBe(true);
+    expect(inventsLink('Hạn 5/3', 'Gửi báo giá (overdue)')).toBe(false);
+    expect(inventsLink('Xem [a](b)', 'Gửi báo giá')).toBe(true);
+    expect(inventsLink('Xem [a](b)', 'Gửi [a](b)')).toBe(false);
+  });
+
+  it('reads each part of a glued word, and lets the first word of a sentence be any word', () => {
+    expect(namesGrounded('Quá hạn, chị/Hùng nhận.', 'Gửi báo giá (overdue)')).toBe(false);
+    expect(namesGrounded('Quá hạn, chị/Hùng nhận.', 'Gửi báo giá cho Hùng (overdue)')).toBe(true);
+    expect(namesGrounded('Hạn gần. Làm trước.', 'Gửi báo giá (overdue)')).toBe(true);
+    expect(namesGrounded('Gửi/Hùng nhận.', 'Gửi báo giá (overdue)')).toBe(false);
   });
 });
 
