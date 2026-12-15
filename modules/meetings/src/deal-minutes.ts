@@ -18,7 +18,7 @@ import {
 } from '@ludy/kernel-contract';
 import { sql } from 'kysely';
 import { defineQuery } from '@ludy/kernel-runtime';
-import { minuteFactsHeldBack, type MinuteFact } from './minute-facts.ts';
+import { heldInSentSequence, minuteFactsHeldBack, type MinuteFact } from './minute-facts.ts';
 import { vnDay } from './retention.ts';
 import { ROLES, userOf } from './transcript.ts';
 
@@ -60,7 +60,17 @@ export function dealMinutesLines(meeting: { summary: string; decisions: readonly
     }
     lines.push({ kind: fact.kind, text: fact.shown });
   });
-  return lines;
+  // The caps have made the last decision and the first item neighbours that were never compared: the lines that are SENT are judged again (the sent form of each line is its text).
+  return guardSentDealLines(lines);
+}
+
+/**
+ * The lines of the deal's meetings, in the order the model reads them (after the caps, meeting after meeting), without any that holds a contact detail alone or with its neighbours: the check is made over the
+ * whole sequence that is sent, so a number split between the last line of one meeting and the first of the next is held too (#9110). Pure.
+ */
+export function guardSentDealLines(lines: readonly DealMinutesLine[]): DealMinutesLine[] {
+  const held = heldInSentSequence(lines.map((line) => line.text));
+  return lines.filter((_line, index) => held[index] !== true);
 }
 
 export const dealMinutesExcerpt = defineQuery({
@@ -117,7 +127,7 @@ export const dealMinutesExcerpt = defineQuery({
         }),
       );
     }
-    return zDealMinutes.parse({ lines });
+    return zDealMinutes.parse({ lines: guardSentDealLines(lines) });
   },
 });
 

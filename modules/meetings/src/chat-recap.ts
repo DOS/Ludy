@@ -23,6 +23,7 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { vyReason } from './ask.ts';
+import { heldInSentSequence } from './minute-facts.ts';
 import { ROLES, openMeeting, userOf } from './transcript.ts';
 
 const CHAT_RECAP_FEATURE = 'meetings.chat_recap';
@@ -53,12 +54,22 @@ export function recapSource(
     return parts.some((part, at) => !blank(part) && own[at] === true);
   });
   const titleHeld = factsHeldBack(items.map((item) => item.title), {}, { alsoHeld: ownHeld });
-  return {
+  const kept = {
     decisions: decisions.filter((text, index) => !blank(text) && decisionHeld[index] !== true).slice(0, CHAT_RECAP_DECISIONS_MAX),
-    items: items
-      .filter((item, index) => !blank(item.title) && titleHeld[index] !== true)
-      .slice(0, CHAT_RECAP_ITEMS_MAX),
+    items: items.filter((item, index) => !blank(item.title) && titleHeld[index] !== true).slice(0, CHAT_RECAP_ITEMS_MAX),
   };
+  // The caps leave the last decision next to the first item, and the model reads an item's title, owner and date one after the other and then the next item: the SENT sequence (decisions, then each item's title,
+  // owner, date) is judged as one (#9110). An item with any of its three texts held is left out, as it was when an owner or a date held a contact detail alone.
+  const sent = [...kept.decisions, ...kept.items.flatMap((item) => [item.title, item.who, item.when])];
+  const heldSent = heldInSentSequence(sent);
+  let at = 0;
+  const decisionsSent = kept.decisions.filter(() => heldSent[at++] !== true);
+  const itemsSent = kept.items.filter(() => {
+    const own = [heldSent[at], heldSent[at + 1], heldSent[at + 2]];
+    at += 3;
+    return !own.some((value) => value === true);
+  });
+  return { decisions: decisionsSent, items: itemsSent };
 }
 
 type Published =

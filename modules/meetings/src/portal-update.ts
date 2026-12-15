@@ -10,6 +10,7 @@ import {
   MEETING_PORTAL_UPDATE_LINKS_MAX,
   MEETING_PORTAL_UPDATE_PROJECTS_MAX,
   buildDeterministicPortalUpdateDraft,
+  plainLine,
   zMeetingPortalUpdateSource,
   zMeetingPortalUpdateSourceInput,
   type MeetingPortalUpdateAiReason,
@@ -18,7 +19,7 @@ import {
   type ProjectPortalLinkListResult,
 } from '@ludy/kernel-contract';
 import { DomainError, defineQuery } from '@ludy/kernel-runtime';
-import { minuteFactsHeldBack, type MinuteFact } from './minute-facts.ts';
+import { heldInSentSequence, minuteFactsHeldBack, type MinuteFact } from './minute-facts.ts';
 import { vnDay } from './retention.ts';
 import { ROLES, openMeeting, userOf } from './transcript.ts';
 
@@ -26,6 +27,18 @@ const DAY_RE = /^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$/u;
 const SILENT_PROJECT_ERRORS = new Set(['PROJECT_NOT_FOUND', 'FORBIDDEN', 'MODULE_OFF']);
 
 type PortalItem = { id: string; title: string; whenDate: string | null };
+
+// What the draft prompt reads of the minutes (packages/agent meeting-portal-update.ts: SUMMARY_PROMPT_CHARS, DECISION_PROMPT_CHARS, ITEM_PROMPT_CHARS and the `target_date` suffix of an item): the guard judges the text in
+// the form it is sent, and a cut can end right after a domain or between the halves of a number. Keep these equal to the prompt's.
+const PROMPT_SUMMARY_CHARS = 2400;
+const PROMPT_DECISION_CHARS = 300;
+const PROMPT_ITEM_CHARS = 260;
+const sentSummary = (summary: string): string => summary.replace(/\r\n?/g, '\n').trim().slice(0, PROMPT_SUMMARY_CHARS);
+const sentDecision = (decision: string): string => plainLine(decision, PROMPT_DECISION_CHARS);
+const sentItem = (item: { title: string; whenDate: string | null }): string => {
+  const title = plainLine(item.title, PROMPT_ITEM_CHARS);
+  return title === '' ? '' : `${title}${item.whenDate ? ` (target_date=${plainLine(item.whenDate, 20)})` : ''}`;
+};
 
 /**
  * The published summary, decisions (at most MEETING_PORTAL_UPDATE_DECISIONS_MAX) and accepted items of one meeting for the draft and the model, trimmed. A fact that holds a contact detail, or holds one
@@ -47,9 +60,9 @@ export function portalUpdateFacts(source: { summary: string; decisions: readonly
     .filter(Boolean);
   const items = source.items.map((item) => ({ id: item.id, title: item.title.trim(), whenDate: item.whenDate })).filter((item) => item.title !== '');
   const facts: MinuteFact[] = [];
-  if (summary !== '') facts.push({ raw: summary, shown: summary });
-  for (const d of decisions) facts.push({ raw: d, shown: d });
-  for (const item of items) facts.push({ raw: item.title, shown: item.title });
+  if (summary !== '') facts.push({ raw: summary, shown: sentSummary(summary) });
+  for (const d of decisions) facts.push({ raw: d, shown: sentDecision(d) });
+  for (const item of items) facts.push({ raw: item.title, shown: sentItem(item) });
   const held = minuteFactsHeldBack(facts);
   let at = 0;
   const heldSummary = summary !== '' && held[at++] === true;
@@ -60,6 +73,27 @@ export function portalUpdateFacts(source: { summary: string; decisions: readonly
     // Not capped here: the caller applies MEETING_PORTAL_UPDATE_ITEMS_MAX to the items that are kept (the query reads one row more than the cap, so the row after the last one kept is looked at).
     items: items.filter(() => held[at++] !== true),
     decisionsHeld: decisions.length - keptDecisions.length,
+  };
+}
+
+/**
+ * The summary, decisions and items of the draft as the prompt reads them (after the caps, in the order the prompt gives them: summary, decisions, items, each in its sent form), without any that holds a contact
+ * detail alone or with its neighbours: the caps leave the last decision next to the first item, and a number can be split between the end of the summary and the first decision (#9110). A held summary is blank; a held
+ * decision or item is not in the list; `decisionsHeld` counts the decisions that were left out here, so the screen can say that lines were left out. Pure.
+ */
+export function guardSentPortal(facts: { summary: string; decisions: readonly string[]; items: ReadonlyArray<{ id: string; title: string; whenDate: string | null }> }): {
+  summary: string;
+  decisions: string[];
+  items: Array<{ id: string; title: string; whenDate: string | null }>;
+  decisionsHeld: number;
+} {
+  const held = heldInSentSequence([sentSummary(facts.summary), ...facts.decisions.map(sentDecision), ...facts.items.map(sentItem)]);
+  const decisions = facts.decisions.filter((_d, index) => held[1 + index] !== true);
+  return {
+    summary: held[0] === true ? '' : facts.summary,
+    decisions,
+    items: facts.items.filter((_item, index) => held[1 + facts.decisions.length + index] !== true),
+    decisionsHeld: facts.decisions.length - decisions.length,
   };
 }
 
@@ -126,7 +160,7 @@ export const portalUpdateSource = defineQuery({
           ludy_kernel.ai_budget_exhausted(${ctx.orgId}::uuid, 'meetings', NULL::uuid) AS budget_spent`.execute(ctx.trx),
     ]);
 
-    const { summary, decisions, items: keptItems, decisionsHeld } = portalUpdateFacts({
+    const read = portalUpdateFacts({
       summary: publishedResult?.summary ?? '',
       decisions: Array.isArray(publishedResult?.decisions) ? (publishedResult.decisions as unknown[]) : [],
       items: acceptedItemRows.map((row) => ({
@@ -135,8 +169,10 @@ export const portalUpdateSource = defineQuery({
         whenDate: row.when_parsed !== null && DAY_RE.test(row.when_parsed) ? row.when_parsed : null,
       })),
     });
-
-    const items = keptItems.slice(0, MEETING_PORTAL_UPDATE_ITEMS_MAX);
+    // The caps are applied to the ones that are kept, then what the prompt will read is judged once more as one sequence (the caps make neighbours that were never compared).
+    const sent = guardSentPortal({ summary: read.summary, decisions: read.decisions, items: read.items.slice(0, MEETING_PORTAL_UPDATE_ITEMS_MAX) });
+    const { summary, decisions, items } = sent;
+    const decisionsHeld = read.decisionsHeld + sent.decisionsHeld;
 
     const hasPublishedMinutes =
       (publishedResult !== undefined && (publishedResult.summary.trim() !== '' || summary !== '' || decisions.length > 0 || decisionsHeld > 0)) || items.length > 0;

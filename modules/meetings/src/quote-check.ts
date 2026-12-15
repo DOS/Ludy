@@ -26,7 +26,7 @@ import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { vyReason } from './ask.ts';
 import { vnDay } from './retention.ts';
-import { minuteFactsHeldBack, type MinuteFact } from './minute-facts.ts';
+import { heldInSentSequence, minuteFactsHeldBack, type MinuteFact } from './minute-facts.ts';
 import { isSummaryEnabled } from './summary-run.ts';
 import { userOf } from './transcript.ts';
 
@@ -88,7 +88,37 @@ export function quoteCheckMeetingFacts(
       when: clip(fact.item.when_drafted ?? '', 120),
     });
   });
-  return { decisions, items, cut };
+  // The caps have made the last decision and the first item neighbours that were never compared, and the owner and the date go to the model next to the title: the SENT sequence is judged again (#9110).
+  const [guarded] = guardSentQuoteMinutes([{ meetingId: '', heldOn: '', decisions, items }]);
+  return { decisions: guarded?.decisions ?? [], items: guarded?.items ?? [], cut };
+}
+
+/**
+ * The meetings of the quote check as the model reads them, without any text that holds a contact detail alone or with its neighbours: in the order sent (meeting after meeting, each meeting's decisions then its
+ * items, and for each item its title, its owner and its date as facts of their own, as the prompt gives them), so a number split between two meetings, between the last decision and the first item or between a title
+ * and an owner is held too (#9110). A held decision or title takes its line out; a held owner or date is blanked (the item stays). A meeting left with nothing is left out. Pure.
+ */
+export function guardSentQuoteMinutes(meetings: readonly QuoteCheckMeeting[]): QuoteCheckMeeting[] {
+  const texts: string[] = [];
+  for (const meeting of meetings) {
+    for (const decision of meeting.decisions) texts.push(decision.text);
+    for (const item of meeting.items) texts.push(item.title, item.who, item.when);
+  }
+  const held = heldInSentSequence(texts);
+  let at = 0;
+  const out: QuoteCheckMeeting[] = [];
+  for (const meeting of meetings) {
+    const decisions = meeting.decisions.filter(() => held[at++] !== true);
+    const items: QuoteCheckMeeting['items'] = [];
+    for (const item of meeting.items) {
+      const titleHeld = held[at++] === true;
+      const who = held[at++] === true ? '' : item.who;
+      const when = held[at++] === true ? '' : item.when;
+      if (!titleHeld) items.push({ ...item, who, when });
+    }
+    if (decisions.length > 0 || items.length > 0) out.push({ ...meeting, decisions, items });
+  }
+  return out;
 }
 
 async function isConversationAutoDraftEnabled(ctx: Pick<QueryContext, 'query'>): Promise<boolean> {
@@ -241,11 +271,13 @@ async function loadDealPublishedMeetings(ctx: Pick<QueryContext, 'trx' | 'orgId'
     if (meetings.length >= QUOTE_CHECK_MEETINGS_MAX) break;
   }
 
-  if (meetings.length === 0) {
+  // The meetings are joined in the prompt: what is sent is judged as one sequence (#9110).
+  const guarded = guardSentQuoteMinutes(meetings);
+  if (guarded.length === 0) {
     return { reason: 'no_minutes', meetings: [], language: 'vi' };
   }
 
-  return { reason: null, meetings, language, ...(cut > 0 ? { cut: Math.min(cut, QUOTE_CHECK_CUT_MAX) } : {}) };
+  return { reason: null, meetings: guarded, language, ...(cut > 0 ? { cut: Math.min(cut, QUOTE_CHECK_CUT_MAX) } : {}) };
 }
 
 function estimateTokens(quote: Quote, meetings: readonly QuoteCheckMeeting[]): { inputTokens: number; outputTokens: number } {
