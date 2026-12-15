@@ -13,7 +13,7 @@ import { zId } from './schemas.ts';
 
 // What the model reads at most: the first lines of the published minutes, so one call stays small. `more` says the minutes were longer.
 // The most decisions, and the most action items, that the check reads at all (#9138): the neighbour rules run over every one that is read, so a meeting with thousands of them must not make the read last for seconds.
-// More than that is `more`, the same word as for minutes longer than Vy reads, and the screen says the minutes were not all checked. `capShareCheckSource` applies it, before `shareCheckLines`.
+// More than that is `more`, the same word as for minutes longer than Vy reads, and the screen says the minutes were not all checked. `shareCheckLines` applies it when it is given `cap`.
 export const SHARE_CHECK_SOURCE_MAX = 200;
 export const SHARE_CHECK_LINES_MAX = 80;
 export const SHARE_CHECK_LINE_CHARS = 300;
@@ -125,38 +125,61 @@ export function shareCheckSentences(summary: string): string[] {
     .filter((text) => text !== '');
 }
 
-/** The decisions and action items the check reads: the first SHARE_CHECK_SOURCE_MAX of each, and whether there were more of either (#9138). Pure. */
-export function capShareCheckSource(source: { decisions: readonly string[]; items: readonly string[] }): { decisions: string[]; items: string[]; more: boolean } {
-  return {
-    decisions: source.decisions.slice(0, SHARE_CHECK_SOURCE_MAX),
-    items: source.items.slice(0, SHARE_CHECK_SOURCE_MAX),
-    more: source.decisions.length > SHARE_CHECK_SOURCE_MAX || source.items.length > SHARE_CHECK_SOURCE_MAX,
-  };
-}
-
 /**
  * The lines Vy is given from the published minutes, numbered from 1: the summary sentences, then the decisions, then the action item titles, each on one line. A line that holds a contact detail (a phone number, an
  * address or a link, read as stored and flattened) is never given to the model, nor is one that makes a contact detail with a neighbour (a number or an address broken over lines or sentences, read together with a
  * space and with none) or whose paragraph holds one as a whole: the shared guard `factsHeldBack` decides, over the sentences as written, before the cut at SHARE_CHECK_LINE_CHARS. Such a line is counted in `skipped`,
  * and the recorder is told to read those lines. At most SHARE_CHECK_LINES_MAX lines are kept; `more` says there were more. Pure.
  */
-export function shareCheckLines(source: { summary: string; decisions: readonly string[]; items: readonly string[] }): { lines: ShareCheckLine[]; skipped: number; more: boolean } {
-  const entries: Array<{ kind: ShareCheckKind; raw: string; paragraph: number }> = [];
+/** How `shareCheckLines` cuts the decisions and the action items it is given (#9138). */
+export interface ShareCheckCap {
+  /** The most decisions, and the most action items, that are read and may be given to the model. Up to two more of each are only read by the guard (a number or an address can be cut over three facts), never given. */
+  sourceMax: number;
+  /** The list was cut before it was given (the read stopped at a row limit): there are facts the guard did not see after its last one. */
+  decisionsCut?: boolean;
+  itemsCut?: boolean;
+}
+
+export function shareCheckLines(
+  source: { summary: string; decisions: readonly string[]; items: readonly string[] },
+  cap?: ShareCheckCap,
+): { lines: ShareCheckLine[]; skipped: number; more: boolean } {
+  // overflow: read by the guard, never given and never counted (the facts just past a cut list).
+  const entries: Array<{ kind: ShareCheckKind; raw: string; paragraph: number; overflow: boolean }> = [];
   source.summary.split(/\r?\n/u).forEach((paragraph, index) => {
-    for (const raw of rawSentencesOf(paragraph)) entries.push({ kind: 'summary', raw, paragraph: index });
+    for (const raw of rawSentencesOf(paragraph)) entries.push({ kind: 'summary', raw, paragraph: index, overflow: false });
   });
-  for (const raw of source.decisions) entries.push({ kind: 'decision', raw, paragraph: -1 });
-  for (const raw of source.items) entries.push({ kind: 'item', raw, paragraph: -1 });
+  const listCut = { decision: false, item: false };
+  const add = (kind: 'decision' | 'item', list: readonly string[], flag: boolean | undefined): void => {
+    const max = cap === undefined ? list.length : cap.sourceMax;
+    list.slice(0, max).forEach((raw) => entries.push({ kind, raw, paragraph: -1, overflow: false }));
+    // Two more facts are read past the cut, so that a number or an address that ends there is seen whole.
+    if (cap !== undefined) list.slice(max, max + 2).forEach((raw) => entries.push({ kind, raw, paragraph: -1, overflow: true }));
+    listCut[kind] = cap !== undefined && (list.length > max || flag === true);
+  };
+  add('decision', source.decisions, cap?.decisionsCut);
+  add('item', source.items, cap?.itemsCut);
   const written = entries.map((entry) => ({ ...entry, flat: shareCheckFlat(entry.raw) })).filter((entry) => entry.flat !== '');
   const held = factsHeldBack(
     written.map((entry) => entry.raw),
     {},
     { paragraphs: written.map((entry) => entry.paragraph), failClosedNeighbours: written.map((entry) => entry.kind === 'summary'), shown: shareCheckFlat },
   );
+  // A cut list: what lies past its end was not read, so the last fact given of it, and the first fact given of the list after it, may be one half of a contact detail: both are held back.
+  const given = (kind: ShareCheckKind): number[] => written.flatMap((entry, index) => (entry.kind === kind && !entry.overflow && held[index] !== true ? [index] : []));
+  const holdAt = (index: number | undefined): void => {
+    if (index !== undefined) held[index] = true;
+  };
+  if (listCut.decision) {
+    holdAt(given('decision').at(-1));
+    holdAt(given('item')[0]);
+  }
+  if (listCut.item) holdAt(given('item').at(-1));
   const lines: ShareCheckLine[] = [];
   let skipped = 0;
-  let more = false;
+  let more = listCut.decision || listCut.item;
   written.forEach((entry, index) => {
+    if (entry.overflow) return;
     if (held[index] === true) {
       skipped += 1;
     } else if (lines.length >= SHARE_CHECK_LINES_MAX) {

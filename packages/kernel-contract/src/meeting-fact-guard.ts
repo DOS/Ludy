@@ -118,26 +118,38 @@ function opensSentence(read: string): boolean {
  * contact detail are held back, never their other neighbours. Pure, linear.
  */
 export function factsHeldBack(texts: readonly string[], hold: FactHold = {}, options: FactHoldOptions = {}): boolean[] {
+  // The floor: the guard as it was before the trimmed joins (#9138), so that a fact it held is never released. Then the same rules with the facts read without the characters at their ends, where a fact held by a join
+  // stays a neighbour of the facts on its other side (a fact held by a join with one neighbour must still pair with the other: holding more must not release a different fact). The result holds what either holds.
+  const floor = heldBackWith(texts, hold, options, false);
+  const wider = heldBackWith(texts, hold, options, true);
+  return floor.map((value, index) => value || (wider[index] as boolean));
+}
+
+// One run of the rules. `widened`: the glued joins are read from the facts without their edges, and a fact held only by a join (a pair or a triple) stays in the list of neighbours for the passes after it.
+function heldBackWith(texts: readonly string[], hold: FactHold, options: FactHoldOptions, widened: boolean): boolean[] {
   const link = hold.holdsLink;
   const shown = options.shown ?? ((value: string): string => factFlat(value));
   // The form of each fact that is sent, flat and in NFKC.
   const reads = texts.map((text) => shown(text).normalize('NFKC'));
   // Each fact without the characters that print as nothing or as a space at its ends, once, for the glued joins.
-  const edges = texts.map(trimFactEdges);
+  const edges = widened ? texts.map(trimFactEdges) : texts;
   const held = texts.map((text, index) => !factEligible(text, shown) || (link !== undefined && link(reads[index] as string)));
   // Which facts hold something alone (or are blank), before any neighbour is looked at: the facts the fail-closed option spreads from.
   const alone = held.slice();
+  // Which facts are out of the list of neighbours: a fact held back alone, by an "@" or by a digit boundary, and (when not widened) a fact held by a join as well.
+  const dropped = held.slice();
   // The facts written, blank ones skipped, in order: the neighbours of the "@" and digit rules are the next fact written, held back or not.
   const order = reads.flatMap((read, index) => (read === '' ? [] : [index]));
   // One pass of the neighbour rules. A fact a pair, a triple, an "@" or a digit boundary holds back takes itself out of the facts the model could be given, so the facts on either side of it become neighbours: the rules
   // are run again until a pass holds nothing new. The loop stops after MAX_PASSES passes and not at a fixed point, on purpose: the first pass is what the features did before this module existed and later passes only
   // add, so the result is never weaker than before, and a fixed point could cost O(n^2) on a long summary (each pass is linear) ("Gọi 0901", "lan@", "example.com", "234 567" holds the two halves of the address first and the number second).
   const pass = (): boolean => {
-    const heldBefore = held.reduce((sum, value) => sum + (value ? 1 : 0), 0);
-    // The facts the model could be given, in order: a fact held back, or blank, is not one of them.
+    const count = (): number => held.reduce((sum, value, index) => sum + (value ? 1 : 0) + (dropped[index] ? 1 : 0), 0);
+    const heldBefore = count();
+    // The facts the model could be given, in order: a fact held back, or blank, is not one of them (a fact held by a join only is still one of the neighbours when widened).
     const live: number[] = [];
     reads.forEach((read, index) => {
-      if (!held[index] && read !== '') live.push(index);
+      if (!dropped[index] && read !== '') live.push(index);
     });
     const together = (from: number, to: number): boolean => {
       const parts = live.slice(from, to + 1).map((index) => texts[index] as string);
@@ -162,6 +174,7 @@ export function factsHeldBack(texts: readonly string[], hold: FactHold = {}, opt
     }
     const holdLive = (i: number): void => {
       held[live[i] as number] = true;
+      if (!widened) dropped[live[i] as number] = true;
     };
     for (const i of pairs) {
       holdLive(i);
@@ -176,12 +189,16 @@ export function factsHeldBack(texts: readonly string[], hold: FactHold = {}, opt
     for (let k = 0; k < order.length; k += 1) {
       const read = reads[order[k] as number] as string;
       if (read.endsWith('@') && k + 1 < order.length) {
-        held[order[k] as number] = true;
-        held[order[k + 1] as number] = true;
+        for (const index of [order[k] as number, order[k + 1] as number]) {
+          held[index] = true;
+          dropped[index] = true;
+        }
       }
       if (read.startsWith('@') && k > 0) {
-        held[order[k] as number] = true;
-        held[order[k - 1] as number] = true;
+        for (const index of [order[k] as number, order[k - 1] as number]) {
+          held[index] = true;
+          dropped[index] = true;
+        }
       }
     }
     // A fact held back alone whose digits run up to the boundary with a neighbour's digits ("Lan 0901 234" then "567, email lan@example.com") is a number cut in the middle: the neighbour goes too.
@@ -190,11 +207,13 @@ export function factsHeldBack(texts: readonly string[], hold: FactHold = {}, opt
       const right = order[k + 1] as number;
       if (held[left] === held[right]) continue;
       if (/\d$/u.test(reads[left] as string) && /^\d/u.test(reads[right] as string)) {
-        held[left] = true;
-        held[right] = true;
+        for (const index of [left, right]) {
+          held[index] = true;
+          dropped[index] = true;
+        }
       }
     }
-    return held.reduce((sum, value) => sum + (value ? 1 : 0), 0) !== heldBefore;
+    return count() !== heldBefore;
   };
   for (let round = 0; round < MAX_PASSES; round += 1) if (!pass()) break;
   // The fail-closed option: a marked fact next to a marked fact that holds a contact detail alone.
