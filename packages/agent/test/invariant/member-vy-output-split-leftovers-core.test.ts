@@ -93,6 +93,8 @@ describe('a space-grouped amount is not a phone number (the review of #9158)', (
     expect(digitRunsHeld(['Gọi 09 12', 'nhớ 345 678'], phonePiecesIn(['SĐT 09 12 345 678 200 người']))).toEqual([true, true]);
     // With a currency word after it the run is an amount, whatever its groups: no piece.
     for (const source of ['Tổng 1 050 123 456 đồng', 'Tổng 1 050 123 456 đ', 'Giá 3 090 123 456 vnd']) expect(phonePiecesIn([source]).size, source).toBe(0);
+    // The currency word must follow this run: the word after a later amount is not borrowed (the PO's review of #9163).
+    for (const source of ['Gọi 1 090 123 456 1.500.000 đ', 'Gọi 3 090 123 456 và 2.000.000 đồng']) expect(phonePiecesIn([source]).has('123'), source).toBe(true);
     // The numbers the run scan exists for still read.
     expect(phonePiecesIn(['Gọi 0912/345/678/12']).has('345')).toBe(true);
   });
