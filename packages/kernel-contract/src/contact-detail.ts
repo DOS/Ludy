@@ -292,7 +292,9 @@ function isBareDomain(token: string): boolean {
   // and carry no marks.
   const folded = token.normalize('NFKC');
   const judge = (text: string): boolean => text.split(NOT_HOST_CHARS).some((piece) => isHostPiece(piece));
-  return judge(token) || judge(folded) || judge(folded.replace(/\p{M}/gu, ''));
+  if (judge(token) || judge(folded)) return true;
+  const stripped = folded.replace(/\p{M}/gu, '');
+  return stripped !== folded && judge(stripped);
 }
 function scan(text: string): boolean {
   const lower = text.toLowerCase();
