@@ -72,7 +72,7 @@ describe('phonePiecesIn: service numbers and the forms of a number contactsIn do
   it('does not take a plain amount that starts like a service number for one (the piece 000 would drop every line with .000)', () => {
     for (const source of ['Tổng 19000000 đồng', 'Tổng 18000000', 'Gọi 1800 1000']) expect(phonePiecesIn([source]).has('000'), source).toBe(false);
     expect(phonePiecesIn(['Tổng 19000000 đồng']).size).toBe(0);
-    const pieces = phonePiecesIn(['Tổng 19000000 đồng', 'Gọi 0900 000 123']);
+    const pieces = phonePiecesIn(['Tổng 19000000 đồng', 'Gọi 09 00 00 01 23']);
     expect(repeatsContactDigits('Chi 2.000 đ mỗi người', pieces)).toBe(false);
     expect(pieces.has('123')).toBe(true);
   });
@@ -94,15 +94,16 @@ describe('a date in an answer line can carry a piece of a number (the review of 
     expect(kept.lines).toHaveLength(1);
   });
 
-  it('does not let a date carry the end of a number over two lines (the number is 0905 122 026, the second line a date)', () => {
-    const pieces = phonePiecesIn(['Gọi 0905 122 026 ngày 05/12/2026']);
+  it('does not let a date carry the end of a number over two lines (the number is 09 05 12 20 26, the second line a date)', () => {
+    const pieces = phonePiecesIn(['Gọi 09 05 12 20 26 ngày 05/12/2026']);
     expect(digitRunsHeld(['Gọi 09', 'hẹn 05/12/2026'], pieces)).toEqual([true, true]);
     const out = checkCatchUp(JSON.stringify({ lines: [
       { text: 'Gọi 09', cite: { kind: 'decision', index: 1 } },
       { text: 'hẹn 05/12/2026', cite: { kind: 'decision', index: 1 } },
       { text: 'Chốt 20 bộ', cite: { kind: 'decision', index: 1 } },
-    ] }), { decisions: ['Gọi 0905 122 026 ngày 05/12/2026, chốt 20 bộ'], items: [] });
-    expect(out.lines.map((line) => line.text)).toEqual(['Chốt 20 bộ']);
+    ] }), { decisions: ['Gọi 09 05 12 20 26 ngày 05/12/2026, chốt 20 bộ'], items: [] });
+    // The date line carries a run of the number (2026) and goes; what is left of the number alone is two digits.
+    expect(out.lines.map((line) => line.text)).toEqual(['Gọi 09', 'Chốt 20 bộ']);
   });
 });
 
