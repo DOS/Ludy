@@ -24499,7 +24499,7 @@ export const en = {
     },
     inspector: {
       trigger: 'Info',
-      triggerAria: 'Open project inspector',
+      triggerAria: 'Open project info drawer',
       title: 'Project overview',
       description: 'Progress, budget, goals, and linked meetings for this project.',
       overviewHeading: 'Overview',

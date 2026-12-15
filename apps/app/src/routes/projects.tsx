@@ -344,12 +344,12 @@ export function ProjectsPage() {
   const navigate = useNavigate();
   const t = useTranslations('projects');
   const [workspaceTab, setWorkspaceTab] = useState<'projects' | 'inbox' | 'goals' | 'workload' | 'triage' | 'roadmap'>(() => {
-    if (typeof window === 'undefined') return 'projects';
+    if (typeof window === 'undefined' || !window.location) return 'projects';
     const tab = new URLSearchParams(window.location.search).get('tab');
     return tab === 'inbox' || tab === 'goals' || tab === 'workload' || tab === 'triage' || tab === 'roadmap' ? tab : 'projects';
   });
   const [projectsViewMode, setProjectsViewMode] = useState<'cards' | 'portfolio' | 'gantt'>(() => {
-    if (typeof window === 'undefined') return 'cards';
+    if (typeof window === 'undefined' || !window.location) return 'cards';
     const view = new URLSearchParams(window.location.search).get('view');
     return view === 'portfolio' || view === 'gantt' ? view : 'cards';
   });
@@ -1001,7 +1001,7 @@ export function ProjectDetailView({
     if (initialView !== undefined) return initialView;
     const pending = parseProjectViewParam(peekPendingProjectView(id));
     if (pending) return pending;
-    if (typeof window !== 'undefined') {
+    if (typeof window !== 'undefined' && window.location) {
       return parseProjectViewParam(new URLSearchParams(window.location.search).get('view'));
     }
     return undefined;
@@ -1012,15 +1012,15 @@ export function ProjectDetailView({
     return typeof window === 'undefined' ? 'board' : defaultProjectView(window.innerWidth);
   });
   const [commsChannelId, setCommsChannelId] = useState<string | null>(() => {
-    if (typeof window === 'undefined') return null;
+    if (typeof window === 'undefined' || !window.location) return null;
     return new URLSearchParams(window.location.search).get('channelId');
   });
   const [commsThreadId, setCommsThreadId] = useState<string | null>(() => {
-    if (typeof window === 'undefined') return null;
+    if (typeof window === 'undefined' || !window.location) return null;
     return new URLSearchParams(window.location.search).get('threadId');
   });
   const [commsMessageId, setCommsMessageId] = useState<string | null>(() => {
-    if (typeof window === 'undefined') return null;
+    if (typeof window === 'undefined' || !window.location) return null;
     return new URLSearchParams(window.location.search).get('messageId');
   });
   const [commsMessageFocusKey, setCommsMessageFocusKey] = useState(0);
@@ -1614,13 +1614,19 @@ export function ProjectDetailView({
     const pending = parseProjectViewParam(peekPendingProjectView(id));
     if (pending) {
       clearPendingProjectView(id);
-      const url = new URL(window.location.href);
-      if (pending === 'board') {
-        url.searchParams.delete('view');
-      } else {
-        url.searchParams.set('view', pending);
+      if (window.location?.href && typeof window.history?.replaceState === 'function') {
+        try {
+          const url = new URL(window.location.href);
+          if (pending === 'board') {
+            url.searchParams.delete('view');
+          } else {
+            url.searchParams.set('view', pending);
+          }
+          window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
+        } catch {
+          // Ignore invalid synthetic test URLs.
+        }
       }
-      window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
       notifyProjectViewSelect(id, pending);
     }
     const onSelect = (event: Event) => {
@@ -1640,6 +1646,7 @@ export function ProjectDetailView({
       }
     };
     const onPopState = () => {
+      if (!window.location) return;
       const params = new URLSearchParams(window.location.search);
       const parsed = parseProjectViewParam(params.get('view'));
       handleViewChange(parsed ?? lastWorkViewRef.current);
@@ -2380,7 +2387,13 @@ export function ProjectDetailView({
 
               <DropdownMenu>
                 <DropdownMenuTrigger
-                  aria-label={t('detail.moreTabsAria')}
+                  aria-label={
+                    isMoreTabActive
+                      ? `${activeSectionLabel}, ${t('detail.moreTabsAria')}`
+                      : moreTabBadgeCount > 0
+                        ? `${t('detail.moreTabsLabel')} ${String(moreTabBadgeCount)}, ${t('detail.moreTabsAria')}`
+                        : t('detail.moreTabsAria')
+                  }
                   data-testid="project-tabs-more-trigger"
                   data-active-tab={isMoreTabActive ? view : undefined}
                   className={cn(
@@ -3922,6 +3935,7 @@ export function ProjectDetailView({
                   type="button"
                   variant="ghost"
                   size="icon-sm"
+                  aria-label={tc('close')}
                   className="absolute top-3 right-3 min-h-11 min-w-11 md:min-h-8 md:min-w-8"
                 />
               }
@@ -3934,7 +3948,7 @@ export function ProjectDetailView({
               <div className="flex items-center justify-between gap-2">
                 <h3
                   id="project-inspector-overview-heading"
-                  className="text-xs font-semibold tracking-wide text-muted-foreground uppercase"
+                  className="text-xs font-semibold text-muted-foreground"
                 >
                   {t('inspector.overviewHeading')}
                 </h3>
@@ -3979,7 +3993,7 @@ export function ProjectDetailView({
             <section className="space-y-2" aria-labelledby="project-inspector-budget-heading">
               <h3
                 id="project-inspector-budget-heading"
-                className="text-xs font-semibold tracking-wide text-muted-foreground uppercase"
+                className="text-xs font-semibold text-muted-foreground"
               >
                 {t('inspector.budgetHeading')}
               </h3>
@@ -4016,7 +4030,7 @@ export function ProjectDetailView({
               <section className="space-y-2" aria-labelledby="project-inspector-goals-heading">
                 <h3
                   id="project-inspector-goals-heading"
-                  className="text-xs font-semibold tracking-wide text-muted-foreground uppercase"
+                  className="text-xs font-semibold text-muted-foreground"
                 >
                   {t('inspector.goalsHeading')}
                 </h3>
@@ -4035,7 +4049,7 @@ export function ProjectDetailView({
               <section className="space-y-2" aria-labelledby="project-inspector-links-heading">
                 <h3
                   id="project-inspector-links-heading"
-                  className="text-xs font-semibold tracking-wide text-muted-foreground uppercase"
+                  className="text-xs font-semibold text-muted-foreground"
                 >
                   {t('inspector.linksHeading')}
                 </h3>

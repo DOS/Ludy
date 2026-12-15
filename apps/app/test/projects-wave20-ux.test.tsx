@@ -121,7 +121,7 @@ vi.mock('@ludy/ui/components/dropdown-menu', () => {
     open: false,
     setOpen: () => undefined,
   });
-  const RadioCtx = createContext<{ value?: string; onValueChange?: (value: string) => void }>({});
+  const RadioCtx = createContext<{ value?: string | undefined; onValueChange?: ((value: string) => void) | undefined }>({});
 
   function DropdownMenu({
     open: controlledOpen,
@@ -223,8 +223,8 @@ vi.mock('@ludy/ui/components/dropdown-menu', () => {
     children,
     ...rest
   }: {
-    value?: string;
-    onValueChange?: (value: string) => void;
+    value?: string | undefined;
+    onValueChange?: ((value: string) => void) | undefined;
     children?: ReactNode;
     [key: string]: unknown;
   }) {
@@ -447,15 +447,16 @@ const SEAT: ProjectSeat = {
 const CUSTOM_FIELD_BUDGET: ProjectCustomField = {
   id: 'cf-1',
   projectId: PROJECT_ID,
+  key: 'budget',
   name: 'Ngân sách',
-  fieldKey: 'budget',
   fieldType: 'money',
-  currencyCode: 'VND',
   options: null,
   showOnCard: true,
   showInPortal: false,
+  position: 0,
   archivedAt: null,
-  sortOrder: 0,
+  createdAt: '2026-12-01T00:00:00.000Z',
+  updatedAt: '2026-12-01T00:00:00.000Z',
 };
 
 const COL_TODO: ProjectColumn = {
@@ -463,9 +464,11 @@ const COL_TODO: ProjectColumn = {
   projectId: PROJECT_ID,
   name: 'Cần làm',
   taskStatus: 'todo',
-  color: 'muted',
+  color: 'neutral',
   wipLimit: null,
   sortKey: 'a0',
+  createdAt: '2026-12-01T00:00:00.000Z',
+  updatedAt: '2026-12-01T00:00:00.000Z',
 };
 
 const COL_DEV: ProjectColumn = {
@@ -476,6 +479,8 @@ const COL_DEV: ProjectColumn = {
   color: 'primary',
   wipLimit: 3,
   sortKey: 'a1',
+  createdAt: '2026-12-01T00:00:00.000Z',
+  updatedAt: '2026-12-01T00:00:00.000Z',
 };
 
 const MILESTONE: ProjectMilestone = {
@@ -548,25 +553,25 @@ function makeBoard(overrides: Partial<ProjectBoard> = {}): ProjectBoard {
           linkId: 'gl-1',
           id: 'goal-1',
           title: 'Q4 Launch',
-          computedProgressPct: 60,
+          computedProgressPct: '60',
           quarter: '2026-Q4',
           status: 'active',
+          progressMode: 'auto_tasks',
         },
       ],
       budgetSummary: {
         hasBudget: true,
         billingMode: 'retainer',
-        budgetCurrency: 'VND',
+        currency: 'VND',
         budgetAmount: '10000000.00',
-        budgetHours: '20.00',
-        billableHours: '10.00',
-        nonBillableHours: '0.00',
-        totalHours: '10.00',
-        billableAmount: '5000000.00',
-        pctMoney: '50.00',
-        pctHours: '50.00',
+        spentAmount: '5000000.00',
+        unbilledAmount: '0.00',
         remainingAmount: '5000000.00',
+        burnPct: '50.00',
+        budgetHours: '20.00',
+        hoursUsed: '10.00',
         remainingHours: '10.00',
+        hoursBurnPct: '50.00',
         status: 'healthy',
       },
       createdAt: '2026-12-01T00:00:00.000Z',
@@ -583,7 +588,15 @@ function makeBoard(overrides: Partial<ProjectBoard> = {}): ProjectBoard {
     issueTemplates: [],
     customFields: [CUSTOM_FIELD_BUDGET],
     customFieldRollups: [
-      { fieldId: 'cf-1', fieldName: 'Ngân sách', currencyCode: 'VND', sum: '1000000.00', avg: '1000000.00', count: 1 },
+      {
+        fieldId: 'cf-1',
+        fieldName: 'Ngân sách',
+        fieldType: 'money',
+        currencyCode: 'VND',
+        sum: '1000000.00',
+        avg: '1000000.00',
+        count: 1,
+      },
     ],
     cyclesEnabled: true,
     goalsEnabled: true,
@@ -770,7 +783,7 @@ describe('Wave 20 Slice 2: Decluttered Projects Workspace (#9019)', () => {
 
     expect(
       resolveVyQuickMenuActions({ canEdit: true, hasProposeFromSource: true, hasCalendarSchedule: true }),
-    ).toEqual(['weekly_status', 'propose_from_source', 'calendar_schedule']);
+    ).toEqual(['weekly_status', 'calendar_schedule', 'propose_from_source']);
 
     const toolbarHtml = renderToStaticMarkup(
       wrap(
@@ -964,6 +977,7 @@ describe('Wave 20 Slice 2: Decluttered Projects Workspace (#9019)', () => {
     expect(emptyFilteredHtml).toContain('data-testid="project-column"');
 
     const portfolioData: ProjectPortfolioOverviewResult = {
+      asOfDate: '2026-12-15',
       canWrite: true,
       truncated: false,
       totals: {
@@ -976,7 +990,17 @@ describe('Wave 20 Slice 2: Decluttered Projects Workspace (#9019)', () => {
         completedTasks: 2,
         overdueTasks: 0,
       },
-      workload: [{ key: 'u1', displayName: 'Minh', activeCount: 2, overdueCount: 0, totalCount: 2 }],
+      owners: [{ userId: 'u-1', displayName: 'Minh', email: 'minh@example.com' }],
+      workload: [
+        {
+          userId: 'u-1',
+          displayName: 'Minh',
+          email: 'minh@example.com',
+          activeTaskCount: 2,
+          overdueTaskCount: 0,
+          projectCount: 1,
+        },
+      ],
       projects: [],
     };
     const body = domHarness.installScopedDom();

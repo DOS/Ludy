@@ -9,6 +9,7 @@
 //   - 1440px desktop & 375px mobile light/dark WCAG 2.2 AA (0 serious/critical), >=44px touch targets, 0 overflow.
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Locator, type Page } from '@playwright/test';
+import { exec, sql } from '../lib/db.ts';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
 
 const STRUCTURE_RULES = ['landmark-one-main', 'region', 'landmark-unique', 'page-has-heading-one', 'heading-order'];
@@ -64,10 +65,27 @@ test('Wave 20 Slice 2 E2E: 2-row Projects chrome, Slide-Over Inspector, clean ca
   });
   page.on('pageerror', (err) => pageErrors.push(String(err)));
 
-  await signInNewUser(page, newEmail('proj-w20-ux'));
+  const email = newEmail('proj-w20-ux');
+  await signInNewUser(page, email);
   const slug = await createOrg(page, 'Wave 20 Projects Co');
 
-  await test.step('Step 1: /projects Settings popover + collapsed Portfolio summary toggle', async () => {
+  exec(
+    `INSERT INTO ludy_kernel.position (org_id, id, title, module, role_key, holder_user_id)
+     SELECT t.org_id, gen_random_uuid(), 'Trưởng nhóm dự án', 'projects', 'projects.member', u.id
+       FROM ludy_kernel.tenant t, ludy_kernel.user_account u
+      WHERE t.slug = :'slug' AND lower(u.email) = lower(:'email')`,
+    { slug, email },
+  );
+  const [{ id: ownerSeatId }] = sql<{ id: string }>(
+    `SELECT p.id
+       FROM ludy_kernel.position p
+       JOIN ludy_kernel.tenant t ON t.org_id = p.org_id
+      WHERE t.slug = :'slug' AND p.title = 'Trưởng nhóm dự án'`,
+    { slug },
+  ) as [{ id: string }];
+  expect(ownerSeatId).toBeTruthy();
+
+  await test.step('Step 1: /projects Settings popover + create project onto 0-task onboarding canvas', async () => {
     await page.goto(`/${slug}/projects`);
     await page.waitForLoadState('networkidle');
     await expect(page.getByTestId('projects-goals-toggle')).toHaveCount(0);
@@ -89,23 +107,7 @@ test('Wave 20 Slice 2 E2E: 2-row Projects chrome, Slide-Over Inspector, clean ca
 
   const projectPath = new URL(page.url()).pathname;
 
-  await test.step('Step 2: Portfolio view hides summary strips until toggled open', async () => {
-    await page.goto(`/${slug}/projects?view=portfolio`);
-    await page.waitForLoadState('networkidle');
-    await expect(page.getByTestId('projects-portfolio-view')).toBeVisible();
-    const summaryToggle = page.getByTestId('portfolio-summary-toggle');
-    await expect(summaryToggle).toHaveAttribute('aria-expanded', 'false');
-    await expect(page.getByTestId('portfolio-summary-strip')).toHaveCount(0);
-    await expect(page.getByTestId('portfolio-workload-strip')).toHaveCount(0);
-
-    await summaryToggle.click();
-    await expect(summaryToggle).toHaveAttribute('aria-expanded', 'true');
-    await expect(page.getByTestId('portfolio-summary-strip')).toBeVisible();
-    await expect(page.getByTestId('portfolio-workload-strip')).toBeVisible();
-  });
-
-  await test.step('Step 3: 0-task onboarding canvas replaces empty columns until first task created', async () => {
-    await page.goto(projectPath);
+  await test.step('Step 2: 0-task onboarding canvas replaces empty columns until assigned task created', async () => {
     await page.waitForLoadState('networkidle');
 
     const canvas = page.getByTestId('project-empty-onboarding');
@@ -118,11 +120,31 @@ test('Wave 20 Slice 2 E2E: 2-row Projects chrome, Slide-Over Inspector, clean ca
     const addDialog = page.getByTestId('project-header-add-task-dialog');
     await waitOpacitySettled(addDialog);
     await addDialog.getByTestId('project-header-add-task-title').fill('Kiểm thử giao diện Wave 20');
+    await addDialog.locator('#project-header-quick-task-seat').selectOption(ownerSeatId);
     await addDialog.getByTestId('project-header-add-task-submit').click();
     await expect(addDialog).toBeHidden();
 
     await expect(page.getByTestId('project-board')).toBeVisible();
     await expect(page.getByTestId('project-empty-onboarding')).toHaveCount(0);
+  });
+
+  await test.step('Step 3: Portfolio view hides summary & workload strips until toggled open', async () => {
+    await page.goto(`/${slug}/projects?view=portfolio`);
+    await page.waitForLoadState('networkidle');
+    await expect(page.getByTestId('projects-portfolio-view')).toBeVisible();
+    const summaryToggle = page.getByTestId('portfolio-summary-toggle');
+    await expect(summaryToggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(page.getByTestId('portfolio-summary-strip')).toHaveCount(0);
+    await expect(page.getByTestId('portfolio-workload-strip')).toHaveCount(0);
+
+    await summaryToggle.click();
+    await expect(summaryToggle).toHaveAttribute('aria-expanded', 'true');
+    await expect(page.getByTestId('portfolio-summary-strip')).toBeVisible();
+    await expect(page.getByTestId('portfolio-workload-strip')).toBeVisible();
+
+    await page.goto(projectPath);
+    await page.waitForLoadState('networkidle');
+    await expect(page.getByTestId('project-board')).toBeVisible();
   });
 
   await test.step('Step 4: 1-line header + <=2 chrome rows, Inspector Drawer & More menu parity', async () => {
