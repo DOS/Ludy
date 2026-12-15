@@ -5,15 +5,24 @@ import { describe, expect, it } from 'vitest';
 import { createActiveRecordingStore } from '../src/screens/meetings/active-recording.ts';
 import {
   allowedConsentMethodsForPolicy,
+  appendPendingRecordingNote,
   CONSENT_NOTICE_VERSION,
   consentMethodAllowedForPolicy,
   consentMethodLabelKey,
+  countNotesBodyPoints,
+  elapsedSecondsFromDurationMs,
+  formatNoteTimestamp,
+  formatQuickNoteLine,
   formatRecordingClock,
   MAX_MEETING_AUDIO_BYTES,
   MEETING_TITLE_MAX,
+  NOTES_APPEND_TEXT_MAX,
+  NOTES_BODY_MAX,
   normalizeMeetingAudioMimeType,
   RECORDING_NOTICE_TEXT,
   sanitizeAudioFilename,
+  sanitizePendingRecordingNotes,
+  sanitizeQuickNoteText,
   validatePreRecordingConsent,
   validateRecordedAudioAsset,
 } from '../src/screens/meetings/recording-model.ts';
@@ -279,5 +288,78 @@ describe('Slice 3b wiring and safety guards', () => {
     expect(notifications).toBe(2);
     expect(store.get()).toBeNull();
     unsub();
+  });
+
+  it('stamps live quick notes and [mm:ss] bookmarks, enforces NOTES_BODY_MAX, and updates activeRecordingStore across unmounts', () => {
+    expect(elapsedSecondsFromDurationMs(-100)).toBe(0);
+    expect(elapsedSecondsFromDurationMs(65_900)).toBe(65);
+    expect(elapsedSecondsFromDurationMs(99_000_000)).toBe(86_400);
+
+    expect(formatNoteTimestamp(65)).toBe('[01:05]');
+    expect(formatNoteTimestamp(3723)).toBe('[1:02:03]');
+    expect(formatQuickNoteLine(65)).toBe('[01:05] ★');
+    expect(formatQuickNoteLine(65, '  Chốt\ngiá\u0007 với khách  ')).toBe('[01:05] Chốt giá với khách');
+    expect(sanitizeQuickNoteText('a'.repeat(NOTES_APPEND_TEXT_MAX + 50)).length).toBe(NOTES_APPEND_TEXT_MAX);
+
+    const b1 = appendPendingRecordingNote([], { durationMs: 12_900 });
+    expect(b1.ok).toBe(true);
+    if (!b1.ok) return;
+    expect(b1.note).toEqual({ elapsedSeconds: 12 });
+
+    const emptyText = appendPendingRecordingNote(b1.notes, { durationMs: 15_000, text: '   \n\t  ' });
+    expect(emptyText).toEqual({ ok: false, reason: 'empty_text' });
+
+    const q1 = appendPendingRecordingNote(b1.notes, { durationMs: 75_000, text: 'Chốt tiến độ quý 4' });
+    expect(q1.ok).toBe(true);
+    if (!q1.ok) return;
+    expect(countNotesBodyPoints(q1.notes)).toBe('[00:12] ★\n[01:15] Chốt tiến độ quý 4'.length);
+
+    // Fill right near NOTES_BODY_MAX and reject overflow without mutating existing notes.
+    const bigLine = 'x'.repeat(NOTES_APPEND_TEXT_MAX);
+    let list = q1.notes;
+    while (countNotesBodyPoints(list) + 1 + `[01:15] ${bigLine}`.length <= NOTES_BODY_MAX) {
+      const added = appendPendingRecordingNote(list, { durationMs: 75_000, text: bigLine });
+      expect(added.ok).toBe(true);
+      if (!added.ok) break;
+      list = added.notes;
+    }
+    const overflow = appendPendingRecordingNote(list, { durationMs: 80_000, text: bigLine });
+    expect(overflow).toEqual({ ok: false, reason: 'too_long' });
+
+    expect(
+      sanitizePendingRecordingNotes([
+        { elapsedSeconds: -1, text: 'bad' },
+        { elapsedSeconds: 12, text: '  ok  ' },
+        { elapsedSeconds: 30 },
+      ]),
+    ).toEqual([{ elapsedSeconds: 12, text: 'ok' }, { elapsedSeconds: 30 }]);
+
+    // Active recording store preserves pre-tag IDs and pendingNotes through update().
+    const store = createActiveRecordingStore();
+    store.set({
+      serverUrl: 'https://ludy.test',
+      orgId: '11111111-1111-4111-8111-111111111111',
+      orgSlug: 'acme',
+      userId: 'user-1',
+      title: 'Họp khách hàng',
+      language: 'vi',
+      visibility: 'attendees',
+      consentMethod: 'told_at_start',
+      consentPolicy: 'standard',
+      projectId: '22222222-2222-4222-8222-222222222222',
+      partyId: '33333333-3333-4333-8333-333333333333',
+      pendingNotes: [],
+    });
+    store.update((cur) => ({ ...cur, pendingNotes: q1.notes }));
+    expect(store.get()?.projectId).toBe('22222222-2222-4222-8222-222222222222');
+    expect(store.get()?.partyId).toBe('33333333-3333-4333-8333-333333333333');
+    expect(store.get()?.pendingNotes).toEqual(q1.notes);
+
+    // Source wiring guards for Slice 3c HUD and pre-tagging pickers.
+    expect(recordScreenSource).toContain('loadMeetingLinkTargets');
+    expect(recordScreenSource).toContain('appendPendingRecordingNote');
+    expect(recordScreenSource).toContain('recorderStatus.durationMs');
+    expect(recordScreenSource).toContain('minHeight: 48');
+    expect(recordScreenSource).not.toContain('accessibilityLiveRegion');
   });
 });

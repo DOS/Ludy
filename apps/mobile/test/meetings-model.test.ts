@@ -2,12 +2,14 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { createSharePort } from '../src/platform/share.ts';
 import {
   buildMeetingListInput,
   buildMeetingsListWebPath,
   buildMeetingWebPath,
   formatActionItemDue,
   formatMeetingDuration,
+  formatPublishedMinutesForShare,
   formatTranscriptClock,
   isMeetingForbiddenError,
   isMeetingNotFoundError,
@@ -18,6 +20,7 @@ import {
   resolveActionItemAcceptState,
   resolveMeetingMinutesView,
   safeMeetingErrorKey,
+  selectCleanActionItems,
   type ChartPosition,
   type MeetingActionItem,
   type MeetingListItem,
@@ -308,5 +311,111 @@ describe('meetings screens wiring and regression guards', () => {
     expect(detailSource).toContain('liveData ? liveData.results : (cachedDetail?.results ?? null)');
     expect(detailSource).toContain('!detailQuery.isPending && !detailQuery.isError && !isOffline');
     expect(detailSource).toContain('isAuthError');
+    expect(detailSource).toContain('formatPublishedMinutesForShare');
+    expect(detailSource).toContain('meetings.detail.shareExternalNotice');
+    expect(detailSource).toContain('Alert.alert(');
+    expect(detailSource).toContain('acceptCleanMeetingActionItems');
+  });
+
+  it('formats ONLY published minutes for copy/share (never drafts, transcripts, audio, or attendee contacts) and selects clean action items', () => {
+    const unpublished: MeetingResults = {
+      meetingId: MEETING_1,
+      isRecorder: true,
+      draft: {
+        id: RESULT_2,
+        feature: 'meetings.summary',
+        stage: 'draft',
+        summary: 'SECRET DRAFT SUMMARY',
+        decisions: ['SECRET DRAFT DECISION'],
+        tainted: true,
+      },
+      published: null,
+      items: [makeActionItem({ id: ITEM_2, stage: 'draft', title: 'SECRET DRAFT ITEM' })],
+      transcriptDraft: 5,
+      transcriptUnread: 5,
+      transcriptUnreadKey: 'key-1',
+    };
+    expect(
+      formatPublishedMinutesForShare({
+        title: 'Họp tuần',
+        heldAtLabel: '01/12/2026',
+        results: unpublished,
+        locale: 'vi',
+      }),
+    ).toBeNull();
+
+    const mixed: MeetingResults = {
+      ...unpublished,
+      published: {
+        id: RESULT_1,
+        feature: 'manual',
+        stage: 'published',
+        summary: 'Đã thống nhất kế hoạch tháng 12.',
+        decisions: ['Chốt lịch giao hàng'],
+        tainted: false,
+      },
+      items: [
+        makeActionItem({
+          id: ITEM_1,
+          stage: 'published',
+          title: 'Gửi hợp đồng',
+          who: 'minh@example.com',
+          whenDate: '2026-12-04',
+        }),
+        makeActionItem({
+          id: ITEM_2,
+          stage: 'draft',
+          title: 'SECRET DRAFT ITEM',
+          who: '0901234567',
+        }),
+      ],
+    };
+
+    const shared = formatPublishedMinutesForShare({
+      title: 'Họp kế hoạch',
+      heldAtLabel: '01/12/2026 08:00',
+      results: mixed,
+      locale: 'vi',
+    });
+    expect(shared).not.toBeNull();
+    expect(shared).toContain('Họp kế hoạch');
+    expect(shared).toContain('Đã thống nhất kế hoạch tháng 12.');
+    expect(shared).toContain('- Chốt lịch giao hàng');
+    expect(shared).toContain('- Gửi hợp đồng (04/12/2026)');
+    expect(shared).not.toContain('SECRET DRAFT');
+    expect(shared).not.toContain('minh@example.com');
+    expect(shared).not.toContain('0901234567');
+
+    expect(
+      selectCleanActionItems([
+        makeActionItem({ id: ITEM_1, status: 'suggested', clean: true }),
+        makeActionItem({ id: ITEM_2, status: 'accepted', clean: true }),
+        makeActionItem({ id: '00000000-0000-4000-8000-000000000303', status: 'suggested', clean: false }),
+      ]).map((i) => i.id),
+    ).toEqual([ITEM_1]);
+  });
+
+  it('handles copy and native share ports safely including dismissal and unavailable states', async () => {
+    const copied: string[] = [];
+    const shared: Array<{ title?: string; message: string }> = [];
+    const port = createSharePort({
+      setClipboardString: (txt) => {
+        copied.push(txt);
+      },
+      openShareSheet: async (content) => {
+        shared.push(content);
+        return { action: 'sharedAction' };
+      },
+    });
+    expect(await port.copyText('Biên bản')).toBe(true);
+    expect(copied).toEqual(['Biên bản']);
+    expect(await port.shareText({ title: 'Họp', message: 'Biên bản' })).toBe('shared');
+    expect(shared).toEqual([{ title: 'Họp', message: 'Biên bản' }]);
+
+    const dismissedPort = createSharePort({
+      openShareSheet: async () => ({ action: 'dismissedAction' }),
+    });
+    expect(await dismissedPort.shareText({ message: 'Biên bản' })).toBe('dismissed');
+    expect(await dismissedPort.copyText('Biên bản')).toBe(false);
   });
 });
