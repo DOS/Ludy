@@ -32,13 +32,14 @@ describe('shareCheckLines', () => {
 
   it('keeps a line with a phone number, an email address or a link out, as stored and as flattened, and counts it', () => {
     const out = shareCheckLines({
-      summary: 'Gọi 0912 345 678 để chốt. Họp về giá.',
+      // The sentence next to the one with the phone number is read together with it, so it goes too (fail closed); the one after that is clean and stays.
+      summary: 'Gọi 0912 345 678 để chốt.\nHọp về giá.\nChốt kế hoạch.',
       decisions: ['Gửi cho ceo@acme.example', 'Xem https://acme.example/bao-gia', 'Gọi 0912 345 678', 'Giữ giá cũ'],
       items: ['Gửi báo giá'],
     });
-    expect(out.lines.map((l) => l.text)).toEqual(['Họp về giá.', 'Giữ giá cũ', 'Gửi báo giá']);
+    expect(out.lines.map((l) => l.text)).toEqual(['Chốt kế hoạch.', 'Giữ giá cũ', 'Gửi báo giá']);
     expect(out.lines.map((l) => l.n)).toEqual([1, 2, 3]);
-    expect(out.skipped).toBe(4);
+    expect(out.skipped).toBe(5);
     expect(JSON.stringify(out.lines)).not.toMatch(/0912|ceo@|https/u);
   });
 
