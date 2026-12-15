@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // How often `holdsContactDetail` flags ordinary Vietnamese business text that holds no way to reach a person (the L-c note of #8987). The numbers are measured, not wished for: the lines below are typical
 // invoices, tax and bank numbers, quantity lists, room numbers, versions, money tables and code lists, all invented. `flagged` of each group lists the lines the rule flags today; the test fails when that set
-// moves in either direction, so a change to the rule shows its effect on this corpus in the diff. It does not say the rule is right about those lines: a ten-digit tax code reads exactly like a phone number.
+// moves in either direction, so a change to the rule shows its effect on this corpus in the diff. Flagged is not always wrong: a CCCD, a BHXH number and a bank account number are personal data (Decree 13/2023) and are flagged
+// ON PURPOSE (#9067), and a bare list of 4-digit codes, a barcode with no label word and a ten-digit tax code with words between the label and the number read like phone numbers. Before #9067 the rule flagged 22 of 100 lines.
 import { describe, expect, it } from 'vitest';
 import { holdsContactDetail } from '../src/contact-detail.ts';
 
@@ -25,8 +26,6 @@ const CORPUS: Readonly<Record<string, Group>> = {
       'Mã tra cứu hóa đơn: 8H4K2P9QX7',
     ],
     flagged: [
-      'Đơn hàng DH-2026-001245 đã giao cho khách',
-      'Báo giá BG-202612-0034 có hiệu lực 30 ngày',
     ],
   },
   'tax, bank and id numbers': {
@@ -49,7 +48,6 @@ const CORPUS: Readonly<Record<string, Group>> = {
       'STK: 0123456789012 - Ngân hàng Vietcombank',
       'Số CCCD của người đại diện: 079123456789',
       'Mã số BHXH 7912345678 của nhân viên Lan',
-      'Mã số doanh nghiệp 0101234567 đăng ký lần đầu ngày 10/03/2019',
       'Số tài khoản nhận tiền: 9704 1234 5678 9012',
     ],
   },
@@ -117,8 +115,6 @@ const CORPUS: Readonly<Record<string, Group>> = {
       'Công nợ phải thu 987.654.321 đ quá hạn 30 ngày',
     ],
     flagged: [
-      'Doanh thu tháng 11: 1.250.000.000 đ, lợi nhuận 210.500.000 đ',
-      'Công nợ phải thu 987.654.321 đ quá hạn 30 ngày',
     ],
   },
   'lists of codes and SKUs': {
@@ -136,10 +132,7 @@ const CORPUS: Readonly<Record<string, Group>> = {
     ],
     flagged: [
       'SKU 8934567890123 thuộc nhóm đồ uống',
-      'Mã vạch 8935001234567 quét không được',
       'Các mã: 1001 1002 1003 1004 1005',
-      'Serial SN20261205001 bảo hành 24 tháng',
-      'Mã vận đơn GHN1234567890 đang giao',
       'Mã phiếu: 2026-12-0045, 2026-12-0046',
     ],
   },
@@ -190,7 +183,6 @@ const CORPUS: Readonly<Record<string, Group>> = {
       'Tổng kết: đạt 12/15 mục tiêu, còn 3 mục tiêu',
     ],
     flagged: [
-      'Việc cần làm: gửi báo giá BG-202612-0034 trước thứ năm',
     ],
   },
 };
@@ -222,7 +214,7 @@ describe('holdsContactDetail on ordinary business text (false-positive corpus)',
   it('measures the false-positive rate of the whole corpus', () => {
     const all = Object.values(CORPUS).flatMap((group) => group.lines);
     expect(all.length).toBe(100);
-    // Measured on dev when this test was written. A lower number is progress, a higher one is a regression of the rule on ordinary text.
-    expect(all.filter((line) => holdsContactDetail(line)).length).toBe(22);
+    // Measured after #9067 (22 of 100 before it). A lower number is progress, a higher one is a regression of the rule on ordinary text.
+    expect(all.filter((line) => holdsContactDetail(line)).length).toBe(13);
   });
 });

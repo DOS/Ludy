@@ -760,3 +760,58 @@ describe('scrubContactDetails on long runs without a digit (#8962)', () => {
     expect(scrubContactDetails('Gọi 0901 234 567 ((((( Họp', 100)).toBe('Gọi ((((( Họp');
   });
 });
+
+describe('holdsContactDetail: amounts, tax codes, barcodes and codes (#9067)', () => {
+  it('reads a dotted amount that starts with neither 0 nor 84 and has a currency word after it as an amount', () => {
+    for (const text of ['Tổng 987.654.321 đ', 'Tổng 987.654.321 VND', 'Tổng 987.654.321 đồng', 'Công nợ 210.500.000 đ', 'Tổng 123.456.789.012 USD']) expect(holdsContactDetail(text), text).toBe(false);
+  });
+
+  it('still finds the same shapes that are phone shapes: 0 or 84 first, 1900 or 1800 first, no currency, k, no separators, a phone word in front', () => {
+    for (const text of [
+      'Tổng 987.654.321',
+      '987.654.321 k',
+      '38.221.234 k nghe máy',
+      'Tổng 901234567đ',
+      'Tổng 0987.654.321 đ',
+      'Tổng 084.123.456 đ',
+      'Tổng 84.901.234.567 đ',
+      'Tổng 1.900.123.456 đ',
+      'Tổng 1.800.123.456 đ',
+      'Gọi 987.654.321 đ',
+      'Tel 987.654.321 đ',
+      'Hotline: 987.654.321 đ',
+    ]) expect(holdsContactDetail(text), text).toBe(true);
+  });
+
+  it('clears a 10 digit tax code, or 10 digits, a dash and 3 digits, right behind MST, MSDN or the words for tax code', () => {
+    for (const text of ['MST 0312345678', 'MST: 0312345678', 'mst:0312345678', 'Mã số thuế: 0312345678-001', 'MSDN 0101234567', 'mã số doanh nghiệp 0101234567', 'Công ty ABC, MST 0312345678, quận 3']) expect(holdsContactDetail(text), text).toBe(false);
+  });
+
+  it('keeps a person-bound number flagged: CCCD, BHXH and bank account numbers are personal data (Decree 13/2023)', () => {
+    for (const text of ['CCCD 079123456789', 'CMND 079123456', 'BHXH 7912345678', 'Mã số BHXH 7912345678', 'STK 0123456789012', 'Số tài khoản 1903 4567 8901', 'Số tài khoản: 9704 1234 5678 9012']) expect(holdsContactDetail(text), text).toBe(true);
+  });
+
+  it('keeps a tax code flagged when words stand between the label and the number, or when the label is a part of a word', () => {
+    for (const text of ['Mã số thuế công ty 0312345678', 'MST chi nhánh 0312345678-001', 'XMST 0312345678', 'MST 03123456789', 'MST 0312345678-0011']) expect(holdsContactDetail(text), text).toBe(true);
+  });
+
+  it('clears a 13 digit barcode that starts with neither 0 nor 84 behind mã vạch, barcode or EAN, and nothing else', () => {
+    for (const text of ['Mã vạch 8935001234567', 'Barcode: 8935001234567', 'EAN 8935001234567']) expect(holdsContactDetail(text), text).toBe(false);
+    for (const text of ['SKU 8935001234567', 'Mã vạch 0935001234567', 'Mã vạch 8435001234567', 'Mã vạch 893500123456', 'Mã vạch 89350012345678']) expect(holdsContactDetail(text), text).toBe(true);
+  });
+
+  it('reads digits glued to capital ASCII letters, or joined to them by one dash, as a code, unless the letters name a phone', () => {
+    for (const text of ['GHN1234567890', 'SN20261205001', 'SN0912345678', 'DH-2026-001245', 'HD-0001234567', 'Mã GHN-1234567890', 'Báo giá BG-202612-0034 có hiệu lực']) expect(holdsContactDetail(text), text).toBe(false);
+    for (const text of ['SĐT0912345678', 'Zalo0912345678', 'ZALO0912345678', 'HOTLINE0912345678', 'TEL-0912345678', 'LH0912345678', 'ĐT-0912345678', 'PHONE0912345678']) expect(holdsContactDetail(text), text).toBe(true);
+  });
+
+  it('never reads lower case or Vietnamese letters, or more than 8 letters, glued to digits as a code', () => {
+    for (const text of ['Liên hệ0912345678', 'lh0912345678', 'sn0912345678', 'Gọi tôi0912345678', 'abcDH0912345678', 'ÀDH0912345678', 'ABCDEFGHI0912345678', 'Dh0912345678']) expect(holdsContactDetail(text), text).toBe(true);
+  });
+
+  it('stays linear on hostile runs of codes, labels and amounts', () => {
+    const started = Date.now();
+    for (const text of ['A1 '.repeat(100000), 'AB-1 '.repeat(60000), '9'.repeat(300000), 'MST 0 '.repeat(50000), '987.654.321 đ '.repeat(20000), 'GHN123456789 '.repeat(20000)]) holdsContactDetail(text);
+    expect(Date.now() - started).toBeLessThan(5000);
+  });
+});
