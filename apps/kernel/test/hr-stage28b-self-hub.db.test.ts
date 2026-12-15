@@ -7,7 +7,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { sql } from 'kysely';
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { AiBudgetExhaustedError, explainSelfPayslipVarianceWithLy, metered } from '@ludy/agent';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
@@ -44,6 +44,16 @@ import {
 } from '../src/hr-self-hub-ai.ts';
 import { createSessionStatusSource } from '../src/sessions.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
+
+// Every shipped payroll rule starts as `commentary` until accountant #61 confirms it (#2535);
+// confirm the in-memory rule copies for this test so `hr.payroll.run.approve` can freeze runs.
+vi.mock('@ludy/l10n-vn', async (importOriginal) => {
+  const real = await importOriginal<typeof import('@ludy/l10n-vn')>();
+  return {
+    ...real,
+    PAYROLL_RULES: real.PAYROLL_RULES.map((row) => ({ ...row, status: 'confirmed' as const })),
+  };
+});
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
