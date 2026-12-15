@@ -6336,6 +6336,8 @@ export interface MeetingsActionItemTable {
   task_id: ColumnType<string | null, string | null, NotGranted>;
   accepted_by: ColumnType<string | null, string | null, NotGranted>;
   accepted_at: ColumnType<Date | null, Date | string | null, NotGranted>;
+  dismissed_by: ColumnType<string | null, string | null, NotGranted>;
+  dismissed_at: ColumnType<Date | null, Date | string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   source_run_id: ColumnType<string | null, string | null, NotGranted>;

@@ -4568,6 +4568,7 @@ export function createRpcHandler(
         edit: os.meetings.actionItems.edit.handler(meetingsCommand('meetings.action_item.edit')),
         delete: os.meetings.actionItems.delete.handler(meetingsCommand('meetings.action_item.delete')),
         accept: os.meetings.actionItems.accept.handler(meetingsCommand('meetings.action_item.accept')),
+        dismiss: os.meetings.actionItems.dismiss.handler(meetingsCommand('meetings.action_item.dismiss')),
         acceptClean: os.meetings.actionItems.acceptClean.handler(meetingsCommand('meetings.action_item.accept_clean')),
         source: os.meetings.actionItems.source.handler(meetingsQuery('meetings.action_item.source')),
         openList: os.meetings.actionItems.openList.handler(meetingsQuery('meetings.action_item.open_list')),

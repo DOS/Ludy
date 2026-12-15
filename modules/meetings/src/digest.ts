@@ -73,6 +73,7 @@ export const digestFacts = defineQuery({
               .whereRef('a.org_id', '=', 'm.org_id')
               .whereRef('a.meeting_id', '=', 'm.id')
               .where('a.stage', '=', 'published')
+              .where('a.status', '<>', 'dismissed')
               .where((eb2) => eb2.or([eb2('t.status', 'is', null), eb2('t.status', 'in', [...SERIES_TASK_STATUSES])])),
           ),
         ]),

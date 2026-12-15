@@ -381,6 +381,7 @@ export const agendaPrep = defineQuery({
       .where('i.org_id', '=', ctx.orgId)
       .where('i.meeting_id', 'in', prevMeetingIds)
       .where('i.stage', '=', 'published')
+      .where('i.status', '<>', 'dismissed')
       .where((eb) => eb.or([eb('t.status', 'is', null), eb('t.status', 'in', [...SERIES_TASK_STATUSES])]))
       .orderBy('i.meeting_id')
       .orderBy('i.transcript_seconds')
