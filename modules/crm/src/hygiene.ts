@@ -388,7 +388,20 @@ export async function loadMstStatusRisks(
             SELECT q.id FROM ludy_crm.quote q
             WHERE q.org_id = ${ctx.orgId}::uuid
               AND q.status = 'sent'
-              AND q.party_id = k.id
+              AND (
+                q.party_id = k.id
+                OR (
+                  k.kind = 'organization'
+                  AND EXISTS (
+                    SELECT 1 FROM ludy_kernel.party emp
+                    WHERE emp.org_id = ${ctx.orgId}::uuid
+                      AND emp.company_id = k.id
+                      AND emp.duplicate_of IS NULL
+                      AND emp.erased_at IS NULL
+                      AND q.party_id = emp.id
+                  )
+                )
+              )
             ORDER BY coalesce(q.sent_at, q.created_at) DESC, q.id DESC
             LIMIT 1
           ) AS latest_quote_id
@@ -406,6 +419,7 @@ export async function loadMstStatusRisks(
           AND p.name <> ${ERASED_PARTY_NAME}
           AND k.erased_at IS NULL
           AND k.name <> ${ERASED_PARTY_NAME}
+          AND (co.id IS NULL OR (co.erased_at IS NULL AND co.name <> ${ERASED_PARTY_NAME}))
           AND org.kind = 'organization'
           AND org.duplicate_of IS NULL
           AND org.erased_at IS NULL
@@ -483,7 +497,17 @@ export async function loadMstStatusRisks(
             SELECT q.id FROM ludy_crm.quote q
             WHERE q.org_id = ${ctx.orgId}::uuid
               AND q.status = 'sent'
-              AND q.party_id = org.id
+              AND (
+                q.party_id = org.id
+                OR EXISTS (
+                  SELECT 1 FROM ludy_kernel.party emp
+                  WHERE emp.org_id = ${ctx.orgId}::uuid
+                    AND emp.company_id = org.id
+                    AND emp.duplicate_of IS NULL
+                    AND emp.erased_at IS NULL
+                    AND q.party_id = emp.id
+                )
+              )
             ORDER BY coalesce(q.sent_at, q.created_at) DESC, q.id DESC
             LIMIT 1
           ) AS latest_quote_id

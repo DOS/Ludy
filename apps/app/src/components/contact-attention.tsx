@@ -64,6 +64,7 @@ export function ContactAttentionView({
   onMarkSeen,
 }: ContactAttentionViewProps) {
   const t = useTranslations('contacts.attention');
+  const tShield = useTranslations('contacts.enrichment.shield');
   const f = useFormat();
   const headingId = useId();
   const linkClass =
@@ -177,8 +178,12 @@ export function ContactAttentionView({
                     <FollowupDraftAction
                       input={draftInput}
                       label={kindLabel}
-                      buttonLabel={isHygieneShield ? t('askUpdateMessage') : t('suggestNextStep')}
-                      buttonAriaLabel={isHygieneShield ? t('askUpdateMessageOf', { kind: kindLabel }) : t('suggestNextStepOf', { kind: kindLabel })}
+                      buttonLabel={isHygieneShield ? tShield('askMessage') : t('suggestNextStep')}
+                      buttonAriaLabel={
+                        isHygieneShield
+                          ? tShield('askMessageOf', { name: kindLabel })
+                          : t('suggestNextStepOf', { kind: kindLabel })
+                      }
                     />
                   )}
                 </div>

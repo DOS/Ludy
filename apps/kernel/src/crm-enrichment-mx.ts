@@ -76,12 +76,8 @@ function isSyntheticTestDomain(asciiDomain: string): boolean {
 export function createMxHealthChecker(options: MxCheckerOptions = {}): MxHealthChecker {
   const timeoutMs = options.timeoutMs ?? MX_CHECK_TIMEOUT_MS;
   const now = options.now ?? Date.now;
-  const limiter = new RateLimiter({
-    perUser: options.perUserPerMinute ?? 60,
-    perOrg: options.perOrgPerMinute ?? 200,
-    windowMs: 60_000,
-    now,
-  });
+  const perUser = new RateLimiter({ perMinute: options.perUserPerMinute ?? 60, maxKeys: 10_000, now });
+  const perOrg = new RateLimiter({ perMinute: options.perOrgPerMinute ?? 200, maxKeys: 5_000, now });
   const cache = new Map<string, { status: MxHealthStatus; expiresAt: number }>();
 
   let resolver: Resolver | null = null;
@@ -111,7 +107,7 @@ export function createMxHealthChecker(options: MxCheckerOptions = {}): MxHealthC
       }
       if (cached) cache.delete(asciiDomain);
 
-      if (!limiter.tryTake(actor.orgId, actor.userId).ok) {
+      if (!perUser.take(`${actor.orgId}:${actor.userId}`).allowed || !perOrg.take(actor.orgId).allowed) {
         return 'unavailable';
       }
 
@@ -128,7 +124,11 @@ export function createMxHealthChecker(options: MxCheckerOptions = {}): MxHealthC
             }, timeoutMs);
           }),
         ]);
-        const hasValidExchange = records.some((r) => typeof r.exchange === 'string' && r.exchange.trim() !== '');
+        const hasValidExchange = records.some((r) => {
+          if (typeof r.exchange !== 'string') return false;
+          const exchange = r.exchange.trim();
+          return exchange !== '' && exchange !== '.';
+        });
         status = hasValidExchange ? 'valid' : 'no_mx';
       } catch (error) {
         const code = (error as { code?: unknown } | null)?.code;

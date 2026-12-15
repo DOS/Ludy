@@ -15000,9 +15000,6 @@ export const en = {
       markSeenOf: 'Mark as seen: {kind} on {date}',
       suggestNextStep: 'Suggest next step',
       suggestNextStepOf: 'Suggest next step for: {kind}',
-      askUpdateMessage: 'Ask {sales} to draft update',
-      askUpdateMessageOf: 'Ask {sales} to draft update: {kind}',
-      editContact: 'Edit contact',
     },
     timeline: 'Timeline',
     profileSuggestions: {
@@ -32314,6 +32311,7 @@ export const en = {
       INVALID_COMPANY_ID: 'Not a valid company ID.',
       INVALID_COMPANY_TARGET: 'Only person contacts can be linked to a company.',
       INVALID_PARTY_KIND: 'Public website lookup is only available for company records.',
+      NO_ACTIVE_HYGIENE_RISK: 'This contact no longer has an active bounced-email or tax-code risk warning.',
       VERIFIED_VALUE_PROTECTED: 'This value is human-verified and requires explicit overwrite confirmation.',
       PARTY_LINK_REQUIRED: 'An owner or admin of the organization must link this party to your legal entity first.',
       INVALID_LEGAL_ENTITY_NAME: 'Not a valid legal entity name: one line, 1 to 200 characters.',

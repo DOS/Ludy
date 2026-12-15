@@ -710,7 +710,7 @@ function HygieneShieldCard({
               <div className="space-y-4">
                 {bouncedEmails.length > 0 && (
                   <div className="space-y-2" data-testid="shield-bounced-section">
-                    <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                    <h3 className="text-xs font-semibold text-muted-foreground">
                       {t('shield.bouncedSection')}
                     </h3>
                     <ul className="space-y-2">
@@ -753,7 +753,7 @@ function HygieneShieldCard({
 
                 {mstRisks.length > 0 && (
                   <div className="space-y-2" data-testid="shield-mst-section">
-                    <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                    <h3 className="text-xs font-semibold text-muted-foreground">
                       {t('shield.mstSection')}
                     </h3>
                     <ul className="space-y-2">

@@ -15001,9 +15001,6 @@ export const vi = {
       markSeenOf: 'Đánh dấu đã xem: {kind} lúc {date}',
       suggestNextStep: 'Gợi ý bước tiếp',
       suggestNextStepOf: 'Gợi ý bước tiếp cho: {kind}',
-      askUpdateMessage: 'Nhờ {sales} soạn tin cập nhật',
-      askUpdateMessageOf: 'Nhờ {sales} soạn tin cập nhật: {kind}',
-      editContact: 'Sửa hồ sơ',
     },
     timeline: 'Dòng thời gian',
     profileSuggestions: {
@@ -32318,6 +32315,7 @@ export const vi = {
       INVALID_COMPANY_ID: 'Mã công ty không hợp lệ',
       INVALID_COMPANY_TARGET: 'Chỉ có thể gán công ty cho hồ sơ người liên hệ',
       INVALID_PARTY_KIND: 'Chỉ tra cứu website công khai cho hồ sơ công ty',
+      NO_ACTIVE_HYGIENE_RISK: 'Liên hệ này hiện không còn cảnh báo email lỗi hoặc mã số thuế cần xử lý.',
       VERIFIED_VALUE_PROTECTED: 'Giá trị này đã được con người xác minh và cần xác nhận ghi đè rõ ràng',
       PARTY_LINK_REQUIRED: 'Chủ hoặc quản trị viên của tổ chức cần gắn đối tác này cho pháp nhân của bạn trước',
       INVALID_LEGAL_ENTITY_NAME: 'Tên pháp nhân không hợp lệ: một dòng, từ 1 đến 200 ký tự',

@@ -273,7 +273,7 @@ describe('ContactAttention card (#4993)', () => {
     expect(withAiHtml).toContain('MST công ty thay đổi trạng thái hoặc địa chỉ');
     expect(withAiHtml).toContain('Xem cơ hội');
     expect(withAiHtml).not.toContain('data-testid="attention-mark-seen"');
-    expect(withAiHtml).toContain('soạn tin cập nhật');
+    expect(withAiHtml).toContain('soạn tin xin cập nhật');
     expect(withAiHtml).not.toContain('{sales}');
 
     const aiOffHtml = renderToStaticMarkup(

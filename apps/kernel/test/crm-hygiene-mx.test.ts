@@ -52,10 +52,24 @@ describe('CRM email MX hygiene checker (#9083)', () => {
     expect(await checker.checkDomain('flaky-dns.vn', { orgId: ORG_ID, userId: USER_ID })).toBe('unavailable');
   });
 
-  it('enforces bounded timeout when DNS resolver stalls', async () => {
-    const resolveMx = vi.fn(() => new Promise<Array<{ exchange: string; priority: number }>>(() => undefined));
-    const checker = createMxHealthChecker({ resolveMx, timeoutMs: 25 });
-    expect(await checker.checkDomain('slow-domain.vn', { orgId: ORG_ID, userId: USER_ID })).toBe('unavailable');
+  it('enforces bounded timeout, RFC 7505 null MX, and per-user/org rate limits', async () => {
+    const stallingResolve = vi.fn(() => new Promise<Array<{ exchange: string; priority: number }>>(() => undefined));
+    const timeoutChecker = createMxHealthChecker({ resolveMx: stallingResolve, timeoutMs: 25 });
+    expect(await timeoutChecker.checkDomain('slow-domain.vn', { orgId: ORG_ID, userId: USER_ID })).toBe('unavailable');
+
+    const nullMxResolve = vi.fn(async () => [{ exchange: '.', priority: 0 }]);
+    const nullMxChecker = createMxHealthChecker({ resolveMx: nullMxResolve });
+    expect(await nullMxChecker.checkDomain('null-mx.vn', { orgId: ORG_ID, userId: USER_ID })).toBe('no_mx');
+
+    const limitedResolve = vi.fn(async () => [{ exchange: 'mx.acme.vn', priority: 10 }]);
+    const limitedChecker = createMxHealthChecker({
+      resolveMx: limitedResolve,
+      perUserPerMinute: 1,
+      perOrgPerMinute: 5,
+    });
+    expect(await limitedChecker.checkDomain('first.vn', { orgId: ORG_ID, userId: USER_ID })).toBe('valid');
+    expect(await limitedChecker.checkDomain('second.vn', { orgId: ORG_ID, userId: USER_ID })).toBe('unavailable');
+    expect(limitedResolve).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -70,8 +84,8 @@ describe('CRM hygiene out-of-transaction orchestration (#9083)', () => {
           partyVersion: 2,
           emailRisk: null,
           mstRisk: null,
-          checkedEmail: 'sales@no-mx-domain.vn',
-          domainToCheck: 'no-mx-domain.vn',
+          checkedEmail: 'sales@no-mx-domain.example',
+          domainToCheck: 'no-mx-domain.example',
           taxLookupEnabled: false,
         };
       }),
@@ -97,7 +111,7 @@ describe('CRM hygiene out-of-transaction orchestration (#9083)', () => {
 
     expect(callOrder).toEqual(['db', 'mx']);
     expect(out.mxStatus).toBe('no_mx');
-    expect(out.checkedEmail).toBe('sales@no-mx-domain.vn');
+    expect(out.checkedEmail).toBe('sales@no-mx-domain.example');
     expect(out.taxLookupEnabled).toBe(false);
   });
 
