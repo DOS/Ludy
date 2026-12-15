@@ -29,8 +29,10 @@ function isDateRun(run: string): boolean {
 // (đ, ₫, vnd, vnđ, đồng, dong, usd, eur, $, €) or is written with dots as thousands separators (1.500.000.000) is an amount. A run grouped by spaces (250 000 000) is read as an amount only with its currency mark,
 // because without one it has the shape of a phone number. The one dotted shape that is a phone number is a country code and three groups of three (84.901.234.567).
 const CURRENCY_AFTER = /^ {0,2}(?:đ|₫|vnd|vnđ|đồng|dong|usd|eur|\$|€)(?![\p{L}\p{N}])/iu;
+// The shape of an amount: plain digits, or one to three digits and then groups of exactly three, split by dots or by single spaces; never a run starting with 0.
+const AMOUNT_SHAPE = /^(?:[1-9]\d*|[1-9]\d{0,2}(?:[. ]\d{3})+)$/;
 function isAmountRun(run: string, before: string, after: string): boolean {
-  if (run.startsWith('0') || before === '+') return false;
+  if (before === '+' || !AMOUNT_SHAPE.test(run)) return false;
   if (CURRENCY_AFTER.test(after)) return true;
   if (!/^\d{1,3}(?:\.\d{3})+$/.test(run)) return false;
   const groups = run.split('.');
@@ -58,14 +60,16 @@ function hasPhone(text: string): boolean {
   return false;
 }
 // The text the way the renderers print it (#8894): NFKC (full-width digits and the full-width at sign become plain ones, a no-break space a space), format characters dropped (zero-width spaces and joiners, the soft hyphen),
-// every other white space a plain space, and the brackets of an area or country code written before a number, (090) 1234567 or (+84) 901234567, taken off so the code joins the digits. A bracketed year such as (2026) stays.
-const BRACKETED_CODE = /\((\+?\d{2,4})\)[ ]?/gu;
+// every other white space a plain space, the dashes of typography (en and em dash, the minus sign) a plain dash, and the brackets of an area or country code written before a number, (090) 1234567, [028] 38221234 or
+// (+84) 901234567, taken off so the code joins the digits. Only a code that starts with 0 or is 84 counts, so a bracketed year or a count such as (2026) or (1000) stays as it is.
+const BRACKETED_CODE = /[([](\+?84|0\d{1,3})[)\]][ ]?/gu;
 export function normaliseContactText(text: string): string {
   return text
     .normalize('NFKC')
     .replace(/\p{Cf}/gu, '')
     .replace(/\s/gu, ' ')
-    .replace(BRACKETED_CODE, (whole: string, code: string) => (/^(?:19|20)\d{2}$/.test(code) ? whole : `${code} `));
+    .replace(/[\u2010-\u2015\u2212]/gu, '-')
+    .replace(BRACKETED_CODE, (_whole: string, code: string) => `${code} `);
 }
 function scan(text: string): boolean {
   const lower = text.toLowerCase();
