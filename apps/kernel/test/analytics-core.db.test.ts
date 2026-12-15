@@ -247,7 +247,7 @@ suite('Analytics V1 Wave 1 Slice 1 core commands and schema (#9060)', () => {
         { sourceId: sourceA.id, csv: tooManyRows.join('\n') },
         { actor: asUser(ownerA), orgId: orgA.orgId, idempotencyKey: randomUUID() },
       ),
-    ).rejects.toMatchObject({ code: 'VALIDATION_ERROR', status: 400 });
+    ).rejects.toMatchObject({ code: 'VALIDATION', status: 400 });
 
     // Rejects invalid decimal format (comma-grouped or non-numeric).
     await expect(
@@ -256,7 +256,7 @@ suite('Analytics V1 Wave 1 Slice 1 core commands and schema (#9060)', () => {
         { sourceId: sourceA.id, csv: 'date,metric,value\n2026-12-01,revenue,"1,000"' },
         { actor: asUser(ownerA), orgId: orgA.orgId, idempotencyKey: randomUUID() },
       ),
-    ).rejects.toMatchObject({ code: 'VALIDATION_ERROR', status: 400 });
+    ).rejects.toMatchObject({ code: 'VALIDATION', status: 400 });
 
     // Owner A imports initial CSV.
     const firstImport = await rt.execute<AnalyticsMetricImportCsvResult>(
@@ -289,7 +289,7 @@ suite('Analytics V1 Wave 1 Slice 1 core commands and schema (#9060)', () => {
       const { rows } = await c.query<{ detail: Record<string, unknown> }>(
         `SELECT detail FROM ludy_kernel.audit_event
          WHERE org_id = $1 AND command = 'analytics.metric.import_csv'
-         ORDER BY created_at DESC LIMIT 1`,
+         ORDER BY occurred_at DESC LIMIT 1`,
         [orgA.orgId],
       );
       return rows[0];
@@ -353,7 +353,7 @@ suite('Analytics V1 Wave 1 Slice 1 core commands and schema (#9060)', () => {
         { from: '2025-01-01', to: '2026-01-02' },
         { actor: asUser(ownerA), orgId: orgA.orgId },
       ),
-    ).rejects.toMatchObject({ code: 'VALIDATION_ERROR', status: 400 });
+    ).rejects.toMatchObject({ code: 'VALIDATION', status: 400 });
 
     // MODULE_OFF gate blocks both import_csv and overview.series when analytics is switched off.
     await rt.execute(

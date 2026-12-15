@@ -91,7 +91,7 @@ export function parseCsvRows(raw: string): string[][] {
   }
 
   if (inQuotes) {
-    throw new DomainError('VALIDATION_ERROR', 400, 'CSV contains an unterminated quoted field');
+    throw new DomainError('VALIDATION', 400, 'CSV contains an unterminated quoted field');
   }
 
   if (field.length > 0 || row.length > 0) {
@@ -116,16 +116,16 @@ function hashDimensions(dimensions: Record<string, string>): string {
 function parseDecimalValue(raw: string, rowNumber: number): string {
   const trimmed = raw.trim();
   if (trimmed.length === 0) {
-    throw new DomainError('VALIDATION_ERROR', 400, `CSV row ${rowNumber}: missing numeric value`);
+    throw new DomainError('VALIDATION', 400, `CSV row ${rowNumber}: missing numeric value`);
   }
   let parsed;
   try {
     parsed = money(trimmed);
   } catch {
-    throw new DomainError('VALIDATION_ERROR', 400, `CSV row ${rowNumber}: invalid decimal value`);
+    throw new DomainError('VALIDATION', 400, `CSV row ${rowNumber}: invalid decimal value`);
   }
   if (!parsed.isFinite() || parsed.abs().gte(MAX_ABS_NUMERIC)) {
-    throw new DomainError('VALIDATION_ERROR', 400, `CSV row ${rowNumber}: numeric value out of range`);
+    throw new DomainError('VALIDATION', 400, `CSV row ${rowNumber}: numeric value out of range`);
   }
   return parsed.toDecimalPlaces(6).toFixed();
 }
@@ -136,14 +136,14 @@ export function parseAnalyticsMetricCsv(csv: string, defaultCurrencyCode: string
 } {
   const allRows = parseCsvRows(csv);
   if (allRows.length < 2) {
-    throw new DomainError('VALIDATION_ERROR', 400, 'CSV must include a header row and at least one data row');
+    throw new DomainError('VALIDATION', 400, 'CSV must include a header row and at least one data row');
   }
 
   const headerRow = allRows[0]!.map((cell) => cell.trim().toLowerCase());
   const dataRows = allRows.slice(1);
   if (dataRows.length > ANALYTICS_CSV_MAX_ROWS) {
     throw new DomainError(
-      'VALIDATION_ERROR',
+      'VALIDATION',
       400,
       `CSV import is limited to ${ANALYTICS_CSV_MAX_ROWS} rows per call`,
     );
@@ -160,31 +160,31 @@ export function parseAnalyticsMetricCsv(csv: string, defaultCurrencyCode: string
   for (let idx = 0; idx < headerRow.length; idx += 1) {
     const col = headerRow[idx]!;
     if (!col) {
-      throw new DomainError('VALIDATION_ERROR', 400, `CSV header column ${idx + 1} is empty`);
+      throw new DomainError('VALIDATION', 400, `CSV header column ${idx + 1} is empty`);
     }
     if (seenHeaders.has(col)) {
-      throw new DomainError('VALIDATION_ERROR', 400, `CSV header has duplicate column "${col}"`);
+      throw new DomainError('VALIDATION', 400, `CSV header has duplicate column "${col}"`);
     }
     seenHeaders.add(col);
 
     if (col === 'date' || col === 'metric_date') {
-      if (dateIdx !== -1) throw new DomainError('VALIDATION_ERROR', 400, 'CSV header has multiple date columns');
+      if (dateIdx !== -1) throw new DomainError('VALIDATION', 400, 'CSV header has multiple date columns');
       dateIdx = idx;
     } else if (col === 'metric' || col === 'metric_key') {
-      if (metricIdx !== -1) throw new DomainError('VALIDATION_ERROR', 400, 'CSV header has multiple metric columns');
+      if (metricIdx !== -1) throw new DomainError('VALIDATION', 400, 'CSV header has multiple metric columns');
       metricIdx = idx;
     } else if (col === 'value' || col === 'amount' || col === 'value_numeric') {
-      if (valueIdx !== -1) throw new DomainError('VALIDATION_ERROR', 400, 'CSV header has multiple value columns');
+      if (valueIdx !== -1) throw new DomainError('VALIDATION', 400, 'CSV header has multiple value columns');
       valueIdx = idx;
     } else if (col === 'currency' || col === 'currency_code') {
-      if (currencyIdx !== -1) throw new DomainError('VALIDATION_ERROR', 400, 'CSV header has multiple currency columns');
+      if (currencyIdx !== -1) throw new DomainError('VALIDATION', 400, 'CSV header has multiple currency columns');
       currencyIdx = idx;
     } else if (col === 'sample_count' || col === 'samples' || col === 'count') {
-      if (sampleIdx !== -1) throw new DomainError('VALIDATION_ERROR', 400, 'CSV header has multiple sample_count columns');
+      if (sampleIdx !== -1) throw new DomainError('VALIDATION', 400, 'CSV header has multiple sample_count columns');
       sampleIdx = idx;
     } else {
       if (col.length > MAX_DIMENSION_KEY_LEN) {
-        throw new DomainError('VALIDATION_ERROR', 400, `CSV dimension column "${col.slice(0, 24)}" is too long`);
+        throw new DomainError('VALIDATION', 400, `CSV dimension column "${col.slice(0, 24)}" is too long`);
       }
       dimensionCols.push({ idx, key: col });
     }
@@ -192,14 +192,14 @@ export function parseAnalyticsMetricCsv(csv: string, defaultCurrencyCode: string
 
   if (dateIdx === -1 || metricIdx === -1 || valueIdx === -1) {
     throw new DomainError(
-      'VALIDATION_ERROR',
+      'VALIDATION',
       400,
       'CSV header must include date (or metric_date), metric (or metric_key), and value (or amount)',
     );
   }
   if (dimensionCols.length > MAX_DIMENSION_COLUMNS) {
     throw new DomainError(
-      'VALIDATION_ERROR',
+      'VALIDATION',
       400,
       `CSV supports at most ${MAX_DIMENSION_COLUMNS} dimension columns`,
     );
@@ -211,12 +211,12 @@ export function parseAnalyticsMetricCsv(csv: string, defaultCurrencyCode: string
     const rowNumber = i + 2;
     const metricDate = (row[dateIdx] ?? '').trim();
     if (!isValidIsoDate(metricDate)) {
-      throw new DomainError('VALIDATION_ERROR', 400, `CSV row ${rowNumber}: date must be a valid YYYY-MM-DD value`);
+      throw new DomainError('VALIDATION', 400, `CSV row ${rowNumber}: date must be a valid YYYY-MM-DD value`);
     }
 
     const metricKey = (row[metricIdx] ?? '').trim();
     if (metricKey.length < 1 || metricKey.length > 120) {
-      throw new DomainError('VALIDATION_ERROR', 400, `CSV row ${rowNumber}: metric key must be 1 to 120 characters`);
+      throw new DomainError('VALIDATION', 400, `CSV row ${rowNumber}: metric key must be 1 to 120 characters`);
     }
 
     const valueNumeric = parseDecimalValue(row[valueIdx] ?? '', rowNumber);
@@ -224,14 +224,14 @@ export function parseAnalyticsMetricCsv(csv: string, defaultCurrencyCode: string
     const rawCurrency = currencyIdx !== -1 ? (row[currencyIdx] ?? '').trim().toUpperCase() : '';
     const currencyCode = rawCurrency.length > 0 ? rawCurrency : defaultCurrencyCode;
     if (!CURRENCY_RE.test(currencyCode)) {
-      throw new DomainError('VALIDATION_ERROR', 400, `CSV row ${rowNumber}: currency must be a 3-letter ISO code`);
+      throw new DomainError('VALIDATION', 400, `CSV row ${rowNumber}: currency must be a 3-letter ISO code`);
     }
 
     const rawSample = sampleIdx !== -1 ? (row[sampleIdx] ?? '').trim() : '';
     let sampleCount = '0';
     if (rawSample.length > 0) {
       if (!UINT_RE.test(rawSample) || Number(rawSample) > Number.MAX_SAFE_INTEGER) {
-        throw new DomainError('VALIDATION_ERROR', 400, `CSV row ${rowNumber}: sample_count must be a non-negative integer`);
+        throw new DomainError('VALIDATION', 400, `CSV row ${rowNumber}: sample_count must be a non-negative integer`);
       }
       sampleCount = String(Number(rawSample));
     }
@@ -240,7 +240,7 @@ export function parseAnalyticsMetricCsv(csv: string, defaultCurrencyCode: string
     for (const dim of dimensionCols) {
       const dimVal = (row[dim.idx] ?? '').trim();
       if (dimVal.length > MAX_DIMENSION_VAL_LEN) {
-        throw new DomainError('VALIDATION_ERROR', 400, `CSV row ${rowNumber}: dimension "${dim.key}" exceeds ${MAX_DIMENSION_VAL_LEN} characters`);
+        throw new DomainError('VALIDATION', 400, `CSV row ${rowNumber}: dimension "${dim.key}" exceeds ${MAX_DIMENSION_VAL_LEN} characters`);
       }
       if (dimVal.length > 0) {
         dimensionJson[dim.key] = dimVal;

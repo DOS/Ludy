@@ -258,14 +258,14 @@ export const analyticsOverviewSeries = defineQuery({
     const from = input.from ?? addUtcDays(to, -(DEFAULT_SERIES_WINDOW_DAYS - 1));
 
     if (!isValidIsoDate(from) || !isValidIsoDate(to)) {
-      throw new DomainError('VALIDATION_ERROR', 400, 'Date bounds must be valid YYYY-MM-DD calendar dates');
+      throw new DomainError('VALIDATION', 400, 'Date bounds must be valid YYYY-MM-DD calendar dates');
     }
     if (from > to) {
-      throw new DomainError('VALIDATION_ERROR', 400, 'Start date must be on or before end date');
+      throw new DomainError('VALIDATION', 400, 'Start date must be on or before end date');
     }
     if (inclusiveDayCount(from, to) > ANALYTICS_SERIES_MAX_DAYS) {
       throw new DomainError(
-        'VALIDATION_ERROR',
+        'VALIDATION',
         400,
         `Date range cannot exceed ${ANALYTICS_SERIES_MAX_DAYS} days`,
       );
