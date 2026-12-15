@@ -130,7 +130,8 @@ const vnDay = (iso: string): string => {
 export function customerVoiceLines(facts: CustomerVoiceFacts): CustomerVoiceLine[] {
   const lines: Omit<CustomerVoiceLine, 'n'>[] = [];
   for (const meeting of facts.meetings) {
-    const where = { meeting: customerVoiceFlat(meeting.title).slice(0, 120), date: vnDay(meeting.startedAt) };
+    // A title that holds a contact detail is not given either (the facts and the title are text people typed): the facts still stand, without the name of their meeting.
+    const where = { meeting: customerVoiceEligible(meeting.title) ? customerVoiceFlat(meeting.title).slice(0, 120) : '', date: vnDay(meeting.startedAt) };
     for (const fact of meeting.facts) {
       if (!customerVoiceEligible(fact)) continue;
       const text = customerVoiceFlat(fact);

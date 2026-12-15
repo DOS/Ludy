@@ -71,6 +71,12 @@ describe('customerVoiceLines', () => {
     expect(lines.at(-1)?.n).toBe(CUSTOMER_VOICE_FACTS_MAX);
   });
 
+  it('leaves the title of a meeting out of what is given when the title holds a contact detail', () => {
+    const lines = customerVoiceLines(facts([meeting(1, { title: 'Họp khách 0901 234 567' })]));
+    expect(lines[0]?.meeting).toBe('');
+    expect(lines[0]?.text).toBe('Khách 1 thấy giá cao');
+  });
+
   it('gives nothing for a window with no meeting', () => {
     expect(customerVoiceLines(facts([]))).toEqual([]);
   });
