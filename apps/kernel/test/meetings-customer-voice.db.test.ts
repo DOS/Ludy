@@ -1,0 +1,320 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// "Khách nói gì tháng này" (#9050) on a real database with a fake model: the member's Vy is offered only the published sentences of the customer meetings (linked to a party or a deal) of the last 30 days that the
+// member reads (a draft, a meeting that is not linked, a meeting the member does not read and a meeting 40 days old show nothing), a fact that holds a contact detail is never sent to the model, a theme that cites no
+// fact sent, writes a figure the cited facts do not hold or repeats is dropped, the meetings behind a theme are counted by code from its citations (what the model says of a count is never shown), and AI off, a spent
+// budget, a failed call or no theme that holds up all give the code-only list of tracked words per customer meeting. Nothing of a fact or a theme is stored (the run's result row holds counts only) or logged.
+import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import pg from 'pg';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AiBudgetExhaustedError, CustomerVoiceModelError, type AiMeter } from '@ludy/agent';
+import type { ModelPort } from '@ludy/agent/member-vy';
+import { createDb, createPool } from '@ludy/db';
+import { migrate, setRolePasswords } from '@ludy/db/migrate';
+import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import type { CustomerVoiceAnswer } from '@ludy/kernel-contract';
+import { Runtime } from '@ludy/kernel-runtime';
+import { crmCommands, crmQueries } from '@ludy/mod-crm';
+import { meetingsCommands, meetingsQueries, setSummaryEnabled } from '@ludy/mod-meetings';
+import { DraftBudget } from '../src/ai-draft-limit.ts';
+import { runMeetingCustomerVoice, type MeetingBriefDeps } from '../src/member-vy-ports.ts';
+import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
+
+const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
+const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
+const suite = ADMIN ? describe : describe.skip;
+
+interface SentFact {
+  n: number;
+  meeting: string;
+  date: string;
+  text: string;
+}
+
+suite('Vy rolling up what customers said this month (#9050)', () => {
+  const dbName = `ludy_test_customer_voice_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  let adminUrl = '';
+  const pools: pg.Pool[] = [];
+  let orgId = '';
+  let runtime: Runtime;
+  const users: Record<string, string> = {};
+  const asUser = (who: string) => ({ type: 'user' as const, userId: users[who] as string, aal: 'aal1' as const });
+  async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
+    const c = new pg.Client({ connectionString: adminUrl });
+    await c.connect();
+    try {
+      return await fn(c);
+    } finally {
+      await c.end();
+    }
+  }
+  const sqlAdmin = <R extends pg.QueryResultRow = pg.QueryResultRow>(text: string, params: unknown[] = []) => admin((c) => c.query<R>(text, params));
+  const iso = (offsetMinutes: number) => new Date(Date.now() + offsetMinutes * 60_000).toISOString();
+  const DAY = 24 * 60;
+
+  // What the model was given (the facts of each call), and everything a handler wrote to the console.
+  let modelCalls = 0;
+  let lastPrompt: { system: string; user: string } | null = null;
+  let sent: SentFact[][] = [];
+  const logged: string[] = [];
+  const spies = (['log', 'info', 'warn', 'error', 'debug'] as const).map((level) => vi.spyOn(console, level).mockImplementation((...args: unknown[]) => void logged.push(args.map(String).join(' '))));
+  afterEach(() => {
+    logged.length = 0;
+    modelCalls = 0;
+    lastPrompt = null;
+    sent = [];
+    setSummaryEnabled(true);
+  });
+  const saying = (themes: (facts: SentFact[]) => unknown[]): ModelPort => ({
+    generate: async (_who, prompt) => {
+      modelCalls += 1;
+      lastPrompt = { system: prompt.system, user: prompt.user };
+      const data = JSON.parse(/<subject-[0-9a-f]+>\n([\s\S]*?)\n<\/subject-[0-9a-f]+>/.exec(prompt.user)?.[1] ?? '{}') as { facts: SentFact[] };
+      sent.push(data.facts);
+      return { text: JSON.stringify({ themes: themes(data.facts) }), usage: { inputTokens: 300, outputTokens: 60 } };
+    },
+  });
+  const meter: AiMeter = { admit: async () => undefined, record: async () => undefined };
+  const deps = (over: Partial<MeetingBriefDeps> = {}): MeetingBriefDeps => ({
+    runtime,
+    model: saying((facts) => (facts[0] === undefined ? [] : [{ text: 'Khách chê giá cao.', cites: [1] }])),
+    meter: () => meter,
+    budget: new DraftBudget({ perUserPerMinute: 50, perOrgPerMinute: 200 }),
+    ...over,
+  });
+  const voice = (who: string, over: Partial<MeetingBriefDeps> = {}): Promise<CustomerVoiceAnswer> => runMeetingCustomerVoice(deps(over), orgId, asUser(who));
+  const resultRows = async () =>
+    (await sqlAdmin<{ status: string; body: string | null; error_code: string | null }>(`SELECT status, body, error_code FROM ludy_kernel.member_vy_result WHERE org_id = $1 AND feature = 'meetings.customer_voice' ORDER BY created_at`, [orgId])).rows;
+
+  async function seedMeeting(recorder: string, startMinutes: number, opts: { readers?: string[]; visibility?: 'attendees' | 'org'; title?: string } = {}): Promise<string> {
+    const id = randomUUID();
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.meeting (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date)
+       VALUES ($1, $2, $6, 'vi', $4, $5, 3600, $3, $7, 'ready', 'told_at_start', $3, now(), '1.0', current_date + 20, current_date + 365)`,
+      [orgId, id, users[recorder], iso(startMinutes), iso(startMinutes + 60), opts.title ?? 'Họp khách', opts.visibility ?? 'org'],
+    );
+    for (const who of opts.readers ?? []) await sqlAdmin('INSERT INTO ludy_meetings.meeting_reader (org_id, id, meeting_id, user_id) VALUES ($1, $2, $3, $4)', [orgId, randomUUID(), id, users[who]]);
+    return id;
+  }
+  // A customer meeting: linked to a party (or a deal) and with a published result.
+  async function customerMeeting(startMinutes: number, title: string, result: { summary?: string; decisions?: string[]; items?: string[] }, opts: { readers?: string[]; visibility?: 'attendees' | 'org'; link?: 'party' | 'deal' | null } = {}): Promise<string> {
+    const id = await seedMeeting('rec', startMinutes, { title, ...(opts.readers ? { readers: opts.readers } : {}), ...(opts.visibility ? { visibility: opts.visibility } : {}) });
+    if (opts.link !== null) {
+      const kind = opts.link ?? 'party';
+      const target = kind === 'party' ? ((await sqlAdmin<{ id: string }>("INSERT INTO ludy_kernel.party (org_id, name, kind) VALUES ($1, $2, 'organization') RETURNING id", [orgId, `Khách ${title}`])).rows[0]?.id as string) : randomUUID();
+      await sqlAdmin(`INSERT INTO ludy_meetings.meeting_link (org_id, meeting_id, ${kind === 'party' ? 'party_id' : 'deal_id'}, created_by) VALUES ($1, $2, $3, $4)`, [orgId, id, target, users.rec]);
+    }
+    await sqlAdmin(`INSERT INTO ludy_meetings.meeting_result (org_id, meeting_id, summary, decisions, feature, stage) VALUES ($1, $2, $3, $4::jsonb, 'manual', 'published')`, [orgId, id, result.summary ?? '', JSON.stringify(result.decisions ?? [])]);
+    for (const title of result.items ?? []) await addItem(id, title);
+    return id;
+  }
+  async function addItem(meetingId: string, title: string, stage: 'draft' | 'published' = 'published'): Promise<void> {
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, who_parsed, when_drafted, when_parsed, stage, status, task_id, tainted, transcript_seconds, flags)
+       VALUES ($1, $2, $3, $4, '', NULL, '', NULL, $5, 'suggested', NULL, false, 15, '[]'::jsonb)`,
+      [orgId, randomUUID(), meetingId, title, stage],
+    );
+  }
+
+  beforeAll(async () => {
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`CREATE DATABASE ${dbName}`);
+    await root.end();
+    const base = new URL(ADMIN as string);
+    base.pathname = `/${dbName}`;
+    adminUrl = base.toString();
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    await setRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' });
+    const url = new URL(adminUrl);
+    url.username = 'ludy_app';
+    url.password = 'test-app-pw';
+    const appPool = createPool({ connectionString: url.toString(), max: 4 });
+    pools.push(appPool);
+    const db = createDb(appPool);
+    runtime = new Runtime(db, { manifests: TEST_MANIFESTS, readAuditKey: Buffer.alloc(32, 7) }).register({
+      commands: [...kernelCommands, ...crmCommands, ...meetingsCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries, ...meetingsQueries],
+    });
+    setSummaryEnabled(true);
+    for (const key of ['owner', 'rec', 'lan', 'nam', 'nobody']) users[key] = await upsertIdentity(db, { issuer: 'customer-voice', subject: key, email: `${key}@customer-voice.test`, name: key });
+    orgId = (await createOrg(runtime, asUser('owner'), 'Công ty Tiếng Nói Khách')).orgId;
+    await sqlAdmin(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member'), ($1, $4, 'member'), ($1, $5, 'member')`, [orgId, users.rec, users.lan, users.nam, users.nobody]);
+  }, 300_000);
+
+  beforeEach(async () => {
+    await sqlAdmin('DELETE FROM ludy_meetings.meeting WHERE org_id = $1', [orgId]);
+    await sqlAdmin('DELETE FROM ludy_meetings.tracker_term WHERE org_id = $1', [orgId]);
+  });
+
+  afterAll(async () => {
+    spies.forEach((s) => s.mockRestore());
+    setSummaryEnabled(false);
+    await Promise.all(pools.map((p) => p.end()));
+    if (!ADMIN) return;
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+    await root.end();
+  });
+
+  it('offers Vy only the published sentences of the customer meetings of the last 30 days that the member reads', async () => {
+    await customerMeeting(-100, 'Họp khách A', { summary: 'Khách A chê giá cao.\n- Khách A cần giao hàng nhanh', decisions: ['Giảm giá 5% cho khách A'], items: ['Gửi báo giá mới cho khách A'] }, { link: 'party' });
+    await customerMeeting(-200, 'Họp khách B', { summary: 'Khách B hỏi về tính năng xuất hóa đơn.' }, { link: 'deal' });
+    // Not a customer meeting (no link), a draft result only, a meeting the member does not read, and a meeting 40 days old.
+    await customerMeeting(-300, 'Họp nội bộ không gắn khách', { summary: 'Nội bộ bàn về lương thưởng.' }, { link: null });
+    const draftOnly = await customerMeeting(-400, 'Họp khách chỉ có bản nháp', { summary: 'Bản nháp chưa công bố.' }, { link: 'party' });
+    await sqlAdmin(`UPDATE ludy_meetings.meeting_result SET stage = 'draft' WHERE org_id = $1 AND meeting_id = $2`, [orgId, draftOnly]);
+    await customerMeeting(-500, 'Họp kín khách C', { summary: 'Khách C đòi chiết khấu mật.' }, { visibility: 'attendees', readers: ['lan'], link: 'party' });
+    await customerMeeting(-40 * DAY, 'Họp khách cũ', { summary: 'Khách cũ chê giá từ lâu.' }, { link: 'party' });
+
+    const out = await voice('nam');
+    expect(modelCalls).toBe(1);
+    const forNam = sent[0] as SentFact[];
+    // Newest meeting first; a meeting's decisions, then its summary lines (a bullet is taken off), then its action item titles; numbered from 1.
+    expect(forNam.map((f) => [f.n, f.meeting, f.text])).toEqual([
+      [1, 'Họp khách A', 'Giảm giá 5% cho khách A'],
+      [2, 'Họp khách A', 'Khách A chê giá cao.'],
+      [3, 'Họp khách A', 'Khách A cần giao hàng nhanh'],
+      [4, 'Họp khách A', 'Gửi báo giá mới cho khách A'],
+      [5, 'Họp khách B', 'Khách B hỏi về tính năng xuất hóa đơn.'],
+    ]);
+    for (const fact of forNam) expect(Object.keys(fact).sort()).toEqual(['date', 'meeting', 'n', 'text']);
+    const given = (lastPrompt as unknown as { user: string }).user;
+    for (const secret of ['nội bộ', 'lương thưởng', 'nháp', 'chiết khấu mật', 'Họp kín', 'từ lâu', ...Object.values(users), '@customer-voice.test']) expect(given, secret).not.toContain(secret);
+    expect(out).toMatchObject({ by: 'vy', why: null, meetings: 2, offered: 5, cut: false, dropped: 0, terms: [] });
+
+    // `lan` reads the attendees-only customer meeting too.
+    sent = [];
+    await voice('lan');
+    expect((sent[0] as SentFact[]).map((f) => f.meeting)).toContain('Họp kín khách C');
+  });
+
+  it('never sends a fact or a meeting title that holds a contact detail to the model', async () => {
+    await customerMeeting(
+      -100,
+      'Họp khách 0901 234 567',
+      {
+        summary: 'Khách chê giá cao.\nGọi khách theo số 0901234567\nXem https://example.test/gia\nNhắn số 0901​234567 giúp',
+        decisions: ['Gửi báo giá cho khach@example.com', 'Gọi 0901 234 567 để chốt', 'Giảm giá cho khách'],
+      },
+      { link: 'party' },
+    );
+    await voice('nam');
+    expect(modelCalls).toBe(1);
+    const facts = sent[0] as SentFact[];
+    expect(facts.map((f) => f.text)).toEqual(['Giảm giá cho khách', 'Khách chê giá cao.']);
+    // The title of the meeting holds a phone number: the facts stand without it.
+    for (const fact of facts) expect(fact.meeting).toBe('');
+    const given = (lastPrompt as unknown as { user: string }).user;
+    for (const secret of ['0901', '234', 'khach@example.com', 'example.test', 'Gọi khách', 'Nhắn số']) expect(given, secret).not.toContain(secret);
+  });
+
+  it('asks nothing when no customer meeting is in the window, and nothing when every fact holds a contact detail', async () => {
+    const runs = (await resultRows()).length;
+    expect(await voice('nam')).toEqual({ by: 'rules', why: null, themes: [], terms: [], meetings: 0, offered: 0, cut: false, dropped: 0 });
+    await customerMeeting(-100, 'Họp khách A', { summary: 'Gọi khách theo số 0901234567', decisions: ['Gửi cho khach@example.com'] }, { link: 'party' });
+    const out = await voice('nam');
+    expect(out).toMatchObject({ by: 'rules', why: null, themes: [], meetings: 1, offered: 0 });
+    expect(modelCalls).toBe(0);
+    expect((await resultRows()).length).toBe(runs);
+  });
+
+  it('counts the meetings behind a theme from its citations, drops what holds no citation or a figure the facts do not hold, and stores counts only', async () => {
+    await customerMeeting(-100, 'Họp khách A', { summary: 'Khách A chê giá cao hơn đối thủ.' }, { link: 'party' });
+    await customerMeeting(-200, 'Họp khách B', { summary: 'Khách B chê giá cao.\nKhách B lo giao hàng chậm.' }, { link: 'party' });
+    await customerMeeting(-300, 'Họp khách C', { summary: 'Khách C hỏi về hóa đơn điện tử.' }, { link: 'deal' });
+    const before = (await resultRows()).length;
+    const model = saying(() => [
+      // Lines 1 and 2 are two meetings, line 3 is the second meeting again: two meetings behind the theme, whatever the model says of a count.
+      { text: 'Nhiều khách chê giá cao.', cites: [1, 2, 3] },
+      { text: 'Khách hỏi về hóa đơn điện tử.', cites: [4] },
+      { text: 'Khách chê giá cao.', cites: [99] },
+      { text: 'Báo giá 150.000.000 đồng bị chê.', cites: [1] },
+      { text: 'Hai khách chê giá cao.', cites: [1, 2] },
+      { text: 'Khách chê giá cao.' },
+    ]);
+    const out = await voice('nam', { model });
+    expect(out).toMatchObject({ by: 'vy', why: null, meetings: 3, offered: 4, cut: false, dropped: 4, terms: [] });
+    expect(out.themes.map((t) => [t.text, t.count, t.meetings.map((m) => m.title)])).toEqual([
+      ['Nhiều khách chê giá cao.', 2, ['Họp khách A', 'Họp khách B']],
+      ['Khách hỏi về hóa đơn điện tử.', 1, ['Họp khách C']],
+    ]);
+    const rows = (await resultRows()).slice(before);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.status).toBe('ready');
+    expect(JSON.parse(rows[0]?.body ?? '{}')).toEqual({ v: 1, meetings: 3, offered: 4, themes: 2, dropped: 4 });
+    expect(JSON.stringify(rows)).not.toMatch(/giá cao|hóa đơn|Họp khách/u);
+    expect(logged.join('\n')).not.toMatch(/giá cao|hóa đơn|Họp khách/u);
+  });
+
+  it('gives the code-only list of tracked words per customer meeting when no theme holds up, and names the reason when the call fails', async () => {
+    await sqlAdmin('INSERT INTO ludy_meetings.tracker_term (org_id, term, created_by) VALUES ($1, $2, $3), ($1, $4, $3)', [orgId, 'giá', users.owner, 'giao hàng']);
+    const idA = await customerMeeting(-100, 'Họp khách A', { summary: 'Khách A chê giá cao, giá còn cao hơn đối thủ.\nKhách A cần giao hàng nhanh.' }, { link: 'party' });
+    await customerMeeting(-200, 'Họp khách B', { summary: 'Khách B hỏi về hóa đơn.' }, { link: 'party' });
+    const idC = await customerMeeting(-300, 'Họp khách C', { decisions: ['Giảm giá cho khách C'] }, { link: 'deal' });
+    const before = (await resultRows()).length;
+    const listed = (out: CustomerVoiceAnswer) => out.terms.map((r) => [r.meetingId, r.hits.map((h) => [h.term, h.count])]);
+    const expected = [
+      [idA, [['giá', 2], ['giao hàng', 1]]],
+      [idC, [['giá', 1]]],
+    ];
+
+    // Every theme is dropped (a citation to nothing, a figure no fact holds): the code-only list stands, and the run's counts say so. "giá" is found with its marks only ("già" or "giả" do not count).
+    const unusable = await voice('nam', { model: saying(() => [{ text: 'Khách chê giá.', cites: [99] }, { text: 'Báo giá 150.000.000 đồng.', cites: [1] }]) });
+    expect(unusable).toMatchObject({ by: 'rules', why: 'unusable', themes: [], dropped: 2, meetings: 3 });
+    expect(listed(unusable)).toEqual(expected);
+
+    const throwing = (error: Error): ModelPort => ({ generate: async () => { throw error; } });
+    expect(await voice('nam', { model: throwing(new CustomerVoiceModelError('timeout')) })).toMatchObject({ by: 'rules', why: 'failed' });
+    expect(await voice('nam', { model: throwing(new Error('provider said Khách A chê giá')) })).toMatchObject({ by: 'rules', why: 'failed' });
+    expect(await voice('nam', { model: { generate: async () => ({ text: 'Khách chê giá cao.', usage: { inputTokens: 1, outputTokens: 1 } }) } })).toMatchObject({ by: 'rules', why: 'failed' });
+    const spent = await voice('nam', { model: throwing(new AiBudgetExhaustedError('org', null)) });
+    expect(spent).toMatchObject({ by: 'rules', why: 'budget' });
+    expect(listed(spent)).toEqual(expected);
+
+    const rows = (await resultRows()).slice(before);
+    expect(rows.map((r) => [r.status, r.error_code])).toEqual([
+      ['ready', null],
+      ['failed', 'CUSTOMER_VOICE_TIMEOUT'],
+      ['failed', 'CUSTOMER_VOICE_FAILED'],
+      ['failed', 'CUSTOMER_VOICE_UNPARSABLE'],
+      ['failed', 'AI_BUDGET_EXHAUSTED'],
+    ]);
+    expect(JSON.parse(rows[0]?.body ?? '{}')).toEqual({ v: 1, meetings: 3, offered: 4, themes: 0, dropped: 2 });
+    expect(logged.join('\n')).not.toMatch(/Khách A|giá cao|hóa đơn/u);
+  });
+
+  it('works with AI off: the code-only list is shown with no run and no call, whatever switch is off', async () => {
+    await sqlAdmin('INSERT INTO ludy_meetings.tracker_term (org_id, term, created_by) VALUES ($1, $2, $3)', [orgId, 'giá', users.owner]);
+    const id = await customerMeeting(-100, 'Họp khách A', { summary: 'Khách A chê giá cao.' }, { link: 'party' });
+    const runs = (await resultRows()).length;
+    setSummaryEnabled(false);
+    const off = await voice('nam');
+    expect(off).toMatchObject({ by: 'rules', why: 'off', themes: [], meetings: 1, offered: 1 });
+    expect(off.terms.map((r) => [r.meetingId, r.title, r.hits])).toEqual([[id, 'Họp khách A', [{ term: 'giá', count: 1 }]]]);
+    setSummaryEnabled(true);
+    expect(await voice('nam', { model: null })).toMatchObject({ by: 'rules', why: 'off' });
+    expect(await voice('nam', { meter: () => null })).toMatchObject({ by: 'rules', why: 'off' });
+    expect(modelCalls).toBe(0);
+    expect((await resultRows()).length).toBe(runs);
+  });
+
+  it('shows the code-only list when Vy is busy', async () => {
+    await customerMeeting(-100, 'Họp khách A', { summary: 'Khách A chê giá cao.' }, { link: 'party' });
+    const budget = new DraftBudget({ perUserPerMinute: 1, perOrgPerMinute: 200 });
+    const first = await voice('nam', { budget });
+    expect(first.by).toBe('vy');
+    const second = await voice('nam', { budget });
+    expect(second).toMatchObject({ by: 'rules', why: 'busy', meetings: 1 });
+    expect(modelCalls).toBe(1);
+  });
+
+  it('reads at most the cap of facts of one meeting and says it cut', async () => {
+    const lines = Array.from({ length: 15 }, (_, i) => `Ý kiến số ${i + 1} của khách`);
+    await customerMeeting(-100, 'Họp khách dài', { summary: lines.join('\n') }, { link: 'party' });
+    const out = await voice('nam');
+    expect((sent[0] as SentFact[]).length).toBe(12);
+    expect(out).toMatchObject({ meetings: 1, offered: 12, cut: true });
+  });
+});

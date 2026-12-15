@@ -1,0 +1,195 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// "Khách nói gì tháng này", the module's side (#9050, plan docs/plan/meetings.md). The caller's own Vy rolls up what customers keep raising across the customer meetings the caller reads. It reads no private Vy result
+// row and writes nothing of its own: the facts are read by code in the caller's own transaction, and the start of a roll-up is the member's own click.
+//
+// meetings.customer_voice.facts   the meetings the caller reads (row security: a meeting the caller does not read is not there; a meeting past its text date is gone) that started in the last 30 Vietnam calendar days,
+//                                 are linked to a customer (a party) or a deal, and have a PUBLISHED result (never a draft). Each with its published decisions, summary lines and action item titles (at most 12), and the
+//                                 tracked words (the org's keyword trackers) that those sentences hold, counted by code. Newest meeting first, at most 40 meetings, and the answer says when it cut. Nothing is stored; with no
+//                                 customer meeting the answer says `empty`. No transcript is read.
+// meetings.customer_voice.status  whether Vy may roll up now (the same switches as asking across meetings). The code-only list works with AI off, so the card shows either way and this answer only says which one it gets.
+// meetings.customer_voice.start   starts the member's own Vy run for one roll-up (the kernel's run.start checks vy.use, the kill switches and the budget).
+// The model call, the checks of its themes and the counts-only result row are in apps/kernel (member-vy-ports.ts) and packages/agent (member-vy/meeting-customer-voice.ts).
+import { randomUUID } from 'node:crypto';
+import { sql } from 'kysely';
+import {
+  CUSTOMER_VOICE_DAYS,
+  CUSTOMER_VOICE_FACTS_PER_MEETING_MAX,
+  CUSTOMER_VOICE_MEETINGS_MAX,
+  zAskStarted,
+  zBriefEmpty,
+  zCustomerVoiceFacts,
+  zCustomerVoiceStatus,
+  type CustomerVoiceFacts,
+  type CustomerVoiceHit,
+  type CustomerVoiceMeeting,
+  type CustomerVoiceStatus,
+} from '@ludy/kernel-contract';
+import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
+import { vyReason } from './ask.ts';
+import { dayAfter, vnDay, vnDayStart } from './retention.ts';
+import { isSummaryEnabled } from './summary-run.ts';
+import { countNeedle, lineWords, needleOf, type Needle } from './tracker-count.ts';
+import { ROLES, userOf } from './transcript.ts';
+
+export const CUSTOMER_VOICE_FEATURE = 'meetings.customer_voice';
+
+// The most published action items read for the window, and the most tracked words the org keeps (the trackers' own bound).
+const ITEMS_MAX = 2_000;
+const TERMS_MAX = 20;
+
+// One sentence of a published summary: a bullet or a list number in front of it is taken off, and a line with nothing left is no sentence.
+const SENTENCE_HEAD = /^[\s\p{Pd}•·*#>]+|^\d{1,2}[.)]\s+/u;
+function summarySentences(summary: string): string[] {
+  return summary
+    .split(/\r?\n+/u)
+    .map((line) => line.replace(SENTENCE_HEAD, '').trim())
+    .filter((line) => line !== '');
+}
+
+const asStrings = (value: unknown): string[] => (Array.isArray(value) ? (value as unknown[]).filter((d): d is string => typeof d === 'string' && d.trim() !== '') : []);
+
+export const customerVoiceFacts = defineQuery({
+  name: 'meetings.customer_voice.facts',
+  input: zBriefEmpty,
+  access: ROLES,
+  sensitive: true,
+  handler: async (ctx): Promise<CustomerVoiceFacts> => {
+    userOf(ctx.actor);
+    // The window is Vietnam calendar days, as the digest's is: "30 days" is today and the 29 days before it, from the start of that day.
+    const now = new Date();
+    const since = new Date(vnDayStart(dayAfter(now, -(CUSTOMER_VOICE_DAYS - 1))));
+    // The meetings the caller reads (row security), not yet past their text date, linked to a customer or a deal, with a published result, newest first. One more than the limit is read, to know whether the limit cut.
+    const readable = await ctx.trx
+      .selectFrom('ludy_meetings.meeting as m')
+      .select(['m.id', 'm.title', 'm.started_at'])
+      .where('m.org_id', '=', ctx.orgId)
+      .where('m.started_at', '>=', since)
+      .where((eb) => eb.or([eb('m.text_retention_date', 'is', null), eb('m.text_retention_date', '>', vnDay(now))]))
+      .where((eb) =>
+        eb.exists(
+          eb
+            .selectFrom('ludy_meetings.meeting_link as l')
+            .select('l.id')
+            .whereRef('l.org_id', '=', 'm.org_id')
+            .whereRef('l.meeting_id', '=', 'm.id')
+            .where((eb2) => eb2.or([eb2('l.party_id', 'is not', null), eb2('l.deal_id', 'is not', null)])),
+        ),
+      )
+      .where((eb) =>
+        eb.exists(
+          eb
+            .selectFrom('ludy_meetings.meeting_result as r')
+            .select('r.id')
+            .whereRef('r.org_id', '=', 'm.org_id')
+            .whereRef('r.meeting_id', '=', 'm.id')
+            .where('r.stage', '=', 'published'),
+        ),
+      )
+      .orderBy('m.started_at', 'desc')
+      .orderBy('m.id')
+      .limit(CUSTOMER_VOICE_MEETINGS_MAX + 1)
+      .execute();
+    const meetings = readable.slice(0, CUSTOMER_VOICE_MEETINGS_MAX);
+    if (meetings.length === 0) return zCustomerVoiceFacts.parse({ meetings: [], cut: false, empty: true });
+    const ids = meetings.map((m) => m.id);
+    // Published results and published action item titles only, read under the caller's own row security (a published row is read by the readers of its meeting).
+    const results = await ctx.trx
+      .selectFrom('ludy_meetings.meeting_result')
+      .select(['meeting_id', 'summary', 'decisions'])
+      .where('org_id', '=', ctx.orgId)
+      .where('stage', '=', 'published')
+      .where('meeting_id', 'in', ids)
+      .orderBy('meeting_id')
+      .orderBy('id')
+      .execute();
+    const items = await ctx.trx
+      .selectFrom('ludy_meetings.action_item')
+      .select(['meeting_id', 'title'])
+      .where('org_id', '=', ctx.orgId)
+      .where('stage', '=', 'published')
+      .where('meeting_id', 'in', ids)
+      .orderBy('meeting_id')
+      .orderBy('created_at')
+      .orderBy('id')
+      .limit(ITEMS_MAX + 1)
+      .execute();
+    let cut = readable.length > CUSTOMER_VOICE_MEETINGS_MAX || items.length > ITEMS_MAX;
+    const itemsOf = new Map<string, string[]>();
+    for (const item of items.slice(0, ITEMS_MAX)) (itemsOf.get(item.meeting_id) ?? itemsOf.set(item.meeting_id, []).get(item.meeting_id))?.push(item.title);
+    const resultsOf = new Map<string, { decisions: string[]; summary: string[] }>();
+    for (const result of results) {
+      const held = resultsOf.get(result.meeting_id) ?? { decisions: [], summary: [] };
+      held.decisions.push(...asStrings(result.decisions));
+      held.summary.push(...summarySentences(result.summary));
+      resultsOf.set(result.meeting_id, held);
+    }
+    // The org's tracked words, as the trackers read them: a word typed with marks is found with its marks only.
+    const terms = await ctx.trx
+      .selectFrom('ludy_meetings.tracker_term')
+      .select(['id', 'term'])
+      .where('org_id', '=', ctx.orgId)
+      .orderBy(sql`pg_catalog.lower(term)`)
+      .orderBy('id')
+      .limit(TERMS_MAX)
+      .execute();
+    const tracked = terms.flatMap((t) => {
+      const target = needleOf(t.term);
+      return target === null ? [] : [{ term: t.term, target }];
+    });
+    const out: CustomerVoiceMeeting[] = [];
+    for (const meeting of meetings) {
+      const held = resultsOf.get(meeting.id) ?? { decisions: [], summary: [] };
+      // Decisions first (what was agreed), then what the minutes say, then what was asked to be done: the cap keeps the first of them.
+      const all = [...held.decisions, ...held.summary, ...(itemsOf.get(meeting.id) ?? [])].map((text) => text.trim()).filter((text) => text !== '');
+      if (all.length > CUSTOMER_VOICE_FACTS_PER_MEETING_MAX) cut = true;
+      const facts = all.slice(0, CUSTOMER_VOICE_FACTS_PER_MEETING_MAX);
+      if (facts.length === 0) continue;
+      out.push({ meetingId: meeting.id, title: meeting.title, startedAt: new Date(meeting.started_at as Date | string).toISOString(), facts, hits: hitsOf(facts, tracked) });
+    }
+    return zCustomerVoiceFacts.parse({ meetings: out, cut, empty: out.length === 0 });
+  },
+});
+
+// The tracked words the given sentences hold and how often, in the order of the org's term list. Counted by code over the sentences the caller reads, never over a transcript.
+function hitsOf(texts: readonly string[], tracked: ReadonlyArray<{ term: string; target: Needle }>): CustomerVoiceHit[] {
+  if (tracked.length === 0) return [];
+  const words = texts.map((text) => lineWords(text));
+  return tracked.flatMap((t) => {
+    const count = words.reduce((sum, w) => sum + countNeedle(w, t.target), 0);
+    return count === 0 ? [] : [{ term: t.term, count }];
+  });
+}
+
+// Whether Vy may roll up now: the deployment's switch, the member's right to work with Vy, a kill switch of the org, the meetings module or the operator, and this month's budget of the org or the module. The kernel's
+// run.start decides again at the click, so this is the answer for the route, not the gate. No figure for the cost is given: the card does not show one.
+export const customerVoiceStatus = defineQuery({
+  name: 'meetings.customer_voice.status',
+  input: zBriefEmpty,
+  access: ROLES,
+  handler: async (ctx): Promise<CustomerVoiceStatus> => {
+    userOf(ctx.actor);
+    const reason = await vyReason(ctx);
+    return zCustomerVoiceStatus.parse({ enabled: reason === null, reason, estimate: null });
+  },
+});
+
+// Starts the member's own Vy run for one roll-up: any member with the deployment's switch on. The kernel's run.start then checks vy.use, the org, module and agent kill switches, the global ai switch and the budget,
+// makes the member's Vy and this run, and binds the run to a fresh subject ('meetings.customer_voice' and an id no screen sees). Nothing is read or sent here, and the run's result row will hold counts only (the route
+// stores them), never a fact or a theme.
+export const customerVoiceStart = defineCommand({
+  name: 'meetings.customer_voice.start',
+  input: zBriefEmpty,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: ROLES,
+  handler: async (ctx) => {
+    userOf(ctx.actor);
+    if (!isSummaryEnabled()) throw new DomainError('CUSTOMER_VOICE_OFF', 422, 'Vy rolling up what customers said is not turned on here');
+    const started = await ctx.run<{ runId: string }>('kernel.member_vy.run.start', { feature: CUSTOMER_VOICE_FEATURE, subjectType: CUSTOMER_VOICE_FEATURE, subjectId: randomUUID() });
+    ctx.audit({ runId: started.runId });
+    return zAskStarted.parse({ runId: started.runId });
+  },
+});
+
+export const customerVoiceCommands = [customerVoiceStart];
+export const customerVoiceQueries = [customerVoiceFacts, customerVoiceStatus];
