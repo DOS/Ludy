@@ -198,7 +198,7 @@ export const projectStatusFacts = defineQuery({
 });
 
 // Whether Vy may write now: the deployment's switch, the member's right to work with Vy, a kill switch of the org, the meetings module or the operator, and this month's budget of the org or the module. The kernel's
-// run.start decides again at the click, so this is the answer for the route, not the gate. No figure for the cost is given: the button does not show one.
+// run.start decides again at the click, so this is the answer for the route, not the gate. The module gives no figure for the cost (`estimate` is null here): the kernel adds the expected cost of one run in projectStatusStatusOf, for the card.
 export const projectStatusStatus = defineQuery({
   name: 'meetings.project_status.status',
   input: zBriefEmpty,
