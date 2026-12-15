@@ -213,7 +213,7 @@ suite('ads platform invoices on PostgreSQL (#6735)', () => {
 
     const fixedNow = () => new Date('2026-11-20T08:00:00Z');
     const sandbox = sandboxAdPlatform(fixedNow);
-    const login = sandbox.connect({ displayName: 'Sandbox Posting', currency: 'USD', key: 'inv-posting-1' });
+    const login = sandbox.connect({ displayName: 'Sandbox Posting', currency: 'VND', key: 'inv-posting-1' });
     const sealed = broker.seal(login.secret, { orgId: orgA, provider: login.provider, externalAccountId: login.externalAccountId });
     const connected = await api.execute<{ connectionId: string }>(
       'kernel.channel.connect',
