@@ -25,11 +25,12 @@ function isDateRun(run: string): boolean {
   const day = Number(ymd ? ymd[3] : dmy ? dmy[1] : 0);
   return (ymd !== null || dmy !== null) && month >= 1 && month <= 12 && day >= 1 && day <= 31;
 }
-// An amount of money is a long run of digits too, but it is no way to reach anyone (#8894). The rule (PO decisions after the three security reviews of #8898), applied to a run of digits and its separators, D being the
+// An amount of money is a long run of digits too, but it is no way to reach anyone (#8894). The rule (PO decisions after the four security reviews of #8898), applied to a run of digits and its separators, D being the
 // number of its digits:
-// - never an amount: a run that has a '+' before it, or an 84 closed by a bracket (84) 84] 84} 84> ( 84 ), read as +84. The look-back goes over any number of spaces, no-break and other white space, format
-//   characters, opening brackets ( [ { <, colons and a tel prefix, so +84, + 84, +(84, +tel:84 and tel: +84 all count; and a run that starts with 0 or is not shaped like an amount (plain digits, or one to three digits
-//   and then groups of exactly three split by dots or single spaces);
+// - never an amount: a run with a phone context in front of it. The look-back skips every character that is no letter, no digit and no currency mark ($, €; spaces, no-break and zero-width characters and punctuation of
+//   any kind, so + ( [ { < : ; , / and their full-width forms after normalising), and the run is a phone when it lands on a '+', on the word tel (any case), or on a standalone digit run of 2 to 4 digits that is 84 or
+//   starts with 0 (a country or area code: 84, 028, 024), or that is a bracketed 2 or 3 digit code in front of a landline-shaped run of 7 or 8 digits not ending in 000 ((28) 38.221.234); and a run that starts with 0 or
+//   is not shaped like an amount (plain digits, or one to three digits and then groups of exactly three split by dots or single spaces);
 // - a run written with both dots and spaces is never an amount (a real amount has one kind of separator, and cutting such a run into small pieces would let a phone number through);
 // - a run of more than 12 digits is never an amount, even when it ends in zeros;
 // - D from 9 to 12: an amount only when it ends in 000000 and is written with dots or has a currency mark right after it (đ, ₫, vnd, vnđ, đồng, dong, usd, eur, $, €): so 100.000.000, 1.500.000.000 and 250 000 000 VND
@@ -39,34 +40,41 @@ function isDateRun(run: string): boolean {
 // - D under 7: an amount when it is written with dots as thousands separators or has a currency mark right after it.
 const CURRENCY_AFTER = /^ {0,2}(?:đ|₫|vnd|vnđ|đồng|dong|usd|eur|\$|€)(?![\p{L}\p{N}])/iu;
 const AMOUNT_SHAPE = /^(?:[1-9]\d*|[1-9]\d{0,2}(?:[. ]\d{3})+)$/;
-const SKIPPED_BEFORE = /^[\s\p{Cf}([{<:]$/u;
-const BLANK = /^[\s\p{Cf}]$/u;
-const CLOSING_BRACKETS = ')]}>';
+const WORD_CHAR = /^[\p{L}$€]$/u;
 const isDigitChar = (c: string | undefined): boolean => c !== undefined && c >= '0' && c <= '9';
-const isSkippedBefore = (c: string | undefined): boolean => c !== undefined && SKIPPED_BEFORE.test(c);
-// A '+' (or an 84 closed by a bracket) right before the run, however far the spaces, hidden characters, opening brackets, colons and a tel prefix between them go. One pass back from the run, no regular expression on the
-// whole prefix.
-function plusBehind(text: string, start: number): boolean {
+const isOpeningBracket = (c: string | undefined): boolean => c === '(' || c === '[' || c === '{' || c === '<';
+// The phone context in front of a run (a + sign, the word tel, a country or area code), however much punctuation and white space lies between them and the run. One pass back from the run, stopping at the first letter,
+// digit or currency mark, so the whole scan of a text is linear.
+function phoneContextBefore(text: string, start: number, digits: string): boolean {
   let i = start - 1;
-  for (;;) {
-    while (i >= 0 && isSkippedBefore(text[i])) i -= 1;
-    if (i >= 2 && text.slice(i - 2, i + 1).toLowerCase() === 'tel') i -= 3;
-    else break;
+  while (i >= 0) {
+    const c = text[i] as string;
+    if (c === '+') return true;
+    if (isDigitChar(c) || WORD_CHAR.test(c)) break;
+    i -= 1;
   }
   if (i < 0) return false;
-  const c = text[i] as string;
-  if (c === '+') return true;
-  if (!CLOSING_BRACKETS.includes(c)) return false;
-  let j = i - 1;
-  while (j >= 0 && BLANK.test(text[j] as string)) j -= 1;
-  return text[j] === '4' && text[j - 1] === '8' && !isDigitChar(text[j - 2]);
+  const last = text[i] as string;
+  if (isDigitChar(last)) {
+    let j = i;
+    while (j >= 0 && isDigitChar(text[j])) j -= 1;
+    const code = text.slice(j + 1, i + 1);
+    const before = text[j];
+    // Standalone: not the tail of a longer number (1.500.000, 1,500) and not stuck to a word.
+    const standalone = j < 0 || !(WORD_CHAR.test(before as string) || ((before === '.' || before === ',') && isDigitChar(text[j - 1])));
+    if (!standalone || code.length < 2 || code.length > 4) return false;
+    if (code === '84' || code.startsWith('0')) return true;
+    return code.length <= 3 && isOpeningBracket(before) && digits.length >= 7 && digits.length <= 8 && !digits.endsWith('000');
+  }
+  // The word tel in any case, as a word of its own (hotel is no phone sign).
+  return i >= 2 && /^tel$/i.test(text.slice(i - 2, i + 1)) && (i < 3 || !/\p{L}/u.test(text[i - 3] as string));
 }
 function isAmountRun(text: string, start: number, last: number): boolean {
-  if (plusBehind(text, start)) return false;
   const run = text.slice(start, last + 1);
+  const digits = run.replace(/\D/g, '');
+  if (phoneContextBefore(text, start, digits)) return false;
   if (run.includes('.') && run.includes(' ')) return false;
   if (!AMOUNT_SHAPE.test(run)) return false;
-  const digits = run.replace(/\D/g, '');
   const dotted = run.includes('.');
   const currency = CURRENCY_AFTER.test(text.slice(last + 1, last + 10));
   if (digits.length > 12) return false;

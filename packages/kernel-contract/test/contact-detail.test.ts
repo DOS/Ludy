@@ -212,6 +212,45 @@ describe('holdsContactDetail', () => {
     }
   });
 
+  // The strings of the fourth security review of #8898: a country, area or tel prefix cut from the number by punctuation.
+  it('flags a number behind a plus sign, tel or an area code however much punctuation lies between them (#8898 fourth review)', () => {
+    for (const title of [
+      'Gọi +84:901.000.000đ',
+      'Gọi tel:84901000000đ',
+      'Gọi +84:38.221.234đ',
+      'Gọi +84: 38.221.234 đ',
+      'Gọi +84(38.221.234đ',
+      'Gọi +84 (38.221.234đ',
+      'Gọi tel:+84:38.221.234đ',
+      'Gọi +84:3.822.123đ',
+      'Gọi +84[38.221.000',
+      'Gọi +84<38 221 000 đ',
+      'Gọi tel:38.221.234đ',
+      'Gọi tel:38.221.000',
+      'Gọi +84 : 901.000.000đ',
+      'Gọi +84\uff1a901.000.000đ',
+      'Gọi TEL:84 901 000 000 đ',
+      'Gọi tel 901.000.000đ',
+      'Gọi +84;901.000.000đ',
+      'Gọi +84/38.221.234đ',
+      'Gọi +84,38.221.234đ',
+      'Gọi 028:38.221.234đ',
+      'Gọi (28) 38.221.234đ',
+      'Gọi 901.000.000.912.000.000đ',
+      'Gọi (84 ) 901.000.000đ',
+      'Gọi ( 84 ) 901.000.000đ',
+      'Gọi 84 ) 901.000.000đ',
+    ]) {
+      expect(holdsContactDetail(title), title).toBe(true);
+    }
+  });
+
+  it('keeps an amount after a word, a number list or a bracketed count unflagged (#8898 fourth review)', () => {
+    for (const title of ['Khách sạn hotel 1.500.000đ', 'Chi 1.500.000, 2.000.000đ', 'Báo giá (2026) 1.500.000đ', 'Hạng mục (1) 1.500.000.000đ', 'Chi 1.500.000đ, 250.000.000đ', 'Tiền $1.500.000', 'Chi: 100.000.000 đồng', 'Mục 3: 250 000 000 VND']) {
+      expect(holdsContactDetail(title), title).toBe(false);
+    }
+  });
+
   it('keeps the round amounts of the review unflagged: a phone-length run that ends in 000000 and is dotted or has a currency mark, and any other length with dots or a currency mark', () => {
     for (const title of ['Chi 100.000.000 đồng', 'Báo giá 1.500.000.000đ', 'Báo giá 250 000 000 VND', 'Báo giá 1.500.000', 'Báo giá 100.000.000', 'Báo giá 5000000000đ', 'Báo giá 12.000.000.000 VND', 'Thanh toán 12.345.678đ', 'Chi 1.500.000 và 2.000.000', 'Báo giá 1 500 000 đ', 'Báo giá 901.000.000đ', '1.500.000.000đ', '250 000 000 VND', '1 500 000 đ']) {
       expect(holdsContactDetail(title), title).toBe(false);
