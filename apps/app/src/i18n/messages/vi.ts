@@ -24344,6 +24344,7 @@ export const vi = {
       editCycleAria: 'Đổi chu kỳ: {value}',
       cycleNone: 'Chưa gắn chu kỳ',
       editPointsAria: 'Đổi điểm ước lượng: {value}',
+      clearPoints: 'Xóa điểm',
       pointsInvalid: 'Nhập số nguyên từ {min} đến {max}.',
       editLabelsAria: 'Sửa nhãn công việc',
       quickAddPlaceholder: '+ Thêm công việc...',

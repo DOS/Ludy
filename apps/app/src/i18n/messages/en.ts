@@ -24341,6 +24341,7 @@ export const en = {
       editCycleAria: 'Change cycle: {value}',
       cycleNone: 'Backlog (no cycle)',
       editPointsAria: 'Change story points: {value}',
+      clearPoints: 'Clear',
       pointsInvalid: 'Enter a whole number from {min} to {max}.',
       editLabelsAria: 'Edit labels',
       quickAddPlaceholder: '+ Add task...',

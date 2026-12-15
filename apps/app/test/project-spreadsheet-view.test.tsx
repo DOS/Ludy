@@ -69,6 +69,177 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
   };
 });
 
+// Lightweight controlled-state mocks for Base UI Popover and Dialog in FakeDomNode tests.
+vi.mock('@ludy/ui/components/popover', async () => {
+  const React = await import('react');
+  const PopoverCtx = React.createContext<{ open: boolean; setOpen: (next: boolean) => void }>({
+    open: false,
+    setOpen: () => undefined,
+  });
+  return {
+    Popover: ({
+      open: controlledOpen,
+      defaultOpen = false,
+      onOpenChange,
+      children,
+    }: {
+      open?: boolean;
+      defaultOpen?: boolean;
+      onOpenChange?: (next: boolean) => void;
+      children?: ReactNode;
+    }) => {
+      const [uncontrolledOpen, setUncontrolledOpen] = React.useState(defaultOpen);
+      const open = controlledOpen !== undefined ? controlledOpen : uncontrolledOpen;
+      const setOpen = (next: boolean) => {
+        setUncontrolledOpen(next);
+        onOpenChange?.(next);
+      };
+      return React.createElement(PopoverCtx.Provider, { value: { open, setOpen } }, children);
+    },
+    PopoverTrigger: ({
+      render,
+      children,
+      onClick,
+      ...rest
+    }: {
+      render?: React.ReactElement<Record<string, unknown>>;
+      children?: ReactNode;
+      onClick?: (e: React.MouseEvent) => void;
+    } & Record<string, unknown>) => {
+      const { open, setOpen } = React.useContext(PopoverCtx);
+      const handleClick = (e: React.MouseEvent) => {
+        onClick?.(e);
+        setOpen(!open);
+      };
+      if (render && React.isValidElement(render)) {
+        const prevOnClick = render.props.onClick as ((e: React.MouseEvent) => void) | undefined;
+        return React.cloneElement(
+          render,
+          {
+            ...rest,
+            onClick: (e: React.MouseEvent) => {
+              prevOnClick?.(e);
+              handleClick(e);
+            },
+          },
+          children ?? (render.props.children as ReactNode),
+        );
+      }
+      return React.createElement('button', { type: 'button', ...rest, onClick: handleClick }, children);
+    },
+    PopoverContent: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => {
+      const { open } = React.useContext(PopoverCtx);
+      if (!open) return null;
+      return React.createElement('div', { 'data-slot': 'popover-content', ...rest }, children);
+    },
+    PopoverTitle: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) =>
+      React.createElement('div', rest, children),
+  };
+});
+
+vi.mock('@ludy/ui/components/dialog', async () => {
+  const React = await import('react');
+  const DialogCtx = React.createContext<{ open: boolean; setOpen: (next: boolean) => void }>({
+    open: false,
+    setOpen: () => undefined,
+  });
+  return {
+    Dialog: ({
+      open = false,
+      onOpenChange,
+      children,
+    }: {
+      open?: boolean;
+      onOpenChange?: (next: boolean) => void;
+      children?: ReactNode;
+    }) =>
+      React.createElement(
+        DialogCtx.Provider,
+        { value: { open, setOpen: (next: boolean) => onOpenChange?.(next) } },
+        children,
+      ),
+    DialogTrigger: ({
+      render,
+      children,
+      ...rest
+    }: {
+      render?: React.ReactElement<Record<string, unknown>>;
+      children?: ReactNode;
+    } & Record<string, unknown>) => {
+      const { setOpen } = React.useContext(DialogCtx);
+      if (render && React.isValidElement(render)) {
+        return React.cloneElement(
+          render,
+          { ...rest, onClick: () => setOpen(true) },
+          children ?? (render.props.children as ReactNode),
+        );
+      }
+      return React.createElement('button', { type: 'button', ...rest, onClick: () => setOpen(true) }, children);
+    },
+    DialogContent: ({
+      children,
+      closeLabel: _closeLabel,
+      variant: _variant,
+      finalFocus: _finalFocus,
+      ...rest
+    }: {
+      children?: ReactNode;
+      closeLabel?: string;
+      variant?: string;
+      finalFocus?: unknown;
+    } & Record<string, unknown>) => {
+      const { open } = React.useContext(DialogCtx);
+      if (!open) return null;
+      return React.createElement('div', { role: 'dialog', 'data-slot': 'dialog-content', ...rest }, children);
+    },
+    DialogHeader: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) =>
+      React.createElement('div', rest, children),
+    DialogFooter: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) =>
+      React.createElement('div', rest, children),
+    DialogTitle: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) =>
+      React.createElement('h2', rest, children),
+    DialogDescription: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) =>
+      React.createElement('p', rest, children),
+    DialogClose: ({
+      render,
+      children,
+      onClick,
+      ...rest
+    }: {
+      render?: React.ReactElement<Record<string, unknown>>;
+      children?: ReactNode;
+      onClick?: (e: React.MouseEvent) => void;
+    } & Record<string, unknown>) => {
+      const { setOpen } = React.useContext(DialogCtx);
+      const handleClick = (e: React.MouseEvent) => {
+        onClick?.(e);
+        setOpen(false);
+      };
+      if (render && React.isValidElement(render)) {
+        const prevOnClick = render.props.onClick as ((e: React.MouseEvent) => void) | undefined;
+        return React.cloneElement(
+          render,
+          {
+            ...rest,
+            onClick: (e: React.MouseEvent) => {
+              prevOnClick?.(e);
+              handleClick(e);
+            },
+          },
+          children ?? (render.props.children as ReactNode),
+        );
+      }
+      return React.createElement('button', { type: 'button', ...rest, onClick: handleClick }, children);
+    },
+  };
+});
+
+const fakeValueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
+function setFakeInputValue(node: FakeDomNode, nextValue: string): void {
+  fakeValueSetter.call(node, nextValue);
+  node.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
+}
+
 const bootstrapDom = createScopedDomHarness();
 bootstrapDom.installScopedDom();
 (globalThis.document as unknown as Record<string, unknown>).oninput = null;
@@ -800,10 +971,9 @@ describe('Wave 19C Slice 2: ProjectSpreadsheetView SSR & mounted DOM (#8919)', (
     const titleInput = container.querySelector(`[data-testid="spreadsheet-title-input-${blockedTask.id}"]`)!;
     expect(titleInput).not.toBeNull();
     await act(async () => {
-      titleInput.value = 'Nhiệm vụ đã đổi tên';
-      titleInput.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
+      setFakeInputValue(titleInput, 'Nhiệm vụ đã đổi tên');
     });
-    const titleForm = titleInput.parentNode!;
+    const titleForm = titleInput.closest('form')!;
     await act(async () => {
       titleForm.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
     });
@@ -844,10 +1014,9 @@ describe('Wave 19C Slice 2: ProjectSpreadsheetView SSR & mounted DOM (#8919)', (
     const quickInput = container.querySelector('[data-testid="spreadsheet-quick-add-input"]')!;
     expect(quickInput).not.toBeNull();
     await act(async () => {
-      quickInput.value = 'Công việc tạo nhanh từ bảng';
-      quickInput.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
+      setFakeInputValue(quickInput, 'Công việc tạo nhanh từ bảng');
     });
-    const quickForm = container.querySelector('[data-testid="spreadsheet-quick-add-row"] form')!;
+    const quickForm = quickInput.closest('form')!;
     await act(async () => {
       quickForm.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
     });

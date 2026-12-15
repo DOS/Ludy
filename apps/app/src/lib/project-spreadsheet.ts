@@ -703,19 +703,12 @@ export function buildSpreadsheetGroups(
 
   const sortedAll = sortSpreadsheetTasks(visibleTasks, opts.sort, opts.sortContext);
 
-  const rawGroups = groupTasksByField(sortedAll, opts.groupBy, {
+  const groups = groupTasksByField(sortedAll, opts.groupBy, {
     ...opts.groupingContext,
     includeCancelled: opts.includeCancelled,
     showEmptyCols: opts.showEmptyCols,
     showCompleted: opts.showCompleted,
   });
-
-  const groups = opts.sort
-    ? rawGroups.map((bucket) => ({
-        ...bucket,
-        tasks: sortSpreadsheetTasks(bucket.tasks, opts.sort, opts.sortContext),
-      }))
-    : rawGroups;
 
   return { visibleTasks: sortedAll, groups };
 }

@@ -1128,6 +1128,19 @@ export function ProjectDetailView({
     ) {
       setLastWorkView(restoredView);
     }
+    if (typeof window !== 'undefined' && typeof window.history?.replaceState === 'function' && window.location?.href) {
+      try {
+        const url = new URL(window.location.href);
+        if (restoredView === 'board') {
+          url.searchParams.delete('view');
+        } else {
+          url.searchParams.set('view', restoredView);
+        }
+        window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
+      } catch {
+        // Ignore invalid synthetic test URLs.
+      }
+    }
     setPriorityFilters(nextPriorities);
     setIssueTypeFilters(nextIssueTypes);
     setLabelFilters([...nextLabelIds]);
@@ -2112,9 +2125,14 @@ export function ProjectDetailView({
     });
     downloadProjectTasksCsv(projectCsvFilename(project.name), csv);
   };
-  const activeSavedViewId =
-    selectedSavedViewId !== null && projectSavedViews.some((saved) => saved.id === selectedSavedViewId)
-      ? selectedSavedViewId
+  const activeSavedView =
+    selectedSavedViewId !== null
+      ? (projectSavedViews.find((saved) => saved.id === selectedSavedViewId) ?? null)
+      : null;
+  const activeSavedViewId = activeSavedView ? activeSavedView.id : null;
+  const toolbarActiveSavedViewId =
+    activeSavedView && activeSavedView.viewMode === toProjectSavedViewMode(view)
+      ? activeSavedView.id
       : null;
 
   return (
@@ -2637,7 +2655,7 @@ export function ProjectDetailView({
             search={bar.search}
             onSearchChange={(nextSearch) => setBar((prev) => ({ ...prev, search: nextSearch }))}
             savedViews={projectSavedViews}
-            activeSavedViewId={activeSavedViewId}
+            activeSavedViewId={toolbarActiveSavedViewId}
             onSelectSavedView={(saved) => {
               if (!saved) {
                 const restored = resolveSavedViewDeselectState(preSavedViewSnapshotRef.current, view, {

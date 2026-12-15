@@ -185,7 +185,7 @@ function InlineSpreadsheetTitleCell({
   const skipBlurRef = useRef(false);
   const editable = canEdit && !task.checkedOut;
   const displayTitle = taskTitleText(task);
-  const hiddenWarning = editing ? taskTitleHidden(task) : null;
+  const hiddenWarning = editing ? taskTitleHidden({ title: draft, tainted: task.tainted }) : null;
 
   const updateTitle = useMutation(
     orpc.tasks.update.mutationOptions({
@@ -295,6 +295,11 @@ function InlineSpreadsheetTitleCell({
           className="inline-flex min-w-0 flex-1 items-center gap-1.5 px-1.5 text-xs font-medium text-foreground"
         >
           <span className="truncate">{displayTitle}</span>
+          {task.tainted && (
+            <Badge variant="outline" className="h-4.5 shrink-0 px-1 text-xs">
+              AI
+            </Badge>
+          )}
           {task.checkedOut && (
             <Badge variant="secondary" className="h-4.5 shrink-0 px-1 text-xs" data-testid={`spreadsheet-checked-out-${task.id}`}>
               {t('spreadsheet.checkedOutBadge')}
@@ -791,7 +796,7 @@ function InlineSpreadsheetPointsCell({
                   onSetTaskPoints(task.id, null);
                 }}
               >
-                {t('inlineMeta.clearDue')}
+                {t('spreadsheet.clearPoints')}
               </Button>
             )}
             <Button type="submit" size="sm" className="ml-auto min-h-11 text-xs md:min-h-7">
@@ -1605,7 +1610,7 @@ export function ProjectSpreadsheetView({
             data-grid-row={rowIndex}
             data-grid-col={colIdx++}
             tabIndex={-1}
-            className="w-11 px-1 py-1 align-middle"
+            className="w-11 px-1 py-1 align-middle focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:outline-none"
           >
             <button
               type="button"
@@ -1648,7 +1653,7 @@ export function ProjectSpreadsheetView({
               data-col-id={col.id}
               tabIndex={-1}
               className={cn(
-                'px-2.5 py-1.5 align-middle whitespace-nowrap',
+                'px-2.5 py-1.5 align-middle whitespace-nowrap focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:outline-none',
                 col.numeric && 'text-right tabular-nums',
                 isTitle &&
                   cn(
