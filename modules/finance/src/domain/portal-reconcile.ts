@@ -722,7 +722,7 @@ export function reconcilePortalList(
     items: filteredItems,
     summary: {
       portalInvoices: portalInvoicesCount,
-      matched: count('matched'),
+      matched: filteredItems.filter((i) => i.outcome === 'matched' && i.portal !== null).length,
       unvaluedCount: count('unvalued'),
       inInbox: count('in_inbox'),
       amountMismatch: count('amount_mismatch'),
