@@ -459,8 +459,8 @@ function joinOneChain(chain: string, text: string, offset: number): string {
     return chain;
   }
 }
-// What a mobile or landline number written with its trunk 0 or with the country code starts like: 03 to 09, the old 012 to 019, an area code 021 to 029 (not 00, 01x below 012 or 020, which no number has), or 84.
-const STARTS_LIKE_PHONE = /^(?:0(?:[3-9]|1[2-9]|2[1-9])|84)/;
+// What a mobile or landline number written with its trunk 0 or with the country code starts like: 03 to 09, the old 012 to 019, an area code 021 to 029 or 0203 to 0209 (not 00, 01x below 012 or 0200 to 0202, which no number has), or 84.
+const STARTS_LIKE_PHONE = /^(?:0(?:[3-9]|1[2-9]|2[1-9]|20[3-9])|84)/;
 // (#9099, PO review) Digits glued in front of a chain's first group hide it from joinOneChain, whose windows start at a group that starts with 0 or 84: 70912/345/678, Zalo: 1-0912/345/678, Zalo em 5-0912,345,678. A chain is therefore also
 // looked at from behind one or two glued digits (when what is left has 4 to 5 digits in its first group and starts like a phone number) and from behind a one or two digit group joined by a dot or a dash. Pre-existing in ASCII; a digit of another script becomes one of these.
 function joinPhoneChains(text: string): string {
