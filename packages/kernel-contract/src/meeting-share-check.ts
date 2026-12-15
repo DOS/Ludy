@@ -7,7 +7,7 @@
 // index that names a line, no line twice, at most SHARE_CHECK_FLAGS_MAX) and shows the line from the published rows next to a fixed label, so there is no word of the model's to hold an invented link or contact.
 // An answer that fails any check is one failure ("Vy chưa kiểm tra được"), never "nothing found". Nothing is stored (the run's result row holds counts only) and nothing is sent: the recorder decides.
 import { z } from 'zod';
-import { holdsContactDetail } from './contact-detail.ts';
+import { factFlat, factsHeldBack } from './meeting-fact-guard.ts';
 import { zBriefStatus } from './meeting-brief.ts';
 import { zId } from './schemas.ts';
 
@@ -95,16 +95,8 @@ export const zShareCheckStarted = z.strictObject({
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------
 
 // A line on one line, no control or format character, cut so that it is at most SHARE_CHECK_LINE_CHARS UTF-16 units long (the unit `z.string().max()` counts; an emoji is two), never between the two halves of a surrogate
-// pair, with an ellipsis when cut.
-export function shareCheckFlat(value: string): string {
-  const flat = value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\s]+/gu, ' ').trim();
-  if (flat.length <= SHARE_CHECK_LINE_CHARS) return flat;
-  let end = SHARE_CHECK_LINE_CHARS - 1;
-  const last = flat.charCodeAt(end - 1);
-  // A high surrogate at the end of the cut has lost its low half: leave it out.
-  if (last >= 0xd800 && last <= 0xdbff) end -= 1;
-  return `${flat.slice(0, end).trimEnd()}\u2026`;
-}
+// pair, with an ellipsis when cut (the shared guard's cut).
+export const shareCheckFlat = (value: string): string => factFlat(value, SHARE_CHECK_LINE_CHARS, true);
 
 // The sentences of one paragraph, as written (not flattened, not cut): a sentence end followed by a space starts a new one. A scan, no pattern with a repeated class at its end.
 function rawSentencesOf(paragraph: string): string[] {
@@ -130,69 +122,36 @@ export function shareCheckSentences(summary: string): string[] {
     .filter((text) => text !== '');
 }
 
-// The text as stored and as it would be sent (flattened, NFKC): a contact detail that only shows once the text is flattened is found before the line is given to the model.
-const holdsContact = (text: string): boolean => holdsContactDetail(text) || holdsContactDetail(text.normalize('NFKC'));
-
-// The text as stored and as it would be sent (flattened, NFKC), joined by a space and by nothing: a number split by a sentence end or a line break ("SĐT: 090. 1234567", "0901" then a new line "234567") shows
-// when the pieces are read together.
-const holdsContactJoined = (a: string, b: string): boolean => holdsContact(`${a} ${b}`) || holdsContact(`${a}${b}`);
-
-/**
- * The summary sentences that may be given, and how many were kept out. A contact detail that a split hides is found before the split is cut or given: a sentence is kept out when it holds one, when it makes one with
- * the sentence before it or after it (read together, with a space and with none), or when the paragraph it is in holds one as a whole (then every sentence of that paragraph goes). Each sentence is read as written,
- * before the cut at SHARE_CHECK_LINE_CHARS. Pure.
- */
-function summaryLines(summary: string): { texts: string[]; skipped: number } {
-  const sentences: Array<{ raw: string; paragraph: number }> = [];
-  const paragraphs = summary.split(/\r?\n/u);
-  paragraphs.forEach((paragraph, index) => {
-    for (const raw of rawSentencesOf(paragraph)) if (shareCheckFlat(raw) !== '') sentences.push({ raw, paragraph: index });
-  });
-  const heldByParagraph = new Set(paragraphs.flatMap((paragraph, index) => (holdsContact(paragraph) ? [index] : [])));
-  const texts: string[] = [];
-  let skipped = 0;
-  sentences.forEach((sentence, i) => {
-    const before = sentences[i - 1];
-    const after = sentences[i + 1];
-    const hidden =
-      holdsContact(sentence.raw) ||
-      heldByParagraph.has(sentence.paragraph) ||
-      (before !== undefined && holdsContactJoined(before.raw, sentence.raw)) ||
-      (after !== undefined && holdsContactJoined(sentence.raw, after.raw));
-    if (hidden) skipped += 1;
-    else texts.push(sentence.raw);
-  });
-  return { texts, skipped };
-}
-
 /**
  * The lines Vy is given from the published minutes, numbered from 1: the summary sentences, then the decisions, then the action item titles, each on one line. A line that holds a contact detail (a phone number, an
- * address or a link, read as stored and flattened) is never given to the model: it is counted in `skipped`, and the recorder is told to read those lines. At most SHARE_CHECK_LINES_MAX lines are kept; `more` says there
- * were more. Pure.
+ * address or a link, read as stored and flattened) is never given to the model, nor is one that makes a contact detail with a neighbour (a number or an address broken over lines or sentences, read together with a
+ * space and with none) or whose paragraph holds one as a whole: the shared guard `factsHeldBack` decides, over the sentences as written, before the cut at SHARE_CHECK_LINE_CHARS. Such a line is counted in `skipped`,
+ * and the recorder is told to read those lines. At most SHARE_CHECK_LINES_MAX lines are kept; `more` says there were more. Pure.
  */
 export function shareCheckLines(source: { summary: string; decisions: readonly string[]; items: readonly string[] }): { lines: ShareCheckLine[]; skipped: number; more: boolean } {
+  const entries: Array<{ kind: ShareCheckKind; raw: string; paragraph: number }> = [];
+  source.summary.split(/\r?\n/u).forEach((paragraph, index) => {
+    for (const raw of rawSentencesOf(paragraph)) entries.push({ kind: 'summary', raw, paragraph: index });
+  });
+  for (const raw of source.decisions) entries.push({ kind: 'decision', raw, paragraph: -1 });
+  for (const raw of source.items) entries.push({ kind: 'item', raw, paragraph: -1 });
+  const written = entries.filter((entry) => shareCheckFlat(entry.raw) !== '');
+  const held = factsHeldBack(
+    written.map((entry) => entry.raw),
+    {},
+    { paragraphs: written.map((entry) => entry.paragraph), failClosedNeighbours: written.map((entry) => entry.kind === 'summary') },
+  );
   const lines: ShareCheckLine[] = [];
   let skipped = 0;
   let more = false;
-  const take = (kind: ShareCheckKind, texts: readonly string[]): void => {
-    for (const raw of texts) {
-      const text = shareCheckFlat(raw);
-      if (text === '') continue;
-      if (holdsContact(text) || holdsContact(raw)) {
-        skipped += 1;
-        continue;
-      }
-      if (lines.length >= SHARE_CHECK_LINES_MAX) {
-        more = true;
-        continue;
-      }
-      lines.push({ n: lines.length + 1, kind, text });
+  written.forEach((entry, index) => {
+    if (held[index] === true) {
+      skipped += 1;
+    } else if (lines.length >= SHARE_CHECK_LINES_MAX) {
+      more = true;
+    } else {
+      lines.push({ n: lines.length + 1, kind: entry.kind, text: shareCheckFlat(entry.raw) });
     }
-  };
-  const summary = summaryLines(source.summary);
-  skipped += summary.skipped;
-  take('summary', summary.texts);
-  take('decision', source.decisions);
-  take('item', source.items);
+  });
   return { lines, skipped: Math.min(skipped, SHARE_CHECK_SKIPPED_MAX), more };
 }
