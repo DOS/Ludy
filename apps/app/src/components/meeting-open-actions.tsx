@@ -16,6 +16,7 @@ import {
   type OpenActionItemRow,
   type OpenActionItemsInput,
   type OpenActionOwnerScope,
+  type OpenFocusAsk,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -25,6 +26,7 @@ import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { DateInput, hasInvalidDate } from './date-input.tsx';
 import { MeetingAsk } from './meeting-ask.tsx';
+import { MeetingOpenFocus } from './meeting-open-focus.tsx';
 import { memberLabel } from './meeting-results.tsx';
 import { Empty, ErrorText, ListSkeleton, LoadError } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -59,9 +61,9 @@ export function canTurnNext(input: { hasMore: boolean; isPlaceholderData: boolea
   return input.hasMore && !input.isPlaceholderData;
 }
 
-export function openActionsInput(filters: OpenActionsFilters, page: number): OpenActionItemsInput {
+// The filters of the tab as the read takes them, with no paging: the list reads a page of them, and "what to do first" picks among the first rows of the same list.
+export function openActionsFilterInput(filters: OpenActionsFilters): OpenFocusAsk {
   const q = filters.q.trim();
-  const offset = page * OPEN_ACTIONS_PAGE_DEFAULT;
   return {
     ...(filters.ownerScope !== 'all' ? { ownerScope: filters.ownerScope } : {}),
     ...(filters.overdueOnly ? { overdueOnly: true } : {}),
@@ -69,6 +71,13 @@ export function openActionsInput(filters: OpenActionsFilters, page: number): Ope
     ...(filters.dealId !== '' ? { dealId: filters.dealId } : {}),
     ...(filters.projectId !== '' ? { projectId: filters.projectId } : {}),
     ...(q !== '' ? { q } : {}),
+  };
+}
+
+export function openActionsInput(filters: OpenActionsFilters, page: number): OpenActionItemsInput {
+  const offset = page * OPEN_ACTIONS_PAGE_DEFAULT;
+  return {
+    ...openActionsFilterInput(filters),
     limit: OPEN_ACTIONS_PAGE_DEFAULT,
     ...(offset > 0 ? { offset } : {}),
   };
@@ -585,6 +594,8 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
   };
 
   const showAiToggle = ai.status !== 'off';
+  // The click of "what to do first" reads the first rows of the list with these filters; a result belongs to the filters it was made with, so it is dropped (the component remounts) when they change.
+  const focusAsk = openActionsFilterInput(filters);
 
   return (
     <section className="space-y-4" aria-labelledby="open-actions-title" data-testid="meeting-open-actions">
@@ -623,6 +634,8 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
           )}
         </div>
       )}
+
+      {data && !query.error && data.rows.length > 0 && <MeetingOpenFocus key={JSON.stringify(focusAsk)} slug={slug} ask={focusAsk} />}
 
       {showAiToggle && askOpen && (
         <div id="open-actions-ask-panel" className="rounded-lg border border-border bg-card p-4" data-testid="open-actions-ask-panel">
