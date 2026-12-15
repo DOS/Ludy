@@ -511,7 +511,9 @@ SUITE('email campaign analytics and opt-in click tracking E8 (#545)', () => {
     );
 
     const primaryUrl = 'https://ludy.vn/pricing?plan=sme&utm_source=email';
+    const expectedPrimaryUrl = 'https://ludy.vn/pricing?plan=sme&utm_source=email&utm_medium=email&utm_campaign=tracked-campaign';
     const promoUrl = 'https://ludy.vn/docs/guide';
+    const expectedPromoUrl = 'https://ludy.vn/docs/guide?utm_source=ludy_email&utm_medium=email&utm_campaign=tracked-campaign';
     const camp = await api.execute<EmailCampaign>(
       'email.campaign.create',
       {
@@ -578,18 +580,18 @@ SUITE('email campaign analytics and opt-in click tracking E8 (#545)', () => {
       headers: humanHeaders,
     });
     expect(res1.status).toBe(302);
-    expect(res1.headers.get('location')).toBe(primaryUrl);
+    expect(res1.headers.get('location')).toBe(expectedPrimaryUrl);
     for (const [k, v] of Object.entries(EMAIL_CLICK_HEADERS)) {
       expect(res1.headers.get(k)).toBe(v);
     }
 
     const res2 = await app.request(`/-/c/${firstToken}`, { headers: zaloInAppHeaders });
     expect(res2.status).toBe(302);
-    expect(res2.headers.get('location')).toBe(primaryUrl);
+    expect(res2.headers.get('location')).toBe(expectedPrimaryUrl);
 
     const resPromo = await app.request(`/-/c/${secondToken}`, { headers: humanHeaders });
     expect(resPromo.status).toBe(302);
-    expect(resPromo.headers.get('location')).toBe(promoUrl);
+    expect(resPromo.headers.get('location')).toBe(expectedPromoUrl);
 
     // Mail scanners, preview fetchers, and missing UA still receive a safe 302 redirect, without inflating click counts (#8199, C5).
     for (const botUa of [
@@ -605,7 +607,7 @@ SUITE('email campaign analytics and opt-in click tracking E8 (#545)', () => {
         botUa !== undefined ? { headers: { 'user-agent': botUa } } : undefined,
       );
       expect(botRes.status).toBe(302);
-      expect(botRes.headers.get('location')).toBe(primaryUrl);
+      expect(botRes.headers.get('location')).toBe(expectedPrimaryUrl);
     }
 
     // MAC-tampered, non-canonical trailing Base64URL, garbage, unsubscribe token on /-/c/, unknown linkId, and forged arbitrary URL token -> 404.
@@ -650,9 +652,9 @@ SUITE('email campaign analytics and opt-in click tracking E8 (#545)', () => {
     expect(analytics1.clickTrackingEnabled).toBe(true);
     expect(analytics1.totalClicks).toBe(3);
     expect(analytics1.links).toHaveLength(2);
-    expect(analytics1.links.find((l) => l.targetUrl === primaryUrl)?.clickCount).toBe(2);
-    expect(analytics1.links.find((l) => l.targetUrl === primaryUrl)?.lastClickedAt).not.toBeNull();
-    expect(analytics1.links.find((l) => l.targetUrl === promoUrl)?.clickCount).toBe(1);
+    expect(analytics1.links.find((l) => l.targetUrl === expectedPrimaryUrl)?.clickCount).toBe(2);
+    expect(analytics1.links.find((l) => l.targetUrl === expectedPrimaryUrl)?.lastClickedAt).not.toBeNull();
+    expect(analytics1.links.find((l) => l.targetUrl === expectedPromoUrl)?.clickCount).toBe(1);
 
     // When email app is turned off, /-/c/:token returns opaque 404 and increments zero clicks.
     await api.execute('kernel.org.set_app', { module: 'email', enabled: false }, { actor: asUser(owner.userId), orgId: owner.orgId });
@@ -671,7 +673,7 @@ SUITE('email campaign analytics and opt-in click tracking E8 (#545)', () => {
     await api.execute('email.marketing_setting.update', { clickTrackingEnabled: false }, { actor: asUser(owner.userId), orgId: owner.orgId });
     const resPaused = await app.request(`/-/c/${firstToken}`);
     expect(resPaused.status).toBe(302);
-    expect(resPaused.headers.get('location')).toBe(primaryUrl);
+    expect(resPaused.headers.get('location')).toBe(expectedPrimaryUrl);
 
     const analyticsAfterOff = await api.query<EmailCampaignAnalytics>('email.campaign.analytics', { id: camp.id }, { actor: asUser(owner.userId), orgId: owner.orgId });
     expect(analyticsAfterOff.clickTrackingEnabled).toBe(false);
@@ -682,7 +684,7 @@ SUITE('email campaign analytics and opt-in click tracking E8 (#545)', () => {
     const { app: rotatedApp } = buildHttpAndKeyRing({ key: nextKey, prevKey: currentKey });
     const rotatedRes = await rotatedApp.request(`/-/c/${firstToken}`, { headers: humanHeaders });
     expect(rotatedRes.status).toBe(302);
-    expect(rotatedRes.headers.get('location')).toBe(primaryUrl);
+    expect(rotatedRes.headers.get('location')).toBe(expectedPrimaryUrl);
 
     const analyticsRotated = await api.query<EmailCampaignAnalytics>('email.campaign.analytics', { id: camp.id }, { actor: asUser(owner.userId), orgId: owner.orgId });
     expect(analyticsRotated.totalClicks).toBe(4);
@@ -798,7 +800,9 @@ SUITE('email campaign analytics and opt-in click tracking E8 (#545)', () => {
     expect(revMails[0]!.text).toContain(`https://api.ludy-test.example/-/c/${revMatch![1]!}`);
     const revClickRes = await rotatedApp.request(`/-/c/${revMatch![1]!}`, { headers: humanHeaders });
     expect(revClickRes.status).toBe(302);
-    expect(revClickRes.headers.get('location')).toBe(revUrl);
+    expect(revClickRes.headers.get('location')).toBe(
+      'https://ludy.vn/promo/rev1?utm_source=ludy_email&utm_medium=email&utm_campaign=revision-pin-campaign',
+    );
     const revAnalytics = await api.query<EmailCampaignAnalytics>('email.campaign.analytics', { id: revCamp.id }, { actor: asUser(queuedToggleOrg.userId), orgId: queuedToggleOrg.orgId });
     expect(revAnalytics.totalClicks).toBe(1);
     expect(revAnalytics.links[0]?.revision).toBe(1);

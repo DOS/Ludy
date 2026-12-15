@@ -306,6 +306,7 @@ export * from './ads-manage.ts';
 export * from './email.ts';
 export * from './email-lint.ts';
 export * from './email-text.ts';
+export * from './email-utm.ts';
 export * from './manifest.ts';
 export * from './apps.ts';
 export * from './screens.ts';

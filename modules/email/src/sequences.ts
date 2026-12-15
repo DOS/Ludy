@@ -47,9 +47,14 @@ import {
   type CampaignRenderContextResult,
 } from './campaigns.ts';
 import {
+  isDefaultUtmConfig,
+  normalizeAndValidateUtmConfig,
   normalizeCampaignSubject,
+  normalizeUtmParam,
   renderEmailTemplate,
+  resolveSequenceUtmParams,
   sampleMergeFields,
+  slugifyUtmParam,
   type MarketingFooterContext,
 } from './domain/index.ts';
 import { emailManifest } from './manifest.ts';
@@ -100,6 +105,11 @@ export function computeSequenceContentHash(input: {
   triggerKind: EmailSequenceTriggerKind;
   stopOnReply: boolean;
   stopOnUnsubscribe: boolean;
+  utmEnabled?: boolean;
+  utmSource?: string | null;
+  utmMedium?: string | null;
+  utmCampaign?: string | null;
+  utmContent?: string | null;
   steps: ReadonlyArray<{
     stepOrder: number;
     delayHours: number;
@@ -121,17 +131,42 @@ export function computeSequenceContentHash(input: {
       blocks: s.blocks,
       contentHash: s.contentHash,
     }));
-  return createHash('sha256')
-    .update(
-      JSON.stringify({
-        topicId: input.topicId,
-        triggerKind: input.triggerKind,
-        stopOnReply: input.stopOnReply,
-        stopOnUnsubscribe: input.stopOnUnsubscribe,
-        steps: ordered,
-      }),
-    )
-    .digest('hex');
+  const basePayload = {
+    topicId: input.topicId,
+    triggerKind: input.triggerKind,
+    stopOnReply: input.stopOnReply,
+    stopOnUnsubscribe: input.stopOnUnsubscribe,
+    steps: ordered,
+  };
+  const payload = isDefaultUtmConfig(input)
+    ? basePayload
+    : {
+        ...basePayload,
+        utmEnabled: input.utmEnabled ?? true,
+        utmSource: normalizeUtmParam(input.utmSource),
+        utmMedium: normalizeUtmParam(input.utmMedium),
+        utmCampaign: normalizeUtmParam(input.utmCampaign),
+        utmContent: normalizeUtmParam(input.utmContent),
+      };
+  return createHash('sha256').update(JSON.stringify(payload)).digest('hex');
+}
+
+function requireValidSequenceUtmConfig(input: {
+  utmEnabled?: boolean | undefined;
+  utmSource?: string | null | undefined;
+  utmMedium?: string | null | undefined;
+  utmCampaign?: string | null | undefined;
+  utmContent?: string | null | undefined;
+}) {
+  const res = normalizeAndValidateUtmConfig(input);
+  if (!res.ok) {
+    throw new DomainError(
+      'VALIDATION',
+      422,
+      `Tham số ${res.field} chỉ chấp nhận chữ cái ASCII, chữ số, dấu gạch ngang, gạch dưới hoặc dấu chấm (tối đa 120 ký tự)`,
+    );
+  }
+  return res.value;
 }
 
 function normalizeAndValidateSteps(stepsInput: readonly EmailSequenceStepInput[]): Array<{
@@ -270,6 +305,11 @@ interface SequenceHeaderRow {
   status: EmailSequenceStatus;
   stop_on_reply: boolean;
   stop_on_unsubscribe: boolean;
+  utm_enabled: boolean;
+  utm_source: string | null;
+  utm_medium: string | null;
+  utm_campaign: string | null;
+  utm_content: string | null;
   approved_content_hash: string | null;
   approved_by: string | null;
   approved_at: Date | null;
@@ -322,6 +362,11 @@ async function loadSequenceDetail(
       's.status',
       's.stop_on_reply',
       's.stop_on_unsubscribe',
+      's.utm_enabled',
+      's.utm_source',
+      's.utm_medium',
+      's.utm_campaign',
+      's.utm_content',
       's.approved_content_hash',
       's.approved_by',
       's.approved_at',
@@ -362,6 +407,11 @@ async function loadSequenceDetail(
     triggerKind: row.trigger_kind,
     stopOnReply: row.stop_on_reply,
     stopOnUnsubscribe: row.stop_on_unsubscribe,
+    utmEnabled: row.utm_enabled,
+    utmSource: row.utm_source,
+    utmMedium: row.utm_medium,
+    utmCampaign: row.utm_campaign,
+    utmContent: row.utm_content,
     steps,
   });
 
@@ -434,6 +484,11 @@ async function loadSequenceDetail(
     status: row.status,
     stopOnReply: row.stop_on_reply,
     stopOnUnsubscribe: row.stop_on_unsubscribe,
+    utmEnabled: row.utm_enabled,
+    utmSource: row.utm_source,
+    utmMedium: row.utm_medium,
+    utmCampaign: row.utm_campaign,
+    utmContent: row.utm_content,
     currentContentHash,
     approvedContentHash: row.approved_content_hash,
     approvedBy: row.approved_by,
@@ -471,6 +526,11 @@ export const emailSequenceList = defineQuery({
         's.status',
         's.stop_on_reply',
         's.stop_on_unsubscribe',
+        's.utm_enabled',
+        's.utm_source',
+        's.utm_medium',
+        's.utm_campaign',
+        's.utm_content',
         's.approved_content_hash',
         's.approved_by',
         's.approved_at',
@@ -540,6 +600,11 @@ export const emailSequenceList = defineQuery({
         triggerKind: row.trigger_kind,
         stopOnReply: row.stop_on_reply,
         stopOnUnsubscribe: row.stop_on_unsubscribe,
+        utmEnabled: row.utm_enabled,
+        utmSource: row.utm_source,
+        utmMedium: row.utm_medium,
+        utmCampaign: row.utm_campaign,
+        utmContent: row.utm_content,
         steps,
       });
       return {
@@ -551,6 +616,11 @@ export const emailSequenceList = defineQuery({
         status: row.status,
         stopOnReply: row.stop_on_reply,
         stopOnUnsubscribe: row.stop_on_unsubscribe,
+        utmEnabled: row.utm_enabled,
+        utmSource: row.utm_source,
+        utmMedium: row.utm_medium,
+        utmCampaign: row.utm_campaign,
+        utmContent: row.utm_content,
         currentContentHash,
         approvedContentHash: row.approved_content_hash,
         approvedBy: row.approved_by,
@@ -597,6 +667,11 @@ export const emailSequenceCreate = defineCommand({
       'status',
       'stop_on_reply',
       'stop_on_unsubscribe',
+      'utm_enabled',
+      'utm_source',
+      'utm_medium',
+      'utm_campaign',
+      'utm_content',
       'ai_drafted',
       'created_by',
       'updated_by',
@@ -618,6 +693,7 @@ export const emailSequenceCreate = defineCommand({
     }
     await ensureActiveTopic(ctx, input.topicId);
     const steps = normalizeAndValidateSteps(input.steps);
+    const utm = requireValidSequenceUtmConfig(input);
     const actorUserId = ctx.actor.userId;
 
     const inserted = await ctx.trx
@@ -630,6 +706,11 @@ export const emailSequenceCreate = defineCommand({
         status: 'draft',
         stop_on_reply: input.stopOnReply,
         stop_on_unsubscribe: input.stopOnUnsubscribe,
+        utm_enabled: utm.utmEnabled,
+        utm_source: utm.utmSource,
+        utm_medium: utm.utmMedium,
+        utm_campaign: utm.utmCampaign,
+        utm_content: utm.utmContent,
         approved_content_hash: null,
         approved_by: null,
         approved_at: null,
@@ -681,6 +762,11 @@ export const emailSequenceUpdate = defineCommand({
       'status',
       'stop_on_reply',
       'stop_on_unsubscribe',
+      'utm_enabled',
+      'utm_source',
+      'utm_medium',
+      'utm_campaign',
+      'utm_content',
       'approved_content_hash',
       'approved_by',
       'approved_at',
@@ -714,6 +800,11 @@ export const emailSequenceUpdate = defineCommand({
         'status',
         'stop_on_reply',
         'stop_on_unsubscribe',
+        'utm_enabled',
+        'utm_source',
+        'utm_medium',
+        'utm_campaign',
+        'utm_content',
         'approved_content_hash',
         'ai_drafted',
       ])
@@ -731,12 +822,31 @@ export const emailSequenceUpdate = defineCommand({
       await ensureActiveTopic(ctx, input.topicId);
     }
 
+    const nextName = input.name !== undefined ? input.name.trim() : existing.name;
+    const utm = requireValidSequenceUtmConfig({
+      utmEnabled: input.utmEnabled !== undefined ? input.utmEnabled : existing.utm_enabled,
+      utmSource: input.utmSource !== undefined ? input.utmSource : existing.utm_source,
+      utmMedium: input.utmMedium !== undefined ? input.utmMedium : existing.utm_medium,
+      utmCampaign: input.utmCampaign !== undefined ? input.utmCampaign : existing.utm_campaign,
+      utmContent: input.utmContent !== undefined ? input.utmContent : existing.utm_content,
+    });
+    const utmChanged =
+      utm.utmEnabled !== existing.utm_enabled ||
+      utm.utmSource !== existing.utm_source ||
+      utm.utmMedium !== existing.utm_medium ||
+      utm.utmCampaign !== existing.utm_campaign ||
+      utm.utmContent !== existing.utm_content ||
+      (utm.utmEnabled &&
+        utm.utmCampaign === null &&
+        slugifyUtmParam(nextName, 'sequence') !== slugifyUtmParam(existing.name, 'sequence'));
+
     const normalizedSteps = input.steps ? normalizeAndValidateSteps(input.steps) : null;
     const behaviorOrStepsChanged =
       normalizedSteps !== null ||
       nextTopicId !== existing.topic_id ||
       (input.stopOnReply !== undefined && input.stopOnReply !== existing.stop_on_reply) ||
-      (input.stopOnUnsubscribe !== undefined && input.stopOnUnsubscribe !== existing.stop_on_unsubscribe);
+      (input.stopOnUnsubscribe !== undefined && input.stopOnUnsubscribe !== existing.stop_on_unsubscribe) ||
+      utmChanged;
 
     const resetApproval = behaviorOrStepsChanged && (existing.status !== 'draft' || existing.approved_content_hash !== null);
     if ((existing.status === 'active' || existing.status === 'paused') && ctx.role !== 'owner' && ctx.role !== 'admin') {
@@ -750,10 +860,15 @@ export const emailSequenceUpdate = defineCommand({
     await ctx.trx
       .updateTable('ludy_email.sequence')
       .set({
-        name: input.name !== undefined ? input.name.trim() : existing.name,
+        name: nextName,
         topic_id: nextTopicId,
         stop_on_reply: input.stopOnReply ?? existing.stop_on_reply,
         stop_on_unsubscribe: input.stopOnUnsubscribe ?? existing.stop_on_unsubscribe,
+        utm_enabled: utm.utmEnabled,
+        utm_source: utm.utmSource,
+        utm_medium: utm.utmMedium,
+        utm_campaign: utm.utmCampaign,
+        utm_content: utm.utmContent,
         ai_drafted: input.aiDrafted !== undefined ? input.aiDrafted : existing.ai_drafted,
         ...(resetApproval
           ? {
@@ -1255,6 +1370,11 @@ export const emailSequenceDispatchEnrollment = defineCommand({
         'status',
         'stop_on_reply',
         'stop_on_unsubscribe',
+        'utm_enabled',
+        'utm_source',
+        'utm_medium',
+        'utm_campaign',
+        'utm_content',
         'approved_content_hash',
       ])
       .where('org_id', '=', ctx.orgId)
@@ -1279,6 +1399,11 @@ export const emailSequenceDispatchEnrollment = defineCommand({
       triggerKind: sequence.trigger_kind,
       stopOnReply: sequence.stop_on_reply,
       stopOnUnsubscribe: sequence.stop_on_unsubscribe,
+      utmEnabled: sequence.utm_enabled,
+      utmSource: sequence.utm_source,
+      utmMedium: sequence.utm_medium,
+      utmCampaign: sequence.utm_campaign,
+      utmContent: sequence.utm_content,
       steps,
     });
     if (currentHash !== sequence.approved_content_hash) {
@@ -1538,11 +1663,17 @@ export const emailSequenceRenderContext = defineQuery({
       .innerJoin('ludy_email.topic as tp', (j) => j.onRef('tp.org_id', '=', 's.org_id').onRef('tp.id', '=', 's.topic_id'))
       .select([
         's.id',
+        's.name',
         's.status',
         's.topic_id',
         's.trigger_kind',
         's.stop_on_reply',
         's.stop_on_unsubscribe',
+        's.utm_enabled',
+        's.utm_source',
+        's.utm_medium',
+        's.utm_campaign',
+        's.utm_content',
         's.approved_content_hash',
         'tp.name as topic_name',
         'tp.archived_at as topic_archived_at',
@@ -1577,6 +1708,11 @@ export const emailSequenceRenderContext = defineQuery({
       triggerKind: seq.trigger_kind,
       stopOnReply: seq.stop_on_reply,
       stopOnUnsubscribe: seq.stop_on_unsubscribe,
+      utmEnabled: seq.utm_enabled,
+      utmSource: seq.utm_source,
+      utmMedium: seq.utm_medium,
+      utmCampaign: seq.utm_campaign,
+      utmContent: seq.utm_content,
       steps: allSteps.map((s) => {
         const stepBlocks = parseBlocks(s.blocks);
         const stepLocale: EmailTemplateLocale = s.locale === 'en' ? 'en' : 'vi';
@@ -1638,6 +1774,18 @@ export const emailSequenceRenderContext = defineQuery({
       preferencesUrl: unsubUrl,
     };
 
+    const utmParams = resolveSequenceUtmParams(
+      {
+        name: seq.name,
+        utmEnabled: seq.utm_enabled,
+        utmSource: seq.utm_source,
+        utmMedium: seq.utm_medium,
+        utmCampaign: seq.utm_campaign,
+        utmContent: seq.utm_content,
+      },
+      step.step_order,
+    );
+
     const rendered = renderEmailTemplate(
       {
         kind: 'campaign',
@@ -1657,6 +1805,7 @@ export const emailSequenceRenderContext = defineQuery({
         preferences_url: unsubUrl,
       },
       footer,
+      { utm: utmParams },
     );
 
     return {

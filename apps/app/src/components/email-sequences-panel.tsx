@@ -42,6 +42,7 @@ import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, Tabl
 import { Textarea } from '@ludy/ui/components/textarea';
 import { AiActionButton } from './ai-action-button.tsx';
 import { EmailLintChecklist } from './email-lint-checklist.tsx';
+import { EmailUtmDetailBadge, EmailUtmSection, hasInvalidUtmInputs } from './email-utm-section.tsx';
 import { CardSkeleton, Empty, ErrorText, Field } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -247,6 +248,7 @@ export function EmailSequencesPanel({
   role: 'owner' | 'admin' | 'member';
 }) {
   const t = useTranslations('email.sequences');
+  const tUtm = useTranslations('email.utm');
   const f = useFormat();
   const canApprove = role === 'owner' || role === 'admin';
   const activeTopics = topics.filter((tp) => tp.archivedAt === null);
@@ -260,6 +262,12 @@ export function EmailSequencesPanel({
   const [topicId, setTopicId] = useState(activeTopics[0]?.id ?? '');
   const [stopOnReply, setStopOnReply] = useState(true);
   const [stopOnUnsubscribe, setStopOnUnsubscribe] = useState(true);
+  const [utmEnabled, setUtmEnabled] = useState(true);
+  const [utmSource, setUtmSource] = useState('');
+  const [utmMedium, setUtmMedium] = useState('');
+  const [utmCampaign, setUtmCampaign] = useState('');
+  const [utmContent, setUtmContent] = useState('');
+  const [utmError, setUtmError] = useState<string | null>(null);
   const [aiDrafted, setAiDrafted] = useState(false);
   const [steps, setSteps] = useState<StepDraft[]>(DEFAULT_STEPS);
   const [activeStepIdx, setActiveStepIdx] = useState(0);
@@ -343,6 +351,12 @@ export function EmailSequencesPanel({
     setTopicId(activeTopics[0]?.id ?? '');
     setStopOnReply(true);
     setStopOnUnsubscribe(true);
+    setUtmEnabled(true);
+    setUtmSource('');
+    setUtmMedium('');
+    setUtmCampaign('');
+    setUtmContent('');
+    setUtmError(null);
     setAiDrafted(false);
     setAiGoal('');
     setSteps(DEFAULT_STEPS.map((s) => ({ ...s, blocks: s.blocks.map((b) => ({ ...b })) })));
@@ -357,6 +371,12 @@ export function EmailSequencesPanel({
     setTopicId(detail.topicId);
     setStopOnReply(detail.stopOnReply);
     setStopOnUnsubscribe(detail.stopOnUnsubscribe);
+    setUtmEnabled(detail.utmEnabled);
+    setUtmSource(detail.utmSource ?? '');
+    setUtmMedium(detail.utmMedium ?? '');
+    setUtmCampaign(detail.utmCampaign ?? '');
+    setUtmContent(detail.utmContent ?? '');
+    setUtmError(null);
     setAiDrafted(detail.aiDrafted);
     setAiGoal('');
     setSteps(
@@ -418,6 +438,11 @@ export function EmailSequencesPanel({
   const handleSave = (e: FormEvent) => {
     e.preventDefault();
     if (!name.trim() || !topicId || steps.length === 0) return;
+    if (utmEnabled && hasInvalidUtmInputs({ utmEnabled, utmSource, utmMedium, utmCampaign, utmContent })) {
+      setUtmError(tUtm('invalidParamError'));
+      return;
+    }
+    setUtmError(null);
     const payloadSteps: EmailSequenceStepInput[] = steps.map((s, idx) => {
       const cleanedBlocks = s.blocks.filter((b) => (b.type === 'button' ? Boolean(b.label.trim() && b.url.trim()) : true));
       return {
@@ -429,6 +454,13 @@ export function EmailSequencesPanel({
         blocks: cleanedBlocks.length > 0 ? cleanedBlocks : [{ type: 'text', text: s.subject.trim() }],
       };
     });
+    const utmPayload = {
+      utmEnabled,
+      utmSource: utmSource.trim() || null,
+      utmMedium: utmMedium.trim() || null,
+      utmCampaign: utmCampaign.trim() || null,
+      utmContent: utmContent.trim() || null,
+    };
     if (editingId) {
       updateMutation.mutate({
         id: editingId,
@@ -436,6 +468,7 @@ export function EmailSequencesPanel({
         topicId,
         stopOnReply,
         stopOnUnsubscribe,
+        ...utmPayload,
         aiDrafted,
         steps: payloadSteps,
         idempotencyKey: crypto.randomUUID(),
@@ -447,6 +480,7 @@ export function EmailSequencesPanel({
         triggerKind: 'topic_subscribed',
         stopOnReply,
         stopOnUnsubscribe,
+        ...utmPayload,
         aiDrafted,
         steps: payloadSteps,
         idempotencyKey: crypto.randomUUID(),
@@ -560,6 +594,15 @@ export function EmailSequencesPanel({
                       <Badge variant="outline">{detail.topicName}</Badge>
                       {detail.stopOnReply && <Badge variant="secondary">{t('stopOnReplyShort')}</Badge>}
                       {detail.stopOnUnsubscribe && <Badge variant="secondary">{t('stopOnUnsubscribeShort')}</Badge>}
+                      <EmailUtmDetailBadge
+                        utmEnabled={detail.utmEnabled}
+                        utmSource={detail.utmSource}
+                        utmMedium={detail.utmMedium}
+                        utmCampaign={detail.utmCampaign}
+                        fallbackName={detail.name}
+                        fallbackCampaignSlug="sequence"
+                        testId="email-sequence-detail-utm"
+                      />
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
@@ -850,6 +893,25 @@ export function EmailSequencesPanel({
                 </InfoPopover>
               </div>
 
+              <EmailUtmSection
+                testIdPrefix="email-sequence-utm"
+                utmEnabled={utmEnabled}
+                utmSource={utmSource}
+                utmMedium={utmMedium}
+                utmCampaign={utmCampaign}
+                utmContent={utmContent}
+                onUtmEnabledChange={setUtmEnabled}
+                onUtmSourceChange={setUtmSource}
+                onUtmMediumChange={setUtmMedium}
+                onUtmCampaignChange={setUtmCampaign}
+                onUtmContentChange={setUtmContent}
+                fallbackName={name}
+                fallbackCampaignSlug="sequence"
+                defaultContentValue={`step-${(activeStep?.stepOrder ?? 1)}`}
+                sampleUrl={activeButton.url}
+              />
+              {utmError && <ErrorText>{utmError}</ErrorText>}
+
               <div className="rounded-lg border border-border bg-muted/30 p-3 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-sm font-medium text-foreground">
@@ -896,6 +958,7 @@ export function EmailSequencesPanel({
                         {
                           onSuccess: (res) => {
                             if (!name.trim()) setName(res.name);
+                            if (res.utmCampaign && !utmCampaign.trim()) setUtmCampaign(res.utmCampaign);
                             setAiDrafted(true);
                             setSteps(
                               res.steps.map((s) => ({

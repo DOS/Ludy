@@ -1454,6 +1454,11 @@ export interface EmailCampaignTable {
   ab_winner: string | null;
   ab_winner_decided_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   ab_winner_reason: string | null;
+  utm_enabled: Generated<boolean>;
+  utm_source: string | null;
+  utm_medium: string | null;
+  utm_campaign: string | null;
+  utm_content: string | null;
 }
 
 /** ludy_email.consent_event */
@@ -1567,6 +1572,11 @@ export interface EmailSequenceTable {
   updated_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  utm_enabled: Generated<boolean>;
+  utm_source: string | null;
+  utm_medium: string | null;
+  utm_campaign: string | null;
+  utm_content: string | null;
 }
 
 /** ludy_email.signup_form */

@@ -62,6 +62,7 @@ describe('EmailWriter.draftSequence (#8770)', () => {
     expect(res.kind).toBe('draft');
     if (res.kind !== 'draft') throw new Error('expected draft');
     expect(res.draft.tainted).toBe(true);
+    expect(res.draft.utmCampaign).toBe('chao-mung-khach-hang-moi');
     expect(res.draft.steps).toHaveLength(3);
     expect(res.draft.steps.map((s) => s.delayHours)).toEqual([0, 72, 168]);
     expect(onUsage).toHaveBeenCalledWith({ inputTokens: 120, outputTokens: 280 });

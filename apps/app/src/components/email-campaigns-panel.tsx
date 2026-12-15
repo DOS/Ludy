@@ -38,6 +38,7 @@ import { Textarea } from '@ludy/ui/components/textarea';
 import { AiActionButton } from './ai-action-button.tsx';
 import { ConfirmDialog } from './confirm-dialog.tsx';
 import { EmailLintChecklist } from './email-lint-checklist.tsx';
+import { EmailUtmDetailBadge, EmailUtmSection, hasInvalidUtmInputs } from './email-utm-section.tsx';
 import { CoworkerAttribution, ProposalSurface } from './proposal-surface.tsx';
 import { CardSkeleton, Empty, ErrorText, Field } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -188,6 +189,7 @@ export function EmailCampaignsPanel({
   role: 'owner' | 'admin' | 'member';
 }) {
   const t = useTranslations('email.campaigns');
+  const tUtm = useTranslations('email.utm');
   const tSurface = useTranslations('proposalSurface');
   const tCommon = useTranslations('common');
   const marketingName = useCoworkerNames().marketing;
@@ -219,6 +221,11 @@ export function EmailCampaignsPanel({
   const [abWaitHours, setAbWaitHours] = useState(String(EMAIL_AB_DEFAULT_WAIT_HOURS));
   const [abWinnerMetric, setAbWinnerMetric] = useState<EmailAbWinnerMetric>('clicks');
   const [abSubjectBSuggestions, setAbSubjectBSuggestions] = useState<string[]>([]);
+  const [utmEnabled, setUtmEnabled] = useState(true);
+  const [utmSource, setUtmSource] = useState('');
+  const [utmMedium, setUtmMedium] = useState('');
+  const [utmCampaign, setUtmCampaign] = useState('');
+  const [utmContent, setUtmContent] = useState('');
   const [composerBlocks, setComposerBlocks] = useState<EmailBlock[]>(() => [...DEFAULT_CAMPAIGN_BLOCKS]);
   const [aiDrafted, setAiDrafted] = useState(false);
   const [aiBrief, setAiBrief] = useState('');
@@ -435,6 +442,11 @@ export function EmailCampaignsPanel({
     setAbWaitHours(String(EMAIL_AB_DEFAULT_WAIT_HOURS));
     setAbWinnerMetric('clicks');
     setAbSubjectBSuggestions([]);
+    setUtmEnabled(true);
+    setUtmSource('');
+    setUtmMedium('');
+    setUtmCampaign('');
+    setUtmContent('');
     setComposerBlocks([...DEFAULT_CAMPAIGN_BLOCKS]);
     setAiDrafted(false);
     setAiOpen(false);
@@ -489,6 +501,11 @@ export function EmailCampaignsPanel({
     setAbWaitHours(String(c.abWaitHours ?? EMAIL_AB_DEFAULT_WAIT_HOURS));
     setAbWinnerMetric(c.abWinnerMetric ?? 'clicks');
     setAbSubjectBSuggestions([]);
+    setUtmEnabled(c.utmEnabled);
+    setUtmSource(c.utmSource ?? '');
+    setUtmMedium(c.utmMedium ?? '');
+    setUtmCampaign(c.utmCampaign ?? '');
+    setUtmContent(c.utmContent ?? '');
     applyBlocksToComposer(c.blocks);
     setAiDrafted(c.aiDrafted);
     setAiOpen(false);
@@ -539,6 +556,10 @@ export function EmailCampaignsPanel({
       setFormError(t('abRequiredFieldsError'));
       return;
     }
+    if (utmEnabled && hasInvalidUtmInputs({ utmEnabled, utmSource, utmMedium, utmCampaign, utmContent })) {
+      setFormError(tUtm('invalidParamError'));
+      return;
+    }
     setFormError(null);
     const payload = {
       name: name.trim(),
@@ -567,6 +588,11 @@ export function EmailCampaignsPanel({
             abWaitHours: null,
             abWinnerMetric: null,
           }),
+      utmEnabled,
+      utmSource: utmSource.trim() || null,
+      utmMedium: utmMedium.trim() || null,
+      utmCampaign: utmCampaign.trim() || null,
+      utmContent: utmContent.trim() || null,
       idempotencyKey: crypto.randomUUID(),
     };
     if (editingId) {
@@ -951,6 +977,9 @@ export function EmailCampaignsPanel({
                                 setSubject(qcLabelEnabled ? stripQcPrefixUi(res.subject) : res.subject);
                                 setPreheader(res.preheader);
                                 applyBlocksToComposer(res.blocks);
+                                if (res.utmCampaign && !utmCampaign.trim()) {
+                                  setUtmCampaign(res.utmCampaign);
+                                }
                                 setAiDrafted(true);
                                 setSubjectVariants([]);
                                 setAiInputError(null);
@@ -1516,6 +1545,39 @@ export function EmailCampaignsPanel({
                 </Field>
               </div>
 
+              <EmailUtmSection
+                testIdPrefix="email-campaign-utm"
+                utmEnabled={utmEnabled}
+                utmSource={utmSource}
+                utmMedium={utmMedium}
+                utmCampaign={utmCampaign}
+                utmContent={utmContent}
+                onUtmEnabledChange={(next) => {
+                  composerEpochRef.current += 1;
+                  setUtmEnabled(next);
+                }}
+                onUtmSourceChange={(next) => {
+                  composerEpochRef.current += 1;
+                  setUtmSource(next);
+                }}
+                onUtmMediumChange={(next) => {
+                  composerEpochRef.current += 1;
+                  setUtmMedium(next);
+                }}
+                onUtmCampaignChange={(next) => {
+                  composerEpochRef.current += 1;
+                  setUtmCampaign(next);
+                }}
+                onUtmContentChange={(next) => {
+                  composerEpochRef.current += 1;
+                  setUtmContent(next);
+                }}
+                fallbackName={name}
+                fallbackCampaignSlug="campaign"
+                defaultContentValue={abEnabled ? 'variant-a' : null}
+                sampleUrl={ctaUrl}
+              />
+
               <EmailLintChecklist
                 issues={lintEmailCampaignContent({
                   subject: qcLabelEnabled ? `[QC] ${stripQcPrefixUi(subject)}`.trim() : subject.trim(),
@@ -1655,6 +1717,18 @@ export function EmailCampaignsPanel({
                 )}
 
                 <CampaignSenderSummary campaign={detail.campaign} />
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <EmailUtmDetailBadge
+                    utmEnabled={detail.campaign.utmEnabled}
+                    utmSource={detail.campaign.utmSource}
+                    utmMedium={detail.campaign.utmMedium}
+                    utmCampaign={detail.campaign.utmCampaign}
+                    fallbackName={detail.campaign.name}
+                    fallbackCampaignSlug="campaign"
+                    testId="email-campaign-detail-utm"
+                  />
+                </div>
 
                 {detail.campaign.abEnabled && (() => {
                   const abStats = detail.analytics.ab;

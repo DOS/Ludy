@@ -9272,6 +9272,7 @@ export function createRpcHandler(
             subject,
             preheader: draftResult.draft.preheader,
             blocks,
+            utmCampaign: draftResult.draft.utmCampaign,
             aiDrafted: true as const,
             lintIssues,
           };
@@ -9452,6 +9453,7 @@ export function createRpcHandler(
           }
           return {
             name: draftResult.draft.name,
+            utmCampaign: draftResult.draft.utmCampaign,
             steps: draftResult.draft.steps.map((s) => {
               const subject = fitCampaignSubject(s.subject, lintPre.qcLabelEnabled, 200);
               const blocks = s.blocks as EmailBlock[];

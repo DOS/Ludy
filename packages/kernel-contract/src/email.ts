@@ -2,7 +2,15 @@
 // The Email module's contract (email plan docs/plan/email.md section 3.4-3.5, issues #540, #541):
 // sender domains, block templates, immutable published template versions, sandboxed preview, and message log.
 import { z } from 'zod';
+import { EMAIL_UTM_MAX_LENGTH, EMAIL_UTM_PARAM_PATTERN } from './email-utm.ts';
 import { zId } from './schemas.ts';
+
+export const zEmailUtmParam = z
+  .string()
+  .trim()
+  .min(1)
+  .max(EMAIL_UTM_MAX_LENGTH)
+  .regex(EMAIL_UTM_PARAM_PATTERN);
 
 export const EMAIL_DOMAIN_STATUSES = ['pending', 'verified', 'failing'] as const;
 export type EmailDomainStatus = (typeof EMAIL_DOMAIN_STATUSES)[number];
@@ -1002,6 +1010,11 @@ export const zEmailCampaign = z.strictObject({
   abWinner: z.enum(EMAIL_AB_WINNERS).nullable(),
   abWinnerDecidedAt: z.iso.datetime({ offset: true }).nullable(),
   abWinnerReason: z.string().nullable(),
+  utmEnabled: z.boolean(),
+  utmSource: z.string().nullable(),
+  utmMedium: z.string().nullable(),
+  utmCampaign: z.string().nullable(),
+  utmContent: z.string().nullable(),
   lintIssues: z.array(zEmailTemplateLintIssue),
 });
 export type EmailCampaign = z.infer<typeof zEmailCampaign>;
@@ -1105,6 +1118,11 @@ export const zEmailCampaignCreateCall = z.strictObject({
   abSplitPercent: z.number().int().min(EMAIL_AB_MIN_SPLIT_PERCENT).max(EMAIL_AB_MAX_SPLIT_PERCENT).nullable().optional(),
   abWaitHours: z.number().int().min(EMAIL_AB_MIN_WAIT_HOURS).max(EMAIL_AB_MAX_WAIT_HOURS).nullable().optional(),
   abWinnerMetric: z.enum(EMAIL_AB_WINNER_METRICS).nullable().optional(),
+  utmEnabled: z.boolean().optional(),
+  utmSource: zEmailUtmParam.nullable().optional(),
+  utmMedium: zEmailUtmParam.nullable().optional(),
+  utmCampaign: zEmailUtmParam.nullable().optional(),
+  utmContent: zEmailUtmParam.nullable().optional(),
   idempotencyKey: zId,
 });
 export type EmailCampaignCreateCall = z.infer<typeof zEmailCampaignCreateCall>;
@@ -1127,6 +1145,11 @@ export const zEmailCampaignUpdateCall = z.strictObject({
   abSplitPercent: z.number().int().min(EMAIL_AB_MIN_SPLIT_PERCENT).max(EMAIL_AB_MAX_SPLIT_PERCENT).nullable().optional(),
   abWaitHours: z.number().int().min(EMAIL_AB_MIN_WAIT_HOURS).max(EMAIL_AB_MAX_WAIT_HOURS).nullable().optional(),
   abWinnerMetric: z.enum(EMAIL_AB_WINNER_METRICS).nullable().optional(),
+  utmEnabled: z.boolean().optional(),
+  utmSource: zEmailUtmParam.nullable().optional(),
+  utmMedium: zEmailUtmParam.nullable().optional(),
+  utmCampaign: zEmailUtmParam.nullable().optional(),
+  utmContent: zEmailUtmParam.nullable().optional(),
   expectedRevision: z.number().int().min(1).optional(),
   idempotencyKey: zId,
 });
@@ -1272,6 +1295,7 @@ export const zEmailCampaignAiDraftResult = z.strictObject({
   subject: z.string(),
   preheader: z.string(),
   blocks: zEmailBlocks,
+  utmCampaign: z.string().nullable().optional(),
   aiDrafted: z.literal(true),
   lintIssues: z.array(zEmailTemplateLintIssue),
 });
@@ -1308,6 +1332,11 @@ export const zEmailCampaignAiPersistDraftCall = z.strictObject({
   subject: z.string().trim().min(1).max(240),
   preheader: z.string().trim().max(240).default(''),
   blocks: zEmailBlocks,
+  utmEnabled: z.boolean().optional(),
+  utmSource: zEmailUtmParam.nullable().optional(),
+  utmMedium: zEmailUtmParam.nullable().optional(),
+  utmCampaign: zEmailUtmParam.nullable().optional(),
+  utmContent: zEmailUtmParam.nullable().optional(),
 });
 export type EmailCampaignAiPersistDraftCall = z.infer<typeof zEmailCampaignAiPersistDraftCall>;
 
@@ -1440,6 +1469,11 @@ export const zEmailSequenceSummary = z.strictObject({
   status: z.enum(EMAIL_SEQUENCE_STATUSES),
   stopOnReply: z.boolean(),
   stopOnUnsubscribe: z.boolean(),
+  utmEnabled: z.boolean(),
+  utmSource: z.string().nullable(),
+  utmMedium: z.string().nullable(),
+  utmCampaign: z.string().nullable(),
+  utmContent: z.string().nullable(),
   currentContentHash: z.string().regex(HEX64_RE),
   approvedContentHash: z.string().regex(HEX64_RE).nullable(),
   approvedBy: zId.nullable(),
@@ -1488,6 +1522,11 @@ export const zEmailSequenceCreateCall = z.strictObject({
   triggerKind: z.enum(EMAIL_SEQUENCE_TRIGGER_KINDS).default('topic_subscribed'),
   stopOnReply: z.boolean().default(true),
   stopOnUnsubscribe: z.boolean().default(true),
+  utmEnabled: z.boolean().default(true),
+  utmSource: zEmailUtmParam.nullable().optional(),
+  utmMedium: zEmailUtmParam.nullable().optional(),
+  utmCampaign: zEmailUtmParam.nullable().optional(),
+  utmContent: zEmailUtmParam.nullable().optional(),
   aiDrafted: z.boolean().default(false),
   steps: z.array(zEmailSequenceStepInput).min(1).max(EMAIL_SEQUENCE_MAX_STEPS),
   idempotencyKey: zId,
@@ -1500,6 +1539,11 @@ export const zEmailSequenceUpdateCall = z.strictObject({
   topicId: zId.optional(),
   stopOnReply: z.boolean().optional(),
   stopOnUnsubscribe: z.boolean().optional(),
+  utmEnabled: z.boolean().optional(),
+  utmSource: zEmailUtmParam.nullable().optional(),
+  utmMedium: zEmailUtmParam.nullable().optional(),
+  utmCampaign: zEmailUtmParam.nullable().optional(),
+  utmContent: zEmailUtmParam.nullable().optional(),
   aiDrafted: z.boolean().optional(),
   steps: z.array(zEmailSequenceStepInput).min(1).max(EMAIL_SEQUENCE_MAX_STEPS).optional(),
   idempotencyKey: zId,
@@ -1548,6 +1592,7 @@ export type EmailSequenceAiDraftStep = z.infer<typeof zEmailSequenceAiDraftStep>
 
 export const zEmailSequenceAiDraftResult = z.strictObject({
   name: z.string(),
+  utmCampaign: z.string().nullable().optional(),
   steps: z.array(zEmailSequenceAiDraftStep).min(1).max(3),
   aiDrafted: z.literal(true),
 });

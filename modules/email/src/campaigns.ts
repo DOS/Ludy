@@ -83,7 +83,13 @@ import {
   warmupYesterdayWindow,
   withoutRemoteImages,
 } from './domain/campaigns.ts';
-import { renderEmailTemplate, sampleMergeFields, type MarketingFooterContext } from './domain/index.ts';
+import {
+  normalizeAndValidateUtmConfig,
+  renderEmailTemplate,
+  resolveCampaignUtmParams,
+  sampleMergeFields,
+  type MarketingFooterContext,
+} from './domain/index.ts';
 import { emailManifest } from './manifest.ts';
 import { mcpLatestDecisions } from './mcp-decisions.ts';
 import { complaintsSupported, deploymentBrandName, deploymentSender } from './settings.ts';
@@ -158,6 +164,11 @@ interface CampaignRow {
   ab_winner: EmailAbWinner | null;
   ab_winner_decided_at: Date | null;
   ab_winner_reason: string | null;
+  utm_enabled: boolean;
+  utm_source: string | null;
+  utm_medium: string | null;
+  utm_campaign: string | null;
+  utm_content: string | null;
 }
 
 const CAMPAIGN_COLS = [
@@ -199,6 +210,11 @@ const CAMPAIGN_COLS = [
   'c.ab_winner',
   'c.ab_winner_decided_at',
   'c.ab_winner_reason',
+  'c.utm_enabled',
+  'c.utm_source',
+  'c.utm_medium',
+  'c.utm_campaign',
+  'c.utm_content',
 ] as const;
 
 interface MarketingSettingRow {
@@ -328,6 +344,11 @@ function campaignView(
     abWinner: row.ab_winner,
     abWinnerDecidedAt: row.ab_winner_decided_at ? row.ab_winner_decided_at.toISOString() : null,
     abWinnerReason: row.ab_winner_reason,
+    utmEnabled: row.utm_enabled,
+    utmSource: row.utm_source,
+    utmMedium: row.utm_medium,
+    utmCampaign: row.utm_campaign,
+    utmContent: row.utm_content,
     lintIssues: lintEmailCampaign({
       subject: row.subject,
       preheader: row.preheader,
@@ -398,6 +419,24 @@ function normalizeAndValidateAbConfig(
     abWaitHours,
     abWinnerMetric,
   };
+}
+
+function requireValidUtmConfig(input: {
+  utmEnabled?: boolean | undefined;
+  utmSource?: string | null | undefined;
+  utmMedium?: string | null | undefined;
+  utmCampaign?: string | null | undefined;
+  utmContent?: string | null | undefined;
+}) {
+  const res = normalizeAndValidateUtmConfig(input);
+  if (!res.ok) {
+    throw new DomainError(
+      'VALIDATION',
+      422,
+      `Tham số ${res.field} chỉ chấp nhận chữ cái ASCII, chữ số, dấu gạch ngang, gạch dưới hoặc dấu chấm (tối đa 120 ký tự)`,
+    );
+  }
+  return res.value;
 }
 
 async function loadCampaignWithNames(
@@ -1078,6 +1117,11 @@ export async function insertCampaignDraftRow(
     abSplitPercent?: number | null | undefined;
     abWaitHours?: number | null | undefined;
     abWinnerMetric?: EmailAbWinnerMetric | null | undefined;
+    utmEnabled?: boolean | undefined;
+    utmSource?: string | null | undefined;
+    utmMedium?: string | null | undefined;
+    utmCampaign?: string | null | undefined;
+    utmContent?: string | null | undefined;
   },
 ): Promise<EmailCampaign> {
   const countRow = await ctx.trx
@@ -1110,6 +1154,7 @@ export async function insertCampaignDraftRow(
     throw new DomainError('VALIDATION', 422, 'Tiêu đề email sau khi gắn nhãn [QC] không được vượt quá 240 ký tự');
   }
   const ab = normalizeAndValidateAbConfig(input, setting.qcLabelEnabled);
+  const utm = requireValidUtmConfig(input);
   const replyTo = input.replyTo ? input.replyTo.trim().toLowerCase() : null;
   const issues = lintEmailCampaign({
     subject,
@@ -1139,6 +1184,7 @@ export async function insertCampaignDraftRow(
     preheader: input.preheader,
     blocks: input.blocks,
     ...ab,
+    ...utm,
   });
   const aiDrafted = markedAi;
 
@@ -1164,6 +1210,11 @@ export async function insertCampaignDraftRow(
       ab_split_percent: ab.abSplitPercent,
       ab_wait_hours: ab.abWaitHours,
       ab_winner_metric: ab.abWinnerMetric,
+      utm_enabled: utm.utmEnabled,
+      utm_source: utm.utmSource,
+      utm_medium: utm.utmMedium,
+      utm_campaign: utm.utmCampaign,
+      utm_content: utm.utmContent,
       created_by: actorIdentifier(ctx),
     })
     .returning('id')
@@ -1194,6 +1245,11 @@ async function updateCampaignDraftRow(
     abSplitPercent?: number | null | undefined;
     abWaitHours?: number | null | undefined;
     abWinnerMetric?: EmailAbWinnerMetric | null | undefined;
+    utmEnabled?: boolean | undefined;
+    utmSource?: string | null | undefined;
+    utmMedium?: string | null | undefined;
+    utmCampaign?: string | null | undefined;
+    utmContent?: string | null | undefined;
     expectedRevision?: number | undefined;
   },
 ): Promise<EmailCampaign> {
@@ -1231,6 +1287,13 @@ async function updateCampaignDraftRow(
     },
     setting.qcLabelEnabled,
   );
+  const utm = requireValidUtmConfig({
+    utmEnabled: input.utmEnabled !== undefined ? input.utmEnabled : existing.utm_enabled,
+    utmSource: input.utmSource !== undefined ? input.utmSource : existing.utm_source,
+    utmMedium: input.utmMedium !== undefined ? input.utmMedium : existing.utm_medium,
+    utmCampaign: input.utmCampaign !== undefined ? input.utmCampaign : existing.utm_campaign,
+    utmContent: input.utmContent !== undefined ? input.utmContent : existing.utm_content,
+  });
   const issues = lintEmailCampaign({
     subject,
     preheader: input.preheader,
@@ -1259,6 +1322,7 @@ async function updateCampaignDraftRow(
     preheader: input.preheader,
     blocks: input.blocks,
     ...ab,
+    ...utm,
   });
   const editor = actorIdentifier(ctx);
   const nextRevision =
@@ -1290,6 +1354,11 @@ async function updateCampaignDraftRow(
       ab_split_percent: ab.abSplitPercent,
       ab_wait_hours: ab.abWaitHours,
       ab_winner_metric: ab.abWinnerMetric,
+      utm_enabled: utm.utmEnabled,
+      utm_source: utm.utmSource,
+      utm_medium: utm.utmMedium,
+      utm_campaign: utm.utmCampaign,
+      utm_content: utm.utmContent,
       updated_by: editor,
       updated_at: ctx.now,
     })
@@ -1334,6 +1403,11 @@ export async function reviseSentBackCampaignDraftRow(
       'ab_split_percent',
       'ab_wait_hours',
       'ab_winner_metric',
+      'utm_enabled',
+      'utm_source',
+      'utm_medium',
+      'utm_campaign',
+      'utm_content',
     ])
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', input.id)
@@ -1376,6 +1450,11 @@ export async function reviseSentBackCampaignDraftRow(
     preheader: meta.preheader,
     blocks: input.blocks,
     ...abConfig,
+    utmEnabled: meta.utm_enabled,
+    utmSource: meta.utm_source,
+    utmMedium: meta.utm_medium,
+    utmCampaign: meta.utm_campaign,
+    utmContent: meta.utm_content,
   });
   if (nextHash === meta.content_hash) {
     throw new DomainError('NOTHING_TO_REVISE', 422, 'Nội dung mới giống nội dung hiện có, không có gì để sửa');
@@ -1409,6 +1488,11 @@ export const emailCampaignCreate = defineCommand({
       'ab_split_percent',
       'ab_wait_hours',
       'ab_winner_metric',
+      'utm_enabled',
+      'utm_source',
+      'utm_medium',
+      'utm_campaign',
+      'utm_content',
       'created_by',
     ]),
   ],
@@ -1444,6 +1528,11 @@ export const emailCampaignUpdate = defineCommand({
       'ab_split_percent',
       'ab_wait_hours',
       'ab_winner_metric',
+      'utm_enabled',
+      'utm_source',
+      'utm_medium',
+      'utm_campaign',
+      'utm_content',
       'updated_by',
       'updated_at',
     ]),
@@ -1477,6 +1566,11 @@ export const emailCampaignAiDraft = defineCommand({
       'ab_split_percent',
       'ab_wait_hours',
       'ab_winner_metric',
+      'utm_enabled',
+      'utm_source',
+      'utm_medium',
+      'utm_campaign',
+      'utm_content',
       'created_by',
     ]),
   ],
@@ -1506,6 +1600,11 @@ export const emailCampaignAiRewrite = defineCommand({
       'ab_split_percent',
       'ab_wait_hours',
       'ab_winner_metric',
+      'utm_enabled',
+      'utm_source',
+      'utm_medium',
+      'utm_campaign',
+      'utm_content',
       'updated_by',
       'updated_at',
     ]),
@@ -1650,6 +1749,11 @@ export const emailCampaignDecide = defineCommand({
       abSplitPercent: existing.ab_split_percent,
       abWaitHours: existing.ab_wait_hours,
       abWinnerMetric: existing.ab_winner_metric,
+      utmEnabled: existing.utm_enabled,
+      utmSource: existing.utm_source,
+      utmMedium: existing.utm_medium,
+      utmCampaign: existing.utm_campaign,
+      utmContent: existing.utm_content,
       estimatedEligibleCount: eligibleCount,
     };
 
@@ -2977,26 +3081,39 @@ export const emailCampaignDispatch = defineCommand({
       };
 
       if (settingRow.click_tracking_enabled) {
-        const outboundLinks = extractCampaignOutboundLinks(parseBlocks(campaign.blocks), {
+        const blocks = parseBlocks(campaign.blocks);
+        const sharedFields = {
           ...(from.orgName ? { org_name: from.orgName } : {}),
           brand_name: deploymentBrandName(),
           topic_name: campaign.topic_name,
-        });
-        if (outboundLinks.length > 0) {
-          const linkVariants = campaign.ab_enabled
-            ? [...new Set(toQueue.map((item) => effectiveVariantOf(item) ?? 'A'))]
-            : ([''] as const);
-          const linkRows = linkVariants.flatMap((variant) =>
-            outboundLinks.map((link) => ({
-              org_id: ctx.orgId,
-              campaign_id: campaign.id,
-              revision: campaign.revision,
-              url_sha256: link.urlSha256,
-              target_url: link.targetUrl,
-              click_count: 0,
-              ab_variant: variant,
-            })),
+        };
+        const linkVariants = campaign.ab_enabled
+          ? [...new Set(toQueue.map((item) => effectiveVariantOf(item) ?? 'A'))]
+          : ([''] as const);
+        const linkRows = linkVariants.flatMap((variant) => {
+          const utmParams = resolveCampaignUtmParams(
+            {
+              name: campaign.name,
+              abEnabled: campaign.ab_enabled,
+              utmEnabled: campaign.utm_enabled,
+              utmSource: campaign.utm_source,
+              utmMedium: campaign.utm_medium,
+              utmCampaign: campaign.utm_campaign,
+              utmContent: campaign.utm_content,
+            },
+            variant,
           );
+          return extractCampaignOutboundLinks(blocks, sharedFields, utmParams).map((link) => ({
+            org_id: ctx.orgId,
+            campaign_id: campaign.id,
+            revision: campaign.revision,
+            url_sha256: link.urlSha256,
+            target_url: link.targetUrl,
+            click_count: 0,
+            ab_variant: variant,
+          }));
+        });
+        if (linkRows.length > 0) {
           await ctx.trx
             .insertInto('ludy_email.campaign_link')
             .values(linkRows)
@@ -3391,6 +3508,19 @@ export const emailCampaignRenderContext = defineQuery({
     const subjectTemplate = normalizeCampaignSubject(rawSubject, setting.qcLabelEnabled);
     const blocks = parseBlocks(campaign.blocks);
     const baseFields = sampleMergeFields(from.orgName || input.brandName, input.brandName, input.publicUrl);
+    const linkAbVariant = campaign.ab_enabled ? (input.abVariant ?? 'A') : '';
+    const utmParams = resolveCampaignUtmParams(
+      {
+        name: campaign.name,
+        abEnabled: campaign.ab_enabled,
+        utmEnabled: campaign.utm_enabled,
+        utmSource: campaign.utm_source,
+        utmMedium: campaign.utm_medium,
+        utmCampaign: campaign.utm_campaign,
+        utmContent: campaign.utm_content,
+      },
+      linkAbVariant,
+    );
 
     if (input.testRecipientEmail) {
       const rendered = renderEmailTemplate(
@@ -3410,6 +3540,8 @@ export const emailCampaignRenderContext = defineQuery({
           recipient_email: input.testRecipientEmail,
           topic_name: campaign.topic_name,
         },
+        undefined,
+        { utm: utmParams },
       );
       return {
         sendable: true,
@@ -3523,11 +3655,11 @@ export const emailCampaignRenderContext = defineQuery({
         preferences_url: unsubUrl,
       },
       footer,
+      { utm: utmParams },
     );
 
     const linkRevision = input.campaignRevision ?? campaign.revision;
     const trackingActive = setting.clickTrackingEnabled && (input.clickTrackingSnapshot ?? true);
-    const linkAbVariant = campaign.ab_enabled ? (input.abVariant ?? 'A') : '';
     const clickLinks: CampaignRenderContextLink[] = trackingActive
       ? (
           await ctx.trx

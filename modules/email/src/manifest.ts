@@ -21,6 +21,7 @@ export const emailManifest = defineModule({
         'created_by', 'updated_by', 'created_at', 'updated_at', 'ai_grant_id',
         'ab_enabled', 'ab_subject_b', 'ab_preheader_b', 'ab_split_percent', 'ab_wait_hours',
         'ab_winner_metric', 'ab_test_started_at', 'ab_winner', 'ab_winner_decided_at', 'ab_winner_reason',
+        'utm_enabled', 'utm_source', 'utm_medium', 'utm_campaign', 'utm_content',
       ]),
       campaign_approval: columns([
         'org_id', 'id', 'campaign_id', 'revision', 'content_hash', 'decision', 'decided_by', 'reason', 'snapshot', 'created_at',
@@ -55,6 +56,7 @@ export const emailManifest = defineModule({
         'org_id', 'id', 'name', 'topic_id', 'trigger_kind', 'status',
         'stop_on_reply', 'stop_on_unsubscribe', 'approved_content_hash', 'approved_by', 'approved_at',
         'ai_drafted', 'created_by', 'updated_by', 'created_at', 'updated_at',
+        'utm_enabled', 'utm_source', 'utm_medium', 'utm_campaign', 'utm_content',
       ]),
       sequence_enrollment: columns([
         'org_id', 'id', 'sequence_id', 'contact_point_id', 'status', 'current_step',
