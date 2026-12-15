@@ -4,7 +4,7 @@
 //      and Vietnamese public CA providers gated behind #62 legal review).
 //   2. Member-private saved signature & initials profile (author-only RLS) and corporate/title PNG stamps.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
@@ -25,6 +25,7 @@ import { SignBrandingCard } from '../components/sign/sign-branding-card.tsx';
 import { SignDepositProfileSettingsCard } from '../components/sign/sign-deposit-profile-card.tsx';
 import { SignReminderSettingsCard } from '../components/sign/sign-reminder-settings-card.tsx';
 import { SignReminderTemplatesCard } from '../components/sign/sign-reminder-templates-card.tsx';
+import { SignSettingsReadinessBar } from '../components/sign/sign-settings-readiness-bar.tsx';
 import { SignaturePadModal } from '../components/sign/signature-pad-modal.tsx';
 import { SignWebhooksSection } from '../components/sign/sign-webhooks-card.tsx';
 import { StepUpPrompt } from '../components/two-factor.tsx';
@@ -53,6 +54,13 @@ import {
   stripPngDataUrlPrefix,
   type SignatureImageMetrics,
 } from '../lib/sign-signature.ts';
+import {
+  SIGN_SETTINGS_TAB_ID_BY_KIND,
+  buildSignSettingsReadiness,
+  groupSignSettingsNav,
+  type SignSettingsNavItem,
+  type SignSettingsTabKind,
+} from '../lib/sign-settings-readiness.ts';
 import { toast } from '../lib/toast.ts';
 
 export const PUBLIC_CA_PROVIDERS: readonly Exclude<SignCaProvider, 'sandbox'>[] = [
@@ -1834,6 +1842,7 @@ function SettingsNavIcon({ kind }: { kind: 'branding' | 'reminders' | 'profiles'
 export function SignSettingsPage() {
   const t = useTranslations('sign.ca');
   const tSettings = useTranslations('sign.settings');
+  const tSettingsHub = useTranslations('sign.settingsHub');
   const tBranding = useTranslations('sign.branding');
   const tReminders = useTranslations('sign.reminders');
   const tDeposit = useTranslations('sign.depositProfile');
@@ -1847,6 +1856,70 @@ export function SignSettingsPage() {
   const [activeTab, setActiveTab] = useState<string>('settings-branding');
   const slug = (orgQuery.data as { slug?: string } | undefined)?.slug ?? null;
   const orgName = (orgQuery.data as { name?: string } | undefined)?.name ?? null;
+  const prevSlugForResetRef = useRef<string | null>(slug);
+  const tabButtonRefs = useRef<Partial<Record<SignSettingsTabKind, HTMLButtonElement | null>>>({});
+
+  useEffect(() => {
+    if (prevSlugForResetRef.current === slug) return;
+    prevSlugForResetRef.current = slug;
+    setActiveTab('settings-branding');
+  }, [slug]);
+
+  // Passive cache-only observers (enabled: false, 0 extra network requests) that subscribe to
+  // the already-mounted settings section queries so the top readiness bar stays live.
+  const brandingOrpc = (
+    orpc as { sign?: { branding?: typeof orpc.sign.branding } } | undefined
+  )?.sign?.branding;
+  const reminderOrpc = (
+    orpc as { sign?: { reminderSettings?: typeof orpc.sign.reminderSettings } } | undefined
+  )?.sign?.reminderSettings;
+
+  const memberSigCache = useQuery<{ items?: readonly { kind?: string }[] }>({
+    queryKey: ['sign', 'member_signature', 'list', slug],
+    queryFn: async () => ({ items: [] }),
+    enabled: false,
+  });
+  const stampsCache = useQuery<{ items?: readonly { status?: string }[] }>({
+    queryKey: ['sign', 'stamp', 'list', slug],
+    queryFn: async () => ({ items: [] }),
+    enabled: false,
+  });
+  const brandingCache = useQuery<{ configured?: boolean }>({
+    queryKey: brandingOrpc
+      ? brandingOrpc.get.queryOptions({ input: {} }).queryKey
+      : ['sign', 'branding', 'get', 'noop'],
+    queryFn: async () => ({ configured: false }),
+    enabled: false,
+  });
+  const depositCache = useQuery<{
+    profile?: { bankCode?: string | null; accountNumber?: string | null; vietqrFileId?: string | null } | null;
+  }>({
+    queryKey: ['sign', 'deposit-profile', slug],
+    queryFn: async () => ({ profile: null }),
+    enabled: false,
+  });
+  const playbookCache = useQuery<{ items?: readonly { active?: boolean }[] }>({
+    queryKey: ['sign', 'playbook-rules', slug],
+    queryFn: async () => ({ items: [] }),
+    enabled: false,
+  });
+  const reminderCache = useQuery<{ configured?: boolean }>({
+    queryKey: reminderOrpc
+      ? reminderOrpc.get.queryOptions({ input: {} }).queryKey
+      : ['sign', 'reminderSettings', 'get', 'noop'],
+    queryFn: async () => ({ configured: false }),
+    enabled: false,
+  });
+  const webhooksCache = useQuery<{ items?: readonly { enabled?: boolean }[] }>({
+    queryKey: ['sign', 'webhooks'],
+    queryFn: async () => ({ items: [] }),
+    enabled: false,
+  });
+  const apiKeysCache = useQuery<{ items?: readonly { revokedAt?: string | null }[] }>({
+    queryKey: ['sign', 'api-keys', slug],
+    queryFn: async () => ({ items: [] }),
+    enabled: false,
+  });
 
   const invalidateCa = async () => {
     await queryClient.invalidateQueries({ queryKey: ['sign', 'ca-settings'] });
@@ -1905,55 +1978,132 @@ export function SignSettingsPage() {
   const canRenderProfilesSection =
     !orgQuery.isPending && Boolean(orgQuery.data?.role && orgQuery.data.role !== 'viewer');
 
-  const navItems: Array<{
-    id: string;
-    kind: 'branding' | 'reminders' | 'profiles' | 'deposit' | 'playbook' | 'api-keys' | 'ca' | 'webhooks';
-    label: string;
-  }> = [
-    ...(!orgQuery.isPending
-      ? [
-          { id: 'settings-branding', kind: 'branding' as const, label: tSettings('navBranding') },
-          { id: 'settings-reminders', kind: 'reminders' as const, label: tSettings('navReminders') },
-        ]
-      : []),
-    ...(canRenderProfilesSection
-      ? [
-          { id: 'settings-profiles', kind: 'profiles' as const, label: tSettings('navProfiles') },
-          { id: 'settings-deposit', kind: 'deposit' as const, label: tSettings('navDeposit') },
-        ]
-      : []),
-    { id: 'settings-playbook', kind: 'playbook' as const, label: tSettings('navPlaybook') },
-    { id: 'settings-api-keys', kind: 'api-keys' as const, label: tSettings('navApiKeys') },
-    { id: 'settings-ca', kind: 'ca' as const, label: tSettings('navCa') },
-    ...(!orgQuery.isPending
-      ? [{ id: 'settings-webhooks', kind: 'webhooks' as const, label: tSettings('navWebhooks') }]
-      : []),
-  ];
+  const navItems: SignSettingsNavItem[] = useMemo(
+    () => [
+      ...(!orgQuery.isPending
+        ? [
+            { id: 'settings-branding', kind: 'branding' as const, label: tSettings('navBranding') },
+            { id: 'settings-reminders', kind: 'reminders' as const, label: tSettings('navReminders') },
+          ]
+        : []),
+      ...(canRenderProfilesSection
+        ? [
+            { id: 'settings-profiles', kind: 'profiles' as const, label: tSettings('navProfiles') },
+            { id: 'settings-deposit', kind: 'deposit' as const, label: tSettings('navDeposit') },
+          ]
+        : []),
+      { id: 'settings-playbook', kind: 'playbook' as const, label: tSettings('navPlaybook') },
+      { id: 'settings-api-keys', kind: 'api-keys' as const, label: tSettings('navApiKeys') },
+      { id: 'settings-ca', kind: 'ca' as const, label: tSettings('navCa') },
+      ...(!orgQuery.isPending
+        ? [{ id: 'settings-webhooks', kind: 'webhooks' as const, label: tSettings('navWebhooks') }]
+        : []),
+    ],
+    [orgQuery.isPending, canRenderProfilesSection, tSettings],
+  );
+
+  const groupedNav = useMemo(() => groupSignSettingsNav(navItems), [navItems]);
 
   const resolvedTab = navItems.some((item) => item.id === activeTab)
     ? activeTab
     : (navItems[0]?.id ?? 'settings-playbook');
 
+  const activeTabKind = navItems.find((item) => item.id === resolvedTab)?.kind ?? null;
+
+  const readiness = useMemo(
+    () =>
+      buildSignSettingsReadiness({
+        hasPersonalSignature: (memberSigCache.data?.items ?? []).some(
+          (item) => item.kind === 'signature',
+        ),
+        activeOrgStampCount: (stampsCache.data?.items ?? []).filter(
+          (stamp) => stamp.status === 'active',
+        ).length,
+        brandingConfigured: Boolean(brandingCache.data?.configured),
+        hasDepositProfile: Boolean(
+          depositCache.data?.profile?.bankCode ||
+            depositCache.data?.profile?.accountNumber ||
+            depositCache.data?.profile?.vietqrFileId,
+        ),
+        activePlaybookRuleCount: (playbookCache.data?.items ?? []).filter((rule) => rule.active)
+          .length,
+        reminderSettingsConfigured: Boolean(reminderCache.data?.configured),
+        activeWebhookCount: (webhooksCache.data?.items ?? []).filter((wh) => wh.enabled).length,
+        activeApiKeyCount: (apiKeysCache.data?.items ?? []).filter((key) => key.revokedAt === null)
+          .length,
+        availableTabKinds: navItems.map((item) => item.kind),
+      }),
+    [
+      memberSigCache.data,
+      stampsCache.data,
+      brandingCache.data,
+      depositCache.data,
+      playbookCache.data,
+      reminderCache.data,
+      webhooksCache.data,
+      apiKeysCache.data,
+      navItems,
+    ],
+  );
+
+  const handleJumpToTab = (kind: SignSettingsTabKind) => {
+    const targetId = SIGN_SETTINGS_TAB_ID_BY_KIND[kind];
+    if (!navItems.some((item) => item.id === targetId)) return;
+    setActiveTab(targetId);
+    tabButtonRefs.current[kind]?.focus();
+  };
+
   return (
     <PageCanvas>
       <PageHeader title={tSettings('pageTitle')} subtitle={tSettings('pageSubtitle')} />
+
+      {!orgQuery.isPending ? (
+        <SignSettingsReadinessBar
+          readiness={readiness}
+          activeTabKind={activeTabKind}
+          onJumpToTab={handleJumpToTab}
+          isReadOnly={orgQuery.data?.role === 'viewer'}
+          resetKey={slug}
+        />
+      ) : null}
 
       <Tabs value={resolvedTab} onValueChange={setActiveTab} className="space-y-6">
         <TabsList
           aria-label={tSettings('navLabel')}
           data-testid="sign-settings-nav"
-          className="flex max-w-full flex-wrap gap-1 group-data-horizontal/tabs:h-auto"
+          className="flex h-auto w-full max-w-full flex-col items-stretch gap-2 rounded-lg border border-border bg-muted/50 p-2 sm:flex-row sm:flex-wrap sm:items-start sm:gap-3 group-data-horizontal/tabs:h-auto"
         >
-          {navItems.map((item) => (
-            <TabsTrigger
-              key={item.id}
-              value={item.id}
-              className="flex-none px-3 py-1.5"
-              data-testid={`sign-settings-tab-${item.kind}`}
+          {groupedNav.map((group) => (
+            <div
+              key={group.id}
+              role="presentation"
+              data-testid={`sign-settings-nav-group-${group.id}`}
+              className="flex flex-col gap-1 sm:min-w-0"
             >
-              <SettingsNavIcon kind={item.kind} />
-              <span>{item.label}</span>
-            </TabsTrigger>
+              <span
+                aria-hidden="true"
+                data-testid={`sign-settings-nav-group-label-${group.id}`}
+                className="px-1.5 text-xs font-medium tracking-wide text-muted-foreground uppercase"
+              >
+                {tSettingsHub(`groups.${group.id}`)}
+              </span>
+              <div role="presentation" className="flex flex-wrap items-center gap-1">
+                {group.items.map((item) => (
+                  <TabsTrigger
+                    key={item.id}
+                    ref={(el) => {
+                      tabButtonRefs.current[item.kind] = el;
+                    }}
+                    value={item.id}
+                    className="flex-none px-3 py-1.5"
+                    data-testid={`sign-settings-tab-${item.kind}`}
+                  >
+                    <SettingsNavIcon kind={item.kind} />
+                    <span>{item.label}</span>
+                  </TabsTrigger>
+                ))}
+              </div>
+            </div>
           ))}
         </TabsList>
 
