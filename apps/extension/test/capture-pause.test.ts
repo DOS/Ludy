@@ -217,10 +217,10 @@ describe('capture-run pause/resume, heartbeat continuity, and stop-while-paused 
       expect(stopped).toEqual({ uploaded: true, meetingId: MEETING_ID });
       expect(uploadedLengths).toEqual([12]);
     } finally {
+      vi.useRealTimers();
       g.MediaRecorder = prevMediaRecorder;
       g.AudioContext = prevAudioCtx;
       g.MediaStream = prevMediaStream;
-      vi.useRealTimers();
     }
   });
 
@@ -481,9 +481,9 @@ describe('offscreen and background worker pause/resume handling (#8978)', () => 
       const recentItems = storageData[recentListKey!] as Array<{ lengthSeconds: number }>;
       expect(recentItems[0]?.lengthSeconds).toBe(12);
     } finally {
+      vi.useRealTimers();
       vi.doUnmock('../src/capture-run.ts');
       vi.unstubAllGlobals();
-      vi.useRealTimers();
     }
   });
 });

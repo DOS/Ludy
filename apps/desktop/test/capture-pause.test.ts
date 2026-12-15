@@ -144,12 +144,6 @@ describe('PCM worklet queue clearing and capture worker pause/resume (#8978)', (
   it('pauses MediaRecorders, mutes tracks, drops PCM, skips workerLevels, and computes active-only timestamps', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(1_000_000);
-    const g = globalThis as Record<string, unknown>;
-    const prevWindow = g.window;
-    const prevNav = g.navigator;
-    const prevAudioCtx = g.AudioContext;
-    const prevWorkletNode = g.AudioWorkletNode;
-    const prevMediaRecorder = g.MediaRecorder;
 
     try {
       const workletMessages: unknown[] = [];
@@ -212,30 +206,33 @@ describe('PCM worklet queue clearing and capture worker pause/resume (#8978)', (
         disconnect = vi.fn();
       }
 
-      g.AudioWorkletNode = FakeAudioWorkletNode;
-      g.AudioContext = class {
-        state = 'running';
-        audioWorklet = { addModule: async () => undefined };
-        createMediaStreamDestination() {
-          return { stream: {} };
-        }
-        createAnalyser() {
-          return { fftSize: 1024, getFloatTimeDomainData: (buf: Float32Array) => buf.fill(0) };
-        }
-        createMediaStreamSource() {
-          return { connect: vi.fn() };
-        }
-        async close() {}
-      };
-      g.MediaRecorder = FakeMediaRecorder;
-      g.navigator = {
+      vi.stubGlobal('AudioWorkletNode', FakeAudioWorkletNode);
+      vi.stubGlobal(
+        'AudioContext',
+        class {
+          state = 'running';
+          audioWorklet = { addModule: async () => undefined };
+          createMediaStreamDestination() {
+            return { stream: {} };
+          }
+          createAnalyser() {
+            return { fftSize: 1024, getFloatTimeDomainData: (buf: Float32Array) => buf.fill(0) };
+          }
+          createMediaStreamSource() {
+            return { connect: vi.fn() };
+          }
+          async close() {}
+        },
+      );
+      vi.stubGlobal('MediaRecorder', FakeMediaRecorder);
+      vi.stubGlobal('navigator', {
         mediaDevices: {
           getUserMedia: async () => ({
             getAudioTracks: () => [micTrack],
             getTracks: () => [micTrack],
           }),
         },
-      };
+      });
 
       let onStart!: (cfg: { source: string; mode: 'wasapi'; liveNotes: boolean }) => Promise<void>;
       let onPause!: () => void;
@@ -244,7 +241,7 @@ describe('PCM worklet queue clearing and capture worker pause/resume (#8978)', (
       let onPcm!: (buf: ArrayBuffer) => void;
       let stoppedFired = false;
 
-      g.window = {
+      vi.stubGlobal('window', {
         ludyDesktopBridge: {
           onWorkerStart: (cb: typeof onStart) => {
             onStart = cb;
@@ -277,7 +274,7 @@ describe('PCM worklet queue clearing and capture worker pause/resume (#8978)', (
           },
           workerUnexpectedEnd: vi.fn(),
         },
-      };
+      });
 
       bootCaptureWorker();
       await onStart({ source: 'system-audio-and-microphone', mode: 'wasapi', liveNotes: true });
@@ -321,7 +318,9 @@ describe('PCM worklet queue clearing and capture worker pause/resume (#8978)', (
       vi.advanceTimersByTime(5000);
       liveRec.emitChunk(1);
       mainRec.emitChunk(2);
-      await vi.waitFor(() => expect(workerChunks.length).toBeGreaterThanOrEqual(2));
+      await vi.advanceTimersByTimeAsync(0);
+      for (let i = 0; i < 6; i += 1) await Promise.resolve();
+      expect(workerChunks.length).toBeGreaterThanOrEqual(2);
       const liveChunk = workerChunks.find((c) => c.kind === 'live');
       const mainChunk = workerChunks.find((c) => c.kind === 'main');
       expect(liveChunk).toMatchObject({ offsetMs: 15_000, durationMs: 15_000 });
@@ -338,12 +337,8 @@ describe('PCM worklet queue clearing and capture worker pause/resume (#8978)', (
       expect(newChunks.find((c) => c.kind === 'main')?.offsetMs).toBe(15_000);
       expect(newChunks.some((c) => c.kind === 'live')).toBe(false);
     } finally {
-      g.AudioWorkletNode = prevWorkletNode;
-      g.window = prevWindow;
-      g.navigator = prevNav;
-      g.AudioContext = prevAudioCtx;
-      g.MediaRecorder = prevMediaRecorder;
       vi.useRealTimers();
+      vi.unstubAllGlobals();
     }
   });
 });
@@ -749,14 +744,15 @@ describe('tray, icon, Home model, pill UI & IPC guards for pause/resume (#8978)'
 
     const pausedHome = buildHomeViewState(pausedSpec);
     expect(pausedHome.icon).toBe('paused');
-    expect(pausedHome.primaryActions.map((a) => ({ id: a.id, tone: a.tone }))).toEqual([
-      { id: 'resume-record', tone: 'primary' },
-      { id: 'stop-record', tone: 'danger' },
+    expect(pausedHome.primaryActions.map((a) => ({ id: a.id, tone: a.tone, enabled: a.enabled }))).toEqual([
+      { id: 'resume-record', tone: 'primary', enabled: true },
+      { id: 'stop-record', tone: 'danger', enabled: true },
+      { id: 'retry-recordings', tone: 'secondary', enabled: false },
     ]);
 
     const recordingSpec = describeTray({
       ...base,
-      capture: { ...base.capture!, phase: 'recording' },
+      capture: { ...base.capture!, phase: 'recording', pendingRecordings: 0 },
     });
     expect(actions(recordingSpec.items)).toContain('pause-record:Tạm dừng ghi âm:true');
     const recordingHome = buildHomeViewState(recordingSpec);
@@ -811,12 +807,9 @@ describe('tray, icon, Home model, pill UI & IPC guards for pause/resume (#8978)'
     let resolvePause!: (res: { ok: boolean }) => void;
     let resolveResume!: (res: { ok: boolean }) => void;
 
-    const g = globalThis as Record<string, unknown>;
-    const prevWindow = g.window;
-    const prevDocument = g.document;
     try {
-      g.document = { getElementById: (id: string) => byId.get(id) ?? null };
-      g.window = {
+      vi.stubGlobal('document', { getElementById: (id: string) => byId.get(id) ?? null });
+      vi.stubGlobal('window', {
         ludyDesktopBridge: {
           pillInit: async (): Promise<PillViewPayload> => ({
             meetingId: MEETING_ID,
@@ -839,7 +832,7 @@ describe('tray, icon, Home model, pill UI & IPC guards for pause/resume (#8978)'
             return () => undefined;
           },
         },
-      };
+      });
 
       bootPillUi();
       await new Promise((resolve) => setTimeout(resolve, 10));
@@ -882,8 +875,7 @@ describe('tray, icon, Home model, pill UI & IPC guards for pause/resume (#8978)'
       expect(pauseBtn.textContent).toBe(PILL_PAUSE_LABEL);
       expect(stopBtn.textContent).toBe(PILL_STOP_LABEL);
     } finally {
-      g.window = prevWindow;
-      g.document = prevDocument;
+      vi.unstubAllGlobals();
     }
 
     const read = (rel: string) => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
