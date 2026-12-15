@@ -34,7 +34,8 @@ interface Account {
 
 // Stands in for Meta: authorize URLs carry the state, and exchange answers with whatever the test queued.
 function fakeConnector() {
-  const exchanges: { code: string; redirectUri: string; codeVerifier: string | null }[] = [];
+  const exchanges: { code: string; redirectUri: string; codeVerifier: string | null; deferSubscribe?: boolean }[] = [];
+  const subscribedIds: string[] = [];
   let next: ConnectedAccount[] | Error = [];
   const connector: OAuthConnector = {
     provider: 'facebook_page',
@@ -45,8 +46,11 @@ function fakeConnector() {
       if (next instanceof Error) throw next;
       return next;
     },
+    subscribe: async (account) => {
+      subscribedIds.push(account.externalAccountId);
+    },
   };
-  return { connector, exchanges, answer: (value: ConnectedAccount[] | Error) => (next = value) };
+  return { connector, exchanges, subscribedIds, answer: (value: ConnectedAccount[] | Error) => (next = value) };
 }
 
 const page = (id: string, name: string, token: string): ConnectedAccount => ({
@@ -82,6 +86,7 @@ suite('channel connections through the API (ADR-0025)', () => {
   const fake = fakeConnector();
   const vault = new CredentialVault([parseVaultKey(randomBytes(32).toString('base64'))]);
   const owner: Account = { subject: randomUUID(), email: 'owner@channels-api.test', session: randomUUID(), userId: '' };
+  const adminMember: Account = { subject: randomUUID(), email: 'admin@channels-api.test', session: randomUUID(), userId: '' };
   const viewer: Account = { subject: randomUUID(), email: 'viewer@channels-api.test', session: randomUUID(), userId: '' };
   let org = { slug: '', orgId: '' };
 
@@ -160,7 +165,7 @@ suite('channel connections through the API (ADR-0025)', () => {
       threads: make({ broker: vault, sandbox: true, connectors: { threads: threadsConnector }, publicUrl: 'https://ludy.example/' }),
     };
 
-    for (const who of [owner, viewer]) {
+    for (const who of [owner, adminMember, viewer]) {
       const me = await rpc('me/get', await tokenFor(who), undefined, { slug: null });
       expect(me.status).toBe(200);
       who.userId = String(me.body?.userId);
@@ -172,6 +177,10 @@ suite('channel connections through the API (ADR-0025)', () => {
     expect(invite.status).toBe(200);
     const accepted = await rpc('invites/accept', await tokenFor(viewer), { token: String(invite.body?.acceptPath).split('#')[1] }, { slug: null });
     expect(accepted.status).toBe(200);
+    const inviteAdmin = await rpc('org/invite', await tokenFor(owner, { mfa: true }), { email: adminMember.email, role: 'admin' });
+    expect(inviteAdmin.status).toBe(200);
+    const acceptedAdmin = await rpc('invites/accept', await tokenFor(adminMember), { token: String(inviteAdmin.body?.acceptPath).split('#')[1] }, { slug: null });
+    expect(acceptedAdmin.status).toBe(200);
   });
 
   afterAll(async () => {
@@ -285,7 +294,8 @@ suite('channel connections through the API (ADR-0025)', () => {
       expect(off.channels).toEqual({ sandbox: false, bluesky: false, telegram: false, mastodon: false, discord: false, wordpress: false, oauth: [] });
     });
 
-    it('starts an attempt, then connects every Page the grant covers with its sealed Page token', async () => {
+    it('defers multi-page OAuth into pending selection, connects & subscribes only chosen Pages via oauthSelect, and rejects tampering (#9012)', async () => {
+      fake.subscribedIds.length = 0;
       const started = await start();
       expect(started.status).toBe(200);
       const url = new URL(String(started.body?.authorizeUrl));
@@ -294,19 +304,67 @@ suite('channel connections through the API (ADR-0025)', () => {
       fake.answer([page('111', 'Quán Cà Phê A', 'page-token-111'), page('333', 'Tiệm Bánh B', 'page-token-333')]);
       const finished = await rpc('channels/oauthFinish', await tokenFor(owner), { provider: 'facebook_page', state: started.body?.state, code: 'code-1' });
       expect(finished.status).toBe(200);
-      expect(finished.body.connections).toMatchObject([
-        { displayName: 'Quán Cà Phê A', reconnected: false },
-        { displayName: 'Tiệm Bánh B', reconnected: false },
-      ]);
-      expect(fake.exchanges.at(-1)).toEqual({ code: 'code-1', redirectUri: REDIRECT, codeVerifier: null });
+      expect(finished.body).toMatchObject({
+        status: 'select',
+        candidates: [
+          { externalAccountId: '111', displayName: 'Quán Cà Phê A', alreadyConnected: false },
+          { externalAccountId: '333', displayName: 'Tiệm Bánh B', alreadyConnected: false },
+        ],
+        connections: [],
+        failed: [],
+        skipped: 0,
+      });
+      expect(typeof finished.body.selectionId).toBe('string');
+      expect(fake.exchanges.at(-1)).toEqual({ code: 'code-1', redirectUri: REDIRECT, codeVerifier: null, deferSubscribe: true });
+      // Neither Page is connected or webhook-subscribed before explicit selection; no token leaked to response.
+      expect(fake.subscribedIds).toEqual([]);
+      expect(JSON.stringify(finished.body)).not.toContain('page-token-111');
+      expect(JSON.stringify(finished.body)).not.toContain('page-token-333');
+      const beforeSelect = await rpc('channels/list', await tokenFor(viewer), {});
+      expect(beforeSelect.body.filter((c: { provider: string }) => c.provider === 'facebook_page')).toEqual([]);
+
+      // Another admin, another org (same owner), a viewer, unconfigured provider, and unknown account ID are refused without burning the selection.
+      const otherOrgRes = await rpc('org/create', await tokenFor(owner), { name: 'Tổ chức Khác', idempotencyKey: randomUUID() }, { slug: null });
+      expect(otherOrgRes.status).toBe(200);
+      const otherSlug = String(otherOrgRes.body?.slug);
+      const selectionId = String(finished.body.selectionId);
+      expect((await rpc('channels/oauthSelect', await tokenFor(viewer), { provider: 'facebook_page', selectionId, externalAccountIds: ['111'] })).status).toBe(403);
+      expect((await rpc('channels/oauthSelect', await tokenFor(adminMember), { provider: 'facebook_page', selectionId, externalAccountIds: ['111'] })).body.code).toBe('OAUTH_SELECTION_INVALID');
+      expect((await rpc('channels/oauthSelect', await tokenFor(owner), { provider: 'facebook_page', selectionId, externalAccountIds: ['111'] }, { slug: otherSlug })).body.code).toBe('OAUTH_SELECTION_INVALID');
+      expect((await rpc('channels/oauthSelect', await tokenFor(owner), { provider: 'instagram', selectionId, externalAccountIds: ['111'] })).body.code).toBe('CHANNEL_PROVIDER_DISABLED');
+      expect((await rpc('channels/oauthSelect', await tokenFor(owner), { provider: 'facebook_page', selectionId, externalAccountIds: ['999'] })).body.code).toBe('OAUTH_SELECTION_ACCOUNT_INVALID');
+
+      // Owner picks only Page 111: only 111 connects and gets subscribed; 333 is left untouched.
+      const selected = await rpc('channels/oauthSelect', await tokenFor(owner), { provider: 'facebook_page', selectionId, externalAccountIds: ['111'] });
+      expect(selected.status).toBe(200);
+      expect(selected.body).toMatchObject({
+        connections: [{ displayName: 'Quán Cà Phê A', reconnected: false }],
+        failed: [],
+        skipped: 0,
+      });
+      expect(fake.subscribedIds).toEqual(['111']);
+      expect((await rpc('channels/oauthSelect', await tokenFor(owner), { provider: 'facebook_page', selectionId, externalAccountIds: ['333'] })).body.code).toBe('OAUTH_SELECTION_USED');
+
       const listed = await rpc('channels/list', await tokenFor(viewer), {});
-      expect(listed.body.filter((c: { provider: string }) => c.provider === 'facebook_page').map((c: { externalAccountId: string }) => c.externalAccountId).sort()).toEqual(['111', '333']);
-      // The worker opens each Page token for its own Page.
-      const first = finished.body.connections[0].connectionId as string;
+      expect(listed.body.filter((c: { provider: string }) => c.provider === 'facebook_page').map((c: { externalAccountId: string }) => c.externalAccountId)).toEqual(['111']);
+      // The worker opens the sealed Page token for Page 111.
+      const first = selected.body.connections[0].connectionId as string;
       const sealed = await worker.query<SealedChannelCredential>('kernel.channel.credential', { connectionId: first }, { actor: { type: 'system', component: 'test' }, orgId: org.orgId });
       expect(vault.open({ keyId: sealed.keyId, envelope: Buffer.from(sealed.envelope, 'base64') }, { orgId: org.orgId, provider: 'facebook_page', externalAccountId: '111' })).toBe(
         JSON.stringify({ accessToken: 'page-token-111' }),
       );
+      // A subsequent multi-page grant marks Page 111 as alreadyConnected: true and Page 333 as false.
+      const secondStart = await start();
+      fake.answer([page('111', 'Quán Cà Phê A', 'page-token-111'), page('333', 'Tiệm Bánh B', 'page-token-333')]);
+      const secondFinish = await rpc('channels/oauthFinish', await tokenFor(owner), { provider: 'facebook_page', state: secondStart.body?.state, code: 'code-1b' });
+      expect(secondFinish.status).toBe(200);
+      expect(secondFinish.body.candidates).toEqual([
+        { externalAccountId: '111', displayName: 'Quán Cà Phê A', alreadyConnected: true },
+        { externalAccountId: '333', displayName: 'Tiệm Bánh B', alreadyConnected: false },
+      ]);
+      const secondSelect = await rpc('channels/oauthSelect', await tokenFor(owner), { provider: 'facebook_page', selectionId: secondFinish.body.selectionId, externalAccountIds: ['333'] });
+      expect(secondSelect.status).toBe(200);
+      expect(fake.subscribedIds).toEqual(['111', '333']);
       // No Page token, code or state in audit rows, events, idempotency records or connection rows.
       const dump = await admin(async (c) => {
         const parts: string[] = [];
@@ -324,25 +382,37 @@ suite('channel connections through the API (ADR-0025)', () => {
       for (const secret of ['page-token-111', 'page-token-333', 'code-1', String(started.body?.state)]) expect(dump).not.toContain(secret);
     });
 
-    it('finishes an attempt once, and reconnects a Page connected before', async () => {
+    it('finishes a single-page attempt once on oauthFinish, subscribes it, and reconnects a Page connected before', async () => {
+      fake.subscribedIds.length = 0;
       const started = await start();
       fake.answer([page('111', 'Quán Cà Phê A (mới)', 'page-token-111b')]);
       const input = { provider: 'facebook_page', state: started.body?.state, code: 'code-2' };
       const first = await rpc('channels/oauthFinish', await tokenFor(owner), input);
+      expect(first.body.status).toBe('connected');
       expect(first.body.connections).toMatchObject([{ displayName: 'Quán Cà Phê A (mới)', reconnected: true }]);
+      expect(fake.subscribedIds).toEqual(['111']);
       const again = await rpc('channels/oauthFinish', await tokenFor(owner), input);
       expect(again).toMatchObject({ status: 409, body: { code: 'OAUTH_STATE_USED' } });
     });
 
-    it('keeps the accounts that connected when another fails, and says which did not (#375)', async () => {
+    it('keeps the accounts that connected when another fails in oauthSelect, and says which did not (#375, #9012)', async () => {
+      fake.subscribedIds.length = 0;
       const started = await start();
       // A name over the connect command's 200 characters: that one account is refused, the others connect.
       fake.answer([page('551', 'Trang D', 'page-token-551'), page('552', 'X'.repeat(201), 'page-token-552'), page('553', 'Trang E', 'page-token-553')]);
       const finished = await rpc('channels/oauthFinish', await tokenFor(owner), { provider: 'facebook_page', state: started.body?.state, code: 'code-p' });
       expect(finished.status).toBe(200);
-      expect(finished.body.connections.map((c: { displayName: string }) => c.displayName)).toEqual(['Trang D', 'Trang E']);
-      expect(finished.body.failed).toEqual([{ displayName: 'X'.repeat(201), code: 'VALIDATION' }]);
-      expect(finished.body.skipped).toBe(0);
+      expect(finished.body.status).toBe('select');
+      const selected = await rpc('channels/oauthSelect', await tokenFor(owner), {
+        provider: 'facebook_page',
+        selectionId: finished.body.selectionId,
+        externalAccountIds: ['551', '552', '553'],
+      });
+      expect(selected.status).toBe(200);
+      expect(selected.body.connections.map((c: { displayName: string }) => c.displayName)).toEqual(['Trang D', 'Trang E']);
+      expect(selected.body.failed).toEqual([{ displayName: 'X'.repeat(201), code: 'VALIDATION' }]);
+      expect(selected.body.skipped).toBe(0);
+      expect(fake.subscribedIds).toEqual(['551', '553']);
 
       // When none connects, the grant is an error as before.
       const again = await start();
