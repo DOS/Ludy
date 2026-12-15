@@ -407,15 +407,18 @@ async function loadRuleOverrideStats(
   const { rows } = await sql<{ legal_entity_id: string; rule_id: string; confirmed: string; overridden: string }>`
     WITH recent_proposals AS (
       SELECT payload, legal_entity_id
-      FROM ludy_kernel.proposal
-      WHERE org_id = ${ctx.orgId}
-        AND legal_entity_id = ANY(${entityIds}::uuid[])
-        AND command = 'finance.purchase.record'
-        AND status = 'executed'
-        AND created_at >= NOW() - INTERVAL '180 days'
-        AND payload ? 'lines'
-      ORDER BY created_at DESC
-      LIMIT 1000
+      FROM (
+        SELECT payload, legal_entity_id,
+          ROW_NUMBER() OVER (PARTITION BY legal_entity_id ORDER BY created_at DESC) as rn
+        FROM ludy_kernel.proposal
+        WHERE org_id = ${ctx.orgId}
+          AND legal_entity_id = ANY(${entityIds}::uuid[])
+          AND command = 'finance.purchase.record'
+          AND status = 'executed'
+          AND created_at >= NOW() - INTERVAL '180 days'
+          AND jsonb_exists(payload, 'lines')
+      ) ranked
+      WHERE rn <= 1000
     )
     SELECT
       p.legal_entity_id::text AS legal_entity_id,
