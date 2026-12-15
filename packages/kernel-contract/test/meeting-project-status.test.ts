@@ -8,6 +8,7 @@ import {
   PROJECT_STATUS_OPEN_PER_MEETING_MAX,
   PROJECT_STATUS_TIMELINE_PER_MEETING_MAX,
   projectStatusEligible,
+  projectStatusCut,
   projectStatusEligibleCount,
   projectStatusFlat,
   projectStatusLines,
@@ -16,6 +17,7 @@ import {
   projectStatusTimeline,
   zProjectStatusAnswer,
   zProjectStatusFacts,
+  zProjectStatusRow,
   type ProjectStatusFacts,
   type ProjectStatusMeeting,
 } from '../src/meeting-project-status.ts';
@@ -85,6 +87,37 @@ describe('projectStatusLines', () => {
     expect(texts(['Gọi 0901', 'Xem https://acme.example/x', '234 567', 'Giao hàng trễ.'])).toEqual(['Giao hàng trễ.']);
     // Facts that only sit side by side and make nothing stay.
     expect(texts(['Chốt gói A giá 120.000.000 đồng.', 'Giao trong 2 tuần.', 'Giữ lịch.'])).toEqual(['Chốt gói A giá 120.000.000 đồng.', 'Giao trong 2 tuần.', 'Giữ lịch.']);
+  });
+
+  it('holds back the splits a review found: a number or an address cut over neighbouring facts, around a blank fact, or around a fact that holds a contact alone', () => {
+    const texts = (list: string[]): string[] =>
+      projectStatusLines(facts([meeting(1, { facts: list.map((text) => ({ kind: 'summary' as const, text })) })])).map((line) => line.text);
+    for (const split of [
+      ['Gọi chị Lan 0901', 'hoặc lan@congty.vn', '234 567'],
+      ['Gọi 0901', '\u200b', '234567'],
+      ['SĐT: 090.', '1234567'],
+      ['Gọi 09', '01 23', '4567'],
+      ['lan@', 'congty.vn'],
+    ]) {
+      // The pieces that make the contact detail go (and, by the shared rule, the fact next to a cut address); a fact two places away stays.
+      const kept = texts(['Giữ lịch.', 'Chốt gói A.', ...split]);
+      for (const piece of split) expect(kept, split.join(' | ')).not.toContain(piece);
+      expect(kept, split.join(' | ')).toContain('Giữ lịch.');
+    }
+  });
+
+  it('cuts a text by UTF-16 units, as zod counts them, and never leaves half of a surrogate pair', () => {
+    const astral = `Chốt ${'\u{1D401}'.repeat(200)}`;
+    const flat = projectStatusFlat(astral);
+    expect(flat.length).toBeLessThanOrEqual(300);
+    expect(flat.endsWith('\u{1D401}')).toBe(true);
+    expect(/[\ud800-\udbff]$/u.test(flat)).toBe(false);
+    expect(projectStatusCut(astral, 2000)).toBe(astral);
+    const cut = projectStatusCut(`${'a'.repeat(1999)}\u{1D401}`, 2000);
+    expect(cut).toBe('a'.repeat(1999));
+    // The row of a decision with such characters is one the contract accepts.
+    const row = projectStatusTimeline(facts([meeting(1, { facts: [{ kind: 'decision', text: astral }] })]))[0];
+    expect(zProjectStatusRow.safeParse(row).success).toBe(true);
   });
 
   it('holds back a fact that holds a bare link, alone or across neighbours, as the caller says it is one', () => {
@@ -169,6 +202,23 @@ describe('projectStatusOpen', () => {
     // The 8 read less the 7 shown (the contact line), and the 3 the read itself left out.
     expect(out[0]?.more).toBe(4);
     expect(out[1]).toMatchObject({ texts: ['Gửi báo giá'], more: 0 });
+  });
+
+  it('applies the held-set of the facts to the open items: neighbours that make a contact together and a bare link are counted, not shown, and a meeting whose items are all hidden still has its row', () => {
+    const hold = { holdsLink: (text: string): boolean => /\bbit\.ly\/\S+/iu.test(text) };
+    const out = projectStatusOpen(
+      facts([
+        meeting(1, { open: ['Soạn hợp đồng', 'Gọi 0901', '234 567', 'Xem bit.ly/abc'] }),
+        meeting(2, { open: ['Gọi 0901 234 567', 'Gọi 0987 654 321'], openMore: 1 }),
+      ]),
+      hold,
+    );
+    expect(out[0]).toMatchObject({ meetingId: id(1), texts: ['Soạn hợp đồng'], more: 3 });
+    // Nothing of it may be shown, but the card must not say that nothing is open.
+    expect(out[1]).toMatchObject({ meetingId: id(2), texts: [], more: 3 });
+    expect(zProjectStatusRow.safeParse(out[1]).success).toBe(true);
+    // No item at all stays no row.
+    expect(projectStatusOpen(facts([meeting(3, { open: [], openMore: 0 })]))).toEqual([]);
   });
 });
 

@@ -20,7 +20,7 @@ import { runFeature } from './run-feature.ts';
 export const PROJECT_STATUS_LIMITS = {
   // At most this many facts are given (the contract's PROJECT_STATUS_FACTS_MAX).
   facts: 60,
-  // The most of one fact the model is given (a longer one is cut in the prompt only, the checks read the whole fact).
+  // The most of one fact the model is given, and the checks read: one cut for both.
   factChars: 300,
   // At most this many points are kept in each block (the contract's PROJECT_STATUS_POINTS_MAX); more are dropped and counted.
   points: 4,
@@ -28,6 +28,8 @@ export const PROJECT_STATUS_LIMITS = {
   pointChars: 240,
   // The data sent to the model, in UTF-8 bytes: 60 facts cut at 300 characters (up to 4 bytes each) fit inside it; the check is a guard, never reached by a valid input.
   sourceBytes: 80_000,
+  // The tokens one run is expected to use, for the meter's admission on projected cost (the contract's PROJECT_STATUS_ESTIMATE: a parity test pins them equal).
+  expected: { inputTokens: 3_000, outputTokens: 450 },
 } as const;
 
 export type ProjectStatusErrorCode = 'PROJECT_STATUS_UNPARSABLE' | 'PROJECT_STATUS_NOTHING' | 'PROJECT_STATUS_TOO_LONG';
@@ -72,8 +74,8 @@ function jsonObject(raw: string): Record<string, unknown> {
 // writes and a number word before a unit such as "hai ngày"; they do not see "hai dự án", and a digit that an unrelated cited fact writes ("2 tuần") is "grounded" for them). A vague quantifier ("nhiều việc",
 // "một số quyết định") is no count and stays. Anchored by the noun, no repeated class around it.
 const COUNT_NUMBER = String.raw`(?:\d+(?:[.,]\d+)?\s*%|\d+(?:[.,]\d+)*|phan\s+tram|mot|hai|ba|bon|tu|nam|sau|bay|bam|tam|chin|muoi|chuc|tram|nghin|ngan|trieu|ty|both|one|two|three|four|five|six|seven|eight|nine|ten|dozen|hundred|thousand)`;
-const COUNT_NOUN = String.raw`(?:du\s+an|cuoc\s+hop|buoi\s+hop|cuoc\s+gap|buoi\s+gap|lan\s+gap|quyet\s+dinh|dau\s+viec|cong\s+viec|viec|nhiem\s+vu|hang\s+muc|rui\s+ro|van\s+de|nguoi|thanh\s+vien|nhan\s+vien|nhan\s+su|khach(?:\s+hang)?|doanh\s+nghiep|cong\s+ty|ben|don\s+vi|bo\s+phan|phong\s+ban|nhom|luot|projects?|meetings?|decisions?|tasks?|items?|people|persons?|members?|employees?|customers?|clients?|companies|businesses|firms?|teams?|groups?|risks?|issues?)`;
-const COUNT_OF_THINGS = new RegExp(String.raw`(?<![a-z0-9])(?!mot\s+so\s)${COUNT_NUMBER}[\s,;:.\-/()]*(?:(?:vi|cai|con|chu|ca)\s+)?(?:(?:trong\s+)?so\s+(?:cac\s+)?)?${COUNT_NOUN}(?![a-z0-9])`, 'u');
+const COUNT_NOUN = String.raw`(?:du\s+an|cuoc\s+hop|buoi\s+hop|buoi|lan\s+hop|cuoc\s+gap|buoi\s+gap|lan\s+gap|doi|quyet\s+dinh|dau\s+viec|cong\s+viec|viec|nhiem\s+vu|hang\s+muc|rui\s+ro|van\s+de|nguoi|thanh\s+vien|nhan\s+vien|nhan\s+su|khach(?:\s+hang)?|doanh\s+nghiep|cong\s+ty|ben|don\s+vi|bo\s+phan|phong\s+ban|nhom|luot|projects?|meetings?|decisions?|tasks?|items?|people|persons?|members?|employees?|customers?|clients?|companies|businesses|firms?|teams?|groups?|risks?|issues?)`;
+const COUNT_OF_THINGS = new RegExp(String.raw`(?<![a-z0-9])(?!mot\s+so\s)${COUNT_NUMBER}[\s,;:.\-/()]*(?:phan\s+[a-z]+\s+)?(?:(?:vi|cai|con|chu|ca)\s+)?(?:(?:trong\s+)?so\s+(?:cac\s+)?)?${COUNT_NOUN}(?![a-z0-9])`, 'u');
 // Case and marks folded, đ as d: the words a count is read by.
 const foldForCount = (text: string): string => text.normalize('NFKC').normalize('NFD').replace(/\p{M}+/gu, '').toLowerCase().replace(/đ/gu, 'd');
 const writesCountOfThings = (text: string): boolean => COUNT_OF_THINGS.test(foldForCount(text));
@@ -198,12 +200,13 @@ export interface MeetingProjectStatusResult {
 export async function writeProjectStatus(input: { facts: readonly ProjectStatusFactInput[] }, ports: BoundPorts): Promise<MeetingProjectStatusResult> {
   const facts = input.facts.slice(0, PROJECT_STATUS_LIMITS.facts);
   if (facts.length === 0) throw new ProjectStatusError('PROJECT_STATUS_NOTHING');
+  // One cut for the text the model is given and the text the checks read: a figure the model could not see is no figure a point may write.
+  const given = facts.map((fact) => ({ ...fact, text: cut(fact.text, PROJECT_STATUS_LIMITS.factChars) }));
   const data = JSON.stringify({
-    facts: facts.map((fact, index) => ({ n: index + 1, kind: fact.kind, meeting: fact.meeting, date: fact.date, text: cut(fact.text, PROJECT_STATUS_LIMITS.factChars) })),
+    facts: given.map((fact, index) => ({ n: index + 1, kind: fact.kind, meeting: fact.meeting, date: fact.date, text: fact.text })),
   });
   // Refused before any call, never cut: half the facts would read as all of them.
   if (new TextEncoder().encode(data).length > PROJECT_STATUS_LIMITS.sourceBytes) throw new ProjectStatusError('PROJECT_STATUS_TOO_LONG');
-  const out = await runFeature({ instruction: INSTRUCTION, subject: privateText(data), maxSubjectChars: PROJECT_STATUS_LIMITS.sourceBytes, feature: 'meetings.project_status' }, ports);
-  // The checks read the whole text of each fact, not the part the model was given.
-  return { answer: checkProjectStatus(revealPrivateText(out.text), facts.map((fact) => ({ kind: fact.kind, text: fact.text }))), usage: out.usage };
+  const out = await runFeature({ instruction: INSTRUCTION, subject: privateText(data), maxSubjectChars: PROJECT_STATUS_LIMITS.sourceBytes, feature: 'meetings.project_status', expected: PROJECT_STATUS_LIMITS.expected }, ports);
+  return { answer: checkProjectStatus(revealPrivateText(out.text), given.map((fact) => ({ kind: fact.kind, text: fact.text }))), usage: out.usage };
 }

@@ -32,6 +32,8 @@ export const PROJECT_STATUS_CITES_MAX = 6;
 export const PROJECT_STATUS_OPEN_PER_MEETING_MAX = 8;
 export const PROJECT_STATUS_TIMELINE_PER_MEETING_MAX = 6;
 const TEXT_CHARS = 300;
+// The longest fact the read may hand over (UTF-16 units, as zod counts them): the module cuts a longer sentence of the minutes to this before it is parsed, so one long paragraph cannot fail the whole read.
+export const PROJECT_STATUS_FACT_CHARS_MAX = 2_000;
 // What one run is expected to use (one call over at most 60 short facts), for a figure shown before the member asks. An estimate, not a promise: the meter records what the provider reports.
 export const PROJECT_STATUS_ESTIMATE = { inputTokens: 3_000, outputTokens: 450 } as const;
 
@@ -49,7 +51,7 @@ export type ProjectStatusStatus = z.infer<typeof zProjectStatusStatus>;
 export const zProjectStatusInput = zProjectMeetingsInput;
 export type ProjectStatusInput = z.infer<typeof zProjectStatusInput>;
 
-const zFactText = z.string().min(1).max(2_000);
+const zFactText = z.string().min(1).max(PROJECT_STATUS_FACT_CHARS_MAX);
 
 // One meeting of the project as the facts read gives it: its published sentences (each with its kind), and its published action items that are still open.
 export const zProjectStatusMeeting = z.strictObject({
@@ -95,7 +97,7 @@ export const zProjectStatusRow = z.strictObject({
   meetingId: zId,
   title: z.string(),
   heldAt: z.string(),
-  texts: z.array(z.string().min(1).max(TEXT_CHARS)).min(1).max(PROJECT_STATUS_OPEN_PER_MEETING_MAX),
+  texts: z.array(z.string().min(1).max(TEXT_CHARS)).max(PROJECT_STATUS_OPEN_PER_MEETING_MAX),
   // How many more the meeting holds than `texts` shows.
   more: z.number().int().min(0).max(100_000),
 });
@@ -125,8 +127,17 @@ export type ProjectStatusAnswer = z.infer<typeof zProjectStatusAnswer>;
 // The pure code both sides use
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------
 
-/** A text on one line, no control character, at most TEXT_CHARS characters. */
-export const projectStatusFlat = (value: string): string => Array.from(value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\s]+/gu, ' ').trim()).slice(0, TEXT_CHARS).join('');
+/** A text cut to at most `max` UTF-16 units (the length zod counts), never leaving half of a surrogate pair at the end. */
+export function projectStatusCut(value: string, max: number): string {
+  if (value.length <= max) return value;
+  let end = max;
+  const last = value.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+  return value.slice(0, end);
+}
+
+/** A text on one line, no control character, at most TEXT_CHARS UTF-16 units (cut without leaving a lone surrogate). */
+export const projectStatusFlat = (value: string): string => projectStatusCut(value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\s]+/gu, ' ').trim(), TEXT_CHARS);
 
 // The text as the model would be given it: flat and in NFKC. A contact detail that only shows once the text is flattened ("0901", a no-break space, "234 567") must be found before it is sent or shown.
 const holdsContact = (value: string): boolean => holdsContactDetail(value) || holdsContactDetail(projectStatusFlat(value).normalize('NFKC'));
@@ -282,8 +293,8 @@ export function projectStatusPointOf(text: string, cites: readonly number[], lin
   return { text, meetings: meetings.slice(0, PROJECT_STATUS_CITES_MAX), count: Math.min(meetings.length, PROJECT_STATUS_CITES_MAX) };
 }
 
-const rowOf = (meeting: ProjectStatusMeeting, texts: string[], total: number, max: number): ProjectStatusRow | null =>
-  texts.length === 0 ? null : { meetingId: meeting.meetingId, title: meeting.title, heldAt: meeting.startedAt, texts: texts.slice(0, max), more: Math.max(0, total - Math.min(texts.length, max)) };
+const rowOf = (meeting: ProjectStatusMeeting, texts: string[], total: number, max: number, keepWhenNoneShown = false): ProjectStatusRow | null =>
+  texts.length === 0 && !(keepWhenNoneShown && total > 0) ? null : { meetingId: meeting.meetingId, title: meeting.title, heldAt: meeting.startedAt, texts: texts.slice(0, max), more: Math.max(0, total - Math.min(texts.length, max)) };
 
 /**
  * The code-only timeline: per meeting (newest first, as read), its published decisions that may be shown (no contact detail), at most PROJECT_STATUS_TIMELINE_PER_MEETING_MAX each, with how many more there are.
@@ -301,10 +312,13 @@ export function projectStatusTimeline(facts: ProjectStatusFacts, hold: ProjectSt
  * What is still open, per meeting (newest first, as read): the published action items still open that may be shown (no contact detail), at most PROJECT_STATUS_OPEN_PER_MEETING_MAX each, with how many more the
  * meeting holds (items the read left out and items kept out for a contact detail are both counted in `more`). Meetings with none are left out. Code's always, with AI on or off. Pure.
  */
-export function projectStatusOpen(facts: ProjectStatusFacts): ProjectStatusRow[] {
+export function projectStatusOpen(facts: ProjectStatusFacts, hold: ProjectStatusHold = {}): ProjectStatusRow[] {
   return facts.meetings.flatMap((meeting) => {
-    const shown = meeting.open.filter((text) => projectStatusEligible(text)).map((text) => projectStatusFlat(text)).filter((text) => text !== '');
-    const row = rowOf(meeting, shown, meeting.open.length + meeting.openMore, PROJECT_STATUS_OPEN_PER_MEETING_MAX);
+    // The same held-set as the facts: an item that holds a contact detail alone, or makes one with its neighbours, or a bare link, is not shown; it is counted in `more`.
+    const held = contactHeldBack(meeting.open, hold);
+    const shown = meeting.open.flatMap((text, index) => (held[index] === true ? [] : [projectStatusFlat(text)])).filter((text) => text !== '');
+    // A meeting whose open items are all hidden still has a row: the card must not say nothing is open.
+    const row = rowOf(meeting, shown, meeting.open.length + meeting.openMore, PROJECT_STATUS_OPEN_PER_MEETING_MAX, true);
     return row === null ? [] : [row];
   });
 }

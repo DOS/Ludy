@@ -12,7 +12,7 @@ import type { ModelPort } from '@ludy/agent/member-vy';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type { ProjectStatusAnswer } from '@ludy/kernel-contract';
+import { zProjectStatusAnswer, type ProjectStatusAnswer } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
 import { meetingsCommands, meetingsQueries, setSummaryEnabled } from '@ludy/mod-meetings';
 import { projectsCommands, projectsQueries } from '@ludy/mod-projects';
@@ -357,14 +357,32 @@ suite('Vy writing the status of a project from its meetings (#9051)', () => {
   });
 
   it('never gives the model a phone number or an address that two or three neighbouring lines make together, nor an action item flagged contact_in_title', async () => {
-    const id = await projectMeeting(-100, 'Họp Alpha', { summary: 'Giá chưa chốt.\nSĐT: 090\n1234567\nGiao hàng trễ.\nLiên hệ lan@\nexample.com\nChốt gói A.', decisions: ['Giữ lịch ra mắt'], items: ['Soạn hợp đồng'] });
+    const id = await projectMeeting(-100, 'Họp Alpha', { summary: 'Giá chưa chốt.\nSĐT: 090\n1234567\nGiao hàng trễ.\nLiên hệ lan@\nexample.com\nChốt gói A.\nMáy chủ 10.0.0.1 báo lỗi.', decisions: ['Giữ lịch ra mắt'], items: ['Soạn hợp đồng'] });
     // Flagged when the item was written, whatever its title says now.
     await addItem(id, 'Soạn báo giá cho khách', 'published', ['contact_in_title']);
-    await status('nam');
+    const out = await status('nam');
     const facts = sent[0] as SentFact[];
+    // A bare address ("10.0.0.1") is no fact for the model either.
     expect(facts.map((f) => f.text)).toEqual(['Giữ lịch ra mắt', 'Giá chưa chốt.', 'Giao hàng trễ.', 'Chốt gói A.', 'Soạn hợp đồng']);
     const given = (lastPrompt as unknown as { user: string }).user;
-    for (const secret of ['090', '1234567', 'lan@', 'example.com', 'Soạn báo giá']) expect(given, secret).not.toContain(secret);
+    for (const secret of ['090', '1234567', 'lan@', 'example.com', '10.0.0.1', 'Soạn báo giá']) expect(given, secret).not.toContain(secret);
+    // The flagged item is not in the open block either, and is counted among the ones not shown.
+    expect(out.open.map((r) => [r.texts, r.more])).toEqual([[['Soạn hợp đồng'], 1]]);
+  });
+
+  it('reads a decision with astral characters and a summary paragraph over 2000 characters without a line break, instead of failing the whole read', async () => {
+    const astral = `Chốt ${'\u{1D401}'.repeat(200)}`;
+    await projectMeeting(-100, 'Họp Alpha', { summary: 'Giá cao khách chê. '.repeat(200), decisions: [astral] });
+    const out = await status('nam');
+    // The route's own output shape accepts it (oRPC parses it): no text is over its length, and none ends in half of a pair.
+    expect(zProjectStatusAnswer.safeParse(out).success).toBe(true);
+    for (const fact of sent[0] as SentFact[]) {
+      expect(fact.text.length).toBeLessThanOrEqual(300);
+      expect(/[\ud800-\udbff]$/u.test(fact.text)).toBe(false);
+    }
+    const timeline = (await status('nam', { model: null })).timeline;
+    expect(timeline[0]?.texts[0]?.length).toBeLessThanOrEqual(300);
+    expect(/[\ud800-\udbff]$/u.test(timeline[0]?.texts[0] ?? '')).toBe(false);
   });
 
   it('refuses a viewer before any run or call', async () => {

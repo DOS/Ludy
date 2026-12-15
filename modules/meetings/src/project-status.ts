@@ -16,6 +16,8 @@ import {
   PROJECT_STATUS_FACTS_PER_MEETING_MAX,
   PROJECT_STATUS_MEETINGS_MAX,
   PROJECT_STATUS_OPEN_PER_MEETING_MAX,
+  PROJECT_STATUS_FACT_CHARS_MAX,
+  projectStatusCut,
   projectStatusFlat,
   zAskStarted,
   zBriefEmpty,
@@ -143,6 +145,19 @@ export const projectStatusFacts = defineQuery({
     }
     // What is still open: the published items of these meetings that no one has finished, by the open-items read the series and the week's card use (so the three agree). It is code's block: Vy is not asked about it.
     const open = await seriesCardItemsOfBatch(ctx.trx, ctx.orgId, ids);
+    // The open items flagged contact_in_title when they were written (read in SQL, as the items above are).
+    const openIds = [...open.items.values()].flatMap((list) => list.map((item) => item.id));
+    const flaggedIds = new Set<string>();
+    if (openIds.length > 0) {
+      const flagged = await ctx.trx
+        .selectFrom('ludy_meetings.action_item')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', 'in', openIds)
+        .where(sql<boolean>`pg_catalog.jsonb_exists(flags, 'contact_in_title')`)
+        .execute();
+      for (const row of flagged) flaggedIds.add(row.id);
+    }
     const out: ProjectStatusMeeting[] = [];
     for (const meeting of meetings) {
       const held = resultsOf.get(meeting.id) ?? { decisions: [], summary: [] };
@@ -152,10 +167,14 @@ export const projectStatusFacts = defineQuery({
         ...held.summary.map((text) => ({ kind: 'summary' as const, text })),
         ...(itemsOf.get(meeting.id) ?? []).map((text) => ({ kind: 'item' as const, text })),
       ]
-        .map((fact) => ({ kind: fact.kind, text: fact.text.trim() }))
+        // A sentence longer than the contract's limit (a paragraph with no line break) is cut to it, never left to fail the parse of the whole read; one cut never leaves half of a surrogate pair.
+        .map((fact) => ({ kind: fact.kind, text: projectStatusCut(fact.text.trim(), PROJECT_STATUS_FACT_CHARS_MAX) }))
         .filter((fact) => fact.text !== '');
       if (all.length > PROJECT_STATUS_FACTS_PER_MEETING_MAX) cut = true;
-      const openTitles = (open.items.get(meeting.id) ?? []).map((item) => item.title.trim()).filter((title) => title !== '');
+      const openAll = open.items.get(meeting.id) ?? [];
+      // An open item flagged contact_in_title is not given or shown, and is counted among the ones not shown.
+      const flaggedOpen = openAll.filter((item) => flaggedIds.has(item.id)).length;
+      const openTitles = openAll.filter((item) => !flaggedIds.has(item.id)).map((item) => projectStatusCut(item.title.trim(), PROJECT_STATUS_FACT_CHARS_MAX)).filter((title) => title !== '');
       const shownOpen = openTitles.slice(0, PROJECT_STATUS_OPEN_PER_MEETING_MAX);
       const facts = all.slice(0, PROJECT_STATUS_FACTS_PER_MEETING_MAX);
       // The cap must not cut a number or an address in the middle: a kept fact that ends in a digit or an "@" may be the first half of one whose second half is the fact cut off, and the neighbour check never sees that
@@ -171,7 +190,7 @@ export const projectStatusFacts = defineQuery({
         facts,
         open: shownOpen,
         // The open items the cap above left out, and the ones the open-items read itself stopped at: said, never hidden.
-        openMore: openTitles.length - shownOpen.length + (open.cut.has(meeting.id) ? 1 : 0),
+        openMore: openTitles.length - shownOpen.length + flaggedOpen + (open.cut.has(meeting.id) ? 1 : 0),
       });
     }
     return zProjectStatusFacts.parse({ projectId: input.projectId, meetings: out, cut, empty: out.length === 0 });

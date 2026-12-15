@@ -3230,7 +3230,7 @@ async function projectStatusAnswerOf(deps: MeetingBriefDeps, orgId: string, acto
     offered: lines.length,
     cut: facts.cut || projectStatusEligibleCount(facts, PROJECT_STATUS_HOLD) > lines.length,
   };
-  const open = projectStatusOpen(facts);
+  const open = projectStatusOpen(facts, PROJECT_STATUS_HOLD);
   const rules = (why: ProjectStatusWhy | null, dropped = 0): ProjectStatusAnswer => ({ by: 'rules', why, decided: [], risks: [], open, timeline: projectStatusTimeline(facts, PROJECT_STATUS_HOLD), ...counts, dropped });
   if (facts.empty) return rules(null);
   const model = deps.model;

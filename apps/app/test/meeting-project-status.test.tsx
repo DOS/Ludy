@@ -118,6 +118,14 @@ describe('MeetingProjectStatus', () => {
 describe('ProjectStatusResult', () => {
   const show = (a: ProjectStatusAnswer, locale: 'en' | 'vi' = 'en') => render(<ProjectStatusResult slug="acme" answer={a} />, locale);
 
+  it('shows the count of open items that are all hidden (a contact detail), and never says nothing is open', () => {
+    const html = show(answer({ by: 'rules', why: 'off', decided: [], risks: [], open: [row(1, [], 3)] }));
+    expect(html).not.toContain('data-testid="project-status-no-open"');
+    expect(html).toContain('data-testid="project-status-open-row"');
+    expect(html).toContain('data-testid="project-status-open-more"');
+    expect(text(html)).toContain('3 more not shown');
+  });
+
   it('shows Vy\'s points in the two blocks, each with the number of meetings and a link to each, then the still-open items, and says the points are Vy\'s', () => {
     const html = show(answer());
     expect(html).toContain('data-testid="project-status-panel"');

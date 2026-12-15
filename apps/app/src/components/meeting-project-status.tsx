@@ -103,13 +103,15 @@ function RowList({ slug, block, rows }: { slug: string; block: 'timeline' | 'ope
               <MeetingLink slug={slug} id={row.meetingId} title={row.title} />
               <span className="text-xs text-muted-foreground">{f.date(row.heldAt)}</span>
             </div>
-            <ul className="list-disc space-y-0.5 pl-5">
-              {row.texts.map((text, index) => (
-                <li key={`${index}-${text}`} className="break-words">
-                  {text}
-                </li>
-              ))}
-            </ul>
+            {row.texts.length > 0 && (
+              <ul className="list-disc space-y-0.5 pl-5">
+                {row.texts.map((text, index) => (
+                  <li key={`${index}-${text}`} className="break-words">
+                    {text}
+                  </li>
+                ))}
+              </ul>
+            )}
             {row.more > 0 && (
               <p className="text-xs text-muted-foreground" data-testid={`project-status-${block}-more`}>
                 {t('more', { count: row.more })}
