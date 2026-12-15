@@ -467,10 +467,12 @@ import {
   emailSignupFormSubmit,
   emailSignupFormView,
   emailSignupPageCsp,
+  generateSignupScriptNonce,
   renderSignupConfirmPromptPage,
   renderSignupConfirmResultPage,
   renderSignupFormPage,
   requestMetaSha256,
+  validatedEmbedOrigins,
 } from './email-signup.ts';
 import {
   EMAIL_CLICK_HEADERS,
@@ -1439,6 +1441,15 @@ export function createHttpApp(deps: HttpDeps) {
   app.use('/api/email/preview', async (c, next) => {
     await next();
     c.res.headers.delete('x-frame-options');
+  });
+  // Allow cross-origin iframe embedding on /-/f/:form ONLY when the route handler explicitly emitted validated HTTPS frame-ancestors (#8946).
+  app.use('/-/f/:form', async (c, next) => {
+    await next();
+    const csp = c.res.headers.get('content-security-policy') ?? '';
+    if (csp.includes('frame-ancestors https://')) {
+      c.res.headers.delete('x-frame-options');
+      c.res.headers.set('cross-origin-resource-policy', 'cross-origin');
+    }
   });
   app.use('*', secureHeaders({ crossOriginResourcePolicy: 'same-site', ...(googlePickerOn ? { crossOriginOpenerPolicy: 'same-origin-allow-popups' } : {}) }));
   // A web app on another origin (APP_URL, #2261) calls this API cross-origin: the allowlisted origins get CORS headers and
@@ -4578,8 +4589,11 @@ export function createHttpApp(deps: HttpDeps) {
         'referrer-policy': 'no-referrer',
         'x-robots-tag': 'noindex',
       });
-    const emailPageHeaders = (withTurnstile: boolean) => ({
-      'content-security-policy': emailSignupPageCsp(withTurnstile),
+    const emailPageHeaders = (
+      withTurnstile: boolean,
+      opts?: { embedOrigins?: readonly string[] | null | undefined; scriptNonce?: string | null | undefined },
+    ) => ({
+      'content-security-policy': emailSignupPageCsp(withTurnstile, opts),
       'cache-control': 'no-store',
       'x-content-type-options': 'nosniff',
       'referrer-policy': 'no-referrer',
@@ -4608,17 +4622,24 @@ export function createHttpApp(deps: HttpDeps) {
         if (!result) return emailNotFound(c);
         const wantsJson = c.req.header('accept')?.includes('application/json');
         if (wantsJson) {
-          return c.json(result, result.confirmed ? 200 : 409);
+          return c.json(
+            { confirmed: result.confirmed, topic_name: result.topic_name, org_name: result.org_name },
+            result.confirmed ? 200 : 409,
+          );
         }
+        const safeRedirect = result.confirmed ? (result.redirect_url ?? null) : null;
+        const scriptNonce = safeRedirect ? generateSignupScriptNonce() : null;
         return c.html(
           renderSignupConfirmResultPage({
             confirmed: result.confirmed,
             topicName: result.topic_name,
             orgName: result.org_name,
             brand: config.BRAND_NAME,
+            redirectUrl: safeRedirect,
+            scriptNonce,
           }),
           result.confirmed ? 200 : 409,
-          emailPageHeaders(false),
+          emailPageHeaders(false, { scriptNonce }),
         );
       } catch (error) {
         return problem(c, error);
@@ -4631,6 +4652,25 @@ export function createHttpApp(deps: HttpDeps) {
       try {
         const form = await emailSignupFormView(runtime, c.req.param('form'));
         if (!form) return emailNotFound(c);
+        const embedRequested = c.req.query('embed') === '1';
+        if (embedRequested) {
+          const embedOrigins = form.embedEnabled ? validatedEmbedOrigins(form.embedAllowedOrigins) : [];
+          if (embedOrigins.length === 0) {
+            return c.text('Biểu mẫu này chưa bật chế độ nhúng website.', 403, emailPageHeaders(false));
+          }
+          const scriptNonce = generateSignupScriptNonce();
+          return c.html(
+            renderSignupFormPage({
+              form,
+              brand: config.BRAND_NAME,
+              turnstileSiteKey: emailTurnstileSiteKey,
+              embed: true,
+              scriptNonce,
+            }),
+            200,
+            emailPageHeaders(Boolean(emailTurnstileSiteKey), { embedOrigins, scriptNonce }),
+          );
+        }
         return c.html(
           renderSignupFormPage({ form, brand: config.BRAND_NAME, turnstileSiteKey: emailTurnstileSiteKey }),
           200,
@@ -4641,16 +4681,27 @@ export function createHttpApp(deps: HttpDeps) {
       }
     });
 
-    app.post('/-/f/:form', bodyLimit({ maxSize: 4096 }), async (c) => {
+    app.post('/-/f/:form', bodyLimit({ maxSize: 6144 }), async (c) => {
       const slug = c.req.param('form');
       const limited = emailBudget(c, emailSubmits) ?? emailBudget(c, emailPerForm, `form:${slug}`);
       if (limited) return limited;
       c.header('cache-control', 'no-store');
       const contentType = c.req.header('content-type') ?? '';
       const isJson = contentType.includes('application/json');
+      const embedRequested = c.req.query('embed') === '1';
       try {
+        if (embedRequested && !isJson) {
+          const preForm = await emailSignupFormView(runtime, slug);
+          if (!preForm) return emailNotFound(c);
+          const preOrigins = preForm.embedEnabled ? validatedEmbedOrigins(preForm.embedAllowedOrigins) : [];
+          if (preOrigins.length === 0) {
+            return c.text('Biểu mẫu này chưa bật chế độ nhúng website.', 403, emailPageHeaders(false));
+          }
+        }
         let email = '';
         let name: string | null = null;
+        let phone: string | null = null;
+        let company: string | null = null;
         let formVersion: string | undefined;
         let turnstileToken: unknown;
         if (isJson) {
@@ -4659,6 +4710,8 @@ export function createHttpApp(deps: HttpDeps) {
             const obj = body as Record<string, unknown>;
             if (typeof obj.email === 'string') email = obj.email;
             if (typeof obj.name === 'string') name = obj.name;
+            if (typeof obj.phone === 'string') phone = obj.phone;
+            if (typeof obj.company === 'string') company = obj.company;
             if (obj.formVersion !== undefined) formVersion = typeof obj.formVersion === 'string' ? obj.formVersion : '';
             turnstileToken = obj.turnstile;
           }
@@ -4666,6 +4719,8 @@ export function createHttpApp(deps: HttpDeps) {
           const body = await c.req.parseBody().catch(() => ({} as Record<string, unknown>));
           if (typeof body.email === 'string') email = body.email;
           if (typeof body.name === 'string') name = body.name;
+          if (typeof body.phone === 'string') phone = body.phone;
+          if (typeof body.company === 'string') company = body.company;
           if (body.formVersion !== undefined) formVersion = typeof body.formVersion === 'string' ? body.formVersion : '';
           turnstileToken = body['cf-turnstile-response'] ?? body.turnstile;
         }
@@ -4683,6 +4738,8 @@ export function createHttpApp(deps: HttpDeps) {
           slug,
           email,
           name,
+          phone,
+          company,
           metaSha256,
           expectedFormVersion: isJson ? formVersion : (formVersion ?? ''),
           mailer: deps.mailer,
@@ -4694,24 +4751,39 @@ export function createHttpApp(deps: HttpDeps) {
         }
         const form = await emailSignupFormView(runtime, slug);
         if (!form) return emailNotFound(c);
+        const embedOrigins = embedRequested && form.embedEnabled ? validatedEmbedOrigins(form.embedAllowedOrigins) : [];
+        const useEmbed = embedRequested && embedOrigins.length > 0;
+        const needsRedirectScript = !submitted.doubleOptIn && Boolean(form.redirectUrl);
+        const scriptNonce = useEmbed || needsRedirectScript ? generateSignupScriptNonce() : null;
         return c.html(
-          renderSignupFormPage({ form, brand: config.BRAND_NAME, submitted: { status: submitted.status, doubleOptIn: submitted.doubleOptIn } }),
+          renderSignupFormPage({
+            form,
+            brand: config.BRAND_NAME,
+            submitted: { status: submitted.status, doubleOptIn: submitted.doubleOptIn },
+            embed: useEmbed,
+            scriptNonce,
+          }),
           submitted.doubleOptIn ? 202 : 200,
-          emailPageHeaders(false),
+          emailPageHeaders(false, { embedOrigins: useEmbed ? embedOrigins : null, scriptNonce }),
         );
       } catch (error) {
-        if (!isJson && error instanceof DomainError && (error.code === 'INVALID_EMAIL' || error.code === 'SIGNUP_FORM_VERSION_CHANGED')) {
+        if (!isJson && error instanceof DomainError && (error.code === 'INVALID_EMAIL' || error.code === 'VALIDATION' || error.code === 'SIGNUP_FORM_VERSION_CHANGED')) {
           const form = await emailSignupFormView(runtime, slug);
           if (!form) return emailNotFound(c);
+          const embedOrigins = embedRequested && form.embedEnabled ? validatedEmbedOrigins(form.embedAllowedOrigins) : [];
+          const useEmbed = embedRequested && embedOrigins.length > 0;
+          const scriptNonce = useEmbed ? generateSignupScriptNonce() : null;
           return c.html(
             renderSignupFormPage({
               form,
               brand: config.BRAND_NAME,
               turnstileSiteKey: emailTurnstileSiteKey,
+              embed: useEmbed,
+              scriptNonce,
               ...(error.code === 'SIGNUP_FORM_VERSION_CHANGED' ? { staleForm: true } : { errorMessage: error.message }),
             }),
             error.code === 'SIGNUP_FORM_VERSION_CHANGED' ? 409 : 422,
-            emailPageHeaders(Boolean(emailTurnstileSiteKey)),
+            emailPageHeaders(Boolean(emailTurnstileSiteKey), { embedOrigins: useEmbed ? embedOrigins : null, scriptNonce }),
           );
         }
         return problem(c, error);
