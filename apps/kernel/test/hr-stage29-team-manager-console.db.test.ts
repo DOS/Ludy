@@ -430,10 +430,12 @@ suite('HR Stage 29 S29-1 L1 Team Manager Console & Ly Coverage Advisor (#9076)',
       {},
     );
     const tplId = seededShifts.templates[0]!.id;
+    // Assign mgrA on tomorrowVn and staffA1 on todayVn so todayVn attendance correction matches a
+    // published shift while mgrA's shift swap avoids HR_SHIFT_SWAP_IDENTICAL_SHIFT.
     const assignMgrA = await o.exec<HrShiftAssignmentView>(o.owner, 'hr.shift.assignment.upsert', {
       employeeId: empMgrA,
       shiftTemplateId: tplId,
-      workDate: todayVn,
+      workDate: tomorrowVn,
     });
     await o.exec<HrShiftAssignmentView>(o.owner, 'hr.shift.assignment.upsert', {
       employeeId: empA1,
