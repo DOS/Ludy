@@ -12,7 +12,8 @@ import {
   CHAT_RECAP_ITEMS_MAX,
   REDACTION_MARK_BY_KIND,
   chatRecapLines,
-  holdsContactDetail,
+  factFlat,
+  factsHeldBack,
   zChatRecapFacts,
   zChatRecapStarted,
   zChatRecapStatus,
@@ -27,23 +28,34 @@ import { ROLES, openMeeting, userOf } from './transcript.ts';
 const CHAT_RECAP_FEATURE = 'meetings.chat_recap';
 const REDACTION_MARKS = Object.values(REDACTION_MARK_BY_KIND);
 
-/** Whether a text carries a phone number, an email address or a link: the shared rule of the contract package (`holdsContactDetail`), the one that flags an action item `contact_in_title`. */
-const carriesContact = (text: string): boolean => holdsContactDetail(text);
-
 /** Whether any published text holds a redaction mark (the minutes are then not recapped). */
 export function recapRedacted(texts: readonly string[]): boolean {
   return texts.some((text) => REDACTION_MARKS.some((mark) => text.includes(mark)));
 }
 
-/** The decisions and items the recap draws from: at most the cap of each, and none that carries a contact detail in any of its texts. */
+// Blank for the recap: nothing but whitespace or invisible characters.
+const blank = (text: string): boolean => factFlat(text) === '';
+
+/**
+ * The decisions and items the recap draws from: at most the cap of each, and none that carries a contact detail in any of its texts, alone or with its neighbours (the shared guard `factsHeldBack`: a number or an
+ * address broken over two or three decisions, or over two or three item titles, reads whole once the model puts them together, so the pieces stay out). An item is also read as its own title, owner and date together.
+ * The held-set is computed over everything read, before the cap, so a cap never cuts a number in the middle.
+ */
 export function recapSource(
   decisions: readonly string[],
   items: ReadonlyArray<{ id: string; title: string; who: string; when: string }>,
 ): Pick<ChatRecapFacts, 'decisions' | 'items'> {
+  const decisionHeld = factsHeldBack(decisions);
+  const titleHeld = factsHeldBack(items.map((item) => item.title));
   return {
-    decisions: decisions.filter((text) => text.trim() !== '' && !carriesContact(text)).slice(0, CHAT_RECAP_DECISIONS_MAX),
+    decisions: decisions.filter((text, index) => !blank(text) && decisionHeld[index] !== true).slice(0, CHAT_RECAP_DECISIONS_MAX),
     items: items
-      .filter((item) => item.title.trim() !== '' && ![item.title, item.who, item.when].some(carriesContact))
+      .filter((item, index) => {
+        if (blank(item.title) || titleHeld[index] === true) return false;
+        const parts = [item.title, item.who, item.when];
+        const own = factsHeldBack(parts);
+        return !parts.some((part, at) => !blank(part) && own[at] === true);
+      })
       .slice(0, CHAT_RECAP_ITEMS_MAX),
   };
 }
