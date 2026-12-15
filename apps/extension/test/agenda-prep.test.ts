@@ -10,7 +10,14 @@ interface FakeNode {
   tag: string;
   id: string;
   className: string;
+  type: string;
+  value: string;
+  checked: boolean;
+  disabled: boolean;
+  hidden: boolean;
+  lang: string;
   open: boolean;
+  isConnected: boolean;
   attributes: Record<string, string>;
   children: Array<FakeNode | string>;
   listeners: Map<string, Array<() => void>>;
@@ -19,6 +26,8 @@ interface FakeNode {
   append(...items: Array<FakeNode | string>): void;
   replaceChildren(...items: Array<FakeNode | string>): void;
   addEventListener(event: string, cb: () => void): void;
+  after(...items: Array<FakeNode | string>): void;
+  remove(): void;
   focus(): void;
   click(): void;
   textContent: string;
@@ -29,7 +38,14 @@ function makeFakeNode(tag: string, idMap: Map<string, FakeNode>): FakeNode {
     tag,
     id: '',
     className: '',
+    type: '',
+    value: '',
+    checked: false,
+    disabled: false,
+    hidden: false,
+    lang: '',
     open: false,
+    isConnected: false,
     attributes: {},
     children: [],
     listeners: new Map(),
@@ -46,6 +62,10 @@ function makeFakeNode(tag: string, idMap: Map<string, FakeNode>): FakeNode {
         idMap.set(v, node);
       } else if (k === 'class') {
         node.className = v;
+      } else if (k === 'type') {
+        node.type = v;
+      } else if (k === 'value') {
+        node.value = v;
       }
     },
     removeAttribute(k) {
@@ -63,6 +83,8 @@ function makeFakeNode(tag: string, idMap: Map<string, FakeNode>): FakeNode {
       list.push(cb);
       node.listeners.set(event, list);
     },
+    after() {},
+    remove() {},
     focus() {},
     click() {
       for (const cb of node.listeners.get('click') ?? []) cb();
@@ -79,12 +101,6 @@ function walkNodes(root: FakeNode): FakeNode[] {
   return out;
 }
 
-async function flushTicks(): Promise<void> {
-  for (let i = 0; i < 15; i += 1) {
-    await new Promise((r) => setTimeout(r, 0));
-  }
-}
-
 async function mountPopup(opts: {
   agendaNextEvents: unknown[];
   agendaPrepItems?: unknown[];
@@ -92,6 +108,7 @@ async function mountPopup(opts: {
   vi.resetModules();
   const idMap = new Map<string, FakeNode>();
   const root = makeFakeNode('div', idMap);
+  root.isConnected = true;
   root.setAttribute('id', 'root');
 
   const openedTabs: string[] = [];
@@ -118,7 +135,7 @@ async function mountPopup(opts: {
   vi.stubGlobal('document', {
     documentElement: { lang: '' },
     activeElement: null,
-    getElementById: (id: string) => idMap.get(id) ?? null,
+    getElementById: (id: string) => (id === 'root' ? root : (idMap.get(id) ?? null)),
     createElement: (tag: string) => makeFakeNode(tag, idMap),
     addEventListener: () => undefined,
     querySelector: () => null,
@@ -129,22 +146,39 @@ async function mountPopup(opts: {
     removeEventListener: () => undefined,
     close: () => undefined,
   });
+  vi.stubGlobal('IDBKeyRange', {
+    bound: (lower: unknown, upper: unknown) => ({ lower, upper }),
+  });
   vi.stubGlobal('indexedDB', {
+    databases: async () => [],
     open: () => {
       const db = {
         objectStoreNames: { contains: () => true },
-        createObjectStore: () => ({}),
         close: () => undefined,
         onversionchange: null as null | (() => void),
-        transaction: () => ({
-          objectStore: () => ({
-            getAll: () => {
-              const req = { result: [] as unknown[], onsuccess: null as null | (() => void), onerror: null as null | (() => void) };
-              queueMicrotask(() => req.onsuccess?.());
-              return req;
-            },
-          }),
-        }),
+        transaction: () => {
+          const tx = {
+            oncomplete: null as null | (() => void),
+            onerror: null as null | (() => void),
+            onabort: null as null | (() => void),
+            error: null as null | Error,
+            objectStore: () => ({
+              getAll: () => {
+                const req = {
+                  result: [] as unknown[],
+                  onsuccess: null as null | (() => void),
+                  onerror: null as null | (() => void),
+                };
+                queueMicrotask(() => {
+                  req.onsuccess?.();
+                  tx.oncomplete?.();
+                });
+                return req;
+              },
+            }),
+          };
+          return tx;
+        },
       };
       const req = {
         result: db,
@@ -242,7 +276,12 @@ async function mountPopup(opts: {
   });
 
   await import('../src/popup.ts');
-  await flushTicks();
+  await vi.waitFor(
+    () => {
+      expect(root.children.length).toBeGreaterThan(0);
+    },
+    { timeout: 3_000, interval: 5 },
+  );
   return { root, openedTabs, fetchedPaths };
 }
 
@@ -292,8 +331,9 @@ describe('extension popup Sắp họp Pre-Meeting Prep Card (#8914)', () => {
       expect(openBtn).toBeDefined();
       expect(openBtn?.textContent).toBe('Mở trên Ludy');
       openBtn?.click();
-      await flushTicks();
-      expect(openedTabs).toEqual([`https://app.ludy.vn/dos/meetings/${PREV_MEETING_ID}`]);
+      await vi.waitFor(() => {
+        expect(openedTabs).toEqual([`https://app.ludy.vn/dos/meetings/${PREV_MEETING_ID}`]);
+      });
     } finally {
       vi.unstubAllGlobals();
     }
