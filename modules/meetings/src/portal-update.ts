@@ -10,6 +10,7 @@ import {
   MEETING_PORTAL_UPDATE_LINKS_MAX,
   MEETING_PORTAL_UPDATE_PROJECTS_MAX,
   buildDeterministicPortalUpdateDraft,
+  factsHeldBack,
   holdsContactDetail,
   zMeetingPortalUpdateSource,
   zMeetingPortalUpdateSourceInput,
@@ -24,6 +25,30 @@ import { ROLES, openMeeting, userOf } from './transcript.ts';
 
 const DAY_RE = /^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$/u;
 const SILENT_PROJECT_ERRORS = new Set(['PROJECT_NOT_FOUND', 'FORBIDDEN', 'MODULE_OFF']);
+
+/**
+ * The decisions and accepted action items the portal update draws from: at most the caps, none that holds a contact detail alone or with its neighbours (the shared guard `factsHeldBack`, #9110: a number or an
+ * address broken over two or three decisions, or over two or three item titles, reads whole once the model or the customer puts them together). The held-set is computed over everything read, before the caps, so a
+ * cap never cuts a number in the middle and a left-out line takes no place. The stored flag keeps an item out in SQL; the rule of today judges the title again, so an item written before a rule change is left out
+ * too (#8989, as #8904 does for the MCP read). Pure.
+ */
+export function portalMinutesOf(
+  rawDecisions: unknown,
+  itemRows: ReadonlyArray<{ id: string; title: string; when_parsed: string | null }>,
+): { decisions: string[]; items: Array<{ id: string; title: string; whenDate: string | null }> } {
+  const texts = Array.isArray(rawDecisions)
+    ? (rawDecisions as unknown[])
+        .filter((d): d is string => typeof d === 'string')
+        .map((d) => d.trim())
+        .filter(Boolean)
+    : [];
+  const decisionHeld = factsHeldBack(texts);
+  const decisions = texts.filter((_text, index) => decisionHeld[index] !== true).slice(0, MEETING_PORTAL_UPDATE_DECISIONS_MAX);
+  const rows = itemRows.map((row) => ({ id: row.id, title: row.title.trim(), whenDate: row.when_parsed !== null && DAY_RE.test(row.when_parsed) ? row.when_parsed : null }));
+  const itemHeld = factsHeldBack(rows.map((row) => row.title));
+  const items = rows.filter((row, index) => row.title !== '' && itemHeld[index] !== true && !holdsContactDetail(row.title)).slice(0, MEETING_PORTAL_UPDATE_ITEMS_MAX);
+  return { decisions, items };
+}
 
 export const portalUpdateSource = defineQuery({
   name: 'meetings.portal_update.source',
@@ -61,7 +86,8 @@ export const portalUpdateSource = defineQuery({
         .orderBy('transcript_seconds')
         .orderBy('created_at')
         .orderBy('id')
-        .limit(MEETING_PORTAL_UPDATE_ITEMS_MAX)
+        // One row more than the cap is read, so the neighbour check sees the row after the last one kept (a number is never cut in the middle by the cap).
+        .limit(MEETING_PORTAL_UPDATE_ITEMS_MAX + 1)
         .execute(),
       ctx.trx
         .selectFrom('ludy_meetings.meeting_link')
@@ -88,21 +114,7 @@ export const portalUpdateSource = defineQuery({
     ]);
 
     const summary = (publishedResult?.summary ?? '').trim();
-    const decisions = Array.isArray(publishedResult?.decisions)
-      ? (publishedResult.decisions as unknown[])
-          .filter((d): d is string => typeof d === 'string')
-          .map((d) => d.trim())
-          .filter(Boolean)
-          .slice(0, MEETING_PORTAL_UPDATE_DECISIONS_MAX)
-      : [];
-    const items = acceptedItemRows
-      .map((row) => ({
-        id: row.id,
-        title: row.title.trim(),
-        whenDate: row.when_parsed !== null && DAY_RE.test(row.when_parsed) ? row.when_parsed : null,
-      }))
-      // The stored flag keeps an item out in SQL; the rule of today judges the title again, so an item written before a rule change is left out too (#8989, as #8904 does for the MCP read).
-      .filter((item) => item.title !== '' && !holdsContactDetail(item.title));
+    const { decisions, items } = portalMinutesOf(publishedResult?.decisions, acceptedItemRows);
 
     const hasPublishedMinutes =
       (publishedResult !== undefined && (summary !== '' || decisions.length > 0)) || items.length > 0;
