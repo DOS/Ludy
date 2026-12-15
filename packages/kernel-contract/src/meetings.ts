@@ -8,6 +8,7 @@ import { SECTIONS_MAX, zBuiltInSummaryTemplate, zMeetingSummaryTemplate, zSectio
 import { MEETING_LABELS_MAX, zLabelValue } from './meeting-labels.ts';
 import { INVISIBLE_PATTERN } from './invisible-chars.ts';
 import { zPlaceValue } from './meeting-place.ts';
+import { zNoteMeetingHandoffActionItemTodo } from './notes.ts';
 import { zId } from './schemas.ts';
 
 // `in_call_chat`: the recorder pasted the recording notice in the call's chat (Meetings A1, #3159).
@@ -2015,6 +2016,8 @@ export const zOpenActionItemRow = z.strictObject({
   updatedAt: z.string().optional(),
   // Active seats currently held by the matched `whoUserId` on unassigned rows (#8805).
   positions: z.array(z.strictObject({ id: zId, title: z.string() })).optional(),
+  // Caller's own personal to-do/timebox handoff for an unassigned row, batch-loaded under caller RLS when Notes is enabled (#8912).
+  savedTodo: zNoteMeetingHandoffActionItemTodo.nullable().optional(),
 });
 export type OpenActionItemRow = z.infer<typeof zOpenActionItemRow>;
 

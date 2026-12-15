@@ -1,14 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Mounted DOM + SSR tests for MeetingOpenActions (#8773):
+// Mounted DOM + SSR tests for MeetingOpenActions (#8773, #8805, #8857, #8912):
 // summary counters, overdue highlights, owner/entity/overdue/text filters, LoadError recovery,
+// 1-click quick-accept, human-confirmed bulk accept of clean single-seat items with conflict resilience,
+// 1-click personal Timebox on unassigned items when Notes is enabled (#8859),
 // full AI-off operation (hiding Vy toggle), and optional human-clicked Vy priority toggle opening MeetingAsk.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, type ReactNode } from 'react';
+import { act, type ReactElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AskStatus, AssigneeAnswer, OpenActionItemsInput, OpenActionItemsResponse } from '@ludy/kernel-contract';
 import { catalog } from '../src/i18n/runtime.ts';
+import { setOrgModules } from '../src/lib/org-modules.ts';
+import { currentToasts, dismissToast } from '../src/lib/toast.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
 const PARTY_ID = '00000000-0000-4000-8000-0000000000a1';
@@ -29,6 +33,7 @@ type MockMeter = { aiOn: boolean; state: 'none' | 'ok' | 'warn' | 'stop'; percen
 
 const state = vi.hoisted(() => ({
   queryClient: null as unknown as QueryClient,
+  modules: ['kernel', 'crm', 'projects', 'meetings', 'notes'] as string[],
   orgRole: 'member' as 'owner' | 'admin' | 'member' | 'viewer',
   openCalls: [] as OpenActionItemsInput[],
   openHandler: null as null | ((input: OpenActionItemsInput) => Promise<OpenActionItemsResponse>),
@@ -44,8 +49,151 @@ const state = vi.hoisted(() => ({
 }));
 
 vi.mock('../src/lib/auth.ts', () => ({
-  getConfig: () => ({ modules: ['kernel', 'crm', 'projects', 'meetings'], aiEnabled: true }),
+  getConfig: () => ({ modules: state.modules, aiEnabled: true }),
 }));
+
+vi.mock('@ludy/ui/components/dialog', async () => {
+  const { cloneElement, createContext, createElement, isValidElement, useContext, useState } = await import('react');
+  const DialogCtx = createContext<{ open: boolean; setOpen: (next: boolean) => void }>({
+    open: false,
+    setOpen: () => undefined,
+  });
+  return {
+    Dialog: ({
+      open,
+      onOpenChange,
+      children,
+    }: {
+      open?: boolean;
+      onOpenChange?: (next: boolean) => void;
+      children?: ReactNode;
+    }) => {
+      const [internalOpen, setInternalOpen] = useState(false);
+      const isOpen = open === undefined ? internalOpen : Boolean(open);
+      const setOpen = (next: boolean) => {
+        if (open === undefined) setInternalOpen(next);
+        onOpenChange?.(next);
+      };
+      return createElement(DialogCtx.Provider, { value: { open: isOpen, setOpen } }, children);
+    },
+    DialogTrigger: ({
+      render,
+      disabled,
+      children,
+    }: {
+      render?: ReactElement;
+      disabled?: boolean;
+      children?: ReactNode;
+    }) => {
+      const ctx = useContext(DialogCtx);
+      const handleClick = () => {
+        if (!disabled) ctx.setOpen(true);
+      };
+      if (render && isValidElement(render)) {
+        const props = render.props as Record<string, unknown>;
+        return cloneElement(
+          render as ReactElement<Record<string, unknown>>,
+          {
+            ...props,
+            disabled: Boolean(disabled || props.disabled),
+            'aria-haspopup': 'dialog',
+            'aria-expanded': ctx.open,
+            onClick: handleClick,
+          },
+          children,
+        );
+      }
+      return createElement('button', { type: 'button', disabled, onClick: handleClick }, children);
+    },
+    DialogContent: ({ children }: { children?: ReactNode }) => {
+      const ctx = useContext(DialogCtx);
+      if (!ctx.open) return null;
+      return createElement('div', { role: 'dialog', 'data-testid': 'confirm-dialog-content' }, children);
+    },
+    DialogHeader: ({ children }: { children?: ReactNode }) => createElement('div', null, children),
+    DialogTitle: ({ children }: { children?: ReactNode }) =>
+      createElement('h2', { 'data-testid': 'confirm-dialog-title' }, children),
+    DialogDescription: ({ children }: { children?: ReactNode }) =>
+      createElement('p', { 'data-testid': 'confirm-dialog-description' }, children),
+    DialogFooter: ({ children }: { children?: ReactNode }) => createElement('div', null, children),
+    DialogClose: ({
+      render,
+      onClick,
+      children,
+    }: {
+      render?: ReactElement;
+      onClick?: () => void;
+      children?: ReactNode;
+    }) => {
+      const ctx = useContext(DialogCtx);
+      const handleClick = () => {
+        onClick?.();
+        ctx.setOpen(false);
+      };
+      if (render && isValidElement(render)) {
+        const props = render.props as Record<string, unknown>;
+        return cloneElement(
+          render as ReactElement<Record<string, unknown>>,
+          {
+            ...props,
+            onClick: handleClick,
+            'data-testid': onClick ? 'confirm-dialog-confirm' : 'confirm-dialog-cancel',
+          },
+          children,
+        );
+      }
+      return createElement('button', { type: 'button', onClick: handleClick }, children);
+    },
+  };
+});
+
+vi.mock('@ludy/ui/components/popover', async () => {
+  const { cloneElement, createContext, createElement, isValidElement, useContext, useState } = await import('react');
+  const PopoverCtx = createContext<{ open: boolean; setOpen: (next: boolean) => void }>({
+    open: false,
+    setOpen: () => undefined,
+  });
+  return {
+    Popover: ({
+      open,
+      onOpenChange,
+      children,
+    }: {
+      open?: boolean;
+      onOpenChange?: (next: boolean) => void;
+      children?: ReactNode;
+    }) => {
+      const [internalOpen, setInternalOpen] = useState(false);
+      const isOpen = open === undefined ? internalOpen : Boolean(open);
+      const setOpen = (next: boolean) => {
+        if (open === undefined) setInternalOpen(next);
+        onOpenChange?.(next);
+      };
+      return createElement(PopoverCtx.Provider, { value: { open: isOpen, setOpen } }, children);
+    },
+    PopoverTrigger: ({
+      render,
+      children,
+      ...rest
+    }: {
+      render?: ReactElement;
+      children?: ReactNode;
+      [k: string]: unknown;
+    }) => {
+      const ctx = useContext(PopoverCtx);
+      const onClick = () => ctx.setOpen(!ctx.open);
+      if (render && isValidElement(render)) {
+        return cloneElement(render as ReactElement<Record<string, unknown>>, { ...rest, onClick }, children);
+      }
+      return createElement('button', { type: 'button', ...rest, onClick }, children);
+    },
+    PopoverContent: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) => {
+      const ctx = useContext(PopoverCtx);
+      if (!ctx.open) return null;
+      return createElement('div', { 'data-slot': 'popover-content', ...rest }, children);
+    },
+  };
+});
 
 vi.mock('@tanstack/react-router', async () => {
   const { createElement } = await import('react');
@@ -106,6 +254,12 @@ vi.mock('../src/lib/api.ts', async () => {
                 }
                 if (route === 'ai.meter') {
                   return state.aiMeter;
+                }
+                if (route === 'calendar.get' || route === 'meetings.agenda.list') {
+                  return { events: [] };
+                }
+                if (route === 'notes.todos.list') {
+                  return [];
                 }
                 return null;
               },
@@ -234,6 +388,9 @@ describe('MeetingOpenActions (#8773)', () => {
 
   beforeEach(() => {
     state.queryClient.clear();
+    state.modules = ['kernel', 'crm', 'projects', 'meetings', 'notes'];
+    setOrgModules(null);
+    for (const item of currentToasts()) dismissToast(item.id);
     state.orgRole = 'member';
     state.openCalls = [];
     state.openHandler = async () => SAMPLE_RESPONSE;
@@ -255,6 +412,7 @@ describe('MeetingOpenActions (#8773)', () => {
   });
 
   afterEach(async () => {
+    for (const item of currentToasts()) dismissToast(item.id);
     await domHarness.teardownScopedDom();
   });
 
@@ -820,5 +978,464 @@ describe('MeetingOpenActions (#8773)', () => {
       'form title resynced to fresh redacted title',
     );
     expect(onContainer.querySelector('[data-testid="open-action-assignee-suggestion"]')).toBeNull();
+  });
+
+  it('shows bulk accept only for >= 2 clean single-seat items, requires ConfirmDialog, runs sequentially with basedOn, and guards double-submit (#8912)', async () => {
+    const idClean1 = '00000000-0000-4000-8000-000000000501';
+    const idClean2 = '00000000-0000-4000-8000-000000000502';
+    const idFlagged = '00000000-0000-4000-8000-000000000503';
+    const idMulti = '00000000-0000-4000-8000-000000000504';
+    const idAssigned = '00000000-0000-4000-8000-000000000505';
+    const idBlankTitle = '00000000-0000-4000-8000-000000000506';
+
+    const mixedResponse: OpenActionItemsResponse = {
+      ...SAMPLE_RESPONSE,
+      rows: [
+        {
+          id: idClean1,
+          meetingId: MEETING_ID_1,
+          meetingTitle: 'Họp tuần 1',
+          heldAt: '2026-12-01T02:00:00.000Z',
+          title: 'Gửi hợp đồng bản chính',
+          who: 'Lan',
+          whoUserId: USER_LAN,
+          assigneeSeat: null,
+          when: '20/12',
+          whenDate: '2026-12-20',
+          overdue: false,
+          assigned: false,
+          flags: [],
+          clean: true,
+          taskStatus: null,
+          links: [],
+          updatedAt: '2026-12-01T03:00:00.000Z',
+          positions: [SEAT_LAN],
+          savedTodo: null,
+        },
+        {
+          id: idClean2,
+          meetingId: MEETING_ID_2,
+          meetingTitle: 'Họp tuần 2',
+          heldAt: '2026-12-02T02:00:00.000Z',
+          title: 'Xác nhận lịch triển khai',
+          who: 'Minh',
+          whoUserId: USER_MINH,
+          assigneeSeat: null,
+          when: '22/12',
+          whenDate: '2026-12-22',
+          overdue: false,
+          assigned: false,
+          flags: [],
+          clean: true,
+          taskStatus: null,
+          links: [],
+          updatedAt: '2026-12-02T03:00:00.000Z',
+          positions: [SEAT_MINH],
+          savedTodo: null,
+        },
+        {
+          id: idFlagged,
+          meetingId: MEETING_ID_1,
+          meetingTitle: 'Họp tuần 1',
+          heldAt: '2026-12-01T02:00:00.000Z',
+          title: 'Gọi 0912345678 chốt giá',
+          who: 'Lan',
+          whoUserId: USER_LAN,
+          assigneeSeat: null,
+          when: '20/12',
+          whenDate: '2026-12-20',
+          overdue: false,
+          assigned: false,
+          flags: ['contact_in_title'],
+          clean: false,
+          taskStatus: null,
+          links: [],
+          updatedAt: '2026-12-01T03:00:00.000Z',
+          positions: [SEAT_LAN],
+          savedTodo: null,
+        },
+        {
+          id: idMulti,
+          meetingId: MEETING_ID_2,
+          meetingTitle: 'Họp tuần 2',
+          heldAt: '2026-12-02T02:00:00.000Z',
+          title: 'Chốt đào tạo đội kinh doanh',
+          who: 'Nam',
+          whoUserId: USER_NAM,
+          assigneeSeat: null,
+          when: '23/12',
+          whenDate: '2026-12-23',
+          overdue: false,
+          assigned: false,
+          flags: [],
+          clean: false,
+          taskStatus: null,
+          links: [],
+          updatedAt: '2026-12-02T03:00:00.000Z',
+          positions: [SEAT_NAM_1, SEAT_NAM_2],
+          savedTodo: null,
+        },
+        {
+          id: idAssigned,
+          meetingId: MEETING_ID_1,
+          meetingTitle: 'Họp tuần 1',
+          heldAt: '2026-12-01T02:00:00.000Z',
+          title: 'Việc đã giao từ trước',
+          who: 'Lan',
+          whoUserId: USER_LAN,
+          assigneeSeat: SEAT_LAN.title,
+          when: '18/12',
+          whenDate: '2026-12-18',
+          overdue: false,
+          assigned: true,
+          flags: [],
+          clean: false,
+          taskStatus: 'todo',
+          links: [],
+          updatedAt: '2026-12-01T03:00:00.000Z',
+        },
+        {
+          id: idBlankTitle,
+          meetingId: MEETING_ID_2,
+          meetingTitle: 'Họp tuần 2',
+          heldAt: '2026-12-02T02:00:00.000Z',
+          title: '   ',
+          who: 'Lan',
+          whoUserId: USER_LAN,
+          assigneeSeat: null,
+          when: '24/12',
+          whenDate: '2026-12-24',
+          overdue: false,
+          assigned: false,
+          flags: [],
+          clean: true,
+          taskStatus: null,
+          links: [],
+          updatedAt: '2026-12-02T03:00:00.000Z',
+          positions: [SEAT_LAN],
+          savedTodo: null,
+        },
+      ],
+      totalOpen: 6,
+      overdueCount: 0,
+    };
+
+    // Only 1 clean row: bulk button is hidden.
+    state.openHandler = async () => ({ ...mixedResponse, rows: [mixedResponse.rows[0]!, mixedResponse.rows[2]!] });
+    const oneCleanContainer = await mountOpenActions('vi');
+    await waitUntil(() => oneCleanContainer.querySelectorAll('[data-testid="open-action-card"]').length === 2, '2 cards');
+    expect(oneCleanContainer.querySelector('[data-testid="open-actions-bulk-accept"]')).toBeNull();
+    await domHarness.teardownScopedDom();
+
+    // Viewer role with >= 2 clean rows: bulk button is hidden.
+    state.queryClient.clear();
+    state.orgRole = 'viewer';
+    state.openHandler = async () => mixedResponse;
+    const viewerContainer = await mountOpenActions('vi');
+    await waitUntil(() => viewerContainer.querySelectorAll('[data-testid="open-action-card"]').length === 6, 'viewer 6 cards');
+    expect(viewerContainer.querySelector('[data-testid="open-actions-bulk-accept"]')).toBeNull();
+    await domHarness.teardownScopedDom();
+
+    // Member role with 2 clean rows out of 6: shows count 2, cancels cleanly, then runs sequentially on confirm.
+    state.queryClient.clear();
+    state.orgRole = 'member';
+    let releaseFirst: (() => void) | null = null;
+    state.acceptHandler = async (payload) => {
+      if (payload.itemId === idClean1) {
+        await new Promise<void>((resolve) => {
+          releaseFirst = resolve;
+        });
+      }
+      return { itemId: String(payload.itemId), taskId: `task-${String(payload.itemId)}` };
+    };
+    const container = await mountOpenActions('vi');
+    await waitUntil(() => container.querySelector('[data-testid="open-actions-bulk-accept"]') !== null, 'bulk accept button');
+    const bulkBtn = container.querySelector('[data-testid="open-actions-bulk-accept"]');
+    expect(bulkBtn?.textContent).toBe('Tạo đồng loạt 2 việc khớp sẵn');
+    expect(container.querySelector('[data-testid="confirm-dialog-content"]')).toBeNull();
+
+    // Open ConfirmDialog and click Cancel -> zero accept calls.
+    await act(async () => {
+      if (bulkBtn) clickNode(bulkBtn);
+      await flushAsync();
+    });
+    expect(container.querySelector('[data-testid="confirm-dialog-title"]')?.textContent).toBe('Tạo 2 nhiệm vụ từ việc khớp sẵn?');
+    expect(container.querySelector('[data-testid="confirm-dialog-description"]')?.textContent).toContain('2');
+    await act(async () => {
+      const cancelBtn = container.querySelector('[data-testid="confirm-dialog-cancel"]');
+      if (cancelBtn) clickNode(cancelBtn);
+      await flushAsync();
+    });
+    expect(container.querySelector('[data-testid="confirm-dialog-content"]')).toBeNull();
+    expect(state.acceptCalls).toEqual([]);
+
+    // Re-open ConfirmDialog and click Confirm -> item 1 starts, item 2 waits (strict sequential), button disabled while running.
+    const openCallsBefore = state.openCalls.length;
+    await act(async () => {
+      const trigger = container.querySelector('[data-testid="open-actions-bulk-accept"]');
+      if (trigger) clickNode(trigger);
+      await flushAsync();
+    });
+    await act(async () => {
+      const confirmBtn = container.querySelector('[data-testid="confirm-dialog-confirm"]');
+      if (confirmBtn) clickNode(confirmBtn);
+      await flushAsync();
+    });
+    expect(state.acceptCalls).toHaveLength(1);
+    expect(state.acceptCalls[0]?.itemId).toBe(idClean1);
+    // Trigger is disabled during in-flight bulk run (double-submit guard).
+    expect(container.querySelector('[data-testid="open-actions-bulk-accept"]')?.disabled).toBe(true);
+
+    // Release item 1 -> item 2 runs next, toast appears, openList invalidates.
+    await act(async () => {
+      releaseFirst?.();
+      await flushAsync();
+    });
+    expect(state.acceptCalls).toEqual([
+      {
+        itemId: idClean1,
+        confirmed: true,
+        title: 'Gửi hợp đồng bản chính',
+        due: '2026-12-20',
+        positionId: SEAT_LAN.id,
+        basedOn: '2026-12-01T03:00:00.000Z',
+      },
+      {
+        itemId: idClean2,
+        confirmed: true,
+        title: 'Xác nhận lịch triển khai',
+        due: '2026-12-22',
+        positionId: SEAT_MINH.id,
+        basedOn: '2026-12-02T03:00:00.000Z',
+      },
+    ]);
+    await waitUntil(() => state.openCalls.length > openCallsBefore, 'openList invalidated after bulk accept');
+    expect(currentToasts().at(-1)).toMatchObject({
+      tone: 'success',
+      message: 'Đã tạo 2 nhiệm vụ từ việc khớp sẵn.',
+    });
+  });
+
+  it('handles partial DRAFT_STALE and ACTION_ITEM_ACCEPTED conflicts in bulk accept without aborting remaining rows (#8912)', async () => {
+    const idA = '00000000-0000-4000-8000-000000000601';
+    const idB = '00000000-0000-4000-8000-000000000602';
+    const idC = '00000000-0000-4000-8000-000000000603';
+    const makeCleanRow = (id: string, title: string, updatedAt: string) => ({
+      id,
+      meetingId: MEETING_ID_1,
+      meetingTitle: 'Họp giao ban',
+      heldAt: '2026-12-03T02:00:00.000Z',
+      title,
+      who: 'Lan',
+      whoUserId: USER_LAN,
+      assigneeSeat: null,
+      when: '20/12',
+      whenDate: '2026-12-20',
+      overdue: false,
+      assigned: false,
+      flags: [] as Array<'contact_in_title' | 'asked_aloud'>,
+      clean: true,
+      taskStatus: null,
+      links: [],
+      updatedAt,
+      positions: [SEAT_LAN],
+      savedTodo: null,
+    });
+
+    state.openHandler = async () => ({
+      ...SAMPLE_RESPONSE,
+      rows: [
+        makeCleanRow(idA, 'Việc A bị sửa trước', '2026-12-03T03:00:00.000Z'),
+        makeCleanRow(idB, 'Việc B hợp lệ', '2026-12-03T04:00:00.000Z'),
+        makeCleanRow(idC, 'Việc C đã được nhận', '2026-12-03T05:00:00.000Z'),
+      ],
+      totalOpen: 3,
+      overdueCount: 0,
+    });
+    state.acceptHandler = async (payload) => {
+      if (payload.itemId === idA) throw Object.assign(new Error('stale'), { code: 'DRAFT_STALE' });
+      if (payload.itemId === idC) throw Object.assign(new Error('accepted'), { code: 'ACTION_ITEM_ACCEPTED' });
+      return { itemId: String(payload.itemId), taskId: '55555555-5555-4555-8555-555555555602' };
+    };
+
+    const container = await mountOpenActions('vi');
+    await waitUntil(() => container.querySelector('[data-testid="open-actions-bulk-accept"]') !== null, 'bulk button for 3 rows');
+    const openCallsBefore = state.openCalls.length;
+    await act(async () => {
+      const trigger = container.querySelector('[data-testid="open-actions-bulk-accept"]');
+      if (trigger) clickNode(trigger);
+      await flushAsync();
+    });
+    await act(async () => {
+      const confirmBtn = container.querySelector('[data-testid="confirm-dialog-confirm"]');
+      if (confirmBtn) clickNode(confirmBtn);
+      await flushAsync();
+    });
+
+    // All three were attempted sequentially; B succeeded despite A's DRAFT_STALE and C's ACTION_ITEM_ACCEPTED.
+    expect(state.acceptCalls.map((c) => c.itemId)).toEqual([idA, idB, idC]);
+    await waitUntil(() => state.openCalls.length > openCallsBefore, 'openList invalidated after partial bulk');
+    expect(currentToasts().at(-1)).toMatchObject({
+      tone: 'success',
+      message: 'Đã tạo 1 nhiệm vụ, bỏ qua 2 việc đã thay đổi.',
+    });
+    await domHarness.teardownScopedDom();
+
+    // All-skipped conflict case reports concise error toast in English.
+    state.queryClient.clear();
+    state.acceptCalls = [];
+    for (const item of currentToasts()) dismissToast(item.id);
+    state.openHandler = async () => ({
+      ...SAMPLE_RESPONSE,
+      rows: [
+        makeCleanRow(idA, 'Action A', '2026-12-03T03:00:00.000Z'),
+        makeCleanRow(idC, 'Action C', '2026-12-03T05:00:00.000Z'),
+      ],
+      totalOpen: 2,
+      overdueCount: 0,
+    });
+    state.acceptHandler = async () => {
+      throw Object.assign(new Error('stale'), { code: 'DRAFT_STALE' });
+    };
+    const enContainer = await mountOpenActions('en');
+    await waitUntil(() => enContainer.querySelector('[data-testid="open-actions-bulk-accept"]') !== null, 'en bulk button');
+    await act(async () => {
+      const trigger = enContainer.querySelector('[data-testid="open-actions-bulk-accept"]');
+      if (trigger) clickNode(trigger);
+      await flushAsync();
+    });
+    await act(async () => {
+      const confirmBtn = enContainer.querySelector('[data-testid="confirm-dialog-confirm"]');
+      if (confirmBtn) clickNode(confirmBtn);
+      await flushAsync();
+    });
+    expect(currentToasts().at(-1)).toMatchObject({
+      tone: 'error',
+      message: 'No tasks created (2 changed).',
+    });
+  });
+
+  it('renders 1-click Timebox on unassigned rows when Notes is enabled (including AI off), and hides it for viewers, assigned rows, or Notes off (#8912, #8859)', async () => {
+    const idAssigned = '00000000-0000-4000-8000-000000000701';
+    const idUnscheduled = '00000000-0000-4000-8000-000000000702';
+    const idScheduled = '00000000-0000-4000-8000-000000000703';
+    const timeboxResponse: OpenActionItemsResponse = {
+      ...SAMPLE_RESPONSE,
+      rows: [
+        {
+          id: idAssigned,
+          meetingId: MEETING_ID_1,
+          meetingTitle: 'Họp chốt kế hoạch',
+          heldAt: '2026-12-01T02:00:00.000Z',
+          title: 'Việc đã thành nhiệm vụ nhóm',
+          who: 'Lan',
+          whoUserId: USER_LAN,
+          assigneeSeat: SEAT_LAN.title,
+          when: '20/12',
+          whenDate: '2026-12-20',
+          overdue: false,
+          assigned: true,
+          flags: [],
+          clean: false,
+          taskStatus: 'in_progress',
+          links: [],
+          updatedAt: '2026-12-01T02:00:00.000Z',
+        },
+        {
+          id: idUnscheduled,
+          meetingId: MEETING_ID_1,
+          meetingTitle: 'Họp chốt kế hoạch',
+          heldAt: '2026-12-02T02:00:00.000Z',
+          title: 'Chuẩn bị tài liệu gửi khách',
+          who: '',
+          whoUserId: null,
+          assigneeSeat: null,
+          when: '22/12',
+          whenDate: '2026-12-22',
+          overdue: false,
+          assigned: false,
+          flags: [],
+          clean: false,
+          taskStatus: null,
+          links: [],
+          updatedAt: '2026-12-02T02:00:00.000Z',
+          positions: [],
+          savedTodo: null,
+        },
+        {
+          id: idScheduled,
+          meetingId: MEETING_ID_2,
+          meetingTitle: 'Họp kỹ thuật',
+          heldAt: '2026-12-03T02:00:00.000Z',
+          title: 'Kiểm thử bản phát hành',
+          who: 'Lan',
+          whoUserId: USER_LAN,
+          assigneeSeat: null,
+          when: '08/06',
+          whenDate: '2027-06-08',
+          overdue: false,
+          assigned: false,
+          flags: [],
+          clean: true,
+          taskStatus: null,
+          links: [],
+          updatedAt: '2026-12-03T02:00:00.000Z',
+          positions: [SEAT_LAN],
+          savedTodo: {
+            actionItemId: idScheduled,
+            todoId: '33333333-3333-4333-8333-333333333333',
+            revision: 2,
+            status: 'open',
+            dueOn: '2027-06-08',
+            dueTime: '09:30',
+            durationMinutes: 60,
+            timeZone: 'Asia/Ho_Chi_Minh',
+            calendarEventId: '44444444-4444-4444-8444-444444444444',
+          },
+        },
+      ],
+      totalOpen: 3,
+      overdueCount: 0,
+    };
+
+    // Notes enabled + AI off: unassigned rows render Timebox (trigger + scheduled badge & calendar deep-link); assigned row NEVER renders Timebox.
+    state.openHandler = async () => timeboxResponse;
+    state.aiMeter = { ...OK_METER, aiOn: false, state: 'none', percent: null };
+    const aiOffContainer = await mountOpenActions('vi');
+    await waitUntil(() => aiOffContainer.querySelectorAll('[data-testid="open-action-card"]').length === 3, '3 cards (AI off)');
+    await waitUntil(() => aiOffContainer.querySelector('[data-testid="timebox-action-item-trigger"]') !== null, 'timebox trigger');
+
+    const cards = aiOffContainer.querySelectorAll('[data-testid="open-action-card"]');
+    expect(aiOffContainer.querySelector('[data-testid="open-actions-ask-toggle"]')).toBeNull();
+    // Assigned card: zero Timebox controls (#8859).
+    expect(cards[0]?.querySelector('[data-testid="timebox-action-item-trigger"]')).toBeNull();
+    expect(cards[0]?.querySelector('[data-testid="timebox-action-item-badge"]')).toBeNull();
+    // Unassigned unscheduled card: Timebox trigger rendered.
+    expect(cards[1]?.querySelector('[data-testid="timebox-action-item-trigger"]')).not.toBeNull();
+    // Unassigned scheduled card: Timebox badge + My Work Calendar link rendered.
+    expect(cards[2]?.querySelector('[data-testid="timebox-action-item-badge"]')?.textContent).toContain('09:30');
+    expect(cards[2]?.querySelector('[data-testid="timebox-action-item-open-calendar"]')?.getAttribute('href')).toBe(
+      '/acme/my-work?view=calendar&day=2027-06-08',
+    );
+    await domHarness.teardownScopedDom();
+
+    // Viewer role: zero Timebox controls.
+    state.queryClient.clear();
+    state.orgRole = 'viewer';
+    const viewerContainer = await mountOpenActions('vi');
+    await waitUntil(() => viewerContainer.querySelectorAll('[data-testid="open-action-card"]').length === 3, '3 viewer cards');
+    expect(viewerContainer.querySelector('[data-testid="timebox-action-item-trigger"]')).toBeNull();
+    expect(viewerContainer.querySelector('[data-testid="timebox-action-item-badge"]')).toBeNull();
+    await domHarness.teardownScopedDom();
+
+    // Notes module disabled: zero Timebox controls, while accept controls still appear on unassigned rows.
+    state.queryClient.clear();
+    state.orgRole = 'member';
+    state.modules = ['kernel', 'crm', 'projects', 'meetings'];
+    setOrgModules(null);
+    const notesOffContainer = await mountOpenActions('vi');
+    await waitUntil(() => notesOffContainer.querySelectorAll('[data-testid="open-action-accept-controls"]').length === 2, '2 accept controls with notes off');
+    expect(notesOffContainer.querySelector('[data-testid="timebox-action-item-trigger"]')).toBeNull();
+    expect(notesOffContainer.querySelector('[data-testid="timebox-action-item-badge"]')).toBeNull();
   });
 });
