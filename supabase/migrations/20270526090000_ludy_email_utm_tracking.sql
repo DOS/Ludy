@@ -403,6 +403,10 @@ BEGIN
     NEW.utm_enabled, NEW.utm_source, NEW.utm_medium, NEW.utm_campaign, NEW.utm_content
   ) IS DISTINCT FROM ROW(
     OLD.utm_enabled, OLD.utm_source, OLD.utm_medium, OLD.utm_campaign, OLD.utm_content
+  ) OR (
+    OLD.utm_enabled
+    AND OLD.utm_campaign IS NULL
+    AND NEW.name IS DISTINCT FROM OLD.name
   );
   IF v_utm_changed THEN
     IF OLD.status = 'archived'

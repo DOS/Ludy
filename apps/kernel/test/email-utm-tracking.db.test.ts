@@ -483,6 +483,15 @@ suite('Email automatic UTM parameter tagging (#8945)', () => {
     ).rejects.toThrow(/SEQUENCE_UTM_REQUIRES_DRAFT/);
 
     await expect(
+      runAsUser(org.owner, async (c) => {
+        await c.query(`UPDATE ludy_email.sequence SET name = 'Tampered Active Rename' WHERE org_id = $1 AND id = $2`, [
+          org.orgId,
+          seq.id,
+        ]);
+      }),
+    ).rejects.toThrow(/SEQUENCE_UTM_REQUIRES_DRAFT/);
+
+    await expect(
       runAsUser(org.member, async (c) => {
         await c.query(`UPDATE ludy_email.sequence SET utm_campaign = 'member-tamper' WHERE org_id = $1 AND id = $2`, [
           org.orgId,

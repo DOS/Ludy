@@ -830,6 +830,7 @@ export const emailSequenceUpdate = defineCommand({
       utm.utmMedium !== existing.utm_medium ||
       utm.utmCampaign !== existing.utm_campaign ||
       utm.utmContent !== existing.utm_content ||
+      (existing.utm_enabled && existing.utm_campaign === null && nextName !== existing.name) ||
       (utm.utmEnabled &&
         utm.utmCampaign === null &&
         slugifyUtmParam(nextName, 'sequence') !== slugifyUtmParam(existing.name, 'sequence'));
