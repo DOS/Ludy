@@ -247,7 +247,7 @@ describe('crm-enrichment-ai optional Dy prioritization (#8943)', () => {
 
     const exhaustedReader = {
       prioritizeEnrichment: vi.fn(async () => {
-        throw new AiBudgetExhaustedError();
+        throw new AiBudgetExhaustedError('org', null);
       }),
     };
     const caughtBudget = await prioritizeCrmEnrichmentWithDy(

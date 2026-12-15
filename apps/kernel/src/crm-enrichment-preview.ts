@@ -161,6 +161,8 @@ export async function runCrmEnrichmentPreview({
   }
 
   // 3. Persist non-household cache entries and metadata-only audit counts in a short write tx.
+  // In kernel.party.tax_lookup_batch, `hits` are pre-existing DB cache-hit tax codes (counted only),
+  // whereas `misses` are newly fetched upstream answers persisted into tax_lookup_cache (both found=true and found=false).
   if (missesForWrite.length > 0) {
     await runtime.execute(
       'kernel.party.tax_lookup_batch',
