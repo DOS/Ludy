@@ -12,7 +12,7 @@ import {
   type ProjectTaskCustomFieldValue,
   type ProjectTaskPriority,
 } from '@ludy/kernel-contract';
-import { Decimal, money, toMoney } from '@ludy/l10n-vn';
+import { Decimal, money, toMoney, type DecimalValue } from '@ludy/l10n-vn';
 import type { TaskStatus } from './agents.ts';
 import {
   filterVisibleProjectTasks,
@@ -357,7 +357,7 @@ function compareTaskKeys(a: string, b: string): number {
   return compareStrings(a, b);
 }
 
-function parseValidDecimal(raw: string | null | undefined): Decimal | null {
+function parseValidDecimal(raw: string | null | undefined): DecimalValue | null {
   if (raw === null || raw === undefined) return null;
   const trimmed = raw.trim();
   if (!trimmed || !PROJECT_CUSTOM_FIELD_DECIMAL_PATTERN.test(trimmed)) return null;
@@ -633,7 +633,7 @@ export function computeSpreadsheetRollups(
     }
 
     // Money field: aggregate strictly per currency using Decimal.
-    const perCurrency = new Map<string, { sum: Decimal; count: number }>();
+    const perCurrency = new Map<string, { sum: DecimalValue; count: number }>();
     let totalCount = 0;
     for (const task of tasks) {
       const val = customFieldValueForTask(task, field.id);

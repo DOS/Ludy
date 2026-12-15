@@ -4,7 +4,7 @@
 // multi-group bucketing, non-trapping keyboard nav) and component behaviors (inline title/status/priority/custom-field
 // edit, blocked-dependency confirmation, read-only & checkedOut locks, quick-add row, toolbar/shortcuts/saved views).
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, type ReactNode } from 'react';
+import { act, type MouseEvent, type ReactElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -102,22 +102,22 @@ vi.mock('@ludy/ui/components/popover', async () => {
       onClick,
       ...rest
     }: {
-      render?: React.ReactElement<Record<string, unknown>>;
+      render?: ReactElement<Record<string, unknown>>;
       children?: ReactNode;
-      onClick?: (e: React.MouseEvent) => void;
+      onClick?: (e: MouseEvent) => void;
     } & Record<string, unknown>) => {
       const { open, setOpen } = React.useContext(PopoverCtx);
-      const handleClick = (e: React.MouseEvent) => {
+      const handleClick = (e: MouseEvent) => {
         onClick?.(e);
         setOpen(!open);
       };
       if (render && React.isValidElement(render)) {
-        const prevOnClick = render.props.onClick as ((e: React.MouseEvent) => void) | undefined;
+        const prevOnClick = render.props.onClick as ((e: MouseEvent) => void) | undefined;
         return React.cloneElement(
           render,
           {
             ...rest,
-            onClick: (e: React.MouseEvent) => {
+            onClick: (e: MouseEvent) => {
               prevOnClick?.(e);
               handleClick(e);
             },
@@ -163,7 +163,7 @@ vi.mock('@ludy/ui/components/dialog', async () => {
       children,
       ...rest
     }: {
-      render?: React.ReactElement<Record<string, unknown>>;
+      render?: ReactElement<Record<string, unknown>>;
       children?: ReactNode;
     } & Record<string, unknown>) => {
       const { setOpen } = React.useContext(DialogCtx);
@@ -206,22 +206,22 @@ vi.mock('@ludy/ui/components/dialog', async () => {
       onClick,
       ...rest
     }: {
-      render?: React.ReactElement<Record<string, unknown>>;
+      render?: ReactElement<Record<string, unknown>>;
       children?: ReactNode;
-      onClick?: (e: React.MouseEvent) => void;
+      onClick?: (e: MouseEvent) => void;
     } & Record<string, unknown>) => {
       const { setOpen } = React.useContext(DialogCtx);
-      const handleClick = (e: React.MouseEvent) => {
+      const handleClick = (e: MouseEvent) => {
         onClick?.(e);
         setOpen(false);
       };
       if (render && React.isValidElement(render)) {
-        const prevOnClick = render.props.onClick as ((e: React.MouseEvent) => void) | undefined;
+        const prevOnClick = render.props.onClick as ((e: MouseEvent) => void) | undefined;
         return React.cloneElement(
           render,
           {
             ...rest,
-            onClick: (e: React.MouseEvent) => {
+            onClick: (e: MouseEvent) => {
               prevOnClick?.(e);
               handleClick(e);
             },
