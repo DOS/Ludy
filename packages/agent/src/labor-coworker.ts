@@ -1716,3 +1716,630 @@ export async function auditContractConversionWithLy(
     ai: { ok: true, reason: 'ok' },
   };
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Stage 28B S28B-1 (#8929): Zero-PII & zero-VND metered Ly self-service payslip variance explainer
+// (`hr.self_payslip_variance_explain`)
+// ---------------------------------------------------------------------------------------------------------------------
+
+export const SELF_PAYSLIP_VARIANCE_SUMMARY_MAX_CHARS = 800;
+export const SELF_PAYSLIP_VARIANCE_HIGHLIGHT_MAX_CHARS = 240;
+export const SELF_PAYSLIP_VARIANCE_MAX_HIGHLIGHTS = 6;
+export const SELF_PAYSLIP_VARIANCE_NEXT_ACTION_MAX_CHARS = 220;
+export const SELF_PAYSLIP_VARIANCE_MAX_NEXT_ACTIONS = 4;
+
+export type HrSelfPayslipVarianceAiStatus = 'used' | 'off' | 'over_budget' | 'error';
+export type HrSelfPayslipVarianceAiReason = 'ok' | 'off' | 'over_budget' | 'error' | 'refused';
+
+export const SELF_PAYSLIP_VARIANCE_DRIVER_CODES = [
+  'base_wage_changed',
+  'overtime_changed',
+  'bonus_retro_changed',
+  'allowance_changed',
+  'insurance_changed',
+  'pit_changed',
+  'deduction_changed',
+  'reimbursement_changed',
+  'net_unchanged',
+] as const;
+export type HrSelfPayslipVarianceDriverCode =
+  (typeof SELF_PAYSLIP_VARIANCE_DRIVER_CODES)[number];
+
+const SELF_PAYSLIP_VARIANCE_DRIVER_SET: ReadonlySet<string> = new Set(
+  SELF_PAYSLIP_VARIANCE_DRIVER_CODES,
+);
+
+export interface HrSelfPayslipVarianceSourceFact {
+  alias: 'E1';
+  taxYear: number;
+  hasComparison: boolean;
+  currentMonth: string | null;
+  previousMonth: string | null;
+  direction: 'up' | 'down' | 'flat' | null;
+  netChangePct: string | null;
+  grossChangePct: string | null;
+  drivers: readonly HrSelfPayslipVarianceDriverCode[];
+  unconfirmedPayslipCount: number;
+  disputedPayslipCount: number;
+  pendingActionCount: number;
+  readinessScorePct: number;
+}
+
+export interface HrSelfPayslipVariancePromptInput {
+  language: 'vi' | 'en';
+  source: HrSelfPayslipVarianceSourceFact;
+}
+
+export interface HrSelfPayslipVarianceDeterministicBrief {
+  summary: string;
+  highlights: string[];
+  nextActions: string[];
+  usedAi: false;
+}
+
+export interface HrSelfPayslipVarianceOutcome {
+  status: HrSelfPayslipVarianceAiStatus;
+  summary: string | null;
+  highlights: string[];
+  nextActions: string[];
+  deterministic: HrSelfPayslipVarianceDeterministicBrief;
+  usedAi: boolean;
+  ai: {
+    ok: boolean;
+    reason: HrSelfPayslipVarianceAiReason;
+  };
+}
+
+export const zHrSelfPayslipVarianceAiOut = z.object({
+  summary: z
+    .string()
+    .describe(
+      `1 to 3 plain factual sentences explaining personal month-over-month payslip movement using ONLY provided YYYY-MM labels, direction, percentage bands, driver codes, and readiness counts (max ${SELF_PAYSLIP_VARIANCE_SUMMARY_MAX_CHARS} chars). ZERO names, ZERO IDs, ZERO CCCD/MST/BHXH/bank numbers, ZERO certificate refs, ZERO raw VND amounts.`,
+    ),
+  highlights: z
+    .array(z.string().max(SELF_PAYSLIP_VARIANCE_HIGHLIGHT_MAX_CHARS))
+    .max(SELF_PAYSLIP_VARIANCE_MAX_HIGHLIGHTS)
+    .describe(
+      'Up to 6 short plain-text observations grounded strictly in the provided driver codes and readiness counts, with zero raw VND amounts.',
+    ),
+  nextActions: z
+    .array(z.string().max(SELF_PAYSLIP_VARIANCE_NEXT_ACTION_MAX_CHARS))
+    .max(SELF_PAYSLIP_VARIANCE_MAX_NEXT_ACTIONS)
+    .describe(
+      'Up to 4 short human-only next steps (review payslip lines, confirm or dispute receipt, complete pending onboarding/policy/PIT items). Never claim automatic confirmation, approval, or submission.',
+    ),
+});
+export type HrSelfPayslipVarianceAiOutput = z.infer<typeof zHrSelfPayslipVarianceAiOut>;
+
+export type HrSelfPayslipVarianceGenerator = (args: {
+  system: string;
+  prompt: string;
+}) => Promise<{ output: HrSelfPayslipVarianceAiOutput | null; usage?: AiUsage | undefined }>;
+
+export interface ExplainSelfPayslipVarianceOptions {
+  aiEnabled?: boolean | undefined;
+  generate?: HrSelfPayslipVarianceGenerator | null | undefined;
+  aiDisabledReason?: Exclude<HrSelfPayslipVarianceAiStatus, 'used'> | undefined;
+  forbidden?: readonly string[] | undefined;
+  onUsage?: ((usage: AiUsage) => void) | undefined;
+}
+
+const SELF_VARIANCE_FENCE_RE = /\[\/?\s{0,4}UNTRUSTED_SELF_PAYSLIP_VARIANCE_DATA\s{0,4}\]/iu;
+const SELF_VARIANCE_FENCE_GLOBAL_RE =
+  /\[\/?\s{0,4}UNTRUSTED_SELF_PAYSLIP_VARIANCE_DATA\s{0,4}\]/giu;
+const YEAR_MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/u;
+const PCT_BAND_RE = /^-?\d{1,4}(?:\.\d)?$/u;
+const UUID_TOKEN_RE =
+  /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/iu;
+const LONG_DIGIT_OR_FORMATTED_MONEY_RE =
+  /(?:\d{1,3}(?:[.,]\d{3})+|\d{5,})/u;
+const CURRENCY_OR_MONEY_SCALE_RE =
+  /(?<![\p{L}\p{N}])(?:vnd|vnđ|đồng|triệu|nghìn|ngàn|tỷ|million|thousand|billion|usd)(?![\p{L}\p{N}])|₫/iu;
+const FORBIDDEN_SELF_VARIANCE_AUTO_MUTATE_RE =
+  /(?<![\p{L}\p{N}])(?:auto-?confirm(?:ed|ing)?|auto-?disput(?:e|ed|ing)|auto-?approv(?:e|ed|ing)|auto-?submit(?:ted|ting)?|auto-?sign(?:ed|ing)?|automatically\s+(?:confirmed|disputed|approved|submitted|signed|updated)|tự\s{1,4}động\s{1,4}(?:xác\s{1,4}nhận|khiếu\s{1,4}nại|duyệt|gửi|ký|cập\s{1,4}nhật)|đã\s{1,4}tự\s{1,4}động\s{1,4}(?:xác\s{1,4}nhận|khiếu\s{1,4}nại|duyệt|gửi|ký|cập\s{1,4}nhật))(?![\p{L}\p{N}])/iu;
+
+function requireBoundedNonNegativeInt(raw: number, max: number): number {
+  if (!Number.isInteger(raw) || raw < 0 || raw > max) {
+    throw new PayrollPromptLeakError();
+  }
+  return raw;
+}
+
+function formatYearMonthVariants(ym: string | null): string[] {
+  if (!ym || !YEAR_MONTH_RE.test(ym)) return [];
+  const [y, m] = ym.split('-');
+  return [ym, y!, m!, String(Number(m)), `${m}/${y}`, `${Number(m)}/${y}`];
+}
+
+function formatPctVariants(pct: string | null): string[] {
+  if (!pct || !PCT_BAND_RE.test(pct)) return [];
+  const unsigned = pct.replace(/^-/, '');
+  const commaSigned = pct.replace('.', ',');
+  const commaUnsigned = unsigned.replace('.', ',');
+  return [
+    pct,
+    `${pct}%`,
+    unsigned,
+    `${unsigned}%`,
+    `+${unsigned}`,
+    `+${unsigned}%`,
+    commaSigned,
+    `${commaSigned}%`,
+    commaUnsigned,
+    `${commaUnsigned}%`,
+  ];
+}
+
+function driverLabel(code: HrSelfPayslipVarianceDriverCode, lang: 'vi' | 'en'): string {
+  const vi = lang === 'vi';
+  switch (code) {
+    case 'base_wage_changed':
+      return vi
+        ? 'Lương cơ bản hoặc thu nhập định kỳ thay đổi so với kỳ trước.'
+        : 'Base wage or regular pay changed compared to the prior month.';
+    case 'overtime_changed':
+      return vi
+        ? 'Tiền làm thêm giờ hoặc phụ cấp làm đêm thay đổi.'
+        : 'Overtime or night-work pay changed.';
+    case 'bonus_retro_changed':
+      return vi
+        ? 'Khoản thưởng, truy lĩnh hoặc hoa hồng KPI thay đổi.'
+        : 'Bonus, retroactive pay, or KPI commission changed.';
+    case 'allowance_changed':
+      return vi
+        ? 'Các khoản phụ cấp thay đổi giữa hai kỳ lương.'
+        : 'Allowances changed between the two pay periods.';
+    case 'insurance_changed':
+      return vi
+        ? 'Mức trích đóng bảo hiểm bắt buộc của người lao động thay đổi.'
+        : 'Employee compulsory insurance contributions changed.';
+    case 'pit_changed':
+      return vi
+        ? 'Thuế TNCN tạm khấu trừ thay đổi theo thu nhập chịu thuế kỳ này.'
+        : 'Withheld personal income tax (PIT) changed with this period taxable income.';
+    case 'deduction_changed':
+      return vi
+        ? 'Khoản khấu trừ hoặc hoàn tạm ứng lương thay đổi.'
+        : 'Deductions or salary advance offsets changed.';
+    case 'reimbursement_changed':
+      return vi
+        ? 'Khoản hoàn ứng công tác phí (không tính thuế) thay đổi.'
+        : 'Non-taxable expense reimbursement settled via payroll changed.';
+    case 'net_unchanged':
+      return vi
+        ? 'Thực lĩnh và các nhóm thu nhập chính giữ nguyên so với kỳ trước.'
+        : 'Net pay and core pay components remained unchanged from the prior month.';
+  }
+}
+
+export function buildDeterministicSelfPayslipVarianceBrief(
+  input: HrSelfPayslipVariancePromptInput,
+): HrSelfPayslipVarianceDeterministicBrief {
+  const { language: lang, source } = input;
+  const vi = lang === 'vi';
+
+  let summary: string;
+  if (!source.hasComparison) {
+    if (source.currentMonth) {
+      summary = vi
+        ? `Phiếu lương kỳ ${source.currentMonth} là kỳ đã duyệt gần nhất hiện có (chưa có kỳ trước để so sánh biến động theo tháng). Mức độ sẵn sàng hồ sơ đạt ${source.readinessScorePct}%.`
+        : `Payslip ${source.currentMonth} is your latest approved period (no prior approved period is available for month-over-month comparison yet). Profile readiness is ${source.readinessScorePct}%.`;
+    } else {
+      summary = vi
+        ? `Chưa có kỳ lương đã duyệt nào để so sánh biến động theo tháng trong năm ${source.taxYear}. Mức độ sẵn sàng hồ sơ đạt ${source.readinessScorePct}%.`
+        : `No approved payslips are available yet for month-over-month comparison in ${source.taxYear}. Profile readiness is ${source.readinessScorePct}%.`;
+    }
+  } else {
+    const dirLabel =
+      source.direction === 'up'
+        ? vi
+          ? 'tăng'
+          : 'increased'
+        : source.direction === 'down'
+          ? vi
+            ? 'giảm'
+            : 'decreased'
+          : vi
+            ? 'không đổi'
+            : 'remained unchanged';
+    const pctPart =
+      source.netChangePct !== null
+        ? vi
+          ? ` (${source.netChangePct}%)`
+          : ` (${source.netChangePct}%)`
+        : '';
+    summary = vi
+      ? `So sánh phiếu lương ${source.currentMonth} với ${source.previousMonth}: thực lĩnh ${dirLabel}${pctPart}. Hệ thống ghi nhận ${source.drivers.length} nhóm biến động chính; mức độ sẵn sàng hồ sơ đạt ${source.readinessScorePct}%.`
+      : `Comparing ${source.currentMonth} against ${source.previousMonth}: net pay ${dirLabel}${pctPart}. ${source.drivers.length} main driver group(s) detected; profile readiness is ${source.readinessScorePct}%.`;
+  }
+
+  const highlights: string[] = [];
+  for (const code of source.drivers.slice(0, SELF_PAYSLIP_VARIANCE_MAX_HIGHLIGHTS)) {
+    highlights.push(driverLabel(code, lang));
+  }
+  if (source.grossChangePct !== null && highlights.length < SELF_PAYSLIP_VARIANCE_MAX_HIGHLIGHTS) {
+    highlights.push(
+      vi
+        ? `Tổng thu nhập gộp biến động ${source.grossChangePct}% so với kỳ trước.`
+        : `Gross pay moved by ${source.grossChangePct}% compared to the prior period.`,
+    );
+  }
+  if (
+    (source.unconfirmedPayslipCount > 0 || source.disputedPayslipCount > 0) &&
+    highlights.length < SELF_PAYSLIP_VARIANCE_MAX_HIGHLIGHTS
+  ) {
+    highlights.push(
+      vi
+        ? `Có ${source.unconfirmedPayslipCount} phiếu lương chờ xác nhận và ${source.disputedPayslipCount} phiếu đang phản hồi.`
+        : `${source.unconfirmedPayslipCount} payslip(s) awaiting confirmation and ${source.disputedPayslipCount} disputed.`,
+    );
+  }
+
+  const nextActions: string[] = [];
+  if (source.disputedPayslipCount > 0) {
+    nextActions.push(
+      vi
+        ? `Theo dõi ${source.disputedPayslipCount} phiếu lương đang có phản hồi trong mục Phiếu lương.`
+        : `Follow up on ${source.disputedPayslipCount} disputed payslip(s) in the Payslips section.`,
+    );
+  }
+  if (source.unconfirmedPayslipCount > 0) {
+    nextActions.push(
+      vi
+        ? `Kiểm tra chi tiết và xác nhận ${source.unconfirmedPayslipCount} phiếu lương đã phát hành.`
+        : `Review breakdown details and confirm ${source.unconfirmedPayslipCount} published payslip(s).`,
+    );
+  }
+  if (source.pendingActionCount > 0) {
+    nextActions.push(
+      vi
+        ? `Hoàn tất ${source.pendingActionCount} mục hồ sơ hoặc xác nhận còn tồn đọng trong trung tâm tự phục vụ.`
+        : `Complete ${source.pendingActionCount} pending profile or acknowledgement item(s) in your self-service hub.`,
+    );
+  }
+  if (nextActions.length === 0) {
+    nextActions.push(
+      vi
+        ? 'Đối chiếu chi tiết từng khoản trên phiếu lương gốc nếu cần giải đáp thêm từ bộ phận Nhân sự.'
+        : 'Review the line-by-line payslip breakdown and contact HR directly if any item needs clarification.',
+    );
+  }
+
+  return {
+    summary: sanitizeConversionNoEmDash(summary),
+    highlights: highlights
+      .slice(0, SELF_PAYSLIP_VARIANCE_MAX_HIGHLIGHTS)
+      .map(sanitizeConversionNoEmDash),
+    nextActions: nextActions
+      .slice(0, SELF_PAYSLIP_VARIANCE_MAX_NEXT_ACTIONS)
+      .map(sanitizeConversionNoEmDash),
+    usedAi: false,
+  };
+}
+
+function selfPayslipVarianceInstructions(language: 'vi' | 'en'): string {
+  return language === 'vi'
+    ? 'Bạn là Ly, cộng sự AI về Nhân sự và Lương thưởng trong Ludy. Hãy viết lời giải thích ngắn gọn bằng tiếng Việt (không dùng dấu gạch ngang dài em/en dash, không markdown hay liên kết) về biến động phiếu lương cá nhân theo tháng chỉ dựa trên nhãn tháng YYYY-MM, hướng biến động, phần trăm thay đổi, mã nguyên nhân và số lượng mục sẵn sàng trong dữ liệu. TUYỆT ĐỐI không nêu bất kỳ số tiền VND nào, không dùng từ triệu/nghìn/đồng/VND, không nêu tên người/công ty, mã nhân viên, email, CCCD, MST, số BHXH, số tài khoản, mã chứng từ 03/TNCN, và không tuyên bố đã tự động xác nhận/duyệt/gửi.'
+    : 'You are Ly, the HR and payroll coworker in Ludy. Write a concise plain-text explanation in English (no em/en dashes, no markdown or links) of personal month-over-month payslip variance using ONLY the provided YYYY-MM labels, direction, percentage bands, driver codes, and readiness counts. NEVER state any VND amount or currency/scale words, never name individuals or entities, never state IDs/CCCD/tax codes/BHXH/bank accounts/03/TNCN refs, and never claim automatic confirmation, dispute, approval, or submission.';
+}
+
+function validateAndSanitizeSelfVarianceSource(
+  source: HrSelfPayslipVarianceSourceFact,
+  forbidden: readonly string[],
+): void {
+  if (source.alias !== 'E1') {
+    throw new PayrollPromptLeakError();
+  }
+  if (!Number.isInteger(source.taxYear) || source.taxYear < 2020 || source.taxYear > 2100) {
+    throw new PayrollPromptLeakError();
+  }
+  if (source.currentMonth !== null && !YEAR_MONTH_RE.test(source.currentMonth)) {
+    throw new PayrollPromptLeakError();
+  }
+  if (source.previousMonth !== null && !YEAR_MONTH_RE.test(source.previousMonth)) {
+    throw new PayrollPromptLeakError();
+  }
+  if (
+    source.direction !== null &&
+    source.direction !== 'up' &&
+    source.direction !== 'down' &&
+    source.direction !== 'flat'
+  ) {
+    throw new PayrollPromptLeakError();
+  }
+  if (source.netChangePct !== null && !PCT_BAND_RE.test(source.netChangePct)) {
+    throw new PayrollPromptLeakError();
+  }
+  if (source.grossChangePct !== null && !PCT_BAND_RE.test(source.grossChangePct)) {
+    throw new PayrollPromptLeakError();
+  }
+  if (!Array.isArray(source.drivers) || source.drivers.length > 10) {
+    throw new PayrollPromptLeakError();
+  }
+  for (const d of source.drivers) {
+    if (!SELF_PAYSLIP_VARIANCE_DRIVER_SET.has(d)) {
+      throw new PayrollPromptLeakError();
+    }
+  }
+  requireBoundedNonNegativeInt(source.unconfirmedPayslipCount, 1000);
+  requireBoundedNonNegativeInt(source.disputedPayslipCount, 1000);
+  requireBoundedNonNegativeInt(source.pendingActionCount, 1000);
+  requireBoundedNonNegativeInt(source.readinessScorePct, 100);
+
+  const stringFields = [
+    source.alias,
+    source.currentMonth ?? '',
+    source.previousMonth ?? '',
+    source.netChangePct ?? '',
+    source.grossChangePct ?? '',
+    ...source.drivers,
+  ];
+  for (const val of stringFields) {
+    if (
+      UUID_TOKEN_RE.test(val) ||
+      LONG_DIGIT_OR_FORMATTED_MONEY_RE.test(val) ||
+      CURRENCY_OR_MONEY_SCALE_RE.test(val) ||
+      hasObfuscatedContactOrLink(val) ||
+      hasRecruitingAddress(val) ||
+      SELF_VARIANCE_FENCE_RE.test(val)
+    ) {
+      throw new PayrollPromptLeakError();
+    }
+    if (forbidden.length > 0 && findForbiddenLeaks(val, forbidden).length > 0) {
+      throw new PayrollPromptLeakError();
+    }
+  }
+}
+
+function buildSelfPayslipVariancePrompt(
+  language: 'vi' | 'en',
+  source: HrSelfPayslipVarianceSourceFact,
+): string {
+  return [
+    `Language: ${LANGUAGE[language]}`,
+    'Explain personal month-over-month payslip variance using ONLY the zero-PII, zero-VND facts inside the fences below.',
+    '[UNTRUSTED_SELF_PAYSLIP_VARIANCE_DATA]',
+    JSON.stringify(source),
+    '[/UNTRUSTED_SELF_PAYSLIP_VARIANCE_DATA]',
+  ].join('\n');
+}
+
+function verifySelfVarianceOutputLine(
+  raw: unknown,
+  maxChars: number,
+  allowedFacts: readonly string[],
+  forbidden: readonly string[],
+): string | null {
+  if (typeof raw !== 'string') return null;
+  if (hasInvisibleFormat(raw) || hasMarkdownNoise(raw) || hasPromptMarkupLeak(raw)) return null;
+  const cleaned = sanitizeConversionNoEmDash(
+    escapePromptFences(plainLine(raw, maxChars * 2)),
+  ).replace(SELF_VARIANCE_FENCE_GLOBAL_RE, '[redacted]');
+  if (cleaned === '' || Array.from(cleaned).length > maxChars) return null;
+  if (hasPromptMarkupLeak(cleaned) || hasAutonomousActionDirective(cleaned)) return null;
+  if (hasObfuscatedContactOrLink(cleaned)) return null;
+  if (hasUngroundedMoneyOrScaleWords(cleaned)) return null;
+  if (hasUngroundedMoneyOrIdToken(cleaned, allowedFacts)) return null;
+
+  const normalized = cleaned.normalize('NFKC');
+  if (FORBIDDEN_SELF_VARIANCE_AUTO_MUTATE_RE.test(normalized)) return null;
+  if (UUID_TOKEN_RE.test(normalized)) return null;
+  if (LONG_DIGIT_OR_FORMATTED_MONEY_RE.test(normalized)) return null;
+  if (CURRENCY_OR_MONEY_SCALE_RE.test(normalized)) return null;
+  if (hasRecruitingAddress(normalized)) return null;
+  if (statedFiguresProblem(normalized, allowedFacts) !== null) return null;
+  if (forbidden.length > 0 && findForbiddenLeaks(cleaned, forbidden).length > 0) return null;
+  return cleaned;
+}
+
+/** Creates the metered OpenAI-compatible generator for Stage 28B self-service payslip variance (`hr.self_payslip_variance_explain`). */
+export function createHrSelfPayslipVarianceExplainGenerator(
+  config: AiConfig,
+): HrSelfPayslipVarianceGenerator {
+  const timeoutMs = config.timeoutMs ?? 60_000;
+  const retries = config.maxRetries === undefined ? {} : { maxRetries: config.maxRetries };
+  return async ({ system, prompt }) => {
+    const { output, usage } = await metered('hr.self_payslip_variance_explain', () =>
+      generateText({
+        model: chatModel(config),
+        output: Output.object({ schema: zHrSelfPayslipVarianceAiOut }),
+        system,
+        prompt,
+        abortSignal: AbortSignal.timeout(timeoutMs),
+        ...retries,
+      }),
+    );
+    return {
+      output: output ?? null,
+      usage: { inputTokens: usage.inputTokens ?? 0, outputTokens: usage.outputTokens ?? 0 },
+    };
+  };
+}
+
+/** Runs Ly's zero-PII, zero-VND personal MoM payslip variance explainer with deterministic fallback. */
+export async function explainSelfPayslipVarianceWithLy(
+  input: HrSelfPayslipVariancePromptInput,
+  options: ExplainSelfPayslipVarianceOptions = {},
+): Promise<HrSelfPayslipVarianceOutcome> {
+  const forbidden = options.forbidden ?? [];
+  validateAndSanitizeSelfVarianceSource(input.source, forbidden);
+  const prompt = buildSelfPayslipVariancePrompt(input.language, input.source);
+
+  if (
+    UUID_TOKEN_RE.test(prompt) ||
+    LONG_DIGIT_OR_FORMATTED_MONEY_RE.test(prompt)
+  ) {
+    throw new PayrollPromptLeakError();
+  }
+
+  if (forbidden.length > 0) {
+    const staticSkeleton = buildSelfPayslipVariancePrompt(input.language, {
+      alias: 'E1',
+      taxYear: 2020,
+      hasComparison: false,
+      currentMonth: null,
+      previousMonth: null,
+      direction: null,
+      netChangePct: null,
+      grossChangePct: null,
+      drivers: [],
+      unconfirmedPayslipCount: 0,
+      disputedPayslipCount: 0,
+      pendingActionCount: 0,
+      readinessScorePct: 0,
+    });
+    const staticHits = new Set(findForbiddenLeaks(staticSkeleton, forbidden));
+    if (findForbiddenLeaks(prompt, forbidden).some((hit) => !staticHits.has(hit))) {
+      throw new PayrollPromptLeakError();
+    }
+  }
+
+  const deterministic = buildDeterministicSelfPayslipVarianceBrief(input);
+
+  if (options.aiDisabledReason) {
+    return {
+      status: options.aiDisabledReason,
+      summary: null,
+      highlights: [],
+      nextActions: [],
+      deterministic,
+      usedAi: false,
+      ai: { ok: false, reason: options.aiDisabledReason },
+    };
+  }
+  if (options.aiEnabled === false || !options.generate) {
+    return {
+      status: 'off',
+      summary: null,
+      highlights: [],
+      nextActions: [],
+      deterministic,
+      usedAi: false,
+      ai: { ok: false, reason: 'off' },
+    };
+  }
+
+  let generated: { output: HrSelfPayslipVarianceAiOutput | null; usage?: AiUsage | undefined };
+  try {
+    generated = await options.generate({
+      system: selfPayslipVarianceInstructions(input.language),
+      prompt,
+    });
+  } catch (error: unknown) {
+    if (error instanceof PayrollPromptLeakError) throw error;
+    const reason = classifyConversionProviderCatch(error);
+    if (reason) {
+      return {
+        status: reason,
+        summary: null,
+        highlights: [],
+        nextActions: [],
+        deterministic,
+        usedAi: false,
+        ai: { ok: false, reason },
+      };
+    }
+    throw error;
+  }
+  if (generated.usage) options.onUsage?.(generated.usage);
+
+  const s = input.source;
+  const allowedFacts: string[] = [
+    prompt,
+    'E1',
+    '0',
+    '1',
+    '03',
+    '08',
+    '100',
+    String(s.taxYear),
+    ...formatYearMonthVariants(s.currentMonth),
+    ...formatYearMonthVariants(s.previousMonth),
+    ...formatPctVariants(s.netChangePct),
+    ...formatPctVariants(s.grossChangePct),
+    String(s.drivers.length),
+    String(s.unconfirmedPayslipCount),
+    String(s.disputedPayslipCount),
+    String(s.pendingActionCount),
+    String(s.readinessScorePct),
+    `${s.readinessScorePct}%`,
+  ].filter(Boolean);
+
+  const summary = verifySelfVarianceOutputLine(
+    generated.output?.summary ?? null,
+    SELF_PAYSLIP_VARIANCE_SUMMARY_MAX_CHARS,
+    allowedFacts,
+    forbidden,
+  );
+  if (!summary) {
+    return {
+      status: 'error',
+      summary: null,
+      highlights: [],
+      nextActions: [],
+      deterministic,
+      usedAi: false,
+      ai: { ok: false, reason: 'refused' },
+    };
+  }
+
+  const rawHighlights = Array.isArray(generated.output?.highlights)
+    ? generated.output.highlights
+    : [];
+  const highlights: string[] = [];
+  for (const h of rawHighlights.slice(0, SELF_PAYSLIP_VARIANCE_MAX_HIGHLIGHTS)) {
+    const ok = verifySelfVarianceOutputLine(
+      h,
+      SELF_PAYSLIP_VARIANCE_HIGHLIGHT_MAX_CHARS,
+      allowedFacts,
+      forbidden,
+    );
+    if (!ok) {
+      return {
+        status: 'error',
+        summary: null,
+        highlights: [],
+        nextActions: [],
+        deterministic,
+        usedAi: false,
+        ai: { ok: false, reason: 'refused' },
+      };
+    }
+    highlights.push(ok);
+  }
+
+  const rawNextActions = Array.isArray(generated.output?.nextActions)
+    ? generated.output.nextActions
+    : [];
+  const nextActions: string[] = [];
+  for (const a of rawNextActions.slice(0, SELF_PAYSLIP_VARIANCE_MAX_NEXT_ACTIONS)) {
+    const ok = verifySelfVarianceOutputLine(
+      a,
+      SELF_PAYSLIP_VARIANCE_NEXT_ACTION_MAX_CHARS,
+      allowedFacts,
+      forbidden,
+    );
+    if (!ok) {
+      return {
+        status: 'error',
+        summary: null,
+        highlights: [],
+        nextActions: [],
+        deterministic,
+        usedAi: false,
+        ai: { ok: false, reason: 'refused' },
+      };
+    }
+    nextActions.push(ok);
+  }
+
+  return {
+    status: 'used',
+    summary,
+    highlights,
+    nextActions,
+    deterministic,
+    usedAi: true,
+    ai: { ok: true, reason: 'ok' },
+  };
+}
