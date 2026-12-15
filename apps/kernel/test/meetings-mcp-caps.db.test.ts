@@ -170,4 +170,29 @@ suite('the scan caps of the Meetings MCP reads (#4087)', () => {
     expect(Object.fromEntries(open.items.map((a) => [a.title, a.owner]))).toEqual(expected);
     for (const answer of [minutes, open]) for (const secret of ['0901 234 567', 'lan@example.com', 'example.com']) expect(JSON.stringify(answer), secret).not.toContain(secret);
   });
+
+  // An item written with no stored flag is judged by the rule of today at read time (#8903): minutes, open actions and search leave it out, and a clean item beside it stays.
+  it('minutes, open actions and search: an item with no stored flag whose title holds a phone number is left out, and a clean item stays (#8903)', async () => {
+    const org = (await createOrg(runtime, asOwner(), 'Org kiểm lại tiêu đề')).orgId;
+    await seedMeetings(org, 1, 1, null, null);
+    const meetingId = (await sqlAdmin<{ id: string }>(`SELECT id FROM ludy_meetings.meeting WHERE org_id = $1`, [org])).rows[0]!.id;
+    // The second withheld title hides its digits behind zero-width spaces: only the rule of today, applied at read time, catches it.
+    for (const [i, title] of ['Gửi báo giá', 'Gọi anh Nam 0912345678', 'Gọi chị Ba 0912\u200b345\u200b678'].entries()) {
+      await sqlAdmin(
+        `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, stage, flags, transcript_seconds) VALUES ($1, $2, $3, $4, '', 'published', '[]'::jsonb, $5)`,
+        [org, randomUUID(), meetingId, title, i],
+      );
+    }
+    const minutes = await runtime.query<{ actions: Array<{ title: string }>; actionsTruncated: boolean }>('meetings.mcp.minutes', { meetingId }, await companyGrant(org));
+    const open = await runtime.query<{ items: Array<{ title: string }>; total: number; truncated: boolean }>('meetings.mcp.open_actions', {}, await companyGrant(org));
+    expect(minutes.actions.map((a) => a.title)).toEqual(['Gửi báo giá']);
+    expect(minutes.actionsTruncated).toBe(false);
+    expect(open.items.map((a) => a.title)).toEqual(['Gửi báo giá']);
+    expect(open).toMatchObject({ total: 1, truncated: false });
+    // The word of the withheld title finds nothing; the clean title is still found, so the control is not a broken fixture.
+    expect((await search(org, 'anh Nam')).items).toEqual([]);
+    expect((await search(org, 'chị Ba')).items).toEqual([]);
+    expect((await search(org, 'báo giá')).items).toMatchObject([{ meetingId, field: 'action' }]);
+    for (const answer of [minutes, open]) for (const secret of ['0912345678', 'anh Nam', 'chị Ba']) expect(JSON.stringify(answer), secret).not.toContain(secret);
+  });
 });
