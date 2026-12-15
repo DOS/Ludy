@@ -81,7 +81,7 @@ function DnsnTable({
           {priorUnmappedMessage}
         </Alert>
       )}
-      <UnmappedList title={t('unmappedTitle', { count: unmappedAccounts.length })} accounts={unmappedAccounts} />
+      <UnmappedList title={t('unmappedTitle', { count: String(unmappedAccounts.length) })} accounts={unmappedAccounts} />
       <DataTable stickyFirstCol numeric={numericCols} head={headers}>
         {lines.map((line) => (
           <TableRow key={line.code} className={line.total ? `font-medium ${TOTAL_RULE}` : ''}>
@@ -140,7 +140,7 @@ export function Tt58StatementsPanel({
               {t('draftBadge')}
             </Badge>
             {data.group !== null && (
-              <Badge variant="secondary">{t('groupBadge', { group: data.group })}</Badge>
+              <Badge variant="secondary">{t('groupBadge', { group: String(data.group) })}</Badge>
             )}
           </div>
           <p className="mt-1.5 text-sm">{t('draftBanner')}</p>
@@ -165,8 +165,8 @@ export function Tt58StatementsPanel({
           <h2 className="text-base font-semibold text-foreground">{t('exemptTitle')}</h2>
           <p className="text-sm text-subtle-foreground">
             {t('exemptBody', {
-              year: data.year,
-              group: data.group ?? 3,
+              year: String(data.year),
+              group: String(data.group ?? 3),
             })}
           </p>
           <p className="text-xs text-muted-foreground">{t('exemptNote')}</p>
@@ -215,22 +215,22 @@ export function Tt58StatementsPanel({
               lines={data.b01.lines}
               unmappedAccounts={data.b01.unmappedAccounts}
               priorUnmappedCount={data.b01.priorUnmappedCount}
-              priorUnmappedMessage={t('priorUnmapped', { count: data.b01.priorUnmappedCount })}
+              priorUnmappedMessage={t('priorUnmapped', { count: String(data.b01.priorUnmappedCount) })}
             />
 
             <DnsnTable
               testId="tt58-b02-table"
               title={t('b02Title', { from: f.date(data.b02.from), to: f.date(data.b02.to) })}
-              currentHead={t('columns.thisYear', { year: data.year })}
+              currentHead={t('columns.thisYear', { year: String(data.year) })}
               priorHead={
                 data.b02.priorFrom && data.b02.priorTo
-                  ? t('columns.priorYear', { year: data.year - 1 })
+                  ? t('columns.priorYear', { year: String(data.year - 1) })
                   : null
               }
               lines={data.b02.lines}
               unmappedAccounts={data.b02.unmappedAccounts}
               priorUnmappedCount={data.b02.priorUnmappedCount}
-              priorUnmappedMessage={t('priorUnmapped', { count: data.b02.priorUnmappedCount })}
+              priorUnmappedMessage={t('priorUnmapped', { count: String(data.b02.priorUnmappedCount) })}
             />
           </>
         )

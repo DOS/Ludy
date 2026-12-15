@@ -34584,6 +34584,8 @@ export const vi = {
       tt58: {
         profile_get: 'Xem hồ sơ doanh nghiệp siêu nhỏ Thông tư 58 của một pháp nhân',
         profile_set: 'Ghi hồ sơ doanh nghiệp siêu nhỏ Thông tư 58 của một pháp nhân từ đầu năm tài chính',
+        statements: 'Xem báo cáo tài chính B01-DNSN và B02-DNSN theo Thông tư 58',
+        export_statements_xlsx: 'Xuất tệp Excel báo cáo tài chính B01-DNSN và B02-DNSN theo Thông tư 58',
       },
       collection_setting: {
         get: 'Xem cài đặt nhắc thu nợ của tổ chức',
