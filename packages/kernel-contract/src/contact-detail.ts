@@ -485,17 +485,20 @@ function joinPhoneChains(text: string): string {
     return chain;
   });
 }
-// (#9117) A combining mark right after a digit, or after a space, dot, dash, bracket, plus or one of the separators of a chain (0912 ́345 678, 0912-́345-678, 09 ́12 34 ́56 78) is no part of a Vietnamese letter (those are
-// preceded by a letter) and breaks the run of digits for the scans below: it is taken off before the number is looked for and before it is stripped.
-const MARK_IN_NUMBER = /(?<=[\d\s.\-+()[\]{}/,;:|'*~#\\_\u00b7\u2022\u2010-\u2015\u2212])\p{M}+/gu;
+// (#9117) A combining mark that no letter stands in front of (right after a digit, a space, a dot, a dash, a bracket, a control character or any separator of a chain: 0912 ́345 678, 0912-́345-678, 09 ́12 34 ́56 78) is no part of
+// a Vietnamese letter (those follow a letter) and breaks the run of digits for the scans below: it is taken off before the number is looked for and before it is stripped. MARK_AFTER_DIGIT is what the rule took off before (a mark right
+// after a digit): holdsContactDetail judges that view too, so the wider rule can only add holds (PO review of #9107's pattern; an amount or a list whose exception a mark used to break stays held).
+const MARK_IN_NUMBER = /(?<![\p{L}\p{M}])\p{M}+/gu;
+const MARK_AFTER_DIGIT = /(?<=\d)\p{M}+/gu;
 // foreign: how a digit of another script (Arabic-Indic, Devanagari, Thai ...) is read: 'fold' as its ASCII digit (#9099), so a phone number written with them is found like any other; 'keep' as the character it is (what the rule judged
-// before, where it breaks a run of digits); 'space' as a space. holdsContactDetail judges all three views and holds when any does, so reading these digits can never hide what was held before (PO review of #9107).
-export function normaliseContactText(text: string, foreign: 'fold' | 'keep' | 'space' = 'fold'): string {
+// before, where it breaks a run of digits); 'space' as a space. marks: 'all' takes off every mark no letter stands in front of, 'digit' only a mark right after a digit (the rule before #9117). holdsContactDetail judges every
+// combination and holds when any does, so reading these digits or marks can never hide what was held before (PO review of #9107, #9119).
+export function normaliseContactText(text: string, foreign: 'fold' | 'keep' | 'space' = 'fold', marks: 'all' | 'digit' = 'all'): string {
   const nfkc = text.normalize('NFKC');
   return joinPhoneChains(
     (foreign === 'fold' ? asciiDigits(nfkc) : foreign === 'space' ? nonAsciiDigitsToSpace(nfkc) : nfkc)
       .replace(/[\p{Cf}\p{Co}\p{Cn}\p{Cs}\p{Default_Ignorable_Code_Point}]/gu, '')
-      .replace(MARK_IN_NUMBER, '')
+      .replace(marks === 'all' ? MARK_IN_NUMBER : MARK_AFTER_DIGIT, '')
       .replace(/[\s\p{Cc}\p{Zl}\p{Zp}\u2800]/gu, ' ')
       .replace(/[\u2010-\u2015\u2212\u02d7\u301c\u2e3a\u2e3b]/gu, '-')
       .replace(/[\u3002\uff61\u2024\ufe52]/gu, '.')
@@ -551,16 +554,28 @@ export function holdsContactDetail(text: string): boolean {
   if (scan(text)) return true;
   const normal = normaliseContactText(text);
   if (normal !== text && scan(normal)) return true;
-  // The views with a digit of another script left as it is and read as a space: whatever the rule held before it read these digits is still held (they only add, #9099).
-  for (const foreign of ['keep', 'space'] as const) {
-    const view = normaliseContactText(text, foreign);
-    if (view !== normal && view !== text && scan(view)) return true;
+  // The views with a digit of another script left as it is and read as a space, and with a mark taken off only after a digit as before #9117: whatever the rule held before it read these digits and marks is still held (they only add, #9099).
+  const seen = new Set<string>([text, normal]);
+  for (const [foreign, marks] of VIEWS) {
+    const view = normaliseContactText(text, foreign, marks);
+    if (seen.has(view)) continue;
+    seen.add(view);
+    if (scan(view)) return true;
   }
   // The text an MCP client is sent is plainLine of it (private-use, unassigned and surrogate code points, the Hangul fillers, the braille blank and the like dropped, control characters a space), which joins digit groups the
-  // two views above may leave apart: it is judged as well, in its own form and normalised.
+  // views above may leave apart: it is judged as well, in its own form and in every view.
   const plain = plainLine(text, text.length);
-  return plain !== text && plain !== normal && (scan(plain) || scan(normaliseContactText(plain)) || scan(normaliseContactText(plain, 'keep')) || scan(normaliseContactText(plain, 'space')));
+  if (plain === text) return false;
+  if (!seen.has(plain) && scan(plain)) return true;
+  for (const [foreign, marks] of [['fold', 'all'], ...VIEWS] as const) {
+    const view = normaliseContactText(plain, foreign, marks);
+    if (seen.has(view)) continue;
+    seen.add(view);
+    if (scan(view)) return true;
+  }
+  return false;
 }
+const VIEWS: ReadonlyArray<readonly ['fold' | 'keep' | 'space', 'all' | 'digit']> = [['fold', 'digit'], ['keep', 'all'], ['keep', 'digit'], ['space', 'all'], ['space', 'digit']];
 
 const COMMON_DOMAIN_TLDS: ReadonlySet<string> = new Set([
   'com', 'net', 'org', 'io', 'co', 'vn', 'app', 'dev', 'ai', 'me', 'so', 'gg', 'ly', 'to', 'tv',

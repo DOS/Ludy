@@ -1062,6 +1062,22 @@ describe('holdsContactDetail: a combining mark inside a number or after its sepa
     expect(scrubContactDetails('Gọi 0912 ̣345 678 nhé', 200)).toBe('Gọi nhé');
   });
 
+  it('finds a number with a mark after any separator or control character, not only the usual ones (PO review of #9119)', () => {
+    for (const sep of ['\u3001', '\u30fb', '\u3002', '\u02d7', '\u301c', '\u2027', '\u2219', '\u201a', '\u2019', '<', '\u00ab', '"', '\u300c', '\u2768', '\u2e3a', '\u0001', '\u007f', '\u0085']) {
+      const text = `0912${sep}\u0301345${sep}\u0301678`;
+      expect(holdsContactDetail(text), JSON.stringify(text)).toBe(true);
+      const scrubbed = scrubContactDetails(text, 200);
+      expect(/[0-9]{4}/u.test(scrubbed), scrubbed).toBe(false);
+      expect(holdsContactDetail(scrubbed), scrubbed).toBe(false);
+    }
+    expect(holdsContactDetail('G\u1ecdi 0912\u0001\u0301345\u0001678')).toBe(true);
+  });
+
+  it('still holds what the rule held before when a mark follows a separator of a list or a code (PO review of #9119)', () => {
+    for (const text of ['H\u1ecdp T\u1ed5 3, \u0303091, 234, 567 nh\u00e9', 'DH-\u0300 2026\u031b-001245', 'H\u1ecdp tel: 509 12/34/56/78 nh\u00e9']) expect(holdsContactDetail(text), text).toBe(true);
+    expect(scrubContactDetails('H\u1ecdp tel: 509 12/34/56/78 nh\u00e9', 200)).toBe('');
+  });
+
   it('scrubs a glued chain behind a phone word without leaving a readable number', () => {
     const scrubbed = scrubContactDetails('Tel: 50912/345/678', 200);
     expect(/[0-9]{3}/u.test(scrubbed), scrubbed).toBe(false);
