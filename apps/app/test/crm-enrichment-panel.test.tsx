@@ -3,7 +3,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { IntlProvider } from 'use-intl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   CrmEnrichmentCoverageOutput,
@@ -11,7 +10,8 @@ import type {
   CrmEnrichmentPreviewOutput,
   CrmEnrichmentWebsiteProbeOutput,
 } from '@ludy/kernel-contract';
-import { catalog, setActiveLocale } from '../src/i18n/runtime.ts';
+import { I18nProvider } from '../src/i18n/provider.tsx';
+import { setActiveLocale } from '../src/i18n/runtime.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
 function makeCoverage(overrides: Partial<CrmEnrichmentCoverageOutput> = {}): CrmEnrichmentCoverageOutput {
@@ -140,6 +140,49 @@ vi.mock('../src/lib/api.ts', async () => {
   };
 });
 
+vi.mock('@ludy/ui/components/sheet', async () => {
+  const { createElement: h } = await import('react');
+  return {
+    Sheet: ({ open, children }: { open: boolean; children?: ReactNode }) => (open ? h('div', { 'data-slot': 'sheet' }, children) : null),
+    SheetContent: ({ children, closeLabel, ...rest }: { children?: ReactNode; closeLabel: string; [k: string]: unknown }) =>
+      h('section', { role: 'dialog', 'data-close-label': closeLabel, ...rest }, children),
+    SheetHeader: ({ children }: { children?: ReactNode }) => h('header', null, children),
+    SheetTitle: ({ children }: { children?: ReactNode }) => h('h2', null, children),
+    SheetDescription: ({ children }: { children?: ReactNode }) => h('p', null, children),
+    SheetBody: ({ children }: { children?: ReactNode }) => h('div', null, children),
+    SheetFooter: ({ children }: { children?: ReactNode }) => h('footer', null, children),
+  };
+});
+
+vi.mock('@ludy/ui/components/dialog', async () => {
+  const { createElement: h } = await import('react');
+  return {
+    Dialog: ({ open, children }: { open: boolean; children?: ReactNode }) => (open ? h('div', { 'data-slot': 'dialog' }, children) : null),
+    DialogContent: ({ children, closeLabel, ...rest }: { children?: ReactNode; closeLabel: string; [k: string]: unknown }) =>
+      h('section', { role: 'dialog', 'data-close-label': closeLabel, ...rest }, children),
+    DialogHeader: ({ children }: { children?: ReactNode }) => h('header', null, children),
+    DialogTitle: ({ children }: { children?: ReactNode }) => h('h2', null, children),
+    DialogDescription: ({ children }: { children?: ReactNode }) => h('p', null, children),
+    DialogFooter: ({ children }: { children?: ReactNode }) => h('footer', null, children),
+  };
+});
+
+vi.mock('@ludy/ui/components/info-popover', async () => {
+  const { createElement: h } = await import('react');
+  return {
+    InfoPopover: ({ label, title, children }: { label: string; title?: string; children?: ReactNode }) =>
+      h('div', { 'data-slot': 'info-popover', 'aria-label': label }, title ? h('span', null, title) : null, children),
+  };
+});
+
+vi.mock('@ludy/ui/components/checkbox', async () => {
+  const { createElement: h } = await import('react');
+  return {
+    Checkbox: ({ checked, onCheckedChange, ...rest }: { checked?: boolean; onCheckedChange?: (v: boolean) => void; [k: string]: unknown }) =>
+      h('button', { type: 'button', role: 'checkbox', 'aria-checked': Boolean(checked), onClick: () => onCheckedChange?.(!checked), ...rest }),
+  };
+});
+
 const bootstrapDom = createScopedDomHarness();
 bootstrapDom.installScopedDom();
 (globalThis.document as unknown as Record<string, unknown>).oninput = null;
@@ -204,9 +247,9 @@ describe('CrmEnrichmentPanel (#8943)', () => {
     qc.setQueryData(['crm', 'enrichment', 'coverage', {}], testState.coverage);
     const tree: ReactNode = (
       <QueryClientProvider client={qc}>
-        <IntlProvider locale={locale} messages={catalog(locale)}>
+        <I18nProvider>
           <CrmEnrichmentPanel canEdit={canEdit} />
-        </IntlProvider>
+        </I18nProvider>
       </QueryClientProvider>
     );
     return renderToStaticMarkup(tree);
@@ -244,9 +287,9 @@ describe('CrmEnrichmentPanel (#8943)', () => {
     await act(async () => {
       activeRoot!.render(
         <QueryClientProvider client={testState.queryClient}>
-          <IntlProvider locale="vi" messages={catalog('vi')}>
+          <I18nProvider>
             <CrmEnrichmentPanel canEdit />
-          </IntlProvider>
+          </I18nProvider>
         </QueryClientProvider>,
       );
     });

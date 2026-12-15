@@ -446,7 +446,9 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
           </TabsTrigger>
         </TabsList>
         <TabsContent value="enrichment">
-          <CrmEnrichmentPanel canEdit={canEdit} defaultScope={mode === 'companies' ? 'companies' : 'contacts'} />
+          {section === 'enrichment' && (
+            <CrmEnrichmentPanel canEdit={canEdit} defaultScope={mode === 'companies' ? 'companies' : 'contacts'} />
+          )}
         </TabsContent>
         <TabsContent value="list">
       {kpi.total > 0 && (

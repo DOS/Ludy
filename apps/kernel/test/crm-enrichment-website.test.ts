@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { AiBudgetExhaustedError, verifyEnrichmentPrioritizeOutput } from '@ludy/agent';
 import { EgressError, type EgressOptions, type EgressResponse, type GuardedRequest } from '@ludy/kernel-runtime';
 import type { CrmEnrichmentCoverageOutput } from '@ludy/kernel-contract';
-import { suggestionBudget } from '../src/ai-draft-limit.ts';
+import { DraftBudget } from '../src/ai-draft-limit.ts';
 import { crmEnrichmentAi, prioritizeCrmEnrichmentWithDy } from '../src/crm-enrichment-ai.ts';
 import {
   WEBSITE_PROBE_MAX_BYTES,
@@ -219,7 +219,7 @@ describe('crm-enrichment-ai optional Dy prioritization (#8943)', () => {
     });
 
     const offRes = await prioritizeCrmEnrichmentWithDy(
-      crmEnrichmentAi(null, suggestionBudget()),
+      crmEnrichmentAi(null, new DraftBudget()),
       'org-1',
       'u1',
       { readSource: () => readSource() },
@@ -228,7 +228,7 @@ describe('crm-enrichment-ai optional Dy prioritization (#8943)', () => {
 
     const reader = { prioritizeEnrichment: vi.fn() };
     const pausedRes = await prioritizeCrmEnrichmentWithDy(
-      crmEnrichmentAi(reader, suggestionBudget()),
+      crmEnrichmentAi(reader, new DraftBudget()),
       'org-1',
       'u1',
       { readSource: () => readSource({ aiStopped: true }) },
@@ -237,7 +237,7 @@ describe('crm-enrichment-ai optional Dy prioritization (#8943)', () => {
     expect(reader.prioritizeEnrichment).not.toHaveBeenCalled();
 
     const budgetRes = await prioritizeCrmEnrichmentWithDy(
-      crmEnrichmentAi(reader, suggestionBudget()),
+      crmEnrichmentAi(reader, new DraftBudget()),
       'org-1',
       'u1',
       { readSource: () => readSource({ aiBudgetSpent: true }) },
@@ -251,7 +251,7 @@ describe('crm-enrichment-ai optional Dy prioritization (#8943)', () => {
       }),
     };
     const caughtBudget = await prioritizeCrmEnrichmentWithDy(
-      crmEnrichmentAi(exhaustedReader, suggestionBudget()),
+      crmEnrichmentAi(exhaustedReader, new DraftBudget()),
       'org-1',
       'u1',
       { readSource: () => readSource() },
