@@ -104,6 +104,9 @@ export function HrSelfPitAuthorizationCard() {
       setSubmittedNotice(true);
       void queryClient.invalidateQueries({ queryKey: orpc.hr.self.pitAuthorization.get.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.hr.declarations.pitFinalization.list.key() });
+      if (typeof orpc.hr?.self?.hub?.key === 'function') {
+        void queryClient.invalidateQueries({ queryKey: orpc.hr.self.hub.key() });
+      }
     },
   });
 

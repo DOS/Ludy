@@ -34,17 +34,25 @@ export function HrSelfPayslipReceiptBar({ receipt }: { receipt: HrSelfPayslipRec
   const [reason, setReason] = useState('');
   const markedViewedRef = useRef<string | null>(null);
 
+  const invalidatePayslipsAndHub = () =>
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: orpc.hr.self.payslips.key() }),
+      ...(typeof orpc.hr?.self?.hub?.key === 'function'
+        ? [queryClient.invalidateQueries({ queryKey: orpc.hr.self.hub.key() })]
+        : []),
+    ]);
+
   const viewMut = useMutation({
     mutationFn: (receiptId: string) => client.hr.self.payslips.markViewed({ receiptId }),
     onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: orpc.hr.self.payslips.key() });
+      await invalidatePayslipsAndHub();
     },
   });
 
   const confirmMut = useMutation({
     mutationFn: () => client.hr.self.payslips.confirm({ receiptId: receipt.id }),
     onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: orpc.hr.self.payslips.key() });
+      await invalidatePayslipsAndHub();
     },
   });
 
@@ -53,7 +61,7 @@ export function HrSelfPayslipReceiptBar({ receipt }: { receipt: HrSelfPayslipRec
     onSuccess: async () => {
       setDisputing(false);
       setReason('');
-      await queryClient.invalidateQueries({ queryKey: orpc.hr.self.payslips.key() });
+      await invalidatePayslipsAndHub();
     },
   });
 
@@ -185,7 +193,12 @@ export function HrSelfPoliciesCard() {
   const ackMut = useMutation({
     mutationFn: (acknowledgementId: string) => client.hr.self.policies.acknowledge({ acknowledgementId }),
     onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: orpc.hr.self.policies.key() });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: orpc.hr.self.policies.key() }),
+        ...(typeof orpc.hr?.self?.hub?.key === 'function'
+          ? [queryClient.invalidateQueries({ queryKey: orpc.hr.self.hub.key() })]
+          : []),
+      ]);
     },
   });
 
