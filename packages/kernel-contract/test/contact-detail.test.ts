@@ -947,4 +947,12 @@ describe('holdsContactDetail: no loosening in a text that holds a phone sign or 
     for (const text of ['а'.repeat(300000), '٨'.repeat(300000), 'Z-'.repeat(150000), 'tg '.repeat(100000), 'Zаlo '.repeat(50000)]) holdsContactDetail(text);
     expect(Date.now() - started).toBeLessThan(5000);
   });
+
+  it('keeps what dev flags flagged: a code next to a digit of another script, and a stray letter in front of a spelled-apart word (review of #9075)', () => {
+    for (const text of ['٥/84 MST 0312345678', '84/٥ MST 0312345678', '١-028 MST 0312345678', 'Giá 987.654.321 đ ٥/84', 'x/Z A L O MST 0312345678', 'x-S.Đ.T MST 0312345678', 'a_Z.A.L.O 987.654.321 đ', 'Z A L O/x MST 0312345678', 'HD s t k_Z A L O 987.654.321đ']) expect(holdsContactDetail(text), text).toBe(true);
+  });
+
+  it('reads more look-alike letters, capitals included, and spelled-apart words with a comma or a hyphenation point (review of #9075)', () => {
+    for (const text of ['Ζalo MST 0312345678', 'PHOΝE MST 0312345678', 'HOTLIΝE MST 0312345678', 'PΗONE MST 0312345678', 'Ƶalo MST 0312345678', 'ᴢalo MST 0312345678', 'Zalօ MST 0312345678', 'Zɑlo MST 0312345678', 'SÐT MST 0312345678', 'Z‧A‧L‧O MST 0312345678', 'Z, A, L, O MST 0312345678']) expect(holdsContactDetail(text), text).toBe(true);
+  });
 });

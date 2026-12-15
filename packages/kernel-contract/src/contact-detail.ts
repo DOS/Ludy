@@ -161,10 +161,14 @@ const PERSONAL_WORDS: ReadonlySet<string> = new Set(['cccd', 'cmnd', 'bhxh', 'st
 // (#9070) Look-alike letters of the Greek and Cyrillic scripts are read as the Latin letter they resemble (Zаlo with a Cyrillic а), and a digit of another script as its ASCII digit (٨٤), before the words and codes are looked for.
 const CONFUSABLE_PAIRS: readonly (readonly [string, string])[] = [
   ['а', 'a'], ['е', 'e'], ['о', 'o'], ['р', 'p'], ['с', 'c'], ['х', 'x'], ['у', 'y'], ['к', 'k'], ['м', 'm'], ['т', 't'], ['н', 'h'], ['в', 'b'], ['і', 'i'], ['ј', 'j'], ['ѕ', 's'], ['ԁ', 'd'], ['ӏ', 'l'],
-  ['α', 'a'], ['ο', 'o'], ['ρ', 'p'], ['ν', 'v'], ['ι', 'i'], ['τ', 't'], ['κ', 'k'], ['ε', 'e'], ['υ', 'u'], ['χ', 'x'],
+  ['А', 'a'], ['Е', 'e'], ['О', 'o'], ['Р', 'p'], ['С', 'c'], ['Х', 'x'], ['У', 'y'], ['К', 'k'], ['М', 'm'], ['Т', 't'], ['Н', 'h'], ['В', 'b'], ['І', 'i'], ['Ј', 'j'], ['Ѕ', 's'],
+  ['α', 'a'], ['ο', 'o'], ['ρ', 'p'], ['ν', 'v'], ['ι', 'i'], ['τ', 't'], ['κ', 'k'], ['ε', 'e'], ['υ', 'u'], ['χ', 'x'], ['ζ', 'z'],
+  ['Α', 'a'], ['Β', 'b'], ['Ε', 'e'], ['Ζ', 'z'], ['Η', 'h'], ['Ι', 'i'], ['Κ', 'k'], ['Μ', 'm'], ['Ν', 'n'], ['Ο', 'o'], ['Ρ', 'p'], ['Τ', 't'], ['Υ', 'y'], ['Χ', 'x'],
+  ['ɑ', 'a'], ['ᴢ', 'z'], ['Ƶ', 'z'], ['ƶ', 'z'], ['օ', 'o'], ['Ð', 'đ'], ['ð', 'đ'],
 ];
 const CONFUSABLES: ReadonlyMap<string, string> = new Map(CONFUSABLE_PAIRS);
-const foldLower = (text: string): string => text.toLowerCase().replace(/[\u0370-\u03ff\u0400-\u052f]/gu, (c) => CONFUSABLES.get(c) ?? c);
+// Folded before the text is lower-cased, so a capital look-alike (Greek Nu, Cyrillic Es) is read as the Latin letter it resembles.
+const foldLower = (text: string): string => text.replace(/[\u00d0\u00f0\u0250-\u0251\u01b5\u01b6\u0370-\u03ff\u0400-\u052f\u0531-\u0587\u1d22]/gu, (c) => CONFUSABLES.get(c) ?? c).toLowerCase();
 const DIGIT_VALUES = new Map<string, string>();
 function asciiDigits(text: string): string {
   return text.replace(/[\u0080-\u{10ffff}]/gu, (c) => {
@@ -180,9 +184,15 @@ function asciiDigits(text: string): string {
     return value;
   });
 }
-// The words of a text with the letters of a spelled-apart word joined (one space, dot, dash, underscore, slash or middle dot between single letters: Z A L O, Z-A-L-O, s.đ.t, S.T.K).
+// The words of a text with the letters of a spelled-apart word joined (one space, dot, dash, underscore, slash or middle dot between single letters: Z A L O, Z-A-L-O, s.đ.t, S.T.K). Every window of 2 to 8 of the letters of a
+// match is returned, so a stray letter in front of or behind the word (x/Z A L O) cannot hide it; a match is at most 15 characters long, so this is linear.
 function spelledWords(lower: string): string[] {
-  return [...lower.matchAll(/(?<!\p{L})(?:\p{L}[ .\-_/\u00b7\u2022]){1,7}\p{L}(?!\p{L})/gu)].map((match) => match[0].replace(/[ .\-_/\u00b7\u2022]/g, ''));
+  const words: string[] = [];
+  for (const match of lower.matchAll(/(?<!\p{L})(?:\p{L}(?:[ .\-_/\u00b7\u2022\u2027]|, ?)){1,7}\p{L}(?!\p{L})/gu)) {
+    const letters = match[0].replace(/[ .\-_/\u00b7\u2022\u2027,]/g, '');
+    for (let from = 0; from < letters.length; from += 1) for (let to = from + 2; to <= letters.length && to - from <= 8; to += 1) words.push(letters.slice(from, to));
+  }
+  return words;
 }
 // Phone words that make a token a phone word when it merely starts with them (Zaloem, SĐTanh, Facebookanh); the 3 letter and everyday ones are left out.
 const GLUED_PREFIXES: readonly string[] = ['zalo', 'sdt', 'sđt', 'hotline', 'phone', 'viber', 'whatsapp', 'telegram', 'skype', 'wechat', 'kakao', 'mobile', 'telephone', 'telefon', 'lienhe', 'dienthoai', 'facebook', 'messenger'];
@@ -202,16 +212,19 @@ function hasPhoneSign(text: string): boolean {
   }
   // A phone word spelled with its letters apart.
   for (const word of spelledWords(lower)) if ((isPhoneWord(word) && !SIGN_EXCLUDED.has(word)) || SIGN_EXTRA.has(word)) return true;
-  // A standalone 2 to 4 digit run that is 84 or starts with 0 (a country or area code), in any script; a day or a month in a date (05/12) is no code.
+  // A standalone 2 to 4 digit run that is 84 or starts with 0 (a country or area code), in the text as written and with the digits of other scripts read as ASCII; a day or a month in a date (05/12) is no code.
   const digits = asciiDigits(text);
+  return hasStandaloneCode(text) || (digits !== text && hasStandaloneCode(digits));
+}
+function hasStandaloneCode(text: string): boolean {
   const joiner = (c: string | undefined): boolean => c === '.' || c === ',' || c === '-' || c === '/';
-  for (const match of digits.matchAll(/\d+/g)) {
+  for (const match of text.matchAll(/\d+/g)) {
     const run = match[0];
     if (run.length < 2 || run.length > 4 || !(run === '84' || run.startsWith('0'))) continue;
-    const before = digits[(match.index as number) - 1];
-    const after = digits[(match.index as number) + run.length];
+    const before = text[(match.index as number) - 1];
+    const after = text[(match.index as number) + run.length];
     if (isLetterOrDigit(before) || isLetterOrDigit(after)) continue;
-    if ((joiner(before) && isDigitChar(digits[(match.index as number) - 2])) || (joiner(after) && isDigitChar(digits[(match.index as number) + run.length + 1]))) continue;
+    if ((joiner(before) && isDigitChar(text[(match.index as number) - 2])) || (joiner(after) && isDigitChar(text[(match.index as number) + run.length + 1]))) continue;
     return true;
   }
   return false;
