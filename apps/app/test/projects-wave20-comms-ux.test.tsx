@@ -592,7 +592,9 @@ describe('Wave 20 Slice 4: Decluttered Project Comms & Inbox UX (#9021)', () => 
         .querySelector('[data-testid="comms-tab-checkins"]')!
         .dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
     });
-    expect(container.querySelector('[data-testid="comms-checkins-vy-slot"] [data-testid="comms-blocker-summary-card"]')).not.toBeNull();
+    const vySlot = container.querySelector('[data-testid="comms-checkins-vy-slot"]');
+    expect(vySlot).not.toBeNull();
+    expect(vySlot!.querySelector('[data-testid="comms-blocker-summary-card"]')).not.toBeNull();
 
     // Mobile (< lg) does NOT auto-select thread, and 0 threads uses calm non-dashed empty state
     testState.isDesktopLg = false;
