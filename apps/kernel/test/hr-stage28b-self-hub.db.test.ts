@@ -32,6 +32,7 @@ import {
   SUBJECT_WRAP_INFO,
   SubjectVault,
   parseVaultKey,
+  type Actor,
 } from '@ludy/kernel-runtime';
 import { money, toMoney } from '@ludy/l10n-vn';
 import { DECLARATION_NOT_SENT, hrCommands, hrQueries, selfHubRead } from '@ludy/mod-hr';
@@ -79,7 +80,7 @@ suite('HR Stage 28B S28B-1 Unified /hr/my Self-Service Hub & Ly Variance Explain
     type: 'user' as const,
     userId,
     aal: 'aal2' as const,
-    mfaAt: new Date(),
+    mfaAt: Math.floor(Date.now() / 1000),
     sessionId: randomUUID(),
   });
 
@@ -153,7 +154,7 @@ suite('HR Stage 28B S28B-1 Unified /hr/my Self-Service Hub & Ly Variance Explain
       userId: string,
       command: string,
       input: unknown,
-      actor = asUser(userId),
+      actor: Actor = asUser(userId),
     ) => rt.execute<T>(command, input, { actor, orgId, idempotencyKey: randomUUID() });
 
     const query = <T>(userId: string, q: string, input: unknown) =>
@@ -715,11 +716,21 @@ suite('HR Stage 28B S28B-1 Unified /hr/my Self-Service Hub & Ly Variance Explain
     }
 
     // 7. PDPL erasure exclusion: once employee is erased, hr.self.hub.read returns linked=false
+    await o.exec(o.owner, 'hr.payroll.employee.end', {
+      employeeId: empB.employeeId!,
+      endedOn: '2026-06-01',
+    });
     await adminPool.query(
       `UPDATE ludy_hr.payroll_employee
-          SET erased_at = now()
+          SET ended_on = ((now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - interval '10 years 1 day')::date
         WHERE org_id = $1 AND id = $2`,
       [o.orgId, empB.employeeId!],
+    );
+    await o.exec(
+      o.owner,
+      'hr.payroll.employee.erase',
+      { employeeId: empB.employeeId! },
+      asMfa(o.owner),
     );
     const erasedHub = await o.query<HrSelfHubReadResult>(o.staffB, 'hr.self.hub.read', {
       taxYear: 2026,
