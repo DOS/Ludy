@@ -13,7 +13,8 @@
 import { privateText, revealPrivateText } from '../private-text.ts';
 import { briefFiguresPaired } from './brief-figure-pairing.ts';
 import { ASK_LIMITS, checkSentence, type AskLine } from './meeting-ask.ts';
-import { inventsLink, namesGrounded } from './meeting-chat-recap.ts';
+import { inventsLink } from './link-guard.ts';
+import { namesGrounded } from './meeting-chat-recap.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
 

@@ -13,6 +13,7 @@ import {
   hasStealthControls,
 } from '../injection-guards.ts';
 import { privateText, revealPrivateText } from '../private-text.ts';
+import { inventsLink } from './link-guard.ts';
 import { extractJsonObject, hasPromptTagLeak, NoteAiError, sanitizeNoteAiText, type NoteAiLanguage } from './note-ai.ts';
 import { type BoundPorts } from './ports.ts';
 import { runFeature, type FeatureOutput } from './run-feature.ts';
@@ -184,7 +185,9 @@ export function checkNoteKnowledgeQa(
     cleaned.length === 0 ||
     hasPromptTagLeak(cleaned) ||
     hasAutonomousActionDirective(cleaned) ||
-    hasObfuscatedContactOrLink(cleaned, groundedTexts)
+    hasObfuscatedContactOrLink(cleaned, groundedTexts) ||
+    // A short link, a bare domain, an IP address or a word with a slash the fixed list misses (#8965), unless a source holds the very same word.
+    inventsLink(cleaned, groundedTexts.join('\n'))
   ) {
     throw new NoteKnowledgeQaError('KNOWLEDGE_QA_UNPARSABLE');
   }

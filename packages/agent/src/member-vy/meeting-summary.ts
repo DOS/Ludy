@@ -19,6 +19,7 @@ import {
 import { dayWordsIn } from '../day-words.ts';
 import { privateText, revealPrivateText, type PrivateText } from '../private-text.ts';
 import { nameGuard } from '../added-names.ts';
+import { inventsLink } from './link-guard.ts';
 import { GLOSSARY_LINE, glossaryData, glossaryTerms, spellGlossary } from './glossary.ts';
 import { swappedDateGuard } from '../meeting-translation-dates.ts';
 import { swappedAmountGuard } from './translation-amounts.ts';
@@ -295,12 +296,15 @@ export function checkSummary(
   const nameSources = [transcriptText, ...segments.map((s) => s.speakerLabel), ...attendees, ...glossary];
   const addsName = nameGuard(nameSources, { prose: true, foldMarks: true });
   const addsWho = nameGuard(nameSources, { prose: true, foldMarks: true, firstWordCounts: true });
+  // What a line may repeat letter for letter of a link-like word (#8965): the transcript, the attendees' names and the glossary terms (spellGlossary writes a term such as "Node.js" into a line).
+  const linkSource = [transcriptText, ...attendees, ...glossary].join('\n');
   const bad = (text: string): boolean =>
     foreign(text) ||
     swappedDate(text) ||
     swappedAmount(text) ||
     flipsAnywhere(text) ||
     hasContact(text) ||
+    inventsLink(text, linkSource) ||
     hasStealthControls(text) ||
     hasPromptMarkupLeak(text) ||
     hasAutonomousActionDirective(text) ||
@@ -396,6 +400,7 @@ export function checkSummary(
         hasAutonomousActionDirective(title) ||
         (!transcriptHasMoneyScaleWords && hasUngroundedMoneyOrScaleWords(title)) ||
         hasObfuscatedContactOrLink(titleWithoutPlainEmails, [], [transcriptText]) ||
+        inventsLink(titleWithoutPlainEmails, linkSource) ||
         /(?:https?|hxxps?):\/\/|mailto:|tel:|www\./i.test(titleWithoutPlainEmails)
       ) {
         dropped += 1;
@@ -598,6 +603,8 @@ export function checkEnhanced(
   const textAt = (second: number): string => segments.filter((s) => second >= Math.floor(s.startSeconds) && second <= Math.ceil(s.endSeconds)).map((s) => s.text).join(' ');
   // A name nobody said (#7138): the transcript, a speaker label, the recorder's own notes or the organization's glossary (#4043, #8321) must hold every capitalised mid-sentence word of a line Vy adds, or the line is dropped like one with a foreign figure.
   const addsName = nameGuard([...segments.map((s) => s.text), ...segments.map((s) => s.speakerLabel), ...notes, ...glossary], { prose: true, foldMarks: true });
+  // What an added line may repeat letter for letter of a link-like word (#8965): the transcript, the recorder's own notes and the glossary.
+  const linkSource = [...segments.map((s) => s.text), ...notes, ...glossary].join('\n');
   let dropped = 0;
   const keys: Array<string | null> = template.sections.length === 0 ? [null] : template.sections.map((d) => d.key);
   const groups = new Map<string | null, EnhancedLine[]>(keys.map((k) => [k, []]));
@@ -642,7 +649,7 @@ export function checkEnhanced(
         }
         // Every line Vy adds rests on a real moment of the transcript, has no figure nobody said and no way to reach someone off the page.
         const real = typeof seconds === 'number' && Number.isInteger(seconds) && segments.some((s) => seconds >= Math.floor(s.startSeconds) && seconds <= Math.ceil(s.endSeconds));
-        if (!real || foreign(text) || ungroundedWords(text) || swappedDate(text) || swappedAmountAt(seconds as number, text) || negationGuard(textAt(seconds as number))(text) || addsName(text) || hasContact(text) || hasStealthControls(text) || hasPromptMarkupLeak(text) || hasAutonomousActionDirective(text) || (!hasUngroundedMoneyOrScaleWords(segments.map((s) => s.text).join('\n')) && hasUngroundedMoneyOrScaleWords(text)) || addedCount >= ENHANCE_LIMITS.addedLines || addedTotal + text.length + 1 > ENHANCE_LIMITS.totalChars - ownTotal) {
+        if (!real || foreign(text) || ungroundedWords(text) || swappedDate(text) || swappedAmountAt(seconds as number, text) || negationGuard(textAt(seconds as number))(text) || addsName(text) || hasContact(text) || inventsLink(text, linkSource) || hasStealthControls(text) || hasPromptMarkupLeak(text) || hasAutonomousActionDirective(text) || (!hasUngroundedMoneyOrScaleWords(segments.map((s) => s.text).join('\n')) && hasUngroundedMoneyOrScaleWords(text)) || addedCount >= ENHANCE_LIMITS.addedLines || addedTotal + text.length + 1 > ENHANCE_LIMITS.totalChars - ownTotal) {
           dropped += 1;
           continue;
         }

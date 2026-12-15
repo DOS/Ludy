@@ -2,7 +2,7 @@
 // The bare-domain link check shared by the member-Vy meeting outputs (#8910).
 import { describe, expect, it } from 'vitest';
 import { hasShownContact } from '../src/member-vy/meeting-grounding.ts';
-import { inventsLink, looksLikeDomain, plainDots, trimMarks } from '../src/member-vy/link-guard.ts';
+import { inventsLink, looksLikeDomain, looksLikeIpv4, plainDots, slashWordIsLink, trimMarks } from '../src/member-vy/link-guard.ts';
 
 describe('looksLikeDomain', () => {
   it('finds a bare domain by its shape', () => {
@@ -18,9 +18,69 @@ describe('looksLikeDomain', () => {
   });
 });
 
+describe('looksLikeDomain: a label of digits only (#8965)', () => {
+  it('finds a digits-only label before a top-level domain of two ASCII letters or more', () => {
+    for (const word of ['360.cn', '115.app', '360.cn/x', '360.CN', 'sub.360.cn', '115.app:8080']) {
+      expect(looksLikeDomain(word), word).toBe(true);
+    }
+  });
+
+  it('leaves figures, dates, versions, a digit after the dot and a non-ASCII word after it alone', () => {
+    for (const word of ['15.000.000', '15.000.000.000', '1.250.000.000', '1.5', '18.12', '28.11.2026', '2026.Họp', '10.ngày', 'Q.1', 'v.v.', '5/3', '0.5', 'v1.2']) {
+      expect(looksLikeDomain(word), word).toBe(false);
+    }
+  });
+});
+
+describe('looksLikeIpv4 (#8965)', () => {
+  it('finds a dotted IPv4 address, with a port, a path, a query or marks around it', () => {
+    for (const word of ['1.2.3.4', '192.168.1.1:8080', '10.0.0.1/admin', '255.255.255.255', '0.0.0.0', '127.0.0.1:65535', '**1.2.3.4**', '`1.2.3.4`', '<1.2.3.4>', 'IP:1.2.3.4', '1.2.3.4?x=1', '1.2.3.4#a', '1.2.3.4,x', '1.2.3.4:080', '\u201C1.2.3.4\u201D', '1.2.3.4:', '1.2.3.4:80a', '1.2.3.4:0', '1.2.3.4:65536', 'host=1.2.3.4']) {
+      expect(looksLikeIpv4(word), word).toBe(true);
+    }
+  });
+
+  it('leaves a thousand-separated amount, a part over 255, a leading zero and a short or long dotted number alone', () => {
+    for (const word of ['15.000.000.000', '1.250.000.000', '256.1.1.1', '1.2.3.256', '192.168.001.1', '1.2.3', '1.2.3.4.5', '1.5', '18.12', '5/3', '28.11.2026']) {
+      expect(looksLikeIpv4(word), word).toBe(false);
+    }
+  });
+});
+
+describe('slashWordIsLink (#8988)', () => {
+  it('lets a word with a slash through: and/or, km/h, OK/NG, Có/Không and the like', () => {
+    for (const word of ['và/hoặc', 'and/or', 'km/h', 'OK/NG', 'Có/Không', 'chị/Hùng', 'kg/m2', 'Yes/No', 'A/B', 'docs/bao-gia', 'x/1234']) {
+      expect(slashWordIsLink(word), word).toBe(false);
+    }
+  });
+
+  it('refuses a slash word that holds a dot, a colon, an @, 5 digits, a leading slash, a link mark or "go" first', () => {
+    for (const word of ['goo.gl/x', 'abc.app/x', '1.2.3.4/x', '/admin', 'localhost:3000/x', 'x/12345678', 'go/link', 'GO/link', 'a/b@c', 'a\\b/c', 'a/b%20c', 'a/b=c', 'a/b#c', 'a/b&c', 'a/b~c', 'a/b?c']) {
+      expect(slashWordIsLink(word), word).toBe(true);
+    }
+    expect(slashWordIsLink('goal/x')).toBe(false);
+  });
+});
+
+describe('inventsLink: addresses and digit labels (#8965)', () => {
+  it('refuses an IP address and a digits-only label before a top-level domain, unless the cited text holds the very same word', () => {
+    for (const text of ['Mở 1.2.3.4 nhé', 'Vào 192.168.1.1:8080.', 'Vào 10.0.0.1/admin', 'Xem 360.cn', 'Xem 115.app.', 'Xem 360.cn/x', 'IP: **1.2.3.4**', 'Mở `1.2.3.4`', 'Mở <1.2.3.4>', 'Vào 1.2.3.4?x=1', 'Vào 1.2.3.4#a', 'Vào 1.2.3.4:080']) {
+      expect(inventsLink(text), text).toBe(true);
+    }
+    expect(inventsLink('Mở **1.2.3.4** nhé', 'Máy chủ 1.2.3.4')).toBe(false);
+    expect(inventsLink('Mở 1.2.3.4 nhé', 'Máy chủ 1.2.3.4')).toBe(false);
+    expect(inventsLink('Xem 360.cn', 'Trang 360.cn')).toBe(false);
+    expect(inventsLink('Xem 360.cn', 'Trang 360.CN')).toBe(true);
+  });
+
+  it('lets figures, dates, abbreviations and the short forms through', () => {
+    expect(inventsLink('Tổng 15.000.000.000 đ, 1.250.000.000 đ và 15.000.000 đ, tỷ lệ 1.5, giờ 18.12, ngày 28.11.2026.')).toBe(false);
+    expect(inventsLink('Họp tại TP.HCM, Q.1, v.v. hạn 5/3.')).toBe(false);
+  });
+});
+
 describe('inventsLink', () => {
   it('refuses the bare-domain links a model could write, a markdown link and a full-width or ideographic dot', () => {
-    for (const text of ['Xem goo.gl/abc nhé', 'Điền forms.gle/x', 'Mở abc.app', 'Xem [xem](abc.app/x)', 'Xem goo。gl', 'Xem goo．gl', 'Xem abc․app', 'Xem docs/bao-gia']) {
+    for (const text of ['Xem goo.gl/abc nhé', 'Điền forms.gle/x', 'Mở abc.app', 'Xem [xem](abc.app/x)', 'Xem goo。gl', 'Xem goo．gl', 'Xem abc․app', 'Xem /admin', 'Xem x/12345678', 'Xem go/link', 'Mở localhost:3000/x']) {
       expect(inventsLink(text), text).toBe(true);
     }
   });
@@ -37,6 +97,8 @@ describe('inventsLink', () => {
     // The abbreviations are compared after NFKC, so the full-width form is the same word.
     expect(inventsLink('Họp tại ＴＰ．ＨＣＭ.')).toBe(false);
     expect(inventsLink('Họp lúc 18.12 với 15.000.000 đ')).toBe(false);
+    expect(inventsLink('Ghi rõ và/hoặc, and/or, km/h, OK/NG, Có/Không, chị/Hùng, kg/m2 và docs/bao-gia.')).toBe(false);
+    expect(inventsLink('Tổng 15.000.000.000 và 1.2.3.4.5 và 256.1.1.1.')).toBe(false);
   });
 
   it('still finds a domain written in upper case, and a domain that only starts like an allowed abbreviation', () => {

@@ -142,6 +142,28 @@ describe('checkFollowupReply (#6299)', () => {
     ]);
   });
 
+  // #8965: a quote that is a substring of the reply but writes a short link another way than the reply does (another case, cut in the middle) is a link nobody gave, even when the fixed list of domains misses it.
+  it('drops a quote that writes a short link other than letter for letter as the reply does, and keeps a quote with no link (#8965)', () => {
+    const thread = [{ address: 'khach@example.test', receivedAt: '2026-12-03T10:00:00.000Z', text: 'Phụ lục giá chưa ổn, xem rb.gy/abc hoặc 1.2.3.4 nhé.' }];
+    const out = checkFollowupReply(
+      JSON.stringify({
+        items: [
+          { n: 3, status: 'disputed', r: 1, quote: 'chưa ổn, xem RB.GY/ABC' },
+          { n: 1, status: 'disputed', r: 1, quote: 'Phụ lục giá chưa ổn' },
+          { n: 2, status: 'disputed', r: 1, quote: 'xem rb.gy/ab' },
+        ],
+      }),
+      items,
+      thread,
+    );
+    expect(out.dropped).toBe(2);
+    expect(out.items).toEqual([
+      { n: 1, status: 'disputed', r: 1, quote: 'Phụ lục giá chưa ổn' },
+      { n: 2, status: 'no_word', r: null, quote: null },
+      { n: 3, status: 'no_word', r: null, quote: null },
+    ]);
+  });
+
   it('throws FOLLOWUP_REPLY_UNPARSABLE on non-JSON or missing items array', () => {
     expect(() => checkFollowupReply('not json', items, replies)).toThrow(FollowupReplyError);
     expect(() => checkFollowupReply('{"wrong": []}', items, replies)).toThrow(FollowupReplyError);
