@@ -12,6 +12,7 @@ import {
   DEAL_MINUTES_LINE_CHARS,
   DEAL_MINUTES_MEETINGS_MAX,
   DEAL_MINUTES_SUMMARY_CHARS,
+  holdsContactDetail,
   zDealMinutes,
   zDealMinutesInput,
   type DealMinutes,
@@ -76,9 +77,11 @@ export const dealMinutesExcerpt = defineQuery({
         const text = cut(d, DEAL_MINUTES_LINE_CHARS);
         if (text !== '') lines.push({ kind: 'decision', text });
       }
-      for (const item of items.filter((i) => i.meeting_id === id).slice(0, DEAL_MINUTES_ITEMS_MAX)) {
+      // The stored flag keeps an item out in SQL; the rule of today judges the title again (#8989), before the cap so a left-out item does not take a place.
+      const outward = items.filter((i) => i.meeting_id === id && !holdsContactDetail(i.title));
+      for (const item of outward.slice(0, DEAL_MINUTES_ITEMS_MAX)) {
         const text = cut(item.title, DEAL_MINUTES_LINE_CHARS);
-        if (text !== '') lines.push({ kind: 'item', text });
+        if (text !== '' && !holdsContactDetail(text)) lines.push({ kind: 'item', text });
       }
     }
     return zDealMinutes.parse({ lines });

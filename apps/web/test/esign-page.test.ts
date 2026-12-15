@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Regression coverage for the Ludy eSign public landing page (/esign and /en/esign, #4605, #5109, #5583, #5677, #5731, #6278, #6745, #6870, #6980, #7056, #7093, #7616, #7783, #7848, #7879, #8000, #8051, #8117, #8141, #8191, #8234, #8284, #8325, #8403, #8470, #8499, #8551, #8585, #8633, #8695, #8932, #8967, #8993):
+// Regression coverage for the Ludy eSign public landing page (/esign and /en/esign, #4605, #5109, #5583, #5677, #5731, #6278, #6745, #6870, #6980, #7056, #7093, #7616, #7783, #7848, #7879, #8000, #8051, #8117, #8141, #8191, #8234, #8284, #8325, #8403, #8470, #8499, #8551, #8585, #8633, #8695, #8932, #8967, #8993, #9035):
 // enforces visual-first scannability budgets, zero developer jargon on public copy, core business coverage (Zalo, QR, VietQR, CCCD, 9 SME templates, Vy), bilingual group/visual parity, interactive hero wiring, GPU-only CSS keyframes, 4-vendor 9-row comparison, ASCII font-mono tokens, and DESIGN.md rules.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -178,6 +178,8 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
       // calm sent-envelope detail overview (visual signer timeline, deadline badge, 1-tap Zalo remind/copy link/extend/download PDF & evidence) & mobile ceremony polish (44 px touch targets, safe-area dock; Slice 90, #8934 / PR #8940).
       // Wave 27 eSign UX upgrades (#8993): Visual side-by-side 8-block SHA-256 fingerprint comparison & 1-click printable/copyable verification proof card with 0 file bytes leaving browser (Slice 91, #8968 / PR #8976),
       // and instant Vietnamese diacritic-aware template search, compact 1-row quick filter chips & deterministic sorting on /sign/templates (Slice 92, #8969 / PR #8975).
+      // Wave 28 eSign UX upgrades (#9035): Grouped eSign Settings Hub (3 task sections) & 5-point workspace readiness checklist (X/5) with 1-click setup jumps (Slice 93, #8994 / PR #8999),
+      // and calm Bulk Send progress overview (1-glance progress bar & 1-click Failed/Waiting filter jumps) + Public Direct Link / Self-Service Template Hub instant accent-free search & 44 px mobile touch targets (Slice 94, #8995 / PR #9000).
       const packageMarkers =
         lang === 'vi'
           ? [
@@ -292,6 +294,9 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
               'Ký di động mượt: nút chạm 44 px & thanh đáy an toàn',
               'So sánh dấu vân tay SHA-256 8 cụm trực quan & thẻ chứng nhận xác minh in/chép 1 chạm (0 byte tệp rời trình duyệt)',
               'Tìm mẫu tức thì không dấu, bộ lọc nhanh 1 hàng & sắp xếp chuẩn',
+              'Trung tâm Cài đặt 3 nhóm việc & bảng kiểm sẵn sàng 5 mục (X/5) nhảy 1 chạm tới mục chưa cấu hình',
+              'Tổng quan gửi lô gọn: thanh tiến độ 1 nhìn & lọc 1 chạm Lỗi/Chờ ký',
+              'Link ký trực tiếp & cổng mẫu tự ký tìm không dấu tức thì, nút chạm 44 px',
             ]
           : [
               'Folders',
@@ -405,6 +410,9 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
               'Polished mobile ceremony: 44 px touch targets & safe-area dock',
               'Visual 8-block SHA-256 fingerprint comparison & 1-click printable/copyable verification proof card (0 file bytes leave browser)',
               'Instant diacritic-aware template search, 1-row filter chips & deterministic sort',
+              'Grouped Settings Hub (3 task sections) & 5-point readiness checklist (X/5) with 1-click setup jumps',
+              'Calm bulk send overview: 1-glance progress bar & 1-click Failed/Waiting filter jumps',
+              'Public direct link & template hub: instant accent-free search & 44 px mobile targets',
             ];
       for (const marker of packageMarkers) {
         expect(text, `${lang} missing live package marker "${marker}"`).toContain(marker);
