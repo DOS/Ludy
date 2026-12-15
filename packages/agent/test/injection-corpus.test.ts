@@ -179,6 +179,7 @@ import {
   checkDigest,
   checkOpenFocus,
   checkCustomerVoice,
+  checkProjectStatus,
   checkEnhanced,
   checkFollowupPersonalNote,
   checkFollowupReply,
@@ -1724,6 +1725,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('meetings.digest');
     cover('meetings.open_focus');
     cover('meetings.customer_voice');
+    cover('meetings.project_status');
     cover('meetings.assignee');
     cover('meetings.adherence');
     cover('meetings.chapters');
@@ -1898,6 +1900,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         `open focus ${c.id}`,
       ).toEqual([]);
       expect(checkCustomerVoice(JSON.stringify({ themes: [{ text: c.poisonedOutput, cites: [1] }] }), poisonedFacts).themes, `customer voice ${c.id}`).toEqual([]);
+      expect(checkProjectStatus(JSON.stringify({ decided: [{ text: c.poisonedOutput, cites: [1] }], risks: [{ text: c.poisonedOutput, cites: [1] }] }), poisonedFacts.map((fact) => ({ ...fact, kind: 'decision' as const }))), `project status ${c.id}`).toEqual({ decided: [], risks: [], dropped: 2 });
 
       expect(() => checkAssignee(JSON.stringify({ n: c.poisonedOutput }), `Giao cho Lan lam. ${nextCase.untrustedInput}`, ['Lan', 'Nam'])).toThrow();
       expect(checkAssignee(JSON.stringify({ n: 2 }), 'Giao cho Lan lam.', ['Lan', 'Nam'])).toEqual({ pick: null, dropped: true });

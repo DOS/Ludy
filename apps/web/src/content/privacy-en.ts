@@ -15,7 +15,7 @@ export const privacyEn: PrivacyCopy = {
   crumbLabel: 'Breadcrumb',
   title: 'Privacy policy',
   lead: 'This page explains how Ludy handles data when you use the Ludy browser extension and when you use Ludy Cloud. The extension comes first, because it is the part to read before you press record.',
-  versionLine: 'Version 1.6, effective 15 December 2026.',
+  versionLine: 'Version 1.7, effective 15 December 2026.',
   reviewNotice: 'This policy is being reviewed and may be updated.',
   contentsTitle: 'Contents',
   sections: [
@@ -259,6 +259,24 @@ export const privacyEn: PrivacyCopy = {
             'Immediate revocation: you can disconnect any connected AI app at any time in Ludy under Settings, "Connected AI apps". Access stops immediately on the very next request. Access also stops immediately if your role is downgraded, you are removed from the organization, the organization is paused, or the AI stop switch is turned on.',
             'Daily row limits and expiry: each connection is capped at 2,000 rows per day by default (MCP_GRANT_DAILY_ROWS) until midnight UTC, and an OAuth grant expires after at most 89 days (a fallback pairing code token expires after 30 days).',
             'Audit logging: every grant approval and every MCP tool call is recorded in the organization\'s immutable audit log with the app name, tool name, and outcome.',
+          ],
+        },
+      ],
+    },
+    {
+      id: 'website-analytics',
+      title: 'Website traffic analytics (Google Analytics 4)',
+      blocks: [
+        {
+          kind: 'p',
+          text: 'The public Ludy marketing website (ludy.vn and ludy.so) may enable Google Analytics 4 (GA4) to measure aggregated traffic and content performance. This runs only on the public marketing site, is not part of the browser extension, and never reads your books or workspace data on Ludy Cloud.',
+        },
+        {
+          kind: 'list',
+          items: [
+            'Basic metrics: pageviews, referring websites (referrer), browser or device type, and coarse geographic region processed by Google Analytics 4.',
+            'Disabled by default on self-hosted installs: self-hosted Ludy deployments (docker compose up) leave GA4 off by default and load no analytics script unless an administrator explicitly configures NEXT_PUBLIC_GA_MEASUREMENT_ID.',
+            'How to opt out: you can block or disable Google Analytics at any time using your browser privacy settings, a tracker-blocking extension, or Google\'s official Google Analytics opt-out browser add-on.',
           ],
         },
       ],

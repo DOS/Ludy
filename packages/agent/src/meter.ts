@@ -188,6 +188,8 @@ export const AI_FEATURES = {
   'meetings.open_focus': 'meetings',
   // The member's Vy rolling up what customers keep raising across customer meetings (#9050): one call over at most 60 short facts the member's own read found, the member waiting for it, through their own meter, with a cap on the answer.
   'meetings.customer_voice': 'meetings',
+  // The member's Vy writing the status of one project from its meetings (#9051): one call over at most 60 short facts the member's own read found, the member waiting for it, through their own meter, with a cap on the answer.
+  'meetings.project_status': 'meetings',
   // The member's Vy naming who an action item belongs to from the name said in the meeting (#3921): one call over a name and at most 100 names, the member waiting for it, through their own meter.
   'meetings.assignee': 'meetings',
   // The recorder's Vy checking whether a meeting covered its agenda (#3959): one call over a short agenda and the transcript the recorder reads, the recorder waiting for it, through their own meter.
