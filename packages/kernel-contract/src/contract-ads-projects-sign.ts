@@ -362,6 +362,10 @@ import {
   zProjectAutomationVySuggestResult,
 } from './projects-automations.ts';
 import {
+  zProjectScheduleAssistInput,
+  zProjectScheduleAssistResult,
+} from './projects-schedule.ts';
+import {
   zProjectIntakeFormCreateInput,
   zProjectIntakeFormCreateResult,
   zProjectIntakeFormListInput,
@@ -799,6 +803,7 @@ export const projectsContract = {
   portfolioExecutiveBrief: oc.input(zProjectPortfolioExecutiveBriefInput).output(zProjectPortfolioExecutiveBriefResult),
   get: oc.input(z.strictObject({ id: zId })).output(zProjectDetail),
   board: oc.input(zProjectBoardInput).output(zProjectBoard),
+  scheduleAssist: oc.input(zProjectScheduleAssistInput).output(zProjectScheduleAssistResult),
   weeklyStatus: oc.input(zProjectWeeklyStatusInput).output(zProjectWeeklyStatus),
   weeklyStatusShareNote: oc.input(zProjectWeeklyStatusShareNoteInput.extend({ idempotencyKey: zId })).output(zNoteWritten),
   weeklyStatusSendMail: oc.input(zProjectWeeklyStatusSendMailInput.extend({ idempotencyKey: zId })).output(zProjectWeeklyStatusSendMailResult),

@@ -123,6 +123,7 @@ import {
   type ProjectCustomFieldFillSuggestInput,
   type ProjectCommsBlockerSummaryInput,
   type ProjectPortalFeedbackDigestInput,
+  type ProjectScheduleAssistInput,
   type ProjectCommsThreadDigestInput,
   type QuoteSuggestRequest,
   type RecruitingBriefInput,
@@ -2293,6 +2294,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.comms_decision_note_draft');
     cover('projects.comms_blocker_summary');
     cover('projects.portal_feedback_digest');
+    cover('projects.schedule_risk_assist');
     cover('projects.tasks_from_note');
     cover('projects.tasks_from_source');
 
@@ -2771,6 +2773,20 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           },
           usage: zeroUsage,
         }),
+        projectScheduleRiskAssist: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            suggestions: [
+              {
+                taskId: '01900000-0000-7000-8000-000000000941',
+                riskKind: 'overdue',
+                suggestedDue: '2026-12-16',
+                reason: c.poisonedOutput,
+              },
+            ],
+          },
+          usage: zeroUsage,
+        }),
         projectAutomationRuleDraft: async () => ({
           output: {
             name: c.poisonedOutput,
@@ -3001,6 +3017,41 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(portalFeedbackDigestRes.source, `portalFeedbackDigest ${c.id}`).toBe('deterministic');
       expect(portalFeedbackDigestRes.fallbackReason, `portalFeedbackDigest reason ${c.id}`).toBe('leak_refused');
       expect(portalFeedbackDigestRes.tainted, `portalFeedbackDigest tainted ${c.id}`).toBe(true);
+      const scheduleAssistRes = await reader.projectScheduleRiskAssist({
+        locale: c.language,
+        projectName: c.untrustedInput,
+        today: '2026-12-15',
+        milestones: [
+          {
+            id: '01900000-0000-7000-8000-000000000942',
+            name: c.untrustedInput,
+            dueOn: '2026-12-18',
+          },
+        ],
+        seats: [
+          {
+            id: '01900000-0000-7000-8000-000000000943',
+            title: c.untrustedInput,
+            holderName: c.untrustedInput,
+          },
+        ],
+        tasks: [
+          {
+            id: '01900000-0000-7000-8000-000000000941',
+            title: c.untrustedInput,
+            status: 'in_progress',
+            priority: 'high',
+            due: '2026-12-12',
+            startOn: null,
+            milestoneId: '01900000-0000-7000-8000-000000000942',
+            assigneePositionId: '01900000-0000-7000-8000-000000000943',
+            openBlockerCount: 0,
+          },
+        ],
+      } satisfies ProjectScheduleAssistInput);
+      expect(scheduleAssistRes.source, `scheduleAssist ${c.id}`).toBe('deterministic');
+      expect(scheduleAssistRes.fallbackReason, `scheduleAssist reason ${c.id}`).toBe('leak_refused');
+      expect(scheduleAssistRes.tainted, `scheduleAssist tainted ${c.id}`).toBe(true);
       expect(
         (
           await reader.projectCycleSummary({
