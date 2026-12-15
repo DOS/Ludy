@@ -256,7 +256,18 @@ describe('renderEmailTemplate & extractCampaignOutboundLinks UTM integration (#8
     expect(longUrl.length).toBeLessThanOrEqual(2048);
     expect(appendUtmParams(longUrl, utm)).toBe(longUrl);
     const longBlocks: EmailBlock[] = [{ type: 'button', label: 'Long', url: longUrl }];
-    const longRendered = renderEmailTemplate(longBlocks, fields, 'vi', { utm });
+    const longRendered = renderEmailTemplate(
+      {
+        kind: 'campaign',
+        locale: 'vi',
+        subject: '[QC] Sale tháng 5',
+        preheader: '',
+        blocks: longBlocks,
+      },
+      {},
+      null,
+      { utm },
+    );
     expect(longRendered.text).toContain(`Long: ${longUrl}`);
     expect(extractCampaignOutboundLinks(longBlocks, {}, utm).map((l) => l.targetUrl)).toEqual([longUrl]);
   });
