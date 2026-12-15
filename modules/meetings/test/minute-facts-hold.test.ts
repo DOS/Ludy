@@ -77,6 +77,12 @@ describe('a contact detail split between a decision and an item, or ending a sum
     expect(got.summary).toBe('');
     expect(got.decisions).toEqual([]);
     expect(got.items.map((i) => i.title)).toEqual(['Soạn hợp đồng']);
+    expect(got.decisionsHeld).toBe(1);
+  });
+  it('counts the decisions it holds back, so the screen can still say how many lines were left out of the draft', () => {
+    const got = portalUpdateFacts({ summary: '', decisions: ['Chốt giao diện', 'Liên hệ anh Tuấn qua số 0912345678', 'Gọi 0901', '234 567'], items: [] });
+    expect(got.decisions).toEqual(['Chốt giao diện']);
+    expect(got.decisionsHeld).toBe(3);
   });
 });
 

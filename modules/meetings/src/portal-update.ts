@@ -36,6 +36,8 @@ export function portalUpdateFacts(source: { summary: string; decisions: readonly
   summary: string;
   decisions: string[];
   items: Array<{ id: string; title: string; whenDate: string | null }>;
+  /** How many of the decisions were held back: the screen says how many lines were left out of the draft, and the builder cannot count a line it is not given. */
+  decisionsHeld: number;
 } {
   const summary = source.summary.trim();
   const decisions = source.decisions
@@ -51,10 +53,12 @@ export function portalUpdateFacts(source: { summary: string; decisions: readonly
   const held = minuteFactsHeldBack(facts);
   let at = 0;
   const heldSummary = summary !== '' && held[at++] === true;
+  const keptDecisions = decisions.filter(() => held[at++] !== true);
   return {
     summary: heldSummary ? '' : summary,
-    decisions: decisions.filter(() => held[at++] !== true),
+    decisions: keptDecisions,
     items: items.filter(() => held[at++] !== true),
+    decisionsHeld: decisions.length - keptDecisions.length,
   };
 }
 
@@ -120,7 +124,7 @@ export const portalUpdateSource = defineQuery({
           ludy_kernel.ai_budget_exhausted(${ctx.orgId}::uuid, 'meetings', NULL::uuid) AS budget_spent`.execute(ctx.trx),
     ]);
 
-    const { summary, decisions, items } = portalUpdateFacts({
+    const { summary, decisions, items, decisionsHeld } = portalUpdateFacts({
       summary: publishedResult?.summary ?? '',
       decisions: Array.isArray(publishedResult?.decisions) ? (publishedResult.decisions as unknown[]) : [],
       items: acceptedItemRows.map((row) => ({
@@ -131,7 +135,7 @@ export const portalUpdateSource = defineQuery({
     });
 
     const hasPublishedMinutes =
-      (publishedResult !== undefined && (summary !== '' || decisions.length > 0)) || items.length > 0;
+      (publishedResult !== undefined && (publishedResult.summary.trim() !== '' || summary !== '' || decisions.length > 0 || decisionsHeld > 0)) || items.length > 0;
 
     const aiMeta = aiMetaRows.rows[0];
     const aiReason: MeetingPortalUpdateAiReason | null =
@@ -197,14 +201,20 @@ export const portalUpdateSource = defineQuery({
       decisions,
       items,
     };
-    const defaultDraft = buildDeterministicPortalUpdateDraft({
+    const built = buildDeterministicPortalUpdateDraft({
       language,
       meetingTitle: minutes.title,
       meetingDate: minutes.date,
-      summary: minutes.summary,
+      // The summary is never copied into the draft, only reported as left out: a held one is still there to be reported.
+      summary: (publishedResult?.summary ?? '').trim(),
       decisions: minutes.decisions,
       items: minutes.items,
     });
+    // A decision held back here never reaches the builder, which counts the lines it leaves out: they are added so the screen still says so.
+    const defaultDraft =
+      built.leftOut === undefined || decisionsHeld === 0
+        ? built
+        : { ...built, leftOut: { ...built.leftOut, lines: built.leftOut.lines + decisionsHeld } };
 
     return zMeetingPortalUpdateSource.parse({
       meetingId: input.meetingId,
