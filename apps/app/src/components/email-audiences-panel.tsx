@@ -722,16 +722,24 @@ export function EmailAudiencesPanel({
                       </InfoPopover>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
-                      {!draftFilterResult.valid ? null : previewCountQuery.isLoading || previewCountQuery.isFetching ? (
+                      {!draftFilterResult.valid ? null : previewCountQuery.isLoading ? (
                         <Badge variant="outline">{t('previewLoading')}</Badge>
                       ) : previewCountQuery.isError ? (
                         <span className="text-xs text-destructive">{t('previewError')}</span>
                       ) : previewCountQuery.data ? (
                         <>
-                          <Badge variant="outline" data-testid="email-segment-preview-total">
+                          <Badge
+                            variant="outline"
+                            className={previewCountQuery.isFetching ? 'opacity-60' : undefined}
+                            data-testid="email-segment-preview-total"
+                          >
                             {t('previewTotalBadge', { count: String(previewCountQuery.data.totalMatched) })}
                           </Badge>
-                          <Badge variant="secondary" data-testid="email-segment-preview-mailable">
+                          <Badge
+                            variant="secondary"
+                            className={previewCountQuery.isFetching ? 'opacity-60' : undefined}
+                            data-testid="email-segment-preview-mailable"
+                          >
                             {t('previewMailableBadge', { count: String(previewCountQuery.data.subscribedMailable) })}
                           </Badge>
                         </>

@@ -20,13 +20,39 @@ vi.mock('../src/lib/org-modules.ts', () => ({
   useModulesVersion: () => 0,
 }));
 
+vi.mock('@ludy/ui/components/sheet', async () => {
+  const { createElement } = await import('react');
+  return {
+    Sheet: ({ children, open }: { children?: ReactNode; open?: boolean }) =>
+      (open === false ? null : createElement('div', { 'data-mock-sheet': 'true' }, children)),
+    SheetContent: ({
+      children,
+      closeLabel: _closeLabel,
+      side: _side,
+      showCloseButton: _showCloseButton,
+      ...rest
+    }: {
+      children?: ReactNode;
+      closeLabel?: string;
+      side?: string;
+      showCloseButton?: boolean;
+      [k: string]: unknown;
+    }) => createElement('div', rest, children),
+    SheetHeader: ({ children, ...rest }: { children?: ReactNode }) => createElement('header', rest, children),
+    SheetTitle: ({ children, ...rest }: { children?: ReactNode }) => createElement('h2', rest, children),
+    SheetDescription: ({ children, ...rest }: { children?: ReactNode }) => createElement('p', rest, children),
+    SheetBody: ({ children, ...rest }: { children?: ReactNode }) => createElement('div', rest, children),
+    SheetFooter: ({ children, ...rest }: { children?: ReactNode }) => createElement('footer', rest, children),
+  };
+});
+
 const client = vi.hoisted(() => ({
   current: null as unknown as import('@tanstack/react-query').QueryClient,
 }));
 
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
-  client.current = new QC();
+  client.current = new QC({ defaultOptions: { queries: { staleTime: Number.POSITIVE_INFINITY } } });
   const node = (path: string[]): unknown =>
     new Proxy(() => undefined, {
       get: (_t, prop: string) => {
