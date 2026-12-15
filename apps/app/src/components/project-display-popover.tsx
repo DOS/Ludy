@@ -1,14 +1,26 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Plane/Linear-style Display popover for Projects (Wave 14B Slice 2 #6947, Wave 16B Slice 2 #7976):
 // Controls Group by, Swimlanes, Ordering, visibility toggles, and 12 card/row property pills.
+import { useMemo } from 'react';
 import { useTranslations } from 'use-intl';
+import type { ProjectCustomField, ProjectCustomFieldSortDirection } from '@ludy/kernel-contract';
+import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '@ludy/ui/components/popover';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { Switch } from '@ludy/ui/components/switch';
 import { cn } from '@ludy/ui/lib/utils';
+import {
+  SPREADSHEET_BUILTIN_COLUMN_LABEL_KEYS,
+  buildSpreadsheetColumns,
+  hasCustomSpreadsheetColumnVisibility,
+  isSpreadsheetColumnVisible,
+  useSpreadsheetColumnPrefs,
+  type SpreadsheetColumnDef,
+} from '../lib/project-spreadsheet.ts';
 import {
   PROJECT_DISPLAY_PROPERTIES,
   PROJECT_GROUP_BY_VALUES,
@@ -79,6 +91,12 @@ export interface ProjectDisplayPopoverProps {
   sortValue?: string | undefined;
   sortOptions?: readonly ProjectDisplaySortOption[] | undefined;
   onSortChange?: ((value: string) => void) | undefined;
+  customFields?: readonly ProjectCustomField[] | undefined;
+  sortByCustomFieldId?: string | undefined;
+  sortDirection?: ProjectCustomFieldSortDirection | undefined;
+  onCustomFieldSortChange?: ((fieldId: string) => void) | undefined;
+  onSortDirectionToggle?: (() => void) | undefined;
+  spreadsheetProjectId?: string | undefined;
   includeCancelled?: boolean | undefined;
   onIncludeCancelledChange?: ((checked: boolean) => void) | undefined;
   open?: boolean | undefined;
@@ -91,12 +109,14 @@ function isDisplayCustomized({
   view,
   sortValue,
   onSortChange,
+  sortByCustomFieldId,
+  hasCustomTableColumns,
   includeCancelled,
   onIncludeCancelledChange,
 }: Pick<
   ProjectDisplayPopoverProps,
-  'prefs' | 'view' | 'sortValue' | 'onSortChange' | 'includeCancelled' | 'onIncludeCancelledChange'
->): boolean {
+  'prefs' | 'view' | 'sortValue' | 'onSortChange' | 'sortByCustomFieldId' | 'includeCancelled' | 'onIncludeCancelledChange'
+> & { hasCustomTableColumns?: boolean | undefined }): boolean {
   if (view === 'timeline') {
     const timelineCancelledCustomized = Boolean(onIncludeCancelledChange && includeCancelled);
     return !prefs.properties.assignee || timelineCancelledCustomized;
@@ -109,6 +129,8 @@ function isDisplayCustomized({
   return (
     hasNonDefaultDisplayPrefs(prefs) ||
     Boolean(onSortChange && sortValue) ||
+    Boolean(sortByCustomFieldId) ||
+    Boolean(view === 'table' && hasCustomTableColumns) ||
     Boolean(onIncludeCancelledChange && includeCancelled)
   );
 }
@@ -120,6 +142,12 @@ export function ProjectDisplayPanel({
   sortValue = '',
   sortOptions,
   onSortChange,
+  customFields = [],
+  sortByCustomFieldId = '',
+  sortDirection = 'asc',
+  onCustomFieldSortChange,
+  onSortDirectionToggle,
+  spreadsheetProjectId,
   includeCancelled = false,
   onIncludeCancelledChange,
   headingAsPopoverTitle = false,
@@ -143,11 +171,30 @@ export function ProjectDisplayPanel({
     : isCalendarView
       ? CALENDAR_DISPLAY_PROPERTIES
       : PROJECT_DISPLAY_PROPERTIES;
+  const activeCustomFields = useMemo(
+    () => customFields.filter((cf) => cf.archivedAt === null),
+    [customFields],
+  );
+  const [tableColVisibility, tableColActions] = useSpreadsheetColumnPrefs(spreadsheetProjectId);
+  const tableColumns = useMemo(
+    () => buildSpreadsheetColumns(activeCustomFields),
+    [activeCustomFields],
+  );
+  const showTableColumnsSection = view === 'table' && Boolean(spreadsheetProjectId);
+  const hasCustomTableColumns = showTableColumnsSection
+    ? hasCustomSpreadsheetColumnVisibility(tableColumns, tableColVisibility)
+    : false;
+  const tableColumnLabel = (col: SpreadsheetColumnDef): string => {
+    if (col.kind === 'custom' && col.customField) return col.customField.name;
+    return t(SPREADSHEET_BUILTIN_COLUMN_LABEL_KEYS[col.builtinId ?? 'title']);
+  };
   const customized = isDisplayCustomized({
     prefs,
     view,
     sortValue,
     onSortChange,
+    sortByCustomFieldId,
+    hasCustomTableColumns,
     includeCancelled,
     onIncludeCancelledChange,
   });
@@ -168,6 +215,8 @@ export function ProjectDisplayPanel({
     }
     actions.reset();
     if (onSortChange && sortValue) onSortChange('');
+    if (onCustomFieldSortChange && sortByCustomFieldId) onCustomFieldSortChange('');
+    if (hasCustomTableColumns) tableColActions.reset();
     if (onIncludeCancelledChange && includeCancelled) onIncludeCancelledChange(false);
   };
 
@@ -257,6 +306,52 @@ export function ProjectDisplayPanel({
               </NativeSelect>
             </div>
           )}
+
+          {activeCustomFields.length > 0 && onCustomFieldSortChange && (
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <Label htmlFor="project-custom-field-sort" className="shrink-0 text-xs text-muted-foreground">
+                  {t('customFields.sortLabel')}
+                </Label>
+                <NativeSelect
+                  id="project-custom-field-sort"
+                  data-testid="project-custom-field-sort"
+                  aria-label={t('customFields.sortLabel')}
+                  value={sortByCustomFieldId}
+                  onChange={(e) => onCustomFieldSortChange(e.target.value)}
+                  className="w-40 text-xs [&>select]:min-h-11 md:[&>select]:min-h-8"
+                >
+                  <NativeSelectOption value="">{t('customFields.sortDefault')}</NativeSelectOption>
+                  {activeCustomFields.map((field) => (
+                    <NativeSelectOption key={field.id} value={field.id}>
+                      {field.name}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </div>
+              {sortByCustomFieldId && onSortDirectionToggle && (
+                <div className="flex justify-end">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    data-testid="project-custom-field-sort-direction"
+                    onClick={onSortDirectionToggle}
+                    className="min-h-11 gap-1 px-2.5 text-xs md:min-h-7"
+                  >
+                    <ProjectIcon
+                      name={sortDirection === 'asc' ? 'arrowUp' : 'arrowDown'}
+                      className="size-3.5"
+                      aria-hidden="true"
+                    />
+                    <span>
+                      {sortDirection === 'asc' ? t('customFields.sortAsc') : t('customFields.sortDesc')}
+                    </span>
+                  </Button>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -332,6 +427,59 @@ export function ProjectDisplayPanel({
           })}
         </div>
       </div>
+      {showTableColumnsSection && (
+        <div className="mt-3 border-t border-border pt-3" data-testid="spreadsheet-columns-picker">
+          <div className="flex items-center justify-between gap-2 pb-2">
+            <p className="text-xs font-medium text-muted-foreground">
+              {t('spreadsheet.columnsPickerTitle')}
+            </p>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={!hasCustomTableColumns}
+              data-testid="spreadsheet-columns-reset"
+              onClick={() => tableColActions.reset()}
+              className="h-auto min-h-11 px-2 text-xs text-muted-foreground hover:text-foreground md:min-h-6"
+            >
+              {t('spreadsheet.columnsReset')}
+            </Button>
+          </div>
+          <div className="max-h-48 space-y-1 overflow-y-auto pr-1">
+            {tableColumns.map((col) => {
+              const visible = isSpreadsheetColumnVisible(col, tableColVisibility);
+              return (
+                <label
+                  key={col.id}
+                  className={cn(
+                    'flex min-h-11 items-center justify-between gap-2 rounded-md px-1.5 text-xs md:min-h-7',
+                    col.locked ? 'cursor-not-allowed opacity-70' : 'cursor-pointer hover:bg-muted/50',
+                  )}
+                >
+                  <span className="inline-flex min-w-0 items-center gap-2">
+                    <Checkbox
+                      checked={visible}
+                      disabled={Boolean(col.locked)}
+                      data-testid={`spreadsheet-col-toggle-${col.id}`}
+                      onCheckedChange={(checked) => {
+                        if (!col.locked) {
+                          tableColActions.setVisible(col.id, checked === true);
+                        }
+                      }}
+                    />
+                    <span className="truncate text-foreground">{tableColumnLabel(col)}</span>
+                  </span>
+                  {col.kind === 'custom' && (
+                    <Badge variant="outline" className="h-4.5 shrink-0 px-1 text-xs">
+                      {t('spreadsheet.customColBadge')}
+                    </Badge>
+                  )}
+                </label>
+              );
+            })}
+          </div>
+        </div>
+      )}
     </>
   );
 }
@@ -343,6 +491,12 @@ export function ProjectDisplayPopover({
   sortValue = '',
   sortOptions,
   onSortChange,
+  customFields = [],
+  sortByCustomFieldId = '',
+  sortDirection = 'asc',
+  onCustomFieldSortChange,
+  onSortDirectionToggle,
+  spreadsheetProjectId,
   includeCancelled = false,
   onIncludeCancelledChange,
   open,
@@ -350,11 +504,26 @@ export function ProjectDisplayPopover({
   defaultOpen,
 }: ProjectDisplayPopoverProps) {
   const t = useTranslations('projects');
+  const activeCustomFields = useMemo(
+    () => customFields.filter((cf) => cf.archivedAt === null),
+    [customFields],
+  );
+  const [tableColVisibility] = useSpreadsheetColumnPrefs(spreadsheetProjectId);
+  const tableColumns = useMemo(
+    () => buildSpreadsheetColumns(activeCustomFields),
+    [activeCustomFields],
+  );
+  const hasCustomTableColumns =
+    view === 'table' && Boolean(spreadsheetProjectId)
+      ? hasCustomSpreadsheetColumnVisibility(tableColumns, tableColVisibility)
+      : false;
   const customized = isDisplayCustomized({
     prefs,
     view,
     sortValue,
     onSortChange,
+    sortByCustomFieldId,
+    hasCustomTableColumns,
     includeCancelled,
     onIncludeCancelledChange,
   });
@@ -398,6 +567,12 @@ export function ProjectDisplayPopover({
           sortValue={sortValue}
           sortOptions={sortOptions}
           onSortChange={onSortChange}
+          customFields={customFields}
+          sortByCustomFieldId={sortByCustomFieldId}
+          sortDirection={sortDirection}
+          onCustomFieldSortChange={onCustomFieldSortChange}
+          onSortDirectionToggle={onSortDirectionToggle}
+          spreadsheetProjectId={spreadsheetProjectId}
           includeCancelled={includeCancelled}
           onIncludeCancelledChange={onIncludeCancelledChange}
           headingAsPopoverTitle

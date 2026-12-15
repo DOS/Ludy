@@ -140,8 +140,8 @@ test('Wave 19C Slice 2: Project Spreadsheet (Table) view E2E + WCAG 2.2 AA (#891
     await page.getByTestId('spreadsheet-clear-sort').click();
     await expect(page.getByTestId('spreadsheet-th-title')).toHaveAttribute('aria-sort', 'none');
 
-    // Toggle `key` column on and hide `milestone`, reload and verify persistence.
-    await page.getByTestId('spreadsheet-columns-picker-trigger').click();
+    // Toggle `key` column on and hide `milestone` via Display popover, reload and verify persistence.
+    await page.getByTestId('project-display-button').click();
     const picker = page.getByTestId('spreadsheet-columns-picker');
     await waitOpacitySettled(picker);
     await picker.getByTestId('spreadsheet-col-toggle-key').click();
@@ -158,8 +158,8 @@ test('Wave 19C Slice 2: Project Spreadsheet (Table) view E2E + WCAG 2.2 AA (#891
     await expect(page.getByTestId('spreadsheet-th-key')).toBeVisible();
     await expect(page.getByTestId('spreadsheet-th-milestone')).toHaveCount(0);
 
-    // Reset columns back to defaults.
-    await page.getByTestId('spreadsheet-columns-picker-trigger').click();
+    // Reset columns back to defaults inside Display popover.
+    await page.getByTestId('project-display-button').click();
     await waitOpacitySettled(picker);
     await picker.getByTestId('spreadsheet-columns-reset').click();
     await page.keyboard.press('Escape');
@@ -278,8 +278,14 @@ test('Wave 19C Slice 2: Project Spreadsheet (Table) view E2E + WCAG 2.2 AA (#891
       problems.push(...(await runAxeAudit(page, `mobile-375-${theme}`, false)));
 
       // Verify >= 44px touch targets on key mobile controls.
-      const colPickerBox = await page.getByTestId('spreadsheet-columns-picker-trigger').boundingBox();
-      expect(colPickerBox && colPickerBox.height >= 44).toBe(true);
+      const displayBtnBox = await page.getByTestId('project-display-button').boundingBox();
+      expect(displayBtnBox && displayBtnBox.height >= 44).toBe(true);
+      await page.getByTestId('project-display-button').click();
+      const mobilePicker = page.getByTestId('spreadsheet-columns-picker');
+      await waitOpacitySettled(mobilePicker);
+      const colToggleBox = await mobilePicker.getByTestId('spreadsheet-col-toggle-title').boundingBox();
+      expect(colToggleBox && colToggleBox.height >= 44).toBe(true);
+      await page.keyboard.press('Escape');
       const quickAddBox = await page.getByTestId('spreadsheet-quick-add-input').boundingBox();
       expect(quickAddBox && quickAddBox.height >= 44).toBe(true);
       const tableTabBox = await page.getByTestId('view-toggle-table').boundingBox();

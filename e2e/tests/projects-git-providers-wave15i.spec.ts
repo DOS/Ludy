@@ -161,6 +161,15 @@ async function createProjectViaUi(page: Page, slug: string, name: string): Promi
 }
 
 async function quickAddTask(page: Page, title: string): Promise<void> {
+  const onboardingTrigger = page.getByTestId('empty-onboarding-add-task');
+  if (await onboardingTrigger.isVisible()) {
+    await onboardingTrigger.click();
+    const addDialog = page.getByTestId('project-header-add-task-dialog');
+    await addDialog.getByTestId('project-header-add-task-title').fill(title);
+    await addDialog.getByTestId('project-header-add-task-submit').click();
+    await expect(addDialog).toBeHidden();
+    return;
+  }
   await page.getByTestId('quick-add-todo').click();
   const quickForm = page.getByTestId('quick-add-form-todo');
   await expect(quickForm).toBeVisible();

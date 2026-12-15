@@ -75,12 +75,12 @@ test('Wave 17F end-to-end: public intake form -> triage, curated deliverable dow
   await createDialog.getByLabel('Tên dự án').press('Control+Enter');
   await expect(page).toHaveURL(new RegExp(`/${slug}/projects/[0-9a-f-]+$`));
 
-  // Create a deliverable task via quick-add and open its dialog to attach a curated file
-  await page.getByTestId('quick-add-todo').click();
-  const quickAddForm = page.getByTestId('quick-add-form-todo');
-  await quickAddForm.getByLabel('Tên việc').fill('Bàn giao bộ nhận diện');
-  await quickAddForm.getByRole('button', { name: 'Thêm', exact: true }).click();
-  await expect(quickAddForm).toBeHidden();
+  // Create a deliverable task via onboarding add-task and open its dialog to attach a curated file
+  await page.getByTestId('empty-onboarding-add-task').click();
+  const addDialog = page.getByTestId('project-header-add-task-dialog');
+  await addDialog.getByTestId('project-header-add-task-title').fill('Bàn giao bộ nhận diện');
+  await addDialog.getByTestId('project-header-add-task-submit').click();
+  await expect(addDialog).toBeHidden();
 
   const boardCard = page.locator('[data-testid="project-board"] [data-testid="project-task-card"]', {
     hasText: 'Bàn giao bộ nhận diện',
@@ -102,6 +102,8 @@ test('Wave 17F end-to-end: public intake form -> triage, curated deliverable dow
   await page.keyboard.press('Escape');
 
   // 2) Open Portal tab: create a Shareable Public Intake Form link + a Client Portal link with the deliverable task
+  await page.getByTestId('project-tabs-more-trigger').click();
+  await expect(page.getByTestId('view-toggle-portal')).toBeVisible();
   await page.getByTestId('view-toggle-portal').click();
   await expect(page.getByTestId('project-portal-panel')).toBeVisible();
 
@@ -173,6 +175,8 @@ test('Wave 17F end-to-end: public intake form -> triage, curated deliverable dow
   }
 
   // 5) Back in authenticated workspace: verify the submitted request landed in Triage as tainted
+  await page.getByTestId('project-tabs-more-trigger').click();
+  await expect(page.getByTestId('view-toggle-triage')).toBeVisible();
   await page.getByTestId('view-toggle-triage').click();
   await expect(page.getByTestId('project-triage-panel')).toBeVisible();
   await expect(page.getByTestId('triage-list')).toContainText('Yêu cầu thêm bản banner ngang');

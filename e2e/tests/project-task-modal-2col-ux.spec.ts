@@ -89,11 +89,11 @@ test('project task modal renders 2-column layout, collapses empty sections behin
 
   const projectUrl = new URL(page.url()).pathname;
 
-  await page.getByTestId('quick-add-todo').click();
-  const quickForm = page.getByTestId('quick-add-form-todo');
-  await quickForm.getByLabel('Tên việc').fill('Thiết kế hộp thoại 2 cột');
-  await quickForm.getByRole('button', { name: 'Thêm', exact: true }).click();
-  await expect(quickForm).toBeHidden();
+  await page.getByTestId('empty-onboarding-add-task').click();
+  const addDialog = page.getByTestId('project-header-add-task-dialog');
+  await addDialog.getByTestId('project-header-add-task-title').fill('Thiết kế hộp thoại 2 cột');
+  await addDialog.getByTestId('project-header-add-task-submit').click();
+  await expect(addDialog).toBeHidden();
 
   await test.step('verify desktop 2-column geometry, full-page link, and collapsed empty sections', async () => {
     await page.getByRole('button', { name: 'Sửa Thiết kế hộp thoại 2 cột', exact: true }).click();

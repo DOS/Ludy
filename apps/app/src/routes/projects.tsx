@@ -54,6 +54,15 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '@ludy/ui/components/popover';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
+import {
+  Sheet,
+  SheetBody,
+  SheetClose,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from '@ludy/ui/components/sheet';
 import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/tooltip';
 import { VisibilityIcon } from '@ludy/ui/components/visibility-icon';
@@ -352,6 +361,7 @@ export function ProjectsPage() {
   const [portfolioIncludeArchived, setPortfolioIncludeArchived] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [templateOpen, setTemplateOpen] = useState(false);
+  const [settingsPopoverOpen, setSettingsPopoverOpen] = useState(false);
   const debouncedPortfolioSearch = useDebounced(search.trim(), 200);
 
   const selectProjectsViewMode = (nextMode: 'cards' | 'portfolio' | 'gantt') => {
@@ -421,32 +431,61 @@ export function ProjectsPage() {
         title={t('title')}
         subtitle={t('subtitle')}
         actions={
-          canWrite && workspaceTab === 'projects' ? (
+          (canWrite && workspaceTab === 'projects') || canToggleGoals ? (
             <div className="flex flex-wrap items-center gap-2">
-              <Button variant="outline" onClick={() => setTemplateOpen(true)} data-testid="create-from-template-button">
-                <ProjectIcon name="template" />
-                {t('createFromTemplate')}
-              </Button>
-              <Button onClick={() => setCreateOpen(true)} data-testid="new-project-button">
-                <ProjectIcon name="plus" />
-                {t('newProject')}
-              </Button>
+              {canToggleGoals && (
+                <Popover open={settingsPopoverOpen} onOpenChange={setSettingsPopoverOpen}>
+                  <PopoverTrigger
+                    data-testid="projects-settings-popover-trigger"
+                    aria-label={t('detail.settingsPopoverLabel')}
+                    render={
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="min-h-11 gap-1.5 px-2.5 md:min-h-9"
+                      />
+                    }
+                  >
+                    <NavIcon name="settings" className="size-4 shrink-0" />
+                    <span className="hidden sm:inline">{t('detail.settingsPopoverLabel')}</span>
+                  </PopoverTrigger>
+                  <PopoverContent
+                    data-testid="projects-settings-popover"
+                    align="end"
+                    className="w-80 max-w-[calc(100vw-2rem)] p-4"
+                  >
+                    <ProjectsGoalsToggleControl
+                      variant="inline"
+                      goalsEnabled={goalsEnabled}
+                      canToggle={canToggleGoals}
+                      onToggled={(nextEnabled) => {
+                        if (!nextEnabled) {
+                          setGoalFilter('');
+                          if (workspaceTab === 'goals') {
+                            setWorkspaceTab('projects');
+                          }
+                        }
+                      }}
+                    />
+                  </PopoverContent>
+                </Popover>
+              )}
+              {canWrite && workspaceTab === 'projects' && (
+                <>
+                  <Button variant="outline" onClick={() => setTemplateOpen(true)} data-testid="create-from-template-button">
+                    <ProjectIcon name="template" />
+                    {t('createFromTemplate')}
+                  </Button>
+                  <Button onClick={() => setCreateOpen(true)} data-testid="new-project-button">
+                    <ProjectIcon name="plus" />
+                    {t('newProject')}
+                  </Button>
+                </>
+              )}
             </div>
           ) : undefined
         }
-      />
-
-      <ProjectsGoalsToggleControl
-        goalsEnabled={goalsEnabled}
-        canToggle={canToggleGoals}
-        onToggled={(nextEnabled) => {
-          if (!nextEnabled) {
-            setGoalFilter('');
-            if (workspaceTab === 'goals') {
-              setWorkspaceTab('projects');
-            }
-          }
-        }}
       />
 
       <Tabs
@@ -939,9 +978,13 @@ export function ProjectDetailPage() {
 export function ProjectDetailView({
   initialView,
   initialCyclesExpanded = false,
+  initialInfoDrawerOpen = false,
+  initialMilestonesStripOpen = false,
 }: {
   initialView?: ProjectViewMode;
   initialCyclesExpanded?: boolean;
+  initialInfoDrawerOpen?: boolean;
+  initialMilestonesStripOpen?: boolean;
 } = {}) {
   const { slug, id } = useParams({ strict: false }) as { slug: string; id: string };
   const navigate = useNavigate();
@@ -1000,6 +1043,9 @@ export function ProjectDetailView({
   const [weeklyStatusOpen, setWeeklyStatusOpen] = useState(false);
   const [acceptanceOpen, setAcceptanceOpen] = useState(false);
   const [cyclesExpanded, setCyclesExpanded] = useState(initialCyclesExpanded);
+  const [infoDrawerOpen, setInfoDrawerOpen] = useState(initialInfoDrawerOpen);
+  const [milestonesStripOpen, setMilestonesStripOpen] = useState(initialMilestonesStripOpen);
+  const [calendarVyPanelOpen, setCalendarVyPanelOpen] = useState(false);
   const [customizeNavOpen, setCustomizeNavOpen] = useState(false);
   const [displayPrefs, displayPrefsActions] = useProjectDisplayPrefs();
   const [filterPopoverOpen, setFilterPopoverOpen] = useState(false);
@@ -1539,6 +1585,9 @@ export function ProjectDetailView({
     if (next !== 'board' && next !== 'list' && next !== 'table') {
       setSelectedTaskIds([]);
       lastSelectedTaskIdRef.current = null;
+    }
+    if (next !== 'calendar') {
+      setCalendarVyPanelOpen(false);
     }
     if (typeof window !== 'undefined' && typeof window.history?.replaceState === 'function' && window.location?.href) {
       try {
@@ -2114,8 +2163,10 @@ export function ProjectDetailView({
 
   const activeCustomFields = (board.customFields ?? []).filter((f) => f.archivedAt === null);
   const activeRollups = (board.customFieldRollups ?? []).filter((r) => r.count > 0);
-  const showCustomFieldsToolbar =
-    (view === 'board' || view === 'list') && (activeCustomFields.length > 0 || activeRollups.length > 0);
+  const isMoreTabActive =
+    view === 'triage' || view === 'analytics' || view === 'portal' || view === 'automations';
+  const moreTabBadgeCount =
+    projectTriagePendingCount + (automationsTabEnabled ? pendingAutomationProposalsCount : 0);
   const handleExportCsv = () => {
     const assigneeByPositionId = new Map(
       seats.map((seat) => [
@@ -2172,7 +2223,7 @@ export function ProjectDetailView({
         className="z-20 flex flex-col border-b border-border bg-background/95 backdrop-blur-sm md:sticky md:top-12"
       >
         <div className="flex min-h-11.5 flex-wrap items-center justify-between gap-x-2 gap-y-1 px-3 py-1 md:flex-nowrap md:px-4">
-          <div className="flex min-w-0 shrink-0 items-center gap-1.5 sm:gap-2">
+          <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
             <Tooltip>
               <TooltipTrigger
                 render={
@@ -2209,28 +2260,6 @@ export function ProjectDetailView({
                   {t('visibility.privateBadge')}
                 </Badge>
               )}
-              {githubEnabled && (
-                canConfigureGithub ? (
-                  <button
-                    type="button"
-                    onClick={() => setGithubOpen(true)}
-                    className="inline-flex min-h-11 items-center gap-1 rounded-full border border-border px-2 text-xs font-medium text-foreground hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-5"
-                    data-testid="project-github-active-pill"
-                  >
-                    <ProjectIcon name="link" className="size-3" />
-                    <span>{project.taskKeyPrefix ?? t('github.detailActivePill')}</span>
-                  </button>
-                ) : (
-                  <Badge variant="outline" className="h-5 gap-1 px-1.5 text-xs" data-testid="project-github-active-pill">
-                    <ProjectIcon name="link" className="size-3" />
-                    <span>{project.taskKeyPrefix ?? t('github.detailActivePill')}</span>
-                  </Badge>
-                )
-              )}
-              <ProjectBudgetPill
-                summary={project.budgetSummary}
-                onClick={() => handleViewChange('time')}
-              />
             </div>
           </div>
 
@@ -2269,7 +2298,7 @@ export function ProjectDetailView({
                   type="button"
                   role="tab"
                   aria-selected={isWorkItemsView}
-                  tabIndex={isWorkItemsView ? 0 : -1}
+                  tabIndex={isWorkItemsView || isMoreTabActive ? 0 : -1}
                   onClick={() => handleViewChange(lastWorkView)}
                   data-testid="project-tab-work-items"
                   className={cn(
@@ -2316,23 +2345,18 @@ export function ProjectDetailView({
                 <button
                   type="button"
                   role="tab"
-                  aria-selected={view === 'triage'}
-                  tabIndex={view === 'triage' ? 0 : -1}
-                  onClick={() => handleViewChange('triage')}
-                  data-testid="view-toggle-triage"
+                  aria-selected={view === 'time'}
+                  tabIndex={view === 'time' ? 0 : -1}
+                  onClick={() => handleViewChange('time')}
+                  data-testid="view-toggle-time"
                   className={cn(
                     'inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium whitespace-nowrap transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7',
-                    view === 'triage'
+                    view === 'time'
                       ? 'bg-primary/15 text-primary'
                       : 'text-muted-foreground hover:bg-accent hover:text-foreground',
                   )}
                 >
-                  <span>{t('detail.viewTriage')}</span>
-                  {projectTriagePendingCount > 0 && (
-                    <Badge variant="secondary" className="h-4.5 px-1.5 text-xs tabular-nums" data-testid="project-triage-tab-badge">
-                      {projectTriagePendingCount}
-                    </Badge>
-                  )}
+                  <span>{t('detail.viewTime')}</span>
                 </button>
                 {showNotesTab && (
                   <button
@@ -2352,111 +2376,149 @@ export function ProjectDetailView({
                     <span>{t('detail.viewNotes')}</span>
                   </button>
                 )}
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={view === 'time'}
-                  tabIndex={view === 'time' ? 0 : -1}
-                  onClick={() => handleViewChange('time')}
-                  data-testid="view-toggle-time"
+              </div>
+
+              <DropdownMenu>
+                <DropdownMenuTrigger
+                  aria-label={t('detail.moreTabsAria')}
+                  data-testid="project-tabs-more-trigger"
+                  data-active-tab={isMoreTabActive ? view : undefined}
                   className={cn(
-                    'inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium whitespace-nowrap transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7',
-                    view === 'time'
+                    'relative inline-flex min-h-11 shrink-0 items-center gap-1 rounded-md px-2.5 text-xs font-medium whitespace-nowrap transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7',
+                    isMoreTabActive
                       ? 'bg-primary/15 text-primary'
                       : 'text-muted-foreground hover:bg-accent hover:text-foreground',
                   )}
                 >
-                  <span>{t('detail.viewTime')}</span>
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={view === 'analytics'}
-                  tabIndex={view === 'analytics' ? 0 : -1}
-                  onClick={() => handleViewChange('analytics')}
-                  data-testid="view-toggle-analytics"
-                  className={cn(
-                    'inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium whitespace-nowrap transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7',
-                    view === 'analytics'
-                      ? 'bg-primary/15 text-primary'
-                      : 'text-muted-foreground hover:bg-accent hover:text-foreground',
+                  <span>{isMoreTabActive ? activeSectionLabel : t('detail.moreTabsLabel')}</span>
+                  {!isMoreTabActive && moreTabBadgeCount > 0 && (
+                    <Badge
+                      variant="secondary"
+                      className="h-4.5 px-1.5 text-xs tabular-nums"
+                      data-testid="project-tabs-more-badge"
+                    >
+                      {String(moreTabBadgeCount)}
+                    </Badge>
                   )}
-                >
-                  <span>{t('detail.viewAnalytics')}</span>
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={view === 'portal'}
-                  tabIndex={view === 'portal' ? 0 : -1}
-                  onClick={() => handleViewChange('portal')}
-                  data-testid="view-toggle-portal"
-                  className={cn(
-                    'inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium whitespace-nowrap transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7',
-                    view === 'portal'
-                      ? 'bg-primary/15 text-primary'
-                      : 'text-muted-foreground hover:bg-accent hover:text-foreground',
-                  )}
-                >
-                  <span>{t('detail.viewPortal')}</span>
-                </button>
-                {automationsTabEnabled && (
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={view === 'automations'}
-                    tabIndex={view === 'automations' ? 0 : -1}
-                    onClick={() => handleViewChange('automations')}
-                    data-testid="view-toggle-automations"
+                  <NavIcon name="expand" className="size-3.5 shrink-0" />
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start" className="w-56" data-testid="project-tabs-more-menu">
+                  <DropdownMenuItem
+                    onClick={() => handleViewChange('triage')}
+                    data-testid="view-toggle-triage"
+                    aria-current={view === 'triage' ? 'page' : undefined}
                     className={cn(
-                      'inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium whitespace-nowrap transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7',
-                      view === 'automations'
-                        ? 'bg-primary/15 text-primary'
-                        : 'text-muted-foreground hover:bg-accent hover:text-foreground',
+                      'justify-between max-md:min-h-11',
+                      view === 'triage' && 'bg-primary/10 font-medium text-primary',
                     )}
                   >
-                    <span>{t('detail.viewAutomations')}</span>
-                    {pendingAutomationProposalsCount > 0 && (
-                      <Badge
-                        variant="proposal"
-                        className="h-4.5 px-1.5 text-xs tabular-nums"
-                        data-testid="project-automations-tab-badge"
-                      >
-                        {String(pendingAutomationProposalsCount)}
+                    <span>{t('detail.viewTriage')}</span>
+                    <span className="inline-flex items-center gap-1.5">
+                      {projectTriagePendingCount > 0 && (
+                        <Badge
+                          variant="secondary"
+                          className="h-4.5 px-1.5 text-xs tabular-nums"
+                          data-testid="project-triage-tab-badge"
+                        >
+                          {projectTriagePendingCount}
+                        </Badge>
+                      )}
+                      {view === 'triage' && <ProjectIcon name="check" className="size-3.5" />}
+                    </span>
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onClick={() => handleViewChange('analytics')}
+                    data-testid="view-toggle-analytics"
+                    aria-current={view === 'analytics' ? 'page' : undefined}
+                    className={cn(
+                      'justify-between max-md:min-h-11',
+                      view === 'analytics' && 'bg-primary/10 font-medium text-primary',
+                    )}
+                  >
+                    <span>{t('detail.viewAnalytics')}</span>
+                    {view === 'analytics' && <ProjectIcon name="check" className="size-3.5" />}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onClick={() => handleViewChange('portal')}
+                    data-testid="view-toggle-portal"
+                    aria-current={view === 'portal' ? 'page' : undefined}
+                    className={cn(
+                      'justify-between max-md:min-h-11',
+                      view === 'portal' && 'bg-primary/10 font-medium text-primary',
+                    )}
+                  >
+                    <span>{t('detail.viewPortal')}</span>
+                    {view === 'portal' && <ProjectIcon name="check" className="size-3.5" />}
+                  </DropdownMenuItem>
+                  {automationsTabEnabled && (
+                    <DropdownMenuItem
+                      onClick={() => handleViewChange('automations')}
+                      data-testid="view-toggle-automations"
+                      aria-current={view === 'automations' ? 'page' : undefined}
+                      className={cn(
+                        'justify-between max-md:min-h-11',
+                        view === 'automations' && 'bg-primary/10 font-medium text-primary',
+                      )}
+                    >
+                      <span>{t('detail.viewAutomations')}</span>
+                      <span className="inline-flex items-center gap-1.5">
+                        {pendingAutomationProposalsCount > 0 && (
+                          <Badge
+                            variant="proposal"
+                            className="h-4.5 px-1.5 text-xs tabular-nums"
+                            data-testid="project-automations-tab-badge"
+                          >
+                            {String(pendingAutomationProposalsCount)}
+                          </Badge>
+                        )}
+                        {view === 'automations' && <ProjectIcon name="check" className="size-3.5" />}
+                      </span>
+                    </DropdownMenuItem>
+                  )}
+                  <DropdownMenuSeparator />
+                  {cyclesEnabled && (
+                    <DropdownMenuItem
+                      onClick={() => setCyclesExpanded((prev) => !prev)}
+                      data-testid="project-tab-cycles"
+                      className={cn(
+                        'justify-between max-md:min-h-11',
+                        cyclesExpanded && 'bg-accent font-medium text-foreground',
+                      )}
+                    >
+                      <span>{t('detail.cyclesTab')}</span>
+                      {cyclesExpanded && <ProjectIcon name="check" className="size-3.5" />}
+                    </DropdownMenuItem>
+                  )}
+                  <DropdownMenuItem
+                    onClick={() => setMilestonesOpen(true)}
+                    data-testid="project-milestones-button"
+                    className="justify-between max-md:min-h-11"
+                  >
+                    <span>{t('softwareMeta.milestonesButton')}</span>
+                    {(board.milestones?.length ?? 0) > 0 && (
+                      <Badge variant="outline" className="h-4.5 px-1.5 text-xs tabular-nums">
+                        {String(board.milestones?.length ?? 0)}
                       </Badge>
                     )}
-                  </button>
-                )}
-              </div>
-              {cyclesEnabled && (
-                <button
-                  type="button"
-                  aria-expanded={cyclesExpanded}
-                  onClick={() => setCyclesExpanded((prev) => !prev)}
-                  data-testid="project-tab-cycles"
-                  className={cn(
-                    'inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium whitespace-nowrap transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7',
-                    cyclesExpanded
-                      ? 'bg-accent text-foreground'
-                      : 'text-muted-foreground hover:bg-accent hover:text-foreground',
-                  )}
-                >
-                  <span>{t('detail.cyclesTab')}</span>
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setMilestonesOpen(true)}
-                data-testid="project-milestones-button"
-                className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium whitespace-nowrap text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7"
-              >
-                <span>{t('softwareMeta.milestonesButton')}</span>
-                {(board.milestones?.length ?? 0) > 0 && (
-                  <Badge variant="outline" className="h-4.5 px-1.5 text-xs tabular-nums">
-                    {String(board.milestones?.length ?? 0)}
-                  </Badge>
-                )}
-              </button>
+                  </DropdownMenuItem>
+                  {(view === 'board' || view === 'list' || view === 'table') &&
+                    (board.milestones?.length ?? 0) > 0 && (
+                      <DropdownMenuItem
+                        onClick={() => setMilestonesStripOpen((prev) => !prev)}
+                        data-testid="project-milestones-strip-toggle"
+                        className={cn(
+                          'justify-between max-md:min-h-11',
+                          (milestonesStripOpen || Boolean(milestoneFilter)) && 'bg-accent font-medium text-foreground',
+                        )}
+                      >
+                        <span>{t('detail.milestonesStripToggle')}</span>
+                        {(milestonesStripOpen || Boolean(milestoneFilter)) && (
+                          <ProjectIcon name="check" className="size-3.5" />
+                        )}
+                      </DropdownMenuItem>
+                    )}
+                </DropdownMenuContent>
+              </DropdownMenu>
             </div>
           ) : (
             <div
@@ -2493,6 +2555,20 @@ export function ProjectDetailView({
           )}
 
           <div className="order-2 flex shrink-0 items-center gap-1.5 md:order-3">
+            <Button
+              type="button"
+              variant={infoDrawerOpen ? 'secondary' : 'outline'}
+              size="sm"
+              aria-expanded={infoDrawerOpen}
+              aria-label={t('inspector.triggerAria')}
+              onClick={() => setInfoDrawerOpen((prev) => !prev)}
+              data-testid="project-info-drawer-trigger"
+              className="min-h-11 min-w-11 gap-1 px-2.5 text-xs md:h-7 md:min-h-0 md:min-w-0"
+            >
+              <NavIcon name="info" className="size-3.5 shrink-0" />
+              <span className="hidden sm:inline">{t('inspector.trigger')}</span>
+            </Button>
+
             <DropdownMenu>
               <DropdownMenuTrigger
                 aria-label={t('detail.projectActionsMenu')}
@@ -2587,14 +2663,29 @@ export function ProjectDetailView({
                   <span>{t('softwareMeta.labelsButton')}</span>
                 </DropdownMenuItem>
                 {projectNavMode === 'accordion' && (
-                  <DropdownMenuItem
-                    onClick={() => setMilestonesOpen(true)}
-                    data-testid="project-milestones-button"
-                    className="max-md:min-h-11"
-                  >
-                    <ProjectIcon name="target" />
-                    <span>{t('softwareMeta.milestonesButton')}</span>
-                  </DropdownMenuItem>
+                  <>
+                    <DropdownMenuItem
+                      onClick={() => setMilestonesOpen(true)}
+                      data-testid="project-milestones-button"
+                      className="max-md:min-h-11"
+                    >
+                      <ProjectIcon name="target" />
+                      <span>{t('softwareMeta.milestonesButton')}</span>
+                    </DropdownMenuItem>
+                    {(view === 'board' || view === 'list' || view === 'table') &&
+                      (board.milestones?.length ?? 0) > 0 && (
+                        <DropdownMenuItem
+                          onClick={() => setMilestonesStripOpen((prev) => !prev)}
+                          data-testid="project-milestones-strip-toggle"
+                          className="justify-between max-md:min-h-11"
+                        >
+                          <span>{t('detail.milestonesStripToggle')}</span>
+                          {(milestonesStripOpen || Boolean(milestoneFilter)) && (
+                            <ProjectIcon name="check" className="size-3.5" />
+                          )}
+                        </DropdownMenuItem>
+                      )}
+                  </>
                 )}
                 <DropdownMenuItem
                   onClick={() => setIssueTemplatesOpen(true)}
@@ -2644,20 +2735,6 @@ export function ProjectDetailView({
                   <ProjectIcon name="filters" />
                   <span>{tNav('projectNavCustomize.trigger')}</span>
                 </DropdownMenuItem>
-                <DropdownMenuSeparator />
-                <div className="space-y-0.5 px-2 py-1.5 text-xs text-muted-foreground">
-                  <p className="tabular-nums">
-                    {t('detail.progressLabel', {
-                      done: String(doneCount),
-                      total: String(totalTaskCount),
-                      pct: String(pct),
-                    })}
-                  </p>
-                  <p className="tabular-nums" data-testid="project-detail-members-pill">
-                    {t('card.membersCount', { count: String(projectMemberCount) })} ·{' '}
-                    {project.ownerName ? t('card.owner', { name: project.ownerName }) : t('card.noOwner')}
-                  </p>
-                </div>
               </DropdownMenuContent>
             </DropdownMenu>
 
@@ -2755,7 +2832,66 @@ export function ProjectDetailView({
             onOpenProposeFromSource={
               project.canWrite && project.status !== 'archived' ? () => setProposeSourceOpen(true) : undefined
             }
-            showExportCsv={!showCustomFieldsToolbar}
+            onToggleCalendarSchedule={
+              view === 'calendar' ? () => setCalendarVyPanelOpen((prev) => !prev) : undefined
+            }
+            rollupsSlot={
+              (view === 'board' || view === 'list') && activeRollups.length > 0 ? (
+                <Popover>
+                  <PopoverTrigger
+                    data-testid="project-rollups-toggle"
+                    render={
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="min-h-11 gap-1.5 px-2.5 text-xs md:min-h-7"
+                      />
+                    }
+                  >
+                    <NavIcon name="reports" className="size-3.5 shrink-0" />
+                    <span>{t('workToolbar.rollupsTrigger', { count: String(activeRollups.length) })}</span>
+                  </PopoverTrigger>
+                  <PopoverContent
+                    data-testid="project-rollups-popover"
+                    align="end"
+                    className="w-80 max-w-[calc(100vw-2rem)] space-y-2 p-3"
+                  >
+                    <PopoverTitle className="text-xs font-semibold">{t('workToolbar.rollupsTitle')}</PopoverTitle>
+                    <div data-testid="project-custom-field-rollups-bar" className="flex flex-col gap-1.5">
+                      {activeRollups.map((r) => (
+                        <div
+                          key={`${r.fieldId}:${r.currencyCode ?? 'number'}`}
+                          data-testid={`project-rollup-pill-${r.fieldId}${r.currencyCode ? `-${r.currencyCode}` : ''}`}
+                          className="flex flex-wrap items-center gap-1.5 rounded-md border border-border bg-muted/40 px-2.5 py-1.5 text-xs"
+                        >
+                          <span className="font-medium text-foreground">{r.fieldName}:</span>
+                          <span className="text-muted-foreground">
+                            {t('customFields.rollupSum')}{' '}
+                            <span className="font-medium tabular-nums text-foreground">
+                              {formatCustomFieldMoneyDisplay(r.sum, r.currencyCode)}
+                            </span>
+                          </span>
+                          <span className="text-muted-foreground" aria-hidden="true">
+                            ·
+                          </span>
+                          <span className="text-muted-foreground">
+                            {t('customFields.rollupAvg')}{' '}
+                            <span className="font-medium tabular-nums text-foreground">
+                              {formatCustomFieldMoneyDisplay(r.avg, r.currencyCode)}
+                            </span>
+                          </span>
+                          <span className="text-muted-foreground">
+                            ({t('customFields.rollupCount', { count: String(r.count) })})
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </PopoverContent>
+                </Popover>
+              ) : undefined
+            }
+            showExportCsv={true}
             exportCsvDisabled={tasks.length === 0}
             onExportCsv={handleExportCsv}
             searchInputRef={inlineSearchRef}
@@ -3119,12 +3255,26 @@ export function ProjectDetailView({
                   setSort(nextSort);
                   if (nextSort !== null) {
                     setSortByCustomFieldId('');
+                    setSortDirection('asc');
                   }
                 }}
                 includeCancelled={view === 'timeline' ? timelineIncludeCancelled : includeCancelled}
                 onIncludeCancelledChange={(checked) =>
                   view === 'timeline' ? setTimelineIncludeCancelled(checked) : setIncludeCancelled(checked)
                 }
+                customFields={activeCustomFields}
+                sortByCustomFieldId={sortByCustomFieldId}
+                sortDirection={sortDirection}
+                onCustomFieldSortChange={(nextId) => {
+                  setSortByCustomFieldId(nextId);
+                  if (nextId) {
+                    setSort(null);
+                  } else {
+                    setSortDirection('asc');
+                  }
+                }}
+                onSortDirectionToggle={() => setSortDirection((prev) => (prev === 'asc' ? 'desc' : 'asc'))}
+                spreadsheetProjectId={project.id}
               />
             }
           />
@@ -3152,13 +3302,6 @@ export function ProjectDetailView({
             />
           </div>
         )}
-
-        <ProjectHeaderGoalAlignment
-          projectId={project.id}
-          alignedGoals={project.goals ?? []}
-          goalsEnabled={board.goalsEnabled === true}
-          canManage={project.canManage && project.status !== 'archived'}
-        />
 
         <ProjectWeeklyStatus
           key={project.id}
@@ -3195,13 +3338,15 @@ export function ProjectDetailView({
           />
         )}
 
-        {(view === 'board' || view === 'list' || view === 'table') && (board.milestones?.length ?? 0) > 0 && (
-          <ProjectMilestonesStrip
-            milestones={board.milestones ?? []}
-            selectedMilestoneId={milestoneFilter}
-            onSelectMilestoneId={setMilestoneFilter}
-          />
-        )}
+        {(view === 'board' || view === 'list' || view === 'table') &&
+          (board.milestones?.length ?? 0) > 0 &&
+          (milestonesStripOpen || Boolean(milestoneFilter)) && (
+            <ProjectMilestonesStrip
+              milestones={board.milestones ?? []}
+              selectedMilestoneId={milestoneFilter}
+              onSelectMilestoneId={setMilestoneFilter}
+            />
+          )}
 
         {project.status === 'archived' && (
           <Alert className="border-border bg-muted/40">
@@ -3234,8 +3379,6 @@ export function ProjectDetailView({
             </AlertDescription>
           </Alert>
         )}
-
-      <ProjectMeetingsCard projectId={project.id} />
 
       {view === 'analytics' && (
         <ProjectSavedViewsBar
@@ -3419,6 +3562,9 @@ export function ProjectDetailView({
           canWrite={project.canWrite && project.status !== 'archived'}
           savingTaskId={savingTimelineTaskId}
           creatingTask={createTask.isPending}
+          vyPanelOpen={calendarVyPanelOpen}
+          onVyPanelOpenChange={setCalendarVyPanelOpen}
+          hideVyTrigger={true}
           saveError={setTaskDates.error ?? createTask.error}
           onResetSaveError={() => {
             setTaskDates.reset();
@@ -3533,115 +3679,6 @@ export function ProjectDetailView({
             <p className="text-xs text-muted-foreground">{t('detail.truncated', { count: String(tasks.length) })}</p>
           )}
 
-          {showCustomFieldsToolbar && (
-            <div
-              data-testid="project-custom-fields-toolbar"
-              className="flex flex-wrap items-center justify-between gap-2"
-            >
-              <div className="flex min-w-0 flex-wrap items-center gap-2">
-                {activeRollups.length > 0 && (
-                  <div
-                    data-testid="project-custom-field-rollups-bar"
-                    className="flex flex-wrap items-center gap-1.5"
-                  >
-                    {activeRollups.map((r) => (
-                      <div
-                        key={`${r.fieldId}:${r.currencyCode ?? 'number'}`}
-                        data-testid={`project-rollup-pill-${r.fieldId}${r.currencyCode ? `-${r.currencyCode}` : ''}`}
-                        className="inline-flex flex-wrap items-center gap-1.5 rounded-md border border-border bg-muted/40 px-2.5 py-1 text-xs"
-                      >
-                        <span className="font-medium text-foreground">{r.fieldName}:</span>
-                        <span className="text-muted-foreground">
-                          {t('customFields.rollupSum')}{' '}
-                          <span className="font-medium tabular-nums text-foreground">
-                            {formatCustomFieldMoneyDisplay(r.sum, r.currencyCode)}
-                          </span>
-                        </span>
-                        <span className="text-muted-foreground" aria-hidden="true">
-                          ·
-                        </span>
-                        <span className="text-muted-foreground">
-                          {t('customFields.rollupAvg')}{' '}
-                          <span className="font-medium tabular-nums text-foreground">
-                            {formatCustomFieldMoneyDisplay(r.avg, r.currencyCode)}
-                          </span>
-                        </span>
-                        <span className="text-muted-foreground">
-                          ({t('customFields.rollupCount', { count: String(r.count) })})
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                {activeCustomFields.length > 0 && (
-                  <div className="flex items-center gap-1.5">
-                    <Label htmlFor="project-custom-field-sort" className="sr-only">
-                      {t('customFields.sortLabel')}
-                    </Label>
-                    <NativeSelect
-                      id="project-custom-field-sort"
-                      data-testid="project-custom-field-sort"
-                      aria-label={t('customFields.sortLabel')}
-                      value={sortByCustomFieldId}
-                      onChange={(e) => {
-                        const nextId = e.target.value;
-                        setSortByCustomFieldId(nextId);
-                        if (nextId) {
-                          setSort(null);
-                        } else {
-                          setSortDirection('asc');
-                        }
-                      }}
-                      className="w-44 text-xs [&>select]:min-h-11 sm:[&>select]:min-h-8"
-                    >
-                      <NativeSelectOption value="">{t('customFields.sortDefault')}</NativeSelectOption>
-                      {activeCustomFields.map((field) => (
-                        <NativeSelectOption key={field.id} value={field.id}>
-                          {field.name}
-                        </NativeSelectOption>
-                      ))}
-                    </NativeSelect>
-                    {sortByCustomFieldId && (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        data-testid="project-custom-field-sort-direction"
-                        onClick={() => setSortDirection((prev) => (prev === 'asc' ? 'desc' : 'asc'))}
-                        className="min-h-11 gap-1 px-2.5 text-xs sm:min-h-8"
-                      >
-                        <ProjectIcon
-                          name={sortDirection === 'asc' ? 'arrowUp' : 'arrowDown'}
-                          className="size-3.5"
-                          aria-hidden="true"
-                        />
-                        <span>
-                          {sortDirection === 'asc' ? t('customFields.sortAsc') : t('customFields.sortDesc')}
-                        </span>
-                      </Button>
-                    )}
-                  </div>
-                )}
-
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={tasks.length === 0}
-                  onClick={handleExportCsv}
-                  data-testid="project-export-csv-button"
-                  className="min-h-11 gap-1.5 px-2.5 text-xs sm:min-h-8"
-                >
-                  <ProjectIcon name="download" className="size-3.5" aria-hidden="true" />
-                  <span>{t('customFields.exportCsvBtn')}</span>
-                </Button>
-              </div>
-            </div>
-          )}
-
           {boardQuery.error && <ErrorText>{errorMessage(boardQuery.error)}</ErrorText>}
           {moveError !== null && <ErrorText>{errorMessage(moveError)}</ErrorText>}
           {createTask.error && <ErrorText>{errorMessage(createTask.error)}</ErrorText>}
@@ -3661,6 +3698,7 @@ export function ProjectDetailView({
               cycles={cyclesQuery.data?.cycles ?? []}
               customFields={board.customFields ?? []}
               displayPrefs={displayPrefs}
+              hideTopBar={true}
               canEdit={project.canWrite && project.status !== 'archived'}
               includeCancelled={effectiveIncludeCancelled}
               creatingTask={createTask.isPending}
@@ -3737,8 +3775,23 @@ export function ProjectDetailView({
             issueTemplates={board.issueTemplates ?? []}
             customFields={board.customFields ?? []}
             displayPrefs={displayPrefs}
+            isFiltered={boardFiltered}
+            onOpenAddTask={
+              project.canWrite && project.status !== 'archived' ? () => setQuickAddOpen(true) : undefined
+            }
+            onOpenVyPropose={
+              project.canWrite && project.status !== 'archived' ? () => setProposeSourceOpen(true) : undefined
+            }
+            onOpenFromTemplate={
+              project.canWrite && project.status !== 'archived'
+                ? () => {
+                    if ((board.issueTemplates?.length ?? 0) > 0) setCreateFromTemplateOpen(true);
+                    else setIssueTemplatesOpen(true);
+                  }
+                : undefined
+            }
             onShowEmptyCols={() => displayPrefsActions.setShowEmptyCols(true)}
-            canEdit={project.canWrite}
+            canEdit={project.canWrite && project.status !== 'archived'}
             includeCancelled={effectiveIncludeCancelled}
             creatingTask={createTask.isPending}
             customSortActive={sort !== null || sortByCustomFieldId !== ''}
@@ -3751,7 +3804,9 @@ export function ProjectDetailView({
             visibleTaskIdsRef={visibleTaskIdsRef}
             columnMoveRequest={columnMoveRequest}
             onColumnMoveHandled={() => setColumnMoveRequest(null)}
-            onToggleTaskSelect={project.canWrite ? handleToggleTaskSelect : undefined}
+            onToggleTaskSelect={
+              project.canWrite && project.status !== 'archived' ? handleToggleTaskSelect : undefined
+            }
             onSetTaskPoints={(taskId, storyPoints) => {
               setTaskPoints.mutate({
                 projectId: project.id,
@@ -3800,10 +3855,12 @@ export function ProjectDetailView({
                 },
               );
             }}
-            onUpdateTaskGroupFields={project.canWrite ? handleUpdateTaskGroupFields : undefined}
+            onUpdateTaskGroupFields={
+              project.canWrite && project.status !== 'archived' ? handleUpdateTaskGroupFields : undefined
+            }
             onCreateTask={handleBoardCreateTask}
             onQuickVyTask={
-              project.canWrite
+              project.canWrite && project.status !== 'archived'
                 ? (task) => {
                     setEditingTaskInitialSection('vy');
                     setEditingTask(task);
@@ -3845,6 +3902,169 @@ export function ProjectDetailView({
       )}
 
       </div>
+
+      <Sheet open={infoDrawerOpen} onOpenChange={setInfoDrawerOpen}>
+        <SheetContent
+          side="right"
+          showCloseButton={false}
+          closeLabel={tc('close')}
+          data-testid="project-info-drawer"
+          className="w-full sm:max-w-md"
+        >
+          <SheetHeader className="relative">
+            <SheetTitle>{t('inspector.title')}</SheetTitle>
+            <SheetDescription>{t('inspector.description')}</SheetDescription>
+            <SheetClose
+              aria-label={tc('close')}
+              data-testid="project-info-drawer-close"
+              render={
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  className="absolute top-3 right-3 min-h-11 min-w-11 md:min-h-8 md:min-w-8"
+                />
+              }
+            >
+              <NavIcon name="close" className="size-4" />
+            </SheetClose>
+          </SheetHeader>
+          <SheetBody className="space-y-5">
+            <section className="space-y-2.5" aria-labelledby="project-inspector-overview-heading">
+              <div className="flex items-center justify-between gap-2">
+                <h3
+                  id="project-inspector-overview-heading"
+                  className="text-xs font-semibold tracking-wide text-muted-foreground uppercase"
+                >
+                  {t('inspector.overviewHeading')}
+                </h3>
+                <div className="flex items-center gap-1.5">
+                  <Badge variant={projectStatusVariant(project.status)} className="h-5 px-1.5 text-xs">
+                    {t(`status.${project.status}`)}
+                  </Badge>
+                  {project.visibility === 'private' && (
+                    <Badge variant="secondary" className="h-5 gap-1 px-1.5 text-xs">
+                      <VisibilityIcon shared={false} className="size-3" />
+                      {t('visibility.privateBadge')}
+                    </Badge>
+                  )}
+                </div>
+              </div>
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                {project.description?.trim() ? project.description : t('inspector.noDescription')}
+              </p>
+              <div className="space-y-1.5 rounded-lg border border-border bg-muted/25 p-3">
+                <div className="flex items-center justify-between gap-2 text-xs tabular-nums">
+                  <span className="font-medium text-foreground">
+                    {t('detail.progressLabel', {
+                      done: String(doneCount),
+                      total: String(totalTaskCount),
+                      pct: String(pct),
+                    })}
+                  </span>
+                </div>
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted" aria-hidden="true">
+                  <div
+                    className={`h-full rounded-full transition-all ${pct === 100 && totalTaskCount > 0 ? 'bg-success' : 'bg-primary'}`}
+                    style={{ width: `${pct}%` }}
+                  />
+                </div>
+                <p className="text-xs tabular-nums text-muted-foreground" data-testid="project-detail-members-pill">
+                  {t('card.membersCount', { count: String(projectMemberCount) })} ·{' '}
+                  {project.ownerName ? t('card.owner', { name: project.ownerName }) : t('card.noOwner')}
+                </p>
+              </div>
+            </section>
+
+            <section className="space-y-2" aria-labelledby="project-inspector-budget-heading">
+              <h3
+                id="project-inspector-budget-heading"
+                className="text-xs font-semibold tracking-wide text-muted-foreground uppercase"
+              >
+                {t('inspector.budgetHeading')}
+              </h3>
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card p-3">
+                {project.budgetSummary?.hasBudget ? (
+                  <ProjectBudgetPill
+                    summary={project.budgetSummary}
+                    onClick={() => {
+                      setInfoDrawerOpen(false);
+                      handleViewChange('time');
+                    }}
+                  />
+                ) : (
+                  <span className="text-xs text-muted-foreground">{t('inspector.budgetUnsetHint')}</span>
+                )}
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="min-h-11 text-xs md:min-h-7"
+                  data-testid="project-inspector-open-time-btn"
+                  onClick={() => {
+                    setInfoDrawerOpen(false);
+                    handleViewChange('time');
+                  }}
+                >
+                  <ProjectIcon name="clock" className="size-3.5" />
+                  <span>{t('inspector.budgetOpenTimeBtn')}</span>
+                </Button>
+              </div>
+            </section>
+
+            {board.goalsEnabled === true && (
+              <section className="space-y-2" aria-labelledby="project-inspector-goals-heading">
+                <h3
+                  id="project-inspector-goals-heading"
+                  className="text-xs font-semibold tracking-wide text-muted-foreground uppercase"
+                >
+                  {t('inspector.goalsHeading')}
+                </h3>
+                <ProjectHeaderGoalAlignment
+                  projectId={project.id}
+                  alignedGoals={project.goals ?? []}
+                  goalsEnabled={true}
+                  canManage={project.canManage && project.status !== 'archived'}
+                />
+              </section>
+            )}
+
+            <ProjectMeetingsCard projectId={project.id} />
+
+            {githubEnabled && (
+              <section className="space-y-2" aria-labelledby="project-inspector-links-heading">
+                <h3
+                  id="project-inspector-links-heading"
+                  className="text-xs font-semibold tracking-wide text-muted-foreground uppercase"
+                >
+                  {t('inspector.linksHeading')}
+                </h3>
+                <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card p-3">
+                  {canConfigureGithub ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setInfoDrawerOpen(false);
+                        setGithubOpen(true);
+                      }}
+                      className="inline-flex min-h-11 items-center gap-1 rounded-full border border-border px-2.5 text-xs font-medium text-foreground hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7"
+                      data-testid="project-github-active-pill"
+                    >
+                      <ProjectIcon name="link" className="size-3" />
+                      <span>{project.taskKeyPrefix ?? t('github.detailActivePill')}</span>
+                    </button>
+                  ) : (
+                    <Badge variant="outline" className="h-6 gap-1 px-2 text-xs" data-testid="project-github-active-pill">
+                      <ProjectIcon name="link" className="size-3" />
+                      <span>{project.taskKeyPrefix ?? t('github.detailActivePill')}</span>
+                    </Badge>
+                  )}
+                </div>
+              </section>
+            )}
+          </SheetBody>
+        </SheetContent>
+      </Sheet>
 
       <ProjectNavCustomizeDialog open={customizeNavOpen} onOpenChange={setCustomizeNavOpen} />
 

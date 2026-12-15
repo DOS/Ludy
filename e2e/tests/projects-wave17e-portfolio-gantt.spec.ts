@@ -115,7 +115,9 @@ test('Wave 17E Portfolio Table + Roadmap Gantt + @Vy Monday Executive Brief + 36
   const projectAId = await createProjectFromList(page, slug, projectAName);
 
   // Add a dated milestone on Project A so the Multi-Project Gantt renders a milestone diamond.
-  await page.getByTestId('project-milestones-button').first().click();
+  await page.getByTestId('project-tabs-more-trigger').click();
+  await expect(page.getByTestId('project-milestones-button')).toBeVisible();
+  await page.getByTestId('project-milestones-button').click();
   const msDialog = page.getByTestId('project-milestones-dialog');
   await waitOpacitySettled(msDialog);
   await msDialog.getByTestId('project-milestone-name-input').fill(milestoneName);
