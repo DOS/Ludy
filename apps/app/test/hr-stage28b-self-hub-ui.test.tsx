@@ -1,0 +1,712 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Unit, SSR, mounted DOM interaction, a11y, and VI/EN i18n parity tests for Stage 28B S28B-2
+// Unified /hr/my Self-Service Hub UI panel (#8930).
+import { QueryClientProvider } from '@tanstack/react-query';
+import { act, type ReactNode } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type {
+  HrSelfHubAiStatusResult,
+  HrSelfHubReadResult,
+  HrSelfPayslipVarianceExplainInput,
+  HrSelfPayslipVarianceExplainResult,
+  HrSelfProfile,
+} from '@ludy/kernel-contract';
+import { en as enMessages } from '../src/i18n/messages/en.ts';
+import { vi as viMessages } from '../src/i18n/messages/vi.ts';
+import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
+
+const testState = vi.hoisted(() => ({
+  queryClient: null as unknown as import('@tanstack/react-query').QueryClient,
+  readHubCalls: [] as Array<{ taxYear?: number }>,
+  readHubImpl: null as null | ((input: { taxYear?: number }) => Promise<HrSelfHubReadResult>),
+  aiStatusImpl: null as null | (() => Promise<HrSelfHubAiStatusResult>),
+  explainCalls: [] as HrSelfPayslipVarianceExplainInput[],
+  explainImpl: null as
+    | null
+    | ((input: HrSelfPayslipVarianceExplainInput) => Promise<HrSelfPayslipVarianceExplainResult>),
+}));
+
+vi.mock('@tanstack/react-router', () => ({
+  useParams: () => ({ slug: 'demo-org' }),
+  Link: ({ children, to, ...rest }: Record<string, unknown>) => (
+    <a href={String(to ?? '')} {...rest}>
+      {children as never}
+    </a>
+  ),
+}));
+
+vi.mock('../src/lib/api.ts', async () => {
+  const { QueryClient: QC } = await import('@tanstack/react-query');
+  testState.queryClient = new QC({
+    defaultOptions: {
+      queries: { retry: false, retryOnMount: false },
+      mutations: { retry: false },
+    },
+  });
+  const node = (path: string[]): unknown =>
+    new Proxy(() => undefined, {
+      get: (_t, prop: string) => {
+        if (prop === 'queryOptions') {
+          return (opts?: { input?: unknown }) => {
+            const joined = path.join('.');
+            if (joined === 'hr.self.hub.read') {
+              const input = (opts?.input ?? {}) as { taxYear?: number };
+              return {
+                queryKey: [...path, input],
+                queryFn: async () => {
+                  testState.readHubCalls.push(input);
+                  if (!testState.readHubImpl) {
+                    throw new Error('readHubImpl not configured');
+                  }
+                  return testState.readHubImpl(input);
+                },
+              };
+            }
+            if (joined === 'hr.self.hub.aiStatus') {
+              return {
+                queryKey: [...path, opts?.input ?? {}],
+                queryFn: async () => {
+                  if (testState.aiStatusImpl) return testState.aiStatusImpl();
+                  return { aiStopped: false, aiBudgetSpent: false };
+                },
+              };
+            }
+            return {
+              queryKey: [...path, opts?.input ?? {}],
+              queryFn: () => Promise.reject(new Error(`not fetched: ${joined}`)),
+            };
+          };
+        }
+        if (prop === 'key') return () => path;
+        return node([...path, prop]);
+      },
+    });
+  return {
+    orpc: node([]),
+    client: {
+      hr: {
+        self: {
+          hub: {
+            explainVariance: async (input: HrSelfPayslipVarianceExplainInput) => {
+              testState.explainCalls.push(input);
+              if (!testState.explainImpl) {
+                throw new Error('explainImpl not configured');
+              }
+              return testState.explainImpl(input);
+            },
+          },
+        },
+      },
+    },
+    getCurrentOrg: () => 'demo-org',
+    queryClient: testState.queryClient,
+    errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)),
+    isStepUpRequired: () => false,
+  };
+});
+
+// Bootstrap scoped DOM once before importing react-dom/client so React 19 registers select/change events on FakeDomNode.
+const bootstrapDom = createScopedDomHarness();
+bootstrapDom.installScopedDom();
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
+(globalThis.document as unknown as Record<string, unknown>).onchange = null;
+const { createRoot } = await import('react-dom/client');
+await bootstrapDom.teardownScopedDom();
+
+const {
+  HrSelfServiceHubPanel,
+  buildTaxYearOptions,
+  formatSignedDelta,
+  formatSignedPct,
+} = await import('../src/components/hr/HrSelfServiceHubPanel.tsx');
+const { HrSelfServicePage } = await import('../src/routes/hr-my.tsx');
+const { I18nProvider } = await import('../src/i18n/provider.tsx');
+const { setActiveLocale } = await import('../src/i18n/runtime.ts');
+const { formatMoney } = await import('../src/lib/format.ts');
+
+const valueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
+
+function clickNode(node: FakeDomNode): void {
+  node.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+}
+
+function setSelectValue(node: FakeDomNode, nextValue: string): void {
+  valueSetter.call(node, nextValue);
+  node.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+}
+
+async function waitUntil(
+  predicate: () => boolean,
+  label: string,
+  maxAttempts = 50,
+): Promise<void> {
+  for (let i = 0; i < maxAttempts; i += 1) {
+    if (predicate()) return;
+    await act(async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 2));
+    });
+  }
+  throw new Error(`Timed out waiting for: ${label}`);
+}
+
+const LINE_CURR = '00000000-0000-7000-8000-000000008931';
+const LINE_PREV = '00000000-0000-7000-8000-000000008932';
+const RUN_CURR = '00000000-0000-7000-8000-000000008933';
+const RUN_PREV = '00000000-0000-7000-8000-000000008934';
+const OB_ID = '00000000-0000-7000-8000-000000008935';
+
+function sampleHubData(overrides: Partial<HrSelfHubReadResult> = {}): HrSelfHubReadResult {
+  return {
+    linked: true,
+    taxYear: 2026,
+    asOf: '2026-12-15',
+    payslipVariance: {
+      hasComparison: true,
+      current: {
+        lineId: LINE_CURR,
+        runId: RUN_CURR,
+        month: '2026-11',
+        gross: '23000000.00',
+        baseWage: '18000000.00',
+        allowances: '1500000.00',
+        overtimeAndNight: '2000000.00',
+        bonusAndRetro: '1500000.00',
+        employeeInsurance: '1890000.00',
+        pit: '610000.00',
+        deductions: '0.00',
+        expenseReimbursement: '500000.00',
+        net: '21000000.00',
+      },
+      previous: {
+        lineId: LINE_PREV,
+        runId: RUN_PREV,
+        month: '2026-10',
+        gross: '20000000.00',
+        baseWage: '18000000.00',
+        allowances: '1500000.00',
+        overtimeAndNight: '500000.00',
+        bonusAndRetro: '0.00',
+        employeeInsurance: '1890000.00',
+        pit: '410000.00',
+        deductions: '200000.00',
+        expenseReimbursement: '0.00',
+        net: '17500000.00',
+      },
+      deltas: {
+        gross: '3000000.00',
+        baseWage: '0.00',
+        allowances: '0.00',
+        overtimeAndNight: '1500000.00',
+        bonusAndRetro: '1500000.00',
+        employeeInsurance: '0.00',
+        pit: '200000.00',
+        deductions: '-200000.00',
+        expenseReimbursement: '500000.00',
+        net: '3500000.00',
+      },
+      direction: 'up',
+      netChangePct: '20.0',
+      grossChangePct: '15.0',
+      drivers: ['overtime_changed', 'bonus_retro_changed', 'pit_changed'],
+      unconfirmedCount: 1,
+      disputedCount: 0,
+    },
+    pitSummary: {
+      taxYear: 2026,
+      approvedMonthsCount: 11,
+      grossYtd: '225000000.00',
+      employeeInsuranceYtd: '20790000.00',
+      taxableIncomeYtd: '204210000.00',
+      pitWithheldYtd: '5200000.00',
+      netYtd: '199010000.00',
+      eligibilityStatus: 'eligible',
+      authorizationStatus: 'pending_employee',
+      singleIncomeAttested: false,
+      continuous12m: true,
+      certificate03Issued: true,
+      certificate03Ref: '03TNCN-2026-0042',
+      electronicCertificateNote:
+        'Chứng từ khấu trừ thuế TNCN điện tử mẫu 03/TNCN (Nghị định 70/2025/NĐ-CP) do đơn vị chi trả phát hành trên hệ thống chứng từ thuế điện tử.',
+      notSentNotice: 'Chưa nộp cơ quan thuế.',
+    },
+    onboardingProfile: {
+      hasNationalId: true,
+      hasTaxCode: true,
+      hasInsuranceNumber: false,
+      hasBankAccount: true,
+      latestOnboarding: {
+        id: OB_ID,
+        status: 'pending',
+        contactConfirmed: true,
+        idConfirmed: true,
+        bankConfirmed: true,
+        handbookConfirmed: false,
+        createdAt: '2026-01-10T03:00:00.000Z',
+      },
+      mandatoryDocuments: {
+        totalRequired: 4,
+        verifiedCount: 2,
+        pendingCount: 1,
+        expiredCount: 0,
+        missingKinds: ['health_check'],
+      },
+      pendingProfileChangeCount: 1,
+      latestProfileChangeStatus: 'pending',
+      pendingLetterRequestCount: 0,
+      latestLetterRequestStatus: null,
+      pendingPolicyCount: 1,
+    },
+    readiness: {
+      scorePct: 64,
+      pendingActionCount: 5,
+      actionItems: [
+        {
+          kind: 'unconfirmed_payslips',
+          severity: 'medium',
+          count: 1,
+          targetTab: 'pay',
+          targetAnchor: '#hr-my-payslips',
+        },
+        {
+          kind: 'pit_authorization_pending',
+          severity: 'high',
+          count: 1,
+          targetTab: 'pay',
+          targetAnchor: '#hr-my-pit',
+        },
+        {
+          kind: 'mandatory_documents_missing',
+          severity: 'high',
+          count: 1,
+          targetTab: 'profile',
+          targetAnchor: '#hr-my-documents',
+        },
+        {
+          kind: 'pending_policies',
+          severity: 'medium',
+          count: 1,
+          targetTab: 'profile',
+          targetAnchor: '#hr-my-policies',
+        },
+        {
+          kind: 'pending_profile_changes',
+          severity: 'info',
+          count: 1,
+          targetTab: 'profile',
+          targetAnchor: '#hr-my-profile-letters',
+        },
+      ],
+    },
+    ...overrides,
+  };
+}
+
+function sampleExplain(
+  overrides: Partial<HrSelfPayslipVarianceExplainResult> = {},
+): HrSelfPayslipVarianceExplainResult {
+  return {
+    ai: 'used',
+    tainted: true,
+    linked: true,
+    taxYear: 2026,
+    hasComparison: true,
+    currentMonth: '2026-11',
+    previousMonth: '2026-10',
+    direction: 'up',
+    netChangePct: '20.0',
+    grossChangePct: '15.0',
+    drivers: ['overtime_changed', 'bonus_retro_changed'],
+    summary: 'Thực lĩnh kỳ 2026-11 tăng 20.0% so với 2026-10 chủ yếu do tăng ca và thưởng.',
+    highlights: ['Tăng ca & làm đêm tăng so với kỳ trước.', 'Thưởng / truy lĩnh tăng thêm.'],
+    nextActions: ['Kiểm tra lại số giờ tăng ca và bấm xác nhận phiếu lương kỳ 2026-11.'],
+    deterministicSummary:
+      'Bản chuẩn xác: thực lĩnh kỳ 2026-11 tăng 20.0% so với 2026-10 do tăng ca và thưởng.',
+    ...overrides,
+  };
+}
+
+function renderSsr(node: ReactNode, locale: 'vi' | 'en' = 'vi'): string {
+  setActiveLocale(locale);
+  return renderToStaticMarkup(
+    <QueryClientProvider client={testState.queryClient}>
+      <I18nProvider>{node}</I18nProvider>
+    </QueryClientProvider>,
+  );
+}
+
+function collectLeafKeys(obj: unknown, prefix = ''): string[] {
+  if (!obj || typeof obj !== 'object') return [prefix];
+  const out: string[] = [];
+  for (const [k, v] of Object.entries(obj)) {
+    const key = prefix ? `${prefix}.${k}` : k;
+    if (typeof v === 'string') out.push(key);
+    else out.push(...collectLeafKeys(v, key));
+  }
+  return out.sort();
+}
+
+function collectLeafValues(obj: unknown): string[] {
+  if (typeof obj === 'string') return [obj];
+  if (!obj || typeof obj !== 'object') return [];
+  const out: string[] = [];
+  for (const v of Object.values(obj)) {
+    out.push(...collectLeafValues(v));
+  }
+  return out;
+}
+
+describe('HR Stage 28B S28B-2 Self-Service Hub UI (#8930)', () => {
+  const domHarness = createScopedDomHarness();
+
+  beforeEach(() => {
+    setActiveLocale('vi');
+    testState.queryClient.clear();
+    testState.readHubCalls = [];
+    testState.readHubImpl = null;
+    testState.aiStatusImpl = null;
+    testState.explainCalls = [];
+    testState.explainImpl = null;
+  });
+
+  afterEach(async () => {
+    await domHarness.teardownScopedDom();
+    testState.queryClient.clear();
+  });
+
+  it('formats signed VND deltas, percentages, and tax year options with decimal precision', () => {
+    const fmt = (v: string, c: string) => formatMoney(v, 'vi', c);
+    expect(formatSignedDelta('3500000.00', fmt)).toMatch(/^\+3\.500\.000/);
+    expect(formatSignedDelta('-1200000.00', fmt)).toMatch(/^-1\.200\.000/);
+    expect(formatSignedDelta('0.00', fmt)).toMatch(/^0/);
+    expect(formatSignedPct('20.0')).toBe('+20.0%');
+    expect(formatSignedPct('-6.8')).toBe('-6.8%');
+    expect(formatSignedPct('0.0')).toBe('0.0%');
+    expect(formatSignedPct(null)).toBeNull();
+    expect(buildTaxYearOptions(2026)).toEqual([2026, 2025, 2024]);
+  });
+
+  it('renders all 4 Hub pillars with WCAG roles, 03/TNCN ref, presence-only badges, and zero em dashes', () => {
+    const html = renderSsr(
+      <HrSelfServiceHubPanel
+        linked
+        onJumpToSection={() => undefined}
+        dataOverride={sampleHubData()}
+        initialExplainOverride={sampleExplain()}
+      />,
+      'vi',
+    );
+
+    expect(html).toContain('data-testid="hr-self-service-hub-panel"');
+    expect(html).toContain('data-testid="hr-self-hub-readiness"');
+    expect(html).toContain('role="progressbar"');
+    expect(html).toContain('aria-valuenow="64"');
+    expect(html).toContain('aria-valuemin="0"');
+    expect(html).toContain('aria-valuemax="100"');
+    expect(html).toContain('data-testid="hr-self-hub-action-unconfirmed_payslips"');
+    expect(html).toContain('data-testid="hr-self-hub-action-pit_authorization_pending"');
+    expect(html).toContain('data-testid="hr-self-hub-action-mandatory_documents_missing"');
+    expect(html).toContain('data-testid="hr-self-hub-variance"');
+    expect(html).toContain('data-testid="hr-self-hub-variance-pct"');
+    expect(html).toContain('+20.0%');
+    expect(html).toContain('aria-expanded="false"');
+    expect(html).toContain('data-testid="hr-self-hub-variance-toggle"');
+    expect(html).toContain('data-testid="hr-self-hub-ly-explain"');
+    expect(html).toContain('data-testid="hr-self-hub-privacy-badge"');
+    expect(html).toContain('data-testid="hr-self-hub-ly-result"');
+    expect(html).toContain('data-testid="hr-self-hub-pit"');
+    expect(html).toContain('data-testid="hr-self-hub-tax-year"');
+    expect(html).toContain('03TNCN-2026-0042');
+    expect(html).toContain('data-testid="hr-self-hub-profile"');
+    expect(html).toContain('data-testid="hr-self-hub-presence-cccd"');
+    expect(html).toContain('data-testid="hr-self-hub-presence-mst"');
+    expect(html).toContain('data-testid="hr-self-hub-presence-bhxh"');
+    expect(html).toContain('data-testid="hr-self-hub-presence-bank"');
+    expect(html).toContain('min-h-11');
+    expect(html).not.toMatch(/[\u2013\u2014]/);
+  });
+
+  it('renders negative MoM variance, first-month, no-payslips, pending 03/TNCN, AI-off fallback, and unlinked states', () => {
+    const negativeData = sampleHubData({
+      payslipVariance: {
+        ...sampleHubData().payslipVariance!,
+        direction: 'down',
+        netChangePct: '-6.8',
+        deltas: {
+          ...sampleHubData().payslipVariance!.deltas!,
+          net: '-1200000.00',
+          gross: '-1000000.00',
+        },
+      },
+      pitSummary: {
+        ...sampleHubData().pitSummary!,
+        certificate03Issued: false,
+        certificate03Ref: null,
+        authorizationStatus: null,
+      },
+      readiness: {
+        scorePct: 100,
+        pendingActionCount: 0,
+        actionItems: [],
+      },
+    });
+
+    const negativeHtml = renderSsr(
+      <HrSelfServiceHubPanel
+        linked
+        onJumpToSection={() => undefined}
+        dataOverride={negativeData}
+        aiStatusOverride={{ aiStopped: true, aiBudgetSpent: false }}
+        initialExplainOverride={sampleExplain({ ai: 'off' })}
+      />,
+      'vi',
+    );
+    expect(negativeHtml).toContain('-6.8%');
+    expect(negativeHtml).toContain('data-testid="hr-self-hub-all-clear"');
+    expect(negativeHtml).toContain('data-testid="hr-self-hub-ai-status-notice"');
+    expect(negativeHtml).toContain('data-testid="hr-self-hub-ly-fallback-banner"');
+    expect(negativeHtml).toContain('03/TNCN chưa phát hành');
+
+    const firstMonthHtml = renderSsr(
+      <HrSelfServiceHubPanel
+        linked
+        onJumpToSection={() => undefined}
+        dataOverride={sampleHubData({
+          payslipVariance: {
+            hasComparison: false,
+            current: sampleHubData().payslipVariance!.current,
+            previous: null,
+            deltas: null,
+            direction: null,
+            netChangePct: null,
+            grossChangePct: null,
+            drivers: [],
+            unconfirmedCount: 0,
+            disputedCount: 0,
+          },
+        })}
+      />,
+      'en',
+    );
+    expect(firstMonthHtml).toContain('data-testid="hr-self-hub-variance-first-month"');
+    expect(firstMonthHtml).toContain('2026-11');
+
+    const noPayslipHtml = renderSsr(
+      <HrSelfServiceHubPanel
+        linked
+        onJumpToSection={() => undefined}
+        dataOverride={sampleHubData({
+          payslipVariance: {
+            hasComparison: false,
+            current: null,
+            previous: null,
+            deltas: null,
+            direction: null,
+            netChangePct: null,
+            grossChangePct: null,
+            drivers: [],
+            unconfirmedCount: 0,
+            disputedCount: 0,
+          },
+        })}
+      />,
+      'en',
+    );
+    expect(noPayslipHtml).toContain('data-testid="hr-self-hub-variance-empty"');
+
+    const unlinkedHtml = renderSsr(
+      <HrSelfServiceHubPanel linked={false} onJumpToSection={() => undefined} />,
+      'vi',
+    );
+    expect(unlinkedHtml).toContain('data-testid="hr-self-service-hub-unlinked"');
+    expect(unlinkedHtml).not.toContain('data-testid="hr-self-hub-readiness"');
+  });
+
+  it('mounts inside HrSelfServicePage overview tab and exposes all target section anchors on pay and profile tabs', () => {
+    const profile: HrSelfProfile = {
+      linked: true,
+      employeeId: '00000000-0000-7000-8000-000000008940',
+      displayName: 'Nguyễn Thị Lan',
+      legalEntityId: '00000000-0000-7000-8000-000000008941',
+      legalEntityName: 'Công ty TNHH Mẫu',
+      departmentId: null,
+      departmentName: 'Vận hành',
+      departmentManagerName: null,
+      jobTitle: 'Chuyên viên',
+      status: 'active',
+      hireDate: '2025-02-01',
+      endedOn: null,
+      managesDepartmentCount: 0,
+      managedDepartments: [],
+    };
+    testState.queryClient.setQueryData(['hr', 'self', 'profile', 'get', {}], profile);
+
+    const overviewHtml = renderSsr(<HrSelfServicePage initialTab="overview" />, 'vi');
+    expect(overviewHtml).toContain('data-testid="hr-self-service-hub-panel"');
+    expect(overviewHtml).toContain('data-testid="hr-my-stat-strip"');
+
+    const payHtml = renderSsr(<HrSelfServicePage initialTab="pay" />, 'vi');
+    expect(payHtml).toContain('id="hr-my-payslips"');
+    expect(payHtml).toContain('id="hr-my-pit"');
+
+    const profileHtml = renderSsr(<HrSelfServicePage initialTab="profile" />, 'vi');
+    expect(profileHtml).toContain('id="hr-my-onboarding"');
+    expect(profileHtml).toContain('id="hr-my-profile-letters"');
+    expect(profileHtml).toContain('id="hr-my-documents"');
+    expect(profileHtml).toContain('id="hr-my-policies"');
+  });
+
+  it('handles 1-click jump callbacks, breakdown toggle, Ly live/fallback/error states, and tax-year switching in mounted DOM', async () => {
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+
+    const jumps: Array<{ tab: 'pay' | 'profile'; anchor: string }> = [];
+    testState.readHubImpl = async (input) => {
+      const year = input.taxYear ?? 2026;
+      return sampleHubData({
+        taxYear: year,
+        pitSummary: {
+          ...sampleHubData().pitSummary!,
+          taxYear: year,
+          approvedMonthsCount: year === 2025 ? 12 : 11,
+          certificate03Ref: year === 2025 ? '03TNCN-2025-0099' : '03TNCN-2026-0042',
+        },
+      });
+    };
+    testState.aiStatusImpl = async () => ({ aiStopped: false, aiBudgetSpent: false });
+    testState.explainImpl = async () => sampleExplain({ ai: 'used' });
+
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={testState.queryClient}>
+          <I18nProvider>
+            <HrSelfServiceHubPanel
+              linked
+              onJumpToSection={(tab, anchor) => jumps.push({ tab, anchor })}
+            />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    await waitUntil(
+      () => container.querySelector('[data-testid="hr-self-hub-readiness"]') !== null,
+      'hub data loaded',
+    );
+
+    // 1. 1-click readiness and pillar jump callbacks
+    const unconfirmedBtn = container.querySelector(
+      '[data-testid="hr-self-hub-action-unconfirmed_payslips"]',
+    )!;
+    const docsActionBtn = container.querySelector(
+      '[data-testid="hr-self-hub-action-mandatory_documents_missing"]',
+    )!;
+    const pitJumpBtn = container.querySelector('[data-testid="hr-self-hub-jump-pit"]')!;
+    const profileLettersJumpBtn = container.querySelector(
+      '[data-testid="hr-self-hub-jump-profile-letters"]',
+    )!;
+
+    await act(async () => {
+      clickNode(unconfirmedBtn);
+      clickNode(docsActionBtn);
+      clickNode(pitJumpBtn);
+      clickNode(profileLettersJumpBtn);
+    });
+
+    expect(jumps).toEqual([
+      { tab: 'pay', anchor: '#hr-my-payslips' },
+      { tab: 'profile', anchor: '#hr-my-documents' },
+      { tab: 'pay', anchor: '#hr-my-pit' },
+      { tab: 'profile', anchor: '#hr-my-profile-letters' },
+    ]);
+
+    // 2. Expandable MoM breakdown toggle
+    const toggleBtn = container.querySelector('[data-testid="hr-self-hub-variance-toggle"]')!;
+    expect(toggleBtn.getAttribute('aria-expanded')).toBe('false');
+    expect(container.querySelector('[data-testid="hr-self-hub-variance-breakdown"]')).toBeNull();
+
+    await act(async () => {
+      clickNode(toggleBtn);
+    });
+    expect(toggleBtn.getAttribute('aria-expanded')).toBe('true');
+    expect(
+      container.querySelector('[data-testid="hr-self-hub-variance-row-baseWage"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-testid="hr-self-hub-variance-row-overtimeAndNight"]'),
+    ).not.toBeNull();
+    expect(container.querySelector('[data-testid="hr-self-hub-variance-row-net"]')).not.toBeNull();
+
+    await act(async () => {
+      clickNode(toggleBtn);
+    });
+    expect(toggleBtn.getAttribute('aria-expanded')).toBe('false');
+
+    // 3. Ly live explanation
+    const lyBtn = container.querySelector('[data-testid="hr-self-hub-ly-explain"]')!;
+    await act(async () => {
+      clickNode(lyBtn);
+    });
+    await waitUntil(
+      () => container.querySelector('[data-testid="hr-self-hub-ly-result"]') !== null,
+      'ly live explanation rendered',
+    );
+    expect(testState.explainCalls).toHaveLength(1);
+    expect(testState.explainCalls[0]).toMatchObject({ taxYear: 2026, lang: 'vi', withAi: true });
+    expect(container.querySelector('[data-testid="hr-self-hub-ly-fallback-banner"]')).toBeNull();
+
+    // 4. Ly AI-off deterministic fallback
+    testState.explainImpl = async () => sampleExplain({ ai: 'off' });
+    await act(async () => {
+      clickNode(lyBtn);
+    });
+    await waitUntil(
+      () => container.querySelector('[data-testid="hr-self-hub-ly-fallback-banner"]') !== null,
+      'ly AI-off fallback rendered',
+    );
+
+    // 5. Ly mutation error handling
+    testState.explainImpl = async () => {
+      throw new Error('Không thể kết nối máy chủ');
+    };
+    await act(async () => {
+      clickNode(lyBtn);
+    });
+    await waitUntil(
+      () => container.querySelector('[data-testid="hr-self-hub-ly-error"]') !== null,
+      'ly error rendered',
+    );
+    expect(container.querySelector('[data-testid="hr-self-hub-ly-error"]')!.textContent).toContain(
+      'Không thể kết nối máy chủ',
+    );
+
+    // 6. Tax-year selector triggers reload for 2025
+    const taxYearSelect = container.querySelector('[data-testid="hr-self-hub-tax-year"]')!;
+    await act(async () => {
+      setSelectValue(taxYearSelect, '2025');
+    });
+    await waitUntil(
+      () => container.textContent.includes('03TNCN-2025-0099'),
+      '2025 PIT summary reloaded',
+    );
+    expect(testState.readHubCalls.some((c) => c.taxYear === 2025)).toBe(true);
+  });
+
+  it('maintains full VI/EN i18n parity with zero em/en dashes, zero assistant wording, and placeholder coworker names', () => {
+    expect(collectLeafKeys(viMessages.hrMy.hub)).toEqual(collectLeafKeys(enMessages.hrMy.hub));
+
+    const values = [
+      ...collectLeafValues(viMessages.hrMy.hub),
+      ...collectLeafValues(enMessages.hrMy.hub),
+    ];
+    for (const s of values) {
+      expect(s).not.toMatch(/[\u2013\u2014<>]/);
+      expect(s.normalize('NFC')).not.toMatch(/assistant|trợ lý/i);
+      expect(s).not.toMatch(/(?<![\p{L}\p{N}_])(Vy|Ly)(?![\p{L}\p{N}_])/u);
+    }
+  });
+});
