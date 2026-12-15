@@ -66,6 +66,9 @@ export interface LudyEmailSchema {
   'ludy_email.consent_event': EmailConsentEventTable;
   'ludy_email.marketing_setting': EmailMarketingSettingTable;
   'ludy_email.sender_domain': EmailSenderDomainTable;
+  'ludy_email.sequence': EmailSequenceTable;
+  'ludy_email.sequence_enrollment': EmailSequenceEnrollmentTable;
+  'ludy_email.sequence_step': EmailSequenceStepTable;
   'ludy_email.signup_form': EmailSignupFormTable;
   'ludy_email.subscription': EmailSubscriptionTable;
   'ludy_email.template': EmailTemplateTable;
@@ -1388,6 +1391,7 @@ export interface EmailCampaignLinkTable {
   last_clicked_at: ColumnType<Date | null, Date | string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  ab_variant: ColumnType<string, string | undefined, NotGranted>;
 }
 
 /** ludy_email.campaign_recipient */
@@ -1403,6 +1407,8 @@ export interface EmailCampaignRecipientTable {
   sent_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  ab_variant: string | null;
+  ab_phase: ColumnType<string | null, string | null, NotGranted>;
 }
 
 /** ludy_email.campaign */
@@ -1437,6 +1443,16 @@ export interface EmailCampaignTable {
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   ai_grant_id: ColumnType<string | null, string | null, NotGranted>;
+  ab_enabled: Generated<boolean>;
+  ab_subject_b: string | null;
+  ab_preheader_b: string | null;
+  ab_split_percent: number | null;
+  ab_wait_hours: number | null;
+  ab_winner_metric: string | null;
+  ab_test_started_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  ab_winner: string | null;
+  ab_winner_decided_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  ab_winner_reason: string | null;
 }
 
 /** ludy_email.consent_event */
@@ -1499,6 +1515,57 @@ export interface EmailSenderDomainTable {
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   unavailable_since: ColumnType<Date | null, Date | string | null, Date | string | null>;
+}
+
+/** ludy_email.sequence_enrollment */
+export interface EmailSequenceEnrollmentTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  sequence_id: ColumnType<string, string, NotGranted>;
+  contact_point_id: ColumnType<string, string, NotGranted>;
+  status: Generated<string>;
+  current_step: Generated<number>;
+  next_send_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  enrolled_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  completed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  stopped_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_email.sequence_step */
+export interface EmailSequenceStepTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  sequence_id: ColumnType<string, string, NotGranted>;
+  step_order: number;
+  delay_hours: number;
+  locale: Generated<string>;
+  subject: string;
+  preheader: string | null;
+  blocks: ColumnType<unknown, string, string>;
+  content_hash: string;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_email.sequence */
+export interface EmailSequenceTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  name: string;
+  topic_id: string;
+  trigger_kind: Generated<string>;
+  status: Generated<string>;
+  stop_on_reply: Generated<boolean>;
+  stop_on_unsubscribe: Generated<boolean>;
+  approved_content_hash: string | null;
+  approved_by: string | null;
+  approved_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  ai_drafted: Generated<boolean>;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  updated_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_email.signup_form */

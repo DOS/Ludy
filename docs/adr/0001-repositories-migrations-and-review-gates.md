@@ -129,7 +129,7 @@ The merge bar is in `AGENTS.md` and holds on the pull request's final head:
 - a protected-path pull request carries the security review, the agent's or the session's own while #95 is pending;
 - the body has an `## Acceptance` section (what a user will see change, the evidence against each item of the issue, the review results, the risk left), and the pull request passed the acceptance gate: the coordinator's for protected paths and for the workers it started, the team lead's for its own and its subagents', otherwise the session's own.
 
-Before a pull request is opened, the author runs the Codex CLI review (`codex review --base origin/main`) and a fresh-context reviewer with the diff and the issue, and fixes what blocks. A documentation-only pull request skips them: the Docs check and CI are its gate.
+Before a pull request is opened, the author runs a fresh-context reviewer with the diff and the issue, and for high-risk / protected-path PRs, `dev -> main` promotions, and production/security/billing/release specs/ADRs/runbooks also runs a single pre-PR local Codex CLI review (`codex review -c model_reasoning_effort=xhigh --base origin/dev` or `--base origin/main` on `gpt-6.3-astra`) concurrently in parallel before fixing verified findings in one batch (normal non-protected PRs skip Codex CLI; post-PR fix rounds review deltas without re-running full-branch Codex CLI unless high-risk scope changes materially; if OpenAI Pro weekly quota is exhausted or the CLI is unavailable, disclose once in the PR and fall back immediately to fresh-context subagent review without loop-retrying). An ordinary documentation-only pull request skips both: `pnpm docs:check` and CI are its gate.
 
 The author merges its own pull request, squash, with the expected head SHA, and removes its worktree. It never merges, pushes to or takes over another session's pull request unless the owner names it. One task is one issue, one worktree under `.claude/worktrees/`, one branch and one pull request, and the claim comment on the issue is the lock between agents that share one GitHub account.
 
@@ -152,7 +152,7 @@ The pilot deploy lives in this repository on purpose ([`deploy.yml`](../../.gith
 - **Not built** (plan §10): the Cloud preview gate (G4), the CLA check, a lock for kernel migrations, zizmor, dependency review, Opengrep, the 800-line limit, the auto-close of old agent pull requests, the `db:new` and `db:retime` generators, the agent hooks under `tools/agent`, `.claude/agents` and `CODEOWNERS`.
 - **Pinned actions are a convention**, not a check (section 3).
 - **The local secret scan is partial** (section 1); CI scans the full history.
-- **Stale plan text.** Plan §10 describes "reviewed" as automated reviewers plus a fresh-context subagent plus G6. `AGENTS.md` is current: the Codex review and a fresh-context reviewer, with the review bots as extra readers that may be out of quota.
+- **Stale plan text.** Plan §10 describes "reviewed" as automated reviewers plus a fresh-context subagent plus G6. `AGENTS.md` is current: a fresh-context reviewer plus the single pre-PR `codex review` pass where scoped (high-risk / protected paths, `dev -> main` promotions, and production/security/billing/release docs), with the review bots as extra readers that may be out of quota.
 
 ## Evidence
 

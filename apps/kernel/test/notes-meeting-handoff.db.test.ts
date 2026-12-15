@@ -415,6 +415,38 @@ suite('Wave 14A Slice 1: AI Meeting Notes -> Note + Personal To-dos Handoff (#67
     expect(activeOtherNote.deletedAt).toBeNull();
   });
 
+  it('refuses a personal to-do for an action item that already became a team task (#8859)', async () => {
+    const meetingId = await seedMeeting('recorder', ['attendee'], { title: 'Họp có việc nhóm', visibility: 'org' });
+    const make = (title: string) =>
+      exec<{ itemId: string }>('recorder', 'meetings.action_item.create', { meetingId, title, who: '', whoUserId: null, when: '', whenDate: null, transcriptSeconds: null });
+    const open = await make('Việc chưa nhận');
+    const taken = await make('Việc đã thành việc nhóm');
+    await exec('recorder', 'meetings.result.publish', { meetingId, confirmed: true });
+    // The team task itself is Projects' business; here only the item's status matters, so flip it as accepting would.
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query('SET LOCAL session_replication_role = replica');
+      await c.query("UPDATE ludy_meetings.action_item SET status = 'accepted' WHERE org_id = $1 AND id = $2", [orgId, taken.itemId]);
+      await c.query('COMMIT');
+    });
+    const input = { meetingId, timeZone: 'Asia/Ho_Chi_Minh' };
+
+    await expect(saveMeetingActionItemsAsTodos(runtime, orgId, asUser('recorder'), { ...input, itemIds: [taken.itemId] })).rejects.toMatchObject({
+      code: 'ACTION_ITEM_ACCEPTED',
+      status: 409,
+    });
+    // One accepted item in a list refuses the whole call, and no to-do is left behind for the open one.
+    await expect(saveMeetingActionItemsAsTodos(runtime, orgId, asUser('recorder'), { ...input, itemIds: [open.itemId, taken.itemId] })).rejects.toMatchObject({
+      code: 'ACTION_ITEM_ACCEPTED',
+    });
+    const todosAfterRefusal = await sqlAdmin<{ n: string }>('SELECT count(*)::text AS n FROM ludy_notes.todo WHERE org_id = $1 AND source_meeting_id = $2', [orgId, meetingId]);
+    expect(todosAfterRefusal[0]!.n).toBe('0');
+
+    // The item with no team task still saves.
+    const saved = await saveMeetingActionItemsAsTodos(runtime, orgId, asUser('recorder'), { ...input, itemIds: [open.itemId] });
+    expect(saved.todos).toHaveLength(1);
+  });
+
   it('enforces DRAFT_NOT_REVIEWED, marks AI-derived action item todos as tainted, rejects cross-org/unauthorized callers, and supports HTTP RPC', async () => {
     const meetingId = await seedMeeting('recorder', ['attendee'], { title: 'Họp AI Vy', visibility: 'org' });
     const aiItemId = await seedAiDraftItem(meetingId, 'Gửi báo giá gói Pro từ Vy', { tainted: true, whenDate: '2026-12-20' });
@@ -896,6 +928,46 @@ suite('Wave 14A Slice 1: AI Meeting Notes -> Note + Personal To-dos Handoff (#67
     const stillActive = await query<Note>('recorder', 'notes.note.get', { noteId: promoted.noteId });
     expect(stillActive.sopStatus).toBe('active');
     expect(stillActive.reviewDueOn).toBe('2027-09-15');
+    expect(stillActive.verifiedBy).toBe(users.recorder);
+
+    // 2b. Refreshing a verified, active SOP from republished minutes drops it to needs-review (#8860): the new text is unreviewed, so draft and no verification.
+    const refreshAudits = async () =>
+      sqlAdmin<{ detail: Record<string, unknown> }>(
+        `SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'notes.note.refresh_from_meeting_summary' AND target_id = $2 ORDER BY occurred_at`,
+        [orgId, promoted.noteId],
+      );
+    await exec('recorder', 'meetings.summary.save', {
+      meetingId: orgMeetingId,
+      summary: 'Bản sửa: 4 bước xác nhận đơn hàng, thêm bước kiểm tra công nợ.',
+      decisions: ['Kiểm tra tồn kho và công nợ trước khi báo giá'],
+    });
+    await exec('recorder', 'meetings.result.publish', { meetingId: orgMeetingId, confirmed: true });
+    const sopRefreshed = await refreshMeetingSummaryNote(runtime, orgId, asUser('recorder'), { noteId: promoted.noteId });
+    const afterSopRefresh = await query<Note>('recorder', 'notes.note.get', { noteId: promoted.noteId });
+    expect(afterSopRefresh.body).toContain('thêm bước kiểm tra công nợ');
+    expect(afterSopRefresh.docKind).toBe('sop');
+    expect(afterSopRefresh.sopStatus).toBe('draft');
+    expect(afterSopRefresh.verifiedBy ?? null).toBeNull();
+    expect(afterSopRefresh.verifiedAt ?? null).toBeNull();
+    expect(afterSopRefresh.tainted).toBe(true);
+    expect(afterSopRefresh.reviewDueOn).toBe('2027-09-15');
+    expect(afterSopRefresh.revision).toBe(sopRefreshed.revision);
+    const sopVersions = await query<NoteVersion[]>('recorder', 'notes.note.versions', { noteId: promoted.noteId });
+    expect(sopVersions.some((v) => v.body.includes('Thống nhất 3 bước xác nhận đơn hàng'))).toBe(true);
+    const refreshAudit = (await refreshAudits()).at(-1)!.detail;
+    expect(refreshAudit).toMatchObject({ needsReview: true, refreshedFromMeeting: true });
+    expect(refreshAudit.changed).toEqual(expect.arrayContaining(['sopStatus', 'verifiedBy', 'verifiedAt']));
+    // Unchanged minutes change nothing, so a re-verified SOP stays verified.
+    const reverified = await exec<{ noteId: string; revision: number }>('recorder', 'notes.note.set_sop_status', {
+      noteId: promoted.noteId,
+      expectedRevision: afterSopRefresh.revision,
+      docKind: 'sop',
+      sopStatus: 'active',
+      reviewDueOn: '2027-09-15',
+    });
+    const sameAgain = await refreshMeetingSummaryNote(runtime, orgId, asUser('recorder'), { noteId: promoted.noteId });
+    expect(sameAgain.revision).toBe(reverified.revision);
+    expect((await query<Note>('recorder', 'notes.note.get', { noteId: promoted.noteId })).sopStatus).toBe('active');
 
     // 3. notes.note.from_meeting_procedure creates a private tainted Wave 18A SOP draft (#5888 + #8597).
     const procSaved = await exec<{ noteId: string; revision: number }>('recorder', 'notes.note.from_meeting_procedure', {
@@ -1013,5 +1085,251 @@ suite('Wave 14A Slice 1: AI Meeting Notes -> Note + Personal To-dos Handoff (#67
         calendarEventId: null,
       },
     ]);
+  });
+
+  it('erases a verified org-visible SOP, its version history and a procedure SOP on every delete path, and keeps the summary SOP on draft expiry (#8862)', async () => {
+    const SYSTEM = { type: 'system' as const, component: 'handoff-sop-erase-test' };
+    const seedSop = async (title: string) => {
+      const meetingId = await seedMeeting('recorder', ['attendee'], { title, visibility: 'org' });
+      await exec('recorder', 'meetings.summary.save', { meetingId, summary: `Bước một của ${title}.`, decisions: [] });
+      await exec('recorder', 'meetings.result.publish', { meetingId, confirmed: true });
+      const promoted = await saveMeetingSummaryAsNote(runtime, orgId, asUser('recorder'), {
+        meetingId,
+        includeHeldAt: true,
+        asSop: true,
+        reviewDueOn: '2027-09-15',
+      });
+      // Republished minutes refresh the note, which leaves a version snapshot behind.
+      await exec('recorder', 'meetings.summary.save', { meetingId, summary: `Bước một và bước hai của ${title}.`, decisions: [] });
+      await exec('recorder', 'meetings.result.publish', { meetingId, confirmed: true });
+      const refreshed = await refreshMeetingSummaryNote(runtime, orgId, asUser('recorder'), { noteId: promoted.noteId });
+      await exec('recorder', 'notes.note.set_sop_status', {
+        noteId: promoted.noteId,
+        expectedRevision: refreshed.revision,
+        docKind: 'sop',
+        sopStatus: 'active',
+        reviewDueOn: '2027-09-15',
+      });
+      const procedure = await exec<{ noteId: string }>('recorder', 'notes.note.from_meeting_procedure', {
+        meetingId,
+        runId: randomUUID(),
+        title: `Quy trình ${title}`,
+        body: '1. Kiểm tra (An, 00:10)\n2. Gửi báo giá (Bình, 00:45)',
+      });
+      const summary = await query<Note>('recorder', 'notes.note.get', { noteId: promoted.noteId });
+      expect(summary).toMatchObject({ visibility: 'org', docKind: 'sop', sopStatus: 'active' });
+      return { meetingId, summaryNoteId: promoted.noteId, procedureNoteId: procedure.noteId };
+    };
+    const noteRows = async (ids: string[]) =>
+      (await sqlAdmin<{ id: string }>(`SELECT id FROM ludy_notes.note WHERE org_id = $1 AND id = ANY($2::uuid[])`, [orgId, ids])).length;
+    const versionRows = async (noteId: string) =>
+      (await sqlAdmin<{ id: string }>(`SELECT id FROM ludy_notes.note_version WHERE org_id = $1 AND note_id = $2`, [orgId, noteId])).length;
+    const expectGone = async (sop: { summaryNoteId: string; procedureNoteId: string }) => {
+      expect(await noteRows([sop.summaryNoteId, sop.procedureNoteId])).toBe(0);
+      expect(await versionRows(sop.summaryNoteId)).toBe(0);
+    };
+
+    const byDelete = await seedSop('Xóa bởi người ghi SOP');
+    const byOwner = await seedSop('Xóa bởi chủ sở hữu SOP');
+    const byRedact = await seedSop('Ẩn thông tin SOP');
+    const byTextShred = await seedSop('Hết hạn văn bản SOP');
+    const byReplay = await seedSop('Shred replay SOP');
+    const byPdpl = await seedSop('Họp quy trình với sop.xoa@example.com');
+    const byDraft = await seedSop('Hết hạn bản nháp SOP');
+
+    for (const sop of [byDelete, byOwner, byRedact, byTextShred, byReplay, byPdpl, byDraft]) {
+      expect(await noteRows([sop.summaryNoteId, sop.procedureNoteId])).toBe(2);
+      expect(await versionRows(sop.summaryNoteId)).toBeGreaterThan(0);
+    }
+
+    // 1. The recorder deletes the meeting.
+    await exec('recorder', 'meetings.meeting.delete', { meetingId: byDelete.meetingId });
+    await expectGone(byDelete);
+
+    // 2. The owner deletes the meeting.
+    await runtime.execute('meetings.meeting.owner_delete', { meetingId: byOwner.meetingId }, { actor: asOwnerMfa(), orgId });
+    await expectGone(byOwner);
+
+    // 3. A redaction of the transcript.
+    await exec('recorder', 'meetings.transcript.draft_store', {
+      meetingId: byRedact.meetingId,
+      segments: [{ startSeconds: 0, endSeconds: 5, speakerLabel: 'An', text: 'Gọi 0912 345 678 để xác nhận.' }],
+    });
+    const candidates = await query<{ candidates: Array<{ surface: string; targetId: string; kind: string; startPos: number; version: string }> }>(
+      'recorder',
+      'meetings.transcript.redact_candidates',
+      { meetingId: byRedact.meetingId },
+    );
+    const segCandidate = candidates.candidates.find((c) => c.surface === 'transcript_segment.text')!;
+    await exec('recorder', 'meetings.transcript.redact', {
+      meetingId: byRedact.meetingId,
+      confirmed: true,
+      items: [{ surface: segCandidate.surface, targetId: segCandidate.targetId, decisionIndex: null, kind: segCandidate.kind, startPos: segCandidate.startPos, version: segCandidate.version }],
+    });
+    await expectGone(byRedact);
+
+    // 4. The retention shred of the text.
+    await sqlAdmin(`UPDATE ludy_meetings.meeting SET text_retention_date = current_date - 1 WHERE org_id = $1 AND id = $2`, [orgId, byTextShred.meetingId]);
+    const textShred = await worker.execute<{ applied: boolean }>('meetings.retention.shred', { meetingId: byTextShred.meetingId, kind: 'text' }, { actor: SYSTEM, orgId });
+    expect(textShred.applied).toBe(true);
+    await expectGone(byTextShred);
+
+    // 5. The archive replay shred.
+    const replayShred = await worker.execute<{ deleted: boolean }>('meetings.shred.replay', { meetingId: byReplay.meetingId }, { actor: SYSTEM, orgId });
+    expect(replayShred.deleted).toBe(true);
+    await expectGone(byReplay);
+
+    // 6. The personal data erase of a person named in the title.
+    await runtime.execute('kernel.personal_data.erase', { value: 'sop.xoa@example.com' }, { actor: asOwnerMfa(), orgId, idempotencyKey: randomUUID() });
+    await expectGone(byPdpl);
+
+    // 7. The draft transcript expiry is not an erasure of the minutes: the summary SOP and its version history stay.
+    //    The procedure SOP is drawn from the draft transcript, so it goes with it (#5888).
+    await exec('recorder', 'meetings.transcript.draft_store', {
+      meetingId: byDraft.meetingId,
+      segments: [{ startSeconds: 0, endSeconds: 5, speakerLabel: 'An', text: 'Nháp cũ.' }],
+    });
+    await sqlAdmin(`UPDATE ludy_meetings.transcript_segment SET created_at = now() - interval '31 days' WHERE org_id = $1 AND meeting_id = $2`, [orgId, byDraft.meetingId]);
+    const draftShred = await worker.execute<{ applied: boolean }>('meetings.retention.shred', { meetingId: byDraft.meetingId, kind: 'draft' }, { actor: SYSTEM, orgId });
+    expect(draftShred.applied).toBe(true);
+    expect(await noteRows([byDraft.summaryNoteId])).toBe(1);
+    expect(await noteRows([byDraft.procedureNoteId])).toBe(0);
+    expect(await versionRows(byDraft.summaryNoteId)).toBeGreaterThan(0);
+  });
+
+  it('cancels the calendar block of a timeboxed to-do when its meeting is deleted or shredded, and leaves other blocks alone (#8862)', async () => {
+    const SYSTEM = { type: 'system' as const, component: 'handoff-timebox-erase-test' };
+    const seedTimeboxed = async (title: string, dueTime: string) => {
+      const meetingId = await seedMeeting('recorder', ['attendee'], { title, visibility: 'attendees' });
+      await exec('recorder', 'meetings.summary.save', { meetingId, summary: `Tóm tắt ${title}`, decisions: [] });
+      const item = await exec<{ itemId: string }>('recorder', 'meetings.action_item.create', {
+        meetingId,
+        title: `Việc ${title}`,
+        who: 'Người dự',
+        whoUserId: users.attendee,
+        when: 'Thứ ba',
+        whenDate: '2027-06-08',
+        transcriptSeconds: null,
+      });
+      await exec('recorder', 'meetings.result.publish', { meetingId, confirmed: true });
+      const created = await saveMeetingActionItemsAsTodos(runtime, orgId, asUser('attendee'), {
+        meetingId,
+        itemIds: [item.itemId],
+        timeZone: 'Asia/Ho_Chi_Minh',
+      });
+      const todo = created.todos[0]!;
+      const scheduled = await exec<{ revision: number; calendarEventId: string }>('attendee', 'notes.todo.timeblock', {
+        todoId: todo.todoId,
+        revision: todo.revision,
+        dueOn: '2027-06-08',
+        dueTime,
+        durationMinutes: 30,
+        timeZone: 'Asia/Ho_Chi_Minh',
+      });
+      return { meetingId, todoId: todo.todoId, eventId: scheduled.calendarEventId };
+    };
+    const eventOf = async (eventId: string) =>
+      (
+        await sqlAdmin<{ status: string; cancelled_by: string | null; cancelled_at: Date | null }>(
+          `SELECT status, cancelled_by, cancelled_at FROM ludy_kernel.calendar_event WHERE org_id = $1 AND id = $2`,
+          [orgId, eventId],
+        )
+      )[0];
+    const todoRows = async (todoId: string) =>
+      (await sqlAdmin<{ id: string }>(`SELECT id FROM ludy_notes.todo WHERE org_id = $1 AND id = $2`, [orgId, todoId])).length;
+    const expectCancelled = async (block: { todoId: string; eventId: string }) => {
+      expect(await todoRows(block.todoId)).toBe(0);
+      const event = await eventOf(block.eventId);
+      expect(event?.status).toBe('cancelled');
+      expect(event?.cancelled_by).toBe(users.attendee);
+      expect(event?.cancelled_at).not.toBeNull();
+    };
+
+    const byDelete = await seedTimeboxed('Xếp lịch xóa họp', '09:00');
+    const byOwner = await seedTimeboxed('Xếp lịch chủ xóa họp', '10:00');
+    const byTextShred = await seedTimeboxed('Xếp lịch hết hạn văn bản', '11:00');
+    const byReplay = await seedTimeboxed('Xếp lịch shred replay', '13:00');
+    const byDraft = await seedTimeboxed('Xếp lịch hết hạn bản nháp', '14:00');
+    const manual = await exec<TodoWritten>('attendee', 'notes.todo.create', { title: 'Việc tạo tay có xếp lịch', timeZone: 'Asia/Ho_Chi_Minh' });
+    const manualScheduled = await exec<{ calendarEventId: string }>('attendee', 'notes.todo.timeblock', {
+      todoId: manual.todoId,
+      revision: manual.revision,
+      dueOn: '2027-06-08',
+      dueTime: '15:00',
+      durationMinutes: 30,
+      timeZone: 'Asia/Ho_Chi_Minh',
+    });
+
+    for (const block of [byDelete, byOwner, byTextShred, byReplay, byDraft]) {
+      expect((await eventOf(block.eventId))?.status).toBe('active');
+    }
+    expect((await eventOf(manualScheduled.calendarEventId))?.status).toBe('active');
+
+    // 1. The recorder deletes the meeting.
+    await exec('recorder', 'meetings.meeting.delete', { meetingId: byDelete.meetingId });
+    await expectCancelled(byDelete);
+
+    // 2. The owner deletes the meeting.
+    await runtime.execute('meetings.meeting.owner_delete', { meetingId: byOwner.meetingId }, { actor: asOwnerMfa(), orgId });
+    await expectCancelled(byOwner);
+
+    // 3. The retention shred of the text.
+    await sqlAdmin(`UPDATE ludy_meetings.meeting SET text_retention_date = current_date - 1 WHERE org_id = $1 AND id = $2`, [orgId, byTextShred.meetingId]);
+    const textShred = await worker.execute<{ applied: boolean }>('meetings.retention.shred', { meetingId: byTextShred.meetingId, kind: 'text' }, { actor: SYSTEM, orgId });
+    expect(textShred.applied).toBe(true);
+    await expectCancelled(byTextShred);
+
+    // 4. The archive replay shred.
+    const replayShred = await worker.execute<{ deleted: boolean }>('meetings.shred.replay', { meetingId: byReplay.meetingId }, { actor: SYSTEM, orgId });
+    expect(replayShred.deleted).toBe(true);
+    await expectCancelled(byReplay);
+
+    // 5. The draft transcript expiry keeps the to-do and its block, and a to-do with no meeting keeps its block.
+    await exec('recorder', 'meetings.transcript.draft_store', {
+      meetingId: byDraft.meetingId,
+      segments: [{ startSeconds: 0, endSeconds: 5, speakerLabel: 'An', text: 'Nháp cũ.' }],
+    });
+    await sqlAdmin(`UPDATE ludy_meetings.transcript_segment SET created_at = now() - interval '31 days' WHERE org_id = $1 AND meeting_id = $2`, [orgId, byDraft.meetingId]);
+    const draftShred = await worker.execute<{ applied: boolean }>('meetings.retention.shred', { meetingId: byDraft.meetingId, kind: 'draft' }, { actor: SYSTEM, orgId });
+    expect(draftShred.applied).toBe(true);
+    expect(await todoRows(byDraft.todoId)).toBe(1);
+    expect((await eventOf(byDraft.eventId))?.status).toBe('active');
+    expect(await todoRows(manual.todoId)).toBe(1);
+    expect((await eventOf(manualScheduled.calendarEventId))?.status).toBe('active');
+  });
+
+  it('refuses the meeting to-do handoff for a system actor and a viewer, and creates no to-do (#8862)', async () => {
+    const meetingId = await seedMeeting('recorder', ['attendee', 'viewer'], { title: 'Họp chốt việc cho kiểm tra quyền', visibility: 'org' });
+    const item = await exec<{ itemId: string }>('recorder', 'meetings.action_item.create', {
+      meetingId,
+      title: 'Việc không được tạo',
+      who: '',
+      whoUserId: null,
+      when: '',
+      whenDate: null,
+      transcriptSeconds: null,
+    });
+    await exec('recorder', 'meetings.result.publish', { meetingId, confirmed: true });
+    const input = { meetingId, items: [{ actionItemId: item.itemId, title: 'Việc không được tạo' }] };
+    const todosForItem = async () =>
+      (await sqlAdmin<{ id: string }>(`SELECT id FROM ludy_notes.todo WHERE org_id = $1 AND source_action_item_id = $2`, [orgId, item.itemId])).length;
+
+    const refusal = (run: () => Promise<unknown>) =>
+      run().then(
+        () => null,
+        (error: unknown) => error as { code?: string; status?: number },
+      );
+    const asSystem = await refusal(() =>
+      worker.execute('notes.todo.from_meeting_action_item', input, { actor: { type: 'system', component: 'handoff-refusal-test' }, orgId }),
+    );
+    expect(asSystem).toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    const asViewer = await refusal(() => exec('viewer', 'notes.todo.from_meeting_action_item', input));
+    expect(asViewer).toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    expect(await todosForItem()).toBe(0);
+
+    // Control: an attendee creates exactly one to-do from the same input.
+    const created = await exec<TodoFromMeetingActionItemsResult>('attendee', 'notes.todo.from_meeting_action_item', input);
+    expect(created.todos).toHaveLength(1);
+    expect(await todosForItem()).toBe(1);
   });
 });

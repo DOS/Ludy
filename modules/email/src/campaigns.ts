@@ -13,8 +13,13 @@ import {
   notifyMembers,
 } from '@ludy/kernel';
 import {
+  EMAIL_AB_DEFAULT_SPLIT_PERCENT,
+  EMAIL_AB_DEFAULT_WAIT_HOURS,
+  EMAIL_AB_MIN_RECIPIENTS,
+  EMAIL_AB_VARIANTS,
   EMAIL_DEFAULT_FOUR_EYES_ABOVE,
   EMAIL_MAX_24H_MARKETING_PER_ADDRESS,
+  lintEmailCampaignContent,
   lintEmailContent,
   tableWrite,
   vietnamToday,
@@ -25,6 +30,7 @@ import {
   zEmailCampaignDecideCall,
   zEmailCampaignGetInput,
   zEmailCampaignListInput,
+  zEmailCampaignPickWinnerCall,
   zEmailCampaignRefCall,
   zEmailCampaignScheduleCall,
   zEmailCampaignTestSendCall,
@@ -33,8 +39,14 @@ import {
   zEmailLintInput,
   zEmailMarketingSettingUpdateCall,
   zId,
+  type EmailAbPhase,
+  type EmailAbVariant,
+  type EmailAbWinner,
+  type EmailAbWinnerMetric,
   type EmailBlock,
   type EmailCampaign,
+  type EmailCampaignAbAnalytics,
+  type EmailCampaignAbVariantStats,
   type EmailCampaignAnalytics,
   type EmailCampaignApprovalDecision,
   type EmailCampaignApprovalView,
@@ -60,12 +72,14 @@ import { loadAudienceRow, resolveSubscribedAudienceCandidates } from './audience
 import { resolveFrom, type SenderDomainState } from './domain.ts';
 import {
   campaignContentHash,
+  evaluateAbTestWinner,
   evaluateMarketingGuardRates,
   evaluateWarmupScale,
   extractCampaignOutboundLinks,
   extractEmailDomain,
   lintEmailCampaign,
   normalizeCampaignSubject,
+  splitAbTestRecipients,
   warmupYesterdayWindow,
   withoutRemoteImages,
 } from './domain/campaigns.ts';
@@ -134,6 +148,16 @@ interface CampaignRow {
   updated_by: string | null;
   created_at: Date;
   updated_at: Date;
+  ab_enabled: boolean;
+  ab_subject_b: string | null;
+  ab_preheader_b: string | null;
+  ab_split_percent: number | null;
+  ab_wait_hours: number | null;
+  ab_winner_metric: EmailAbWinnerMetric | null;
+  ab_test_started_at: Date | null;
+  ab_winner: EmailAbWinner | null;
+  ab_winner_decided_at: Date | null;
+  ab_winner_reason: string | null;
 }
 
 const CAMPAIGN_COLS = [
@@ -165,6 +189,16 @@ const CAMPAIGN_COLS = [
   'c.updated_by',
   'c.created_at',
   'c.updated_at',
+  'c.ab_enabled',
+  'c.ab_subject_b',
+  'c.ab_preheader_b',
+  'c.ab_split_percent',
+  'c.ab_wait_hours',
+  'c.ab_winner_metric',
+  'c.ab_test_started_at',
+  'c.ab_winner',
+  'c.ab_winner_decided_at',
+  'c.ab_winner_reason',
 ] as const;
 
 interface MarketingSettingRow {
@@ -284,12 +318,85 @@ function campaignView(
     createdBy: row.created_by,
     createdAt: row.created_at.toISOString(),
     updatedAt: row.updated_at.toISOString(),
+    abEnabled: row.ab_enabled,
+    abSubjectB: row.ab_subject_b,
+    abPreheaderB: row.ab_preheader_b,
+    abSplitPercent: row.ab_split_percent,
+    abWaitHours: row.ab_wait_hours,
+    abWinnerMetric: row.ab_winner_metric,
+    abTestStartedAt: row.ab_test_started_at ? row.ab_test_started_at.toISOString() : null,
+    abWinner: row.ab_winner,
+    abWinnerDecidedAt: row.ab_winner_decided_at ? row.ab_winner_decided_at.toISOString() : null,
+    abWinnerReason: row.ab_winner_reason,
     lintIssues: lintEmailCampaign({
       subject: row.subject,
       preheader: row.preheader,
       blocks,
       ...(qcLabelEnabled !== undefined ? { qcLabelEnabled } : {}),
+      ...(row.ab_enabled
+        ? {
+            abEnabled: true,
+            abSubjectB: row.ab_subject_b,
+            abPreheaderB: row.ab_preheader_b,
+          }
+        : {}),
     }),
+  };
+}
+
+interface NormalizedAbConfig {
+  abEnabled: boolean;
+  abSubjectB: string | null;
+  abPreheaderB: string | null;
+  abSplitPercent: number | null;
+  abWaitHours: number | null;
+  abWinnerMetric: EmailAbWinnerMetric | null;
+}
+
+function normalizeAndValidateAbConfig(
+  input: {
+    abEnabled?: boolean | undefined;
+    abSubjectB?: string | null | undefined;
+    abPreheaderB?: string | null | undefined;
+    abSplitPercent?: number | null | undefined;
+    abWaitHours?: number | null | undefined;
+    abWinnerMetric?: EmailAbWinnerMetric | null | undefined;
+  },
+  qcLabelEnabled: boolean,
+): NormalizedAbConfig {
+  if (!input.abEnabled) {
+    return {
+      abEnabled: false,
+      abSubjectB: null,
+      abPreheaderB: null,
+      abSplitPercent: null,
+      abWaitHours: null,
+      abWinnerMetric: null,
+    };
+  }
+  const rawSubjectB = input.abSubjectB?.trim() ?? '';
+  if (!rawSubjectB) {
+    throw new DomainError('VALIDATION', 422, 'Khi bật thử nghiệm A/B, cần nhập tiêu đề bản B');
+  }
+  const abSubjectB = normalizeCampaignSubject(rawSubjectB, qcLabelEnabled);
+  if (abSubjectB.length > 240) {
+    throw new DomainError('VALIDATION', 422, 'Tiêu đề bản B sau khi gắn nhãn [QC] không được vượt quá 240 ký tự');
+  }
+  const rawPreheaderB = input.abPreheaderB?.trim() ?? '';
+  const abPreheaderB = rawPreheaderB.length > 0 ? rawPreheaderB : null;
+  if (abPreheaderB && abPreheaderB.length > 240) {
+    throw new DomainError('VALIDATION', 422, 'Dòng xem trước bản B không được vượt quá 240 ký tự');
+  }
+  const abSplitPercent = input.abSplitPercent ?? EMAIL_AB_DEFAULT_SPLIT_PERCENT;
+  const abWaitHours = input.abWaitHours ?? EMAIL_AB_DEFAULT_WAIT_HOURS;
+  const abWinnerMetric: EmailAbWinnerMetric = input.abWinnerMetric ?? 'clicks';
+  return {
+    abEnabled: true,
+    abSubjectB,
+    abPreheaderB,
+    abSplitPercent,
+    abWaitHours,
+    abWinnerMetric,
   };
 }
 
@@ -311,7 +418,7 @@ async function loadCampaignWithNames(
   return (await q.executeTakeFirst()) as (CampaignRow & { topic_name: string; audience_name: string }) | undefined;
 }
 
-async function resolveOrgMarketingFrom(
+export async function resolveOrgMarketingFrom(
   ctx: Pick<QueryContext, 'orgId' | 'trx'>,
   localPart: string,
   replyTo: string | null,
@@ -485,7 +592,7 @@ async function computeGuardMetrics(
   };
 }
 
-async function enforceMarketingGuardInTx(
+export async function enforceMarketingGuardInTx(
   ctx: CommandContext,
   now: Date,
 ): Promise<{ paused: boolean; status: EmailMarketingStatus }> {
@@ -556,10 +663,117 @@ async function enforceMarketingGuardInTx(
   };
 }
 
+const emptyAbVariantStats = (): EmailCampaignAbVariantStats => ({
+  total: 0,
+  sent: 0,
+  delivered: 0,
+  bounced: 0,
+  clicked: 0,
+  unsubscribed: 0,
+});
+
+async function computeAbVariantAnalytics(
+  ctx: Pick<QueryContext, 'orgId' | 'trx'>,
+  campaignId: string,
+): Promise<EmailCampaignAbAnalytics> {
+  const variantA = emptyAbVariantStats();
+  const variantB = emptyAbVariantStats();
+  const remainder = emptyAbVariantStats();
+  const bucketOf = (phase: string | null, variant: string | null): EmailCampaignAbVariantStats | null => {
+    if (phase === 'test' && variant === 'A') return variantA;
+    if (phase === 'test' && variant === 'B') return variantB;
+    if (phase === 'remainder') return remainder;
+    return null;
+  };
+
+  const { rows: deliveryRows } = await sql<{
+    ab_phase: string | null;
+    ab_variant: string | null;
+    total_cnt: string;
+    sent_cnt: string;
+    delivered_cnt: string;
+    bounced_cnt: string;
+  }>`
+    SELECT
+      r.ab_phase,
+      r.ab_variant,
+      pg_catalog.count(DISTINCT r.id)::text AS total_cnt,
+      pg_catalog.count(DISTINCT CASE WHEN m.status IN ('sent', 'delivered', 'bounced', 'complained') OR r.status IN ('sent', 'delivered', 'bounced', 'complained') THEN r.id END)::text AS sent_cnt,
+      pg_catalog.count(DISTINCT CASE WHEN e.kind = 'delivered' OR m.status = 'delivered' OR r.status = 'delivered' THEN r.id END)::text AS delivered_cnt,
+      pg_catalog.count(DISTINCT CASE WHEN e.kind IN ('bounce_hard', 'bounce_soft') OR m.status = 'bounced' OR r.status = 'bounced' THEN r.id END)::text AS bounced_cnt
+      FROM ludy_email.campaign_recipient r
+      LEFT JOIN ludy_kernel.mail_message m
+        ON m.org_id = r.org_id
+       AND m.id = r.mail_message_id
+      LEFT JOIN ludy_kernel.mail_event e
+        ON e.org_id = m.org_id
+       AND e.message_id = m.id
+       AND e.kind IN ('delivered', 'bounce_hard', 'bounce_soft')
+     WHERE r.org_id = ${ctx.orgId}::uuid
+       AND r.campaign_id = ${campaignId}::uuid
+       AND r.ab_phase IS NOT NULL
+     GROUP BY r.ab_phase, r.ab_variant`.execute(ctx.trx);
+
+  for (const row of deliveryRows) {
+    const bucket = bucketOf(row.ab_phase, row.ab_variant);
+    if (!bucket) continue;
+    bucket.total += Number(row.total_cnt ?? '0');
+    bucket.sent += Number(row.sent_cnt ?? '0');
+    bucket.delivered += Number(row.delivered_cnt ?? '0');
+    bucket.bounced += Number(row.bounced_cnt ?? '0');
+  }
+
+  const { rows: unsubRows } = await sql<{
+    ab_phase: string | null;
+    ab_variant: string | null;
+    unsub_cnt: string;
+  }>`
+    SELECT
+      r.ab_phase,
+      r.ab_variant,
+      pg_catalog.count(DISTINCT r.contact_point_id)::text AS unsub_cnt
+      FROM ludy_email.campaign_recipient r
+      JOIN ludy_email.consent_event ce
+        ON ce.org_id = r.org_id
+       AND ce.contact_point_id = r.contact_point_id
+     WHERE r.org_id = ${ctx.orgId}::uuid
+       AND r.campaign_id = ${campaignId}::uuid
+       AND r.ab_phase IS NOT NULL
+       AND r.mail_message_id IS NOT NULL
+       AND ce.action = 'opt_out'
+       AND ce.evidence ? 'mailId'
+       AND (ce.evidence->>'mailId') = r.mail_message_id::text
+     GROUP BY r.ab_phase, r.ab_variant`.execute(ctx.trx);
+
+  for (const row of unsubRows) {
+    const bucket = bucketOf(row.ab_phase, row.ab_variant);
+    if (!bucket) continue;
+    bucket.unsubscribed += Number(row.unsub_cnt ?? '0');
+  }
+
+  const { rows: clickRows } = await sql<{ ab_variant: string; clicks: string }>`
+    SELECT ab_variant, COALESCE(pg_catalog.sum(click_count), 0)::text AS clicks
+      FROM ludy_email.campaign_link
+     WHERE org_id = ${ctx.orgId}::uuid
+       AND campaign_id = ${campaignId}::uuid
+       AND ab_variant IN ('A', 'B', 'winner')
+     GROUP BY ab_variant`.execute(ctx.trx);
+
+  for (const row of clickRows) {
+    const clicks = Number(row.clicks ?? '0');
+    if (row.ab_variant === 'A') variantA.clicked += clicks;
+    else if (row.ab_variant === 'B') variantB.clicked += clicks;
+    else if (row.ab_variant === 'winner') remainder.clicked += clicks;
+  }
+
+  return { variantA, variantB, remainder };
+}
+
 async function computeCampaignAnalytics(
   ctx: Pick<QueryContext, 'orgId' | 'trx'>,
   campaignId: string,
   clickTrackingEnabled: boolean,
+  abEnabled = false,
 ): Promise<EmailCampaignAnalytics> {
   const { rows: mailAggRows } = await sql<{
     sent_cnt: string;
@@ -605,25 +819,36 @@ async function computeCampaignAnalytics(
      WHERE org_id = ${ctx.orgId}::uuid
        AND campaign_id = ${campaignId}::uuid`.execute(ctx.trx);
 
-  const linkRows = await ctx.trx
-    .selectFrom('ludy_email.campaign_link')
-    .select(['id', 'revision', 'target_url', 'click_count', 'last_clicked_at'])
-    .where('org_id', '=', ctx.orgId)
-    .where('campaign_id', '=', campaignId)
-    .orderBy('click_count', 'desc')
-    .orderBy('created_at', 'asc')
-    .orderBy('id', 'asc')
-    .limit(200)
-    .execute();
+  const { rows: linkRows } = await sql<{
+    id: string;
+    revision: number;
+    target_url: string;
+    click_count: string;
+    last_clicked_at: Date | null;
+  }>`
+    SELECT
+      (pg_catalog.min(id::text))::uuid AS id,
+      revision,
+      target_url,
+      COALESCE(pg_catalog.sum(click_count), 0)::text AS click_count,
+      pg_catalog.max(last_clicked_at) AS last_clicked_at
+      FROM ludy_email.campaign_link
+     WHERE org_id = ${ctx.orgId}::uuid
+       AND campaign_id = ${campaignId}::uuid
+     GROUP BY revision, target_url
+     ORDER BY pg_catalog.sum(click_count) DESC, pg_catalog.min(created_at) ASC, pg_catalog.min(id::text) ASC
+     LIMIT 200`.execute(ctx.trx);
 
   const agg = mailAggRows[0];
   const links: EmailCampaignLinkAnalytics[] = linkRows.map((l) => ({
     id: l.id,
-    revision: l.revision,
+    revision: Number(l.revision),
     targetUrl: l.target_url,
-    clickCount: l.click_count,
-    lastClickedAt: l.last_clicked_at ? l.last_clicked_at.toISOString() : null,
+    clickCount: Number(l.click_count ?? '0'),
+    lastClickedAt: l.last_clicked_at ? new Date(l.last_clicked_at).toISOString() : null,
   }));
+
+  const ab = abEnabled ? await computeAbVariantAnalytics(ctx, campaignId) : null;
 
   return {
     sentCount: Number(agg?.sent_cnt ?? '0'),
@@ -636,6 +861,7 @@ async function computeCampaignAnalytics(
     clickTrackingEnabled,
     totalClicks: Number(clickTotalRows[0]?.total_clicks ?? '0'),
     links,
+    ...(ab ? { ab } : {}),
   };
 }
 
@@ -727,6 +953,8 @@ async function buildCampaignDetail(
       'r.mail_message_id',
       'r.queued_at',
       'r.sent_at',
+      'r.ab_variant',
+      'r.ab_phase',
     ])
     .where('r.org_id', '=', ctx.orgId)
     .where('r.campaign_id', '=', row.id)
@@ -743,9 +971,11 @@ async function buildCampaignDetail(
     mailMessageId: r.mail_message_id,
     queuedAt: r.queued_at ? r.queued_at.toISOString() : null,
     sentAt: r.sent_at ? r.sent_at.toISOString() : null,
+    abVariant: (r.ab_variant as EmailAbVariant | null) ?? null,
+    abPhase: (r.ab_phase as EmailAbPhase | null) ?? null,
   }));
 
-  const analytics = await computeCampaignAnalytics(ctx, row.id, setting.clickTrackingEnabled);
+  const analytics = await computeCampaignAnalytics(ctx, row.id, setting.clickTrackingEnabled, row.ab_enabled);
 
   return {
     campaign: campaignView(row, setting.qcLabelEnabled),
@@ -819,13 +1049,13 @@ export const emailCampaignAnalytics = defineQuery({
   handler: async (ctx, input): Promise<EmailCampaignAnalytics> => {
     const row = await ctx.trx
       .selectFrom('ludy_email.campaign')
-      .select('id')
+      .select(['id', 'ab_enabled'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.id)
       .executeTakeFirst();
     if (!row) throw new DomainError('CAMPAIGN_NOT_FOUND', 404, 'Không tìm thấy chiến dịch email này');
     const setting = settingView(await readMarketingSettingRow(ctx));
-    return computeCampaignAnalytics(ctx, row.id, setting.clickTrackingEnabled);
+    return computeCampaignAnalytics(ctx, row.id, setting.clickTrackingEnabled, row.ab_enabled);
   },
 });
 
@@ -842,6 +1072,12 @@ export async function insertCampaignDraftRow(
     preheader: string;
     blocks: readonly EmailBlock[];
     aiDrafted: boolean;
+    abEnabled?: boolean | undefined;
+    abSubjectB?: string | null | undefined;
+    abPreheaderB?: string | null | undefined;
+    abSplitPercent?: number | null | undefined;
+    abWaitHours?: number | null | undefined;
+    abWinnerMetric?: EmailAbWinnerMetric | null | undefined;
   },
 ): Promise<EmailCampaign> {
   const countRow = await ctx.trx
@@ -873,12 +1109,20 @@ export async function insertCampaignDraftRow(
   if (subject.length > 240) {
     throw new DomainError('VALIDATION', 422, 'Tiêu đề email sau khi gắn nhãn [QC] không được vượt quá 240 ký tự');
   }
+  const ab = normalizeAndValidateAbConfig(input, setting.qcLabelEnabled);
   const replyTo = input.replyTo ? input.replyTo.trim().toLowerCase() : null;
   const issues = lintEmailCampaign({
     subject,
     preheader: input.preheader,
     blocks: input.blocks,
     qcLabelEnabled: setting.qcLabelEnabled,
+    ...(ab.abEnabled
+      ? {
+          abEnabled: true,
+          abSubjectB: ab.abSubjectB,
+          abPreheaderB: ab.abPreheaderB,
+        }
+      : {}),
   });
   const blocking = issues.filter((i) => i.code === 'UNSAFE_URL' || i.code === 'MALFORMED_MERGE_FIELD');
   if (blocking.length > 0) {
@@ -894,6 +1138,7 @@ export async function insertCampaignDraftRow(
     subject,
     preheader: input.preheader,
     blocks: input.blocks,
+    ...ab,
   });
   const aiDrafted = markedAi;
 
@@ -913,13 +1158,19 @@ export async function insertCampaignDraftRow(
       revision: 1,
       content_hash: hash,
       ai_drafted: aiDrafted,
+      ab_enabled: ab.abEnabled,
+      ab_subject_b: ab.abSubjectB,
+      ab_preheader_b: ab.abPreheaderB,
+      ab_split_percent: ab.abSplitPercent,
+      ab_wait_hours: ab.abWaitHours,
+      ab_winner_metric: ab.abWinnerMetric,
       created_by: actorIdentifier(ctx),
     })
     .returning('id')
     .executeTakeFirstOrThrow();
 
   const loaded = (await loadCampaignWithNames(ctx, inserted.id))!;
-  ctx.audit({ campaignId: loaded.id, aiDrafted });
+  ctx.audit({ campaignId: loaded.id, aiDrafted, abEnabled: ab.abEnabled });
   return campaignView(loaded, setting.qcLabelEnabled);
 }
 
@@ -937,6 +1188,12 @@ async function updateCampaignDraftRow(
     preheader: string;
     blocks: readonly EmailBlock[];
     aiDrafted?: boolean | undefined;
+    abEnabled?: boolean | undefined;
+    abSubjectB?: string | null | undefined;
+    abPreheaderB?: string | null | undefined;
+    abSplitPercent?: number | null | undefined;
+    abWaitHours?: number | null | undefined;
+    abWinnerMetric?: EmailAbWinnerMetric | null | undefined;
     expectedRevision?: number | undefined;
   },
 ): Promise<EmailCampaign> {
@@ -963,11 +1220,29 @@ async function updateCampaignDraftRow(
   if (subject.length > 240) {
     throw new DomainError('VALIDATION', 422, 'Tiêu đề email sau khi gắn nhãn [QC] không được vượt quá 240 ký tự');
   }
+  const ab = normalizeAndValidateAbConfig(
+    {
+      abEnabled: input.abEnabled !== undefined ? input.abEnabled : existing.ab_enabled,
+      abSubjectB: input.abSubjectB !== undefined ? input.abSubjectB : existing.ab_subject_b,
+      abPreheaderB: input.abPreheaderB !== undefined ? input.abPreheaderB : existing.ab_preheader_b,
+      abSplitPercent: input.abSplitPercent !== undefined ? input.abSplitPercent : existing.ab_split_percent,
+      abWaitHours: input.abWaitHours !== undefined ? input.abWaitHours : existing.ab_wait_hours,
+      abWinnerMetric: input.abWinnerMetric !== undefined ? input.abWinnerMetric : existing.ab_winner_metric,
+    },
+    setting.qcLabelEnabled,
+  );
   const issues = lintEmailCampaign({
     subject,
     preheader: input.preheader,
     blocks: input.blocks,
     qcLabelEnabled: setting.qcLabelEnabled,
+    ...(ab.abEnabled
+      ? {
+          abEnabled: true,
+          abSubjectB: ab.abSubjectB,
+          abPreheaderB: ab.abPreheaderB,
+        }
+      : {}),
   });
   const blocking = issues.filter((i) => i.code === 'UNSAFE_URL' || i.code === 'MALFORMED_MERGE_FIELD');
   if (blocking.length > 0) {
@@ -983,6 +1258,7 @@ async function updateCampaignDraftRow(
     subject,
     preheader: input.preheader,
     blocks: input.blocks,
+    ...ab,
   });
   const editor = actorIdentifier(ctx);
   const nextRevision =
@@ -1008,6 +1284,12 @@ async function updateCampaignDraftRow(
       status: 'draft',
       ai_drafted: aiDrafted,
       scheduled_at: null,
+      ab_enabled: ab.abEnabled,
+      ab_subject_b: ab.abSubjectB,
+      ab_preheader_b: ab.abPreheaderB,
+      ab_split_percent: ab.abSplitPercent,
+      ab_wait_hours: ab.abWaitHours,
+      ab_winner_metric: ab.abWinnerMetric,
       updated_by: editor,
       updated_at: ctx.now,
     })
@@ -1016,7 +1298,7 @@ async function updateCampaignDraftRow(
     .execute();
 
   const loaded = (await loadCampaignWithNames(ctx, input.id))!;
-  ctx.audit({ campaignId: loaded.id, revision: loaded.revision, returnedToDraft: existing.status !== 'draft', aiDrafted });
+  ctx.audit({ campaignId: loaded.id, revision: loaded.revision, returnedToDraft: existing.status !== 'draft', aiDrafted, abEnabled: ab.abEnabled });
   return campaignView(loaded, setting.qcLabelEnabled);
 }
 
@@ -1033,7 +1315,26 @@ export async function reviseSentBackCampaignDraftRow(
   const grant = ctx.actor.mcp;
   const meta = await ctx.trx
     .selectFrom('ludy_email.campaign')
-    .select(['status', 'revision', 'preheader', 'topic_id', 'audience_id', 'locale', 'from_local_part', 'reply_to', 'content_hash', 'ai_drafted', 'created_by', 'ai_grant_id'])
+    .select([
+      'status',
+      'revision',
+      'preheader',
+      'topic_id',
+      'audience_id',
+      'locale',
+      'from_local_part',
+      'reply_to',
+      'content_hash',
+      'ai_drafted',
+      'created_by',
+      'ai_grant_id',
+      'ab_enabled',
+      'ab_subject_b',
+      'ab_preheader_b',
+      'ab_split_percent',
+      'ab_wait_hours',
+      'ab_winner_metric',
+    ])
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', input.id)
     .forUpdate()
@@ -1054,6 +1355,17 @@ export async function reviseSentBackCampaignDraftRow(
   }
   const setting = settingView(await readMarketingSettingRow(ctx));
   // Nothing to revise when the content the writer would save hashes to what is saved (the same hash the writer computes, so key order and spacing do not matter).
+  const abConfig = normalizeAndValidateAbConfig(
+    {
+      abEnabled: meta.ab_enabled,
+      abSubjectB: meta.ab_subject_b,
+      abPreheaderB: meta.ab_preheader_b,
+      abSplitPercent: meta.ab_split_percent,
+      abWaitHours: meta.ab_wait_hours,
+      abWinnerMetric: meta.ab_winner_metric,
+    },
+    setting.qcLabelEnabled,
+  );
   const nextHash = campaignContentHash({
     topicId: meta.topic_id,
     audienceId: meta.audience_id,
@@ -1063,6 +1375,7 @@ export async function reviseSentBackCampaignDraftRow(
     subject: normalizeCampaignSubject(input.subject, setting.qcLabelEnabled),
     preheader: meta.preheader,
     blocks: input.blocks,
+    ...abConfig,
   });
   if (nextHash === meta.content_hash) {
     throw new DomainError('NOTHING_TO_REVISE', 422, 'Nội dung mới giống nội dung hiện có, không có gì để sửa');
@@ -1090,6 +1403,12 @@ export const emailCampaignCreate = defineCommand({
       'revision',
       'content_hash',
       'ai_drafted',
+      'ab_enabled',
+      'ab_subject_b',
+      'ab_preheader_b',
+      'ab_split_percent',
+      'ab_wait_hours',
+      'ab_winner_metric',
       'created_by',
     ]),
   ],
@@ -1119,6 +1438,12 @@ export const emailCampaignUpdate = defineCommand({
       'status',
       'ai_drafted',
       'scheduled_at',
+      'ab_enabled',
+      'ab_subject_b',
+      'ab_preheader_b',
+      'ab_split_percent',
+      'ab_wait_hours',
+      'ab_winner_metric',
       'updated_by',
       'updated_at',
     ]),
@@ -1146,6 +1471,12 @@ export const emailCampaignAiDraft = defineCommand({
       'revision',
       'content_hash',
       'ai_drafted',
+      'ab_enabled',
+      'ab_subject_b',
+      'ab_preheader_b',
+      'ab_split_percent',
+      'ab_wait_hours',
+      'ab_winner_metric',
       'created_by',
     ]),
   ],
@@ -1169,6 +1500,12 @@ export const emailCampaignAiRewrite = defineCommand({
       'status',
       'ai_drafted',
       'scheduled_at',
+      'ab_enabled',
+      'ab_subject_b',
+      'ab_preheader_b',
+      'ab_split_percent',
+      'ab_wait_hours',
+      'ab_winner_metric',
       'updated_by',
       'updated_at',
     ]),
@@ -1200,15 +1537,39 @@ export const emailCampaignSubmit = defineCommand({
     if (effectiveSubject.length > 240) {
       throw new DomainError('CAMPAIGN_TEMPLATE_INVALID', 422, 'Tiêu đề email sau khi gắn nhãn [QC] không được vượt quá 240 ký tự');
     }
+    const effectiveSubjectB = existing.ab_enabled
+      ? normalizeCampaignSubject(existing.ab_subject_b ?? '', setting.qcLabelEnabled)
+      : null;
+    if (existing.ab_enabled && (!existing.ab_subject_b?.trim() || (effectiveSubjectB && effectiveSubjectB.length > 240))) {
+      throw new DomainError('CAMPAIGN_TEMPLATE_INVALID', 422, 'Tiêu đề bản B không hợp lệ hoặc vượt quá 240 ký tự sau khi gắn nhãn [QC]');
+    }
     const issues = lintEmailCampaign({
       subject: effectiveSubject,
       preheader: existing.preheader,
       blocks,
       qcLabelEnabled: setting.qcLabelEnabled,
+      ...(existing.ab_enabled
+        ? {
+            abEnabled: true,
+            abSubjectB: effectiveSubjectB,
+            abPreheaderB: existing.ab_preheader_b,
+          }
+        : {}),
     });
     const blockingErrors = issues.filter((i) => i.severity === 'error');
     if (blockingErrors.length > 0) {
       throw new DomainError('CAMPAIGN_TEMPLATE_INVALID', 422, blockingErrors[0]!.detail, { issues: blockingErrors });
+    }
+    if (existing.ab_enabled) {
+      const eligibleCount = await computeEstimatedEligibleCount(ctx, existing.audience_id, existing.topic_id);
+      if (eligibleCount < EMAIL_AB_MIN_RECIPIENTS) {
+        throw new DomainError(
+          'CAMPAIGN_AB_MIN_RECIPIENTS',
+          422,
+          `Thử nghiệm A/B cần tối thiểu ${EMAIL_AB_MIN_RECIPIENTS} người nhận hợp lệ (hiện có ${eligibleCount})`,
+          { minRequired: EMAIL_AB_MIN_RECIPIENTS, actual: eligibleCount },
+        );
+      }
     }
 
     await ctx.trx
@@ -1283,6 +1644,12 @@ export const emailCampaignDecide = defineCommand({
       subject: existing.subject,
       preheader: existing.preheader,
       blocks: parseBlocks(existing.blocks),
+      abEnabled: existing.ab_enabled,
+      abSubjectB: existing.ab_subject_b,
+      abPreheaderB: existing.ab_preheader_b,
+      abSplitPercent: existing.ab_split_percent,
+      abWaitHours: existing.ab_wait_hours,
+      abWinnerMetric: existing.ab_winner_metric,
       estimatedEligibleCount: eligibleCount,
     };
 
@@ -1369,19 +1736,41 @@ export const emailCampaignSchedule = defineCommand({
     if (effectiveScheduleSubject.length > 240) {
       throw new DomainError('CAMPAIGN_TEMPLATE_INVALID', 422, 'Tiêu đề email sau khi gắn nhãn [QC] không được vượt quá 240 ký tự');
     }
+    const effectiveScheduleSubjectB = existing.ab_enabled
+      ? normalizeCampaignSubject(existing.ab_subject_b ?? '', setting.qcLabelEnabled)
+      : null;
+    if (existing.ab_enabled && (!existing.ab_subject_b?.trim() || (effectiveScheduleSubjectB && effectiveScheduleSubjectB.length > 240))) {
+      throw new DomainError('CAMPAIGN_TEMPLATE_INVALID', 422, 'Tiêu đề bản B không hợp lệ hoặc vượt quá 240 ký tự sau khi gắn nhãn [QC]');
+    }
     const scheduleIssues = lintEmailCampaign({
       subject: effectiveScheduleSubject,
       preheader: existing.preheader,
       blocks: parseBlocks(existing.blocks),
       qcLabelEnabled: setting.qcLabelEnabled,
+      ...(existing.ab_enabled
+        ? {
+            abEnabled: true,
+            abSubjectB: effectiveScheduleSubjectB,
+            abPreheaderB: existing.ab_preheader_b,
+          }
+        : {}),
     });
     const scheduleBlocking = scheduleIssues.filter((i) => i.severity === 'error');
     if (scheduleBlocking.length > 0) {
       throw new DomainError('CAMPAIGN_TEMPLATE_INVALID', 422, scheduleBlocking[0]!.detail, { issues: scheduleBlocking });
     }
-    if (setting.fourEyesEnabled) {
+    const needEligibleCheck = setting.fourEyesEnabled || existing.ab_enabled;
+    if (needEligibleCheck) {
       const eligibleCount = await computeEstimatedEligibleCount(ctx, existing.audience_id, existing.topic_id);
-      if (eligibleCount > setting.fourEyesAbove && !(await hasIndependentSecondApprover(ctx, existing))) {
+      if (existing.ab_enabled && eligibleCount < EMAIL_AB_MIN_RECIPIENTS) {
+        throw new DomainError(
+          'CAMPAIGN_AB_MIN_RECIPIENTS',
+          422,
+          `Thử nghiệm A/B cần tối thiểu ${EMAIL_AB_MIN_RECIPIENTS} người nhận hợp lệ (hiện có ${eligibleCount})`,
+          { minRequired: EMAIL_AB_MIN_RECIPIENTS, actual: eligibleCount },
+        );
+      }
+      if (setting.fourEyesEnabled && eligibleCount > setting.fourEyesAbove && !(await hasIndependentSecondApprover(ctx, existing))) {
         throw new DomainError(
           'FOUR_EYES_REQUIRED',
           409,
@@ -1425,6 +1814,64 @@ export const emailCampaignSchedule = defineCommand({
       senderDomain: from.domain,
     });
     return campaignView(loaded, setting.qcLabelEnabled);
+  },
+});
+
+export const emailCampaignPickWinner = defineCommand({
+  name: 'email.campaign.pick_winner',
+  input: zEmailCampaignPickWinnerCall.omit({ idempotencyKey: true }),
+  risk: 'R2',
+  sideEffect: 'external',
+  access: MANAGERS,
+  writes: [
+    tableWrite(emailManifest.tables, 'ludy_email', 'campaign', [
+      'ab_winner',
+      'ab_winner_decided_at',
+      'ab_winner_reason',
+      'updated_at',
+    ]),
+  ],
+  handler: async (ctx, input): Promise<EmailCampaignDetail> => {
+    if (!isHumanUser(ctx)) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên là con người mới chọn bản thắng A/B được');
+    }
+    const existing = await loadCampaignWithNames(ctx, input.id, true);
+    if (!existing) throw new DomainError('CAMPAIGN_NOT_FOUND', 404, 'Không tìm thấy chiến dịch email này');
+    if (!existing.ab_enabled) {
+      throw new DomainError('CAMPAIGN_AB_NOT_ENABLED', 409, 'Chiến dịch này không bật thử nghiệm A/B');
+    }
+    if (existing.status !== 'sending' && existing.status !== 'paused') {
+      throw new DomainError('CAMPAIGN_AB_NOT_RUNNING', 409, 'Chỉ chọn bản thắng sớm khi chiến dịch đang chạy hoặc tạm dừng');
+    }
+    if (!existing.recipient_snapshot_done) {
+      throw new DomainError('CAMPAIGN_AB_NOT_STARTED', 409, 'Chiến dịch chưa hoàn tất chia nhóm thử nghiệm A/B');
+    }
+    if (existing.ab_winner !== null) {
+      throw new DomainError('CAMPAIGN_AB_WINNER_ALREADY_DECIDED', 409, 'Chiến dịch này đã chốt bản thắng A/B rồi');
+    }
+
+    const customNote = input.reason?.trim() ?? '';
+    const winnerReason = customNote ? `manual_pick:${customNote.slice(0, 480)}` : 'manual_pick';
+
+    await ctx.trx
+      .updateTable('ludy_email.campaign')
+      .set({
+        ab_winner: input.winner,
+        ab_winner_decided_at: ctx.now,
+        ab_winner_reason: winnerReason,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', existing.id)
+      .execute();
+
+    const loaded = (await loadCampaignWithNames(ctx, existing.id))!;
+    ctx.audit({
+      campaignId: loaded.id,
+      winner: input.winner,
+      manual: true,
+    });
+    return buildCampaignDetail(ctx, loaded);
   },
 });
 
@@ -1606,15 +2053,27 @@ export const emailCampaignTestSend = defineCommand({
 
     const setting = settingView(await readMarketingSettingRow(ctx));
     const blocks = parseBlocks(campaign.blocks);
-    const effectiveTestSubject = normalizeCampaignSubject(campaign.subject, setting.qcLabelEnabled);
+    const chosenVariant = input.abVariant ?? 'A';
+    if (chosenVariant === 'B' && (!campaign.ab_enabled || !campaign.ab_subject_b)) {
+      throw new DomainError('VALIDATION', 422, 'Chiến dịch này chưa có tiêu đề bản B để gửi thử');
+    }
+    const rawTestSubject = chosenVariant === 'B' ? campaign.ab_subject_b! : campaign.subject;
+    const effectiveTestSubject = normalizeCampaignSubject(rawTestSubject, setting.qcLabelEnabled);
     if (effectiveTestSubject.length > 240) {
       throw new DomainError('CAMPAIGN_TEMPLATE_INVALID', 422, 'Tiêu đề email sau khi gắn nhãn [QC] không được vượt quá 240 ký tự');
     }
     const issues = lintEmailCampaign({
-      subject: effectiveTestSubject,
+      subject: normalizeCampaignSubject(campaign.subject, setting.qcLabelEnabled),
       preheader: campaign.preheader,
       blocks,
       qcLabelEnabled: setting.qcLabelEnabled,
+      ...(campaign.ab_enabled
+        ? {
+            abEnabled: true,
+            abSubjectB: normalizeCampaignSubject(campaign.ab_subject_b ?? '', setting.qcLabelEnabled),
+            abPreheaderB: campaign.ab_preheader_b,
+          }
+        : {}),
     });
     const blockingErrors = issues.filter((i) => i.severity === 'error');
     if (blockingErrors.length > 0) {
@@ -1662,13 +2121,14 @@ export const emailCampaignTestSend = defineCommand({
         sourceId: campaign.id,
         templateKey: 'email.campaign_test',
         to: t.email,
-        subject: `[TEST] ${campaign.subject}`,
+        subject: chosenVariant === 'B' ? `[TEST B] ${effectiveTestSubject}` : `[TEST] ${effectiveTestSubject}`,
         status: 'queued',
         messageIdDomain: from.domain,
         payload: {
           campaignId: campaign.id,
           recipientName: t.displayName,
           recipientEmail: t.email,
+          ...(campaign.ab_enabled ? { abVariant: chosenVariant } : {}),
         },
       })),
     );
@@ -1805,7 +2265,7 @@ async function finalizeCampaignIfDone(
   // observes the first transaction's committed recipient update under READ COMMITTED (#8203).
   const campaign = await ctx.trx
     .selectFrom('ludy_email.campaign')
-    .select(['status', 'recipient_snapshot_done'])
+    .select(['status', 'recipient_snapshot_done', 'ab_enabled', 'ab_winner'])
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', campaignId)
     .forUpdate()
@@ -1839,7 +2299,11 @@ async function finalizeCampaignIfDone(
     }
   }
 
-  const shouldComplete = campaign.status === 'sending' && campaign.recipient_snapshot_done && remaining === 0;
+  const shouldComplete =
+    campaign.status === 'sending' &&
+    campaign.recipient_snapshot_done &&
+    remaining === 0 &&
+    (!campaign.ab_enabled || campaign.ab_winner !== null);
   await ctx.trx
     .updateTable('ludy_email.campaign')
     .set({
@@ -1924,6 +2388,10 @@ export const emailCampaignDispatch = defineCommand({
       'total_recipients',
       'queued_count',
       'skipped_count',
+      'ab_test_started_at',
+      'ab_winner',
+      'ab_winner_decided_at',
+      'ab_winner_reason',
       'updated_at',
     ]),
     tableWrite(emailManifest.tables, 'ludy_email', 'campaign_recipient', [
@@ -1933,6 +2401,8 @@ export const emailCampaignDispatch = defineCommand({
       'mail_message_id',
       'skip_reason',
       'queued_at',
+      'ab_variant',
+      'ab_phase',
       'updated_at',
     ]),
     tableWrite(emailManifest.tables, 'ludy_email', 'campaign_link', [
@@ -1942,6 +2412,7 @@ export const emailCampaignDispatch = defineCommand({
       'url_sha256',
       'target_url',
       'click_count',
+      'ab_variant',
     ]),
     tableWrite(kernelManifest.tables, 'ludy_kernel', 'mail_message', [
       'org_id',
@@ -2110,35 +2581,116 @@ export const emailCampaignDispatch = defineCommand({
     if (!campaign.recipient_snapshot_done) {
       const audience = await loadAudienceRow(ctx, campaign.audience_id);
       const candidates = await resolveSubscribedAudienceCandidates(ctx, audience, campaign.topic_id);
-      if (settingRow.four_eyes_enabled && candidates.length > settingRow.four_eyes_above && !(await hasIndependentSecondApprover(ctx, campaign))) {
-        await ctx.trx
-          .updateTable('ludy_email.campaign')
-          .set({
-            status: 'paused',
-            paused_at: ctx.now,
-            pause_reason: 'manual',
-            updated_at: ctx.now,
-          })
-          .where('org_id', '=', ctx.orgId)
-          .where('id', '=', campaign.id)
-          .execute();
-        return { action: 'paused_four_eyes', queued: 0, skipped: 0 };
-      }
-      if (candidates.length > 0) {
-        for (let i = 0; i < candidates.length; i += 250) {
-          const chunk = candidates.slice(i, i + 250);
+      if (campaign.ab_enabled) {
+        const hashesByEmail = candidates.length > 0
+          ? await mailAddressHashes(ctx, candidates.map((c) => c.email))
+          : new Map<string, string>();
+        const uniqueCandidateHashes = [...new Set(hashesByEmail.values())];
+        const activeSuppressed = new Set<string>();
+        if (uniqueCandidateHashes.length > 0) {
+          const { rows: sups } = await sql<{ to_hash: string }>`
+            SELECT to_hash
+              FROM ludy_kernel.mail_suppression
+             WHERE org_id = ${ctx.orgId}::uuid
+               AND to_hash = ANY(${uniqueCandidateHashes}::text[])
+               AND lifted_at IS NULL`.execute(ctx.trx);
+          for (const s of sups) activeSuppressed.add(s.to_hash);
+        }
+        const eligibleCandidates = candidates.filter((c) => {
+          const h = hashesByEmail.get(c.email);
+          return !h || !activeSuppressed.has(h);
+        });
+        if (
+          settingRow.four_eyes_enabled &&
+          eligibleCandidates.length > settingRow.four_eyes_above &&
+          !(await hasIndependentSecondApprover(ctx, campaign))
+        ) {
+          await ctx.trx
+            .updateTable('ludy_email.campaign')
+            .set({
+              status: 'paused',
+              paused_at: ctx.now,
+              pause_reason: 'manual',
+              updated_at: ctx.now,
+            })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', campaign.id)
+            .execute();
+          return { action: 'paused_four_eyes', queued: 0, skipped: 0 };
+        }
+        const split = splitAbTestRecipients(
+          campaign.id,
+          eligibleCandidates,
+          campaign.ab_split_percent ?? EMAIL_AB_DEFAULT_SPLIT_PERCENT,
+        );
+        if (!split.ok) {
+          await ctx.trx
+            .updateTable('ludy_email.campaign')
+            .set({
+              status: 'paused',
+              paused_at: ctx.now,
+              pause_reason: 'manual',
+              updated_at: ctx.now,
+            })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', campaign.id)
+            .execute();
+          ctx.audit({
+            event: 'campaign_ab_min_recipients_paused',
+            campaignId: campaign.id,
+            minRequired: split.minRequired,
+            actual: split.actual,
+          });
+          return { action: 'paused_ab_min_recipients', queued: 0, skipped: 0 };
+        }
+        for (let i = 0; i < split.assignments.length; i += 250) {
+          const chunk = split.assignments.slice(i, i + 250);
           await ctx.trx
             .insertInto('ludy_email.campaign_recipient')
             .values(
-              chunk.map((c) => ({
+              chunk.map((a) => ({
                 org_id: ctx.orgId,
                 campaign_id: campaign.id,
-                contact_point_id: c.contactPointId,
+                contact_point_id: a.item.contactPointId,
                 status: 'pending' as const,
+                ab_phase: a.abPhase,
+                ab_variant: a.abVariant,
               })),
             )
             .onConflict((oc) => oc.columns(['org_id', 'campaign_id', 'contact_point_id']).doNothing())
             .execute();
+        }
+      } else {
+        if (settingRow.four_eyes_enabled && candidates.length > settingRow.four_eyes_above && !(await hasIndependentSecondApprover(ctx, campaign))) {
+          await ctx.trx
+            .updateTable('ludy_email.campaign')
+            .set({
+              status: 'paused',
+              paused_at: ctx.now,
+              pause_reason: 'manual',
+              updated_at: ctx.now,
+            })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', campaign.id)
+            .execute();
+          return { action: 'paused_four_eyes', queued: 0, skipped: 0 };
+        }
+        if (candidates.length > 0) {
+          for (let i = 0; i < candidates.length; i += 250) {
+            const chunk = candidates.slice(i, i + 250);
+            await ctx.trx
+              .insertInto('ludy_email.campaign_recipient')
+              .values(
+                chunk.map((c) => ({
+                  org_id: ctx.orgId,
+                  campaign_id: campaign.id,
+                  contact_point_id: c.contactPointId,
+                  status: 'pending' as const,
+                })),
+              )
+              .onConflict((oc) => oc.columns(['org_id', 'campaign_id', 'contact_point_id']).doNothing())
+              .execute();
+          }
         }
       }
       await ctx.trx
@@ -2169,17 +2721,86 @@ export const emailCampaignDispatch = defineCommand({
       return { action: 'paused_four_eyes', queued: 0, skipped: 0 };
     }
 
+    let abTestStartedAt = campaign.ab_test_started_at;
+    let abWinner = campaign.ab_winner;
+
+    if (campaign.ab_enabled && !abWinner) {
+      const testStatusRows = await ctx.trx
+        .selectFrom('ludy_email.campaign_recipient')
+        .select(['status', sql<string>`count(*)::text`.as('cnt')])
+        .where('org_id', '=', ctx.orgId)
+        .where('campaign_id', '=', campaign.id)
+        .where('ab_phase', '=', 'test')
+        .groupBy('status')
+        .execute();
+      let pendingTest = 0;
+      let queuedTest = 0;
+      for (const row of testStatusRows) {
+        const n = Number(row.cnt);
+        if (row.status === 'pending') pendingTest += n;
+        else if (row.status === 'queued') queuedTest += n;
+      }
+      if (pendingTest === 0) {
+        if (abTestStartedAt === null) {
+          abTestStartedAt = ctx.now;
+          await ctx.trx
+            .updateTable('ludy_email.campaign')
+            .set({ ab_test_started_at: abTestStartedAt, updated_at: ctx.now })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', campaign.id)
+            .execute();
+        }
+        if (queuedTest > 0) {
+          await finalizeCampaignIfDone(ctx, campaign.id);
+          return { action: 'ab_test_in_flight', queued: 0, skipped: 0 };
+        }
+        const waitMs = (campaign.ab_wait_hours ?? EMAIL_AB_DEFAULT_WAIT_HOURS) * 3_600_000;
+        if (ctx.now.getTime() < abTestStartedAt.getTime() + waitMs) {
+          await finalizeCampaignIfDone(ctx, campaign.id);
+          return { action: 'ab_waiting', queued: 0, skipped: 0 };
+        }
+        const abAnalytics = await computeAbVariantAnalytics(ctx, campaign.id);
+        const decision = evaluateAbTestWinner({
+          metric: campaign.ab_winner_metric ?? 'clicks',
+          clickTrackingEnabled: settingRow.click_tracking_enabled,
+          variantA: abAnalytics.variantA,
+          variantB: abAnalytics.variantB,
+        });
+        await ctx.trx
+          .updateTable('ludy_email.campaign')
+          .set({
+            ab_winner: decision.winner,
+            ab_winner_decided_at: ctx.now,
+            ab_winner_reason: decision.winnerCode,
+            updated_at: ctx.now,
+          })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', campaign.id)
+          .execute();
+        abWinner = decision.winner;
+        ctx.audit({
+          event: 'campaign_ab_winner_decided',
+          campaignId: campaign.id,
+          winner: decision.winner,
+          abWinnerCode: decision.winnerCode,
+          metricUsed: decision.metricUsed,
+        });
+      }
+    }
+
     const dailyLimit = Math.min(effectiveWarmupCap, settingRow.max_daily_cap);
     const remainingDaily = Math.max(0, dailyLimit - guardCheck.status.metrics.sentToday);
     if (remainingDaily === 0) {
-      const hasPending = await ctx.trx
+      let pendingProbe = ctx.trx
         .selectFrom('ludy_email.campaign_recipient')
         .select('id')
         .where('org_id', '=', ctx.orgId)
         .where('campaign_id', '=', campaign.id)
-        .where('status', '=', 'pending')
-        .limit(1)
-        .executeTakeFirst();
+        .where('status', '=', 'pending');
+      if (campaign.ab_enabled && !abWinner) {
+        pendingProbe = pendingProbe.where('ab_phase', '=', 'test');
+      }
+      const hasPending = await pendingProbe.limit(1).executeTakeFirst();
       if (hasPending) {
         await ctx.trx
           .updateTable('ludy_email.campaign')
@@ -2199,12 +2820,16 @@ export const emailCampaignDispatch = defineCommand({
     }
 
     const takeLimit = Math.min(input.batchLimit, remainingDaily);
-    const pendingRows = await ctx.trx
+    let pendingQuery = ctx.trx
       .selectFrom('ludy_email.campaign_recipient')
-      .select(['id', 'contact_point_id'])
+      .select(['id', 'contact_point_id', 'ab_variant', 'ab_phase'])
       .where('org_id', '=', ctx.orgId)
       .where('campaign_id', '=', campaign.id)
-      .where('status', '=', 'pending')
+      .where('status', '=', 'pending');
+    if (campaign.ab_enabled && !abWinner) {
+      pendingQuery = pendingQuery.where('ab_phase', '=', 'test');
+    }
+    const pendingRows = await pendingQuery
       .orderBy('id', 'asc')
       .limit(takeLimit * 2)
       .forUpdate()
@@ -2272,7 +2897,14 @@ export const emailCampaignDispatch = defineCommand({
       }
     }
 
-    const toQueue: Array<{ recipientId: string; contactPointId: string; email: string; hash: string }> = [];
+    const toQueue: Array<{
+      recipientId: string;
+      contactPointId: string;
+      email: string;
+      hash: string;
+      abPhase: EmailAbPhase | null;
+      abVariant: EmailAbVariant | null;
+    }> = [];
     const domainBatchCount = new Map<string, number>();
     const skippedByReason = new Map<EmailCampaignSkipReason, string[]>();
     let skipped = 0;
@@ -2317,7 +2949,14 @@ export const emailCampaignDispatch = defineCommand({
       }
       domainBatchCount.set(recvDomain, domCount + 1);
       recent24hCounts.set(hash, priorCount + 1);
-      toQueue.push({ recipientId: pr.id, contactPointId: pr.contact_point_id, email, hash });
+      toQueue.push({
+        recipientId: pr.id,
+        contactPointId: pr.contact_point_id,
+        email,
+        hash,
+        abPhase: (pr.ab_phase as EmailAbPhase | null) ?? null,
+        abVariant: (pr.ab_variant as EmailAbVariant | null) ?? null,
+      });
     }
 
     for (const [reason, ids] of skippedByReason.entries()) {
@@ -2331,6 +2970,12 @@ export const emailCampaignDispatch = defineCommand({
 
     let queued = 0;
     if (toQueue.length > 0) {
+      const effectiveVariantOf = (item: (typeof toQueue)[number]): EmailAbVariant | null => {
+        if (!campaign.ab_enabled) return null;
+        if (item.abPhase === 'remainder') return 'winner';
+        return item.abVariant ?? 'A';
+      };
+
       if (settingRow.click_tracking_enabled) {
         const outboundLinks = extractCampaignOutboundLinks(parseBlocks(campaign.blocks), {
           ...(from.orgName ? { org_name: from.orgName } : {}),
@@ -2338,42 +2983,66 @@ export const emailCampaignDispatch = defineCommand({
           topic_name: campaign.topic_name,
         });
         if (outboundLinks.length > 0) {
+          const linkVariants = campaign.ab_enabled
+            ? [...new Set(toQueue.map((item) => effectiveVariantOf(item) ?? 'A'))]
+            : ([''] as const);
+          const linkRows = linkVariants.flatMap((variant) =>
+            outboundLinks.map((link) => ({
+              org_id: ctx.orgId,
+              campaign_id: campaign.id,
+              revision: campaign.revision,
+              url_sha256: link.urlSha256,
+              target_url: link.targetUrl,
+              click_count: 0,
+              ab_variant: variant,
+            })),
+          );
           await ctx.trx
             .insertInto('ludy_email.campaign_link')
-            .values(
-              outboundLinks.map((link) => ({
-                org_id: ctx.orgId,
-                campaign_id: campaign.id,
-                revision: campaign.revision,
-                url_sha256: link.urlSha256,
-                target_url: link.targetUrl,
-                click_count: 0,
-              })),
-            )
-            .onConflict((oc) => oc.columns(['org_id', 'campaign_id', 'revision', 'url_sha256']).doNothing())
+            .values(linkRows)
+            .onConflict((oc) => oc.columns(['org_id', 'campaign_id', 'revision', 'url_sha256', 'ab_variant']).doNothing())
             .execute();
         }
       }
 
-      const normalizedSubject = normalizeCampaignSubject(campaign.subject, settingRow.qc_label_enabled);
+      const normalizedSubjectA = normalizeCampaignSubject(campaign.subject, settingRow.qc_label_enabled);
+      const normalizedSubjectB =
+        campaign.ab_enabled && campaign.ab_subject_b
+          ? normalizeCampaignSubject(campaign.ab_subject_b, settingRow.qc_label_enabled)
+          : normalizedSubjectA;
+
       const mailRecords = await batchCreateMailMessages(
         ctx,
-        toQueue.map((item) => ({
-          stream: 'marketing',
-          source: 'email.campaign',
-          sourceId: campaign.id,
-          templateKey: 'email.campaign',
-          to: item.email,
-          subject: normalizedSubject,
-          status: 'queued',
-          messageIdDomain: from.domain,
-          payload: {
-            contactPointId: item.contactPointId,
-            topicId: campaign.topic_id,
-            campaignRevision: campaign.revision,
-            clickTrackingEnabled: settingRow.click_tracking_enabled,
-          },
-        })),
+        toQueue.map((item) => {
+          const effVariant = effectiveVariantOf(item);
+          const subjectLetter: EmailAbWinner =
+            !campaign.ab_enabled
+              ? 'A'
+              : effVariant === 'B'
+                ? 'B'
+                : effVariant === 'winner'
+                  ? abWinner === 'B'
+                    ? 'B'
+                    : 'A'
+                  : 'A';
+          return {
+            stream: 'marketing',
+            source: 'email.campaign',
+            sourceId: campaign.id,
+            templateKey: 'email.campaign',
+            to: item.email,
+            subject: subjectLetter === 'B' ? normalizedSubjectB : normalizedSubjectA,
+            status: 'queued',
+            messageIdDomain: from.domain,
+            payload: {
+              contactPointId: item.contactPointId,
+              topicId: campaign.topic_id,
+              campaignRevision: campaign.revision,
+              clickTrackingEnabled: settingRow.click_tracking_enabled,
+              ...(effVariant ? { abVariant: effVariant } : {}),
+            },
+          };
+        }),
       );
 
       const mailUpdates = mailRecords.map((rec, i) => {
@@ -2390,6 +3059,7 @@ export const emailCampaignDispatch = defineCommand({
           skip_reason: suppressed ? 'suppressed' : null,
           mail_message_id: rec.id,
           queued_at: suppressed ? null : ctx.now.toISOString(),
+          ab_variant: !suppressed && item.abPhase === 'remainder' ? 'winner' : null,
         };
       });
 
@@ -2399,11 +3069,32 @@ export const emailCampaignDispatch = defineCommand({
                skip_reason = u.skip_reason,
                mail_message_id = u.mail_message_id,
                queued_at = u.queued_at,
+               ab_variant = COALESCE(r.ab_variant, u.ab_variant),
                updated_at = ${ctx.now}
           FROM pg_catalog.jsonb_to_recordset(${JSON.stringify(mailUpdates)}::jsonb)
-            AS u(id uuid, status text, skip_reason text, mail_message_id uuid, queued_at timestamptz)
+            AS u(id uuid, status text, skip_reason text, mail_message_id uuid, queued_at timestamptz, ab_variant text)
          WHERE r.org_id = ${ctx.orgId}::uuid
            AND r.id = u.id`.execute(ctx.trx);
+    }
+
+    if (campaign.ab_enabled && !abWinner && abTestStartedAt === null) {
+      const stillPendingTest = await ctx.trx
+        .selectFrom('ludy_email.campaign_recipient')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('campaign_id', '=', campaign.id)
+        .where('ab_phase', '=', 'test')
+        .where('status', '=', 'pending')
+        .limit(1)
+        .executeTakeFirst();
+      if (!stillPendingTest) {
+        await ctx.trx
+          .updateTable('ludy_email.campaign')
+          .set({ ab_test_started_at: ctx.now, updated_at: ctx.now })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', campaign.id)
+          .execute();
+      }
     }
 
     await finalizeCampaignIfDone(ctx, campaign.id);
@@ -2660,6 +3351,7 @@ export const emailCampaignRenderContext = defineQuery({
     topicId: zId.optional(),
     campaignRevision: z.number().int().positive().optional(),
     clickTrackingSnapshot: z.boolean().optional(),
+    abVariant: z.enum(EMAIL_AB_VARIANTS).optional(),
     testRecipientName: z.string().optional(),
     testRecipientEmail: z.string().optional(),
     brandName: z.string().default('Ludy'),
@@ -2690,7 +3382,13 @@ export const emailCampaignRenderContext = defineQuery({
     }
 
     const setting = settingView(await readMarketingSettingRow(ctx));
-    const subjectTemplate = normalizeCampaignSubject(campaign.subject, setting.qcLabelEnabled);
+    const useVariantB =
+      campaign.ab_enabled &&
+      Boolean(campaign.ab_subject_b) &&
+      (input.abVariant === 'B' || (input.abVariant === 'winner' && campaign.ab_winner === 'B'));
+    const rawSubject = useVariantB ? campaign.ab_subject_b! : campaign.subject;
+    const effectivePreheader = useVariantB ? (campaign.ab_preheader_b ?? campaign.preheader) : campaign.preheader;
+    const subjectTemplate = normalizeCampaignSubject(rawSubject, setting.qcLabelEnabled);
     const blocks = parseBlocks(campaign.blocks);
     const baseFields = sampleMergeFields(from.orgName || input.brandName, input.brandName, input.publicUrl);
 
@@ -2699,8 +3397,8 @@ export const emailCampaignRenderContext = defineQuery({
         {
           kind: 'campaign',
           locale: campaign.locale,
-          subject: `[TEST] ${subjectTemplate}`,
-          preheader: campaign.preheader,
+          subject: useVariantB ? `[TEST B] ${subjectTemplate}` : `[TEST] ${subjectTemplate}`,
+          preheader: effectivePreheader,
           // A test mail of a draft an AI app wrote carries no remote image (a tracking pixel in it would tell a stranger's server when a member opened it): each shows as its description.
           blocks: campaign.ai_drafted ? withoutRemoteImages(blocks, campaign.locale) : blocks,
         },
@@ -2811,7 +3509,7 @@ export const emailCampaignRenderContext = defineQuery({
         kind: 'campaign',
         locale: campaign.locale,
         subject: subjectTemplate,
-        preheader: campaign.preheader,
+        preheader: effectivePreheader,
         blocks,
       },
       {
@@ -2829,6 +3527,7 @@ export const emailCampaignRenderContext = defineQuery({
 
     const linkRevision = input.campaignRevision ?? campaign.revision;
     const trackingActive = setting.clickTrackingEnabled && (input.clickTrackingSnapshot ?? true);
+    const linkAbVariant = campaign.ab_enabled ? (input.abVariant ?? 'A') : '';
     const clickLinks: CampaignRenderContextLink[] = trackingActive
       ? (
           await ctx.trx
@@ -2837,6 +3536,7 @@ export const emailCampaignRenderContext = defineQuery({
             .where('org_id', '=', ctx.orgId)
             .where('campaign_id', '=', campaign.id)
             .where('revision', '=', linkRevision)
+            .where('ab_variant', '=', linkAbVariant)
             .orderBy('created_at', 'asc')
             .orderBy('id', 'asc')
             .execute()
@@ -2872,14 +3572,29 @@ export const emailLintQuery = defineQuery({
   handler: async (ctx, input): Promise<EmailLintResult> => {
     const setting = settingView(await readMarketingSettingRow(ctx));
     const qcLabelEnabled = input.kind === 'campaign' ? (input.qcLabelEnabled ?? setting.qcLabelEnabled) : false;
-    const issues = lintEmailContent({
-      kind: input.kind,
-      slot: input.kind === 'transactional' ? (input.slot ?? null) : null,
-      subject: input.subject,
-      preheader: input.preheader,
-      blocks: input.blocks,
-      qcLabelEnabled,
-    });
+    const issues =
+      input.kind === 'campaign'
+        ? lintEmailCampaignContent({
+            subject: input.subject,
+            preheader: input.preheader,
+            blocks: input.blocks,
+            qcLabelEnabled,
+            ...(input.abEnabled
+              ? {
+                  abEnabled: true,
+                  abSubjectB: input.abSubjectB ?? null,
+                  abPreheaderB: input.abPreheaderB ?? null,
+                }
+              : {}),
+          })
+        : lintEmailContent({
+            kind: input.kind,
+            slot: input.slot ?? null,
+            subject: input.subject,
+            preheader: input.preheader,
+            blocks: input.blocks,
+            qcLabelEnabled,
+          });
     return {
       issues,
       qcLabelEnabled,
@@ -3313,6 +4028,7 @@ export const campaignCommands = [
   emailCampaignSubmit,
   emailCampaignDecide,
   emailCampaignSchedule,
+  emailCampaignPickWinner,
   emailCampaignPause,
   emailCampaignResume,
   emailCampaignCancel,

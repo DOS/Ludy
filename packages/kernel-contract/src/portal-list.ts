@@ -26,6 +26,26 @@ export type ReconcileOutcome = (typeof RECONCILE_OUTCOMES)[number];
 export const RECONCILE_DIFFERENCES = ['total', 'vat', 'currency'] as const;
 export type ReconcileDifference = (typeof RECONCILE_DIFFERENCES)[number];
 
+// Invoice channel classified from CQT check_result or TT78 4th series character 'M' (#8833).
+export const PORTAL_INVOICE_CHANNELS = ['einvoice', 'pos_cash_register'] as const;
+export type PortalInvoiceChannel = (typeof PORTAL_INVOICE_CHANNELS)[number];
+
+// CQT check_result classification (#8833): coded e-invoice, uncoded received, or POS cash register coded.
+export const PORTAL_CHECK_RESULT_KINDS = ['coded', 'uncoded_received', 'pos_coded'] as const;
+export type PortalCheckResultKind = (typeof PORTAL_CHECK_RESULT_KINDS)[number];
+
+// Inline deterministic compliance warnings attached to reconciled items (#8833).
+export const PORTAL_RECONCILE_WARNING_CODES = ['seller_mst_checksum', 'vat_8_outside_window'] as const;
+export type PortalReconcileWarningCode = (typeof PORTAL_RECONCILE_WARNING_CODES)[number];
+
+// Deterministic A/B/C/D document categorization for CQT reconciliation noise suppression (#8834):
+// - A: standard domestic e-invoices / POS invoices reconciled 3-way against CQT Portal.
+// - B: state budget (NSNN) tax/fee receipts (reconciled 2-way Files vs Books, excluded from CQT not_on_portal).
+// - C: customs / foreign supplier documents (reconciled 2-way Files vs Books, excluded from CQT not_on_portal).
+// - D: 01/TNDN / cash vouchers / bank fees / internal vouchers without VAT invoice (reconciled 2-way).
+export const PORTAL_DOC_CATEGORIES = ['A', 'B', 'C', 'D'] as const;
+export type PortalDocCategory = (typeof PORTAL_DOC_CATEGORIES)[number];
+
 // Why a row of the sheet that names an invoice was not read (the same reasons as @ludy/extract-contract's
 // PORTAL_LIST_SKIP_REASONS; modules/finance/test/portal-reconcile.test.ts checks they agree).
 export const PORTAL_LIST_SKIP_REASONS = ['no_tax_code', 'bad_tax_code', 'no_number', 'no_series', 'bad_date', 'bad_amount', 'too_long'] as const;
@@ -76,6 +96,7 @@ export const zPortalRow = z.object({
   total: zMoney.nullable(),
   status: z.enum(PORTAL_INVOICE_STATUSES),
   statusLabel: z.string().nullable(),
+  checkResult: z.string().nullable().optional(),
 });
 
 export const zLudyInvoice = z.object({
@@ -115,7 +136,65 @@ export const zReconcileItem = z.object({
   // it (#478): the VAT working declares it in the period of its posting date (ludy.postingDate), flagged declared_late
   // there, not in this one (#560).
   declaredInLaterPeriod: z.boolean(),
+  channel: z.enum(PORTAL_INVOICE_CHANNELS).optional(),
+  checkResultKind: z.enum(PORTAL_CHECK_RESULT_KINDS).nullable().optional(),
+  warnings: z.array(z.enum(PORTAL_RECONCILE_WARNING_CODES)).optional(),
+  docCategory: z.enum(PORTAL_DOC_CATEGORIES).optional(),
 });
+
+// Deterministic 3-way VND totals and variances: CQT Portal vs Uploaded Files/Inbox vs Posted Books (#8833).
+export const zPortalThreeWayVndTotals = z.object({
+  portalTotalVnd: zMoney,
+  portalVatVnd: zMoney,
+  filesTotalVnd: zMoney,
+  filesVatVnd: zMoney,
+  booksTotalVnd: zMoney,
+  booksVatVnd: zMoney,
+  portalMinusFilesVnd: zMoney,
+  portalMinusBooksVnd: zMoney,
+  filesMinusBooksVnd: zMoney,
+  portalCount: z.number().int().nonnegative(),
+  filesCount: z.number().int().nonnegative(),
+  booksCount: z.number().int().nonnegative(),
+  excludedForeignCount: z.number().int().nonnegative(),
+});
+export type PortalThreeWayVndTotals = z.infer<typeof zPortalThreeWayVndTotals>;
+
+export const zPortalChannelCounts = z.object({
+  all: z.number().int().nonnegative(),
+  einvoice: z.number().int().nonnegative(),
+  posCashRegister: z.number().int().nonnegative(),
+  coded: z.number().int().nonnegative(),
+  uncodedReceived: z.number().int().nonnegative(),
+  posCoded: z.number().int().nonnegative(),
+});
+export type PortalChannelCounts = z.infer<typeof zPortalChannelCounts>;
+
+export const zPortalCategoryCounts = z.object({
+  A: z.number().int().nonnegative(),
+  B: z.number().int().nonnegative(),
+  C: z.number().int().nonnegative(),
+  D: z.number().int().nonnegative(),
+});
+export type PortalCategoryCounts = z.infer<typeof zPortalCategoryCounts>;
+
+export const zPortalReconcileInput = z.object({
+  period: zVatPeriod,
+  legalEntityId: zId.optional(),
+  direction: z.enum(PORTAL_LIST_DIRECTIONS).optional(),
+  channel: z.enum(PORTAL_INVOICE_CHANNELS).optional(),
+  checkResultKind: z.enum(PORTAL_CHECK_RESULT_KINDS).optional(),
+  docCategory: z.enum(PORTAL_DOC_CATEGORIES).optional(),
+});
+export type PortalReconcileInput = z.infer<typeof zPortalReconcileInput>;
+
+export const zPortalExportXlsxOutput = z.object({
+  filename: z.string(),
+  mimeType: z.string(),
+  xlsxBase64: z.string(),
+  rowCount: z.number().int().nonnegative(),
+});
+export type PortalExportXlsxOutput = z.infer<typeof zPortalExportXlsxOutput>;
 
 export const zPortalReconciliation = z.object({
   direction: z.enum(PORTAL_LIST_DIRECTIONS),
@@ -138,6 +217,9 @@ export const zPortalReconciliation = z.object({
   // them. truncated: some outcome has more items than are listed.
   items: z.array(zReconcileItem),
   truncated: z.boolean(),
+  threeWayVnd: zPortalThreeWayVndTotals.optional(),
+  channelCounts: zPortalChannelCounts.optional(),
+  categoryCounts: zPortalCategoryCounts.optional(),
 });
 export type PortalReconciliation = z.infer<typeof zPortalReconciliation>;
 

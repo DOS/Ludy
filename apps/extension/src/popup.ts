@@ -27,15 +27,13 @@ import { reportEnded, uploadSaved } from './capture-run.ts';
 import { createActiveTabTracker, createPopupConcurrency } from './popup-guards.ts';
 import { CONNECTED_PAGE, isExtensionPageAddress, loadNotesExcluded, PENDING_KEY, rememberNotesExcluded, tabSignInCovers, type PendingSignIn } from './signin.ts';
 import {
+  applyRecentMeetingServerStatus,
   clearRecentMeetingsForOrg,
-  isTerminalRecentStatus,
   loadRecentMeetings,
-  mapServerStatusToRecent,
   meetingWebUrl,
   recentMeetingsAccountKey,
+  recentMeetingsToCheck,
   recordRecentMeeting,
-  removeRecentMeeting,
-  updateRecentMeetingStatus,
   type RecentMeetingEntry,
 } from './recent-meetings.ts';
 
@@ -1238,11 +1236,8 @@ async function refreshRecentMeetings(
   });
   if (!accountKey || recentRefreshingAccounts.has(accountKey)) return;
 
-  const targets = items.filter((item) => {
-    if (forceAll) return true;
-    if (isTerminalRecentStatus(item.status)) return false;
-    return !recentCheckedKeys.has(`${accountKey}|${item.meetingId}`);
-  });
+  // Every entry not yet asked in this popup, a finished one too: a deleted or expired meeting answers 404 and its entry goes (#8861).
+  const targets = recentMeetingsToCheck(items, accountKey, recentCheckedKeys, forceAll);
   if (targets.length === 0) return;
 
   const seq = ++recentRefreshSeq;
@@ -1265,23 +1260,7 @@ async function refreshRecentMeetings(
         signal: AbortSignal.timeout(CONFIG_DISCOVERY_TIMEOUT_MS),
       });
       if (seq !== recentRefreshSeq) return;
-      if (result.state === 'found') {
-        const nextStatus = mapServerStatusToRecent(result);
-        const updated = await updateRecentMeetingStatus(
-          area,
-          accountKey,
-          item.meetingId,
-          nextStatus,
-          result.lengthSeconds,
-        ).catch(() => ({ changed: false, items: [] }));
-        if (updated.changed) anyChanged = true;
-      } else if (result.state === 'not_found') {
-        const pruned = await removeRecentMeeting(area, accountKey, item.meetingId).catch(() => ({
-          removed: false,
-          items: [],
-        }));
-        if (pruned.removed) anyChanged = true;
-      }
+      if (await applyRecentMeetingServerStatus(area, accountKey, item.meetingId, result).catch(() => false)) anyChanged = true;
     }
   };
 

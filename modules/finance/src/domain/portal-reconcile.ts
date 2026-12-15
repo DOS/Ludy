@@ -27,14 +27,25 @@
 // the Ludy side), and in the period it was posted in it is reported as declared_late, so both periods agree with the
 // VAT working instead of one of them silently disagreeing.
 import {
+  PORTAL_CHECK_RESULT_KINDS,
+  PORTAL_DOC_CATEGORIES,
+  PORTAL_INVOICE_CHANNELS,
   PORTAL_INVOICE_STATUSES,
+  PORTAL_RECONCILE_WARNING_CODES,
   RECONCILE_DIFFERENCES,
   RECONCILE_OUTCOMES,
   THREE_WAY_BANK_MATCH_REASONS,
   THREE_WAY_OUTCOMES,
   THREE_WAY_SETTLEMENT_STATUSES,
+  type PortalCategoryCounts,
+  type PortalChannelCounts,
+  type PortalCheckResultKind,
+  type PortalDocCategory,
+  type PortalInvoiceChannel,
   type PortalInvoiceStatus,
   type PortalListDirection,
+  type PortalReconcileWarningCode,
+  type PortalThreeWayVndTotals,
   type ReconcileDifference,
   type ReconcileOutcome,
   type ThreeWayBankMatch,
@@ -44,18 +55,29 @@ import {
   type ThreeWayReconcileSummary,
   type ThreeWaySettlementStatus,
 } from '@ludy/kernel-contract';
-import { Decimal, approxEqual, normalizeNumber, normalizeSeries, type Money } from '@ludy/l10n-vn';
-import { CURRENCY_MINOR_UNITS } from './money.ts';
+import { Decimal, approxEqual, money, normalizeNumber, normalizeSeries, parseTaxCode, reducedRateApplies, type Money } from '@ludy/l10n-vn';
+import { CURRENCY_MINOR_UNITS, canonical } from './money.ts';
 import { foldVietnamese } from './portal-status.ts';
 
 export {
+  PORTAL_CHECK_RESULT_KINDS,
+  PORTAL_DOC_CATEGORIES,
+  PORTAL_INVOICE_CHANNELS,
   PORTAL_INVOICE_STATUSES,
+  PORTAL_RECONCILE_WARNING_CODES,
   RECONCILE_DIFFERENCES,
   RECONCILE_OUTCOMES,
   THREE_WAY_BANK_MATCH_REASONS,
   THREE_WAY_OUTCOMES,
   THREE_WAY_SETTLEMENT_STATUSES,
+  type PortalCategoryCounts,
+  type PortalChannelCounts,
+  type PortalCheckResultKind,
+  type PortalDocCategory,
+  type PortalInvoiceChannel,
   type PortalInvoiceStatus,
+  type PortalReconcileWarningCode,
+  type PortalThreeWayVndTotals,
   type ReconcileDifference,
   type ReconcileOutcome,
   type ThreeWayBankMatch,
@@ -87,6 +109,7 @@ export interface PortalRow {
   total: Money | null;
   status: PortalInvoiceStatus;
   statusLabel: string | null;
+  checkResult?: string | null;
 }
 
 export interface LudyInvoice {
@@ -110,6 +133,9 @@ export interface LudyInvoice {
   postingDate: string | null;
   // True when a foreign-currency invoice lacks stored original foreign amounts (#963).
   foreignAmountsMissing?: boolean;
+  // Optional accounting metadata used for deterministic A/B/C/D classification (#8834).
+  accountCodes?: readonly string[];
+  description?: string | null;
 }
 
 // The outcomes (RECONCILE_OUTCOMES, shared with the API contract):
@@ -140,6 +166,20 @@ export interface ReconcileItem {
   // The Ludy document is dated in (or before) the period but posted after it: the VAT working declares it in the
   // period of its posting date, not in this one.
   declaredInLaterPeriod: boolean;
+  // Channel classified from CQT check_result or TT78 4th series character 'M' (#8833).
+  channel: PortalInvoiceChannel;
+  // CQT check_result classification; null for Ludy-only items not present on the portal (#8833).
+  checkResultKind: PortalCheckResultKind | null;
+  // Inline deterministic compliance warnings (#8833).
+  warnings: PortalReconcileWarningCode[];
+  // Deterministic A/B/C/D document category (#8834).
+  docCategory: PortalDocCategory;
+}
+
+export interface PortalReconcileFilter {
+  channel?: PortalInvoiceChannel | undefined;
+  checkResultKind?: PortalCheckResultKind | undefined;
+  docCategory?: PortalDocCategory | undefined;
 }
 
 export interface ReconcileSummary {
@@ -159,6 +199,243 @@ export interface ReconcileSummary {
 export interface Reconciliation {
   items: ReconcileItem[];
   summary: ReconcileSummary;
+  threeWayVnd: PortalThreeWayVndTotals;
+  channelCounts: PortalChannelCounts;
+  categoryCounts: PortalCategoryCounts;
+}
+
+// Classifies an invoice into standard e-invoice vs POS cash register (máy tính tiền) and CQT checkResultKind (#8833).
+// Checks both CQT check_result text and TT78 4th series letter 'M' (e.g. C26MAA or 1C26MAA).
+export function classifyPortalChannel(input: {
+  template: string | null;
+  series: string;
+  checkResult?: string | null;
+}): { channel: PortalInvoiceChannel; checkResultKind: PortalCheckResultKind } {
+  const { series } = invoiceSymbol(input.template, input.series);
+  const foldedCheck = input.checkResult ? foldVietnamese(input.checkResult) : '';
+  const isPosSeries = /^(?:[0-9])?[CK][0-9]{2}M[A-Z0-9]{2}$/.test(series);
+  const isPosCheck = foldedCheck.includes('may tinh tien');
+  if (isPosCheck || isPosSeries) {
+    return { channel: 'pos_cash_register', checkResultKind: 'pos_coded' };
+  }
+  if (foldedCheck.includes('khong ma') || (!foldedCheck && /^(?:[0-9])?K[0-9]{2}[A-Z0-9]{3}$/.test(series))) {
+    return { channel: 'einvoice', checkResultKind: 'uncoded_received' };
+  }
+  return { channel: 'einvoice', checkResultKind: 'coded' };
+}
+
+const EIGHT_PERCENT_MIN = money('0.0795');
+const EIGHT_PERCENT_MAX = money('0.0805');
+
+const TT78_SERIES_RE = /^(?:[0-9])?[CK][0-9]{2}[A-Z0-9]{3}$/;
+const CUSTOMS_PREFIX_RE = /^(?:TKHQ|HQ[-/\s]|CUSTOMS)/;
+const NSNN_PREFIX_RE = /^(?:NSNN|KBNN|GNT|BLT)(?:[-/\s0-9]|$)/;
+const INTERNAL_VOUCHER_PREFIX_RE = /^(?:PC|PT|BC|BN|UNC|PKT|01\/TNDN|BK01|BF|BANKFEE)(?:[-/\s0-9]|$)/;
+
+const CUSTOMS_TEXT_MARKERS = ['to khai hai quan', 'hai quan', 'customs', 'thue nhap khau'];
+const NSNN_TEXT_MARKERS = [
+  'kho bac nha nuoc',
+  'ngan sach nha nuoc',
+  'nsnn',
+  'giay nop tien',
+  'le phi mon bai',
+  'bien lai thu thue',
+  'bien lai thu phi',
+  'cuc thue',
+  'chi cuc thue',
+  'tong cuc thue',
+  'bao hiem xa hoi',
+];
+const INTERNAL_TEXT_MARKERS = [
+  '01/tndn',
+  'bang ke 01',
+  'phi ngan hang',
+  'phi chuyen khoan',
+  'phi dich vu ngan hang',
+  'bank fee',
+  'phieu chi',
+  'phieu thu',
+  'chung tu noi bo',
+  'khong co hoa don',
+];
+
+function includesAnyMarker(text: string, markers: readonly string[]): boolean {
+  return text.length > 0 && markers.some((m) => text.includes(m));
+}
+
+// Deterministic A/B/C/D document categorization (#8834):
+// - A: standard domestic e-invoices / POS invoices reconciled 3-way against CQT Portal.
+// - B: state budget (NSNN) tax/fee receipts (333* treasury accounts without 511* sales revenue, or NSNN/KBNN/GNT receipts).
+// - C: customs / foreign supplier documents (foreign currency, non-VN seller tax code, import 33312/3333, or customs declaration).
+// - D: 01/TNDN / cash vouchers / bank fees / internal vouchers without VAT invoice.
+export function classifyPortalDocCategory(portal: PortalRow | null, ludy: LudyInvoice | null): PortalDocCategory {
+  if (portal !== null || ludy === null) return 'A';
+
+  const accounts = (ludy.accountCodes ?? []).map((code) => code.trim().toUpperCase()).filter((code) => code.length > 0);
+  const currency = ludy.currency.trim().toUpperCase();
+  const sellerTaxCode = ludy.sellerTaxCode?.trim() ?? '';
+  const series = normalizeSeries(ludy.series);
+  const number = ludy.number.trim().toUpperCase();
+  const foldedText = foldVietnamese(`${ludy.sellerName ?? ''} ${ludy.description ?? ''}`).trim();
+  const vatZero = money(ludy.vatAmount).eq(0);
+  const isTt78Series = TT78_SERIES_RE.test(series);
+  const hasSalesRevenue = accounts.some((a) => a.startsWith('511'));
+
+  // Category C: Customs / foreign supplier documents.
+  const hasImportTaxAccount = accounts.some((a) => a.startsWith('33312') || a.startsWith('3333'));
+  const hasNonVnSellerTaxCode = sellerTaxCode.length > 0 && parseTaxCode(sellerTaxCode) === null;
+  const hasCustomsRef = CUSTOMS_PREFIX_RE.test(series) || CUSTOMS_PREFIX_RE.test(number);
+  const hasCustomsText = (vatZero || !isTt78Series) && includesAnyMarker(foldedText, CUSTOMS_TEXT_MARKERS);
+  if (currency !== 'VND' || hasNonVnSellerTaxCode || hasImportTaxAccount || hasCustomsRef || hasCustomsText) {
+    return 'C';
+  }
+
+  // Category B: State budget (NSNN) tax/fee receipts.
+  const hasNonVat333Account = accounts.some((a) => /^333[2456789]/.test(a));
+  const hasVatTreasuryPayment = vatZero && !hasSalesRevenue && accounts.some((a) => a.startsWith('3331') && !a.startsWith('33312'));
+  const hasNsnnRef = NSNN_PREFIX_RE.test(series) || NSNN_PREFIX_RE.test(number);
+  const hasNsnnText = (vatZero || !isTt78Series) && includesAnyMarker(foldedText, NSNN_TEXT_MARKERS);
+  if (hasNonVat333Account || hasVatTreasuryPayment || hasNsnnRef || hasNsnnText) {
+    return 'B';
+  }
+
+  // Category D: 01/TNDN / cash vouchers / bank fees / internal vouchers without VAT invoice.
+  const isNoInvoicePurchase = number.length === 0 && vatZero;
+  const hasNoInvoiceSymbol = series.length === 0 && number.length === 0;
+  const hasInternalVoucherRef = vatZero && !isTt78Series && (INTERNAL_VOUCHER_PREFIX_RE.test(series) || INTERNAL_VOUCHER_PREFIX_RE.test(number));
+  const hasInternalText = vatZero && !isTt78Series && includesAnyMarker(foldedText, INTERNAL_TEXT_MARKERS);
+  if (isNoInvoicePurchase || hasNoInvoiceSymbol || hasInternalVoucherRef || hasInternalText) {
+    return 'D';
+  }
+
+  return 'A';
+}
+
+export function computeCategoryCounts(items: readonly ReconcileItem[]): PortalCategoryCounts {
+  const counts: PortalCategoryCounts = { A: 0, B: 0, C: 0, D: 0 };
+  for (const item of items) {
+    counts[item.docCategory] += 1;
+  }
+  return counts;
+}
+
+// Deterministic inline compliance warnings on a reconciled item (#8833):
+// - seller_mst_checksum: 10-digit enterprise or 13-digit branch seller MST fails VN mod-11 check digit (12-digit CCCD is exempt).
+// - vat_8_outside_window: effective 8% VAT rate on an issue date outside Vietnam's reduced-rate windows (REDUCED_RATE_PERIODS).
+export function detectReconcileWarnings(
+  portal: PortalRow | null,
+  ludy: LudyInvoice | null,
+  docCategory: PortalDocCategory = 'A',
+): PortalReconcileWarningCode[] {
+  const warnings: PortalReconcileWarningCode[] = [];
+  const sellerTaxCode = portal?.sellerTaxCode ?? ludy?.sellerTaxCode ?? null;
+  if (sellerTaxCode && (portal !== null || docCategory === 'A')) {
+    const parsed = parseTaxCode(sellerTaxCode);
+    if (!parsed || parsed.checksumValid === false) {
+      warnings.push('seller_mst_checksum');
+    }
+  }
+  const issueDate = portal?.issueDate ?? ludy?.issueDate ?? null;
+  let sub: ReturnType<typeof money> | null = null;
+  let vat: ReturnType<typeof money> | null = null;
+  if (portal && portal.vatAmount !== null) {
+    vat = money(portal.vatAmount);
+    if (portal.subtotal !== null) sub = money(portal.subtotal);
+    else if (portal.total !== null) sub = money(portal.total).minus(vat);
+  } else if (ludy) {
+    vat = money(ludy.vatAmount);
+    sub = money(ludy.total).minus(vat);
+  }
+  if (issueDate && sub && vat && sub.gt(0) && vat.gt(0)) {
+    const ratio = vat.div(sub);
+    if (ratio.gte(EIGHT_PERCENT_MIN) && ratio.lte(EIGHT_PERCENT_MAX) && !reducedRateApplies(issueDate)) {
+      warnings.push('vat_8_outside_window');
+    }
+  }
+  return warnings;
+}
+
+// Deterministic 3-way VND totals and variances via decimal.js (#8833):
+// - portal: non-void CQT portal rows in VND with a non-null total.
+// - files: Ludy VND Inbox proposals + booked documents that have a source file (sourceFileId !== null).
+// - books: Ludy VND posted documents (kind === 'document').
+export function computeThreeWayVndTotals(items: readonly ReconcileItem[]): PortalThreeWayVndTotals {
+  let portalTotal = money(0);
+  let portalVat = money(0);
+  let filesTotal = money(0);
+  let filesVat = money(0);
+  let booksTotal = money(0);
+  let booksVat = money(0);
+  let portalCount = 0;
+  let filesCount = 0;
+  let booksCount = 0;
+  let excludedForeignCount = 0;
+
+  for (const item of items) {
+    const portalForeign = item.portal !== null && item.portal.currency !== 'VND';
+    const ludyForeign = item.ludy !== null && item.ludy.currency !== 'VND';
+    if (portalForeign || ludyForeign) {
+      excludedForeignCount += 1;
+    }
+    if (item.portal !== null && !VOID_STATUSES.has(item.portal.status) && item.portal.currency === 'VND' && item.portal.total !== null) {
+      portalTotal = portalTotal.plus(money(item.portal.total));
+      if (item.portal.vatAmount !== null) portalVat = portalVat.plus(money(item.portal.vatAmount));
+      portalCount += 1;
+    }
+    if (item.ludy !== null && item.ludy.currency === 'VND') {
+      const ludyTotalDec = money(item.ludy.total);
+      const ludyVatDec = money(item.ludy.vatAmount);
+      if (item.ludy.kind === 'proposal' || item.ludy.sourceFileId !== null) {
+        filesTotal = filesTotal.plus(ludyTotalDec);
+        filesVat = filesVat.plus(ludyVatDec);
+        filesCount += 1;
+      }
+      if (item.ludy.kind === 'document') {
+        booksTotal = booksTotal.plus(ludyTotalDec);
+        booksVat = booksVat.plus(ludyVatDec);
+        booksCount += 1;
+      }
+    }
+  }
+
+  return {
+    portalTotalVnd: canonical(portalTotal),
+    portalVatVnd: canonical(portalVat),
+    filesTotalVnd: canonical(filesTotal),
+    filesVatVnd: canonical(filesVat),
+    booksTotalVnd: canonical(booksTotal),
+    booksVatVnd: canonical(booksVat),
+    portalMinusFilesVnd: canonical(portalTotal.minus(filesTotal)),
+    portalMinusBooksVnd: canonical(portalTotal.minus(booksTotal)),
+    filesMinusBooksVnd: canonical(filesTotal.minus(booksTotal)),
+    portalCount,
+    filesCount,
+    booksCount,
+    excludedForeignCount,
+  };
+}
+
+export function computeChannelCounts(items: readonly ReconcileItem[]): PortalChannelCounts {
+  let einvoice = 0;
+  let posCashRegister = 0;
+  let coded = 0;
+  let uncodedReceived = 0;
+  let posCoded = 0;
+  for (const item of items) {
+    if (item.channel === 'pos_cash_register') posCashRegister += 1;
+    else einvoice += 1;
+    if (item.checkResultKind === 'coded') coded += 1;
+    else if (item.checkResultKind === 'uncoded_received') uncodedReceived += 1;
+    else if (item.checkResultKind === 'pos_coded') posCoded += 1;
+  }
+  return {
+    all: items.length,
+    einvoice,
+    posCashRegister,
+    coded,
+    uncodedReceived,
+    posCoded,
+  };
 }
 
 // "1C26TAA" with template 1 (or none) is template 1, series C26TAA: some sellers write the template into the series.
@@ -260,7 +537,12 @@ function declaredHere(ludy: LudyInvoice, period: { from: string; to: string }): 
 // rows: every row of the period's done, not removed lists. ludy: the org's purchase documents (not voided) and
 // pending purchase proposals; those dated in [from, to] that match nothing are reported as not on the portal, and
 // documents dated before it but posted in it that match nothing as declared late.
-export function reconcilePortalList(rows: readonly PortalRow[], ludy: readonly LudyInvoice[], period: { from: string; to: string }): Reconciliation {
+export function reconcilePortalList(
+  rows: readonly PortalRow[],
+  ludy: readonly LudyInvoice[],
+  period: { from: string; to: string },
+  filter?: PortalReconcileFilter,
+): Reconciliation {
   // Ludy's side by key. A document is preferred over a proposal for the same invoice (a pending duplicate of a booked
   // invoice is not a second invoice).
   const normalizedLudy = ludy.map((c) => ({ invoice: c, ...invoiceSymbol(c.template, c.series) }));
@@ -357,6 +639,7 @@ export function reconcilePortalList(rows: readonly PortalRow[], ludy: readonly L
             : unvalued
               ? 'unvalued'
               : 'matched';
+    const classified = classifyPortalChannel({ template: row.template, series: row.series, checkResult: row.checkResult ?? null });
     items.push({
       outcome,
       portal: row,
@@ -367,6 +650,10 @@ export function reconcilePortalList(rows: readonly PortalRow[], ludy: readonly L
       duplicateRows: p.duplicates,
       duplicateInLudy: false,
       declaredInLaterPeriod: declaredLater(ludy, period),
+      channel: classified.channel,
+      checkResultKind: classified.checkResultKind,
+      warnings: detectReconcileWarnings(row, ludy, 'A'),
+      docCategory: 'A',
     });
   }
 
@@ -378,8 +665,18 @@ export function reconcilePortalList(rows: readonly PortalRow[], ludy: readonly L
     // A duplicate is reported whatever its date: the portal row it repeats may be outside the period.
     if (used.has(invoice) || (!duplicate && !late && outside)) continue;
     used.add(invoice);
+    const ludyClassified = classifyPortalChannel({ template: invoice.template, series: invoice.series, checkResult: null });
+    const docCategory: PortalDocCategory = duplicate ? 'A' : classifyPortalDocCategory(null, invoice);
+    // Noise suppression (#8834): B/C/D non-invoice documents reconcile 2-way (Files vs Books) and NEVER inflate CQT not_on_portal.
+    const outcome: ReconcileOutcome = late
+      ? 'declared_late'
+      : docCategory === 'A'
+        ? 'not_on_portal'
+        : invoice.kind === 'proposal'
+          ? 'in_inbox'
+          : 'matched';
     items.push({
-      outcome: late ? 'declared_late' : 'not_on_portal',
+      outcome,
       portal: null,
       ludy: invoice,
       differences: [],
@@ -388,6 +685,10 @@ export function reconcilePortalList(rows: readonly PortalRow[], ludy: readonly L
       duplicateRows: 0,
       duplicateInLudy: duplicate,
       declaredInLaterPeriod: declaredLater(invoice, period),
+      channel: ludyClassified.channel,
+      checkResultKind: null,
+      warnings: detectReconcileWarnings(null, invoice, docCategory),
+      docCategory,
     });
   }
 
@@ -399,11 +700,28 @@ export function reconcilePortalList(rows: readonly PortalRow[], ludy: readonly L
     return da < db ? -1 : da > db ? 1 : 0;
   });
 
-  const count = (outcome: ReconcileOutcome) => items.filter((i) => i.outcome === outcome).length;
+  const channelCounts = computeChannelCounts(items);
+  const categoryCounts = computeCategoryCounts(items);
+  const hasFilter = Boolean(filter?.channel || filter?.checkResultKind || filter?.docCategory);
+  const filteredItems = hasFilter
+    ? items.filter(
+        (i) =>
+          (!filter?.channel || i.channel === filter.channel) &&
+          (!filter?.checkResultKind || i.checkResultKind === filter.checkResultKind) &&
+          (!filter?.docCategory || i.docCategory === filter.docCategory),
+      )
+    : items;
+
+  const count = (outcome: ReconcileOutcome) => filteredItems.filter((i) => i.outcome === outcome).length;
+  const portalInvoicesCount = hasFilter ? filteredItems.filter((i) => i.portal !== null).length : invoices.length;
+  const duplicateRowsCount = hasFilter
+    ? filteredItems.reduce((sum, i) => sum + i.duplicateRows, 0)
+    : invoices.reduce((sum, p) => sum + p.duplicates, 0);
+
   return {
-    items,
+    items: filteredItems,
     summary: {
-      portalInvoices: invoices.length,
+      portalInvoices: portalInvoicesCount,
       matched: count('matched'),
       unvaluedCount: count('unvalued'),
       inInbox: count('in_inbox'),
@@ -413,8 +731,11 @@ export function reconcilePortalList(rows: readonly PortalRow[], ludy: readonly L
       void: count('void'),
       notOnPortal: count('not_on_portal'),
       declaredLate: count('declared_late'),
-      duplicateRows: invoices.reduce((sum, p) => sum + p.duplicates, 0),
+      duplicateRows: duplicateRowsCount,
     },
+    threeWayVnd: computeThreeWayVndTotals(filteredItems),
+    channelCounts,
+    categoryCounts,
   };
 }
 

@@ -2,7 +2,7 @@
 // The badges on a proposal's row in the Inbox lists (DESIGN.md §4.4): its kind, what its checks found, who asked for it,
 // and, once a reversal voided its posting, that it is no longer in the books (#2054).
 import { useTranslations } from 'use-intl';
-import { JOURNAL_VOUCHER_KIND } from '@ludy/kernel-contract';
+import { JOURNAL_VOUCHER_KIND, type ConfidenceReasonCode, type ConfidenceTier } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { REVERSAL_KIND } from '../lib/reversal.ts';
 import { isAdsProposalKind, isEngageKind, showMatched } from '../lib/review.ts';
@@ -16,6 +16,51 @@ function McpCoworkerProposedBadge({ coworker }: { coworker: ProposalCoworkerKey 
   const t = useTranslations('inbox');
   const coworkerNames = useCoworkerNames();
   return <Badge variant="proposal" data-testid="proposal-badge-mcp-coworker">{t('mcpCoworkerProposed', { name: coworkerNames[coworker] })}</Badge>;
+}
+
+const CONFIDENCE_TIER_VARIANT: Readonly<Record<ConfidenceTier, 'success' | 'warning' | 'destructive'>> = {
+  high: 'success',
+  medium: 'warning',
+  low: 'destructive',
+};
+
+export function ConfidenceTierBadge({
+  tier,
+  score,
+}: {
+  tier: ConfidenceTier;
+  score?: string | undefined;
+}) {
+  const t = useTranslations('inbox');
+  const label = t(`confidence.tiers.${tier}`);
+  return (
+    <Badge
+      variant={CONFIDENCE_TIER_VARIANT[tier]}
+      data-testid="confidence-tier-badge"
+      data-confidence-tier={tier}
+      data-confidence-score={score}
+    >
+      {label}
+    </Badge>
+  );
+}
+
+export function ConfidenceReasonChips({ reasons }: { reasons?: readonly ConfidenceReasonCode[] | undefined }) {
+  const t = useTranslations('inbox');
+  if (!reasons || reasons.length === 0) return null;
+  return (
+    <>
+      {reasons.map((reason) => (
+        <Badge
+          key={reason}
+          variant="secondary"
+          data-testid={`confidence-reason-${reason}`}
+        >
+          {t(`confidence.reasons.${reason}`)}
+        </Badge>
+      ))}
+    </>
+  );
 }
 
 // What the badges read of a list item (kernel.inbox.list).
@@ -32,6 +77,8 @@ export interface ProposalBadgesItem {
   requestedByMcp?: { client: string; host: string; coworker?: ProposalCoworkerKey | null | undefined } | null;
   extracted: boolean;
   voided: boolean;
+  confidenceTier?: ConfidenceTier | undefined;
+  confidenceScore?: string | undefined;
 }
 
 // hideSignature: the list states once that every row's signature is unverified (#3598), so the chip is not repeated on each.
@@ -43,6 +90,9 @@ export function ProposalBadges({ item, hideSignature = false }: { item: Proposal
       {/* A posting a reversal voided is no longer in the books, whatever tab lists it: the chip the file and the proposal
           page give it. */}
       {item.voided && <Badge variant="destructive">{t('voided')}</Badge>}
+      {!item.voided && item.confidenceTier && (
+        <ConfidenceTierBadge tier={item.confidenceTier} score={item.confidenceScore} />
+      )}
       {/* A reversal a user asked for has no invoice checks; its card shows the entry it reverses. */}
       {item.kind === REVERSAL_KIND && <Badge variant="secondary">{t('reversalKind')}</Badge>}
       {item.kind === VOUCHER_KIND && <Badge variant="secondary">{t('voucherKind')}</Badge>}

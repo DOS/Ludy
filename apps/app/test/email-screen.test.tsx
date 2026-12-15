@@ -619,6 +619,63 @@ describe('Email E4 UI panels (#541)', () => {
     expect(person).not.toContain('data-testid="coworker-attribution"');
   });
 
+  it('renders A/B campaign and winner badges in list view in Vietnamese and English (#8769)', () => {
+    client.current.setQueryData(['email', 'campaigns', {}], {
+      campaigns: [
+        {
+          id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+          name: 'Chiến dịch A/B tháng 12',
+          topicId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+          topicName: 'Khuyến mãi',
+          audienceId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+          audienceName: 'Khách hàng SME',
+          locale: 'vi',
+          fromLocalPart: 'news',
+          replyTo: null,
+          subject: '[QC] Bản A ưu đãi cuối năm',
+          preheader: 'Xem ưu đãi ngay',
+          blocks: [{ type: 'text', text: 'Xin chào {{recipient_name}}' }],
+          revision: 2,
+          contentHash: 'a'.repeat(64),
+          status: 'sent',
+          aiDrafted: false,
+          scheduledAt: '2026-12-14T08:00:00.000Z',
+          startedAt: '2026-12-14T08:00:00.000Z',
+          sentAt: '2026-12-14T13:00:00.000Z',
+          pausedAt: null,
+          pauseReason: null,
+          cancelledAt: null,
+          totalRecipients: 100,
+          queuedCount: 100,
+          skippedCount: 0,
+          createdBy: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+          createdAt: '2026-12-14T07:00:00.000Z',
+          updatedAt: '2026-12-14T13:00:00.000Z',
+          abEnabled: true,
+          abSubjectB: '[QC] Bản B tiết kiệm 20% hôm nay',
+          abPreheaderB: 'Chỉ áp dụng tuần này',
+          abSplitPercent: 20,
+          abWaitHours: 4,
+          abWinnerMetric: 'clicks',
+          abTestStartedAt: '2026-12-14T08:05:00.000Z',
+          abWinner: 'B',
+          abWinnerDecidedAt: '2026-12-14T12:10:00.000Z',
+          abWinnerReason: 'higher_click_rate',
+          lintIssues: [],
+        },
+      ],
+    });
+
+    const viHtml = renderWithIntl('vi', <EmailCampaignsPanel topics={[]} role="owner" />);
+    expect(viHtml).toContain('email-campaign-card-ab-badge');
+    expect(viHtml).toContain('email-campaign-card-ab-winner');
+    expect(viHtml).toContain('Thắng: Bản B');
+
+    const enHtml = renderWithIntl('en', <EmailCampaignsPanel topics={[]} role="owner" />);
+    expect(enHtml).toContain('email-campaign-card-ab-badge');
+    expect(enHtml).toContain('Winner: Variant B');
+  });
+
   it('validates ?tab= search params cleanly and defaults to campaigns (#8767)', () => {
     expect(DEFAULT_EMAIL_TAB).toBe('campaigns');
     expect(parseEmailSearch({})).toEqual({});

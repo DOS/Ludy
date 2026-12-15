@@ -84,7 +84,7 @@ vi.mock('@ludy/ui/components/tabs', async () => {
   };
 });
 
-const { canQuickShareMinutes, MeetingQuickShareSheet, MeetingQuickShareTrigger } = await import(
+const { canQuickShareMinutes, MeetingQuickShareSheet, MeetingQuickShareTrigger, minutesCopyItems } = await import(
   '../src/components/meeting-quick-share.tsx'
 );
 
@@ -293,5 +293,51 @@ describe('MeetingQuickShareTrigger & Sheet (#8747)', () => {
     expect(html).toContain('Sao chép biên bản');
     const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]);
     expect(new Set(ids).size).toBe(ids.length);
+  });
+});
+
+// #8815: an item assigned to an org member is copied with the member's name as the org knows it, and the free-text `who` of the minutes only when there is no member to name.
+describe('the owner named in the copied text (#8815)', () => {
+  const USER_LAN = '11111111-1111-4111-8111-111111111111';
+  const USER_NAM = '22222222-2222-4222-8222-222222222222';
+  const members = [
+    { userId: USER_LAN, displayName: 'Nguyễn Thị Lan', email: 'lan@example.test' },
+    { userId: USER_NAM, displayName: null, email: 'nam@example.test' },
+  ];
+
+  it('names the assigned member from the org members, the email when the member has no name, and the free text when the member is unknown or there is none', () => {
+    const copy = minutesCopyItems(
+      [
+        sampleItem({ id: 'a', who: 'chị Lan', whoUserId: USER_LAN }),
+        sampleItem({ id: 'b', who: 'Nam', whoUserId: USER_NAM }),
+        // A member who left the org: the words of the minutes stay.
+        sampleItem({ id: 'c', who: 'Hoa', whoUserId: '33333333-3333-4333-8333-333333333333' }),
+        // No member assigned: the words of the minutes.
+        sampleItem({ id: 'd', who: 'Minh', whoUserId: null }),
+      ],
+      members,
+    );
+    expect(copy.map((i) => i.who)).toEqual(['Nguyễn Thị Lan', 'nam@example.test', 'Hoa', 'Minh']);
+    // Without the members (not loaded yet) everything falls back to the words of the minutes.
+    expect(minutesCopyItems([sampleItem({ who: 'chị Lan', whoUserId: USER_LAN })], []).map((i) => i.who)).toEqual(['chị Lan']);
+  });
+
+  it('writes the member\'s name into the Copy-as-Text preview once the org members are read', () => {
+    client.current.setQueryData(['org', 'get'], { role: 'owner', members });
+    const html = renderWithIntl(
+      <MeetingQuickShareSheet
+        open
+        onOpenChange={() => undefined}
+        meetingId="mtg-1"
+        slug="cong-ty"
+        title="Họp tuần"
+        language="vi"
+        results={sampleResults({ items: [sampleItem({ who: 'chị Lan', whoUserId: USER_LAN })] })}
+        initialTab="zalo"
+      />,
+    );
+    expect(html).toContain('Nguyễn Thị Lan · Hạn: 18/12/2026');
+    expect(html).not.toContain('chị Lan · Hạn');
+    client.current.clear();
   });
 });

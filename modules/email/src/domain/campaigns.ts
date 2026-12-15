@@ -3,11 +3,17 @@
 // warm-up daily cap progression, and 7-day rolling bounce/complaint guard evaluation (#544, email plan 3.3 / 3.7).
 import { createHash } from 'node:crypto';
 import {
+  EMAIL_AB_MAX_SPLIT_PERCENT,
+  EMAIL_AB_MIN_RECIPIENTS,
+  EMAIL_AB_MIN_SPLIT_PERCENT,
   EMAIL_GUARD_MAX_COMPLAINT_RATE,
   EMAIL_GUARD_MAX_HARD_BOUNCE_RATE,
   lintEmailCampaignContent,
   vietnamDayBounds,
   vietnamYesterday,
+  type EmailAbPhase,
+  type EmailAbWinner,
+  type EmailAbWinnerMetric,
   type EmailBlock,
   type EmailGuardPauseReason,
   type EmailTemplateLintIssue,
@@ -38,21 +44,35 @@ export function campaignContentHash(input: {
   subject: string;
   preheader: string;
   blocks: readonly EmailBlock[];
+  abEnabled?: boolean;
+  abSubjectB?: string | null;
+  abPreheaderB?: string | null;
+  abSplitPercent?: number | null;
+  abWaitHours?: number | null;
+  abWinnerMetric?: EmailAbWinnerMetric | null;
 }): string {
-  return createHash('sha256')
-    .update(
-      JSON.stringify({
-        topicId: input.topicId,
-        audienceId: input.audienceId,
-        locale: input.locale,
-        fromLocalPart: input.fromLocalPart,
-        replyTo: input.replyTo,
-        subject: input.subject,
-        preheader: input.preheader,
-        blocks: input.blocks,
-      }),
-    )
-    .digest('hex');
+  const basePayload = {
+    topicId: input.topicId,
+    audienceId: input.audienceId,
+    locale: input.locale,
+    fromLocalPart: input.fromLocalPart,
+    replyTo: input.replyTo,
+    subject: input.subject,
+    preheader: input.preheader,
+    blocks: input.blocks,
+  };
+  const payload = input.abEnabled
+    ? {
+        ...basePayload,
+        abEnabled: true,
+        abSubjectB: input.abSubjectB ?? null,
+        abPreheaderB: input.abPreheaderB ?? null,
+        abSplitPercent: input.abSplitPercent ?? null,
+        abWaitHours: input.abWaitHours ?? null,
+        abWinnerMetric: input.abWinnerMetric ?? null,
+      }
+    : basePayload;
+  return createHash('sha256').update(JSON.stringify(payload)).digest('hex');
 }
 
 export function lintEmailCampaign(input: {
@@ -61,8 +81,217 @@ export function lintEmailCampaign(input: {
   blocks: readonly EmailBlock[];
   qcLabelEnabled?: boolean;
   textBody?: string;
+  abEnabled?: boolean;
+  abSubjectB?: string | null;
+  abPreheaderB?: string | null;
 }): EmailTemplateLintIssue[] {
   return lintEmailCampaignContent(input);
+}
+
+export interface AbSplitCandidate {
+  readonly contactPointId: string;
+  readonly email: string;
+}
+
+export interface AbSplitAssignment<T extends AbSplitCandidate> {
+  readonly item: T;
+  readonly abPhase: EmailAbPhase;
+  readonly abVariant: EmailAbWinner | null;
+}
+
+export type AbSplitResult<T extends AbSplitCandidate> =
+  | {
+      readonly ok: true;
+      readonly assignments: readonly AbSplitAssignment<T>[];
+      readonly testACount: number;
+      readonly testBCount: number;
+      readonly remainderCount: number;
+    }
+  | {
+      readonly ok: false;
+      readonly code: 'CAMPAIGN_AB_MIN_RECIPIENTS';
+      readonly minRequired: number;
+      readonly actual: number;
+    };
+
+// Deterministic domain-stratified split for subject A/B tests (#8769):
+// groups eligible recipients by receiving domain, orders each domain deterministically by
+// sha256(campaignId:contactPointId), interleaves across domains, and splits abSplitPercent
+// evenly between Variant A and Variant B while holding the remaining audience as remainder.
+export function splitAbTestRecipients<T extends AbSplitCandidate>(
+  campaignId: string,
+  candidates: readonly T[],
+  splitPercent: number,
+): AbSplitResult<T> {
+  if (candidates.length < EMAIL_AB_MIN_RECIPIENTS) {
+    return {
+      ok: false,
+      code: 'CAMPAIGN_AB_MIN_RECIPIENTS',
+      minRequired: EMAIL_AB_MIN_RECIPIENTS,
+      actual: candidates.length,
+    };
+  }
+  const boundedSplit = Math.min(
+    EMAIL_AB_MAX_SPLIT_PERCENT,
+    Math.max(EMAIL_AB_MIN_SPLIT_PERCENT, Math.round(splitPercent)),
+  );
+  const rawSample = Math.round((candidates.length * boundedSplit) / 100);
+  const perVariant = Math.max(1, Math.floor(rawSample / 2));
+  const testTotal = Math.min(candidates.length - 1, perVariant * 2);
+  const actualPerVariant = Math.floor(testTotal / 2);
+  const actualTestTotal = actualPerVariant * 2;
+
+  const byDomain = new Map<string, Array<{ item: T; rank: string }>>();
+  for (const item of candidates) {
+    const domain = extractEmailDomain(item.email);
+    const rank = createHash('sha256').update(`${campaignId}:${item.contactPointId}`, 'utf8').digest('hex');
+    const bucket = byDomain.get(domain);
+    if (bucket) bucket.push({ item, rank });
+    else byDomain.set(domain, [{ item, rank }]);
+  }
+
+  const domains = [...byDomain.keys()].sort();
+  for (const domain of domains) {
+    byDomain.get(domain)!.sort((a, b) => (a.rank < b.rank ? -1 : a.rank > b.rank ? 1 : a.item.contactPointId.localeCompare(b.item.contactPointId)));
+  }
+
+  const stratified: T[] = [];
+  let activeDomains = domains;
+  let cursor = 0;
+  while (activeDomains.length > 0) {
+    // Snake (boustrophedon) pass order prevents even domain counts from assigning 100% of one domain
+    // to Variant A and 100% of another to Variant B when alternating A/B by index.
+    const passOrder = cursor % 2 === 0 ? activeDomains : [...activeDomains].reverse();
+    const nextActive: string[] = [];
+    for (const domain of passOrder) {
+      const bucket = byDomain.get(domain)!;
+      if (cursor < bucket.length) {
+        stratified.push(bucket[cursor]!.item);
+      }
+    }
+    for (const domain of activeDomains) {
+      if (cursor + 1 < byDomain.get(domain)!.length) {
+        nextActive.push(domain);
+      }
+    }
+    activeDomains = nextActive;
+    cursor += 1;
+  }
+
+  const assignments: AbSplitAssignment<T>[] = stratified.map((item, idx) => {
+    if (idx < actualTestTotal) {
+      return {
+        item,
+        abPhase: 'test',
+        abVariant: idx % 2 === 0 ? 'A' : 'B',
+      };
+    }
+    return {
+      item,
+      abPhase: 'remainder',
+      abVariant: null,
+    };
+  });
+
+  return {
+    ok: true,
+    assignments,
+    testACount: actualPerVariant,
+    testBCount: actualPerVariant,
+    remainderCount: candidates.length - actualTestTotal,
+  };
+}
+
+export type EmailAbWinnerAutoReason =
+  | 'higher_click_rate'
+  | 'click_tie_fallback_delivered_rate'
+  | 'higher_delivered_rate'
+  | 'click_tracking_off_delivered_rate'
+  | 'tie_default_a'
+  | 'click_tracking_off_tie_default_a';
+
+export interface AbWinnerVariantInput {
+  readonly sent: number;
+  readonly delivered: number;
+  readonly clicked: number;
+}
+
+export interface AbWinnerDecision {
+  readonly winner: EmailAbWinner;
+  readonly winnerCode: EmailAbWinnerAutoReason;
+  readonly metricUsed: EmailAbWinnerMetric;
+}
+
+// Exact integer cross-multiplication rate comparison (returns 1 if a > b, -1 if b > a, 0 if tied).
+function compareRates(numA: number, denA: number, numB: number, denB: number): -1 | 0 | 1 {
+  const safeNumA = Math.max(0, Math.floor(numA));
+  const safeDenA = Math.max(0, Math.floor(denA));
+  const safeNumB = Math.max(0, Math.floor(numB));
+  const safeDenB = Math.max(0, Math.floor(denB));
+  if (safeDenA === 0 && safeDenB === 0) return 0;
+  if (safeDenA === 0) return safeNumB > 0 ? -1 : 0;
+  if (safeDenB === 0) return safeNumA > 0 ? 1 : 0;
+  const lhs = BigInt(safeNumA) * BigInt(safeDenB);
+  const rhs = BigInt(safeNumB) * BigInt(safeDenA);
+  if (lhs > rhs) return 1;
+  if (rhs > lhs) return -1;
+  return 0;
+}
+
+// Privacy-respecting deterministic winner evaluator (#8769):
+// uses opt-in link click rate only when org click tracking is enabled and ab_winner_metric = 'clicks';
+// otherwise evaluates delivered rate with deterministic tie-breaker to Variant A. Never uses open pixels.
+export function evaluateAbTestWinner(input: {
+  readonly metric: EmailAbWinnerMetric;
+  readonly clickTrackingEnabled: boolean;
+  readonly variantA: AbWinnerVariantInput;
+  readonly variantB: AbWinnerVariantInput;
+}): AbWinnerDecision {
+  const clickDenA = input.variantA.delivered > 0 ? input.variantA.delivered : input.variantA.sent;
+  const clickDenB = input.variantB.delivered > 0 ? input.variantB.delivered : input.variantB.sent;
+
+  if (input.metric === 'clicks' && input.clickTrackingEnabled) {
+    const clickCmp = compareRates(input.variantA.clicked, clickDenA, input.variantB.clicked, clickDenB);
+    if (clickCmp > 0) return { winner: 'A', winnerCode: 'higher_click_rate', metricUsed: 'clicks' };
+    if (clickCmp < 0) return { winner: 'B', winnerCode: 'higher_click_rate', metricUsed: 'clicks' };
+
+    const delivCmp = compareRates(
+      input.variantA.delivered,
+      input.variantA.sent,
+      input.variantB.delivered,
+      input.variantB.sent,
+    );
+    if (delivCmp > 0) return { winner: 'A', winnerCode: 'click_tie_fallback_delivered_rate', metricUsed: 'delivered' };
+    if (delivCmp < 0) return { winner: 'B', winnerCode: 'click_tie_fallback_delivered_rate', metricUsed: 'delivered' };
+    return { winner: 'A', winnerCode: 'tie_default_a', metricUsed: 'clicks' };
+  }
+
+  const fallbackFromClicks = input.metric === 'clicks' && !input.clickTrackingEnabled;
+  const delivCmp = compareRates(
+    input.variantA.delivered,
+    input.variantA.sent,
+    input.variantB.delivered,
+    input.variantB.sent,
+  );
+  if (delivCmp > 0) {
+    return {
+      winner: 'A',
+      winnerCode: fallbackFromClicks ? 'click_tracking_off_delivered_rate' : 'higher_delivered_rate',
+      metricUsed: 'delivered',
+    };
+  }
+  if (delivCmp < 0) {
+    return {
+      winner: 'B',
+      winnerCode: fallbackFromClicks ? 'click_tracking_off_delivered_rate' : 'higher_delivered_rate',
+      metricUsed: 'delivered',
+    };
+  }
+  return {
+    winner: 'A',
+    winnerCode: fallbackFromClicks ? 'click_tracking_off_tie_default_a' : 'tie_default_a',
+    metricUsed: 'delivered',
+  };
 }
 
 export function nextWarmupCap(currentWarmupCap: number, maxDailyCap: number): number {

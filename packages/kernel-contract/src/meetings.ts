@@ -1991,7 +1991,15 @@ export const zOpenActionItemRow = z.strictObject({
   assigned: z.boolean(),
   taskStatus: z.enum(SERIES_TASK_STATUSES).nullable(),
   taskHidden: z.boolean().optional(),
+  // What the item carries as stored (contact details in the title, asked out loud), as the meeting's own screen shows them (#8857).
+  flags: z.array(z.enum(ITEM_FLAGS)),
+  // The rule of accept_clean (itemIsClean): no flag, an attendee matched, a date parsed and exactly one seat held by that attendee. Only a clean item is offered the 1-click task; the rest go through the form, where a person looks at them (#8857).
+  clean: z.boolean(),
   links: z.array(zMeetingListLink).max(10),
+  // Optimistic-lock stamp matching meetings.action_item.accept `basedOn` (#8805).
+  updatedAt: z.string().optional(),
+  // Active seats currently held by the matched `whoUserId` on unassigned rows (#8805).
+  positions: z.array(z.strictObject({ id: zId, title: z.string() })).optional(),
 });
 export type OpenActionItemRow = z.infer<typeof zOpenActionItemRow>;
 

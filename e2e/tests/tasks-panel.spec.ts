@@ -91,15 +91,16 @@ test('create a task in the side panel, see the duplicate, edit it from its row, 
     await expect(page.getByText('Báo giá gói 12 tháng')).toBeVisible();
   });
 
-  await test.step('the task page edits in the panel too, and the task is finished there', async () => {
-    const edit = page.getByRole('button', { name: 'Sửa', exact: true });
-    await edit.click();
-    await expect(panel().getByLabel('Tên việc')).toBeFocused();
+  await test.step('the task page edits inline without a modal, and the task is finished there', async () => {
+    const titleTrigger = page.getByTestId('task-detail-title-trigger');
+    await titleTrigger.click();
+    await expect(page.getByTestId('task-detail-title-input')).toBeFocused();
     await page.keyboard.press('Escape');
-    await expect(panel()).toHaveCount(0);
-    await expect(edit).toBeFocused();
-    await page.getByLabel('Trạng thái').selectOption({ label: 'Xong' });
-    await expect(page.getByText('Xong', { exact: true }).first()).toBeVisible();
+    await expect(page.getByTestId('task-detail-title-input')).toHaveCount(0);
+    await expect(titleTrigger).toBeFocused();
+    const statusSelect = page.getByLabel('Trạng thái');
+    await statusSelect.selectOption({ label: 'Xong' });
+    await expect(statusSelect).toHaveValue('done');
   });
 
   await test.step('on a phone the panel is full screen', async () => {

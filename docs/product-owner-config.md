@@ -118,6 +118,32 @@ and it carries JOY's authority, so a change to it is a change to agent instructi
   coworker chat drawers, or coworker chat switchers. Operational coworkers
   perform autonomous domain work and surface results and proposals in domain
   screens and the approval queue.
+- Owner decision 2026-12-14 (D-041, Gateway PO chat, cross-repo approval:
+  "Nếu tất cả thì mày apply wofklow mới cho tất cả luôn nhé", following
+  `DOS/DOS.AI#10479`): upgrade local `codex review` from `gpt-6.1-sol` at
+  `high` effort to `gpt-6.3-astra` at `-c model_reasoning_effort=xhigh` (keeping
+  `subagent_effort: high` and `agent_effort: high` unchanged for in-process
+  subagents and sub-sessions). Scope local `codex review` to a **single
+  pre-PR pass** ONLY for: (a) high-risk / protected-path PRs
+  (`tools/ci/protected-paths.mjs`: security, auth, permissions,
+  money/billing/ledger, DB migrations/schema, CI/deploy/release config,
+  mandatory rules), (b) Production promotions (`dev -> main`), and (c) design
+  specs, plans, ADRs, or runbooks covering production, security, billing, or
+  release behavior. Skip local `codex review` on normal non-protected
+  (`standard`) and `docs`-only PRs (rely on fresh-context subagent review +
+  GitHub PR bots; `docs`-only PRs still use `pnpm docs:check`). Launch local
+  `codex review` and the fresh-context subagent review **concurrently in
+  parallel** on the same committed pre-PR diff, then deduplicate and fix
+  verified findings in one batch before opening the PR. Do NOT re-run
+  full-branch `codex review` on post-PR fix/update commits unless high-risk
+  scope changes materially (review fix deltas via fresh-context subagent +
+  GitHub PR bots). On OpenAI Pro weekly quota exhaustion or CLI unavailability,
+  disclose once and immediately fall back to fresh-context subagent review
+  (plus independent flagship security review on protected paths) without
+  loop-retrying. Preserve
+  all hard gates (`Invariant suite (from base)`, `Security review (agent)` /
+  line PO independent flagship security review, Platform PO shared-core
+  review, migration checks, native thread resolution, and `## Acceptance`).
 
 ## Board
 
@@ -311,17 +337,32 @@ The DOS organization ids are the same in every DOS repository.
   is not a failure.
 - claim_gate: none
 - external_review_app: none
-- local_reviews: `codex review -c model_reasoning_effort=<subagent_effort> --base origin/dev`
-  in the background (or `--base origin/main` for `dev -> main` promotion
-  PRs), then a fresh-context subagent given the diff and the issue; docs-only
-  PRs skip both and need `pnpm docs:check`. A protected-path PR also gets an
-  independent security review before merge, run by its line's PO with a
-  fresh-context flagship-model reviewer that did not write the change, and a
-  PR that changes the shared core also gets the Platform PO's review of
-  those files ("Shared-core review").
-- promotion_reviews: `local_reviews` against `origin/main` plus independent
-  flagship security review for any protected paths not cleared at that head
-  and confirmation that promoted runtime issues carry `ready-for-prod`.
+- local_reviews: for high-risk / protected-path PRs (`tools/ci/protected-paths.mjs`:
+  security, auth, permissions, money/billing/ledger, DB migrations/schema,
+  CI/deploy/release config, mandatory rules, plus money/ledger/authorization
+  changes outside those paths) and design specs/plans/ADRs/runbooks
+  covering production, security, billing, or release behavior, run a **single
+  pre-PR pass** of `codex review -c model_reasoning_effort=xhigh --base origin/dev`
+  (`gpt-6.3-astra`) **concurrently in parallel** with a fresh-context
+  subagent given the diff and the issue (deduplicate and fix verified findings
+  in one batch before opening the PR; do NOT re-run full-branch `codex review`
+  on post-PR fix commits unless high-risk scope changes materially - review
+  fix deltas via fresh-context subagent + GitHub PR bots; on OpenAI Pro weekly
+  quota exhaustion or CLI unavailability, disclose once and fall back
+  immediately without loop-retrying). Normal non-protected (`standard`) PRs
+  skip local `codex review` and rely on the fresh-context subagent review +
+  GitHub PR bots; docs-only PRs skip both and need `pnpm docs:check`. A
+  protected-path PR also gets an independent security review before merge, run
+  by its line's PO with a fresh-context flagship-model reviewer that did not
+  write the change, and a PR that changes the shared core also gets the
+  Platform PO's review of those files ("Shared-core review").
+- promotion_reviews: `codex review -c model_reasoning_effort=xhigh --base origin/main`
+  (`gpt-6.3-astra`, single pre-PR pass run in parallel with the
+  fresh-context subagent review; on quota exhaustion or CLI unavailability,
+  disclose once and fall back to fresh-context subagent review without
+  loop-retrying) plus independent flagship security review for any protected
+  paths not cleared at that head and confirmation that promoted runtime issues
+  carry `ready-for-prod`.
 - shared_core_review: `line:platform`: the paths in "Shared-core review"
   below.
 - agent_model: claude-sonnet-5-5 (Claude Code sub-sessions; Antigravity:
@@ -345,8 +386,9 @@ The DOS organization ids are the same in every DOS repository.
   Orchestrator models such as `Gemini 4 Carbon`, `Gemini 4 Neon`,
   `Orchestrator (Carbon)`, `Orchestrator (Neon)`, or `Claude Opus`, with no
   direct `Hydrogen` downgrade/bypass.
-- subagent_effort: high (passed to Codex CLI reviews as
-  `-c model_reasoning_effort=high` on every host, Antigravity included).
+- subagent_effort: high (for in-process subagents and sub-sessions; local
+  `codex review` runs at `-c model_reasoning_effort=xhigh` on `gpt-6.3-astra`
+  per owner decision 2026-12-14 / D-041 on every host, Antigravity included).
 
 ## Shared-core review
 

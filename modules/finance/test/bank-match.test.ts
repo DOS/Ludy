@@ -121,7 +121,13 @@ describe('matchLine', () => {
 
   it('adds the parties a learned rule points at, between the invoice and the name, and leaves two on one key without a suggestion (#2402)', () => {
     // Only the rule points at P3: nothing in the text names it.
-    expect(matchLine(line('CK NGUYEN VAN LAN'), parties, [], [], [P3])).toEqual({ suggested: { partyId: P3, reason: 'learned' }, candidates: [{ partyId: P3, reason: 'learned' }] });
+    expect(matchLine(line('CK NGUYEN VAN LAN'), parties, [], [], [P3])).toEqual({
+      suggested: { partyId: P3, reason: 'learned' },
+      candidates: [{ partyId: P3, reason: 'learned' }],
+      confidenceTier: 'medium',
+      confidenceScore: '0.78',
+      confidenceReasons: ['bank_match_learned'],
+    });
     // A tax code in the text is stronger than a rule; a name is weaker.
     expect(matchLine(line('CK MST 0309876546 NGUYEN VAN LAN'), parties, [], [], [P3]).suggested).toEqual({ partyId: P2, reason: 'tax_code' });
     expect(matchLine(line('CK THUONG MAI HOA BINH'), parties, [], [], [P3]).suggested).toEqual({ partyId: P3, reason: 'learned' });
@@ -132,7 +138,13 @@ describe('matchLine', () => {
   });
 
   it('adds the party a counterparty account rule points at, below the tax code and the invoice and above the learned words, when one party holds it (#2402)', () => {
-    expect(matchLine(line('CK KHONG RO'), parties, [], [], [], [P3])).toEqual({ suggested: { partyId: P3, reason: 'account' }, candidates: [{ partyId: P3, reason: 'account' }] });
+    expect(matchLine(line('CK KHONG RO'), parties, [], [], [], [P3])).toEqual({
+      suggested: { partyId: P3, reason: 'account' },
+      candidates: [{ partyId: P3, reason: 'account' }],
+      confidenceTier: 'medium',
+      confidenceScore: '0.79',
+      confidenceReasons: ['bank_match_learned'],
+    });
     // A tax code in the text is stronger; the learned words are weaker.
     expect(matchLine(line('CK MST 0309876546'), parties, [], [], [P1], [P3]).suggested).toEqual({ partyId: P2, reason: 'tax_code' });
     // The invoice the text names stays the party's reason, whatever the account rule says: the line keeps its clean path.
@@ -144,7 +156,13 @@ describe('matchLine', () => {
     expect(both.suggested).toEqual({ partyId: P3, reason: 'account' });
     expect(both.candidates.map((c) => [c.partyId, c.reason])).toEqual([[P3, 'account'], [P1, 'learned']]);
     // Two parties on one account (a settlement account): it points at none of them, and a tax code line keeps its single candidate.
-    expect(matchLine(line('CK'), parties, [], [], [], [P1, P3])).toEqual({ suggested: null, candidates: [] });
+    expect(matchLine(line('CK'), parties, [], [], [], [P1, P3])).toEqual({
+      suggested: null,
+      candidates: [],
+      confidenceTier: 'low',
+      confidenceScore: '0.00',
+      confidenceReasons: ['bank_match_none'],
+    });
     expect(matchLine(line('CK MST 0309876546'), parties, [], [], [], [P1, P3]).candidates).toEqual([{ partyId: P2, reason: 'tax_code' }]);
   });
 
@@ -207,8 +225,20 @@ describe('matchLine', () => {
       // A party appears once, under its strongest reason.
       expect(matchLine(line('CK', '5500000'), parties, [], [{ partyId: P1, balance: '5500000' }], [], [], pool).candidates).toEqual([{ partyId: P1, reason: 'balance' }]);
       // A bound hit by the read means another party might hold an invoice too: nothing is suggested from it.
-      expect(matchLine(line('CK', '5500000'), parties, [], [], [], [], open([inv(P1, '3', '5500000')], false))).toEqual({ suggested: null, candidates: [] });
-      expect(matchLine(line('CK', '5500000'), parties, [], [], [], [], undefined)).toEqual({ suggested: null, candidates: [] });
+      expect(matchLine(line('CK', '5500000'), parties, [], [], [], [], open([inv(P1, '3', '5500000')], false))).toEqual({
+        suggested: null,
+        candidates: [],
+        confidenceTier: 'low',
+        confidenceScore: '0.00',
+        confidenceReasons: ['bank_match_none'],
+      });
+      expect(matchLine(line('CK', '5500000'), parties, [], [], [], [], undefined)).toEqual({
+        suggested: null,
+        candidates: [],
+        confidenceTier: 'low',
+        confidenceScore: '0.00',
+        confidenceReasons: ['bank_match_none'],
+      });
     });
   });
 
@@ -259,6 +289,43 @@ describe('matchLine', () => {
       const precomputed = matchLine(c.line, prepared, c.invoices, c.balances, c.learned, c.accounts, c.open, c.reminded);
       expect(precomputed).toEqual(legacy);
     }
+  });
+
+  it('attaches deterministic 3-tier confidence scores and reasons (#8838)', () => {
+    const invoices: MatchInvoice[] = [{ partyId: P3, series: 'C26TAA', number: '00000123', total: '1500000' }];
+
+    // Unique exact tax_code / invoice / reminder matches under 20M VND -> high.
+    const byTaxCode = matchLine(line('CK MST 0309876546'), parties, [], []);
+    expect(byTaxCode.confidenceTier).toBe('high');
+    expect(byTaxCode.confidenceScore).toBe('0.94');
+    expect(byTaxCode.confidenceReasons).toEqual(['bank_match_strong']);
+
+    const byInvoice = matchLine(line('THANH TOAN HD 123'), parties, invoices, []);
+    expect(byInvoice.confidenceTier).toBe('high');
+    expect(byInvoice.confidenceScore).toBe('0.94');
+    expect(byInvoice.confidenceReasons).toEqual(['bank_match_strong']);
+
+    // Heuristic / learned reasons (account, learned, name, balance) -> medium.
+    expect(matchLine(line('CK KHONG RO'), parties, [], [], [], [P3]).confidenceTier).toBe('medium');
+    expect(matchLine(line('CK KHONG RO'), parties, [], [], [P3], []).confidenceTier).toBe('medium');
+    expect(matchLine(line('KHACH HANG AN PHU TT'), parties, [], []).confidenceTier).toBe('medium');
+    expect(matchLine(line('CK'), parties, [], [{ partyId: P1, balance: '1500000' }]).confidenceTier).toBe('medium');
+
+    // Ambiguous line flag or tied candidates -> low.
+    const flaggedAmbiguous = matchLine({ description: 'CK MST 0309876546', amount: '1500000', ambiguous: true }, parties, [], []);
+    expect(flaggedAmbiguous.confidenceTier).toBe('low');
+    expect(flaggedAmbiguous.confidenceReasons).toContain('bank_match_ambiguous');
+
+    const tiedTaxCodes = matchLine(line('CK MST 0101234564 va 0309876546'), parties, [], []);
+    expect(tiedTaxCodes.suggested).toBeNull();
+    expect(tiedTaxCodes.confidenceTier).toBe('low');
+    expect(tiedTaxCodes.confidenceReasons).toContain('bank_match_ambiguous');
+    expect(tiedTaxCodes.confidenceReasons).not.toContain('bank_match_strong');
+
+    // High value (>= 20M VND) caps strong matches to medium.
+    const highValue = matchLine(line('CK MST 0309876546', '20000000'), parties, [], []);
+    expect(highValue.confidenceTier).toBe('medium');
+    expect(highValue.confidenceReasons).toContain('high_value_amount');
   });
 });
 

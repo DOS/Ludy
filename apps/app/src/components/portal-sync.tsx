@@ -1,3 +1,4 @@
+import { useMutation } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { PORTAL_CAPTCHA_MAX, PORTAL_PASSWORD_MAX, type PortalCaptchaView } from '@ludy/kernel-contract';
@@ -6,9 +7,10 @@ import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
+import { ConnectorProbeStatus } from './connector-probe-status.tsx';
 import { ErrorText, Spinner } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
-import { client, errorMessage } from '../lib/api.ts';
+import { client, errorMessage, orpc } from '../lib/api.ts';
 import { needsNewCaptcha, runPortalSync, type SyncProgress } from '../lib/portal-sync.ts';
 
 type Phase = 'form' | 'working' | 'done';
@@ -22,6 +24,7 @@ const settled = (p: SyncProgress | null) => (p ? p.downloaded + p.duplicates + p
 // this one sync and dropped when it ends or the panel closes.
 export function PortalSyncPanel({ period, periodLabel, onChanged, onClose }: { period: string; periodLabel: string; onChanged: () => void; onClose: () => void }) {
   const t = useTranslations('portalList.sync');
+  const tp = useTranslations('connectorProbe');
   const f = useFormat();
   const [captcha, setCaptcha] = useState<PortalCaptchaView | null>(null);
   const [loadingCaptcha, setLoadingCaptcha] = useState(false);
@@ -47,13 +50,45 @@ export function PortalSyncPanel({ period, periodLabel, onChanged, onClose }: { p
     }
   }, [period]);
 
+  // Pre-flight login probe (#8836, PROBE-2): gcTime: 0 so candidate password never lingers in cache;
+  // password stays intact on completion/failure so the user can fix a typo or proceed after solving a fresh CAPTCHA.
+  const probe = useMutation({
+    ...orpc.portalSync.testLogin.mutationOptions({
+      onSuccess: (result) => {
+        // CQT portal consumes the single-use CAPTCHA on login attempts; fetch a fresh CAPTCHA while keeping password intact.
+        if (result.ok || result.state === 'invalid_input' || result.state === 'auth_failed') {
+          void loadCaptcha();
+        }
+      },
+    }),
+    gcTime: 0,
+  });
+  const probeResetRef = useRef(probe.reset);
+  probeResetRef.current = probe.reset;
+
   // A new period starts over with a CAPTCHA of its own, and drops any session of the previous one.
   useEffect(() => {
+    probeResetRef.current();
     void loadCaptcha();
     return () => {
       session.current = null;
+      setPassword('');
+      setAnswer('');
+      probeResetRef.current();
     };
   }, [loadCaptcha]);
+
+  const testLogin = () => {
+    if (!captcha || !password || !answer.trim() || !consent) return;
+    setError(null);
+    probe.mutate({
+      period,
+      challenge: captcha.challenge,
+      captcha: answer.trim(),
+      password,
+      consent: true,
+    });
+  };
 
   const submit = async () => {
     if (!captcha) return;
@@ -121,7 +156,7 @@ export function PortalSyncPanel({ period, periodLabel, onChanged, onClose }: { p
               <Label htmlFor="portal-sync-username" className="text-xs">
                 {t('username')}
               </Label>
-              <Input id="portal-sync-username" value={captcha?.username ?? ''} readOnly autoComplete="off" />
+              <Input id="portal-sync-username" className="min-h-11" value={captcha?.username ?? ''} readOnly autoComplete="off" />
             </div>
             <div className="space-y-1">
               <Label htmlFor="portal-sync-password" className="text-xs">
@@ -131,12 +166,16 @@ export function PortalSyncPanel({ period, periodLabel, onChanged, onClose }: { p
                 id="portal-sync-password"
                 name="portal-sync-secret"
                 type="password"
+                className="min-h-11"
                 autoComplete="off"
                 data-1p-ignore
                 data-lpignore="true"
                 maxLength={PORTAL_PASSWORD_MAX}
                 value={password}
-                onChange={(e) => setPassword(e.target.value)}
+                onChange={(e) => {
+                  setPassword(e.target.value);
+                  probe.reset();
+                }}
               />
             </div>
           </div>
@@ -150,10 +189,17 @@ export function PortalSyncPanel({ period, periodLabel, onChanged, onClose }: { p
               ) : loadingCaptcha ? (
                 <Spinner />
               ) : null}
-              <Button type="button" variant="outline" size="sm" onClick={() => void loadCaptcha()} disabled={loadingCaptcha}>
+              <Button type="button" variant="outline" size="sm" className="min-h-11" onClick={() => void loadCaptcha()} disabled={loadingCaptcha}>
                 {t('newCaptcha')}
               </Button>
-              <Input id="portal-sync-captcha" className="w-40" autoComplete="off" maxLength={PORTAL_CAPTCHA_MAX} value={answer} onChange={(e) => setAnswer(e.target.value)} />
+              <Input
+                id="portal-sync-captcha"
+                className="w-40 min-h-11"
+                autoComplete="off"
+                maxLength={PORTAL_CAPTCHA_MAX}
+                value={answer}
+                onChange={(e) => setAnswer(e.target.value)}
+              />
             </div>
             <p className="text-xs text-subtle-foreground">{t('captchaHint')}</p>
           </div>
@@ -163,9 +209,23 @@ export function PortalSyncPanel({ period, periodLabel, onChanged, onClose }: { p
           </label>
           <p className="text-xs text-subtle-foreground">{t('privacy')}</p>
           {Boolean(error) && <ErrorText>{errorMessage(error)}</ErrorText>}
-          <Button type="submit" disabled={!captcha || !password || !answer.trim() || !consent}>
-            {t('start')}
-          </Button>
+          <ConnectorProbeStatus result={probe.data} error={probe.error} />
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              className="min-h-11"
+              data-testid="portal-sync-test-login"
+              loading={probe.isPending}
+              disabled={!captcha || !password || !answer.trim() || !consent || probe.isPending}
+              onClick={testLogin}
+            >
+              {probe.isPending ? tp('testing') : tp('button')}
+            </Button>
+            <Button type="submit" className="min-h-11" disabled={!captcha || !password || !answer.trim() || !consent || probe.isPending}>
+              {t('start')}
+            </Button>
+          </div>
         </form>
       )}
 

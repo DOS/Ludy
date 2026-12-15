@@ -7,7 +7,7 @@ import { act, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AskStatus, OpenActionItemsInput, OpenActionItemsResponse } from '@ludy/kernel-contract';
+import type { AskStatus, AssigneeAnswer, OpenActionItemsInput, OpenActionItemsResponse } from '@ludy/kernel-contract';
 import { catalog } from '../src/i18n/runtime.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
@@ -17,13 +17,28 @@ const PROJECT_ID = '00000000-0000-4000-8000-0000000000b1';
 const MEETING_ID_1 = '00000000-0000-4000-8000-0000000000c1';
 const MEETING_ID_2 = '00000000-0000-4000-8000-0000000000c2';
 const USER_LAN = '11111111-1111-4111-8111-111111111111';
+const USER_NAM = '22222222-2222-4222-8222-222222222222';
+const USER_MINH = '33333333-3333-4333-8333-333333333333';
+const SEAT_LAN = { id: '44444444-4444-4444-8444-444444444401', title: 'Kế toán trưởng' };
+const SEAT_NAM_1 = { id: '44444444-4444-4444-8444-444444444402', title: 'Trưởng nhóm Kinh doanh' };
+const SEAT_NAM_2 = { id: '44444444-4444-4444-8444-444444444403', title: 'Phụ trách CSKH' };
+const SEAT_MINH = { id: '44444444-4444-4444-8444-444444444404', title: 'Kỹ thuật viên' };
+const SEAT_ARCHIVED = { id: '44444444-4444-4444-8444-444444444405', title: 'Vị trí cũ đã đóng' };
 
 type MockMeter = { aiOn: boolean; state: 'none' | 'ok' | 'warn' | 'stop'; percent: number | null; scope: string | null; resetAt: string };
 
 const state = vi.hoisted(() => ({
   queryClient: null as unknown as QueryClient,
+  orgRole: 'member' as 'owner' | 'admin' | 'member' | 'viewer',
   openCalls: [] as OpenActionItemsInput[],
   openHandler: null as null | ((input: OpenActionItemsInput) => Promise<OpenActionItemsResponse>),
+  chartCalls: 0,
+  chartPositions: [] as Array<{ id: string; title: string; status: string }>,
+  acceptCalls: [] as Array<Record<string, unknown>>,
+  acceptHandler: null as null | ((input: Record<string, unknown>) => Promise<{ itemId: string; taskId: string }>),
+  assigneeStatus: { enabled: true } as { enabled: boolean } | null,
+  assigneeSuggestCalls: [] as Array<{ itemId: string }>,
+  assigneeSuggestHandler: null as null | ((input: { itemId: string }) => Promise<AssigneeAnswer>),
   askStatus: null as AskStatus | null,
   aiMeter: null as MockMeter | null,
 }));
@@ -72,9 +87,19 @@ vi.mock('../src/lib/api.ts', async () => {
                 }
                 if (route === 'org.get') {
                   return {
-                    role: 'member',
-                    members: [{ userId: USER_LAN, displayName: 'Chị Lan', email: 'lan@example.com' }],
+                    role: state.orgRole,
+                    members: [
+                      { userId: USER_LAN, displayName: 'Chị Lan', email: 'lan@example.com' },
+                      { userId: USER_NAM, displayName: 'Anh Nam', email: 'nam@example.com' },
+                    ],
                   };
+                }
+                if (route === 'chart.get') {
+                  state.chartCalls += 1;
+                  return { root: [], positions: state.chartPositions };
+                }
+                if (route === 'meetings.assignee.status') {
+                  return state.assigneeStatus;
                 }
                 if (route === 'meetings.ask.status') {
                   return state.askStatus;
@@ -88,7 +113,22 @@ vi.mock('../src/lib/api.ts', async () => {
           };
         }
         if (prop === 'call') {
-          return async () => null;
+          return async (input?: Record<string, unknown>) => {
+            const route = path.join('.');
+            if (route === 'meetings.actionItems.accept') {
+              const payload = input ?? {};
+              state.acceptCalls.push(payload);
+              if (state.acceptHandler) return state.acceptHandler(payload);
+              return { itemId: String(payload.itemId ?? ''), taskId: '55555555-5555-4555-8555-555555555555' };
+            }
+            if (route === 'meetings.assignee.suggest') {
+              const payload = (input ?? { itemId: '' }) as { itemId: string };
+              state.assigneeSuggestCalls.push(payload);
+              if (state.assigneeSuggestHandler) return state.assigneeSuggestHandler(payload);
+              return { state: 'none', suggestion: null, errorCode: null } satisfies AssigneeAnswer;
+            }
+            return null;
+          };
         }
         if (prop === 'key') return () => path;
         return makeApi([...path, prop]);
@@ -108,7 +148,7 @@ bootstrapDom.installScopedDom();
 const { createRoot } = await import('react-dom/client');
 await bootstrapDom.teardownScopedDom();
 
-const { MeetingOpenActions, EMPTY_OPEN_ACTIONS_FILTERS, openActionsInput } = await import('../src/components/meeting-open-actions.tsx');
+const { MeetingOpenActions, EMPTY_OPEN_ACTIONS_FILTERS, canTurnNext, openActionsInput } = await import('../src/components/meeting-open-actions.tsx');
 
 const SAMPLE_RESPONSE: OpenActionItemsResponse = {
   rows: [
@@ -125,6 +165,8 @@ const SAMPLE_RESPONSE: OpenActionItemsResponse = {
       whenDate: '2026-12-05',
       overdue: true,
       assigned: true,
+      flags: [],
+      clean: false,
       taskStatus: 'in_progress',
       links: [
         { kind: 'party', id: PARTY_ID, name: 'Công ty Hoa Sen' },
@@ -144,6 +186,8 @@ const SAMPLE_RESPONSE: OpenActionItemsResponse = {
       whenDate: null,
       overdue: false,
       assigned: false,
+      flags: [],
+      clean: false,
       taskStatus: null,
       links: [{ kind: 'project', id: PROJECT_ID, name: 'Dự án ERP' }],
     },
@@ -190,8 +234,22 @@ describe('MeetingOpenActions (#8773)', () => {
 
   beforeEach(() => {
     state.queryClient.clear();
+    state.orgRole = 'member';
     state.openCalls = [];
     state.openHandler = async () => SAMPLE_RESPONSE;
+    state.chartCalls = 0;
+    state.chartPositions = [
+      { ...SEAT_MINH, status: 'active' },
+      { ...SEAT_LAN, status: 'active' },
+      { ...SEAT_NAM_1, status: 'active' },
+      { ...SEAT_NAM_2, status: 'active' },
+      { ...SEAT_ARCHIVED, status: 'archived' },
+    ];
+    state.acceptCalls = [];
+    state.acceptHandler = null;
+    state.assigneeStatus = { enabled: true };
+    state.assigneeSuggestCalls = [];
+    state.assigneeSuggestHandler = null;
     state.askStatus = ON_STATUS;
     state.aiMeter = OK_METER;
   });
@@ -218,6 +276,14 @@ describe('MeetingOpenActions (#8773)', () => {
     });
     return container;
   }
+
+  // #8815: the screen keeps the previous page (`keepPreviousData`) while the next loads, and that page's `hasMore` is the old one.
+  it('does not turn to the next page while the page on screen is the previous one still showing as a placeholder (#8815)', () => {
+    expect(canTurnNext({ hasMore: true, isPlaceholderData: false })).toBe(true);
+    expect(canTurnNext({ hasMore: true, isPlaceholderData: true })).toBe(false);
+    expect(canTurnNext({ hasMore: false, isPlaceholderData: false })).toBe(false);
+    expect(canTurnNext({ hasMore: false, isPlaceholderData: true })).toBe(false);
+  });
 
   it('builds compact RPC inputs omitting unset filters', () => {
     expect(openActionsInput(EMPTY_OPEN_ACTIONS_FILTERS, 0)).toEqual({ limit: 30 });
@@ -353,5 +419,406 @@ describe('MeetingOpenActions (#8773)', () => {
     );
     expect(html).toContain('data-testid="meeting-open-actions"');
     expect(html).toContain('Gửi hợp đồng bản cuối cho khách hàng');
+  });
+
+  it('supports 1-click quick-accept for single-seat items, hides controls for viewers and assigned rows, and lazily loads chart (#8805)', async () => {
+    const idAssigned = '00000000-0000-4000-8000-000000000201';
+    const idSingle = '00000000-0000-4000-8000-000000000202';
+    const idMulti = '00000000-0000-4000-8000-000000000203';
+    const idUnmatched = '00000000-0000-4000-8000-000000000204';
+    const acceptResponse: OpenActionItemsResponse = {
+      ...SAMPLE_RESPONSE,
+      rows: [
+        {
+          id: idAssigned,
+          meetingId: MEETING_ID_1,
+          meetingTitle: 'Họp chốt báo giá',
+          heldAt: '2026-12-01T02:00:00.000Z',
+          title: 'Việc đã tạo sẵn',
+          who: 'Lan',
+          whoUserId: USER_LAN,
+          assigneeSeat: SEAT_LAN.title,
+          when: '',
+          whenDate: '2026-12-20',
+          overdue: false,
+          assigned: true,
+          flags: [],
+          clean: false,
+          taskStatus: 'todo',
+          links: [],
+          updatedAt: '2026-12-01T02:00:00.000Z',
+        },
+        {
+          id: idSingle,
+          meetingId: MEETING_ID_1,
+          meetingTitle: 'Họp chốt báo giá',
+          heldAt: '2026-12-02T02:00:00.000Z',
+          title: 'Gửi hợp đồng bản chính',
+          who: 'Lan',
+          whoUserId: USER_LAN,
+          assigneeSeat: null,
+          when: '20/12',
+          whenDate: '2026-12-20',
+          overdue: false,
+          assigned: false,
+          flags: [],
+          clean: true,
+          taskStatus: null,
+          links: [],
+          updatedAt: '2026-12-02T03:00:00.000Z',
+          positions: [SEAT_LAN],
+        },
+        {
+          id: idMulti,
+          meetingId: MEETING_ID_2,
+          meetingTitle: 'Họp triển khai',
+          heldAt: '2026-12-03T02:00:00.000Z',
+          title: 'Chốt lịch đào tạo',
+          who: 'Nam',
+          whoUserId: USER_NAM,
+          assigneeSeat: null,
+          when: '',
+          whenDate: null,
+          overdue: false,
+          assigned: false,
+          flags: [],
+          clean: false,
+          taskStatus: null,
+          links: [],
+          updatedAt: '2026-12-03T04:00:00.000Z',
+          positions: [SEAT_NAM_1, SEAT_NAM_2],
+        },
+        {
+          id: idUnmatched,
+          meetingId: MEETING_ID_2,
+          meetingTitle: 'Họp triển khai',
+          heldAt: '2026-12-04T02:00:00.000Z',
+          title: 'Kiểm tra bảng giá',
+          who: 'Anh Minh',
+          whoUserId: null,
+          assigneeSeat: null,
+          when: '',
+          whenDate: null,
+          overdue: false,
+          assigned: false,
+          flags: [],
+          clean: false,
+          taskStatus: null,
+          links: [],
+          updatedAt: '2026-12-04T05:00:00.000Z',
+          positions: [],
+        },
+      ],
+      totalOpen: 4,
+      overdueCount: 0,
+    };
+
+    state.openHandler = async () => acceptResponse;
+    const container = await mountOpenActions('vi');
+    await waitUntil(() => container.querySelectorAll('[data-testid="open-action-card"]').length === 4, '4 cards');
+    await waitUntil(() => container.querySelectorAll('[data-testid="open-action-accept-controls"]').length === 3, 'accept controls');
+
+    // Zero eager chart.get calls before expanding any inline form.
+    expect(state.chartCalls).toBe(0);
+
+    const cards = container.querySelectorAll('[data-testid="open-action-card"]');
+    // Assigned card has no accept controls.
+    expect(cards[0]?.querySelector('[data-testid="open-action-accept-controls"]')).toBeNull();
+    // Single-seat unassigned card has 1-click quick-accept + customize toggle.
+    const quickBtn = cards[1]?.querySelector('[data-testid="open-action-quick-accept"]');
+    expect(quickBtn?.textContent).toBe(catalog('vi').meetings.openActions.accept.quickCreate);
+    expect(cards[1]?.querySelector('[data-testid="open-action-accept-toggle"]')?.textContent).toBe(
+      catalog('vi').meetings.openActions.accept.customize,
+    );
+    // Multi-seat and unmatched cards show only the create-task toggle.
+    expect(cards[2]?.querySelector('[data-testid="open-action-quick-accept"]')).toBeNull();
+    expect(cards[2]?.querySelector('[data-testid="open-action-accept-toggle"]')?.textContent).toBe(
+      catalog('vi').meetings.openActions.accept.createTask,
+    );
+    expect(cards[3]?.querySelector('[data-testid="open-action-quick-accept"]')).toBeNull();
+
+    // Clicking 1-click quick-accept calls meetings.actionItems.accept with exact basedOn stamp and invalidates openList.
+    const openCallsBefore = state.openCalls.length;
+    await act(async () => {
+      if (quickBtn) clickNode(quickBtn);
+      await flushAsync();
+    });
+    expect(state.acceptCalls).toEqual([
+      {
+        itemId: idSingle,
+        confirmed: true,
+        title: 'Gửi hợp đồng bản chính',
+        due: '2026-12-20',
+        positionId: SEAT_LAN.id,
+        basedOn: '2026-12-02T03:00:00.000Z',
+      },
+    ]);
+    await waitUntil(() => state.openCalls.length > openCallsBefore, 'openList refreshed after quick accept');
+
+    // Expand both multi-seat and unmatched forms: chart loads lazily, DOM IDs stay unique, own seats sort first, archived excluded.
+    const multiToggle = cards[2]?.querySelector('[data-testid="open-action-accept-toggle"]');
+    const unmatchedToggle = cards[3]?.querySelector('[data-testid="open-action-accept-toggle"]');
+    await act(async () => {
+      if (multiToggle) clickNode(multiToggle);
+      if (unmatchedToggle) clickNode(unmatchedToggle);
+      await flushAsync();
+    });
+    await waitUntil(() => state.chartCalls >= 1, 'lazy chart.get on expand');
+    await waitUntil(
+      () => (container.querySelector(`#open-action-seat-${idMulti}`)?.querySelectorAll('option').length ?? 0) === 5,
+      'chart seats hydrated in select',
+    );
+    expect(container.querySelector(`#open-action-title-${idMulti}`)).not.toBeNull();
+    expect(container.querySelector(`#open-action-seat-${idMulti}`)).not.toBeNull();
+    expect(container.querySelector(`#open-action-due-${idMulti}`)).not.toBeNull();
+    expect(container.querySelector(`#open-action-title-${idUnmatched}`)).not.toBeNull();
+    expect(container.querySelector(`#open-action-seat-${idUnmatched}`)).not.toBeNull();
+    expect(container.querySelector(`#open-action-due-${idUnmatched}`)).not.toBeNull();
+
+    const multiSeatSelect = container.querySelector(`#open-action-seat-${idMulti}`);
+    const optionValues = multiSeatSelect?.querySelectorAll('option').map((o) => o.value) ?? [];
+    expect(optionValues).toEqual(['', SEAT_NAM_1.id, SEAT_NAM_2.id, SEAT_MINH.id, SEAT_LAN.id]);
+    expect(optionValues).not.toContain(SEAT_ARCHIVED.id);
+    expect(cards[2]?.querySelector('[data-testid="open-action-several-seats"]')).not.toBeNull();
+
+    // Viewer role sees zero accept controls.
+    await domHarness.teardownScopedDom();
+    state.queryClient.clear();
+    state.orgRole = 'viewer';
+    const viewerContainer = await mountOpenActions('vi');
+    await waitUntil(() => viewerContainer.querySelectorAll('[data-testid="open-action-card"]').length === 4, 'viewer cards');
+    expect(viewerContainer.querySelector('[data-testid="open-action-accept-controls"]')).toBeNull();
+    expect(viewerContainer.querySelector('[data-testid="open-action-quick-accept"]')).toBeNull();
+    expect(viewerContainer.querySelector('[data-testid="open-action-accept-toggle"]')).toBeNull();
+  });
+
+  it('offers the 1-click task to a clean item only; a flagged or incomplete one shows its flags and goes through the form (#8857)', async () => {
+    const idClean = '00000000-0000-4000-8000-000000000401';
+    const idContact = '00000000-0000-4000-8000-000000000402';
+    const idAsked = '00000000-0000-4000-8000-000000000403';
+    const idUndated = '00000000-0000-4000-8000-000000000404';
+    const flaggedResponse: OpenActionItemsResponse = {
+      ...SAMPLE_RESPONSE,
+      rows: [
+        {
+          id: idClean,
+          meetingId: MEETING_ID_1,
+          meetingTitle: 'Họp chốt báo giá',
+          heldAt: '2026-12-02T02:00:00.000Z',
+          title: 'Gửi báo giá cho khách',
+          who: 'Lan',
+          whoUserId: USER_LAN,
+          assigneeSeat: null,
+          when: '20/12',
+          whenDate: '2026-12-20',
+          overdue: false,
+          assigned: false,
+          flags: [],
+          clean: true,
+          taskStatus: null,
+          links: [],
+          updatedAt: '2026-12-02T03:00:00.000Z',
+          positions: [SEAT_LAN],
+        },
+        {
+          id: idContact,
+          meetingId: MEETING_ID_1,
+          meetingTitle: 'Họp chốt báo giá',
+          heldAt: '2026-12-02T02:00:00.000Z',
+          title: 'Gọi 0912345678 hỏi giá',
+          who: 'Lan',
+          whoUserId: USER_LAN,
+          assigneeSeat: null,
+          when: '20/12',
+          whenDate: '2026-12-20',
+          overdue: false,
+          assigned: false,
+          flags: ['contact_in_title'],
+          clean: false,
+          taskStatus: null,
+          links: [],
+          updatedAt: '2026-12-02T03:00:00.000Z',
+          positions: [SEAT_LAN],
+        },
+        {
+          id: idAsked,
+          meetingId: MEETING_ID_1,
+          meetingTitle: 'Họp chốt báo giá',
+          heldAt: '2026-12-02T02:00:00.000Z',
+          title: 'Hạn nộp báo cáo là khi nào',
+          who: 'Lan',
+          whoUserId: USER_LAN,
+          assigneeSeat: null,
+          when: '20/12',
+          whenDate: '2026-12-20',
+          overdue: false,
+          assigned: false,
+          flags: ['asked_aloud'],
+          clean: false,
+          taskStatus: null,
+          links: [],
+          updatedAt: '2026-12-02T03:00:00.000Z',
+          positions: [SEAT_LAN],
+        },
+        {
+          id: idUndated,
+          meetingId: MEETING_ID_1,
+          meetingTitle: 'Họp chốt báo giá',
+          heldAt: '2026-12-02T02:00:00.000Z',
+          title: 'Việc chưa có ngày',
+          who: 'Lan',
+          whoUserId: USER_LAN,
+          assigneeSeat: null,
+          when: '20/12',
+          whenDate: null,
+          overdue: false,
+          assigned: false,
+          flags: [],
+          clean: false,
+          taskStatus: null,
+          links: [],
+          updatedAt: '2026-12-02T03:00:00.000Z',
+          positions: [SEAT_LAN],
+        },
+      ],
+      totalOpen: 4,
+      overdueCount: 0,
+    };
+    state.openHandler = async () => flaggedResponse;
+    const container = await mountOpenActions('vi');
+    await waitUntil(() => container.querySelectorAll('[data-testid="open-action-card"]').length === 4, '4 cards');
+    const cards = container.querySelectorAll('[data-testid="open-action-card"]');
+    const msgs = catalog('vi').meetings.openActions;
+
+    // The clean item has the 1-click button; the others do not, and each asks for the form with the plain create-task label.
+    expect(cards[0]?.querySelector('[data-testid="open-action-quick-accept"]')).not.toBeNull();
+    for (const index of [1, 2, 3]) {
+      expect(cards[index]?.querySelector('[data-testid="open-action-quick-accept"]'), `card ${index}`).toBeNull();
+      expect(cards[index]?.querySelector('[data-testid="open-action-accept-toggle"]')?.textContent, `card ${index} toggle`).toBe(msgs.accept.createTask);
+    }
+    // The flags are shown as the meeting's own screen shows them.
+    expect(cards[1]?.querySelector('[data-testid="open-action-flag-contact"]')?.textContent).toBe(msgs.flagContact);
+    expect(cards[1]?.querySelector('[data-testid="open-action-flag-asked-aloud"]')).toBeNull();
+    expect(cards[2]?.querySelector('[data-testid="open-action-flag-asked-aloud"]')?.textContent).toBe(msgs.flagAskedAloud);
+    expect(cards[2]?.querySelector('[data-testid="open-action-flag-contact"]')).toBeNull();
+    expect(cards[0]?.querySelector('[data-testid="open-action-flag-contact"]')).toBeNull();
+    expect(cards[0]?.querySelector('[data-testid="open-action-flag-asked-aloud"]')).toBeNull();
+    expect(cards[3]?.querySelector('[data-testid="open-action-flag-contact"]')).toBeNull();
+  });
+
+  it('handles inline form submit, AI-off/AI-on assignee suggestion, and stale accept error refresh (#8805)', async () => {
+    const idUnmatched = '00000000-0000-4000-8000-000000000301';
+    const singleUnmatchedResponse: OpenActionItemsResponse = {
+      ...SAMPLE_RESPONSE,
+      rows: [
+        {
+          id: idUnmatched,
+          meetingId: MEETING_ID_2,
+          meetingTitle: 'Họp triển khai',
+          heldAt: '2026-12-04T02:00:00.000Z',
+          title: 'Kiểm tra bảng giá',
+          who: 'Anh Minh',
+          whoUserId: null,
+          assigneeSeat: null,
+          when: '',
+          whenDate: null,
+          overdue: false,
+          assigned: false,
+          flags: [],
+          clean: false,
+          taskStatus: null,
+          links: [],
+          updatedAt: '2026-12-04T05:00:00.000Z',
+          positions: [],
+        },
+      ],
+      totalOpen: 1,
+      overdueCount: 0,
+    };
+
+    // AI off: inline form works completely without showing the {gm} assignee suggestion button.
+    state.openHandler = async () => singleUnmatchedResponse;
+    state.aiMeter = { ...OK_METER, aiOn: false, state: 'none', percent: null };
+    const offContainer = await mountOpenActions('en');
+    await waitUntil(() => offContainer.querySelector('[data-testid="open-action-accept-toggle"]') !== null, 'ai-off toggle');
+    await act(async () => {
+      const toggle = offContainer.querySelector('[data-testid="open-action-accept-toggle"]');
+      if (toggle) clickNode(toggle);
+      await flushAsync();
+    });
+    expect(offContainer.querySelector('[data-testid="open-action-accept-form"]')).not.toBeNull();
+    expect(offContainer.querySelector('[data-testid="open-action-ask-assignee"]')).toBeNull();
+    await domHarness.teardownScopedDom();
+
+    // AI on: clicking Ask {gm} preselects the single suggested seat, and DRAFT_STALE refreshes + resyncs the form title.
+    state.queryClient.clear();
+    state.aiMeter = OK_METER;
+    let openVersion = 0;
+    state.openHandler = async () => {
+      if (openVersion === 0) return singleUnmatchedResponse;
+      return {
+        ...singleUnmatchedResponse,
+        rows: [
+          {
+            ...singleUnmatchedResponse.rows[0]!,
+            title: 'Kiểm tra bảng giá [đã che]',
+            updatedAt: '2026-12-04T06:00:00.000Z',
+          },
+        ],
+      };
+    };
+    state.assigneeSuggestHandler = async () => ({
+      state: 'suggested',
+      suggestion: { userId: USER_MINH, name: 'Anh Minh', source: 'member', positions: [SEAT_MINH] },
+      errorCode: null,
+    });
+    state.acceptHandler = async () => {
+      openVersion = 1;
+      throw new Error('DRAFT_STALE');
+    };
+    const onContainer = await mountOpenActions('vi');
+    await waitUntil(() => onContainer.querySelector('[data-testid="open-action-accept-toggle"]') !== null, 'ai-on toggle');
+    await act(async () => {
+      const toggle = onContainer.querySelector('[data-testid="open-action-accept-toggle"]');
+      if (toggle) clickNode(toggle);
+      await flushAsync();
+    });
+    await waitUntil(() => onContainer.querySelector('[data-testid="open-action-ask-assignee"]') !== null, 'ask assignee button');
+
+    await act(async () => {
+      const askBtn = onContainer.querySelector('[data-testid="open-action-ask-assignee"]');
+      if (askBtn) clickNode(askBtn);
+      await flushAsync();
+    });
+    await waitUntil(() => onContainer.querySelector('[data-testid="open-action-assignee-suggestion"]') !== null, 'suggestion shown');
+    expect(state.assigneeSuggestCalls).toEqual([{ itemId: idUnmatched }]);
+
+    const seatSelect = onContainer.querySelector(`#open-action-seat-${idUnmatched}`);
+    expect(seatSelect?.options.find((o) => o.value === SEAT_MINH.id)?.selected).toBe(true);
+
+    const openCallsBeforeError = state.openCalls.length;
+    const form = onContainer.querySelector('[data-testid="open-action-accept-form"]');
+    await act(async () => {
+      form?.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+      await flushAsync();
+    });
+    expect(state.acceptCalls).toEqual([
+      {
+        itemId: idUnmatched,
+        confirmed: true,
+        title: 'Kiểm tra bảng giá',
+        due: null,
+        positionId: SEAT_MINH.id,
+        basedOn: '2026-12-04T05:00:00.000Z',
+      },
+    ]);
+    await waitUntil(() => onContainer.querySelector('[data-testid="open-action-accept-error"]') !== null, 'error text shown');
+    expect(onContainer.querySelector('[data-testid="open-action-accept-error"]')?.textContent).toContain('DRAFT_STALE');
+    await waitUntil(() => state.openCalls.length > openCallsBeforeError, 'openList refreshed after stale error');
+    await waitUntil(
+      () => onContainer.querySelector(`#open-action-title-${idUnmatched}`)?.value === 'Kiểm tra bảng giá [đã che]',
+      'form title resynced to fresh redacted title',
+    );
+    expect(onContainer.querySelector('[data-testid="open-action-assignee-suggestion"]')).toBeNull();
   });
 });

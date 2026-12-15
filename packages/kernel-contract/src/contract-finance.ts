@@ -6,6 +6,7 @@ import {
   zBankAccountRule,
   zBankPartyRule,
   zCategorizationRule,
+  zConnectorProbeResult,
   zDocumentDirection,
   zAccountCode,
   zId,
@@ -79,6 +80,7 @@ import {
   zMarketplacePushHookCreated,
   zMarketplacePushHookSet,
   zMarketplacePushHookStatus,
+  zMarketplaceTestDraft,
 } from './marketplace-connections.ts';
 import {
   zMarketplaceStockAnomalyBriefInput,
@@ -106,6 +108,7 @@ import {
   zMisaAmisConnection,
   zMisaAmisDefaultItem,
   zMisaAmisStatus,
+  zMisaAmisTestDraft,
   zMisaAmisUnitAlias,
   zMisaAmisUnitRow,
   zMisaAmisUnitsAsk,
@@ -326,6 +329,7 @@ import {
   zEInvoiceStatus,
   zEInvoiceSuggested,
   zEInvoiceSuggestInput,
+  zEInvoiceTestDraft,
 } from './einvoice.ts';
 import {
   zCollectionSetting,
@@ -387,6 +391,8 @@ import {
   zTaxRiskExplanationRecordOut,
   zOwnerTaxBriefAsk,
   zOwnerTaxBriefOut,
+  zOwnerTaxBriefNoteAsk,
+  zOwnerTaxBriefNoteOut,
   zOwnerTaxBriefConfirmAsk,
   zOwnerTaxBriefConfirmOut,
   zCarryForwardListAsk,
@@ -478,6 +484,8 @@ import {
   MISSING_INVOICE_REMINDER_DAY_MAX,
   PORTAL_LIST_DIRECTIONS,
   zMissingInvoiceStatus,
+  zPortalExportXlsxOutput,
+  zPortalReconcileInput,
   zPortalReconciliation,
   zPortalThreeWayInput,
   zPortalThreeWayReconciliation,
@@ -487,6 +495,7 @@ import {
   zPortalListResult,
   zPortalLoginInput,
   zPortalSession,
+  zPortalTestLoginInput,
   zPortalXmlResult,
 } from './portal-sync.ts';
 import {
@@ -529,6 +538,8 @@ import {
   zBankFeedAccountView,
   zBankFeedConnectTingee,
   zBankFeedConnectSepay,
+  zBankFeedTestTingee,
+  zBankFeedTestSepay,
   zBankFeedConnectionView,
   zBankFeedDisconnect,
   zBankFeedHookCreated,
@@ -773,6 +784,8 @@ export const financeContractParts = {
       // Reads the provider's templates and series and records the state; the series it finds are added to the connection's entity. EINVOICE_PROVIDER_NOT_READY (503)
       // for a provider that is reached through the worker.
       test: oc.input(z.object({ id: zId })).output(zEInvoiceConnectionTested),
+      // Stateless pre-save probe for an unsaved e-invoice draft connection (#8836, PROBE-2): owner/admin user-only, fixed origins, zero DB writes.
+      testDraft: oc.input(zEInvoiceTestDraft).output(zConnectorProbeResult),
       disconnect: oc.input(z.object({ id: zId })).output(z.object({ removed: z.boolean() })),
     },
     drafts: {
@@ -882,6 +895,8 @@ export const financeContractParts = {
       connect: oc.input(zMarketplaceConnect).output(z.object({ id: zId })),
       // The offline adapter answers the state at once; an adapter that reaches the platform answers `{queued: true}` and the worker records the state (the list shows it). CHANNEL_NOT_ACTIVE (409), MARKETPLACE_DISABLED (404).
       test: oc.input(z.object({ id: zId })).output(zMarketplaceConnectionTestAnswer),
+      // Stateless pre-save probe for an unsaved marketplace draft connection (#8836, PROBE-2): owner/admin user-only, fixed origins, zero DB writes.
+      testDraft: oc.input(zMarketplaceTestDraft).output(zConnectorProbeResult),
       // With `deleteStaged` the reports of this connection still waiting in the Inbox are rejected first (each is the member's own decision, nothing is posted; their originals follow the retention that
       // already exists), and `discarded` says how many. MARKETPLACE_TOO_MANY_STAGED (409) when there are more than can be discarded at once: nothing is done then.
       disconnect: oc.input(z.object({ id: zId, deleteStaged: z.boolean().optional() })).output(z.object({ removed: z.boolean(), discarded: z.number().int().min(0).optional() })),
@@ -971,6 +986,8 @@ export const financeContractParts = {
       // unreachable) and a time, which the list then shows. Owner or admin. MISA_AMIS_DISABLED (404) when this deployment does not offer the connector, MISA_AMIS_CONNECTION_NOT_FOUND (404),
       // CHANNEL_NOT_ACTIVE (409), FORBIDDEN (403).
       test: oc.input(z.object({ id: zId })).output(z.object({ queued: z.boolean() })),
+      // Stateless pre-save probe for an unsaved MISA AMIS/ASP draft (#8835): owner/admin only, validates legalEntityId ownership before any outbound call, zero DB writes, never echoes secrets.
+      testDraft: oc.input(zMisaAmisTestDraft).output(zConnectorProbeResult),
       // Keeps (or, with a null code, clears) the default item of the connection for service lines or sales lines (S3b, #4124): a code typed as the MISA catalogue spells it, which the next check validates against
       // the catalogue. Owner or admin. MISA_AMIS_CONNECTION_NOT_FOUND (404), FORBIDDEN (403); not gated by the connector's switch (nothing is sent).
       setDefaultItem: oc.input(zMisaAmisDefaultItem).output(z.object({ saved: z.boolean() })),
@@ -1181,7 +1198,8 @@ export const financeContractParts = {
   // uploaded with purpose 'import' as a list of the period; the worker reads it (poll reconcile until no list is
   // pending). remove (owners, admins, members; R1): takes a list out of its period; it is kept.
   portalList: {
-    reconcile: oc.input(z.object({ period: zVatPeriod, legalEntityId: zId.optional(), direction: z.enum(PORTAL_LIST_DIRECTIONS).optional() })).output(zPortalReconciliation),
+    reconcile: oc.input(zPortalReconcileInput).output(zPortalReconciliation),
+    exportXlsx: oc.input(zPortalReconcileInput).output(zPortalExportXlsxOutput),
     reconcileThreeWay: oc.input(zPortalThreeWayInput).output(zPortalThreeWayReconciliation),
     import: oc.input(z.object({ period: zVatPeriod, fileId: zId, legalEntityId: zId.optional(), direction: z.enum(PORTAL_LIST_DIRECTIONS).optional() })).output(z.object({ listId: zId })),
     remove: oc.input(z.object({ listId: zId })).output(z.object({ listId: zId })),
@@ -1192,6 +1210,8 @@ export const financeContractParts = {
   portalSync: {
     captcha: oc.input(z.object({ period: zVatPeriod })).output(zPortalCaptcha),
     login: oc.input(zPortalLoginInput).output(zPortalSession),
+    // Stateless pre-flight login probe (#8836, PROBE-2): verifies ephemeral CAPTCHA + password without starting fetchList or writing to DB.
+    testLogin: oc.input(zPortalTestLoginInput).output(zConnectorProbeResult),
     fetchList: oc.input(z.object({ period: zVatPeriod, session: zPortalSession.shape.session, direction: z.enum(PORTAL_LIST_DIRECTIONS).optional() })).output(zPortalListResult),
     fetchXml: oc.input(z.object({ period: zVatPeriod, session: zPortalSession.shape.session, listId: zId })).output(zPortalXmlResult),
   },
@@ -1256,6 +1276,7 @@ export const financeContractParts = {
     taxRiskExplanationHistory: oc.input(zTaxRiskExplanationHistoryAsk).output(zTaxRiskExplanationHistoryOut),
     draftExplanation: oc.input(zTaxRiskExplanationDraftAsk).output(zTaxRiskExplanationDraftOut),
     taxBrief: oc.input(zOwnerTaxBriefAsk).output(zOwnerTaxBriefOut),
+    taxBriefNote: oc.input(zOwnerTaxBriefNoteAsk).output(zOwnerTaxBriefNoteOut),
     confirmTaxBrief: oc.input(zOwnerTaxBriefConfirmAsk).output(zOwnerTaxBriefConfirmOut),
     carryForwardList: oc.input(zCarryForwardListAsk).output(zCarryForwardListOut),
     resolveCarryForward: oc.input(zCarryForwardResolveAsk).output(zCarryForwardResolveOut),
@@ -1523,9 +1544,13 @@ export const financeContractParts = {
     // A Tingee account, when the deployment enables it (BANK_FEED_TINGEE): the org's own Client ID and Secret Token, tested with one read call, then sealed. Owners and admins. The worker lists the
     // accounts it reaches (listed), to map. Read-only: Tingee's payment endpoints are never called.
     connectTingee: oc.input(zBankFeedConnectTingee).output(z.object({ connectionId: zId })),
+    // Stateless pre-save probe for an unsaved Tingee draft (#8835): owner/admin only, fixed origin via guardedRequest, rate-limited, zero DB writes, never echoes secrets.
+    testTingee: oc.input(zBankFeedTestTingee).output(zConnectorProbeResult),
     // A SePay account, when the deployment enables it (BANK_FEED_SEPAY): the API token the org made in its own SePay dashboard (and optionally its webhook's Secret Key), tested with one read call, then sealed. Owners and admins.
     // The worker lists the accounts it reaches (listed), to map. Read-only: only SePay's two read endpoints are ever called.
     connectSepay: oc.input(zBankFeedConnectSepay).output(z.object({ connectionId: zId })),
+    // Stateless pre-save probe for an unsaved SePay draft (#8835): owner/admin only, fixed origin via guardedRequest, rate-limited, zero DB writes, never echoes secrets.
+    testSepay: oc.input(zBankFeedTestSepay).output(zConnectorProbeResult),
     // The accounts a connection reaches, as the worker last listed them.
     listed: oc
       .input(z.object({ connectionId: zId }))

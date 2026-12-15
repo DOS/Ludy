@@ -54,6 +54,10 @@ export async function saveMeetingActionItemsAsTodos(
     if (!item) {
       throw new DomainError('ACTION_ITEM_NOT_FOUND', 404, 'Không tìm thấy việc cần làm trong cuộc họp này');
     }
+    // An accepted item already has its team task (#7522): a personal to-do beside it is a second copy of the same work, as the batch path refuses (#8859).
+    if (item.status === 'accepted') {
+      throw new DomainError('ACTION_ITEM_ACCEPTED', 409, 'A task was already made from this action item');
+    }
     if (item.stage === 'draft' && (!results.isRecorder || item.tainted)) {
       throw new DomainError('DRAFT_NOT_REVIEWED', 409, 'Hãy rà soát bản nháp của Vy trước khi lưu thành việc cá nhân');
     }

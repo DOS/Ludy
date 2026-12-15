@@ -55,6 +55,14 @@ export const zMisaAmisConnect = z.strictObject({
 });
 export type MisaAmisConnect = z.infer<typeof zMisaAmisConnect>;
 
+// Stateless pre-save probe for a MISA AMIS/ASP draft connection (#8835): never persisted or echoed.
+export const zMisaAmisTestDraft = z.strictObject({
+  legalEntityId: zId.nullable().optional(),
+  product: zMisaAmisProduct.default('amis'),
+  accessCode: z.string().trim().min(1).max(MISA_AMIS_ACCESS_CODE_MAX),
+});
+export type MisaAmisTestDraft = z.infer<typeof zMisaAmisTestDraft>;
+
 // The command that records a connection test (the worker's alone): a state, nothing else.
 export const zMisaAmisConnectionRecordTest = z.strictObject({ id: zId, state: zMisaAmisTestState });
 

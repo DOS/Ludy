@@ -362,6 +362,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_kernel_org_purge_tax_risk_explanation.sql',
       // #8778 (Wave 19B Slice 2, Refs #8774): org_purge restates the full table list adding ludy_notes.note_comment and ludy_notes.note_read_ack ahead of ludy_notes.note.
       'ludy_notes_comments_read_acks.sql',
+      // #8770 (Email drip sequences): org_purge restates the full table list adding ludy_email.sequence_enrollment, ludy_email.sequence_step, and ludy_email.sequence ahead of ludy_email.signup_form and ludy_email.topic.
+      'ludy_kernel_org_purge_email_drip_sequences.sql',
     ]);
   });
 });

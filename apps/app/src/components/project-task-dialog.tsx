@@ -556,6 +556,21 @@ export function EditProjectTaskPanel({
   const [customFieldErrors, setCustomFieldErrors] = useState<Record<string, 'url' | 'money' | null>>({});
   const [isSaving, setIsSaving] = useState(false);
   const [recurrenceOverride, setRecurrenceOverride] = useState<ProjectTaskRecurrenceView | null>(null);
+  const [revealed, setRevealed] = useState<{
+    checklist: boolean;
+    subIssues: boolean;
+    attachments: boolean;
+    dependencies: boolean;
+    vy: boolean;
+    github: boolean;
+  }>(() => ({
+    checklist: initialChecklist.length > 0,
+    subIssues: (task.subIssueCount ?? 0) > 0 || Boolean(task.parentTaskId || task.parentProjectTaskId),
+    attachments: (task.attachmentCount ?? 0) > 0,
+    dependencies: (task.openBlockerCount ?? 0) + (task.blockingCount ?? 0) > 0,
+    vy: initialSection === 'vy',
+    github: (task.githubLinkCount ?? 0) > 0 || Boolean(task.githubReviewState || task.githubCiState),
+  }));
 
   const activeRef = useRef(true);
   const vySectionRef = useRef<HTMLDivElement>(null);
@@ -908,20 +923,68 @@ export function EditProjectTaskPanel({
     toast(t('softwareMeta.aiTriage.appliedToast'), 'success');
   };
 
+  const toggleSection = (key: keyof typeof revealed) => {
+    setRevealed((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  const doneChecklistCount = checklist.filter((step) => step.done).length;
+  const subIssueCount = task.subIssueCount ?? 0;
+  const attachmentCount = task.attachmentCount ?? 0;
+  const dependencyCount = (task.openBlockerCount ?? 0) + (task.blockingCount ?? 0);
+  const githubLinkCount = task.githubLinkCount ?? 0;
+
+  const showChecklist = revealed.checklist || stepDraft.trim() !== '' || stepError;
+  const showSubIssues = revealed.subIssues;
+  const showAttachments = revealed.attachments;
+  const showDependencies = revealed.dependencies;
+  const showVy = canWrite && revealed.vy;
+  const showGithub = githubEnabled && revealed.github;
+  const canShowAttachmentsPill = canWrite || attachmentCount > 0;
+
+  const saveError =
+    update.error ??
+    setTaskCycle.error ??
+    setTaskPoints.error ??
+    setTaskEstimate.error ??
+    setTaskMetadata.error ??
+    setTaskCustomField.error;
+
+  const quickPillClass = (active: boolean) =>
+    `inline-flex min-h-8 max-md:min-h-11 items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none ${
+      active
+        ? 'border-primary/40 bg-primary/10 text-foreground'
+        : 'border-border bg-card text-foreground hover:bg-muted/60'
+    }`;
+
   return (
     <FormPanel
       testId="edit-project-task-dialog"
       title={t('modals.editTaskTitle')}
       description={
-        <Link
-          to="/$slug/tasks/$id"
-          params={{ slug, id: task.id }}
-          className="inline-flex max-md:min-h-11 items-center rounded text-xs text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-        >
-          {t('task.openDetail')}
-        </Link>
+        <span className="inline-flex flex-wrap items-center gap-2">
+          {task.taskKey && (
+            <span
+              className="rounded border border-border bg-muted/40 px-1.5 py-0.5 font-mono text-xs text-foreground"
+              data-testid="edit-task-key-badge"
+            >
+              {task.taskKey}
+            </span>
+          )}
+          <Link
+            to="/$slug/tasks/$id"
+            params={{ slug, id: task.id }}
+            data-testid="edit-task-open-full-page"
+            className="inline-flex max-md:min-h-11 items-center rounded text-xs text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+          >
+            {t('modals.openFullPage')}
+          </Link>
+        </span>
       }
       wide
+      contentClassName="sm:max-w-5xl"
+      bodyClassName="grid grid-cols-1 p-0 lg:grid-cols-12 lg:grid-rows-[auto_auto_1fr]"
+      formClassName="contents"
+      fieldsetClassName="contents"
       noValidate
       formId={formId}
       busy={busy}
@@ -930,422 +993,639 @@ export function EditProjectTaskPanel({
       onSubmit={submit}
       footer={(requestClose) => (
         <>
-          <Button type="button" variant="outline" disabled={busy} onClick={requestClose}>
+          <Button type="button" variant="outline" className="max-md:min-h-11" disabled={busy} onClick={requestClose}>
             {tc('cancel')}
           </Button>
-          <Button type="submit" form={formId} disabled={task.checkedOut || busy} loading={busy}>
+          <Button
+            type="submit"
+            form={formId}
+            className="max-md:min-h-11"
+            disabled={task.checkedOut || busy}
+            loading={busy}
+          >
             {t('modals.saveTask')}
           </Button>
         </>
       )}
       outside={
-        <div className="space-y-4 border-t border-border pt-4">
-          <ProjectSubIssuesSection
-            slug={slug}
-            projectId={projectId}
-            taskId={task.id}
-            canWrite={canWrite && !task.checkedOut}
-            projectTasks={projectTasks}
-            onChanged={refreshProjectQueries}
+        <div className="contents">
+          <div
+            className="min-w-0 lg:col-span-8 lg:col-start-1 lg:row-start-2 lg:row-span-2"
+            data-testid="edit-task-outside-sections"
+          >
+            <div className={showSubIssues ? 'px-5 pb-4 sm:px-6' : 'hidden'} data-testid="edit-task-sub-issues-wrapper">
+              <ProjectSubIssuesSection
+                slug={slug}
+                projectId={projectId}
+                taskId={task.id}
+                canWrite={canWrite && !task.checkedOut}
+                projectTasks={projectTasks}
+                onChanged={refreshProjectQueries}
+              />
+            </div>
+            {showDependencies && (
+              <div className="px-5 pb-4 sm:px-6">
+                <ProjectDependencies
+                  projectId={projectId}
+                  taskId={task.id}
+                  canWrite={canWrite && !task.checkedOut}
+                  projectTasks={projectTasks}
+                  onChanged={refreshProjectQueries}
+                />
+              </div>
+            )}
+            {showGithub && (
+              <div className="px-5 pb-4 sm:px-6">
+                <ProjectTaskGithubLinks
+                  projectId={projectId}
+                  taskId={task.id}
+                  taskTitle={title || task.title}
+                  issueType={issueType}
+                  githubEnabled={githubEnabled}
+                  canWrite={canWrite && !task.checkedOut}
+                  onChanged={refreshProjectQueries}
+                />
+              </div>
+            )}
+            <div className="px-5 pb-4 sm:px-6 empty:hidden">
+              <ProjectTaskLinkedThreadsSection
+                slug={slug}
+                projectId={projectId}
+                taskId={task.id}
+                onNavigateThread={() => onOpenChange(false)}
+              />
+            </div>
+          </div>
+          <div
+            className="min-w-0 space-y-4 bg-muted/20 px-5 pb-5 lg:col-span-4 lg:col-start-9 lg:row-start-3 lg:border-l lg:border-border"
+            data-testid="edit-task-rail-time"
+          >
+            <div className="border-t border-border pt-3">
+              <TaskRecurrenceControl
+                projectId={projectId}
+                taskId={task.id}
+                canEdit={canWrite && !task.checkedOut}
+                view={
+                  recurrenceOverride ?? {
+                    projectId,
+                    taskId: task.id,
+                    recurrence: task.recurrence ?? null,
+                    recurrenceCount: task.recurrenceCount ?? 0,
+                    recurrenceLastDue: task.recurrenceLastDue ?? null,
+                    recurrenceNextAt: task.recurrenceNextAt ?? null,
+                    recurrenceSourceTaskId: task.recurrenceSourceTaskId ?? null,
+                  }
+                }
+                onUpdated={(next) => {
+                  setRecurrenceOverride(next);
+                  refreshProjectQueries();
+                }}
+              />
+            </div>
+            <TaskTimeTrackingPanel
+              projectId={projectId}
+              taskId={task.id}
+              taskTitle={taskTitleText(task)}
+              canWrite={canWrite && !task.checkedOut}
+            />
+          </div>
+        </div>
+      }
+    >
+      {/* Left Main Column (Linear/Plane primary workspace) */}
+      <div
+        className="min-w-0 space-y-5 px-5 py-5 sm:px-6 lg:col-span-8 lg:col-start-1 lg:row-start-1"
+        data-testid="edit-task-main-column"
+      >
+        {task.checkedOut && (
+          <Alert className="border-warning/30 bg-warning/10">
+            <NavIcon name="agents" className="text-warning" />
+            <AlertDescription className="text-xs text-foreground">{t('task.checkedOutLocked')}</AlertDescription>
+          </Alert>
+        )}
+
+        {(task.openBlockerCount ?? 0) > 0 && (
+          <Alert data-testid="edit-task-open-blockers-warning">
+            <AlertDescription>
+              {t('dependencies.moveBlockedWarning', { count: task.openBlockerCount ?? 0 })}
+            </AlertDescription>
+          </Alert>
+        )}
+
+        {saveError && <ErrorText>{errorMessage(saveError)}</ErrorText>}
+
+        <div className="space-y-1.5">
+          <Label htmlFor={titleField.id} className="sr-only">
+            {t('modals.taskTitleLabel')}
+          </Label>
+          <Input
+            {...titleField}
+            autoFocus={!task.checkedOut && initialSection !== 'vy'}
+            required
+            disabled={task.checkedOut}
+            maxLength={300}
+            className="h-auto min-h-11 border-transparent bg-transparent px-2 py-1.5 text-lg leading-snug font-semibold text-foreground shadow-none transition-colors hover:border-border/80 hover:bg-muted/30 focus-visible:border-ring focus-visible:bg-background sm:text-xl"
+            value={title}
+            onChange={(e) => {
+              setTitle(e.target.value);
+              if (titleError && e.target.value.trim()) setTitleError(false);
+            }}
           />
-          <ProjectDependencies
-            projectId={projectId}
-            taskId={task.id}
-            canWrite={canWrite && !task.checkedOut}
-            projectTasks={projectTasks}
-            onChanged={refreshProjectQueries}
+          <FieldError id={titleField.id}>{titleError ? t('errors.taskTitleRequired') : null}</FieldError>
+          {hiddenInTitle !== null && (
+            <p id={fieldHintId(titleField.id)} className="break-words text-xs text-warning" data-testid="task-title-hidden">
+              {tt('titleHidden', { marked: hiddenInTitle })}
+            </p>
+          )}
+        </div>
+
+        <div className="space-y-1.5">
+          <Label htmlFor={`edit-desc-${task.id}`} className="sr-only">
+            {t('modals.taskDescLabel')}
+          </Label>
+          <Textarea
+            id={`edit-desc-${task.id}`}
+            rows={4}
+            disabled={task.checkedOut}
+            maxLength={10000}
+            placeholder={t('modals.taskDescPlaceholder')}
+            className="min-h-24 resize-y border-transparent bg-muted/20 px-3 py-2 text-sm leading-relaxed text-foreground shadow-none transition-colors placeholder:text-muted-foreground hover:border-border/80 focus-visible:border-ring focus-visible:bg-background"
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
           />
+        </div>
+
+        <div
+          role="group"
+          aria-label={t('modals.quickAddBarLabel')}
+          className="flex flex-wrap items-center gap-1.5 border-y border-border py-2.5"
+          data-testid="edit-task-quick-add-strip"
+        >
+          <button
+            type="button"
+            aria-expanded={showChecklist}
+            data-testid="edit-task-toggle-checklist"
+            className={quickPillClass(showChecklist)}
+            onClick={() => toggleSection('checklist')}
+          >
+            <ProjectIcon name="checklist" className="size-3.5 text-muted-foreground" />
+            <span>
+              {checklist.length > 0
+                ? t('modals.quickAddChecklistCount', { done: String(doneChecklistCount), total: String(checklist.length) })
+                : t('modals.quickAddChecklist')}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            aria-expanded={showSubIssues}
+            data-testid="edit-task-toggle-sub-issues"
+            className={quickPillClass(showSubIssues)}
+            onClick={() => toggleSection('subIssues')}
+          >
+            <ProjectIcon name="folderTree" className="size-3.5 text-muted-foreground" />
+            <span>
+              {subIssueCount > 0
+                ? t('modals.quickAddSubIssuesCount', { count: String(subIssueCount) })
+                : t('modals.quickAddSubIssues')}
+            </span>
+          </button>
+
+          {canShowAttachmentsPill && (
+            <button
+              type="button"
+              aria-expanded={showAttachments}
+              data-testid="edit-task-toggle-attachments"
+              className={quickPillClass(showAttachments)}
+              onClick={() => toggleSection('attachments')}
+            >
+              <ProjectIcon name="paperclip" className="size-3.5 text-muted-foreground" />
+              <span>
+                {attachmentCount > 0
+                  ? t('modals.quickAddAttachmentsCount', { count: String(attachmentCount) })
+                  : t('modals.quickAddAttachments')}
+              </span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            aria-expanded={showDependencies}
+            data-testid="edit-task-toggle-dependencies"
+            className={quickPillClass(showDependencies)}
+            onClick={() => toggleSection('dependencies')}
+          >
+            <ProjectIcon name="link" className="size-3.5 text-muted-foreground" />
+            <span>
+              {dependencyCount > 0
+                ? t('modals.quickAddDependenciesCount', { count: String(dependencyCount) })
+                : t('modals.quickAddDependencies')}
+            </span>
+          </button>
+
+          {canWrite && (
+            <button
+              type="button"
+              aria-expanded={showVy}
+              data-testid="edit-task-toggle-vy"
+              className={quickPillClass(showVy)}
+              onClick={() => toggleSection('vy')}
+            >
+              <ProjectIcon name="sparkles" className="size-3.5 text-primary" />
+              <span>{t('modals.quickAddVy')}</span>
+            </button>
+          )}
+
+          {githubEnabled && (
+            <button
+              type="button"
+              aria-expanded={showGithub}
+              data-testid="edit-task-toggle-github"
+              className={quickPillClass(showGithub)}
+              onClick={() => toggleSection('github')}
+            >
+              <ProjectIcon name="gitBranch" className="size-3.5 text-muted-foreground" />
+              <span>
+                {githubLinkCount > 0
+                  ? t('modals.quickAddGithubCount', { count: String(githubLinkCount) })
+                  : t('modals.quickAddGithub')}
+              </span>
+            </button>
+          )}
+        </div>
+
+        {showChecklist && (
+          <div data-testid="edit-task-checklist-section">
+            <TaskChecklistEditor
+              key={checklistEpoch}
+              idPrefix={`edit-project-task-${task.id}`}
+              disabled={task.checkedOut}
+              label={t('modals.taskChecklistLabel')}
+              value={checklist}
+              onDraftChange={setStepDraft}
+              stepError={stepError}
+              onChange={(next) => {
+                setChecklist(next);
+                if (stepError && !hasBlankChecklistStep(next)) setStepError(false);
+              }}
+            />
+          </div>
+        )}
+
+        <div className={showAttachments ? '' : 'hidden'} data-testid="edit-task-attachments-wrapper">
           <ProjectTaskAttachmentsSection
             slug={slug}
             projectId={projectId}
             taskId={task.id}
             projectTaskId={task.projectTaskId}
             canWrite={canWrite && !task.checkedOut}
-            onChanged={refreshProjectQueries}
-          />
-          <TaskTimeTrackingPanel
-            projectId={projectId}
-            taskId={task.id}
-            taskTitle={taskTitleText(task)}
-            canWrite={canWrite && !task.checkedOut}
-          />
-          <TaskRecurrenceControl
-            projectId={projectId}
-            taskId={task.id}
-            canEdit={canWrite && !task.checkedOut}
-            view={
-              recurrenceOverride ?? {
-                projectId,
-                taskId: task.id,
-                recurrence: task.recurrence ?? null,
-                recurrenceCount: task.recurrenceCount ?? 0,
-                recurrenceLastDue: task.recurrenceLastDue ?? null,
-                recurrenceNextAt: task.recurrenceNextAt ?? null,
-                recurrenceSourceTaskId: task.recurrenceSourceTaskId ?? null,
-              }
-            }
-            onUpdated={(next) => {
-              setRecurrenceOverride(next);
-              refreshProjectQueries();
+            onChanged={() => {
+              setRevealed((prev) => (prev.attachments ? prev : { ...prev, attachments: true }));
+              void refreshProjectQueries();
             }}
           />
-          <ProjectTaskGithubLinks
-            projectId={projectId}
-            taskId={task.id}
-            taskTitle={title || task.title}
-            issueType={issueType}
-            githubEnabled={githubEnabled}
-            canWrite={canWrite && !task.checkedOut}
-            onChanged={refreshProjectQueries}
-          />
-          <ProjectTaskLinkedThreadsSection
-            slug={slug}
-            projectId={projectId}
-            taskId={task.id}
-            onNavigateThread={() => onOpenChange(false)}
-          />
         </div>
-      }
-    >
-      {task.checkedOut && (
-        <Alert className="border-warning/30 bg-warning/10">
-          <NavIcon name="agents" className="text-warning" />
-          <AlertDescription className="text-xs text-foreground">{t('task.checkedOutLocked')}</AlertDescription>
-        </Alert>
-      )}
-      {inheritedGoals.length > 0 && (
-        <div
-          className="space-y-1.5 rounded-lg border border-border bg-muted/25 px-3 py-2"
-          data-testid="task-dialog-inherited-goals"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-1">
-            <span className="text-xs font-medium text-foreground">{t('goals.taskInheritedGoalsLabel')}</span>
-            <span className="text-xs text-muted-foreground">{t('goals.taskInheritedGoalsHint')}</span>
-          </div>
-          <div className="flex flex-wrap items-center gap-1.5">
-            {inheritedGoals.map((goal) => (
-              <a
-                key={goal.id}
-                href={`/${encodeURIComponent(slug)}/projects?tab=goals`}
-                className="inline-flex max-md:min-h-11 items-center rounded-full focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                data-testid={`task-dialog-goal-badge-${goal.id}`}
-              >
-                <Badge
-                  variant="outline"
-                  className="gap-1 border-primary/40 bg-primary/5 text-foreground hover:bg-primary/10"
-                >
-                  <ProjectIcon name="target" className="size-3 text-primary" />
-                  <span className="max-w-44 truncate">{goal.title}</span>
-                  <span className="tabular-nums text-muted-foreground">{goal.computedProgressPct}%</span>
-                </Badge>
-              </a>
-            ))}
-          </div>
-        </div>
-      )}
-      <div className="space-y-1.5">
-        <Label htmlFor={titleField.id}>{t('modals.taskTitleLabel')}</Label>
-        <Input
-          {...titleField}
-          autoFocus={!task.checkedOut && initialSection !== 'vy'}
-          required
-          disabled={task.checkedOut}
-          maxLength={300}
-          value={title}
-          onChange={(e) => {
-            setTitle(e.target.value);
-            if (titleError && e.target.value.trim()) setTitleError(false);
-          }}
-        />
-        <FieldError id={titleField.id}>{titleError ? t('errors.taskTitleRequired') : null}</FieldError>
-        {hiddenInTitle !== null && (
-          <p id={fieldHintId(titleField.id)} className="break-words text-xs text-warning" data-testid="task-title-hidden">
-            {tt('titleHidden', { marked: hiddenInTitle })}
-          </p>
-        )}
-      </div>
-      <div className="grid gap-3 sm:grid-cols-2">
-        <div className="space-y-1.5">
-          <Label htmlFor={`edit-seat-${task.id}`}>{t('modals.taskSeatLabel')}</Label>
-          <NativeSelect
-            id={`edit-seat-${task.id}`}
-            className="w-full"
-            disabled={task.checkedOut}
-            value={assignee}
-            onChange={(e) => setAssignee(e.target.value)}
+        {canWrite && (
+          <div
+            ref={vySectionRef}
+            tabIndex={showVy ? -1 : undefined}
+            data-testid="edit-task-vy-section"
+            className={
+              showVy
+                ? 'scroll-mt-4 space-y-3 rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-ring'
+                : 'hidden'
+            }
           >
-            <NativeSelectOption value="">{rootAssignee}</NativeSelectOption>
-            {activeSeats.map((seat) => (
-              <NativeSelectOption key={seat.id} value={seat.id}>
-                {seatOptionLabel(seat, t('modals.aiSeatSuffix'), t('modals.openSeatSuffix'))}
-              </NativeSelectOption>
-            ))}
-          </NativeSelect>
-        </div>
-        <div className="space-y-1.5">
-          <Label htmlFor={`edit-due-${task.id}`}>{t('modals.taskDueLabel')}</Label>
-          <DateInput
-            id={`edit-due-${task.id}`}
-            disabled={task.checkedOut}
-            value={dueOn}
-            onChange={setDueOn}
-            aria-label={t('modals.taskDueLabel')}
-          />
-        </div>
-      </div>
-      <div className="space-y-1.5">
-        <Label htmlFor={`edit-desc-${task.id}`}>{t('modals.taskDescLabel')}</Label>
-        <Textarea
-          id={`edit-desc-${task.id}`}
-          rows={3}
-          disabled={task.checkedOut}
-          maxLength={10000}
-          value={description}
-          onChange={(e) => setDescription(e.target.value)}
-        />
-      </div>
-      <div className="grid gap-3 sm:grid-cols-3">
-        <div className="space-y-1.5">
-          <Label htmlFor={`edit-priority-${task.id}`}>{t('softwareMeta.taskMeta.priority')}</Label>
-          <NativeSelect
-            id={`edit-priority-${task.id}`}
-            className="w-full max-md:[&>select]:min-h-11"
-            disabled={task.checkedOut || !canWrite}
-            value={priority}
-            onChange={(e) => setPriority(e.target.value as ProjectTaskPriority)}
-            data-testid="edit-task-priority-select"
-          >
-            {PROJECT_TASK_PRIORITIES.map((p) => (
-              <NativeSelectOption key={p} value={p}>
-                {t(`softwareMeta.priorities.${p}`)}
-              </NativeSelectOption>
-            ))}
-          </NativeSelect>
-        </div>
-        <div className="space-y-1.5">
-          <Label htmlFor={`edit-issue-type-${task.id}`}>{t('softwareMeta.taskMeta.issueType')}</Label>
-          <NativeSelect
-            id={`edit-issue-type-${task.id}`}
-            className="w-full max-md:[&>select]:min-h-11"
-            disabled={task.checkedOut || !canWrite}
-            value={issueType}
-            onChange={(e) => setIssueType(e.target.value as ProjectTaskIssueType)}
-            data-testid="edit-task-issue-type-select"
-          >
-            {PROJECT_TASK_ISSUE_TYPES.map((kind) => (
-              <NativeSelectOption key={kind} value={kind}>
-                {t(`softwareMeta.issueTypes.${kind}`)}
-              </NativeSelectOption>
-            ))}
-          </NativeSelect>
-        </div>
-        <div className="space-y-1.5">
-          <Label htmlFor={`edit-milestone-${task.id}`}>{t('softwareMeta.taskMeta.milestone')}</Label>
-          <NativeSelect
-            id={`edit-milestone-${task.id}`}
-            className="w-full max-md:[&>select]:min-h-11"
-            disabled={task.checkedOut || !canWrite}
-            value={milestoneId}
-            onChange={(e) => setMilestoneId(e.target.value)}
-            data-testid="edit-task-milestone-select"
-          >
-            <NativeSelectOption value="">{t('softwareMeta.milestoneOptionNone')}</NativeSelectOption>
-            {hasMissingCurrentMilestone && task.milestoneId && (
-              <NativeSelectOption value={task.milestoneId} disabled>
-                {task.milestoneName ?? task.milestoneId}
-              </NativeSelectOption>
-            )}
-            {selectableMilestones.map((ms) => (
-              <NativeSelectOption
-                key={ms.id}
-                value={ms.id}
-                disabled={ms.status === 'archived' && ms.id !== task.milestoneId}
-              >
-                {ms.name}
-              </NativeSelectOption>
-            ))}
-          </NativeSelect>
-        </div>
-      </div>
-      <div className="space-y-1.5">
-        <Label>{t('softwareMeta.taskMeta.labels')}</Label>
-        <ProjectTaskLabelsSelector
-          labels={labels}
-          selectedIds={labelIds}
-          onChange={setLabelIds}
-          disabled={task.checkedOut || !canWrite}
-        />
-      </div>
-      {canWrite && (
-        <ProjectIssueTriageCard
-          slug={slug}
-          projectId={projectId}
-          taskId={task.id}
-          canSuggest={!task.checkedOut}
-          applying={setTaskMetadata.isPending}
-          onApply={handleApplyAiTriage}
-          testIdPrefix="edit-task-ai-triage"
-        />
-      )}
-      {canWrite && (
-        <div
-          ref={vySectionRef}
-          tabIndex={-1}
-          data-testid="edit-task-vy-section"
-          className="scroll-mt-4 rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        >
-          <ProjectTaskVyAssistPanel
-            projectId={projectId}
-            taskId={task.id}
-            disabled={task.checkedOut}
-          />
-        </div>
-      )}
-      {(cyclesEnabled || pointsEnabled) && (
-        <div className="grid gap-3 sm:grid-cols-2">
-          {cyclesEnabled && (
-            <div className="space-y-1.5">
-              <Label htmlFor={`edit-cycle-${task.id}`}>{t('cycles.taskCycleLabel')}</Label>
-              <NativeSelect
-                id={`edit-cycle-${task.id}`}
-                className="w-full max-md:[&>select]:min-h-11"
-                disabled={task.checkedOut || !canWrite}
-                value={cycleId}
-                onChange={(e) => setCycleId(e.target.value)}
-              >
-                <NativeSelectOption value="">{t('cycles.backlogOption')}</NativeSelectOption>
-                {cycles
-                  .filter((c) => c.status !== 'completed' || c.id === task.cycleId)
-                  .map((c) => (
-                    <NativeSelectOption key={c.id} value={c.id} disabled={c.status === 'completed'}>
-                      {t('cycles.cycleLabel', { number: c.number, name: c.name })}
-                    </NativeSelectOption>
-                  ))}
-              </NativeSelect>
-            </div>
-          )}
-          {pointsEnabled && (
-            <div className="space-y-1.5">
-              <Label htmlFor={`edit-points-${task.id}`}>{t('cycles.pointsInputLabel')}</Label>
-              <Input
-                id={`edit-points-${task.id}`}
-                type="number"
-                min={PROJECT_TASK_STORY_POINTS_MIN}
-                max={PROJECT_TASK_STORY_POINTS_MAX}
-                step={1}
-                inputMode="numeric"
-                aria-invalid={pointsError || undefined}
-                className="max-md:min-h-11"
-                disabled={task.checkedOut || !canWrite}
-                placeholder={t('cycles.pointsPlaceholder')}
-                value={pointsText}
-                onChange={(e) => {
-                  setPointsText(e.target.value);
-                  if (pointsError) setPointsError(false);
-                }}
-              />
-              {pointsError && <ErrorText>{t('cycles.pointsInvalid')}</ErrorText>}
-            </div>
-          )}
-        </div>
-      )}
-      <div className="space-y-1.5">
-        <Label htmlFor={estimateField.id}>{t('modals.taskEstimateLabel')}</Label>
-        <Input
-          {...estimateField}
-          type="number"
-          min={PROJECT_TASK_ESTIMATE_MIN_MINUTES}
-          max={PROJECT_TASK_ESTIMATE_MAX_MINUTES}
-          step={15}
-          inputMode="numeric"
-          className="max-md:min-h-11"
-          disabled={task.checkedOut || !canWrite}
-          placeholder={t('modals.taskEstimatePlaceholder')}
-          value={estimateText}
-          onChange={(e) => {
-            setEstimateText(e.target.value);
-            if (estimateError) setEstimateError(false);
-          }}
-          data-testid="edit-task-estimate-input"
-        />
-        {estimateError && <ErrorText id={fieldErrorId(estimateField.id)}>{t('modals.taskEstimateInvalid')}</ErrorText>}
-      </div>
-      <TaskChecklistEditor
-        key={checklistEpoch}
-        idPrefix={`edit-project-task-${task.id}`}
-        disabled={task.checkedOut}
-        label={t('modals.taskChecklistLabel')}
-        value={checklist}
-        onDraftChange={setStepDraft}
-        stepError={stepError}
-        onChange={(next) => {
-          setChecklist(next);
-          if (stepError && !hasBlankChecklistStep(next)) setStepError(false);
-        }}
-      />
-      {(update.error ?? setTaskCycle.error ?? setTaskPoints.error ?? setTaskEstimate.error ?? setTaskMetadata.error ?? setTaskCustomField.error) && (
-        <ErrorText>
-          {errorMessage(
-            update.error ?? setTaskCycle.error ?? setTaskPoints.error ?? setTaskEstimate.error ?? setTaskMetadata.error ?? setTaskCustomField.error,
-          )}
-        </ErrorText>
-      )}
-      {activeCustomFields.length > 0 && (
-        <div className="space-y-3 rounded-lg border border-border bg-muted/20 p-3" data-testid="edit-task-custom-fields">
-          <p className="text-xs font-semibold text-foreground">{t('customFields.taskSectionHeading')}</p>
-          {canWrite && !task.checkedOut && (
-            <ProjectTaskVyFillSuggestionsBar
+            <ProjectIssueTriageCard
+              slug={slug}
               projectId={projectId}
               taskId={task.id}
-              fields={activeCustomFields}
-              emptyFieldCount={
-                activeCustomFields.filter((cf) => !(task.customFields ?? []).some((v) => v.fieldId === cf.id)).length
-              }
-              disabled={task.checkedOut || !canWrite || setTaskCustomField.isPending}
-              onApply={async (suggestion) => {
-                const res = await setTaskCustomField.mutateAsync({
-                  projectId,
-                  taskId: task.id,
-                  fieldId: suggestion.fieldId,
-                  value: suggestion.value,
-                  idempotencyKey: crypto.randomUUID(),
-                });
-                if (res.value) {
-                  setCustomFieldDrafts((prev) => ({
-                    ...prev,
-                    [suggestion.fieldId]: draftFromTaskCustomFieldValue(res.value),
-                  }));
-                  setCustomFieldErrors((prev) => ({ ...prev, [suggestion.fieldId]: null }));
-                }
-                await refreshProjectQueries();
-              }}
+              canSuggest={!task.checkedOut}
+              applying={setTaskMetadata.isPending}
+              onApply={handleApplyAiTriage}
+              testIdPrefix="edit-task-ai-triage"
             />
-          )}
-          <div className="grid gap-3 sm:grid-cols-2">
-            {activeCustomFields.map((cf) => (
-              <ProjectCustomFieldTypedControl
-                key={cf.id}
-                idPrefix={`edit-task-${task.id}`}
-                field={cf}
-                draft={customFieldDrafts[cf.id] ?? emptyCustomFieldInputDraft()}
-                disabled={task.checkedOut || !canWrite}
-                errorKind={customFieldErrors[cf.id] ?? null}
-                onChange={(nextDraft) => {
-                  setCustomFieldDrafts((prev) => ({ ...prev, [cf.id]: nextDraft }));
-                  setCustomFieldErrors((prev) => ({ ...prev, [cf.id]: null }));
-                }}
-              />
-            ))}
+            <ProjectTaskVyAssistPanel
+              projectId={projectId}
+              taskId={task.id}
+              disabled={task.checkedOut}
+            />
           </div>
+        )}
+      </div>
+
+      {/* Right Properties Rail */}
+      <section
+        aria-label={t('modals.propertiesHeading')}
+        className="min-w-0 space-y-4 border-t border-border bg-muted/20 px-5 py-5 lg:col-span-4 lg:col-start-9 lg:row-start-1 lg:row-span-2 lg:border-t-0 lg:border-l"
+        data-testid="edit-task-properties-rail"
+      >
+        <h3 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+          {t('modals.propertiesHeading')}
+        </h3>
+
+        <div className="space-y-3 text-xs">
+          <div className="grid grid-cols-12 items-center gap-2">
+            <span className="col-span-5 text-muted-foreground">{t('task.colStatus')}</span>
+            <div className="col-span-7 min-w-0">
+              <Badge variant={taskStatusVariant(task.status)} data-testid="edit-task-status-badge">
+                {tt(`status.${task.status}`)}
+              </Badge>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-12 items-center gap-2">
+            <Label htmlFor={`edit-priority-${task.id}`} className="col-span-5 text-xs font-normal text-muted-foreground">
+              {t('softwareMeta.taskMeta.priority')}
+            </Label>
+            <div className="col-span-7 min-w-0">
+              <NativeSelect
+                id={`edit-priority-${task.id}`}
+                className="w-full max-md:[&>select]:min-h-11"
+                disabled={task.checkedOut || !canWrite}
+                value={priority}
+                onChange={(e) => setPriority(e.target.value as ProjectTaskPriority)}
+                data-testid="edit-task-priority-select"
+              >
+                {PROJECT_TASK_PRIORITIES.map((p) => (
+                  <NativeSelectOption key={p} value={p}>
+                    {t(`softwareMeta.priorities.${p}`)}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-12 items-center gap-2">
+            <Label htmlFor={`edit-issue-type-${task.id}`} className="col-span-5 text-xs font-normal text-muted-foreground">
+              {t('softwareMeta.taskMeta.issueType')}
+            </Label>
+            <div className="col-span-7 min-w-0">
+              <NativeSelect
+                id={`edit-issue-type-${task.id}`}
+                className="w-full max-md:[&>select]:min-h-11"
+                disabled={task.checkedOut || !canWrite}
+                value={issueType}
+                onChange={(e) => setIssueType(e.target.value as ProjectTaskIssueType)}
+                data-testid="edit-task-issue-type-select"
+              >
+                {PROJECT_TASK_ISSUE_TYPES.map((kind) => (
+                  <NativeSelectOption key={kind} value={kind}>
+                    {t(`softwareMeta.issueTypes.${kind}`)}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-12 items-center gap-2">
+            <Label htmlFor={`edit-seat-${task.id}`} className="col-span-5 text-xs font-normal text-muted-foreground">
+              {t('modals.taskSeatLabel')}
+            </Label>
+            <div className="col-span-7 min-w-0">
+              <NativeSelect
+                id={`edit-seat-${task.id}`}
+                className="w-full max-md:[&>select]:min-h-11"
+                disabled={task.checkedOut}
+                value={assignee}
+                onChange={(e) => setAssignee(e.target.value)}
+              >
+                <NativeSelectOption value="">{rootAssignee}</NativeSelectOption>
+                {activeSeats.map((seat) => (
+                  <NativeSelectOption key={seat.id} value={seat.id}>
+                    {seatOptionLabel(seat, t('modals.aiSeatSuffix'), t('modals.openSeatSuffix'))}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-12 items-center gap-2">
+            <Label htmlFor={`edit-due-${task.id}`} className="col-span-5 text-xs font-normal text-muted-foreground">
+              {t('modals.taskDueLabel')}
+            </Label>
+            <div className="col-span-7 min-w-0">
+              <DateInput
+                id={`edit-due-${task.id}`}
+                className="w-full"
+                inputClassName="max-md:min-h-11"
+                disabled={task.checkedOut}
+                value={dueOn}
+                onChange={setDueOn}
+                aria-label={t('modals.taskDueLabel')}
+              />
+            </div>
+          </div>
+
+          <div className="space-y-3 border-t border-border pt-3">
+            <div className="grid grid-cols-12 items-center gap-2">
+              <Label htmlFor={`edit-milestone-${task.id}`} className="col-span-5 text-xs font-normal text-muted-foreground">
+                {t('softwareMeta.taskMeta.milestone')}
+              </Label>
+              <div className="col-span-7 min-w-0">
+                <NativeSelect
+                  id={`edit-milestone-${task.id}`}
+                  className="w-full max-md:[&>select]:min-h-11"
+                  disabled={task.checkedOut || !canWrite}
+                  value={milestoneId}
+                  onChange={(e) => setMilestoneId(e.target.value)}
+                  data-testid="edit-task-milestone-select"
+                >
+                  <NativeSelectOption value="">{t('softwareMeta.milestoneOptionNone')}</NativeSelectOption>
+                  {hasMissingCurrentMilestone && task.milestoneId && (
+                    <NativeSelectOption value={task.milestoneId} disabled>
+                      {task.milestoneName ?? task.milestoneId}
+                    </NativeSelectOption>
+                  )}
+                  {selectableMilestones.map((ms) => (
+                    <NativeSelectOption
+                      key={ms.id}
+                      value={ms.id}
+                      disabled={ms.status === 'archived' && ms.id !== task.milestoneId}
+                    >
+                      {ms.name}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </div>
+            </div>
+
+            {cyclesEnabled && (
+              <div className="grid grid-cols-12 items-center gap-2">
+                <Label htmlFor={`edit-cycle-${task.id}`} className="col-span-5 text-xs font-normal text-muted-foreground">
+                  {t('cycles.taskCycleLabel')}
+                </Label>
+                <div className="col-span-7 min-w-0">
+                  <NativeSelect
+                    id={`edit-cycle-${task.id}`}
+                    className="w-full max-md:[&>select]:min-h-11"
+                    disabled={task.checkedOut || !canWrite}
+                    value={cycleId}
+                    onChange={(e) => setCycleId(e.target.value)}
+                  >
+                    <NativeSelectOption value="">{t('cycles.backlogOption')}</NativeSelectOption>
+                    {cycles
+                      .filter((c) => c.status !== 'completed' || c.id === task.cycleId)
+                      .map((c) => (
+                        <NativeSelectOption key={c.id} value={c.id} disabled={c.status === 'completed'}>
+                          {t('cycles.cycleLabel', { number: c.number, name: c.name })}
+                        </NativeSelectOption>
+                      ))}
+                  </NativeSelect>
+                </div>
+              </div>
+            )}
+
+            {pointsEnabled && (
+              <div className="space-y-1">
+                <div className="grid grid-cols-12 items-center gap-2">
+                  <Label htmlFor={`edit-points-${task.id}`} className="col-span-5 text-xs font-normal text-muted-foreground">
+                    {t('cycles.pointsInputLabel')}
+                  </Label>
+                  <div className="col-span-7 min-w-0">
+                    <Input
+                      id={`edit-points-${task.id}`}
+                      type="number"
+                      min={PROJECT_TASK_STORY_POINTS_MIN}
+                      max={PROJECT_TASK_STORY_POINTS_MAX}
+                      step={1}
+                      inputMode="numeric"
+                      aria-invalid={pointsError || undefined}
+                      className="max-md:min-h-11"
+                      disabled={task.checkedOut || !canWrite}
+                      placeholder={t('cycles.pointsPlaceholder')}
+                      value={pointsText}
+                      onChange={(e) => {
+                        setPointsText(e.target.value);
+                        if (pointsError) setPointsError(false);
+                      }}
+                    />
+                  </div>
+                </div>
+                {pointsError && <ErrorText>{t('cycles.pointsInvalid')}</ErrorText>}
+              </div>
+            )}
+
+            <div className="space-y-1">
+              <div className="grid grid-cols-12 items-center gap-2">
+                <Label htmlFor={estimateField.id} className="col-span-5 text-xs font-normal text-muted-foreground">
+                  {t('modals.taskEstimateLabel')}
+                </Label>
+                <div className="col-span-7 min-w-0">
+                  <Input
+                    {...estimateField}
+                    type="number"
+                    min={PROJECT_TASK_ESTIMATE_MIN_MINUTES}
+                    max={PROJECT_TASK_ESTIMATE_MAX_MINUTES}
+                    step={15}
+                    inputMode="numeric"
+                    className="max-md:min-h-11"
+                    disabled={task.checkedOut || !canWrite}
+                    placeholder={t('modals.taskEstimatePlaceholder')}
+                    value={estimateText}
+                    onChange={(e) => {
+                      setEstimateText(e.target.value);
+                      if (estimateError) setEstimateError(false);
+                    }}
+                    data-testid="edit-task-estimate-input"
+                  />
+                </div>
+              </div>
+              {estimateError && (
+                <ErrorText id={fieldErrorId(estimateField.id)}>{t('modals.taskEstimateInvalid')}</ErrorText>
+              )}
+            </div>
+          </div>
+
+          <div className="space-y-1.5 border-t border-border pt-3">
+            <span className="block text-xs text-muted-foreground">{t('softwareMeta.taskMeta.labels')}</span>
+            <ProjectTaskLabelsSelector
+              labels={labels}
+              selectedIds={labelIds}
+              onChange={setLabelIds}
+              disabled={task.checkedOut || !canWrite}
+            />
+          </div>
+
+          {inheritedGoals.length > 0 && (
+            <div className="space-y-1.5 border-t border-border pt-3" data-testid="task-dialog-inherited-goals">
+              <div className="flex flex-wrap items-center justify-between gap-1">
+                <span className="text-xs font-medium text-foreground">{t('goals.taskInheritedGoalsLabel')}</span>
+                <span className="text-xs text-muted-foreground">{t('goals.taskInheritedGoalsHint')}</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {inheritedGoals.map((goal) => (
+                  <a
+                    key={goal.id}
+                    href={`/${encodeURIComponent(slug)}/projects?tab=goals`}
+                    className="inline-flex max-md:min-h-11 items-center rounded-full focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                    data-testid={`task-dialog-goal-badge-${goal.id}`}
+                  >
+                    <Badge
+                      variant="outline"
+                      className="gap-1 border-primary/40 bg-primary/5 text-foreground hover:bg-primary/10"
+                    >
+                      <ProjectIcon name="target" className="size-3 text-primary" />
+                      <span className="max-w-44 truncate">{goal.title}</span>
+                      <span className="tabular-nums text-muted-foreground">{goal.computedProgressPct}%</span>
+                    </Badge>
+                  </a>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {activeCustomFields.length > 0 && (
+            <div className="space-y-3 border-t border-border pt-3" data-testid="edit-task-custom-fields">
+              <p className="text-xs font-semibold text-foreground">{t('customFields.taskSectionHeading')}</p>
+              {canWrite && !task.checkedOut && (
+                <ProjectTaskVyFillSuggestionsBar
+                  projectId={projectId}
+                  taskId={task.id}
+                  fields={activeCustomFields}
+                  emptyFieldCount={
+                    activeCustomFields.filter((cf) => !(task.customFields ?? []).some((v) => v.fieldId === cf.id)).length
+                  }
+                  disabled={task.checkedOut || !canWrite || setTaskCustomField.isPending}
+                  onApply={async (suggestion) => {
+                    const res = await setTaskCustomField.mutateAsync({
+                      projectId,
+                      taskId: task.id,
+                      fieldId: suggestion.fieldId,
+                      value: suggestion.value,
+                      idempotencyKey: crypto.randomUUID(),
+                    });
+                    if (res.value) {
+                      setCustomFieldDrafts((prev) => ({
+                        ...prev,
+                        [suggestion.fieldId]: draftFromTaskCustomFieldValue(res.value),
+                      }));
+                      setCustomFieldErrors((prev) => ({ ...prev, [suggestion.fieldId]: null }));
+                    }
+                    await refreshProjectQueries();
+                  }}
+                />
+              )}
+              <div className="space-y-3">
+                {activeCustomFields.map((cf) => (
+                  <ProjectCustomFieldTypedControl
+                    key={cf.id}
+                    idPrefix={`edit-task-${task.id}`}
+                    field={cf}
+                    draft={customFieldDrafts[cf.id] ?? emptyCustomFieldInputDraft()}
+                    disabled={task.checkedOut || !canWrite}
+                    errorKind={customFieldErrors[cf.id] ?? null}
+                    onChange={(nextDraft) => {
+                      setCustomFieldDrafts((prev) => ({ ...prev, [cf.id]: nextDraft }));
+                      setCustomFieldErrors((prev) => ({ ...prev, [cf.id]: null }));
+                    }}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
         </div>
-      )}
-      {(task.openBlockerCount ?? 0) > 0 && (
-        <Alert data-testid="edit-task-open-blockers-warning">
-          <AlertDescription>
-            {t('dependencies.moveBlockedWarning', { count: task.openBlockerCount ?? 0 })}
-          </AlertDescription>
-        </Alert>
-      )}
+      </section>
     </FormPanel>
   );
 }

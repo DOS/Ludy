@@ -31,7 +31,7 @@ import { accountsList, documentGet, documentsList, journalCount, journalExport, 
 import { salesNumberGapsQuery, vatDeclarationQuery, vatExport, vatLedgerTieQuery, vatPaymentMark, vatPeriodQuery, vatReturnMark } from './vat.ts';
 import { vatOffsetCheckQuery } from './vat-offset.ts';
 import { ledgerAccountQuery, ledgerBookQuery, ledgerExport, ledgerPeriodQuery } from './ledger-reports.ts';
-import { portalListImport, portalListReconcile, portalListRecord, portalListRemove, portalListSource, portalReconcileThreeWay } from './portal-list.ts';
+import { portalListExportXlsx, portalListImport, portalListReconcile, portalListRecord, portalListRemove, portalListSource, portalReconcileThreeWay } from './portal-list.ts';
 import { portalSyncCommands, portalSyncQueries } from './portal-sync.ts';
 import { bankImport, bankIngest, bankLines, bankPlatformLines, bankPreview } from './bank.ts';
 import { bankBalanceCheck } from './bank-balance-check.ts';
@@ -310,6 +310,7 @@ export {
   type PortalListDeps,
   type PortalListOwner,
 } from './portal-list.ts';
+export { buildPortalReconcileWorkbook, type PortalReconcileExportInput } from './portal-list-export.ts';
 export type { OwnTaxCodes } from './own-tax-code.ts';
 export { vatPeriod } from './domain/vat-return.ts';
 export { defaultLegalEntityId, legalEntityError, resolveLegalEntity } from './legal-entity.ts';
@@ -659,6 +660,7 @@ export const financeQueries: FinanceQueryList = [
   cashVouchers,
   portalListSource,
   portalListReconcile,
+  portalListExportXlsx,
   portalReconcileThreeWay,
   ...portalSyncQueries,
   missingInvoicesStatus,

@@ -59,6 +59,7 @@ import { NoteKnowledgeQaPanel } from '../components/notes/note-knowledge-qa-pane
 import { NotesGovernancePanel } from '../components/notes/note-governance-table.tsx';
 import { NoteWikiAuditDialog } from '../components/notes/note-wiki-audit-dialog.tsx';
 import { NoteSopBadge, NoteSopControlBar, type NoteSopUpdatePayload } from '../components/notes/note-sop-controls.tsx';
+import { NoteSopReadReceipt } from '../components/notes/note-sop-read-receipt.tsx';
 import { NoteSopVyDialog } from '../components/notes/note-sop-vy-dialog.tsx';
 import { NoteSlashMenu, NoteWikilinkMenu } from '../components/note-slash-menu.tsx';
 import { NewFromTemplateButton } from '../components/note-templates-history.tsx';
@@ -163,6 +164,7 @@ function Editor({
   note,
   slug,
   role,
+  currentUserId,
   back,
   focusTitle,
   focusBody = false,
@@ -177,6 +179,7 @@ function Editor({
   note: Note;
   slug: string;
   role: string | undefined;
+  currentUserId?: string | undefined;
   back: NotesSearch;
   focusTitle: boolean;
   focusBody?: boolean;
@@ -1077,6 +1080,11 @@ function Editor({
                 error={sopUpdate.error}
                 todayIso={todayIso}
                 onUpdateSop={(payload) => sopUpdate.mutate(payload)}
+                readReceiptSlot={
+                  note.visibility === 'org' && note.docKind === 'sop' && note.sopStatus === 'active' && writer ? (
+                    <NoteSopReadReceipt note={note} slug={slug} role={role} />
+                  ) : undefined
+                }
               />
             )}
             {!inTrash && (note.parentNoteId || mayManage) && (
@@ -1744,6 +1752,7 @@ function Editor({
           note={note}
           slug={slug}
           role={role}
+          currentUserId={currentUserId}
           currentList={back.list}
           notebooks={notebooks}
           editable={editable}
@@ -2531,6 +2540,7 @@ export function NotesPage() {
             note={open.data}
             slug={slug}
             role={role}
+            currentUserId={me.data?.userId}
             back={back}
             focusTitle={created === open.data.id}
             focusBody={focusBodyNoteId === open.data.id}

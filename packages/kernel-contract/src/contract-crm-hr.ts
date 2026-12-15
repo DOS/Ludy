@@ -714,6 +714,8 @@ import {
   zHrContractConversionAiStatusResult,
   zHrContractConversionHubInput,
   zHrContractConversionHubResult,
+  zHrContractOneClickConvertInput,
+  zHrContractOneClickConvertResult,
 } from './hr-stage28.ts';
 import {
   zHrCertificateComplianceSummaryAsk,
@@ -1239,6 +1241,7 @@ export const hrContract = {
     conversionHub: oc.input(zHrContractConversionHubInput).output(zHrContractConversionHubResult),
     conversionAiStatus: oc.input(zHrContractConversionAiStatusAsk).output(zHrContractConversionAiStatusResult),
     conversionAiAudit: oc.input(zHrContractConversionAiAuditAsk).output(zHrContractConversionAiAuditResult),
+    oneClickConvert: oc.input(zHrContractOneClickConvertInput).output(zHrContractOneClickConvertResult),
   },
   executive: {
     dashboard: oc.input(zHrExecutiveDashboardAsk).output(zHrExecutiveDashboardResult),

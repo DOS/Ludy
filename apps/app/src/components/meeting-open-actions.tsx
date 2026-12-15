@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Open action items follow-up tab for /meetings (#8773):
+// Open action items follow-up tab for /meetings (#8773, #8805):
 // Live deterministic read (`meetings.action_item.open_list`) of still-open published action items across
-// readable, non-expired meetings under caller RLS. Works 100% with AI off; optional human-clicked toggle
-// opens the existing budget-metered `MeetingAsk` panel when AI is available.
-import { keepPreviousData, useQuery } from '@tanstack/react-query';
+// readable, non-expired meetings under caller RLS, with 1-click task creation and inline manual task form
+// (`meetings.action_item.accept`). Works 100% with AI off; optional human-clicked controls open the
+// budget-metered `MeetingAsk` panel or `{gm}` assignee suggestion when AI is available.
+import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
+  ITEM_TITLE_MAX,
   OPEN_ACTIONS_PAGE_DEFAULT,
   OPEN_ACTIONS_WORDS_MAX,
+  type AssigneeAnswer,
   type OpenActionItemRow,
   type OpenActionItemsInput,
   type OpenActionOwnerScope,
@@ -20,13 +23,15 @@ import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { DateInput, hasInvalidDate } from './date-input.tsx';
 import { MeetingAsk } from './meeting-ask.tsx';
 import { memberLabel } from './meeting-results.tsx';
-import { Empty, ListSkeleton, LoadError } from './ui.tsx';
+import { Empty, ErrorText, ListSkeleton, LoadError } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { useAiAvailability } from '../lib/ai-availability.ts';
-import { orpc } from '../lib/api.ts';
+import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { markMatches } from '../lib/search-fold.ts';
+import { toast } from '../lib/toast.ts';
 
 export interface OpenActionsFilters {
   ownerScope: OpenActionOwnerScope;
@@ -45,6 +50,14 @@ export const EMPTY_OPEN_ACTIONS_FILTERS: OpenActionsFilters = {
   projectId: '',
   q: '',
 };
+
+/**
+ * Whether the page can turn forward: there is a next page AND the page on screen is the one asked for. While the next page loads the screen keeps showing the previous one (`keepPreviousData`, `isPlaceholderData`):
+ * its `hasMore` is the old page's, so a second click would skip a page or ask for one past the end (#8815).
+ */
+export function canTurnNext(input: { hasMore: boolean; isPlaceholderData: boolean }): boolean {
+  return input.hasMore && !input.isPlaceholderData;
+}
 
 export function openActionsInput(filters: OpenActionsFilters, page: number): OpenActionItemsInput {
   const q = filters.q.trim();
@@ -67,21 +80,300 @@ interface MemberItem {
   email: string;
 }
 
+function invalidateOpenActionQueries(): void {
+  void queryClient.invalidateQueries({ queryKey: orpc.meetings.actionItems.openList.key() });
+  void queryClient.invalidateQueries({ queryKey: orpc.meetings.list.key() });
+  void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.key() });
+  void queryClient.invalidateQueries({ queryKey: orpc.tasks.key() });
+}
+
+function OpenActionAskAssignee({
+  itemId,
+  answer,
+  onAnswer,
+}: {
+  itemId: string;
+  answer: AssigneeAnswer | null;
+  onAnswer: (answer: AssigneeAnswer) => void;
+}) {
+  const t = useTranslations('meetings.openActions.accept');
+  const status = useQuery({
+    ...orpc.meetings.assignee.status.queryOptions({ input: {} }),
+    staleTime: 5 * 60_000,
+    refetchOnWindowFocus: false,
+  });
+  const ask = useMutation({
+    mutationFn: (): Promise<AssigneeAnswer> => orpc.meetings.assignee.suggest.call({ itemId }),
+    onSuccess: onAnswer,
+  });
+  if (status.data?.enabled !== true) return null;
+  const code = answer?.errorCode ?? null;
+  return (
+    <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2" data-testid="open-action-assignee-ask">
+      {answer?.state !== 'suggested' && (
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          className="max-md:min-h-11"
+          loading={ask.isPending}
+          disabled={ask.isPending}
+          onClick={() => ask.mutate()}
+          data-testid="open-action-ask-assignee"
+        >
+          {t('askVy')}
+        </Button>
+      )}
+      <span aria-live="polite" className="min-w-0 break-words text-xs text-muted-foreground">
+        {ask.isPending && t('askVyRunning')}
+        {answer?.state === 'none' && t('askVyNone')}
+        {answer?.state === 'failed' &&
+          `${t('askVyFailed')} ${t(`askVyCodes.${code === 'AI_BUDGET_EXHAUSTED' || code === 'AI_STOPPED' || code === 'ASSIGNEE_BUSY' ? code : 'default'}`)}`}
+      </span>
+      {ask.error && <ErrorText>{errorMessage(ask.error)}</ErrorText>}
+    </div>
+  );
+}
+
+function OpenActionAcceptForm({
+  row,
+  aiOff,
+  onAccepted,
+}: {
+  row: OpenActionItemRow;
+  aiOff: boolean;
+  onAccepted: () => void;
+}) {
+  const t = useTranslations('meetings.openActions.accept');
+  const chart = useQuery({
+    ...orpc.chart.get.queryOptions(),
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
+  });
+  const initialPositions = row.positions ?? [];
+  const [title, setTitle] = useState(row.title);
+  const [due, setDue] = useState(row.whenDate ?? '');
+  const [seat, setSeat] = useState(initialPositions.length === 1 ? (initialPositions[0] as { id: string }).id : '');
+  const [vy, setVy] = useState<AssigneeAnswer | null>(null);
+
+  // Resynchronize form inputs whenever the server row changes (e.g. redaction or concurrent edit after DRAFT_STALE)
+  // so a retry never resubmits stale/redacted text under a newer `basedOn` stamp (#5926, #6000).
+  const prevServerRef = useRef({ updatedAt: row.updatedAt, title: row.title, whenDate: row.whenDate });
+  useEffect(() => {
+    if (
+      prevServerRef.current.updatedAt !== row.updatedAt ||
+      prevServerRef.current.title !== row.title ||
+      prevServerRef.current.whenDate !== row.whenDate
+    ) {
+      prevServerRef.current = { updatedAt: row.updatedAt, title: row.title, whenDate: row.whenDate };
+      const nextPositions = row.positions ?? [];
+      setTitle(row.title);
+      setDue(row.whenDate ?? '');
+      setSeat(nextPositions.length === 1 ? (nextPositions[0] as { id: string }).id : '');
+      setVy(null);
+    }
+  }, [row.updatedAt, row.title, row.whenDate, row.positions]);
+
+  const suggested = row.whoUserId === null ? (vy?.suggestion ?? null) : null;
+  const offered = suggested ? suggested.positions : (row.positions ?? []);
+  const own = new Set(offered.map((p) => p.id));
+  const activeChartSeats = (chart.data?.positions ?? []).filter((p) => p.status !== 'archived');
+  const seats =
+    activeChartSeats.length > 0
+      ? [...activeChartSeats].sort((a, b) => Number(own.has(b.id)) - Number(own.has(a.id)))
+      : offered;
+
+  const accept = useMutation({
+    mutationFn: () =>
+      orpc.meetings.actionItems.accept.call({
+        itemId: row.id,
+        confirmed: true,
+        title: title.trim(),
+        due: due || null,
+        positionId: seat,
+        ...(row.updatedAt === undefined ? {} : { basedOn: row.updatedAt }),
+      }),
+    onSuccess: () => {
+      onAccepted();
+      toast(t('created'), 'success');
+      invalidateOpenActionQueries();
+    },
+    onError: () => {
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.actionItems.openList.key() });
+    },
+  });
+
+  const handleSubmit = (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (hasInvalidDate(e.currentTarget)) return;
+    if (title.trim() === '' || seat === '' || accept.isPending) return;
+    accept.mutate();
+  };
+
+  const titleId = `open-action-title-${row.id}`;
+  const seatId = `open-action-seat-${row.id}`;
+  const dueId = `open-action-due-${row.id}`;
+
+  return (
+    <form
+      id={`open-action-accept-form-${row.id}`}
+      onSubmit={handleSubmit}
+      className="min-w-0 max-w-full space-y-3 rounded-md border border-border bg-muted/30 p-3"
+      data-testid="open-action-accept-form"
+    >
+      <div className="min-w-0 space-y-1">
+        <Label htmlFor={titleId}>{t('titleLabel')}</Label>
+        <Input
+          id={titleId}
+          value={title}
+          maxLength={ITEM_TITLE_MAX}
+          onChange={(e) => setTitle(e.target.value)}
+          className="min-w-0 w-full max-md:min-h-11"
+          data-testid="open-action-accept-title"
+        />
+      </div>
+
+      <div className="grid min-w-0 gap-3 sm:grid-cols-2">
+        <div className="min-w-0 space-y-1">
+          <Label htmlFor={seatId}>{t('seatLabel')}</Label>
+          <NativeSelect
+            id={seatId}
+            value={seat}
+            onChange={(e) => setSeat(e.target.value)}
+            className="w-full [&_select]:max-md:min-h-11"
+            data-testid="open-action-accept-seat"
+          >
+            <NativeSelectOption value="">{t('pickSeat')}</NativeSelectOption>
+            {seats.map((p) => (
+              <NativeSelectOption key={p.id} value={p.id}>
+                {p.title}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+        </div>
+
+        <div className="min-w-0 space-y-1">
+          <Label htmlFor={dueId}>{t('dueLabel')}</Label>
+          <DateInput
+            id={dueId}
+            value={due}
+            onChange={setDue}
+            className="w-full"
+            inputClassName="max-md:min-h-11"
+            data-testid="open-action-accept-due"
+          />
+        </div>
+      </div>
+
+      {suggested && (
+        <p className="min-w-0 break-words text-xs text-muted-foreground" data-testid="open-action-assignee-suggestion">
+          <Badge variant="outline" className="mr-1.5">
+            {t('suggestedBadge')}
+          </Badge>
+          {t('suggestedVy', { name: suggested.name })}{' '}
+          {t(
+            offered.length === 0
+              ? 'suggestedNoSeat'
+              : offered.length === 1
+                ? 'suggestedOneSeat'
+                : 'suggestedSeveralSeats',
+          )}
+        </p>
+      )}
+
+      {!aiOff && row.whoUserId === null && row.who.trim() !== '' && (
+        <OpenActionAskAssignee
+          itemId={row.id}
+          answer={vy}
+          onAnswer={(answer) => {
+            setVy(answer);
+            const held = answer.suggestion?.positions ?? [];
+            if (held.length === 1) {
+              setSeat((current) => (current === '' ? (held[0] as { id: string }).id : current));
+            }
+          }}
+        />
+      )}
+
+      {!suggested && (row.positions?.length ?? 0) > 1 && (
+        <p className="text-xs text-muted-foreground" data-testid="open-action-several-seats">
+          {t('severalSeats')}
+        </p>
+      )}
+
+      {chart.error && <ErrorText>{errorMessage(chart.error)}</ErrorText>}
+      {accept.error && (
+        <div data-testid="open-action-accept-error">
+          <ErrorText>{errorMessage(accept.error)}</ErrorText>
+        </div>
+      )}
+
+      <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+        <Button
+          type="submit"
+          size="sm"
+          className="max-md:min-h-11"
+          loading={accept.isPending}
+          disabled={title.trim() === '' || seat === '' || accept.isPending}
+          data-testid="open-action-accept-submit"
+        >
+          {t('submit')}
+        </Button>
+      </div>
+    </form>
+  );
+}
+
 function OpenActionCard({
   slug,
   row,
   typed,
   members,
+  canAccept,
+  aiOff,
 }: {
   slug: string;
   row: OpenActionItemRow;
   typed: string;
   members: readonly MemberItem[];
+  canAccept: boolean;
+  aiOff: boolean;
 }) {
   const t = useTranslations('meetings.openActions');
   const tFilters = useTranslations('meetings.filters');
   const tSeries = useTranslations('meetings.series');
   const f = useFormat();
+  const [formOpen, setFormOpen] = useState(false);
+  const [acceptedLocal, setAcceptedLocal] = useState(false);
+
+  const isAssigned = row.assigned || acceptedLocal;
+  const singleSeat = row.positions?.length === 1 ? (row.positions[0] as { id: string; title: string }) : null;
+  // The 1-click task only for a clean item (no flag, an attendee matched, a date parsed, one seat: the rule of accept_clean); a flagged or incomplete one goes through the form, where a person looks at it (#8857).
+  const canQuickAccept = !isAssigned && canAccept && row.clean && singleSeat !== null && row.title.trim() !== '';
+  const formId = `open-action-accept-form-${row.id}`;
+
+  const quickAccept = useMutation({
+    mutationFn: () => {
+      if (!singleSeat) throw new Error('Missing seat');
+      return orpc.meetings.actionItems.accept.call({
+        itemId: row.id,
+        confirmed: true,
+        title: row.title.trim(),
+        due: row.whenDate,
+        positionId: singleSeat.id,
+        ...(row.updatedAt === undefined ? {} : { basedOn: row.updatedAt }),
+      });
+    },
+    onSuccess: () => {
+      setAcceptedLocal(true);
+      setFormOpen(false);
+      toast(t('accept.created'), 'success');
+      invalidateOpenActionQueries();
+    },
+    onError: () => {
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.actionItems.openList.key() });
+    },
+  });
 
   const whoDisplay = row.whoUserId
     ? memberLabel(members, row.whoUserId, row.who)
@@ -128,6 +420,17 @@ function OpenActionCard({
           </Badge>
         ) : null}
 
+        {!isAssigned && row.flags.includes('contact_in_title') && (
+          <Badge variant="outline" data-testid="open-action-flag-contact">
+            {t('flagContact')}
+          </Badge>
+        )}
+        {!isAssigned && row.flags.includes('asked_aloud') && (
+          <Badge variant="outline" data-testid="open-action-flag-asked-aloud">
+            {t('flagAskedAloud')}
+          </Badge>
+        )}
+
         {whoDisplay !== '' && (
           <span className="min-w-0 break-words text-muted-foreground" data-testid="open-action-owner">
             {whoDisplay}
@@ -170,6 +473,57 @@ function OpenActionCard({
           {t('openMeeting', { title: row.meetingTitle })}
         </Link>
       </div>
+
+      {!isAssigned && canAccept && (
+        <div className="space-y-2 pt-1" data-testid="open-action-accept-controls">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+            {canQuickAccept && !formOpen && (
+              <Button
+                type="button"
+                size="sm"
+                className="max-md:min-h-11"
+                loading={quickAccept.isPending}
+                disabled={quickAccept.isPending}
+                onClick={() => quickAccept.mutate()}
+                data-testid="open-action-quick-accept"
+              >
+                {t('accept.quickCreate')}
+              </Button>
+            )}
+            <Button
+              type="button"
+              size="sm"
+              variant={formOpen ? 'secondary' : canQuickAccept ? 'ghost' : 'outline'}
+              className="max-md:min-h-11"
+              aria-expanded={formOpen}
+              aria-controls={formId}
+              disabled={quickAccept.isPending}
+              onClick={() => {
+                quickAccept.reset();
+                setFormOpen((open) => !open);
+              }}
+              data-testid="open-action-accept-toggle"
+            >
+              {formOpen ? t('accept.cancel') : canQuickAccept ? t('accept.customize') : t('accept.createTask')}
+            </Button>
+          </div>
+          {quickAccept.error && !formOpen && (
+            <div data-testid="open-action-accept-error">
+              <ErrorText>{errorMessage(quickAccept.error)}</ErrorText>
+            </div>
+          )}
+          {formOpen && (
+            <OpenActionAcceptForm
+              row={row}
+              aiOff={aiOff}
+              onAccepted={() => {
+                setAcceptedLocal(true);
+                setFormOpen(false);
+              }}
+            />
+          )}
+        </div>
+      )}
     </li>
   );
 }
@@ -186,6 +540,7 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
   const ai = useAiAvailability('meetings');
   const orgQuery = useQuery(orpc.org.get.queryOptions());
   const members = orgQuery.data?.members ?? [];
+  const canAccept = orgQuery.data?.role !== undefined && orgQuery.data.role !== 'viewer';
 
   const query = useQuery({
     ...orpc.meetings.actionItems.openList.queryOptions({ input: openActionsInput(filters, page) }),
@@ -417,7 +772,15 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
         ) : (
           <ul className="divide-y rounded-lg border border-border bg-card" data-testid="open-actions-list">
             {data.rows.map((row) => (
-              <OpenActionCard key={row.id} slug={slug} row={row} typed={filters.q} members={members} />
+              <OpenActionCard
+                key={row.id}
+                slug={slug}
+                row={row}
+                typed={filters.q}
+                members={members}
+                canAccept={canAccept}
+                aiOff={ai.status === 'off'}
+              />
             ))}
           </ul>
         )}
@@ -439,7 +802,7 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
               type="button"
               size="sm"
               variant="outline"
-              disabled={!data.hasMore}
+              disabled={!canTurnNext({ hasMore: data.hasMore, isPlaceholderData: query.isPlaceholderData })}
               onClick={() => turn(1)}
               className="max-md:min-h-11"
             >

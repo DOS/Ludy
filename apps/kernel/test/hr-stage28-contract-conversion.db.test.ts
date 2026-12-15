@@ -11,14 +11,21 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { metered } from '@ludy/agent';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
-import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type {
-  HrAddendumWriteResult,
-  HrContractConversionAiAuditResult,
-  HrContractConversionAiStatusResult,
-  HrContractConversionHubResult,
-  HrProbationRoleTier,
-  HrWritten,
+import {
+  createOrg,
+  kernelCommands,
+  kernelQueries,
+  upsertIdentity,
+} from '@ludy/kernel';
+import {
+  vietnamToday,
+  type HrAddendumWriteResult,
+  type HrContractConversionAiAuditResult,
+  type HrContractConversionAiStatusResult,
+  type HrContractConversionHubResult,
+  type HrContractOneClickConvertResult,
+  type HrProbationRoleTier,
+  type HrWritten,
 } from '@ludy/kernel-contract';
 import {
   CredentialVault,
@@ -631,5 +638,376 @@ suite('HR Stage 28A S28-1 Art. 20/25 Probation & Contract Conversion Hub (#8748)
     expect(auditJson).not.toContain('Nguyễn Văn Quá Hạn');
     expect(auditJson).not.toContain('Trần Thị Thử Việc');
     expect(auditJson).not.toContain('PL-S28-001');
+  });
+
+  it('executes atomic 1-click probation extend/convert & Art. 20 conversions with cap enforcement, rollback, RBAC, and zero-PII audit (#8749)', async () => {
+    const o = await setupOrg();
+    const otherOrg = await setupOrg();
+    const today = vietnamToday();
+
+    const addEmp = (args: {
+      name: string;
+      effectiveFrom: string;
+      contractType: 'fixed_term' | 'indefinite' | 'none';
+      contractEndOn?: string;
+      fixedTermSequence?: number;
+      probationRoleTier?: HrProbationRoleTier;
+      probationEndOn?: string;
+      probationWage?: string;
+      isForeign?: boolean;
+    }) =>
+      o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
+        displayName: args.name,
+        jobTitle: 'Nhân viên S28-2',
+        isForeign: args.isForeign ?? false,
+        employment: {
+          effectiveFrom: args.effectiveFrom,
+          contractType: args.contractType,
+          ...(args.contractEndOn ? { contractEndOn: args.contractEndOn } : {}),
+          ...(args.fixedTermSequence ? { fixedTermSequence: args.fixedTermSequence } : {}),
+          ...(args.probationRoleTier ? { probationRoleTier: args.probationRoleTier } : {}),
+          ...(args.probationEndOn ? { probationEndOn: args.probationEndOn } : {}),
+          ...(args.probationWage ? { probationWage: args.probationWage } : {}),
+          region: 'I',
+          baseWage: '18000000',
+          payFunction: 'admin',
+        },
+      });
+
+    // 1. Probation extend employee (college_or_above 60d cap: 41d used, 19d remaining)
+    const probStart = addCalendarDaysIso(today, -44)!;
+    const empProbExtend = await addEmp({
+      name: 'Nguyễn Gia Hạn Thử Việc',
+      effectiveFrom: probStart,
+      contractType: 'fixed_term',
+      contractEndOn: addCalendarDaysIso(today, 320)!,
+      fixedTermSequence: 1,
+      probationRoleTier: 'college_or_above',
+      probationEndOn: addCalendarDaysIso(today, -4)!,
+      probationWage: '16000000',
+    });
+
+    // Over-cap probation extend -> 422 HR_PROBATION_CAP_EXCEEDED
+    await expect(
+      o.exec(o.admin, 'hr.contract.one_click_convert', {
+        items: [
+          {
+            employeeId: empProbExtend.employeeId!,
+            mode: 'extend_probation',
+            extendedUntil: addCalendarDaysIso(probStart, 60)!,
+            note: 'Cố tình gia hạn quá 60 ngày',
+          },
+        ],
+      }),
+    ).rejects.toMatchObject({ code: 'HR_PROBATION_CAP_EXCEEDED', status: 422 });
+
+    // Compliant probation extend -> GH-TV-... addendum + probation_review(extend) + payroll_employment
+    const compliantExtUntil = addCalendarDaysIso(probStart, 54)!;
+    const extRes = await o.exec<HrContractOneClickConvertResult>(o.admin, 'hr.contract.one_click_convert', {
+      items: [
+        {
+          employeeId: empProbExtend.employeeId!,
+          mode: 'extend_probation',
+          extendedUntil: compliantExtUntil,
+          note: 'Gia hạn trong trần 60 ngày để đánh giá thêm',
+        },
+      ],
+    });
+    expect(extRes.convertedCount).toBe(1);
+    expect(extRes.results[0]).toMatchObject({
+      employeeId: empProbExtend.employeeId,
+      mode: 'extend_probation',
+      extendedUntil: compliantExtUntil,
+      art20Override: false,
+    });
+    expect(extRes.results[0]!.addendumNumber).toMatch(/^GH-TV-/);
+    expect(extRes.results[0]!.probationReviewId).toBeTruthy();
+
+    const { rows: extReviews } = await adminPool.query<{ decision: string; extended_until: string }>(
+      `SELECT decision, extended_until::text FROM ludy_hr.probation_review WHERE org_id = $1 AND employee_id = $2`,
+      [o.orgId, empProbExtend.employeeId!],
+    );
+    expect(extReviews).toHaveLength(1);
+    expect(extReviews[0]!.decision).toBe('extend');
+    expect(extReviews[0]!.extended_until).toBe(compliantExtUntil);
+
+    // 2. Probation convert employee -> CN-HD-... addendum + pass review + probation_end_on cleared
+    const empProbConvert = await addEmp({
+      name: 'Trần Chuyển Chính Thức',
+      effectiveFrom: addCalendarDaysIso(today, -25)!,
+      contractType: 'fixed_term',
+      contractEndOn: addCalendarDaysIso(today, 339)!,
+      fixedTermSequence: 1,
+      probationRoleTier: 'intermediate_technical',
+      probationEndOn: addCalendarDaysIso(today, -2)!,
+      probationWage: '16000000',
+    });
+    const convProbRes = await o.exec<HrContractOneClickConvertResult>(o.admin, 'hr.contract.one_click_convert', {
+      items: [
+        {
+          employeeId: empProbConvert.employeeId!,
+          mode: 'convert_probation',
+          note: 'Đạt yêu cầu thử việc, chuyển chính thức',
+        },
+      ],
+    });
+    expect(convProbRes.results[0]!.addendumNumber).toMatch(/^CN-HD-/);
+    expect(convProbRes.results[0]!.probationReviewId).toBeTruthy();
+
+    const { rows: convProbTerms } = await adminPool.query<{
+      probation_end_on: string | null;
+      probation_wage: string | null;
+    }>(
+      `SELECT probation_end_on, probation_wage FROM ludy_hr.payroll_employment
+        WHERE org_id = $1 AND id = $2`,
+      [o.orgId, convProbRes.results[0]!.employmentId],
+    );
+    expect(convProbTerms[0]).toEqual({ probation_end_on: null, probation_wage: null });
+
+    // 3. Art. 20(2)(b) >30d overdue fixed-term -> blocks fixed_term (422), allows indefinite (HDLD-...)
+    const empPast30d = await addEmp({
+      name: 'Lê Quá Hạn Điều 20',
+      effectiveFrom: addCalendarDaysIso(today, -400)!,
+      contractType: 'fixed_term',
+      contractEndOn: addCalendarDaysIso(today, -36)!,
+      fixedTermSequence: 1,
+    });
+    await expect(
+      o.exec(o.admin, 'hr.contract.one_click_convert', {
+        items: [
+          {
+            employeeId: empPast30d.employeeId!,
+            mode: 'renew_contract',
+            contractType: 'fixed_term',
+            termMonths: 12,
+          },
+        ],
+      }),
+    ).rejects.toMatchObject({ code: 'HR_ART20_INDEFINITE_REQUIRED', status: 422 });
+
+    // Non-foreign Art. 20(2)(c) exception (e.g. union_officer) cannot bypass Art. 20(2)(b) once >30d overdue
+    await expect(
+      o.exec(o.admin, 'hr.contract.one_click_convert', {
+        items: [
+          {
+            employeeId: empPast30d.employeeId!,
+            mode: 'renew_contract',
+            contractType: 'fixed_term',
+            termMonths: 12,
+            art20ExceptionCode: 'employee_rep_officer',
+            art20ExceptionNote: 'Cán bộ công đoàn không chuyên trách nhiệm kỳ 2026-2029',
+          },
+        ],
+      }),
+    ).rejects.toMatchObject({ code: 'HR_ART20_INDEFINITE_REQUIRED', status: 422 });
+
+    // Non-foreign probation conversion past Art. 20(2)(b) >30d overdue cannot stay fixed_term even with union_officer
+    const empProbPast30d = await addEmp({
+      name: 'Hoàng Thử Việc Quá 30 Ngày',
+      effectiveFrom: addCalendarDaysIso(today, -400)!,
+      contractType: 'fixed_term',
+      contractEndOn: addCalendarDaysIso(today, -36)!,
+      fixedTermSequence: 1,
+      probationRoleTier: 'college_or_above',
+      probationEndOn: addCalendarDaysIso(today, -350)!,
+      probationWage: '16000000',
+    });
+    await expect(
+      o.exec(o.admin, 'hr.contract.one_click_convert', {
+        items: [
+          {
+            employeeId: empProbPast30d.employeeId!,
+            mode: 'convert_probation',
+            effectiveFrom: today,
+            contractType: 'fixed_term',
+            termMonths: 12,
+            art20ExceptionCode: 'employee_rep_officer',
+            art20ExceptionNote: 'Cán bộ công đoàn không chuyên trách nhiệm kỳ 2026-2029',
+          },
+        ],
+      }),
+    ).rejects.toMatchObject({ code: 'HR_ART20_INDEFINITE_REQUIRED', status: 422 });
+
+    const past30Res = await o.exec<HrContractOneClickConvertResult>(o.admin, 'hr.contract.one_click_convert', {
+      items: [
+        {
+          employeeId: empPast30d.employeeId!,
+          mode: 'convert_contract',
+          contractType: 'indefinite',
+          note: 'Chuyển không xác định thời hạn theo Điều 20(2)(b)',
+        },
+      ],
+    });
+    expect(past30Res.results[0]!.contractType).toBe('indefinite');
+    expect(past30Res.results[0]!.addendumNumber).toMatch(/^HDLD-/);
+
+    // 4. 2/2 consecutive fixed-term -> blocks 3rd fixed_term (422), allows indefinite (HDLD-...)
+    const empFinalFixed = await addEmp({
+      name: 'Phạm Hai Lần XĐTH',
+      effectiveFrom: addCalendarDaysIso(today, -720)!,
+      contractType: 'fixed_term',
+      contractEndOn: addCalendarDaysIso(today, -361)!,
+      fixedTermSequence: 1,
+    });
+    await o.exec(o.owner, 'hr.contract.renew', {
+      employeeId: empFinalFixed.employeeId!,
+      mode: 'contract_renewal',
+      effectiveFrom: addCalendarDaysIso(today, -360)!,
+      contractType: 'fixed_term',
+      contractForm: 'electronic',
+      contractEndOn: addCalendarDaysIso(today, 5)!,
+      fixedTermSequence: 2,
+      region: 'I',
+      payFunction: 'admin',
+      payBasis: 'monthly',
+      baseWage: '19000000',
+      taxResident: true,
+    });
+    await expect(
+      o.exec(o.admin, 'hr.contract.one_click_convert', {
+        items: [
+          {
+            employeeId: empFinalFixed.employeeId!,
+            mode: 'renew_contract',
+            contractType: 'fixed_term',
+            termMonths: 12,
+          },
+        ],
+      }),
+    ).rejects.toMatchObject({ code: 'HR_ART20_INDEFINITE_REQUIRED', status: 422 });
+
+    const finalIndefRes = await o.exec<HrContractOneClickConvertResult>(o.admin, 'hr.contract.one_click_convert', {
+      items: [
+        {
+          employeeId: empFinalFixed.employeeId!,
+          mode: 'convert_contract',
+        },
+      ],
+    });
+    expect(finalIndefRes.results[0]!.contractType).toBe('indefinite');
+    expect(finalIndefRes.results[0]!.addendumNumber).toMatch(/^HDLD-/);
+
+    // Live Hub (asOf omitted) immediately removes empFinalFixed even though effectiveFrom = contractEndOn + 1
+    const hubAfterFinal = await o.query<HrContractConversionHubResult>(
+      o.admin,
+      'hr.contract.conversion_hub',
+      { horizonDays: 30 },
+    );
+    expect(hubAfterFinal.items.some((item) => item.employeeId === empFinalFixed.employeeId)).toBe(false);
+
+    // 5. Foreign employee Art. 20(2) audited exception -> ART20-... addendum
+    const empForeign = await addEmp({
+      name: 'John Foreign Expert',
+      effectiveFrom: addCalendarDaysIso(today, -720)!,
+      contractType: 'fixed_term',
+      contractEndOn: addCalendarDaysIso(today, -361)!,
+      fixedTermSequence: 1,
+      isForeign: true,
+    });
+    await o.exec(o.owner, 'hr.contract.renew', {
+      employeeId: empForeign.employeeId!,
+      mode: 'contract_renewal',
+      effectiveFrom: addCalendarDaysIso(today, -360)!,
+      contractType: 'fixed_term',
+      contractForm: 'electronic',
+      contractEndOn: addCalendarDaysIso(today, 5)!,
+      fixedTermSequence: 2,
+      region: 'I',
+      payFunction: 'admin',
+      payBasis: 'monthly',
+      baseWage: '35000000',
+      taxResident: true,
+    });
+    const art20ExRes = await o.exec<HrContractOneClickConvertResult>(o.admin, 'hr.contract.one_click_convert', {
+      items: [
+        {
+          employeeId: empForeign.employeeId!,
+          mode: 'renew_contract',
+          contractType: 'fixed_term',
+          termMonths: 12,
+          art20ExceptionCode: 'foreign_employee',
+          art20ExceptionNote: 'Giấy phép lao động GP-2026-8749 còn hiệu lực đến 2028',
+        },
+      ],
+    });
+    expect(art20ExRes.results[0]!.art20Override).toBe(true);
+    expect(art20ExRes.results[0]!.addendumNumber).toMatch(/^ART20-/);
+
+    // 6. Atomic batch rollback: valid item + over-cap item in same call rolls back completely
+    const empAtomicValid = await addEmp({
+      name: 'Vũ Batch Hợp Lệ',
+      effectiveFrom: addCalendarDaysIso(today, -400)!,
+      contractType: 'fixed_term',
+      contractEndOn: addCalendarDaysIso(today, -35)!,
+      fixedTermSequence: 1,
+    });
+    const empAtomicBadStart = addCalendarDaysIso(today, -44)!;
+    const empAtomicBad = await addEmp({
+      name: 'Đỗ Batch Vượt Trần',
+      effectiveFrom: empAtomicBadStart,
+      contractType: 'fixed_term',
+      contractEndOn: addCalendarDaysIso(today, 320)!,
+      fixedTermSequence: 1,
+      probationRoleTier: 'college_or_above',
+      probationEndOn: addCalendarDaysIso(today, -4)!,
+      probationWage: '16000000',
+    });
+
+    await expect(
+      o.exec(o.admin, 'hr.contract.one_click_convert', {
+        items: [
+          {
+            employeeId: empAtomicValid.employeeId!,
+            mode: 'convert_contract',
+          },
+          {
+            employeeId: empAtomicBad.employeeId!,
+            mode: 'extend_probation',
+            extendedUntil: addCalendarDaysIso(empAtomicBadStart, 61)!,
+          },
+        ],
+      }),
+    ).rejects.toMatchObject({ code: 'HR_PROBATION_CAP_EXCEEDED', status: 422 });
+
+    const { rows: rollbackTerms } = await adminPool.query<{ cnt: string }>(
+      `SELECT COUNT(*)::text AS cnt FROM ludy_hr.payroll_employment WHERE org_id = $1 AND employee_id = $2`,
+      [o.orgId, empAtomicValid.employeeId!],
+    );
+    expect(rollbackTerms[0]!.cnt).toBe('1');
+    const { rows: rollbackAddendums } = await adminPool.query<{ cnt: string }>(
+      `SELECT COUNT(*)::text AS cnt FROM ludy_hr.contract_addendum WHERE org_id = $1 AND employee_id = $2`,
+      [o.orgId, empAtomicValid.employeeId!],
+    );
+    expect(rollbackAddendums[0]!.cnt).toBe('0');
+
+    // 7. RBAC: member and viewer are denied 403; cross-org gets 404
+    await expect(
+      o.exec(o.member, 'hr.contract.one_click_convert', {
+        items: [{ employeeId: empAtomicValid.employeeId!, mode: 'convert_contract' }],
+      }),
+    ).rejects.toMatchObject({ status: 403 });
+    await expect(
+      o.exec(o.viewer, 'hr.contract.one_click_convert', {
+        items: [{ employeeId: empAtomicValid.employeeId!, mode: 'convert_contract' }],
+      }),
+    ).rejects.toMatchObject({ status: 403 });
+    await expect(
+      otherOrg.exec(otherOrg.owner, 'hr.contract.one_click_convert', {
+        items: [{ employeeId: empAtomicValid.employeeId!, mode: 'convert_contract' }],
+      }),
+    ).rejects.toMatchObject({ status: 404 });
+
+    // 8. Zero-PII audit rows for hr.contract.one_click_convert
+    const { rows: convertAudits } = await adminPool.query<{ command: string; detail: unknown }>(
+      `SELECT command, detail FROM ludy_kernel.audit_event
+        WHERE org_id = $1 AND command = 'hr.contract.one_click_convert' AND outcome = 'ok'`,
+      [o.orgId],
+    );
+    expect(convertAudits.length).toBeGreaterThanOrEqual(5);
+    const convertAuditJson = JSON.stringify(convertAudits);
+    expect(convertAuditJson).not.toContain('Nguyễn Gia Hạn Thử Việc');
+    expect(convertAuditJson).not.toContain('Trần Chuyển Chính Thức');
+    expect(convertAuditJson).not.toContain('GP-2026-8749');
+    expect(convertAuditJson).not.toContain('Gia hạn trong trần');
   });
 });

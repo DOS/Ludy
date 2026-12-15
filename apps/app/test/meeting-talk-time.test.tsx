@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Who did the talking on a meeting's page (#4765): the card with each speaker's share, talk time, turns and longest stretch, and the one line under the published summary. Both come from the
+// Who did the talking on a meeting's page (#4765): the card with each speaker's share, talk time, turns, longest stretch and questions (#8845), and the one line under the published summary. Both come from the
 // transcript lines already in the query cache (the lines the reader may read), neither shows with fewer than two speakers or when no line has text left, and names are plain text.
 // Rendered on the server from the query cache, with no network.
 import { QueryClientProvider } from '@tanstack/react-query';
@@ -81,8 +81,42 @@ describe('the card', () => {
     expect(html).toContain(en.meetings.talkTime.title);
     expect(html).toContain(en.meetings.talkTime.desc.replaceAll("'", '&#x27;'));
     expect(rows(html)).toEqual([
-      ['Lan', '80%', '0:20', '2', '0:10'],
-      ['Hùng', '20%', '0:05', '1', '0:05'],
+      ['Lan', '80%', '0:20', '2', '0:10', '0', '-'],
+      ['Hùng', '20%', '0:05', '1', '0:05', '0', '-'],
+    ]);
+  });
+
+  it('shows the questions each speaker asked and how many per 10 minutes of their talk time, a dash while they have talked under a minute (#8845)', () => {
+    const asking = transcript([
+      segment('Lan', 0, 60, 'Anh gửi báo giá chưa'),
+      segment('Lan', 60, 120, 'Em gửi hôm qua rồi'),
+      segment('Hùng', 120, 150, 'Bao nhiêu vậy?'),
+    ]);
+    const html = card(asking);
+    expect(en.meetings.talkTime.questions).toBe('Questions');
+    expect(html).toContain('>Questions</th>');
+    expect(html).toContain('>Per 10 min</th>');
+    expect(html).toContain(en.meetings.talkTime.questionsNote);
+    expect(rows(html)).toEqual([
+      ['Lan', '80%', '2:00', '1', '2:00', '1', '5.0'],
+      ['Hùng', '20%', '0:30', '1', '0:30', '1', '-'],
+    ]);
+    // The decimal mark follows the reader's language, and the words are Vietnamese too.
+    const vietnamese = card(asking, 'vi');
+    expect(rows(vietnamese)[0]?.slice(5)).toEqual(['1', '5,0']);
+    expect(vietnamese).toContain(`>${viMessages.meetings.talkTime.questions}</th>`);
+    expect(vietnamese).toContain(`>${viMessages.meetings.talkTime.questionsRate}</th>`);
+  });
+
+  it('counts a draft line like any other line of the card, a speaker who asked none after a minute of talk shows 0.0, and a redacted line is no question', () => {
+    const lines = transcript([
+      segment('Lan', 0, 60, 'Anh nghĩ sao?', 'draft'),
+      segment('Lan', 60, 120, '[đã ẩn: email]', 'draft'),
+      segment('Hùng', 120, 180, 'Tôi không biết', 'draft'),
+    ]);
+    expect(rows(card(lines)).map((r) => r.slice(5))).toEqual([
+      ['1', '5.0'],
+      ['0', '0.0'],
     ]);
   });
 

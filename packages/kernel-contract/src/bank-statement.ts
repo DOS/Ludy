@@ -5,7 +5,19 @@ import { z } from 'zod';
 import { zOpenForeignInvoice, zVoucherCode } from './cash-voucher.ts';
 import { zCloseMonth } from './finance-month-close.ts';
 import { PAYROLL_PAYMENT_KINDS } from './hr-payroll.ts';
-import { BANK_MATCH_REASONS, zAccountCode, zBankMatchedBy, zId, zLocalDate, zMoney, zVoucherAmount, zVoucherType } from './schemas.ts';
+import {
+  BANK_MATCH_REASONS,
+  zAccountCode,
+  zBankMatchedBy,
+  zConfidenceReasonCode,
+  zConfidenceScore,
+  zConfidenceTier,
+  zId,
+  zLocalDate,
+  zMoney,
+  zVoucherAmount,
+  zVoucherType,
+} from './schemas.ts';
 
 // A month of a busy account has a few thousand lines; the cap keeps a request well under the API's body limit.
 export const BANK_IMPORT_MAX_ROWS = 5000;
@@ -362,6 +374,10 @@ export const zBankLineVoucher = z.object({
   internalTransfer: zBankInternalTransferMatch.optional(),
   // Already-posted unlinked bank vouchers matching this line's account, direction, amount and +-7d window (#8168).
   existingVouchers: z.array(zBankLinkableVoucher).optional(),
+  // Deterministic 3-tier confidence triage (#8838): 'high' never auto-posts or bypasses human confirmation.
+  confidenceTier: zConfidenceTier.optional(),
+  confidenceScore: zConfidenceScore.optional(),
+  confidenceReasons: z.array(zConfidenceReasonCode).optional(),
 });
 export type BankLineVoucher = z.infer<typeof zBankLineVoucher>;
 
@@ -474,6 +490,13 @@ export const zBankFeedConnectTingee = z.strictObject({
 });
 export type BankFeedConnectTingee = z.infer<typeof zBankFeedConnectTingee>;
 
+// Stateless pre-save probe for a Tingee credential draft (#8835): never persisted or echoed.
+export const zBankFeedTestTingee = z.strictObject({
+  clientId: zTingeeCredentialText,
+  secretToken: zTingeeCredentialText,
+});
+export type BankFeedTestTingee = z.infer<typeof zBankFeedTestTingee>;
+
 // Connects a SePay account (S2 of #5492): the API token the org made in its own SePay dashboard (Company Settings, API Access), and optionally the Secret Key of the webhook it set there. Both are sealed by the API and
 // opened only by the worker; they are never returned, logged or put in an error. The token is printable ASCII (it goes into a header); a control character in either value is refused.
 export const zBankFeedConnectSepay = z.strictObject({
@@ -482,6 +505,13 @@ export const zBankFeedConnectSepay = z.strictObject({
   displayName: z.string().trim().min(1).max(200).optional(),
 });
 export type BankFeedConnectSepay = z.infer<typeof zBankFeedConnectSepay>;
+
+// Stateless pre-save probe for a SePay credential draft (#8835): never persisted or echoed.
+export const zBankFeedTestSepay = z.strictObject({
+  apiToken: z.string().trim().min(1).max(200).regex(/^[\x21-\x7e]+$/),
+  webhookSecret: z.string().trim().min(1).max(200).regex(/^[^\p{Cc}]+$/u).optional(),
+});
+export type BankFeedTestSepay = z.infer<typeof zBankFeedTestSepay>;
 
 // The webhook hook key of a bank feed connection (#4203, Tingee S3, ADR-0039 as amended): a provider that signs its notices with each customer's own secret posts them to an address that carries a key of the connection's
 // own. `hookSet` makes the hook or replaces its key (the old address stops at once) and answers the key ONCE: 128 random bits, 22 characters, the path to paste is /api/bank-feed/<provider>/webhook/<key>. Only its SHA-256
@@ -642,9 +672,14 @@ export const zBankAccountSuggestRead = z.strictObject({
   eligible: z.boolean(),
   direction: z.enum(['in', 'out']),
   description: z.string(),
+  amount: zMoney.optional(),
+  ambiguous: z.boolean().optional(),
   options: z.array(z.strictObject({ code: zAccountCode, name: z.string() })).max(12),
   learned: z.strictObject({ code: zAccountCode, name: z.string() }).nullable(),
   keyword: z.strictObject({ code: zAccountCode, name: z.string() }).nullable(),
+  confidenceTier: zConfidenceTier.optional(),
+  confidenceScore: zConfidenceScore.optional(),
+  confidenceReasons: z.array(zConfidenceReasonCode).optional(),
 });
 export type BankAccountSuggestRead = z.infer<typeof zBankAccountSuggestRead>;
 // What the screen asks and gets (bank.accountSuggest): the account to offer in the voucher form's line, with where it comes from (a learned rule, the built-in keyword list, or the finance coworker's pick from the options), or none.
@@ -653,7 +688,16 @@ export const zBankAccountSuggestionAsk = z.strictObject({ bankLineId: zId });
 export type BankAccountSuggestionAsk = z.infer<typeof zBankAccountSuggestionAsk>;
 export const zBankAccountSuggestion = z.strictObject({
   ai: z.enum(['used', 'off', 'busy', 'budget', 'failed', 'none']),
-  suggestion: z.strictObject({ account: zAccountCode, name: z.string(), source: z.enum(['learned', 'keyword', 'ai']) }).nullable(),
+  suggestion: z
+    .strictObject({
+      account: zAccountCode,
+      name: z.string(),
+      source: z.enum(['learned', 'keyword', 'ai']),
+      confidenceTier: zConfidenceTier.optional(),
+      confidenceScore: zConfidenceScore.optional(),
+      confidenceReasons: z.array(zConfidenceReasonCode).optional(),
+    })
+    .nullable(),
 });
 export type BankAccountSuggestion = z.infer<typeof zBankAccountSuggestion>;
 

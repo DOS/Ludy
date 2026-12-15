@@ -9,7 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type { Note, NoteSummary, NoteWritten } from '@ludy/kernel-contract';
+import type { Note, NoteSummary, NoteVersion, NoteWritten } from '@ludy/kernel-contract';
 import { DomainError, Runtime } from '@ludy/kernel-runtime';
 import { notesCommands, notesQueries } from '@ludy/mod-notes';
 import { contextToken } from './context-token.ts';
@@ -332,6 +332,96 @@ suite('Wave 18A Slice 1 (#8532, #8531): SOP lifecycle, review-due tracking & 2-w
     expect(badNullLink).toMatchObject({ ok: false, code: '23514' });
   });
 
+  it('clears the verification of an SOP when its text is edited, by the author or a collaborator, keeps it active, and keeps the guard for everything else (#8870)', async () => {
+    const o = await seedOrg();
+    const created = await o.exec<NoteWritten>(o.author, 'notes.note.create', {
+      title: 'SOP Nhận hàng',
+      body: '# Các bước\n1. Kiểm tra niêm phong.',
+      visibility: 'org',
+      editableByOrg: true,
+      docKind: 'sop',
+    });
+    const setStatus = async (revision: number, sopStatus: 'draft' | 'active', reviewDueOn: string | null = '2027-09-01') =>
+      o.exec<NoteWritten>(o.adminUser, 'notes.note.set_sop_status', {
+        noteId: created.noteId,
+        expectedRevision: revision,
+        docKind: 'sop',
+        sopStatus,
+        reviewDueOn,
+      });
+    const get = () => o.query<Note>(o.author, 'notes.note.get', { noteId: created.noteId });
+    const editAudits = () =>
+      admin(async (c) =>
+        (
+          await c.query<{ detail: { needsReview?: boolean; changed?: string[] } }>(
+            `SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'notes.note.update' AND target_id = $2 ORDER BY occurred_at`,
+            [o.orgId, created.noteId],
+          )
+        ).rows,
+      );
+
+    // A tags-only edit of an active, verified SOP is not a content change: it stays verified.
+    const verified = await setStatus(created.revision, 'active');
+    const tagged = await o.exec<NoteWritten>(o.member, 'notes.note.update', { noteId: created.noteId, revision: verified.revision, tags: ['kho'] });
+    expect(await get()).toMatchObject({ docKind: 'sop', sopStatus: 'active', verifiedBy: o.adminUser });
+
+    // A collaborator (not the author) edits the text: the guard lets the clearing through, the SOP stays active but unverified, the editor is recorded.
+    const edited = await o.exec<NoteWritten>(o.member, 'notes.note.update', { noteId: created.noteId, revision: tagged.revision, body: '# Các bước\n1. Kiểm tra niêm phong.\n2. Chụp ảnh lô hàng.' });
+    const afterCollaborator = await get();
+    expect(afterCollaborator.body).toContain('Chụp ảnh lô hàng');
+    expect(afterCollaborator).toMatchObject({ docKind: 'sop', sopStatus: 'active', verifiedBy: null, verifiedAt: null, reviewDueOn: '2027-09-01', lastEditedBy: o.member });
+    const collaboratorAudit = (await editAudits()).at(-1)!.detail;
+    expect(collaboratorAudit).toMatchObject({ needsReview: true, changed: expect.arrayContaining(['body', 'verifiedBy', 'verifiedAt']) });
+    expect(collaboratorAudit.changed).not.toContain('sopStatus');
+
+    // Verified again, then the author edits the title: the author's own edit clears it too.
+    const reverified = await setStatus(edited.revision, 'active');
+    expect(await get()).toMatchObject({ sopStatus: 'active', verifiedBy: o.adminUser });
+    const authorEdit = await o.exec<NoteWritten>(o.author, 'notes.note.update', { noteId: created.noteId, revision: reverified.revision, title: 'SOP Nhận hàng (bản 2)' });
+    expect(await get()).toMatchObject({ title: 'SOP Nhận hàng (bản 2)', sopStatus: 'active', verifiedBy: null, verifiedAt: null, lastEditedBy: o.author });
+
+    // An edit of an unverified SOP adds nothing to clear, a draft SOP stays draft, and a plain note never gets SOP fields.
+    const noClear = await o.exec<NoteWritten>(o.member, 'notes.note.update', { noteId: created.noteId, revision: authorEdit.revision, body: 'Chỉnh tiếp bản hai.' });
+    expect((await editAudits()).at(-1)!.detail.needsReview).toBeUndefined();
+    const draftRev = await setStatus(noClear.revision, 'draft');
+    await o.exec<NoteWritten>(o.member, 'notes.note.update', { noteId: created.noteId, revision: draftRev.revision, body: 'Bản nháp tiếp tục chỉnh sửa.' });
+    expect(await get()).toMatchObject({ docKind: 'sop', sopStatus: 'draft', verifiedBy: null });
+    const plain = await o.exec<NoteWritten>(o.author, 'notes.note.create', { title: 'Ghi chú thường', body: 'a', visibility: 'org', editableByOrg: true });
+    await o.exec<NoteWritten>(o.member, 'notes.note.update', { noteId: plain.noteId, revision: plain.revision, body: 'b' });
+    expect(await o.query<Note>(o.author, 'notes.note.get', { noteId: plain.noteId })).toMatchObject({ docKind: 'note', sopStatus: null, verifiedBy: null });
+
+    // The guard still refuses a collaborator everything but clearing the verifier on an unchanged status: verifying, a new review date, a status change, a change of kind.
+    const refusedFor = async (sqlText: string) => {
+      const refused = await outcome(inUserSql(o.orgId, o.member, (c) => c.query(sqlText, [created.noteId])));
+      expect(refused, sqlText).toMatchObject({ ok: false, code: '42501' });
+      if (!refused.ok) expect(refused.message).toContain('NOTES_SOP_AUTHOR_OR_MANAGER_ONLY');
+    };
+    for (const sqlText of [
+      `UPDATE ludy_notes.note SET sop_status = 'active', verified_by = '${o.member}', verified_at = now() WHERE id = $1`,
+      `UPDATE ludy_notes.note SET sop_status = 'active', verified_by = NULL, verified_at = NULL WHERE id = $1`,
+      `UPDATE ludy_notes.note SET review_due_on = '2030-01-01' WHERE id = $1`,
+      `UPDATE ludy_notes.note SET sop_status = 'archived' WHERE id = $1`,
+      `UPDATE ludy_notes.note SET doc_kind = 'note', sop_status = NULL, review_due_on = NULL WHERE id = $1`,
+    ]) {
+      await refusedFor(sqlText);
+    }
+
+    // On a verified active SOP a collaborator can clear the verifier and nothing else: not alongside a status change, a new date or a verifier of their own.
+    await setStatus((await get()).revision, 'active');
+    const clearOnly = await outcome(
+      inUserSql(o.orgId, o.member, (c) => c.query(`UPDATE ludy_notes.note SET verified_by = NULL, verified_at = NULL WHERE id = $1`, [created.noteId])),
+    );
+    expect(clearOnly.ok).toBe(true);
+    for (const sqlText of [
+      `UPDATE ludy_notes.note SET sop_status = 'draft', verified_by = NULL, verified_at = NULL WHERE id = $1`,
+      `UPDATE ludy_notes.note SET verified_by = NULL, verified_at = NULL, review_due_on = '2031-01-01' WHERE id = $1`,
+      `UPDATE ludy_notes.note SET verified_by = '${o.member}', verified_at = now() WHERE id = $1`,
+      `UPDATE ludy_notes.note SET sop_status = 'archived', verified_by = NULL, verified_at = NULL WHERE id = $1`,
+    ]) {
+      await refusedFor(sqlText);
+    }
+  });
+
   it('syncs indexed 2-way [[Wikilinks]] for authors and Wiki editors while strictly isolating private notes', async () => {
     const o = await seedOrg();
 
@@ -463,5 +553,91 @@ suite('Wave 18A Slice 1 (#8532, #8531): SOP lifecycle, review-due tracking & 2-w
     });
     expect(afterShareIds).toEqual([sopA.noteId]);
     expect(afterShareIds).not.toContain(aliceSecret.noteId);
+  });
+  it('clears the verification of an SOP when its text is restored from a version or a Vy summary is inserted, and leaves unverified SOPs and plain notes alone (#8878)', async () => {
+    const o = await seedOrg();
+    const auditOf = (command: string, noteId: string) =>
+      admin(async (c) =>
+        (
+          await c.query<{ detail: { needsReview?: boolean; changed?: string[] } }>(
+            `SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = $2 AND target_id = $3 ORDER BY occurred_at`,
+            [o.orgId, command, noteId],
+          )
+        ).rows,
+      );
+
+    // Version restore: a verified SOP whose text is rolled back to an older version is no longer verified.
+    const sop = await o.exec<NoteWritten>(o.author, 'notes.note.create', { title: 'SOP Hoàn tiền', body: 'Bản một.', visibility: 'org', docKind: 'sop' });
+    const edited = await o.exec<NoteWritten>(o.author, 'notes.note.update', { noteId: sop.noteId, revision: sop.revision, body: 'Bản hai.' });
+    const verified = await o.exec<NoteWritten>(o.adminUser, 'notes.note.set_sop_status', {
+      noteId: sop.noteId,
+      expectedRevision: edited.revision,
+      docKind: 'sop',
+      sopStatus: 'active',
+      reviewDueOn: '2027-09-01',
+    });
+    expect(await o.query<Note>(o.author, 'notes.note.get', { noteId: sop.noteId })).toMatchObject({ sopStatus: 'active', verifiedBy: o.adminUser });
+    const versions = await o.query<NoteVersion[]>(o.author, 'notes.note.versions', { noteId: sop.noteId });
+    const first = versions.find((v) => v.body === 'Bản một.');
+    expect(first).toBeDefined();
+    await o.exec<NoteWritten>(o.author, 'notes.note.restore_version', { noteId: sop.noteId, revision: verified.revision, versionId: first!.id });
+    expect(await o.query<Note>(o.author, 'notes.note.get', { noteId: sop.noteId })).toMatchObject({
+      body: 'Bản một.',
+      docKind: 'sop',
+      sopStatus: 'active',
+      verifiedBy: null,
+      verifiedAt: null,
+      reviewDueOn: '2027-09-01',
+      lastEditedBy: o.author,
+    });
+    const restoreAudit = (await auditOf('notes.note.restore_version', sop.noteId)).at(-1)!.detail;
+    expect(restoreAudit).toMatchObject({ needsReview: true, changed: expect.arrayContaining(['body', 'verifiedBy', 'verifiedAt']) });
+
+    // Vy summary insert (append): the same SOP, verified again, loses the verification when the summary is added.
+    const current = await o.query<Note>(o.author, 'notes.note.get', { noteId: sop.noteId });
+    const reverified = await o.exec<NoteWritten>(o.adminUser, 'notes.note.set_sop_status', {
+      noteId: sop.noteId,
+      expectedRevision: current.revision,
+      docKind: 'sop',
+      sopStatus: 'active',
+      reviewDueOn: '2027-09-01',
+    });
+    expect(await o.query<Note>(o.author, 'notes.note.get', { noteId: sop.noteId })).toMatchObject({ verifiedBy: o.adminUser });
+    await o.exec<NoteWritten>(o.author, 'notes.note.accept_summary', { noteId: sop.noteId, revision: reverified.revision, mode: 'append', summary: 'Tóm tắt do Vy viết.', bullets: ['Một ý chính'] });
+    expect(await o.query<Note>(o.author, 'notes.note.get', { noteId: sop.noteId })).toMatchObject({
+      docKind: 'sop',
+      sopStatus: 'active',
+      verifiedBy: null,
+      verifiedAt: null,
+      tainted: true,
+      lastEditedBy: o.author,
+    });
+    expect((await auditOf('notes.note.accept_summary', sop.noteId)).at(-1)!.detail).toMatchObject({
+      needsReview: true,
+      changed: expect.arrayContaining(['body', 'tainted', 'verifiedBy', 'verifiedAt']),
+    });
+
+    // Both commands are author-only (a plain collaborator is refused, so a collaborator never gets to clear a verification this way); the verification stays.
+    const mine = await o.query<Note>(o.author, 'notes.note.get', { noteId: sop.noteId });
+    await o.exec<NoteWritten>(o.adminUser, 'notes.note.set_sop_status', { noteId: sop.noteId, expectedRevision: mine.revision, docKind: 'sop', sopStatus: 'active', reviewDueOn: '2027-09-01' });
+    const guarded = await o.query<Note>(o.author, 'notes.note.get', { noteId: sop.noteId });
+    expect(guarded.verifiedBy).toBe(o.adminUser);
+    expect(
+      await catchDomain(() => o.exec(o.member, 'notes.note.accept_summary', { noteId: sop.noteId, revision: guarded.revision, mode: 'append', summary: 'Tóm tắt của người khác.', bullets: [] })),
+    ).toMatchObject({ code: 'NOTE_AUTHOR_ONLY', status: 403 });
+    expect(
+      await catchDomain(() => o.exec(o.member, 'notes.note.restore_version', { noteId: sop.noteId, revision: guarded.revision, versionId: first!.id })),
+    ).toMatchObject({ code: 'NOTE_AUTHOR_ONLY', status: 403 });
+    expect(await o.query<Note>(o.author, 'notes.note.get', { noteId: sop.noteId })).toMatchObject({ verifiedBy: o.adminUser, revision: guarded.revision });
+
+    // An unverified SOP and a plain note change as before, with no verification flag.
+    const draft = await o.exec<NoteWritten>(o.author, 'notes.note.create', { title: 'SOP Nháp', body: 'a', visibility: 'org', docKind: 'sop' });
+    await o.exec<NoteWritten>(o.author, 'notes.note.accept_summary', { noteId: draft.noteId, revision: draft.revision, mode: 'append', summary: 'Tóm tắt.', bullets: [] });
+    expect(await o.query<Note>(o.author, 'notes.note.get', { noteId: draft.noteId })).toMatchObject({ docKind: 'sop', sopStatus: 'draft', verifiedBy: null });
+    expect((await auditOf('notes.note.accept_summary', draft.noteId)).at(-1)!.detail.needsReview).toBeUndefined();
+    const plain = await o.exec<NoteWritten>(o.author, 'notes.note.create', { title: 'Ghi chú thường', body: 'a', visibility: 'org' });
+    await o.exec<NoteWritten>(o.author, 'notes.note.accept_summary', { noteId: plain.noteId, revision: plain.revision, mode: 'append', summary: 'Tóm tắt.', bullets: [] });
+    expect(await o.query<Note>(o.author, 'notes.note.get', { noteId: plain.noteId })).toMatchObject({ docKind: 'note', sopStatus: null, verifiedBy: null });
+    expect((await auditOf('notes.note.accept_summary', plain.noteId)).at(-1)!.detail.needsReview).toBeUndefined();
   });
 });
