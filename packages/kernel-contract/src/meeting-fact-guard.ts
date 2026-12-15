@@ -121,13 +121,18 @@ export function factsHeldBack(texts: readonly string[], hold: FactHold = {}, opt
   // The floor: the guard as it was before the trimmed joins (#9138), so that a fact it held is never released. Then the same rules with the facts read without the characters at their ends, where a fact held by a join
   // stays a neighbour of the facts on its other side (a fact held by a join with one neighbour must still pair with the other: holding more must not release a different fact). The result holds what either holds.
   const cache = new Map<string, boolean>();
-  const floor = heldBackWith(texts, hold, options, false, cache);
-  const wider = heldBackWith(texts, hold, options, true, cache);
+  const shown = options.shown ?? ((value: string): string => factFlat(value));
+  const link = hold.holdsLink;
+  // What is read of each fact alone does not depend on the run: the form that is sent (flat, in NFKC) and whether the fact holds something alone (or is blank) are worked out once for the two runs.
+  const reads = texts.map((text) => shown(text).normalize('NFKC'));
+  const alone = texts.map((text, index) => !factEligible(text, shown) || (link !== undefined && link(reads[index] as string)));
+  const floor = heldBackWith(texts, hold, options, false, cache, reads, alone);
+  const wider = heldBackWith(texts, hold, options, true, cache, reads, alone);
   return floor.map((value, index) => value || (wider[index] as boolean));
 }
 
 // One run of the rules. `widened`: the glued joins are read from the facts without their edges, and a fact held only by a join (a pair or a triple) stays in the list of neighbours for the passes after it.
-function heldBackWith(texts: readonly string[], hold: FactHold, options: FactHoldOptions, widened: boolean, cache: Map<string, boolean>): boolean[] {
+function heldBackWith(texts: readonly string[], hold: FactHold, options: FactHoldOptions, widened: boolean, cache: Map<string, boolean>, reads: readonly string[], aloneHeld: readonly boolean[]): boolean[] {
   const link = hold.holdsLink;
   // A join is read in every pass and in both runs: what the rule says of a text is worked out once (the cache is the caller's, shared by the two runs).
   const contact = (value: string): boolean => {
@@ -148,12 +153,9 @@ function heldBackWith(texts: readonly string[], hold: FactHold, options: FactHol
     }
     return found;
   };
-  const shown = options.shown ?? ((value: string): string => factFlat(value));
-  // The form of each fact that is sent, flat and in NFKC.
-  const reads = texts.map((text) => shown(text).normalize('NFKC'));
   // Each fact without the characters that print as nothing or as a space at its ends, once, for the glued joins.
   const edges = widened ? texts.map(trimFactEdges) : texts;
-  const held = texts.map((text, index) => !factEligible(text, shown) || (link !== undefined && link(reads[index] as string)));
+  const held = aloneHeld.slice();
   // Which facts hold something alone (or are blank), before any neighbour is looked at: the facts the fail-closed option spreads from.
   const alone = held.slice();
   // Which facts are out of the list of neighbours: a fact held back alone, by an "@" or by a digit boundary, and (when not widened) a fact held by a join as well.
@@ -172,16 +174,25 @@ function heldBackWith(texts: readonly string[], hold: FactHold, options: FactHol
       if (!dropped[index] && read !== '') live.push(index);
     });
     const together = (from: number, to: number): boolean => {
-      const parts = live.slice(from, to + 1).map((index) => texts[index] as string);
+      // What the rules say of a run of facts depends only on which facts they are, not on the pass or the run: it is worked out once for each run of facts (the cache is the caller's, shared by the passes and by both
+      // runs; when no part of the run has anything to trim, the floor and the widened run read exactly the same forms, so they share the entry).
+      const members = live.slice(from, to + 1);
+      const plain = members.every((index) => edges[index] === texts[index]);
+      const key = `j${plain ? 'p' : 'w'}${members.join(',')}`;
+      const known = cache.get(key);
+      if (known !== undefined) return known;
+      const parts = members.map((index) => texts[index] as string);
       // The facts are sent on separate lines, so a space, a control character or a format character at the end of one does not keep it from reading as joined to the next (#9138): the glued forms are read from the
       // facts without their edges, in the form as stored, in NFKC and flat (`holdsContact` reads all three).
-      const edged = live.slice(from, to + 1).map((index) => edges[index] as string);
+      const edged = members.map((index) => edges[index] as string);
       const spaced = parts.join(' ');
       const glued = edged.join('');
       // For the link check a fact that opens like a sentence is not glued onto the one before it ("cao." and "Khách" are not "cao.Khách"); a tail such as "vn/gia" or "Vn/gia" is.
       const linkGlued = edged.reduce((joined, part, at) => (at === 0 || opensSentence(wholeOf(part)) ? `${joined} ${part}` : `${joined}${part}`), '');
       // A join is read whole: each part is sent whole, so the cut of the shown form does not apply to it.
-      return contact(spaced) || contact(glued) || (link !== undefined && (linkOf(spaced) || linkOf(linkGlued)));
+      const result = contact(spaced) || contact(glued) || (link !== undefined && (linkOf(spaced) || linkOf(linkGlued)));
+      cache.set(key, result);
+      return result;
     };
     const pairs: number[] = [];
     for (let i = 0; i + 1 < live.length; i += 1) if (together(i, i + 1)) pairs.push(i);
