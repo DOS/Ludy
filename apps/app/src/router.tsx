@@ -1213,9 +1213,13 @@ const meetingRecordRoute = createRoute({ getParentRoute: () => orgRoute, path: '
   // The member's own calendar list opens it with the title and the cached event (B1, #3165); the server checks the event is theirs.
   validateSearch: (search: Record<string, unknown>): { title?: string; projectId?: string; partyId?: string; dealId?: string; calendarEventId?: string; agendaId?: string } => ({
     ...(typeof search.title === 'string' ? { title: search.title.slice(0, 200) } : {}),
-    ...(typeof search.projectId === 'string' ? { projectId: search.projectId } : {}),
+    ...(typeof search.projectId === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(search.projectId.trim())
+      ? { projectId: search.projectId.trim().toLowerCase() }
+      : {}),
     ...(typeof search.partyId === 'string' ? { partyId: search.partyId } : {}),
-    ...(typeof search.dealId === 'string' ? { dealId: search.dealId } : {}),
+    ...(typeof search.dealId === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(search.dealId.trim())
+      ? { dealId: search.dealId.trim().toLowerCase() }
+      : {}),
     ...(typeof search.calendarEventId === 'string' ? { calendarEventId: search.calendarEventId } : {}),
     ...(typeof search.agendaId === 'string' ? { agendaId: search.agendaId } : {}),
   }),

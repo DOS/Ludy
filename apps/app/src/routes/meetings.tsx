@@ -199,7 +199,6 @@ export function NewMeetingFormPanel({
   const [language, setLanguage] = useState<MeetingLanguage>('vi');
   const [visibility, setVisibility] = useState<MeetingVisibility>('attendees');
   const [context, setContext] = useState<MeetingContextValue>({ projectId: '', partyId: '', dealId: '' });
-  const contextData = useMeetingContextData(context);
   const [keepVideo, setKeepVideo] = useState(false);
   const [consentMethod, setConsentMethod] = useState<LiveConsentMethod | ''>('');
   // A strict org accepts only a written method (A2, #3160): the unwritten one is not offered, and a choice made before the policy loaded is dropped.
@@ -212,6 +211,7 @@ export function NewMeetingFormPanel({
   const [videoFile, setVideoFile] = useState<File | null>(null);
   // A transcript file the recorder already has (#6177): read and checked here with the contract's parser; the server parses the same text again. It replaces the recording: choosing one turns the media inputs off.
   const [transcriptFile, setTranscriptFile] = useState<PickedTranscriptFile | null>(null);
+  const contextData = useMeetingContextData(context, transcriptFile === null);
   const [transcriptProblem, setTranscriptProblem] = useState<TranscriptFileProblem | null>(null);
   const [transcriptReading, setTranscriptReading] = useState(false);
   const [transcriptExtracting, setTranscriptExtracting] = useState(false);

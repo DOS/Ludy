@@ -226,6 +226,7 @@ function typeInput(node: FakeDomNode, nextValue: string): void {
 }
 
 function setSelectValue(node: FakeDomNode, nextValue: string): void {
+  valueSetter.call(node, nextValue);
   for (const opt of node.querySelectorAll('option')) {
     opt.selected = opt.value === nextValue;
   }
@@ -340,6 +341,19 @@ describe('MeetingRecordPage context pre-tagging (#8913)', () => {
     expect(container.querySelector('[data-testid="record-context-deal"]')?.value).toBe(DEAL_1);
     // Works 100% with AI off.
     expect(state.aiCalls).toBe(0);
+  });
+
+  it('ignores malformed non-UUID URL prefill parameters cleanly', async () => {
+    state.search = {
+      projectId: 'not-a-uuid',
+      partyId: 'invalid-party',
+      dealId: '12345',
+    };
+    const container = await mount('vi');
+    await waitUntil(() => (container.querySelector('[data-testid="record-context-project"]')?.querySelectorAll('option').length ?? 0) >= 3, 'projects loaded');
+    expect(container.querySelector('[data-testid="record-context-project"]')?.value).toBe('');
+    expect(container.querySelector('[data-testid="record-context-party"]')?.value).toBe('');
+    expect(container.querySelector('[data-testid="record-context-deal"]')?.value).toBe('');
   });
 
   it('passes selected projectId, partyId, and dealId on live recording start and preserves them in file upload flow', async () => {

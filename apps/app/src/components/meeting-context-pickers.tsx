@@ -3,7 +3,7 @@
 // Loads readable options under caller RLS, hides disabled modules cleanly via installedModules() and isModuleOff(),
 // preserves URL-prefilled UUIDs even before lists resolve, and works 100% with AI off.
 import { useQuery } from '@tanstack/react-query';
-import { useMemo } from 'react';
+import { useMemo, type Dispatch, type SetStateAction } from 'react';
 import { useTranslations } from 'use-intl';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -21,18 +21,18 @@ export interface MeetingContextValue {
   dealId: string;
 }
 
-export interface MeetingContextAvailability {
+interface MeetingContextAvailability {
   projectsVisible: boolean;
   partiesVisible: boolean;
   dealsVisible: boolean;
 }
 
-export interface MeetingContextOption {
+interface MeetingContextOption {
   id: string;
   label: string;
 }
 
-export interface MeetingContextData extends MeetingContextAvailability {
+interface MeetingContextData extends MeetingContextAvailability {
   projects: readonly MeetingContextOption[];
   parties: readonly MeetingContextOption[];
   deals: readonly MeetingContextOption[];
@@ -40,8 +40,8 @@ export interface MeetingContextData extends MeetingContextAvailability {
 
 export function normalizePrefillId(raw: string | undefined): string {
   const trimmed = raw?.trim() ?? '';
-  if (trimmed === '') return '';
-  return UUID_RE.test(trimmed) ? trimmed.toLowerCase() : trimmed;
+  if (trimmed === '' || !UUID_RE.test(trimmed)) return '';
+  return trimmed.toLowerCase();
 }
 
 export function meetingContextPayload(
@@ -58,7 +58,7 @@ export function meetingContextPayload(
   };
 }
 
-export function useMeetingContextData(value: MeetingContextValue): MeetingContextData {
+export function useMeetingContextData(value: MeetingContextValue, enabled = true): MeetingContextData {
   const t = useTranslations('meetings');
   const modulesVersion = useModulesVersion();
   const modules = useMemo(() => {
@@ -70,8 +70,9 @@ export function useMeetingContextData(value: MeetingContextValue): MeetingContex
     }
   }, [modulesVersion]);
 
-  const hasProjects = modules.includes('projects');
-  const hasCrm = modules.includes('crm');
+  const hasProjects = enabled && modules.includes('projects');
+  const hasCrm = enabled && modules.includes('crm');
+  const validPartyFilter = UUID_RE.test(value.partyId) ? value.partyId : undefined;
 
   const projectsQuery = useQuery({
     ...orpc.projects.list.queryOptions({ input: { status: ['active', 'on_hold'], limit: 100 } }),
@@ -89,7 +90,7 @@ export function useMeetingContextData(value: MeetingContextValue): MeetingContex
 
   const dealsQuery = useQuery({
     ...orpc.crm.deals.list.queryOptions({
-      input: { status: 'open', limit: 50, ...(value.partyId !== '' ? { partyId: value.partyId } : {}) },
+      input: { status: 'open', limit: 50, ...(validPartyFilter !== undefined ? { partyId: validPartyFilter } : {}) },
     }),
     ...READ_ONCE,
     enabled: hasCrm,
@@ -190,7 +191,7 @@ export function MeetingContextPickers({
   columns = 3,
 }: {
   value: MeetingContextValue;
-  onChange: (next: MeetingContextValue) => void;
+  onChange: Dispatch<SetStateAction<MeetingContextValue>>;
   data: MeetingContextData;
   disabled?: boolean;
   lockedHint?: string | null;
@@ -226,7 +227,10 @@ export function MeetingContextPickers({
               className="w-full min-w-0 max-md:min-h-11"
               value={value.projectId}
               disabled={disabled}
-              onChange={(e) => onChange({ ...value, projectId: e.target.value })}
+              onChange={(e) => {
+                const next = e.target.value;
+                onChange((prev) => ({ ...prev, projectId: next }));
+              }}
               data-testid={`${idPrefix}-project`}
             >
               <NativeSelectOption value="">{t('record.context.projectNone')}</NativeSelectOption>
@@ -248,7 +252,10 @@ export function MeetingContextPickers({
               className="w-full min-w-0 max-md:min-h-11"
               value={value.partyId}
               disabled={disabled}
-              onChange={(e) => onChange({ ...value, partyId: e.target.value })}
+              onChange={(e) => {
+                const next = e.target.value;
+                onChange((prev) => ({ ...prev, partyId: next }));
+              }}
               data-testid={`${idPrefix}-party`}
             >
               <NativeSelectOption value="">{t('record.context.partyNone')}</NativeSelectOption>
@@ -270,7 +277,10 @@ export function MeetingContextPickers({
               className="w-full min-w-0 max-md:min-h-11"
               value={value.dealId}
               disabled={disabled}
-              onChange={(e) => onChange({ ...value, dealId: e.target.value })}
+              onChange={(e) => {
+                const next = e.target.value;
+                onChange((prev) => ({ ...prev, dealId: next }));
+              }}
               data-testid={`${idPrefix}-deal`}
             >
               <NativeSelectOption value="">{t('record.context.dealNone')}</NativeSelectOption>

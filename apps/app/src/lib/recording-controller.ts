@@ -41,6 +41,8 @@ export interface RecorderSnapshot {
   meetingId: string | null;
   // Only while a recording with video runs: the recorder screen shows it as a preview.
   stream: MediaStream | null;
+  // Pre-tagged Project/Customer/Deal kept for the locked context view if the user navigates away and returns mid-recording (#8913).
+  context?: { projectId: string; partyId: string; dealId: string } | null;
 }
 
 export interface StartInput {
@@ -124,7 +126,7 @@ type WakeLockApi = { request(type: 'screen'): Promise<{ release(): Promise<void>
 const requestWakeLock = async (): Promise<{ release(): Promise<void> } | null> =>
   (await (navigator as Navigator & { wakeLock?: WakeLockApi }).wakeLock?.request('screen').catch(() => null)) ?? null;
 
-const IDLE: RecorderSnapshot = { phase: 'idle', error: null, busyId: null, withVideo: false, slug: null, meetingId: null, stream: null };
+const IDLE: RecorderSnapshot = { phase: 'idle', error: null, busyId: null, withVideo: false, slug: null, meetingId: null, stream: null, context: null };
 // The longest a sign-out or an org switch waits for the recording to be saved; the copy stays on the device if the upload is still running.
 const SAVE_WAIT_MS = 60_000;
 const MAX_MS = MAX_MEETING_SECONDS * 1000;
@@ -267,7 +269,12 @@ export async function startRecording(input: StartInput): Promise<void> {
   const kind: RecordingKind = withVideo ? 'video' : 'audio';
   title = input.title.trim();
   abortStart = false;
-  patch({ phase: 'starting', error: null, withVideo, slug, meetingId: null });
+  const activeContext = {
+    projectId: input.projectId?.trim() ?? '',
+    partyId: input.partyId?.trim() ?? '',
+    dealId: input.dealId?.trim() ?? '',
+  };
+  patch({ phase: 'starting', error: null, withVideo, slug, meetingId: null, context: activeContext });
   const result = await prepareCapture<MediaStream, MediaRecorder>({
     openStore: async () => void (await store.list(scope)),
     getStream: () =>
@@ -356,7 +363,7 @@ export async function startRecording(input: StartInput): Promise<void> {
     createdFor = '';
   }
   if (result.status === 'aborted') {
-    patch({ phase: 'idle', slug: null, meetingId: null });
+    patch({ phase: 'idle', slug: null, meetingId: null, context: null });
     return;
   }
   if (result.status === 'failed') {
@@ -364,6 +371,7 @@ export async function startRecording(input: StartInput): Promise<void> {
       phase: 'idle',
       slug: null,
       meetingId: null,
+      context: null,
       error:
         result.reason === 'store'
           ? translate('record.unsupported')
@@ -417,7 +425,7 @@ export async function startRecording(input: StartInput): Promise<void> {
     linkedMeetingId = null;
     createdFor = '';
     releaseDevices(l, true);
-    patch({ phase: 'idle', slug: null, meetingId: null, error: errorMessage(err), stream: null });
+    patch({ phase: 'idle', slug: null, meetingId: null, error: errorMessage(err), stream: null, context: null });
   }
 }
 
@@ -516,7 +524,7 @@ export async function uploadRecording(store: ChunkStore, slug: string, meta: Rec
     if (justStopped && !quiet) toast(message, 'error');
     return false;
   } finally {
-    patch({ busyId: null, ...(justStopped ? { phase: 'idle' as const, slug: null, meetingId: null } : {}) });
+    patch({ busyId: null, ...(justStopped ? { phase: 'idle' as const, slug: null, meetingId: null, context: null } : {}) });
     if (justStopped) quiet = false;
   }
 }

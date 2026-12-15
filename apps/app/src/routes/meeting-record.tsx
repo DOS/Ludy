@@ -445,7 +445,9 @@ export function MeetingRecordPage() {
     partyId: normalizePrefillId(prefill.partyId),
     dealId: normalizePrefillId(prefill.dealId),
   }));
-  const contextData = useMeetingContextData(context);
+  const activePhase = phase === 'recording' || phase === 'paused' || phase === 'uploading' || phase === 'starting';
+  const displayedContext: MeetingContextValue = activePhase && recorder.context ? recorder.context : context;
+  const contextData = useMeetingContextData(displayedContext);
   const [withVideo, setWithVideo] = useState(false);
   // Off at every visit and never remembered: ticked for one recording only.
   const [liveNotes, setLiveNotes] = useState(false);
@@ -651,12 +653,12 @@ export function MeetingRecordPage() {
   }, [phase]);
   const startDisabled = blocker !== null || unsupported || phase !== 'idle';
   const uploadDisabled = blocker !== null || uploadAudioFile === null || uploadingFile || phase !== 'idle';
-  const selectedContext = meetingContextPayload(context, contextData);
+  const selectedContext = meetingContextPayload(displayedContext, contextData);
   const effectivePrefill: RecordPrefill = {
-    ...prefill,
-    ...(selectedContext.projectId ? { projectId: selectedContext.projectId } : {}),
-    ...(selectedContext.partyId ? { partyId: selectedContext.partyId } : {}),
-    ...(selectedContext.dealId ? { dealId: selectedContext.dealId } : {}),
+    ...(prefill.title !== undefined ? { title: prefill.title } : {}),
+    ...(prefill.calendarEventId !== undefined ? { calendarEventId: prefill.calendarEventId } : {}),
+    ...(prefill.agendaId !== undefined ? { agendaId: prefill.agendaId } : {}),
+    ...selectedContext,
   };
 
   return (
@@ -751,7 +753,7 @@ export function MeetingRecordPage() {
           </Card>
           <MeetingContextPickers
             idPrefix="record-context"
-            value={context}
+            value={displayedContext}
             onChange={setContext}
             data={contextData}
             disabled
