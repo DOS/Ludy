@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { checkCatchUp } from '../src/member-vy/meeting-catch-up.ts';
 import { digitRunsHeld, phonePiecesIn, repeatsContactDigits } from '../src/member-vy/meeting-grounding.ts';
 
-const catchUp = (input: { summary?: string; decisions: string[]; items: string[] }, texts: string[]) =>
+const catchUp = (input: Parameters<typeof checkCatchUp>[1], texts: string[]) =>
   checkCatchUp(JSON.stringify({ lines: texts.map((text) => ({ text, cite: { kind: 'decision', index: 1 } })) }), input).lines.map((line) => line.text);
 
 describe('a service number whose rest ends in zeros', () => {
