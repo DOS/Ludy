@@ -792,7 +792,7 @@ export interface RpcChannels {
   gitlab?: GitlabClient;
   bitbucket?: BitbucketClient;
   // Email E9 (#546) campaign AI writer; rides on channels so http.ts stays unchanged.
-  emailWriter?: Pick<EmailWriter, 'draft' | 'rewrite'> & Partial<Pick<EmailWriter, 'draftSequence'>>;
+  emailWriter?: Pick<EmailWriter, 'draft' | 'rewrite'> & Partial<Pick<EmailWriter, 'draftSequence' | 'suggestSignupFormCopy'>>;
 }
 
 function githubFailure(error: unknown): DomainError {
@@ -9033,6 +9033,65 @@ export function createRpcHandler(
         inEmail(context, (orgId, actor) => {
           const { idempotencyKey, ...rest } = input;
           return runtime.execute('email.signup_form.update', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      suggestSignupFormCopyWithAi: os.email.suggestSignupFormCopyWithAi.handler(({ context, input }) =>
+        inEmail(context, async (orgId, actor) => {
+          const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+          if (role !== 'owner' && role !== 'admin') {
+            throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới gợi ý nội dung biểu mẫu được');
+          }
+          const { topics } = await runtime.query<{ topics: Array<{ id: string; name: string; preferenceText: string; archivedAt: string | null }> }>(
+            'email.topic.list',
+            {},
+            { actor, orgId },
+          );
+          const topic = topics.find((tp) => tp.id === input.topicId && tp.archivedAt === null);
+          if (!topic) {
+            throw new DomainError('TOPIC_NOT_FOUND', 404, 'Chủ đề email không tồn tại hoặc đã lưu trữ');
+          }
+          const emailWriter = aiEnabled ? channels?.emailWriter : undefined;
+          if (!emailWriter?.suggestSignupFormCopy) {
+            throw new DomainError('AI_NOT_CONFIGURED', 503, 'Máy chủ chưa cấu hình AI (AI_BASE_URL, AI_MODEL)');
+          }
+          const ticket = emailDrafts.take(orgId, actor.userId);
+          if (!ticket.allowed) {
+            throw new DomainError(
+              'RATE_LIMITED',
+              429,
+              ticket.reason === 'busy'
+                ? 'Đang gợi ý nội dung biểu mẫu bằng AI, hãy đợi xong rồi thử lại'
+                : 'Đã gợi ý bằng AI nhiều lần trong phút này, hãy thử lại sau ít phút',
+              { retryAfterSeconds: ticket.retryAfterSeconds },
+            );
+          }
+          let result: Awaited<ReturnType<NonNullable<EmailWriter['suggestSignupFormCopy']>>>;
+          try {
+            result = await emailWriter.suggestSignupFormCopy({
+              topicName: topic.name,
+              preferenceText: topic.preferenceText,
+              goal: input.goal ?? null,
+              language: input.language,
+            });
+          } catch (error: unknown) {
+            refuseBudget(error);
+            console.error('[email-ai] signup form copy suggest failed', error instanceof Error ? error.name : typeof error);
+            throw new DomainError(
+              'AI_DRAFT_FAILED',
+              503,
+              `${COWORKERS.marketing} không gợi ý được nội dung biểu mẫu lúc này, hãy thử lại sau`,
+            );
+          } finally {
+            ticket.release();
+          }
+          if (result.kind !== 'draft') {
+            throw new DomainError(
+              'AI_DRAFT_EMPTY',
+              422,
+              `${COWORKERS.marketing} không gợi ý được tiêu đề phù hợp từ chủ đề này, hãy bổ sung mô tả ngắn`,
+            );
+          }
+          return result.draft;
         }),
       ),
       previewImport: os.email.previewImport.handler(({ context, input }) =>

@@ -9,6 +9,8 @@ import { ERASED_PARTY_NAME, batchCreateMailMessages, kernelManifest, mailAddress
 import {
   EMAIL_OPT_IN_TOKEN_TTL_DAYS,
   isMailAddress,
+  normalizeEmailEmbedOrigin,
+  normalizeEmailSignupRedirectUrl,
   tableWrite,
   zEmailConsentHistoryQuery,
   zEmailContactCreateCall,
@@ -898,6 +900,32 @@ export const emailSubscriptionChange = defineCommand({
 // ---------------------------------------------------------------------------
 // 3. Hosted signup forms (/-/f/<form>)
 // ---------------------------------------------------------------------------
+function normalizeOriginsInput(raw: readonly string[] | undefined): string[] {
+  if (!raw || raw.length === 0) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    const normalized = normalizeEmailEmbedOrigin(item);
+    if (!normalized) {
+      throw new DomainError('VALIDATION', 422, 'Tên miền nhúng phải ở dạng https://<domain> hợp lệ, không dùng ký tự * hoặc đường dẫn');
+    }
+    if (!seen.has(normalized)) {
+      seen.add(normalized);
+      out.push(normalized);
+    }
+  }
+  return out;
+}
+
+function normalizeRedirectInput(raw: string | null | undefined): string | null {
+  if (raw === undefined || raw === null) return null;
+  const normalized = normalizeEmailSignupRedirectUrl(raw);
+  if (!normalized) {
+    throw new DomainError('VALIDATION', 422, 'Liên kết chuyển hướng sau đăng ký phải là URL https:// hợp lệ');
+  }
+  return normalized;
+}
+
 async function fetchSignupForms(ctx: Pick<QueryContext, 'trx' | 'orgId'>): Promise<EmailSignupForm[]> {
   const rows = await ctx.trx
     .selectFrom('ludy_email.signup_form as sf')
@@ -913,6 +941,13 @@ async function fetchSignupForms(ctx: Pick<QueryContext, 'trx' | 'orgId'>): Promi
       'sf.consent_text_version',
       'sf.double_opt_in',
       'sf.enabled',
+      'sf.embed_enabled',
+      'sf.embed_allowed_origins',
+      'sf.button_label',
+      'sf.accent_preset',
+      'sf.collect_phone',
+      'sf.collect_company',
+      'sf.redirect_url',
       'sf.created_at',
       'sf.updated_at',
     ])
@@ -930,6 +965,13 @@ async function fetchSignupForms(ctx: Pick<QueryContext, 'trx' | 'orgId'>): Promi
     consentTextVersion: r.consent_text_version,
     doubleOptIn: r.double_opt_in,
     enabled: r.enabled,
+    embedEnabled: r.embed_enabled,
+    embedAllowedOrigins: [...r.embed_allowed_origins],
+    buttonLabel: r.button_label,
+    accentPreset: r.accent_preset,
+    collectPhone: r.collect_phone,
+    collectCompany: r.collect_company,
+    redirectUrl: r.redirect_url,
     createdAt: r.created_at.toISOString(),
     updatedAt: r.updated_at.toISOString(),
   }));
@@ -959,6 +1001,13 @@ export const emailSignupFormCreate = defineCommand({
       'consent_text_version',
       'double_opt_in',
       'enabled',
+      'embed_enabled',
+      'embed_allowed_origins',
+      'button_label',
+      'accent_preset',
+      'collect_phone',
+      'collect_company',
+      'redirect_url',
       'created_by',
       'updated_at',
     ]),
@@ -974,18 +1023,29 @@ export const emailSignupFormCreate = defineCommand({
       .executeTakeFirst();
     if (!topic) throw new DomainError('TOPIC_NOT_FOUND', 404, 'Chủ đề email không tồn tại hoặc đã lưu trữ');
 
+    const embedAllowedOrigins = normalizeOriginsInput(input.embedAllowedOrigins);
+    const redirectUrl = normalizeRedirectInput(input.redirectUrl);
+    const buttonLabel = input.buttonLabel === undefined || input.buttonLabel === null ? null : input.buttonLabel.trim() || null;
+
     const created = await ctx.trx
       .insertInto('ludy_email.signup_form')
       .values({
         org_id: ctx.orgId,
         slug: input.slug.trim(),
         title: input.title.trim(),
-        description: input.description?.trim() ?? null,
+        description: input.description?.trim() || null,
         topic_id: topic.id,
         consent_text: input.consentText.trim(),
         consent_text_version: input.consentTextVersion?.trim() || 'v1',
         double_opt_in: input.doubleOptIn ?? true,
         enabled: input.enabled ?? true,
+        embed_enabled: input.embedEnabled ?? false,
+        embed_allowed_origins: embedAllowedOrigins,
+        button_label: buttonLabel,
+        accent_preset: input.accentPreset ?? 'brand',
+        collect_phone: input.collectPhone ?? false,
+        collect_company: input.collectCompany ?? false,
+        redirect_url: redirectUrl,
         created_by: actorUserId,
         updated_at: ctx.now,
       })
@@ -997,7 +1057,13 @@ export const emailSignupFormCreate = defineCommand({
         }
         throw error;
       });
-    ctx.audit({ formId: created.id, slug: input.slug.trim(), doubleOptIn: input.doubleOptIn ?? true });
+    ctx.audit({
+      formId: created.id,
+      slug: input.slug.trim(),
+      doubleOptIn: input.doubleOptIn ?? true,
+      embedEnabled: input.embedEnabled ?? false,
+      embedOriginCount: embedAllowedOrigins.length,
+    });
     const forms = await fetchSignupForms(ctx);
     return forms.find((f) => f.id === created.id)!;
   },
@@ -1018,6 +1084,13 @@ export const emailSignupFormUpdate = defineCommand({
       'consent_text_version',
       'double_opt_in',
       'enabled',
+      'embed_enabled',
+      'embed_allowed_origins',
+      'button_label',
+      'accent_preset',
+      'collect_phone',
+      'collect_company',
+      'redirect_url',
       'updated_at',
     ]),
   ],
@@ -1062,15 +1135,29 @@ export const emailSignupFormUpdate = defineCommand({
       consent_text_version?: string;
       double_opt_in?: boolean;
       enabled?: boolean;
+      embed_enabled?: boolean;
+      embed_allowed_origins?: string[];
+      button_label?: string | null;
+      accent_preset?: 'brand' | 'neutral' | 'emerald' | 'amber';
+      collect_phone?: boolean;
+      collect_company?: boolean;
+      redirect_url?: string | null;
       updated_at: Date;
     } = { updated_at: ctx.now };
     if (input.title !== undefined) patch.title = input.title.trim();
-    if (input.description !== undefined) patch.description = input.description === null ? null : input.description.trim();
+    if (input.description !== undefined) patch.description = input.description === null ? null : input.description.trim() || null;
     if (input.topicId !== undefined) patch.topic_id = input.topicId;
     if (input.consentText !== undefined) patch.consent_text = input.consentText.trim();
     if (input.consentTextVersion !== undefined) patch.consent_text_version = input.consentTextVersion.trim();
     if (input.doubleOptIn !== undefined) patch.double_opt_in = input.doubleOptIn;
     if (input.enabled !== undefined) patch.enabled = input.enabled;
+    if (input.embedEnabled !== undefined) patch.embed_enabled = input.embedEnabled;
+    if (input.embedAllowedOrigins !== undefined) patch.embed_allowed_origins = normalizeOriginsInput(input.embedAllowedOrigins);
+    if (input.buttonLabel !== undefined) patch.button_label = input.buttonLabel === null ? null : input.buttonLabel.trim() || null;
+    if (input.accentPreset !== undefined) patch.accent_preset = input.accentPreset;
+    if (input.collectPhone !== undefined) patch.collect_phone = input.collectPhone;
+    if (input.collectCompany !== undefined) patch.collect_company = input.collectCompany;
+    if (input.redirectUrl !== undefined) patch.redirect_url = normalizeRedirectInput(input.redirectUrl);
 
     await ctx.trx
       .updateTable('ludy_email.signup_form')
@@ -1078,7 +1165,11 @@ export const emailSignupFormUpdate = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', existing.id)
       .execute();
-    ctx.audit({ formId: existing.id });
+    ctx.audit({
+      formId: existing.id,
+      ...(patch.embed_enabled !== undefined ? { embedEnabled: patch.embed_enabled } : {}),
+      ...(patch.embed_allowed_origins !== undefined ? { embedOriginCount: patch.embed_allowed_origins.length } : {}),
+    });
     const forms = await fetchSignupForms(ctx);
     return forms.find((f) => f.id === existing.id)!;
   },

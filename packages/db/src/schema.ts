@@ -1680,7 +1680,14 @@ export type EmailSubscriptionTable = Refine<
     status: EmailSubscriptionStatus;
   }
 >;
-export type EmailSignupFormTable = G.EmailSignupFormTable;
+export const EMAIL_SIGNUP_ACCENT_PRESETS = ['brand', 'neutral', 'emerald', 'amber'] as const;
+export type EmailSignupAccentPreset = (typeof EMAIL_SIGNUP_ACCENT_PRESETS)[number];
+export type EmailSignupFormTable = Refine<
+  G.EmailSignupFormTable,
+  {
+    accent_preset: ColumnType<EmailSignupAccentPreset, EmailSignupAccentPreset | undefined, EmailSignupAccentPreset>;
+  }
+>;
 export const EMAIL_TEMPLATE_KINDS = ['transactional', 'campaign'] as const;
 export type EmailTemplateKind = (typeof EMAIL_TEMPLATE_KINDS)[number];
 export const EMAIL_TEMPLATE_LOCALES = ['vi', 'en'] as const;

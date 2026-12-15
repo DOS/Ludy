@@ -38,23 +38,20 @@ import { EmailAudiencesPanel } from '../components/email-audiences-panel.tsx';
 import { EmailCampaignsPanel } from '../components/email-campaigns-panel.tsx';
 import { EmailMessagesPanel } from '../components/email-messages-panel.tsx';
 import { EmailSequencesPanel } from '../components/email-sequences-panel.tsx';
+import { EmailSignupFormsPanel, hostedSignupFormUrl } from '../components/email-signup-forms-panel.tsx';
 import { EmailTemplatesPanel } from '../components/email-templates-panel.tsx';
 import { CardSkeleton, DataTable, Empty, ErrorText, Field, PageHeader, focusFirstInvalid, useFieldErrors } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
-import { serverOrigin } from '../lib/api-base.ts';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { DEFAULT_EMAIL_TAB, EMAIL_TABS, parseEmailSearch, type EmailTab } from '../lib/email-search.ts';
 import { toast } from '../lib/toast.ts';
 import { TOUCH_BUTTON } from '../lib/touch.ts';
 
-export function hostedSignupFormUrl(slug: string, origin: string = serverOrigin()): string {
-  return `${origin}/-/f/${slug}`;
-}
+export { hostedSignupFormUrl };
 
 const refreshDomains = () => queryClient.invalidateQueries({ queryKey: orpc.email.domains.key() });
 const refreshTopics = () => queryClient.invalidateQueries({ queryKey: orpc.email.topics.key() });
 const refreshContacts = () => queryClient.invalidateQueries({ queryKey: orpc.email.contacts.key() });
-const refreshForms = () => queryClient.invalidateQueries({ queryKey: orpc.email.signupForms.key() });
 
 const STATUS_VARIANT = { pending: 'outline', verified: 'secondary', failing: 'destructive' } as const;
 const SUB_VARIANT: Record<EmailSubscriptionStatus, 'outline' | 'secondary' | 'destructive'> = {
@@ -714,12 +711,6 @@ function TopicsFormsTab({ canManage, topics, forms }: { canManage: boolean; topi
   const [isDefault, setIsDefault] = useState(false);
   const [newWelcomeTemplateId, setNewWelcomeTemplateId] = useState('');
 
-  const [slug, setSlug] = useState('');
-  const [formTitle, setFormTitle] = useState('');
-  const [formTopicId, setFormTopicId] = useState(topics.find((tp) => tp.archivedAt === null)?.id ?? '');
-  const [consentText, setConsentText] = useState('');
-  const [doubleOptIn, setDoubleOptIn] = useState(true);
-  const formTopicSelectId = useId();
   const createWelcomeSelectId = useId();
 
   const templatesQuery = useQuery({
@@ -733,12 +724,11 @@ function TopicsFormsTab({ canManage, topics, forms }: { canManage: boolean; topi
 
   const createTopic = useMutation(
     orpc.email.createTopic.mutationOptions({
-      onSuccess: async (created) => {
+      onSuccess: async () => {
         setTopicName('');
         setPreferenceText('');
         setIsDefault(false);
         setNewWelcomeTemplateId('');
-        if (!formTopicId) setFormTopicId(created.id);
         toast(t('topicAddedToast'));
         await refreshTopics();
       },
@@ -753,29 +743,6 @@ function TopicsFormsTab({ canManage, topics, forms }: { canManage: boolean; topi
       },
     }),
   );
-
-  const createForm = useMutation(
-    orpc.email.createSignupForm.mutationOptions({
-      onSuccess: async () => {
-        setSlug('');
-        setFormTitle('');
-        setConsentText('');
-        setDoubleOptIn(true);
-        toast(t('formAddedToast'));
-        await refreshForms();
-      },
-    }),
-  );
-
-  const updateForm = useMutation(
-    orpc.email.updateSignupForm.mutationOptions({
-      onSuccess: async () => {
-        await refreshForms();
-      },
-    }),
-  );
-
-  const activeTopics = topics.filter((tp) => tp.archivedAt === null);
 
   return (
     <div className="space-y-6">
@@ -905,110 +872,7 @@ function TopicsFormsTab({ canManage, topics, forms }: { canManage: boolean; topi
         </div>
       )}
 
-      {canManage && activeTopics.length > 0 && (
-        <Card padding="md">
-          <form
-            className="space-y-3"
-            onSubmit={(e) => {
-              e.preventDefault();
-              const topicId = formTopicId || activeTopics[0]!.id;
-              if (!slug.trim() || !formTitle.trim() || !consentText.trim()) return;
-              createForm.mutate({
-                slug: slug.trim(),
-                title: formTitle.trim(),
-                topicId,
-                consentText: consentText.trim(),
-                doubleOptIn,
-                enabled: true,
-                idempotencyKey: crypto.randomUUID(),
-              });
-            }}
-          >
-            <h2 className="text-sm font-medium text-muted-foreground">{t('formAddTitle')}</h2>
-            <div className="grid gap-3 sm:grid-cols-3">
-              <Field label={t('formSlug')}>
-                {(control) => <Input {...control} maxLength={60} required placeholder="ban-tin-thang" value={slug} onChange={(e) => setSlug(e.target.value)} />}
-              </Field>
-              <Field label={t('formTitle')}>
-                {(control) => <Input {...control} maxLength={120} required value={formTitle} onChange={(e) => setFormTitle(e.target.value)} />}
-              </Field>
-              <div className="space-y-1.5">
-                <label htmlFor={formTopicSelectId} className="block text-sm font-medium text-foreground">
-                  {t('formTopic')}
-                </label>
-                <NativeSelect id={formTopicSelectId} className="w-full" value={formTopicId || activeTopics[0]?.id || ''} onChange={(e) => setFormTopicId(e.target.value)}>
-                  {activeTopics.map((tp) => (
-                    <NativeSelectOption key={tp.id} value={tp.id}>
-                      {tp.name}
-                    </NativeSelectOption>
-                  ))}
-                </NativeSelect>
-              </div>
-            </div>
-            <Field label={t('formConsentText')}>
-              {(control) => <Textarea {...control} maxLength={1000} required rows={2} value={consentText} onChange={(e) => setConsentText(e.target.value)} />}
-            </Field>
-            <label className="inline-flex min-h-[44px] items-center gap-2 text-sm text-foreground cursor-pointer">
-              <Checkbox checked={doubleOptIn} onCheckedChange={(checked) => setDoubleOptIn(checked === true)} />
-              <span>{t('formDoi')}</span>
-            </label>
-            <div className="flex flex-wrap items-center gap-3">
-              <Button type="submit" className={TOUCH_BUTTON} disabled={createForm.isPending || !slug.trim() || !formTitle.trim() || !consentText.trim()}>
-                {t('formAdd')}
-              </Button>
-              {createForm.error && <ErrorText>{errorMessage(createForm.error)}</ErrorText>}
-            </div>
-          </form>
-        </Card>
-      )}
-
-      {forms.length === 0 ? (
-        <p className="text-sm text-muted-foreground">{t('formsEmpty')}</p>
-      ) : (
-        <div className="space-y-3">
-          {forms.map((form) => {
-            const path = `/-/f/${form.slug}`;
-            return (
-              <Card key={form.id} padding="md" className="space-y-2" data-testid="email-signup-form-card">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h3 className="font-medium text-foreground">{form.title}</h3>
-                    <Badge variant={form.enabled ? 'secondary' : 'outline'}>{form.enabled ? t('formEnabledBadge') : t('formDisabledBadge')}</Badge>
-                    <Badge variant="outline">{form.doubleOptIn ? t('formDoiBadge') : t('formSingleBadge')}</Badge>
-                    <span className="text-xs text-muted-foreground">{form.topicName}</span>
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    <Button
-                      type="button"
-                      variant="outline"
-                      className={TOUCH_BUTTON}
-                      onClick={() => {
-                        void navigator.clipboard?.writeText(hostedSignupFormUrl(form.slug));
-                        toast(t('formCopiedToast'));
-                      }}
-                    >
-                      {t('formCopyUrl')}
-                    </Button>
-                    {canManage && (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        className={TOUCH_BUTTON}
-                        disabled={updateForm.isPending}
-                        onClick={() => updateForm.mutate({ id: form.id, enabled: !form.enabled, idempotencyKey: crypto.randomUUID() })}
-                      >
-                        {form.enabled ? t('formToggleDisable') : t('formToggleEnable')}
-                      </Button>
-                    )}
-                  </div>
-                </div>
-                <p className="text-xs font-mono text-muted-foreground">{t('formPublicUrl', { path })}</p>
-                <p className="text-sm text-muted-foreground">{form.consentText}</p>
-              </Card>
-            );
-          })}
-        </div>
-      )}
+      <EmailSignupFormsPanel canManage={canManage} topics={topics} forms={forms} />
     </div>
   );
 }

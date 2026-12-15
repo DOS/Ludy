@@ -64,7 +64,12 @@ export const emailManifest = defineModule({
         'org_id', 'id', 'sequence_id', 'step_order', 'delay_hours', 'locale',
         'subject', 'preheader', 'blocks', 'content_hash', 'created_at', 'updated_at',
       ]),
-      signup_form: columns(['org_id', 'id', 'slug', 'title', 'description', 'topic_id', 'consent_text', 'consent_text_version', 'double_opt_in', 'enabled', 'created_by', 'created_at', 'updated_at']),
+      signup_form: columns([
+        'org_id', 'id', 'slug', 'title', 'description', 'topic_id', 'consent_text', 'consent_text_version',
+        'double_opt_in', 'enabled', 'created_by', 'created_at', 'updated_at',
+        'embed_enabled', 'embed_allowed_origins', 'button_label', 'accent_preset',
+        'collect_phone', 'collect_company', 'redirect_url',
+      ]),
       // Derived current subscription status per (contact_point, topic), pointing to latest consent_event, plus mutable PDPL-erasable operator_note.
       subscription: columns(['org_id', 'id', 'contact_point_id', 'topic_id', 'status', 'latest_event_id', 'created_at', 'updated_at', 'welcome_sent_at'], { operator_note: 'pii' }),
       template: columns([
