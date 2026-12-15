@@ -20,17 +20,19 @@ function hasEmail(token: string): boolean {
 }
 // A date written with dashes or dots (2026-12-08, 08-12-2026, 08.12.2026) is a run of digits and separators too, but it is no way to reach anyone (#7667): a month of 1 to 12 and a day of 1 to 31, the year of four digits first
 // or last. A longer run that only holds a date among other digits is not one.
+// A pair of years joined by a dash (2026-2027, 2026 - 2027) is no way to reach anyone either (#8958).
+const YEAR_RANGE = /^(?:19|20)\d{2} ?- ?(?:19|20)\d{2}$/;
 function isDateRun(run: string): boolean {
   const ymd = /^(\d{4})[-./](\d{1,2})[-./](\d{1,2})$/.exec(run);
   const dmy = /^(\d{1,2})[-./](\d{1,2})[-./](\d{4})$/.exec(run);
   const month = Number(ymd ? ymd[2] : dmy ? dmy[2] : 0);
   const day = Number(ymd ? ymd[3] : dmy ? dmy[1] : 0);
-  return (ymd !== null || dmy !== null) && month >= 1 && month <= 12 && day >= 1 && day <= 31;
+  return ((ymd !== null || dmy !== null) && month >= 1 && month <= 12 && day >= 1 && day <= 31) || YEAR_RANGE.test(run);
 }
 // An amount of money is a long run of digits too, but it is no way to reach anyone (#8894). The rule (PO decisions after the four security reviews of #8898), applied to a run of digits and its separators, D being the
 // number of its digits:
 // - never an amount: a run with a phone context in front of it. The look-back skips every character that is no letter, no digit and no currency mark ($, €; spaces, no-break and zero-width characters and punctuation of
-//   any kind, so + ( [ { < : ; , / and their full-width forms after normalising), and the run is a phone when it lands on a '+', on the word tel (any case), or on a standalone digit run of 2 to 4 digits that is 84 or
+//   any kind, so + ( [ { < : ; , / and their full-width forms after normalising), and the run is a phone when it lands on a '+', on a word that names a phone (tel, sđt, sdt, đt, phone, hotline, any case), or on a standalone digit run of 2 to 4 digits that is 84 or
 //   starts with 0 (a country or area code: 84, 028, 024), or that is a bracketed 2 or 3 digit code in front of a landline-shaped run of 7 or 8 digits not ending in 000 ((28) 38.221.234); and a run that starts with 0 or
 //   is not shaped like an amount (plain digits, or one to three digits and then groups of exactly three split by dots or single spaces);
 // - a run written with both dots and spaces is never an amount (a real amount has one kind of separator, and cutting such a run into small pieces would let a phone number through);
@@ -43,6 +45,7 @@ function isDateRun(run: string): boolean {
 const CURRENCY_AFTER = /^ {0,2}(?:đ|₫|vnd|vnđ|đồng|dong|usd|eur|\$|€)(?![\p{L}\p{N}])/iu;
 const AMOUNT_SHAPE = /^(?:[1-9]\d*|[1-9]\d{0,2}(?:[. ]\d{3})+)$/;
 const WORD_CHAR = /^[\p{L}$€]$/u;
+const PHONE_WORDS: ReadonlySet<string> = new Set(['tel', 'sđt', 'sdt', 'đt', 'phone', 'hotline']);
 const isDigitChar = (c: string | undefined): boolean => c !== undefined && c >= '0' && c <= '9';
 const isOpeningBracket = (c: string | undefined): boolean => c === '(' || c === '[' || c === '{' || c === '<';
 // The phone context in front of a run (a + sign, the word tel, a country or area code), however much punctuation and white space lies between them and the run. One pass back from the run, stopping at the first letter,
@@ -68,8 +71,10 @@ function phoneContextBefore(text: string, start: number, digits: string): boolea
     if (code === '84' || code.startsWith('0')) return true;
     return code.length <= 3 && isOpeningBracket(before) && digits.length >= 7 && digits.length <= 8 && !digits.endsWith('000');
   }
-  // The word tel in any case, as a word of its own (hotel is no phone sign).
-  return i >= 2 && /^tel$/i.test(text.slice(i - 2, i + 1)) && (i < 3 || !/\p{L}/u.test(text[i - 3] as string));
+  // A word that names a phone number (tel, sđt, đt, phone, hotline) in any case, as a word of its own (hotel is no phone sign).
+  let j = i;
+  while (j >= 0 && i - j < 8 && /^\p{L}$/u.test(text[j] as string)) j -= 1;
+  return PHONE_WORDS.has(text.slice(j + 1, i + 1).toLowerCase()) && (j < 0 || !/^\p{L}$/u.test(text[j] as string));
 }
 function isAmountRun(text: string, start: number, last: number): boolean {
   const run = text.slice(start, last + 1);
@@ -84,20 +89,23 @@ function isAmountRun(text: string, start: number, last: number): boolean {
   if (digits.length >= 7) return dotted ? currency || digits.endsWith('000') : currency && digits.endsWith('000');
   return dotted || currency;
 }
-// A phone-like run: digits with spaces, dots and dashes between them, nine characters or more from the first digit to the last, and neither a date nor an amount.
+// A phone-like run: digits with spaces, dots and dashes between them, nine characters or more from the first digit to the last and at least seven digits, and neither a date nor an amount.
 function hasPhone(text: string): boolean {
   let start = -1;
   let last = -1;
+  let digits = 0;
   for (let i = 0; i <= text.length; i += 1) {
     const c = i < text.length ? (text[i] as string) : '';
     const digit = c >= '0' && c <= '9';
     if (digit) {
       if (start < 0) start = i;
       last = i;
+      digits += 1;
     } else if (!(c === ' ' || c === '\t' || c === '\n' || c === '.' || c === '-')) {
-      if (start >= 0 && last - start + 1 >= 9 && !isDateRun(text.slice(start, last + 1)) && !isAmountRun(text, start, last)) return true;
+      if (start >= 0 && last - start + 1 >= 9 && digits >= 7 && !isDateRun(text.slice(start, last + 1)) && !isAmountRun(text, start, last)) return true;
       start = -1;
       last = -1;
+      digits = 0;
     }
   }
   return false;
@@ -106,13 +114,18 @@ function hasPhone(text: string): boolean {
 // every other white space a plain space, the dashes of typography (en and em dash, the minus sign) a plain dash, and the brackets of an area or country code written before a number, (090) 1234567, [028] 38221234 or
 // (+84) 901234567, taken off so the code joins the digits. Only a code that starts with 0 or is 84 counts, so a bracketed year or a count such as (2026) or (1000) stays as it is.
 const BRACKETED_CODE = /[([](\+?84|0\d{1,3})[)\]][ ]?/gu;
+// (#8958) Characters that print as nothing are dropped too: every default-ignorable code point (the combining grapheme joiner, variation selectors, the Hangul fillers, the tag characters) next to the format characters; the
+// braille blank counts as a space. A comma, slash, underscore, middle dot, ideographic full stop or bracket between two digits joins the groups of a number the way a dot does (0901,234,567 and 090)1234567 read as
+// 0901.234.567 and 090.1234567), while a bracket before a space such as (1000) 200000 stays as it is. The rule then judges the dotted form: 1,500,000đ is still an amount, 12/2026 and 5/3 are too short.
+const SEPARATOR_BETWEEN_DIGITS = /(?<=\d)[,/_\u00b7\u30fb\u3002()[\]{}<>](?=\d)/gu;
 export function normaliseContactText(text: string): string {
   return text
     .normalize('NFKC')
-    .replace(/\p{Cf}/gu, '')
-    .replace(/\s/gu, ' ')
+    .replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, '')
+    .replace(/[\s\u2800]/gu, ' ')
     .replace(/[\u2010-\u2015\u2212]/gu, '-')
-    .replace(BRACKETED_CODE, (_whole: string, code: string) => `${code === '84' ? '+84' : code} `);
+    .replace(BRACKETED_CODE, (_whole: string, code: string) => `${code === '84' ? '+84' : code} `)
+    .replace(SEPARATOR_BETWEEN_DIGITS, '.');
 }
 function scan(text: string): boolean {
   const lower = text.toLowerCase();

@@ -258,6 +258,75 @@ describe('holdsContactDetail', () => {
   });
 });
 
+// The gaps found by the round-5 security review of #8898 (#8958).
+describe('holdsContactDetail: separators, invisible characters and phone words (#8958)', () => {
+  it('finds a phone number whose groups are joined by a comma, slash, underscore, middle dot, ideographic full stop or bracket', () => {
+    for (const title of [
+      'Gọi 0901,234,567',
+      'Gọi 0901/234/567',
+      'Gọi 0901_234_567',
+      'Gọi 0901\u00b7234\u00b7567',
+      'Gọi 0901\u3002234\u3002567',
+      'Gọi 090)1234567',
+      'Gọi 090(1234567',
+      'Gọi 0901\uff0c234\uff0c567',
+      'Gọi 0901\uff0f234\uff0f567',
+      'Gọi +84 28/38.221.234đ',
+    ]) {
+      expect(holdsContactDetail(title), title).toBe(true);
+    }
+  });
+
+  it('finds a phone number split by characters that print as nothing but are no format character', () => {
+    for (const title of [
+      'Gọi 0901\u034f234\u034f567',
+      'Gọi 0901\ufe00234\ufe0f567',
+      'Gọi 0901\u17b4234567',
+      'Gọi 0901\u180b234567',
+      'Gọi 0901\u{e0100}234567',
+      'Gọi 0901\u2800234567',
+      'Gọi 0901\u3164234567',
+      'Gọi 0901\u115f234567',
+    ]) {
+      expect(holdsContactDetail(title), title).toBe(true);
+    }
+  });
+
+  it('reads a landline behind a word that names a phone number: sđt, sdt, đt, phone, hotline and tel in any case', () => {
+    for (const title of ['Gọi SĐT: 38.221.234đ', 'Gọi sdt 38.221.234đ', 'Gọi đt: 38.221.234đ', 'Gọi Phone: 38.221.234đ', 'Gọi HOTLINE 38.221.234đ', 'Gọi TEL:38.221.234đ', 'Gọi (0236) 3.822.123đ']) {
+      expect(holdsContactDetail(title), title).toBe(true);
+    }
+  });
+
+  it('keeps amounts, short numbers, dates and year ranges unflagged however they are joined', () => {
+    for (const title of [
+      'Báo giá 1,500,000đ',
+      'Báo giá 1,500,000',
+      'Chi 1,500,000,000đ',
+      'Báo giá 250,000,000 VND',
+      'Hết hạn 12/2026',
+      'Chia 5/3',
+      'Mục 1,2,3,4,5',
+      'Từ 10/12/2026 đến 15/12/2026',
+      'Năm 2026-2027',
+      'Năm 2026 - 2027',
+      'Năm học 2026\u20132027',
+      'Khách sạn hotel 1.500.000đ',
+      'Phone hay hotline đều tốt',
+      'Báo giá (28) 38.221.000',
+      'Khoản (1000) 200000',
+    ]) {
+      expect(holdsContactDetail(title), title).toBe(false);
+    }
+  });
+
+  it('stays linear on long runs of the new separators and invisible characters', () => {
+    const started = Date.now();
+    for (const text of ['1,'.repeat(5000), '1/'.repeat(5000), '\u034f'.repeat(50_000) + '1', '1\u2800'.repeat(20_000), 's'.repeat(50_000) + ' 1.500.000']) holdsContactDetail(text);
+    expect(Date.now() - started).toBeLessThan(2000);
+  });
+});
+
 describe('normaliseContactText', () => {
   it('says the text the way the renderers print it', () => {
     expect(normaliseContactText('０９０\u200b1234567')).toBe('0901234567');
@@ -269,5 +338,10 @@ describe('normaliseContactText', () => {
     expect(normaliseContactText('(1000) 200000')).toBe('(1000) 200000');
     expect(normaliseContactText('[028] 38221234')).toBe('028 38221234');
     expect(normaliseContactText('0901\u2013234\u2212567')).toBe('0901-234-567');
+    expect(normaliseContactText('0901,234,567')).toBe('0901.234.567');
+    expect(normaliseContactText('090)1234567')).toBe('090.1234567');
+    expect(normaliseContactText('0901\u034f234\u2800567')).toBe('0901234 567');
+    expect(normaliseContactText('1,500,000đ')).toBe('1.500.000đ');
+    expect(normaliseContactText('12/2026 và 5/3')).toBe('12.2026 và 5.3');
   });
 });
