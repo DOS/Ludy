@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// English copy of the Ludy eSign page (/en/esign), in the shape of esign-vi.ts.
-// Example company names stay Vietnamese only where allowed in test/vietnamese.ts.
+// English Ludy eSign copy (/en/esign), matching esign-vi.ts. Example data.
 import type { EsignCopy } from './esign-vi';
 import { N } from './roster';
 
@@ -8,8 +7,7 @@ export const esignEn: EsignCopy = {
   appName: 'Ludy eSign',
   meta: {
     title: 'Ludy eSign: sign via Zalo & QR, collect VietQR deposits',
-    description:
-      'Sign PDF and Word (.docx) contracts on any phone via Zalo or counter QR, collect 36-bank VietQR deposits, check clauses with AI and export ZIPs.',
+    description: 'Sign PDF/Word on any phone via Zalo or QR, 3-pane Prepare Studio, 36-bank VietQR deposits, AI checks & ZIP.',
   },
   ogTitle: 'Sign via Zalo & QR. Get paid on the spot.',
   crumbLabel: 'Breadcrumb',
@@ -18,7 +16,7 @@ export const esignEn: EsignCopy = {
     lead: `Send PDF or Word docs, sign on any phone and collect 36-bank VietQR deposits. ${N.gm} checks clauses; you approve.`,
     primary: 'Start free trial',
     secondary: 'Self-host for free',
-    note: 'Start free on Ludy Cloud, or self-host open-source AGPL-3.0.',
+    note: 'Start free on Ludy Cloud or self-host AGPL-3.0.',
   },
   how: {
     title: 'Four steps to a sealed contract',
@@ -95,14 +93,8 @@ export const esignEn: EsignCopy = {
     lead: 'Items awaiting partner credentials or legal sign-off.',
     label: 'Coming soon',
     items: [
-      {
-        title: 'Live Public CA signing (VNPT, Viettel, MISA, PAdES-LTV)',
-        body: 'Offline Sandbox PAdES-LTV testing ships today. Live CA activation awaits partner credentials.',
-      },
-      {
-        title: 'Decree 337/2025 labor eContract reporting & VNeID',
-        body: 'HR contracts enforce strict access isolation. Ministry sync and VNeID await legal sign-off.',
-      },
+      { title: 'Live Public CA signing (VNPT, Viettel, MISA, PAdES-LTV)', body: 'Offline Sandbox PAdES-LTV ships today. Live CA awaits partner credentials.' },
+      { title: 'Decree 337/2025 labor eContract reporting & VNeID', body: 'HR contracts isolate access. Ministry sync and VNeID await legal sign-off.' },
     ],
   },
   coworker: {
@@ -123,7 +115,7 @@ export const esignEn: EsignCopy = {
   },
   audience: {
     title: 'Who Ludy eSign is for',
-    lead: 'Simple for solo founders, connected across teams or ready to self-host.',
+    lead: 'Calm 4-tier Home & sidebar shortcuts for solo founders, teams or self-hosters.',
     items: [
       { title: 'Solo founders & small businesses', body: '9 SME templates, offline printable A5/A4/2-up/4-up QR standees, obligation task reminders & VietQR.' },
       { title: 'Sales, project, finance & HR teams', body: 'Combined multi-installment invoice, completion & speed analytics by staff/template (UTF-8 CSV).' },
@@ -133,41 +125,25 @@ export const esignEn: EsignCopy = {
   faq: {
     title: 'Questions about Ludy eSign',
     items: [
-      {
-        q: 'What legal standing do Ludy eSign signatures have today?',
-        a: 'Electronic signatures with SHA-256, zero-login QR or PDF verification under Law 20/2023/QH15. Live public CA (PAdES-LTV) awaits partner activation.',
-      },
-      {
-        q: 'Do signers via Zalo or counter QR need an account?',
-        a: 'No. Zalo (PIN) or zero-login customer status portal; sign with VI/EN switch, compact reader (font size & accent-free search), pre-sign review & preview download.',
-      },
-      {
-        q: 'Does everything keep working when AI is switched off?',
-        a: 'Yes: scheduled sends re-check content & pre-send approval, fast multi-page PDF, VND approval threshold rules, 1-click handover ZIP & Zalo/email handoff copy.',
-      },
-      {
-        q: 'Does post-sign VietQR hold funds or block signing?',
-        a: 'No. Funds go straight to you and QR never blocks signing; teams get Auto VietQR installment reminders, overdue aging queue & 1-tap Zalo/SMS copy.',
-      },
+      { q: 'What legal standing do Ludy eSign signatures have today?', a: 'Electronic signatures with SHA-256, zero-login QR or PDF verification under Law 20/2023/QH15. Live public CA (PAdES-LTV) awaits partner activation.' },
+      { q: 'Do signers via Zalo or counter QR need an account?', a: 'No. Zalo (PIN) or zero-login customer status portal; sign with VI/EN switch, compact reader (font size & accent-free search), pre-sign review & preview download.' },
+      { q: 'Does everything keep working when AI is switched off?', a: 'Yes: scheduled sends re-check content & pre-send approval, fast multi-page PDF, VND approval threshold rules, 1-click handover ZIP & Zalo/email handoff copy.' },
+      { q: 'Does post-sign VietQR hold funds or block signing?', a: 'No. Funds go straight to you and QR never blocks signing; teams get Auto VietQR installment reminders, overdue aging queue & 1-tap Zalo/SMS copy.' },
     ],
   },
   cta: {
     title: 'Sign contracts faster and collect deposits',
-    body: 'Start a free Ludy Cloud trial in a minute, or self-host open source with Docker Compose.',
+    body: 'Try Ludy Cloud free, or self-host open source with Docker Compose.',
     primary: 'Start free trial',
     secondary: 'See how to self-host',
   },
   fragments: {
     sample: 'Example data',
     hero: {
-      label: 'Interactive Ludy eSign demo: sign, red stamp, counter QR ID and clause check',
+      label: 'Interactive Ludy eSign demo: sign, stamp, counter QR ID & clause check',
       tablistLabel: 'Ludy eSign workflow views',
       docTitle: 'Gạo Sạch Mekong · Q4/2026',
-      tabs: [
-        { id: 'sign', label: 'Sign & Stamp' },
-        { id: 'qr', label: 'Counter QR & ID' },
-        { id: 'vy', label: `${N.gm} Clause Check` },
-      ],
+      tabs: [{ id: 'sign', label: 'Sign & Stamp' }, { id: 'qr', label: 'Counter QR & ID' }, { id: 'vy', label: `${N.gm} Clause Check` }],
       sign: {
         statusPending: 'Ready to sign',
         statusSealed: 'Sealed · SHA-256',
@@ -208,7 +184,7 @@ export const esignEn: EsignCopy = {
     },
     templatesAndDrafting: {
       title: 'Word (.docx) → PDF A4, Variants & Dry-run',
-      sub: '1-click template variant clone (keeps multi-doc .docx merge vars, roles & conditional/formula fields without touching live direct/hub links) · Preview as Signer/Approver/CC on desktop & 375 px phone (VI/EN): test conditional fields, decimal formulas/pricing & VietQR cards in-browser',
+      sub: '1-click template variant clone (keeps multi-doc .docx merge vars, roles & conditional/formula fields without touching live direct/hub links) · Preview as Signer/Approver/CC on desktop & 375 px phone (VI/EN): test conditional fields, decimal formulas/pricing & VietQR cards in-browser · Full-screen 3-pane Prepare Studio (drag-drop on PDF, Undo/Redo, snapping & page thumbnails) for drafts & templates (role-colored tiles, 1-click Preview, AI-off parity) · 2-step setup & 1-click Self-Sign',
       docxCode: '.docx',
       pdfCode: 'PDF A4',
       vatCode: 'VAT 10%',
@@ -218,7 +194,7 @@ export const esignEn: EsignCopy = {
     },
     handoffs: {
       title: 'Zalo OA & 36-bank VietQR',
-      sub: 'VN hours (.ics) · custom Zalo/Email reminder templates · signer progress auto-pause',
+      sub: 'VN hours (.ics) · custom Zalo/Email reminder templates · signer progress auto-pause · Calm sent-envelope detail: visual signer timeline, deadline badge & 1-tap Zalo remind, copy link, extend expiry, download PDF & evidence bundle',
       zaloHeader: 'Zalo OA · Gạo Sạch Mekong',
       zaloLive: 'Active',
       zaloCardTitle: 'Q4/2026 packaging contract',
@@ -230,7 +206,7 @@ export const esignEn: EsignCopy = {
     },
     ceremony: {
       title: 'Printed QR standees & 5-min kiosk',
-      sub: 'Printable A5/A4/2-up/4-up links · Screen QR rotates 5 min',
+      sub: 'Printable A5/A4/2-up/4-up links · Screen QR rotates 5 min · Polished mobile ceremony: 44 px touch targets & safe-area dock',
       qrBadge: 'Scan QR',
       qrUrl: 'qr.ludy.vn/quay',
       cccdLabel: 'CCCD',
@@ -256,17 +232,13 @@ export const esignEn: EsignCopy = {
       title: 'Webhooks, REST API & MCP',
       sub: 'Org-isolated & scoped',
       hubLabel: 'Ludy eSign',
-      nodes: [
-        { code: 'Webhook', meta: 'HMAC-SHA256' },
-        { code: 'REST API', meta: 'sign:read' },
-        { code: 'MCP', meta: 'ludy.read' },
-      ],
+      nodes: [{ code: 'Webhook', meta: 'HMAC-SHA256' }, { code: 'REST API', meta: 'sign:read' }, { code: 'MCP', meta: 'ludy.read' }],
     },
   },
   comparison: {
     title: 'Ludy eSign vs. Documenso, DocuSign & MISA',
-    lead: 'Side-by-side comparison of everyday capabilities for SMEs in Vietnam.',
-    caption: '9 capabilities across Ludy eSign, Documenso, DocuSign and MISA AMIS WeSign.',
+    lead: 'Side-by-side comparison of everyday capabilities for Vietnam SMEs.',
+    caption: '9 capabilities: Ludy eSign, Documenso, DocuSign & MISA AMIS WeSign.',
     capabilityLabel: 'Capability',
     vendors: [
       { key: 'ludy', name: 'Ludy eSign', tag: 'AGPL self-host' },
@@ -285,6 +257,6 @@ export const esignEn: EsignCopy = {
       { id: 'renewal-addendum-chain', label: 'Renewal & Deposit Radar + redlines', values: ['Radar, old-vs-new terms diff, speed CSV & addendum', 'Standalone envelopes, no diff', 'Renewals on upper IAM tiers', 'Addendum templates, no diff'] },
       { id: 'audit-dossier-zip', label: 'Contract Vault, QR verify & Audit ZIP', values: ['1-click Q1-Q4 folders, bulk CSV, paper Vault & QR', 'Title search & single PDF', 'AI search & bulk upper tiers', 'Status lookup in AMIS'] },
     ],
-    note: 'Comparison reflects live Ludy eSign capabilities and public vendor docs as of December 2026. Live public CA stays under Coming soon.',
+    note: 'Live Ludy eSign & public vendor docs (Dec 2026). Live CA stays under Coming soon.',
   },
 };

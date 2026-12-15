@@ -33,6 +33,7 @@ import { MinutesLinkPanel } from './minutes-link.tsx';
 import { MeetingHrAttachPanel } from './meeting-hr-attach.tsx';
 import { MeetingTranslation } from './meeting-translation.tsx';
 import { MeetingCatchUp } from './meeting-catch-up.tsx';
+import { MeetingChatRecap } from './meeting-chat-recap.tsx';
 import { MeetingNotesMinutes } from './meeting-notes-minutes.tsx';
 import { MinutesVersionPublisher, MinutesVersionSwitch } from './meeting-minutes-version.tsx';
 import { kernelErrorMessage } from '../lib/kernel-errors.ts';
@@ -1227,6 +1228,8 @@ export function MeetingResults({
             {isRecorder && <MinutesVersionPublisher meetingId={meetingId} original={publishedOriginal} />}
           </section>
         )}
+        {/* "Tóm tắt cho nhóm chat" (#8896): the recap of the published decisions and items to copy, for every reader of the minutes (the recorder too); the card hides itself when there is nothing to recap. */}
+        {published !== null && <MeetingChatRecap key={`chat-recap-${meetingId}-${effectiveRedactedEpoch}`} meetingId={meetingId} />}
         {!isRecorder && published !== null && <MeetingCatchUp key={`catch-up-${meetingId}-${effectiveRedactedEpoch}`} meetingId={meetingId} />}
         {canSaveAsNote && (
           <SaveSummaryAsNote

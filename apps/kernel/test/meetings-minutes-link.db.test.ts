@@ -188,6 +188,22 @@ suite('the minutes link for people outside the org (#4822)', () => {
     expect((await view((await makeLink(plain)).token))?.leftOut).toBe(0);
   });
 
+  it('leaves out an item whose title hides a phone number behind a zero-width character, a bracket or full-width digits, and keeps an amount (#8894)', async () => {
+    await setSwitch(true);
+    const id = await published('Họp số điện thoại ẩn');
+    // The recorder's own command sets the stored flag the public page goes by; the items are then moved to published without publishing the draft item of the seed.
+    const titles = ['Gọi anh Nam 090\u200b1234567', 'Gọi chị Lan (090) 1234567', 'Gọi ０９０１２３４５６７', 'Báo giá 1.500.000.000đ'];
+    for (const title of titles) {
+      await exec('rec', 'meetings.action_item.create', { meetingId: id, title, who: '', whoUserId: null, when: '', whenDate: null, transcriptSeconds: null });
+    }
+    await sqlAdmin(`UPDATE ludy_meetings.action_item SET stage = 'published' WHERE org_id = $1 AND meeting_id = $2 AND title = ANY($3::text[])`, [orgId, id, titles]);
+    const page = await view((await makeLink(id)).token);
+    expect(page?.actionItems.map((i) => i.text).sort()).toEqual(['Báo giá 1.500.000.000đ', 'Gửi báo giá']);
+    expect(page?.leftOut).toBe(3);
+    const text = JSON.stringify(page);
+    for (const secret of ['1234567', '０９０', 'anh Nam', 'chị Lan']) expect(text, secret).not.toContain(secret);
+  });
+
   it('does not send the due words of an action item that hold a phone number, an email or a link, and still sends a plain one (#8881)', async () => {
     await setSwitch(true);
     const id = await published('Họp có hạn ghi tay');

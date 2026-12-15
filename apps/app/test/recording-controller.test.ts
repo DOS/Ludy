@@ -9,11 +9,12 @@ import type { ChunkStore, RecordingMeta } from '@ludy/meeting-recorder';
 const api = vi.hoisted(() => ({
   create: vi.fn(async (..._args: unknown[]) => ({ meetingId: 'm1' })),
   heartbeat: vi.fn(async (..._args: unknown[]) => ({ open: true })),
+  linkAdd: vi.fn(async (..._args: unknown[]) => ({})),
   upload: vi.fn(async (..._args: unknown[]) => undefined),
   invalidate: vi.fn(async () => undefined),
 }));
 vi.mock('../src/lib/api.ts', () => ({
-  orpc: { meetings: { key: () => ['meetings'], create: { call: api.create }, captureHeartbeat: { call: api.heartbeat }, links: { add: { call: vi.fn() } }, agenda: { link: { call: vi.fn() } } } },
+  orpc: { meetings: { key: () => ['meetings'], create: { call: api.create }, captureHeartbeat: { call: api.heartbeat }, links: { add: { call: api.linkAdd } }, agenda: { link: { call: vi.fn() } } } },
   queryClient: { invalidateQueries: api.invalidate },
   errorMessage: (e: unknown) => String(e),
   uploadMeetingMedia: api.upload,
@@ -87,6 +88,7 @@ beforeEach(() => {
   toasts.length = 0;
   api.upload.mockClear();
   api.heartbeat.mockClear();
+  api.linkAdd.mockClear();
   api.create.mockClear();
 });
 afterEach(() => {
@@ -405,5 +407,38 @@ describe('the capture of a call', () => {
     await startRecording({ ...input(memoryStore()), prefill: { agendaId: '0195f2b0-0000-7000-8000-000000000002' } });
     expect(api.create).toHaveBeenCalledTimes(2);
     expect(api.create.mock.calls[1]?.[0]).toMatchObject({ capture: { agendaId: '0195f2b0-0000-7000-8000-000000000002' } });
+  });
+
+  it('passes selected projectId, partyId, and dealId atomically to meetings.create without duplicating party link or re-adding cleared prefill (#8913)', async () => {
+    const projectId = '0195f2b0-0000-7000-8000-000000000101';
+    const partyId = '0195f2b0-0000-7000-8000-000000000102';
+    const dealId = '0195f2b0-0000-7000-8000-000000000103';
+    await startRecording({
+      ...input(memoryStore()),
+      projectId,
+      partyId,
+      dealId,
+      prefill: { partyId },
+    });
+    expect(api.create.mock.calls[0]?.[0]).toMatchObject({ projectId, partyId, dealId });
+    expect(api.linkAdd).not.toHaveBeenCalled();
+
+    resetRecorderForTests();
+    api.create.mockClear();
+    api.linkAdd.mockClear();
+
+    // Empty strings are omitted from meetings.create, and an explicitly cleared partyId does not fall back to prefill.partyId.
+    await startRecording({
+      ...input(memoryStore()),
+      projectId: '',
+      partyId: '',
+      dealId: '',
+      prefill: { partyId },
+    });
+    const payload = api.create.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(payload).not.toHaveProperty('projectId');
+    expect(payload).not.toHaveProperty('partyId');
+    expect(payload).not.toHaveProperty('dealId');
+    expect(api.linkAdd).not.toHaveBeenCalled();
   });
 });

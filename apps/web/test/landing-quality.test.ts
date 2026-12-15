@@ -7,13 +7,15 @@ import { describe, expect, it } from 'vitest';
 import { accountingEn } from '../src/content/accounting-en';
 import { accountingVi } from '../src/content/accounting-vi';
 import type { AppPageCopy } from '../src/content/app-page';
+import { crmEn } from '../src/content/crm-en';
+import { crmVi } from '../src/content/crm-vi';
 import { en } from '../src/content/en';
-import { engageEn } from '../src/content/engage-en';
-import { engageVi } from '../src/content/engage-vi';
 import { esignEn } from '../src/content/esign-en';
 import { esignVi } from '../src/content/esign-vi';
 import { hrmEn } from '../src/content/hrm-en';
 import { hrmVi } from '../src/content/hrm-vi';
+import { marketingEn } from '../src/content/marketing-en';
+import { marketingVi } from '../src/content/marketing-vi';
 import { teamworkEn } from '../src/content/teamwork-en';
 import { teamworkVi } from '../src/content/teamwork-vi';
 import { vi } from '../src/content/vi';
@@ -53,8 +55,10 @@ const APP_PAGES_COPY: ReadonlyArray<{
 }> = [
   { name: 'accounting-vi', file: 'accounting-vi.ts', maxChars: 15_000, copy: accountingVi },
   { name: 'accounting-en', file: 'accounting-en.ts', maxChars: 15_000, copy: accountingEn },
-  { name: 'engage-vi', file: 'engage-vi.ts', maxChars: 18_000, copy: engageVi },
-  { name: 'engage-en', file: 'engage-en.ts', maxChars: 18_000, copy: engageEn },
+  { name: 'crm-vi', file: 'crm-vi.ts', maxChars: 15_000, copy: crmVi },
+  { name: 'crm-en', file: 'crm-en.ts', maxChars: 15_000, copy: crmEn },
+  { name: 'marketing-vi', file: 'marketing-vi.ts', maxChars: 16_000, copy: marketingVi },
+  { name: 'marketing-en', file: 'marketing-en.ts', maxChars: 16_000, copy: marketingEn },
   { name: 'hrm-vi', file: 'hrm-vi.ts', maxChars: 19_000, copy: hrmVi },
   { name: 'hrm-en', file: 'hrm-en.ts', maxChars: 19_000, copy: hrmEn },
   { name: 'teamwork-vi', file: 'teamwork-vi.ts', maxChars: 14_000, copy: teamworkVi },
@@ -127,10 +131,16 @@ describe('all 6 ludy.vn landing pages: copy diet, zero jargon and SVG charts (#7
     expect(accounting).toContain('DualBarTrendChart');
     expect(accounting).toContain('DonutChart');
 
-    const engage = readFileSync(join(WEB_SRC, 'components', 'apps', 'engage-visuals.tsx'), 'utf8');
-    expect(engage).toContain('FunnelChart');
-    expect(engage).toContain('EmailVisual');
-    expect(engage).toContain('/avatars/');
+    const crm = readFileSync(join(WEB_SRC, 'components', 'apps', 'crm-visuals.tsx'), 'utf8');
+    expect(crm).toContain('MiniSparkline');
+    expect(crm).toContain('/avatars/');
+
+    const marketing = readFileSync(join(WEB_SRC, 'components', 'apps', 'marketing-visuals.tsx'), 'utf8');
+    expect(marketing).toContain('FunnelChart');
+    expect(marketing).toContain('DualBarTrendChart');
+    expect(marketing).toContain('DonutChart');
+    expect(marketing).toContain('EmailVisual');
+    expect(marketing).toContain('/avatars/');
 
     const esign = readFileSync(join(WEB_SRC, 'components', 'apps', 'esign-visuals.tsx'), 'utf8');
     expect(esign).toContain('<svg');

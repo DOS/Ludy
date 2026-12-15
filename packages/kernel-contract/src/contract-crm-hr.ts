@@ -718,6 +718,14 @@ import {
   zHrContractOneClickConvertResult,
 } from './hr-stage28.ts';
 import {
+  zHrSelfHubAiStatusInput,
+  zHrSelfHubAiStatusResult,
+  zHrSelfHubReadInput,
+  zHrSelfHubReadResult,
+  zHrSelfPayslipVarianceExplainInput,
+  zHrSelfPayslipVarianceExplainResult,
+} from './hr-stage28b.ts';
+import {
   zHrCertificateComplianceSummaryAsk,
   zHrCertificateComplianceSummaryResult,
   zHrCertificateCreate,
@@ -1387,6 +1395,13 @@ export const hrContract = {
       get: oc.input(zHrSelfTimesheetGet).output(zHrSelfTimesheetItem),
       confirm: oc.input(zHrSelfTimesheetConfirm).output(zHrSelfTimesheetItem),
       dispute: oc.input(zHrSelfTimesheetDispute).output(zHrSelfTimesheetItem),
+    },
+    hub: {
+      read: oc.input(zHrSelfHubReadInput).output(zHrSelfHubReadResult),
+      aiStatus: oc.input(zHrSelfHubAiStatusInput).output(zHrSelfHubAiStatusResult),
+      explainVariance: oc
+        .input(zHrSelfPayslipVarianceExplainInput)
+        .output(zHrSelfPayslipVarianceExplainResult),
     },
   },
   timesheetPeriod: {

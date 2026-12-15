@@ -42,6 +42,12 @@ import { MeetingLoad } from '../components/meeting-load.tsx';
 import { TrackersWeek } from '../components/meeting-trackers.tsx';
 import { TodayAgenda, UpcomingAgenda } from '../components/meeting-agenda.tsx';
 import { ImportAutoClaim } from '../components/meeting-import-claim.tsx';
+import {
+  MeetingContextPickers,
+  meetingContextPayload,
+  useMeetingContextData,
+  type MeetingContextValue,
+} from '../components/meeting-context-pickers.tsx';
 import { meetingsInstalled } from '../components/linked-meetings.tsx';
 import { PlatformRecordings } from '../components/meeting-recordings.tsx';
 import { ConsentPolicyCard, useConsentPolicy } from '../components/consent-policy.tsx';
@@ -192,6 +198,7 @@ export function NewMeetingFormPanel({
   const [title, setTitle] = useState('');
   const [language, setLanguage] = useState<MeetingLanguage>('vi');
   const [visibility, setVisibility] = useState<MeetingVisibility>('attendees');
+  const [context, setContext] = useState<MeetingContextValue>({ projectId: '', partyId: '', dealId: '' });
   const [keepVideo, setKeepVideo] = useState(false);
   const [consentMethod, setConsentMethod] = useState<LiveConsentMethod | ''>('');
   // A strict org accepts only a written method (A2, #3160): the unwritten one is not offered, and a choice made before the policy loaded is dropped.
@@ -204,6 +211,7 @@ export function NewMeetingFormPanel({
   const [videoFile, setVideoFile] = useState<File | null>(null);
   // A transcript file the recorder already has (#6177): read and checked here with the contract's parser; the server parses the same text again. It replaces the recording: choosing one turns the media inputs off.
   const [transcriptFile, setTranscriptFile] = useState<PickedTranscriptFile | null>(null);
+  const contextData = useMeetingContextData(context, transcriptFile === null);
   const [transcriptProblem, setTranscriptProblem] = useState<TranscriptFileProblem | null>(null);
   const [transcriptReading, setTranscriptReading] = useState(false);
   const [transcriptExtracting, setTranscriptExtracting] = useState(false);
@@ -229,6 +237,9 @@ export function NewMeetingFormPanel({
     title.trim() !== '' ||
     language !== 'vi' ||
     visibility !== 'attendees' ||
+    context.projectId !== '' ||
+    context.partyId !== '' ||
+    context.dealId !== '' ||
     keepVideo ||
     consentMethod !== '' ||
     consentAgreed ||
@@ -351,6 +362,7 @@ export function NewMeetingFormPanel({
         return;
       }
       if (!createdIdRef.current) {
+        const selectedContext = meetingContextPayload(context, contextData);
         const made = await orpc.meetings.create.call({
           title: title.trim(),
           language,
@@ -358,6 +370,7 @@ export function NewMeetingFormPanel({
           keepVideo,
           consentMethod,
           consentNoticeVersion: RECORDING_NOTICE.version,
+          ...selectedContext,
         });
         createdIdRef.current = made.meetingId;
         setMeetingCreated(true);
@@ -454,6 +467,17 @@ export function NewMeetingFormPanel({
           </NativeSelect>
         </div>
       </div>
+
+      {transcriptFile === null && (
+        <MeetingContextPickers
+          idPrefix="new-meeting-context"
+          value={context}
+          onChange={setContext}
+          data={contextData}
+          disabled={meetingCreated || submitting}
+          columns={2}
+        />
+      )}
 
       <div className="space-y-2">
         <Label htmlFor="meeting-audio">{t('form.audioFile')}</Label>

@@ -5,7 +5,7 @@
 import { ENGLISH, T } from './strings.ts';
 import { activeAccount, createCaptureDraftStore, loadState, saveState, scopeAddressMatches, withAccount, withFeature, withoutAccount, type State } from './state.ts';
 import { permissionsToRemove, visibleFeatures, FEATURES, type Me } from './features.ts';
-import { AGENDA_SCOPE, agendaLine, type AgendaNext } from './agenda.ts';
+import { AGENDA_SCOPE, agendaLine, agendaPrepUrl, type AgendaNext, type AgendaPrep, type AgendaPrepItem } from './agenda.ts';
 import {
   connectUrl,
   deviceName,
@@ -81,6 +81,8 @@ let copyNote = '';
 // Shown under the "Sắp họp" cards after a title was filled in from one.
 let agendaNote = '';
 let agendaRead: { token: string; promise: Promise<AgendaNext | null> } | null = null;
+let agendaPrepRead: { token: string; promise: Promise<AgendaPrep | null> } | null = null;
+const collapsedPrepIds = new Set<string>();
 let linkTargetsRead: { key: string; promise: Promise<MeetingLinkTargets | null> } | null = null;
 let serverModules: { apiAddress: string; promise: Promise<readonly string[] | null> } | null = null;
 // Set when the org refused the method as not written (A2, #3160): the unwritten choice is then not offered for the rest of this popup.
@@ -1625,6 +1627,87 @@ async function recentMeetingsView(state: State, me: Me, token: string, onMount: 
   ];
 }
 
+function formatPrepShortDate(raw: string): string {
+  const ymd = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw.trim());
+  if (ymd) return `${ymd[3]}/${ymd[2]}`;
+  const date = new Date(raw);
+  if (Number.isNaN(date.getTime())) return raw.trim().slice(0, 16);
+  return date.toLocaleDateString([], { day: '2-digit', month: '2-digit' });
+}
+
+function renderAgendaPrepCard(item: AgendaPrepItem, openUrl: string | null): Node {
+  const prevDate = formatPrepShortDate(item.previousMeetingDate);
+  const fromLine = T.agendaPrepFrom.replace('{title}', () => (prevDate ? `${item.previousMeetingTitle} (${prevDate})` : item.previousMeetingTitle));
+  const details = h(
+    'details',
+    {
+      class: 'agenda-prep',
+      'data-agenda-id': item.agendaId,
+      open: !collapsedPrepIds.has(item.agendaId),
+    },
+    h(
+      'summary',
+      { class: 'agenda-prep-summary' },
+      h('span', { class: 'agenda-prep-title' }, T.agendaPrepTitle),
+      h('span', { class: 'agenda-prep-source' }, fromLine),
+    ),
+    h(
+      'div',
+      { class: 'agenda-prep-body' },
+      item.openActions.length > 0
+        ? h(
+            'div',
+            { class: 'agenda-prep-section' },
+            h('span', { class: 'agenda-prep-label' }, T.agendaPrepActions),
+            h(
+              'ul',
+              { class: 'agenda-prep-list' },
+              ...item.openActions.slice(0, 3).map((action) =>
+                h(
+                  'li',
+                  { class: 'agenda-prep-row' },
+                  h('span', { class: 'agenda-prep-text' }, action.title),
+                  action.dueDate
+                    ? h('span', { class: 'agenda-prep-due' }, T.agendaPrepDue.replace('{date}', () => formatPrepShortDate(action.dueDate!)))
+                    : null,
+                ),
+              ),
+            ),
+          )
+        : null,
+      item.decisions.length > 0
+        ? h(
+            'div',
+            { class: 'agenda-prep-section' },
+            h('span', { class: 'agenda-prep-label' }, T.agendaPrepDecisions),
+            h(
+              'ul',
+              { class: 'agenda-prep-list' },
+              ...item.decisions.slice(0, 3).map((decision) => h('li', { class: 'agenda-prep-row' }, h('span', { class: 'agenda-prep-text' }, decision))),
+            ),
+          )
+        : null,
+      openUrl
+        ? h(
+            'button',
+            {
+              type: 'button',
+              class: 'btn-secondary btn-sm agenda-prep-open',
+              'aria-label': `${T.agendaPrepOpen}: ${item.previousMeetingTitle}`,
+              onclick: () => void chrome.tabs.create({ url: openUrl }).catch(() => undefined),
+            },
+            T.agendaPrepOpen,
+          )
+        : null,
+    ),
+  );
+  details.addEventListener('toggle', () => {
+    if (details.open) collapsedPrepIds.delete(item.agendaId);
+    else collapsedPrepIds.add(item.agendaId);
+  });
+  return details;
+}
+
 // The "Sắp họp" cards (B2, #3166): the member's next meetings, when the token holds the agenda scope; one button to ask for it when it does not. A click on "Ghi cuộc họp này" only fills the
 // title below; the consent step, the confirmations and "Bắt đầu ghi" are the member's, as always. A failing read (an old server, a refused scope) draws nothing.
 async function agendaView(state: State, me: Me, token: string): Promise<Node[]> {
@@ -1640,24 +1723,49 @@ async function agendaView(state: State, me: Me, token: string): Promise<Node[]> 
   }
   if (me.features.agenda !== true) return [];
   // Read once for each token while this popup is open: a redraw (a language toggle, a copied notice, a filled title) does not ask the server again, and each read is an audit row there.
-  if (agendaRead?.token !== token) agendaRead = { token, promise: createClient(state.apiAddress, token).agendaNext().catch(() => null) };
+  if (agendaRead?.token !== token) {
+    agendaRead = { token, promise: createClient(state.apiAddress, token).agendaNext().catch(() => null) };
+    agendaPrepRead = null;
+    collapsedPrepIds.clear();
+  }
   const next: AgendaNext | null = await agendaRead.promise;
   if (!next) return [];
   if (!next.enabled) return [h('p', { class: 'note', id: 'agenda-off' }, T.agendaOff)];
   if (next.events.length === 0) return [];
+
+  const prepByAgendaId = new Map<string, AgendaPrepItem>();
+  if (next.events.some((ev) => typeof ev.id === 'string')) {
+    if (agendaPrepRead?.token !== token) {
+      agendaPrepRead = { token, promise: createClient(state.apiAddress, token).agendaPrep().catch(() => null) };
+    }
+    const prep = await agendaPrepRead.promise;
+    if (prep?.enabled) {
+      for (const item of prep.items) prepByAgendaId.set(item.agendaId, item);
+    }
+  }
+  const account = activeAccount(state);
+  const orgSlug = account && account.orgId === me.orgId ? account.orgSlug : undefined;
+
   return [
     h(
       'div',
       { class: 'agenda', id: 'agenda' },
       h('strong', {}, T.agendaTitle),
-      ...next.events.map((event) =>
-        h(
+      ...next.events.map((event) => {
+        const prepItem = event.id ? prepByAgendaId.get(event.id) : undefined;
+        const openUrl = prepItem ? agendaPrepUrl(state.appAddress, prepItem.previousMeetingId, orgSlug) : null;
+        return h(
           'div',
-          { class: 'agenda-event' },
-          h('span', {}, agendaLine(T.agendaLine, T.agendaUntitled, event)),
-          h('button', { class: 'agenda-record btn-secondary btn-sm', onclick: () => void fillTitle(event.title) }, T.agendaRecord),
-        ),
-      ),
+          { class: 'agenda-item' },
+          h(
+            'div',
+            { class: 'agenda-event' },
+            h('span', {}, agendaLine(T.agendaLine, T.agendaUntitled, event)),
+            h('button', { class: 'agenda-record btn-secondary btn-sm', onclick: () => void fillTitle(event.title) }, T.agendaRecord),
+          ),
+          prepItem ? renderAgendaPrepCard(prepItem, openUrl) : null,
+        );
+      }),
       ...(agendaNote ? [h('p', { class: 'note', id: 'agenda-filled', role: 'status' }, agendaNote)] : []),
     ),
   ];

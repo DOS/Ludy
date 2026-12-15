@@ -229,6 +229,15 @@ suite('the follow-up email of a meeting (#2590)', () => {
     expect(await refuses(send(m, { recipients: ['ngoai@ngoai.test'], confirmedOutsiders: ['khac@ngoai.test'] }))).toBe('RECIPIENT_NOT_CONFIRMED');
     expect(await refuses(send(m, { recipients: ['không phải thư'] }))).toBe('RECIPIENT_INVALID');
     expect(await mails(m)).toEqual([]);
+    // The refusal row (the first of its code for this recorder, so the tally always writes it) carries the count of unticked outsiders (options.audit), never an address.
+    const refused = await sqlAdmin<{ detail: Record<string, unknown> }>(
+      "SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'meetings.followup.send' AND outcome = 'failed' AND detail ->> 'code' = 'RECIPIENT_NOT_CONFIRMED' ORDER BY occurred_at",
+      [orgId],
+    );
+    expect(refused.rows.length, `refusal rows: ${JSON.stringify(refused.rows)}`).toBeGreaterThan(0);
+    expect(refused.rows[0]?.detail).toMatchObject({ outsiders: expect.any(Number) });
+    expect(Number(refused.rows[0]?.detail.outsiders)).toBeGreaterThan(0);
+    expect(JSON.stringify(refused.rows[0]?.detail)).not.toContain('ngoai@ngoai.test');
     expect(await send(m, { recipients: ['attendee@followup.test', 'ngoai@ngoai.test'], confirmedOutsiders: ['Ngoai@ngoai.test'] })).toMatchObject({ queued: 2 });
     const audit = await sqlAdmin<{ detail: Record<string, unknown> }>("SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'meetings.followup.send' AND detail ->> 'meetingId' = $2", [orgId, m]);
     expect(audit.rows[0]?.detail).toMatchObject({ recipientCount: 2, outsiders: 1 });
@@ -247,6 +256,13 @@ suite('the follow-up email of a meeting (#2590)', () => {
     await send(m);
     expect((await query<FollowupDraft>('recorder', 'meetings.followup.draft', { meetingId: m })).recipients[0]?.alreadySent).toBe(true);
     expect(await refuses(send(m))).toBe('ALREADY_SENT');
+    const repeated = await sqlAdmin<{ detail: Record<string, unknown> }>(
+      "SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'meetings.followup.send' AND outcome = 'failed' AND detail ->> 'code' = 'ALREADY_SENT' ORDER BY occurred_at",
+      [orgId],
+    );
+    expect(repeated.rows.length, `refusal rows: ${JSON.stringify(repeated.rows)}`).toBeGreaterThan(0);
+    expect(repeated.rows[0]?.detail).toMatchObject({ repeated: expect.any(Number) });
+    expect(Number(repeated.rows[0]?.detail.repeated)).toBeGreaterThan(0);
     expect(await send(m, { confirmRepeat: true })).toMatchObject({ queued: 1 });
     expect(await mails(m)).toHaveLength(2);
   });

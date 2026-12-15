@@ -4,9 +4,18 @@
 // joins a call: "Ghi cuộc họp này" only puts the event's title in the title field of the recording form, whose consent step runs as always.
 
 // The scope the kernel knows. Not a Feature of the shell (it needs no browser permission and no module screen of its own), so the plain sign-in never asks for it.
+import { ludyUrl, parseAddress } from './ludy-address.ts';
+
 export const AGENDA_SCOPE = 'agenda';
 
+const AGENDA_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const MAX_PREP_ITEMS = 5;
+const MAX_PREP_DECISIONS = 3;
+const MAX_PREP_ACTIONS = 3;
+const MAX_PREP_TEXT_CODEPOINTS = 140;
+
 export interface AgendaEvent {
+  id?: string;
   title: string;
   startsAt: string;
   endsAt: string;
@@ -20,6 +29,29 @@ export interface AgendaNext {
   events: AgendaEvent[];
 }
 
+export interface AgendaPrepActionItem {
+  title: string;
+  dueDate: string | null;
+}
+
+export interface AgendaPrepItem {
+  agendaId: string;
+  previousMeetingId: string;
+  previousMeetingTitle: string;
+  previousMeetingDate: string;
+  decisions: string[];
+  openActions: AgendaPrepActionItem[];
+}
+
+export interface AgendaPrep {
+  enabled: boolean;
+  items: AgendaPrepItem[];
+}
+
+function trimCodePoints(value: string, max: number): string {
+  return [...value.trim()].slice(0, max).join('').trim();
+}
+
 // The answer of meetings.agenda.next, checked, not trusted: a damaged answer is no card at all (null). At most 5 events, every field the right kind.
 export function readAgendaNext(raw: unknown): AgendaNext | null {
   const body = typeof raw === 'object' && raw !== null && 'json' in raw ? (raw as { json: unknown }).json : raw;
@@ -29,12 +61,87 @@ export function readAgendaNext(raw: unknown): AgendaNext | null {
   const out: AgendaEvent[] = [];
   for (const e of events) {
     if (typeof e !== 'object' || e === null) return null;
-    const { title, startsAt, endsAt, joinHost } = e as Record<string, unknown>;
+    const { id, title, startsAt, endsAt, joinHost } = e as Record<string, unknown>;
+    if (id !== undefined && (typeof id !== 'string' || !AGENDA_UUID_RE.test(id))) return null;
     if (typeof title !== 'string' || typeof startsAt !== 'string' || typeof endsAt !== 'string' || Number.isNaN(Date.parse(startsAt)) || Number.isNaN(Date.parse(endsAt))) return null;
     if (joinHost !== null && typeof joinHost !== 'string') return null;
-    out.push({ title: title.slice(0, 200), startsAt, endsAt, joinHost: joinHost === null ? null : joinHost.slice(0, 100) });
+    out.push({
+      ...(typeof id === 'string' ? { id: id.toLowerCase() } : {}),
+      title: title.slice(0, 200),
+      startsAt,
+      endsAt,
+      joinHost: joinHost === null ? null : joinHost.slice(0, 100),
+    });
   }
   return { enabled, events: out };
+}
+
+// The answer of meetings.agenda.prep (#8914), strictly parsed and bounded: malformed payloads return null and empty items are omitted.
+export function readAgendaPrep(raw: unknown): AgendaPrep | null {
+  const body = typeof raw === 'object' && raw !== null && 'json' in raw ? (raw as { json: unknown }).json : raw;
+  if (typeof body !== 'object' || body === null) return null;
+  const { enabled, items } = body as { enabled?: unknown; items?: unknown };
+  if (typeof enabled !== 'boolean' || !Array.isArray(items) || items.length > MAX_PREP_ITEMS) return null;
+  const out: AgendaPrepItem[] = [];
+  const seen = new Set<string>();
+  for (const row of items) {
+    if (typeof row !== 'object' || row === null) return null;
+    const rec = row as Record<string, unknown>;
+    if (typeof rec.agendaId !== 'string' || !AGENDA_UUID_RE.test(rec.agendaId)) return null;
+    if (typeof rec.previousMeetingId !== 'string' || !AGENDA_UUID_RE.test(rec.previousMeetingId)) return null;
+    if (typeof rec.previousMeetingTitle !== 'string' || typeof rec.previousMeetingDate !== 'string' || Number.isNaN(Date.parse(rec.previousMeetingDate))) return null;
+    if (!Array.isArray(rec.decisions) || rec.decisions.length > MAX_PREP_DECISIONS) return null;
+    if (!Array.isArray(rec.openActions) || rec.openActions.length > MAX_PREP_ACTIONS) return null;
+
+    const decisions: string[] = [];
+    for (const d of rec.decisions) {
+      if (typeof d !== 'string') return null;
+      const clean = trimCodePoints(d, MAX_PREP_TEXT_CODEPOINTS);
+      if (clean !== '') decisions.push(clean);
+    }
+
+    const openActions: AgendaPrepActionItem[] = [];
+    for (const a of rec.openActions) {
+      if (typeof a !== 'object' || a === null) return null;
+      const itemRec = a as Record<string, unknown>;
+      if (typeof itemRec.title !== 'string') return null;
+      if (itemRec.dueDate !== null && typeof itemRec.dueDate !== 'string') return null;
+      const cleanTitle = trimCodePoints(itemRec.title, MAX_PREP_TEXT_CODEPOINTS);
+      if (cleanTitle === '') continue;
+      const dueDate = typeof itemRec.dueDate === 'string' && itemRec.dueDate.trim() !== '' ? itemRec.dueDate.trim().slice(0, 32) : null;
+      openActions.push({ title: cleanTitle, dueDate });
+    }
+
+    const previousMeetingTitle = trimCodePoints(rec.previousMeetingTitle, MAX_PREP_TEXT_CODEPOINTS);
+    if (previousMeetingTitle === '' || (decisions.length === 0 && openActions.length === 0)) continue;
+    const agendaId = rec.agendaId.toLowerCase();
+    if (seen.has(agendaId)) continue;
+    seen.add(agendaId);
+    out.push({
+      agendaId,
+      previousMeetingId: rec.previousMeetingId.toLowerCase(),
+      previousMeetingTitle,
+      previousMeetingDate: rec.previousMeetingDate,
+      decisions,
+      openActions,
+    });
+  }
+  return { enabled, items: out };
+}
+
+// Builds a safe Ludy deep link to the prior meeting after strict UUID, org slug, and origin validation via ludyUrl (#8914).
+export function agendaPrepUrl(baseAddress: string, previousMeetingId: string, orgSlug?: string): string | null {
+  const id = previousMeetingId.trim().toLowerCase();
+  if (!AGENDA_UUID_RE.test(id)) return null;
+  const parsed = parseAddress(baseAddress, { allowLoopbackIp: true });
+  if ('problem' in parsed || parsed.origin !== baseAddress) return null;
+  const slug = orgSlug?.trim() ?? '';
+  if (slug === '' || slug.includes('/') || slug.includes('\\') || slug === '.' || slug === '..') return null;
+  try {
+    return ludyUrl(parsed.origin, `/${encodeURIComponent(slug)}/meetings/${encodeURIComponent(id)}`);
+  } catch {
+    return null;
+  }
 }
 
 // The name of the service a join host belongs to, or null for a host the card does not name.

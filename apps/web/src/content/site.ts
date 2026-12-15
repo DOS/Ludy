@@ -11,24 +11,25 @@ export const SIGN_IN_URL = `${APP_URL}/login`;
 export const SIGN_UP_URL = `${APP_URL}/login?mode=signup`;
 export const SITE_URL = 'https://ludy.vn';
 
-// The apps that have a page of their own (DESIGN.md 1.1 and 6.4), in the switcher's order (#3225, #3235), each with its
-// one public path (the same in both languages; the language comes from the visitor's choice, see src/proxy.ts), the route
-// of its English page inside the app (`enRoute`, which the proxy rewrites to and which is never a public address) and the
-// module of the home page's dictionary that names it. /ke-toan and /engage keep their existing addresses; Ludy Notes
-// moved to /cong-tac when the shell regrouped into Ludy Cộng tác.
+// The apps that have a page of their own (DESIGN.md 1.1 and 6.4), in the switcher's order (#3225, #3235, #8777, #8826),
+// each with its one public path (the same in both languages; the language comes from the visitor's choice, see
+// src/proxy.ts), the route of its English page inside the app (`enRoute`, which the proxy rewrites to and which is
+// never a public address) and the module of the home page's dictionary that names it.
 export const APP_PAGES = {
   teamwork: { path: '/cong-tac', enRoute: '/en/teamwork', module: 'notes' },
   finance: { path: '/ke-toan', enRoute: '/en/accounting', module: 'finance' },
-  engage: { path: '/engage', enRoute: '/en/engage', module: 'social' },
+  crm: { path: '/crm', enRoute: '/en/crm', module: 'crm' },
+  marketing: { path: '/marketing', enRoute: '/en/marketing', module: 'marketing' },
   hr: { path: '/nhan-su', enRoute: '/en/hrm', module: 'hr' },
   sign: { path: '/esign', enRoute: '/en/esign', module: 'sign' },
 } as const;
 export type AppPageKey = keyof typeof APP_PAGES;
 // Addresses of pages that no longer exist, with the page that took their place. A request for one is a permanent redirect
-// (301), and so is the old /en twin of one (src/proxy.ts), so links, bookmarks and search results keep working. Ludy CRM
-// folded into Ludy Engage on 2026-11-03 (#2435, #2440); Ludy Notes became Ludy Cộng tác on 2026-11-14 (#3225, #3235).
+// (301), and so is the old /en twin of one (src/proxy.ts), so links, bookmarks and search results keep working. Ludy
+// Engage split into Ludy CRM (/crm) and Ludy Marketing (/marketing) (#8777, #8826); Ludy Notes became Ludy Cộng tác
+// (#3225, #3235).
 export const RETIRED_PAGES: Readonly<Record<string, string>> = {
-  '/crm': '/engage',
+  '/engage': '/crm',
   '/notes': '/cong-tac',
 };
 export const appPagePath = (key: AppPageKey) => APP_PAGES[key].path;

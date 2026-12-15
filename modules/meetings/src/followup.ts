@@ -586,7 +586,7 @@ export const followupSend = defineCommand({
     const outsiders = addresses.filter((a) => !known.has(a) && !own.includes(a));
     const unconfirmed = outsiders.filter((a) => !confirmed.has(a));
     if (unconfirmed.length > 0) {
-      throw new DomainError('RECIPIENT_NOT_CONFIRMED', 409, 'Có người nhận không thuộc cuộc họp này; hãy đánh dấu từng địa chỉ để xác nhận', { audit: { outsiders: unconfirmed.length } });
+      throw new DomainError('RECIPIENT_NOT_CONFIRMED', 409, 'Có người nhận không thuộc cuộc họp này; hãy đánh dấu từng địa chỉ để xác nhận', undefined, { audit: { outsiders: unconfirmed.length } });
     }
 
     const batches = await sendsToday(ctx, input.meetingId);
@@ -614,7 +614,7 @@ export const followupSend = defineCommand({
     }
     const repeats = await alreadySentTo(ctx, input.meetingId, addresses);
     if (repeats.size > 0 && !input.confirmRepeat) {
-      throw new DomainError('ALREADY_SENT', 409, 'Đã gửi thư cảm ơn của cuộc họp này cho một số người nhận; gửi lại cần xác nhận', { audit: { repeated: repeats.size } });
+      throw new DomainError('ALREADY_SENT', 409, 'Đã gửi thư cảm ơn của cuộc họp này cho một số người nhận; gửi lại cần xác nhận', undefined, { audit: { repeated: repeats.size } });
     }
 
     // The worker validates this at render; a mail it would refuse is refused here, before anything is queued or audited as sent.
