@@ -5,7 +5,7 @@
 import { QueryClientProvider, QueryClient } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
-import type { Quote } from '@ludy/kernel-contract';
+import type { CrmPartyHygieneOutput, Quote } from '@ludy/kernel-contract';
 import { I18nProvider } from '../src/i18n/provider.tsx';
 import { setActiveLocale } from '../src/i18n/runtime.ts';
 
@@ -13,7 +13,12 @@ vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
   const node = (path: string[]): unknown =>
     new Proxy(() => undefined, {
-      get: (_t, prop: string) => (prop === 'key' ? () => path : node([...path, prop])),
+      get: (_t, prop: string) => {
+        if (prop === 'queryOptions') return (args?: { input?: unknown }) => ({ queryKey: [...path, args?.input ?? {}], queryFn: () => Promise.reject(new Error('not fetched')) });
+        if (prop === 'mutationOptions') return () => ({ mutationFn: () => Promise.resolve({}) });
+        if (prop === 'key') return () => path;
+        return node([...path, prop]);
+      },
     });
   return { orpc: node([]), client: node([]), queryClient: new QC(), errorMessage: (e: unknown) => String(e) };
 });
@@ -52,5 +57,97 @@ describe('the send panel inside the quote editor (#2825)', () => {
     expect(html).toContain('Hãy lưu báo giá trước khi gửi.');
     expect(html).toMatch(/<button[^>]*disabled/);
     expect(render(false)).not.toContain('Hãy lưu báo giá trước khi gửi.');
+  });
+
+  it('shows inline bounced-email, MX, and MST risk warnings inside the send panel without nesting forms', () => {
+    const partyId = '10000000-0000-4000-8000-000000000099';
+    const dealId = '20000000-0000-4000-8000-000000000099';
+    const quoteWithParty = {
+      id: '00000000-0000-4000-8000-000000000002',
+      partyId,
+      dealId,
+      version: 2,
+      status: 'draft',
+    } as unknown as Quote;
+
+    const renderWithHygiene = (seeded: CrmPartyHygieneOutput, locale: 'vi' | 'en' = 'vi') => {
+      setActiveLocale(locale);
+      const qc = new QueryClient();
+      qc.setQueryData(['crm', 'contacts', 'hygiene', { partyId, checkMx: false }], seeded);
+      return renderToStaticMarkup(
+        <QueryClientProvider client={qc}>
+          <I18nProvider>
+            <form data-testid="quote-editor">
+              <QuoteSendPanel quote={quoteWithParty} dirty={false} onSent={() => undefined} />
+            </form>
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    };
+
+    const bouncedHtml = renderWithHygiene({
+      partyId,
+      partyVersion: 1,
+      emailRisk: {
+        partyId,
+        partyKind: 'organization',
+        partyName: 'Công ty Thử Nghiệm',
+        partyVersion: 1,
+        email: 'billing@bounced.test',
+        suppressed: true,
+        suppressionScope: 'all',
+        suppressionReason: 'hard_bounce',
+        suppressedAt: '2026-12-10T00:00:00.000Z',
+        mxStatus: 'unchecked',
+        hasOpenDeal: true,
+        hasSentQuote: true,
+        latestDealId: dealId,
+      },
+      mstRisk: {
+        partyId,
+        partyKind: 'organization',
+        partyName: 'Công ty Thử Nghiệm',
+        partyVersion: 1,
+        taxCode: '0301234567',
+        cacheId: '30000000-0000-4000-8000-000000000099',
+        mstStatus: 'suspended',
+        statusText: 'Tạm ngừng kinh doanh',
+        storedAddress: '1 Đường A, Q1',
+        registeredAddress: '2 Đường B, Q3',
+        addressDrifted: true,
+        fetchedAt: '2026-12-10T00:00:00.000Z',
+        hasOpenDeal: true,
+        hasSentQuote: true,
+        latestDealId: dealId,
+      },
+      checkedEmail: 'billing@bounced.test',
+      mxStatus: 'no_mx',
+      taxLookupEnabled: true,
+    });
+
+    expect(bouncedHtml.split('<form').length - 1).toBe(1);
+    expect(bouncedHtml).not.toContain('type="submit"');
+    expect(bouncedHtml).toContain('data-testid="hygiene-risk-banner"');
+    expect(bouncedHtml).toContain('billing@bounced.test');
+    expect(bouncedHtml).toContain('Lỗi trả về vĩnh viễn');
+    expect(bouncedHtml).toContain('0301234567');
+    expect(bouncedHtml).toContain('Tạm ngừng kinh doanh');
+    expect(bouncedHtml).toContain('2 Đường B, Q3');
+
+    const mxOnlyHtml = renderWithHygiene(
+      {
+        partyId,
+        partyVersion: 1,
+        emailRisk: null,
+        mstRisk: null,
+        checkedEmail: 'no-mx@broken-domain.example',
+        mxStatus: 'no_mx',
+        taxLookupEnabled: false,
+      },
+      'en',
+    );
+    expect(mxOnlyHtml.split('<form').length - 1).toBe(1);
+    expect(mxOnlyHtml).toContain('no-mx@broken-domain.example');
+    expect(mxOnlyHtml).toContain('Domain missing mail server');
   });
 });

@@ -226,6 +226,77 @@ describe('ContactAttention card (#4993)', () => {
       expect(copy.suggestNextStep.trim().length).toBeGreaterThan(0);
     }
   });
+
+  it('renders customer_bounced and mst_status_changed without mark-seen and gates draft CTA on AI toggle', () => {
+    const CACHE_ID = '60000000-0000-4000-8000-000000000001';
+    const SUPPRESSION_ID = '70000000-0000-4000-8000-000000000001';
+    const shieldItems: PartyAttentionItem[] = [
+      {
+        kind: 'customer_bounced',
+        targetId: SUPPRESSION_ID,
+        eventAt: '2026-12-10T10:00:00.000Z',
+        partyId: PARTY_ID,
+        dealId: DEAL_ID,
+        quoteId: null,
+        nextStepId: null,
+        conversationId: null,
+      },
+      {
+        kind: 'mst_status_changed',
+        targetId: CACHE_ID,
+        eventAt: '2026-12-09T09:00:00.000Z',
+        partyId: PARTY_ID,
+        dealId: DEAL_ID,
+        quoteId: null,
+        nextStepId: null,
+        conversationId: null,
+      },
+    ];
+
+    const withAiHtml = renderToStaticMarkup(
+      wrap(
+        'vi',
+        <ContactAttentionView
+          items={shieldItems}
+          isLoading={false}
+          error={null}
+          canEdit
+          aiEnabled
+          slug="demo-org"
+          pendingKey={null}
+          markError={null}
+          onMarkSeen={() => undefined}
+        />,
+      ),
+    );
+    expect(withAiHtml).toContain('Email khách bị trả về hoặc đã từ chối nhận');
+    expect(withAiHtml).toContain('MST công ty thay đổi trạng thái hoặc địa chỉ');
+    expect(withAiHtml).toContain('Xem cơ hội');
+    expect(withAiHtml).not.toContain('data-testid="attention-mark-seen"');
+    expect(withAiHtml).toContain('soạn tin cập nhật');
+    expect(withAiHtml).not.toContain('{sales}');
+
+    const aiOffHtml = renderToStaticMarkup(
+      wrap(
+        'en',
+        <ContactAttentionView
+          items={shieldItems}
+          isLoading={false}
+          error={null}
+          canEdit
+          aiEnabled={false}
+          slug="demo-org"
+          pendingKey={null}
+          markError={null}
+          onMarkSeen={() => undefined}
+        />,
+      ),
+    );
+    expect(aiOffHtml).toContain('Customer email bounced or opted out');
+    expect(aiOffHtml).toContain('Company MST status or address changed');
+    expect(aiOffHtml).not.toContain('data-testid="attention-mark-seen"');
+    expect(aiOffHtml).not.toContain('data-testid="followup-ask"');
+  });
 });
 
 describe('marking an attention item seen (#5264)', () => {

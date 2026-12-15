@@ -359,7 +359,8 @@ import { meetingBriefAi, prepareMeetingBrief } from './crm-meeting-brief-ai.ts';
 import { meetingResearchAi, prepareMeetingResearch } from './crm-meeting-research-ai.ts';
 import { contactProfileExtractAi, extractContactProfileWithDy } from './contact-profile-ai.ts';
 import { crmEnrichmentAi, prioritizeCrmEnrichmentWithDy } from './crm-enrichment-ai.ts';
-import { runCrmEnrichmentPreview } from './crm-enrichment-preview.ts';
+import { runContactHygiene, runCrmEnrichmentPreview, runCrmHygieneSummary } from './crm-enrichment-preview.ts';
+import { createMxHealthChecker } from './crm-enrichment-mx.ts';
 import { createCompanyWebsiteProbeService } from './crm-enrichment-website.ts';
 import { prepareProjectWeeklyStatus, projectWeeklyStatusAi } from './project-weekly-status-ai.ts';
 import { prepareProjectBudgetHealthBrief, projectBudgetHealthAi } from './project-budget-health-ai.ts';
@@ -1589,6 +1590,7 @@ export function createRpcHandler(
     drafts,
   );
   const companyWebsiteProbe = createCompanyWebsiteProbeService();
+  const contactMxChecker = createMxHealthChecker();
   // Dy's task title suggestion in "Tạo việc" from a conversation (#6577): reads caller-scoped thread facts under RLS.
   const conversationTaskTitleCoworker = conversationTaskTitleAi(
     conversationReader?.suggestTaskTitle ? { suggestTaskTitle: conversationReader.suggestTaskTitle.bind(conversationReader) } : null,
@@ -4789,7 +4791,13 @@ export function createRpcHandler(
                 ? { nextStepId: input.nextStepId }
                 : input.reason === 'quote_viewed'
                   ? { reason: 'quote_viewed' as const, quoteId: input.quoteId }
-                  : { reason: 'customer_replied' as const, partyId: input.partyId, conversationId: input.conversationId };
+                  : input.reason === 'customer_replied'
+                    ? { reason: 'customer_replied' as const, partyId: input.partyId, conversationId: input.conversationId }
+                    : {
+                        reason: input.reason,
+                        partyId: input.partyId,
+                        ...(input.dealId !== undefined ? { dealId: input.dealId } : {}),
+                      };
             const source = await runtime.query<FollowupSource>('crm.followup.source', queryInput, { actor, orgId });
             // No link is made here (#3114): the person's own crm.quotes.createLink makes it when they use the text.
             return draftCrmFollowup({ ai: followupCoworker }, orgId, actor.userId, source, input.hint);
@@ -4944,6 +4952,22 @@ export function createRpcHandler(
         ),
         attention: os.crm.contacts.attention.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.party.attention', input, { actor, orgId }))),
         markAttentionSeen: os.crm.contacts.markAttentionSeen.handler(crmCommand('crm.party.attention_seen')),
+        hygiene: os.crm.contacts.hygiene.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => {
+            const provider = getPartyTaxLookupAdapter(runtime)?.provider;
+            return runContactHygiene({
+              runtime,
+              mxChecker: contactMxChecker,
+              orgId,
+              actor,
+              input,
+              taxProviderActive: provider !== undefined && provider.id !== 'off',
+            });
+          }),
+        ),
+        hygieneBatch: os.crm.contacts.hygieneBatch.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.contact.hygiene_batch', input, { actor, orgId })),
+        ),
         // The company a person may work at (#2438): the three rules read in the member's own transaction, then the model orders the names outside it, through the
         // AI meter. Nothing is stored or linked. The org's switch for AI on its customers' messages covers it too (the names of its contacts reach the model):
         // with it off the companies come in their own order and the answer says `off`.
@@ -4975,6 +4999,18 @@ export function createRpcHandler(
         preview: os.crm.enrichment.preview.handler(({ context, input }) =>
           inCrm(context, (orgId, actor) =>
             runCrmEnrichmentPreview({
+              runtime,
+              adapter: getPartyTaxLookupAdapter(runtime),
+              defaultLimiter: defaultTaxLookupLimiter,
+              orgId,
+              actor,
+              input,
+            }),
+          ),
+        ),
+        hygiene: os.crm.enrichment.hygiene.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) =>
+            runCrmHygieneSummary({
               runtime,
               adapter: getPartyTaxLookupAdapter(runtime),
               defaultLimiter: defaultTaxLookupLimiter,
