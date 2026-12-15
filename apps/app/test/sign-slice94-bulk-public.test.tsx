@@ -20,6 +20,15 @@ import { SignDirectOtpCard, SignDirectReadyView } from '../src/routes/sign-direc
 import { SignPublicHubDirectory } from '../src/routes/sign-public-hub.tsx';
 import type { PublicDirectSignViewState, PublicHubTemplateItem } from '../src/lib/sign-api.ts';
 
+vi.mock('../src/lib/api-base.ts', () => ({
+  serverOrigin: () => 'http://localhost:8080',
+  apiUrl: (path: string) => path,
+  apiFetch: vi.fn(),
+  apiErrorFromResponse: vi.fn(),
+  retryWhileBusy: vi.fn(),
+  getCurrentOrg: () => 'org-alpha',
+}));
+
 vi.mock('../src/components/sign/pdf-canvas-viewer.tsx', () => ({
   PdfCanvasViewer: () => <div data-testid="mock-pdf-viewer" />,
 }));

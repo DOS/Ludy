@@ -10,6 +10,19 @@ import type { PublicHubTemplateItem, SignBulkRecipientStatus } from '../src/lib/
 import type { SignBulkMetricRecipient } from '../src/lib/sign-bulk-public-ux.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
+vi.mock('../src/lib/api-base.ts', () => ({
+  serverOrigin: () => 'http://localhost:8080',
+  apiUrl: (path: string) => path,
+  apiFetch: vi.fn(),
+  apiErrorFromResponse: vi.fn(),
+  retryWhileBusy: vi.fn(),
+  getCurrentOrg: () => 'org-alpha',
+}));
+
+vi.mock('../src/components/sign/pdf-canvas-viewer.tsx', () => ({
+  PdfCanvasViewer: () => <div data-testid="mock-pdf-viewer" />,
+}));
+
 // Install a scoped DOM with `oninput`/`onchange` before loading react-dom/client so React 19 tracks form events on FakeDomNode.
 const bootstrapDom = createScopedDomHarness();
 bootstrapDom.installScopedDom();
