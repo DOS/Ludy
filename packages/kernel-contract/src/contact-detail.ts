@@ -110,13 +110,17 @@ const isPlainAmountStart = (digits: string): boolean => !digits.startsWith('0') 
 const TAX_LABELS = ['mst', 'msdn', 'mã số thuế', 'mã số doanh nghiệp'];
 const BARCODE_LABELS = ['mã vạch', 'barcode', 'ean'];
 // Words that name a phone, as a whole word right before a run or as the whole, the start or the end of a code prefix (GOI0912345678, LIENHE0912345678, ZALOME0912345678). Two-letter ones only as a whole word.
-const PHONE_WORDS_LONG: readonly string[] = ['tel', 'sdt', 'sđt', 'zalo', 'hotline', 'phone', 'fax', 'viber', 'call', 'mobile', 'whatsapp', 'telegram', 'goi', 'gọi', 'lienhe', 'sms', 'hệ'];
+const PHONE_WORDS_LONG: readonly string[] = ['tel', 'sdt', 'sđt', 'zalo', 'hotline', 'phone', 'fax', 'viber', 'call', 'mobile', 'whatsapp', 'telegram', 'goi', 'gọi', 'lienhe', 'sms', 'hệ', 'thoại', 'thoai', 'động', 'didong', 'dienthoai'];
 const PHONE_WORDS_SHORT: ReadonlySet<string> = new Set(['dt', 'đt', 'lh', 'hl', 'zl', 'he']);
 const isPhoneWord = (word: string): boolean => PHONE_WORDS_SHORT.has(word) || PHONE_WORDS_LONG.includes(word);
-// True when the word right before index start (spaces, colons, dots, commas and dashes skipped), read as letters, is a phone word: Zalo 912.345.678 đ, Liên hệ A1 0912345678, sđt: DH0912345678.
+// A code prefix names a phone when it is a phone word, starts with a short one (DTX, LHA), starts or ends with a three letter one (TEL, SMS, GOI) or holds a longer one anywhere (AZALOB, RECALLX).
+const prefixNamesPhone = (lower: string): boolean =>
+  isPhoneWord(lower) || ['dt', 'đt', 'lh', 'hl', 'zl'].some((word) => lower.startsWith(word)) || PHONE_WORDS_LONG.some((word) => (word.length >= 4 ? lower.includes(word) : lower.startsWith(word) || lower.endsWith(word)));
+// True when the word right before index start, read as letters behind every character that is no letter and no digit (spaces, colons, brackets, slashes, quotes, arrows), is a phone word: Zalo (912.345.678 đ), Liên hệ A1 0912345678,
+// sđt: DH0912345678, Điện thoại A0912345678.
 function phoneWordBefore(text: string, start: number): boolean {
   let i = start - 1;
-  while (i >= 0 && (text[i] === ' ' || text[i] === ':' || text[i] === '.' || text[i] === ',' || text[i] === '-')) i -= 1;
+  while (i >= 0 && !isLetter(text[i]) && !isDigitChar(text[i])) i -= 1;
   let j = i;
   while (j >= 0 && i - j < 10 && isLetter(text[j])) j -= 1;
   return i > j && isPhoneWord(text.slice(j + 1, i + 1).toLowerCase());
@@ -136,11 +140,12 @@ function isKnownIdentifier(text: string, start: number, last: number): boolean {
   // A code: the whole run is digits, joined at most by single dashes (no space, no dot: a code carries no second number), and 1 to 8 capital ASCII letters stand right before it or before one dash that stands right before it,
   // and neither the letters nor the word before them name a phone.
   if (!/^\d+(?:-\d+)*$/.test(run)) return false;
-  // No window of 2 to 5 dash groups of the run reads as a phone number (DH-2026-0912-345-678, DH-0912-345-678): the digits of a window joined are 9 to 11 and start with 0, or 9 to 12 and start with 84.
+  // At most 3 dash groups (DH-2026-001245-7), and no window of 2 or 3 of them reads as a phone number (DH-0912-345-678, DH-2026-0912-345678): the digits of a window joined are 9 to 11 and start with 0, or 9 to 12 and start with 84.
   const groups = run.split('-');
+  if (groups.length > 3) return false;
   for (let k = 0; k < groups.length - 1; k += 1) {
     let joined = groups[k] as string;
-    for (let e = k + 1; e < groups.length && e < k + 5 && joined.length <= 12; e += 1) {
+    for (let e = k + 1; e < groups.length && joined.length <= 12; e += 1) {
       joined += groups[e] as string;
       if (joined.length >= 9 && ((joined.startsWith('0') && joined.length <= 11) || (joined.startsWith('84') && joined.length <= 12))) return false;
     }
@@ -151,8 +156,7 @@ function isKnownIdentifier(text: string, start: number, last: number): boolean {
   while (j >= 0 && i - j < 9 && /^[A-Za-z]$/.test(text[j] as string)) j -= 1;
   const prefix = text.slice(j + 1, i + 1);
   if (prefix.length === 0 || prefix.length > 8 || !/^[A-Z]+$/.test(prefix) || isLetter(text[j])) return false;
-  const lower = prefix.toLowerCase();
-  if (isPhoneWord(lower) || PHONE_WORDS_LONG.some((word) => lower.startsWith(word) || lower.endsWith(word))) return false;
+  if (prefixNamesPhone(prefix.toLowerCase())) return false;
   return phoneContextBefore(text, j + 1, run.replace(/\D/g, '')) === 0 && !phoneWordBefore(text, j + 1);
 }
 function isAmountRun(text: string, start: number, last: number): boolean {

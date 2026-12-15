@@ -822,8 +822,15 @@ describe('holdsContactDetail: amounts, tax codes, barcodes and codes (#9067)', (
     for (const text of ['GOI0912345678', 'LIENHE0912345678', 'SMS0912345678', 'CALLME0912345678', 'ZALOME0912345678', 'TELL0912345678', 'DT0912345678', 'HL0912345678']) expect(holdsContactDetail(text), text).toBe(true);
   });
 
+  it('keeps a code flagged when its dash groups are many or short, and when a punctuation mark or a longer phone word stands in front (second review of #9068)', () => {
+    for (const text of ['DH-0-9-1-2-3-4-5-6-7-8', 'DH-0-9-12-34-56-78', 'DH-09-1-2-3-4-5-6-7-8', 'DH-0912-3-4-5-6-7-8', 'DH-8-4-9-1-2-3-4-5-6-7-8', 'DH-1-0-9-1-2-3-4-5-6-7-8']) expect(holdsContactDetail(text), text).toBe(true);
+    for (const text of ['Zalo (A0912345678)', 'Zalo/A0912345678', 'Zalo; A0912345678', 'Zalo => A0912345678', 'Zalo "A0912345678"', 'Điện thoại A0912345678', 'Di động A0912345678']) expect(holdsContactDetail(text), text).toBe(true);
+    for (const text of ['DTX0912345678', 'LHA0912345678', 'ZLA0912345678', 'AZALOB0912345678', 'HOTEL0912345678']) expect(holdsContactDetail(text), text).toBe(true);
+    for (const text of ['BG-202612-0034', 'Đơn hàng 2026: GHN123456789 đã giao']) expect(holdsContactDetail(text), text).toBe(false);
+  });
+
   it('keeps an amount flagged behind a phone word of any kind, with or without a colon', () => {
-    for (const text of ['Zalo 912.345.678 đ', 'LH 912.345.678 đ', 'Liên hệ 912.345.678đ', 'ĐT 912.345.678 đ', 'Sms: 912.345.678 đ']) expect(holdsContactDetail(text), text).toBe(true);
+    for (const text of ['Zalo 912.345.678 đ', 'LH 912.345.678 đ', 'Liên hệ 912.345.678đ', 'ĐT 912.345.678 đ', 'Sms: 912.345.678 đ', 'Zalo (912.345.678 đ)', 'Zalo/912.345.678 đ', 'Điện thoại 912.345.678 đ']) expect(holdsContactDetail(text), text).toBe(true);
   });
 
   it('stays linear on hostile runs of codes, labels and amounts', () => {
