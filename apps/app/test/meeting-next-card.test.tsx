@@ -26,7 +26,7 @@ vi.mock('../src/lib/api.ts', async () => {
   return { orpc: node([]), queryClient: client.current, errorMessage: String };
 });
 
-const { MeetingNextMeeting, nextMeetingAgendaText } = await import('../src/components/meeting-next.tsx');
+const { MeetingNextMeeting, nextMeetingAgendaText, openItemsAgendaText } = await import('../src/components/meeting-next.tsx');
 
 const wrap = (node: ReactNode) => (
   <QueryClientProvider client={client.current}>
@@ -112,5 +112,35 @@ describe('the next meeting card', () => {
     expect(html).not.toContain('(suggestion)');
     expect(html).not.toContain(en.meetings.next.suggestedNote);
     expect(html).toContain('next-item');
+  });
+
+  it('formats open-items fallback text and renders graceful empty dialog fallback when no date or slot is proposed (#8981)', () => {
+    expect(
+      openItemsAgendaText({
+        title: '  Weekly sync  ',
+        agendaTitle: 'Agenda: what is still open',
+        agenda: ['Send quote', ' ', 'Check invoice'],
+      }),
+    ).toBe('Weekly sync\n\nAgenda: what is still open\n- Send quote\n- Check invoice');
+    expect(openItemsAgendaText({ title: 'Weekly sync', agendaTitle: 'Agenda', agenda: [] })).toBe('Weekly sync');
+    expect(openItemsAgendaText({ title: '', agendaTitle: 'Agenda', agenda: ['Task A'] })).toBe('Agenda\n- Task A');
+    expect(openItemsAgendaText({ title: '', agendaTitle: 'Agenda', agenda: [] })).toBe('');
+
+    client.current.setQueryData(['meetings', 'next', 'status'], status({ candidates: [], suggestions: [], agenda: [] }));
+    const html = renderToStaticMarkup(
+      wrap(
+        <MeetingNextMeeting
+          meetingId="m1"
+          inDialog
+          fallbackTitle="Weekly sync"
+          fallbackAgenda={['Send quote', 'Check invoice']}
+        />,
+      ),
+    );
+    expect(html).toContain('data-testid="meeting-next-empty"');
+    expect(html).toContain(en.meetings.next.emptyTitle);
+    expect(html).toContain('data-testid="next-copy-open-items"');
+    expect(html).toContain('Send quote');
+    expect(html).toContain('Check invoice');
   });
 });

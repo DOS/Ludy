@@ -24,17 +24,19 @@ import {
   type CaptureServerConfig,
   type UploadFailureKind,
 } from '../capture/uploader.ts';
-import { isRateLimitedError, type OrgRole } from '../conversations/model.ts';
+import { isRateLimitedError, isValidUuid, type OrgRole } from '../conversations/model.ts';
 import { isMeetingForbiddenError, isMeetingsModuleUnavailableError } from './model.ts';
 import {
   DIRECT_MEETING_UPLOAD_MAX_BYTES,
   MAX_MEETING_AUDIO_BYTES,
+  sanitizePendingRecordingNotes,
   validatePreRecordingConsent,
   validateRecordedAudioAsset,
   type AudioAssetValidationReason,
   type ConsentGateErrorReason,
   type MeetingConsentPolicy,
   type MeetingLanguage,
+  type PendingRecordingNote,
 } from './recording-model.ts';
 import type { MeetingVisibility } from './model.ts';
 import {
@@ -434,9 +436,74 @@ async function uploadStagedAudio(params: {
 }
 
 /**
- * Creates the meeting via `client.meetings.create` (if not already created on an earlier attempt),
+ * Creates the meeting via `client.meetings.create` (with optional pre-tagged projectId/partyId and stale-target fallback),
+ * flushes any queued live quick notes / `[mm:ss]` bookmarks via `client.meetings.notesAppend`,
  * then uploads & seals the recorded audio at `POST /api/meetings/:id/media`.
  */
+async function createMeetingWithFallback(
+  client: LudyClient,
+  item: QueuedMeetingRecording,
+  projectId: string | null,
+  partyId: string | null,
+): Promise<{ meetingId: string }> {
+  const basePayload = {
+    ...(item.createKey ? { idempotencyKey: item.createKey } : {}),
+    title: item.title,
+    language: item.language,
+    visibility: item.visibility,
+    keepVideo: false,
+    liveNotes: false,
+    summaryTemplate: 'general' as const,
+    consentMethod: item.consentMethod,
+    consentNoticeVersion: item.consentNoticeVersion,
+    ...(item.lengthSeconds !== null && item.lengthSeconds > 0 ? { lengthSeconds: item.lengthSeconds } : {}),
+  };
+
+  const callCreate = (nextProjectId: string | null, nextPartyId: string | null) =>
+    client.meetings.create({
+      ...basePayload,
+      ...(nextProjectId ? { projectId: nextProjectId } : {}),
+      ...(nextPartyId ? { partyId: nextPartyId } : {}),
+    });
+
+  try {
+    return await callCreate(projectId, partyId);
+  } catch (error) {
+    const { code } = readErrorCodeAndStatus(error);
+    if (code === 'PROJECT_LINK_UNAVAILABLE' && projectId !== null) {
+      try {
+        return await callCreate(null, partyId);
+      } catch (retryError) {
+        if (readErrorCodeAndStatus(retryError).code === 'LINK_TARGET_NOT_FOUND' && partyId !== null) {
+          return callCreate(null, null);
+        }
+        throw retryError;
+      }
+    }
+    if (code === 'LINK_TARGET_NOT_FOUND' && (projectId !== null || partyId !== null)) {
+      if (projectId !== null && partyId !== null) {
+        try {
+          return await callCreate(null, partyId);
+        } catch (firstFallbackErr) {
+          const firstCode = readErrorCodeAndStatus(firstFallbackErr).code;
+          if (firstCode !== 'LINK_TARGET_NOT_FOUND') throw firstFallbackErr;
+          try {
+            return await callCreate(projectId, null);
+          } catch (secondFallbackErr) {
+            const secondCode = readErrorCodeAndStatus(secondFallbackErr).code;
+            if (secondCode !== 'LINK_TARGET_NOT_FOUND' && secondCode !== 'PROJECT_LINK_UNAVAILABLE') {
+              throw secondFallbackErr;
+            }
+            return callCreate(null, null);
+          }
+        }
+      }
+      return callCreate(null, null);
+    }
+    throw error;
+  }
+}
+
 export async function uploadMeetingRecordingToServer(
   deps: MeetingRecordingUploadDeps,
   input: {
@@ -445,6 +512,7 @@ export async function uploadMeetingRecordingToServer(
     memoryBytes: Uint8Array | null;
     isActive?: () => boolean;
     onMeetingCreated?: (meetingId: string) => Promise<void>;
+    onPendingNoteFlushed?: (remaining: PendingRecordingNote[]) => Promise<void>;
   },
 ): Promise<MeetingRecordingUploadOutcome> {
   if (input.isActive && !input.isActive()) {
@@ -485,28 +553,18 @@ export async function uploadMeetingRecordingToServer(
     audioSizeBytes = loaded.bytes.byteLength;
   }
 
+  let remainingNotes = sanitizePendingRecordingNotes(input.item.pendingNotes);
   let meetingId = input.item.serverMeetingId;
-  if (!meetingId) {
+  const client = !meetingId || remainingNotes.length > 0 ? deps.createClient(origin, input.scope.orgSlug, token) : null;
+
+  if (!meetingId && client) {
     if (input.isActive && !input.isActive()) {
       return { ok: false, kind: 'stale', code: 'STALE_SESSION', retryAfterSeconds: null };
     }
     try {
-      const client = deps.createClient(origin, input.scope.orgSlug, token);
-      const created = await client.meetings.create({
-        // A repeat of this call (the answer was lost) returns the meeting the first one made, not a second empty one.
-        ...(input.item.createKey ? { idempotencyKey: input.item.createKey } : {}),
-        title: input.item.title,
-        language: input.item.language,
-        visibility: input.item.visibility,
-        keepVideo: false,
-        liveNotes: false,
-        summaryTemplate: 'general',
-        consentMethod: input.item.consentMethod,
-        consentNoticeVersion: input.item.consentNoticeVersion,
-        ...(input.item.lengthSeconds !== null && input.item.lengthSeconds > 0
-          ? { lengthSeconds: input.item.lengthSeconds }
-          : {}),
-      });
+      const projectId = isValidUuid(input.item.projectId) ? input.item.projectId.toLowerCase() : null;
+      const partyId = isValidUuid(input.item.partyId) ? input.item.partyId.toLowerCase() : null;
+      const created = await createMeetingWithFallback(client, input.item, projectId, partyId);
       if (input.isActive && !input.isActive()) {
         return { ok: false, kind: 'stale', code: 'STALE_SESSION', retryAfterSeconds: null };
       }
@@ -514,6 +572,44 @@ export async function uploadMeetingRecordingToServer(
       await input.onMeetingCreated?.(meetingId);
     } catch (error) {
       return classifyRpcError(error, deps.onKernelError);
+    }
+  }
+
+  if (!meetingId) {
+    return { ok: false, kind: 'permanent', code: 'MEETING_NOT_FOUND', retryAfterSeconds: null };
+  }
+
+  if (remainingNotes.length > 0) {
+    const notesAppend = client?.meetings?.notesAppend;
+    if (typeof notesAppend !== 'function') {
+      return { ok: false, kind: 'permanent', code: 'NOTES_APPEND_UNAVAILABLE', retryAfterSeconds: null };
+    }
+    while (remainingNotes.length > 0) {
+      if (input.isActive && !input.isActive()) {
+        return { ok: false, kind: 'stale', code: 'STALE_SESSION', retryAfterSeconds: null };
+      }
+      const note = remainingNotes[0];
+      if (!note) break;
+      try {
+        await notesAppend({
+          meetingId,
+          elapsedSeconds: note.elapsedSeconds,
+          ...(note.text ? { text: note.text } : {}),
+        });
+        remainingNotes = remainingNotes.slice(1);
+        await input.onPendingNoteFlushed?.(remainingNotes);
+      } catch (error) {
+        const classified = classifyRpcError(error, deps.onKernelError);
+        if (classified.kind === 'permanent' && (classified.code === 'NOTES_TOO_LONG' || classified.code === 'VALIDATION')) {
+          remainingNotes = [];
+          await input.onPendingNoteFlushed?.(remainingNotes);
+          break;
+        }
+        if (classified.kind === 'permanent' && (classified.code === 'COMMAND_NOT_FOUND' || classified.code === 'NOT_FOUND')) {
+          return { ok: false, kind: 'permanent', code: 'NOTES_APPEND_UNAVAILABLE', retryAfterSeconds: null };
+        }
+        return classified;
+      }
     }
   }
 
@@ -604,6 +700,9 @@ export interface MeetingRecordingController {
       consentConfirmed: boolean;
       consentPolicy: MeetingConsentPolicy;
       role: OrgRole;
+      projectId?: string | null;
+      partyId?: string | null;
+      pendingNotes?: PendingRecordingNote[];
       asset: RecordedMeetingAudio;
     },
     options?: { isOffline?: boolean; isReadOnly?: boolean; autoDrain?: boolean },
@@ -810,6 +909,28 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
                 writeOpts(scope, startEpoch),
               );
             },
+            onPendingNoteFlushed: async (remaining) => {
+              if (!isActive(scope, startEpoch)) return;
+              await deps.store.update(
+                scope,
+                (current) => {
+                  const target = current.find((i) => i.id === itemId);
+                  if (!target) return { items: current, write: false, result: undefined };
+                  const next: QueuedMeetingRecording = { ...target, updatedAt: deps.now() };
+                  if (remaining.length > 0) {
+                    next.pendingNotes = remaining;
+                  } else {
+                    delete next.pendingNotes;
+                  }
+                  return {
+                    items: current.map((i) => (i.id === itemId ? next : i)),
+                    write: true,
+                    result: undefined,
+                  };
+                },
+                writeOpts(scope, startEpoch),
+              );
+            },
           });
         } catch {
           outcome = {
@@ -833,8 +954,9 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
             if (!target) return { items: current, write: false, result: 'missing' };
 
             if (outcome.ok) {
+              const { pendingNotes: _clearedNotes, ...rest } = target;
               const updated: QueuedMeetingRecording = {
-                ...target,
+                ...rest,
                 status: 'uploaded',
                 serverMeetingId: outcome.meetingId,
                 serverFileId: outcome.fileId,
@@ -871,12 +993,13 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
               const meetingGone = outcome.code === 'MEETING_NOT_FOUND' && target.serverMeetingId !== null;
               // A create key the server saw with other details: visible, and the member's retry makes a new key.
               const keyMismatch = outcome.code === 'IDEMPOTENCY_MISMATCH' && target.serverMeetingId === null;
+              const notesUnavailable = outcome.code === 'NOTES_APPEND_UNAVAILABLE';
               const updated: QueuedMeetingRecording = {
                 ...target,
                 status: 'failed',
                 attempts: target.attempts + 1,
                 nextRetryAt: null,
-                retryable: meetingGone || keyMismatch,
+                retryable: meetingGone || keyMismatch || notesUnavailable,
                 lastErrorCode: outcome.code,
                 updatedAt: nowMs,
               };
@@ -1036,6 +1159,9 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
       const itemId = createIdempotencyKey(deps.crypto);
       const idempotencyKey = createIdempotencyKey(deps.crypto);
       const createKey = createIdempotencyKey(deps.crypto);
+      const projectId = isValidUuid(input.projectId) ? input.projectId.toLowerCase() : null;
+      const partyId = isValidUuid(input.partyId) ? input.partyId.toLowerCase() : null;
+      const pendingNotes = sanitizePendingRecordingNotes(input.pendingNotes);
       const newItem: QueuedMeetingRecording = {
         id: itemId,
         idempotencyKey,
@@ -1058,6 +1184,9 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
         lastErrorCode: null,
         serverMeetingId: null,
         serverFileId: null,
+        ...(projectId ? { projectId } : {}),
+        ...(partyId ? { partyId } : {}),
+        ...(pendingNotes.length > 0 ? { pendingNotes } : {}),
         createdAt: nowMs,
         updatedAt: nowMs,
       };

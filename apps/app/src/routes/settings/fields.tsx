@@ -631,15 +631,15 @@ export function ContactEmailField({ email, canManage }: { email: string | null; 
   );
 }
 
-// Owner-only org slug rename (issue #8759, R3): live URL preview, warning about app URL + public links
-// (careers, roadmap, sign, booking), explicit confirmation, step-up MFA prompt, and automatic redirect to the new slug.
+// Owner-only org slug rename (issue #8759, lowered to R2 owner-confirmed per owner decision JOY 2026-12-15, #8971):
+// 1-step inline confirmation with live URL preview, concise link-change notice, inline error feedback, and automatic
+// navigation to the new /<slug>/settings URL on success.
 export function OrgSlugField({ slug }: { slug: string }) {
   const t = useTranslations('settings');
   const tc = useTranslations('common');
   const navigate = useNavigate();
   const inputId = useId();
   const [editing, setEditing] = useState(false);
-  const [confirming, setConfirming] = useState(false);
   const [value, setValue] = useState(slug);
 
   const normalized = normalizeOrgSlug(value);
@@ -656,7 +656,6 @@ export function OrgSlugField({ slug }: { slug: string }) {
     orpc.org.renameSlug.mutationOptions({
       onSuccess: async (result) => {
         setEditing(false);
-        setConfirming(false);
         setValue(result.slug);
         await navigate({ to: '/$slug/settings', params: { slug: result.slug }, replace: true });
         void queryClient.invalidateQueries({ queryKey: orpc.me.get.key() });
@@ -666,19 +665,17 @@ export function OrgSlugField({ slug }: { slug: string }) {
     }),
   );
 
-  const runRename = () => rename.mutate({ slug: normalized });
-  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  const origin = typeof window !== 'undefined' && window.location?.origin && window.location.origin !== 'null' ? window.location.origin : 'https://app.ludy.vn';
   const previewSlug = normalized || slug;
 
-  const openConfirm = (event: FormEvent) => {
+  const submit = (event: FormEvent) => {
     event.preventDefault();
     if (!fields.check('slug')) {
       document.getElementById(inputId)?.focus();
       return;
     }
-    if (normalized === slug) return;
-    rename.reset();
-    setConfirming(true);
+    if (normalized === slug || rename.isPending) return;
+    rename.mutate({ slug: normalized });
   };
 
   if (!editing) {
@@ -697,7 +694,6 @@ export function OrgSlugField({ slug }: { slug: string }) {
             setValue(slug);
             fields.reset();
             rename.reset();
-            setConfirming(false);
             setEditing(true);
           }}
         >
@@ -708,15 +704,14 @@ export function OrgSlugField({ slug }: { slug: string }) {
   }
 
   return (
-    <dd className="mt-1 space-y-3">
-      <form onSubmit={openConfirm} aria-label={t('slug')} className="space-y-2">
+    <dd className="mt-1">
+      <form onSubmit={submit} aria-label={t('slug')} className="space-y-2">
         <div className="flex flex-wrap items-center gap-2">
           <Input
             {...fieldControl(inputId, { error: Boolean(fields.of('slug')) })}
             value={value}
             onChange={(e) => {
               setValue(e.target.value);
-              setConfirming(false);
               fields.edit('slug');
               rename.reset();
             }}
@@ -728,88 +723,43 @@ export function OrgSlugField({ slug }: { slug: string }) {
             data-testid="org-slug-input"
             className="max-w-xs font-mono"
           />
-          {!confirming && (
-            <>
-              <Button
-                type="submit"
-                size="sm"
-                className="min-h-11 sm:min-h-8"
-                disabled={normalized === slug || Boolean(validateSlug(value)) || rename.isPending}
-                data-testid="org-slug-continue"
-              >
-                {t('slugContinue')}
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                className="min-h-11 sm:min-h-8"
-                disabled={rename.isPending}
-                onClick={() => {
-                  setEditing(false);
-                  setConfirming(false);
-                  setValue(slug);
-                  fields.reset();
-                  rename.reset();
-                }}
-              >
-                {tc('cancel')}
-              </Button>
-            </>
-          )}
+          <Button
+            type="submit"
+            size="sm"
+            className="min-h-11 sm:min-h-8"
+            loading={rename.isPending}
+            disabled={normalized === slug || Boolean(validateSlug(value)) || rename.isPending}
+            data-testid="org-slug-confirm"
+          >
+            {t('slugConfirmAction')}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="min-h-11 sm:min-h-8"
+            disabled={rename.isPending}
+            data-testid="org-slug-cancel"
+            onClick={() => {
+              setEditing(false);
+              setValue(slug);
+              fields.reset();
+              rename.reset();
+            }}
+          >
+            {tc('cancel')}
+          </Button>
         </div>
         <FieldError id={inputId}>{fields.of('slug')}</FieldError>
         <p className="text-xs text-subtle-foreground" data-testid="org-slug-preview">
           <span>{t('slugPreview')} </span>
           <span className="break-all font-mono text-foreground">{`${origin}/${previewSlug}`}</span>
         </p>
-        <p className="text-xs text-warning" role="note">
+        <p className="text-xs text-muted-foreground" role="note">
           {t('slugWarning')}
         </p>
+        {rename.error && <ErrorText>{errorMessage(rename.error)}</ErrorText>}
       </form>
-      {confirming && (
-        <div
-          className="space-y-3 rounded-lg border border-warning/40 bg-warning/5 p-3 text-sm"
-          role="alertdialog"
-          aria-label={t('slugConfirmTitle')}
-        >
-          <p className="font-medium text-foreground">{t('slugConfirmTitle')}</p>
-          <p className="text-muted-foreground">{t('slugConfirmBody', { oldSlug: slug, newSlug: normalized })}</p>
-          <p className="text-xs text-subtle-foreground">{t('slugConfirmMfa')}</p>
-          <div className="flex flex-wrap gap-2">
-            <Button
-              type="button"
-              variant="destructive"
-              size="sm"
-              className="min-h-11 sm:min-h-8"
-              loading={rename.isPending}
-              data-testid="org-slug-confirm"
-              onClick={runRename}
-            >
-              {t('slugConfirmAction')}
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="min-h-11 sm:min-h-8"
-              disabled={rename.isPending}
-              onClick={() => {
-                rename.reset();
-                setConfirming(false);
-              }}
-            >
-              {tc('cancel')}
-            </Button>
-          </div>
-          {rename.error &&
-            (isStepUpRequired(rename.error) ? (
-              <StepUpPrompt action={t('stepUpRenameSlug')} onVerified={runRename} />
-            ) : (
-              <ErrorText>{errorMessage(rename.error)}</ErrorText>
-            ))}
-        </div>
-      )}
     </dd>
   );
 }

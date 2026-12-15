@@ -18,8 +18,10 @@ import {
   type EmailGuardPauseReason,
   type EmailTemplateLintIssue,
   type EmailTemplateLocale,
+  type ResolvedEmailUtmParams,
 } from '@ludy/kernel-contract';
 import { safeRenderedUrl, substituteFields } from './render.ts';
+import { appendUtmParams, utmHashSegment } from './utm.ts';
 
 export function stripQcPrefix(subject: string): string {
   let s = subject.trimStart();
@@ -36,6 +38,7 @@ export function normalizeCampaignSubject(subject: string, qcLabelEnabled: boolea
 }
 
 export function campaignContentHash(input: {
+  name?: string | null;
   topicId: string;
   audienceId: string;
   locale: EmailTemplateLocale;
@@ -50,6 +53,11 @@ export function campaignContentHash(input: {
   abSplitPercent?: number | null;
   abWaitHours?: number | null;
   abWinnerMetric?: EmailAbWinnerMetric | null;
+  utmEnabled?: boolean;
+  utmSource?: string | null;
+  utmMedium?: string | null;
+  utmCampaign?: string | null;
+  utmContent?: string | null;
 }): string {
   const basePayload = {
     topicId: input.topicId,
@@ -61,7 +69,7 @@ export function campaignContentHash(input: {
     preheader: input.preheader,
     blocks: input.blocks,
   };
-  const payload = input.abEnabled
+  const withAb = input.abEnabled
     ? {
         ...basePayload,
         abEnabled: true,
@@ -72,6 +80,8 @@ export function campaignContentHash(input: {
         abWinnerMetric: input.abWinnerMetric ?? null,
       }
     : basePayload;
+  const utmSegment = utmHashSegment(input, input.name, 'campaign');
+  const payload = utmSegment ? { ...withAb, ...utmSegment } : withAb;
   return createHash('sha256').update(JSON.stringify(payload)).digest('hex');
 }
 
@@ -394,6 +404,7 @@ export interface CampaignOutboundLink {
 export function extractCampaignOutboundLinks(
   blocks: readonly EmailBlock[],
   sharedFields: Readonly<Record<string, string | null | undefined>> = {},
+  utmParams?: ResolvedEmailUtmParams | null,
 ): CampaignOutboundLink[] {
   const seen = new Set<string>();
   const links: CampaignOutboundLink[] = [];
@@ -410,15 +421,17 @@ export function extractCampaignOutboundLinks(
     }
     const resolved = substituteFields(trimmed, sharedFields).trim();
     if (!resolved || resolved === '#' || /\{\{[^}]*\}\}/.test(resolved)) return;
-    const safe = safeRenderedUrl(resolved, ['https:', 'http:']);
-    if (safe === '#' || safe.length > 2048) return;
+    const safeBase = safeRenderedUrl(resolved, ['https:', 'http:']);
+    if (safeBase === '#') return;
     try {
-      const parsed = new URL(safe);
+      const parsed = new URL(safeBase);
       if (!parsed.hostname || parsed.username || parsed.password) return;
       if (parsed.pathname.startsWith('/-/u/')) return;
     } catch {
       return;
     }
+    const safe = appendUtmParams(safeBase, utmParams);
+    if (safe.length > 2048) return;
     if (seen.has(safe)) return;
     seen.add(safe);
     links.push({

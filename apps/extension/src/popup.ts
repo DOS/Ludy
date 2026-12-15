@@ -27,9 +27,40 @@ import {
   loadSessionLiveNotes,
   type LiveNoteSessionEntry,
 } from './live-notes-session.ts';
-import { CONSENT_METHODS, consentBlocker } from './consent.ts';
-import { clearLastConsentMethod, isConsentMethod, loadLastConsentMethod, quickMeetingTitle, saveLastConsentMethod, suggestMeetingTitle } from './meeting-prefill.ts';
-import { LOST_KEY, pendingScopeKey, readLost, readPendingScope, RECORDING_KEY, tabAddress, type LostState, type RecordingScope, type RecordingState, type StartReply, type StopReply } from './messages.ts';
+import {
+  BUILT_IN_SUMMARY_TEMPLATES,
+  CONSENT_METHODS,
+  consentBlocker,
+  DEFAULT_SUMMARY_TEMPLATE,
+  normalizeSummaryTemplate,
+  type BuiltInSummaryTemplate,
+} from './consent.ts';
+import {
+  clearLastConsentMethod,
+  clearLastSummaryTemplate,
+  isConsentMethod,
+  loadLastConsentMethod,
+  loadLastSummaryTemplate,
+  quickMeetingTitle,
+  saveLastConsentMethod,
+  saveLastSummaryTemplate,
+  suggestMeetingTitle,
+} from './meeting-prefill.ts';
+import {
+  LOST_KEY,
+  pendingScopeKey,
+  readLost,
+  readPendingScope,
+  RECORDING_KEY,
+  recordingElapsedMs,
+  tabAddress,
+  type LostState,
+  type PauseReply,
+  type RecordingScope,
+  type RecordingState,
+  type StartReply,
+  type StopReply,
+} from './messages.ts';
 import { captureActiveTab, CLIP_BODY_MAX, CLIP_TITLE_MAX, NOTES_SCOPE, parseTagsInput, WEB_CLIPPER_PERMISSIONS } from './page-capture.ts';
 import { formatClock, createIndexedDbChunkStore, noticeToCopy, otherNoticeLanguage, RECORDING_NOTICE, type RecordingMeta, type RecordingNoticeLanguage } from '@ludy/meeting-recorder';
 import { reportEnded, uploadSaved } from './capture-run.ts';
@@ -64,12 +95,24 @@ function h<K extends keyof HTMLElementTagNameMap>(tag: K, props: Props = {}, ...
 }
 
 let notice = '';
-let draft = { title: '', consentMethod: '', consentAgreed: false, keepVideo: false, liveNotes: false, projectId: '', partyId: '' };
+let draft = {
+  title: '',
+  consentMethod: '',
+  consentAgreed: false,
+  keepVideo: false,
+  liveNotes: false,
+  summaryTemplate: DEFAULT_SUMMARY_TEMPLATE as BuiltInSummaryTemplate,
+  projectId: '',
+  partyId: '',
+};
 let titleAutoFilled = false;
 let consentMethodLoaded = false;
+let summaryTemplateLoaded = false;
+let summaryTemplatePicked = false;
 const popupLang = (): 'vi' | 'en' => (T === ENGLISH ? 'en' : 'vi');
 let ticker: ReturnType<typeof setInterval> | undefined;
 let stopping = false;
+let pauseBusy = false;
 let activePanelTab: 'meetings' | 'notes' = 'meetings';
 let confirmDiscardId: string | null = null;
 let discardBusyId: string | null = null;
@@ -230,12 +273,14 @@ function recordingBanner(
   onMount: Array<() => void>,
   liveContext: LiveNoteContext | null = null,
 ): Node[] {
-  const elapsedSecondsNow = (): number => Math.min(86_400, Math.max(0, Math.floor((Date.now() - recording.startedAt) / 1000)));
-  const clock = h('span', { class: 'rec' });
+  const isPaused = recording.paused === true;
+  const elapsedMsNow = (): number => recordingElapsedMs(recording, Date.now());
+  const elapsedSecondsNow = (): number => Math.min(86_400, Math.max(0, Math.floor(elapsedMsNow() / 1000)));
+  const clock = h('span', { class: isPaused ? 'rec rec-paused' : 'rec' });
   let bookmarkBtn: HTMLButtonElement | null = null;
   const updateClock = () => {
-    const elapsedMs = Date.now() - recording.startedAt;
-    clock.textContent = `REC ${formatClock(elapsedMs)}`;
+    const elapsedMs = elapsedMsNow();
+    clock.textContent = `${isPaused ? 'PAUSE' : 'REC'} ${formatClock(elapsedMs)}`;
     if (bookmarkBtn) {
       bookmarkBtn.textContent = T.recBookmark.replace('{time}', formatElapsedStamp(Math.floor(Math.max(0, elapsedMs) / 1000)));
     }
@@ -302,7 +347,7 @@ function recordingBanner(
     ) as HTMLButtonElement;
 
     const syncControlsDisabled = (busy: boolean) => {
-      const disabled = busy || stopping;
+      const disabled = busy || stopping || pauseBusy;
       if (bookmarkBtn) bookmarkBtn.disabled = disabled;
       noteInput.disabled = disabled;
       saveBtn.disabled = disabled;
@@ -398,6 +443,7 @@ function recordingBanner(
   updateClock();
   onMount.push(() => {
     clearTicker();
+    if (isPaused) return;
     const id = setInterval(() => {
       if (!clock.isConnected) clearInterval(id);
       else updateClock();
@@ -408,11 +454,34 @@ function recordingBanner(
   return [
     h(
       'div',
-      { class: 'rec-card' },
-      h('div', { class: 'rec-header' }, h('span', { class: 'rec-dot', 'aria-hidden': 'true' }), clock, h('span', { class: 'rec-title' }, label)),
+      { class: isPaused ? 'rec-card is-paused' : 'rec-card' },
+      h(
+        'div',
+        { class: 'rec-header' },
+        h('span', { class: isPaused ? 'rec-dot is-paused' : 'rec-dot', 'aria-hidden': 'true' }),
+        clock,
+        ...(isPaused ? [h('span', { class: 'badge badge-warn rec-paused-badge', id: 'rec-paused-badge' }, T.pausedBadge)] : []),
+        h('span', { class: 'rec-title' }, label),
+      ),
       ...(scopeMatch === 'same' && recording.micMissing ? [h('p', { class: 'error' }, T.micMissing)] : []),
       ...liveNotesNodes,
-      h('button', { class: 'danger btn-block', id: 'stop-recording', ...(stopping ? { disabled: true } : {}), onclick: () => void stopRecording() }, T.stop),
+      h(
+        'div',
+        { class: 'rec-controls' },
+        h(
+          'button',
+          {
+            class: isPaused ? 'primary btn-block' : 'btn-secondary btn-block',
+            id: 'pause-recording',
+            type: 'button',
+            'aria-pressed': isPaused ? 'true' : 'false',
+            ...(stopping || pauseBusy ? { disabled: true } : {}),
+            onclick: () => void togglePauseRecording(!isPaused),
+          },
+          pauseBusy ? (isPaused ? T.resuming : T.pausing) : isPaused ? T.resume : T.pause,
+        ),
+        h('button', { class: 'danger btn-block', id: 'stop-recording', ...(stopping || pauseBusy ? { disabled: true } : {}), onclick: () => void stopRecording() }, T.stop),
+      ),
     ),
   ];
 }
@@ -561,6 +630,10 @@ async function render(): Promise<void> {
       resetRecentRefreshState();
       resetLinkTargetsState(true);
       resetLiveNoteState();
+      consentMethodLoaded = false;
+      summaryTemplateLoaded = false;
+      summaryTemplatePicked = false;
+      draft.summaryTemplate = DEFAULT_SUMMARY_TEMPLATE;
       await clearSessionLiveNotes(chrome.storage.session);
       if (notice !== T.signingIn) notice = '';
     }
@@ -707,6 +780,9 @@ async function signedInView(state: State, onMount: Array<() => void>): Promise<N
           await clearSessionLiveNotes(chrome.storage.session);
           titleAutoFilled = false;
           consentMethodLoaded = false;
+          summaryTemplateLoaded = false;
+          summaryTemplatePicked = false;
+          draft.summaryTemplate = DEFAULT_SUMMARY_TEMPLATE;
         }
         captureDrafts.syncState(next);
         await saveState(area, next);
@@ -749,9 +825,13 @@ async function signedInView(state: State, onMount: Array<() => void>): Promise<N
               captureDrafts.syncState(next);
               titleAutoFilled = false;
               consentMethodLoaded = false;
+              summaryTemplateLoaded = false;
+              summaryTemplatePicked = false;
+              draft.summaryTemplate = DEFAULT_SUMMARY_TEMPLATE;
               if (!activeAccount(next)) {
                 draft.consentMethod = '';
                 await clearLastConsentMethod(area).catch(() => undefined);
+                await clearLastSummaryTemplate(area).catch(() => undefined);
               }
               await saveState(area, next);
               await render();
@@ -1287,6 +1367,11 @@ async function meetingsView(state: State, me: Me, token: string, hasActiveRecord
     }
     consentMethodLoaded = true;
   }
+  if (!summaryTemplateLoaded) {
+    const rememberedTemplate = await loadLastSummaryTemplate(area);
+    if (!summaryTemplatePicked) draft.summaryTemplate = rememberedTemplate;
+    summaryTemplateLoaded = true;
+  }
   if (strictOrg && draft.consentMethod === 'told_at_start') {
     draft.consentMethod = '';
   }
@@ -1354,6 +1439,17 @@ async function meetingsView(state: State, me: Me, token: string, hasActiveRecord
     },
     T.quickTitle,
   );
+  const summaryTemplateSelect = h(
+    'select',
+    { id: 'summary-template' },
+    ...BUILT_IN_SUMMARY_TEMPLATES.map((code) =>
+      h('option', { value: code, selected: draft.summaryTemplate === code }, T.summaryTemplates[code]),
+    ),
+  );
+  summaryTemplateSelect.addEventListener('change', () => {
+    draft.summaryTemplate = normalizeSummaryTemplate(summaryTemplateSelect.value);
+    summaryTemplatePicked = true;
+  });
   const method = h('select', { id: 'method' },
     h('option', { value: '' }, T.consentChoose),
     ...CONSENT_METHODS.filter((m) => !(strictOrg && m === 'told_at_start')).map((m) => h('option', { value: m, selected: draft.consentMethod === m }, T.consentMethods[m])));
@@ -1438,6 +1534,7 @@ async function meetingsView(state: State, me: Me, token: string, hasActiveRecord
       'div',
       { class: 'card' },
       h('div', {}, h('div', { class: 'field-header' }, h('label', { class: 'block', for: 'title' }, T.meetingTitle), quickTitleBtn), title),
+      h('div', {}, h('label', { class: 'block', for: 'summary-template' }, T.summaryTemplate), summaryTemplateSelect),
       ...linkTargetFields,
       h(
         'div',
@@ -1841,8 +1938,12 @@ async function turnOff(): Promise<void> {
   await activeTab.onPermissionsRemoved(remove, chrome.permissions);
   titleAutoFilled = false;
   consentMethodLoaded = false;
+  summaryTemplateLoaded = false;
+  summaryTemplatePicked = false;
   draft.consentMethod = '';
+  draft.summaryTemplate = DEFAULT_SUMMARY_TEMPLATE;
   await clearLastConsentMethod(area).catch(() => undefined);
+  await clearLastSummaryTemplate(area).catch(() => undefined);
   await saveState(area, withFeature(await loadState(area), 'meetings', false));
   await render();
 }
@@ -1862,6 +1963,7 @@ async function startRecording(): Promise<void> {
     const streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: tab.id });
     // The tab's address, when the browser gave it, so the server can tell a second capture of the same call; nothing of it is kept.
     const joinUrl = tabAddress(tab.url);
+    const usedTemplate = normalizeSummaryTemplate(draft.summaryTemplate);
     const reply = (await chrome.runtime.sendMessage({
       type: 'start',
       title: draft.title,
@@ -1869,6 +1971,7 @@ async function startRecording(): Promise<void> {
       consentAgreed: draft.consentAgreed,
       keepVideo: draft.keepVideo,
       liveNotes: draft.liveNotes,
+      summaryTemplate: usedTemplate,
       streamId,
       ...(joinUrl ? { joinUrl } : {}),
       ...(draft.projectId ? { projectId: draft.projectId } : {}),
@@ -1876,13 +1979,25 @@ async function startRecording(): Promise<void> {
     })) as StartReply;
     if (reply.ok) {
       const usedMethod = draft.consentMethod;
-      draft = { title: '', consentMethod: '', consentAgreed: false, keepVideo: false, liveNotes: false, projectId: '', partyId: '' };
+      draft = {
+        title: '',
+        consentMethod: '',
+        consentAgreed: false,
+        keepVideo: false,
+        liveNotes: false,
+        summaryTemplate: DEFAULT_SUMMARY_TEMPLATE,
+        projectId: '',
+        partyId: '',
+      };
       resetLiveNoteState();
       await clearSessionLiveNotes(chrome.storage.session);
       titleAutoFilled = false;
       consentMethodLoaded = false;
+      summaryTemplateLoaded = false;
+      summaryTemplatePicked = false;
       agendaNote = '';
       if (isConsentMethod(usedMethod)) await saveLastConsentMethod(area, usedMethod).catch(() => undefined);
+      await saveLastSummaryTemplate(area, usedTemplate).catch(() => undefined);
     } else {
       notice = T.blockers[reply.reason];
       // Another capture of this call exists: which kind of client and since when, in words (ADR-0055 slice 1, #4123).
@@ -1910,11 +2025,40 @@ async function startRecording(): Promise<void> {
   await render();
 }
 
+async function togglePauseRecording(wantPaused: boolean): Promise<void> {
+  if (pauseBusy || stopping) return;
+  pauseBusy = true;
+  const pauseBtn = document.getElementById('pause-recording') as HTMLButtonElement | null;
+  const stopBtn = document.getElementById('stop-recording') as HTMLButtonElement | null;
+  if (pauseBtn) {
+    pauseBtn.disabled = true;
+    pauseBtn.textContent = wantPaused ? T.pausing : T.resuming;
+  }
+  if (stopBtn) stopBtn.disabled = true;
+  let reply: PauseReply | null = null;
+  try {
+    reply = (await chrome.runtime.sendMessage({ type: wantPaused ? 'pause' : 'resume' })) as PauseReply;
+  } catch {
+    reply = null;
+  } finally {
+    pauseBusy = false;
+  }
+  if (!reply || !reply.ok) {
+    notice = reply && !reply.ok && reply.reason === 'idle' ? T.recordingIdle : wantPaused ? T.pauseFailed : T.resumeFailed;
+  } else if (notice === T.pauseFailed || notice === T.resumeFailed) {
+    notice = '';
+  }
+  await mountShellAfterStorageRead();
+  await render();
+}
+
 async function stopRecording(): Promise<void> {
-  if (stopping) return;
+  if (stopping || pauseBusy) return;
   stopping = true;
   notice = T.uploading;
+  const pauseBtn = document.getElementById('pause-recording') as HTMLButtonElement | null;
   const stopBtn = document.getElementById('stop-recording') as HTMLButtonElement | null;
+  if (pauseBtn) pauseBtn.disabled = true;
   if (stopBtn) stopBtn.disabled = true;
   const existingNotice = document.getElementById('popup-notice');
   if (existingNotice) existingNotice.replaceChildren(notice);

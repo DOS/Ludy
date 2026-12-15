@@ -243,6 +243,7 @@ interface RawOpenActionRow {
   seat_title: string | null;
   seat_holder: string | null;
   updated_at: string;
+  is_recorder: boolean;
 }
 
 async function linkedOpenActionTargets(
@@ -429,7 +430,8 @@ export const openActionItemsList = defineQuery({
         t.status AS task_status,
         p.title AS seat_title,
         p.holder_user_id AS seat_holder,
-        a.updated_at::text AS updated_at
+        a.updated_at::text AS updated_at,
+        (m.recorder_user_id = ${userId}::uuid) AS is_recorder
       FROM ludy_meetings.action_item a
       JOIN ludy_meetings.meeting m ON m.org_id = a.org_id AND m.id = a.meeting_id
       LEFT JOIN ludy_kernel.task t ON t.org_id = a.org_id AND t.id = a.task_id
@@ -486,6 +488,7 @@ export const openActionItemsList = defineQuery({
         links: linksByMeeting.get(r.meeting_id) ?? [],
         updatedAt: stampOf(r.updated_at),
         ...(!assigned ? { positions: seats, savedTodo: savedTodosByItem.get(r.id.toLowerCase()) ?? null } : {}),
+        isRecorder: r.is_recorder === true,
       };
     });
 

@@ -4,7 +4,7 @@
 // the worker hands it the token of the one org and the address for the one recording. Every receiver checks who sent a
 // message and the shape of what it carries (`parseStartRequest`, `parseCaptureStart`) before acting on it.
 import { isRecordingStopReason, type RecordingStopReason } from '@ludy/meeting-recorder';
-import { CONSENT_METHODS, type ConsentMethod } from './consent.ts';
+import { CONSENT_METHODS, isBuiltInSummaryTemplate, type BuiltInSummaryTemplate, type ConsentMethod } from './consent.ts';
 
 export interface StartRequest {
   title: string;
@@ -13,6 +13,8 @@ export interface StartRequest {
   keepVideo: boolean;
   // "Ghi chú trực tiếp" (ADR-0052 L4a): off unless ticked for this one recording.
   liveNotes: boolean;
+  // Built-in Vietnamese minutes template code (#8979); only the 5 built-in codes are accepted.
+  summaryTemplate?: BuiltInSummaryTemplate;
   // From chrome.tabCapture.getMediaStreamId in the popup, after the member's click on the tab.
   streamId: string;
   // The address of that tab when the browser gave it (ADR-0055 slice 1, #4123): the server reads which call it names and stores nothing of the address.
@@ -56,13 +58,19 @@ export interface CaptureStart {
   consentAgreed: boolean;
   keepVideo: boolean;
   liveNotes: boolean;
+  summaryTemplate?: BuiltInSummaryTemplate;
   streamId: string;
   joinUrl?: string;
   projectId?: string;
   partyId?: string;
 }
 
-export type OffscreenMessage = CaptureStart | { target: 'offscreen'; type: 'capture-stop' } | { target: 'offscreen'; type: 'capture-status' };
+export type OffscreenMessage =
+  | CaptureStart
+  | { target: 'offscreen'; type: 'capture-stop' }
+  | { target: 'offscreen'; type: 'capture-pause' }
+  | { target: 'offscreen'; type: 'capture-resume' }
+  | { target: 'offscreen'; type: 'capture-status' };
 
 export interface Tick {
   type: 'tick';
@@ -88,6 +96,7 @@ export interface CaptureHeld {
 }
 export type StartReply = { ok: true; meetingId: string; startedAt: number; micMissing: boolean } | { ok: false; reason: StartFailure; held?: CaptureHeld };
 export type StopReply = { ok: true; uploaded: boolean; meetingId: string; message?: string } | { ok: false; reason: 'idle' | 'error' };
+export type PauseReply = { ok: true; paused: boolean; elapsedMs: number; resumedAt?: number } | { ok: false; reason: 'idle' | 'error' };
 
 export interface RecordingState {
   meetingId: string;
@@ -98,8 +107,19 @@ export interface RecordingState {
   orgId?: string;
   address?: string;
   tokenId?: string;
+  paused?: boolean;
+  elapsedMs?: number;
+  resumedAt?: number;
 }
 export const RECORDING_KEY = 'ludy-extension-recording';
+
+// Active recorded duration excluding paused spans, safe across popup reopens and service-worker restarts.
+export function recordingElapsedMs(recording: RecordingState, nowMs = Date.now()): number {
+  const banked = typeof recording.elapsedMs === 'number' && Number.isFinite(recording.elapsedMs) && recording.elapsedMs >= 0 ? recording.elapsedMs : 0;
+  if (recording.paused === true) return banked;
+  const anchor = typeof recording.resumedAt === 'number' && Number.isFinite(recording.resumedAt) ? recording.resumedAt : recording.startedAt;
+  return banked + Math.max(0, nowMs - anchor);
+}
 
 // A recording that ended without the member's click (A1, #3159): what the popup shows as "Ghi âm đã dừng lúc ..." until the member
 // says they saw it or starts another. Codes and the meeting's own title, kept in the extension's storage only.
@@ -155,16 +175,19 @@ export const isOwnSender = (sender: unknown, ownId: string | undefined): boolean
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const optionalUuid = (value: unknown): string | undefined => (typeof value === 'string' && UUID_RE.test(value) ? value : undefined);
+const optionalSummaryTemplate = (value: unknown): BuiltInSummaryTemplate | undefined =>
+  isBuiltInSummaryTemplate(value) ? value : undefined;
 
 // The start request of the popup, or null when any field is not what it must be. The flags are booleans, not truthy
 // values: a string "false" must not count as consent, nor as a video or live notes that were not asked for.
 export function parseStartRequest(raw: unknown): StartRequest | null {
   if (!isObject(raw)) return null;
-  const { title, consentMethod, consentAgreed, keepVideo, liveNotes, streamId, joinUrl, projectId, partyId } = raw;
+  const { title, consentMethod, consentAgreed, keepVideo, liveNotes, summaryTemplate, streamId, joinUrl, projectId, partyId } = raw;
   if (typeof title !== 'string' || typeof consentMethod !== 'string' || typeof streamId !== 'string' || streamId === '') return null;
   if (typeof consentAgreed !== 'boolean' || typeof keepVideo !== 'boolean' || typeof liveNotes !== 'boolean') return null;
   // The tab's address is a hint: anything that is not an https address is left out, never a reason to refuse the start, and only its host and path are kept.
   const address = tabAddress(joinUrl);
+  const validTemplate = optionalSummaryTemplate(summaryTemplate);
   const validProjectId = optionalUuid(projectId);
   const validPartyId = optionalUuid(partyId);
   return {
@@ -174,6 +197,7 @@ export function parseStartRequest(raw: unknown): StartRequest | null {
     keepVideo,
     liveNotes,
     streamId,
+    ...(validTemplate ? { summaryTemplate: validTemplate } : {}),
     ...(address ? { joinUrl: address } : {}),
     ...(validProjectId ? { projectId: validProjectId } : {}),
     ...(validPartyId ? { partyId: validPartyId } : {}),
@@ -194,8 +218,8 @@ export function readPendingScope(raw: unknown): RecordingScope | null {
 // The worker's capture command for the offscreen document, or null when it is malformed.
 export function parseCaptureStart(raw: unknown): CaptureStart | null {
   if (!isObject(raw) || raw.target !== 'offscreen' || raw.type !== 'capture-start') return null;
-  const { address, token, orgId, uploads, title, consentMethod, consentAgreed, keepVideo, liveNotes, streamId, joinUrl, projectId, partyId } = raw;
-  const request = parseStartRequest({ title, consentMethod, consentAgreed, keepVideo, liveNotes, streamId, joinUrl, projectId, partyId });
+  const { address, token, orgId, uploads, title, consentMethod, consentAgreed, keepVideo, liveNotes, summaryTemplate, streamId, joinUrl, projectId, partyId } = raw;
+  const request = parseStartRequest({ title, consentMethod, consentAgreed, keepVideo, liveNotes, summaryTemplate, streamId, joinUrl, projectId, partyId });
   if (!request || typeof address !== 'string' || typeof token !== 'string' || typeof orgId !== 'string') return null;
   if (uploads !== 'presigned' && uploads !== 'direct') return null;
   if (!(CONSENT_METHODS as readonly string[]).includes(request.consentMethod)) return null;

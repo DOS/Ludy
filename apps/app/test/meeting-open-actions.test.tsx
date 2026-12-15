@@ -9,7 +9,15 @@ import { act, type ReactElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AskStatus, AssigneeAnswer, OpenActionItemsInput, OpenActionItemsResponse, OpenFocusAnswer } from '@ludy/kernel-contract';
+import type {
+  AskStatus,
+  AssigneeAnswer,
+  NextMeetingStatus,
+  OpenActionItemRow,
+  OpenActionItemsInput,
+  OpenActionItemsResponse,
+  OpenFocusAnswer,
+} from '@ludy/kernel-contract';
 import { catalog } from '../src/i18n/runtime.ts';
 import { setOrgModules } from '../src/lib/org-modules.ts';
 import { currentToasts, dismissToast } from '../src/lib/toast.ts';
@@ -48,6 +56,9 @@ const state = vi.hoisted(() => ({
   focusCalls: [] as Array<Record<string, unknown>>,
   focusHandler: null as null | (() => Promise<OpenFocusAnswer>),
   aiMeter: null as MockMeter | null,
+  nextStatusCalls: [] as Array<{ meetingId: string }>,
+  nextStatusHandler: null as null | ((input: { meetingId: string }) => Promise<NextMeetingStatus>),
+  nextConfirmCalls: [] as Array<Record<string, unknown>>,
 }));
 
 vi.mock('../src/lib/auth.ts', () => ({
@@ -107,10 +118,14 @@ vi.mock('@ludy/ui/components/dialog', async () => {
       }
       return createElement('button', { type: 'button', disabled, onClick: handleClick }, children);
     },
-    DialogContent: ({ children }: { children?: ReactNode }) => {
+    DialogContent: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) => {
       const ctx = useContext(DialogCtx);
       if (!ctx.open) return null;
-      return createElement('div', { role: 'dialog', 'data-testid': 'confirm-dialog-content' }, children);
+      return createElement(
+        'div',
+        { role: 'dialog', 'data-testid': (rest['data-testid'] as string | undefined) ?? 'confirm-dialog-content' },
+        children,
+      );
     },
     DialogHeader: ({ children }: { children?: ReactNode }) => createElement('div', null, children),
     DialogTitle: ({ children }: { children?: ReactNode }) =>
@@ -139,7 +154,7 @@ vi.mock('@ludy/ui/components/dialog', async () => {
           {
             ...props,
             onClick: handleClick,
-            'data-testid': onClick ? 'confirm-dialog-confirm' : 'confirm-dialog-cancel',
+            'data-testid': (props['data-testid'] as string | undefined) ?? (onClick ? 'confirm-dialog-confirm' : 'confirm-dialog-cancel'),
           },
           children,
         );
@@ -263,6 +278,20 @@ vi.mock('../src/lib/api.ts', async () => {
                 if (route === 'notes.todos.list') {
                   return [];
                 }
+                if (route === 'meetings.next.status') {
+                  const input = (opts?.input ?? { meetingId: '' }) as { meetingId: string };
+                  state.nextStatusCalls.push(input);
+                  if (state.nextStatusHandler) return state.nextStatusHandler(input);
+                  return {
+                    meetingId: input.meetingId,
+                    candidates: [{ day: '2026-12-20', itemTitle: 'Chốt lịch', added: false }],
+                    suggestions: [],
+                    startMinute: 540,
+                    lengthMinutes: 60,
+                    title: 'Họp tiếp: Giao ban',
+                    agenda: ['Việc mở 1'],
+                  } satisfies NextMeetingStatus;
+                }
                 return null;
               },
             };
@@ -288,6 +317,17 @@ vi.mock('../src/lib/api.ts', async () => {
               if (state.assigneeSuggestHandler) return state.assigneeSuggestHandler(payload);
               return { state: 'none', suggestion: null, errorCode: null } satisfies AssigneeAnswer;
             }
+            if (route === 'meetings.next.confirm') {
+              const payload = input ?? {};
+              state.nextConfirmCalls.push(payload);
+              return {
+                eventId: '66666666-6666-4666-8666-666666666666',
+                day: String(payload.day ?? '2026-12-20'),
+                startMinute: Number(payload.startMinute ?? 540),
+                lengthMinutes: Number(payload.lengthMinutes ?? 60),
+                alreadyAdded: false,
+              };
+            }
             return null;
           };
         }
@@ -309,7 +349,15 @@ bootstrapDom.installScopedDom();
 const { createRoot } = await import('react-dom/client');
 await bootstrapDom.teardownScopedDom();
 
-const { MeetingOpenActions, EMPTY_OPEN_ACTIONS_FILTERS, canTurnNext, openActionsInput } = await import('../src/components/meeting-open-actions.tsx');
+const {
+  MeetingOpenActions,
+  EMPTY_OPEN_ACTIONS_FILTERS,
+  canTurnNext,
+  groupOpenActionsByMeeting,
+  groupOpenActionsByOwner,
+  meetingOpenAgendaTitles,
+  openActionsInput,
+} = await import('../src/components/meeting-open-actions.tsx');
 
 const SAMPLE_RESPONSE: OpenActionItemsResponse = {
   rows: [
@@ -333,6 +381,7 @@ const SAMPLE_RESPONSE: OpenActionItemsResponse = {
         { kind: 'party', id: PARTY_ID, name: 'Công ty Hoa Sen' },
         { kind: 'deal', id: DEAL_ID, name: 'Gói ERP Q4' },
       ],
+      isRecorder: false,
     },
     {
       id: '00000000-0000-4000-8000-000000000102',
@@ -351,6 +400,7 @@ const SAMPLE_RESPONSE: OpenActionItemsResponse = {
       clean: false,
       taskStatus: null,
       links: [{ kind: 'project', id: PROJECT_ID, name: 'Dự án ERP' }],
+      isRecorder: false,
     },
   ],
   hasMore: false,
@@ -418,6 +468,9 @@ describe('MeetingOpenActions (#8773)', () => {
     state.aiMeter = OK_METER;
     state.focusCalls = [];
     state.focusHandler = null;
+    state.nextStatusCalls = [];
+    state.nextStatusHandler = null;
+    state.nextConfirmCalls = [];
   });
 
   afterEach(async () => {
@@ -614,6 +667,7 @@ describe('MeetingOpenActions (#8773)', () => {
           taskStatus: 'todo',
           links: [],
           updatedAt: '2026-12-01T02:00:00.000Z',
+          isRecorder: false,
         },
         {
           id: idSingle,
@@ -634,6 +688,7 @@ describe('MeetingOpenActions (#8773)', () => {
           links: [],
           updatedAt: '2026-12-02T03:00:00.000Z',
           positions: [SEAT_LAN],
+          isRecorder: false,
         },
         {
           id: idMulti,
@@ -654,6 +709,7 @@ describe('MeetingOpenActions (#8773)', () => {
           links: [],
           updatedAt: '2026-12-03T04:00:00.000Z',
           positions: [SEAT_NAM_1, SEAT_NAM_2],
+          isRecorder: false,
         },
         {
           id: idUnmatched,
@@ -674,6 +730,7 @@ describe('MeetingOpenActions (#8773)', () => {
           links: [],
           updatedAt: '2026-12-04T05:00:00.000Z',
           positions: [],
+          isRecorder: false,
         },
       ],
       totalOpen: 4,
@@ -786,6 +843,7 @@ describe('MeetingOpenActions (#8773)', () => {
           links: [],
           updatedAt: '2026-12-02T03:00:00.000Z',
           positions: [SEAT_LAN],
+          isRecorder: false,
         },
         {
           id: idContact,
@@ -806,6 +864,7 @@ describe('MeetingOpenActions (#8773)', () => {
           links: [],
           updatedAt: '2026-12-02T03:00:00.000Z',
           positions: [SEAT_LAN],
+          isRecorder: false,
         },
         {
           id: idAsked,
@@ -826,6 +885,7 @@ describe('MeetingOpenActions (#8773)', () => {
           links: [],
           updatedAt: '2026-12-02T03:00:00.000Z',
           positions: [SEAT_LAN],
+          isRecorder: false,
         },
         {
           id: idUndated,
@@ -846,6 +906,7 @@ describe('MeetingOpenActions (#8773)', () => {
           links: [],
           updatedAt: '2026-12-02T03:00:00.000Z',
           positions: [SEAT_LAN],
+          isRecorder: false,
         },
       ],
       totalOpen: 4,
@@ -897,6 +958,7 @@ describe('MeetingOpenActions (#8773)', () => {
           links: [],
           updatedAt: '2026-12-04T05:00:00.000Z',
           positions: [],
+          isRecorder: false,
         },
       ],
       totalOpen: 1,
@@ -1084,6 +1146,7 @@ describe('MeetingOpenActions (#8773)', () => {
           updatedAt: '2026-12-01T03:00:00.000Z',
           positions: [SEAT_LAN],
           savedTodo: null,
+          isRecorder: false,
         },
         {
           id: idClean2,
@@ -1105,6 +1168,7 @@ describe('MeetingOpenActions (#8773)', () => {
           updatedAt: '2026-12-02T03:00:00.000Z',
           positions: [SEAT_MINH],
           savedTodo: null,
+          isRecorder: false,
         },
         {
           id: idFlagged,
@@ -1126,6 +1190,7 @@ describe('MeetingOpenActions (#8773)', () => {
           updatedAt: '2026-12-01T03:00:00.000Z',
           positions: [SEAT_LAN],
           savedTodo: null,
+          isRecorder: false,
         },
         {
           id: idMulti,
@@ -1147,6 +1212,7 @@ describe('MeetingOpenActions (#8773)', () => {
           updatedAt: '2026-12-02T03:00:00.000Z',
           positions: [SEAT_NAM_1, SEAT_NAM_2],
           savedTodo: null,
+          isRecorder: false,
         },
         {
           id: idAssigned,
@@ -1166,6 +1232,7 @@ describe('MeetingOpenActions (#8773)', () => {
           taskStatus: 'todo',
           links: [],
           updatedAt: '2026-12-01T03:00:00.000Z',
+          isRecorder: false,
         },
         {
           id: idBlankTitle,
@@ -1187,6 +1254,7 @@ describe('MeetingOpenActions (#8773)', () => {
           updatedAt: '2026-12-02T03:00:00.000Z',
           positions: [SEAT_LAN],
           savedTodo: null,
+          isRecorder: false,
         },
       ],
       totalOpen: 6,
@@ -1313,6 +1381,7 @@ describe('MeetingOpenActions (#8773)', () => {
       updatedAt,
       positions: [SEAT_LAN],
       savedTodo: null,
+      isRecorder: false,
     });
 
     state.openHandler = async () => ({
@@ -1413,6 +1482,7 @@ describe('MeetingOpenActions (#8773)', () => {
           taskStatus: 'in_progress',
           links: [],
           updatedAt: '2026-12-01T02:00:00.000Z',
+          isRecorder: false,
         },
         {
           id: idUnscheduled,
@@ -1434,6 +1504,7 @@ describe('MeetingOpenActions (#8773)', () => {
           updatedAt: '2026-12-02T02:00:00.000Z',
           positions: [],
           savedTodo: null,
+          isRecorder: false,
         },
         {
           id: idScheduled,
@@ -1454,6 +1525,7 @@ describe('MeetingOpenActions (#8773)', () => {
           links: [],
           updatedAt: '2026-12-03T02:00:00.000Z',
           positions: [SEAT_LAN],
+          isRecorder: false,
           savedTodo: {
             actionItemId: idScheduled,
             todoId: '33333333-3333-4333-8333-333333333333',
@@ -1510,5 +1582,273 @@ describe('MeetingOpenActions (#8773)', () => {
     await waitUntil(() => notesOffContainer.querySelectorAll('[data-testid="open-action-accept-controls"]').length === 2, '2 accept controls with notes off');
     expect(notesOffContainer.querySelector('[data-testid="timebox-action-item-trigger"]')).toBeNull();
     expect(notesOffContainer.querySelector('[data-testid="timebox-action-item-badge"]')).toBeNull();
+  });
+
+  it('groups loaded rows by meeting or owner deterministically and preserves pagination (#8981)', async () => {
+    const baseRow = (over: Partial<OpenActionItemRow>): OpenActionItemRow => ({
+      id: '00000000-0000-4000-8000-000000000801',
+      meetingId: MEETING_ID_1,
+      meetingTitle: 'Họp tuần 1',
+      heldAt: '2026-12-01T02:00:00.000Z',
+      title: 'Việc mẫu',
+      who: '',
+      whoUserId: null,
+      assigneeSeat: null,
+      when: '',
+      whenDate: null,
+      overdue: false,
+      assigned: false,
+      flags: [],
+      clean: false,
+      taskStatus: null,
+      links: [],
+      isRecorder: false,
+      ...over,
+    });
+    const rows: OpenActionItemRow[] = [
+      baseRow({
+        id: '00000000-0000-4000-8000-000000000801',
+        meetingId: MEETING_ID_1,
+        meetingTitle: 'Họp chốt báo giá',
+        heldAt: '2026-12-01T02:00:00.000Z',
+        title: 'Gửi hợp đồng bản chính',
+        who: 'Lan',
+        whoUserId: USER_LAN,
+        overdue: true,
+        isRecorder: true,
+      }),
+      baseRow({
+        id: '00000000-0000-4000-8000-000000000802',
+        meetingId: MEETING_ID_2,
+        meetingTitle: 'Họp triển khai',
+        heldAt: '2026-12-03T02:00:00.000Z',
+        title: 'Chốt lịch đào tạo',
+        who: 'Anh Minh',
+        isRecorder: false,
+      }),
+      baseRow({
+        id: '00000000-0000-4000-8000-000000000803',
+        meetingId: MEETING_ID_1,
+        meetingTitle: 'Họp chốt báo giá',
+        heldAt: '2026-12-01T02:00:00.000Z',
+        title: 'Kiểm tra điều khoản thanh toán',
+        isRecorder: true,
+      }),
+      baseRow({
+        id: '00000000-0000-4000-8000-000000000804',
+        meetingId: MEETING_ID_2,
+        meetingTitle: 'Họp triển khai',
+        heldAt: '2026-12-03T02:00:00.000Z',
+        title: 'Bàn giao ghế trống',
+        assigneeSeat: 'Kế toán kho',
+        isRecorder: false,
+      }),
+    ];
+
+    const byMeeting = groupOpenActionsByMeeting(rows);
+    expect(byMeeting.map((g) => [g.meetingId, g.rows.length, g.isRecorder])).toEqual([
+      [MEETING_ID_1, 2, true],
+      [MEETING_ID_2, 2, false],
+    ]);
+    const byOwner = groupOpenActionsByOwner(
+      rows,
+      [{ userId: USER_LAN, displayName: 'Chị Lan', email: 'lan@example.com' }],
+      'Chưa xác định người phụ trách',
+    );
+    expect(byOwner.map((g) => [g.label, g.rows.length, g.unassigned])).toEqual([
+      ['Chị Lan', 1, false],
+      ['Anh Minh', 1, false],
+      ['Chưa xác định người phụ trách', 1, true],
+      ['Kế toán kho', 1, false],
+    ]);
+    expect(meetingOpenAgendaTitles(rows, MEETING_ID_1)).toEqual([
+      'Gửi hợp đồng bản chính',
+      'Kiểm tra điều khoản thanh toán',
+    ]);
+
+    state.openHandler = async (input) => ({
+      ...SAMPLE_RESPONSE,
+      rows: input.offset === 30 ? [rows[1]!] : rows,
+      hasMore: input.offset !== 30,
+      totalOpen: 5,
+      overdueCount: 1,
+    });
+
+    const container = await mountOpenActions('vi');
+    await waitUntil(() => container.querySelectorAll('[data-testid="open-action-card"]').length === 4, '4 flat cards');
+    const callsAfterLoad = state.openCalls.length;
+    const groupSelect = container.querySelector('#open-actions-group-by');
+    expect(groupSelect).not.toBeNull();
+    expect(groupSelect?.parentNode?.className).toContain('w-full');
+
+    // Switch to meeting grouping without extra server queries.
+    await act(async () => {
+      if (groupSelect) setSelectValue(groupSelect, 'meeting');
+      await flushAsync();
+    });
+    expect(state.openCalls).toHaveLength(callsAfterLoad);
+    const meetingGroups = container.querySelectorAll('[data-testid="open-actions-meeting-group"]');
+    expect(meetingGroups).toHaveLength(2);
+    expect(meetingGroups[0]?.querySelector('[data-testid="open-actions-group-meeting-link"]')?.getAttribute('href')).toBe(
+      `/acme/meetings/${MEETING_ID_1}`,
+    );
+    expect(meetingGroups[0]?.querySelector('[data-testid="open-actions-group-meeting-link"]')?.className).toContain('max-md:min-h-11');
+    expect(meetingGroups[0]?.querySelector('[data-testid="open-actions-group-date"]')).not.toBeNull();
+    expect(meetingGroups[0]?.querySelector('[data-testid="open-actions-group-count"]')?.textContent).toBe('2 việc mở');
+    expect(meetingGroups[0]?.querySelector('[data-testid="open-actions-group-overdue"]')?.textContent).toBe('1 quá hạn');
+    expect(meetingGroups[1]?.querySelector('[data-testid="open-actions-group-overdue"]')).toBeNull();
+
+    // Pagination stays active while grouped and preserves grouping across page turns.
+    const nextBtn = container.querySelectorAll('button').find((b) => b.textContent.trim() === catalog('vi').meetings.openActions.next);
+    expect(nextBtn).toBeDefined();
+    expect(nextBtn?.disabled).toBe(false);
+    await act(async () => {
+      if (nextBtn) clickNode(nextBtn);
+      await flushAsync();
+    });
+    expect(state.openCalls.at(-1)).toMatchObject({ offset: 30 });
+    expect(container.querySelector('[data-testid="open-actions-grouped-meeting"]')).not.toBeNull();
+
+    // Switch to owner grouping on loaded page.
+    const callsOnPage2 = state.openCalls.length;
+    await act(async () => {
+      if (groupSelect) setSelectValue(groupSelect, 'owner');
+      await flushAsync();
+    });
+    expect(state.openCalls).toHaveLength(callsOnPage2);
+    expect(container.querySelectorAll('[data-testid="open-actions-owner-group"]')).toHaveLength(1);
+    expect(container.querySelector('[data-testid="open-actions-group-owner-name"]')?.textContent).toBe('Anh Minh');
+  });
+
+  it('gates 1-click follow-up scheduling to recorders, opens Dialog lazily, and copies open items on empty schedule (#8981)', async () => {
+    const rows: OpenActionItemRow[] = [
+      {
+        id: '00000000-0000-4000-8000-000000000901',
+        meetingId: MEETING_ID_1,
+        meetingTitle: 'Họp giao ban tuần',
+        heldAt: '2026-12-01T02:00:00.000Z',
+        title: 'Gửi báo giá khách A',
+        who: 'Lan',
+        whoUserId: USER_LAN,
+        assigneeSeat: null,
+        when: '20/12',
+        whenDate: '2026-12-20',
+        overdue: false,
+        assigned: false,
+        flags: [],
+        clean: true,
+        taskStatus: null,
+        links: [],
+        positions: [SEAT_LAN],
+        isRecorder: true,
+      },
+      {
+        id: '00000000-0000-4000-8000-000000000902',
+        meetingId: MEETING_ID_2,
+        meetingTitle: 'Họp kỹ thuật',
+        heldAt: '2026-12-03T02:00:00.000Z',
+        title: 'Kiểm tra tải máy chủ',
+        who: '',
+        whoUserId: null,
+        assigneeSeat: null,
+        when: '',
+        whenDate: null,
+        overdue: false,
+        assigned: false,
+        flags: [],
+        clean: false,
+        taskStatus: null,
+        links: [],
+        positions: [],
+        isRecorder: false,
+      },
+    ];
+    state.aiMeter = { ...OK_METER, aiOn: false, state: 'none', percent: null };
+    state.openHandler = async () => ({
+      ...SAMPLE_RESPONSE,
+      rows,
+      totalOpen: 2,
+      overdueCount: 0,
+    });
+
+    const container = await mountOpenActions('vi');
+    await waitUntil(() => container.querySelectorAll('[data-testid="open-action-card"]').length === 2, '2 cards');
+    // Zero eager sensitive meetings.next.status calls before explicit human click.
+    expect(state.nextStatusCalls).toEqual([]);
+
+    // In flat mode, only recorder row shows the 1-click follow-up trigger.
+    const cardTriggers = container.querySelectorAll('[data-testid="open-action-schedule-followup"]');
+    expect(cardTriggers).toHaveLength(1);
+    expect(cardTriggers[0]?.getAttribute('data-meeting-id')).toBe(MEETING_ID_1);
+    expect(cardTriggers[0]?.className).toContain('max-md:min-h-11');
+
+    // Switch to meeting grouping: trigger moves cleanly to the recorder's meeting group header.
+    const groupSelect = container.querySelector('#open-actions-group-by');
+    await act(async () => {
+      if (groupSelect) setSelectValue(groupSelect, 'meeting');
+      await flushAsync();
+    });
+    expect(container.querySelectorAll('[data-testid="open-action-schedule-followup"]')).toHaveLength(0);
+    const headerTriggers = container.querySelectorAll('[data-testid="open-actions-schedule-followup"]');
+    expect(headerTriggers).toHaveLength(1);
+    expect(headerTriggers[0]?.getAttribute('data-meeting-id')).toBe(MEETING_ID_1);
+
+    // Click follow-up trigger -> Dialog opens and loads MeetingNextMeeting.
+    await act(async () => {
+      if (headerTriggers[0]) clickNode(headerTriggers[0]);
+      await flushAsync();
+    });
+    await waitUntil(() => container.querySelector('[data-testid="meeting-next"]') !== null, 'meeting-next inside dialog');
+    expect(state.nextStatusCalls).toEqual([{ meetingId: MEETING_ID_1 }]);
+    expect(container.querySelector('[data-testid="open-actions-followup-dialog"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="next-add"]')).not.toBeNull();
+
+    // Close dialog via footer close button.
+    await act(async () => {
+      const closeBtn = container.querySelector('[data-testid="open-actions-followup-close"]');
+      if (closeBtn) clickNode(closeBtn);
+      await flushAsync();
+    });
+    expect(container.querySelector('[data-testid="open-actions-followup-dialog"]')).toBeNull();
+
+    // Empty candidates + suggestions: renders graceful fallback + copies plain open-items bullets.
+    const copiedTexts: string[] = [];
+    vi.stubGlobal('navigator', {
+      clipboard: {
+        writeText: async (text: string) => {
+          copiedTexts.push(text);
+        },
+      },
+    });
+    try {
+      state.nextStatusHandler = async ({ meetingId }) => ({
+        meetingId,
+        candidates: [],
+        suggestions: [],
+        startMinute: 540,
+        lengthMinutes: 60,
+        title: 'Họp tiếp: Họp giao ban tuần',
+        agenda: [],
+      });
+      await act(async () => {
+        const trigger = container.querySelector('[data-testid="open-actions-schedule-followup"]');
+        if (trigger) clickNode(trigger);
+        await flushAsync();
+      });
+      await waitUntil(() => container.querySelector('[data-testid="meeting-next-empty"]') !== null, 'empty schedule state');
+      expect(container.querySelector('[data-testid="next-fallback-agenda"]')?.textContent).toContain('Gửi báo giá khách A');
+
+      await act(async () => {
+        const copyBtn = container.querySelector('[data-testid="next-copy-open-items"]');
+        if (copyBtn) clickNode(copyBtn);
+        await flushAsync();
+      });
+      expect(copiedTexts).toEqual([
+        'Họp tiếp: Họp giao ban tuần\n\nChương trình: những việc còn dở\n- Gửi báo giá khách A',
+      ]);
+      expect(container.querySelector('[data-testid="next-fallback-state"]')?.textContent).toBe(catalog('vi').meetings.next.copied);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

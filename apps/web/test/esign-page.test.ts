@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Regression coverage for the Ludy eSign public landing page (/esign and /en/esign, #4605, #5109, #5583, #5677, #5731, #6278, #6745, #6870, #6980, #7056, #7093, #7616, #7783, #7848, #7879, #8000, #8051, #8117, #8141, #8191, #8234, #8284, #8325, #8403, #8470, #8499, #8551, #8585, #8633, #8695, #8932, #8967):
+// Regression coverage for the Ludy eSign public landing page (/esign and /en/esign, #4605, #5109, #5583, #5677, #5731, #6278, #6745, #6870, #6980, #7056, #7093, #7616, #7783, #7848, #7879, #8000, #8051, #8117, #8141, #8191, #8234, #8284, #8325, #8403, #8470, #8499, #8551, #8585, #8633, #8695, #8932, #8967, #8993):
 // enforces visual-first scannability budgets, zero developer jargon on public copy, core business coverage (Zalo, QR, VietQR, CCCD, 9 SME templates, Vy), bilingual group/visual parity, interactive hero wiring, GPU-only CSS keyframes, 4-vendor 9-row comparison, ASCII font-mono tokens, and DESIGN.md rules.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -176,6 +176,8 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
       // and 2-step draft setup wizard & 1-click Self-Sign flow (Slice 88, #8764 / PR #8813).
       // Wave 26 eSign UX upgrades (#8967): Full-screen 3-pane Template Prepare Studio with role-colored tiles, 1-click Preview & AI-off parity (Slice 89, #8933 / PR #8941),
       // calm sent-envelope detail overview (visual signer timeline, deadline badge, 1-tap Zalo remind/copy link/extend/download PDF & evidence) & mobile ceremony polish (44 px touch targets, safe-area dock; Slice 90, #8934 / PR #8940).
+      // Wave 27 eSign UX upgrades (#8993): Visual side-by-side 8-block SHA-256 fingerprint comparison & 1-click printable/copyable verification proof card with 0 file bytes leaving browser (Slice 91, #8968 / PR #8976),
+      // and instant Vietnamese diacritic-aware template search, compact 1-row quick filter chips & deterministic sorting on /sign/templates (Slice 92, #8969 / PR #8975).
       const packageMarkers =
         lang === 'vi'
           ? [
@@ -288,6 +290,8 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
               'Soạn 2 bước & Tự ký 1 chạm',
               'Chi tiết hồ sơ đã gửi gọn: dòng thời gian người ký, nhãn hạn ký & 1 chạm nhắc Zalo, chép link, gia hạn, tải PDF & gói chứng cứ',
               'Ký di động mượt: nút chạm 44 px & thanh đáy an toàn',
+              'So sánh dấu vân tay SHA-256 8 cụm trực quan & thẻ chứng nhận xác minh in/chép 1 chạm (0 byte tệp rời trình duyệt)',
+              'Tìm mẫu tức thì không dấu, bộ lọc nhanh 1 hàng & sắp xếp chuẩn',
             ]
           : [
               'Folders',
@@ -399,6 +403,8 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
               '2-step setup & 1-click Self-Sign',
               'Calm sent-envelope detail: visual signer timeline, deadline badge & 1-tap Zalo remind, copy link, extend expiry, download PDF & evidence bundle',
               'Polished mobile ceremony: 44 px touch targets & safe-area dock',
+              'Visual 8-block SHA-256 fingerprint comparison & 1-click printable/copyable verification proof card (0 file bytes leave browser)',
+              'Instant diacritic-aware template search, 1-row filter chips & deterministic sort',
             ];
       for (const marker of packageMarkers) {
         expect(text, `${lang} missing live package marker "${marker}"`).toContain(marker);

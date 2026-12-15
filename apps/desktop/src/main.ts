@@ -33,8 +33,8 @@ import {
   type IpcMainInvokeEvent,
   type MenuItemConstructorOptions,
 } from 'electron';
-import { noticeToCopy, type RecordingNoticeLanguage } from './capture/consent.ts';
-import { createCaptureController, pillWindowBounds, type CaptureDraft, type ConsentWindowViewState, type PillViewState } from './capture/controller.ts';
+import { DEFAULT_SUMMARY_TEMPLATE, noticeToCopy, type BuiltInSummaryTemplate, type RecordingNoticeLanguage } from './capture/consent.ts';
+import { createCaptureController, pillWindowBounds, type CaptureDraft, type CaptureSessionInfo, type ConsentWindowViewState, type PillViewState } from './capture/controller.ts';
 import { createDesktopCaptureModule, CAPTURE_UI_SPECS, type ElectronWorkerBridge } from './capture/desktop-capture.ts';
 import { createDiskRecordingStore } from './capture/live-sender.ts';
 import {
@@ -440,6 +440,12 @@ async function main(): Promise<void> {
         sendStop: () => {
           if (!win.isDestroyed()) win.webContents.send('desktop-capture:worker-stop');
         },
+        sendPause: () => {
+          if (!win.isDestroyed()) win.webContents.send('desktop-capture:worker-pause');
+        },
+        sendResume: () => {
+          if (!win.isDestroyed()) win.webContents.send('desktop-capture:worker-resume');
+        },
         sendPcm: (buf) => {
           if (!win.isDestroyed()) win.webContents.send('desktop-capture:worker-pcm', buf);
         },
@@ -525,12 +531,16 @@ async function main(): Promise<void> {
     lengthSeconds: number;
     session: { ludyUrl: string; apiUrl?: string | undefined; orgId?: string | null; userId?: string | null };
   }) => void) | null = null;
+  let getConsentSummaryTemplate: ((session: CaptureSessionInfo | null) => Promise<BuiltInSummaryTemplate>) | null = null;
+  let saveConsentSummaryTemplate: ((template: BuiltInSummaryTemplate, session: CaptureSessionInfo) => Promise<void>) | null = null;
   const controller = createCaptureController({
     capture: captureModule,
     recordingStore,
     fetch: globalThis.fetch,
     listWindows: () => listMeetingWindows({ exePath: helperExe }),
     getSession: () => desktop.currentSession(),
+    getSummaryTemplate: (sess) => (getConsentSummaryTemplate ? getConsentSummaryTemplate(sess) : DEFAULT_SUMMARY_TEMPLATE),
+    onSummaryTemplateUsed: (template, sess) => saveConsentSummaryTemplate?.(template, sess),
     platform: process.platform,
     onTrayState: (patch) => {
       if (patch.phase === 'recording') desktop.setNotice(null);
@@ -587,7 +597,7 @@ async function main(): Promise<void> {
     upload: (sess, input) => uploadDesktopMedia(globalThis.fetch, sess.apiUrl ?? sess.ludyUrl, sess.token, input),
     isBusy: () => {
       const phase = controller.phase();
-      return phase === 'preparing' || phase === 'recording' || phase === 'uploading';
+      return phase === 'preparing' || phase === 'recording' || phase === 'paused' || phase === 'uploading';
     },
     onPending: (count) => desktop.setCaptureState({ pendingRecordings: count }),
     onUnauthorized: () => void desktop.checkSessionNow(),
@@ -617,6 +627,8 @@ async function main(): Promise<void> {
     controller.cancelConsent();
   });
   ipcMain.handle('desktop-capture:pill-init', (ev) => (isPillSender(ev) ? lastPillView : null));
+  ipcMain.handle('desktop-capture:pause', (ev) => (isPillSender(ev) ? controller.pauseCapture() : { ok: false }));
+  ipcMain.handle('desktop-capture:resume', (ev) => (isPillSender(ev) ? controller.resumeCapture() : { ok: false }));
   ipcMain.handle('desktop-capture:stop', (ev) => (isPillSender(ev) ? controller.stopCapture('user') : undefined));
   ipcMain.handle('desktop-capture:pill-detach-event', (ev) => (isPillSender(ev) ? controller.detachEvent() : { ok: false }));
   ipcMain.handle('desktop-capture:pill-bookmark', (ev) => (isPillSender(ev) ? controller.appendBookmark() : { ok: false }));
@@ -658,6 +670,18 @@ async function main(): Promise<void> {
       if (quickAddWindow && !quickAddWindow.isDestroyed()) quickAddWindow.close();
     },
   });
+  getConsentSummaryTemplate = (sess) => prefsController.getSummaryTemplate(sess);
+  saveConsentSummaryTemplate = async (template, sess) => {
+    const activeSess = desktop.currentSession();
+    const target =
+      activeSess &&
+      activeSess.ludyUrl === sess.ludyUrl &&
+      (activeSess.orgId ?? null) === (sess.orgId ?? null) &&
+      (activeSess.userId ?? null) === (sess.userId ?? null)
+        ? activeSess
+        : sess;
+    await prefsController.saveSummaryTemplate(template, target);
+  };
 
   const buildQuickAddViewState = (): QuickAddViewState => {
     const sess = desktop.currentSession();
@@ -1213,6 +1237,8 @@ async function main(): Promise<void> {
     'cancel-sign-in': () => desktop.cancelSignIn(),
     'sign-out': () => void desktop.signOut(),
     record: () => void ensureConsentWindow(),
+    'pause-record': () => void controller.pauseCapture(),
+    'resume-record': () => void controller.resumeCapture(),
     'stop-record': () => void controller.stopCapture('user'),
     'reconnect-capture': () => void desktop.reconnectForCapture(),
     'retry-recordings': () => void retryPendingRecordings(),
@@ -1419,7 +1445,10 @@ async function main(): Promise<void> {
   let quitCleanupPromise: Promise<void> | null = null;
   app.on('before-quit', (event) => {
     const activePhase = controller.phase();
-    if (!quittingCleanly && (activePhase === 'recording' || activePhase === 'preparing' || activePhase === 'uploading')) {
+    if (
+      !quittingCleanly &&
+      (activePhase === 'recording' || activePhase === 'preparing' || activePhase === 'uploading' || activePhase === 'paused')
+    ) {
       event.preventDefault();
       if (!quitCleanupPromise) {
         quitCleanupPromise = (async () => {

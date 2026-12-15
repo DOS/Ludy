@@ -577,3 +577,33 @@ Each step is one issue, one worktree, and one PR targeting `dev`:
 | `S28B-1` | [#8929](https://github.com/DOS/Ludy/issues/8929) | Unified `/hr/my` Self-Service Hub query, MoM payslip variance engine, `03/TNCN` annual summary & zero-PII Ly variance explainer | none |
 | `S28B-2` | [#8930](https://github.com/DOS/Ludy/issues/8930) | Unified `/hr/my` Self-Service Hub UI panel (`HrSelfServiceHubPanel`) + 1-click section jumps & RTL tests | `S28B-1` (#8929) |
 | `S28B-3` | [#8931](https://github.com/DOS/Ludy/issues/8931) | Stage 28B Playwright E2E + desktop & `375x812` mobile WCAG 2.2 AA | `S28B-1` (#8929), `S28B-2` (#8930) |
+
+---
+
+## 26. Stage 28C: Unified Monthly Payroll Close Hub on `/hr/payroll` (Run Approval, GL & BHXH C12 Tie-Out, Bank/VietQR Payout, Payslip Delivery + Ly Pre-Disbursement Audit)
+
+**Owner decision:** 2026-12-15 (`ask_question` popup `A1`, M3 Paid pilot).
+
+Closing monthly payroll today requires an OPC founder or accountant to inspect run calculation, attendance/leave/offboarding blockers, Finance GL `334`/`338x`/`3335` tie-out (`payroll-gl-reconcile.ts`), BHXH `C12` fund reconciliation (`bhxh-fund-reconcile.ts`), Bank/VietQR readiness (`bank-file.ts`, `payroll-vietqr.ts`, `payroll-payment.ts`), and payslip publishing (`payslip-policy.ts`, `payslip-email.ts`) across separate panels and routes. Stage 28C unifies all 6 monthly close gates into a single checklist on `/hr/payroll` with an anonymized **Ly** pre-disbursement auditor.
+
+### What Stage 28C delivers
+
+1. **Unified Monthly Payroll Close Hub Query & Zero-PII Metered Ly Pre-Disbursement Audit (`S28C-1`, #9005):**
+   - Zero database migrations, zero cross-module SQL into `ludy_finance`, zero `ctx.openMany` unsealing, and zero protected-path changes (`http.ts`, `packages/kernel-runtime/src/**`, `supabase/migrations/**` untouched).
+   - Manager-scoped query `hr.payroll.close_hub.read` (`modules/hr/src/payroll-close-hub.ts`, `MANAGERS`, `permission: 'hr.payroll.run'`, `assertLegalEntityAllowed`, `legalEntityScopeSql`) returning 6 deterministic gates (`run_approval`, `preclose_inputs`, `gl_reconcile`, `bhxh_c12`, `disbursement_bank`, `payslip_delivery`), exact `decimal.js` totals & GL/C12 deltas, presence-only payable bank readiness (`bank_account_sealed IS NOT NULL`), overall verdict (`blocked | attention | ready | closed`), `readinessPct` (`0..100`), and ordered `steps[]` with target routes and section anchors.
+   - Zero-PII metered **Ly** pre-disbursement auditor (`hr.payroll_close_audit` in `packages/agent/src/meter.ts`, `packages/agent/src/labor-coworker.ts`, `apps/kernel/src/hr-payroll-close-hub-ai.ts`, audited via `hr.payroll.close_hub.ai_audit` `R0`/`none`): strips ALL employee names, codes, bank accounts, CCCD/MST/BHXH, UUIDs, voucher numbers, legal entity names, and individual wages before calling `@ludy/agent`; enforces `PayrollPromptLeakError` + anti-auto-approve/auto-pay checks and 100% deterministic fallback when AI is off, killed, or over budget.
+2. **Unified `/hr/payroll` Monthly Payroll Close Hub UI Panel (`S28C-2`, #9006):**
+   - Responsive `<HrPayrollCloseHubPanel />` mounted on `/hr/payroll` (`apps/app/src/routes/hr-payroll.tsx`) with month & legal-entity selectors, 6-step Close Stepper + `role="progressbar"`, exact `decimal.js` KPI strip (`Gross`, `Net`, `Employer Cost`, `GL/C12 Delta`), 1-click jumps to underlying payroll/declarations/attendance panels, and inline **"Nhờ Ly kiểm toán trước khi chi lương"** button with zero-PII badge + deterministic AI-off fallback banner.
+   - Full `vi`/`en` i18n parity, semantic design tokens (`tools/ui-colors.mjs`), WCAG 2.2 AA roles/labels, `>= 44x44px` mobile touch targets, zero regression on existing `hr-payroll.tsx` `data-testid`s.
+3. **End-to-end Playwright & WCAG 2.2 AA Verification (`S28C-3`, #9007):**
+   - Full browser E2E suite (`e2e/tests/hr-stage28c-payroll-close-hub.spec.ts`) covering 6-gate progression, presence-only bank readiness, Ly pre-disbursement audit + zero-PII DB audit, reload persistence after approval/publish, non-manager `403` isolation, and `@axe-core/playwright` WCAG 2.2 AA (`0` serious/critical violations) on `1440x900` desktop and `375x812` mobile with `>= 44x44px` touch targets and zero horizontal overflow.
+
+### Stage 28C build issues
+
+Each step is one issue, one worktree, and one PR targeting `dev`:
+
+| Step | Issue | Scope | Depends on |
+| --- | --- | --- | --- |
+| `S28C-1` | [#9005](https://github.com/DOS/Ludy/issues/9005) | Unified Monthly Payroll Close Hub query (6 gates) & zero-PII metered Ly pre-disbursement audit | none |
+| `S28C-2` | [#9006](https://github.com/DOS/Ludy/issues/9006) | Unified `/hr/payroll` Monthly Payroll Close Hub UI panel (`HrPayrollCloseHubPanel`) + 1-click jumps & RTL tests | `S28C-1` (#9005) |
+| `S28C-3` | [#9007](https://github.com/DOS/Ludy/issues/9007) | Stage 28C Playwright E2E + desktop & `375x812` mobile WCAG 2.2 AA | `S28C-1` (#9005), `S28C-2` (#9006) |

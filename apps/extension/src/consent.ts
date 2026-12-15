@@ -9,6 +9,18 @@ import { startBlocker } from '@ludy/meeting-recorder';
 export const CONSENT_METHODS = ['told_at_start', 'in_invite', 'in_writing', 'in_call_chat'] as const;
 export type ConsentMethod = (typeof CONSENT_METHODS)[number];
 
+export const BUILT_IN_SUMMARY_TEMPLATES = ['general', 'briefing', 'customer', 'supplier', 'one_on_one'] as const;
+export type BuiltInSummaryTemplate = (typeof BUILT_IN_SUMMARY_TEMPLATES)[number];
+export const DEFAULT_SUMMARY_TEMPLATE: BuiltInSummaryTemplate = 'general';
+
+export function isBuiltInSummaryTemplate(value: unknown): value is BuiltInSummaryTemplate {
+  return typeof value === 'string' && (BUILT_IN_SUMMARY_TEMPLATES as readonly string[]).includes(value);
+}
+
+export function normalizeSummaryTemplate(raw: unknown): BuiltInSummaryTemplate {
+  return isBuiltInSummaryTemplate(raw) ? raw : DEFAULT_SUMMARY_TEMPLATE;
+}
+
 export interface ConsentInput {
   title: string;
   consentMethod: string;
