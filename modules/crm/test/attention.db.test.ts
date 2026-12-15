@@ -215,7 +215,7 @@ suite('crm.party.attention E1/E2 risk shield (#9083)', () => {
 
     // Once party contact_point is erased, crm.party.attention returns empty shield items and followup.source returns 404.
     await adminPool.query(
-      'UPDATE ludy_kernel.contact_point SET erased_at = now() WHERE org_id = $1 AND party_id = $2',
+      'UPDATE ludy_kernel.contact_point SET erased_at = now(), value_norm = NULL WHERE org_id = $1 AND party_id = $2',
       [orgA.orgId, company.partyId],
     );
     const afterErase = await rt.query<PartyAttentionList>(
