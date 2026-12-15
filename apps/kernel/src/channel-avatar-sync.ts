@@ -72,31 +72,21 @@ export async function runChannelAvatarSyncJob(
         { orgId, provider: sealed.provider, externalAccountId: sealed.externalAccountId },
       );
       const avatarUrl = await publisher.avatarUrl({ externalAccountId: item.externalAccountId, secret });
-      if (!avatarUrl) {
-        await deps.runtime.execute(
-          'social.channel.set_avatar',
-          { connectionId: item.connectionId, avatarDataUrl: null },
-          options,
-        );
-        skipped += 1;
-        continue;
-      }
-      const avatarDataUrl = await download(avatarUrl);
-      if (!avatarDataUrl) {
-        await deps.runtime.execute(
-          'social.channel.set_avatar',
-          { connectionId: item.connectionId, avatarDataUrl: null, preserveExisting: true },
-          options,
-        );
-        failed += 1;
-        continue;
-      }
+      const avatarDataUrl = avatarUrl ? await download(avatarUrl) : null;
       await deps.runtime.execute(
         'social.channel.set_avatar',
-        { connectionId: item.connectionId, avatarDataUrl },
+        avatarDataUrl
+          ? { connectionId: item.connectionId, avatarDataUrl }
+          : { connectionId: item.connectionId, avatarDataUrl: null, preserveExisting: true },
         options,
       );
-      synced += 1;
+      if (!avatarUrl) {
+        skipped += 1;
+      } else if (!avatarDataUrl) {
+        failed += 1;
+      } else {
+        synced += 1;
+      }
     } catch (error) {
       failed += 1;
       console.warn(

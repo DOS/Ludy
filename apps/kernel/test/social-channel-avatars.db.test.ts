@@ -227,8 +227,7 @@ suite('channel real avatars on PostgreSQL (#9013)', () => {
       ]),
     );
 
-    // Transient CDN download failure preserves previously cached photo while stamping avatar_synced_at;
-    // confirmed silhouette/null URL clears any stale photo and stamps avatar_synced_at so batch advances.
+    // Transient CDN download failure OR silhouette/error Graph answer preserves cached photos while stamping avatar_synced_at.
     const fbNoPhotoGraph: Fetch = async () =>
       new Response(JSON.stringify({ id: 'fb-worker-1', picture: { data: { url: 'https://scontent.xx.fbcdn.net/s.png', is_silhouette: true } } }), {
         status: 200,
@@ -249,7 +248,10 @@ suite('channel real avatars on PostgreSQL (#9013)', () => {
     expect(retrySummary).toEqual({ checked: 2, synced: 0, skipped: 1, failed: 1 });
     const afterRetry = await rt.query<ChannelAvatarItem[]>('social.channel.avatars', {}, { actor: asUser(org.owner), orgId: org.orgId });
     expect(new Map(afterRetry.map((a) => [a.connectionId, a.avatarDataUrl]))).toEqual(
-      new Map([[ig.connectionId, JPEG_DATA_URL]]),
+      new Map([
+        [fb.connectionId, PNG_DATA_URL],
+        [ig.connectionId, JPEG_DATA_URL],
+      ]),
     );
     await admin(async (c) => {
       const rows = (
