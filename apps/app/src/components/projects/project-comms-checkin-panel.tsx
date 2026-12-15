@@ -21,7 +21,6 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
-import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import {
   Dialog,
@@ -37,8 +36,9 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { cn } from '@ludy/ui/lib/utils';
-import { useFormat } from '../../i18n/provider.tsx';
+import { useFormat, useLocaleSetting } from '../../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../../lib/api.ts';
+import { formatRelativeNotificationTime } from '../../lib/notifications.ts';
 import { toast } from '../../lib/toast.ts';
 import { Empty, ErrorText, ListSkeleton, LoadError } from '../ui.tsx';
 
@@ -121,7 +121,7 @@ export function ProjectCommsCheckinMessageCard({
   return (
     <div
       data-testid={`comms-checkin-card-${messageId}`}
-      className="space-y-2.5 rounded-lg border border-border bg-card p-3"
+      className="space-y-2.5 rounded-lg bg-muted/25 p-3"
     >
       <div className="flex flex-wrap items-center gap-1.5">
         <Badge variant="brand">{t('comms.checkinBadge')}</Badge>
@@ -158,7 +158,7 @@ export function ProjectCommsCheckinMessageCard({
           </div>
         )}
         {hasBlocker && (
-          <div className="space-y-0.5 rounded-md border border-destructive/35 bg-background px-2.5 py-2">
+          <div className="space-y-0.5 border-l-2 border-destructive/60 py-0.5 pl-2.5">
             <dt className="font-semibold text-destructive">{t('comms.checkinBlockerShort')}</dt>
             <dd className="whitespace-pre-wrap break-words text-sm leading-relaxed text-foreground">
               {checkin.blockerText}
@@ -543,6 +543,7 @@ export function ProjectCommsCheckinPanel({
 }) {
   const t = useTranslations('projects');
   const f = useFormat();
+  const { locale } = useLocaleSetting();
 
   const [cadenceFilter, setCadenceFilter] = useState<'all' | ProjectCommsCheckinCadence>('all');
   const [moodFilter, setMoodFilter] = useState<'all' | ProjectCommsCheckinMood>('all');
@@ -579,13 +580,16 @@ export function ProjectCommsCheckinPanel({
     setOnlyWithBlockers(false);
   };
 
+  const cadenceSelectId = `comms-checkins-cadence-${projectId}`;
+  const moodSelectId = `comms-checkins-mood-${projectId}`;
+
   return (
     <section
       aria-label={t('comms.checkinsHeading')}
       data-testid="comms-checkins-panel"
-      className="space-y-4 rounded-xl border border-border bg-card p-4"
+      className="space-y-4"
     >
-      <div className="flex flex-wrap items-start justify-between gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="space-y-0.5">
           <h2 className="text-sm font-semibold text-foreground">{t('comms.checkinsHeading')}</h2>
           <p className="text-xs text-muted-foreground">{t('comms.checkinsSubtitle')}</p>
@@ -604,92 +608,99 @@ export function ProjectCommsCheckinPanel({
         )}
       </div>
 
-      {/* Reserved slot for Wave 18D Slice 4 @Vy Weekly Blocker Summary */}
-      {headerSlot && <div data-testid="comms-checkins-vy-slot">{headerSlot}</div>}
-
-      {/* Summary strip */}
+      {/* Unified compact inline summary strip + @Vy Weekly Blocker Summary */}
       <div
-        role="group"
-        aria-label={t('comms.checkinsSummaryLabel')}
-        data-testid="comms-checkins-summary"
-        className="grid grid-cols-2 gap-2 sm:grid-cols-4"
+        data-testid="comms-checkins-summary-strip"
+        className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-xl border border-border bg-muted/20 px-3 py-2"
       >
-        <div className="rounded-lg border border-border bg-background px-3 py-2" data-testid="comms-checkins-summary-total">
-          <p className="text-xs text-muted-foreground">{t('comms.checkinsSummaryTotal')}</p>
-          <p className="mt-0.5 text-lg font-semibold text-foreground tabular-nums">{summary.total}</p>
+        <div
+          role="group"
+          aria-label={t('comms.checkinsSummaryLabel')}
+          data-testid="comms-checkins-summary"
+          className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-xs"
+        >
+          <span
+            data-testid="comms-checkins-summary-total"
+            className="inline-flex items-center gap-1 text-muted-foreground tabular-nums"
+          >
+            <strong className="font-semibold text-foreground">{summary.total}</strong>
+            <span>{t('comms.checkinsSummaryTotal')}</span>
+          </span>
+          <span
+            data-testid="comms-checkins-summary-on-track"
+            className="inline-flex items-center gap-1.5 font-medium text-success tabular-nums"
+          >
+            <span aria-hidden="true" className="size-1.5 rounded-full bg-success" />
+            <strong className="font-semibold">{summary.onTrackCount}</strong>
+            <span>{t('comms.checkinsSummaryOnTrack')}</span>
+          </span>
+          <span
+            data-testid="comms-checkins-summary-need-help"
+            className="inline-flex items-center gap-1.5 font-medium text-warning tabular-nums"
+          >
+            <span aria-hidden="true" className="size-1.5 rounded-full bg-warning" />
+            <strong className="font-semibold">{summary.needHelpCount}</strong>
+            <span>{t('comms.checkinsSummaryNeedHelp')}</span>
+          </span>
+          <span
+            data-testid="comms-checkins-summary-blocked"
+            className="inline-flex items-center gap-1.5 font-medium text-destructive tabular-nums"
+          >
+            <span aria-hidden="true" className="size-1.5 rounded-full bg-destructive" />
+            <strong className="font-semibold">{summary.blockedCount}</strong>
+            <span>{t('comms.checkinsSummaryBlocked')}</span>
+          </span>
         </div>
-        <div className="rounded-lg border border-success/40 bg-background px-3 py-2" data-testid="comms-checkins-summary-on-track">
-          <p className="text-xs font-medium text-success">{t('comms.checkinsSummaryOnTrack')}</p>
-          <p className="mt-0.5 text-lg font-semibold text-foreground tabular-nums">{summary.onTrackCount}</p>
-        </div>
-        <div className="rounded-lg border border-warning/40 bg-background px-3 py-2" data-testid="comms-checkins-summary-need-help">
-          <p className="text-xs font-medium text-warning">{t('comms.checkinsSummaryNeedHelp')}</p>
-          <p className="mt-0.5 text-lg font-semibold text-foreground tabular-nums">{summary.needHelpCount}</p>
-        </div>
-        <div className="rounded-lg border border-destructive/40 bg-background px-3 py-2" data-testid="comms-checkins-summary-blocked">
-          <p className="text-xs font-medium text-destructive">{t('comms.checkinsSummaryBlocked')}</p>
-          <p className="mt-0.5 text-lg font-semibold text-foreground tabular-nums">{summary.blockedCount}</p>
-        </div>
+
+        {headerSlot && (
+          <div
+            data-testid="comms-checkins-vy-slot"
+            className="min-w-0 max-w-full has-[[data-testid='comms-blocker-summary-panel']]:w-full has-[[data-testid='comms-blocker-summary-panel']]:basis-full has-[[data-slot='alert']]:w-full has-[[data-slot='alert']]:basis-full"
+          >
+            {headerSlot}
+          </div>
+        )}
       </div>
 
-      {/* Filter bar */}
+      {/* Compact Filter bar (2 selects + blocker toggle) */}
       <div
         role="group"
         aria-label={t('comms.checkinsFiltersLabel')}
-        className="flex flex-wrap items-center gap-2 border-y border-border py-2.5"
+        className="flex flex-wrap items-center gap-2 border-b border-border pb-3"
         data-testid="comms-checkins-filters"
       >
-        <div
-          role="group"
-          aria-label={t('comms.checkinsCadenceFilterLabel')}
-          className="flex flex-wrap items-center gap-1"
+        <Label htmlFor={cadenceSelectId} className="sr-only">
+          {t('comms.checkinsCadenceFilterLabel')}
+        </Label>
+        <NativeSelect
+          id={cadenceSelectId}
+          size="sm"
+          value={cadenceFilter}
+          onChange={(e) => setCadenceFilter(e.target.value as 'all' | ProjectCommsCheckinCadence)}
+          data-testid="comms-checkins-filter-cadence"
+          className="w-auto max-w-full text-xs"
         >
-          {(['all', 'daily', 'weekly'] as const).map((option) => (
-            <button
-              key={option}
-              type="button"
-              aria-pressed={cadenceFilter === option}
-              onClick={() => setCadenceFilter(option)}
-              data-testid={`comms-checkins-filter-cadence-${option}`}
-              className={cn(
-                'inline-flex min-h-11 items-center rounded-md border px-2.5 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7',
-                cadenceFilter === option
-                  ? 'border-primary/40 bg-primary/15 text-primary'
-                  : 'border-border bg-background text-muted-foreground hover:bg-muted hover:text-foreground',
-              )}
-            >
-              {option === 'all'
-                ? t('comms.checkinCadenceAll')
-                : option === 'daily'
-                  ? t('comms.checkinCadenceDaily')
-                  : t('comms.checkinCadenceWeekly')}
-            </button>
-          ))}
-        </div>
+          <NativeSelectOption value="all">{t('comms.checkinCadenceAll')}</NativeSelectOption>
+          <NativeSelectOption value="daily">{t('comms.checkinCadenceDaily')}</NativeSelectOption>
+          <NativeSelectOption value="weekly">{t('comms.checkinCadenceWeekly')}</NativeSelectOption>
+        </NativeSelect>
 
-        <div
-          role="group"
-          aria-label={t('comms.checkinsMoodFilterLabel')}
-          className="flex flex-wrap items-center gap-1"
+        <Label htmlFor={moodSelectId} className="sr-only">
+          {t('comms.checkinsMoodFilterLabel')}
+        </Label>
+        <NativeSelect
+          id={moodSelectId}
+          size="sm"
+          value={moodFilter}
+          onChange={(e) => setMoodFilter(e.target.value as 'all' | ProjectCommsCheckinMood)}
+          data-testid="comms-checkins-filter-mood"
+          className="w-auto max-w-full text-xs"
         >
-          {(['all', 'on_track', 'need_help', 'blocked'] as const).map((option) => (
-            <button
-              key={option}
-              type="button"
-              aria-pressed={moodFilter === option}
-              onClick={() => setMoodFilter(option)}
-              data-testid={`comms-checkins-filter-mood-${option}`}
-              className={cn(
-                'inline-flex min-h-11 items-center rounded-md border px-2.5 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7',
-                moodFilter === option
-                  ? 'border-primary/40 bg-primary/15 text-primary'
-                  : 'border-border bg-background text-muted-foreground hover:bg-muted hover:text-foreground',
-              )}
-            >
-              {option === 'all' ? t('comms.checkinMoodAll') : t(moodLabelKey(option))}
-            </button>
-          ))}
-        </div>
+          <NativeSelectOption value="all">{t('comms.checkinMoodAll')}</NativeSelectOption>
+          <NativeSelectOption value="on_track">{t('comms.checkinMoodOnTrack')}</NativeSelectOption>
+          <NativeSelectOption value="need_help">{t('comms.checkinMoodNeedHelp')}</NativeSelectOption>
+          <NativeSelectOption value="blocked">{t('comms.checkinMoodBlocked')}</NativeSelectOption>
+        </NativeSelect>
 
         <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 rounded-md border border-border bg-background px-2.5 text-xs text-foreground md:min-h-7">
           <Checkbox
@@ -714,7 +725,7 @@ export function ProjectCommsCheckinPanel({
         )}
       </div>
 
-      {/* Check-in list */}
+      {/* Check-in list (flat divider rows, zero outer Card nesting) */}
       {checkinsQuery.isPending ? (
         <ListSkeleton rows={3} />
       ) : checkinsQuery.error ? (
@@ -744,103 +755,116 @@ export function ProjectCommsCheckinPanel({
           />
         </div>
       ) : (
-        <ul className="space-y-3" data-testid="comms-checkins-list">
+        <ul className="divide-y divide-border" data-testid="comms-checkins-list">
           {items.map((item) => {
             const effectiveLinkedTaskId =
               item.linkedTaskId ?? convertedTaskByMessageId?.[item.messageId] ?? null;
             const linkedTask = effectiveLinkedTaskId ? taskById.get(effectiveLinkedTaskId) : undefined;
+            const relativeCreated = formatRelativeNotificationTime(item.createdAt, locale);
             return (
-              <li key={item.messageId} data-testid={`comms-checkin-list-item-${item.messageId}`}>
-                <Card className="space-y-2.5 p-3.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="font-semibold text-foreground">{item.authorName}</span>
-                      <span aria-hidden="true" className="text-muted-foreground">·</span>
-                      <span className="text-muted-foreground">#{item.channelSlug}</span>
-                      <span aria-hidden="true" className="text-muted-foreground">·</span>
-                      <time dateTime={item.createdAt} className="text-muted-foreground tabular-nums">
-                        {f.dateTime(item.createdAt)}
-                      </time>
-                    </div>
+              <li
+                key={item.messageId}
+                data-testid={`comms-checkin-list-item-${item.messageId}`}
+                className="space-y-2 py-3.5 first:pt-1"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-semibold text-foreground">{item.authorName}</span>
+                    <span aria-hidden="true" className="text-muted-foreground">·</span>
+                    <span className="text-muted-foreground">#{item.channelSlug}</span>
+                    <span aria-hidden="true" className="text-muted-foreground">·</span>
+                    <time
+                      dateTime={item.createdAt}
+                      className="text-muted-foreground tabular-nums"
+                    >
+                      {relativeCreated ? (
+                        <>
+                          <span>{relativeCreated}</span>
+                          <span className="sr-only"> ({f.dateTime(item.createdAt)})</span>
+                        </>
+                      ) : (
+                        f.dateTime(item.createdAt)
+                      )}
+                    </time>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() =>
+                      onJumpToMessage({
+                        channelId: item.channelId,
+                        threadId: item.threadId,
+                        messageId: item.messageId,
+                      })
+                    }
+                    data-testid={`comms-checkin-jump-${item.messageId}`}
+                    className="min-h-11 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground md:min-h-7"
+                  >
+                    <ProjectIcon name="cornerDownRight" className="size-3" />
+                    <span>{t('comms.checkinsJumpToThread')}</span>
+                  </Button>
+                </div>
+
+                <ProjectCommsCheckinMessageCard
+                  messageId={item.messageId}
+                  checkin={item.checkin}
+                />
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-xs">
+                  <span className="min-w-0 truncate text-muted-foreground">{item.threadTitle}</span>
+                  {effectiveLinkedTaskId ? (
+                    onOpenTask && linkedTask ? (
+                      <button
+                        type="button"
+                        onClick={() => onOpenTask(effectiveLinkedTaskId)}
+                        data-testid={`comms-checkin-linked-task-${item.messageId}`}
+                        className="inline-flex min-h-11 max-w-full items-center gap-1.5 rounded-full border border-primary/35 bg-primary/10 px-2.5 text-xs font-medium text-primary hover:bg-primary/15 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-8"
+                      >
+                        <ProjectIcon name="checklist" className="size-3 shrink-0" />
+                        {linkedTask?.taskKey && (
+                          <span className="shrink-0 font-mono text-xs font-semibold">
+                            {linkedTask.taskKey}
+                          </span>
+                        )}
+                        <span className="truncate">
+                          {linkedTask?.title ?? t('comms.linkedTaskFallback')}
+                        </span>
+                      </button>
+                    ) : (
+                      <Link
+                        to="/$slug/tasks/$id"
+                        params={{ slug, id: effectiveLinkedTaskId }}
+                        data-testid={`comms-checkin-linked-task-${item.messageId}`}
+                        className="inline-flex min-h-11 max-w-full items-center gap-1.5 rounded-full border border-primary/35 bg-primary/10 px-2.5 text-xs font-medium text-primary hover:bg-primary/15 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-8"
+                      >
+                        <ProjectIcon name="checklist" className="size-3 shrink-0" />
+                        {linkedTask?.taskKey && (
+                          <span className="shrink-0 font-mono text-xs font-semibold">
+                            {linkedTask.taskKey}
+                          </span>
+                        )}
+                        <span className="truncate">
+                          {linkedTask?.title ?? t('comms.linkedTaskFallback')}
+                        </span>
+                      </Link>
+                    )
+                  ) : canWrite && onConvertToTask ? (
                     <Button
                       type="button"
                       variant="outline"
                       size="sm"
-                      onClick={() =>
-                        onJumpToMessage({
-                          channelId: item.channelId,
-                          threadId: item.threadId,
-                          messageId: item.messageId,
-                        })
-                      }
-                      data-testid={`comms-checkin-jump-${item.messageId}`}
+                      loading={convertingMessageId === item.messageId}
+                      disabled={Boolean(convertingMessageId)}
+                      onClick={() => onConvertToTask(item)}
+                      data-testid={`comms-checkin-convert-task-${item.messageId}`}
                       className="min-h-11 gap-1 px-2.5 text-xs md:min-h-7"
                     >
-                      <ProjectIcon name="cornerDownRight" className="size-3" />
-                      <span>{t('comms.checkinsJumpToThread')}</span>
+                      <ProjectIcon name="checklist" className="size-3.5" />
+                      <span>{t('comms.convertToTask')}</span>
                     </Button>
-                  </div>
-
-                  <ProjectCommsCheckinMessageCard
-                    messageId={item.messageId}
-                    checkin={item.checkin}
-                  />
-
-                  <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-xs">
-                    <span className="min-w-0 truncate text-muted-foreground">{item.threadTitle}</span>
-                    {effectiveLinkedTaskId ? (
-                      onOpenTask && linkedTask ? (
-                        <button
-                          type="button"
-                          onClick={() => onOpenTask(effectiveLinkedTaskId)}
-                          data-testid={`comms-checkin-linked-task-${item.messageId}`}
-                          className="inline-flex min-h-11 max-w-full items-center gap-1.5 rounded-full border border-primary/35 bg-primary/10 px-2.5 text-xs font-medium text-primary hover:bg-primary/15 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-8"
-                        >
-                          <ProjectIcon name="checklist" className="size-3 shrink-0" />
-                          {linkedTask?.taskKey && (
-                            <span className="shrink-0 font-mono text-xs font-semibold">
-                              {linkedTask.taskKey}
-                            </span>
-                          )}
-                          <span className="truncate">
-                            {linkedTask?.title ?? t('comms.linkedTaskFallback')}
-                          </span>
-                        </button>
-                      ) : (
-                        <Link
-                          to="/$slug/tasks/$id"
-                          params={{ slug, id: effectiveLinkedTaskId }}
-                          data-testid={`comms-checkin-linked-task-${item.messageId}`}
-                          className="inline-flex min-h-11 max-w-full items-center gap-1.5 rounded-full border border-primary/35 bg-primary/10 px-2.5 text-xs font-medium text-primary hover:bg-primary/15 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-8"
-                        >
-                          <ProjectIcon name="checklist" className="size-3 shrink-0" />
-                          {linkedTask?.taskKey && (
-                            <span className="shrink-0 font-mono text-xs font-semibold">
-                              {linkedTask.taskKey}
-                            </span>
-                          )}
-                          <span className="truncate">
-                            {linkedTask?.title ?? t('comms.linkedTaskFallback')}
-                          </span>
-                        </Link>
-                      )
-                    ) : canWrite && onConvertToTask ? (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        loading={convertingMessageId === item.messageId}
-                        disabled={Boolean(convertingMessageId)}
-                        onClick={() => onConvertToTask(item)}
-                        data-testid={`comms-checkin-convert-task-${item.messageId}`}
-                        className="min-h-11 gap-1 px-2.5 text-xs md:min-h-7"
-                      >
-                        <ProjectIcon name="checklist" className="size-3.5" />
-                        <span>{t('comms.convertToTask')}</span>
-                      </Button>
-                    ) : null}
-                  </div>
-                </Card>
+                  ) : null}
+                </div>
               </li>
             );
           })}
