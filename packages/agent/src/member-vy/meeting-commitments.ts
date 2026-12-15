@@ -21,7 +21,7 @@ import { swappedAmountGuard } from './translation-amounts.ts';
 import { negationFlippedAgainst } from '../translation-negation.ts';
 import { commitmentNotTheirs } from './commitment-ownership.ts';
 import type { BoundPorts } from './ports.ts';
-import { dayWordsGrounded, numberWordsGrounded } from './meeting-grounding.ts';
+import { dayWordsGrounded, linesHeldByJoin, numberWordsGrounded, phonePiecesIn, repeatsContactDigits } from './meeting-grounding.ts';
 import { inventsLink } from './link-guard.ts';
 import { runFeature } from './run-feature.ts';
 import { hasContact, numbersIn, SUMMARY_LIMITS, transcriptLines, type SummarySegment } from './meeting-summary.ts';
@@ -99,6 +99,9 @@ function jsonObject(raw: string): unknown {
   }
 }
 
+// What the lines are judged by when read joined: the same contact rules each line passed alone, without the allowance of the line a commitment rests on.
+const holdsContactJoined = (text: string): boolean => hasContact(text) || hasObfuscatedContactOrLink(text) || text.includes('@') || /\p{Nd}{8}/u.test(text.normalize('NFKC'));
+
 /**
  * The checks. `raw` is the model's text; the answer is what survives: the speakers the transcript has, in the order they first speak, each with at most five lines in order of time. A line is dropped
  * (and counted) for any reason in the file's header. Nothing left is COMMITMENTS_EMPTY.
@@ -129,6 +132,8 @@ export function checkCommitments(raw: string, segments: readonly SummarySegment[
   const swappedDate = swappedDateGuard(segments.map((s) => s.text).join('\n'));
   // An amount that keeps the digits of one said at the cited second but changes its scale or currency ("2 triệu" kept as "2 tỷ", #7178): judged against the lines that start at that second.
   const textAt = new Map<number, string>();
+  // The phone numbers the transcript writes, once: a line may not carry a piece of one (#9150).
+  const phonePieces = phonePiecesIn(segments.map((segment) => segment.text));
   for (const s of segments) textAt.set(wholeSecond(s.startSeconds), `${textAt.get(wholeSecond(s.startSeconds)) ?? ''}\n${s.text}`);
   const kept = new Map<string, { lines: CommitmentLine[]; seen: Set<string> }>();
   let dropped = 0;
@@ -162,6 +167,8 @@ export function checkCommitments(raw: string, segments: readonly SummarySegment[
         hasObfuscatedContactOrLink(text) ||
         // A short link, a bare domain or an IP address the fixed lists miss (#8965), unless the very line the reader opens writes the same word.
         inventsLink(text, wordsOf.get(label)?.get(line.second as number) ?? '') ||
+        // A piece of a phone number the transcript writes (#9150): the number may not be split over lines, whichever line the commitment cites.
+        repeatsContactDigits(text, phonePieces) ||
         hasPromptMarkupLeak(line.text) ||
         hasPromptMarkupLeak(text) ||
         hasAutonomousActionDirective(text) ||
@@ -199,8 +206,14 @@ export function checkCommitments(raw: string, segments: readonly SummarySegment[
     }
     speakers.push({ label, lines: [...into.lines].sort((a, b) => a.seconds - b.seconds) });
   }
-  if (speakers.length === 0) throw new CommitmentsError('COMMITMENTS_EMPTY');
-  return { speakers, dropped: Math.min(dropped, DROPPED_MAX) };
+  // Each line passed alone: a number or an address the model split over two or three of the lines the reader sees one after the other (the speakers in order, each speaker's lines by time) is judged joined (#9150).
+  const shown = speakers.flatMap((speaker) => speaker.lines);
+  const heldByJoin = linesHeldByJoin(shown.map((line) => line.text), holdsContactJoined);
+  const goes = new Set(shown.filter((_, index) => heldByJoin[index] === true));
+  dropped += goes.size;
+  const left = speakers.map((speaker) => ({ label: speaker.label, lines: speaker.lines.filter((line) => !goes.has(line)) })).filter((speaker) => speaker.lines.length > 0);
+  if (left.length === 0) throw new CommitmentsError('COMMITMENTS_EMPTY');
+  return { speakers: left, dropped: Math.min(dropped, DROPPED_MAX) };
 }
 
 const INSTRUCTION = (language: 'vi' | 'en'): string =>
