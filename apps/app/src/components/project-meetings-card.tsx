@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The meetings of a project, on its page (#5887): the meetings the viewer may read that the recorder linked to this project, newest first, each with its day, how many decisions are published and how many
 // published action items are still open. Counts and a title only. The server returns only the meetings the viewer reads (an attendees-only meeting is not a row for anyone else, and its title never reaches
-// this screen), so a project with no meeting the viewer can read shows no card at all. Code only: no model call.
+// this screen), so a project with no meeting the viewer can read shows no card at all. The card lists with no model call; its button "Tóm tắt tiến độ" has the member's own Vy write a status from the published minutes (#9051).
 import { useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
@@ -12,6 +12,7 @@ import { errorMessage, orpc } from '../lib/api.ts';
 import { ErrorText } from './ui.tsx';
 import { meetingsInstalled } from './linked-meetings.tsx';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
+import { MeetingProjectStatus } from './meeting-project-status.tsx';
 
 export function ProjectMeetingsCard({ projectId }: { projectId: string }) {
   const t = useTranslations('meetings');
@@ -45,6 +46,7 @@ export function ProjectMeetingsCard({ projectId }: { projectId: string }) {
             </li>
           ))}
         </ul>
+        <MeetingProjectStatus projectId={projectId} slug={slug} />
       </CardContent>
     </Card>
   );

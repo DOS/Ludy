@@ -59,6 +59,8 @@ export const MEMBER_VY_FEATURES = {
   'meetings.open_focus': { module: 'meetings', expiryMinutes: 30 },
   // The member's Vy rolling up what customers keep raising across the customer meetings the member reads in the last 30 days (#9050): one short foreground model call, the member waiting for it, the themes shown and never stored (counts only). Its own key, so it never cuts off a digest, a brief, a question or an open focus (#3029).
   'meetings.customer_voice': { module: 'meetings', expiryMinutes: 30 },
+  // The member's Vy writing the status of one project from the published minutes of its meetings in the last 30 days (#9051): one short foreground model call, the member waiting for it, the points shown and never stored (counts only). Its own key, so it never cuts off a digest, a brief, a question or an open focus (#3029).
+  'meetings.project_status': { module: 'meetings', expiryMinutes: 30 },
   'meetings.assignee': { module: 'meetings', expiryMinutes: 30 },
   'meetings.adherence': { module: 'meetings', expiryMinutes: 30 },
   'meetings.chapters': { module: 'meetings', expiryMinutes: 30 },
