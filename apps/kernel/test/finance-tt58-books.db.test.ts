@@ -249,7 +249,7 @@ suite('Circular 58/2026 simplified books & year-end/tax-brief awareness (#8907)'
     // Register financial_statements obligation on o's tax_profile
     await admin((c) =>
       c.query(
-        "INSERT INTO ludy_kernel.tax_profile (org_id, obligations, fiscal_year_end_month, created_by) VALUES ($1, ARRAY['financial_statements']::text[], 12, $2)",
+        "INSERT INTO ludy_kernel.tax_profile (org_id, obligations, fiscal_year_end_month, updated_by) VALUES ($1, ARRAY['financial_statements']::text[], 12, $2)",
         [o.orgId, o.owner],
       ),
     );
@@ -291,7 +291,7 @@ suite('Circular 58/2026 simplified books & year-end/tax-brief awareness (#8907)'
     // (on the TT58 effective floor and already started relative to current DB date, allowing 2026-Q3 CIT estimate testing).
     await admin((c) =>
       c.query(
-        "INSERT INTO ludy_kernel.tax_profile (org_id, obligations, fiscal_year_end_month, created_by) VALUES ($1, ARRAY['financial_statements', 'cit_finalization']::text[], 6, $2)",
+        "INSERT INTO ludy_kernel.tax_profile (org_id, obligations, fiscal_year_end_month, updated_by) VALUES ($1, ARRAY['financial_statements', 'cit_finalization']::text[], 6, $2)",
         [orgA.orgId, orgA.owner],
       ),
     );

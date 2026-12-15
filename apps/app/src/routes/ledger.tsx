@@ -689,7 +689,7 @@ function Statements({ period }: { period: string }) {
     return (
       <div className="space-y-8">
         <Tt58StatementsPanel data={tt58Query.data} legalEntityId={entity.legalEntityId} />
-        <Tt58BooksPanel year={statementYear} period={period} legalEntityId={entity.legalEntityId} />
+        <Tt58BooksPanel year={tt58Query.data.year} legalEntityId={entity.legalEntityId} />
       </div>
     );
   }

@@ -16,6 +16,7 @@ import { money } from '@ludy/l10n-vn';
 import { prefixConditionSql } from './account-prefix-sql.ts';
 import { financeCitEstimate } from './cit-estimate.ts';
 import { canonical } from './domain/money.ts';
+import { ledgerPeriod } from './domain/ledger-reports.ts';
 import { monthBounds } from './domain/month-close.ts';
 import {
   computeBriefSha256,
@@ -271,7 +272,8 @@ async function computeOwnerTaxBriefSnapshot(
     const year = Number(period.slice(0, 4));
     let tt58PercentageMethod = false;
     if (year >= 2026) {
-      const tt58Profile = await readTt58ProfileView(ctx, legalEntityId, { date: b.from, today: b.last });
+      const quarterStart = ledgerPeriod(quarter).from;
+      const tt58Profile = await readTt58ProfileView(ctx, legalEntityId, { date: quarterStart, today: b.last });
       if (tt58Profile.eligible && tt58Profile.active?.enabled === true && tt58Profile.active.citMethod === 'percentage') {
         tt58PercentageMethod = true;
       }

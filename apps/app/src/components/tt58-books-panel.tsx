@@ -206,7 +206,7 @@ export function Tt58BooksPanel({
   legalEntityId,
 }: {
   year: number;
-  period: string;
+  period?: string | undefined;
   legalEntityId?: string | undefined;
 }) {
   const [selectedBook, setSelectedBook] = useState<Tt58BookCode | undefined>(undefined);
@@ -214,7 +214,7 @@ export function Tt58BooksPanel({
     ...orpc.tt58.books.queryOptions({
       input: {
         year,
-        period,
+        ...(period ? { period } : {}),
         ...(selectedBook ? { book: selectedBook } : {}),
         ...(legalEntityId ? { legalEntityId } : {}),
       },
