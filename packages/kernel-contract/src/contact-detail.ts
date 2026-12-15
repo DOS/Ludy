@@ -653,7 +653,7 @@ export function holdsContactDetail(text: string): boolean {
   // The views with a digit of another script left as it is and read as a space, and with a mark taken off only after a digit as before #9117: whatever the rule held before it read these digits and marks is still held (they only add, #9099).
   const seen = new Set<string>([text, normal]);
   // The 'ascii' views differ from the 'fold' one only in a text that holds a numeral of #9108.
-  for (const [foreign, marks] of foldNumerals(text) !== text ? [...ASCII_VIEWS, ...VIEWS] : VIEWS) {
+  for (const [foreign, marks] of viewsOf(text)) {
     const view = normaliseContactText(text, foreign, marks);
     if (seen.has(view)) continue;
     seen.add(view);
@@ -664,7 +664,7 @@ export function holdsContactDetail(text: string): boolean {
   const plain = plainLine(text, text.length);
   if (plain === text) return false;
   if (!seen.has(plain) && scan(plain)) return true;
-  for (const [foreign, marks] of [['fold', 'all'], ...(foldNumerals(plain) !== plain ? ASCII_VIEWS : []), ...VIEWS] as const) {
+  for (const [foreign, marks] of [['fold', 'all'] as const, ...viewsOf(plain)]) {
     const view = normaliseContactText(plain, foreign, marks);
     if (seen.has(view)) continue;
     seen.add(view);
@@ -674,6 +674,19 @@ export function holdsContactDetail(text: string): boolean {
 }
 // The views with the numerals of #9108 left as written (what the rule judged before they were read), in both mark readings.
 const ASCII_VIEWS: ReadonlyArray<readonly ['fold' | 'keep' | 'space' | 'ascii', 'all' | 'digit']> = [['ascii', 'all'], ['ascii', 'digit']];
+// The views of a text besides the main one ('fold' digits, every mark that no letter stands in front of taken off). A view that cannot differ from the main one is not made: the marks read only after a digit differ from the others
+// only in a text with a mark; the digits of other scripts left as they are or read as a space differ only in a text with such a digit or a numeral of #9108; the views with the numerals left as written only in a text with a numeral.
+// Read on the text after NFKC, which is what the normaliser starts from, so that nothing it would see is missed. For a plain sentence this is no view at all.
+function viewsOf(text: string): ReadonlyArray<readonly ['fold' | 'keep' | 'space' | 'ascii', 'all' | 'digit']> {
+  const nfkc = text.normalize('NFKC');
+  const marked = /\p{M}/u.test(nfkc);
+  const numerals = foldNumerals(text) !== text;
+  const foreignDigits = numerals || /(?!\d)\p{Nd}/u.test(nfkc);
+  const views: Array<readonly ['fold' | 'keep' | 'space' | 'ascii', 'all' | 'digit']> = [];
+  if (numerals) for (const view of ASCII_VIEWS) if (view[1] === 'all' || marked) views.push(view);
+  for (const view of VIEWS) if ((view[0] === 'fold' || foreignDigits) && (view[1] === 'all' || marked)) views.push(view);
+  return views;
+}
 const VIEWS: ReadonlyArray<readonly ['fold' | 'keep' | 'space' | 'ascii', 'all' | 'digit']> = [['fold', 'digit'], ['keep', 'all'], ['keep', 'digit'], ['space', 'all'], ['space', 'digit']];
 
 const COMMON_DOMAIN_TLDS: ReadonlySet<string> = new Set([
