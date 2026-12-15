@@ -22,7 +22,13 @@ import { marketingVi } from '../src/content/marketing-vi';
 import type { PrivacyBlock, PrivacyCopy } from '../src/content/privacy';
 import { privacyEn } from '../src/content/privacy-en';
 import { privacyVi } from '../src/content/privacy-vi';
-import { APP_PAGES, LEGAL_PAGES, PRIVACY_CONTACT_EMAIL, PRIVACY_OPERATOR, PRIVACY_UPDATED, PRIVACY_VERSION, RETIRED_PAGES, SITE_URL, type AppPageKey } from '../src/content/site';
+import { APP_PAGES, LEGAL_PAGES, PRIVACY_CONTACT_EMAIL, PRIVACY_OPERATOR, PRIVACY_UPDATED, PRIVACY_VERSION, RETIRED_PAGES, SITE_URL, TERMS_UPDATED, TERMS_VERSION, type AppPageKey } from '../src/content/site';
+import type { SupportBlock } from '../src/content/support';
+import { supportEn } from '../src/content/support-en';
+import { supportVi } from '../src/content/support-vi';
+import type { TermsBlock } from '../src/content/terms';
+import { termsEn } from '../src/content/terms-en';
+import { termsVi } from '../src/content/terms-vi';
 import { teamworkEn } from '../src/content/teamwork-en';
 import { teamworkVi } from '../src/content/teamwork-vi';
 import { vi } from '../src/content/vi';
@@ -192,12 +198,12 @@ describe('privacy page', () => {
     });
   });
 
-  it('covers the extension fully: what it records, consent first, where it goes, who reads, retention, revoke', () => {
-    expect(privacyVi.sections.map((section) => section.id)).toEqual(['summary', 'extension', 'storage', 'readers', 'transcription', 'retention', 'rights', 'cloud', 'changes']);
+  it('covers the extension and MCP/OAuth 2.1 disclosure: scopes, exclusions, external AI transfer, revoke, limits, audit', () => {
+    expect(privacyVi.sections.map((section) => section.id)).toEqual(['summary', 'extension', 'storage', 'readers', 'transcription', 'retention', 'rights', 'cloud', 'mcp', 'changes']);
     const vietnamese = textOf(privacyVi);
     const english = textOf(privacyEn);
-    for (const must of ['app.ludy.vn', '30 ngày', '7 ngày', '12 tháng', '90 ngày', 'Ghi cả video', 'thiết bị đã kết nối', 'không bán dữ liệu', 'không theo dõi']) expect(vietnamese.toLowerCase(), must).toContain(must.toLowerCase());
-    for (const must of ['app.ludy.vn', '30 days', '7 days', '12 months', '90 days', 'Record video too', 'connected devices', 'does not sell data', 'track you']) expect(english.toLowerCase(), must).toContain(must.toLowerCase());
+    for (const must of ['app.ludy.vn', '30 ngày', '7 ngày', '12 tháng', '90 ngày', 'Ghi cả video', 'thiết bị đã kết nối', 'không bán dữ liệu', 'không theo dõi', 'ludy.read', 'Anthropic', 'OpenAI', '2.000 dòng', '89 ngày', 'Bảng lương', 'tài khoản ngân hàng', 'ghi chú riêng']) expect(vietnamese.toLowerCase(), must).toContain(must.toLowerCase());
+    for (const must of ['app.ludy.vn', '30 days', '7 days', '12 months', '90 days', 'Record video too', 'connected devices', 'does not sell data', 'track you', 'ludy.read', 'Anthropic', 'OpenAI', '2,000 rows', '89 days', 'Salaries', 'bank account records', 'member-private notes']) expect(english.toLowerCase(), must).toContain(must.toLowerCase());
   });
 
   it('shows the version and the day, and says the policy is under review, in both languages', () => {
@@ -251,5 +257,117 @@ describe('privacy page', () => {
     expect(page).toContain('contactEmail !== null');
     expect(page).toContain('href={`mailto:${contactEmail}`}');
     expect(page).toContain("contactEmail = PRIVACY_CONTACT_EMAIL");
+  });
+});
+
+const simpleBlockCount = (block: TermsBlock | SupportBlock) => (block.kind === 'p' ? 1 : block.items.length);
+
+describe('terms page', () => {
+  it('lives at /terms and /en/terms, each with its own social preview image', () => {
+    expect(LEGAL_PAGES.terms.path).toBe('/terms');
+    expect(LEGAL_PAGES.terms.enRoute).toBe('/en/terms');
+    for (const dir of [join(app, '(vi)', 'terms'), join(app, '(en)', 'en', 'terms')]) {
+      expect(existsSync(join(dir, 'page.tsx')), dir).toBe(true);
+      expect(existsSync(join(dir, 'opengraph-image.tsx')), dir).toBe(true);
+    }
+  });
+
+  it('is in the sitemap once, at the public address, and is linked from the footer in both languages', () => {
+    expect(sitemap().filter((entry) => entry.url === `${SITE_URL}/terms`)).toHaveLength(1);
+    const footer = readFileSync(join(import.meta.dirname, '..', 'src', 'components', 'landing', 'site-footer.tsx'), 'utf8');
+    expect(footer).toContain('LEGAL_PAGES.terms.path');
+    expect(vi.footer.terms.length).toBeGreaterThan(0);
+    expect(en.footer.terms.length).toBeGreaterThan(0);
+  });
+
+  it('has the same sections and blocks in both languages', () => {
+    expect(termsEn.sections.map((section) => section.id)).toEqual(termsVi.sections.map((section) => section.id));
+    termsVi.sections.forEach((section, i) => {
+      const twin = termsEn.sections[i]!;
+      expect(twin.blocks.map((block) => block.kind), section.id).toEqual(section.blocks.map((block) => block.kind));
+      expect(twin.blocks.map(simpleBlockCount), section.id).toEqual(section.blocks.map(simpleBlockCount));
+    });
+  });
+
+  it('shows the version and the day, and says the terms are under review, in both languages', () => {
+    expect(TERMS_VERSION).toMatch(/^\d+\.\d+$/);
+    expect(TERMS_UPDATED).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    const [y, m, d] = TERMS_UPDATED.split('-') as [string, string, string];
+    expect(termsVi.versionLine).toContain(`Phiên bản ${TERMS_VERSION}`);
+    expect(termsVi.versionLine).toContain(`${d}/${m}/${y}`);
+    expect(termsEn.versionLine).toContain(`Version ${TERMS_VERSION}`);
+    expect(termsEn.versionLine).toContain(`${Number(d)} ${['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'][Number(m) - 1]} ${y}`);
+    expect(termsVi.reviewNotice).toMatch(/đang được rà soát và có thể được cập nhật/);
+    expect(termsEn.reviewNotice).toMatch(/being reviewed and may be updated/);
+  });
+
+  it('holds no placeholder, no dash, no invented email, and reads operator from PRIVACY_OPERATOR', () => {
+    for (const [lang, copy] of [['vi', termsVi], ['en', termsEn]] as const) {
+      const text = stringsOf(copy).join('\n');
+      expect(text, lang).not.toMatch(/[–—]/);
+      expect(text, lang).not.toMatch(/\[[^\]]*\]|\bTODO\b|\bTBD\b|\bXXX\b|\.\.\./);
+      expect(text, lang).not.toMatch(/[\w.+-]+@[\w-]+\.[\w.]+/);
+      expect(copy.meta.description.length, lang).toBeGreaterThan(80);
+      expect(copy.meta.description.length, lang).toBeLessThanOrEqual(320);
+    }
+    for (const file of ['terms-vi.ts', 'terms-en.ts']) {
+      const source = readFileSync(join(import.meta.dirname, '..', 'src', 'content', file), 'utf8');
+      expect(source, file).toContain('${PRIVACY_OPERATOR}');
+      expect(source, file).not.toContain('DOS LTD');
+    }
+    const page = readFileSync(join(import.meta.dirname, '..', 'src', 'components', 'terms-page.tsx'), 'utf8');
+    expect(page).toContain('contactEmail !== null');
+    expect(page).toContain('href={`mailto:${contactEmail}`}');
+    expect(page).toContain('contactEmail = PRIVACY_CONTACT_EMAIL');
+  });
+});
+
+describe('support page', () => {
+  it('lives at /support and /en/support, each with its own social preview image', () => {
+    expect(LEGAL_PAGES.support.path).toBe('/support');
+    expect(LEGAL_PAGES.support.enRoute).toBe('/en/support');
+    for (const dir of [join(app, '(vi)', 'support'), join(app, '(en)', 'en', 'support')]) {
+      expect(existsSync(join(dir, 'page.tsx')), dir).toBe(true);
+      expect(existsSync(join(dir, 'opengraph-image.tsx')), dir).toBe(true);
+    }
+  });
+
+  it('is in the sitemap once, at the public address, and is linked from the footer in both languages', () => {
+    expect(sitemap().filter((entry) => entry.url === `${SITE_URL}/support`)).toHaveLength(1);
+    const footer = readFileSync(join(import.meta.dirname, '..', 'src', 'components', 'landing', 'site-footer.tsx'), 'utf8');
+    expect(footer).toContain('LEGAL_PAGES.support.path');
+    expect(vi.footer.support.length).toBeGreaterThan(0);
+    expect(en.footer.support.length).toBeGreaterThan(0);
+  });
+
+  it('has the same sections, blocks and links in both languages', () => {
+    expect(supportEn.sections.map((section) => section.id)).toEqual(supportVi.sections.map((section) => section.id));
+    supportVi.sections.forEach((section, i) => {
+      const twin = supportEn.sections[i]!;
+      expect(twin.blocks.map((block) => block.kind), section.id).toEqual(section.blocks.map((block) => block.kind));
+      expect(twin.blocks.map(simpleBlockCount), section.id).toEqual(section.blocks.map(simpleBlockCount));
+      expect((twin.links ?? []).map((item) => item.kind), section.id).toEqual((section.links ?? []).map((item) => item.kind));
+    });
+  });
+
+  it('holds no placeholder, no dash, no invented email, and reads operator and email from site constants', () => {
+    for (const [lang, copy] of [['vi', supportVi], ['en', supportEn]] as const) {
+      const text = stringsOf(copy).join('\n');
+      expect(text, lang).not.toMatch(/[–—]/);
+      expect(text, lang).not.toMatch(/\[[^\]]*\]|\bTODO\b|\bTBD\b|\bXXX\b|\.\.\./);
+      expect(text, lang).not.toMatch(/[\w.+-]+@[\w-]+\.[\w.]+/);
+      expect(copy.meta.description.length, lang).toBeGreaterThan(80);
+      expect(copy.meta.description.length, lang).toBeLessThanOrEqual(320);
+    }
+    for (const file of ['support-vi.ts', 'support-en.ts']) {
+      const source = readFileSync(join(import.meta.dirname, '..', 'src', 'content', file), 'utf8');
+      expect(source, file).toContain('${PRIVACY_OPERATOR}');
+      expect(source, file).not.toContain('DOS LTD');
+    }
+    const page = readFileSync(join(import.meta.dirname, '..', 'src', 'components', 'support-page.tsx'), 'utf8');
+    expect(page).toContain('contactEmail !== null');
+    expect(page).toContain('href={`mailto:${contactEmail}`}');
+    expect(page).toContain('contactEmail = PRIVACY_CONTACT_EMAIL');
+    expect(page).toContain('MCP_GUIDE_URL');
   });
 });

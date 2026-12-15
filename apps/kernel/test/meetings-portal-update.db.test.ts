@@ -203,8 +203,9 @@ suite('Client Portal status update draft from linked published meetings (#6674)'
          ($1, $2, $3, 'Hoàn thiện màn hình thanh toán QR', 'An', '20/10', '2026-10-20', 10, 'published', 'accepted', '[]'::jsonb, false),
          ($1, $4, $3, 'CHUA-DUYET-SUGGESTED-ITEM', 'An', '21/10', '2026-10-21', 20, 'published', 'suggested', '[]'::jsonb, false),
          ($1, $5, $3, 'Gọi 0912345678 chốt giá nội bộ', 'An', '22/10', '2026-10-22', 30, 'published', 'accepted', '["contact_in_title"]'::jsonb, false),
-         ($1, $6, $3, 'BI-MAT-DRAFT-ITEM', 'An', '23/10', '2026-10-23', 40, 'draft', 'accepted', '[]'::jsonb, false)`,
-      [orgId, randomUUID(), meetingId, randomUUID(), randomUUID(), randomUUID()],
+         ($1, $6, $3, 'BI-MAT-DRAFT-ITEM', 'An', '23/10', '2026-10-23', 40, 'draft', 'accepted', '[]'::jsonb, false),
+         ($1, $7, $3, 'Gửi báo giá cho ceo@acme.example', 'An', '24/10', '2026-10-24', 50, 'published', 'accepted', '[]'::jsonb, false)`,
+      [orgId, randomUUID(), meetingId, randomUUID(), randomUUID(), randomUUID(), randomUUID()],
     );
 
     const source = await ask<MeetingPortalUpdateSource>('member', 'meetings.portal_update.source', { meetingId });
@@ -231,6 +232,8 @@ suite('Client Portal status update draft from linked published meetings (#6674)'
       'TRANSCRIPT-NOI-BO-SECRET',
       'CHUA-DUYET-SUGGESTED-ITEM',
       '0912345678',
+      // An item written before a rule change has an empty stored flag; the rule of today still leaves it out (#8989).
+      'ceo@acme.example',
       'Liên kết đã thu hồi',
       'Liên kết hết hạn',
     ]) {

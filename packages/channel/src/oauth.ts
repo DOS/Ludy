@@ -29,6 +29,9 @@ export interface ExchangeInput {
   // attempt's own state, which the database matched before the exchange. A connector that records what the choice allowed
   // (Threads: the reply permission) records it only when this is true. Left out: not chosen.
   comments?: boolean;
+  // When true, connectors that register webhook subscriptions during exchange skip them here so the caller can invoke
+  // subscribe() only for the accounts the user selected (#9012).
+  deferSubscribe?: boolean;
 }
 
 export interface OAuthConnector {
@@ -38,6 +41,8 @@ export interface OAuthConnector {
   // The accounts the grant covers (a Facebook login covers every Page the user picked in Meta's dialog). Throws
   // ConnectorError for a provider answer; never puts a token or the code in the error.
   exchange(input: ExchangeInput): Promise<ConnectedAccount[]>;
+  // Optional post-selection webhook subscription used when exchange() ran with deferSubscribe (#9012).
+  subscribe?(account: ConnectedAccount): Promise<void>;
 }
 
 // invalid_grant: the code was refused (used, expired, or issued to another redirect); denied: the user or the app
