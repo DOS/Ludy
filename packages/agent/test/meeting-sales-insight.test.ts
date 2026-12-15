@@ -138,6 +138,36 @@ describe('checkSalesInsight', () => {
     expect(out.dropped).toBe(7);
   });
 
+  // #8965: a short link, a bare domain or an IP address that the fixed list of top-level domains misses is a link nobody gave, unless the cited lines write the very same word (checked on the text and on the owner).
+  it('drops a text or an owner that writes a short link, a bare domain or an IP address the cited lines do not write, and keeps one they hold (#8965)', () => {
+    const segs = [seg(L1, 0, 20, 'Lan', 'Hẹn demo lại, tài liệu ở rb.gy/x nhé.'), seg(L2, 20, 40, 'Anh Minh', 'Bên anh sẽ xem lại.')];
+    const out = checkSalesInsight(
+      json({
+        concerns: [
+          { text: 'Khách cần xem rb.gy/y.', lineIds: [L1] },
+          { text: 'Khách cần xem shorturl.at/x.', lineIds: [L1] },
+          { text: 'Khách cần xem GOO.GL.', lineIds: [L1] },
+          { text: 'Khách cần xem abc.app.', lineIds: [L1] },
+          { text: 'Khách cần xem goo。gl.', lineIds: [L1] },
+          { text: 'Khách cần xem 1.2.3.4.', lineIds: [L1] },
+          { text: 'Khách cần xem 360.cn.', lineIds: [L1] },
+          { text: 'Khách cần xem /admin.', lineIds: [L1] },
+          { text: 'Khách cần xem tài liệu ở rb.gy/x.', lineIds: [L1] },
+        ],
+        buyingSignals: [],
+        nextSteps: [
+          { text: 'Hẹn demo lại.', owner: 'rb.gy/y', lineIds: [L1] },
+          { text: 'Hẹn demo lại.', owner: 'goo。gl', lineIds: [L1] },
+          { text: 'Hẹn demo lại.', owner: 'Lan', lineIds: [L1] },
+        ],
+      }),
+      segs,
+    );
+    expect(out.concerns.map((c) => c.text)).toEqual(['Khách cần xem tài liệu ở rb.gy/x.']);
+    expect(out.nextSteps.map((n) => n.owner)).toEqual(['Lan']);
+    expect(out.dropped).toBe(10);
+  });
+
   it('drops invented numbers/money amounts not in the cited lines and accepts empty category arrays cleanly', () => {
     const out = checkSalesInsight(
       json({

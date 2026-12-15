@@ -27,6 +27,8 @@ export interface CaptureStartOptions {
 export interface CaptureModule {
   probe?(source: CaptureSource, meetingKey: string, options?: CaptureStartOptions): Promise<void>;
   start(source: CaptureSource, meetingKey: string, options?: CaptureStartOptions): Promise<void>;
+  pause?(): Promise<void> | void;
+  resume?(): Promise<void> | void;
   readonly pieces: AsyncIterable<CapturePiece>;
   stop(): Promise<void>;
 }

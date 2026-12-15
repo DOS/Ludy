@@ -3,9 +3,10 @@
 
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, RefreshControl, ScrollView, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, Clipboard, Pressable, RefreshControl, ScrollView, Share, Text, View } from 'react-native';
 import { normalizeServerUrl } from '../../config.ts';
 import { externalBrowser } from '../../platform/browser.ts';
+import { createSharePort, type SharePort } from '../../platform/share.ts';
 import { clientFor, meetingsCache, SERVER_POLICY, session, t } from '../../runtime.ts';
 import {
   Badge,
@@ -20,6 +21,7 @@ import { styles, usePalette } from '../../ui/theme.ts';
 import { buildWebUrl, formatDateTimeShort, type Locale } from '../approvals/format.ts';
 import type { OrgRole } from '../conversations/model.ts';
 import {
+  acceptCleanMeetingActionItems,
   acceptMeetingActionItem,
   loadMeetingDetail,
   type LoadedMeetingDetail,
@@ -31,12 +33,14 @@ import {
   formatActionItemDue,
   formatMeetingDateTime,
   formatMeetingDuration,
+  formatPublishedMinutesForShare,
   formatTranscriptClock,
   meetingStatusLabelKey,
   meetingVisibilityLabelKey,
   resolveActionItemAcceptState,
   resolveMeetingMinutesView,
   safeMeetingErrorKey,
+  selectCleanActionItems,
   type ChartPosition,
   type MeetingActionItem,
   type MeetingDetail,
@@ -55,6 +59,7 @@ interface MeetingDetailScreenProps {
   aiEnabled: boolean;
   isReadOnly?: boolean;
   onBack: () => void;
+  sharePort?: SharePort;
 }
 
 function ActionItemCard(props: {
@@ -228,8 +233,22 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   const [cachedDetail, setCachedDetail] = useState<CachedMeetingDetail | null>(null);
   const [cacheLoaded, setCacheLoaded] = useState(false);
   const [acceptingItemId, setAcceptingItemId] = useState<string | null>(null);
+  const [bulkAccepting, setBulkAccepting] = useState(false);
   const [itemFeedback, setItemFeedback] = useState<Record<string, { tone: 'info' | 'danger'; text: string }>>({});
+  const [bulkFeedback, setBulkFeedback] = useState<{ tone: 'info' | 'warn' | 'danger'; text: string } | null>(null);
+  const [shareFeedback, setShareFeedback] = useState<{ tone: 'info' | 'danger'; text: string } | null>(null);
   const [webFeedback, setWebFeedback] = useState<string | null>(null);
+
+  const activeSharePort = useMemo(
+    () =>
+      props.sharePort ??
+      createSharePort({
+        setClipboardString: (text) => Clipboard.setString(text),
+        openShareSheet: (content) => Share.share(content),
+        dismissedAction: Share.dismissedAction,
+      }),
+    [props.sharePort],
+  );
 
   const mountedRef = useRef(true);
   const acceptingItemRef = useRef<string | null>(null);
@@ -249,7 +268,10 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     setCachedDetail(null);
     setCacheLoaded(false);
     setAcceptingItemId(null);
+    setBulkAccepting(false);
     setItemFeedback({});
+    setBulkFeedback(null);
+    setShareFeedback(null);
     setWebFeedback(null);
 
     if (!userId) {
@@ -486,6 +508,151 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   const durationLabel = meeting ? formatMeetingDuration(meeting.lengthSeconds, locale) : null;
   const dateLabel = meeting ? formatMeetingDateTime(meeting, locale) : '';
 
+  const allActionItems = useMemo(
+    () => [...minutesView.publishedItems, ...minutesView.draftItems],
+    [minutesView.publishedItems, minutesView.draftItems],
+  );
+  const cleanItems = useMemo(() => selectCleanActionItems(allActionItems), [allActionItems]);
+  const shareText = useMemo(
+    () =>
+      !isModuleDisabled && !isNotFound && !isAuthError && !resultsRestricted && meeting
+        ? formatPublishedMinutesForShare({
+            title: meeting.title,
+            heldAtLabel: dateLabel || null,
+            results,
+            locale,
+          })
+        : null,
+    [isModuleDisabled, isNotFound, isAuthError, resultsRestricted, meeting, dateLabel, results, locale],
+  );
+
+  async function handleCopyPublishedMinutes() {
+    if (!shareText) return;
+    const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+    const copied = await activeSharePort.copyText(shareText);
+    if (!mountedRef.current || scopeRef.current !== activeScope) return;
+    setShareFeedback(
+      copied
+        ? { tone: 'info', text: t('meetings.detail.copiedSuccess') }
+        : { tone: 'danger', text: t('meetings.detail.shareUnavailable') },
+    );
+  }
+
+  async function handleSharePublishedMinutes() {
+    if (!shareText || !meeting) return;
+    const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+    const result = await activeSharePort.shareText({ title: meeting.title, message: shareText });
+    if (!mountedRef.current || scopeRef.current !== activeScope) return;
+    if (result === 'shared') {
+      setShareFeedback({ tone: 'info', text: t('meetings.detail.sharedSuccess') });
+    } else if (result === 'dismissed') {
+      setShareFeedback(null);
+    } else {
+      setShareFeedback({ tone: 'danger', text: t('meetings.detail.shareUnavailable') });
+    }
+  }
+
+  async function handleExecuteBulkAccept() {
+    if (!mountedRef.current || effectiveReadOnly || role === 'viewer' || acceptingItemRef.current !== null || cleanItems.length === 0) {
+      return;
+    }
+    const startEpoch = meetingsCache.epoch();
+    const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+    acceptingItemRef.current = '__bulk__';
+    setBulkAccepting(true);
+    setBulkFeedback(null);
+
+    try {
+      const outcome = await acceptCleanMeetingActionItems(
+        {
+          client,
+          isOffline: isReadOnly,
+          onKernelError: (err) => void session.reportKernelError(err),
+        },
+        {
+          meetingId,
+          items: allActionItems,
+          role,
+          confirmed: true,
+        },
+      );
+
+      if (!mountedRef.current || scopeRef.current !== activeScope || meetingsCache.epoch() !== startEpoch) {
+        return;
+      }
+
+      if (!outcome.ok) {
+        const message =
+          outcome.reason === 'rate-limited' && outcome.retryAfterSeconds
+            ? t('meetings.detail.error.rateLimitedWait', { seconds: String(outcome.retryAfterSeconds) })
+            : t(safeMeetingErrorKey(outcome.reason));
+        setBulkFeedback({ tone: 'danger', text: message });
+        if (
+          outcome.reason === 'no-clean-items' ||
+          outcome.reason === 'already-accepted' ||
+          outcome.reason === 'stale'
+        ) {
+          await qc.invalidateQueries({ queryKey: detailQueryKey, exact: true });
+        }
+        return;
+      }
+
+      const { accepted, skippedCount, failed } = outcome.value;
+      if (failed.length > 0) {
+        const details = failed
+          .map((entry) => `${entry.title}: ${t(safeMeetingErrorKey(entry.reason))}`)
+          .join('; ');
+        setBulkFeedback({
+          tone: accepted > 0 ? 'warn' : 'danger',
+          text: t('meetings.detail.bulkAcceptPartialFailed', {
+            accepted: String(accepted),
+            failedCount: String(failed.length),
+            details,
+          }),
+        });
+      } else if (skippedCount > 0) {
+        setBulkFeedback({
+          tone: 'info',
+          text: t('meetings.detail.bulkAcceptPartialSkipped', {
+            accepted: String(accepted),
+            skipped: String(skippedCount),
+          }),
+        });
+      } else {
+        setBulkFeedback({
+          tone: 'info',
+          text: t('meetings.detail.bulkAcceptSuccess', { count: String(accepted) }),
+        });
+      }
+
+      if (accepted > 0) {
+        await qc.invalidateQueries({ queryKey: detailQueryKey, exact: true });
+      }
+    } finally {
+      if (acceptingItemRef.current === '__bulk__') {
+        acceptingItemRef.current = null;
+        if (mountedRef.current && scopeRef.current === activeScope) {
+          setBulkAccepting(false);
+        }
+      }
+    }
+  }
+
+  function handleConfirmBulkAccept() {
+    if (effectiveReadOnly || role === 'viewer' || cleanItems.length === 0 || acceptingItemRef.current !== null) {
+      return;
+    }
+    const countText = String(cleanItems.length);
+    Alert.alert(
+      t('meetings.detail.bulkAcceptConfirmTitle', { count: countText }),
+      t('meetings.detail.bulkAcceptConfirmBody', { count: countText }),
+      [
+        { text: t('meetings.detail.bulkAcceptCancel'), style: 'cancel' },
+        { text: t('meetings.detail.bulkAcceptConfirmAction'), onPress: () => void handleExecuteBulkAccept() },
+      ],
+    );
+  }
+
   return (
     <ScrollView
       style={[styles.scrollContainer, { backgroundColor: palette.background }]}
@@ -637,6 +804,29 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                     <Body tone="muted">{t('meetings.detail.unpublishedNotice')}</Body>
                   </Banner>
                 )}
+
+                {shareText !== null ? (
+                  <View style={{ gap: 8, paddingTop: 4 }}>
+                    <View style={styles.actionsRow}>
+                      <SecondaryButton
+                        label={t('meetings.detail.copyMinutesButton')}
+                        onPress={() => void handleCopyPublishedMinutes()}
+                      />
+                      <SecondaryButton
+                        label={t('meetings.detail.shareMinutesButton')}
+                        onPress={() => void handleSharePublishedMinutes()}
+                      />
+                    </View>
+                    <Body tone="muted">{t('meetings.detail.shareExternalNotice')}</Body>
+                    {shareFeedback ? (
+                      <Banner tone={shareFeedback.tone === 'danger' ? 'danger' : 'info'}>
+                        <Body tone={shareFeedback.tone === 'danger' ? 'danger' : 'normal'}>
+                          {shareFeedback.text}
+                        </Body>
+                      </Banner>
+                    ) : null}
+                  </View>
+                ) : null}
               </View>
 
               {minutesView.hasDraft ? (
@@ -660,16 +850,49 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
               ) : null}
 
               <View style={{ gap: 10 }}>
-                <SectionHeading>
-                  {t('meetings.detail.actionItemsTitle', {
-                    count: String(minutesView.publishedItems.length + minutesView.draftItems.length),
-                  })}
-                </SectionHeading>
+                <View style={styles.row}>
+                  <SectionHeading>
+                    {t('meetings.detail.actionItemsTitle', {
+                      count: String(allActionItems.length),
+                    })}
+                  </SectionHeading>
+                  {cleanItems.length > 0 && role !== 'viewer' ? (
+                    <SecondaryButton
+                      label={
+                        bulkAccepting
+                          ? t('meetings.detail.bulkAccepting')
+                          : t('meetings.detail.bulkAcceptButton', { count: String(cleanItems.length) })
+                      }
+                      accessibilityLabel={t('meetings.detail.bulkAcceptA11y', {
+                        count: String(cleanItems.length),
+                      })}
+                      busy={bulkAccepting}
+                      disabled={effectiveReadOnly || acceptingItemId !== null || bulkAccepting}
+                      onPress={handleConfirmBulkAccept}
+                    />
+                  ) : null}
+                </View>
 
-                {minutesView.publishedItems.length === 0 && minutesView.draftItems.length === 0 ? (
+                {bulkFeedback ? (
+                  <Banner tone={bulkFeedback.tone}>
+                    <Body
+                      tone={
+                        bulkFeedback.tone === 'danger'
+                          ? 'danger'
+                          : bulkFeedback.tone === 'warn'
+                            ? 'warning'
+                            : 'normal'
+                      }
+                    >
+                      {bulkFeedback.text}
+                    </Body>
+                  </Banner>
+                ) : null}
+
+                {allActionItems.length === 0 ? (
                   <Body tone="muted">{t('meetings.detail.actionItemsEmpty')}</Body>
                 ) : (
-                  [...minutesView.publishedItems, ...minutesView.draftItems].map((item) => (
+                  allActionItems.map((item) => (
                     <ActionItemCard
                       key={item.id}
                       item={item}
@@ -677,7 +900,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                       locale={locale}
                       isReadOnly={effectiveReadOnly}
                       chartPositions={chartPositions}
-                      busy={acceptingItemId === item.id}
+                      busy={acceptingItemId === item.id || bulkAccepting}
                       feedback={itemFeedback[item.id] ?? null}
                       onAccept={(target, positionId) => void handleAcceptItem(target, positionId)}
                     />

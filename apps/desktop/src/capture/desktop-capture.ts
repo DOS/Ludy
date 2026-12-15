@@ -27,6 +27,8 @@ export interface ElectronWorkerBridge {
     webContentsId: number;
     sendStart(cfg: { source: CaptureSource; mode: 'wasapi' | 'coreaudio' | 'system-fallback' | 'mic-only'; liveNotes: boolean }): void;
     sendStop(): void;
+    sendPause?(): void;
+    sendResume?(): void;
     sendPcm(buf: ArrayBuffer): void;
     close(): void;
   }>;
@@ -188,6 +190,8 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
   let queue: AsyncPieceQueue | null = null;
   let activeCleanup: Array<() => void> = [];
   let stopFn: (() => Promise<void>) | null = null;
+  let paused = false;
+  let pauseHooks: { setPaused(next: boolean): void } | null = null;
 
   const hasProcessExited = (proc: ChildProcessWithoutNullStreams): boolean =>
     (proc.exitCode !== null && proc.exitCode !== undefined) || proc.killed === true;
@@ -250,6 +254,8 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
   };
 
   const cleanupAll = () => {
+    paused = false;
+    pauseHooks = null;
     for (const fn of activeCleanup.splice(0)) {
       try {
         fn();
@@ -665,16 +671,33 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
           throw new Error(`${helperContext.label} helper exited before capture started`);
         }
 
+        let chunker: ReturnType<typeof createPcmFrameChunker> | null = null;
         if (helper) {
           const proc = helper;
-          const chunker = createPcmFrameChunker((buf) => worker.sendPcm(buf));
-          const onStdout = (chunk: Buffer) => chunker.push(chunk);
+          chunker = createPcmFrameChunker((buf) => worker.sendPcm(buf));
+          const activeChunker = chunker;
+          const onStdout = (chunk: Buffer) => {
+            if (paused) return;
+            activeChunker.push(chunk);
+          };
           proc.stdout.on('data', onStdout);
           activeCleanup.push(() => {
-            chunker.reset();
+            activeChunker.reset();
             proc.stdout.off('data', onStdout);
           });
         }
+
+        paused = false;
+        pauseHooks = {
+          setPaused(next: boolean) {
+            if (paused === next) return;
+            paused = next;
+            chunker?.reset();
+            monitor.setPaused(next);
+            if (next) worker.sendPause?.();
+            else worker.sendResume?.();
+          },
+        };
 
         let overflowReported = false;
         const offChunk = deps.bridge.onWorkerChunk((chunk) => {
@@ -687,11 +710,12 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
               options?.onUnexpectedEnd?.('unknown');
               void stopFn();
             }
-          } else {
+          } else if (!paused) {
             options?.onLiveChunk?.({ bytes, mimeType: chunk.mimeType, durationMs: chunk.durationMs });
           }
         });
         const offLevels = deps.bridge.onWorkerLevels((levels) => {
+          if (paused) return;
           const snap = monitor.recordTick(levels.loopbackRms, levels.micRms);
           for (const alert of snap.newlyTriggered) {
             options?.onSilentAlert?.(alert);
@@ -778,6 +802,14 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
     get pieces(): AsyncIterable<CapturePiece> {
       if (!queue) throw new Error('capture is not running');
       return queue;
+    },
+    pause(): void {
+      if (!stopFn || paused) return;
+      pauseHooks?.setPaused(true);
+    },
+    resume(): void {
+      if (!stopFn || !paused) return;
+      pauseHooks?.setPaused(false);
     },
     async stop(): Promise<void> {
       if (stopFn) await stopFn();

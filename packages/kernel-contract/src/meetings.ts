@@ -2020,6 +2020,8 @@ export const zOpenActionItemRow = z.strictObject({
   positions: z.array(z.strictObject({ id: zId, title: z.string() })).optional(),
   // Caller's own personal to-do/timebox handoff for an unassigned row, batch-loaded under caller RLS when Notes is enabled (#8912).
   savedTodo: zNoteMeetingHandoffActionItemTodo.nullable().optional(),
+  // Whether the caller recorded the meeting (eligible for recorder-only controls such as follow-up scheduling) (#8981).
+  isRecorder: z.boolean(),
 });
 export type OpenActionItemRow = z.infer<typeof zOpenActionItemRow>;
 

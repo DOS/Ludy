@@ -5,6 +5,7 @@ export interface PillViewPayload {
   meetingId: string;
   title: string;
   elapsedMs: number;
+  paused?: boolean;
   warning: string | null;
   eventTitle?: string | null;
   eventDetached?: boolean;
@@ -26,6 +27,11 @@ export interface PillNoteResponse {
 
 export const PILL_STOP_LABEL = 'Dừng ghi';
 export const PILL_STOPPING_LABEL = 'Đang dừng...';
+export const PILL_PAUSE_LABEL = 'Tạm dừng';
+export const PILL_PAUSING_LABEL = 'Đang tạm dừng...';
+export const PILL_RESUME_LABEL = 'Tiếp tục';
+export const PILL_RESUMING_LABEL = 'Đang tiếp tục...';
+export const PILL_PAUSED_BADGE_TEXT = 'Tạm dừng';
 export const PILL_DETACH_LABEL = 'Không phải cuộc họp này';
 export const PILL_DETACHING_LABEL = 'Đang gỡ...';
 export const PILL_DETACHED_TEXT = 'Đã gỡ sự kiện lịch';
@@ -47,6 +53,8 @@ export function bootPillUi(): void {
   const bridge = (window as unknown as {
     ludyDesktopBridge?: {
       pillInit(): Promise<PillViewPayload | null>;
+      pillPause?: () => Promise<{ ok: boolean }>;
+      pillResume?: () => Promise<{ ok: boolean }>;
       pillStop(): Promise<void>;
       pillDetachEvent(): Promise<{ ok: boolean }>;
       pillBookmark?: () => Promise<PillNoteResponse>;
@@ -58,6 +66,9 @@ export function bootPillUi(): void {
   }).ludyDesktopBridge;
   if (!bridge) return;
 
+  const shellEl = document.getElementById('pill-shell');
+  const pausedBadgeEl = document.getElementById('pill-paused-badge');
+  const pauseBtn = document.getElementById('pill-pause') as HTMLButtonElement | null;
   const titleEl = document.getElementById('pill-title')!;
   const clockEl = document.getElementById('pill-clock')!;
   const warningEl = document.getElementById('pill-warning')!;
@@ -76,6 +87,8 @@ export function bootPillUi(): void {
   const noteStatusEl = document.getElementById('pill-note-status');
 
   let stopping = false;
+  let isPaused = false;
+  let togglingPause = false;
   let detaching = false;
   let bookmarking = false;
   let savingNote = false;
@@ -85,6 +98,31 @@ export function bootPillUi(): void {
   let capturedNoteSeconds: number | null = null;
 
   const currentElapsedSeconds = (): number => Math.floor(Math.max(0, lastElapsedMs) / 1000);
+
+  const syncPauseUi = () => {
+    if (shellEl) {
+      if (isPaused) shellEl.classList.add('is-paused');
+      else shellEl.classList.remove('is-paused');
+    }
+    if (pausedBadgeEl) {
+      if (isPaused) {
+        pausedBadgeEl.textContent = PILL_PAUSED_BADGE_TEXT;
+        pausedBadgeEl.classList.remove('hidden');
+      } else {
+        pausedBadgeEl.classList.add('hidden');
+      }
+    }
+    if (pauseBtn) {
+      pauseBtn.setAttribute?.('aria-pressed', isPaused ? 'true' : 'false');
+      pauseBtn.setAttribute?.('aria-label', isPaused ? 'Tiếp tục ghi âm' : 'Tạm dừng ghi âm');
+      if (isPaused) pauseBtn.classList.add('is-resume');
+      else pauseBtn.classList.remove('is-resume');
+      if (!togglingPause) {
+        pauseBtn.disabled = stopping;
+        pauseBtn.textContent = isPaused ? PILL_RESUME_LABEL : PILL_PAUSE_LABEL;
+      }
+    }
+  };
 
   const renderNoteCount = (count: number) => {
     if (!notesCountEl) return;
@@ -130,6 +168,8 @@ export function bootPillUi(): void {
   const render = (state: PillViewPayload | null) => {
     if (!state) return;
     lastElapsedMs = state.elapsedMs;
+    isPaused = state.paused === true;
+    syncPauseUi();
     const titleText = state.title || 'Đang ghi cuộc họp';
     titleEl.textContent = titleText;
     titleEl.setAttribute?.('title', titleText);
@@ -263,15 +303,36 @@ export function bootPillUi(): void {
     submitQuickNote();
   });
 
+  pauseBtn?.addEventListener('click', () => {
+    if (togglingPause || stopping) return;
+    const resuming = isPaused;
+    const call = resuming ? bridge.pillResume?.() : bridge.pillPause?.();
+    if (!call) return;
+    togglingPause = true;
+    pauseBtn.disabled = true;
+    pauseBtn.textContent = resuming ? PILL_RESUMING_LABEL : PILL_PAUSING_LABEL;
+    void call
+      .catch(() => ({ ok: false }))
+      .then((res) => {
+        togglingPause = false;
+        if (res && res.ok) {
+          isPaused = !resuming;
+        }
+        syncPauseUi();
+      });
+  });
+
   stopBtn.addEventListener('click', () => {
     if (stopping) return;
     stopping = true;
     stopBtn.disabled = true;
     stopBtn.textContent = PILL_STOPPING_LABEL;
+    syncPauseUi();
     void bridge.pillStop().catch(() => {
       stopping = false;
       stopBtn.disabled = false;
       stopBtn.textContent = PILL_STOP_LABEL;
+      syncPauseUi();
     });
   });
 

@@ -8,6 +8,7 @@ const COLORS: Readonly<Record<TrayIcon, readonly [number, number, number]>> = {
   'signed-out': [138, 143, 152],
   'signed-in': [31, 163, 91],
   recording: [225, 29, 72],
+  paused: [217, 119, 6],
   update: [47, 111, 237],
   error: [214, 69, 69],
 };

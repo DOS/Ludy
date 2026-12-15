@@ -242,6 +242,27 @@ describe('note-sop-standardize (#8534)', () => {
     expect(() => checkNoteSopStandardize('not json', baseInput)).toThrow(NoteSopStandardizeError);
   });
 
+  // #8965: a short link, a bare domain, an IP address or a word with a slash that the fixed list misses is a link the note does not write.
+  it('refuses a title or a body line that writes a short link, a bare domain, an IP address or a word with a slash the note does not write, drops such a link reason, and keeps one the note holds (#8965)', () => {
+    const baseInput = {
+      sourceNoteId: SOURCE_NOTE_ID,
+      noteTitle: 'Quy trình đóng gói',
+      noteBody: 'Kiểm tra hàng hóa, biểu mẫu ở rb.gy/x trước khi giao vận chuyển.',
+      candidates: [CANDIDATE_A],
+      language: 'vi' as const,
+    };
+    const answer = (draftTitle: string, draftBody: string, reason = 'Liên quan') =>
+      JSON.stringify({ draftTitle, draftBody, suggestedReviewDays: 90, suggestedLinks: [{ noteId: CANDIDATE_A.noteId, title: CANDIDATE_A.title, reason }] });
+    for (const bad of ['Xem rb.gy/y.', 'Xem shorturl.at/x.', 'Xem GOO.GL.', 'Xem abc.app.', 'Xem goo。gl.', 'Xem 1.2.3.4.', 'Xem 360.cn.', 'Xem /admin.']) {
+      expect(() => checkNoteSopStandardize(answer('SOP: Đóng gói', `## Mục tiêu\n${bad}`), baseInput), bad).toThrow(NoteSopStandardizeError);
+      expect(() => checkNoteSopStandardize(answer(`SOP ${bad}`, '## Mục tiêu\nAn toàn.'), baseInput), bad).toThrow(NoteSopStandardizeError);
+    }
+    const kept = checkNoteSopStandardize(answer('SOP: Đóng gói', '## Mục tiêu\nXem biểu mẫu ở rb.gy/x.', 'Xem rb.gy/y'), baseInput);
+    expect(kept.draftBody).toBe('## Mục tiêu\nXem biểu mẫu ở rb.gy/x.');
+    expect(kept.suggestedLinks).toEqual([]);
+    expect(kept.droppedLinks).toBe(1);
+  });
+
   it('caps suggestedLinks at 5 even when model proposes more valid candidates', () => {
     const manyCandidates: NoteSopCandidateNote[] = Array.from({ length: 8 }, (_, idx) => ({
       noteId: `22222222-2222-4222-8222-22222222220${idx}`,

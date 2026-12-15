@@ -423,6 +423,7 @@ export const zOwnerTaxBriefOut = z.object({
   }),
   cit: z.object({
     householdExempt: z.boolean(),
+    tt58PercentageMethod: z.literal(true).optional(),
     quarter: z.string().nullable(),
     ratePercent: z.string().nullable(),
     estimatedQuarter: z.string(),

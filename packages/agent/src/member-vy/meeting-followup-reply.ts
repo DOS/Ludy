@@ -19,6 +19,7 @@ import {
 } from '../injection-guards.ts';
 import { privateText, revealPrivateText } from '../private-text.ts';
 import { hasBareLink, squashSpaces } from './meeting-ask.ts';
+import { inventsLink } from './link-guard.ts';
 import { confirmationOffItem } from './meeting-followup-reply-checks.ts';
 import { contactsIn } from './meeting-translation.ts';
 import type { BoundPorts } from './ports.ts';
@@ -120,7 +121,8 @@ function quoteAllowed(rawQuote: string, replyText: string): string | null {
   const quote = collapseSpaces(rawQuote);
   if (quote === '' || quote.length > FOLLOWUP_REPLY_LIMITS.quoteChars) return null;
   if (hasPromptMarkupLeak(quote) || hasAutonomousActionDirective(quote)) return null;
-  if (hasBareLink(quote)) return null;
+  // A short link, a bare domain or an IP address the fixed list misses (#8965) is a link nobody gave unless the reply holds the very same word.
+  if (hasBareLink(quote) || inventsLink(quote, replyText)) return null;
   const knownContacts = new Set(contactsIn(replyText));
   const trustedContacts = [...knownContacts].filter(isTrustedPersonContact);
   if (hasObfuscatedContactOrLink(quote, trustedContacts)) return null;

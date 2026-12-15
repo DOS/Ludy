@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Audiences (static contact lists and saved-filter segments) narrowed to subscribed contacts at send time
 // (#544, email plan section 3.6).
-import { sql } from 'kysely';
+import { sql, type Expression, type SqlBool } from 'kysely';
 import type { MemberRole } from '@ludy/db';
 import { mailAddressHashes } from '@ludy/kernel';
 import {
@@ -10,14 +10,18 @@ import {
   zEmailAudienceGetInput,
   zEmailAudienceListInput,
   zEmailAudienceMembersMutateCall,
+  zEmailAudiencePreviewCountInput,
   zEmailAudienceUpdateCall,
   zEmailSegmentFilter,
   type CrmSegmentBehaviourPartiesResult,
+  type CrmSegmentDealPartiesInput,
+  type CrmSegmentDealPartiesResult,
   type EmailAudience,
   type EmailAudienceContactPreview,
   type EmailAudienceDetail,
   type EmailAudienceKind,
   type EmailAudienceList,
+  type EmailAudiencePreviewCountResult,
   type EmailBehaviourFilter,
   type EmailSegmentFilter,
 } from '@ludy/kernel-contract';
@@ -26,6 +30,8 @@ import { emailManifest } from './manifest.ts';
 
 const MEMBERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const MAX_ACTIVE_AUDIENCES_PER_ORG = 200;
+const MS_PER_DAY = 86_400_000;
+const SUPPRESSION_LOOKUP_CHUNK = 1_000;
 
 function isHumanUser<T extends Pick<QueryContext, 'actor' | 'agent' | 'memberVy'>>(
   ctx: T,
@@ -107,6 +113,101 @@ export async function resolveBehaviourPartyIds(
   }
 }
 
+export async function resolveDealPartyIds(
+  ctx: AudienceQueryContext,
+  input: CrmSegmentDealPartiesInput,
+): Promise<string[]> {
+  if (!ctx.installed('crm')) return [];
+  if (ctx.appEnabled && !(await ctx.appEnabled('crm'))) return [];
+  try {
+    const res = await ctx.query<CrmSegmentDealPartiesResult>('crm.segment.deal_parties', input);
+    if (res.status !== 'ok') return [];
+    return res.value.partyIds;
+  } catch (error) {
+    if (error instanceof DomainError && (error.code === 'MODULE_OFF' || error.code === 'FORBIDDEN')) {
+      return [];
+    }
+    throw error;
+  }
+}
+
+interface ResolvedSegmentPartySets {
+  behaviourPartyIds?: readonly string[];
+  dealStagePartyIds?: readonly string[];
+  dealStatusPartyIds?: readonly string[];
+}
+
+async function resolveSegmentExternalPartySets(
+  ctx: AudienceQueryContext,
+  filter: EmailSegmentFilter,
+  cache?: Map<string, string[]>,
+): Promise<ResolvedSegmentPartySets> {
+  const resolved: ResolvedSegmentPartySets = {};
+
+  if (filter.behaviour) {
+    const key = `behaviour:${filter.behaviour.preset}:${filter.behaviour.withinDays}`;
+    let partyIds = cache?.get(key);
+    if (!partyIds) {
+      partyIds = await resolveBehaviourPartyIds(ctx, filter.behaviour);
+      cache?.set(key, partyIds);
+    }
+    resolved.behaviourPartyIds = partyIds;
+  }
+
+  if (filter.dealStageIds && filter.dealStageIds.length > 0) {
+    const sortedStageIds = [...new Set(filter.dealStageIds)].sort();
+    const key = `dealStages:${sortedStageIds.join(',')}`;
+    let partyIds = cache?.get(key);
+    if (!partyIds) {
+      partyIds = await resolveDealPartyIds(ctx, { dealStageIds: sortedStageIds });
+      cache?.set(key, partyIds);
+    }
+    resolved.dealStagePartyIds = partyIds;
+  }
+
+  if (filter.dealStatus) {
+    const key = `dealStatus:${filter.dealStatus}`;
+    let partyIds = cache?.get(key);
+    if (!partyIds) {
+      partyIds = await resolveDealPartyIds(ctx, { dealStatus: filter.dealStatus });
+      cache?.set(key, partyIds);
+    }
+    resolved.dealStatusPartyIds = partyIds;
+  }
+
+  return resolved;
+}
+
+async function countUnsuppressedEmails(
+  ctx: Pick<QueryContext, 'orgId' | 'trx'>,
+  emails: readonly string[],
+): Promise<number> {
+  if (emails.length === 0) return 0;
+  const uniqueEmails = [...new Set(emails)];
+  const hashesByEmail = await mailAddressHashes(ctx, uniqueEmails);
+  const uniqueHashes = [...new Set(hashesByEmail.values())];
+  const suppressedHashes = new Set<string>();
+  for (let i = 0; i < uniqueHashes.length; i += SUPPRESSION_LOOKUP_CHUNK) {
+    const chunk = uniqueHashes.slice(i, i + SUPPRESSION_LOOKUP_CHUNK);
+    const sups = await ctx.trx
+      .selectFrom('ludy_kernel.mail_suppression')
+      .select('to_hash')
+      .where('org_id', '=', ctx.orgId)
+      .where('to_hash', 'in', chunk)
+      .where('lifted_at', 'is', null)
+      .execute();
+    for (const s of sups) suppressedHashes.add(s.to_hash);
+  }
+  let count = 0;
+  for (const email of emails) {
+    const hash = hashesByEmail.get(email);
+    if (!hash || !suppressedHashes.has(hash)) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
 export async function countBehaviourPresetContacts(
   ctx: AudienceQueryContext,
   behaviour: EmailBehaviourFilter,
@@ -143,7 +244,8 @@ function buildAudienceBaseQuery(
   ctx: Pick<QueryContext, 'orgId' | 'trx'>,
   audience: Pick<AudienceRow, 'id' | 'kind' | 'filter'>,
   topicId?: string,
-  behaviourPartyIds?: readonly string[],
+  resolved?: ResolvedSegmentPartySets,
+  nowMs: number = Date.now(),
 ) {
   const filter = audience.kind === 'segment' ? parseSegmentFilter(audience.filter) : {};
   const effectiveTopicId = topicId ?? filter.topicId;
@@ -160,7 +262,8 @@ function buildAudienceBaseQuery(
     .where('cp.org_id', '=', ctx.orgId)
     .where('cp.kind', '=', 'email')
     .where('cp.erased_at', 'is', null)
-    .where('cp.value_norm', 'is not', null);
+    .where('cp.value_norm', 'is not', null)
+    .where('p.erased_at', 'is', null);
 
   if (audience.kind === 'list') {
     q = q.where((eb) =>
@@ -174,38 +277,162 @@ function buildAudienceBaseQuery(
       ),
     );
   } else {
-    if (filter.sourceTrust) {
-      q = q.where('cp.source_trust', '=', filter.sourceTrust);
-    }
-    if (filter.verifiedOnly) {
-      q = q.where('cp.verified_at', 'is not', null);
-    }
-    if (filter.partyKind) {
-      q = q.where('p.kind', '=', filter.partyKind);
-    }
-    if (filter.query && filter.query.trim()) {
-      const needle = `%${filter.query.trim().toLowerCase()}%`;
-      q = q.where((eb) => eb.or([eb(sql<string>`pg_catalog.lower(p.name)`, 'like', needle), eb('cp.value_norm', 'like', needle)]));
-    }
-    if (filter.topicId) {
-      q = q.where((eb) =>
-        eb.exists(
-          eb
-            .selectFrom('ludy_email.subscription as sf')
-            .select('sf.id')
-            .whereRef('sf.org_id', '=', 'cp.org_id')
-            .whereRef('sf.contact_point_id', '=', 'cp.id')
-            .where('sf.topic_id', '=', filter.topicId!)
-            .where('sf.status', '=', 'subscribed'),
-        ),
-      );
-    }
-    if (filter.behaviour) {
-      if (!behaviourPartyIds || behaviourPartyIds.length === 0) {
-        q = q.where(sql<boolean>`false`);
-      } else {
-        q = q.where('cp.party_id', 'in', [...behaviourPartyIds]);
-      }
+    const matchMode = filter.matchMode ?? 'all';
+    const trimmedQuery = filter.query?.trim() ?? '';
+    const trimmedAddress = filter.addressQuery?.trim() ?? '';
+    const hasRules =
+      filter.sourceTrust !== undefined ||
+      filter.verifiedOnly === true ||
+      filter.partyKind !== undefined ||
+      trimmedQuery.length > 0 ||
+      filter.topicId !== undefined ||
+      filter.behaviour !== undefined ||
+      (filter.dealStageIds !== undefined && filter.dealStageIds.length > 0) ||
+      filter.dealStatus !== undefined ||
+      (filter.companyIds !== undefined && filter.companyIds.length > 0) ||
+      trimmedAddress.length > 0 ||
+      typeof filter.hasTaxCode === 'boolean' ||
+      filter.createdWithinDays !== undefined ||
+      filter.receivedWithinDays !== undefined ||
+      filter.clickedWithinDays !== undefined ||
+      filter.neverEmailed === true;
+
+    if (hasRules) {
+      q = q.where((eb) => {
+        const predicates: Expression<SqlBool>[] = [];
+
+        if (filter.sourceTrust) {
+          predicates.push(eb('cp.source_trust', '=', filter.sourceTrust));
+        }
+        if (filter.verifiedOnly) {
+          predicates.push(eb('cp.verified_at', 'is not', null));
+        }
+        if (filter.partyKind) {
+          predicates.push(eb('p.kind', '=', filter.partyKind));
+        }
+        if (trimmedQuery) {
+          const lowerNeedle = trimmedQuery.toLowerCase();
+          predicates.push(
+            sql<SqlBool>`(pg_catalog.strpos(pg_catalog.lower(p.name), ${lowerNeedle}) > 0 OR pg_catalog.strpos(cp.value_norm, ${lowerNeedle}) > 0)`,
+          );
+        }
+        if (filter.topicId) {
+          const filterTopicId = filter.topicId;
+          predicates.push(
+            eb.exists(
+              eb
+                .selectFrom('ludy_email.subscription as sf')
+                .select('sf.id')
+                .whereRef('sf.org_id', '=', 'cp.org_id')
+                .whereRef('sf.contact_point_id', '=', 'cp.id')
+                .where('sf.topic_id', '=', filterTopicId)
+                .where('sf.status', '=', 'subscribed'),
+            ),
+          );
+        }
+        if (filter.behaviour) {
+          const ids = resolved?.behaviourPartyIds;
+          if (!ids || ids.length === 0) {
+            predicates.push(sql<SqlBool>`false`);
+          } else {
+            predicates.push(sql<SqlBool>`cp.party_id = ANY(${[...ids]}::uuid[])`);
+          }
+        }
+        if (filter.dealStageIds && filter.dealStageIds.length > 0) {
+          const ids = resolved?.dealStagePartyIds;
+          if (!ids || ids.length === 0) {
+            predicates.push(sql<SqlBool>`false`);
+          } else {
+            predicates.push(sql<SqlBool>`cp.party_id = ANY(${[...ids]}::uuid[])`);
+          }
+        }
+        if (filter.dealStatus) {
+          const ids = resolved?.dealStatusPartyIds;
+          if (!ids || ids.length === 0) {
+            predicates.push(sql<SqlBool>`false`);
+          } else {
+            predicates.push(sql<SqlBool>`cp.party_id = ANY(${[...ids]}::uuid[])`);
+          }
+        }
+        if (filter.companyIds && filter.companyIds.length > 0) {
+          const uniqueCompanyIds = [...new Set(filter.companyIds)];
+          predicates.push(
+            eb.or([
+              eb('p.company_id', 'in', uniqueCompanyIds),
+              eb.and([eb('p.kind', '=', 'organization'), eb('p.id', 'in', uniqueCompanyIds)]),
+            ]),
+          );
+        }
+        if (trimmedAddress) {
+          predicates.push(
+            sql<SqlBool>`(
+              p.address IS NOT NULL AND CASE
+                WHEN ludy_kernel.search_fold(${trimmedAddress}) = ''
+                  THEN pg_catalog.strpos(pg_catalog.lower(p.address), pg_catalog.lower(${trimmedAddress})) > 0
+                ELSE pg_catalog.strpos(ludy_kernel.search_fold(p.address), ludy_kernel.search_fold(${trimmedAddress})) > 0
+              END
+            )`,
+          );
+        }
+        if (typeof filter.hasTaxCode === 'boolean') {
+          if (filter.hasTaxCode) {
+            predicates.push(sql<SqlBool>`(p.tax_code IS NOT NULL AND pg_catalog.btrim(p.tax_code) <> '')`);
+          } else {
+            predicates.push(sql<SqlBool>`(p.tax_code IS NULL OR pg_catalog.btrim(p.tax_code) = '')`);
+          }
+        }
+        if (filter.createdWithinDays !== undefined) {
+          const createdCutoff = new Date(nowMs - filter.createdWithinDays * MS_PER_DAY);
+          predicates.push(eb('p.created_at', '>=', createdCutoff));
+        }
+        if (filter.receivedWithinDays !== undefined) {
+          const receivedCutoff = new Date(nowMs - filter.receivedWithinDays * MS_PER_DAY);
+          predicates.push(
+            sql<SqlBool>`EXISTS (
+              SELECT 1
+                FROM ludy_email.campaign_recipient cr
+               WHERE cr.org_id = cp.org_id
+                 AND cr.contact_point_id = cp.id
+                 AND cr.status IN ('sent', 'delivered')
+                 AND COALESCE(cr.sent_at, cr.updated_at) >= ${receivedCutoff}
+            )`,
+          );
+        }
+        if (filter.clickedWithinDays !== undefined) {
+          // Evaluated strictly from org-scoped campaign_recipient + opt-in zero-PII campaign_link clicks
+          // (no open-tracking pixels, ADR-0034 / ADR-0053).
+          const clickedCutoff = new Date(nowMs - filter.clickedWithinDays * MS_PER_DAY);
+          predicates.push(
+            sql<SqlBool>`EXISTS (
+              SELECT 1
+                FROM ludy_email.campaign_recipient cr
+                JOIN ludy_email.campaign_link cl
+                  ON cl.org_id = cr.org_id
+                 AND cl.campaign_id = cr.campaign_id
+                 AND ((cr.ab_variant IS NULL AND cl.ab_variant = '') OR cl.ab_variant = cr.ab_variant)
+               WHERE cr.org_id = cp.org_id
+                 AND cr.contact_point_id = cp.id
+                 AND cr.status IN ('sent', 'delivered')
+                 AND cl.click_count > 0
+                 AND cl.last_clicked_at IS NOT NULL
+                 AND cl.last_clicked_at >= ${clickedCutoff}
+            )`,
+          );
+        }
+        if (filter.neverEmailed === true) {
+          predicates.push(
+            sql<SqlBool>`NOT EXISTS (
+              SELECT 1
+                FROM ludy_email.campaign_recipient cr
+               WHERE cr.org_id = cp.org_id
+                 AND cr.contact_point_id = cp.id
+                 AND (cr.status IN ('sent', 'delivered', 'bounced', 'complained') OR cr.sent_at IS NOT NULL)
+            )`,
+          );
+        }
+
+        return matchMode === 'any' ? eb.or(predicates) : eb.and(predicates);
+      });
     }
   }
 
@@ -218,8 +445,8 @@ export async function countSubscribedAudienceCandidates(
   topicId: string,
 ): Promise<number> {
   const filter = audience.kind === 'segment' ? parseSegmentFilter(audience.filter) : {};
-  const behaviourPartyIds = filter.behaviour ? await resolveBehaviourPartyIds(ctx, filter.behaviour) : undefined;
-  const { q } = buildAudienceBaseQuery(ctx, audience, topicId, behaviourPartyIds);
+  const resolved = audience.kind === 'segment' ? await resolveSegmentExternalPartySets(ctx, filter) : undefined;
+  const { q } = buildAudienceBaseQuery(ctx, audience, topicId, resolved);
   const row = await q
     .where((eb) =>
       eb.exists(
@@ -244,8 +471,8 @@ export async function resolveSubscribedAudienceCandidates(
   topicId: string,
 ): Promise<Array<{ contactPointId: string; partyId: string; partyName: string; email: string }>> {
   const filter = audience.kind === 'segment' ? parseSegmentFilter(audience.filter) : {};
-  const behaviourPartyIds = filter.behaviour ? await resolveBehaviourPartyIds(ctx, filter.behaviour) : undefined;
-  const { q } = buildAudienceBaseQuery(ctx, audience, topicId, behaviourPartyIds);
+  const resolved = audience.kind === 'segment' ? await resolveSegmentExternalPartySets(ctx, filter) : undefined;
+  const { q } = buildAudienceBaseQuery(ctx, audience, topicId, resolved);
   const rows = await q
     .where((eb) =>
       eb.exists(
@@ -276,7 +503,7 @@ export async function computeAudienceCounts(
   audiences: readonly AudienceRow[],
 ): Promise<Map<string, number>> {
   const counts = new Map<string, number>();
-  const behaviourCache = new Map<string, string[]>();
+  const externalCache = new Map<string, string[]>();
   const listIds = audiences.filter((a) => a.kind === 'list').map((a) => a.id);
   if (listIds.length > 0) {
     const rows = await ctx.trx
@@ -294,20 +521,12 @@ export async function computeAudienceCounts(
       counts.set(r.audience_id, Number(r.cnt));
     }
   }
+  const nowMs = Date.now();
   for (const a of audiences) {
     if (a.kind === 'segment') {
       const filter = parseSegmentFilter(a.filter);
-      let behaviourPartyIds: string[] | undefined;
-      if (filter.behaviour) {
-        const key = `${filter.behaviour.preset}:${filter.behaviour.withinDays}`;
-        let cached = behaviourCache.get(key);
-        if (!cached) {
-          cached = await resolveBehaviourPartyIds(ctx, filter.behaviour);
-          behaviourCache.set(key, cached);
-        }
-        behaviourPartyIds = cached;
-      }
-      const { q } = buildAudienceBaseQuery(ctx, a, undefined, behaviourPartyIds);
+      const resolved = await resolveSegmentExternalPartySets(ctx, filter, externalCache);
+      const { q } = buildAudienceBaseQuery(ctx, a, undefined, resolved, nowMs);
       const row = await q.clearSelect().select(sql<string>`count(*)::text`.as('cnt')).executeTakeFirst();
       counts.set(a.id, Number(row?.cnt ?? '0'));
     } else if (!counts.has(a.id)) {
@@ -375,8 +594,8 @@ export const emailAudienceGet = defineQuery({
     const counts = await computeAudienceCounts(ctx, [row]);
     const limit = input.limit ?? 50;
     const filter = row.kind === 'segment' ? parseSegmentFilter(row.filter) : {};
-    const behaviourPartyIds = filter.behaviour ? await resolveBehaviourPartyIds(ctx, filter.behaviour) : undefined;
-    const { q, effectiveTopicId } = buildAudienceBaseQuery(ctx, row, input.topicId, behaviourPartyIds);
+    const resolved = row.kind === 'segment' ? await resolveSegmentExternalPartySets(ctx, filter) : undefined;
+    const { q, effectiveTopicId } = buildAudienceBaseQuery(ctx, row, input.topicId, resolved);
     const candidates = await q.orderBy('cp.updated_at', 'desc').orderBy('cp.id', 'asc').limit(limit).execute();
 
     const cpIds = candidates.map((c) => c.contact_point_id);
@@ -423,24 +642,10 @@ export const emailAudienceGet = defineQuery({
     let eligibleCount = counts.get(row.id) ?? 0;
     if (input.topicId) {
       const eligible = await resolveSubscribedAudienceCandidates(ctx, row, input.topicId);
-      const allEmails = [...new Set(eligible.map((c) => c.email))];
-      const eligibleHashes = await mailAddressHashes(ctx, allEmails);
-      const uniqueHashes = [...new Set(eligibleHashes.values())];
-      const supSet = new Set<string>();
-      if (uniqueHashes.length > 0) {
-        const sups = await ctx.trx
-          .selectFrom('ludy_kernel.mail_suppression')
-          .select('to_hash')
-          .where('org_id', '=', ctx.orgId)
-          .where('to_hash', 'in', uniqueHashes)
-          .where('lifted_at', 'is', null)
-          .execute();
-        for (const s of sups) supSet.add(s.to_hash);
-      }
-      eligibleCount = eligible.filter((c) => {
-        const h = eligibleHashes.get(c.email);
-        return !h || !supSet.has(h);
-      }).length;
+      eligibleCount = await countUnsuppressedEmails(
+        ctx,
+        eligible.map((c) => c.email),
+      );
     }
 
     return {
@@ -448,6 +653,79 @@ export const emailAudienceGet = defineQuery({
       contacts,
       eligibleCount,
     };
+  },
+});
+
+export const emailAudiencePreviewCount = defineQuery({
+  name: 'email.audience.preview_count',
+  input: zEmailAudiencePreviewCountInput,
+  access: MEMBERS,
+  handler: async (ctx, input): Promise<EmailAudiencePreviewCountResult> => {
+    const filter = parseSegmentFilter(input.filter);
+    if (input.topicId) {
+      await assertTopicExists(ctx, input.topicId);
+    }
+    if (filter.topicId && filter.topicId !== input.topicId) {
+      await assertTopicExists(ctx, filter.topicId);
+    }
+
+    const virtualAudience: Pick<AudienceRow, 'id' | 'kind' | 'filter'> = {
+      id: '',
+      kind: 'segment',
+      filter,
+    };
+    const nowMs = Date.now();
+    const resolved = await resolveSegmentExternalPartySets(ctx, filter);
+
+    const { q: totalQ } = buildAudienceBaseQuery(ctx, virtualAudience, input.topicId, resolved, nowMs);
+    const totalRow = await totalQ.clearSelect().select(sql<string>`count(*)::text`.as('cnt')).executeTakeFirst();
+    const totalMatched = Number(totalRow?.cnt ?? '0');
+
+    const targetTopicId = input.topicId ?? filter.topicId;
+    let subscribedEmails: string[];
+    if (targetTopicId) {
+      const { q: subQ } = buildAudienceBaseQuery(ctx, virtualAudience, targetTopicId, resolved, nowMs);
+      const subRows = await subQ
+        .where((eb) =>
+          eb.exists(
+            eb
+              .selectFrom('ludy_email.subscription as s')
+              .select('s.id')
+              .whereRef('s.org_id', '=', 'cp.org_id')
+              .whereRef('s.contact_point_id', '=', 'cp.id')
+              .where('s.topic_id', '=', targetTopicId)
+              .where('s.status', '=', 'subscribed'),
+          ),
+        )
+        .clearSelect()
+        .select('cp.value_norm as email')
+        .execute();
+      subscribedEmails = subRows.map((r) => r.email).filter((e): e is string => typeof e === 'string' && e.length > 0);
+    } else {
+      const { q: anySubQ } = buildAudienceBaseQuery(ctx, virtualAudience, undefined, resolved, nowMs);
+      const subRows = await anySubQ
+        .where((eb) =>
+          eb.exists(
+            eb
+              .selectFrom('ludy_email.subscription as s')
+              .innerJoin('ludy_email.topic as tp', (j) =>
+                j.onRef('tp.org_id', '=', 's.org_id').onRef('tp.id', '=', 's.topic_id'),
+              )
+              .select('s.id')
+              .whereRef('s.org_id', '=', 'cp.org_id')
+              .whereRef('s.contact_point_id', '=', 'cp.id')
+              .where('s.status', '=', 'subscribed')
+              .where('tp.archived_at', 'is', null),
+          ),
+        )
+        .clearSelect()
+        .select('cp.value_norm as email')
+        .execute();
+      subscribedEmails = subRows.map((r) => r.email).filter((e): e is string => typeof e === 'string' && e.length > 0);
+    }
+
+    const subscribedMailable = await countUnsuppressedEmails(ctx, subscribedEmails);
+    return { totalMatched, subscribedMailable };
   },
 });
 
@@ -675,4 +953,5 @@ export const audienceCommands = [
 export const audienceQueries = [
   emailAudienceList,
   emailAudienceGet,
+  emailAudiencePreviewCount,
 ];

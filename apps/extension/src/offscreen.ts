@@ -2,7 +2,7 @@
 // The offscreen document: it holds the capture, because a service worker cannot (ADR-0047 point 10). It answers only the
 // background worker's messages and reports the elapsed time once a second for the REC badge.
 import { startCapture, type Running } from './capture-run.ts';
-import { isOwnSender, parseCaptureStart, type Lost, type OffscreenMessage, type StartReply, type StopReply, type Tick } from './messages.ts';
+import { isOwnSender, parseCaptureStart, type Lost, type OffscreenMessage, type PauseReply, type StartReply, type StopReply, type Tick } from './messages.ts';
 
 let current: Running | null = null;
 let ticker: ReturnType<typeof setInterval> | undefined;
@@ -13,7 +13,7 @@ chrome.runtime.onMessage.addListener((raw, sender, respond) => {
   const message = raw as Partial<OffscreenMessage> & { type?: string };
   if (message.target !== 'offscreen') return undefined;
   if (message.type === 'capture-status') {
-    respond({ active: current !== null, ...(current ? { meetingId: current.meetingId } : {}) });
+    respond({ active: current !== null, ...(current ? { meetingId: current.meetingId, paused: current.isPaused?.() === true } : {}) });
     return undefined;
   }
   if (message.type === 'capture-start') {
@@ -40,9 +40,38 @@ chrome.runtime.onMessage.addListener((raw, sender, respond) => {
           .then((done) => chrome.runtime.sendMessage({ type: 'lost', reason, meetingId: running.meetingId, title: command.title.trim(), uploaded: done.uploaded } satisfies Lost))
           .catch(() => undefined);
       });
-      ticker = setInterval(() => void chrome.runtime.sendMessage({ type: 'tick', elapsedMs: started.running.elapsedMs() } satisfies Tick).catch(() => undefined), 1000);
+      ticker = setInterval(() => {
+        if (running.isPaused?.()) return;
+        void chrome.runtime.sendMessage({ type: 'tick', elapsedMs: running.elapsedMs() } satisfies Tick).catch(() => undefined);
+      }, 1000);
       return { ok: true, meetingId: current.meetingId, startedAt: current.startedAt, micMissing: current.micMissing };
     })().then(respond);
+    return true;
+  }
+  if (message.type === 'capture-pause') {
+    void (async (): Promise<PauseReply> => {
+      const running = current;
+      if (!running) return { ok: false, reason: 'idle' };
+      try {
+        const res = running.pause ? await running.pause() : { paused: true, elapsedMs: running.elapsedMs() };
+        return { ok: true, paused: res.paused, elapsedMs: res.elapsedMs };
+      } catch {
+        return { ok: false, reason: 'error' };
+      }
+    })().then(respond, () => respond({ ok: false, reason: 'error' } satisfies PauseReply));
+    return true;
+  }
+  if (message.type === 'capture-resume') {
+    void (async (): Promise<PauseReply> => {
+      const running = current;
+      if (!running) return { ok: false, reason: 'idle' };
+      try {
+        const res = running.resume ? await running.resume() : { paused: false, elapsedMs: running.elapsedMs(), resumedAt: Date.now() };
+        return { ok: true, paused: res.paused, elapsedMs: res.elapsedMs, resumedAt: res.resumedAt };
+      } catch {
+        return { ok: false, reason: 'error' };
+      }
+    })().then(respond, () => respond({ ok: false, reason: 'error' } satisfies PauseReply));
     return true;
   }
   if (message.type === 'capture-stop') {

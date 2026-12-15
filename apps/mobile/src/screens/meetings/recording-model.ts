@@ -8,6 +8,15 @@ import type { OrgRole } from '../conversations/model.ts';
 import { type MeetingVisibility } from './model.ts';
 
 export const MEETING_TITLE_MAX = 200;
+/** Matches NOTES_BODY_MAX and NOTES_APPEND_TEXT_MAX in packages/kernel-contract/src/meetings.ts. */
+export const NOTES_BODY_MAX = 6000;
+export const NOTES_APPEND_TEXT_MAX = 500;
+export const MAX_NOTE_ELAPSED_SECONDS = 86_400;
+
+export interface PendingRecordingNote {
+  elapsedSeconds: number;
+  text?: string;
+}
 
 /** Matches MAX_MEETING_AUDIO_BYTES (300 MiB) in packages/kernel-contract/src/index.ts. */
 export const MAX_MEETING_AUDIO_BYTES = 300 * 1024 * 1024;
@@ -241,6 +250,101 @@ export function formatRecordingClock(durationMs: number): string {
   const mm = String(minutes).padStart(2, '0');
   const ss = String(seconds).padStart(2, '0');
   return hours > 0 ? `${hours}:${mm}:${ss}` : `${mm}:${ss}`;
+}
+
+export function elapsedSecondsFromDurationMs(durationMs: number): number {
+  if (!Number.isFinite(durationMs) || durationMs <= 0) return 0;
+  return Math.min(MAX_NOTE_ELAPSED_SECONDS, Math.floor(durationMs / 1000));
+}
+
+// oxlint-disable-next-line no-control-regex
+const NOTE_WHITESPACE_RUN_RE = /[\s\u0085]+/g;
+// oxlint-disable-next-line no-control-regex
+const NOTE_CONTROL_CHARS_RE = /[\u0000-\u001f\u007f-\u009f]/g;
+
+/** Formats elapsed seconds as `[mm:ss]` (or `[h:mm:ss]` when >= 3600s), matching modules/meetings/src/notes.ts. */
+export function formatNoteTimestamp(elapsedSeconds: number): string {
+  const clamped = Number.isFinite(elapsedSeconds)
+    ? Math.min(MAX_NOTE_ELAPSED_SECONDS, Math.max(0, Math.floor(elapsedSeconds)))
+    : 0;
+  const hours = Math.floor(clamped / 3600);
+  const minutes = Math.floor((clamped % 3600) / 60);
+  const seconds = clamped % 60;
+  const mm = String(minutes).padStart(2, '0');
+  const ss = String(seconds).padStart(2, '0');
+  return hours > 0 ? `[${hours}:${mm}:${ss}]` : `[${mm}:${ss}]`;
+}
+
+/** Sanitizes a quick note line to match server `notesAppend` normalization and NOTES_APPEND_TEXT_MAX UTF-16 bound. */
+export function sanitizeQuickNoteText(raw: string): string {
+  const normalized = raw
+    .replace(NOTE_WHITESPACE_RUN_RE, ' ')
+    .replace(NOTE_CONTROL_CHARS_RE, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (normalized.length <= NOTES_APPEND_TEXT_MAX) return normalized;
+  let end = NOTES_APPEND_TEXT_MAX;
+  const code = normalized.charCodeAt(end - 1);
+  if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+  return normalized.slice(0, end).trim();
+}
+
+export function formatQuickNoteLine(elapsedSeconds: number, text?: string): string {
+  const stamp = formatNoteTimestamp(elapsedSeconds);
+  const cleanText = text ? sanitizeQuickNoteText(text) : '';
+  return `${stamp} ${cleanText || '★'}`;
+}
+
+/** Counts Unicode code points of the combined note body, matching server NOTES_BODY_MAX enforcement. */
+export function countNotesBodyPoints(notes: readonly PendingRecordingNote[]): number {
+  if (notes.length === 0) return 0;
+  const joined = notes.map((note) => formatQuickNoteLine(note.elapsedSeconds, note.text)).join('\n');
+  return Array.from(joined).length;
+}
+
+export function sanitizePendingRecordingNotes(raw: unknown): PendingRecordingNote[] {
+  if (!Array.isArray(raw)) return [];
+  const valid: PendingRecordingNote[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const obj = entry as Record<string, unknown>;
+    const sec = obj['elapsedSeconds'];
+    if (typeof sec !== 'number' || !Number.isInteger(sec) || sec < 0 || sec > MAX_NOTE_ELAPSED_SECONDS) {
+      continue;
+    }
+    const cleanText = typeof obj['text'] === 'string' ? sanitizeQuickNoteText(obj['text']) : '';
+    const candidate: PendingRecordingNote = cleanText ? { elapsedSeconds: sec, text: cleanText } : { elapsedSeconds: sec };
+    if (countNotesBodyPoints([...valid, candidate]) > NOTES_BODY_MAX) {
+      break;
+    }
+    valid.push(candidate);
+  }
+  return valid;
+}
+
+export function appendPendingRecordingNote(
+  notes: readonly PendingRecordingNote[],
+  input: { durationMs: number; text?: string },
+):
+  | { ok: true; notes: PendingRecordingNote[]; note: PendingRecordingNote; totalPoints: number }
+  | { ok: false; reason: 'empty_text' | 'too_long' } {
+  const elapsedSeconds = elapsedSecondsFromDurationMs(input.durationMs);
+  let note: PendingRecordingNote;
+  if (input.text !== undefined) {
+    const cleanText = sanitizeQuickNoteText(input.text);
+    if (cleanText.length === 0) {
+      return { ok: false, reason: 'empty_text' };
+    }
+    note = { elapsedSeconds, text: cleanText };
+  } else {
+    note = { elapsedSeconds };
+  }
+  const next = [...notes, note];
+  const totalPoints = countNotesBodyPoints(next);
+  if (totalPoints > NOTES_BODY_MAX) {
+    return { ok: false, reason: 'too_long' };
+  }
+  return { ok: true, notes: next, note, totalPoints };
 }
 
 export function consentMethodLabelKey(method: LiveConsentMethod): MessageKey {

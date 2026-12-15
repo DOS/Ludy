@@ -180,6 +180,8 @@ const PUBLIC: Record<string, string> = {
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
+  '/.well-known/openai-apps-challenge':
+    'OpenAI Apps / Connectors Directory domain verification challenge (#9027, Refs #8034): returns 200 text/plain with the configured OPENAI_APPS_CHALLENGE_TOKEN (cache-control: public, max-age=300, standard security headers) when set, 404 when unset (never falls through to SPA index.html), and 405 on unsupported methods; no tenant data, no state',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 

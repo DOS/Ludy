@@ -121,6 +121,26 @@ describe('checkProposedTasks', () => {
     ]);
   });
 
+  // #8965: a short link, a bare domain, an IP address or a word with a slash in a title that the fixed list misses is a link the note does not write.
+  it('drops a title that writes a short link, a bare domain, an IP address or a word with a slash the note does not write, and keeps one it holds (#8965)', () => {
+    const raw = JSON.stringify({
+      proposals: [
+        { title: 'Gửi biểu mẫu rb.gy/y', positionId: null, dueOn: null },
+        { title: 'Gửi biểu mẫu shorturl.at/x', positionId: null, dueOn: null },
+        { title: 'Gửi biểu mẫu GOO.GL', positionId: null, dueOn: null },
+        { title: 'Gửi biểu mẫu abc.app', positionId: null, dueOn: null },
+        { title: 'Gửi biểu mẫu goo。gl', positionId: null, dueOn: null },
+        { title: 'Gửi biểu mẫu 1.2.3.4', positionId: null, dueOn: null },
+        { title: 'Gửi biểu mẫu 360.cn', positionId: null, dueOn: null },
+        { title: 'Gửi biểu mẫu /admin', positionId: null, dueOn: null },
+        { title: 'Gửi biểu mẫu rb.gy/x', positionId: null, dueOn: null },
+      ],
+    });
+    const result = checkProposedTasks(raw, { noteTitle: 'Biểu mẫu', noteBody: 'Nhớ gửi biểu mẫu rb.gy/x cho khách.', today: TODAY, seats: SEATS });
+    expect(result.proposals).toEqual([{ title: 'Gửi biểu mẫu rb.gy/x', assigneePositionId: null, dueOn: null }]);
+    expect(result.dropped).toBe(8);
+  });
+
   it('drops seats completely when project has no active member seats', () => {
     const raw = JSON.stringify({
       proposals: [{ title: 'Lập danh sách', positionId: SEAT_LAN, dueOn: null }],

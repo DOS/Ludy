@@ -18,6 +18,7 @@ import {
   isTrustedPersonContact,
 } from '../injection-guards.ts';
 import { privateText, revealPrivateText } from '../private-text.ts';
+import { inventsLink } from './link-guard.ts';
 import { contactsIn } from './meeting-translation.ts';
 import {
   extractJsonObject,
@@ -763,6 +764,8 @@ function isSafeAuditText(
     hasPromptTagLeak(cleaned) ||
     hasAutonomousActionDirective(cleaned) ||
     hasUngroundedContact(cleaned, allowedContacts) ||
+    // A short link, a bare domain, an IP address or a word with a slash the fixed list misses (#8965), unless the documents it rests on hold the very same word.
+    inventsLink(cleaned, groundTexts.join('\n')) ||
     hasObfuscatedContactOrLinkFromSets(cleaned, trustedContactSets) ||
     (!sourceHasMoneyScaleWords && hasUngroundedMoneyOrScaleWords(cleaned)) ||
     hasUngroundedMoneyOrIdToken(cleaned, groundTexts)
