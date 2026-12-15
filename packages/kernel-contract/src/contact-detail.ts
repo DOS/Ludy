@@ -383,6 +383,13 @@ const WIDE_SEPARATORS = separatorKind(SEPARATOR_CHARS_WIDE);
 const NARROW_SEPARATORS = separatorKind(SEPARATOR_CHARS_NARROW);
 // A sign that the wide reading takes and the narrow list did not have.
 const HAS_EXTRA_SEPARATOR = new RegExp(`(?![${SEPARATOR_CHARS_NARROW}])[${SEPARATOR_CHARS_WIDE}]`, 'u');
+// Whether the chains of a text are also read with the narrow list. Read on the text after NFKC (a vulgar fraction becomes digits joined by U+2044) and with the code in brackets that the normaliser turns into +84 ((84)28/3822),
+// because both put a sign into the text that the raw text did not have, and the wide chain then joins across it.
+const BRACKETED_CODE_ANY = new RegExp(BRACKETED_CODE.source, 'u');
+const needsNarrowReading = (text: string): boolean => {
+  const nfkc = text.normalize('NFKC');
+  return HAS_EXTRA_SEPARATOR.test(nfkc) || BRACKETED_CODE_ANY.test(nfkc);
+};
 // The groups of a chain that belong to a date, as 0 (none), 1 (part of a pair) or 2 (part of a whole date). A whole date is day, month and year or year, month and day, each pair joined by one of / . -. A pair is day and month
 // (08/12) or month and year (12/2026), and counts as dates only when it ends the chain or a list separator follows it (, or ;, with at most one space): 09/12/345678 and 03/12 345 678 are phone numbers written like a date. A window
 // of groups that holds nothing but date groups is dates (08/12, 09/12; 12/2026, 01/2027), not a phone number; one group beside them that is no date (09/12/2034/56) keeps it a phone number.
@@ -466,7 +473,7 @@ function joinOneChain(chain: string, text: string, offset: number, word: boolean
     // (#9117) The second pass (word): a strong phone word (Zalo, Viber, LH ...) in front of the chain, with no context of the stronger kind. Only the window at the first group is tried, and only when the first pass found nothing, so
     // it can add holds and never take one away. It is a phone number only when its digits read like one (a mobile without its 0, a digit glued in front of the country code) or it starts with a 0 with 5 groups, and it is no
     // amount (a dot or a dash inside, a date group, a thousands tail) : Zalo 912/345/678, Zalo 584/912/345/678, Zalo 5-09/12/34/56/78. A list of amounts or codes after such a word stays clean.
-    const wordContext = word && context === 0 && strongWordBefore(text, offset);
+    const wordContext = word && context === 0 && (strongWordBefore(text, offset) || phoneWordBefore(text, offset, (w) => WORD_CONTEXT_WORDS.has(w)));
     if (word && !wordContext) return chain;
     // The text between a group and the one before it, and (computed once, from the end backwards, so a long chain is walked once) whether every group from i onward has three digits and is joined to the one before it by the
     // same text as group i is.
@@ -645,7 +652,7 @@ export function holdsContactDetail(text: string): boolean {
   // The views with a digit of another script left as it is and read as a space, and with a mark taken off only after a digit as before #9117: whatever the rule held before it read these digits and marks is still held (they only add, #9099).
   const seen = new Set<string>([text, normal]);
   // (#9140) With a sign between the groups that the list of separators did not have, the chains are also read with that list, as before.
-  const narrows = HAS_EXTRA_SEPARATOR.test(text) ? [false, true] : [false];
+  const narrows = needsNarrowReading(text) ? [false, true] : [false];
   for (const narrow of narrows) {
     if (narrow) {
       const view = normaliseContactText(text, 'fold', 'all', true);
@@ -666,7 +673,7 @@ export function holdsContactDetail(text: string): boolean {
   const plain = plainLine(text, text.length);
   if (plain === text) return false;
   if (!seen.has(plain) && scan(plain)) return true;
-  for (const narrow of HAS_EXTRA_SEPARATOR.test(plain) ? [false, true] : [false]) {
+  for (const narrow of needsNarrowReading(plain) ? [false, true] : [false]) {
     for (const [foreign, marks] of [['fold', 'all'], ...VIEWS] as const) {
       const view = normaliseContactText(plain, foreign, marks, narrow);
       if (seen.has(view)) continue;

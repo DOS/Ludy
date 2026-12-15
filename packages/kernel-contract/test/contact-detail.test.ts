@@ -1189,6 +1189,17 @@ describe('holdsContactDetail: any sign between the groups of a number, and near 
     }
   });
 
+  it('keeps what dev held where the normaliser makes the new sign or the word is glued to a digit (PO-line review of #9140)', () => {
+    for (const text of [
+      'Ph\u00f2ng 2/(84)28/3822', 'L\u00f4 5/(84)28/3822', '12/(84)09/2026', 'x 31(84)345/000', 'Gi\u00e1 09 1\u21555678/2026', '000\u2155912/2026 k',
+      '5Zalo 912/345/678', 'Q1zalo 912/345/678', '2Viber: 584/912/345/678', '1zalo 5-09/12/34/56/78', 'Q1LH 900/100/200',
+      'Telegram: 345, \u0301912/ 2026\u0301/ 09\u0323', 'x\u0332zalo \uff17\ud835\udfce \u0662\ud835\udfd0/\u06696 / \u0660\ud835\udfd6\u0e59-inbo\ud835\udfecx',
+    ]) {
+      expect(holdsContactDetail(text), text).toBe(true);
+      expect(scrubContactDetails(text, 100), text).toBe(text === 'x 31(84)345/000' ? 'x /000' : '');
+    }
+  });
+
   it('stays linear on long chains of any sign, with a code tail', () => {
     const tail = ' DH-2026-001245';
     const started = Date.now();
