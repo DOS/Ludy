@@ -91,6 +91,14 @@ type TaxCodeChoice = '' | 'yes' | 'no';
 
 const PREVIEW_DEBOUNCE_MS = 300;
 
+const isCrmInstalled = (): boolean => {
+  try {
+    return installedModules().includes('crm');
+  } catch {
+    return false;
+  }
+};
+
 const refreshAudiences = () => {
   void queryClient.invalidateQueries({ queryKey: orpc.email.audiences.key() });
   void queryClient.invalidateQueries({ queryKey: orpc.email.audience.key() });
@@ -361,7 +369,7 @@ export function EmailAudiencesPanel({
     }),
     enabled: editorOpen && kind === 'segment' && draftFilterResult.valid,
   });
-  const crmAvailable = installedModules().includes('crm');
+  const crmAvailable = isCrmInstalled();
   const crmStagesQuery = useQuery({
     ...orpc.crm.pipeline.stages.queryOptions({ input: {} }),
     enabled: editorOpen && kind === 'segment' && crmAvailable,

@@ -14,7 +14,11 @@ import {
 } from '@ludy/kernel-contract';
 import { I18nProvider } from '../src/i18n/provider.tsx';
 import { catalog, setActiveLocale } from '../src/i18n/runtime.ts';
-import { setOrgModules } from '../src/lib/org-modules.ts';
+
+vi.mock('../src/lib/org-modules.ts', () => ({
+  installedModules: () => ['email', 'crm'],
+  useModulesVersion: () => 0,
+}));
 
 const client = vi.hoisted(() => ({
   current: null as unknown as import('@tanstack/react-query').QueryClient,
@@ -157,7 +161,6 @@ describe('EmailAudiencesPanel dynamic segments UI (#8944)', () => {
   });
 
   it('renders segment builder presets, live count preview badges, and localized controls in VI and EN', () => {
-    setOrgModules(['email', 'crm']);
     const preview: EmailAudiencePreviewCountResult = {
       totalMatched: 18,
       subscribedMailable: 11,
