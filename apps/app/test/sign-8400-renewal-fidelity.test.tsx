@@ -24,6 +24,24 @@ vitest.mock('@tanstack/react-router', async (importOriginal) => {
   };
 });
 
+vitest.mock('../src/lib/api-base.ts', () => ({
+  serverOrigin: () => 'http://localhost:8080',
+  apiUrl: (path: string) => path,
+  apiFetch: vitest.fn(),
+  apiErrorFromResponse: vitest.fn(),
+  retryWhileBusy: vitest.fn(),
+  getCurrentOrg: () => 'demo',
+}));
+
+vitest.mock('../src/lib/api.ts', async () => {
+  const { QueryClient } = await import('@tanstack/react-query');
+  return {
+    queryClient: new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+    errorMessage: (err: unknown) => (err instanceof Error ? err.message : String(err)),
+    getCurrentOrg: () => 'demo',
+  };
+});
+
 vitest.mock('../src/components/ai-action-button.tsx', async () => {
   const { createElement: h } = await import('react');
   return {
