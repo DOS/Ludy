@@ -56,10 +56,10 @@ test('the open actions tab counts the open items, finds one typed without marks,
       `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, who_parsed, when_drafted, when_parsed, stage, status, tainted, transcript_seconds)
        SELECT m.org_id, gen_random_uuid(), m.id, :'title', :'who',
               (SELECT u.id FROM ludy_kernel.user_account u WHERE :'lan' = 'yes' AND lower(u.email) = lower(:'email')),
-              :'when', CASE WHEN :'offset' = '' THEN NULL ELSE (now() at time zone 'Asia/Ho_Chi_Minh')::date + (:'offset')::int END,
+              :'when', CASE WHEN :'dated' = 'yes' THEN (now() at time zone 'Asia/Ho_Chi_Minh')::date + (:'offset')::int END,
               'published', 'suggested', false, (:'second')::int
          FROM ludy_meetings.meeting m WHERE m.id = :'id'::uuid`,
-      { id: meetingId, title, who, lan: parsedToLan ? 'yes' : 'no', email: lanEmail, when: whenText, offset: dayOffset === null ? '' : String(dayOffset), second: String(second) },
+      { id: meetingId, title, who, lan: parsedToLan ? 'yes' : 'no', email: lanEmail, when: whenText, dated: dayOffset === null ? 'no' : 'yes', offset: String(dayOffset ?? 0), second: String(second) },
     );
   item(QUOTE, 'Lan', true, 'thứ sáu tuần sau', 10, 10);
   item(CALL, 'Minh', false, 'tuần trước', -10, 20);
