@@ -55,6 +55,11 @@ describe('a decoy figure between the lines of a number', () => {
     expect(catchUp({ decisions: ['Số 09 01 23 45 67, phòng 3, chốt 20 bộ'], items: [] }, ['Gọi 09 01', 'Phòng 3', '23 45 67', 'Chốt 20 bộ'])).toEqual(['Phòng 3', 'Chốt 20 bộ']);
   });
 
+  it('goes to the last line when no line is skipped: a number with a hundred lines of no digits between its pieces', () => {
+    const lines = ['Gọi 09 01', ...Array.from({ length: 100 }, (_, i) => `Việc số không có chữ số ${'x'.repeat(i % 5)}`), '23 45 67'];
+    expect(digitRunsHeld(lines, pieces)).toEqual(lines.map((_, i) => i === 0 || i === lines.length - 1));
+  });
+
   it('does not hold lines whose figures only share a start with the number', () => {
     expect(digitRunsHeld(['Gọi 09 01', 'phòng 3', 'tầng 4'], pieces)).toEqual([false, false, false]);
     expect(digitRunsHeld(['Chốt 20 bộ', 'Giao 15 ngày', 'Họp 9 giờ', 'Hạn 12 tháng'], pieces)).toEqual([false, false, false, false]);
@@ -72,7 +77,12 @@ describe('a domain beside the number', () => {
 describe('a space-grouped amount is not a phone number (the review of #9158)', () => {
   it('starts a run at the first group only, so the suffix of an amount is no number', () => {
     expect(phonePiecesIn(['Tổng 1 050 123 456 đồng']).has('123')).toBe(false);
-    expect(phonePiecesIn(['Mã đơn 12 0901 234 567']).size).toBeGreaterThanOrEqual(0);
+    // A number after a small figure is a number (the security review of #9163).
+    for (const source of ['Mã đơn 12 0901 234 567', 'Phòng 12 0901 234 567 nhé', 'Nhóm 5 0901 234 567', 'Họp lúc 9 0901 234 567']) {
+      const pieces = phonePiecesIn([source]);
+      expect(pieces.has('234'), source).toBe(true);
+      expect(digitRunsHeld(['Gọi 0901 23', 'nhớ 4 567'], pieces), source).toEqual([true, true]);
+    }
     expect(catchUp({ summary: 'Tổng 1 050 123 456 đồng', decisions: ['Chốt 123 bộ'], items: [] }, ['Chốt 123 bộ'])).toEqual(['Chốt 123 bộ']);
     // The numbers the run scan exists for still read.
     expect(phonePiecesIn(['Gọi 0912/345/678/12']).has('345')).toBe(true);
