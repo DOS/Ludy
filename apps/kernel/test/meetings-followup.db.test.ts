@@ -106,8 +106,7 @@ suite('the follow-up email of a meeting (#2590)', () => {
     url.username = 'ludy_app';
     url.password = 'test-app-pw';
     pool = createPool({ connectionString: url.toString(), max: 4 });
-    // Unbounded refusal audit: this file refuses many sends as one recorder, and the default bound (per-actor tally) would drop the row the cap test asserts.
-    runtime = new Runtime(createDb(pool), { manifests: TEST_MANIFESTS, refusalAudit: 'unbounded' }).register({
+    runtime = new Runtime(createDb(pool), { manifests: TEST_MANIFESTS }).register({
       commands: [...kernelCommands, ...meetingsCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries],
     });

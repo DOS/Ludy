@@ -608,6 +608,7 @@ export const followupSend = defineCommand({
         'RATE_LIMITED',
         409,
         `Bạn đã gửi thư cảm ơn tới ${already.size} địa chỉ khác nhau trong 24 giờ qua; mỗi người gửi tối đa ${FOLLOWUP_ADDRESSES_PER_MEMBER_PER_DAY} địa chỉ mỗi ngày. Hãy thử lại sau`,
+        undefined,
         { audit: { meetingId: input.meetingId, addressesToday: already.size, newAddresses: fresh.size, capPerMemberPerDay: FOLLOWUP_ADDRESSES_PER_MEMBER_PER_DAY } },
       );
     }
