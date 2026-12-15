@@ -197,6 +197,7 @@ describe('Slice 94 SSR rendering & zero-AI public guarantees (#8995)', () => {
       roleLabel: 'Khách hàng',
       signerRole: 'signer',
       emailRequired: true,
+      requireEmailOtp: false,
       otpVerified: false,
       verifiedEmail: null,
       pageCount: 2,
