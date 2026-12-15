@@ -200,6 +200,9 @@ suite('Vy rolling up what customers said this month (#9050)', () => {
       'Họp khách 0901 234 567',
       {
         summary: [
+          // Two clean lines in front: the meeting is cut at 12 facts, and the last two facts kept that the guard does not hold are left out (#9150), so these two are what is given beside the decision.
+          'Khách cần giao nhanh hơn',
+          'Khách hỏi về bảo hành',
           'Khách chê giá cao.',
           'Gọi khách theo số 0901234567',
           'Xem https://example.test/gia',
@@ -227,7 +230,7 @@ suite('Vy rolling up what customers said this month (#9050)', () => {
     await voice('nam');
     expect(modelCalls).toBe(1);
     const facts = sent[0] as SentFact[];
-    expect(facts.map((f) => f.text)).toEqual(['Giảm giá cho khách', 'Khách chê giá cao.']);
+    expect(facts.map((f) => f.text)).toEqual(['Giảm giá cho khách', 'Khách cần giao nhanh hơn', 'Khách hỏi về bảo hành']);
     for (const fact of facts) expect(fact.meeting).toBe(1);
     const given = (lastPrompt as unknown as { user: string }).user;
     for (const secret of ['0901', '234', '0912', '345', '028', '38221234', '0987', '654321', '0977', '123456', 'khach@example.com', 'lan@', 'congty', 'bit.ly', 'example.test', 'Gọi khách', 'Nhắn số', 'Liên hệ', 'SĐT', 'Họp khách']) expect(given, secret).not.toContain(secret);
