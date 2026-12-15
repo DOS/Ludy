@@ -10733,7 +10733,7 @@ export const en = {
     docBar: {
       label: 'Document bar',
       formatToggle: 'Aa',
-      formatToggleAria: 'Toggle formatting bar and editor mode',
+      formatToggleAria: 'Aa: Toggle formatting bar and editor mode',
       shareButton: 'Share',
       shareTitle: 'Share note',
       commentsButton: 'Comments',

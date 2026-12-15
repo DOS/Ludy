@@ -2820,7 +2820,7 @@ export function NotesPage() {
                         type="button"
                         variant="outline"
                         size="sm"
-                        aria-label={t('rail.scopeLabel')}
+                        aria-label={`${t(`views.${view}`)}: ${t('rail.scopeLabel')}`}
                         data-testid="notes-scope-trigger"
                         className="min-w-0 flex-1 justify-between gap-1.5 max-md:min-h-11"
                       />

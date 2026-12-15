@@ -102,6 +102,7 @@ test('Vy daily planner (todo_plan) and inbox organizer (organize) propose cleanl
 
   await test.step('Notes: ask Vy to organize inbox without auto-writing, then apply notebook + tags in 1 click', async () => {
     await page.goto(`/${slug}/notes`);
+    await page.getByTestId('notes-workspace-more-btn').click();
     const trigger = page.getByTestId('notes-vy-organize-btn');
     await expect(trigger).toBeVisible();
     await trigger.click();

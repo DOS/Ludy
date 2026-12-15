@@ -10734,7 +10734,7 @@ export const vi = {
     docBar: {
       label: 'Thanh công cụ tài liệu',
       formatToggle: 'Aa',
-      formatToggleAria: 'Bật hoặc tắt thanh định dạng và chế độ xem',
+      formatToggleAria: 'Aa: Bật hoặc tắt thanh định dạng và chế độ xem',
       shareButton: 'Chia sẻ',
       shareTitle: 'Chia sẻ ghi chú',
       commentsButton: 'Thảo luận',

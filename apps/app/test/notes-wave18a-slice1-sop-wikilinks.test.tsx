@@ -45,7 +45,11 @@ vi.mock('@ludy/ui/components/popover', async () => {
       const onClick = () => ctx.setOpen(!ctx.open);
       if (isValidElement(render)) {
         const rProps = render.props as Record<string, unknown>;
-        return cloneElement(render as React.ReactElement<Record<string, unknown>>, { ...rest, onClick }, children ?? rProps.children);
+        return cloneElement(
+          render as React.ReactElement<Record<string, unknown>>,
+          { ...rest, onClick },
+          children ?? (rProps.children as ReactNode),
+        );
       }
       return (
         <button type="button" onClick={onClick} {...rest}>

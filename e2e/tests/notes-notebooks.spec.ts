@@ -1,9 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Notes v2 E1 (#3559) end to end: zero-setup unfiled notes, 2-level stacks and notebooks, interactive preview
 // checkboxes persisted to PostgreSQL, [[Note]] autocomplete + clickable wiki-links, and RLS-safe backlinks.
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { exec, sql } from '../lib/db.ts';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
+
+async function openDetailsTab(page: Page) {
+  const detailsBtn = page.getByTestId('note-doc-details-btn');
+  if ((await detailsBtn.getAttribute('aria-pressed')) !== 'true') {
+    await detailsBtn.click();
+  }
+}
 
 test.use({ timezoneId: 'Asia/Ho_Chi_Minh' });
 
@@ -40,7 +47,7 @@ test('notebooks and 2-level stacks, interactive preview checkboxes, and RLS-safe
     await page.getByTestId('notebook-filter-all').click();
     await rows.filter({ hasText: 'Kế hoạch quý 4' }).click();
 
-    await page.getByTestId('note-doc-details-btn').click();
+    await openDetailsTab(page);
     const picker = page.getByTestId('note-notebook-select');
     await picker.selectOption({ label: 'Kinh doanh / Khách VIP (Dùng chung)' });
     await expect(picker).not.toHaveValue('');
@@ -105,7 +112,7 @@ test('notebooks and 2-level stacks, interactive preview checkboxes, and RLS-safe
     await page.getByTestId('note-mode-preview').click();
     await page.getByTestId('note-wiki-link').filter({ hasText: 'Kế hoạch quý 4' }).click();
     await expect(page.getByRole('textbox', { name: 'Tiêu đề' })).toHaveValue('Kế hoạch quý 4');
-    await page.getByTestId('note-doc-details-btn').click();
+    await openDetailsTab(page);
     await expect(page.getByTestId('note-backlinks')).toContainText('Đánh giá thưởng nội bộ');
 
     // Second org member opens Kế hoạch quý 4 -> sees the shared note & shared notebook, NEVER the owner's private backlink!
@@ -127,7 +134,7 @@ test('notebooks and 2-level stacks, interactive preview checkboxes, and RLS-safe
       await expect(otherPage.getByTestId('notebook-stack').filter({ hasText: 'Kinh doanh' })).toBeVisible();
       await otherPage.getByTestId('note-row').filter({ hasText: 'Kế hoạch quý 4' }).click();
       await expect(otherPage.getByRole('heading', { name: 'Kế hoạch quý 4' })).toBeVisible();
-      await otherPage.getByTestId('note-doc-details-btn').click();
+      await openDetailsTab(otherPage);
       await expect(otherPage.getByTestId('note-backlinks')).toBeVisible();
       await expect(otherPage.getByTestId('note-backlinks')).not.toContainText('Đánh giá thưởng nội bộ');
       await expect(otherPage.getByTestId('note-backlink-item')).toHaveCount(0);
@@ -159,7 +166,7 @@ test('notebooks and 2-level stacks, interactive preview checkboxes, and RLS-safe
 
     await page.getByTestId('note-wiki-link').filter({ hasText: 'Kế hoạch quý 4' }).click();
     await expect(page.getByRole('textbox', { name: 'Tiêu đề' })).toHaveValue('Kế hoạch quý 4');
-    await page.getByTestId('note-doc-details-btn').click();
+    await openDetailsTab(page);
     await expect(page.getByTestId('note-backlinks')).toContainText(taskLinkTitle);
 
     await page.getByTestId('note-backlink-item').filter({ hasText: taskLinkTitle }).click();
