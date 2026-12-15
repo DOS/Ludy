@@ -35,12 +35,14 @@ export function dealMinutesLines(source: { summary: string; decisions: unknown; 
   const summary = cut(source.summary, DEAL_MINUTES_SUMMARY_CHARS);
   if (summary !== '') lines.push({ kind: 'summary', text: summary });
   const decisionTexts = Array.isArray(source.decisions) ? (source.decisions as unknown[]).filter((d): d is string => typeof d === 'string') : [];
-  const decisionHeld = factsHeldBack(decisionTexts);
+  // The guard reads the exact form that is sent: the line cut at DEAL_MINUTES_LINE_CHARS (a cut can end right after a domain and make one).
+  const sentLine = (text: string): string => cut(text, DEAL_MINUTES_LINE_CHARS);
+  const decisionHeld = factsHeldBack(decisionTexts, {}, { shown: sentLine });
   for (const d of decisionTexts.filter((_d, index) => decisionHeld[index] !== true).slice(0, DEAL_MINUTES_DECISIONS_MAX)) {
     const text = cut(d, DEAL_MINUTES_LINE_CHARS);
     if (text !== '') lines.push({ kind: 'decision', text });
   }
-  const itemHeld = factsHeldBack(source.titles);
+  const itemHeld = factsHeldBack(source.titles, {}, { shown: sentLine });
   const outward = source.titles.filter((title, index) => itemHeld[index] !== true && !holdsContactDetail(title));
   for (const title of outward.slice(0, DEAL_MINUTES_ITEMS_MAX)) {
     const text = cut(title, DEAL_MINUTES_LINE_CHARS);

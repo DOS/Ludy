@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The quote check gives the model no phone number or address that neighbouring decisions or item titles make together (#9110): the shared neighbour guard reads them.
 import { describe, expect, it } from 'vitest';
-import { QUOTE_CHECK_DECISIONS_MAX, QUOTE_CHECK_ITEMS_MAX } from '@ludy/kernel-contract';
+import { QUOTE_CHECK_DECISIONS_MAX, QUOTE_CHECK_ITEMS_MAX, QUOTE_CHECK_LINE_CHARS_MAX } from '@ludy/kernel-contract';
 import { quoteMinutesOf } from '../src/quote-check.ts';
 
 const item = (n: number, title: string) => ({ id: `0198a0b4-3c5d-7e6f-8a9b-${String(n).padStart(12, '0')}`, title, who_drafted: 'An', when_drafted: 'thứ Sáu' });
@@ -47,5 +47,15 @@ describe('quoteMinutesOf (#9110)', () => {
     const out = quoteMinutesOf(['Giao hàng ngày 15.', 'Báo giá 120.000.000 đồng.', 'Hẹn 2026-12-18.'], items(['Việc 1', 'Giao 15 xe', 'Họp lúc 9']));
     expect(out.decisions).toHaveLength(3);
     expect(out.items).toHaveLength(3);
+  });
+
+  it('reads the form that is sent: a line cut right after a domain is kept out (acme.com1 cut at the line length)', () => {
+    const head = 'Khách hỏi giá ';
+    for (const [domain, tail] of [['acme.com', '1 rồi'], ['congty.vn', '2024 rồi'], ['shopee.vn', '5 rồi']] as const) {
+      const text = `${head}${'a'.repeat(QUOTE_CHECK_LINE_CHARS_MAX - head.length - 1 - domain.length)} ${domain}${tail}`;
+      const out = quoteMinutesOf([text, 'Chốt 20 bộ'], items([text, 'Soạn hợp đồng']));
+      expect(out.decisions.map((d) => d.text), domain).toEqual(['Chốt 20 bộ']);
+      expect(out.items.map((i) => i.title), domain).toEqual(['Soạn hợp đồng']);
+    }
   });
 });

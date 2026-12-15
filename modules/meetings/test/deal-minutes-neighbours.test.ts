@@ -2,7 +2,7 @@
 // The deal minutes give the sales coworker's model no phone number or address that neighbouring decisions or item titles make together (#9110): the shared neighbour guard reads them. The DB test of the query
 // (apps/kernel/test/meetings-deal-minutes.db.test.ts) is unchanged.
 import { describe, expect, it } from 'vitest';
-import { DEAL_MINUTES_DECISIONS_MAX, DEAL_MINUTES_ITEMS_MAX } from '@ludy/kernel-contract';
+import { DEAL_MINUTES_DECISIONS_MAX, DEAL_MINUTES_ITEMS_MAX, DEAL_MINUTES_LINE_CHARS } from '@ludy/kernel-contract';
 import { dealMinutesLines } from '../src/deal-minutes.ts';
 
 const kinds = (lines: ReturnType<typeof dealMinutesLines>, kind: string): string[] => lines.filter((l) => l.kind === kind).map((l) => l.text);
@@ -47,5 +47,14 @@ describe('dealMinutesLines (#9110)', () => {
     const lines = dealMinutesLines({ summary: '', decisions: ['Giao hàng ngày 15.', 42, null, 'Báo giá 120.000.000 đồng.', 'Hẹn 2026-12-18.'], titles: ['Việc 1', 'Giao 15 xe', 'Họp lúc 9'] });
     expect(kinds(lines, 'decision')).toHaveLength(3);
     expect(kinds(lines, 'item')).toHaveLength(3);
+  });
+
+  it('reads the form that is sent: a line cut right after a domain is kept out (acme.com1 cut at the line length)', () => {
+    const head = 'Khách hỏi giá ';
+    for (const [domain, tail] of [['acme.com', '1 rồi'], ['congty.vn', '2024 rồi'], ['shopee.vn', '5 rồi']] as const) {
+      const text = `${head}${'a'.repeat(DEAL_MINUTES_LINE_CHARS - head.length - 1 - domain.length)} ${domain}${tail}`;
+      expect(kinds(dealMinutesLines({ summary: '', decisions: [text, 'Chốt 20 bộ'], titles: [text, 'Soạn hợp đồng'] }), 'decision'), domain).toEqual(['Chốt 20 bộ']);
+      expect(kinds(dealMinutesLines({ summary: '', decisions: [], titles: [text, 'Soạn hợp đồng'] }), 'item'), domain).toEqual(['Soạn hợp đồng']);
+    }
   });
 });

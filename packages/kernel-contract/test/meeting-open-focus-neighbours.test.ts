@@ -61,4 +61,12 @@ describe('openFocusLines: a contact detail split over neighbouring titles (#9110
     openFocusLines(long, TODAY);
     expect(Date.now() - started).toBeLessThan(5000);
   });
+
+  it('reads the form that is sent: a title cut right after a domain is kept out (acme.com1 cut at the title length)', () => {
+    const head = 'Khách hỏi giá ';
+    for (const [domain, tail] of [['acme.com', '1 rồi'], ['congty.vn', '2024 rồi'], ['shopee.vn', '5 rồi']] as const) {
+      const text = `${head}${'a'.repeat(300 - head.length - 1 - domain.length)} ${domain}${tail}`;
+      expect(given(['Gửi báo giá', text, 'Chốt gói A']), domain).toEqual(['Gửi báo giá', 'Chốt gói A']);
+    }
+  });
 });

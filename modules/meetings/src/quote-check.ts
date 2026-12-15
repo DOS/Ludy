@@ -54,7 +54,9 @@ export function quoteMinutesOf(
   itemRows: ReadonlyArray<{ id: string; title: string; who_drafted: string | null; when_drafted: string | null }>,
 ): { decisions: QuoteCheckMeeting['decisions']; items: QuoteCheckMeeting['items']; cut: number } {
   let cut = 0;
-  const decisionHeld = factsHeldBack(rawDecisions.map((raw) => (typeof raw === 'string' ? raw : '')));
+  // The guard reads the exact form that is sent: the line cut at QUOTE_CHECK_LINE_CHARS_MAX (a cut can end right after a domain and make one).
+  const sentLine = (text: string): string => clip(text, QUOTE_CHECK_LINE_CHARS_MAX);
+  const decisionHeld = factsHeldBack(rawDecisions.map((raw) => (typeof raw === 'string' ? raw : '')), {}, { shown: sentLine });
   const decisions: QuoteCheckMeeting['decisions'] = [];
   for (let i = 0; i < rawDecisions.length; i += 1) {
     const raw = rawDecisions[i];
@@ -68,7 +70,7 @@ export function quoteMinutesOf(
     decisions.push({ index: i + 1, text });
   }
 
-  const itemHeld = factsHeldBack(itemRows.map((item) => item.title));
+  const itemHeld = factsHeldBack(itemRows.map((item) => item.title), {}, { shown: sentLine });
   const items: QuoteCheckMeeting['items'] = [];
   itemRows.forEach((item, index) => {
     const title = clip(item.title, QUOTE_CHECK_LINE_CHARS_MAX);
