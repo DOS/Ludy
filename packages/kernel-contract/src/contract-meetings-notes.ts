@@ -915,10 +915,10 @@ export const meetingsContract = {
   openFocus: {
     pick: oc.input(zOpenFocusAsk).output(zOpenFocusAnswer),
   },
-  // "Khách nói gì tháng này" (#9050): `run` is the click (the card shows with AI off too) that has the caller's own Vy roll up what customers keep raising across the customer meetings of the last 30 days, at most six
+  // "Khách nói gì tháng này" (#9050): `gather` is the click (the card shows with AI off too) that has the caller's own Vy roll up what customers keep raising across the customer meetings of the last 30 days, at most six
   // themes citing the published minutes, or, with AI off, the budget spent or no theme holding up, the code-only list of tracked words per customer meeting. Nothing is stored or sent.
   customerVoice: {
-    run: oc.input(zBriefEmpty).output(zCustomerVoiceAnswer),
+    gather: oc.input(zBriefEmpty).output(zCustomerVoiceAnswer),
   },
   // The week's meeting load (#4770), for an owner or an admin: per member the meetings and minutes of a week, and the recurring series that may be worth trimming, read by code from the meetings the caller reads (no
   // extra right to read, no text, no model call, nothing stored).

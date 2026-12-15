@@ -4595,7 +4595,7 @@ export function createRpcHandler(
       // What customers said this month (#9050): the click has the member's own Vy roll up what customers keep raising across the customer meetings the member reads in the last 30 days, at most six themes citing the
       // published minutes and checked by code; with AI off, the budget spent or no theme holding up, the answer is the code-only list of tracked words per customer meeting. Nothing is stored or sent. See member-vy-ports.ts.
       customerVoice: {
-        run: os.meetings.customerVoice.run.handler(({ context }) =>
+        gather: os.meetings.customerVoice.gather.handler(({ context }) =>
           inMeetings(context, (orgId, actor) => runMeetingCustomerVoice({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: meetingCustomerVoice, price: aiPrice }, orgId, actor)),
         ),
       },

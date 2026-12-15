@@ -253,7 +253,7 @@ suite('Vy rolling up what customers said this month (#9050)', () => {
     await sqlAdmin('INSERT INTO ludy_meetings.tracker_term (org_id, term, created_by) VALUES ($1, $2, $3), ($1, $4, $3)', [orgId, 'giá', users.owner, 'giao hàng']);
     const idA = await customerMeeting(-100, 'Họp khách A', { summary: 'Khách A chê giá cao, giá còn cao hơn đối thủ.\nKhách A cần giao hàng nhanh.' }, { link: 'party' });
     await customerMeeting(-200, 'Họp khách B', { summary: 'Khách B hỏi về hóa đơn.' }, { link: 'party' });
-    const idC = await customerMeeting(-300, 'Họp khách C', { decisions: ['Giảm giá cho khách C'] }, { link: 'deal' });
+    const idC = await customerMeeting(-300, 'Họp khách C', { summary: 'Giảm giá cho khách C' }, { link: 'deal' });
     const before = (await resultRows()).length;
     const listed = (out: CustomerVoiceAnswer) => out.terms.map((r) => [r.meetingId, r.hits.map((h) => [h.term, h.count])]);
     const expected = [

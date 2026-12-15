@@ -12274,7 +12274,7 @@ export const en = {
         off: 'AI is off.',
         forbidden: 'You are not allowed to work with {gm}.',
         paused: '{gm} is paused.',
-        budget: 'This month\'s AI budget is spent.',
+        budget: 'The AI budget for this month is spent.',
         busy: '{gm} is busy. Try again in a few minutes.',
         failed: '{gm} could not sum it up this time.',
         unusable: 'None of the points from {gm} passed the checks.',

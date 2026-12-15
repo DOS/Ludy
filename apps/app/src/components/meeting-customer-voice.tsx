@@ -16,7 +16,7 @@ import { errorMessage, orpc } from '../lib/api.ts';
 export function MeetingCustomerVoice({ slug }: { slug: string }) {
   const t = useTranslations('meetings.customerVoice');
   const panelId = useId();
-  const run = useMutation({ mutationFn: (): Promise<CustomerVoiceAnswer> => orpc.meetings.customerVoice.run.call({}) });
+  const run = useMutation({ mutationFn: (): Promise<CustomerVoiceAnswer> => orpc.meetings.customerVoice.gather.call({}) });
   return (
     <div className="space-y-2 rounded-lg border border-border bg-card p-4" data-testid="customer-voice">
       <h2 className="text-sm font-semibold">{t('title')}</h2>
