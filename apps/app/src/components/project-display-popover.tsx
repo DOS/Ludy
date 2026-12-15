@@ -451,6 +451,7 @@ export function ProjectDisplayPanel({
               return (
                 <label
                   key={col.id}
+                  data-testid={`spreadsheet-col-toggle-row-${col.id}`}
                   className={cn(
                     'flex min-h-11 items-center justify-between gap-2 rounded-md px-1.5 text-xs md:min-h-7',
                     col.locked ? 'cursor-not-allowed opacity-70' : 'cursor-pointer hover:bg-muted/50',

@@ -283,9 +283,7 @@ test('Wave 19C Slice 2: Project Spreadsheet (Table) view E2E + WCAG 2.2 AA (#891
       await page.getByTestId('project-display-button').click();
       const mobilePicker = page.getByTestId('spreadsheet-columns-picker');
       await waitOpacitySettled(mobilePicker);
-      const colToggleLabelBox = await mobilePicker
-        .locator('label', { has: mobilePicker.getByTestId('spreadsheet-col-toggle-title') })
-        .boundingBox();
+      const colToggleLabelBox = await mobilePicker.getByTestId('spreadsheet-col-toggle-row-title').boundingBox();
       expect(colToggleLabelBox && colToggleLabelBox.height >= 44).toBe(true);
       await page.keyboard.press('Escape');
       const quickAddBox = await page.getByTestId('spreadsheet-quick-add-input').boundingBox();
