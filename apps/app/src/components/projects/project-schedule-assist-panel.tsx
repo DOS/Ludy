@@ -308,16 +308,14 @@ export function ProjectScheduleAssistPanel({
                         type="button"
                         variant={alreadyApplied ? 'outline' : 'default'}
                         size="sm"
+                        loading={isApplying}
                         disabled={!canWrite || locked || isApplying || alreadyApplied}
                         onClick={() => onApplySuggestion(suggestion)}
                         data-testid={`schedule-assist-apply-${suggestion.taskId}`}
                         className="min-h-11 w-full gap-1.5 px-3 text-xs sm:w-auto md:min-h-8"
                       >
                         {isApplying ? (
-                          <>
-                            <Spinner className="size-3.5" />
-                            <span>{t('calendar.vyAssist.applying')}</span>
-                          </>
+                          <span>{t('calendar.vyAssist.applying')}</span>
                         ) : alreadyApplied ? (
                           <>
                             <ProjectIcon name="check" className="size-3.5" />

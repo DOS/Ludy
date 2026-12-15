@@ -2109,6 +2109,14 @@ export function ProjectDetailView({
     selectedSavedViewId !== null && projectSavedViews.some((saved) => saved.id === selectedSavedViewId)
       ? selectedSavedViewId
       : null;
+  const activeQuickSavedView =
+    activeSavedViewId !== null
+      ? projectSavedViews.find((saved) => saved.id === activeSavedViewId) ?? null
+      : null;
+  const toolbarActiveSavedViewId =
+    activeQuickSavedView && activeQuickSavedView.viewMode === toProjectSavedViewMode(view)
+      ? activeQuickSavedView.id
+      : null;
 
   return (
     <div className="flex min-w-0 flex-col">
@@ -2630,7 +2638,7 @@ export function ProjectDetailView({
             search={bar.search}
             onSearchChange={(nextSearch) => setBar((prev) => ({ ...prev, search: nextSearch }))}
             savedViews={projectSavedViews}
-            activeSavedViewId={activeSavedViewId}
+            activeSavedViewId={toolbarActiveSavedViewId}
             onSelectSavedView={(saved) => {
               if (!saved) {
                 const restored = resolveSavedViewDeselectState(preSavedViewSnapshotRef.current, view, {
@@ -2672,7 +2680,7 @@ export function ProjectDetailView({
                 lastSelectedTaskIdRef.current = null;
                 return;
               }
-              if (activeSavedViewId === null) {
+              if (toolbarActiveSavedViewId === null) {
                 preSavedViewSnapshotRef.current = {
                   view,
                   filters: {

@@ -553,11 +553,14 @@ describe('ProjectCalendarView mounted DOM interactions & @Vy schedule assist', (
 
     // 4. Quick "+" date create popover -> creates task with exact due date.
     await clickNode(container.querySelector('[data-testid="calendar-add-task-2026-12-17"]'));
-    const titleInput = container.querySelector('[data-testid="calendar-quick-create-title"]');
+    const createPopover = container.querySelector('[data-testid="calendar-quick-create-popover"]');
+    expect(createPopover).not.toBeNull();
+    const titleInput = createPopover!.querySelector('[data-testid="calendar-quick-create-title"]');
     await typeInto(titleInput, 'Kiểm tra công nợ cuối tháng');
-    const createForm = container.querySelector('[data-testid="calendar-quick-create-popover"] form');
+    const createForm = createPopover!.querySelector('form');
+    expect(createForm).not.toBeNull();
     await act(async () => {
-      createForm?.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+      createForm!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
       await new Promise<void>((resolve) => setTimeout(resolve, 0));
     });
     expect(createCalls).toHaveLength(1);
@@ -567,7 +570,9 @@ describe('ProjectCalendarView mounted DOM interactions & @Vy schedule assist', (
     // 5. Switch to Week view and click task title -> opens edit dialog.
     await clickNode(container.querySelector('[data-testid="calendar-mode-week"]'));
     expect(container.querySelector('[data-testid="calendar-week-grid"]')).not.toBeNull();
-    const taskTitleBtn = container.querySelector(`[data-testid="calendar-task-${TASK_A_ID}"] button`);
+    const taskCard = container.querySelector(`[data-testid="calendar-task-${TASK_A_ID}"]`);
+    expect(taskCard).not.toBeNull();
+    const taskTitleBtn = taskCard!.querySelector('button');
     await clickNode(taskTitleBtn);
     expect(editedIds).toEqual([TASK_A_ID]);
   });
