@@ -2,10 +2,11 @@
 // Wave 14D Slice 2 (#6954): live slash (/) block editor commands, [[ wikilink picker,
 // callout block rendering, synced checklist indicator, and 1-click idempotent Daily Note workflow.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import type { ReactNode } from 'react';
+import { act, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 import {
   DEFAULT_TIME_ZONE,
   MODULE_SCREENS,
@@ -114,8 +115,76 @@ vi.mock('@tanstack/react-router', () => ({
   useNavigate: () => () => Promise.resolve(),
 }));
 
+vi.mock('@ludy/ui/components/dropdown-menu', async () => {
+  const { cloneElement, createContext, isValidElement, useContext, useState } = await import('react');
+  const MenuCtx = createContext<{ open: boolean; setOpen: (v: boolean) => void }>({ open: false, setOpen: () => undefined });
+  return {
+    DropdownMenu: ({ children }: { children?: ReactNode }) => {
+      const [open, setOpen] = useState(false);
+      return <MenuCtx.Provider value={{ open, setOpen }}>{children}</MenuCtx.Provider>;
+    },
+    DropdownMenuTrigger: ({ render, children, ...rest }: { render?: ReactNode; children?: ReactNode } & Record<string, unknown>) => {
+      const ctx = useContext(MenuCtx);
+      const onClick = () => ctx.setOpen(!ctx.open);
+      if (isValidElement(render)) {
+        const rProps = render.props as Record<string, unknown>;
+        return cloneElement(
+          render as React.ReactElement<Record<string, unknown>>,
+          { ...rest, onClick },
+          children ?? (rProps.children as ReactNode),
+        );
+      }
+      return (
+        <button type="button" onClick={onClick} {...rest}>
+          {children}
+        </button>
+      );
+    },
+    DropdownMenuContent: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => {
+      const ctx = useContext(MenuCtx);
+      return ctx.open ? <div role="menu" {...rest}>{children}</div> : null;
+    },
+    DropdownMenuItem: ({ children, onClick, ...rest }: { children?: ReactNode; onClick?: () => void } & Record<string, unknown>) => {
+      const ctx = useContext(MenuCtx);
+      return (
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            onClick?.();
+            ctx.setOpen(false);
+          }}
+          {...rest}
+        >
+          {children}
+        </button>
+      );
+    },
+    DropdownMenuRadioGroup: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => (
+      <div role="radiogroup" {...rest}>{children}</div>
+    ),
+    DropdownMenuRadioItem: ({ children, value, ...rest }: { children?: ReactNode; value: string } & Record<string, unknown>) => (
+      <button type="button" role="menuitemradio" data-value={value} {...rest}>
+        {children}
+      </button>
+    ),
+    DropdownMenuSeparator: () => <hr />,
+  };
+});
+
+const bootstrapDom = createScopedDomHarness();
+bootstrapDom.installScopedDom();
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
+(globalThis.document as unknown as Record<string, unknown>).onchange = null;
+const { createRoot } = await import('react-dom/client');
+await bootstrapDom.teardownScopedDom();
+
 const { NoteSlashMenu, NoteWikilinkMenu } = await import('../src/components/note-slash-menu.tsx');
 const { NotesPage } = await import('../src/routes/notes.tsx');
+
+const domHarness = createScopedDomHarness(() => {
+  state.client.clear();
+});
 
 function renderWithIntl(locale: 'vi' | 'en', node: ReactNode): string {
   return renderToStaticMarkup(
@@ -175,7 +244,8 @@ function seedNotesCache(role: 'owner' | 'member' | 'viewer' = 'owner', notes: No
   }
 }
 
-afterEach(() => {
+afterEach(async () => {
+  await domHarness.teardownScopedDom();
   clearPendingNotesNav();
   state.search = {};
   state.searchStr = '';
@@ -340,19 +410,44 @@ describe('Wave 14D Slice 2 (#6954): slash commands, wikilink picker, callouts, a
     expect(previewHtml).toContain('Đã đồng bộ việc');
   });
 
-  it('renders 1-click Daily Note button in NotesPage top bar and daily bucket header in vi and en', () => {
+  it('renders 1-click Daily Note action in New dropdown and daily bucket header in vi and en', async () => {
     seedNotesCache('owner', []);
     state.search = { list: 'mine', bucket: 'daily' };
 
     const viHtml = renderWithIntl('vi', <NotesPage />);
-    expect(viHtml).toContain('data-testid="notes-daily-today-btn"');
-    expect(viHtml).toContain('Nhật ký hôm nay');
+    expect(viHtml).toContain('data-testid="notes-new-menu-btn"');
     expect(viHtml).toContain('data-testid="notes-daily-bucket-header"');
     expect(viHtml).toContain('data-testid="notes-daily-bucket-today-btn"');
 
-    const enHtml = renderWithIntl('en', <NotesPage />);
-    expect(enHtml).toContain('data-testid="notes-daily-today-btn"');
-    expect(enHtml).toContain("Today&#x27;s Daily Note");
-    expect(enHtml).toContain('data-testid="notes-daily-bucket-header"');
+    const body = domHarness.installScopedDom();
+    for (const [locale, expectedText] of [
+      ['vi', 'Nhật ký hôm nay'],
+      ['en', "Today's Daily Note"],
+    ] as const) {
+      const container = new FakeDomNode(1, 'div');
+      body.appendChild(container);
+      const root = createRoot(container as unknown as Element);
+      domHarness.setMountedRoot(root);
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={state.client}>
+            <IntlProvider locale={locale} timeZone={DEFAULT_TIME_ZONE} messages={catalog(locale)}>
+              <NotesPage />
+            </IntlProvider>
+          </QueryClientProvider>,
+        );
+      });
+      const newMenuBtn = container.querySelector('[data-testid="notes-new-menu-btn"]')!;
+      await act(async () => {
+        newMenuBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      });
+      const dailyBtn = container.querySelector('[data-testid="notes-daily-today-btn"]');
+      expect(dailyBtn).not.toBeNull();
+      expect(dailyBtn?.textContent).toContain(expectedText);
+      await act(async () => {
+        root.unmount();
+      });
+      container.parentNode?.removeChild(container);
+    }
   });
 });

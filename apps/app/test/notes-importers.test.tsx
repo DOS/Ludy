@@ -2,7 +2,6 @@
 // SSR checks for 1-step Evernote (.enex) and Todoist (.csv) import entry points on NotesPage and MyWorkPage (#3564).
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, type ReactNode } from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_TIME_ZONE } from '@ludy/kernel-contract';
@@ -10,7 +9,7 @@ import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { en as enMessages } from '../src/i18n/messages/en.ts';
 import { catalog } from '../src/i18n/runtime.ts';
 import { browserTimeZone } from '../src/lib/my-work.ts';
-import { createScopedDomHarness, FakeDomNode } from './fake-dom.ts';
+import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
 const bootstrapDom = createScopedDomHarness();
 bootstrapDom.installScopedDom();
@@ -89,7 +88,12 @@ vi.mock('@ludy/ui/components/dropdown-menu', async () => {
       const ctx = useContext(MenuCtx);
       const onClick = () => ctx.setOpen(!ctx.open);
       if (isValidElement(render)) {
-        return cloneElement(render as React.ReactElement<Record<string, unknown>>, { ...rest, onClick }, children);
+        const rProps = render.props as Record<string, unknown>;
+        return cloneElement(
+          render as React.ReactElement<Record<string, unknown>>,
+          { ...rest, onClick },
+          children ?? (rProps.children as ReactNode),
+        );
       }
       return (
         <button type="button" onClick={onClick} {...rest}>
@@ -117,6 +121,14 @@ vi.mock('@ludy/ui/components/dropdown-menu', async () => {
         </button>
       );
     },
+    DropdownMenuRadioGroup: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => (
+      <div role="radiogroup" {...rest}>{children}</div>
+    ),
+    DropdownMenuRadioItem: ({ children, value, ...rest }: { children?: ReactNode; value: string } & Record<string, unknown>) => (
+      <button type="button" role="menuitemradio" data-value={value} {...rest}>
+        {children}
+      </button>
+    ),
     DropdownMenuSeparator: () => <hr />,
   };
 });
@@ -125,23 +137,14 @@ const { NotesPage, resolveEnexPostImportSearch } = await import('../src/routes/n
 const { MyWorkPage, collectTodosForImportPreview } = await import('../src/routes/my-work.tsx');
 const { resolveNoteImportParseError } = await import('../src/components/note-import-dialog.tsx');
 
-function renderInLocale(locale: 'vi' | 'en', node: ReactNode) {
-  return renderToStaticMarkup(
-    <QueryClientProvider client={testState.client}>
-      <IntlProvider locale={locale} timeZone={DEFAULT_TIME_ZONE} messages={catalog(locale)}>
-        {node}
-      </IntlProvider>
-    </QueryClientProvider>,
-  );
-}
+const domHarness = createScopedDomHarness();
+
+afterEach(async () => {
+  await domHarness.teardownScopedDom();
+  testState.client.clear();
+});
 
 describe('Notes v2 E5a (#3564) import buttons and role gating', () => {
-  const domHarness = createScopedDomHarness();
-
-  afterEach(async () => {
-    await domHarness.teardownScopedDom();
-  });
-
   async function mountAndOpenMoreMenu(locale: 'vi' | 'en'): Promise<FakeDomNode> {
     const body = domHarness.installScopedDom();
     const container = new FakeDomNode(1, 'div');
@@ -164,7 +167,6 @@ describe('Notes v2 E5a (#3564) import buttons and role gating', () => {
     });
     return container;
   }
-
   it('shows .enex and .csv import buttons for writers in vi and en, and hides them for viewers', async () => {
     testState.client.clear();
     testState.client.setQueryData(['me', 'get', {}], { orgs: [{ slug: 'demo-org', role: 'member' }] });
@@ -173,12 +175,33 @@ describe('Notes v2 E5a (#3564) import buttons and role gating', () => {
     testState.client.setQueryData(['notes', 'todos', 'lists', 'list', {}], { lists: [] });
     testState.client.setQueryData(['notes', 'todos', 'myWork', { timeZone: browserTimeZone() }], { todos: [], tasks: [], tasksTruncated: false });
 
-    const notesVi = renderInLocale('vi', <NotesPage />);
-    expect(notesVi).toContain('data-testid="notes-import-enex-btn"');
-    expect(notesVi).toContain('Nhập .enex');
+    const openWorkspaceOverflow = async (locale: 'vi' | 'en') => {
+      const body = domHarness.installScopedDom();
+      const container = new FakeDomNode(1, 'div');
+      body.appendChild(container);
+      const root = createRoot(container as unknown as Element);
+      domHarness.setMountedRoot(root);
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={testState.client}>
+            <IntlProvider locale={locale} timeZone={DEFAULT_TIME_ZONE} messages={catalog(locale)}>
+              <NotesPage />
+            </IntlProvider>
+          </QueryClientProvider>,
+        );
+      });
+      const moreBtn = container.querySelector('[data-testid="notes-workspace-more-btn"]')!;
+      await act(async () => {
+        moreBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      });
+      const enexBtn = container.querySelector('[data-testid="notes-import-enex-btn"]');
+      const text = enexBtn?.textContent ?? null;
+      await domHarness.teardownScopedDom();
+      return text;
+    };
 
-    const notesEn = renderInLocale('en', <NotesPage />);
-    expect(notesEn).toContain('Import .enex');
+    expect(await openWorkspaceOverflow('vi')).toContain('Nhập .enex');
+    expect(await openWorkspaceOverflow('en')).toContain('Import .enex');
 
     const workViDom = await mountAndOpenMoreMenu('vi');
     expect(workViDom.querySelector('[data-testid="my-work-import-csv-btn"]')?.textContent).toContain('Nhập .csv');
@@ -189,9 +212,10 @@ describe('Notes v2 E5a (#3564) import buttons and role gating', () => {
     await domHarness.teardownScopedDom();
 
     testState.client.setQueryData(['me', 'get', {}], { orgs: [{ slug: 'demo-org', role: 'viewer' }] });
-    expect(renderInLocale('vi', <NotesPage />)).not.toContain('data-testid="notes-import-enex-btn"');
+    expect(await openWorkspaceOverflow('vi')).toBeNull();
     const workViewerDom = await mountAndOpenMoreMenu('vi');
     expect(workViewerDom.querySelector('[data-testid="my-work-import-csv-btn"]')).toBeNull();
+    await domHarness.teardownScopedDom();
   });
 
   it('maps client NOTE_TOO_LONG to generic 100,000-char importer copy instead of Vy copy', () => {

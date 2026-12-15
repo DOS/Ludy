@@ -117,6 +117,7 @@ vi.mock('@tanstack/react-router', () => ({
 }));
 
 const { ShellNav } = await import('../src/components/app-nav.tsx');
+const { NoteInspectorPane } = await import('../src/components/note-inspector-pane.tsx');
 const { NotesPage } = await import('../src/routes/notes.tsx');
 
 function renderWithIntl(locale: 'vi' | 'en', node: ReactNode): string {
@@ -242,7 +243,7 @@ describe('Wave 14D Slice 1 (#6953): full-bleed Notes, nested sidebar, Focus Mode
   it('persists focus mode, inspector open, and sidebar expansion safely even under bare window stubs', () => {
     Object.defineProperty(globalThis, 'window', { value: {}, configurable: true, writable: true });
     expect(getNotesFocusMode()).toBe(false);
-    expect(getNotesInspectorOpen()).toBe(true);
+    expect(getNotesInspectorOpen()).toBe(false);
     expect(getNotesSidebarExpanded()).toBe(true);
     expect(() => setNotesFocusMode(true)).not.toThrow();
     expect(() => setNotesInspectorOpen(false)).not.toThrow();
@@ -255,11 +256,11 @@ describe('Wave 14D Slice 1 (#6953): full-bleed Notes, nested sidebar, Focus Mode
     setNotesFocusMode(false);
     expect(getNotesFocusMode()).toBe(false);
 
-    expect(getNotesInspectorOpen()).toBe(true);
-    setNotesInspectorOpen(false);
     expect(getNotesInspectorOpen()).toBe(false);
     setNotesInspectorOpen(true);
     expect(getNotesInspectorOpen()).toBe(true);
+    setNotesInspectorOpen(false);
+    expect(getNotesInspectorOpen()).toBe(false);
 
     setNotesSidebarExpanded(false);
     expect(getNotesSidebarExpanded()).toBe(false);
@@ -331,28 +332,79 @@ describe('Wave 14D Slice 1 (#6953): full-bleed Notes, nested sidebar, Focus Mode
     expect(enHtml).toContain('Notebooks');
   });
 
-  it('renders 3-pane Notes layout by default, hides note list and inspector in Focus Mode, and supports inspector collapse', () => {
+  it('renders calm 2-pane Notes layout by default, opens tabbed Inspector on demand, and hides note list and inspector in Focus Mode', () => {
     installMockStorageWindow();
     seedNotesCache();
     state.search = { list: 'mine', note: NOTE_ID };
 
-    // Default 3-pane layout (Focus Mode off, Inspector open) in vi & en.
+    // Default Wave 20 layout (Focus Mode off, Inspector closed by default) in vi & en.
     const defaultVi = renderWithIntl('vi', <NotesPage />);
     expect(defaultVi).toContain('data-testid="notes-focus-mode-toggle"');
     expect(defaultVi).toContain('Tập trung');
-    expect(defaultVi).toContain('data-testid="notes-inspector-toggle"');
-    expect(defaultVi).toContain('Thông tin');
+    expect(defaultVi).toContain('data-testid="note-doc-outline-btn"');
+    expect(defaultVi).toContain('Mục lục');
+    expect(defaultVi).toContain('data-testid="note-doc-details-btn"');
+    expect(defaultVi).toContain('Chi tiết');
+    expect(defaultVi).toContain('data-testid="note-doc-vy-btn"');
     expect(defaultVi).toContain('data-testid="notes-note-list"');
     expect(defaultVi).toContain('data-testid="notes-editor-pane"');
-    expect(defaultVi).toContain('data-testid="notes-right-inspector"');
-    expect(defaultVi).toContain('data-testid="note-notebook-select"');
-    expect(defaultVi).toContain('data-testid="note-backlinks"');
-    expect(defaultVi).toContain('data-testid="note-version-history-open"');
+    expect(defaultVi).not.toContain('data-testid="notes-right-inspector"');
 
     const defaultEn = renderWithIntl('en', <NotesPage />);
     expect(defaultEn).toContain('Focus');
-    expect(defaultEn).toContain('Inspector');
-    expect(defaultEn).toContain('data-testid="notes-right-inspector"');
+    expect(defaultEn).toContain('Outline');
+    expect(defaultEn).toContain('Details');
+    expect(defaultEn).not.toContain('data-testid="notes-right-inspector"');
+
+    // Inspector opened: renders 4-tab slide-over shell, with Details tab hosting notebook, backlinks, and history.
+    setNotesInspectorOpen(true);
+    const openedVi = renderWithIntl('vi', <NotesPage />);
+    expect(openedVi).toContain('data-testid="notes-right-inspector"');
+    expect(openedVi).toContain('data-testid="note-inspector-tab-outline"');
+    expect(openedVi).toContain('data-testid="note-inspector-tab-details"');
+    expect(openedVi).toContain('data-testid="note-inspector-tab-vy"');
+
+    const detailsTabHtml = renderWithIntl(
+      'vi',
+      <NoteInspectorPane
+        note={makeNote()}
+        slug="demo"
+        role="owner"
+        currentList="mine"
+        notebooks={[]}
+        editable
+        mayManage
+        writer
+        inTrash={false}
+        locked={false}
+        blocked={false}
+        saveConflictOrError={false}
+        summarySyncError={false}
+        titleValue="Biên bản họp khách hàng"
+        bodyValue="## Quyết định"
+        tagsValue=""
+        onChangeTags={() => {}}
+        onClickTag={() => {}}
+        onChangeNotebook={() => {}}
+        notebookAssignPending={false}
+        notebookAssignError={null}
+        onAddLink={async () => undefined}
+        linkAddPending={false}
+        linkAddError={null}
+        onClearLinkAddError={() => {}}
+        onRemoveLink={() => {}}
+        removingLinkId={undefined}
+        linkRemoveError={null}
+        onRestored={async () => undefined}
+        onSummaryApplyingChange={() => {}}
+        onSummaryAccepted={async () => undefined}
+        onTaskProposalCreated={() => {}}
+        activeTab="details"
+      />,
+    );
+    expect(detailsTabHtml).toContain('data-testid="note-notebook-select"');
+    expect(detailsTabHtml).toContain('data-testid="note-backlinks"');
+    expect(detailsTabHtml).toContain('data-testid="note-version-history-open"');
 
     // Focus Mode ON: hides both middle Note List and Right Inspector, centers editor canvas.
     setNotesFocusMode(true);
