@@ -197,6 +197,8 @@ function nonAsciiDigitsToSpace(text: string): string {
 // (so an ordinary Chinese sentence keeps its characters). Done before NFKC, which would turn ⑴ into (1); this is the 'fold' view only: the 'keep' and 'space' views still read ⑴ as (1) as before, so reading them as digits can only add holds.
 const SYMBOL_DIGIT_RANGES: readonly (readonly [number, number, number])[] = [
   [0x2474, 0x247c, 1], [0x2488, 0x2490, 1], [0x2776, 0x277e, 1], [0x2780, 0x2788, 1], [0x278a, 0x2792, 1], [0x24ea, 0x24ea, 0], [0x24ff, 0x24ff, 0],
+  // (#9140) Double circled digits (⓵-⓾, ten is 10), circled ideographs (㊀-㊈, ㊉ is 10) and the circled sans-serif zeros.
+  [0x24f5, 0x24fd, 1], [0x24fe, 0x24fe, 10], [0x3280, 0x3288, 1], [0x3289, 0x3289, 10], [0x1f10b, 0x1f10c, 0],
 ];
 const CJK_NUMERALS = '\u3007\u4e00\u4e8c\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d';
 // A character that is a digit or a numeral of the kinds read here (circled, parenthesised, full-stop, dingbat).
@@ -204,7 +206,7 @@ const NUMERALISH = /[\p{Nd}\u2460-\u2473\u2474-\u247c\u2488-\u2490\u24ea\u24ff\u
 const SYMBOL_NUMERAL = /[\u2460-\u2473\u2474-\u247c\u2488-\u2490\u24ea\u24ff\u2776-\u277e\u2780-\u2788\u278a-\u2792]/u;
 function foldNumerals(text: string): string {
   return text
-    .replace(/[\u2474-\u247c\u2488-\u2490\u24ea\u24ff\u2776-\u277e\u2780-\u2788\u278a-\u2792]/gu, (c, at: number, whole: string) => {
+    .replace(/[\u2474-\u247c\u2488-\u2490\u24ea\u24ff\u2776-\u277e\u2780-\u2788\u278a-\u2792\u24f5-\u24fe\u3280-\u3289\u{1f10b}\u{1f10c}]/gu, (c, at: number, whole: string) => {
       const cp = c.codePointAt(0) as number;
       // A lone ⑴ or ⒈ is a list marker, printed (1) and 1.: it is read as a digit only when it stands glued to a digit or another numeral, or one separator away from another numeral (⑴⑵⑶, ⑴ ⑵ ⑶), not next to an amount or a year (⑴ 1.500.000đ, ⑴ 2025).
       if ((cp <= 0x247c || (cp >= 0x2488 && cp <= 0x2490)) && cp !== 0x24ea) {
@@ -218,7 +220,8 @@ function foldNumerals(text: string): string {
       for (const [from, to, first] of SYMBOL_DIGIT_RANGES) if (cp >= from && cp <= to) return String(first + cp - from);
       return c;
     })
-    .replace(/[\u3007\u96f6\u4e00\u4e8c\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d](?:[ .-]?[\u3007\u96f6\u4e00\u4e8c\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d]){6,}/gu, (run) =>
+    // (#9140) A run of 7 or more of CJK numerals and ASCII digits (one space, dot or dash between two of them) that holds a CJK numeral: 〇九一2345678, 09一2345678.
+    .replace(/[0-9\u3007\u96f6\u4e00\u4e8c\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d](?:[ .-]?[0-9\u3007\u96f6\u4e00\u4e8c\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d]){6,}/gu, (run) =>
       run.replace(/[\u3007\u96f6\u4e00\u4e8c\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d]/gu, (c) => (c === '\u96f6' ? '0' : String(CJK_NUMERALS.indexOf(c)))),
     );
 }
