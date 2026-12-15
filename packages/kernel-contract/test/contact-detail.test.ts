@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The rule for a way to reach someone in a text (#7589, #7667, #8894): the forms it must find, however the text is spelled, and the forms it must leave alone.
 import { describe, expect, it } from 'vitest';
-import { holdsContactDetail, normaliseContactText } from '../src/index.ts';
+import { holdsContactDetail, normaliseContactText, scrubContactDetails } from '../src/index.ts';
 
 describe('holdsContactDetail', () => {
   it('finds a plain link, email address and phone number', () => {
@@ -489,6 +489,77 @@ describe('holdsContactDetail: separators, invisible characters and phone words (
       const title = `Gọi anh Nam 0912${mark}345${mark}678`;
       expect(holdsContactDetail(title), JSON.stringify(title)).toBe(true);
     }
+  });
+
+  // The security review of #8987 (MEDIUM-A, MEDIUM-B, MEDIUM-C and the PO's decisions L2 to L5).
+  it('leaves comma amounts of a billion or more, and lists of numbers that start with 0, alone (MEDIUM-A)', () => {
+    for (const title of [
+      'Ngân sách 2,000,000,000 đồng',
+      'Chi 1,050,000,000',
+      'Chi 3,005,000,000đ',
+      'Chi 125,000,000,000 đồng',
+      'Chi 10,000,000/12,000,000',
+      'Trực ca 08/12, 09/12, 10/12',
+      'Phòng 01, 02, 03, 04, 05 tầng 3',
+      'Mã 0901,0902,0903',
+      'Tỷ lệ 0,05/0,10/0,15',
+    ]) {
+      expect(holdsContactDetail(title), title).toBe(false);
+    }
+  });
+
+  it('does not let a made-up date shape hide a phone number: only a real date in whole groups does (MEDIUM-B)', () => {
+    for (const title of ['Gọi 0912/34/5678', 'Gọi 09/12/345678', 'Gọi 0912/3/4/5678', 'Gọi 0912,34/56/7890']) {
+      expect(holdsContactDetail(title), title).toBe(true);
+    }
+    for (const title of ['Trực 05/12/2026, 06/12/2026', 'Hạn 2026/12/05, 2026/12/08']) {
+      expect(holdsContactDetail(title), title).toBe(false);
+    }
+  });
+
+  it('finds a bare domain with anything that is no letter or digit around it, or a colon in front (MEDIUM-C)', () => {
+    for (const title of ['Web:evil.pro', 'Link:evil.pro', '*evil.pro*', '`evil.pro`', '\u300cevil.pro\u300d', '\u3010evil.pro\u3011', 'evil.pro\u3001', '\u2192evil.pro', '/evil.pro', '@evil.pro', '|evil.pro']) {
+      expect(holdsContactDetail(title), title).toBe(true);
+    }
+  });
+
+  it('joins a landline of 8 digits behind a phone word, and reads a year range only when it runs forward by at most ten years (L2, L3)', () => {
+    for (const title of ['Hotline 1900/6600', 'Gọi 3822/1234', 'Mã 1900-2045', 'Gọi 2012-2034', 'Năm 2012-2034', 'Năm 2027-2026', 'Năm 1990-2026']) {
+      expect(holdsContactDetail(title), title).toBe(true);
+    }
+    for (const title of ['Năm 2026-2027', 'Năm học 2025 - 2026', 'Giai đoạn 2020-2030']) {
+      expect(holdsContactDetail(title), title).toBe(false);
+    }
+  });
+
+  it('reads the look-alike hyphens, quotes and brackets between digit groups, and more common endings in any case (L4, L5)', () => {
+    for (const title of [
+      'Gọi 0901\u02d7234\u02d7567',
+      'Gọi 0901\u301c234\u301c567',
+      'Gọi 0901\u2e3a234\u2e3a567',
+      'Gọi 0901\u300c234\u300d567',
+      'Gọi 0901\u3010234\u3011567',
+      'Gọi 0901\u300a234\u300b567',
+      'Gọi 0901\u00ab234\u00bb567',
+      'Gọi 0901\u201c234\u201d567',
+      'Gọi 0901"234"567',
+      'Vào Evil.SHOP',
+      'Vào Evil.Store',
+      'Vào Evil.DEV',
+      'Vào Evil.AI',
+      'Vào Evil.UK',
+    ]) {
+      expect(holdsContactDetail(title), title).toBe(true);
+    }
+  });
+
+  it('the prep scrubber fails closed on a bare domain or a joined phone number, and keeps a budget line and a list of 0-leading numbers as they are', () => {
+    for (const line of ['Ngân sách 2,000,000,000 đồng', 'Chi 1,050,000,000', 'Trực ca 08/12, 09/12, 10/12', 'Phòng 01, 02, 03, 04, 05 tầng 3', 'Mã 0901,0902,0903 và 3 người', 'Tỷ lệ 0,05/0,10/0,15']) {
+      expect(scrubContactDetails(line, 200), line).toBe(line);
+    }
+    expect(scrubContactDetails('Gọi 0901,234,567 nhé', 200)).toBe('');
+    expect(scrubContactDetails('Xem \u3010evil.pro\u3011 nhé', 200)).toBe('');
+    expect(scrubContactDetails('Web:evil.pro xem', 200)).not.toContain('evil.pro');
   });
 
   it('stays linear on long runs of the new separators and invisible characters', () => {

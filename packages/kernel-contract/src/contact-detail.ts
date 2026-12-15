@@ -32,7 +32,7 @@ function isDateRun(run: string): boolean {
 // An amount of money is a long run of digits too, but it is no way to reach anyone (#8894). The rule (PO decisions after the four security reviews of #8898), applied to a run of digits and its separators, D being the
 // number of its digits:
 // - never an amount: a run with a phone context in front of it. The look-back skips every character that is no letter, no digit and no currency mark ($, €; spaces, no-break and zero-width characters and punctuation of
-//   any kind, so + ( [ { < : ; , / and their full-width forms after normalising), and the run is a phone when it lands on a '+', on a word that names a phone (tel, sđt, sdt, hotline, any case; đt, phone and thoại after a colon), or on a standalone digit run of 2 to 4 digits that is 84 or
+//   any kind, so + ( [ { < : ; , / and their full-width forms after normalising), and the run is a phone when it lands on a '+', on a word that names a phone (tel, sđt, sdt, hotline, gọi, any case; đt, phone and thoại after a colon), or on a standalone digit run of 2 to 4 digits that is 84 or
 //   starts with 0 (a country or area code: 84, 028, 024), or that is a bracketed 2 or 3 digit code in front of a landline-shaped run of 7 or 8 digits not ending in 000 ((28) 38.221.234); and a run that starts with 0 or
 //   is not shaped like an amount (plain digits, or one to three digits and then groups of exactly three split by dots or single spaces);
 // - a run written with both dots and spaces is never an amount (a real amount has one kind of separator, and cutting such a run into small pieces would let a phone number through);
@@ -46,7 +46,7 @@ const CURRENCY_AFTER = /^ {0,2}(?:đ|₫|vnd|vnđ|đồng|dong|usd|eur|\$|€)(?
 const AMOUNT_SHAPE = /^(?:[1-9]\d*|[1-9]\d{0,2}(?:[. ]\d{3})+)$/;
 const WORD_CHAR = /^[\p{L}$€]$/u;
 // Words that name a phone number. đt (also short for đầu tư, đào tạo), phone and thoại (đối thoại) count only with a colon after them (ĐT: 38.221.234đ, not ĐT 150.000.000đ).
-const PHONE_WORDS: ReadonlySet<string> = new Set(['tel', 'sđt', 'sdt', 'hotline']);
+const PHONE_WORDS: ReadonlySet<string> = new Set(['tel', 'sđt', 'sdt', 'hotline', 'gọi', 'goi']);
 const PHONE_WORDS_WITH_COLON: ReadonlySet<string> = new Set(['đt', 'phone', 'thoại']);
 const isDigitChar = (c: string | undefined): boolean => c !== undefined && c >= '0' && c <= '9';
 const isOpeningBracket = (c: string | undefined): boolean => c === '(' || c === '[' || c === '{' || c === '<';
@@ -98,7 +98,12 @@ function isAmountRun(text: string, start: number, last: number): boolean {
 }
 function isYearRange(text: string, start: number, last: number): boolean {
   const run = text.slice(start, last + 1);
-  return YEAR_RANGE.test(run) && !phoneContextBefore(text, start, run.replace(/\D/g, ''));
+  if (!YEAR_RANGE.test(run)) return false;
+  // The second year is later than the first and at most ten years on (2026-2027, a school year; not 1900-2045, a phone number).
+  const years = run.split('-').map((y) => Number(y.trim()));
+  const first = years[0] as number;
+  const second = years[1] as number;
+  return second > first && second - first <= 10 && !phoneContextBefore(text, start, run.replace(/\D/g, ''));
 }
 // A phone-like run: digits with spaces, dots and dashes between them, nine characters or more from the first digit to the last and at least seven digits, and neither a date nor an amount.
 function hasPhone(text: string): boolean {
@@ -132,12 +137,30 @@ const BRACKETED_CODE = /[([](\+?84|0\d{1,3})[)\]][ ]?/gu;
 // backslash or bracket (a space before or after it, or the sign doubled, does not matter), the groups from the first one that starts with 0 or 84, or that stands behind a phone context (+84 28/38221234), to the end
 // are joined with dots when they hold 9 to 12 digits and no full date (0901,234,567 and 090)1234567 read as 0901.234.567 and 090.1234567). Anything else keeps its separators, so 1,500,000đ, 12/2026, 15/12 - 20/12,
 // 2026/2027, 1520/2026/BC, 101,102,103 and (1000) 200000 are not touched, and the rule then judges the dotted form.
-const NEW_SEPARATOR_CHARS = ",/_\\u00b7\\u30fb\\u3001\\uff64\\u2022\\u2027\\u2219\\u22c5\\u201a;|'\\u2019*~#\\\\()\\[\\]{}<>\\u2768\\u2769\\u27e8\\u27e9";
+const NEW_SEPARATOR_CHARS = ",/_\\u00b7\\u30fb\\u3001\\uff64\\u2022\\u2027\\u2219\\u22c5\\u201a;|'\\u2019*~#\\\\()\\[\\]{}<>\\u2768\\u2769\\u27e8\\u27e9\\u300c\\u300d\\u3010\\u3011\\u300a\\u300b\\u00ab\\u00bb\\u201c\\u201d\"";
 const NEW_SEPARATOR_RUN = ` ?[${NEW_SEPARATOR_CHARS}]+ ?`;
 const DIGIT_CHAIN = new RegExp(`\\d+(?:(?:${NEW_SEPARATOR_RUN}|[ .-])\\d+)*`, 'gu');
 const HAS_NEW_SEPARATOR = new RegExp(`[${NEW_SEPARATOR_CHARS}]`, 'u');
 const NEW_SEPARATOR_RUN_ALL = new RegExp(NEW_SEPARATOR_RUN, 'gu');
-const DATE_IN_CHAIN = /\d{1,2}[-./]\d{1,2}[-./]\d{4}/;
+// A date written with whole groups (day, month, year or year, month, day, each pair joined by one of / . -) inside a chain: such a chain is a date, not a phone number.
+function chainHoldsDate(groups: RegExpMatchArray[], chain: string, from: number): boolean {
+  const joinerBetween = (i: number): string => chain.slice((groups[i] as RegExpMatchArray).index! + (groups[i] as RegExpMatchArray)[0].length, (groups[i + 1] as RegExpMatchArray).index);
+  const isDateJoiner = (j: string): boolean => j === '/' || j === '.' || j === '-';
+  const inYear = (y: string): boolean => y.length === 4 && (y.startsWith('19') || y.startsWith('20'));
+  for (let i = from; i + 2 < groups.length; i += 1) {
+    const a = (groups[i] as RegExpMatchArray)[0];
+    const b = (groups[i + 1] as RegExpMatchArray)[0];
+    const c = (groups[i + 2] as RegExpMatchArray)[0];
+    if (!isDateJoiner(joinerBetween(i)) || !isDateJoiner(joinerBetween(i + 1))) continue;
+    const dmy = a.length <= 2 && b.length <= 2 && inYear(c) && Number(a) >= 1 && Number(a) <= 31 && Number(b) >= 1 && Number(b) <= 12;
+    const ymd = inYear(a) && b.length <= 2 && c.length <= 2 && Number(b) >= 1 && Number(b) <= 12 && Number(c) >= 1 && Number(c) <= 31;
+    if (dmy || ymd) return true;
+  }
+  return false;
+}
+// The groups of a chain from group k to the end read as a phone number when the chain is joined with dots. The start is the first group of the chain behind a phone context (+84 28/38221234, tel 3822/1234; 8 to 12 digits) or any
+// group that starts with 0 (9 to 11 digits) or with 84 (9 to 12 digits); at most four groups; never a thousands group (a group of exactly three digits after a group of one to three, 2,000,000,000), so budget lines and lists of
+// 0-leading numbers (01, 02, 03; 0901,0902,0903; 08/12, 09/12) are left alone; and not when the groups hold a whole date.
 function joinPhoneChains(text: string): string {
   return text.replace(DIGIT_CHAIN, (chain: string, offset: number) => {
     if (!HAS_NEW_SEPARATOR.test(chain)) return chain;
@@ -151,16 +174,24 @@ function joinPhoneChains(text: string): string {
     }
     for (let k = 0; k < groups.length; k += 1) {
       const total = digitsFrom[k] as number;
-      if (total < 9) break;
-      if (total > 12) continue;
+      if (total < 8) break;
+      if (total > 12 || groups.length - k > 4) continue;
       const group = groups[k] as RegExpMatchArray;
       const from = group.index as number;
+      let joiner = '';
+      if (k > 0) {
+        const previous = groups[k - 1] as RegExpMatchArray;
+        joiner = chain.slice((previous.index as number) + previous[0].length, from);
+        // A group behind a dot or a dash is the tail of a number (1.500.000, 1.000), never the start of a phone number; a group of exactly three digits behind one to three is a thousands group.
+        if (joiner === '.' || joiner === '-') continue;
+        if (group[0].length === 3 && previous[0].length <= 3 && joiner.trim() !== '' && /^ ?[,.\u00b7] ?$/u.test(joiner)) continue;
+      }
+      const zero = group[0].startsWith('0');
+      const country = group[0].startsWith('84');
       const rest = chain.slice(from);
-      // A group behind a dot or a dash is the tail of a number (1.500.000, 1.000), never the start of a phone number.
-      const joiner = k === 0 ? '' : chain.slice(((groups[k - 1] as RegExpMatchArray).index as number) + (groups[k - 1] as RegExpMatchArray)[0].length, from);
-      if (joiner === '.' || joiner === '-') continue;
-      const starts = group[0].startsWith('0') || group[0].startsWith('84') || (k === 0 && phoneContextBefore(text, offset, rest.replace(/\D/g, '')));
-      if (!starts || DATE_IN_CHAIN.test(rest) || !HAS_NEW_SEPARATOR.test(rest)) continue;
+      const behindContext = k === 0 && phoneContextBefore(text, offset, rest.replace(/\D/g, ''));
+      const fits = behindContext ? total >= 8 : zero ? total >= 9 && total <= 11 : country ? total >= 9 : false;
+      if (!fits || !HAS_NEW_SEPARATOR.test(rest) || chainHoldsDate(groups, chain, k)) continue;
       return chain.slice(0, from) + rest.replace(NEW_SEPARATOR_RUN_ALL, '.');
     }
     return chain;
@@ -173,7 +204,7 @@ export function normaliseContactText(text: string): string {
       .replace(/[\p{Cf}\p{Co}\p{Cn}\p{Cs}\p{Default_Ignorable_Code_Point}]/gu, '')
       .replace(/(?<=\d)\p{M}+/gu, '')
       .replace(/[\s\p{Cc}\p{Zl}\p{Zp}\u2800]/gu, ' ')
-      .replace(/[\u2010-\u2015\u2212]/gu, '-')
+      .replace(/[\u2010-\u2015\u2212\u02d7\u301c\u2e3a\u2e3b]/gu, '-')
       .replace(/[\u3002\uff61\u2024\ufe52]/gu, '.')
       .replace(BRACKETED_CODE, (_whole: string, code: string) => `${code === '84' ? '+84' : code} `),
   );
@@ -187,10 +218,18 @@ const FILE_EXTENSIONS: ReadonlySet<string> = new Set([
 ]);
 // A last label in capitals or mixed case is read as a domain only when it is one of these common endings (Evil.PRO, ABC.COM, Zalo.Me, GOO.GL: a public page or a chat still turns them into links), so TP.HCM, TP.HN, Mr.Nam and
 // Ms.Lan stay allowed. hn is left out on purpose.
-const COMMON_ENDINGS: ReadonlySet<string> = new Set(['com', 'net', 'org', 'vn', 'io', 'co', 'app', 'pro', 'me', 'info', 'biz', 'xyz', 'ly', 'gl', 'gle', 'site', 'online', 'link']);
+const COMMON_ENDINGS: ReadonlySet<string> = new Set(['com', 'net', 'org', 'vn', 'io', 'co', 'app', 'pro', 'me', 'info', 'biz', 'xyz', 'ly', 'gl', 'gle', 'site', 'online', 'link', 'shop', 'store', 'dev', 'ai', 'uk']);
 const DOMAIN_LABEL = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/;
-function isBareDomain(token: string): boolean {
-  const core = trimWrappers(token);
+const ALNUM = /^[\p{L}\p{N}]$/u;
+function trimToAlnum(token: string): string {
+  let start = 0;
+  let end = token.length;
+  while (start < end && !ALNUM.test(token[start] as string)) start += 1;
+  while (end > start && !ALNUM.test(token[end - 1] as string)) end -= 1;
+  return token.slice(start, end);
+}
+function isBareDomainPart(part: string): boolean {
+  const core = trimToAlnum(part);
   let cut = core.length;
   for (let i = 0; i < core.length; i += 1) {
     const c = core[i] as string;
@@ -199,10 +238,7 @@ function isBareDomain(token: string): boolean {
       break;
     }
   }
-  let host = core.slice(0, cut);
-  const port = /:\d{1,5}$/.exec(host);
-  if (port) host = host.slice(0, port.index);
-  const labels = host.split('.');
+  const labels = core.slice(0, cut).split('.');
   if (labels.length < 2) return false;
   const ending = labels[labels.length - 1] as string;
   if (FILE_EXTENSIONS.has(ending.toLowerCase())) return false;
@@ -211,6 +247,10 @@ function isBareDomain(token: string): boolean {
     if (!DOMAIN_LABEL.test(labels[i] as string)) return false;
   }
   return true;
+}
+// A token is cut at every colon (Web:evil.pro, evil.pro:8080) and every part is trimmed of what is no letter or digit at both ends (*evil.pro*, 【evil.pro】, →evil.pro, @evil.pro) before it is judged.
+function isBareDomain(token: string): boolean {
+  return token.split(':').some((part) => isBareDomainPart(part));
 }
 function scan(text: string): boolean {
   const lower = text.toLowerCase();
