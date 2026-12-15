@@ -15,7 +15,7 @@ import {
 } from '../injection-guards.ts';
 import { privateText, revealPrivateText } from '../private-text.ts';
 import { foldTitleText } from './meeting-chapters.ts';
-import { claimsGrounded, hasShownContact } from './meeting-grounding.ts';
+import { asciiDigitsAndMinus, claimsGrounded, hasShownContact, linesHeldByJoin, phonePiecesIn, repeatsContactDigits } from './meeting-grounding.ts';
 import { numbersIn } from './meeting-summary.ts';
 import { datesOrWeekdaysDiffer } from '../meeting-translation-dates.ts';
 import { negationFlippedAgainst } from '../translation-negation.ts';
@@ -57,20 +57,7 @@ export class CatchUpError extends Error {
   }
 }
 
-const ARABIC_INDIC_DIGIT_OFFSET = 0x0660 - 0x0030;
-const EXTENDED_ARABIC_DIGIT_OFFSET = 0x06f0 - 0x0030;
-
-function toAsciiDigitsAndMinus(text: string): string {
-  const nfkc = text.normalize('NFKC').replace(/[\u2212\u2010-\u2015]/g, '-');
-  let out = '';
-  for (const ch of nfkc) {
-    const cp = ch.codePointAt(0) ?? 0;
-    if (cp >= 0x0660 && cp <= 0x0669) out += String.fromCodePoint(cp - ARABIC_INDIC_DIGIT_OFFSET);
-    else if (cp >= 0x06f0 && cp <= 0x06f9) out += String.fromCodePoint(cp - EXTENDED_ARABIC_DIGIT_OFFSET);
-    else out += ch;
-  }
-  return out;
-}
+const toAsciiDigitsAndMinus = asciiDigitsAndMinus;
 
 function hasForeignDecimalDigits(text: string, citedText: string): boolean {
   const nonAsciiDigits = text.match(/[\p{Nd}]/gu)?.filter((ch) => ch < '0' || ch > '9') ?? [];
@@ -141,7 +128,8 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 /** Parses and validates Vy's catch-up lines against published decisions and action items. */
 export function checkCatchUp(
   raw: string,
-  input: { decisions: readonly string[]; items: ReadonlyArray<{ id: string; title: string; who: string; when: string }> },
+  // The summary is the other text the prompt carries (the chat recap gives none): a piece of a number it writes may not be repeated, cited or not.
+  input: { summary?: string; decisions: readonly string[]; items: ReadonlyArray<{ id: string; title: string; who: string; when: string }> },
   // The most lines kept: five for a catch-up; the chat recap of the same published minutes (#8896) holds each line to the same checks and asks for more.
   maxLines: number = CATCH_UP_LINES_MAX,
 ): CatchUpChecked {
@@ -155,6 +143,8 @@ export function checkCatchUp(
     throw new CatchUpError('CATCH_UP_UNPARSABLE', 'Vy catch-up response did not contain a lines array');
   }
   const itemById = new Map(input.items.map((item) => [item.id, item]));
+  // The phone numbers the source writes (the summary, the decisions, the items), once: a line may not carry a piece of one (#9150).
+  const phonePieces = phonePiecesIn([input.summary ?? '', ...input.decisions, ...input.items.map((item) => [item.title, item.who, item.when].join(' '))]);
   const kept: CatchUpLineResult[] = [];
   const seen = new Set<string>();
   let dropped = 0;
@@ -214,6 +204,8 @@ export function checkCatchUp(
     if (
       hasShownContact(text, citedText) ||
       hasShownContact(normText, citedText) ||
+      // A piece of a phone number the source writes (#9150): the number may not be split over lines.
+      repeatsContactDigits(text, phonePieces) ||
       hasAutonomousActionDirective(text) ||
       hasAutonomousActionDirective(normText) ||
       hasPromptMarkupLeak(text) ||
@@ -238,7 +230,10 @@ export function checkCatchUp(
     kept.push({ text, cite: resolvedCite });
   }
 
-  return { lines: kept, dropped };
+  // Each line passed alone: a number or an address the model split over two or three of them is judged joined (#9150).
+  const heldByJoin = linesHeldByJoin(kept.map((line) => line.text), (text) => hasShownContact(text) || hasShownContact(toAsciiDigitsAndMinus(text)));
+  const lines = kept.filter((_, index) => heldByJoin[index] !== true);
+  return { lines, dropped: dropped + (kept.length - lines.length) };
 }
 
 /** Asks the member's Vy to summarize published minutes into at most five cited catch-up lines. */

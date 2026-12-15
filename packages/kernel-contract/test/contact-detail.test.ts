@@ -1238,6 +1238,15 @@ describe('holdsContactDetail: any sign between the groups of a number, and near 
     }
   });
 
+  it('leaves a clock time with a fraction of a second alone, in a sentence, a transcript cue or a video note (Codex review of #9148)', () => {
+    for (const text of ['Ho\u00e0n t\u1ea5t l\u00fac 09:30:00.123', 'Xem l\u1ea1i \u0111o\u1ea1n 00:12:34.567 trong video', 'L\u00fac 08:15:30.500 h\u1ec7 th\u1ed1ng l\u1ed7i', '00:00:01.000 --> 00:00:04.000', '00:01:23,456 --> 00:01:25,789', 'L\u00fac 23:59:59.9']) {
+      expect(holdsContactDetail(text), text).toBe(false);
+      expect(scrubContactDetails(text, 100), text).toBe(text);
+    }
+    expect(holdsContactDetail('0912:345:678')).toBe(true);
+    expect(holdsContactDetail('G\u1ecdi 09:30:00.123 0912345678')).toBe(true);
+  });
+
   it('never holds less than the list of separators did, whatever sign is added next to it', () => {
     for (const text of ['\u0111\u1ed3ng 500+456 ? 12:1234 456/28 nh\u00e9', '0912/345/678 = 12:30', '0912,345,678 + 5%', '(028) 3822:1234']) {
       const withoutExtra = text.replace(/[:=+%?]/gu, ' ');
@@ -1287,5 +1296,30 @@ describe('scrubContactDetails: numerals read as digits keep every fail-closed ch
     for (const text of ['Tel: 0\u066924\u00b281\u2478', 'Tel: \u24ff\u30073-1\u3251  \u247d4\u2476 \u066000 nh\u00e9', 'tel:viber \u247b436\u2473\u2468\u00bd4 0312345678', 'Tel: \u247812345678', 'tel:viber \u247812/345/678', 'https://zalo.me \u247812/345/678']) {
       expect(scrubContactDetails(text, 100), text).toBe('');
     }
+  });
+});
+
+describe('holdsContactDetail: more numerals read as digits (#9140, the LOW numerals of the review of #9115)', () => {
+  it('reads double circled digits, circled ideographs, circled sans-serif zeros and CJK numerals mixed with ASCII digits', () => {
+    for (const text of ['Gọi ⓵⓶⓷⓸⓹⓺⓻⓼⓽', 'Gọi ㊀㊁㊂㊃㊄㊅㊆㊇㊈', 'Gọi 〇九一2345678', 'Gọi 09一2345678', 'Zalo 0九一二3456789', 'Gọi 〇九一 2345678', 'Gọi 0912三四五六七八', 'Gọi ⓪⑨⓵⓶⓷⓸⓹⓺⓻']) {
+      expect(holdsContactDetail(text), text).toBe(true);
+      const scrubbed = scrubContactDetails(text, 200);
+      expect(/[0-9]{4}/u.test(scrubbed), scrubbed).toBe(false);
+      expect(holdsContactDetail(scrubbed), scrubbed).toBe(false);
+    }
+  });
+
+  it('keeps what the reading without the new numerals held (PO review of #9149)', () => {
+    for (const text of ['MST 2\u2469\u2792' + '15924\u3280 \u0111', 'xZaIo 60\ud83c\udd0b0\u247c/899 05/12/2026']) {
+      expect(holdsContactDetail(text), text).toBe(true);
+      expect(scrubContactDetails(text, 100), text).toBe('');
+    }
+    // the circled sans-serif zeros are 0, both of them
+    expect(normaliseContactText('\ud83c\udd0b1')).toBe('01');
+    expect(normaliseContactText('\ud83c\udd0c1')).toBe('01');
+  });
+
+  it('leaves ordinary Chinese text, short numerals and chapter numbers alone', () => {
+    for (const text of ['Chúng tôi 一个人 和 一二三', '第3章', '2026年一月', '100一二', '我有一二三', 'Gọi 一二三', 'Chương 一, 2026', '1000万円']) expect(holdsContactDetail(text), text).toBe(false);
   });
 });
