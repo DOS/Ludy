@@ -47,24 +47,81 @@ export function looksLikeDomain(word: string): boolean {
   return false;
 }
 
-// One part of a dotted IPv4 address: 0 to 255, written without a leading zero unless it is the single "0". A thousand-separated amount ("15.000.000.000", "1.250.000.000") has groups of "000", which are not a part.
+// One part of a dotted IPv4 address: 0 to 255, written without a leading zero unless it is the single "0". A thousand-separated amount ("15.000.000.000", "1.250.000.000") has groups of "000", which are not one.
 function isIpv4Part(part: string): boolean {
   return /^(?:0|[1-9]\d{0,2})$/u.test(part) && Number(part) <= 255;
 }
+const isAsciiDigit = (char: string): boolean => char >= '0' && char <= '9';
+
+// A word without the characters that are not letters or digits at both ends ("**1.2.3.4**", "`1.2.3.4`", "(1.2.3.4)."), taken off by a scan.
+const isLetterOrDigit = (char: string): boolean => /[\p{L}\p{N}]/u.test(char);
+export function stripNonAlphanumeric(word: string): string {
+  const chars = Array.from(word);
+  let start = 0;
+  let end = chars.length;
+  while (start < end && !isLetterOrDigit(chars[start] as string)) start += 1;
+  while (end > start && !isLetterOrDigit(chars[end - 1] as string)) end -= 1;
+  return chars.slice(start, end).join('');
+}
 
 /**
- * Whether a word is a dotted IPv4 address, with an optional ":port" (1 to 65535) and an optional path ("1.2.3.4", "192.168.1.1:8080", "10.0.0.1/admin"): four parts of 0 to 255, no leading zero. Anchored,
- * part by part, no pattern with a repeated class at its end.
+ * The dotted IPv4 addresses a word holds ("1.2.3.4", "IP:1.2.3.4", "1.2.3.4?x=1", "1.2.3.4#a", "1.2.3.4:080", "1.2.3.4/admin"), with the characters that are not letters or digits taken off both ends first. An address
+ * is four parts of 0 to 255 without a leading zero that start and end at a boundary that is neither a digit nor a dot (so "1.2.3.4.5" and "15.000.000.000" are not one, "v1.2.3.4" is); whatever follows it, a port
+ * included, does not matter. Anchored, part by part, no pattern with a repeated class.
  */
-export function looksLikeIpv4(word: string): boolean {
-  const host = word.split('/')[0] as string;
-  const colon = host.indexOf(':');
-  if (colon >= 0) {
-    const port = host.slice(colon + 1);
-    if (!/^[1-9]\d{0,4}$/u.test(port) || Number(port) > 65535) return false;
+export function ipv4sIn(word: string): string[] {
+  const core = stripNonAlphanumeric(word);
+  const found: string[] = [];
+  for (let i = 0; i < core.length; i += 1) {
+    if (!isAsciiDigit(core.charAt(i))) continue;
+    const before = i > 0 ? core.charAt(i - 1) : '';
+    if (before === '.' || isAsciiDigit(before)) continue;
+    let pos = i;
+    const parts: string[] = [];
+    let ok = true;
+    for (let k = 0; k < 4 && ok; k += 1) {
+      let end = pos;
+      while (end < core.length && end - pos < 4 && isAsciiDigit(core.charAt(end))) end += 1;
+      const part = core.slice(pos, end);
+      if (!isIpv4Part(part)) {
+        ok = false;
+        break;
+      }
+      parts.push(part);
+      pos = end;
+      if (k < 3) {
+        if (core.charAt(pos) !== '.') ok = false;
+        pos += 1;
+      }
+    }
+    if (!ok) continue;
+    const after = core.charAt(pos);
+    if (after === '.' || isAsciiDigit(after)) continue;
+    found.push(parts.join('.'));
   }
-  const parts = (colon >= 0 ? host.slice(0, colon) : host).split('.');
-  return parts.length === 4 && parts.every(isIpv4Part);
+  return found;
+}
+
+/** Whether a word holds a dotted IPv4 address (see ipv4sIn). */
+export const looksLikeIpv4 = (word: string): boolean => ipv4sIn(word).length > 0;
+
+// A word with a slash is a link only when it also holds something a link holds (#8988): a dot, a colon or an @, a run of 5 or more digits, a leading slash, one of \ % = # & ~ ?, or "go" as its first segment (a
+// corporate go-link). "và/hoặc", "and/or", "km/h", "OK/NG", "Có/Không", "chị/Hùng" and "kg/m2" are words, not links.
+const LINK_MARKS = '.:@\\%=#&~?';
+function hasDigitRun(word: string, run: number): boolean {
+  let count = 0;
+  for (const char of word) {
+    count = /\p{Nd}/u.test(char) ? count + 1 : 0;
+    if (count >= run) return true;
+  }
+  return false;
+}
+export function slashWordIsLink(word: string): boolean {
+  if (!word.includes('/')) return false;
+  if (word.startsWith('/')) return true;
+  for (const char of word) if (LINK_MARKS.includes(char)) return true;
+  if (hasDigitRun(word, 5)) return true;
+  return (word.split('/')[0] as string).toLowerCase() === 'go';
 }
 
 // The dotted abbreviations of Vietnamese cities that a text may carry (#8910), compared whole, after NFKC and plain dots, without case: "TP.HCM", "TP.ĐN", "TP.HP", "TP.CT". An explicit list and never a prefix
@@ -72,20 +129,23 @@ export function looksLikeIpv4(word: string): boolean {
 const ABBREVIATIONS: ReadonlySet<string> = new Set(['tp.hcm', 'tp.đn', 'tp.hp', 'tp.ct']);
 
 /**
- * Whether a text writes a link the cited text does not hold: a word that looks like a domain or a dotted IPv4 address, a word with a slash (a date aside), or a markdown link "](", unless the cited text holds the very same word. Both
+ * Whether a text writes a link the cited text does not hold: a word that looks like a domain or a dotted IPv4 address, a word with a slash that also holds a dot, a colon, an @, 5 or more digits, a leading slash, one of \\ % = # & ~ ? or "go" as its first segment (a date aside), or a markdown link "](", unless the cited text holds the very same word. Both
  * texts are put in NFKC first and the dots a browser reads as a dot are made plain ("goo．gl", "goo。gl", "abc․app"), and the words of the cited text lose the marks around them as the text's words do. With no cited
  * text every such word is a link.
  */
 export function inventsLink(text: string, citedText = ''): boolean {
   const line = plainDots(text);
   const cited = plainDots(citedText);
-  const held = new Set(cited.split(/\s+/u).map((w) => trimMarks(w)));
+  const citedWords = cited.split(/\s+/u);
+  const held = new Set(citedWords.map((w) => trimMarks(w)));
+  const heldIps = new Set(citedWords.flatMap((w) => ipv4sIn(w)));
   if (line.includes('](') && !cited.includes('](')) return true;
   for (const raw of line.split(/\s+/u)) {
+    if (ipv4sIn(raw).some((ip) => !heldIps.has(ip))) return true;
     const word = trimMarks(raw);
     if (word === '' || held.has(word)) continue;
     if (SLASH_DATE.test(word) || ABBREVIATIONS.has(word.toLowerCase())) continue;
-    if (word.includes('/') || looksLikeDomain(word) || looksLikeIpv4(word)) return true;
+    if (slashWordIsLink(word) || looksLikeDomain(word)) return true;
   }
   return false;
 }

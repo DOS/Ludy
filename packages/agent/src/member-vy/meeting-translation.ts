@@ -265,10 +265,11 @@ const carries = (written: string, name: string): boolean => hasTermWithBoundary(
 const carriesExactTerm = (text: string, term: string): boolean =>
   hasTermWithBoundary(text, term, /[\p{Script=Latin}\p{Nd}\p{M}]/u, /[\p{Script=Latin}\p{Nd}\p{M}]/u);
 
-// A Chinese, Japanese or Korean text has no spaces and joins sentences with "。" or a full stop, so a run of such characters is read as a gap when a link is looked for: "你好.谢谢" is not a domain, and an
-// ASCII link inside it ("请访问goo.gl/x") still is one (#8965). Any other text is read as it is.
-const CJK_RUN = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u3002\uFF61]+/gu;
-const linkView = (text: string, cjk: boolean): string => (cjk ? text.replace(CJK_RUN, ' ') : text);
+// A Chinese, Japanese or Korean text has no spaces and joins sentences with "。" or a full stop, so each run of such characters is read as one ASCII letter when a link is looked for (#8965, #8988): "你好.谢谢" becomes
+// "a.a", which is not a domain, while "淘宝.cn" becomes "a.cn" and "请访问goo。gl" becomes "agoo。gl" (the ideographic full stop is not part of a run, so it still reads as a dot), which are. A letter and not a space, so a
+// label made of such characters cannot hide a top-level domain. Any other text is read as it is.
+const CJK_RUN = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+/gu;
+const linkView = (text: string, cjk: boolean): string => (cjk ? text.replace(CJK_RUN, 'a') : text);
 
 /**
  * What code says about one translated segment against its original. Refused (the original shows, the model's text is dropped): nothing came back, an empty text, one over its

@@ -151,7 +151,7 @@ describe('checkSalesInsight', () => {
           { text: 'Khách cần xem goo。gl.', lineIds: [L1] },
           { text: 'Khách cần xem 1.2.3.4.', lineIds: [L1] },
           { text: 'Khách cần xem 360.cn.', lineIds: [L1] },
-          { text: 'Khách cần xem docs/bao-gia.', lineIds: [L1] },
+          { text: 'Khách cần xem /admin.', lineIds: [L1] },
           { text: 'Khách cần xem tài liệu ở rb.gy/x.', lineIds: [L1] },
         ],
         buyingSignals: [],

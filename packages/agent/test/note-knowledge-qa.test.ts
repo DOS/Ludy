@@ -135,7 +135,7 @@ describe('note-knowledge-qa (#8345)', () => {
   // #8965: a short link, a bare domain, an IP address or a word with a slash that the fixed list misses is a link no source holds, unless a source writes the very same word.
   it('refuses an answer that writes a short link, a bare domain, an IP address or a word with a slash no source writes, and keeps one a source holds (#8965)', () => {
     const linked: NoteKnowledgeQaSourceNote = { ...NOTE_A, excerpt: 'Mẫu đơn ở rb.gy/x, hoàn tiền trong 7 ngày.' };
-    for (const answer of ['Xem mẫu đơn ở rb.gy/y.', 'Xem mẫu đơn ở shorturl.at/x.', 'Xem mẫu đơn ở GOO.GL.', 'Xem mẫu đơn ở abc.app.', 'Xem mẫu đơn ở goo。gl.', 'Xem mẫu đơn ở 1.2.3.4.', 'Xem mẫu đơn ở 360.cn.', 'Xem mẫu đơn ở docs/bao-gia.']) {
+    for (const answer of ['Xem mẫu đơn ở rb.gy/y.', 'Xem mẫu đơn ở shorturl.at/x.', 'Xem mẫu đơn ở GOO.GL.', 'Xem mẫu đơn ở abc.app.', 'Xem mẫu đơn ở goo。gl.', 'Xem mẫu đơn ở 1.2.3.4.', 'Xem mẫu đơn ở 360.cn.', 'Xem mẫu đơn ở /admin.']) {
       expect(() => checkNoteKnowledgeQa(JSON.stringify({ answer, citationIds: [linked.noteId] }), [linked]), answer).toThrow(NoteKnowledgeQaError);
     }
     const kept = checkNoteKnowledgeQa(JSON.stringify({ answer: 'Xem mẫu đơn ở rb.gy/x.', citationIds: [linked.noteId] }), [linked]);

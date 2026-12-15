@@ -151,7 +151,7 @@ describe('checkCommitments', () => {
       speakers: [
         {
           label: 'Lan',
-          lines: [line('Gửi rb.gy/y'), line('Gửi shorturl.at/x'), line('Gửi GOO.GL'), line('Gửi abc.app'), line('Gửi goo。gl'), line('Gửi 1.2.3.4'), line('Gửi 360.cn'), line('Gửi docs/bao-gia'), line('Gửi báo giá, tài liệu ở rb.gy/x')],
+          lines: [line('Gửi rb.gy/y'), line('Gửi shorturl.at/x'), line('Gửi GOO.GL'), line('Gửi abc.app'), line('Gửi goo。gl'), line('Gửi 1.2.3.4'), line('Gửi 360.cn'), line('Gửi /admin'), line('Gửi báo giá, tài liệu ở rb.gy/x')],
         },
       ],
     };

@@ -138,7 +138,7 @@ describe('note-selection-ai (#7873)', () => {
   // #8965: a short link, a bare domain, an IP address or a word with a slash that the fixed list misses is a link the selection does not write.
   it('fails closed on a short link, a bare domain, an IP address and a word with a slash the selection does not write, and keeps one it holds (#8965)', () => {
     const source = 'Tai lieu o rb.gy/x, hop ngay 15/12 tai TP.HCM.';
-    for (const outputText of ['Xem rb.gy/y.', 'Xem shorturl.at/x.', 'Xem GOO.GL.', 'Xem abc.app.', 'Xem goo。gl.', 'Xem 1.2.3.4.', 'Xem 360.cn.', 'Xem docs/bao-gia.']) {
+    for (const outputText of ['Xem rb.gy/y.', 'Xem shorturl.at/x.', 'Xem GOO.GL.', 'Xem abc.app.', 'Xem goo。gl.', 'Xem 1.2.3.4.', 'Xem 360.cn.', 'Xem /admin.']) {
       expect(() => checkNoteSelectionTransform(JSON.stringify({ outputText }), source, 'shorten'), outputText).toThrow(NoteSelectionAiError);
     }
     expect(() => checkNoteSelectionTransform(JSON.stringify({ actionItems: ['Xem rb.gy/y', 'Xem GOO.GL'] }), source, 'action_items')).toThrow(NoteSelectionAiError);

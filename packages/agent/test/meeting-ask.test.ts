@@ -110,8 +110,8 @@ describe('checkSentence', () => {
     expect(checkSentence(sentence('Số của chị Hoa là 0912 345 678.', [1]), withContact)).not.toBeNull();
   });
 
-  // #8965: a short link, a bare domain or an IP address the fixed list of top-level domains misses is a link nobody gave, unless a cited line writes the very same word.
-  it('drops a short link, a bare domain and an IP address that no cited line writes, and lets abbreviations, dates and a word the line holds stay (#8965)', () => {
+  // #8965: a short link, a bare domain or an IP address the fixed list of top-level domains misses is a link nobody gave; a cited line holding it does not make it safe (#8988).
+  it('drops a short link, a bare domain and an IP address that no cited line writes, and lets abbreviations, dates and dates stay (#8965)', () => {
     for (const text of ['Xem goo.gl/x để biết thêm.', 'Xem rb.gy/x nhé.', 'Điền shorturl.at/x nhé.', 'Mở abc.app nhé.', 'Mở GOO.GL nhé.', 'Xem goo。gl nhé.', 'Vào 1.2.3.4 nhé.', 'Vào 192.168.1.1:8080 nhé.', 'Xem 360.cn nhé.', 'Xem 115.app nhé.']) {
       expect(checkSentence(sentence(text, [1]), LINES), text).toBeNull();
       expect(checkSentenceBase(sentence(text, [1]), LINES), text).toBeNull();
@@ -120,8 +120,8 @@ describe('checkSentence', () => {
       const lines = [line('Họp tại TP.HCM, Q.1, hạn 5/3 nhé')];
       expect(checkSentence(sentence(text, [1]), lines), text).not.toBeNull();
     }
-    // A word the cited line writes letter for letter is not invented (a short link the fixed list of top-level domains does not hold).
-    expect(checkSentence(sentence('Xem lại rb.gy/x nhé.', [1]), [line('Link ở rb.gy/x nhé')])).not.toBeNull();
+    // A link is refused even when a cited line holds it (#8988): the base check reads the sentence with no cited text, so a model cannot repeat a link a participant said.
+    expect(checkSentence(sentence('Xem lại rb.gy/x nhé.', [1]), [line('Link ở rb.gy/x nhé')])).toBeNull();
     expect(checkSentence(sentence('Xem lại rb.gy/y nhé.', [1]), [line('Link ở rb.gy/x nhé')])).toBeNull();
   });
 

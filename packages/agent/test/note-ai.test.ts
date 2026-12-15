@@ -123,7 +123,7 @@ describe('short links and bare domains in a note summary and to-do suggestions (
   it('drops a summary sentence and a bullet that write a short link, a bare domain, an IP address or a word with a slash the note does not write, and keeps one it holds', () => {
     const out = checkNoteSummary(
       JSON.stringify({
-        summary: 'Xem rb.gy/y. Xem shorturl.at/x. Xem GOO.GL. Xem abc.app. Xem goo。gl. Xem 1.2.3.4. Xem 360.cn. Xem docs/bao-gia. Xem rb.gy/x.',
+        summary: 'Xem rb.gy/y. Xem shorturl.at/x. Xem GOO.GL. Xem abc.app. Xem goo。gl. Xem 1.2.3.4. Xem 360.cn. Xem /admin. Xem rb.gy/x.',
         bullets: ['Xem rb.gy/y', 'Xem GOO.GL', 'Xem goo。gl', 'Xem rb.gy/x', 'Hẹn gặp ở TP.HCM'],
       }),
       source,

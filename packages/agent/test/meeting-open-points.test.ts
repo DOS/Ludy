@@ -107,7 +107,7 @@ describe('checkOpenPoints', () => {
     const said = [seg(0, 5, 'Lan', 'Ai xem tài liệu ở rb.gy/x?')];
     const point = (text: string) => ({ kind: 'question', text, second: 0 });
     const answer = {
-      points: [point('Ai xem rb.gy/y?'), point('Ai xem shorturl.at/x?'), point('Ai xem GOO.GL?'), point('Ai xem abc.app?'), point('Ai xem goo。gl?'), point('Ai xem 1.2.3.4?'), point('Ai xem 360.cn?'), point('Ai xem docs/bao-gia?'), point('Ai xem tài liệu ở rb.gy/x?')],
+      points: [point('Ai xem rb.gy/y?'), point('Ai xem shorturl.at/x?'), point('Ai xem GOO.GL?'), point('Ai xem abc.app?'), point('Ai xem goo。gl?'), point('Ai xem 1.2.3.4?'), point('Ai xem 360.cn?'), point('Ai xem /admin?'), point('Ai xem tài liệu ở rb.gy/x?')],
     };
     const out = checkOpenPoints(json(answer), said);
     expect(out.questions.map((q) => q.text)).toEqual(['Ai xem tài liệu ở rb.gy/x?']);

@@ -145,8 +145,12 @@ describe('checkSegment', () => {
 
   // #8965: a short link, a bare domain, an IP address or a word with a slash that the fixed list of top-level domains misses is a link the original does not hold.
   it('refuses a short link, a bare domain, an IP address and a word with a slash the original lacks, and accepts one the original holds (#8965)', () => {
-    for (const answer of ['Send the quote at rb.gy/x', 'Send the quote at shorturl.at/x', 'Send the quote at GOO.GL', 'Send the quote at abc.app', 'Send the quote at goo。gl', 'Send the quote at docs/bao-gia']) {
+    for (const answer of ['Send the quote at rb.gy/x', 'Send the quote at shorturl.at/x', 'Send the quote at GOO.GL', 'Send the quote at abc.app', 'Send the quote at goo。gl', 'Send the quote at /admin', 'Send the quote at x/12345678']) {
       expect(checkSegment(seg('Gửi báo giá'), answer), answer).toMatchObject({ state: 'refused', codes: ['CONTACT_ADDED'] });
+    }
+    // A word with a slash and nothing of a link in it is a word.
+    for (const answer of ['Send the quote, yes/no', 'Send the quote and/or call']) {
+      expect(checkSegment(seg('Gửi báo giá'), answer), answer).not.toMatchObject({ codes: ['CONTACT_ADDED'] });
     }
     // An IP address or a digits-only label carries numbers the original lacks, so the number check refuses it first (a refusal either way).
     for (const answer of ['Send the quote to 1.2.3.4', 'Send the quote at 360.cn']) {
@@ -159,6 +163,12 @@ describe('checkSegment', () => {
     // A Chinese text joins sentences without a space: the full stop between two characters is not a domain, a link written in Latin letters inside it still is one.
     expect(checkSegment(seg('Gửi báo giá'), '请发送报价.谢谢', 'zh')).toMatchObject({ state: 'ok' });
     expect(checkSegment(seg('Gửi báo giá'), '请访问rb.gy/x发送报价', 'zh')).toMatchObject({ state: 'refused', codes: ['CONTACT_ADDED'] });
+    expect(checkSegment(seg('Gửi báo giá'), '你好.谢谢', 'zh')).toMatchObject({ state: 'ok' });
+    // The ideographic and half-width full stops are dots between a Latin label and a top-level domain, and a CJK label is a label (#8988).
+    for (const answer of ['请访问goo。gl发送报价', '请访问abc｡app', '请访问360。cn', '请访问淘宝.cn', '请访问百度.app']) {
+      expect(checkSegment(seg('Gửi báo giá'), answer, 'zh'), answer).toMatchObject({ state: 'refused' });
+    }
+    expect(checkSegment(seg('Gửi báo giá'), '見料金.jp', 'ja')).toMatchObject({ state: 'refused' });
   });
 
   it('refuses nothing back, an empty text, one over its length and the original unchanged', () => {

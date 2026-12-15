@@ -119,7 +119,7 @@ describe('checkSummary', () => {
   it('removes a sentence, a decision, an item and a "who" or a "when" that carry a short link, a bare domain or an IP address the transcript does not write (#8965)', () => {
     const out = checkSummary(
       body({
-        summary: 'Họp báo giá. Xem rb.gy/x nhé. Xem GOO.GL nhé. Vào abc.app nhé. Xem goo。gl nhé. Vào 1.2.3.4 nhé. Xem 360.cn nhé. Xem docs/bao-gia nhé.',
+        summary: 'Họp báo giá. Xem rb.gy/x nhé. Xem GOO.GL nhé. Vào abc.app nhé. Xem goo。gl nhé. Vào 1.2.3.4 nhé. Xem 360.cn nhé. Xem /admin nhé.',
         decisions: ['Xem shorturl.at/x', 'Giữ giá cũ'],
         items: [
           { title: 'Gửi rb.gy/x', who: '', when: '', seconds: null },

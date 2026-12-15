@@ -132,7 +132,7 @@ describe('member-vy daily-review (#8351)', () => {
   // #8965: a short link, a bare domain, an IP address or a word with a slash that the fixed list misses is a link the day's items do not write.
   it('falls back to the code-built text when a summary or a standup writes a short link, a bare domain, an IP address or a word with a slash the items do not write, and keeps one they hold (#8965)', () => {
     const det = buildDeterministicDailyReview(SAMPLE_INPUT);
-    for (const bad of ['Xem rb.gy/y nhé.', 'Xem shorturl.at/x nhé.', 'Xem GOO.GL nhé.', 'Xem abc.app nhé.', 'Xem goo。gl nhé.', 'Xem 1.2.3.4 nhé.', 'Xem 360.cn nhé.', 'Xem docs/bao-gia nhé.']) {
+    for (const bad of ['Xem rb.gy/y nhé.', 'Xem shorturl.at/x nhé.', 'Xem GOO.GL nhé.', 'Xem abc.app nhé.', 'Xem goo。gl nhé.', 'Xem 1.2.3.4 nhé.', 'Xem 360.cn nhé.', 'Xem /admin nhé.']) {
       const checked = checkDailyReview(JSON.stringify({ summary: bad, standupDraft: bad, tomorrowTop3: [{ id: '22222222-2222-4222-8222-222222222222', reason: bad }] }), SAMPLE_INPUT);
       expect(checked.summary, bad).toBe(det.summary);
       expect(checked.standupDraft, bad).toBe(det.standupDraft);

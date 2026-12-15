@@ -253,7 +253,7 @@ describe('note-sop-standardize (#8534)', () => {
     };
     const answer = (draftTitle: string, draftBody: string, reason = 'Liên quan') =>
       JSON.stringify({ draftTitle, draftBody, suggestedReviewDays: 90, suggestedLinks: [{ noteId: CANDIDATE_A.noteId, title: CANDIDATE_A.title, reason }] });
-    for (const bad of ['Xem rb.gy/y.', 'Xem shorturl.at/x.', 'Xem GOO.GL.', 'Xem abc.app.', 'Xem goo。gl.', 'Xem 1.2.3.4.', 'Xem 360.cn.', 'Xem docs/bao-gia.']) {
+    for (const bad of ['Xem rb.gy/y.', 'Xem shorturl.at/x.', 'Xem GOO.GL.', 'Xem abc.app.', 'Xem goo。gl.', 'Xem 1.2.3.4.', 'Xem 360.cn.', 'Xem /admin.']) {
       expect(() => checkNoteSopStandardize(answer('SOP: Đóng gói', `## Mục tiêu\n${bad}`), baseInput), bad).toThrow(NoteSopStandardizeError);
       expect(() => checkNoteSopStandardize(answer(`SOP ${bad}`, '## Mục tiêu\nAn toàn.'), baseInput), bad).toThrow(NoteSopStandardizeError);
     }

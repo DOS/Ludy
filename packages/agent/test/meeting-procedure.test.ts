@@ -72,7 +72,7 @@ describe('checkProcedure', () => {
           step('Xem goo。gl.', [20]),
           step('Xem 1.2.3.4.', [20]),
           step('Xem 360.cn.', [20]),
-          step('Xem docs/bao-gia.', [20]),
+          step('Xem /admin.', [20]),
           step('Xem tài liệu ở rb.gy/x.', [110]),
         ],
       }),

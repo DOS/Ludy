@@ -118,7 +118,7 @@ describe('Vy free-slot timeblock validation (#6751)', () => {
   it('blanks a focus or a reschedule whose reason writes a short link, a bare domain, an IP address or a word with a slash the to-do does not write, and keeps one it holds (#8965)', () => {
     const id = '11111111-1111-4111-8111-111111111111';
     const todos: TodoPlanInputItem[] = [{ ...TODOS[0]!, title: 'Gửi biểu mẫu rb.gy/x cho khách' }];
-    const bad = ['Xem rb.gy/y', 'Xem shorturl.at/x', 'Xem GOO.GL', 'Xem abc.app', 'Xem goo。gl', 'Xem 1.2.3.4', 'Xem 360.cn', 'Xem docs/bao-gia'];
+    const bad = ['Xem rb.gy/y', 'Xem shorturl.at/x', 'Xem GOO.GL', 'Xem abc.app', 'Xem goo。gl', 'Xem 1.2.3.4', 'Xem 360.cn', 'Xem /admin'];
     for (const reason of bad) {
       const result = checkTodoPlan(JSON.stringify({ focus: [{ todoId: id, reason }], reschedules: [] }), { todos, today: TODAY });
       expect(result, reason).toEqual({ focus: [], reschedules: [], dropped: 1 });

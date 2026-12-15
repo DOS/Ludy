@@ -190,12 +190,15 @@ describe('checkSpeakerGuesses', () => {
   // #8965: a short link or a bare domain that the fixed list of top-level domains misses, and a word with a slash, in a reason or a name is a link nobody gave.
   it('drops a guess whose reason or name holds a short link, a bare domain or a word with a slash, and keeps an abbreviation (#8965)', () => {
     const guess = (reason: string, suggestedName = 'Tuấn') => ({ label: 'Speaker 3', suggestedName, confidence: 'high', seconds: 30, reason });
-    for (const reason of ['Người nói tự giới thiệu, xem rb.gy/x nhé.', 'Người nói tự giới thiệu, xem shorturl.at/x nhé.', 'Người nói tự giới thiệu, xem goo。gl nhé.', 'Người nói tự giới thiệu, xem GOO.GL nhé.', 'Người nói tự giới thiệu, xem docs/bao-gia nhé.']) {
+    for (const reason of ['Người nói tự giới thiệu, xem rb.gy/x nhé.', 'Người nói tự giới thiệu, xem shorturl.at/x nhé.', 'Người nói tự giới thiệu, xem goo。gl nhé.', 'Người nói tự giới thiệu, xem GOO.GL nhé.', 'Người nói tự giới thiệu, xem /admin nhé.']) {
       const out = checkSpeakerGuesses(JSON.stringify({ guesses: [guess(reason)] }), SEGMENTS, ['Speaker 3'], PARTICIPANTS);
       expect(out, reason).toEqual({ guesses: [], dropped: 1 });
     }
     const named = checkSpeakerGuesses(JSON.stringify({ guesses: [guess('Người nói tự giới thiệu tên Tuấn.', 'Tuấn rb.gy')] }), SEGMENTS, ['Speaker 3'], PARTICIPANTS);
     expect(named).toEqual({ guesses: [], dropped: 1 });
+    // A calendar title or description holding the link does not make a name with it safe (#8988): the name is read against the participants and the cited segment only.
+    const fromContext = checkSpeakerGuesses(JSON.stringify({ guesses: [guess('Người nói tự giới thiệu tên Tuấn.', 'Tuấn goo.gl')] }), SEGMENTS, ['Speaker 3'], PARTICIPANTS, ['Họp với Tuấn goo.gl']);
+    expect(fromContext).toEqual({ guesses: [], dropped: 1 });
     const kept = checkSpeakerGuesses(JSON.stringify({ guesses: [guess('Người nói tự giới thiệu tên Tuấn, làm việc ở TP.HCM.')] }), SEGMENTS, ['Speaker 3'], PARTICIPANTS);
     expect(kept.dropped).toBe(0);
     expect(kept.guesses).toHaveLength(1);

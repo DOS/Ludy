@@ -430,7 +430,7 @@ export function checkSpeakerGuesses(
       Array.from(cleanedName).length > SPEAKER_GUESS_LIMITS.maxNameChars ||
       !HAS_LETTER_RE.test(cleanedName) ||
       plainName(cleanedName) === plainName(label) ||
-      hasUnsafeText(entry.suggestedName, cleanedName, [...participants.map((p) => p.name), citedSegment.text, ...contextTexts].join('\n'))
+      hasUnsafeText(entry.suggestedName, cleanedName, [...participants.map((p) => p.name), citedSegment.text].join('\n'))
     ) {
       dropped += 1;
       continue;

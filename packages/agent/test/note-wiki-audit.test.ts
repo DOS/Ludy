@@ -276,7 +276,7 @@ describe('note-wiki-audit (#8782)', () => {
       noteIds: [DOC_OVERDUE.id, DOC_CONFLICT_UNVERIFIED.id],
       suggestedAction: 'create_todo',
     });
-    for (const bad of ['Xem rb.gy/y.', 'Xem shorturl.at/x.', 'Xem GOO.GL.', 'Xem abc.app.', 'Xem goo。gl.', 'Xem 1.2.3.4.', 'Xem 360.cn.', 'Xem docs/bao-gia.']) {
+    for (const bad of ['Xem rb.gy/y.', 'Xem shorturl.at/x.', 'Xem GOO.GL.', 'Xem abc.app.', 'Xem goo。gl.', 'Xem 1.2.3.4.', 'Xem 360.cn.', 'Xem /admin.']) {
       expect(() => checkNoteWikiAudit(JSON.stringify({ summary: bad, findings: [] }), { docs, language: 'vi' }), bad).toThrow(NoteWikiAuditError);
       const dropped = checkNoteWikiAudit(JSON.stringify({ summary: 'Đã rà soát tài liệu.', findings: [finding(bad)] }), { docs, language: 'vi' });
       expect(dropped.droppedFindings, bad).toBe(1);

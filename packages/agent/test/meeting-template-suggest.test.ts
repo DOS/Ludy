@@ -58,7 +58,7 @@ describe('checkTemplateSuggestion', () => {
   // #8965: a short link, a bare domain, an IP address or a word with a slash in the reason that the fixed list misses is a link the cited line does not write.
   it('refuses a reason that writes a short link, a bare domain, an IP address or a word with a slash the cited line does not write, and keeps one the line holds (#8965)', () => {
     const bad = (reason: string) => codeOf(() => checkTemplateSuggestion(json({ ...GOOD, reason }), SEGMENTS));
-    for (const reason of ['Xem rb.gy/y', 'Xem shorturl.at/x', 'Xem GOO.GL', 'Xem abc.app', 'Xem goo。gl', 'Xem 1.2.3.4', 'Xem 360.cn', 'Xem docs/bao-gia']) expect(bad(reason), reason).toBe('TEMPLATE_SUGGEST_EMPTY');
+    for (const reason of ['Xem rb.gy/y', 'Xem shorturl.at/x', 'Xem GOO.GL', 'Xem abc.app', 'Xem goo。gl', 'Xem 1.2.3.4', 'Xem 360.cn', 'Xem /admin']) expect(bad(reason), reason).toBe('TEMPLATE_SUGGEST_EMPTY');
     const segments = [seg(0, 20, 'Lan', 'Chào anh, em gửi mẫu ở rb.gy/x cho khách A.')];
     expect(checkTemplateSuggestion(json({ ...GOOD, reason: 'Lan gửi mẫu ở rb.gy/x cho khách A.' }), segments)).toEqual({ template: 'customer', reason: 'Lan gửi mẫu ở rb.gy/x cho khách A.', seconds: 0 });
     expect(codeOf(() => checkTemplateSuggestion(json({ ...GOOD, reason: 'Lan gửi mẫu ở rb.gy/y cho khách A.' }), segments))).toBe('TEMPLATE_SUGGEST_EMPTY');

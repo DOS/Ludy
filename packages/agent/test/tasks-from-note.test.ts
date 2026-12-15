@@ -132,7 +132,7 @@ describe('checkProposedTasks', () => {
         { title: 'Gửi biểu mẫu goo。gl', positionId: null, dueOn: null },
         { title: 'Gửi biểu mẫu 1.2.3.4', positionId: null, dueOn: null },
         { title: 'Gửi biểu mẫu 360.cn', positionId: null, dueOn: null },
-        { title: 'Gửi biểu mẫu docs/bao-gia', positionId: null, dueOn: null },
+        { title: 'Gửi biểu mẫu /admin', positionId: null, dueOn: null },
         { title: 'Gửi biểu mẫu rb.gy/x', positionId: null, dueOn: null },
       ],
     });
