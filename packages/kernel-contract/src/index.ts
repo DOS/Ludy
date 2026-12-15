@@ -268,6 +268,7 @@ export * from './meeting-decision-conflict.ts';
 export * from './meeting-open-points.ts';
 export * from './meeting-procedure.ts';
 export * from './meeting-catch-up.ts';
+export * from './meeting-chat-recap.ts';
 export * from './meeting-notes-minutes.ts';
 export * from './meeting-sales-insight.ts';
 export * from './meeting-questions.ts';

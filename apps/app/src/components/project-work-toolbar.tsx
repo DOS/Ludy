@@ -18,7 +18,7 @@ import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/tooltip';
 import { cn } from '@ludy/ui/lib/utils';
 
-export type ProjectWorkViewMode = 'board' | 'list' | 'calendar' | 'timeline';
+export type ProjectWorkViewMode = 'board' | 'list' | 'table' | 'calendar' | 'timeline';
 
 export interface WorkViewFilterSnapshot<TView extends string = ProjectWorkViewMode, TFilters = unknown> {
   view: TView;
@@ -94,7 +94,8 @@ export function ProjectWorkToolbar({
   const t = useTranslations('projects');
   const internalSearchInputRef = useRef<HTMLInputElement>(null);
   const searchInputRef = externalSearchInputRef ?? internalSearchInputRef;
-  const showInlineSearch = view === 'board' || view === 'list' || view === 'calendar';
+  const showInlineSearch =
+    view === 'board' || view === 'list' || view === 'table' || view === 'calendar';
   const vyActions = resolveVyQuickMenuActions({
     canEdit,
     hasProposeFromSource: Boolean(onOpenProposeFromSource),
@@ -250,6 +251,22 @@ export function ProjectWorkToolbar({
                 <span className="hidden xl:inline">{t('detail.viewList')}</span>
               </TooltipTrigger>
               <TooltipContent>{t('detail.viewList')}</TooltipContent>
+            </Tooltip>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <TabsTrigger
+                    value="table"
+                    data-testid="view-toggle-table"
+                    aria-label={t('detail.viewTable')}
+                    className="h-auto min-h-11 max-md:min-w-11 flex-none gap-1 px-2 text-xs md:min-h-7"
+                  />
+                }
+              >
+                <ProjectIcon name="table" className="size-3.5" />
+                <span className="hidden xl:inline">{t('detail.viewTable')}</span>
+              </TooltipTrigger>
+              <TooltipContent>{t('detail.viewTable')}</TooltipContent>
             </Tooltip>
             <Tooltip>
               <TooltipTrigger

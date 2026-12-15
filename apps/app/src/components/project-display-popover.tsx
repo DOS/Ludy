@@ -75,7 +75,7 @@ export interface ProjectDisplaySortOption {
 export interface ProjectDisplayPopoverProps {
   prefs: ProjectDisplayPrefs;
   actions: ProjectDisplayPrefsActions;
-  view?: 'board' | 'list' | 'calendar' | 'timeline' | undefined;
+  view?: 'board' | 'list' | 'table' | 'calendar' | 'timeline' | undefined;
   sortValue?: string | undefined;
   sortOptions?: readonly ProjectDisplaySortOption[] | undefined;
   onSortChange?: ((value: string) => void) | undefined;

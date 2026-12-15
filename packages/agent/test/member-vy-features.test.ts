@@ -28,6 +28,7 @@ describe('member-Vy features (agent side)', () => {
       'meetings.pay_promise': { module: 'meetings', expiryMinutes: 30 },
       'meetings.procedure': { module: 'meetings', expiryMinutes: 30 },
       'meetings.catch_up': { module: 'meetings', expiryMinutes: 30 },
+      'meetings.chat_recap': { module: 'meetings', expiryMinutes: 30 },
       'meetings.notes_minutes': { module: 'meetings', expiryMinutes: 30 },
       'meetings.sales_insight': { module: 'meetings', expiryMinutes: 30 },
       'meetings.label_suggest': { module: 'meetings', expiryMinutes: 30 },
