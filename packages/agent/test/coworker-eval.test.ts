@@ -372,6 +372,16 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    enrichmentPrioritize: async () => ({
+      output: {
+        summary: 'Nen uu tien bo sung lien ket cong ty va dia chi doanh nghiep truoc.',
+        priorities: [
+          { property: 'company', reason: 'Giup gom nhom nguoi lien he theo dung doanh nghiep.' },
+          { property: 'address', reason: 'Ho tro xuat bao gia va hoa don nhanh hon.' },
+        ],
+      },
+      usage: zeroUsage,
+    }),
     taskTitle: async () => ({
       output: { title: 'Gửi báo giá gói dịch vụ tháng cho khách' },
       usage: zeroUsage,

@@ -17,7 +17,7 @@ export const socialManifest = defineModule({
       calendar_feed: columns(['org_id', 'id', 'token_sha256', 'created_by', 'created_at', 'revoked_at', 'revoked_by']),
       calendar_note: columns(['org_id', 'id', 'starts_on', 'ends_on', 'title', 'color', 'created_by', 'updated_by', 'created_at', 'updated_at']),
       channel_option: columns(['org_id', 'id', 'channel_connection_id', 'kind', 'status', 'items', 'error', 'requested_at', 'fetched_at', 'created_at']),
-      channel_policy: columns(['org_id', 'id', 'channel_connection_id', 'approvals_required', 'updated_by', 'updated_at', 'review_reminders', 'short_links', 'four_eyes', 'client_approval', 'signature']),
+      channel_policy: columns(['org_id', 'id', 'channel_connection_id', 'approvals_required', 'updated_by', 'updated_at', 'review_reminders', 'short_links', 'four_eyes', 'client_approval', 'signature', 'avatar_data_url', 'avatar_synced_at']),
       channel_set: columns(['org_id', 'id', 'name', 'connection_ids', 'updated_by', 'created_at', 'updated_at']),
       chat_alert: columns(['org_id', 'id', 'kind', 'label', 'events', 'updated_by', 'created_at', 'updated_at', 'last_test_at', 'last_test_code']),
       chat_alert_target: columns(['org_id', 'alert_id', 'key_id', 'sealed_at'], { envelope: 'sensitive' }),

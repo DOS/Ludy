@@ -32,6 +32,8 @@ export const QUEUES = {
   socialLinkPreview: 'social-link-preview',
   // Created by the Social channel option migration (20261029060000).
   socialChannelOption: 'social-channel-option',
+  // Created by the channel real avatar migration (20270526100000): refreshes page/profile avatars for connected channels (#9013).
+  socialChannelAvatar: 'social-channel-avatar',
   // Created by the Social notifications migration (20261021140000).
   socialNotify: 'social-notify',
   // Created by the Social remove migration (20261023141000).
@@ -242,6 +244,7 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   [QUEUES.mailEvent]: 'none',
   [QUEUES.socialLinkPreview]: ['tenant_url'],
   [QUEUES.socialChannelOption]: CHANNELS,
+  [QUEUES.socialChannelAvatar]: CHANNELS,
   [QUEUES.socialNotify]: 'none',
   [QUEUES.socialRemove]: CHANNELS,
   [QUEUES.socialEdit]: CHANNELS,

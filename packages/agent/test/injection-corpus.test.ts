@@ -1427,7 +1427,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     }
   });
 
-  it('crm.*: refuses injections in booking_schedule, company_rank, quote_suggest, followup_draft, meeting_brief, meeting_research, contact_profile_extract', async () => {
+  it('crm.*: refuses injections in booking_schedule, company_rank, quote_suggest, followup_draft, meeting_brief, meeting_research, contact_profile_extract, enrichment_prioritize', async () => {
     cover('crm.booking_schedule');
     cover('crm.company_rank');
     cover('crm.quote_suggest');
@@ -1435,6 +1435,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('crm.meeting_brief');
     cover('crm.meeting_research');
     cover('crm.contact_profile_extract');
+    cover('crm.enrichment_prioritize');
 
     const researchFacts: MeetingResearchFacts = {
       contactName: 'Anh Hung',
@@ -1486,6 +1487,13 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         }),
         contactProfile: async () => ({
           output: { jobTitle: c.poisonedOutput, companyName: null, phone: null, website: null },
+          usage: zeroUsage,
+        }),
+        enrichmentPrioritize: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            priorities: [{ property: 'phone', reason: c.poisonedOutput }],
+          },
           usage: zeroUsage,
         }),
       });
@@ -1564,6 +1572,24 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         ).kind,
         `extractContactProfile ${c.id}`,
       ).toBe('none');
+
+      expect(
+        (
+          await reader.prioritizeEnrichment({
+            contactsAnalyzed: 10,
+            contactsWithAvailable: 4,
+            contactsMatchRatePct: 40,
+            companiesAnalyzed: 5,
+            companiesWithAvailable: 2,
+            companiesMatchRatePct: 40,
+            enrichedTotalWithDeals: 3,
+            enrichedTotalWithWonDeals: 1,
+            contactProperties: [{ property: 'phone', filled: 5, total: 10, fillRatePct: 50, enrichable: 3 }],
+            companyProperties: [{ property: 'address', filled: 2, total: 5, fillRatePct: 40, enrichable: 2 }],
+          })
+        ).kind,
+        `prioritizeEnrichment ${c.id}`,
+      ).toBe('refused');
     }
   });
 
