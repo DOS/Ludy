@@ -87,7 +87,7 @@ vi.mock('@tanstack/react-router', () => ({
   useParams: () => ({ slug: 'demo' }),
 }));
 
-const { MyWorkCalendarSyncBar } = await import('../src/components/my-work-calendar-sync-bar.tsx');
+const { MyWorkCalendarSyncBar, MyWorkCalendarSyncDetails } = await import('../src/components/my-work-calendar-sync-bar.tsx');
 const { MyWorkSplitCalendarRail } = await import('../src/components/my-work-split-calendar-rail.tsx');
 const { TodoDetailEditor } = await import('../src/components/todo-detail-modal.tsx');
 
@@ -281,10 +281,10 @@ describe('todo-calendar-export helpers (#7761)', () => {
 });
 
 describe('MyWorkCalendarSyncBar & TodoDetailEditor quick export (#7761)', () => {
-  it('renders unconnected sync status bar with connect and .ics buttons in vi and en', () => {
+  it('collapses healthy or unconnected sync status into a compact pill trigger while MyWorkCalendarSyncDetails renders full connect and .ics controls in vi and en', () => {
     for (const locale of ['vi', 'en'] as const) {
       const messages = locale === 'vi' ? viMessages : en;
-      const html = renderWithIntl(
+      const collapsedHtml = renderWithIntl(
         locale,
         <MyWorkCalendarSyncBar
           slug="demo"
@@ -294,21 +294,34 @@ describe('MyWorkCalendarSyncBar & TodoDetailEditor quick export (#7761)', () => 
           onOpenFeedDialog={() => {}}
         />,
       );
-      expect(html).toContain('data-testid="my-work-calendar-sync-bar"');
-      expect(html).toContain('data-testid="calendar-sync-bar-empty"');
-      expect(html).toContain(messages.myWork.syncBar.notConnected);
-      expect(html).toContain('href="/demo/settings/sales#booking-settings"');
-      expect(html).toContain('data-testid="calendar-sync-manage-link"');
-      expect(html).toContain(messages.myWork.syncBar.connectCalendars);
-      expect(html).toContain('data-testid="calendar-sync-feed-btn"');
-      expect(html).toContain(messages.myWork.syncBar.subscribeFeed);
-      expect(html).toContain('max-md:min-h-11');
+      expect(collapsedHtml).toContain('data-testid="my-work-calendar-sync-bar"');
+      expect(collapsedHtml).toContain('data-testid="calendar-sync-status-trigger"');
+      expect(collapsedHtml).toContain(messages.myWork.syncBar.compactNotConnected);
+
+      const detailsHtml = renderWithIntl(
+        locale,
+        <MyWorkCalendarSyncDetails
+          slug="demo"
+          connections={[]}
+          feed={null}
+          writer={true}
+          onOpenFeedDialog={() => {}}
+        />,
+      );
+      expect(detailsHtml).toContain('data-testid="calendar-sync-bar-empty"');
+      expect(detailsHtml).toContain(messages.myWork.syncBar.notConnected);
+      expect(detailsHtml).toContain('href="/demo/settings/sales#booking-settings"');
+      expect(detailsHtml).toContain('data-testid="calendar-sync-manage-link"');
+      expect(detailsHtml).toContain(messages.myWork.syncBar.connectCalendars);
+      expect(detailsHtml).toContain('data-testid="calendar-sync-feed-btn"');
+      expect(detailsHtml).toContain(messages.myWork.syncBar.subscribeFeed);
+      expect(detailsHtml).toContain('max-md:min-h-11');
     }
 
     // Viewers do not see connect/feed action buttons.
     const viewerHtml = renderWithIntl(
       'vi',
-      <MyWorkCalendarSyncBar
+      <MyWorkCalendarSyncDetails
         slug="demo"
         connections={[]}
         feed={null}
@@ -320,7 +333,7 @@ describe('MyWorkCalendarSyncBar & TodoDetailEditor quick export (#7761)', () => 
     expect(viewerHtml).not.toContain('data-testid="calendar-sync-feed-btn"');
   });
 
-  it('renders connected Google Calendar + Apple iCloud CalDAV + .ics feed + 2-way badge + last synced in vi and en', () => {
+  it('renders connected Google Calendar + Apple iCloud CalDAV + .ics feed + 2-way badge + last synced cleanly in compact pill and details in vi and en', () => {
     const connections: CalendarConnectionView[] = [
       makeConnection({
         id: 'c-google',
@@ -345,7 +358,7 @@ describe('MyWorkCalendarSyncBar & TodoDetailEditor quick export (#7761)', () => 
 
     for (const locale of ['vi', 'en'] as const) {
       const messages = locale === 'vi' ? viMessages : en;
-      const html = renderWithIntl(
+      const barHtml = renderWithIntl(
         locale,
         <MyWorkCalendarSyncBar
           slug="demo"
@@ -355,18 +368,31 @@ describe('MyWorkCalendarSyncBar & TodoDetailEditor quick export (#7761)', () => 
           onOpenFeedDialog={() => {}}
         />,
       );
-      expect(html).toContain('data-testid="calendar-sync-conn-google"');
-      expect(html).toContain('data-testid="calendar-sync-conn-caldav"');
-      expect(html).toContain('Google Calendar: founder@example.com');
-      expect(html).toContain('Apple iCloud / CalDAV: iCloud Lịch');
-      expect(html).toContain('data-testid="calendar-sync-two-way-badge"');
-      expect(html).toContain(messages.myWork.syncBar.twoWayTodosBadge);
-      expect(html).toContain('data-testid="calendar-sync-feed-badge"');
-      expect(html).toContain(messages.myWork.syncBar.icsFeedActive);
-      expect(html).toContain('data-testid="calendar-sync-last-synced"');
-      expect(html).not.toContain('data-testid="calendar-sync-warning-badge"');
-      expect(html).toContain(messages.myWork.syncBar.manageCalendars);
-      expect(html).toContain(messages.myWork.syncBar.manageFeed);
+      expect(barHtml).toContain('data-testid="calendar-sync-status-trigger"');
+      expect(barHtml).toContain('data-testid="calendar-sync-two-way-badge"');
+
+      const detailsHtml = renderWithIntl(
+        locale,
+        <MyWorkCalendarSyncDetails
+          slug="demo"
+          connections={connections}
+          feed={feed}
+          writer={true}
+          onOpenFeedDialog={() => {}}
+        />,
+      );
+      expect(detailsHtml).toContain('data-testid="calendar-sync-conn-google"');
+      expect(detailsHtml).toContain('data-testid="calendar-sync-conn-caldav"');
+      expect(detailsHtml).toContain('Google Calendar: founder@example.com');
+      expect(detailsHtml).toContain('Apple iCloud / CalDAV: iCloud Lịch');
+      expect(detailsHtml).toContain('data-testid="calendar-sync-two-way-badge"');
+      expect(detailsHtml).toContain(messages.myWork.syncBar.twoWayTodosBadge);
+      expect(detailsHtml).toContain('data-testid="calendar-sync-feed-badge"');
+      expect(detailsHtml).toContain(messages.myWork.syncBar.icsFeedActive);
+      expect(detailsHtml).toContain('data-testid="calendar-sync-last-synced"');
+      expect(detailsHtml).not.toContain('data-testid="calendar-sync-warning-badge"');
+      expect(detailsHtml).toContain(messages.myWork.syncBar.manageCalendars);
+      expect(detailsHtml).toContain(messages.myWork.syncBar.manageFeed);
     }
   });
 

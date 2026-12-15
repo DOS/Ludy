@@ -75,11 +75,12 @@ test('natural-language Quick Add parses chips, restores dismissed tokens, and Al
     await expect(recurringRow.getByTestId('todo-recurrence-badge')).toContainText('Hàng ngày');
 
     // Create a personal list and verify /ketoan routes case-insensitively into it with priority and #tags stripped from title.
+    await page.getByTestId('my-work-more-menu-trigger').click();
     await page.getByTestId('new-list-button').click();
     await page.getByTestId('list-dialog-name').fill('KeToan');
     await page.getByTestId('list-dialog-save').click();
     await expect(page.getByTestId('selected-list-header')).toContainText('KeToan');
-    await page.getByTestId('list-nav-all').click();
+    await page.getByTestId('my-work-clear-list-filter').click();
 
     await quickInput.fill('Kê khai quý ngày mai 9h !p2 #thue /ketoan');
     await expect(page.getByTestId('quick-add-preview')).toContainText('Sẽ lưu thành: Kê khai quý');

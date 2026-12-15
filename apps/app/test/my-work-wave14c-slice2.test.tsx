@@ -330,17 +330,19 @@ describe('Wave 14C Slice 2 (#6950): full-bleed, prefs, nested sidebar, and Todoi
       orgs: [{ orgId: 'org-1', slug: 'demo', name: 'Demo', role: 'owner' }],
     });
 
-    // 1. Default Table view in Vietnamese
+    // 1. Default Table view in Vietnamese (shared borderless table, day strip hidden on open tab)
     const tableHtmlVi = renderWithIntl('vi', <MyWorkPage />);
     expect(tableHtmlVi).toContain('data-testid="my-work-table"');
+    expect(tableHtmlVi).toContain('data-testid="my-work-table-header"');
     expect(tableHtmlVi).toContain('Ngày làm');
     expect(tableHtmlVi).toContain('Hạn chót');
     expect(tableHtmlVi).toContain('Danh sách');
     expect(tableHtmlVi).toContain('data-testid="todo-deadline"');
     expect(tableHtmlVi).toContain('data-testid="todo-priority-checkbox"');
     expect(tableHtmlVi).toContain('data-priority="1"');
-    expect(tableHtmlVi).toContain('data-testid="my-work-day-strip"');
-    expect(tableHtmlVi).toContain('data-testid="bulk-reschedule-today"');
+    expect(tableHtmlVi).not.toContain('data-testid="my-work-day-strip"');
+    expect(tableHtmlVi).not.toContain('data-testid="overdue-bulk-bar"');
+    expect(tableHtmlVi).toContain('data-testid="overdue-reschedule-popover-trigger"');
     expect(tableHtmlVi).toContain('Dời lịch');
     expect(tableHtmlVi).toContain('Kế toán tháng 12');
 

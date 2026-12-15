@@ -50,6 +50,9 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
 });
 
 import { MyWorkPage } from '../src/routes/my-work.tsx';
+import { MyWorkDisplayPanel } from '../src/components/my-work/my-work-display-popover.tsx';
+import { MyWorkFiltersPanel } from '../src/components/my-work/my-work-filters-popover.tsx';
+import { DEFAULT_MY_WORK_DISPLAY_PREFS } from '../src/lib/my-work-display-prefs.ts';
 
 function wrap(locale: 'vi' | 'en', node: ReactNode) {
   return (
@@ -129,19 +132,75 @@ describe('MyWorkPage personal lists, priorities and #tags SSR (#3558)', () => {
     queryClientState.current.setQueryData(['notes', 'todos', 'myWork', { timeZone: browserTimeZone() }], myWork);
 
     const htmlVi = renderToStaticMarkup(wrap('vi', <MyWorkPage />));
-    expect(htmlVi).toContain('data-testid="my-work-lists-sidebar"');
+    expect(htmlVi).toContain('data-testid="my-work-mobile-list-bar"');
+    expect(htmlVi).toContain('data-testid="my-work-filters-trigger"');
+    expect(htmlVi).toContain('data-testid="my-work-display-trigger"');
+    expect(htmlVi).not.toContain('data-testid="my-work-lists-sidebar"');
     expect(htmlVi).toContain('Hộp thư');
     expect(htmlVi).toContain('Thuế tháng 11');
     expect(htmlVi).toContain('data-testid="todo-priority-badge"');
     expect(htmlVi).toContain('P1');
     expect(htmlVi).toContain('#thue');
-    expect(htmlVi).toContain('data-testid="my-work-priority-filter"');
-    expect(htmlVi).toContain('data-testid="my-work-sort"');
-    expect(htmlVi).toContain('data-testid="my-work-tag-bar"');
+
+    const filtersVi = renderToStaticMarkup(
+      wrap(
+        'vi',
+        <MyWorkFiltersPanel
+          priorityFilter={null}
+          onPriorityFilterChange={() => {}}
+          showProjectFilter={false}
+          projectOptions={[]}
+          effectiveProjectFilter=""
+          onProjectFilterChange={() => {}}
+          tagChips={[{ tag: 'thue', count: 1 }]}
+          tagFilter=""
+          onToggleTagFilter={() => {}}
+          onClearTagFilter={() => {}}
+          onClearFilters={() => {}}
+        />,
+      ),
+    );
+    expect(filtersVi).toContain('data-testid="my-work-priority-filter"');
+    expect(filtersVi).toContain('data-testid="my-work-tag-bar"');
+
+    const displayVi = renderToStaticMarkup(
+      wrap(
+        'vi',
+        <MyWorkDisplayPanel
+          prefs={DEFAULT_MY_WORK_DISPLAY_PREFS}
+          onPrefsChange={() => {}}
+          onReset={() => {}}
+          layoutMode="table"
+          onLayoutModeChange={() => {}}
+          splitCalendarOpen={false}
+          onSplitCalendarChange={() => {}}
+        />,
+      ),
+    );
+    expect(displayVi).toContain('data-testid="my-work-display-sort-by"');
 
     const htmlEn = renderToStaticMarkup(wrap('en', <MyWorkPage />));
     expect(htmlEn).toContain('Inbox');
     expect(htmlEn).toContain('Priority P1-P4');
-    expect(htmlEn).toContain('Filter by priority');
+
+    const filtersEn = renderToStaticMarkup(
+      wrap(
+        'en',
+        <MyWorkFiltersPanel
+          priorityFilter={null}
+          onPriorityFilterChange={() => {}}
+          showProjectFilter={false}
+          projectOptions={[]}
+          effectiveProjectFilter=""
+          onProjectFilterChange={() => {}}
+          tagChips={[{ tag: 'thue', count: 1 }]}
+          tagFilter=""
+          onToggleTagFilter={() => {}}
+          onClearTagFilter={() => {}}
+          onClearFilters={() => {}}
+        />,
+      ),
+    );
+    expect(filtersEn).toContain('Filter by priority');
   });
 });

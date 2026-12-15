@@ -15,6 +15,7 @@ import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, Di
 import { Input } from '@ludy/ui/components/input';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { RepeatIcon } from '@ludy/ui/components/repeat-icon';
+import { cn } from '@ludy/ui/lib/utils';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { browserTimeZone } from '../lib/my-work.ts';
@@ -120,7 +121,9 @@ export function TodoQuickAddBar({
   const mountedRef = useRef(true);
   const [dismissed, setDismissed] = useState<TodoQuickAddToken[]>([]);
   const [emptyWarning, setEmptyWarning] = useState(false);
+  const [focused, setFocused] = useState(autoFocus);
   const [anchorNow, setAnchorNow] = useState<Date>(() => nowOverride ?? new Date());
+  const hintId = `${formId}-hint`;
 
   const timeZone = timeZoneOverride ?? browserTimeZone();
   const currentNow = nowOverride ?? anchorNow;
@@ -327,10 +330,13 @@ export function TodoQuickAddBar({
         <Input
           ref={resolvedRef}
           aria-label={labelText}
+          aria-describedby={showHint ? hintId : undefined}
           placeholder={placeholderText}
           maxLength={TODO_TITLE_MAX}
           enterKeyHint="done"
           value={value}
+          onFocus={() => setFocused(true)}
+          onBlur={() => setFocused(false)}
           onChange={(e) => handleChange(e.target.value)}
           onKeyDown={(e) => {
             if (blurOnEscape && e.key === 'Escape') e.currentTarget.blur();
@@ -388,8 +394,15 @@ export function TodoQuickAddBar({
         </p>
       )}
 
-      {chips.length === 0 && showHint && (
-        <p className="text-xs text-subtle-foreground" data-testid={tid('quick-add-hint')}>
+      {showHint && (
+        <p
+          id={hintId}
+          className={cn(
+            'text-xs text-subtle-foreground',
+            (chips.length > 0 || !focused) && 'sr-only',
+          )}
+          data-testid={tid('quick-add-hint')}
+        >
           {t('quickAddHint')}
         </p>
       )}

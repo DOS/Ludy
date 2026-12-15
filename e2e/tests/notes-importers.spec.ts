@@ -118,6 +118,7 @@ test('1-step Evernote (.enex) and Todoist (.csv) importers with dry-run preview,
 
   await test.step('Todoist (.csv): preview BOM CSV, invert 4->P1..1->P4, import checklists/sections/tags, and verify in My Work', async () => {
     await page.goto(`/${slug}/my-work`);
+    await page.getByTestId('my-work-more-menu-trigger').click();
     await page.getByTestId('my-work-import-csv-btn').click();
     await expect(page.getByTestId('todoist-import-dialog')).toBeVisible();
 

@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Compact 2-row Todoist-style chrome and unified workbar for /$slug/my-work (Wave 16C Slice 1, #8046).
-import { useRef, type RefObject } from 'react';
-import { useTranslations } from 'use-intl';
+// Compact 2-row Todoist/Sunsama chrome and unified workbar for /$slug/my-work (Wave 20, #9018).
+import { useRef, useState, type RefObject } from 'react';
+import { useLocale, useTranslations } from 'use-intl';
 import {
-  TODO_PRIORITIES,
   addTodoLocalDays,
+  type TodoFilterSummary,
   type TodoListColor,
   type TodoListSummary,
   type TodoListView,
@@ -12,9 +12,17 @@ import {
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@ludy/ui/components/dropdown-menu';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Popover, PopoverContent, PopoverTrigger } from '@ludy/ui/components/popover';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { cn } from '@ludy/ui/lib/utils';
@@ -22,11 +30,14 @@ import type { MyWorkCalendarMode, MyWorkProjectOption, UpcomingHorizon } from '.
 import {
   DEFAULT_MY_WORK_DISPLAY_PREFS,
   type MyWorkDisplayPrefs,
-  type MyWorkSortBy,
 } from '../../lib/my-work-display-prefs.ts';
 import type { MyWorkLayoutMode } from '../../lib/my-work-prefs.ts';
+import type { WeeklyStreakSummary } from '../../lib/my-work-smart-filters.ts';
 import { MyWorkVyPlannerTrigger } from '../my-work-vy-planner.tsx';
 import { MyWorkDisplayPopover } from './my-work-display-popover.tsx';
+import { MyWorkActiveFilterChips, MyWorkFiltersPopover } from './my-work-filters-popover.tsx';
+import type { ActiveSmartFilter } from './my-work-smart-filters.tsx';
+import { MyWorkStreakCard } from './my-work-streak-card.tsx';
 
 export type MyWorkTab = TodoListView | 'upcoming' | 'calendar';
 
@@ -38,6 +49,25 @@ export const MY_WORK_LIST_COLOR_DOT: Record<TodoListColor, string> = {
   rose: 'bg-label-red',
   violet: 'bg-label-purple',
 };
+
+function MoreDotsIcon() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={2}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className="size-4"
+    >
+      <circle cx="12" cy="12" r="1" />
+      <circle cx="19" cy="12" r="1" />
+      <circle cx="5" cy="12" r="1" />
+    </svg>
+  );
+}
 
 export interface MyWorkToolbarProps {
   slug: string;
@@ -83,8 +113,6 @@ export interface MyWorkToolbarProps {
   onHorizonChange: (horizon: UpcomingHorizon) => void;
   priorityFilter: TodoPriority | null;
   onPriorityFilterChange: (priority: TodoPriority | null) => void;
-  sortMode: MyWorkSortBy;
-  onSortModeChange: (sort: MyWorkSortBy) => void;
   projectsActive: boolean;
   projectOptions: readonly MyWorkProjectOption[];
   effectiveProjectFilter: string;
@@ -95,6 +123,14 @@ export interface MyWorkToolbarProps {
   tagFilter: string;
   onToggleTagFilter: (tag: string) => void;
   onClearTagFilter: () => void;
+  weeklyStreak?: WeeklyStreakSummary | undefined;
+  savedSmartFilters?: readonly TodoFilterSummary[] | undefined;
+  activeSmartFilter?: ActiveSmartFilter | undefined;
+  onSelectSmartFilter?: ((next: ActiveSmartFilter) => void) | undefined;
+  smartFilterPending?: boolean | undefined;
+  onOpenCreateSmartFilter?: (() => void) | undefined;
+  onOpenEditSmartFilter?: ((filter: TodoFilterSummary) => void) | undefined;
+  onTogglePinSmartFilter?: ((filter: TodoFilterSummary) => void) | undefined;
 }
 
 export function MyWorkToolbar({
@@ -141,8 +177,6 @@ export function MyWorkToolbar({
   onHorizonChange,
   priorityFilter,
   onPriorityFilterChange,
-  sortMode,
-  onSortModeChange,
   projectsActive,
   projectOptions,
   effectiveProjectFilter,
@@ -153,18 +187,40 @@ export function MyWorkToolbar({
   tagFilter,
   onToggleTagFilter,
   onClearTagFilter,
+  weeklyStreak,
+  savedSmartFilters = [],
+  activeSmartFilter = null,
+  onSelectSmartFilter,
+  smartFilterPending = false,
+  onOpenCreateSmartFilter,
+  onOpenEditSmartFilter,
+  onTogglePinSmartFilter,
 }: MyWorkToolbarProps) {
   const t = useTranslations('myWork');
+  const locale = useLocale() === 'en' ? 'en' : 'vi';
   const fallbackVyTriggerRef = useRef<HTMLButtonElement>(null);
+  const [streakOpen, setStreakOpen] = useState(false);
   const needsWork = view === 'open' || view === 'upcoming' || view === 'calendar';
+  const showProjectFilter = needsWork && effectiveListFilter === 'all' && projectsActive && projectOptions.length > 0;
+  const hasMoreMenuItems = Boolean(
+    (!focusActive && onStartFocus) ||
+      (writer && onOpenShutdown) ||
+      writer ||
+      onOpenShortcuts,
+  );
+  const headerHeading =
+    activeList?.name ?? (effectiveListFilter === 'inbox' ? t('listInbox') : t('title'));
 
   return (
-    <div className="space-y-2.5">
+    <div className="space-y-2">
       <header
         data-testid="my-work-header"
-        className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2.5"
+        className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2.5 lg:flex-nowrap"
       >
-        <div className="flex min-w-0 flex-wrap items-center gap-2.5">
+        <div
+          className="flex min-w-0 flex-wrap items-center gap-2 md:flex-nowrap"
+          data-testid={activeList ? 'selected-list-header' : undefined}
+        >
           <div className="flex min-w-0 items-center gap-2">
             {activeList && (
               <span
@@ -173,74 +229,110 @@ export function MyWorkToolbar({
               />
             )}
             <h1 className="truncate text-lg font-semibold tracking-tight text-foreground">
-              {activeList ? activeList.name : t('title')}
+              {headerHeading}
             </h1>
-            <Badge variant="secondary" data-testid="my-work-header-count" className="tabular-nums">
+            <Badge variant="secondary" data-testid="my-work-header-count" className="shrink-0 tabular-nums">
               {visibleCount}
             </Badge>
           </div>
-          <div
-            role="group"
-            aria-label={t('layout.label')}
-            className="inline-flex items-center rounded-md border border-border bg-muted/40 p-0.5"
-            data-testid="my-work-layout-toggle"
-          >
+          {writer && activeList && (
             <Button
               type="button"
               size="xs"
-              variant={layoutMode === 'table' ? 'secondary' : 'ghost'}
-              aria-pressed={layoutMode === 'table'}
-              data-testid="my-work-layout-table"
-              onClick={() => onLayoutModeChange('table')}
-              className="gap-1 max-md:min-h-11"
+              variant="ghost"
+              data-testid="edit-selected-list-button"
+              aria-label={`${t('editList')}: ${activeList.name}`}
+              onClick={() => onEditList(activeList)}
+              className="shrink-0 gap-1 text-muted-foreground hover:text-foreground max-md:min-h-11 max-md:min-w-11"
             >
-              <ProjectIcon name="board" className="size-3.5" />
-              {t('layout.table')}
+              <ProjectIcon name="edit" className="size-3.5" />
+              <span className="sr-only sm:not-sr-only">{t('editList')}</span>
             </Button>
+          )}
+          {effectiveListFilter !== 'all' && (
             <Button
               type="button"
               size="xs"
-              variant={layoutMode === 'list' ? 'secondary' : 'ghost'}
-              aria-pressed={layoutMode === 'list'}
-              data-testid="my-work-layout-list"
-              onClick={() => onLayoutModeChange('list')}
-              className="gap-1 max-md:min-h-11"
+              variant="ghost"
+              data-testid="my-work-clear-list-filter"
+              onClick={() => onSelectListFilter('all')}
+              className="shrink-0 gap-1 text-xs text-muted-foreground hover:text-foreground max-md:min-h-11"
             >
-              <ProjectIcon name="list" className="size-3.5" />
-              {t('layout.list')}
+              <ProjectIcon name="remove" className="size-3" />
+              <span>{t('listShowAll')}</span>
             </Button>
-          </div>
-          <Button
-            type="button"
-            size="xs"
-            variant={splitCalendarOpen ? 'secondary' : 'outline'}
-            aria-pressed={splitCalendarOpen}
-            data-testid="my-work-split-calendar-toggle"
-            onClick={onToggleSplitCalendar}
-            className="gap-1.5 max-md:min-h-11"
-          >
-            <ProjectIcon name="calendar" className="size-3.5" />
-            {t('layout.splitCalendar')}
-          </Button>
+          )}
+          {view !== 'trash' && weeklyStreak && (
+            <Popover open={streakOpen} onOpenChange={setStreakOpen}>
+              <PopoverTrigger
+                render={
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant={weeklyStreak.currentStreakDays > 0 ? 'secondary' : 'outline'}
+                    data-testid="my-work-streak-pill"
+                    aria-label={t('streak.regionLabel')}
+                    className="shrink-0 gap-1.5 tabular-nums max-md:min-h-11"
+                  />
+                }
+              >
+                <ProjectIcon name="trendingUp" className="size-3.5 text-primary" />
+                <span>
+                  {weeklyStreak.currentStreakDays > 0
+                    ? t('streak.pillDays', { days: String(weeklyStreak.currentStreakDays) })
+                    : t('streak.pillZero', { count: String(weeklyStreak.weeklyDoneCount) })}
+                </span>
+              </PopoverTrigger>
+              <PopoverContent
+                align="start"
+                data-testid="my-work-streak-popover"
+                className="w-80 max-w-[calc(100vw-2rem)] space-y-2.5 p-3"
+              >
+                <MyWorkStreakCard embedded summary={weeklyStreak} today={today} locale={locale} />
+                {writer && onOpenShutdown && (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    data-testid="my-work-streak-shutdown-btn"
+                    onClick={() => {
+                      setStreakOpen(false);
+                      onOpenShutdown();
+                    }}
+                    className="w-full justify-center gap-1.5 max-md:min-h-11"
+                  >
+                    <ProjectIcon name="checklist" className="size-3.5" />
+                    <span>{t('streak.openShutdown')}</span>
+                  </Button>
+                )}
+              </PopoverContent>
+            </Popover>
+          )}
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          {onStartFocus && (
+
+        <div className="flex shrink-0 flex-wrap items-center gap-1.5 md:flex-nowrap">
+          {focusActive && onStartFocus && (
             <Button
               type="button"
               size="xs"
-              variant={focusActive ? 'secondary' : 'outline'}
-              aria-haspopup={focusActive ? 'dialog' : undefined}
+              variant="secondary"
+              aria-haspopup="dialog"
               data-testid="my-work-toolbar-focus-btn"
+              data-focus-live="true"
               onClick={onStartFocus}
               className="gap-1.5 tabular-nums max-md:min-h-11"
             >
-              <ProjectIcon name="clock" className="size-3.5" />
+              <ProjectIcon name="clock" className="size-3.5 text-primary" />
               <span>{t('focus.toolbarButton')}</span>
-              {focusActive && focusCountdown && (
-                <span className="font-mono font-medium">{focusCountdown}</span>
-              )}
+              {focusCountdown && <span className="font-mono font-medium">{focusCountdown}</span>}
             </Button>
           )}
+          <MyWorkVyPlannerTrigger
+            slug={slug}
+            open={vyOpen}
+            onToggle={onToggleVy}
+            buttonRef={vyTriggerRef ?? fallbackVyTriggerRef}
+          />
           <MyWorkDisplayPopover
             prefs={displayPrefs}
             onPrefsChange={onDisplayPrefsChange ?? (() => {})}
@@ -254,67 +346,84 @@ export function MyWorkToolbar({
             open={displayOpen}
             onOpenChange={onDisplayOpenChange}
           />
-          {onOpenShortcuts && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              data-testid="my-work-shortcuts-button"
-              aria-label={t('shortcutsDialog.openButton')}
-              onClick={onOpenShortcuts}
-              className="font-mono text-xs text-muted-foreground hover:text-foreground max-md:min-h-11 max-md:min-w-11"
-            >
-              <span aria-hidden="true">?</span>
-            </Button>
-          )}
-          <MyWorkVyPlannerTrigger
-            slug={slug}
-            open={vyOpen}
-            onToggle={onToggleVy}
-            buttonRef={vyTriggerRef ?? fallbackVyTriggerRef}
-          />
-          {writer && onOpenShutdown && (
-            <Button
-              type="button"
-              variant="outline"
-              size="xs"
-              data-testid="my-work-shutdown-btn"
-              className="gap-1.5 max-md:min-h-11"
-              onClick={onOpenShutdown}
-            >
-              <ProjectIcon name="checklist" className="size-3.5" />
-              <span>{t('shutdown.button')}</span>
-            </Button>
-          )}
-          {writer && (
-            <>
-              <Button
-                type="button"
-                variant="outline"
-                size="xs"
-                data-testid="my-work-ics-feed-btn"
-                className="max-md:min-h-11"
-                onClick={onOpenFeedDialog}
+          {hasMoreMenuItems && (
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                render={
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    data-testid="my-work-more-menu-trigger"
+                    aria-label={t('moreMenu.buttonAria')}
+                    className="px-2 max-md:min-h-11 max-md:min-w-11"
+                  />
+                }
               >
-                {t('feed.button')}
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                size="xs"
-                data-testid="my-work-import-csv-btn"
-                className="max-md:min-h-11"
-                onClick={onOpenImportDialog}
+                <MoreDotsIcon />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent
+                align="end"
+                data-testid="my-work-more-menu"
+                className="w-auto min-w-52"
               >
-                {t('import.button')}
-              </Button>
-            </>
+                {!focusActive && onStartFocus && (
+                  <DropdownMenuItem
+                    data-testid="my-work-toolbar-focus-btn"
+                    onClick={onStartFocus}
+                  >
+                    <ProjectIcon name="clock" className="size-4" />
+                    <span>{t('moreMenu.startFocus')}</span>
+                  </DropdownMenuItem>
+                )}
+                {writer && onOpenShutdown && (
+                  <DropdownMenuItem
+                    data-testid="my-work-shutdown-btn"
+                    onClick={onOpenShutdown}
+                  >
+                    <ProjectIcon name="checklist" className="size-4" />
+                    <span>{t('shutdown.button')}</span>
+                  </DropdownMenuItem>
+                )}
+                {writer && (
+                  <>
+                    {(!focusActive && onStartFocus) || onOpenShutdown ? <DropdownMenuSeparator /> : null}
+                    <DropdownMenuItem data-testid="new-list-button" onClick={onCreateList}>
+                      <ProjectIcon name="plus" className="size-4" />
+                      <span>{t('newList')}</span>
+                    </DropdownMenuItem>
+                    <DropdownMenuItem data-testid="my-work-import-csv-btn" onClick={onOpenImportDialog}>
+                      <ProjectIcon name="upload" className="size-4" />
+                      <span>{t('import.button')}</span>
+                    </DropdownMenuItem>
+                    <DropdownMenuItem data-testid="my-work-ics-feed-btn" onClick={onOpenFeedDialog}>
+                      <ProjectIcon name="link" className="size-4" />
+                      <span>{t('feed.button')}</span>
+                    </DropdownMenuItem>
+                  </>
+                )}
+                {onOpenShortcuts && (
+                  <>
+                    {(writer || (!focusActive && onStartFocus)) && <DropdownMenuSeparator />}
+                    <DropdownMenuItem data-testid="my-work-shortcuts-button" onClick={onOpenShortcuts}>
+                      <span
+                        aria-hidden="true"
+                        className="inline-flex size-4 items-center justify-center font-mono text-xs font-semibold"
+                      >
+                        ?
+                      </span>
+                      <span>{t('shortcutsDialog.openButton')}</span>
+                    </DropdownMenuItem>
+                  </>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
           )}
         </div>
       </header>
 
       <div className="space-y-2" data-testid="my-work-workbar">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 lg:flex-nowrap">
           <Tabs
             value={view}
             onValueChange={(value) => onViewChange(value as MyWorkTab)}
@@ -339,49 +448,6 @@ export function MyWorkToolbar({
           </Tabs>
 
           <div className="flex flex-wrap items-center gap-1.5">
-            <div className="relative flex items-center">
-              <svg
-                viewBox="0 0 16 16"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth={1.5}
-                aria-hidden="true"
-                className="pointer-events-none absolute left-2.5 size-3.5 text-muted-foreground"
-              >
-                <circle cx="7" cy="7" r="4.5" />
-                <path d="M10.5 10.5L14 14" strokeLinecap="round" />
-              </svg>
-              <Input
-                ref={searchInputRef}
-                type="text"
-                value={searchQuery}
-                onChange={(e) => onSearchQueryChange(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Escape' && searchQuery) {
-                    e.preventDefault();
-                    onSearchQueryChange('');
-                  }
-                }}
-                placeholder={t('search.placeholder')}
-                aria-label={t('search.label')}
-                data-testid="my-work-search-input"
-                className="h-9 w-48 pr-7 pl-8 text-xs max-md:min-h-11 max-md:pr-11 sm:h-8 sm:w-52"
-              />
-              {searchQuery && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-xs"
-                  aria-label={t('search.clear')}
-                  data-testid="my-work-search-clear"
-                  onClick={() => onSearchQueryChange('')}
-                  className="absolute right-1 size-6 text-muted-foreground hover:text-foreground max-md:right-0 max-md:min-h-11 max-md:min-w-11"
-                >
-                  <ProjectIcon name="remove" className="size-3" />
-                </Button>
-              )}
-            </div>
-
             {view === 'calendar' && (
               <div className="flex flex-wrap items-center gap-1.5" data-testid="calendar-controls">
                 <div role="group" aria-label={t('viewCalendar')} className="inline-flex items-center gap-1">
@@ -440,18 +506,6 @@ export function MyWorkToolbar({
                     {t('calendar.next')}
                   </Button>
                 </div>
-                {writer && (
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="outline"
-                    onClick={onOpenFeedDialog}
-                    data-testid="calendar-ics-feed-btn"
-                    className="max-md:min-h-11"
-                  >
-                    {t('feed.shortButton')}
-                  </Button>
-                )}
               </div>
             )}
 
@@ -482,213 +536,128 @@ export function MyWorkToolbar({
               </div>
             )}
 
-            <Label htmlFor="my-work-priority-filter" className="sr-only">
-              {t('priorityFilter')}
-            </Label>
-            <NativeSelect
-              id="my-work-priority-filter"
-              aria-label={t('priorityFilter')}
-              data-testid="my-work-priority-filter"
-              value={priorityFilter === null ? '' : String(priorityFilter)}
-              onChange={(e) => onPriorityFilterChange(e.target.value ? (Number(e.target.value) as TodoPriority) : null)}
-              className="h-9 w-32 text-xs max-md:min-h-11 sm:h-8"
-            >
-              <NativeSelectOption value="">{t('allPriorities')}</NativeSelectOption>
-              {TODO_PRIORITIES.map((p) => (
-                <NativeSelectOption key={p} value={String(p)}>
-                  {t(`priorities.p${p}`)}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
-
-            {view === 'open' && (
-              <>
-                <Label htmlFor="my-work-sort" className="sr-only">
-                  {t('sortLabel')}
-                </Label>
-                <NativeSelect
-                  id="my-work-sort"
-                  aria-label={t('sortLabel')}
-                  data-testid="my-work-sort"
-                  value={sortMode}
-                  onChange={(e) => onSortModeChange(e.target.value as MyWorkSortBy)}
-                  className="h-9 w-36 text-xs max-md:min-h-11 sm:h-8"
-                >
-                  <NativeSelectOption value="manual">{t('sortManual')}</NativeSelectOption>
-                  <NativeSelectOption value="priority">{t('sortPriority')}</NativeSelectOption>
-                  <NativeSelectOption value="due_date">{t('display.sortByOptions.due_date')}</NativeSelectOption>
-                  <NativeSelectOption value="deadline">{t('display.sortByOptions.deadline')}</NativeSelectOption>
-                  <NativeSelectOption value="title">{t('display.sortByOptions.title')}</NativeSelectOption>
-                </NativeSelect>
-              </>
-            )}
-
-            {needsWork && effectiveListFilter === 'all' && projectsActive && projectOptions.length > 0 && (
-              <div className="flex min-w-40 items-center gap-1.5">
-                <Label htmlFor="my-work-project-filter" className="sr-only">
-                  {t('projectFilter')}
-                </Label>
-                <NativeSelect
-                  id="my-work-project-filter"
-                  aria-label={t('projectFilter')}
-                  data-testid="my-work-project-filter"
-                  value={effectiveProjectFilter}
-                  onChange={(e) => onProjectFilterChange(e.target.value)}
-                  className="h-9 w-full text-xs max-md:min-h-11 sm:h-8"
-                >
-                  <NativeSelectOption value="">{t('allProjects')}</NativeSelectOption>
-                  {projectOptions.map((project) => (
-                    <NativeSelectOption key={project.id} value={project.id}>
-                      {project.name}
-                    </NativeSelectOption>
-                  ))}
-                  <NativeSelectOption value="none">{t('noProject')}</NativeSelectOption>
-                </NativeSelect>
-              </div>
-            )}
-
-            {hasFilters && (
-              <Button
-                type="button"
-                size="xs"
-                variant="ghost"
-                data-testid="clear-filters-button"
-                onClick={onClearFilters}
-                className="h-9 px-2 text-xs max-md:min-h-11 sm:h-8"
+            <div className="relative flex items-center">
+              <svg
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth={1.5}
+                aria-hidden="true"
+                className="pointer-events-none absolute left-2.5 size-3.5 text-muted-foreground"
               >
-                {t('clearFilters')}
-              </Button>
-            )}
+                <circle cx="7" cy="7" r="4.5" />
+                <path d="M10.5 10.5L14 14" strokeLinecap="round" />
+              </svg>
+              <Input
+                ref={searchInputRef}
+                type="text"
+                value={searchQuery}
+                onChange={(e) => onSearchQueryChange(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape' && searchQuery) {
+                    e.preventDefault();
+                    onSearchQueryChange('');
+                  }
+                }}
+                placeholder={t('search.placeholder')}
+                aria-label={t('search.label')}
+                data-testid="my-work-search-input"
+                className="h-9 w-44 pr-7 pl-8 text-xs max-md:min-h-11 max-md:pr-11 sm:h-8 sm:w-48 lg:w-52"
+              />
+              {searchQuery && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label={t('search.clear')}
+                  data-testid="my-work-search-clear"
+                  onClick={() => onSearchQueryChange('')}
+                  className="absolute right-1 size-6 text-muted-foreground hover:text-foreground max-md:right-0 max-md:min-h-11 max-md:min-w-11"
+                >
+                  <ProjectIcon name="remove" className="size-3" />
+                </Button>
+              )}
+            </div>
+
+            <MyWorkFiltersPopover
+              priorityFilter={priorityFilter}
+              onPriorityFilterChange={onPriorityFilterChange}
+              showProjectFilter={showProjectFilter}
+              projectOptions={projectOptions}
+              effectiveProjectFilter={effectiveProjectFilter}
+              onProjectFilterChange={onProjectFilterChange}
+              tagChips={tagChips}
+              tagFilter={tagFilter}
+              onToggleTagFilter={onToggleTagFilter}
+              onClearTagFilter={onClearTagFilter}
+              showSmartFilters={needsWork}
+              savedSmartFilters={savedSmartFilters}
+              activeSmartFilter={activeSmartFilter}
+              onSelectSmartFilter={onSelectSmartFilter}
+              writer={writer}
+              smartFilterPending={smartFilterPending}
+              onOpenCreateSmartFilter={onOpenCreateSmartFilter}
+              onOpenEditSmartFilter={onOpenEditSmartFilter}
+              onTogglePinSmartFilter={onTogglePinSmartFilter}
+              onClearFilters={onClearFilters}
+            />
           </div>
         </div>
 
-        <div
-          data-testid="my-work-lists-sidebar"
-          className="flex items-center gap-1.5 overflow-x-auto border-b border-border pb-2"
-        >
-          <nav className="flex shrink-0 items-center gap-1" aria-label={t('listsTitle')}>
-            <Button
-              type="button"
-              variant={effectiveListFilter === 'all' ? 'secondary' : 'ghost'}
-              size="xs"
-              data-testid="list-nav-all"
-              aria-current={effectiveListFilter === 'all' ? 'page' : undefined}
-              onClick={() => onSelectListFilter('all')}
-              className="shrink-0 rounded-full px-2.5 max-md:min-h-11"
-            >
-              <span className="truncate">{t('listAll')}</span>
-            </Button>
-            <Button
-              type="button"
-              variant={effectiveListFilter === 'inbox' ? 'secondary' : 'ghost'}
-              size="xs"
-              data-testid="list-nav-inbox"
-              aria-current={effectiveListFilter === 'inbox' ? 'page' : undefined}
-              onClick={() => onSelectListFilter('inbox')}
-              className="shrink-0 gap-1.5 rounded-full px-2.5 max-md:min-h-11"
-            >
-              <span className="truncate">{t('listInbox')}</span>
-              {inboxCount !== undefined && (
-                <span className="text-xs tabular-nums text-subtle-foreground">{inboxCount}</span>
-              )}
-            </Button>
-            {personalLists.map((item) => (
-              <div key={item.id} className="inline-flex shrink-0 items-center gap-0.5">
-                <Button
-                  type="button"
-                  variant={effectiveListFilter === item.id ? 'secondary' : 'ghost'}
-                  size="xs"
-                  data-testid="list-nav-item"
-                  aria-current={effectiveListFilter === item.id ? 'page' : undefined}
-                  onClick={() => onSelectListFilter(item.id)}
-                  className="gap-1.5 rounded-full px-2.5 max-md:min-h-11"
-                >
-                  <span
-                    className={cn('size-2 shrink-0 rounded-full', MY_WORK_LIST_COLOR_DOT[item.color ?? 'slate'])}
-                    aria-hidden="true"
-                  />
-                  <span className="max-w-36 truncate">{item.name}</span>
-                  <span className="text-xs tabular-nums text-subtle-foreground">{item.openCount}</span>
-                </Button>
-                <Button
-                  type="button"
-                  size="icon-xs"
-                  variant="ghost"
-                  data-testid="list-edit-button"
-                  aria-label={`${t('editList')}: ${item.name}`}
-                  onClick={() => onEditList(item)}
-                  className="max-md:min-h-11 max-md:min-w-11"
-                >
-                  <ProjectIcon name="edit" className="size-3.5" />
-                </Button>
-              </div>
-            ))}
-          </nav>
-          <Button
-            type="button"
-            size="xs"
-            variant="outline"
-            data-testid="new-list-button"
-            onClick={onCreateList}
-            className="ml-auto shrink-0 gap-1 rounded-full max-md:min-h-11"
-          >
-            <ProjectIcon name="plus" className="size-3.5" />
-            {t('newList')}
-          </Button>
-        </div>
+        <MyWorkActiveFilterChips
+          priorityFilter={priorityFilter}
+          onClearPriorityFilter={() => onPriorityFilterChange(null)}
+          effectiveProjectFilter={effectiveProjectFilter}
+          projectOptions={projectOptions}
+          onClearProjectFilter={() => onProjectFilterChange('')}
+          tagFilter={tagFilter}
+          onClearTagFilter={onClearTagFilter}
+          activeSmartFilter={needsWork ? activeSmartFilter : null}
+          savedSmartFilters={savedSmartFilters}
+          onClearSmartFilter={onSelectSmartFilter ? () => onSelectSmartFilter(null) : undefined}
+          hasAnyFilter={hasFilters}
+          onClearFilters={onClearFilters}
+        />
 
-        {activeList && (
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-2" data-testid="selected-list-header">
-            <div className="flex min-w-0 items-center gap-2">
-              <span
-                className={cn('size-2.5 shrink-0 rounded-full', MY_WORK_LIST_COLOR_DOT[activeList.color ?? 'slate'])}
-                aria-hidden="true"
-              />
-              <h2 className="truncate text-sm font-medium text-foreground">{activeList.name}</h2>
-            </div>
+        <div
+          data-testid="my-work-mobile-list-bar"
+          className="flex items-center gap-2 border-t border-border/60 pt-2 md:hidden"
+        >
+          <Label htmlFor="my-work-mobile-list-select" className="sr-only">
+            {t('listsTitle')}
+          </Label>
+          <NativeSelect
+            id="my-work-mobile-list-select"
+            data-testid="my-work-mobile-list-select"
+            aria-label={t('listsTitle')}
+            value={effectiveListFilter}
+            onChange={(e) => onSelectListFilter(e.target.value)}
+            className="min-w-0 flex-1 text-xs [&>select]:min-h-11"
+          >
+            <NativeSelectOption value="all">{t('listAll')}</NativeSelectOption>
+            <NativeSelectOption value="inbox">
+              {inboxCount !== undefined ? `${t('listInbox')} (${inboxCount})` : t('listInbox')}
+            </NativeSelectOption>
+            {personalLists.map((item) => (
+              <NativeSelectOption key={item.id} value={item.id}>
+                {`${item.name} (${item.openCount})`}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+          {writer && (
             <Button
               type="button"
               size="xs"
               variant="outline"
-              data-testid="edit-selected-list-button"
-              onClick={() => onEditList(activeList)}
-              className="gap-1 max-md:min-h-11"
+              data-testid="my-work-mobile-new-list-btn"
+              onClick={onCreateList}
+              className="min-h-11 shrink-0 gap-1 px-2.5"
             >
-              <ProjectIcon name="edit" className="size-3.5" />
-              {t('editList')}
+              <ProjectIcon name="plus" className="size-3.5" />
+              <span>{t('newList')}</span>
             </Button>
-          </div>
-        )}
-
-        {tagChips.length > 0 && (
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5" data-testid="my-work-tag-bar">
-            {tagChips.map(({ tag, count }) => (
-              <Button
-                key={tag}
-                type="button"
-                size="xs"
-                variant={tagFilter === tag ? 'secondary' : 'outline'}
-                data-testid={`tag-filter-${tag}`}
-                aria-pressed={tagFilter === tag}
-                onClick={() => onToggleTagFilter(tag)}
-                className="h-auto shrink-0 rounded-full px-2.5 py-0.5 text-xs max-md:min-h-11"
-              >
-                #{tag} ({count})
-              </Button>
-            ))}
-            {tagFilter && (
-              <Button
-                type="button"
-                size="xs"
-                variant="ghost"
-                onClick={onClearTagFilter}
-                className="h-auto shrink-0 px-2 py-0.5 text-xs max-md:min-h-11"
-              >
-                {t('clearTagFilter', { tag: tagFilter })}
-              </Button>
-            )}
-          </div>
-        )}
+          )}
+        </div>
       </div>
     </div>
   );

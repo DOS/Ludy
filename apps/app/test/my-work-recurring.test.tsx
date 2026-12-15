@@ -61,6 +61,7 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
 });
 
 const { MyWorkPage, TodoRecurrenceBadge, TodoRecurrenceField } = await import('../src/routes/my-work.tsx');
+const { MyWorkInlineDueMenu } = await import('../src/components/my-work/my-work-inline-popovers.tsx');
 const { browserTimeZone } = await import('../src/lib/my-work.ts');
 const { orpc } = await import('../src/lib/api.ts');
 
@@ -201,7 +202,7 @@ describe('My work recurring & overdue SSR UI (#3557)', () => {
     expect(enCustom).toContain('Repeat');
   });
 
-  it('renders Sap toi tab, recurrence badge, 1-click overdue reschedule buttons and bulk overdue action bar', () => {
+  it('renders Sap toi tab, recurrence badge, group overdue reschedule popover and inline due quick-picker without redundant bars', () => {
     const workData: MyWork = {
       todos: [
         makeTodo({
@@ -227,26 +228,61 @@ describe('My work recurring & overdue SSR UI (#3557)', () => {
     expect(viHtml).toContain('Sắp tới');
     expect(viHtml).toContain('data-testid="todo-recurrence-badge"');
     expect(viHtml).toContain('Cuối tháng');
-    expect(viHtml).toContain('data-testid="overdue-bulk-bar"');
-    expect(viHtml).toContain('Đổi lịch việc quá hạn');
-    expect(viHtml).toContain('data-testid="todo-reschedule-tomorrow"');
-    expect(viHtml).toContain('Ngày mai');
-    expect(viHtml).toContain('Đầu tuần sau');
-    expect(viHtml).toContain('Chọn ngày');
+    expect(viHtml).toContain('data-testid="overdue-reschedule-popover-trigger"');
+    expect(viHtml).toContain('data-testid="todo-inline-due-trigger"');
+    expect(viHtml).not.toContain('data-testid="overdue-bulk-bar"');
+    expect(viHtml).not.toContain('data-testid="todo-overdue-actions"');
 
     const enHtml = wrap('en', <MyWorkPage />);
     expect(enHtml).toContain('Upcoming');
-    expect(enHtml).toContain('Reschedule overdue');
-    expect(enHtml).toContain('Next Monday');
+    expect(enHtml).toContain('Reschedule');
     expect(enHtml).toContain('End of month');
 
-    // A to-do due today whose due time already passed (group: 'today', overdue: true) still shows the bulk overdue bar.
+    const dueMenuVi = wrap(
+      'vi',
+      <MyWorkInlineDueMenu
+        todoTitle="Gửi báo cáo thuế"
+        dueOn="2026-10-01"
+        today="2026-11-17"
+        tomorrow="2026-11-18"
+        thisWeekend="2026-11-21"
+        nextMonday="2026-11-23"
+        locale="vi"
+        pending={false}
+        onSelectDueOn={() => {}}
+        onClose={() => {}}
+      />,
+    );
+    expect(dueMenuVi).toContain('data-testid="todo-inline-due-tomorrow"');
+    expect(dueMenuVi).toContain('Ngày mai');
+    expect(dueMenuVi).toContain('data-testid="todo-inline-due-next-monday"');
+
+    const dueMenuEn = wrap(
+      'en',
+      <MyWorkInlineDueMenu
+        todoTitle="Send tax filing"
+        dueOn="2026-10-01"
+        today="2026-11-17"
+        tomorrow="2026-11-18"
+        thisWeekend="2026-11-21"
+        nextMonday="2026-11-23"
+        locale="en"
+        pending={false}
+        onSelectDueOn={() => {}}
+        onClose={() => {}}
+      />,
+    );
+    expect(dueMenuEn).toContain('Tomorrow');
+    expect(dueMenuEn).toContain('Next Monday');
+
+    // A to-do due today whose due time already passed still surfaces inline due popover trigger without redundant per-row overdue buttons.
     testState.client.setQueryData(q.queryKey, {
       ...workData,
       todos: [makeTodo({ id: TODO_2, title: 'Trễ giờ hôm nay', dueOn: '2026-11-17', dueTime: '09:00', group: 'today', overdue: true })],
     });
     const todayLateHtml = wrap('vi', <MyWorkPage />);
-    expect(todayLateHtml).toContain('data-testid="overdue-bulk-bar"');
-    expect(todayLateHtml).toContain('data-testid="todo-overdue-actions"');
+    expect(todayLateHtml).toContain('data-testid="todo-inline-due-trigger"');
+    expect(todayLateHtml).not.toContain('data-testid="overdue-bulk-bar"');
+    expect(todayLateHtml).not.toContain('data-testid="todo-overdue-actions"');
   });
 });
