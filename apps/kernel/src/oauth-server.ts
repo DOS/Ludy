@@ -14,7 +14,7 @@
 //     as claims; the token is refused at the endpoint the moment the grant is no longer in good standing (ludy_kernel.mcp_grant_verify);
 //   - a code lives 60 seconds, a refresh token 30 days and rotates (a reused one destroys the grant's tokens), the authorization server's own
 //     session 15 minutes, an interaction 10 minutes;
-//   - the consent page is the SPA's, on this origin (OAUTH_SERVER=on refuses another APP_URL).
+//   - the consent page is the SPA's, strictly first-party on PUBLIC_URL (in split-origin HTTPS deployments where APP_URL is another origin, issuer, metadata, consent, and interaction cookies stay on PUBLIC_URL).
 import { sql } from 'kysely';
 import { createLocalJWKSet, exportJWK, importJWK, jwtVerify, type JSONWebKeySet, type JWK } from 'jose';
 import Provider, { errors, type Configuration } from 'oidc-provider';

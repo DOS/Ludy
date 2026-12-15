@@ -160,6 +160,8 @@ const PENDING_TABLES = new Set<string>([
   'ludy_analytics.metric_daily',
   'ludy_analytics.query_usage_daily',
   'ludy_analytics.saved_view',
+  // #9084 (step 0): reusable CRM-local quote item presets (org_id, apply_tenant_rls, REVOKE DELETE). Lands before its table.
+  'ludy_crm.quote_preset',
   // #8178 Step 0 -> Step 1 (Zalo ZNS order notices): ludy_crm.order_zns_template and ludy_crm.party_zns_consent graduated to active RLS checks.
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
@@ -478,6 +480,7 @@ const MEMBER_VY_UNREACHED = new Map<string, ReadonlyArray<'update' | 'delete'>>(
   ['ludy_crm.quote', ['update', 'delete']],
   ['ludy_crm.quote_line', ['update', 'delete']],
   ['ludy_crm.quote_link', ['update']],
+  ['ludy_crm.quote_preset', ['update']],
   ['ludy_crm.quote_setting', ['update', 'delete']],
   ['ludy_crm.sales_order', ['update']],
   ['ludy_finance.channel_order_line', ['update']],
@@ -2283,6 +2286,23 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         row: { org_id: o.id, id: randomUUID(), quote_id: quote, token_sha256: hex64(), expires_at: new Date(Date.now() + 86_400_000).toISOString(), created_by: o.owner },
       };
     },
+  },
+  // #9084 (step 0): reusable CRM-local quote item preset (name, description, unit, unit_price numeric(24,8), vat_rate, active; REVOKE DELETE, archived via active = false). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.quote_preset': {
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        name: `RLS quote preset ${tag()}`,
+        description: 'RLS quote preset line item',
+        unit: 'gói',
+        unit_price: '100000',
+        vat_rate: '10%',
+        active: 'true',
+        created_by: o.owner,
+      },
+    }),
+    update: { set: 'name = name' },
   },
   // The org's one row of quote settings (Q1): the days a quote stays valid, the VAT rate of a new line and the default terms. Tenant roles update those and who
   // set them (a column grant), so the update probes assign the days to themselves.
