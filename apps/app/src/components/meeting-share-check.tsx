@@ -63,6 +63,9 @@ export function ShareCheckBody({ status, answer, running, error, onRun }: ShareC
             {t('more', { count: String(read) })}
           </p>
         )}
+        <p className="text-xs text-muted-foreground" data-testid="share-check-not-checked">
+          {t('notChecked')}
+        </p>
       </div>
       <div className="flex flex-wrap items-center gap-2">
         <Button type="button" size="sm" variant="outline" className="min-h-11 sm:min-h-0" loading={running} disabled={running} onClick={onRun} data-testid="share-check-run">

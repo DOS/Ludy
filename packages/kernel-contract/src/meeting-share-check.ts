@@ -15,6 +15,8 @@ import { zId } from './schemas.ts';
 export const SHARE_CHECK_LINES_MAX = 80;
 export const SHARE_CHECK_LINE_CHARS = 300;
 export const SHARE_CHECK_FLAGS_MAX = 8;
+// The most lines kept out that a count says; a larger number is shown as this (a count that is never allowed to make an answer fail to parse).
+export const SHARE_CHECK_SKIPPED_MAX = 1000;
 export const SHARE_CHECK_ESTIMATE = { inputTokens: 2_000, outputTokens: 120 } as const;
 
 // The categories a line can be flagged with. The names are code's; the words the recorder reads are the labels of the screen (fixed text in the message catalogs), and the label names the line, never a judgment of a person.
@@ -33,7 +35,7 @@ export const zShareCheckStatus = z.strictObject({
   notReadyReason: z.enum(['not_published', 'empty', 'not_recorder']).nullable(),
   // How many lines Vy would read, and how many the contact rule keeps out (read them yourself), and whether the minutes were longer than Vy reads.
   lines: z.number().int().min(0).max(SHARE_CHECK_LINES_MAX),
-  skipped: z.number().int().min(0).max(1000),
+  skipped: z.number().int().min(0).max(SHARE_CHECK_SKIPPED_MAX),
   more: z.boolean(),
   // Whether the caller's own Vy may be asked now, and if not why. There is no code-built check: without AI the button is not shown.
   available: z.boolean(),
@@ -61,7 +63,7 @@ export const zShareCheckAnswer = z.strictObject({
   flags: z.array(zShareCheckFlag).max(SHARE_CHECK_FLAGS_MAX),
   // How many lines Vy read, how many the contact rule kept out, and whether the minutes were longer than Vy reads: the screen says so, so "nothing found" is never read as "all clear".
   checked: z.number().int().min(0).max(SHARE_CHECK_LINES_MAX),
-  skipped: z.number().int().min(0).max(1000),
+  skipped: z.number().int().min(0).max(SHARE_CHECK_SKIPPED_MAX),
   more: z.boolean(),
 });
 export type ShareCheckAnswer = z.infer<typeof zShareCheckAnswer>;
@@ -78,7 +80,7 @@ export const zShareCheckFacts = z.strictObject({
   meetingId: zId,
   language: z.enum(['vi', 'en']),
   lines: z.array(z.strictObject({ n: z.number().int().min(1).max(SHARE_CHECK_LINES_MAX), kind: zShareCheckKind, text: z.string().min(1).max(SHARE_CHECK_LINE_CHARS) })).max(SHARE_CHECK_LINES_MAX),
-  skipped: z.number().int().min(0).max(1000),
+  skipped: z.number().int().min(0).max(SHARE_CHECK_SKIPPED_MAX),
   more: z.boolean(),
 });
 export type ShareCheckFacts = z.infer<typeof zShareCheckFacts>;
@@ -92,32 +94,76 @@ export const zShareCheckStarted = z.strictObject({
 // The pure code both sides use
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------
 
-// A line on one line, no control or format character, cut at SHARE_CHECK_LINE_CHARS characters (an ellipsis when cut).
+// A line on one line, no control or format character, cut so that it is at most SHARE_CHECK_LINE_CHARS UTF-16 units long (the unit `z.string().max()` counts; an emoji is two), never between the two halves of a surrogate
+// pair, with an ellipsis when cut.
 export function shareCheckFlat(value: string): string {
   const flat = value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\s]+/gu, ' ').trim();
-  const chars = Array.from(flat);
-  return chars.length <= SHARE_CHECK_LINE_CHARS ? flat : `${chars.slice(0, SHARE_CHECK_LINE_CHARS - 1).join('').trimEnd()}…`;
+  if (flat.length <= SHARE_CHECK_LINE_CHARS) return flat;
+  let end = SHARE_CHECK_LINE_CHARS - 1;
+  const last = flat.charCodeAt(end - 1);
+  // A high surrogate at the end of the cut has lost its low half: leave it out.
+  if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+  return `${flat.slice(0, end).trimEnd()}\u2026`;
 }
 
-// The sentences of a summary: a line break or a sentence end followed by a space starts a new one. A scan, no pattern with a repeated class at its end.
-export function shareCheckSentences(summary: string): string[] {
+// The sentences of one paragraph, as written (not flattened, not cut): a sentence end followed by a space starts a new one. A scan, no pattern with a repeated class at its end.
+function rawSentencesOf(paragraph: string): string[] {
   const out: string[] = [];
-  for (const paragraph of summary.split(/\r?\n/u)) {
-    let start = 0;
-    for (let i = 0; i < paragraph.length; i += 1) {
-      const char = paragraph.charAt(i);
-      if ((char === '.' || char === '!' || char === '?') && /\s/u.test(paragraph.charAt(i + 1))) {
-        out.push(paragraph.slice(start, i + 1));
-        start = i + 1;
-      }
+  let start = 0;
+  for (let i = 0; i < paragraph.length; i += 1) {
+    const char = paragraph.charAt(i);
+    if ((char === '.' || char === '!' || char === '?') && /\s/u.test(paragraph.charAt(i + 1))) {
+      out.push(paragraph.slice(start, i + 1));
+      start = i + 1;
     }
-    out.push(paragraph.slice(start));
   }
-  return out.map(shareCheckFlat).filter((text) => text !== '');
+  out.push(paragraph.slice(start));
+  return out;
+}
+
+// The sentences of a summary: a line break or a sentence end followed by a space starts a new one.
+export function shareCheckSentences(summary: string): string[] {
+  return summary
+    .split(/\r?\n/u)
+    .flatMap(rawSentencesOf)
+    .map(shareCheckFlat)
+    .filter((text) => text !== '');
 }
 
 // The text as stored and as it would be sent (flattened, NFKC): a contact detail that only shows once the text is flattened is found before the line is given to the model.
 const holdsContact = (text: string): boolean => holdsContactDetail(text) || holdsContactDetail(text.normalize('NFKC'));
+
+// The text as stored and as it would be sent (flattened, NFKC), joined by a space and by nothing: a number split by a sentence end or a line break ("SĐT: 090. 1234567", "0901" then a new line "234567") shows
+// when the pieces are read together.
+const holdsContactJoined = (a: string, b: string): boolean => holdsContact(`${a} ${b}`) || holdsContact(`${a}${b}`);
+
+/**
+ * The summary sentences that may be given, and how many were kept out. A contact detail that a split hides is found before the split is cut or given: a sentence is kept out when it holds one, when it makes one with
+ * the sentence before it or after it (read together, with a space and with none), or when the paragraph it is in holds one as a whole (then every sentence of that paragraph goes). Each sentence is read as written,
+ * before the cut at SHARE_CHECK_LINE_CHARS. Pure.
+ */
+function summaryLines(summary: string): { texts: string[]; skipped: number } {
+  const sentences: Array<{ raw: string; paragraph: number }> = [];
+  const paragraphs = summary.split(/\r?\n/u);
+  paragraphs.forEach((paragraph, index) => {
+    for (const raw of rawSentencesOf(paragraph)) if (shareCheckFlat(raw) !== '') sentences.push({ raw, paragraph: index });
+  });
+  const heldByParagraph = new Set(paragraphs.flatMap((paragraph, index) => (holdsContact(paragraph) ? [index] : [])));
+  const texts: string[] = [];
+  let skipped = 0;
+  sentences.forEach((sentence, i) => {
+    const before = sentences[i - 1];
+    const after = sentences[i + 1];
+    const hidden =
+      holdsContact(sentence.raw) ||
+      heldByParagraph.has(sentence.paragraph) ||
+      (before !== undefined && holdsContactJoined(before.raw, sentence.raw)) ||
+      (after !== undefined && holdsContactJoined(sentence.raw, after.raw));
+    if (hidden) skipped += 1;
+    else texts.push(sentence.raw);
+  });
+  return { texts, skipped };
+}
 
 /**
  * The lines Vy is given from the published minutes, numbered from 1: the summary sentences, then the decisions, then the action item titles, each on one line. A line that holds a contact detail (a phone number, an
@@ -143,8 +189,10 @@ export function shareCheckLines(source: { summary: string; decisions: readonly s
       lines.push({ n: lines.length + 1, kind, text });
     }
   };
-  take('summary', shareCheckSentences(source.summary));
+  const summary = summaryLines(source.summary);
+  skipped += summary.skipped;
+  take('summary', summary.texts);
   take('decision', source.decisions);
   take('item', source.items);
-  return { lines, skipped, more };
+  return { lines, skipped: Math.min(skipped, SHARE_CHECK_SKIPPED_MAX), more };
 }

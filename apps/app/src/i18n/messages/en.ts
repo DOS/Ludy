@@ -13632,6 +13632,7 @@ export const en = {
       none: '{gm} did not see a line that needs another look. Read the minutes yourself before you share them.',
       failed: '{gm} could not check the minutes. Read them yourself before you share.',
       checkedNote: '{gm} read {checked} lines. This is a second pair of eyes, not a clearance.',
+      notChecked: 'The meeting title, the owners and the due dates of items are not checked; they still show on the public link and in the email.',
       line: 'Line {n}',
       kinds: {
         summary: 'Summary',

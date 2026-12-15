@@ -323,6 +323,24 @@ suite('share check of published minutes (#9049)', () => {
     }
   });
 
+  it('does not fail on a line full of emoji, and keeps a phone number split across sentences from the model', async () => {
+    const { meetingId } = await seedMeeting();
+    await sqlAdmin(`UPDATE ludy_meetings.meeting_result SET summary = $3, decisions = $4::jsonb WHERE org_id = $1 AND meeting_id = $2 AND stage = 'published'`, [
+      orgId,
+      meetingId,
+      `Họp về giá.\nSĐT anh Nam: 090. 1234567. Chốt kế hoạch.\nLiên hệ 0902\n345678`,
+      JSON.stringify(['😀'.repeat(200), 'Giữ lịch phát hành vào thứ sáu.']),
+    ]);
+    modelReply = JSON.stringify({ flags: [] });
+    const answer = await runMeetingShareCheck(deps(), orgId, asUser('recorder'), { meetingId });
+    expect(answer).toMatchObject({ state: 'checked', flags: [] });
+    const sent = lastPrompt?.user ?? '';
+    for (const secret of ['090. 1234567', '1234567', '0902', '345678', 'SĐT anh Nam', 'Liên hệ']) expect(sent, secret).not.toContain(secret);
+    // The summary paragraphs that hold a contact were kept out whole (the split phone, and the pair of lines): only "Họp về giá." of the summary was read, then the 2 decisions and 2 items.
+    expect(answer.checked).toBe(5);
+    expect(answer.skipped).toBeGreaterThanOrEqual(5);
+  });
+
   it('says "could not check" for an answer that breaks a rule, never "nothing found"', async () => {
     const { meetingId } = await seedMeeting();
     const failed = { state: 'failed', errorCode: 'SHARE_CHECK_UNPARSABLE', flags: [], checked: 5, skipped: 2, more: false };

@@ -13633,6 +13633,7 @@ export const vi = {
       none: '{gm} chưa thấy dòng nào cần xem lại. Bạn vẫn nên tự đọc lại biên bản trước khi chia sẻ.',
       failed: '{gm} chưa kiểm tra được. Hãy tự đọc lại biên bản trước khi chia sẻ.',
       checkedNote: '{gm} đã đọc {checked} dòng. Đây chỉ là một cặp mắt thứ hai, không phải lời xác nhận an toàn.',
+      notChecked: 'Tên cuộc họp, người phụ trách và hạn của việc không được kiểm tra; các thông tin này vẫn hiện trên liên kết công khai và trong thư.',
       line: 'Dòng {n}',
       kinds: {
         summary: 'Tóm tắt',

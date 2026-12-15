@@ -139,6 +139,25 @@ describe('writeShareCheck (#9049)', () => {
     expect(seen[0]?.user.match(/<\/subject-deadbeef01234567>/g)).toHaveLength(1);
   });
 
+  it('fits the lines to the size the subject is allowed after escaping, and says how many were read', async () => {
+    // Quotes and backslashes double when escaped: 80 lines of 300 characters are well over the cap once they are JSON.
+    const heavy: ShareCheckInputLine[] = Array.from({ length: 80 }, (_, i) => ({ n: i + 1, kind: 'item' as const, text: `"\\${'"\\'.repeat(148)}` + String(i % 10) }));
+    const { ports, seen } = fakeModel(answer([]));
+    const out = await writeShareCheck({ lines: heavy, language: 'vi' }, bindPorts(WHO, ports), { nonce: 'cafe0123cafe0123' });
+    expect(out.read).toBeLessThan(80);
+    expect(out.read).toBeGreaterThan(0);
+    // What was sent holds exactly the lines that were read, none cut in half.
+    const sent = JSON.parse(/<subject-cafe0123cafe0123>\n([\s\S]*?)\n<\/subject-cafe0123cafe0123>/.exec(seen[0]?.user ?? '')?.[1] ?? '{}') as { lines: Array<{ index: number }> };
+    expect(sent.lines).toHaveLength(out.read);
+    expect(sent.lines.at(-1)?.index).toBe(out.read);
+    // A flag can only name a line that was shown.
+    const { ports: beyond } = fakeModel(answer([{ index: out.read + 1, category: 'other' }]));
+    await expect(writeShareCheck({ lines: heavy, language: 'vi' }, bindPorts(WHO, beyond))).rejects.toBeInstanceOf(ShareCheckError);
+    // Lines that fit are all read.
+    const small = await writeShareCheck({ lines: LINES, language: 'vi' }, bindPorts(WHO, fakeModel(answer([])).ports));
+    expect(small.read).toBe(LINES.length);
+  });
+
   it('fails the whole answer when the model breaks a rule, so the caller says it could not check', async () => {
     const { ports } = fakeModel(answer([{ index: 9, category: 'other' }]));
     await expect(writeShareCheck({ lines: LINES, language: 'vi' }, bindPorts(WHO, ports))).rejects.toBeInstanceOf(ShareCheckError);

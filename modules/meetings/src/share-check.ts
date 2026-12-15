@@ -10,6 +10,7 @@
 import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import {
+  SHARE_CHECK_SKIPPED_MAX,
   shareCheckLines,
   zMeetingRef,
   zShareCheckFacts,
@@ -56,7 +57,7 @@ async function readPublished(ctx: CommandContext | QueryContext, meetingId: stri
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', meetingId)
     .executeTakeFirstOrThrow();
-  return { kind: 'ok', language: meeting.language === 'en' ? 'en' : 'vi', lines: built.lines, skipped: built.skipped + flagged, more: built.more };
+  return { kind: 'ok', language: meeting.language === 'en' ? 'en' : 'vi', lines: built.lines, skipped: Math.min(built.skipped + flagged, SHARE_CHECK_SKIPPED_MAX), more: built.more };
 }
 
 const notReady = (meetingId: string, reason: 'not_published' | 'empty' | 'not_recorder'): ShareCheckStatus =>

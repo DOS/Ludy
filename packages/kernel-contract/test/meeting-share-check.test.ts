@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The lines the check of published minutes reads (#9049): numbered from 1 (summary sentences, decisions, item titles), a line that holds a contact detail never given and counted, a cap with a `more` flag.
 import { describe, expect, it } from 'vitest';
-import { SHARE_CHECK_LINES_MAX, SHARE_CHECK_LINE_CHARS, shareCheckFlat, shareCheckLines, shareCheckSentences, zShareCheckAnswer } from '../src/meeting-share-check.ts';
+import { SHARE_CHECK_LINES_MAX, SHARE_CHECK_LINE_CHARS, SHARE_CHECK_SKIPPED_MAX, shareCheckFlat, shareCheckLines, shareCheckSentences, zShareCheckAnswer, zShareCheckFacts } from '../src/meeting-share-check.ts';
 
 describe('shareCheckSentences', () => {
   it('splits a summary at line breaks and sentence ends, and keeps a figure with a dot whole', () => {
@@ -47,6 +47,39 @@ describe('shareCheckLines', () => {
     expect(out.lines[0]?.text).not.toContain('\n');
     expect(Array.from(out.lines[0]?.text ?? '').length).toBe(SHARE_CHECK_LINE_CHARS);
     expect(shareCheckFlat('a​\tb')).toBe('a b');
+  });
+
+  it('keeps out a phone number that a sentence end or a line break splits, before the cut and the split hide it', () => {
+    const none = (summary: string) => shareCheckLines({ summary, decisions: [], items: [] });
+    // Split by a sentence end: each piece alone is no contact, the paragraph is.
+    expect(none('SĐT anh Nam: 090. 1234567.')).toEqual({ lines: [], skipped: 2, more: false });
+    // Split by a line break: the two paragraphs are no contact alone, read together they are.
+    expect(none('Liên hệ 0901\n234567')).toEqual({ lines: [], skipped: 2, more: false });
+    // A paragraph that holds one takes all its sentences with it; a clean paragraph beside it stays.
+    expect(none('Họp về giá. SĐT anh Nam: 090. 1234567. Chốt kế hoạch.')).toEqual({ lines: [], skipped: 4, more: false });
+    const mixed = none('Họp về giá.\nLiên hệ 0901\n234567\nChốt kế hoạch.');
+    expect(mixed.lines.map((l) => l.text)).toEqual(['Họp về giá.', 'Chốt kế hoạch.']);
+    expect(mixed.skipped).toBe(2);
+    // A decimal figure is no phone number.
+    expect(none('Họp về giá. Giảm 15.5 phần trăm!').lines).toHaveLength(2);
+  });
+
+  it('cuts a line by UTF-16 length without splitting a surrogate pair, so the answer always parses', () => {
+    const emoji = shareCheckFlat('😀'.repeat(200));
+    expect(emoji.length).toBeLessThanOrEqual(SHARE_CHECK_LINE_CHARS);
+    expect(/[\ud800-\udbff]$/u.test(emoji)).toBe(false);
+    // A pair that straddles the cut is left out whole.
+    const straddle = shareCheckFlat(`${'a'.repeat(SHARE_CHECK_LINE_CHARS - 2)}😀😀`);
+    expect(straddle.length).toBeLessThanOrEqual(SHARE_CHECK_LINE_CHARS);
+    expect(/[\ud800-\udbff]…$/u.test(straddle)).toBe(false);
+    const read = shareCheckLines({ summary: '😀'.repeat(300), decisions: ['😀'.repeat(200)], items: [] });
+    expect(zShareCheckFacts.safeParse({ meetingId: '0198a0b4-3c5d-7e6f-8a9b-0c1d2e3f4a5b', language: 'vi', lines: read.lines, skipped: read.skipped, more: read.more }).success).toBe(true);
+  });
+
+  it('never lets the count of lines kept out make an answer fail to parse', () => {
+    const out = shareCheckLines({ summary: '', decisions: Array.from({ length: SHARE_CHECK_SKIPPED_MAX + 100 }, (_, i) => `Gọi 0901234567 số ${i}`), items: [] });
+    expect(out.skipped).toBe(SHARE_CHECK_SKIPPED_MAX);
+    expect(out.lines).toEqual([]);
   });
 
   it('keeps at most the cap and says there were more', () => {

@@ -93,6 +93,9 @@ describe('ShareCheckBody (#9049)', () => {
     expect(html).toContain('data-testid="share-check-more"');
     expect(html).toContain('data-testid="share-check-run"');
     expect(html).toContain('data-testid="share-check-estimate"');
+    // What is not checked is said before the click: the meeting title, the owners and the due dates still show on the public link and in the email.
+    expect(html).toContain('data-testid="share-check-not-checked"');
+    expect(html).toContain('not checked');
     for (const absent of ['share-check-flags', 'share-check-none', 'share-check-failed']) expect(html).not.toContain(`data-testid="${absent}"`);
     expect(renderBody({ status: status({ skipped: 0, more: false }) })).not.toContain('data-testid="share-check-skipped"');
   });

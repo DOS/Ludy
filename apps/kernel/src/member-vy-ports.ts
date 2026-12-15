@@ -6195,6 +6195,8 @@ export async function runMeetingShareCheck(deps: MeetingBriefDeps, orgId: string
     }
 
     let flags: Array<{ n: number; kind: 'summary' | 'decision' | 'item'; text: string; category: ShareCheckAnswer['flags'][number]['category'] }>;
+    // How many of the lines Vy was really given: the subject is capped after escaping, so a line that did not fit was not read, and the answer says so (never `checked` of lines that were not shown).
+    let read = facts.lines.length;
     try {
       const bound = bindPorts({ orgId, memberUserId: actor.userId }, { model, memory: nothingToRemember, knowledge: noKnowledge });
       const result = await withDeadline(
@@ -6202,6 +6204,7 @@ export async function runMeetingShareCheck(deps: MeetingBriefDeps, orgId: string
         timeoutMs,
       );
       flags = result.flags;
+      read = result.read;
     } catch (error: unknown) {
       return await fail(shareCheckCodeOf(error));
     }
@@ -6213,18 +6216,18 @@ export async function runMeetingShareCheck(deps: MeetingBriefDeps, orgId: string
     try {
       stored = await deps.runtime.execute<{ stored: boolean; status: 'ready' | 'failed' }>(
         'kernel.member_vy.result.store',
-        { runId, outcome: { status: 'ready', body: JSON.stringify({ v: 1, lines: facts.lines.length, skipped: facts.skipped, flags: flags.length, byCategory }) } },
+        { runId, outcome: { status: 'ready', body: JSON.stringify({ v: 1, lines: read, skipped: facts.skipped, flags: flags.length, byCategory }) } },
         as,
       );
     } catch (error: unknown) {
-      if (error instanceof DomainError && error.code === 'VY_RUN_NOT_LIVE') return failedAnswer('AI_STOPPED', facts.lines.length);
+      if (error instanceof DomainError && error.code === 'VY_RUN_NOT_LIVE') return failedAnswer('AI_STOPPED', read);
       return await fail(shareCheckCodeOf(error));
     }
     if (stored.status === 'failed') {
       console.error('[meetings-share-check] run failed: AI_STOPPED');
-      return failedAnswer('AI_STOPPED', facts.lines.length);
+      return failedAnswer('AI_STOPPED', read);
     }
-    return { state: 'checked', errorCode: null, flags, checked: facts.lines.length, skipped: facts.skipped, more: facts.more };
+    return { state: 'checked', errorCode: null, flags, checked: read, skipped: facts.skipped, more: facts.more || read < facts.lines.length };
   } finally {
     ticket.release();
   }
