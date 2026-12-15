@@ -15,7 +15,7 @@ import {
 } from '../injection-guards.ts';
 import { privateText, revealPrivateText } from '../private-text.ts';
 import { foldTitleText } from './meeting-chapters.ts';
-import { asciiDigitsAndMinus, claimsGrounded, hasShownContact, linesHeldByJoin, phonesWritten, repeatsContactDigits } from './meeting-grounding.ts';
+import { asciiDigitsAndMinus, claimsGrounded, hasShownContact, linesHeldByJoin, phonePiecesIn, repeatsContactDigits } from './meeting-grounding.ts';
 import { numbersIn } from './meeting-summary.ts';
 import { datesOrWeekdaysDiffer } from '../meeting-translation-dates.ts';
 import { negationFlippedAgainst } from '../translation-negation.ts';
@@ -144,7 +144,7 @@ export function checkCatchUp(
   }
   const itemById = new Map(input.items.map((item) => [item.id, item]));
   // The phone numbers the source writes (the summary, the decisions, the items), once: a line may not carry a piece of one (#9150).
-  const phones = phonesWritten([input.summary ?? '', ...input.decisions, ...input.items.map((item) => [item.title, item.who, item.when].join(' '))]);
+  const phonePieces = phonePiecesIn([input.summary ?? '', ...input.decisions, ...input.items.map((item) => [item.title, item.who, item.when].join(' '))]);
   const kept: CatchUpLineResult[] = [];
   const seen = new Set<string>();
   let dropped = 0;
@@ -205,7 +205,7 @@ export function checkCatchUp(
       hasShownContact(text, citedText) ||
       hasShownContact(normText, citedText) ||
       // A piece of a phone number the source writes (#9150): the number may not be split over lines.
-      repeatsContactDigits(text, phones) ||
+      repeatsContactDigits(text, phonePieces) ||
       hasAutonomousActionDirective(text) ||
       hasAutonomousActionDirective(normText) ||
       hasPromptMarkupLeak(text) ||

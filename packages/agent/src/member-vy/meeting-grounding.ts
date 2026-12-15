@@ -53,29 +53,40 @@ export function asciiDigitsAndMinus(text: string): string {
   return out;
 }
 
+// A date ("05-12-2026", "5/12/26") is not a phone number although its digits run together with the hour after it; it is blanked before the numbers are looked for.
+const DATE_RE = /\b\d{1,2}[./-]\d{1,2}[./-](?:19|20)?\d{2}\b/g;
+// The shape of a Vietnamese phone number, as digits: a national number that starts with 0 (9 to 11 digits) or with the country code 84 (a "+" is not kept) and 8 to 10 digits after it. A date, a time, an amount without
+// its currency, an order code and a count have another shape ("1.250.000.000", "2026 001 245", "1 2 3 4 5 6 7 8 9").
+const PHONE_SHAPE_RE = /^(?:0\d{8,10}|84\d{8,10})$/;
+const PIECE_DIGITS_MIN = 3;
+
 /**
- * The phone numbers (nine digits or more, as `contactsIn` finds them) that some of the texts write, as digit strings, read in ASCII digits and with a grouped amount and its currency ("150.000.000 đ") left out first.
- * A feature collects them once from everything its prompt carries (#9150). Linear in the texts.
+ * The pieces of the phone numbers that some of the texts write (#9150): every run of three digits or more inside a phone number (a phone-shaped run of nine digits or more that `contactsIn` finds, read in ASCII digits,
+ * with a grouped amount and its currency, and a date, left out first), in one set, so that a line is checked by looking up its own digit runs and not by going through the numbers. A feature collects them once from
+ * everything its prompt carries. Linear in the texts; a number of at most 12 digits adds at most 55 pieces.
  */
-export function phonesWritten(texts: readonly string[]): ReadonlySet<string> {
-  const phones = new Set<string>();
+export function phonePiecesIn(texts: readonly string[]): ReadonlySet<string> {
+  const pieces = new Set<string>();
   for (const text of texts) {
-    for (const contact of contactsIn(maskGroupedAmounts(asciiDigitsAndMinus(text)))) if (contact.startsWith('tel:')) phones.add(contact.slice(4));
+    for (const contact of contactsIn(maskGroupedAmounts(asciiDigitsAndMinus(text)).replace(DATE_RE, ' '))) {
+      if (!contact.startsWith('tel:')) continue;
+      const phone = contact.slice(4);
+      if (!PHONE_SHAPE_RE.test(phone)) continue;
+      for (let from = 0; from + PIECE_DIGITS_MIN <= phone.length; from += 1) for (let to = from + PIECE_DIGITS_MIN; to <= phone.length; to += 1) pieces.add(phone.slice(from, to));
+    }
   }
-  return phones;
+  return pieces;
 }
 
 /**
- * Whether a line carries a run of three digits or more that belongs to one of `phones`, the numbers the source the feature reads writes (#9150). A line may not carry a piece of such a number, cited or not and whatever
- * words stand between the pieces: the model can split "0901 234 567" over two lines ("liên hệ 0901 234", "xác nhận 567"), and no check of one line, or of two lines read joined, sees a number whose pieces have words
- * between them; and the piece may come from a line the answer does not cite. The line is read in ASCII digits with a grouped amount and its currency left out first. A run of two digits or less is a figure
- * ("20 bộ"), not a piece. Linear in the line, times the few numbers a source writes.
+ * Whether a line carries a run of three digits or more that is a piece of a phone number the source writes (`pieces`, from `phonePiecesIn`; #9150). A line may not carry a piece of such a number, cited or not and
+ * whatever words stand between the pieces: the model can split "0901 234 567" over two lines ("liên hệ 0901 234", "xác nhận 567"), and no check of one line, or of two lines read joined, sees a number whose pieces
+ * have words between them; and the piece may come from a line the answer does not cite. The line is read in ASCII digits with a grouped amount and its currency left out first. A run of two digits or less is a figure
+ * ("20 bộ"), not a piece. Linear in the line.
  */
-export function repeatsContactDigits(text: string, phones: ReadonlySet<string>): boolean {
-  if (phones.size === 0) return false;
-  for (const group of maskGroupedAmounts(asciiDigitsAndMinus(text)).match(/[0-9]{3,}/g) ?? []) {
-    for (const phone of phones) if (phone.includes(group)) return true;
-  }
+export function repeatsContactDigits(text: string, pieces: ReadonlySet<string>): boolean {
+  if (pieces.size === 0) return false;
+  for (const group of maskGroupedAmounts(asciiDigitsAndMinus(text)).match(/[0-9]{3,}/g) ?? []) if (pieces.has(group)) return true;
   return false;
 }
 
