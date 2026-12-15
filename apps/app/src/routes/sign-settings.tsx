@@ -3,8 +3,17 @@
 //   1. CA digital signature settings (offline Sandbox PAdES for owners/admins, read-only status for members/viewers,
 //      and Vietnamese public CA providers gated behind #62 legal review).
 //   2. Member-private saved signature & initials profile (author-only RLS) and corporate/title PNG stamps.
-import { useMutation, useQuery } from '@tanstack/react-query';
-import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type FormEvent,
+  type ReactNode,
+} from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
@@ -1839,6 +1848,16 @@ function SettingsNavIcon({ kind }: { kind: 'branding' | 'reminders' | 'profiles'
   }
 }
 
+function usePassiveQueryData<T>(queryKey: readonly unknown[]): T | undefined {
+  const qc = useQueryClient();
+  const subscribe = useCallback(
+    (onStoreChange: () => void) => qc.getQueryCache().subscribe(() => onStoreChange()),
+    [qc],
+  );
+  const getSnapshot = useCallback(() => qc.getQueryData<T>(queryKey), [qc, queryKey]);
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
 export function SignSettingsPage() {
   const t = useTranslations('sign.ca');
   const tSettings = useTranslations('sign.settings');
@@ -1865,8 +1884,8 @@ export function SignSettingsPage() {
     setActiveTab('settings-branding');
   }, [slug]);
 
-  // Passive cache-only observers (enabled: false, 0 extra network requests) that subscribe to
-  // the already-mounted settings section queries so the top readiness bar stays live.
+  // Passive cache-only subscriptions (0 extra network requests, never registers a queryFn
+  // on the child queries) so the top readiness bar stays live when sections load or mutate.
   const brandingOrpc = (
     orpc as { sign?: { branding?: typeof orpc.sign.branding } } | undefined
   )?.sign?.branding;
@@ -1874,52 +1893,47 @@ export function SignSettingsPage() {
     orpc as { sign?: { reminderSettings?: typeof orpc.sign.reminderSettings } } | undefined
   )?.sign?.reminderSettings;
 
-  const memberSigCache = useQuery<{ items?: readonly { kind?: string }[] }>({
-    queryKey: ['sign', 'member_signature', 'list', slug],
-    queryFn: async () => ({ items: [] }),
-    enabled: false,
-  });
-  const stampsCache = useQuery<{ items?: readonly { status?: string }[] }>({
-    queryKey: ['sign', 'stamp', 'list', slug],
-    queryFn: async () => ({ items: [] }),
-    enabled: false,
-  });
-  const brandingCache = useQuery<{ configured?: boolean }>({
-    queryKey: brandingOrpc
-      ? brandingOrpc.get.queryOptions({ input: {} }).queryKey
-      : ['sign', 'branding', 'get', 'noop'],
-    queryFn: async () => ({ configured: false }),
-    enabled: false,
-  });
-  const depositCache = useQuery<{
-    profile?: { bankCode?: string | null; accountNumber?: string | null; vietqrFileId?: string | null } | null;
-  }>({
-    queryKey: ['sign', 'deposit-profile', slug],
-    queryFn: async () => ({ profile: null }),
-    enabled: false,
-  });
-  const playbookCache = useQuery<{ items?: readonly { active?: boolean }[] }>({
-    queryKey: ['sign', 'playbook-rules', slug],
-    queryFn: async () => ({ items: [] }),
-    enabled: false,
-  });
-  const reminderCache = useQuery<{ configured?: boolean }>({
-    queryKey: reminderOrpc
-      ? reminderOrpc.get.queryOptions({ input: {} }).queryKey
-      : ['sign', 'reminderSettings', 'get', 'noop'],
-    queryFn: async () => ({ configured: false }),
-    enabled: false,
-  });
-  const webhooksCache = useQuery<{ items?: readonly { enabled?: boolean }[] }>({
-    queryKey: ['sign', 'webhooks'],
-    queryFn: async () => ({ items: [] }),
-    enabled: false,
-  });
-  const apiKeysCache = useQuery<{ items?: readonly { revokedAt?: string | null }[] }>({
-    queryKey: ['sign', 'api-keys', slug],
-    queryFn: async () => ({ items: [] }),
-    enabled: false,
-  });
+  const memberSigKey = useMemo(() => ['sign', 'member_signature', 'list', slug] as const, [slug]);
+  const stampsKey = useMemo(() => ['sign', 'stamp', 'list', slug] as const, [slug]);
+  const brandingKey = useMemo(
+    () =>
+      brandingOrpc
+        ? brandingOrpc.get.queryOptions({ input: {} }).queryKey
+        : (['sign', 'branding', 'get', 'noop'] as const),
+    [brandingOrpc],
+  );
+  const depositKey = useMemo(() => ['sign', 'deposit-profile', slug] as const, [slug]);
+  const playbookKey = useMemo(() => ['sign', 'playbook-rules', slug] as const, [slug]);
+  const reminderKey = useMemo(
+    () =>
+      reminderOrpc
+        ? reminderOrpc.get.queryOptions({ input: {} }).queryKey
+        : (['sign', 'reminderSettings', 'get', 'noop'] as const),
+    [reminderOrpc],
+  );
+  const webhooksKey = useMemo(() => ['sign', 'webhooks'] as const, []);
+  const apiKeysKey = useMemo(() => ['sign', 'api-keys', slug] as const, [slug]);
+
+  const memberSigData = usePassiveQueryData<{ items?: readonly { kind?: string }[] }>(memberSigKey);
+  const stampsData = usePassiveQueryData<{ items?: readonly { status?: string }[] }>(stampsKey);
+  const brandingData = usePassiveQueryData<{ configured?: boolean }>(brandingKey);
+  const depositData = usePassiveQueryData<{
+    profile?: {
+      bankCode?: string | null;
+      accountNumber?: string | null;
+      vietqrFileId?: string | null;
+    } | null;
+  }>(depositKey);
+  const playbookData = usePassiveQueryData<{ items?: readonly { active?: boolean }[] }>(
+    playbookKey,
+  );
+  const reminderData = usePassiveQueryData<{ configured?: boolean }>(reminderKey);
+  const webhooksData = usePassiveQueryData<{ items?: readonly { enabled?: boolean }[] }>(
+    webhooksKey,
+  );
+  const apiKeysData = usePassiveQueryData<{ items?: readonly { revokedAt?: string | null }[] }>(
+    apiKeysKey,
+  );
 
   const invalidateCa = async () => {
     await queryClient.invalidateQueries({ queryKey: ['sign', 'ca-settings'] });
@@ -2013,35 +2027,33 @@ export function SignSettingsPage() {
   const readiness = useMemo(
     () =>
       buildSignSettingsReadiness({
-        hasPersonalSignature: (memberSigCache.data?.items ?? []).some(
+        hasPersonalSignature: (memberSigData?.items ?? []).some(
           (item) => item.kind === 'signature',
         ),
-        activeOrgStampCount: (stampsCache.data?.items ?? []).filter(
-          (stamp) => stamp.status === 'active',
-        ).length,
-        brandingConfigured: Boolean(brandingCache.data?.configured),
-        hasDepositProfile: Boolean(
-          depositCache.data?.profile?.bankCode ||
-            depositCache.data?.profile?.accountNumber ||
-            depositCache.data?.profile?.vietqrFileId,
-        ),
-        activePlaybookRuleCount: (playbookCache.data?.items ?? []).filter((rule) => rule.active)
+        activeOrgStampCount: (stampsData?.items ?? []).filter((stamp) => stamp.status === 'active')
           .length,
-        reminderSettingsConfigured: Boolean(reminderCache.data?.configured),
-        activeWebhookCount: (webhooksCache.data?.items ?? []).filter((wh) => wh.enabled).length,
-        activeApiKeyCount: (apiKeysCache.data?.items ?? []).filter((key) => key.revokedAt === null)
+        brandingConfigured: Boolean(brandingData?.configured),
+        hasDepositProfile: Boolean(
+          depositData?.profile?.bankCode ||
+            depositData?.profile?.accountNumber ||
+            depositData?.profile?.vietqrFileId,
+        ),
+        activePlaybookRuleCount: (playbookData?.items ?? []).filter((rule) => rule.active).length,
+        reminderSettingsConfigured: Boolean(reminderData?.configured),
+        activeWebhookCount: (webhooksData?.items ?? []).filter((wh) => wh.enabled).length,
+        activeApiKeyCount: (apiKeysData?.items ?? []).filter((key) => key.revokedAt === null)
           .length,
         availableTabKinds: navItems.map((item) => item.kind),
       }),
     [
-      memberSigCache.data,
-      stampsCache.data,
-      brandingCache.data,
-      depositCache.data,
-      playbookCache.data,
-      reminderCache.data,
-      webhooksCache.data,
-      apiKeysCache.data,
+      memberSigData,
+      stampsData,
+      brandingData,
+      depositData,
+      playbookData,
+      reminderData,
+      webhooksData,
+      apiKeysData,
       navItems,
     ],
   );
