@@ -34,6 +34,7 @@ const row = (n: number, over: Partial<OpenActionItemRow> = {}): OpenActionItemRo
   flags: [],
   clean: false,
   links: [],
+  isRecorder: false,
   ...over,
 });
 
