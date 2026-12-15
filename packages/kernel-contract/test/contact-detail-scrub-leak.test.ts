@@ -9,7 +9,7 @@ const keepsNoDigitsOf = (result: string): boolean => !/912|345|678|584/u.test(re
 
 describe('scrubContactDetails: a number behind a removed link, address or scheme word (#9140)', () => {
   it('holds each of the six inputs of the review, and keeps no run of three digits of the number', () => {
-    for (const text of ['https://zalo.me 912/345/678', 'zalo.me 912/345/678', 'a@b.vn 912/345/678', 'https://zalo.me 584/912/345/678', 'tel:viber 584/912/345/678', 'Tel:Zalo: 912/345/678']) {
+    for (const text of ['https://zalo.me 912/345/678', 'zalo.me 912/345/678', 'a@example.com 912/345/678', 'https://zalo.me 584/912/345/678', 'tel:viber 584/912/345/678', 'Tel:Zalo: 912/345/678']) {
       expect(holdsContactDetail(text), text).toBe(true);
       const result = scrubContactDetails(text, 200);
       expect(result, text).toBe('');
@@ -32,7 +32,7 @@ describe('scrubContactDetails: a number behind a removed link, address or scheme
     for (const text of [
       'https://zalo.me 912 345 678',
       'zalo.me 912 345 678',
-      'a@b.vn 0912 345 678',
+      'a@example.com 0912 345 678',
       'https://zalo.me 912-345-678',
       'zalo.me\n912/345/678',
       `zalo.me${ZWSP} 912/345/678`,
@@ -62,7 +62,7 @@ describe('scrubContactDetails: a number behind a removed link, address or scheme
   });
 
   it('stays linear on 200k characters of removed tokens in front of numbers', () => {
-    for (const unit of ['https://zalo.me 912/345/678 ', 'a@b.vn 912/345/678 ', 'tel:viber 584/912/345/678 ', 'https://zalo.me x ']) {
+    for (const unit of ['https://zalo.me 912/345/678 ', 'a@example.com 912/345/678 ', 'tel:viber 584/912/345/678 ', 'https://zalo.me x ']) {
       const text = unit.repeat(Math.ceil(200_000 / unit.length)).slice(0, 200_000);
       const started = Date.now();
       scrubContactDetails(text, 200);
