@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Mounted DOM tests for NoteKnowledgeQaPanel (#8459): org-switch stale response/error guard
 // and clearing stale result/error when reopening the dialog (while keeping initialResult on initial mount).
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, defaultScheduler, notifyManager } from '@tanstack/react-query';
 import { act, type ReactNode } from 'react';
 import { IntlProvider } from 'use-intl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -102,12 +102,32 @@ function makeResult(answer: string, noteId: string): NoteKnowledgeQaResult {
 describe('NoteKnowledgeQaPanel org-switch and reopen guards (#8459)', () => {
   const domHarness = createScopedDomHarness();
 
+  // Every client a test made, so teardown can drop their queries and mutations (#8937).
+  let clients: QueryClient[] = [];
+
   beforeEach(() => {
     testState.calls = [];
+    clients = [];
+    // TanStack Query batches subscriber notifications in a setTimeout(0). A notification queued by the last
+    // settle of a test would fire after the scoped DOM is gone, and react-dom's dev build reads window.event
+    // there: "window is not defined" as an unhandled error after every test passed (#8937). Run the batch in a
+    // microtask instead: it is done before the next macrotask, so before the act() that awaits one returns.
+    notifyManager.setScheduler(queueMicrotask);
   });
 
   afterEach(async () => {
+    // Let anything still pending settle while the scoped DOM exists, unmount the root inside act() (the harness
+    // does it), then drop what the clients hold: the clear runs with no subscriber left and no timer behind it.
+    await act(async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    });
     await domHarness.teardownScopedDom();
+    for (const client of clients) {
+      await client.cancelQueries();
+      client.clear();
+    }
+    clients = [];
+    notifyManager.setScheduler(defaultScheduler);
   });
 
   async function mountPanel(initialProps: {
@@ -124,6 +144,7 @@ describe('NoteKnowledgeQaPanel org-switch and reopen guards (#8459)', () => {
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
     });
+    clients.push(queryClient);
 
     const renderProps = async (props: typeof initialProps) => {
       await act(async () => {
