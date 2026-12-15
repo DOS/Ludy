@@ -265,6 +265,8 @@ export const AI_FEATURES = {
   'projects.tasks_from_note': 'projects',
   // Member-scoped Vy proposing project tasks from a note, meeting, or conversation (#2608, ADR-0049): one call over caller-readable source text and project members' active seats; nothing is created until explicit human confirmation.
   'projects.tasks_from_source': 'projects',
+  // Member-scoped Vy proposing an atomic project kickoff (project + milestones + tasks) from one note (#9089, Refs #9087, ADR-0049): falls back cleanly to deterministic outline parsing when AI is off/unavailable; nothing is created until explicit confirmation.
+  'projects.kickoff_from_note': 'projects',
   // Vy's transient weekly workload rebalance proposals (#2602, #5462, ADR-0061): zero tools, <<< >>> fenced titles, allowlisted IDs only; human clicks Apply.
   'projects.workload_rebalance_assist': 'projects',
   // Vy's transient sprint delivery analytics insights (#6487, ADR-0065 §D2): zero tools, <<< >>> fenced untrusted titles, deterministic checks, explicit human-confirmed Save as Note only.

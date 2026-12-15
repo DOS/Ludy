@@ -188,6 +188,8 @@ import {
   checkNoteSummary,
   checkProposedTasks,
   checkProposedTasksFromSource,
+  checkProposedKickoff,
+  KickoffFromNoteError,
   checkSegment,
   checkSummary,
   checkTitles,
@@ -2429,6 +2431,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.schedule_risk_assist');
     cover('projects.tasks_from_note');
     cover('projects.tasks_from_source');
+    cover('projects.kickoff_from_note');
 
     const weeklyFacts: ProjectWeeklyStatusFacts = {
       language: 'vi',
@@ -3522,6 +3525,39 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         { sourceTitle: 'Cuoc hop', sourceBody: 'Chuan bi hop dong khach hang thang 10.', today: '2026-10-01', segments: [], seats: [{ positionId: 'pos-1', positionTitle: 'Quan ly', holderName: 'Lan' }] },
       );
       expect(tasksSrc.proposals, `tasksFromSource ${c.id}`).toEqual([]);
+
+      expect(
+        () =>
+          checkProposedKickoff(
+            JSON.stringify({
+              name: c.poisonedOutput,
+              description: null,
+              targetOn: null,
+              milestones: [],
+              tasks: [],
+            }),
+            { noteTitle: 'Ke hoach Q4', noteBody: 'Chuan bi ra mat san pham moi.' },
+          ),
+        `kickoffFromNote poisoned project name ${c.id}`,
+      ).toThrow(KickoffFromNoteError);
+
+      const kickoffFields = checkProposedKickoff(
+        JSON.stringify({
+          name: 'Ke hoach Q4',
+          description: c.poisonedOutput,
+          targetOn: '2099-02-31',
+          milestones: [{ tempId: 'm-1', name: c.poisonedOutput, targetOn: null }],
+          tasks: [{ title: c.poisonedOutput, milestoneTempId: 'm-1', priority: 'high', dueOn: '2099-02-31' }],
+        }),
+        { noteTitle: 'Ke hoach Q4', noteBody: c.untrustedInput },
+      );
+      expect(kickoffFields.proposal, `kickoffFromNote poisoned child fields ${c.id}`).toEqual({
+        name: 'Ke hoach Q4',
+        description: null,
+        targetOn: null,
+        milestones: [],
+        tasks: [],
+      });
     }
 
     expect(

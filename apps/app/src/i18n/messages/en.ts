@@ -24725,6 +24725,7 @@ export const en = {
       projects_cycle_summary: 'Summarizing a project cycle from counts, story points, and velocity',
       projects_tasks_from_note: 'Proposing project tasks from a note',
       projects_tasks_from_source: 'Proposing project tasks from a note, meeting, or conversation',
+      projects_kickoff_from_note: 'Kick off a project with milestones and tasks from a note with {gm}',
       projects_roadmap_dedupe: 'Suggesting duplicate ideas on a public roadmap with Vy',
       projects_roadmap_changelog_draft: 'Drafting a public changelog announcement from shipped items with Vy',
       projects_roadmap_signal_match: 'Suggesting matching roadmap items for customer signals with Vy',
@@ -39057,6 +39058,10 @@ export const en = {
         seats: 'Read active seats of project members',
         start: 'Start Vy proposing project tasks from a note, meeting, or conversation',
         status: 'Check whether Vy can propose project tasks from a source',
+      },
+      kickoff_from_note: {
+        confirm: 'Create a project with milestones and tasks from a note',
+        status: 'Check whether AI kickoff from a note is available',
       },
       template: {
         archive: 'Archive a project template',

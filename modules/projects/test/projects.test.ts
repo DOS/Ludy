@@ -178,7 +178,7 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.nav).toEqual(MODULE_SCREENS.projects.nav);
   });
 
-  it('exports all 162 commands and 97 queries with consistent module prefix', () => {
+  it('exports all 163 commands and 98 queries with consistent module prefix', () => {
     expect(projectsCommands.map((c) => c.name).sort()).toEqual([
       'projects.attachment.set_portal_curated',
       'projects.automation.dispatch',
@@ -255,6 +255,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.issue_template.create',
       'projects.issue_template.delete',
       'projects.issue_template.update',
+      'projects.kickoff_from_note.confirm',
       'projects.label.create',
       'projects.label.delete',
       'projects.label.update',
@@ -396,6 +397,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.intake_form.list',
       'projects.issue.triage_suggest_source',
       'projects.issue_template.list',
+      'projects.kickoff_from_note.status',
       'projects.label.list',
       'projects.mcp.roadmap_demand_summary',
       'projects.mcp.roadmap_ideas',
@@ -498,6 +500,7 @@ describe('@ludy/mod-projects (#2591)', () => {
         command.name === 'projects.workload.rebalance' ||
         command.name.startsWith('projects.tasks_from_note.') ||
         command.name.startsWith('projects.tasks_from_source.') ||
+        command.name.startsWith('projects.kickoff_from_note.') ||
         command.name.startsWith('projects.weekly_status.')
       ) {
         expect(command.writes).toBeUndefined();

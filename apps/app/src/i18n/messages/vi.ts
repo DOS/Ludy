@@ -24728,6 +24728,7 @@ export const vi = {
       projects_cycle_summary: 'Tóm tắt chu kỳ dự án từ số liệu, điểm và tốc độ hoàn thành',
       projects_tasks_from_note: 'Đề xuất việc dự án từ ghi chú',
       projects_tasks_from_source: 'Đề xuất việc dự án từ ghi chú, cuộc họp hoặc hội thoại',
+      projects_kickoff_from_note: 'Khởi tạo dự án có cột mốc và công việc từ ghi chú bằng {gm}',
       projects_roadmap_dedupe: 'Gợi ý các ý tưởng có thể trùng lặp trên lộ trình công khai bằng Vy',
       projects_roadmap_changelog_draft: 'Soạn bản nháp nhật ký cập nhật công khai từ các mục đã hoàn thành bằng Vy',
       projects_roadmap_signal_match: 'Gợi ý mục lộ trình phù hợp cho tín hiệu nhu cầu khách hàng với Vy',
@@ -39061,6 +39062,10 @@ export const vi = {
         seats: 'Xem các vị trí đang hoạt động của thành viên dự án',
         start: 'Bắt đầu lượt Vy đề xuất việc dự án từ ghi chú, cuộc họp hoặc hội thoại',
         status: 'Kiểm tra trạng thái Vy đề xuất việc dự án từ nhiều nguồn',
+      },
+      kickoff_from_note: {
+        confirm: 'Khởi tạo dự án có cột mốc và công việc từ ghi chú',
+        status: 'Kiểm tra khả năng khởi tạo dự án từ ghi chú bằng AI',
       },
       template: {
         archive: 'Lưu trữ mẫu dự án',
