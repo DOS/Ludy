@@ -24,12 +24,21 @@ async function assertMinTouchHeight(locator: Locator, label: string, minHeight =
 
 async function auditSurface(page: Page, label: string, includeStructure = true): Promise<string[]> {
   const problems: string[] = [];
-  const widths = await page.evaluate(() => ({
-    page: document.documentElement.scrollWidth,
-    view: document.documentElement.clientWidth,
-  }));
+  const widths = await page.evaluate(() => {
+    const view = document.documentElement.clientWidth;
+    const culprits =
+      document.documentElement.scrollWidth > view
+        ? Array.from(document.querySelectorAll<HTMLElement>('*'))
+            .filter((el) => el.getBoundingClientRect().right > view + 0.5)
+            .slice(0, 5)
+            .map((el) => `${el.tagName.toLowerCase()}${el.dataset.testid ? `[${el.dataset.testid}]` : ''}(${Math.round(el.getBoundingClientRect().right)}px)`)
+        : [];
+    return { page: document.documentElement.scrollWidth, view, culprits };
+  });
   if (widths.page > widths.view) {
-    problems.push(`${label}: horizontal overflow (${widths.page}px > ${widths.view}px)`);
+    problems.push(
+      `${label}: horizontal overflow (${widths.page}px > ${widths.view}px)${widths.culprits.length > 0 ? ` [${widths.culprits.join(', ')}]` : ''}`,
+    );
   }
 
   const wcag = await new AxeBuilder({ page }).withTags(WCAG_TAGS).analyze();

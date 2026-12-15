@@ -26,15 +26,25 @@ const queryClientState = vi.hoisted(() => ({ current: null as unknown as QueryCl
 
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
-  queryClientState.current = new QC({ defaultOptions: { queries: { retry: false } } });
+  queryClientState.current = new QC({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
   const node = (path: string[]): unknown =>
     new Proxy(() => undefined, {
       get: (_t, prop: string) => {
         if (prop === 'queryOptions') {
-          return (args?: { input?: unknown }) => ({
-            queryKey: args && 'input' in args ? [...path, args.input] : path,
-            queryFn: () => Promise.reject(new Error('not fetched in unit test')),
-          });
+          return (args?: { input?: unknown }) => {
+            const queryKey = args && 'input' in args ? [...path, args.input] : path;
+            return {
+              queryKey,
+              queryFn: () => {
+                const cached = queryClientState.current.getQueryData(queryKey);
+                return cached !== undefined
+                  ? Promise.resolve(cached)
+                  : Promise.reject(new Error('not fetched in unit test'));
+              },
+            };
+          };
         }
         if (prop === 'mutationOptions') return () => ({ mutationFn: () => Promise.resolve({}) });
         if (prop === 'call') return () => Promise.resolve({});
@@ -338,6 +348,9 @@ describe('projects wave 17D slice 1 comms search & schedule UI (Refs #8340)', ()
     );
     queryClientState.current.setQueryData(['projects', 'comms', 'scheduled', 'list', { projectId: PROJECT_ID, limit: 50 }], {
       items: [scheduled],
+    });
+    queryClientState.current.setQueryData(['projects', 'comms', 'bookmarks', 'list', { projectId: PROJECT_ID, limit: 100 }], {
+      items: [],
     });
     queryClientState.current.setQueryData(['projects', 'comms', 'inbox', 'list', { filter: 'unread', limit: 50 }], {
       items: [],

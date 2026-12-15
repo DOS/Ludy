@@ -4119,11 +4119,11 @@ export function ProjectCommsInboxPanel({ orgSlug }: { orgSlug: string }) {
   const searchHits = debouncedSearch.length >= 2 ? (searchQuery.data?.hits ?? []) : [];
 
   return (
-    <section aria-label={t('comms.inboxHeading')} data-testid="projects-comms-inbox-panel" className="space-y-3">
+    <section aria-label={t('comms.inboxHeading')} data-testid="projects-comms-inbox-panel" className="min-w-0 space-y-3">
       {inboxMarkReadMutation.error && <ErrorText>{errorMessage(inboxMarkReadMutation.error)}</ErrorText>}
 
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div role="group" aria-label={t('comms.inboxFiltersLabel')} className="flex flex-wrap items-center gap-1.5">
+        <div role="group" aria-label={t('comms.inboxFiltersLabel')} className="flex min-w-0 flex-wrap items-center gap-1.5">
           {(['unread', 'mentioned', 'all'] as const).map((option) => (
             <button
               key={option}
@@ -4157,7 +4157,7 @@ export function ProjectCommsInboxPanel({ orgSlug }: { orgSlug: string }) {
           </button>
         </div>
 
-        <div className="flex w-full min-w-0 flex-1 items-center gap-1.5 sm:max-w-sm">
+        <div className="flex w-full min-w-0 items-center gap-1.5 sm:w-auto sm:flex-1 sm:max-w-sm">
           <Label htmlFor="comms-inbox-search" className="sr-only">
             {t('comms.searchLabel')}
           </Label>
@@ -4220,7 +4220,7 @@ export function ProjectCommsInboxPanel({ orgSlug }: { orgSlug: string }) {
                     data-testid={`comms-inbox-search-hit-${hit.messageId}`}
                     className="flex min-h-11 flex-col gap-1 px-2 py-3 transition-colors hover:bg-muted/30 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                   >
-                    <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                    <div className="flex min-w-0 items-center justify-between gap-2 text-xs text-muted-foreground">
                       <span className="min-w-0 truncate">
                         {hit.projectName} · #{hit.channelName} · {hit.authorName}
                       </span>
@@ -4231,8 +4231,8 @@ export function ProjectCommsInboxPanel({ orgSlug }: { orgSlug: string }) {
                         className="shrink-0"
                       />
                     </div>
-                    <p className="truncate text-sm font-semibold text-foreground">{hit.threadTitle}</p>
-                    <p className="line-clamp-1 truncate text-xs text-muted-foreground">{hit.excerpt}</p>
+                    <p className="min-w-0 truncate text-sm font-semibold text-foreground">{hit.threadTitle}</p>
+                    <p className="min-w-0 truncate text-xs text-muted-foreground">{hit.excerpt}</p>
                   </Link>
                 </li>
               );
@@ -4270,7 +4270,7 @@ export function ProjectCommsInboxPanel({ orgSlug }: { orgSlug: string }) {
                     data-testid={`comms-inbox-bookmark-${bm.messageId}`}
                     className="flex min-h-11 flex-col gap-1 px-2 py-3 transition-colors hover:bg-muted/30 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                   >
-                    <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                    <div className="flex min-w-0 items-center justify-between gap-2 text-xs text-muted-foreground">
                       <span className="min-w-0 truncate">
                         {bm.projectName} · #{bm.channelName} · {bm.authorName}
                       </span>
@@ -4281,8 +4281,8 @@ export function ProjectCommsInboxPanel({ orgSlug }: { orgSlug: string }) {
                         className="shrink-0"
                       />
                     </div>
-                    <p className="truncate text-sm font-semibold text-foreground">{bm.threadTitle}</p>
-                    <p className="line-clamp-1 truncate text-xs text-muted-foreground">{bm.body}</p>
+                    <p className="min-w-0 truncate text-sm font-semibold text-foreground">{bm.threadTitle}</p>
+                    <p className="min-w-0 truncate text-xs text-muted-foreground">{bm.body}</p>
                   </Link>
                 </li>
               );
@@ -4319,7 +4319,7 @@ export function ProjectCommsInboxPanel({ orgSlug }: { orgSlug: string }) {
             return (
               <li
                 key={item.threadId}
-                className="group flex flex-wrap items-center justify-between gap-2 px-2 py-3 transition-colors hover:bg-muted/30"
+                className="group flex flex-col gap-1.5 px-2 py-3 transition-colors hover:bg-muted/30 sm:flex-row sm:items-center sm:justify-between sm:gap-2"
               >
                 <Link
                   to="/$slug/projects/$id"
@@ -4332,9 +4332,9 @@ export function ProjectCommsInboxPanel({ orgSlug }: { orgSlug: string }) {
                     } as never
                   }
                   data-testid={`comms-inbox-item-${item.threadId}`}
-                  className="flex min-h-11 min-w-0 flex-1 flex-col justify-center gap-1 rounded-md focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                  className="flex min-h-11 w-full min-w-0 flex-col justify-center gap-1 rounded-md focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none sm:w-auto sm:flex-1"
                 >
-                  <div className="flex items-center gap-2">
+                  <div className="flex min-w-0 items-center gap-2">
                     {hasUnread && (
                       <>
                         <span
@@ -4347,7 +4347,7 @@ export function ProjectCommsInboxPanel({ orgSlug }: { orgSlug: string }) {
                     )}
                     <p
                       className={cn(
-                        'truncate text-sm',
+                        'min-w-0 truncate text-sm',
                         hasUnread ? 'font-semibold text-foreground' : 'font-medium text-foreground',
                       )}
                     >
@@ -4356,13 +4356,13 @@ export function ProjectCommsInboxPanel({ orgSlug }: { orgSlug: string }) {
                   </div>
                   <p
                     data-testid={`comms-inbox-snippet-${item.threadId}`}
-                    className="line-clamp-1 truncate text-xs text-muted-foreground"
+                    className="min-w-0 truncate text-xs text-muted-foreground"
                   >
                     {snippetText}
                   </p>
                 </Link>
 
-                <div className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground tabular-nums">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground tabular-nums sm:shrink-0 sm:justify-end">
                   <RelativeTimeText
                     iso={item.lastMessageAt}
                     relative={relativeLast}

@@ -60,10 +60,13 @@ vi.mock('../src/lib/api.ts', async () => {
     new Proxy(() => undefined, {
       get: (_t, prop: string) => {
         if (prop === 'queryOptions') {
-          return (args?: { input?: unknown }) => ({
-            queryKey: args && 'input' in args ? [...path, args.input] : path,
-            queryFn: () => Promise.resolve({}),
-          });
+          return (args?: { input?: unknown }) => {
+            const queryKey = args && 'input' in args ? [...path, args.input] : path;
+            return {
+              queryKey,
+              queryFn: () => Promise.resolve(testState.queryClient.getQueryData(queryKey) ?? {}),
+            };
+          };
         }
         if (prop === 'mutationOptions') {
           return (opts?: Record<string, unknown>) => {
