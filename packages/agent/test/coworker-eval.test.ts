@@ -487,6 +487,20 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    projectScheduleRiskAssist: async () => ({
+      output: {
+        summary: 'Du an co 1 cong viec qua han can dieu chinh han chot sang ngay lam viec tiep theo.',
+        suggestions: [
+          {
+            taskId: '01900000-0000-7000-8000-000000000941',
+            riskKind: 'overdue',
+            suggestedDue: '2026-12-16',
+            reason: 'Cong viec da qua han, de xuat doi sang ngay lam viec 2026-12-16 de kip moc Beta.',
+          },
+        ],
+      },
+      usage: zeroUsage,
+    }),
     projectCycleSummary: async () => ({
       output: {
         sentences: [

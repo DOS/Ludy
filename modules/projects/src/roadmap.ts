@@ -1749,6 +1749,16 @@ export async function loadProjectsAiMeta(trx: Trx, orgId: string): Promise<{ tod
   };
 }
 
+export const projectsAiMetaQuery = defineQuery({
+  name: 'projects.ai_meta',
+  input: z.strictObject({}),
+  access: READERS,
+  handler: async (ctx): Promise<{ todayVn: string; aiStopped: boolean; aiBudgetSpent: boolean }> => {
+    userOf(ctx.actor);
+    return loadProjectsAiMeta(ctx.trx, ctx.orgId);
+  },
+});
+
 export const roadmapAiDedupeSource = defineQuery({
   name: 'projects.roadmap.ai_dedupe_source',
   input: z.strictObject({ boardId: zId }),
@@ -1887,6 +1897,7 @@ export const roadmapAnnouncementFromEvent = defineQuery({
 });
 
 export const roadmapQueries = [
+  projectsAiMetaQuery,
   roadmapBoards,
   roadmapBoardGet,
   roadmapShippedMailData,

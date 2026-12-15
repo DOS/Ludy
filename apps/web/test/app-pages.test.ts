@@ -10,13 +10,15 @@ import sitemap from '../src/app/sitemap';
 import { accountingEn } from '../src/content/accounting-en';
 import { accountingVi } from '../src/content/accounting-vi';
 import type { AppPageCopy } from '../src/content/app-page';
+import { crmEn } from '../src/content/crm-en';
+import { crmVi } from '../src/content/crm-vi';
 import { en } from '../src/content/en';
-import { engageEn } from '../src/content/engage-en';
-import { engageVi } from '../src/content/engage-vi';
 import { esignEn } from '../src/content/esign-en';
 import { esignVi } from '../src/content/esign-vi';
 import { hrmEn } from '../src/content/hrm-en';
 import { hrmVi } from '../src/content/hrm-vi';
+import { marketingEn } from '../src/content/marketing-en';
+import { marketingVi } from '../src/content/marketing-vi';
 import type { PrivacyBlock, PrivacyCopy } from '../src/content/privacy';
 import { privacyEn } from '../src/content/privacy-en';
 import { privacyVi } from '../src/content/privacy-vi';
@@ -28,7 +30,8 @@ import { vi } from '../src/content/vi';
 const COPY: Record<AppPageKey, { vi: AppPageCopy; en: AppPageCopy }> = {
   teamwork: { vi: teamworkVi, en: teamworkEn },
   finance: { vi: accountingVi, en: accountingEn },
-  engage: { vi: engageVi, en: engageEn },
+  crm: { vi: crmVi, en: crmEn },
+  marketing: { vi: marketingVi, en: marketingEn },
   hr: { vi: hrmVi, en: hrmEn },
   sign: { vi: esignVi, en: esignEn },
 };
@@ -106,25 +109,25 @@ describe('app pages', () => {
         const text = JSON.stringify(COPY[key][lang]);
         expect(text, `${key} ${lang}`).not.toMatch(/[–—]/);
         expect(text.toLowerCase(), `${key} ${lang}`).not.toMatch(/siêu|đột phá|supercharge|revolution|game-chang|\bmiễn phí\b.*\bgói\b|\$\d/);
-        // Owner decision 2026-12-09 (#7748, ADR-0027) approved publishing Ludy Engage Ads VND/month pricing on /engage.
-        if (key !== 'engage') {
+        // Owner decision 2026-12-09 (#7748, ADR-0027) approved publishing Ads VND/month pricing on /marketing.
+        if (key !== 'marketing') {
           expect(text.toLowerCase(), `${key} ${lang}`).not.toMatch(/\d+\s?(?:₫|vnd)\s?\/\s?(?:tháng|month)/);
         }
       }
     }
   });
 
-  it('publishes transparent Ludy Engage Ads pricing in both languages as a pure Server Component (#7748)', () => {
-    expect(engageVi.pricing.cloud.tiers).toHaveLength(3);
-    expect(engageEn.pricing.cloud.tiers).toHaveLength(3);
-    expect(engageVi.pricing.cloud.items).toHaveLength(engageEn.pricing.cloud.items.length);
-    expect(engageVi.pricing.selfHost.items).toHaveLength(engageEn.pricing.selfHost.items.length);
-    expect(engageVi.pricing.selfHost.tag).toBe('AGPL-3.0');
-    expect(engageEn.pricing.selfHost.tag).toBe('AGPL-3.0');
+  it('publishes transparent Ludy Marketing Ads pricing in both languages as a pure Server Component (#7748)', () => {
+    expect(marketingVi.pricing.cloud.tiers).toHaveLength(3);
+    expect(marketingEn.pricing.cloud.tiers).toHaveLength(3);
+    expect(marketingVi.pricing.cloud.items).toHaveLength(marketingEn.pricing.cloud.items.length);
+    expect(marketingVi.pricing.selfHost.items).toHaveLength(marketingEn.pricing.selfHost.items.length);
+    expect(marketingVi.pricing.selfHost.tag).toBe('AGPL-3.0');
+    expect(marketingEn.pricing.selfHost.tag).toBe('AGPL-3.0');
 
     for (const [lang, pricing] of [
-      ['vi', engageVi.pricing],
-      ['en', engageEn.pricing],
+      ['vi', marketingVi.pricing],
+      ['en', marketingEn.pricing],
     ] as const) {
       const text = JSON.stringify(pricing);
       expect(text, `${lang} 0 VND`).toContain('0 VND');
@@ -134,7 +137,7 @@ describe('app pages', () => {
       expect(text, `${lang} pilot note`).toContain('DOS.Me');
     }
 
-    const pageSource = readFileSync(join(import.meta.dirname, '..', 'src', 'components', 'apps', 'engage-page.tsx'), 'utf8');
+    const pageSource = readFileSync(join(import.meta.dirname, '..', 'src', 'components', 'apps', 'marketing-page.tsx'), 'utf8');
     expect(pageSource).toContain('pricing={<EngagePricing copy={copy.pricing} />}');
 
     const pricingSource = readFileSync(join(import.meta.dirname, '..', 'src', 'components', 'apps', 'engage-pricing.tsx'), 'utf8');

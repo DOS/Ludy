@@ -12158,6 +12158,16 @@ export const vi = {
           default: 'Có lỗi xảy ra. Hãy thử lại.',
         },
       },
+      bulk: {
+        button: 'Tạo đồng loạt {count} việc khớp sẵn',
+        confirmTitle: 'Tạo {count} nhiệm vụ từ việc khớp sẵn?',
+        confirmDescription: 'Chỉ tạo {count} việc khớp sẵn 1 vị trí; bỏ qua việc có cờ, nhiều vị trí.',
+        confirmAction: 'Tạo {count} nhiệm vụ',
+        createdAll: 'Đã tạo {count} nhiệm vụ từ việc khớp sẵn.',
+        createdPartial: 'Đã tạo {created} nhiệm vụ, bỏ qua {skipped} việc đã thay đổi.',
+        createdStopped: 'Đã tạo {created} nhiệm vụ; đã dừng do lỗi.',
+        noneCreated: 'Chưa tạo được nhiệm vụ nào ({skipped} việc đã thay đổi).',
+      },
     },
     audioKeptUntil: 'Hạn lưu âm thanh: {date}',
     created: 'Đã tạo cuộc họp và lưu bản ghi đã mã hóa.',
@@ -23461,6 +23471,7 @@ export const vi = {
       projects_delivery_insights: 'Phân tích tiến độ, rủi ro và điểm nghẽn chu kỳ bằng Vy',
       projects_portal_status_draft: 'Soạn bản nháp cập nhật tiến độ cho cổng khách hàng bằng Vy',
       projects_portal_feedback_digest: 'Tổng hợp phản hồi và yêu cầu chỉnh sửa từ cổng khách hàng bằng {gm}',
+      projects_schedule_risk_assist: 'Phân tích rủi ro lịch trình và hạn chót dự án bằng {gm}',
       projects_automation_rule_draft: 'Soạn bản nháp quy tắc tự động hóa dự án từ mô tả tiếng Việt hoặc tiếng Anh bằng Vy',
       projects_automation_vy_suggest: 'Soạn gợi ý @Vy không tự ý ghi đè để người dùng duyệt trước khi áp dụng',
       projects_goal_checkin_draft: 'Soạn bản nháp cập nhật tiến độ mục tiêu hàng tuần bằng Vy',
@@ -37020,6 +37031,7 @@ export const vi = {
       },
       meeting_handoff: {
         state: 'Xem trạng thái đã lưu ghi chú và việc cá nhân từ cuộc họp',
+        action_item_todos: 'Xem việc cá nhân gắn với các việc từ cuộc họp',
       },
       private_counts: 'Đếm ghi chú riêng của từng thành viên',
       record: {
@@ -37140,6 +37152,7 @@ export const vi = {
         vy_suggest_source: 'Đọc ngữ cảnh công việc, trao đổi hoặc cổng khách hàng cho gợi ý @Vy',
       },
       board: 'Xem bảng và danh sách việc của dự án',
+      ai_meta: 'Kiểm tra công tắc dừng AI và ngân sách AI tháng cho Dự án',
       board_snapshots: 'Xem tóm tắt bảng và công việc của nhiều dự án',
       capacity: {
         upsert: 'Đặt định mức giờ và số việc hàng tuần cho thành viên',

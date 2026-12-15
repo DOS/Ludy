@@ -25,6 +25,15 @@ export const vi = {
     otherLangLabel: 'Xem bằng tiếng Anh',
     openMenu: 'Mở menu',
     closeMenu: 'Đóng menu',
+    viewAllProducts: 'Xem tất cả sản phẩm',
+    products: [
+      { key: 'teamwork' as const, name: 'Cộng tác', summary: 'Việc nhóm, ghi chú và bản ghi họp chung một nơi.', coworker: N.gm },
+      { key: 'finance' as const, name: 'Tài chính - Kế toán', summary: 'Hóa đơn, thu chi, sao kê và sổ sách TT133.', coworker: N.finance },
+      { key: 'crm' as const, name: 'CRM', summary: 'Hộp thư chung, bình luận MXH, phễu cơ hội và lịch hẹn.', coworker: N.sales },
+      { key: 'marketing' as const, name: 'Marketing', summary: 'Đăng bài đa kênh, quảng cáo, Email Marketing và báo cáo.', coworker: N.marketing },
+      { key: 'hr' as const, name: 'Nhân sự', summary: 'Hồ sơ nhân viên, hợp đồng, chấm công và bảng lương.', coworker: N.finance },
+      { key: 'sign' as const, name: 'Ký số', summary: 'Ký bộ PDF/.docx qua Zalo OA, QR và thu cọc VietQR.', coworker: N.gm },
+    ],
   },
   hero: {
     eyebrow: 'Dành cho doanh nghiệp nhỏ và vừa tại Việt Nam',
@@ -263,11 +272,18 @@ export const vi = {
         page: 'finance',
       },
       {
-        key: 'engage',
-        name: 'Ludy Engage',
-        body: 'Hộp thư đa kênh, CRM, lịch hẹn và lên lịch bài đăng trên một dòng chảy chung dữ liệu với kế toán.',
-        agent: `${N.sales}, ${N.marketing}`,
-        page: 'engage',
+        key: 'crm',
+        name: 'Ludy CRM',
+        body: `Hộp thư chung, bình luận mạng xã hội, hồ sơ khách hàng, phễu cơ hội và đặt lịch hẹn; ${N.sales} gợi ý trả lời và đồng bộ kế toán.`,
+        agent: N.sales,
+        page: 'crm',
+      },
+      {
+        key: 'marketing',
+        name: 'Ludy Marketing',
+        body: `Đăng bài đa kênh, theo dõi quảng cáo Meta/Google/TikTok, Email Marketing và báo cáo hiệu quả; ${N.marketing} soạn nháp, bạn duyệt.`,
+        agent: N.marketing,
+        page: 'marketing',
       },
       {
         key: 'hr',
@@ -310,13 +326,22 @@ export const vi = {
         taskDue: '16:00',
         stepDone: '1/3 bước',
       },
-      engage: {
+      crm: {
         channel: 'Zalo OA · Hộp thư chung',
         stage: 'Đặt lịch hẹn',
         customerName: 'Cửa hàng Hoa Mai',
         message: 'Chiều thứ Ba qua kho xem mẫu được không?',
         draftLabel: `${N.sales} gợi ý trả lời`,
         draftReply: 'Mời anh/chị chọn khung 14:00 hoặc 15:30 thứ Ba tại trang đặt lịch.',
+      },
+      marketing: {
+        header: 'Lịch đăng & Quảng cáo',
+        badge: '4 kênh',
+        postTitle: 'Vụ gặt ST25 mới: ưu đãi đại lý T11',
+        postMeta: 'Facebook, Instagram, TikTok, Zalo OA',
+        status: 'Chờ duyệt',
+        adsLabel: 'Chi tiêu Ads T10',
+        adsValue: '13,2 tr ₫ · +22% ROAS',
       },
       sign: {
         header: 'Hợp đồng cung cấp Gạo ST25',
@@ -564,14 +589,24 @@ export const vi = {
         },
       ],
     },
-    social: {
-      name: 'Ludy Engage',
-      body: 'Hộp thư chung, CRM (liên hệ, công ty, cơ hội, lịch hẹn), Marketing và Báo cáo trong một ứng dụng.',
+    crm: {
+      name: 'Ludy CRM',
+      body: 'Hộp thư chung, bình luận mạng xã hội, danh bạ liên hệ, công ty, phễu cơ hội và lịch hẹn dùng chung dữ liệu với kế toán.',
       points: [
-        'Hộp thư chung cho tin nhắn Zalo OA của khách hàng',
+        'Hộp thư chung cho tin nhắn Zalo OA và bình luận khách hàng trên một màn hình',
         'Danh bạ liên hệ và công ty dùng chung với Ludy Tài chính, bảng cơ hội và trang đặt lịch hẹn',
+      ],
+      people: [
+        { name: 'Chị Hoa', initials: 'H', agent: false },
+        { name: `${N.sales}`, initials: '', agent: true },
+      ],
+    },
+    marketing: {
+      name: 'Ludy Marketing',
+      body: 'Lên lịch bài đăng đa kênh, theo dõi quảng cáo, Email Marketing chuẩn đồng ý và báo cáo hiệu quả trong một ứng dụng.',
+      points: [
         'Lên lịch bài đăng đa kênh (Facebook, Instagram, TikTok, LinkedIn, Zalo OA) qua bước duyệt',
-        'Theo dõi quảng cáo Facebook, Instagram và báo cáo tổng hợp từng mảng',
+        'Theo dõi quảng cáo Meta, Google, TikTok, Email Marketing và báo cáo tổng hợp từng mảng',
       ],
       people: [
         { name: 'Anh Minh', initials: 'M', agent: false },
@@ -589,7 +624,7 @@ export const vi = {
         { label: 'T5 22/10', today: false, post: null },
       ],
     },
-    // The booking pieces the Ludy Engage page and the sales coworker's suggestion draw (the CRM group).
+    // The booking pieces the Ludy CRM page and the sales coworker's suggestion draw.
     sales: {
       calendar: {
         title: 'Lịch ngoài của Chị Hoa',
@@ -634,7 +669,7 @@ export const vi = {
         'Chuyển tệp Word (.docx) sang PDF A4 chuẩn dấu, ghép bộ 1-5 tài liệu và soạn nhanh từ 6 mẫu SME',
         'Đặt ô chữ ký, con dấu đỏ, ký nháy tất cả các trang, công thức tính VAT và rà điều khoản AI tùy chọn',
         'Gửi link Zalo OA, quét mã QR ký tại quầy bằng điện thoại, OTP email và gắn thương hiệu riêng',
-        'Nối từ báo giá Engage, biên bản họp, thu cọc VietQR sau ký và xuất gói kiểm toán',
+        'Nối từ báo giá CRM, biên bản họp, thu cọc VietQR sau ký và xuất gói kiểm toán',
       ],
       soonLabel: 'Sắp ra mắt',
       soon: 'Kết nối chữ ký số công cộng Việt Nam (VNPT SmartCA, Viettel MySign, MISA WeSign) và xác thực hợp đồng lao động điện tử',

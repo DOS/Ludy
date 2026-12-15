@@ -12158,6 +12158,16 @@ export const en = {
           default: 'Something went wrong. Try again.',
         },
       },
+      bulk: {
+        button: 'Create {count} ready tasks',
+        confirmTitle: 'Create {count} tasks from ready items?',
+        confirmDescription: 'Creates {count} clean single-seat tasks. Flagged or multi-seat items stay.',
+        confirmAction: 'Create {count} tasks',
+        createdAll: 'Created {count} tasks from ready items.',
+        createdPartial: 'Created {created}, skipped {skipped} changed items.',
+        createdStopped: 'Created {created} tasks; stopped on error.',
+        noneCreated: 'No tasks created ({skipped} changed).',
+      },
     },
     audioKeptUntil: 'Audio retention date: {date}',
     created: 'Meeting created and its recording stored encrypted.',
@@ -23458,6 +23468,7 @@ export const en = {
       projects_delivery_insights: 'Analyzing sprint delivery trends, risks, and retro notes with Vy',
       projects_portal_status_draft: 'Drafting a client portal status update with Vy',
       projects_portal_feedback_digest: 'Summarizing client portal feedback and revision requests with {gm}',
+      projects_schedule_risk_assist: 'Analyzing project schedule and deadline risks with {gm}',
       projects_automation_rule_draft: 'Drafting a project automation rule from natural language with Vy',
       projects_automation_vy_suggest: 'Drafting non-destructive @Vy task suggestions for human approval',
       projects_goal_checkin_draft: 'Drafting a weekly project goal check-in update with Vy',
@@ -37016,6 +37027,7 @@ export const en = {
       },
       meeting_handoff: {
         state: 'Read saved note and personal to-do handoff state for a meeting',
+        action_item_todos: 'Read saved personal to-dos linked to meeting action items',
       },
       private_counts: "Count each member's private notes",
       record: {
@@ -37136,6 +37148,7 @@ export const en = {
         vy_suggest_source: 'Read task, thread, or portal context for a non-destructive Vy suggestion',
       },
       board: 'Read a project board and task list',
+      ai_meta: 'Check AI kill switch and monthly budget availability for Projects',
       board_snapshots: 'Read batched project board column and task summaries',
       capacity: {
         upsert: 'Set weekly task and hour capacity for a member',
