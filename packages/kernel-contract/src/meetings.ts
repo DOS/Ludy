@@ -1811,6 +1811,7 @@ export const zSeriesOpenItem = z.strictObject({
   // True when the task now sits with a seat holder other than the person the item was parsed to (#7315): the drafted `who` is then not its owner any more, and the lines Vy is given leave the owner out.
   whoMoved: z.boolean().optional(),
   when: z.string(),
+  // The date spoken in the meeting, only while no task the caller can read decides the item's day; null once one does (its own `due` is the day, NULL when cleared), so briefItemDue reads one rule everywhere (#8887).
   whenDate: z.string().nullable(),
   // True when the item was accepted into a task; false is "chưa giao" (a suggestion nobody accepted).
   assigned: z.boolean(),

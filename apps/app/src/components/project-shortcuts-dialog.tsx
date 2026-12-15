@@ -66,6 +66,7 @@ export function ProjectShortcutsDialog({ open, onOpenChange }: ProjectShortcutsD
   const viewRows: ShortcutRow[] = [
     { keys: ['b'], label: t('shortcuts.switchBoard') },
     { keys: ['l'], label: t('shortcuts.switchList') },
+    { keys: ['t'], label: t('shortcuts.switchTable') },
     { keys: ['f'], label: t('shortcuts.toggleFilter') },
     { keys: ['d'], label: t('shortcuts.toggleDisplay') },
   ];
