@@ -388,7 +388,7 @@ vi.mock('@ludy/ui/components/sheet', () => {
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
   testState.queryClient = new QC({
-    defaultOptions: { queries: { retry: false, staleTime: 0 }, mutations: { retry: false } },
+    defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity }, mutations: { retry: false } },
   });
   const node = (path: string[]): unknown =>
     new Proxy(() => undefined, {
@@ -396,7 +396,7 @@ vi.mock('../src/lib/api.ts', async () => {
         if (prop === 'queryOptions') {
           return (args?: { input?: unknown }) => ({
             queryKey: [...path, args?.input ?? {}],
-            queryFn: () => Promise.resolve({}),
+            queryFn: () => Promise.reject(new Error('not fetched in unit test')),
           });
         }
         if (prop === 'mutationOptions') return () => ({ mutationFn: () => Promise.resolve({}) });
@@ -545,7 +545,8 @@ function makeBoard(overrides: Partial<ProjectBoard> = {}): ProjectBoard {
       visibility: 'org',
       canManage: true,
       canWrite: true,
-      goalsEnabled: true,
+      cyclesEnabled: true,
+      pointsEnabled: true,
       githubEnabled: true,
       taskKeyPrefix: 'LUD',
       goals: [
@@ -598,9 +599,7 @@ function makeBoard(overrides: Partial<ProjectBoard> = {}): ProjectBoard {
         count: 1,
       },
     ],
-    cyclesEnabled: true,
     goalsEnabled: true,
-    pointsEnabled: true,
     totalVisible: 1,
     hiddenByEntityCount: 0,
     truncated: false,

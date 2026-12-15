@@ -384,7 +384,7 @@ export function ProjectsPage() {
   const triageBadgeQuery = useQuery(
     orpc.projects.triage.list.queryOptions({ input: { statuses: ['pending'], limit: 1 } }),
   );
-  const triagePendingCount = triageBadgeQuery.data?.counts.pending ?? 0;
+  const triagePendingCount = triageBadgeQuery.data?.counts?.pending ?? 0;
   const commsInboxBadgeQuery = useQuery(
     orpc.projects.comms.inbox.list.queryOptions({ input: { filter: 'unread', limit: 100 } }),
   );
@@ -1352,7 +1352,7 @@ export function ProjectDetailView({
   const projectTriageBadgeQuery = useQuery(
     orpc.projects.triage.list.queryOptions({ input: { projectId: id, statuses: ['pending'], limit: 1 } }),
   );
-  const projectTriagePendingCount = projectTriageBadgeQuery.data?.counts.pending ?? 0;
+  const projectTriagePendingCount = projectTriageBadgeQuery.data?.counts?.pending ?? 0;
   const savedViewsQuery = useQuery(orpc.projects.savedView.list.queryOptions({ input: { projectId: id } }));
   const projectSavedViews = savedViewsQuery.data?.views ?? [];
   const cyclesEnabled = boardQuery.data?.project.cyclesEnabled === true;
@@ -1438,7 +1438,7 @@ export function ProjectDetailView({
     }),
     enabled: Boolean(boardQuery.data),
   });
-  const pendingAutomationProposalsCount = automationsPendingQuery.data?.proposals.length ?? 0;
+  const pendingAutomationProposalsCount = automationsPendingQuery.data?.proposals?.length ?? 0;
   const commsChannelsBadgeQuery = useQuery({
     ...orpc.projects.comms.channels.list.queryOptions({
       input: { projectId: id },

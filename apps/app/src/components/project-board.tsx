@@ -2490,6 +2490,7 @@ export function ProjectBoardView({
         key={task.id}
         data-testid={indentedChild ? 'list-sub-issue-row' : 'project-list-row'}
         data-task-id={task.id}
+        data-task-status={task.status}
         data-kbd-active={rowKbdActive ? 'true' : undefined}
         tabIndex={rowKbdActive ? 0 : -1}
         className={`group flex min-h-11 flex-wrap items-center justify-between gap-2 px-3 py-1.5 transition-colors hover:bg-muted/30 sm:flex-nowrap ${
