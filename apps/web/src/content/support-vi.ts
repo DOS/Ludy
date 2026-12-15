@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Trang hỗ trợ, tiếng Việt (bản mặc định).
+// Support page in Vietnamese (default copy).
 import { PRIVACY_OPERATOR } from './site';
 import type { SupportCopy } from './support';
 

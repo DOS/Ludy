@@ -243,7 +243,7 @@ export const privacyEn: PrivacyCopy = {
             ],
             [
               'ludy.social.draft, ludy.engage.write, ludy.ads.draft, ludy.notes.draft_write (optional write scopes)',
-              'Offered only to an owner or admin connecting for the company, unticked by default, and ticked individually on the consent page. Allows creating AI-marked drafts or proposals (Social post drafts, Inbox and CRM updates, ad campaign drafts, or marketing report draft notes) for a person in Ludy to review.',
+              'Offered only to an owner or admin connecting for the company, unticked by default, and ticked individually on the consent page. Allows creating AI-marked drafts or proposals (Social posts, ad campaigns, marketing report notes) and, with ludy.engage.write, applying routine Inbox and CRM updates immediately (assigning or resolving threads, internal notes, moving deals, saving draft quotes) marked as AI-authored in Ludy; sending messages or spending money always waits for human approval.',
               'Never posts accounting ledger entries, never approves or sends money, never publishes posts or sends customer messages on its own, and never bypasses human approval in Ludy.',
             ],
             [

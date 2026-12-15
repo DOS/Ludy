@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Điều khoản sử dụng, tiếng Việt (bản mặc định). Phiên bản và ngày nằm ở content/site.ts.
+// Terms of Service in Vietnamese (default copy). Version and effective date live in content/site.ts.
 import { PRIVACY_OPERATOR } from './site';
 import type { TermsCopy } from './terms';
 

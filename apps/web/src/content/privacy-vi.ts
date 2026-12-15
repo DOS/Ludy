@@ -243,12 +243,12 @@ export const privacyVi: PrivacyCopy = {
             ],
             [
               'ludy.social.draft, ludy.engage.write, ludy.ads.draft, ludy.notes.draft_write (quyền ghi tùy chọn)',
-              'Chỉ hiện cho chủ sở hữu hoặc quản trị viên kết nối cho công ty, mặc định không tích, và phải tích chọn riêng từng quyền trên màn hình đồng ý. Cho phép tạo bản nháp hoặc đề xuất có gắn nhãn AI (bản nháp bài Social, thao tác Hộp thư và CRM, bản nháp chiến dịch quảng cáo hoặc ghi chú báo cáo marketing) để người dùng trong Ludy xem lại.',
+              'Chỉ hiện cho chủ sở hữu hoặc quản trị viên kết nối cho công ty, mặc định không tích, và phải tích chọn riêng từng quyền trên màn hình đồng ý. Cho phép tạo bản nháp hoặc đề xuất có gắn nhãn AI (bài Social, chiến dịch quảng cáo, ghi chú báo cáo marketing) và với ludy.engage.write có thể thực hiện ngay các thao tác Hộp thư/CRM mức thấp (gán hoặc đóng luồng, ghi chú nội bộ, chuyển giai đoạn cơ hội, lưu báo giá nháp) được gắn nhãn AI trong Ludy; các thao tác gửi tin hay chi tiêu vẫn tạo đề xuất chờ người duyệt.',
               'Không bao giờ tự ghi sổ kế toán, không duyệt hay chuyển tiền, không tự đăng bài hay gửi tin nhắn cho khách hàng, và không bỏ qua bước người duyệt trong Ludy.',
             ],
             [
               'ludy.member.read (quyền đọc riêng của thành viên, tùy chọn)',
-              'Chỉ có trên kết nối gắn với một thành viên khi chính thành viên đó tích chọn; chỉ đọc việc cần làm của chính mình, biên bản họp đã xuất bản mà mình tham dự hoặc ghi, và siêu dữ liệu ghi chú của chính mình (chỉ tiêu đề và thẻ).',
+              'Chỉ có trên kết nối gắn với một thành viên khi chính thành viên đó tích chọn; chỉ đọc việc cần làm của chính mình, biên bản họp đã xuất bản mà mình tham dự hoặc ghi, và thông tin cơ bản của ghi chú của chính mình (chỉ tiêu đề và thẻ).',
               'Nội dung thân ghi chú, tệp đính kèm, bản nháp ghi chú AI chưa rà soát, dữ liệu riêng của thành viên khác, bảng lương và bản ghi tài khoản ngân hàng lưu riêng.',
             ],
           ],

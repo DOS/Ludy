@@ -22,8 +22,8 @@ function Block({ block }: { block: SupportBlock }) {
   if (block.kind === 'p') return <p className="mt-4 max-w-[70ch] text-base text-muted">{block.text}</p>;
   return (
     <ul className="mt-4 max-w-[70ch] list-disc space-y-2 pl-5 text-base text-muted marker:text-subtle">
-      {block.items.map((item) => (
-        <li key={item}>{item}</li>
+      {block.items.map((item, i) => (
+        <li key={i}>{item}</li>
       ))}
     </ul>
   );
