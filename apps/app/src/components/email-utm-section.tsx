@@ -218,7 +218,9 @@ export function EmailUtmSection({
             </div>
 
             {invalidParam && (
-              <ErrorText data-testid={`${testIdPrefix}-error`}>{t('invalidParamError')}</ErrorText>
+              <div data-testid={`${testIdPrefix}-error`}>
+                <ErrorText>{t('invalidParamError')}</ErrorText>
+              </div>
             )}
 
             <div className="space-y-1 rounded-md border border-border bg-muted/40 px-3 py-2">
