@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 'use client';
 
-import { ArrowRight, CalendarDays, Check, Megaphone, MessageCircle, RotateCcw, Sparkles, TrendingUp } from 'lucide-react';
+import { ArrowRight, Check, MessageCircle, RotateCcw, Sparkles, TrendingUp } from 'lucide-react';
 import { type KeyboardEvent, useRef, useState } from 'react';
-import type { EngageCopy } from '../../content/engage-vi';
+import type { CrmCopy } from '../../content/crm-vi';
 import type { Dictionary } from '../../content/vi';
 import { Chip } from '../landing/ui';
-import { DualBarTrendChart, FunnelChart, KpiStrip, WindowChrome } from './product-charts';
+import { FunnelChart, KpiStrip, WindowChrome } from './product-charts';
 
-type Props = { dict: Dictionary; copy: EngageCopy };
-type TabId = 'inbox' | 'pipeline' | 'marketing';
+type Props = { dict: Dictionary; copy: CrmCopy };
+type TabId = 'inbox' | 'pipeline';
 
 const AVATARS = ['/avatars/lan.webp', '/avatars/minh.webp', '/avatars/tuan.webp'] as const;
 const HERO_FUNNEL_NUMS = [
@@ -19,21 +19,12 @@ const HERO_FUNNEL_NUMS = [
   { value: 9, display: '9', rate: '21%' },
   { value: 6, display: '6', rate: '14%' },
 ] as const;
-const HERO_MARKETING_NUMS = [
-  { primary: 28, secondary: 8, trend: 12 },
-  { primary: 34, secondary: 9, trend: 15 },
-  { primary: 39, secondary: 10, trend: 18 },
-  { primary: 42, secondary: 11, trend: 21 },
-  { primary: 48, secondary: 12, trend: 25 },
-  { primary: 56, secondary: 13, trend: 31 },
-] as const;
 
-export function EngageInteractiveHero({ dict, copy }: Props) {
+export function CrmInteractiveHero({ dict, copy }: Props) {
   const f = copy.fragments.hero;
   const [activeTab, setActiveTab] = useState<TabId>('inbox');
   const [draftSent, setDraftSent] = useState(false);
   const [dealWon, setDealWon] = useState(false);
-  const [postApproved, setPostApproved] = useState(false);
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   function handleTabKeyDown(event: KeyboardEvent<HTMLButtonElement>, index: number) {
@@ -58,7 +49,6 @@ export function EngageInteractiveHero({ dict, copy }: Props) {
       badge={copy.fragments.sample}
       ariaLabel={f.label}
     >
-      {/* Interactive workflow tabs */}
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-line pb-3.5">
         <div
           role="tablist"
@@ -67,7 +57,7 @@ export function EngageInteractiveHero({ dict, copy }: Props) {
         >
           {f.tabs.map((tab, index) => {
             const isSelected = activeTab === tab.id;
-            const Icon = tab.id === 'inbox' ? MessageCircle : tab.id === 'pipeline' ? TrendingUp : Megaphone;
+            const Icon = tab.id === 'inbox' ? MessageCircle : TrendingUp;
             return (
               <button
                 key={tab.id}
@@ -76,9 +66,9 @@ export function EngageInteractiveHero({ dict, copy }: Props) {
                 }}
                 type="button"
                 role="tab"
-                id={`engage-tab-${tab.id}`}
+                id={`crm-tab-${tab.id}`}
                 aria-selected={isSelected}
-                aria-controls={`engage-panel-${tab.id}`}
+                aria-controls={`crm-panel-${tab.id}`}
                 tabIndex={isSelected ? 0 : -1}
                 onClick={() => setActiveTab(tab.id)}
                 onKeyDown={(event) => handleTabKeyDown(event, index)}
@@ -101,12 +91,11 @@ export function EngageInteractiveHero({ dict, copy }: Props) {
         </span>
       </div>
 
-      {/* Tab 1: Live Inbox + AI Draft Approval */}
       {activeTab === 'inbox' ? (
         <div
-          id="engage-panel-inbox"
+          id="crm-panel-inbox"
           role="tabpanel"
-          aria-labelledby="engage-tab-inbox"
+          aria-labelledby="crm-tab-inbox"
           className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]"
         >
           <ul className="flex flex-col gap-2">
@@ -195,12 +184,11 @@ export function EngageInteractiveHero({ dict, copy }: Props) {
         </div>
       ) : null}
 
-      {/* Tab 2: Sales Pipeline Funnel + Interactive Deal Close */}
       {activeTab === 'pipeline' ? (
         <div
-          id="engage-panel-pipeline"
+          id="crm-panel-pipeline"
           role="tabpanel"
-          aria-labelledby="engage-tab-pipeline"
+          aria-labelledby="crm-tab-pipeline"
           className="flex flex-col gap-4"
         >
           <KpiStrip
@@ -287,74 +275,6 @@ export function EngageInteractiveHero({ dict, copy }: Props) {
               </div>
             </div>
           </div>
-        </div>
-      ) : null}
-
-      {/* Tab 3: Multi-channel Posts & Ads Trend */}
-      {activeTab === 'marketing' ? (
-        <div
-          id="engage-panel-marketing"
-          role="tabpanel"
-          aria-labelledby="engage-tab-marketing"
-          className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]"
-        >
-          <div className="flex flex-col justify-between gap-3 rounded-lg border border-line bg-bg p-4 text-xs">
-            <div className="space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 font-semibold text-fg">
-                  <CalendarDays className="size-3.5 text-accent-ink" aria-hidden="true" />
-                  {f.marketing.cardTitle}
-                </span>
-                <Chip tone={postApproved ? 'ok' : 'warn'}>{postApproved ? f.marketing.approvedState : f.marketing.pendingState}</Chip>
-              </div>
-              <div className="rounded-lg border border-line bg-surface p-3">
-                <span className="block text-sm font-semibold text-fg">{f.marketing.postTitle}</span>
-                <span className="mt-1 block text-muted">{f.marketing.postSchedule}</span>
-                <div className="mt-2.5 flex flex-wrap gap-1.5">
-                  {f.marketing.channels.map((ch) => (
-                    <span key={ch} className="rounded-sm border border-line bg-surface-2 px-2 py-0.5 text-[11px] font-medium text-fg">
-                      {ch}
-                    </span>
-                  ))}
-                </div>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3">
-              <span className="text-muted">{f.marketing.approvalNote}</span>
-              {postApproved ? (
-                <button
-                  type="button"
-                  onClick={() => setPostApproved(false)}
-                  className="inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-line bg-surface px-3.5 py-2 text-xs font-medium text-fg hover:bg-surface-2"
-                >
-                  <RotateCcw className="size-3.5" aria-hidden="true" />
-                  {f.resetLabel}
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setPostApproved(true)}
-                  className="inline-flex min-h-11 items-center gap-1.5 rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-accent-fg hover:opacity-95"
-                >
-                  <Check className="size-3.5" strokeWidth={2.5} aria-hidden="true" />
-                  {f.marketing.approveCta}
-                </button>
-              )}
-            </div>
-          </div>
-
-          <DualBarTrendChart
-            title={f.marketing.chartTitle}
-            ariaLabel={f.marketing.chartAria}
-            primaryLabel={f.marketing.primaryLabel}
-            secondaryLabel={f.marketing.secondaryLabel}
-            trendLabel={f.marketing.trendLabel}
-            data={HERO_MARKETING_NUMS.map((num, i) => ({
-              ...num,
-              label: copy.fragments.months[i] ?? '',
-            }))}
-          />
         </div>
       ) : null}
     </WindowChrome>

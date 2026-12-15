@@ -15,6 +15,7 @@ import {
   FOLLOWUP_GREETING_MAX,
   FOLLOWUP_LEAD_MAX,
   FOLLOWUP_MAIL_SOURCE,
+  FOLLOWUP_ADDRESSES_PER_MEMBER_PER_DAY,
   FOLLOWUP_MAIL_TEMPLATE,
   FOLLOWUP_RECIPIENTS_MAX,
   FOLLOWUP_SENDS_PER_MEETING_PER_DAY,
@@ -377,6 +378,24 @@ async function sendsToday(ctx: { trx: Trx; orgId: string }, meetingId: string): 
   return new Set(rows.map((r) => r.batch)).size;
 }
 
+// The distinct addresses (by hash) this member mailed through follow-up in the last 24 hours, across every meeting they recorded (#8885): the per-member cap counts what a member sends out
+// however many meetings they make. A mail whose payload was redacted or erased still counts: the hash is on the row, not in the payload.
+// Two choices, both accepted by the Meetings PO: it counts every distinct recipient, not only the outsiders (a mail row does not record whether an address was an outsider when it was sent, and the
+// payload that could is erasable), which is the stricter side and still far above normal use at 50 a day; and it is a read, not a lock, so two sends from two meetings at the same moment may overshoot by
+// a few addresses, which is fine for an abuse cap on a P3 risk.
+async function addressesMailedToday(ctx: { trx: Trx; orgId: string }, userId: string): Promise<Set<string>> {
+  const { rows } = await sql<{ to_hash: string }>`
+    SELECT DISTINCT mm.to_hash
+    FROM ludy_kernel.mail_message mm
+    WHERE mm.org_id = ${ctx.orgId}::uuid
+      AND mm.source = ${FOLLOWUP_MAIL_SOURCE}
+      AND mm.created_at > pg_catalog.now() - interval '24 hours'
+      AND mm.source_id IN (
+        SELECT m.id FROM ludy_meetings.meeting m
+        WHERE m.org_id = ${ctx.orgId}::uuid AND m.recorder_user_id = ${userId}::uuid)`.execute(ctx.trx);
+  return new Set(rows.map((r) => r.to_hash));
+}
+
 export async function meetingFacts(trx: Trx, orgId: string, meetingId: string): Promise<{ lang: Lang; day: string }> {
   const row = await trx.selectFrom('ludy_meetings.meeting').select(['language', 'started_at', 'created_at']).where('org_id', '=', orgId).where('id', '=', meetingId).executeTakeFirstOrThrow();
   return { lang: row.language === 'en' ? 'en' : 'vi', day: vnDay(row.started_at ?? row.created_at) };
@@ -567,16 +586,35 @@ export const followupSend = defineCommand({
     const outsiders = addresses.filter((a) => !known.has(a) && !own.includes(a));
     const unconfirmed = outsiders.filter((a) => !confirmed.has(a));
     if (unconfirmed.length > 0) {
-      throw new DomainError('RECIPIENT_NOT_CONFIRMED', 409, 'Có người nhận không thuộc cuộc họp này; hãy đánh dấu từng địa chỉ để xác nhận', { audit: { outsiders: unconfirmed.length } });
+      throw new DomainError('RECIPIENT_NOT_CONFIRMED', 409, 'Có người nhận không thuộc cuộc họp này; hãy đánh dấu từng địa chỉ để xác nhận', undefined, { audit: { outsiders: unconfirmed.length } });
     }
 
     const batches = await sendsToday(ctx, input.meetingId);
     if (batches >= FOLLOWUP_SENDS_PER_MEETING_PER_DAY) {
       throw new DomainError('FOLLOWUP_LIMIT', 429, `Cuộc họp này đã gửi thư cảm ơn ${FOLLOWUP_SENDS_PER_MEETING_PER_DAY} lần trong 24 giờ qua; hãy thử lại sau`);
     }
+    // The member's own daily cap on distinct addresses, across all their meetings (#8885): an address already mailed today costs nothing more, a new one counts. Refused with the rate-limit code and an
+    // audit row of counts (never an address); the per-meeting limit above stays as it was.
+    const already = await addressesMailedToday(ctx, userId);
+    const fresh = new Set<string>();
+    for (const address of addresses) {
+      if (own.includes(address)) continue;
+      const hash = await mailAddressHash({ trx: ctx.trx }, address);
+      if (!already.has(hash)) fresh.add(hash);
+    }
+    if (fresh.size > 0 && already.size + fresh.size > FOLLOWUP_ADDRESSES_PER_MEMBER_PER_DAY) {
+      // 409 and not 429 on purpose: the runtime writes the audit row of a refusal only for 403, 404, 409 and 422, and the cap must leave one (the code stays the rate-limit code).
+      throw new DomainError(
+        'RATE_LIMITED',
+        409,
+        `Bạn đã gửi thư cảm ơn tới ${already.size} địa chỉ khác nhau trong 24 giờ qua; mỗi người gửi tối đa ${FOLLOWUP_ADDRESSES_PER_MEMBER_PER_DAY} địa chỉ mỗi ngày. Hãy thử lại sau`,
+        undefined,
+        { audit: { meetingId: input.meetingId, addressesToday: already.size, newAddresses: fresh.size, capPerMemberPerDay: FOLLOWUP_ADDRESSES_PER_MEMBER_PER_DAY } },
+      );
+    }
     const repeats = await alreadySentTo(ctx, input.meetingId, addresses);
     if (repeats.size > 0 && !input.confirmRepeat) {
-      throw new DomainError('ALREADY_SENT', 409, 'Đã gửi thư cảm ơn của cuộc họp này cho một số người nhận; gửi lại cần xác nhận', { audit: { repeated: repeats.size } });
+      throw new DomainError('ALREADY_SENT', 409, 'Đã gửi thư cảm ơn của cuộc họp này cho một số người nhận; gửi lại cần xác nhận', undefined, { audit: { repeated: repeats.size } });
     }
 
     // The worker validates this at render; a mail it would refuse is refused here, before anything is queued or audited as sent.
