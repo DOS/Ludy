@@ -16,6 +16,7 @@ import { privateText, revealPrivateText } from '../private-text.ts';
 import { figuresIn, hasBareLink, quotedPhrases, sameFigure, squashSpaces, type Figure } from './meeting-ask.ts';
 import { followupNoteAddsName, followupNoteFlipsNegation } from './meeting-followup-note-checks.ts';
 import { claimsGrounded } from './meeting-grounding.ts';
+import { inventsLink } from './link-guard.ts';
 import { numbersIn } from './meeting-summary.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
@@ -311,6 +312,8 @@ export function assertGroundedPlainText(body: string, source: string): void {
   if (
     ADDRESS_RE.test(body) ||
     hasBareDomainLink(body) ||
+    // A short link, a bare domain or an IP address the lists above miss, and a word with a slash (#8965), unless the source holds the very same word.
+    inventsLink(body, source) ||
     hasPhoneOrLongDigits(body) ||
     hasObfuscatedContactOrLink(body) ||
     hasAutonomousActionDirective(body)

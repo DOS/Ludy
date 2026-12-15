@@ -15,6 +15,7 @@ import { swappedDateGuard } from '../meeting-translation-dates.ts';
 import { swappedAmountGuard } from './translation-amounts.ts';
 import type { BoundPorts } from './ports.ts';
 import { dayWordsGrounded, numberWordsGrounded } from './meeting-grounding.ts';
+import { inventsLink } from './link-guard.ts';
 import { runFeature } from './run-feature.ts';
 import { hasContact, numbersIn, SUMMARY_LIMITS, transcriptLines, type SummarySegment } from './meeting-summary.ts';
 
@@ -122,6 +123,8 @@ export function checkOpenPoints(raw: string, segments: readonly SummarySegment[]
       text.length > OPEN_POINT_LIMITS.textChars ||
       hasContact(text) ||
       hasObfuscatedContactOrLink(text) ||
+      // A short link, a bare domain or an IP address the fixed lists miss (#8965), unless the very line the reader opens writes the same word.
+      inventsLink(text, textAt.get(point.second) ?? '') ||
       hasPromptMarkupLeak(point.text) ||
       hasPromptMarkupLeak(text) ||
       hasAutonomousActionDirective(text) ||

@@ -11,6 +11,7 @@ import { SELECTOR_RE, hasAutonomousActionDirective, hasObfuscatedContactOrLink, 
 import { privateText, revealPrivateText } from '../private-text.ts';
 import { foldTitleText } from './meeting-chapters.ts';
 import { numberWordsGrounded } from './meeting-grounding.ts';
+import { inventsLink } from './link-guard.ts';
 import { hasContact, numbersIn } from './meeting-summary.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
@@ -303,6 +304,8 @@ export function checkDecisionConflicts(raw: string, input: MeetingDecisionConfli
       SELECTOR_RE.test(entry.why) ||
       hasContact(why) ||
       hasObfuscatedContactOrLink(why) ||
+      // A short link, a bare domain or an IP address the fixed lists miss (#8965), unless one of the two lines writes the same word.
+      inventsLink(why, lines) ||
       hasPromptMarkupLeak(entry.why) ||
       hasPromptMarkupLeak(why) ||
       hasAutonomousActionDirective(why) ||

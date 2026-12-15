@@ -10,6 +10,7 @@ import {
   MEETING_PORTAL_UPDATE_LINKS_MAX,
   MEETING_PORTAL_UPDATE_PROJECTS_MAX,
   buildDeterministicPortalUpdateDraft,
+  holdsContactDetail,
   zMeetingPortalUpdateSource,
   zMeetingPortalUpdateSourceInput,
   type MeetingPortalUpdateAiReason,
@@ -100,7 +101,8 @@ export const portalUpdateSource = defineQuery({
         title: row.title.trim(),
         whenDate: row.when_parsed !== null && DAY_RE.test(row.when_parsed) ? row.when_parsed : null,
       }))
-      .filter((item) => item.title !== '');
+      // The stored flag keeps an item out in SQL; the rule of today judges the title again, so an item written before a rule change is left out too (#8989, as #8904 does for the MCP read).
+      .filter((item) => item.title !== '' && !holdsContactDetail(item.title));
 
     const hasPublishedMinutes =
       (publishedResult !== undefined && (summary !== '' || decisions.length > 0)) || items.length > 0;

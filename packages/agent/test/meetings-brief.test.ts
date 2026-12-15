@@ -85,6 +85,25 @@ describe('checkBrief', () => {
     expect(out.dropped).toBe(5);
   });
 
+  // #8965: a short link or a bare domain the fixed list of top-level domains misses is a link nobody gave, unless a cited fact writes the very same word.
+  it('drops a sentence with a short link, a bare domain or an IP address no cited fact writes, and keeps abbreviations and a word the fact holds', () => {
+    const own = [{ text: 'Decision of the last meeting: Họp tại TP.HCM, xem rb.gy/x, hạn 5/3' }];
+    const out = checkBrief(
+      answer([
+        { text: 'Xem rb.gy/y để biết thêm.', cites: [1] },
+        { text: 'Xem shorturl.at/x để biết thêm.', cites: [1] },
+        { text: 'Xem goo。gl để biết thêm.', cites: [1] },
+        { text: 'Xem GOO.GL để biết thêm.', cites: [1] },
+        { text: 'Vào abc.app để biết thêm.', cites: [1] },
+        { text: 'Vào 360.cn để biết thêm.', cites: [1] },
+        { text: 'Họp tại TP.HCM nhé.', cites: [1] },
+      ]),
+      own,
+    );
+    expect(out.sentences.map((s) => s.text)).toEqual(['Họp tại TP.HCM nhé.']);
+    expect(out.dropped).toBe(6);
+  });
+
   it('keeps at most three sentences and counts the rest as dropped', () => {
     const many = [1, 2, 3, 1, 2].map((n, i) => ({ text: `Câu số ${['một', 'hai', 'ba', 'bốn', 'năm'][i]} nói về điều đã nêu.`, cites: [n] }));
     const out = checkBrief(answer(many), facts);

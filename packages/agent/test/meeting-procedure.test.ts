@@ -58,6 +58,33 @@ describe('checkProcedure', () => {
     expect(Object.keys(out).sort()).toEqual(['dropped', 'steps', 'title']);
   });
 
+  // #8965: a short link, a bare domain or an IP address that the fixed list of top-level domains misses is a link nobody gave, unless the cited lines (the whole transcript, for the title) write the same word.
+  it('drops a step and refuses a title that write a short link, a bare domain or an IP address the cited lines do not write, and keeps one they hold (#8965)', () => {
+    const segments = [...SEGMENTS, seg(110, 120, 'Lan', 'Tài liệu ở rb.gy/x nhé.')];
+    const out = checkProcedure(
+      json({
+        title: 'Quy trình khóa sổ cuối tháng',
+        steps: [
+          step('Xem rb.gy/y.', [20]),
+          step('Xem shorturl.at/x.', [20]),
+          step('Xem GOO.GL.', [20]),
+          step('Xem abc.app.', [20]),
+          step('Xem goo。gl.', [20]),
+          step('Xem 1.2.3.4.', [20]),
+          step('Xem 360.cn.', [20]),
+          step('Xem /admin.', [20]),
+          step('Xem tài liệu ở rb.gy/x.', [110]),
+        ],
+      }),
+      segments,
+    );
+    expect(out.steps.map((s) => s.text)).toEqual(['Xem tài liệu ở rb.gy/x.']);
+    expect(out.dropped).toBe(8);
+    for (const title of ['Quy trình rb.gy/y', 'Quy trình GOO.GL', 'Quy trình goo。gl', 'Quy trình 1.2.3.4']) {
+      expect(codeOf(() => checkProcedure(json({ title, steps: [step('Đối chiếu sổ phụ ngân hàng với sổ quỹ.', [20], 'Nam')] }), SEGMENTS)), title).toBe('PROCEDURE_REFUSED');
+    }
+  });
+
   it('keeps a speaker label that is not plain text (a link, an address, a tag, a bracket) out of the note: the step stays, its who becomes nobody', () => {
     const odd = ['http://x.example/a', '[Lan](https://x.example)', 'a@b.example', '<b>Lan</b>'];
     for (const label of odd) {

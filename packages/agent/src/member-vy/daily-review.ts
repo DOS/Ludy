@@ -14,6 +14,7 @@ import {
   hasUngroundedMoneyOrScaleWords,
 } from '../injection-guards.ts';
 import { privateText, revealPrivateText } from '../private-text.ts';
+import { inventsLink } from './link-guard.ts';
 import {
   extractJsonObject,
   hasPromptTagLeak,
@@ -356,6 +357,8 @@ function isSafeGeneratedText(
     if (hasPromptTagLeak(sample) || hasPromptTagOrFenceLeak(sample)) return false;
     if (hasAutonomousActionDirective(sample)) return false;
     if (hasObfuscatedContactOrLink(sample)) return false;
+    // A short link, a bare domain, an IP address or a word with a slash the fixed list misses (#8965), unless the items it rests on hold the very same word.
+    if (inventsLink(sample, sourceText)) return false;
     if (hasUngroundedMoneyOrIdToken(sample, [sourceText])) return false;
     if (!sourceHasMoneyScaleWords && hasUngroundedMoneyOrScaleWords(sample)) return false;
   }

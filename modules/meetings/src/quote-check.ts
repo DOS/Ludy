@@ -13,6 +13,7 @@ import {
   QUOTE_CHECK_LINE_CHARS_MAX,
   QUOTE_CHECK_MEETINGS_MAX,
   QUOTE_CHECK_OUTPUT_TOKENS,
+  holdsContactDetail,
   zQuoteCheckFacts,
   zQuoteCheckInput,
   zQuoteCheckStarted,
@@ -188,7 +189,8 @@ async function loadDealPublishedMeetings(ctx: Pick<QueryContext, 'trx' | 'orgId'
     for (const item of items) {
       if (item.meeting_id !== row.id) continue;
       const title = clip(item.title, QUOTE_CHECK_LINE_CHARS_MAX);
-      if (title === '') continue;
+      // The stored flag keeps an item out in SQL; the rule of today judges the title again (#8989), the raw one as well as the cut one.
+      if (title === '' || holdsContactDetail(item.title) || holdsContactDetail(title)) continue;
       if (meetingItems.length >= QUOTE_CHECK_ITEMS_MAX) {
         cut += 1;
         continue;

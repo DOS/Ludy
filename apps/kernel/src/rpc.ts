@@ -95,6 +95,8 @@ import type {
   HrContractConversionHubResult,
   HrOffboardingSettlementHubResult,
   HrPayrollBhxhReconcileResult,
+  HrPayrollCloseHubAiStatusResult,
+  HrPayrollCloseHubResult,
   HrPayrollGlReconcileResult,
   HrSelfHubAiStatusResult,
   HrSelfHubReadResult,
@@ -259,6 +261,11 @@ import {
   runHrSelfPayslipVarianceExplainWithLy,
   type HrSelfHubAiPorts,
 } from './hr-self-hub-ai.ts';
+import {
+  hrPayrollCloseHubAi,
+  runHrPayrollCloseAuditWithLy,
+  type HrPayrollCloseHubAiPorts,
+} from './hr-payroll-close-hub-ai.ts';
 import {
   generateShiftCoverageBrief,
   type ShiftCoverageAi,
@@ -1400,6 +1407,14 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const payrollCloseHubAi = hrPayrollCloseHubAi(
+    conversationReader?.hrPayrollCloseAudit
+      ? {
+          hrPayrollCloseAudit: conversationReader.hrPayrollCloseAudit.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
   // The finance coworker's wording of a payment reminder (#2488): the same reader and model, a budget of its own. It reads no customer text (the model is told the
   // notice level, the language and the sender's name), so the org's switch for AI on its customers' messages does not apply.
   const reminderAi: ReminderAi = { reader: conversationReader?.reminderWords ? { reminderWords: conversationReader.reminderWords.bind(conversationReader) } : null, budget: suggestionBudget() };
@@ -2062,6 +2077,20 @@ export function createRpcHandler(
     readHub: (input) => runtime.query<HrSelfHubReadResult>('hr.self.hub.read', input, { actor, orgId }),
     recordAudit: (input) => runtime.execute('hr.self.hub.ai_audit', input, { actor, orgId }),
     readAiStatus: () => runtime.query<HrSelfHubAiStatusResult>('hr.self.hub.ai_status', {}, { actor, orgId }),
+  });
+  const hrPayrollCloseHubAiPorts = (orgId: string, actor: UserActor): HrPayrollCloseHubAiPorts => ({
+    readHub: (input) =>
+      runtime.execute<HrPayrollCloseHubResult>('hr.payroll.close_hub.read', input, {
+        actor,
+        orgId,
+      }),
+    recordAudit: (input) =>
+      runtime.execute('hr.payroll.close_hub.ai_audit', input, { actor, orgId }),
+    readAiStatus: (input) =>
+      runtime.query<HrPayrollCloseHubAiStatusResult>('hr.payroll.close_hub.ai_status', input, {
+        actor,
+        orgId,
+      }),
   });
   const hrQuery =
     (name: string) =>
@@ -3478,6 +3507,26 @@ export function createRpcHandler(
           ),
           chatStatus: os.hr.payroll.payslips.chatStatus.handler(hrQuery('hr.payslip.chat_status')),
           chatNotify: os.hr.payroll.payslips.chatNotify.handler(hrCommand('hr.payslip.chat_notify')),
+        },
+        closeHub: {
+          read: os.hr.payroll.closeHub.read.handler(hrCommand('hr.payroll.close_hub.read')),
+          aiStatus: os.hr.payroll.closeHub.aiStatus.handler(
+            hrQuery('hr.payroll.close_hub.ai_status'),
+          ),
+          audit: os.hr.payroll.closeHub.audit.handler(({ context, input }) =>
+            inHr(context, (orgId, actor) =>
+              runHrPayrollCloseAuditWithLy(
+                payrollCloseHubAi,
+                hrPayrollCloseHubAiPorts(orgId, actor),
+                runtime,
+                orgId,
+                actor,
+                input,
+                aiMeter ? aiMeter(actor) : 'runtime',
+                aiPrice ? { price: aiPrice } : undefined,
+              ),
+            ),
+          ),
         },
       },
       policies: {
@@ -8684,6 +8733,12 @@ export function createRpcHandler(
       ),
       exportStatementsXlsx: os.tt58.exportStatementsXlsx.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.tt58.export_statements_xlsx', input, { actor, orgId })),
+      ),
+      books: os.tt58.books.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.tt58.books', input, { actor, orgId })),
+      ),
+      exportBookXlsx: os.tt58.exportBookXlsx.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.tt58.export_book_xlsx', input, { actor, orgId })),
       ),
     },
     bank: {

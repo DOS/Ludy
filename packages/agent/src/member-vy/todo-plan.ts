@@ -16,6 +16,7 @@ import {
   hasUngroundedMoneyOrScaleWords,
 } from '../injection-guards.ts';
 import { privateText, revealPrivateText } from '../private-text.ts';
+import { inventsLink } from './link-guard.ts';
 import { type BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
 import { isValidCalendarDate } from './tasks-from-note.ts';
@@ -131,7 +132,12 @@ const GROUP_RANK: Record<TodoPlanGroup, number> = {
 
 const BARE_URL_RE = /\b(?:https?:\/\/|javascript:|data:)[^\s)>\]]*/gi;
 
-function sanitizeReason(raw: string | undefined): { value: string; leaked: boolean } {
+// What the model was shown about one to-do: a short link, a bare domain, an IP address or a word with a slash in a reason that this text does not hold letter for letter is a link nobody gave (#8965).
+function todoText(todo: TodoPlanInputItem): string {
+  return [todo.title, todo.details ?? '', ...todo.tags, todo.listName ?? ''].join('\n');
+}
+
+function sanitizeReason(raw: string | undefined, cited: string): { value: string; leaked: boolean } {
   if (!raw) return { value: '', leaked: false };
   if (hasStealthControls(raw) || hasPromptTagLeak(raw)) return { value: '', leaked: true };
   const cleaned = sanitizeNoteAiText(raw.replace(BARE_URL_RE, ' '), TODO_PLAN_LIMITS.maxReasonChars);
@@ -140,6 +146,7 @@ function sanitizeReason(raw: string | undefined): { value: string; leaked: boole
     hasPromptTagLeak(cleaned) ||
     hasAutonomousActionDirective(cleaned) ||
     hasObfuscatedContactOrLink(cleaned, []) ||
+    inventsLink(cleaned, cited) ||
     hasUngroundedMoneyOrScaleWords(cleaned) ||
     hasUngroundedMoneyOrIdToken(cleaned, [])
   ) {
@@ -318,7 +325,7 @@ export function checkTodoPlan(raw: string, input: Pick<TodoPlanInput, 'todos' | 
       dropped += 1;
       continue;
     }
-    const reason = sanitizeReason(item.reason);
+    const reason = sanitizeReason(item.reason, todoText(byId.get(item.todoId) as TodoPlanInputItem));
     if (reason.leaked) {
       dropped += 1;
       continue;
@@ -352,7 +359,7 @@ export function checkTodoPlan(raw: string, input: Pick<TodoPlanInput, 'todos' | 
       dropped += 1;
       continue;
     }
-    const reason = sanitizeReason(item.reason);
+    const reason = sanitizeReason(item.reason, todoText(todo));
     if (reason.leaked) {
       dropped += 1;
       continue;

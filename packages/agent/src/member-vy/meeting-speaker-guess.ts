@@ -19,6 +19,7 @@ import {
 } from '../injection-guards.ts';
 import { privateText, revealPrivateText } from '../private-text.ts';
 import { hasBareLink } from './meeting-ask.ts';
+import { inventsLink } from './link-guard.ts';
 import { quotesGrounded } from './meeting-grounding.ts';
 import { clock, hasContact, oneLine, plainName, type SummarySegment } from './meeting-summary.ts';
 import type { BoundPorts } from './ports.ts';
@@ -137,8 +138,11 @@ function cleanFieldText(raw: string, maxChars: number): string {
   return oneLine(withoutControls, maxChars + 1);
 }
 
-function hasUnsafeText(raw: string, cleaned: string): boolean {
+// `cited` is the text a model-written field may repeat words of (a short link, a bare domain, an IP address or a word with a slash is a link nobody gave unless it holds the very same word, #8965);
+// null for a field that is not model output (a participant's name from the caller's own list).
+function hasUnsafeText(raw: string, cleaned: string, cited: string | null = null): boolean {
   return (
+    (cited !== null && inventsLink(cleaned, cited)) ||
     hasStealthControls(raw) ||
     hasStealthControls(cleaned) ||
     hasInvisibleFormat(raw) ||
@@ -426,7 +430,7 @@ export function checkSpeakerGuesses(
       Array.from(cleanedName).length > SPEAKER_GUESS_LIMITS.maxNameChars ||
       !HAS_LETTER_RE.test(cleanedName) ||
       plainName(cleanedName) === plainName(label) ||
-      hasUnsafeText(entry.suggestedName, cleanedName)
+      hasUnsafeText(entry.suggestedName, cleanedName, [...participants.map((p) => p.name), citedSegment.text].join('\n'))
     ) {
       dropped += 1;
       continue;
@@ -470,7 +474,7 @@ export function checkSpeakerGuesses(
       Array.from(cleanedReason).length > SPEAKER_GUESS_LIMITS.maxReasonChars ||
       !HAS_LETTER_RE.test(cleanedReason) ||
       DIGIT_RE.test(cleanedReason) ||
-      hasUnsafeText(entry.reason, cleanedReason) ||
+      hasUnsafeText(entry.reason, cleanedReason, [citedSegment.text, suggestedName, label].join('\n')) ||
       !quotesGrounded(cleanedReason, [citedSegment.text, suggestedName, label])
     ) {
       dropped += 1;
