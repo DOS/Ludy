@@ -715,6 +715,7 @@ suite('HR Stage 28B S28B-1 Unified /hr/my Self-Service Hub & Ly Variance Explain
            FROM ludy_kernel.audit_event
           WHERE org_id = $1
             AND command = 'hr.self.hub.ai_audit'
+            AND outcome = 'ok'
           ORDER BY id DESC`,
         [o.orgId],
       )
