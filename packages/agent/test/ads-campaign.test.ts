@@ -107,7 +107,7 @@ describe('AdsCampaignWriter', () => {
     expect(await writerSaying(span(25, 25)).writer.draft(request())).toEqual({ kind: 'none', code: 'INVALID' });
     expect(await writerSaying(span(25, 28)).writer.draft(request())).toEqual({ kind: 'none', code: 'INVALID' });
     expect((await writerSaying(span(25, 29)).writer.draft(request())).kind).toBe('draft');
-    expect((await writerSaying(plan({ durationDays: 90 })).writer.draft(request())).kind).toBe('draft');
+    expect((await writerSaying(plan({ durationDays: 90 })).writer.draft(request()))).toEqual({ kind: 'none', code: 'INVALID' });
   });
 });
 

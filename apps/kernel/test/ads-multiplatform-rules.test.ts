@@ -5,7 +5,6 @@ import { describe, expect, it } from 'vitest';
 import {
   GOOGLE_BUDGET_CURRENCIES,
   GoogleAdWriter,
-  META_BUDGET_CURRENCIES,
   MetaAdWriter,
   TIKTOK_BUDGET_CURRENCIES,
   TikTokAdWriter,
@@ -61,7 +60,7 @@ describe('multi-platform campaign rule parity (W6d, #9085)', () => {
     // Meta builder drafts support W1 objectives while MetaAdWriter capabilities pin launch currencies and media.
     const metaRule = AD_PLATFORM_CAMPAIGN_RULES.meta_ads;
     expect(writers.meta_ads.capabilities.media).toBe(metaRule.supportsMedia);
-    expect([...(metaRule.currencies ?? [])].sort()).toEqual([...META_BUDGET_CURRENCIES].sort());
+    expect([...(metaRule.currencies ?? [])].sort()).toEqual([...(writers.meta_ads.capabilities.currencies ?? [])].sort());
     expect([...(AD_PLATFORM_CAMPAIGN_RULES.google_ads.currencies ?? [])].sort()).toEqual([...GOOGLE_BUDGET_CURRENCIES].sort());
     expect([...(AD_PLATFORM_CAMPAIGN_RULES.tiktok_ads.currencies ?? [])].sort()).toEqual([...TIKTOK_BUDGET_CURRENCIES].sort());
   });
