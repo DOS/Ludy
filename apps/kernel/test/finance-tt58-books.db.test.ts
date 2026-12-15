@@ -15,6 +15,7 @@ import {
   type YearEnd,
 } from '@ludy/kernel-contract';
 import { DomainError, Runtime } from '@ludy/kernel-runtime';
+import { ORPCError } from '@orpc/server';
 import {
   TT58_DRAFT_WATERMARK,
   financeCommands,
@@ -137,10 +138,10 @@ suite('Circular 58/2026 simplified books & year-end/tax-brief awareness (#8907)'
   async function expectCode(promise: Promise<unknown>, code: string) {
     try {
       await promise;
-      expect.unreachable(`expected DomainError ${code}`);
+      expect.unreachable(`expected ORPCError ${code}`);
     } catch (err) {
-      expect(err).toBeInstanceOf(DomainError);
-      expect((err as DomainError).code).toBe(code);
+      expect(err).toBeInstanceOf(ORPCError);
+      expect((err as ORPCError).code).toBe(code);
     }
   }
 
