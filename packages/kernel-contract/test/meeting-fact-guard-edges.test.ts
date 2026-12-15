@@ -91,6 +91,30 @@ describe('factsHeldBack: holding more must not release a different fact (review 
   });
 });
 
+describe('factsHeldBack: only the facts that make the contact detail (the over-hold found merging #9139 into #9113)', () => {
+  const bare = (text: string): boolean => /\b[a-z0-9-]+\.(?:vn|com)\b/iu.test(text);
+  const H = (flags: string): boolean[] => Array.from(flags, (flag) => flag === '1');
+  const CASES: Array<[string, string[], string]> = [
+    ['an email cut over three facts, a fact before it and one after it', ['Gửi lịch giao hàng', 'Gửi về lan', '@example', '.com', 'Soạn lại hợp đồng'], '01110'],
+    ['an email cut over two facts, with the fact before it', ['Gửi lịch giao hàng', 'Gửi về lan@example', '.com', 'Soạn lại hợp đồng'], '0110'],
+    ['an email cut over four facts', ['Gửi lịch giao hàng', 'Gửi về lan', '@', 'example', '.com', 'Soạn lại hợp đồng'], '011110'],
+    ['an email cut over three facts, the fact after it left out', ['Gửi lịch giao hàng', 'Gửi về lan', '@example', '.com'], '0111'],
+    ['a space at the end of a fact of the email', ['Gửi lịch giao hàng', 'Gửi về lan', '@example', '.com ', 'Soạn lại hợp đồng'], '01110'],
+    ['spaces at the ends of the facts around it', ['Gửi lịch giao hàng ', 'Gửi về lan', '@example', '.com', ' Soạn lại hợp đồng'], '01110'],
+  ];
+
+  it.each(CASES)('holds the facts of %s and not the ones before and after it, as dev does', (_name, facts, expected) => {
+    expect(factsHeldBack(facts)).toEqual(H(expected));
+    expect(factsHeldBack(facts, { holdsLink: bare })).toEqual(H(expected));
+  });
+
+  it('does not hold a fact for a join with a fact that is held itself', () => {
+    // ".com" is held with the "@example" before it; "Gửi lịch giao hàng" next to it reads "hàng.com" only if the held fact is still a neighbour.
+    expect(factsHeldBack(['Gửi lịch giao hàng', '.com'], { holdsLink: bare })).toEqual([true, true]);
+    expect(factsHeldBack(['Gửi lịch giao hàng', 'Gửi về lan', '@example', '.com'])[0]).toBe(false);
+  });
+});
+
 describe('shareCheckLines: the cap on what is read (#9138)', () => {
   const items = (count: number): string[] => Array.from({ length: count }, (_, i) => `Việc số ${i + 1} ${'a'.repeat(280)}`);
 
