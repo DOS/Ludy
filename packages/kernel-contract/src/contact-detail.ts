@@ -405,7 +405,7 @@ function dateGroups(groups: RegExpMatchArray[], chain: string): number[] {
 // The digits of a window behind a phone word that read like a phone number: a mobile without its 0, or a number with its country code and a digit glued in front.
 // The phone words whose chain gets the second look: the chat apps and the abbreviation for liên hệ, not the everyday words of the wider list (hệ, line, num, call ...).
 const WORD_CONTEXT_WORDS: ReadonlySet<string> = new Set(['zalo', 'viber', 'whatsapp', 'telegram', 'wechat', 'kakao', 'skype', 'lh', 'zl']);
-const WORD_PHONE_DIGITS = /^(?:[35789]\d{8}|\d?84\d{9,10})$/;
+const WORD_PHONE_DIGITS = /^(?:3[2-9]\d{7}|5[689]\d{7}|7[06-9]\d{7}|8[1-9]\d{7}|9\d{8}|\d?84\d{9,10})$/;
 function joinOneChain(chain: string, text: string, offset: number, word = false): string {
   {
     if (!HAS_NEW_SEPARATOR.test(chain)) return chain;
@@ -461,6 +461,14 @@ function joinOneChain(chain: string, text: string, offset: number, word = false)
           if (/[.-]/.test(wordWindow) || /^[.-]\d/.test(chain.slice(wordEnd)) || wordDigits.endsWith('000')) continue;
           for (let i = k; i <= e; i += 1) if (viaWord ? dates[i] : dates[i] === 2) skipWindow = true;
           if (viaWord && (count > 4 || !WORD_PHONE_DIGITS.test(wordDigits))) continue;
+          // An amount (a currency word after it, or a list that goes on with more groups of three digits joined the same way) is no phone number.
+          if (viaWord && (CURRENCY_WORD_AFTER.test(text.slice(offset + wordEnd, offset + wordEnd + 10)) || /^ {0,2}(?:nghìn|ngàn|nghin|ngan|triệu|trieu|tỷ|ty|tr|m)(?![\p{L}\p{N}])/iu.test(text.slice(offset + wordEnd, offset + wordEnd + 10)))) continue;
+          if (viaWord && e + 1 < groups.length && (groups[e + 1] as RegExpMatchArray)[0].length === 3 && joinerBefore[e + 1] === joinerBefore[e]) continue;
+          // A window of 5 groups that starts with a 0 is a phone number only when it starts like one and its groups are joined all the same way (not 05/06, 07/08, 09 or 05/12/26, 15/12).
+          if (!viaWord) {
+            if (!STARTS_LIKE_PHONE.test(wordDigits)) continue;
+            for (let i = k + 2; i <= e; i += 1) if (joinerBefore[i] !== joinerBefore[k + 1]) skipWindow = true;
+          }
         }
         if (skipWindow) continue;
         const fits = behind ? total >= 8 && total <= 12 : zero ? total >= 9 && total <= 11 : total >= 9 && total <= 12;
@@ -773,8 +781,8 @@ export function scrubContactDetails(raw: string, maxCodePoints: number): string 
   const plain = plainLine(raw, raw.length);
   if (plain === '') return '';
   // keepScheme: a bare "Tel:" or "sms:" with no number on it stays in the text that is judged (not in what is returned), so a number it announced that is still there after the phone runs are stripped is held (#9117).
-  const strip = (clean: string, keepScheme = false): string => {
-    const keptTokens = clean.replace(MARK_IN_NUMBER, '').split(' ').filter((token) => token !== '' && ((keepScheme && BARE_SCHEME.test(token)) || !isContactToken(token)));
+  const strip = (clean: string, keepScheme = false, marks = true): string => {
+    const keptTokens = (marks ? clean.replace(MARK_IN_NUMBER, '') : clean).split(' ').filter((token) => token !== '' && ((keepScheme && BARE_SCHEME.test(token)) || !isContactToken(token)));
     return stripPhoneRuns(keptTokens.join(' ')).replace(/\s+/g, ' ').trim();
   };
   // (#9099) Digits of other scripts are read as ASCII digits first, so a number written with them is stripped like any other. The text is also stripped and judged the way it was before they were read (the digit left as the
@@ -783,6 +791,12 @@ export function scrubContactDetails(raw: string, maxCodePoints: number): string 
   if (folded !== plain) {
     const before = strip(plain);
     if (before === '' || holdsContactDetail(before) || holdsContactDetail(before.normalize('NFKC'))) return '';
+  }
+  // (#9117) The text stripped the way it was before the marks were taken off (a mark kept where it stands), as written and with the digits read as ASCII: a mark that made the old strip join a chain and fail closed is
+  // not simply dropped now. Fails closed when either still holds.
+  for (const view of folded === plain ? [plain] : [plain, folded]) {
+    const old = strip(view, false, false);
+    if (old === '' || holdsContactDetail(old) || holdsContactDetail(old.normalize('NFKC'))) return '';
   }
   const collapsed = strip(folded);
   if (collapsed === '') return '';

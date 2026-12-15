@@ -1059,7 +1059,8 @@ describe('holdsContactDetail: a combining mark inside a number or after its sepa
       expect(/[0-9]{4}/u.test(scrubbed), scrubbed).toBe(false);
       expect(holdsContactDetail(scrubbed), scrubbed).toBe(false);
     }
-    expect(scrubContactDetails('Gọi 0912 ̣345 678 nhé', 200)).toBe('Gọi nhé');
+    // The scrub also fails closed on the text as the old strip saw it (a mark left where it stands), so a number the marks hid is not just cut out: the whole text goes.
+    expect(scrubContactDetails('Gọi 0912 \u0323345 678 nhé', 200)).toBe('');
   });
 
   it('finds a number with a mark after any separator or control character, not only the usual ones (PO review of #9119)', () => {
@@ -1095,6 +1096,17 @@ describe('holdsContactDetail: a combining mark inside a number or after its sepa
       expect(holdsContactDetail(text), text).toBe(true);
       expect(scrubContactDetails(text, 300), text).toBe('');
     }
+  });
+
+  it('empties a scrub that the old strip emptied, and keeps amounts and dates behind a phone word clean (PO re-review of #9119)', () => {
+    for (const text of ['0912,\u030178,34/2345', '05/\u030178\u0301/84/1.912', 'Ghi ch\u00fa 091 \u030156,000,2345', 'Telegram: 1.2.0/05/\u03011\u0301/12 09/2026']) {
+      expect(holdsContactDetail(text), text).toBe(true);
+      expect(scrubContactDetails(text, 300), text).toBe('');
+    }
+    for (const text of [
+      'Zalo 300/500/700\u0111', 'Zalo 750,850,950 \u0111\u1ed3ng', 'Zalo: 300/500/700 ngh\u00ecn', 'Zalo 500/700/900k', 'Zalo 300, 500, 700 ngh\u00ecn \u0111\u1ed3ng', 'zalo: 700_700)678 \u0111', 'Skype: 912 / 584/234 ngh\u00ecn',
+      'Zalo 300,500,700,900', 'LH 05/06, 07/08, 09', 'Zalo 05/12/26, 15/12', 'LH 01/12/26, 15/12', 'Zalo 01/02/03/04/05', 'whatsapp 71900/2026', 'LH 72026/2026', 'Zalo 500;15/2026', 'LH 912/345/678/000',
+    ]) expect(holdsContactDetail(text), text).toBe(false);
   });
 
   it('leaves amounts, lists and codes alone behind the same words, and a 9-digit number with no phone word', () => {
