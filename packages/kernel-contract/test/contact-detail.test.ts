@@ -562,6 +562,93 @@ describe('holdsContactDetail: separators, invisible characters and phone words (
     expect(scrubContactDetails('Web:evil.pro xem', 200)).not.toContain('evil.pro');
   });
 
+  // The re-review of #8987 at cee4de9ef (MEDIUM-D, MEDIUM-C2 and the PO's decisions L1, L3, L4, L7).
+  it('finds a phone number of five groups, and one behind other numbers, whatever follows it (MEDIUM-D, L3)', () => {
+    for (const title of [
+      '+84 912/34/56/78',
+      'Gọi +84 912/34/56/78',
+      '(+84) 912/34/56/78',
+      '+84,912,34,56,78',
+      '+84 91,234,56,78',
+      '028/38/22/12/34',
+      '(028) 38/22/12/34',
+      'Gọi 09,12,34,56,78',
+      'Gọi 09|12|34|56|78',
+      'Gọi 0912,345,678,1,2',
+      'Gọi 0912,345,678, 2, 3 lần',
+      'Tổ 3, 091,234,5678',
+      'Hotline: 1900,1234',
+    ]) {
+      expect(holdsContactDetail(title), title).toBe(true);
+    }
+  });
+
+  it('finds a bare domain glued to a word or to punctuation, whatever the punctuation (MEDIUM-C2)', () => {
+    for (const title of [
+      'Vào\u300cevil.pro\u300d',
+      'Web(evil.pro)',
+      'Web,evil.pro',
+      'Web\u2192evil.pro',
+      'Web=evil.pro',
+      'Web|evil.pro',
+      'Web/evil.pro',
+      'Web;evil.pro',
+      'Web\u3001evil.pro',
+      'Web*evil.pro*',
+      'Web\u2026evil.pro',
+      'evil.pro,nhé',
+      'evil.pro\u3001xem',
+      'evil.pro\u300dnhé',
+      'evil.pro)abc',
+      '#evil.pro',
+      '\u201eevil.pro\u201c',
+      'EVIL.CO.UK',
+    ]) {
+      expect(holdsContactDetail(title), title).toBe(true);
+    }
+    for (const title of ['TP.HCM', 'TP.HN', 'Q.1', 'v.v.', 'Mr.Nam', 'Ms.Lan', 'St.John', 'Dr.Who']) {
+      expect(holdsContactDetail(title), title).toBe(false);
+    }
+  });
+
+  it('counts gọi as a weak phone word: a phone behind it, but no amount, date or kêu gọi (L1)', () => {
+    for (const title of ['gọi 2026/2027', 'Gọi 3822/1234', 'Gọi 0912,34/56/7890']) {
+      expect(holdsContactDetail(title), title).toBe(true);
+    }
+    for (const title of [
+      'Kêu gọi 500.000.000 đồng',
+      'kêu gọi 1,500,000,000 đồng',
+      'kêu gọi 15.000.000 USD',
+      'Gọi 1.500.000đ',
+      'Gọi 1,500,000,000 đồng',
+      'Gọi 08/12, 09/12',
+      'Gọi 12/2026, 01/2027',
+      'Goi 1.500.000d/thang',
+      'Gói 3822/1234',
+    ]) {
+      expect(holdsContactDetail(title), title).toBe(false);
+    }
+  });
+
+  it('judges the groups beside a date on their own, and lists of day and month pairs stay clean (L4, L7)', () => {
+    for (const title of ['Gọi 09/12/2034/56', 'Gọi 09/12/2034 56']) {
+      expect(holdsContactDetail(title), title).toBe(true);
+    }
+    for (const title of ['Ngày 08/12; 09/12; 10/12', 'Lớp 06/1, 06/2, 06/3', 'Ngày 05/12/2026 09:30', 'Hạn 05/12/2026 09/30']) {
+      expect(holdsContactDetail(title), title).toBe(false);
+    }
+  });
+
+  it('allows a school year or a plan period, and not a span of more than ten years or a backward one (L3, L7)', () => {
+    for (const title of ['Năm học 2026-2027', 'Giai đoạn 2020-2030']) expect(holdsContactDetail(title), title).toBe(false);
+    for (const title of ['Năm 2026-2037', 'Năm 2027-2026']) expect(holdsContactDetail(title), title).toBe(true);
+  });
+
+  it('the prep scrubber fails closed on a five-group phone number and a domain glued to a word, and keeps what is no contact detail', () => {
+    for (const line of ['+84 912/34/56/78 nhé', 'Gọi 09,12,34,56,78', 'Web(evil.pro) xem']) expect(scrubContactDetails(line, 200), line).toBe('');
+    for (const line of ['Họp tại TP.HCM, Q.3', 'Sửa Next.js và node.js', 'Lớp 06/1, 06/2, 06/3']) expect(scrubContactDetails(line, 200), line).toBe(line);
+  });
+
   it('stays linear on long runs of the new separators and invisible characters', () => {
     const started = Date.now();
     for (const text of ['1,'.repeat(5000), '1/'.repeat(5000), '\u034f'.repeat(50_000) + '1', '1\u2800'.repeat(20_000), 's'.repeat(50_000) + ' 1.500.000']) holdsContactDetail(text);
