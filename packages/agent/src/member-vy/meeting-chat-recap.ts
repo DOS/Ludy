@@ -75,8 +75,27 @@ export function namesGrounded(text: string, citedText: string): boolean {
   return true;
 }
 
-// A domain-like word: letters, then a dot and at least two letters ("goo.gl", "forms.gle", "abc.app", "shorturl.at").
-const DOMAIN_LIKE = /\p{L}[\p{L}\p{N}-]*\.\p{L}{2,}/u;
+// A domain-like word: a part with a letter that ends a name ("goo", "forms", "abc") and then a dot and at least two letters ("gl", "gle", "app"). Looked at part by part, with anchored tests only, so a long run of
+// characters from the model cannot make it slow.
+function looksLikeDomain(word: string): boolean {
+  const parts = word.split('.');
+  for (let i = 1; i < parts.length; i += 1) {
+    const before = parts[i - 1] as string;
+    const after = parts[i] as string;
+    if (/^\p{L}{2}/u.test(after) && /[\p{L}\p{N}-]$/u.test(before) && /\p{L}/u.test(before)) return true;
+  }
+  return false;
+}
+// The punctuation a word may carry around it in a sentence, taken off by a scan (not a regular expression with a repeated class at the end).
+const LEADING_MARKS = new Set(['(', '"', "'", '[']);
+const TRAILING_MARKS = new Set(['.', ',', ';', ':', '!', '?', ')', '"', "'", ']']);
+function trimMarks(token: string): string {
+  let start = 0;
+  let end = token.length;
+  while (start < end && LEADING_MARKS.has(token.charAt(start))) start += 1;
+  while (end > start && TRAILING_MARKS.has(token.charAt(end - 1))) end -= 1;
+  return token.slice(start, end);
+}
 // A date written with slashes ("5/3", "05/03/2026") is a date, not a path.
 const SLASH_DATE = /^\d{1,2}\/\d{1,2}(?:\/\d{2,4})?$/u;
 
@@ -89,10 +108,10 @@ export function inventsLink(text: string, citedText: string): boolean {
   const held = new Set(citedText.split(/\s+/u).map((w) => w.toLowerCase()));
   if (text.includes('](') && !citedText.includes('](')) return true;
   for (const raw of text.split(/\s+/u)) {
-    const word = raw.toLowerCase().replace(/^[("'[]+|[.,;:!?)"'\]]+$/gu, '');
+    const word = trimMarks(raw.toLowerCase());
     if (word === '' || held.has(word) || held.has(raw.toLowerCase())) continue;
     if (SLASH_DATE.test(word)) continue;
-    if (word.includes('/') || DOMAIN_LIKE.test(word)) return true;
+    if (word.includes('/') || looksLikeDomain(word)) return true;
   }
   return false;
 }
