@@ -147,7 +147,7 @@ export type AnalyticsBigQueryBudgetSetRpcInput = z.infer<typeof zAnalyticsBigQue
 export const zAnalyticsBigQueryQueryCommandInput = z.strictObject({
   connectionId: zId,
   sql: z.string().min(1).max(ANALYTICS_BIGQUERY_MAX_SQL_BYTES),
-  bytesBilled: z.number().int().min(0).max(ANALYTICS_HARD_MAX_BYTES_PER_QUERY),
+  bytesBilled: z.number().int().min(0),
   rowCount: z.number().int().min(0).max(ANALYTICS_BIGQUERY_MAX_ROWS).optional(),
   jobId: z.string().trim().min(1).max(200).optional(),
   usageDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),

@@ -341,6 +341,36 @@ suite('Analytics V1 Wave 1 Slice 2B BigQuery push-down and D-3 byte caps (#9128)
       }),
     ).rejects.toMatchObject({ code: 'ANALYTICS_DAILY_BYTE_BUDGET_EXCEEDED', status: 429 });
     expect(fake.calls).toHaveLength(10);
+
+    // 6. If an upstream response ever reports bytesBilled above effectiveMaxBytesBilled,
+    // actual incurred spend is STILL durably recorded in query_usage_daily before throwing 422.
+    const overBilledClient: BigQueryClientPort = {
+      query: async () => ({
+        jobId: 'overbilled-job',
+        columns: [{ name: 'n', type: 'INT64' }],
+        rows: [{ n: 1 }],
+        totalRows: 1,
+        bytesBilled: GIB * 2,
+        cacheHit: false,
+      }),
+    };
+    await expect(
+      executeBigQueryLiveQuery({
+        runtime: rt,
+        client: overBilledClient,
+        orgId: org.orgId,
+        actor: asUser(owner),
+        input: { connectionId: source.id, sql: 'SELECT 1', usageDate: '2026-12-19' },
+      }),
+    ).rejects.toMatchObject({ code: 'ANALYTICS_QUERY_BYTE_CAP_EXCEEDED', status: 422 });
+
+    const usageAfterOverBill = await rt.execute<AnalyticsBigQueryUsageView>(
+      'analytics.bigquery.usage',
+      { connectionId: source.id, usageDate: '2026-12-19' },
+      { actor: asUser(owner), orgId: org.orgId },
+    );
+    expect(usageAfterOverBill.queryCount).toBe(1);
+    expect(usageAfterOverBill.bytesBilled).toBe(GIB * 2);
   });
 
   it('allows owner/admin budget updates, enforces role gates, tenant isolation, and MODULE_OFF', async () => {

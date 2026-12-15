@@ -386,26 +386,10 @@ export const analyticsBigQueryQuery = defineCommand({
       .executeTakeFirstOrThrow()) as QueryUsageRow;
 
     const currentBytes = BigInt(locked.bytes_billed);
-    const maxPerQuery = BigInt(locked.max_bytes_per_query);
-    const maxPerDay = BigInt(locked.max_bytes_per_day);
     const billed = BigInt(input.bytesBilled);
 
-    if (billed > maxPerQuery) {
-      throw new DomainError(
-        'ANALYTICS_QUERY_BYTE_CAP_EXCEEDED',
-        422,
-        `Query billed ${input.bytesBilled} bytes, exceeding the per-query cap of ${locked.max_bytes_per_query} bytes`,
-      );
-    }
-
-    if (currentBytes + billed > maxPerDay) {
-      throw new DomainError(
-        'ANALYTICS_DAILY_BYTE_BUDGET_EXCEEDED',
-        429,
-        `Daily BigQuery scan-byte budget of ${locked.max_bytes_per_day} bytes would be exceeded`,
-      );
-    }
-
+    // Always commit actual bytes_billed unconditionally once BigQuery has executed and billed a query
+    // so concurrent bursts or upstream over-billing never roll back spend accounting.
     const nextBytes = currentBytes + billed;
     const nextCount = locked.query_count + 1;
 
@@ -537,17 +521,10 @@ export async function executeBigQueryLiveQuery(
     throw new DomainError('BIGQUERY_INVALID_RESPONSE', 502, 'BigQuery client returned an invalid bytesBilled value');
   }
 
-  if (response.bytesBilled > effectiveMaxBytesBilled) {
-    throw new DomainError(
-      'ANALYTICS_QUERY_BYTE_CAP_EXCEEDED',
-      422,
-      `Query billed ${response.bytesBilled} bytes, exceeding the enforced cap of ${effectiveMaxBytesBilled} bytes`,
-    );
-  }
-
   const rows = response.rows.slice(0, maxResults);
 
   // Step 4: DB transaction 2 (atomic usage recording & ID/byte-count-only audit log).
+  // Recorded before checking upstream over-billing so incurred BigQuery spend is never lost.
   const recorded = await runtime.execute<AnalyticsBigQueryQueryRecordView>(
     'analytics.bigquery.query',
     {
@@ -564,6 +541,14 @@ export async function executeBigQueryLiveQuery(
       ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
     },
   );
+
+  if (response.bytesBilled > effectiveMaxBytesBilled) {
+    throw new DomainError(
+      'ANALYTICS_QUERY_BYTE_CAP_EXCEEDED',
+      422,
+      `Query billed ${response.bytesBilled} bytes, exceeding the enforced cap of ${effectiveMaxBytesBilled} bytes`,
+    );
+  }
 
   return {
     connectionId: usage.connectionId,
