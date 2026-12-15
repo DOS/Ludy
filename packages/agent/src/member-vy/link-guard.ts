@@ -39,8 +39,8 @@ export function looksLikeDomain(word: string): boolean {
     const before = parts[i - 1] as string;
     const after = parts[i] as string;
     // A combining mark with no precomposed form (U+0338 after "l", U+0301 after "0", U+20E3 after "c", #9056) is no letter or digit, but a linkifier takes it as part of a host name (IDNA maps it to an "xn--" domain): it may end
-    // the label before the dot, and sit after the first letter of the label after it. Normal Vietnamese text carries its marks precomposed after NFKC, so it has none of these.
-    if (!/^\p{L}\p{M}*\p{L}/u.test(after) || !/[\p{L}\p{N}\p{M}-]$/u.test(before)) continue;
+    // the label before the dot, and sit right after the dot or after the first letter of the label after it (#9066). Normal Vietnamese text carries its marks precomposed after NFKC, so it has none of these.
+    if (!/^\p{M}*\p{L}\p{M}*\p{L}/u.test(after) || !/[\p{L}\p{N}\p{M}-]$/u.test(before)) continue;
     if (/\p{L}/u.test(before)) return true;
     // A label of digits only ("360", "360" and a mark) before a top-level domain written in ASCII letters ("cn", "app", with a mark in it or not).
     const name = (after.split(/[/:?#]/u)[0] as string).replace(/\p{M}/gu, '');

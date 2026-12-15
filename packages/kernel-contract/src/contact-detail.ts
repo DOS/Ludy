@@ -193,6 +193,35 @@ function asciiDigits(text: string): string {
 function nonAsciiDigitsToSpace(text: string): string {
   return text.replace(/[\u0080-\u{10ffff}]/gu, (c) => (/^\p{Nd}$/u.test(c) ? ' ' : c));
 }
+// (#9108) Numerals that are no decimal digits but are written as digits to hide a number: parenthesised, full-stop, circled and dingbat digits (⑴ ⒈ ⓪ ❶ ➀ ➊) are read as their digit, and CJK numerals (〇 零 一 ... 九) only in a run of 7 or more of them
+// (so an ordinary Chinese sentence keeps its characters). Done before NFKC, which would turn ⑴ into (1); this is the 'fold' view only: the 'keep' and 'space' views still read ⑴ as (1) as before, so reading them as digits can only add holds.
+const SYMBOL_DIGIT_RANGES: readonly (readonly [number, number, number])[] = [
+  [0x2474, 0x247c, 1], [0x2488, 0x2490, 1], [0x2776, 0x277e, 1], [0x2780, 0x2788, 1], [0x278a, 0x2792, 1], [0x24ea, 0x24ea, 0], [0x24ff, 0x24ff, 0],
+];
+const CJK_NUMERALS = '\u3007\u4e00\u4e8c\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d';
+// A character that is a digit or a numeral of the kinds read here (circled, parenthesised, full-stop, dingbat).
+const NUMERALISH = /[\p{Nd}\u2460-\u2473\u2474-\u247c\u2488-\u2490\u24ea\u24ff\u2776-\u277e\u2780-\u2788\u278a-\u2792]/u;
+const SYMBOL_NUMERAL = /[\u2460-\u2473\u2474-\u247c\u2488-\u2490\u24ea\u24ff\u2776-\u277e\u2780-\u2788\u278a-\u2792]/u;
+function foldNumerals(text: string): string {
+  return text
+    .replace(/[\u2474-\u247c\u2488-\u2490\u24ea\u24ff\u2776-\u277e\u2780-\u2788\u278a-\u2792]/gu, (c, at: number, whole: string) => {
+      const cp = c.codePointAt(0) as number;
+      // A lone ⑴ or ⒈ is a list marker, printed (1) and 1.: it is read as a digit only when it stands glued to a digit or another numeral, or one separator away from another numeral (⑴⑵⑶, ⑴ ⑵ ⑶), not next to an amount or a year (⑴ 1.500.000đ, ⑴ 2025).
+      if ((cp <= 0x247c || (cp >= 0x2488 && cp <= 0x2490)) && cp !== 0x24ea) {
+        const before = whole[at - 1] ?? '';
+        const after = whole[at + 1] ?? '';
+        const farBefore = whole[at - 2] ?? '';
+        const farAfter = whole[at + 2] ?? '';
+        const near = NUMERALISH.test(before) || NUMERALISH.test(after) || (/[ .-]/.test(before) && SYMBOL_NUMERAL.test(farBefore)) || (/[ .-]/.test(after) && SYMBOL_NUMERAL.test(farAfter));
+        if (!near) return c;
+      }
+      for (const [from, to, first] of SYMBOL_DIGIT_RANGES) if (cp >= from && cp <= to) return String(first + cp - from);
+      return c;
+    })
+    .replace(/[\u3007\u96f6\u4e00\u4e8c\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d](?:[ .-]?[\u3007\u96f6\u4e00\u4e8c\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d]){6,}/gu, (run) =>
+      run.replace(/[\u3007\u96f6\u4e00\u4e8c\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d]/gu, (c) => (c === '\u96f6' ? '0' : String(CJK_NUMERALS.indexOf(c)))),
+    );
+}
 // True when a word spelled apart in the text (one space, dot, dash, underscore, slash, middle dot, hyphenation point or ", " between single letters: Z A L O, Z-A-L-O, s.đ.t, S.T.K) is one `test` accepts. The whole run of single
 // letters is matched, whatever its length, and every window of 2 to 12 of its letters is judged, so stray letters in front of or behind the word (x/Z A L O, a/b/c/d/e/f/C A L L) cannot hide it and a 9 letter word (messenger) fits.
 // One match per run, windows of at most 11 steps per letter: linear.
@@ -205,6 +234,8 @@ function spelledWord(lower: string, test: (word: string) => boolean): boolean {
 }
 // Phone words that make a token a phone word when it merely starts with them (Zaloem, SĐTanh, Facebookanh); the 3 letter and everyday ones are left out.
 const GLUED_PREFIXES: readonly string[] = ['zalo', 'sdt', 'sđt', 'hotline', 'phone', 'viber', 'whatsapp', 'telegram', 'skype', 'wechat', 'kakao', 'mobile', 'telephone', 'telefon', 'lienhe', 'dienthoai', 'facebook', 'messenger'];
+// The long sign words that stay one word when a tone or a horn is put on a letter (Zàlo, Zalơ): GLUED_PREFIXES without the ones that are Vietnamese words with the marks off.
+const TONED_SIGN_WORDS: readonly string[] = ['zalo', 'hotline', 'phone', 'viber', 'whatsapp', 'telegram', 'skype', 'wechat', 'kakao', 'mobile', 'telephone', 'telefon', 'facebook', 'messenger'];
 const SIGN_EXTRA: ReadonlySet<string> = new Set(['nhắn', 'facebook', 'messenger', 'tg', 'ib', 'inbox']);
 function lowerHasSign(lower: string): boolean {
   const tokens = lower.match(/\p{L}+/gu) ?? [];
@@ -221,7 +252,19 @@ function lowerHasSign(lower: string): boolean {
   for (const token of lower.match(/[\p{L}\p{N}]{3,12}/gu) ?? []) {
     if (!/[0-9i]/.test(token)) continue;
     const digitsAsLetters = token.replace(/0/g, 'o').replace(/1/g, 'l').replace(/3/g, 'e').replace(/4/g, 'a').replace(/5/g, 's');
-    for (const variant of [digitsAsLetters, token.replace(/i/g, 'l'), digitsAsLetters.replace(/i/g, 'l')]) if ((isPhoneWord(variant) && !SIGN_EXCLUDED.has(variant)) || SIGN_EXTRA.has(variant)) return true;
+    for (const variant of [digitsAsLetters, token.replace(/i/g, 'l'), digitsAsLetters.replace(/i/g, 'l')]) {
+      if ((isPhoneWord(variant) && !SIGN_EXCLUDED.has(variant)) || SIGN_EXTRA.has(variant)) return true;
+      // (#9108) The same swap inside a longer token (xZaIo, ZaIoanh, 4ZaIo): a long phone word that the swap made, not one the token already holds (iPhone keeps its phone).
+      for (const word of GLUED_PREFIXES) {
+        const at = variant.indexOf(word);
+        if (at >= 0 && token.slice(at, at + word.length) !== word) return true;
+      }
+    }
+  }
+  // (#9108) A tone or a horn on a long sign word (Zàlo, Zalô, Zalơ, Hotlìne). Only the words that no Vietnamese word turns into once its marks are off (gói and gỏi are not goi here), and only as the start of a token.
+  for (const token of tokens) {
+    const bare = token.normalize('NFD').replace(/\p{M}/gu, '').replace(/\u0111/gu, 'd');
+    if (bare !== token && TONED_SIGN_WORDS.some((word) => bare.startsWith(word))) return true;
   }
   // A phone word spelled with its letters apart.
   if (spelledWord(lower, (word) => (isPhoneWord(word) && !SIGN_EXCLUDED.has(word)) || SIGN_EXTRA.has(word))) return true;
@@ -234,8 +277,9 @@ function hasPhoneSign(text: string): boolean {
   const folded = foldLower(text);
   if (folded !== dev && lowerHasSign(folded)) return true;
   // A standalone 2 to 4 digit run that is 84 or starts with 0 (a country or area code), in the text as written and with the digits of other scripts read as ASCII; a day or a month in a date (05/12) is no code.
-  const digits = asciiDigits(text);
-  return hasStandaloneCode(text) || (digits !== text && hasStandaloneCode(digits));
+  const ascii = asciiDigits(text);
+  const digits = asciiDigits(foldNumerals(text));
+  return hasStandaloneCode(text) || (ascii !== text && hasStandaloneCode(ascii)) || (digits !== ascii && hasStandaloneCode(digits));
 }
 function hasStandaloneCode(text: string): boolean {
   const joiner = (c: string | undefined): boolean => c === '.' || c === ',' || c === '-' || c === '/';
@@ -528,12 +572,12 @@ function joinChainFrom(chain: string, text: string, offset: number, word: boolea
 const MARK_IN_NUMBER = /(?<![\p{L}\p{M}])\p{M}+/gu;
 const MARK_AFTER_DIGIT = /(?<=\d)\p{M}+/gu;
 // foreign: how a digit of another script (Arabic-Indic, Devanagari, Thai ...) is read: 'fold' as its ASCII digit (#9099), so a phone number written with them is found like any other; 'keep' as the character it is (what the rule judged
-// before, where it breaks a run of digits); 'space' as a space. marks: 'all' takes off every mark no letter stands in front of, 'digit' only a mark right after a digit (the rule before #9117). holdsContactDetail judges every
+// before, where it breaks a run of digits); 'space' as a space; 'ascii' as 'fold' but with the numerals of #9108 (⑴ ❶ 一 ...) left as written, the view the rule judged before they were read. marks: 'all' takes off every mark no letter stands in front of, 'digit' only a mark right after a digit (the rule before #9117). holdsContactDetail judges every
 // combination and holds when any does, so reading these digits or marks can never hide what was held before (PO review of #9107, #9119).
-export function normaliseContactText(text: string, foreign: 'fold' | 'keep' | 'space' = 'fold', marks: 'all' | 'digit' = 'all'): string {
-  const nfkc = text.normalize('NFKC');
+export function normaliseContactText(text: string, foreign: 'fold' | 'keep' | 'space' | 'ascii' = 'fold', marks: 'all' | 'digit' = 'all'): string {
+  const nfkc = (foreign === 'fold' ? foldNumerals(text) : text).normalize('NFKC');
   return joinPhoneChains(
-    (foreign === 'fold' ? asciiDigits(nfkc) : foreign === 'space' ? nonAsciiDigitsToSpace(nfkc) : nfkc)
+    (foreign === 'fold' || foreign === 'ascii' ? asciiDigits(nfkc) : foreign === 'space' ? nonAsciiDigitsToSpace(nfkc) : nfkc)
       .replace(/[\p{Cf}\p{Co}\p{Cn}\p{Cs}\p{Default_Ignorable_Code_Point}]/gu, '')
       .replace(marks === 'all' ? MARK_IN_NUMBER : MARK_AFTER_DIGIT, '')
       .replace(/[\s\p{Cc}\p{Zl}\p{Zp}\u2800]/gu, ' ')
@@ -579,7 +623,22 @@ function isBareDomain(token: string): boolean {
   const judge = (text: string): boolean => text.split(NOT_HOST_CHARS).some((piece) => isHostPiece(piece));
   if (judge(token) || judge(folded)) return true;
   const stripped = folded.replace(/\p{M}/gu, '');
-  return stripped !== folded && judge(stripped);
+  if (stripped !== folded && judge(stripped)) return true;
+  // (#9066) A label that ends in an accented letter (café.com, eviĺ.com) is cut at that letter above and never judged: read the labels with every mark taken off, but only when the ending is written in plain letters as it stands
+  // (xong.họp and anh.bình stay clean: their ending carries a mark).
+  const decomposed = folded.normalize('NFD').replace(/\p{M}/gu, '');
+  if (decomposed === stripped) return false;
+  // The plain lower-case letter runs that follow a dot in the token as written, collected once: looking the ending up in the whole token for every piece is quadratic.
+  const written = new Set<string>();
+  for (const match of folded.matchAll(/\.([a-z]+)/g)) written.add(match[1] as string);
+  return decomposed.split(NOT_HOST_CHARS).some((piece) => {
+    if (!isHostPiece(piece)) return false;
+    // The ending: what follows the last dot once the dots and dashes at the end are trimmed (a loop: a regex on a long dash run is quadratic).
+    let end = piece.length;
+    while (end > 0 && (piece[end - 1] === '.' || piece[end - 1] === '-')) end -= 1;
+    const ending = piece.slice(piece.lastIndexOf('.', end - 1) + 1, end);
+    return written.has(ending);
+  });
 }
 function scan(text: string): boolean {
   const lower = text.toLowerCase();
@@ -593,7 +652,8 @@ export function holdsContactDetail(text: string): boolean {
   if (normal !== text && scan(normal)) return true;
   // The views with a digit of another script left as it is and read as a space, and with a mark taken off only after a digit as before #9117: whatever the rule held before it read these digits and marks is still held (they only add, #9099).
   const seen = new Set<string>([text, normal]);
-  for (const [foreign, marks] of VIEWS) {
+  // The 'ascii' views differ from the 'fold' one only in a text that holds a numeral of #9108.
+  for (const [foreign, marks] of viewsOf(text)) {
     const view = normaliseContactText(text, foreign, marks);
     if (seen.has(view)) continue;
     seen.add(view);
@@ -604,7 +664,7 @@ export function holdsContactDetail(text: string): boolean {
   const plain = plainLine(text, text.length);
   if (plain === text) return false;
   if (!seen.has(plain) && scan(plain)) return true;
-  for (const [foreign, marks] of [['fold', 'all'], ...VIEWS] as const) {
+  for (const [foreign, marks] of [['fold', 'all'] as const, ...viewsOf(plain)]) {
     const view = normaliseContactText(plain, foreign, marks);
     if (seen.has(view)) continue;
     seen.add(view);
@@ -612,7 +672,22 @@ export function holdsContactDetail(text: string): boolean {
   }
   return false;
 }
-const VIEWS: ReadonlyArray<readonly ['fold' | 'keep' | 'space', 'all' | 'digit']> = [['fold', 'digit'], ['keep', 'all'], ['keep', 'digit'], ['space', 'all'], ['space', 'digit']];
+// The views with the numerals of #9108 left as written (what the rule judged before they were read), in both mark readings.
+const ASCII_VIEWS: ReadonlyArray<readonly ['fold' | 'keep' | 'space' | 'ascii', 'all' | 'digit']> = [['ascii', 'all'], ['ascii', 'digit']];
+// The views of a text besides the main one ('fold' digits, every mark that no letter stands in front of taken off). A view that cannot differ from the main one is not made: the marks read only after a digit differ from the others
+// only in a text with a mark; the digits of other scripts left as they are or read as a space differ only in a text with such a digit or a numeral of #9108; the views with the numerals left as written only in a text with a numeral.
+// Read on the text after NFKC, which is what the normaliser starts from, so that nothing it would see is missed. For a plain sentence this is no view at all.
+function viewsOf(text: string): ReadonlyArray<readonly ['fold' | 'keep' | 'space' | 'ascii', 'all' | 'digit']> {
+  const nfkc = text.normalize('NFKC');
+  const marked = /\p{M}/u.test(nfkc);
+  const numerals = foldNumerals(text) !== text;
+  const foreignDigits = numerals || /(?!\d)\p{Nd}/u.test(nfkc);
+  const views: Array<readonly ['fold' | 'keep' | 'space' | 'ascii', 'all' | 'digit']> = [];
+  if (numerals) for (const view of ASCII_VIEWS) if (view[1] === 'all' || marked) views.push(view);
+  for (const view of VIEWS) if ((view[0] === 'fold' || foreignDigits) && (view[1] === 'all' || marked)) views.push(view);
+  return views;
+}
+const VIEWS: ReadonlyArray<readonly ['fold' | 'keep' | 'space' | 'ascii', 'all' | 'digit']> = [['fold', 'digit'], ['keep', 'all'], ['keep', 'digit'], ['space', 'all'], ['space', 'digit']];
 
 const COMMON_DOMAIN_TLDS: ReadonlySet<string> = new Set([
   'com', 'net', 'org', 'io', 'co', 'vn', 'app', 'dev', 'ai', 'me', 'so', 'gg', 'ly', 'to', 'tv',
@@ -833,15 +908,21 @@ export function scrubContactDetails(raw: string, maxCodePoints: number): string 
   };
   // (#9099) Digits of other scripts are read as ASCII digits first, so a number written with them is stripped like any other. The text is also stripped and judged the way it was before they were read (the digit left as the
   // character it is), and the scrub fails closed when that view still holds a contact detail: it can only return '' more often than before, never keep what was dropped.
-  const folded = asciiDigits(plain);
-  if (folded !== plain) {
-    const before = strip(plain);
-    if (before === '' || holds(before)) return '';
+  // (#9108) Parenthesised, circled and dingbat digits and CJK numerals are read as digits as well, before plainLine's NFKC.
+  const foldedRaw = foldNumerals(raw);
+  const folded = asciiDigits(foldedRaw === raw ? plain : plainLine(foldedRaw, foldedRaw.length));
+  // The texts dev stripped and judged (the text as it is, and with only the digits of other scripts read as ASCII, the numerals of #9108 left as written): each gets every check the folded text gets below, so reading the
+  // numerals as digits never takes a fail-closed check away (PO security review of #9115).
+  const devViews = [...new Set([plain, asciiDigits(plain)])].filter((view) => view !== folded);
+  for (const view of devViews) {
+    const own = strip(view);
+    if (own === '' || holds(own)) return '';
+    for (const variant of [strip(view, true), strip(view, false, true, true)]) if (variant !== own && holds(variant)) return '';
   }
   // (#9117) The text stripped the way it was before the marks were taken off (a mark kept where it stands), as written and with the digits read as ASCII: a mark that made the old strip join a chain and fail closed is
   // not simply dropped now. Fails closed when either still holds. Without a mark in the text it is the same strip as below.
   if (/\p{M}/u.test(plain)) {
-    for (const view of folded === plain ? [plain] : [plain, folded]) {
+    for (const view of new Set([plain, folded, asciiDigits(plain)])) {
       const old = strip(view, false, false);
       if (old === '' || holds(old)) return '';
     }

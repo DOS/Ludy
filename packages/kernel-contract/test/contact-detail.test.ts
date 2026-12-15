@@ -1049,6 +1049,77 @@ describe('holdsContactDetail: no loosening in a text that holds a phone sign or 
   it('keeps a phone sign that a mark inside a word would hide when the marks are taken off (PO review of #9107)', () => {
     for (const text of ['x̲zalo nhé, 987.654.321 đ', 'Gọi̲em 987.654.321 đ', 'a\u0301zalo nhé, 987.654.321 đ', 'Za̲l̂o DH-2026-001245(1.500.000']) expect(holdsContactDetail(text), text).toBe(true);
   });
+
+  it('reads parenthesised, full-stop, circled and dingbat digits and CJK numerals as digits, in detection and scrub (#9108)', () => {
+    for (const text of ['Gọi ⑴⑵⑶⑷⑸⑹⑺⑻⑼', 'Gọi ⒈⒉⒊⒋⒌⒍⒎⒏⒐', 'Gọi ⓪❶❷❸❹❺❻❼❽❾', 'Gọi ➀➁➂➃➄➅➆➇➈', 'Gọi ➊➋➌➍➎➏➐➑➒', 'Gọi 〇九一二三四五六七八', 'Zalo 零九一二三四五六七八', 'Gọi ⓪⑨①②③④⑤⑥⑦⑧', 'Gọi 〇九一 二三四 五六七八']) {
+      expect(holdsContactDetail(text), text).toBe(true);
+      const scrubbed = scrubContactDetails(text, 200);
+      expect(holdsContactDetail(scrubbed), scrubbed).toBe(false);
+      expect(/[0-9]{7}/u.test(scrubbed), scrubbed).toBe(false);
+    }
+    expect(normaliseContactText('Gọi ⑴⑵⑶')).toBe('Gọi 123');
+  });
+
+  it('keeps an ordinary Chinese sentence and short numerals as they are (#9108)', () => {
+    expect(scrubContactDetails('Chúng tôi 一个人 和 一二三', 100)).toBe('Chúng tôi 一个人 和 一二三');
+    for (const text of ['我有一二三', 'Mã ② và ⑩ trang', 'Hợp đồng 一个人', 'Tầng ⑶ phòng ⑷']) expect(holdsContactDetail(text), text).toBe(false);
+  });
+
+  it('judges a label that ends in an accented letter with its marks off, and keeps an accented ending clean (#9066)', () => {
+    for (const text of ['Xem eviĺ.com', 'Xem café.com', 'Xem bánhmì.vn', 'Xem ñ.com', 'Xem eviĺ.com'.normalize('NFD'), 'Xem café.com'.normalize('NFD'), 'Mở bánhmì.vn/x']) expect(holdsContactDetail(text), text).toBe(true);
+    for (const text of ['xong.họp', 'anh.bình', 'ổn.định', 'lúc 9.30.sáng', 'TP.Hồ Chí Minh', 'Q.1, P.Bến Nghé']) expect(holdsContactDetail(text), text).toBe(false);
+  });
+
+  it('stays linear on numerals and accented labels, with a code tail so the gate runs (#9108, #9066)', () => {
+    const tail = ' DH-2026-001245';
+    const started = Date.now();
+    for (const text of ['⑴'.repeat(100000), '〇九一'.repeat(60000), '一'.repeat(150000), 'é.'.repeat(100000), 'ñ.com '.repeat(40000), '❶ '.repeat(80000)]) {
+      holdsContactDetail(text + tail);
+      scrubContactDetails(text + tail, 300000);
+    }
+    expect(Date.now() - started).toBeLessThan(5000);
+  });
+});
+
+describe('holdsContactDetail: a sign word glued to look-alikes or with a tone keeps the loosenings off (#9108)', () => {
+  it('reads a swapped letter inside a longer token and a tone or horn on a long sign word as the sign', () => {
+    for (const text of ['xZaIo MST 0312345678', 'ZaIoanh MST 0312345678', '4ZaIo MST 0312345678', 'x4ZaIo MST 0312345678', 'Z\u00e0lo MST 0312345678', 'Zal\u00f4 MST 0312345678', 'Zal\u01a1 nh\u00e9, 987.654.321 \u0111', 'Z\u00e0loAnh MST 0312345678', 'Hotl\u00ecne MST 0312345678', 'Vib\u00ear MST 0312345678']) {
+      expect(holdsContactDetail(text), text).toBe(true);
+    }
+  });
+
+  it('leaves ordinary words alone that the same reading could catch', () => {
+    for (const text of ['H\u00e8 n\u00e0y iPhone MST 0312345678', 'G\u00f3i h\u00e0ng MST 0312345678', 'G\u1ecfi cu\u1ed1n, MST 0312345678', 'Gonzalo MST 0312345678', 'Mobifone MST 0312345678', 'Skyline MST 0312345678', 'Ph\u00f2ng h\u1ecdp, MST 0312345678']) {
+      expect(holdsContactDetail(text), text).toBe(false);
+    }
+  });
+});
+
+describe('holdsContactDetail: numerals read as digits never hide what the digits of other scripts alone showed (#9108, review)', () => {
+  it('judges the text with the digits of other scripts read as ASCII and the numerals left as written', () => {
+    for (const text of ['\u0660\u0662\u0668-\u2776 DH-2026-001245', '\u0660\u0662\u0668/\u2776 DH-2026-001245', '\u0660\u0662\u0668-\u24ff DH-2026-001245', 'Ph\u00f2ng \u0660\u0662\u0668-\u2776 DH-2026-001245', '9\u0666\u0662 \u0668\u24881\u0665', '\u2776\u0660\u2460 05/12/2026', ' \u0111 \u0661\u24ff\u24ea\u0669 05/12/2026']) {
+      expect(holdsContactDetail(text), text).toBe(true);
+    }
+    expect(scrubContactDetails('\u2776\u0660\u2460 05/12/2026', 300)).toBe('');
+  });
+
+  it('stays linear on a long run of dashes in a label that ends in an accented letter', () => {
+    const started = Date.now();
+    holdsContactDetail('Xem a' + '-'.repeat(100000) + '\u00e9.com DH-2026-001245');
+    scrubContactDetails('Xem a' + '-'.repeat(100000) + '\u00e9.com DH-2026-001245', 300000);
+    expect(Date.now() - started).toBeLessThan(5000);
+  });
+});
+
+describe('holdsContactDetail: a lone parenthesised numeral is a list marker (#9108, review)', () => {
+  it('leaves ⑴ and ⒈ alone next to an amount, a year or a code, and reads a run of them as digits', () => {
+    for (const text of ['⑴ 1.500.000đ', '⑴ 100.000đ ⑵ 200.000đ ⑶ 300.000đ', 'Kế hoạch: ⑴ 2025 ⑵ 2026 ⑶ 2027', 'Năm ⑴ 2025 - ⑵ 2026', '⑴ 2026-2027 ⑵ 2027-2028', 'Đơn DH-2026-001245 ⑴', 'Giá ⑴ 50k ⑵ 60k', 'Lớp ⑴ 30 HS', 'Ngày ⑴⑵/⑴⑵/2026']) {
+      expect(holdsContactDetail(text), text).toBe(false);
+    }
+    for (const text of ['Gọi ⑴⑵⑶⑷⑸⑹⑺⑻⑼', 'Gọi ⓪ ⑨ ⑴ ⑵ ⑶ ⑷ ⑸ ⑹ ⑺ ⑻', 'Gọi ⑼⑻⑺⑹⑸⑷⑶⑵⑴', 'Quy trình ⑴ ⑵ ⑶ ⑷ ⑸ ⑹ ⑺ ⑻ ⑼', 'Zalo ⓪⑨⑴②③④⑤⑥⑦⑧']) {
+      expect(holdsContactDetail(text), text).toBe(true);
+    }
+  });
 });
 
 describe('holdsContactDetail: a combining mark inside a number or after its separator (#9117)', () => {
@@ -1148,5 +1219,13 @@ describe('holdsContactDetail: a combining mark inside a number or after its sepa
       scrubContactDetails(text + tail, 300000);
     }
     expect(Date.now() - started).toBeLessThan(5000);
+  });
+});
+
+describe('scrubContactDetails: numerals read as digits keep every fail-closed check of the other-script digit text (#9108, PO security review of #9115)', () => {
+  it('returns nothing for a number that a Tel word and numerals or digits of other scripts hid', () => {
+    for (const text of ['Tel: 0\u066924\u00b281\u2478', 'Tel: \u24ff\u30073-1\u3251  \u247d4\u2476 \u066000 nh\u00e9', 'tel:viber \u247b436\u2473\u2468\u00bd4 0312345678', 'Tel: \u247812345678', 'tel:viber \u247812/345/678', 'https://zalo.me \u247812/345/678']) {
+      expect(scrubContactDetails(text, 100), text).toBe('');
+    }
   });
 });
