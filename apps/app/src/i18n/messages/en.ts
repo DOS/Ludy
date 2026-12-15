@@ -32181,7 +32181,6 @@ export const en = {
       TT58_NOT_FISCAL_YEAR_START: 'The Circular 58 profile effective date must be the first day of the entity fiscal year',
       TT58_TT99_NOT_ELIGIBLE: 'The Circular 58 preset is only available over Circular 133 books; entities on Circular 99 cannot enable it',
       TT58_PROFILE_ORDER: 'A new Circular 58 profile must take effect after the latest one; changes are always recorded as a new row',
-      TT58_BOOK_NOT_APPLICABLE: 'This simplified book does not apply to the entity active Circular 58 tax-method group',
       TT58_PERIOD_OUTSIDE_YEAR: 'The selected period falls outside the requested fiscal year',
       TT58_PROFILE_LOCKED: 'This period is locked; a new Circular 58 profile must take effect after the locked period',
       MARKETPLACE_VAT_RATE_DATE: 'The effective date is not valid',

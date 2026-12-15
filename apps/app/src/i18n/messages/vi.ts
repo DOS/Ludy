@@ -32185,7 +32185,6 @@ export const vi = {
       TT58_NOT_FISCAL_YEAR_START: 'Ngày hiệu lực hồ sơ Thông tư 58 phải là ngày đầu năm tài chính của pháp nhân',
       TT58_TT99_NOT_ELIGIBLE: 'Gói Thông tư 58 chỉ áp dụng trên nền sổ Thông tư 133; không thể bật khi pháp nhân đang theo Thông tư 99',
       TT58_PROFILE_ORDER: 'Hồ sơ Thông tư 58 mới phải có hiệu lực sau hồ sơ gần nhất; thay đổi luôn được ghi thành dòng mới',
-      TT58_BOOK_NOT_APPLICABLE: 'Sổ kế toán này không áp dụng cho nhóm phương pháp thuế Thông tư 58 đang bật của pháp nhân',
       TT58_PERIOD_OUTSIDE_YEAR: 'Kỳ đã chọn nằm ngoài năm tài chính đang xem',
       TT58_PROFILE_LOCKED: 'Kỳ này đã khóa sổ; hồ sơ Thông tư 58 mới phải có hiệu lực sau ngày khóa sổ',
       MARKETPLACE_VAT_RATE_DATE: 'Ngày hiệu lực không hợp lệ',
