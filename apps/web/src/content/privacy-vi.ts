@@ -15,7 +15,7 @@ export const privacyVi: PrivacyCopy = {
   crumbLabel: 'Đường dẫn trang',
   title: 'Chính sách quyền riêng tư',
   lead: 'Trang này nói rõ Ludy xử lý dữ liệu thế nào khi bạn dùng tiện ích Ludy cho trình duyệt và khi bạn dùng Ludy Cloud. Phần về tiện ích đi trước, vì đó là phần cần đọc trước khi bạn bấm ghi.',
-  versionLine: 'Phiên bản 1.6, có hiệu lực từ 15/12/2026.',
+  versionLine: 'Phiên bản 1.7, có hiệu lực từ 15/12/2026.',
   reviewNotice: 'Chính sách này đang được rà soát và có thể được cập nhật.',
   contentsTitle: 'Nội dung',
   sections: [
@@ -259,6 +259,24 @@ export const privacyVi: PrivacyCopy = {
             'Thu hồi ngay lập tức: bạn có thể ngắt kết nối bất kỳ ứng dụng AI nào bất cứ lúc nào trong Ludy tại Cài đặt, mục "Ứng dụng AI đã kết nối". Quyền truy cập dừng ngay ở yêu cầu tiếp theo. Quyền cũng dừng ngay khi vai trò bị hạ, tài khoản bị gỡ khỏi tổ chức, tổ chức tạm dừng hoặc công tắc dừng AI được bật.',
             'Giới hạn dòng mỗi ngày và thời hạn: mỗi kết nối mặc định chỉ được đọc tối đa 2.000 dòng mỗi ngày (MCP_GRANT_DAILY_ROWS) cho đến 0 giờ UTC, và quyền OAuth có thời hạn tối đa 89 ngày (mã ghép nối dự phòng hết hạn sau 30 ngày).',
             'Nhật ký kiểm toán: mọi lần cấp quyền và mọi lệnh gọi công cụ MCP đều được ghi vào nhật ký kiểm toán không thể sửa của tổ chức, kèm tên ứng dụng, tên công cụ và kết quả.',
+          ],
+        },
+      ],
+    },
+    {
+      id: 'website-analytics',
+      title: 'Phân tích lưu lượng trang giới thiệu (Google Analytics 4)',
+      blocks: [
+        {
+          kind: 'p',
+          text: 'Trang web giới thiệu công khai của Ludy (ludy.vn và ludy.so) có thể bật Google Analytics 4 (GA4) để đo lưu lượng truy cập tổng hợp và hiệu quả nội dung. Tính năng này chỉ chạy trên trang giới thiệu công khai, không nằm trong tiện ích trình duyệt và không đọc sổ sách hay dữ liệu không gian làm việc của bạn trên Ludy Cloud.',
+        },
+        {
+          kind: 'list',
+          items: [
+            'Dữ liệu cơ bản: lượt xem trang, trang giới thiệu nguồn truy cập (referrer), loại thiết bị hoặc trình duyệt, và khu vực địa lý ở mức khái quát do Google Analytics 4 xử lý.',
+            'Tắt mặc định khi tự triển khai: các bản Ludy tự chạy trên máy chủ riêng (docker compose up) không bật GA4 theo mặc định và chỉ tải mã đo khi quản trị viên chủ động cấu hình biến môi trường NEXT_PUBLIC_GA_MEASUREMENT_ID.',
+            'Cách từ chối: bạn có thể chặn hoặc tắt Google Analytics bất cứ lúc nào bằng cài đặt quyền riêng tư của trình duyệt, tiện ích chặn trình theo dõi, hoặc tiện ích tắt Google Analytics chính thức của Google.',
           ],
         },
       ],
