@@ -109,11 +109,13 @@ test('Wave 18D Slice 2 Comms 1-click message-to-task backlink & exact message de
   expect(secondMessageId).toBeTruthy();
 
   // 2) 1-click convert BOTH messages in the same thread into two separate tasks
+  await firstMessage.hover();
   const firstConvertBtn = firstMessage.locator(`[data-testid="comms-convert-task-${firstMessageId}"]`);
   await expect(firstConvertBtn).toContainText('Biến thành việc');
   await firstConvertBtn.click();
   await expect(firstMessage.locator(`[data-testid="comms-message-linked-task-${firstMessageId}"]`)).toBeVisible();
 
+  await secondMessage.hover();
   const secondConvertBtn = secondMessage.locator(`[data-testid="comms-convert-task-${secondMessageId}"]`);
   await expect(secondConvertBtn).toContainText('Biến thành việc');
   await secondConvertBtn.click();
@@ -221,10 +223,12 @@ test('Comms backlink follow-ups (#8689): board-filter linked task fallback & mis
   expect(firstMessageId).toBeTruthy();
   expect(secondMessageId).toBeTruthy();
 
+  await messageArticles.nth(0).hover();
   await page.getByTestId(`comms-convert-task-${firstMessageId}`).click();
   const firstTaskChip = page.getByTestId(`comms-message-linked-task-${firstMessageId}`);
   await expect(firstTaskChip).toBeVisible();
 
+  await messageArticles.nth(1).hover();
   await page.getByTestId(`comms-message-delete-${secondMessageId}`).click();
   await page.getByTestId(`comms-message-confirm-delete-${secondMessageId}`).click();
   await expect(page.getByTestId(`comms-message-deleted-${secondMessageId}`)).toBeVisible();

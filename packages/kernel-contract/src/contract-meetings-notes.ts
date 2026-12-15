@@ -40,6 +40,7 @@ import { zMeetingTranscriptAttach, zMeetingTranscriptFileImportCall, zMeetingTra
 import { zSalesInsightAnswer, zSalesInsightStatus } from './meeting-sales-insight.ts';
 import { zCatchUpAnswer, zCatchUpStatus } from './meeting-catch-up.ts';
 import { zChatRecapAnswer, zChatRecapInput, zChatRecapStatus } from './meeting-chat-recap.ts';
+import { zShareCheckAnswer, zShareCheckStatus } from './meeting-share-check.ts';
 import { zReminderOverdueItems, zReminderWordsAsk, zReminderWording } from './meeting-reminder.ts';
 import { zPayPromiseCheckOutput, zPayPromiseVyAnswer } from './meeting-pay-promise.ts';
 import { zNotesMinutesAnswer, zNotesMinutesApplied, zNotesMinutesApply, zNotesMinutesStatus } from './meeting-notes-minutes.ts';
@@ -888,6 +889,12 @@ export const meetingsContract = {
   chatRecap: {
     status: oc.input(zMeetingRef).output(zChatRecapStatus),
     write: oc.input(zChatRecapInput).output(zChatRecapAnswer),
+  },
+  // "Kiểm tra trước khi chia sẻ ra ngoài" (#9049): the recorder's own Vy points at the lines of the published minutes an outsider should probably not read, as numbers and fixed categories only (the model writes no text).
+  // `status` is the button (recorder only, with AI on), `write` the click; nothing is stored or sent, and an answer that breaks a rule is a failure, never "nothing found".
+  shareCheck: {
+    status: oc.input(zMeetingRef).output(zShareCheckStatus),
+    write: oc.input(zMeetingRef).output(zShareCheckAnswer),
   },
   // Draft minutes from typed notes for an unrecorded meeting (#5129, L32): only the recorder, only when zero transcript segments exist, and only returns a cited draft proposal without applying or publishing automatically.
   notesMinutes: {

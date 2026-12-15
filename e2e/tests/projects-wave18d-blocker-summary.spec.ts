@@ -99,10 +99,12 @@ test('Wave 18D Slice 4 @Vy Weekly Check-in Blocker Summary & human-confirmed tas
   const seededMessageId = seedBody.json?.messageId ?? '';
   expect(seededMessageId).toBeTruthy();
 
-  // 2) Navigate to Project Comms and click "Nhờ Vy tổng hợp điểm nghẽn tuần"
+  // 2) Navigate to Project Comms Check-ins tab and click "Nhờ Vy tổng hợp điểm nghẽn tuần"
   const commsUrl = `${projectPath}?view=comms`;
   await page.goto(commsUrl);
   await expect(page.getByTestId('project-comms-workspace')).toBeVisible();
+  await page.getByTestId('comms-tab-checkins').click();
+  await expect(page.getByTestId('comms-checkins-panel')).toBeVisible();
 
   const triggerBtn = page.getByTestId('comms-blocker-summary-trigger');
   await expect(triggerBtn).toBeVisible();
@@ -148,6 +150,7 @@ test('Wave 18D Slice 4 @Vy Weekly Check-in Blocker Summary & human-confirmed tas
   await page.goto(commsUrl);
   await page.waitForLoadState('networkidle');
   await expect(page.locator('html')).toHaveClass(/\bdark\b/);
+  await page.getByTestId('comms-tab-checkins').click();
   await page.getByTestId('comms-blocker-summary-trigger').click();
   await expect(page.getByTestId('comms-blocker-summary-panel')).toBeVisible();
   problems.push(...(await auditCurrentPage(page, 'dark desktop blocker-summary-open')));
@@ -156,6 +159,7 @@ test('Wave 18D Slice 4 @Vy Weekly Check-in Blocker Summary & human-confirmed tas
   await page.evaluate(() => localStorage.setItem('ludy-theme', 'light'));
   await page.goto(commsUrl);
   await page.waitForLoadState('networkidle');
+  await page.getByTestId('comms-tab-checkins').click();
   await page.getByTestId('comms-blocker-summary-trigger').click();
   await expect(page.getByTestId('comms-blocker-summary-panel')).toBeVisible();
   problems.push(...(await auditCurrentPage(page, 'light 360px mobile blocker-summary-open')));

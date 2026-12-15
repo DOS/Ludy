@@ -149,6 +149,8 @@ function createStubRuntime() {
         text = JSON.stringify({
           lines: [{ text: 'Chot ke hoach ban hang va phan cong gui bao cao truoc thu Sau.', cite: { kind: 'decision', index: 1 } }],
         });
+      } else if (feature === 'meetings.share_check') {
+        text = JSON.stringify({ flags: [] });
       } else if (feature === 'meetings.notes_minutes') {
         text = JSON.stringify({
           summary: 'Nhom chot ke hoach ban hang quy 4.',
