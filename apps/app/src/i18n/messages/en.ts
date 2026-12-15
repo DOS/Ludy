@@ -377,7 +377,6 @@ export const en = {
       crm: 'CRM',
       marketing: 'Marketing',
       reports: 'Reports',
-      analytics: 'Analytics',
       more: 'More',
     },
     settingsGroups: {

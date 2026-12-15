@@ -378,7 +378,6 @@ export const vi = {
       crm: 'CRM',
       marketing: 'Marketing',
       reports: 'Báo cáo',
-      analytics: 'Phân tích',
       // The foot of an app's menu: items a small business opens less than monthly (#4790).
       more: 'Thêm',
     },

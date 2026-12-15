@@ -37,7 +37,7 @@ describe('coworkerNamesFrom', () => {
 
   it('is the roster until an org renames an agent', () => {
     expect(coworkerNamesFrom([], modules)).toEqual(DEFAULT_COWORKER_NAMES);
-    expect(DEFAULT_COWORKER_NAMES).toEqual({ gm: 'Vy', finance: 'Ly', sales: 'Dy', marketing: 'Uy' });
+    expect(DEFAULT_COWORKER_NAMES).toEqual({ gm: 'Vy', finance: 'Ly', sales: 'Dy', marketing: 'Uy', analytics: 'Ky' });
   });
 
   it('takes the display name of the oldest agent that is not retired, per coworker, and leaves Vy alone', () => {
@@ -52,6 +52,6 @@ describe('coworkerNamesFrom', () => {
       modules,
     );
     // HR is covered by the finance coworker (Ly): the oldest active one speaks for it.
-    expect(names).toEqual({ gm: 'Vy', finance: 'Mai', sales: 'Bảo', marketing: 'Uy' });
+    expect(names).toEqual({ gm: 'Vy', finance: 'Mai', sales: 'Bảo', marketing: 'Uy', analytics: 'Ky' });
   });
 });
