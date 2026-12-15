@@ -428,8 +428,8 @@ export const tt58StatementsQuery = defineQuery({
   },
 });
 
-export const tt58ExportStatementsXlsxQuery = defineQuery({
-  name: 'finance.tt58.export_statements_xlsx',
+export const tt58ExportStatementsDataQuery = defineQuery({
+  name: 'finance.tt58.export_statements_data',
   input: zTt58StatementsInput,
   access: ALL,
   handler: async (ctx, input): Promise<{ view: Tt58StatementsView; unit: BookExportUnit }> => {
@@ -438,4 +438,4 @@ export const tt58ExportStatementsXlsxQuery = defineQuery({
   },
 });
 
-export const tt58StatementQueries = [tt58StatementsQuery, tt58ExportStatementsXlsxQuery];
+export const tt58StatementQueries = [tt58StatementsQuery, tt58ExportStatementsDataQuery];
