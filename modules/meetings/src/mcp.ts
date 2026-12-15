@@ -32,6 +32,9 @@ const ownerOf = (raw: string): string | null => {
   const who = plainLine(raw, WHO_MAX);
   return who === '' ? null : who;
 };
+// The stored flag (`contact_in_title`, set when the item was written) keeps an item out in SQL; the rule of today is applied to the title again here, as the webhook does, so an item written before a fix of the rule
+// is judged by the rule as it stands (#8903). No backfill and no migration: the stored flag is left as it is.
+const titleIsOutward = (title: string): boolean => !holdsContactDetail(title);
 
 export interface McpMeetingRow {
   id: string;
@@ -209,7 +212,7 @@ export const mcpMinutes = defineQuery({
       .select(['m.id', 'm.title', startOf.as('at'), 'm.length_seconds', 'm.language', 'r.updated_at as published_at', 'r.summary', 'r.decisions'])
       .executeTakeFirst();
     if (!row) throw notFound();
-    const items = await ctx.trx
+    const fetched = await ctx.trx
       .selectFrom('ludy_meetings.action_item')
       .select(['title', 'who_drafted', sql<string | null>`when_parsed::text`.as('when_parsed'), 'status', 'task_id'])
       .where('org_id', '=', ctx.orgId)
@@ -222,6 +225,7 @@ export const mcpMinutes = defineQuery({
       .orderBy('id')
       .limit(MCP_ACTIONS_MAX + 1)
       .execute();
+    const items = fetched.filter((i) => titleIsOutward(i.title));
     const summary = linesOf(row.summary, MCP_SUMMARY_LINES_MAX);
     const decisions = decisionLinesOf(row.decisions);
     return {
@@ -233,7 +237,7 @@ export const mcpMinutes = defineQuery({
       actions: items.slice(0, MCP_ACTIONS_MAX).map((i) => {
         return { title: plainLine(i.title, TITLE_MAX), who: ownerOf(i.who_drafted), dueDate: i.when_parsed, status: i.task_id !== null ? ('task_made' as const) : ('open' as const) };
       }),
-      actionsTruncated: items.length > MCP_ACTIONS_MAX,
+      actionsTruncated: fetched.length > MCP_ACTIONS_MAX,
     };
   },
 });
@@ -270,8 +274,10 @@ async function openItems(ctx: Pick<QueryContext, 'trx' | 'orgId'>, opts: { dueBe
   const counted = await filtered()
     .select((eb) => eb.fn.countAll<string>().as('n'))
     .executeTakeFirst();
-  const total = Number(counted?.n ?? 0);
-  const items = rows.map((r): McpOpenAction => {
+  // An item the rule of today withholds is out of the page and out of the total (the count is of the rows SQL admits, so the items past the page that the rule would withhold are not known here).
+  const sent = rows.filter((r) => titleIsOutward(r.title));
+  const total = Math.max(Number(counted?.n ?? 0) - (rows.length - sent.length), sent.length);
+  const items = sent.map((r): McpOpenAction => {
     return {
       meetingId: r.meeting_id,
       meetingTitle: plainLine(r.meeting_title, TITLE_MAX),
@@ -395,7 +401,9 @@ export const mcpSearch = defineQuery({
        WHERE x.n <= ${MCP_ACTIONS_MAX}
        ORDER BY x.meeting_id, x.n`.execute(ctx.trx);
     const titlesOf = new Map<string, string[]>();
-    for (const r of itemRows.rows) titlesOf.set(r.meeting_id, [...(titlesOf.get(r.meeting_id) ?? []), plainLine(r.title, TITLE_MAX)]);
+    for (const r of itemRows.rows) {
+      if (titleIsOutward(r.title)) titlesOf.set(r.meeting_id, [...(titlesOf.get(r.meeting_id) ?? []), plainLine(r.title, TITLE_MAX)]);
+    }
     const items: McpSearchHit[] = [];
     for (const row of scanned) {
       const title = plainLine(row.title, TITLE_MAX);
@@ -498,7 +506,8 @@ export const mcpMyMeetings = defineQuery({
     const meetings: McpMinutes[] = page.map((row) => {
       const summary = linesOf(row.summary, MCP_SUMMARY_LINES_MAX);
       const decisions = decisionLinesOf(row.decisions);
-      const items = actionsByMeeting.get(row.id) ?? [];
+      const fetched = actionsByMeeting.get(row.id) ?? [];
+      const items = fetched.filter((i) => titleIsOutward(i.title));
       return {
         ...rowOf(row as MeetingRowSql),
         summaryLines: summary.lines,
@@ -508,7 +517,7 @@ export const mcpMyMeetings = defineQuery({
         actions: items.slice(0, MCP_ACTIONS_MAX).map((i) => {
           return { title: plainLine(i.title, TITLE_MAX), who: ownerOf(i.who_drafted), dueDate: i.when_parsed, status: i.task_id !== null ? ('task_made' as const) : ('open' as const) };
         }),
-        actionsTruncated: items.length > MCP_ACTIONS_MAX,
+        actionsTruncated: fetched.length > MCP_ACTIONS_MAX,
       };
     });
     return { meetings, truncated, tainted: true };

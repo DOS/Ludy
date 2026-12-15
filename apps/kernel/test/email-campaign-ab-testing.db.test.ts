@@ -455,8 +455,10 @@ SUITE('email campaign subject A/B testing end-to-end (#8769)', () => {
     expect(clickTokenB).toBeTruthy();
     const click1 = await resolveCampaignClickRedirect(api, clickTokenB!, makeKeyRing(), Date.now(), 'Mozilla/5.0');
     const click2 = await resolveCampaignClickRedirect(api, clickTokenB!, makeKeyRing(), Date.now(), 'Mozilla/5.0');
-    expect(click1?.targetUrl).toBe('https://ludy.vn/ab-offer');
-    expect(click2?.targetUrl).toBe('https://ludy.vn/ab-offer');
+    const expectedTaggedAbUrl =
+      'https://ludy.vn/ab-offer?utm_source=ludy_email&utm_medium=email&utm_campaign=chien-dich-a-b-chinh&utm_content=variant-b';
+    expect(click1?.targetUrl).toBe(expectedTaggedAbUrl);
+    expect(click2?.targetUrl).toBe(expectedTaggedAbUrl);
 
     // Suppress 1 remainder recipient, unsubscribe 1, and apply 3-in-24h cap to another before winner release.
     const remRows = await admin<{ contact_point_id: string; party_id: string; email: string }>(
