@@ -98,7 +98,9 @@ async function readOpenItems(trx: Trx, orgId: string, meetingIds: readonly strin
       // The task's seat holder is not the person the item was parsed to (or no one was parsed): the drafted name no longer says who has it (#7315).
       whoMoved: r.seat_holder !== null && r.seat_holder !== r.who_parsed,
       when: r.when_drafted,
-      whenDate: r.when_parsed,
+      // The date spoken in the meeting stands for the item's day only while no task the caller can read decides it: once one does, its own due date (NULL when it was cleared on accept) is the day, as the Open actions list, the
+      // overdue automation and the weekly notice read it (#8856, #8869). The day every reader takes is briefItemDue(item): `due` when there is a task, else this.
+      whenDate: r.task_status === null || r.task_status === undefined ? r.when_parsed : null,
       assigned: r.status === 'accepted',
       taskStatus: (r.task_status ?? null) as SeriesOpenItem['taskStatus'],
       due: r.task_due ? new Date(r.task_due).toISOString() : null,

@@ -426,6 +426,33 @@ suite("the opt-in weekly notice of the week's meetings (#4967)", () => {
     expect(numbersOf((await due('hidltd'))!)).toMatchObject({ meetings: 1, decisions: 1, open: 3 });
   });
 
+  // #8887: a task the reader cannot read does not decide the item's day: the spoken date does, in the notice and on the card alike; the one who can read the task gets the task's own due.
+  it('gives a reader who cannot read the task the spoken date, and the one who can its own due date, in the notice and on the card (#8887)', async () => {
+    const project = (await sqlAdmin<{ id: string }>(`INSERT INTO ludy_projects.project (org_id, name, visibility, owner_user_id, created_by) VALUES ($1, 'Dự án riêng hạn khác', 'private', $2, $2) RETURNING id`, [orgId, users.owner])).rows[0]?.id as string;
+    const lateDay = vnDateOf(new Date(Date.parse(AT) - 2 * 86_400_000).toISOString());
+    const soonInstant = new Date(Date.parse(AT) + 5 * 86_400_000).toISOString();
+    const m = await meeting('Họp việc trong dự án riêng', 1, 'rec', ['hid', 'owner']);
+    await result(m, ['Quyết định trong họp riêng'], 'published');
+    for (const who of ['hid', 'owner']) await sqlAdmin(`INSERT INTO ludy_meetings.weekly_notice (org_id, user_id, send_minute, time_zone, language) VALUES ($1, $2, 480, $3, 'vi') ON CONFLICT DO NOTHING`, [orgId, users[who], ZONE]);
+    const before = {} as Record<string, ReturnType<typeof numbersOf>>;
+    for (const who of ['hid', 'owner']) before[who] = numbersOf((await due(who))!);
+    // An open task of a private project the owner runs, due five days ahead, for an item spoken as late (two days before the Monday): `hid` is no member of the project, so the task is hidden from them.
+    const taskId = randomUUID();
+    await sqlAdmin(`INSERT INTO ludy_kernel.task (org_id, id, title, source, created_by_type, status, due) VALUES ($1, $2, 'Việc dự án riêng hạn khác', 'human', 'system', 'todo', $3::timestamptz)`, [orgId, taskId, soonInstant]);
+    await sqlAdmin(`INSERT INTO ludy_projects.project_task (org_id, project_id, task_id, added_by) VALUES ($1, $2, $3, $4)`, [orgId, project, taskId, users.owner]);
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, who_parsed, when_drafted, when_parsed, stage, status, task_id, tainted, transcript_seconds)
+       VALUES ($1, $2, $3, 'Việc trong dự án riêng hạn khác', 'Lan', $4, 'thứ sáu', $5::date, 'published', 'accepted', $6, false, 10)`,
+      [orgId, randomUUID(), m, users.lan, lateDay, taskId],
+    );
+    const hid = numbersOf((await due('hid'))!);
+    const owner = numbersOf((await due('owner'))!);
+    // Hidden from `hid`: the spoken date (late) decides, so one more open item and one more overdue. The owner reads the task: its own due (ahead) decides, so one more open and none overdue.
+    expect({ open: hid.open - before.hid!.open, overdue: hid.overdue - before.hid!.overdue }).toEqual({ open: 1, overdue: 1 });
+    expect({ open: owner.open - before.owner!.open, overdue: owner.overdue - before.owner!.overdue }).toEqual({ open: 1, overdue: 0 });
+    for (const who of ['hid', 'owner']) expect(numbersOf((await due(who))!), who).toEqual(await cardNumbers(who));
+  });
+
   it('says how often the org\'s tracked words came up in the meetings the member reads, a number and never a word, and leaves the line out when the org keeps none or none came up (#5019)', async () => {
     const WORD = 'kỳ lân xanh';
     const TRACKED = /kỳ lân|Khách hỏi/u;
@@ -692,8 +719,9 @@ suite("the opt-in weekly notice of the week's meetings (#4967)", () => {
     await item(m, 'Việc chỉ có ngày nói', { whenParsed: lateDay, seconds: 4 });
     await sqlAdmin(`INSERT INTO ludy_meetings.weekly_notice (org_id, user_id, send_minute, time_zone, language) VALUES ($1, $2, 480, $3, 'vi')`, [orgId, users.overcleared, ZONE]);
     const row = await due('overcleared');
-    // The card's own TypeScript rule (briefItemDue) still reads a cleared due as the spoken date; the notice follows the Open actions list (#8869 follow-up for the card).
     expect(row && numbersOf(row)).toEqual({ meetings: 1, decisions: 0, open: 4, overdue: 2, cut: false });
+    // The card reads the same rule (briefItemDue, #8887): it counts the same items as overdue, a cleared due included.
+    expect(row && numbersOf(row)).toEqual(await cardNumbers('overcleared'));
   });
 
   it('sends nothing for an org that is closing', async () => {
