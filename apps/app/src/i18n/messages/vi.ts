@@ -24243,6 +24243,7 @@ export const vi = {
       hr_contract_conversion_audit: '{finance} kiểm tra tuân thủ Điều 20/25 chuyển đổi hợp đồng và thử việc từ số liệu tổng hợp (không gửi PII)',
       hr_self_payslip_variance_explain: '{finance} giải thích biến động phiếu lương theo tháng từ phần trăm và mã nguyên nhân (không gửi PII hay số tiền VND)',
       hr_payroll_close_audit: '{finance} rà soát cổng chốt lương và kiểm tra sẵn sàng trước chi trả theo tháng từ trạng thái tổng hợp (không gửi PII hay số tiền VND)',
+      hr_team_manager_coverage_advise: '{finance} tư vấn ưu tiên duyệt đơn và rủi ro độ phủ nhân sự cho quản lý bộ phận từ dữ liệu ẩn danh (không gửi tên, lương hay PII)',
       today_brief: 'Bản tin hằng ngày của Vy trên Tổng quan',
       today_weekly: 'Mục "Tuần này" của Vy trên Tổng quan',
       kernel_coworker_chat: 'Trò chuyện với cộng sự AI qua cổng agent bên ngoài',
@@ -36708,6 +36709,11 @@ export const vi = {
         absence_coverage: {
           audit: 'Ghi nhận một lần Ly tóm tắt rủi ro thiếu hụt nhân sự',
           read: 'Đọc quân số và lịch vắng mặt theo phòng ban để kiểm tra độ phủ',
+        },
+        manager_console: {
+          ai_audit: 'Ghi nhận một lần tư vấn độ phủ và ưu tiên duyệt đơn cho quản lý bộ phận (chỉ lưu số lượng tổng hợp, không lưu PII)',
+          ai_status: 'Kiểm tra trạng thái AI và ngân sách cho bảng điều phối quản lý bộ phận',
+          read: 'Tổng hợp hàng chờ duyệt cấp 1, độ phủ 14 ngày và theo dõi trần OT theo bộ phận phụ trách (không mở dữ liệu cá nhân)',
         },
         absences: 'Xem lịch vắng mặt đã duyệt của đội ngũ',
         celebrations: 'Xem sinh nhật (ngày/tháng) và kỷ niệm làm việc sắp tới',

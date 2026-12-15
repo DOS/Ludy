@@ -24240,6 +24240,7 @@ export const en = {
       hr_contract_conversion_audit: 'Having {finance} audit Art. 20/25 contract conversion and probation compliance using aggregate counts only (zero PII)',
       hr_self_payslip_variance_explain: 'Having {finance} explain monthly payslip variance from percentage bands and driver codes only (zero PII, zero VND)',
       hr_payroll_close_audit: 'Having {finance} audit monthly payroll close and pre-disbursement readiness gates using aggregate status flags and counts only (zero PII, zero VND)',
+      hr_team_manager_coverage_advise: 'Having {finance} advise L1 department managers on coverage risk and queue triage using anonymized counts and D1..D14 / M1..Mk aliases only (zero PII, zero salary)',
       today_brief: "Vy's daily brief on Home",
       today_weekly: "Vy's \"This week\" on Home",
       kernel_coworker_chat: 'Interactive coworker chat via external agent gateway',
@@ -36704,6 +36705,11 @@ export const en = {
         absence_coverage: {
           audit: 'Record an audited Ly team absence coverage summary run',
           read: 'Read department headcounts and leave/trip schedules for staffing coverage',
+        },
+        manager_console: {
+          ai_audit: 'Record a team manager coverage advisor call (aggregate counts only, zero PII)',
+          ai_status: 'Check AI kill-switch and budget availability for the L1 team manager console',
+          read: 'Aggregate scoped L1 approvals, 14-day team coverage risk, and annual OT cap watch (without unsealing personal data)',
         },
         absences: 'View approved team absence calendar',
         celebrations: 'View upcoming team birthdays (day/month) and work anniversaries',
