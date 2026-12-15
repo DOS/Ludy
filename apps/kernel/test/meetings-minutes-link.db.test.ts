@@ -188,6 +188,22 @@ suite('the minutes link for people outside the org (#4822)', () => {
     expect((await view((await makeLink(plain)).token))?.leftOut).toBe(0);
   });
 
+  it('leaves out an item whose title hides a phone number behind a zero-width character, a bracket or full-width digits, and keeps an amount (#8894)', async () => {
+    await setSwitch(true);
+    const id = await published('Họp số điện thoại ẩn');
+    // The recorder's own command sets the stored flag the public page goes by; the items are then moved to published without publishing the draft item of the seed.
+    const titles = ['Gọi anh Nam 090\u200b1234567', 'Gọi chị Lan (090) 1234567', 'Gọi ０９０１２３４５６７', 'Báo giá 1.500.000.000đ'];
+    for (const title of titles) {
+      await exec('rec', 'meetings.action_item.create', { meetingId: id, title, who: '', whoUserId: null, when: '', whenDate: null, transcriptSeconds: null });
+    }
+    await sqlAdmin(`UPDATE ludy_meetings.action_item SET stage = 'published' WHERE org_id = $1 AND meeting_id = $2 AND title = ANY($3::text[])`, [orgId, id, titles]);
+    const page = await view((await makeLink(id)).token);
+    expect(page?.actionItems.map((i) => i.text).sort()).toEqual(['Báo giá 1.500.000.000đ', 'Gửi báo giá']);
+    expect(page?.leftOut).toBe(3);
+    const text = JSON.stringify(page);
+    for (const secret of ['1234567', '０９０', 'anh Nam', 'chị Lan']) expect(text, secret).not.toContain(secret);
+  });
+
   it('does not send the due words of an action item that hold a phone number, an email or a link, and still sends a plain one (#8881)', async () => {
     await setSwitch(true);
     const id = await published('Họp có hạn ghi tay');
@@ -210,6 +226,26 @@ suite('the minutes link for people outside the org (#4822)', () => {
     expect(dueOf).toEqual({ 'Gửi báo giá': 'thứ sáu', 'Việc A 8881': null, 'Việc B 8881': null, 'Việc C 8881': null, 'Việc D 8881': 'thứ ba tuần sau' });
     const text = JSON.stringify(page);
     for (const secret of ['0901 234 567', 'nam@example.com', 'example.com', 'anh Nam']) expect(text, secret).not.toContain(secret);
+  });
+
+  it('also leaves out an item with no stored flag whose title the rule of today flags, and counts it, while a clean item stays (#8903)', async () => {
+    await setSwitch(true);
+    const id = await published('Họp mục chưa gắn cờ');
+    // Written with no stored flag (as before a fix of the rule): only the rule applied at read time can keep it out.
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.action_item (org_id, meeting_id, title, who_drafted, when_drafted, stage, transcript_seconds, flags) VALUES ($1, $2, 'Gọi anh Nam 0912345678', '', '', 'published', 20, '[]'::jsonb)`,
+      [orgId, id],
+    );
+    // A second one hides its digits behind zero-width spaces: only the rule of today, applied at read time, catches it.
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.action_item (org_id, meeting_id, title, who_drafted, when_drafted, stage, transcript_seconds, flags) VALUES ($1, $2, $3, '', '', 'published', 21, '[]'::jsonb)`,
+      [orgId, id, 'Gọi chị Ba 0912\u200b345\u200b678'],
+    );
+    const page = await view((await makeLink(id)).token);
+    expect(page?.actionItems).toEqual([{ text: 'Gửi báo giá', due: 'thứ sáu' }]);
+    expect(page?.leftOut).toBe(2);
+    const text = JSON.stringify(page);
+    for (const secret of ['0912345678', 'anh Nam', 'chị Ba']) expect(text, secret).not.toContain(secret);
   });
 
   it('answers the published summary, decisions and action items, counts the open, and never a draft or the transcript', async () => {

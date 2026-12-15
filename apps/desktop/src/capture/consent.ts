@@ -25,6 +25,18 @@ export const RECORDING_NOTICE: RecordingNotice = {
 
 export const CONSENT_METHODS: readonly ConsentMethod[] = ['told_at_start', 'in_call_chat', 'in_invite', 'in_writing'] as const;
 
+export const BUILT_IN_SUMMARY_TEMPLATES = ['general', 'briefing', 'customer', 'supplier', 'one_on_one'] as const;
+export type BuiltInSummaryTemplate = (typeof BUILT_IN_SUMMARY_TEMPLATES)[number];
+export const DEFAULT_SUMMARY_TEMPLATE: BuiltInSummaryTemplate = 'general';
+
+export function isBuiltInSummaryTemplate(value: unknown): value is BuiltInSummaryTemplate {
+  return typeof value === 'string' && (BUILT_IN_SUMMARY_TEMPLATES as readonly string[]).includes(value);
+}
+
+export function normalizeSummaryTemplate(raw: unknown): BuiltInSummaryTemplate {
+  return isBuiltInSummaryTemplate(raw) ? raw : DEFAULT_SUMMARY_TEMPLATE;
+}
+
 export type ConsentBlocker = 'title' | 'consentMethod' | 'consentAgreed' | null;
 
 export function consentBlocker(input: {

@@ -20,7 +20,7 @@ import {
 } from '@ludy/meeting-recorder';
 import { capturePlan } from './capture-plan.ts';
 import { createClient, LudyError, type Client } from './api.ts';
-import { consentBlocker, type ConsentMethod } from './consent.ts';
+import { consentBlocker, type BuiltInSummaryTemplate, type ConsentMethod } from './consent.ts';
 import type { CaptureHeld } from './messages.ts';
 
 // How often a running capture tells the server it is alive (ADR-0055 slice 1, #4123; the server ends one it has not heard from for 90 seconds). The same 30 seconds as CAPTURE_HEARTBEAT_SECONDS of the contract, which
@@ -38,6 +38,8 @@ export interface CaptureParams {
   keepVideo: boolean;
   // Live notes (ADR-0052 L4a): a second, audio-only recorder sends pieces while recording; the final upload stays as it is.
   liveNotes: boolean;
+  // Built-in Vietnamese minutes template code (#8979).
+  summaryTemplate?: BuiltInSummaryTemplate;
   streamId: string;
   // The tab's address, when the browser gave it: the server reads which call it names (nothing of it is stored).
   joinUrl?: string;
@@ -155,6 +157,7 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
           consentMethod: params.consentMethod,
           consentNoticeVersion: RECORDING_NOTICE.version,
           liveNotes: params.liveNotes,
+          ...(params.summaryTemplate ? { summaryTemplate: params.summaryTemplate } : {}),
           ...(params.joinUrl ? { joinUrl: params.joinUrl } : {}),
           ...(params.projectId ? { projectId: params.projectId } : {}),
           ...(params.partyId ? { partyId: params.partyId } : {}),

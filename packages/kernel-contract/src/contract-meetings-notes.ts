@@ -360,6 +360,7 @@ import { zTemplateSuggestion, zTemplateVyAnswer } from './meeting-template-sugge
 import { zVoiceCueDraft, zVoiceCueDrafted } from './meeting-voice-cue.ts';
 import { zDecisionConflictAnswer } from './meeting-decision-conflict.ts';
 import { zOpenPointsAnswer } from './meeting-open-points.ts';
+import { zOpenFocusAnswer, zOpenFocusAsk } from './meeting-open-focus.ts';
 import { zProcedureAnswer, zProcedureSave, zProcedureSaved } from './meeting-procedure.ts';
 import {
   zDigestAnswer,
@@ -907,6 +908,11 @@ export const meetingsContract = {
     facts: oc.input(zDigestAsk).output(zDigestFacts),
     status: oc.input(zBriefEmpty).output(zDigestStatus),
     recap: oc.input(zDigestAsk).output(zDigestAnswer),
+  },
+  // "What to do first" on the Open actions tab (#8899): `pick` is the click (the button shows with AI off too) that has the caller's own Vy pick at most five of the open rows the caller
+  // reads, each with a one-line reason built from the row's own facts, or, with AI off, the budget spent or no pick holding up, the code-built top five. Nothing is stored or sent.
+  openFocus: {
+    pick: oc.input(zOpenFocusAsk).output(zOpenFocusAnswer),
   },
   // The week's meeting load (#4770), for an owner or an admin: per member the meetings and minutes of a week, and the recurring series that may be worth trimming, read by code from the meetings the caller reads (no
   // extra right to read, no text, no model call, nothing stored).

@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Per-person desktop preferences (notifications + Quick Add global hotkey, #4886, ADR-0059).
 // Both switches default to OFF per person. Pure Node/TS with injected FileIO for Electron-free unit testing.
+import {
+  DEFAULT_SUMMARY_TEMPLATE,
+  isBuiltInSummaryTemplate,
+  normalizeSummaryTemplate,
+  type BuiltInSummaryTemplate,
+} from './capture/consent.ts';
 import type { FileIO } from './token-store.ts';
 
 export const DEFAULT_QUICK_ADD_ACCELERATOR = 'CommandOrControl+Shift+L';
@@ -9,6 +15,7 @@ export interface DesktopPrefs {
   notificationsEnabled: boolean;
   quickAddEnabled: boolean;
   quickAddAccelerator: string;
+  summaryTemplate?: BuiltInSummaryTemplate;
 }
 
 export const DEFAULT_DESKTOP_PREFS: Readonly<DesktopPrefs> = Object.freeze({
@@ -135,17 +142,33 @@ export function prefsKeyFor(identity: { ludyUrl: string; orgId?: string | null; 
   return `${identity.ludyUrl}|${orgPart}|${userPart}`;
 }
 
+function applySummaryTemplatePref(prefs: DesktopPrefs, template: BuiltInSummaryTemplate): DesktopPrefs {
+  const next: DesktopPrefs = {
+    notificationsEnabled: prefs.notificationsEnabled,
+    quickAddEnabled: prefs.quickAddEnabled,
+    quickAddAccelerator: prefs.quickAddAccelerator,
+  };
+  if (template !== DEFAULT_SUMMARY_TEMPLATE) {
+    next.summaryTemplate = template;
+  }
+  return next;
+}
+
 function sanitizePrefs(raw: unknown): DesktopPrefs {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
     return { ...DEFAULT_DESKTOP_PREFS };
   }
   const rec = raw as Record<string, unknown>;
   const checkedAcc = typeof rec.quickAddAccelerator === 'string' ? validateAccelerator(rec.quickAddAccelerator) : null;
-  return {
-    notificationsEnabled: rec.notificationsEnabled === true,
-    quickAddEnabled: rec.quickAddEnabled === true,
-    quickAddAccelerator: checkedAcc?.ok ? checkedAcc.accelerator : DEFAULT_QUICK_ADD_ACCELERATOR,
-  };
+  const summaryTemplate = isBuiltInSummaryTemplate(rec.summaryTemplate) ? rec.summaryTemplate : DEFAULT_SUMMARY_TEMPLATE;
+  return applySummaryTemplatePref(
+    {
+      notificationsEnabled: rec.notificationsEnabled === true,
+      quickAddEnabled: rec.quickAddEnabled === true,
+      quickAddAccelerator: checkedAcc?.ok ? checkedAcc.accelerator : DEFAULT_QUICK_ADD_ACCELERATOR,
+    },
+    summaryTemplate,
+  );
 }
 
 export interface PrefsStore {
@@ -225,11 +248,14 @@ export function createPrefsStore(options: { file: string; io: FileIO }): PrefsSt
   };
 }
 
-export interface DesktopPrefsSessionInfo {
+export interface DesktopPrefsIdentity {
   readonly ludyUrl: string;
   readonly orgId?: string | null | undefined;
   readonly orgSlug?: string | null | undefined;
   readonly userId?: string | null | undefined;
+}
+
+export interface DesktopPrefsSessionInfo extends DesktopPrefsIdentity {
   readonly notesEnabled: boolean;
 }
 
@@ -242,6 +268,8 @@ export interface DesktopPrefsController<TState> {
   current(): DesktopPrefs;
   syncSession(session: DesktopPrefsSessionInfo | null): Promise<void>;
   saveSettings(patch: unknown, session: DesktopPrefsSessionInfo | null): Promise<SettingsSaveResult<TState>>;
+  getSummaryTemplate(session: DesktopPrefsIdentity | null): Promise<BuiltInSummaryTemplate>;
+  saveSummaryTemplate(template: unknown, session: DesktopPrefsIdentity | null): Promise<BuiltInSummaryTemplate>;
 }
 
 export interface DesktopPrefsControllerDeps<TState> {
@@ -261,8 +289,11 @@ export function createDesktopPrefsController<TState>(deps: DesktopPrefsControlle
   let lastPersistedPrefs: DesktopPrefs = { ...DEFAULT_DESKTOP_PREFS };
   let prefsLoadSeq = 0;
   let lastPersistedSeq = 0;
+  let sessionSeq = 0;
+  let templateSaveSeq = 0;
+  let activeSyncPromise: Promise<void> | null = null;
 
-  const keyForSession = (session: DesktopPrefsSessionInfo): string =>
+  const keyForSession = (session: DesktopPrefsIdentity): string =>
     prefsKeyFor({
       ludyUrl: session.ludyUrl,
       orgId: session.orgId ?? session.orgSlug ?? null,
@@ -280,11 +311,14 @@ export function createDesktopPrefsController<TState>(deps: DesktopPrefsControlle
       const nextKey = session ? keyForSession(session) : null;
       if (nextKey === activePrefsKey) {
         deps.applyCapabilities();
+        if (activeSyncPromise) await activeSyncPromise.catch(() => undefined);
         return;
       }
+      sessionSeq += 1;
       activePrefsKey = nextKey;
       currentPrefs = { ...DEFAULT_DESKTOP_PREFS };
       lastPersistedPrefs = { ...DEFAULT_DESKTOP_PREFS };
+      activeSyncPromise = null;
       if (nextKey === null) {
         prefsLoadSeq += 1;
         lastPersistedSeq = prefsLoadSeq;
@@ -293,19 +327,27 @@ export function createDesktopPrefsController<TState>(deps: DesktopPrefsControlle
         return;
       }
       const seq = ++prefsLoadSeq;
+      const syncGen = sessionSeq;
       lastPersistedSeq = seq;
       deps.applyCapabilities();
-      let loaded: DesktopPrefs;
-      try {
-        loaded = await deps.store.get(nextKey);
-      } catch {
-        return;
-      }
-      if (seq !== prefsLoadSeq || activePrefsKey !== nextKey) return;
-      currentPrefs = { ...loaded };
-      lastPersistedPrefs = { ...loaded };
-      lastPersistedSeq = seq;
-      deps.applyCapabilities();
+      const loadRun = (async (): Promise<void> => {
+        let loaded: DesktopPrefs;
+        try {
+          loaded = await deps.store.get(nextKey);
+        } catch {
+          return;
+        }
+        if (seq !== prefsLoadSeq || syncGen !== sessionSeq || activePrefsKey !== nextKey) return;
+        currentPrefs = { ...loaded };
+        lastPersistedPrefs = { ...loaded };
+        lastPersistedSeq = seq;
+        deps.applyCapabilities();
+      })();
+      const tracked = loadRun.finally(() => {
+        if (activeSyncPromise === tracked) activeSyncPromise = null;
+      });
+      activeSyncPromise = tracked;
+      await tracked;
     },
     async saveSettings(patch, session) {
       if (
@@ -329,11 +371,14 @@ export function createDesktopPrefsController<TState>(deps: DesktopPrefsControlle
       if (!accCheck.ok) {
         return { ok: false, error: accCheck.reason, state: deps.buildState() };
       }
-      const nextPrefs: DesktopPrefs = {
-        notificationsEnabled: typedPatch.notificationsEnabled,
-        quickAddEnabled: typedPatch.quickAddEnabled,
-        quickAddAccelerator: accCheck.accelerator,
-      };
+      const nextPrefs = applySummaryTemplatePref(
+        {
+          notificationsEnabled: typedPatch.notificationsEnabled,
+          quickAddEnabled: typedPatch.quickAddEnabled,
+          quickAddAccelerator: accCheck.accelerator,
+        },
+        normalizeSummaryTemplate(currentPrefs.summaryTemplate),
+      );
       const saveSeq = ++prefsLoadSeq;
       const savedKey = activePrefsKey;
       currentPrefs = nextPrefs;
@@ -364,6 +409,59 @@ export function createDesktopPrefsController<TState>(deps: DesktopPrefsControlle
         return { ok: false, error: regError, state: deps.buildState() };
       }
       return { ok: true, state: deps.buildState() };
+    },
+    async getSummaryTemplate(session) {
+      if (!session) return DEFAULT_SUMMARY_TEMPLATE;
+      const targetKey = keyForSession(session);
+      if (targetKey === activePrefsKey) {
+        if (activeSyncPromise) await activeSyncPromise.catch(() => undefined);
+        if (targetKey === activePrefsKey) {
+          return normalizeSummaryTemplate(currentPrefs.summaryTemplate);
+        }
+      }
+      try {
+        const loaded = await deps.store.get(targetKey);
+        return normalizeSummaryTemplate(loaded.summaryTemplate);
+      } catch {
+        return DEFAULT_SUMMARY_TEMPLATE;
+      }
+    },
+    async saveSummaryTemplate(rawTemplate, session) {
+      const clean = normalizeSummaryTemplate(rawTemplate);
+      if (!session) return clean;
+      const savedKey = keyForSession(session);
+      if (activePrefsKey === savedKey && activeSyncPromise) {
+        await activeSyncPromise.catch(() => undefined);
+      }
+      if (activePrefsKey !== savedKey) {
+        try {
+          const existing = await deps.store.get(savedKey);
+          await deps.store.set(savedKey, applySummaryTemplatePref(existing, clean));
+        } catch {
+          // Best-effort persistence when session switched before save ran.
+        }
+        return clean;
+      }
+      const tSeq = ++templateSaveSeq;
+      const sSeq = sessionSeq;
+      const toPersist = applySummaryTemplatePref(currentPrefs, clean);
+      currentPrefs = toPersist;
+      try {
+        const persisted = await deps.store.set(savedKey, toPersist);
+        const persistedTemplate = normalizeSummaryTemplate(persisted.summaryTemplate);
+        if (activePrefsKey === savedKey && sSeq === sessionSeq) {
+          lastPersistedPrefs = applySummaryTemplatePref(lastPersistedPrefs, persistedTemplate);
+          if (tSeq === templateSaveSeq) {
+            currentPrefs = applySummaryTemplatePref(currentPrefs, persistedTemplate);
+          }
+        }
+        return persistedTemplate;
+      } catch {
+        if (activePrefsKey === savedKey && sSeq === sessionSeq && tSeq === templateSaveSeq) {
+          currentPrefs = applySummaryTemplatePref(currentPrefs, normalizeSummaryTemplate(lastPersistedPrefs.summaryTemplate));
+        }
+        return clean;
+      }
     },
   };
 }

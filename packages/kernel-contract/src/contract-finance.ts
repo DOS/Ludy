@@ -528,6 +528,11 @@ import {
 import { zHouseholdTaxCalendar, zHouseholdTaxCalendarGet } from './household-calendar.ts';
 import { zTt58ProfileGetInput, zTt58ProfileSetInput, zTt58ProfileView } from './tt58-profile.ts';
 import {
+  zTt58StatementsExportXlsxOutput,
+  zTt58StatementsInput,
+  zTt58StatementsView,
+} from './tt58-statements.ts';
+import {
   zBankAccountSuggestion,
   zBankBalanceCheck,
   zBankBalanceCheckInput,
@@ -1433,11 +1438,14 @@ export const financeContractParts = {
     set: oc.input(zBooksRegimeSetInput.extend({ idempotencyKey: zId })).output(zBooksRegimeResult),
     cancel: oc.input(zBooksRegimeCancelInput.extend({ idempotencyKey: zId })).output(zBooksRegimeResult),
   },
-  // Circular 58/2026/TT-BTC micro-enterprise opt-in profile (#8905, TT58-1; parent #8461): View-Over-TT133 dated
-  // (vatMethod, citMethod) profile. Every role reads; owners and admins write append-only rows (R1, audited).
+  // Circular 58/2026/TT-BTC micro-enterprise opt-in profile (#8905, TT58-1) and Draft/Preview B01-DNSN & B02-DNSN
+  // statements + streaming Excel export (#8906, TT58-2; parent #8461). Every role reads; owners and admins write
+  // append-only profile rows (R1, audited).
   tt58: {
     profileGet: oc.input(zTt58ProfileGetInput.optional()).output(zTt58ProfileView),
     profileSet: oc.input(zTt58ProfileSetInput.extend({ idempotencyKey: zId })).output(zTt58ProfileView),
+    statements: oc.input(zTt58StatementsInput).output(zTt58StatementsView),
+    exportStatementsXlsx: oc.input(zTt58StatementsInput).output(zTt58StatementsExportXlsxOutput),
   },
   // The register of fixed assets and prepaid costs (#919): every member reads it with what each asset has posted and
   // what is left; owners, admins and members add an entry (from an approved purchase line or by hand) and stop one

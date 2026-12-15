@@ -157,7 +157,7 @@ suite('org slug reserved blocklist and owner rename on PostgreSQL (#8759)', () =
     expect(reservedResults.every((r) => r.reserved === true)).toBe(true);
   });
 
-  it('allows an owner with fresh MFA to rename org slug, audits { oldSlug, newSlug }, and blocks non-owners or missing MFA', async () => {
+  it('allows an owner to rename org slug (R2), audits { oldSlug, newSlug }, and blocks non-owners', async () => {
     const owner = await person('owner');
     const admin = await person('admin');
     const member = await person('member');
@@ -171,23 +171,21 @@ suite('org slug reserved blocklist and owner rename on PostgreSQL (#8759)', () =
       ),
     );
 
-    // Without fresh MFA: refused 403 STEP_UP_REQUIRED.
-    await expect(
-      rt.execute('kernel.org.rename_slug', { slug: 'dos-mfa-test' }, { actor: asUser(owner), orgId: created.orgId }),
-    ).rejects.toMatchObject({ code: 'STEP_UP_REQUIRED', status: 403 });
-
-    // Non-owners with fresh MFA: refused 403 FORBIDDEN.
+    // Non-owners (with or without MFA): refused 403 FORBIDDEN.
     for (const nonOwner of [admin, member, viewer]) {
+      await expect(
+        rt.execute('kernel.org.rename_slug', { slug: 'dos-denied' }, { actor: asUser(nonOwner), orgId: created.orgId }),
+      ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
       await expect(
         rt.execute('kernel.org.rename_slug', { slug: 'dos-denied' }, { actor: asMfa(nonOwner), orgId: created.orgId }),
       ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
     }
 
-    // Owner with fresh MFA succeeds (including 2-char slug).
+    // Authenticated owner (R2, no fresh step-up MFA required; owner decision JOY 2026-12-15, #8971) succeeds.
     const renamed = await rt.execute<{ orgId: string; slug: string }>(
       'kernel.org.rename_slug',
       { slug: '  DOS  ' },
-      { actor: asMfa(owner), orgId: created.orgId, idempotencyKey: randomUUID() },
+      { actor: asUser(owner), orgId: created.orgId, idempotencyKey: randomUUID() },
     );
     expect(renamed).toEqual({ orgId: created.orgId, slug: 'dos' });
 
@@ -204,11 +202,11 @@ suite('org slug reserved blocklist and owner rename on PostgreSQL (#8759)', () =
     );
     expect(auditRow).toMatchObject({ oldSlug: created.slug, newSlug: 'dos' });
 
-    // 2-char slug is valid.
+    // 2-char slug is valid for an authenticated owner.
     const twoChar = await rt.execute<{ orgId: string; slug: string }>(
       'kernel.org.rename_slug',
       { slug: 'vn' },
-      { actor: asMfa(owner), orgId: created.orgId, idempotencyKey: randomUUID() },
+      { actor: asUser(owner), orgId: created.orgId, idempotencyKey: randomUUID() },
     );
     expect(twoChar).toEqual({ orgId: created.orgId, slug: 'vn' });
   });

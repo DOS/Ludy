@@ -33,8 +33,8 @@ import {
   type IpcMainInvokeEvent,
   type MenuItemConstructorOptions,
 } from 'electron';
-import { noticeToCopy, type RecordingNoticeLanguage } from './capture/consent.ts';
-import { createCaptureController, pillWindowBounds, type CaptureDraft, type ConsentWindowViewState, type PillViewState } from './capture/controller.ts';
+import { DEFAULT_SUMMARY_TEMPLATE, noticeToCopy, type BuiltInSummaryTemplate, type RecordingNoticeLanguage } from './capture/consent.ts';
+import { createCaptureController, pillWindowBounds, type CaptureDraft, type CaptureSessionInfo, type ConsentWindowViewState, type PillViewState } from './capture/controller.ts';
 import { createDesktopCaptureModule, CAPTURE_UI_SPECS, type ElectronWorkerBridge } from './capture/desktop-capture.ts';
 import { createDiskRecordingStore } from './capture/live-sender.ts';
 import {
@@ -525,12 +525,16 @@ async function main(): Promise<void> {
     lengthSeconds: number;
     session: { ludyUrl: string; apiUrl?: string | undefined; orgId?: string | null; userId?: string | null };
   }) => void) | null = null;
+  let getConsentSummaryTemplate: ((session: CaptureSessionInfo | null) => Promise<BuiltInSummaryTemplate>) | null = null;
+  let saveConsentSummaryTemplate: ((template: BuiltInSummaryTemplate, session: CaptureSessionInfo) => Promise<void>) | null = null;
   const controller = createCaptureController({
     capture: captureModule,
     recordingStore,
     fetch: globalThis.fetch,
     listWindows: () => listMeetingWindows({ exePath: helperExe }),
     getSession: () => desktop.currentSession(),
+    getSummaryTemplate: (sess) => (getConsentSummaryTemplate ? getConsentSummaryTemplate(sess) : DEFAULT_SUMMARY_TEMPLATE),
+    onSummaryTemplateUsed: (template, sess) => saveConsentSummaryTemplate?.(template, sess),
     platform: process.platform,
     onTrayState: (patch) => {
       if (patch.phase === 'recording') desktop.setNotice(null);
@@ -658,6 +662,18 @@ async function main(): Promise<void> {
       if (quickAddWindow && !quickAddWindow.isDestroyed()) quickAddWindow.close();
     },
   });
+  getConsentSummaryTemplate = (sess) => prefsController.getSummaryTemplate(sess);
+  saveConsentSummaryTemplate = async (template, sess) => {
+    const activeSess = desktop.currentSession();
+    const target =
+      activeSess &&
+      activeSess.ludyUrl === sess.ludyUrl &&
+      (activeSess.orgId ?? null) === (sess.orgId ?? null) &&
+      (activeSess.userId ?? null) === (sess.userId ?? null)
+        ? activeSess
+        : sess;
+    await prefsController.saveSummaryTemplate(template, target);
+  };
 
   const buildQuickAddViewState = (): QuickAddViewState => {
     const sess = desktop.currentSession();

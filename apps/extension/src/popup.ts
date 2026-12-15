@@ -27,8 +27,25 @@ import {
   loadSessionLiveNotes,
   type LiveNoteSessionEntry,
 } from './live-notes-session.ts';
-import { CONSENT_METHODS, consentBlocker } from './consent.ts';
-import { clearLastConsentMethod, isConsentMethod, loadLastConsentMethod, quickMeetingTitle, saveLastConsentMethod, suggestMeetingTitle } from './meeting-prefill.ts';
+import {
+  BUILT_IN_SUMMARY_TEMPLATES,
+  CONSENT_METHODS,
+  consentBlocker,
+  DEFAULT_SUMMARY_TEMPLATE,
+  normalizeSummaryTemplate,
+  type BuiltInSummaryTemplate,
+} from './consent.ts';
+import {
+  clearLastConsentMethod,
+  clearLastSummaryTemplate,
+  isConsentMethod,
+  loadLastConsentMethod,
+  loadLastSummaryTemplate,
+  quickMeetingTitle,
+  saveLastConsentMethod,
+  saveLastSummaryTemplate,
+  suggestMeetingTitle,
+} from './meeting-prefill.ts';
 import { LOST_KEY, pendingScopeKey, readLost, readPendingScope, RECORDING_KEY, tabAddress, type LostState, type RecordingScope, type RecordingState, type StartReply, type StopReply } from './messages.ts';
 import { captureActiveTab, CLIP_BODY_MAX, CLIP_TITLE_MAX, NOTES_SCOPE, parseTagsInput, WEB_CLIPPER_PERMISSIONS } from './page-capture.ts';
 import { formatClock, createIndexedDbChunkStore, noticeToCopy, otherNoticeLanguage, RECORDING_NOTICE, type RecordingMeta, type RecordingNoticeLanguage } from '@ludy/meeting-recorder';
@@ -64,9 +81,20 @@ function h<K extends keyof HTMLElementTagNameMap>(tag: K, props: Props = {}, ...
 }
 
 let notice = '';
-let draft = { title: '', consentMethod: '', consentAgreed: false, keepVideo: false, liveNotes: false, projectId: '', partyId: '' };
+let draft = {
+  title: '',
+  consentMethod: '',
+  consentAgreed: false,
+  keepVideo: false,
+  liveNotes: false,
+  summaryTemplate: DEFAULT_SUMMARY_TEMPLATE as BuiltInSummaryTemplate,
+  projectId: '',
+  partyId: '',
+};
 let titleAutoFilled = false;
 let consentMethodLoaded = false;
+let summaryTemplateLoaded = false;
+let summaryTemplatePicked = false;
 const popupLang = (): 'vi' | 'en' => (T === ENGLISH ? 'en' : 'vi');
 let ticker: ReturnType<typeof setInterval> | undefined;
 let stopping = false;
@@ -561,6 +589,10 @@ async function render(): Promise<void> {
       resetRecentRefreshState();
       resetLinkTargetsState(true);
       resetLiveNoteState();
+      consentMethodLoaded = false;
+      summaryTemplateLoaded = false;
+      summaryTemplatePicked = false;
+      draft.summaryTemplate = DEFAULT_SUMMARY_TEMPLATE;
       await clearSessionLiveNotes(chrome.storage.session);
       if (notice !== T.signingIn) notice = '';
     }
@@ -707,6 +739,9 @@ async function signedInView(state: State, onMount: Array<() => void>): Promise<N
           await clearSessionLiveNotes(chrome.storage.session);
           titleAutoFilled = false;
           consentMethodLoaded = false;
+          summaryTemplateLoaded = false;
+          summaryTemplatePicked = false;
+          draft.summaryTemplate = DEFAULT_SUMMARY_TEMPLATE;
         }
         captureDrafts.syncState(next);
         await saveState(area, next);
@@ -749,9 +784,13 @@ async function signedInView(state: State, onMount: Array<() => void>): Promise<N
               captureDrafts.syncState(next);
               titleAutoFilled = false;
               consentMethodLoaded = false;
+              summaryTemplateLoaded = false;
+              summaryTemplatePicked = false;
+              draft.summaryTemplate = DEFAULT_SUMMARY_TEMPLATE;
               if (!activeAccount(next)) {
                 draft.consentMethod = '';
                 await clearLastConsentMethod(area).catch(() => undefined);
+                await clearLastSummaryTemplate(area).catch(() => undefined);
               }
               await saveState(area, next);
               await render();
@@ -1287,6 +1326,11 @@ async function meetingsView(state: State, me: Me, token: string, hasActiveRecord
     }
     consentMethodLoaded = true;
   }
+  if (!summaryTemplateLoaded) {
+    const rememberedTemplate = await loadLastSummaryTemplate(area);
+    if (!summaryTemplatePicked) draft.summaryTemplate = rememberedTemplate;
+    summaryTemplateLoaded = true;
+  }
   if (strictOrg && draft.consentMethod === 'told_at_start') {
     draft.consentMethod = '';
   }
@@ -1354,6 +1398,17 @@ async function meetingsView(state: State, me: Me, token: string, hasActiveRecord
     },
     T.quickTitle,
   );
+  const summaryTemplateSelect = h(
+    'select',
+    { id: 'summary-template' },
+    ...BUILT_IN_SUMMARY_TEMPLATES.map((code) =>
+      h('option', { value: code, selected: draft.summaryTemplate === code }, T.summaryTemplates[code]),
+    ),
+  );
+  summaryTemplateSelect.addEventListener('change', () => {
+    draft.summaryTemplate = normalizeSummaryTemplate(summaryTemplateSelect.value);
+    summaryTemplatePicked = true;
+  });
   const method = h('select', { id: 'method' },
     h('option', { value: '' }, T.consentChoose),
     ...CONSENT_METHODS.filter((m) => !(strictOrg && m === 'told_at_start')).map((m) => h('option', { value: m, selected: draft.consentMethod === m }, T.consentMethods[m])));
@@ -1438,6 +1493,7 @@ async function meetingsView(state: State, me: Me, token: string, hasActiveRecord
       'div',
       { class: 'card' },
       h('div', {}, h('div', { class: 'field-header' }, h('label', { class: 'block', for: 'title' }, T.meetingTitle), quickTitleBtn), title),
+      h('div', {}, h('label', { class: 'block', for: 'summary-template' }, T.summaryTemplate), summaryTemplateSelect),
       ...linkTargetFields,
       h(
         'div',
@@ -1841,8 +1897,12 @@ async function turnOff(): Promise<void> {
   await activeTab.onPermissionsRemoved(remove, chrome.permissions);
   titleAutoFilled = false;
   consentMethodLoaded = false;
+  summaryTemplateLoaded = false;
+  summaryTemplatePicked = false;
   draft.consentMethod = '';
+  draft.summaryTemplate = DEFAULT_SUMMARY_TEMPLATE;
   await clearLastConsentMethod(area).catch(() => undefined);
+  await clearLastSummaryTemplate(area).catch(() => undefined);
   await saveState(area, withFeature(await loadState(area), 'meetings', false));
   await render();
 }
@@ -1862,6 +1922,7 @@ async function startRecording(): Promise<void> {
     const streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: tab.id });
     // The tab's address, when the browser gave it, so the server can tell a second capture of the same call; nothing of it is kept.
     const joinUrl = tabAddress(tab.url);
+    const usedTemplate = normalizeSummaryTemplate(draft.summaryTemplate);
     const reply = (await chrome.runtime.sendMessage({
       type: 'start',
       title: draft.title,
@@ -1869,6 +1930,7 @@ async function startRecording(): Promise<void> {
       consentAgreed: draft.consentAgreed,
       keepVideo: draft.keepVideo,
       liveNotes: draft.liveNotes,
+      summaryTemplate: usedTemplate,
       streamId,
       ...(joinUrl ? { joinUrl } : {}),
       ...(draft.projectId ? { projectId: draft.projectId } : {}),
@@ -1876,13 +1938,25 @@ async function startRecording(): Promise<void> {
     })) as StartReply;
     if (reply.ok) {
       const usedMethod = draft.consentMethod;
-      draft = { title: '', consentMethod: '', consentAgreed: false, keepVideo: false, liveNotes: false, projectId: '', partyId: '' };
+      draft = {
+        title: '',
+        consentMethod: '',
+        consentAgreed: false,
+        keepVideo: false,
+        liveNotes: false,
+        summaryTemplate: DEFAULT_SUMMARY_TEMPLATE,
+        projectId: '',
+        partyId: '',
+      };
       resetLiveNoteState();
       await clearSessionLiveNotes(chrome.storage.session);
       titleAutoFilled = false;
       consentMethodLoaded = false;
+      summaryTemplateLoaded = false;
+      summaryTemplatePicked = false;
       agendaNote = '';
       if (isConsentMethod(usedMethod)) await saveLastConsentMethod(area, usedMethod).catch(() => undefined);
+      await saveLastSummaryTemplate(area, usedTemplate).catch(() => undefined);
     } else {
       notice = T.blockers[reply.reason];
       // Another capture of this call exists: which kind of client and since when, in words (ADR-0055 slice 1, #4123).

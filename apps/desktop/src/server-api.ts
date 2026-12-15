@@ -3,7 +3,7 @@
 // meeting creation (which writes the consent record), capture heartbeat, live audio chunks, upload grants and final media.
 // Never sends the bearer token anywhere except ludyUrl (and presigned upload POSTs only to validated storage URLs).
 import type { FetchLike } from './exchange.ts';
-import type { CaptureHeld } from './capture/consent.ts';
+import { normalizeSummaryTemplate, type BuiltInSummaryTemplate, type CaptureHeld } from './capture/consent.ts';
 
 export interface PublicDesktopConfig {
   desktopSignIn: boolean;
@@ -467,6 +467,7 @@ export interface DesktopMeetingCreateInput {
   consentMethod: ConsentMethod;
   consentNoticeVersion: string;
   liveNotes: boolean;
+  summaryTemplate?: BuiltInSummaryTemplate;
   agendaId?: string;
   joinUrl?: string;
   projectId?: string;
@@ -492,6 +493,7 @@ export async function createDesktopMeeting(
       consentMethod: input.consentMethod,
       consentNoticeVersion: input.consentNoticeVersion,
       liveNotes: input.liveNotes,
+      ...(input.summaryTemplate !== undefined ? { summaryTemplate: normalizeSummaryTemplate(input.summaryTemplate) } : {}),
       ...(capture.agendaId || capture.joinUrl ? { capture } : {}),
       ...(input.projectId ? { projectId: input.projectId } : {}),
       ...(input.partyId ? { partyId: input.partyId } : {}),
