@@ -363,6 +363,8 @@ export const AI_FEATURES = {
   'hr.self_payslip_variance_explain': 'hr',
   // Ly's zero-PII Monthly Payroll Close Hub pre-disbursement readiness audit (#9005 Stage 28C S28C-1): reads month, overallStatus, 6 gate statuses, integer counts, and boolean tie-out flags only (0 names, 0 IDs, 0 bank accounts, 0 CCCD/MST/BHXH, 0 individual wages, 0 raw VND amounts).
   'hr.payroll_close_audit': 'hr',
+  // Ly's zero-PII L1 Team Manager Console coverage advisor (#9076 Stage 29 S29-1): reads anonymized D1..D14 coverage buckets, M1..Mk OT cap percentages, and aggregate L1 queue counts only (0 names, 0 employee codes, 0 UUIDs, 0 salaries, 0 PII).
+  'hr.team_manager_coverage_advise': 'hr',
   // Vy (the general manager) proposing signing field placements on a draft eSign PDF (#3351): one call over page sizes, declared signer role keys and bounded page text per ask, the member waiting for it. A key of its own, so field proposals never cut off risky clause summaries or other AI features.
   'sign.field_propose': 'sign',
   // Vy (the general manager) summarizing risky clauses with exact verbatim quotes from a draft eSign PDF (#3351): one call over bounded page text per ask, the member waiting for it.

@@ -3080,3 +3080,584 @@ export async function auditPayrollCloseWithLy(
     ai: { ok: true, reason: 'ok' },
   };
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Stage 29 S29-1 (#9076): Zero-PII & zero-salary metered Ly L1 Team Manager Coverage Advisor
+// (`hr.team_manager_coverage_advise`)
+// ---------------------------------------------------------------------------------------------------------------------
+
+export const TEAM_MANAGER_COVERAGE_SUMMARY_MAX_CHARS = 800;
+export const TEAM_MANAGER_COVERAGE_HIGHLIGHT_MAX_CHARS = 240;
+export const TEAM_MANAGER_COVERAGE_MAX_HIGHLIGHTS = 6;
+export const TEAM_MANAGER_COVERAGE_NEXT_ACTION_MAX_CHARS = 220;
+export const TEAM_MANAGER_COVERAGE_MAX_NEXT_ACTIONS = 4;
+export const TEAM_MANAGER_COVERAGE_DAYS_MAX = 14;
+export const TEAM_MANAGER_COVERAGE_OT_WATCH_MAX = 30;
+
+export type HrTeamManagerCoverageAiStatus = 'used' | 'off' | 'over_budget' | 'error';
+export type HrTeamManagerCoverageAiReason = 'ok' | 'off' | 'over_budget' | 'error' | 'refused';
+
+const LOCAL_DATE_RE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/u;
+const DAY_ALIAS_RE = /^D(?:[1-9]|1[0-4])$/u;
+const MEMBER_ALIAS_RE = /^M[1-9]\d{0,2}$/u;
+const RISK_LEVEL_SET: ReadonlySet<string> = new Set(['normal', 'watch', 'risk']);
+const OT_WATCH_STATUS_SET: ReadonlySet<string> = new Set(['warning', 'exceeded']);
+
+export interface HrTeamManagerCoverageDayFact {
+  dayAlias: string;
+  activeHeadcount: number;
+  approvedAbsenceCount: number;
+  pendingLeaveCount: number;
+  coveragePct: number;
+  projectedCoveragePct: number;
+  riskLevel: 'normal' | 'watch' | 'risk';
+}
+
+export interface HrTeamManagerCoverageOtWatchFact {
+  memberAlias: string;
+  utilizationPct: number;
+  status: 'warning' | 'exceeded';
+}
+
+export interface HrTeamManagerCoveragePromptSourceFact {
+  asOfDate: string;
+  departmentCount: number;
+  delegatedDepartmentCount: number;
+  pendingCount: number;
+  cleanBatchEligibleCount: number;
+  selfBlockedCount: number;
+  overlapFlaggedCount: number;
+  otCapFlaggedCount: number;
+  byKind: {
+    leaveRequestCount: number;
+    overtimeRequestCount: number;
+    attendanceCorrectionCount: number;
+    shiftSwapCount: number;
+  };
+  highRiskDaysCount: number;
+  watchDaysCount: number;
+  otCapWatchCount: number;
+  otCapExceededCount: number;
+  coverageDays: HrTeamManagerCoverageDayFact[];
+  otWatchAliases: HrTeamManagerCoverageOtWatchFact[];
+}
+
+export interface HrTeamManagerCoveragePromptInput {
+  language: 'vi' | 'en';
+  source: HrTeamManagerCoveragePromptSourceFact;
+}
+
+export interface HrTeamManagerCoverageDeterministicBrief {
+  summary: string;
+  highlights: string[];
+  nextActions: string[];
+  usedAi: false;
+}
+
+export interface HrTeamManagerCoverageOutcome {
+  status: HrTeamManagerCoverageAiStatus;
+  summary: string | null;
+  highlights: string[];
+  nextActions: string[];
+  deterministic: HrTeamManagerCoverageDeterministicBrief;
+  usedAi: boolean;
+  ai: {
+    ok: boolean;
+    reason: HrTeamManagerCoverageAiReason;
+  };
+}
+
+export const zHrTeamManagerCoverageAiOut = z.object({
+  summary: z
+    .string()
+    .describe(
+      `1 to 3 plain factual sentences advising the L1 manager on team coverage risk and queue triage priority using ONLY anonymized aliases (D1..D14, M1..Mk), category counts, and coverage percentages (max ${TEAM_MANAGER_COVERAGE_SUMMARY_MAX_CHARS} chars). ZERO names, ZERO employee codes, ZERO UUIDs, ZERO salaries/VND amounts.`,
+    ),
+  highlights: z
+    .array(z.string().max(TEAM_MANAGER_COVERAGE_HIGHLIGHT_MAX_CHARS))
+    .max(TEAM_MANAGER_COVERAGE_MAX_HIGHLIGHTS)
+    .describe(
+      'Up to 6 short plain-text observations grounded strictly in D1..D14 coverage buckets, M1..Mk OT utilization percentages, and aggregate L1 queue counts.',
+    ),
+  nextActions: z
+    .array(z.string().max(TEAM_MANAGER_COVERAGE_NEXT_ACTION_MAX_CHARS))
+    .max(TEAM_MANAGER_COVERAGE_MAX_NEXT_ACTIONS)
+    .describe(
+      'Up to 4 short human-only triage actions (e.g., batch-approve clean items, check overlapping leave days, balance OT hours). Never claim automatic approval or rejection.',
+    ),
+});
+export type HrTeamManagerCoverageAiOutput = z.infer<typeof zHrTeamManagerCoverageAiOut>;
+
+export type HrTeamManagerCoverageAdviseGenerator = (args: {
+  system: string;
+  prompt: string;
+}) => Promise<{ output: HrTeamManagerCoverageAiOutput | null; usage?: AiUsage | undefined }>;
+
+export interface AdviseTeamManagerCoverageOptions {
+  aiEnabled?: boolean | undefined;
+  generate?: HrTeamManagerCoverageAdviseGenerator | null | undefined;
+  aiDisabledReason?: Exclude<HrTeamManagerCoverageAiStatus, 'used'> | undefined;
+  forbidden?: readonly string[] | undefined;
+  onUsage?: ((usage: AiUsage) => void) | undefined;
+}
+
+const TEAM_MANAGER_FENCE_RE = /\[\/?\s{0,4}UNTRUSTED_TEAM_MANAGER_COVERAGE_DATA\s{0,4}\]/iu;
+const TEAM_MANAGER_FENCE_GLOBAL_RE = /\[\/?\s{0,4}UNTRUSTED_TEAM_MANAGER_COVERAGE_DATA\s{0,4}\]/giu;
+const FORBIDDEN_TEAM_MANAGER_AUTO_MUTATE_RE =
+  /(?<![\p{L}\p{N}])(?:auto-?approv(?:e|ed|ing)|auto-?reject(?:ed|ing)?|auto-?declin(?:e|ed|ing)|auto-?den(?:y|ied|ying)|auto-?decid(?:e|ed|ing)|automatically\s+(?:approved|rejected|declined|denied|decided)|tự\s{1,4}động\s{1,4}(?:duyệt|phê\s{1,4}duyệt|từ\s{1,4}chối|chấp\s{1,4}thuận|quyết\s{1,4}định)|đã\s{1,4}tự\s{1,4}động\s{1,4}(?:duyệt|phê\s{1,4}duyệt|từ\s{1,4}chối|chấp\s{1,4}thuận|quyết\s{1,4}định))(?![\p{L}\p{N}])/iu;
+
+function formatLocalDateVariants(dateIso: string): string[] {
+  if (!LOCAL_DATE_RE.test(dateIso)) return [];
+  const [y, m, d] = dateIso.split('-');
+  return [
+    dateIso,
+    y!,
+    m!,
+    d!,
+    String(Number(m)),
+    String(Number(d)),
+    `${d}/${m}`,
+    `${Number(d)}/${Number(m)}`,
+    `${d}/${m}/${y}`,
+    `${Number(d)}/${Number(m)}/${y}`,
+    `${m}/${y}`,
+    `${Number(m)}/${y}`,
+  ];
+}
+
+export function buildDeterministicTeamManagerCoverageBrief(
+  input: HrTeamManagerCoveragePromptInput,
+): HrTeamManagerCoverageDeterministicBrief {
+  const { language: lang, source } = input;
+  const vi = lang === 'vi';
+
+  const summary =
+    source.pendingCount === 0 && source.highRiskDaysCount === 0 && source.otCapWatchCount === 0
+      ? vi
+        ? `Tính từ ${source.asOfDate}: không có đơn chờ duyệt cấp 1, độ phủ 14 ngày ổn định và chưa có nhân sự chạm ngưỡng 80% trần OT năm.`
+        : `As of ${source.asOfDate}: no pending L1 requests, 14-day team coverage is normal, and no members are at or above 80% of the annual OT cap.`
+      : vi
+        ? `Tính từ ${source.asOfDate} (${source.departmentCount} bộ phận): có ${source.pendingCount} đơn chờ duyệt cấp 1 (${source.cleanBatchEligibleCount} đơn đủ điều kiện duyệt nhanh, ${source.overlapFlaggedCount} đơn trùng rủi ro độ phủ), ${source.highRiskDaysCount} ngày rủi ro cao trong 14 ngày tới và ${source.otCapWatchCount} nhân sự đạt từ 80% trần OT năm.`
+        : `As of ${source.asOfDate} (${source.departmentCount} department(s)): ${source.pendingCount} pending L1 request(s) (${source.cleanBatchEligibleCount} clean batch-eligible, ${source.overlapFlaggedCount} flagged for coverage overlap), ${source.highRiskDaysCount} high-risk day(s) in the next 14 days, and ${source.otCapWatchCount} member(s) at >= 80% of the annual OT cap.`;
+
+  const highlights: string[] = [];
+  if (source.pendingCount > 0) {
+    highlights.push(
+      vi
+        ? `Phân loại chờ duyệt cấp 1: ${source.byKind.leaveRequestCount} nghỉ phép, ${source.byKind.overtimeRequestCount} làm thêm giờ, ${source.byKind.attendanceCorrectionCount} giải trình công, ${source.byKind.shiftSwapCount} đổi ca.`
+        : `Pending L1 breakdown: ${source.byKind.leaveRequestCount} leave, ${source.byKind.overtimeRequestCount} overtime, ${source.byKind.attendanceCorrectionCount} attendance correction, ${source.byKind.shiftSwapCount} shift swap.`,
+    );
+  }
+
+  const flaggedDays = source.coverageDays.filter((d) => d.riskLevel !== 'normal');
+  if (flaggedDays.length > 0) {
+    const worst = [...flaggedDays].sort(
+      (a, b) => a.projectedCoveragePct - b.projectedCoveragePct || a.coveragePct - b.coveragePct,
+    )[0]!;
+    highlights.push(
+      vi
+        ? `Ngày ${worst.dayAlias} cần lưu ý nhất (${worst.riskLevel}): độ phủ hiện tại ${worst.coveragePct}% (dự kiến ${worst.projectedCoveragePct}%, ${worst.approvedAbsenceCount} vắng đã duyệt, ${worst.pendingLeaveCount} phép chờ duyệt).`
+        : `Most strained day ${worst.dayAlias} (${worst.riskLevel}): ${worst.coveragePct}% current coverage (${worst.projectedCoveragePct}% projected, ${worst.approvedAbsenceCount} approved out, ${worst.pendingLeaveCount} pending leave).`,
+    );
+  }
+
+  if (source.otCapWatchCount > 0) {
+    highlights.push(
+      vi
+        ? `Theo dõi trần OT năm: ${source.otCapWatchCount} nhân sự đạt từ 80% trở lên (${source.otCapExceededCount} nhân sự đã vượt 100% trần).`
+        : `Annual OT cap watch: ${source.otCapWatchCount} member(s) at >= 80% cap (${source.otCapExceededCount} exceeded 100%).`,
+    );
+  }
+
+  if (source.selfBlockedCount > 0 || source.otCapFlaggedCount > 0) {
+    highlights.push(
+      vi
+        ? `Lưu ý loại trừ duyệt nhanh: ${source.selfBlockedCount} đơn tự gửi bị chặn tự duyệt và ${source.otCapFlaggedCount} đơn OT vượt trần quy định.`
+        : `Batch-eligibility exclusions: ${source.selfBlockedCount} self-submitted item(s) blocked from self-approval and ${source.otCapFlaggedCount} OT item(s) exceeding cap.`,
+    );
+  }
+
+  if (source.delegatedDepartmentCount > 0) {
+    highlights.push(
+      vi
+        ? `Đang bao gồm ${source.delegatedDepartmentCount} bộ phận nhận ủy quyền duyệt cấp 1 còn hiệu lực.`
+        : `Includes ${source.delegatedDepartmentCount} department(s) covered via active L1 operational delegation.`,
+    );
+  }
+
+  if (highlights.length === 0) {
+    highlights.push(
+      vi
+        ? 'Tất cả 14 ngày tới đều đạt mức độ phủ bình thường.'
+        : 'All 14 upcoming days are at normal staffing coverage.',
+    );
+  }
+
+  const nextActions: string[] = [];
+  if (source.cleanBatchEligibleCount > 0) {
+    nextActions.push(
+      vi
+        ? `Kiểm tra và duyệt hàng loạt ${source.cleanBatchEligibleCount} đơn sạch không vướng trùng lịch hay vượt trần OT.`
+        : `Review and batch-decide ${source.cleanBatchEligibleCount} clean eligible item(s) with no coverage or OT flags.`,
+    );
+  }
+  if (source.overlapFlaggedCount > 0 || source.highRiskDaysCount > 0) {
+    nextActions.push(
+      vi
+        ? `Xem xét riêng ${source.overlapFlaggedCount} đơn trùng ngày cảnh báo/rủi ro để sắp xếp người thay thế trước khi phê duyệt.`
+        : `Inspect ${source.overlapFlaggedCount} coverage-flagged item(s) individually and confirm backup coverage before deciding.`,
+    );
+  }
+  if (source.otCapWatchCount > 0 || source.otCapFlaggedCount > 0) {
+    nextActions.push(
+      vi
+        ? 'Điều phối lại ca hoặc phân bổ tăng ca cho các nhân sự chưa chạm ngưỡng 80% trần OT năm.'
+        : 'Rebalance overtime assignments toward team members below the 80% annual OT threshold.',
+    );
+  }
+  if (nextActions.length === 0) {
+    nextActions.push(
+      vi
+        ? 'Tiếp tục theo dõi lịch nghỉ 14 ngày tới khi có đơn mới phát sinh.'
+        : 'Continue monitoring the 14-day coverage strip as new operational requests arrive.',
+    );
+  }
+
+  return {
+    summary: sanitizeConversionNoEmDash(summary),
+    highlights: highlights
+      .slice(0, TEAM_MANAGER_COVERAGE_MAX_HIGHLIGHTS)
+      .map(sanitizeConversionNoEmDash),
+    nextActions: nextActions
+      .slice(0, TEAM_MANAGER_COVERAGE_MAX_NEXT_ACTIONS)
+      .map(sanitizeConversionNoEmDash),
+    usedAi: false,
+  };
+}
+
+function teamManagerCoverageInstructions(language: 'vi' | 'en'): string {
+  return language === 'vi'
+    ? 'Bạn là Ly, cộng sự AI về Nhân sự và Lương thưởng trong Ludy. Hãy viết gợi ý ưu tiên điều phối cho quản lý bộ phận bằng tiếng Việt (không dùng dấu gạch ngang dài em/en dash, không markdown hay liên kết) CHỈ dựa trên ngày mốc YYYY-MM-DD, nhãn ngày ẩn danh D1..D14, nhãn nhân sự ẩn danh M1..Mk, phần trăm và số lượng tổng hợp trong dữ liệu. TUYỆT ĐỐI không nêu tên người, mã nhân viên, tên phòng ban, UUID, số tiền lương/VND, hay từ triệu/nghìn/đồng/VND, và KHÔNG tuyên bố đã tự động duyệt hoặc tự động từ chối đơn.'
+    : 'You are Ly, the HR and payroll coworker in Ludy. Write concise plain-text triage and coverage advice for an L1 department manager in English (no em/en dashes, no markdown or links) grounded ONLY in the provided YYYY-MM-DD date, anonymized D1..D14 day aliases, anonymized M1..Mk member aliases, percentages, and aggregate counts. NEVER output names, employee codes, department names, UUIDs, salaries, or currency/scale words, and NEVER claim automatic approval or rejection.';
+}
+
+function validateAndSanitizeTeamManagerCoverageSource(
+  source: HrTeamManagerCoveragePromptSourceFact,
+  forbidden: readonly string[],
+): void {
+  if (!LOCAL_DATE_RE.test(source.asOfDate)) {
+    throw new PayrollPromptLeakError();
+  }
+  requireBoundedNonNegativeInt(source.departmentCount, 100);
+  requireBoundedNonNegativeInt(source.delegatedDepartmentCount, 100);
+  requireBoundedNonNegativeInt(source.highRiskDaysCount, 14);
+  requireBoundedNonNegativeInt(source.watchDaysCount, 14);
+  for (const count of [
+    source.pendingCount,
+    source.cleanBatchEligibleCount,
+    source.selfBlockedCount,
+    source.overlapFlaggedCount,
+    source.otCapFlaggedCount,
+    source.byKind.leaveRequestCount,
+    source.byKind.overtimeRequestCount,
+    source.byKind.attendanceCorrectionCount,
+    source.byKind.shiftSwapCount,
+    source.otCapWatchCount,
+    source.otCapExceededCount,
+  ]) {
+    requireBoundedNonNegativeInt(count, 9999);
+  }
+  if (!Array.isArray(source.coverageDays) || source.coverageDays.length > TEAM_MANAGER_COVERAGE_DAYS_MAX) {
+    throw new PayrollPromptLeakError();
+  }
+  if (
+    !Array.isArray(source.otWatchAliases) ||
+    source.otWatchAliases.length > TEAM_MANAGER_COVERAGE_OT_WATCH_MAX
+  ) {
+    throw new PayrollPromptLeakError();
+  }
+
+  const stringFields: string[] = [source.asOfDate];
+  for (const day of source.coverageDays) {
+    if (!DAY_ALIAS_RE.test(day.dayAlias) || !RISK_LEVEL_SET.has(day.riskLevel)) {
+      throw new PayrollPromptLeakError();
+    }
+    requireBoundedNonNegativeInt(day.activeHeadcount, 9999);
+    requireBoundedNonNegativeInt(day.approvedAbsenceCount, 9999);
+    requireBoundedNonNegativeInt(day.pendingLeaveCount, 9999);
+    requireBoundedNonNegativeInt(day.coveragePct, 100);
+    requireBoundedNonNegativeInt(day.projectedCoveragePct, 100);
+    stringFields.push(day.dayAlias, day.riskLevel);
+  }
+  for (const watch of source.otWatchAliases) {
+    if (!MEMBER_ALIAS_RE.test(watch.memberAlias) || !OT_WATCH_STATUS_SET.has(watch.status)) {
+      throw new PayrollPromptLeakError();
+    }
+    if (
+      typeof watch.utilizationPct !== 'number' ||
+      !Number.isFinite(watch.utilizationPct) ||
+      watch.utilizationPct < 0 ||
+      watch.utilizationPct > 9999 ||
+      !PCT_BAND_RE.test(String(watch.utilizationPct))
+    ) {
+      throw new PayrollPromptLeakError();
+    }
+    stringFields.push(watch.memberAlias, watch.status);
+  }
+
+  for (const val of stringFields) {
+    if (
+      UUID_TOKEN_RE.test(val) ||
+      LONG_DIGIT_OR_FORMATTED_MONEY_RE.test(val) ||
+      CURRENCY_OR_MONEY_SCALE_RE.test(val) ||
+      hasObfuscatedContactOrLink(val) ||
+      hasRecruitingAddress(val) ||
+      TEAM_MANAGER_FENCE_RE.test(val)
+    ) {
+      throw new PayrollPromptLeakError();
+    }
+    if (forbidden.length > 0 && findForbiddenLeaks(val, forbidden).length > 0) {
+      throw new PayrollPromptLeakError();
+    }
+  }
+}
+
+function buildTeamManagerCoveragePrompt(
+  language: 'vi' | 'en',
+  source: HrTeamManagerCoveragePromptSourceFact,
+): string {
+  return [
+    `Language: ${LANGUAGE[language]}`,
+    'Advise an L1 department manager on coverage risk and queue triage priority using ONLY the anonymized zero-PII, zero-salary facts inside the fences below.',
+    '[UNTRUSTED_TEAM_MANAGER_COVERAGE_DATA]',
+    JSON.stringify(source),
+    '[/UNTRUSTED_TEAM_MANAGER_COVERAGE_DATA]',
+  ].join('\n');
+}
+
+function verifyTeamManagerCoverageOutputLine(
+  raw: unknown,
+  maxChars: number,
+  allowedFacts: readonly string[],
+  forbidden: readonly string[],
+): string | null {
+  return verifyZeroPiiPromptOutputLine(
+    raw,
+    maxChars,
+    allowedFacts,
+    forbidden,
+    TEAM_MANAGER_FENCE_GLOBAL_RE,
+    FORBIDDEN_TEAM_MANAGER_AUTO_MUTATE_RE,
+  );
+}
+
+/** Creates the metered OpenAI-compatible generator for Stage 29 Team Manager Coverage Advisor (`hr.team_manager_coverage_advise`). */
+export function createHrTeamManagerCoverageAdviseGenerator(
+  config: AiConfig,
+): HrTeamManagerCoverageAdviseGenerator {
+  const timeoutMs = config.timeoutMs ?? 60_000;
+  const retries = config.maxRetries === undefined ? {} : { maxRetries: config.maxRetries };
+  return async ({ system, prompt }) => {
+    const { output, usage } = await metered('hr.team_manager_coverage_advise', () =>
+      generateText({
+        model: chatModel(config),
+        output: Output.object({ schema: zHrTeamManagerCoverageAiOut }),
+        system,
+        prompt,
+        abortSignal: AbortSignal.timeout(timeoutMs),
+        ...retries,
+      }),
+    );
+    return {
+      output: output ?? null,
+      usage: { inputTokens: usage.inputTokens ?? 0, outputTokens: usage.outputTokens ?? 0 },
+    };
+  };
+}
+
+/** Runs Ly's zero-PII L1 Team Manager Coverage & Queue Advisor with deterministic fallback. */
+export async function adviseTeamManagerCoverageWithLy(
+  input: HrTeamManagerCoveragePromptInput,
+  options: AdviseTeamManagerCoverageOptions = {},
+): Promise<HrTeamManagerCoverageOutcome> {
+  const forbidden = options.forbidden ?? [];
+  validateAndSanitizeTeamManagerCoverageSource(input.source, forbidden);
+  const prompt = buildTeamManagerCoveragePrompt(input.language, input.source);
+
+  if (UUID_TOKEN_RE.test(prompt) || LONG_DIGIT_OR_FORMATTED_MONEY_RE.test(prompt)) {
+    throw new PayrollPromptLeakError();
+  }
+
+  if (forbidden.length > 0) {
+    const staticSkeleton = buildTeamManagerCoveragePrompt(input.language, {
+      asOfDate: '2020-01-01',
+      departmentCount: 0,
+      delegatedDepartmentCount: 0,
+      pendingCount: 0,
+      cleanBatchEligibleCount: 0,
+      selfBlockedCount: 0,
+      overlapFlaggedCount: 0,
+      otCapFlaggedCount: 0,
+      byKind: {
+        leaveRequestCount: 0,
+        overtimeRequestCount: 0,
+        attendanceCorrectionCount: 0,
+        shiftSwapCount: 0,
+      },
+      highRiskDaysCount: 0,
+      watchDaysCount: 0,
+      otCapWatchCount: 0,
+      otCapExceededCount: 0,
+      coverageDays: [],
+      otWatchAliases: [],
+    });
+    const staticHits = new Set(findForbiddenLeaks(staticSkeleton, forbidden));
+    if (findForbiddenLeaks(prompt, forbidden).some((hit) => !staticHits.has(hit))) {
+      throw new PayrollPromptLeakError();
+    }
+  }
+
+  const deterministic = buildDeterministicTeamManagerCoverageBrief(input);
+
+  if (options.aiDisabledReason) {
+    return {
+      status: options.aiDisabledReason,
+      summary: null,
+      highlights: [],
+      nextActions: [],
+      deterministic,
+      usedAi: false,
+      ai: { ok: false, reason: options.aiDisabledReason },
+    };
+  }
+  if (options.aiEnabled === false || !options.generate) {
+    return {
+      status: 'off',
+      summary: null,
+      highlights: [],
+      nextActions: [],
+      deterministic,
+      usedAi: false,
+      ai: { ok: false, reason: 'off' },
+    };
+  }
+
+  let generated: { output: HrTeamManagerCoverageAiOutput | null; usage?: AiUsage | undefined };
+  try {
+    generated = await options.generate({
+      system: teamManagerCoverageInstructions(input.language),
+      prompt,
+    });
+  } catch (error: unknown) {
+    if (error instanceof PayrollPromptLeakError) throw error;
+    const reason = classifyConversionProviderCatch(error);
+    if (reason) {
+      return {
+        status: reason,
+        summary: null,
+        highlights: [],
+        nextActions: [],
+        deterministic,
+        usedAi: false,
+        ai: { ok: false, reason },
+      };
+    }
+    throw error;
+  }
+  if (generated.usage) options.onUsage?.(generated.usage);
+
+  const s = input.source;
+  const allowedFacts: string[] = [
+    prompt,
+    '0',
+    '1',
+    '14',
+    '80',
+    '100',
+    ...formatLocalDateVariants(s.asOfDate),
+    String(s.departmentCount),
+    String(s.delegatedDepartmentCount),
+    String(s.pendingCount),
+    String(s.cleanBatchEligibleCount),
+    String(s.selfBlockedCount),
+    String(s.overlapFlaggedCount),
+    String(s.otCapFlaggedCount),
+    String(s.byKind.leaveRequestCount),
+    String(s.byKind.overtimeRequestCount),
+    String(s.byKind.attendanceCorrectionCount),
+    String(s.byKind.shiftSwapCount),
+    String(s.highRiskDaysCount),
+    String(s.watchDaysCount),
+    String(s.otCapWatchCount),
+    String(s.otCapExceededCount),
+    ...s.coverageDays.flatMap((d) => [
+      d.dayAlias,
+      d.dayAlias.slice(1),
+      String(d.activeHeadcount),
+      String(d.approvedAbsenceCount),
+      String(d.pendingLeaveCount),
+      String(d.coveragePct),
+      `${d.coveragePct}%`,
+      String(d.projectedCoveragePct),
+      `${d.projectedCoveragePct}%`,
+    ]),
+    ...s.otWatchAliases.flatMap((w) => [
+      w.memberAlias,
+      w.memberAlias.slice(1),
+      ...formatPctVariants(String(w.utilizationPct)),
+    ]),
+  ].filter(Boolean);
+
+  const refusedOutcome = (): HrTeamManagerCoverageOutcome => ({
+    status: 'error',
+    summary: null,
+    highlights: [],
+    nextActions: [],
+    deterministic,
+    usedAi: false,
+    ai: { ok: false, reason: 'refused' },
+  });
+
+  const summary = verifyTeamManagerCoverageOutputLine(
+    generated.output?.summary ?? null,
+    TEAM_MANAGER_COVERAGE_SUMMARY_MAX_CHARS,
+    allowedFacts,
+    forbidden,
+  );
+  if (!summary) return refusedOutcome();
+
+  const verifyLines = (raw: unknown, maxItems: number, maxChars: number): string[] | null => {
+    const items = Array.isArray(raw) ? raw : [];
+    const verified: string[] = [];
+    for (const item of items.slice(0, maxItems)) {
+      const ok = verifyTeamManagerCoverageOutputLine(item, maxChars, allowedFacts, forbidden);
+      if (!ok) return null;
+      verified.push(ok);
+    }
+    return verified;
+  };
+
+  const highlights = verifyLines(
+    generated.output?.highlights,
+    TEAM_MANAGER_COVERAGE_MAX_HIGHLIGHTS,
+    TEAM_MANAGER_COVERAGE_HIGHLIGHT_MAX_CHARS,
+  );
+  if (!highlights) return refusedOutcome();
+
+  const nextActions = verifyLines(
+    generated.output?.nextActions,
+    TEAM_MANAGER_COVERAGE_MAX_NEXT_ACTIONS,
+    TEAM_MANAGER_COVERAGE_NEXT_ACTION_MAX_CHARS,
+  );
+  if (!nextActions) return refusedOutcome();
+
+  return {
+    status: 'used',
+    summary,
+    highlights,
+    nextActions,
+    deterministic,
+    usedAi: true,
+    ai: { ok: true, reason: 'ok' },
+  };
+}

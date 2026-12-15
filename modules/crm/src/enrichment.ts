@@ -18,6 +18,9 @@ import {
   ENRICHMENT_SOURCE_LABEL_MAX,
   PARTY_JOB_TITLE_MAX_LENGTH,
   PARTY_WEBSITE_MAX_LENGTH,
+  classifyMstOperatingStatus,
+  hasMstAddressDrift,
+  isMstRiskStatus,
   normalizePartyJobTitle,
   normalizePartyWebsite,
   normalizeTaxCode,
@@ -148,6 +151,7 @@ export interface UncachedTaxLookupParty {
   partyName: string;
   partyVersion: number;
   taxCode: string;
+  storedAddress: string | null;
   isHumanVerified: boolean;
 }
 
@@ -167,7 +171,7 @@ export interface EnrichmentAiSourceOutput {
 
 async function computePreviewBatch(
   ctx: QueryContext,
-  options: { kind: 'all' | 'person' | 'organization'; limit: number },
+  options: { kind: 'all' | 'person' | 'organization'; limit: number; includeDriftCheck?: boolean },
 ): Promise<EnrichmentPreviewQueryResult> {
   const taxLookupEnabled = await readTaxLookupSwitch(ctx.trx, ctx.orgId);
 
@@ -175,6 +179,31 @@ async function computePreviewBatch(
     options.kind === 'all'
       ? sql`p.kind IN ('person', 'organization')`
       : sql`p.kind = ${options.kind}`;
+
+  const driftMonitorFilter =
+    options.includeDriftCheck === true && taxLookupEnabled
+      ? sql`OR (
+          NULLIF(pg_catalog.btrim(COALESCE(p.tax_code, '')), '') IS NOT NULL
+          AND (
+            EXISTS (
+              SELECT 1 FROM ludy_crm.deal d
+              JOIN ludy_crm.pipeline_stage s ON s.org_id = d.org_id AND s.id = d.stage_id
+              WHERE d.org_id = p.org_id AND s.kind = 'open' AND (
+                d.party_id = p.id
+                OR EXISTS (
+                  SELECT 1 FROM ludy_kernel.party emp
+                  WHERE emp.org_id = p.org_id AND emp.company_id = p.id
+                    AND emp.duplicate_of IS NULL AND emp.erased_at IS NULL AND d.party_id = emp.id
+                )
+              )
+            )
+            OR EXISTS (
+              SELECT 1 FROM ludy_crm.quote q
+              WHERE q.org_id = p.org_id AND q.status = 'sent' AND q.party_id = p.id
+            )
+          )
+        )`
+      : sql``;
 
   const missingFilter = sql`(
     (p.kind = 'person' AND (
@@ -191,6 +220,17 @@ async function computePreviewBatch(
       OR NULLIF(pg_catalog.btrim(COALESCE(p.address, '')), '') IS NULL
       OR NULLIF(pg_catalog.btrim(COALESCE(p.email, '')), '') IS NULL
       OR NULLIF(pg_catalog.btrim(COALESCE(p.phone, '')), '') IS NULL
+      OR (
+        NULLIF(pg_catalog.btrim(COALESCE(p.tax_code, '')), '') IS NOT NULL
+        AND EXISTS (
+          SELECT 1 FROM ludy_kernel.tax_lookup_cache tlc
+          WHERE tlc.org_id = p.org_id
+            AND tlc.tax_code = pg_catalog.regexp_replace(pg_catalog.btrim(p.tax_code), '\s+', '', 'g')
+            AND tlc.found = true
+            AND tlc.expires_at > pg_catalog.now()
+        )
+      )
+      ${driftMonitorFilter}
     ))
   )`;
 
@@ -208,6 +248,9 @@ async function computePreviewBatch(
         SELECT 1 FROM ludy_crm.deal d
         JOIN ludy_crm.pipeline_stage s ON s.org_id = d.org_id AND s.id = d.stage_id
         WHERE d.org_id = p.org_id AND d.party_id = p.id AND s.kind = 'open'
+      ) OR EXISTS (
+        SELECT 1 FROM ludy_crm.quote q
+        WHERE q.org_id = p.org_id AND q.party_id = p.id AND q.status = 'sent'
       ) THEN 0 ELSE 1 END,
       p.updated_at DESC,
       p.id DESC
@@ -470,11 +513,11 @@ async function computePreviewBatch(
     }
   }
 
-  // Load cached Vietnam MST lookup entries for organizations missing address.
-  const orgsNeedingMstAddress = activeParties.filter(
-    (p) => p.kind === 'organization' && isEmpty(p.address) && isEnterpriseTaxCode(normalizeTaxCode(p.tax_code ?? '')),
+  // Load cached Vietnam MST lookup entries for B2B organizations (both missing address and address drift monitor).
+  const orgsWithEnterpriseTax = activeParties.filter(
+    (p) => p.kind === 'organization' && isEnterpriseTaxCode(normalizeTaxCode(p.tax_code ?? '')),
   );
-  const mstCodes = orgsNeedingMstAddress
+  const mstCodes = orgsWithEnterpriseTax
     .map((p) => normalizeTaxCode(p.tax_code ?? ''))
     .filter(isEnterpriseTaxCode);
   const taxCache = await readTaxLookupCacheBatch(ctx.trx, ctx.orgId, mstCodes);
@@ -619,29 +662,35 @@ async function computePreviewBatch(
       }
     }
 
-    // 4. Vietnam MST lookup (cached hit or uncached candidate for optional live lookup).
-    if (party.kind === 'organization' && isEmpty(party.address)) {
+    // 4. Vietnam MST lookup (cached hit or uncached candidate for optional live lookup, including address drift).
+    if (party.kind === 'organization') {
       const normTax = normalizeTaxCode(party.tax_code ?? '');
       if (isEnterpriseTaxCode(normTax)) {
         const cached = taxCache.get(normTax);
         if (cached) {
           if (cached.found && cached.address) {
             const addr = normalizeAddressValue(cached.address);
-            if (addr) {
+            if (addr && (isEmpty(party.address) || hasMstAddressDrift(party.address, addr))) {
+              const mstStatus = classifyMstOperatingStatus(cached.statusText);
+              const label =
+                isMstRiskStatus(mstStatus) && cached.statusText
+                  ? `MST ${normTax} · ${cached.statusText}`
+                  : `MST ${normTax}`;
               pushCandidate({
                 field: 'address',
                 source: 'vietnam_mst_lookup',
-                sourceLabel: `MST ${normTax}`,
+                sourceLabel: label,
                 proposedValue: addr,
               });
             }
           }
-        } else if (taxLookupEnabled) {
+        } else if (taxLookupEnabled && (isEmpty(party.address) || options.includeDriftCheck === true)) {
           uncachedTaxLookupParties.push({
             partyId: party.id,
             partyName: party.name,
             partyVersion: party.version,
             taxCode: normTax,
+            storedAddress: party.address,
             isHumanVerified: isFieldHumanVerified('address'),
           });
         }
@@ -839,11 +888,11 @@ export async function loadEnrichmentCoverage(ctx: QueryContext): Promise<CrmEnri
   // 2. Compute available enrichment candidates separately per kind (bounded per kind so contacts cannot starve companies).
   const contactPreview =
     agg.contacts_analyzed > 0
-      ? await computePreviewBatch(ctx, { kind: 'person', limit: COVERAGE_KIND_BATCH_CAP })
+      ? await computePreviewBatch(ctx, { kind: 'person', limit: COVERAGE_KIND_BATCH_CAP, includeDriftCheck: false })
       : { items: [], partiesScanned: 0, taxLookupEnabled, uncachedTaxLookupParties: [] };
   const companyPreview =
     agg.companies_analyzed > 0
-      ? await computePreviewBatch(ctx, { kind: 'organization', limit: COVERAGE_KIND_BATCH_CAP })
+      ? await computePreviewBatch(ctx, { kind: 'organization', limit: COVERAGE_KIND_BATCH_CAP, includeDriftCheck: false })
       : { items: [], partiesScanned: 0, taxLookupEnabled, uncachedTaxLookupParties: [] };
 
   const contactEnrichableParties = new Set<string>();
@@ -970,7 +1019,11 @@ export const enrichmentPreviewCandidates = defineQuery({
   access: WRITERS,
   handler: async (ctx, input): Promise<EnrichmentPreviewQueryResult> => {
     const limit = Math.min(Math.max(1, input.limit), ENRICHMENT_PREVIEW_MAX_PARTIES);
-    return computePreviewBatch(ctx, { kind: input.kind, limit });
+    return computePreviewBatch(ctx, {
+      kind: input.kind,
+      limit,
+      includeDriftCheck: input.includeTaxLookup,
+    });
   },
 });
 
