@@ -750,6 +750,14 @@ import {
   zHrPayrollCloseHubResult,
 } from './hr-stage28c.ts';
 import {
+  zHrTeamManagerConsoleAiStatusInput,
+  zHrTeamManagerConsoleAiStatusResult,
+  zHrTeamManagerConsoleReadInput,
+  zHrTeamManagerConsoleResult,
+  zHrTeamManagerCoverageAdviseInput,
+  zHrTeamManagerCoverageAdviseResult,
+} from './hr-stage29.ts';
+import {
   zHrCertificateComplianceSummaryAsk,
   zHrCertificateComplianceSummaryResult,
   zHrCertificateCreate,
@@ -1491,6 +1499,16 @@ export const hrContract = {
     absences: oc.input(zHrTeamAbsencesAsk).output(zHrTeamAbsencesResult),
     celebrations: oc.input(zHrTeamCelebrationsAsk).output(zHrTeamCelebrationsResult),
     absenceCoverage: oc.input(zHrAbsenceCoverageAsk).output(zHrAbsenceCoverageBrief),
+    // Stage 29 (S29-1, #9076): L1 Team Manager Console & zero-PII metered Ly coverage advisor.
+    managerConsole: {
+      read: oc.input(zHrTeamManagerConsoleReadInput).output(zHrTeamManagerConsoleResult),
+      aiStatus: oc
+        .input(zHrTeamManagerConsoleAiStatusInput)
+        .output(zHrTeamManagerConsoleAiStatusResult),
+      adviseCoverage: oc
+        .input(zHrTeamManagerCoverageAdviseInput)
+        .output(zHrTeamManagerCoverageAdviseResult),
+    },
   },
   attendance: {
     list: oc.input(zHrAttendanceList).output(zHrAttendanceListResult),
