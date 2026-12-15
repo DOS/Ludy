@@ -13383,7 +13383,7 @@ export const vi = {
       title: 'Tóm tắt cho nhóm chat',
       desc: 'Bản tóm tắt ngắn từ quyết định và việc cần làm đã công bố. Ludy không gửi gì: bạn sao chép rồi dán vào nhóm Zalo hoặc Messenger.',
       codeBuilt: 'Danh sách dựng sẵn từ biên bản đã công bố, không dùng AI.',
-      fromAi: 'AI soạn',
+      fromAi: 'Bản AI viết lại',
       aiNote: 'AI soạn lại từ biên bản đã công bố. Ngày, con số, tên người phụ trách và liên hệ đã được đối chiếu với biên bản; hãy đọc lại trước khi gửi.',
       fallbackNote: 'AI chưa soạn được bản đủ căn cứ nên đang hiển thị danh sách dựng sẵn.',
       copy: 'Sao chép',

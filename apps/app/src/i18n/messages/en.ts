@@ -13382,7 +13382,7 @@ export const en = {
       title: 'Recap for the chat group',
       desc: 'A short recap of the published decisions and action items. Ludy sends nothing: you copy it and paste it into your Zalo or Messenger group.',
       codeBuilt: 'A list built from the published minutes, without AI.',
-      fromAi: 'Written by AI',
+      fromAi: 'Reworded by AI',
       aiNote: 'Reworded by AI from the published minutes. Dates, figures, owners and contact details were checked against the minutes; read it before you send it.',
       fallbackNote: 'AI could not write a version that holds up against the minutes, so the built list is shown.',
       copy: 'Copy',
