@@ -13,6 +13,7 @@
 import { privateText, revealPrivateText } from '../private-text.ts';
 import { briefFiguresPaired } from './brief-figure-pairing.ts';
 import { ASK_LIMITS, checkSentence, type AskLine } from './meeting-ask.ts';
+import { inventsLink, namesGrounded } from './meeting-chat-recap.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
 
@@ -107,59 +108,8 @@ export function claimsHold(reason: string, row: OpenFocusRowInput): boolean {
   return true;
 }
 
-// A domain-like word: letters, then a dot and at least two letters ("goo.gl", "forms.gle", "abc.app", "shorturl.at").
-const DOMAIN_LIKE = /\p{L}[\p{L}\p{N}-]*\.\p{L}{2,}/u;
-// A date written with slashes ("5/3", "05/03/2026") is a date, not a path.
-const SLASH_DATE = /^\d{1,2}\/\d{1,2}(?:\/\d{2,4})?$/u;
-// What separates the words of a text: anything that is not a letter or a digit.
-const WORD_SPLIT = /[^\p{L}\p{N}]+/u;
-
-// Opening and closing marks of a word, taken off with two plain loops (no pattern: a run of marks costs one step each).
-const LEADING_MARKS = '("\'[';
-const TRAILING_MARKS = '.,;:!?)"\']';
-function trimPunctuation(word: string): string {
-  let start = 0;
-  let end = word.length;
-  while (start < end && LEADING_MARKS.includes(word.charAt(start))) start += 1;
-  while (end > start && TRAILING_MARKS.includes(word.charAt(end - 1))) end -= 1;
-  return word.slice(start, end);
-}
-
-/**
- * Whether a reason writes a link its row's facts do not hold. The sentence checks find a link written with a scheme, "www." or an "@"; the chat apps this text may be copied to (Zalo, Messenger) also turn a bare
- * domain into a link ("goo.gl/abc", "forms.gle/x", "abc.app", a markdown "[xem](abc.app/x)"). So a word that looks like a domain, or holds a slash (a date aside), or a markdown "](", is refused unless the
- * row's facts hold the very same word (compared without case). Pure.
- */
-export function inventsLink(text: string, factText: string): boolean {
-  const held = new Set(factText.split(/\s+/u).map((w) => w.toLowerCase()));
-  if (text.includes('](') && !factText.includes('](')) return true;
-  for (const raw of text.split(/\s+/u)) {
-    const word = trimPunctuation(raw).toLowerCase();
-    if (word === '' || held.has(word) || held.has(raw.toLowerCase())) continue;
-    if (SLASH_DATE.test(word)) continue;
-    if (word.includes('/') || DOMAIN_LIKE.test(word)) return true;
-  }
-  return false;
-}
-
-/**
- * Whether every capitalised word of a reason, after the first word of a sentence, is a word of the row's facts, compared without case or accents. A word glued to another by a slash, a dash or the like
- * ("chị/Hùng", "anh-Hùng") is a word of its own: each part is looked at, and only the first part of a sentence is let through as an opener, so a name cannot hide behind a lower-case word. Pure.
- */
-export function namesGrounded(text: string, factText: string): boolean {
-  const known = new Set(factText.split(WORD_SPLIT).map((w) => fold(w)).filter((w) => w !== ''));
-  let sentenceStart = true;
-  for (const raw of text.split(/\s+/u)) {
-    let first = true;
-    for (const word of raw.split(WORD_SPLIT)) {
-      if (word === '') continue;
-      if (/^\p{Lu}/u.test(word) && /\p{L}/u.test(word) && !known.has(fold(word)) && !(sentenceStart && first)) return false;
-      first = false;
-    }
-    sentenceStart = /[.!?:;]$/u.test(raw);
-  }
-  return true;
-}
+// The ordinary words a reason is written with, which are no name: they may open a sentence although the row's facts do not hold them (the opener list of the shared name check is for a recap, "nhóm", "cần", "việc"). A person's name is never here.
+const REASON_WORDS = 'Quá hạn. Hạn. Sắp. Chưa. Giao. Đã. Việc. Cần. Làm. Nên. Ưu tiên. Gấp.';
 
 export interface CheckedOpenFocus {
   // The picks that held up, most urgent first as the model gave them: the number of the row (counting from 1, as the rows were numbered) and the checked one-line reason.
@@ -208,9 +158,10 @@ function checkPick(entry: unknown, rows: readonly OpenFocusRowInput[], facts: re
   if (reason.length < 3 || reason.length > OPEN_FOCUS_LIMITS.reasonChars) return null;
   if (!briefFiguresPaired(reason, [fact])) return null;
   if (!claimsHold(reason, row)) return null;
-  // A link the row does not hold (a bare domain, a word with a slash, a markdown link), and a name glued to a lower-case word ("chị/Hùng") that the row does not hold.
+  // The checks of the chat-group recap, shared (meeting-chat-recap.ts): a link the row does not hold (a bare domain, a word with a slash, a markdown link, the dots a browser reads as a dot), and a name the row does not
+  // hold (a capitalised word anywhere, the first of a sentence too, a name glued to a word, a look-alike letter, NFKC first). REASON_WORDS are the ordinary words a reason is written with.
   if (inventsLink(reason, fact)) return null;
-  if (!namesGrounded(reason, fact)) return null;
+  if (!namesGrounded(reason, `${fact} ${REASON_WORDS}`)) return null;
   return { n, reason };
 }
 

@@ -66,9 +66,17 @@ export type OpenFocusAnswer = z.infer<typeof zOpenFocusAnswer>;
 // The pure code both sides use
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------
 
-/** Whether a row may be given to the model: no flag on its title, and no link, email address or phone number in its title, owner or due text. */
+// The text as the model would be given it: on one line (a no-break space, a zero-width space and the like become a plain space), in NFKC (a full-width digit becomes the digit). A contact detail that only shows once
+// the text is flattened ("0901" and a no-break space and "234 567") must be found before it is sent, so the contact rule reads this form as well as the text as stored.
+const sentForm = (value: string): string => openFocusFlat(value).normalize('NFKC');
+const holdsContact = (value: string): boolean => holdsContactDetail(value) || holdsContactDetail(sentForm(value));
+
+/**
+ * Whether a row may be given to the model: no flag on its title, and no link, email address or phone number in its title, owner or due text, read as stored and read as it would be sent (flattened, NFKC), so a no-break
+ * or zero-width space inside a number cannot hide it.
+ */
 export function openFocusEligible(row: Pick<OpenActionItemRow, 'flags' | 'title' | 'who' | 'when'>): boolean {
-  return !row.flags.includes('contact_in_title') && !holdsContactDetail(row.title) && !holdsContactDetail(row.who) && !holdsContactDetail(row.when);
+  return !row.flags.includes('contact_in_title') && !holdsContact(row.title) && !holdsContact(row.who) && !holdsContact(row.when);
 }
 
 export type OpenFocusDue = 'overdue' | 'this_week' | 'later' | 'none';

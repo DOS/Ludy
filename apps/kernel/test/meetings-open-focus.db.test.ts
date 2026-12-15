@@ -220,14 +220,18 @@ suite('Vy picking what to do first on the Open actions tab (#8899)', () => {
     const idMail = await addItem(m, 'Gửi báo giá cho khach@example.com', { whenDaysOffset: -9 });
     const idWho = await addItem(m, 'Chốt lịch giao hàng', { whenDaysOffset: -8, who: 'Lan 0901234567' });
     const idWhen = await addItem(m, 'Chốt lịch nghiệm thu', { whenDaysOffset: -7, whenDrafted: 'xem https://example.test/han' });
+    // A number split by a no-break space, a narrow no-break space or a zero-width space looks clean as stored but reads as a phone number once flattened for the model (copy and paste from Word or Zalo).
+    const idNbsp = await addItem(m, 'Gọi khách theo số 0901\u00A0234\u00A0567', { whenDaysOffset: -6 });
+    await addItem(m, 'Gọi anh Tư theo số 0912\u202F345\u202F678', { whenDaysOffset: -5 });
+    await addItem(m, 'Nhắn số 0901\u200B234567 giúp', { whenDaysOffset: -4 });
     const idClean = await addItem(m, 'Gửi báo giá bản cuối', { whenDaysOffset: -1 });
 
     const out = await focus('nam', {}, { model: saying(() => [{ n: 1, reason: 'Quá hạn, chưa giao cho ai.' }]) });
     expect(modelCalls).toBe(1);
     expect((sent[0] as SentRow[]).map((r) => r.title)).toEqual(['Gửi báo giá bản cuối']);
     const given = (lastPrompt as unknown as { user: string }).user;
-    for (const secret of ['0901234567', 'khach@example.com', 'example.test', 'Gọi khách', 'Chốt lịch']) expect(given, secret).not.toContain(secret);
-    expect(out).toMatchObject({ by: 'vy', why: null, rows: 5, offered: 1, more: false, dropped: 0 });
+    for (const secret of ['0901234567', 'khach@example.com', 'example.test', 'Gọi khách', 'Chốt lịch', '0901', '0912', '234', '345', 'Gọi anh', 'Nhắn số']) expect(given, secret).not.toContain(secret);
+    expect(out).toMatchObject({ by: 'vy', why: null, rows: 8, offered: 1, more: false, dropped: 0 });
     expect(out.picks.map((p) => [p.id, p.reason])).toEqual([[idClean, 'Quá hạn, chưa giao cho ai.']]);
 
     // With AI off the code order shows every row, the ones with a contact detail too: nothing goes to the model, and the person who reads the tab reads them there anyway.
@@ -235,8 +239,8 @@ suite('Vy picking what to do first on the Open actions tab (#8899)', () => {
     modelCalls = 0;
     const off = await focus('nam');
     expect(modelCalls).toBe(0);
-    expect(off).toMatchObject({ by: 'rules', why: 'off', rows: 5, offered: 1 });
-    expect(off.picks.map((p) => p.id)).toEqual([idFlag, idMail, idWho, idWhen, idClean]);
+    expect(off).toMatchObject({ by: 'rules', why: 'off', rows: 8, offered: 1 });
+    expect(off.picks.map((p) => p.id)).toEqual([idFlag, idMail, idWho, idWhen, idNbsp]);
     for (const pick of off.picks) expect(pick.reason).toBeNull();
   });
 

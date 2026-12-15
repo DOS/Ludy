@@ -62,6 +62,20 @@ describe('openFocusEligible', () => {
     // The other flag is not a contact detail.
     expect(openFocusEligible(row(1, { flags: ['asked_aloud'] }))).toBe(true);
   });
+
+  it('reads a row as it would be sent: a number split by a no-break, narrow no-break, thin, ideographic or zero-width space, or written full-width, is still a phone number', () => {
+    const number = '0901 234 567';
+    for (const space of ['\u00A0', '\u202F', '\u2009', '\u2007', '\u3000', '\u2028', '\u00AD', '\u200B', '\u2060', '\uFEFF']) {
+      const split = number.replaceAll(' ', space);
+      expect(openFocusEligible(row(1, { title: `Gọi khách theo số ${split}` })), `title ${JSON.stringify(space)}`).toBe(false);
+      expect(openFocusEligible(row(1, { who: `Lan ${split}` })), `who ${JSON.stringify(space)}`).toBe(false);
+      expect(openFocusEligible(row(1, { when: `gọi ${split}` })), `when ${JSON.stringify(space)}`).toBe(false);
+    }
+    expect(openFocusEligible(row(1, { title: 'Gọi 0901234567' }))).toBe(false);
+    expect(openFocusEligible(row(1, { title: 'Gửi cho khach＠example.com' }))).toBe(false);
+    // A digit run with a zero-width space inside a plain figure that is not a phone number stays offered.
+    expect(openFocusEligible(row(1, { title: 'Chốt 15\u00A0xe giao hàng' }))).toBe(true);
+  });
 });
 
 describe('openFocusDue', () => {
