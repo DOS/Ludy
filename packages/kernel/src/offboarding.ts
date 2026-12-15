@@ -284,6 +284,9 @@ export const EXPORT_TABLES = {
   'email.campaign_link': { from: 'ludy_email.campaign_link', omit: [] },
   'email.campaign_recipient': { from: 'ludy_email.campaign_recipient', omit: [] },
   'email.marketing_setting': { from: 'ludy_email.marketing_setting', omit: [] },
+  'email.sequence': { from: 'ludy_email.sequence', omit: [] },
+  'email.sequence_step': { from: 'ludy_email.sequence_step', omit: [] },
+  'email.sequence_enrollment': { from: 'ludy_email.sequence_enrollment', omit: [] },
   // Notes (#1671, #3559, #3561, #3562, ADR-0037 §6): the shared notes, attachments, shared notebooks, shared templates and links, which the system context's row
   // policies let the snapshot read, without their folded search words; private items stay out,
   // and private_count / private_notebook_count / private_template_count record how many each author had (counts only).

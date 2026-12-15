@@ -417,6 +417,7 @@ import { explainOverview, overviewAi } from './finance-overview-ai.ts';
 import { explainMonthClose, monthCloseAi } from './finance-month-close-ai.ts';
 import { explainMonthEndSummary, monthEndSummaryAi } from './finance-month-end-summary-ai.ts';
 import { draftTaxRiskExplanation, taxRiskExplanationDraftAi } from './finance-tax-risk-explanation-draft-ai.ts';
+import { draftOwnerTaxBriefNote, ownerTaxBriefAi } from './finance-owner-tax-brief-ai.ts';
 import { explainYearEnd, yearEndAi } from './finance-year-end-ai.ts';
 import { explainHouseholdQtt, householdQttAi } from './finance-household-qtt-ai.ts';
 import { explainExpenseVariance, expenseVarianceAi } from './finance-expense-variance-ai.ts';
@@ -778,7 +779,7 @@ export interface RpcChannels {
   gitlab?: GitlabClient;
   bitbucket?: BitbucketClient;
   // Email E9 (#546) campaign AI writer; rides on channels so http.ts stays unchanged.
-  emailWriter?: Pick<EmailWriter, 'draft' | 'rewrite'>;
+  emailWriter?: Pick<EmailWriter, 'draft' | 'rewrite'> & Partial<Pick<EmailWriter, 'draftSequence'>>;
 }
 
 function githubFailure(error: unknown): DomainError {
@@ -999,6 +1000,12 @@ export function createRpcHandler(
   const financeTaxRiskExplanationDraftAi = taxRiskExplanationDraftAi(
     conversationReader?.draftTaxRiskExplanation
       ? { draftTaxRiskExplanation: conversationReader.draftTaxRiskExplanation.bind(conversationReader) }
+      : null,
+    suggestionBudget(),
+  );
+  const financeOwnerTaxBriefAi = ownerTaxBriefAi(
+    conversationReader?.ownerTaxBriefNote
+      ? { ownerTaxBriefNote: conversationReader.ownerTaxBriefNote.bind(conversationReader) }
       : null,
     suggestionBudget(),
   );
@@ -2523,6 +2530,7 @@ export function createRpcHandler(
             ),
           ),
         ),
+        oneClickConvert: os.hr.contract.oneClickConvert.handler(hrCommand('hr.contract.one_click_convert')),
       },
       executive: {
         dashboard: os.hr.executive.dashboard.handler(hrQuery('hr.executive.dashboard')),
@@ -6855,6 +6863,18 @@ export function createRpcHandler(
           runtime.query<OwnerTaxBriefPeriodResult>('finance.tax_brief.period', input, { actor, orgId }),
         ),
       ),
+      taxBriefNote: os.financeMonthEnd.taxBriefNote.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const { period, legalEntityId, lang } = input;
+          const brief = await runtime.query<OwnerTaxBriefPeriodResult>(
+            'finance.tax_brief.period',
+            { period, ...(legalEntityId ? { legalEntityId } : {}) },
+            { actor, orgId },
+          );
+          const noteAi = await withKillSwitchOff(runtime, { actor, orgId }, financeOwnerTaxBriefAi);
+          return draftOwnerTaxBriefNote(noteAi, orgId, actor.userId, brief, lang ?? 'vi');
+        }),
+      ),
       confirmTaxBrief: os.financeMonthEnd.confirmTaxBrief.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const result = await runtime.execute<OwnerTaxBriefConfirmResult>('finance.tax_brief.confirm', input, { actor, orgId });
@@ -9159,6 +9179,131 @@ export function createRpcHandler(
             subjectVariants,
             aiDrafted: true as const,
             lintIssues,
+          };
+        }),
+      ),
+      sequences: os.email.sequences.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => runtime.query('email.sequence.list', input, { actor, orgId })),
+      ),
+      sequence: os.email.sequence.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => runtime.query('email.sequence.get', input, { actor, orgId })),
+      ),
+      createSequence: os.email.createSequence.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.sequence.create', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      updateSequence: os.email.updateSequence.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.sequence.update', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      submitSequence: os.email.submitSequence.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.sequence.submit', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      decideSequence: os.email.decideSequence.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.sequence.decide', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      pauseSequence: os.email.pauseSequence.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.sequence.pause', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      resumeSequence: os.email.resumeSequence.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.sequence.resume', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      stopSequenceEnrollment: os.email.stopSequenceEnrollment.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.sequence.stop_enrollment', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      draftSequenceWithAi: os.email.draftSequenceWithAi.handler(({ context, input }) =>
+        inEmail(context, async (orgId, actor) => {
+          const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+          if (role !== 'owner' && role !== 'admin' && role !== 'member') {
+            throw new DomainError('FORBIDDEN', 403, 'Vai trò chỉ xem không soạn được chuỗi email');
+          }
+          const lintPre = await runtime.query<EmailLintResult>(
+            'email.lint',
+            { kind: 'campaign', subject: 'x', preheader: '', blocks: [] },
+            { actor, orgId },
+          );
+          const emailWriter = aiEnabled ? channels?.emailWriter : undefined;
+          if (!emailWriter?.draftSequence) {
+            throw new DomainError('AI_NOT_CONFIGURED', 503, 'Máy chủ chưa cấu hình AI (AI_BASE_URL, AI_MODEL)');
+          }
+          const ticket = emailDrafts.take(orgId, actor.userId);
+          if (!ticket.allowed) {
+            throw new DomainError(
+              'RATE_LIMITED',
+              429,
+              ticket.reason === 'busy'
+                ? 'Đang soạn nháp chuỗi email bằng AI, hãy đợi xong rồi thử lại'
+                : 'Đã soạn bằng AI nhiều lần trong phút này, hãy thử lại sau ít phút',
+              { retryAfterSeconds: ticket.retryAfterSeconds },
+            );
+          }
+          let draftResult: Awaited<ReturnType<NonNullable<EmailWriter['draftSequence']>>>;
+          try {
+            draftResult = await emailWriter.draftSequence({
+              goal: input.goal,
+              topicName: input.topicName ?? null,
+              voice: input.voice ?? null,
+              language: input.language,
+            });
+          } catch (error: unknown) {
+            refuseBudget(error);
+            console.error('[email-ai] sequence draft failed', error instanceof Error ? error.name : typeof error);
+            throw new DomainError(
+              'AI_DRAFT_FAILED',
+              503,
+              `${COWORKERS.marketing} không soạn được chuỗi email lúc này, hãy thử lại sau`,
+            );
+          } finally {
+            ticket.release();
+          }
+          if (draftResult.kind !== 'draft') {
+            throw new DomainError(
+              'AI_DRAFT_EMPTY',
+              422,
+              `${COWORKERS.marketing} không soạn được chuỗi email từ mô tả này, hãy viết rõ hơn`,
+            );
+          }
+          return {
+            name: draftResult.draft.name,
+            steps: draftResult.draft.steps.map((s) => {
+              const subject = fitCampaignSubject(s.subject, lintPre.qcLabelEnabled, 200);
+              const blocks = s.blocks as EmailBlock[];
+              const lintIssues = lintEmailCampaignContent({
+                subject,
+                preheader: s.preheader,
+                blocks,
+                qcLabelEnabled: lintPre.qcLabelEnabled,
+              });
+              return {
+                stepOrder: s.stepOrder,
+                delayHours: s.delayHours,
+                locale: input.language,
+                subject,
+                preheader: s.preheader,
+                blocks,
+                lintIssues,
+              };
+            }),
+            aiDrafted: true as const,
           };
         }),
       ),

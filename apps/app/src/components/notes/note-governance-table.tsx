@@ -4,7 +4,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useId, useMemo, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
-import type { NoteListView, NoteSummary } from '@ludy/kernel-contract';
+import type { NoteListView, NoteSopGovernanceItem, NoteSummary } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
@@ -25,6 +25,7 @@ import {
   filterAndSortGovernanceNotes,
   governanceCsvFilename,
   isGovernanceEligibleNote,
+  lookupNoteMeta,
   type GovernanceRow,
   type GovernanceStatusFilter,
   type NoteAckSummary,
@@ -58,6 +59,36 @@ export interface NoteGovernanceTableProps {
   onExportCsv?: ((csv: string, filename: string, rowCount: number) => void) | undefined;
   ackSummaryByNoteId?: NoteLookup<NoteAckSummary> | undefined;
   openCommentCountByNoteId?: NoteLookup<number> | undefined;
+}
+
+/** Maps batched `notes.sop.governance_list` items into lookup maps consumed by `NoteGovernanceTable`. */
+export function mapGovernanceListToLookups(items: readonly NoteSopGovernanceItem[]): {
+  ackSummaryByNoteId: Map<string, NoteAckSummary>;
+  openCommentCountByNoteId: Map<string, number>;
+} {
+  const ackSummaryByNoteId = new Map<string, NoteAckSummary>();
+  const openCommentCountByNoteId = new Map<string, number>();
+
+  for (const item of items) {
+    openCommentCountByNoteId.set(item.noteId, item.openCommentCount);
+    if (
+      item.ackTotalMembers > 0 &&
+      (item.myAckStatus !== 'na' || item.ackCurrentCount > 0 || item.ackOutdatedCount > 0)
+    ) {
+      ackSummaryByNoteId.set(item.noteId, {
+        ackedCount: item.ackCurrentCount,
+        targetCount: item.ackTotalMembers,
+        needsMyAck: item.myAckStatus === 'pending' || item.myAckStatus === 'outdated',
+      });
+    }
+  }
+
+  return { ackSummaryByNoteId, openCommentCountByNoteId };
+}
+
+function ackProgressPercent(ack: NoteAckSummary): number {
+  if (ack.targetCount <= 0) return 0;
+  return Math.max(0, Math.min(100, Math.round((ack.ackedCount / ack.targetCount) * 100)));
 }
 
 function buildNoteDocumentHref(slug: string, note: NoteSummary): string {
@@ -98,7 +129,6 @@ export function NoteGovernanceTable({
   const f = useFormat();
   const searchInputId = useId();
   const rootOnlyId = useId();
-  const needsAckId = useId();
 
   const [query, setQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<GovernanceStatusFilter>('all');
@@ -114,6 +144,17 @@ export function NoteGovernanceTable({
     () => notes.reduce((acc, note) => acc + (isGovernanceEligibleNote(note) ? 1 : 0), 0),
     [notes],
   );
+  const needsMyAckCount = useMemo(() => {
+    if (!ackSummaryByNoteId) return 0;
+    let count = 0;
+    for (const note of notes) {
+      if (!isGovernanceEligibleNote(note)) continue;
+      if (lookupNoteMeta(ackSummaryByNoteId, note.id)?.needsMyAck) {
+        count += 1;
+      }
+    }
+    return count;
+  }, [notes, ackSummaryByNoteId]);
 
   const filteredNotes = useMemo(
     () =>
@@ -285,21 +326,6 @@ export function NoteGovernanceTable({
               />
               <span>{t('governance.rootOnly')}</span>
             </label>
-
-            {showAckColumn && (
-              <label
-                htmlFor={needsAckId}
-                className="inline-flex min-h-11 cursor-pointer items-center gap-2 text-xs font-medium text-foreground md:min-h-8"
-              >
-                <Checkbox
-                  id={needsAckId}
-                  checked={needsMyAckOnly}
-                  onCheckedChange={(checked) => setNeedsMyAckOnly(checked === true)}
-                  data-testid="governance-needs-ack-only"
-                />
-                <span>{t('governance.needsMyAckOnly')}</span>
-              </label>
-            )}
           </div>
         </div>
 
@@ -325,6 +351,22 @@ export function NoteGovernanceTable({
               </Button>
             );
           })}
+          {showAckColumn && (
+            <Button
+              type="button"
+              size="xs"
+              variant={needsMyAckOnly ? 'default' : 'outline'}
+              aria-pressed={needsMyAckOnly}
+              onClick={() => setNeedsMyAckOnly((prev) => !prev)}
+              data-testid="governance-needs-ack-only"
+              className="gap-1 rounded-full max-md:min-h-11"
+            >
+              <span>{t('governance.needsMyAckOnly')}</span>
+              {needsMyAckCount > 0 && (
+                <span className="tabular-nums opacity-85">({needsMyAckCount})</span>
+              )}
+            </Button>
+          )}
           {hasActiveFilters && (
             <Button
               type="button"
@@ -519,18 +561,30 @@ export function NoteGovernanceTable({
                       </TableCell>
 
                       {showAckColumn && (
-                        <TableCell className="tabular-nums">
+                        <TableCell className="tabular-nums" data-testid={`governance-ack-${note.id}`}>
                           {row.ackSummary ? (
-                            <div className="flex flex-wrap items-center gap-1">
-                              <span className="text-xs text-foreground">
-                                {t('governance.ackCount', {
-                                  acked: String(row.ackSummary.ackedCount),
-                                  total: String(row.ackSummary.targetCount),
-                                })}
-                              </span>
-                              {row.ackSummary.needsMyAck && (
-                                <Badge variant="warning">{t('governance.ackPendingBadge')}</Badge>
-                              )}
+                            <div className="space-y-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="text-xs font-medium text-foreground">
+                                  {t('governance.ackCount', {
+                                    acked: String(row.ackSummary.ackedCount),
+                                    total: String(row.ackSummary.targetCount),
+                                  })}
+                                </span>
+                                {row.ackSummary.needsMyAck && (
+                                  <Badge variant="warning">{t('governance.ackPendingBadge')}</Badge>
+                                )}
+                              </div>
+                              <div className="h-1.5 w-20 overflow-hidden rounded-full bg-muted" aria-hidden="true">
+                                <div
+                                  className={
+                                    ackProgressPercent(row.ackSummary) === 100
+                                      ? 'h-full bg-success'
+                                      : 'h-full bg-primary'
+                                  }
+                                  style={{ width: `${ackProgressPercent(row.ackSummary)}%` }}
+                                />
+                              </div>
                             </div>
                           ) : (
                             <span className="text-xs text-muted-foreground">-</span>
@@ -539,12 +593,14 @@ export function NoteGovernanceTable({
                       )}
 
                       {showCommentsColumn && (
-                        <TableCell className="tabular-nums">
-                          <span className="text-xs text-foreground">
-                            {row.openCommentCount && row.openCommentCount > 0
-                              ? t('governance.openCommentsCount', { count: String(row.openCommentCount) })
-                              : t('governance.noOpenComments')}
-                          </span>
+                        <TableCell className="tabular-nums" data-testid={`governance-comments-${note.id}`}>
+                          {row.openCommentCount && row.openCommentCount > 0 ? (
+                            <Badge variant="brand" className="tabular-nums">
+                              {t('governance.openCommentsCount', { count: String(row.openCommentCount) })}
+                            </Badge>
+                          ) : (
+                            <span className="text-xs text-muted-foreground">{t('governance.noOpenComments')}</span>
+                          )}
                         </TableCell>
                       )}
 
@@ -663,23 +719,44 @@ export function NoteGovernanceTable({
                       <dd className="mt-0.5 text-foreground tabular-nums">{f.date(note.updatedAt)}</dd>
                     </div>
                     {showAckColumn && row.ackSummary && (
-                      <div>
+                      <div data-testid={`governance-mobile-ack-${note.id}`}>
                         <dt className="text-muted-foreground">{t('governance.columns.readReceipts')}</dt>
-                        <dd className="mt-0.5 text-foreground tabular-nums">
-                          {t('governance.ackCount', {
-                            acked: String(row.ackSummary.ackedCount),
-                            total: String(row.ackSummary.targetCount),
-                          })}
+                        <dd className="mt-0.5 space-y-1 text-foreground tabular-nums">
+                          <div className="flex flex-wrap items-center gap-1">
+                            <span>
+                              {t('governance.ackCount', {
+                                acked: String(row.ackSummary.ackedCount),
+                                total: String(row.ackSummary.targetCount),
+                              })}
+                            </span>
+                            {row.ackSummary.needsMyAck && (
+                              <Badge variant="warning">{t('governance.ackPendingBadge')}</Badge>
+                            )}
+                          </div>
+                          <div className="h-1.5 w-24 overflow-hidden rounded-full bg-muted" aria-hidden="true">
+                            <div
+                              className={
+                                ackProgressPercent(row.ackSummary) === 100
+                                  ? 'h-full bg-success'
+                                  : 'h-full bg-primary'
+                              }
+                              style={{ width: `${ackProgressPercent(row.ackSummary)}%` }}
+                            />
+                          </div>
                         </dd>
                       </div>
                     )}
                     {showCommentsColumn && (
-                      <div>
+                      <div data-testid={`governance-mobile-comments-${note.id}`}>
                         <dt className="text-muted-foreground">{t('governance.columns.openComments')}</dt>
                         <dd className="mt-0.5 text-foreground tabular-nums">
-                          {row.openCommentCount && row.openCommentCount > 0
-                            ? t('governance.openCommentsCount', { count: String(row.openCommentCount) })
-                            : t('governance.noOpenComments')}
+                          {row.openCommentCount && row.openCommentCount > 0 ? (
+                            <Badge variant="brand" className="tabular-nums">
+                              {t('governance.openCommentsCount', { count: String(row.openCommentCount) })}
+                            </Badge>
+                          ) : (
+                            <span className="text-muted-foreground">{t('governance.noOpenComments')}</span>
+                          )}
                         </dd>
                       </div>
                     )}
@@ -763,6 +840,7 @@ export function NotesGovernancePanel({
 }: NotesGovernancePanelProps) {
   const t = useTranslations('notes');
   const api = useMemo(() => clientForOrg(slug), [slug]);
+  const writer = role !== undefined && role !== 'viewer';
 
   const sharedQuery = useQuery({
     ...orpc.notes.list.queryOptions({ input: { view: 'shared', limit: 200 } }),
@@ -776,6 +854,17 @@ export function NotesGovernancePanel({
     ...orpc.notes.list.queryOptions({ input: { view: 'archived', limit: 200 } }),
     enabled: role !== undefined,
   });
+  const governanceQuery = useQuery({
+    ...orpc.notes.sop.governanceList.queryOptions({ input: {} }),
+    enabled: writer && (ackSummaryByNoteId === undefined || openCommentCountByNoteId === undefined),
+  });
+
+  const liveLookups = useMemo(
+    () => (governanceQuery.data ? mapGovernanceListToLookups(governanceQuery.data) : null),
+    [governanceQuery.data],
+  );
+  const resolvedAckSummary = ackSummaryByNoteId ?? liveLookups?.ackSummaryByNoteId;
+  const resolvedOpenComments = openCommentCountByNoteId ?? liveLookups?.openCommentCountByNoteId;
 
   const combinedNotes = useMemo(() => {
     const byId = new Map<string, NoteSummary>();
@@ -834,12 +923,14 @@ export function NotesGovernancePanel({
   const queryError = sharedQuery.error ?? mineQuery.error ?? archivedQuery.error;
   const isLoading =
     (sharedQuery.isPending || mineQuery.isPending || archivedQuery.isPending) && combinedNotes.length === 0;
-  const isFetching = sharedQuery.isFetching || mineQuery.isFetching || archivedQuery.isFetching;
+  const isFetching =
+    sharedQuery.isFetching || mineQuery.isFetching || archivedQuery.isFetching || governanceQuery.isFetching;
 
   const handleRetry = () => {
     void sharedQuery.refetch();
     void mineQuery.refetch();
     void archivedQuery.refetch();
+    if (writer) void governanceQuery.refetch();
   };
 
   return (
@@ -852,7 +943,7 @@ export function NotesGovernancePanel({
       error={queryError}
       onRetry={handleRetry}
       isFetching={isFetching}
-      actionError={verifyMutation.error ?? subpageMutation.error}
+      actionError={verifyMutation.error ?? subpageMutation.error ?? governanceQuery.error}
       verifyingNoteId={verifyMutation.isPending ? (verifyMutation.variables?.id ?? null) : null}
       creatingSubpageForId={subpageMutation.isPending ? (subpageMutation.variables?.id ?? null) : null}
       onOpenNote={onOpenNote}
@@ -860,8 +951,8 @@ export function NotesGovernancePanel({
       onCreateSubpage={(note) => subpageMutation.mutate(note)}
       onCreateNote={onCreateNote}
       onSwitchToDocuments={onSwitchToDocuments}
-      ackSummaryByNoteId={ackSummaryByNoteId}
-      openCommentCountByNoteId={openCommentCountByNoteId}
+      ackSummaryByNoteId={resolvedAckSummary}
+      openCommentCountByNoteId={resolvedOpenComments}
     />
   );
 }

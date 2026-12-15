@@ -197,6 +197,7 @@ suite('meetings entity filters and open action items (#8773)', () => {
   beforeEach(async () => {
     await sqlAdmin('DELETE FROM ludy_meetings.meeting WHERE org_id = $1', [orgId]);
     await sqlAdmin('DELETE FROM ludy_kernel.task WHERE org_id = $1', [orgId]);
+    await sqlAdmin("DELETE FROM ludy_kernel.position WHERE org_id = $1 AND title LIKE 'Vị trí thử%'", [orgId]);
     await sqlAdmin('DELETE FROM ludy_projects.project WHERE org_id = $1', [orgId]);
     await sqlAdmin('DELETE FROM ludy_crm.deal WHERE org_id = $1', [orgId]);
     await sqlAdmin('DELETE FROM ludy_kernel.party WHERE org_id = $1', [orgId]);
@@ -360,5 +361,113 @@ suite('meetings entity filters and open action items (#8773)', () => {
       workerRt.query('meetings.action_item.open_list', {}, { actor: { type: 'system', component: 'test.open-actions' }, orgId }),
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
     expect((await openActions('other', {}, rt, otherOrgId)).rows).toEqual([]);
+  });
+
+  it('returns updatedAt and batched active seats for suggested items and supports basedOn accept (#8805)', async () => {
+    const addSeat = async (who: string, title: string, status: 'active' | 'archived' = 'active') => {
+      const id = randomUUID();
+      await sqlAdmin(
+        `INSERT INTO ludy_kernel.position (org_id, id, title, module, role_key, holder_user_id, status)
+         VALUES ($1, $2, $3, 'kernel', 'member', $4, $5)`,
+        [orgId, id, title, users[who], status],
+      );
+      return id;
+    };
+
+    const lanSeat = await addSeat('lan', 'Vị trí thử Kế toán', 'active');
+    await addSeat('lan', 'Vị trí thử Đã lưu trữ', 'archived');
+    const namSeat1 = await addSeat('nam', 'Vị trí thử Kinh doanh', 'active');
+    const namSeat2 = await addSeat('nam', 'Vị trí thử CSKH', 'active');
+
+    const meetingId = await seedMeeting('rec', -90, { visibility: 'org', title: 'Họp giao việc tuần' });
+    const idSingle = await addItem(meetingId, 'Gửi hợp đồng bản chính', { whoUser: 'lan', who: 'Lan', whenDaysOffset: 3 });
+    const idMulti = await addItem(meetingId, 'Chốt lịch đào tạo khách hàng', { whoUser: 'nam', who: 'Nam', whenDaysOffset: 4 });
+    const idUnmatched = await addItem(meetingId, 'Kiểm tra bảng giá mới', { whoUser: null, who: 'Anh Minh' });
+    const idAccepted = await addItem(meetingId, 'Đã giao từ trước', { whoUser: 'lan', who: 'Lan', taskStatus: 'todo' });
+
+    const before = await openActions('rec');
+    const rowSingle = before.rows.find((r) => r.id === idSingle);
+    const rowMulti = before.rows.find((r) => r.id === idMulti);
+    const rowUnmatched = before.rows.find((r) => r.id === idUnmatched);
+    const rowAccepted = before.rows.find((r) => r.id === idAccepted);
+
+    expect(rowSingle?.assigned).toBe(false);
+    expect(typeof rowSingle?.updatedAt).toBe('string');
+    expect(rowSingle?.positions).toEqual([{ id: lanSeat, title: 'Vị trí thử Kế toán' }]);
+
+    expect(rowMulti?.assigned).toBe(false);
+    expect(typeof rowMulti?.updatedAt).toBe('string');
+    expect(rowMulti?.positions).toHaveLength(2);
+    expect(rowMulti?.positions?.map((p) => p.id).sort()).toEqual([namSeat1, namSeat2].sort());
+
+    expect(rowUnmatched?.assigned).toBe(false);
+    expect(typeof rowUnmatched?.updatedAt).toBe('string');
+    expect(rowUnmatched?.positions).toEqual([]);
+
+    expect(rowAccepted?.assigned).toBe(true);
+    expect(typeof rowAccepted?.updatedAt).toBe('string');
+    expect(rowAccepted?.positions).toBeUndefined();
+
+    // Accept the single-seat item using the exact `basedOn: row.updatedAt` stamp returned by open_list.
+    const accepted = await exec<{ itemId: string; taskId: string }>('rec', 'meetings.action_item.accept', {
+      itemId: idSingle,
+      confirmed: true,
+      title: 'Gửi hợp đồng bản chính (đã soát)',
+      due: rowSingle?.whenDate ?? null,
+      positionId: lanSeat,
+      basedOn: rowSingle?.updatedAt,
+    });
+    expect(accepted.itemId).toBe(idSingle);
+    expect(accepted.taskId).toBeTruthy();
+
+    // After accept, open_list reflects the assigned task and omits suggested positions.
+    const after = await openActions('rec');
+    const nowAssigned = after.rows.find((r) => r.id === idSingle);
+    expect(nowAssigned).toMatchObject({
+      assigned: true,
+      taskStatus: 'todo',
+      assigneeSeat: 'Vị trí thử Kế toán',
+    });
+    expect(nowAssigned?.positions).toBeUndefined();
+
+    // Duplicate accept fails cleanly with ACTION_ITEM_ACCEPTED.
+    await expect(
+      exec('rec', 'meetings.action_item.accept', {
+        itemId: idSingle,
+        confirmed: true,
+        title: 'Gửi hợp đồng bản chính',
+        due: null,
+        positionId: lanSeat,
+        basedOn: rowSingle?.updatedAt,
+      }),
+    ).rejects.toMatchObject({ code: 'ACTION_ITEM_ACCEPTED' });
+
+    // Stale basedOn after concurrent update fails cleanly with DRAFT_STALE.
+    await sqlAdmin(
+      "UPDATE ludy_meetings.action_item SET updated_at = updated_at + interval '5 seconds' WHERE org_id = $1 AND id = $2",
+      [orgId, idMulti],
+    );
+    await expect(
+      exec('rec', 'meetings.action_item.accept', {
+        itemId: idMulti,
+        confirmed: true,
+        title: rowMulti?.title ?? 'Chốt lịch đào tạo khách hàng',
+        due: null,
+        positionId: namSeat1,
+        basedOn: rowMulti?.updatedAt,
+      }),
+    ).rejects.toMatchObject({ code: 'DRAFT_STALE' });
+
+    // Viewer cannot accept action items.
+    await expect(
+      exec('viewer', 'meetings.action_item.accept', {
+        itemId: idUnmatched,
+        confirmed: true,
+        title: rowUnmatched?.title ?? 'Kiểm tra bảng giá mới',
+        due: null,
+        positionId: lanSeat,
+        basedOn: rowUnmatched?.updatedAt,
+      }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
 });

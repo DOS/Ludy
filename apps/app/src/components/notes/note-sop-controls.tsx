@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // SOP Status Lifecycle & Review-Due Tracking controls for Notes (Wave 18A Slice 1, Refs #8532, Refs #8531).
-import { useId } from 'react';
+import { useId, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   NOTE_SOP_REVIEW_CYCLE_DAYS,
@@ -59,6 +59,7 @@ export function NoteSopControlBar({
   error,
   todayIso,
   onUpdateSop,
+  readReceiptSlot,
 }: {
   note: Pick<
     NoteSummary,
@@ -70,6 +71,7 @@ export function NoteSopControlBar({
   error?: unknown;
   todayIso: string;
   onUpdateSop: (payload: NoteSopUpdatePayload) => void;
+  readReceiptSlot?: ReactNode | undefined;
 }) {
   const t = useTranslations('notes');
   const f = useFormat();
@@ -254,6 +256,8 @@ export function NoteSopControlBar({
           )}
         </div>
       )}
+
+      {readReceiptSlot}
 
       {error ? <ErrorText>{errorMessage(error)}</ErrorText> : null}
     </section>

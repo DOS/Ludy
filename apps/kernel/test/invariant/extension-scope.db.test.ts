@@ -65,7 +65,12 @@ const REACHABLE = [
   'kernel.extension.token.revoke_self:null',
 ];
 
-const PENDING_REACHABLE: readonly string[] = [];
+// Step 0 of 2 (#8827, ADR-0047 point 10): pre-registers `meetings.notes.append` (meetings scope) so the base branch's
+// invariant suite accepts the Step 1 PR that adds write-only append of a timestamped quick note or bookmark line to the
+// recorder's private notes (`ludy_meetings.meeting_note`) on an active (`ended_at IS NULL`) meeting created by that
+// exact extension or desktop token (`extension_token_id === tokenId`), never reading or returning existing note content.
+// Step 1 moves it into REACHABLE and empties this list.
+const PENDING_REACHABLE: readonly string[] = ['meetings.notes.append:meetings'];
 
 const CREATE = { title: 'Họp tuần', consentMethod: 'told_at_start' as const, visibility: 'attendees' as const, language: 'vi' as const, keepVideo: false };
 

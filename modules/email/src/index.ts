@@ -7,6 +7,7 @@ import { mcpEmailDraftCommands } from './mcp-draft.ts';
 import { emailMcpQueries } from './mcp.ts';
 import { messageQueries } from './messages.ts';
 import { senderCommands, senderQueries } from './senders.ts';
+import { sequenceCommands, sequenceQueries } from './sequences.ts';
 import { templateCommands, templateQueries } from './templates.ts';
 
 export * from './audiences.ts';
@@ -22,9 +23,10 @@ export * from './mcp-draft.ts';
 export * from './mcp.ts';
 export * from './messages.ts';
 export * from './senders.ts';
+export * from './sequences.ts';
 export * from './settings.ts';
 export * from './templates.ts';
 
-export const emailCommands = [...senderCommands, ...templateCommands, ...consentCommands, ...audienceCommands, ...campaignCommands, ...mcpEmailDraftCommands, ...emailEngageProposalCommands];
-export const emailQueries = [...senderQueries, ...templateQueries, ...messageQueries, ...consentQueries, ...audienceQueries, ...campaignQueries, ...emailMcpQueries];
+export const emailCommands = [...senderCommands, ...templateCommands, ...consentCommands, ...audienceCommands, ...campaignCommands, ...sequenceCommands, ...mcpEmailDraftCommands, ...emailEngageProposalCommands];
+export const emailQueries = [...senderQueries, ...templateQueries, ...messageQueries, ...consentQueries, ...audienceQueries, ...campaignQueries, ...sequenceQueries, ...emailMcpQueries];
 export { emailManifest } from './manifest.ts';
