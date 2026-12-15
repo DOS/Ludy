@@ -894,9 +894,10 @@ suite('the follow-up email of a meeting (#2590)', () => {
     expect(await refuses(sendTo(next, extra))).toBe('RATE_LIMITED');
     expect(await mails(next)).toEqual([]);
     const refused = await sqlAdmin<{ detail: Record<string, unknown> }>(
-      "SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'meetings.followup.send' AND detail ->> 'meetingId' = $2 AND detail ? 'capPerMemberPerDay'",
-      [orgId, next],
+      "SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'meetings.followup.send' AND outcome = 'failed' AND detail ->> 'code' = 'RATE_LIMITED' ORDER BY occurred_at DESC",
+      [orgId],
     );
+    expect(refused.rows, `refusal rows: ${JSON.stringify(refused.rows)}`).not.toHaveLength(0);
     expect(refused.rows[0]?.detail).toMatchObject({ addressesToday: FOLLOWUP_ADDRESSES_PER_MEMBER_PER_DAY, newAddresses: 1, capPerMemberPerDay: FOLLOWUP_ADDRESSES_PER_MEMBER_PER_DAY });
     expect(JSON.stringify(refused.rows[0]?.detail)).not.toContain(extra[0]!);
 
