@@ -380,4 +380,14 @@ suite('Vy rolling up what customers said this month (#9050)', () => {
     expect((sent[0] as SentFact[]).length).toBe(12);
     expect(out).toMatchObject({ meetings: 1, offered: 12, cut: true });
   });
+
+  it('does not let the cap cut a phone number in the middle: the half before the cut is left out with it', async () => {
+    const lines = [...Array.from({ length: 11 }, (_, i) => `Ý kiến số ${i + 1} của khách`), 'Gọi 0912', '345 678', 'Khách cần giao nhanh'];
+    await customerMeeting(-100, 'Họp khách dài', { summary: lines.join('\n') }, { link: 'party' });
+    const out = await voice('nam');
+    const given = (sent[0] as SentFact[]).map((f) => f.text);
+    expect(given).toHaveLength(11);
+    expect(given.join('\n')).not.toContain('0912');
+    expect(out).toMatchObject({ meetings: 1, cut: true });
+  });
 });
