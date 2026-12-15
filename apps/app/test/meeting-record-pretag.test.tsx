@@ -239,8 +239,8 @@ function clickNode(node: FakeDomNode): void {
 
 function tickConsentCheckbox(container: FakeDomNode): void {
   const root = container.querySelector('#record-consent-agreed');
-  if (!root || !root.parentNode) throw new Error('Consent checkbox not found');
-  const input = root.parentNode.querySelectorAll('input').find((el) => el.type === 'checkbox');
+  if (!root) throw new Error('Consent checkbox not found');
+  const input = root.tagName === 'INPUT' ? root : root.parentNode?.querySelectorAll('input').find((el) => el.type === 'checkbox');
   if (!input) throw new Error('Consent checkbox input not found');
   input.checked = true;
   input.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
@@ -275,26 +275,33 @@ describe('MeetingRecordPage context pre-tagging (#8913)', () => {
     state.navigateCalls = [];
     state.aiCalls = 0;
     setActiveLocale('vi');
-    domHarness.installScopedDom();
     vi.stubGlobal('MediaRecorder', class { static isTypeSupported = () => true; });
-    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: vi.fn() } });
+    vi.stubGlobal('navigator', {
+      userAgent: '',
+      platform: '',
+      maxTouchPoints: 0,
+      mediaDevices: { getUserMedia: vi.fn() },
+    });
     vi.stubGlobal('indexedDB', {});
   });
 
   afterEach(async () => {
+    setActiveLocale('vi');
     await domHarness.teardownScopedDom();
     setOrgModules(null);
     vi.unstubAllGlobals();
   });
 
   async function mount(locale: 'vi' | 'en' = 'vi'): Promise<FakeDomNode> {
+    const body = domHarness.installScopedDom();
     setActiveLocale(locale);
-    const container = domHarness.createMountContainer();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
     const root = createRoot(container as unknown as Element);
     domHarness.setMountedRoot(root);
     const wrap = (node: ReactNode) => (
       <QueryClientProvider client={state.queryClient}>
-        <IntlProvider locale={locale} messages={catalog(locale)}>
+        <IntlProvider locale={locale} timeZone="Asia/Ho_Chi_Minh" messages={catalog(locale)}>
           {node}
         </IntlProvider>
       </QueryClientProvider>
@@ -472,7 +479,6 @@ describe('MeetingRecordPage context pre-tagging (#8913)', () => {
 
     // MODULE_OFF refusal on Projects hides Project picker cleanly even if config still listed it.
     await domHarness.teardownScopedDom();
-    domHarness.installScopedDom();
     state.queryClient.clear();
     state.modules = ['kernel', 'meetings', 'projects', 'crm'];
     setOrgModules(['kernel', 'meetings', 'projects', 'crm']);
