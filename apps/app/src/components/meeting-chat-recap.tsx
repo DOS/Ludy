@@ -79,7 +79,7 @@ export function ChatRecapBody({ status, answer, shorter, running, copied, copyFa
       </ul>
       {status.total > lines.length && !fromAi && (
         <p className="text-xs text-muted-foreground" data-testid="chat-recap-cut">
-          {t('cut', { shown: lines.length, total: status.total })}
+          {t('cut', { shown: String(lines.length), total: String(status.total) })}
         </p>
       )}
       <div className="flex flex-wrap items-center gap-2">
