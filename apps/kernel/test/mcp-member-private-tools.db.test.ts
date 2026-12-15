@@ -478,6 +478,28 @@ suite('runtime private member MCP tools (#7647 step 2)', () => {
     }
   });
 
+  it('leaves an item with no stored flag whose title holds a phone number out of ludy_my_meetings, and keeps a clean one (#8903)', async () => {
+    const aliceActor = mcpActor('alice', grants.alicePrivate, 'member', [MCP_SCOPE, MCP_MEMBER_READ_SCOPE]);
+    const ids: string[] = [];
+    try {
+      for (const [i, title] of ['Việc sạch 8903', 'Gọi anh Nam 0912345678'].entries()) {
+        const id = randomUUID();
+        ids.push(id);
+        await sqlAdmin(
+          `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, stage, flags, transcript_seconds) VALUES ($1, $2, $3, $4, '', 'published', '[]'::jsonb, $5)`,
+          [orgA, id, meetingIds.alicePrivate, title, 200 + i],
+        );
+      }
+      const row = (await callTool<McpMyMeetings>(aliceActor, 'ludy_my_meetings')).meetings.find((m) => m.id === meetingIds.alicePrivate);
+      const titles = (row?.actions ?? []).map((a) => a.title);
+      expect(titles).toContain('Việc sạch 8903');
+      expect(titles.some((t) => t.includes('0912345678'))).toBe(false);
+      expect(JSON.stringify(row)).not.toContain('anh Nam');
+    } finally {
+      await sqlAdmin(`DELETE FROM ludy_meetings.action_item WHERE org_id = $1 AND id = ANY($2::uuid[])`, [orgA, ids]);
+    }
+  });
+
   it('isolates ludy_my_notes to note_meta metadata only in both directions, excludes note bodies and unreviewed MCP AI drafts, and supports filters', async () => {
     const aliceActor = mcpActor('alice', grants.alicePrivate, 'member', [MCP_SCOPE, MCP_MEMBER_READ_SCOPE]);
     const bobActor = mcpActor('bob', grants.bobPrivate, 'member', [MCP_SCOPE, MCP_MEMBER_READ_SCOPE]);

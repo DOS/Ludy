@@ -212,6 +212,21 @@ suite('the minutes link for people outside the org (#4822)', () => {
     for (const secret of ['0901 234 567', 'nam@example.com', 'example.com', 'anh Nam']) expect(text, secret).not.toContain(secret);
   });
 
+  it('also leaves out an item with no stored flag whose title the rule of today flags, and counts it, while a clean item stays (#8903)', async () => {
+    await setSwitch(true);
+    const id = await published('Họp mục chưa gắn cờ');
+    // Written with no stored flag (as before a fix of the rule): only the rule applied at read time can keep it out.
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.action_item (org_id, meeting_id, title, who_drafted, when_drafted, stage, transcript_seconds, flags) VALUES ($1, $2, 'Gọi anh Nam 0912345678', '', '', 'published', 20, '[]'::jsonb)`,
+      [orgId, id],
+    );
+    const page = await view((await makeLink(id)).token);
+    expect(page?.actionItems).toEqual([{ text: 'Gửi báo giá', due: 'thứ sáu' }]);
+    expect(page?.leftOut).toBe(1);
+    const text = JSON.stringify(page);
+    for (const secret of ['0912345678', 'anh Nam']) expect(text, secret).not.toContain(secret);
+  });
+
   it('answers the published summary, decisions and action items, counts the open, and never a draft or the transcript', async () => {
     await setSwitch(true);
     const id = await published('Họp với Công ty A');
