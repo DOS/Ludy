@@ -772,6 +772,8 @@ export const en: Dictionary = {
     docs: 'Docs',
     security: 'Security',
     privacy: 'Privacy',
+    terms: 'Terms',
+    support: 'Support',
     copyright: '© 2026 Ludy',
   },
 };
