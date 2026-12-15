@@ -66,8 +66,8 @@ suite('finance.sales_order.settlement (#9130)', () => {
       await c.query('SET LOCAL session_replication_role = replica');
       const id = randomUUID();
       await c.query(
-        `INSERT INTO ludy_finance.einvoice_draft (org_id, id, legal_entity_id, state, invoice_date, buyer_kind, buyer_party_id, subtotal, vat_amount, total, provider_ref)
-         VALUES ($1, $2, $3, $4, $5, 'business', $6, 100, 0, 100, $7)`,
+        `INSERT INTO ludy_finance.einvoice_draft (org_id, id, legal_entity_id, state, invoice_date, buyer_kind, buyer_party_id, subtotal, vat_amount, total, provider_ref, issued_number, issued_at)
+         VALUES ($1, $2, $3, $4, $5, 'business', $6, 100, 0, 100, $7, CASE WHEN $4 = 'issued' THEN '0001234' ELSE NULL END, CASE WHEN $4 = 'issued' THEN now() ELSE NULL END)`,
         [o.orgId, id, o.entity, state, TODAY, buyer, state === 'issued' ? `ref-${id.slice(0, 8)}` : null],
       );
       for (const n of lineNos) {
