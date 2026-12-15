@@ -724,16 +724,16 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
       invalidateOpenActionQueries();
       if (fatalError !== null) {
         if (createdIds.length > 0) {
-          toast(t('bulk.createdStopped', { created: createdIds.length }), 'error');
+          toast(t('bulk.createdStopped', { created: String(createdIds.length) }), 'error');
         } else {
           toast(errorMessage(fatalError), 'error');
         }
       } else if (createdIds.length > 0 && skipped === 0) {
-        toast(t('bulk.createdAll', { count: createdIds.length }), 'success');
+        toast(t('bulk.createdAll', { count: String(createdIds.length) }), 'success');
       } else if (createdIds.length > 0 && skipped > 0) {
-        toast(t('bulk.createdPartial', { created: createdIds.length, skipped }), 'success');
+        toast(t('bulk.createdPartial', { created: String(createdIds.length), skipped: String(skipped) }), 'success');
       } else if (skipped > 0) {
-        toast(t('bulk.noneCreated', { skipped }), 'error');
+        toast(t('bulk.noneCreated', { skipped: String(skipped) }), 'error');
       }
     }
   };
@@ -785,9 +785,9 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
                 if (!bulkAccepting) setBulkConfirmOpen(next);
               }}
               disabled={bulkAccepting || query.isPlaceholderData}
-              title={t('bulk.confirmTitle', { count: eligibleCleanRows.length })}
-              description={t('bulk.confirmDescription', { count: eligibleCleanRows.length })}
-              confirm={t('bulk.confirmAction', { count: eligibleCleanRows.length })}
+              title={t('bulk.confirmTitle', { count: String(eligibleCleanRows.length) })}
+              description={t('bulk.confirmDescription', { count: String(eligibleCleanRows.length) })}
+              confirm={t('bulk.confirmAction', { count: String(eligibleCleanRows.length) })}
               cancel={t('accept.cancel')}
               render={
                 <Button
@@ -802,7 +802,7 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
                 void runBulkAccept(eligibleCleanRows);
               }}
             >
-              {t('bulk.button', { count: eligibleCleanRows.length })}
+              {t('bulk.button', { count: String(eligibleCleanRows.length) })}
             </ConfirmDialog>
           )}
         </div>

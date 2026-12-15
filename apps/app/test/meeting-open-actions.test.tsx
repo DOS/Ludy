@@ -1139,11 +1139,11 @@ describe('MeetingOpenActions (#8773)', () => {
     // Member role with 2 clean rows out of 6: shows count 2, cancels cleanly, then runs sequentially on confirm.
     state.queryClient.clear();
     state.orgRole = 'member';
-    let releaseFirst: (() => void) | null = null;
+    const firstGate: { release: null | (() => void) } = { release: null };
     state.acceptHandler = async (payload) => {
       if (payload.itemId === idClean1) {
         await new Promise<void>((resolve) => {
-          releaseFirst = resolve;
+          firstGate.release = resolve;
         });
       }
       return { itemId: String(payload.itemId), taskId: `task-${String(payload.itemId)}` };
@@ -1188,7 +1188,7 @@ describe('MeetingOpenActions (#8773)', () => {
 
     // Release item 1 -> item 2 runs next, toast appears, openList invalidates.
     await act(async () => {
-      releaseFirst?.();
+      firstGate.release?.();
       await flushAsync();
     });
     expect(state.acceptCalls).toEqual([

@@ -36982,6 +36982,7 @@ export const en = {
       },
       meeting_handoff: {
         state: 'Read saved note and personal to-do handoff state for a meeting',
+        action_item_todos: 'Read saved personal to-dos linked to meeting action items',
       },
       private_counts: "Count each member's private notes",
       record: {

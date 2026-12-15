@@ -36986,6 +36986,7 @@ export const vi = {
       },
       meeting_handoff: {
         state: 'Xem trạng thái đã lưu ghi chú và việc cá nhân từ cuộc họp',
+        action_item_todos: 'Xem việc cá nhân gắn với các việc từ cuộc họp',
       },
       private_counts: 'Đếm ghi chú riêng của từng thành viên',
       record: {
