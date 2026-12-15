@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { Client } from '../src/api.ts';
 import { startCapture, type CaptureDeps, type CaptureParams } from '../src/capture-run.ts';
 import { RECORDING_KEY, recordingElapsedMs, type RecordingState } from '../src/messages.ts';
+import { RECENT_MEETINGS_KEY, recentMeetingsAccountKey } from '../src/recent-meetings.ts';
 import { ENGLISH, VIETNAMESE } from '../src/strings.ts';
 
 const MEETING_ID = '33333333-3333-4333-8333-333333333333';
@@ -476,10 +477,17 @@ describe('offscreen and background worker pause/resume handling (#8978)', () => 
       // Stop while paused records exact active lengthSeconds (12s, not 200s wall elapsed!).
       const stoppedBg = await sendBg({ type: 'stop' });
       expect(stoppedBg).toEqual({ ok: true, uploaded: true, meetingId: MEETING_ID });
-      const recentListKey = Object.keys(storageData).find((k) => k.startsWith('ludy-extension-recent-meetings'));
-      expect(recentListKey).toBeDefined();
-      const recentItems = storageData[recentListKey!] as Array<{ lengthSeconds: number }>;
-      expect(recentItems[0]?.lengthSeconds).toBe(12);
+      const recentKey = recentMeetingsAccountKey({
+        appAddress: 'https://app.ludy.vn',
+        apiAddress: 'https://api.ludy.vn',
+        orgId: 'org-1',
+        tokenId: 'tok-1',
+      });
+      expect(recentKey).toBeTruthy();
+      const recentEnvelope = storageData[RECENT_MEETINGS_KEY] as
+        | { v: number; accounts: Record<string, Array<{ meetingId: string; lengthSeconds: number }>> }
+        | undefined;
+      expect(recentEnvelope?.accounts[recentKey!]?.[0]).toMatchObject({ meetingId: MEETING_ID, lengthSeconds: 12 });
     } finally {
       vi.useRealTimers();
       vi.doUnmock('../src/capture-run.ts');
@@ -503,6 +511,7 @@ describe('extension popup UI pause/resume, frozen [mm:ss] notes, and stop-while-
     disabled: boolean;
     hidden: boolean;
     attributes: Record<string, string>;
+    parent: FakeNode | null;
     children: Array<FakeNode | string>;
     listeners: Map<string, Array<(event?: FakeEvent) => void>>;
     isConnected: boolean;
@@ -530,6 +539,7 @@ describe('extension popup UI pause/resume, frozen [mm:ss] notes, and stop-while-
       disabled: false,
       hidden: false,
       attributes: {},
+      parent: null,
       children: [],
       listeners: new Map(),
       isConnected: false,
@@ -556,16 +566,24 @@ describe('extension popup UI pause/resume, frozen [mm:ss] notes, and stop-while-
       append(...items) {
         for (const item of items) {
           node.children.push(item);
-          if (typeof item !== 'string') markConnected(item, node.isConnected);
+          if (typeof item !== 'string') {
+            item.parent = node;
+            markConnected(item, node.isConnected);
+          }
         }
       },
       replaceChildren(...items) {
         for (const child of node.children) {
-          if (typeof child !== 'string') markConnected(child, false);
+          if (typeof child !== 'string') {
+            child.parent = null;
+            markConnected(child, false);
+          }
         }
         node.children = [];
         node.append(...items);
-        rebuildIds(node, idMap);
+        let top = node;
+        while (top.parent) top = top.parent;
+        if (top.isConnected) rebuildIds(top, idMap);
       },
       addEventListener(event, cb) {
         node.listeners.set(event, [...(node.listeners.get(event) ?? []), cb]);
