@@ -608,14 +608,15 @@ export function holdsContactDetail(text: string): boolean {
   const normal = normaliseContactText(text);
   if (normal !== text && scan(normal)) return true;
   // The views with a digit of another script left as it is and read as a space: whatever the rule held before it read these digits is still held (they only add, #9099).
-  for (const foreign of ['ascii', 'keep', 'space'] as const) {
+  // The 'ascii' view differs from the 'fold' one only in a text that holds a numeral of #9108.
+  for (const foreign of foldNumerals(text) !== text ? (['ascii', 'keep', 'space'] as const) : (['keep', 'space'] as const)) {
     const view = normaliseContactText(text, foreign);
     if (view !== normal && view !== text && scan(view)) return true;
   }
   // The text an MCP client is sent is plainLine of it (private-use, unassigned and surrogate code points, the Hangul fillers, the braille blank and the like dropped, control characters a space), which joins digit groups the
   // two views above may leave apart: it is judged as well, in its own form and normalised.
   const plain = plainLine(text, text.length);
-  return plain !== text && plain !== normal && (scan(plain) || scan(normaliseContactText(plain)) || scan(normaliseContactText(plain, 'ascii')) || scan(normaliseContactText(plain, 'keep')) || scan(normaliseContactText(plain, 'space')));
+  return plain !== text && plain !== normal && (scan(plain) || scan(normaliseContactText(plain)) || (foldNumerals(plain) !== plain && scan(normaliseContactText(plain, 'ascii'))) || scan(normaliseContactText(plain, 'keep')) || scan(normaliseContactText(plain, 'space')));
 }
 
 const COMMON_DOMAIN_TLDS: ReadonlySet<string> = new Set([
