@@ -7,6 +7,8 @@
 // database or network access, and linear in the text it is given (each fact is looked at a bounded number of times, joined with at most two neighbours).
 import { holdsContactDetail } from './contact-detail.ts';
 
+const MAX_PASSES = 4;
+
 /** The most characters of a fact the model is given or the screen shows (UTF-16 units, the length `z.string().max()` counts). */
 export const MEETING_FACT_TEXT_CHARS = 300;
 
@@ -78,64 +80,71 @@ export function factsHeldBack(texts: readonly string[], hold: FactHold = {}, opt
   const held = texts.map((text) => !factEligible(text) || (link !== undefined && link(readOf(text))));
   // Which facts hold something alone (or are blank), before any neighbour is looked at: the facts the fail-closed option spreads from.
   const alone = held.slice();
-  // The facts the model could be given, in order: a fact held back alone, or blank, is not one of them.
-  const live: number[] = [];
-  reads.forEach((read, index) => {
-    if (!held[index] && read !== '') live.push(index);
-  });
-  const together = (from: number, to: number): boolean => {
-    const parts = live.slice(from, to + 1).map((index) => texts[index] as string);
-    const spaced = parts.join(' ');
-    const glued = parts.join('');
-    // For the link check a fact that opens like a sentence is not glued onto the one before it ("cao." and "Khách" are not "cao.Khách"); a tail such as "vn/gia" or "Vn/gia" is.
-    const linkGlued = parts.reduce((joined, part, at) => (at === 0 || opensSentence(readOf(part)) ? `${joined} ${part}` : `${joined}${part}`), '');
-    return holdsContact(spaced) || holdsContact(glued) || (link !== undefined && (link(readOf(spaced)) || link(readOf(linkGlued))));
-  };
-  const pairs: number[] = [];
-  for (let i = 0; i + 1 < live.length; i += 1) if (together(i, i + 1)) pairs.push(i);
-  const heldPairs = new Set(pairs.flatMap((i) => [i, i + 1]));
-  const triples: number[] = [];
-  for (let i = 0; i + 2 < live.length; i += 1) {
-    // A triple counts only when no pair inside it does.
-    if (heldPairs.has(i) || heldPairs.has(i + 1) || heldPairs.has(i + 2)) continue;
-    if (together(i, i + 2)) triples.push(i);
-  }
-  const holdLive = (i: number): void => {
-    held[live[i] as number] = true;
-  };
-  for (const i of pairs) {
-    holdLive(i);
-    holdLive(i + 1);
-  }
-  for (const i of triples) {
-    holdLive(i);
-    holdLive(i + 1);
-    holdLive(i + 2);
-  }
-  // The facts written, blank ones skipped, in order: the neighbours of the two rules below are the next fact written, held back or not.
+  // The facts written, blank ones skipped, in order: the neighbours of the "@" and digit rules are the next fact written, held back or not.
   const order = reads.flatMap((read, index) => (read === '' ? [] : [index]));
-  // A fact that ends with an "@" (an email address cut after it) or begins with one is the half of an address whatever its neighbour holds: both halves go.
-  for (let k = 0; k < order.length; k += 1) {
-    const read = reads[order[k] as number] as string;
-    if (read.endsWith('@') && k + 1 < order.length) {
-      held[order[k] as number] = true;
-      held[order[k + 1] as number] = true;
+  // One pass of the neighbour rules. A fact a pair, a triple, an "@" or a digit boundary holds back takes itself out of the facts the model could be given, so the facts on either side of it become neighbours: the rules
+  // are run again until a pass holds nothing new (at most MAX_PASSES, each pass linear) ("Gọi 0901", "lan@", "example.com", "234 567" holds the two halves of the address first and the number second).
+  const pass = (): boolean => {
+    const heldBefore = held.reduce((sum, value) => sum + (value ? 1 : 0), 0);
+    // The facts the model could be given, in order: a fact held back, or blank, is not one of them.
+    const live: number[] = [];
+    reads.forEach((read, index) => {
+      if (!held[index] && read !== '') live.push(index);
+    });
+    const together = (from: number, to: number): boolean => {
+      const parts = live.slice(from, to + 1).map((index) => texts[index] as string);
+      const spaced = parts.join(' ');
+      const glued = parts.join('');
+      // For the link check a fact that opens like a sentence is not glued onto the one before it ("cao." and "Khách" are not "cao.Khách"); a tail such as "vn/gia" or "Vn/gia" is.
+      const linkGlued = parts.reduce((joined, part, at) => (at === 0 || opensSentence(readOf(part)) ? `${joined} ${part}` : `${joined}${part}`), '');
+      return holdsContact(spaced) || holdsContact(glued) || (link !== undefined && (link(readOf(spaced)) || link(readOf(linkGlued))));
+    };
+    const pairs: number[] = [];
+    for (let i = 0; i + 1 < live.length; i += 1) if (together(i, i + 1)) pairs.push(i);
+    const heldPairs = new Set(pairs.flatMap((i) => [i, i + 1]));
+    const triples: number[] = [];
+    for (let i = 0; i + 2 < live.length; i += 1) {
+      // A triple counts only when no pair inside it does.
+      if (heldPairs.has(i) || heldPairs.has(i + 1) || heldPairs.has(i + 2)) continue;
+      if (together(i, i + 2)) triples.push(i);
     }
-    if (read.startsWith('@') && k > 0) {
-      held[order[k] as number] = true;
-      held[order[k - 1] as number] = true;
+    const holdLive = (i: number): void => {
+      held[live[i] as number] = true;
+    };
+    for (const i of pairs) {
+      holdLive(i);
+      holdLive(i + 1);
     }
-  }
-  // A fact held back alone whose digits run up to the boundary with a neighbour's digits ("Lan 0901 234" then "567, email lan@example.com") is a number cut in the middle: the neighbour goes too.
-  for (let k = 0; k + 1 < order.length; k += 1) {
-    const left = order[k] as number;
-    const right = order[k + 1] as number;
-    if (held[left] === held[right]) continue;
-    if (/\d$/u.test(reads[left] as string) && /^\d/u.test(reads[right] as string)) {
-      held[left] = true;
-      held[right] = true;
+    for (const i of triples) {
+      holdLive(i);
+      holdLive(i + 1);
+      holdLive(i + 2);
     }
-  }
+    // A fact that ends with an "@" (an email address cut after it) or begins with one is the half of an address whatever its neighbour holds: both halves go.
+    for (let k = 0; k < order.length; k += 1) {
+      const read = reads[order[k] as number] as string;
+      if (read.endsWith('@') && k + 1 < order.length) {
+        held[order[k] as number] = true;
+        held[order[k + 1] as number] = true;
+      }
+      if (read.startsWith('@') && k > 0) {
+        held[order[k] as number] = true;
+        held[order[k - 1] as number] = true;
+      }
+    }
+    // A fact held back alone whose digits run up to the boundary with a neighbour's digits ("Lan 0901 234" then "567, email lan@example.com") is a number cut in the middle: the neighbour goes too.
+    for (let k = 0; k + 1 < order.length; k += 1) {
+      const left = order[k] as number;
+      const right = order[k + 1] as number;
+      if (held[left] === held[right]) continue;
+      if (/\d$/u.test(reads[left] as string) && /^\d/u.test(reads[right] as string)) {
+        held[left] = true;
+        held[right] = true;
+      }
+    }
+    return held.reduce((sum, value) => sum + (value ? 1 : 0), 0) !== heldBefore;
+  };
+  for (let round = 0; round < MAX_PASSES; round += 1) if (!pass()) break;
   // The fail-closed option: a marked fact next to a marked fact that holds a contact detail alone.
   const marked = options.failClosedNeighbours;
   if (marked !== undefined) {

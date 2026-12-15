@@ -63,6 +63,9 @@ describe('factsHeldBack: a number or an address broken over neighbouring facts',
     expect(kept(around(['Gọi 0901', '\u200b', '\u2060', '234567']))).toEqual([...OK]);
     expect(kept(['Gọi 0901', 'Xem https://acme.example/x', '234 567', 'Giao hàng trễ.'])).toEqual(['Giao hàng trễ.']);
     expect(kept(around(['Gọi 0901', '', '234567']))).toEqual([...OK]);
+    // A fact that a pair or the "@" rule holds back leaves the same gap: the number around an address cut in the middle is read whole.
+    expect(kept(around(['Gọi 0901', 'lan@', 'example.com', '234 567']))).toEqual([...OK]);
+    expect(kept(around(['Gọi 0901', 'Email lan@', 'example.com', '234567']))).toEqual([...OK]);
   });
 
   it('holds back the neighbour of a held fact when digits run up to the boundary', () => {
