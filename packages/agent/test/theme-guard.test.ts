@@ -80,6 +80,44 @@ describe('writesCount', () => {
     ]) expect(writesCount(text, NOUNS), text).toBe(true);
   });
 
+  it('counts a number and its noun across a full stop that does not end a sentence (the security review of #9074, M1)', () => {
+    for (const text of ['Khách chê giá, ba. khách hàng', 'Dự án trễ, ba. dự án', '3. khách hàng', '(3.khách)', 'Khách chê giá 3.khách hàng', 'Dự án 3.dự án con']) expect(writesCount(text, NOUNS), text).toBe(true);
+    // A full stop followed by white space and a capital letter, as written, ends the sentence: nothing bridges it.
+    for (const text of ['Dự án xong trước tháng 12. Khách chê giá.', 'Khách chờ ba. Khách hàng chê giá cao.', 'Chốt gói A giá 120.000.000 đồng. Khách chê giá.']) expect(writesCount(text, NOUNS), text).toBe(false);
+  });
+
+  it('cannot be hidden by an invisible or joining character inside a number word, or by the tone typed on another letter (M2, M3)', () => {
+    for (const text of [
+      'ha͏i khách hàng',
+      'h️ai khách hàng',
+      'h᠋ai khách hàng',
+      'ha​i khách hàng',
+      'ha­i khách hàng',
+      'hai mươi khách chê giá',
+      'hai mốt khách chê giá',
+      'hai lăm khách chê giá',
+      'hai nhăm khách chê giá',
+      'ba băm khách chê giá',
+      'ba tá khách chê giá',
+      'hai tỉ khách chê giá',
+      'hai tỷ khách chê giá',
+      'hai tỳ khách chê giá',
+      'tứ khách chê giá',
+      // The tone mark typed on another letter, or the horn on one letter only.
+      'hai mừơi khách chê giá',
+      'hai mưòi khách chê giá',
+      'hai mười khách chê giá',
+      'Hai MƯỜI khách chê giá',
+      'bẩy khách chê giá',
+    ]) expect(writesCount(text, NOUNS), text).toBe(true);
+  });
+
+  it('reads a gap of any length and punctuation, and a number word written together with its noun (L1, L2, L3)', () => {
+    for (const text of ['hai; khách hàng', `hai ${','.repeat(85)} khách hàng`, `hai ${' '.repeat(200)}khách hàng`, 'haikhách hàng', 'bakhách', 'hai-khách', '2khách']) expect(writesCount(text, NOUNS), text).toBe(true);
+    // A word that merely starts like a number word and does not go on with a noun is no number.
+    for (const text of ['haiku là thơ ngắn.', 'bao khách hàng đến.', 'batch khách ghé qua.', 'tưởng khách hàng đã đi.', 'mộtmình khách.']) expect(writesCount(text, NOUNS), text).toBe(false);
+  });
+
   it('does not take an ordinary word for a number: "từ", "sau", "bà" are not "tư", "sáu", "ba" with a mark missing', () => {
     for (const text of [
       'Dự án chờ phản hồi từ khách hàng.',
@@ -110,7 +148,7 @@ describe('writesCount', () => {
   });
 
   it('is linear: a long text of numbers with no noun, of one long run of digits and of digit groups, is read in a moment', () => {
-    for (const text of ['hai nhiều '.repeat(30_000), '1'.repeat(300_000), '1,'.repeat(150_000), '2 khách '.repeat(37_000), 'một số '.repeat(40_000)]) {
+    for (const text of ['hai nhiều '.repeat(30_000), '1'.repeat(300_000), '1,'.repeat(150_000), '2 khách '.repeat(37_000), 'một số '.repeat(40_000), `hai ${','.repeat(300_000)}`, `2${' '.repeat(300_000)}x`, '2, '.repeat(100_000), 'ba. '.repeat(70_000), 'hài '.repeat(70_000), 'ha\u0301i '.repeat(50_000)]) {
       const started = Date.now();
       writesCount(text, NOUNS);
       expect(Date.now() - started, `${text.slice(0, 12)}...`).toBeLessThan(3_000);

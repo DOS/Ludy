@@ -4,20 +4,36 @@
 //   - how many customers, meetings, projects, people or tasks something concerns (`writesCount`): the number is counted by code from the citations and shown beside the sentence, so a sentence may not write one;
 //   - whom something concerns (`themeNamesGrounded`): a name, a place or a product may be written only when a cited fact writes it, in the same letters, accents and capital included.
 // Nothing here reads a database, calls a model or keeps state; every function is pure and linear in the length of its text (a bounded look-ahead after each number, a single pass over the words).
+import { hasInvisibleFormat } from '../injection-guards.ts';
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------
 // Exact counts
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------
 
-// A number as people write it: digits (a run is taken whole, with an optional percent sign: one alternative, so the scan never backtracks over a long run), or a number word with its accents AS WRITTEN. The accents are kept on purpose: "từ khách hàng" (from the customer), "sau cuộc họp" (after the meeting) and
-// "bà khách hàng" (the lady customer) are not "tư", "sáu" and "ba" with a mark missing. A few number words are also typed without any mark ("mot", "bon", "chin"); the ones whose bare form is an ordinary word of its own
-// (tu, nam, sau, tam, ba with a different tone) are not read that way.
+// A word is read in a canonical form that does not depend on where its tone mark was typed (and on whether the horn of "ươ" was typed on both letters): the mark is taken off the letters and put at the end of the word
+// ("mười", "mừơi" and "mưòi" are one word), and the marks that no Vietnamese letter carries (a combining grapheme joiner, a variation selector, a Mongolian free variation selector) are dropped, so that "ha͏i" is "hai".
+// A mark that is part of a Vietnamese letter stays: "từ" (from) is not "tư" (four), "sau" (after) is not "sáu" (six), "bà" (a lady) is not "ba" (three).
+const TONES = /[̣̀́̃̉]/gu;
+const STRANGE_MARK = /(?![̛̣̀́̂̃̆̉])\p{M}/gu;
+const HORN_WITHOUT = /(ư)(o)(?![̛])/giu;
+const WORD = /[\p{L}\p{M}]+/gu;
+function canonicalWord(word: string): string {
+  const parts = word.normalize('NFD').replace(STRANGE_MARK, '');
+  const tone = parts.match(TONES)?.[0] ?? '';
+  return `${parts.replace(TONES, '').replace(HORN_WITHOUT, '$1$2̛')}${tone}`;
+}
+const canonical = (text: string): string => text.normalize('NFKC').replace(WORD, canonicalWord);
+
+// A number as people write it: digits (a run is taken whole, with an optional percent sign: one alternative, so the scan never backtracks over a long run), or a number word with its accents AS WRITTEN. A few number
+// words are also typed without any mark ("mot", "bon", "chin"); the ones whose bare form is an ordinary word of its own (tu, nam, sau, tam) are not read that way. The tens and units ("hai mươi", "hai mốt", "hai lăm",
+// "hai nhăm", "ba mươi", "băm") and the old spellings of a billion ("tỉ", "tỷ", "tỳ") are numbers too.
 const NUMBER_WORDS = [
   'một',
   'hai',
   'ba',
   'bốn',
   'tư',
+  'tứ',
   'năm',
   'sáu',
   'bảy',
@@ -25,11 +41,11 @@ const NUMBER_WORDS = [
   'tám',
   'chín',
   'mười',
-  // The tens and units of a number written in words: hai mươi (20), hai mốt (21), hai lăm (25).
   'mươi',
   'mốt',
   'lăm',
   'nhăm',
+  'băm',
   'tá',
   'chục',
   'trăm',
@@ -37,7 +53,9 @@ const NUMBER_WORDS = [
   'ngàn',
   'triệu',
   'tỷ',
-  'phần\\s+trăm',
+  'tỉ',
+  'tỳ',
+  'phần trăm',
   // The same words typed without a mark, where the bare form is no other word.
   'mot',
   'bon',
@@ -49,7 +67,7 @@ const NUMBER_WORDS = [
   'nghin',
   'ngan',
   'trieu',
-  'phan\\s+tram',
+  'phan tram',
   // English.
   'both',
   'one',
@@ -66,40 +84,81 @@ const NUMBER_WORDS = [
   'hundred',
   'thousand',
 ];
-const NUMBER = new RegExp(String.raw`(?<![\p{L}\p{N}])(?:\d+(?:[.,]\d+)*(?:\s*%)?|(?:${NUMBER_WORDS.join('|')})(?![\p{L}\p{N}]))`, 'gu');
+const NUMBER_ALTERNATIVES = NUMBER_WORDS.map((word) => word.split(' ').map((piece) => canonicalWord(piece.toLocaleLowerCase('vi'))).join(String.raw`\s+`))
+  .sort((a, b) => b.length - a.length)
+  .join('|');
+// A word that is the start of a longer word is no number: the match must start where a word starts. It may end inside a word only when a count noun follows at once ("haikhách"), which is checked after the match.
+const NUMBER = new RegExp(
+  String.raw`(?<![\p{L}\p{M}\p{N}])(?:\d+(?:[.,]\d+)*(?:\s*%)?|(?:${NUMBER_ALTERNATIVES}))`,
+  'gu',
+);
 // "một" followed by "số" is the vague "some" ("một số khách"), not a count; "một trong số khách" (one of the customers) is.
 const SOME = /^\s+so\s/u;
-const MOT = /^(?:một|mot)$/u;
-// How far after a number the noun is looked for: a gap, a fraction word, a measure word, "(trong) số (các)" and the noun are all shorter than this.
-const TAIL_CHARS = 80;
-// Case and marks folded, đ as d: the form a noun is read in, so that a missing mark does not hide it ("khach", "cuoc hop").
+const MOT = new RegExp(`^(?:${canonicalWord('một')}|mot)`, 'u');
+const GAP_CHAR = /[\s,;:.\-/()]/u;
+// A full stop ends the gap only when it ends a sentence: whitespace and then a capital letter follow it as written ("tháng 12. Khách chê giá"). Any other full stop bridges ("ba. khách hàng", "3.khách", "(3.khách)").
+const SENTENCE_END = /\.\s+\p{Lu}/uy;
+// What may stand after the gap: a fraction ("ba phần tư số khách"), one measure word, "(trong) số (các)", and the noun. A grammar of at most a few dozen characters, so one slice of this length is read after each number
+// (the gap before it has no length limit).
+const AFTER_GAP_CHARS = 120;
+// Case and marks folded, đ as d: the form a noun is read in, so that a missing mark on the noun does not hide it ("khach", "cuoc hop").
 const fold = (text: string): string => text.normalize('NFD').replace(/\p{M}+/gu, '').toLowerCase().replace(/đ/gu, 'd');
 
-const tailPatterns = new Map<string, RegExp>();
-function tailPatternOf(nounSource: string): RegExp {
-  let pattern = tailPatterns.get(nounSource);
-  if (pattern === undefined) {
-    // Between the number and the noun: punctuation and spaces (not a full stop, so "tháng 12. Khách chê giá" is no count of customers), a fraction ("ba phần tư số khách"), one measure word, "(trong) số (các)".
-    pattern = new RegExp(String.raw`^[\s,:\-/()]*(?:phan\s+[a-z]+\s+)?(?:(?:vi|cai|con|chu|ca)\s+)?(?:(?:trong\s+)?so\s+(?:cac\s+)?)?(?:${nounSource})(?![a-z0-9])`, 'u');
-    tailPatterns.set(nounSource, pattern);
+const patterns = new Map<string, { spaced: RegExp; glued: RegExp }>();
+function patternsOf(nounSource: string): { spaced: RegExp; glued: RegExp } {
+  let found = patterns.get(nounSource);
+  if (found === undefined) {
+    found = {
+      spaced: new RegExp(String.raw`^(?:phan\s+[a-z]+\s+)?(?:(?:vi|cai|con|chu|ca)\s+)?(?:(?:trong\s+)?so\s+(?:cac\s+)?)?(?:${nounSource})(?![a-z0-9])`, 'u'),
+      // A number word written together with its noun ("haikhách"): the noun alone, right after the word.
+      glued: new RegExp(String.raw`^(?:${nounSource})(?![a-z0-9])`, 'u'),
+    };
+    patterns.set(nounSource, found);
   }
-  return pattern;
+  return found;
 }
 
 /**
  * Whether a sentence writes an exact count of the things named by `nounSource`: a number (a digit, a percentage or a number word) in front of such a noun, with at most punctuation, a fraction and one measure word
- * between ("2 khách", "2khách", "hai khach", "ba vị khách", "15% khách", "2, khách", "ba phần tư số cuộc họp", "hai trong số các quyết định"). The NUMBER keeps its accents and the NOUN is read with them folded, so a
- * missing mark on the noun does not hide a count and a different tone on the number word does not make one. A vague quantifier ("nhiều khách", "một số khách") is no count and stays. `nounSource` is the source of a
- * regular expression for the nouns of the feature, written without accents and in lower case ("khach(?:\\s+hang)?|cuoc\\s+hop"). Pure; one look-ahead of at most TAIL_CHARS characters after each number.
+ * between ("2 khách", "2khách", "hai khach", "haikhách", "ba vị khách", "15% khách", "2, khách", "hai; khách", "3.khách", "ba phần tư số cuộc họp", "hai trong số các quyết định"). The NUMBER keeps its accents and its tone
+ * mark is read wherever it was typed ("hai mừơi", "hai mưòi"), and the NOUN is read with the accents folded, so a missing mark on the noun does not hide a count and a different tone on the number word does not make
+ * one. A vague quantifier ("nhiều khách", "một số khách") is no count and stays. A full stop is a break only at the end of a sentence (a capital letter follows it as written), so "tháng 12. Khách chê giá" is no count
+ * and "ba. khách hàng" is. A sentence that holds an invisible or format character cannot be read reliably (a joiner inside "hai" hides it from every check that reads letters): it counts as a count and is dropped.
+ * `nounSource` is the source of a regular expression for the nouns of the feature, written without accents and in lower case ("khach(?:\\s+hang)?|cuoc\\s+hop"). Pure; linear (the gap between a number and its noun
+ * is walked once, and a bounded slice is read after it).
  */
 export function writesCount(text: string, nounSource: string): boolean {
-  const read = text.normalize('NFKC').toLocaleLowerCase('vi');
-  const noun = tailPatternOf(nounSource);
+  if (hasInvisibleFormat(text)) return true;
+  const cased = canonical(text);
+  const lowered = cased.toLocaleLowerCase('vi');
+  // A lower-casing that changes the length (the dotted capital I) would put the two out of step: every full stop then bridges, which can only find more counts.
+  const read = lowered.length === cased.length ? lowered : cased.toLocaleLowerCase('vi');
+  const aligned = lowered.length === cased.length;
+  const { spaced, glued } = patternsOf(nounSource);
   for (const match of read.matchAll(NUMBER)) {
-    const at = match.index ?? 0;
-    const after = read.slice(at + match[0].length, at + match[0].length + TAIL_CHARS);
-    if (MOT.test(match[0]) && SOME.test(fold(after))) continue;
-    if (noun.test(fold(after))) return true;
+    const end = (match.index ?? 0) + match[0].length;
+    const together = end < read.length && /[\p{L}\p{M}]/u.test(read.charAt(end)) && !GAP_CHAR.test(read.charAt(end));
+    if (together) {
+      // A number word that goes on as a longer word is no number, unless the noun follows at once.
+      if (glued.test(fold(read.slice(end, end + AFTER_GAP_CHARS)))) return true;
+      continue;
+    }
+    let at = end;
+    let broken = false;
+    while (at < read.length && GAP_CHAR.test(read.charAt(at))) {
+      if (aligned && read.charAt(at) === '.') {
+        SENTENCE_END.lastIndex = at;
+        if (SENTENCE_END.test(cased)) {
+          broken = true;
+          break;
+        }
+      }
+      at += 1;
+    }
+    if (broken) continue;
+    const after = fold(read.slice(at, at + AFTER_GAP_CHARS));
+    if (MOT.test(match[0]) && SOME.test(fold(read.slice(end, end + AFTER_GAP_CHARS)))) continue;
+    if (spaced.test(after)) return true;
   }
   return false;
 }
