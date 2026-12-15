@@ -856,7 +856,7 @@ textarea {
   flex-shrink: 0;
 }
 
-.agenda-prep-from {
+.agenda-prep-source {
   color: var(--muted-fg);
   white-space: nowrap;
   overflow: hidden;

@@ -1649,7 +1649,7 @@ function renderAgendaPrepCard(item: AgendaPrepItem, openUrl: string | null): Nod
       'summary',
       { class: 'agenda-prep-summary' },
       h('span', { class: 'agenda-prep-title' }, T.agendaPrepTitle),
-      h('span', { class: 'agenda-prep-from' }, fromLine),
+      h('span', { class: 'agenda-prep-source' }, fromLine),
     ),
     h(
       'div',

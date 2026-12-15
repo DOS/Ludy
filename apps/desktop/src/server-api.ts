@@ -429,8 +429,6 @@ export async function fetchAgendaPrep(fetchImpl: FetchLike, ludyUrl: string, tok
   }
 }
 
-export const agendaPrep = fetchAgendaPrep;
-
 export async function fetchLinkTargets(fetchImpl: FetchLike, ludyUrl: string, token: string): Promise<DesktopLinkTargets> {
   try {
     const response = await fetchImpl(`${ludyUrl}/api/rpc/meetings/linkTargets`, {

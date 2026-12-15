@@ -36478,6 +36478,7 @@ export const en = {
         link: 'Link a recorded meeting to an event in your calendar',
         list: "See today's meetings in your calendar",
         next: 'See the meetings starting soon in your calendar (the extension\'s "Starting soon" card)',
+        prep: 'Read pre-meeting prep summary for upcoming calendar meetings (prior decisions and open actions)',
         replace: "Refresh a member's meetings saved from their calendar (system)",
         set_read_events: 'Turn reading the names and times of meetings in your calendar on or off',
         suggest: 'See the calendar event that overlaps a meeting you recorded',

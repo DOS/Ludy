@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { buildHomeViewState } from '../src/capture/ui/home-model.ts';
 import { createHomeApplier } from '../src/capture/ui/home-ui.ts';
 import { buildPrepMeetingUrl } from '../src/notifications.ts';
-import { agendaPrep, fetchAgendaPrep, readAgendaPrep } from '../src/server-api.ts';
+import { fetchAgendaPrep, readAgendaPrep } from '../src/server-api.ts';
 import { describeTray, type ShellModel } from '../src/tray-model.ts';
 
 const TOKEN = `crx_${'a'.repeat(43)}`;
@@ -63,11 +63,10 @@ describe('desktop agendaPrep client and strict response parsing (#8914)', () => 
   });
 
   it('calls POST /api/rpc/meetings/agenda/prep with Bearer auth, redirect error, and fails gracefully', async () => {
-    expect(agendaPrep).toBe(fetchAgendaPrep);
     const seen: Array<{ url: string; init: RequestInit | undefined }> = [];
     const ok = await fetchAgendaPrep(
       async (url, init) => {
-        seen.push({ url, init });
+        seen.push({ url: String(url), init });
         return json(200, { json: { enabled: true, items: [SAMPLE_PREP_ITEM] } });
       },
       LUDY_URL,
