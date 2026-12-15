@@ -89,10 +89,17 @@ test('a contact lists the meetings linked to it that the reader may read, with t
 
   await test.step('a viewer of the org is shown no list of meetings at all', async () => {
     const viewerPage = await signInColleague(browser, slug, viewerEmail, 'viewer');
+    let listAsked = 0;
+    viewerPage.on('request', (r) => {
+      if (/by_?target/i.test(r.url())) listAsked += 1;
+    });
     try {
       const sheet = await sheetOf(viewerPage, an);
       await expect(sheet.getByTestId('contact-deals')).toBeVisible();
+      // The list is not drawn while the org is read, and not for a viewer afterwards: wait until the page is quiet, then check nothing was drawn and nothing was asked.
+      await viewerPage.waitForLoadState('networkidle');
       await expect(sheet.getByTestId('linked-meetings')).toHaveCount(0);
+      expect(listAsked).toBe(0);
     } finally {
       await viewerPage.close();
     }

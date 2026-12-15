@@ -91,6 +91,9 @@ test('the recorder writes and publishes the English version by hand with AI off,
   });
 
   await test.step('the recorder takes the version down: it is gone from the database and the switch with it', async () => {
+    // A fresh page: the status line of the card still holds the publish of the first step until the page is read again.
+    await page.reload();
+    await expect(publisher).toBeVisible();
     await publisher.getByRole('button', { name: 'Gỡ bản dịch: English' }).click();
     await expect(publisher).toContainText('Đã gỡ bản dịch.');
     await expect.poll(() => versionsOf(meeting)).toEqual([]);

@@ -22,5 +22,5 @@ export function docxParts(bytes: Buffer): Map<string, string> {
 export const docxParagraphs = (document: string): string[] =>
   document
     .split('</w:p>')
-    .map((paragraph) => [...paragraph.matchAll(/<w:t xml:space="preserve">([^<]*)<\/w:t>/gu)].map((m) => m[1] as string).join(''))
+    .map((paragraph) => [...paragraph.matchAll(/<w:t(?: [^>]*)?>([^<]*)<\/w:t>/gu)].map((m) => m[1] as string).join(''))
     .filter((line) => line !== '');

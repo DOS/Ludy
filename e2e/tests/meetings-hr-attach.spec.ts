@@ -56,6 +56,8 @@ test('the recorder sees the HR attach panel locked until the legal sign-off, wit
   await test.step('a meeting with nothing published has no panel for its recorder either', async () => {
     await page.goto(`/${slug}/meetings/${draftOnly}`);
     await expect(page.getByTestId('meeting-results')).toBeVisible();
+    // The panel waits for the answer about its links before it can show, so wait until the page is quiet before checking it is absent.
+    await page.waitForLoadState('networkidle');
     await expect(page.getByTestId('meeting-hr-attach-panel')).toHaveCount(0);
   });
 });
