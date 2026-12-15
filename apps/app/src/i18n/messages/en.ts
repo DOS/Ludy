@@ -37093,6 +37093,7 @@ export const en = {
         vy_suggest_source: 'Read task, thread, or portal context for a non-destructive Vy suggestion',
       },
       board: 'Read a project board and task list',
+      ai_meta: 'Check AI kill switch and monthly budget availability for Projects',
       board_snapshots: 'Read batched project board column and task summaries',
       capacity: {
         upsert: 'Set weekly task and hour capacity for a member',

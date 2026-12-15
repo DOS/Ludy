@@ -37097,6 +37097,7 @@ export const vi = {
         vy_suggest_source: 'Đọc ngữ cảnh công việc, trao đổi hoặc cổng khách hàng cho gợi ý @Vy',
       },
       board: 'Xem bảng và danh sách việc của dự án',
+      ai_meta: 'Kiểm tra công tắc dừng AI và ngân sách AI tháng cho Dự án',
       board_snapshots: 'Xem tóm tắt bảng và công việc của nhiều dự án',
       capacity: {
         upsert: 'Đặt định mức giờ và số việc hàng tuần cho thành viên',

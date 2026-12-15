@@ -780,7 +780,12 @@ export function projectScheduleAssistInstructions(locale: 'vi' | 'en'): string {
 export function projectScheduleAssistPrompt(input: ProjectScheduleAssistInput): string {
   const today = resolveToday(input.today);
   const deterministic = analyzeProjectScheduleRisks(input);
-  const openTasks = input.tasks.filter((t) => isOpenTaskStatus(t.status)).slice(0, MAX_PROMPT_TASKS);
+  const flaggedIds = new Set(deterministic.suggestions.map((s) => s.taskId));
+  const allOpenTasks = input.tasks.filter((t) => isOpenTaskStatus(t.status));
+  const openTasks = [
+    ...allOpenTasks.filter((t) => flaggedIds.has(t.id)),
+    ...allOpenTasks.filter((t) => !flaggedIds.has(t.id)),
+  ].slice(0, MAX_PROMPT_TASKS);
   const milestones = input.milestones.slice(0, MAX_PROMPT_MILESTONES);
   const seats = input.seats.slice(0, MAX_PROMPT_SEATS);
 

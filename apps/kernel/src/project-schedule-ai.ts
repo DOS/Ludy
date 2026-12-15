@@ -183,29 +183,36 @@ export async function runProjectScheduleAssist(
 ): Promise<ProjectScheduleAssistResult> {
   const board = await deps.runtime.query<ProjectBoard>(
     'projects.board',
-    { projectId: input.projectId, includeCancelled: false },
+    {
+      projectId: input.projectId,
+      status: ['todo', 'in_progress', 'waiting', 'in_review'],
+      includeCancelled: false,
+    },
     { actor, orgId },
   );
 
   const aiAllowed = board.project.canWrite;
   let aiStopped = false;
   let aiBudgetSpent = false;
+  let resolvedToday = input.today;
 
   if (aiAllowed && deps.ai.reader?.projectScheduleRiskAssist) {
-    const [killSwitch, meterStatus] = await Promise.all([
-      deps.runtime
-        .query<{ stopped: boolean }>('kernel.coworker.kill_switch.check', {}, { actor, orgId })
-        .catch(() => ({ stopped: true })),
-      deps.runtime
-        .query<{ state: string }>('kernel.ai.meter.status', { module: 'projects' }, { actor, orgId })
-        .catch(() => ({ state: 'stop' })),
-    ]);
-    aiStopped = killSwitch.stopped;
-    aiBudgetSpent = meterStatus.state === 'stop';
+    const meta = await deps.runtime
+      .query<{ todayVn: string; aiStopped: boolean; aiBudgetSpent: boolean }>(
+        'projects.ai_meta',
+        {},
+        { actor, orgId },
+      )
+      .catch(() => ({ todayVn: vietnamToday(), aiStopped: true, aiBudgetSpent: true }));
+    aiStopped = meta.aiStopped;
+    aiBudgetSpent = meta.aiBudgetSpent;
+    if (resolvedToday === undefined) {
+      resolvedToday = meta.todayVn;
+    }
   }
 
   return prepareProjectScheduleAssist(deps.ai, orgId, actor.userId, board, {
-    ...(input.today === undefined ? {} : { today: input.today }),
+    ...(resolvedToday === undefined ? {} : { today: resolvedToday }),
     locale: input.locale ?? 'vi',
     aiAllowed,
     aiStopped,

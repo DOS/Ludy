@@ -396,7 +396,59 @@ suite('projects wave 19C slice 4 @Vy schedule & deadline risk assist (#8918)', (
     );
     expect(recovered.source).toBe('ai');
 
-    // G) Zero DB mutations: every task's due date is strictly untouched
+    // G) Projects module kill switch stops AI spend and degrades cleanly to deterministic ai_off
+    const { killSwitchId } = await exec<{ killSwitchId: string; stoppedRuns: number }>(
+      ownerA.userId,
+      orgA.orgId,
+      'kernel.agent.kill_switch.engage',
+      { scope: 'module', target: 'projects', reason: 'Pause projects AI for test' },
+    );
+    const callsBeforeSwitch = modelCalls;
+    const killedResult = await runProjectScheduleAssist(
+      { runtime: rt, ai: projectScheduleAi(happyReader, new DraftBudget()) },
+      orgA.orgId,
+      asUser(memberA.userId),
+      { projectId, today: '2026-12-15', locale: 'vi' },
+    );
+    expect(modelCalls).toBe(callsBeforeSwitch);
+    expect(killedResult.source).toBe('deterministic');
+    expect(killedResult.fallbackReason).toBe('ai_off');
+    expect(killedResult.tainted).toBe(false);
+    await rt.execute(
+      'kernel.agent.kill_switch.release',
+      { id: killSwitchId },
+      { actor: asMfa(ownerA.userId), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+
+    // H) Archived project has canWrite=false -> deterministic fallback with zero AI calls
+    const { projectId: archivedProjectId } = await exec<{ projectId: string }>(
+      ownerA.userId,
+      orgA.orgId,
+      'projects.project.create',
+      { name: 'Dự án đã lưu trữ', visibility: 'org' },
+    );
+    await exec<{ projectId: string; taskId: string }>(ownerA.userId, orgA.orgId, 'projects.task.create', {
+      projectId: archivedProjectId,
+      title: 'Việc quá hạn trong dự án lưu trữ',
+      assigneePositionId: null,
+      priority: 'high',
+      due: '2026-12-10T05:00:00Z',
+    });
+    await exec(ownerA.userId, orgA.orgId, 'projects.project.archive', { projectId: archivedProjectId });
+    const callsBeforeArchive = modelCalls;
+    const archivedResult = await runProjectScheduleAssist(
+      { runtime: rt, ai: projectScheduleAi(happyReader, new DraftBudget()) },
+      orgA.orgId,
+      asUser(ownerA.userId),
+      { projectId: archivedProjectId, today: '2026-12-15', locale: 'vi' },
+    );
+    expect(modelCalls).toBe(callsBeforeArchive);
+    expect(archivedResult.source).toBe('deterministic');
+    expect(archivedResult.fallbackReason).toBe('ai_off');
+    expect(archivedResult.tainted).toBe(false);
+    expect(archivedResult.counts.overdue).toBe(1);
+
+    // I) Zero DB mutations: every task's due date is strictly untouched
     const boardAfter = await query<ProjectBoard>(ownerA.userId, orgA.orgId, 'projects.board', {
       projectId,
       includeCancelled: false,
