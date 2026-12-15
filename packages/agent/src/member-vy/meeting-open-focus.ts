@@ -114,6 +114,17 @@ const SLASH_DATE = /^\d{1,2}\/\d{1,2}(?:\/\d{2,4})?$/u;
 // What separates the words of a text: anything that is not a letter or a digit.
 const WORD_SPLIT = /[^\p{L}\p{N}]+/u;
 
+// Opening and closing marks of a word, taken off with two plain loops (no pattern: a run of marks costs one step each).
+const LEADING_MARKS = '("\'[';
+const TRAILING_MARKS = '.,;:!?)"\']';
+function trimPunctuation(word: string): string {
+  let start = 0;
+  let end = word.length;
+  while (start < end && LEADING_MARKS.includes(word.charAt(start))) start += 1;
+  while (end > start && TRAILING_MARKS.includes(word.charAt(end - 1))) end -= 1;
+  return word.slice(start, end);
+}
+
 /**
  * Whether a reason writes a link its row's facts do not hold. The sentence checks find a link written with a scheme, "www." or an "@"; the chat apps this text may be copied to (Zalo, Messenger) also turn a bare
  * domain into a link ("goo.gl/abc", "forms.gle/x", "abc.app", a markdown "[xem](abc.app/x)"). So a word that looks like a domain, or holds a slash (a date aside), or a markdown "](", is refused unless the
@@ -123,7 +134,7 @@ export function inventsLink(text: string, factText: string): boolean {
   const held = new Set(factText.split(/\s+/u).map((w) => w.toLowerCase()));
   if (text.includes('](') && !factText.includes('](')) return true;
   for (const raw of text.split(/\s+/u)) {
-    const word = raw.toLowerCase().replace(/^[("'[]+|[.,;:!?)"'\]]+$/gu, '');
+    const word = trimPunctuation(raw).toLowerCase();
     if (word === '' || held.has(word) || held.has(raw.toLowerCase())) continue;
     if (SLASH_DATE.test(word)) continue;
     if (word.includes('/') || DOMAIN_LIKE.test(word)) return true;
