@@ -56,20 +56,53 @@ describe('phonePiecesIn: service numbers and the forms of a number contactsIn do
     expect(repeatsContactDigits('liên hệ 345', pieces) || repeatsContactDigits('liên hệ 234', pieces) || repeatsContactDigits('liên hệ 123', pieces), source).toBe(true);
   });
 
+  it.each([
+    'Số của tôi là 0901 234 567, 15 phút nữa gọi lại',
+    'Liên hệ 0901 234 567 (12 bộ còn thiếu)',
+    'SĐT 0901 234 567; 20 người dự',
+    'Gọi 0901 234 567/12',
+    'o0901234567o',
+    'Gọi 0901 234 567\u200b15 phút',
+  ])('still reads the number when a figure or a letter follows it: %s', (source) => {
+    const pieces = phonePiecesIn([source]);
+    expect(pieces.has('234'), source).toBe(true);
+    expect(repeatsContactDigits('xác nhận 234', pieces), source).toBe(true);
+  });
+
+  it('does not take a plain amount that starts like a service number for one (the piece 000 would drop every line with .000)', () => {
+    for (const source of ['Tổng 19000000 đồng', 'Tổng 18000000', 'Gọi 1800 1000']) expect(phonePiecesIn([source]).has('000'), source).toBe(false);
+    expect(phonePiecesIn(['Tổng 19000000 đồng']).size).toBe(0);
+    const pieces = phonePiecesIn(['Tổng 19000000 đồng', 'Gọi 0900 000 123']);
+    expect(repeatsContactDigits('Chi 2.000 đ mỗi người', pieces)).toBe(false);
+    expect(pieces.has('123')).toBe(true);
+  });
+
   it('does not take a date, an amount or a count for a number', () => {
     for (const source of ['Họp ngày 05/12/2026 09:30', 'Tổng 1.250.000.000', 'Đếm 1 2 3 4 5 6 7 8 9', 'Mã (2026) 001 245']) expect(phonePiecesIn([source]).size, source).toBe(0);
   });
 });
 
-describe('a date in an answer line is not a piece of a number (the review of #9151)', () => {
-  it('keeps a line with a date whose year is also a run inside a phone number of the source', () => {
+describe('a date in an answer line can carry a piece of a number (the review of #9158)', () => {
+  it('drops a line with a date whose year is also a run inside a phone number of the source: the two cases cannot be told apart, so the line goes (fail closed)', () => {
     const pieces = phonePiecesIn(['Liên hệ 09 02 02 61 23']);
     expect(pieces.has('2026')).toBe(true);
-    for (const text of ['Họp ngày 12/12/2026', 'Hạn 5-3-2026', 'Chốt ngày 12/12/2026 lúc 9 giờ']) expect(repeatsContactDigits(text, pieces), text).toBe(false);
-    // The same run written without a date is still a piece.
-    expect(repeatsContactDigits('Chốt năm 2026', pieces)).toBe(true);
+    for (const text of ['Họp ngày 12/12/2026', 'Hạn 5-3-2026']) expect(repeatsContactDigits(text, pieces), text).toBe(true);
     const out = checkCatchUp(JSON.stringify({ lines: [{ text: 'Họp ngày 12/12/2026', cite: { kind: 'decision', index: 1 } }] }), { summary: 'Liên hệ 09 02 02 61 23', decisions: ['Họp ngày 12/12/2026'], items: [] });
-    expect(out.lines).toHaveLength(1);
+    expect(out.lines).toHaveLength(0);
+    // A date with no digits in common with a number of the source stays.
+    const kept = checkCatchUp(JSON.stringify({ lines: [{ text: 'Họp ngày 12/12/2027', cite: { kind: 'decision', index: 1 } }] }), { summary: 'Liên hệ 09 02 02 61 23', decisions: ['Họp ngày 12/12/2027'], items: [] });
+    expect(kept.lines).toHaveLength(1);
+  });
+
+  it('does not let a date carry the end of a number over two lines (the number is 0905 122 026, the second line a date)', () => {
+    const pieces = phonePiecesIn(['Gọi 0905 122 026 ngày 05/12/2026']);
+    expect(digitRunsHeld(['Gọi 09', 'hẹn 05/12/2026'], pieces)).toEqual([true, true]);
+    const out = checkCatchUp(JSON.stringify({ lines: [
+      { text: 'Gọi 09', cite: { kind: 'decision', index: 1 } },
+      { text: 'hẹn 05/12/2026', cite: { kind: 'decision', index: 1 } },
+      { text: 'Chốt 20 bộ', cite: { kind: 'decision', index: 1 } },
+    ] }), { decisions: ['Gọi 0905 122 026 ngày 05/12/2026, chốt 20 bộ'], items: [] });
+    expect(out.lines.map((line) => line.text)).toEqual(['Chốt 20 bộ']);
   });
 });
 
@@ -81,6 +114,15 @@ describe('linesHeldByJoin: a number split beside a line that holds a bare domain
     expect(linesHeldByJoin(lines, hasShownContact, without)).toEqual([true, true]);
     // Without the way to read the line without its domain, the line is left out of every join, as before.
     expect(linesHeldByJoin(lines, hasShownContact)).toEqual([false, false]);
+  });
+
+  it('holds every line the pass without the rewrite holds (the rewrite can change which lines pair up)', () => {
+    const lines = ['Xem acme.vn gọi 0901 23', '4 567', '12', '345'];
+    const plain = linesHeldByJoin(lines, hasShownContact);
+    const both = linesHeldByJoin(lines, hasShownContact, without);
+    plain.forEach((value, index) => {
+      if (value) expect(both[index], `line ${index}`).toBe(true);
+    });
   });
 
   it('still leaves a line that holds a contact apart from its domain alone, and lines with nothing to do with it', () => {
@@ -129,6 +171,28 @@ describe('the three checks drop a number split in small groups, a service number
     const out = checkCommitments(JSON.stringify({ speakers: [{ label: 'Lan', lines }] }), segments);
     expect(out.speakers[0]?.lines.map((line) => line.text)).toEqual(['Gửi báo giá cho khách']);
     expect(out.dropped).toBe(3);
+  });
+
+  it('open points: a piece of a number written with slashes and followed by a figure (dev read no number there, so the line passed)', () => {
+    const segments = [{ startSeconds: 65, endSeconds: 80, speakerLabel: 'Lan', text: 'Số của tôi là 0912/345/678, 15 phút nữa gọi lại cho khách' }];
+    const raw = JSON.stringify({ points: [
+      { kind: 'question', text: 'Ai nhớ số 345', second: 65 },
+      { kind: 'question', text: 'Ai gọi lại cho khách', second: 65 },
+    ] });
+    const out = checkOpenPoints(raw, segments);
+    expect(out.questions.map((line) => line.text)).toEqual(['Ai gọi lại cho khách']);
+    expect(out.dropped).toBe(1);
+  });
+
+  it('commitments: a piece of a number in brackets followed by a figure after a semicolon (dev read no number there)', () => {
+    const segments = [{ startSeconds: 65, endSeconds: 80, speakerLabel: 'Lan', text: 'Số của tôi là (090) 123 4567; 20 người dự, tôi sẽ gửi báo giá' }];
+    const lines = [
+      { kind: 'commitment', text: 'Gửi báo giá, nhớ 4567', second: 65 },
+      { kind: 'commitment', text: 'Gửi báo giá cho khách', second: 65 },
+    ];
+    const out = checkCommitments(JSON.stringify({ speakers: [{ label: 'Lan', lines }] }), segments);
+    expect(out.speakers[0]?.lines.map((line) => line.text)).toEqual(['Gửi báo giá cho khách']);
+    expect(out.dropped).toBe(1);
   });
 
   it('keeps ordinary lines next to a source with a number, and lines of a source without one', () => {

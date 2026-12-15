@@ -37,8 +37,18 @@ const HELD_AND_READ: Array<[string, string]> = [
   ['Gọi O9O1 234 567', '234'],
 ];
 
+// What can follow a number in a sentence: a small figure after a comma, in brackets, after a slash or after a semicolon (the review of #9158: the joined reading made a run of twelve digits of "0901 234 567, 15").
+const AFTER = [', 15 phút nữa gọi lại', ' (12 bộ còn thiếu)', '/12', ';20 người dự'];
+const WITH_FIGURE_AFTER: Array<[string, string]> = HELD_AND_READ.flatMap(([source, piece]) => AFTER.map((after): [string, string] => [`${source}${after}`, piece]));
+
 describe('the agent reads a phone number as the shared contact rule does', () => {
   it.each(HELD_AND_READ)('reads %s', (source, piece) => {
+    const pieces = phonePiecesIn([source]);
+    expect(pieces.size, source).toBeGreaterThan(0);
+    expect(repeatsContactDigits(`xác nhận ${piece}`, pieces), source).toBe(true);
+  });
+
+  it.each(WITH_FIGURE_AFTER)('reads %s', (source, piece) => {
     const pieces = phonePiecesIn([source]);
     expect(pieces.size, source).toBeGreaterThan(0);
     expect(repeatsContactDigits(`xác nhận ${piece}`, pieces), source).toBe(true);
