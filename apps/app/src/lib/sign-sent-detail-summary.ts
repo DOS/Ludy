@@ -268,7 +268,7 @@ export function buildSentVyNudge(input: {
   canExtendExpiry: boolean;
   locale: 'vi' | 'en';
 }): SignSentVyNudge {
-  const isConfidential = isConfidentialSignSourceKind(input.sourceKind);
+  const isConfidential = isConfidentialSignSourceKind(input.sourceKind ?? '');
   const title = input.envelopeTitle.trim();
 
   if (input.status === 'completed') {

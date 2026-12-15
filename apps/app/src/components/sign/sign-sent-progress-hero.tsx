@@ -248,7 +248,7 @@ export function SignSentProgressHero({
     const copied = await copyTextToClipboard(nudge.copyText);
     if (copied && scopeKeyRef.current === actionScope) {
       setVyCopied(true);
-      setAnnouncement(t('announceVyCopied', { gm: COWORKER_ROSTER.gm }));
+      setAnnouncement(t('announceVyCopied', { name: COWORKER_ROSTER.gm }));
     }
   };
 
@@ -465,7 +465,7 @@ export function SignSentProgressHero({
           >
             <div className="flex min-w-0 flex-1 items-center gap-2">
               <Badge variant="secondary" className="shrink-0 text-xs">
-                {t('vyBadge', { gm: COWORKER_ROSTER.gm })}
+                {t('vyBadge', { name: COWORKER_ROSTER.gm })}
               </Badge>
               <span className="min-w-0 text-foreground">{nudgeText}</span>
             </div>
