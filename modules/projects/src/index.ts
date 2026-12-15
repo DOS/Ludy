@@ -12,6 +12,7 @@ import {
   projectUnassignedTasks,
 } from './projects.ts';
 import { projectsToday } from './today.ts';
+import { projectEmbedQueries, projectEmbedsResolve } from './embeds.ts';
 import {
   projectsPortfolioExecutiveBriefInputs,
   projectsPortfolioOverview,
@@ -671,6 +672,7 @@ export {
   projectUnassignedTasks,
   projectUpdate,
 } from './projects.ts';
+export { projectEmbedsResolve };
 
 export const projectsCommands: CommandDef<unknown, unknown>[] = [
   ...baseProjectsCommands,
@@ -731,6 +733,7 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   projectBoard,
   projectUnassignedTasks,
   projectTaskProjects,
+  ...projectEmbedQueries,
   projectsToday,
   projectsPortfolioExecutiveBriefInputs,
   projectsPortfolioOverview,

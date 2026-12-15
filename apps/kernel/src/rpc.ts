@@ -3979,6 +3979,7 @@ export function createRpcHandler(
     notes: {
       list: os.notes.list.handler(notesQuery('notes.note.list')),
       get: os.notes.get.handler(notesQuery('notes.note.get')),
+      resolveEmbeds: os.notes.resolveEmbeds.handler(notesQuery('notes.embeds.resolve')),
       backlinks: os.notes.backlinks.handler(notesQuery('notes.note.backlinks')),
       outgoingLinks: os.notes.outgoingLinks.handler(notesQuery('notes.note.outgoing_links')),
       search: os.notes.search.handler(notesQuery('notes.note.search')),
