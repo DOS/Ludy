@@ -120,14 +120,34 @@ function opensSentence(read: string): boolean {
 export function factsHeldBack(texts: readonly string[], hold: FactHold = {}, options: FactHoldOptions = {}): boolean[] {
   // The floor: the guard as it was before the trimmed joins (#9138), so that a fact it held is never released. Then the same rules with the facts read without the characters at their ends, where a fact held by a join
   // stays a neighbour of the facts on its other side (a fact held by a join with one neighbour must still pair with the other: holding more must not release a different fact). The result holds what either holds.
-  const floor = heldBackWith(texts, hold, options, false);
-  const wider = heldBackWith(texts, hold, options, true);
+  const cache = new Map<string, boolean>();
+  const floor = heldBackWith(texts, hold, options, false, cache);
+  const wider = heldBackWith(texts, hold, options, true, cache);
   return floor.map((value, index) => value || (wider[index] as boolean));
 }
 
 // One run of the rules. `widened`: the glued joins are read from the facts without their edges, and a fact held only by a join (a pair or a triple) stays in the list of neighbours for the passes after it.
-function heldBackWith(texts: readonly string[], hold: FactHold, options: FactHoldOptions, widened: boolean): boolean[] {
+function heldBackWith(texts: readonly string[], hold: FactHold, options: FactHoldOptions, widened: boolean, cache: Map<string, boolean>): boolean[] {
   const link = hold.holdsLink;
+  // A join is read in every pass and in both runs: what the rule says of a text is worked out once (the cache is the caller's, shared by the two runs).
+  const contact = (value: string): boolean => {
+    let found = cache.get(`c${value}`);
+    if (found === undefined) {
+      found = holdsContact(value);
+      cache.set(`c${value}`, found);
+    }
+    return found;
+  };
+  // The caller's bare-link check, on the whole flat text of a join (read once for each distinct join).
+  const linkOf = (value: string): boolean => {
+    if (link === undefined) return false;
+    let found = cache.get(`l${value}`);
+    if (found === undefined) {
+      found = link(wholeOf(value));
+      cache.set(`l${value}`, found);
+    }
+    return found;
+  };
   const shown = options.shown ?? ((value: string): string => factFlat(value));
   // The form of each fact that is sent, flat and in NFKC.
   const reads = texts.map((text) => shown(text).normalize('NFKC'));
@@ -161,7 +181,7 @@ function heldBackWith(texts: readonly string[], hold: FactHold, options: FactHol
       // For the link check a fact that opens like a sentence is not glued onto the one before it ("cao." and "Khách" are not "cao.Khách"); a tail such as "vn/gia" or "Vn/gia" is.
       const linkGlued = edged.reduce((joined, part, at) => (at === 0 || opensSentence(wholeOf(part)) ? `${joined} ${part}` : `${joined}${part}`), '');
       // A join is read whole: each part is sent whole, so the cut of the shown form does not apply to it.
-      return holdsContact(spaced) || holdsContact(glued) || (link !== undefined && (link(wholeOf(spaced)) || link(wholeOf(linkGlued))));
+      return contact(spaced) || contact(glued) || (link !== undefined && (linkOf(spaced) || linkOf(linkGlued)));
     };
     const pairs: number[] = [];
     for (let i = 0; i + 1 < live.length; i += 1) if (together(i, i + 1)) pairs.push(i);
@@ -238,7 +258,7 @@ function heldBackWith(texts: readonly string[], hold: FactHold, options: FactHol
     for (const list of members.values()) {
       if (list.length < 2) continue;
       const parts = list.map((index) => texts[index] as string);
-      if (holdsContact(parts.join('')) || holdsContact(parts.join(' ')) || (link !== undefined && link(wholeOf(parts.join(' '))))) for (const index of list) held[index] = true;
+      if (contact(parts.join('')) || contact(parts.join(' ')) || (link !== undefined && linkOf(parts.join(' ')))) for (const index of list) held[index] = true;
     }
   }
   return held;
