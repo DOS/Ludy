@@ -36,6 +36,28 @@ export function hasInvalidUtmInputs(values: EmailUtmDraftValues): boolean {
   });
 }
 
+export function buildUtmSavePayload(values: EmailUtmDraftValues): {
+  utmEnabled: boolean;
+  utmSource: string | null;
+  utmMedium: string | null;
+  utmCampaign: string | null;
+  utmContent: string | null;
+} {
+  const clean = (raw: string): string | null => {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    if (!values.utmEnabled && !isValidUtmParam(trimmed)) return null;
+    return trimmed;
+  };
+  return {
+    utmEnabled: values.utmEnabled,
+    utmSource: clean(values.utmSource),
+    utmMedium: clean(values.utmMedium),
+    utmCampaign: clean(values.utmCampaign),
+    utmContent: clean(values.utmContent),
+  };
+}
+
 function resolveSampleBaseUrl(candidate?: string): string {
   if (!candidate) return DEFAULT_UTM_SAMPLE_URL;
   const trimmed = candidate.trim();

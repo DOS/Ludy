@@ -6,7 +6,7 @@ import { type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { describe, expect, it } from 'vitest';
-import { EmailUtmDetailBadge, EmailUtmSection, hasInvalidUtmInputs } from '../src/components/email-utm-section.tsx';
+import { EmailUtmDetailBadge, EmailUtmSection, buildUtmSavePayload, hasInvalidUtmInputs } from '../src/components/email-utm-section.tsx';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { I18nProvider } from '../src/i18n/provider.tsx';
@@ -119,6 +119,21 @@ describe('EmailUtmSection & EmailUtmDetailBadge UI (#8945)', () => {
         utmContent: '',
       }),
     ).toBe(true);
+    expect(
+      buildUtmSavePayload({
+        utmEnabled: false,
+        utmSource: 'bad value!',
+        utmMedium: 'email',
+        utmCampaign: '',
+        utmContent: 'hero_cta',
+      }),
+    ).toEqual({
+      utmEnabled: false,
+      utmSource: null,
+      utmMedium: 'email',
+      utmCampaign: null,
+      utmContent: 'hero_cta',
+    });
   });
 
   it('hides inputs when utmEnabled is false and renders detail badges in VI and EN', () => {

@@ -42,7 +42,7 @@ import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, Tabl
 import { Textarea } from '@ludy/ui/components/textarea';
 import { AiActionButton } from './ai-action-button.tsx';
 import { EmailLintChecklist } from './email-lint-checklist.tsx';
-import { EmailUtmDetailBadge, EmailUtmSection, hasInvalidUtmInputs } from './email-utm-section.tsx';
+import { EmailUtmDetailBadge, EmailUtmSection, buildUtmSavePayload, hasInvalidUtmInputs } from './email-utm-section.tsx';
 import { CardSkeleton, Empty, ErrorText, Field } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -454,13 +454,7 @@ export function EmailSequencesPanel({
         blocks: cleanedBlocks.length > 0 ? cleanedBlocks : [{ type: 'text', text: s.subject.trim() }],
       };
     });
-    const utmPayload = {
-      utmEnabled,
-      utmSource: utmSource.trim() || null,
-      utmMedium: utmMedium.trim() || null,
-      utmCampaign: utmCampaign.trim() || null,
-      utmContent: utmContent.trim() || null,
-    };
+    const utmPayload = buildUtmSavePayload({ utmEnabled, utmSource, utmMedium, utmCampaign, utmContent });
     if (editingId) {
       updateMutation.mutate({
         id: editingId,

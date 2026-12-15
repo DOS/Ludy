@@ -38,7 +38,7 @@ import { Textarea } from '@ludy/ui/components/textarea';
 import { AiActionButton } from './ai-action-button.tsx';
 import { ConfirmDialog } from './confirm-dialog.tsx';
 import { EmailLintChecklist } from './email-lint-checklist.tsx';
-import { EmailUtmDetailBadge, EmailUtmSection, hasInvalidUtmInputs } from './email-utm-section.tsx';
+import { EmailUtmDetailBadge, EmailUtmSection, buildUtmSavePayload, hasInvalidUtmInputs } from './email-utm-section.tsx';
 import { CoworkerAttribution, ProposalSurface } from './proposal-surface.tsx';
 import { CardSkeleton, Empty, ErrorText, Field } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -588,11 +588,7 @@ export function EmailCampaignsPanel({
             abWaitHours: null,
             abWinnerMetric: null,
           }),
-      utmEnabled,
-      utmSource: utmSource.trim() || null,
-      utmMedium: utmMedium.trim() || null,
-      utmCampaign: utmCampaign.trim() || null,
-      utmContent: utmContent.trim() || null,
+      ...buildUtmSavePayload({ utmEnabled, utmSource, utmMedium, utmCampaign, utmContent }),
       idempotencyKey: crypto.randomUUID(),
     };
     if (editingId) {

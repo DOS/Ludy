@@ -164,7 +164,7 @@ describe('appendUtmParams URL merging & strict skipping (#8945)', () => {
 
   it('strictly skips mailto:, tel:, #, relative paths, schemeless URLs, credentials, /-/u/ unsubscribe, and /-/c/ click URLs', () => {
     const skipped = [
-      'mailto:support@shop.vn',
+      'mailto:support@example.com',
       'tel:+84901234567',
       'sms:+84901234567',
       'javascript:alert(1)',
