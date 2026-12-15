@@ -426,7 +426,7 @@ async function assertRunScopeAccess(ctx: QueryContext, legalEntityId: string): P
   }
 }
 
-interface PayrollVarianceCoreResult {
+export interface PayrollVarianceCoreResult {
   targetRun: HrPayrollVarianceRunMeta;
   baselineRun: HrPayrollVarianceBaselineMeta | null;
   availableBaselines: HrPayrollVarianceAvailableBaseline[];
@@ -436,7 +436,7 @@ interface PayrollVarianceCoreResult {
   allRows: HrPayrollVarianceRow[];
 }
 
-async function computePayrollVarianceCore(
+export async function computePayrollVarianceCore(
   ctx: QueryContext,
   input: { runId: string; baselineRunId?: string | undefined; includeNames: boolean },
 ): Promise<PayrollVarianceCoreResult> {

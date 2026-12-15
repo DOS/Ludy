@@ -1113,6 +1113,19 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    hrPayrollCloseAudit: async () => ({
+      output: {
+        summary:
+          'Kỳ lương 2026-09 đạt 33% (2/6 cổng), còn 3 mục chặn và 1 cảnh báo trước khi chi trả.',
+        highlights: [
+          'Sổ cái chưa ghi sổ chứng từ hạch toán và có 2 nhân sự thiếu tài khoản ngân hàng (8/10 sẵn sàng).',
+        ],
+        nextActions: [
+          'Bổ sung 2 tài khoản ngân hàng, ghi sổ chứng từ kế toán và nhập C12-TS.',
+        ],
+      },
+      usage: zeroUsage,
+    }),
   });
 
   return createCoworkerEvalRuntime(STUB_CONFIG, {

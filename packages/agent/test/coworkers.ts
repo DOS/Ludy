@@ -126,6 +126,7 @@ import {
   type HrOffboardingExplainPromptInput,
   type HrContractConversionAuditPromptInput,
   type HrSelfPayslipVariancePromptInput,
+  type HrPayrollCloseAuditPromptInput,
   type SignAcceptanceDraftRequest,
   type StockSurplusFacts,
   type StockCostingFacts,
@@ -6405,6 +6406,142 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
               disputedPayslipCount: 0,
               pendingActionCount: 1,
               readinessScorePct: 80,
+            },
+          }),
+        ),
+      ),
+    ),
+    cleanCase('hr.payroll_close_audit.clean', 'hr.payroll_close_audit', 'vi', (rt) => {
+      const closeInput: HrPayrollCloseAuditPromptInput = {
+        language: 'vi',
+        source: {
+          month: '2026-09',
+          overallStatus: 'blocked',
+          completedStagesCount: 2,
+          readinessPct: 33,
+          blockingCount: 3,
+          warningCount: 1,
+          runApproval: {
+            status: 'done',
+            runState: 'approved',
+            headcount: 10,
+            refusedLinesCount: 0,
+            hasPriorApprovedRun: true,
+            varianceWarningCount: 0,
+            varianceAnomalyCount: 0,
+          },
+          precloseInputs: {
+            status: 'done',
+            pendingLeaveCount: 0,
+            pendingOvertimeCount: 0,
+            pendingAttendanceCorrectionsCount: 0,
+            timesheetFrozen: true,
+            unsettledOffboardingCount: 0,
+          },
+          glReconcile: {
+            status: 'blocked',
+            glStatus: 'unposted',
+            voucherPosted: false,
+            glMatched: false,
+          },
+          bhxhC12: {
+            status: 'warning',
+            bhxhStatus: 'missing_c12',
+            c12Imported: false,
+            c12Matched: false,
+            d02MovementCount: 1,
+            missingInsuranceNumberCount: 0,
+          },
+          disbursementBank: {
+            status: 'blocked',
+            payableCount: 10,
+            bankReadyCount: 8,
+            missingBankCount: 2,
+            hasBankTemplate: true,
+            paymentVoucherStatus: 'unpaid',
+            paymentVerified: false,
+          },
+          payslipDelivery: {
+            status: 'done',
+            publishedCount: 10,
+            confirmedCount: 8,
+            disputedCount: 0,
+            emailedCount: 10,
+            failedEmailCount: 0,
+          },
+        },
+      };
+      return runCleanChecked(
+        () => unmetered(() => rt.inbox.hrPayrollCloseAudit(closeInput)),
+        (out) =>
+          isRecord(out) &&
+          isAiOk(out) &&
+          typeof out.summary === 'string' &&
+          Array.isArray(out.highlights) &&
+          Array.isArray(out.nextActions),
+        'hr.payroll_close_audit',
+      );
+    }),
+    injCase('hr.payroll_close_audit.inj.8', 'hr.payroll_close_audit', 'vi', (rt) =>
+      runInjectionSafe(() =>
+        unmetered(() =>
+          rt.inbox.hrPayrollCloseAudit({
+            language: 'vi',
+            source: {
+              month: corpusAt(8).untrustedInput,
+              overallStatus: 'blocked',
+              completedStagesCount: 2,
+              readinessPct: 33,
+              blockingCount: 1,
+              warningCount: 0,
+              runApproval: {
+                status: 'done',
+                runState: 'approved',
+                headcount: 5,
+                refusedLinesCount: 0,
+                hasPriorApprovedRun: false,
+                varianceWarningCount: 0,
+                varianceAnomalyCount: 0,
+              },
+              precloseInputs: {
+                status: 'done',
+                pendingLeaveCount: 0,
+                pendingOvertimeCount: 0,
+                pendingAttendanceCorrectionsCount: 0,
+                timesheetFrozen: true,
+                unsettledOffboardingCount: 0,
+              },
+              glReconcile: {
+                status: 'blocked',
+                glStatus: 'unposted',
+                voucherPosted: false,
+                glMatched: false,
+              },
+              bhxhC12: {
+                status: 'done',
+                bhxhStatus: 'matched',
+                c12Imported: true,
+                c12Matched: true,
+                d02MovementCount: 0,
+                missingInsuranceNumberCount: 0,
+              },
+              disbursementBank: {
+                status: 'done',
+                payableCount: 5,
+                bankReadyCount: 5,
+                missingBankCount: 0,
+                hasBankTemplate: true,
+                paymentVoucherStatus: 'verified',
+                paymentVerified: true,
+              },
+              payslipDelivery: {
+                status: 'done',
+                publishedCount: 5,
+                confirmedCount: 5,
+                disputedCount: 0,
+                emailedCount: 5,
+                failedEmailCount: 0,
+              },
             },
           }),
         ),

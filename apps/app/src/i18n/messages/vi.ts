@@ -23844,6 +23844,7 @@ export const vi = {
       hr_offboarding_blocker_explain: '{finance} tóm tắt mục chặn quyết toán nghỉ việc, 03/TNCN và D02-LT từ số liệu tổng hợp (không gửi PII)',
       hr_contract_conversion_audit: '{finance} kiểm tra tuân thủ Điều 20/25 chuyển đổi hợp đồng và thử việc từ số liệu tổng hợp (không gửi PII)',
       hr_self_payslip_variance_explain: '{finance} giải thích biến động phiếu lương theo tháng từ phần trăm và mã nguyên nhân (không gửi PII hay số tiền VND)',
+      hr_payroll_close_audit: '{finance} rà soát cổng chốt lương và kiểm tra sẵn sàng trước chi trả theo tháng từ trạng thái tổng hợp (không gửi PII hay số tiền VND)',
       today_brief: 'Bản tin hằng ngày của Vy trên Tổng quan',
       today_weekly: 'Mục "Tuần này" của Vy trên Tổng quan',
       kernel_coworker_chat: 'Trò chuyện với cộng sự AI qua cổng agent bên ngoài',
@@ -36221,6 +36222,11 @@ export const vi = {
         gl_reconcile: {
           ai_audit: 'Ghi nhận một lần Ly giải trình đối chiếu bảng lương và sổ cái (chỉ lưu kỳ và trạng thái, không lưu PII)',
           read: 'Đối chiếu số liệu bảng lương đã chốt với sổ cái (334, 338x, 3335, 141) và thuế TNCN 05/KK-TNCN',
+        },
+        close_hub: {
+          ai_audit: 'Ghi nhận một lần rà soát cổng chốt lương và chi trả theo tháng (chỉ lưu kỳ và trạng thái tổng hợp, không lưu PII)',
+          ai_status: 'Kiểm tra trạng thái AI và ngân sách cho trung tâm chốt lương theo tháng',
+          read: 'Tổng hợp 6 cổng kiểm tra chốt lương theo tháng và mức sẵn sàng chi trả (không mở dữ liệu cá nhân)',
         },
         declaration: {
           export: 'Ghi nhận một lần tải bảng kê khai báo (chỉ số lượng, không có tên hay số tiền)',
