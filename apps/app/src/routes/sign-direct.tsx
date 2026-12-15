@@ -259,6 +259,7 @@ export function SignDirectOtpCard({
   onVerifyOtp,
 }: SignDirectOtpCardProps) {
   const t = useTranslations('sign.direct');
+  const tBulkPublic = useTranslations('sign.bulkPublicV2');
   const emailValid = SIMPLE_EMAIL_PATTERN.test(email.trim());
   const ctaBrand = getBrandedCtaAttributes(viewState.branding);
 
@@ -278,6 +279,25 @@ export function SignDirectOtpCard({
         </div>
         <CardTitle className="text-lg leading-snug">{viewState.title}</CardTitle>
         <CardDescription>{t('otpHint')}</CardDescription>
+        <p
+          className="inline-flex items-center gap-1.5 text-xs text-muted-foreground"
+          data-testid="sign-public-trust-badge"
+        >
+          <svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.75"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            className="size-3.5 shrink-0 text-primary"
+            aria-hidden="true"
+          >
+            <path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" />
+            <path d="m9 12 2 2 4-4" />
+          </svg>
+          <span>{tBulkPublic('publicTrustBadge')}</span>
+        </p>
       </CardHeader>
       <CardContent className="space-y-4">
         {otpSent && !otpError ? (
@@ -395,6 +415,7 @@ export function SignDirectReadyView({
   onStart,
 }: SignDirectReadyViewProps) {
   const t = useTranslations('sign.direct');
+  const tBulkPublic = useTranslations('sign.bulkPublicV2');
   const isApprover = viewState.signerRole === 'approver';
   const emailLocked = Boolean(viewState.otpVerified && viewState.verifiedEmail);
   const mergeVars = viewState.mergeVariables ?? [];
@@ -440,6 +461,25 @@ export function SignDirectReadyView({
           </div>
           <CardTitle className="text-xl leading-snug">{viewState.title}</CardTitle>
           {viewState.description ? <CardDescription>{viewState.description}</CardDescription> : null}
+          <p
+            className="inline-flex items-center gap-1.5 text-xs text-muted-foreground"
+            data-testid="sign-public-trust-badge"
+          >
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.75"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              className="size-3.5 shrink-0 text-primary"
+              aria-hidden="true"
+            >
+              <path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" />
+              <path d="m9 12 2 2 4-4" />
+            </svg>
+            <span>{tBulkPublic('publicTrustBadge')}</span>
+          </p>
         </CardHeader>
         {viewState.message ? (
           <CardContent className="pt-0">
