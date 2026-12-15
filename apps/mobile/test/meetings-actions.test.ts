@@ -2,9 +2,11 @@
 import { describe, expect, it } from 'vitest';
 import type { LudyClient } from '@ludy/client';
 import {
+  acceptCleanMeetingActionItems,
   acceptMeetingActionItem,
   listMeetings,
   loadMeetingDetail,
+  loadMeetingLinkTargets,
 } from '../src/screens/meetings/actions.ts';
 import type {
   MeetingActionItem,
@@ -317,5 +319,179 @@ describe('acceptMeetingActionItem action executor', () => {
     );
     expect(authRes).toEqual({ ok: false, reason: 'auth' });
     expect(reportedKernelError).toBe(true);
+  });
+});
+
+describe('loadMeetingLinkTargets action executor', () => {
+  it('returns bounded valid targets and degrades silently when offline or unavailable', async () => {
+    const projectId = '00000000-0000-4000-8000-000000000601';
+    const partyId = '00000000-0000-4000-8000-000000000602';
+    const client = {
+      meetings: {
+        linkTargets: async () => ({
+          projects: [
+            { id: projectId, name: '  Dự án A  ' },
+            { id: 'bad-id', name: 'Bad' },
+          ],
+          parties: [{ id: partyId, name: 'Khách hàng B' }],
+        }),
+      },
+    } as unknown as LudyClient;
+
+    expect(await loadMeetingLinkTargets({ client, isOffline: true })).toEqual({ projects: [], parties: [] });
+    expect(await loadMeetingLinkTargets({ client })).toEqual({
+      projects: [{ id: projectId, name: 'Dự án A' }],
+      parties: [{ id: partyId, name: 'Khách hàng B' }],
+    });
+
+    const failingClient = {
+      meetings: {
+        linkTargets: async () => {
+          throw Object.assign(new Error('Forbidden'), { code: 'FORBIDDEN', status: 403 });
+        },
+      },
+    } as unknown as LudyClient;
+    expect(await loadMeetingLinkTargets({ client: failingClient })).toEqual({ projects: [], parties: [] });
+
+    let authReported = false;
+    const unauthClient = {
+      meetings: {
+        linkTargets: async () => {
+          throw Object.assign(new Error('Unauthorized'), { code: 'UNAUTHORIZED', status: 401 });
+        },
+      },
+    } as unknown as LudyClient;
+    expect(
+      await loadMeetingLinkTargets({
+        client: unauthClient,
+        onKernelError: () => {
+          authReported = true;
+        },
+      }),
+    ).toEqual({ projects: [], parties: [] });
+    expect(authReported).toBe(true);
+  });
+});
+
+describe('acceptCleanMeetingActionItems action executor', () => {
+  it('uses meetings.actionItems.acceptClean when permitted and guards viewer, offline, and unconfirmed calls', async () => {
+    const acceptCleanCalls: unknown[] = [];
+    const client = {
+      meetings: {
+        actionItems: {
+          acceptClean: async (input: unknown) => {
+            acceptCleanCalls.push(input);
+            return { meetingId: MEETING_ID, accepted: 1, taskIds: [TASK_ID] };
+          },
+          accept: async () => ({ itemId: ITEM_ID, taskId: TASK_ID }),
+        },
+      },
+    } as unknown as LudyClient;
+
+    const cleanItem = fakeItem();
+    const dirtyItem = fakeItem({ id: '00000000-0000-4000-8000-000000000202', clean: false });
+
+    expect(
+      await acceptCleanMeetingActionItems(
+        { client, isOffline: true },
+        { meetingId: MEETING_ID, items: [cleanItem], role: 'member', confirmed: true },
+      ),
+    ).toEqual({ ok: false, reason: 'offline' });
+
+    expect(
+      await acceptCleanMeetingActionItems(
+        { client },
+        { meetingId: MEETING_ID, items: [cleanItem], role: 'viewer', confirmed: true },
+      ),
+    ).toEqual({ ok: false, reason: 'viewer' });
+
+    expect(
+      await acceptCleanMeetingActionItems(
+        { client },
+        { meetingId: MEETING_ID, items: [cleanItem], role: 'member', confirmed: false },
+      ),
+    ).toEqual({ ok: false, reason: 'invalid-input' });
+
+    expect(
+      await acceptCleanMeetingActionItems(
+        { client },
+        { meetingId: MEETING_ID, items: [dirtyItem], role: 'member', confirmed: true },
+      ),
+    ).toEqual({ ok: false, reason: 'no-clean-items', code: 'NO_CLEAN_ITEMS' });
+
+    expect(acceptCleanCalls).toHaveLength(0);
+
+    const res = await acceptCleanMeetingActionItems(
+      { client },
+      { meetingId: MEETING_ID, items: [cleanItem, dirtyItem], role: 'member', confirmed: true },
+    );
+    expect(res).toEqual({
+      ok: true,
+      value: {
+        accepted: 1,
+        taskIds: [TASK_ID],
+        skippedCount: 0,
+        failed: [],
+        usedFallback: false,
+      },
+    });
+    expect(acceptCleanCalls).toEqual([{ meetingId: MEETING_ID, confirmed: true }]);
+  });
+
+  it('falls back to bounded sequential accept with per-item failure reporting when acceptClean is absent or returns 404 NOT_FOUND', async () => {
+    const item2 = fakeItem({ id: '00000000-0000-4000-8000-000000000202', title: 'Mục bị thay đổi' });
+    const client = {
+      meetings: {
+        actionItems: {
+          accept: async (input: { itemId: string }) => {
+            if (input.itemId === item2.id) {
+              throw Object.assign(new Error('stale'), { code: 'DRAFT_STALE', status: 409 });
+            }
+            return { itemId: input.itemId, taskId: TASK_ID };
+          },
+        },
+      },
+    } as unknown as LudyClient;
+
+    const res = await acceptCleanMeetingActionItems(
+      { client },
+      { meetingId: MEETING_ID, items: [fakeItem(), item2], role: 'member', confirmed: true },
+    );
+    expect(res).toEqual({
+      ok: true,
+      value: {
+        accepted: 1,
+        taskIds: [TASK_ID],
+        skippedCount: 0,
+        failed: [{ itemId: item2.id, title: 'Mục bị thay đổi', reason: 'stale' }],
+        usedFallback: true,
+      },
+    });
+
+    const oldServerClient = {
+      meetings: {
+        actionItems: {
+          acceptClean: async () => {
+            throw Object.assign(new Error('Not found'), { code: 'NOT_FOUND', status: 404 });
+          },
+          accept: async (input: { itemId: string }) => ({ itemId: input.itemId, taskId: TASK_ID }),
+        },
+      },
+    } as unknown as LudyClient;
+
+    const resOldServer = await acceptCleanMeetingActionItems(
+      { client: oldServerClient },
+      { meetingId: MEETING_ID, items: [fakeItem()], role: 'member', confirmed: true },
+    );
+    expect(resOldServer).toEqual({
+      ok: true,
+      value: {
+        accepted: 1,
+        taskIds: [TASK_ID],
+        skippedCount: 0,
+        failed: [],
+        usedFallback: true,
+      },
+    });
   });
 });

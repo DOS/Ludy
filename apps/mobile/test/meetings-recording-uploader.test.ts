@@ -1065,4 +1065,181 @@ describe('clearing the uploaded entries', () => {
     await pass;
     expect(controller.isBusy()).toBe(false);
   });
+
+  it('forwards projectId/partyId on create, falls back cleanly if a pre-tag target became unavailable, flushes notes idempotently, and clears notes on upload/delete', async () => {
+    clearCaptureConfigCache();
+    let nowMs = 1_764_700_000_000;
+    const store = createMeetingRecordingQueueStore(memoryStore());
+    const projectId = '44444444-4444-4444-8444-444444444444';
+    const partyId = '55555555-5555-4555-8555-555555555555';
+    const createInputs: Array<Record<string, unknown>> = [];
+    const noteInputs: Array<Record<string, unknown>> = [];
+    let failSecondNoteOnce = true;
+
+    const { fn: fetchFn } = scriptedFetch({
+      [`${SERVER}/api/config`]: [jsonResponse(200, { uploads: 'direct', aiEnabled: true })],
+      [`${SERVER}/api/meetings/${MEETING_ID}/media`]: [jsonResponse(200, { fileId: FILE_ID })],
+    });
+
+    const controller = createMeetingRecordingController({
+      store,
+      crypto: nodeCrypto,
+      createClient: () =>
+        ({
+          meetings: {
+            create: async (input: Record<string, unknown>) => {
+              createInputs.push(input);
+              if (input['projectId'] === projectId) {
+                throw Object.assign(new Error('Project removed'), { code: 'LINK_TARGET_NOT_FOUND', status: 404 });
+              }
+              return { meetingId: MEETING_ID };
+            },
+            notesAppend: async (input: Record<string, unknown>) => {
+              if (failSecondNoteOnce && input['elapsedSeconds'] === 45) {
+                failSecondNoteOnce = false;
+                throw new TypeError('Network dropped');
+              }
+              noteInputs.push(input);
+              return { meetingId: MEETING_ID, saved: true as const, updatedAt: '2026-12-01T08:05:00.000Z' };
+            },
+          },
+        }) as unknown as LudyClient,
+      blobPort: fakeBlobPort({ 'file:///var/mobile/meeting-1.m4a': AUDIO_BYTES }),
+      deleteLocalFile: async () => undefined,
+      fetchFn,
+      getAccessToken: async () => 'token-valid',
+      now: () => nowMs,
+    });
+
+    const enqueued = await controller.enqueue(
+      SCOPE,
+      {
+        title: 'Họp có ghi chú',
+        language: 'vi',
+        visibility: 'attendees',
+        consentMethod: 'told_at_start',
+        consentConfirmed: true,
+        consentPolicy: 'standard',
+        role: 'member',
+        projectId,
+        partyId,
+        pendingNotes: [
+          { elapsedSeconds: 12 },
+          { elapsedSeconds: 45, text: 'Chốt điều khoản' },
+        ],
+        asset: {
+          uri: 'file:///var/mobile/meeting-1.m4a',
+          filename: 'meeting-1.m4a',
+          mimeType: 'audio/mp4',
+          sizeBytes: AUDIO_BYTES.byteLength,
+          durationMs: 65_000,
+        },
+      },
+      { autoDrain: false },
+    );
+    expect(enqueued.ok).toBe(true);
+
+    // First drain: create falls back to keeping valid partyId when projectId was stale; note 1 flushes, note 2 fails transiently.
+    const drain1 = await controller.drain(SCOPE);
+    expect(drain1.uploadedCount).toBe(0);
+    expect(createInputs).toHaveLength(2);
+    expect(createInputs[0]).toMatchObject({ projectId, partyId });
+    expect(createInputs[1]).toMatchObject({ partyId });
+    expect('projectId' in (createInputs[1] ?? {})).toBe(false);
+    expect(drain1.items[0]?.serverMeetingId).toBe(MEETING_ID);
+    expect(drain1.items[0]?.pendingNotes).toEqual([{ elapsedSeconds: 45, text: 'Chốt điều khoản' }]);
+
+    // Second drain: skips already-flushed note 1, flushes note 2, uploads audio, and clears pendingNotes.
+    nowMs += 6_000;
+    const drain2 = await controller.drain(SCOPE);
+    expect(drain2.uploadedCount).toBe(1);
+    expect(noteInputs).toEqual([
+      { meetingId: MEETING_ID, elapsedSeconds: 12 },
+      { meetingId: MEETING_ID, elapsedSeconds: 45, text: 'Chốt điều khoản' },
+    ]);
+    expect(drain2.items[0]?.status).toBe('uploaded');
+    expect(drain2.items[0]?.pendingNotes).toBeUndefined();
+
+    // Deleting a queued item also discards its pendingNotes with the entry.
+    await controller.enqueue(
+      SCOPE,
+      {
+        title: 'Họp sẽ xóa',
+        language: 'vi',
+        visibility: 'attendees',
+        consentMethod: 'told_at_start',
+        consentConfirmed: true,
+        consentPolicy: 'standard',
+        role: 'member',
+        pendingNotes: [{ elapsedSeconds: 5 }],
+        asset: {
+          uri: 'file:///var/mobile/meeting-1.m4a',
+          filename: 'meeting-del.m4a',
+          mimeType: 'audio/mp4',
+          sizeBytes: AUDIO_BYTES.byteLength,
+          durationMs: 10_000,
+        },
+      },
+      { isOffline: true },
+    );
+    const beforeDel = await store.load(SCOPE);
+    const toDelete = beforeDel.find((i) => i.title === 'Họp sẽ xóa');
+    expect(toDelete?.pendingNotes).toEqual([{ elapsedSeconds: 5 }]);
+    await controller.removeItem(SCOPE, toDelete!.id);
+    expect((await store.load(SCOPE)).some((i) => i.id === toDelete?.id)).toBe(false);
+  });
+
+  it('continues uploading audio if notesAppend hits NOTES_TOO_LONG instead of dropping the recording', async () => {
+    clearCaptureConfigCache();
+    const store = createMeetingRecordingQueueStore(memoryStore());
+    const { fn: fetchFn } = scriptedFetch({
+      [`${SERVER}/api/config`]: [jsonResponse(200, { uploads: 'direct', aiEnabled: true })],
+      [`${SERVER}/api/meetings/${MEETING_ID}/media`]: [jsonResponse(200, { fileId: FILE_ID })],
+    });
+    const controller = createMeetingRecordingController({
+      store,
+      crypto: nodeCrypto,
+      createClient: () =>
+        ({
+          meetings: {
+            create: async () => ({ meetingId: MEETING_ID }),
+            notesAppend: async () => {
+              throw Object.assign(new Error('Notes too long'), { code: 'NOTES_TOO_LONG', status: 422 });
+            },
+          },
+        }) as unknown as LudyClient,
+      blobPort: fakeBlobPort({ 'file:///var/mobile/meeting-1.m4a': AUDIO_BYTES }),
+      deleteLocalFile: async () => undefined,
+      fetchFn,
+      getAccessToken: async () => 'token-valid',
+      now: () => 1_764_700_000_000,
+    });
+
+    await controller.enqueue(
+      SCOPE,
+      {
+        title: 'Họp ghi chú dài',
+        language: 'vi',
+        visibility: 'attendees',
+        consentMethod: 'told_at_start',
+        consentConfirmed: true,
+        consentPolicy: 'standard',
+        role: 'member',
+        pendingNotes: [{ elapsedSeconds: 10, text: 'Ghi chú' }],
+        asset: {
+          uri: 'file:///var/mobile/meeting-1.m4a',
+          filename: 'meeting-long.m4a',
+          mimeType: 'audio/mp4',
+          sizeBytes: AUDIO_BYTES.byteLength,
+          durationMs: 20_000,
+        },
+      },
+      { autoDrain: false },
+    );
+
+    const res = await controller.drain(SCOPE);
+    expect(res.uploadedCount).toBe(1);
+    expect(res.items[0]?.status).toBe('uploaded');
+    expect(res.items[0]?.pendingNotes).toBeUndefined();
+  });
 });

@@ -11,11 +11,15 @@ import {
   isMeetingForbiddenError,
   isMeetingNotFoundError,
   isMeetingsModuleUnavailableError,
+  MAX_BULK_ACCEPT_ITEMS,
   offeredPositionsForItem,
+  selectCleanActionItems,
   type ChartPosition,
   type MeetingActionItem,
   type MeetingActionItemAccepted,
   type MeetingDetail,
+  type MeetingLinkTargetOption,
+  type MeetingLinkTargets,
   type MeetingListItem,
   type MeetingResults,
 } from './model.ts';
@@ -26,6 +30,7 @@ export type MeetingActionFailureReason =
   | 'module-disabled'
   | 'not-found'
   | 'already-accepted'
+  | 'no-clean-items'
   | 'invalid-input'
   | 'stale'
   | 'rate-limited'
@@ -67,6 +72,9 @@ function mapMeetingError<T>(
   const { code } = readErrorCodeAndStatus(error);
   if (code === 'ACTION_ITEM_ACCEPTED') {
     return { ok: false, reason: 'already-accepted', code };
+  }
+  if (code === 'NO_CLEAN_ITEMS') {
+    return { ok: false, reason: 'no-clean-items', code };
   }
   // The item changed on the server since this phone loaded it (a redaction took a name out of its title, an edit): nothing was made, and the list is read again (#5941).
   if (code === 'DRAFT_STALE') {
@@ -225,4 +233,166 @@ export async function acceptMeetingActionItem(
   } catch (error) {
     return mapMeetingError(error, deps.onKernelError);
   }
+}
+
+const EMPTY_LINK_TARGETS: MeetingLinkTargets = { projects: [], parties: [] };
+
+function sanitizeLinkTargetOptions(raw: unknown): MeetingLinkTargetOption[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: MeetingLinkTargetOption[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const obj = entry as { id?: unknown; name?: unknown };
+    if (typeof obj.id !== 'string' || !isValidUuid(obj.id)) continue;
+    const id = obj.id.toLowerCase();
+    if (seen.has(id)) continue;
+    const name = typeof obj.name === 'string' ? obj.name.trim().slice(0, 200) : '';
+    if (!name) continue;
+    seen.add(id);
+    out.push({ id, name });
+    if (out.length >= 20) break;
+  }
+  return out;
+}
+
+/**
+ * Fetches optional pre-tagging Project and Customer choices via `meetings.linkTargets`.
+ * Degrades silently to empty lists when offline, forbidden, or unavailable on older servers.
+ */
+export async function loadMeetingLinkTargets(deps: MeetingActionDeps): Promise<MeetingLinkTargets> {
+  if (deps.isOffline) return EMPTY_LINK_TARGETS;
+  const fn = (deps.client as { meetings?: { linkTargets?: (input: Record<string, never>) => Promise<unknown> } }).meetings
+    ?.linkTargets;
+  if (typeof fn !== 'function') return EMPTY_LINK_TARGETS;
+  try {
+    const raw = (await fn({})) as { projects?: unknown; parties?: unknown } | null;
+    return {
+      projects: sanitizeLinkTargetOptions(raw?.projects),
+      parties: sanitizeLinkTargetOptions(raw?.parties),
+    };
+  } catch (error) {
+    if (isAuthBlockingError(error) || isStepUpRequired(error) || isMfaRequired(error)) {
+      deps.onKernelError?.(error);
+    }
+    return EMPTY_LINK_TARGETS;
+  }
+}
+
+export interface BulkAcceptItemFailure {
+  itemId: string;
+  title: string;
+  reason: MeetingActionFailureReason;
+}
+
+export interface BulkAcceptCleanResult {
+  accepted: number;
+  taskIds: string[];
+  skippedCount: number;
+  failed: BulkAcceptItemFailure[];
+  usedFallback: boolean;
+}
+
+export interface BulkAcceptCleanInput {
+  meetingId: string;
+  items: readonly MeetingActionItem[];
+  role: OrgRole;
+  confirmed: boolean;
+}
+
+const FATAL_BULK_REASONS: ReadonlySet<MeetingActionFailureReason> = new Set([
+  'offline',
+  'viewer',
+  'module-disabled',
+  'rate-limited',
+  'kernel-step-up',
+  'auth',
+]);
+
+/**
+ * Bulk-accepts clean action items after explicit confirmation.
+ * Uses `meetings.actionItems.acceptClean` when permitted/available on the server, falling back to bounded sequential
+ * `meetings.actionItems.accept` calls with per-item failure tracking if `acceptClean` is absent.
+ */
+export async function acceptCleanMeetingActionItems(
+  deps: MeetingActionDeps,
+  input: BulkAcceptCleanInput,
+): Promise<MeetingActionOutcome<BulkAcceptCleanResult>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.confirmed) return { ok: false, reason: 'invalid-input' };
+  if (!isValidUuid(input.meetingId)) return { ok: false, reason: 'invalid-input' };
+
+  const cleanItems = selectCleanActionItems(input.items).slice(0, MAX_BULK_ACCEPT_ITEMS);
+  if (cleanItems.length === 0) {
+    return { ok: false, reason: 'no-clean-items', code: 'NO_CLEAN_ITEMS' };
+  }
+
+  const acceptCleanFn = (
+    deps.client.meetings.actionItems as {
+      acceptClean?: (args: { meetingId: string; confirmed: true }) => Promise<{
+        meetingId: string;
+        accepted: number;
+        taskIds: string[];
+      }>;
+    }
+  ).acceptClean;
+
+  if (typeof acceptCleanFn === 'function') {
+    try {
+      const res = await acceptCleanFn({ meetingId: input.meetingId, confirmed: true });
+      const taskIds = Array.isArray(res.taskIds) ? res.taskIds : [];
+      const accepted = typeof res.accepted === 'number' && Number.isFinite(res.accepted) ? res.accepted : taskIds.length;
+      const skippedCount = Math.max(0, cleanItems.length - accepted);
+      return {
+        ok: true,
+        value: {
+          accepted,
+          taskIds,
+          skippedCount,
+          failed: [],
+          usedFallback: false,
+        },
+      };
+    } catch (error) {
+      const { code } = readErrorCodeAndStatus(error);
+      if (code !== 'COMMAND_NOT_FOUND' && !(code === 'NOT_FOUND' && !isMeetingsModuleUnavailableError(error))) {
+        return mapMeetingError(error, deps.onKernelError);
+      }
+    }
+  }
+
+  const taskIds: string[] = [];
+  const failed: BulkAcceptItemFailure[] = [];
+
+  for (const item of cleanItems) {
+    const outcome = await acceptMeetingActionItem(deps, {
+      item,
+      role: input.role,
+      confirmed: true,
+    });
+    if (outcome.ok) {
+      taskIds.push(outcome.value.taskId);
+      continue;
+    }
+    if (FATAL_BULK_REASONS.has(outcome.reason)) {
+      if (taskIds.length === 0 && failed.length === 0) {
+        return outcome;
+      }
+      failed.push({ itemId: item.id, title: item.title, reason: outcome.reason });
+      break;
+    }
+    failed.push({ itemId: item.id, title: item.title, reason: outcome.reason });
+  }
+
+  return {
+    ok: true,
+    value: {
+      accepted: taskIds.length,
+      taskIds,
+      skippedCount: 0,
+      failed,
+      usedFallback: true,
+    },
+  };
 }

@@ -12,9 +12,11 @@ import {
   isLiveConsentMethod,
   MAX_MEETING_AUDIO_BYTES,
   MEETING_TITLE_MAX,
+  sanitizePendingRecordingNotes,
   type AcceptedMeetingAudioMimeType,
   type LiveConsentMethod,
   type MeetingLanguage,
+  type PendingRecordingNote,
 } from './recording-model.ts';
 
 const MANIFEST_KEY = 'ludy.meetings.recqueue.manifest.v1';
@@ -82,6 +84,9 @@ export interface QueuedMeetingRecording {
   lastErrorCode: string | null;
   serverMeetingId: string | null;
   serverFileId: string | null;
+  projectId?: string | null;
+  partyId?: string | null;
+  pendingNotes?: PendingRecordingNote[];
   createdAt: number;
   updatedAt: number;
 }
@@ -423,6 +428,15 @@ function sanitizeStoredItem(raw: unknown): QueuedMeetingRecording | null {
     typeof obj.serverFileId === 'string' && UUID_SHAPE_RE.test(obj.serverFileId)
       ? obj.serverFileId.toLowerCase()
       : null;
+  const projectId =
+    typeof obj.projectId === 'string' && UUID_SHAPE_RE.test(obj.projectId)
+      ? obj.projectId.toLowerCase()
+      : null;
+  const partyId =
+    typeof obj.partyId === 'string' && UUID_SHAPE_RE.test(obj.partyId)
+      ? obj.partyId.toLowerCase()
+      : null;
+  const pendingNotes = sanitizePendingRecordingNotes(obj.pendingNotes);
 
   return {
     id: obj.id.trim().slice(0, 80),
@@ -449,6 +463,9 @@ function sanitizeStoredItem(raw: unknown): QueuedMeetingRecording | null {
     lastErrorCode: typeof obj.lastErrorCode === 'string' && obj.lastErrorCode.trim() ? obj.lastErrorCode.trim().slice(0, 64) : null,
     serverMeetingId,
     serverFileId,
+    ...(projectId ? { projectId } : {}),
+    ...(partyId ? { partyId } : {}),
+    ...(pendingNotes.length > 0 ? { pendingNotes } : {}),
     createdAt: typeof obj.createdAt === 'number' && Number.isFinite(obj.createdAt) ? obj.createdAt : 0,
     updatedAt: typeof obj.updatedAt === 'number' && Number.isFinite(obj.updatedAt) ? obj.updatedAt : 0,
   };

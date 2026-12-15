@@ -24,6 +24,7 @@ import {
   heldRecordingStore,
   meetingRecordingController,
   meetingRecordingQueueStore,
+  session,
   t,
 } from '../../runtime.ts';
 import {
@@ -47,12 +48,25 @@ import { styles, usePalette } from '../../ui/theme.ts';
 import { formatDateTimeShort, type Locale } from '../approvals/format.ts';
 import { formatFileSize } from '../capture/validation.ts';
 import type { OrgRole } from '../conversations/model.ts';
-import { meetingVisibilityLabelKey, type MeetingVisibility } from './model.ts';
+import { loadMeetingLinkTargets } from './actions.ts';
+import {
+  meetingVisibilityLabelKey,
+  type MeetingLinkTargetOption,
+  type MeetingLinkTargets,
+  type MeetingVisibility,
+} from './model.ts';
 import {
   allowedConsentMethodsForPolicy,
+  appendPendingRecordingNote,
   consentMethodLabelKey,
+  countNotesBodyPoints,
+  elapsedSecondsFromDurationMs,
+  formatNoteTimestamp,
+  formatQuickNoteLine,
   formatRecordingClock,
   MEETING_TITLE_MAX,
+  NOTES_APPEND_TEXT_MAX,
+  NOTES_BODY_MAX,
   RECORDING_NOTICE_TEXT,
   validatePreRecordingConsent,
   type LiveConsentMethod,
@@ -125,6 +139,83 @@ function refusalText(reason: string): string {
   return t('meetings.record.held.session');
 }
 
+function LinkTargetPicker(props: {
+  label: string;
+  options: readonly MeetingLinkTargetOption[];
+  selectedId: string | null;
+  onSelect: (id: string | null) => void;
+}) {
+  const palette = usePalette();
+  if (props.options.length === 0) return null;
+  return (
+    <View style={{ gap: 6 }}>
+      <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>{props.label}</Text>
+      <View style={styles.actionsRow}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`${props.label}: ${t('meetings.record.pickerNone')}`}
+          accessibilityState={{ selected: props.selectedId === null }}
+          onPress={() => props.onSelect(null)}
+          style={{
+            minHeight: 48,
+            minWidth: 48,
+            borderRadius: 10,
+            borderWidth: 1,
+            borderColor: props.selectedId === null ? palette.primary : palette.border,
+            backgroundColor: props.selectedId === null ? palette.primary : palette.background,
+            paddingHorizontal: 14,
+            alignItems: 'center',
+            justifyContent: 'center',
+          }}
+        >
+          <Text
+            style={{
+              fontSize: 14,
+              fontWeight: '600',
+              color: props.selectedId === null ? palette.primaryText : palette.text,
+            }}
+          >
+            {t('meetings.record.pickerNone')}
+          </Text>
+        </Pressable>
+        {props.options.map((option) => {
+          const selected = props.selectedId === option.id;
+          return (
+            <Pressable
+              key={option.id}
+              accessibilityRole="button"
+              accessibilityLabel={option.name}
+              accessibilityState={{ selected }}
+              onPress={() => props.onSelect(selected ? null : option.id)}
+              style={{
+                minHeight: 48,
+                minWidth: 48,
+                borderRadius: 10,
+                borderWidth: 1,
+                borderColor: selected ? palette.primary : palette.border,
+                backgroundColor: selected ? palette.primary : palette.background,
+                paddingHorizontal: 14,
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              <Text
+                style={{
+                  fontSize: 14,
+                  fontWeight: '600',
+                  color: selected ? palette.primaryText : palette.text,
+                }}
+              >
+                {option.name}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </View>
+    </View>
+  );
+}
+
 export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
   const {
     serverUrl,
@@ -157,8 +248,12 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
   const [title, setTitle] = useState('');
   const [language, setLanguage] = useState<MeetingLanguage>(locale === 'en' ? 'en' : 'vi');
   const [visibility, setVisibility] = useState<MeetingVisibility>('attendees');
+  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
+  const [selectedPartyId, setSelectedPartyId] = useState<string | null>(null);
   const [consentMethod, setConsentMethod] = useState<LiveConsentMethod | null>(null);
   const [consentConfirmed, setConsentConfirmed] = useState(false);
+  const [noteDraft, setNoteDraft] = useState('');
+  const [noteError, setNoteError] = useState<string | null>(null);
 
   const [busyAction, setBusyAction] = useState<'starting' | 'pausing' | 'stopping' | null>(null);
   const [feedback, setFeedback] = useState<{ tone: 'info' | 'warn' | 'danger'; text: string } | null>(null);
@@ -166,7 +261,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
   const [loadingQueue, setLoadingQueue] = useState(true);
   const [isAppActive, setIsAppActive] = useState(() => AppState.currentState === 'active');
 
-  useSyncExternalStore(activeStore.subscribe, activeStore.get);
+  const activeRecording = useSyncExternalStore(activeStore.subscribe, activeStore.get);
   const heldRecording = useSyncExternalStore(heldStore.subscribe, heldStore.get);
   const [confirmingDiscard, setConfirmingDiscard] = useState(false);
   // The day this version first ran: a failed recording counts its days from it at the earliest. Unknown until read, and then no days are shown.
@@ -266,6 +361,33 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
 
   const consentPolicy: MeetingConsentPolicy = policyQuery.data?.policy === 'strict' ? 'strict' : 'standard';
   const allowedMethods = useMemo(() => allowedConsentMethodsForPolicy(consentPolicy), [consentPolicy]);
+
+  const linkTargetsQuery = useQuery<MeetingLinkTargets>({
+    queryKey: ['meetings', 'link-targets', serverUrl, orgSlug, userId ?? ''],
+    queryFn: () =>
+      loadMeetingLinkTargets({
+        client,
+        isOffline: isReadOnly,
+        onKernelError: (err) => void session.reportKernelError(err),
+      }),
+    enabled: !isReadOnly && role !== 'viewer',
+    staleTime: 60_000,
+    retry: false,
+  });
+
+  const projectTargets = !isReadOnly ? (linkTargetsQuery.data?.projects ?? []) : [];
+  const partyTargets = !isReadOnly ? (linkTargetsQuery.data?.parties ?? []) : [];
+  const effectiveProjectId =
+    selectedProjectId && projectTargets.some((p) => p.id === selectedProjectId) ? selectedProjectId : null;
+  const effectivePartyId =
+    selectedPartyId && partyTargets.some((p) => p.id === selectedPartyId) ? selectedPartyId : null;
+
+  useEffect(() => {
+    setSelectedProjectId(null);
+    setSelectedPartyId(null);
+    setNoteDraft('');
+    setNoteError(null);
+  }, [scopeKey]);
 
   useEffect(() => {
     if (consentPolicy === 'strict' && consentMethod === 'told_at_start') {
@@ -420,7 +542,12 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
         visibility: consentCheck.value.visibility,
         consentMethod: consentCheck.value.consentMethod,
         consentPolicy,
+        projectId: effectiveProjectId,
+        partyId: effectivePartyId,
+        pendingNotes: [],
       });
+      setNoteDraft('');
+      setNoteError(null);
       const status = await recorder.getStatus();
       setRecorderStatus(status);
     } finally {
@@ -499,7 +626,11 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
       }
 
       setTitle('');
+      setSelectedProjectId(null);
+      setSelectedPartyId(null);
       setConsentConfirmed(false);
+      setNoteDraft('');
+      setNoteError(null);
       setFeedback({
         tone: 'info',
         text: isReadOnly ? t('meetings.record.savedOffline') : t('meetings.record.savedQueued'),
@@ -569,6 +700,9 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
           consentConfirmed: true,
           consentPolicy: meta.consentPolicy,
           role,
+          projectId: meta.projectId ?? null,
+          partyId: meta.partyId ?? null,
+          pendingNotes: meta.pendingNotes ?? [],
           asset,
         },
         { isOffline: isReadOnly, isReadOnly, autoDrain: !isReadOnly },
@@ -579,6 +713,53 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
   }
 
   const isActiveRecording = recorderStatus.state === 'recording' || recorderStatus.state === 'paused';
+  const activeMetaHere =
+    activeRecording && recordingBelongsTo(activeRecording, { serverUrl, orgSlug, userId }) ? activeRecording : null;
+  const pendingNotes = activeMetaHere?.pendingNotes ?? [];
+  const notesPoints = countNotesBodyPoints(pendingNotes);
+  const currentNoteTimestamp = formatNoteTimestamp(elapsedSecondsFromDurationMs(recorderStatus.durationMs));
+
+  function handleAddBookmark() {
+    if (busyAction !== null || !activeMetaHere) return;
+    const box: { outcome: ReturnType<typeof appendPendingRecordingNote> | null } = { outcome: null };
+    activeStore.update((current) => {
+      const next = appendPendingRecordingNote(current.pendingNotes ?? [], {
+        durationMs: recorderStatus.durationMs,
+      });
+      box.outcome = next;
+      if (!next.ok) return current;
+      return { ...current, pendingNotes: next.notes };
+    });
+    if (box.outcome && !box.outcome.ok && box.outcome.reason === 'too_long') {
+      setNoteError(t('meetings.record.notesLimitReached', { max: String(NOTES_BODY_MAX) }));
+      return;
+    }
+    if (box.outcome?.ok) setNoteError(null);
+  }
+
+  function handleAddQuickNote() {
+    if (busyAction !== null || !activeMetaHere) return;
+    const box: { outcome: ReturnType<typeof appendPendingRecordingNote> | null } = { outcome: null };
+    activeStore.update((current) => {
+      const next = appendPendingRecordingNote(current.pendingNotes ?? [], {
+        durationMs: recorderStatus.durationMs,
+        text: noteDraft,
+      });
+      box.outcome = next;
+      if (!next.ok) return current;
+      return { ...current, pendingNotes: next.notes };
+    });
+    if (box.outcome && !box.outcome.ok) {
+      if (box.outcome.reason === 'too_long') {
+        setNoteError(t('meetings.record.notesLimitReached', { max: String(NOTES_BODY_MAX) }));
+      }
+      return;
+    }
+    if (box.outcome?.ok) {
+      setNoteDraft('');
+      setNoteError(null);
+    }
+  }
 
   return (
     <ScrollView
@@ -688,6 +869,61 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
 
           <Body tone="muted">{t('meetings.record.lockScreenHint')}</Body>
 
+          <View style={{ gap: 8, paddingTop: 4 }}>
+            <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
+              {t('meetings.record.notesHeading')}
+            </Text>
+
+            <SecondaryButton
+              label={t('meetings.record.bookmarkButton', { time: currentNoteTimestamp })}
+              accessibilityLabel={t('meetings.record.bookmarkA11y', { time: currentNoteTimestamp })}
+              disabled={busyAction !== null}
+              onPress={handleAddBookmark}
+            />
+
+            <TextInput
+              accessibilityLabel={t('meetings.record.quickNoteLabel')}
+              value={noteDraft}
+              onChangeText={setNoteDraft}
+              maxLength={NOTES_APPEND_TEXT_MAX}
+              placeholder={t('meetings.record.quickNotePlaceholder')}
+              placeholderTextColor={palette.muted}
+              returnKeyType="done"
+              onSubmitEditing={handleAddQuickNote}
+              style={[styles.input, { borderColor: palette.border, color: palette.text, backgroundColor: palette.background }]}
+            />
+
+            <SecondaryButton
+              label={t('meetings.record.addNoteButton')}
+              disabled={busyAction !== null || noteDraft.trim().length === 0}
+              onPress={handleAddQuickNote}
+            />
+
+            {noteError ? (
+              <Banner tone="warn">
+                <Body tone="warning">{noteError}</Body>
+              </Banner>
+            ) : null}
+
+            <Text style={[styles.meta, { color: palette.muted }]}>
+              {t('meetings.record.notesCounter', {
+                count: String(pendingNotes.length),
+                points: String(notesPoints),
+                max: String(NOTES_BODY_MAX),
+              })}
+            </Text>
+
+            {pendingNotes.length > 0 ? (
+              <View style={{ gap: 4 }}>
+                {pendingNotes.map((note, idx) => (
+                  <Text key={`note-${idx}-${note.elapsedSeconds}`} style={[styles.meta, { color: palette.text }]}>
+                    {formatQuickNoteLine(note.elapsedSeconds, note.text)}
+                  </Text>
+                ))}
+              </View>
+            ) : null}
+          </View>
+
           <View style={styles.actionsRow}>
             <SecondaryButton
               label={
@@ -796,6 +1032,20 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
             </View>
           </View>
 
+          <LinkTargetPicker
+            label={t('meetings.record.projectPickerLabel')}
+            options={projectTargets}
+            selectedId={effectiveProjectId}
+            onSelect={setSelectedProjectId}
+          />
+
+          <LinkTargetPicker
+            label={t('meetings.record.partyPickerLabel')}
+            options={partyTargets}
+            selectedId={effectivePartyId}
+            onSelect={setSelectedPartyId}
+          />
+
           <Banner tone="info">
             <Text style={[styles.meta, { color: palette.muted, fontWeight: '600' }]}>
               {t('meetings.record.noticeLabel')}
@@ -888,9 +1138,11 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
             const badge = queueStatusBadge(item);
             const errText = queueErrorText(item);
             const daysLeft = expiryEpoch === null ? null : failedRecordingDaysLeft(item, Date.now(), expiryEpoch);
+            const pendingNotesCount = item.pendingNotes?.length ?? 0;
             const metaLine = [
               formatFileSize(item.sizeBytes),
               item.lengthSeconds ? formatRecordingClock(item.lengthSeconds * 1000) : null,
+              pendingNotesCount > 0 ? t('meetings.record.queuedNotesCount', { count: String(pendingNotesCount) }) : null,
               formatDateTimeShort(item.createdAt, locale),
             ]
               .filter(Boolean)
