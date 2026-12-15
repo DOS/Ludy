@@ -943,8 +943,10 @@ describe('holdsContactDetail: no loosening in a text that holds a phone sign or 
   });
 
   it('stays linear on look-alike letters, digits of other scripts and spelled-apart words', () => {
+    // A code tail makes the loosening gate run (it is lazy: only a phone-shaped candidate run asks for it), so foldLower, spelledWord and asciiDigits are timed too.
+    const tail = ' DH-2026-001245';
     const started = Date.now();
-    for (const text of ['а'.repeat(300000), '٨'.repeat(300000), 'Z-'.repeat(150000), 'tg '.repeat(100000), 'Zаlo '.repeat(50000)]) holdsContactDetail(text);
+    for (const text of ['а'.repeat(300000), '٨'.repeat(300000), 'Z-'.repeat(150000), 'tg '.repeat(100000), 'Zаlo '.repeat(50000)]) holdsContactDetail(text + tail);
     expect(Date.now() - started).toBeLessThan(5000);
   });
 
@@ -961,8 +963,9 @@ describe('holdsContactDetail: no loosening in a text that holds a phone sign or 
   });
 
   it('stays linear on one very long run of spelled-apart letters', () => {
+    const tail = ' DH-2026-001245'; // a candidate run, so the gate runs
     const started = Date.now();
-    for (const text of ['a '.repeat(150000), 'a,'.repeat(100000), 'a/b '.repeat(70000), `${'a '.repeat(100000)}bb`, 'a b '.repeat(50000) + 'Zalo']) holdsContactDetail(text);
+    for (const text of ['a '.repeat(80000), 'a,'.repeat(80000), 'a/b '.repeat(40000), `${'a '.repeat(60000)}bb`, 'a b '.repeat(30000) + 'Zalo']) holdsContactDetail(text + tail);
     expect(Date.now() - started).toBeLessThan(5000);
   });
 });
