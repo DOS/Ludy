@@ -162,6 +162,7 @@ import {
   type ConversationAttachmentView,
   type ConversationAutoDraft,
   type ConversationBulkResult,
+  type ConversationBulkSkipReason,
   type ConversationCounted,
   type ConversationChannelCounts,
   type ConversationChannelErased,
@@ -5441,18 +5442,22 @@ export const conversationBulkResolve = defineCommand({
     const locked = await lockConversationsBulk(ctx, input.conversationIds);
     const done: string[] = [];
     const skipped: ConversationBulkResult['skipped'] = [];
+    const skippedAudit: Array<{ conversation_id: string; skip_code: ConversationBulkSkipReason }> = [];
     for (const conversationId of input.conversationIds) {
       const row = locked.get(conversationId);
-      // Missing, cross-tenant, RLS-hidden, and read-only direct threads all share the exact same skip reason so existence never leaks.
+      // Missing, cross-tenant, RLS-hidden, and read-only direct threads all share the exact same skip code so existence never leaks.
+      let skipCode: ConversationBulkSkipReason | null = null;
       if (!row || !row.write_allowed) {
-        skipped.push({ conversationId, reason: 'not_allowed' });
+        skipCode = 'not_allowed';
+      } else if ((input.action === 'resolve' && row.status === 'resolved') || (input.action === 'reopen' && row.status !== 'resolved')) {
+        skipCode = 'unchanged';
+      }
+      if (skipCode !== null) {
+        skipped.push({ conversationId, reason: skipCode });
+        skippedAudit.push({ conversation_id: conversationId, skip_code: skipCode });
         continue;
       }
-      if ((input.action === 'resolve' && row.status === 'resolved') || (input.action === 'reopen' && row.status !== 'resolved')) {
-        skipped.push({ conversationId, reason: 'unchanged' });
-        continue;
-      }
-      done.push(row.id);
+      done.push(row!.id);
     }
     if (done.length > 0) {
       if (input.action === 'resolve') {
@@ -5487,7 +5492,7 @@ export const conversationBulkResolve = defineCommand({
       action: input.action,
       done: done.length,
       conversation_ids: done,
-      skipped: skipped.map((s) => ({ conversation_id: s.conversationId, reason: s.reason })),
+      skipped_items: skippedAudit,
     });
     return { done, skipped };
   },
@@ -5508,21 +5513,23 @@ export const conversationBulkAssign = defineCommand({
     const locked = await lockConversationsBulk(ctx, input.conversationIds);
     const done: string[] = [];
     const skipped: ConversationBulkResult['skipped'] = [];
+    const skippedAudit: Array<{ conversation_id: string; skip_code: ConversationBulkSkipReason }> = [];
     for (const conversationId of input.conversationIds) {
       const row = locked.get(conversationId);
+      let skipCode: ConversationBulkSkipReason | null = null;
       if (!row || !row.write_allowed) {
-        skipped.push({ conversationId, reason: 'not_allowed' });
+        skipCode = 'not_allowed';
+      } else if (capability !== null && !assigneeCanHandle(capability, row)) {
+        skipCode = 'assignee_not_allowed';
+      } else if (row.assignee_user_id === input.assigneeUserId) {
+        skipCode = 'unchanged';
+      }
+      if (skipCode !== null) {
+        skipped.push({ conversationId, reason: skipCode });
+        skippedAudit.push({ conversation_id: conversationId, skip_code: skipCode });
         continue;
       }
-      if (capability !== null && !assigneeCanHandle(capability, row)) {
-        skipped.push({ conversationId, reason: 'assignee_not_allowed' });
-        continue;
-      }
-      if (row.assignee_user_id === input.assigneeUserId) {
-        skipped.push({ conversationId, reason: 'unchanged' });
-        continue;
-      }
-      done.push(row.id);
+      done.push(row!.id);
     }
     if (done.length > 0) {
       await sql`
@@ -5535,7 +5542,7 @@ export const conversationBulkAssign = defineCommand({
       assigned: input.assigneeUserId !== null,
       done: done.length,
       conversation_ids: done,
-      skipped: skipped.map((s) => ({ conversation_id: s.conversationId, reason: s.reason })),
+      skipped_items: skippedAudit,
     });
     return { done, skipped };
   },

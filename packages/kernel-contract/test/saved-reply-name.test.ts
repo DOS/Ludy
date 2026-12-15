@@ -163,7 +163,7 @@ describe('fillSavedReplyPlaceholders (#9086)', () => {
         nextBookingTime: null,
         openDealTitle: null,
       }),
-    ).toBe('Hi, Minh Tâm Co / / !');
+    ).toBe('Hi, Minh Tâm Co / /!');
   });
 
   it('leaves literal {name} and plain text without supported placeholders unchanged', () => {

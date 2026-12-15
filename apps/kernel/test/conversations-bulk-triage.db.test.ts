@@ -209,7 +209,12 @@ suite('inbox bulk triage and saved-reply merge context (#9086)', () => {
         [o.orgId],
       );
       expect(audits).toHaveLength(3);
-      expect(audits[0]?.detail).toMatchObject({ action: 'resolve', done: 50, skipped: [] });
+      expect(audits[0]?.detail).toMatchObject({ action: 'resolve', done: 50, skipped_items: [] });
+      expect(audits[1]?.detail).toMatchObject({
+        action: 'resolve',
+        done: 0,
+        skipped_items: ids.slice(0, 5).map((conversationId) => ({ conversation_id: conversationId, skip_code: 'unchanged' })),
+      });
       expect(JSON.stringify(audits)).not.toContain('CANARY_9086');
     });
 
@@ -343,7 +348,7 @@ suite('inbox bulk triage and saved-reply merge context (#9086)', () => {
         "SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.conversation.bulk_assign' AND outcome = 'ok' ORDER BY id DESC LIMIT 1",
         [orgA.orgId],
       );
-      expect(assignAudit[0]?.detail).toMatchObject({ assigned: false, done: 2, skipped: [] });
+      expect(assignAudit[0]?.detail).toMatchObject({ assigned: false, done: 2, skipped_items: [] });
     });
   });
 

@@ -265,9 +265,12 @@ vi.mock('../src/lib/api.ts', async () => {
           };
         }
         if (prop === 'infiniteOptions') {
-          return (opts?: { input?: unknown }) => ({
-            queryKey: [...path, opts?.input ?? {}],
+          return (opts?: { input?: unknown; getNextPageParam?: unknown }) => ({
+            queryKey: [...path, typeof opts?.input === 'function' ? (opts.input as (cursor: undefined) => unknown)(undefined) : (opts?.input ?? {})],
             initialPageParam: undefined,
+            getNextPageParam: (typeof opts?.getNextPageParam === 'function' ? opts.getNextPageParam : () => undefined) as (
+              lastPage: unknown,
+            ) => unknown,
             queryFn: async () => ({ conversations: testState.items, more: false }),
           });
         }
@@ -427,14 +430,18 @@ describe('bulk selection helpers and saved-reply merge fields (#9086)', () => {
     expect(dropped).not.toMatch(/[{}]/);
 
     const viHtml = renderToStaticMarkup(
-      <IntlProvider locale="vi" messages={catalog('vi')}>
-        <SavedRepliesManager canWrite />
-      </IntlProvider>,
+      <QueryClientProvider client={testState.qc}>
+        <IntlProvider locale="vi" messages={catalog('vi')}>
+          <SavedRepliesManager canWrite />
+        </IntlProvider>
+      </QueryClientProvider>,
     );
     const enHtml = renderToStaticMarkup(
-      <IntlProvider locale="en" messages={catalog('en')}>
-        <SavedRepliesManager canWrite />
-      </IntlProvider>,
+      <QueryClientProvider client={testState.qc}>
+        <IntlProvider locale="en" messages={catalog('en')}>
+          <SavedRepliesManager canWrite />
+        </IntlProvider>
+      </QueryClientProvider>,
     );
     expect(viHtml).toContain('data-testid="saved-reply-name-hint"');
     expect(viHtml).toContain('{công_ty}');
