@@ -34986,9 +34986,9 @@ export const en = {
         profile_get: 'View the Circular 58 micro-enterprise profile of a legal entity',
         profile_set: 'Record the Circular 58 micro-enterprise profile of a legal entity from a fiscal year start',
         statements: 'View Circular 58 B01-DNSN and B02-DNSN financial statements',
-        export_statements_xlsx: 'Export Circular 58 B01-DNSN and B02-DNSN financial statements as Excel',
+        export_statements_data: 'Export Circular 58 B01-DNSN and B02-DNSN financial statements as Excel',
         books: 'View Circular 58 simplified books (S1-DNSN..S3b-DNSN)',
-        export_book_xlsx: 'Export a Circular 58 simplified book as Excel',
+        export_book_data: 'Export a Circular 58 simplified book as Excel',
       },
       collection_setting: {
         get: 'View the org\'s payment reminder settings',
