@@ -788,7 +788,7 @@ describe('holdsContactDetail: amounts, tax codes, barcodes and codes (#9067)', (
   });
 
   it('keeps a person-bound number flagged: CCCD, BHXH and bank account numbers are personal data (Decree 13/2023)', () => {
-    for (const text of ['CCCD 079123456789', 'CMND 079123456', 'BHXH 7912345678', 'Mã số BHXH 7912345678', 'STK 0123456789012', 'Số tài khoản 1903 4567 8901', 'Số tài khoản: 9704 1234 5678 9012']) expect(holdsContactDetail(text), text).toBe(true);
+    for (const text of ['CCCD 079123456719', 'CMND 079123456', 'BHXH 7912345671', 'Mã số BHXH 7912345671', 'STK 0123456789012', 'Số tài khoản 1903 4567 8901', 'Số tài khoản: 9704 1234 5678 9012']) expect(holdsContactDetail(text), text).toBe(true);
   });
 
   it('keeps a tax code flagged when words stand between the label and the number, or when the label is a part of a word', () => {
