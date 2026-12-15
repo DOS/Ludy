@@ -160,12 +160,10 @@ export const customerVoiceFacts = defineQuery({
       const all = [...held.decisions, ...held.summary, ...(itemsOf.get(meeting.id) ?? [])].map((text) => text.trim()).filter((text) => text !== '');
       if (all.length > CUSTOMER_VOICE_FACTS_PER_MEETING_MAX) cut = true;
       const facts = all.slice(0, CUSTOMER_VOICE_FACTS_PER_MEETING_MAX);
-      // The cap must not cut a number or an address in the middle: the last two facts kept of a cut list may be the first pieces of one whose other pieces were cut off, and the guard never reads those. They are left out
-      // (#9150; it was only a trailing fact that ends in a digit or an "@"). The tracked words are still counted over everything the meeting's published minutes say.
-      if (all.length > facts.length) facts.splice(-2);
+      // The cap may cut a number or an address in the middle: the meeting says so (`cut`), and the contract leaves out the end of what was kept after the guard has read all of it (#9150).
       if (facts.length === 0) continue;
       // The tracked words are counted over everything the meeting's published minutes say, not only the facts Vy may be given (the code-only list is the core, and a cap on facts is no reason to miss a word).
-      out.push({ meetingId: meeting.id, title: meeting.title, startedAt: new Date(meeting.started_at as Date | string).toISOString(), facts, hits: hitsOf(all, tracked) });
+      out.push({ meetingId: meeting.id, title: meeting.title, startedAt: new Date(meeting.started_at as Date | string).toISOString(), facts, hits: hitsOf(all, tracked), ...(all.length > facts.length ? { cut: true } : {}) });
     }
     return zCustomerVoiceFacts.parse({ meetings: out, cut, empty: out.length === 0 });
   },

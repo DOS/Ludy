@@ -3,7 +3,7 @@
 // model is sent, in its sent form, so a number or an address cut over any number of facts, or only whole once an inner pair is taken out for the fifth time, or cut across two meetings, is held back.
 import { describe, expect, it } from 'vitest';
 import { holdsContactDetail } from '../src/contact-detail.ts';
-import { factFlat, factsHeldBack, sentInRounds } from '../src/meeting-fact-guard.ts';
+import { factFlat, factsHeldBack, leaveOutCutEdge, sentInRounds } from '../src/meeting-fact-guard.ts';
 import { customerVoiceLines, type CustomerVoiceMeeting } from '../src/meeting-customer-voice.ts';
 import { projectStatusLines, type ProjectStatusMeeting } from '../src/meeting-project-status.ts';
 
@@ -79,17 +79,35 @@ describe('factsHeldBack: the work is bounded', () => {
     expect(held.filter(Boolean)).toHaveLength(6);
   });
 
-  it('takes many split numbers, and a list with nothing in it, in a moment (past its work bound the facts left are held)', () => {
+  it('takes many split numbers, and a list with nothing in it, in a moment, and holds the facts of the numbers and no other', () => {
     const many = filler(1500, 180);
     for (let i = 0; i < 1500; i += 20) many.splice(i, 6, 'Gọi 09', '01', '23', '45', '67', '89');
     const started = Date.now();
     const held = factsHeldBack(many);
     expect(Date.now() - started).toBeLessThan(15000);
-    // Every number was held back, either found or by the bound.
     for (let i = 0; i < 1500; i += 20) expect(held.slice(i, i + 6).every(Boolean)).toBe(true);
+    expect(held.filter(Boolean)).toHaveLength(75 * 6);
     const none = Date.now();
     expect(factsHeldBack(filler(1500, 180)).some(Boolean)).toBe(false);
     expect(Date.now() - none).toBeLessThan(15000);
+  });
+
+  it('keeps the clean facts of a long list with a few numbers split over four facts or more (the work bound is not spent on the clean ones)', () => {
+    const list = filler(406, 180);
+    const at = [20, 90, 160, 230, 300];
+    for (const start of at) list.splice(start, 6, 'Gọi 09', '01', '23', '45', '67', '89');
+    const held = factsHeldBack(list);
+    expect(held.filter(Boolean)).toHaveLength(at.length * 6);
+    for (const start of at) expect(held.slice(start, start + 6).every(Boolean)).toBe(true);
+    expect(held[0]).toBe(false);
+    expect(held[list.length - 1]).toBe(false);
+  });
+
+  it('does not read a list of ordinary sentences at all: nothing there can join', () => {
+    const sentences = Array.from({ length: 400 }, (_, i) => `Khách ${i} chê giá và cần giao nhanh hơn ${'x'.repeat(200)}`);
+    const started = Date.now();
+    expect(factsHeldBack(sentences).some(Boolean)).toBe(false);
+    expect(Date.now() - started).toBeLessThan(4000);
   });
 });
 
@@ -136,5 +154,51 @@ describe('customerVoiceLines and projectStatusLines: the lines are the sequence 
     expect(lines.map((line) => line.n)).toEqual(lines.map((_, i) => i + 1));
     expect(lines.every((line) => line.meetingId === ids(1) || line.meetingId === ids(2))).toBe(true);
     expect(lines.map((line) => line.meeting)).toEqual(lines.map((line) => (line.meetingId === ids(1) ? 1 : 2)));
+  });
+});
+
+describe('a meeting whose list a cap cut: the end is left out after the guard has read what was kept (#9150)', () => {
+  const ordinary = (count: number): string[] => Array.from({ length: count }, (_, i) => `Khách ${i + 1} chê giá và cần giao nhanh`);
+  const pieces = ['Liên hệ chị Lan 0901 2', '3', '4'];
+
+  it('leaves out the last two facts and the facts before them that end in a digit or an at sign', () => {
+    expect(leaveOutCutEdge(['alpha', 'beta', 'gamma', 'delta'], (text) => text)).toEqual(['alpha', 'beta']);
+    expect(leaveOutCutEdge(['Khách chê giá', 'Gọi 0901 2', '3', '4'], (text) => text)).toEqual(['Khách chê giá']);
+    expect(leaveOutCutEdge(['Khách chê giá', 'Gửi cho lan@', 'x', 'y'], (text) => text)).toEqual(['Khách chê giá']);
+    expect(leaveOutCutEdge(['ok'], (text) => text)).toEqual([]);
+  });
+
+  it('customer voice: a number cut by the cap over its last facts sends none of its pieces', () => {
+    const meetingOf = (cut: boolean): CustomerVoiceMeeting => ({ meetingId: ids(1), title: 'Họp khách 1', startedAt: '2026-12-11T02:00:00.000Z', facts: [...ordinary(9), ...pieces], hits: [], ...(cut ? { cut: true } : {}) });
+    const cutLines = customerVoiceLines({ meetings: [meetingOf(true)], cut: true, empty: false }).map((line) => line.text);
+    expect(cutLines.join('|')).not.toContain('0901');
+    expect(cutLines.length).toBeLessThanOrEqual(9);
+    // Pieces the guard holds nothing for (six digits in all): the cut takes the last two and the one that ends in a digit before them.
+    const quiet: CustomerVoiceMeeting = { ...meetingOf(true), facts: [...ordinary(9), 'Khách gọi 09', '01', '23'] };
+    const quietLines = customerVoiceLines({ meetings: [quiet], cut: true, empty: false }).map((line) => line.text);
+    expect(quietLines).toHaveLength(9);
+    expect(quietLines.join('|')).not.toContain('09');
+    // A meeting that was not cut keeps what the guard does not hold.
+    expect(customerVoiceLines({ meetings: [{ ...quiet, cut: false }], cut: false, empty: false })).toHaveLength(12);
+  });
+
+  it('project status: the same', () => {
+    const meetingOf = (cut: boolean): ProjectStatusMeeting => ({
+      meetingId: ids(1),
+      title: 'Họp dự án 1',
+      startedAt: '2026-12-09T03:00:00.000Z',
+      facts: [...ordinary(9), ...pieces].map((text) => ({ kind: 'summary' as const, text })),
+      open: [],
+      openMore: 0,
+      ...(cut ? { cut: true } : {}),
+    });
+    const cutLines = projectStatusLines({ projectId: ids(99), meetings: [meetingOf(true)], cut: true, empty: false }).map((line) => line.text);
+    expect(cutLines.join('|')).not.toContain('0901');
+    expect(cutLines.length).toBeLessThanOrEqual(9);
+    const quiet: ProjectStatusMeeting = { ...meetingOf(true), facts: [...ordinary(9), 'Khách gọi 09', '01', '23'].map((text) => ({ kind: 'summary' as const, text })) };
+    const quietLines = projectStatusLines({ projectId: ids(99), meetings: [quiet], cut: true, empty: false }).map((line) => line.text);
+    expect(quietLines).toHaveLength(9);
+    expect(quietLines.join('|')).not.toContain('09');
+    expect(projectStatusLines({ projectId: ids(99), meetings: [{ ...quiet, cut: false }], cut: false, empty: false })).toHaveLength(12);
   });
 });

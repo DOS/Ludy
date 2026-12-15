@@ -176,6 +176,18 @@ function factsOfHoldingRuns(count: number, holds: (first: number, last: number) 
   return flags;
 }
 
+// Two facts that sit side by side in what is sent can be two halves of one contact detail only when what is at the edge between them can be: a token (the last of the first fact, the first of the second) with a digit, an
+// at sign, a dot, a slash, a colon, a dash, a bracket or a plus in it, or two short tokens (a word cut in the middle: "cong" and "ty"). A run of facts that makes a contact detail therefore has such an edge at every
+// junction inside it, so the sequence is read in the stretches of facts that are joined by such edges, and a list of ordinary sentences (which end and start in long words) is not read at all.
+const FRAGMENT_EDGE = /[0-9@./:\-_\\|()+[\]]/u;
+const SHORT_EDGE_TOKEN = 6;
+function mayJoin(left: string, right: string): boolean {
+  const tail = left.slice(left.lastIndexOf(' ') + 1);
+  const space = right.indexOf(' ');
+  const head = space < 0 ? right : right.slice(0, space);
+  return FRAGMENT_EDGE.test(tail) || FRAGMENT_EDGE.test(head) || (tail.length <= SHORT_EDGE_TOKEN && head.length <= SHORT_EDGE_TOKEN);
+}
+
 function holdSentSequence(reads: readonly string[], held: boolean[], holdsLink: ((text: string) => boolean) | undefined): void {
   const total = reads.reduce((sum, read) => sum + read.length + 1, 0);
   let work = SEQUENCE_WORK_FACTOR * (total + SEQUENCE_WORK_FLOOR);
@@ -183,6 +195,15 @@ function holdSentSequence(reads: readonly string[], held: boolean[], holdsLink: 
     const sent = reads.flatMap((read, index) => (read === '' || held[index] === true ? [] : [index]));
     if (sent.length < 2) return;
     const trimmed = sent.map((index) => trimFactEdges(reads[index] as string));
+    // The stretches of facts that are joined by edges that may join them, two facts or more.
+    const stretches: Array<[number, number]> = [];
+    for (let at = 0; at + 1 < sent.length; ) {
+      let end = at;
+      while (end + 1 < sent.length && mayJoin(reads[sent[end] as number] as string, reads[sent[end + 1] as number] as string)) end += 1;
+      if (end > at) stretches.push([at, end]);
+      at = end + 1;
+    }
+    if (stretches.length === 0) return;
     const holds = (first: number, last: number): boolean => {
       const runReads = sent.slice(first, last + 1).map((index) => reads[index] as string);
       work -= 3 * runReads.reduce((sum, read) => sum + read.length + 1, 0);
@@ -200,24 +221,38 @@ function holdSentSequence(reads: readonly string[], held: boolean[], holdsLink: 
         (holdsLink !== undefined && (holdsLink(spaced) || holdsLink(linkGlued)))
       );
     };
-    let found: boolean[];
+    let any = false;
     try {
-      found = factsOfHoldingRuns(sent.length, holds);
+      for (const [from, to] of stretches) {
+        const found = factsOfHoldingRuns(to - from + 1, (first, last) => holds(from + first, from + last));
+        // Still holding after the last round: hold what is left of the stretch.
+        if (found.includes(true) && round === SEQUENCE_ROUNDS_MAX) {
+          for (let at = from; at <= to; at += 1) held[sent[at] as number] = true;
+          any = true;
+          continue;
+        }
+        found.forEach((flag, offset) => {
+          if (flag) held[sent[from + offset] as number] = true;
+        });
+        if (found.includes(true)) any = true;
+      }
     } catch (error) {
       if (!(error instanceof SequenceWorkExhausted)) throw error;
       for (const index of sent) held[index] = true;
       return;
     }
-    if (!found.includes(true)) return;
-    // Still holding after the last round: hold what is left.
-    if (round === SEQUENCE_ROUNDS_MAX) {
-      for (const index of sent) held[index] = true;
-      return;
-    }
-    found.forEach((flag, at) => {
-      if (flag) held[sent[at] as number] = true;
-    });
+    if (!any) return;
   }
+}
+
+/**
+ * The facts of a list that a cap cut, without the end that may be the first pieces of a contact detail whose other pieces were cut off (#9150): the last two facts, and then the facts at the end that end in a digit or an
+ * at sign. They are taken out AFTER the guard has read all the facts that were kept, so that what is held for what stands next to it is held first. `textOf` gives the text of an item.
+ */
+export function leaveOutCutEdge<T>(items: readonly T[], textOf: (item: T) => string): T[] {
+  const kept = items.slice(0, Math.max(0, items.length - 2));
+  while (kept.length > 0 && /[\d@]$/u.test(factFlat(textOf(kept[kept.length - 1] as T)).normalize('NFKC'))) kept.pop();
+  return kept;
 }
 
 /**

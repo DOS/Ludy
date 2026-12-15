@@ -11,7 +11,7 @@
 // This file holds the shapes and the pure code both sides use (the model call is in packages/agent, the card in apps/app). No model call, database or network access here.
 import { z } from 'zod';
 import { zAskStatus } from './meeting-ask.ts';
-import { MEETING_FACT_RAW_CHARS_MAX, MEETING_FACT_TEXT_CHARS, cutUtf16, factEligible, factFlat, factsHeldBack, sentInRounds, type FactHold } from './meeting-fact-guard.ts';
+import { MEETING_FACT_RAW_CHARS_MAX, MEETING_FACT_TEXT_CHARS, cutUtf16, factEligible, factFlat, factsHeldBack, leaveOutCutEdge, sentInRounds, type FactHold } from './meeting-fact-guard.ts';
 import { PROJECT_MEETINGS_MAX, zProjectMeetingsInput } from './meetings.ts';
 import { zId } from './schemas.ts';
 
@@ -62,6 +62,8 @@ export const zProjectStatusMeeting = z.strictObject({
   open: z.array(zFactText).max(PROJECT_STATUS_OPEN_PER_MEETING_MAX),
   // How many open items the read left out of `open` (a cap), so the card can say there are more.
   openMore: z.number().int().min(0).max(100_000),
+  // True when the cap of facts of one meeting cut its list: the last facts kept may be the first pieces of a contact detail whose other pieces were cut off (#9150).
+  cut: z.boolean().optional(),
 });
 export type ProjectStatusMeeting = z.infer<typeof zProjectStatusMeeting>;
 
@@ -162,7 +164,9 @@ export type ProjectStatusHold = FactHold;
 // The facts of one meeting that may be given, in the order read (blank ones and ones with a contact detail, alone or across neighbours, left out).
 const eligibleFactsOf = (meeting: ProjectStatusMeeting, hold: ProjectStatusHold): Array<{ kind: ProjectStatusKind; text: string }> => {
   const held = factsHeldBack(meeting.facts.map((fact) => fact.text), hold);
-  return meeting.facts.flatMap((fact, index) => (held[index] === true ? [] : [{ kind: fact.kind, text: projectStatusFlat(fact.text) }])).filter((fact) => fact.text !== '');
+  const given = meeting.facts.flatMap((fact, index) => (held[index] === true ? [] : [{ kind: fact.kind, text: projectStatusFlat(fact.text) }])).filter((fact) => fact.text !== '');
+  // A meeting whose list was cut loses the end of what was kept, after the guard has read all of it (#9150).
+  return meeting.cut === true ? leaveOutCutEdge(given, (fact) => fact.text) : given;
 };
 
 /** How many facts may be given in all, before the cap: more than PROJECT_STATUS_FACTS_MAX means the numbered lines left some out. */

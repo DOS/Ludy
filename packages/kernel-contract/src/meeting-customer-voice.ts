@@ -10,7 +10,7 @@
 //
 // This file holds the shapes and the pure code both sides use (the model call is in packages/agent, the card in apps/app). No model call, database or network access here.
 import { z } from 'zod';
-import { factEligible, factFlat, factsHeldBack, sentInRounds, type FactHold } from './meeting-fact-guard.ts';
+import { factEligible, factFlat, factsHeldBack, leaveOutCutEdge, sentInRounds, type FactHold } from './meeting-fact-guard.ts';
 import { zAskStatus } from './meeting-ask.ts';
 import { zId } from './schemas.ts';
 
@@ -44,6 +44,8 @@ export const zCustomerVoiceMeeting = z.strictObject({
   startedAt: z.string(),
   facts: z.array(z.string()).max(CUSTOMER_VOICE_FACTS_PER_MEETING_MAX),
   hits: z.array(zCustomerVoiceHit).max(20),
+  // True when the cap of facts of one meeting cut its list: the last facts kept may be the first pieces of a contact detail whose other pieces were cut off (#9150).
+  cut: z.boolean().optional(),
 });
 export type CustomerVoiceMeeting = z.infer<typeof zCustomerVoiceMeeting>;
 
@@ -130,7 +132,9 @@ export type CustomerVoiceHold = FactHold;
 // The facts of one meeting that may be given, in the order read (blank ones and ones with a contact detail, alone or across neighbours, left out).
 const eligibleFactsOf = (meeting: CustomerVoiceMeeting, hold: CustomerVoiceHold): string[] => {
   const held = factsHeldBack(meeting.facts, hold);
-  return meeting.facts.flatMap((fact, index) => (held[index] === true ? [] : [customerVoiceFlat(fact)])).filter((text) => text !== '');
+  const given = meeting.facts.flatMap((fact, index) => (held[index] === true ? [] : [customerVoiceFlat(fact)])).filter((text) => text !== '');
+  // A meeting whose list was cut loses the end of what was kept, after the guard has read all of it (#9150).
+  return meeting.cut === true ? leaveOutCutEdge(given, (text) => text) : given;
 };
 
 /** How many facts pass `customerVoiceEligible` in all, before the cap: more than CUSTOMER_VOICE_FACTS_MAX means the numbered lines left some out. */
