@@ -19,6 +19,7 @@ test('a starter template, the version history with a one-click restore, and savi
   const saved = page.getByRole('status').filter({ hasText: 'Đã lưu' });
 
   await test.step('a built-in starter template makes a structured note in one click', async () => {
+    await page.getByTestId('notes-new-menu-btn').click();
     await page.getByTestId('notes-new-from-template').click();
     const picker = page.getByTestId('notes-template-picker-dialog');
     await expect(picker).toBeVisible();
@@ -43,7 +44,8 @@ test('a starter template, the version history with a one-click restore, and savi
   });
 
   await test.step('the history drawer shows the diff and restores the earlier text in one click', async () => {
-    await page.getByTestId('note-version-history-open').click();
+    await page.getByTestId('note-doc-more-btn').click();
+    await page.getByTestId('note-menu-version-history').click();
     const drawer = page.getByTestId('note-version-history-drawer');
     await expect(drawer).toBeVisible();
     const items = page.getByTestId('note-version-list').getByRole('button');
@@ -58,19 +60,22 @@ test('a starter template, the version history with a one-click restore, and savi
   });
 
   await test.step('the restore is itself undoable from the history', async () => {
-    await page.getByTestId('note-version-history-open').click();
+    await page.getByTestId('note-doc-more-btn').click();
+    await page.getByTestId('note-menu-version-history').click();
     await expect(page.getByTestId('note-version-list').getByRole('button')).toHaveCount(3);
     await page.keyboard.press('Escape');
     await expect(page.getByTestId('note-version-history-drawer')).toBeHidden();
   });
 
   await test.step('save the note as a custom template, and find it in the picker', async () => {
-    await page.getByTestId('note-save-as-template').click();
+    await page.getByTestId('note-doc-more-btn').click();
+    await page.getByTestId('note-menu-save-template').click();
     const dialog = page.getByTestId('note-save-as-template-dialog');
     await expect(dialog).toBeVisible();
     await page.getByTestId('note-template-save-name').fill('Mẫu báo giá');
     await page.getByTestId('note-template-save-submit').click();
     await expect(dialog).toBeHidden();
+    await page.getByTestId('notes-new-menu-btn').click();
     await page.getByTestId('notes-new-from-template').click();
     const picker = page.getByTestId('notes-template-picker-dialog');
     await expect(picker).toContainText('Mẫu báo giá');

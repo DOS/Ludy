@@ -282,8 +282,10 @@ const PROPOSAL_READS: readonly string[] = [];
 // `crm.mcp.sales_week_summary:ludy.read` (#8181): graduated into REACHABLE in Step 1 (Step 0 was #8497); pinned in test/invariant/mcp-sales-week-summary.db.test.ts.
 // `crm.wake.referrals:ludy.read` (#8184): graduated into REACHABLE in Step 1 (Step 0 was #8520); pinned in test/invariant/mcp-wake-crm-referrals.db.test.ts.
 // `crm.wake.zns_unknown:ludy.read` (#8428): graduated into REACHABLE in Step 1 (Step 0 was #8663); pinned in test/invariant/mcp-wake-crm-zns-unknown.db.test.ts.
+// `crm.mcp.quote_presets:ludy.read` (#9084, step 0): read-only list of CRM quote item presets (id, name, description, unit, unitPrice decimal string, vatRate, active, tainted: true; zero customer PII) for `['owner', 'admin', 'member', 'viewer']` matching `crm.mcp.quotes`. Optional here before Step 1 registers it; graduates into REACHABLE in Step 1.
 const CRM_READS: readonly string[] = [
   'crm.mcp.order_shipments:ludy.read',
+  'crm.mcp.quote_presets:ludy.read',
 ];
 
 // `kernel.wake.leads:ludy.read` (#8175 PR 2) and `kernel.wake.contact_shares:ludy.read` (#8183) both graduated into REACHABLE in Step 1; the list stays, empty, as the other graduated lists do.

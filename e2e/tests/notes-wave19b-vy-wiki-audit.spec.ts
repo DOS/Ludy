@@ -89,7 +89,8 @@ test('Wave 19B Slice 5: @Vy Wiki/SOP Auditor, deterministic fallback, human-conf
     await expect(page.getByRole('heading', { name: 'Ghi chú', level: 1 })).toBeVisible();
 
     // Shared org Wiki note with a broken [[wikilink]]
-    await page.getByRole('button', { name: 'Ghi chú mới', exact: true }).first().click();
+    await page.getByTestId('notes-new-menu-btn').click();
+    await page.getByTestId('notes-new-blank-btn').click();
     const titleInput = page.getByLabel('Tiêu đề', { exact: true });
     const bodyInput = page.getByLabel('Nội dung', { exact: true });
     await expect(titleInput).toBeVisible();
@@ -100,15 +101,19 @@ test('Wave 19B Slice 5: @Vy Wiki/SOP Auditor, deterministic fallback, human-conf
     sharedNoteId = new URL(page.url()).searchParams.get('note') ?? '';
     expect(sharedNoteId).toMatch(/^[0-9a-f-]{36}$/i);
 
-    // Promote to shared org visibility
-    await page.getByRole('button', { name: 'Chuyển thành dùng chung', exact: true }).click();
+    // Promote to shared org visibility via Share popover
+    await page.getByTestId('note-share-popover-trigger').click();
+    await page.getByTestId('note-share-org-btn').click();
     const shareDialog = page.getByRole('alertdialog');
     await expect(shareDialog).toBeVisible();
     await shareDialog.getByRole('button', { name: 'Chuyển thành dùng chung', exact: true }).click();
+    await page.getByTestId('note-doc-more-btn').click();
     await expect(page.getByTestId('note-wiki-editable-toggle')).toBeVisible({ timeout: 10_000 });
+    await page.keyboard.press('Escape');
 
     // Create an isolated private note with a broken link too (MUST NOT be audited!)
-    await page.getByRole('button', { name: 'Ghi chú mới', exact: true }).first().click();
+    await page.getByTestId('notes-new-menu-btn').click();
+    await page.getByTestId('notes-new-blank-btn').click();
     await expect(titleInput).toHaveValue('Ghi chú mới', { timeout: 10_000 });
     await expect.poll(() => new URL(page.url()).searchParams.get('note')).not.toBe(sharedNoteId);
     await titleInput.fill(privateTitle);
@@ -120,6 +125,7 @@ test('Wave 19B Slice 5: @Vy Wiki/SOP Auditor, deterministic fallback, human-conf
   const expectedFindingId = `det:broken_wikilink:${sharedNoteId}`;
 
   await test.step('Step 2: Run @Vy Wiki/SOP Audit, verify deterministic mode & privacy, create review to-do, and open linked note', async () => {
+    await page.getByTestId('notes-workspace-more-btn').click();
     await page.getByTestId('notes-wiki-audit-btn').click();
     const dialog = page.getByTestId('note-wiki-audit-dialog');
     await expect(dialog).toBeVisible();
@@ -155,19 +161,28 @@ test('Wave 19B Slice 5: @Vy Wiki/SOP Auditor, deterministic fallback, human-conf
 
     const auditSurface = async (viewportLabel: string, theme: 'light' | 'dark', checkTouchTargets: boolean) => {
       await applyThemeAndGoto(page, notesBaseUrl, theme);
-      const triggerBtn = page.getByTestId('notes-wiki-audit-btn');
-      await expect(triggerBtn).toBeVisible();
+      const moreBtn = page.getByTestId('notes-workspace-more-btn');
+      await expect(moreBtn).toBeVisible();
 
       if (checkTouchTargets) {
-        const triggerBox = await triggerBtn.boundingBox();
-        if (!triggerBox || triggerBox.height < 44) {
-          problems.push(`${viewportLabel} ${theme}: notes-wiki-audit-btn height < 44px (${triggerBox?.height ?? 0}px)`);
+        const moreBox = await moreBtn.boundingBox();
+        if (!moreBox || moreBox.height < 44) {
+          problems.push(`${viewportLabel} ${theme}: notes-workspace-more-btn height < 44px (${moreBox?.height ?? 0}px)`);
         }
       }
 
       problems.push(...(await checkHorizontalOverflow(page, `${viewportLabel} ${theme} notes-screen`)));
       problems.push(...(await runAxeAudit(page, `${viewportLabel} ${theme} notes-screen`, true)));
 
+      await moreBtn.click();
+      const triggerBtn = page.getByTestId('notes-wiki-audit-btn');
+      await expect(triggerBtn).toBeVisible();
+      if (checkTouchTargets) {
+        const triggerBox = await triggerBtn.boundingBox();
+        if (!triggerBox || triggerBox.height < 44) {
+          problems.push(`${viewportLabel} ${theme}: notes-wiki-audit-btn height < 44px (${triggerBox?.height ?? 0}px)`);
+        }
+      }
       await triggerBtn.click();
       const dialog = page.getByTestId('note-wiki-audit-dialog');
       await expect(dialog.getByTestId('note-wiki-audit-result')).toBeVisible({ timeout: 15_000 });

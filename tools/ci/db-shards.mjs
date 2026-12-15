@@ -27,10 +27,11 @@ const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 export const DB_TEST_GLOBS = ['packages/*/test/**/*.db.test.ts', 'modules/*/test/**/*.db.test.ts', 'apps/kernel/test/**/*.db.test.ts'];
 // The two files the "heavy files" job runs on their own (see ci.yml); they are not part of the shards.
 export const HEAVY_FILES = ['apps/kernel/test/finance-search.db.test.ts', 'apps/kernel/test/archive.db.test.ts'];
-// Fourteen shards (#7352): ten shards ran 27 to 30 minutes against the 30-minute job limit as M3 tests landed, cancelling a
-// shard at 30 minutes even when tests passed. Setup is about a minute per job, so four extra jobs add about 4 minutes of runner
-// setup per CI run; the test time itself is the same in all, spread over more runners at once.
-export const DB_SHARD_COUNT = 14;
+// Eighteen shards (#7352, #9059): fourteen shards reached 1320 s planned (over the 1260 s budget) and hit the 30-minute
+// job limit on slower runners as M3 tests landed, cancelling a shard at 30 minutes even when tests passed. Setup is about
+// a minute per job, so four extra jobs add about 4 minutes of runner setup per CI run; the test time itself is the same in
+// all, spread over more runners at once.
+export const DB_SHARD_COUNT = 18;
 // Seconds a file spends importing its modules, beyond the time vitest reports for it (measured on run 46803538551: 224 to
 // 289 s of import and transform over 109 to 113 files per shard, about 2.3 s each).
 export const PER_FILE_OVERHEAD_S = 2.3;

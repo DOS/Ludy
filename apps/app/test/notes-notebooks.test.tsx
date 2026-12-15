@@ -3,9 +3,9 @@
 // [[Note]] wiki-links (autocomplete, preview rendering, backlinks), and Markdown export.
 import { QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { isValidElement, type ReactElement, type ReactNode } from 'react';
+import { act, isValidElement, type ReactElement, type ReactNode } from 'react';
 import { IntlProvider } from 'use-intl';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_TIME_ZONE,
   type Note,
@@ -13,6 +13,7 @@ import {
   type NotebookSummary,
   type NotesExport,
 } from '@ludy/kernel-contract';
+import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 import { groupNotebooks, NoteWikiAutocomplete, wikiComboboxAriaProps } from '../src/components/note-notebooks.tsx';
 import { catalog } from '../src/i18n/runtime.ts';
 import { Markdown, parseBlocks, toggleMarkdownTaskLine } from '../src/lib/markdown.tsx';
@@ -36,13 +37,13 @@ vi.mock('../src/lib/auth.ts', () => ({
 
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
-  testState.client = new QC({ defaultOptions: { queries: { retry: false, retryOnMount: false } } });
+  testState.client = new QC({ defaultOptions: { queries: { retry: false, retryOnMount: false, staleTime: Infinity } } });
   const node = (path: string[]): unknown =>
     new Proxy(() => undefined, {
       get: (_t, prop: string) => {
         if (prop === 'queryOptions')
           return (opts?: { input?: unknown }) => ({
-            queryKey: [...path, opts?.input ?? {}],
+            queryKey: opts && 'input' in opts ? [...path, opts.input] : [...path, {}],
             queryFn: () => Promise.reject(new Error('not fetched')),
           });
         if (prop === 'key') return () => path;
@@ -56,6 +57,22 @@ vi.mock('../src/lib/api.ts', async () => {
     clientForOrg: () => api,
     queryClient: testState.client,
     errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)),
+  };
+});
+
+vi.mock('../src/lib/notes-nav-prefs.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/lib/notes-nav-prefs.ts')>();
+  const { useState } = await import('react');
+  return {
+    ...actual,
+    useNotesFocusMode: () => {
+      const [val, setVal] = useState(false);
+      return [val, setVal] as const;
+    },
+    useNotesInspectorOpen: () => {
+      const [val, setVal] = useState(false);
+      return [val, setVal] as const;
+    },
   };
 });
 
@@ -94,7 +111,166 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
   };
 });
 
+vi.mock('@ludy/ui/components/popover', async () => {
+  const { cloneElement, createContext, isValidElement, useContext, useState } = await import('react');
+  const PopoverCtx = createContext<{ open: boolean; setOpen: (v: boolean) => void }>({ open: false, setOpen: () => undefined });
+  return {
+    Popover: ({
+      open: controlledOpen,
+      onOpenChange,
+      defaultOpen = false,
+      children,
+    }: {
+      open?: boolean;
+      onOpenChange?: (next: boolean) => void;
+      defaultOpen?: boolean;
+      children?: ReactNode;
+    }) => {
+      const [internalOpen, setInternalOpen] = useState(defaultOpen);
+      const open = controlledOpen ?? internalOpen;
+      const setOpen = (next: boolean) => {
+        if (controlledOpen === undefined) setInternalOpen(next);
+        onOpenChange?.(next);
+      };
+      return <PopoverCtx.Provider value={{ open, setOpen }}>{children}</PopoverCtx.Provider>;
+    },
+    PopoverTrigger: ({ render, children, ...rest }: { render?: ReactNode; children?: ReactNode } & Record<string, unknown>) => {
+      const ctx = useContext(PopoverCtx);
+      const onClick = () => ctx.setOpen(!ctx.open);
+      if (isValidElement(render)) {
+        const rProps = render.props as Record<string, unknown>;
+        return cloneElement(
+          render as React.ReactElement<Record<string, unknown>>,
+          { ...rest, onClick },
+          children ?? (rProps.children as ReactNode),
+        );
+      }
+      return (
+        <button type="button" onClick={onClick} {...rest}>
+          {children}
+        </button>
+      );
+    },
+    PopoverContent: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => {
+      const ctx = useContext(PopoverCtx);
+      return ctx.open ? <div {...rest}>{children}</div> : null;
+    },
+    PopoverTitle: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => <div {...rest}>{children}</div>,
+  };
+});
+
+vi.mock('@ludy/ui/components/dropdown-menu', async () => {
+  const { cloneElement, createContext, isValidElement, useContext, useState } = await import('react');
+  const MenuCtx = createContext<{ open: boolean; setOpen: (v: boolean) => void }>({ open: false, setOpen: () => undefined });
+  return {
+    DropdownMenu: ({ children }: { children?: ReactNode }) => {
+      const [open, setOpen] = useState(false);
+      return <MenuCtx.Provider value={{ open, setOpen }}>{children}</MenuCtx.Provider>;
+    },
+    DropdownMenuTrigger: ({ render, children, ...rest }: { render?: ReactNode; children?: ReactNode } & Record<string, unknown>) => {
+      const ctx = useContext(MenuCtx);
+      const onClick = () => ctx.setOpen(!ctx.open);
+      if (isValidElement(render)) {
+        const rProps = render.props as Record<string, unknown>;
+        return cloneElement(
+          render as React.ReactElement<Record<string, unknown>>,
+          { ...rest, onClick },
+          children ?? (rProps.children as ReactNode),
+        );
+      }
+      return (
+        <button type="button" onClick={onClick} {...rest}>
+          {children}
+        </button>
+      );
+    },
+    DropdownMenuContent: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => {
+      const ctx = useContext(MenuCtx);
+      return ctx.open ? <div role="menu" {...rest}>{children}</div> : null;
+    },
+    DropdownMenuItem: ({ children, onClick, ...rest }: { children?: ReactNode; onClick?: () => void } & Record<string, unknown>) => {
+      const ctx = useContext(MenuCtx);
+      return (
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            onClick?.();
+            ctx.setOpen(false);
+          }}
+          {...rest}
+        >
+          {children}
+        </button>
+      );
+    },
+    DropdownMenuRadioGroup: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => (
+      <div role="radiogroup" {...rest}>{children}</div>
+    ),
+    DropdownMenuRadioItem: ({ children, value, ...rest }: { children?: ReactNode; value: string } & Record<string, unknown>) => (
+      <button type="button" role="menuitemradio" data-value={value} {...rest}>
+        {children}
+      </button>
+    ),
+    DropdownMenuSeparator: () => <hr />,
+  };
+});
+
+vi.mock('@ludy/ui/components/tabs', async () => {
+  const { createContext, useContext, useState } = await import('react');
+  const TabsCtx = createContext<{ value: string; onValueChange?: (v: string) => void }>({ value: '' });
+  return {
+    Tabs: ({ value, defaultValue, onValueChange, children }: { value?: string; defaultValue?: string; onValueChange?: (v: string) => void; children?: ReactNode }) => {
+      const [internal, setInternal] = useState(defaultValue ?? '');
+      const current = value ?? internal;
+      return (
+        <TabsCtx.Provider
+          value={{
+            value: current,
+            onValueChange: (next) => {
+              if (value === undefined) setInternal(next);
+              onValueChange?.(next);
+            },
+          }}
+        >
+          <div data-slot="tabs">{children}</div>
+        </TabsCtx.Provider>
+      );
+    },
+    TabsList: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => (
+      <div role="tablist" {...rest}>{children}</div>
+    ),
+    TabsTrigger: ({ value, children, ...rest }: { value: string; children?: ReactNode } & Record<string, unknown>) => {
+      const ctx = useContext(TabsCtx);
+      return (
+        <button type="button" role="tab" aria-selected={ctx.value === value} onClick={() => ctx.onValueChange?.(value)} {...rest}>
+          {children}
+        </button>
+      );
+    },
+    TabsContent: ({ value, children, ...rest }: { value: string; children?: ReactNode } & Record<string, unknown>) => {
+      const ctx = useContext(TabsCtx);
+      return ctx.value === value ? <div role="tabpanel" {...rest}>{children}</div> : null;
+    },
+  };
+});
+
+const bootstrapDom = createScopedDomHarness();
+bootstrapDom.installScopedDom();
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
+(globalThis.document as unknown as Record<string, unknown>).onchange = null;
+const { createRoot } = await import('react-dom/client');
+await bootstrapDom.teardownScopedDom();
+
 const { NotesPage } = await import('../src/routes/notes.tsx');
+
+const domHarness = createScopedDomHarness(() => {
+  testState.client.clear();
+});
+
+afterEach(async () => {
+  await domHarness.teardownScopedDom();
+});
 
 const NB_PRIV = '11111111-1111-4111-8111-111111111111';
 const NB_ORG = '22222222-2222-4222-8222-222222222222';
@@ -384,7 +560,7 @@ describe('[[Note]] wiki-links, autocomplete, and search helpers (#3559)', () => 
 });
 
 describe('NotesPage notebooks, stacks, picker & backlinks SSR (#3559)', () => {
-  it('renders 2-level stacks, hides private notebooks on shared notes, warns before sharing in private notebook, and renders backlinks', () => {
+  it('renders 2-level stacks, hides private notebooks on shared notes, warns before sharing in private notebook, and renders backlinks', async () => {
     const notebooks: NotebookSummary[] = [
       {
         id: NB_PRIV,
@@ -460,25 +636,78 @@ describe('NotesPage notebooks, stacks, picker & backlinks SSR (#3559)', () => {
     testState.client.setQueryData(['notes', 'list', { view: 'shared' }], [backlinkSummary]);
     testState.client.setQueryData(['notes', 'get', { noteId: NOTE_A }], privInPrivNb);
     testState.client.setQueryData(['notes', 'backlinks', { noteId: NOTE_A }], [backlinkSummary]);
+    testState.client.setQueryData(['notes', 'outgoingLinks', { noteId: NOTE_A }], []);
 
     const viHtml = wrap('vi', <NotesPage />);
     expect(viHtml).toContain('data-testid="notebooks-sidebar"');
     expect(viHtml).toContain('data-testid="notebook-stack"');
     expect(viHtml).toContain('Kinh doanh');
-    expect(viHtml).toContain('data-testid="note-private-notebook-share-hint"');
-    expect(viHtml).toContain('data-testid="note-backlinks"');
-    expect(viHtml).toContain('Bao cao tuan 46');
+
+    // Interactive check: Share popover warns in private notebook; Details tab shows backlinks & org-filtered notebooks.
+    const body = domHarness.installScopedDom();
+    const privContainer = new FakeDomNode(1, 'div');
+    body.appendChild(privContainer);
+    const privRoot = createRoot(privContainer as unknown as Element);
+    domHarness.setMountedRoot(privRoot);
+    await act(async () => {
+      privRoot.render(
+        <QueryClientProvider client={testState.client}>
+          <IntlProvider locale="vi" timeZone={DEFAULT_TIME_ZONE} messages={catalog('vi')}>
+            <NotesPage />
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+    });
+    const shareTrigger = privContainer.querySelector('[data-testid="note-share-popover-trigger"]')!;
+    await act(async () => {
+      shareTrigger.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    expect(privContainer.querySelector('[data-testid="note-private-notebook-share-hint"]')).not.toBeNull();
+    const detailsTrigger = privContainer.querySelector('[data-testid="note-doc-details-btn"]')!;
+    await act(async () => {
+      detailsTrigger.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    const backlinks = privContainer.querySelector('[data-testid="note-backlinks"]');
+    expect(backlinks).not.toBeNull();
+    expect(backlinks?.textContent).toContain('Bao cao tuan 46');
+    await act(async () => {
+      privRoot.unmount();
+    });
+    domHarness.setMountedRoot(null);
+    privContainer.parentNode?.removeChild(privContainer);
 
     // When the open note is shared ('org'), private notebooks are excluded from the picker options.
     testState.client.setQueryData(
       ['notes', 'get', { noteId: NOTE_A }],
       { ...privInPrivNb, visibility: 'org', notebookId: NB_ORG },
     );
-    const enSharedHtml = wrap('en', <NotesPage />);
-    expect(enSharedHtml).toContain('Kinh doanh / Khach VIP');
-    expect(enSharedHtml).not.toContain('Nhan su / So luong rieng');
+    const sharedContainer = new FakeDomNode(1, 'div');
+    body.appendChild(sharedContainer);
+    const sharedRoot = createRoot(sharedContainer as unknown as Element);
+    domHarness.setMountedRoot(sharedRoot);
+    await act(async () => {
+      sharedRoot.render(
+        <QueryClientProvider client={testState.client}>
+          <IntlProvider locale="en" timeZone={DEFAULT_TIME_ZONE} messages={catalog('en')}>
+            <NotesPage />
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+    });
+    const sharedDetailsTrigger = sharedContainer.querySelector('[data-testid="note-doc-details-btn"]')!;
+    await act(async () => {
+      sharedDetailsTrigger.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    const notebookSelect = sharedContainer.querySelector('[data-testid="note-notebook-select"]');
+    expect(notebookSelect?.textContent).toContain('Kinh doanh / Khach VIP');
+    expect(notebookSelect?.textContent).not.toContain('Nhan su / So luong rieng');
     // When wiki autocomplete is closed, the editor keeps its implicit textbox role without combobox attributes.
-    expect(enSharedHtml).not.toContain('role="combobox"');
+    expect(sharedContainer.querySelector('#note-body')?.getAttribute('role')).toBeNull();
+    await act(async () => {
+      sharedRoot.unmount();
+    });
+    domHarness.setMountedRoot(null);
+    sharedContainer.parentNode?.removeChild(sharedContainer);
   });
 
   it('aligns ARIA combobox and listbox roles for wiki-link autocomplete (#4211)', () => {

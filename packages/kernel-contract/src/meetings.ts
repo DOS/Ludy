@@ -1098,6 +1098,9 @@ export const zActionItemAccept = z.strictObject({
   basedOn: z.string().max(40).optional(),
 });
 export const zActionItemAccepted = z.strictObject({ itemId: zId, taskId: zId });
+// Non-destructively dismissing a published unaccepted action item hides it from Open actions while preserving minutes and existing tasks (#9022).
+export const zActionItemDismiss = z.strictObject({ itemId: zId, confirmed: z.literal(true) });
+export const zActionItemDismissed = z.strictObject({ itemId: zId, dismissed: z.literal(true) });
 // Every clean item at once: its attendee holds exactly one seat, its date is parsed, its title carries no link, email or phone, and it has no flag.
 export const zActionItemAcceptClean = z.strictObject({ meetingId: zId, confirmed: z.literal(true) });
 export const zActionItemsAccepted = z.strictObject({ meetingId: zId, accepted: z.number().int().min(0), taskIds: z.array(zId) });
@@ -1117,7 +1120,7 @@ export const zActionItemView = z.strictObject({
   // When the row last changed: what a form sends back as `basedOn` (#5926). Optional so a view cached by an older version still parses.
   updatedAt: z.string().optional(),
   stage: z.enum(TRANSCRIPT_STAGES),
-  status: z.enum(['suggested', 'accepted']),
+  status: z.enum(['suggested', 'accepted', 'dismissed']),
   title: z.string(),
   who: z.string(),
   whoUserId: zId.nullable(),

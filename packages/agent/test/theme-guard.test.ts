@@ -4,10 +4,10 @@
 // adds: the ordinary words a folded accent used to take for a number ("từ khách hàng", "sau cuộc họp", "bà khách hàng") and the name that is also a word ("Thành" next to "hoàn thành").
 import { describe, expect, it } from 'vitest';
 import { CUSTOMER_VOICE_COUNT_NOUNS } from '../src/member-vy/meeting-customer-voice.ts';
+import { PROJECT_STATUS_COUNT_NOUNS } from '../src/member-vy/meeting-project-status.ts';
 import { themeNamesGrounded, writesCount } from '../src/member-vy/theme-guard.ts';
 
-// The nouns of the project status (the same source as its checks use, written without accents and in lower case) and the customer ones: a sentence of any feature is read against both here.
-const PROJECT_STATUS_COUNT_NOUNS = String.raw`du\s+an|cuoc\s+hop|buoi\s+hop|buoi|lan\s+hop|cuoc\s+gap|buoi\s+gap|lan\s+gap|doi|quyet\s+dinh|dau\s+viec|cong\s+viec|viec|nhiem\s+vu|hang\s+muc|rui\s+ro|van\s+de|nguoi|thanh\s+vien|nhan\s+vien|nhan\s+su|khach(?:\s+hang)?|doanh\s+nghiep|cong\s+ty|ben|don\s+vi|bo\s+phan|phong\s+ban|nhom|luot|projects?|meetings?|decisions?|tasks?|items?|people|persons?|members?|employees?|customers?|clients?|companies|businesses|firms?|teams?|groups?|risks?|issues?`;
+// The nouns of customer voice and of the project status (the real lists, written without accents and in lower case): a sentence of any feature is read against both here.
 const NOUNS = `${CUSTOMER_VOICE_COUNT_NOUNS}|${PROJECT_STATUS_COUNT_NOUNS}`;
 
 describe('writesCount', () => {

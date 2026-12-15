@@ -12,13 +12,23 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type { Deal, MeetingListInput, MeetingListItem, OpenActionItemsInput, OpenActionItemsResponse } from '@ludy/kernel-contract';
+import type {
+  Deal,
+  DigestFacts,
+  MeetingListInput,
+  MeetingListItem,
+  MeetingResults,
+  OpenActionItemsInput,
+  OpenActionItemsResponse,
+  SeriesOpenItems,
+} from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
 import { notesCommands, notesQueries } from '@ludy/mod-notes';
 import { projectsCommands, projectsQueries } from '@ludy/mod-projects';
 import { saveMeetingActionItemsAsTodos } from '../src/notes-meeting-todos.ts';
+import { contextToken } from './invariant/fixtures/context-token.ts';
 import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -781,5 +791,294 @@ suite('meetings entity filters and open action items (#8773)', () => {
     } finally {
       await exec('owner', 'kernel.org.set_app', { module: 'notes', enabled: true });
     }
+  });
+
+  it('non-destructively dismisses published unaccepted items for the recorder alone, preserves minutes & tasks, and excludes dismissed rows everywhere (#9022)', async () => {
+    const partyA = await addParty('Khách hàng Duyệt Bỏ Qua');
+    const dealA = (
+      await exec<Deal>('rec', 'crm.deal.create', {
+        partyId: partyA,
+        title: 'Gói Enterprise 2027',
+        amount: '50000000',
+        expectedClose: '2027-02-01',
+      })
+    ).id;
+    const projectA = (await exec<{ projectId: string }>('rec', 'projects.project.create', { name: 'Dự án Triển khai', visibility: 'org' })).projectId;
+    const lanSeat = await sqlAdmin<{ id: string }>(
+      `INSERT INTO ludy_kernel.position (org_id, id, title, module, role_key, holder_user_id, status)
+       VALUES ($1, $2, 'Vị trí thử Phụ trách', 'kernel', 'member', $3, 'active')
+       RETURNING id`,
+      [orgId, randomUUID(), users.lan],
+    ).then((r) => r.rows[0]!.id);
+
+    // Seed an org-visible meeting with published summary, accepted task item, two suggested items (one overdue), and one draft item.
+    const m1 = await seedMeeting('rec', -120, { visibility: 'org', title: 'Họp rà soát tuần' });
+    const mFollowup = await seedMeeting('rec', -10, { visibility: 'org', title: 'Họp tuần kế tiếp' });
+    const privateMeeting = await seedMeeting('rec', -90, { visibility: 'attendees', readers: ['lan'], title: 'Họp nội bộ' });
+    await exec('rec', 'meetings.series.set', { meetingId: mFollowup, previousMeetingId: m1 });
+    await exec('rec', 'meetings.link.add', { meetingId: m1, kind: 'party', targetId: partyA });
+    await exec('rec', 'meetings.link.add', { meetingId: m1, kind: 'deal', targetId: dealA });
+    await exec('rec', 'meetings.link.add', { meetingId: m1, kind: 'project', targetId: projectA });
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.meeting_result (org_id, meeting_id, summary, decisions, feature, stage)
+       VALUES ($1, $2, 'Biên bản chốt kế hoạch.', '["Giữ nguyên mốc bàn giao"]'::jsonb, 'manual', 'published'),
+              ($1, $3, 'Biên bản cuộc họp riêng.', '[]'::jsonb, 'manual', 'published')`,
+      [orgId, m1, privateMeeting],
+    );
+
+    const sensitiveDismissTitle = 'Bỏ qua nội dung mật không ghi log 987654';
+    const idSuggested = await addItem(m1, sensitiveDismissTitle, {
+      whoUser: 'lan',
+      who: 'Lan',
+      whenDaysOffset: -2,
+    });
+    const idSecond = await addItem(m1, 'Việc mở khác vẫn giữ', {
+      whoUser: 'lan',
+      who: 'Lan',
+      whenDaysOffset: 2,
+    });
+    const idAccepted = await addItem(m1, 'Việc đã tạo thành công việc nhóm', {
+      whoUser: 'lan',
+      who: 'Lan',
+      taskStatus: 'todo',
+      taskDueDaysOffset: 1,
+      seatId: lanSeat,
+    });
+    const idDraft = await addItem(m1, 'Việc bản nháp chưa công bố', { stage: 'draft' });
+    const idPrivate = await addItem(privateMeeting, 'Việc cuộc họp riêng', { whenDaysOffset: -3 });
+
+    // Non-recorders, viewers, accepted items, and drafts cannot dismiss via command.
+    await expect(exec('lan', 'meetings.action_item.dismiss', { itemId: idSuggested, confirmed: true })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    await expect(exec('owner', 'meetings.action_item.dismiss', { itemId: idSuggested, confirmed: true })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    await expect(exec('nam', 'meetings.action_item.dismiss', { itemId: idPrivate, confirmed: true })).rejects.toMatchObject({
+      code: 'ACTION_ITEM_NOT_FOUND',
+    });
+    await expect(exec('viewer', 'meetings.action_item.dismiss', { itemId: idSuggested, confirmed: true })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    await expect(exec('rec', 'meetings.action_item.dismiss', { itemId: idAccepted, confirmed: true })).rejects.toMatchObject({
+      code: 'ACTION_ITEM_ACCEPTED',
+    });
+    await expect(exec('rec', 'meetings.action_item.dismiss', { itemId: idDraft, confirmed: true })).rejects.toMatchObject({
+      code: 'ACTION_ITEM_NOT_PUBLISHED',
+    });
+
+    // Recorder dismisses the published unaccepted item cleanly.
+    const dismissed = await exec<{ itemId: string; dismissed: boolean }>('rec', 'meetings.action_item.dismiss', {
+      itemId: idSuggested,
+      confirmed: true,
+    });
+    expect(dismissed).toEqual({ itemId: idSuggested, dismissed: true });
+
+    const persisted = (
+      await sqlAdmin<{ status: string; dismissed_by: string | null; dismissed_at: Date | null; task_id: string | null }>(
+        'SELECT status, dismissed_by, dismissed_at, task_id FROM ludy_meetings.action_item WHERE org_id = $1 AND id = $2',
+        [orgId, idSuggested],
+      )
+    ).rows[0];
+    expect(persisted?.status).toBe('dismissed');
+    expect(persisted?.dismissed_by).toBe(users.rec);
+    expect(persisted?.dismissed_at).toBeInstanceOf(Date);
+    expect(persisted?.task_id).toBeNull();
+
+    // Duplicate dismiss, accept, accept_clean, and personal to-do handoff all refuse/skip the dismissed item cleanly.
+    await expect(exec('rec', 'meetings.action_item.dismiss', { itemId: idSuggested, confirmed: true })).rejects.toMatchObject({
+      code: 'ACTION_ITEM_DISMISSED',
+    });
+    await expect(
+      exec('rec', 'meetings.action_item.accept', {
+        itemId: idSuggested,
+        confirmed: true,
+        title: sensitiveDismissTitle,
+        due: null,
+        positionId: lanSeat,
+      }),
+    ).rejects.toMatchObject({ code: 'ACTION_ITEM_DISMISSED' });
+    await expect(
+      saveMeetingActionItemsAsTodos(rt, orgId, asUser('rec'), {
+        meetingId: m1,
+        itemIds: [idSuggested],
+        timeZone: 'Asia/Ho_Chi_Minh',
+      }),
+    ).rejects.toMatchObject({ code: 'ACTION_ITEM_DISMISSED' });
+    expect((await openActions('rec')).rows.find((r) => r.id === idSuggested)).toBeUndefined();
+
+    // Audit event records only meetingId & itemId, never the item title text.
+    const audits = (
+      await sqlAdmin<{ detail: Record<string, unknown> }>(
+        `SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'meetings.action_item.dismiss' AND outcome = 'ok' ORDER BY occurred_at DESC LIMIT 1`,
+        [orgId],
+      )
+    ).rows;
+    expect(audits).toHaveLength(1);
+    expect(audits[0]?.detail).toEqual({ meetingId: m1, itemId: idSuggested });
+    expect(JSON.stringify(audits[0]?.detail)).not.toContain(sensitiveDismissTitle);
+
+    // Dismissed item disappears from Open actions, counts, series, digest, and overdue sweeps while preserving minutes & accepted tasks.
+    const openRec = await openActions('rec');
+    expect(openRec.rows.map((r) => r.id)).not.toContain(idSuggested);
+    expect(openRec.rows.map((r) => r.id)).toContain(idSecond);
+    expect(openRec.rows.map((r) => r.id)).toContain(idAccepted);
+    expect(openRec.totalOpen).toBe(3); // idSecond, idAccepted, idPrivate
+    expect(openRec.overdueCount).toBe(1); // idPrivate only (idSuggested was -2 days overdue and is excluded)
+
+    const m1Summary = (await listMeetings('rec')).find((m) => m.id === m1);
+    expect(m1Summary?.openActionCount).toBe(2); // idSecond + idAccepted
+
+    const seriesItems = await query<SeriesOpenItems>('rec', 'meetings.series.open_items', { meetingId: mFollowup });
+    expect(seriesItems.items.map((i) => i.id)).not.toContain(idSuggested);
+    expect(seriesItems.items.map((i) => i.id)).toContain(idSecond);
+    expect(seriesItems.items.map((i) => i.id)).toContain(idAccepted);
+
+    const digest = await query<DigestFacts>('rec', 'meetings.digest.facts', { days: 7 });
+    const m1Digest = digest.meetings.find((m) => m.meetingId === m1);
+    expect(m1Digest?.items.map((i) => i.id)).not.toContain(idSuggested);
+    expect(m1Digest?.items.map((i) => i.id)).toContain(idSecond);
+
+    // Meeting minutes & accepted task remain preserved intact on meetings.result.get and ludy_kernel.task.
+    const results = await query<MeetingResults>('lan', 'meetings.result.get', { meetingId: m1 });
+    expect(results.published?.summary).toBe('Biên bản chốt kế hoạch.');
+    expect(results.published?.decisions).toEqual(['Giữ nguyên mốc bàn giao']);
+    expect(results.items.find((i) => i.id === idSuggested)).toMatchObject({ status: 'dismissed', clean: false });
+    expect(results.items.find((i) => i.id === idAccepted)?.status).toBe('accepted');
+    const acceptedTaskCount = (
+      await sqlAdmin<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_kernel.task WHERE org_id = $1 AND status = 'todo'`, [orgId])
+    ).rows[0]?.n;
+    expect(Number(acceptedTaskCount)).toBeGreaterThanOrEqual(1);
+
+    // Dismissing the remaining open items removes linked target options on open_list.
+    await exec('rec', 'meetings.action_item.dismiss', { itemId: idSecond, confirmed: true });
+    // Dismissing idSuggested did not affect accept_clean on suggested items; test accept_clean refuses with NO_CLEAN_ITEMS when only dismissed/accepted remain on m1.
+    const cleanOnlyMeeting = await seedMeeting('rec', -50, { visibility: 'org', title: 'Họp chỉ còn việc bỏ qua' });
+    const idCleanDismissed = await addItem(cleanOnlyMeeting, 'Việc sạch sẽ bị bỏ qua', {
+      whoUser: 'lan',
+      who: 'Lan',
+      whenDaysOffset: 2,
+    });
+    await exec('rec', 'meetings.action_item.dismiss', { itemId: idCleanDismissed, confirmed: true });
+    await expect(exec('rec', 'meetings.action_item.accept_clean', { meetingId: cleanOnlyMeeting, confirmed: true })).rejects.toMatchObject({
+      code: 'NO_CLEAN_ITEMS',
+    });
+
+    // Worker overdue query excludes dismissed items too.
+    const todayVn = (await sqlAdmin<{ day: string }>(`SELECT ((now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date)::text AS day`)).rows[0]!.day;
+    const workerUrl = new URL(adminUrl);
+    workerUrl.username = 'ludy_worker';
+    workerUrl.password = 'test-worker-pw';
+    const workerClient = new pg.Client({ connectionString: workerUrl.toString() });
+    await workerClient.connect();
+    try {
+      const overdue = await workerClient.query<{ action_item_id: string }>(
+        `SELECT action_item_id FROM ludy_meetings.automation_overdue_action_items($1::uuid, $2::date, 200)`,
+        [orgId, todayVn],
+      );
+      expect(overdue.rows.map((r) => r.action_item_id)).not.toContain(idSuggested);
+      expect(overdue.rows.map((r) => r.action_item_id)).toContain(idPrivate);
+
+      // ludy_worker is denied calling action_item_dismiss directly.
+      await expect(
+        workerClient.query(`SELECT ludy_meetings.action_item_dismiss($1::uuid, $2::uuid)`, [orgId, idPrivate]),
+      ).rejects.toMatchObject({ code: '42501' });
+    } finally {
+      await workerClient.end();
+    }
+
+    // Direct PostgreSQL checks: definer SQL constraints, column privileges, routine ACLs, direct SQL UPDATE/DELETE refusals, and SQL accept refusal on dismissed item.
+    const privs = (
+      await sqlAdmin<{ column_name: string }>(
+        `SELECT column_name FROM information_schema.column_privileges
+         WHERE table_schema = 'ludy_meetings' AND table_name = 'action_item'
+           AND privilege_type = 'UPDATE' AND grantee = 'ludy_tenant'`,
+      )
+    ).rows.map((r) => r.column_name);
+    for (const forbidden of ['status', 'dismissed_by', 'dismissed_at']) {
+      expect(privs).not.toContain(forbidden);
+    }
+
+    const routineGrants = (
+      await sqlAdmin<{ grantee: string }>(
+        `SELECT grantee FROM information_schema.routine_privileges
+         WHERE routine_schema = 'ludy_meetings' AND routine_name = 'action_item_dismiss' AND privilege_type = 'EXECUTE'`,
+      )
+    ).rows
+      .map((r) => r.grantee)
+      .filter((g) => g !== 'postgres');
+    expect(routineGrants.sort()).toEqual(['ludy_app']);
+
+    // Check constraints reject inconsistent dismissed state or task_id on dismissed row.
+    await expect(
+      sqlAdmin(
+        `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, stage, status)
+         VALUES ($1, $2, $3, 'Không hợp lệ', 'published', 'dismissed')`,
+        [orgId, randomUUID(), m1],
+      ),
+    ).rejects.toMatchObject({ code: '23514' });
+
+    const appUrl = new URL(adminUrl);
+    appUrl.username = 'ludy_app';
+    appUrl.password = 'test-app-pw';
+    const attemptAs = async (who: string | null, queryOrg: string, text: string, params: unknown[] = []) => {
+      const c = new pg.Client({ connectionString: appUrl.toString() });
+      await c.connect();
+      try {
+        await c.query('BEGIN');
+        if (who !== null) {
+          await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [
+            queryOrg,
+            contextToken(users[who] as string, queryOrg),
+          ]);
+        }
+        try {
+          const res = await c.query(text, params);
+          return { code: null as string | null, rows: res.rowCount ?? 0 };
+        } catch (err) {
+          return { code: (err as { code?: string }).code ?? 'ERR', rows: 0 };
+        }
+      } finally {
+        await c.query('ROLLBACK').catch(() => {});
+        await c.end();
+      }
+    };
+
+    // Direct SQL UPDATE on status/dismissed_by/dismissed_at and DELETE on published/dismissed rows are refused.
+    expect((await attemptAs('rec', orgId, `UPDATE ludy_meetings.action_item SET status = 'suggested' WHERE id = $1`, [idSuggested])).code).toBe('42501');
+    expect((await attemptAs('rec', orgId, `UPDATE ludy_meetings.action_item SET dismissed_by = NULL WHERE id = $1`, [idSuggested])).code).toBe('42501');
+    expect((await attemptAs('rec', orgId, `UPDATE ludy_meetings.action_item SET dismissed_at = NULL WHERE id = $1`, [idSuggested])).code).toBe('42501');
+    expect((await attemptAs('rec', orgId, `DELETE FROM ludy_meetings.action_item WHERE id = $1`, [idSuggested])).rows).toBe(0);
+    expect((await attemptAs('lan', orgId, `DELETE FROM ludy_meetings.action_item WHERE id = $1`, [idSuggested])).rows).toBe(0);
+
+    // Direct SQL calls to action_item_dismiss enforce context, recorder-only, stage, accepted/dismissed state, and cross-org rejection.
+    expect((await attemptAs(null, orgId, `SELECT ludy_meetings.action_item_dismiss($1::uuid, $2::uuid)`, [orgId, idPrivate])).code).toBe('42501');
+    expect((await attemptAs('rec', orgId, `SELECT ludy_meetings.action_item_dismiss($1::uuid, $2::uuid)`, [randomUUID(), idPrivate])).code).toBe('42501');
+    expect((await attemptAs('lan', orgId, `SELECT ludy_meetings.action_item_dismiss($1::uuid, $2::uuid)`, [orgId, idPrivate])).code).toBe('42501');
+    expect((await attemptAs('nam', orgId, `SELECT ludy_meetings.action_item_dismiss($1::uuid, $2::uuid)`, [orgId, idPrivate])).code).toBe('42501');
+    expect((await attemptAs('owner', orgId, `SELECT ludy_meetings.action_item_dismiss($1::uuid, $2::uuid)`, [orgId, idPrivate])).code).toBe('42501');
+    expect((await attemptAs('rec', orgId, `SELECT ludy_meetings.action_item_dismiss($1::uuid, $2::uuid)`, [orgId, idAccepted])).code).toBe('42501');
+    expect((await attemptAs('rec', orgId, `SELECT ludy_meetings.action_item_dismiss($1::uuid, $2::uuid)`, [orgId, idDraft])).code).toBe('42501');
+    expect((await attemptAs('rec', orgId, `SELECT ludy_meetings.action_item_dismiss($1::uuid, $2::uuid)`, [orgId, idSuggested])).code).toBe('42501');
+    expect((await attemptAs('rec', orgId, `SELECT ludy_meetings.action_item_dismiss($1::uuid, $2::uuid)`, [orgId, idPrivate])).code).toBeNull();
+
+    // Direct SQL action_item_accept refuses already-dismissed item even with a matching task.
+    const orphanTaskId = randomUUID();
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.task (org_id, id, title, source, created_by_type, source_ref)
+       VALUES ($1, $2, 'Task kiểm tra', 'human', 'user', $3::jsonb)`,
+      [orgId, orphanTaskId, JSON.stringify({ type: 'meetings.action_item', id: idSuggested })],
+    );
+    expect(
+      (await attemptAs('rec', orgId, `SELECT ludy_meetings.action_item_accept($1::uuid, $2::uuid, $3::uuid)`, [orgId, idSuggested, orphanTaskId])).code,
+    ).toBe('42501');
+
+    // Expired retention meeting item is refused cleanly by action_item_dismiss.
+    const expiredMeeting = await seedMeeting('rec', -200, { expired: true, title: 'Họp hết hạn lưu trữ' });
+    const idExpired = await addItem(expiredMeeting, 'Việc cuộc họp hết hạn', {});
+    await expect(exec('rec', 'meetings.action_item.dismiss', { itemId: idExpired, confirmed: true })).rejects.toMatchObject({
+      code: 'MEETING_NOT_FOUND',
+    });
+    expect((await attemptAs('rec', orgId, `SELECT ludy_meetings.action_item_dismiss($1::uuid, $2::uuid)`, [orgId, idExpired])).code).toBe('42501');
   });
 });
