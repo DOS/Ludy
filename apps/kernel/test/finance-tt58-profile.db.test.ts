@@ -404,7 +404,7 @@ suite('Circular 58/2026 micro-enterprise profile (#8905)', () => {
           vatMethod: 'deduction',
           citMethod: 'income',
         },
-        { actor: { type: 'system' }, orgId: orgA.orgId, idempotencyKey: randomUUID() },
+        { actor: { type: 'system', component: 'worker' }, orgId: orgA.orgId, idempotencyKey: randomUUID() },
       ),
       'FORBIDDEN',
     );
