@@ -41,6 +41,8 @@ export interface RecorderSnapshot {
   meetingId: string | null;
   // Only while a recording with video runs: the recorder screen shows it as a preview.
   stream: MediaStream | null;
+  // Pre-tagged Project/Customer/Deal kept for the locked context view if the user navigates away and returns mid-recording (#8913).
+  context?: { projectId: string; partyId: string; dealId: string } | null;
 }
 
 export interface StartInput {
@@ -54,8 +56,12 @@ export interface StartInput {
   withVideo: boolean;
   liveNotes: boolean;
   consentMethod: LiveConsentMethod;
+  // Optional pre-tagged context linked atomically on meetings.meeting.create (#8913).
+  projectId?: string | undefined;
+  partyId?: string | undefined;
+  dealId?: string | undefined;
   // A booking opens the recorder with its contact, calendar event and agenda (L1, #2587).
-  prefill: { partyId?: string | undefined; calendarEventId?: string | undefined; agendaId?: string | undefined };
+  prefill: { projectId?: string | undefined; partyId?: string | undefined; dealId?: string | undefined; calendarEventId?: string | undefined; agendaId?: string | undefined };
 }
 
 type Translate = (key: string, params?: Record<string, string>) => string;
@@ -120,7 +126,7 @@ type WakeLockApi = { request(type: 'screen'): Promise<{ release(): Promise<void>
 const requestWakeLock = async (): Promise<{ release(): Promise<void> } | null> =>
   (await (navigator as Navigator & { wakeLock?: WakeLockApi }).wakeLock?.request('screen').catch(() => null)) ?? null;
 
-const IDLE: RecorderSnapshot = { phase: 'idle', error: null, busyId: null, withVideo: false, slug: null, meetingId: null, stream: null };
+const IDLE: RecorderSnapshot = { phase: 'idle', error: null, busyId: null, withVideo: false, slug: null, meetingId: null, stream: null, context: null };
 // The longest a sign-out or an org switch waits for the recording to be saved; the copy stays on the device if the upload is still running.
 const SAVE_WAIT_MS = 60_000;
 const MAX_MS = MAX_MEETING_SECONDS * 1000;
@@ -263,7 +269,12 @@ export async function startRecording(input: StartInput): Promise<void> {
   const kind: RecordingKind = withVideo ? 'video' : 'audio';
   title = input.title.trim();
   abortStart = false;
-  patch({ phase: 'starting', error: null, withVideo, slug, meetingId: null });
+  const activeContext = {
+    projectId: input.projectId?.trim() ?? '',
+    partyId: input.partyId?.trim() ?? '',
+    dealId: input.dealId?.trim() ?? '',
+  };
+  patch({ phase: 'starting', error: null, withVideo, slug, meetingId: null, context: activeContext });
   const result = await prepareCapture<MediaStream, MediaRecorder>({
     openStore: async () => void (await store.list(scope)),
     getStream: () =>
@@ -272,8 +283,11 @@ export async function startRecording(input: StartInput): Promise<void> {
         video: withVideo ? { width: { ideal: 1280 }, height: { ideal: 720 } } : false,
       }),
     createMeeting: async () => {
+      const projectId = input.projectId?.trim() || undefined;
+      const partyId = input.partyId?.trim() || undefined;
+      const dealId = input.dealId?.trim() || undefined;
       // The meeting row stores who confirmed the notice and how; the server refuses media for a meeting without it.
-      const key = JSON.stringify([scope, title, input.language, input.visibility, input.summaryTemplate, input.consentMethod, withVideo, input.liveNotes, input.prefill.agendaId ?? null]);
+      const key = JSON.stringify([scope, title, input.language, input.visibility, input.summaryTemplate, input.consentMethod, withVideo, input.liveNotes, input.prefill.agendaId ?? null, projectId ?? null, partyId ?? null, dealId ?? null]);
       if (createdFor !== key) {
         createdMeetingId = null;
         linkedMeetingId = null;
@@ -289,6 +303,9 @@ export async function startRecording(input: StartInput): Promise<void> {
           consentMethod: input.consentMethod,
           consentNoticeVersion: RECORDING_NOTICE.version,
           liveNotes: input.liveNotes,
+          ...(projectId ? { projectId } : {}),
+          ...(partyId ? { partyId } : {}),
+          ...(dealId ? { dealId } : {}),
           // A live recording is a capture: the server refuses a second one of the same call, reading it from the member's own calendar event when there is one (ADR-0055 slice 1, #4123).
           capture: input.prefill.agendaId ? { agendaId: input.prefill.agendaId } : {},
         })
@@ -297,8 +314,10 @@ export async function startRecording(input: StartInput): Promise<void> {
       if (linkedMeetingId !== meetingId) {
         linkedMeetingId = meetingId;
         // A failed link never blocks the recording (the recorder can link on the meeting page).
+        // Only link prefill.partyId here if the caller did not already pass the explicit partyId field (which links atomically on create or intentionally clears it).
+        const fallbackPrefillParty = input.partyId === undefined && input.prefill.partyId ? input.prefill.partyId : undefined;
         const targets = [
-          ...(input.prefill.partyId ? [{ kind: 'party' as const, targetId: input.prefill.partyId }] : []),
+          ...(fallbackPrefillParty ? [{ kind: 'party' as const, targetId: fallbackPrefillParty }] : []),
           ...(input.prefill.calendarEventId ? [{ kind: 'calendar_event' as const, targetId: input.prefill.calendarEventId }] : []),
         ];
         const results = await Promise.allSettled([
@@ -344,7 +363,7 @@ export async function startRecording(input: StartInput): Promise<void> {
     createdFor = '';
   }
   if (result.status === 'aborted') {
-    patch({ phase: 'idle', slug: null, meetingId: null });
+    patch({ phase: 'idle', slug: null, meetingId: null, context: null });
     return;
   }
   if (result.status === 'failed') {
@@ -352,6 +371,7 @@ export async function startRecording(input: StartInput): Promise<void> {
       phase: 'idle',
       slug: null,
       meetingId: null,
+      context: null,
       error:
         result.reason === 'store'
           ? translate('record.unsupported')
@@ -405,7 +425,7 @@ export async function startRecording(input: StartInput): Promise<void> {
     linkedMeetingId = null;
     createdFor = '';
     releaseDevices(l, true);
-    patch({ phase: 'idle', slug: null, meetingId: null, error: errorMessage(err), stream: null });
+    patch({ phase: 'idle', slug: null, meetingId: null, error: errorMessage(err), stream: null, context: null });
   }
 }
 
@@ -504,7 +524,7 @@ export async function uploadRecording(store: ChunkStore, slug: string, meta: Rec
     if (justStopped && !quiet) toast(message, 'error');
     return false;
   } finally {
-    patch({ busyId: null, ...(justStopped ? { phase: 'idle' as const, slug: null, meetingId: null } : {}) });
+    patch({ busyId: null, ...(justStopped ? { phase: 'idle' as const, slug: null, meetingId: null, context: null } : {}) });
     if (justStopped) quiet = false;
   }
 }

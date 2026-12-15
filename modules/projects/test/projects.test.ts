@@ -347,6 +347,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.workload.rebalance',
     ]);
     expect(projectsQueries.map((q) => q.name).sort()).toEqual([
+      'projects.ai_meta',
       'projects.automation.draft_source',
       'projects.automation.proposal.list',
       'projects.automation.recommendations',
