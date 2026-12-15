@@ -275,10 +275,13 @@ suite('Wave 21A Slice 1 (#9088): notes.embeds.resolve RLS-safe batch resolver on
       'projects.project.create',
       { name: 'Cancelled Only' },
     );
-    await exec(owner.userId, orgId, 'projects.task.create', {
+    const { taskId: tCancelledOnly } = await exec<{ taskId: string }>(owner.userId, orgId, 'projects.task.create', {
       projectId: projCancelledOnly,
       title: 'Only cancelled task',
       assigneePositionId: null,
+    });
+    await exec(owner.userId, orgId, 'kernel.task.set_status', {
+      id: tCancelledOnly,
       status: 'cancelled',
     });
 
@@ -359,8 +362,11 @@ suite('Wave 21A Slice 1 (#9088): notes.embeds.resolve RLS-safe batch resolver on
       projectId: projAlpha,
       title: 'Task cancelled',
       assigneePositionId: null,
-      status: 'cancelled',
       due: '2026-11-15T09:00:00.000Z',
+    });
+    await exec(owner.userId, orgId, 'kernel.task.set_status', {
+      id: tCancelled,
+      status: 'cancelled',
     });
 
     // Lock tDue2 with an active agent lease, and give tDue4 an expired lease (should remain editable!).
