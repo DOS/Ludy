@@ -951,8 +951,11 @@ export function EmailSequencesPanel({
                         },
                         {
                           onSuccess: (res) => {
-                            if (!name.trim()) setName(res.name);
-                            if (res.utmCampaign && !utmCampaign.trim()) setUtmCampaign(res.utmCampaign);
+                            setName((prev) => (prev.trim() ? prev : res.name));
+                            if (res.utmCampaign) {
+                              const suggestedUtmCampaign = res.utmCampaign;
+                              setUtmCampaign((prev) => (prev.trim() ? prev : suggestedUtmCampaign));
+                            }
                             setAiDrafted(true);
                             setSteps(
                               res.steps.map((s) => ({

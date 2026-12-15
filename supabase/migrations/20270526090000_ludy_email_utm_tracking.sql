@@ -10,12 +10,17 @@ SET LOCAL lock_timeout = '2s';
 -- ---------------------------------------------------------------------------
 -- 1. ludy_email.campaign UTM columns, constraints, and column grants
 -- ---------------------------------------------------------------------------
+-- Existing campaigns keep utm_enabled = false so in-flight queued campaign_link snapshots and
+-- pre-migration approved content hashes remain intact; new campaigns default to utm_enabled = true.
 ALTER TABLE ludy_email.campaign
-  ADD COLUMN IF NOT EXISTS utm_enabled boolean NOT NULL DEFAULT true,
+  ADD COLUMN IF NOT EXISTS utm_enabled boolean NOT NULL DEFAULT false,
   ADD COLUMN IF NOT EXISTS utm_source text,
   ADD COLUMN IF NOT EXISTS utm_medium text,
   ADD COLUMN IF NOT EXISTS utm_campaign text,
   ADD COLUMN IF NOT EXISTS utm_content text;
+
+ALTER TABLE ludy_email.campaign
+  ALTER COLUMN utm_enabled SET DEFAULT true;
 
 DO $$
 BEGIN
@@ -67,12 +72,17 @@ GRANT UPDATE (
 -- ---------------------------------------------------------------------------
 -- 2. ludy_email.sequence UTM columns, constraints, and column grants
 -- ---------------------------------------------------------------------------
+-- Existing sequences keep utm_enabled = false so pre-migration approved content hashes remain
+-- intact; new sequences default to utm_enabled = true.
 ALTER TABLE ludy_email.sequence
-  ADD COLUMN IF NOT EXISTS utm_enabled boolean NOT NULL DEFAULT true,
+  ADD COLUMN IF NOT EXISTS utm_enabled boolean NOT NULL DEFAULT false,
   ADD COLUMN IF NOT EXISTS utm_source text,
   ADD COLUMN IF NOT EXISTS utm_medium text,
   ADD COLUMN IF NOT EXISTS utm_campaign text,
   ADD COLUMN IF NOT EXISTS utm_content text;
+
+ALTER TABLE ludy_email.sequence
+  ALTER COLUMN utm_enabled SET DEFAULT true;
 
 DO $$
 BEGIN

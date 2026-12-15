@@ -159,5 +159,11 @@ export function appendUtmParams(
     }
   }
 
-  return parsed.toString();
+  const tagged = parsed.toString();
+  // Keep rendered and click-tracked URLs within campaign_link.target_url's 2048-char limit so
+  // renderEmailTemplate and extractCampaignOutboundLinks never diverge on long outbound links.
+  if (tagged.length > 2048) {
+    return rawUrl;
+  }
+  return tagged;
 }

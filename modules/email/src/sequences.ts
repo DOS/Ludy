@@ -47,14 +47,13 @@ import {
   type CampaignRenderContextResult,
 } from './campaigns.ts';
 import {
-  isDefaultUtmConfig,
   normalizeAndValidateUtmConfig,
   normalizeCampaignSubject,
-  normalizeUtmParam,
   renderEmailTemplate,
   resolveSequenceUtmParams,
   sampleMergeFields,
   slugifyUtmParam,
+  utmHashSegment,
   type MarketingFooterContext,
 } from './domain/index.ts';
 import { emailManifest } from './manifest.ts';
@@ -101,6 +100,7 @@ export function computeSequenceStepContentHash(step: {
 }
 
 export function computeSequenceContentHash(input: {
+  name?: string | null;
   topicId: string;
   triggerKind: EmailSequenceTriggerKind;
   stopOnReply: boolean;
@@ -138,16 +138,8 @@ export function computeSequenceContentHash(input: {
     stopOnUnsubscribe: input.stopOnUnsubscribe,
     steps: ordered,
   };
-  const payload = isDefaultUtmConfig(input)
-    ? basePayload
-    : {
-        ...basePayload,
-        utmEnabled: input.utmEnabled ?? true,
-        utmSource: normalizeUtmParam(input.utmSource),
-        utmMedium: normalizeUtmParam(input.utmMedium),
-        utmCampaign: normalizeUtmParam(input.utmCampaign),
-        utmContent: normalizeUtmParam(input.utmContent),
-      };
+  const utmSegment = utmHashSegment(input, input.name, 'sequence');
+  const payload = utmSegment ? { ...basePayload, ...utmSegment } : basePayload;
   return createHash('sha256').update(JSON.stringify(payload)).digest('hex');
 }
 
@@ -403,6 +395,7 @@ async function loadSequenceDetail(
 
   const steps = stepRows.map(mapStepRow);
   const currentContentHash = computeSequenceContentHash({
+    name: row.name,
     topicId: row.topic_id,
     triggerKind: row.trigger_kind,
     stopOnReply: row.stop_on_reply,
@@ -596,6 +589,7 @@ export const emailSequenceList = defineQuery({
     const sequences: EmailSequenceSummary[] = rows.map((row) => {
       const steps = stepsBySeq.get(row.id) ?? [];
       const currentContentHash = computeSequenceContentHash({
+        name: row.name,
         topicId: row.topic_id,
         triggerKind: row.trigger_kind,
         stopOnReply: row.stop_on_reply,
@@ -1365,6 +1359,7 @@ export const emailSequenceDispatchEnrollment = defineCommand({
       .selectFrom('ludy_email.sequence')
       .select([
         'id',
+        'name',
         'topic_id',
         'trigger_kind',
         'status',
@@ -1395,6 +1390,7 @@ export const emailSequenceDispatchEnrollment = defineCommand({
 
     const steps = stepRows.map(mapStepRow);
     const currentHash = computeSequenceContentHash({
+      name: sequence.name,
       topicId: sequence.topic_id,
       triggerKind: sequence.trigger_kind,
       stopOnReply: sequence.stop_on_reply,
@@ -1704,6 +1700,7 @@ export const emailSequenceRenderContext = defineQuery({
     if (!step) return emptyFail('cancelled');
 
     const currentHash = computeSequenceContentHash({
+      name: seq.name,
       topicId: seq.topic_id,
       triggerKind: seq.trigger_kind,
       stopOnReply: seq.stop_on_reply,

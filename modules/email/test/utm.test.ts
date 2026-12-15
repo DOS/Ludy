@@ -13,7 +13,6 @@ import {
   campaignContentHash,
   campaignUtmDefaultContent,
   extractCampaignOutboundLinks,
-  isDefaultUtmConfig,
   normalizeAndValidateUtmConfig,
   renderEmailTemplate,
   resolveCampaignUtmParams,
@@ -21,6 +20,7 @@ import {
   resolveSequenceUtmParams,
   sequenceUtmDefaultContent,
   slugifyUtmParam,
+  utmHashSegment,
 } from '../src/domain/index.ts';
 import { computeSequenceContentHash, computeSequenceStepContentHash } from '../src/sequences.ts';
 
@@ -131,9 +131,15 @@ describe('resolveEmailUtmParams / campaign & sequence defaults (#8945)', () => {
       ok: false,
       field: 'utmCampaign',
     });
-    expect(isDefaultUtmConfig({ utmEnabled: true, utmSource: null, utmMedium: null, utmCampaign: null, utmContent: null })).toBe(true);
-    expect(isDefaultUtmConfig({ utmEnabled: false })).toBe(false);
-    expect(isDefaultUtmConfig({ utmEnabled: true, utmCampaign: 'custom' })).toBe(false);
+    expect(utmHashSegment({ utmEnabled: false, utmSource: null, utmMedium: null, utmCampaign: null, utmContent: null }, 'Tên cũ')).toBeNull();
+    expect(utmHashSegment({ utmEnabled: true, utmSource: null, utmMedium: null, utmCampaign: null, utmContent: null }, 'Khuyến mãi Tết')).toEqual({
+      utmEnabled: true,
+      utmSource: null,
+      utmMedium: null,
+      utmCampaign: 'khuyen-mai-tet',
+      utmContent: null,
+    });
+    expect(utmHashSegment({ utmEnabled: true, utmCampaign: 'custom' }, 'Khuyến mãi Tết')?.utmCampaign).toBe('custom');
   });
 });
 
@@ -243,11 +249,21 @@ describe('renderEmailTemplate & extractCampaignOutboundLinks UTM integration (#8
     // extractCampaignOutboundLinks produces the exact same UTM-tagged target URLs for click-tracking wrap.
     const outbound = extractCampaignOutboundLinks(blocks, {}, utm);
     expect(outbound.map((l) => l.targetUrl)).toEqual([expectedSale, expectedSme]);
+
+    // Near-2048-char URLs that would exceed campaign_link.target_url's 2048-char cap after UTM tagging
+    // stay untagged in both renderEmailTemplate and extractCampaignOutboundLinks so click tracking never diverges.
+    const longUrl = `https://shop.vn/${'a'.repeat(2020)}`;
+    expect(longUrl.length).toBeLessThanOrEqual(2048);
+    expect(appendUtmParams(longUrl, utm)).toBe(longUrl);
+    const longBlocks: EmailBlock[] = [{ type: 'button', label: 'Long', url: longUrl }];
+    const longRendered = renderEmailTemplate(longBlocks, fields, 'vi', { utm });
+    expect(longRendered.text).toContain(`Long: ${longUrl}`);
+    expect(extractCampaignOutboundLinks(longBlocks, {}, utm).map((l) => l.targetUrl)).toEqual([longUrl]);
   });
 });
 
 describe('content-hash backward compatibility & invalidation on UTM changes (#8945)', () => {
-  it('keeps default UTM hash backward-compatible and invalidates hash on any UTM change', () => {
+  it('keeps pre-migration disabled UTM hash backward-compatible and invalidates hash on UTM or derived-slug changes', () => {
     const baseCampaign = {
       topicId: '11111111-1111-4111-8111-111111111111',
       audienceId: '22222222-2222-4222-8222-222222222222',
@@ -259,23 +275,27 @@ describe('content-hash backward compatibility & invalidation on UTM changes (#89
       blocks: [{ type: 'text', text: 'Xin chào' }] as EmailBlock[],
     };
 
-    const hDefaultOmitted = campaignContentHash(baseCampaign);
-    const hDefaultExplicit = campaignContentHash({
+    const hLegacyOmitted = campaignContentHash(baseCampaign);
+    const hPreMigrationDisabled = campaignContentHash({
       ...baseCampaign,
-      utmEnabled: true,
+      name: 'Bản tin cũ',
+      utmEnabled: false,
       utmSource: null,
       utmMedium: null,
       utmCampaign: null,
       utmContent: null,
     });
-    expect(hDefaultExplicit).toBe(hDefaultOmitted);
+    expect(hPreMigrationDisabled).toBe(hLegacyOmitted);
 
-    const hDisabled = campaignContentHash({ ...baseCampaign, utmEnabled: false });
-    const hSource = campaignContentHash({ ...baseCampaign, utmEnabled: true, utmSource: 'partner' });
-    const hMedium = campaignContentHash({ ...baseCampaign, utmEnabled: true, utmMedium: 'newsletter' });
-    const hCampaign = campaignContentHash({ ...baseCampaign, utmEnabled: true, utmCampaign: 'tet-2027' });
-    const hContent = campaignContentHash({ ...baseCampaign, utmEnabled: true, utmContent: 'cta-1' });
-    expect(new Set([hDefaultOmitted, hDisabled, hSource, hMedium, hCampaign, hContent]).size).toBe(6);
+    const hEnabledA = campaignContentHash({ ...baseCampaign, name: 'Khuyến mãi Tết', utmEnabled: true });
+    const hEnabledB = campaignContentHash({ ...baseCampaign, name: 'Khuyến mãi Hè', utmEnabled: true });
+    const hSource = campaignContentHash({ ...baseCampaign, name: 'Khuyến mãi Tết', utmEnabled: true, utmSource: 'partner' });
+    const hMedium = campaignContentHash({ ...baseCampaign, name: 'Khuyến mãi Tết', utmEnabled: true, utmMedium: 'newsletter' });
+    const hCampaign = campaignContentHash({ ...baseCampaign, name: 'Khuyến mãi Tết', utmEnabled: true, utmCampaign: 'tet-2027' });
+    const hCampaignRenamed = campaignContentHash({ ...baseCampaign, name: 'Tên mới khác', utmEnabled: true, utmCampaign: 'tet-2027' });
+    const hContent = campaignContentHash({ ...baseCampaign, name: 'Khuyến mãi Tết', utmEnabled: true, utmContent: 'cta-1' });
+    expect(hCampaignRenamed).toBe(hCampaign);
+    expect(new Set([hLegacyOmitted, hEnabledA, hEnabledB, hSource, hMedium, hCampaign, hContent]).size).toBe(7);
 
     const step = {
       stepOrder: 1,
@@ -293,20 +313,24 @@ describe('content-hash backward compatibility & invalidation on UTM changes (#89
       steps: [{ ...step, contentHash: computeSequenceStepContentHash(step) }],
     };
 
-    const sDefaultOmitted = computeSequenceContentHash(baseSeq);
-    const sDefaultExplicit = computeSequenceContentHash({
+    const sLegacyOmitted = computeSequenceContentHash(baseSeq);
+    const sPreMigrationDisabled = computeSequenceContentHash({
       ...baseSeq,
-      utmEnabled: true,
+      name: 'Chuỗi cũ',
+      utmEnabled: false,
       utmSource: null,
       utmMedium: null,
       utmCampaign: null,
       utmContent: null,
     });
-    expect(sDefaultExplicit).toBe(sDefaultOmitted);
+    expect(sPreMigrationDisabled).toBe(sLegacyOmitted);
 
-    const sDisabled = computeSequenceContentHash({ ...baseSeq, utmEnabled: false });
-    const sCampaign = computeSequenceContentHash({ ...baseSeq, utmEnabled: true, utmCampaign: 'welcome-2027' });
-    const sContent = computeSequenceContentHash({ ...baseSeq, utmEnabled: true, utmContent: 'footer-cta' });
-    expect(new Set([sDefaultOmitted, sDisabled, sCampaign, sContent]).size).toBe(4);
+    const sEnabledA = computeSequenceContentHash({ ...baseSeq, name: 'Chuỗi chào mừng', utmEnabled: true });
+    const sEnabledB = computeSequenceContentHash({ ...baseSeq, name: 'Chuỗi ưu đãi Hè', utmEnabled: true });
+    const sCampaign = computeSequenceContentHash({ ...baseSeq, name: 'Chuỗi chào mừng', utmEnabled: true, utmCampaign: 'welcome-2027' });
+    const sCampaignRenamed = computeSequenceContentHash({ ...baseSeq, name: 'Tên mới khác', utmEnabled: true, utmCampaign: 'welcome-2027' });
+    const sContent = computeSequenceContentHash({ ...baseSeq, name: 'Chuỗi chào mừng', utmEnabled: true, utmContent: 'footer-cta' });
+    expect(sCampaignRenamed).toBe(sCampaign);
+    expect(new Set([sLegacyOmitted, sEnabledA, sEnabledB, sCampaign, sContent]).size).toBe(5);
   });
 });

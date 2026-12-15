@@ -973,8 +973,9 @@ export function EmailCampaignsPanel({
                                 setSubject(qcLabelEnabled ? stripQcPrefixUi(res.subject) : res.subject);
                                 setPreheader(res.preheader);
                                 applyBlocksToComposer(res.blocks);
-                                if (res.utmCampaign && !utmCampaign.trim()) {
-                                  setUtmCampaign(res.utmCampaign);
+                                if (res.utmCampaign) {
+                                  const suggestedUtmCampaign = res.utmCampaign;
+                                  setUtmCampaign((prev) => (prev.trim() ? prev : suggestedUtmCampaign));
                                 }
                                 setAiDrafted(true);
                                 setSubjectVariants([]);

@@ -1175,6 +1175,7 @@ export async function insertCampaignDraftRow(
   }
 
   const hash = campaignContentHash({
+    name: input.name,
     topicId: input.topicId,
     audienceId: input.audienceId,
     locale: input.locale,
@@ -1313,6 +1314,7 @@ async function updateCampaignDraftRow(
   }
 
   const hash = campaignContentHash({
+    name: nextName,
     topicId: nextTopicId,
     audienceId: nextAudienceId,
     locale: nextLocale,
@@ -1385,6 +1387,7 @@ export async function reviseSentBackCampaignDraftRow(
   const meta = await ctx.trx
     .selectFrom('ludy_email.campaign')
     .select([
+      'name',
       'status',
       'revision',
       'preheader',
@@ -1441,6 +1444,7 @@ export async function reviseSentBackCampaignDraftRow(
     setting.qcLabelEnabled,
   );
   const nextHash = campaignContentHash({
+    name: meta.name,
     topicId: meta.topic_id,
     audienceId: meta.audience_id,
     locale: meta.locale,

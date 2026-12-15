@@ -21,7 +21,7 @@ import {
   type ResolvedEmailUtmParams,
 } from '@ludy/kernel-contract';
 import { safeRenderedUrl, substituteFields } from './render.ts';
-import { appendUtmParams, isDefaultUtmConfig, normalizeUtmParam } from './utm.ts';
+import { appendUtmParams, utmHashSegment } from './utm.ts';
 
 export function stripQcPrefix(subject: string): string {
   let s = subject.trimStart();
@@ -38,6 +38,7 @@ export function normalizeCampaignSubject(subject: string, qcLabelEnabled: boolea
 }
 
 export function campaignContentHash(input: {
+  name?: string | null;
   topicId: string;
   audienceId: string;
   locale: EmailTemplateLocale;
@@ -79,16 +80,8 @@ export function campaignContentHash(input: {
         abWinnerMetric: input.abWinnerMetric ?? null,
       }
     : basePayload;
-  const payload = isDefaultUtmConfig(input)
-    ? withAb
-    : {
-        ...withAb,
-        utmEnabled: input.utmEnabled ?? true,
-        utmSource: normalizeUtmParam(input.utmSource),
-        utmMedium: normalizeUtmParam(input.utmMedium),
-        utmCampaign: normalizeUtmParam(input.utmCampaign),
-        utmContent: normalizeUtmParam(input.utmContent),
-      };
+  const utmSegment = utmHashSegment(input, input.name, 'campaign');
+  const payload = utmSegment ? { ...withAb, ...utmSegment } : withAb;
   return createHash('sha256').update(JSON.stringify(payload)).digest('hex');
 }
 

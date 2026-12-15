@@ -533,14 +533,32 @@ suite('Email automatic UTM parameter tagging (#8945)', () => {
       'https://shop.example.vn/guide?utm_source=ludy_email&utm_medium=email&utm_campaign=chao-mung-khach-hang-sme&utm_content=step-2',
     );
 
-    // Owner updating UTM on active sequence invalidates prior R2 approval and resets to draft with new content hash!
+    // Renaming an active sequence whose utm_campaign is auto-derived changes currentContentHash and rejects stale approval hashes.
+    const renamed = await org.exec<EmailSequenceDetail>('email.sequence.update', {
+      id: seq.id,
+      name: 'Chuỗi khuyến mãi mùa hè',
+    });
+    expect(renamed.status).toBe('draft');
+    expect(renamed.approvedContentHash).toBeNull();
+    expect(renamed.currentContentHash).not.toBe(approved.currentContentHash);
+
+    await org.exec<EmailSequenceDetail>('email.sequence.submit', { id: seq.id });
+    await expect(
+      org.exec('email.sequence.decide', {
+        id: seq.id,
+        decision: 'approve',
+        expectedContentHash: approved.currentContentHash,
+      }),
+    ).rejects.toThrow();
+
+    // Owner disabling UTM resets to draft with a new content hash and removes UTM params on render.
     const updated = await org.exec<EmailSequenceDetail>('email.sequence.update', {
       id: seq.id,
       utmEnabled: false,
     });
     expect(updated.status).toBe('draft');
     expect(updated.approvedContentHash).toBeNull();
-    expect(updated.currentContentHash).not.toBe(approved.currentContentHash);
+    expect(updated.currentContentHash).not.toBe(renamed.currentContentHash);
 
     // Re-approve with utmEnabled=false and verify links have no UTM appended.
     const sub2 = await org.exec<EmailSequenceDetail>('email.sequence.submit', { id: seq.id });

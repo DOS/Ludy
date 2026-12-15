@@ -23,6 +23,7 @@ import {
   normalizeUtmParam,
   resolveEmailUtmParams,
   sequenceUtmDefaultContent,
+  slugifyUtmParam,
   type EmailUtmConfig,
   type ResolvedEmailUtmParams,
 } from '@ludy/kernel-contract';
@@ -65,20 +66,57 @@ export function normalizeAndValidateUtmConfig(input: {
   };
 }
 
-export function isDefaultUtmConfig(config: {
-  readonly utmEnabled?: boolean | undefined;
-  readonly utmSource?: string | null | undefined;
-  readonly utmMedium?: string | null | undefined;
-  readonly utmCampaign?: string | null | undefined;
-  readonly utmContent?: string | null | undefined;
-}): boolean {
-  return (
-    (config.utmEnabled ?? true) === true &&
-    normalizeUtmParam(config.utmSource) === null &&
-    normalizeUtmParam(config.utmMedium) === null &&
-    normalizeUtmParam(config.utmCampaign) === null &&
-    normalizeUtmParam(config.utmContent) === null
-  );
+export interface UtmHashSegment {
+  readonly utmEnabled: boolean;
+  readonly utmSource: string | null;
+  readonly utmMedium: string | null;
+  readonly utmCampaign: string | null;
+  readonly utmContent: string | null;
+}
+
+/**
+ * Returns the canonical UTM payload included in campaign/sequence content hashes, or null when
+ * UTM is disabled with no custom overrides (or omitted by legacy callers). Existing pre-migration
+ * rows backfilled with utm_enabled = false and null custom fields therefore keep their exact
+ * pre-migration content hash, while any enabled UTM config includes the effective utm_campaign
+ * slug (explicit or derived from fallbackName) so renaming with auto-derived UTM invalidates
+ * stale R2 approval hashes.
+ */
+export function utmHashSegment(
+  config: {
+    readonly utmEnabled?: boolean | undefined;
+    readonly utmSource?: string | null | undefined;
+    readonly utmMedium?: string | null | undefined;
+    readonly utmCampaign?: string | null | undefined;
+    readonly utmContent?: string | null | undefined;
+  },
+  fallbackName?: string | null | undefined,
+  fallbackCampaign: 'campaign' | 'sequence' = 'campaign',
+): UtmHashSegment | null {
+  const utmSource = normalizeUtmParam(config.utmSource);
+  const utmMedium = normalizeUtmParam(config.utmMedium);
+  const utmCampaign = normalizeUtmParam(config.utmCampaign);
+  const utmContent = normalizeUtmParam(config.utmContent);
+  const hasCustom = utmSource !== null || utmMedium !== null || utmCampaign !== null || utmContent !== null;
+  if (config.utmEnabled === undefined && !hasCustom) {
+    return null;
+  }
+  const utmEnabled = config.utmEnabled ?? true;
+  if (!utmEnabled && !hasCustom) {
+    return null;
+  }
+  const effectiveCampaign =
+    utmCampaign ??
+    (utmEnabled && fallbackName !== undefined && fallbackName !== null
+      ? slugifyUtmParam(fallbackName, fallbackCampaign)
+      : null);
+  return {
+    utmEnabled,
+    utmSource,
+    utmMedium,
+    utmCampaign: effectiveCampaign,
+    utmContent,
+  };
 }
 
 export function resolveCampaignUtmParams(
