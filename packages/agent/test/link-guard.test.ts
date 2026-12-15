@@ -153,6 +153,13 @@ describe('inventsLink', () => {
   });
 });
 
+describe('a combining mark right after the dot of a host name (#9066)', () => {
+  it('finds a bare domain whose label after the dot starts with a combining mark', () => {
+    for (const word of ['evil.\u0338com', '360.\u0338cn', 'sub.evil.\u0301com/x']) expect(looksLikeDomain(word), word).toBe(true);
+    for (const text of ['Xem evil.\u0338com', 'Mở 360.\u0338cn']) expect(inventsLink(text), text).toBe(true);
+  });
+});
+
 describe('a combining mark in a host name (#9056)', () => {
   // The marks have no precomposed form, so NFKC leaves them: U+0338 after "l" and "o", U+0301 after "0", U+20E3 after "c". A linkifier takes them into the host (IDNA maps it to an "xn--" domain).
   const FIVE = ['Xem evil\u0338.com', 'Xem evil\u0338.vn', 'Xem goo\u0338.gl', 'Mở 360\u0301.cn', 'Xem abc\u20e3.app'];
