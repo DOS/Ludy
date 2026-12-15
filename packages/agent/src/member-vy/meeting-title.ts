@@ -12,7 +12,7 @@ import { foldTitleText } from './meeting-chapters.ts';
 import { dayWordsIn } from './meeting-grounding.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
-import { inventsLink } from './link-guard.ts';
+import { linkGuardFor } from './link-guard.ts';
 import { hasContact, numbersIn, SUMMARY_LIMITS, transcriptLines, type SummarySegment } from './meeting-summary.ts';
 
 export const TITLE_LIMITS = {
@@ -95,7 +95,7 @@ function jsonObject(raw: string): unknown {
 
 /**
  * The checks. `raw` is the model's text; the answer is what survives, in the model's order, at most three. No candidate left is TITLE_EMPTY. A candidate is dropped (and counted) when it is not a string,
- * is empty after cleaning, is not 3 to 80 characters (counted in UTF-16 units, like the contract and the database; never cut to fit), carries a way to reach someone off the page or a link the transcript and the glossary do not hold (#9002), a run of 8 or more digits or a
+ * is empty after cleaning, is not 3 to 80 characters (counted in UTF-16 units, like the contract and the database; never cut to fit), carries a way to reach someone off the page or a link the glossary does not hold (#9002), a run of 8 or more digits or a
  * figure the transcript does not write, or repeats an earlier candidate (compared without case and after NFKC).
  */
 export function checkTitles(raw: string, segments: readonly SummarySegment[], glossary: readonly string[] = []): MeetingTitleAnswer {
@@ -105,8 +105,9 @@ export function checkTitles(raw: string, segments: readonly SummarySegment[], gl
   const transcriptText = segments.map((s) => s.text).join('\n');
   const known = new Set(numbersIn(transcriptText));
   const knownMoneyPhrases = new Set(moneyScalePhrasesIn(transcriptText));
-  // A link the model made up (#9002): the words the meeting holds (the transcript and the glossary) are what a title may write one from.
-  const citedText = [transcriptText, ...glossary].join('\n');
+  // A link the model made up (#9002): a title almost never needs a domain, and anyone who spoke one (or a calendar invite that named the meeting) could otherwise launder it into a title, so the only words a title may
+  // write a link from are the glossary's, never the transcript. Built once for the whole answer.
+  const linksInvented = linkGuardFor(glossary.join('\n'));
   const knownDayWords = new Set(dayWordsIn(transcriptText));
   const knownNumberWords = new Set(numberWordsIn(transcriptText));
   // A name nobody said (#7144): the transcript, the speaker labels and the glossary are what a title may name; a title in Title Case or ALL CAPS is read word by word instead (#7385: each capitalised word must be one the sources hold).
@@ -129,8 +130,11 @@ export function checkTitles(raw: string, segments: readonly SummarySegment[], gl
     if (
       title.length < TITLE_LIMITS.minChars ||
       title.length > TITLE_LIMITS.maxChars ||
+      // The cheap refusals first (a repeat, the cap), then the expensive guards: the order changes nothing about what is dropped.
+      seen.has(key) ||
+      titles.length >= TITLE_LIMITS.candidates ||
       hasContact(title) ||
-      inventsLink(title, citedText) ||
+      linksInvented(title) ||
       hasPromptMarkupLeak(entry) ||
       hasPromptMarkupLeak(title) ||
       hasAutonomousActionDirective(title) ||
@@ -142,9 +146,7 @@ export function checkTitles(raw: string, segments: readonly SummarySegment[], gl
       numbersIn(title).some((n) => !known.has(n)) ||
       headingAddsName(addsName, title) ||
       // Read as the model wrote it, before the glossary spelling: "Chốt crove" spelled "Chốt Crove" is not Title Case, its capital is the glossary's.
-      capsUngrounded(folded) ||
-      seen.has(key) ||
-      titles.length >= TITLE_LIMITS.candidates
+      capsUngrounded(folded)
     ) {
       dropped += 1;
       continue;

@@ -69,10 +69,10 @@ describe('checkTitles', () => {
     expect(out.dropped).toBe(1);
   });
 
-  it('drops a candidate that writes a bare-domain link or an IP the transcript does not hold, and only that candidate (#9002)', () => {
-    // The transcript says the figures 1 to 4 and 360, so the figure guard lets "1.2.3.4" and "360.cn" reach the link guard.
-    const heard = [seg(0, 20, 'Lan', 'Báo giá cho khách A, máy 1 và 2 và 3 và 4 và 360 nhé.')];
-    for (const bad of ['Điền forms.gle/abc', 'Chốt rb.gy/x', 'Xem goo.gl/x', 'Mở abc.app', 'Họp s.id/x', 'Xem GOO.gl', 'Xem goo。gl', 'Máy 1.2.3.4', 'Mở 360.cn']) {
+  it('drops a candidate that writes a bare-domain link or an IP, even one the transcript says, and only that candidate (#9002)', () => {
+    // The transcript itself says every one of these words (so the figure guard lets "1.2.3.4" and "360.cn" through): a title may write a link only from the glossary, not from what anyone said.
+    const heard = [seg(0, 20, 'Lan', 'Họp về forms.gle/abc, rb.gy/x, goo.gl/x, abc.app, s.id/x, goo.GL, goo.gl, 1.2.3.4, 360.cn, ／／evil và crove.example nhé.' + ' Báo giá cho khách A.')];
+    for (const bad of ['Điền forms.gle/abc', 'Chốt rb.gy/x', 'Xem goo.gl/x', 'Mở abc.app', 'Họp s.id/x', 'Xem goo.GL x', 'Xem goo。gl', 'Xem goo．gl', 'Xem goo\u200b.gl', 'Máy 1.2.3.4', 'Mở 360.cn', 'Xem ／／evil', 'Xem / /evil']) {
       expect(checkTitles(json({ titles: [bad, 'Báo giá cho khách A'] }), heard), bad).toEqual({ titles: ['Báo giá cho khách A'], dropped: 1 });
     }
   });
@@ -84,9 +84,10 @@ describe('checkTitles', () => {
     }
   });
 
-  it('lets a candidate write a domain the transcript or the glossary holds (#9002)', () => {
+  it('lets a candidate write a domain only from the glossary: one said in the transcript is refused (#9002)', () => {
     const said = [seg(0, 5, 'A', 'Mình vào ludy.app để xem báo giá nhé.')];
-    expect(checkTitles(json({ titles: ['Vào ludy.app xem giá'] }), said).titles).toEqual(['Vào ludy.app xem giá']);
+    expect(codeOf(() => checkTitles(json({ titles: ['Vào ludy.app xem giá'] }), said))).toBe('TITLE_EMPTY');
+    expect(codeOf(() => checkTitles(json({ titles: ['Vào ludy.app xem giá'] }), said, ['abc.app']))).toBe('TITLE_EMPTY');
     expect(checkTitles(json({ titles: ['Mở abc.app xem giá'] }), said, ['abc.app']).titles).toEqual(['Mở abc.app xem giá']);
     expect(codeOf(() => checkTitles(json({ titles: ['Mở abc.app xem giá'] }), said))).toBe('TITLE_EMPTY');
   });

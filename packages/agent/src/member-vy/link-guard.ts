@@ -136,18 +136,34 @@ const ABBREVIATIONS: ReadonlySet<string> = new Set(['tp.hcm', 'tp.đn', 'tp.hp',
  * text every such word is a link.
  */
 export function inventsLink(text: string, citedText = ''): boolean {
-  const line = plainDots(text);
+  return linkGuardFor(citedText)(text);
+}
+
+/**
+ * The same check with the cited side worked out once (#9002): the cited text is put in NFKC and plain dots, split into words, trimmed of marks and its addresses read, once, and the returned function only reads the
+ * text it is given. A check that looks at many entries against one cited text (a model's answer of many titles against a transcript of 60 KB) builds the guard once, so its cost is the entries' own and not the entries
+ * times the transcript. `inventsLink(text, cited)` is `linkGuardFor(cited)(text)`.
+ * A slash on its own is a separator ("Q&A / Hỏi đáp"), but one that follows a word ending in a colon, or another lone slash, is the "https: / / evil" form of a link, refused whatever the cited text holds.
+ */
+export function linkGuardFor(citedText = ''): (text: string) => boolean {
   const cited = plainDots(citedText);
   const citedWords = cited.split(/\s+/u);
   const held = new Set(citedWords.map((w) => trimMarks(w)));
   const heldIps = new Set(citedWords.flatMap((w) => ipv4sIn(w)));
-  if (line.includes('](') && !cited.includes('](')) return true;
-  for (const raw of line.split(/\s+/u)) {
-    if (ipv4sIn(raw).some((ip) => !heldIps.has(ip))) return true;
-    const word = trimMarks(raw);
-    if (word === '' || held.has(word)) continue;
-    if (SLASH_DATE.test(word) || ABBREVIATIONS.has(word.toLowerCase())) continue;
-    if (slashWordIsLink(word) || looksLikeDomain(word)) return true;
-  }
-  return false;
+  const holdsMarkdownLink = cited.includes('](');
+  return (text: string): boolean => {
+    const line = plainDots(text);
+    if (line.includes('](') && !holdsMarkdownLink) return true;
+    let previous = '';
+    for (const raw of line.split(/\s+/u)) {
+      if (raw === '/' && (previous.endsWith(':') || previous === '/')) return true;
+      previous = raw;
+      if (ipv4sIn(raw).some((ip) => !heldIps.has(ip))) return true;
+      const word = trimMarks(raw);
+      if (word === '' || held.has(word)) continue;
+      if (SLASH_DATE.test(word) || ABBREVIATIONS.has(word.toLowerCase())) continue;
+      if (slashWordIsLink(word) || looksLikeDomain(word)) return true;
+    }
+    return false;
+  };
 }
