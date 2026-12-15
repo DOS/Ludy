@@ -556,8 +556,9 @@ describe('multi-platform Campaign Builder and Ask UI (W6d, #9085)', () => {
     expect(html).toContain('Google Ads accounts support the Traffic objective');
     expect(html).toContain('Required for this ad account as the landing page.');
     expect(html).toContain('data-testid="variant-0-cta-unused"');
-    expect(html).not.toContain('<option value="messenger"');
-    expect(html).not.toContain('<option value="engagement"');
+    expect(html).toMatch(/<option[^>]*value="traffic"/);
+    expect(html).not.toMatch(/<option[^>]*value="messenger"/);
+    expect(html).not.toMatch(/<option[^>]*value="engagement"/);
 
     const viHtml = render(builder({ account: googleAcc, draft: null }), 'vi');
     expect(viHtml).not.toContain('Trang Facebook');
@@ -571,9 +572,9 @@ describe('multi-platform Campaign Builder and Ask UI (W6d, #9085)', () => {
     expect(html).toContain('data-testid="campaign-platform-badge">TikTok Ads');
     expect(html).not.toContain('Facebook Page');
     expect(html).toContain('0 / 100 characters');
-    expect(html).toContain('<option value="shop_now"');
-    expect(html).not.toContain('<option value="send_message"');
-    expect(html).not.toContain('<option value="no_button"');
+    expect(html).toMatch(/<option[^>]*value="shop_now"/);
+    expect(html).not.toMatch(/<option[^>]*value="send_message"/);
+    expect(html).not.toMatch(/<option[^>]*value="no_button"/);
   });
 
   it('adapts X Ads builder: no Facebook Page picker, Traffic+Engagement objectives, age bucket hint and combined 280 tweet counter', () => {
@@ -584,9 +585,9 @@ describe('multi-platform Campaign Builder and Ask UI (W6d, #9085)', () => {
     expect(html).toContain('data-testid="campaign-age-hint-x"');
     expect(html).toContain('data-testid="variant-0-combined-count"');
     expect(html).toContain(' / 280 characters');
-    expect(html).toContain('<option value="traffic"');
-    expect(html).toContain('<option value="engagement"');
-    expect(html).not.toContain('<option value="messenger"');
+    expect(html).toMatch(/<option[^>]*value="traffic"/);
+    expect(html).toMatch(/<option[^>]*value="engagement"/);
+    expect(html).not.toMatch(/<option[^>]*value="messenger"/);
   });
 
   it('keeps Facebook Page picker on Meta Ads and filters CampaignAsk objectives by platform', () => {
@@ -599,9 +600,9 @@ describe('multi-platform Campaign Builder and Ask UI (W6d, #9085)', () => {
       <CampaignAsk account={account({ provider: 'google_ads' })} brief="" onBrief={() => undefined} sourcePostId={null} requests={[]} onOpenDraft={() => undefined} />,
     );
     expect(askGoogle).toContain('data-testid="campaign-ask-platform">Google Ads');
-    expect(askGoogle).toContain('<option value="traffic"');
-    expect(askGoogle).not.toContain('<option value="messenger"');
-    expect(askGoogle).not.toContain('<option value="engagement"');
+    expect(askGoogle).toMatch(/<option[^>]*value="traffic"/);
+    expect(askGoogle).not.toMatch(/<option[^>]*value="messenger"/);
+    expect(askGoogle).not.toMatch(/<option[^>]*value="engagement"/);
   });
 });
 
