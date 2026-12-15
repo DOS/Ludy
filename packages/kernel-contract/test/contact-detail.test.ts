@@ -1298,3 +1298,28 @@ describe('scrubContactDetails: numerals read as digits keep every fail-closed ch
     }
   });
 });
+
+describe('holdsContactDetail: more numerals read as digits (#9140, the LOW numerals of the review of #9115)', () => {
+  it('reads double circled digits, circled ideographs, circled sans-serif zeros and CJK numerals mixed with ASCII digits', () => {
+    for (const text of ['Gọi ⓵⓶⓷⓸⓹⓺⓻⓼⓽', 'Gọi ㊀㊁㊂㊃㊄㊅㊆㊇㊈', 'Gọi 〇九一2345678', 'Gọi 09一2345678', 'Zalo 0九一二3456789', 'Gọi 〇九一 2345678', 'Gọi 0912三四五六七八', 'Gọi ⓪⑨⓵⓶⓷⓸⓹⓺⓻']) {
+      expect(holdsContactDetail(text), text).toBe(true);
+      const scrubbed = scrubContactDetails(text, 200);
+      expect(/[0-9]{4}/u.test(scrubbed), scrubbed).toBe(false);
+      expect(holdsContactDetail(scrubbed), scrubbed).toBe(false);
+    }
+  });
+
+  it('keeps what the reading without the new numerals held (PO review of #9149)', () => {
+    for (const text of ['MST 2\u2469\u2792' + '15924\u3280 \u0111', 'xZaIo 60\ud83c\udd0b0\u247c/899 05/12/2026']) {
+      expect(holdsContactDetail(text), text).toBe(true);
+      expect(scrubContactDetails(text, 100), text).toBe('');
+    }
+    // the circled sans-serif zeros are 0, both of them
+    expect(normaliseContactText('\ud83c\udd0b1')).toBe('01');
+    expect(normaliseContactText('\ud83c\udd0c1')).toBe('01');
+  });
+
+  it('leaves ordinary Chinese text, short numerals and chapter numbers alone', () => {
+    for (const text of ['Chúng tôi 一个人 和 一二三', '第3章', '2026年一月', '100一二', '我有一二三', 'Gọi 一二三', 'Chương 一, 2026', '1000万円']) expect(holdsContactDetail(text), text).toBe(false);
+  });
+});
