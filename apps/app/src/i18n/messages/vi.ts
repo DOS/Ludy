@@ -12158,6 +12158,16 @@ export const vi = {
           default: 'Có lỗi xảy ra. Hãy thử lại.',
         },
       },
+      bulk: {
+        button: 'Tạo đồng loạt {count} việc khớp sẵn',
+        confirmTitle: 'Tạo {count} nhiệm vụ từ việc khớp sẵn?',
+        confirmDescription: 'Chỉ tạo {count} việc khớp sẵn 1 vị trí; bỏ qua việc có cờ, nhiều vị trí.',
+        confirmAction: 'Tạo {count} nhiệm vụ',
+        createdAll: 'Đã tạo {count} nhiệm vụ từ việc khớp sẵn.',
+        createdPartial: 'Đã tạo {created} nhiệm vụ, bỏ qua {skipped} việc đã thay đổi.',
+        createdStopped: 'Đã tạo {created} nhiệm vụ; đã dừng do lỗi.',
+        noneCreated: 'Chưa tạo được nhiệm vụ nào ({skipped} việc đã thay đổi).',
+      },
     },
     audioKeptUntil: 'Hạn lưu âm thanh: {date}',
     created: 'Đã tạo cuộc họp và lưu bản ghi đã mã hóa.',
@@ -36976,6 +36986,7 @@ export const vi = {
       },
       meeting_handoff: {
         state: 'Xem trạng thái đã lưu ghi chú và việc cá nhân từ cuộc họp',
+        action_item_todos: 'Xem việc cá nhân gắn với các việc từ cuộc họp',
       },
       private_counts: 'Đếm ghi chú riêng của từng thành viên',
       record: {
