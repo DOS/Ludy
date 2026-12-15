@@ -4,7 +4,7 @@ import { implement, ORPCError } from '@orpc/server';
 import { RPCHandler } from '@orpc/server/fetch';
 import type { Db } from '@ludy/db';
 import type { ExtractClient } from '@ludy/extract-contract';
-import { CALENDAR_OAUTH_PROVIDERS, DEFAULT_TIME_ZONE, MARKETPLACE_PLATFORM_KEYS, MARKETPLACE_PUSH_ADAPTERS, PARTY_SEARCH_LIMIT, PROJECT_PORTAL_PAGE_PREFIX, addTodoLocalDays, lintEmailCampaignContent, marketplaceHookAddress, marketplaceHookBaseUsable, MEETING_PLATFORM_CONNECT_PROVIDERS, canReadEventsWith, meetingPlatformBinding, COWORKER_ROSTER as COWORKERS, OAUTH_MAX_ACCOUNTS_PER_GRANT, calendarBinding, contract, isAdProviderId, isAdWriteProviderId, vietnamToday, zEmailSegmentFilter, zonedDate } from '@ludy/kernel-contract';
+import { CALENDAR_OAUTH_PROVIDERS, DEFAULT_TIME_ZONE, MARKETPLACE_PLATFORM_KEYS, MARKETPLACE_PUSH_ADAPTERS, PARTY_SEARCH_LIMIT, PROJECT_PORTAL_PAGE_PREFIX, addTodoLocalDays, lintEmailCampaignContent, marketplaceHookAddress, marketplaceHookBaseUsable, MEETING_PLATFORM_CONNECT_PROVIDERS, canReadEventsWith, meetingPlatformBinding, COWORKER_ROSTER as COWORKERS, OAUTH_MAX_ACCOUNTS_PER_GRANT, calendarBinding, contract, isAdProviderId, isAdWriteProviderId, isOAuthMultiAccountProvider, vietnamToday, zEmailSegmentFilter, zonedDate } from '@ludy/kernel-contract';
 import { SepayError, TingeeError, sandboxBankFeed, type BankFeedProvider } from '@ludy/bank-feed';
 import { sepayConnectionKey } from './bank-feed-sepay-key.ts';
 import { GithubError, type BitbucketClient, type GithubClient, type GitlabClient } from '@ludy/github';
@@ -45,7 +45,7 @@ import {
 import type { BankAccountSuggestRead, BankLineVoucher, MarketplaceColumnsStatus, AdAccountView, AdsChange, AdsChangeRequest, ConversationDetail, ConversationListed, BankPayrollMatch, BankSignDepositMatch, ConversationEvent, EInvoiceConnection, EInvoiceCorrectionRate, MisaAmisConnection, EInvoiceReasonSource, StockSurplusSource, StockCostingView, StockTransferSuggestSource, StockLotExpiringResult, EInvoiceSeriesTemplate, ChatPreview, CashForecast, FinanceExpenseVariance, FinanceExpenseBudgets, FinanceExpenseBudgetSaved, FinanceExpenseBudgetResetDefaultsResult, FinanceRecurringExpenseTemplatesList, FinanceRecurringExpenseTemplateSaved, FinanceRecurringExpenseTemplateRemoved, FinanceRecurringExpenseGenerateDraftsResult, FinanceUnusualEntries, FinanceHomeMoney, FinanceOverview, FinancePeriodicChecklist, FinanceRecoveryVoidedListResult, FinanceRiskControlSummary, CostingProfitabilityReportOut, FinanceWorkbenchSummary, HouseholdQtt, MonthClose, YearEnd, FxRevaluation, HrPayslip, HrRunSheet, HrRunSummary, MarketplaceBalance, MarketplaceConnection, MarketplaceStockListing, MarketplaceStockListingSaveResult, MarketplaceStockPreview, MarketplaceStockPushBatchDetailResult, MarketplaceStockPushBatchSummaryResult, MarketplaceStockPushQueuedResult, MarketplaceStockWritebackSetResult, MarketplaceFacts, SupplierPayableList, PaymentReminderDraft, PaymentReminderSent, TodayList, VatLateSource, VatWorkingSource, WeeklyFigures } from '@ludy/kernel-contract';
 import { briefAnswer } from './today-brief.ts';
 import { weeklyAnswer } from './today-weekly.ts';
-import { CalDavAdapter, calDavSecretOf, type CalendarAdapter, type MeetingPlatformAdapter, BlueskyError, ConnectorError, MeetingPlatformConsentError, MeetingPlatformError, hasOAuth, blueskyLogin, connectBluesky, connectDiscord, connectMastodon, connectTelegram, connectWhatsApp, connectWordPress, discordLogin, mastodonLogin, telegramLogin, whatsappLogin, wordpressLogin, newOAuthAttempt, oauthStateComments, oauthStateHash, sandbox, sandboxNoticeBody, type OAuthConnector } from '@ludy/channel';
+import { CalDavAdapter, calDavSecretOf, type CalendarAdapter, type ConnectedAccount, type ConnectorProviderId, type MeetingPlatformAdapter, BlueskyError, ConnectorError, MeetingPlatformConsentError, MeetingPlatformError, hasOAuth, blueskyLogin, connectBluesky, connectDiscord, connectMastodon, connectTelegram, connectWhatsApp, connectWordPress, discordLogin, mastodonLogin, telegramLogin, whatsappLogin, wordpressLogin, newOAuthAttempt, oauthStateComments, oauthStateHash, sandbox, sandboxNoticeBody, type OAuthConnector } from '@ludy/channel';
 import {
   ALT_TEXT_IMAGE_MAX_BYTES,
   ALT_TEXT_IMAGE_TYPES,
@@ -84,6 +84,7 @@ import {
   type AcceptedInvite,
   type BulkApproveResult,
   type ChannelConnectInput,
+  type ChannelConnectionView,
   type PartyTaxLookupPrepareResult,
   type TaxLookupResult,
   type ContactCandidates,
@@ -478,6 +479,7 @@ import { DomainError, egressFetch, fileKey, hasFreshMfa, moduleOffOf, putFile, r
 import { DraftBudget } from './ai-draft-limit.ts';
 import { BlueskyLoginBudget } from './bluesky-login-limit.ts';
 import { ChatAlertSaveBudget, ChatAlertTestBudget, requestChatAlertTest, saveChatAlert } from './chat-alert-save.ts';
+import { OAuthPendingSelectionStore, type SealedPendingAccount } from './oauth-pending-selection.ts';
 import { actorOf, type AuthUser } from './auth.ts';
 import { ConcurrencyLimiter } from './concurrency.ts';
 import { setLogContext } from './log.ts';
@@ -751,6 +753,8 @@ export interface RpcChannels {
   // Optional overrides for SSRF-safe pre-save connector probes (#8835, tests).
   connectorProbeRequest?: typeof guardedRequest | undefined;
   connectorProbeLimiter?: ConnectorProbeRateLimiter | undefined;
+  // Ephemeral server-side holding for multi-account OAuth grants awaiting user Page/account selection (#9012, tests).
+  oauthPendingSelections?: OAuthPendingSelectionStore | undefined;
   // The push of vouchers to MISA AMIS is switched on too (MISA_AMIS_PUSH=on, after the sandbox check, #3902). Off: the confirm route answers 404 and the screen draws no button.
   misaAmisPush?: boolean;
   // The push to MISA ASP is switched on too (MISA_ASP_PUSH=on, #4113): its own switch, so AMIS's push and ASP's are on or off apart.
@@ -872,6 +876,64 @@ function connectorFailure(error: unknown): DomainError {
   return new DomainError('OAUTH_PROVIDER_FAILED', 503, 'Nền tảng không phản hồi đúng, hãy thử lại sau');
 }
 
+function sealPendingAccount(broker: CredentialBroker, orgId: string, account: ConnectedAccount): SealedPendingAccount {
+  const sealed = broker.seal(account.secret, { orgId, provider: account.provider, externalAccountId: account.externalAccountId });
+  return {
+    provider: account.provider,
+    externalAccountId: account.externalAccountId,
+    displayName: account.displayName,
+    scopes: [...account.scopes],
+    expiresAt: account.expiresAt?.toISOString() ?? null,
+    credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
+    ...(account.grantedByHash ? { grantedByHash: account.grantedByHash } : {}),
+    ...(account.placeId ? { placeId: account.placeId } : {}),
+  };
+}
+
+function pendingChannelConnectInput(pending: SealedPendingAccount): ChannelConnectInput {
+  return {
+    provider: pending.provider,
+    externalAccountId: pending.externalAccountId,
+    displayName: pending.displayName,
+    scopes: pending.scopes,
+    expiresAt: pending.expiresAt,
+    credential: pending.credential,
+    ...(pending.grantedByHash ? { grantedByHash: pending.grantedByHash } : {}),
+    ...(pending.placeId ? { placeId: pending.placeId } : {}),
+  };
+}
+
+async function connectSocialEntries(
+  runtime: Runtime,
+  connector: OAuthConnector,
+  orgId: string,
+  actor: UserActor,
+  entries: readonly { command: ChannelConnectInput; accountForSubscribe: () => ConnectedAccount }[],
+): Promise<{ connections: { connectionId: string; displayName: string; reconnected: boolean }[]; failed: { displayName: string; code: string }[] }> {
+  const connections: { connectionId: string; displayName: string; reconnected: boolean }[] = [];
+  const failed: { displayName: string; code: string }[] = [];
+  let firstError: DomainError | null = null;
+  for (const entry of entries) {
+    try {
+      const done = await runtime.execute<{ connectionId: string; reconnected: boolean }>('kernel.channel.connect', entry.command, { actor, orgId });
+      if (connector.subscribe) {
+        try {
+          await connector.subscribe(entry.accountForSubscribe());
+        } catch (err) {
+          console.warn('[channels] OAuth webhook subscribe failed', err instanceof Error ? err.name : typeof err);
+        }
+      }
+      connections.push({ connectionId: done.connectionId, displayName: entry.command.displayName, reconnected: done.reconnected });
+    } catch (error) {
+      if (!(error instanceof DomainError) || error.status >= 500) throw error;
+      firstError ??= error;
+      failed.push({ displayName: entry.command.displayName, code: error.code });
+    }
+  }
+  if (connections.length === 0 && firstError) throw firstError;
+  return { connections, failed };
+}
+
 // A CalDAV connect that did not work, as the answer the member sees (C6d, #2126). A fixed text for each reason the member can act on; never the server's own words, which can hold the account's
 // address, and never the password.
 function caldavFailure(error: unknown): DomainError {
@@ -985,6 +1047,7 @@ export function createRpcHandler(
   const sepayConnectsAll = new RateLimiter({ perMinute: 30, maxKeys: 1, ...connectClock });
   // Shared per-user + per-org + per-process rate limiter for pre-save connector probes (#8835).
   const connectorProbeLimiter = channels?.connectorProbeLimiter ?? new ConnectorProbeRateLimiter(connectClock);
+  const oauthPendingSelections = channels?.oauthPendingSelections ?? new OAuthPendingSelectionStore(connectClock);
   const defaultTaxLookupLimiter = new TaxLookupLimiter();
   // Vy's brief on Home has its own rate limit and one-at-a-time lock, so opening Home never makes a reply or post draft wait.
   const briefs = draftBucket();
@@ -5806,6 +5869,8 @@ export function createRpcHandler(
       ),
       // The attempt is consumed before the code is exchanged, so a code and state work once even if the exchange
       // fails. The tokens the provider returns are sealed here and dropped; only envelopes reach the command.
+      // For multi-account Social providers returning > 1 account (#9012), accounts are sealed and held server-side
+      // so the user selects which ones to connect & subscribe via channels.oauthSelect.
       oauthFinish: os.channels.oauthFinish.handler(({ context, input }) =>
         guard(async () => {
           const { orgId, actor, connector, broker } = await oauthConnector(context, input.provider);
@@ -5824,6 +5889,7 @@ export function createRpcHandler(
             const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
             if (role === 'owner') spendScopesAllowed = (await runtime.query<{ writeEnabled: boolean }>('ads.write.state', {}, { actor, orgId })).writeEnabled;
           }
+          const multiAccount = isOAuthMultiAccountProvider(input.provider);
           const accounts = await connector
             .exchange({
               code: input.code,
@@ -5831,10 +5897,11 @@ export function createRpcHandler(
               codeVerifier,
               ...(spendScopesAllowed ? { spendScopesAllowed } : {}),
               ...(oauthStateComments(input.state) ? { comments: true } : {}),
+              ...(multiAccount ? { deferSubscribe: true } : {}),
             })
             .catch((error: unknown) => {
-            throw connectorFailure(error);
-          });
+              throw connectorFailure(error);
+            });
           if (accounts.length === 0) {
             throw new DomainError(
               'CHANNEL_NO_ACCOUNTS',
@@ -5846,10 +5913,44 @@ export function createRpcHandler(
                   : 'Không có tài khoản nào bạn được quyền đăng bài trong lần cấp quyền này',
             );
           }
+          const uniqueAccounts = multiAccount ? [...new Map(accounts.map((a) => [a.externalAccountId, a])).values()] : accounts;
           // Each account connects in its own command, so one that fails leaves the others connected: the answer says
           // which did and which did not (#375), and only a grant where none connected is an error. A grant covering
           // more accounts than a request should connect one by one is cut, and the answer says how many were left.
-          const taken = accounts.slice(0, OAUTH_MAX_ACCOUNTS_PER_GRANT);
+          const taken = uniqueAccounts.slice(0, OAUTH_MAX_ACCOUNTS_PER_GRANT);
+          const skipped = uniqueAccounts.length - taken.length;
+          if (multiAccount && taken.length > 1) {
+            const existing = await runtime.query<ChannelConnectionView[]>('kernel.channel.list', { provider: input.provider }, { actor, orgId });
+            const existingIds = new Set(existing.map((c) => c.externalAccountId));
+            const sealedAccounts = taken.map((account) => sealPendingAccount(broker, orgId, account));
+            const { selectionId, expiresAt } = oauthPendingSelections.create({
+              orgId,
+              userId: actor.userId,
+              provider: input.provider,
+              accounts: sealedAccounts,
+            });
+            return {
+              status: 'select' as const,
+              selectionId,
+              expiresAt,
+              candidates: sealedAccounts.map((a) => ({
+                externalAccountId: a.externalAccountId,
+                displayName: a.displayName,
+                alreadyConnected: existingIds.has(a.externalAccountId),
+              })),
+              connections: [],
+              failed: [],
+              skipped,
+            };
+          }
+          if (!isAdProviderId(input.provider)) {
+            const entries = taken.map((account) => ({
+              command: pendingChannelConnectInput(sealPendingAccount(broker, orgId, account)),
+              accountForSubscribe: () => account,
+            }));
+            const { connections, failed } = await connectSocialEntries(runtime, connector, orgId, actor, entries);
+            return { status: 'connected' as const, connections, failed, skipped };
+          }
           const connections: { connectionId: string; displayName: string; reconnected: boolean }[] = [];
           const failed: { displayName: string; code: string }[] = [];
           let firstError: DomainError | null = null;
@@ -5932,7 +6033,40 @@ export function createRpcHandler(
             }
           }
           if (connections.length === 0 && firstError) throw firstError;
-          return { connections, failed, skipped: accounts.length - taken.length };
+          return { status: 'connected' as const, connections, failed, skipped };
+        }),
+      ),
+      oauthSelect: os.channels.oauthSelect.handler(({ context, input }) =>
+        guard(async () => {
+          const { orgId, actor, connector, broker } = await oauthConnector(context, input.provider);
+          if (!isOAuthMultiAccountProvider(input.provider)) {
+            throw new DomainError('OAUTH_SELECTION_INVALID', 400, 'Nhà cung cấp này không hỗ trợ chọn từng tài khoản');
+          }
+          const chosen = oauthPendingSelections.consume({
+            selectionId: input.selectionId,
+            orgId,
+            userId: actor.userId,
+            provider: input.provider,
+            externalAccountIds: input.externalAccountIds,
+          });
+          const entries = chosen.map((pending) => ({
+            command: pendingChannelConnectInput(pending),
+            accountForSubscribe: () => ({
+              provider: pending.provider as ConnectorProviderId,
+              externalAccountId: pending.externalAccountId,
+              displayName: pending.displayName,
+              scopes: pending.scopes,
+              expiresAt: pending.expiresAt ? new Date(pending.expiresAt) : null,
+              secret: broker.open(
+                { keyId: pending.credential.keyId, envelope: Buffer.from(pending.credential.envelope, 'base64') },
+                { orgId, provider: pending.provider, externalAccountId: pending.externalAccountId },
+              ),
+              ...(pending.grantedByHash ? { grantedByHash: pending.grantedByHash } : {}),
+              ...(pending.placeId ? { placeId: pending.placeId } : {}),
+            }),
+          }));
+          const { connections, failed } = await connectSocialEntries(runtime, connector, orgId, actor, entries);
+          return { connections, failed, skipped: 0 };
         }),
       ),
     },
