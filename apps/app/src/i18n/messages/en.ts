@@ -12263,10 +12263,11 @@ export const en = {
       rulesHint: 'The tracked words of the organization found in the published minutes of each customer meeting.',
       none: 'No customer meeting with published minutes in the last 30 days.',
       noTerms: 'No tracked word came up in the minutes of the customer meetings.',
-      meetingsCount: '{count, plural, one {In # meeting} other {In # meetings}}',
+      meetingsCount: '{count, plural, =1 {Only in 1 meeting so far} other {In # meetings}}',
       openMeeting: 'Open meeting: {title}',
       termHit: '{term}: {count, number} times',
       cut: 'Only the first part of the customer meetings was read: some meetings or points were left out.',
+      notGiven: '{count, number} points were not sent to {gm}: contact details, or past the first {max, number}.',
       dropped: '{count, number} points from {gm} failed the checks and were dropped.',
       private: 'The result shows on this screen only and is not saved.',
       why: {

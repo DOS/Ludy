@@ -48,6 +48,7 @@ const answer = (over: Partial<CustomerVoiceAnswer> = {}): CustomerVoiceAnswer =>
   ],
   terms: [],
   meetings: 3,
+  facts: 9,
   offered: 9,
   cut: false,
   dropped: 0,
@@ -111,8 +112,8 @@ describe('CustomerVoiceResult', () => {
     expect(t.indexOf('Khách chê giá cao.')).toBeLessThan(t.indexOf('Khách lo giao hàng chậm.'));
     // The count is the one the server computed, written per theme.
     expect(t).toContain('In 2 meetings');
-    expect(t).toContain('In 1 meeting');
-    expect(t).not.toContain('In 1 meetings');
+    // A theme that stands on one meeting is not said to be raised again and again.
+    expect(t).toContain('Only in 1 meeting so far');
     expect(html.match(/data-testid="customer-voice-count"[^>]*data-count="2"/g)).toHaveLength(1);
     expect(t).toContain('Open meeting: Họp khách 1');
     expect(html).toContain(`href="/acme/meetings/${id(1)}"`);
@@ -155,7 +156,7 @@ describe('CustomerVoiceResult', () => {
     const noTerms = show(answer({ by: 'rules', why: 'off', themes: [], terms: [] }));
     expect(noTerms).toContain('data-testid="customer-voice-no-terms"');
     expect(noTerms).not.toContain('data-testid="customer-voice-term-row"');
-    const none = show(answer({ by: 'rules', why: null, themes: [], terms: [], meetings: 0, offered: 0 }));
+    const none = show(answer({ by: 'rules', why: null, themes: [], terms: [], meetings: 0, facts: 0, offered: 0 }));
     expect(none).toContain('data-testid="customer-voice-none"');
     expect(none).not.toContain('data-testid="customer-voice-no-terms"');
     expect(text(none)).toContain(en.meetings.customerVoice.none);
@@ -176,12 +177,15 @@ describe('CustomerVoiceResult', () => {
     expect(html.match(/data-testid="customer-voice-theme"/g)).toHaveLength(6);
   });
 
-  it('says what was left out: a cut read and themes that failed the checks', () => {
+  it('says what was left out: a cut read, facts not sent to Vy and themes that failed the checks', () => {
     const quiet = show(answer());
-    for (const testId of ['customer-voice-cut', 'customer-voice-dropped']) expect(quiet).not.toContain(`data-testid="${testId}"`);
-    const html = show(answer({ cut: true, dropped: 2 }));
+    for (const testId of ['customer-voice-cut', 'customer-voice-not-given', 'customer-voice-dropped']) expect(quiet).not.toContain(`data-testid="${testId}"`);
+    const html = show(answer({ cut: true, facts: 80, offered: 60, dropped: 2 }));
     expect(html).toContain('data-testid="customer-voice-cut"');
+    expect(html).toContain('data-testid="customer-voice-not-given"');
     expect(html).toContain('data-testid="customer-voice-dropped"');
+    expect(text(html)).toContain('20 points were not sent to');
+    expect(text(html)).toContain('past the first 60');
     expect(text(html)).toContain('2 points from');
   });
 

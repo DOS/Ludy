@@ -137,9 +137,9 @@ suite('Vy rolling up what customers said this month (#9050)', () => {
       queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries, ...meetingsQueries],
     });
     setSummaryEnabled(true);
-    for (const key of ['owner', 'rec', 'lan', 'nam', 'nobody']) users[key] = await upsertIdentity(db, { issuer: 'customer-voice', subject: key, email: `${key}@customer-voice.test`, name: key });
+    for (const key of ['owner', 'rec', 'lan', 'nam', 'nobody', 'view']) users[key] = await upsertIdentity(db, { issuer: 'customer-voice', subject: key, email: `${key}@customer-voice.test`, name: key });
     orgId = (await createOrg(runtime, asUser('owner'), 'Công ty Tiếng Nói Khách')).orgId;
-    await sqlAdmin(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member'), ($1, $4, 'member'), ($1, $5, 'member')`, [orgId, users.rec, users.lan, users.nam, users.nobody]);
+    await sqlAdmin(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member'), ($1, $4, 'member'), ($1, $5, 'member'), ($1, $6, 'viewer')`, [orgId, users.rec, users.lan, users.nam, users.nobody, users.view]);
   }, 300_000);
 
   beforeEach(async () => {
@@ -171,18 +171,19 @@ suite('Vy rolling up what customers said this month (#9050)', () => {
     const out = await voice('nam');
     expect(modelCalls).toBe(1);
     const forNam = sent[0] as SentFact[];
-    // Newest meeting first; a meeting's decisions, then its summary lines (a bullet is taken off), then its action item titles; numbered from 1.
+    // Numbered from 1 in rounds over the meetings, newest first: the first fact of each, then the second of each. A meeting's own facts are its decisions, then its summary lines (a bullet is taken off), then its
+    // action item titles.
     expect(forNam.map((f) => [f.n, f.meeting, f.text])).toEqual([
       [1, 'Họp khách A', 'Giảm giá 5% cho khách A'],
-      [2, 'Họp khách A', 'Khách A chê giá cao.'],
-      [3, 'Họp khách A', 'Khách A cần giao hàng nhanh'],
-      [4, 'Họp khách A', 'Gửi báo giá mới cho khách A'],
-      [5, 'Họp khách B', 'Khách B hỏi về tính năng xuất hóa đơn.'],
+      [2, 'Họp khách B', 'Khách B hỏi về tính năng xuất hóa đơn.'],
+      [3, 'Họp khách A', 'Khách A chê giá cao.'],
+      [4, 'Họp khách A', 'Khách A cần giao hàng nhanh'],
+      [5, 'Họp khách A', 'Gửi báo giá mới cho khách A'],
     ]);
     for (const fact of forNam) expect(Object.keys(fact).sort()).toEqual(['date', 'meeting', 'n', 'text']);
     const given = (lastPrompt as unknown as { user: string }).user;
     for (const secret of ['nội bộ', 'lương thưởng', 'nháp', 'chiết khấu mật', 'Họp kín', 'từ lâu', ...Object.values(users), '@customer-voice.test']) expect(given, secret).not.toContain(secret);
-    expect(out).toMatchObject({ by: 'vy', why: null, meetings: 2, offered: 5, cut: false, dropped: 0, terms: [] });
+    expect(out).toMatchObject({ by: 'vy', why: null, meetings: 2, facts: 5, offered: 5, cut: false, dropped: 0, terms: [] });
 
     // `lan` reads the attendees-only customer meeting too.
     sent = [];
@@ -212,7 +213,7 @@ suite('Vy rolling up what customers said this month (#9050)', () => {
 
   it('asks nothing when no customer meeting is in the window, and nothing when every fact holds a contact detail', async () => {
     const runs = (await resultRows()).length;
-    expect(await voice('nam')).toEqual({ by: 'rules', why: null, themes: [], terms: [], meetings: 0, offered: 0, cut: false, dropped: 0 });
+    expect(await voice('nam')).toEqual({ by: 'rules', why: null, themes: [], terms: [], meetings: 0, facts: 0, offered: 0, cut: false, dropped: 0 });
     await customerMeeting(-100, 'Họp khách A', { summary: 'Gọi khách theo số 0901234567', decisions: ['Gửi cho khach@example.com'] }, { link: 'party' });
     const out = await voice('nam');
     expect(out).toMatchObject({ by: 'rules', why: null, themes: [], meetings: 1, offered: 0 });
@@ -226,16 +227,16 @@ suite('Vy rolling up what customers said this month (#9050)', () => {
     await customerMeeting(-300, 'Họp khách C', { summary: 'Khách C hỏi về hóa đơn điện tử.' }, { link: 'deal' });
     const before = (await resultRows()).length;
     const model = saying(() => [
-      // Lines 1 and 2 are two meetings, line 3 is the second meeting again: two meetings behind the theme, whatever the model says of a count.
-      { text: 'Nhiều khách chê giá cao.', cites: [1, 2, 3] },
-      { text: 'Khách hỏi về hóa đơn điện tử.', cites: [4] },
+      // The facts are numbered in rounds: 1 is meeting A, 2 and 4 are meeting B, 3 is meeting C. Lines 1, 2 and 4 are two meetings: two behind the theme, whatever the model says of a count.
+      { text: 'Nhiều khách chê giá cao.', cites: [1, 2, 4] },
+      { text: 'Khách hỏi về hóa đơn điện tử.', cites: [3] },
       { text: 'Khách chê giá cao.', cites: [99] },
       { text: 'Báo giá 150.000.000 đồng bị chê.', cites: [1] },
       { text: 'Hai khách chê giá cao.', cites: [1, 2] },
       { text: 'Khách chê giá cao.' },
     ]);
     const out = await voice('nam', { model });
-    expect(out).toMatchObject({ by: 'vy', why: null, meetings: 3, offered: 4, cut: false, dropped: 4, terms: [] });
+    expect(out).toMatchObject({ by: 'vy', why: null, meetings: 3, facts: 4, offered: 4, cut: false, dropped: 4, terms: [] });
     expect(out.themes.map((t) => [t.text, t.count, t.meetings.map((m) => m.title)])).toEqual([
       ['Nhiều khách chê giá cao.', 2, ['Họp khách A', 'Họp khách B']],
       ['Khách hỏi về hóa đơn điện tử.', 1, ['Họp khách C']],
@@ -308,6 +309,24 @@ suite('Vy rolling up what customers said this month (#9050)', () => {
     const second = await voice('nam', { budget });
     expect(second).toMatchObject({ by: 'rules', why: 'busy', meetings: 1 });
     expect(modelCalls).toBe(1);
+  });
+
+  it('refuses a viewer, who reads no meeting through this route, before any run or call', async () => {
+    await customerMeeting(-100, 'Họp khách A', { summary: 'Khách A chê giá cao.' }, { link: 'party' });
+    const runs = (await resultRows()).length;
+    await expect(voice('view')).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(modelCalls).toBe(0);
+    expect((await resultRows()).length).toBe(runs);
+  });
+
+  it('spreads the 60 facts Vy is given over the month and says so when facts were left out', async () => {
+    // 15 customer meetings of 5 facts are 75 facts: Vy is given 60, four of each meeting, and the answer says it cut and how many were not given.
+    for (let i = 0; i < 15; i += 1) await customerMeeting(-100 - i, `Họp khách ${i + 1}`, { summary: Array.from({ length: 5 }, (_, j) => `Ý ${j + 1} của khách ${i + 1}`).join('\n') }, { link: 'party' });
+    const out = await voice('nam');
+    const given = sent[0] as SentFact[];
+    expect(given).toHaveLength(60);
+    expect(new Set(given.map((f) => f.meeting)).size).toBe(15);
+    expect(out).toMatchObject({ meetings: 15, facts: 75, offered: 60, cut: true });
   });
 
   it('reads at most the cap of facts of one meeting and says it cut', async () => {

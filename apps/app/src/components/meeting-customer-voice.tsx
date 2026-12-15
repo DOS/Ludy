@@ -7,7 +7,7 @@ import { useMutation } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useId } from 'react';
 import { useTranslations } from 'use-intl';
-import type { CustomerVoiceAnswer } from '@ludy/kernel-contract';
+import { CUSTOMER_VOICE_FACTS_MAX, type CustomerVoiceAnswer } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { ErrorText } from './ui.tsx';
@@ -114,6 +114,11 @@ export function CustomerVoiceResult({ slug, answer }: { slug: string; answer: Cu
             </ul>
           )}
         </>
+      )}
+      {answer.offered < answer.facts && (
+        <p className="text-xs text-muted-foreground" data-testid="customer-voice-not-given">
+          {t('notGiven', { count: answer.facts - answer.offered, max: CUSTOMER_VOICE_FACTS_MAX })}
+        </p>
       )}
       {answer.cut && (
         <p className="text-xs text-muted-foreground" data-testid="customer-voice-cut">

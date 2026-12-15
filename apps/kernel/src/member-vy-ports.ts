@@ -78,7 +78,7 @@ import {
   type AdherenceAnswer, type AdherenceAsk, type AdherenceFacts, type AdherenceStatus,
   OPEN_FOCUS_ROWS_MAX, openFocusFallback, openFocusLines, openFocusPickOf, type OpenActionItemsResponse, type OpenFocusAnswer,
   type OpenFocusAsk, type OpenFocusStatus, type OpenFocusWhy,
-  customerVoiceLines, customerVoiceTerms, customerVoiceThemeOf, type CustomerVoiceAnswer, type CustomerVoiceFacts, type CustomerVoiceStatus, type CustomerVoiceWhy,
+  customerVoiceEligibleCount, customerVoiceLines, customerVoiceTerms, customerVoiceThemeOf, type CustomerVoiceAnswer, type CustomerVoiceFacts, type CustomerVoiceStatus, type CustomerVoiceWhy,
   ASK_ESTIMATE, ASK_HITS_MAX, DIGEST_ESTIMATE, digestLines, factsKeyOf, type DigestAnswer, type DigestAsk,
   type DigestFacts, type DigestStatus, type AssigneeAnswer, type AssigneeAsk, type AssigneeFacts,
   type AssigneeStatus, BRIEF_ESTIMATE, briefLines, type BriefAnswer, type BriefFacts, type BriefStatus,
@@ -3210,7 +3210,8 @@ export async function runMeetingCustomerVoice(deps: MeetingBriefDeps, orgId: str
   const timeoutMs = deps.timeoutMs ?? SUMMARY_TIMEOUT_MS;
   const facts = await deps.runtime.query<CustomerVoiceFacts>('meetings.customer_voice.facts', {}, as);
   const lines = customerVoiceLines(facts);
-  const counts = { meetings: facts.meetings.length, offered: lines.length, cut: facts.cut };
+  // The read says when a cap cut it; the answer says so too when the 60 facts Vy is given left out facts that were fine to give (the ones with a contact detail are counted apart: `facts` less `offered`).
+  const counts = { meetings: facts.meetings.length, facts: facts.meetings.reduce((sum, meeting) => sum + meeting.facts.length, 0), offered: lines.length, cut: facts.cut || customerVoiceEligibleCount(facts) > lines.length };
   const rules = (why: CustomerVoiceWhy | null, dropped = 0): CustomerVoiceAnswer => ({ by: 'rules', why, themes: [], terms: customerVoiceTerms(facts), ...counts, dropped });
   if (facts.empty) return rules(null);
   const model = deps.model;

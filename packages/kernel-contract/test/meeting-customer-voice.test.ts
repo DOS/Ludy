@@ -7,6 +7,7 @@ import {
   CUSTOMER_VOICE_FACTS_MAX,
   CUSTOMER_VOICE_FACTS_PER_MEETING_MAX,
   customerVoiceEligible,
+  customerVoiceEligibleCount,
   customerVoiceLines,
   customerVoiceTerms,
   customerVoiceThemeOf,
@@ -49,26 +50,46 @@ describe('customerVoiceEligible', () => {
 });
 
 describe('customerVoiceLines', () => {
-  it('numbers the eligible facts from 1, meeting by meeting in the order read, each with its meeting and Vietnam day', () => {
+  it('numbers the eligible facts from 1 in rounds over the meetings (newest first), each with its meeting and Vietnam day', () => {
     const lines = customerVoiceLines(
       facts([meeting(2, { facts: ['Khách chê giá', 'Gọi 0901 234 567', 'Khách cần giao nhanh'] }), meeting(1, { startedAt: '2026-12-10T18:30:00.000Z' })]),
     );
     expect(lines.map((l) => [l.n, l.text])).toEqual([
       [1, 'Khách chê giá'],
-      [2, 'Khách cần giao nhanh'],
-      [3, 'Khách 1 thấy giá cao'],
+      [2, 'Khách 1 thấy giá cao'],
+      [3, 'Khách cần giao nhanh'],
     ]);
     expect(lines[0]).toMatchObject({ meetingId: id(2), meeting: 'Họp khách 2', date: '2026-12-12' });
     // 18:30 UTC is already the next day in Vietnam.
-    expect(lines[2]).toMatchObject({ meetingId: id(1), date: '2026-12-11' });
+    expect(lines[1]).toMatchObject({ meetingId: id(1), date: '2026-12-11' });
   });
 
-  it('keeps the text on one line and gives at most the cap, newest meeting first', () => {
+  it('keeps the text on one line and gives at most the cap', () => {
     const many = Array.from({ length: 6 }, (_, i) => meeting(i + 1, { facts: Array.from({ length: CUSTOMER_VOICE_FACTS_PER_MEETING_MAX }, (__, j) => `Ý ${i}-${j}\nxuống dòng`) }));
     const lines = customerVoiceLines(facts(many));
     expect(lines).toHaveLength(CUSTOMER_VOICE_FACTS_MAX);
     expect(lines[0]?.text).toBe('Ý 0-0 xuống dòng');
+    expect(lines[1]?.text).toBe('Ý 1-0 xuống dòng');
     expect(lines.at(-1)?.n).toBe(CUSTOMER_VOICE_FACTS_MAX);
+  });
+
+  it('spreads the cap over the meetings, so a month of meetings is seen and not only the newest few', () => {
+    // 15 meetings of 5 facts are 75 facts: the cap of 60 takes 4 of each, and the oldest meeting is there.
+    const month = Array.from({ length: 15 }, (_, i) => meeting(i + 1, { facts: Array.from({ length: 5 }, (__, j) => `Ý ${i}-${j}`) }));
+    const data = facts(month);
+    expect(customerVoiceEligibleCount(data)).toBe(75);
+    const lines = customerVoiceLines(data);
+    expect(lines).toHaveLength(CUSTOMER_VOICE_FACTS_MAX);
+    const seen = new Set(lines.map((l) => l.meetingId));
+    expect(seen.size).toBe(15);
+    for (const m of month) expect(lines.filter((l) => l.meetingId === m.meetingId).length).toBeGreaterThanOrEqual(4);
+    // Each meeting's own facts stay in the order read.
+    expect(lines.filter((l) => l.meetingId === id(1)).map((l) => l.text)).toEqual(['Ý 0-0', 'Ý 0-1', 'Ý 0-2', 'Ý 0-3']);
+  });
+
+  it('counts the eligible facts before the cap, leaving out the ones with a contact detail', () => {
+    expect(customerVoiceEligibleCount(facts([meeting(1, { facts: ['Khách chê giá', 'Gọi 0901 234 567', ' '] }), meeting(2)]))).toBe(2);
+    expect(customerVoiceEligibleCount(facts([]))).toBe(0);
   });
 
   it('leaves the title of a meeting out of what is given when the title holds a contact detail', () => {
@@ -87,8 +108,8 @@ describe('customerVoiceThemeOf', () => {
   const lines = customerVoiceLines(data);
 
   it('counts the distinct meetings the citations name, in the order they are first named', () => {
-    // Lines 1 and 2 are the same meeting; 4 is meeting 3.
-    const theme = customerVoiceThemeOf('Khách chê giá cao', [4, 1, 2], lines, data);
+    // The lines are numbered in rounds over the meetings: 1 and 4 are meeting 1, 2 is meeting 2, 3 is meeting 3.
+    const theme = customerVoiceThemeOf('Khách chê giá cao', [3, 1, 4], lines, data);
     expect(theme?.count).toBe(2);
     expect(theme?.meetings.map((m) => m.meetingId)).toEqual([id(3), id(1)]);
     expect(theme?.meetings[0]).toMatchObject({ title: 'Họp khách 3', heldAt: data.meetings[2]?.startedAt });
@@ -137,7 +158,7 @@ describe('the shapes', () => {
   it('parses an answer and refuses more than six themes or a theme with no meeting', () => {
     const ref = { meetingId: id(1), title: 'Họp', heldAt: '2026-12-11T02:00:00.000Z' };
     const theme = { text: 'Khách chê giá', meetings: [ref], count: 1 };
-    const base = { by: 'vy', why: null, themes: [theme], terms: [], meetings: 1, offered: 1, cut: false, dropped: 0 };
+    const base = { by: 'vy', why: null, themes: [theme], terms: [], meetings: 1, facts: 1, offered: 1, cut: false, dropped: 0 };
     expect(zCustomerVoiceAnswer.safeParse(base).success).toBe(true);
     expect(zCustomerVoiceAnswer.safeParse({ ...base, themes: Array.from({ length: 7 }, () => theme) }).success).toBe(false);
     expect(zCustomerVoiceAnswer.safeParse({ ...base, themes: [{ ...theme, meetings: [], count: 1 }] }).success).toBe(false);

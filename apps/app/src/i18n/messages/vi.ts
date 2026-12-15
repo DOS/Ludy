@@ -12263,10 +12263,11 @@ export const vi = {
       rulesHint: 'Các từ khóa theo dõi của tổ chức có trong biên bản đã công bố của từng cuộc họp khách.',
       none: 'Chưa có cuộc họp khách nào có biên bản đã công bố trong 30 ngày qua.',
       noTerms: 'Chưa có từ khóa theo dõi nào xuất hiện trong biên bản của các cuộc họp khách.',
-      meetingsCount: 'Có trong {count, number} cuộc họp',
+      meetingsCount: '{count, plural, =1 {Mới có trong 1 cuộc họp} other {Có trong # cuộc họp}}',
       openMeeting: 'Mở cuộc họp: {title}',
       termHit: '{term}: {count, number} lần',
       cut: 'Chỉ xét phần đầu của các cuộc họp khách: có cuộc họp hoặc ý đã bị bớt.',
+      notGiven: '{count, number} ý không gửi cho {gm}: có thông tin liên lạc hoặc ngoài {max, number} ý đầu.',
       dropped: '{count, number} ý của {gm} không đạt kiểm tra nên đã bỏ.',
       private: 'Kết quả chỉ hiện ở màn này và không được lưu.',
       why: {

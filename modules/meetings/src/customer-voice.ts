@@ -37,12 +37,23 @@ export const CUSTOMER_VOICE_FEATURE = 'meetings.customer_voice';
 const ITEMS_MAX = 2_000;
 const TERMS_MAX = 20;
 
-// One sentence of a published summary: a bullet or a list number in front of it is taken off, and a line with nothing left is no sentence.
-const SENTENCE_HEAD = /^[\s\p{Pd}•·*#>]+|^\d{1,2}[.)]\s+/u;
+// One sentence of a published summary: a heading line ("## Tóm tắt") is no sentence, and the markers in front of a line (a bullet, a dash, a quote mark, a list number, several of them: "- 1. foo") are taken off, a line with nothing
+// left is dropped. Anchored, and the loop is bounded.
+const LEADING_MARKS = /^(?:[\s\p{Pd}\u2022\u00b7*>]+|\d{1,2}[.)]\s+)/u;
+const HEADING_LINE = /^\s*#{1,6}(?:\s|$)/u;
 function summarySentences(summary: string): string[] {
   return summary
     .split(/\r?\n+/u)
-    .map((line) => line.replace(SENTENCE_HEAD, '').trim())
+    .filter((line) => !HEADING_LINE.test(line))
+    .map((line) => {
+      let text = line;
+      for (let pass = 0; pass < 4; pass += 1) {
+        const next = text.replace(LEADING_MARKS, '');
+        if (next === text) break;
+        text = next;
+      }
+      return text.trim();
+    })
     .filter((line) => line !== '');
 }
 
@@ -115,7 +126,11 @@ export const customerVoiceFacts = defineQuery({
       .execute();
     let cut = readable.length > CUSTOMER_VOICE_MEETINGS_MAX || items.length > ITEMS_MAX;
     const itemsOf = new Map<string, string[]>();
-    for (const item of items.slice(0, ITEMS_MAX)) (itemsOf.get(item.meeting_id) ?? itemsOf.set(item.meeting_id, []).get(item.meeting_id))?.push(item.title);
+    for (const item of items.slice(0, ITEMS_MAX)) {
+      const list = itemsOf.get(item.meeting_id);
+      if (list) list.push(item.title);
+      else itemsOf.set(item.meeting_id, [item.title]);
+    }
     const resultsOf = new Map<string, { decisions: string[]; summary: string[] }>();
     for (const result of results) {
       const held = resultsOf.get(result.meeting_id) ?? { decisions: [], summary: [] };
@@ -144,7 +159,8 @@ export const customerVoiceFacts = defineQuery({
       if (all.length > CUSTOMER_VOICE_FACTS_PER_MEETING_MAX) cut = true;
       const facts = all.slice(0, CUSTOMER_VOICE_FACTS_PER_MEETING_MAX);
       if (facts.length === 0) continue;
-      out.push({ meetingId: meeting.id, title: meeting.title, startedAt: new Date(meeting.started_at as Date | string).toISOString(), facts, hits: hitsOf(facts, tracked) });
+      // The tracked words are counted over everything the meeting's published minutes say, not only the facts Vy may be given (the code-only list is the core, and a cap on facts is no reason to miss a word).
+      out.push({ meetingId: meeting.id, title: meeting.title, startedAt: new Date(meeting.started_at as Date | string).toISOString(), facts, hits: hitsOf(all, tracked) });
     }
     return zCustomerVoiceFacts.parse({ meetings: out, cut, empty: out.length === 0 });
   },

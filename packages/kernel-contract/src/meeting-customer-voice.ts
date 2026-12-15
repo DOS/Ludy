@@ -20,6 +20,8 @@ export const CUSTOMER_VOICE_MEETINGS_MAX = 40;
 // The facts one meeting may give, and the facts the model is given in all (newest meeting first).
 export const CUSTOMER_VOICE_FACTS_PER_MEETING_MAX = 12;
 export const CUSTOMER_VOICE_FACTS_MAX = 60;
+// The most facts one read holds in all (the meetings times the facts of one).
+export const CUSTOMER_VOICE_FACTS_READ_MAX = CUSTOMER_VOICE_MEETINGS_MAX * CUSTOMER_VOICE_FACTS_PER_MEETING_MAX;
 export const CUSTOMER_VOICE_THEMES_MAX = 6;
 export const CUSTOMER_VOICE_THEME_CHARS_MAX = 240;
 // A theme cites at most this many facts, so at most this many meetings stand behind it.
@@ -82,10 +84,12 @@ export const zCustomerVoiceAnswer = z.strictObject({
   themes: z.array(zCustomerVoiceTheme).max(CUSTOMER_VOICE_THEMES_MAX),
   // The code-only list, given when the list is code's (`by` is `rules`); empty for Vy's own themes.
   terms: z.array(zCustomerVoiceTermsRow).max(CUSTOMER_VOICE_MEETINGS_MAX),
-  // How many customer meetings were read and how many facts Vy was given (the ones with no contact detail, at most CUSTOMER_VOICE_FACTS_MAX).
+  // How many customer meetings were read, how many facts were read in all and how many Vy was given (the ones with no contact detail, at most CUSTOMER_VOICE_FACTS_MAX): the card says
+  // how many were not given.
   meetings: z.number().int().min(0).max(CUSTOMER_VOICE_MEETINGS_MAX),
+  facts: z.number().int().min(0).max(CUSTOMER_VOICE_FACTS_READ_MAX),
   offered: z.number().int().min(0).max(CUSTOMER_VOICE_FACTS_MAX),
-  // True when a cap left something out of the read.
+  // True when a cap left something out of the read or of what Vy was given.
   cut: z.boolean(),
   // How many of Vy's themes code removed (a count, never a theme).
   dropped: z.number().int().min(0).max(100),
@@ -123,22 +127,32 @@ const vnDay = (iso: string): string => {
   return new Date(at.getTime() + 7 * 3_600_000).toISOString().slice(0, 10);
 };
 
+// The facts of one meeting that may be given, in the order read (blank ones and ones with a contact detail left out).
+const eligibleFactsOf = (meeting: CustomerVoiceMeeting): string[] => meeting.facts.filter((fact) => customerVoiceEligible(fact)).map((fact) => customerVoiceFlat(fact)).filter((text) => text !== '');
+
+/** How many facts pass `customerVoiceEligible` in all, before the cap: more than CUSTOMER_VOICE_FACTS_MAX means the numbered lines left some out. */
+export const customerVoiceEligibleCount = (facts: CustomerVoiceFacts): number => facts.meetings.reduce((sum, meeting) => sum + eligibleFactsOf(meeting).length, 0);
+
 /**
- * The facts Vy is given, numbered from 1 in a fixed order (meeting by meeting, newest first, a meeting's facts in the order they were read): those that pass `customerVoiceEligible`, at most CUSTOMER_VOICE_FACTS_MAX.
- * A theme cites numbers, and the route maps them back to the meetings they came from, so a citation can only name a fact (and a meeting) the caller reads. Pure.
+ * The facts Vy is given, numbered from 1: those that pass `customerVoiceEligible`, at most CUSTOMER_VOICE_FACTS_MAX, taken in rounds over the meetings (the first fact of each meeting, newest meeting first, then the
+ * second of each, and so on), so that a month of meetings is seen by Vy and not only its newest few. A theme cites numbers, and the route maps them back to the meetings they came from, so a citation can only name a
+ * fact (and a meeting) the caller reads. Pure.
  */
 export function customerVoiceLines(facts: CustomerVoiceFacts): CustomerVoiceLine[] {
-  const lines: Omit<CustomerVoiceLine, 'n'>[] = [];
-  for (const meeting of facts.meetings) {
+  const perMeeting = facts.meetings.map((meeting) => ({
     // A title that holds a contact detail is not given either (the facts and the title are text people typed): the facts still stand, without the name of their meeting.
-    const where = { meeting: customerVoiceEligible(meeting.title) ? customerVoiceFlat(meeting.title).slice(0, 120) : '', date: vnDay(meeting.startedAt) };
-    for (const fact of meeting.facts) {
-      if (!customerVoiceEligible(fact)) continue;
-      const text = customerVoiceFlat(fact);
-      if (text !== '') lines.push({ meetingId: meeting.meetingId, text, ...where });
+    where: { meeting: customerVoiceEligible(meeting.title) ? customerVoiceFlat(meeting.title).slice(0, 120) : '', date: vnDay(meeting.startedAt) },
+    meetingId: meeting.meetingId,
+    texts: eligibleFactsOf(meeting),
+  }));
+  const lines: Omit<CustomerVoiceLine, 'n'>[] = [];
+  for (let round = 0; lines.length < CUSTOMER_VOICE_FACTS_MAX && round < CUSTOMER_VOICE_FACTS_PER_MEETING_MAX; round += 1) {
+    for (const meeting of perMeeting) {
+      const text = meeting.texts[round];
+      if (text !== undefined && lines.length < CUSTOMER_VOICE_FACTS_MAX) lines.push({ meetingId: meeting.meetingId, text, ...meeting.where });
     }
   }
-  return lines.slice(0, CUSTOMER_VOICE_FACTS_MAX).map((line, index) => ({ ...line, n: index + 1 }));
+  return lines.map((line, index) => ({ ...line, n: index + 1 }));
 }
 
 /**
