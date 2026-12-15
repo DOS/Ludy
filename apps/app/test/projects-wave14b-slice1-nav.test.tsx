@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { MODULE_SCREENS } from '@ludy/kernel-contract';
+import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { I18nProvider } from '../src/i18n/provider.tsx';
 import { installedApps } from '../src/lib/apps.ts';
 import {
@@ -82,7 +83,7 @@ vi.mock('../src/lib/api.ts', async () => {
   };
 });
 
-const { ShellNav } = await import('../src/components/app-nav.tsx');
+const { ShellNav, isProjectWorkItemsView } = await import('../src/components/app-nav.tsx');
 
 describe('Wave 14B Slice 1: full-bleed path & nested Projects sidebar', () => {
   it('enables full-bleed strictly on /$slug/projects/$id and leaves all other routes capped', () => {
@@ -103,6 +104,8 @@ describe('Wave 14B Slice 1: full-bleed path & nested Projects sidebar', () => {
 
     expect(parseProjectViewParam('board')).toBe('board');
     expect(parseProjectViewParam('list')).toBe('list');
+    expect(parseProjectViewParam('table')).toBe('table');
+    expect(parseProjectViewParam('calendar')).toBe('calendar');
     expect(parseProjectViewParam('timeline')).toBe('timeline');
     expect(parseProjectViewParam('triage')).toBe('triage');
     expect(parseProjectViewParam('notes')).toBe('notes');
@@ -111,6 +114,18 @@ describe('Wave 14B Slice 1: full-bleed path & nested Projects sidebar', () => {
     expect(parseProjectViewParam('portal')).toBe('portal');
     expect(parseProjectViewParam('unknown')).toBeUndefined();
     expect(parseProjectViewParam(null)).toBeUndefined();
+
+    expect(isProjectWorkItemsView(null)).toBe(true);
+    expect(isProjectWorkItemsView('board')).toBe(true);
+    expect(isProjectWorkItemsView('list')).toBe(true);
+    expect(isProjectWorkItemsView('table')).toBe(true);
+    expect(isProjectWorkItemsView('calendar')).toBe(true);
+    expect(isProjectWorkItemsView('timeline')).toBe(true);
+    expect(isProjectWorkItemsView('analytics')).toBe(false);
+    expect(isProjectWorkItemsView('comms')).toBe(false);
+
+    expect(renderToStaticMarkup(<ProjectIcon name="table" />)).toContain('data-slot="project-icon"');
+    expect(renderToStaticMarkup(<ProjectIcon name="gantt" />)).toContain('data-slot="project-icon"');
   });
 
   it('renders active projects nested directly under Dự án and Customize navigation trigger in Ludy Cộng tác', () => {

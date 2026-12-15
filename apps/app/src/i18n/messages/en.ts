@@ -12184,6 +12184,16 @@ export const en = {
           default: 'Something went wrong. Try again.',
         },
       },
+      bulk: {
+        button: 'Create {count} ready tasks',
+        confirmTitle: 'Create {count} tasks from ready items?',
+        confirmDescription: 'Creates {count} clean single-seat tasks. Flagged or multi-seat items stay.',
+        confirmAction: 'Create {count} tasks',
+        createdAll: 'Created {count} tasks from ready items.',
+        createdPartial: 'Created {created}, skipped {skipped} changed items.',
+        createdStopped: 'Created {created} tasks; stopped on error.',
+        noneCreated: 'No tasks created ({skipped} changed).',
+      },
     },
     audioKeptUntil: 'Audio retention date: {date}',
     created: 'Meeting created and its recording stored encrypted.',
@@ -37004,6 +37014,7 @@ export const en = {
       },
       meeting_handoff: {
         state: 'Read saved note and personal to-do handoff state for a meeting',
+        action_item_todos: 'Read saved personal to-dos linked to meeting action items',
       },
       private_counts: "Count each member's private notes",
       record: {

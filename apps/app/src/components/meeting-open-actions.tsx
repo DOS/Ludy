@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Open action items follow-up tab for /meetings (#8773, #8805):
+// Open action items follow-up tab for /meetings (#8773, #8805, #8912):
 // Live deterministic read (`meetings.action_item.open_list`) of still-open published action items across
-// readable, non-expired meetings under caller RLS, with 1-click task creation and inline manual task form
-// (`meetings.action_item.accept`). Works 100% with AI off; optional human-clicked controls open the
-// budget-metered `MeetingAsk` panel or `{gm}` assignee suggestion when AI is available.
+// readable, non-expired meetings under caller RLS, with 1-click task creation, human-confirmed bulk accept
+// for clean single-seat items (#8857), inline manual task form (`meetings.action_item.accept`), and 1-click
+// personal Timebox scheduling (`MeetingActionTimebox`) on unassigned items when Notes is enabled (#8859).
+// Works 100% with AI off; optional human-clicked controls open the budget-metered `MeetingAsk` panel or
+// `{gm}` assignee suggestion when AI is available.
 import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
@@ -24,16 +26,21 @@ import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { ConfirmDialog } from './confirm-dialog.tsx';
 import { DateInput, hasInvalidDate } from './date-input.tsx';
+import { MeetingActionTimebox } from './meeting-action-timebox.tsx';
 import { MeetingAsk } from './meeting-ask.tsx';
 import { MeetingOpenFocus } from './meeting-open-focus.tsx';
 import { memberLabel } from './meeting-results.tsx';
+import { notesInstalled } from './notes-panel.tsx';
 import { Empty, ErrorText, ListSkeleton, LoadError } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { useAiAvailability } from '../lib/ai-availability.ts';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { useModulesVersion } from '../lib/org-modules.ts';
 import { markMatches } from '../lib/search-fold.ts';
 import { toast } from '../lib/toast.ts';
+import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 export interface OpenActionsFilters {
   ownerScope: OpenActionOwnerScope;
@@ -87,6 +94,35 @@ interface MemberItem {
   userId: string;
   displayName: string | null;
   email: string;
+}
+
+/** Whether an open action row qualifies for clean 1-click / bulk task creation (#8857, #8912). */
+export function isCleanBulkAcceptable(row: OpenActionItemRow): boolean {
+  return !row.assigned && row.clean === true && (row.positions?.length ?? 0) === 1 && row.title.trim() !== '';
+}
+
+function errorCodeOf(error: unknown): string | null {
+  const e = error as { code?: unknown; data?: { code?: unknown }; message?: unknown } | null;
+  if (typeof e?.code === 'string' && e.code !== '') return e.code;
+  if (typeof e?.data?.code === 'string' && e.data.code !== '') return e.data.code;
+  if (error instanceof Error && (error.message === 'DRAFT_STALE' || error.message === 'ACTION_ITEM_ACCEPTED')) {
+    return error.message;
+  }
+  return null;
+}
+
+/** Whether a per-item accept failure is a benign concurrent conflict that bulk accept skips cleanly (#8912). */
+export function isSkippableBulkAcceptError(error: unknown): boolean {
+  const code = errorCodeOf(error);
+  return code === 'DRAFT_STALE' || code === 'ACTION_ITEM_ACCEPTED';
+}
+
+function hasNotesModule(): boolean {
+  try {
+    return notesInstalled();
+  } catch {
+    return false;
+  }
 }
 
 function invalidateOpenActionQueries(): void {
@@ -339,14 +375,22 @@ function OpenActionCard({
   typed,
   members,
   canAccept,
+  notesOn,
   aiOff,
+  acceptedExternally,
+  bulkAccepting,
+  onAccepted,
 }: {
   slug: string;
   row: OpenActionItemRow;
   typed: string;
   members: readonly MemberItem[];
   canAccept: boolean;
+  notesOn: boolean;
   aiOff: boolean;
+  acceptedExternally: boolean;
+  bulkAccepting: boolean;
+  onAccepted: (itemId: string) => void;
 }) {
   const t = useTranslations('meetings.openActions');
   const tFilters = useTranslations('meetings.filters');
@@ -355,7 +399,7 @@ function OpenActionCard({
   const [formOpen, setFormOpen] = useState(false);
   const [acceptedLocal, setAcceptedLocal] = useState(false);
 
-  const isAssigned = row.assigned || acceptedLocal;
+  const isAssigned = row.assigned || acceptedLocal || acceptedExternally;
   const singleSeat = row.positions?.length === 1 ? (row.positions[0] as { id: string; title: string }) : null;
   // The 1-click task only for a clean item (no flag, an attendee matched, a date parsed, one seat: the rule of accept_clean); a flagged or incomplete one goes through the form, where a person looks at it (#8857).
   const canQuickAccept = !isAssigned && canAccept && row.clean && singleSeat !== null && row.title.trim() !== '';
@@ -375,6 +419,7 @@ function OpenActionCard({
     },
     onSuccess: () => {
       setAcceptedLocal(true);
+      onAccepted(row.id);
       setFormOpen(false);
       toast(t('accept.created'), 'success');
       invalidateOpenActionQueries();
@@ -492,7 +537,7 @@ function OpenActionCard({
                 size="sm"
                 className="max-md:min-h-11"
                 loading={quickAccept.isPending}
-                disabled={quickAccept.isPending}
+                disabled={quickAccept.isPending || bulkAccepting}
                 onClick={() => quickAccept.mutate()}
                 data-testid="open-action-quick-accept"
               >
@@ -506,7 +551,7 @@ function OpenActionCard({
               className="max-md:min-h-11"
               aria-expanded={formOpen}
               aria-controls={formId}
-              disabled={quickAccept.isPending}
+              disabled={quickAccept.isPending || bulkAccepting}
               onClick={() => {
                 quickAccept.reset();
                 setFormOpen((open) => !open);
@@ -515,6 +560,18 @@ function OpenActionCard({
             >
               {formOpen ? t('accept.cancel') : canQuickAccept ? t('accept.customize') : t('accept.createTask')}
             </Button>
+            {notesOn && (
+              <MeetingActionTimebox
+                meetingId={row.meetingId}
+                actionItemId={row.id}
+                preferredDueOn={row.whenDate}
+                savedTodo={row.savedTodo ?? null}
+                slug={slug}
+                onTodoUpdated={() => {
+                  void queryClient.invalidateQueries({ queryKey: orpc.meetings.actionItems.openList.key() });
+                }}
+              />
+            )}
           </div>
           {quickAccept.error && !formOpen && (
             <div data-testid="open-action-accept-error">
@@ -527,6 +584,7 @@ function OpenActionCard({
               aiOff={aiOff}
               onAccepted={() => {
                 setAcceptedLocal(true);
+                onAccepted(row.id);
                 setFormOpen(false);
               }}
             />
@@ -544,8 +602,23 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
   const [typed, setTyped] = useState('');
   const [page, setPage] = useState(0);
   const [askOpen, setAskOpen] = useState(false);
+  const [acceptedIds, setAcceptedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [bulkConfirmOpen, setBulkConfirmOpen] = useState(false);
+  const [bulkAccepting, setBulkAccepting] = useState(false);
+  const [bulkError, setBulkError] = useState<unknown>(null);
+  const bulkRunningRef = useRef(false);
+  const mountedRef = useRef(true);
   const listRef = useRef<HTMLDivElement>(null);
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useModulesVersion();
+  const notesOn = hasNotesModule();
   const ai = useAiAvailability('meetings');
   const orgQuery = useQuery(orpc.org.get.queryOptions());
   const members = orgQuery.data?.members ?? [];
@@ -567,6 +640,7 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
   const change = (patch: Partial<OpenActionsFilters>) => {
     setFilters((current) => ({ ...current, ...patch }));
     setPage(0);
+    setBulkError(null);
   };
 
   const submit = (e: FormEvent) => {
@@ -578,6 +652,7 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
     setFilters(EMPTY_OPEN_ACTIONS_FILTERS);
     setTyped('');
     setPage(0);
+    setBulkError(null);
   };
 
   const filtered =
@@ -596,6 +671,83 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
   const showAiToggle = ai.status !== 'off';
   // The click of "what to do first" reads the first rows of the list with these filters; a result belongs to the filters it was made with, so it is dropped (the component remounts) when they change.
   const focusAsk = openActionsFilterInput(filters);
+  const eligibleCleanRows = (data?.rows ?? []).filter((row) => !acceptedIds.has(row.id) && isCleanBulkAcceptable(row));
+
+  const markAccepted = (itemId: string) => {
+    setAcceptedIds((prev) => {
+      if (prev.has(itemId)) return prev;
+      const next = new Set(prev);
+      next.add(itemId);
+      return next;
+    });
+  };
+
+  const runBulkAccept = async (rowsToAccept: readonly OpenActionItemRow[]) => {
+    if (bulkRunningRef.current || rowsToAccept.length === 0) return;
+    bulkRunningRef.current = true;
+    setBulkAccepting(true);
+    setBulkConfirmOpen(false);
+    setBulkError(null);
+    const createdIds: string[] = [];
+    let skipped = 0;
+    let fatalError: unknown = null;
+    try {
+      for (const row of rowsToAccept) {
+        const seat = row.positions?.length === 1 ? row.positions[0] : null;
+        if (!seat || row.title.trim() === '') {
+          skipped += 1;
+          continue;
+        }
+        try {
+          await orpc.meetings.actionItems.accept.call({
+            itemId: row.id,
+            confirmed: true,
+            title: row.title.trim(),
+            due: row.whenDate,
+            positionId: seat.id,
+            ...(row.updatedAt === undefined ? {} : { basedOn: row.updatedAt }),
+          });
+          createdIds.push(row.id);
+        } catch (error: unknown) {
+          if (isSkippableBulkAcceptError(error)) {
+            skipped += 1;
+            continue;
+          }
+          fatalError = error;
+          break;
+        }
+      }
+    } finally {
+      bulkRunningRef.current = false;
+      if (mountedRef.current) {
+        setBulkAccepting(false);
+        if (createdIds.length > 0) {
+          setAcceptedIds((prev) => {
+            const next = new Set(prev);
+            for (const id of createdIds) next.add(id);
+            return next;
+          });
+        }
+        if (fatalError !== null) {
+          setBulkError(fatalError);
+        }
+      }
+      invalidateOpenActionQueries();
+      if (fatalError !== null) {
+        if (createdIds.length > 0) {
+          toast(t('bulk.createdStopped', { created: String(createdIds.length) }), 'error');
+        } else {
+          toast(errorMessage(fatalError), 'error');
+        }
+      } else if (createdIds.length > 0 && skipped === 0) {
+        toast(t('bulk.createdAll', { count: String(createdIds.length) }), 'success');
+      } else if (createdIds.length > 0 && skipped > 0) {
+        toast(t('bulk.createdPartial', { created: String(createdIds.length), skipped: String(skipped) }), 'success');
+      } else if (skipped > 0) {
+        toast(t('bulk.noneCreated', { skipped: String(skipped) }), 'error');
+      }
+    }
+  };
 
   return (
     <section className="space-y-4" aria-labelledby="open-actions-title" data-testid="meeting-open-actions">
@@ -623,19 +775,56 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
       </div>
 
       {data && !query.error && (
-        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2" data-testid="open-actions-summary">
-          <Badge variant="secondary" className="tabular-nums" data-testid="open-actions-total-badge">
-            {t('totalOpen', { count: data.totalOpen })}
-          </Badge>
-          {data.overdueCount > 0 && (
-            <Badge variant="destructive" className="tabular-nums" data-testid="open-actions-overdue-summary">
-              {t('overdueCount', { count: data.overdueCount })}
+        <div
+          className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2"
+          data-testid="open-actions-summary"
+        >
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+            <Badge variant="secondary" className="tabular-nums" data-testid="open-actions-total-badge">
+              {t('totalOpen', { count: data.totalOpen })}
             </Badge>
+            {data.overdueCount > 0 && (
+              <Badge variant="destructive" className="tabular-nums" data-testid="open-actions-overdue-summary">
+                {t('overdueCount', { count: data.overdueCount })}
+              </Badge>
+            )}
+          </div>
+          {canAccept && eligibleCleanRows.length >= 2 && (
+            <ConfirmDialog
+              open={bulkConfirmOpen}
+              onOpenChange={(next) => {
+                if (!bulkAccepting) setBulkConfirmOpen(next);
+              }}
+              disabled={bulkAccepting || query.isPlaceholderData}
+              title={t('bulk.confirmTitle', { count: String(eligibleCleanRows.length) })}
+              description={t('bulk.confirmDescription', { count: String(eligibleCleanRows.length) })}
+              confirm={t('bulk.confirmAction', { count: String(eligibleCleanRows.length) })}
+              cancel={t('accept.cancel')}
+              render={
+                <Button
+                  type="button"
+                  size="sm"
+                  className={`max-w-full ${PHONE_TARGET}`}
+                  loading={bulkAccepting}
+                  data-testid="open-actions-bulk-accept"
+                />
+              }
+              onConfirm={() => {
+                void runBulkAccept(eligibleCleanRows);
+              }}
+            >
+              {t('bulk.button', { count: String(eligibleCleanRows.length) })}
+            </ConfirmDialog>
           )}
         </div>
       )}
 
       {data && !query.error && data.rows.length > 0 && <MeetingOpenFocus key={JSON.stringify(focusAsk)} slug={slug} ask={focusAsk} />}
+      {bulkError !== null && (
+        <div data-testid="open-actions-bulk-error">
+          <ErrorText>{errorMessage(bulkError)}</ErrorText>
+        </div>
+      )}
 
       {showAiToggle && askOpen && (
         <div id="open-actions-ask-panel" className="rounded-lg border border-border bg-card p-4" data-testid="open-actions-ask-panel">
@@ -792,7 +981,11 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
                 typed={filters.q}
                 members={members}
                 canAccept={canAccept}
+                notesOn={notesOn}
                 aiOff={ai.status === 'off'}
+                acceptedExternally={acceptedIds.has(row.id)}
+                bulkAccepting={bulkAccepting}
+                onAccepted={markAccepted}
               />
             ))}
           </ul>
