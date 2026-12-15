@@ -351,7 +351,18 @@ suite('channel real avatars on PostgreSQL (#9013)', () => {
     const inv = await callRpc('org/invite', ownerTok, { email: viewerAcct.email, role: 'viewer' }, slug);
     await callRpc('invites/accept', viewerTok, { token: String(inv.body?.acceptPath).split('#')[1] }, null);
 
-    // Connect succeeds and stores avatar on happy fetch; still succeeds if avatar download throws!
+    // Single-account OAuth connect completes immediately and syncs avatar best-effort.
+    const s0 = await callRpc('channels/oauthStart', ownerTok, { provider: 'facebook_page' }, slug);
+    nextAccounts = [
+      { provider: 'facebook_page', externalAccountId: 'p-single', displayName: 'Single Page', scopes: ['pages_manage_posts'], expiresAt: null, secret: JSON.stringify({ accessToken: 't0' }), avatarUrl: 'https://scontent.xx.fbcdn.net/single.jpg' },
+    ];
+    nextAvatarDownload = async () => JPEG_DATA_URL;
+    const f0 = await callRpc('channels/oauthFinish', ownerTok, { provider: 'facebook_page', state: s0.body?.state, code: 'code-0' }, slug);
+    expect(f0.status).toBe(200);
+    expect(f0.body.status).toBe('connected');
+    expect(f0.body.connections).toHaveLength(1);
+
+    // Multi-account OAuth connect returns select step without leaking avatarUrl, then oauthSelect syncs avatar best-effort.
     const s1 = await callRpc('channels/oauthStart', ownerTok, { provider: 'facebook_page' }, slug);
     nextAccounts = [
       { provider: 'facebook_page', externalAccountId: 'p-ok', displayName: 'Page Ok', scopes: ['pages_manage_posts'], expiresAt: null, secret: JSON.stringify({ accessToken: 't1' }), avatarUrl: 'https://scontent.xx.fbcdn.net/ok.png' },
@@ -365,11 +376,22 @@ suite('channel real avatars on PostgreSQL (#9013)', () => {
 
     const f1 = await callRpc('channels/oauthFinish', ownerTok, { provider: 'facebook_page', state: s1.body?.state, code: 'code-1' }, slug);
     expect(f1.status).toBe(200);
-    expect(f1.body.connections).toHaveLength(2);
+    expect(f1.body.status).toBe('select');
+    expect(f1.body.candidates).toHaveLength(2);
+    expect(JSON.stringify(f1.body)).not.toContain('scontent.xx.fbcdn.net');
+
+    const sel = await callRpc(
+      'channels/oauthSelect',
+      ownerTok,
+      { provider: 'facebook_page', selectionId: f1.body.selectionId, externalAccountIds: ['p-ok', 'p-fail-avatar'] },
+      slug,
+    );
+    expect(sel.status).toBe(200);
+    expect(sel.body.connections).toHaveLength(2);
 
     const listedAvatars = await callRpc('social/channels/avatars', viewerTok, {}, slug);
     expect(listedAvatars.status).toBe(200);
-    expect(listedAvatars.body).toHaveLength(1);
+    expect(listedAvatars.body).toHaveLength(2);
 
     // Viewer cannot trigger manual syncAvatars; owner can, up to rate limit (6/min).
     const forbidden = await callRpc('social/channels/syncAvatars', viewerTok, {}, slug);
@@ -378,7 +400,7 @@ suite('channel real avatars on PostgreSQL (#9013)', () => {
     for (let i = 0; i < 6; i += 1) {
       const okSync = await callRpc('social/channels/syncAvatars', ownerTok, {}, slug);
       expect(okSync.status).toBe(200);
-      expect(okSync.body).toEqual({ queued: true, channels: 2 });
+      expect(okSync.body).toEqual({ queued: true, channels: 3 });
     }
     const limited = await callRpc('social/channels/syncAvatars', ownerTok, {}, slug);
     expect(limited.status).toBe(429);

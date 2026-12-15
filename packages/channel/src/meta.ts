@@ -398,10 +398,7 @@ export class FacebookPageConnector implements OAuthConnector {
     return this.login.authorizeUrl(input, input.comments ? FACEBOOK_PAGE_INBOX_SCOPES : []);
   }
 
-  async exchange(input: ExchangeInput): Promise<ConnectedAccount[]> {
-    const { token, scopes } = await this.login.userToken(input, FACEBOOK_PAGE_INBOX_SCOPES);
-    const me = await this.login.graph.call<{ id?: unknown }>('GET', 'me', { token, params: { fields: 'id' } }).catch(() => ({ id: undefined }));
-    const grantedByHash = typeof me.id === 'string' && NUMERIC_ID.test(me.id) ? platformUserHash(this.app.appSecret, me.id) : undefined;
+  private async subscribePage(pageId: string, pageAccessToken: string, scopes: readonly string[]): Promise<void> {
     const baseSubscribedFields = [
       ...(scopes.includes('pages_read_user_content') ? ['feed'] : []),
       ...(scopes.includes('pages_messaging') ? ['messages', 'message_echoes'] : []),
@@ -411,22 +408,36 @@ export class FacebookPageConnector implements OAuthConnector {
       ...(scopes.includes('leads_retrieval') ? ['leadgen'] : []),
     ];
     const subscribedFields = subscribedFieldsList.join(',');
-    const canSubscribe = scopes.includes('pages_manage_metadata') && subscribedFields !== '';
+    if (!scopes.includes('pages_manage_metadata') || subscribedFields === '') return;
+    const subErr = await this.login.graph
+      .call('POST', `${pageId}/subscribed_apps`, { token: pageAccessToken, form: { subscribed_fields: subscribedFields } })
+      .then(() => null, (err: unknown) => err);
+    if (subErr && scopes.includes('leads_retrieval') && baseSubscribedFields.length > 0) {
+      await this.login.graph
+        .call('POST', `${pageId}/subscribed_apps`, { token: pageAccessToken, form: { subscribed_fields: baseSubscribedFields.join(',') } })
+        .catch(() => undefined);
+    }
+  }
+
+  async subscribe(account: ConnectedAccount): Promise<void> {
+    if (account.provider !== 'facebook_page' || !NUMERIC_ID.test(account.externalAccountId)) return;
+    const token = pageToken(account.secret);
+    if (!token) return;
+    await this.subscribePage(account.externalAccountId, token, account.scopes);
+  }
+
+  async exchange(input: ExchangeInput): Promise<ConnectedAccount[]> {
+    const { token, scopes } = await this.login.userToken(input, FACEBOOK_PAGE_INBOX_SCOPES);
+    const me = await this.login.graph.call<{ id?: unknown }>('GET', 'me', { token, params: { fields: 'id' } }).catch(() => ({ id: undefined }));
+    const grantedByHash = typeof me.id === 'string' && NUMERIC_ID.test(me.id) ? platformUserHash(this.app.appSecret, me.id) : undefined;
     const accounts: ConnectedAccount[] = [];
     for (const row of await this.login.pages(token, 'id,name,access_token,tasks,picture.width(160).height(160){url,is_silhouette}')) {
       // Posting needs the CREATE_CONTENT task on the Page; a Page the user only moderates cannot be connected.
       const tasks = Array.isArray(row.tasks) ? row.tasks : [];
       if (typeof row.id !== 'string' || !NUMERIC_ID.test(row.id) || typeof row.access_token !== 'string' || !row.access_token) continue;
       if (!tasks.includes('CREATE_CONTENT')) continue;
-      if (canSubscribe) {
-        const subErr = await this.login.graph
-          .call('POST', `${row.id}/subscribed_apps`, { token: row.access_token, form: { subscribed_fields: subscribedFields } })
-          .then(() => null, (err: unknown) => err);
-        if (subErr && scopes.includes('leads_retrieval') && baseSubscribedFields.length > 0) {
-          await this.login.graph
-            .call('POST', `${row.id}/subscribed_apps`, { token: row.access_token, form: { subscribed_fields: baseSubscribedFields.join(',') } })
-            .catch(() => undefined);
-        }
+      if (!input.deferSubscribe) {
+        await this.subscribePage(row.id, row.access_token, scopes);
       }
       const name = typeof row.name === 'string' && row.name.trim() ? row.name.trim().slice(0, 200) : `Facebook Page ${row.id}`;
       const avatarUrl = facebookPagePictureUrl(row);

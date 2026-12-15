@@ -31,6 +31,13 @@ import { WatermarkCard } from '../components/social-watermark.tsx';
 import { ReportBrandingCard } from '../components/social-report-branding.tsx';
 import { ChatAlertCard } from '../components/social-chat-alert.tsx';
 import { ChannelDisconnectConfirm } from '../components/social-channel-disconnect.tsx';
+import {
+  ChannelBulkCheckbox,
+  ChannelBulkDisconnectDialog,
+  ChannelBulkToolbar,
+  filterChannels,
+  type BulkDisconnectResult,
+} from '../components/social-channel-bulk-disconnect.tsx';
 import { ShareCard } from '../components/social-share.tsx';
 import { PublishHoldCard } from '../components/social-publish-hold.tsx';
 import { BannedWordsCard } from '../components/social-banned-words.tsx';
@@ -470,6 +477,11 @@ export function SocialChannelsPage() {
   const [connectOpen, setConnectOpen] = useState(false);
   const [connectPlatform, setConnectPlatform] = useState<ConnectPlatformId | null>(null);
   const [connectPrefill, setConnectPrefill] = useState<ConnectPrefill | undefined>(undefined);
+  const [channelSearch, setChannelSearch] = useState('');
+  const [selecting, setSelecting] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [bulkDialogOpen, setBulkDialogOpen] = useState(false);
+  const [bulkResult, setBulkResult] = useState<BulkDisconnectResult | null>(null);
 
   const channelCfg = getConfig().channels;
   // Ad platforms (meta_ads) are connected from the Ads screen, never here.
@@ -591,6 +603,18 @@ export function SocialChannelsPage() {
 
   const settingsChannel = (channels.data ?? []).find((c) => c.id === settingsChannelId) ?? null;
   const connectedCount = channels.data?.length ?? 0;
+  const isSelecting = selecting && isAdmin && connectedCount > 1;
+  const visibleChannels = filterChannels(channels.data ?? [], connectedCount >= 6 ? channelSearch : '');
+  const selectedTargets = (channels.data ?? []).filter((c) => selectedIds.has(c.id));
+
+  const toggleSelectedChannel = (id: string, checked: boolean) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (checked) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  };
 
   return (
     <>
@@ -633,37 +657,73 @@ export function SocialChannelsPage() {
             <Spinner />
           ) : channels.error ? (
             <ErrorText>{errorMessage(channels.error)}</ErrorText>
-          ) : connectedCount === 0 ? (
-            <ConnectPlatformGrid enabled={enabled} isAdmin={isAdmin} oauthPending={start.isPending} onPick={handleGridPick} />
           ) : (
-            <>
-              {isAdmin && hasAvatarChannels && (
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="min-h-5 text-xs text-muted-foreground" role="status" aria-live="polite">
-                    {avatarSyncNotice === 'queued'
-                      ? t('syncAvatarsQueued')
-                      : avatarSyncNotice === 'none'
-                        ? t('syncAvatarsNone')
-                        : null}
-                  </div>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    className="max-md:min-h-11"
-                    disabled={syncAvatars.isPending}
-                    onClick={() => {
-                      setAvatarSyncNotice(null);
-                      syncAvatars.mutate();
-                    }}
-                    data-testid="sync-channel-avatars-button"
-                  >
-                    {syncAvatars.isPending ? t('syncAvatarsPending') : t('syncAvatars')}
+            <div className="space-y-4">
+              <ChannelBulkToolbar
+                connectedCount={connectedCount}
+                visibleCount={visibleChannels.length}
+                isAdmin={isAdmin}
+                search={channelSearch}
+                onSearchChange={setChannelSearch}
+                selecting={isSelecting}
+                onToggleSelecting={() => {
+                  setSelecting((prev) => !prev);
+                  setSelectedIds(new Set());
+                  setConfirming(null);
+                  setBulkResult(null);
+                }}
+                selectedCount={selectedTargets.length}
+                onSelectAllVisible={() =>
+                  setSelectedIds((prev) => {
+                    const next = new Set(prev);
+                    for (const c of visibleChannels) next.add(c.id);
+                    return next;
+                  })
+                }
+                onClearSelection={() => setSelectedIds(new Set())}
+                onRequestDisconnect={() => setBulkDialogOpen(true)}
+                result={bulkResult}
+                onDismissResult={() => setBulkResult(null)}
+              />
+              {connectedCount === 0 ? (
+                <ConnectPlatformGrid enabled={enabled} isAdmin={isAdmin} oauthPending={start.isPending} onPick={handleGridPick} />
+              ) : visibleChannels.length === 0 ? (
+                <Card className="flex flex-col items-center gap-3 p-6 text-center" data-testid="channels-search-empty">
+                  <p className="text-sm text-muted-foreground">{t('bulkDisconnect.noMatch')}</p>
+                  <Button type="button" variant="outline" size="sm" className="max-md:min-h-11" onClick={() => setChannelSearch('')}>
+                    {t('bulkDisconnect.clearSearch')}
                   </Button>
-                </div>
-              )}
-              {syncAvatars.error && <ErrorText>{errorMessage(syncAvatars.error)}</ErrorText>}
-              <div className="grid grid-cols-1 gap-3 md:grid-cols-2" data-testid="connected-channels-list">
-              {channels.data?.map((c) => {
+                </Card>
+              ) : (
+                <>
+                  {isAdmin && hasAvatarChannels && (
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-h-5 text-xs text-muted-foreground" role="status" aria-live="polite">
+                        {avatarSyncNotice === 'queued'
+                          ? t('syncAvatarsQueued')
+                          : avatarSyncNotice === 'none'
+                            ? t('syncAvatarsNone')
+                            : null}
+                      </div>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="max-md:min-h-11"
+                        disabled={syncAvatars.isPending}
+                        onClick={() => {
+                          setAvatarSyncNotice(null);
+                          syncAvatars.mutate();
+                        }}
+                        data-testid="sync-channel-avatars-button"
+                      >
+                        {syncAvatars.isPending ? t('syncAvatarsPending') : t('syncAvatars')}
+                      </Button>
+                    </div>
+                  )}
+                  {syncAvatars.error && <ErrorText>{errorMessage(syncAvatars.error)}</ErrorText>}
+                  <div className="grid grid-cols-1 gap-3 md:grid-cols-2" data-testid="connected-channels-list">
+                    {visibleChannels.map((c) => {
                 const needsReconnect =
                   c.status !== 'active' || (c.expiresAt !== null && NO_RENEWAL.includes(c.provider) && Date.parse(c.expiresAt) - Date.now() < WARN_BEFORE_MS);
                 const fbHasComments =
@@ -684,6 +744,7 @@ export function SocialChannelsPage() {
                     <div className="space-y-2">
                       <div className="flex items-start justify-between gap-2">
                         <div className="flex min-w-0 items-center gap-3">
+                          {isSelecting && <ChannelBulkCheckbox connectionId={c.id} displayName={c.displayName} checked={selectedIds.has(c.id)} onToggle={toggleSelectedChannel} />}
                           <ChannelAvatar name={c.displayName} provider={c.provider} avatarDataUrl={avatars.get(c.id)} size="md" />
                           <div className="min-w-0">
                             <p className="truncate text-sm font-medium text-foreground">{c.displayName}</p>
@@ -761,9 +822,11 @@ export function SocialChannelsPage() {
                     )}
                   </Card>
                 );
-              })}
+                    })}
+                  </div>
+                </>
+              )}
             </div>
-            </>
           )}
         </TabsContent>
 
@@ -925,6 +988,23 @@ export function SocialChannelsPage() {
         oauthPending={start.isPending}
         oauthError={start.error}
         onStartOAuth={(provider, comments) => start.mutate({ provider, ...(comments ? { comments: true } : {}) })}
+      />
+
+      <ChannelBulkDisconnectDialog
+        open={bulkDialogOpen}
+        targets={selectedTargets}
+        onOpenChange={setBulkDialogOpen}
+        onComplete={(result) => {
+          setBulkResult(result);
+          setSelectedIds((prev) => {
+            const next = new Set(prev);
+            for (const item of result.disconnected) next.delete(item.id);
+            return next;
+          });
+          if ((result.skippedTelegram.length === 0 && result.failed.length === 0) || connectedCount - result.disconnected.length <= 1) {
+            setSelecting(false);
+          }
+        }}
       />
     </>
   );

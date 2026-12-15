@@ -206,6 +206,37 @@ describe('FacebookPageConnector', () => {
     ]);
   });
 
+  it('defers webhook subscription during exchange when deferSubscribe is true, and subscribes only selected Pages via subscribe() (#9012)', async () => {
+    const deferred = graphFake({
+      ...happy,
+      '/v24.0/me/permissions': {
+        body: {
+          data: [
+            { permission: 'pages_show_list', status: 'granted' },
+            { permission: 'pages_manage_posts', status: 'granted' },
+            { permission: 'pages_read_engagement', status: 'granted' },
+            { permission: 'pages_read_user_content', status: 'granted' },
+            { permission: 'pages_manage_metadata', status: 'granted' },
+            { permission: 'pages_messaging', status: 'granted' },
+          ],
+        },
+      },
+      '/v24.0/111/subscribed_apps': { body: { success: true } },
+      '/v24.0/333/subscribed_apps': { body: { success: true } },
+    });
+    const connector = new FacebookPageConnector(APP, deferred.fetchImpl);
+    const accounts = await connector.exchange({ code: 'the-code', redirectUri: REDIRECT, codeVerifier: null, deferSubscribe: true });
+    expect(accounts).toHaveLength(2);
+    expect(deferred.seen.filter((s) => s.url.pathname.endsWith('/subscribed_apps'))).toEqual([]);
+
+    // Only subscribe the second Page ('333'); Page '111' remains unsubscribed.
+    await connector.subscribe(accounts[1]!);
+    const subscriptions = deferred.seen.filter((s) => s.url.pathname.endsWith('/subscribed_apps'));
+    expect(subscriptions.map((s) => ({ path: s.url.pathname, method: s.method, fields: s.form.get('subscribed_fields'), auth: s.authorization }))).toEqual([
+      { path: '/v24.0/333/subscribed_apps', method: 'POST', fields: 'feed,messages,message_echoes', auth: 'Bearer page-token-333' },
+    ]);
+  });
+
   it('refuses a malformed app id or Graph version', () => {
     expect(() => new FacebookPageConnector({ ...APP, appId: 'abc' })).toThrow();
     expect(() => new FacebookPageConnector({ ...APP, graphVersion: '24' })).toThrow();

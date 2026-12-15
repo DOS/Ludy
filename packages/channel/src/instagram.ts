@@ -89,26 +89,37 @@ export class InstagramConnector implements OAuthConnector {
     return this.login.authorizeUrl(input, input.comments ? INSTAGRAM_INBOX_SCOPES : []);
   }
 
+  private async subscribePage(pageId: string, pageAccessToken: string, scopes: readonly string[]): Promise<void> {
+    const subscribedFields = [
+      ...(scopes.includes('instagram_manage_comments') ? ['feed'] : []),
+      ...(scopes.includes('instagram_manage_messages') ? ['messages', 'message_echoes'] : []),
+    ].join(',');
+    if (!scopes.includes('pages_manage_metadata') || subscribedFields === '') return;
+    await this.login.graph
+      .call('POST', `${pageId}/subscribed_apps`, { token: pageAccessToken, form: { subscribed_fields: subscribedFields } })
+      .catch(() => undefined);
+  }
+
+  async subscribe(account: ConnectedAccount): Promise<void> {
+    if (account.provider !== 'instagram') return;
+    const secret = secretOf(account.secret);
+    if (!secret || !NUMERIC_ID.test(secret.pageId)) return;
+    await this.subscribePage(secret.pageId, secret.accessToken, account.scopes);
+  }
+
   // Every Instagram business account linked to a Page the user may post on.
   async exchange(input: ExchangeInput): Promise<ConnectedAccount[]> {
     const { token, scopes } = await this.login.userToken(input, INSTAGRAM_INBOX_SCOPES);
     const me = await this.login.graph.call<{ id?: unknown }>('GET', 'me', { token, params: { fields: 'id' } }).catch(() => ({ id: undefined }));
     const grantedByHash = typeof me.id === 'string' && NUMERIC_ID.test(me.id) ? platformUserHash(this.app.appSecret, me.id) : undefined;
-    const subscribedFields = [
-      ...(scopes.includes('instagram_manage_comments') ? ['feed'] : []),
-      ...(scopes.includes('instagram_manage_messages') ? ['messages', 'message_echoes'] : []),
-    ].join(',');
-    const canSubscribe = scopes.includes('pages_manage_metadata') && subscribedFields !== '';
     const accounts: ConnectedAccount[] = [];
     for (const row of await this.login.pages(token, 'id,name,access_token,tasks,instagram_business_account{id,username,name,profile_picture_url}')) {
       const ig = row.instagram_business_account;
       const tasks = Array.isArray(row.tasks) ? row.tasks : [];
       if (typeof row.id !== 'string' || !NUMERIC_ID.test(row.id) || typeof row.access_token !== 'string' || !row.access_token) continue;
       if (!ig || typeof ig.id !== 'string' || !NUMERIC_ID.test(ig.id) || !tasks.includes('CREATE_CONTENT')) continue;
-      if (canSubscribe) {
-        await this.login.graph
-          .call('POST', `${row.id}/subscribed_apps`, { token: row.access_token, form: { subscribed_fields: subscribedFields } })
-          .catch(() => undefined);
+      if (!input.deferSubscribe) {
+        await this.subscribePage(row.id, row.access_token, scopes);
       }
       const handle = typeof ig.username === 'string' && ig.username ? `@${ig.username}` : typeof ig.name === 'string' && ig.name ? ig.name : `Instagram ${ig.id}`;
       const avatarUrl = safeHttpsMetaUrl(ig.profile_picture_url);
