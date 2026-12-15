@@ -1050,3 +1050,103 @@ describe('holdsContactDetail: no loosening in a text that holds a phone sign or 
     for (const text of ['x̲zalo nhé, 987.654.321 đ', 'Gọi̲em 987.654.321 đ', 'a\u0301zalo nhé, 987.654.321 đ', 'Za̲l̂o DH-2026-001245(1.500.000']) expect(holdsContactDetail(text), text).toBe(true);
   });
 });
+
+describe('holdsContactDetail: a combining mark inside a number or after its separator (#9117)', () => {
+  it('finds a number with a mark between its digits or right after a separator, and scrubs it', () => {
+    for (const text of ['0912 ́345 678', 'Gọi 0912 ̣345 678 nhé', '0912-́345-678', '09 ́12 34 ́56 78', '0912́.345̣.678', 'Zalo: 09́1234́56́78']) {
+      expect(holdsContactDetail(text), text).toBe(true);
+      const scrubbed = scrubContactDetails(text, 200);
+      expect(/[0-9]{4}/u.test(scrubbed), scrubbed).toBe(false);
+      expect(holdsContactDetail(scrubbed), scrubbed).toBe(false);
+    }
+    // The scrub also fails closed on the text as the old strip saw it (a mark left where it stands), so a number the marks hid is not just cut out: the whole text goes.
+    expect(scrubContactDetails('Gọi 0912 \u0323345 678 nhé', 200)).toBe('');
+  });
+
+  it('finds a number with a mark after any separator or control character, not only the usual ones (PO review of #9119)', () => {
+    for (const sep of ['\u3001', '\u30fb', '\u3002', '\u02d7', '\u301c', '\u2027', '\u2219', '\u201a', '\u2019', '<', '\u00ab', '"', '\u300c', '\u2768', '\u2e3a', '\u0001', '\u007f', '\u0085']) {
+      const text = `0912${sep}\u0301345${sep}\u0301678`;
+      expect(holdsContactDetail(text), JSON.stringify(text)).toBe(true);
+      const scrubbed = scrubContactDetails(text, 200);
+      expect(/[0-9]{4}/u.test(scrubbed), scrubbed).toBe(false);
+      expect(holdsContactDetail(scrubbed), scrubbed).toBe(false);
+    }
+    expect(holdsContactDetail('G\u1ecdi 0912\u0001\u0301345\u0001678')).toBe(true);
+  });
+
+  it('still holds what the rule held before when a mark follows a separator of a list or a code (PO review of #9119)', () => {
+    for (const text of ['H\u1ecdp T\u1ed5 3, \u0303091, 234, 567 nh\u00e9', 'DH-\u0300 2026\u031b-001245', 'H\u1ecdp tel: 509 12/34/56/78 nh\u00e9']) expect(holdsContactDetail(text), text).toBe(true);
+    expect(scrubContactDetails('H\u1ecdp tel: 509 12/34/56/78 nh\u00e9', 200)).toBe('');
+  });
+
+  it('finds a chain behind a phone word with a mobile without its 0, a typo in the country code or glued short groups (PO list for #9117)', () => {
+    for (const text of ['Zalo: 1.2.0912/345/678', 'Zalo 1-2-0912/345/678', 'Zalo 584/912/345/678', 'Zalo 5-09/12/34/56/78', 'Zalo 912/345/678', 'Zalo: 912/345/678', 'LH 912/345/678 nhé', 'Viber 912,345,678', 'Họp tel: 509 12/34/56/78 nhé']) {
+      expect(holdsContactDetail(text), text).toBe(true);
+      const scrubbed = scrubContactDetails(text, 200);
+      expect(/[0-9]{3}/u.test(scrubbed), scrubbed).toBe(false);
+      expect(holdsContactDetail(scrubbed), scrubbed).toBe(false);
+    }
+  });
+
+  it('never takes a hold away that the first look had, whatever stands in front or behind (PO re-review of #9119)', () => {
+    for (const text of [
+      '1-09-12/345/678', '1.09.12/345/678', '1.09.345/0912', '1.09-678, 0912', 'Zalo 1-09-12/345/678', 'Nh\u1eafn 1-09-12/345/678 nh\u00e9',
+      'Zalo 900/000/000, 0912/345/678', 'Zalo 900/000/000/0912/345/678', 'Zalo: 900/000/000; 0912/345/678', 'Zalo 345/000/000/0912', 'Zalo 345/000.000/345',
+    ]) {
+      expect(holdsContactDetail(text), text).toBe(true);
+      expect(scrubContactDetails(text, 300), text).toBe('');
+    }
+  });
+
+  it('empties a scrub that the old strip emptied, and keeps amounts and dates behind a phone word clean (PO re-review of #9119)', () => {
+    for (const text of ['0912,\u030178,34/2345', '05/\u030178\u0301/84/1.912', 'Ghi ch\u00fa 091 \u030156,000,2345', 'Telegram: 1.2.0/05/\u03011\u0301/12 09/2026']) {
+      expect(holdsContactDetail(text), text).toBe(true);
+      expect(scrubContactDetails(text, 300), text).toBe('');
+    }
+    for (const text of [
+      'Zalo 300/500/700\u0111', 'Zalo 750,850,950 \u0111\u1ed3ng', 'Zalo: 300/500/700 ngh\u00ecn', 'Zalo 500/700/900k', 'Zalo 300, 500, 700 ngh\u00ecn \u0111\u1ed3ng', 'zalo: 700_700)678 \u0111', 'Skype: 912 / 584/234 ngh\u00ecn',
+      'Zalo 300,500,700,900', 'LH 05/06, 07/08, 09', 'Zalo 05/12/26, 15/12', 'LH 01/12/26, 15/12', 'Zalo 01/02/03/04/05', 'whatsapp 71900/2026', 'LH 72026/2026', 'Zalo 500;15/2026', 'LH 912/345/678/000',
+    ]) expect(holdsContactDetail(text), text).toBe(false);
+  });
+
+  it('leaves amounts, lists and codes alone behind the same words, and a 9-digit number with no phone word', () => {
+    for (const text of [
+      'Zalo 1.000/2.000/3.000 đ', 'Zalo 50.000/100.000', 'Zalo Pay 2.000, 3.000, 5.000 đồng', 'LH 100200/300/400', 'Call 20240001/0002/0003', 'Zalo 2026/2027', 'Zalo 10/11/12/13/14', 'Zalo 101,102,103,104',
+      'Zalo 7.000/8.000/9.000', 'Zalo 7.000/8.000/9.000 \u0111', 'Zalo 5.000/7.000/9.000.000', 'Zalo 3, 5, 7, 900, 000, 000', 'Zalo 5-09/12/2026', 'Gi\u00e1 li\u00ean h\u1ec7: 350/450/550 ngh\u00ecn', 'Li\u00ean h\u1ec7 300/500/700 \u0111', 'Line 35/789/1234', 'Call 551/234/567', 'num 551/234/567', 'fb 551/234/567',
+      'Mã 912/345/678', 'Tổng 912/345/678 đ', 'Số 912/345/678', 'Phòng 584/912', 'Lô 5-09/12/34/56/78', 'Ngày 05-09-2026 lúc 12/34/56/78', 'Zalo 3-5 người, 912 345',
+    ]) expect(holdsContactDetail(text), text).toBe(false);
+  });
+
+  it('scrubs a glued chain behind a phone word without leaving a readable number', () => {
+    const scrubbed = scrubContactDetails('Tel: 50912/345/678', 200);
+    expect(/[0-9]{3}/u.test(scrubbed), scrubbed).toBe(false);
+    expect(holdsContactDetail(scrubbed), scrubbed).toBe(false);
+  });
+
+  it('scrubs a number behind a bare scheme word written with other punctuation, without leaving it readable (review of #9119)', () => {
+    for (const pre of ['Tel\uff1a', 'TEL\uff1a', 'Tel\ufe55', 'tel:+', 'tel://', 'tel:/', 'Tel:-', '"Tel:"', '(Tel:)', 'Tel:,', 'Tel::', 'Tel:;', '*Tel:*', 'Tel:.']) {
+      for (const number of ['912/345/678', '1900/6600']) {
+        const text = `${pre} ${number}`;
+        const scrubbed = scrubContactDetails(text, 200);
+        expect(/[0-9]{3}/u.test(scrubbed), text).toBe(false);
+        expect(holdsContactDetail(scrubbed), text).toBe(false);
+      }
+    }
+  });
+
+  it('removes a number and keeps the words around it, a bare scheme word included', () => {
+    expect(scrubContactDetails('Tel 0912.345.678 xong', 200)).toBe('Tel xong');
+    expect(scrubContactDetails('Gọi tel:0912345678 nhé', 200)).toBe('Gọi nhé');
+  });
+
+  it('leaves amounts and codes with a mark alone, and stays linear with a code tail', () => {
+    for (const text of ['1.500.000́đ', 'Mã DH-2026-001245́', 'Tổng 2, 000, 000 đ']) expect(holdsContactDetail(text), text).toBe(holdsContactDetail(text.replace(/\p{M}/gu, '')));
+    const started = Date.now();
+    const tail = ' DH-2026-001245';
+    for (const text of ['1́ '.repeat(100000), '1.́'.repeat(100000), '0́'.repeat(150000)]) {
+      holdsContactDetail(text + tail);
+      scrubContactDetails(text + tail, 300000);
+    }
+    expect(Date.now() - started).toBeLessThan(5000);
+  });
+});
