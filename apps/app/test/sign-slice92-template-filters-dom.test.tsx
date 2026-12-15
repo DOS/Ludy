@@ -3,10 +3,8 @@
 // clear-button focus retention, quick filter chips, sorting, empty-filter reset, AI-off
 // quick-match chip, viewer read-only filtering, and cross-org slug reset.
 import { act, useEffect, useMemo, useRef, useState } from 'react';
-import { createRoot } from 'react-dom/client';
 import { IntlProvider } from 'use-intl';
 import { afterEach, describe, expect, it } from 'vitest';
-import { SignTemplateFilterBar } from '../src/components/sign/sign-template-filter-bar.tsx';
 import { catalog } from '../src/i18n/runtime.ts';
 import {
   computeTemplateFilterCounts,
@@ -17,6 +15,16 @@ import {
   type TemplateSortMode,
 } from '../src/lib/sign-template-filter.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
+
+// Install a scoped DOM with `oninput`/`onchange` before loading react-dom/client so React 19 tracks form events on FakeDomNode.
+const bootstrapDom = createScopedDomHarness();
+bootstrapDom.installScopedDom();
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
+(globalThis.document as unknown as Record<string, unknown>).onchange = null;
+const { createRoot } = await import('react-dom/client');
+await bootstrapDom.teardownScopedDom();
+
+const { SignTemplateFilterBar } = await import('../src/components/sign/sign-template-filter-bar.tsx');
 
 const valueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
 
@@ -31,9 +39,11 @@ function activeEl(): unknown {
 async function typeInput(node: FakeDomNode | null, nextValue: string): Promise<void> {
   expect(node).not.toBeNull();
   await act(async () => {
-    node?.focus();
+    if (!node) return;
+    if (node.tagName === 'INPUT' && node.type === '') node.type = 'text';
+    node.focus();
     valueSetter.call(node, nextValue);
-    node?.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
+    node.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
   });
 }
 
@@ -195,8 +205,11 @@ describe('SignTemplateFilterBar mounted DOM behavior (Slice 92, #8969)', () => {
   });
 
   it('filters Vietnamese titles without diacritics, retains focus on clear, sorts, and resets empty filters', async () => {
-    const container = domHarness.installScopedDom();
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
     const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
 
     await act(async () => {
       root.render(
@@ -257,8 +270,11 @@ describe('SignTemplateFilterBar mounted DOM behavior (Slice 92, #8969)', () => {
   });
 
   it('shows AI-off deterministic quick-match chip for "nda" and jumps to the matched template on click', async () => {
-    const container = domHarness.installScopedDom();
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
     const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
 
     await act(async () => {
       root.render(
@@ -283,8 +299,11 @@ describe('SignTemplateFilterBar mounted DOM behavior (Slice 92, #8969)', () => {
   });
 
   it('allows viewer role to search/filter/sort while keeping write controls gated, and resets cleanly on org slug change', async () => {
-    const container = domHarness.installScopedDom();
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
     const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
 
     await act(async () => {
       root.render(

@@ -1782,11 +1782,36 @@ export function SignTemplatesPage() {
     queryFn: () =>
       signApi.listTemplates({
         ...(tab === 'all' ? {} : { status: tab as SignTemplateStatus }),
-        limit: 50,
+        limit: 100,
       }),
   });
 
-  const items: readonly SignTemplateSummary[] = listQuery.data?.items ?? [];
+  const baseItems: readonly SignTemplateSummary[] = listQuery.data?.items ?? [];
+  const trimmedSearchQuery = searchQuery.trim();
+  const serverSearchQuery = useQuery({
+    queryKey: ['sign', 'templates', 'list-overflow', tab, trimmedSearchQuery],
+    queryFn: () =>
+      signApi.listTemplates({
+        ...(tab === 'all' ? {} : { status: tab as SignTemplateStatus }),
+        query: trimmedSearchQuery.slice(0, 120),
+        limit: 100,
+      }),
+    enabled: baseItems.length >= 100 && trimmedSearchQuery.length > 0,
+  });
+
+  const items: readonly SignTemplateSummary[] = useMemo(() => {
+    const extra = serverSearchQuery.data?.items;
+    if (!extra || extra.length === 0) return baseItems;
+    const seen = new Set(baseItems.map((item) => item.id));
+    const merged = [...baseItems];
+    for (const item of extra) {
+      if (!seen.has(item.id)) {
+        seen.add(item.id);
+        merged.push(item);
+      }
+    }
+    return merged;
+  }, [baseItems, serverSearchQuery.data?.items]);
   const resolvedSelectedId =
     selectedId &&
     (items.length === 0 || items.some((item) => item.id === selectedId) || pendingCreatedIdRef.current === selectedId)
