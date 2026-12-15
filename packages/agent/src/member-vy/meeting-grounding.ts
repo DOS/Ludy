@@ -55,17 +55,25 @@ export function asciiDigitsAndMinus(text: string): string {
 
 // A date ("05-12-2026", "5/12/26") is not a phone number although its digits run together with the hour after it; it is blanked before the numbers are looked for.
 const DATE_RE = /\b\d{1,2}[./-]\d{1,2}[./-](?:19|20)?\d{2}\b/g;
+// A phone number written in pairs with dots, dashes or slashes ("09.12.34.56.78") starts with something that looks like a date ("09.12.34"): five pairs or more are a number, not a date, and are left as they are.
+const PAIR_CHAIN_RE = /(?<![0-9])\d{2}(?:[./-]\d{2}){4,}(?![0-9])/g;
+function blankDates(text: string): string {
+  const spans = [...text.matchAll(PAIR_CHAIN_RE)].map((match) => [match.index, match.index + match[0].length] as const);
+  if (spans.length === 0) return text.replace(DATE_RE, ' ');
+  return text.replace(DATE_RE, (date, at: number) => (spans.some(([from, to]) => at < to && at + date.length > from) ? date : ' '));
+}
 // The shape of a Vietnamese phone number, as digits: a national number that starts with 0 (9 to 11 digits) or with the country code 84 (a "+" is not kept) and 8 to 10 digits after it. A date, a time, an amount without
 // its currency, an order code and a count have another shape ("1.250.000.000", "2026 001 245", "1 2 3 4 5 6 7 8 9").
 const PHONE_SHAPE_RE = /^(?:0\d{8,10}|84\d{8,10})$/;
 const PIECE_DIGITS_MIN = 3;
 
 // A toll-free or service number has eight to ten digits and a prefix `contactsIn` does not take ("1900 6600", "1800 1234"): 1800 or 1900, then four to six digits. A plain amount looks the same ("19000000"), so a rest
-// that is all zeros or ends in three zeros is not a service number (it would make the piece "000" and drop every line with ".000" in it).
+// that is all zeros or ends in three zeros is a service number only where the text says what it is ("tổng đài 1900 1000"), or it would make the piece "000" and drop every line with ".000" in it.
 const SERVICE_NUMBER_RE = /(?<![0-9])1[89]00[ .-]?[0-9]{4,6}(?![0-9])/g;
-function isServiceNumber(match: string): boolean {
+const SERVICE_CONTEXT_RE = /t[oổ]ng\s*đ[aà]i|hotline|cskh|đư[oờ]ng\s*dây\s*n[oó]ng|miễn\s*phí|ch[aă]m\s*sóc\s*kh[aá]ch/iu;
+function isServiceNumber(match: string, text: string): boolean {
   const rest = match.replace(/[^0-9]/g, '').slice(4);
-  return !/^0+$/.test(rest) && !rest.endsWith('000');
+  return (!/^0+$/.test(rest) && !rest.endsWith('000')) || SERVICE_CONTEXT_RE.test(text.normalize('NFKC'));
 }
 
 // What the answer checks read before #9155, kept as readings of their own: a text in ASCII digits with a grouped amount and its currency left out (and, for a source, a date). The new reading below is added to these,
@@ -83,7 +91,7 @@ function phoneReading(text: string, joiners: string = JOINERS, bracketsEndNumber
   // Spaces of every kind are a space and the invisible characters go ("090\u200b123\u00a04567"), as the shared contact rule reads them.
   const folded = stripInvisibleFormat(asciiDigitsAndMinus(text).replace(/[\p{Zs}\p{Zl}\p{Zp}]/gu, ' '));
   // A bracket that opens right after a digit starts something else ("0901 234 567 (12 bộ còn thiếu)"); any other bracket is a space ("(090) 123 4567").
-  const marked = maskGroupedAmounts(folded).replace(DATE_RE, ' ');
+  const marked = blankDates(maskGroupedAmounts(folded));
   const plain = (bracketsEndNumber ? marked.replace(/(?<=[0-9])[ \t]*[([{]/g, ' ~ ') : marked).replace(/[()[\]{}]/g, ' ');
   const joined = joiners === '' ? plain : plain.replace(new RegExp(`(?<=[0-9])[ \\t]*[${joiners}][ \\t]*(?=[0-9])`, 'g'), ' ');
   return joined.replace(/(?<=[0-9])[Oo]|[Oo](?=[0-9])/g, '0');
@@ -98,8 +106,8 @@ const NUMBER_BREAKS_RE = /[()[\]{}/:_|\\·•;,\p{Cf}]/u;
 /** The readings of a source text a phone number is taken from: the one before #9155, the joined one, and the text read in pieces between the separators and the invisible characters (each phone-shaped run that ends before one). */
 function sourceReadings(text: string): string[] {
   const ascii = asciiDigitsAndMinus(text).replace(/[\p{Zs}\p{Zl}\p{Zp}]/gu, ' ');
-  const blanked = maskGroupedAmounts(ascii).replace(DATE_RE, ' ');
-  const readings = new Set<string>([devLineReading(text).replace(DATE_RE, ' ')]);
+  const blanked = blankDates(maskGroupedAmounts(ascii));
+  const readings = new Set<string>([blankDates(devLineReading(text))]);
   // The signs between groups of digits joined, joined except a comma and a semicolon, or not joined; and a bracket after a digit ending the number or not.
   for (const joiners of [JOINERS, JOINERS_NO_STOPS, '']) for (const ends of [false, true]) readings.add(phoneReading(text, joiners, ends));
   for (const piece of blanked.split(NUMBER_BREAKS_RE)) if (/[0-9]/.test(piece)) readings.add(piece.replace(/(?<=[0-9])[Oo]|[Oo](?=[0-9])/g, '0'));
@@ -112,14 +120,13 @@ function phoneShapedRuns(reading: string): string[] {
   const phones: string[] = [];
   for (const run of reading.match(/[0-9]+(?: [0-9]+)*/g) ?? []) {
     const groups = run.split(' ');
-    for (let from = 0; from < groups.length; from += 1) {
-      if (!/^(?:0|84)/.test(groups[from] as string)) continue;
-      let digits = '';
-      for (let to = from; to < Math.min(groups.length, from + 6); to += 1) {
-        digits += groups[to] as string;
-        if (digits.length > 12) break;
-        if (PHONE_SHAPE_RE.test(digits)) phones.push(digits);
-      }
+    // A run starts at its first group only: a group inside a grouped amount or a code ("1 050 123 456") is not the start of a number (the review of #9158).
+    if (!/^(?:0|84)/.test(groups[0] as string)) continue;
+    let digits = '';
+    for (let to = 0; to < Math.min(groups.length, 6); to += 1) {
+      digits += groups[to] as string;
+      if (digits.length > 12) break;
+      if (PHONE_SHAPE_RE.test(digits)) phones.push(digits);
     }
   }
   return phones;
@@ -154,7 +161,7 @@ export function phonePiecesIn(texts: readonly string[]): ReadonlySet<string> {
         const phone = contact.slice(4);
         if (PHONE_SHAPE_RE.test(phone)) addPieces(phone);
       }
-      for (const match of reading.match(SERVICE_NUMBER_RE) ?? []) if (isServiceNumber(match)) addPieces(match.replace(/[^0-9]/g, ''));
+      for (const match of reading.match(SERVICE_NUMBER_RE) ?? []) if (isServiceNumber(match, text)) addPieces(match.replace(/[^0-9]/g, ''));
       for (const phone of phoneShapedRuns(reading)) addPieces(phone);
     }
   }
@@ -193,26 +200,35 @@ export function digitRunsHeld(texts: readonly string[], pieces: ReadonlySet<stri
   return held;
 }
 
+// A line with a figure that is not part of the number ("phòng 3") between the lines that give it must not break the run: up to SKIPS_MAX such lines are stepped over, looking at the next LINES_AHEAD lines.
+const SKIPS_MAX = 2;
+const LINES_AHEAD = 40;
 function runsHeld(groups: ReadonlyArray<readonly string[]>, pieces: ReadonlySet<string>, held: boolean[]): void {
   for (let start = 0; start < groups.length; start += 1) {
     if ((groups[start] as readonly string[]).length === 0) continue;
-    let digits = '';
-    const giving: number[] = [];
-    let reached = false;
-    for (let at = start; at < groups.length; at += 1) {
-      const here = groups[at] as readonly string[];
-      if (here.length === 0) continue;
-      digits += here.join('');
-      giving.push(at);
-      // Under three digits there is nothing to compare yet; from three on the digits must stay a piece of a number.
-      if (digits.length >= PIECE_DIGITS_MIN && !pieces.has(digits)) break;
-      // Seven digits of a number hold the lines that gave them, and every line that goes on with it.
-      if (digits.length >= DIGIT_RUN_MIN) {
-        if (!reached) for (const index of giving) held[index] = true;
-        reached = true;
-        held[at] = true;
+    const end = Math.min(groups.length, start + LINES_AHEAD);
+    const walk = (from: number, digits: string, giving: readonly number[], skips: number, reached: boolean): void => {
+      let taken = digits;
+      let giver = giving;
+      let seven = reached;
+      for (let at = from; at < end; at += 1) {
+        const here = groups[at] as readonly string[];
+        if (here.length === 0) continue;
+        // A line with digits may be a decoy: the run goes on without it (once the run has begun).
+        if (skips > 0 && giver.length > 0) walk(at + 1, taken, giver, skips - 1, seven);
+        taken += here.join('');
+        giver = [...giver, at];
+        // Under three digits there is nothing to compare yet; from three on the digits must stay a piece of a number.
+        if (taken.length >= PIECE_DIGITS_MIN && !pieces.has(taken)) return;
+        // Seven digits of a number hold the lines that gave them, and every line that goes on with it.
+        if (taken.length >= DIGIT_RUN_MIN) {
+          if (!seven) for (const index of giver) held[index] = true;
+          seven = true;
+          held[at] = true;
+        }
       }
-    }
+    };
+    walk(start, '', [], SKIPS_MAX, false);
   }
 }
 

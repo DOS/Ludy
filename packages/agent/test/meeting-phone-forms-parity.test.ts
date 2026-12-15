@@ -1,41 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Parity of the agent's reading of a phone number with the shared contact rule (#9155): the answer checks of catch-up, open points and commitments take the numbers a source writes through `phonePiecesIn`, which
-// repeats the readings of `holdsContactDetail` that matter (the agent package does not import kernel-contract). Each form below is one that the shared rule holds (the cases are copied from
-// `packages/kernel-contract/test/contact-detail.test.ts`); a form the rule gains and this reading misses shows up here as a test to extend or to list as known.
+// repeats the readings of `holdsContactDetail` that matter (the agent package does not import kernel-contract). Each form is one that the shared rule holds (the file the list is read from is checked against the rule
+// in kernel-contract); a form the rule gains and this reading misses shows up here as a test to extend or to list as known.
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { phonePiecesIn, repeatsContactDigits } from '../src/member-vy/meeting-grounding.ts';
 
-// Forms the shared rule holds and the reading must take as a phone number. A piece of the number written in a line then drops.
-const HELD_AND_READ: Array<[string, string]> = [
-  ['Gọi 0912 345 678 ngay', '345'],
-  ['Gọi 0912.345.678', '345'],
-  ['Gọi 0912-345-678', '345'],
-  ['Gọi 0912345678', '345'],
-  ['Gọi +84 912 345 678', '345'],
-  ['Gọi 84.901.234.567', '234'],
-  ['Gọi 090​1234567', '234'],
-  ['Gọi 090‍123‌4567', '234'],
-  ['Gọi 090 123 4567', '234'],
-  ['Gọi 090 123 4567', '234'],
-  ['Gọi 090­1234567', '234'],
-  ['Gọi 090 123 4567', '234'],
-  ['Gọi ０９０１２３４５６７', '234'],
-  ['Gọi (090) 1234567', '234'],
-  ['Gọi (090) 123 4567', '234'],
-  ['Gọi (028) 3822 1234', '382'],
-  ['Gọi (+84) 901234567', '234'],
-  ['Gọi (84) 901 234 567', '234'],
-  ['Gọi [028] 38221234', '382'],
-  ['Gọi 0901–234–567', '234'],
-  ['Gọi 0901—234—567', '234'],
-  ['Gọi 0901.234.567', '234'],
-  ['Gọi +84.901.234.567', '234'],
-  ['Gọi 0912345678đ', '345'],
-  // Forms the review of #9151 named.
-  ['Gọi 0912/345/678', '345'],
-  ['Gọi 0912:345:678', '345'],
-  ['Gọi O9O1 234 567', '234'],
-];
+// Forms the shared rule holds and the reading must take as a phone number. A piece of the number written in a line then drops. The list is a file the kernel-contract tests read too
+// (`packages/kernel-contract/test/contact-detail-phone-forms.test.ts` checks that the shared rule holds each form), so a form that one side has and the other lacks shows up as a failing test there or here.
+const HELD_AND_READ = (JSON.parse(readFileSync(new URL('../../kernel-contract/test/fixtures/phone-forms.json', import.meta.url), 'utf8')) as Array<{ source: string; piece: string }>).map((form): [string, string] => [form.source, form.piece]);
 
 // What can follow a number in a sentence: a small figure after a comma, in brackets, after a slash or after a semicolon (the review of #9158: the joined reading made a run of twelve digits of "0901 234 567, 15").
 const AFTER = [', 15 phút nữa gọi lại', ' (12 bộ còn thiếu)', '/12', ';20 người dự'];
