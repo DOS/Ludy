@@ -124,8 +124,8 @@ const draft = (over: Partial<AdsCampaignDraftView> = {}): AdsCampaignDraftView =
   ...over,
 });
 
-const builder = (over: { draft?: AdsCampaignDraftView | null; canManage?: boolean; seed?: ReturnType<typeof formFromPost> | null; pages?: Array<{ id: string; name: string }> } = {}) => (
-  <CampaignBuilder slug="demo" account={account()} draft={over.draft === undefined ? draft() : over.draft} seed={over.seed ?? null} canManage={over.canManage ?? true} pages={over.pages ?? []} onSaved={() => undefined} onDiscarded={() => undefined} />
+const builder = (over: { account?: AdAccountView; draft?: AdsCampaignDraftView | null; canManage?: boolean; seed?: ReturnType<typeof formFromPost> | null; pages?: Array<{ id: string; name: string }> } = {}) => (
+  <CampaignBuilder slug="demo" account={over.account ?? account()} draft={over.draft === undefined ? draft() : over.draft} seed={over.seed ?? null} canManage={over.canManage ?? true} pages={over.pages ?? []} onSaved={() => undefined} onDiscarded={() => undefined} />
 );
 
 // Whether the button with this text is there, and off (its own `disabled` attribute: the class names carry the word too).
@@ -542,6 +542,67 @@ describe('asking the AI coworker for a draft', () => {
   it('keeps the newest few requests only', () => {
     const many = Array.from({ length: 8 }, (_, i) => request({ id: `r${i}`, state: 'none', code: 'EMPTY', requestedAt: `2026-11-0${i + 1}T00:00:00.000Z` }));
     expect((ask(many).match(/data-testid="campaign-request"/g) ?? []).length).toBe(5);
+  });
+});
+
+describe('multi-platform Campaign Builder and Ask UI (W6d, #9085)', () => {
+  it('hides the Facebook Page section on Google Ads, shows Google limits (30/90), filters objectives and omits CTA dropdown', () => {
+    const googleAcc = account({ provider: 'google_ads', name: 'Google Search Shop' });
+    const html = render(builder({ account: googleAcc, draft: null }));
+    expect(html).toContain('data-testid="campaign-platform-badge">Google Ads');
+    expect(html).not.toContain('Facebook Page');
+    expect(html).toContain('0 / 30 characters');
+    expect(html).toContain('0 / 90 characters');
+    expect(html).toContain('Google Ads accounts support the Traffic objective');
+    expect(html).toContain('Required for this ad account as the landing page.');
+    expect(html).toContain('data-testid="variant-0-cta-unused"');
+    expect(html).toMatch(/<option[^>]*value="traffic"/);
+    expect(html).not.toMatch(/<option[^>]*value="messenger"/);
+    expect(html).not.toMatch(/<option[^>]*value="engagement"/);
+
+    const viHtml = render(builder({ account: googleAcc, draft: null }), 'vi');
+    expect(viHtml).not.toContain('Trang Facebook');
+    expect(viHtml).toContain('0 / 30 ký tự');
+    expect(viHtml).toContain('0 / 90 ký tự');
+  });
+
+  it('adapts TikTok Ads builder: no Facebook Page picker, 100/100 limits, and web CTA choices only', () => {
+    const tiktokAcc = account({ provider: 'tiktok_ads', name: 'TikTok Shop' });
+    const html = render(builder({ account: tiktokAcc, draft: null }));
+    expect(html).toContain('data-testid="campaign-platform-badge">TikTok Ads');
+    expect(html).not.toContain('Facebook Page');
+    expect(html).toContain('0 / 100 characters');
+    expect(html).toMatch(/<option[^>]*value="shop_now"/);
+    expect(html).not.toMatch(/<option[^>]*value="send_message"/);
+    expect(html).not.toMatch(/<option[^>]*value="no_button"/);
+  });
+
+  it('adapts X Ads builder: no Facebook Page picker, Traffic+Engagement objectives, age bucket hint and combined 280 tweet counter', () => {
+    const xAcc = account({ provider: 'x_ads', name: 'X Brand Account' });
+    const html = render(builder({ account: xAcc, draft: draft({ plan: { ...draft().plan, objective: 'engagement', pageConnectionId: null } }) }));
+    expect(html).toContain('data-testid="campaign-platform-badge">X Ads');
+    expect(html).not.toContain('Facebook Page');
+    expect(html).toContain('data-testid="campaign-age-hint-x"');
+    expect(html).toContain('data-testid="variant-0-combined-count"');
+    expect(html).toContain(' / 280 characters');
+    expect(html).toMatch(/<option[^>]*value="traffic"/);
+    expect(html).toMatch(/<option[^>]*value="engagement"/);
+    expect(html).not.toMatch(/<option[^>]*value="messenger"/);
+  });
+
+  it('keeps Facebook Page picker on Meta Ads and filters CampaignAsk objectives by platform', () => {
+    const metaAcc = account({ provider: 'meta_ads', name: 'Meta Shop' });
+    const metaHtml = render(builder({ account: metaAcc, draft: null }));
+    expect(metaHtml).toContain('data-testid="campaign-platform-badge">Meta');
+    expect(metaHtml).toContain('The Facebook Page');
+
+    const askGoogle = render(
+      <CampaignAsk account={account({ provider: 'google_ads' })} brief="" onBrief={() => undefined} sourcePostId={null} requests={[]} onOpenDraft={() => undefined} />,
+    );
+    expect(askGoogle).toContain('data-testid="campaign-ask-platform">Google Ads');
+    expect(askGoogle).toMatch(/<option[^>]*value="traffic"/);
+    expect(askGoogle).not.toMatch(/<option[^>]*value="messenger"/);
+    expect(askGoogle).not.toMatch(/<option[^>]*value="engagement"/);
   });
 });
 

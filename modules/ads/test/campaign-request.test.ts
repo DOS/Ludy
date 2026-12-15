@@ -26,6 +26,15 @@ describe('defaultDailyBudget', () => {
     expect(defaultDailyBudget('VND', [], ['30'])).toBeNull();
     expect(defaultDailyBudget('VND', ['0'], [])).toBeNull();
   });
+
+  it('respects platform zero-decimal rules (IDR on TikTok, CLP on X) and Int64 micro ceiling (Google, X)', () => {
+    expect(defaultDailyBudget('IDR', ['10000.99'], [], 'tiktok_ads')).toBe('10000');
+    expect(defaultDailyBudget('CLP', ['5000.75'], [], 'x_ads')).toBe('5000');
+    expect(defaultDailyBudget('USD', ['99999999999999'], [], 'google_ads')).toBe('9223372036854.77');
+    expect(defaultDailyBudget('VND', ['99999999999999'], [], 'google_ads')).toBe('9223372036854');
+    expect(defaultDailyBudget('USD', ['99999999999999'], [], 'x_ads')).toBe('9223372036854.77');
+    expect(defaultDailyBudget('USD', ['99999999999999'], [], 'tiktok_ads')).toBe('9999999999999.99');
+  });
 });
 
 describe('assembleDraft', () => {

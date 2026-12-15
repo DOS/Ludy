@@ -1758,6 +1758,7 @@ export const KERNEL_ERROR_CODES = [
   // Asking the AI coworker for a campaign draft (W1b, #2295).
   'ADS_DRAFT_REQUEST_NOT_FOUND',
   'ADS_DRAFT_REQUEST_OPEN',
+  'ADS_OBJECTIVE_UNSUPPORTED',
   // The chart of accounts and vendor defaults (#319).
   'ACCOUNT_CODE_TAKEN',
   'ACCOUNT_HAS_SUB_ACCOUNTS',
