@@ -14,8 +14,7 @@ import {
   TT58_NOT_ACTIVE_REASON,
   type Tt58StatementsView,
 } from '@ludy/kernel-contract';
-import { Runtime } from '@ludy/kernel-runtime';
-import { ORPCError } from '@orpc/server';
+import { DomainError, Runtime } from '@ludy/kernel-runtime';
 import { TT58_DRAFT_WATERMARK, financeCommands, financeQueries } from '@ludy/mod-finance';
 import { TEST_MANIFESTS } from './manifests.ts';
 
@@ -133,10 +132,10 @@ suite('Circular 58/2026 B01-DNSN & B02-DNSN statements (#8906)', () => {
   async function expectCode(promise: Promise<unknown>, code: string) {
     try {
       await promise;
-      expect.unreachable(`expected ORPCError ${code}`);
+      expect.unreachable(`expected DomainError ${code}`);
     } catch (err) {
-      expect(err).toBeInstanceOf(ORPCError);
-      expect((err as ORPCError).code).toBe(code);
+      expect(err).toBeInstanceOf(DomainError);
+      expect((err as DomainError).code).toBe(code);
     }
   }
 
