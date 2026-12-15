@@ -198,12 +198,12 @@ describe('privacy page', () => {
     });
   });
 
-  it('covers the extension and MCP/OAuth 2.1 disclosure: scopes, exclusions, external AI transfer, revoke, limits, audit', () => {
-    expect(privacyVi.sections.map((section) => section.id)).toEqual(['summary', 'extension', 'storage', 'readers', 'transcription', 'retention', 'rights', 'cloud', 'mcp', 'changes']);
+  it('covers the extension, MCP/OAuth 2.1, and optional GA4 website analytics disclosure', () => {
+    expect(privacyVi.sections.map((section) => section.id)).toEqual(['summary', 'extension', 'storage', 'readers', 'transcription', 'retention', 'rights', 'cloud', 'mcp', 'website-analytics', 'changes']);
     const vietnamese = textOf(privacyVi);
     const english = textOf(privacyEn);
-    for (const must of ['app.ludy.vn', '30 ngày', '7 ngày', '12 tháng', '90 ngày', 'Ghi cả video', 'thiết bị đã kết nối', 'không bán dữ liệu', 'không theo dõi', 'ludy.read', 'Anthropic', 'OpenAI', '2.000 dòng', '89 ngày', 'Bảng lương', 'tài khoản ngân hàng', 'ghi chú riêng']) expect(vietnamese.toLowerCase(), must).toContain(must.toLowerCase());
-    for (const must of ['app.ludy.vn', '30 days', '7 days', '12 months', '90 days', 'Record video too', 'connected devices', 'does not sell data', 'track you', 'ludy.read', 'Anthropic', 'OpenAI', '2,000 rows', '89 days', 'Salaries', 'bank account records', 'member-private notes']) expect(english.toLowerCase(), must).toContain(must.toLowerCase());
+    for (const must of ['app.ludy.vn', '30 ngày', '7 ngày', '12 tháng', '90 ngày', 'Ghi cả video', 'thiết bị đã kết nối', 'không bán dữ liệu', 'không theo dõi', 'ludy.read', 'Anthropic', 'OpenAI', '2.000 dòng', '89 ngày', 'Bảng lương', 'tài khoản ngân hàng', 'ghi chú riêng', 'Google Analytics 4', 'ludy.vn', 'ludy.so', 'docker compose up', 'NEXT_PUBLIC_GA_MEASUREMENT_ID']) expect(vietnamese.toLowerCase(), must).toContain(must.toLowerCase());
+    for (const must of ['app.ludy.vn', '30 days', '7 days', '12 months', '90 days', 'Record video too', 'connected devices', 'does not sell data', 'track you', 'ludy.read', 'Anthropic', 'OpenAI', '2,000 rows', '89 days', 'Salaries', 'bank account records', 'member-private notes', 'Google Analytics 4', 'ludy.vn', 'ludy.so', 'docker compose up', 'NEXT_PUBLIC_GA_MEASUREMENT_ID']) expect(english.toLowerCase(), must).toContain(must.toLowerCase());
   });
 
   it('shows the version and the day, and says the policy is under review, in both languages', () => {
