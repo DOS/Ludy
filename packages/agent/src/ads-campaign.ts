@@ -132,7 +132,7 @@ export interface CampaignDraftRequest {
   // The org's name: style only.
   orgName?: string | null;
   // The ad account's provider (optional; defaults to Meta / Sandbox rules for legacy callers).
-  provider?: string | null;
+  provider?: string | null | undefined;
 }
 
 const zTargeting = z.object({

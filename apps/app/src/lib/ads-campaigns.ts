@@ -123,8 +123,8 @@ export function emptyForm(objective?: AdsObjective, provider?: string | null): C
   };
 }
 
-export function planToForm(plan: AdsCampaignPlanDraft): CampaignForm {
-  const base = emptyForm(plan.objective);
+export function planToForm(plan: AdsCampaignPlanDraft, provider?: string | null): CampaignForm {
+  const base = emptyForm(plan.objective, provider);
   const targeting = plan.targeting ?? null;
   const variants = plan.variants ?? [];
   return {
@@ -205,7 +205,13 @@ export function formToPlan(form: CampaignForm, provider?: string | null): AdsCam
     locations.length > 0 && validAge(form.ageMin) && validAge(form.ageMax)
       ? { locations, ageMin: Number(form.ageMin), ageMax: Number(form.ageMax), gender: form.gender, interests: parseInterests(form.interests) }
       : null;
-  const variants: AdsAdVariant[] = form.variants.filter((v) => !isBlankVariant(v)).map((v) => ({ headline: v.headline.trim(), primaryText: v.primaryText.trim(), callToAction: v.callToAction }));
+  const variants: AdsAdVariant[] = form.variants
+    .filter((v) => !isBlankVariant(v))
+    .map((v) => ({
+      headline: v.headline.trim(),
+      primaryText: v.primaryText.trim(),
+      callToAction: !rules.supportsCallToAction && !rules.callsToAction.includes(v.callToAction) ? defaultCallToAction(form.objective, provider) : v.callToAction,
+    }));
   return {
     name: form.name.trim(),
     objective: form.objective,
@@ -223,7 +229,7 @@ export function formToPlan(form: CampaignForm, provider?: string | null): AdsCam
 }
 
 // What a plan holds once it has been through the form: the form edits this, so a draft is dirty when its form's plan is not this one.
-const settled = (plan: AdsCampaignPlanDraft, provider?: string | null): string => JSON.stringify(formToPlan(planToForm(plan), provider));
+const settled = (plan: AdsCampaignPlanDraft, provider?: string | null): string => JSON.stringify(formToPlan(planToForm(plan, provider), provider));
 export const isDirty = (form: CampaignForm, plan: AdsCampaignPlanDraft, provider?: string | null): boolean => JSON.stringify(formToPlan(form, provider)) !== settled(plan, provider);
 
 // The fields the AI coworker drafted that the form still has as drafted: one edited since is no longer the AI's, the way the server counts it. A field the
@@ -233,7 +239,7 @@ export type AiField = (typeof AI_FIELDS)[number];
 const filled = (value: unknown): boolean => value !== null && value !== undefined && !(Array.isArray(value) && value.length === 0);
 export function draftedFields(form: CampaignForm, draft: { plan: AdsCampaignPlanDraft; aiFields: readonly string[] }, provider?: string | null): AiField[] {
   const now = formToPlan(form, provider);
-  const then = formToPlan(planToForm(draft.plan), provider);
+  const then = formToPlan(planToForm(draft.plan, provider), provider);
   return AI_FIELDS.filter((field) => draft.aiFields.includes(field) && filled(then[field]) && JSON.stringify(now[field] ?? null) === JSON.stringify(then[field] ?? null));
 }
 

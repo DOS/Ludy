@@ -137,7 +137,7 @@ export function CampaignBuilder({
   const f = useFormat();
   const headingId = useId();
   const rules = adProviderCampaignRules(account.provider);
-  const [form, setForm] = useState<CampaignForm>(() => (draft ? planToForm(draft.plan) : (seed ?? emptyForm(undefined, account.provider))));
+  const [form, setForm] = useState<CampaignForm>(() => (draft ? planToForm(draft.plan, account.provider) : (seed ?? emptyForm(undefined, account.provider))));
   const [loaded, setLoaded] = useState<Loaded | null>(() => (draft ? loadedOf(draft) : null));
   const [attempted, setAttempted] = useState(false);
   const saveAttempt = useRef<KeyHolder | null>(null);
@@ -155,7 +155,7 @@ export function CampaignBuilder({
   const dirty = loaded === null || isDirty(form, loaded.plan, account.provider);
   useEffect(() => {
     if (draft && loaded && draft.revision !== loaded.revision && !isDirty(form, loaded.plan, account.provider)) {
-      setForm(planToForm(draft.plan));
+      setForm(planToForm(draft.plan, account.provider));
       setLoaded(loadedOf(draft));
     }
   }, [draft, loaded, form, account.provider]);
@@ -171,7 +171,7 @@ export function CampaignBuilder({
         saveAttempt.current = null;
         // What was saved is what is read back, at once, so the form, the findings and the page's own copy agree before the lists are asked again.
         queryClient.setQueryData(orpc.ads.campaignDraft.queryOptions({ input: { draftId: saved.id } }).queryKey, saved);
-        setForm(planToForm(saved.plan));
+        setForm(planToForm(saved.plan, account.provider));
         setLoaded(loadedOf(saved));
         await refreshCampaigns();
         toast(t('campaigns.saved'));
@@ -289,7 +289,7 @@ export function CampaignBuilder({
             variant="outline"
             className={cn('mt-2', TOUCH_BUTTON)}
             onClick={() => {
-              setForm(planToForm(draft.plan));
+              setForm(planToForm(draft.plan, account.provider));
               setLoaded(loadedOf(draft));
             }}
           >

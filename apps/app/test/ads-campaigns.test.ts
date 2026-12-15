@@ -457,6 +457,8 @@ describe('multi-platform campaign builder helpers and copy (W6d, #9085)', () => 
     expect(defaultCallToAction('traffic', 'x_ads')).toBe('no_button');
     expect(defaultCallToAction('traffic', 'tiktok_ads')).toBe('learn_more');
     expect(emptyForm(undefined, 'google_ads').variants[0]?.callToAction).toBe('no_button');
+    expect(planToForm({ ...plan(), variants: [] }, 'google_ads').variants[0]?.callToAction).toBe('no_button');
+    expect(planToForm({ ...plan(), variants: [] }, 'x_ads').variants[0]?.callToAction).toBe('no_button');
 
     // Non-Meta formToPlan clears any leftover pageConnectionId and keeps linkUrl even if objective changed.
     const raw = { ...planToForm(plan({ pageConnectionId: ID })), linkUrl: 'https://example.com/offer' };

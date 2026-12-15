@@ -67,7 +67,7 @@ export interface AiPlan {
   linkUrl: string | null;
   variants: NonNullable<AdsCampaignPlanDraft['variants']>;
 }
-export function assembleDraft(source: Pick<AdsCampaignDraftSource, 'objective' | 'sourcePostId' | 'currency' | 'today' | 'dailyCaps' | 'monthlyCaps'> & { provider?: string | null }, ai: AiPlan): { plan: AdsCampaignPlanDraft; aiFields: string[] } {
+export function assembleDraft(source: Pick<AdsCampaignDraftSource, 'objective' | 'sourcePostId' | 'currency' | 'today' | 'dailyCaps' | 'monthlyCaps'> & { provider?: string | null | undefined }, ai: AiPlan): { plan: AdsCampaignPlanDraft; aiFields: string[] } {
   const startOn = addDays(source.today, 1);
   const endOn = addDays(startOn, Math.max(1, Math.min(90, ai.durationDays)) - 1);
   const dailyBudget = defaultDailyBudget(source.currency, source.dailyCaps, source.monthlyCaps, source.provider);

@@ -155,7 +155,7 @@ export async function contextBase(ctx: Db, accountId: string): Promise<ContextBa
   return { writeEnabled: setting?.write_enabled ?? false, launchesBlocked: setting?.launches_blocked ?? false, caps: [...latest.values()] };
 }
 
-export async function planContext(ctx: Db, account: { id: string; provider?: string | null; currency: string | null; timeZone: string | null; writeEnabled: boolean }, pageConnectionId: string | null | undefined, now: Date, known?: ContextBase): Promise<PlanContext> {
+export async function planContext(ctx: Db, account: { id: string; provider?: string | null | undefined; currency: string | null; timeZone: string | null; writeEnabled: boolean }, pageConnectionId: string | null | undefined, now: Date, known?: ContextBase): Promise<PlanContext> {
   const base = known ?? (await contextBase(ctx, account.id));
   let pageOk: boolean | null = null;
   if (adProviderRequiresFacebookPage(account.provider) && pageConnectionId) {
