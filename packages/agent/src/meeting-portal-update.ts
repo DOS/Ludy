@@ -82,30 +82,39 @@ export function meetingPortalUpdateDraftInstructions(language: 'vi' | 'en', nonc
   ].join(' ');
 }
 
+// The summary as the prompt reads it, before the block escaping: line ends as LF, trimmed, cut at SUMMARY_PROMPT_CHARS.
+const promptSummary = (summary: string): string => summary.replace(/\r\n?/g, '\n').trim().slice(0, SUMMARY_PROMPT_CHARS);
+
+/**
+ * The texts of the minutes EXACTLY as the draft prompt gives them to the model, each cleaned and cut as the prompt does it (a control or format character is deleted, a fence run is broken up, `<` and `>` are
+ * escaped), in the order the prompt gives them: the summary, then the decisions, then the action items (the title and its `target_date` suffix). The decisions and the items are the ones the prompt reads (the first
+ * MEETING_PORTAL_DRAFT_DECISIONS_MAX and MEETING_PORTAL_DRAFT_ITEMS_MAX), aligned with them; a blank one is ''. The prompt is built from these, and a caller that judges what is sent (a contact detail split over
+ * neighbouring lines, #9110) judges these: the two cannot drift. Pure.
+ */
+export function meetingPortalUpdateSentTexts(facts: Pick<MeetingPortalUpdateDraftFacts, 'summary' | 'decisions' | 'items'>): { summary: string; decisions: string[]; items: string[] } {
+  return {
+    summary: sanitizeUntrustedBlock(promptSummary(facts.summary)),
+    decisions: facts.decisions.slice(0, MEETING_PORTAL_DRAFT_DECISIONS_MAX).map((d) => {
+      const text = plainLine(d, DECISION_PROMPT_CHARS);
+      return text === '' ? '' : sanitizeUntrustedBlock(text);
+    }),
+    items: facts.items.slice(0, MEETING_PORTAL_DRAFT_ITEMS_MAX).map((item) => {
+      const title = plainLine(item.title, ITEM_PROMPT_CHARS);
+      if (!title) return '';
+      const due = item.whenDate ? ` (target_date=${sanitizeUntrustedBlock(plainLine(item.whenDate, 20))})` : '';
+      return `${sanitizeUntrustedBlock(title)}${due}`;
+    }),
+  };
+}
+
 export function meetingPortalUpdateDraftPrompt(
   facts: MeetingPortalUpdateDraftFacts,
   nonce: string = randomBytes(6).toString('hex'),
 ): { nonce: string; prompt: string } {
-  const decisions = facts.decisions
-    .slice(0, MEETING_PORTAL_DRAFT_DECISIONS_MAX)
-    .map((d) => plainLine(d, DECISION_PROMPT_CHARS))
-    .filter(Boolean)
-    .map((d) => `- ${sanitizeUntrustedBlock(d)}`);
-
-  const items = facts.items
-    .slice(0, MEETING_PORTAL_DRAFT_ITEMS_MAX)
-    .map((item) => {
-      const title = plainLine(item.title, ITEM_PROMPT_CHARS);
-      if (!title) return '';
-      const due = item.whenDate ? ` (target_date=${sanitizeUntrustedBlock(plainLine(item.whenDate, 20))})` : '';
-      return `- ${sanitizeUntrustedBlock(title)}${due}`;
-    })
-    .filter(Boolean);
-
-  const summary = facts.summary
-    .replace(/\r\n?/g, '\n')
-    .trim()
-    .slice(0, SUMMARY_PROMPT_CHARS);
+  const sent = meetingPortalUpdateSentTexts(facts);
+  const decisions = sent.decisions.filter(Boolean).map((d) => `- ${d}`);
+  const items = sent.items.filter(Boolean).map((i) => `- ${i}`);
+  const summary = promptSummary(facts.summary);
 
   const wrap = (tag: string, content: string) => `<${tag}-${nonce}>\n${content}\n</${tag}-${nonce}>`;
   const inner = [
@@ -113,7 +122,7 @@ export function meetingPortalUpdateDraftPrompt(
     wrap('project', sanitizeUntrustedBlock(plainLine(facts.projectName, TITLE_PROMPT_CHARS))),
     wrap('portal', sanitizeUntrustedBlock(plainLine(facts.portalLabel, TITLE_PROMPT_CHARS))),
     wrap('meeting', sanitizeUntrustedBlock(plainLine(facts.meetingTitle, TITLE_PROMPT_CHARS) || '(untitled)')),
-    summary ? wrap('summary', sanitizeUntrustedBlock(summary)) : wrap('summary', '(none)'),
+    summary ? wrap('summary', sent.summary) : wrap('summary', '(none)'),
     decisions.length > 0 ? wrap('decisions', decisions.join('\n')) : wrap('decisions', '(none)'),
     items.length > 0 ? wrap('items', items.join('\n')) : wrap('items', '(none)'),
   ].join('\n\n');

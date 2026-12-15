@@ -12,13 +12,14 @@ import {
   DEAL_MINUTES_LINE_CHARS,
   DEAL_MINUTES_MEETINGS_MAX,
   DEAL_MINUTES_SUMMARY_CHARS,
+  heldInSentSequence,
   zDealMinutes,
   zDealMinutesInput,
   type DealMinutes,
 } from '@ludy/kernel-contract';
 import { sql } from 'kysely';
 import { defineQuery } from '@ludy/kernel-runtime';
-import { heldInSentSequence, minuteFactsHeldBack, type MinuteFact } from './minute-facts.ts';
+import { minuteFactsHeldBack, type MinuteFact } from './minute-facts.ts';
 import { vnDay } from './retention.ts';
 import { ROLES, userOf } from './transcript.ts';
 

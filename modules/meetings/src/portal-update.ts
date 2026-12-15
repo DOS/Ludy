@@ -10,6 +10,7 @@ import {
   MEETING_PORTAL_UPDATE_LINKS_MAX,
   MEETING_PORTAL_UPDATE_PROJECTS_MAX,
   buildDeterministicPortalUpdateDraft,
+  heldInSentSequence,
   plainLine,
   zMeetingPortalUpdateSource,
   zMeetingPortalUpdateSourceInput,
@@ -19,7 +20,7 @@ import {
   type ProjectPortalLinkListResult,
 } from '@ludy/kernel-contract';
 import { DomainError, defineQuery } from '@ludy/kernel-runtime';
-import { heldInSentSequence, minuteFactsHeldBack, type MinuteFact } from './minute-facts.ts';
+import { minuteFactsHeldBack, type MinuteFact } from './minute-facts.ts';
 import { vnDay } from './retention.ts';
 import { ROLES, openMeeting, userOf } from './transcript.ts';
 
@@ -28,8 +29,9 @@ const SILENT_PROJECT_ERRORS = new Set(['PROJECT_NOT_FOUND', 'FORBIDDEN', 'MODULE
 
 type PortalItem = { id: string; title: string; whenDate: string | null };
 
-// What the draft prompt reads of the minutes (packages/agent meeting-portal-update.ts: SUMMARY_PROMPT_CHARS, DECISION_PROMPT_CHARS, ITEM_PROMPT_CHARS and the `target_date` suffix of an item): the guard judges the text in
-// the form it is sent, and a cut can end right after a domain or between the halves of a number. Keep these equal to the prompt's.
+// An approximation of what the draft prompt reads of the minutes (the cut lengths of packages/agent meeting-portal-update.ts; its cleaning differs: the prompt DELETES a control or format character). It serves the code side
+// (the draft and the card). What the MODEL is given is judged in apps/kernel/src/meeting-portal-update-ai.ts (`guardPortalDraftFacts`), on the texts the agent's own prompt builder produces
+// (`meetingPortalUpdateSentTexts`), so the two cannot drift.
 const PROMPT_SUMMARY_CHARS = 2400;
 const PROMPT_DECISION_CHARS = 300;
 const PROMPT_ITEM_CHARS = 260;

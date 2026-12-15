@@ -14,6 +14,7 @@ import {
   chatRecapLines,
   factFlat,
   factsHeldBack,
+  heldInSentSequence,
   zChatRecapFacts,
   zChatRecapStarted,
   zChatRecapStatus,
@@ -23,7 +24,6 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { vyReason } from './ask.ts';
-import { heldInSentSequence } from './minute-facts.ts';
 import { ROLES, openMeeting, userOf } from './transcript.ts';
 
 const CHAT_RECAP_FEATURE = 'meetings.chat_recap';

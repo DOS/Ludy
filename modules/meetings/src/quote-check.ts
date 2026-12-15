@@ -13,6 +13,7 @@ import {
   QUOTE_CHECK_LINE_CHARS_MAX,
   QUOTE_CHECK_MEETINGS_MAX,
   QUOTE_CHECK_OUTPUT_TOKENS,
+  heldInSentSequence,
   zQuoteCheckFacts,
   zQuoteCheckInput,
   zQuoteCheckStarted,
@@ -26,7 +27,7 @@ import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { vyReason } from './ask.ts';
 import { vnDay } from './retention.ts';
-import { heldInSentSequence, minuteFactsHeldBack, type MinuteFact } from './minute-facts.ts';
+import { minuteFactsHeldBack, type MinuteFact } from './minute-facts.ts';
 import { isSummaryEnabled } from './summary-run.ts';
 import { userOf } from './transcript.ts';
 
