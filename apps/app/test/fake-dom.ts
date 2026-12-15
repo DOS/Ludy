@@ -475,6 +475,18 @@ export class FakeDomNode {
   }
 }
 
+/**
+ * Sets the scheduler of TanStack Query's notification batch: a microtask while the scoped DOM exists, the library's own setTimeout(0) otherwise (#8937). A test that mocks '@tanstack/react-query' with a factory
+ * of its own, with no notifyManager in it, makes vitest throw on the access: such a test has no real notifier to schedule, so there is nothing to set.
+ */
+function setQueryScheduler(scoped: boolean): void {
+  try {
+    notifyManager.setScheduler(scoped ? queueMicrotask : defaultScheduler);
+  } catch {
+    // The module is mocked without a notifyManager.
+  }
+}
+
 export function createScopedDomHarness(onTeardown?: () => void) {
   const savedGlobals = new Map<string, { had: boolean; value: unknown }>();
   let mountedRoot: Root | null = null;
@@ -491,7 +503,7 @@ export function createScopedDomHarness(onTeardown?: () => void) {
     // TanStack Query batches subscriber notifications in a setTimeout(0). One queued by the last settle of a test fires after the scoped DOM is gone, and react-dom's dev build reads window.event
     // there: "window is not defined" as an unhandled error that fails the unit shard with every test passing (#8937). Run the batch in a microtask instead: it is done before the next macrotask, so
     // before the act() that awaits one returns. The default scheduler is put back when the DOM is torn down.
-    notifyManager.setScheduler(queueMicrotask);
+    setQueryScheduler(true);
     setGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     const winListeners = new Map<string, Set<{ fn: (e: unknown) => void; capture: boolean }>>();
     setGlobal(
@@ -610,7 +622,7 @@ export function createScopedDomHarness(onTeardown?: () => void) {
         else delete (globalThis as Record<string, unknown>)[key];
       }
       savedGlobals.clear();
-      notifyManager.setScheduler(defaultScheduler);
+      setQueryScheduler(false);
       onTeardown?.();
     }
   };
