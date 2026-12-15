@@ -8,6 +8,8 @@ import {
   fiscalYearMonths,
   onOrAfterWorkingDay,
   taxDues,
+  type MicroEnterpriseCitMethod,
+  type MicroEnterpriseVatMethod,
   type TaxObligation,
   type YearEnd,
   type YearEndItem,
@@ -90,6 +92,12 @@ export interface YearEndReads {
   householdReturn: { required: boolean; prepared: boolean };
   // The entity has an e-invoice connection, and a series whose symbol carries the next year.
   einvoice: { connected: boolean; nextYearSeries: boolean };
+  // Active Circular 58/2026 micro-enterprise profile for the fiscal year (#8907, TT58-3); omitted otherwise.
+  tt58?: {
+    group: 1 | 2 | 3 | 4;
+    vatMethod: MicroEnterpriseVatMethod;
+    citMethod: MicroEnterpriseCitMethod;
+  };
 }
 
 const item = (key: YearEndKey, state: YearEndItem['state'], waiting: boolean, count: number, due: string | null = null): YearEndItem => ({ key, state, waiting, count, due });
@@ -148,6 +156,17 @@ export function buildYearEnd(legalEntityId: string, year: number, today: string,
   if (!reads.household) {
     for (const key of ['statements', 'cit', 'pit'] as const) {
       const obligation = RETURN_OBLIGATION[key];
+      if (key === 'statements' && reads.tt58?.citMethod === 'percentage') {
+        // Circular 58/2026 micro-enterprises paying CIT as a % of revenue are exempt from B01-DNSN/B02-DNSN.
+        rows.statements = na('statements');
+        continue;
+      }
+      if (key === 'statements' && reads.tt58?.citMethod === 'income') {
+        // Circular 58/2026 cit_method = 'income' micro-enterprises file B01-DNSN & B02-DNSN within 90 days of FY end.
+        const when = returnDue(obligation, year, reads.tax.fiscalYearEndMonth);
+        rows.statements = one('statements', reads.tax.marked.has(obligation), when === null ? !over : today <= when.periodEnd, when?.due ?? null);
+        continue;
+      }
       if (!reads.tax.obligations.includes(obligation)) continue;
       const when = returnDue(obligation, year, reads.tax.fiscalYearEndMonth);
       // A return cannot be filed before its period has ended.
@@ -156,7 +175,25 @@ export function buildYearEnd(legalEntityId: string, year: number, today: string,
   } else if (reads.householdReturn.required) {
     rows.household_return = one('household_return', reads.householdReturn.prepared, !over, householdFourthQuarterDue(year));
   }
-  return { year, legalEntityId, over, items: YEAR_END_ITEMS.map((key) => rows[key]) };
+  return {
+    year,
+    legalEntityId,
+    over,
+    items: YEAR_END_ITEMS.map((key) => rows[key]),
+    ...(reads.tt58
+      ? {
+          tt58: {
+            group: reads.tt58.group,
+            vatMethod: reads.tt58.vatMethod,
+            citMethod: reads.tt58.citMethod,
+            statementsExempt: reads.tt58.citMethod === 'percentage',
+            statementsForms: reads.tt58.citMethod === 'income' ? (['B01-DNSN', 'B02-DNSN'] as const).slice() : [],
+            statementsDueDays: reads.tt58.citMethod === 'income' ? (90 as const) : null,
+            draftPreview: true as const,
+          },
+        }
+      : {}),
+  };
 }
 
 /** The keys of the open items that are not waiting (the ones a person can do now), in the fixed order. */

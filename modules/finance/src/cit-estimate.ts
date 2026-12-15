@@ -28,10 +28,17 @@ import { resolveLegalEntity } from './legal-entity.ts';
 import { readFiscalYearEndMonth } from './fiscal-year.ts';
 import { databaseToday } from './period-lock.ts';
 import { balances, type BalanceRow } from './statements.ts';
+import { readTt58ProfileView } from './tt58-profile.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 
 export const citNotForCompany = () => new DomainError('CIT_NOT_FOR_COMPANY', 422, 'Hộ kinh doanh không nộp thuế thu nhập doanh nghiệp; bảng ước tính này chỉ dành cho công ty');
+export const citTt58PercentageMethod = () =>
+  new DomainError(
+    'CIT_TT58_PERCENTAGE_METHOD',
+    422,
+    'Doanh nghiệp siêu nhỏ theo Thông tư 58 đang nộp thuế TNDN theo tỷ lệ % doanh thu; bảng ước tính thuế TNDN theo lợi nhuận không áp dụng',
+  );
 export const citYearUnsupported = () => new DomainError('CIT_YEAR_UNSUPPORTED', 422, `Bảng thuế suất bắt đầu từ kỳ tính thuế năm ${CIT_RATE_FIRST_YEAR}; hãy chọn một quý từ năm đó`);
 export const citQuarterNotStarted = () => new DomainError('CIT_QUARTER_NOT_STARTED', 422, 'Quý này chưa bắt đầu; hãy chọn quý hiện tại hoặc một quý đã qua');
 
@@ -155,6 +162,12 @@ export async function financeCitEstimate(ctx: QueryContext, input: { quarter: st
   if (year < CIT_RATE_FIRST_YEAR) throw citYearUnsupported();
   const today = asOf ?? (await databaseToday(ctx.trx));
   if (today < period.from) throw citQuarterNotStarted();
+  if (year >= 2026) {
+    const tt58Profile = await readTt58ProfileView(ctx, entity, { date: period.from, today });
+    if (tt58Profile.eligible && tt58Profile.active?.enabled === true && tt58Profile.active.citMethod === 'percentage') {
+      throw citTt58PercentageMethod();
+    }
+  }
   const quarterEnded = period.to < today;
   const to = quarterEnded ? period.to : today;
   const yearStart = `${year}-01-01`;

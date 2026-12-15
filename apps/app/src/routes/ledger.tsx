@@ -15,6 +15,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/ta
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { PartyBalanceConfirmationDialog } from '../components/party-balance-confirmation-dialog.tsx';
 import { PeriodLockPanel } from '../components/period-lock.tsx';
+import { Tt58BooksPanel } from '../components/tt58-books-panel.tsx';
 import { Tt58StatementsPanel } from '../components/tt58-statements-panel.tsx';
 import { YearArchivePanel } from '../components/year-archive.tsx';
 import { DataTable, Empty, ErrorText, LoadError, Notice, PageCanvas, PageHeader, TableSkeleton, TOTAL_RULE } from '../components/ui.tsx';
@@ -685,7 +686,12 @@ function Statements({ period }: { period: string }) {
   const [compare, setCompare] = useState<StatementCompare>('last_year');
   if (checkTt58 && tt58Query.isPending) return <TableSkeleton columns={4} />;
   if (tt58Active && tt58Query.data) {
-    return <Tt58StatementsPanel data={tt58Query.data} legalEntityId={entity.legalEntityId} />;
+    return (
+      <div className="space-y-8">
+        <Tt58StatementsPanel data={tt58Query.data} legalEntityId={entity.legalEntityId} />
+        <Tt58BooksPanel year={statementYear} period={period} legalEntityId={entity.legalEntityId} />
+      </div>
+    );
   }
   if (query.isPending) return <TableSkeleton columns={4} />;
   if (query.error) return <LoadError error={query.error} refetch={query.refetch} isFetching={query.isFetching} />;
