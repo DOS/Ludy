@@ -1,11 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it } from 'vitest';
 import {
+  AGENDA_PREP_LINE_MAX,
   AGENDA_UPCOMING_DAYS,
   MEETING_PLATFORMS,
   joinServiceFromUrl,
   safeJoinUrl,
+  scrubContactDetails,
   zAgendaListInput,
+  zAgendaNextEvent,
+  zAgendaPrep,
+  zAgendaPrepInput,
   zMeetingPlatform,
   zMeetingSummary,
 } from '../src/index.ts';
@@ -89,5 +94,66 @@ describe('meeting-agenda contracts (#4477)', () => {
     expect(zMeetingSummary.safeParse(base).success).toBe(true);
     expect(zMeetingSummary.safeParse({ ...base, platform: null, hasTranscript: false }).success).toBe(true);
     expect(zMeetingSummary.safeParse({ ...base, platform: 'webex' }).success).toBe(false);
+  });
+
+  it('validates zAgendaNextEvent optional id, zAgendaPrepInput strictness, and zAgendaPrep bounds (#8914)', () => {
+    const id = '11111111-1111-4111-8111-111111111111';
+    const prevId = '22222222-2222-4222-8222-222222222222';
+    const baseEvent = {
+      title: 'Họp tuần',
+      startsAt: '2026-12-15T03:00:00.000Z',
+      endsAt: '2026-12-15T03:30:00.000Z',
+      joinHost: 'meet.google.com',
+    };
+    expect(zAgendaNextEvent.safeParse(baseEvent).success).toBe(true);
+    expect(zAgendaNextEvent.safeParse({ ...baseEvent, id }).success).toBe(true);
+    expect(zAgendaNextEvent.safeParse({ ...baseEvent, id: 'not-a-uuid' }).success).toBe(false);
+
+    expect(zAgendaPrepInput.safeParse({}).success).toBe(true);
+    expect(zAgendaPrepInput.safeParse({ agendaId: id }).success).toBe(false);
+
+    const validPrep = {
+      enabled: true,
+      items: [
+        {
+          agendaId: id,
+          previousMeetingId: prevId,
+          previousMeetingTitle: 'Họp tuần trước',
+          previousMeetingDate: '2026-12-08T03:00:00.000Z',
+          decisions: ['Chốt báo giá'],
+          openActions: [{ title: 'Gửi hợp đồng', dueDate: '2026-12-20' }],
+        },
+      ],
+    };
+    expect(zAgendaPrep.safeParse(validPrep).success).toBe(true);
+    expect(zAgendaPrep.safeParse({ ...validPrep, items: [{ ...validPrep.items[0], decisions: ['1', '2', '3', '4'] }] }).success).toBe(false);
+    expect(
+      zAgendaPrep.safeParse({
+        ...validPrep,
+        items: [{ ...validPrep.items[0], openActions: [{ title: '1', dueDate: null }, { title: '2', dueDate: null }, { title: '3', dueDate: null }, { title: '4', dueDate: null }] }],
+      }).success,
+    ).toBe(false);
+    expect(zAgendaPrep.safeParse({ ...validPrep, items: [{ ...validPrep.items[0], extra: 'nope' }] }).success).toBe(false);
+  });
+
+  it('scrubs emails, phone numbers, URLs, domains, and invisible/bidi/control/tag chars while preserving dates (#8914)', () => {
+    expect(
+      scrubContactDetails(
+        'Gọi khách +84 912-345-678 hoặc (028) 3812.3456 mail an@example.com tại https://corp.vn/a và www.example.com trước 2026-12-20',
+        AGENDA_PREP_LINE_MAX,
+      ),
+    ).toBe('Gọi khách hoặc mail tại và trước 2026-12-20');
+
+    expect(scrubContactDetails('Xem meet.google.com/abc-defg-hij và acme.vn trước 15/12/2026', AGENDA_PREP_LINE_MAX)).toBe(
+      'Xem và trước 15/12/2026',
+    );
+    expect(scrubContactDetails('Số nóng 123-4567 hoặc 0912345678 cần ẩn', AGENDA_PREP_LINE_MAX)).toBe('Số nóng hoặc cần ẩn');
+    expect(scrubContactDetails('Chốt \u200B\u202E\u0007\u{E0041}hợp đồng\t\nmới', AGENDA_PREP_LINE_MAX)).toBe('Chốt hợp đồng mới');
+    expect(scrubContactDetails('only@example.com', AGENDA_PREP_LINE_MAX)).toBe('');
+    expect(scrubContactDetails('+84 912 345 678', AGENDA_PREP_LINE_MAX)).toBe('');
+
+    // Truncates cleanly by Unicode code points without splitting surrogate pairs.
+    const longEmoji = '😀'.repeat(160);
+    expect(Array.from(scrubContactDetails(longEmoji, AGENDA_PREP_LINE_MAX))).toHaveLength(AGENDA_PREP_LINE_MAX);
   });
 });

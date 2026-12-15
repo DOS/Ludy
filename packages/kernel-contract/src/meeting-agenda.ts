@@ -14,6 +14,10 @@ export const AGENDA_REPLACE_MAX = 300;
 // What the extension's "Sắp họp" card may read (B2, #3166): at most this many events, starting within this many minutes (or running now).
 export const AGENDA_NEXT_MAX = 5;
 export const AGENDA_NEXT_MINUTES = 30;
+// Pre-meeting prep card bounds (#8914, ADR-0047 point 10): at most 3 prior published decisions and 3 open action items per upcoming event, contact-scrubbed and truncated cleanly by code points.
+export const AGENDA_PREP_DECISIONS_MAX = 3;
+export const AGENDA_PREP_ACTIONS_MAX = 3;
+export const AGENDA_PREP_LINE_MAX = 140;
 
 export const MEETING_PLATFORMS = ['meet', 'zoom', 'teams'] as const;
 export const zMeetingPlatform = z.enum(MEETING_PLATFORMS);
@@ -94,10 +98,11 @@ export const zAgendaListInput = z.strictObject({
 export const zAgendaList = z.strictObject({ enabled: z.boolean(), events: z.array(zAgendaEvent).max(AGENDA_LIST_MAX), more: z.boolean().optional() });
 export type AgendaList = z.infer<typeof zAgendaList>;
 
-// The member's next meetings for the extension (the `agenda` token scope): the title, the start and end, and the host of the join address (never the address, an id or the invitees). `enabled` says whether
+// The member's next meetings for the extension (the `agenda` token scope): optional event id (for prep card pairing, #8914), title, start and end, and the host of the join address (never the address or the invitees). `enabled` says whether
 // the member reads their calendar at all (the B1 switch is on and the grant carries the scope), so the popup can tell "nothing soon" from "not switched on".
 export const zAgendaNextInput = z.strictObject({});
 export const zAgendaNextEvent = z.strictObject({
+  id: zId.optional(),
   title: zAgendaTitle,
   startsAt: z.iso.datetime({ offset: true }),
   endsAt: z.iso.datetime({ offset: true }),
@@ -105,6 +110,30 @@ export const zAgendaNextEvent = z.strictObject({
 });
 export const zAgendaNext = z.strictObject({ enabled: z.boolean(), events: z.array(zAgendaNextEvent).max(AGENDA_NEXT_MAX) });
 export type AgendaNext = z.infer<typeof zAgendaNext>;
+
+// Pre-meeting prep card (#8914, ADR-0047 point 10): read-only summary for the calling member's own upcoming meetings in the next 30 minutes.
+// Input takes no parameters (no arbitrary agendaId probing oracle); output returns only allowlisted, contact-scrubbed fields from the previous readable non-expired meeting in each series.
+export const zAgendaPrepInput = z.strictObject({});
+export type AgendaPrepInput = z.infer<typeof zAgendaPrepInput>;
+export const zAgendaPrepActionItem = z.strictObject({
+  title: z.string(),
+  dueDate: z.string().nullable(),
+});
+export type AgendaPrepActionItem = z.infer<typeof zAgendaPrepActionItem>;
+export const zAgendaPrepItem = z.strictObject({
+  agendaId: zId,
+  previousMeetingId: zId,
+  previousMeetingTitle: z.string(),
+  previousMeetingDate: z.string(),
+  decisions: z.array(z.string()).max(AGENDA_PREP_DECISIONS_MAX),
+  openActions: z.array(zAgendaPrepActionItem).max(AGENDA_PREP_ACTIONS_MAX),
+});
+export type AgendaPrepItem = z.infer<typeof zAgendaPrepItem>;
+export const zAgendaPrep = z.strictObject({
+  enabled: z.boolean(),
+  items: z.array(zAgendaPrepItem).max(AGENDA_NEXT_MAX),
+});
+export type AgendaPrep = z.infer<typeof zAgendaPrep>;
 
 export const zAgendaSuggestInput = z.strictObject({ meetingId: zId });
 // For a meeting the member recorded: the event it is linked to, or the one event that overlaps its time (when exactly one does and it is not linked elsewhere); both null otherwise.

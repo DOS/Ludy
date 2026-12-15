@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Ludy Desktop Home window DOM controller (ludy-desktop://ui/home.html, #8280/#8420/#8536).
-import type { HomeAction, HomeMacPermissions, HomeRecentMeeting, HomeUpcomingEvent, HomeViewState } from './home-model.ts';
+import type { HomeAction, HomeAgendaPrep, HomeMacPermissions, HomeRecentMeeting, HomeUpcomingEvent, HomeViewState } from './home-model.ts';
 
 type MacSettingsTarget = 'microphone' | 'audio-capture';
 
@@ -9,6 +9,7 @@ interface HomeBridge {
   homeAction(id: string): Promise<boolean>;
   homeRefreshAgenda(): Promise<unknown>;
   homeRecordEvent(eventId: string): Promise<boolean>;
+  homeOpenPrepMeeting?(meetingId: string): Promise<boolean>;
   homeOpenRecentMeeting(meetingId: string): Promise<boolean>;
   homeRefreshPermissions(): Promise<unknown>;
   homeRequestMacMic(): Promise<boolean>;
@@ -40,6 +41,7 @@ export interface HomeDomElements {
 export interface HomeCallbacks {
   onAction: (id: string) => void;
   onRecordEvent?: (eventId: string) => void;
+  onOpenPrepMeeting?: (meetingId: string) => void;
   onOpenRecentMeeting?: (meetingId: string) => void;
   onRequestMacMic?: () => void;
   onOpenMacSettings?: (target: MacSettingsTarget) => void;
@@ -126,10 +128,136 @@ function renderButtons(
   return nextKey;
 }
 
+function formatShortDate(raw: string): string {
+  if (!raw) return '';
+  const ymd = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw.trim());
+  if (ymd) return `${ymd[3]}/${ymd[2]}`;
+  const date = new Date(raw);
+  if (Number.isNaN(date.getTime())) return raw.trim().slice(0, 16);
+  return date.toLocaleDateString([], { day: '2-digit', month: '2-digit' });
+}
+
+function buildPrepCard(
+  prep: HomeAgendaPrep,
+  collapsedAgendaIds: Set<string>,
+  onOpenPrepMeeting: ((meetingId: string) => void) | undefined,
+  doc: Pick<Document, 'createElement' | 'activeElement'>,
+): HTMLElement {
+  const card = doc.createElement('div');
+  card.className = 'home-prep-card';
+  card.dataset.agendaId = prep.agendaId;
+
+  const isCollapsed = collapsedAgendaIds.has(prep.agendaId);
+
+  const toggle = doc.createElement('button');
+  toggle.type = 'button';
+  toggle.className = 'home-prep-toggle';
+  toggle.dataset.prepToggleId = prep.agendaId;
+  toggle.setAttribute?.('aria-expanded', isCollapsed ? 'false' : 'true');
+
+  const toggleLabel = doc.createElement('span');
+  toggleLabel.className = 'home-prep-heading';
+  toggleLabel.textContent = 'Chuẩn bị họp';
+  toggle.appendChild(toggleLabel);
+
+  const prevDate = formatShortDate(prep.previousMeetingDate);
+  const prevMeta = doc.createElement('span');
+  prevMeta.className = 'home-prep-meta';
+  prevMeta.textContent = prevDate ? `${prep.previousMeetingTitle} · ${prevDate}` : prep.previousMeetingTitle;
+  toggle.appendChild(prevMeta);
+
+  const body = doc.createElement('div');
+  body.className = 'home-prep-body';
+  body.classList.toggle('hidden', isCollapsed);
+
+  toggle.addEventListener('click', () => {
+    const nextCollapsed = !collapsedAgendaIds.has(prep.agendaId);
+    if (nextCollapsed) collapsedAgendaIds.add(prep.agendaId);
+    else collapsedAgendaIds.delete(prep.agendaId);
+    toggle.setAttribute?.('aria-expanded', nextCollapsed ? 'false' : 'true');
+    body.classList.toggle('hidden', nextCollapsed);
+  });
+
+  if (prep.openActions.length > 0) {
+    const section = doc.createElement('div');
+    section.className = 'home-prep-section';
+
+    const label = doc.createElement('span');
+    label.className = 'home-prep-label';
+    label.textContent = 'Việc còn dở';
+    section.appendChild(label);
+
+    const ul = doc.createElement('ul');
+    ul.className = 'home-prep-list';
+    for (const action of prep.openActions.slice(0, 3)) {
+      const itemLi = doc.createElement('li');
+      itemLi.className = 'home-prep-row';
+
+      const text = doc.createElement('span');
+      text.className = 'home-prep-text';
+      text.textContent = action.title;
+      itemLi.appendChild(text);
+
+      if (action.dueDate) {
+        const due = doc.createElement('span');
+        due.className = 'home-prep-due';
+        due.textContent = `Hạn ${formatShortDate(action.dueDate)}`;
+        itemLi.appendChild(due);
+      }
+      ul.appendChild(itemLi);
+    }
+    section.appendChild(ul);
+    body.appendChild(section);
+  }
+
+  if (prep.decisions.length > 0) {
+    const section = doc.createElement('div');
+    section.className = 'home-prep-section';
+
+    const label = doc.createElement('span');
+    label.className = 'home-prep-label';
+    label.textContent = 'Quyết định buổi trước';
+    section.appendChild(label);
+
+    const ul = doc.createElement('ul');
+    ul.className = 'home-prep-list';
+    for (const decision of prep.decisions.slice(0, 3)) {
+      const itemLi = doc.createElement('li');
+      itemLi.className = 'home-prep-row';
+
+      const text = doc.createElement('span');
+      text.className = 'home-prep-text';
+      text.textContent = decision;
+      itemLi.appendChild(text);
+
+      ul.appendChild(itemLi);
+    }
+    section.appendChild(ul);
+    body.appendChild(section);
+  }
+
+  const openBtn = doc.createElement('button');
+  openBtn.type = 'button';
+  openBtn.className = 'home-inline-btn home-prep-open';
+  openBtn.textContent = 'Mở trên Ludy';
+  openBtn.dataset.prepMeetingId = prep.previousMeetingId;
+  openBtn.setAttribute?.('aria-label', `Mở trên Ludy: ${prep.previousMeetingTitle}`);
+  openBtn.addEventListener('click', () => {
+    onOpenPrepMeeting?.(prep.previousMeetingId);
+  });
+  body.appendChild(openBtn);
+
+  card.appendChild(toggle);
+  card.appendChild(body);
+  return card;
+}
+
 function renderUpcoming(
   elements: HomeDomElements,
   state: HomeViewState,
   onRecordEvent: ((eventId: string) => void) | undefined,
+  onOpenPrepMeeting: ((meetingId: string) => void) | undefined,
+  collapsedAgendaIds: Set<string>,
   prevKey: string | null,
   doc: Pick<Document, 'createElement' | 'activeElement'>,
 ): string {
@@ -203,6 +331,9 @@ function renderUpcoming(
 
     li.appendChild(meta);
     li.appendChild(btn);
+    if (ev.prep) {
+      li.appendChild(buildPrepCard(ev.prep, collapsedAgendaIds, onOpenPrepMeeting, doc));
+    }
     list.appendChild(li);
 
     if (focusedEventId !== null && ev.id === focusedEventId && state.canRecord) {
@@ -438,6 +569,7 @@ export function createHomeApplier(
   let prevUpcomingKey: string | null = null;
   let prevRecentKey: string | null = null;
   let prevMacPermsKey: string | null = null;
+  const collapsedAgendaIds = new Set<string>();
 
   return (state: HomeViewState | null): void => {
     if (!state) return;
@@ -461,7 +593,15 @@ export function createHomeApplier(
       }
     }
     prevPrimaryKey = renderButtons(elements.primaryBox, state.primaryActions, callbacks.onAction, prevPrimaryKey, doc);
-    prevUpcomingKey = renderUpcoming(elements, state, callbacks.onRecordEvent, prevUpcomingKey, doc);
+    prevUpcomingKey = renderUpcoming(
+      elements,
+      state,
+      callbacks.onRecordEvent,
+      callbacks.onOpenPrepMeeting,
+      collapsedAgendaIds,
+      prevUpcomingKey,
+      doc,
+    );
     prevRecentKey = renderRecentMeetings(elements, state.recentMeetings ?? [], callbacks.onOpenRecentMeeting, prevRecentKey, doc);
     prevMacPermsKey = renderMacPermissions(elements, state.macPermissions, callbacks, prevMacPermsKey, doc);
     prevSecondaryKey = renderButtons(elements.secondaryBox, state.secondaryActions, callbacks.onAction, prevSecondaryKey, doc);
@@ -510,6 +650,9 @@ export function bootHomeUi(): void {
       },
       onRecordEvent: (eventId) => {
         void bridge.homeRecordEvent(eventId);
+      },
+      onOpenPrepMeeting: (meetingId) => {
+        void bridge.homeOpenPrepMeeting?.(meetingId);
       },
       onOpenRecentMeeting: (meetingId) => {
         void bridge.homeOpenRecentMeeting(meetingId);

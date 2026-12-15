@@ -2,13 +2,23 @@
 // The "Sắp họp" card (B2, #3166): the agenda scope is asked for only when the member chooses it, a damaged answer draws no card, the line names the service of a join host and never an
 // address, and the client reads the next meetings from the one route the agenda scope opens, with the token, and nothing else.
 import { describe, expect, it } from 'vitest';
-import { AGENDA_SCOPE, agendaLine, readAgendaNext, serviceOfHost, signInScopes } from '../src/agenda.ts';
+import { AGENDA_SCOPE, agendaLine, agendaPrepUrl, readAgendaNext, readAgendaPrep, serviceOfHost, signInScopes } from '../src/agenda.ts';
 import { connectUrl, newPkce } from '../src/auth.ts';
 import { createClient, LudyError } from '../src/api.ts';
 import { FEATURES } from '../src/features.ts';
 import { ENGLISH, VIETNAMESE } from '../src/strings.ts';
 
+const AGENDA_ID = '11111111-1111-4111-8111-111111111111';
+const PREV_MEETING_ID = '22222222-2222-4222-8222-222222222222';
 const event = { title: 'Họp giao ban', startsAt: '2026-11-14T02:00:00.000Z', endsAt: '2026-11-14T03:00:00.000Z', joinHost: 'meet.google.com' };
+const prepItem = {
+  agendaId: AGENDA_ID,
+  previousMeetingId: PREV_MEETING_ID,
+  previousMeetingTitle: 'Họp giao ban tuần trước',
+  previousMeetingDate: '2026-11-07T02:00:00.000Z',
+  decisions: ['Chốt ngân sách quý 4'],
+  openActions: [{ title: 'Gửi hợp đồng', dueDate: '2026-11-20' }],
+};
 
 describe('the agenda scope in the sign-in', () => {
   it('is left out of the plain sign-in and added when the member chose it', async () => {
@@ -25,6 +35,10 @@ describe('the agenda scope in the sign-in', () => {
 describe('the answer of the next-meetings read', () => {
   it('keeps a well-formed answer, with at most 5 events and the title cut at 200', () => {
     expect(readAgendaNext({ json: { enabled: true, events: [event] } })).toEqual({ enabled: true, events: [event] });
+    expect(readAgendaNext({ json: { enabled: true, events: [{ ...event, id: AGENDA_ID }] } })).toEqual({
+      enabled: true,
+      events: [{ ...event, id: AGENDA_ID }],
+    });
     expect(readAgendaNext({ enabled: false, events: [] })).toEqual({ enabled: false, events: [] });
     expect(readAgendaNext({ json: { enabled: true, events: [{ ...event, title: 'x'.repeat(300), joinHost: null }] } })?.events[0]?.title).toHaveLength(200);
   });
@@ -34,10 +48,54 @@ describe('the answer of the next-meetings read', () => {
     expect(readAgendaNext('x')).toBeNull();
     expect(readAgendaNext({ json: { enabled: 'yes', events: [] } })).toBeNull();
     expect(readAgendaNext({ json: { enabled: true, events: [event, event, event, event, event, event] } })).toBeNull();
+    expect(readAgendaNext({ json: { enabled: true, events: [{ ...event, id: 'not-a-uuid' }] } })).toBeNull();
     expect(readAgendaNext({ json: { enabled: true, events: [{ ...event, startsAt: 'not a time' }] } })).toBeNull();
     expect(readAgendaNext({ json: { enabled: true, events: [{ ...event, title: 7 }] } })).toBeNull();
     expect(readAgendaNext({ json: { enabled: true, events: [{ ...event, joinHost: 7 }] } })).toBeNull();
     expect(readAgendaNext({ json: { enabled: true, events: [42] } })).toBeNull();
+  });
+});
+
+describe('pre-meeting prep parsing, deep link guard, and bilingual copy (#8914)', () => {
+  it('parses valid agendaPrep answers and rejects malformed shapes', () => {
+    expect(readAgendaPrep({ json: { enabled: true, items: [prepItem] } })).toEqual({ enabled: true, items: [prepItem] });
+    expect(readAgendaPrep({ enabled: false, items: [] })).toEqual({ enabled: false, items: [] });
+    expect(readAgendaPrep({ json: { enabled: true, items: [{ ...prepItem, decisions: [], openActions: [] }] } })).toEqual({ enabled: true, items: [] });
+
+    expect(readAgendaPrep(null)).toBeNull();
+    expect(readAgendaPrep({ json: { enabled: true, items: [{ ...prepItem, agendaId: 'bad' }] } })).toBeNull();
+    expect(readAgendaPrep({ json: { enabled: true, items: [{ ...prepItem, previousMeetingId: '../x' }] } })).toBeNull();
+    expect(readAgendaPrep({ json: { enabled: true, items: [{ ...prepItem, previousMeetingDate: 'invalid' }] } })).toBeNull();
+    expect(readAgendaPrep({ json: { enabled: true, items: [{ ...prepItem, decisions: ['1', '2', '3', '4'] }] } })).toBeNull();
+    expect(
+      readAgendaPrep({
+        json: {
+          enabled: true,
+          items: [{ ...prepItem, openActions: [{ title: '1', dueDate: null }, { title: '2', dueDate: null }, { title: '3', dueDate: null }, { title: '4', dueDate: null }] }],
+        },
+      }),
+    ).toBeNull();
+  });
+
+  it('builds safe Ludy deep links strictly after UUID and origin validation', () => {
+    expect(agendaPrepUrl('https://app.ludy.vn', PREV_MEETING_ID, 'dos')).toBe(`https://app.ludy.vn/o/dos/meetings/${PREV_MEETING_ID}`);
+    expect(agendaPrepUrl('https://app.ludy.vn', PREV_MEETING_ID)).toBe(`https://app.ludy.vn/meetings/${PREV_MEETING_ID}`);
+    expect(agendaPrepUrl('https://app.ludy.vn', 'not-a-uuid', 'dos')).toBeNull();
+    expect(agendaPrepUrl('https://app.ludy.vn', '../settings', 'dos')).toBeNull();
+    expect(agendaPrepUrl('https://app.ludy.vn', 'javascript:alert(1)', 'dos')).toBeNull();
+    expect(agendaPrepUrl('https://app.ludy.vn', PREV_MEETING_ID, '../evil')).toBeNull();
+    expect(agendaPrepUrl('http://evil.example', PREV_MEETING_ID, 'dos')).toBeNull();
+  });
+
+  it('keeps bilingual prep strings concise (<= 75 chars) and free of em dashes', () => {
+    const keys = ['agendaPrepTitle', 'agendaPrepFrom', 'agendaPrepActions', 'agendaPrepDecisions', 'agendaPrepDue', 'agendaPrepOpen'] as const;
+    for (const strings of [VIETNAMESE, ENGLISH]) {
+      for (const key of keys) {
+        expect(strings[key].length, key).toBeGreaterThan(0);
+        expect(strings[key].length, key).toBeLessThanOrEqual(75);
+        expect(strings[key], key).not.toContain('—');
+      }
+    }
   });
 });
 
@@ -81,5 +139,21 @@ describe('the client', () => {
     await expect(refused.agendaNext()).rejects.toMatchObject({ status: 403 });
     await expect(refused.agendaNext()).rejects.toBeInstanceOf(LudyError);
     expect(await createClient('https://ludy.example', 'crx_token', async () => answer({ json: { enabled: 1 } })).agendaNext()).toBeNull();
+  });
+
+  it('calls POST /api/rpc/meetings/agenda/prep with Bearer auth and strict parsing (#8914)', async () => {
+    const calls: Array<{ url: string; init: RequestInit | undefined }> = [];
+    const client = createClient('https://ludy.example', 'crx_token', async (url, init) => (calls.push({ url, init }), answer({ json: { enabled: true, items: [prepItem] } })));
+    expect(await client.agendaPrep()).toEqual({ enabled: true, items: [prepItem] });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.url).toBe('https://ludy.example/api/rpc/meetings/agenda/prep');
+    expect(calls[0]?.init?.method).toBe('POST');
+    expect(calls[0]?.init?.redirect).toBe('error');
+    expect(calls[0]?.init?.credentials).toBe('omit');
+    expect(new Headers(calls[0]?.init?.headers).get('authorization')).toBe('Bearer crx_token');
+
+    const refused = createClient('https://ludy.example', 'crx_token', async () => answer({ code: 'FORBIDDEN' }, 403));
+    await expect(refused.agendaPrep()).rejects.toMatchObject({ status: 403 });
+    expect(await createClient('https://ludy.example', 'crx_token', async () => answer({ json: { enabled: 1 } })).agendaPrep()).toBeNull();
   });
 });

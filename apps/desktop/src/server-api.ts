@@ -68,6 +68,25 @@ export interface DesktopLinkTargets {
   parties: DesktopLinkTargetOption[];
 }
 
+export interface AgendaPrepActionItem {
+  title: string;
+  dueDate: string | null;
+}
+
+export interface AgendaPrepItem {
+  agendaId: string;
+  previousMeetingId: string;
+  previousMeetingTitle: string;
+  previousMeetingDate: string;
+  decisions: string[];
+  openActions: AgendaPrepActionItem[];
+}
+
+export interface AgendaPrep {
+  enabled: boolean;
+  items: AgendaPrepItem[];
+}
+
 export type RecordingStopReason = 'user' | 'tab_closed' | 'mic_lost' | 'permission_lost' | 'storage_full' | 'left_screen' | 'unknown';
 export type ConsentMethod = 'told_at_start' | 'in_invite' | 'in_writing' | 'in_call_chat';
 
@@ -179,7 +198,66 @@ export function readDesktopNotifications(raw: unknown): DesktopNotificationItem[
 const MAX_SUGGESTED_EVENTS = 5;
 const MAX_EVENT_ID_LENGTH = 64;
 const MAX_LINK_TARGETS = 20;
+const MAX_PREP_DECISIONS = 3;
+const MAX_PREP_ACTIONS = 3;
+const MAX_PREP_TEXT_CODEPOINTS = 140;
 const LINK_TARGET_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function trimCodePoints(value: string, max: number): string {
+  return [...value.trim()].slice(0, max).join('').trim();
+}
+
+export function readAgendaPrep(raw: unknown): AgendaPrep | null {
+  const body = typeof raw === 'object' && raw !== null && 'json' in raw ? (raw as { json: unknown }).json : raw;
+  if (typeof body !== 'object' || body === null) return null;
+  const { enabled, items } = body as { enabled?: unknown; items?: unknown };
+  if (typeof enabled !== 'boolean' || !Array.isArray(items) || items.length > MAX_SUGGESTED_EVENTS) return null;
+  const out: AgendaPrepItem[] = [];
+  const seen = new Set<string>();
+  for (const row of items) {
+    if (typeof row !== 'object' || row === null) return null;
+    const rec = row as Record<string, unknown>;
+    if (typeof rec.agendaId !== 'string' || !LINK_TARGET_UUID_RE.test(rec.agendaId)) return null;
+    if (typeof rec.previousMeetingId !== 'string' || !LINK_TARGET_UUID_RE.test(rec.previousMeetingId)) return null;
+    if (typeof rec.previousMeetingTitle !== 'string' || typeof rec.previousMeetingDate !== 'string' || Number.isNaN(Date.parse(rec.previousMeetingDate))) return null;
+    if (!Array.isArray(rec.decisions) || rec.decisions.length > MAX_PREP_DECISIONS) return null;
+    if (!Array.isArray(rec.openActions) || rec.openActions.length > MAX_PREP_ACTIONS) return null;
+
+    const decisions: string[] = [];
+    for (const d of rec.decisions) {
+      if (typeof d !== 'string') return null;
+      const clean = trimCodePoints(d, MAX_PREP_TEXT_CODEPOINTS);
+      if (clean !== '') decisions.push(clean);
+    }
+
+    const openActions: AgendaPrepActionItem[] = [];
+    for (const a of rec.openActions) {
+      if (typeof a !== 'object' || a === null) return null;
+      const itemRec = a as Record<string, unknown>;
+      if (typeof itemRec.title !== 'string') return null;
+      if (itemRec.dueDate !== null && typeof itemRec.dueDate !== 'string') return null;
+      const cleanTitle = trimCodePoints(itemRec.title, MAX_PREP_TEXT_CODEPOINTS);
+      if (cleanTitle === '') continue;
+      const dueDate = typeof itemRec.dueDate === 'string' && itemRec.dueDate.trim() !== '' ? itemRec.dueDate.trim().slice(0, 32) : null;
+      openActions.push({ title: cleanTitle, dueDate });
+    }
+
+    const previousMeetingTitle = trimCodePoints(rec.previousMeetingTitle, MAX_PREP_TEXT_CODEPOINTS);
+    if (previousMeetingTitle === '' || (decisions.length === 0 && openActions.length === 0)) continue;
+    const agendaId = rec.agendaId.toLowerCase();
+    if (seen.has(agendaId)) continue;
+    seen.add(agendaId);
+    out.push({
+      agendaId,
+      previousMeetingId: rec.previousMeetingId.toLowerCase(),
+      previousMeetingTitle,
+      previousMeetingDate: rec.previousMeetingDate,
+      decisions,
+      openActions,
+    });
+  }
+  return { enabled, items: out };
+}
 
 function readLinkTargetList(raw: unknown): DesktopLinkTargetOption[] | null {
   if (!Array.isArray(raw) || raw.length > MAX_LINK_TARGETS) return null;
@@ -331,6 +409,27 @@ export async function fetchCaptureSuggest(fetchImpl: FetchLike, ludyUrl: string,
   if (!response.ok) throw await readFailure(response);
   return readCaptureSuggestion(await response.json().catch(() => null));
 }
+
+export async function fetchAgendaPrep(fetchImpl: FetchLike, ludyUrl: string, token: string): Promise<AgendaPrep | null> {
+  try {
+    const response = await fetchImpl(`${ludyUrl}/api/rpc/meetings/agenda/prep`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({ json: {} }),
+      redirect: 'error',
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
+      return null;
+    }
+    return readAgendaPrep(await response.json().catch(() => null));
+  } catch {
+    return null;
+  }
+}
+
+export const agendaPrep = fetchAgendaPrep;
 
 export async function fetchLinkTargets(fetchImpl: FetchLike, ludyUrl: string, token: string): Promise<DesktopLinkTargets> {
   try {
