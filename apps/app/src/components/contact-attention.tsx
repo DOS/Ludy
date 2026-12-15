@@ -6,7 +6,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useId, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import type { FollowupDraftInput, PartyAttentionItem, PartyAttentionMarkSeen } from '@ludy/kernel-contract';
+import type { FollowupDraftInput, PartyAttentionItem, PartyAttentionMarkSeen, PartyAttentionSeenKind } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { FollowupDraftAction } from './followup-draft.tsx';
@@ -105,7 +105,9 @@ export function ContactAttentionView({
             const kindLabel = t(`kind.${item.kind}`);
             const formattedDate = f.dateTime(item.eventAt);
             const draftInput = followupInputFor(item);
-            const isHygieneShield = item.kind === 'mst_status_changed' || item.kind === 'customer_bounced';
+            const markSeenKind: PartyAttentionSeenKind | null =
+              item.kind === 'mst_status_changed' || item.kind === 'customer_bounced' ? null : item.kind;
+            const isHygieneShield = markSeenKind === null;
             return (
               <li
                 key={key}
@@ -152,7 +154,7 @@ export function ContactAttentionView({
                       {t('linkDeal')}
                     </Link>
                   ) : null}
-                  {canEdit && !isHygieneShield && (
+                  {canEdit && markSeenKind !== null && (
                     <Button
                       type="button"
                       size="sm"
@@ -164,7 +166,7 @@ export function ContactAttentionView({
                       onClick={() =>
                         onMarkSeen({
                           partyId: item.partyId,
-                          kind: item.kind,
+                          kind: markSeenKind,
                           targetId: item.targetId,
                           eventAt: item.eventAt,
                         })

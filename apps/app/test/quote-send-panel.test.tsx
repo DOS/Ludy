@@ -148,6 +148,6 @@ describe('the send panel inside the quote editor (#2825)', () => {
     );
     expect(mxOnlyHtml.split('<form').length - 1).toBe(1);
     expect(mxOnlyHtml).toContain('no-mx@broken-domain.example');
-    expect(mxOnlyHtml).toContain('Domain missing mail server');
+    expect(mxOnlyHtml).toContain('Domain cannot receive mail');
   });
 });
