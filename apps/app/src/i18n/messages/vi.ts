@@ -35484,6 +35484,9 @@ export const vi = {
       },
     },
     finance: {
+      sales_order: {
+        settlement: 'Xem chi tiết đơn hàng bán, các chứng từ thanh toán và số tiền còn thiếu',
+      },
       customer: {
         brief_summary: 'Đọc công nợ phải thu và 3 hóa đơn bán ra gần nhất của khách hàng',
       },
