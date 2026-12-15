@@ -35,6 +35,15 @@ import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '@ludy/ui/components/popover';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableFooter,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@ludy/ui/components/table';
 import { cn } from '@ludy/ui/lib/utils';
 import { useFormat } from '../../i18n/provider.tsx';
 import type { TaskStatus } from '../../lib/agents.ts';
@@ -1592,7 +1601,7 @@ export function ProjectSpreadsheetView({
     let colIdx = 0;
 
     return (
-      <tr
+      <TableRow
         key={task.id}
         data-testid={`spreadsheet-row-${task.id}`}
         data-task-id={task.id}
@@ -1606,11 +1615,11 @@ export function ProjectSpreadsheetView({
         )}
       >
         {showSelection && (
-          <td
+          <TableCell
             data-grid-row={rowIndex}
             data-grid-col={colIdx++}
             tabIndex={-1}
-            className="w-11 px-1 py-1 align-middle focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:outline-none"
+            className="w-11 px-1 py-1 align-middle text-xs focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:outline-none"
           >
             <button
               type="button"
@@ -1640,20 +1649,20 @@ export function ProjectSpreadsheetView({
                 ✓
               </span>
             </button>
-          </td>
+          </TableCell>
         )}
         {visibleColumns.map((col) => {
           const isTitle = col.id === 'title';
           const currentColIdx = colIdx++;
           return (
-            <td
+            <TableCell
               key={col.id}
               data-grid-row={rowIndex}
               data-grid-col={currentColIdx}
               data-col-id={col.id}
               tabIndex={-1}
               className={cn(
-                'px-2.5 py-1.5 align-middle whitespace-nowrap focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:outline-none',
+                'px-2.5 py-1.5 align-middle text-xs whitespace-nowrap focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:outline-none',
                 col.numeric && 'text-right tabular-nums',
                 isTitle &&
                   cn(
@@ -1663,10 +1672,10 @@ export function ProjectSpreadsheetView({
               )}
             >
               {renderCell(col, task)}
-            </td>
+            </TableCell>
           );
         })}
-      </tr>
+      </TableRow>
     );
   };
 
@@ -1782,307 +1791,306 @@ export function ProjectSpreadsheetView({
         <Empty title={t('detail.emptyBoard')} hint={t('detail.emptyBoardHint')} />
       ) : (
         <div className="w-full max-w-full min-w-0 overflow-hidden rounded-xl border border-border bg-card">
-          <div
-            className="w-full max-w-full min-w-0 overflow-x-auto"
-            data-testid="spreadsheet-scroll-container"
+          <Table
+            ref={tableRef}
+            container={{
+              className: 'w-full max-w-full min-w-0 overflow-x-auto',
+              ...({ 'data-testid': 'spreadsheet-scroll-container' } as Record<string, string>),
+            }}
+            onKeyDown={handleTableKeyDown}
+            aria-label={t('spreadsheet.tableLabel')}
+            data-testid="project-spreadsheet-table"
+            className="w-full border-collapse text-left text-xs"
           >
-            <table
-              ref={tableRef}
-              onKeyDown={handleTableKeyDown}
-              aria-label={t('spreadsheet.tableLabel')}
-              data-testid="project-spreadsheet-table"
-              className="w-full border-collapse text-left text-xs"
-            >
-              <thead className="border-b border-border bg-muted/80">
-                <tr>
-                  {showSelection && (
-                    <th scope="col" className="sticky top-0 z-10 w-11 bg-muted px-1 py-1 align-middle">
+            <TableHeader className="border-b border-border bg-muted/80">
+              <TableRow className="hover:bg-transparent">
+                {showSelection && (
+                  <TableHead scope="col" className="sticky top-0 z-10 h-auto w-11 bg-muted px-1 py-1 align-middle">
+                    <button
+                      type="button"
+                      role="checkbox"
+                      aria-checked={allVisibleSelected ? true : someVisibleSelected ? 'mixed' : false}
+                      disabled={orderedTaskIds.length === 0}
+                      aria-label={t('spreadsheet.selectAllAria')}
+                      data-testid="spreadsheet-select-all"
+                      onClick={() => handleToggleSelectAll()}
+                      className="grid size-11 shrink-0 place-items-center rounded text-muted-foreground hover:bg-background/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-50 md:size-7"
+                    >
+                      <span
+                        aria-hidden="true"
+                        className={cn(
+                          'grid size-4 place-items-center rounded border text-xs',
+                          allVisibleSelected || someVisibleSelected
+                            ? 'border-primary bg-primary text-primary-foreground'
+                            : 'border-border bg-card text-transparent',
+                        )}
+                      >
+                        {someVisibleSelected ? '-' : '✓'}
+                      </span>
+                    </button>
+                  </TableHead>
+                )}
+                {visibleColumns.map((col) => {
+                  const isTitle = col.id === 'title';
+                  const isSorted = sort?.columnId === col.id;
+                  const ariaSort: 'ascending' | 'descending' | 'none' = isSorted
+                    ? sort.direction === 'asc'
+                      ? 'ascending'
+                      : 'descending'
+                    : 'none';
+                  return (
+                    <TableHead
+                      key={col.id}
+                      scope="col"
+                      aria-sort={ariaSort}
+                      data-testid={`spreadsheet-th-${col.id}`}
+                      className={cn(
+                        'sticky top-0 z-10 h-auto bg-muted px-2.5 py-1 align-middle font-medium whitespace-nowrap text-muted-foreground',
+                        col.numeric && 'text-right',
+                        isTitle && 'left-0 z-20 min-w-44 max-w-56 border-r border-border sm:min-w-56 sm:max-w-72',
+                      )}
+                    >
                       <button
                         type="button"
-                        role="checkbox"
-                        aria-checked={allVisibleSelected ? true : someVisibleSelected ? 'mixed' : false}
-                        disabled={orderedTaskIds.length === 0}
-                        aria-label={t('spreadsheet.selectAllAria')}
-                        data-testid="spreadsheet-select-all"
-                        onClick={() => handleToggleSelectAll()}
-                        className="grid size-11 shrink-0 place-items-center rounded text-muted-foreground hover:bg-background/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-50 md:size-7"
-                      >
-                        <span
-                          aria-hidden="true"
-                          className={cn(
-                            'grid size-4 place-items-center rounded border text-xs',
-                            allVisibleSelected || someVisibleSelected
-                              ? 'border-primary bg-primary text-primary-foreground'
-                              : 'border-border bg-card text-transparent',
-                          )}
-                        >
-                          {someVisibleSelected ? '-' : '✓'}
-                        </span>
-                      </button>
-                    </th>
-                  )}
-                  {visibleColumns.map((col) => {
-                    const isTitle = col.id === 'title';
-                    const isSorted = sort?.columnId === col.id;
-                    const ariaSort: 'ascending' | 'descending' | 'none' = isSorted
-                      ? sort.direction === 'asc'
-                        ? 'ascending'
-                        : 'descending'
-                      : 'none';
-                    return (
-                      <th
-                        key={col.id}
-                        scope="col"
-                        aria-sort={ariaSort}
-                        data-testid={`spreadsheet-th-${col.id}`}
+                        onClick={() => setSort((prev) => toggleSpreadsheetSort(prev, col.id))}
+                        data-testid={`spreadsheet-sort-${col.id}`}
                         className={cn(
-                          'sticky top-0 z-10 bg-muted px-2.5 py-1 align-middle font-medium whitespace-nowrap text-muted-foreground',
-                          col.numeric && 'text-right',
-                          isTitle && 'left-0 z-20 min-w-44 max-w-56 border-r border-border sm:min-w-56 sm:max-w-72',
+                          'inline-flex min-h-11 items-center gap-1 rounded px-1 text-xs font-medium text-foreground transition-colors hover:bg-background/70 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7',
+                          col.numeric && 'ml-auto flex-row-reverse',
                         )}
                       >
-                        <button
-                          type="button"
-                          onClick={() => setSort((prev) => toggleSpreadsheetSort(prev, col.id))}
-                          data-testid={`spreadsheet-sort-${col.id}`}
-                          className={cn(
-                            'inline-flex min-h-11 items-center gap-1 rounded px-1 text-xs font-medium text-foreground transition-colors hover:bg-background/70 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7',
-                            col.numeric && 'ml-auto flex-row-reverse',
-                          )}
-                        >
-                          <span className="truncate">{columnLabel(col)}</span>
-                          {isSorted && (
-                            <ProjectIcon
-                              name={sort.direction === 'asc' ? 'arrowUp' : 'arrowDown'}
-                              className="size-3 shrink-0 text-primary"
-                            />
-                          )}
-                        </button>
-                      </th>
-                    );
-                  })}
-                </tr>
-              </thead>
+                        <span className="truncate">{columnLabel(col)}</span>
+                        {isSorted && (
+                          <ProjectIcon
+                            name={sort.direction === 'asc' ? 'arrowUp' : 'arrowDown'}
+                            className="size-3 shrink-0 text-primary"
+                          />
+                        )}
+                      </button>
+                    </TableHead>
+                  );
+                })}
+              </TableRow>
+            </TableHeader>
 
-              <tbody>
-                {visibleTasks.length === 0 ? (
-                  <tr>
-                    <td colSpan={totalColSpan} className="px-4 py-6 text-center text-xs text-muted-foreground">
-                      {t('spreadsheet.emptyRowsHint')}
-                    </td>
-                  </tr>
-                ) : !isGrouped ? (
-                  visibleTasks.map((task) => renderTaskRow(task, runningRowIndex++))
-                ) : (
-                  groups.map((group) => {
-                    const isCollapsed = collapsedGroupKeys.includes(group.key);
-                    const isEditableGroup =
-                      !group.readOnly && !(displayPrefs.groupBy === 'status' && group.key === 'cancelled');
-                    const isQuickAddTarget = activeQuickAddGroup?.key === group.key;
-                    return [
-                      <tr
-                        key={`group-${group.key}`}
-                        data-testid={`spreadsheet-group-${group.key}`}
-                        data-collapsed={isCollapsed ? 'true' : 'false'}
-                        className="border-b border-border bg-muted/35"
-                      >
-                        <td colSpan={totalColSpan} className="px-2.5 py-1">
-                          <div className="flex items-center justify-between gap-2">
+            <TableBody>
+              {visibleTasks.length === 0 ? (
+                <TableRow className="hover:bg-transparent">
+                  <TableCell colSpan={totalColSpan} className="px-4 py-6 text-center text-xs text-muted-foreground">
+                    {t('spreadsheet.emptyRowsHint')}
+                  </TableCell>
+                </TableRow>
+              ) : !isGrouped ? (
+                visibleTasks.map((task) => renderTaskRow(task, runningRowIndex++))
+              ) : (
+                groups.map((group) => {
+                  const isCollapsed = collapsedGroupKeys.includes(group.key);
+                  const isEditableGroup =
+                    !group.readOnly && !(displayPrefs.groupBy === 'status' && group.key === 'cancelled');
+                  const isQuickAddTarget = activeQuickAddGroup?.key === group.key;
+                  return [
+                    <TableRow
+                      key={`group-${group.key}`}
+                      data-testid={`spreadsheet-group-${group.key}`}
+                      data-collapsed={isCollapsed ? 'true' : 'false'}
+                      className="border-b border-border bg-muted/35 hover:bg-muted/35"
+                    >
+                      <TableCell colSpan={totalColSpan} className="px-2.5 py-1 text-xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <button
+                            type="button"
+                            aria-expanded={!isCollapsed}
+                            data-testid={`spreadsheet-group-toggle-${group.key}`}
+                            onClick={() => {
+                              toggleGroupCollapsed(group.key);
+                              if (isEditableGroup) setActiveGroupKey(group.key);
+                            }}
+                            className="inline-flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded px-1 text-left text-xs font-semibold text-foreground transition-colors hover:bg-background/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7"
+                          >
+                            <svg
+                              viewBox="0 0 16 16"
+                              className={cn(
+                                'size-3.5 shrink-0 text-muted-foreground transition-transform',
+                                !isCollapsed && 'rotate-90',
+                              )}
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="1.75"
+                              aria-hidden="true"
+                            >
+                              <path d="M6 3.5L10.5 8L6 12.5" strokeLinecap="round" strokeLinejoin="round" />
+                            </svg>
+                            {group.dotClass && (
+                              <span className={cn('size-2 shrink-0 rounded-full', group.dotClass)} aria-hidden="true" />
+                            )}
+                            <span className="truncate">{group.label}</span>
+                            <Badge variant="outline" className="h-5 shrink-0 px-1.5 text-xs tabular-nums">
+                              {String(group.tasks.length)}
+                            </Badge>
+                          </button>
+                          {canEdit && isEditableGroup && (
                             <button
                               type="button"
-                              aria-expanded={!isCollapsed}
-                              data-testid={`spreadsheet-group-toggle-${group.key}`}
-                              onClick={() => {
-                                toggleGroupCollapsed(group.key);
-                                if (isEditableGroup) setActiveGroupKey(group.key);
-                              }}
-                              className="inline-flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded px-1 text-left text-xs font-semibold text-foreground transition-colors hover:bg-background/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7"
-                            >
-                              <svg
-                                viewBox="0 0 16 16"
-                                className={cn(
-                                  'size-3.5 shrink-0 text-muted-foreground transition-transform',
-                                  !isCollapsed && 'rotate-90',
-                                )}
-                                fill="none"
-                                stroke="currentColor"
-                                strokeWidth="1.75"
-                                aria-hidden="true"
-                              >
-                                <path d="M6 3.5L10.5 8L6 12.5" strokeLinecap="round" strokeLinejoin="round" />
-                              </svg>
-                              {group.dotClass && (
-                                <span className={cn('size-2 shrink-0 rounded-full', group.dotClass)} aria-hidden="true" />
+                              onClick={() => setActiveGroupKey(group.key)}
+                              aria-pressed={isQuickAddTarget}
+                              data-testid={`spreadsheet-group-seed-${group.key}`}
+                              className={cn(
+                                'inline-flex min-h-11 shrink-0 items-center rounded px-2 text-xs transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-6',
+                                isQuickAddTarget
+                                  ? 'bg-primary/10 font-medium text-primary'
+                                  : 'text-muted-foreground hover:bg-background/70 hover:text-foreground',
                               )}
-                              <span className="truncate">{group.label}</span>
-                              <Badge variant="outline" className="h-5 shrink-0 px-1.5 text-xs tabular-nums">
-                                {String(group.tasks.length)}
-                              </Badge>
+                            >
+                              {isQuickAddTarget ? t('spreadsheet.quickAddTargetActive') : t('spreadsheet.quickAddTargetPick')}
                             </button>
-                            {canEdit && isEditableGroup && (
-                              <button
-                                type="button"
-                                onClick={() => setActiveGroupKey(group.key)}
-                                aria-pressed={isQuickAddTarget}
-                                data-testid={`spreadsheet-group-seed-${group.key}`}
-                                className={cn(
-                                  'inline-flex min-h-11 shrink-0 items-center rounded px-2 text-xs transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-6',
-                                  isQuickAddTarget
-                                    ? 'bg-primary/10 font-medium text-primary'
-                                    : 'text-muted-foreground hover:bg-background/70 hover:text-foreground',
-                                )}
-                              >
-                                {isQuickAddTarget ? t('spreadsheet.quickAddTargetActive') : t('spreadsheet.quickAddTargetPick')}
-                              </button>
-                            )}
-                          </div>
-                        </td>
-                      </tr>,
-                      ...(!isCollapsed
-                        ? group.tasks.map((task) => renderTaskRow(task, runningRowIndex++))
-                        : []),
-                    ];
-                  })
-                )}
-
-                {canEdit && (
-                  <tr
-                    data-testid="spreadsheet-quick-add-row"
-                    className="border-t border-border bg-muted/20"
-                  >
-                    <td colSpan={totalColSpan} className="px-2.5 py-1.5">
-                      <form onSubmit={handleQuickAddSubmit} className="flex flex-wrap items-center gap-2">
-                        <div className="flex min-w-44 flex-1 items-center gap-2">
-                          <ProjectIcon name="plus" className="size-3.5 shrink-0 text-muted-foreground" />
-                          <Input
-                            type="text"
-                            value={quickAddTitle}
-                            disabled={creatingTask}
-                            placeholder={t('spreadsheet.quickAddPlaceholder')}
-                            aria-label={t('spreadsheet.quickAddAria')}
-                            data-testid="spreadsheet-quick-add-input"
-                            onChange={(e) => setQuickAddTitle(e.target.value)}
-                            className="h-11 flex-1 border-transparent bg-transparent px-1.5 text-xs shadow-none focus-visible:border-border focus-visible:bg-background md:h-8"
-                          />
+                          )}
                         </div>
-                        {activeQuickAddGroup && (
-                          <Badge
-                            variant="outline"
-                            className="h-5 shrink-0 gap-1 px-1.5 text-xs"
-                            data-testid="spreadsheet-quick-add-seed-badge"
-                          >
-                            {activeQuickAddGroup.dotClass && (
-                              <span
-                                className={cn('size-1.5 rounded-full', activeQuickAddGroup.dotClass)}
-                                aria-hidden="true"
-                              />
-                            )}
-                            <span>{activeQuickAddGroup.label}</span>
-                          </Badge>
-                        )}
-                        <Button
-                          type="submit"
-                          size="sm"
-                          variant="outline"
-                          loading={creatingTask}
-                          disabled={!quickAddTitle.trim() || creatingTask}
-                          data-testid="spreadsheet-quick-add-submit"
-                          className="min-h-11 text-xs md:min-h-7"
-                        >
-                          {t('spreadsheet.quickAddSubmit')}
-                        </Button>
-                      </form>
-                    </td>
-                  </tr>
-                )}
-              </tbody>
+                      </TableCell>
+                    </TableRow>,
+                    ...(!isCollapsed
+                      ? group.tasks.map((task) => renderTaskRow(task, runningRowIndex++))
+                      : []),
+                  ];
+                })
+              )}
 
-              <tfoot
-                data-testid="spreadsheet-footer-summary"
-                className="border-t border-border bg-muted/40 font-medium text-foreground"
-              >
-                <tr>
-                  {showSelection && <td className="px-2 py-2" />}
-                  {visibleColumns.map((col) => {
-                    const isTitle = col.id === 'title';
-                    if (isTitle) {
-                      return (
-                        <td
-                          key={col.id}
-                          data-testid="spreadsheet-footer-count"
-                          className="sticky left-0 z-[5] border-r border-border bg-muted px-2.5 py-2 text-xs font-medium text-foreground tabular-nums"
+              {canEdit && (
+                <TableRow
+                  data-testid="spreadsheet-quick-add-row"
+                  className="border-t border-border bg-muted/20 hover:bg-muted/20"
+                >
+                  <TableCell colSpan={totalColSpan} className="px-2.5 py-1.5 text-xs">
+                    <form onSubmit={handleQuickAddSubmit} className="flex flex-wrap items-center gap-2">
+                      <div className="flex min-w-44 flex-1 items-center gap-2">
+                        <ProjectIcon name="plus" className="size-3.5 shrink-0 text-muted-foreground" />
+                        <Input
+                          type="text"
+                          value={quickAddTitle}
+                          disabled={creatingTask}
+                          placeholder={t('spreadsheet.quickAddPlaceholder')}
+                          aria-label={t('spreadsheet.quickAddAria')}
+                          data-testid="spreadsheet-quick-add-input"
+                          onChange={(e) => setQuickAddTitle(e.target.value)}
+                          className="h-11 flex-1 border-transparent bg-transparent px-1.5 text-xs shadow-none focus-visible:border-border focus-visible:bg-background md:h-8"
+                        />
+                      </div>
+                      {activeQuickAddGroup && (
+                        <Badge
+                          variant="outline"
+                          className="h-5 shrink-0 gap-1 px-1.5 text-xs"
+                          data-testid="spreadsheet-quick-add-seed-badge"
                         >
-                          {t('spreadsheet.footerCount', { count: String(rollups.taskCount) })}
-                        </td>
-                      );
+                          {activeQuickAddGroup.dotClass && (
+                            <span
+                              className={cn('size-1.5 rounded-full', activeQuickAddGroup.dotClass)}
+                              aria-hidden="true"
+                            />
+                          )}
+                          <span>{activeQuickAddGroup.label}</span>
+                        </Badge>
+                      )}
+                      <Button
+                        type="submit"
+                        size="sm"
+                        variant="outline"
+                        loading={creatingTask}
+                        disabled={!quickAddTitle.trim() || creatingTask}
+                        data-testid="spreadsheet-quick-add-submit"
+                        className="min-h-11 text-xs md:min-h-7"
+                      >
+                        {t('spreadsheet.quickAddSubmit')}
+                      </Button>
+                    </form>
+                  </TableCell>
+                </TableRow>
+              )}
+            </TableBody>
+
+            <TableFooter
+              data-testid="spreadsheet-footer-summary"
+              className="border-t border-border bg-muted/40 font-medium text-foreground"
+            >
+              <TableRow className="hover:bg-transparent">
+                {showSelection && <TableCell className="px-2 py-2 text-xs" />}
+                {visibleColumns.map((col) => {
+                  const isTitle = col.id === 'title';
+                  if (isTitle) {
+                    return (
+                      <TableCell
+                        key={col.id}
+                        data-testid="spreadsheet-footer-count"
+                        className="sticky left-0 z-[5] border-r border-border bg-muted px-2.5 py-2 text-xs font-medium text-foreground tabular-nums"
+                      >
+                        {t('spreadsheet.footerCount', { count: String(rollups.taskCount) })}
+                      </TableCell>
+                    );
+                  }
+                  if (col.builtinId === 'points') {
+                    return (
+                      <TableCell
+                        key={col.id}
+                        data-testid="spreadsheet-footer-points"
+                        className="px-2.5 py-2 text-right text-xs tabular-nums text-foreground"
+                      >
+                        {rollups.pointsTaskCount > 0
+                          ? t('spreadsheet.footerPointsSum', { sum: String(rollups.totalPoints) })
+                          : t('spreadsheet.emptyCell')}
+                      </TableCell>
+                    );
+                  }
+                  if (col.kind === 'custom' && col.customField) {
+                    const rollup = rollups.customFields[col.customField.id];
+                    if (!rollup) {
+                      return <TableCell key={col.id} className="px-2.5 py-2 text-xs" />;
                     }
-                    if (col.builtinId === 'points') {
+                    if (rollup.kind === 'number') {
                       return (
-                        <td
-                          key={col.id}
-                          data-testid="spreadsheet-footer-points"
-                          className="px-2.5 py-2 text-right text-xs tabular-nums text-foreground"
-                        >
-                          {rollups.pointsTaskCount > 0
-                            ? t('spreadsheet.footerPointsSum', { sum: String(rollups.totalPoints) })
-                            : t('spreadsheet.emptyCell')}
-                        </td>
-                      );
-                    }
-                    if (col.kind === 'custom' && col.customField) {
-                      const rollup = rollups.customFields[col.customField.id];
-                      if (!rollup) {
-                        return <td key={col.id} className="px-2.5 py-2" />;
-                      }
-                      if (rollup.kind === 'number') {
-                        return (
-                          <td
-                            key={col.id}
-                            data-testid={`spreadsheet-footer-cf-${col.customField.id}`}
-                            className="px-2.5 py-2 text-right text-xs tabular-nums"
-                          >
-                            <div>
-                              <span className="text-muted-foreground">{t('customFields.rollupSum')} </span>
-                              <span className="font-semibold text-foreground">
-                                {formatCustomFieldMoneyDisplay(rollup.sum, null)}
-                              </span>
-                            </div>
-                            <div className="text-muted-foreground">
-                              {t('customFields.rollupAvg')} {formatCustomFieldMoneyDisplay(rollup.avg, null)}
-                            </div>
-                          </td>
-                        );
-                      }
-                      return (
-                        <td
+                        <TableCell
                           key={col.id}
                           data-testid={`spreadsheet-footer-cf-${col.customField.id}`}
                           className="px-2.5 py-2 text-right text-xs tabular-nums"
                         >
-                          <div className="space-y-0.5">
-                            {rollup.byCurrency.map((item) => (
-                              <div key={item.currencyCode}>
-                                <span className="text-muted-foreground">{t('customFields.rollupSum')} </span>
-                                <span className="font-semibold text-foreground">
-                                  {formatCustomFieldMoneyDisplay(item.sum, item.currencyCode)}
-                                </span>
-                                <span className="text-muted-foreground">
-                                  {' · '}
-                                  {t('customFields.rollupAvg')}{' '}
-                                  {formatCustomFieldMoneyDisplay(item.avg, item.currencyCode)}
-                                </span>
-                              </div>
-                            ))}
+                          <div>
+                            <span className="text-muted-foreground">{t('customFields.rollupSum')} </span>
+                            <span className="font-semibold text-foreground">
+                              {formatCustomFieldMoneyDisplay(rollup.sum, null)}
+                            </span>
                           </div>
-                        </td>
+                          <div className="text-muted-foreground">
+                            {t('customFields.rollupAvg')} {formatCustomFieldMoneyDisplay(rollup.avg, null)}
+                          </div>
+                        </TableCell>
                       );
                     }
-                    return <td key={col.id} className="px-2.5 py-2" />;
-                  })}
-                </tr>
-              </tfoot>
-            </table>
-          </div>
+                    return (
+                      <TableCell
+                        key={col.id}
+                        data-testid={`spreadsheet-footer-cf-${col.customField.id}`}
+                        className="px-2.5 py-2 text-right text-xs tabular-nums"
+                      >
+                        <div className="space-y-0.5">
+                          {rollup.byCurrency.map((item) => (
+                            <div key={item.currencyCode}>
+                              <span className="text-muted-foreground">{t('customFields.rollupSum')} </span>
+                              <span className="font-semibold text-foreground">
+                                {formatCustomFieldMoneyDisplay(item.sum, item.currencyCode)}
+                              </span>
+                              <span className="text-muted-foreground">
+                                {' · '}
+                                {t('customFields.rollupAvg')}{' '}
+                                {formatCustomFieldMoneyDisplay(item.avg, item.currencyCode)}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </TableCell>
+                    );
+                  }
+                  return <TableCell key={col.id} className="px-2.5 py-2 text-xs" />;
+                })}
+              </TableRow>
+            </TableFooter>
+          </Table>
         </div>
       )}
 
