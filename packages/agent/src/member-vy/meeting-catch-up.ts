@@ -15,7 +15,7 @@ import {
 } from '../injection-guards.ts';
 import { privateText, revealPrivateText } from '../private-text.ts';
 import { foldTitleText } from './meeting-chapters.ts';
-import { asciiDigitsAndMinus, claimsGrounded, hasShownContact, linesHeldByJoin, phonePiecesIn, repeatsContactDigits } from './meeting-grounding.ts';
+import { asciiDigitsAndMinus, claimsGrounded, digitRunsHeld, hasShownContact, linesHeldByJoin, phonePiecesIn, repeatsContactDigits } from './meeting-grounding.ts';
 import { numbersIn } from './meeting-summary.ts';
 import { datesOrWeekdaysDiffer } from '../meeting-translation-dates.ts';
 import { negationFlippedAgainst } from '../translation-negation.ts';
@@ -230,9 +230,12 @@ export function checkCatchUp(
     kept.push({ text, cite: resolvedCite });
   }
 
-  // Each line passed alone: a number or an address the model split over two or three of them is judged joined (#9150).
-  const heldByJoin = linesHeldByJoin(kept.map((line) => line.text), (text) => hasShownContact(text) || hasShownContact(toAsciiDigitsAndMinus(text)));
-  const lines = kept.filter((_, index) => heldByJoin[index] !== true);
+  // Each line passed alone: a number or an address the model split over two or three of them is judged joined (#9150), a line that holds a bare domain its cited line writes being read without that word (#9155); and the
+  // digits of a number the source writes, split into groups of one or two digits over the lines, are put together in order (#9155).
+  const texts = kept.map((line) => line.text);
+  const heldByJoin = linesHeldByJoin(texts, (text) => hasShownContact(text) || hasShownContact(toAsciiDigitsAndMinus(text)), (text) => text.split(' ').filter((word) => !hasShownContact(word)).join(' '));
+  const heldByDigits = digitRunsHeld(texts, phonePieces);
+  const lines = kept.filter((_, index) => heldByJoin[index] !== true && heldByDigits[index] !== true);
   return { lines, dropped: dropped + (kept.length - lines.length) };
 }
 

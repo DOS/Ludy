@@ -14,7 +14,7 @@ import { nameGuard } from '../added-names.ts';
 import { swappedDateGuard } from '../meeting-translation-dates.ts';
 import { swappedAmountGuard } from './translation-amounts.ts';
 import type { BoundPorts } from './ports.ts';
-import { dayWordsGrounded, linesHeldByJoin, numberWordsGrounded, phonePiecesIn, repeatsContactDigits } from './meeting-grounding.ts';
+import { dayWordsGrounded, digitRunsHeld, linesHeldByJoin, numberWordsGrounded, phonePiecesIn, repeatsContactDigits } from './meeting-grounding.ts';
 import { inventsLink } from './link-guard.ts';
 import { runFeature } from './run-feature.ts';
 import { hasContact, numbersIn, SUMMARY_LIMITS, transcriptLines, type SummarySegment } from './meeting-summary.ts';
@@ -157,7 +157,8 @@ export function checkOpenPoints(raw: string, segments: readonly SummarySegment[]
   // Each line passed alone: a number or an address the model split over two or three of the lines the reader sees one after the other (the questions, then the decisions) is judged joined (#9150).
   const shown = [...sortedQuestions, ...sortedDecisions];
   const heldByJoin = linesHeldByJoin(shown.map((line) => line.text), holdsContactJoined);
-  const goes = new Set(shown.filter((_, index) => heldByJoin[index] === true));
+  const heldByDigits = digitRunsHeld(shown.map((line) => line.text), phonePieces);
+  const goes = new Set(shown.filter((_, index) => heldByJoin[index] === true || heldByDigits[index] === true));
   const questions = sortedQuestions.filter((line) => !goes.has(line));
   const decisions = sortedDecisions.filter((line) => !goes.has(line));
   dropped += goes.size;

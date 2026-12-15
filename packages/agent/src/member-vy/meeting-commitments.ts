@@ -21,7 +21,7 @@ import { swappedAmountGuard } from './translation-amounts.ts';
 import { negationFlippedAgainst } from '../translation-negation.ts';
 import { commitmentNotTheirs } from './commitment-ownership.ts';
 import type { BoundPorts } from './ports.ts';
-import { dayWordsGrounded, linesHeldByJoin, numberWordsGrounded, phonePiecesIn, repeatsContactDigits } from './meeting-grounding.ts';
+import { dayWordsGrounded, digitRunsHeld, linesHeldByJoin, numberWordsGrounded, phonePiecesIn, repeatsContactDigits } from './meeting-grounding.ts';
 import { inventsLink } from './link-guard.ts';
 import { runFeature } from './run-feature.ts';
 import { hasContact, numbersIn, SUMMARY_LIMITS, transcriptLines, type SummarySegment } from './meeting-summary.ts';
@@ -209,7 +209,8 @@ export function checkCommitments(raw: string, segments: readonly SummarySegment[
   // Each line passed alone: a number or an address the model split over two or three of the lines the reader sees one after the other (the speakers in order, each speaker's lines by time) is judged joined (#9150).
   const shown = speakers.flatMap((speaker) => speaker.lines);
   const heldByJoin = linesHeldByJoin(shown.map((line) => line.text), holdsContactJoined);
-  const goes = new Set(shown.filter((_, index) => heldByJoin[index] === true));
+  const heldByDigits = digitRunsHeld(shown.map((line) => line.text), phonePieces);
+  const goes = new Set(shown.filter((_, index) => heldByJoin[index] === true || heldByDigits[index] === true));
   dropped += goes.size;
   const left = speakers.map((speaker) => ({ label: speaker.label, lines: speaker.lines.filter((line) => !goes.has(line)) })).filter((speaker) => speaker.lines.length > 0);
   if (left.length === 0) throw new CommitmentsError('COMMITMENTS_EMPTY');

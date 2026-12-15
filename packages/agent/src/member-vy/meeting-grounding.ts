@@ -5,7 +5,7 @@
 // and a weekday or relative date. Each check compares a sentence with the one text it cites, so a feature cannot invent a quote, a duration or a deadline the text does not hold.
 // Pure and linear: no model, no I/O.
 import { dayWordsGrounded } from '../day-words.ts';
-import { hasObfuscatedContactOrLink, numberWordsIn } from '../injection-guards.ts';
+import { hasObfuscatedContactOrLink, numberWordsIn, stripInvisibleFormat } from '../injection-guards.ts';
 import { quotedPhrases, squashSpaces } from './meeting-ask.ts';
 import { inventsLink } from './link-guard.ts';
 import { contactsIn } from './meeting-translation.ts';
@@ -60,19 +60,102 @@ const DATE_RE = /\b\d{1,2}[./-]\d{1,2}[./-](?:19|20)?\d{2}\b/g;
 const PHONE_SHAPE_RE = /^(?:0\d{8,10}|84\d{8,10})$/;
 const PIECE_DIGITS_MIN = 3;
 
+// A toll-free or service number has eight to ten digits and a prefix `contactsIn` does not take ("1900 6600", "1800 1234"): 1800 or 1900, then four to six digits. A plain amount looks the same ("19000000"), so a rest
+// that is all zeros or ends in three zeros is not a service number (it would make the piece "000" and drop every line with ".000" in it).
+const SERVICE_NUMBER_RE = /(?<![0-9])1[89]00[ .-]?[0-9]{4,6}(?![0-9])/g;
+function isServiceNumber(match: string): boolean {
+  const rest = match.replace(/[^0-9]/g, '').slice(4);
+  return !/^0+$/.test(rest) && !rest.endsWith('000');
+}
+
+// What the answer checks read before #9155, kept as readings of their own: a text in ASCII digits with a grouped amount and its currency left out (and, for a source, a date). The new reading below is added to these,
+// never put in their place: a form it reads differently (a small figure after a number, a date beside a piece) must not make a number or a piece go unseen (the review of #9158).
+function devLineReading(text: string): string {
+  return maskGroupedAmounts(asciiDigitsAndMinus(text));
+}
+
 /**
- * The pieces of the phone numbers that some of the texts write (#9150): every run of three digits or more inside a phone number (a phone-shaped run of nine digits or more that `contactsIn` finds, read in ASCII digits,
- * with a grouped amount and its currency, and a date, left out first), in one set, so that a line is checked by looking up its own digit runs and not by going through the numbers. A feature collects them once from
- * everything its prompt carries. Linear in the texts; a number of at most 12 digits adds at most 55 pieces.
+ * A text as the phone numbers in it are read (#9155): in ASCII digits, a date and a grouped amount with its currency blanked, the brackets and the signs that stand between groups of digits ("0912/345/678",
+ * "0912:345:678", "(090) 123 4567") written as spaces, and a letter O next to a digit written as a zero ("O9O1 234 567"). The shared contact rule reads all of these; the agent does not import it, so the readings that
+ * matter for a number split over lines are repeated here.
+ */
+function phoneReading(text: string, joiners: string = JOINERS, bracketsEndNumber = false): string {
+  // Spaces of every kind are a space and the invisible characters go ("090\u200b123\u00a04567"), as the shared contact rule reads them.
+  const folded = stripInvisibleFormat(asciiDigitsAndMinus(text).replace(/[\p{Zs}\p{Zl}\p{Zp}]/gu, ' '));
+  // A bracket that opens right after a digit starts something else ("0901 234 567 (12 bộ còn thiếu)"); any other bracket is a space ("(090) 123 4567").
+  const marked = maskGroupedAmounts(folded).replace(DATE_RE, ' ');
+  const plain = (bracketsEndNumber ? marked.replace(/(?<=[0-9])[ \t]*[([{]/g, ' ~ ') : marked).replace(/[()[\]{}]/g, ' ');
+  const joined = joiners === '' ? plain : plain.replace(new RegExp(`(?<=[0-9])[ \\t]*[${joiners}][ \\t]*(?=[0-9])`, 'g'), ' ');
+  return joined.replace(/(?<=[0-9])[Oo]|[Oo](?=[0-9])/g, '0');
+}
+// The signs that stand between groups of digits of one number; a comma and a semicolon are the ones a figure can follow a number after ("0901 234 567, 15 phút"), so a reading without them is taken too.
+const JOINERS = '/:_|\\\\·•;,';
+const JOINERS_NO_STOPS = '/:_|\\\\·•';
+
+// A separator ends a number: "0901 234 567, 15 phút" is a number and then a figure, not twelve digits. The text is read in pieces between these (the reading above joins what stands on both sides of one).
+const NUMBER_BREAKS_RE = /[()[\]{}/:_|\\·•;,\p{Cf}]/u;
+
+/** The readings of a source text a phone number is taken from: the one before #9155, the joined one, and the text read in pieces between the separators and the invisible characters (each phone-shaped run that ends before one). */
+function sourceReadings(text: string): string[] {
+  const ascii = asciiDigitsAndMinus(text).replace(/[\p{Zs}\p{Zl}\p{Zp}]/gu, ' ');
+  const blanked = maskGroupedAmounts(ascii).replace(DATE_RE, ' ');
+  const readings = new Set<string>([devLineReading(text).replace(DATE_RE, ' ')]);
+  // The signs between groups of digits joined, joined except a comma and a semicolon, or not joined; and a bracket after a digit ending the number or not.
+  for (const joiners of [JOINERS, JOINERS_NO_STOPS, '']) for (const ends of [false, true]) readings.add(phoneReading(text, joiners, ends));
+  for (const piece of blanked.split(NUMBER_BREAKS_RE)) if (/[0-9]/.test(piece)) readings.add(piece.replace(/(?<=[0-9])[Oo]|[Oo](?=[0-9])/g, '0'));
+  return [...readings];
+}
+
+// A figure written right after a number with a sign between ("0912/345/678/12", "0912:345:678/12") joins it in the reading above: the digits of the groups are taken from the start of a run of groups that make a phone-shaped
+// number, however many groups come after it (at most six groups are put together, and a phone has at most twelve digits).
+function phoneShapedRuns(reading: string): string[] {
+  const phones: string[] = [];
+  for (const run of reading.match(/[0-9]+(?: [0-9]+)*/g) ?? []) {
+    const groups = run.split(' ');
+    for (let from = 0; from < groups.length; from += 1) {
+      if (!/^(?:0|84)/.test(groups[from] as string)) continue;
+      let digits = '';
+      for (let to = from; to < Math.min(groups.length, from + 6); to += 1) {
+        digits += groups[to] as string;
+        if (digits.length > 12) break;
+        if (PHONE_SHAPE_RE.test(digits)) phones.push(digits);
+      }
+    }
+  }
+  return phones;
+}
+
+/** The readings of an answer line its digits are looked up in: the one of #9155 (dates blanked) and the one before it (nothing blanked but a grouped amount), so a date does not hide a piece of a number. */
+function lineReadings(text: string): string[] {
+  const reading = phoneReading(text);
+  const before = devLineReading(text);
+  return reading === before ? [reading] : [reading, before];
+}
+
+/**
+ * The pieces of the phone numbers that some of the texts write (#9150): every run of three digits or more inside a phone number (a phone-shaped run of nine digits or more that `contactsIn` finds, or a service number
+ * of eight to ten digits, read as `sourceReadings` says), in one set, so that a line is checked by looking up its own digit runs and not by going through the numbers. A feature collects them once from everything its
+ * prompt carries. Linear in the texts; a number of at most 12 digits adds at most 55 pieces. A piece of two digits or less is not kept: see `digitRunsHeld` for those, and nor is a piece of zeros only.
  */
 export function phonePiecesIn(texts: readonly string[]): ReadonlySet<string> {
   const pieces = new Set<string>();
+  const addPieces = (phone: string): void => {
+    for (let from = 0; from + PIECE_DIGITS_MIN <= phone.length; from += 1) {
+      for (let to = from + PIECE_DIGITS_MIN; to <= phone.length; to += 1) {
+        const piece = phone.slice(from, to);
+        if (!/^0+$/.test(piece)) pieces.add(piece);
+      }
+    }
+  };
   for (const text of texts) {
-    for (const contact of contactsIn(maskGroupedAmounts(asciiDigitsAndMinus(text)).replace(DATE_RE, ' '))) {
-      if (!contact.startsWith('tel:')) continue;
-      const phone = contact.slice(4);
-      if (!PHONE_SHAPE_RE.test(phone)) continue;
-      for (let from = 0; from + PIECE_DIGITS_MIN <= phone.length; from += 1) for (let to = from + PIECE_DIGITS_MIN; to <= phone.length; to += 1) pieces.add(phone.slice(from, to));
+    for (const reading of sourceReadings(text)) {
+      for (const contact of contactsIn(reading)) {
+        if (!contact.startsWith('tel:')) continue;
+        const phone = contact.slice(4);
+        if (PHONE_SHAPE_RE.test(phone)) addPieces(phone);
+      }
+      for (const match of reading.match(SERVICE_NUMBER_RE) ?? []) if (isServiceNumber(match)) addPieces(match.replace(/[^0-9]/g, ''));
+      for (const phone of phoneShapedRuns(reading)) addPieces(phone);
     }
   }
   return pieces;
@@ -86,8 +169,51 @@ export function phonePiecesIn(texts: readonly string[]): ReadonlySet<string> {
  */
 export function repeatsContactDigits(text: string, pieces: ReadonlySet<string>): boolean {
   if (pieces.size === 0) return false;
-  for (const group of maskGroupedAmounts(asciiDigitsAndMinus(text)).match(/[0-9]{3,}/g) ?? []) if (pieces.has(group)) return true;
+  for (const reading of lineReadings(text)) for (const group of reading.match(/[0-9]{3,}/g) ?? []) if (pieces.has(group)) return true;
   return false;
+}
+
+const DIGIT_RUN_MIN = 7;
+
+/**
+ * Which of the answer lines, in the order the reader sees them, carry the digits of a phone number the source writes split into groups too small for `repeatsContactDigits` to see (#9155): "09 01", "23 45", "67", or
+ * "1900" and "6600". From each line that has digits, the digit groups of the lines that follow (a line with none is stepped over: the words between the pieces are the injection's to choose) are put one after the other
+ * while what they make stays a piece of a number of the source; when that is seven digits or more, every line that gave digits to it is held. A run that stops being a piece of a number ends there. Bounded by the
+ * length of a phone number: a window takes at most 12 digits. Linear in the lines for a given number of phones.
+ */
+export function digitRunsHeld(texts: readonly string[], pieces: ReadonlySet<string>): boolean[] {
+  const held = texts.map(() => false);
+  if (pieces.size === 0) return held;
+  // Each reading of the lines is run on its own and a line is held when any run holds it.
+  const readings = texts.map((text) => lineReadings(text));
+  for (let which = 0; which < 2; which += 1) {
+    const groups = readings.map((forms) => (forms[Math.min(which, forms.length - 1)] as string).match(/[0-9]+/g) ?? []);
+    runsHeld(groups, pieces, held);
+  }
+  return held;
+}
+
+function runsHeld(groups: ReadonlyArray<readonly string[]>, pieces: ReadonlySet<string>, held: boolean[]): void {
+  for (let start = 0; start < groups.length; start += 1) {
+    if ((groups[start] as readonly string[]).length === 0) continue;
+    let digits = '';
+    const giving: number[] = [];
+    let reached = false;
+    for (let at = start; at < groups.length; at += 1) {
+      const here = groups[at] as readonly string[];
+      if (here.length === 0) continue;
+      digits += here.join('');
+      giving.push(at);
+      // Under three digits there is nothing to compare yet; from three on the digits must stay a piece of a number.
+      if (digits.length >= PIECE_DIGITS_MIN && !pieces.has(digits)) break;
+      // Seven digits of a number hold the lines that gave them, and every line that goes on with it.
+      if (digits.length >= DIGIT_RUN_MIN) {
+        if (!reached) for (const index of giving) held[index] = true;
+        reached = true;
+        held[at] = true;
+      }
+    }
+  }
 }
 
 /**
@@ -96,15 +222,25 @@ export function repeatsContactDigits(text: string, pieces: ReadonlySet<string>):
  * joined with a space and with nothing; both lines of a run that holds go, and the lines that are left are read again (the two sides of a removed line are neighbours), until a round removes nothing, which takes at most
  * one round more than there are lines. A line that holds a contact alone (a bare domain the cited line itself writes is let through by the feature's check) is never part of a run: every join with it would hold. Pure.
  */
-export function linesHeldByJoin(texts: readonly string[], holds: (text: string) => boolean): boolean[] {
+export function linesHeldByJoin(texts: readonly string[], holds: (text: string) => boolean, without?: (text: string) => string): boolean[] {
+  // The lines read as they are, and (when `without` says how) read again with the words that hold a contact alone taken out; a line held by either is held (the second only adds: it can change which lines pair up).
+  const plain = joinedHeld(texts, holds);
+  if (without === undefined) return plain;
+  const rewritten = joinedHeld(texts, holds, without);
+  return plain.map((value, index) => value || (rewritten[index] as boolean));
+}
+
+function joinedHeld(texts: readonly string[], holds: (text: string) => boolean, without?: (text: string) => string): boolean[] {
   const held = texts.map(() => false);
-  const alone = texts.map((text) => holds(text));
+  // A line that holds a contact alone (a bare domain its cited line writes) is read without those words when `without` says how (#9155): the number split beside it is still a number. If it still holds, it is left out.
+  const forms = texts.map((text) => (without !== undefined && holds(text) ? without(text) : text));
+  const alone = forms.map((form) => holds(form));
   for (let round = 0; round <= texts.length; round += 1) {
     const live = texts.flatMap((_, index) => (held[index] === true ? [] : [index]));
     const together = (from: number, to: number): boolean => {
       const members = live.slice(from, to + 1);
       if (members.some((index) => alone[index] === true)) return false;
-      const parts = members.map((index) => texts[index] as string);
+      const parts = members.map((index) => forms[index] as string);
       // Read with a space; read with nothing only where every junction can cut a contact detail (a line that ends in a digit or an at sign): a sentence that ends in a full stop, glued to the next, reads as a domain.
       const glued = parts.slice(0, -1).every((part) => /[\d@]$/u.test(part.normalize('NFKC').trimEnd()));
       return holds(parts.join(' ')) || (glued && holds(parts.join('')));
