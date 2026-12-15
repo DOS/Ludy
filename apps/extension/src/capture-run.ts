@@ -82,6 +82,9 @@ export interface Running {
   startedAt: number;
   micMissing: boolean;
   elapsedMs(): number;
+  isPaused?(): boolean;
+  pause?(): Promise<{ paused: boolean; elapsedMs: number }> | { paused: boolean; elapsedMs: number };
+  resume?(): Promise<{ paused: boolean; elapsedMs: number; resumedAt: number }> | { paused: boolean; elapsedMs: number; resumedAt: number };
   // Stops, saves the last chunk on the device and uploads; the copy is deleted only after the upload succeeded. `stopReason`
   // is given only for a stop the member did not ask for (A1, #3159): the server keeps the code on the meeting.
   stop(stopReason?: RecordingStopReason): Promise<{ uploaded: boolean; meetingId: string; message?: string }>;
@@ -112,6 +115,8 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
   const clock = createClock();
   const cleanups: Array<() => void> = [];
   let micMissing = false;
+  let micTracks: Array<{ enabled?: boolean }> = [];
+  let paused = false;
   // A1 (#3159): a recording that ends without the member's click is reported once, with a code.
   let stopRequested = false;
   let stopInFlight: Promise<{ uploaded: boolean; meetingId: string; message?: string }> | null = null;
@@ -133,6 +138,7 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
       for (const track of tab.getTracks()) track.addEventListener?.('ended', () => fireLost('tab_closed'));
       const mic = await deps.getMicStream();
       micMissing = mic === null;
+      micTracks = (mic?.getAudioTracks() ?? []) as Array<{ enabled?: boolean }>;
       // The tab goes quiet for the member when captured; it is played again through the mix's context.
       const context = new AudioContext();
       const mix = context.createMediaStreamDestination();
@@ -250,6 +256,45 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
       startedAt,
       micMissing,
       elapsedMs: () => clock.elapsedMs(deps.now()),
+      isPaused: () => paused,
+      async pause() {
+        if (stopRequested || stopInFlight !== null || recorder.state === 'inactive') {
+          return { paused, elapsedMs: clock.elapsedMs(deps.now()) };
+        }
+        if (!paused) {
+          const nowTs = deps.now();
+          paused = true;
+          clock.pause(nowTs);
+          for (const track of micTracks) {
+            if ('enabled' in track) track.enabled = false;
+          }
+          if (recorder.state === 'recording' && typeof recorder.pause === 'function') {
+            recorder.pause();
+          }
+          live?.pause();
+          await writer.touch(clock.elapsedMs(nowTs)).catch(() => undefined);
+        }
+        return { paused: true, elapsedMs: clock.elapsedMs(deps.now()) };
+      },
+      async resume() {
+        if (stopRequested || stopInFlight !== null || recorder.state === 'inactive') {
+          const at = deps.now();
+          return { paused: false, elapsedMs: clock.elapsedMs(at), resumedAt: at };
+        }
+        const resumedAt = deps.now();
+        if (paused) {
+          paused = false;
+          for (const track of micTracks) {
+            if ('enabled' in track) track.enabled = true;
+          }
+          if (recorder.state === 'paused' && typeof recorder.resume === 'function') {
+            recorder.resume();
+          }
+          live?.resume();
+          clock.resume(resumedAt);
+        }
+        return { paused: false, elapsedMs: clock.elapsedMs(resumedAt), resumedAt };
+      },
       onLost(listener) {
         if (lost !== null) listener(lost);
         else lostListeners.push(listener);
@@ -269,6 +314,7 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
             }
           }
           stopRequested = true;
+          paused = false;
           try {
             // The capture is over now, not 90 seconds from now, so a new recording of the call is not refused by this one. Sent and not waited for: a stalled network must never hold up the stop or the upload.
             clearInterval(heartbeat);

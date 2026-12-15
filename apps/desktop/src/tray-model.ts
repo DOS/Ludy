@@ -9,7 +9,7 @@ export type AuthState =
   // `online`: the last check of the token reached the server. `persisted`: the token is in the OS key store (false: in memory only).
   | { kind: 'signed-in'; orgSlug: string; online: boolean; persisted: boolean };
 
-export type CapturePhase = 'idle' | 'consent' | 'preparing' | 'recording' | 'uploading';
+export type CapturePhase = 'idle' | 'consent' | 'preparing' | 'recording' | 'paused' | 'uploading';
 
 export interface CaptureTrayState {
   enabled: boolean;
@@ -49,13 +49,15 @@ export interface ShellModel {
   desktop?: DesktopTrayState;
 }
 
-export type TrayIcon = 'signed-out' | 'signed-in' | 'recording' | 'update' | 'error';
+export type TrayIcon = 'signed-out' | 'signed-in' | 'recording' | 'paused' | 'update' | 'error';
 export type TrayItemId =
   | 'open'
   | 'sign-in'
   | 'cancel-sign-in'
   | 'sign-out'
   | 'record'
+  | 'pause-record'
+  | 'resume-record'
   | 'stop-record'
   | 'reconnect-capture'
   | 'retry-recordings'
@@ -91,6 +93,10 @@ function statusLine(model: ShellModel): string {
   if (model.auth.kind === 'signed-in' && model.capture?.phase === 'recording') {
     const title = model.capture.meetingTitle ? ` ${model.capture.meetingTitle}` : '';
     return `Đang ghi âm${title} (${formatDurationClock(model.capture.elapsedMs)})`;
+  }
+  if (model.auth.kind === 'signed-in' && model.capture?.phase === 'paused') {
+    const title = model.capture.meetingTitle ? ` ${model.capture.meetingTitle}` : '';
+    return `Đang tạm dừng${title} (${formatDurationClock(model.capture.elapsedMs)})`;
   }
   if (model.auth.kind === 'signed-in' && model.capture?.phase === 'uploading') {
     return 'Đang tải bản ghi lên máy chủ';
@@ -138,14 +144,15 @@ export function describeTray(model: ShellModel): TraySpec {
   const capture = model.capture;
   const desktop = model.desktop;
   const recording = signedIn && capture?.phase === 'recording';
-  const busy = signedIn && (capture?.phase === 'recording' || capture?.phase === 'uploading' || capture?.phase === 'preparing');
+  const paused = signedIn && capture?.phase === 'paused';
+  const busy = signedIn && (capture?.phase === 'recording' || capture?.phase === 'paused' || capture?.phase === 'uploading' || capture?.phase === 'preparing');
   const updateReady = model.update.kind === 'ready';
   const shortcutError = signedIn && desktop?.shortcutError ? desktop.shortcutError : null;
   const hasError = model.configProblems.length > 0 || model.update.kind === 'failed' || model.notice !== null || shortcutError !== null;
-  const icon: TrayIcon = recording ? 'recording' : hasError ? 'error' : updateReady ? 'update' : signedIn ? 'signed-in' : 'signed-out';
+  const icon: TrayIcon = recording ? 'recording' : paused ? 'paused' : hasError ? 'error' : updateReady ? 'update' : signedIn ? 'signed-in' : 'signed-out';
 
   const status = statusLine(model);
-  const warning = recording && capture?.warning ? capture.warning : null;
+  const warning = (recording || paused) && capture?.warning ? capture.warning : null;
   const update = updateLine(model.update);
   const tooltipUpdate = model.update.kind === 'off' && model.update.reason === 'no-feed' ? null : update;
   const pending = capture?.pendingRecordings ?? 0;
@@ -166,6 +173,10 @@ export function describeTray(model: ShellModel): TraySpec {
   items.push({ kind: 'separator' });
 
   if (signedIn && recording) {
+    items.push({ kind: 'action', id: 'pause-record', label: 'Tạm dừng ghi âm', enabled: true });
+    items.push({ kind: 'action', id: 'stop-record', label: 'Dừng ghi âm và lưu', enabled: true });
+  } else if (signedIn && paused) {
+    items.push({ kind: 'action', id: 'resume-record', label: 'Tiếp tục ghi âm', enabled: true });
     items.push({ kind: 'action', id: 'stop-record', label: 'Dừng ghi âm và lưu', enabled: true });
   } else if (signedIn && capture?.enabled) {
     const label = capture.detectedApp ? `Ghi cuộc họp (${capture.detectedApp})...` : 'Ghi cuộc họp...';

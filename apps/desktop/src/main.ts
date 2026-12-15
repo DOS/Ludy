@@ -440,6 +440,12 @@ async function main(): Promise<void> {
         sendStop: () => {
           if (!win.isDestroyed()) win.webContents.send('desktop-capture:worker-stop');
         },
+        sendPause: () => {
+          if (!win.isDestroyed()) win.webContents.send('desktop-capture:worker-pause');
+        },
+        sendResume: () => {
+          if (!win.isDestroyed()) win.webContents.send('desktop-capture:worker-resume');
+        },
         sendPcm: (buf) => {
           if (!win.isDestroyed()) win.webContents.send('desktop-capture:worker-pcm', buf);
         },
@@ -591,7 +597,7 @@ async function main(): Promise<void> {
     upload: (sess, input) => uploadDesktopMedia(globalThis.fetch, sess.apiUrl ?? sess.ludyUrl, sess.token, input),
     isBusy: () => {
       const phase = controller.phase();
-      return phase === 'preparing' || phase === 'recording' || phase === 'uploading';
+      return phase === 'preparing' || phase === 'recording' || phase === 'paused' || phase === 'uploading';
     },
     onPending: (count) => desktop.setCaptureState({ pendingRecordings: count }),
     onUnauthorized: () => void desktop.checkSessionNow(),
@@ -621,6 +627,8 @@ async function main(): Promise<void> {
     controller.cancelConsent();
   });
   ipcMain.handle('desktop-capture:pill-init', (ev) => (isPillSender(ev) ? lastPillView : null));
+  ipcMain.handle('desktop-capture:pause', (ev) => (isPillSender(ev) ? controller.pauseCapture() : { ok: false }));
+  ipcMain.handle('desktop-capture:resume', (ev) => (isPillSender(ev) ? controller.resumeCapture() : { ok: false }));
   ipcMain.handle('desktop-capture:stop', (ev) => (isPillSender(ev) ? controller.stopCapture('user') : undefined));
   ipcMain.handle('desktop-capture:pill-detach-event', (ev) => (isPillSender(ev) ? controller.detachEvent() : { ok: false }));
   ipcMain.handle('desktop-capture:pill-bookmark', (ev) => (isPillSender(ev) ? controller.appendBookmark() : { ok: false }));
@@ -1229,6 +1237,8 @@ async function main(): Promise<void> {
     'cancel-sign-in': () => desktop.cancelSignIn(),
     'sign-out': () => void desktop.signOut(),
     record: () => void ensureConsentWindow(),
+    'pause-record': () => void controller.pauseCapture(),
+    'resume-record': () => void controller.resumeCapture(),
     'stop-record': () => void controller.stopCapture('user'),
     'reconnect-capture': () => void desktop.reconnectForCapture(),
     'retry-recordings': () => void retryPendingRecordings(),
@@ -1435,7 +1445,10 @@ async function main(): Promise<void> {
   let quitCleanupPromise: Promise<void> | null = null;
   app.on('before-quit', (event) => {
     const activePhase = controller.phase();
-    if (!quittingCleanly && (activePhase === 'recording' || activePhase === 'preparing' || activePhase === 'uploading')) {
+    if (
+      !quittingCleanly &&
+      (activePhase === 'recording' || activePhase === 'preparing' || activePhase === 'uploading' || activePhase === 'paused')
+    ) {
       event.preventDefault();
       if (!quitCleanupPromise) {
         quitCleanupPromise = (async () => {

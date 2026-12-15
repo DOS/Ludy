@@ -65,7 +65,12 @@ export interface CaptureStart {
   partyId?: string;
 }
 
-export type OffscreenMessage = CaptureStart | { target: 'offscreen'; type: 'capture-stop' } | { target: 'offscreen'; type: 'capture-status' };
+export type OffscreenMessage =
+  | CaptureStart
+  | { target: 'offscreen'; type: 'capture-stop' }
+  | { target: 'offscreen'; type: 'capture-pause' }
+  | { target: 'offscreen'; type: 'capture-resume' }
+  | { target: 'offscreen'; type: 'capture-status' };
 
 export interface Tick {
   type: 'tick';
@@ -91,6 +96,7 @@ export interface CaptureHeld {
 }
 export type StartReply = { ok: true; meetingId: string; startedAt: number; micMissing: boolean } | { ok: false; reason: StartFailure; held?: CaptureHeld };
 export type StopReply = { ok: true; uploaded: boolean; meetingId: string; message?: string } | { ok: false; reason: 'idle' | 'error' };
+export type PauseReply = { ok: true; paused: boolean; elapsedMs: number; resumedAt?: number } | { ok: false; reason: 'idle' | 'error' };
 
 export interface RecordingState {
   meetingId: string;
@@ -101,8 +107,19 @@ export interface RecordingState {
   orgId?: string;
   address?: string;
   tokenId?: string;
+  paused?: boolean;
+  elapsedMs?: number;
+  resumedAt?: number;
 }
 export const RECORDING_KEY = 'ludy-extension-recording';
+
+// Active recorded duration excluding paused spans, safe across popup reopens and service-worker restarts.
+export function recordingElapsedMs(recording: RecordingState, nowMs = Date.now()): number {
+  const banked = typeof recording.elapsedMs === 'number' && Number.isFinite(recording.elapsedMs) && recording.elapsedMs >= 0 ? recording.elapsedMs : 0;
+  if (recording.paused === true) return banked;
+  const anchor = typeof recording.resumedAt === 'number' && Number.isFinite(recording.resumedAt) ? recording.resumedAt : recording.startedAt;
+  return banked + Math.max(0, nowMs - anchor);
+}
 
 // A recording that ended without the member's click (A1, #3159): what the popup shows as "Ghi âm đã dừng lúc ..." until the member
 // says they saw it or starts another. Codes and the meeting's own title, kept in the extension's storage only.
