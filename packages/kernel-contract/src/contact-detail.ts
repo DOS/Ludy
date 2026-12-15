@@ -199,10 +199,22 @@ const SYMBOL_DIGIT_RANGES: readonly (readonly [number, number, number])[] = [
   [0x2474, 0x247c, 1], [0x2488, 0x2490, 1], [0x2776, 0x277e, 1], [0x2780, 0x2788, 1], [0x278a, 0x2792, 1], [0x24ea, 0x24ea, 0], [0x24ff, 0x24ff, 0],
 ];
 const CJK_NUMERALS = '\u3007\u4e00\u4e8c\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d';
+// A character that is a digit or a numeral of the kinds read here (circled, parenthesised, full-stop, dingbat).
+const NUMERALISH = /[\p{Nd}\u2460-\u2473\u2474-\u247c\u2488-\u2490\u24ea\u24ff\u2776-\u277e\u2780-\u2788\u278a-\u2792]/u;
+const SYMBOL_NUMERAL = /[\u2460-\u2473\u2474-\u247c\u2488-\u2490\u24ea\u24ff\u2776-\u277e\u2780-\u2788\u278a-\u2792]/u;
 function foldNumerals(text: string): string {
   return text
-    .replace(/[\u2474-\u247c\u2488-\u2490\u24ea\u24ff\u2776-\u277e\u2780-\u2788\u278a-\u2792]/gu, (c) => {
+    .replace(/[\u2474-\u247c\u2488-\u2490\u24ea\u24ff\u2776-\u277e\u2780-\u2788\u278a-\u2792]/gu, (c, at: number, whole: string) => {
       const cp = c.codePointAt(0) as number;
+      // A lone ⑴ or ⒈ is a list marker, printed (1) and 1.: it is read as a digit only when it stands glued to a digit or another numeral, or one separator away from another numeral (⑴⑵⑶, ⑴ ⑵ ⑶), not next to an amount or a year (⑴ 1.500.000đ, ⑴ 2025).
+      if ((cp <= 0x247c || (cp >= 0x2488 && cp <= 0x2490)) && cp !== 0x24ea) {
+        const before = whole[at - 1] ?? '';
+        const after = whole[at + 1] ?? '';
+        const farBefore = whole[at - 2] ?? '';
+        const farAfter = whole[at + 2] ?? '';
+        const near = NUMERALISH.test(before) || NUMERALISH.test(after) || (/[ .-]/.test(before) && SYMBOL_NUMERAL.test(farBefore)) || (/[ .-]/.test(after) && SYMBOL_NUMERAL.test(farAfter));
+        if (!near) return c;
+      }
       for (const [from, to, first] of SYMBOL_DIGIT_RANGES) if (cp >= from && cp <= to) return String(first + cp - from);
       return c;
     })

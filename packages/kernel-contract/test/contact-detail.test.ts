@@ -1110,3 +1110,14 @@ describe('holdsContactDetail: numerals read as digits never hide what the digits
     expect(Date.now() - started).toBeLessThan(5000);
   });
 });
+
+describe('holdsContactDetail: a lone parenthesised numeral is a list marker (#9108, review)', () => {
+  it('leaves ⑴ and ⒈ alone next to an amount, a year or a code, and reads a run of them as digits', () => {
+    for (const text of ['⑴ 1.500.000đ', '⑴ 100.000đ ⑵ 200.000đ ⑶ 300.000đ', 'Kế hoạch: ⑴ 2025 ⑵ 2026 ⑶ 2027', 'Năm ⑴ 2025 - ⑵ 2026', '⑴ 2026-2027 ⑵ 2027-2028', 'Đơn DH-2026-001245 ⑴', 'Giá ⑴ 50k ⑵ 60k', 'Lớp ⑴ 30 HS', 'Ngày ⑴⑵/⑴⑵/2026']) {
+      expect(holdsContactDetail(text), text).toBe(false);
+    }
+    for (const text of ['Gọi ⑴⑵⑶⑷⑸⑹⑺⑻⑼', 'Gọi ⓪ ⑨ ⑴ ⑵ ⑶ ⑷ ⑸ ⑹ ⑺ ⑻', 'Gọi ⑼⑻⑺⑹⑸⑷⑶⑵⑴', 'Quy trình ⑴ ⑵ ⑶ ⑷ ⑸ ⑹ ⑺ ⑻ ⑼', 'Zalo ⓪⑨⑴②③④⑤⑥⑦⑧']) {
+      expect(holdsContactDetail(text), text).toBe(true);
+    }
+  });
+});
