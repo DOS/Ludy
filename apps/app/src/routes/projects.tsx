@@ -3391,7 +3391,11 @@ export function ProjectDetailView({
                 ...previousBoard,
                 tasks: previousBoard.tasks.map((item) =>
                   item.id === input.taskId
-                    ? { ...item, startOn: input.startOn, due: input.due }
+                    ? {
+                        ...item,
+                        ...(input.startOn !== undefined ? { startOn: input.startOn } : {}),
+                        due: input.due,
+                      }
                     : item,
                 ),
               });
@@ -3402,7 +3406,7 @@ export function ProjectDetailView({
               {
                 projectId: project.id,
                 taskId: input.taskId,
-                startOn: input.startOn,
+                ...(input.startOn !== undefined ? { startOn: input.startOn } : {}),
                 due: input.due,
                 idempotencyKey: crypto.randomUUID(),
               },

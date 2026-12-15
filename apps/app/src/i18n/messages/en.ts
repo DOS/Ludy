@@ -24247,6 +24247,7 @@ export const en = {
       quickTomorrow: 'Tomorrow',
       quickNextWeek: '+1 week',
       customDateLabel: 'Pick custom date',
+      saveDue: 'Save',
       clearDue: 'Clear due date',
       rescheduledToast: 'Updated due date to {date}.',
       clearedDueToast: 'Cleared due date.',

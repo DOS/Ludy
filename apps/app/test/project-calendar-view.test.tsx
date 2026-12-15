@@ -457,7 +457,7 @@ describe('ProjectCalendarView mounted DOM interactions & @Vy schedule assist', (
     const root = createRoot(container as unknown as Element);
     domHarness.setMountedRoot(root);
 
-    const rescheduleCalls: Array<{ taskId: string; startOn: string | null; due: string | null }> = [];
+    const rescheduleCalls: Array<{ taskId: string; startOn?: string | null | undefined; due: string | null }> = [];
     const createCalls: Array<{ title: string; due: string }> = [];
     const editedIds: string[] = [];
 
@@ -579,7 +579,7 @@ describe('ProjectCalendarView mounted DOM interactions & @Vy schedule assist', (
     const root = createRoot(container as unknown as Element);
     domHarness.setMountedRoot(root);
 
-    const rescheduleCalls: Array<{ taskId: string; startOn: string | null; due: string | null }> = [];
+    const rescheduleCalls: Array<{ taskId: string; startOn?: string | null | undefined; due: string | null }> = [];
 
     const tasks: ProjectTaskCard[] = [
       makeTask({
@@ -681,6 +681,53 @@ describe('ProjectCalendarView mounted DOM interactions & @Vy schedule assist', (
     expect(readOnlyHtml).toContain('data-testid="schedule-assist-tainted-notice"');
     expect(readOnlyHtml).toMatch(
       new RegExp(`data-testid="schedule-assist-apply-${TASK_A_ID}"[^>]*disabled|disabled[^>]*data-testid="schedule-assist-apply-${TASK_A_ID}"`),
+    );
+  });
+
+  it('fetches orpc.projects.scheduleAssist on demand when opening the @Vy panel without initialResult', async () => {
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        wrap(
+          'en',
+          <ProjectCalendarView
+            projectId={PROJECT_ID}
+            tasks={[makeTask({ id: TASK_A_ID, startOn: '2026-12-10', due: '2026-12-12T16:59:00.000Z' })]}
+            milestones={[]}
+            seats={[SEAT]}
+            displayPrefs={DEFAULT_PROJECT_DISPLAY_PREFS}
+            canWrite={true}
+            savingTaskId={null}
+            creatingTask={false}
+            onRescheduleTask={() => undefined}
+            onCreateTaskOnDate={() => undefined}
+            onEditTask={() => undefined}
+            todayOverride={TODAY}
+            timeZoneOverride={TZ}
+          />,
+        ),
+      );
+    });
+
+    expect(testState.scheduleAssistCalls).toHaveLength(0);
+    await clickNode(container.querySelector('[data-testid="calendar-vy-schedule-btn"]'));
+    await act(async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 10));
+    });
+
+    expect(testState.scheduleAssistCalls).toHaveLength(1);
+    expect(testState.scheduleAssistCalls[0]).toEqual({
+      projectId: PROJECT_ID,
+      today: TODAY,
+      locale: 'en',
+    });
+    expect(container.querySelector('[data-testid="schedule-assist-summary"]')?.textContent).toBe(
+      SAMPLE_ASSIST_RESULT.summary,
     );
   });
 });

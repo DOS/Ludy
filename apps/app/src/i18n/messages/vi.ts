@@ -24250,6 +24250,7 @@ export const vi = {
       quickTomorrow: 'Ngày mai',
       quickNextWeek: '+1 tuần',
       customDateLabel: 'Chọn ngày khác',
+      saveDue: 'Lưu',
       clearDue: 'Bỏ hạn',
       rescheduledToast: 'Đã cập nhật hạn sang {date}.',
       clearedDueToast: 'Đã gỡ hạn hoàn thành.',

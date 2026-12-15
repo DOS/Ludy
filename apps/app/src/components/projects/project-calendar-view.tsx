@@ -58,7 +58,7 @@ export interface ProjectCalendarViewProps {
   saveError?: unknown;
   onResetSaveError?: (() => void) | undefined;
   onRescheduleTask: (
-    input: { taskId: string; startOn: string | null; due: string | null },
+    input: { taskId: string; startOn?: string | null | undefined; due: string | null },
     onSuccess?: () => void,
   ) => void;
   onCreateTaskOnDate: (input: { title: string; due: string }, onSuccess?: () => void) => void;
@@ -168,7 +168,7 @@ function TaskQuickReschedulePopover({
             type="button"
             className={cn(
               'inline-flex shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:pointer-events-none disabled:opacity-40',
-              compact ? 'min-h-11 min-w-11 md:min-h-5 md:min-w-5' : 'min-h-11 gap-1 px-2 text-xs md:min-h-7',
+              compact ? 'min-h-11 min-w-11 md:min-h-6 md:min-w-6' : 'min-h-11 gap-1 px-2 text-xs md:min-h-7',
             )}
           />
         }
@@ -273,7 +273,7 @@ function TaskQuickReschedulePopover({
                   data-testid="calendar-reschedule-save"
                   className="min-h-11 px-3 text-xs md:min-h-8"
                 >
-                  {tc('save')}
+                  {t('calendar.saveDue')}
                 </Button>
               </div>
             </div>
@@ -291,6 +291,7 @@ interface QuickCreateDatePopoverProps {
   creating: boolean;
   triggerTestId: string;
   triggerLabel?: string | undefined;
+  onResetSaveError?: (() => void) | undefined;
   onCreate: (input: { title: string; due: string }, onSuccess: () => void) => void;
 }
 
@@ -301,6 +302,7 @@ function QuickCreateDatePopover({
   creating,
   triggerTestId,
   triggerLabel,
+  onResetSaveError,
   onCreate,
 }: QuickCreateDatePopoverProps) {
   const t = useTranslations('projects');
@@ -317,6 +319,7 @@ function QuickCreateDatePopover({
     if (!trimmed || creating) return;
     const due = taskDueFromDay(date, timeZone);
     if (!due) return;
+    onResetSaveError?.();
     onCreate({ title: trimmed, due }, () => {
       setTitle('');
       setOpen(false);
@@ -329,7 +332,8 @@ function QuickCreateDatePopover({
       open={open}
       onOpenChange={(nextOpen) => {
         setOpen(nextOpen);
-        if (!nextOpen) setTitle('');
+        if (nextOpen) onResetSaveError?.();
+        else setTitle('');
       }}
     >
       <PopoverTrigger
@@ -438,7 +442,7 @@ export function ProjectCalendarView({
   const [expandedDates, setExpandedDates] = useState<ReadonlySet<string>>(() => new Set());
   const [draggingTaskId, setDraggingTaskId] = useState<string | null>(null);
   const [dragOverDate, setDragOverDate] = useState<string | null>(null);
-  const [appliedSuggestionIds, setAppliedSuggestionIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [appliedSuggestionKeys, setAppliedSuggestionKeys] = useState<ReadonlySet<string>>(() => new Set());
 
   const tasksById = useMemo(() => new Map(tasks.map((task) => [task.id, task])), [tasks]);
   const seatNameById = useMemo(() => new Map(seats.map((seat) => [seat.id, seatDisplayName(seat)])), [seats]);
@@ -548,20 +552,23 @@ export function ProjectCalendarView({
     if (!canWrite) return;
     const existing = tasksById.get(suggestion.taskId);
     if (existing?.checkedOut) return;
-    const payload = buildReschedulePayload(
-      { startOn: existing?.startOn ?? null },
-      suggestion.suggestedDue,
-      timeZone,
-    );
+    const due = taskDueFromDay(suggestion.suggestedDue, timeZone);
+    if (!due) return;
+    const payload =
+      existing !== undefined
+        ? buildReschedulePayload(existing, suggestion.suggestedDue, timeZone)
+        : { startOn: undefined, due };
     onResetSaveError?.();
     onRescheduleTask(
       {
         taskId: suggestion.taskId,
-        startOn: payload.startOn,
+        ...(payload.startOn !== undefined ? { startOn: payload.startOn } : {}),
         due: payload.due,
       },
       () => {
-        setAppliedSuggestionIds((prev) => new Set([...prev, suggestion.taskId]));
+        setAppliedSuggestionKeys(
+          (prev) => new Set([...prev, `${suggestion.taskId}:${suggestion.suggestedDue}`]),
+        );
         toast(
           t('calendar.vyAssist.appliedToast', {
             date: formatCalendarDateShort(suggestion.suggestedDue, locale),
@@ -642,14 +649,14 @@ export function ProjectCalendarView({
                       />
                     )}
                     {displayPrefs.properties.id && task.taskKey && (
-                      <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
+                      <span className="shrink-0 font-mono text-xs text-muted-foreground">
                         {task.taskKey}
                       </span>
                     )}
                     <span className="truncate font-medium text-foreground">{safeTitle}</span>
                   </div>
                   {displayPrefs.properties.assignee && assigneeName && (
-                    <span className="truncate text-[11px] text-muted-foreground">{assigneeName}</span>
+                    <span className="truncate text-xs text-muted-foreground">{assigneeName}</span>
                   )}
                 </button>
                 {canWrite && (
@@ -789,7 +796,8 @@ export function ProjectCalendarView({
         canWrite={canWrite}
         tasksById={tasksById}
         applyingTaskId={savingTaskId}
-        appliedTaskIds={appliedSuggestionIds}
+        appliedSuggestionKeys={appliedSuggestionKeys}
+        onRefresh={() => setAppliedSuggestionKeys(new Set())}
         onApplySuggestion={handleApplySuggestion}
         initialResult={initialScheduleAssistResult}
       />
@@ -852,8 +860,10 @@ export function ProjectCalendarView({
                   data-in-month={cell.inCurrentMonth ? 'true' : 'false'}
                   data-today={cell.isToday ? 'true' : undefined}
                   onDragOver={(e) => handleDayDragOver(e, cell.date)}
-                  onDragLeave={() => {
-                    if (dragOverDate === cell.date) setDragOverDate(null);
+                  onDragLeave={(e) => {
+                    if (!e.currentTarget.contains(e.relatedTarget as Node | null) && dragOverDate === cell.date) {
+                      setDragOverDate(null);
+                    }
                   }}
                   onDrop={(e) => handleDayDrop(e, cell.date)}
                   className={cn(
@@ -889,6 +899,7 @@ export function ProjectCalendarView({
                         timeZone={timeZone}
                         creating={creatingTask}
                         triggerTestId={`calendar-add-task-${cell.date}`}
+                        onResetSaveError={onResetSaveError}
                         onCreate={onCreateTaskOnDate}
                       />
                     )}
@@ -899,8 +910,7 @@ export function ProjectCalendarView({
                     <div
                       key={milestone.id}
                       data-testid={`calendar-milestone-${milestone.id}`}
-                      className="flex items-center gap-1 rounded border border-proposal/40 bg-proposal/10 px-1.5 py-0.5 text-[11px] font-medium text-foreground"
-                      title={milestone.name}
+                      className="flex items-center gap-1 rounded border border-proposal/40 bg-proposal/10 px-1.5 py-0.5 text-xs font-medium text-foreground"
                     >
                       <ProjectIcon name="flag" className="size-3 shrink-0 text-proposal" />
                       <span className="truncate">{milestone.name}</span>
@@ -951,7 +961,7 @@ export function ProjectCalendarView({
                                   />
                                 )}
                                 {displayPrefs.properties.id && task.taskKey && (
-                                  <span className="font-mono text-[11px] text-muted-foreground">
+                                  <span className="font-mono text-xs text-muted-foreground">
                                     {task.taskKey}
                                   </span>
                                 )}
@@ -964,7 +974,7 @@ export function ProjectCalendarView({
                               >
                                 {safeTitle}
                               </p>
-                              <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                              <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
                                 <span>{tt(`status.${task.status}`)}</span>
                                 {displayPrefs.properties.assignee && assigneeName && (
                                   <>
@@ -1024,7 +1034,7 @@ export function ProjectCalendarView({
                             />
                           )}
                           {displayPrefs.properties.id && task.taskKey && (
-                            <span className="hidden shrink-0 font-mono text-[10px] text-muted-foreground xl:inline">
+                            <span className="hidden shrink-0 font-mono text-xs text-muted-foreground xl:inline">
                               {task.taskKey}
                             </span>
                           )}
@@ -1060,7 +1070,7 @@ export function ProjectCalendarView({
                       type="button"
                       data-testid={`calendar-more-${cell.date}`}
                       onClick={() => toggleDateExpand(cell.date)}
-                      className="rounded px-1.5 py-0.5 text-left text-[11px] font-medium text-primary hover:bg-primary/10 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                      className="rounded px-1.5 py-0.5 text-left text-xs font-medium text-primary hover:bg-primary/10 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                     >
                       {t('calendar.moreItems', { count: String(hiddenCount) })}
                     </button>
@@ -1070,7 +1080,7 @@ export function ProjectCalendarView({
                       type="button"
                       data-testid={`calendar-less-${cell.date}`}
                       onClick={() => toggleDateExpand(cell.date)}
-                      className="rounded px-1.5 py-0.5 text-left text-[11px] font-medium text-muted-foreground hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                      className="rounded px-1.5 py-0.5 text-left text-xs font-medium text-muted-foreground hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                     >
                       {t('calendar.showLess')}
                     </button>
@@ -1105,6 +1115,7 @@ export function ProjectCalendarView({
                   creating={creatingTask}
                   triggerTestId={`calendar-mobile-add-task-${today}`}
                   triggerLabel={t('calendar.addTaskShort')}
+                  onResetSaveError={onResetSaveError}
                   onCreate={onCreateTaskOnDate}
                 />
               </div>
@@ -1142,6 +1153,7 @@ export function ProjectCalendarView({
                       creating={creatingTask}
                       triggerTestId={`calendar-mobile-add-task-${cell.date}`}
                       triggerLabel={t('calendar.addTaskShort')}
+                      onResetSaveError={onResetSaveError}
                       onCreate={onCreateTaskOnDate}
                     />
                   )}

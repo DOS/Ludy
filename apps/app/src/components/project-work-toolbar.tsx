@@ -226,7 +226,7 @@ export function ProjectWorkToolbar({
                     value="board"
                     data-testid="view-toggle-board"
                     aria-label={t('detail.viewBoard')}
-                    className="h-auto min-h-11 flex-none gap-1 px-2 text-xs md:min-h-7"
+                    className="h-auto min-h-11 max-md:min-w-11 flex-none gap-1 px-2 text-xs md:min-h-7"
                   />
                 }
               >
@@ -242,7 +242,7 @@ export function ProjectWorkToolbar({
                     value="list"
                     data-testid="view-toggle-list"
                     aria-label={t('detail.viewList')}
-                    className="h-auto min-h-11 flex-none gap-1 px-2 text-xs md:min-h-7"
+                    className="h-auto min-h-11 max-md:min-w-11 flex-none gap-1 px-2 text-xs md:min-h-7"
                   />
                 }
               >
@@ -258,7 +258,7 @@ export function ProjectWorkToolbar({
                     value="calendar"
                     data-testid="view-toggle-calendar"
                     aria-label={t('detail.viewCalendar')}
-                    className="h-auto min-h-11 flex-none gap-1 px-2 text-xs md:min-h-7"
+                    className="h-auto min-h-11 max-md:min-w-11 flex-none gap-1 px-2 text-xs md:min-h-7"
                   />
                 }
               >
@@ -274,7 +274,7 @@ export function ProjectWorkToolbar({
                     value="timeline"
                     data-testid="view-toggle-timeline"
                     aria-label={t('detail.viewTimeline')}
-                    className="h-auto min-h-11 flex-none gap-1 px-2 text-xs md:min-h-7"
+                    className="h-auto min-h-11 max-md:min-w-11 flex-none gap-1 px-2 text-xs md:min-h-7"
                   />
                 }
               >

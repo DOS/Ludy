@@ -262,6 +262,7 @@ test('Wave 19C Slice 3: Project Calendar View (Month/Week), reschedule, unschedu
     await expect(page.getByTestId('project-saved-view-form')).toBeHidden({ timeout: 10_000 });
     // Close filter popover
     await page.keyboard.press('Escape');
+    await expect(page.getByTestId('project-saved-view-save')).toBeHidden({ timeout: 5_000 });
 
     // Switch back to Board, then click the saved view pill to restore Calendar
     await page.getByTestId('view-toggle-board').click();

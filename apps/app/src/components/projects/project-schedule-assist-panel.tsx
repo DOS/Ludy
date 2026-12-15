@@ -32,7 +32,8 @@ export interface ProjectScheduleAssistPanelProps {
   canWrite: boolean;
   tasksById: ReadonlyMap<string, ProjectTaskCard>;
   applyingTaskId: string | null;
-  appliedTaskIds?: ReadonlySet<string> | undefined;
+  appliedSuggestionKeys?: ReadonlySet<string> | undefined;
+  onRefresh?: (() => void) | undefined;
   onApplySuggestion: (suggestion: ProjectScheduleAssistSuggestion) => void;
   /** Optional preloaded result for deterministic unit/SSR testing. */
   initialResult?: ProjectScheduleAssistResult | null | undefined;
@@ -67,7 +68,8 @@ export function ProjectScheduleAssistPanel({
   canWrite,
   tasksById,
   applyingTaskId,
-  appliedTaskIds,
+  appliedSuggestionKeys,
+  onRefresh,
   onApplySuggestion,
   initialResult,
 }: ProjectScheduleAssistPanelProps) {
@@ -80,7 +82,9 @@ export function ProjectScheduleAssistPanel({
       input: { projectId, today, locale },
     }),
     enabled: open && initialResult === undefined,
-    staleTime: 0,
+    staleTime: Number.POSITIVE_INFINITY,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
   });
 
   if (!open) return null;
@@ -121,7 +125,10 @@ export function ProjectScheduleAssistPanel({
               variant="outline"
               size="sm"
               disabled={fetching}
-              onClick={() => void query.refetch()}
+              onClick={() => {
+                onRefresh?.();
+                void query.refetch();
+              }}
               data-testid="schedule-assist-refresh"
               className="min-h-11 gap-1.5 px-2.5 text-xs md:min-h-8"
             >
@@ -183,7 +190,7 @@ export function ProjectScheduleAssistPanel({
             </Alert>
           )}
 
-          {result.source === 'deterministic' && (
+          {result.source === 'deterministic' && result.fallbackReason !== undefined && (
             <Alert
               data-testid="schedule-assist-deterministic-notice"
               className="border-border bg-muted/40 py-2.5"
@@ -254,13 +261,14 @@ export function ProjectScheduleAssistPanel({
                 const liveTask = tasksById.get(suggestion.taskId);
                 const locked = Boolean(liveTask?.checkedOut);
                 const liveDueDay = liveTask ? taskDueDay(liveTask.due, timeZone) : '';
+                const suggestionKey = `${suggestion.taskId}:${suggestion.suggestedDue}`;
                 const alreadyApplied =
-                  Boolean(appliedTaskIds?.has(suggestion.taskId)) ||
+                  Boolean(appliedSuggestionKeys?.has(suggestionKey)) ||
                   (liveDueDay !== '' && liveDueDay === suggestion.suggestedDue);
                 const isApplying = applyingTaskId === suggestion.taskId;
                 const displayTitle = taskTitleText({
                   title: liveTask?.title ?? suggestion.taskTitle,
-                  tainted: liveTask?.tainted ?? false,
+                  tainted: liveTask?.tainted ?? result.tainted,
                 });
                 const currentLabel = suggestion.currentDue
                   ? formatCalendarDateShort(suggestion.currentDue, locale)
@@ -278,7 +286,7 @@ export function ProjectScheduleAssistPanel({
                         <Badge variant={RISK_BADGE_VARIANT[suggestion.riskKind]}>
                           {t(`calendar.vyAssist.risk.${suggestion.riskKind}`)}
                         </Badge>
-                        <span className="truncate text-sm font-medium text-foreground">{displayTitle}</span>
+                        <span className="max-w-full truncate text-sm font-medium text-foreground">{displayTitle}</span>
                         {locked && (
                           <Badge variant="outline" className="text-xs">
                             {t('calendar.lockedByAgent')}
