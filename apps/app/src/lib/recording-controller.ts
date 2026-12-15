@@ -54,8 +54,12 @@ export interface StartInput {
   withVideo: boolean;
   liveNotes: boolean;
   consentMethod: LiveConsentMethod;
+  // Optional pre-tagged context linked atomically on meetings.meeting.create (#8913).
+  projectId?: string | undefined;
+  partyId?: string | undefined;
+  dealId?: string | undefined;
   // A booking opens the recorder with its contact, calendar event and agenda (L1, #2587).
-  prefill: { partyId?: string | undefined; calendarEventId?: string | undefined; agendaId?: string | undefined };
+  prefill: { projectId?: string | undefined; partyId?: string | undefined; dealId?: string | undefined; calendarEventId?: string | undefined; agendaId?: string | undefined };
 }
 
 type Translate = (key: string, params?: Record<string, string>) => string;
@@ -272,8 +276,11 @@ export async function startRecording(input: StartInput): Promise<void> {
         video: withVideo ? { width: { ideal: 1280 }, height: { ideal: 720 } } : false,
       }),
     createMeeting: async () => {
+      const projectId = input.projectId?.trim() || undefined;
+      const partyId = input.partyId?.trim() || undefined;
+      const dealId = input.dealId?.trim() || undefined;
       // The meeting row stores who confirmed the notice and how; the server refuses media for a meeting without it.
-      const key = JSON.stringify([scope, title, input.language, input.visibility, input.summaryTemplate, input.consentMethod, withVideo, input.liveNotes, input.prefill.agendaId ?? null]);
+      const key = JSON.stringify([scope, title, input.language, input.visibility, input.summaryTemplate, input.consentMethod, withVideo, input.liveNotes, input.prefill.agendaId ?? null, projectId ?? null, partyId ?? null, dealId ?? null]);
       if (createdFor !== key) {
         createdMeetingId = null;
         linkedMeetingId = null;
@@ -289,6 +296,9 @@ export async function startRecording(input: StartInput): Promise<void> {
           consentMethod: input.consentMethod,
           consentNoticeVersion: RECORDING_NOTICE.version,
           liveNotes: input.liveNotes,
+          ...(projectId ? { projectId } : {}),
+          ...(partyId ? { partyId } : {}),
+          ...(dealId ? { dealId } : {}),
           // A live recording is a capture: the server refuses a second one of the same call, reading it from the member's own calendar event when there is one (ADR-0055 slice 1, #4123).
           capture: input.prefill.agendaId ? { agendaId: input.prefill.agendaId } : {},
         })
@@ -297,8 +307,10 @@ export async function startRecording(input: StartInput): Promise<void> {
       if (linkedMeetingId !== meetingId) {
         linkedMeetingId = meetingId;
         // A failed link never blocks the recording (the recorder can link on the meeting page).
+        // Only link prefill.partyId here if the caller did not already pass the explicit partyId field (which links atomically on create or intentionally clears it).
+        const fallbackPrefillParty = input.partyId === undefined && input.prefill.partyId ? input.prefill.partyId : undefined;
         const targets = [
-          ...(input.prefill.partyId ? [{ kind: 'party' as const, targetId: input.prefill.partyId }] : []),
+          ...(fallbackPrefillParty ? [{ kind: 'party' as const, targetId: fallbackPrefillParty }] : []),
           ...(input.prefill.calendarEventId ? [{ kind: 'calendar_event' as const, targetId: input.prefill.calendarEventId }] : []),
         ];
         const results = await Promise.allSettled([

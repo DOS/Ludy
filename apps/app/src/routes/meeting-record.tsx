@@ -5,7 +5,7 @@
 // last few seconds, and it is uploaded when stopped through the same media route as a file upload. Since #3197 the recorder
 // itself is the app-level controller (lib/recording-controller.ts): this screen is its form and its view, so moving to
 // another screen does not stop the recording. Vy has no part on this screen: the recorder, the timer and the upload work with AI off.
-import { Link, useParams, useSearch } from '@tanstack/react-router';
+import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject } from 'react';
 import { useTranslations } from 'use-intl';
@@ -23,15 +23,23 @@ import { ContactMeetingFacts } from '../components/contact-meeting-facts.tsx';
 import { useMe } from '../components/conversation-inbox.tsx';
 import { useConsentPolicy } from '../components/consent-policy.tsx';
 import { MeetingBrief } from '../components/meeting-brief.tsx';
+import {
+  MeetingContextPickers,
+  meetingContextPayload,
+  normalizePrefillId,
+  useMeetingContextData,
+  type MeetingContextValue,
+} from '../components/meeting-context-pickers.tsx';
 import { ImportAutoClaim } from '../components/meeting-import-claim.tsx';
 import { editNotes, notesSaveInput, withinNotesLimit, type NotesDraft } from '../components/meeting-notes.tsx';
 import { MeetingSeries } from '../components/meeting-series.tsx';
 import { RecordingNotice } from '../components/recording-notice.tsx';
 import { ErrorText, PageCanvas, PageHeader } from '../components/ui.tsx';
-import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { errorMessage, orpc, queryClient, uploadMeetingMedia } from '../lib/api.ts';
+import { toast } from '../lib/toast.ts';
 import { TOUCH_BUTTON } from '../lib/touch.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
-import { createIndexedDbChunkStore, formatClock, startBlocker, type ChunkStore, type RecordingMeta } from '@ludy/meeting-recorder';
+import { createIndexedDbChunkStore, formatClock, RECORDING_NOTICE, startBlocker, type ChunkStore, type RecordingMeta } from '@ludy/meeting-recorder';
 import {
   clearRecorderError,
   getRecorderSnapshot,
@@ -85,7 +93,7 @@ export function insertTimestampAtCursor(
   return { text: next, cursor: before.length + insertion.length, exceeded: false };
 }
 
-type RecordPrefill = { title?: string; partyId?: string; calendarEventId?: string; agendaId?: string };
+type RecordPrefill = { title?: string; projectId?: string; partyId?: string; dealId?: string; calendarEventId?: string; agendaId?: string };
 
 function RecordPrepContext({
   slug,
@@ -99,7 +107,7 @@ function RecordPrepContext({
   const t = useTranslations('meetings');
   const panelId = useId();
   const [open, setOpen] = useState(false);
-  const hasPrefill = Boolean(prefill.agendaId || prefill.partyId || prefill.calendarEventId);
+  const hasPrefill = Boolean(prefill.agendaId || prefill.partyId || prefill.dealId || prefill.projectId || prefill.calendarEventId);
   const seriesQuery = useQuery({
     ...orpc.meetings.series.openItems.queryOptions({ input: { meetingId } }),
     ...READ_ONCE,
@@ -136,7 +144,7 @@ function RecordPrepContext({
           ) : (
             <>
               <MeetingBrief slug={slug} meetingId={meetingId} />
-              {(prefill.partyId || prefill.calendarEventId) && (
+              {(prefill.partyId || prefill.dealId || prefill.calendarEventId) && (
                 <ContactMeetingFacts slug={slug} targetKind="meeting" targetId={meetingId} linkedMeetingId={meetingId} isRecorder />
               )}
             </>
@@ -416,6 +424,7 @@ function LiveScratchpad({
 
 export function MeetingRecordPage() {
   const t = useTranslations('meetings');
+  const navigate = useNavigate();
   const { slug } = useParams({ strict: false }) as { slug: string };
   const { userId } = useMe();
   const scope = userId ? `${slug}:${userId}` : null;
@@ -423,13 +432,20 @@ export function MeetingRecordPage() {
   // The recorder is app-level: this is only its view. It keeps recording when this screen is left.
   const recorder = useSyncExternalStore(subscribeRecorder, getRecorderSnapshot, getRecorderSnapshot);
   const phase = recorder.phase;
-  // A booking opens this screen with its title, contact and calendar event (L1, #2587); the meeting is linked to them once it is created.
-  const prefill = useSearch({ strict: false }) as { title?: string; partyId?: string; calendarEventId?: string; agendaId?: string };
+  // A booking opens this screen with its title, contact and calendar event (L1, #2587); project, customer, and deal pages can also prefill context targets (#8913).
+  const prefill = useSearch({ strict: false }) as RecordPrefill;
+  const [mode, setMode] = useState<'live' | 'upload'>('live');
   const [title, setTitle] = useState(prefill.title ?? '');
   const [language, setLanguage] = useState<MeetingLanguage>('vi');
   const [visibility, setVisibility] = useState<MeetingVisibility>('attendees');
   // The minutes template (A4, #3162): the general summary unless the recorder picks another; changeable later on the meeting's page.
   const [summaryTemplate, setSummaryTemplate] = useState<BuiltInSummaryTemplate>('general');
+  const [context, setContext] = useState<MeetingContextValue>(() => ({
+    projectId: normalizePrefillId(prefill.projectId),
+    partyId: normalizePrefillId(prefill.partyId),
+    dealId: normalizePrefillId(prefill.dealId),
+  }));
+  const contextData = useMeetingContextData(context);
   const [withVideo, setWithVideo] = useState(false);
   // Off at every visit and never remembered: ticked for one recording only.
   const [liveNotes, setLiveNotes] = useState(false);
@@ -440,6 +456,13 @@ export function MeetingRecordPage() {
     if (consentPolicy === 'strict' && consentMethod === 'told_at_start') setConsentMethod('');
   }, [consentPolicy, consentMethod]);
   const [consentAgreed, setConsentAgreed] = useState(false);
+  const [uploadAudioFile, setUploadAudioFile] = useState<File | null>(null);
+  const [uploadVideoFile, setUploadVideoFile] = useState<File | null>(null);
+  const [uploadingFile, setUploadingFile] = useState(false);
+  const uploadedMeetingIdRef = useRef<string | null>(null);
+  const uploadedKindsRef = useRef<Set<'audio' | 'video'>>(new Set());
+  const [uploadMeetingCreated, setUploadMeetingCreated] = useState(false);
+  const [uploadedKinds, setUploadedKinds] = useState<ReadonlyArray<'audio' | 'video'>>([]);
   // A refusal from this screen's own checks; the recorder's own messages come with its snapshot.
   const [formError, setFormError] = useState<string | null>(null);
   const error = formError ?? recorder.error;
@@ -516,6 +539,7 @@ export function MeetingRecordPage() {
       setFormError(t('record.unsupported'));
       return;
     }
+    const selectedContext = meetingContextPayload(context, contextData);
     await startRecording({
       store,
       scope,
@@ -527,8 +551,69 @@ export function MeetingRecordPage() {
       withVideo,
       liveNotes,
       consentMethod: consentMethod as LiveConsentMethod,
+      projectId: selectedContext.projectId ?? '',
+      partyId: selectedContext.partyId ?? '',
+      dealId: selectedContext.dealId ?? '',
       prefill,
     });
+  };
+
+  const handleUpload = async () => {
+    if (uploadingFile) return;
+    setFormError(null);
+    clearRecorderError();
+    if (blocker !== null) {
+      setFormError(t(blocker === 'title' ? 'form.titleRequired' : blocker === 'consentMethod' ? 'form.consentMethodRequired' : 'form.consentRequired'));
+      return;
+    }
+    if (!uploadAudioFile) {
+      setFormError(t('record.uploadFileRequired'));
+      return;
+    }
+    try {
+      setUploadingFile(true);
+      const selectedContext = meetingContextPayload(context, contextData);
+      if (!uploadedMeetingIdRef.current) {
+        const made = await orpc.meetings.create.call({
+          title: title.trim(),
+          language,
+          visibility,
+          keepVideo: withVideo,
+          summaryTemplate,
+          consentMethod: consentMethod as LiveConsentMethod,
+          consentNoticeVersion: RECORDING_NOTICE.version,
+          ...selectedContext,
+        });
+        uploadedMeetingIdRef.current = made.meetingId;
+        setUploadMeetingCreated(true);
+        const extraLinks = [
+          ...(prefill.calendarEventId ? [orpc.meetings.links.add.call({ meetingId: made.meetingId, kind: 'calendar_event' as const, targetId: prefill.calendarEventId })] : []),
+          ...(prefill.agendaId ? [orpc.meetings.agenda.link.call({ agendaId: prefill.agendaId, meetingId: made.meetingId })] : []),
+        ];
+        if (extraLinks.length > 0) {
+          const results = await Promise.allSettled(extraLinks);
+          if (results.some((r) => r.status === 'rejected')) toast(t('links.prefillFailed'), 'error');
+        }
+      }
+      const meetingId = uploadedMeetingIdRef.current;
+      if (!uploadedKindsRef.current.has('audio')) {
+        await uploadMeetingMedia(meetingId, 'audio', uploadAudioFile);
+        uploadedKindsRef.current.add('audio');
+        setUploadedKinds([...uploadedKindsRef.current]);
+      }
+      if (withVideo && uploadVideoFile && !uploadedKindsRef.current.has('video')) {
+        await uploadMeetingMedia(meetingId, 'video', uploadVideoFile);
+        uploadedKindsRef.current.add('video');
+        setUploadedKinds([...uploadedKindsRef.current]);
+      }
+      await queryClient.invalidateQueries({ queryKey: orpc.meetings.key() });
+      toast(t('created'), 'success');
+      void navigate({ to: '/$slug/meetings/$id', params: { slug, id: meetingId } });
+    } catch (err) {
+      setFormError(errorMessage(err));
+    } finally {
+      setUploadingFile(false);
+    }
   };
 
   // The preview of a recording with video; it is the recorder's own stream, so it also shows when the member comes back to this screen.
@@ -565,6 +650,14 @@ export function MeetingRecordPage() {
     wasIdle.current = false;
   }, [phase]);
   const startDisabled = blocker !== null || unsupported || phase !== 'idle';
+  const uploadDisabled = blocker !== null || uploadAudioFile === null || uploadingFile || phase !== 'idle';
+  const selectedContext = meetingContextPayload(context, contextData);
+  const effectivePrefill: RecordPrefill = {
+    ...prefill,
+    ...(selectedContext.projectId ? { projectId: selectedContext.projectId } : {}),
+    ...(selectedContext.partyId ? { partyId: selectedContext.partyId } : {}),
+    ...(selectedContext.dealId ? { dealId: selectedContext.dealId } : {}),
+  };
 
   return (
     <PageCanvas>
@@ -582,7 +675,7 @@ export function MeetingRecordPage() {
       <ImportAutoClaim />
 
       {error && <ErrorText>{error}</ErrorText>}
-      {unsupported && <ErrorText>{t('record.unsupported')}</ErrorText>}
+      {mode === 'live' && unsupported && <ErrorText>{t('record.unsupported')}</ErrorText>}
 
       {recoverable.length > 0 && phase === 'idle' && (
         <Card>
@@ -619,68 +712,109 @@ export function MeetingRecordPage() {
       )}
 
       {recording || phase === 'uploading' || phase === 'starting' ? (
-        <Card>
-          <CardContent className="space-y-4 pt-6">
-            <div className="flex items-center gap-3">
-              {/* The state is announced when it changes (starting, recording, paused, uploading); the clock is not part of the live region, or it would be read every half second. */}
-              <div ref={statusRef} tabIndex={-1} className="flex items-center gap-3" role="status" aria-live="polite">
-                <span className={`inline-block size-3 rounded-full ${phase === 'recording' ? 'animate-pulse bg-destructive' : 'bg-muted-foreground'}`} aria-hidden="true" />
-                <span className="text-sm font-medium">
-                  {phase === 'recording' ? t('record.recording') : phase === 'paused' ? t('record.paused') : phase === 'starting' ? t('record.starting') : t('record.uploading')}
+        <div className="space-y-4">
+          <Card>
+            <CardContent className="space-y-4 pt-6">
+              <div className="flex items-center gap-3">
+                {/* The state is announced when it changes (starting, recording, paused, uploading); the clock is not part of the live region, or it would be read every half second. */}
+                <div ref={statusRef} tabIndex={-1} className="flex items-center gap-3" role="status" aria-live="polite">
+                  <span className={`inline-block size-3 rounded-full ${phase === 'recording' ? 'animate-pulse bg-destructive' : 'bg-muted-foreground'}`} aria-hidden="true" />
+                  <span className="text-sm font-medium">
+                    {phase === 'recording' ? t('record.recording') : phase === 'paused' ? t('record.paused') : phase === 'starting' ? t('record.starting') : t('record.uploading')}
+                  </span>
+                </div>
+                <span role="timer" className="font-mono text-2xl tabular-nums" aria-label={t('record.timer')}>
+                  {formatClock(phase === 'starting' ? 0 : elapsed)}
                 </span>
               </div>
-              <span role="timer" className="font-mono text-2xl tabular-nums" aria-label={t('record.timer')}>
-                {formatClock(phase === 'starting' ? 0 : elapsed)}
-              </span>
-            </div>
-            {recorder.withVideo && <video ref={previewRef} autoPlay muted playsInline aria-label={t('record.videoPreview')} className="aspect-video w-full max-w-md rounded bg-muted" />}
-            <p className="text-xs text-muted-foreground">{t('record.keepScreenOn')}</p>
-            <p className="text-xs text-muted-foreground">{t('record.keepsGoing')}</p>
-            {recording && (
-              <div className="flex gap-2">
-                <Button variant="outline" className={TOUCH_BUTTON} onClick={pauseOrResume}>
-                  {phase === 'paused' ? t('record.resume') : t('record.pause')}
-                </Button>
-                <Button
-                  variant="destructive"
-                  className={TOUCH_BUTTON}
-                  onClick={() => {
-                    flushScratchpadRef.current?.();
-                    stop();
-                  }}
-                >
-                  {t('record.stop')}
-                </Button>
-              </div>
-            )}
-          </CardContent>
-        </Card>
+              {recorder.withVideo && <video ref={previewRef} autoPlay muted playsInline aria-label={t('record.videoPreview')} className="aspect-video w-full max-w-md rounded bg-muted" />}
+              <p className="text-xs text-muted-foreground">{t('record.keepScreenOn')}</p>
+              <p className="text-xs text-muted-foreground">{t('record.keepsGoing')}</p>
+              {recording && (
+                <div className="flex gap-2">
+                  <Button variant="outline" className={TOUCH_BUTTON} onClick={pauseOrResume}>
+                    {phase === 'paused' ? t('record.resume') : t('record.pause')}
+                  </Button>
+                  <Button
+                    variant="destructive"
+                    className={TOUCH_BUTTON}
+                    onClick={() => {
+                      flushScratchpadRef.current?.();
+                      stop();
+                    }}
+                  >
+                    {t('record.stop')}
+                  </Button>
+                </div>
+              )}
+            </CardContent>
+          </Card>
+          <MeetingContextPickers
+            idPrefix="record-context"
+            value={context}
+            onChange={setContext}
+            data={contextData}
+            disabled
+            lockedHint={t('record.context.lockedHint')}
+          />
+        </div>
       ) : (
         <Card>
-          <CardContent className="space-y-4 pt-6">
+          <CardContent className="min-w-0 space-y-4 pt-6">
+            <div role="group" aria-label={t('record.modeLabel')} className="flex flex-wrap gap-2" data-testid="record-mode-toggle">
+              <Button
+                type="button"
+                variant={mode === 'live' ? 'default' : 'outline'}
+                aria-pressed={mode === 'live'}
+                className={PHONE_TARGET}
+                disabled={uploadingFile || uploadMeetingCreated}
+                onClick={() => {
+                  setFormError(null);
+                  setMode('live');
+                }}
+                data-testid="record-mode-live"
+              >
+                {t('record.modeLive')}
+              </Button>
+              <Button
+                type="button"
+                variant={mode === 'upload' ? 'default' : 'outline'}
+                aria-pressed={mode === 'upload'}
+                className={PHONE_TARGET}
+                disabled={uploadingFile}
+                onClick={() => {
+                  setFormError(null);
+                  setMode('upload');
+                }}
+                data-testid="record-mode-upload"
+              >
+                {t('record.modeUpload')}
+              </Button>
+            </div>
+            {uploadMeetingCreated && <p className="text-xs text-muted-foreground">{t('form.lockedHint')}</p>}
             <div className="space-y-1">
               <Label htmlFor="record-title">{t('form.title')}</Label>
-              <Input id="record-title" value={title} onChange={(e) => setTitle(e.target.value)} placeholder={t('form.titlePlaceholder')} />
+              <Input id="record-title" value={title} onChange={(e) => setTitle(e.target.value)} placeholder={t('form.titlePlaceholder')} disabled={uploadMeetingCreated} />
             </div>
             <div className="grid gap-4 sm:grid-cols-2">
-              <div className="space-y-1">
+              <div className="min-w-0 space-y-1">
                 <Label htmlFor="record-lang">{t('form.language')}</Label>
-                <NativeSelect id="record-lang" value={language} onChange={(e) => setLanguage(e.target.value as MeetingLanguage)}>
+                <NativeSelect id="record-lang" className="w-full min-w-0" value={language} onChange={(e) => setLanguage(e.target.value as MeetingLanguage)} disabled={uploadMeetingCreated}>
                   <NativeSelectOption value="vi">{t('form.langVi')}</NativeSelectOption>
                   <NativeSelectOption value="en">{t('form.langEn')}</NativeSelectOption>
                 </NativeSelect>
               </div>
-              <div className="space-y-1">
+              <div className="min-w-0 space-y-1">
                 <Label htmlFor="record-vis">{t('form.visibility')}</Label>
-                <NativeSelect id="record-vis" value={visibility} onChange={(e) => setVisibility(e.target.value as MeetingVisibility)}>
+                <NativeSelect id="record-vis" className="w-full min-w-0" value={visibility} onChange={(e) => setVisibility(e.target.value as MeetingVisibility)} disabled={uploadMeetingCreated}>
                   <NativeSelectOption value="attendees">{t('form.visibilityAttendees')}</NativeSelectOption>
                   <NativeSelectOption value="org">{t('form.visibilityOrg')}</NativeSelectOption>
                 </NativeSelect>
               </div>
             </div>
-            <div className="space-y-1">
+            <div className="min-w-0 space-y-1">
               <Label htmlFor="record-template">{t('templates.label')}</Label>
-              <NativeSelect id="record-template" value={summaryTemplate} onChange={(e) => setSummaryTemplate(e.target.value as BuiltInSummaryTemplate)}>
+              <NativeSelect id="record-template" className="w-full min-w-0" value={summaryTemplate} onChange={(e) => setSummaryTemplate(e.target.value as BuiltInSummaryTemplate)} disabled={uploadMeetingCreated}>
                 {MEETING_SUMMARY_TEMPLATES.map((code) => (
                   <NativeSelectOption key={code} value={code}>
                     {t(`templates.names.${code}`)}
@@ -688,24 +822,69 @@ export function MeetingRecordPage() {
                 ))}
               </NativeSelect>
             </div>
-            <div className="flex items-center gap-2">
-              <Checkbox id="record-video" checked={withVideo} onCheckedChange={(c) => setWithVideo(Boolean(c))} />
-              <Label htmlFor="record-video" className="cursor-pointer">{t('record.withVideo')}</Label>
-            </div>
-            <div className="space-y-1">
-              <div className="flex items-center gap-2">
-                <Checkbox id="record-live-notes" checked={liveNotes} onCheckedChange={(c) => setLiveNotes(Boolean(c))} />
-                <Label htmlFor="record-live-notes" className="cursor-pointer">{t('record.liveNotes')}</Label>
-              </div>
-              <p className="pl-6 text-xs text-muted-foreground">{t('record.liveNotesHint')}</p>
-            </div>
+            <MeetingContextPickers
+              idPrefix="record-context"
+              value={context}
+              onChange={setContext}
+              data={contextData}
+              disabled={uploadingFile || uploadMeetingCreated}
+            />
+            {mode === 'live' ? (
+              <>
+                <div className="flex items-center gap-2">
+                  <Checkbox id="record-video" checked={withVideo} onCheckedChange={(c) => setWithVideo(Boolean(c))} />
+                  <Label htmlFor="record-video" className="cursor-pointer">{t('record.withVideo')}</Label>
+                </div>
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2">
+                    <Checkbox id="record-live-notes" checked={liveNotes} onCheckedChange={(c) => setLiveNotes(Boolean(c))} />
+                    <Label htmlFor="record-live-notes" className="cursor-pointer">{t('record.liveNotes')}</Label>
+                  </div>
+                  <p className="pl-6 text-xs text-muted-foreground">{t('record.liveNotesHint')}</p>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="space-y-1">
+                  <Label htmlFor="record-upload-audio">{t('record.uploadAudioFile')}</Label>
+                  <Input
+                    id="record-upload-audio"
+                    type="file"
+                    accept="audio/*,video/*,.mp3,.m4a,.wav,.aac,.ogg,.webm,.opus,.mp4,.mov,.m4v"
+                    aria-describedby="record-upload-audio-hint"
+                    disabled={uploadedKinds.includes('audio') || uploadingFile}
+                    onChange={(e) => setUploadAudioFile(e.target.files?.[0] ?? null)}
+                    data-testid="record-upload-audio"
+                  />
+                  <p id="record-upload-audio-hint" className="text-xs text-muted-foreground">{t('record.uploadAudioHint')}</p>
+                </div>
+                <div className="space-y-2">
+                  <div className="flex items-center gap-2">
+                    <Checkbox id="record-upload-keep-video" checked={withVideo} onCheckedChange={(c) => setWithVideo(Boolean(c))} disabled={uploadMeetingCreated} />
+                    <Label htmlFor="record-upload-keep-video" className="cursor-pointer">{t('form.keepVideo')}</Label>
+                  </div>
+                  {withVideo && (
+                    <div className="space-y-1 pl-6">
+                      <Label htmlFor="record-upload-video">{t('form.videoFile')}</Label>
+                      <Input
+                        id="record-upload-video"
+                        type="file"
+                        accept="video/*,.mp4,.mov,.webm,.m4v"
+                        disabled={uploadedKinds.includes('video') || uploadingFile}
+                        onChange={(e) => setUploadVideoFile(e.target.files?.[0] ?? null)}
+                      />
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
             <div className="space-y-3 rounded-lg border border-border bg-muted/30 p-4">
               <div className="text-sm font-semibold">{t('form.consentSectionTitle')}</div>
               <p className="text-xs text-muted-foreground">{t('form.consentNotice')}</p>
               <RecordingNotice meetingLanguage={language} />
               <div className="space-y-1">
                 <Label htmlFor="record-consent-method" className="text-xs">{t('form.consentMethod')}</Label>
-                <NativeSelect id="record-consent-method" value={consentMethod} onChange={(e) => setConsentMethod(e.target.value as LiveConsentMethod)} required>
+                <NativeSelect id="record-consent-method" className="w-full min-w-0" value={consentMethod} onChange={(e) => setConsentMethod(e.target.value as LiveConsentMethod)} required disabled={uploadMeetingCreated}>
                   <NativeSelectOption value="" disabled>{t('form.selectConsentMethod')}</NativeSelectOption>
                   {consentPolicy === 'standard' && <NativeSelectOption value="told_at_start">{t('form.toldAtStart')}</NativeSelectOption>}
                   <NativeSelectOption value="in_invite">{t('form.inInvite')}</NativeSelectOption>
@@ -715,26 +894,44 @@ export function MeetingRecordPage() {
                 {consentPolicy === 'strict' && <p className="text-xs text-muted-foreground" data-testid="consent-strict-note">{t('consentPolicy.strictNote')}</p>}
               </div>
               <div className="flex items-start gap-2 pt-1">
-                <Checkbox id="record-consent-agreed" checked={consentAgreed} onCheckedChange={(c) => setConsentAgreed(Boolean(c))} />
+                <Checkbox id="record-consent-agreed" checked={consentAgreed} onCheckedChange={(c) => setConsentAgreed(Boolean(c))} disabled={uploadMeetingCreated} />
                 <Label htmlFor="record-consent-agreed" className="cursor-pointer text-xs font-medium leading-snug">{t('form.consentConfirmCheckbox')}</Label>
               </div>
             </div>
-            <Button onClick={() => void start()} disabled={startDisabled} aria-describedby="record-hint">
-              {t('record.start')}
-            </Button>
-            <div className="flex items-center gap-1">
-              <p id="record-hint" className="text-xs text-muted-foreground">{t('record.hint')}</p>
-              <InfoPopover label={t('record.title')} side="top" align="start">
-                {t('record.hintInfo')}
-              </InfoPopover>
-            </div>
+            {mode === 'live' ? (
+              <>
+                <Button onClick={() => void start()} disabled={startDisabled} aria-describedby="record-hint">
+                  {t('record.start')}
+                </Button>
+                <div className="flex items-center gap-1">
+                  <p id="record-hint" className="text-xs text-muted-foreground">{t('record.hint')}</p>
+                  <InfoPopover label={t('record.title')} side="top" align="start">
+                    {t('record.hintInfo')}
+                  </InfoPopover>
+                </div>
+              </>
+            ) : (
+              <>
+                <Button
+                  type="button"
+                  onClick={() => void handleUpload()}
+                  disabled={uploadDisabled}
+                  loading={uploadingFile}
+                  aria-describedby="record-upload-hint"
+                  data-testid="record-upload-submit"
+                >
+                  {uploadingFile ? t('record.uploadSubmitting') : t('record.uploadSubmit')}
+                </Button>
+                <p id="record-upload-hint" className="text-xs text-muted-foreground">{t('record.uploadHint')}</p>
+              </>
+            )}
           </CardContent>
         </Card>
       )}
       {recording && activeMeetingId !== null && (
         <div className="space-y-4">
           <LiveScratchpad meetingId={activeMeetingId} elapsedMs={elapsed} flushRef={flushScratchpadRef} />
-          <RecordPrepContext slug={slug} meetingId={activeMeetingId} prefill={prefill} />
+          <RecordPrepContext slug={slug} meetingId={activeMeetingId} prefill={effectivePrefill} />
         </div>
       )}
     </PageCanvas>

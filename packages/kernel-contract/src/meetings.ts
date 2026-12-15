@@ -208,9 +208,10 @@ export const zMeetingCreate = z.strictObject({
   lengthSeconds: z.number().int().nonnegative().optional(),
   // A live recording says what it knows of the call, and the server refuses a second capture of the same call (ADR-0055 slice 1, #4123). An extension token is always a live capture, with or without this.
   capture: zCaptureStart.optional(),
-  // Optional project and customer (party) to link atomically when creating a meeting (#8723); checked under caller RLS before writing.
+  // Optional project, customer (party), and deal to link atomically when creating a meeting (#8723, #8913); checked under caller RLS before writing.
   projectId: zId.optional(),
   partyId: zId.optional(),
+  dealId: zId.optional(),
 });
 export type MeetingCreate = z.infer<typeof zMeetingCreate>;
 
