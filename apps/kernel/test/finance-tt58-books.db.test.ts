@@ -310,7 +310,7 @@ suite('Circular 58/2026 simplified books & year-end/tax-brief awareness (#8907)'
       { accountCode: '5111', credit: '30000000' },
     ]);
     await postEntry(orgA, orgA.company, '2026-08-20', [
-      { accountCode: '8211', debit: '300000' },
+      { accountCode: '821', debit: '300000' },
       { accountCode: '3334', credit: '300000' },
     ]);
 
