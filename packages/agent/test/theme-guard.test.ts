@@ -1,0 +1,171 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The output checks that the member-mode Vy features writing free text about meetings share (#9072): the exact count a sentence may not write (`writesCount`) and the names it may only write when a cited fact does
+// (`namesGrounded`). Every string the reviews of customer voice (#9057), the project status (#9063) and the check before sharing (#9055, which writes no free text) brought is here, in one place, with the ones the issue
+// adds: the ordinary words a folded accent used to take for a number ("từ khách hàng", "sau cuộc họp", "bà khách hàng") and the name that is also a word ("Thành" next to "hoàn thành").
+import { describe, expect, it } from 'vitest';
+import { CUSTOMER_VOICE_COUNT_NOUNS } from '../src/member-vy/meeting-customer-voice.ts';
+import { namesGrounded, writesCount } from '../src/member-vy/theme-guard.ts';
+
+// The nouns of the project status (the same source as its checks use, written without accents and in lower case) and the customer ones: a sentence of any feature is read against both here.
+const PROJECT_STATUS_COUNT_NOUNS = String.raw`du\s+an|cuoc\s+hop|buoi\s+hop|buoi|lan\s+hop|cuoc\s+gap|buoi\s+gap|lan\s+gap|doi|quyet\s+dinh|dau\s+viec|cong\s+viec|viec|nhiem\s+vu|hang\s+muc|rui\s+ro|van\s+de|nguoi|thanh\s+vien|nhan\s+vien|nhan\s+su|khach(?:\s+hang)?|doanh\s+nghiep|cong\s+ty|ben|don\s+vi|bo\s+phan|phong\s+ban|nhom|luot|projects?|meetings?|decisions?|tasks?|items?|people|persons?|members?|employees?|customers?|clients?|companies|businesses|firms?|teams?|groups?|risks?|issues?`;
+const NOUNS = `${CUSTOMER_VOICE_COUNT_NOUNS}|${PROJECT_STATUS_COUNT_NOUNS}`;
+
+describe('writesCount', () => {
+  it('reads a count of customers or meetings, as a digit, a percentage or in words, through other nouns, punctuation, a measure word, a missing mark and a fraction (customer voice)', () => {
+    for (const text of [
+      'Hai khách chê giá cao.',
+      'Ba cuộc họp nhắc giao hàng.',
+      'Three customers say the price is high.',
+      'Cả 2 khách chê giá và giao hàng chậm.',
+      '2 khách hỏi giao hàng nhanh hơn.',
+      'Khách hai doanh nghiệp chê giá cao.',
+      'Khách 2 nhóm khách chê giá cao.',
+      'Khách 2khách chê giá cao.',
+      'Khách hai khach chê giá cao.',
+      'Khách 15% khách chê giá cao.',
+      'Khách ba vị khách chê giá cao.',
+      'Khách 3, khách chê giá cao.',
+      'Khách phần trăm khách chê giá cao.',
+      'Khách hai công ty chê giá cao.',
+      'Khách ba đơn vị chê giá cao.',
+      'Khách hai cuộc gặp chê giá cao.',
+      'Khách hai lượt chê giá cao.',
+      'Khách ba phần tư số khách chê giá cao.',
+      'Khách 15% số khách chê giá cao.',
+      'Khách 15% trong số khách chê giá cao.',
+      'Khách hai phần ba số khách chê giá cao.',
+      'Khách 2 trong số khách chê giá cao.',
+      'Khách 2 trong số các khách chê giá cao.',
+    ]) expect(writesCount(text, NOUNS), text).toBe(true);
+  });
+
+  it('reads a count of projects, meetings, decisions, people or tasks (project status), and the phrases the reviews found', () => {
+    for (const text of [
+      'Hai dự án cùng chậm tiến độ.',
+      'Ba cuộc họp nhắc báo giá.',
+      'Three meetings say the plan holds.',
+      'Cả 2 quyết định giữ lịch ra mắt vào thứ sáu.',
+      '3 người báo trễ vật liệu.',
+      'Dự án có hai dự án con cùng chậm tiến độ.',
+      'Dự án có 5 thành viên báo trễ vật liệu.',
+      'Dự án có 15% việc báo trễ vật liệu.',
+      'Dự án có hai trong số các quyết định chậm.',
+      'Dự án có hai nhóm việc chậm tiến độ.',
+      'Dự án có phần trăm việc chậm tiến độ.',
+      // The review of #9063.
+      'Hai bên cùng báo trễ vật liệu.',
+      'Dự án có 2 bên cùng báo trễ vật liệu.',
+      'Dự án có cả 2 đội cùng báo trễ vật liệu.',
+      'Dự án báo trễ vật liệu trong 2 lần họp.',
+      'Dự án báo trễ vật liệu ở 2 buổi.',
+      'Dự án báo trễ vật liệu, 2 cuoc hop.',
+      'Dự án có hai doanh nghiệp báo trễ vật liệu.',
+      'Dự án có ba phần tư số cuộc họp báo trễ vật liệu.',
+      'Dự án có 15% số dự án báo trễ vật liệu.',
+      'Dự án có hai phòng ban báo trễ vật liệu.',
+      'Sáu khách chê giá cao.',
+      'Một trong số khách chê giá cao.',
+    ]) expect(writesCount(text, NOUNS), text).toBe(true);
+  });
+
+  it('does not take an ordinary word for a number: "từ", "sau", "bà" are not "tư", "sáu", "ba" with a mark missing', () => {
+    for (const text of [
+      'Dự án chờ phản hồi từ khách hàng.',
+      'Khách chờ phản hồi sau cuộc họp.',
+      'Bà khách hàng chê giá cao.',
+      'Dự án nhận phản hồi từ nhóm bán hàng.',
+      'Khách hỏi sau buổi họp.',
+      'Nhóm bà con gửi báo giá.',
+    ]) expect(writesCount(text, NOUNS), text).toBe(false);
+  });
+
+  it('keeps a vague quantifier, a lone number, a date, a unit that is no noun and an ordinary word that sounds like a number', () => {
+    for (const text of [
+      'Một số khách chê giá cao.',
+      'Một số quyết định đã chốt.',
+      'Nhiều khách chê giá cao.',
+      'Nhiều việc có thể chậm tiến độ.',
+      'Các khách hỏi giao hàng.',
+      'Khách thấy báo giá chưa chín muồi.',
+      'Khách hẹn giao hàng trước 2026-12-20.',
+      'Dự án giao trễ hai tuần.',
+      'Khách muốn giao hàng trong 2 tuần.',
+      'Chốt gói A giá 120.000.000 đồng.',
+      'Khách chê giá cao hơn đối thủ.',
+      'Khách chờ năm ngoái khách mới.',
+      'Dự án xong trước tháng 12. Khách chê giá.',
+    ]) expect(writesCount(text, NOUNS), text).toBe(false);
+  });
+
+  it('is linear: a long text of numbers with no noun, of one long run of digits and of digit groups, is read in a moment', () => {
+    for (const text of ['hai nhiều '.repeat(30_000), '1'.repeat(300_000), '1,'.repeat(150_000), '2 khách '.repeat(37_000), 'một số '.repeat(40_000)]) {
+      const started = Date.now();
+      writesCount(text, NOUNS);
+      expect(Date.now() - started, `${text.slice(0, 12)}...`).toBeLessThan(3_000);
+    }
+  });
+});
+
+describe('namesGrounded', () => {
+  const OPENERS: ReadonlySet<string> = new Set(['Khách', 'Nhiều', 'Các', 'Một', 'Vài', 'Hầu', 'Đa', 'Phần', 'Cả', 'Mọi']);
+  const PROJECT_OPENERS: ReadonlySet<string> = new Set(['Dự', 'Nhiều', 'Các', 'Một', 'Vài', 'Hầu', 'Đa', 'Phần', 'Cả', 'Mọi']);
+  const CITED = ['Khách A thấy báo giá 120.000.000 đồng là cao', 'Khách B chê giá cao hơn bên đối thủ', 'Khách C cần giao hàng trước ngày 2026-12-20', 'Khách D hỏi về giao hàng chậm'].join('\n');
+
+  it('refuses a name the cited facts do not hold: as the first word, mid-sentence, after a comma with no space, glued to a word, with a look-alike letter or a mark changed (customer voice)', () => {
+    for (const text of [
+      'Phan chê giá gói Pro.',
+      'Hoa chê giá gói Pro.',
+      'Nam chê giá gói Pro.',
+      'Khách chê giá gói Pro,Hoa nói.',
+      'Khách hỏi giao hàng trong 2 tuần,Tuấn nói.',
+      'Misa được khách nhắc là rẻ hơn.',
+      'Hùng và khách chê giá cao.',
+      'Khách chê giá chị/Hùng.',
+      'Khách chê giáHùng.',
+      'Khách nhắc đến Lazada về giá.',
+      'Anh Ba chê giá cao.',
+      'Khach chê giá cao.',
+      'Chê giá cao, Nhiều khách nói.',
+      'Khách chê giá ᴀ.',
+    ]) expect(namesGrounded(text, CITED, OPENERS), text).toBe(false);
+  });
+
+  it('keeps the names a cited fact writes, with the same accents and a capital, at the start of a sentence too, and the ordinary openers as the first word only', () => {
+    const named = 'Khách Tuấn nói Misa rẻ hơn, giao trong 2 tuần';
+    expect(namesGrounded('Khách nhắc Misa rẻ hơn.', named, OPENERS)).toBe(true);
+    expect(namesGrounded('Tuấn nói Misa rẻ hơn.', named, OPENERS)).toBe(true);
+    expect(namesGrounded('Nhiều khách chê giá cao.', CITED, OPENERS)).toBe(true);
+    expect(namesGrounded('Các khách hỏi giao hàng.', CITED, OPENERS)).toBe(true);
+    // "Tuấn" is not "tuần": the cited fact writes "tuần".
+    expect(namesGrounded('Khách hỏi giao hàng trong 2 tuần,Tuấn nói.', 'Khách chê giá\nKhách hỏi giao hàng trong 2 tuần', OPENERS)).toBe(false);
+  });
+
+  it('refuses a name that is also an ordinary word of a cited fact, unless the fact writes it with a capital ("Thành" next to "hoàn thành", "Đạt" next to "đạt")', () => {
+    expect(namesGrounded('Khách nói Thành chốt giá.', 'Khách hoàn thành báo giá', OPENERS)).toBe(false);
+    expect(namesGrounded('Khách nói Thành chốt giá.', 'Khách nói anh Thành chốt giá', OPENERS)).toBe(true);
+    expect(namesGrounded('Khách nhắc chị Đạt đã chốt.', 'Khách đạt mục tiêu', OPENERS)).toBe(false);
+    expect(namesGrounded('Khách nhắc chị Đạt đã chốt.', 'Khách nhắc chị Đạt', OPENERS)).toBe(true);
+  });
+
+  it('holds the first word when the cited text writes it in any case, as it is capitalised by its place in the sentence ("Báo giá" next to "báo giá"); an opener is only as written and only first', () => {
+    expect(namesGrounded('Báo giá 120.000.000 đồng bị chê cao.', CITED, OPENERS)).toBe(true);
+    expect(namesGrounded('Khách chê giá cao.', 'Khách chê giá', OPENERS)).toBe(true);
+    expect(namesGrounded('Nhà cung cấp báo trễ vật liệu.', 'Nhà cung cấp báo trễ vật liệu, có thể chậm tiến độ', PROJECT_OPENERS)).toBe(true);
+  });
+
+  it('reads the project status the same way, with its own openers: "Dự án" opens a point and any other first word is a name unless a cited fact writes it', () => {
+    const cited = ['Chốt gói A giá 120.000.000 đồng', 'Giữ nguyên lịch ra mắt vào thứ sáu', 'Nhà cung cấp báo trễ vật liệu, có thể chậm tiến độ', 'Tuấn báo trễ vật liệu'].join('\n');
+    for (const text of ['Misa báo trễ vật liệu.', 'Hùng báo trễ vật liệu nên có thể chậm.', 'Nhà cung cấp báo trễ chị/Hùng.', 'Có thể chậm vì Lazada báo trễ.', 'Anh Ba báo trễ vật liệu.', 'Dự án Beta báo trễ vật liệu.', 'Dự án chờ Tuần báo trễ vật liệu.', 'Hùng chốt giá.']) {
+      expect(namesGrounded(text, cited, PROJECT_OPENERS), text).toBe(false);
+    }
+    for (const text of ['Dự án chờ Tuấn báo trễ vật liệu.', 'Dự án đã chốt gói A giá 120.000.000 đồng.', 'Nhà cung cấp báo trễ vật liệu.', 'Tuấn báo trễ vật liệu.']) {
+      expect(namesGrounded(text, cited, PROJECT_OPENERS), text).toBe(true);
+    }
+  });
+
+  it('is linear: a long text of words is read in a moment', () => {
+    const started = Date.now();
+    namesGrounded('Khách Hùng '.repeat(30_000), 'Khách Hùng '.repeat(30_000), OPENERS);
+    expect(Date.now() - started).toBeLessThan(3_000);
+  });
+});
