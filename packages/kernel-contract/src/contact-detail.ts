@@ -779,22 +779,22 @@ function digitCount(token: string): number {
   for (let i = 0; i < token.length; i += 1) if (isScrubDigitChar(token.charAt(i))) count += 1;
   return count;
 }
-// The digits of the run that follows a token: the tokens after it up to the first one with a letter in it, counted until there are enough (a number cut into groups by spaces, slashes and brackets is one run). Each token is
-// counted once for each removed token in front of it, and a removed token has a letter, so the runs of different removed tokens do not overlap: linear.
-function digitRunAfter(tokens: readonly string[], from: number): number {
-  let count = 0;
-  for (let i = from; i < tokens.length && count < MOBILE_DIGITS_MIN; i += 1) {
+// For each token, the digits of the run that starts at it: the tokens from there up to the first one with a letter in it (an empty token is skipped), counted up to PHONE_RUN_DIGITS_MIN (a number cut into groups by
+// spaces, slashes and brackets is one run). One backward pass, each token looked at once: linear however many tokens a removed token has after it (a removed token may have no letter either: "-@-.-").
+function digitRuns(tokens: readonly string[]): number[] {
+  const runs: number[] = Array.from({ length: tokens.length + 1 }, () => 0);
+  for (let i = tokens.length - 1; i >= 0; i -= 1) {
     const token = tokens[i] as string;
-    if (token === '') continue;
-    if (/\p{L}/u.test(token)) break;
-    count += digitCount(token);
+    if (token === '') runs[i] = runs[i + 1] as number;
+    else if (/\p{L}/u.test(token)) runs[i] = 0;
+    else runs[i] = Math.min(PHONE_RUN_DIGITS_MIN, digitCount(token) + (runs[i + 1] as number));
   }
-  return count;
+  return runs;
 }
-// A mobile number without its 0 has 9 digits ("912345678"); a date has 8 at most.
-const MOBILE_DIGITS_MIN = 9;
-// The phone word put where a removed token stood, in the text that is judged: a word that the rule reads as a phone sign.
-const REMOVED_TOKEN_MARK = 'zalo';
+// The digits a run needs to be a phone number for the scrub: the same 7 as `stripPhoneRuns` (a number of 7 or 8 digits is a landline or a service number, a mobile number without its 0 has 9).
+const PHONE_RUN_DIGITS_MIN = 7;
+// The phone sign put where a removed token stood, in the text that is judged: `Tel:`, the strongest one of the rule (it holds a service number such as `Tel: 1800/1234` as well as a mobile).
+const REMOVED_TOKEN_MARK = 'Tel:';
 
 /**
  * Strips emails, phone numbers (including +84 and formatted/bracketed 7+ digit runs while preserving dates),
@@ -806,16 +806,17 @@ export function scrubContactDetails(raw: string, maxCodePoints: number): string 
   const plain = plainLine(raw, raw.length);
   if (plain === '') return '';
   // keepScheme: a bare "Tel:" or "sms:" with no number on it stays in the text that is judged (not in what is returned), so a number it announced that is still there after the phone runs are stripped is held (#9117).
-  // markRemoved: where a link, an address or a scheme word is taken out right in front of the digits of a mobile number (a run of 9 or more, in one token or cut into groups), a phone word stands in the text that is judged
+  // markRemoved: where a link, an address or a scheme word is taken out right in front of the digits of a phone number (a run of 7 or more, in one token or cut into groups), a phone sign (`Tel:`) stands in the text that is judged
   // (not in what is returned), so the number that the removed token announced is held and not returned ("https://zalo.me 912/345/678", "zalo.me 912 345/678", #9140): the groups of such a number are joined by a character the
   // phone runs do not strip.
   const strip = (clean: string, keepScheme = false, marks = true, markRemoved = false): string => {
     const tokens = (marks ? clean.replace(MARK_IN_NUMBER, '') : clean).split(' ');
+    const runs = markRemoved ? digitRuns(tokens) : [];
     const keptTokens: string[] = [];
     tokens.forEach((token, at) => {
       if (token === '') return;
       if ((keepScheme && isBareScheme(token)) || !isContactToken(token)) keptTokens.push(token);
-      else if (markRemoved && digitRunAfter(tokens, at + 1) >= MOBILE_DIGITS_MIN) keptTokens.push(REMOVED_TOKEN_MARK);
+      else if (markRemoved && (runs[at + 1] as number) >= PHONE_RUN_DIGITS_MIN) keptTokens.push(REMOVED_TOKEN_MARK);
     });
     return stripPhoneRuns(keptTokens.join(' ')).replace(/\s+/g, ' ').trim();
   };

@@ -53,19 +53,28 @@ describe('scrubContactDetails: a number behind a removed link, address or scheme
     }
   });
 
+  it('holds a service number of 7 or 8 digits behind a scheme or a link that is glued to a phone word (review of #9142)', () => {
+    for (const text of ['tel:hotline 1900/6600', 'Tel:Hotline: 1800/1234', 'tel:sdt 3822/1234', 'https://x.vn/hotline 1900/6600']) {
+      expect(holdsContactDetail(text), text).toBe(true);
+      const result = scrubContactDetails(text, 200);
+      expect(result, text).toBe('');
+    }
+  });
+
   it('leaves alone what is no mobile-sized number behind a link: a date, an amount, a short number, a link with nothing after it', () => {
     expect(scrubContactDetails('Xem https://acme.com 12/12/2026', 200)).toBe('Xem 12/12/2026');
     expect(scrubContactDetails('Xem acme.vn 5 cái', 200)).toBe('Xem 5 cái');
     expect(scrubContactDetails('Xem acme.vn 12/12 và 3/4 hàng', 200)).toBe('Xem 12/12 và 3/4 hàng');
+    expect(scrubContactDetails('Xem https://acme.com 5/3 và 10/12', 200)).toBe('Xem 5/3 và 10/12');
     expect(scrubContactDetails('Xem https://acme.com', 200)).toBe('Xem');
     expect(scrubContactDetails('Họp lúc 9:30 ngày 18/12 tại TP.HCM', 200)).toBe('Họp lúc 9:30 ngày 18/12 tại TP.HCM');
   });
 
-  it('stays linear on 200k characters of removed tokens in front of numbers', () => {
-    for (const unit of ['https://zalo.me 912/345/678 ', 'a@example.com 912/345/678 ', 'tel:viber 584/912/345/678 ', 'https://zalo.me x ']) {
+  it('stays linear on 200k characters of removed tokens in front of numbers, and of removed tokens that have no letter in them', () => {
+    for (const unit of ['https://zalo.me 912/345/678 ', 'a@example.com 912/345/678 ', 'tel:viber 584/912/345/678 ', 'https://zalo.me x ', '-@-.- ', '-@-.- - - - ', '-@-.- 1 ']) {
       const text = unit.repeat(Math.ceil(200_000 / unit.length)).slice(0, 200_000);
       const started = Date.now();
-      scrubContactDetails(text, 200);
+      scrubContactDetails(`${text}x`, 200);
       expect(Date.now() - started, unit).toBeLessThan(3000);
     }
   });
