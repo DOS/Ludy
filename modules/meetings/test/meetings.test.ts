@@ -120,6 +120,7 @@ describe('meetings commands and queries construction', () => {
       'meetings.action_item.accept',
       'meetings.action_item.accept_clean',
       'meetings.notes.save',
+      'meetings.notes.append',
       'meetings.chapters.save',
       'meetings.tracker.add',
       'meetings.tracker.remove',

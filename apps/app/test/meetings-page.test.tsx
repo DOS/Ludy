@@ -77,6 +77,7 @@ const { createRoot } = await import('react-dom/client');
 await bootstrapDom.teardownScopedDom();
 
 const { MeetingsPage } = await import('../src/routes/meetings.tsx');
+const { EMPTY_OPEN_ACTIONS_FILTERS, openActionsInput } = await import('../src/components/meeting-open-actions.tsx');
 
 const summary = (over: Partial<MeetingListItem> = {}): MeetingListItem => ({
   id: '00000000-0000-4000-8000-000000000001',
@@ -221,6 +222,27 @@ describe('MeetingsPage (#4477)', () => {
     }
     client.current.removeQueries({ queryKey: ['org', 'get'] });
     expect(renderPage('en')).not.toContain('data-testid="meetings-tool-load"');
+  });
+
+  // #8815: the badge is the server's total of open actions, not a sum over the at most 200 meetings of the list; and no badge until the total is read.
+  it('shows the server-wide total of open actions on the Actions tab, and no badge until it is read (#8815)', () => {
+    client.current.setQueryData(['meetings', 'list', { limit: 200 }], [summary({ openActionCount: 1 }), summary({ id: '00000000-0000-4000-8000-000000000002', openActionCount: 1 })]);
+    const tab = (html: string) => /data-testid="meetings-tab-actions"[^>]*>[\s\S]*?<\/button>/u.exec(html)?.[0] ?? '';
+    // The list alone says 2 open actions, but the total is not read yet: no badge on the tab.
+    expect(tab(renderPage('en'))).not.toMatch(/tabular-nums/u);
+    // The server's total is 201 (the list holds 200 meetings): the badge says so, not 2.
+    client.current.setQueryData(['meetings', 'actionItems', 'openList', openActionsInput(EMPTY_OPEN_ACTIONS_FILTERS, 0)], {
+      rows: [],
+      hasMore: false,
+      totalOpen: 201,
+      overdueCount: 0,
+      partyOptions: [],
+      dealOptions: [],
+      projectOptions: [],
+    });
+    const withTotal = tab(renderPage('en'));
+    expect(withTotal).toContain('201');
+    expect(withTotal).not.toMatch(/>2</u);
   });
 
   it('renders empty state when there are no recorded meetings and error state when loading fails', () => {

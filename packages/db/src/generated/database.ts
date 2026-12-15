@@ -1391,6 +1391,7 @@ export interface EmailCampaignLinkTable {
   last_clicked_at: ColumnType<Date | null, Date | string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  ab_variant: ColumnType<string, string | undefined, NotGranted>;
 }
 
 /** ludy_email.campaign_recipient */
@@ -1406,6 +1407,8 @@ export interface EmailCampaignRecipientTable {
   sent_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  ab_variant: string | null;
+  ab_phase: ColumnType<string | null, string | null, NotGranted>;
 }
 
 /** ludy_email.campaign */
@@ -1440,6 +1443,16 @@ export interface EmailCampaignTable {
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   ai_grant_id: ColumnType<string | null, string | null, NotGranted>;
+  ab_enabled: Generated<boolean>;
+  ab_subject_b: string | null;
+  ab_preheader_b: string | null;
+  ab_split_percent: number | null;
+  ab_wait_hours: number | null;
+  ab_winner_metric: string | null;
+  ab_test_started_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  ab_winner: string | null;
+  ab_winner_decided_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  ab_winner_reason: string | null;
 }
 
 /** ludy_email.consent_event */

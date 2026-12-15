@@ -4,7 +4,7 @@
 // default series and disconnect; every member reads the connections, their last test and the series. The card issues nothing and sends no invoice.
 // The server enforces every rule; the screen offers only what can succeed and shows the server's reason otherwise.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useId, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import type { EInvoiceConnection, EInvoiceProviderInfo, EInvoiceSeries, LegalEntity } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -13,8 +13,8 @@ import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { ConnectorProbeStatus } from '../components/connector-probe-status.tsx';
 import { EInvoiceSeriesBadge } from '../components/einvoice-series-badge.tsx';
-import { IntegrationProbeButton } from '../components/integration-probe-button.tsx';
 import { ErrorText, RowsSkeleton } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -146,6 +146,7 @@ function ConnectionItem({ connection, series, entities, canManage }: { connectio
 // has none), and the fields the provider names. What is typed goes to the server once, sealed there, and is cleared here at once.
 function ConnectForm({ providers, entities }: { providers: readonly EInvoiceProviderInfo[]; entities: readonly LegalEntity[] }) {
   const t = useTranslations('einvoiceConnections');
+  const tp = useTranslations('connectorProbe');
   const [providerId, setProviderId] = useState(providers[0]?.id ?? '');
   const defaultEntity = entities.find((e) => e.isDefault) ?? entities[0];
   const [entityId, setEntityId] = useState(defaultEntity?.id ?? '');
@@ -157,17 +158,44 @@ function ConnectForm({ providers, entities }: { providers: readonly EInvoiceProv
   const fieldsPrefix = useId();
   const provider = providers.find((p) => p.id === providerId) ?? providers[0];
   const entity = entities.find((e) => e.id === entityId) ?? defaultEntity;
-  const connect = useMutation(
-    orpc.einvoice.connections.connect.mutationOptions({
+  // Pre-save probe (#8836, PROBE-2): gcTime: 0 so candidate secrets never linger in cache; inputs stay intact on failed probe so the user can fix a typo and re-test.
+  const probe = useMutation({
+    ...orpc.einvoice.connections.testDraft.mutationOptions(),
+    gcTime: 0,
+  });
+  const probeResetRef = useRef(probe.reset);
+  probeResetRef.current = probe.reset;
+  useEffect(
+    () => () => {
+      setFields({});
+      setTaxCode('');
+      probeResetRef.current();
+    },
+    [],
+  );
+  const connect = useMutation({
+    ...orpc.einvoice.connections.connect.mutationOptions({
       onSuccess: async () => {
         setFields({});
         setTaxCode('');
+        probe.reset();
         connect.reset();
         await refresh();
       },
     }),
-  );
+    gcTime: 0,
+  });
   if (!provider) return null;
+  const requiredFieldsFilled = provider.connectFields.every((name) => (fields[name] ?? '').trim() !== '');
+  const testConnection = () => {
+    if (!requiredFieldsFilled) return;
+    probe.mutate({
+      provider: provider.id,
+      legalEntityId: entity?.id ?? null,
+      sellerTaxCode: entity?.taxCode ? null : taxCode.trim() || null,
+      fields: Object.fromEntries(provider.connectFields.map((name) => [name, (fields[name] ?? '').trim()])),
+    });
+  };
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     connect.mutate({
@@ -187,7 +215,15 @@ function ConnectForm({ providers, entities }: { providers: readonly EInvoiceProv
             <Label htmlFor={providerKey} className="text-xs font-normal text-muted-foreground">
               {t('provider')}
             </Label>
-            <NativeSelect id={providerKey} className="min-w-48" value={provider.id} onChange={(e) => setProviderId(e.target.value)}>
+            <NativeSelect
+              id={providerKey}
+              className="min-w-48 min-h-11 [&_select]:min-h-11"
+              value={provider.id}
+              onChange={(e) => {
+                setProviderId(e.target.value);
+                probe.reset();
+              }}
+            >
               {providers.map((p) => (
                 <NativeSelectOption key={p.id} value={p.id}>
                   {p.offline ? t('providerOffline') : p.id}
@@ -201,7 +237,15 @@ function ConnectForm({ providers, entities }: { providers: readonly EInvoiceProv
             <Label htmlFor={entityKey} className="text-xs font-normal text-muted-foreground">
               {t('entity')}
             </Label>
-            <NativeSelect id={entityKey} className="min-w-48" value={entity?.id ?? ''} onChange={(e) => setEntityId(e.target.value)}>
+            <NativeSelect
+              id={entityKey}
+              className="min-w-48 min-h-11 [&_select]:min-h-11"
+              value={entity?.id ?? ''}
+              onChange={(e) => {
+                setEntityId(e.target.value);
+                probe.reset();
+              }}
+            >
               {entities.map((e) => (
                 <NativeSelectOption key={e.id} value={e.id}>
                   {e.name}
@@ -215,7 +259,17 @@ function ConnectForm({ providers, entities }: { providers: readonly EInvoiceProv
             <Label htmlFor={taxKey} className="text-xs font-normal text-muted-foreground">
               {t('taxCode')}
             </Label>
-            <Input id={taxKey} className="min-w-48" maxLength={20} inputMode="numeric" value={taxCode} onChange={(e) => setTaxCode(e.target.value)} />
+            <Input
+              id={taxKey}
+              className="min-w-48 min-h-11"
+              maxLength={20}
+              inputMode="numeric"
+              value={taxCode}
+              onChange={(e) => {
+                setTaxCode(e.target.value);
+                probe.reset();
+              }}
+            />
           </div>
         )}
         {provider.connectFields.map((name, index) => {
@@ -228,30 +282,36 @@ function ConnectForm({ providers, entities }: { providers: readonly EInvoiceProv
               </Label>
               <Input
                 id={fieldId}
-                className="min-w-48"
+                className="min-w-48 min-h-11"
                 maxLength={500}
                 autoComplete="off"
                 type={fieldIsSecret(name) ? 'password' : 'text'}
                 value={fields[name] ?? ''}
-                onChange={(e) => setFields((previous) => ({ ...previous, [name]: e.target.value }))}
+                onChange={(e) => {
+                  setFields((previous) => ({ ...previous, [name]: e.target.value }));
+                  probe.reset();
+                }}
               />
             </div>
           );
         })}
-        <IntegrationProbeButton
+        <Button
+          type="button"
+          variant="outline"
           size="sm"
-          buildInput={() => ({
-            family: 'einvoice',
-            provider: provider.id,
-            legalEntityId: entity?.id ?? null,
-            sellerTaxCode: entity?.taxCode ? null : taxCode.trim() || null,
-            fields: Object.fromEntries(provider.connectFields.map((name) => [name, fields[name] ?? ''])),
-          })}
-        />
-        <Button loading={connect.isPending} type="submit" variant="outline" size="sm">
+          className="min-h-11"
+          data-testid="einvoice-test-draft"
+          loading={probe.isPending}
+          disabled={!requiredFieldsFilled || probe.isPending}
+          onClick={testConnection}
+        >
+          {probe.isPending ? tp('testing') : tp('buttonBeforeSave')}
+        </Button>
+        <Button loading={connect.isPending} type="submit" variant="outline" size="sm" className="min-h-11">
           {t('connect')}
         </Button>
       </div>
+      <ConnectorProbeStatus result={probe.data} error={probe.error} />
       {provider.connectFields.length > 0 && <p className="text-xs text-subtle-foreground">{t('fieldsNote')}</p>}
       {entity && !entity.taxCode && <p className="text-xs text-subtle-foreground">{t('taxCodeHint')}</p>}
       {connect.error && <ErrorText>{errorMessage(connect.error)}</ErrorText>}

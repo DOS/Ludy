@@ -18,6 +18,15 @@ import {
   UNIFIED_CONNECT_PATH,
 } from './auth.ts';
 import { createClient, LudyError, type MeetingLinkTargets } from './api.ts';
+import {
+  appendSessionLiveNote,
+  cleanQuickNoteText,
+  clearSessionLiveNotes,
+  formatElapsedStamp,
+  LIVE_NOTE_TEXT_MAX,
+  loadSessionLiveNotes,
+  type LiveNoteSessionEntry,
+} from './live-notes-session.ts';
 import { CONSENT_METHODS, consentBlocker } from './consent.ts';
 import { clearLastConsentMethod, isConsentMethod, loadLastConsentMethod, quickMeetingTitle, saveLastConsentMethod, suggestMeetingTitle } from './meeting-prefill.ts';
 import { LOST_KEY, pendingScopeKey, readLost, readPendingScope, RECORDING_KEY, tabAddress, type LostState, type RecordingScope, type RecordingState, type StartReply, type StopReply } from './messages.ts';
@@ -27,15 +36,13 @@ import { reportEnded, uploadSaved } from './capture-run.ts';
 import { createActiveTabTracker, createPopupConcurrency } from './popup-guards.ts';
 import { CONNECTED_PAGE, isExtensionPageAddress, loadNotesExcluded, PENDING_KEY, rememberNotesExcluded, tabSignInCovers, type PendingSignIn } from './signin.ts';
 import {
+  applyRecentMeetingServerStatus,
   clearRecentMeetingsForOrg,
-  isTerminalRecentStatus,
   loadRecentMeetings,
-  mapServerStatusToRecent,
   meetingWebUrl,
   recentMeetingsAccountKey,
+  recentMeetingsToCheck,
   recordRecentMeeting,
-  removeRecentMeeting,
-  updateRecentMeetingStatus,
   type RecentMeetingEntry,
 } from './recent-meetings.ts';
 
@@ -86,7 +93,24 @@ const verifiedLegacyInFlight = new Set<string>();
 const recentCheckedKeys = new Set<string>();
 const recentRefreshingAccounts = new Set<string>();
 let recentRefreshSeq = 0;
+let liveNotesMeetingId: string | null = null;
+let liveNotesEntries: LiveNoteSessionEntry[] = [];
+let liveNoteDraftText = '';
+let liveNoteDraftSeconds: number | null = null;
+let liveNoteStatus = '';
+let liveNoteStatusError = false;
+let liveNoteBusy = false;
 const captureDrafts = createCaptureDraftStore();
+
+function resetLiveNoteState(): void {
+  liveNotesMeetingId = null;
+  liveNotesEntries = [];
+  liveNoteDraftText = '';
+  liveNoteDraftSeconds = null;
+  liveNoteStatus = '';
+  liveNoteStatusError = false;
+  liveNoteBusy = false;
+}
 
 function resetRecentRefreshState(): void {
   recentCheckedKeys.clear();
@@ -170,9 +194,205 @@ function recordingScopeMatch(
   return item.tokenId === verifiedTokenId ? 'same' : 'other';
 }
 
-function recordingBanner(recording: RecordingState, scopeMatch: ScopeMatch, onMount: Array<() => void>): Node[] {
+interface LiveNoteContext {
+  apiAddress: string;
+  token: string;
+}
+
+function mapLiveNoteError(error: unknown): string {
+  if (error instanceof LudyError) {
+    if (error.code === 'NOTES_TOO_LONG') return T.recNoteTooLong;
+    if (error.code === 'MEETING_CAPTURE_ENDED') return T.recNoteEnded;
+  }
+  return T.recNoteFailed;
+}
+
+function renderLiveNoteList(listEl: HTMLElement, entries: readonly LiveNoteSessionEntry[]): void {
+  const items = [...entries]
+    .reverse()
+    .map((entry) =>
+      h(
+        'li',
+        { class: 'rec-note-item' },
+        h('span', { class: 'rec-note-stamp' }, entry.stamp),
+        h('span', { class: 'rec-note-text' }, entry.isBookmark ? '★' : entry.text),
+      ),
+    );
+  listEl.replaceChildren(...items);
+  listEl.hidden = items.length === 0;
+}
+
+function recordingBanner(
+  recording: RecordingState,
+  scopeMatch: ScopeMatch,
+  onMount: Array<() => void>,
+  liveContext: LiveNoteContext | null = null,
+): Node[] {
+  const elapsedSecondsNow = (): number => Math.min(86_400, Math.max(0, Math.floor((Date.now() - recording.startedAt) / 1000)));
   const clock = h('span', { class: 'rec' });
-  const updateClock = () => void (clock.textContent = `REC ${formatClock(Date.now() - recording.startedAt)}`);
+  let bookmarkBtn: HTMLButtonElement | null = null;
+  const updateClock = () => {
+    const elapsedMs = Date.now() - recording.startedAt;
+    clock.textContent = `REC ${formatClock(elapsedMs)}`;
+    if (bookmarkBtn) {
+      bookmarkBtn.textContent = T.recBookmark.replace('{time}', formatElapsedStamp(Math.floor(Math.max(0, elapsedMs) / 1000)));
+    }
+  };
+
+  const liveNotesNodes: Node[] = [];
+  if (scopeMatch === 'same' && liveContext !== null) {
+    if (liveNotesMeetingId !== recording.meetingId) {
+      liveNotesMeetingId = recording.meetingId;
+      liveNotesEntries = [];
+      liveNoteDraftText = '';
+      liveNoteDraftSeconds = null;
+      liveNoteStatus = '';
+      liveNoteStatusError = false;
+    }
+
+    const statusEl = h(
+      'p',
+      {
+        id: 'rec-note-status',
+        class: liveNoteStatusError ? 'note rec-note-status is-error' : 'note rec-note-status',
+        role: 'status',
+        'aria-live': 'polite',
+        hidden: !liveNoteStatus,
+      },
+      liveNoteStatus,
+    );
+    const listEl = h('ul', {
+      id: 'rec-notes-list',
+      class: 'rec-notes-list',
+      'aria-label': T.recNotesListLabel,
+      hidden: liveNotesEntries.length === 0,
+    });
+    renderLiveNoteList(listEl, liveNotesEntries);
+
+    const noteInput = h('input', {
+      id: 'rec-note-input',
+      type: 'text',
+      maxlength: String(LIVE_NOTE_TEXT_MAX),
+      value: liveNoteDraftText,
+      disabled: liveNoteBusy || stopping,
+      'aria-label': T.recQuickNoteLabel,
+      placeholder: T.recQuickNotePlaceholder,
+    }) as HTMLInputElement;
+    const saveBtn = h(
+      'button',
+      {
+        id: 'rec-note-save',
+        type: 'button',
+        class: 'btn-secondary btn-sm',
+        disabled: liveNoteBusy || stopping,
+      },
+      T.recQuickNoteSave,
+    ) as HTMLButtonElement;
+    bookmarkBtn = h(
+      'button',
+      {
+        id: 'rec-bookmark',
+        type: 'button',
+        class: 'btn-secondary btn-sm btn-block',
+        disabled: liveNoteBusy || stopping,
+      },
+      T.recBookmark.replace('{time}', formatElapsedStamp(elapsedSecondsNow())),
+    ) as HTMLButtonElement;
+
+    const syncControlsDisabled = (busy: boolean) => {
+      const disabled = busy || stopping;
+      if (bookmarkBtn) bookmarkBtn.disabled = disabled;
+      noteInput.disabled = disabled;
+      saveBtn.disabled = disabled;
+    };
+
+    const setStatus = (msg: string, isError: boolean) => {
+      liveNoteStatus = msg;
+      liveNoteStatusError = isError;
+      statusEl.textContent = msg;
+      statusEl.className = isError ? 'note rec-note-status is-error' : 'note rec-note-status';
+      statusEl.hidden = !msg;
+    };
+
+    const submitAppend = async (isBookmark: boolean) => {
+      if (liveNoteBusy || stopping) return;
+      const cleanText = isBookmark ? '' : cleanQuickNoteText(noteInput.value);
+      if (!isBookmark && !cleanText) return;
+      const elapsedSeconds = isBookmark ? elapsedSecondsNow() : (liveNoteDraftSeconds ?? elapsedSecondsNow());
+      const stamp = formatElapsedStamp(elapsedSeconds);
+      liveNoteBusy = true;
+      syncControlsDisabled(true);
+      try {
+        const res = await createClient(liveContext.apiAddress, liveContext.token).appendMeetingNote({
+          meetingId: recording.meetingId,
+          elapsedSeconds,
+          ...(isBookmark ? {} : { text: cleanText }),
+        });
+        if (liveNotesMeetingId !== recording.meetingId) return;
+        const entry: LiveNoteSessionEntry = {
+          elapsedSeconds,
+          stamp,
+          text: isBookmark ? '★' : cleanText,
+          isBookmark,
+          savedAt: res.updatedAt,
+        };
+        const nextEntries = await appendSessionLiveNote(chrome.storage.session, recording.meetingId, entry);
+        if (liveNotesMeetingId !== recording.meetingId) {
+          if (liveNotesMeetingId === null) await clearSessionLiveNotes(chrome.storage.session);
+          return;
+        }
+        liveNotesEntries = nextEntries;
+        renderLiveNoteList(listEl, liveNotesEntries);
+        if (!isBookmark) {
+          liveNoteDraftText = '';
+          liveNoteDraftSeconds = null;
+          noteInput.value = '';
+        }
+        setStatus((isBookmark ? T.recBookmarkSaved : T.recNoteSaved).replace('{time}', stamp), false);
+      } catch (error) {
+        if (liveNotesMeetingId === recording.meetingId) {
+          setStatus(mapLiveNoteError(error), true);
+        }
+      } finally {
+        liveNoteBusy = false;
+        if (noteInput.isConnected) {
+          syncControlsDisabled(false);
+          if (!isBookmark) noteInput.focus();
+        } else if (liveNotesMeetingId === recording.meetingId) {
+          void render();
+        }
+      }
+    };
+
+    noteInput.addEventListener('input', () => {
+      liveNoteDraftText = noteInput.value;
+      if (noteInput.value.trim().length > 0 && liveNoteDraftSeconds === null) {
+        liveNoteDraftSeconds = elapsedSecondsNow();
+      } else if (noteInput.value.trim().length === 0) {
+        liveNoteDraftSeconds = null;
+      }
+    });
+    noteInput.addEventListener('keydown', (ev: KeyboardEvent) => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        void submitAppend(false);
+      }
+    });
+    saveBtn.addEventListener('click', () => void submitAppend(false));
+    bookmarkBtn.addEventListener('click', () => void submitAppend(true));
+
+    liveNotesNodes.push(
+      h(
+        'div',
+        { class: 'rec-notes', id: 'rec-notes' },
+        bookmarkBtn,
+        h('div', { class: 'rec-note-row' }, noteInput, saveBtn),
+        statusEl,
+        listEl,
+      ),
+    );
+  }
+
   updateClock();
   onMount.push(() => {
     clearTicker();
@@ -189,6 +409,7 @@ function recordingBanner(recording: RecordingState, scopeMatch: ScopeMatch, onMo
       { class: 'rec-card' },
       h('div', { class: 'rec-header' }, h('span', { class: 'rec-dot', 'aria-hidden': 'true' }), clock, h('span', { class: 'rec-title' }, label)),
       ...(scopeMatch === 'same' && recording.micMissing ? [h('p', { class: 'error' }, T.micMissing)] : []),
+      ...liveNotesNodes,
       h('button', { class: 'danger btn-block', id: 'stop-recording', ...(stopping ? { disabled: true } : {}), onclick: () => void stopRecording() }, T.stop),
     ),
   ];
@@ -219,6 +440,27 @@ async function mountShellAfterStorageRead(): Promise<void> {
   for (const run of onMount) run();
 }
 
+async function syncSessionLiveNotes(
+  recording: RecordingState | undefined,
+  scopeMatch: ScopeMatch,
+): Promise<void> {
+  if (!recording) {
+    resetLiveNoteState();
+    await clearSessionLiveNotes(chrome.storage.session);
+    return;
+  }
+  if (scopeMatch !== 'same') return;
+  const loaded = await loadSessionLiveNotes(chrome.storage.session, recording.meetingId);
+  if (liveNotesMeetingId !== recording.meetingId) {
+    liveNotesMeetingId = recording.meetingId;
+    liveNoteDraftText = '';
+    liveNoteDraftSeconds = null;
+    liveNoteStatus = '';
+    liveNoteStatusError = false;
+  }
+  liveNotesEntries = loaded;
+}
+
 function buildRecoveryBanners(
   rawRecording: Record<string, unknown>,
   rawLost: Record<string, unknown>,
@@ -228,8 +470,17 @@ function buildRecoveryBanners(
 ): { nodes: Node[]; hasRecording: boolean } {
   const recording = rawRecording[RECORDING_KEY] as RecordingState | undefined;
   if (recording) {
+    const scopeMatch = recordingScopeMatch(recording, state, me);
+    const account = activeAccount(state);
+    const canAppend =
+      scopeMatch === 'same' && account !== null && (me === null || me.scopes.includes('meetings'));
     return {
-      nodes: recordingBanner(recording, recordingScopeMatch(recording, state, me), onMount),
+      nodes: recordingBanner(
+        recording,
+        scopeMatch,
+        onMount,
+        canAppend ? { apiAddress: state.apiAddress, token: account.token } : null,
+      ),
       hasRecording: true,
     };
   }
@@ -254,6 +505,7 @@ async function renderRecoveryBanners(
     area.get(LOST_KEY),
   ]);
   const recording = rawRecording[RECORDING_KEY] as RecordingState | undefined;
+  await syncSessionLiveNotes(recording, recording ? recordingScopeMatch(recording, state, me) : 'other');
   const lost = recording ? null : readLost(rawLost[LOST_KEY]);
   if (lost && !lost.tokenId && me) {
     const scopeKey = pendingScopeKey(lost.meetingId);
@@ -306,8 +558,13 @@ async function render(): Promise<void> {
       discardBusyId = null;
       resetRecentRefreshState();
       resetLinkTargetsState(true);
+      resetLiveNoteState();
+      await clearSessionLiveNotes(chrome.storage.session);
       if (notice !== T.signingIn) notice = '';
     }
+    const initRec = rawRecording[RECORDING_KEY] as RecordingState | undefined;
+    await syncSessionLiveNotes(initRec, initRec ? recordingScopeMatch(initRec, state, null) : 'other');
+    if (!pass.isCurrent()) return null;
     const view = h('div', { class: 'shell' });
     const account = activeAccount(state);
     if (!account) {
@@ -444,6 +701,8 @@ async function signedInView(state: State, onMount: Array<() => void>): Promise<N
           resetRecentRefreshState();
           resetLinkTargetsState(true);
           resetDiscardState();
+          resetLiveNoteState();
+          await clearSessionLiveNotes(chrome.storage.session);
           titleAutoFilled = false;
           consentMethodLoaded = false;
         }
@@ -481,6 +740,8 @@ async function signedInView(state: State, onMount: Array<() => void>): Promise<N
                 orgId: account.orgId,
               }).catch(() => undefined);
               resetDiscardState();
+              resetLiveNoteState();
+              await clearSessionLiveNotes(chrome.storage.session);
               notice = '';
               const next = withoutAccount(current, account.orgId);
               captureDrafts.syncState(next);
@@ -549,6 +810,8 @@ async function signedInView(state: State, onMount: Array<() => void>): Promise<N
         orgId: account.orgId,
       }).catch(() => undefined);
       resetDiscardState();
+      resetLiveNoteState();
+      await clearSessionLiveNotes(chrome.storage.session);
       const next = withoutAccount(await loadState(area), account.orgId);
       captureDrafts.syncState(next);
       resetRecentRefreshState();
@@ -1238,11 +1501,8 @@ async function refreshRecentMeetings(
   });
   if (!accountKey || recentRefreshingAccounts.has(accountKey)) return;
 
-  const targets = items.filter((item) => {
-    if (forceAll) return true;
-    if (isTerminalRecentStatus(item.status)) return false;
-    return !recentCheckedKeys.has(`${accountKey}|${item.meetingId}`);
-  });
+  // Every entry not yet asked in this popup, a finished one too: a deleted or expired meeting answers 404 and its entry goes (#8861).
+  const targets = recentMeetingsToCheck(items, accountKey, recentCheckedKeys, forceAll);
   if (targets.length === 0) return;
 
   const seq = ++recentRefreshSeq;
@@ -1265,23 +1525,7 @@ async function refreshRecentMeetings(
         signal: AbortSignal.timeout(CONFIG_DISCOVERY_TIMEOUT_MS),
       });
       if (seq !== recentRefreshSeq) return;
-      if (result.state === 'found') {
-        const nextStatus = mapServerStatusToRecent(result);
-        const updated = await updateRecentMeetingStatus(
-          area,
-          accountKey,
-          item.meetingId,
-          nextStatus,
-          result.lengthSeconds,
-        ).catch(() => ({ changed: false, items: [] }));
-        if (updated.changed) anyChanged = true;
-      } else if (result.state === 'not_found') {
-        const pruned = await removeRecentMeeting(area, accountKey, item.meetingId).catch(() => ({
-          removed: false,
-          items: [],
-        }));
-        if (pruned.removed) anyChanged = true;
-      }
+      if (await applyRecentMeetingServerStatus(area, accountKey, item.meetingId, result).catch(() => false)) anyChanged = true;
     }
   };
 
@@ -1525,6 +1769,8 @@ async function startRecording(): Promise<void> {
     if (reply.ok) {
       const usedMethod = draft.consentMethod;
       draft = { title: '', consentMethod: '', consentAgreed: false, keepVideo: false, liveNotes: false, projectId: '', partyId: '' };
+      resetLiveNoteState();
+      await clearSessionLiveNotes(chrome.storage.session);
       titleAutoFilled = false;
       consentMethodLoaded = false;
       agendaNote = '';
@@ -1581,6 +1827,10 @@ async function stopRecording(): Promise<void> {
         : reply.uploaded
           ? T.uploaded
           : T.uploadFailed;
+  if (reply?.ok || (reply && !reply.ok && reply.reason === 'idle')) {
+    resetLiveNoteState();
+    await clearSessionLiveNotes(chrome.storage.session);
+  }
   if (reply?.ok) {
     const staleRec = (await area.get(RECORDING_KEY).catch(() => ({}) as Record<string, unknown>))[RECORDING_KEY] as RecordingState | undefined;
     if (staleRec?.meetingId === reply.meetingId) {

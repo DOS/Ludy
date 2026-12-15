@@ -407,6 +407,15 @@ function assertMayManage(ctx: CommandContext, row: Pick<SummaryRow, 'author_user
   throw new DomainError('NOTE_AUTHOR_ONLY', 403, 'Chỉ người viết ghi chú, hoặc chủ sở hữu và quản trị viên với ghi chú dùng chung, mới làm được việc này');
 }
 
+// A changed title or body of an SOP that carries a verification loses it (#8870, #8878): the verifier never saw the new text. The SOP keeps its status (the read-receipt
+// re-acknowledge flow of #8781 needs an active SOP), so 'active but unverified' is what needs re-verifying. Every path that rewrites the text of a note uses this one rule.
+export function clearsSopVerification(
+  before: Pick<SummaryRow, 'doc_kind' | 'verified_by' | 'verified_at'>,
+  textChanged: boolean,
+): boolean {
+  return textChanged && parseDocKind(before.doc_kind) === 'sop' && (before.verified_by !== null || before.verified_at !== null);
+}
+
 export function assertNotInTrash(row: SummaryRow): void {
   if (row.deleted_at !== null) throw new DomainError('NOTE_IN_TRASH', 409, 'Ghi chú đang ở thùng rác; hãy khôi phục trước');
 }
@@ -695,9 +704,15 @@ export const noteUpdate = defineCommand({
     const tagsChanged = before.tags.join('\u0000') !== nextTags.join('\u0000');
     // Only the author clears tainted (enforced by note_taint_guard trigger in DB).
     const clearTaint = before.tainted && contentEdited && before.author_user_id === userId;
+    // A changed title or body of a verified SOP loses its verification (#8870): the verifier never saw the new text. The SOP stays active (its read-receipt re-acknowledge flow, #8781,
+    // depends on that), so 'active but unverified' is what needs re-verifying. The editor is last_edited_by. Anyone who may edit the text may do this, because the SOP guard trigger lets a
+    // change that only clears the verification through.
+    const clearsVerification =
+      contentEdited && parseDocKind(before.doc_kind) === 'sop' && (before.verified_by !== null || before.verified_at !== null);
     const changed = [
       ...(before.title !== nextTitle ? ['title'] : []),
       ...(before.body !== nextBody ? ['body'] : []),
+      ...(clearsVerification ? ['verifiedBy', 'verifiedAt'] : []),
       ...(tagsChanged ? ['tags'] : []),
       ...(before.notebook_id !== nextNotebookId ? ['notebookId'] : []),
       ...(before.editable_by_org !== nextEditableByOrg ? ['editableByOrg'] : []),
@@ -724,6 +739,7 @@ export const noteUpdate = defineCommand({
           ...(input.editableByOrg !== undefined ? { editable_by_org: nextEditableByOrg } : {}),
           ...(input.parentNoteId !== undefined ? { parent_note_id: nextParentNoteId } : {}),
           ...(clearTaint ? { tainted: false } : {}),
+          ...(clearsVerification ? { verified_by: null, verified_at: null } : {}),
           last_edited_by: userId,
           revision: before.revision + 1,
           updated_at: sql<Date>`GREATEST(updated_at, ${ctx.now})`,
@@ -739,6 +755,7 @@ export const noteUpdate = defineCommand({
       noteId: row.id,
       revision: row.revision,
       changed,
+      ...(clearsVerification ? { needsReview: true } : {}),
       ...(linkedNoteIds !== undefined ? { wikilinkCount: linkedNoteIds.length } : {}),
       ...(before.notebook_id !== nextNotebookId ? notebookAuditFact(before.visibility, nextNotebookId) : {}),
       ...(before.parent_note_id !== nextParentNoteId ? parentAuditFact(before.visibility, nextParentNoteId) : {}),
@@ -1048,10 +1065,18 @@ export const noteRefreshFromMeetingSummary = defineCommand({
         ? await resolveWikilinkNoteIds(ctx.trx, ctx.orgId, before.id, before.visibility, nextBody)
         : undefined;
     await recordNoteVersionSnapshot(ctx, before);
+    // The refreshed text is new and unreviewed (#8860): a verified SOP goes back to needs-review. An active one returns to draft; a verification left on any SOP is cleared,
+    // so the org never reads a verification of text nobody checked. The refresher is the author (assertAuthor above), recorded as last_edited_by and by the audit actor.
+    const beforeSopStatus = parseSopStatus(parseDocKind(before.doc_kind), before.sop_status);
+    const isSop = parseDocKind(before.doc_kind) === 'sop';
+    const dropsToDraft = isSop && beforeSopStatus === 'active';
+    const clearsVerification = isSop && (before.verified_by !== null || before.verified_at !== null);
     const changed = [
       ...(before.title !== nextTitle ? ['title'] : []),
       ...(before.body !== nextBody ? ['body'] : []),
       ...(!before.tainted ? ['tainted'] : []),
+      ...(dropsToDraft ? ['sopStatus'] : []),
+      ...(clearsVerification ? ['verifiedBy', 'verifiedAt'] : []),
     ];
     const row = await ctx.trx
       .updateTable('ludy_notes.note')
@@ -1059,6 +1084,8 @@ export const noteRefreshFromMeetingSummary = defineCommand({
         title: nextTitle,
         body: nextBody,
         ...(linkedNoteIds !== undefined ? { linked_note_ids: linkedNoteIds } : {}),
+        ...(dropsToDraft ? { sop_status: 'draft' } : {}),
+        ...(clearsVerification ? { verified_by: null, verified_at: null } : {}),
         tainted: true,
         last_edited_by: userId,
         revision: before.revision + 1,
@@ -1073,6 +1100,7 @@ export const noteRefreshFromMeetingSummary = defineCommand({
       revision: row.revision,
       tainted: true,
       refreshedFromMeeting: true,
+      ...(dropsToDraft || clearsVerification ? { needsReview: true } : {}),
       changed,
       ...linkTargetFact(before.visibility, 'meetings.meeting', input.meetingId),
     });
@@ -1691,9 +1719,11 @@ export const noteRestoreVersion = defineCommand({
     // Never clear taint on restore: a tainted note stays tainted until a human edits its text, and restoring a tainted
     // snapshot re-marks the note tainted so Vy does not read unreviewed AI/clipped text as clean.
     const nextTainted = before.tainted || version.tainted;
+    const clearsVerification = clearsSopVerification(before, before.title !== version.title || before.body !== version.body);
     const changed = [
       ...(before.title !== version.title ? ['title'] : []),
       ...(before.body !== version.body ? ['body'] : []),
+      ...(clearsVerification ? ['verifiedBy', 'verifiedAt'] : []),
       ...(before.tags.join('\u0000') !== version.tags.join('\u0000') ? ['tags'] : []),
       ...(nextTainted !== before.tainted ? ['tainted'] : []),
     ];
@@ -1709,6 +1739,7 @@ export const noteRestoreVersion = defineCommand({
         ...(linkedNoteIds !== undefined ? { linked_note_ids: linkedNoteIds } : {}),
         tags: version.tags,
         tainted: nextTainted,
+        ...(clearsVerification ? { verified_by: null, verified_at: null } : {}),
         last_edited_by: userId,
         revision: before.revision + 1,
         updated_at: sql<Date>`GREATEST(updated_at, ${ctx.now})`,
@@ -1723,6 +1754,7 @@ export const noteRestoreVersion = defineCommand({
       restoredVersionId: version.id,
       restoredFromRevision: version.revision,
       changed,
+      ...(clearsVerification ? { needsReview: true } : {}),
       ...(nextTainted !== before.tainted ? { tainted: nextTainted } : {}),
     });
     return written(row);

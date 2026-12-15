@@ -887,6 +887,14 @@ suite('HR Stage 28A S28-1 Art. 20/25 Probation & Contract Conversion Hub (#8748)
     expect(finalIndefRes.results[0]!.contractType).toBe('indefinite');
     expect(finalIndefRes.results[0]!.addendumNumber).toMatch(/^HDLD-/);
 
+    // Live Hub (asOf omitted) immediately removes empFinalFixed even though effectiveFrom = contractEndOn + 1
+    const hubAfterFinal = await o.query<HrContractConversionHubResult>(
+      o.admin,
+      'hr.contract.conversion_hub',
+      { horizonDays: 30 },
+    );
+    expect(hubAfterFinal.items.some((item) => item.employeeId === empFinalFixed.employeeId)).toBe(false);
+
     // 5. Foreign employee Art. 20(2) audited exception -> ART20-... addendum
     const empForeign = await addEmp({
       name: 'John Foreign Expert',

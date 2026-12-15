@@ -8,13 +8,15 @@ import { describe, expect, it } from 'vitest';
 const SRC = join(import.meta.dirname, '..', 'src');
 
 const ISLANDS: Record<string, string> = {
-  'components/apps/engage-interactive-hero.tsx': 'interactive inbox, pipeline and campaign preview tabs on the Engage page',
+  'components/apps/crm-interactive-hero.tsx': 'interactive inbox and pipeline preview tabs on the CRM page',
   'components/apps/esign-interactive-hero.tsx': 'interactive click-to-sign demo and workflow tabs on the eSign page',
+  'components/apps/marketing-interactive-hero.tsx': 'interactive publishing and email marketing preview tabs on the Marketing page',
   'components/landing/copy-command.tsx': 'copies the self-host command to the clipboard',
   'components/landing/hero-title.tsx': 'cycles the hero headline suffix with a typing cursor when motion is allowed',
   'components/landing/mobile-menu.tsx': "the phone header's disclosure menu",
   'components/landing/org-chart.tsx': 'picking a position in the org chart shows its panel',
   'components/landing/product-video.tsx': 'lazy-mounted 22s product motion loop, pause/play control, and on-demand 56s tour switcher',
+  'components/landing/products-menu.tsx': "the desktop header's Products disclosure submenu",
   'components/landing/theme-toggle.tsx': 'switches between the light and dark theme and remembers the choice',
 };
 

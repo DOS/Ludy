@@ -307,3 +307,18 @@ describe('speaker suggestions', () => {
     expect(draw([])).toBe('');
   });
 });
+
+describe('canOfferPersonalTodo (#8859)', () => {
+  const base = { notesOn: true, status: 'suggested' as const, stage: 'published' as const, isRecorder: false, tainted: false };
+  it('offers a personal to-do and calendar block only for an item with no team task yet', async () => {
+    const { canOfferPersonalTodo } = await import('../src/components/meeting-results.tsx');
+    expect(canOfferPersonalTodo(base)).toBe(true);
+    expect(canOfferPersonalTodo({ ...base, status: 'accepted' })).toBe(false);
+    expect(canOfferPersonalTodo({ ...base, notesOn: false })).toBe(false);
+    // A draft is for its recorder, once the AI part is reviewed.
+    expect(canOfferPersonalTodo({ ...base, stage: 'draft', isRecorder: true })).toBe(true);
+    expect(canOfferPersonalTodo({ ...base, stage: 'draft', isRecorder: true, tainted: true })).toBe(false);
+    expect(canOfferPersonalTodo({ ...base, stage: 'draft', isRecorder: false })).toBe(false);
+    expect(canOfferPersonalTodo({ ...base, stage: 'draft', isRecorder: true, status: 'accepted' })).toBe(false);
+  });
+});

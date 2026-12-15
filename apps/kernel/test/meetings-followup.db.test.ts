@@ -10,7 +10,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import { FOLLOWUP_SENDS_PER_MEETING_PER_DAY, type FollowupDraft, type FollowupSent, type TranslationSource } from '@ludy/kernel-contract';
+import { FOLLOWUP_ADDRESSES_PER_MEMBER_PER_DAY, FOLLOWUP_RECIPIENTS_MAX, FOLLOWUP_SENDS_PER_MEETING_PER_DAY, type FollowupDraft, type FollowupSent, type TranslationSource } from '@ludy/kernel-contract';
 import { Runtime, sha256Hex } from '@ludy/kernel-runtime';
 import { meetingsCommands, meetingsQueries, setSummaryEnabled } from '@ludy/mod-meetings';
 import { renderFollowupMail } from '../src/followup-mail.ts';
@@ -229,6 +229,15 @@ suite('the follow-up email of a meeting (#2590)', () => {
     expect(await refuses(send(m, { recipients: ['ngoai@ngoai.test'], confirmedOutsiders: ['khac@ngoai.test'] }))).toBe('RECIPIENT_NOT_CONFIRMED');
     expect(await refuses(send(m, { recipients: ['không phải thư'] }))).toBe('RECIPIENT_INVALID');
     expect(await mails(m)).toEqual([]);
+    // The refusal row (the first of its code for this recorder, so the tally always writes it) carries the count of unticked outsiders (options.audit), never an address.
+    const refused = await sqlAdmin<{ detail: Record<string, unknown> }>(
+      "SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'meetings.followup.send' AND outcome = 'failed' AND detail ->> 'code' = 'RECIPIENT_NOT_CONFIRMED' ORDER BY occurred_at",
+      [orgId],
+    );
+    expect(refused.rows.length, `refusal rows: ${JSON.stringify(refused.rows)}`).toBeGreaterThan(0);
+    expect(refused.rows[0]?.detail).toMatchObject({ outsiders: expect.any(Number) });
+    expect(Number(refused.rows[0]?.detail.outsiders)).toBeGreaterThan(0);
+    expect(JSON.stringify(refused.rows[0]?.detail)).not.toContain('ngoai@ngoai.test');
     expect(await send(m, { recipients: ['attendee@followup.test', 'ngoai@ngoai.test'], confirmedOutsiders: ['Ngoai@ngoai.test'] })).toMatchObject({ queued: 2 });
     const audit = await sqlAdmin<{ detail: Record<string, unknown> }>("SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'meetings.followup.send' AND detail ->> 'meetingId' = $2", [orgId, m]);
     expect(audit.rows[0]?.detail).toMatchObject({ recipientCount: 2, outsiders: 1 });
@@ -247,6 +256,13 @@ suite('the follow-up email of a meeting (#2590)', () => {
     await send(m);
     expect((await query<FollowupDraft>('recorder', 'meetings.followup.draft', { meetingId: m })).recipients[0]?.alreadySent).toBe(true);
     expect(await refuses(send(m))).toBe('ALREADY_SENT');
+    const repeated = await sqlAdmin<{ detail: Record<string, unknown> }>(
+      "SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'meetings.followup.send' AND outcome = 'failed' AND detail ->> 'code' = 'ALREADY_SENT' ORDER BY occurred_at",
+      [orgId],
+    );
+    expect(repeated.rows.length, `refusal rows: ${JSON.stringify(repeated.rows)}`).toBeGreaterThan(0);
+    expect(repeated.rows[0]?.detail).toMatchObject({ repeated: expect.any(Number) });
+    expect(Number(repeated.rows[0]?.detail.repeated)).toBeGreaterThan(0);
     expect(await send(m, { confirmRepeat: true })).toMatchObject({ queued: 1 });
     expect(await mails(m)).toHaveLength(2);
   });
@@ -853,5 +869,56 @@ suite('the follow-up email of a meeting (#2590)', () => {
       ),
     ).toBe('STALE_FOLLOWUP');
     expect(await refuses(query('recorder', 'meetings.followup.draft', { meetingId: m, bilingual: true }))).toBe('MINUTES_VERSION_NOT_FOUND');
+  });
+
+  it('caps the distinct addresses one member mails across all their meetings per day, however many meetings they make (#8885)', async () => {
+    const distinctToday = async () =>
+      Number(
+        (
+          await sqlAdmin<{ n: string }>(
+            `SELECT count(DISTINCT mm.to_hash)::text AS n FROM ludy_kernel.mail_message mm
+             WHERE mm.org_id = $1 AND mm.source = 'meetings.followup' AND mm.created_at > now() - interval '24 hours'
+               AND mm.source_id IN (SELECT m.id FROM ludy_meetings.meeting m WHERE m.org_id = $1 AND m.recorder_user_id = $2)`,
+            [orgId, users.recorder],
+          )
+        ).rows[0]!.n,
+      );
+    const fresh = (n: number) => Array.from({ length: n }, (_, i) => `cap8885-${randomUUID().slice(0, 8)}-${i}@ngoai.test`);
+    const sendTo = (meetingId: string, addresses: string[]) => send(meetingId, { recipients: addresses, confirmedOutsiders: addresses, confirmRepeat: true });
+
+    // Fill the member's day up to the cap with fresh addresses, a send of up to FOLLOWUP_RECIPIENTS_MAX at a time and a new meeting after each meeting's sends are used.
+    let have = await distinctToday();
+    expect(have).toBeLessThan(FOLLOWUP_ADDRESSES_PER_MEMBER_PER_DAY);
+    let meeting = await seedPublished(['attendee']);
+    let sends = 0;
+    while (have < FOLLOWUP_ADDRESSES_PER_MEMBER_PER_DAY) {
+      const take = Math.min(FOLLOWUP_RECIPIENTS_MAX, FOLLOWUP_ADDRESSES_PER_MEMBER_PER_DAY - have);
+      if (sends === FOLLOWUP_SENDS_PER_MEETING_PER_DAY) {
+        meeting = await seedPublished(['attendee']);
+        sends = 0;
+      }
+      expect(await sendTo(meeting, fresh(take))).toMatchObject({ queued: take });
+      sends += 1;
+      have += take;
+    }
+    expect(await distinctToday()).toBe(FOLLOWUP_ADDRESSES_PER_MEMBER_PER_DAY);
+
+    // A brand new meeting (its own per-meeting count is zero) cannot reach one more address: the rate-limit code, nothing queued, an audit row of counts.
+    const next = await seedPublished(['attendee']);
+    const extra = fresh(1);
+    expect(await refuses(sendTo(next, extra))).toBe('RATE_LIMITED');
+    expect(await mails(next)).toEqual([]);
+    const refused = await sqlAdmin<{ detail: Record<string, unknown> }>(
+      "SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'meetings.followup.send' AND outcome = 'failed' AND detail ->> 'code' = 'RATE_LIMITED' ORDER BY occurred_at DESC",
+      [orgId],
+    );
+    expect(refused.rows, `refusal rows: ${JSON.stringify(refused.rows)}`).not.toHaveLength(0);
+    expect(refused.rows[0]?.detail).toMatchObject({ addressesToday: FOLLOWUP_ADDRESSES_PER_MEMBER_PER_DAY, newAddresses: 1, capPerMemberPerDay: FOLLOWUP_ADDRESSES_PER_MEMBER_PER_DAY });
+    expect(JSON.stringify(refused.rows[0]?.detail)).not.toContain(extra[0]!);
+
+    // An address already counted today costs nothing more: the same member can still mail it again from the new meeting.
+    const counted = (await mails(meeting))[0]!.to_address;
+    expect(await sendTo(next, [counted])).toMatchObject({ queued: 1 });
+    expect(await distinctToday()).toBe(FOLLOWUP_ADDRESSES_PER_MEMBER_PER_DAY);
   });
 });

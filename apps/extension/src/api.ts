@@ -131,6 +131,18 @@ export interface CaptureBeat {
   open: boolean;
 }
 
+export interface NotesAppendInput {
+  meetingId: string;
+  elapsedSeconds: number;
+  text?: string;
+}
+
+export interface NotesAppended {
+  meetingId: string;
+  saved: true;
+  updatedAt: string;
+}
+
 export type ExtensionMeetingStatusResult =
   | {
       state: 'found';
@@ -175,6 +187,8 @@ export interface Client {
   // The recording ended and no media will reach the server (nothing saved, the upload failed, the capture failed to start): the meeting gets its end time
   // and the code, once, so the app's recording chip lets go (#3196). The server ignores it when the meeting already has a recording; callers never fail on it.
   recordingStopped(input: { meetingId: string; reason?: RecordingStopReason; lengthSeconds?: number }): Promise<void>;
+  // Appends one timestamped quick note or bookmark line to the recorder's private notes of an active meeting this token created; write-only (#8827).
+  appendMeetingNote(input: NotesAppendInput): Promise<NotesAppended>;
   uploadMedia(input: { meetingId: string; kind: 'audio' | 'video'; file: File; lengthSeconds: number; uploads: 'presigned' | 'direct'; stopReason?: RecordingStopReason }): Promise<Uploaded>;
 }
 
@@ -354,6 +368,27 @@ export function createClient(apiAddress: string, token: string | null, fetchImpl
     },
     async recordingStopped({ meetingId, reason, lengthSeconds }) {
       await call('/api/rpc/meetings/recordingStopped', json({ json: { meetingId, ...(reason ? { reason } : {}), ...(lengthSeconds !== undefined ? { lengthSeconds } : {}) } }));
+    },
+    async appendMeetingNote({ meetingId, elapsedSeconds, text }) {
+      const clampedSeconds = Math.min(86_400, Math.max(0, Math.floor(elapsedSeconds)));
+      const payload = {
+        json: {
+          meetingId,
+          elapsedSeconds: clampedSeconds,
+          ...(text !== undefined ? { text } : {}),
+        },
+      };
+      const out = (await (await retryWhileBusy(() => call('/api/rpc/meetings/notesAppend', json(payload)))).json()) as {
+        json?: { meetingId?: unknown; saved?: unknown; updatedAt?: unknown };
+      };
+      if (
+        typeof out.json?.meetingId !== 'string' ||
+        out.json.saved !== true ||
+        typeof out.json.updatedAt !== 'string'
+      ) {
+        throw new LudyError('BAD_RESPONSE', 502, 'Máy chủ trả lời không đúng dạng');
+      }
+      return { meetingId: out.json.meetingId, saved: true, updatedAt: out.json.updatedAt };
     },
     async uploadMedia({ meetingId, kind, file, lengthSeconds, uploads, stopReason }) {
       const purpose = kind === 'audio' ? 'meeting_audio' : 'meeting_video';

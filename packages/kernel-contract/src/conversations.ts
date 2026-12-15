@@ -775,7 +775,11 @@ export const zConversationPostCounted = z.strictObject({
 });
 export type ConversationPostCounted = z.infer<typeof zConversationPostCounted>;
 
-export const zConversationGet = z.strictObject({ conversationId: zId });
+export const zConversationGet = z.strictObject({
+  conversationId: zId,
+  // Optional monotonic sequence cursor (#8202): return only messages with seq > afterSeq (capped at CONVERSATION_MESSAGES_MAX; bounded to PG int4).
+  afterSeq: z.number().int().min(0).max(2_147_483_647).optional(),
+});
 export const zConversationReply = z
   .strictObject({
     conversationId: zId,

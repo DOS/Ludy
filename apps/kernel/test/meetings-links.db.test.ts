@@ -708,13 +708,14 @@ suite('meeting links on PostgreSQL (#2587)', () => {
     const otherRecorderCustomer = await party('Khách hàng của người khác');
     const expiredCustomer = await party('Khách hàng đã hết hạn');
     const dupCustomer = await party('Khách hàng trùng');
-    await admin((c) => c.query('UPDATE ludy_kernel.party SET duplicate_of = $3 WHERE org_id = $1 AND id = $2', [orgId, dupCustomer, myCustomer]));
 
     const myLive = await meeting('recorder', 'Họp gần đây', 'attendees');
     const myExpired = await meeting('recorder', 'Họp đã hết hạn', 'attendees');
     const othersMeeting = await meeting('other', 'Họp của người khác', 'org');
     await exec('recorder', 'meetings.link.add', { meetingId: myLive, kind: 'party', targetId: myCustomer });
     await exec('recorder', 'meetings.link.add', { meetingId: myLive, kind: 'party', targetId: dupCustomer });
+    // Merged into another customer after it was linked (a new link to a duplicate is refused, #8874): the picker must not offer it.
+    await admin((c) => c.query('UPDATE ludy_kernel.party SET duplicate_of = $3 WHERE org_id = $1 AND id = $2', [orgId, dupCustomer, myCustomer]));
     await exec('recorder', 'meetings.link.add', { meetingId: myExpired, kind: 'party', targetId: expiredCustomer });
     await exec('other', 'meetings.link.add', { meetingId: othersMeeting, kind: 'party', targetId: otherRecorderCustomer });
     await admin((c) => c.query('UPDATE ludy_meetings.meeting SET text_retention_date = current_date - 1 WHERE org_id = $1 AND id = $2', [orgId, myExpired]));
@@ -756,6 +757,61 @@ suite('meeting links on PostgreSQL (#2587)', () => {
       ),
     ).toBe('PROJECT_LINK_UNAVAILABLE');
     expect(await refuses(query('viewer', 'meetings.meeting.link_targets', {}))).toBe('FORBIDDEN');
+  });
+
+  it('does not list, link or pre-tag a customer erased on request (#8858)', async () => {
+    const erased = await party('Khách sẽ bị xóa');
+    const kept = await party('Khách còn lại');
+    const linkedMeeting = await meeting('recorder', 'Họp có khách sắp xóa', 'attendees');
+    await exec('recorder', 'meetings.link.add', { meetingId: linkedMeeting, kind: 'party', targetId: erased });
+    await exec('recorder', 'meetings.link.add', { meetingId: linkedMeeting, kind: 'party', targetId: kept });
+    const before = await query<MeetingLinkTargets>('recorder', 'meetings.meeting.link_targets', {});
+    expect(before.parties.map((p) => p.id)).toContain(erased);
+
+    // Erasure keeps the row and the existing link, and replaces the name.
+    await admin((c) => c.query("UPDATE ludy_kernel.party SET erased_at = now(), name = 'Đã xóa theo yêu cầu' WHERE org_id = $1 AND id = $2", [orgId, erased]));
+
+    const after = await query<MeetingLinkTargets>('recorder', 'meetings.meeting.link_targets', {});
+    expect(after.parties.map((p) => p.id)).not.toContain(erased);
+    expect(after.parties.map((p) => p.id)).toContain(kept);
+
+    const meetingsBefore = Number((await admin((c) => c.query<{ n: string }>('SELECT count(*)::text AS n FROM ludy_meetings.meeting WHERE org_id = $1', [orgId]))).rows[0]!.n);
+    expect(
+      await refuses(exec('recorder', 'meetings.meeting.create', { title: 'Họp khách đã xóa', consentMethod: 'told_at_start', partyId: erased })),
+    ).toBe('LINK_TARGET_NOT_FOUND');
+    const meetingsAfter = Number((await admin((c) => c.query<{ n: string }>('SELECT count(*)::text AS n FROM ludy_meetings.meeting WHERE org_id = $1', [orgId]))).rows[0]!.n);
+    expect(meetingsAfter).toBe(meetingsBefore);
+
+    const another = await meeting('recorder', 'Họp muốn gắn khách đã xóa', 'attendees');
+    expect(await refuses(exec('recorder', 'meetings.link.add', { meetingId: another, kind: 'party', targetId: erased }))).toBe('LINK_TARGET_NOT_FOUND');
+    const ok = await exec<{ meetingId: string }>('recorder', 'meetings.meeting.create', { title: 'Họp khách còn', consentMethod: 'told_at_start', partyId: kept });
+    expect(ok.meetingId).toBeTruthy();
+  });
+
+  it('refuses a merged duplicate party as a link target, as the create pre-tag does (#8874)', async () => {
+    const survivor = await party('Công ty Gốc');
+    const duplicate = await party('Công ty Gốc (trùng)');
+    await admin((c) => c.query('UPDATE ludy_kernel.party SET duplicate_of = $3 WHERE org_id = $1 AND id = $2', [orgId, duplicate, survivor]));
+    const m = await meeting('recorder', 'Họp gắn bản trùng', 'attendees');
+    expect(await refuses(exec('recorder', 'meetings.link.add', { meetingId: m, kind: 'party', targetId: duplicate }))).toBe('LINK_TARGET_NOT_FOUND');
+    expect(await refuses(exec('recorder', 'meetings.meeting.create', { title: 'Họp tạo gắn bản trùng', consentMethod: 'told_at_start', partyId: duplicate }))).toBe('LINK_TARGET_NOT_FOUND');
+    expect((await exec<MeetingLink>('recorder', 'meetings.link.add', { meetingId: m, kind: 'party', targetId: survivor })).targetId).toBe(survivor);
+  });
+
+  it("Vy's suggestion never offers a customer erased on request (#8858)", async () => {
+    const m = await meeting('recorder', 'Họp nhắc khách đã xóa');
+    const live = await party('Công ty Hải Phòng');
+    const erased = await party('Công ty Đà Lạt');
+    await exec('recorder', 'meetings.transcript.draft_store', {
+      meetingId: m,
+      segments: [{ startSeconds: 0, endSeconds: 5, speakerLabel: 'A', text: 'Công ty Hải Phòng và công ty Đà Lạt đều muốn xem báo giá.' }],
+    });
+    const before = await query<MeetingLinkSuggested>('recorder', 'meetings.link.suggest', { meetingId: m });
+    expect(before.parties.map((p) => p.partyId).sort()).toEqual([live, erased].sort());
+    // Only the erasure mark differs: the name is kept, so the filter, not the placeholder name, is what hides it.
+    await admin((c) => c.query('UPDATE ludy_kernel.party SET erased_at = now() WHERE org_id = $1 AND id = $2', [orgId, erased]));
+    const after = await query<MeetingLinkSuggested>('recorder', 'meetings.link.suggest', { meetingId: m });
+    expect(after.parties.map((p) => p.partyId)).toEqual([live]);
   });
 
   it('accepts uppercase UUID projectId on meeting create pre-tag and still rejects unknown or inaccessible uppercase UUIDs (#8756)', async () => {

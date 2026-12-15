@@ -199,6 +199,27 @@ describe('meetings-list helpers (#4477)', () => {
     expect(filterAndSortMeetings(rows, { ...EMPTY_MEETING_FILTER, partyId: PARTY_B, dealId: DEAL_1 }, 'started_desc')).toEqual([]);
   });
 
+  // #8815: a row carries at most ten display links; the chosen entity may be the eleventh, which only the server's answer (it saw the stored links) knows.
+  it('filters by the entity the server matched, not by the at most ten display links of a row', () => {
+    const PARTY_A = '00000000-0000-4000-8000-0000000000a1';
+    const filler = Array.from({ length: 10 }, (_, i) => ({ kind: 'project' as const, id: `00000000-0000-4000-8000-0000000001${String(i).padStart(2, '0')}`, name: `Dự án ${i}` }));
+    const rows: MeetingListItem[] = [
+      // The party is linked, but past the display links: the row does not show it.
+      { ...meeting({ id: '00000000-0000-4000-8000-000000000001', title: 'Họp nhiều liên kết' }), labels: [], links: filler },
+      { ...meeting({ id: '00000000-0000-4000-8000-000000000002', title: 'Họp có khách ngay đầu' }), labels: [], links: [{ kind: 'party', id: PARTY_A, name: 'Công ty Hoa Sen' }] },
+      { ...meeting({ id: '00000000-0000-4000-8000-000000000003', title: 'Họp khác' }), labels: [], links: [] },
+    ];
+    const filter = { ...EMPTY_MEETING_FILTER, partyId: PARTY_A };
+    // The display links alone leave the first meeting out.
+    expect(filterAndSortMeetings(rows, filter, 'started_desc').map((m) => m.id)).toEqual(['00000000-0000-4000-8000-000000000002']);
+    // The server's answer (the stored links) has both.
+    const matched = new Set(['00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002']);
+    expect(filterAndSortMeetings(rows, filter, 'started_desc', new Map(), matched).map((m) => m.id).sort()).toEqual(['00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002']);
+    // With no entity filter the answer is not looked at, and the other filters still apply on top of it.
+    expect(filterAndSortMeetings(rows, EMPTY_MEETING_FILTER, 'started_desc', new Map(), new Set()).map((m) => m.id)).toHaveLength(3);
+    expect(filterAndSortMeetings(rows, { ...filter, search: 'đầu' }, 'started_desc', new Map(), matched).map((m) => m.id)).toEqual(['00000000-0000-4000-8000-000000000002']);
+  });
+
   it('sorts across all 4 modes without mutating input', () => {
     const before = sample.map((m) => m.id);
     expect(filterAndSortMeetings(sample, EMPTY_MEETING_FILTER, 'started_desc').map((m) => m.id)).toEqual([

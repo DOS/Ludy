@@ -30,6 +30,7 @@ import { Table, TableBody, TableCell, TableRow } from '@ludy/ui/components/table
 import { AdvanceOpenHint } from '../components/advance-open-hint.tsx';
 import { AmountInput } from '../components/amount-input.tsx';
 import { BankAccountSuggestion } from '../components/bank-account-suggestion.tsx';
+import { ConfidenceReasonChips, ConfidenceTierBadge } from '../components/proposal-badges.tsx';
 import { DateInput } from '../components/date-input.tsx';
 import { MisaCheckPanel } from '../components/misa-check-panel.tsx';
 import { ExportTemplateDrawer } from '../components/export-template-drawer.tsx';
@@ -588,14 +589,36 @@ export function VoucherFormPanel({
             {fields.of('party')}
           </FieldError>
           {fromLine?.suggested ? (
-            <p className="mt-1 text-foreground">
-              {t('form.suggested', {
-                name: fromLine.suggested.party.name,
-                reason: t(`reasons.${fromLine.suggested.reason}`, { number: fromLine.suggested.invoice?.number ?? '' }),
-              })}
-            </p>
+            <div className="mt-1 space-y-1.5">
+              <p className="text-foreground">
+                {t('form.suggested', {
+                  name: fromLine.suggested.party.name,
+                  reason: t(`reasons.${fromLine.suggested.reason}`, { number: fromLine.suggested.invoice?.number ?? '' }),
+                })}
+              </p>
+              {fromLine.confidenceTier && (
+                <div className="flex flex-wrap items-center gap-1.5" data-testid="voucher-line-confidence">
+                  <ConfidenceTierBadge
+                    tier={fromLine.confidenceTier}
+                    score={fromLine.confidenceScore}
+                  />
+                  <ConfidenceReasonChips reasons={fromLine.confidenceReasons} />
+                </div>
+              )}
+            </div>
           ) : fromLine && fromLine.candidates.length > 1 ? (
-            <p className="mt-1 text-foreground">{t('form.candidates', { names: fromLine.candidates.map((c) => c.party.name).join(', ') })}</p>
+            <div className="mt-1 space-y-1.5">
+              <p className="text-foreground">{t('form.candidates', { names: fromLine.candidates.map((c) => c.party.name).join(', ') })}</p>
+              {fromLine.confidenceTier && (
+                <div className="flex flex-wrap items-center gap-1.5" data-testid="voucher-line-confidence">
+                  <ConfidenceTierBadge
+                    tier={fromLine.confidenceTier}
+                    score={fromLine.confidenceScore}
+                  />
+                  <ConfidenceReasonChips reasons={fromLine.confidenceReasons} />
+                </div>
+              )}
+            </div>
           ) : null}
         </div>
         <div className="text-xs sm:col-span-2">

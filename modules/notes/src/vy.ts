@@ -32,7 +32,7 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { lockNote, lockNotesEraseShared } from './locks.ts';
-import { assertAuthor, assertNotInTrash, loadForChange, recordNoteVersionSnapshot } from './notes.ts';
+import { assertAuthor, assertNotInTrash, clearsSopVerification, loadForChange, recordNoteVersionSnapshot } from './notes.ts';
 import { TODO_SUMMARY_COLUMNS, detailsOf, due, lockTodoSortOrder, placeFrontBatch, remindAt, todoSummaryRow } from './todos.ts';
 
 const MODULE = 'notes';
@@ -270,12 +270,15 @@ export const noteAcceptSummary = defineCommand({
     if (nextBody !== before.body) {
       await recordNoteVersionSnapshot(ctx, before);
     }
+    const clearsVerification = clearsSopVerification(before, nextBody !== before.body);
 
     const row = await ctx.trx
       .updateTable('ludy_notes.note')
       .set({
         body: nextBody,
         tainted: true,
+        ...(clearsVerification ? { verified_by: null, verified_at: null } : {}),
+        last_edited_by: userId,
         ...(input.runId !== undefined
           ? {
               summary_run_ids: sql`CASE WHEN ${input.runId}::uuid = ANY(ludy_notes.note.summary_run_ids) THEN ludy_notes.note.summary_run_ids ELSE pg_catalog.array_append(ludy_notes.note.summary_run_ids, ${input.runId}::uuid) END`,
@@ -297,7 +300,8 @@ export const noteAcceptSummary = defineCommand({
       noteId: row.id,
       revision: row.revision,
       mode: input.mode,
-      changed: ['body', 'tainted'],
+      changed: clearsVerification ? ['body', 'tainted', 'verifiedBy', 'verifiedAt'] : ['body', 'tainted'],
+      ...(clearsVerification ? { needsReview: true } : {}),
       ...(input.runId !== undefined ? { vyRunId: input.runId } : {}),
     });
     return { noteId: row.id, revision: row.revision };

@@ -3,7 +3,8 @@
 // 1. `meetings.meeting.list` entity filters (`partyId`, `dealId`, `projectId`), RLS-resolved `links`, and batched `openActionCount`.
 // 2. `meetings.action_item.open_list` published open action items across readable non-expired meetings, overdue detection,
 //    owner/entity/overdue/diacritic-folded search filters, RLS isolation (attendees-only meetings, expired retention,
-//    draft items, done/cancelled tasks, private projects/tasks, duplicate parties, viewer/system/cross-org refusal).
+//    draft items, done/cancelled tasks, private projects/tasks, duplicate parties), UUIDs in any case and non-Latin search terms (#8815).
+//    The viewer, system-actor and cross-org refusals are invariants: test/invariant/meetings-open-actions-access.db.test.ts.
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
@@ -26,12 +27,9 @@ suite('meetings entity filters and open action items (#8773)', () => {
   const dbName = `ludy_test_open_act_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let pool: pg.Pool;
-  let workerPool: pg.Pool;
   let rt: Runtime;
   let rtNoExtras: Runtime;
-  let workerRt: Runtime;
   let orgId = '';
-  let otherOrgId = '';
   const users: Record<string, string> = {};
   const asUser = (who: string) => ({ type: 'user' as const, userId: users[who] as string, aal: 'aal1' as const });
   const exec = <O = unknown>(who: string, name: string, input: unknown, runtime = rt) =>
@@ -91,6 +89,8 @@ suite('meetings entity filters and open action items (#8773)', () => {
       taskStatus?: string;
       taskDueDaysOffset?: number | null;
       privateProjectId?: string;
+      seatId?: string;
+      flags?: string[];
     } = {},
   ): Promise<string> {
     const id = randomUUID();
@@ -102,8 +102,8 @@ suite('meetings entity filters and open action items (#8773)', () => {
           ? `now() + (${opts.taskDueDaysOffset}::int * interval '1 day')`
           : 'NULL';
       await sqlAdmin(
-        `INSERT INTO ludy_kernel.task (org_id, id, title, source, created_by_type, status, due) VALUES ($1, $2, $3, 'human', 'system', $4, ${dueExpr})`,
-        [orgId, taskId, title, opts.taskStatus],
+        `INSERT INTO ludy_kernel.task (org_id, id, title, source, created_by_type, status, due, assignee_position_id) VALUES ($1, $2, $3, 'human', 'system', $4, ${dueExpr}, $5)`,
+        [orgId, taskId, title, opts.taskStatus, opts.seatId ?? null],
       );
       if (opts.privateProjectId) {
         await sqlAdmin(
@@ -117,8 +117,8 @@ suite('meetings entity filters and open action items (#8773)', () => {
         ? `(now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date + ${opts.whenDaysOffset}`
         : 'NULL';
     await sqlAdmin(
-      `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, who_parsed, when_drafted, when_parsed, stage, status, task_id, tainted, transcript_seconds)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, ${whenExpr}, $8, $9, $10, false, 15)`,
+      `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, who_parsed, when_drafted, when_parsed, stage, status, task_id, tainted, transcript_seconds, flags)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, ${whenExpr}, $8, $9, $10, false, 15, $11::jsonb)`,
       [
         orgId,
         id,
@@ -130,6 +130,7 @@ suite('meetings entity filters and open action items (#8773)', () => {
         opts.stage ?? 'published',
         taskId === null ? 'suggested' : 'accepted',
         taskId,
+        JSON.stringify(opts.flags ?? []),
       ],
     );
     return id;
@@ -162,10 +163,6 @@ suite('meetings entity filters and open action items (#8773)', () => {
     appLogin.username = 'ludy_app';
     appLogin.password = 'test-app-pw';
     pool = createPool({ connectionString: appLogin.toString(), max: 4 });
-    const workerLogin = new URL(adminUrl);
-    workerLogin.username = 'ludy_worker';
-    workerLogin.password = 'test-worker-pw';
-    workerPool = createPool({ connectionString: workerLogin.toString(), max: 2 });
 
     const db = createDb(pool);
     rt = new Runtime(db, { manifests: TEST_MANIFESTS, readAuditKey: Buffer.alloc(32, 7) }).register({
@@ -176,16 +173,11 @@ suite('meetings entity filters and open action items (#8773)', () => {
       commands: [...kernelCommands, ...meetingsCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries],
     });
-    workerRt = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register({
-      commands: [...kernelCommands, ...meetingsCommands],
-      queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries],
-    });
 
-    for (const key of ['owner', 'rec', 'lan', 'nam', 'viewer', 'other']) {
+    for (const key of ['owner', 'rec', 'lan', 'nam', 'viewer']) {
       users[key] = await upsertIdentity(db, { issuer: 'open-act', subject: key, email: `${key}@open-act.test`, name: key });
     }
     orgId = (await createOrg(rt, asUser('owner'), 'Công ty Việc Tồn Đọng')).orgId;
-    otherOrgId = (await createOrg(rt, asUser('other'), 'Công ty Khác')).orgId;
     await sqlAdmin(
       `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
        VALUES ($1, $2, 'member'), ($1, $3, 'member'), ($1, $4, 'member'), ($1, $5, 'viewer')`,
@@ -205,7 +197,6 @@ suite('meetings entity filters and open action items (#8773)', () => {
 
   afterAll(async () => {
     await pool?.end();
-    await workerPool?.end();
     if (!ADMIN) return;
     const root = new pg.Client({ connectionString: ADMIN });
     await root.connect();
@@ -274,7 +265,7 @@ suite('meetings entity filters and open action items (#8773)', () => {
     await addLinkRaw(mPrivProj, 'project_id', projectPrivate, 'owner');
 
     const idOverdue = await addItem(mShared, 'Gửi báo giá chiết khấu', { whoUser: 'nam', who: 'Nam', whenDaysOffset: -3, taskStatus: 'todo', taskDueDaysOffset: -3 });
-    const idUpcoming = await addItem(mShared, 'Chuẩn bị tài liệu nghiệm thu', { whoUser: 'lan', who: 'Lan', whenDaysOffset: 5, taskStatus: 'in_progress' });
+    const idUpcoming = await addItem(mShared, 'Chuẩn bị tài liệu nghiệm thu', { whoUser: 'lan', who: 'Lan', whenDaysOffset: 5, taskStatus: 'in_progress', taskDueDaysOffset: 5 });
     const idUnassigned = await addItem(mShared, 'Rà soát điều khoản bảo hành', {});
     await addItem(mShared, 'Nháp chưa công bố', { stage: 'draft', whoUser: 'nam' });
     await addItem(mShared, 'Công việc đã hoàn thành', { taskStatus: 'done', whoUser: 'nam' });
@@ -307,7 +298,8 @@ suite('meetings entity filters and open action items (#8773)', () => {
 
     // Owner scope filters (`mine`, `unassigned`).
     expect((await openActions('nam', { ownerScope: 'mine' })).rows.map((r) => r.id)).toEqual([idOverdue]);
-    expect((await openActions('nam', { ownerScope: 'unassigned' })).rows.map((r) => r.id)).toEqual([idUnassigned, idHiddenTask]);
+    // "Unassigned" lists only what nobody holds and no task was made from; the item whose task is hidden from `nam` is assigned (its card says so) and is not listed (#8855).
+    expect((await openActions('nam', { ownerScope: 'unassigned' })).rows.map((r) => r.id)).toEqual([idUnassigned]);
 
     // Overdue filter preserves totalOpen of current scope and returns only overdue rows.
     const overdueRes = await openActions('nam', { overdueOnly: true });
@@ -355,12 +347,167 @@ suite('meetings entity filters and open action items (#8773)', () => {
     expect(bare.dealOptions).toEqual([]);
     expect(bare.projectOptions).toEqual([]);
 
-    // Viewer, system actor, and cross-org caller are refused / isolated.
-    await expect(openActions('viewer')).rejects.toMatchObject({ code: 'FORBIDDEN' });
-    await expect(
-      workerRt.query('meetings.action_item.open_list', {}, { actor: { type: 'system', component: 'test.open-actions' }, orgId }),
-    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
-    expect((await openActions('other', {}, rt, otherOrgId)).rows).toEqual([]);
+    // The refusals of a viewer and of a system actor, and the isolation of a caller in another org, are invariants now: test/invariant/meetings-open-actions-access.db.test.ts (#8815).
+  });
+
+  it('marks an item clean only by the rule of accept_clean, and carries its flags, so the 1-click task is offered to a clean item alone (#8857)', async () => {
+    const seat = randomUUID();
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.position (org_id, id, title, module, role_key, holder_user_id, status) VALUES ($1, $2, 'Vị trí thử Một ghế', 'kernel', 'member', $3, 'active')`,
+      [orgId, seat, users.lan],
+    );
+    const meetingId = await seedMeeting('rec', -60, { visibility: 'org', title: 'Họp việc sạch' });
+    const idClean = await addItem(meetingId, 'Gửi báo giá cho khách', { whoUser: 'lan', who: 'Lan', whenDaysOffset: 2 });
+    const idContact = await addItem(meetingId, 'Gọi 0912345678 hỏi giá', { whoUser: 'lan', who: 'Lan', whenDaysOffset: 2, flags: ['contact_in_title'] });
+    const idAsked = await addItem(meetingId, 'Hạn nộp báo cáo là khi nào', { whoUser: 'lan', who: 'Lan', whenDaysOffset: 2, flags: ['asked_aloud'] });
+    const idBoth = await addItem(meetingId, 'Gửi mail info@example.com', { whoUser: 'lan', who: 'Lan', whenDaysOffset: 2, flags: ['contact_in_title', 'asked_aloud'] });
+    const idUndated = await addItem(meetingId, 'Việc chưa có ngày', { whoUser: 'lan', who: 'Lan' });
+    const idNoSeat = await addItem(meetingId, 'Việc của người không giữ ghế', { whoUser: 'nam', who: 'Nam', whenDaysOffset: 2 });
+    const idUnnamed = await addItem(meetingId, 'Việc chưa gọi tên ai', { whenDaysOffset: 2 });
+    const idAccepted = await addItem(meetingId, 'Việc đã thành task', { whoUser: 'lan', who: 'Lan', whenDaysOffset: 2, taskStatus: 'todo', taskDueDaysOffset: 2 });
+    const res = await openActions('nam');
+    const row = (id: string) => res.rows.find((r) => r.id === id);
+
+    expect(row(idClean)).toMatchObject({ flags: [], clean: true });
+    expect(row(idContact)).toMatchObject({ flags: ['contact_in_title'], clean: false });
+    expect(row(idAsked)).toMatchObject({ flags: ['asked_aloud'], clean: false });
+    expect(row(idBoth)).toMatchObject({ flags: ['contact_in_title', 'asked_aloud'], clean: false });
+    expect(row(idUndated)).toMatchObject({ flags: [], clean: false });
+    expect(row(idNoSeat)).toMatchObject({ flags: [], clean: false });
+    expect(row(idUnnamed)).toMatchObject({ flags: [], clean: false });
+    expect(row(idAccepted)).toMatchObject({ flags: [], clean: false, assigned: true });
+    // The flagged items still list and can still be accepted by a person through the form (the command is the same); only the 1-click offer is withheld.
+    const accepted = await exec<{ itemId: string; taskId: string }>('rec', 'meetings.action_item.accept', {
+      itemId: idContact,
+      confirmed: true,
+      title: 'Gọi 0912345678 hỏi giá',
+      due: null,
+      positionId: seat,
+      basedOn: row(idContact)?.updatedAt,
+    });
+    expect(accepted.itemId).toBe(idContact);
+  });
+
+  it('falls back to the spoken date for a reader who cannot read the task, and takes the task\'s own due for one who can (#8856, #8869)', async () => {
+    const projectPrivate = (await exec<{ projectId: string }>('owner', 'projects.project.create', { name: 'Dự án kín hạn khác', visibility: 'private', memberUserIds: [] })).projectId;
+    const meetingId = await seedMeeting('rec', -60, { visibility: 'org', title: 'Họp hạn trong dự án kín' });
+    // Spoken three days ago (late), but the task of the private project is due five days ahead: the two dates differ.
+    const idItem = await addItem(meetingId, 'Việc trong dự án kín có hạn khác', { whenDaysOffset: -3, taskStatus: 'todo', taskDueDaysOffset: 5, privateProjectId: projectPrivate });
+    const spoken = (await sqlAdmin<{ d: string }>('SELECT when_parsed::text AS d FROM ludy_meetings.action_item WHERE org_id = $1 AND id = $2', [orgId, idItem])).rows[0]!.d;
+    const taskDue = (
+      await sqlAdmin<{ d: string }>(
+        `SELECT (t.due AT TIME ZONE 'Asia/Ho_Chi_Minh')::date::text AS d FROM ludy_meetings.action_item a JOIN ludy_kernel.task t ON t.org_id = a.org_id AND t.id = a.task_id WHERE a.org_id = $1 AND a.id = $2`,
+        [orgId, idItem],
+      )
+    ).rows[0]!.d;
+    expect(spoken).not.toBe(taskDue);
+
+    // `nam` is no member of the private project: the task is hidden, so the item shows the date spoken in the meeting and is overdue by it (the task's own date and status are not leaked).
+    const hidden = (await openActions('nam')).rows.find((r) => r.id === idItem);
+    expect(hidden).toMatchObject({ taskHidden: true, taskStatus: null, whenDate: spoken, overdue: true });
+    expect(JSON.stringify(hidden)).not.toContain(taskDue);
+    // The owner reads the task: its own due date wins (five days ahead), so the item is not overdue.
+    const seen = (await openActions('owner')).rows.find((r) => r.id === idItem);
+    expect(seen).toMatchObject({ taskStatus: 'todo', whenDate: taskDue, overdue: false });
+    expect(seen?.taskHidden).toBeUndefined();
+  });
+
+  it('takes the due date from the task once there is one: a due date cleared on accept is not brought back from the spoken date (#8856)', async () => {
+    const meetingId = await seedMeeting('rec', -60, { visibility: 'org', title: 'Họp giao việc hạn' });
+    // Spoken three days ago, then accepted with the due date cleared: the task has no due, so the item is not overdue and has no date.
+    const idCleared = await addItem(meetingId, 'Việc đã bỏ hạn', { whenDaysOffset: -3, taskStatus: 'todo' });
+    // Spoken three days ago, task due five days ahead (the person moved it): the task's date wins, so it is not overdue.
+    const idMoved = await addItem(meetingId, 'Việc đã dời hạn', { whenDaysOffset: -3, taskStatus: 'todo', taskDueDaysOffset: 5 });
+    // Spoken three days ago, task due two days ago: overdue by the task's date.
+    const idLate = await addItem(meetingId, 'Việc trễ hạn của task', { whenDaysOffset: -3, taskStatus: 'todo', taskDueDaysOffset: -2 });
+    // No task yet: the spoken date still counts (three days ago: overdue).
+    const idSpoken = await addItem(meetingId, 'Việc chỉ có ngày nói', { whenDaysOffset: -3 });
+    const res = await openActions('nam');
+    const row = (id: string) => res.rows.find((r) => r.id === id);
+    expect(row(idCleared)).toMatchObject({ overdue: false, whenDate: null });
+    expect(row(idMoved)).toMatchObject({ overdue: false });
+    expect(row(idMoved)?.whenDate).not.toBeNull();
+    expect(row(idLate)).toMatchObject({ overdue: true });
+    expect(row(idSpoken)).toMatchObject({ overdue: true });
+    expect(res.overdueCount).toBe(2);
+    expect((await openActions('nam', { overdueOnly: true })).rows.map((r) => r.id).sort()).toEqual([idLate, idSpoken].sort());
+    // Overdue first, then dated, then undated: the cleared item sorts with the undated ones, after the dated.
+    expect(res.rows[res.rows.length - 1]?.id).toBe(idCleared);
+  });
+
+  it('lists under Unassigned only what nobody holds and no task was made from, not an item accepted onto a vacant seat (#8855)', async () => {
+    const vacantSeat = randomUUID();
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.position (org_id, id, title, module, role_key, holder_user_id, status) VALUES ($1, $2, 'Vị trí thử Còn trống', 'kernel', 'member', NULL, 'active')`,
+      [orgId, vacantSeat],
+    );
+    const heldSeat = randomUUID();
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.position (org_id, id, title, module, role_key, holder_user_id, status) VALUES ($1, $2, 'Vị trí thử Có người', 'kernel', 'member', $3, 'active')`,
+      [orgId, heldSeat, users.lan],
+    );
+    const meetingId = await seedMeeting('rec', -60, { visibility: 'org', title: 'Họp giao việc trống' });
+    const idNobody = await addItem(meetingId, 'Việc chưa ai nhận', {});
+    const idNamed = await addItem(meetingId, 'Việc đã gọi tên Lan', { whoUser: 'lan', who: 'Lan' });
+    const idVacant = await addItem(meetingId, 'Việc đã giao cho ghế trống', { taskStatus: 'todo', seatId: vacantSeat });
+    const idHeld = await addItem(meetingId, 'Việc đã giao cho ghế của Lan', { taskStatus: 'todo', seatId: heldSeat });
+    const ids = (res: OpenActionItemsResponse) => res.rows.map((r) => r.id).sort();
+
+    // The vacant-seat item is assigned (its task exists), so "Unassigned" omits it; an item that only names Lan is not unassigned either (as before).
+    const unassigned = await openActions('nam', { ownerScope: 'unassigned' });
+    expect(ids(unassigned)).toEqual([idNobody]);
+    expect(unassigned.totalOpen).toBe(1);
+    expect(unassigned.rows.every((r) => !r.assigned)).toBe(true);
+    // "Mine" for Lan: the item that names her and the one on her seat; the vacant seat is no one's.
+    expect(ids(await openActions('lan', { ownerScope: 'mine' }))).toEqual([idNamed, idHeld].sort());
+    // "All" still lists the four, with the vacant-seat item marked assigned.
+    const all = await openActions('nam');
+    expect(ids(all)).toEqual([idNobody, idNamed, idVacant, idHeld].sort());
+    expect(all.rows.find((r) => r.id === idVacant)?.assigned).toBe(true);
+  });
+
+  it('reads entity filter UUIDs in any case and matches a search term the fold empties on the raw text, never every row (#8815)', async () => {
+    const partyA = await addParty('Khách hàng Chữ Hoa');
+    const dealA = (await exec<Deal>('rec', 'crm.deal.create', { partyId: partyA, title: 'Gói chữ hoa', amount: '1000000', expectedClose: '2027-02-01' })).id;
+    const projectPublic = (await exec<{ projectId: string }>('rec', 'projects.project.create', { name: 'Dự án chữ hoa', visibility: 'org' })).projectId;
+    const projectPrivate = (await exec<{ projectId: string }>('owner', 'projects.project.create', { name: 'Dự án kín chữ hoa', visibility: 'private', memberUserIds: [] })).projectId;
+    const meetingId = await seedMeeting('rec', -90, { visibility: 'org', title: 'Họp thử tìm kiếm' });
+    await exec('rec', 'meetings.link.add', { meetingId, kind: 'party', targetId: partyA });
+    await exec('rec', 'meetings.link.add', { meetingId, kind: 'deal', targetId: dealA });
+    await exec('rec', 'meetings.link.add', { meetingId, kind: 'project', targetId: projectPublic });
+    const idCjk = await addItem(meetingId, 'Gửi báo giá 会议 kế hoạch', {});
+    const idPlain = await addItem(meetingId, 'Gửi báo giá thường', {});
+    const idEmoji = await addItem(meetingId, 'Mở 🚀 chiến dịch', {});
+    const ids = (res: OpenActionItemsResponse) => res.rows.map((r) => r.id).sort();
+    const all = [idCjk, idPlain, idEmoji].sort();
+
+    // A UUID written in upper case reads the same target (the resolvers answer in lower case); an unreadable target stays unreadable in either case.
+    const cases: Array<[string, OpenActionItemsInput, OpenActionItemsInput]> = [
+      ['party', { partyId: partyA }, { partyId: partyA.toUpperCase() }],
+      ['deal', { dealId: dealA }, { dealId: dealA.toUpperCase() }],
+      ['project', { projectId: projectPublic }, { projectId: projectPublic.toUpperCase() }],
+    ];
+    for (const [label, lower, upper] of cases) {
+      expect(ids(await openActions('nam', lower)), `${label} lower`).toEqual(all);
+      expect(ids(await openActions('nam', upper)), `${label} upper`).toEqual(all);
+    }
+    for (const projectId of [projectPrivate, projectPrivate.toUpperCase()]) {
+      const probe = await openActions('nam', { projectId });
+      expect(probe.rows).toEqual([]);
+      expect(probe.totalOpen).toBe(0);
+    }
+
+    // A word of a script the fold drops (CJK, an emoji) is matched on the raw text; before the fix it matched every row.
+    expect(ids(await openActions('nam', { q: '会议' }))).toEqual([idCjk]);
+    expect(ids(await openActions('nam', { q: '🚀' }))).toEqual([idEmoji]);
+    expect(await openActions('nam', { q: '日本語' })).toMatchObject({ rows: [], totalOpen: 0 });
+    // Mixed words: each word applies, and a mixed word needs both its folded part and its unfolded run.
+    expect(ids(await openActions('nam', { q: '会议 ke hoach' }))).toEqual([idCjk]);
+    expect(ids(await openActions('nam', { q: 'bao gia会议' }))).toEqual([idCjk]);
+    expect(ids(await openActions('nam', { q: '会议 日本語' }))).toEqual([]);
+    // Latin words still fold diacritics and match the meeting's title too.
+    expect(ids(await openActions('nam', { q: 'bao gia' }))).toEqual([idCjk, idPlain].sort());
+    expect(ids(await openActions('nam', { q: 'tim kiem' }))).toEqual(all);
   });
 
   it('returns updatedAt and batched active seats for suggested items and supports basedOn accept (#8805)', async () => {
@@ -469,5 +616,57 @@ suite('meetings entity filters and open action items (#8773)', () => {
         basedOn: rowUnmatched?.updatedAt,
       }),
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  // The refusals of accepting (#8862): each one is pinned by its exact code, with the item left as it was, so removing the guard that raises it fails a test.
+  const addSeatFor = async (who: string, title: string): Promise<string> => {
+    const id = randomUUID();
+    await sqlAdmin(`INSERT INTO ludy_kernel.position (org_id, id, title, module, role_key, holder_user_id, status) VALUES ($1, $2, $3, 'kernel', 'member', $4, 'active')`, [orgId, id, title, users[who]]);
+    return id;
+  };
+  const statusOf = async (itemId: string) => (await sqlAdmin<{ status: string; task_id: string | null }>('SELECT status, task_id FROM ludy_meetings.action_item WHERE org_id = $1 AND id = $2', [orgId, itemId])).rows[0];
+
+  it('refuses accepting an item of an attendees-only meeting the caller does not read, and an item of a meeting past its text retention, each with its own code and the item left suggested (#8862)', async () => {
+    const seat = await addSeatFor('lan', 'Vị trí thử Nhận việc riêng');
+    const accept = (who: string, itemId: string) =>
+      exec(who, 'meetings.action_item.accept', { itemId, confirmed: true, title: 'Việc của cuộc họp riêng', due: null, positionId: seat });
+
+    // A member who is not the recorder and not a reader of an attendees-only meeting sees no row of it (RLS), so the item is not found: the same answer as for an id that does not exist.
+    const privateMeeting = await seedMeeting('rec', -90, { visibility: 'attendees', title: 'Họp riêng của người ghi' });
+    const privateItem = await addItem(privateMeeting, 'Việc của cuộc họp riêng', { whoUser: 'lan', who: 'Lan' });
+    await expect(accept('nam', privateItem)).rejects.toMatchObject({ code: 'ACTION_ITEM_NOT_FOUND', status: 404 });
+    await expect(accept('nam', randomUUID())).rejects.toMatchObject({ code: 'ACTION_ITEM_NOT_FOUND', status: 404 });
+    expect(await statusOf(privateItem)).toMatchObject({ status: 'suggested', task_id: null });
+
+    // The recorder of a meeting whose text retention has ended: the gate every read and write of a meeting's text passes (openMeeting) answers that the meeting is not found, and no task is made.
+    const expiredMeeting = await seedMeeting('rec', -90, { visibility: 'org', title: 'Họp đã hết hạn lưu', expired: true });
+    const expiredItem = await addItem(expiredMeeting, 'Việc của cuộc họp đã hết hạn', { whoUser: 'lan', who: 'Lan' });
+    await expect(accept('rec', expiredItem)).rejects.toMatchObject({ code: 'MEETING_NOT_FOUND', status: 404 });
+    expect(await statusOf(expiredItem)).toMatchObject({ status: 'suggested', task_id: null });
+    expect(Number((await sqlAdmin<{ n: string }>('SELECT count(*)::text AS n FROM ludy_kernel.task WHERE org_id = $1', [orgId])).rows[0]!.n)).toBe(0);
+
+    // The control: the recorder of the readable meeting does accept its item, so the refusals above are the guards and not a broken fixture.
+    const done = await exec<{ itemId: string; taskId: string }>('rec', 'meetings.action_item.accept', { itemId: privateItem, confirmed: true, title: 'Việc của cuộc họp riêng', due: null, positionId: seat });
+    expect(done.itemId).toBe(privateItem);
+    expect(await statusOf(privateItem)).toMatchObject({ status: 'accepted', task_id: done.taskId });
+  });
+
+  it('lets only one of two accepts of the same item at the same time make the task: the other rolls back with ACTION_ITEM_ACCEPTED and no second task remains (#8862)', async () => {
+    const seat = await addSeatFor('lan', 'Vị trí thử Nhận đồng thời');
+    const meetingId = await seedMeeting('rec', -90, { visibility: 'org', title: 'Họp nhận việc đồng thời' });
+    const itemId = await addItem(meetingId, 'Việc nhận cùng lúc', { whoUser: 'lan', who: 'Lan', whenDaysOffset: 2 });
+    const row = (await openActions('rec')).rows.find((r) => r.id === itemId);
+    expect(row?.assigned).toBe(false);
+    const accept = () => exec<{ itemId: string; taskId: string }>('rec', 'meetings.action_item.accept', { itemId, confirmed: true, title: 'Việc nhận cùng lúc', due: null, positionId: seat, basedOn: row?.updatedAt });
+
+    const results = await Promise.allSettled([accept(), accept()]);
+    const made = results.filter((r): r is PromiseFulfilledResult<{ itemId: string; taskId: string }> => r.status === 'fulfilled');
+    const refused = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+    expect(made).toHaveLength(1);
+    expect(refused).toHaveLength(1);
+    expect(refused[0]?.reason).toMatchObject({ code: 'ACTION_ITEM_ACCEPTED', status: 409 });
+    // The refused one made nothing that stays: one task with this title, and the item points at it.
+    expect(Number((await sqlAdmin<{ n: string }>('SELECT count(*)::text AS n FROM ludy_kernel.task WHERE org_id = $1 AND title = $2', [orgId, 'Việc nhận cùng lúc'])).rows[0]!.n)).toBe(1);
+    expect(await statusOf(itemId)).toMatchObject({ status: 'accepted', task_id: made[0]?.value.taskId });
   });
 });

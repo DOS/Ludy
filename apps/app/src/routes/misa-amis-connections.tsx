@@ -3,7 +3,7 @@
 // admins connect an entity by typing the access code they made in AMIS (it is sealed on the server and never shown back: the screen only says since when the connection exists) and
 // disconnect it; every member reads the connections. The card sends nothing to AMIS: pushing vouchers is a later slice. The server enforces every rule; the screen offers only what can succeed.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useEffect, useId, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import { MISA_AMIS_PRODUCTS, type LegalEntity, type MisaAmisConnection, type MisaAmisProduct } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -15,7 +15,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { MisaAmisPreviewPanel } from '../components/misa-amis-preview-panel.tsx';
 import { MisaAmisPushList } from '../components/misa-amis-push-panel.tsx';
-import { IntegrationProbeButton } from '../components/integration-probe-button.tsx';
+import { ConnectorProbeStatus } from '../components/connector-probe-status.tsx';
 import { ErrorText, RowsSkeleton } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -137,6 +137,7 @@ function ConnectionItem({ connection, entities, canManage, pushOffered }: { conn
 // Connect: the entity (when the org has several without a connection) and the access code. What is typed goes to the server once, sealed there, and is cleared here at once.
 function ConnectForm({ entities, namesEntity, products }: { entities: readonly LegalEntity[]; namesEntity: boolean; products: readonly MisaAmisProduct[] }) {
   const t = useTranslations('misaAmisConnections');
+  const tp = useTranslations('connectorProbe');
   // The product is chosen only where the deployment offers both; with one, it is that one. A legal entity is on one product, never both (the server enforces it).
   const [chosen, setChosen] = useState<MisaAmisProduct>(products[0] ?? 'amis');
   const product = products.includes(chosen) ? chosen : (products[0] ?? 'amis');
@@ -147,14 +148,38 @@ function ConnectForm({ entities, namesEntity, products }: { entities: readonly L
   const entityKey = useId();
   const codeKey = useId();
   const entity = entities.find((e) => e.id === entityId) ?? defaultEntity;
-  const connect = useMutation(
-    orpc.misaAmis.connections.connect.mutationOptions({
+  // Pre-save probe (#8835): gcTime: 0 so candidate access codes never linger in cache; input stays intact on failed probe so the user can fix a typo and re-test.
+  const probe = useMutation({
+    ...orpc.misaAmis.connections.testDraft.mutationOptions(),
+    gcTime: 0,
+  });
+  const probeResetRef = useRef(probe.reset);
+  probeResetRef.current = probe.reset;
+  useEffect(
+    () => () => {
+      setAccessCode('');
+      probeResetRef.current();
+    },
+    [],
+  );
+  const connect = useMutation({
+    ...orpc.misaAmis.connections.connect.mutationOptions({
       onSuccess: async () => {
         setAccessCode('');
+        probe.reset();
         await refresh();
       },
     }),
-  );
+    gcTime: 0,
+  });
+  const testConnection = () => {
+    if (accessCode.trim() === '') return;
+    probe.mutate({
+      legalEntityId: entity?.id ?? null,
+      product,
+      accessCode: accessCode.trim(),
+    });
+  };
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     connect.mutate({ legalEntityId: entity?.id ?? null, product, accessCode });
@@ -168,7 +193,15 @@ function ConnectForm({ entities, namesEntity, products }: { entities: readonly L
             <Label htmlFor={productKey} className="text-xs font-normal text-muted-foreground">
               {t('productLabel')}
             </Label>
-            <NativeSelect id={productKey} className="min-w-48" value={product} onChange={(e) => setChosen(e.target.value as MisaAmisProduct)}>
+            <NativeSelect
+              id={productKey}
+              className="min-w-48 min-h-11 [&_select]:min-h-11"
+              value={product}
+              onChange={(e) => {
+                setChosen(e.target.value as MisaAmisProduct);
+                probe.reset();
+              }}
+            >
               {products.map((p) => (
                 <NativeSelectOption key={p} value={p}>
                   {t(`product.${p}`)}
@@ -182,7 +215,15 @@ function ConnectForm({ entities, namesEntity, products }: { entities: readonly L
             <Label htmlFor={entityKey} className="text-xs font-normal text-muted-foreground">
               {t('entity')}
             </Label>
-            <NativeSelect id={entityKey} className="min-w-48" value={entity?.id ?? ''} onChange={(e) => setEntityId(e.target.value)}>
+            <NativeSelect
+              id={entityKey}
+              className="min-w-48 min-h-11 [&_select]:min-h-11"
+              value={entity?.id ?? ''}
+              onChange={(e) => {
+                setEntityId(e.target.value);
+                probe.reset();
+              }}
+            >
               {entities.map((e) => (
                 <NativeSelectOption key={e.id} value={e.id}>
                   {e.name}
@@ -203,22 +244,36 @@ function ConnectForm({ entities, namesEntity, products }: { entities: readonly L
           <Label htmlFor={codeKey} className="text-xs font-normal text-muted-foreground">
             {t(product === 'asp' ? 'accessCodeAsp' : 'accessCode')}
           </Label>
-          <Input id={codeKey} className="min-w-48" maxLength={500} autoComplete="off" type="password" value={accessCode} onChange={(e) => setAccessCode(e.target.value)} />
+          <Input
+            id={codeKey}
+            className="min-w-48 min-h-11"
+            maxLength={500}
+            autoComplete="off"
+            type="password"
+            value={accessCode}
+            onChange={(e) => {
+              setAccessCode(e.target.value);
+              probe.reset();
+            }}
+          />
         </div>
-        <IntegrationProbeButton
+        <Button
+          type="button"
+          variant="outline"
           size="sm"
-          disabled={accessCode.trim() === ''}
-          buildInput={() => ({
-            family: 'misa_amis',
-            product,
-            legalEntityId: entity?.id ?? null,
-            accessCode: accessCode.trim(),
-          })}
-        />
-        <Button loading={connect.isPending} disabled={accessCode.trim() === ''} type="submit" variant="outline" size="sm">
+          className="min-h-11"
+          loading={probe.isPending}
+          disabled={accessCode.trim() === '' || probe.isPending || connect.isPending}
+          onClick={testConnection}
+          data-testid="misa-probe-button"
+        >
+          {probe.isPending ? tp('testing') : tp('button')}
+        </Button>
+        <Button loading={connect.isPending} disabled={accessCode.trim() === ''} type="submit" variant="outline" size="sm" className="min-h-11">
           {t('connect')}
         </Button>
       </div>
+      <ConnectorProbeStatus result={probe.data} error={probe.error} />
       <p className="text-xs text-subtle-foreground">{t(product === 'asp' ? 'accessCodeNoteAsp' : 'accessCodeNote')}</p>
       {connect.error && <ErrorText>{errorMessage(connect.error)}</ErrorText>}
     </form>

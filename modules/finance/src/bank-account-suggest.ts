@@ -11,7 +11,13 @@ import { z } from 'zod';
 import { zId, type BankAccountSuggestRead } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery } from '@ludy/kernel-runtime';
-import { Decimal, bankLineAccountCodes, bankLineKeywordAccount, type BankLineRegime } from '@ludy/l10n-vn';
+import {
+  Decimal,
+  bankLineAccountCodes,
+  bankLineKeywordAccount,
+  evaluateBankAccountSuggestionConfidence,
+  type BankLineRegime,
+} from '@ludy/l10n-vn';
 import { chartAccounts } from './accounts.ts';
 import { learnedAccount } from './bank-account-rules.ts';
 import { bankLineStates, findBankLine, lineMatchFor, readParties } from './bank-match.ts';
@@ -51,6 +57,28 @@ export const bankAccountSuggestion = defineQuery({
     const learned = await learnedAccount(ctx, line, options);
     const word = bankLineKeywordAccount(line.description, direction, regime);
     const keyword = word ? (options.find((o) => o.code === word.code) ?? null) : null;
-    return { eligible: true, direction, description: line.description, options, learned, keyword };
+    const absAmount = amount.abs().toFixed();
+    const confidence = learned
+      ? evaluateBankAccountSuggestionConfidence({ source: 'learned', amount: absAmount, isAmbiguous: line.ambiguous })
+      : keyword
+        ? evaluateBankAccountSuggestionConfidence({ source: 'keyword', amount: absAmount, isAmbiguous: line.ambiguous })
+        : null;
+    return {
+      eligible: true,
+      direction,
+      description: line.description,
+      amount: absAmount,
+      ambiguous: line.ambiguous,
+      options,
+      learned,
+      keyword,
+      ...(confidence
+        ? {
+            confidenceTier: confidence.tier,
+            confidenceScore: confidence.score,
+            confidenceReasons: confidence.reasons,
+          }
+        : {}),
+    };
   },
 });

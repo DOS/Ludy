@@ -40,9 +40,12 @@ import {
   allSignaturesUnverified,
   bulkExclusion,
   bulkSelectable,
+  countByConfidenceTier,
   filesNeedingAttention,
   countUnclassified,
   hasUnclassifiedLines,
+  highConfidenceSelectable,
+  matchesConfidenceFilter,
   canApproveProposals,
   planBatches,
   proposalName,
@@ -50,6 +53,7 @@ import {
   steppedIndex,
   type BulkBatch,
   type BulkProgress,
+  type ConfidenceFilter,
   type InboxSearch,
   type InboxTab,
 } from '../lib/review.ts';
@@ -166,15 +170,23 @@ export function InboxPage() {
   });
   const items = useQuery({ ...orpc.inbox.list.queryOptions({ input: { status: tab } }), refetchInterval: pollEvery(live, 5000, SAFETY_POLL_MS) });
 
-  // The "Chưa phân loại" filter (#2091): only the pending proposals with a line no rule matched, with how many there are.
+  // The "Chưa phân loại" filter (#2091) and deterministic 3-tier confidence triage filter (#8837).
   const [unclassifiedOnly, setUnclassifiedOnly] = useState(false);
+  const [confidenceFilter, setConfidenceFilter] = useState<ConfidenceFilter>('all');
   const unclassifiedCount = countUnclassified(items.data ?? []);
-  // The filter is Finance's: with Finance off its buttons are gone, so it must not go on hiding the proposals of the other apps.
-  const unclassifiedFilter = tab === 'pending' && unclassifiedOnly && installedModules().includes('finance');
-  const listed = useMemo(
-    () => (unclassifiedFilter ? (items.data ?? []).filter(hasUnclassifiedLines) : (items.data ?? [])),
-    [unclassifiedFilter, items.data],
-  );
+  const tierCounts = countByConfidenceTier(items.data ?? []);
+  // The filters are Finance's: with Finance off their buttons are gone, so they must not go on hiding the proposals of the other apps.
+  const financeInstalled = installedModules().includes('finance');
+  const unclassifiedFilter = tab === 'pending' && unclassifiedOnly && financeInstalled;
+  const activeConfidenceFilter: ConfidenceFilter = tab === 'pending' && financeInstalled ? confidenceFilter : 'all';
+  const listed = useMemo(() => {
+    const base = items.data ?? [];
+    return base.filter((item) => {
+      if (unclassifiedFilter && !hasUnclassifiedLines(item)) return false;
+      if (activeConfidenceFilter !== 'all' && !matchesConfidenceFilter(item, activeConfidenceFilter)) return false;
+      return true;
+    });
+  }, [unclassifiedFilter, activeConfidenceFilter, items.data]);
 
   // One-line expiry note for the list: superseded proposals say they were replaced (#8317), while timed-out ones show days waited (#876).
   const expiredNote = (item: InboxItem): { text: string; tone: 'text-muted-foreground' | 'text-warning' } | null => {
@@ -244,6 +256,7 @@ export function InboxPage() {
   const [bulk, setBulk] = useState<BulkRun | null>(null);
   const bulkEnabled = tab === 'pending' && canApproveProposals(org.data?.role, org.data?.permissions);
   const selectable = bulkEnabled ? listed.filter((item) => bulkSelectable(item, REVERSAL_KIND)) : [];
+  const highSelectable = bulkEnabled ? highConfidenceSelectable(listed, REVERSAL_KIND) : [];
   // Clean purchases grouped by vendor and learned rule (#2379), with the rules behind them of the entity chosen in the shell.
   const shellEntity = useChosenEntity();
   useModulesVersion(); // the apps of the org can change while this screen is open
@@ -520,6 +533,7 @@ export function InboxPage() {
         onValueChange={(value) => {
           setTab(value as InboxTab);
           setSelected(new Set());
+          setConfidenceFilter('all');
         }}
       >
         {/* On a narrow screen the tabs scroll inside their row (#1270), as the ledger's do (#615). */}
@@ -592,7 +606,7 @@ export function InboxPage() {
               <p>{t('signatureAll', { count: listed.length })}</p>
             </CollapsibleAlertBar>
           )}
-          {((bulkEnabled && selectable.length > 0) || (tab === 'pending' && installedModules().includes('finance'))) && (
+          {((bulkEnabled && selectable.length > 0) || (tab === 'pending' && financeInstalled)) && (
             <div className="mb-3 overflow-hidden rounded-xl border border-border bg-card">
               <FilterBar
                 variant="embedded"
@@ -600,27 +614,82 @@ export function InboxPage() {
                 filters={
                   <>
                     {bulkEnabled && selectable.length > 0 && (
-                      <Label className="font-normal text-muted-foreground">
-                        <Checkbox
-                          checked={chosen.length === selectable.length}
-                          indeterminate={chosen.length > 0 && chosen.length < selectable.length}
-                          disabled={sending}
-                          onCheckedChange={(checked) => setSelected(checked ? new Set(selectable.map((item) => item.id)) : new Set())}
-                        />
-                        {t('bulk.selectAll', { count: selectable.length })}
-                      </Label>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Label className="min-h-11 font-normal text-muted-foreground">
+                          <Checkbox
+                            checked={chosen.length === selectable.length}
+                            indeterminate={chosen.length > 0 && chosen.length < selectable.length}
+                            disabled={sending}
+                            onCheckedChange={(checked) => setSelected(checked ? new Set(selectable.map((item) => item.id)) : new Set())}
+                          />
+                          {t('bulk.selectAll', { count: selectable.length })}
+                        </Label>
+                        {highSelectable.length > 0 && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="min-h-11"
+                            disabled={sending}
+                            data-testid="bulk-select-high-confidence"
+                            onClick={() => setSelected(new Set(highSelectable.map((item) => item.id)))}
+                          >
+                            {t('bulk.selectHighConfidence', { count: highSelectable.length })}
+                          </Button>
+                        )}
+                      </div>
                     )}
-                    {tab === 'pending' && installedModules().includes('finance') && (
+                    {tab === 'pending' && financeInstalled && (
                       <div className="flex flex-wrap items-center gap-2" role="group" aria-label={t('filter.label')}>
-                        <Button variant={unclassifiedOnly ? 'outline' : 'secondary'} size="sm" aria-pressed={!unclassifiedOnly} onClick={() => setUnclassifiedOnly(false)}>
+                        <Button
+                          variant={!unclassifiedOnly && confidenceFilter === 'all' ? 'secondary' : 'outline'}
+                          size="sm"
+                          className="min-h-11"
+                          aria-pressed={!unclassifiedOnly && confidenceFilter === 'all'}
+                          onClick={() => {
+                            setUnclassifiedOnly(false);
+                            setConfidenceFilter('all');
+                          }}
+                        >
                           {t('filter.all', { count: items.data?.length ?? 0 })}
+                        </Button>
+                        <Button
+                          variant={confidenceFilter === 'high' ? 'secondary' : 'outline'}
+                          size="sm"
+                          className="min-h-11"
+                          aria-pressed={confidenceFilter === 'high'}
+                          data-testid="filter-confidence-high"
+                          onClick={() => setConfidenceFilter((current) => (current === 'high' ? 'all' : 'high'))}
+                        >
+                          {t('filter.confidenceHigh', { count: tierCounts.high })}
+                        </Button>
+                        <Button
+                          variant={confidenceFilter === 'medium' ? 'secondary' : 'outline'}
+                          size="sm"
+                          className="min-h-11"
+                          aria-pressed={confidenceFilter === 'medium'}
+                          data-testid="filter-confidence-medium"
+                          onClick={() => setConfidenceFilter((current) => (current === 'medium' ? 'all' : 'medium'))}
+                        >
+                          {t('filter.confidenceMedium', { count: tierCounts.medium })}
+                        </Button>
+                        <Button
+                          variant={confidenceFilter === 'low' ? 'secondary' : 'outline'}
+                          size="sm"
+                          className="min-h-11"
+                          aria-pressed={confidenceFilter === 'low'}
+                          data-testid="filter-confidence-low"
+                          onClick={() => setConfidenceFilter((current) => (current === 'low' ? 'all' : 'low'))}
+                        >
+                          {t('filter.confidenceLow', { count: tierCounts.low })}
                         </Button>
                         <Button
                           variant={unclassifiedOnly ? 'secondary' : 'outline'}
                           size="sm"
+                          className="min-h-11"
                           aria-pressed={unclassifiedOnly}
                           data-testid="filter-unclassified"
-                          onClick={() => setUnclassifiedOnly(true)}
+                          onClick={() => setUnclassifiedOnly((current) => !current)}
                         >
                           {t('filter.unclassified', { count: unclassifiedCount })}
                         </Button>
@@ -629,8 +698,11 @@ export function InboxPage() {
                     )}
                   </>
                 }
-                hasActiveFilters={unclassifiedOnly}
-                onClearAll={() => setUnclassifiedOnly(false)}
+                hasActiveFilters={unclassifiedOnly || confidenceFilter !== 'all'}
+                onClearAll={() => {
+                  setUnclassifiedOnly(false);
+                  setConfidenceFilter('all');
+                }}
                 clearLabel={t('clearFilter')}
               />
             </div>
@@ -643,8 +715,16 @@ export function InboxPage() {
             <LoadError error={items.error} refetch={items.refetch} isFetching={items.isFetching} />
           ) : listed.length === 0 ? (
             <Empty
-              title={unclassifiedFilter ? t('filter.unclassifiedEmpty') : tab === 'pending' ? t('emptyPending') : t('emptyOther')}
-              hint={tab === 'pending' && !unclassifiedFilter ? t('emptyPendingHint') : undefined}
+              title={
+                unclassifiedFilter
+                  ? t('filter.unclassifiedEmpty')
+                  : activeConfidenceFilter !== 'all'
+                    ? t('filter.confidenceEmpty')
+                    : tab === 'pending'
+                      ? t('emptyPending')
+                      : t('emptyOther')
+              }
+              hint={tab === 'pending' && !unclassifiedFilter && activeConfidenceFilter === 'all' ? t('emptyPendingHint') : undefined}
               action={
                 tab === 'pending' && installedModules().includes('finance') ? (
                   <Link to="/$slug/guide" params={{ slug }} className="text-sm text-link hover:underline">

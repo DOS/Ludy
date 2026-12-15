@@ -134,13 +134,20 @@ export function entityChoicesOf(meetings: readonly MeetingListItem[]): MeetingEn
   };
 }
 
-/** Filters meetings client-side by title, status, visibility, media, platform, label, and linked entity, then applies the chosen sort. */
+/** Filters meetings client-side by title, status, visibility, media, platform, label, and linked entity, then applies the chosen sort.
+ *
+ * The entity filter (party, deal, project) reads the STORED links, which only the server sees whole: a row carries at most ten display links (#8773), so a meeting whose chosen entity is past the tenth would be left
+ * out by a check on `links` (#8815). When the server was asked with the same entity filter (`meetings.meeting.list` takes partyId, dealId and projectId and matches `meeting_link`), pass the ids it answered as
+ * `entityMatchIds`: the entity filter is then "the server matched it". Without it (the answer is not here yet) the display links are the best effort.
+ */
 export function filterAndSortMeetings<T extends MeetingSummary & { links?: readonly MeetingListLink[] | undefined }>(
   meetings: readonly T[],
   filter: MeetingListFilter,
   sort: MeetingSort,
   labelsByMeeting: ReadonlyMap<string, readonly string[]> = new Map(),
+  entityMatchIds?: ReadonlySet<string> | undefined,
 ): T[] {
+  const entityFilterOn = filter.partyId !== '' || filter.dealId !== '' || filter.projectId !== '';
   const rawQuery = filter.search.trim().toLocaleLowerCase();
   const foldedQuery = foldWord(filter.search.trim());
   const filtered = meetings.filter((m) => {
@@ -154,9 +161,13 @@ export function filterAndSortMeetings<T extends MeetingSummary & { links?: reado
     if (!matchesMedia(m, filter.media)) return false;
     if (filter.platform !== 'all' && m.platform !== filter.platform) return false;
     if (filter.label !== '' && !hasLabel(labelsByMeeting, m.id, filter.label)) return false;
-    if (filter.partyId !== '' && !(m.links ?? []).some((l) => l.kind === 'party' && l.id === filter.partyId)) return false;
-    if (filter.dealId !== '' && !(m.links ?? []).some((l) => l.kind === 'deal' && l.id === filter.dealId)) return false;
-    if (filter.projectId !== '' && !(m.links ?? []).some((l) => l.kind === 'project' && l.id === filter.projectId)) return false;
+    if (entityFilterOn && entityMatchIds !== undefined) {
+      if (!entityMatchIds.has(m.id)) return false;
+    } else {
+      if (filter.partyId !== '' && !(m.links ?? []).some((l) => l.kind === 'party' && l.id === filter.partyId)) return false;
+      if (filter.dealId !== '' && !(m.links ?? []).some((l) => l.kind === 'deal' && l.id === filter.dealId)) return false;
+      if (filter.projectId !== '' && !(m.links ?? []).some((l) => l.kind === 'project' && l.id === filter.projectId)) return false;
+    }
     return true;
   });
 

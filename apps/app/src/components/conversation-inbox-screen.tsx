@@ -25,12 +25,15 @@ import { PaneError } from './conversation-states.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { getConfig } from '../lib/auth.ts';
 import { inboxCountsInput, inboxListInput, type InboxSearch } from '../lib/conversation-inbox.ts';
+import { conversationPollInterval } from '../lib/conversation-detail-incremental.ts';
 import { sortByIntent } from '../lib/conversation-intent.ts';
 import { INBOX_SPLIT_UP, useMediaQuery } from '../lib/media.ts';
 import { isFocusLost, usePendingStatusTabFocus } from '../lib/conversation-focus.ts';
 import { TOUCH_BUTTON } from '../lib/conversation-touch.ts';
 import { withSearch } from '../lib/search.ts';
+import { useStreamLive } from '../lib/stream-hook.ts';
 import { useDebounced } from '../lib/use-debounced.ts';
+import { useDocumentVisible } from '../lib/use-document-visible.ts';
 import { ConversationListItem, ConversationThread, LoadOlderConversations, OfflineVerifyNotice, POLL_MS, SearchOlderMessages, STATUSES, useConversationPages, useOlderSearch, useMe, useVerifyOnUnpause, verifySharedRefetch } from './conversation-inbox.tsx';
 import { useIntentSuggestions } from './conversation-intent.tsx';
 import { ContactPanel } from './conversation-contact-panel.tsx';
@@ -282,16 +285,23 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
   }, [covered]);
   // The Inbox's own channel filter lists the messaging-only channels too (WhatsApp never publishes, so every other list leaves it out).
   const channels = useQuery({ ...orpc.channels.list.queryOptions({ input: { includeMessaging: true } }), enabled: activated && !covered });
+  const streamLive = useStreamLive();
+  const countsActive = activated && !covered;
+  const refetchCountsRef = useRef<(() => Promise<unknown>) | null>(null);
+  const pageVisible = useDocumentVisible(() => {
+    if (countsActive && !streamLive) void refetchCountsRef.current?.();
+  });
   const list = useConversationPages(inboxListInput(search), { enabled: activated, paused: covered });
   const older = useOlderSearch(inboxListInput(search), activated && !covered);
   const countsOptions = orpc.conversations.counts.queryOptions({ input: inboxCountsInput(search) });
   const counts = useQuery({
     ...countsOptions,
-    enabled: activated && !covered,
-    refetchInterval: activated && !covered ? POLL_MS : false,
-    refetchOnWindowFocus: activated && !covered,
-    refetchOnReconnect: activated && !covered,
+    enabled: countsActive,
+    refetchInterval: conversationPollInterval({ active: countsActive, streamLive, pageVisible, intervalMs: POLL_MS }),
+    refetchOnWindowFocus: countsActive,
+    refetchOnReconnect: countsActive,
   });
+  refetchCountsRef.current = () => counts.refetch({ cancelRefetch: false });
   const verifyingCounts = useVerifyOnUnpause(
     covered || !activated,
     (cancelExisting) => verifySharedRefetch(countsOptions.queryKey, () => counts.refetch({ cancelRefetch: false }), cancelExisting),

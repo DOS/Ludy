@@ -205,9 +205,11 @@ async function readTranscriptUploadForm(req: Request): Promise<{
     }
     throw error;
   }
+  // Rebuilt from the bytes we read, so carry over only the content type (it holds the multipart boundary).
+  // Content-Length, Transfer-Encoding and Host describe the original wire message, not this body (#7809).
   const copy = new Request(req.url, {
-    method: req.method,
-    headers: req.headers,
+    method: 'POST',
+    headers: { 'content-type': contentType },
     body: new Uint8Array(rawBody),
   });
   const form = await copy.formData().catch(() => {

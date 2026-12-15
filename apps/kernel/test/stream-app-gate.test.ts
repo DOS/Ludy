@@ -31,6 +31,25 @@ describe('hint types and their apps', () => {
   it('reads the org_apps hint of the org with the org as its id, and no entity or recipient', () => {
     expect(parseHint(`${ORG} org_apps ${ORG}`)).toEqual({ orgId: ORG, hint: { type: 'org_apps', id: ORG } });
   });
+
+  it('maps conversation and conversation_message hints to the social app and requires audience and channel (#8202)', () => {
+    const conv = randomUUID();
+    const ch = randomUUID();
+    expect(HINT_APPS.conversation).toBe('social');
+    expect(HINT_APPS.conversation_message).toBe('social');
+    expect(parseHint(`${ORG} conversation ${conv} ~pub:${ch}`)).toEqual({
+      orgId: ORG,
+      hint: { type: 'conversation', id: conv },
+      conversationAudience: 'pub',
+      conversationChannelId: ch,
+    });
+    expect(parseHint(`${ORG} conversation_message ${conv} ~priv:${ch}`)).toEqual({
+      orgId: ORG,
+      hint: { type: 'conversation_message', id: conv },
+      conversationAudience: 'priv',
+      conversationChannelId: ch,
+    });
+  });
 });
 
 describe('a stream of an org with an app off', () => {
@@ -73,11 +92,20 @@ describe('a stream of an org with an app off', () => {
   });
 
   it('sends every hint of an app that is on', async () => {
-    const { conn, types } = connection(ALL_ENTITIES, async () => ALL_ENTITIES);
+    const ch = randomUUID();
+    const withConv: StreamScope = { ...ALL_ENTITIES, conversations: { direct: true, channels: '*' } };
+    const { conn, types } = connection(withConv, async () => withConv);
     conn.hint({ type: 'social_post', id: randomUUID() });
+    conn.hint({ type: 'conversation', id: randomUUID() }, undefined, undefined, false, 'priv', ch);
     await vi.advanceTimersByTimeAsync(0);
-    expect(types()).toEqual(['social_post']);
+    expect(types()).toEqual(['social_post', 'conversation']);
     conn.finish();
+    const socialOffScope: StreamScope = { ...off('social'), conversations: { direct: true, channels: '*' } };
+    const socialOff = connection(socialOffScope, async () => socialOffScope);
+    socialOff.conn.hint({ type: 'conversation', id: randomUUID() }, undefined, undefined, false, 'pub', ch);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(socialOff.types()).toEqual([]);
+    socialOff.conn.finish();
   });
 
   it('checks again when the apps change, then pushes org_apps and filters by the new set', async () => {

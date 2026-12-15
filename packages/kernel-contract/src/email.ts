@@ -802,6 +802,22 @@ export type EmailCampaignSkipReason = (typeof EMAIL_CAMPAIGN_SKIP_REASONS)[numbe
 export const EMAIL_GUARD_PAUSE_REASONS = ['complaint_rate', 'hard_bounce_rate', 'both'] as const;
 export type EmailGuardPauseReason = (typeof EMAIL_GUARD_PAUSE_REASONS)[number];
 
+export const EMAIL_AB_WINNER_METRICS = ['clicks', 'delivered'] as const;
+export type EmailAbWinnerMetric = (typeof EMAIL_AB_WINNER_METRICS)[number];
+export const EMAIL_AB_WINNERS = ['A', 'B'] as const;
+export type EmailAbWinner = (typeof EMAIL_AB_WINNERS)[number];
+export const EMAIL_AB_VARIANTS = ['A', 'B', 'winner'] as const;
+export type EmailAbVariant = (typeof EMAIL_AB_VARIANTS)[number];
+export const EMAIL_AB_PHASES = ['test', 'remainder'] as const;
+export type EmailAbPhase = (typeof EMAIL_AB_PHASES)[number];
+export const EMAIL_AB_MIN_RECIPIENTS = 20;
+export const EMAIL_AB_MIN_SPLIT_PERCENT = 10;
+export const EMAIL_AB_MAX_SPLIT_PERCENT = 50;
+export const EMAIL_AB_DEFAULT_SPLIT_PERCENT = 20;
+export const EMAIL_AB_MIN_WAIT_HOURS = 1;
+export const EMAIL_AB_MAX_WAIT_HOURS = 24;
+export const EMAIL_AB_DEFAULT_WAIT_HOURS = 4;
+
 export const EMAIL_MAX_24H_MARKETING_PER_ADDRESS = 3;
 export const EMAIL_DEFAULT_FOUR_EYES_ABOVE = 500;
 export const EMAIL_GUARD_MAX_COMPLAINT_RATE = 0.003;
@@ -976,6 +992,16 @@ export const zEmailCampaign = z.strictObject({
   createdBy: zId,
   createdAt: z.iso.datetime({ offset: true }),
   updatedAt: z.iso.datetime({ offset: true }),
+  abEnabled: z.boolean(),
+  abSubjectB: z.string().nullable(),
+  abPreheaderB: z.string().nullable(),
+  abSplitPercent: z.number().int().min(EMAIL_AB_MIN_SPLIT_PERCENT).max(EMAIL_AB_MAX_SPLIT_PERCENT).nullable(),
+  abWaitHours: z.number().int().min(EMAIL_AB_MIN_WAIT_HOURS).max(EMAIL_AB_MAX_WAIT_HOURS).nullable(),
+  abWinnerMetric: z.enum(EMAIL_AB_WINNER_METRICS).nullable(),
+  abTestStartedAt: z.iso.datetime({ offset: true }).nullable(),
+  abWinner: z.enum(EMAIL_AB_WINNERS).nullable(),
+  abWinnerDecidedAt: z.iso.datetime({ offset: true }).nullable(),
+  abWinnerReason: z.string().nullable(),
   lintIssues: z.array(zEmailTemplateLintIssue),
 });
 export type EmailCampaign = z.infer<typeof zEmailCampaign>;
@@ -998,8 +1024,27 @@ export const zEmailCampaignRecipientView = z.strictObject({
   mailMessageId: zId.nullable(),
   queuedAt: z.iso.datetime({ offset: true }).nullable(),
   sentAt: z.iso.datetime({ offset: true }).nullable(),
+  abVariant: z.enum(EMAIL_AB_VARIANTS).nullable(),
+  abPhase: z.enum(EMAIL_AB_PHASES).nullable(),
 });
 export type EmailCampaignRecipientView = z.infer<typeof zEmailCampaignRecipientView>;
+
+export const zEmailCampaignAbVariantStats = z.strictObject({
+  total: z.number().int().min(0),
+  sent: z.number().int().min(0),
+  delivered: z.number().int().min(0),
+  bounced: z.number().int().min(0),
+  clicked: z.number().int().min(0),
+  unsubscribed: z.number().int().min(0),
+});
+export type EmailCampaignAbVariantStats = z.infer<typeof zEmailCampaignAbVariantStats>;
+
+export const zEmailCampaignAbAnalytics = z.strictObject({
+  variantA: zEmailCampaignAbVariantStats,
+  variantB: zEmailCampaignAbVariantStats,
+  remainder: zEmailCampaignAbVariantStats,
+});
+export type EmailCampaignAbAnalytics = z.infer<typeof zEmailCampaignAbAnalytics>;
 
 export const zEmailCampaignLinkAnalytics = z.strictObject({
   id: zId,
@@ -1021,6 +1066,7 @@ export const zEmailCampaignAnalytics = z.strictObject({
   clickTrackingEnabled: z.boolean(),
   totalClicks: z.number().int().min(0),
   links: z.array(zEmailCampaignLinkAnalytics),
+  ab: zEmailCampaignAbAnalytics.nullable().optional(),
 });
 export type EmailCampaignAnalytics = z.infer<typeof zEmailCampaignAnalytics>;
 
@@ -1053,6 +1099,12 @@ export const zEmailCampaignCreateCall = z.strictObject({
   preheader: z.string().trim().max(240).default(''),
   blocks: zEmailBlocks,
   aiDrafted: z.boolean().optional(),
+  abEnabled: z.boolean().optional(),
+  abSubjectB: z.string().trim().min(1).max(240).nullable().optional(),
+  abPreheaderB: z.string().trim().max(240).nullable().optional(),
+  abSplitPercent: z.number().int().min(EMAIL_AB_MIN_SPLIT_PERCENT).max(EMAIL_AB_MAX_SPLIT_PERCENT).nullable().optional(),
+  abWaitHours: z.number().int().min(EMAIL_AB_MIN_WAIT_HOURS).max(EMAIL_AB_MAX_WAIT_HOURS).nullable().optional(),
+  abWinnerMetric: z.enum(EMAIL_AB_WINNER_METRICS).nullable().optional(),
   idempotencyKey: zId,
 });
 export type EmailCampaignCreateCall = z.infer<typeof zEmailCampaignCreateCall>;
@@ -1069,10 +1121,24 @@ export const zEmailCampaignUpdateCall = z.strictObject({
   preheader: z.string().trim().max(240).default(''),
   blocks: zEmailBlocks,
   aiDrafted: z.boolean().optional(),
+  abEnabled: z.boolean().optional(),
+  abSubjectB: z.string().trim().min(1).max(240).nullable().optional(),
+  abPreheaderB: z.string().trim().max(240).nullable().optional(),
+  abSplitPercent: z.number().int().min(EMAIL_AB_MIN_SPLIT_PERCENT).max(EMAIL_AB_MAX_SPLIT_PERCENT).nullable().optional(),
+  abWaitHours: z.number().int().min(EMAIL_AB_MIN_WAIT_HOURS).max(EMAIL_AB_MAX_WAIT_HOURS).nullable().optional(),
+  abWinnerMetric: z.enum(EMAIL_AB_WINNER_METRICS).nullable().optional(),
   expectedRevision: z.number().int().min(1).optional(),
   idempotencyKey: zId,
 });
 export type EmailCampaignUpdateCall = z.infer<typeof zEmailCampaignUpdateCall>;
+
+export const zEmailCampaignPickWinnerCall = z.strictObject({
+  id: zId,
+  winner: z.enum(EMAIL_AB_WINNERS),
+  reason: z.string().trim().max(500).nullable().optional(),
+  idempotencyKey: zId,
+});
+export type EmailCampaignPickWinnerCall = z.infer<typeof zEmailCampaignPickWinnerCall>;
 
 export const zEmailCampaignRefCall = z.strictObject({
   id: zId,
@@ -1100,6 +1166,7 @@ export type EmailCampaignScheduleCall = z.infer<typeof zEmailCampaignScheduleCal
 export const zEmailCampaignTestSendCall = z.strictObject({
   id: zId,
   memberUserIds: z.array(zId).min(1).max(10),
+  abVariant: z.enum(EMAIL_AB_WINNERS).optional(),
   idempotencyKey: zId,
 });
 export type EmailCampaignTestSendCall = z.infer<typeof zEmailCampaignTestSendCall>;
@@ -1179,6 +1246,9 @@ export const zEmailLintInput = z.strictObject({
   preheader: z.string().max(240).default(''),
   blocks: z.array(zEmailBlock).max(100),
   qcLabelEnabled: z.boolean().optional(),
+  abEnabled: z.boolean().optional(),
+  abSubjectB: z.string().max(240).nullable().optional(),
+  abPreheaderB: z.string().max(240).nullable().optional(),
 });
 export type EmailLintInput = z.infer<typeof zEmailLintInput>;
 

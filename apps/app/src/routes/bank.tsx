@@ -36,6 +36,7 @@ import { BankPayrollLine } from '../components/bank-payroll-line.tsx';
 import { BankSignDepositLine } from '../components/bank-sign-deposit-line.tsx';
 import { BankSupplierLine } from '../components/bank-supplier-line.tsx';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
+import { ConfidenceReasonChips, ConfidenceTierBadge } from '../components/proposal-badges.tsx';
 import { SkippedStatementRowsAlert } from '../components/skipped-statement-rows-alert.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { DateInput } from '../components/date-input.tsx';
@@ -43,7 +44,8 @@ import { CardSkeleton, DataTable, Empty, ErrorText, LoadError, Notice, PageCanva
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { isZeroAmount } from '../lib/decimal.ts';
-import { canApproveProposals } from '../lib/review.ts';
+import { bankLineConfidenceOf, filterBankLinesByConfidence, indexBankMatchConfidence } from '../lib/bank-confidence.ts';
+import { canApproveProposals, countByConfidenceTier, type ConfidenceFilter } from '../lib/review.ts';
 import { useScrollRoom } from '../lib/scroll-room.ts';
 import { VoucherFormPanel } from './vouchers.tsx';
 import {
@@ -748,13 +750,35 @@ export function BankPage() {
     counterBankLine?: { id: string; bankAccount: string; date: string };
   } | null>(null);
   const [lineStatusFilter, setLineStatusFilter] = useState<'all' | 'open' | 'matched'>('all');
+  const [confidenceFilter, setConfidenceFilter] = useState<ConfidenceFilter>('all');
+  const matchGroups = useQuery({
+    ...orpc.bank.matchGroups.queryOptions({ input: { bankAccount: account ?? '1121', period: month, legalEntityId: entity.legalEntityId } }),
+    enabled: canImport && entity.ready && account !== null && /^\d{4}-\d{2}$/.test(month),
+    staleTime: BANK_MATCH_STALE_TIME_MS,
+  });
+  const matchByLine = useMemo(() => indexBankMatchConfidence(matchGroups.data), [matchGroups.data]);
+  const matchGroupsReady = Boolean(matchGroups.data);
   const rawBankLines = lines.data?.lines;
-  const visibleBankLines = useMemo(() => {
+  const statusFilteredLines = useMemo(() => {
     const list = rawBankLines ?? [];
     if (lineStatusFilter === 'all') return list;
     if (lineStatusFilter === 'open') return list.filter((l) => l.state.status !== 'matched');
     return list.filter((l) => l.state.status === 'matched');
   }, [rawBankLines, lineStatusFilter]);
+  const confidenceTierCounts = useMemo(
+    () =>
+      countByConfidenceTier(
+        statusFilteredLines.map((line) => {
+          const conf = bankLineConfidenceOf(line, matchByLine, matchGroupsReady);
+          return { confidenceTier: conf?.confidenceTier };
+        }),
+      ),
+    [statusFilteredLines, matchByLine, matchGroupsReady],
+  );
+  const visibleBankLines = useMemo(
+    () => filterBankLinesByConfidence(statusFilteredLines, confidenceFilter, matchByLine, matchGroupsReady),
+    [statusFilteredLines, confidenceFilter, matchByLine, matchGroupsReady],
+  );
   const allBankLines = rawBankLines ?? [];
   const hasLines = allBankLines.length > 0;
   const allLinesMatched = hasLines && allBankLines.every((l) => l.state.status === 'matched');
@@ -837,38 +861,91 @@ export function BankPage() {
             <FilterBar
               variant="embedded"
               filters={
-                <div className="flex flex-wrap items-end gap-3">
-                  <label className="text-xs">
-                    <span className="text-subtle-foreground">{t('account')}</span>
-                    <NativeSelect aria-label={t('account')} className="mt-1 w-80 max-w-full" value={account} onChange={(e) => setPicked(e.target.value)}>
-                      {bankAccounts.map((a) => (
-                        <NativeSelectOption key={a.code} value={a.code}>
-                          {`${a.code} ${a.name}${a.active ? '' : ` (${t('inactive')})`}`}
-                        </NativeSelectOption>
-                      ))}
-                    </NativeSelect>
-                  </label>
-                  <label className="text-xs">
-                    <span className="text-subtle-foreground">{t('month')}</span>
-                    <DateInput kind="month" aria-label={t('month')} className="mt-1 w-44" value={month} onChange={setMonth} />
-                  </label>
-                  <label className="text-xs">
-                    <span className="text-subtle-foreground">{t('filterStatus')}</span>
-                    <NativeSelect
-                      aria-label={t('filterStatus')}
-                      className="mt-1 w-40"
-                      value={lineStatusFilter}
-                      onChange={(e) => setLineStatusFilter(e.target.value as 'all' | 'open' | 'matched')}
-                    >
-                      <NativeSelectOption value="all">{t('filterStatusAll')}</NativeSelectOption>
-                      <NativeSelectOption value="open">{t('filterStatusOpen')}</NativeSelectOption>
-                      <NativeSelectOption value="matched">{t('filterStatusMatched')}</NativeSelectOption>
-                    </NativeSelect>
-                  </label>
+                <div className="space-y-3">
+                  <div className="flex flex-wrap items-end gap-3">
+                    <label className="text-xs">
+                      <span className="text-subtle-foreground">{t('account')}</span>
+                      <NativeSelect aria-label={t('account')} className="mt-1 w-80 max-w-full" value={account} onChange={(e) => setPicked(e.target.value)}>
+                        {bankAccounts.map((a) => (
+                          <NativeSelectOption key={a.code} value={a.code}>
+                            {`${a.code} ${a.name}${a.active ? '' : ` (${t('inactive')})`}`}
+                          </NativeSelectOption>
+                        ))}
+                      </NativeSelect>
+                    </label>
+                    <label className="text-xs">
+                      <span className="text-subtle-foreground">{t('month')}</span>
+                      <DateInput kind="month" aria-label={t('month')} className="mt-1 w-44" value={month} onChange={setMonth} />
+                    </label>
+                    <label className="text-xs">
+                      <span className="text-subtle-foreground">{t('filterStatus')}</span>
+                      <NativeSelect
+                        aria-label={t('filterStatus')}
+                        className="mt-1 w-40"
+                        value={lineStatusFilter}
+                        onChange={(e) => setLineStatusFilter(e.target.value as 'all' | 'open' | 'matched')}
+                      >
+                        <NativeSelectOption value="all">{t('filterStatusAll')}</NativeSelectOption>
+                        <NativeSelectOption value="open">{t('filterStatusOpen')}</NativeSelectOption>
+                        <NativeSelectOption value="matched">{t('filterStatusMatched')}</NativeSelectOption>
+                      </NativeSelect>
+                    </label>
+                  </div>
+                  {canImport && matchGroupsReady && (
+                    <div className="flex flex-wrap items-center gap-2" role="group" aria-label={t('confidenceFilter.label')} data-testid="bank-confidence-filter-group">
+                      <Button
+                        type="button"
+                        variant={confidenceFilter === 'all' ? 'secondary' : 'outline'}
+                        size="sm"
+                        className="min-h-11"
+                        aria-pressed={confidenceFilter === 'all'}
+                        data-testid="bank-filter-confidence-all"
+                        onClick={() => setConfidenceFilter('all')}
+                      >
+                        {t('confidenceFilter.all', { count: statusFilteredLines.length })}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant={confidenceFilter === 'high' ? 'secondary' : 'outline'}
+                        size="sm"
+                        className="min-h-11"
+                        aria-pressed={confidenceFilter === 'high'}
+                        data-testid="bank-filter-confidence-high"
+                        onClick={() => setConfidenceFilter((current) => (current === 'high' ? 'all' : 'high'))}
+                      >
+                        {t('confidenceFilter.high', { count: confidenceTierCounts.high })}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant={confidenceFilter === 'medium' ? 'secondary' : 'outline'}
+                        size="sm"
+                        className="min-h-11"
+                        aria-pressed={confidenceFilter === 'medium'}
+                        data-testid="bank-filter-confidence-medium"
+                        onClick={() => setConfidenceFilter((current) => (current === 'medium' ? 'all' : 'medium'))}
+                      >
+                        {t('confidenceFilter.medium', { count: confidenceTierCounts.medium })}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant={confidenceFilter === 'low' ? 'secondary' : 'outline'}
+                        size="sm"
+                        className="min-h-11"
+                        aria-pressed={confidenceFilter === 'low'}
+                        data-testid="bank-filter-confidence-low"
+                        onClick={() => setConfidenceFilter((current) => (current === 'low' ? 'all' : 'low'))}
+                      >
+                        {t('confidenceFilter.low', { count: confidenceTierCounts.low })}
+                      </Button>
+                    </div>
+                  )}
                 </div>
               }
-              hasActiveFilters={lineStatusFilter !== 'all'}
-              onClearAll={() => setLineStatusFilter('all')}
+              hasActiveFilters={lineStatusFilter !== 'all' || confidenceFilter !== 'all'}
+              onClearAll={() => {
+                setLineStatusFilter('all');
+                setConfidenceFilter('all');
+              }}
               clearLabel={t('clearFilter')}
             />
             {lines.isLoading ? (
@@ -885,7 +962,7 @@ export function BankPage() {
               </div>
             ) : lines.data && visibleBankLines.length === 0 ? (
               <div className="p-4">
-                <Empty title={t('emptyFiltered')} compact />
+                <Empty title={confidenceFilter !== 'all' ? t('confidenceFilter.empty') : t('emptyFiltered')} compact />
               </div>
             ) : lines.data ? (
               <div className="[&>div]:rounded-none [&>div]:border-0">
@@ -905,7 +982,9 @@ export function BankPage() {
                     </TableRow>
                   }
                 >
-                  {visibleBankLines.map((line) => (
+                  {visibleBankLines.map((line) => {
+                    const lineConfidence = canImport ? bankLineConfidenceOf(line, matchByLine, matchGroupsReady) : null;
+                    return (
                 <TableRow key={line.id}>
                   <TableCell data-label={t('columns.date')} className="text-muted-foreground tabular-nums">{f.date(line.date)}</TableCell>
                   <TableCell data-label={t('columns.reference')} className="font-mono text-xs">{line.reference ?? ''}</TableCell>
@@ -915,6 +994,15 @@ export function BankPage() {
                       <Badge variant="warning" className="ml-2">
                         {t('status.ambiguous')}
                       </Badge>
+                    )}
+                    {lineConfidence && (
+                      <div className="mt-1.5 flex flex-wrap items-center gap-1.5" data-testid="bank-line-confidence">
+                        <ConfidenceTierBadge
+                          tier={lineConfidence.confidenceTier}
+                          score={lineConfidence.confidenceScore}
+                        />
+                        <ConfidenceReasonChips reasons={lineConfidence.confidenceReasons} />
+                      </div>
                     )}
                     {openOutflowLines.has(line.id) && (
                       <BankPayrollLine
@@ -1032,7 +1120,8 @@ export function BankPage() {
                     />
                   </TableCell>
                 </TableRow>
-              ))}
+                    );
+                  })}
                 </DataTable>
               </div>
             ) : null}

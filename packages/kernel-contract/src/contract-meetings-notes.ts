@@ -286,6 +286,8 @@ import {
   zSpeakerNamed,
   zSpeakerSuggestions,
   zSpeakerSuggestionsInput,
+  zNotesAppend,
+  zNotesAppended,
   zNotesSave,
   zNotesSaved,
   zMeetingResultSaved,
@@ -639,6 +641,8 @@ export const meetingsContract = {
   linkTargets: oc.input(zMeetingLinkTargetsInput).output(zMeetingLinkTargets),
   // The extension reports that a recording of its own token ended with no media reaching the server, so the app's recording chip lets go (#3196).
   recordingStopped: oc.input(zMeetingRecordingStopped).output(zMeetingRecordingStoppedDone),
+  // Write-only timestamped quick note or bookmark append during recording from Ludy Desktop or Chrome Extension (#8827).
+  notesAppend: oc.input(zNotesAppend).output(zNotesAppended),
   // The heartbeat of a running capture, from the extension and the app's recorder every 30 seconds, and its end when the person stops (ADR-0055 slice 1, #4123).
   captureHeartbeat: oc.input(zCaptureHeartbeat).output(zCaptureHeartbeatDone),
   captureSuggest: oc.input(zCaptureSuggestInput).output(zCaptureSuggest),

@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Who did the talking in a meeting (#4765; the web page is its only reader today): each speaker's talk time and share of it, turns and longest monologue, worked out in code from the transcript
-// lines (speaker label, start and end seconds). Overlapping lines of one speaker are counted once; a line with no text or no length counts for nothing.
+// lines (speaker label, start and end seconds). Overlapping lines of one speaker are counted once; a line with no text or no length counts for nothing. The questions each speaker asked (#8845) are
+// counted from the same lines by the fixed rule of meeting-questions.ts.
+import { isQuestion } from './meeting-questions.ts';
+
+// The questions per 10 minutes is only given from this much talk time: under it one question says nothing about how often someone asks (the pace of the speaking-style card has the same floor idea).
+export const QUESTION_RATE_MIN_SECONDS = 60;
 
 export interface TalkLine {
   startSeconds: number;
@@ -19,6 +24,10 @@ export interface SpeakerFigure {
   turns: number;
   // The talk time inside this speaker's longest turn, pauses between its lines left out.
   longestMonologue: number;
+  // The lines of this speaker that are questions (meeting-questions.ts), over the lines that count here.
+  questions: number;
+  // Questions per 10 minutes of this speaker's talk time, to one decimal; null under QUESTION_RATE_MIN_SECONDS of talk time.
+  questionsPer10Min: number | null;
 }
 
 export interface SpeakerFigures {
@@ -62,6 +71,7 @@ export function speakerFigures(lines: readonly TalkLine[]): SpeakerFigures | nul
   const spansBySpeaker = new Map<string, Span[]>();
   const turnsBySpeaker = new Map<string, number>();
   const longestBySpeaker = new Map<string, number>();
+  const questionsBySpeaker = new Map<string, number>();
   let run: { speaker: string; spans: Span[] } | null = null;
   const closeRun = () => {
     if (!run) return;
@@ -71,6 +81,7 @@ export function speakerFigures(lines: readonly TalkLine[]): SpeakerFigures | nul
   };
   for (const line of ordered) {
     const span: Span = [line.startSeconds, line.endSeconds];
+    if (isQuestion(line.text)) questionsBySpeaker.set(line.speakerLabel, (questionsBySpeaker.get(line.speakerLabel) ?? 0) + 1);
     const all = spansBySpeaker.get(line.speakerLabel);
     if (all) all.push(span);
     else spansBySpeaker.set(line.speakerLabel, [span]);
@@ -92,6 +103,8 @@ export function speakerFigures(lines: readonly TalkLine[]): SpeakerFigures | nul
       share: own / totalSeconds,
       turns: turnsBySpeaker.get(speaker) ?? 0,
       longestMonologue: longestBySpeaker.get(speaker) ?? 0,
+      questions: questionsBySpeaker.get(speaker) ?? 0,
+      questionsPer10Min: own >= QUESTION_RATE_MIN_SECONDS ? Math.round(((questionsBySpeaker.get(speaker) ?? 0) / own) * 6000) / 10 : null,
     }),
   );
   speakers.sort((a, b) => b.seconds - a.seconds || (a.speaker < b.speaker ? -1 : a.speaker > b.speaker ? 1 : 0));

@@ -5,6 +5,7 @@ import type { Db, MemberRole } from '@ludy/db';
 import { CONSENT_NOTICE_VERSION, MEETING } from './manifest.ts';
 import { decisionRegisterQueries } from './decisions.ts';
 import { meetingSearch } from './search.ts';
+import { VI_FOLD_FROM, VI_FOLD_TO, unfoldedSearchTerms } from './search-fold.ts';
 import { labelsOfMeetings } from './labels.ts';
 import { transcriptCorrect, transcriptDraftStore, transcriptGet, transcriptMergeLines } from './transcript.ts';
 import {
@@ -326,6 +327,7 @@ export const meetingCreate = defineCommand({
           WHERE p.org_id = ${ctx.orgId}::uuid
             AND p.id = ${input.partyId}::uuid
             AND p.duplicate_of IS NULL
+            AND p.erased_at IS NULL
             AND EXISTS (
               SELECT 1
               FROM ludy_meetings.meeting_link l
@@ -347,6 +349,7 @@ export const meetingCreate = defineCommand({
           .where('org_id', '=', ctx.orgId)
           .where('id', '=', input.partyId)
           .where('duplicate_of', 'is', null)
+          .where('erased_at', 'is', null)
           .executeTakeFirst();
         if (!found) {
           throw new DomainError('LINK_TARGET_NOT_FOUND', 404, 'The party, deal, project or calendar event to link was not found');
@@ -753,41 +756,6 @@ function readableAgendaPlatforms(trx: QueryContext['trx'], orgId: string, userId
     .where('a.user_id', '=', userId)
     .where('c.status', '=', 'active')
     .where('c.read_events', '=', true);
-}
-
-// Exact Vietnamese fold map of ludy_kernel.search_fold (migration 20261023060000): preserves symbols like `%`, `_`,
-// CJK, emoji, and regional-indicator flags while folding Vietnamese diacritics and `đ/Đ`.
-const VI_FOLD_FROM =
-  'àáạảãâầấậẩẫăằắặẳẵÀÁẠẢÃÂẦẤẬẨẪĂẰẮẶẲẴèéẹẻẽêềếệểễÈÉẸẺẼÊỀẾỆỂỄìíịỉĩÌÍỊỈĨòóọỏõôồốộổỗơờớợởỡÒÓỌỎÕÔỒỐỘỔỖƠỜỚỢỞỠùúụủũưừứựửữÙÚỤỦŨƯỪỨỰỬỮỳýỵỷỹỲÝỴỶỸđĐ';
-const VI_FOLD_TO =
-  'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaeeeeeeeeeeeeeeeeeeeeeeiiiiiiiiiioooooooooooooooooooooooooooooooooouuuuuuuuuuuuuuuuuuuuuuyyyyyyyyyydd';
-const SEARCH_FOLD_KEPT = new Set(`abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789${VI_FOLD_FROM}`);
-const GRAPHEME_SEGMENTER = new Intl.Segmenter('en', { granularity: 'grapheme' });
-const SEARCH_MEANINGFUL_GRAPHEME = /[\p{L}\p{N}\p{Extended_Pictographic}\p{Regional_Indicator}]/u;
-
-// Maximal runs of meaningful graphemes dropped or altered by search_fold (CJK, Hangul, Cyrillic, emoji,
-// regional-indicator flags, keycap sequences like `1️⃣`/`#️⃣`, non-Vietnamese diacritics) plus whitespace-delimited
-// tokens carrying literal `%` or `_`, so mixed and non-Latin queries enforce those parts consistently (#5052).
-function unfoldedSearchTerms(search: string): string[] {
-  const nfc = search.normalize('NFC');
-  const terms = new Set<string>();
-  let run = '';
-  for (const { segment } of GRAPHEME_SEGMENTER.segment(nfc)) {
-    const isKeycap = segment.includes('\u{20E3}');
-    if (!SEARCH_FOLD_KEPT.has(segment) && (isKeycap || SEARCH_MEANINGFUL_GRAPHEME.test(segment))) {
-      run += segment;
-    } else if (run !== '') {
-      terms.add(run);
-      run = '';
-    }
-  }
-  if (run !== '') terms.add(run);
-  for (const token of nfc.split(/\s+/u)) {
-    if (token !== '' && (token.includes('%') || token.includes('_'))) {
-      terms.add(token);
-    }
-  }
-  return [...terms];
 }
 
 // Builds the exact SELECT query executed by `meetings.meeting.list` so query-plan tests can EXPLAIN the real compiled SQL (#5052).

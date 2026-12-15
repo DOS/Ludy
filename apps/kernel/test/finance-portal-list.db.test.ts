@@ -1416,4 +1416,258 @@ suite('tax portal purchase list (#465)', () => {
     const sameEntityImport = await rpc('portalList/import', token, { period: '2026-05', fileId: scopedFileId, legalEntityId: otherEntityId });
     expect(sameEntityImport.status, JSON.stringify(sameEntityImport.body)).toBe(200);
   });
+
+  it('supports 3-way VND totals, POS/checkResultKind filtering, inline warnings, and streaming xlsx export with org/entity isolation (#8833)', async () => {
+    const token = await tokenFor(owner);
+    const outsiderToken = await tokenFor(outsider);
+    const cqtEntityRes = await rpc('legalEntities/create', token, { name: 'Phap nhan CQT 8833', kind: 'company', taxCode: '0108833001', parentId: null });
+    expect(cqtEntityRes.status, JSON.stringify(cqtEntityRes.body)).toBe(200);
+    const cqtEntityId = String(cqtEntityRes.body.id);
+    const otherEntityRes = await rpc('legalEntities/create', token, { name: 'Phap nhan khac 8833', kind: 'company', taxCode: '0108833002', parentId: null });
+    expect(otherEntityRes.status, JSON.stringify(otherEntityRes.body)).toBe(200);
+    const otherEntityId = String(otherEntityRes.body.id);
+
+    await importList(
+      [
+        spec('88331', '10/06/2026', {
+          buyerTaxCode: '0108833001',
+          series: 'C26TAA',
+          subtotal: 1000000,
+          vat: 100000,
+          total: 1100000,
+          check: 'Đã cấp mã hóa đơn',
+        }),
+        spec('88332', '12/06/2026', {
+          buyerTaxCode: '0108833001',
+          series: 'K26TAA',
+          subtotal: 2000000,
+          vat: 200000,
+          total: 2200000,
+          check: 'Cục Thuế đã nhận không mã',
+        }),
+        spec('88333', '15/06/2026', {
+          buyerTaxCode: '0108833001',
+          series: 'C26MAA',
+          subtotal: 500000,
+          vat: 50000,
+          total: 550000,
+          check: 'Cục Thuế đã nhận hóa đơn có mã khởi tạo từ máy tính tiền',
+        }),
+      ],
+      '2026-06',
+      'purchase',
+      cqtEntityId,
+    );
+
+    const full = await rpc('portalList/reconcile', token, { period: '2026-06', direction: 'purchase', legalEntityId: cqtEntityId });
+    expect(full.status, JSON.stringify(full.body)).toBe(200);
+    expect(full.body.threeWayVnd).toMatchObject({
+      portalTotalVnd: '3850000',
+      portalVatVnd: '350000',
+      filesTotalVnd: '0',
+      booksTotalVnd: '0',
+      portalMinusFilesVnd: '3850000',
+      portalMinusBooksVnd: '3850000',
+      portalCount: 3,
+    });
+    expect(full.body.channelCounts).toEqual({ all: 3, einvoice: 2, posCashRegister: 1, coded: 1, uncodedReceived: 1, posCoded: 1 });
+
+    const posFiltered = await rpc('portalList/reconcile', token, {
+      period: '2026-06',
+      direction: 'purchase',
+      legalEntityId: cqtEntityId,
+      channel: 'pos_cash_register',
+    });
+    expect(posFiltered.status).toBe(200);
+    expect(posFiltered.body.items).toHaveLength(1);
+    expect(posFiltered.body.items[0]).toMatchObject({ channel: 'pos_cash_register', checkResultKind: 'pos_coded' });
+    expect(posFiltered.body.threeWayVnd.portalTotalVnd).toBe('550000');
+
+    const uncodedFiltered = await rpc('portalList/reconcile', token, {
+      period: '2026-06',
+      direction: 'purchase',
+      legalEntityId: cqtEntityId,
+      checkResultKind: 'uncoded_received',
+    });
+    expect(uncodedFiltered.status).toBe(200);
+    expect(uncodedFiltered.body.items).toHaveLength(1);
+    expect(uncodedFiltered.body.items[0]?.portal?.number).toBe('88332');
+
+    // Legal entity isolation: otherEntityId sees 0 rows in 2026-06
+    const isolatedEntity = await rpc('portalList/reconcile', token, { period: '2026-06', direction: 'purchase', legalEntityId: otherEntityId });
+    expect(isolatedEntity.status).toBe(200);
+    expect(isolatedEntity.body.items).toHaveLength(0);
+    expect(isolatedEntity.body.threeWayVnd.portalTotalVnd).toBe('0');
+
+    // Streaming .xlsx export via RPC
+    const exported = await rpc('portalList/exportXlsx', token, {
+      period: '2026-06',
+      direction: 'purchase',
+      legalEntityId: cqtEntityId,
+      channel: 'pos_cash_register',
+    });
+    expect(exported.status, JSON.stringify(exported.body)).toBe(200);
+    expect(exported.body.filename).toBe('doi-chieu-cqt-purchase-2026-06-pos_cash_register.xlsx');
+    expect(exported.body.rowCount).toBe(1);
+    const xlsxBytes = Buffer.from(exported.body.xlsxBase64, 'base64');
+    expect(xlsxBytes[0]).toBe(0x50);
+    expect(xlsxBytes[1]).toBe(0x4b);
+
+    // Org boundary: outsider cannot export org's portal list
+    const forbiddenExport = await rpc('portalList/exportXlsx', outsiderToken, { period: '2026-06', direction: 'purchase', legalEntityId: cqtEntityId });
+    expect(forbiddenExport.status).toBe(403);
+  });
+
+  it('categorizes A/B/C/D documents, suppresses B/C/D from not_on_portal, filters and exports with org/entity isolation (#8834)', async () => {
+    const token = await tokenFor(owner);
+    const outsiderToken = await tokenFor(outsider);
+    const catEntityRes = await rpc('legalEntities/create', token, { name: 'Phap nhan ABCD 8834', kind: 'company', taxCode: '0108834001', parentId: null });
+    expect(catEntityRes.status, JSON.stringify(catEntityRes.body)).toBe(200);
+    const catEntityId = String(catEntityRes.body.id);
+    const otherCatEntityRes = await rpc('legalEntities/create', token, { name: 'Phap nhan khac 8834', kind: 'company', taxCode: '0108834002', parentId: null });
+    expect(otherCatEntityRes.status, JSON.stringify(otherCatEntityRes.body)).toBe(200);
+    const otherCatEntityId = String(otherCatEntityRes.body.id);
+
+    await admin(async (c) => {
+      const partyRow = await c.query<{ id: string }>(`SELECT id FROM ludy_kernel.party WHERE org_id = $1 AND tax_code = $2 LIMIT 1`, [org.orgId, SELLER]);
+      const vnPartyId = partyRow.rows[0]?.id as string;
+      const nsnnPartyId = randomUUID();
+      const foreignPartyId = randomUUID();
+      const form01PartyId = randomUUID();
+      await c.query(
+        `INSERT INTO ludy_kernel.party (org_id, id, kind, name, tax_code)
+         VALUES ($1, $2, 'organization', 'Kho bac Nha nuoc 8834', NULL),
+                ($1, $3, 'organization', 'Foreign Cloud SaaS Inc', NULL),
+                ($1, $4, 'person', 'Ho nong dan 8834', NULL)`,
+        [org.orgId, nsnnPartyId, foreignPartyId, form01PartyId],
+      );
+      await c.query('BEGIN');
+      await c.query('SET LOCAL session_replication_role = replica');
+
+      // 1) Category A domestic e-invoice missing from portal -> MUST stay not_on_portal
+      const docA = randomUUID();
+      const jeA = randomUUID();
+      await c.query(
+        `INSERT INTO ludy_finance.purchase_document (org_id, id, legal_entity_id, direction, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total)
+         VALUES ($1, $2, $3, 'purchase', $4, 'C26TAA', '8834A', '2026-07-10', 'VND', 1000000, 100000, 1100000)`,
+        [org.orgId, docA, catEntityId, vnPartyId],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1, $2, '2026-07-10', 'Hoa don trong nuoc A', 'finance.purchase_document', $3, $4)`,
+        [org.orgId, jeA, docA, catEntityId],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id)
+         VALUES ($1, $2, 1, '642', 1000000, 0, $3), ($1, $2, 2, '1331', 100000, 0, $3), ($1, $2, 3, '331', 0, 1100000, $3)`,
+        [org.orgId, jeA, catEntityId],
+      );
+
+      // 2) Category B NSNN state budget receipt (account 3334) -> MUST NOT inflate not_on_portal
+      const docB = randomUUID();
+      const jeB = randomUUID();
+      await c.query(
+        `INSERT INTO ludy_finance.purchase_document (org_id, id, legal_entity_id, direction, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total)
+         VALUES ($1, $2, $3, 'purchase', $4, 'GNT', '8834B', '2026-07-11', 'VND', 2500000, 0, 2500000)`,
+        [org.orgId, docB, catEntityId, nsnnPartyId],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1, $2, '2026-07-11', 'Giay nop tien NSNN', 'finance.purchase_document', $3, $4)`,
+        [org.orgId, jeB, docB, catEntityId],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id)
+         VALUES ($1, $2, 1, '3334', 2500000, 0, $3), ($1, $2, 2, '1121', 0, 2500000, $3)`,
+        [org.orgId, jeB, catEntityId],
+      );
+
+      // 3) Category C foreign currency supplier invoice -> MUST NOT inflate not_on_portal
+      const docC = randomUUID();
+      const jeC = randomUUID();
+      await c.query(
+        `INSERT INTO ludy_finance.purchase_document (org_id, id, legal_entity_id, direction, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, exchange_rate, exchange_rate_source, foreign_subtotal, foreign_vat_amount, foreign_total)
+         VALUES ($1, $2, $3, 'purchase', $4, 'INV', '8834C', '2026-07-12', 'USD', 2500000, 0, 2500000, 25000, 'invoice', 100, 0, 100)`,
+        [org.orgId, docC, catEntityId, foreignPartyId],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1, $2, '2026-07-12', 'Foreign SaaS invoice', 'finance.purchase_document', $3, $4)`,
+        [org.orgId, jeC, docC, catEntityId],
+      );
+
+      // 4) Category D 01/TNDN without invoice number & zero VAT -> MUST NOT inflate not_on_portal
+      const docD = randomUUID();
+      const jeD = randomUUID();
+      await c.query(
+        `INSERT INTO ludy_finance.purchase_document (org_id, id, legal_entity_id, direction, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total)
+         VALUES ($1, $2, $3, 'purchase', $4, '', '', '2026-07-13', 'VND', 600000, 0, 600000)`,
+        [org.orgId, docD, catEntityId, form01PartyId],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1, $2, '2026-07-13', 'Bang ke 01/TNDN khong hoa don', 'finance.purchase_document', $3, $4)`,
+        [org.orgId, jeD, docD, catEntityId],
+      );
+
+      await c.query('COMMIT');
+    });
+
+    // Import one CQT portal row for 2026-07 so reconciliation runs
+    await importList(
+      [spec('8834P', '10/07/2026', { buyerTaxCode: '0108834001', series: 'C26TAA', subtotal: 500000, vat: 50000, total: 550000 })],
+      '2026-07',
+      'purchase',
+      catEntityId,
+    );
+
+    const full = await rpc('portalList/reconcile', token, { period: '2026-07', direction: 'purchase', legalEntityId: catEntityId });
+    expect(full.status, JSON.stringify(full.body)).toBe(200);
+    // Only 8834A is not_on_portal; B/C/D are reconciled 2-way as matched
+    expect(full.body.summary).toMatchObject({ portalInvoices: 1, missing: 1, notOnPortal: 1, matched: 3 });
+    expect(full.body.categoryCounts).toEqual({ A: 2, B: 1, C: 1, D: 1 });
+
+    // Filter by docCategory='B'
+    const onlyB = await rpc('portalList/reconcile', token, {
+      period: '2026-07',
+      direction: 'purchase',
+      legalEntityId: catEntityId,
+      docCategory: 'B',
+    });
+    expect(onlyB.status).toBe(200);
+    expect(onlyB.body.items).toHaveLength(1);
+    expect(onlyB.body.items[0]).toMatchObject({ docCategory: 'B', outcome: 'matched', ludy: { number: '8834B' } });
+    expect(onlyB.body.summary.notOnPortal).toBe(0);
+    expect(onlyB.body.categoryCounts).toEqual({ A: 2, B: 1, C: 1, D: 1 });
+    expect(onlyB.body.threeWayVnd).toMatchObject({ portalTotalVnd: '0', booksTotalVnd: '2500000' });
+
+    // Export .xlsx filtered by docCategory='B'
+    const exportedB = await rpc('portalList/exportXlsx', token, {
+      period: '2026-07',
+      direction: 'purchase',
+      legalEntityId: catEntityId,
+      docCategory: 'B',
+    });
+    expect(exportedB.status, JSON.stringify(exportedB.body)).toBe(200);
+    expect(exportedB.body.filename).toBe('doi-chieu-cqt-purchase-2026-07-cat-B.xlsx');
+    expect(exportedB.body.rowCount).toBe(1);
+    const xlsxBytes = Buffer.from(exportedB.body.xlsxBase64, 'base64');
+    expect(xlsxBytes[0]).toBe(0x50);
+    expect(xlsxBytes[1]).toBe(0x4b);
+
+    // Legal entity isolation
+    const isolated = await rpc('portalList/reconcile', token, { period: '2026-07', direction: 'purchase', legalEntityId: otherCatEntityId });
+    expect(isolated.status).toBe(200);
+    expect(isolated.body.items).toHaveLength(0);
+    expect(isolated.body.categoryCounts).toEqual({ A: 0, B: 0, C: 0, D: 0 });
+
+    // Org boundary isolation
+    const forbidden = await rpc('portalList/reconcile', outsiderToken, {
+      period: '2026-07',
+      direction: 'purchase',
+      legalEntityId: catEntityId,
+      docCategory: 'B',
+    });
+    expect(forbidden.status).toBe(403);
+  });
 });

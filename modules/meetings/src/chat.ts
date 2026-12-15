@@ -259,7 +259,7 @@ export const chatPost = defineCommand({
     // A post that went, or may have gone (sent, ambiguous), needs the recorder's tick to be repeated; one that failed or was dropped put nothing in the channel.
     const reachedChannel = posts.filter((p) => p.state === 'sent' || p.state === 'ambiguous');
     if (reachedChannel.length > 0 && !input.confirmRepeat) {
-      throw new DomainError('CHAT_ALREADY_POSTED', 409, 'Biên bản này đã được gửi (hoặc có thể đã được gửi) vào kênh này; gửi lại cần xác nhận', { audit: { repeats: reachedChannel.length } });
+      throw new DomainError('CHAT_ALREADY_POSTED', 409, 'Biên bản này đã được gửi (hoặc có thể đã được gửi) vào kênh này; gửi lại cần xác nhận', undefined, { audit: { repeats: reachedChannel.length } });
     }
     const inserted = await ctx.trx
       .insertInto('ludy_meetings.chat_post')
