@@ -36,14 +36,23 @@ export function factFlat(value: string, max: number = MEETING_FACT_TEXT_CHARS, e
   return `${cutUtf16(flat, max - 1).trimEnd()}…`;
 }
 
-// The text as the model would be given it: flat and in NFKC.
-const readOf = (text: string): string => factFlat(text).normalize('NFKC');
+// A fact flattened without any cut, and in NFKC: what a join of facts reads as. Each fact is sent whole in a join, so the 300-unit cut of the shown form does not apply to it.
+const wholeOf = (text: string): string => factFlat(text, Number.MAX_SAFE_INTEGER).normalize('NFKC');
 
-// A contact detail that only shows once the text is flattened ("0901", a no-break space, "234 567") must be found before it is sent or shown: the text as stored and as it would be sent are both read.
-const holdsContact = (value: string): boolean => holdsContactDetail(value) || holdsContactDetail(readOf(value));
+// A contact detail that only shows once the text is flattened ("0901", a no-break space, "234 567") must be found before it is sent or shown: the text as stored, flattened, and in NFKC (a full-width digit, "…" as
+// "...") are all read, whole and uncut.
+const holdsContact = (value: string): boolean => holdsContactDetail(value) || holdsContactDetail(value.normalize('NFKC')) || holdsContactDetail(wholeOf(value));
 
-/** Whether a text may be given to the model or shown: not blank, and no link, email address or phone number in it, read as stored and read as it would be sent. */
-export const factEligible = (text: string): boolean => text.trim() !== '' && !holdsContact(text);
+/**
+ * Whether a text may be given to the model or shown: not blank, and no link, email address or phone number in it, read as stored, as flattened and as it would be sent. `shown` is the exact form that is sent or shown
+ * (the default is `factFlat`, 300 units with no ellipsis; the share check sends 299 units and an ellipsis): a cut can end right after a domain and make one ("acme.com1" cut after "acme.com", then "…" read as "..."), so
+ * the cut form is read as well as the whole one.
+ */
+export function factEligible(text: string, shown: (text: string) => string = (value) => factFlat(value)): boolean {
+  if (text.trim() === '' || holdsContact(text)) return false;
+  const sent = shown(text);
+  return !holdsContactDetail(sent) && !holdsContactDetail(sent.normalize('NFKC'));
+}
 
 /** What else holds a fact back from the model, given by the caller (the kernel passes the bare-link check of the member-Vy checks: this package imports no agent code). */
 export interface FactHold {
@@ -61,6 +70,11 @@ export interface FactHoldOptions {
    * check reads the sentences of a summary so: the sentence beside a phone number is not shown to the model). Unmarked facts, and the facts a pair or a triple holds, spread nothing.
    */
   failClosedNeighbours?: readonly boolean[];
+  /**
+   * The exact form of a fact that is sent to the model or shown (default: `factFlat`, 300 UTF-16 units with no ellipsis). The guard reads this form of each fact, as well as the whole text, so a cut that makes a
+   * contact detail is found; the share check passes the form it sends (299 units and an ellipsis).
+   */
+  shown?: (text: string) => string;
 }
 
 // A fact that opens like a sentence (a capital letter then lower-case ones, as a plain word: "Khách chê giá") is not the tail of an address; "Vn/gia" and a lone "Vn" or "Com" are. The text is read flat.
@@ -79,14 +93,17 @@ function opensSentence(read: string): boolean {
  */
 export function factsHeldBack(texts: readonly string[], hold: FactHold = {}, options: FactHoldOptions = {}): boolean[] {
   const link = hold.holdsLink;
-  const reads = texts.map(readOf);
-  const held = texts.map((text) => !factEligible(text) || (link !== undefined && link(readOf(text))));
+  const shown = options.shown ?? ((value: string): string => factFlat(value));
+  // The form of each fact that is sent, flat and in NFKC.
+  const reads = texts.map((text) => shown(text).normalize('NFKC'));
+  const held = texts.map((text, index) => !factEligible(text, shown) || (link !== undefined && link(reads[index] as string)));
   // Which facts hold something alone (or are blank), before any neighbour is looked at: the facts the fail-closed option spreads from.
   const alone = held.slice();
   // The facts written, blank ones skipped, in order: the neighbours of the "@" and digit rules are the next fact written, held back or not.
   const order = reads.flatMap((read, index) => (read === '' ? [] : [index]));
   // One pass of the neighbour rules. A fact a pair, a triple, an "@" or a digit boundary holds back takes itself out of the facts the model could be given, so the facts on either side of it become neighbours: the rules
-  // are run again until a pass holds nothing new (at most MAX_PASSES, each pass linear) ("Gọi 0901", "lan@", "example.com", "234 567" holds the two halves of the address first and the number second).
+  // are run again until a pass holds nothing new. The loop stops after MAX_PASSES passes and not at a fixed point, on purpose: the first pass is what the features did before this module existed and later passes only
+  // add, so the result is never weaker than before, and a fixed point could cost O(n^2) on a long summary (each pass is linear) ("Gọi 0901", "lan@", "example.com", "234 567" holds the two halves of the address first and the number second).
   const pass = (): boolean => {
     const heldBefore = held.reduce((sum, value) => sum + (value ? 1 : 0), 0);
     // The facts the model could be given, in order: a fact held back, or blank, is not one of them.
@@ -99,8 +116,9 @@ export function factsHeldBack(texts: readonly string[], hold: FactHold = {}, opt
       const spaced = parts.join(' ');
       const glued = parts.join('');
       // For the link check a fact that opens like a sentence is not glued onto the one before it ("cao." and "Khách" are not "cao.Khách"); a tail such as "vn/gia" or "Vn/gia" is.
-      const linkGlued = parts.reduce((joined, part, at) => (at === 0 || opensSentence(readOf(part)) ? `${joined} ${part}` : `${joined}${part}`), '');
-      return holdsContact(spaced) || holdsContact(glued) || (link !== undefined && (link(readOf(spaced)) || link(readOf(linkGlued))));
+      const linkGlued = parts.reduce((joined, part, at) => (at === 0 || opensSentence(wholeOf(part)) ? `${joined} ${part}` : `${joined}${part}`), '');
+      // A join is read whole: each part is sent whole, so the cut of the shown form does not apply to it.
+      return holdsContact(spaced) || holdsContact(glued) || (link !== undefined && (link(wholeOf(spaced)) || link(wholeOf(linkGlued))));
     };
     const pairs: number[] = [];
     for (let i = 0; i + 1 < live.length; i += 1) if (together(i, i + 1)) pairs.push(i);
@@ -170,7 +188,7 @@ export function factsHeldBack(texts: readonly string[], hold: FactHold = {}, opt
     for (const list of members.values()) {
       if (list.length < 2) continue;
       const parts = list.map((index) => texts[index] as string);
-      if (holdsContact(parts.join('')) || holdsContact(parts.join(' ')) || (link !== undefined && link(readOf(parts.join(' '))))) for (const index of list) held[index] = true;
+      if (holdsContact(parts.join('')) || holdsContact(parts.join(' ')) || (link !== undefined && link(wholeOf(parts.join(' '))))) for (const index of list) held[index] = true;
     }
   }
   return held;
