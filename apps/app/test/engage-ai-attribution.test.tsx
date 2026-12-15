@@ -25,7 +25,9 @@ const harness = vi.hoisted(() => ({
 
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
-  harness.queryClient = new QC({ defaultOptions: { queries: { retry: false } } });
+  // The lists are seeded, and every query function here rejects ("not fetched"): seeded data stays fresh, so mounting a panel does not refetch it into an error state. The scoped DOM harness runs query
+  // notifications in a microtask (#8937), so that error would otherwise reach the panel inside the first act() instead of after the assertions.
+  harness.queryClient = new QC({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   const node = (path: string[]): unknown =>
     new Proxy(() => undefined, {
       get: (_target, prop: string) => {
