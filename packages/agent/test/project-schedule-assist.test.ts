@@ -365,7 +365,7 @@ describe('@Vy schedule & deadline risk helper (#8918)', () => {
   it('degrades deterministically on budget_exceeded and unavailable, and rethrows AiMeterMissingError', async () => {
     const budgetOut = await projectScheduleRiskAssist(SAMPLE_INPUT, {
       generate: async () => {
-        throw new AiBudgetExhaustedError('org');
+        throw new AiBudgetExhaustedError('org', null);
       },
     });
     expect(budgetOut.source).toBe('deterministic');
