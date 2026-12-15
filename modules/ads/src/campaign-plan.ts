@@ -67,6 +67,15 @@ export interface PlanContext {
 
 const issue = (severity: AdsPlanIssue['severity'], code: string, field: string | null, params: AdsPlanIssue['params'] = {}): AdsPlanIssue => ({ code, severity, field, params });
 
+function parseFiniteBudget(raw: string): Decimal | null {
+  try {
+    const parsed = new D(raw);
+    return parsed.isFinite() ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 // What local validation says about a plan in progress. An error stops a submission; a warning only tells. `maxSpend` and `days` are what the card shows.
 export function validatePlan(draft: AdsCampaignPlanDraft, context: PlanContext): { issues: AdsPlanIssue[]; maxSpend: string | null; days: number | null } {
   const issues: AdsPlanIssue[] = [];
@@ -144,37 +153,38 @@ export function validatePlan(draft: AdsCampaignPlanDraft, context: PlanContext):
   }
   let maxSpend: string | null = null;
   if (draft.dailyBudget) {
-    const budget = new D(draft.dailyBudget);
-    if (!budget.gt(0)) {
-      error('budget_decimals', 'dailyBudget', { currency: currency ?? '', decimals: 0 });
-    }
-    if (currency !== null) {
-      const decimals = adProviderBudgetDecimals(currency, context.provider, currencyDecimals);
-      if (budget.decimalPlaces() > decimals) error('budget_decimals', 'dailyBudget', { currency, decimals });
-      if (rules.microsMaxInt64) {
-        const micros = budget.times(1_000_000);
-        if (micros.gt(MAX_INT64_MICROS_STR)) {
-          error('budget_too_high', 'dailyBudget', { currency, max: decimals === 0 ? '9223372036854' : '9223372036854.77' });
+    const budget = parseFiniteBudget(draft.dailyBudget);
+    const decimals = currency !== null ? adProviderBudgetDecimals(currency, context.provider, currencyDecimals) : 0;
+    if (budget === null || !budget.gt(0)) {
+      error('budget_decimals', 'dailyBudget', { currency: currency ?? '', decimals });
+    } else {
+      if (currency !== null) {
+        if (budget.decimalPlaces() > decimals) error('budget_decimals', 'dailyBudget', { currency, decimals });
+        if (rules.microsMaxInt64) {
+          const micros = budget.times(1_000_000);
+          if (micros.gt(MAX_INT64_MICROS_STR)) {
+            error('budget_too_high', 'dailyBudget', { currency, max: decimals === 0 ? '9223372036854' : '9223372036854.77' });
+          }
         }
       }
-    }
-    if (days !== null) maxSpend = maxSpendOf(draft.dailyBudget, days);
-    if (currency !== null) {
-      const caps = context.caps.filter((c) => c.scope === 'org' || c.adAccountId === context.adAccountId);
-      // A cap in another currency is not compared (a launch is refused with ADS_CAP_CURRENCY until every org cap that applies is in the account's).
-      if (caps.some((c) => c.currency !== currency)) error('cap_currency', null, { currency });
-      const usable = caps.filter((c) => c.currency === currency);
-      // At least one cap in force, the account's or the org's, daily or monthly (no cap, no launch: Q3 A, plan section 3.3); the plan is judged against
-      // every cap that exists.
-      if (usable.length === 0 && !caps.some((c) => c.currency !== currency)) error('no_cap', null);
-      for (const cap of usable.filter((c) => c.period === 'daily')) {
-        if (budget.gt(cap.amount)) error('daily_cap_exceeded', 'dailyBudget', { scope: cap.scope, cap: cap.amount, budget: draft.dailyBudget });
-      }
-      if (draft.startOn && draft.endOn && days !== null && days <= ADS_PLAN_LIMITS.daysMax) {
-        for (const [month, count] of daysByMonth(draft.startOn, draft.endOn)) {
-          const spend = budget.times(count);
-          for (const cap of usable.filter((c) => c.period === 'monthly')) {
-            if (spend.gt(cap.amount)) error('monthly_cap_exceeded', 'dailyBudget', { scope: cap.scope, cap: cap.amount, month, spend: spend.toFixed() });
+      if (days !== null) maxSpend = budget.times(days).toFixed();
+      if (currency !== null) {
+        const caps = context.caps.filter((c) => c.scope === 'org' || c.adAccountId === context.adAccountId);
+        // A cap in another currency is not compared (a launch is refused with ADS_CAP_CURRENCY until every org cap that applies is in the account's).
+        if (caps.some((c) => c.currency !== currency)) error('cap_currency', null, { currency });
+        const usable = caps.filter((c) => c.currency === currency);
+        // At least one cap in force, the account's or the org's, daily or monthly (no cap, no launch: Q3 A, plan section 3.3); the plan is judged against
+        // every cap that exists.
+        if (usable.length === 0 && !caps.some((c) => c.currency !== currency)) error('no_cap', null);
+        for (const cap of usable.filter((c) => c.period === 'daily')) {
+          if (budget.gt(cap.amount)) error('daily_cap_exceeded', 'dailyBudget', { scope: cap.scope, cap: cap.amount, budget: draft.dailyBudget });
+        }
+        if (draft.startOn && draft.endOn && days !== null && days <= ADS_PLAN_LIMITS.daysMax) {
+          for (const [month, count] of daysByMonth(draft.startOn, draft.endOn)) {
+            const spend = budget.times(count);
+            for (const cap of usable.filter((c) => c.period === 'monthly')) {
+              if (spend.gt(cap.amount)) error('monthly_cap_exceeded', 'dailyBudget', { scope: cap.scope, cap: cap.amount, month, spend: spend.toFixed() });
+            }
           }
         }
       }

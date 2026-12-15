@@ -302,4 +302,13 @@ describe('multi-platform campaign validation (W6d, #9085)', () => {
     expect(codes({ ...baseNoPage, dailyBudget: '1000.5' }, { provider: 'x_ads', currency: 'CLP', caps: clpCaps })).toContain('error:budget_decimals');
     expect(codes({ ...baseNoPage, dailyBudget: '1000' }, { provider: 'x_ads', currency: 'CLP', caps: clpCaps })).toEqual([]);
   });
+
+  it('reports budget_decimals cleanly instead of throwing on malformed dailyBudget strings', () => {
+    const usdCaps: PlanContext['caps'] = [{ scope: 'org', adAccountId: null, period: 'daily', amount: '100', currency: 'USD' }];
+    for (const bad of ['not-a-number', '10..5', '   ', 'Infinity', 'NaN']) {
+      const res = validatePlan({ ...baseNoPage, dailyBudget: bad }, ctx({ provider: 'google_ads', currency: 'USD', caps: usdCaps }));
+      expect(res.maxSpend, bad).toBeNull();
+      expect(res.issues.map((i) => `${i.severity}:${i.code}`), bad).toContain('error:budget_decimals');
+    }
+  });
 });

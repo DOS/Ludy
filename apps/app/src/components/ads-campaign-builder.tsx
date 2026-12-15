@@ -108,8 +108,7 @@ function Labelled({ text, ai }: { text: string; ai: boolean }) {
   );
 }
 
-const counterClass = (counter: TextCounterSpec): string | undefined =>
-  counter.over ? (counter.hard ? 'font-medium text-destructive' : 'text-warning') : undefined;
+const counterClass = (counter: TextCounterSpec): string => (counter.over ? (counter.hard ? 'font-medium text-destructive' : 'text-warning') : '');
 
 export function CampaignBuilder({
   slug,
@@ -479,7 +478,7 @@ export function CampaignBuilder({
                     {(control) => <Textarea {...control} rows={3} maxLength={ADS_PLAN_LIMITS.primaryTextMax} value={variant.primaryText} onChange={(e) => setVariant(index, { primaryText: e.target.value })} />}
                   </Field>
                   {counters.combined !== null && (
-                    <p className={cn('text-xs', counterClass(counters.combined) ?? 'text-muted-foreground')} data-testid={`variant-${index}-combined-count`}>
+                    <p className={cn('text-xs', counterClass(counters.combined) || 'text-muted-foreground')} data-testid={`variant-${index}-combined-count`}>
                       {t('campaigns.xPostCount', { count: String(counters.combined.count), max: String(counters.combined.max) })}
                     </p>
                   )}

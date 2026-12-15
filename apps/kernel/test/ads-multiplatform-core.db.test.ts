@@ -675,11 +675,12 @@ suite('multi-platform ads write core & SQL guards (#8081 Step 0b)', () => {
     });
 
     // 1. Google, TikTok, and X drafts with NO pageConnectionId validate with zero error issues and complete full R3 human spend approval (AI off path).
-    for (const [label, acc, overrides] of [
-      ['Google', gAcc.adAccountId, { variants: [{ headline: 'Coffee', primaryText: 'Order online today.', callToAction: 'no_button' as const }] }],
-      ['TikTok', tAcc.adAccountId, { variants: [{ headline: 'Coffee', primaryText: 'Order online today.', callToAction: 'shop_now' as const }] }],
-      ['X', xAcc.adAccountId, { objective: 'engagement' as const, variants: [{ headline: 'Coffee', primaryText: 'Order online today.', callToAction: 'no_button' as const }] }],
-    ] as const) {
+    const approvalCases: Array<[string, string, Partial<AdsCampaignPlanDraft>]> = [
+      ['Google', gAcc.adAccountId, { variants: [{ headline: 'Coffee', primaryText: 'Order online today.', callToAction: 'no_button' }] }],
+      ['TikTok', tAcc.adAccountId, { variants: [{ headline: 'Coffee', primaryText: 'Order online today.', callToAction: 'shop_now' }] }],
+      ['X', xAcc.adAccountId, { objective: 'engagement', variants: [{ headline: 'Coffee', primaryText: 'Order online today.', callToAction: 'no_button' }] }],
+    ];
+    for (const [label, acc, overrides] of approvalCases) {
       const saved = await saveDraft(acc, validNonMetaPlan(`${label} W6d`, overrides));
       expect(saved.issues.filter((i) => i.severity === 'error'), label).toEqual([]);
       const prop = await app.execute<{ proposalId: string }>(

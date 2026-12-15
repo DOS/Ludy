@@ -16,7 +16,7 @@ import { Empty, ErrorText, RowsSkeleton } from './ui.tsx';
 // How many posts the list shows at a time: the newest changed first, narrowed by a search.
 const POST_LIMIT = 20;
 
-function PostList({ onPick, provider }: { onPick: (start: PostStart) => void; provider?: string | null }) {
+function PostList({ onPick, provider }: { onPick: (start: PostStart) => void; provider?: string | null | undefined }) {
   const t = useTranslations('ads');
   const [term, setTerm] = useState('');
   const [search, setSearch] = useState('');
@@ -61,7 +61,7 @@ function PostList({ onPick, provider }: { onPick: (start: PostStart) => void; pr
   );
 }
 
-export function PostPicker({ onPick, provider }: { onPick: (start: PostStart) => void; provider?: string | null }) {
+export function PostPicker({ onPick, provider }: { onPick: (start: PostStart) => void; provider?: string | null | undefined }) {
   const t = useTranslations('ads');
   const common = useTranslations('common');
   return (
