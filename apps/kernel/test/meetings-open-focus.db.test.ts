@@ -205,10 +205,10 @@ suite('Vy picking what to do first on the Open actions tab (#8899)', () => {
     await focus('lan');
     expect((sent[0] as SentRow[]).map((r) => r.title)).toContain('Việc mật chỉ Lan đọc');
 
-    // A member who reads no meeting has no row: no run and no call.
+    // A list with no row (a search that matches no item) has nothing to pick: no run and no call.
     const runs = (await resultRows()).length;
     modelCalls = 0;
-    expect(await focus('nobody')).toEqual({ by: 'rules', why: null, picks: [], rows: 0, offered: 0, more: false, dropped: 0 });
+    expect(await focus('nobody', { q: 'khongcoviecnaonhuthe' })).toEqual({ by: 'rules', why: null, picks: [], rows: 0, offered: 0, more: false, dropped: 0 });
     expect(modelCalls).toBe(0);
     expect((await resultRows()).length).toBe(runs);
   });
