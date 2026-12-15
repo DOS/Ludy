@@ -12,6 +12,7 @@ import {
   DEAL_MINUTES_LINE_CHARS,
   DEAL_MINUTES_MEETINGS_MAX,
   DEAL_MINUTES_SUMMARY_CHARS,
+  factsHeldBack,
   holdsContactDetail,
   zDealMinutes,
   zDealMinutesInput,
@@ -23,6 +24,30 @@ import { vnDay } from './retention.ts';
 import { ROLES, userOf } from './transcript.ts';
 
 const cut = (value: string, max: number) => Array.from(value.replace(/\s+/gu, ' ').trim()).slice(0, max).join('');
+
+/**
+ * The lines of one meeting for the sales coworker: the published summary (cut), the decisions, then the action item titles, each cut. A decision or an item title that holds a contact detail, alone or with its
+ * neighbours, is left out: a number or an address broken over two or three of them reads whole once the model puts them together, so the shared guard (`factsHeldBack`, #9110) judges each list over all of it and
+ * before the cap (a cap never cuts one in the middle; a left-out line does not take a place). The stored flag keeps an item out in SQL; the rule of today judges the title again (#8989). Pure.
+ */
+export function dealMinutesLines(source: { summary: string; decisions: unknown; titles: readonly string[] }): DealMinutes['lines'] {
+  const lines: DealMinutes['lines'] = [];
+  const summary = cut(source.summary, DEAL_MINUTES_SUMMARY_CHARS);
+  if (summary !== '') lines.push({ kind: 'summary', text: summary });
+  const decisionTexts = Array.isArray(source.decisions) ? (source.decisions as unknown[]).filter((d): d is string => typeof d === 'string') : [];
+  const decisionHeld = factsHeldBack(decisionTexts);
+  for (const d of decisionTexts.filter((_d, index) => decisionHeld[index] !== true).slice(0, DEAL_MINUTES_DECISIONS_MAX)) {
+    const text = cut(d, DEAL_MINUTES_LINE_CHARS);
+    if (text !== '') lines.push({ kind: 'decision', text });
+  }
+  const itemHeld = factsHeldBack(source.titles);
+  const outward = source.titles.filter((title, index) => itemHeld[index] !== true && !holdsContactDetail(title));
+  for (const title of outward.slice(0, DEAL_MINUTES_ITEMS_MAX)) {
+    const text = cut(title, DEAL_MINUTES_LINE_CHARS);
+    if (text !== '' && !holdsContactDetail(text)) lines.push({ kind: 'item', text });
+  }
+  return lines;
+}
 
 export const dealMinutesExcerpt = defineQuery({
   name: 'meetings.deal.minutes_excerpt',
@@ -70,19 +95,7 @@ export const dealMinutesExcerpt = defineQuery({
     const lines: DealMinutes['lines'] = [];
     for (const { id } of meetings) {
       const result = results.find((r) => r.meeting_id === id);
-      const summary = result ? cut(result.summary, DEAL_MINUTES_SUMMARY_CHARS) : '';
-      if (summary !== '') lines.push({ kind: 'summary', text: summary });
-      const decisions = result && Array.isArray(result.decisions) ? (result.decisions as unknown[]) : [];
-      for (const d of decisions.filter((d): d is string => typeof d === 'string').slice(0, DEAL_MINUTES_DECISIONS_MAX)) {
-        const text = cut(d, DEAL_MINUTES_LINE_CHARS);
-        if (text !== '') lines.push({ kind: 'decision', text });
-      }
-      // The stored flag keeps an item out in SQL; the rule of today judges the title again (#8989), before the cap so a left-out item does not take a place.
-      const outward = items.filter((i) => i.meeting_id === id && !holdsContactDetail(i.title));
-      for (const item of outward.slice(0, DEAL_MINUTES_ITEMS_MAX)) {
-        const text = cut(item.title, DEAL_MINUTES_LINE_CHARS);
-        if (text !== '' && !holdsContactDetail(text)) lines.push({ kind: 'item', text });
-      }
+      lines.push(...dealMinutesLines({ summary: result ? result.summary : '', decisions: result ? result.decisions : [], titles: items.filter((i) => i.meeting_id === id).map((i) => i.title) }));
     }
     return zDealMinutes.parse({ lines });
   },
