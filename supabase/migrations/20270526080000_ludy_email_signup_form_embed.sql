@@ -65,9 +65,9 @@ BEGIN
     ALTER TABLE ludy_email.signup_form
       ADD CONSTRAINT signup_form_embed_origins_len_ck
       CHECK (
-        pg_catalog.coalesce(pg_catalog.array_ndims(embed_allowed_origins), 1) = 1
-        AND pg_catalog.coalesce(pg_catalog.array_length(embed_allowed_origins, 1), 0) <= 10
-        AND pg_catalog.array_position(embed_allowed_origins, NULL) IS NULL
+        COALESCE(pg_catalog.array_ndims(embed_allowed_origins), 1) = 1
+        AND COALESCE(pg_catalog.array_length(embed_allowed_origins, 1), 0) <= 10
+        AND pg_catalog.array_position(embed_allowed_origins, NULL::text) IS NULL
       );
   END IF;
 END $$;

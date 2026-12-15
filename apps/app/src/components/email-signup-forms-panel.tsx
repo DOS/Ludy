@@ -488,7 +488,7 @@ export function EmailSignupFormsPanel({
       )}
 
       <Sheet open={sheetOpen} onOpenChange={setSheetOpen}>
-        <SheetContent side="right" className="w-full sm:max-w-2xl">
+        <SheetContent side="right" closeLabel={t('formCancel')} className="w-full sm:max-w-2xl">
           <form onSubmit={handleSubmit} className="flex h-full flex-col">
             <SheetHeader>
               <div className="flex items-center gap-1.5">
