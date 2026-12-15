@@ -1021,4 +1021,34 @@ describe('holdsContactDetail: no loosening in a text that holds a phone sign or 
     }
     expect(Date.now() - started).toBeLessThan(5000);
   });
+
+  it('reads parenthesised, full-stop, circled and dingbat digits and CJK numerals as digits, in detection and scrub (#9108)', () => {
+    for (const text of ['Gọi ⑴⑵⑶⑷⑸⑹⑺⑻⑼', 'Gọi ⒈⒉⒊⒋⒌⒍⒎⒏⒐', 'Gọi ⓪❶❷❸❹❺❻❼❽❾', 'Gọi ➀➁➂➃➄➅➆➇➈', 'Gọi ➊➋➌➍➎➏➐➑➒', 'Gọi 〇九一二三四五六七八', 'Zalo 零九一二三四五六七八', 'Gọi ⓪⑨①②③④⑤⑥⑦⑧', 'Gọi 〇九一 二三四 五六七八']) {
+      expect(holdsContactDetail(text), text).toBe(true);
+      const scrubbed = scrubContactDetails(text, 200);
+      expect(holdsContactDetail(scrubbed), scrubbed).toBe(false);
+      expect(/[0-9]{7}/u.test(scrubbed), scrubbed).toBe(false);
+    }
+    expect(normaliseContactText('Gọi ⑴⑵⑶')).toBe('Gọi 123');
+  });
+
+  it('keeps an ordinary Chinese sentence and short numerals as they are (#9108)', () => {
+    expect(scrubContactDetails('Chúng tôi 一个人 和 一二三', 100)).toBe('Chúng tôi 一个人 和 一二三');
+    for (const text of ['我有一二三', 'Mã ② và ⑩ trang', 'Hợp đồng 一个人', 'Tầng ⑶ phòng ⑷']) expect(holdsContactDetail(text), text).toBe(false);
+  });
+
+  it('judges a label that ends in an accented letter with its marks off, and keeps an accented ending clean (#9066)', () => {
+    for (const text of ['Xem eviĺ.com', 'Xem café.com', 'Xem bánhmì.vn', 'Xem ñ.com', 'Xem eviĺ.com'.normalize('NFD'), 'Xem café.com'.normalize('NFD'), 'Mở bánhmì.vn/x']) expect(holdsContactDetail(text), text).toBe(true);
+    for (const text of ['xong.họp', 'anh.bình', 'ổn.định', 'lúc 9.30.sáng', 'TP.Hồ Chí Minh', 'Q.1, P.Bến Nghé']) expect(holdsContactDetail(text), text).toBe(false);
+  });
+
+  it('stays linear on numerals and accented labels, with a code tail so the gate runs (#9108, #9066)', () => {
+    const tail = ' DH-2026-001245';
+    const started = Date.now();
+    for (const text of ['⑴'.repeat(100000), '〇九一'.repeat(60000), '一'.repeat(150000), 'é.'.repeat(100000), 'ñ.com '.repeat(40000), '❶ '.repeat(80000)]) {
+      holdsContactDetail(text + tail);
+      scrubContactDetails(text + tail, 300000);
+    }
+    expect(Date.now() - started).toBeLessThan(5000);
+  });
 });

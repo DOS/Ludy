@@ -192,6 +192,23 @@ function asciiDigits(text: string): string {
     return value;
   });
 }
+// (#9108) Numerals that are no decimal digits but are written as digits to hide a number: parenthesised, full-stop, circled and dingbat digits (⑴ ⒈ ⓪ ❶ ➀ ➊) are read as their digit, and CJK numerals (〇 零 一 ... 九) only in a run of 7 or more of them
+// (so an ordinary Chinese sentence keeps its characters). Done before NFKC, which would turn ⑴ into (1).
+const SYMBOL_DIGIT_RANGES: readonly (readonly [number, number, number])[] = [
+  [0x2474, 0x247c, 1], [0x2488, 0x2490, 1], [0x2776, 0x277e, 1], [0x2780, 0x2788, 1], [0x278a, 0x2792, 1], [0x24ea, 0x24ea, 0], [0x24ff, 0x24ff, 0],
+];
+const CJK_NUMERALS = '\u3007\u4e00\u4e8c\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d';
+function foldNumerals(text: string): string {
+  return text
+    .replace(/[\u2474-\u247c\u2488-\u2490\u24ea\u24ff\u2776-\u277e\u2780-\u2788\u278a-\u2792]/gu, (c) => {
+      const cp = c.codePointAt(0) as number;
+      for (const [from, to, first] of SYMBOL_DIGIT_RANGES) if (cp >= from && cp <= to) return String(first + cp - from);
+      return c;
+    })
+    .replace(/[\u3007\u96f6\u4e00\u4e8c\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d](?:[ .-]?[\u3007\u96f6\u4e00\u4e8c\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d]){6,}/gu, (run) =>
+      run.replace(/[\u3007\u96f6\u4e00\u4e8c\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d]/gu, (c) => (c === '\u96f6' ? '0' : String(CJK_NUMERALS.indexOf(c)))),
+    );
+}
 // True when a word spelled apart in the text (one space, dot, dash, underscore, slash, middle dot, hyphenation point or ", " between single letters: Z A L O, Z-A-L-O, s.đ.t, S.T.K) is one `test` accepts. The whole run of single
 // letters is matched, whatever its length, and every window of 2 to 12 of its letters is judged, so stray letters in front of or behind the word (x/Z A L O, a/b/c/d/e/f/C A L L) cannot hide it and a 9 letter word (messenger) fits.
 // One match per run, windows of at most 11 steps per letter: linear.
@@ -227,7 +244,7 @@ function hasPhoneSign(text: string): boolean {
   // A phone word spelled with its letters apart.
   if (spelledWord(lower, (word) => (isPhoneWord(word) && !SIGN_EXCLUDED.has(word)) || SIGN_EXTRA.has(word))) return true;
   // A standalone 2 to 4 digit run that is 84 or starts with 0 (a country or area code), in the text as written and with the digits of other scripts read as ASCII; a day or a month in a date (05/12) is no code.
-  const digits = asciiDigits(text);
+  const digits = asciiDigits(foldNumerals(text));
   return hasStandaloneCode(text) || (digits !== text && hasStandaloneCode(digits));
 }
 function hasStandaloneCode(text: string): boolean {
@@ -450,7 +467,7 @@ function joinPhoneChains(text: string): string {
 export function normaliseContactText(text: string): string {
   return joinPhoneChains(
     // (#9099) A digit of another script (Arabic-Indic, Devanagari, Thai ...) is read as its ASCII digit, so a phone number written with them is found like any other.
-    asciiDigits(text.normalize('NFKC'))
+    asciiDigits(foldNumerals(text).normalize('NFKC'))
       .replace(/[\p{Cf}\p{Co}\p{Cn}\p{Cs}\p{Default_Ignorable_Code_Point}]/gu, '')
       .replace(/(?<=\d)\p{M}+/gu, '')
       .replace(/[\s\p{Cc}\p{Zl}\p{Zp}\u2800]/gu, ' ')
@@ -496,7 +513,16 @@ function isBareDomain(token: string): boolean {
   const judge = (text: string): boolean => text.split(NOT_HOST_CHARS).some((piece) => isHostPiece(piece));
   if (judge(token) || judge(folded)) return true;
   const stripped = folded.replace(/\p{M}/gu, '');
-  return stripped !== folded && judge(stripped);
+  if (stripped !== folded && judge(stripped)) return true;
+  // (#9066) A label that ends in an accented letter (café.com, eviĺ.com) is cut at that letter above and never judged: read the labels with every mark taken off, but only when the ending is written in plain letters as it stands
+  // (xong.họp and anh.bình stay clean: their ending carries a mark).
+  const decomposed = folded.normalize('NFD').replace(/\p{M}/gu, '');
+  if (decomposed === stripped) return false;
+  return decomposed.split(NOT_HOST_CHARS).some((piece) => {
+    if (!isHostPiece(piece)) return false;
+    const ending = piece.replace(/[.-]+$/u, '').split('.').pop() as string;
+    return folded.includes(`.${ending}`);
+  });
 }
 function scan(text: string): boolean {
   const lower = text.toLowerCase();
@@ -678,7 +704,8 @@ function stripPhoneRuns(text: string): string {
 export function scrubContactDetails(raw: string, maxCodePoints: number): string {
   if (maxCodePoints <= 0) return '';
   // (#9099) Digits of other scripts are read as ASCII digits first, so a number written with them is stripped like any other.
-  const clean = asciiDigits(plainLine(raw, raw.length));
+  const foldedRaw = foldNumerals(raw);
+  const clean = asciiDigits(plainLine(foldedRaw, foldedRaw.length));
   if (clean === '') return '';
   const keptTokens = clean.split(' ').filter((token) => token !== '' && !isContactToken(token));
   const noPhones = stripPhoneRuns(keptTokens.join(' '));
