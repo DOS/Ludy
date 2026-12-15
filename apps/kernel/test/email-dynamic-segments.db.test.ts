@@ -630,7 +630,7 @@ SUITE('Email dynamic CRM & email-activity audience segments (#8944)', () => {
     });
     await adminQuery(
       `UPDATE ludy_kernel.party
-          SET kind = 'organization', tax_code = '0103334445'
+          SET kind = 'organization', tax_code = '0103334449'
         WHERE org_id = $1 AND id = $2`,
       [orgA, cTopic2B2b.partyId],
     );
