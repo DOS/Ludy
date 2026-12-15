@@ -6,6 +6,7 @@ import { socialContract } from './contract-social.ts';
 import { financeContractParts } from './contract-finance.ts';
 import { adsContract, emailContract, projectsContract } from './contract-ads-projects-sign.ts';
 import { signContract } from './contract-sign.ts';
+import { analyticsContract } from './contract-analytics.ts';
 import { inboxContractParts } from './contract-inbox.ts';
 
 export { zProposalPolicy } from './contract-core.ts';
@@ -112,6 +113,7 @@ export type ContractRouter = {
   tasks: typeof inboxContractParts.tasks;
   projects: typeof projectsContract;
   sign: typeof signContract;
+  analytics: typeof analyticsContract;
 };
 
 export const contract: ContractRouter = {
@@ -211,6 +213,7 @@ export const contract: ContractRouter = {
   tasks: inboxContractParts.tasks,
   projects: projectsContract,
   sign: signContract,
+  analytics: analyticsContract,
 };
 
 export type Contract = typeof contract;

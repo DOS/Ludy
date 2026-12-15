@@ -17,6 +17,11 @@ import { sandboxAdPlatform, sandboxWriteLogin, type AdPlatform } from '@ludy/ad-
 import { EInvoiceProviderError, SANDBOX_EINVOICE_SECRET, type ConnectionState, type EInvoiceProvider } from '@ludy/einvoice';
 import { EMAIL_DKIM_PROVIDER, MAX_SENDER_DOMAINS_PER_ORG, newDomainMaterial, normalizeCampaignSubject, normalizeDomain } from '@ludy/mod-email';
 import {
+  executeBigQueryLiveQuery,
+  unconfiguredBigQueryClient,
+  type BigQueryClientPort,
+} from '@ludy/mod-analytics';
+import {
   STARTER_CONTRACT_TEMPLATES,
   STARTER_TEMPLATE_CATALOG,
   assertSignCaProviderAllowed,
@@ -822,6 +827,9 @@ export interface RpcChannels {
   // The CSV import's image URLs (#1258), fetched into the library through the egress guard; unset: refused. Rides here
   // for the same reason as stockPhotos.
   mediaUrls?: MediaUrls;
+  // Injectable BigQuery live-query push-down port for Analytics V1 Layer 2 (#9128, docs/plan/analytics-v1.md D-2 & D-3).
+  // Unset fails closed with BIGQUERY_NOT_CONFIGURED (503). Rides on RpcChannels so http.ts needs no changes.
+  analyticsBigQueryClient?: BigQueryClientPort | undefined;
   // Browser push for Social notifications (#1238, VAPID_*): the public key browsers subscribe with; unset: no push is
   // offered. Rides here for the same reason.
   push?: { publicKey: string };
@@ -2287,6 +2295,12 @@ export function createRpcHandler(
   // The ads module (#2217): its procedures answer 404 when the deployment leaves it out, as the notes module's do.
   const ads = runtime.installed('ads');
   const email = runtime.installed('email');
+  // The Analytics V1 module (#9060, #9128): answers 404 when the deployment leaves it out.
+  const analyticsInstalled = runtime.installed('analytics');
+  const inAnalytics = async <T>(context: RpcContext, fn: (orgId: string, actor: UserActor) => Promise<T>) => {
+    if (!analyticsInstalled) throw new ORPCError('NOT_FOUND', { status: 404, message: 'Mô-đun Phân tích chưa được bật' });
+    return inOrg(context, fn);
+  };
   // The proposal request an ads change makes (kernel.proposal.request): the command it would run once approved, and what that
   // command's preparer takes.
   const adsRequestOf = (change: AdsChangeRequest) => {
@@ -13276,6 +13290,34 @@ export function createRpcHandler(
       },
       analytics: {
         summary: os.sign.analytics.summary.handler(signQuery('sign.analytics.summary')),
+      },
+    },
+    analytics: {
+      bigquery: {
+        usage: os.analytics.bigquery.usage.handler(({ context, input }) =>
+          inAnalytics(context, (orgId, actor) => runtime.execute('analytics.bigquery.usage', input, { actor, orgId })),
+        ),
+        budgetSet: os.analytics.bigquery.budgetSet.handler(({ context, input }) =>
+          inAnalytics(context, (orgId, actor) => {
+            const { idempotencyKey, ...rest } = input;
+            return runtime.execute('analytics.bigquery.budget.set', rest, {
+              actor,
+              orgId,
+              ...(idempotencyKey ? { idempotencyKey } : {}),
+            });
+          }),
+        ),
+        query: os.analytics.bigquery.query.handler(({ context, input }) =>
+          inAnalytics(context, (orgId, actor) =>
+            executeBigQueryLiveQuery({
+              runtime,
+              client: channels?.analyticsBigQueryClient ?? unconfiguredBigQueryClient,
+              orgId,
+              actor,
+              input,
+            }),
+          ),
+        ),
       },
     },
   });

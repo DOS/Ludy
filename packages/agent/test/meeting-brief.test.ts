@@ -117,6 +117,16 @@ describe('the checks on what the model wrote', () => {
     expect(checkMeetingBrief(FACTS, { ...GOOD, points: ['Nhắc anhHùng bên kỹ thuật cùng tham gia.', GOOD.points[1]] })).toEqual({ kind: 'none', code: 'NAME' });
   });
 
+  it('lets a name of the facts that has a capital inside it be written as the facts write it (#9114, review of #9123)', () => {
+    const facts = { ...FACTS, deal: { ...FACTS.deal, contactName: 'VietJet' } };
+    const points = ['Hỏi xem VietJet đã xem báo giá BG-2026-0042 chưa.', GOOD.points[1]];
+    expect(checkMeetingBrief(facts, { summary: 'Khách là VietJet. Cơ hội đang ở giai đoạn Đàm phán, dự kiến chốt ngày 31/12/2026.', points }).kind).toBe('brief');
+    expect(checkMeetingBrief(facts, { ...GOOD, points }).kind).toBe('brief');
+    // A name the facts do not hold stays refused, with or without a capital inside it.
+    expect(checkMeetingBrief(facts, { ...GOOD, points: ['Hỏi xem VietLao đã xem báo giá BG-2026-0042 chưa.', GOOD.points[1]] })).toEqual({ kind: 'none', code: 'NAME' });
+    expect(checkMeetingBrief(FACTS, { ...GOOD, points: ['Hỏi xem VietJet đã xem báo giá BG-2026-0042 chưa.', GOOD.points[1]] })).toEqual({ kind: 'none', code: 'NAME' });
+  });
+
   it('takes the figures of a message as the customer\'s: a quantity passes, a price does not', () => {
     expect(checkMeetingBrief(FACTS, { ...GOOD, points: ['Xác nhận khách cần thêm 3 tài khoản.', GOOD.points[1]] }).kind).toBe('brief');
     expect(checkMeetingBrief({ ...FACTS, messages: ['Bên em chỉ có 90000000 thôi'] }, { ...GOOD, points: ['Khách nói chỉ có 90000000 đồng.', GOOD.points[1]] })).toEqual({ kind: 'none', code: 'FIGURES' });
