@@ -71,10 +71,18 @@ describe('checkChapters', () => {
   });
 
   it('drops a chapter whose title writes a bare-domain link or an IP the transcript does not hold, and only that chapter (#9002)', () => {
-    const lines = [seg(0, 20, 'Lan', 'Chào mọi người, hôm nay họp về báo giá.'), seg(20, 50, 'Nam', 'Em sẽ gửi báo giá.'), seg(65, 80, 'Lan', 'Chốt giữ giá cũ.')];
-    for (const title of ['Điền forms.gle/abc', 'Chốt rb.gy/x', 'Xem goo.gl/x', 'Mở abc.app', 'Họp s.id/x', 'Xem GOO.gl', 'Xem goo。gl']) {
+    // The transcript says the figures 1 to 4 and 360, so the figure guard lets "1.2.3.4" and "360.cn" reach the link guard.
+    const lines = [seg(0, 20, 'Lan', 'Chào mọi người, hôm nay họp về báo giá, máy 1 và 2 và 3 và 4 và 360 nhé.'), seg(20, 50, 'Nam', 'Em sẽ gửi báo giá.'), seg(65, 80, 'Lan', 'Chốt giữ giá cũ.')];
+    for (const title of ['Điền forms.gle/abc', 'Chốt rb.gy/x', 'Xem goo.gl/x', 'Mở abc.app', 'Họp s.id/x', 'Xem GOO.gl', 'Xem goo。gl', 'Máy 1.2.3.4', 'Mở 360.cn']) {
       const out = checkChapters(json({ chapters: [{ title, startSecond: 0 }, { title: 'Chốt giữ giá', startSecond: 20 }] }), lines);
       expect(out, title).toEqual({ chapters: [{ title: 'Chốt giữ giá', startSeconds: 20 }], dropped: 1 });
+    }
+  });
+
+  it('keeps a chapter whose title has a slash word, an abbreviation or a lone slash (#9002)', () => {
+    const lines = [seg(0, 20, 'Lan', 'Chào mọi người, họp Q&A hỏi đáp, mua bán, thử A B ở TP.HCM.'), seg(20, 50, 'Nam', 'Em sẽ gửi báo giá.')];
+    for (const title of ['Q&A / Hỏi đáp', 'Mua/Bán', 'A/B', 'Họp ở TP.HCM']) {
+      expect(checkChapters(json({ chapters: [{ title, startSecond: 0 }] }), lines).chapters, title).toEqual([{ title, startSeconds: 0 }]);
     }
   });
 

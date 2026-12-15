@@ -68,10 +68,17 @@ describe('checkLabelSuggestions', () => {
   });
 
   it('drops a label that writes a bare-domain link or an IP no given text holds, and only that label (#9002)', () => {
-    const bad = ['Điền forms.gle/abc', 'Chốt rb.gy/x', 'Xem goo.gl/x', 'Mở abc.app', 's.id/x', 'GOO.gl', 'goo。gl'];
+    const bad = ['Điền forms.gle/abc', 'Chốt rb.gy/x', 'Xem goo.gl/x', 'Mở abc.app', 's.id/x', 'GOO.gl', 'goo。gl', '1.2.3.4', '360.cn'];
     expect(checkLabelSuggestions(json({ labels: [...bad, 'Họp tuần'] }), [], RULES, ['Báo giá'])).toEqual({ labels: ['Họp tuần'], dropped: bad.length });
     // Without the texts the model was given nothing is cited, so a domain is still refused.
     expect(checkLabelSuggestions(json({ labels: ['Mở abc.app', 'Họp tuần'] }), [], RULES)).toEqual({ labels: ['Họp tuần'], dropped: 1 });
+  });
+
+  it('keeps a label with a slash word, an abbreviation or a lone slash (#9002)', () => {
+    // At most three suggestions come back, so the fourth is asked on its own.
+    const keep = ['Q&A / Hỏi đáp', 'Mua/Bán', 'A/B'];
+    expect(checkLabelSuggestions(json({ labels: keep }), [], RULES, ['Hỏi đáp', 'Báo giá']).labels).toEqual(keep);
+    expect(checkLabelSuggestions(json({ labels: ['Họp ở TP.HCM'] }), [], RULES, ['Báo giá']).labels).toEqual(['Họp ở TP.HCM']);
   });
 
   it('lets a label write a domain a given text holds (#9002)', () => {

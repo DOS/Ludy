@@ -48,16 +48,19 @@ describe('looksLikeIpv4 (#8965)', () => {
 
 describe('slashWordIsLink (#8988)', () => {
   it('lets a word with a slash through: and/or, km/h, OK/NG, Có/Không and the like', () => {
-    for (const word of ['và/hoặc', 'and/or', 'km/h', 'OK/NG', 'Có/Không', 'chị/Hùng', 'kg/m2', 'Yes/No', 'A/B', 'docs/bao-gia', 'x/1234']) {
+    for (const word of ['và/hoặc', 'and/or', 'km/h', 'OK/NG', 'Có/Không', 'chị/Hùng', 'kg/m2', 'Yes/No', 'A/B', 'docs/bao-gia', 'x/1234', '/']) {
       expect(slashWordIsLink(word), word).toBe(false);
     }
   });
 
   it('refuses a slash word that holds a dot, a colon, an @, 5 digits, a leading slash, a link mark or "go" first', () => {
-    for (const word of ['goo.gl/x', 'abc.app/x', '1.2.3.4/x', '/admin', 'localhost:3000/x', 'x/12345678', 'go/link', 'GO/link', 'a/b@c', 'a\\b/c', 'a/b%20c', 'a/b=c', 'a/b#c', 'a/b&c', 'a/b~c', 'a/b?c']) {
+    for (const word of ['goo.gl/x', 'abc.app/x', '1.2.3.4/x', '/admin', '//', '//evil', 'localhost:3000/x', 'x/12345678', 'go/link', 'GO/link', 'a/b@c', 'a\\b/c', 'a/b%20c', 'a/b=c', 'a/b#c', 'a/b&c', 'a/b~c', 'a/b?c']) {
       expect(slashWordIsLink(word), word).toBe(true);
     }
     expect(slashWordIsLink('goal/x')).toBe(false);
+    // A lone slash between words is a separator (#9002).
+    expect(inventsLink('Q&A / Hỏi đáp')).toBe(false);
+    expect(inventsLink('Họp // Hỏi đáp')).toBe(true);
   });
 });
 

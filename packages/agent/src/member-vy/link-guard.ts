@@ -118,6 +118,8 @@ function hasDigitRun(word: string, run: number): boolean {
 }
 export function slashWordIsLink(word: string): boolean {
   if (!word.includes('/')) return false;
+  // A slash on its own is a separator between two words ("Q&A / Hỏi đáp"), not a link (#9002); "//" and "/admin" are still one.
+  if (word === '/') return false;
   if (word.startsWith('/')) return true;
   for (const char of word) if (LINK_MARKS.includes(char)) return true;
   if (hasDigitRun(word, 5)) return true;

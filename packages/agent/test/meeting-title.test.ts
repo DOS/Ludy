@@ -70,8 +70,17 @@ describe('checkTitles', () => {
   });
 
   it('drops a candidate that writes a bare-domain link or an IP the transcript does not hold, and only that candidate (#9002)', () => {
-    for (const bad of ['Điền forms.gle/abc', 'Chốt rb.gy/x', 'Xem goo.gl/x', 'Mở abc.app', 'Họp s.id/x', 'Xem GOO.gl', 'Xem goo。gl']) {
-      expect(checkTitles(json({ titles: [bad, 'Báo giá cho khách A'] }), SEGMENTS), bad).toEqual({ titles: ['Báo giá cho khách A'], dropped: 1 });
+    // The transcript says the figures 1 to 4 and 360, so the figure guard lets "1.2.3.4" and "360.cn" reach the link guard.
+    const heard = [seg(0, 20, 'Lan', 'Báo giá cho khách A, máy 1 và 2 và 3 và 4 và 360 nhé.')];
+    for (const bad of ['Điền forms.gle/abc', 'Chốt rb.gy/x', 'Xem goo.gl/x', 'Mở abc.app', 'Họp s.id/x', 'Xem GOO.gl', 'Xem goo。gl', 'Máy 1.2.3.4', 'Mở 360.cn']) {
+      expect(checkTitles(json({ titles: [bad, 'Báo giá cho khách A'] }), heard), bad).toEqual({ titles: ['Báo giá cho khách A'], dropped: 1 });
+    }
+  });
+
+  it('keeps a candidate with a slash word, an abbreviation or a lone slash (#9002)', () => {
+    const said = [seg(0, 5, 'A', 'Họp Q&A hỏi đáp, mua bán, thử A B ở TP.HCM.')];
+    for (const title of ['Q&A / Hỏi đáp', 'Mua/Bán', 'A/B', 'Họp ở TP.HCM']) {
+      expect(checkTitles(json({ titles: [title] }), said).titles, title).toEqual([title]);
     }
   });
 
