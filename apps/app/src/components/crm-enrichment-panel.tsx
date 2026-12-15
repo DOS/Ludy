@@ -47,7 +47,6 @@ import { Empty, ErrorText, LoadError } from './ui.tsx';
 import { refreshParties } from './party-edit.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
-import { useCoworkerNames } from '../lib/coworker-names.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 function UsersIcon({ className }: { className?: string }) {
@@ -562,7 +561,6 @@ export function CrmEnrichmentPanel({
 }) {
   const t = useTranslations('contacts.enrichment');
   const f = useFormat();
-  const salesName = useCoworkerNames().sales;
   const [scope, setScope] = useState<'contacts' | 'companies'>(defaultScope);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [websiteOpen, setWebsiteOpen] = useState(false);
@@ -633,7 +631,7 @@ export function CrmEnrichmentPanel({
               data-testid="enrichment-ask-dy"
             >
               <SparklesIcon className="size-3.5" />
-              {askDy.isPending ? t('dy.asking', { sales: salesName }) : t('dy.ask', { sales: salesName })}
+              {askDy.isPending ? t('dy.asking') : t('dy.ask')}
             </Button>
             <Button
               type="button"
@@ -672,13 +670,13 @@ export function CrmEnrichmentPanel({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <SparklesIcon className="size-4 text-primary" />
-              <span className="text-sm font-medium text-foreground">{t('dy.title', { sales: salesName })}</span>
+              <span className="text-sm font-medium text-foreground">{t('dy.title')}</span>
               <Badge variant="outline">{t('dy.draftBadge')}</Badge>
             </div>
           </div>
           {dyHint.ai !== 'ok' ? (
             <p className="text-xs text-muted-foreground">
-              {t(`dy.states.${dyHint.ai}`, { sales: salesName })}
+              {t(`dy.states.${dyHint.ai}`)}
             </p>
           ) : dyHint.summary ? (
             <div className="space-y-2">
