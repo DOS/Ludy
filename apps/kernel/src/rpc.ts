@@ -8629,6 +8629,17 @@ export function createRpcHandler(
         }),
       ),
     },
+    tt58: {
+      profileGet: os.tt58.profileGet.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.tt58.profile_get', input ?? {}, { actor, orgId })),
+      ),
+      profileSet: os.tt58.profileSet.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('finance.tt58.profile_set', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+    },
     bank: {
       preview: os.bank.preview.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.bank.preview', input, { actor, orgId })),
