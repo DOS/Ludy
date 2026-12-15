@@ -96,6 +96,8 @@ import type {
   HrOffboardingSettlementHubResult,
   HrPayrollBhxhReconcileResult,
   HrPayrollGlReconcileResult,
+  HrSelfHubAiStatusResult,
+  HrSelfHubReadResult,
   HrPayrollPitAnnualReconcileResult,
   HrPayrollVarianceAiSource,
   OriginalRemedy,
@@ -253,6 +255,11 @@ import {
   type HrContractConversionAiPorts,
 } from './hr-contract-conversion-ai.ts';
 import {
+  hrSelfHubAi,
+  runHrSelfPayslipVarianceExplainWithLy,
+  type HrSelfHubAiPorts,
+} from './hr-self-hub-ai.ts';
+import {
   generateShiftCoverageBrief,
   type ShiftCoverageAi,
   type ShiftCoveragePorts,
@@ -352,6 +359,7 @@ import {
 } from './project-comms-ai.ts';
 import { prepareProjectCycleSummary, projectCycleSummaryAi } from './project-cycle-summary-ai.ts';
 import { preparePortalFeedbackDigest, preparePortalStatusDraft, projectPortalAi } from './project-portal-ai.ts';
+import { projectScheduleAi, runProjectScheduleAssist } from './project-schedule-ai.ts';
 import { prepareRoadmapChangelogDraft, prepareRoadmapDedupe, prepareRoadmapSignalMatch, projectRoadmapAi } from './project-roadmap-ai.ts';
 import { prepareProjectTriageAssist, projectTriageAi } from './project-triage-ai.ts';
 import {
@@ -402,7 +410,7 @@ import {
   type SignAi,
 } from './sign-ai.ts';
 import { draftProjectAcceptanceSummary, signAcceptanceAi } from './sign-acceptance-ai.ts';
-import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeetingAdherence, assigneeStatusOf, runMeetingAssignee, briefStatusOf, digestStatusOf, followupNoteStatusOf, followupReplyStatusOf, labelSuggestStatusOf, meetingVyStatusOf, procedureStatusOf, runMeetingBrief, runMeetingFollowupNote, runMeetingFollowupReply, runMeetingTitle, runMeetingDigest, askStatusOf, plainAskLines, notesVyStatusOf, readNotesVyResults, runLiveNotes, runMeetingAsk, runMeetingDecisionsAsk, runMeetingChapters, runMeetingSummary, runMeetingTranslation, runNotesEnhance, runNotesKnowledgeQa, runNotesOrganize, runNotesStandardizeSop, runNotesAuditWiki, runNotesSuggestTodos, runNotesSummarize, runNotesTodoPlan, runNotesDailyReview, runNotesTransformSelection, runProjectsTasksFromNote, runProjectsTasksFromSource, runTranscriptTranslation, tasksFromNoteStatusOf, tasksFromSourceStatusOf, titleStatusOf, transcriptTranslationStatusOf, translationStatusOf, type ModelPort, runMeetingCommitments, runMeetingLabelSuggest, wordLookalikesStatusOf, runMeetingWordLookalikes, speakerGuessStatusOf, runMeetingSpeakerGuess, runMeetingOpenPoints, runMeetingDecisionConflict, runMeetingPayPromise, runMeetingProcedure, catchUpStatusOf, runMeetingCatchUp, notesMinutesStatusOf, runMeetingNotesMinutes, runMeetingSalesInsight, salesInsightStatusOf, runMeetingTemplateSuggest, quoteCheckStatusOf, runMeetingQuoteCheck } from './member-vy-ports.ts';
+import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeetingAdherence, assigneeStatusOf, runMeetingAssignee, briefStatusOf, digestStatusOf, followupNoteStatusOf, followupReplyStatusOf, labelSuggestStatusOf, meetingVyStatusOf, procedureStatusOf, runMeetingBrief, runMeetingFollowupNote, runMeetingFollowupReply, runMeetingTitle, runMeetingDigest, askStatusOf, plainAskLines, notesVyStatusOf, readNotesVyResults, runLiveNotes, runMeetingAsk, runMeetingDecisionsAsk, runMeetingChapters, runMeetingSummary, runMeetingTranslation, runNotesEnhance, runNotesKnowledgeQa, runNotesOrganize, runNotesStandardizeSop, runNotesAuditWiki, runNotesSuggestTodos, runNotesSummarize, runNotesTodoPlan, runNotesDailyReview, runNotesTransformSelection, runProjectsTasksFromNote, runProjectsTasksFromSource, runTranscriptTranslation, tasksFromNoteStatusOf, tasksFromSourceStatusOf, titleStatusOf, transcriptTranslationStatusOf, translationStatusOf, type ModelPort, runMeetingCommitments, runMeetingLabelSuggest, wordLookalikesStatusOf, runMeetingWordLookalikes, speakerGuessStatusOf, runMeetingSpeakerGuess, runMeetingOpenPoints, runMeetingDecisionConflict, runMeetingPayPromise, runMeetingProcedure, catchUpStatusOf, runMeetingCatchUp, chatRecapStatusOf, runMeetingChatRecap, notesMinutesStatusOf, runMeetingNotesMinutes, runMeetingSalesInsight, salesInsightStatusOf, runMeetingTemplateSuggest, quoteCheckStatusOf, runMeetingQuoteCheck } from './member-vy-ports.ts';
 import { draftReorder, stockAi, suggestItems, suggestMarketplaceItems } from './stock-ai.ts';
 import { authorizeReturnText } from './marketplace-authorize-return.ts';
 import { partnerConnectSecret } from './marketplace-partner-app.ts';
@@ -792,7 +800,7 @@ export interface RpcChannels {
   gitlab?: GitlabClient;
   bitbucket?: BitbucketClient;
   // Email E9 (#546) campaign AI writer; rides on channels so http.ts stays unchanged.
-  emailWriter?: Pick<EmailWriter, 'draft' | 'rewrite'> & Partial<Pick<EmailWriter, 'draftSequence' | 'draftSegmentFilter'>>;
+  emailWriter?: Pick<EmailWriter, 'draft' | 'rewrite'> & Partial<Pick<EmailWriter, 'draftSequence' | 'suggestSignupFormCopy' | 'draftSegmentFilter'>>;
 }
 
 function githubFailure(error: unknown): DomainError {
@@ -1381,6 +1389,15 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const selfHubAi = hrSelfHubAi(
+    conversationReader?.hrSelfPayslipVarianceExplain
+      ? {
+          hrSelfPayslipVarianceExplain:
+            conversationReader.hrSelfPayslipVarianceExplain.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
   // The finance coworker's wording of a payment reminder (#2488): the same reader and model, a budget of its own. It reads no customer text (the model is told the
   // notice level, the language and the sender's name), so the org's switch for AI on its customers' messages does not apply.
   const reminderAi: ReminderAi = { reader: conversationReader?.reminderWords ? { reminderWords: conversationReader.reminderWords.bind(conversationReader) } : null, budget: suggestionBudget() };
@@ -1546,6 +1563,15 @@ export function createRpcHandler(
                   conversationReader.projectPortalFeedbackDigest.bind(conversationReader),
               }
             : {}),
+        }
+      : null,
+    suggestionBudget(),
+  );
+  const projectScheduleCoworker = projectScheduleAi(
+    conversationReader?.projectScheduleRiskAssist
+      ? {
+          projectScheduleRiskAssist:
+            conversationReader.projectScheduleRiskAssist.bind(conversationReader),
         }
       : null,
     suggestionBudget(),
@@ -2029,6 +2055,11 @@ export function createRpcHandler(
     readHub: (input) => runtime.query<HrContractConversionHubResult>('hr.contract.conversion_hub', input, { actor, orgId }),
     recordAudit: (input) => runtime.execute('hr.contract.conversion_ai_audit', input, { actor, orgId }),
     isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.contract.conversion_ai_status', {}, { actor, orgId })).aiStopped,
+  });
+  const hrSelfHubAiPorts = (orgId: string, actor: UserActor): HrSelfHubAiPorts => ({
+    readHub: (input) => runtime.query<HrSelfHubReadResult>('hr.self.hub.read', input, { actor, orgId }),
+    recordAudit: (input) => runtime.execute('hr.self.hub.ai_audit', input, { actor, orgId }),
+    readAiStatus: () => runtime.query<HrSelfHubAiStatusResult>('hr.self.hub.ai_status', {}, { actor, orgId }),
   });
   const hrQuery =
     (name: string) =>
@@ -2765,6 +2796,24 @@ export function createRpcHandler(
           get: os.hr.self.timesheet.get.handler(hrQuery('hr.self.timesheet.get')),
           confirm: os.hr.self.timesheet.confirm.handler(hrCommand('hr.self.timesheet.confirm')),
           dispute: os.hr.self.timesheet.dispute.handler(hrCommand('hr.self.timesheet.dispute')),
+        },
+        hub: {
+          read: os.hr.self.hub.read.handler(hrQuery('hr.self.hub.read')),
+          aiStatus: os.hr.self.hub.aiStatus.handler(hrQuery('hr.self.hub.ai_status')),
+          explainVariance: os.hr.self.hub.explainVariance.handler(({ context, input }) =>
+            inHr(context, (orgId, actor) =>
+              runHrSelfPayslipVarianceExplainWithLy(
+                selfHubAi,
+                hrSelfHubAiPorts(orgId, actor),
+                runtime,
+                orgId,
+                actor,
+                input,
+                aiMeter ? aiMeter(actor) : 'runtime',
+                aiPrice ? { price: aiPrice } : undefined,
+              ),
+            ),
+          ),
         },
       },
       timesheetPeriod: {
@@ -4382,6 +4431,16 @@ export function createRpcHandler(
           inMeetings(context, (orgId, actor) => runMeetingCatchUp({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: meetingBriefs, price: aiPrice }, orgId, actor, input.meetingId)),
         ),
       },
+      // "Tóm tắt cho nhóm chat" (#8896): `status` is the button (the code-built recap, which works with AI off, and whether the caller's own Vy may be asked), `write` has the caller's own Vy word the recap
+      // of the published decisions and action items (the shorter one on request), falling back to the code-built list; nothing is sent or stored (counts only).
+      chatRecap: {
+        status: os.meetings.chatRecap.status.handler(({ context, input }) =>
+          inMeetings(context, (orgId, actor) => chatRecapStatusOf({ runtime, price: aiPrice, model: summaryModel, meter: aiMeter ?? (() => null) }, orgId, actor, input.meetingId)),
+        ),
+        write: os.meetings.chatRecap.write.handler(({ context, input }) =>
+          inMeetings(context, (orgId, actor) => runMeetingChatRecap({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: meetingBriefs, price: aiPrice }, orgId, actor, input)),
+        ),
+      },
       // Draft minutes from typed notes for an unrecorded meeting (#5129, L32): recorder-only, zero transcript segments, returns cited proposal and stores counts only.
       notesMinutes: {
         status: os.meetings.notesMinutes.status.handler(({ context, input }) =>
@@ -4483,8 +4542,9 @@ export function createRpcHandler(
       // A member's own Google Calendar meetings (B1, #3165): the member's own rows, no model; see modules/meetings/src/agenda.ts.
       agenda: {
         list: os.meetings.agenda.list.handler(meetingsQuery('meetings.agenda.list')),
-        // The extension's "Sắp họp" card: the `agenda` token scope opens exactly this procedure (auth-extension.ts lists the route).
+        // The extension's "Sắp họp" card: the `agenda` token scope opens these two read-only procedures (auth-extension.ts lists both routes).
         next: os.meetings.agenda.next.handler(meetingsQuery('meetings.agenda.next')),
+        prep: os.meetings.agenda.prep.handler(meetingsQuery('meetings.agenda.prep')),
         suggest: os.meetings.agenda.suggest.handler(meetingsQuery('meetings.agenda.suggest')),
         setReadEvents: os.meetings.agenda.setReadEvents.handler(meetingsCommand('meetings.agenda.set_read_events')),
         link: os.meetings.agenda.link.handler(meetingsCommand('meetings.agenda.link')),
@@ -8600,6 +8660,17 @@ export function createRpcHandler(
         }),
       ),
     },
+    tt58: {
+      profileGet: os.tt58.profileGet.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.tt58.profile_get', input ?? {}, { actor, orgId })),
+      ),
+      profileSet: os.tt58.profileSet.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('finance.tt58.profile_set', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+    },
     bank: {
       preview: os.bank.preview.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.bank.preview', input, { actor, orgId })),
@@ -9033,6 +9104,65 @@ export function createRpcHandler(
         inEmail(context, (orgId, actor) => {
           const { idempotencyKey, ...rest } = input;
           return runtime.execute('email.signup_form.update', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      suggestSignupFormCopyWithAi: os.email.suggestSignupFormCopyWithAi.handler(({ context, input }) =>
+        inEmail(context, async (orgId, actor) => {
+          const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+          if (role !== 'owner' && role !== 'admin') {
+            throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới gợi ý nội dung biểu mẫu được');
+          }
+          const { topics } = await runtime.query<{ topics: Array<{ id: string; name: string; preferenceText: string; archivedAt: string | null }> }>(
+            'email.topic.list',
+            {},
+            { actor, orgId },
+          );
+          const topic = topics.find((tp) => tp.id === input.topicId && tp.archivedAt === null);
+          if (!topic) {
+            throw new DomainError('TOPIC_NOT_FOUND', 404, 'Chủ đề email không tồn tại hoặc đã lưu trữ');
+          }
+          const emailWriter = aiEnabled ? channels?.emailWriter : undefined;
+          if (!emailWriter?.suggestSignupFormCopy) {
+            throw new DomainError('AI_NOT_CONFIGURED', 503, 'Máy chủ chưa cấu hình AI (AI_BASE_URL, AI_MODEL)');
+          }
+          const ticket = emailDrafts.take(orgId, actor.userId);
+          if (!ticket.allowed) {
+            throw new DomainError(
+              'RATE_LIMITED',
+              429,
+              ticket.reason === 'busy'
+                ? 'Đang gợi ý nội dung biểu mẫu bằng AI, hãy đợi xong rồi thử lại'
+                : 'Đã gợi ý bằng AI nhiều lần trong phút này, hãy thử lại sau ít phút',
+              { retryAfterSeconds: ticket.retryAfterSeconds },
+            );
+          }
+          let result: Awaited<ReturnType<NonNullable<EmailWriter['suggestSignupFormCopy']>>>;
+          try {
+            result = await emailWriter.suggestSignupFormCopy({
+              topicName: topic.name,
+              preferenceText: topic.preferenceText,
+              goal: input.goal ?? null,
+              language: input.language,
+            });
+          } catch (error: unknown) {
+            refuseBudget(error);
+            console.error('[email-ai] signup form copy suggest failed', error instanceof Error ? error.name : typeof error);
+            throw new DomainError(
+              'AI_DRAFT_FAILED',
+              503,
+              `${COWORKERS.marketing} không gợi ý được nội dung biểu mẫu lúc này, hãy thử lại sau`,
+            );
+          } finally {
+            ticket.release();
+          }
+          if (result.kind !== 'draft') {
+            throw new DomainError(
+              'AI_DRAFT_EMPTY',
+              422,
+              `${COWORKERS.marketing} không gợi ý được tiêu đề phù hợp từ chủ đề này, hãy bổ sung mô tả ngắn`,
+            );
+          }
+          return result.draft;
         }),
       ),
       previewImport: os.email.previewImport.handler(({ context, input }) =>
@@ -9841,6 +9971,11 @@ export function createRpcHandler(
       ),
       get: os.projects.get.handler(projectsQuery('projects.project.get')),
       board: os.projects.board.handler(projectsQuery('projects.board')),
+      scheduleAssist: os.projects.scheduleAssist.handler(({ context, input }) =>
+        inProjects(context, (orgId, actor) =>
+          runProjectScheduleAssist({ runtime, ai: projectScheduleCoworker }, orgId, actor, input),
+        ),
+      ),
       weeklyStatus: os.projects.weeklyStatus.handler(({ context, input }) =>
         inProjects(context, async (orgId, actor) => {
           const source = await runtime.query<ProjectWeeklyStatusSource>('projects.weekly_status_source', { projectId: input.projectId }, { actor, orgId });

@@ -141,6 +141,10 @@ function createStubRuntime() {
         text = JSON.stringify({
           lines: [{ text: 'Nhom chot ke hoach ban hang va giu dung tien do da de ra.', cite: { kind: 'decision', index: 1 } }],
         });
+      } else if (feature === 'meetings.chat_recap') {
+        text = JSON.stringify({
+          lines: [{ text: 'Chot ke hoach ban hang va phan cong gui bao cao truoc thu Sau.', cite: { kind: 'decision', index: 1 } }],
+        });
       } else if (feature === 'meetings.notes_minutes') {
         text = JSON.stringify({
           summary: 'Nhom chot ke hoach ban hang quy 4.',
@@ -478,6 +482,20 @@ function createStubRuntime() {
             issueSummary: 'Khach de nghi tang do tuong phan tieu de phu tren dien thoai.',
             suggestedTaskTitle: 'Tang do tuong phan tieu de phu tren dien thoai',
             draftReply: 'Chao anh Tuan, nhom da ghi nhan gop y va se cap nhat ban sua som de anh kiem tra.',
+          },
+        ],
+      },
+      usage: zeroUsage,
+    }),
+    projectScheduleRiskAssist: async () => ({
+      output: {
+        summary: 'Du an co 1 cong viec qua han can dieu chinh han chot sang ngay lam viec tiep theo.',
+        suggestions: [
+          {
+            taskId: '01900000-0000-7000-8000-000000000941',
+            riskKind: 'overdue',
+            suggestedDue: '2026-12-16',
+            reason: 'Cong viec da qua han, de xuat doi sang ngay lam viec 2026-12-16 de kip moc Beta.',
           },
         ],
       },
@@ -1074,6 +1092,19 @@ function createStubRuntime() {
         ],
         nextActions: [
           'Lập hợp đồng không xác định thời hạn để người có thẩm quyền ký cho 1 hồ sơ quá hạn.',
+        ],
+      },
+      usage: zeroUsage,
+    }),
+    hrSelfPayslipVarianceExplain: async () => ({
+      output: {
+        summary:
+          'So sánh kỳ 2026-05 với 2026-04: thực lĩnh tăng 12.5% và thu nhập gộp tăng 14.2%.',
+        highlights: [
+          'Nguyên nhân chính gồm tiền làm thêm giờ và khoản thưởng; mức sẵn sàng hồ sơ đạt 82%.',
+        ],
+        nextActions: [
+          'Kiểm tra chi tiết phiếu lương kỳ 2026-05 và tự xác nhận 1 phiếu lương đang chờ.',
         ],
       },
       usage: zeroUsage,

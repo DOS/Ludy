@@ -392,7 +392,7 @@ function isCleanWhy(rawWhy: unknown, sourceLines: readonly string[], longRawToGr
     if (error instanceof FollowupNoteError) return null;
     throw error;
   }
-  if (hasShownContact(normalizedForChecks) || hasBareLink(normalizedForChecks)) return null;
+  if (hasShownContact(normalizedForChecks, joinedSource) || hasBareLink(normalizedForChecks)) return null;
   if (hasAutonomousActionDirective(why) || statesDoneAction(why)) return null;
   if (!quotesGrounded(why, sourceLines)) return null;
   if (!numberWordsGrounded(why, joinedSource)) return null;

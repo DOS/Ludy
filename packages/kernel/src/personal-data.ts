@@ -1867,6 +1867,11 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'not_personal',
     reason: 'Integer count of snapshotted campaign recipients; contains no personal data',
   },
+  'ludy_email.signup_form.collect_phone': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Boolean form configuration flag controlling whether a hosted or embedded signup form shows an optional phone input (#8946); contains no personal data',
+  },
 } as const satisfies Record<string, PersonalDataColumn>;
 
 export type PersonalDataColumnKey = keyof typeof PERSONAL_DATA_COLUMNS;

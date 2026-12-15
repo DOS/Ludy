@@ -59,6 +59,8 @@ const REACHABLE = [
   'projects.project.extension_link_targets:meetings',
   // Write-only live quick notes and timestamp bookmarks during recording (#8827, ADR-0047 point 10; pre-registered by #8829).
   'meetings.notes.append:meetings',
+  // Read-only, sensitive-audited pre-meeting prep card (#8914, ADR-0047 point 10; pre-registered by #8922): up to 3 published prior decisions and 3 open actions per upcoming event in the calling member's 30-minute window.
+  'meetings.agenda.prep:agenda',
   'notes.note.clip:notes',
   'notes.todo.quick_capture:notes',
   'notes.extension.exchanged:notes',
@@ -69,14 +71,7 @@ const REACHABLE = [
 
 // Commands or queries an open PR adds. CI runs the base branch's copy of this suite on a PR, so a new entry is listed
 // here first in a PR of its own; the PR that adds the command or query moves it into REACHABLE and empties this list.
-const PENDING_REACHABLE: readonly string[] = [
-  // Step 0 of 2 (#8914, ADR-0047 point 10): read-only, sensitive-audited pre-meeting prep summary (`agenda` scope) for
-  // the calling member's own active upcoming `calendar_agenda` rows (at most 5), returning at most 3 published prior
-  // decision titles and 3 open action item titles + due dates from the linked series' previous readable non-expired
-  // (`text_retention_date`) meeting under caller RLS, contact-scanned to strip phone/email/URL PII, never returning
-  // transcript text, private notes, or invitee emails. Step 1 moves it into REACHABLE and empties PENDING_REACHABLE.
-  'meetings.agenda.prep:agenda',
-];
+const PENDING_REACHABLE: readonly string[] = [];
 
 const CREATE = { title: 'Họp tuần', consentMethod: 'told_at_start' as const, visibility: 'attendees' as const, language: 'vi' as const, keepVideo: false };
 
@@ -934,5 +929,345 @@ suite('the extension token past the HTTP edge: scope, standing and meetings (#25
     );
     expect(endedErr.status).toBe(409);
     expect(endedErr.code).toBe('MEETING_CAPTURE_ENDED');
+  });
+
+  it('scopes meetings.agenda.prep strictly to agenda tokens, active 30-min window, published non-expired series items, contact scrubbing, caller RLS, and sensitive audit (#8914)', async () => {
+    expect(matchExtensionRoute('POST', '/api/rpc/meetings/agenda/prep')).toMatchObject({ scope: 'agenda', write: false });
+    expect(matchExtensionRoute('GET', '/api/rpc/meetings/agenda/prep')).toBeNull();
+
+    // Clean any calendar connections left by prior tests in orgA/orgB for deterministic assertions.
+    await admin((c) => c.query('DELETE FROM ludy_kernel.calendar_connection WHERE org_id = ANY($1::uuid[])', [[orgA, orgB]]));
+
+    const extAgendaToken = randomUUID();
+    const desktopAgendaToken = randomUUID();
+    const ownerAgendaToken = randomUUID();
+    const otherAgendaToken = randomUUID();
+    const foreignAgendaToken = randomUUID();
+    const meetingsOnlyToken = randomUUID();
+    const notesOnlyToken = randomUUID();
+    const notificationsOnlyToken = randomUUID();
+    const emptyScopeDesktopToken = randomUUID();
+    const revokedAgendaToken = randomUUID();
+    const expiredAgendaToken = randomUUID();
+
+    await insertToken(orgA, users.member, extAgendaToken, '', ['agenda'], 'extension');
+    await insertToken(orgA, users.member, desktopAgendaToken, '', ['agenda'], 'desktop');
+    await insertToken(orgA, users.ownerA, ownerAgendaToken, '', ['agenda'], 'extension');
+    await insertToken(orgA, users.other, otherAgendaToken, '', ['agenda'], 'extension');
+    await insertToken(orgB, users.memberB, foreignAgendaToken, '', ['agenda'], 'extension');
+    await insertToken(orgA, users.member, meetingsOnlyToken, '', ['meetings'], 'extension');
+    await insertToken(orgA, users.member, notesOnlyToken, '', ['notes'], 'extension');
+    await insertToken(orgA, users.member, notificationsOnlyToken, '', ['notifications'], 'desktop');
+    await insertToken(orgA, users.member, emptyScopeDesktopToken, '', [], 'desktop');
+    await insertToken(orgA, users.member, revokedAgendaToken, '', ['agenda'], 'extension');
+    await admin((c) => c.query('UPDATE ludy_kernel.extension_token SET revoked_at = now() WHERE id = $1', [revokedAgendaToken]));
+    await insertToken(orgA, users.member, expiredAgendaToken, "- interval '40 days'", ['agenda'], 'extension');
+
+    const memberConnId = randomUUID();
+    const ownerConnId = randomUUID();
+    const otherOffConnId = randomUUID();
+    const seriesPublished = randomUUID();
+    const seriesDraftOnly = randomUUID();
+    const seriesExpired = randomUUID();
+    const seriesScrubbedEmpty = randomUUID();
+
+    const prevPublishedId = randomUUID();
+    const prevDraftOnlyId = randomUUID();
+    const prevExpiredId = randomUUID();
+    const prevScrubbedEmptyId = randomUUID();
+
+    const agendaInWindowId = randomUUID();
+    const agendaDraftOnlyId = randomUUID();
+    const agendaExpiredId = randomUUID();
+    const agendaScrubbedEmptyId = randomUUID();
+    const agendaTooFarId = randomUUID();
+    const agendaEndedId = randomUUID();
+    const ownerAgendaId = randomUUID();
+    const otherOffAgendaId = randomUUID();
+
+    // Create 3 real tasks for linked-task status filtering (open in_progress, done, cancelled).
+    const openTaskId = (await runtime.execute<{ taskId: string }>('kernel.task.create', { title: 'Open linked task', assigneePositionId: null }, { actor: browser(users.member), orgId: orgA })).taskId;
+    const doneTaskId = (await runtime.execute<{ taskId: string }>('kernel.task.create', { title: 'Done linked task', assigneePositionId: null }, { actor: browser(users.member), orgId: orgA })).taskId;
+    const cancelledTaskId = (await runtime.execute<{ taskId: string }>('kernel.task.create', { title: 'Cancelled linked task', assigneePositionId: null }, { actor: browser(users.member), orgId: orgA })).taskId;
+
+    await admin(async (c) => {
+      await c.query(`UPDATE ludy_kernel.task SET status = 'in_progress', due = '2026-12-22T05:00:00Z'::timestamptz WHERE org_id = $1 AND id = $2`, [orgA, openTaskId]);
+      await c.query(`UPDATE ludy_kernel.task SET status = 'done' WHERE org_id = $1 AND id = $2`, [orgA, doneTaskId]);
+      await c.query(`UPDATE ludy_kernel.task SET status = 'cancelled' WHERE org_id = $1 AND id = $2`, [orgA, cancelledTaskId]);
+
+      // Active readable calendar for member & ownerA; read_events = false for other.
+      await c.query(
+        `INSERT INTO ludy_kernel.calendar_connection (org_id, id, user_id, provider, external_account, display_name, scopes, status, read_events)
+         VALUES
+           ($1, $2, $3, 'google', 'member-prep@test', 'Member Cal', ARRAY['https://www.googleapis.com/auth/calendar.events.readonly'], 'active', true),
+           ($1, $4, $5, 'google', 'owner-prep@test', 'Owner Cal', ARRAY['https://www.googleapis.com/auth/calendar.events.readonly'], 'active', true),
+           ($1, $6, $7, 'google', 'other-prep@test', 'Other Cal', ARRAY['https://www.googleapis.com/auth/calendar.events.readonly'], 'active', false)`,
+        [orgA, memberConnId, users.member, ownerConnId, users.ownerA, otherOffConnId, users.other],
+      );
+
+      // Previous meetings in series: attendees-only by member (so ownerA cannot read under caller RLS).
+      await c.query(
+        `INSERT INTO ludy_meetings.meeting (
+           org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status,
+           consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date, series_id
+         )
+         VALUES
+           ($1, $2, $10, 'vi', now() - interval '7 days', now() - interval '7 days' + interval '45 minutes', 2700, $3, 'attendees', 'completed',
+            'told_at_start', $3, now(), '2026-11-v1', current_date + 20, current_date + 30, $4),
+           ($1, $5, 'Họp chỉ có nháp', 'vi', now() - interval '5 days', now() - interval '5 days' + interval '30 minutes', 1800, $3, 'attendees', 'completed',
+            'told_at_start', $3, now(), '2026-11-v1', current_date + 20, current_date + 30, $6),
+           ($1, $7, 'Họp hết hạn chữ', 'vi', now() - interval '6 days', now() - interval '6 days' + interval '30 minutes', 1800, $3, 'attendees', 'completed',
+            'told_at_start', $3, now(), '2026-11-v1', current_date + 20, (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, $8),
+           ($1, $9, 'Họp toàn liên hệ', 'vi', now() - interval '4 days', now() - interval '4 days' + interval '30 minutes', 1800, $3, 'attendees', 'completed',
+            'told_at_start', $3, now(), '2026-11-v1', current_date + 20, current_date + 30, $11)`,
+        [
+          orgA,
+          prevPublishedId,
+          users.member,
+          seriesPublished,
+          prevDraftOnlyId,
+          seriesDraftOnly,
+          prevExpiredId,
+          seriesExpired,
+          prevScrubbedEmptyId,
+          'Họp giao ban \u200B\u202E an@example.com +84 912-345-678 https://meet.google.com/secret-room',
+          seriesScrubbedEmpty,
+        ],
+      );
+
+      // Published + draft meeting_result rows.
+      await c.query(
+        `INSERT INTO ludy_meetings.meeting_result (org_id, meeting_id, summary, decisions, feature, stage, tainted)
+         VALUES
+           ($1, $2, 'SECRET_SUMMARY_NEVER_LEAK', $3::jsonb, 'manual', 'published', false),
+           ($1, $2, 'SECRET_DRAFT_SUMMARY', '["SECRET_DRAFT_DECISION_NEVER_LEAK"]'::jsonb, 'manual', 'draft', true),
+           ($1, $4, 'DRAFT_ONLY_SUMMARY', '["DRAFT_ONLY_DECISION_NEVER_LEAK"]'::jsonb, 'manual', 'draft', false),
+           ($1, $5, 'EXPIRED_SUMMARY', '["EXPIRED_DECISION_NEVER_LEAK"]'::jsonb, 'manual', 'published', false),
+           ($1, $6, 'EMPTY_AFTER_SCRUB_SUMMARY', '["only-email@example.com", "+84 909 123 456"]'::jsonb, 'manual', 'published', false)`,
+        [
+          orgA,
+          prevPublishedId,
+          JSON.stringify([
+            'Chốt giá trước 2026-12-20 liên hệ boss@example.com hoặc (028) 3812-3456 xem acme.vn/quote \u200D',
+            'Ký hợp đồng mới với đối tác miền Nam',
+            'Mở thêm kho hàng quận 7',
+            'Quyết định thứ tư vượt giới hạn ba mục',
+          ]),
+          prevDraftOnlyId,
+          prevExpiredId,
+          prevScrubbedEmptyId,
+        ],
+      );
+
+      // Published + draft action_item rows (including done/cancelled linked tasks and contact PII).
+      await c.query(
+        `INSERT INTO ludy_meetings.action_item (org_id, meeting_id, title, who_drafted, when_drafted, when_parsed, transcript_seconds, stage, status, flags, tainted, task_id)
+         VALUES
+           ($1, $2, 'Gọi khách 0912.345.678 hoặc mail lead@example.com tại www.vendor.vn trước 2026-12-20', 'SECRET_WHO_NEVER_LEAK', 'SECRET_WHEN_NEVER_LEAK', '2026-12-20'::date, 10, 'published', 'suggested', '["contact_in_title"]'::jsonb, false, NULL),
+           ($1, $2, 'DONE_TASK_EXCLUDED', 'An', 'hôm nay', NULL, 20, 'published', 'accepted', '[]'::jsonb, false, $3),
+           ($1, $2, 'CANCELLED_TASK_EXCLUDED', 'An', 'hôm nay', NULL, 30, 'published', 'accepted', '[]'::jsonb, false, $4),
+           ($1, $2, 'Hoàn thiện báo giá quý 4', 'An', 'tuần này', NULL, 40, 'published', 'accepted', '[]'::jsonb, false, $5),
+           ($1, $2, 'Kiểm tra tiến độ giao hàng', 'Bình', 'thứ sáu', '2026-12-25'::date, 50, 'published', 'suggested', '[]'::jsonb, false, NULL),
+           ($1, $2, 'Việc thứ tư vượt giới hạn ba mục', 'Chi', 'thứ bảy', NULL, 60, 'published', 'suggested', '[]'::jsonb, false, NULL),
+           ($1, $2, 'SECRET_DRAFT_ACTION_NEVER_LEAK', 'An', 'mai', NULL, 70, 'draft', 'suggested', '[]'::jsonb, true, NULL),
+           ($1, $6, 'DRAFT_ONLY_ACTION_NEVER_LEAK', 'An', 'mai', NULL, 10, 'draft', 'suggested', '[]'::jsonb, false, NULL),
+           ($1, $7, 'EXPIRED_ACTION_NEVER_LEAK', 'An', 'mai', NULL, 10, 'published', 'suggested', '[]'::jsonb, false, NULL)`,
+        [orgA, prevPublishedId, doneTaskId, cancelledTaskId, openTaskId, prevDraftOnlyId, prevExpiredId],
+      );
+
+      // Private notes and transcript segments on prevPublishedId must never leak.
+      await c.query(
+        `INSERT INTO ludy_meetings.meeting_note (org_id, meeting_id, body)
+         VALUES ($1, $2, 'SECRET_PRIVATE_NOTE_NEVER_LEAK')`,
+        [orgA, prevPublishedId],
+      );
+      await c.query(
+        `INSERT INTO ludy_meetings.transcript_segment (org_id, meeting_id, start_seconds, end_seconds, speaker_label, text, stage)
+         VALUES ($1, $2, 0, 5, 'Người nói 1', 'SECRET_TRANSCRIPT_NEVER_LEAK', 'published')`,
+        [orgA, prevPublishedId],
+      );
+
+      // Upcoming and out-of-window calendar_agenda rows (20-26 min ahead so starts_at - 15m > now() and prior tests' recordings at now() do not hide them).
+      await c.query(
+        `INSERT INTO ludy_meetings.calendar_agenda (org_id, id, connection_id, user_id, external_id, title, starts_at, ends_at, time_zone, join_url, invitee_count, series_id)
+         VALUES
+           ($1, $2, $3, $4, 'ev-pub', 'Họp tuần này', now() + interval '20 minutes', now() + interval '50 minutes', 'Asia/Ho_Chi_Minh', 'https://meet.google.com/abc-defg-hij?pwd=SECRET_JOIN', 3, $5),
+           ($1, $6, $3, $4, 'ev-draft', 'Họp nháp', now() + interval '22 minutes', now() + interval '52 minutes', 'Asia/Ho_Chi_Minh', NULL, 2, $7),
+           ($1, $8, $3, $4, 'ev-exp', 'Họp hết hạn', now() + interval '24 minutes', now() + interval '54 minutes', 'Asia/Ho_Chi_Minh', NULL, 2, $9),
+           ($1, $10, $3, $4, 'ev-empty', 'Họp trống sau lọc', now() + interval '26 minutes', now() + interval '56 minutes', 'Asia/Ho_Chi_Minh', NULL, 2, $11),
+           ($1, $12, $3, $4, 'ev-far', 'Họp quá xa', now() + interval '45 minutes', now() + interval '75 minutes', 'Asia/Ho_Chi_Minh', NULL, 2, $5),
+           ($1, $13, $3, $4, 'ev-ended', 'Họp đã qua', now() - interval '60 minutes', now() - interval '10 minutes', 'Asia/Ho_Chi_Minh', NULL, 2, $5),
+           ($1, $14, $15, $16, 'ev-owner', 'Họp owner không có quyền đọc', now() + interval '20 minutes', now() + interval '50 minutes', 'Asia/Ho_Chi_Minh', NULL, 2, $5),
+           ($1, $17, $18, $19, 'ev-other-off', 'Họp tắt đọc lịch', now() + interval '20 minutes', now() + interval '50 minutes', 'Asia/Ho_Chi_Minh', NULL, 2, $5)`,
+        [
+          orgA,
+          agendaInWindowId,
+          memberConnId,
+          users.member,
+          seriesPublished,
+          agendaDraftOnlyId,
+          seriesDraftOnly,
+          agendaExpiredId,
+          seriesExpired,
+          agendaScrubbedEmptyId,
+          seriesScrubbedEmpty,
+          agendaTooFarId,
+          agendaEndedId,
+          ownerAgendaId,
+          ownerConnId,
+          users.ownerA,
+          otherOffAgendaId,
+          otherOffConnId,
+          users.other,
+        ],
+      );
+    });
+
+    // 1. Both extension and desktop agenda-scoped tokens receive scrubbed, capped published prep items.
+    for (const [tokenId, client] of [
+      [extAgendaToken, 'extension'],
+      [desktopAgendaToken, 'desktop'],
+    ] as const) {
+      const actor = ext(users.member, tokenId, ['agenda'], client);
+      const prep = await runtime.query<{
+        enabled: boolean;
+        items: Array<{
+          agendaId: string;
+          previousMeetingId: string;
+          previousMeetingTitle: string;
+          previousMeetingDate: string;
+          decisions: string[];
+          openActions: Array<{ title: string; dueDate: string | null }>;
+        }>;
+      }>('meetings.agenda.prep', {}, { actor, orgId: orgA });
+
+      expect(prep.enabled).toBe(true);
+      expect(prep.items).toHaveLength(1);
+      const item = prep.items[0]!;
+      expect(Object.keys(item).sort()).toEqual([
+        'agendaId',
+        'decisions',
+        'openActions',
+        'previousMeetingDate',
+        'previousMeetingId',
+        'previousMeetingTitle',
+      ]);
+      expect(item.agendaId).toBe(agendaInWindowId);
+      expect(item.previousMeetingId).toBe(prevPublishedId);
+      expect(item.previousMeetingTitle).toBe('Họp giao ban');
+      expect(item.decisions).toHaveLength(3);
+      expect(item.decisions[0]).toContain('2026-12-20');
+      expect(item.openActions).toHaveLength(3);
+      for (const action of item.openActions) {
+        expect(Object.keys(action).sort()).toEqual(['dueDate', 'title']);
+      }
+      expect(item.openActions[0]?.title).toContain('2026-12-20');
+      expect(item.openActions[0]?.dueDate).toBe('2026-12-20');
+      expect(item.openActions[1]).toEqual({ title: 'Hoàn thiện báo giá quý 4', dueDate: '2026-12-22' });
+      expect(item.openActions[2]).toEqual({ title: 'Kiểm tra tiến độ giao hàng', dueDate: '2026-12-25' });
+
+      const serialized = JSON.stringify(prep);
+      for (const forbidden of [
+        'SECRET_SUMMARY_NEVER_LEAK',
+        'SECRET_DRAFT_DECISION_NEVER_LEAK',
+        'DRAFT_ONLY_DECISION_NEVER_LEAK',
+        'EXPIRED_DECISION_NEVER_LEAK',
+        'SECRET_DRAFT_ACTION_NEVER_LEAK',
+        'DRAFT_ONLY_ACTION_NEVER_LEAK',
+        'EXPIRED_ACTION_NEVER_LEAK',
+        'SECRET_PRIVATE_NOTE_NEVER_LEAK',
+        'SECRET_TRANSCRIPT_NEVER_LEAK',
+        'SECRET_JOIN',
+        'SECRET_WHO_NEVER_LEAK',
+        'SECRET_WHEN_NEVER_LEAK',
+        'DONE_TASK_EXCLUDED',
+        'CANCELLED_TASK_EXCLUDED',
+        'an@example.com',
+        'boss@example.com',
+        'lead@example.com',
+        '0912',
+        '912-345-678',
+        '3812-3456',
+        'meet.google.com',
+        'vendor.vn',
+        'acme.vn',
+        '\u200B',
+        '\u200D',
+        '\u202E',
+        'Quyết định thứ tư',
+        'Việc thứ tư',
+        agendaTooFarId,
+        agendaEndedId,
+        agendaDraftOnlyId,
+        agendaExpiredId,
+        agendaScrubbedEmptyId,
+      ]) {
+        expect(serialized, `must not leak ${forbidden}`).not.toContain(forbidden);
+      }
+
+      // meetings.agenda.next returns id for clean pairing with agendaId.
+      const next = await runtime.query<{ enabled: boolean; events: Array<{ id?: string }> }>('meetings.agenda.next', {}, { actor, orgId: orgA });
+      expect(next.events.some((e) => e.id === agendaInWindowId)).toBe(true);
+    }
+
+    // 2. Sensitive audit rows stamped with extensionToken and ZERO meeting text.
+    const prepAudits = await admin(async (c) =>
+      (await c.query<{ detail: Record<string, unknown> }>(
+        "SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'meetings.agenda.prep' AND outcome = 'ok'",
+        [orgA],
+      )).rows,
+    );
+    expect(prepAudits.length).toBeGreaterThanOrEqual(2);
+    expect(prepAudits.some((r) => r.detail.extensionToken === extAgendaToken)).toBe(true);
+    expect(prepAudits.some((r) => r.detail.extensionToken === desktopAgendaToken)).toBe(true);
+    const auditRaw = JSON.stringify(prepAudits);
+    expect(auditRaw).not.toContain('Họp giao ban');
+    expect(auditRaw).not.toContain('Hoàn thiện báo giá');
+    expect(auditRaw).not.toContain('miền Nam');
+
+    // 3. Non-reader ownerA (caller RLS on attendees-only meeting), read_events = false (other), and cross-org (memberB) receive zero items.
+    const ownerPrep = await runtime.query<{ enabled: boolean; items: unknown[] }>('meetings.agenda.prep', {}, { actor: ext(users.ownerA, ownerAgendaToken, ['agenda'], 'extension'), orgId: orgA });
+    expect(ownerPrep).toEqual({ enabled: true, items: [] });
+
+    const otherPrep = await runtime.query<{ enabled: boolean; items: unknown[] }>('meetings.agenda.prep', {}, { actor: ext(users.other, otherAgendaToken, ['agenda'], 'extension'), orgId: orgA });
+    expect(otherPrep).toEqual({ enabled: false, items: [] });
+
+    const foreignOwnOrgPrep = await runtime.query<{ enabled: boolean; items: unknown[] }>('meetings.agenda.prep', {}, { actor: ext(users.memberB, foreignAgendaToken, ['agenda'], 'extension'), orgId: orgB });
+    expect(foreignOwnOrgPrep).toEqual({ enabled: false, items: [] });
+
+    const crossOrgErr = await refusal(
+      runtime.query('meetings.agenda.prep', {}, { actor: ext(users.memberB, foreignAgendaToken, ['agenda'], 'extension'), orgId: orgA }),
+    );
+    expect(crossOrgErr.status).toBe(401);
+    expect(crossOrgErr.code).toBe('EXTENSION_TOKEN_INVALID');
+
+    // 4. Strict zero-input schema refuses arbitrary agendaId probing.
+    const probeErr = await refusal(
+      runtime.query('meetings.agenda.prep', { agendaId: agendaInWindowId }, { actor: ext(users.member, extAgendaToken, ['agenda'], 'extension'), orgId: orgA }),
+    );
+    expect(probeErr.code).toBe('VALIDATION');
+
+    // 5. Wrong-scope tokens, viewer, revoked, and expired tokens are refused cleanly.
+    for (const actor of [
+      ext(users.member, meetingsOnlyToken, ['meetings'], 'extension'),
+      ext(users.member, notesOnlyToken, ['notes'], 'extension'),
+      ext(users.member, notificationsOnlyToken, ['notifications'], 'desktop'),
+      ext(users.member, emptyScopeDesktopToken, [], 'desktop'),
+    ]) {
+      const err = await refusal(runtime.query('meetings.agenda.prep', {}, { actor, orgId: orgA }));
+      expect(err.status).toBe(403);
+      expect(err.code).toBe('FORBIDDEN');
+      expect(err.details?.rule).toBe('extension_scope');
+    }
+
+    const viewerErr = await refusal(runtime.query('meetings.agenda.prep', {}, { actor: browser(users.viewer), orgId: orgA }));
+    expect(viewerErr.status).toBe(403);
+    expect(viewerErr.code).toBe('FORBIDDEN');
+
+    for (const badToken of [revokedAgendaToken, expiredAgendaToken]) {
+      const err = await refusal(runtime.query('meetings.agenda.prep', {}, { actor: ext(users.member, badToken, ['agenda'], 'extension'), orgId: orgA }));
+      expect(err.status).toBe(401);
+      expect(err.code).toBe('EXTENSION_TOKEN_INVALID');
+    }
   });
 });

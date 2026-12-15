@@ -333,6 +333,110 @@ export const zEmailSubscriptionChangeCall = z.strictObject({
 });
 export type EmailSubscriptionChangeCall = z.infer<typeof zEmailSubscriptionChangeCall>;
 
+export const EMAIL_SIGNUP_ACCENT_PRESETS = ['brand', 'neutral', 'emerald', 'amber'] as const;
+export type EmailSignupAccentPreset = (typeof EMAIL_SIGNUP_ACCENT_PRESETS)[number];
+export const zEmailSignupAccentPreset = z.enum(EMAIL_SIGNUP_ACCENT_PRESETS);
+
+export const EMAIL_SIGNUP_EMBED_ORIGINS_MAX = 10;
+export const EMAIL_SIGNUP_BUTTON_LABEL_MAX = 80;
+export const EMAIL_SIGNUP_REDIRECT_URL_MAX = 500;
+export const EMAIL_SIGNUP_EMBED_ORIGIN_RE =
+  /^https:\/\/([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?::[0-9]{1,5})?$/;
+const EMAIL_SIGNUP_HOST_RE = /^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
+/** Validates and normalizes an HTTPS-only embed origin (no wildcards, no paths, no queries, no credentials). */
+export function normalizeEmailEmbedOrigin(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 255 || /[\s\p{Cc}*?#]/u.test(trimmed)) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'https:' || parsed.username !== '' || parsed.password !== '') return null;
+  if (parsed.pathname !== '/' || parsed.search !== '' || parsed.hash !== '') return null;
+  const origin = parsed.origin.toLowerCase();
+  if (origin !== trimmed.toLowerCase()) return null;
+  if (!EMAIL_SIGNUP_EMBED_ORIGIN_RE.test(origin)) return null;
+  if (parsed.port !== '') {
+    if (parsed.port.startsWith('0')) return null;
+    const port = Number(parsed.port);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+  }
+  return origin;
+}
+
+/** Validates and normalizes an HTTPS-only post-submit redirect URL (no javascript:/data:/http:, no credentials, no whitespace/control chars). */
+export function normalizeEmailSignupRedirectUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > EMAIL_SIGNUP_REDIRECT_URL_MAX || /[\s\p{Cc}]/u.test(trimmed)) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'https:' || parsed.username !== '' || parsed.password !== '') return null;
+  if (!EMAIL_SIGNUP_HOST_RE.test(parsed.hostname.toLowerCase())) return null;
+  if (parsed.port !== '') {
+    if (parsed.port.startsWith('0')) return null;
+    const port = Number(parsed.port);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+  }
+  const normalized = parsed.toString();
+  if (normalized.length > EMAIL_SIGNUP_REDIRECT_URL_MAX) return null;
+  return normalized;
+}
+
+function escapeEmbedHtmlAttr(raw: string): string {
+  return raw
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+}
+
+/** Builds a clean, HTML-escaped <iframe> embed snippet pointing at the origin-locked ?embed=1 endpoint. */
+export function buildEmailEmbedIframeSnippet(opts: {
+  src: string;
+  title: string;
+}): string {
+  const safeTitle = escapeEmbedHtmlAttr(opts.title.trim() || 'Email signup form');
+  return `<iframe src="${escapeEmbedHtmlAttr(opts.src)}" title="${safeTitle}" loading="lazy" referrerpolicy="no-referrer" style="width:100%;border:0;min-height:420px;"></iframe>`;
+}
+
+export const zEmailSignupEmbedOrigin = z
+  .string()
+  .trim()
+  .transform((value, ctx) => {
+    const normalized = normalizeEmailEmbedOrigin(value);
+    if (!normalized) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Allowed embed origin must be an exact https://<host>[:port] origin without wildcards or path',
+      });
+      return z.NEVER;
+    }
+    return normalized;
+  });
+
+export const zEmailSignupRedirectUrl = z
+  .string()
+  .trim()
+  .transform((value, ctx) => {
+    const normalized = normalizeEmailSignupRedirectUrl(value);
+    if (!normalized) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Redirect URL must be a valid https:// URL (max 500 characters)',
+      });
+      return z.NEVER;
+    }
+    return normalized;
+  });
+
 export const zEmailSignupForm = z.strictObject({
   id: zId,
   slug: z.string(),
@@ -344,6 +448,13 @@ export const zEmailSignupForm = z.strictObject({
   consentTextVersion: z.string(),
   doubleOptIn: z.boolean(),
   enabled: z.boolean(),
+  embedEnabled: z.boolean(),
+  embedAllowedOrigins: z.array(z.string()),
+  buttonLabel: z.string().nullable(),
+  accentPreset: zEmailSignupAccentPreset,
+  collectPhone: z.boolean(),
+  collectCompany: z.boolean(),
+  redirectUrl: z.string().nullable(),
   createdAt: z.iso.datetime({ offset: true }),
   updatedAt: z.iso.datetime({ offset: true }),
 });
@@ -359,6 +470,13 @@ export const zEmailSignupFormCreateCall = z.strictObject({
   consentTextVersion: z.string().trim().regex(EMAIL_CONSENT_VERSION_PATTERN).optional(),
   doubleOptIn: z.boolean().optional(),
   enabled: z.boolean().optional(),
+  embedEnabled: z.boolean().optional(),
+  embedAllowedOrigins: z.array(zEmailSignupEmbedOrigin).max(EMAIL_SIGNUP_EMBED_ORIGINS_MAX).optional(),
+  buttonLabel: z.string().trim().min(1).max(EMAIL_SIGNUP_BUTTON_LABEL_MAX).nullable().optional(),
+  accentPreset: zEmailSignupAccentPreset.optional(),
+  collectPhone: z.boolean().optional(),
+  collectCompany: z.boolean().optional(),
+  redirectUrl: zEmailSignupRedirectUrl.nullable().optional(),
   idempotencyKey: zId,
 });
 export type EmailSignupFormCreateCall = z.infer<typeof zEmailSignupFormCreateCall>;
@@ -372,9 +490,31 @@ export const zEmailSignupFormUpdateCall = z.strictObject({
   consentTextVersion: z.string().trim().regex(EMAIL_CONSENT_VERSION_PATTERN).optional(),
   doubleOptIn: z.boolean().optional(),
   enabled: z.boolean().optional(),
+  embedEnabled: z.boolean().optional(),
+  embedAllowedOrigins: z.array(zEmailSignupEmbedOrigin).max(EMAIL_SIGNUP_EMBED_ORIGINS_MAX).optional(),
+  buttonLabel: z.string().trim().min(1).max(EMAIL_SIGNUP_BUTTON_LABEL_MAX).nullable().optional(),
+  accentPreset: zEmailSignupAccentPreset.optional(),
+  collectPhone: z.boolean().optional(),
+  collectCompany: z.boolean().optional(),
+  redirectUrl: zEmailSignupRedirectUrl.nullable().optional(),
   idempotencyKey: zId,
 });
 export type EmailSignupFormUpdateCall = z.infer<typeof zEmailSignupFormUpdateCall>;
+
+export const zEmailSignupFormAiSuggestCall = z.strictObject({
+  topicId: zId,
+  goal: z.string().trim().max(400).optional(),
+  language: z.enum(EMAIL_TEMPLATE_LOCALES).default('vi'),
+});
+export type EmailSignupFormAiSuggestCall = z.infer<typeof zEmailSignupFormAiSuggestCall>;
+
+export const zEmailSignupFormAiSuggestResult = z.strictObject({
+  title: z.string(),
+  description: z.string(),
+  buttonLabel: z.string(),
+  tainted: z.literal(true),
+});
+export type EmailSignupFormAiSuggestResult = z.infer<typeof zEmailSignupFormAiSuggestResult>;
 
 export const zEmailImportRowInput = z.strictObject({
   email: z.string().max(320),

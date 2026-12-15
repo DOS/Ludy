@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Vietnamese copy of the Ludy eSign page (/esign). esign-en.ts mirrors this shape.
-// Company names, amounts and document numbers are example data.
+// Vietnamese Ludy eSign copy (/esign); esign-en.ts mirrors shape. Example data.
 import type { EsignComparisonCopy } from '../components/apps/esign-comparison';
 import type { AppPageCopy } from './app-page';
 import { N } from './roster';
@@ -10,7 +9,7 @@ export const esignVi = {
   meta: {
     title: 'Ludy eSign: ký hợp đồng qua Zalo & QR, thu cọc VietQR tự động',
     description:
-      'Ký PDF và Word (.docx) trên điện thoại qua Zalo hoặc QR tại quầy, thu cọc VietQR 36 ngân hàng, rà điều khoản AI và xuất ZIP kiểm toán.',
+      'Ký PDF/Word qua Zalo hoặc QR, Studio 3 cột kéo thả, thu cọc VietQR 36 ngân hàng, rà điều khoản AI & xuất ZIP.',
   },
   ogTitle: 'Ký hợp đồng qua Zalo & QR. Nhận cọc ngay.',
   crumbLabel: 'Đường dẫn',
@@ -19,7 +18,7 @@ export const esignVi = {
     lead: `Gửi PDF hoặc Word, ký mượt trên điện thoại và thu cọc VietQR 36 ngân hàng. ${N.gm} rà rủi ro, bạn duyệt gửi.`,
     primary: 'Dùng thử miễn phí',
     secondary: 'Tự host miễn phí',
-    note: 'Dùng ngay trên Ludy Cloud hoặc tự host AGPL-3.0 miễn phí.',
+    note: 'Dùng Ludy Cloud hoặc tự host AGPL-3.0 miễn phí.',
   },
   how: {
     title: 'Bốn bước đến hợp đồng niêm phong',
@@ -98,11 +97,11 @@ export const esignVi = {
     items: [
       {
         title: 'Chữ ký số công cộng VNPT, Viettel, MISA (PAdES-LTV)',
-        body: 'Thử nghiệm PAdES-LTV ngoại tuyến đã sẵn sàng; kết nối CA trực tiếp chờ tài khoản đối tác.',
+        body: 'Thử PAdES-LTV ngoại tuyến sẵn sàng; CA trực tiếp chờ đối tác.',
       },
       {
         title: 'Hợp đồng lao động điện tử (NĐ 337/2025) & VNeID',
-        body: 'Hồ sơ nhân sự đã khoá quyền xem; kết nối Bộ Nội vụ và VNeID mở sau thẩm định pháp lý.',
+        body: 'Hồ sơ nhân sự đã khoá quyền; kết nối Bộ Nội vụ & VNeID chờ pháp lý.',
       },
     ],
   },
@@ -124,11 +123,11 @@ export const esignVi = {
   },
   audience: {
     title: 'Ludy eSign dành cho ai',
-    lead: 'Gọn nhẹ cho doanh nghiệp nhỏ, nối phòng ban & tự host.',
+    lead: 'Trang chủ 4 tầng gọn & lối tắt thanh bên; hợp doanh nghiệp nhỏ, đội nhóm & tự host.',
     items: [
       { title: 'Chủ doanh nghiệp nhỏ & hộ kinh doanh', body: '9 mẫu SME, in standee QR A5/A4/2-up/4-up, tạo việc nhắc nghĩa vụ lên Công việc & thu VietQR.' },
       { title: 'Bán hàng, dự án, kế toán & nhân sự', body: 'Thống kê tỷ lệ & tốc độ ký theo nhân viên/mẫu (CSV UTF-8), gộp nhiều đợt thành 1 hoá đơn & khoá HR.' },
-      { title: 'Đội kỹ thuật & tổ chức tự cài đặt', body: 'Mã nguồn mở AGPL-3.0 chạy bằng Docker Compose, sẵn Webhook, MCP và REST API.' },
+      { title: 'Đội kỹ thuật & tổ chức tự cài đặt', body: 'Mã nguồn mở AGPL-3.0 trên Docker Compose, sẵn Webhook, MCP & REST API.' },
     ],
   },
   faq: {
@@ -154,14 +153,14 @@ export const esignVi = {
   },
   cta: {
     title: 'Ký hợp đồng nhanh và nhận cọc gọn hơn',
-    body: 'Dùng thử Ludy Cloud miễn phí trong 1 phút, hoặc tự host bằng Docker Compose.',
+    body: 'Dùng thử Ludy Cloud miễn phí, hoặc tự host bằng Docker Compose.',
     primary: 'Dùng thử miễn phí',
     secondary: 'Xem cách tự host',
   },
   fragments: {
     sample: 'Dữ liệu mẫu',
     hero: {
-      label: 'Bản thử Ludy eSign: ký, đóng dấu đỏ, quét QR CCCD và rà điều khoản',
+      label: 'Bản thử Ludy eSign: ký, dấu đỏ, QR CCCD & rà điều khoản',
       tablistLabel: 'Chế độ xem Ludy eSign',
       docTitle: 'Gạo Sạch Mekong · Q4/2026',
       tabs: [
@@ -209,7 +208,7 @@ export const esignVi = {
     },
     templatesAndDrafting: {
       title: 'Word (.docx) sang PDF A4, Biến thể mẫu & Xem thử',
-      sub: 'Nhân bản biến thể mẫu 1 chạm (giữ biến .docx nhiều tệp, vai trò, ô điều kiện/công thức, tách riêng link ký & cổng mẫu) · Xem thử Người ký/Duyệt/CC (máy tính & điện thoại 375 px, Việt/Anh): ô điều kiện, công thức, bảng giá & thẻ cọc VietQR ngay trên trình duyệt',
+      sub: 'Nhân bản biến thể mẫu 1 chạm (giữ biến .docx nhiều tệp, vai trò, ô điều kiện/công thức, tách riêng link ký & cổng mẫu) · Xem thử Người ký/Duyệt/CC (máy tính & điện thoại 375 px, Việt/Anh): ô điều kiện, công thức, bảng giá & thẻ cọc VietQR ngay trên trình duyệt · Studio 3 cột kéo thả ô lên PDF (Hoàn tác/Làm lại, căn lề & ảnh trang) · Soạn 2 bước & Tự ký 1 chạm',
       docxCode: '.docx',
       pdfCode: 'PDF A4',
       vatCode: 'VAT 10%',
@@ -266,8 +265,8 @@ export const esignVi = {
   },
   comparison: {
     title: 'So sánh Ludy eSign với Documenso, DocuSign & MISA',
-    lead: 'Đối chiếu nhanh các tính năng thiết yếu cho SME tại Việt Nam.',
-    caption: 'So sánh 9 tiêu chí: Ludy eSign, Documenso, DocuSign & MISA AMIS WeSign.',
+    lead: 'Đối chiếu tính năng thiết yếu cho SME Việt Nam.',
+    caption: '9 tiêu chí: Ludy eSign, Documenso, DocuSign & MISA AMIS WeSign.',
     capabilityLabel: 'Tiêu chí',
     vendors: [
       { key: 'ludy', name: 'Ludy eSign', tag: 'AGPL tự cài đặt' },
@@ -286,7 +285,7 @@ export const esignVi = {
       { id: 'renewal-addendum-chain', label: 'Radar gia hạn, cọc & so sánh sửa', values: ['Radar, so sánh giá trị/cọc cũ-mới, CSV & phụ lục', 'Hồ sơ rời, không so sánh sửa', 'Gia hạn ở gói IAM cao cấp', 'Có phụ lục, không so sánh từ'] },
       { id: 'audit-dossier-zip', label: 'Kho hợp đồng, xác minh QR & ZIP', values: ['Thư mục Q1-Q4, xếp lô CSV, lưu giấy, QR & ZIP', 'Tìm tiêu đề và tải PDF lẻ', 'Tìm AI & xuất lô ở gói cao', 'Tra cứu trạng thái trên AMIS'] },
     ],
-    note: 'Đối chiếu tính năng đang chạy trên Ludy eSign và tài liệu công khai 12/2026; CA ở mục Sắp ra mắt.',
+    note: 'Tính năng đang chạy & tài liệu công khai 12/2026; CA ở mục Sắp ra mắt.',
   },
 } satisfies AppPageCopy & { fragments: object; comparison: EsignComparisonCopy };
 

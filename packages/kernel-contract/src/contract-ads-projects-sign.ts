@@ -362,6 +362,10 @@ import {
   zProjectAutomationVySuggestResult,
 } from './projects-automations.ts';
 import {
+  zProjectScheduleAssistInput,
+  zProjectScheduleAssistResult,
+} from './projects-schedule.ts';
+import {
   zProjectIntakeFormCreateInput,
   zProjectIntakeFormCreateResult,
   zProjectIntakeFormListInput,
@@ -604,6 +608,8 @@ import {
   zEmailSenderDomainList,
   zEmailSenderDomainRefCall,
   zEmailSignupForm,
+  zEmailSignupFormAiSuggestCall,
+  zEmailSignupFormAiSuggestResult,
   zEmailSignupFormCreateCall,
   zEmailSignupFormList,
   zEmailSignupFormUpdateCall,
@@ -663,6 +669,7 @@ export const emailContract = {
   signupForms: oc.output(zEmailSignupFormList),
   createSignupForm: oc.input(zEmailSignupFormCreateCall).output(zEmailSignupForm),
   updateSignupForm: oc.input(zEmailSignupFormUpdateCall).output(zEmailSignupForm),
+  suggestSignupFormCopyWithAi: oc.input(zEmailSignupFormAiSuggestCall).output(zEmailSignupFormAiSuggestResult),
   previewImport: oc.input(zEmailImportPreviewCall).output(zEmailImportPreviewResult),
   commitImport: oc.input(zEmailImportCommitCall).output(zEmailImportCommitResult),
   templates: oc.output(zEmailTemplateList),
@@ -805,6 +812,7 @@ export const projectsContract = {
   portfolioExecutiveBrief: oc.input(zProjectPortfolioExecutiveBriefInput).output(zProjectPortfolioExecutiveBriefResult),
   get: oc.input(z.strictObject({ id: zId })).output(zProjectDetail),
   board: oc.input(zProjectBoardInput).output(zProjectBoard),
+  scheduleAssist: oc.input(zProjectScheduleAssistInput).output(zProjectScheduleAssistResult),
   weeklyStatus: oc.input(zProjectWeeklyStatusInput).output(zProjectWeeklyStatus),
   weeklyStatusShareNote: oc.input(zProjectWeeklyStatusShareNoteInput.extend({ idempotencyKey: zId })).output(zNoteWritten),
   weeklyStatusSendMail: oc.input(zProjectWeeklyStatusSendMailInput.extend({ idempotencyKey: zId })).output(zProjectWeeklyStatusSendMailResult),

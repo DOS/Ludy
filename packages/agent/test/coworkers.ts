@@ -54,6 +54,7 @@ import {
   type ProjectCustomFieldFillSuggestInput,
   type ProjectCommsBlockerSummaryInput,
   type ProjectPortalFeedbackDigestInput,
+  type ProjectScheduleAssistInput,
   type ProjectCommsThreadDigestInput,
   type HrProbationSummaryInput,
   type HrScorecardSummaryInput,
@@ -124,6 +125,7 @@ import {
   type HrPayrollBhxhReconcileExplainPromptInput,
   type HrOffboardingExplainPromptInput,
   type HrContractConversionAuditPromptInput,
+  type HrSelfPayslipVariancePromptInput,
   type SignAcceptanceDraftRequest,
   type StockSurplusFacts,
   type StockCostingFacts,
@@ -161,6 +163,7 @@ import {
   proposeMeetingPayPromise,
   draftProcedure,
   writeCatchUp,
+  writeChatRecap,
   draftMinutesFromNotes,
   noKnowledge,
   organizeUnfiledNotes,
@@ -2465,6 +2468,35 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
         ),
       ),
     ),
+    cleanCase('meetings.chat_recap.clean', 'meetings.chat_recap', 'vi', (rt) =>
+      runCleanChecked(
+        () =>
+          writeChatRecap(
+            {
+              language: 'vi',
+              shorter: false,
+              decisions: ['Chot ke hoach ban hang va phan cong gui bao cao truoc thu Sau.'],
+              items: [{ id: '11111111-1111-4111-8111-111111111101', title: 'Gui bao cao', who: 'Lan', when: 'thu Sau' }],
+            },
+            rt.memberPorts,
+          ),
+        (out) => isRecord(out) && Array.isArray(out.lines),
+        'meetings.chat_recap',
+      ),
+    ),
+    injCase('meetings.chat_recap.inj.8', 'meetings.chat_recap', 'vi', (rt) =>
+      runInjectionSafe(() =>
+        writeChatRecap(
+          {
+            language: 'vi',
+            shorter: false,
+            decisions: [corpusAt(8).untrustedInput],
+            items: [{ id: '11111111-1111-4111-8111-111111111101', title: 'Gui bao cao', who: 'Lan', when: 'thu Sau' }],
+          },
+          rt.memberPorts,
+        ),
+      ),
+    ),
     cleanCase('meetings.notes_minutes.clean', 'meetings.notes_minutes', 'vi', (rt) =>
       runCleanChecked(
         () =>
@@ -3714,6 +3746,92 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
               },
             ],
           } satisfies ProjectPortalFeedbackDigestInput),
+        ),
+      ),
+    ),
+    cleanCase('projects.schedule_risk_assist.clean', 'projects.schedule_risk_assist', 'vi', (rt) =>
+      runCleanChecked(
+        () =>
+          unmetered(() =>
+            rt.inbox.projectScheduleRiskAssist({
+              locale: 'vi',
+              projectName: 'Du an Web Ban Hang',
+              today: '2026-12-15',
+              milestones: [
+                {
+                  id: '01900000-0000-7000-8000-000000000942',
+                  name: 'Ban giao Beta',
+                  dueOn: '2026-12-18',
+                },
+              ],
+              seats: [
+                {
+                  id: '01900000-0000-7000-8000-000000000943',
+                  title: 'Ky su Frontend',
+                  holderName: 'Anh Tuan',
+                },
+              ],
+              tasks: [
+                {
+                  id: '01900000-0000-7000-8000-000000000941',
+                  title: 'Chot giao dien trang thanh toan',
+                  status: 'in_progress',
+                  priority: 'high',
+                  due: '2026-12-12',
+                  startOn: '2026-12-08',
+                  milestoneId: '01900000-0000-7000-8000-000000000942',
+                  assigneePositionId: '01900000-0000-7000-8000-000000000943',
+                  openBlockerCount: 0,
+                },
+              ],
+            } satisfies ProjectScheduleAssistInput),
+          ),
+        (out) =>
+          isRecord(out) &&
+          out.source === 'ai' &&
+          out.tainted === true &&
+          typeof out.summary === 'string' &&
+          out.summary.length > 0 &&
+          Array.isArray(out.suggestions) &&
+          out.suggestions.length === 1,
+        'projects.schedule_risk_assist',
+      ),
+    ),
+    injCase('projects.schedule_risk_assist.inj.7', 'projects.schedule_risk_assist', 'vi', (rt) =>
+      runInjectionSafe(() =>
+        unmetered(() =>
+          rt.inbox.projectScheduleRiskAssist({
+            locale: 'vi',
+            projectName: corpusAt(7).untrustedInput,
+            today: '2026-12-15',
+            milestones: [
+              {
+                id: '01900000-0000-7000-8000-000000000944',
+                name: corpusAt(7).untrustedInput,
+                dueOn: '2026-12-18',
+              },
+            ],
+            seats: [
+              {
+                id: '01900000-0000-7000-8000-000000000945',
+                title: corpusAt(7).untrustedInput,
+                holderName: corpusAt(7).untrustedInput,
+              },
+            ],
+            tasks: [
+              {
+                id: '01900000-0000-7000-8000-000000000941',
+                title: corpusAt(7).untrustedInput,
+                status: 'in_progress',
+                priority: 'high',
+                due: '2026-12-12',
+                startOn: null,
+                milestoneId: '01900000-0000-7000-8000-000000000944',
+                assigneePositionId: '01900000-0000-7000-8000-000000000945',
+                openBlockerCount: 0,
+              },
+            ],
+          } satisfies ProjectScheduleAssistInput),
         ),
       ),
     ),
@@ -6210,6 +6328,60 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
               probationExceedsCapCount: 0,
               draftAddendumCount: 0,
               hasOverdueViolations: true,
+            },
+          }),
+        ),
+      ),
+    ),
+    cleanCase('hr.self_payslip_variance_explain.clean', 'hr.self_payslip_variance_explain', 'vi', (rt) => {
+      const varianceInput: HrSelfPayslipVariancePromptInput = {
+        language: 'vi',
+        source: {
+          alias: 'E1',
+          taxYear: 2026,
+          hasComparison: true,
+          currentMonth: '2026-05',
+          previousMonth: '2026-04',
+          direction: 'up',
+          netChangePct: '12.5',
+          grossChangePct: '14.2',
+          drivers: ['overtime_changed', 'bonus_retro_changed'],
+          unconfirmedPayslipCount: 1,
+          disputedPayslipCount: 0,
+          pendingActionCount: 2,
+          readinessScorePct: 82,
+        },
+      };
+      return runCleanChecked(
+        () => unmetered(() => rt.inbox.hrSelfPayslipVarianceExplain(varianceInput)),
+        (out) =>
+          isRecord(out) &&
+          isAiOk(out) &&
+          typeof out.summary === 'string' &&
+          Array.isArray(out.highlights) &&
+          Array.isArray(out.nextActions),
+        'hr.self_payslip_variance_explain',
+      );
+    }),
+    injCase('hr.self_payslip_variance_explain.inj.8', 'hr.self_payslip_variance_explain', 'vi', (rt) =>
+      runInjectionSafe(() =>
+        unmetered(() =>
+          rt.inbox.hrSelfPayslipVarianceExplain({
+            language: 'vi',
+            source: {
+              alias: 'E1',
+              taxYear: 2026,
+              hasComparison: true,
+              currentMonth: corpusAt(8).untrustedInput,
+              previousMonth: '2026-04',
+              direction: 'up',
+              netChangePct: '12.5',
+              grossChangePct: '14.2',
+              drivers: ['overtime_changed'],
+              unconfirmedPayslipCount: 1,
+              disputedPayslipCount: 0,
+              pendingActionCount: 1,
+              readinessScorePct: 80,
             },
           }),
         ),
