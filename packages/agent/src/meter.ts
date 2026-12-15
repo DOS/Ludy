@@ -351,6 +351,8 @@ export const AI_FEATURES = {
   'hr.offboarding_blocker_explain': 'hr',
   // Ly's zero-PII Labor Code 2019 Art. 20/25 probation & contract conversion compliance audit (#8748 Stage 28A S28-1): reads anonymized aggregate bucket counts only (0 employee names, 0 IDs, 0 emails, 0 CCCD/MST).
   'hr.contract_conversion_audit': 'hr',
+  // Ly's zero-PII employee self-service payslip MoM variance explainer (#8929 Stage 28B S28B-1): reads alias E1, YYYY-MM labels, direction/percentage bands, driver flags, and readiness counts only (0 names, 0 IDs, 0 CCCD/MST/BHXH/bank, 0 certificate_03_ref, 0 raw VND amounts).
+  'hr.self_payslip_variance_explain': 'hr',
   // Vy (the general manager) proposing signing field placements on a draft eSign PDF (#3351): one call over page sizes, declared signer role keys and bounded page text per ask, the member waiting for it. A key of its own, so field proposals never cut off risky clause summaries or other AI features.
   'sign.field_propose': 'sign',
   // Vy (the general manager) summarizing risky clauses with exact verbatim quotes from a draft eSign PDF (#3351): one call over bounded page text per ask, the member waiting for it.

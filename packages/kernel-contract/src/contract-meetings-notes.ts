@@ -421,6 +421,8 @@ import {
   zAgendaListInput,
   zAgendaNext,
   zAgendaNextInput,
+  zAgendaPrep,
+  zAgendaPrepInput,
   zAgendaReadEventsSet,
   zAgendaSetReadEvents,
   zAgendaSuggestInput,
@@ -987,6 +989,8 @@ export const meetingsContract = {
     list: oc.input(zAgendaListInput).output(zAgendaList),
     // The extension's "Sắp họp" card (B2, #3166, the `agenda` token scope): the next few events, title, time and join host only.
     next: oc.input(zAgendaNextInput).output(zAgendaNext),
+    // Pre-meeting prep card (#8914, ADR-0047 point 10, `agenda` scope): up to 3 published prior decisions and 3 open action items per upcoming event in the calling member's 30-minute window.
+    prep: oc.input(zAgendaPrepInput).output(zAgendaPrep),
     suggest: oc.input(zAgendaSuggestInput).output(zAgendaSuggestion),
     setReadEvents: oc.input(zAgendaSetReadEvents).output(zAgendaReadEventsSet),
     link: oc.input(zAgendaLink).output(zAgendaLinked),

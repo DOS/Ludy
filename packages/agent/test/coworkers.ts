@@ -125,6 +125,7 @@ import {
   type HrPayrollBhxhReconcileExplainPromptInput,
   type HrOffboardingExplainPromptInput,
   type HrContractConversionAuditPromptInput,
+  type HrSelfPayslipVariancePromptInput,
   type SignAcceptanceDraftRequest,
   type StockSurplusFacts,
   type StockCostingFacts,
@@ -6339,6 +6340,60 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
               probationExceedsCapCount: 0,
               draftAddendumCount: 0,
               hasOverdueViolations: true,
+            },
+          }),
+        ),
+      ),
+    ),
+    cleanCase('hr.self_payslip_variance_explain.clean', 'hr.self_payslip_variance_explain', 'vi', (rt) => {
+      const varianceInput: HrSelfPayslipVariancePromptInput = {
+        language: 'vi',
+        source: {
+          alias: 'E1',
+          taxYear: 2026,
+          hasComparison: true,
+          currentMonth: '2026-05',
+          previousMonth: '2026-04',
+          direction: 'up',
+          netChangePct: '12.5',
+          grossChangePct: '14.2',
+          drivers: ['overtime_changed', 'bonus_retro_changed'],
+          unconfirmedPayslipCount: 1,
+          disputedPayslipCount: 0,
+          pendingActionCount: 2,
+          readinessScorePct: 82,
+        },
+      };
+      return runCleanChecked(
+        () => unmetered(() => rt.inbox.hrSelfPayslipVarianceExplain(varianceInput)),
+        (out) =>
+          isRecord(out) &&
+          isAiOk(out) &&
+          typeof out.summary === 'string' &&
+          Array.isArray(out.highlights) &&
+          Array.isArray(out.nextActions),
+        'hr.self_payslip_variance_explain',
+      );
+    }),
+    injCase('hr.self_payslip_variance_explain.inj.8', 'hr.self_payslip_variance_explain', 'vi', (rt) =>
+      runInjectionSafe(() =>
+        unmetered(() =>
+          rt.inbox.hrSelfPayslipVarianceExplain({
+            language: 'vi',
+            source: {
+              alias: 'E1',
+              taxYear: 2026,
+              hasComparison: true,
+              currentMonth: corpusAt(8).untrustedInput,
+              previousMonth: '2026-04',
+              direction: 'up',
+              netChangePct: '12.5',
+              grossChangePct: '14.2',
+              drivers: ['overtime_changed'],
+              unconfirmedPayslipCount: 1,
+              disputedPayslipCount: 0,
+              pendingActionCount: 1,
+              readinessScorePct: 80,
             },
           }),
         ),

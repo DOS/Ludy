@@ -96,6 +96,8 @@ import type {
   HrOffboardingSettlementHubResult,
   HrPayrollBhxhReconcileResult,
   HrPayrollGlReconcileResult,
+  HrSelfHubAiStatusResult,
+  HrSelfHubReadResult,
   HrPayrollPitAnnualReconcileResult,
   HrPayrollVarianceAiSource,
   OriginalRemedy,
@@ -252,6 +254,11 @@ import {
   runHrContractConversionAuditWithLy,
   type HrContractConversionAiPorts,
 } from './hr-contract-conversion-ai.ts';
+import {
+  hrSelfHubAi,
+  runHrSelfPayslipVarianceExplainWithLy,
+  type HrSelfHubAiPorts,
+} from './hr-self-hub-ai.ts';
 import {
   generateShiftCoverageBrief,
   type ShiftCoverageAi,
@@ -1384,6 +1391,15 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const selfHubAi = hrSelfHubAi(
+    conversationReader?.hrSelfPayslipVarianceExplain
+      ? {
+          hrSelfPayslipVarianceExplain:
+            conversationReader.hrSelfPayslipVarianceExplain.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
   // The finance coworker's wording of a payment reminder (#2488): the same reader and model, a budget of its own. It reads no customer text (the model is told the
   // notice level, the language and the sender's name), so the org's switch for AI on its customers' messages does not apply.
   const reminderAi: ReminderAi = { reader: conversationReader?.reminderWords ? { reminderWords: conversationReader.reminderWords.bind(conversationReader) } : null, budget: suggestionBudget() };
@@ -2041,6 +2057,11 @@ export function createRpcHandler(
     readHub: (input) => runtime.query<HrContractConversionHubResult>('hr.contract.conversion_hub', input, { actor, orgId }),
     recordAudit: (input) => runtime.execute('hr.contract.conversion_ai_audit', input, { actor, orgId }),
     isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.contract.conversion_ai_status', {}, { actor, orgId })).aiStopped,
+  });
+  const hrSelfHubAiPorts = (orgId: string, actor: UserActor): HrSelfHubAiPorts => ({
+    readHub: (input) => runtime.query<HrSelfHubReadResult>('hr.self.hub.read', input, { actor, orgId }),
+    recordAudit: (input) => runtime.execute('hr.self.hub.ai_audit', input, { actor, orgId }),
+    readAiStatus: () => runtime.query<HrSelfHubAiStatusResult>('hr.self.hub.ai_status', {}, { actor, orgId }),
   });
   const hrQuery =
     (name: string) =>
@@ -2777,6 +2798,24 @@ export function createRpcHandler(
           get: os.hr.self.timesheet.get.handler(hrQuery('hr.self.timesheet.get')),
           confirm: os.hr.self.timesheet.confirm.handler(hrCommand('hr.self.timesheet.confirm')),
           dispute: os.hr.self.timesheet.dispute.handler(hrCommand('hr.self.timesheet.dispute')),
+        },
+        hub: {
+          read: os.hr.self.hub.read.handler(hrQuery('hr.self.hub.read')),
+          aiStatus: os.hr.self.hub.aiStatus.handler(hrQuery('hr.self.hub.ai_status')),
+          explainVariance: os.hr.self.hub.explainVariance.handler(({ context, input }) =>
+            inHr(context, (orgId, actor) =>
+              runHrSelfPayslipVarianceExplainWithLy(
+                selfHubAi,
+                hrSelfHubAiPorts(orgId, actor),
+                runtime,
+                orgId,
+                actor,
+                input,
+                aiMeter ? aiMeter(actor) : 'runtime',
+                aiPrice ? { price: aiPrice } : undefined,
+              ),
+            ),
+          ),
         },
       },
       timesheetPeriod: {
@@ -4512,8 +4551,9 @@ export function createRpcHandler(
       // A member's own Google Calendar meetings (B1, #3165): the member's own rows, no model; see modules/meetings/src/agenda.ts.
       agenda: {
         list: os.meetings.agenda.list.handler(meetingsQuery('meetings.agenda.list')),
-        // The extension's "Sắp họp" card: the `agenda` token scope opens exactly this procedure (auth-extension.ts lists the route).
+        // The extension's "Sắp họp" card: the `agenda` token scope opens these two read-only procedures (auth-extension.ts lists both routes).
         next: os.meetings.agenda.next.handler(meetingsQuery('meetings.agenda.next')),
+        prep: os.meetings.agenda.prep.handler(meetingsQuery('meetings.agenda.prep')),
         suggest: os.meetings.agenda.suggest.handler(meetingsQuery('meetings.agenda.suggest')),
         setReadEvents: os.meetings.agenda.setReadEvents.handler(meetingsCommand('meetings.agenda.set_read_events')),
         link: os.meetings.agenda.link.handler(meetingsCommand('meetings.agenda.link')),
