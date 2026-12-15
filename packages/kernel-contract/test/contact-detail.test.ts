@@ -292,8 +292,8 @@ describe('holdsContactDetail: separators, invisible characters and phone words (
     }
   });
 
-  it('reads a landline behind a word that names a phone number: sđt, sdt, đt, phone, hotline and tel in any case', () => {
-    for (const title of ['Gọi SĐT: 38.221.234đ', 'Gọi sdt 38.221.234đ', 'Gọi đt: 38.221.234đ', 'Gọi Phone: 38.221.234đ', 'Gọi HOTLINE 38.221.234đ', 'Gọi TEL:38.221.234đ', 'Gọi (0236) 3.822.123đ']) {
+  it('reads a landline behind a word that names a phone number: sđt, sdt, hotline and tel, and đt, phone or thoại after a colon', () => {
+    for (const title of ['Gọi SĐT: 38.221.234đ', 'Gọi sdt 38.221.234đ', 'Gọi đt: 38.221.234đ', 'Gọi Phone: 38.221.234đ', 'Điện thoại: 38.221.234đ', 'Gọi HOTLINE 38.221.234đ', 'Gọi TEL:38.221.234đ', 'Gọi (0236) 3.822.123đ']) {
       expect(holdsContactDetail(title), title).toBe(true);
     }
   });
@@ -317,6 +317,95 @@ describe('holdsContactDetail: separators, invisible characters and phone words (
       'Khoản (1000) 200000',
     ]) {
       expect(holdsContactDetail(title), title).toBe(false);
+    }
+  });
+
+  // The strings of the fresh-context review of this change.
+  it('keeps a year range from hiding a landline: a phone context in front of it wins', () => {
+    for (const title of [
+      'Gọi +84 (28) 2012-2034',
+      'Gọi 028: 2012-2034',
+      'Gọi 028, 2012-2034',
+      'Gọi +84 28: 2012-2034',
+      'Gọi tel: 2012-2034',
+      'Gọi +2012-2034',
+      'Gọi +84: 2026-2027',
+      'Hotline 1900-2045',
+      'Hotline: 1900 - 2012',
+      'sđt 2026-2027',
+    ]) {
+      expect(holdsContactDetail(title), title).toBe(true);
+    }
+  });
+
+  it('leaves slash dates, school years, document numbers, lists and amounts with a comma alone', () => {
+    for (const title of [
+      'Họp 15/12 - 20/12',
+      'Họp 15/12-20/12',
+      'Họp 8/12 - 15/12',
+      'Từ 15/12/2026-20/12/2026',
+      '12/2026-01/2027',
+      'Tháng 12/2026 - 1/2027',
+      'Ngày 15/12,16/12,17/12',
+      '10/12/2026,11/12/2026',
+      'Ngày 05/12/2026 09:30',
+      'Hạn 05/12/2026 09/30',
+      'Họp 09:00 - 10:30',
+      'Năm học 2026/2027',
+      'Năm 2026,2027',
+      'Kỳ 2025_2026',
+      'Công văn số 1520/2026/BC',
+      'Quyết định số 12345/2026/QĐ-UBND',
+      'HĐ 0012/2026',
+      'Lô 2026/001/0045',
+      'Mã SP 12345_67890',
+      'Mục 1,2,3,4,5,6,7',
+      'Phòng 101,102,103',
+      'Đơn hàng 1234,5678',
+      'Size 100/200/300',
+      'Thanh toán 1.500.000,50đ',
+      'Báo giá 1,500,000.50 USD',
+      'Doanh thu 1,234,567',
+      'Doanh thu 12,345,678',
+      'Tổng 123,456,789 VND',
+      'Chi 1.500.000, 2.000.000đ',
+    ]) {
+      expect(holdsContactDetail(title), title).toBe(false);
+    }
+  });
+
+  it('leaves an amount behind the short words đt and phone alone (đầu tư, đào tạo), and finds the forms with a colon', () => {
+    for (const title of ['Ngân sách ĐT 150.000.000đ', 'Chi phí ĐT 12.500.000đ', 'Vốn đt 12.345.678đ', 'Mua phone 25.990.000đ']) {
+      expect(holdsContactDetail(title), title).toBe(false);
+    }
+  });
+
+  it('finds a phone number joined by a separator with spaces around it, doubled, or less common, and a digit with a combining mark', () => {
+    for (const title of [
+      'Gọi 0901, 234, 567',
+      'Gọi 0901 / 234 / 567',
+      'Gọi 0901,,234,,567',
+      'Gọi 0901//234//567',
+      'Gọi 0901;234;567',
+      'Gọi 0901|234|567',
+      'Gọi 0901\u2019234\u2019567',
+      'Gọi 0901*234*567',
+      'Gọi 0901~234~567',
+      'Gọi 0901#234#567',
+      'Gọi 0901\\234\\567',
+      'Gọi 0901\u3001234\u3001567',
+      'Gọi 0901\u2022234\u2022567',
+      'Gọi 0901\u2027234\u2027567',
+      'Gọi 0901\u2219234\u2219567',
+      'Gọi 0901\u22c5234\u22c5567',
+      'Gọi 0901\u201a234\u201a567',
+      'Gọi 090)(1234567',
+      'Gọi 0901\u2768234\u2769567',
+      'Gọi 0901\u27e8234567',
+      'Gọi 0901\u0301234567',
+      'Gọi 84,901,234,567',
+    ]) {
+      expect(holdsContactDetail(title), title).toBe(true);
     }
   });
 
@@ -386,7 +475,8 @@ describe('normaliseContactText', () => {
     expect(normaliseContactText('0901\u034f234\u2800567')).toBe('0901234 567');
     expect(normaliseContactText('user\uff20example\u3002com')).toBe('user@example.com');
     expect(normaliseContactText('evil\u2024pro evil\ufe52pro evil\uff61pro')).toBe('evil.pro evil.pro evil.pro');
-    expect(normaliseContactText('1,500,000đ')).toBe('1.500.000đ');
-    expect(normaliseContactText('12/2026 và 5/3')).toBe('12.2026 và 5.3');
+    expect(normaliseContactText('1,500,000đ')).toBe('1,500,000đ');
+    expect(normaliseContactText('12/2026 và 5/3 và 15/12 - 20/12')).toBe('12/2026 và 5/3 và 15/12 - 20/12');
+    expect(normaliseContactText('0901, 234, 567 và 1,500,000')).toBe('0901.234.567 và 1,500,000');
   });
 });
