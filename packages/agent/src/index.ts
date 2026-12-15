@@ -159,6 +159,7 @@ export * from './open-points-model.ts';
 export * from './open-focus-model.ts';
 export * from './procedure-model.ts';
 export * from './catch-up-model.ts';
+export * from './chat-recap-model.ts';
 export * from './notes-minutes-model.ts';
 export * from './sales-insight-model.ts';
 export * from './label-suggest-model.ts';

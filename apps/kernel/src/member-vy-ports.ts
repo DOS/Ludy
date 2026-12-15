@@ -31,6 +31,7 @@ import {
   OPEN_POINTS_TIMEOUT_MS, PROCEDURE_TIMEOUT_MS, ProcedureModelError, generateMeetingProcedureText,
   OpenPointsModelError, generateMeetingOpenPointsText,
   CATCH_UP_TIMEOUT_MS, CatchUpModelError, generateMeetingCatchUpText,
+  CHAT_RECAP_TIMEOUT_MS, ChatRecapModelError, generateMeetingChatRecapText,
   NOTES_MINUTES_TIMEOUT_MS, NotesMinutesModelError, generateMeetingNotesMinutesText,
   SALES_INSIGHT_TIMEOUT_MS, SalesInsightModelError, generateMeetingSalesInsightText,
   TEMPLATE_SUGGEST_TIMEOUT_MS, TemplateSuggestModelError, generateMeetingTemplateSuggestText,
@@ -60,7 +61,7 @@ import {
   FollowupReplyError, checkMeetingFollowupReplies, serializeFollowupReplySubject,
   OpenPointsError, ProcedureError, draftProcedure, type MeetingProcedureAnswer, listOpenPoints,
   titleTranscriptFits, commitmentsTranscriptFits, openPointsTranscriptFits, procedureTranscriptFits,
-  CatchUpError, writeCatchUp, NotesMinutesError, draftMinutesFromNotes,
+  CatchUpError, writeCatchUp, ChatRecapError, writeChatRecap, NotesMinutesError, draftMinutesFromNotes,
   SalesInsightError, analyzeSalesInsight, computeCustomerTalkShare,
   TemplateSuggestError, suggestMeetingTemplate, QuoteCheckError, checkQuoteAgainstMinutes, serializeQuoteCheckSubject,
 } from '@ludy/agent/member-vy';
@@ -101,6 +102,7 @@ import {
   type TranslationSource, type TranslationTarget, type TranslationStatus, type TitleAnswer,
   type CommitmentsAnswer, type OpenPointsAnswer, type ProcedureAnswer, type ProcedureFacts,
   CATCH_UP_ESTIMATE, type CatchUpAnswer, type CatchUpFacts, type CatchUpStatus,
+  CHAT_RECAP_ESTIMATE, chatRecapLines, holdsContactDetail, type ChatRecapAnswer, type ChatRecapFacts, type ChatRecapStatus,
   NOTES_MINUTES_ESTIMATE, type NotesMinutesAnswer, type NotesMinutesFacts, type NotesMinutesStatus,
   type SalesInsightAnswer, type SalesInsightStatus, type TemplateVyAnswer,
   zQuoteCheckAnswer, type QuoteCheckAnswer, type QuoteCheckFacts, type QuoteCheckStatus,
@@ -267,6 +269,8 @@ export function summaryModelPort(config: AiConfig, timeoutMs: number = SUMMARY_T
           return generateMeetingProcedureText(config, prompt, Math.min(timeoutMs, PROCEDURE_TIMEOUT_MS));
         case 'meetings.catch_up':
           return generateMeetingCatchUpText(config, prompt, Math.min(timeoutMs, CATCH_UP_TIMEOUT_MS));
+        case 'meetings.chat_recap':
+          return generateMeetingChatRecapText(config, prompt, Math.min(timeoutMs, CHAT_RECAP_TIMEOUT_MS));
         case 'meetings.notes_minutes':
           return generateMeetingNotesMinutesText(config, prompt, Math.min(timeoutMs, NOTES_MINUTES_TIMEOUT_MS));
         case 'meetings.sales_insight':
@@ -343,6 +347,8 @@ function codeOf(error: unknown): string {
   if (error instanceof ProcedureModelError) return error.kind === 'timeout' ? 'PROCEDURE_TIMEOUT' : 'PROCEDURE_FAILED';
   if (error instanceof CatchUpError) return error.code;
   if (error instanceof CatchUpModelError) return error.kind === 'timeout' ? 'CATCH_UP_TIMEOUT' : 'CATCH_UP_FAILED';
+  if (error instanceof ChatRecapError) return error.code;
+  if (error instanceof ChatRecapModelError) return error.kind === 'timeout' ? 'CHAT_RECAP_TIMEOUT' : 'CHAT_RECAP_FAILED';
   if (error instanceof NotesMinutesError) return error.code;
   if (error instanceof NotesMinutesModelError) return error.kind === 'timeout' ? 'NOTES_MINUTES_TIMEOUT' : 'NOTES_MINUTES_FAILED';
   if (error instanceof SalesInsightError) return error.code;
@@ -454,6 +460,13 @@ function procedureCodeOf(error: unknown): string {
   if (error instanceof SummaryModelError && error.kind === 'timeout') return 'PROCEDURE_TIMEOUT';
   const code = codeOf(error);
   return code === 'SUMMARY_FAILED' || code === 'SUMMARY_TIMEOUT' ? 'PROCEDURE_FAILED' : code;
+}
+
+function chatRecapCodeOf(error: unknown): string {
+  if (error instanceof ChatRecapError || error instanceof ChatRecapModelError) return codeOf(error);
+  if (error instanceof SummaryModelError && error.kind === 'timeout') return 'CHAT_RECAP_TIMEOUT';
+  const code = codeOf(error);
+  return code === 'SUMMARY_FAILED' || code === 'SUMMARY_TIMEOUT' ? 'CHAT_RECAP_FAILED' : code;
 }
 
 function catchUpCodeOf(error: unknown): string {
@@ -5945,6 +5958,146 @@ export async function runMeetingCatchUp(deps: MeetingBriefDeps, orgId: string, a
       lines: result.lines,
       dropped: result.dropped,
     };
+  } finally {
+    ticket.release();
+  }
+}
+
+/** Expected token and price estimate shown on the chat-recap button before the click. */
+function chatRecapEstimate(price: MeetingBriefDeps['price']): NonNullable<ChatRecapStatus['estimate']> {
+  const priced = price !== undefined && (isPositivePrice(price.inputPerMTok) || isPositivePrice(price.outputPerMTok));
+  return { ...CHAT_RECAP_ESTIMATE, cost: priced ? aiCost([CHAT_RECAP_ESTIMATE], price) : null };
+}
+
+/** The recap button: the code-built recap (works with AI off) and whether the caller's own Vy may be asked now (#8896). */
+export async function chatRecapStatusOf(
+  deps: Pick<MeetingBriefDeps, 'runtime' | 'price' | 'model' | 'meter'>,
+  orgId: string,
+  actor: UserActor,
+  meetingId: string,
+): Promise<ChatRecapStatus> {
+  const status = await deps.runtime.query<ChatRecapStatus>('meetings.chat_recap.status', { meetingId }, { actor, orgId });
+  if (!status.available) return status;
+  if (!deps.model || !deps.meter(actor)) return { ...status, available: false, reason: 'off', estimate: null };
+  return { ...status, estimate: chatRecapEstimate(deps.price) };
+}
+
+/**
+ * Runs the caller's own Vy once under meetings.chat_recap over the published decisions and action items and stores counts only (#8896). The answer is the checked recap ('written'), or the code-built
+ * list ('fallback') when a line failed a check, the model failed or timed out, or Vy was asked for nothing it could keep: a recap goes to a chat group, so it is never a partial one.
+ */
+export async function runMeetingChatRecap(
+  deps: MeetingBriefDeps,
+  orgId: string,
+  actor: UserActor,
+  input: { meetingId: string; shorter?: boolean | undefined },
+): Promise<ChatRecapAnswer> {
+  const as = { actor, orgId };
+  const meetingId = input.meetingId;
+  const shorter = input.shorter === true;
+  const timeoutMs = deps.timeoutMs ?? CHAT_RECAP_TIMEOUT_MS;
+  const model = deps.model;
+  const meter = deps.meter(actor);
+  const status = await deps.runtime.query<ChatRecapStatus>('meetings.chat_recap.status', { meetingId }, as);
+  if (status.notReadyReason === 'not_published') throw new DomainError('CHAT_RECAP_NOT_PUBLISHED', 422, 'Meeting minutes are not published yet');
+  if (status.notReadyReason === 'redacted') throw new DomainError('CHAT_RECAP_REDACTED', 422, 'Meeting minutes contain redacted content');
+  if (!status.ready) return { state: 'none', errorCode: null, lines: [], total: 0, dropped: 0 };
+  if (status.reason === 'forbidden') throw new DomainError('VY_NOT_ALLOWED', 403, 'You do not have permission to use Vy');
+  if (status.reason === 'paused' || status.reason === 'budget') throw new DomainError('AI_BUDGET_EXHAUSTED', 422, 'Vy is paused or out of monthly AI budget');
+  if (status.reason === 'off' || !model || !meter) throw new DomainError('CHAT_RECAP_OFF', 422, 'The chat recap by Vy is not turned on here');
+
+  const ticket = deps.budget.take(orgId, actor.userId);
+  if (!ticket.allowed) throw new DomainError('CHAT_RECAP_BUSY', 429, 'Vy is busy; try again in a few minutes', { retryAfterSeconds: ticket.retryAfterSeconds });
+
+  // The code-built list the answer falls back to, with the code that says why Vy's own wording was not used.
+  const fallback = (errorCode: string | null, dropped: number, lines: readonly string[] = shorter ? status.shortLines : status.lines): ChatRecapAnswer => ({
+    state: 'fallback',
+    errorCode,
+    lines: [...lines],
+    total: status.total,
+    dropped,
+  });
+
+  try {
+    let started: { meetingId: string; runId: string };
+    try {
+      started = await deps.runtime.execute<{ meetingId: string; runId: string }>('meetings.chat_recap.start', { meetingId }, as);
+    } catch (error: unknown) {
+      if (error instanceof DomainError && error.code === 'VY_RUN_BUSY') {
+        console.error('[meetings-chat-recap] run not started: CHAT_RECAP_BUSY');
+        return fallback('CHAT_RECAP_BUSY', 0);
+      }
+      throw error;
+    }
+    const runId = started.runId;
+    const fail = async (errorCode: string): Promise<ChatRecapAnswer> => {
+      try {
+        await deps.runtime.execute('kernel.member_vy.result.store', { runId, outcome: { status: 'failed', errorCode } }, as);
+      } catch (storeError: unknown) {
+        console.error(`[meetings-chat-recap] failed result not stored: ${chatRecapCodeOf(storeError)}`);
+      }
+      console.error(`[meetings-chat-recap] run failed: ${errorCode}`);
+      return fallback(errorCode, 0);
+    };
+
+    // The run is open from the start above: a refusal here (the minutes redacted or the caller's access gone since the status check) closes it as failed before it is thrown, so no run stays `running`.
+    let facts: ChatRecapFacts;
+    try {
+      facts = await deps.runtime.query<ChatRecapFacts>('meetings.chat_recap.facts', { meetingId }, as);
+    } catch (error: unknown) {
+      await fail(error instanceof DomainError ? error.code : chatRecapCodeOf(error));
+      throw error;
+    }
+    const built = chatRecapLines(facts, shorter);
+    if (facts.decisions.length === 0 && facts.items.length === 0) {
+      await deps.runtime.execute(
+        'kernel.member_vy.result.store',
+        { runId, outcome: { status: 'ready', body: JSON.stringify({ v: 1, lines: 0, dropped: 0, decisions: 0, items: 0, shorter }) } },
+        as,
+      );
+      // No model call is made: the slots of the rate limit are given back.
+      ticket.refund?.();
+      return { state: 'none', errorCode: null, lines: [], total: 0, dropped: 0 };
+    }
+
+    let result: { lines: string[]; dropped: number };
+    try {
+      const bound = bindPorts({ orgId, memberUserId: actor.userId }, { model, memory: nothingToRemember, knowledge: noKnowledge });
+      result = await withDeadline(
+        withAiScope({ orgId, memberRunId: runId, meter }, () =>
+          writeChatRecap({ decisions: facts.decisions, items: facts.items, language: facts.language, shorter }, bound),
+        ),
+        timeoutMs,
+      );
+    } catch (error: unknown) {
+      return await fail(chatRecapCodeOf(error));
+    }
+    // The shared contact rule of the contract package, applied to what Vy wrote as it is to the published rows: a line that holds a link, an address or a phone number is a failed check, and the recap is all or nothing.
+    if (result.lines.some((line) => holdsContactDetail(line))) result = { lines: [], dropped: result.dropped + 1 };
+
+    let stored: { stored: boolean; status: 'ready' | 'failed' };
+    try {
+      stored = await deps.runtime.execute<{ stored: boolean; status: 'ready' | 'failed' }>(
+        'kernel.member_vy.result.store',
+        {
+          runId,
+          outcome: {
+            status: 'ready',
+            body: JSON.stringify({ v: 1, lines: result.lines.length, dropped: result.dropped, decisions: facts.decisions.length, items: facts.items.length, shorter }),
+          },
+        },
+        as,
+      );
+    } catch (error: unknown) {
+      if (error instanceof DomainError && error.code === 'VY_RUN_NOT_LIVE') return fallback('AI_STOPPED', 0, built.lines);
+      return await fail(chatRecapCodeOf(error));
+    }
+    if (stored.status === 'failed') {
+      console.error('[meetings-chat-recap] run failed: AI_STOPPED');
+      return fallback('AI_STOPPED', 0, built.lines);
+    }
+    if (result.lines.length === 0) return fallback(null, result.dropped, built.lines);
+    return { state: 'written', errorCode: null, lines: result.lines, total: built.total, dropped: 0 };
   } finally {
     ticket.release();
   }
