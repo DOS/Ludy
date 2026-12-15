@@ -649,6 +649,52 @@ describe('holdsContactDetail: separators, invisible characters and phone words (
     for (const line of ['Họp tại TP.HCM, Q.3', 'Sửa Next.js và node.js', 'Lớp 06/1, 06/2, 06/3']) expect(scrubContactDetails(line, 200), line).toBe(line);
   });
 
+  // The third-round re-review of #8987 at 0cf2bfa3b (MEDIUM-1 to MEDIUM-3, L-a, L-b).
+  it('finds a phone number written like a date: a pair of day and month followed by more groups is no date (MEDIUM-1)', () => {
+    for (const title of ['09/12/345678', 'Anh Nam 09/12/345678', 'Liên hệ 09/12/345/678', 'Zalo 09/12/3456/78', 'Liên hệ 09/12 34,5678', 'Zalo 03/12, 345 678', 'Zalo 09.12/345/678']) {
+      expect(holdsContactDetail(title), title).toBe(true);
+    }
+    for (const title of ['Ngày 08/12; 09/12; 10/12', 'Lớp 06/1, 06/2, 06/3', 'Hạn 05/12/2026 09/30', 'Ngày 05/12/2026 09:30']) {
+      expect(holdsContactDetail(title), title).toBe(false);
+    }
+  });
+
+  it('does not let a currency word after the weak gọi exempt a phone shape: a 0 or 84 start, a 4+4 landline, 1900 or 1800 (MEDIUM-2)', () => {
+    for (const title of [
+      'Gọi 0912,345,678 k',
+      'Gọi 0912/345/678 k được thì nhắn',
+      'Gọi 0912 / 345 / 678 k',
+      'Gọi: 0912,345,678 k',
+      'Gọi 0283,822,1234 k',
+      'Gọi 028/3822/1234 triệu',
+      'Gọi 0912,345,678 đ',
+      'Gọi 3822/1234 k',
+      'Gọi 1900/6600 k',
+    ]) {
+      expect(holdsContactDetail(title), title).toBe(true);
+    }
+    for (const title of ['Gọi 1,500,000,000 đồng', 'Gọi 15,000,000 k', 'Gọi 2,500,000 triệu']) expect(holdsContactDetail(title), title).toBe(false);
+  });
+
+  it('keeps k, triệu and tỷ out of the currency words of a landline amount check (MEDIUM-3)', () => {
+    for (const title of ['38.221.234 k nghe máy', 'Số máy bàn 38.221.234 k', 'Gọi 38.221.234 k nghe', 'Gọi 9.123.456 k', 'anh Nam 38.221.234 triệu']) {
+      expect(holdsContactDetail(title), title).toBe(true);
+    }
+  });
+
+  it('judges both the token as written and its NFKC form for a domain (L-a)', () => {
+    for (const title of ['Mua tại shopee.vn\u2122', 'evil.pro\u2120', 'evil.pro\u2121', 'evil.pro\u24b6']) {
+      expect(holdsContactDetail(title), title).toBe(true);
+    }
+  });
+
+  it('reads a spaced comma as a thousands separator when every group after it has three digits (L-b)', () => {
+    for (const title of ['Chi 2, 000, 000, 000 đồng', 'Số tiền 1, 050, 000, 000 đồng', 'Tổng 3, 005, 000, 000đ', 'Giá 2 , 000 , 000 , 000']) {
+      expect(holdsContactDetail(title), title).toBe(false);
+    }
+    for (const title of ['0912, 345, 678', 'Gọi 0912, 345, 678', 'Tổ 3, 091,234,5678']) expect(holdsContactDetail(title), title).toBe(true);
+  });
+
   it('stays linear on long runs of the new separators and invisible characters', () => {
     const started = Date.now();
     for (const text of ['1,'.repeat(5000), '1/'.repeat(5000), '\u034f'.repeat(50_000) + '1', '1\u2800'.repeat(20_000), 's'.repeat(50_000) + ' 1.500.000']) holdsContactDetail(text);

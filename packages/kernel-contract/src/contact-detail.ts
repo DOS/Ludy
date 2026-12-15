@@ -42,7 +42,9 @@ function isDateRun(run: string): boolean {
 // - D of 7 or 8 (a local landline has this shape too): written with dots, an amount with a currency mark or ending in 000 (1.500.000, 12.345.678đ); written with spaces, an amount only with a currency mark and ending
 //   in 000 (1 500 000 đ), so 38.221.234 and 38 221 234 đ stay phone numbers;
 // - D under 7: an amount when it is written with dots as thousands separators or has a currency mark right after it.
-const CURRENCY_AFTER = /^ {0,2}(?:đ|₫|vnd|vnđ|đồng|dong|usd|eur|k|triệu|tỷ|\$|€)(?![\p{L}\p{N}])/iu;
+const CURRENCY_AFTER = /^ {0,2}(?:đ|₫|vnd|vnđ|đồng|dong|usd|eur|\$|€)(?![\p{L}\p{N}])/iu;
+// The currency words of a chat amount, used only for a window behind the weak gọi that starts with neither 0 nor 84 (Gọi 1,500,000,000 đồng, Gọi 15,000,000 k): k is everyday chat for không, so it never exempts a phone shape.
+const CURRENCY_WORD_AFTER = /^ {0,2}(?:đ|₫|vnd|vnđ|đồng|dong|usd|eur|k|triệu|tỷ|\$|€)(?![\p{L}\p{N}])/iu;
 const AMOUNT_SHAPE = /^(?:[1-9]\d*|[1-9]\d{0,2}(?:[. ]\d{3})+)$/;
 const WORD_CHAR = /^[\p{L}$€]$/u;
 // Words that name a phone number. Strong ones (tel, sđt, sdt, hotline) make a run behind them a phone number whatever it looks like. gọi (call) is weak: a run behind it is a phone number unless it is an amount (Gọi 1.500.000đ)
@@ -154,10 +156,11 @@ const NEW_SEPARATOR_RUN = ` ?[${NEW_SEPARATOR_CHARS}]+ ?`;
 const DIGIT_CHAIN = new RegExp(`\\d+(?:(?:${NEW_SEPARATOR_RUN}|[ .-])\\d+)*`, 'gu');
 const HAS_NEW_SEPARATOR = new RegExp(`[${NEW_SEPARATOR_CHARS}]`, 'u');
 const NEW_SEPARATOR_RUN_ALL = new RegExp(NEW_SEPARATOR_RUN, 'gu');
-// The groups of a chain that belong to a date: day and month (08/12), month and year (12/2026), or day, month and year or year, month and day (05/12/2026), each pair joined by one of / . -. A window of groups
-// that holds nothing but such groups is dates (08/12, 09/12; 12/2026, 01/2027), not a phone number; one group beside them that is no date (09/12/2034/56) keeps it a phone number.
-function dateGroups(groups: RegExpMatchArray[], chain: string): boolean[] {
-  const flags: boolean[] = groups.map(() => false);
+// The groups of a chain that belong to a date, as 0 (none), 1 (part of a pair) or 2 (part of a whole date). A whole date is day, month and year or year, month and day, each pair joined by one of / . -. A pair is day and month
+// (08/12) or month and year (12/2026), and counts as dates only when it ends the chain or a list separator follows it (, or ;, with at most one space): 09/12/345678 and 03/12 345 678 are phone numbers written like a date. A window
+// of groups that holds nothing but date groups is dates (08/12, 09/12; 12/2026, 01/2027), not a phone number; one group beside them that is no date (09/12/2034/56) keeps it a phone number.
+function dateGroups(groups: RegExpMatchArray[], chain: string): number[] {
+  const flags: number[] = groups.map(() => 0);
   const joinerAfter = (i: number): string => chain.slice((groups[i] as RegExpMatchArray).index! + (groups[i] as RegExpMatchArray)[0].length, (groups[i + 1] as RegExpMatchArray).index);
   const isDateJoiner = (j: string): boolean => j === '/' || j === '.' || j === '-';
   const inYear = (y: string): boolean => y.length === 4 && (y.startsWith('19') || y.startsWith('20'));
@@ -170,11 +173,12 @@ function dateGroups(groups: RegExpMatchArray[], chain: string): boolean[] {
     const c = i + 2 < groups.length ? (groups[i + 2] as RegExpMatchArray)[0] : '';
     const pair = b !== '' && isDateJoiner(joinerAfter(i));
     const triple = pair && c !== '' && isDateJoiner(joinerAfter(i + 1));
+    const endsOrListed = i + 2 >= groups.length || /^[,;] ?$/.test(joinerAfter(i + 1));
     if (triple && ((day(a) && month(b) && inYear(c)) || (inYear(a) && month(b) && day(c)))) {
-      flags[i] = flags[i + 1] = flags[i + 2] = true;
+      flags[i] = flags[i + 1] = flags[i + 2] = 2;
       i += 3;
-    } else if (pair && ((day(a) && month(b)) || (month(a) && inYear(b)))) {
-      flags[i] = flags[i + 1] = true;
+    } else if (pair && endsOrListed && ((day(a) && month(b)) || (month(a) && inYear(b)))) {
+      flags[i] = flags[i + 1] = 1;
       i += 2;
     } else i += 1;
   }
@@ -182,8 +186,8 @@ function dateGroups(groups: RegExpMatchArray[], chain: string): boolean[] {
 }
 // Phone numbers written in a chain of digit groups (see the comment on the normaliser): every window of 2 to 5 consecutive groups is looked at, so groups after a phone number cannot hide it. A window starts at the first
 // group of the chain when a phone context stands in front of it (+84 28/38221234, Hotline 1900/6600; 8 to 12 digits), or at any group that starts with 0 (9 to 11 digits) or with 84 (9 to 12 digits). A window never starts at a
-// thousands group (exactly three digits behind one to three, joined by a bare comma, dot or middle dot: 2,000,000,000) or behind a dot or dash, never holds nothing but date groups (nor starts at one with no phone context in front), and has at most four groups unless a phone
-// context is in front, it starts with 84, or its first group has three digits or more (028/38/22/12/34). Behind the weak gọi, a window followed by a currency word is an amount.
+// thousands group (exactly three digits behind one to three, joined by a bare comma, dot or middle dot: 2,000,000,000) or behind a dot or dash, never holds nothing but date groups (nor starts at a whole date with no phone context in front), and has at most four groups unless a phone
+// context is in front, it starts with 84, or its first group has three digits or more (028/38/22/12/34). Behind the weak gọi, a window that no phone starts like and that a currency word follows is an amount.
 function joinPhoneChains(text: string): string {
   return text.replace(DIGIT_CHAIN, (chain: string, offset: number) => {
     if (!HAS_NEW_SEPARATOR.test(chain)) return chain;
@@ -201,7 +205,19 @@ function joinPhoneChains(text: string): string {
         const joiner = chain.slice((previous.index as number) + previous[0].length, from);
         // A group behind a dot or a dash is the tail of a number (1.500.000, 1.000), never the start of a phone number; a group of exactly three digits behind one to three is a thousands group.
         if (joiner === '.' || joiner === '-') continue;
-        if (group[0].length === 3 && previous[0].length <= 3 && (joiner === ',' || joiner === '\u00b7')) continue;
+        if (group[0].length === 3 && previous[0].length <= 3) {
+          if (joiner === ',' || joiner === '\u00b7') continue;
+          // A spaced comma (2, 000, 000, 000 or 2 , 000 , 000) is a thousands separator when every group after it is three digits joined the same way.
+          if (/^ ?[,\u00b7] ?$/u.test(joiner)) {
+            let same = true;
+            for (let i = k; i < groups.length; i += 1) {
+              const g = groups[i] as RegExpMatchArray;
+              const before = groups[i - 1] as RegExpMatchArray;
+              if (g[0].length !== 3 || chain.slice((before.index as number) + before[0].length, g.index) !== joiner) same = false;
+            }
+            if (same) continue;
+          }
+        }
       }
       const zero = group[0].startsWith('0');
       const country = group[0].startsWith('84');
@@ -215,10 +231,12 @@ function joinPhoneChains(text: string): string {
         if (!fits) continue;
         let onlyDates = true;
         for (let i = k; i <= e; i += 1) if (!dates[i]) onlyDates = false;
-        // Nothing but dates is no phone number; with no phone context in front, neither is a date followed by something (05/12/2026 09), only a window that starts at a group that is no date is.
-        if (onlyDates || (!behind && dates[k])) continue;
+        // Nothing but dates is no phone number; with no phone context in front, neither is a whole date followed by something (05/12/2026 09, a date and an hour).
+        if (onlyDates || (!behind && dates[k] === 2)) continue;
         const endOfLast = (groups[e] as RegExpMatchArray).index! + (groups[e] as RegExpMatchArray)[0].length;
-        if (behind && context === 1 && CURRENCY_AFTER.test(text.slice(offset + endOfLast, offset + endOfLast + 10))) continue;
+        // Behind the weak gọi, a window that no phone starts like (not 0, not 84, not a 4+4 landline, not 1900 or 1800) and that a currency word follows is an amount.
+        const phoneShaped = zero || country || group[0] === '1900' || group[0] === '1800' || (count === 2 && group[0].length === 4 && (groups[e] as RegExpMatchArray)[0].length === 4);
+        if (behind && context === 1 && !phoneShaped && CURRENCY_WORD_AFTER.test(text.slice(offset + endOfLast, offset + endOfLast + 10))) continue;
         const window = chain.slice(from, endOfLast);
         if (!HAS_NEW_SEPARATOR.test(window)) continue;
         return chain.slice(0, from) + window.replace(NEW_SEPARATOR_RUN_ALL, '.') + chain.slice(endOfLast);
@@ -269,7 +287,8 @@ function isHostPiece(piece: string): boolean {
   return true;
 }
 function isBareDomain(token: string): boolean {
-  return token.normalize('NFKC').split(NOT_HOST_CHARS).some((piece) => isHostPiece(piece));
+  // Both the token as written and its NFKC form are judged: NFKC turns a symbol glued to a domain into letters (shopee.vn™ becomes shopee.vnTM).
+  return token.split(NOT_HOST_CHARS).some((piece) => isHostPiece(piece)) || token.normalize('NFKC').split(NOT_HOST_CHARS).some((piece) => isHostPiece(piece));
 }
 function scan(text: string): boolean {
   const lower = text.toLowerCase();
