@@ -7,15 +7,12 @@ import { Button } from '@ludy/ui/components/button';
 import {
   INLINE_MARKDOWN,
   cleanNoteLineText,
-  extractNoteEmbedIds,
   fenceMarkerOfLine,
   isClosingFenceLine,
   parseNoteEmbedLine,
   parseWikiLinkToken,
   type NoteEmbedType,
 } from './notes.ts';
-
-export { extractNoteEmbedIds };
 
 const SAFE_URL = /^(https?:\/\/|mailto:)/i;
 

@@ -19,8 +19,6 @@ import {
   formatMeetingSummaryNote,
   type EnexImportResult,
   type Note,
-  type NoteEmbeddedProject,
-  type NoteEmbeddedTask,
   type NoteLinkTargetInput,
   type NoteListView,
   type NoteSelectionTransformMode,
@@ -331,21 +329,34 @@ function Editor({
   });
 
   const renderResolvedEmbed = (embed: MarkdownEmbedBlock, interactive: boolean) => {
-    const map = embed.embedType === 'task' ? embedsQuery.data?.tasks : embedsQuery.data?.projects;
-    const resolved = map ? (map[embed.id] ?? map[embed.id.toUpperCase()]) : undefined;
-    if (resolved === undefined) {
-      if (embedsQuery.isPending || embedsQuery.isFetching) {
+    const pendingIds = embed.embedType === 'task' ? embedIds.taskIds : embedIds.projectIds;
+    const waitingDebounce = liveBody !== debouncedEmbedBody && !pendingIds.includes(embed.id);
+    if (embed.embedType === 'task') {
+      const tasksMap = embedsQuery.data?.tasks;
+      const task = tasksMap ? (tasksMap[embed.id] ?? tasksMap[embed.id.toUpperCase()]) : undefined;
+      if (task === undefined) {
+        if (waitingDebounce || embedsQuery.isPending || embedsQuery.isFetching) {
+          return <Skeleton className="h-16 w-full rounded-lg" data-testid="note-embed-loading" />;
+        }
+        return <NoteUnavailableEmbedCard />;
+      }
+      if (task === null) {
+        return <NoteUnavailableEmbedCard />;
+      }
+      return <NoteTaskEmbedCard slug={slug} task={task} interactive={interactive} />;
+    }
+    const projectsMap = embedsQuery.data?.projects;
+    const project = projectsMap ? (projectsMap[embed.id] ?? projectsMap[embed.id.toUpperCase()]) : undefined;
+    if (project === undefined) {
+      if (waitingDebounce || embedsQuery.isPending || embedsQuery.isFetching) {
         return <Skeleton className="h-16 w-full rounded-lg" data-testid="note-embed-loading" />;
       }
       return <NoteUnavailableEmbedCard />;
     }
-    if (resolved === null) {
+    if (project === null) {
       return <NoteUnavailableEmbedCard />;
     }
-    if (embed.embedType === 'task') {
-      return <NoteTaskEmbedCard slug={slug} task={resolved as NoteEmbeddedTask} interactive={interactive} />;
-    }
-    return <NoteProjectEmbedCard slug={slug} project={resolved as NoteEmbeddedProject} interactive={interactive} />;
+    return <NoteProjectEmbedCard slug={slug} project={project} interactive={interactive} />;
   };
 
   const openEmbedPicker = (tab: NoteEmbedPickerTab, overrideRange?: { start: number; end: number }) => {
@@ -368,7 +379,10 @@ function Editor({
     const start = embedPicker.range?.start ?? el?.selectionStart ?? values.body.length;
     const end = embedPicker.range?.end ?? el?.selectionEnd ?? start;
     const next = insertNoteEmbedToken(values.body, start, end, embedType, id);
-    if (next.value.length > NOTE_BODY_MAX) return;
+    if (next.value.length > NOTE_BODY_MAX) {
+      toast(t('embeds.bodyTooLong'), 'error');
+      return;
+    }
     edit({ body: next.value });
     setCursorPos(next.caret);
     setSelection({ start: next.caret, end: next.caret });
@@ -2206,7 +2220,10 @@ function Editor({
               );
               if (!nextOpen) {
                 requestAnimationFrame(() => {
-                  bodyRef.current?.focus();
+                  const target = bodyRef.current;
+                  if (target && document.activeElement !== target) {
+                    target.focus();
+                  }
                 });
               }
             }}

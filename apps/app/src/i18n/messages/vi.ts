@@ -10815,7 +10815,7 @@ export const vi = {
       hidePreviewTasks: 'Thu gọn danh sách việc',
       previewTasksLabel: 'Các việc đang mở trong dự án',
       unavailable: 'Mục được nhúng không khả dụng hoặc bạn chưa có quyền xem',
-      unassigned: 'Chưa giao',
+      bodyTooLong: 'Ghi chú đã đạt giới hạn độ dài, không thể chèn thêm thẻ.',
     },
     inspector: {
       label: 'Thông tin ghi chú',

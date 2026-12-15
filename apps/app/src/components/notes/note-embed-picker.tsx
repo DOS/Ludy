@@ -152,6 +152,7 @@ export function NoteEmbedPickerDialog({
 
   const loading = effectiveTab === 'task' ? tasksQuery.isPending : projectsQuery.isPending;
   const loadError = effectiveTab === 'task' ? tasksQuery.error : projectsQuery.error;
+  const hasData = effectiveTab === 'task' ? tasksQuery.data !== undefined : projectsQuery.data !== undefined;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -223,9 +224,9 @@ export function NoteEmbedPickerDialog({
             />
           </div>
 
-          {loadError ? (
-            <ErrorText>{errorMessage(loadError)}</ErrorText>
-          ) : loading ? (
+          {loadError ? <ErrorText>{errorMessage(loadError)}</ErrorText> : null}
+
+          {loadError && !hasData ? null : loading && !hasData ? (
             <div role="status" aria-label={t('loading')} className="space-y-2 py-1">
               <Skeleton className="h-11 w-full rounded-md" />
               <Skeleton className="h-11 w-full rounded-md" />

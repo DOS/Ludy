@@ -255,11 +255,19 @@ function stripEmbedTokensLinear(line: string): string {
   let out = '';
   let i = 0;
   while (i < line.length) {
-    if (line[i] === '{' && line[i + 1] === '{') {
-      const close = line.indexOf('}}', i + 2);
-      if (close !== -1 && close - (i + 2) <= 48 && parseNoteEmbedToken(line.slice(i + 2, close)) !== null) {
-        i = close + 2;
-        continue;
+    if (
+      line[i] === '{' &&
+      line[i + 1] === '{' &&
+      (line.startsWith('task:', i + 2) || line.startsWith('project:', i + 2))
+    ) {
+      const windowEnd = Math.min(line.length, i + 50);
+      const closeOffset = line.slice(i + 2, windowEnd).indexOf('}}');
+      if (closeOffset !== -1) {
+        const close = i + 2 + closeOffset;
+        if (parseNoteEmbedToken(line.slice(i + 2, close)) !== null) {
+          i = close + 2;
+          continue;
+        }
       }
     }
     out += line[i]!;

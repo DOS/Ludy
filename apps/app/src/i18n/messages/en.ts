@@ -10814,7 +10814,7 @@ export const en = {
       hidePreviewTasks: 'Hide open tasks',
       previewTasksLabel: 'Open project tasks',
       unavailable: 'Embedded item is unavailable or you do not have access',
-      unassigned: 'Unassigned',
+      bodyTooLong: 'This note reached the maximum length; could not insert card.',
     },
     inspector: {
       label: 'Note inspector',

@@ -95,7 +95,11 @@ vi.mock('../src/lib/notes-nav-prefs.ts', async (importOriginal) => {
 
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
-  testState.client = new QC({ defaultOptions: { queries: { retry: false, retryOnMount: false } } });
+  testState.client = new QC({
+    defaultOptions: {
+      queries: { retry: false, retryOnMount: false, staleTime: Number.POSITIVE_INFINITY },
+    },
+  });
   const origInvalidate = testState.client.invalidateQueries.bind(testState.client);
   testState.client.invalidateQueries = ((...args: Parameters<typeof origInvalidate>) => {
     void testState.invalidateSpy();
@@ -335,6 +339,7 @@ describe('Wave 21A Slice 3 (#9090): embed parsing, linear cleaning, cards, picke
     expect(cleanNoteLineText(`## Tổng kết {{project:${PROJECT_ID}}}`)).toBe('Tổng kết');
     expect(cleanNoteLineText(`- [ ] Kiểm tra {{task:${TASK_ID}}} hôm nay`)).toBe('Kiểm tra hôm nay');
     expect(cleanNoteLineText('Giữ nguyên {{not-a-uuid}}')).toBe('Giữ nguyên {{not-a-uuid}}');
+    expect(cleanNoteLineText(`Giữ nguyên {{task:${TASK_ID} không đóng`)).toBe(`Giữ nguyên {{task:${TASK_ID} không đóng`);
   });
 
   it('renders NoteTaskEmbedCard with metadata, quick status toggle, and read-only/print fallbacks', async () => {

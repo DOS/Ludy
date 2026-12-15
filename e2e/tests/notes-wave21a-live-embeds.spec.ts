@@ -84,13 +84,14 @@ test('Wave 21A Slice 3: live task & project embeds, /task & /project pickers, qu
 
   const projectName = 'Dự án Triển khai Wave 21A';
   const taskTitle = 'Thiết kế thẻ nhúng trực tiếp';
+  const secondTaskTitle = 'Kiểm tra tiến độ dự án';
   const noteTitle = 'Tài liệu tổng hợp tiến độ Wave 21A';
   let projectId = '';
   let taskId = '';
   let noteUrl = '';
   let publicShareUrl = '';
 
-  await test.step('Step 1: Create a project and a task on /$slug/projects', async () => {
+  await test.step('Step 1: Create a project and two tasks on /$slug/projects', async () => {
     await page.goto(`/${slug}/projects`);
     await page.waitForLoadState('networkidle');
     await page.getByTestId('new-project-button').click();
@@ -113,6 +114,14 @@ test('Wave 21A Slice 3: live task & project embeds, /task & /project pickers, qu
     await expect(taskCard).toBeVisible({ timeout: 10_000 });
     taskId = (await taskCard.getAttribute('data-task-id')) ?? '';
     expect(taskId).toMatch(/^[0-9a-f-]{36}$/i);
+
+    // Add a second open task so the project embed card retains an expandable open-task preview list even after task 1 is toggled done.
+    await page.getByTestId('quick-add-todo').click();
+    const quickForm = page.getByTestId('quick-add-form-todo');
+    await quickForm.getByLabel('Tên việc').fill(secondTaskTitle);
+    await quickForm.getByRole('button', { name: 'Thêm', exact: true }).click();
+    await expect(quickForm).toBeHidden();
+    await expect(page.locator('[data-testid="project-task-card"]')).toHaveCount(2, { timeout: 10_000 });
   });
 
   await test.step('Step 2: Create a shared org note and insert task & project embeds via /task & /project pickers', async () => {
@@ -130,7 +139,7 @@ test('Wave 21A Slice 3: live task & project embeds, /task & /project pickers, qu
     await page.getByTestId('note-share-popover-trigger').click();
     await page.getByTestId('note-share-org-btn').click();
     await page.getByRole('alertdialog').getByRole('button', { name: 'Chuyển thành dùng chung', exact: true }).click();
-    await expect(page.getByRole('article').getByText('Dùng chung', { exact: true })).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByTestId('note-doc-comments-btn')).toBeVisible({ timeout: 10_000 });
 
     // Insert task via /task slash command.
     await bodyInput.click();
@@ -160,7 +169,9 @@ test('Wave 21A Slice 3: live task & project embeds, /task & /project pickers, qu
     await expect(bodyInput).toHaveValue(new RegExp(`\\{\\{project:${projectId}\\}\\}`));
 
     await expect(page.getByRole('status').filter({ hasText: 'Đã lưu' })).toBeVisible({ timeout: 10_000 });
-    noteUrl = page.url();
+    const noteId = new URL(page.url()).searchParams.get('note') ?? '';
+    expect(noteId).toMatch(/^[0-9a-f-]{36}$/i);
+    noteUrl = `/${slug}/notes?list=shared&note=${noteId}`;
   });
 
   await test.step('Step 3: Preview live cards, toggle task status from embedded card, and verify board persistence', async () => {
@@ -176,7 +187,7 @@ test('Wave 21A Slice 3: live task & project embeds, /task & /project pickers, qu
     await expect(taskCard.getByTestId('note-embed-task-title')).toContainText(taskTitle);
     await expect(taskCard.getByTestId('note-embed-task-project-chip')).toContainText(projectName);
     await expect(projectCard.getByTestId('note-embed-project-title')).toContainText(projectName);
-    await expect(projectCard.getByTestId('note-embed-project-progress-text')).toContainText('0/1');
+    await expect(projectCard.getByTestId('note-embed-project-progress-text')).toContainText('0/2');
 
     // Expand project preview tasks mini-list and verify the open task appears.
     await projectCard.getByTestId(`note-embed-project-preview-toggle-${projectId}`).click();
@@ -187,7 +198,7 @@ test('Wave 21A Slice 3: live task & project embeds, /task & /project pickers, qu
     await expect(taskCard.getByTestId(`note-embed-task-status-select-${taskId}`)).toHaveValue('done', {
       timeout: 10_000,
     });
-    await expect(projectCard.getByTestId('note-embed-project-progress-text')).toContainText('1/1', {
+    await expect(projectCard.getByTestId('note-embed-project-progress-text')).toContainText('1/2', {
       timeout: 10_000,
     });
 
