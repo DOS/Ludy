@@ -406,6 +406,24 @@ suite("a member's minutes webhook (A6, #3164)", () => {
     await setHook('recorder', ['title']);
   });
 
+  it('leaves out an item whose title hides a phone number behind a zero-width character, a bracket or full-width digits, and still sends an amount (#8894)', async () => {
+    await setHook('recorder', ['title', 'summary', 'decisions', 'action_items']);
+    const meetingId = await seedPublishable('recorder', 'Họp số điện thoại ẩn');
+    for (const title of ['Gọi anh Nam 090\u200b1234567', 'Gọi chị Lan (090) 1234567', 'Gọi ０９０１２３４５６７', 'Báo giá 1.500.000.000đ']) {
+      await sqlAdmin(
+        `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, when_drafted, stage, status, tainted) VALUES ($1, $2, $3, $4, '', '', 'draft', 'suggested', false)`,
+        [orgId, randomUUID(), meetingId, title],
+      );
+    }
+    await publish('recorder', meetingId);
+    const body = (await deliveries(meetingId))[0]?.body as { data: { action_items: Array<{ text: string }> } };
+    // The three that hide a number are out; the amount and the two clean items of the seed go.
+    expect(body.data.action_items.map((i) => i.text).sort()).toEqual(['Báo giá 1.500.000.000đ', 'Gửi báo giá cho khách', 'Kiểm kho']);
+    const text = JSON.stringify(body);
+    for (const secret of ['1234567', '０９０', 'anh Nam', 'chị Lan']) expect(text, secret).not.toContain(secret);
+    await setHook('recorder', ['title']);
+  });
+
   it('sends an action item whose title holds a deadline date, and still leaves out one with a dashed phone number (#7667)', async () => {
     await setHook('recorder', ['title', 'summary', 'decisions', 'action_items']);
     const meetingId = await seedPublishable('recorder', 'Họp có hạn nộp');

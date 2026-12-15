@@ -25,7 +25,18 @@ function isDateRun(run: string): boolean {
   const day = Number(ymd ? ymd[3] : dmy ? dmy[1] : 0);
   return (ymd !== null || dmy !== null) && month >= 1 && month <= 12 && day >= 1 && day <= 31;
 }
-// A phone-like run: digits with spaces, dots and dashes between them, nine characters or more from the first digit to the last, and not a date.
+// An amount of money is a long run of digits too, but it is no way to reach anyone (#8894). A run that starts with a digit other than 0, is not written after a '+', and either has a currency mark right after it
+// (đ, ₫, vnd, vnđ, đồng, dong, usd, eur, $, €) or is written with dots as thousands separators (1.500.000.000) is an amount. A run grouped by spaces (250 000 000) is read as an amount only with its currency mark,
+// because without one it has the shape of a phone number. The one dotted shape that is a phone number is a country code and three groups of three (84.901.234.567).
+const CURRENCY_AFTER = /^ {0,2}(?:đ|₫|vnd|vnđ|đồng|dong|usd|eur|\$|€)(?![\p{L}\p{N}])/iu;
+function isAmountRun(run: string, before: string, after: string): boolean {
+  if (run.startsWith('0') || before === '+') return false;
+  if (CURRENCY_AFTER.test(after)) return true;
+  if (!/^\d{1,3}(?:\.\d{3})+$/.test(run)) return false;
+  const groups = run.split('.');
+  return !(groups.length === 4 && groups[0] === '84');
+}
+// A phone-like run: digits with spaces, dots and dashes between them, nine characters or more from the first digit to the last, and neither a date nor an amount.
 function hasPhone(text: string): boolean {
   let start = -1;
   let last = -1;
@@ -36,15 +47,34 @@ function hasPhone(text: string): boolean {
       if (start < 0) start = i;
       last = i;
     } else if (!(c === ' ' || c === '\t' || c === '\n' || c === '.' || c === '-')) {
-      if (start >= 0 && last - start + 1 >= 9 && !isDateRun(text.slice(start, last + 1))) return true;
+      if (start >= 0 && last - start + 1 >= 9) {
+        const run = text.slice(start, last + 1);
+        if (!isDateRun(run) && !isAmountRun(run, start > 0 ? (text[start - 1] as string) : '', text.slice(last + 1, last + 10))) return true;
+      }
       start = -1;
       last = -1;
     }
   }
   return false;
 }
-// True when the text holds a link, an email address or a phone-like run of digits (a date is not one).
-export function holdsContactDetail(text: string): boolean {
+// The text the way the renderers print it (#8894): NFKC (full-width digits and the full-width at sign become plain ones, a no-break space a space), format characters dropped (zero-width spaces and joiners, the soft hyphen),
+// every other white space a plain space, and the brackets of an area or country code written before a number, (090) 1234567 or (+84) 901234567, taken off so the code joins the digits. A bracketed year such as (2026) stays.
+const BRACKETED_CODE = /\((\+?\d{2,4})\)[ ]?/gu;
+export function normaliseContactText(text: string): string {
+  return text
+    .normalize('NFKC')
+    .replace(/\p{Cf}/gu, '')
+    .replace(/\s/gu, ' ')
+    .replace(BRACKETED_CODE, (whole: string, code: string) => (/^(?:19|20)\d{2}$/.test(code) ? whole : `${code} `));
+}
+function scan(text: string): boolean {
   const lower = text.toLowerCase();
   return hasLink(lower) || hasPhone(text) || lower.split(/\s+/).some((token) => hasEmail(token));
+}
+// True when the text holds a link, an email address or a phone-like run of digits (a date or an amount is not one). The raw text and the normalised one are both looked at, so a number the renderers would print readably is
+// found even when it is hidden in the raw text by a separator, a full-width digit or a bracket.
+export function holdsContactDetail(text: string): boolean {
+  if (scan(text)) return true;
+  const normal = normaliseContactText(text);
+  return normal !== text && scan(normal);
 }
