@@ -12,7 +12,7 @@ const STRUCTURE_RULES = ['landmark-one-main', 'region', 'landmark-unique', 'page
 
 // The home page and every app page (content/site.ts APP_PAGES), each in both languages at the same address (#2360):
 // the English visit is one whose cookie says so, what the header toggle sets.
-const PAGES = ['/', '/cong-tac', '/ke-toan', '/engage', '/nhan-su', '/esign', '/privacy'].flatMap((path) => [
+const PAGES = ['/', '/cong-tac', '/ke-toan', '/crm', '/marketing', '/nhan-su', '/esign', '/privacy'].flatMap((path) => [
   { path, lang: 'vi' as const },
   { path, lang: 'en' as const },
 ]);
@@ -34,8 +34,8 @@ const THEMES = ['light', 'dark'] as const;
 //     its text.
 //   - elmPartiallyObscured: a cell or label partly scrolled out of a block that scrolls sideways at 360px; the part in
 //     view is measured.
-//   - elmPartiallyObscuring: text of an org chart card ([data-org-node]) whose box crosses a connector line that runs
-//     behind the card (the card is opaque and stacked above it).
+//   - elmPartiallyObscuring: text of an org chart card ([data-org-node]) or an open header dropdown menu
+//     ([data-header-menu]) that is opaque and stacked above content behind it.
 // Text on the org chart's dot grid is no longer one of them: it sits on the chart's own surface (org-chart.tsx), so
 // axe decides it.
 const UNDECIDED_KINDS = ['nonBmp', 'bgOverlap', 'elmPartiallyObscured', 'elmPartiallyObscuring'] as const;
@@ -79,7 +79,7 @@ async function measure(page: Page, selector: string, kind: UndecidedKind): Promi
           : kind === 'bgOverlap'
             ? el.tagName === 'TH' && el.hasAttribute('rowspan')
             : kind === 'elmPartiallyObscuring'
-              ? el.closest('[data-org-node]') !== null
+              ? el.closest('[data-org-node], [data-header-menu]') !== null
               : scroller !== undefined &&
                 (textBox().left < scroller.getBoundingClientRect().left || textBox().right > scroller.getBoundingClientRect().right);
       // A color as sRGB with alpha, read back from a canvas so any CSS color (oklch included) converts the way the
@@ -215,13 +215,16 @@ for (const { path, lang } of PAGES) {
         // axe sees only what is rendered, so the FAQ answers are opened first.
         await page.locator('details').evaluateAll((all) => all.forEach((details) => ((details as HTMLDetailsElement).open = true)));
         problems.push(...(await scan(page, () => new AxeBuilder({ page }))));
-        // The phone header's menu, scanned on its own once open: its panel covers the page below it.
-        const menu = page.getByRole('banner').locator('button[aria-controls]');
-        if (await menu.isVisible()) {
+        // Header disclosure menus (desktop ProductsMenu and phone MobileMenu), scanned on their own once open.
+        for (const menu of await page.getByRole('banner').locator('button[aria-controls]').all()) {
+          if (!(await menu.isVisible())) continue;
           await menu.click();
           const panel = `[id="${await menu.getAttribute('aria-controls')}"]`;
           await expect(page.locator(panel)).toBeVisible();
           for (const problem of await scan(page, () => new AxeBuilder({ page }).include(panel))) problems.push(`menu: ${problem}`);
+          await page.keyboard.press('Escape');
+          await expect(page.locator(panel)).toBeHidden();
+          await expect(menu).toBeFocused();
         }
         expect(problems).toEqual([]);
       });

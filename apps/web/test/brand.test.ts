@@ -5,13 +5,15 @@ import { join, relative } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { accountingEn } from '../src/content/accounting-en';
 import { accountingVi } from '../src/content/accounting-vi';
+import { crmEn } from '../src/content/crm-en';
+import { crmVi } from '../src/content/crm-vi';
 import { en } from '../src/content/en';
-import { engageEn } from '../src/content/engage-en';
-import { engageVi } from '../src/content/engage-vi';
 import { esignEn } from '../src/content/esign-en';
 import { esignVi } from '../src/content/esign-vi';
 import { hrmEn } from '../src/content/hrm-en';
 import { hrmVi } from '../src/content/hrm-vi';
+import { marketingEn } from '../src/content/marketing-en';
+import { marketingVi } from '../src/content/marketing-vi';
 import { privacyEn } from '../src/content/privacy-en';
 import { privacyVi } from '../src/content/privacy-vi';
 import { teamworkEn } from '../src/content/teamwork-en';
@@ -64,8 +66,10 @@ describe('brand on the landing page (#1683)', () => {
     for (const [label, copy] of [
       ['accountingVi', accountingVi],
       ['accountingEn', accountingEn],
-      ['engageVi', engageVi],
-      ['engageEn', engageEn],
+      ['crmVi', crmVi],
+      ['crmEn', crmEn],
+      ['marketingVi', marketingVi],
+      ['marketingEn', marketingEn],
       ['esignVi', esignVi],
       ['esignEn', esignEn],
       ['hrmVi', hrmVi],
@@ -164,30 +168,35 @@ describe('brand on the landing page (#1683)', () => {
     expect(found).toEqual([]);
   });
 
-  it('names the Social app Ludy Engage', () => {
-    expect(vi.modules.social.name).toBe('Ludy Engage');
-    expect(en.modules.social.name).toBe('Ludy Engage');
+  it('names the split CRM and Marketing apps (#8777, #8826)', () => {
+    expect(vi.modules.crm.name).toBe('Ludy CRM');
+    expect(en.modules.crm.name).toBe('Ludy CRM');
+    expect(vi.modules.marketing.name).toBe('Ludy Marketing');
+    expect(en.modules.marketing.name).toBe('Ludy Marketing');
   });
 
-  it('names the products after the regrouped app shell (#3235, #3536, #3550)', () => {
-    expect([vi.modules.notes.name, vi.modules.finance.name, vi.modules.social.name, vi.modules.hr.name, vi.modules.sign.name]).toEqual([
+  it('names the products after the regrouped app shell (#3235, #3536, #3550, #8777, #8826)', () => {
+    expect([vi.modules.notes.name, vi.modules.finance.name, vi.modules.crm.name, vi.modules.marketing.name, vi.modules.hr.name, vi.modules.sign.name]).toEqual([
       'Ludy Cộng tác',
       'Ludy Tài chính',
-      'Ludy Engage',
+      'Ludy CRM',
+      'Ludy Marketing',
       'Ludy Nhân sự',
       'Ludy eSign',
     ]);
-    expect([en.modules.notes.name, en.modules.finance.name, en.modules.social.name, en.modules.hr.name, en.modules.sign.name]).toEqual([
+    expect([en.modules.notes.name, en.modules.finance.name, en.modules.crm.name, en.modules.marketing.name, en.modules.hr.name, en.modules.sign.name]).toEqual([
       'Ludy Teamwork',
       'Ludy Finance',
-      'Ludy Engage',
+      'Ludy CRM',
+      'Ludy Marketing',
       'Ludy HR',
       'Ludy eSign',
     ]);
     expect(vi.appCards.items.map((item) => [item.name, item.agent])).toEqual([
       ['Ludy Cộng tác', N.gm],
       ['Ludy Tài chính', N.finance],
-      ['Ludy Engage', `${N.sales}, ${N.marketing}`],
+      ['Ludy CRM', N.sales],
+      ['Ludy Marketing', N.marketing],
       ['Ludy Nhân sự', N.finance],
       ['Ludy eSign', N.gm],
       ['Ludy AI', ''],
@@ -195,7 +204,8 @@ describe('brand on the landing page (#1683)', () => {
     expect(en.appCards.items.map((item) => [item.name, item.agent])).toEqual([
       ['Ludy Teamwork', N.gm],
       ['Ludy Finance', N.finance],
-      ['Ludy Engage', `${N.sales}, ${N.marketing}`],
+      ['Ludy CRM', N.sales],
+      ['Ludy Marketing', N.marketing],
       ['Ludy HR', N.finance],
       ['Ludy eSign', N.gm],
       ['Ludy AI', ''],
