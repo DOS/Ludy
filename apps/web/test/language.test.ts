@@ -73,7 +73,8 @@ describe('proxy', () => {
   it('rewrites to the English route, keeping the address, for an English browser or cookie', () => {
     expect(rewrittenTo('/', { 'accept-language': 'en-US,en;q=0.9' })).toBe('https://ludy.vn/en');
     expect(rewrittenTo('/ke-toan', { 'accept-language': 'en' })).toBe('https://ludy.vn/en/accounting');
-    expect(rewrittenTo('/engage', { cookie: 'ludy-lang=en' })).toBe('https://ludy.vn/en/engage');
+    expect(rewrittenTo('/crm', { cookie: 'ludy-lang=en' })).toBe('https://ludy.vn/en/crm');
+    expect(rewrittenTo('/marketing', { cookie: 'ludy-lang=en' })).toBe('https://ludy.vn/en/marketing');
     expect(rewrittenTo('/nhan-su', { cookie: 'ludy-lang=en' })).toBe('https://ludy.vn/en/hrm');
     expect(rewrittenTo('/esign', { cookie: 'ludy-lang=en' })).toBe('https://ludy.vn/en/esign');
     expect(rewrittenTo('/cong-tac', { cookie: 'ludy-lang=en', 'accept-language': 'vi' })).toBe('https://ludy.vn/en/teamwork');
@@ -102,7 +103,7 @@ describe('proxy', () => {
   });
 
   it('redirects an old /en link for good to the public address and remembers English', () => {
-    for (const [from, to] of [['/en', '/'], ['/en/accounting', '/ke-toan'], ['/en/engage', '/engage'], ['/en/hrm', '/nhan-su'], ['/en/esign', '/esign'], ['/en/teamwork', '/cong-tac']] as const) {
+    for (const [from, to] of [['/en', '/'], ['/en/accounting', '/ke-toan'], ['/en/crm', '/crm'], ['/en/marketing', '/marketing'], ['/en/hrm', '/nhan-su'], ['/en/esign', '/esign'], ['/en/teamwork', '/cong-tac']] as const) {
       const response = proxy(visit(from));
       expect(response.status, from).toBe(301);
       expect(new URL(response.headers.get('location')!).pathname, from).toBe(to);
@@ -110,8 +111,8 @@ describe('proxy', () => {
     }
   });
 
-  it('redirects the retired /crm and /notes for good to /engage and /cong-tac, and so their old /en twins, keeping the query', () => {
-    for (const [retired, replacement] of [['/crm', '/engage'], ['/notes', '/cong-tac']] as const) {
+  it('redirects the retired /engage and /notes for good to /crm and /cong-tac, and so their old /en twins, keeping the query', () => {
+    for (const [retired, replacement] of [['/engage', '/crm'], ['/notes', '/cong-tac']] as const) {
       const direct = proxy(visit(`${retired}?utm=x`, { cookie: 'ludy-lang=en' }));
       expect(direct.status, retired).toBe(301);
       expect(direct.headers.get('location'), retired).toBe(`https://ludy.vn${replacement}?utm=x`);
@@ -127,9 +128,9 @@ describe('proxy', () => {
   });
 
   it('turns the toggle into a cookie and the same address without the parameter', () => {
-    const toEnglish = proxy(visit('/engage?lang=en'));
+    const toEnglish = proxy(visit('/crm?lang=en'));
     expect(toEnglish.status).toBe(302);
-    expect(toEnglish.headers.get('location')).toBe('https://ludy.vn/engage');
+    expect(toEnglish.headers.get('location')).toBe('https://ludy.vn/crm');
     expect(toEnglish.cookies.get('ludy-lang')).toMatchObject({ value: 'en', path: '/', sameSite: 'lax', secure: true });
     expect(toEnglish.cookies.get('ludy-lang')?.maxAge).toBeGreaterThan(60 * 60 * 24 * 300);
     // The choice is Vietnamese even when the browser is English, and other parameters survive.
@@ -139,7 +140,7 @@ describe('proxy', () => {
   });
 
   it('never redirects a redirect: the answer for the address it sends back to is a page, not another redirect', () => {
-    for (const from of ['/en', '/en/accounting', '/engage?lang=en']) {
+    for (const from of ['/en', '/en/accounting', '/crm?lang=en', '/marketing?lang=en']) {
       const to = new URL(proxy(visit(from)).headers.get('location')!, 'https://ludy.vn');
       expect(proxy(visit(`${to.pathname}${to.search}`, { cookie: 'ludy-lang=en' })).headers.get('location'), from).toBeNull();
     }
@@ -163,7 +164,7 @@ describe('proxy matcher', () => {
   const matches = (path: string) => matcher.test(path);
 
   it('runs on pages and on the social preview routes', () => {
-    for (const path of ['/', '/cong-tac', '/ke-toan', '/engage', '/nhan-su', '/esign', '/notes', '/en', '/en/accounting', '/en/teamwork', '/en/hrm', '/en/esign', '/opengraph-image-35znhg', '/en/engage/opengraph-image-1gjxt2', '/en/hrm/opengraph-image-1abc', '/en/esign/opengraph-image-1abc']) expect(matches(path), path).toBe(true);
+    for (const path of ['/', '/cong-tac', '/ke-toan', '/crm', '/marketing', '/engage', '/nhan-su', '/esign', '/notes', '/en', '/en/accounting', '/en/teamwork', '/en/crm', '/en/marketing', '/en/hrm', '/en/esign', '/opengraph-image-35znhg', '/en/crm/opengraph-image-1gjxt2', '/en/marketing/opengraph-image-1abc', '/en/hrm/opengraph-image-1abc', '/en/esign/opengraph-image-1abc']) expect(matches(path), path).toBe(true);
   });
 
   it('skips Next.js internals and every file with an extension', () => {

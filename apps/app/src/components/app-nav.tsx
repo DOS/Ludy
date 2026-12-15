@@ -231,6 +231,11 @@ export function isPlainLeftClick(event: ClickModifierEvent): boolean {
 // Fallback reset delay if a navigation blocker (useBlocker) keeps the user on the current pathname (#7905).
 export const PENDING_NAV_RESET_MS = 1_500;
 
+// Keeps the Work Items section active across all task-layout modes (Wave 19C Slice 1, #8917).
+export function isProjectWorkItemsView(view: string | null): boolean {
+  return !view || view === 'board' || view === 'list' || view === 'table' || view === 'calendar' || view === 'timeline';
+}
+
 // Resolves the optimistic pathname when a sidebar navigation is in flight, falling back to the router's pathname (#7905).
 export function resolveOptimisticPath(pathname: string, pendingPath: string | null): string {
   return pendingPath ?? pathname;
@@ -400,7 +405,7 @@ export function ShellNav({
     icon: 'board' | 'comms' | 'filters' | 'file' | 'clock' | 'trendingUp' | 'link' | 'repeat';
     isActive: (v: string | null) => boolean;
   }> = [
-    { key: 'board', label: t('projectTabs.workItems'), icon: 'board', isActive: (v) => !v || v === 'board' || v === 'list' || v === 'timeline' },
+    { key: 'board', label: t('projectTabs.workItems'), icon: 'board', isActive: isProjectWorkItemsView },
     { key: 'comms', label: t('projectTabs.comms'), icon: 'comms', isActive: (v) => v === 'comms' },
     { key: 'triage', label: t('projectTabs.triage'), icon: 'filters', isActive: (v) => v === 'triage' },
     ...(notesEnabled ? [{ key: 'notes' as const, label: t('projectTabs.notes'), icon: 'file' as const, isActive: (v: string | null) => v === 'notes' }] : []),

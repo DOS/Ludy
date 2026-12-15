@@ -69,7 +69,14 @@ const REACHABLE = [
 
 // Commands or queries an open PR adds. CI runs the base branch's copy of this suite on a PR, so a new entry is listed
 // here first in a PR of its own; the PR that adds the command or query moves it into REACHABLE and empties this list.
-const PENDING_REACHABLE: readonly string[] = [];
+const PENDING_REACHABLE: readonly string[] = [
+  // Step 0 of 2 (#8914, ADR-0047 point 10): read-only, sensitive-audited pre-meeting prep summary (`agenda` scope) for
+  // the calling member's own active upcoming `calendar_agenda` rows (at most 5), returning at most 3 published prior
+  // decision titles and 3 open action item titles + due dates from the linked series' previous readable non-expired
+  // (`text_retention_date`) meeting under caller RLS, contact-scanned to strip phone/email/URL PII, never returning
+  // transcript text, private notes, or invitee emails. Step 1 moves it into REACHABLE and empties PENDING_REACHABLE.
+  'meetings.agenda.prep:agenda',
+];
 
 const CREATE = { title: 'Họp tuần', consentMethod: 'told_at_start' as const, visibility: 'attendees' as const, language: 'vi' as const, keepVideo: false };
 
