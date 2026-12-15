@@ -142,7 +142,11 @@ function EntityTt58Profile({
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (mode === 'optIn') {
-      const group = GROUPS.find((g) => g.id === selectedGroup) ?? GROUPS[0];
+      const group = GROUPS.find((g) => g.id === selectedGroup) ?? {
+        id: '1' as const,
+        vatMethod: 'deduction' as const,
+        citMethod: 'income' as const,
+      };
       save.mutate({
         legalEntityId: view.legalEntityId,
         effectiveFrom: chosenDate,
