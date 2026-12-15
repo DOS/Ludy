@@ -8,8 +8,13 @@
 const SLASH_DATE = /^\d{1,2}\/\d{1,2}(?:\/\d{2,4})?$/u;
 
 // The dots a browser reads as a dot: NFKC maps the full-width one (U+FF0E) and, mostly, the others; the ideographic full stop (U+3002, also what U+FF61 becomes), the one dot leader (U+2024) and the small full
-// stop (U+FE52) are named so that none depends on that.
-export const plainDots = (text: string): string => text.normalize('NFKC').replace(/[。․﹒｡]/gu, '.');
+// stop (U+FE52) are named so that none depends on that. Characters a renderer or a linkifier ignores are taken out too, so that none can sit inside a link and hide it: the default-ignorable code points (the
+// combining grapheme joiner U+034F, the zero-width characters, soft hyphen, variation selectors, the Hangul fillers) and the Braille blank U+2800.
+export const plainDots = (text: string): string =>
+  text
+    .normalize('NFKC')
+    .replace(/[\u3002\u2024\uFE52\uFF61]/gu, '.')
+    .replace(/[\p{Default_Ignorable_Code_Point}\u2800]/gu, '');
 
 // The punctuation a word may carry around it in a sentence, taken off by a scan (not a regular expression with a repeated class at the end).
 const LEADING_MARKS = new Set(['(', '"', "'", '[']);
@@ -37,9 +42,9 @@ export function looksLikeDomain(word: string): boolean {
   return false;
 }
 
-// The dotted abbreviations of Vietnamese cities that a text may carry (#8910), compared whole, after NFKC and plain dots, without case: "TP.HCM", "TP.HN", "TP.ĐN", "TP.HP", "TP.CT". An explicit list and never a prefix
-// rule, so "tp.evil.com" and "TP.HCM/x" are still found.
-const ABBREVIATIONS: ReadonlySet<string> = new Set(['tp.hcm', 'tp.hn', 'tp.đn', 'tp.hp', 'tp.ct']);
+// The dotted abbreviations of Vietnamese cities that a text may carry (#8910), compared whole, after NFKC and plain dots, without case: "TP.HCM", "TP.ĐN", "TP.HP", "TP.CT". An explicit list and never a prefix
+// rule, so "tp.evil.com" and "TP.HCM/x" are still found. "TP.HN" is not here: ".hn" is a country-code domain (Honduras) that a linkifier may turn into a link; an item that writes it holds it, and then it passes.
+const ABBREVIATIONS: ReadonlySet<string> = new Set(['tp.hcm', 'tp.đn', 'tp.hp', 'tp.ct']);
 
 /**
  * Whether a text writes a link the cited text does not hold: a word that looks like a domain, a word with a slash (a date aside), or a markdown link "](", unless the cited text holds the very same word. Both

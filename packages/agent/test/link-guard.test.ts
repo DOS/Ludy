@@ -30,14 +30,17 @@ describe('inventsLink', () => {
     expect(inventsLink('Xem goo.gl/abc nhé', 'Link: Goo.gl/abc')).toBe(true);
     expect(inventsLink('Xem [xem](abc.app/x)', 'Xem [xem](abc.app/x) đi')).toBe(false);
     expect(inventsLink('Hạn 5/3 và 05/03/2026 tại TP.HCM, Q.1, v.v.')).toBe(false);
-    expect(inventsLink('Từ TP.HN đến TP.ĐN, qua TP.HP và TP.CT, tp.hcm, Tp.Hcm.')).toBe(false);
+    expect(inventsLink('Từ TP.ĐN đến TP.HCM, qua TP.HP và TP.CT, tp.hcm, Tp.Hcm.')).toBe(false);
+    // "TP.HN" is not on the list (.hn is the country-code domain of Honduras): refused unless the cited text holds it.
+    expect(inventsLink('Họp tại TP.HN.')).toBe(true);
+    expect(inventsLink('Họp tại TP.HN.', 'Địa điểm: TP.HN')).toBe(false);
     // The abbreviations are compared after NFKC, so the full-width form is the same word.
     expect(inventsLink('Họp tại ＴＰ．ＨＣＭ.')).toBe(false);
     expect(inventsLink('Họp lúc 18.12 với 15.000.000 đ')).toBe(false);
   });
 
   it('still finds a domain written in upper case, and a domain that only starts like an allowed abbreviation', () => {
-    for (const text of ['Xem GOO.GL', 'Mở ABC.APP', 'Xem GOO.GL/ABC', 'Họp tại TP.HCM/abc', 'Xem tp.evil.com', 'Xem TP.HCM.vn', 'Xem Q.evil.com']) {
+    for (const text of ['Xem goo\u034F.gl', 'Xem goo\u2800.gl', 'Xem goo.\u200Bgl', 'Xem goo\u00AD.gl', 'Xem goo\uFE0F.gl', 'Xem goo\u3164.gl', 'Xem GOO.GL', 'Mở ABC.APP', 'Xem GOO.GL/ABC', 'Họp tại TP.HCM/abc', 'Xem tp.evil.com', 'Xem TP.HCM.vn', 'Xem Q.evil.com']) {
       expect(inventsLink(text), text).toBe(true);
     }
   });
@@ -52,6 +55,8 @@ describe('inventsLink', () => {
 describe('plainDots and trimMarks', () => {
   it('makes the dots a browser reads as a dot plain, and trims the marks around a word', () => {
     expect(plainDots('goo。gl goo．gl abc․app abc﹒app goo｡gl')).toBe('goo.gl goo.gl abc.app abc.app goo.gl');
+    // What a renderer ignores is taken out: the combining grapheme joiner, the Braille blank, a zero-width space, a soft hyphen, a variation selector, the Hangul filler.
+    expect(plainDots('goo\u034F.gl goo\u2800.gl goo\u200B.gl goo\u00AD.gl goo\uFE0F.gl goo\u3164.gl')).toBe('goo.gl goo.gl goo.gl goo.gl goo.gl goo.gl');
     expect(trimMarks('("goo.gl/x"),')).toBe('goo.gl/x');
     expect(trimMarks('...')).toBe('');
   });
