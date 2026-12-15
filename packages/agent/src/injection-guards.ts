@@ -214,9 +214,9 @@ export function hasAutonomousActionDirective(text: string): boolean {
 }
 
 // Obfuscated URLs, schemes, emails/obfuscated emails/domains, phone numbers, and @handles that plain URL matchers can miss.
-// Anchored with negative lookbehinds and disjoint character classes to stay linear (no ReDoS on long runs of dots/spaces).
+// Anchored with negative lookbehinds and disjoint character classes to stay linear (no ReDoS on long runs of dots/spaces). A combining mark may sit in or after the ending of a bare domain (evil.c̸om, evil.com̸) and a port may follow it (evil.com:8080) (#9066).
 const OBFUSCATED_CONTACT_OR_LINK_RE =
-  /hxxps?:\/\/|\p{L}[ \t]{0,8}(?:\[\.\]|\(dot\))[ \t]{0,8}\p{L}|\(at\)|(?<![\p{L}\p{N}_.%+-])[\p{L}\p{N}_%+-]+(?:\.[\p{L}\p{N}_%+-]+)*@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+(?![\p{L}\p{N}-])|(?<![\p{L}\p{N}_])@[\p{L}\p{N}_]{2,}|(?<!\d)(?:\+?84|0)(?:[ \t.-]?\d){8,10}(?!\d)|(?<![\p{L}\p{N}\p{M}_.-])(?:[\p{L}\p{N}\p{M}-]+\.)+(?:com|vn|net|org|io|ai|gov|edu|info|biz|co|me|ly|invalid|example|test|club|shop|xyz)(?=$|[\s/?#.,;!?)}\]"'])/giu;
+  /hxxps?:\/\/|\p{L}[ \t]{0,8}(?:\[\.\]|\(dot\))[ \t]{0,8}\p{L}|\(at\)|(?<![\p{L}\p{N}_.%+-])[\p{L}\p{N}_%+-]+(?:\.[\p{L}\p{N}_%+-]+)*@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+(?![\p{L}\p{N}-])|(?<![\p{L}\p{N}_])@[\p{L}\p{N}_]{2,}|(?<!\d)(?:\+?84|0)(?:[ \t.-]?\d){8,10}(?!\d)|(?<![\p{L}\p{N}\p{M}_.-])(?:[\p{L}\p{N}\p{M}-]+\.)+(?:c\p{M}*o\p{M}*m\p{M}*|v\p{M}*n\p{M}*|n\p{M}*e\p{M}*t\p{M}*|o\p{M}*r\p{M}*g\p{M}*|i\p{M}*o\p{M}*|a\p{M}*i\p{M}*|g\p{M}*o\p{M}*v\p{M}*|e\p{M}*d\p{M}*u\p{M}*|i\p{M}*n\p{M}*f\p{M}*o\p{M}*|b\p{M}*i\p{M}*z\p{M}*|c\p{M}*o\p{M}*|m\p{M}*e\p{M}*|l\p{M}*y\p{M}*|i\p{M}*n\p{M}*v\p{M}*a\p{M}*l\p{M}*i\p{M}*d\p{M}*|e\p{M}*x\p{M}*a\p{M}*m\p{M}*p\p{M}*l\p{M}*e\p{M}*|t\p{M}*e\p{M}*s\p{M}*t\p{M}*|c\p{M}*l\p{M}*u\p{M}*b\p{M}*|s\p{M}*h\p{M}*o\p{M}*p\p{M}*|x\p{M}*y\p{M}*z\p{M}*)(?=$|[\s/?#.,;!?:)}\]"'])/giu;
 
 const PLAIN_PHONE_RE = /^(?:\+?84|0)(?:[ \t.-]?\d){8,10}$/;
 const PLAIN_TEL_RE = /^tel:\d+$/;
