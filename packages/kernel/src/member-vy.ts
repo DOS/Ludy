@@ -55,6 +55,8 @@ export const MEMBER_VY_FEATURES = {
   // The member's Vy preparing checked daily prep lines for up to five meetings on the morning briefing (#5073): system-started only when opted in, counts-only result row, never supersedes an active run.
   'meetings.brief_daily': { module: 'meetings', expiryMinutes: 30, systemStartable: true },
   'meetings.digest': { module: 'meetings', expiryMinutes: 30 },
+  // The member's Vy picking which open action items to do first from the first 50 open rows the member's own read found (#8899): one short foreground model call, the member waiting for it, the picks shown and never stored (counts only). Its own key, so it never cuts off a digest, a brief or a question (#3029).
+  'meetings.open_focus': { module: 'meetings', expiryMinutes: 30 },
   'meetings.assignee': { module: 'meetings', expiryMinutes: 30 },
   'meetings.adherence': { module: 'meetings', expiryMinutes: 30 },
   'meetings.chapters': { module: 'meetings', expiryMinutes: 30 },

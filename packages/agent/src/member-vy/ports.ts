@@ -54,6 +54,7 @@ export const MODEL_FEATURES = [
   'meetings.commitments',
   'meetings.template_suggest',
   'meetings.open_points',
+  'meetings.open_focus',
   'meetings.decision_conflict',
   'meetings.pay_promise',
   'meetings.procedure',
