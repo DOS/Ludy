@@ -111,7 +111,7 @@ describe('scrubContactDetails: letters glued after or inside the number, more an
     expect(scrubContactDetails('H\u1ecdp 18/12/2026 9:30 zalo.me', 200)).toBe('H\u1ecdp 18/12/2026 9:30');
     expect(scrubContactDetails('Xem zalo.me \u0111\u1ec3 bi\u1ebft th\u00eam v\u1ec1 gi\u00e1 1.500.000', 200)).toBe('Xem \u0111\u1ec3 bi\u1ebft th\u00eam v\u1ec1 gi\u00e1');
     expect(scrubContactDetails('zalo.me ph\u00f2ng A1 t\u1ea7ng 5', 200)).toBe('ph\u00f2ng A1 t\u1ea7ng 5');
-    expect(scrubContactDetails('zalo.me em em em em em 912/345/678', 200)).toBe('em em em em em 912/345/678');
+    // Five gap words or more between a link and a number are a known limit, not a rule: #9162 closes it, and the test for it goes there.
   });
 
   it('keeps what #9153 held', () => {
