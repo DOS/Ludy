@@ -164,11 +164,19 @@ const CONFUSABLE_PAIRS: readonly (readonly [string, string])[] = [
   ['А', 'a'], ['Е', 'e'], ['О', 'o'], ['Р', 'p'], ['С', 'c'], ['Х', 'x'], ['У', 'y'], ['К', 'k'], ['М', 'm'], ['Т', 't'], ['Н', 'h'], ['В', 'b'], ['І', 'i'], ['Ј', 'j'], ['Ѕ', 's'],
   ['α', 'a'], ['ο', 'o'], ['ρ', 'p'], ['ν', 'v'], ['ι', 'i'], ['τ', 't'], ['κ', 'k'], ['ε', 'e'], ['υ', 'u'], ['χ', 'x'], ['ζ', 'z'],
   ['Α', 'a'], ['Β', 'b'], ['Ε', 'e'], ['Ζ', 'z'], ['Η', 'h'], ['Ι', 'i'], ['Κ', 'k'], ['Μ', 'm'], ['Ν', 'n'], ['Ο', 'o'], ['Ρ', 'p'], ['Τ', 't'], ['Υ', 'y'], ['Χ', 'x'],
-  ['ɑ', 'a'], ['ᴢ', 'z'], ['Ƶ', 'z'], ['ƶ', 'z'], ['օ', 'o'], ['Ð', 'đ'], ['ð', 'đ'],
+  ['ɑ', 'a'], ['ᴢ', 'z'], ['Ƶ', 'z'], ['ƶ', 'z'], ['օ', 'o'], ['Ð', 'đ'], ['ð', 'đ'], ['ɐ', 'a'], ['ʐ', 'z'], ['Ꮓ', 'z'],
 ];
 const CONFUSABLES: ReadonlyMap<string, string> = new Map(CONFUSABLE_PAIRS);
 // Folded before the text is lower-cased, so a capital look-alike (Greek Nu, Cyrillic Es) is read as the Latin letter it resembles.
-const foldLower = (text: string): string => text.replace(/[\u00d0\u00f0\u0250-\u0251\u01b5\u01b6\u0370-\u03ff\u0400-\u052f\u0531-\u0587\u1d22]/gu, (c) => CONFUSABLES.get(c) ?? c).toLowerCase();
+// Marks that make a Vietnamese letter (the tones, the circumflex, the breve, the horn) stay; every other combining mark inside a word (a caron in Žalo, a low line in Zal̲o) is dropped before the words are looked for.
+const NON_VIETNAMESE_MARK = /[\u0300-\u036f](?<![\u0300\u0301\u0302\u0303\u0306\u0309\u031b\u0323])/gu;
+const foldLower = (text: string): string =>
+  text
+    .replace(/[\u00d0\u00f0\u0250-\u0251\u0290\u01b5\u01b6\u0370-\u03ff\u0400-\u052f\u0531-\u0587\u13a0-\u13ff\u1d22]/gu, (c) => CONFUSABLES.get(c) ?? c)
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(NON_VIETNAMESE_MARK, '')
+    .normalize('NFC');
 const DIGIT_VALUES = new Map<string, string>();
 function asciiDigits(text: string): string {
   return text.replace(/[\u0080-\u{10ffff}]/gu, (c) => {
@@ -188,15 +196,15 @@ function asciiDigits(text: string): string {
 // letters is matched, whatever its length, and every window of 2 to 12 of its letters is judged, so stray letters in front of or behind the word (x/Z A L O, a/b/c/d/e/f/C A L L) cannot hide it and a 9 letter word (messenger) fits.
 // One match per run, windows of at most 11 steps per letter: linear.
 function spelledWord(lower: string, test: (word: string) => boolean): boolean {
-  for (const match of lower.matchAll(/(?<!\p{L})(?:\p{L}(?:[ .\-_/\u00b7\u2022\u2027]|, ?))+\p{L}(?!\p{L})/gu)) {
-    const letters = match[0].replace(/[ .\-_/\u00b7\u2022\u2027,]/g, '');
+  for (const match of lower.matchAll(/(?<!\p{L})(?:\p{L}(?:[ .\-_/\u00b7\u2022\u2027~*|\\]|, ?))+\p{L}(?!\p{L})/gu)) {
+    const letters = match[0].replace(/[ .\-_/\u00b7\u2022\u2027~*|\\,]/g, '');
     for (let from = 0; from < letters.length - 1; from += 1) for (let to = from + 2; to <= letters.length && to - from <= 12; to += 1) if (test(letters.slice(from, to))) return true;
   }
   return false;
 }
 // Phone words that make a token a phone word when it merely starts with them (Zaloem, SĐTanh, Facebookanh); the 3 letter and everyday ones are left out.
 const GLUED_PREFIXES: readonly string[] = ['zalo', 'sdt', 'sđt', 'hotline', 'phone', 'viber', 'whatsapp', 'telegram', 'skype', 'wechat', 'kakao', 'mobile', 'telephone', 'telefon', 'lienhe', 'dienthoai', 'facebook', 'messenger'];
-const SIGN_EXTRA: ReadonlySet<string> = new Set(['nhắn', 'facebook', 'messenger', 'tg']);
+const SIGN_EXTRA: ReadonlySet<string> = new Set(['nhắn', 'facebook', 'messenger', 'tg', 'ib', 'inbox']);
 function hasPhoneSign(text: string): boolean {
   if (text.includes('+')) return true;
   const lower = foldLower(text);
@@ -209,6 +217,12 @@ function hasPhoneSign(text: string): boolean {
     if (token === 'di' && (next === 'động' || next === 'dong')) return true;
     if ((token === 'số' || token === 'so') && (next === 'máy' || next === 'may')) return true;
     if (token === 'nhan' && next === 'tin') return true;
+  }
+  // A phone word with a look-alike character swapped in (zal0, ZaIo: a digit for a letter, a capital I for an l), judged on the whole alphanumeric token.
+  for (const token of lower.match(/[\p{L}\p{N}]{3,12}/gu) ?? []) {
+    if (!/[0-9i]/.test(token)) continue;
+    const digitsAsLetters = token.replace(/0/g, 'o').replace(/1/g, 'l').replace(/3/g, 'e').replace(/4/g, 'a').replace(/5/g, 's');
+    for (const variant of [digitsAsLetters, token.replace(/i/g, 'l'), digitsAsLetters.replace(/i/g, 'l')]) if ((isPhoneWord(variant) && !SIGN_EXCLUDED.has(variant)) || SIGN_EXTRA.has(variant)) return true;
   }
   // A phone word spelled with its letters apart.
   if (spelledWord(lower, (word) => (isPhoneWord(word) && !SIGN_EXCLUDED.has(word)) || SIGN_EXTRA.has(word))) return true;
@@ -435,8 +449,8 @@ function joinPhoneChains(text: string): string {
 }
 export function normaliseContactText(text: string): string {
   return joinPhoneChains(
-    text
-      .normalize('NFKC')
+    // (#9099) A digit of another script (Arabic-Indic, Devanagari, Thai ...) is read as its ASCII digit, so a phone number written with them is found like any other.
+    asciiDigits(text.normalize('NFKC'))
       .replace(/[\p{Cf}\p{Co}\p{Cn}\p{Cs}\p{Default_Ignorable_Code_Point}]/gu, '')
       .replace(/(?<=\d)\p{M}+/gu, '')
       .replace(/[\s\p{Cc}\p{Zl}\p{Zp}\u2800]/gu, ' ')
@@ -663,7 +677,8 @@ function stripPhoneRuns(text: string): string {
  */
 export function scrubContactDetails(raw: string, maxCodePoints: number): string {
   if (maxCodePoints <= 0) return '';
-  const clean = plainLine(raw, raw.length);
+  // (#9099) Digits of other scripts are read as ASCII digits first, so a number written with them is stripped like any other.
+  const clean = asciiDigits(plainLine(raw, raw.length));
   if (clean === '') return '';
   const keptTokens = clean.split(' ').filter((token) => token !== '' && !isContactToken(token));
   const noPhones = stripPhoneRuns(keptTokens.join(' '));

@@ -990,4 +990,35 @@ describe('holdsContactDetail: no loosening in a text that holds a phone sign or 
     for (const text of ['a '.repeat(80000), 'a,'.repeat(80000), 'a/b '.repeat(40000), `${'a '.repeat(60000)}bb`, 'a b '.repeat(30000) + 'Zalo']) holdsContactDetail(text + tail);
     expect(Date.now() - started).toBeLessThan(5000);
   });
+
+  it('finds and scrubs a phone number written in digits of other scripts (#9099)', () => {
+    for (const text of ['Gọi ٠٩١٢٣٤٥٦٧٨', 'Zalo ०९१२३४५६७८', 'Zalo ๐๙๑๒๓๔๕٦٧٨', 'Gọi ۰۹۱۲۳۴۵۶۷۸', 'Gọi 𝟎𝟗𝟏𝟐𝟑𝟒𝟓𝟔𝟕𝟖', 'Gọi 〇９１２３４５６７８']) {
+      expect(holdsContactDetail(text), text).toBe(true);
+      const scrubbed = scrubContactDetails(text, 200);
+      expect(/[0-9\u0660-\u0669\u0966-\u096f\u0e50-\u0e59]{7}/u.test(scrubbed), scrubbed).toBe(false);
+      expect(holdsContactDetail(scrubbed), scrubbed).toBe(false);
+    }
+    expect(normaliseContactText('Gọi ٠٩١٢٣٤٥٦٧٨')).toBe('Gọi 0912345678');
+  });
+
+  it('reads a digit of another script as its ASCII digit in the gate too, and leaves short numbers and words alone (#9099)', () => {
+    expect(holdsContactDetail('٨٤ MST 0312345678')).toBe(true);
+    expect(holdsContactDetail('Hộp thoại số ٣ đã lưu')).toBe(false);
+    expect(scrubContactDetails('Hộp thoại số ٣ đã lưu', 100)).toBe('Hộp thoại số 3 đã lưu');
+    expect(holdsContactDetail('Nhân viên MST 0312345678')).toBe(false);
+  });
+
+  it('reads look-alikes, a mark inside the word, more separators and swapped characters as a phone sign (#9099)', () => {
+    for (const text of ['Ꮓalo MST 0312345678', 'Zɐlo MST 0312345678', 'ʐalo MST 0312345678', 'Žalo MST 0312345678', 'Zal\u0332o MST 0312345678', 'Z~a~l~o MST 0312345678', 'Z*A*L*O MST 0312345678', 'Z|A|L|O MST 0312345678', 'ZaIo MST 0312345678', 'zal0 MST 0312345678', 'ib MST 0312345678', 'inbox MST 0312345678']) expect(holdsContactDetail(text), text).toBe(true);
+  });
+
+  it('stays linear on digits of other scripts, marks and look-alike tokens, with a code tail so the gate runs (#9099)', () => {
+    const tail = ' DH-2026-001245';
+    const started = Date.now();
+    for (const text of ['٨'.repeat(100000), 'Z\u0332'.repeat(80000), 'z1i0 '.repeat(50000), '𝟎'.repeat(80000), 'a~'.repeat(60000)]) {
+      holdsContactDetail(text + tail);
+      scrubContactDetails(text + tail, 300000);
+    }
+    expect(Date.now() - started).toBeLessThan(5000);
+  });
 });
