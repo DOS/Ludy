@@ -25,6 +25,8 @@ test('the recorder puts a meeting in a series, sees the still-open items of the 
   expect(seriesOf()).toBeNull();
 
   await page.goto(`/${slug}/meetings/${later}`);
+  // The card is in the follow-up tab of the meeting page, which is mounted but hidden until the tab is chosen.
+  await page.getByTestId('meeting-detail-tab-followup').click();
   const card = page.getByTestId('meeting-series');
   const items = card.getByTestId('series-item');
 
