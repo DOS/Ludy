@@ -69,6 +69,7 @@ import {
   type WorkViewFilterSnapshot,
 } from '../components/project-work-toolbar.tsx';
 import { ProjectTimelineView } from '../components/project-timeline.tsx';
+import { ProjectCalendarView } from '../components/projects/project-calendar-view.tsx';
 import { ProjectAcceptanceSignHandoff, useSignAppEnabled } from '../components/project-acceptance-sign-handoff.tsx';
 import { ProjectNavCustomizeDialog } from '../components/project-nav-customize-dialog.tsx';
 import { ProjectColumnsDialog } from '../components/project-columns-dialog.tsx';
@@ -985,10 +986,12 @@ export function ProjectDetailView({
     pendingOpenTaskIdRef.current = null;
   }, []);
   const boardTasksRef = useRef<readonly ProjectTaskCard[]>([]);
-  const [lastWorkView, setLastWorkView] = useState<'board' | 'list' | 'timeline'>(() =>
-    initialRequestedView === 'list' || initialRequestedView === 'timeline' ? initialRequestedView : 'board',
+  const [lastWorkView, setLastWorkView] = useState<'board' | 'list' | 'calendar' | 'timeline'>(() =>
+    initialRequestedView === 'list' || initialRequestedView === 'calendar' || initialRequestedView === 'timeline'
+      ? initialRequestedView
+      : 'board',
   );
-  const lastWorkViewRef = useRef<'board' | 'list' | 'timeline'>(lastWorkView);
+  const lastWorkViewRef = useRef<'board' | 'list' | 'calendar' | 'timeline'>(lastWorkView);
   lastWorkViewRef.current = lastWorkView;
   const [weeklyStatusOpen, setWeeklyStatusOpen] = useState(false);
   const [acceptanceOpen, setAcceptanceOpen] = useState(false);
@@ -1069,7 +1072,7 @@ export function ProjectDetailView({
   const searchTerm = useDebounced(bar.search.trim(), 300);
   const applied: FilterAst = taskFilterToAst({ ...bar, search: searchTerm });
   const toProjectSavedViewMode = (mode: ProjectViewMode): ProjectSavedViewMode =>
-    mode === 'list' || mode === 'timeline' || mode === 'analytics' ? mode : 'board';
+    mode === 'list' || mode === 'calendar' || mode === 'timeline' || mode === 'analytics' ? mode : 'board';
   const currentSavedViewSort: ProjectSavedViewSort | null =
     sort && (PROJECT_SORT_FIELDS as readonly string[]).includes(sort.field)
       ? { field: sort.field as ProjectSortField, dir: sort.dir }
@@ -1109,11 +1112,22 @@ export function ProjectDetailView({
     const nextIncludeCancelled = next.filters.includeCancelled ?? false;
 
     userPickedView.current = true;
-    setView(
-      next.viewMode === 'list' || next.viewMode === 'timeline' || next.viewMode === 'analytics'
+    const restoredView: ProjectViewMode =
+      next.viewMode === 'list' ||
+      next.viewMode === 'calendar' ||
+      next.viewMode === 'timeline' ||
+      next.viewMode === 'analytics'
         ? next.viewMode
-        : 'board',
-    );
+        : 'board';
+    setView(restoredView);
+    if (
+      restoredView === 'board' ||
+      restoredView === 'list' ||
+      restoredView === 'calendar' ||
+      restoredView === 'timeline'
+    ) {
+      setLastWorkView(restoredView);
+    }
     setPriorityFilters(nextPriorities);
     setIssueTypeFilters(nextIssueTypes);
     setLabelFilters([...nextLabelIds]);
@@ -1482,7 +1496,7 @@ export function ProjectDetailView({
   const handleViewChange = (next: ProjectViewMode) => {
     userPickedView.current = true;
     setView(next);
-    if (next === 'board' || next === 'list' || next === 'timeline') {
+    if (next === 'board' || next === 'list' || next === 'calendar' || next === 'timeline') {
       setLastWorkView(next);
     }
     if (next !== 'board' && next !== 'list') {
@@ -1601,7 +1615,8 @@ export function ProjectDetailView({
     });
   };
 
-  const isWorkItemsViewForShortcuts = view === 'board' || view === 'list' || view === 'timeline';
+  const isWorkItemsViewForShortcuts =
+    view === 'board' || view === 'list' || view === 'calendar' || view === 'timeline';
   useProjectBoardShortcuts({
     enabled: Boolean(boardQuery.data) && isWorkItemsViewForShortcuts,
     shortcutsDialogOpen: shortcutsOpen,
@@ -1610,6 +1625,7 @@ export function ProjectDetailView({
       if (!currentBoard) return false;
       const canWriteProject = currentBoard.project.canWrite && currentBoard.project.status !== 'archived';
       const isBoardOrList = view === 'board' || view === 'list';
+      const hasInlineSearch = isBoardOrList || view === 'calendar';
       const visibleActiveId =
         isBoardOrList && activeTaskId && visibleTaskIdsRef.current.includes(activeTaskId)
           ? activeTaskId
@@ -1620,7 +1636,7 @@ export function ProjectDetailView({
           setQuickAddOpen(true);
           return true;
         case 'focus_search':
-          if (!isBoardOrList) return false;
+          if (!hasInlineSearch) return false;
           inlineSearchRef.current?.focus();
           return true;
         case 'next_task':
@@ -1770,7 +1786,7 @@ export function ProjectDetailView({
     );
   };
 
-  const isWorkItemsView = view === 'board' || view === 'list' || view === 'timeline';
+  const isWorkItemsView = view === 'board' || view === 'list' || view === 'calendar' || view === 'timeline';
   const totalTaskCount = openCount + doneCount;
   const showNotesTab = notesInstalled();
   const canOpenAcceptance =
@@ -1878,7 +1894,7 @@ export function ProjectDetailView({
         onDismiss: () => setTimelineIncludeCancelled(false),
       });
     }
-  } else if (view === 'board' || view === 'list') {
+  } else if (view === 'board' || view === 'list' || view === 'calendar') {
     const trimmedSearch = bar.search.trim();
     if (trimmedSearch) {
       activeFilterChips.push({
@@ -2745,7 +2761,7 @@ export function ProjectDetailView({
                   </div>
 
                   <div className="mt-3 space-y-3">
-                    {(view === 'board' || view === 'list') && (
+                    {(view === 'board' || view === 'list' || view === 'calendar') && (
                       <div className="space-y-2">
                         <p className="text-xs font-medium text-muted-foreground">
                           {t('filterPopover.sectionQuick')}
@@ -2815,7 +2831,7 @@ export function ProjectDetailView({
                         <span>{t('detail.includeCancelled')}</span>
                       </label>
 
-                      {(view === 'board' || view === 'list') &&
+                      {(view === 'board' || view === 'list' || view === 'calendar') &&
                         (() => {
                           const singlePriority = priorityFilters.length === 1 ? priorityFilters[0] : undefined;
                           const singleIssueType = issueTypeFilters.length === 1 ? issueTypeFilters[0] : undefined;
@@ -3010,7 +3026,7 @@ export function ProjectDetailView({
                         activeId={activeSavedViewId}
                         onActiveIdChange={setSelectedSavedViewId}
                       />
-                      {(view === 'board' || view === 'list') && (
+                      {(view === 'board' || view === 'list' || view === 'calendar') && (
                         <ViewTabs
                           scope="kernel.task"
                           filters={filters}
@@ -3028,7 +3044,11 @@ export function ProjectDetailView({
               <ProjectDisplayPopover
                 prefs={displayPrefs}
                 actions={displayPrefsActions}
-                view={view === 'board' || view === 'list' || view === 'timeline' ? view : 'board'}
+                view={
+                  view === 'board' || view === 'list' || view === 'calendar' || view === 'timeline'
+                    ? view
+                    : 'board'
+                }
                 open={displayPopoverOpen}
                 onOpenChange={setDisplayPopoverOpen}
                 sortValue={taskSortValue(sort)}
@@ -3330,6 +3350,80 @@ export function ProjectDetailView({
           members={members}
           filters={timeFilters}
           onFiltersChange={setTimeFilters}
+        />
+      ) : view === 'calendar' ? (
+        <ProjectCalendarView
+          projectId={project.id}
+          tasks={tasks}
+          milestones={board.milestones ?? []}
+          seats={seats}
+          displayPrefs={displayPrefs}
+          canWrite={project.canWrite && project.status !== 'archived'}
+          savingTaskId={savingTimelineTaskId}
+          creatingTask={createTask.isPending}
+          saveError={setTaskDates.error ?? createTask.error}
+          onResetSaveError={() => {
+            setTaskDates.reset();
+            createTask.reset();
+          }}
+          onEditTask={(task) => {
+            setEditingTaskInitialSection(undefined);
+            setEditingTask(task);
+          }}
+          onCreateTaskOnDate={(input, onSuccess) => {
+            handleBoardCreateTask(
+              {
+                title: input.title,
+                assigneePositionId: null,
+                due: input.due,
+                status: 'todo',
+              },
+              () => {
+                onSuccess?.();
+              },
+            );
+          }}
+          onRescheduleTask={(input, onSuccess) => {
+            const queryKey = boardQueryOptions.queryKey;
+            const previousBoard = queryClient.getQueryData<ProjectBoard>(queryKey);
+            if (previousBoard) {
+              queryClient.setQueryData<ProjectBoard>(queryKey, {
+                ...previousBoard,
+                tasks: previousBoard.tasks.map((item) =>
+                  item.id === input.taskId
+                    ? { ...item, startOn: input.startOn, due: input.due }
+                    : item,
+                ),
+              });
+            }
+            setSavingTimelineTaskId(input.taskId);
+            setTaskDates.reset();
+            setTaskDates.mutate(
+              {
+                projectId: project.id,
+                taskId: input.taskId,
+                startOn: input.startOn,
+                due: input.due,
+                idempotencyKey: crypto.randomUUID(),
+              },
+              {
+                onSuccess: () => {
+                  onSuccess?.();
+                },
+                onError: (err) => {
+                  if (previousBoard) {
+                    queryClient.setQueryData<ProjectBoard>(queryKey, previousBoard);
+                  }
+                  toast(errorMessage(err), 'error');
+                },
+                onSettled: () => {
+                  setSavingTimelineTaskId((current) =>
+                    current === input.taskId ? null : current,
+                  );
+                },
+              },
+            );
+          }}
         />
       ) : view === 'timeline' ? (
         <>

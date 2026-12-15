@@ -18,7 +18,7 @@ import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/tooltip';
 import { cn } from '@ludy/ui/lib/utils';
 
-export type ProjectWorkViewMode = 'board' | 'list' | 'timeline';
+export type ProjectWorkViewMode = 'board' | 'list' | 'calendar' | 'timeline';
 
 export interface WorkViewFilterSnapshot<TView extends string = ProjectWorkViewMode, TFilters = unknown> {
   view: TView;
@@ -94,7 +94,7 @@ export function ProjectWorkToolbar({
   const t = useTranslations('projects');
   const internalSearchInputRef = useRef<HTMLInputElement>(null);
   const searchInputRef = externalSearchInputRef ?? internalSearchInputRef;
-  const showInlineSearch = view === 'board' || view === 'list';
+  const showInlineSearch = view === 'board' || view === 'list' || view === 'calendar';
   const vyActions = resolveVyQuickMenuActions({
     canEdit,
     hasProposeFromSource: Boolean(onOpenProposeFromSource),
@@ -255,6 +255,22 @@ export function ProjectWorkToolbar({
               <TooltipTrigger
                 render={
                   <TabsTrigger
+                    value="calendar"
+                    data-testid="view-toggle-calendar"
+                    aria-label={t('detail.viewCalendar')}
+                    className="h-auto min-h-11 flex-none gap-1 px-2 text-xs md:min-h-7"
+                  />
+                }
+              >
+                <ProjectIcon name="calendar" className="size-3.5" />
+                <span className="hidden xl:inline">{t('detail.viewCalendar')}</span>
+              </TooltipTrigger>
+              <TooltipContent>{t('detail.viewCalendar')}</TooltipContent>
+            </Tooltip>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <TabsTrigger
                     value="timeline"
                     data-testid="view-toggle-timeline"
                     aria-label={t('detail.viewTimeline')}
@@ -262,7 +278,7 @@ export function ProjectWorkToolbar({
                   />
                 }
               >
-                <ProjectIcon name="calendar" className="size-3.5" />
+                <ProjectIcon name="gantt" className="size-3.5" />
                 <span className="hidden xl:inline">{t('detail.viewTimeline')}</span>
               </TooltipTrigger>
               <TooltipContent>{t('detail.viewTimeline')}</TooltipContent>
