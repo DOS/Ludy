@@ -236,11 +236,16 @@ suite('the minutes link for people outside the org (#4822)', () => {
       `INSERT INTO ludy_meetings.action_item (org_id, meeting_id, title, who_drafted, when_drafted, stage, transcript_seconds, flags) VALUES ($1, $2, 'Gọi anh Nam 0912345678', '', '', 'published', 20, '[]'::jsonb)`,
       [orgId, id],
     );
+    // A second one hides its digits behind zero-width spaces: only the rule of today, applied at read time, catches it.
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.action_item (org_id, meeting_id, title, who_drafted, when_drafted, stage, transcript_seconds, flags) VALUES ($1, $2, $3, '', '', 'published', 21, '[]'::jsonb)`,
+      [orgId, id, 'Gọi chị Ba 0912\u200b345\u200b678'],
+    );
     const page = await view((await makeLink(id)).token);
     expect(page?.actionItems).toEqual([{ text: 'Gửi báo giá', due: 'thứ sáu' }]);
-    expect(page?.leftOut).toBe(1);
+    expect(page?.leftOut).toBe(2);
     const text = JSON.stringify(page);
-    for (const secret of ['0912345678', 'anh Nam']) expect(text, secret).not.toContain(secret);
+    for (const secret of ['0912345678', 'anh Nam', 'chị Ba']) expect(text, secret).not.toContain(secret);
   });
 
   it('answers the published summary, decisions and action items, counts the open, and never a draft or the transcript', async () => {

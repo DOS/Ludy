@@ -482,7 +482,8 @@ suite('runtime private member MCP tools (#7647 step 2)', () => {
     const aliceActor = mcpActor('alice', grants.alicePrivate, 'member', [MCP_SCOPE, MCP_MEMBER_READ_SCOPE]);
     const ids: string[] = [];
     try {
-      for (const [i, title] of ['Việc sạch 8903', 'Gọi anh Nam 0912345678'].entries()) {
+      // The second withheld title hides its digits behind zero-width spaces: only the rule of today, applied at read time, catches it.
+      for (const [i, title] of ['Việc sạch 8903', 'Gọi anh Nam 0912345678', 'Gọi chị Ba 0912\u200b345\u200b678'].entries()) {
         const id = randomUUID();
         ids.push(id);
         await sqlAdmin(
@@ -494,7 +495,9 @@ suite('runtime private member MCP tools (#7647 step 2)', () => {
       const titles = (row?.actions ?? []).map((a) => a.title);
       expect(titles).toContain('Việc sạch 8903');
       expect(titles.some((t) => t.includes('0912345678'))).toBe(false);
+      expect(titles.some((t) => t.includes('chị Ba'))).toBe(false);
       expect(JSON.stringify(row)).not.toContain('anh Nam');
+      expect(JSON.stringify(row)).not.toContain('chị Ba');
     } finally {
       await sqlAdmin(`DELETE FROM ludy_meetings.action_item WHERE org_id = $1 AND id = ANY($2::uuid[])`, [orgA, ids]);
     }

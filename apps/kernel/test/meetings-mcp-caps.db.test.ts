@@ -176,7 +176,8 @@ suite('the scan caps of the Meetings MCP reads (#4087)', () => {
     const org = (await createOrg(runtime, asOwner(), 'Org kiểm lại tiêu đề')).orgId;
     await seedMeetings(org, 1, 1, null, null);
     const meetingId = (await sqlAdmin<{ id: string }>(`SELECT id FROM ludy_meetings.meeting WHERE org_id = $1`, [org])).rows[0]!.id;
-    for (const [i, title] of ['Gửi báo giá', 'Gọi anh Nam 0912345678'].entries()) {
+    // The second withheld title hides its digits behind zero-width spaces: only the rule of today, applied at read time, catches it.
+    for (const [i, title] of ['Gửi báo giá', 'Gọi anh Nam 0912345678', 'Gọi chị Ba 0912\u200b345\u200b678'].entries()) {
       await sqlAdmin(
         `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, stage, flags, transcript_seconds) VALUES ($1, $2, $3, $4, '', 'published', '[]'::jsonb, $5)`,
         [org, randomUUID(), meetingId, title, i],
@@ -190,7 +191,8 @@ suite('the scan caps of the Meetings MCP reads (#4087)', () => {
     expect(open).toMatchObject({ total: 1, truncated: false });
     // The word of the withheld title finds nothing; the clean title is still found, so the control is not a broken fixture.
     expect((await search(org, 'anh Nam')).items).toEqual([]);
+    expect((await search(org, 'chị Ba')).items).toEqual([]);
     expect((await search(org, 'báo giá')).items).toMatchObject([{ meetingId, field: 'action' }]);
-    for (const answer of [minutes, open]) for (const secret of ['0912345678', 'anh Nam']) expect(JSON.stringify(answer), secret).not.toContain(secret);
+    for (const answer of [minutes, open]) for (const secret of ['0912345678', 'anh Nam', 'chị Ba']) expect(JSON.stringify(answer), secret).not.toContain(secret);
   });
 });
