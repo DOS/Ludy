@@ -74,7 +74,10 @@ export const salesOrderSettlementQuery = defineQuery({
     if (scope[0]?.whole !== true) {
       throw new DomainError(SIGNAL_PARTIAL_VIEW_CODE, 403, 'Bạn chỉ xem được một phần sổ sách nên chưa đọc được tình trạng thu tiền của đơn hàng');
     }
-    const orderIds = [...new Set(input.orderIds.map((id) => id.toLowerCase()))];
+    // Compared in lower case, answered with the id as the caller sent it (the first spelling of a repeated id).
+    const asked = new Map<string, string>();
+    for (const id of input.orderIds) if (!asked.has(id.toLowerCase())) asked.set(id.toLowerCase(), id);
+    const orderIds = [...asked.keys()];
 
     // The drafted lines of the orders, with the draft's state and buyer.
     const draftLines = await ctx.trx
@@ -107,8 +110,12 @@ export const salesOrderSettlementQuery = defineQuery({
         WHERE d.org_id = ${ctx.orgId}::uuid
           AND d.direction = 'sale'
           AND NOT EXISTS (SELECT 1 FROM ludy_finance.purchase_document_void v WHERE v.org_id = d.org_id AND v.document_id = d.id)
-          AND coalesce(x.duplicate_of, x.id) IN (
-            SELECT coalesce(p.duplicate_of, p.id) FROM ludy_kernel.party p WHERE p.org_id = ${ctx.orgId}::uuid AND p.id = ANY(${sql.val([...buyers])}::uuid[]))
+          -- Every party of the buyers' groups (the kept party and those marked as its duplicates), so the documents are found by (org_id, party_id) on the party index.
+          AND d.party_id IN (
+            SELECT g.id FROM ludy_kernel.party g
+            WHERE g.org_id = ${ctx.orgId}::uuid
+              AND coalesce(g.duplicate_of, g.id) IN (
+                SELECT coalesce(p.duplicate_of, p.id) FROM ludy_kernel.party p WHERE p.org_id = ${ctx.orgId}::uuid AND p.id = ANY(${sql.val([...buyers])}::uuid[])))
           AND pl.source_kind = ${ORDER_SOURCE_KIND}
           AND pl.source_id = ANY(${sql.val(orderIds)}::uuid[])
       `.execute(ctx.trx);
@@ -139,7 +146,7 @@ export const salesOrderSettlementQuery = defineQuery({
         return left ? [left] : [];
       });
       return {
-        orderId,
+        orderId: asked.get(orderId) ?? orderId,
         invoiced: invoicedOf(statesByOrder.get(orderId)),
         issuedTotal: canonical(issuedTotal),
         ...settlementOf(mine.length, issuedTotal, open),
