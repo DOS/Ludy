@@ -3,7 +3,7 @@
 // (department switcher + delegation badge, 4 KPIs, 14-day coverage risk strip,
 // filterable unified L1 queue with clean-group batch approve + single approve/reject,
 // OT cap watch >= 80%, and inline zero-PII metered Ly coverage advisor).
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
@@ -14,6 +14,7 @@ import {
   type HrTeamManagerConsoleResult,
   type HrTeamManagerCoverageAdviseResult,
   type HrTeamManagerCoverageRiskLevel,
+  type HrTeamManagerDepartmentMeta,
   type HrTeamManagerOtWatchStatus,
   type HrTeamManagerQueueItem,
   type HrTeamManagerQueueKind,
@@ -129,11 +130,20 @@ export interface CleanBatchSummary {
   excludedCount: number;
 }
 
+export function isCleanBatchItem(item: HrTeamManagerQueueItem): boolean {
+  return (
+    item.cleanBatchEligible &&
+    !item.isSelfBlocked &&
+    !item.hasCoverageOverlap &&
+    !item.exceedsOtCap
+  );
+}
+
 export function buildCleanBatchSummary(
   items: readonly HrTeamManagerQueueItem[],
 ): CleanBatchSummary {
-  const cleanItems = items.filter((item) => item.cleanBatchEligible);
-  const excludedItems = items.filter((item) => !item.cleanBatchEligible);
+  const cleanItems = items.filter(isCleanBatchItem);
+  const excludedItems = items.filter((item) => !isCleanBatchItem(item));
   return {
     cleanItems,
     cleanCount: cleanItems.length,
@@ -210,6 +220,9 @@ export function HrTeamManagerConsolePanel({
   const [rejectingItemKey, setRejectingItemKey] = useState<string | null>(null);
   const [rejectReason, setRejectReason] = useState('');
   const [decisionFeedback, setDecisionFeedback] = useState<DecisionFeedback | null>(null);
+  const [knownDepartments, setKnownDepartments] = useState<HrTeamManagerDepartmentMeta[]>(
+    () => dataOverride?.departments ?? [],
+  );
 
   const scopeKey = `${selectedDepartmentId}:${lang}`;
   const scopeKeyRef = useRef(scopeKey);
@@ -230,12 +243,25 @@ export function HrTeamManagerConsolePanel({
     ...orpc.hr.team.managerConsole.read.queryOptions({ input: consoleInput }),
     ...ONCE,
     gcTime: 0,
+    placeholderData: keepPreviousData,
     enabled: enabled && dataOverride === undefined && errorOverride === undefined,
   });
 
   const data = dataOverride ?? consoleQ.data;
   const queryError = errorOverride ?? consoleQ.error;
+  const isSwitchingScope = dataOverride === undefined && consoleQ.isPlaceholderData;
   const managesTeam = data?.managesTeam === true;
+
+  useEffect(() => {
+    if (!data) return;
+    if (!data.managesTeam) {
+      setKnownDepartments([]);
+      return;
+    }
+    if (data.departments.length > 0) {
+      setKnownDepartments(data.departments);
+    }
+  }, [data]);
 
   const aiStatusQ = useQuery({
     ...orpc.hr.team.managerConsole.aiStatus.queryOptions({ input: consoleInput }),
@@ -342,16 +368,78 @@ export function HrTeamManagerConsolePanel({
     return counts;
   }, [data?.pendingQueue]);
 
-  // If data failed to load (non-403) and no cached data exists, surface LoadError with retry.
+  const mutationsDisabled = batchDecideMut.isPending || isSwitchingScope;
+
+  const handleDepartmentChange = (nextDeptId: string) => {
+    adviseReqRef.current += 1;
+    setAdviseState(null);
+    adviseMut.reset();
+    setSelectedCoverageDate(null);
+    setCleanConfirmOpen(false);
+    setBatchNote('');
+    setRejectingItemKey(null);
+    setRejectReason('');
+    setDecisionFeedback(null);
+    batchDecideMut.reset();
+    setSelectedDepartmentId(nextDeptId);
+  };
+
+  // If data failed to load (non-403) and no cached data exists, surface LoadError with retry
+  // while keeping department recovery controls accessible so users are never trapped on a dept error.
   if (Boolean(queryError) && !data) {
     if (isForbiddenError(queryError) && errorOverride === undefined) {
       return null;
     }
     return (
       <Card
-        className="block min-w-0 p-4 print:hidden"
+        className="block min-w-0 space-y-4 p-4 print:hidden"
         data-testid="hr-team-manager-console-panel"
       >
+        {(knownDepartments.length > 1 || selectedDepartmentId !== '') && (
+          <div className="flex flex-wrap items-end justify-between gap-2.5">
+            {knownDepartments.length > 1 && (
+              <div className="min-w-0 max-w-full space-y-1">
+                <Label htmlFor={`${uid}-dept`}>{t('departmentLabel')}</Label>
+                <NativeSelect
+                  id={`${uid}-dept`}
+                  value={selectedDepartmentId}
+                  className={`max-w-full ${PHONE_SELECT}`}
+                  onChange={(ev) => handleDepartmentChange(ev.target.value)}
+                  data-testid="hr-team-manager-console-dept-select"
+                >
+                  <NativeSelectOption value="">
+                    {t('allDepartmentsOption', { count: f.number(knownDepartments.length) })}
+                  </NativeSelectOption>
+                  {knownDepartments.map((dept) => (
+                    <NativeSelectOption key={dept.id} value={dept.id}>
+                      {dept.viaDelegation
+                        ? t('departmentOptionDelegated', {
+                            name: dept.name,
+                            pending: f.number(dept.pendingCount),
+                          })
+                        : t('departmentOption', {
+                            name: dept.name,
+                            pending: f.number(dept.pendingCount),
+                          })}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </div>
+            )}
+            {selectedDepartmentId !== '' && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className={`${PHONE_TARGET} min-h-11 min-w-11`}
+                onClick={() => handleDepartmentChange('')}
+                data-testid="hr-team-manager-console-reset-dept"
+              >
+                {t('allDepartmentsOption', { count: f.number(knownDepartments.length || 1) })}
+              </Button>
+            )}
+          </div>
+        )}
         <div data-testid="hr-team-manager-console-error">
           <LoadError
             error={queryError}
@@ -377,20 +465,6 @@ export function HrTeamManagerConsolePanel({
   const cleanBatchPayloadItems = cleanBatch.cleanItems
     .slice(0, MAX_BATCH_DECIDE_ITEMS)
     .map((item) => item.approvalPayload);
-
-  const handleDepartmentChange = (nextDeptId: string) => {
-    adviseReqRef.current += 1;
-    setAdviseState(null);
-    adviseMut.reset();
-    setSelectedCoverageDate(null);
-    setCleanConfirmOpen(false);
-    setBatchNote('');
-    setRejectingItemKey(null);
-    setRejectReason('');
-    setDecisionFeedback(null);
-    batchDecideMut.reset();
-    setSelectedDepartmentId(nextDeptId);
-  };
 
   const handleRefresh = () => {
     adviseReqRef.current += 1;
@@ -711,7 +785,7 @@ export function HrTeamManagerConsolePanel({
             variant="default"
             size="sm"
             className={`${PHONE_TARGET} h-auto min-h-11 whitespace-normal`}
-            disabled={cleanBatch.cleanCount === 0 || batchDecideMut.isPending}
+            disabled={cleanBatch.cleanCount === 0 || mutationsDisabled}
             aria-expanded={cleanConfirmOpen}
             onClick={() => {
               setDecisionFeedback(null);
@@ -859,7 +933,7 @@ export function HrTeamManagerConsolePanel({
                 variant="default"
                 className={`${PHONE_TARGET} h-auto min-h-11 whitespace-normal`}
                 loading={batchDecideMut.isPending && batchDecideMut.variables?.mode === 'clean_batch'}
-                disabled={batchDecideMut.isPending}
+                disabled={mutationsDisabled}
                 onClick={() => {
                   const trimmed = batchNote.trim();
                   batchDecideMut.mutate({
@@ -878,7 +952,7 @@ export function HrTeamManagerConsolePanel({
                 size="sm"
                 variant="outline"
                 className={`${PHONE_TARGET} min-h-11 min-w-11`}
-                disabled={batchDecideMut.isPending}
+                disabled={mutationsDisabled}
                 onClick={() => {
                   setCleanConfirmOpen(false);
                   setBatchNote('');
@@ -1041,7 +1115,7 @@ export function HrTeamManagerConsolePanel({
                                 batchDecideMut.variables?.mode === 'single_approve' &&
                                 batchDecideMut.variables?.itemKey === key
                               }
-                              disabled={batchDecideMut.isPending}
+                              disabled={mutationsDisabled}
                               onClick={() => {
                                 setDecisionFeedback(null);
                                 setRejectingItemKey(null);
@@ -1061,7 +1135,7 @@ export function HrTeamManagerConsolePanel({
                               size="sm"
                               variant="ghost"
                               className={`${PHONE_TARGET} min-h-11 min-w-11`}
-                              disabled={batchDecideMut.isPending}
+                              disabled={mutationsDisabled}
                               aria-expanded={isRejecting}
                               onClick={() => {
                                 setDecisionFeedback(null);
@@ -1104,7 +1178,7 @@ export function HrTeamManagerConsolePanel({
                                     batchDecideMut.variables?.mode === 'single_reject' &&
                                     batchDecideMut.variables?.itemKey === key
                                   }
-                                  disabled={batchDecideMut.isPending}
+                                  disabled={mutationsDisabled}
                                   onClick={() => {
                                     const trimmed = rejectReason.trim();
                                     batchDecideMut.mutate({
@@ -1124,7 +1198,7 @@ export function HrTeamManagerConsolePanel({
                                   size="sm"
                                   variant="outline"
                                   className={`${PHONE_TARGET} min-h-11 min-w-11`}
-                                  disabled={batchDecideMut.isPending}
+                                  disabled={mutationsDisabled}
                                   onClick={() => {
                                     setRejectingItemKey(null);
                                     setRejectReason('');
@@ -1268,7 +1342,7 @@ export function HrTeamManagerConsolePanel({
             size="sm"
             className={`${PHONE_TARGET} h-auto min-h-11 max-w-full shrink-0 whitespace-normal text-left`}
             loading={advisingThisScope}
-            disabled={advisingThisScope}
+            disabled={advisingThisScope || isSwitchingScope}
             onClick={() => {
               const requestId = ++adviseReqRef.current;
               adviseMut.mutate({

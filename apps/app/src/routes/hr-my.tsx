@@ -379,6 +379,7 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
   const refreshSelf = () =>
     Promise.all([
       queryClient.invalidateQueries({ queryKey: orpc.hr.self.key() }),
+      queryClient.invalidateQueries({ queryKey: orpc.hr.team.managerConsole.key() }),
       queryClient.invalidateQueries({ queryKey: orpc.hr.leaveRequests.key() }),
       queryClient.invalidateQueries({ queryKey: orpc.hr.payroll.leave.key() }),
     ]);

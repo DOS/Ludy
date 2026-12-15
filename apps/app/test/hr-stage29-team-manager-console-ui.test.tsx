@@ -560,6 +560,15 @@ describe('HR Stage 29 S29-2 Unified L1 Team Manager Console UI (#9077)', () => {
     expect(summary.overlapCount).toBe(1);
     expect(summary.otCapRiskCount).toBe(1);
     expect(summary.excludedCount).toBe(3);
+
+    // Defense-in-depth: never treat an item with any risk/self flag as clean even if cleanBatchEligible is mis-set.
+    const taintedClean = buildCleanBatchSummary([
+      { ...items[0]!, cleanBatchEligible: true, isSelfBlocked: true },
+      { ...items[0]!, id: '00000000-0000-7000-8000-000000009091', cleanBatchEligible: true, hasCoverageOverlap: true },
+      { ...items[0]!, id: '00000000-0000-7000-8000-000000009092', cleanBatchEligible: true, exceedsOtCap: true },
+    ]);
+    expect(taintedClean.cleanCount).toBe(0);
+    expect(taintedClean.excludedCount).toBe(3);
   });
 
   it('renders zero markup when managesTeam=false and mounts cleanly on /hr/my overview for managers and unlinked delegates', () => {
@@ -1029,6 +1038,136 @@ describe('HR Stage 29 S29-2 Unified L1 Team Manager Console UI (#9077)', () => {
     for (const alert of lyAlerts) {
       expect(alert.querySelector('[role="alert"]')).toBeNull();
     }
+  });
+
+  it('keeps console and department switcher mounted with disabled mutations during in-flight dept switch and recovers cleanly from dept switch error', async () => {
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+
+    let resolveDeptB!: (res: HrTeamManagerConsoleResult) => void;
+    let rejectNextDeptB = false;
+
+    testState.readConsoleImpl = async (input) => {
+      if (input.departmentId === DEPT_B) {
+        if (rejectNextDeptB) {
+          throw new Error('Không thể tải phòng ban ủy quyền');
+        }
+        return new Promise<HrTeamManagerConsoleResult>((resolve) => {
+          resolveDeptB = resolve;
+        });
+      }
+      return sampleConsoleData();
+    };
+    testState.aiStatusImpl = async () => ({ aiStopped: false, aiBudgetSpent: false });
+
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={testState.queryClient}>
+          <I18nProvider>
+            <HrTeamManagerConsolePanel />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    await waitUntil(
+      () => container.querySelector('[data-testid="hr-team-manager-console-dept-select"]') !== null,
+      'initial multi-dept console mounted',
+    );
+
+    const deptSelect = container.querySelector(
+      '[data-testid="hr-team-manager-console-dept-select"]',
+    )!;
+    deptSelect.focus();
+    expect((globalThis.document as unknown as { activeElement: unknown }).activeElement).toBe(
+      deptSelect,
+    );
+
+    // Trigger in-flight switch to DEPT_B: panel and deptSelect must stay mounted, while mutations disable.
+    await act(async () => {
+      setSelectValue(deptSelect, DEPT_B);
+    });
+    expect(
+      container.querySelector('[data-testid="hr-team-manager-console-panel"]'),
+    ).not.toBeNull();
+    const stillMountedSelect = container.querySelector(
+      '[data-testid="hr-team-manager-console-dept-select"]',
+    )!;
+    expect(stillMountedSelect).toBe(deptSelect);
+    expect(
+      container.querySelector('[data-testid="hr-team-manager-console-approve-clean-btn"]')!.disabled,
+    ).toBe(true);
+    expect(
+      container.querySelector(`[data-testid="hr-team-manager-console-approve-${LEAVE_CLEAN_ID}"]`)!
+        .disabled,
+    ).toBe(true);
+    expect(
+      container.querySelector(`[data-testid="hr-team-manager-console-reject-${LEAVE_CLEAN_ID}"]`)!
+        .disabled,
+    ).toBe(true);
+    expect(
+      container.querySelector('[data-testid="hr-team-manager-console-ly-advise"]')!.disabled,
+    ).toBe(true);
+
+    // Resolve DEPT_B -> controls re-enable.
+    await act(async () => {
+      resolveDeptB(
+        sampleConsoleData({
+          selectedDepartmentId: DEPT_B,
+          pendingQueue: [sampleQueue()[0]!],
+          otCapWatch: [],
+        }),
+      );
+    });
+    await waitUntil(
+      () =>
+        container.querySelector('[data-testid="hr-team-manager-console-approve-clean-btn"]')!
+          .disabled === false,
+      'controls re-enabled after dept switch',
+    );
+
+    // Now switch back to '' and switch to a failing DEPT_B -> dept switcher & reset button stay accessible to recover.
+    await act(async () => {
+      setSelectValue(stillMountedSelect, '');
+    });
+    await waitUntil(
+      () =>
+        container.querySelector(`[data-testid="hr-team-manager-console-row-${OT_EXCEED_ID}"]`) !==
+        null,
+      'returned to all departments',
+    );
+
+    rejectNextDeptB = true;
+    await act(async () => {
+      setSelectValue(
+        container.querySelector('[data-testid="hr-team-manager-console-dept-select"]')!,
+        DEPT_B,
+      );
+    });
+    await waitUntil(
+      () => container.querySelector('[data-testid="hr-team-manager-console-error"]') !== null,
+      'dept switch error surfaced',
+    );
+    expect(
+      container.querySelector('[data-testid="hr-team-manager-console-dept-select"]'),
+    ).not.toBeNull();
+    const resetBtn = container.querySelector(
+      '[data-testid="hr-team-manager-console-reset-dept"]',
+    )!;
+    expect(resetBtn).not.toBeNull();
+
+    // Recover cleanly back to All departments via reset button.
+    await act(async () => {
+      clickNode(resetBtn);
+    });
+    await waitUntil(
+      () => container.querySelector('[data-testid="hr-team-manager-console-kpis"]') !== null,
+      'recovered to all departments after dept switch error',
+    );
   });
 
   it('maintains VI/EN i18n parity, <= 140 char inline strings, zero em/en dashes, zero assistant wording, and {finance} placeholder', () => {
