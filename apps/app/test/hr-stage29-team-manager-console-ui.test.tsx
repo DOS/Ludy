@@ -126,6 +126,7 @@ vi.mock('../src/lib/api.ts', async () => {
     },
     clientForOrg: () => ({}),
     apiFetch: vi.fn(),
+    uploadFiles: vi.fn(),
     getCurrentOrg: () => 'demo-org',
     queryClient: testState.queryClient,
     errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)),
@@ -157,6 +158,9 @@ function clickNode(node: FakeDomNode): void {
 }
 
 function setInputValue(node: FakeDomNode, nextValue: string): void {
+  if (node.tagName === 'INPUT' && node.type === '') {
+    node.type = 'text';
+  }
   valueSetter.call(node, nextValue);
   node.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
 }
@@ -809,7 +813,7 @@ describe('HR Stage 29 S29-2 Unified L1 Team Manager Console UI (#9077)', () => {
       container.querySelector(`[data-testid="hr-team-manager-console-row-${LEAVE_CLEAN_ID}"]`),
     ).not.toBeNull();
 
-    // 3. Category filter chip works.
+    // 3. Category and readiness filter chips work.
     await act(async () => {
       clickNode(
         container.querySelector('[data-testid="hr-team-manager-console-filter-kind-overtime_request"]')!,
@@ -824,6 +828,34 @@ describe('HR Stage 29 S29-2 Unified L1 Team Manager Console UI (#9077)', () => {
     await act(async () => {
       clickNode(
         container.querySelector('[data-testid="hr-team-manager-console-filter-kind-all"]')!,
+      );
+    });
+
+    await act(async () => {
+      clickNode(
+        container.querySelector('[data-testid="hr-team-manager-console-filter-readiness-clean"]')!,
+      );
+    });
+    expect(
+      container.querySelector(`[data-testid="hr-team-manager-console-row-${LEAVE_CLEAN_ID}"]`),
+    ).not.toBeNull();
+    expect(
+      container.querySelector(`[data-testid="hr-team-manager-console-row-${LEAVE_OVERLAP_ID}"]`),
+    ).toBeNull();
+    await act(async () => {
+      clickNode(
+        container.querySelector('[data-testid="hr-team-manager-console-filter-readiness-review"]')!,
+      );
+    });
+    expect(
+      container.querySelector(`[data-testid="hr-team-manager-console-row-${LEAVE_OVERLAP_ID}"]`),
+    ).not.toBeNull();
+    expect(
+      container.querySelector(`[data-testid="hr-team-manager-console-row-${LEAVE_CLEAN_ID}"]`),
+    ).toBeNull();
+    await act(async () => {
+      clickNode(
+        container.querySelector('[data-testid="hr-team-manager-console-filter-readiness-all"]')!,
       );
     });
 

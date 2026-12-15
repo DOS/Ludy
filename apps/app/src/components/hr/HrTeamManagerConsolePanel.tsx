@@ -14,7 +14,7 @@ import {
   type HrTeamManagerConsoleResult,
   type HrTeamManagerCoverageAdviseResult,
   type HrTeamManagerCoverageRiskLevel,
-  type HrTeamManagerOtCapWatchStatus,
+  type HrTeamManagerOtWatchStatus,
   type HrTeamManagerQueueItem,
   type HrTeamManagerQueueKind,
 } from '@ludy/kernel-contract';
@@ -46,6 +46,7 @@ const STACKED_TABLE_CLASS =
   'min-w-0 md:min-w-[680px] [&_td]:whitespace-normal ' +
   'max-md:[&_thead]:hidden max-md:[&_tbody]:block max-md:[&_tbody]:space-y-2.5 ' +
   'max-md:[&_tr]:block max-md:[&_tr]:rounded-lg max-md:[&_tr]:border max-md:[&_tr]:border-border max-md:[&_tr]:bg-card max-md:[&_tr]:p-3 ' +
+  'max-md:[&_tbody_tr:last-child]:border-b ' +
   'max-md:[&_td]:block max-md:[&_td]:px-0 max-md:[&_td]:py-1 max-md:[&_td]:text-left ' +
   'max-md:[&_td[data-label]:not(:empty)]:before:mb-0.5 max-md:[&_td[data-label]:not(:empty)]:before:block max-md:[&_td[data-label]:not(:empty)]:before:text-xs max-md:[&_td[data-label]:not(:empty)]:before:font-medium max-md:[&_td[data-label]:not(:empty)]:before:text-subtle-foreground max-md:[&_td[data-label]:not(:empty)]:before:content-[attr(data-label)]';
 
@@ -73,7 +74,7 @@ const RISK_BADGE_VARIANT: Record<
 };
 
 const OT_STATUS_BADGE_VARIANT: Record<
-  HrTeamManagerOtCapWatchStatus,
+  HrTeamManagerOtWatchStatus,
   'warning' | 'destructive'
 > = {
   warning: 'warning',
@@ -278,6 +279,8 @@ export function HrTeamManagerConsolePanel({
       setBatchNote('');
       setRejectingItemKey(null);
       setRejectReason('');
+      adviseReqRef.current += 1;
+      setAdviseState(null);
       setDecisionFeedback({ mode: vars.mode, count: res.processedCount });
       await invalidateRelatedQueries();
     },
@@ -518,7 +521,7 @@ export function HrTeamManagerConsolePanel({
             type="button"
             variant="outline"
             size="sm"
-            className={`${PHONE_TARGET} min-h-11 shrink-0`}
+            className={`${PHONE_TARGET} min-h-11 min-w-11 shrink-0`}
             loading={consoleQ.isFetching}
             onClick={handleRefresh}
             data-testid="hr-team-manager-console-refresh"
@@ -527,6 +530,16 @@ export function HrTeamManagerConsolePanel({
           </Button>
         </div>
       </div>
+
+      {Boolean(queryError) && (
+        <div data-testid="hr-team-manager-console-error">
+          <LoadError
+            error={queryError}
+            refetch={consoleQ.refetch}
+            isFetching={consoleQ.isFetching}
+          />
+        </div>
+      )}
 
       {/* 4 KPI Summary Cards */}
       <div
@@ -542,7 +555,7 @@ export function HrTeamManagerConsolePanel({
             {f.number(data.kpis.pendingCount)}
           </p>
           <p className="mt-1 text-xs text-subtle-foreground tabular-nums">
-            {t('kpis.pendingMeta', { count: f.number(data.departments.length) })}
+            {t('kpis.pendingMeta', { count: f.number(activeDept ? 1 : data.departments.length) })}
           </p>
         </div>
 
@@ -829,6 +842,7 @@ export function HrTeamManagerConsolePanel({
               </Label>
               <Input
                 id={`${uid}-batch-note`}
+                type="text"
                 value={batchNote}
                 maxLength={500}
                 placeholder={t('batch.notePlaceholder')}
@@ -863,9 +877,13 @@ export function HrTeamManagerConsolePanel({
                 type="button"
                 size="sm"
                 variant="outline"
-                className={`${PHONE_TARGET} min-h-11`}
+                className={`${PHONE_TARGET} min-h-11 min-w-11`}
                 disabled={batchDecideMut.isPending}
-                onClick={() => setCleanConfirmOpen(false)}
+                onClick={() => {
+                  setCleanConfirmOpen(false);
+                  setBatchNote('');
+                  batchDecideMut.reset();
+                }}
                 data-testid="hr-team-manager-console-clean-confirm-cancel"
               >
                 {t('batch.cancelBtn')}
@@ -1017,7 +1035,7 @@ export function HrTeamManagerConsolePanel({
                               type="button"
                               size="sm"
                               variant="outline"
-                              className={`${PHONE_TARGET} min-h-11`}
+                              className={`${PHONE_TARGET} min-h-11 min-w-11`}
                               loading={
                                 batchDecideMut.isPending &&
                                 batchDecideMut.variables?.mode === 'single_approve' &&
@@ -1042,7 +1060,7 @@ export function HrTeamManagerConsolePanel({
                               type="button"
                               size="sm"
                               variant="ghost"
-                              className={`${PHONE_TARGET} min-h-11`}
+                              className={`${PHONE_TARGET} min-h-11 min-w-11`}
                               disabled={batchDecideMut.isPending}
                               aria-expanded={isRejecting}
                               onClick={() => {
@@ -1067,6 +1085,7 @@ export function HrTeamManagerConsolePanel({
                               </Label>
                               <Input
                                 id={`${uid}-reject-${item.id}`}
+                                type="text"
                                 value={rejectReason}
                                 maxLength={500}
                                 placeholder={t('queue.rejectReasonPlaceholder')}
@@ -1079,7 +1098,7 @@ export function HrTeamManagerConsolePanel({
                                   type="button"
                                   size="sm"
                                   variant="destructive"
-                                  className={`${PHONE_TARGET} min-h-11`}
+                                  className={`${PHONE_TARGET} min-h-11 min-w-11`}
                                   loading={
                                     batchDecideMut.isPending &&
                                     batchDecideMut.variables?.mode === 'single_reject' &&
@@ -1104,7 +1123,7 @@ export function HrTeamManagerConsolePanel({
                                   type="button"
                                   size="sm"
                                   variant="outline"
-                                  className={`${PHONE_TARGET} min-h-11`}
+                                  className={`${PHONE_TARGET} min-h-11 min-w-11`}
                                   disabled={batchDecideMut.isPending}
                                   onClick={() => {
                                     setRejectingItemKey(null);
