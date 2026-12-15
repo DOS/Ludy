@@ -123,6 +123,9 @@ describe('checkSentence', () => {
     // A link is refused even when a cited line holds it (#8988): the base check reads the sentence with no cited text, so a model cannot repeat a link a participant said.
     expect(checkSentence(sentence('Xem lại rb.gy/x nhé.', [1]), [line('Link ở rb.gy/x nhé')])).toBeNull();
     expect(checkSentence(sentence('Xem lại rb.gy/y nhé.', [1]), [line('Link ở rb.gy/x nhé')])).toBeNull();
+    // An email address a cited line writes is still allowed (it has the shape of a domain, but is a person's contact, not a link).
+    expect(checkSentence(sentence('Liên hệ minh@congty.example nhé.', [1]), [line('Liên hệ minh@congty.example trước 17h')])).not.toBeNull();
+    expect(checkSentence(sentence('Liên hệ minh@congty.example nhé.', [1]), [line('Liên hệ hoa@congty.example trước 17h')])).toBeNull();
   });
 
   // #7692: the digit check cannot see a figure spelled out in words or a weekday or a relative day, so a wrong one used to pass beside a real citation chip.

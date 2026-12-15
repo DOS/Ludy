@@ -19,7 +19,7 @@ import {
 import { privateText, revealPrivateText } from '../private-text.ts';
 import { nameGuard } from '../added-names.ts';
 import { dayWordsGrounded, numberWordsGrounded } from './meeting-grounding.ts';
-import { inventsLink } from './link-guard.ts';
+import { inventsLink, trimMarks } from './link-guard.ts';
 import { numbersIn } from './meeting-summary.ts';
 import { contactsIn } from './meeting-translation.ts';
 import type { BoundPorts } from './ports.ts';
@@ -226,12 +226,17 @@ export function checkSentenceBase(entry: unknown, lines: readonly AskLine[], con
   }
   const held = cited.flatMap(figuresIn);
   for (const figure of figuresIn(text)) if (!held.some((h) => sameFigure(h, figure))) return null;
-  // A bare domain or a short link the fixed list misses ("goo.gl/x", "abc.app", "GOO.GL", "1.2.3.4", #8965) is a link nobody gave: an answer never holds a link (the prompt says so), so no cited word is let through (#8988 L1).
-  if (hasBareLink(text) || inventsLink(text, '')) return null;
   // A link is never in an answer, even one a line writes: a line's own instruction ("pay at this address") must not become a link the member can follow from Vy's words. An email address or a
   // phone number may be, when a cited line writes it (a person gave it in the meeting); the contact check treats the other kinds as links.
   const knownContacts = new Set(cited.flatMap((line) => [...contactsIn(line)]));
   const trustedPersonContacts = [...knownContacts].filter(isPerson);
+  // A bare domain or a short link the fixed list misses ("goo.gl/x", "abc.app", "GOO.GL", "1.2.3.4", #8965) is a link nobody gave: no cited word is let through (#8988 L1), except a whole word that is an email address
+  // or phone number a cited line writes (an address such as "minh@congty.example" has the shape of a domain).
+  const linkText = text
+    .split(' ')
+    .filter((word) => !trustedPersonContacts.includes(trimMarks(word).toLowerCase()))
+    .join(' ');
+  if (hasBareLink(text) || inventsLink(linkText, '')) return null;
   if (hasObfuscatedContactOrLink(text, trustedPersonContacts)) return null;
   for (const contact of contactsIn(text)) if (!isPerson(contact) || !knownContacts.has(contact)) return null;
   // A name nobody gave (#7144): a capitalised mid-sentence word that no cited line, no name of a cited line (its speaker, its meeting) and nothing of the context (the question) holds. The sentence is dropped, as for
