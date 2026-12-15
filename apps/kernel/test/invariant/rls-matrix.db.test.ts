@@ -172,8 +172,7 @@ const PENDING_TABLES = new Set<string>([
   // #7981 / #7985 (Wave 63b; Refs #7890): ludy_finance.payment_reminder_log graduated to active RLS checks in Step 1.
   // #8732 (Upgrade 3 Slice 1/3, step 1; Refs #8572): ludy_finance.owner_tax_confirmation and ludy_finance.period_carry_forward graduated to active RLS checks in Step 1.
   // #7360 (Marketplace stock write-back, Build 14e-1; Refs #2525): marketplace_stock_listing, marketplace_stock_push_batch, and marketplace_stock_push_item graduated to active RLS checks in Step 1.
-  // #8905 (TT58-1, step 0; Refs #8461): dated append-only Circular 58/2026 micro-enterprise profile. Lands before its table.
-  'ludy_finance.micro_enterprise_profile',
+  // #8905 (TT58-1, step 1; Refs #8461): ludy_finance.micro_enterprise_profile graduated to active RLS checks in Step 1.
   // #7039 (Stock costing methods, Build 14a, step 0; Refs #2525): per-entity fiscal-year costing policy and append-only FIFO closing layers. Lands before their tables.
   'ludy_finance.stock_costing_policy',
   // #7042 (Optional lot and expiry tracking, Build 14d; Refs #2525): ludy_finance.stock_lot graduated to active RLS checks in Step 1.

@@ -65,6 +65,7 @@ describe('the routes an extension token may reach', () => {
       'POST /api/rpc/meetings/notesAppend meetings write=true',
       'POST /api/rpc/meetings/captureHeartbeat meetings write=true',
       'POST /api/rpc/meetings/agenda/next agenda write=false',
+      'POST /api/rpc/meetings/agenda/prep agenda write=false',
       'POST /api/rpc/meetings/captureSuggest agenda write=false',
       'POST /api/rpc/meetings/captureDetachEvent meetings write=true',
       'POST /api/files/uploads meetings write=true',
@@ -113,6 +114,9 @@ describe('the routes an extension token may reach', () => {
     expect(matchExtensionRoute('GET', '/api/extension/revoke')).toBeNull();
     expect(matchExtensionRoute('POST', '/api/rpc/meetings/linkTargets')?.scope).toBe('meetings');
     expect(matchExtensionRoute('GET', '/api/rpc/meetings/linkTargets')).toBeNull();
+    expect(matchExtensionRoute('POST', '/api/rpc/meetings/agenda/prep')).toMatchObject({ scope: 'agenda', write: false });
+    expect(matchExtensionRoute('GET', '/api/rpc/meetings/agenda/prep')).toBeNull();
+    expect(matchExtensionRoute('POST', '/api/rpc/meetings/agenda/prep/extra')).toBeNull();
     expect(matchExtensionRoute('POST', '/api/rpc/meetings/notesAppend')).toMatchObject({ scope: 'meetings', write: true });
     expect(matchExtensionRoute('GET', '/api/rpc/meetings/notesAppend')).toBeNull();
     expect(matchExtensionRoute('POST', '/api/rpc/meetings/notesGet')).toBeNull();
@@ -163,6 +167,12 @@ describe('the routes an extension token may reach', () => {
       expect(refuseOutsideScopes(['meetings'], method, path, 'desktop'), `${method} ${path}`).toBeNull();
     }
     expect(refuseOutsideScopes(['meetings', 'agenda'], 'POST', '/api/rpc/meetings/agenda/next', 'desktop')).toBeNull();
+    expect(refuseOutsideScopes(['agenda'], 'POST', '/api/rpc/meetings/agenda/prep', 'extension')).toBeNull();
+    expect(refuseOutsideScopes(['agenda'], 'POST', '/api/rpc/meetings/agenda/prep', 'desktop')).toBeNull();
+    expect(refuseOutsideScopes(['meetings'], 'POST', '/api/rpc/meetings/agenda/prep', 'extension')).toMatchObject({ status: 403 });
+    expect(refuseOutsideScopes(['notes'], 'POST', '/api/rpc/meetings/agenda/prep', 'desktop')).toMatchObject({ status: 403 });
+    expect(refuseOutsideScopes(['notifications'], 'POST', '/api/rpc/meetings/agenda/prep', 'desktop')).toMatchObject({ status: 403 });
+    expect(refuseOutsideScopes([], 'POST', '/api/rpc/meetings/agenda/prep', 'desktop')).toMatchObject({ status: 403 });
     expect(refuseOutsideScopes(['agenda'], 'POST', '/api/rpc/meetings/captureSuggest', 'desktop')).toBeNull();
     expect(refuseOutsideScopes(['meetings'], 'POST', '/api/rpc/meetings/captureSuggest', 'desktop')).not.toBeNull();
     expect(refuseOutsideScopes(['meetings'], 'GET', `/api/meetings/${ID}/audio`, 'desktop')).toMatchObject({ status: 403 });

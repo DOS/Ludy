@@ -14,6 +14,7 @@ import {
   generateMeetingDealUpdateText, DEAL_UPDATE_TIMEOUT_MS, DealUpdateModelError,
   ADHERENCE_TIMEOUT_MS, AdherenceModelError, generateMeetingAdherenceText,
   ASK_TIMEOUT_MS, DIGEST_TIMEOUT_MS, DigestModelError, generateMeetingDigestText,
+  OPEN_FOCUS_TIMEOUT_MS, OpenFocusModelError, generateMeetingOpenFocusText,
   ASSIGNEE_TIMEOUT_MS, AssigneeModelError, generateMeetingAssigneeText,
   AiBudgetExhaustedError, AiMeterMissingError, AskModelError,
   BRIEF_TIMEOUT_MS, BriefModelError, CHAPTERS_TIMEOUT_MS, ChaptersModelError,
@@ -30,6 +31,7 @@ import {
   OPEN_POINTS_TIMEOUT_MS, PROCEDURE_TIMEOUT_MS, ProcedureModelError, generateMeetingProcedureText,
   OpenPointsModelError, generateMeetingOpenPointsText,
   CATCH_UP_TIMEOUT_MS, CatchUpModelError, generateMeetingCatchUpText,
+  CHAT_RECAP_TIMEOUT_MS, ChatRecapModelError, generateMeetingChatRecapText,
   NOTES_MINUTES_TIMEOUT_MS, NotesMinutesModelError, generateMeetingNotesMinutesText,
   SALES_INSIGHT_TIMEOUT_MS, SalesInsightModelError, generateMeetingSalesInsightText,
   TEMPLATE_SUGGEST_TIMEOUT_MS, TemplateSuggestModelError, generateMeetingTemplateSuggestText,
@@ -44,6 +46,7 @@ import {
   auditWikiDeterministic, buildWikiAuditSummaryDeterministic, normalizeWikiTitleForAudit, runNoteWikiAudit,
   type NoteWikiAuditDoc,
   TASKS_FROM_NOTE_LIMITS, AskError, DigestError, writeDigest, AssigneeError, pickAssignee,
+  OpenFocusError, pickOpenFocus,
   BriefError, writeBrief, ChaptersError, chapterMeeting, NoteAiError, NoteAiModelError,
   NoteOrganizeError, NoteKnowledgeQaError, NoteSelectionAiError, TodoPlanError, SummaryError, TasksFromNoteError, TasksFromSourceError,
   TranslationError, askAcrossDecisions, askAcrossMeetings, bindPorts, buildDeterministicDailyReview, deterministicKnowledgeQaAnswer, deterministicNoteSelectionTransform, noKnowledge,
@@ -58,7 +61,7 @@ import {
   FollowupReplyError, checkMeetingFollowupReplies, serializeFollowupReplySubject,
   OpenPointsError, ProcedureError, draftProcedure, type MeetingProcedureAnswer, listOpenPoints,
   titleTranscriptFits, commitmentsTranscriptFits, openPointsTranscriptFits, procedureTranscriptFits,
-  CatchUpError, writeCatchUp, NotesMinutesError, draftMinutesFromNotes,
+  CatchUpError, writeCatchUp, ChatRecapError, writeChatRecap, NotesMinutesError, draftMinutesFromNotes,
   SalesInsightError, analyzeSalesInsight, computeCustomerTalkShare,
   TemplateSuggestError, suggestMeetingTemplate, QuoteCheckError, checkQuoteAgainstMinutes, serializeQuoteCheckSubject,
 } from '@ludy/agent/member-vy';
@@ -72,6 +75,8 @@ import {
   cleanLabelText, labelKey, labelProblem, type LabelSuggestAnswer, type MeetingLabels, type MeetingLabelsInUse,
   type DealUpdateAnswer, type DealUpdateAsk, type DealUpdateStatus, ADHERENCE_ESTIMATE,
   type AdherenceAnswer, type AdherenceAsk, type AdherenceFacts, type AdherenceStatus,
+  OPEN_FOCUS_ROWS_MAX, openFocusFallback, openFocusLines, openFocusPickOf, type OpenActionItemsResponse, type OpenFocusAnswer,
+  type OpenFocusAsk, type OpenFocusStatus, type OpenFocusWhy,
   ASK_ESTIMATE, ASK_HITS_MAX, DIGEST_ESTIMATE, digestLines, factsKeyOf, type DigestAnswer, type DigestAsk,
   type DigestFacts, type DigestStatus, type AssigneeAnswer, type AssigneeAsk, type AssigneeFacts,
   type AssigneeStatus, BRIEF_ESTIMATE, briefLines, type BriefAnswer, type BriefFacts, type BriefStatus,
@@ -97,6 +102,7 @@ import {
   type TranslationSource, type TranslationTarget, type TranslationStatus, type TitleAnswer,
   type CommitmentsAnswer, type OpenPointsAnswer, type ProcedureAnswer, type ProcedureFacts,
   CATCH_UP_ESTIMATE, type CatchUpAnswer, type CatchUpFacts, type CatchUpStatus,
+  CHAT_RECAP_ESTIMATE, chatRecapLines, holdsContactDetail, type ChatRecapAnswer, type ChatRecapFacts, type ChatRecapStatus,
   NOTES_MINUTES_ESTIMATE, type NotesMinutesAnswer, type NotesMinutesFacts, type NotesMinutesStatus,
   type SalesInsightAnswer, type SalesInsightStatus, type TemplateVyAnswer,
   zQuoteCheckAnswer, type QuoteCheckAnswer, type QuoteCheckFacts, type QuoteCheckStatus,
@@ -237,6 +243,8 @@ export function summaryModelPort(config: AiConfig, timeoutMs: number = SUMMARY_T
           return generateMeetingAdherenceText(config, prompt, Math.min(timeoutMs, ADHERENCE_TIMEOUT_MS));
         case 'meetings.digest':
           return generateMeetingDigestText(config, prompt, Math.min(timeoutMs, DIGEST_TIMEOUT_MS));
+        case 'meetings.open_focus':
+          return generateMeetingOpenFocusText(config, prompt, Math.min(timeoutMs, OPEN_FOCUS_TIMEOUT_MS));
         case 'meetings.assignee':
           return generateMeetingAssigneeText(config, prompt, Math.min(timeoutMs, ASSIGNEE_TIMEOUT_MS));
         case 'meetings.brief':
@@ -261,6 +269,8 @@ export function summaryModelPort(config: AiConfig, timeoutMs: number = SUMMARY_T
           return generateMeetingProcedureText(config, prompt, Math.min(timeoutMs, PROCEDURE_TIMEOUT_MS));
         case 'meetings.catch_up':
           return generateMeetingCatchUpText(config, prompt, Math.min(timeoutMs, CATCH_UP_TIMEOUT_MS));
+        case 'meetings.chat_recap':
+          return generateMeetingChatRecapText(config, prompt, Math.min(timeoutMs, CHAT_RECAP_TIMEOUT_MS));
         case 'meetings.notes_minutes':
           return generateMeetingNotesMinutesText(config, prompt, Math.min(timeoutMs, NOTES_MINUTES_TIMEOUT_MS));
         case 'meetings.sales_insight':
@@ -337,6 +347,8 @@ function codeOf(error: unknown): string {
   if (error instanceof ProcedureModelError) return error.kind === 'timeout' ? 'PROCEDURE_TIMEOUT' : 'PROCEDURE_FAILED';
   if (error instanceof CatchUpError) return error.code;
   if (error instanceof CatchUpModelError) return error.kind === 'timeout' ? 'CATCH_UP_TIMEOUT' : 'CATCH_UP_FAILED';
+  if (error instanceof ChatRecapError) return error.code;
+  if (error instanceof ChatRecapModelError) return error.kind === 'timeout' ? 'CHAT_RECAP_TIMEOUT' : 'CHAT_RECAP_FAILED';
   if (error instanceof NotesMinutesError) return error.code;
   if (error instanceof NotesMinutesModelError) return error.kind === 'timeout' ? 'NOTES_MINUTES_TIMEOUT' : 'NOTES_MINUTES_FAILED';
   if (error instanceof SalesInsightError) return error.code;
@@ -448,6 +460,13 @@ function procedureCodeOf(error: unknown): string {
   if (error instanceof SummaryModelError && error.kind === 'timeout') return 'PROCEDURE_TIMEOUT';
   const code = codeOf(error);
   return code === 'SUMMARY_FAILED' || code === 'SUMMARY_TIMEOUT' ? 'PROCEDURE_FAILED' : code;
+}
+
+function chatRecapCodeOf(error: unknown): string {
+  if (error instanceof ChatRecapError || error instanceof ChatRecapModelError) return codeOf(error);
+  if (error instanceof SummaryModelError && error.kind === 'timeout') return 'CHAT_RECAP_TIMEOUT';
+  const code = codeOf(error);
+  return code === 'SUMMARY_FAILED' || code === 'SUMMARY_TIMEOUT' ? 'CHAT_RECAP_FAILED' : code;
 }
 
 function catchUpCodeOf(error: unknown): string {
@@ -3055,6 +3074,108 @@ export async function runMeetingDigest(deps: MeetingBriefDeps, orgId: string, ac
       return failed('AI_STOPPED');
     }
     return sentences.length === 0 ? none(checked.dropped) : { state: 'written', errorCode: null, sentences, dropped: checked.dropped, lines: count, factsKey };
+  } finally {
+    ticket.release();
+  }
+}
+
+// The member's Vy picking which open action items to do first (#8899, ADR-0049 stage A), on the Open actions tab. The code order needs no Vy and is the core: with AI off, a spent budget or no pick that holds up, the
+// answer is the code-built top five (kernel-contract openFocusFallback). The click, in order:
+//   1. meetings.action_item.open_list, as the member: the tab's own read, with the tab's filters (row security, the list's own order), the first 50 rows. Nothing open: no run and no call;
+//   2. the switches: this server has a model and the member a meter, and meetings.open_focus.status as the member (the deployment's switch, the right to work with Vy, a kill switch, a spent budget). Any refusal
+//      here has made no run and spent nothing, and the answer is the code order with the reason;
+//   3. the rows that hold a contact detail are left out by code (openFocusLines: a flag on the title, or a link, an address or a phone number in its title, owner or due text); none left: no run and no call;
+//   4. meetings.open_focus.start, then the kernel's run.start (vy.use, the kill switches, the budget) makes the member's Vy and the run;
+//   5. the one model call, outside any transaction, through the member's own meter under meetings.open_focus (the scope carries the run), with a hard timeout and a cap on the answer. The model is given only the
+//      numbered title, day, state and held-or-not of each row and has no tools; the answer is checked by code (a row that was sent, no repeat, a reason the row's facts hold);
+//   6. the result row holds counts only (rows, offered, picks, dropped), never a title or a reason.
+// The answer goes back to the browser and nowhere else. Neither the rows nor the reasons are ever logged: a failure is named by a fixed code.
+function openFocusCodeOf(error: unknown): string {
+  if (error instanceof OpenFocusError) return error.code;
+  if (error instanceof OpenFocusModelError) return error.kind === 'timeout' ? 'OPEN_FOCUS_TIMEOUT' : 'OPEN_FOCUS_FAILED';
+  if (error instanceof SummaryModelError && error.kind === 'timeout') return 'OPEN_FOCUS_TIMEOUT';
+  const code = codeOf(error);
+  return code === 'SUMMARY_FAILED' || code === 'SUMMARY_TIMEOUT' ? 'OPEN_FOCUS_FAILED' : code;
+}
+
+export async function runMeetingOpenFocus(deps: MeetingBriefDeps, orgId: string, actor: UserActor, ask: OpenFocusAsk): Promise<OpenFocusAnswer> {
+  const as = { actor, orgId };
+  const timeoutMs = deps.timeoutMs ?? SUMMARY_TIMEOUT_MS;
+  // The tab's own read, as the member: the first rows in the list's own order, with the same filters. The Vietnam day is taken once, for the list's overdue mark and the code's own ranking.
+  const list = await deps.runtime.query<OpenActionItemsResponse>('meetings.action_item.open_list', { ...ask, limit: OPEN_FOCUS_ROWS_MAX }, as);
+  const today = zonedDate(DEFAULT_TIME_ZONE, Date.now());
+  const rows = list.rows.slice(0, OPEN_FOCUS_ROWS_MAX);
+  const lines = openFocusLines(rows, today);
+  const counts = { rows: rows.length, offered: lines.length, more: list.hasMore };
+  const rules = (why: OpenFocusWhy | null, dropped = 0): OpenFocusAnswer => ({ by: 'rules', why, picks: openFocusFallback(rows, today), ...counts, dropped });
+  if (rows.length === 0) return rules(null);
+  const model = deps.model;
+  const meter = deps.meter(actor);
+  if (!model || !meter) return rules('off');
+  const status = await deps.runtime.query<OpenFocusStatus>('meetings.open_focus.status', {}, as);
+  if (!status.enabled) return rules(status.reason ?? 'off');
+  // Every row holds a contact detail: nothing may be given to the model, so there is nothing to ask.
+  if (lines.length === 0) return rules(null);
+  const ticket = deps.budget.take(orgId, actor.userId);
+  if (!ticket.allowed) return rules('busy');
+  try {
+    let started: { runId: string };
+    try {
+      started = await deps.runtime.execute<{ runId: string }>('meetings.open_focus.start', {}, as);
+    } catch (error: unknown) {
+      if (error instanceof DomainError && (error.code === 'AI_BUDGET_EXHAUSTED' || error.code === 'VY_RUN_BUSY' || error.code === 'VY_NOT_ALLOWED')) {
+        console.error(`[meetings-open-focus] run not started: ${error.code}`);
+        return rules(error.code === 'AI_BUDGET_EXHAUSTED' ? 'budget' : error.code === 'VY_RUN_BUSY' ? 'busy' : 'forbidden');
+      }
+      throw error;
+    }
+    const runId = started.runId;
+    const fail = async (errorCode: string): Promise<OpenFocusAnswer> => {
+      try {
+        await deps.runtime.execute('kernel.member_vy.result.store', { runId, outcome: { status: 'failed', errorCode } }, as);
+      } catch (storeError: unknown) {
+        // The run stays open until it expires; the caller still gets the code order, and only the codes are logged.
+        console.error(`[meetings-open-focus] failed result not stored: ${openFocusCodeOf(storeError)}`);
+      }
+      console.error(`[meetings-open-focus] run failed: ${errorCode}`);
+      return rules(errorCode === 'AI_BUDGET_EXHAUSTED' ? 'budget' : 'failed');
+    };
+    let checked: Awaited<ReturnType<typeof pickOpenFocus>>['answer'];
+    try {
+      const ports: Ports = { model, memory: nothingToRemember, knowledge: noKnowledge };
+      const result = await withDeadline(
+        withAiScope({ orgId, memberRunId: runId, meter }, () =>
+          pickOpenFocus({ rows: lines.map((l) => ({ title: l.title, due: l.due, state: l.state, assigned: l.assigned })) }, bindPorts({ orgId, memberUserId: actor.userId }, ports)),
+        ),
+        timeoutMs,
+      );
+      checked = result.answer;
+    } catch (error: unknown) {
+      return await fail(openFocusCodeOf(error));
+    }
+    // A pick names a number; the number maps back to the row it numbered, which is a row the member's own read returned.
+    const byId = new Map(rows.map((row) => [row.id, row] as const));
+    const picks = checked.picks.flatMap((pick) => {
+      const line = lines[pick.n - 1];
+      const row = line === undefined ? undefined : byId.get(line.id);
+      return row === undefined ? [] : [openFocusPickOf(row, pick.reason)];
+    });
+    // Counts only: never a title or a reason.
+    const body = JSON.stringify({ v: 1, rows: rows.length, offered: lines.length, picks: picks.length, dropped: checked.dropped });
+    let stored: { stored: boolean; status: 'ready' | 'failed' };
+    try {
+      stored = await deps.runtime.execute<{ stored: boolean; status: 'ready' | 'failed' }>('kernel.member_vy.result.store', { runId, outcome: { status: 'ready', body } }, as);
+    } catch (error: unknown) {
+      // The run ended while the model was answering (the member cancelled it, a switch stopped it): its picks are not shown.
+      if (error instanceof DomainError && error.code === 'VY_RUN_NOT_LIVE') return rules('failed', checked.dropped);
+      return await fail(openFocusCodeOf(error));
+    }
+    // The kernel re-checked the kill switches at the store and may have stopped the run: nothing of the model's text is shown for a stopped run.
+    if (stored.status === 'failed') {
+      console.error('[meetings-open-focus] run failed: AI_STOPPED');
+      return rules('failed', checked.dropped);
+    }
+    return picks.length === 0 ? rules('unusable', checked.dropped) : { by: 'vy', why: null, picks, ...counts, dropped: checked.dropped };
   } finally {
     ticket.release();
   }
@@ -5837,6 +5958,146 @@ export async function runMeetingCatchUp(deps: MeetingBriefDeps, orgId: string, a
       lines: result.lines,
       dropped: result.dropped,
     };
+  } finally {
+    ticket.release();
+  }
+}
+
+/** Expected token and price estimate shown on the chat-recap button before the click. */
+function chatRecapEstimate(price: MeetingBriefDeps['price']): NonNullable<ChatRecapStatus['estimate']> {
+  const priced = price !== undefined && (isPositivePrice(price.inputPerMTok) || isPositivePrice(price.outputPerMTok));
+  return { ...CHAT_RECAP_ESTIMATE, cost: priced ? aiCost([CHAT_RECAP_ESTIMATE], price) : null };
+}
+
+/** The recap button: the code-built recap (works with AI off) and whether the caller's own Vy may be asked now (#8896). */
+export async function chatRecapStatusOf(
+  deps: Pick<MeetingBriefDeps, 'runtime' | 'price' | 'model' | 'meter'>,
+  orgId: string,
+  actor: UserActor,
+  meetingId: string,
+): Promise<ChatRecapStatus> {
+  const status = await deps.runtime.query<ChatRecapStatus>('meetings.chat_recap.status', { meetingId }, { actor, orgId });
+  if (!status.available) return status;
+  if (!deps.model || !deps.meter(actor)) return { ...status, available: false, reason: 'off', estimate: null };
+  return { ...status, estimate: chatRecapEstimate(deps.price) };
+}
+
+/**
+ * Runs the caller's own Vy once under meetings.chat_recap over the published decisions and action items and stores counts only (#8896). The answer is the checked recap ('written'), or the code-built
+ * list ('fallback') when a line failed a check, the model failed or timed out, or Vy was asked for nothing it could keep: a recap goes to a chat group, so it is never a partial one.
+ */
+export async function runMeetingChatRecap(
+  deps: MeetingBriefDeps,
+  orgId: string,
+  actor: UserActor,
+  input: { meetingId: string; shorter?: boolean | undefined },
+): Promise<ChatRecapAnswer> {
+  const as = { actor, orgId };
+  const meetingId = input.meetingId;
+  const shorter = input.shorter === true;
+  const timeoutMs = deps.timeoutMs ?? CHAT_RECAP_TIMEOUT_MS;
+  const model = deps.model;
+  const meter = deps.meter(actor);
+  const status = await deps.runtime.query<ChatRecapStatus>('meetings.chat_recap.status', { meetingId }, as);
+  if (status.notReadyReason === 'not_published') throw new DomainError('CHAT_RECAP_NOT_PUBLISHED', 422, 'Meeting minutes are not published yet');
+  if (status.notReadyReason === 'redacted') throw new DomainError('CHAT_RECAP_REDACTED', 422, 'Meeting minutes contain redacted content');
+  if (!status.ready) return { state: 'none', errorCode: null, lines: [], total: 0, dropped: 0 };
+  if (status.reason === 'forbidden') throw new DomainError('VY_NOT_ALLOWED', 403, 'You do not have permission to use Vy');
+  if (status.reason === 'paused' || status.reason === 'budget') throw new DomainError('AI_BUDGET_EXHAUSTED', 422, 'Vy is paused or out of monthly AI budget');
+  if (status.reason === 'off' || !model || !meter) throw new DomainError('CHAT_RECAP_OFF', 422, 'The chat recap by Vy is not turned on here');
+
+  const ticket = deps.budget.take(orgId, actor.userId);
+  if (!ticket.allowed) throw new DomainError('CHAT_RECAP_BUSY', 429, 'Vy is busy; try again in a few minutes', { retryAfterSeconds: ticket.retryAfterSeconds });
+
+  // The code-built list the answer falls back to, with the code that says why Vy's own wording was not used.
+  const fallback = (errorCode: string | null, dropped: number, lines: readonly string[] = shorter ? status.shortLines : status.lines): ChatRecapAnswer => ({
+    state: 'fallback',
+    errorCode,
+    lines: [...lines],
+    total: status.total,
+    dropped,
+  });
+
+  try {
+    let started: { meetingId: string; runId: string };
+    try {
+      started = await deps.runtime.execute<{ meetingId: string; runId: string }>('meetings.chat_recap.start', { meetingId }, as);
+    } catch (error: unknown) {
+      if (error instanceof DomainError && error.code === 'VY_RUN_BUSY') {
+        console.error('[meetings-chat-recap] run not started: CHAT_RECAP_BUSY');
+        return fallback('CHAT_RECAP_BUSY', 0);
+      }
+      throw error;
+    }
+    const runId = started.runId;
+    const fail = async (errorCode: string): Promise<ChatRecapAnswer> => {
+      try {
+        await deps.runtime.execute('kernel.member_vy.result.store', { runId, outcome: { status: 'failed', errorCode } }, as);
+      } catch (storeError: unknown) {
+        console.error(`[meetings-chat-recap] failed result not stored: ${chatRecapCodeOf(storeError)}`);
+      }
+      console.error(`[meetings-chat-recap] run failed: ${errorCode}`);
+      return fallback(errorCode, 0);
+    };
+
+    // The run is open from the start above: a refusal here (the minutes redacted or the caller's access gone since the status check) closes it as failed before it is thrown, so no run stays `running`.
+    let facts: ChatRecapFacts;
+    try {
+      facts = await deps.runtime.query<ChatRecapFacts>('meetings.chat_recap.facts', { meetingId }, as);
+    } catch (error: unknown) {
+      await fail(error instanceof DomainError ? error.code : chatRecapCodeOf(error));
+      throw error;
+    }
+    const built = chatRecapLines(facts, shorter);
+    if (facts.decisions.length === 0 && facts.items.length === 0) {
+      await deps.runtime.execute(
+        'kernel.member_vy.result.store',
+        { runId, outcome: { status: 'ready', body: JSON.stringify({ v: 1, lines: 0, dropped: 0, decisions: 0, items: 0, shorter }) } },
+        as,
+      );
+      // No model call is made: the slots of the rate limit are given back.
+      ticket.refund?.();
+      return { state: 'none', errorCode: null, lines: [], total: 0, dropped: 0 };
+    }
+
+    let result: { lines: string[]; dropped: number };
+    try {
+      const bound = bindPorts({ orgId, memberUserId: actor.userId }, { model, memory: nothingToRemember, knowledge: noKnowledge });
+      result = await withDeadline(
+        withAiScope({ orgId, memberRunId: runId, meter }, () =>
+          writeChatRecap({ decisions: facts.decisions, items: facts.items, language: facts.language, shorter }, bound),
+        ),
+        timeoutMs,
+      );
+    } catch (error: unknown) {
+      return await fail(chatRecapCodeOf(error));
+    }
+    // The shared contact rule of the contract package, applied to what Vy wrote as it is to the published rows: a line that holds a link, an address or a phone number is a failed check, and the recap is all or nothing.
+    if (result.lines.some((line) => holdsContactDetail(line))) result = { lines: [], dropped: result.dropped + 1 };
+
+    let stored: { stored: boolean; status: 'ready' | 'failed' };
+    try {
+      stored = await deps.runtime.execute<{ stored: boolean; status: 'ready' | 'failed' }>(
+        'kernel.member_vy.result.store',
+        {
+          runId,
+          outcome: {
+            status: 'ready',
+            body: JSON.stringify({ v: 1, lines: result.lines.length, dropped: result.dropped, decisions: facts.decisions.length, items: facts.items.length, shorter }),
+          },
+        },
+        as,
+      );
+    } catch (error: unknown) {
+      if (error instanceof DomainError && error.code === 'VY_RUN_NOT_LIVE') return fallback('AI_STOPPED', 0, built.lines);
+      return await fail(chatRecapCodeOf(error));
+    }
+    if (stored.status === 'failed') {
+      console.error('[meetings-chat-recap] run failed: AI_STOPPED');
+      return fallback('AI_STOPPED', 0, built.lines);
+    }
+    if (result.lines.length === 0) return fallback(null, result.dropped, built.lines);
+    return { state: 'written', errorCode: null, lines: result.lines, total: built.total, dropped: 0 };
   } finally {
     ticket.release();
   }

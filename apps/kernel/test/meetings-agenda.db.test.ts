@@ -651,8 +651,8 @@ suite("the member's own calendar meetings (B1, #3165)", () => {
       expect(answer.enabled).toBe(true);
       // Earliest first: the running one, then the soon ones; five at most, so the 29 minute one is cut by the limit and the 31 minute one by the window.
       expect(answer.events.map((e) => e.title)).toEqual(['Họp running', 'Họp a', 'Họp b', 'Họp c', 'Họp d']);
-      // Exactly these fields: no id, no address, no invitee count.
-      expect(Object.keys(answer.events[0] ?? {}).sort()).toEqual(['endsAt', 'joinHost', 'startsAt', 'title']);
+      // Exactly these fields: id (for prep pairing, #8914), title, times and joinHost; never join_url or invitee count.
+      expect(Object.keys(answer.events[0] ?? {}).sort()).toEqual(['endsAt', 'id', 'joinHost', 'startsAt', 'title']);
       expect(answer.events[0]?.joinHost).toBe('us02web.zoom.us');
       expect(JSON.stringify(answer)).not.toMatch(/secret|pwd|12345|abc-defg/);
       // Without the others in the way the Meet event shows its host and the title as the calendar wrote it.

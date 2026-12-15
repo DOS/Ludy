@@ -5,7 +5,7 @@
 // single-use signed form, https only), the same step the app takes. The bearer token is the extension token.
 import { isLocalhost, ludyUrl } from './ludy-address.ts';
 import type { Me } from './features.ts';
-import { readAgendaNext, type AgendaNext } from './agenda.ts';
+import { readAgendaNext, readAgendaPrep, type AgendaNext, type AgendaPrep } from './agenda.ts';
 import type { ConsentMethod } from './consent.ts';
 import type { MeetingServerStatus } from './recent-meetings.ts';
 import type { RecordingStopReason } from '@ludy/meeting-recorder';
@@ -170,6 +170,8 @@ export interface Client {
   me(options?: { signal?: AbortSignal }): Promise<Me>;
   // The member's next calendar meetings (B2, the agenda scope): null when the answer is not the expected shape. Throws LudyError with the HTTP status (403 when the token lacks the scope).
   agendaNext(): Promise<AgendaNext | null>;
+  // Pre-meeting prep summary for the member's upcoming calendar meetings (#8914, agenda scope): up to 3 prior published decisions and 3 open actions per event.
+  agendaPrep(): Promise<AgendaPrep | null>;
   // Active projects and recently linked customers the member may pre-tag a recording with (#8723). Returns null gracefully on older servers or errors.
   linkTargets(options?: { signal?: AbortSignal }): Promise<MeetingLinkTargets | null>;
   clipNote(input: NoteClipInput): Promise<NoteWritten>;
@@ -286,6 +288,9 @@ export function createClient(apiAddress: string, token: string | null, fetchImpl
     },
     async agendaNext() {
       return readAgendaNext(await (await call('/api/rpc/meetings/agenda/next', json({ json: {} }))).json());
+    },
+    async agendaPrep() {
+      return readAgendaPrep(await (await call('/api/rpc/meetings/agenda/prep', json({ json: {} }))).json());
     },
     async linkTargets(options) {
       try {

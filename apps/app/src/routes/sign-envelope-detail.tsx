@@ -72,6 +72,7 @@ import { SignDepositConfigCard } from '../components/sign/sign-deposit-config-ca
 import { InstallmentScheduleCard } from '../components/sign/installment-schedule-card.tsx';
 import { SignEnvelopeCadenceCard } from '../components/sign/sign-envelope-cadence-card.tsx';
 import { SignExtendExpiryDialog } from '../components/sign/sign-extend-expiry-dialog.tsx';
+import { SignSentProgressHero } from '../components/sign/sign-sent-progress-hero.tsx';
 import { SignSmartRemindDialog } from '../components/sign/sign-smart-remind-dialog.tsx';
 import { SenderSharedSummaryEditor } from '../components/sign/shared-summary-card.tsx';
 import {
@@ -1165,6 +1166,9 @@ export function SignEnvelopeDetailPage() {
     setQrModalTarget(null);
     setInPersonQrOpen(false);
     setCloneDialogOpen(false);
+    setExtendExpiryOpen(false);
+    setSmartRemindOpen(false);
+    setZaloFocusState({ mode: 'invite', signerId: null, key: 0 });
     setPendingApprovalConfig(null);
     detailDocxRetryCountRef.current = 0;
   }, [slug, id]);
@@ -3602,6 +3606,49 @@ export function SignEnvelopeDetailPage() {
             </CardContent>
           ) : null}
         </Card>
+      ) : null}
+
+      {!isDraft ? (
+        <SignSentProgressHero
+          orgSlug={slug}
+          envelopeId={envelope.id}
+          envelopeTitle={envelope.title}
+          status={envelope.status}
+          routingMode={envelope.routingMode}
+          sourceKind={envelope.sourceKind}
+          expiresAt={envelope.expiresAt}
+          signers={signers}
+          canWriteSign={hasWriterRole}
+          canRemindViaZalo={canRemindViaZalo}
+          canCopyZaloReminder={canCopyZaloReminder}
+          canCopyLink={Boolean(canManageLinks && !isEnvelopeExpired)}
+          canExtendExpiry={canExtendExpiry}
+          hasDownloadablePdf={Boolean(envelope.sealedFileId ?? primarySource?.sourceFileId ?? envelope.sourceFileId)}
+          hasSealedPdf={Boolean(envelope.sealedFileId)}
+          downloadingDossier={downloadingDossierZip}
+          onRemindZalo={async (signerId) => {
+            if (canRemindViaZalo) {
+              setDetailTab('documents');
+              focusZaloRemind(signerId);
+            } else if (canCopyZaloReminder) {
+              await handleCopyZaloReminder({ signerId });
+            }
+          }}
+          onCopyLink={(signerId) => handleCopyZaloLink(signerId)}
+          onExtendExpiry={() => {
+            extendExpiryMutation.reset();
+            setExtendExpiryOpen(true);
+          }}
+          onDownloadPdf={() =>
+            handleDownload(
+              envelope.sealedFileId ?? primarySource?.sourceFileId ?? envelope.sourceFileId,
+              envelope.sealedFileId
+                ? `${envelope.certificateCode ?? envelope.id}-sealed.pdf`
+                : `${envelope.id}-source.pdf`,
+            )
+          }
+          onDownloadDossier={() => handleDownloadDossierZip()}
+        />
       ) : null}
 
       <MintedZaloLinksCard

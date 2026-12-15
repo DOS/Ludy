@@ -87,6 +87,21 @@ function findAll(root: FakeDomNode, pred: (n: FakeDomNode) => boolean): FakeDomN
   return out;
 }
 
+// React Query settles a mutation and notifies observers on later macrotasks, and the onError/onSuccess
+// invalidation refetches the grant queries, so one setTimeout(0) tick is not always enough under CI load (#8893).
+// Poll inside act() until the expected effect is rendered instead of reading the tree once.
+async function settle(check: () => void): Promise<void> {
+  await vi.waitFor(
+    async () => {
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 0));
+      });
+      check();
+    },
+    { timeout: 2000, interval: 10 },
+  );
+}
+
 function triggerReactChange(node: FakeDomNode, value: string): void {
   const propsKey = Object.keys(node).find((k) => k.startsWith('__reactProps$'));
   const props = propsKey ? ((node as unknown as Record<string, unknown>)[propsKey] as { onChange?: (e: { target: { value: string } }) => void }) : undefined;
@@ -176,10 +191,12 @@ describe('OrgMcpGrants per-grant coworker mutation isolation (#8725)', () => {
       triggerReactChange(selectB, 'marketing');
     });
 
-    expect(state.calls.map((c) => [c.grantId, c.coworker])).toEqual([
-      ['grant-a', 'sales'],
-      ['grant-b', 'marketing'],
-    ]);
+    await settle(() => {
+      expect(state.calls.map((c) => [c.grantId, c.coworker])).toEqual([
+        ['grant-a', 'sales'],
+        ['grant-b', 'marketing'],
+      ]);
+    });
 
     // Grant B succeeds, then grant A fails with STEP_UP_REQUIRED.
     await act(async () => {
@@ -191,12 +208,17 @@ describe('OrgMcpGrants per-grant coworker mutation isolation (#8725)', () => {
       await new Promise((r) => setTimeout(r, 0));
     });
 
-    // Grant A retains its StepUpPrompt; Grant B has none.
-    const updatedRows = findAll(container, (n) => n.getAttribute('data-testid') === 'org-mcp-grant');
-    const promptsA = findAll(updatedRows[0]!, (n) => n.getAttribute('data-testid') === 'step-up-prompt');
-    const promptsB = findAll(updatedRows[1]!, (n) => n.getAttribute('data-testid') === 'step-up-prompt');
-    expect(promptsA).toHaveLength(1);
-    expect(promptsB).toHaveLength(0);
+    // Grant A retains its StepUpPrompt; Grant B has none. Wait for both mutations to settle and render.
+    let promptsA: FakeDomNode[] = [];
+    let promptsB: FakeDomNode[] = [];
+    await settle(() => {
+      const updatedRows = findAll(container, (n) => n.getAttribute('data-testid') === 'org-mcp-grant');
+      expect(updatedRows).toHaveLength(2);
+      promptsA = findAll(updatedRows[0]!, (n) => n.getAttribute('data-testid') === 'step-up-prompt');
+      promptsB = findAll(updatedRows[1]!, (n) => n.getAttribute('data-testid') === 'step-up-prompt');
+      expect(promptsA).toHaveLength(1);
+      expect(promptsB).toHaveLength(0);
+    });
 
     // Completing step-up on grant A retries grant A with its original selection ('sales').
     const verifyBtn = findAll(promptsA[0]!, (n) => n.getAttribute('data-testid') === 'step-up-verify')[0]!;
@@ -204,7 +226,9 @@ describe('OrgMcpGrants per-grant coworker mutation isolation (#8725)', () => {
       triggerReactClick(verifyBtn);
       await new Promise((r) => setTimeout(r, 0));
     });
-    expect(state.calls).toHaveLength(3);
+    await settle(() => {
+      expect(state.calls).toHaveLength(3);
+    });
     expect(state.calls[2]!.grantId).toBe('grant-a');
     expect(state.calls[2]!.coworker).toBe('sales');
     await act(async () => {

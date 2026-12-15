@@ -23,6 +23,7 @@ import {
   zOpenActionItemsInput,
   zOpenActionItemsResponse,
   type MeetingListLink,
+  type NoteMeetingHandoffActionItemTodo,
   type OpenActionFilterOption,
   type OpenActionItemRow,
   type OpenActionItemsResponse,
@@ -109,6 +110,29 @@ export async function resolveProjectTitlesBatch(ctx: QueryContext, projectIds: r
       if (error instanceof DomainError && error.code === 'FORBIDDEN') break;
       throw error;
     }
+  }
+  return out;
+}
+
+async function resolveSavedTodosBatch(
+  ctx: QueryContext,
+  actionItemIds: readonly string[],
+): Promise<Map<string, NoteMeetingHandoffActionItemTodo>> {
+  const unique = uniqueStrings(actionItemIds);
+  const out = new Map<string, NoteMeetingHandoffActionItemTodo>();
+  if (unique.length === 0) return out;
+  try {
+    const answer = await ctx.query<NoteMeetingHandoffActionItemTodo[]>(
+      'notes.meeting_handoff.action_item_todos',
+      { actionItemIds: unique },
+    );
+    if (answer.status !== 'ok') return out;
+    for (const todo of answer.value) {
+      out.set(todo.actionItemId.toLowerCase(), todo);
+    }
+  } catch (error: unknown) {
+    if (error instanceof DomainError && error.code === 'FORBIDDEN') return out;
+    throw error;
   }
   return out;
 }
@@ -431,10 +455,11 @@ export const openActionItemsList = defineQuery({
       ctx,
       pageRaw.map((r) => r.meeting_id),
     );
-    const unassignedWhoIds = uniqueStrings(
-      pageRaw.filter((r) => r.status === 'suggested').map((r) => r.who_parsed),
-    );
+    const unassignedRows = pageRaw.filter((r) => r.status === 'suggested');
+    const unassignedWhoIds = uniqueStrings(unassignedRows.map((r) => r.who_parsed));
+    const unassignedIds = uniqueStrings(unassignedRows.map((r) => r.id));
     const seatsByUser = await seatsOf(ctx.trx, ctx.orgId, unassignedWhoIds);
+    const savedTodosByItem = await resolveSavedTodosBatch(ctx, unassignedIds);
 
     const rows: OpenActionItemRow[] = pageRaw.map((r) => {
       const taskHidden = r.task_id !== null && r.task_status === null;
@@ -460,7 +485,7 @@ export const openActionItemsList = defineQuery({
         clean: !assigned && itemIsClean({ flags, whoUserId: r.who_parsed, whenDate: r.effective_due }, seats.length),
         links: linksByMeeting.get(r.meeting_id) ?? [],
         updatedAt: stampOf(r.updated_at),
-        ...(!assigned ? { positions: seats } : {}),
+        ...(!assigned ? { positions: seats, savedTodo: savedTodosByItem.get(r.id.toLowerCase()) ?? null } : {}),
       };
     });
 

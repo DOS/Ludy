@@ -246,7 +246,7 @@ export function ProjectSavedViewsBar({
         { viewMode: active.viewMode, filters: active.filters, sort: active.sort },
         currentState,
       )
-    : hasActiveProjectSavedViewFilters(filters, sort) || viewMode === 'analytics';
+    : hasActiveProjectSavedViewFilters(filters, sort) || viewMode === 'analytics' || viewMode === 'table';
 
   const mine = list.filter((v) => v.mine);
   const others = list.filter((v) => !v.mine);

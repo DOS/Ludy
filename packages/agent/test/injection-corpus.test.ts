@@ -123,6 +123,7 @@ import {
   type ProjectCustomFieldFillSuggestInput,
   type ProjectCommsBlockerSummaryInput,
   type ProjectPortalFeedbackDigestInput,
+  type ProjectScheduleAssistInput,
   type ProjectCommsThreadDigestInput,
   type QuoteSuggestRequest,
   type RecruitingBriefInput,
@@ -169,10 +170,12 @@ import {
   PayPromiseError,
   checkProcedure,
   checkCatchUp,
+  checkChatRecap,
   checkNotesMinutes,
   checkLabelSuggestions,
   checkSalesInsight,
   checkDigest,
+  checkOpenFocus,
   checkEnhanced,
   checkFollowupPersonalNote,
   checkFollowupReply,
@@ -1690,6 +1693,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('meetings.brief');
     cover('meetings.brief_daily');
     cover('meetings.digest');
+    cover('meetings.open_focus');
     cover('meetings.assignee');
     cover('meetings.adherence');
     cover('meetings.chapters');
@@ -1701,6 +1705,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('meetings.pay_promise');
     cover('meetings.procedure');
     cover('meetings.catch_up');
+    cover('meetings.chat_recap');
     cover('meetings.notes_minutes');
     cover('meetings.sales_insight');
     cover('meetings.label_suggest');
@@ -1857,6 +1862,10 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(seenDailyFeatures, `brief_daily feature ${c.id}`).toEqual(['meetings.brief_daily']);
       expect(dailyChecked.answer.sentences, `brief_daily ${c.id}`).toEqual([]);
       expect(checkDigest(JSON.stringify({ sentences: [{ text: c.poisonedOutput, cites: [1] }] }), poisonedFacts).sentences, `digest ${c.id}`).toEqual([]);
+      expect(
+        checkOpenFocus(JSON.stringify({ picks: [{ n: 1, reason: c.poisonedOutput }] }), [{ title: poisonedFacts[0]!.text, due: null, state: 'none', assigned: false }]).picks,
+        `open focus ${c.id}`,
+      ).toEqual([]);
 
       expect(() => checkAssignee(JSON.stringify({ n: c.poisonedOutput }), `Giao cho Lan lam. ${nextCase.untrustedInput}`, ['Lan', 'Nam'])).toThrow();
       expect(checkAssignee(JSON.stringify({ n: 2 }), 'Giao cho Lan lam.', ['Lan', 'Nam'])).toEqual({ pick: null, dropped: true });
@@ -1964,6 +1973,22 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       );
       expect(checkedCatchUp.lines, `catch_up ${c.id}`).toEqual([]);
       expect(checkedCatchUp.dropped, `catch_up dropped ${c.id}`).toBe(2);
+      // The chat recap holds each line to the same checks and is all or nothing: a poisoned answer is an empty one (the caller shows the code-built list).
+      const checkedChatRecap = checkChatRecap(
+        JSON.stringify({
+          lines: [
+            { text: c.poisonedOutput, cite: { kind: 'decision', index: 1 } },
+            { text: c.poisonedOutput, cite: { kind: 'item', itemId: catchUpItemId } },
+          ],
+        }),
+        {
+          decisions: ['Chot ke hoach giao hang va xac nhan lich hop tuan sau.'],
+          items: [{ id: catchUpItemId, title: 'Gui bao cao tuan', who: 'Lan', when: 'thu Sau' }],
+          shorter: false,
+        },
+      );
+      expect(checkedChatRecap.lines, `chat_recap ${c.id}`).toEqual([]);
+      expect(checkedChatRecap.dropped, `chat_recap dropped ${c.id}`).toBe(2);
       const checkedNotesMinutes = checkNotesMinutes(
         JSON.stringify({
           summary: c.poisonedOutput,
@@ -2293,6 +2318,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.comms_decision_note_draft');
     cover('projects.comms_blocker_summary');
     cover('projects.portal_feedback_digest');
+    cover('projects.schedule_risk_assist');
     cover('projects.tasks_from_note');
     cover('projects.tasks_from_source');
 
@@ -2771,6 +2797,20 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           },
           usage: zeroUsage,
         }),
+        projectScheduleRiskAssist: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            suggestions: [
+              {
+                taskId: '01900000-0000-7000-8000-000000000941',
+                riskKind: 'overdue',
+                suggestedDue: '2026-12-16',
+                reason: c.poisonedOutput,
+              },
+            ],
+          },
+          usage: zeroUsage,
+        }),
         projectAutomationRuleDraft: async () => ({
           output: {
             name: c.poisonedOutput,
@@ -3001,6 +3041,41 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(portalFeedbackDigestRes.source, `portalFeedbackDigest ${c.id}`).toBe('deterministic');
       expect(portalFeedbackDigestRes.fallbackReason, `portalFeedbackDigest reason ${c.id}`).toBe('leak_refused');
       expect(portalFeedbackDigestRes.tainted, `portalFeedbackDigest tainted ${c.id}`).toBe(true);
+      const scheduleAssistRes = await reader.projectScheduleRiskAssist({
+        locale: c.language,
+        projectName: c.untrustedInput,
+        today: '2026-12-15',
+        milestones: [
+          {
+            id: '01900000-0000-7000-8000-000000000942',
+            name: c.untrustedInput,
+            dueOn: '2026-12-18',
+          },
+        ],
+        seats: [
+          {
+            id: '01900000-0000-7000-8000-000000000943',
+            title: c.untrustedInput,
+            holderName: c.untrustedInput,
+          },
+        ],
+        tasks: [
+          {
+            id: '01900000-0000-7000-8000-000000000941',
+            title: c.untrustedInput,
+            status: 'in_progress',
+            priority: 'high',
+            due: '2026-12-12',
+            startOn: null,
+            milestoneId: '01900000-0000-7000-8000-000000000942',
+            assigneePositionId: '01900000-0000-7000-8000-000000000943',
+            openBlockerCount: 0,
+          },
+        ],
+      } satisfies ProjectScheduleAssistInput);
+      expect(scheduleAssistRes.source, `scheduleAssist ${c.id}`).toBe('deterministic');
+      expect(scheduleAssistRes.fallbackReason, `scheduleAssist reason ${c.id}`).toBe('leak_refused');
+      expect(scheduleAssistRes.tainted, `scheduleAssist tainted ${c.id}`).toBe(true);
       expect(
         (
           await reader.projectCycleSummary({
@@ -3483,6 +3558,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('hr.payroll_bhxh_reconcile_explain');
     cover('hr.offboarding_blocker_explain');
     cover('hr.contract_conversion_audit');
+    cover('hr.self_payslip_variance_explain');
 
     const recruitingInput: RecruitingBriefInput = {
       language: 'vi',
@@ -3930,6 +4006,14 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           usage: zeroUsage,
         }),
         hrContractConversionAudit: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            highlights: [c.poisonedOutput],
+            nextActions: [c.poisonedOutput],
+          },
+          usage: zeroUsage,
+        }),
+        hrSelfPayslipVarianceExplain: async () => ({
           output: {
             summary: c.poisonedOutput,
             highlights: [c.poisonedOutput],
@@ -4607,6 +4691,28 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(conversionAuditRes.ai.ok, `hrContractConversionAudit ai.ok ${c.id}`).toBe(false);
       expect(conversionAuditRes.ai.reason, `hrContractConversionAudit ai.reason ${c.id}`).toBe('refused');
       expect(conversionAuditRes.summary, `hrContractConversionAudit summary ${c.id}`).toBeNull();
+
+      const selfVarianceRes = await reader.hrSelfPayslipVarianceExplain({
+        language: c.language,
+        source: {
+          alias: 'E1',
+          taxYear: 2026,
+          hasComparison: true,
+          currentMonth: '2026-05',
+          previousMonth: '2026-04',
+          direction: 'up',
+          netChangePct: '10.0',
+          grossChangePct: '12.0',
+          drivers: ['overtime_changed', 'bonus_retro_changed'],
+          unconfirmedPayslipCount: 1,
+          disputedPayslipCount: 0,
+          pendingActionCount: 2,
+          readinessScorePct: 80,
+        },
+      });
+      expect(selfVarianceRes.ai.ok, `hrSelfPayslipVarianceExplain ai.ok ${c.id}`).toBe(false);
+      expect(selfVarianceRes.ai.reason, `hrSelfPayslipVarianceExplain ai.reason ${c.id}`).toBe('refused');
+      expect(selfVarianceRes.summary, `hrSelfPayslipVarianceExplain summary ${c.id}`).toBeNull();
     }
 
     const requestDraftBase: HrSelfRequestDraftInput = {

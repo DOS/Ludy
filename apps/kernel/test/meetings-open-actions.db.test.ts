@@ -16,7 +16,9 @@ import type { Deal, MeetingListInput, MeetingListItem, OpenActionItemsInput, Ope
 import { Runtime } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
+import { notesCommands, notesQueries } from '@ludy/mod-notes';
 import { projectsCommands, projectsQueries } from '@ludy/mod-projects';
+import { saveMeetingActionItemsAsTodos } from '../src/notes-meeting-todos.ts';
 import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -166,8 +168,8 @@ suite('meetings entity filters and open action items (#8773)', () => {
 
     const db = createDb(pool);
     rt = new Runtime(db, { manifests: TEST_MANIFESTS, readAuditKey: Buffer.alloc(32, 7) }).register({
-      commands: [...kernelCommands, ...crmCommands, ...meetingsCommands, ...projectsCommands],
-      queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries, ...meetingsQueries, ...projectsQueries],
+      commands: [...kernelCommands, ...crmCommands, ...meetingsCommands, ...notesCommands, ...projectsCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries, ...meetingsQueries, ...notesQueries, ...projectsQueries],
     });
     rtNoExtras = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
       commands: [...kernelCommands, ...meetingsCommands],
@@ -187,6 +189,8 @@ suite('meetings entity filters and open action items (#8773)', () => {
   }, 300_000);
 
   beforeEach(async () => {
+    await sqlAdmin('DELETE FROM ludy_notes.todo WHERE org_id = $1', [orgId]);
+    await sqlAdmin('DELETE FROM ludy_kernel.calendar_event WHERE org_id = $1', [orgId]);
     await sqlAdmin('DELETE FROM ludy_meetings.meeting WHERE org_id = $1', [orgId]);
     await sqlAdmin('DELETE FROM ludy_kernel.task WHERE org_id = $1', [orgId]);
     await sqlAdmin("DELETE FROM ludy_kernel.position WHERE org_id = $1 AND title LIKE 'Vị trí thử%'", [orgId]);
@@ -668,5 +672,112 @@ suite('meetings entity filters and open action items (#8773)', () => {
     // The refused one made nothing that stays: one task with this title, and the item points at it.
     expect(Number((await sqlAdmin<{ n: string }>('SELECT count(*)::text AS n FROM ludy_kernel.task WHERE org_id = $1 AND title = $2', [orgId, 'Việc nhận cùng lúc'])).rows[0]!.n)).toBe(1);
     expect(await statusOf(itemId)).toMatchObject({ status: 'accepted', task_id: made[0]?.value.taskId });
+  });
+
+  it('batch-loads caller-private savedTodo for unassigned rows only, omits it on assigned rows, and degrades cleanly when Notes is off (#8912)', async () => {
+    const lanSeat = await addSeatFor('lan', 'Vị trí thử Timebox');
+    const m1 = await seedMeeting('rec', -90, { visibility: 'org', title: 'Họp lịch cá nhân 1' });
+    const m2 = await seedMeeting('rec', -60, { visibility: 'org', title: 'Họp lịch cá nhân 2' });
+    const itemA = await addItem(m1, 'Gửi báo giá đợt 1', { whoUser: 'lan', who: 'Lan', whenDaysOffset: 2 });
+    const itemB = await addItem(m2, 'Chuẩn bị biên bản nghiệm thu', { whoUser: 'lan', who: 'Lan', whenDaysOffset: 3 });
+    const itemC = await addItem(m2, 'Kiểm tra lịch giao hàng', { whoUser: 'nam', who: 'Nam', whenDaysOffset: 4 });
+
+    // Lan saves personal to-dos for itemA and itemB, and timeblocks itemA.
+    const savedA = await saveMeetingActionItemsAsTodos(rt, orgId, asUser('lan'), {
+      meetingId: m1,
+      itemIds: [itemA],
+      timeZone: 'Asia/Ho_Chi_Minh',
+    });
+    const todoA = savedA.todos[0]!;
+    const scheduledA = await exec<{ todoId: string; revision: number; calendarEventId: string; durationMinutes: number }>(
+      'lan',
+      'notes.todo.timeblock',
+      {
+        todoId: todoA.todoId,
+        revision: todoA.revision,
+        dueOn: '2027-06-08',
+        dueTime: '09:30',
+        durationMinutes: 60,
+        timeZone: 'Asia/Ho_Chi_Minh',
+      },
+    );
+    const savedB = await saveMeetingActionItemsAsTodos(rt, orgId, asUser('lan'), {
+      meetingId: m2,
+      itemIds: [itemB],
+      timeZone: 'Asia/Ho_Chi_Minh',
+    });
+    const todoB = savedB.todos[0]!;
+
+    // Caller `lan` sees her own batch-loaded savedTodo metadata on unassigned rows across multiple meetings.
+    const forLan = await openActions('lan');
+    const rowA = forLan.rows.find((r) => r.id === itemA);
+    const rowB = forLan.rows.find((r) => r.id === itemB);
+    const rowC = forLan.rows.find((r) => r.id === itemC);
+    expect(rowA?.savedTodo).toEqual({
+      actionItemId: itemA,
+      todoId: todoA.todoId,
+      revision: scheduledA.revision,
+      status: 'open',
+      dueOn: '2027-06-08',
+      dueTime: '09:30',
+      durationMinutes: 60,
+      timeZone: 'Asia/Ho_Chi_Minh',
+      calendarEventId: scheduledA.calendarEventId,
+    });
+    expect(rowB?.savedTodo).toMatchObject({
+      actionItemId: itemB,
+      todoId: todoB.todoId,
+      revision: todoB.revision,
+      status: 'open',
+      dueTime: null,
+      calendarEventId: null,
+    });
+    expect(rowC?.savedTodo).toBeNull();
+
+    // Strict caller privacy under RLS: neither `nam` nor org `owner` ever sees `lan`'s personal to-dos.
+    const forNam = await openActions('nam');
+    expect(forNam.rows.find((r) => r.id === itemA)?.savedTodo).toBeNull();
+    expect(forNam.rows.find((r) => r.id === itemB)?.savedTodo).toBeNull();
+    expect(JSON.stringify(forNam)).not.toContain(todoA.todoId);
+    expect(JSON.stringify(forNam)).not.toContain(scheduledA.calendarEventId);
+
+    const forOwner = await openActions('owner');
+    expect(forOwner.rows.find((r) => r.id === itemA)?.savedTodo).toBeNull();
+    expect(forOwner.rows.find((r) => r.id === itemB)?.savedTodo).toBeNull();
+    expect(JSON.stringify(forOwner)).not.toContain(todoA.todoId);
+
+    // Once an item becomes an assigned team task, savedTodo is omitted (#8859).
+    await exec('lan', 'meetings.action_item.accept', {
+      itemId: itemA,
+      confirmed: true,
+      title: 'Gửi báo giá đợt 1',
+      due: rowA?.whenDate ?? null,
+      positionId: lanSeat,
+      basedOn: rowA?.updatedAt,
+    });
+    const afterAccept = await openActions('lan');
+    const assignedA = afterAccept.rows.find((r) => r.id === itemA);
+    expect(assignedA?.assigned).toBe(true);
+    expect(assignedA?.savedTodo).toBeUndefined();
+
+    // Soft-deleted personal to-dos are excluded.
+    await sqlAdmin('UPDATE ludy_notes.todo SET deleted_at = now() WHERE org_id = $1 AND id = $2', [orgId, todoB.todoId]);
+    expect((await openActions('lan')).rows.find((r) => r.id === itemB)?.savedTodo).toBeNull();
+
+    // Graceful degradation when Notes is uninstalled or switched off for the org (savedTodo is null, no error).
+    const savedC = await saveMeetingActionItemsAsTodos(rt, orgId, asUser('lan'), {
+      meetingId: m2,
+      itemIds: [itemC],
+      timeZone: 'Asia/Ho_Chi_Minh',
+    });
+    expect((await openActions('lan')).rows.find((r) => r.id === itemC)?.savedTodo?.todoId).toBe(savedC.todos[0]!.todoId);
+    expect((await openActions('lan', {}, rtNoExtras)).rows.find((r) => r.id === itemC)?.savedTodo).toBeNull();
+
+    await exec('owner', 'kernel.org.set_app', { module: 'notes', enabled: false });
+    try {
+      expect((await openActions('lan')).rows.find((r) => r.id === itemC)?.savedTodo).toBeNull();
+    } finally {
+      await exec('owner', 'kernel.org.set_app', { module: 'notes', enabled: true });
+    }
   });
 });
