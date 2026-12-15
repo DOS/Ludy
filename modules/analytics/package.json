@@ -1,0 +1,23 @@
+{
+  "name": "@ludy/mod-analytics",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "AGPL-3.0-only",
+  "description": "Analytics V1 module: toggleable cross-app business analytics, Layer 1 daily rollups, Layer 2 read-only live query guard, and AI coworker Ky (docs/plan/analytics-v1.md)",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@ludy/db": "workspace:*",
+    "@ludy/kernel": "workspace:*",
+    "@ludy/kernel-contract": "workspace:*",
+    "@ludy/kernel-runtime": "workspace:*",
+    "@ludy/l10n-vn": "workspace:*",
+    "kysely": "catalog:",
+    "zod": "catalog:"
+  }
+}

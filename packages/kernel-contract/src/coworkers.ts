@@ -7,7 +7,7 @@
 // template takes the name of its module's coworker unless the installer gives one, and the org chart picker shows that name; the
 // position keeps the template's title (the job title). The general manager is not a template agent. Installed agents are never
 // renamed by this table, only the default for the next install.
-export const COWORKER_KEYS = ['gm', 'finance', 'sales', 'marketing', 'system'] as const;
+export const COWORKER_KEYS = ['gm', 'finance', 'sales', 'marketing', 'analytics', 'system'] as const;
 export type CoworkerKey = (typeof COWORKER_KEYS)[number];
 // Active named roster coworkers shown in attribution headers and linkable to a company MCP grant (#8293); excludes reserved 'system'.
 export const NAMED_COWORKER_KEYS = ['gm', 'finance', 'sales', 'marketing'] as const;
@@ -22,6 +22,7 @@ export const COWORKER_ROSTER: Readonly<Record<CoworkerKey, string>> = {
   finance: 'Ly',
   sales: 'Dy',
   marketing: 'Uy',
+  analytics: 'Ky',
   system: 'Hy',
 };
 
@@ -33,6 +34,7 @@ export const COWORKER_BY_MODULE: Readonly<Record<string, CoworkerKey>> = {
   conversations: 'sales',
   social: 'marketing',
   ads: 'marketing',
+  analytics: 'analytics',
 };
 
 // The coworker of a template's module, or null for a module without one (it keeps the template's title as its name).

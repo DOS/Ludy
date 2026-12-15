@@ -641,6 +641,9 @@ importers:
       '@ludy/mod-ads':
         specifier: workspace:*
         version: link:../../modules/ads
+      '@ludy/mod-analytics':
+        specifier: workspace:*
+        version: link:../../modules/analytics
       '@ludy/mod-crm':
         specifier: workspace:*
         version: link:../../modules/crm
@@ -842,6 +845,30 @@ importers:
       decimal.js:
         specifier: 'catalog:'
         version: 10.6.0
+      kysely:
+        specifier: 'catalog:'
+        version: 0.29.6
+      zod:
+        specifier: 'catalog:'
+        version: 4.6.7
+
+  modules/analytics:
+    dependencies:
+      '@ludy/db':
+        specifier: workspace:*
+        version: link:../../packages/db
+      '@ludy/kernel':
+        specifier: workspace:*
+        version: link:../../packages/kernel
+      '@ludy/kernel-contract':
+        specifier: workspace:*
+        version: link:../../packages/kernel-contract
+      '@ludy/kernel-runtime':
+        specifier: workspace:*
+        version: link:../../packages/kernel-runtime
+      '@ludy/l10n-vn':
+        specifier: workspace:*
+        version: link:../../packages/l10n-vn
       kysely:
         specifier: 'catalog:'
         version: 0.29.6

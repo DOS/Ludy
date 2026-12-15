@@ -334,6 +334,7 @@ export const en = {
     ads: 'Ads',
     adsCampaigns: 'Campaigns',
     email: 'Email Marketing',
+    analytics: 'Analytics',
     // The tabs of a menu item and the screens Ctrl K finds that are no item (#3225).
     aiCoworkersMenu: 'AI coworkers',
     aiBudgetMenu: 'Budgets',
@@ -354,6 +355,7 @@ export const en = {
       marketing: 'Marketing',
       hr: 'HR',
       sign: 'eSign',
+      analytics: 'Analytics',
       ai: 'Ludy AI',
     },
     appNames: {
@@ -363,6 +365,7 @@ export const en = {
       marketing: '{brand} Marketing',
       hr: '{brand} HR',
       sign: '{brand} eSign',
+      analytics: '{brand} Analytics',
       ai: '{brand} AI',
     },
     appsLabel: 'Apps',
@@ -373,6 +376,7 @@ export const en = {
       crm: 'CRM',
       marketing: 'Marketing',
       reports: 'Reports',
+      analytics: 'Analytics',
       more: 'More',
     },
     settingsGroups: {

@@ -335,6 +335,7 @@ export const vi = {
     ads: 'Quảng cáo',
     adsCampaigns: 'Chiến dịch',
     email: 'Email Marketing',
+    analytics: 'Phân tích',
     // The tabs of a menu item and the screens Ctrl K finds that are no item (#3225).
     aiCoworkersMenu: 'Đồng nghiệp AI',
     aiBudgetMenu: 'Ngân sách',
@@ -355,6 +356,7 @@ export const vi = {
       marketing: 'Marketing',
       hr: 'Nhân sự',
       sign: 'eSign',
+      analytics: 'Phân tích',
       ai: 'Ludy AI',
     },
     appNames: {
@@ -364,6 +366,7 @@ export const vi = {
       marketing: '{brand} Marketing',
       hr: '{brand} Nhân sự',
       sign: '{brand} eSign',
+      analytics: '{brand} Phân tích',
       ai: '{brand} AI',
     },
     appsLabel: 'Ứng dụng',
@@ -374,6 +377,7 @@ export const vi = {
       crm: 'CRM',
       marketing: 'Marketing',
       reports: 'Báo cáo',
+      analytics: 'Phân tích',
       // The foot of an app's menu: items a small business opens less than monthly (#4790).
       more: 'Thêm',
     },

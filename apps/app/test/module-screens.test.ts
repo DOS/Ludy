@@ -556,6 +556,7 @@ describe('the menu budget of the apps and of Settings (lean nav F11, #4801)', ()
     marketing: ['social'],
     hr: ['employees', 'hrAttendance', 'payroll', 'hrMy'],
     sign: ['signEnvelopes', 'signTemplates', 'signVerify', 'signSettings'],
+    analytics: ['analytics'],
     ai: ['agents'],
   };
   const ADVICE = 'Add the screen as a tab of the entry it belongs with (TAB_GROUPS in apps/app/src/lib/apps.ts), or, if a small business opens it less than monthly, flag it `more: true` in its manifest (packages/kernel-contract/src/screens.ts) so the menu folds it under "Thêm".';
