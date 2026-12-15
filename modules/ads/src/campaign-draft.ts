@@ -14,6 +14,7 @@ import type { Database, MemberRole } from '@ludy/db';
 import {
   ADS_CAMPAIGN_LAUNCH_COMMAND,
   ADS_CAMPAIGN_LAUNCH_KIND,
+  adProviderRequiresFacebookPage,
   zAdsCampaignDraftSave,
   zAdsCampaignLaunchPayload,
   type AdsCampaignDraftSave,
@@ -66,6 +67,7 @@ const draftSelect = (db: Db['trx']) =>
       'd.created_at',
       'd.updated_at',
       'a.name as account_name',
+      'a.provider',
       'a.legal_entity_id',
       sql<string | null>`d.daily_budget::text`.as('daily_budget'),
       sql<string | null>`d.start_on::text`.as('start_on'),
@@ -92,6 +94,7 @@ export interface DraftRow {
   created_at: Date;
   updated_at: Date;
   account_name: string;
+  provider: string;
   legal_entity_id: string;
   daily_budget: string | null;
   start_on: string | null;
@@ -152,16 +155,17 @@ export async function contextBase(ctx: Db, accountId: string): Promise<ContextBa
   return { writeEnabled: setting?.write_enabled ?? false, launchesBlocked: setting?.launches_blocked ?? false, caps: [...latest.values()] };
 }
 
-export async function planContext(ctx: Db, account: { id: string; currency: string | null; timeZone: string | null; writeEnabled: boolean }, pageConnectionId: string | null | undefined, now: Date, known?: ContextBase): Promise<PlanContext> {
+export async function planContext(ctx: Db, account: { id: string; provider?: string | null; currency: string | null; timeZone: string | null; writeEnabled: boolean }, pageConnectionId: string | null | undefined, now: Date, known?: ContextBase): Promise<PlanContext> {
   const base = known ?? (await contextBase(ctx, account.id));
   let pageOk: boolean | null = null;
-  if (pageConnectionId) {
+  if (adProviderRequiresFacebookPage(account.provider) && pageConnectionId) {
     const page = await ctx.trx.selectFrom('ludy_kernel.channel_connection').select(['provider', 'status']).where('org_id', '=', ctx.orgId).where('id', '=', pageConnectionId).executeTakeFirst();
     pageOk = page !== undefined && page.provider === 'facebook_page' && page.status === 'active';
   }
   return {
     today: todayIn(account.timeZone ?? 'UTC', now),
     currency: account.currency,
+    provider: account.provider,
     caps: base.caps,
     adAccountId: account.id,
     writeEnabled: base.writeEnabled,
@@ -180,11 +184,11 @@ export async function draftPlanOf(ctx: Db, draftId: string): Promise<{ plan: Non
 }
 
 export async function accountOf(ctx: Db, adAccountId: string, lock = false) {
-  let q = ctx.trx.selectFrom('ludy_ads.ad_account').select(['id', 'name', 'currency', 'time_zone', 'write_enabled', 'legal_entity_id']).where('org_id', '=', ctx.orgId).where('id', '=', adAccountId);
+  let q = ctx.trx.selectFrom('ludy_ads.ad_account').select(['id', 'name', 'provider', 'currency', 'time_zone', 'write_enabled', 'legal_entity_id']).where('org_id', '=', ctx.orgId).where('id', '=', adAccountId);
   if (lock) q = q.forShare();
   const account = await q.executeTakeFirst();
   if (!account) throw accountMissing();
-  return { id: account.id, name: account.name, currency: account.currency, timeZone: account.time_zone, writeEnabled: account.write_enabled, legalEntityId: account.legal_entity_id };
+  return { id: account.id, name: account.name, provider: account.provider, currency: account.currency, timeZone: account.time_zone, writeEnabled: account.write_enabled, legalEntityId: account.legal_entity_id };
 }
 
 // The open request for approval of a draft, if one waits in the Inbox.

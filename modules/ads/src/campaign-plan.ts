@@ -4,10 +4,23 @@
 // plan and the same caps always give the same answer, so a draft the AI coworker wrote is judged exactly as one a person wrote. Money is a decimal string
 // and every product and comparison goes through decimal.js (AGENTS.md "Money"); amounts of different currencies are never compared.
 import { Decimal } from 'decimal.js';
-import { ADS_PLAN_LIMITS, zAdsCampaignPlan, type AdsCampaignPlan, type AdsCampaignPlanDraft, type AdsPlanIssue } from '@ludy/kernel-contract';
+import {
+  ADS_PLAN_LIMITS,
+  MAX_INT64_MICROS_STR,
+  adProviderBudgetDecimals,
+  adProviderCampaignRules,
+  hasValidXAgeBucket,
+  isSafeAdsHttpsUrl,
+  xTweetLength,
+  zAdsCampaignPlan,
+  type AdsCampaignPlan,
+  type AdsCampaignPlanDraft,
+  type AdsPlanIssue,
+} from '@ludy/kernel-contract';
 import { sha256Hex } from '@ludy/kernel-runtime';
 import { currencyDecimals } from './domain.ts';
 
+const D = Decimal.clone({ precision: 40 });
 const DAY = 24 * 60 * 60 * 1000;
 
 // The days of a flight, the start and the end day both included; null when either is missing or the end is before the start.
@@ -19,7 +32,7 @@ export function flightDays(startOn: string | null | undefined, endOn: string | n
 
 // The largest amount the plan can spend: the daily budget times the days of the flight, as a decimal string in the budget's own units.
 export function maxSpendOf(dailyBudget: string, days: number): string {
-  return new Decimal(dailyBudget).times(days).toFixed();
+  return new D(dailyBudget).times(days).toFixed();
 }
 
 // The days of the flight in each calendar month it touches ('YYYY-MM' to a count), for the monthly caps.
@@ -39,6 +52,8 @@ export interface PlanContext {
   today: string;
   // The account's currency; null before its first sync.
   currency: string | null;
+  // The ad account's read provider ('meta_ads', 'sandbox_ads', 'google_ads', 'tiktok_ads', 'x_ads'); optional for legacy callers.
+  provider?: string | null | undefined;
   // The caps in force (the latest row of each scope, account and period).
   caps: ReadonlyArray<{ scope: 'org' | 'account'; adAccountId: string | null; period: 'daily' | 'monthly'; amount: string; currency: string }>;
   adAccountId: string;
@@ -57,6 +72,8 @@ export function validatePlan(draft: AdsCampaignPlanDraft, context: PlanContext):
   const issues: AdsPlanIssue[] = [];
   const error = (code: string, field: string | null, params?: AdsPlanIssue['params']) => issues.push(issue('error', code, field, params));
   const warning = (code: string, field: string | null, params?: AdsPlanIssue['params']) => issues.push(issue('warning', code, field, params));
+  const rules = adProviderCampaignRules(context.provider);
+  const rawLink = typeof draft.linkUrl === 'string' ? draft.linkUrl.trim() : '';
 
   // What is still missing, in the order the builder asks for it.
   const missing: string[] = [];
@@ -65,10 +82,20 @@ export function validatePlan(draft: AdsCampaignPlanDraft, context: PlanContext):
   if (!draft.endOn) missing.push('endOn');
   if (!draft.targeting) missing.push('targeting');
   if (!draft.variants || draft.variants.length === 0) missing.push('variants');
-  if (draft.objective !== 'messenger' && !draft.linkUrl) missing.push('linkUrl');
-  // Every ad runs as a Facebook Page (the launch job stops a plan with none as page_required), so every objective needs one, not only Messenger.
-  if (!draft.pageConnectionId) missing.push('pageConnectionId');
+  if ((rules.requiresLinkUrlAlways || draft.objective !== 'messenger') && rawLink === '') missing.push('linkUrl');
+  // Meta and sandbox launches require an active Facebook Page; Google, TikTok and X launch with a linkUrl and no Page.
+  if (rules.requiresFacebookPage && !draft.pageConnectionId) missing.push('pageConnectionId');
   for (const field of missing) error('missing_field', field);
+
+  if (!rules.objectives.includes(draft.objective)) {
+    error('objective_unsupported', 'objective', { objective: draft.objective, provider: rules.platform });
+  }
+  if (!rules.supportsMedia && draft.mediaFileId) {
+    error('media_unsupported', 'mediaFileId', { provider: rules.platform });
+  }
+  if ((rules.requiresLinkUrlAlways || draft.objective !== 'messenger') && rawLink !== '' && !isSafeAdsHttpsUrl(rawLink)) {
+    error('link_unsafe', 'linkUrl');
+  }
 
   const days = flightDays(draft.startOn, draft.endOn);
   if (draft.startOn && draft.endOn && days === null) error('end_before_start', 'endOn');
@@ -76,22 +103,61 @@ export function validatePlan(draft: AdsCampaignPlanDraft, context: PlanContext):
   if (days !== null && days > ADS_PLAN_LIMITS.daysMax) error('flight_too_long', 'endOn', { days, max: ADS_PLAN_LIMITS.daysMax });
 
   if (draft.targeting && draft.targeting.ageMin > draft.targeting.ageMax) error('age_range', 'targeting', { ageMin: draft.targeting.ageMin, ageMax: draft.targeting.ageMax });
+  else if (draft.targeting && rules.requiresXAgeBucket && !hasValidXAgeBucket(draft.targeting.ageMin, draft.targeting.ageMax)) {
+    error('age_bucket_unsupported', 'targeting', { ageMin: draft.targeting.ageMin, ageMax: draft.targeting.ageMax });
+  }
   if (draft.targeting && draft.targeting.interests.length !== new Set(draft.targeting.interests.map((i) => i.toLowerCase())).size) warning('interests_repeated', 'targeting');
 
   for (const [index, variant] of (draft.variants ?? []).entries()) {
-    if ([...variant.headline].length > ADS_PLAN_LIMITS.headlineSoft) warning('headline_long', 'variants', { variant: index + 1, soft: ADS_PLAN_LIMITS.headlineSoft });
-    if ([...variant.primaryText].length > ADS_PLAN_LIMITS.primaryTextSoft) warning('primary_text_long', 'variants', { variant: index + 1, soft: ADS_PLAN_LIMITS.primaryTextSoft });
-    if (draft.objective === 'messenger' && variant.callToAction !== 'send_message') warning('messenger_call_to_action', 'variants', { variant: index + 1 });
+    const variantNum = index + 1;
+    const headlineLen = [...variant.headline].length;
+    const primaryLen = [...variant.primaryText].length;
+    if (rules.headlineHardMax !== null && headlineLen > rules.headlineHardMax) {
+      error('headline_too_long', 'variants', { variant: variantNum, max: rules.headlineHardMax });
+    } else if (rules.headlineSoft !== null && headlineLen > rules.headlineSoft) {
+      warning('headline_long', 'variants', { variant: variantNum, soft: rules.headlineSoft });
+    }
+    if (rules.primaryTextHardMax !== null && primaryLen > rules.primaryTextHardMax) {
+      error('primary_text_too_long', 'variants', { variant: variantNum, max: rules.primaryTextHardMax });
+    } else if (rules.primaryTextSoft !== null && primaryLen > rules.primaryTextSoft) {
+      warning('primary_text_long', 'variants', { variant: variantNum, soft: rules.primaryTextSoft });
+    }
+    if (rules.combinedTweetMax !== null) {
+      const total = xTweetLength(variant.headline, variant.primaryText);
+      if (total > rules.combinedTweetMax) {
+        error('x_post_too_long', 'variants', { variant: variantNum, count: total, max: rules.combinedTweetMax });
+      }
+    }
+    if (!rules.callsToAction.includes(variant.callToAction)) {
+      error('call_to_action_unsupported', 'variants', { variant: variantNum, provider: rules.platform });
+    } else if (rules.requiresFacebookPage && draft.objective === 'messenger' && variant.callToAction !== 'send_message') {
+      warning('messenger_call_to_action', 'variants', { variant: variantNum });
+    }
   }
-  if (draft.pageConnectionId && context.pageOk === false) error('page_not_found', 'pageConnectionId');
+  if (rules.requiresFacebookPage && draft.pageConnectionId && context.pageOk === false) error('page_not_found', 'pageConnectionId');
 
-  // The money: a currency to be in, whole units where the currency has no cents, and the caps.
+  // The money: a currency to be in, platform-supported currency and decimal precision, micro-unit ceiling, and the caps.
   const currency = context.currency;
   if (currency === null) error('account_currency_unknown', null);
+  else if (rules.currencies !== null && !rules.currencies.includes(currency)) {
+    error('currency_unsupported', null, { currency, provider: rules.platform });
+  }
   let maxSpend: string | null = null;
   if (draft.dailyBudget) {
-    const budget = new Decimal(draft.dailyBudget);
-    if (currency !== null && budget.decimalPlaces() > currencyDecimals(currency)) error('budget_decimals', 'dailyBudget', { currency, decimals: currencyDecimals(currency) });
+    const budget = new D(draft.dailyBudget);
+    if (!budget.gt(0)) {
+      error('budget_decimals', 'dailyBudget', { currency: currency ?? '', decimals: 0 });
+    }
+    if (currency !== null) {
+      const decimals = adProviderBudgetDecimals(currency, context.provider, currencyDecimals);
+      if (budget.decimalPlaces() > decimals) error('budget_decimals', 'dailyBudget', { currency, decimals });
+      if (rules.microsMaxInt64) {
+        const micros = budget.times(1_000_000);
+        if (micros.gt(MAX_INT64_MICROS_STR)) {
+          error('budget_too_high', 'dailyBudget', { currency, max: decimals === 0 ? '9223372036854' : '9223372036854.77' });
+        }
+      }
+    }
     if (days !== null) maxSpend = maxSpendOf(draft.dailyBudget, days);
     if (currency !== null) {
       const caps = context.caps.filter((c) => c.scope === 'org' || c.adAccountId === context.adAccountId);

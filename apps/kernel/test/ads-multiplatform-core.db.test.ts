@@ -16,12 +16,15 @@ import { sql } from 'kysely';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { AdCreateAdSet, AdCreateCreative, LaunchWriter } from '@ludy/ad-platform';
+import type { CampaignDraftRequest, CampaignDraftResult } from '@ludy/agent';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import type { AdsCampaignDraftSource, AdsCampaignDraftView, AdsCampaignPlanDraft, McpAdsDraft } from '@ludy/kernel-contract';
 import { CredentialVault, parseVaultKey, Runtime } from '@ludy/kernel-runtime';
 import { addDays, adsCommands, adsQueries, completePlan, planHash, todayIn } from '@ludy/mod-ads';
 import { runAdsLaunch } from '../src/ads-launch.ts';
+import { runAdsCampaignDraft } from '../src/ads-worker.ts';
 import { createSessionStatusSource } from '../src/sessions.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
@@ -621,5 +624,143 @@ suite('multi-platform ads write core & SQL guards (#8081 Step 0b)', () => {
     await seedStartedLaunch(orgA.orgId, orgA.owner, revA2.account, 'Google Same-Org Sibling Pause');
     const pendingSameOrg = await worker.query<{ launches: string[]; blocked: boolean }>('ads.pause.pending', { revokeId: revA.revokeId }, { actor: SYSTEM, orgId: orgA.orgId });
     expect(pendingSameOrg).toMatchObject({ launches: [], blocked: true });
+  });
+
+  it('validates, saves, R3-approves Google/TikTok/X drafts with no Facebook Page, preserves Meta Page guard, exposes platform issues in MCP, and wires provider to Uy', async () => {
+    const org = await makeOrg();
+    await setOrgSwitch(org.orgId, true);
+    await rows(
+      `INSERT INTO ludy_ads.ad_spend_cap (org_id, id, scope, period, amount, currency, set_by)
+       VALUES ($1, $2, 'org', 'daily', '5000000', 'VND', $4), ($1, $3, 'org', 'monthly', '100000000', 'VND', $4)`,
+      [org.orgId, randomUUID(), randomUUID(), org.owner],
+    );
+
+    const asMfa = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) });
+    const startOn = addDays(todayIn(ZONE, new Date()), 1);
+    const endOn = addDays(startOn, 3);
+    const grantId = randomUUID();
+    await rows(
+      `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
+       VALUES ($1, $2, $3, 'cli-mp-w6d', 'MP Test MCP', 'mcp.example.com', $4, 'oa-mp-w6d', clock_timestamp(), now() + interval '30 days', $3, 'company', NULL)`,
+      [org.orgId, grantId, org.owner, ['ludy.read']],
+    );
+    const mcpActor = {
+      type: 'user' as const,
+      userId: org.owner,
+      aal: 'aal1' as const,
+      mcp: { grantId, clientId: 'cli-mp-w6d', clientName: 'MP Test MCP', scopes: ['ludy.read'], kind: 'company' as const },
+    };
+
+    const gAcc = await seedAdAccount(org.orgId, org.owner, 'google_ads', '444-555-6601', { writeEnabled: true });
+    const tAcc = await seedAdAccount(org.orgId, org.owner, 'tiktok_ads', '7123456789001', { writeEnabled: true });
+    const xAcc = await seedAdAccount(org.orgId, org.owner, 'x_ads', '18ce54w6d01', { writeEnabled: true });
+    const mAcc = await seedAdAccount(org.orgId, org.owner, 'meta_ads', 'act_meta_w6d_1', { writeEnabled: true });
+
+    const saveDraft = (adAccountId: string, plan: AdsCampaignPlanDraft) =>
+      app.execute<AdsCampaignDraftView>('ads.campaign.draft_save', { adAccountId, plan }, { actor: asUser(org.owner), orgId: org.orgId });
+
+    const validNonMetaPlan = (name: string, extra: Partial<AdsCampaignPlanDraft> = {}): AdsCampaignPlanDraft => ({
+      name,
+      objective: 'traffic',
+      dailyBudget: '100000',
+      startOn,
+      endOn,
+      targeting: { locations: [{ country: 'VN' }], ageMin: 18, ageMax: 35, gender: 'all', interests: [] },
+      linkUrl: 'https://shop.example.com/landing',
+      pageConnectionId: null,
+      sourcePostId: null,
+      mediaFileId: null,
+      variants: [{ headline: 'Summer Offer', primaryText: 'Shop fresh coffee today.', callToAction: 'learn_more' }],
+      ...extra,
+    });
+
+    // 1. Google, TikTok, and X drafts with NO pageConnectionId validate with zero error issues and complete full R3 human spend approval (AI off path).
+    for (const [label, acc, overrides] of [
+      ['Google', gAcc.adAccountId, { variants: [{ headline: 'Coffee', primaryText: 'Order online today.', callToAction: 'no_button' as const }] }],
+      ['TikTok', tAcc.adAccountId, { variants: [{ headline: 'Coffee', primaryText: 'Order online today.', callToAction: 'shop_now' as const }] }],
+      ['X', xAcc.adAccountId, { objective: 'engagement' as const, variants: [{ headline: 'Coffee', primaryText: 'Order online today.', callToAction: 'no_button' as const }] }],
+    ] as const) {
+      const saved = await saveDraft(acc, validNonMetaPlan(`${label} W6d`, overrides));
+      expect(saved.issues.filter((i) => i.severity === 'error'), label).toEqual([]);
+      const prop = await app.execute<{ proposalId: string }>(
+        'kernel.proposal.request',
+        { command: 'ads.campaign.launch', input: { draftId: saved.id } },
+        { actor: asMfa(org.owner), orgId: org.orgId },
+      );
+      await app.execute('kernel.proposal.approve', { id: prop.proposalId, revision: 1 }, { actor: asMfa(org.admin), orgId: org.orgId });
+      const [approvedView] = await rows<{ status: string }>(
+        `SELECT status FROM ludy_ads.ad_campaign_draft WHERE org_id = $1 AND id = $2`,
+        [org.orgId, saved.id],
+      );
+      expect(approvedView?.status, label).toBe('approved');
+    }
+
+    // 2. Meta draft without Facebook Page still reports missing pageConnectionId and refuses prepare_launch.
+    const metaNoPage = await saveDraft(mAcc.adAccountId, validNonMetaPlan('Meta Without Page'));
+    expect(metaNoPage.issues.map((i) => `${i.code}:${i.field ?? ''}`)).toContain('missing_field:pageConnectionId');
+    await expect(
+      app.execute('kernel.proposal.request', { command: 'ads.campaign.launch', input: { draftId: metaNoPage.id } }, { actor: asMfa(org.owner), orgId: org.orgId }),
+    ).rejects.toMatchObject({ code: 'ADS_DRAFT_INVALID' });
+
+    // 3. Invalid platform drafts surface exact platform validation issues on both view and MCP drafts list, and block submission.
+    const tiktokTooLong = await saveDraft(
+      tAcc.adAccountId,
+      validNonMetaPlan('TikTok Long Text', {
+        variants: [{ headline: 'Short', primaryText: 'X'.repeat(101), callToAction: 'learn_more' }],
+      }),
+    );
+    expect(tiktokTooLong.issues.map((i) => i.code)).toContain('primary_text_too_long');
+
+    const xBadAge = await saveDraft(
+      xAcc.adAccountId,
+      validNonMetaPlan('X Bad Age', {
+        targeting: { locations: [{ country: 'VN' }], ageMin: 26, ageMax: 34, gender: 'all', interests: [] },
+      }),
+    );
+    expect(xBadAge.issues.map((i) => i.code)).toContain('age_bucket_unsupported');
+
+    const mcp = await app.query<{ drafts: McpAdsDraft[] }>('ads.mcp.drafts', { status: 'draft' }, { actor: mcpActor, orgId: org.orgId });
+    expect(mcp.drafts.find((d) => d.id === tiktokTooLong.id)?.issues.map((i) => i.code)).toContain('primary_text_too_long');
+    expect(mcp.drafts.find((d) => d.id === xBadAge.id)?.issues.map((i) => i.code)).toContain('age_bucket_unsupported');
+    expect(mcp.drafts.find((d) => d.id === metaNoPage.id)?.issues.map((i) => i.code)).toContain('missing_field');
+
+    // 4. AI coworker (Uy) request validates supported objective and forwards account provider into worker drafting.
+    await expect(
+      app.execute('ads.campaign.draft_request', { adAccountId: gAcc.adAccountId, objective: 'messenger', brief: 'Promote website' }, { actor: asUser(org.owner), orgId: org.orgId }),
+    ).rejects.toMatchObject({ code: 'ADS_OBJECTIVE_UNSUPPORTED' });
+
+    const asked = await app.execute<{ id: string }>(
+      'ads.campaign.draft_request',
+      { adAccountId: xAcc.adAccountId, objective: 'engagement', brief: 'Promote X post at https://shop.example.com/offer' },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    const source = await worker.query<AdsCampaignDraftSource | null>('ads.campaign.draft_source', { requestId: asked.id }, { actor: SYSTEM, orgId: org.orgId });
+    expect(source?.provider).toBe('x_ads');
+
+    const seen: CampaignDraftRequest[] = [];
+    const outcome = await runAdsCampaignDraft(
+      {
+        runtime: worker,
+        writer: {
+          draft: async (req): Promise<CampaignDraftResult> => {
+            seen.push(req);
+            return {
+              kind: 'draft',
+              plan: {
+                name: 'X AI Draft',
+                durationDays: 5,
+                targeting: { locations: [{ country: 'VN', region: null }], ageMin: 18, ageMax: 34, gender: 'all', interests: [] },
+                linkUrl: 'https://shop.example.com/offer',
+                variants: [{ headline: 'Fresh coffee', primaryText: 'Try our roast today.', callToAction: 'no_button' }],
+              },
+            };
+          },
+        },
+      },
+      { orgId: org.orgId, requestId: asked.id },
+    );
+    expect(outcome).toBe('written');
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({ provider: 'x_ads', objective: 'engagement' });
   });
 });

@@ -327,7 +327,7 @@ export const mcpAdsDrafts = defineQuery({
     const accountIds = [...new Set(shown.map((r) => r.ad_account_id))];
     const accountRows = await ctx.trx
       .selectFrom('ludy_ads.ad_account')
-      .select(['id', 'currency', 'time_zone', 'write_enabled'])
+      .select(['id', 'provider', 'currency', 'time_zone', 'write_enabled'])
       .where('org_id', '=', ctx.orgId)
       .where('id', 'in', accountIds)
       .execute();
@@ -382,6 +382,7 @@ export const mcpAdsDrafts = defineQuery({
         const planContext: PlanContext = {
           today: todayIn(acc.time_zone ?? 'UTC', now),
           currency: acc.currency,
+          provider: acc.provider,
           caps: base.caps,
           adAccountId: acc.id,
           writeEnabled: base.writeEnabled,

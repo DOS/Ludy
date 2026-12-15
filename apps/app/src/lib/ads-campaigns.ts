@@ -5,8 +5,13 @@
 // the caps and the switches included); these only choose what to show and what to send. Money is a decimal string, never a number.
 import {
   ADS_GENDERS,
+  ADS_OBJECTIVES,
   ADS_PLAN_LIMITS,
   ADS_REQUEST_BRIEF_MAX,
+  adProviderCampaignRules,
+  adProviderDefaultObjective,
+  isSafeAdsHttpsUrl,
+  xTweetLength,
   zAdsBudget,
   zLocalDate,
   type AdsAdVariant,
@@ -18,11 +23,13 @@ import {
   type AdsObjective,
   type AdsPlanIssue,
 } from '@ludy/kernel-contract';
+import { Decimal } from '@ludy/l10n-vn';
 import type { Translate } from '../i18n/runtime.ts';
 import { adProviderName, isSandboxProvider } from './ads.ts';
 import { parseMoneyInput } from './money-input.ts';
-import { fromUnits, toUnits } from './decimal.ts';
 import { monthLabel } from './period-lock.ts';
+
+const D = Decimal.clone({ precision: 40 });
 
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -80,15 +87,26 @@ export interface CampaignForm {
   variants: VariantForm[];
 }
 
-// The button a new text starts with: a Messenger ad opens a conversation; the other two send people to a page or ask for nothing more.
-export const defaultCallToAction = (objective: AdsObjective): AdsCallToAction => (objective === 'messenger' ? 'send_message' : objective === 'engagement' ? 'no_button' : 'learn_more');
-export const blankVariant = (objective: AdsObjective): VariantForm => ({ headline: '', primaryText: '', callToAction: defaultCallToAction(objective) });
+// The button a new text starts with: platforms without a separate CTA button use none; Messenger opens a conversation; other placements prefer Learn more or No button.
+export function defaultCallToAction(objective: AdsObjective, provider?: string | null): AdsCallToAction {
+  const rules = adProviderCampaignRules(provider);
+  if (!rules.supportsCallToAction) return 'no_button';
+  if (objective === 'messenger' && rules.callsToAction.includes('send_message')) return 'send_message';
+  if (objective === 'engagement' && rules.callsToAction.includes('no_button')) return 'no_button';
+  return rules.callsToAction[0] ?? 'learn_more';
+}
+export const blankVariant = (objective: AdsObjective, provider?: string | null): VariantForm => ({
+  headline: '',
+  primaryText: '',
+  callToAction: defaultCallToAction(objective, provider),
+});
 
 // A new draft's form: Vietnam, every adult age and gender, one empty text; the rest is left for the person (or the AI coworker) to fill in.
-export function emptyForm(objective: AdsObjective = 'traffic'): CampaignForm {
+export function emptyForm(objective?: AdsObjective, provider?: string | null): CampaignForm {
+  const chosen = objective ?? adProviderDefaultObjective(provider);
   return {
     name: '',
-    objective,
+    objective: chosen,
     dailyBudget: '',
     startOn: '',
     endOn: '',
@@ -101,7 +119,7 @@ export function emptyForm(objective: AdsObjective = 'traffic'): CampaignForm {
     pageConnectionId: '',
     sourcePostId: '',
     mediaFileId: '',
-    variants: [blankVariant(objective)],
+    variants: [blankVariant(chosen, provider)],
   };
 }
 
@@ -139,14 +157,7 @@ const isBlankVariant = (v: VariantForm): boolean => v.headline.trim() === '' && 
 const AGE = /^\d{1,3}$/;
 const validAge = (text: string): boolean => AGE.test(text.trim()) && Number(text) >= ADS_PLAN_LIMITS.ageLowest && Number(text) <= ADS_PLAN_LIMITS.ageHighest;
 const validLocation = (l: LocationForm): boolean => /^[A-Z]{2}$/.test(l.country.trim().toUpperCase()) && l.region.trim().length <= 100;
-const validLink = (text: string): boolean => {
-  if (text.trim() === '') return true;
-  try {
-    return new URL(text.trim()).protocol === 'https:' && text.trim().length <= 2000;
-  } catch {
-    return false;
-  }
-};
+const validLink = (text: string): boolean => text.trim() === '' || isSafeAdsHttpsUrl(text);
 
 // The format problems a save would be refused for (the server's own input check), found before it so each sits under its field. They are not the
 // plan's rules: a budget over a cap or an end date before the start is the server's list of issues.
@@ -166,7 +177,8 @@ export function badLocationIndex(form: Pick<CampaignForm, 'locations'>): number 
   return bad >= 0 ? bad : 0;
 }
 
-export function formProblems(form: CampaignForm): Partial<Record<ProblemField, FormProblem>> {
+export function formProblems(form: CampaignForm, provider?: string | null): Partial<Record<ProblemField, FormProblem>> {
+  const rules = adProviderCampaignRules(provider);
   const out: Partial<Record<ProblemField, FormProblem>> = {};
   if (form.name.trim() === '') out.name = 'nameNeeded';
   if (form.dailyBudget.trim() !== '' && !zAdsBudget.safeParse(budgetTextOf(form.dailyBudget)).success) out.dailyBudget = 'budgetFormat';
@@ -176,15 +188,16 @@ export function formProblems(form: CampaignForm): Partial<Record<ProblemField, F
   const interests = parseInterests(form.interests);
   // The server counts a text in UTF-16 units, so does this (never code points: an emoji is two).
   if (interests.length > ADS_PLAN_LIMITS.interestsMax || interests.some((i) => i.length > ADS_PLAN_LIMITS.interestMax)) out.interests = 'interestsFormat';
-  // A Messenger ad opens a conversation: it has no link, so a link left in the form is neither checked nor sent.
-  if (form.objective !== 'messenger' && !validLink(form.linkUrl)) out.linkUrl = 'linkFormat';
+  // A Meta/sandbox Messenger ad opens a conversation without a URL; Google/TikTok/X always check destination link format.
+  if ((rules.requiresLinkUrlAlways || form.objective !== 'messenger') && !validLink(form.linkUrl)) out.linkUrl = 'linkFormat';
   if (form.variants.some((v) => !isBlankVariant(v) && (v.headline.trim() === '' || v.primaryText.trim() === ''))) out.variants = 'variantIncomplete';
   return out;
 }
 
 // The plan a form stands for, ready to save (only after the format problems are cleared). A text with nothing typed is left out; a location with no
 // country is too; the audience is a whole or nothing (a form without one is refused first, so nothing typed is dropped).
-export function formToPlan(form: CampaignForm): AdsCampaignPlanDraft {
+export function formToPlan(form: CampaignForm, provider?: string | null): AdsCampaignPlanDraft {
+  const rules = adProviderCampaignRules(provider);
   const locations = form.locations
     .filter((l) => l.country.trim() !== '')
     .map((l) => (l.region.trim() === '' ? { country: l.country.trim().toUpperCase() } : { country: l.country.trim().toUpperCase(), region: l.region.trim() }));
@@ -200,10 +213,9 @@ export function formToPlan(form: CampaignForm): AdsCampaignPlanDraft {
     startOn: form.startOn === '' ? null : form.startOn,
     endOn: form.endOn === '' ? null : form.endOn,
     targeting,
-    // A link belongs to a Traffic or an Engagement ad, not to a Messenger one (whatever the form still holds). Every ad runs as a Page, so the Page is kept
-    // for every objective (the launch stops a plan without one as page_required).
-    linkUrl: form.objective === 'messenger' || form.linkUrl.trim() === '' ? null : form.linkUrl.trim(),
-    pageConnectionId: form.pageConnectionId === '' ? null : form.pageConnectionId,
+    // Meta/sandbox Messenger drops linkUrl; non-Meta platforms drop pageConnectionId.
+    linkUrl: (!rules.requiresLinkUrlAlways && form.objective === 'messenger') || form.linkUrl.trim() === '' ? null : form.linkUrl.trim(),
+    pageConnectionId: !rules.requiresFacebookPage || form.pageConnectionId === '' ? null : form.pageConnectionId,
     sourcePostId: form.sourcePostId === '' ? null : form.sourcePostId,
     mediaFileId: form.mediaFileId === '' ? null : form.mediaFileId,
     variants,
@@ -211,18 +223,46 @@ export function formToPlan(form: CampaignForm): AdsCampaignPlanDraft {
 }
 
 // What a plan holds once it has been through the form: the form edits this, so a draft is dirty when its form's plan is not this one.
-const settled = (plan: AdsCampaignPlanDraft): string => JSON.stringify(formToPlan(planToForm(plan)));
-export const isDirty = (form: CampaignForm, plan: AdsCampaignPlanDraft): boolean => JSON.stringify(formToPlan(form)) !== settled(plan);
+const settled = (plan: AdsCampaignPlanDraft, provider?: string | null): string => JSON.stringify(formToPlan(planToForm(plan), provider));
+export const isDirty = (form: CampaignForm, plan: AdsCampaignPlanDraft, provider?: string | null): boolean => JSON.stringify(formToPlan(form, provider)) !== settled(plan, provider);
 
 // The fields the AI coworker drafted that the form still has as drafted: one edited since is no longer the AI's, the way the server counts it. A field the
 // AI coworker left empty (a link it had no words for) is not marked: there is nothing of its there.
 const AI_FIELDS = ['name', 'dailyBudget', 'startOn', 'endOn', 'targeting', 'linkUrl', 'variants'] as const;
 export type AiField = (typeof AI_FIELDS)[number];
 const filled = (value: unknown): boolean => value !== null && value !== undefined && !(Array.isArray(value) && value.length === 0);
-export function draftedFields(form: CampaignForm, draft: { plan: AdsCampaignPlanDraft; aiFields: readonly string[] }): AiField[] {
-  const now = formToPlan(form);
-  const then = formToPlan(planToForm(draft.plan));
+export function draftedFields(form: CampaignForm, draft: { plan: AdsCampaignPlanDraft; aiFields: readonly string[] }, provider?: string | null): AiField[] {
+  const now = formToPlan(form, provider);
+  const then = formToPlan(planToForm(draft.plan), provider);
   return AI_FIELDS.filter((field) => draft.aiFields.includes(field) && filled(then[field]) && JSON.stringify(now[field] ?? null) === JSON.stringify(then[field] ?? null));
+}
+
+export interface TextCounterSpec {
+  count: number;
+  max: number;
+  hard: boolean;
+  over: boolean;
+}
+export interface VariantCounters {
+  headline: TextCounterSpec;
+  primaryText: TextCounterSpec;
+  combined: TextCounterSpec | null;
+}
+export function variantCounters(variant: Pick<VariantForm, 'headline' | 'primaryText'>, provider?: string | null): VariantCounters {
+  const rules = adProviderCampaignRules(provider);
+  const headlineCount = [...variant.headline].length;
+  const primaryCount = [...variant.primaryText].length;
+  const headlineMax = rules.headlineHardMax ?? rules.headlineSoft ?? ADS_PLAN_LIMITS.headlineMax;
+  const primaryMax = rules.primaryTextHardMax ?? rules.primaryTextSoft ?? ADS_PLAN_LIMITS.primaryTextMax;
+  const combinedCount = rules.combinedTweetMax !== null ? xTweetLength(variant.headline, variant.primaryText) : null;
+  return {
+    headline: { count: headlineCount, max: headlineMax, hard: rules.headlineHardMax !== null, over: headlineCount > headlineMax },
+    primaryText: { count: primaryCount, max: primaryMax, hard: rules.primaryTextHardMax !== null, over: primaryCount > primaryMax },
+    combined:
+      combinedCount !== null && rules.combinedTweetMax !== null
+        ? { count: combinedCount, max: rules.combinedTweetMax, hard: true, over: combinedCount > rules.combinedTweetMax }
+        : null,
+  };
 }
 
 // ---- The largest amount a plan can spend ----
@@ -242,7 +282,7 @@ export function maxSpendOf(form: Pick<CampaignForm, 'dailyBudget' | 'startOn' | 
   const budget = budgetTextOf(form.dailyBudget);
   const days = flightDays(form.startOn, form.endOn);
   if (days === null || days > ADS_PLAN_LIMITS.daysMax || !zAdsBudget.safeParse(budget).success) return null;
-  return { amount: fromUnits(toUnits(budget) * BigInt(days)), days };
+  return { amount: new D(budget).times(days).toFixed(), days };
 }
 
 // Why the largest amount cannot be told: the dates and the budget are all given but the flight is backwards or longer than the most ('dates'), or something
@@ -276,30 +316,33 @@ export interface PostStart {
 }
 
 // What a Social post pre-fills: its words in the request for the AI coworker's draft (up to what a request takes), and a first text of the ad within the
-// platforms' soft limits. The post is read through Social's own query; only its id is kept in the plan, as an opaque reference.
-export function startFromPost(post: { id: string; title: string | null; body: string; linkUrl: string | null }): PostStart {
+// platforms' copy limits. The post is read through Social's own query; only its id is kept in the plan, as an opaque reference.
+export function startFromPost(post: { id: string; title: string | null; body: string; linkUrl: string | null }, provider?: string | null): PostStart {
+  const rules = adProviderCampaignRules(provider);
   const title = (post.title ?? '').trim();
   const body = post.body.trim();
   const firstLine = body.split('\n').find((line) => line.trim() !== '') ?? '';
+  const headlineLimit = rules.headlineHardMax ?? rules.headlineSoft ?? ADS_PLAN_LIMITS.headlineSoft;
+  const primaryLimit = rules.primaryTextHardMax ?? rules.primaryTextSoft ?? ADS_PLAN_LIMITS.primaryTextSoft;
   return {
     name: cutAt(title || firstLine, 60),
     brief: cutAt([title, body].filter((s) => s !== '').join('\n\n'), ADS_REQUEST_BRIEF_MAX),
-    headline: cutAt(title || firstLine, ADS_PLAN_LIMITS.headlineSoft),
-    primaryText: cutAt(body, ADS_PLAN_LIMITS.primaryTextSoft),
+    headline: cutAt(title || firstLine, headlineLimit),
+    primaryText: cutAt(body, primaryLimit),
     linkUrl: post.linkUrl !== null && validLink(post.linkUrl) ? post.linkUrl.trim() : '',
     sourcePostId: post.id,
   };
 }
 
 // The builder's form for a new draft that starts from a post.
-export function formFromPost(start: PostStart, objective: AdsObjective): CampaignForm {
-  const form = emptyForm(objective);
+export function formFromPost(start: PostStart, objective?: AdsObjective, provider?: string | null): CampaignForm {
+  const form = emptyForm(objective, provider);
   return { ...form, name: start.name, linkUrl: start.linkUrl, sourcePostId: start.sourcePostId, variants: [{ ...form.variants[0]!, headline: start.headline, primaryText: start.primaryText }] };
 }
 
 // A new plan that starts on a day picked on the Social calendar (W5 slice 2, #6575): only the first day is filled in; the end, the budget and the rest are the
 // person's (or the AI coworker's), and the server checks the dates against the caps when it is saved.
-export const formForDay = (day: string, objective: AdsObjective = 'traffic'): CampaignForm => ({ ...emptyForm(objective), startOn: day });
+export const formForDay = (day: string, objective?: AdsObjective, provider?: string | null): CampaignForm => ({ ...emptyForm(objective, provider), startOn: day });
 
 // ---- Words ----
 
@@ -307,6 +350,8 @@ export const formForDay = (day: string, objective: AdsObjective = 'traffic'): Ca
 // translator's key type unmanageable for the compiler.
 function fieldName(field: string | null, t: Translate): string {
   switch (field) {
+    case 'objective':
+      return t('ads.campaigns.fieldName.objective');
     case 'dailyBudget':
       return t('ads.campaigns.fieldName.dailyBudget');
     case 'startOn':
@@ -321,6 +366,8 @@ function fieldName(field: string | null, t: Translate): string {
       return t('ads.campaigns.fieldName.linkUrl');
     case 'pageConnectionId':
       return t('ads.campaigns.fieldName.pageConnectionId');
+    case 'mediaFileId':
+      return t('ads.campaigns.fieldName.mediaFileId');
     default:
       return field ?? '';
   }
@@ -328,6 +375,14 @@ function fieldName(field: string | null, t: Translate): string {
 
 // A number of a finding as the text an argument of a message takes.
 const text = (value: string | number | undefined): string => String(value ?? '');
+const providerLabel = (raw: string | number | undefined, t: Translate): string => {
+  const id = text(raw);
+  return id === '' || isSandboxProvider(id) ? t('ads.campaigns.statesReadPlatform') : adProviderName(id);
+};
+const safeObjectiveLabel = (raw: string | number | undefined, t: Translate): string => {
+  const id = text(raw);
+  return (ADS_OBJECTIVES as readonly string[]).includes(id) ? objectiveText(id as AdsObjective, t) : id;
+};
 
 // What local validation found, in one sentence each, from the machine code and its numbers (never a Vietnamese sentence the server wrote). A code this
 // build does not know is shown as it is, so a newer server never hides a finding.
@@ -337,6 +392,12 @@ export function issueText(issue: AdsPlanIssue, t: Translate, date: (day: string)
   switch (issue.code) {
     case 'missing_field':
       return t('ads.campaigns.issue.missing_field', { field: fieldName(issue.field, t) });
+    case 'objective_unsupported':
+      return t('ads.campaigns.issue.objective_unsupported', { objective: safeObjectiveLabel(p.objective, t), platform: providerLabel(p.provider, t) });
+    case 'media_unsupported':
+      return t('ads.campaigns.issue.media_unsupported', { platform: providerLabel(p.provider, t) });
+    case 'link_unsafe':
+      return t('ads.campaigns.issue.link_unsafe');
     case 'end_before_start':
       return t('ads.campaigns.issue.end_before_start');
     case 'start_in_past':
@@ -345,20 +406,34 @@ export function issueText(issue: AdsPlanIssue, t: Translate, date: (day: string)
       return t('ads.campaigns.issue.flight_too_long', { max: text(p.max), days: text(p.days) });
     case 'age_range':
       return t('ads.campaigns.issue.age_range');
+    case 'age_bucket_unsupported':
+      return t('ads.campaigns.issue.age_bucket_unsupported');
     case 'interests_repeated':
       return t('ads.campaigns.issue.interests_repeated');
+    case 'headline_too_long':
+      return t('ads.campaigns.issue.headline_too_long', { variant: text(p.variant), max: text(p.max) });
     case 'headline_long':
       return t('ads.campaigns.issue.headline_long', { variant: text(p.variant), soft: text(p.soft) });
+    case 'primary_text_too_long':
+      return t('ads.campaigns.issue.primary_text_too_long', { variant: text(p.variant), max: text(p.max) });
     case 'primary_text_long':
       return t('ads.campaigns.issue.primary_text_long', { variant: text(p.variant), soft: text(p.soft) });
+    case 'x_post_too_long':
+      return t('ads.campaigns.issue.x_post_too_long', { variant: text(p.variant), count: text(p.count), max: text(p.max) });
+    case 'call_to_action_unsupported':
+      return t('ads.campaigns.issue.call_to_action_unsupported', { variant: text(p.variant), platform: providerLabel(p.provider, t) });
     case 'messenger_call_to_action':
       return t('ads.campaigns.issue.messenger_call_to_action', { variant: text(p.variant) });
     case 'page_not_found':
       return t('ads.campaigns.issue.page_not_found');
     case 'account_currency_unknown':
       return t('ads.campaigns.issue.account_currency_unknown');
+    case 'currency_unsupported':
+      return t('ads.campaigns.issue.currency_unsupported', { currency: text(p.currency), platform: providerLabel(p.provider, t) });
     case 'budget_decimals':
       return t('ads.campaigns.issue.budget_decimals', { currency: text(p.currency) });
+    case 'budget_too_high':
+      return t('ads.campaigns.issue.budget_too_high', { max: text(p.max), currency: text(p.currency) });
     case 'cap_currency':
       return t('ads.campaigns.issue.cap_currency', { currency: text(p.currency) });
     case 'no_cap':
@@ -491,6 +566,8 @@ export function launchReasonText(reason: string | null, t: Translate): string {
       return t('ads.campaigns.launchReason.step_failed');
     case 'page_required':
       return t('ads.campaigns.launchReason.page_required');
+    case 'link_url_required':
+      return t('ads.campaigns.launchReason.link_url_required');
     case 'objective_unsupported':
       return t('ads.campaigns.launchReason.objective_unsupported');
     case 'currency_unsupported':
@@ -522,13 +599,32 @@ export function launchObjectLevelText(level: AdsLaunchObjectLevel, t: Translate)
 // The platform's own status of an object (`effective_status`, issue #3301) in words, for the statuses Ludy knows; any other is shown as the text it is. The platform's words
 // are tainted: this returns text and the screen renders it as text, never as markup.
 function platformStatusText(status: string, t: Translate): string {
-  switch (status.toLowerCase()) {
+  const lower = status.toLowerCase();
+  switch (lower) {
     case 'active':
+    case 'enabled':
+    case 'enable':
       return t('ads.campaigns.objectStatus.active');
+    case 'eligible':
+      return t('ads.campaigns.objectStatus.eligible');
+    case 'limited':
+      return t('ads.campaigns.objectStatus.limited');
+    case 'not_eligible':
+      return t('ads.campaigns.objectStatus.not_eligible');
+    case 'misconfigured':
+      return t('ads.campaigns.objectStatus.misconfigured');
     case 'paused':
+    case 'disable':
       return t('ads.campaigns.objectStatus.paused');
+    case 'draft':
+      return t('ads.campaigns.objectStatus.draft');
+    case 'ended':
+    case 'expired':
+      return t('ads.campaigns.objectStatus.ended');
     case 'archived':
       return t('ads.campaigns.objectStatus.archived');
+    case 'pending':
+      return t('ads.campaigns.objectStatus.pending');
     case 'pending_review':
       return t('ads.campaigns.objectStatus.pending_review');
     case 'in_process':
@@ -546,14 +642,19 @@ function platformStatusText(status: string, t: Translate): string {
     case 'pending_billing_info':
       return t('ads.campaigns.objectStatus.pending_billing_info');
     case 'deleted':
+    case 'removed':
       return t('ads.campaigns.objectStatus.deleted');
     default:
+      if (lower.endsWith('_delivery_ok') || lower.endsWith('_enable')) return t('ads.campaigns.objectStatus.active');
+      if (lower.endsWith('_delete')) return t('ads.campaigns.objectStatus.deleted');
+      if (lower.endsWith('_not_start')) return t('ads.campaigns.objectStatus.paused');
+      if (lower.endsWith('_budget_exceed') || lower.endsWith('_balance_exceed')) return t('ads.campaigns.objectStatus.limited');
       return status;
   }
 }
 
-// The reason a review gave, a short code the sync stored (never the platform's sentence): the codes Ludy words, `issue_<n>` (the platform's own issue code) and
-// `feedback_<reason>` (the platform's reason key, with its underscores as spaces) as text, and any other code as it is.
+// The reason a review gave, a short code the sync stored (never the platform's own sentence): the codes Ludy words, `issue_<n>` (the platform's own issue code),
+// `feedback_<reason>`, and `x_<reason>` as text, and any other code as it is.
 export function reviewReasonText(reason: string, t: Translate): string {
   switch (reason) {
     case 'in_review':
@@ -562,10 +663,20 @@ export function reviewReasonText(reason: string, t: Translate): string {
       return t('ads.campaigns.objectReason.in_process');
     case 'deleted_at_platform':
       return t('ads.campaigns.objectReason.deleted_at_platform');
+    case 'disapproved':
+      return t('ads.campaigns.objectReason.disapproved');
+    case 'area_of_interest_only':
+      return t('ads.campaigns.objectReason.area_of_interest_only');
+    case 'not_servable':
+      return t('ads.campaigns.objectReason.not_servable');
+    case 'campaign_paused':
+      return t('ads.campaigns.objectReason.campaign_paused');
+    case 'ad_group_paused':
+      return t('ads.campaigns.objectReason.ad_group_paused');
   }
   const issue = /^issue_(\d{1,12})$/.exec(reason);
   if (issue) return t('ads.campaigns.objectReason.issue', { code: issue[1] ?? '' });
-  const feedback = /^feedback_([a-z0-9_]{1,51})$/.exec(reason);
+  const feedback = /^(?:feedback|x)_([a-z0-9_]{1,51})$/.exec(reason);
   if (feedback) return t('ads.campaigns.objectReason.feedback', { reason: (feedback[1] ?? '').replace(/_/g, ' ') });
   return reason;
 }
@@ -584,18 +695,28 @@ export function launchObjectStatusText(obj: AdsLaunchObjectView, launch: AdsLaun
 // The colour of that status: green when it delivers, red when the platform refused it or found a problem, amber while a review is open, plain otherwise.
 export function launchObjectStatusVariant(obj: AdsLaunchObjectView, launch: AdsLaunchView): 'success' | 'warning' | 'destructive' | 'outline' {
   if (obj.effectiveStatus !== null) {
-    switch (obj.effectiveStatus.toLowerCase()) {
+    const lower = obj.effectiveStatus.toLowerCase();
+    switch (lower) {
       case 'active':
+      case 'enabled':
+      case 'enable':
+      case 'eligible':
         return launch.state === 'live' ? 'success' : 'outline';
       case 'disapproved':
       case 'with_issues':
+      case 'not_eligible':
+      case 'misconfigured':
         return 'destructive';
+      case 'limited':
+      case 'pending':
       case 'pending_review':
       case 'in_process':
       case 'preapproved':
       case 'pending_billing_info':
         return 'warning';
       default:
+        if (lower.endsWith('_delivery_ok') || lower.endsWith('_enable')) return launch.state === 'live' ? 'success' : 'outline';
+        if (lower.endsWith('_balance_exceed') || lower.endsWith('_budget_exceed')) return 'warning';
         return 'outline';
     }
   }

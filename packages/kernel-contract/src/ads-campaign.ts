@@ -34,6 +34,220 @@ export const ADS_PLAN_LIMITS = {
   daysMax: 90,
 } as const;
 
+export const AD_WRITABLE_PLATFORMS = ['sandbox_ads', 'meta_ads', 'google_ads', 'tiktok_ads', 'x_ads'] as const;
+export type AdWritablePlatformId = (typeof AD_WRITABLE_PLATFORMS)[number];
+
+const WRITE_TO_READ_PLATFORM: Readonly<Record<string, AdWritablePlatformId>> = {
+  sandbox_ads: 'sandbox_ads',
+  sandboxwrite_ads: 'sandbox_ads',
+  meta_ads: 'meta_ads',
+  metawrite_ads: 'meta_ads',
+  google_ads: 'google_ads',
+  googlewrite_ads: 'google_ads',
+  tiktok_ads: 'tiktok_ads',
+  tiktokwrite_ads: 'tiktok_ads',
+  x_ads: 'x_ads',
+  xwrite_ads: 'x_ads',
+};
+
+export const X_TCO_URL_LENGTH = 23;
+// Two newline separators (between primaryText, headline, linkUrl) plus X's fixed 23-char t.co URL wrapper.
+export const X_TWEET_LINK_RESERVE = X_TCO_URL_LENGTH + 2;
+export const X_TWEET_MAX_LENGTH = 280;
+export const X_AGE_BUCKET_FLOORS = [18, 21, 25, 35, 50] as const;
+export const MAX_INT64_MICROS_STR = '9223372036854775807';
+
+const META_AND_GOOGLE_CURRENCIES = ['VND', 'JPY', 'KRW', 'USD', 'EUR', 'GBP', 'AUD', 'CAD', 'SGD', 'THB'] as const;
+const TIKTOK_CURRENCIES = ['VND', 'JPY', 'KRW', 'IDR', 'USD', 'EUR', 'GBP', 'AUD', 'CAD', 'SGD', 'THB', 'MYR', 'PHP', 'HKD', 'TWD'] as const;
+const ZERO_DECIMAL_DEFAULT_CURRENCIES = ['VND', 'JPY', 'KRW'] as const;
+const TIKTOK_ZERO_DECIMAL_CURRENCIES = ['VND', 'JPY', 'KRW', 'IDR'] as const;
+const X_ZERO_DECIMAL_CURRENCIES = ['VND', 'JPY', 'KRW', 'BIF', 'CLP', 'DJF', 'GNF', 'ISK', 'KMF', 'PYG', 'RWF', 'UGX', 'VUV', 'XAF', 'XOF', 'XPF'] as const;
+const NON_META_CALLS_TO_ACTION = ['learn_more', 'shop_now', 'sign_up', 'contact_us', 'no_button'] as const satisfies readonly AdsCallToAction[];
+const TIKTOK_CALLS_TO_ACTION = ['learn_more', 'shop_now', 'sign_up', 'contact_us'] as const satisfies readonly AdsCallToAction[];
+
+export interface AdPlatformCampaignRules {
+  readonly platform: AdWritablePlatformId;
+  readonly requiresFacebookPage: boolean;
+  readonly requiresLinkUrlAlways: boolean;
+  readonly supportsMedia: boolean;
+  readonly supportsCallToAction: boolean;
+  readonly requiresXAgeBucket: boolean;
+  readonly microsMaxInt64: boolean;
+  readonly objectives: readonly AdsObjective[];
+  readonly defaultObjective: AdsObjective;
+  readonly callsToAction: readonly AdsCallToAction[];
+  readonly headlineSoft: number | null;
+  readonly headlineHardMax: number | null;
+  readonly primaryTextSoft: number | null;
+  readonly primaryTextHardMax: number | null;
+  readonly combinedTweetMax: number | null;
+  readonly currencies: readonly string[] | null;
+  readonly zeroDecimalCurrencies: readonly string[];
+}
+
+export const AD_PLATFORM_CAMPAIGN_RULES: Readonly<Record<AdWritablePlatformId, AdPlatformCampaignRules>> = {
+  sandbox_ads: {
+    platform: 'sandbox_ads',
+    requiresFacebookPage: true,
+    requiresLinkUrlAlways: false,
+    supportsMedia: true,
+    supportsCallToAction: true,
+    requiresXAgeBucket: false,
+    microsMaxInt64: false,
+    objectives: ['traffic', 'engagement', 'messenger'],
+    defaultObjective: 'traffic',
+    callsToAction: ADS_CALLS_TO_ACTION,
+    headlineSoft: ADS_PLAN_LIMITS.headlineSoft,
+    headlineHardMax: null,
+    primaryTextSoft: ADS_PLAN_LIMITS.primaryTextSoft,
+    primaryTextHardMax: null,
+    combinedTweetMax: null,
+    currencies: null,
+    zeroDecimalCurrencies: ZERO_DECIMAL_DEFAULT_CURRENCIES,
+  },
+  meta_ads: {
+    platform: 'meta_ads',
+    requiresFacebookPage: true,
+    requiresLinkUrlAlways: false,
+    supportsMedia: true,
+    supportsCallToAction: true,
+    requiresXAgeBucket: false,
+    microsMaxInt64: false,
+    objectives: ['traffic', 'engagement', 'messenger'],
+    defaultObjective: 'traffic',
+    callsToAction: ADS_CALLS_TO_ACTION,
+    headlineSoft: ADS_PLAN_LIMITS.headlineSoft,
+    headlineHardMax: null,
+    primaryTextSoft: ADS_PLAN_LIMITS.primaryTextSoft,
+    primaryTextHardMax: null,
+    combinedTweetMax: null,
+    currencies: META_AND_GOOGLE_CURRENCIES,
+    zeroDecimalCurrencies: ZERO_DECIMAL_DEFAULT_CURRENCIES,
+  },
+  google_ads: {
+    platform: 'google_ads',
+    requiresFacebookPage: false,
+    requiresLinkUrlAlways: true,
+    supportsMedia: false,
+    supportsCallToAction: false,
+    requiresXAgeBucket: false,
+    microsMaxInt64: true,
+    objectives: ['traffic'],
+    defaultObjective: 'traffic',
+    callsToAction: NON_META_CALLS_TO_ACTION,
+    headlineSoft: 30,
+    headlineHardMax: null,
+    primaryTextSoft: 90,
+    primaryTextHardMax: null,
+    combinedTweetMax: null,
+    currencies: META_AND_GOOGLE_CURRENCIES,
+    zeroDecimalCurrencies: ZERO_DECIMAL_DEFAULT_CURRENCIES,
+  },
+  tiktok_ads: {
+    platform: 'tiktok_ads',
+    requiresFacebookPage: false,
+    requiresLinkUrlAlways: true,
+    supportsMedia: true,
+    supportsCallToAction: true,
+    requiresXAgeBucket: false,
+    microsMaxInt64: false,
+    objectives: ['traffic'],
+    defaultObjective: 'traffic',
+    callsToAction: TIKTOK_CALLS_TO_ACTION,
+    headlineSoft: null,
+    headlineHardMax: 100,
+    primaryTextSoft: null,
+    primaryTextHardMax: 100,
+    combinedTweetMax: null,
+    currencies: TIKTOK_CURRENCIES,
+    zeroDecimalCurrencies: TIKTOK_ZERO_DECIMAL_CURRENCIES,
+  },
+  x_ads: {
+    platform: 'x_ads',
+    requiresFacebookPage: false,
+    requiresLinkUrlAlways: true,
+    supportsMedia: false,
+    supportsCallToAction: false,
+    requiresXAgeBucket: true,
+    microsMaxInt64: true,
+    objectives: ['traffic', 'engagement'],
+    defaultObjective: 'traffic',
+    callsToAction: NON_META_CALLS_TO_ACTION,
+    headlineSoft: null,
+    headlineHardMax: null,
+    primaryTextSoft: null,
+    primaryTextHardMax: null,
+    combinedTweetMax: X_TWEET_MAX_LENGTH,
+    currencies: null,
+    zeroDecimalCurrencies: X_ZERO_DECIMAL_CURRENCIES,
+  },
+};
+
+export function normalizeAdCampaignProvider(provider?: string | null): AdWritablePlatformId {
+  if (provider && Object.hasOwn(WRITE_TO_READ_PLATFORM, provider)) {
+    return WRITE_TO_READ_PLATFORM[provider] as AdWritablePlatformId;
+  }
+  return 'sandbox_ads';
+}
+
+export function adProviderCampaignRules(provider?: string | null): AdPlatformCampaignRules {
+  return AD_PLATFORM_CAMPAIGN_RULES[normalizeAdCampaignProvider(provider)];
+}
+
+export function adProviderRequiresFacebookPage(provider?: string | null): boolean {
+  return adProviderCampaignRules(provider).requiresFacebookPage;
+}
+
+export function adProviderObjectives(provider?: string | null): readonly AdsObjective[] {
+  return adProviderCampaignRules(provider).objectives;
+}
+
+export function adProviderCallsToAction(provider?: string | null): readonly AdsCallToAction[] {
+  return adProviderCampaignRules(provider).callsToAction;
+}
+
+export function adProviderDefaultObjective(provider?: string | null): AdsObjective {
+  return adProviderCampaignRules(provider).defaultObjective;
+}
+
+export function isSafeAdsHttpsUrl(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (trimmed === '' || trimmed.length > 2000) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' && parsed.hostname !== '' && parsed.username === '' && parsed.password === '';
+  } catch {
+    return false;
+  }
+}
+
+export function hasValidXAgeBucket(ageMin: number, ageMax: number): boolean {
+  return (
+    Number.isInteger(ageMin) &&
+    Number.isInteger(ageMax) &&
+    ageMin >= ADS_PLAN_LIMITS.ageLowest &&
+    ageMin <= ADS_PLAN_LIMITS.ageHighest &&
+    ageMax <= ADS_PLAN_LIMITS.ageHighest &&
+    ageMin <= ageMax &&
+    X_AGE_BUCKET_FLOORS.some((floor) => floor >= ageMin && floor <= ageMax)
+  );
+}
+
+export function xTweetLength(headline: string, primaryText: string): number {
+  return [...primaryText.trim()].length + [...headline.trim()].length + X_TWEET_LINK_RESERVE;
+}
+
+export function adProviderBudgetDecimals(currency: string, provider?: string | null, fallbackDecimals?: (code: string) => number): number {
+  const rules = adProviderCampaignRules(provider);
+  if (rules.zeroDecimalCurrencies.includes(currency)) return 0;
+  if (fallbackDecimals) return Math.min(fallbackDecimals(currency), 2);
+  try {
+    return Math.min(new Intl.NumberFormat('en', { style: 'currency', currency }).resolvedOptions().maximumFractionDigits ?? 2, 2);
+  } catch {
+    return 2;
+  }
+}
+
 // A budget as a person types it: above zero, at most two decimals (the units the Ads screen shows).
 export const zAdsBudget = z.string().regex(/^(?!0+(\.0+)?$)\d{1,13}(\.\d{1,2})?$/, 'a decimal above zero, at most 13 digits before the point');
 const zCurrency = z.string().regex(/^[A-Z]{3}$/);
@@ -303,6 +517,7 @@ export type AdsCampaignRequestAsked = z.infer<typeof zAdsCampaignRequestAsked>;
 export const zAdsCampaignDraftSource = z.strictObject({
   requestId: zId,
   adAccountId: zId,
+  provider: z.string().optional(),
   objective: z.enum(ADS_OBJECTIVES),
   brief: z.string(),
   sourcePostId: zId.nullable(),

@@ -10,12 +10,13 @@ import { Dialog, DialogClose, DialogContent, DialogDescription, DialogHeader, Di
 import { Input } from '@ludy/ui/components/input';
 import { errorMessage, orpc } from '../lib/api.ts';
 import { cutAt, startFromPost, type PostStart } from '../lib/ads-campaigns.ts';
+import { TOUCH_BUTTON } from '../lib/touch.ts';
 import { Empty, ErrorText, RowsSkeleton } from './ui.tsx';
 
 // How many posts the list shows at a time: the newest changed first, narrowed by a search.
 const POST_LIMIT = 20;
 
-function PostList({ onPick }: { onPick: (start: PostStart) => void }) {
+function PostList({ onPick, provider }: { onPick: (start: PostStart) => void; provider?: string | null }) {
   const t = useTranslations('ads');
   const [term, setTerm] = useState('');
   const [search, setSearch] = useState('');
@@ -48,7 +49,7 @@ function PostList({ onPick }: { onPick: (start: PostStart) => void }) {
                   <p className="truncate text-sm font-medium text-foreground">{cutAt(label, 80)}</p>
                   {post.body.trim() !== '' && <p className="line-clamp-2 text-xs text-muted-foreground">{cutAt(post.body, 160)}</p>}
                 </div>
-                <DialogClose render={<Button type="button" size="sm" variant="outline" />} onClick={() => onPick(startFromPost(post))}>
+                <DialogClose render={<Button type="button" size="sm" variant="outline" className={TOUCH_BUTTON} />} onClick={() => onPick(startFromPost(post, provider))}>
                   {t('campaigns.postPick')}
                 </DialogClose>
               </li>
@@ -60,18 +61,18 @@ function PostList({ onPick }: { onPick: (start: PostStart) => void }) {
   );
 }
 
-export function PostPicker({ onPick }: { onPick: (start: PostStart) => void }) {
+export function PostPicker({ onPick, provider }: { onPick: (start: PostStart) => void; provider?: string | null }) {
   const t = useTranslations('ads');
   const common = useTranslations('common');
   return (
     <Dialog>
-      <DialogTrigger render={<Button type="button" variant="outline" size="lg" />}>{t('campaigns.startFromPost')}</DialogTrigger>
+      <DialogTrigger render={<Button type="button" variant="outline" size="lg" className={TOUCH_BUTTON} />}>{t('campaigns.startFromPost')}</DialogTrigger>
       <DialogContent closeLabel={common('close')}>
         <DialogHeader>
           <DialogTitle>{t('campaigns.postPickerTitle')}</DialogTitle>
           <DialogDescription>{t('campaigns.postPickerHint')}</DialogDescription>
         </DialogHeader>
-        <PostList onPick={onPick} />
+        <PostList onPick={onPick} provider={provider} />
       </DialogContent>
     </Dialog>
   );

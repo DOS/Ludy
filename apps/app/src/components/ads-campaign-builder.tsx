@@ -10,10 +10,9 @@ import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } fr
 import { flushSync } from 'react-dom';
 import { useTranslations } from 'use-intl';
 import {
-  ADS_CALLS_TO_ACTION,
   ADS_GENDERS,
-  ADS_OBJECTIVES,
   ADS_PLAN_LIMITS,
+  adProviderCampaignRules,
   type AdAccountView,
   type AdsCampaignDraftView,
   type AdsCampaignPlanDraft,
@@ -28,11 +27,13 @@ import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Textarea } from '@ludy/ui/components/textarea';
+import { cn } from '@ludy/ui/lib/utils';
 import { useFormat } from '../i18n/provider.tsx';
 import type { Translate } from '../i18n/runtime.ts';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
-import { keyFor, type KeyHolder } from '../lib/ads.ts';
+import { adProviderName, isSandboxProvider, keyFor, type KeyHolder } from '../lib/ads.ts';
 import { tidyMoneyInput } from '../lib/money-input.ts';
+import { TOUCH_BUTTON } from '../lib/touch.ts';
 import {
   badLocationIndex,
   blankVariant,
@@ -55,9 +56,11 @@ import {
   planToForm,
   problemText,
   statesReadNote,
+  variantCounters,
   type AdsGender,
   type AiField,
   type CampaignForm,
+  type TextCounterSpec,
   budgetTextOf,
 } from '../lib/ads-campaigns.ts';
 import { toast } from '../lib/toast.ts';
@@ -105,6 +108,9 @@ function Labelled({ text, ai }: { text: string; ai: boolean }) {
   );
 }
 
+const counterClass = (counter: TextCounterSpec): string | undefined =>
+  counter.over ? (counter.hard ? 'font-medium text-destructive' : 'text-warning') : undefined;
+
 export function CampaignBuilder({
   slug,
   account,
@@ -131,7 +137,8 @@ export function CampaignBuilder({
   const root = useTranslations();
   const f = useFormat();
   const headingId = useId();
-  const [form, setForm] = useState<CampaignForm>(() => (draft ? planToForm(draft.plan) : (seed ?? emptyForm())));
+  const rules = adProviderCampaignRules(account.provider);
+  const [form, setForm] = useState<CampaignForm>(() => (draft ? planToForm(draft.plan) : (seed ?? emptyForm(undefined, account.provider))));
   const [loaded, setLoaded] = useState<Loaded | null>(() => (draft ? loadedOf(draft) : null));
   const [attempted, setAttempted] = useState(false);
   const saveAttempt = useRef<KeyHolder | null>(null);
@@ -146,16 +153,16 @@ export function CampaignBuilder({
   // The draft moved on since the form was loaded (someone saved it, or this save was read back): a form with no edits of its own follows it at once,
   // a form with edits keeps them and says so.
   const moved = draft !== null && loaded !== null && draft.revision !== loaded.revision;
-  const dirty = loaded === null || isDirty(form, loaded.plan);
+  const dirty = loaded === null || isDirty(form, loaded.plan, account.provider);
   useEffect(() => {
-    if (draft && loaded && draft.revision !== loaded.revision && !isDirty(form, loaded.plan)) {
+    if (draft && loaded && draft.revision !== loaded.revision && !isDirty(form, loaded.plan, account.provider)) {
       setForm(planToForm(draft.plan));
       setLoaded(loadedOf(draft));
     }
-  }, [draft, loaded, form]);
-  const drafted: readonly AiField[] = loaded ? draftedFields(form, loaded) : [];
+  }, [draft, loaded, form, account.provider]);
+  const drafted: readonly AiField[] = loaded ? draftedFields(form, loaded, account.provider) : [];
   const ai = (field: AiField) => drafted.includes(field);
-  const problems = attempted ? formProblems(form) : {};
+  const problems = attempted ? formProblems(form, account.provider) : {};
   const badLocation = problems.locations ? badLocationIndex(form) : -1;
   const spend = maxSpendOf(form);
 
@@ -198,12 +205,12 @@ export function CampaignBuilder({
     const target = event.currentTarget;
     flushSync(() => setAttempted(true));
     // A field marked invalid (a format problem of this form, or a half-typed date) holds the save back and takes the focus.
-    if (Object.keys(formProblems(form)).length > 0 || target.querySelector('[aria-invalid="true"]')) {
+    if (Object.keys(formProblems(form, account.provider)).length > 0 || target.querySelector('[aria-invalid="true"]')) {
       focusFirstInvalid(target);
       return;
     }
     // An edit names the draft's own account, never the one the screen happens to show.
-    const input = { ...(draft && loaded ? { draftId: draft.id, expectedRevision: loaded.revision } : {}), adAccountId: draft?.adAccountId ?? account.id, plan: formToPlan(form) };
+    const input = { ...(draft && loaded ? { draftId: draft.id, expectedRevision: loaded.revision } : {}), adAccountId: draft?.adAccountId ?? account.id, plan: formToPlan(form, account.provider) };
     // A retry of the same form after a lost answer is the same request; a changed form is another.
     saveAttempt.current = keyFor(saveAttempt.current, JSON.stringify(input));
     save.mutate({ ...input, idempotencyKey: saveAttempt.current.key });
@@ -219,15 +226,26 @@ export function CampaignBuilder({
   const errors = checked ? draft.issues.filter((i) => i.severity === 'error') : [];
   const warnings = checked ? draft.issues.filter((i) => i.severity === 'warning') : [];
   // What the checked draft says about its Page, under the Page field itself (the full list of findings is below the form).
-  const pageIssue = errors.find((i) => i.field === 'pageConnectionId');
+  const pageIssue = rules.requiresFacebookPage ? errors.find((i) => i.field === 'pageConnectionId') : undefined;
   const pageError = pageIssue ? (pageIssue.code === 'page_not_found' ? t('campaigns.pageNotFound') : t('campaigns.pageNeeded')) : undefined;
   const canSubmit = canManage && checked && !frozen && errors.length === 0 && currency !== null;
   const objectiveChanged = (next: AdsObjective) =>
     set({
       objective: next,
       // A text still on the button its objective starts with follows the new objective.
-      variants: form.variants.map((v) => (v.callToAction === defaultCallToAction(form.objective) ? { ...v, callToAction: defaultCallToAction(next) } : v)),
+      variants: form.variants.map((v) =>
+        v.callToAction === defaultCallToAction(form.objective, account.provider) ? { ...v, callToAction: defaultCallToAction(next, account.provider) } : v,
+      ),
     });
+  const objectiveChoices = rules.objectives.includes(form.objective) ? rules.objectives : [...rules.objectives, form.objective];
+  const objectiveHint =
+    rules.platform === 'google_ads'
+      ? t('campaigns.objectiveHintGoogle')
+      : rules.platform === 'tiktok_ads'
+        ? t('campaigns.objectiveHintTikTok')
+        : rules.platform === 'x_ads'
+          ? t('campaigns.objectiveHintX')
+          : t('campaigns.objectiveHint');
   const setVariant = (index: number, patch: Partial<CampaignForm['variants'][number]>) => set({ variants: form.variants.map((v, i) => (i === index ? { ...v, ...patch } : v)) });
   const setLocation = (index: number, patch: Partial<CampaignForm['locations'][number]>) => set({ locations: form.locations.map((l, i) => (i === index ? { ...l, ...patch } : l)) });
 
@@ -245,6 +263,11 @@ export function CampaignBuilder({
           <h2 id={headingId} className={H2}>
             {draft ? t('campaigns.builderTitle') : t('campaigns.builderNew')}
           </h2>
+          {!isSandboxProvider(account.provider) && (
+            <Badge variant="outline" data-testid="campaign-platform-badge">
+              {adProviderName(account.provider)}
+            </Badge>
+          )}
           {draft && <Badge variant={approved ? 'success' : 'outline'}>{approved ? t('campaigns.status.approved') : t('campaigns.status.draft')}</Badge>}
           {draft?.origin === 'ai' && <Badge variant="proposal">{t('campaigns.drafted')}</Badge>}
         </div>
@@ -265,7 +288,7 @@ export function CampaignBuilder({
           <Button
             type="button"
             variant="outline"
-            className="mt-2"
+            className={cn('mt-2', TOUCH_BUTTON)}
             onClick={() => {
               setForm(planToForm(draft.plan));
               setLoaded(loadedOf(draft));
@@ -283,10 +306,10 @@ export function CampaignBuilder({
             <Field label={<Labelled text={t('campaigns.name')} ai={ai('name')} />} error={problems.name ? problemText(problems.name, root) : undefined} className="min-w-64 flex-1">
               {(control) => <Input {...control} maxLength={ADS_PLAN_LIMITS.nameMax} value={form.name} onChange={(e) => set({ name: e.target.value })} />}
             </Field>
-            <Field label={t('campaigns.objectiveLabel')} hint={t('campaigns.objectiveHint')} className="w-60">
+            <Field label={t('campaigns.objectiveLabel')} hint={objectiveHint} className="w-60">
               {(control) => (
                 <NativeSelect {...control} className="w-full" value={form.objective} onChange={(e) => objectiveChanged(e.target.value as AdsObjective)}>
-                  {ADS_OBJECTIVES.map((o) => (
+                  {objectiveChoices.map((o) => (
                     <NativeSelectOption key={o} value={o}>
                       {objectiveText(o, root)}
                     </NativeSelectOption>
@@ -338,14 +361,14 @@ export function CampaignBuilder({
                     {(control) => <Input {...control} maxLength={100} aria-label={t('campaigns.region')} value={location.region} onChange={(e) => setLocation(index, { region: e.target.value })} />}
                   </Field>
                   {form.locations.length > 1 && (
-                    <Button type="button" variant="ghost" size="lg" className={index === 0 ? 'mt-5' : ''} onClick={() => set({ locations: form.locations.filter((_, i) => i !== index) })}>
+                    <Button type="button" variant="ghost" size="lg" className={cn(index === 0 ? 'mt-5' : undefined, TOUCH_BUTTON)} onClick={() => set({ locations: form.locations.filter((_, i) => i !== index) })}>
                       {t('campaigns.removeLocation')}
                     </Button>
                   )}
                 </div>
               ))}
               {form.locations.length < ADS_PLAN_LIMITS.locationsMax && (
-                <Button type="button" variant="outline" onClick={() => set({ locations: [...form.locations, { country: '', region: '' }] })}>
+                <Button type="button" variant="outline" className={TOUCH_BUTTON} onClick={() => set({ locations: [...form.locations, { country: '', region: '' }] })}>
                   {t('campaigns.addLocation')}
                 </Button>
               )}
@@ -371,34 +394,45 @@ export function CampaignBuilder({
                 )}
               </Field>
             </div>
+            {rules.requiresXAgeBucket && (
+              <p className="text-xs text-muted-foreground" data-testid="campaign-age-hint-x">
+                {t('campaigns.ageHintX')}
+              </p>
+            )}
             <Field label={t('campaigns.interests')} hint={t('campaigns.interestsHint')} error={problems.interests ? problemText(problems.interests, root) : undefined} className="max-w-xl">
               {(control) => <Input {...control} value={form.interests} onChange={(e) => set({ interests: e.target.value })} />}
             </Field>
           </div>,
         )}
 
-        {/* Every ad runs as a Facebook Page, whatever the objective: the launch stops a plan with none, so it is asked for here and judged with the plan. */}
-        {section(
-          t('campaigns.sectionPage'),
-          <Field label={t('campaigns.page')} hint={t('campaigns.pageHint')} error={pageError} className="max-w-sm">
-            {(control) => (
-              <NativeSelect {...control} className="w-full" value={form.pageConnectionId} onChange={(e) => set({ pageConnectionId: e.target.value })}>
-                <NativeSelectOption value="">{pages.length === 0 ? t('campaigns.pageNone') : t('campaigns.pageChoose')}</NativeSelectOption>
-                {pages.map((p) => (
-                  <NativeSelectOption key={p.id} value={p.id}>
-                    {p.name}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
-            )}
-          </Field>,
-        )}
+        {/* Meta and sandbox ads run as a Facebook Page; Google Ads, TikTok Ads and X Ads launch directly to linkUrl without a Page. */}
+        {rules.requiresFacebookPage &&
+          section(
+            t('campaigns.sectionPage'),
+            <Field label={t('campaigns.page')} hint={t('campaigns.pageHint')} error={pageError} className="max-w-sm">
+              {(control) => (
+                <NativeSelect {...control} className="w-full" value={form.pageConnectionId} onChange={(e) => set({ pageConnectionId: e.target.value })}>
+                  <NativeSelectOption value="">{pages.length === 0 ? t('campaigns.pageNone') : t('campaigns.pageChoose')}</NativeSelectOption>
+                  {pages.map((p) => (
+                    <NativeSelectOption key={p.id} value={p.id}>
+                      {p.name}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              )}
+            </Field>,
+          )}
 
-        {form.objective !== 'messenger' &&
+        {(rules.requiresLinkUrlAlways || form.objective !== 'messenger') &&
           section(
             t('campaigns.sectionLink'),
             // Not a url field: the browser's own check would refuse a link with its own words, and this form words its problems itself.
-            <Field label={<Labelled text={t('campaigns.link')} ai={ai('linkUrl')} />} error={problems.linkUrl ? problemText(problems.linkUrl, root) : undefined} className="max-w-xl">
+            <Field
+              label={<Labelled text={t('campaigns.link')} ai={ai('linkUrl')} />}
+              hint={rules.requiresLinkUrlAlways ? t('campaigns.linkHintRequired') : undefined}
+              error={problems.linkUrl ? problemText(problems.linkUrl, root) : undefined}
+              className="max-w-xl"
+            >
               {(control) => <Input {...control} type="text" inputMode="url" autoComplete="off" placeholder="https://" maxLength={2000} value={form.linkUrl} onChange={(e) => set({ linkUrl: e.target.value })} />}
             </Field>,
           )}
@@ -410,38 +444,67 @@ export function CampaignBuilder({
             {form.variants.map((variant, index) => {
               // A text with only one of its two parts: the empty part is the one that is marked.
               const half = attempted && (variant.headline.trim() === '') !== (variant.primaryText.trim() === '');
+              const counters = variantCounters(variant, account.provider);
+              const ctaChoices = rules.callsToAction.includes(variant.callToAction) ? rules.callsToAction : [...rules.callsToAction, variant.callToAction];
               return (
                 <Card key={index} className="block space-y-3 p-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <p className="text-sm font-medium text-foreground">{t('campaigns.variant', { number: String(index + 1) })}</p>
                     {form.variants.length > 1 && (
-                      <Button type="button" variant="ghost" onClick={() => set({ variants: form.variants.filter((_, i) => i !== index) })}>
+                      <Button type="button" variant="ghost" className={TOUCH_BUTTON} onClick={() => set({ variants: form.variants.filter((_, i) => i !== index) })}>
                         {t('campaigns.removeVariant')}
                       </Button>
                     )}
                   </div>
-                  <Field label={t('campaigns.headline')} error={half && variant.headline.trim() === '' ? problemText('variantIncomplete', root) : undefined}>
+                  <Field
+                    label={t('campaigns.headline')}
+                    hint={
+                      <span className={counterClass(counters.headline)} data-testid={`variant-${index}-headline-count`}>
+                        {t('campaigns.textCount', { count: String(counters.headline.count), max: String(counters.headline.max) })}
+                      </span>
+                    }
+                    error={half && variant.headline.trim() === '' ? problemText('variantIncomplete', root) : undefined}
+                  >
                     {(control) => <Input {...control} maxLength={ADS_PLAN_LIMITS.headlineMax} value={variant.headline} onChange={(e) => setVariant(index, { headline: e.target.value })} />}
                   </Field>
-                  <Field label={t('campaigns.primaryText')} error={half && variant.primaryText.trim() === '' ? problemText('variantIncomplete', root) : undefined}>
+                  <Field
+                    label={t('campaigns.primaryText')}
+                    hint={
+                      <span className={counterClass(counters.primaryText)} data-testid={`variant-${index}-primary-count`}>
+                        {t('campaigns.textCount', { count: String(counters.primaryText.count), max: String(counters.primaryText.max) })}
+                      </span>
+                    }
+                    error={half && variant.primaryText.trim() === '' ? problemText('variantIncomplete', root) : undefined}
+                  >
                     {(control) => <Textarea {...control} rows={3} maxLength={ADS_PLAN_LIMITS.primaryTextMax} value={variant.primaryText} onChange={(e) => setVariant(index, { primaryText: e.target.value })} />}
                   </Field>
-                  <Field label={t('campaigns.callToAction')} className="w-56">
-                    {(control) => (
-                      <NativeSelect {...control} className="w-full" value={variant.callToAction} onChange={(e) => setVariant(index, { callToAction: e.target.value as typeof variant.callToAction })}>
-                        {ADS_CALLS_TO_ACTION.map((c) => (
-                          <NativeSelectOption key={c} value={c}>
-                            {callToActionText(c, root)}
-                          </NativeSelectOption>
-                        ))}
-                      </NativeSelect>
-                    )}
-                  </Field>
+                  {counters.combined !== null && (
+                    <p className={cn('text-xs', counterClass(counters.combined) ?? 'text-muted-foreground')} data-testid={`variant-${index}-combined-count`}>
+                      {t('campaigns.xPostCount', { count: String(counters.combined.count), max: String(counters.combined.max) })}
+                    </p>
+                  )}
+                  {rules.supportsCallToAction ? (
+                    <Field label={t('campaigns.callToAction')} className="w-56">
+                      {(control) => (
+                        <NativeSelect {...control} className="w-full" value={variant.callToAction} onChange={(e) => setVariant(index, { callToAction: e.target.value as typeof variant.callToAction })}>
+                          {ctaChoices.map((c) => (
+                            <NativeSelectOption key={c} value={c}>
+                              {callToActionText(c, root)}
+                            </NativeSelectOption>
+                          ))}
+                        </NativeSelect>
+                      )}
+                    </Field>
+                  ) : (
+                    <p className="text-xs text-muted-foreground" data-testid={`variant-${index}-cta-unused`}>
+                      {t('campaigns.callToActionUnused')}
+                    </p>
+                  )}
                 </Card>
               );
             })}
             {form.variants.length < ADS_PLAN_LIMITS.variantsMax && (
-              <Button type="button" variant="outline" onClick={() => set({ variants: [...form.variants, blankVariant(form.objective)] })}>
+              <Button type="button" variant="outline" className={TOUCH_BUTTON} onClick={() => set({ variants: [...form.variants, blankVariant(form.objective, account.provider)] })}>
                 {t('campaigns.addVariant')}
               </Button>
             )}
@@ -489,17 +552,17 @@ export function CampaignBuilder({
       {!frozen && (
         <div className="space-y-2">
           <div className="flex flex-wrap items-center gap-2">
-            <Button loading={save.isPending} type="submit" size="lg">
+            <Button loading={save.isPending} type="submit" size="lg" className={TOUCH_BUTTON}>
               {t('campaigns.save')}
             </Button>
             {canManage && (
-              <Button type="button" size="lg" variant="outline" loading={submit.isPending} disabled={!canSubmit} onClick={onSubmit}>
+              <Button type="button" size="lg" variant="outline" className={TOUCH_BUTTON} loading={submit.isPending} disabled={!canSubmit} onClick={onSubmit}>
                 {t('campaigns.submit')}
               </Button>
             )}
             {draft && (
               <ConfirmDialog
-                render={<Button loading={discard.isPending} type="button" variant="ghost" size="lg" />}
+                render={<Button loading={discard.isPending} type="button" variant="ghost" size="lg" className={TOUCH_BUTTON} />}
                 destructive
                 title={t('campaigns.discardTitle')}
                 description={t('campaigns.discardBody', { name: draft.plan.name })}
@@ -595,6 +658,7 @@ function LaunchNote({ draft, canManage, slug }: { draft: AdsCampaignDraftView; c
               <Button
                 type="button"
                 variant="outline"
+                className={TOUCH_BUTTON}
                 loading={retry.isPending}
                 data-testid="campaign-retry-launch"
                 onClick={() => {
@@ -606,7 +670,7 @@ function LaunchNote({ draft, canManage, slug }: { draft: AdsCampaignDraftView; c
               </Button>
             )}
             <ConfirmDialog
-              render={<Button loading={stop.isPending} type="button" variant="destructive" />}
+              render={<Button loading={stop.isPending} type="button" variant="destructive" className={TOUCH_BUTTON} />}
               destructive
               title={t('campaigns.launchStopTitle')}
               description={t('campaigns.launchStopBody', { name: draft.plan.name })}
@@ -639,7 +703,7 @@ function LaunchNote({ draft, canManage, slug }: { draft: AdsCampaignDraftView; c
       <p>{t('campaigns.launchQueued', { amount: f.money(launch.amount, launch.currency), from: f.date(launch.startOn), until: f.date(launch.commitUntil ?? launch.endOn) })}</p>
       {canManage && (
         <ConfirmDialog
-          render={<Button loading={cancel.isPending} type="button" variant="outline" className="mt-2" />}
+          render={<Button loading={cancel.isPending} type="button" variant="outline" className={cn('mt-2', TOUCH_BUTTON)} />}
           destructive
           title={t('campaigns.launchCancelTitle')}
           description={t('campaigns.launchCancelBody', { name: draft.plan.name })}
