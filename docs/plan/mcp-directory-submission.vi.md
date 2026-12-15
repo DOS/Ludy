@@ -90,7 +90,7 @@ Sắp xếp theo thứ tự phụ thuộc để mỗi PR nhỏ gọn, tự kiể
 
 3. **Việc 3 (Web / Pháp lý, P1): Cập nhật Chính sách quyền riêng tư + bổ sung trang Điều khoản dịch vụ và Hỗ trợ trên `ludy.vn`.**
    - Cập nhật `apps/web/src/content/privacy-vi.ts` và `privacy-en.ts` (tăng `PRIVACY_VERSION` và `PRIVACY_UPDATED` trong `site.ts`) với một mục riêng về **Ứng dụng AI kết nối ngoài (MCP / OAuth 2.1)**: dữ liệu nào được đọc theo từng phạm vi (`ludy.read` so với quyền ghi tùy chọn), dữ liệu rời khỏi Ludy sang nhà cung cấp AI mà người dùng chọn (như Anthropic hoặc OpenAI) theo điều khoản của bên đó, cách ngắt kết nối ngay trong Cài đặt, giới hạn dòng hằng ngày và nhật ký kiểm toán.
-   - Bổ sung trang song ngữ `/terms` (`LEGAL_PAGES.terms`) và `/support` (`LEGAL_PAGES.support`, dẫn tới `hi@ludy.so`, GitHub issues và hướng dẫn kết nối MCP) trên `apps/web`.
+   - Bổ sung trang song ngữ `/terms` (`LEGAL_PAGES.terms`) và `/support` (`LEGAL_PAGES.support`, dẫn tới `PRIVACY_CONTACT_EMAIL` trong `apps/web/src/content/site.ts`, GitHub issues và hướng dẫn kết nối MCP) trên `apps/web`.
    - Sửa câu chữ phạm vi quyền đã cũ trong `docs/runbooks/mcp-connect-claude-chatgpt.md` (dòng 50 hiện vẫn ghi Ludy chỉ có `ludy.read`) và dùng làm trang tài liệu kết nối công khai.
 
 4. **Việc 4 (Vận hành Platform, P1, cần chủ sở hữu duyệt Production): Runbook bật `OAUTH_SERVER=on` trên Production.**

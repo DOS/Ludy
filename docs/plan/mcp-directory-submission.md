@@ -90,7 +90,7 @@ Ordered by dependency so each slice is small, independently testable, and mergea
 
 3. **Task 3 (Web / Legal, P1): Privacy Policy update + public Terms of Service and Support pages on `ludy.vn`.**
    - Update `apps/web/src/content/privacy-vi.ts` and `privacy-en.ts` (bump `PRIVACY_VERSION` and `PRIVACY_UPDATED` in `site.ts`) with a dedicated section for **Connected AI Apps (MCP / OAuth 2.1)**: what data can be read per scope (`ludy.read` vs optional write scopes), that data leaves Ludy to the user-chosen AI provider (such as Anthropic or OpenAI) under that provider's terms, how to revoke immediately in Settings, daily row limits, and audit logging.
-   - Add bilingual `/terms` (`LEGAL_PAGES.terms`) and `/support` (`LEGAL_PAGES.support`, linking to `hi@ludy.so`, GitHub issues, and MCP connection guide) on `apps/web` so both directories have active public URLs on `ludy.vn`.
+   - Add bilingual `/terms` (`LEGAL_PAGES.terms`) and `/support` (`LEGAL_PAGES.support`, linking to `PRIVACY_CONTACT_EMAIL` in `apps/web/src/content/site.ts`, GitHub issues, and MCP connection guide) on `apps/web` so both directories have active public URLs on `ludy.vn`.
    - Fix stale scope text in `docs/runbooks/mcp-connect-claude-chatgpt.md` (line 50 currently claims only `ludy.read` is offered) and link it as the public MCP connector documentation.
 
 4. **Task 4 (Platform Ops, P1, requires owner Production approval): Production `OAUTH_SERVER=on` enablement runbook.**
