@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Regression coverage for the Ludy eSign public landing page (/esign and /en/esign, #4605, #5109, #5583, #5677, #5731, #6278, #6745, #6870, #6980, #7056, #7093, #7616, #7783, #7848, #7879, #8000, #8051, #8117, #8141, #8191, #8234, #8284, #8325, #8403, #8470, #8499, #8551, #8585, #8633, #8695, #8932):
+// Regression coverage for the Ludy eSign public landing page (/esign and /en/esign, #4605, #5109, #5583, #5677, #5731, #6278, #6745, #6870, #6980, #7056, #7093, #7616, #7783, #7848, #7879, #8000, #8051, #8117, #8141, #8191, #8234, #8284, #8325, #8403, #8470, #8499, #8551, #8585, #8633, #8695, #8932, #8967):
 // enforces visual-first scannability budgets, zero developer jargon on public copy, core business coverage (Zalo, QR, VietQR, CCCD, 9 SME templates, Vy), bilingual group/visual parity, interactive hero wiring, GPU-only CSS keyframes, 4-vendor 9-row comparison, ASCII font-mono tokens, and DESIGN.md rules.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -174,6 +174,8 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
       // Live Wave 25 eSign UX Overhaul (#8932): Calm 4-tier Home Dashboard + eSign sidebar shortcuts (Slice 86, #8762 / PR #8771),
       // full-screen 3-pane Prepare Studio with direct drag-drop onto PDF, Undo/Redo, alignment snapping & page thumbnails (Slice 87, #8763 / PR #8772),
       // and 2-step draft setup wizard & 1-click Self-Sign flow (Slice 88, #8764 / PR #8813).
+      // Wave 26 eSign UX upgrades (#8967): Full-screen 3-pane Template Prepare Studio with role-colored tiles, 1-click Preview & AI-off parity (Slice 89, #8933 / PR #8941),
+      // calm sent-envelope detail overview (visual signer timeline, deadline badge, 1-tap Zalo remind/copy link/extend/download PDF & evidence) & mobile ceremony polish (44 px touch targets, safe-area dock; Slice 90, #8934 / PR #8940).
       const packageMarkers =
         lang === 'vi'
           ? [
@@ -282,7 +284,10 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
               'Không tự thêm ô',
               'Trang chủ 4 tầng gọn & lối tắt thanh bên',
               'Studio 3 cột kéo thả ô lên PDF (Hoàn tác/Làm lại, căn lề & ảnh trang)',
+              'cho cả hồ sơ & mẫu (ô màu theo vai trò, xem thử 1 chạm, đủ khi tắt AI)',
               'Soạn 2 bước & Tự ký 1 chạm',
+              'Chi tiết hồ sơ đã gửi gọn: dòng thời gian người ký, nhãn hạn ký & 1 chạm nhắc Zalo, chép link, gia hạn, tải PDF & gói chứng cứ',
+              'Ký di động mượt: nút chạm 44 px & thanh đáy an toàn',
             ]
           : [
               'Folders',
@@ -390,7 +395,10 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
               'Never auto-adds fields',
               'Calm 4-tier Home & sidebar shortcuts',
               'Full-screen 3-pane Prepare Studio (drag-drop on PDF, Undo/Redo, snapping & page thumbnails)',
+              'for drafts & templates (role-colored tiles, 1-click Preview, AI-off parity)',
               '2-step setup & 1-click Self-Sign',
+              'Calm sent-envelope detail: visual signer timeline, deadline badge & 1-tap Zalo remind, copy link, extend expiry, download PDF & evidence bundle',
+              'Polished mobile ceremony: 44 px touch targets & safe-area dock',
             ];
       for (const marker of packageMarkers) {
         expect(text, `${lang} missing live package marker "${marker}"`).toContain(marker);
