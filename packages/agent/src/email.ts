@@ -166,6 +166,11 @@ const zEmailDraftPayload = z.object({
   subject: z.string().describe('Concise email subject line (max 240 chars), without [QC] prefix'),
   preheader: z.string().describe('Short inbox preview line (max 240 chars, empty string if none)'),
   blocks: z.array(zRawModelBlock).min(1).max(100).describe('Structured email blocks'),
+  utmCampaign: z
+    .string()
+    .nullable()
+    .catch(null)
+    .describe('Clean lowercase ASCII URL-safe utm_campaign slug (e.g. tet-2027-promo, max 80 chars, only a-z, 0-9, -, _)'),
 });
 
 const zEmailRewritePayload = z.object({
@@ -188,6 +193,11 @@ const zEmailSequenceStepPayload = z.object({
 
 const zEmailSequenceDraftPayload = z.object({
   name: z.string().describe('Short descriptive sequence name (max 160 chars)'),
+  utmCampaign: z
+    .string()
+    .nullable()
+    .catch(null)
+    .describe('Clean lowercase ASCII URL-safe utm_campaign slug (e.g. welcome-series, max 80 chars, only a-z, 0-9, -, _)'),
   steps: z.array(zEmailSequenceStepPayload).min(1).max(3).describe('3-step drip sequence (Day 0, +3 days, +7 days)'),
 });
 
@@ -197,9 +207,13 @@ const zEmailSignupFormCopyPayload = z.object({
   buttonLabel: z.string().describe('Short, action-oriented submit button label (max 80 chars)'),
 });
 
-export type EmailDraftModelPayload = z.infer<typeof zEmailDraftPayload>;
+export type EmailDraftModelPayload = Omit<z.infer<typeof zEmailDraftPayload>, 'utmCampaign'> & {
+  utmCampaign?: string | null | undefined;
+};
 export type EmailRewriteModelPayload = z.infer<typeof zEmailRewritePayload>;
-export type EmailSequenceDraftModelPayload = z.infer<typeof zEmailSequenceDraftPayload>;
+export type EmailSequenceDraftModelPayload = Omit<z.infer<typeof zEmailSequenceDraftPayload>, 'utmCampaign'> & {
+  utmCampaign?: string | null | undefined;
+};
 export type EmailSignupFormCopyModelPayload = z.infer<typeof zEmailSignupFormCopyPayload>;
 
 export type EmailDraftGenerator = (args: {
@@ -261,6 +275,7 @@ export interface EmailSequenceDraftStepOutput {
 
 export interface EmailSequenceDraftOutput {
   name: string;
+  utmCampaign: string;
   steps: EmailSequenceDraftStepOutput[];
   tainted: true;
 }
@@ -296,6 +311,7 @@ export interface EmailDraftOutput {
   subject: string;
   preheader: string;
   blocks: EmailWriterBlock[];
+  utmCampaign: string;
   tainted: true;
 }
 
@@ -321,6 +337,28 @@ const MAX_AUDIENCE_CHARS = 1_000;
 const MAX_VOICE_CHARS = 1_200;
 const MAX_INSTRUCTION_CHARS = 500;
 const oneLine = (value: string, max: number): string => value.replace(/\s+/g, ' ').trim().slice(0, max);
+
+function normalizeSuggestedUtmCampaign(raw: string | null | undefined, fallbackText: string, defaultSlug: string): string {
+  const fold = (value: string): string =>
+    value
+      .replaceAll('đ', 'd')
+      .replaceAll('Đ', 'D')
+      .normalize('NFKD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, '-')
+      .replace(/-+/g, '-')
+      .replace(/^[-_]+|[-_]+$/g, '')
+      .slice(0, 80)
+      .replace(/[-_]+$/g, '');
+
+  const candidate = raw ? fold(raw) : '';
+  if (candidate && /^[a-z0-9][a-z0-9._-]*$/.test(candidate)) {
+    return candidate;
+  }
+  const fromFallback = fold(fallbackText);
+  return fromFallback && /^[a-z0-9][a-z0-9._-]*$/.test(fromFallback) ? fromFallback : defaultSlug;
+}
 
 const REWRITE_ACTION_GUIDANCE: Record<EmailWriterRewriteAction, string> = {
   shorten: 'Make the email copy noticeably shorter and tighter while keeping every core fact, link, and merge field.',
@@ -593,7 +631,7 @@ function draftSystemInstructions(request: EmailDraftRequest, allowed: readonly s
   return [
     `You draft marketing email campaigns for a small or medium business${request.orgName?.trim() ? ` (${oneLine(request.orgName, 80)})` : ''}.`,
     `Write in ${LANGUAGE_NAME[request.language]}.`,
-    'Return a concise subject (not all uppercase, without [QC] prefix), a short preheader, and structured blocks using only types: heading, text, button, image, divider, columns, promo, footer.',
+    'Return a concise subject (not all uppercase, without [QC] prefix), a short preheader, a clean lowercase ASCII utmCampaign slug (a-z, 0-9, hyphens only, max 80 chars), and structured blocks using only types: heading, text, button, image, divider, columns, promo, footer.',
     'Include at least one heading or text block with readable copy; never output raw HTML.',
     `Allowed merge fields (use double braces exactly as listed, or none): ${allowed.map((f) => `{{${f}}}`).join(', ')}.`,
     'Use only facts, prices, dates, discounts, and URLs that appear in the brief or audience description. Never invent prices, discounts, phone numbers, URLs, or link shorteners.',
@@ -622,7 +660,7 @@ function sequenceDraftSystemInstructions(request: EmailSequenceDraftRequest, all
   return [
     `You draft a 3-step drip email automation sequence for a small or medium business${request.orgName?.trim() ? ` (${oneLine(request.orgName, 80)})` : ''}.`,
     `Write in ${LANGUAGE_NAME[request.language]}.`,
-    'Return a concise sequence name and exactly 3 ordered steps: Step 1 (delayHours 0, Day 0 Welcome), Step 2 (delayHours 72, +3 days Guide/Value), Step 3 (delayHours 168, +7 days Offer/Next step).',
+    'Return a concise sequence name, a clean lowercase ASCII utmCampaign slug (a-z, 0-9, hyphens only, max 80 chars), and exactly 3 ordered steps: Step 1 (delayHours 0, Day 0 Welcome), Step 2 (delayHours 72, +3 days Guide/Value), Step 3 (delayHours 168, +7 days Offer/Next step).',
     'Each step must have a concise subject (not all uppercase, without [QC] prefix), a short preheader, and structured blocks using only types: heading, text, button, image, divider, columns, promo, footer.',
     'Include at least one heading or text block with readable copy in every step; never output raw HTML.',
     `Allowed merge fields (use double braces exactly as listed, or none): ${allowed.map((f) => `{{${f}}}`).join(', ')}.`,
@@ -785,12 +823,15 @@ export class EmailWriter {
     const safetyErr = checkOutputSafety(subject, preheader, blocksRes.blocks, trusted);
     if (safetyErr) return { kind: 'none', code: safetyErr };
 
+    const utmCampaign = normalizeSuggestedUtmCampaign(output.utmCampaign, subject, 'email-campaign');
+
     return {
       kind: 'draft',
       draft: {
         subject,
         preheader,
         blocks: blocksRes.blocks,
+        utmCampaign,
         tainted: true,
       },
     };
@@ -973,10 +1014,13 @@ export class EmailWriter {
       return { kind: 'none', code: 'INVALID' };
     }
 
+    const utmCampaign = normalizeSuggestedUtmCampaign(output.utmCampaign, name, 'email-sequence');
+
     return {
       kind: 'draft',
       draft: {
         name,
+        utmCampaign,
         steps,
         tainted: true,
       },

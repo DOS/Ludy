@@ -228,6 +228,11 @@ const sampleCampaign = (over: Partial<EmailCampaign> = {}): EmailCampaign => ({
   abWinner: null,
   abWinnerDecidedAt: null,
   abWinnerReason: null,
+  utmEnabled: true,
+  utmSource: null,
+  utmMedium: null,
+  utmCampaign: null,
+  utmContent: null,
   lintIssues: [],
   ...over,
 });
