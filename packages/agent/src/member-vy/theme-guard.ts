@@ -2,7 +2,7 @@
 // The output side of the checks that the member-mode Vy features which write free text about meetings share (#9072): customer voice (#9050), the project status (#9051) and any other feature that has the model write a
 // sentence about numbered facts. What the model writes is only a proposal; code decides what shows. Two things in a sentence are code's to say and never the model's:
 //   - how many customers, meetings, projects, people or tasks something concerns (`writesCount`): the number is counted by code from the citations and shown beside the sentence, so a sentence may not write one;
-//   - whom something concerns (`namesGrounded`): a name, a place or a product may be written only when a cited fact writes it, in the same letters, accents and capital included.
+//   - whom something concerns (`themeNamesGrounded`): a name, a place or a product may be written only when a cited fact writes it, in the same letters, accents and capital included.
 // Nothing here reads a database, calls a model or keeps state; every function is pure and linear in the length of its text (a bounded look-ahead after each number, a single pass over the words).
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -124,7 +124,7 @@ const wordsOf = (value: string): string[] =>
  * and capital included). Words are cut at every character that is not a letter or a digit ("Pro,Hoa" is two words), a name glued to the word before it ("chị/Hùng", "chịHùng") is a word of its own, and a word
  * written with a look-alike letter must be held as written. A name written entirely in lower case is not told from a word. Pure, linear.
  */
-export function namesGrounded(text: string, citedText: string, openers: ReadonlySet<string>): boolean {
+export function themeNamesGrounded(text: string, citedText: string, openers: ReadonlySet<string>): boolean {
   const cited = wordsOf(citedText);
   const written = new Set(cited.map(lowerVi));
   const capitalised = new Set(cited.filter(isCapitalised).map(lowerVi));

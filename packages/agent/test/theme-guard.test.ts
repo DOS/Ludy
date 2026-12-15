@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The output checks that the member-mode Vy features writing free text about meetings share (#9072): the exact count a sentence may not write (`writesCount`) and the names it may only write when a cited fact does
-// (`namesGrounded`). Every string the reviews of customer voice (#9057), the project status (#9063) and the check before sharing (#9055, which writes no free text) brought is here, in one place, with the ones the issue
+// (`themeNamesGrounded`). Every string the reviews of customer voice (#9057), the project status (#9063) and the check before sharing (#9055, which writes no free text) brought is here, in one place, with the ones the issue
 // adds: the ordinary words a folded accent used to take for a number ("từ khách hàng", "sau cuộc họp", "bà khách hàng") and the name that is also a word ("Thành" next to "hoàn thành").
 import { describe, expect, it } from 'vitest';
 import { CUSTOMER_VOICE_COUNT_NOUNS } from '../src/member-vy/meeting-customer-voice.ts';
-import { namesGrounded, writesCount } from '../src/member-vy/theme-guard.ts';
+import { themeNamesGrounded, writesCount } from '../src/member-vy/theme-guard.ts';
 
 // The nouns of the project status (the same source as its checks use, written without accents and in lower case) and the customer ones: a sentence of any feature is read against both here.
 const PROJECT_STATUS_COUNT_NOUNS = String.raw`du\s+an|cuoc\s+hop|buoi\s+hop|buoi|lan\s+hop|cuoc\s+gap|buoi\s+gap|lan\s+gap|doi|quyet\s+dinh|dau\s+viec|cong\s+viec|viec|nhiem\s+vu|hang\s+muc|rui\s+ro|van\s+de|nguoi|thanh\s+vien|nhan\s+vien|nhan\s+su|khach(?:\s+hang)?|doanh\s+nghiep|cong\s+ty|ben|don\s+vi|bo\s+phan|phong\s+ban|nhom|luot|projects?|meetings?|decisions?|tasks?|items?|people|persons?|members?|employees?|customers?|clients?|companies|businesses|firms?|teams?|groups?|risks?|issues?`;
@@ -106,7 +106,7 @@ describe('writesCount', () => {
   });
 });
 
-describe('namesGrounded', () => {
+describe('themeNamesGrounded', () => {
   const OPENERS: ReadonlySet<string> = new Set(['Khách', 'Nhiều', 'Các', 'Một', 'Vài', 'Hầu', 'Đa', 'Phần', 'Cả', 'Mọi']);
   const PROJECT_OPENERS: ReadonlySet<string> = new Set(['Dự', 'Nhiều', 'Các', 'Một', 'Vài', 'Hầu', 'Đa', 'Phần', 'Cả', 'Mọi']);
   const CITED = ['Khách A thấy báo giá 120.000.000 đồng là cao', 'Khách B chê giá cao hơn bên đối thủ', 'Khách C cần giao hàng trước ngày 2026-12-20', 'Khách D hỏi về giao hàng chậm'].join('\n');
@@ -127,45 +127,45 @@ describe('namesGrounded', () => {
       'Khach chê giá cao.',
       'Chê giá cao, Nhiều khách nói.',
       'Khách chê giá \u1d00.',
-    ]) expect(namesGrounded(text, CITED, OPENERS), text).toBe(false);
+    ]) expect(themeNamesGrounded(text, CITED, OPENERS), text).toBe(false);
   });
 
   it('keeps the names a cited fact writes, with the same accents and a capital, at the start of a sentence too, and the ordinary openers as the first word only', () => {
     const named = 'Khách Tuấn nói Misa rẻ hơn, giao trong 2 tuần';
-    expect(namesGrounded('Khách nhắc Misa rẻ hơn.', named, OPENERS)).toBe(true);
-    expect(namesGrounded('Tuấn nói Misa rẻ hơn.', named, OPENERS)).toBe(true);
-    expect(namesGrounded('Nhiều khách chê giá cao.', CITED, OPENERS)).toBe(true);
-    expect(namesGrounded('Các khách hỏi giao hàng.', CITED, OPENERS)).toBe(true);
+    expect(themeNamesGrounded('Khách nhắc Misa rẻ hơn.', named, OPENERS)).toBe(true);
+    expect(themeNamesGrounded('Tuấn nói Misa rẻ hơn.', named, OPENERS)).toBe(true);
+    expect(themeNamesGrounded('Nhiều khách chê giá cao.', CITED, OPENERS)).toBe(true);
+    expect(themeNamesGrounded('Các khách hỏi giao hàng.', CITED, OPENERS)).toBe(true);
     // "Tuấn" is not "tuần": the cited fact writes "tuần".
-    expect(namesGrounded('Khách hỏi giao hàng trong 2 tuần,Tuấn nói.', 'Khách chê giá\nKhách hỏi giao hàng trong 2 tuần', OPENERS)).toBe(false);
+    expect(themeNamesGrounded('Khách hỏi giao hàng trong 2 tuần,Tuấn nói.', 'Khách chê giá\nKhách hỏi giao hàng trong 2 tuần', OPENERS)).toBe(false);
   });
 
   it('refuses a name that is also an ordinary word of a cited fact, unless the fact writes it with a capital ("Thành" next to "hoàn thành", "Đạt" next to "đạt")', () => {
-    expect(namesGrounded('Khách nói Thành chốt giá.', 'Khách hoàn thành báo giá', OPENERS)).toBe(false);
-    expect(namesGrounded('Khách nói Thành chốt giá.', 'Khách nói anh Thành chốt giá', OPENERS)).toBe(true);
-    expect(namesGrounded('Khách nhắc chị Đạt đã chốt.', 'Khách đạt mục tiêu', OPENERS)).toBe(false);
-    expect(namesGrounded('Khách nhắc chị Đạt đã chốt.', 'Khách nhắc chị Đạt', OPENERS)).toBe(true);
+    expect(themeNamesGrounded('Khách nói Thành chốt giá.', 'Khách hoàn thành báo giá', OPENERS)).toBe(false);
+    expect(themeNamesGrounded('Khách nói Thành chốt giá.', 'Khách nói anh Thành chốt giá', OPENERS)).toBe(true);
+    expect(themeNamesGrounded('Khách nhắc chị Đạt đã chốt.', 'Khách đạt mục tiêu', OPENERS)).toBe(false);
+    expect(themeNamesGrounded('Khách nhắc chị Đạt đã chốt.', 'Khách nhắc chị Đạt', OPENERS)).toBe(true);
   });
 
   it('holds the first word when the cited text writes it in any case, as it is capitalised by its place in the sentence ("Báo giá" next to "báo giá"); an opener is only as written and only first', () => {
-    expect(namesGrounded('Báo giá 120.000.000 đồng bị chê cao.', CITED, OPENERS)).toBe(true);
-    expect(namesGrounded('Khách chê giá cao.', 'Khách chê giá', OPENERS)).toBe(true);
-    expect(namesGrounded('Nhà cung cấp báo trễ vật liệu.', 'Nhà cung cấp báo trễ vật liệu, có thể chậm tiến độ', PROJECT_OPENERS)).toBe(true);
+    expect(themeNamesGrounded('Báo giá 120.000.000 đồng bị chê cao.', CITED, OPENERS)).toBe(true);
+    expect(themeNamesGrounded('Khách chê giá cao.', 'Khách chê giá', OPENERS)).toBe(true);
+    expect(themeNamesGrounded('Nhà cung cấp báo trễ vật liệu.', 'Nhà cung cấp báo trễ vật liệu, có thể chậm tiến độ', PROJECT_OPENERS)).toBe(true);
   });
 
   it('reads the project status the same way, with its own openers: "Dự án" opens a point and any other first word is a name unless a cited fact writes it', () => {
     const cited = ['Chốt gói A giá 120.000.000 đồng', 'Giữ nguyên lịch ra mắt vào thứ sáu', 'Nhà cung cấp báo trễ vật liệu, có thể chậm tiến độ', 'Tuấn báo trễ vật liệu'].join('\n');
     for (const text of ['Misa báo trễ vật liệu.', 'Hùng báo trễ vật liệu nên có thể chậm.', 'Nhà cung cấp báo trễ chị/Hùng.', 'Có thể chậm vì Lazada báo trễ.', 'Anh Ba báo trễ vật liệu.', 'Dự án Beta báo trễ vật liệu.', 'Dự án chờ Tuần báo trễ vật liệu.', 'Hùng chốt giá.']) {
-      expect(namesGrounded(text, cited, PROJECT_OPENERS), text).toBe(false);
+      expect(themeNamesGrounded(text, cited, PROJECT_OPENERS), text).toBe(false);
     }
     for (const text of ['Dự án chờ Tuấn báo trễ vật liệu.', 'Dự án đã chốt gói A giá 120.000.000 đồng.', 'Nhà cung cấp báo trễ vật liệu.', 'Tuấn báo trễ vật liệu.']) {
-      expect(namesGrounded(text, cited, PROJECT_OPENERS), text).toBe(true);
+      expect(themeNamesGrounded(text, cited, PROJECT_OPENERS), text).toBe(true);
     }
   });
 
   it('is linear: a long text of words is read in a moment', () => {
     const started = Date.now();
-    namesGrounded('Khách Hùng '.repeat(30_000), 'Khách Hùng '.repeat(30_000), OPENERS);
+    themeNamesGrounded('Khách Hùng '.repeat(30_000), 'Khách Hùng '.repeat(30_000), OPENERS);
     expect(Date.now() - started).toBeLessThan(3_000);
   });
 });

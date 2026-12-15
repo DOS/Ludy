@@ -15,7 +15,7 @@ import { briefFiguresPaired } from './brief-figure-pairing.ts';
 import { AskError, ASK_LIMITS, checkAnswer, checkSentenceBase, type AskLine, type CheckedSentence } from './meeting-ask.ts';
 import { dayWordsGrounded, numberWordsGrounded } from './meeting-grounding.ts';
 import type { BoundPorts } from './ports.ts';
-import { namesGrounded, writesCount } from './theme-guard.ts';
+import { themeNamesGrounded, writesCount } from './theme-guard.ts';
 import { runFeature } from './run-feature.ts';
 
 export const CUSTOMER_VOICE_LIMITS = {
@@ -71,7 +71,7 @@ function jsonObject(raw: string): Record<string, unknown> {
 export const CUSTOMER_VOICE_COUNT_NOUNS = String.raw`khach(?:\s+hang)?|cuoc\s+hop|buoi\s+hop|cuoc\s+gap|buoi\s+gap|lan\s+gap|nguoi|doanh\s+nghiep|cong\s+ty|ben|don\s+vi|noi|nhom|luot|customers?|clients?|meetings?|people|buyers?|companies|businesses|firms?|teams?|groups?`;
 
 // The words a theme may open with that are no name (compared exactly, as written, accents and capital included): the prompt has every theme start with "Khách". Nothing else is exempt: the first word of a theme is a name
-// like any other unless a cited fact writes it, so "Phan chê giá", "Hoa chê giá" and "Nam chê giá" are refused (`namesGrounded`, theme-guard.ts).
+// like any other unless a cited fact writes it, so "Phan chê giá", "Hoa chê giá" and "Nam chê giá" are refused (`themeNamesGrounded`, theme-guard.ts).
 const THEME_OPENERS: ReadonlySet<string> = new Set(['Khách', 'Nhiều', 'Các', 'Một', 'Vài', 'Hầu', 'Đa', 'Phần', 'Cả', 'Mọi']);
 
 export interface CheckedCustomerVoice {
@@ -109,8 +109,8 @@ export function checkCustomerVoice(raw: string, facts: readonly AskLine[]): Chec
     if (cited.length === 0 || !briefFiguresPaired(sentence.text, cited)) return false;
     const citedJoined = cited.join('\n');
     if (writesCount(sentence.text, CUSTOMER_VOICE_COUNT_NOUNS)) return false;
-    // The names of the theme, read strictly (`namesGrounded`): `checkSentenceBase` reads a name in the middle of a sentence only. No name of a meeting is given to the model, so none is held.
-    if (!namesGrounded(sentence.text, citedJoined, THEME_OPENERS)) return false;
+    // The names of the theme, read strictly (`themeNamesGrounded`): `checkSentenceBase` reads a name in the middle of a sentence only. No name of a meeting is given to the model, so none is held.
+    if (!themeNamesGrounded(sentence.text, citedJoined, THEME_OPENERS)) return false;
     return numberWordsGrounded(sentence.text, citedJoined) && dayWordsGrounded(sentence.text, citedJoined);
   });
   const kept = sound.slice(0, CUSTOMER_VOICE_LIMITS.themes);
