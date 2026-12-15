@@ -9,6 +9,18 @@ import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
+async function openEditTaskDialog(page: Page, taskTitle: string): Promise<void> {
+  const boardEditBtn = page.getByRole('button', { name: `Sửa ${taskTitle}`, exact: true });
+  if ((await boardEditBtn.count()) > 0 && (await boardEditBtn.first().isVisible())) {
+    await boardEditBtn.first().click();
+    return;
+  }
+  const listRow = page.locator('[data-testid="project-list-row"]', { hasText: taskTitle }).first();
+  await expect(listRow).toBeVisible();
+  await listRow.getByTestId('list-row-menu-trigger').click();
+  await page.getByTestId('task-menu-edit-item').click();
+}
+
 async function auditModalSurface(
   page: Page,
   projectUrl: string,
@@ -22,9 +34,7 @@ async function auditModalSurface(
   await page.waitForLoadState('networkidle');
   await expect(page.locator('html')).toHaveClass(theme === 'dark' ? /\bdark\b/ : /^(?!.*\bdark\b)/);
 
-  const editBtn = page.getByRole('button', { name: `Sửa ${taskTitle}`, exact: true });
-  await expect(editBtn).toBeVisible();
-  await editBtn.click();
+  await openEditTaskDialog(page, taskTitle);
 
   const dialog = page.getByTestId('edit-project-task-dialog');
   await expect(dialog).toBeVisible();
@@ -89,11 +99,11 @@ test('project task modal renders 2-column layout, collapses empty sections behin
 
   const projectUrl = new URL(page.url()).pathname;
 
-  await page.getByTestId('quick-add-todo').click();
-  const quickForm = page.getByTestId('quick-add-form-todo');
-  await quickForm.getByLabel('Tên việc').fill('Thiết kế hộp thoại 2 cột');
-  await quickForm.getByRole('button', { name: 'Thêm', exact: true }).click();
-  await expect(quickForm).toBeHidden();
+  await page.getByTestId('empty-onboarding-add-task').click();
+  const addDialog = page.getByTestId('project-header-add-task-dialog');
+  await addDialog.getByTestId('project-header-add-task-title').fill('Thiết kế hộp thoại 2 cột');
+  await addDialog.getByTestId('project-header-add-task-submit').click();
+  await expect(addDialog).toBeHidden();
 
   await test.step('verify desktop 2-column geometry, full-page link, and collapsed empty sections', async () => {
     await page.getByRole('button', { name: 'Sửa Thiết kế hộp thoại 2 cột', exact: true }).click();
@@ -170,7 +180,7 @@ test('project task modal renders 2-column layout, collapses empty sections behin
 
   await test.step('verify 375px mobile stack & 44px targets and light/dark WCAG 2.2 AA audits', async () => {
     await page.setViewportSize({ width: 375, height: 812 });
-    await page.getByRole('button', { name: 'Sửa Hộp thoại 2 cột đã lưu', exact: true }).click();
+    await openEditTaskDialog(page, 'Hộp thoại 2 cột đã lưu');
     const dialog = page.getByTestId('edit-project-task-dialog');
     await expect(dialog).toBeVisible();
 

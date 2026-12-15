@@ -247,7 +247,7 @@ describe('Projects cycles UI & accessibility (#4361)', () => {
     queryClientState.current.setQueryData(['projects', 'cycleMetrics', { projectId: PROJECT_ID }], metricsRes);
 
     const headerHtml = renderToStaticMarkup(wrap('en', <ProjectDetailPage />));
-    expect(headerHtml).toContain('project-tab-cycles');
+    expect(headerHtml).toContain('project-tabs-more-trigger');
 
     const html = renderToStaticMarkup(wrap('en', <ProjectDetailView initialCyclesExpanded />));
     expect(html).toContain('project-cycles-panel');

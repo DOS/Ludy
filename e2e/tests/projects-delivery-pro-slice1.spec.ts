@@ -74,8 +74,14 @@ test('saved views, multi-label filter, priority sort, and atomic bulk update on 
   }
   await page.keyboard.press('Escape');
 
-  // Quick-add 3 tasks
-  for (const title of ['Task Alpha', 'Task Beta', 'Task Gamma']) {
+  // Add 3 tasks (first from empty onboarding canvas, next 2 via quick-add)
+  await page.getByTestId('empty-onboarding-add-task').click();
+  const addDialog = page.getByTestId('project-header-add-task-dialog');
+  await addDialog.getByTestId('project-header-add-task-title').fill('Task Alpha');
+  await addDialog.getByTestId('project-header-add-task-submit').click();
+  await expect(addDialog).toBeHidden();
+
+  for (const title of ['Task Beta', 'Task Gamma']) {
     await page.getByTestId('quick-add-todo').click();
     const form = page.getByTestId('quick-add-form-todo');
     await form.getByLabel('Tên việc').fill(title);

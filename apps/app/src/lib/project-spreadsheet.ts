@@ -69,6 +69,23 @@ export function customFieldIdFromColumnId(columnId: SpreadsheetColumnId): string
   return columnId.startsWith('cf:') ? columnId.slice(3) : null;
 }
 
+export const SPREADSHEET_BUILTIN_COLUMN_LABEL_KEYS: Record<
+  SpreadsheetBuiltinColumnId,
+  `spreadsheet.columns.${SpreadsheetBuiltinColumnId}`
+> = {
+  key: 'spreadsheet.columns.key',
+  title: 'spreadsheet.columns.title',
+  status: 'spreadsheet.columns.status',
+  priority: 'spreadsheet.columns.priority',
+  issueType: 'spreadsheet.columns.issueType',
+  assignee: 'spreadsheet.columns.assignee',
+  due: 'spreadsheet.columns.due',
+  milestone: 'spreadsheet.columns.milestone',
+  cycle: 'spreadsheet.columns.cycle',
+  points: 'spreadsheet.columns.points',
+  labels: 'spreadsheet.columns.labels',
+};
+
 export function buildSpreadsheetColumns(
   customFields: readonly ProjectCustomField[] = [],
 ): SpreadsheetColumnDef[] {
