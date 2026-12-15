@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Quick note templates picker, save-as-template dialog, and 20-snapshot version history drawer (#3562, Notes v2 E3).
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   NOTE_BODY_MAX,
@@ -222,16 +222,27 @@ export function NewFromTemplateButton({
   slug,
   role,
   onCreated,
+  open: controlledOpen,
+  onOpenChange,
+  hideTrigger = false,
 }: {
   slug: string;
   role: string | undefined;
   onCreated: (noteId: string) => void;
+  open?: boolean | undefined;
+  onOpenChange?: ((open: boolean) => void) | undefined;
+  hideTrigger?: boolean | undefined;
 }) {
   const t = useTranslations('notes');
   const common = useTranslations('common');
   const { locale } = useLocaleSetting();
   const api = useMemo(() => clientForOrg(slug), [slug]);
-  const [open, setOpen] = useState(false);
+  const [internalOpen, setInternalOpen] = useState(false);
+  const open = controlledOpen ?? internalOpen;
+  const setOpen = (next: boolean) => {
+    if (controlledOpen === undefined) setInternalOpen(next);
+    onOpenChange?.(next);
+  };
   const [editing, setEditing] = useState<NoteTemplate | null>(null);
   const [editForm, setEditForm] = useState<TemplateFormState>({
     name: '',
@@ -402,9 +413,11 @@ export function NewFromTemplateButton({
 
   return (
     <>
-      <Button variant="outline" onClick={() => setOpen(true)} data-testid="notes-new-from-template">
-        {t('templates.newFromTemplate')}
-      </Button>
+      {!hideTrigger && (
+        <Button variant="outline" onClick={() => setOpen(true)} data-testid="notes-new-from-template">
+          {t('templates.newFromTemplate')}
+        </Button>
+      )}
 
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent closeLabel={common('close')} className="sm:max-w-xl" data-testid="notes-template-picker-dialog">
@@ -639,6 +652,9 @@ export function SaveAsTemplateButton({
   disabled,
   disabledHint,
   beforeOpen,
+  open: controlledOpen,
+  onOpenChange,
+  hideTrigger = false,
 }: {
   slug: string;
   title: string;
@@ -649,13 +665,21 @@ export function SaveAsTemplateButton({
   // Why the button is disabled, shown on hover (for example AI text that nobody has edited yet).
   disabledHint?: string | undefined;
   beforeOpen?: (() => Promise<void>) | undefined;
+  open?: boolean | undefined;
+  onOpenChange?: ((open: boolean) => void) | undefined;
+  hideTrigger?: boolean | undefined;
 }) {
   const t = useTranslations('notes');
   const common = useTranslations('common');
   const api = useMemo(() => clientForOrg(slug), [slug]);
   const orgDetail = useQuery(orpc.org.get.queryOptions());
   const orgScope = resolveTemplateOrgScope(orgDetail);
-  const [open, setOpen] = useState(false);
+  const [internalOpen, setInternalOpen] = useState(false);
+  const open = controlledOpen ?? internalOpen;
+  const setOpen = (next: boolean) => {
+    if (controlledOpen === undefined) setInternalOpen(next);
+    onOpenChange?.(next);
+  };
   const [form, setForm] = useState<TemplateFormState>({
     name: '',
     title: '',
@@ -681,32 +705,46 @@ export function SaveAsTemplateButton({
     },
   });
 
+  const saveResetRef = useRef(saveMutation.reset);
+  saveResetRef.current = saveMutation.reset;
+  const formDefaultsRef = useRef({ title, body, tags, defaultVisibility, orgScope });
+  formDefaultsRef.current = { title, body, tags, defaultVisibility, orgScope };
+  const prevOpenRef = useRef(false);
+  useEffect(() => {
+    if (open && !prevOpenRef.current) {
+      saveResetRef.current();
+      const defaults = formDefaultsRef.current;
+      setForm({
+        name: defaults.title.trim().slice(0, NOTE_TEMPLATE_NAME_MAX),
+        title: defaults.title.trim(),
+        body: defaults.body,
+        tags: defaults.tags.join(', '),
+        visibility: resolveTemplateInitialVisibility(defaults.defaultVisibility, defaults.orgScope),
+      });
+    }
+    prevOpenRef.current = open;
+  }, [open]);
+
   const handleOpen = async () => {
     await beforeOpen?.();
-    saveMutation.reset();
-    setForm({
-      name: title.trim().slice(0, NOTE_TEMPLATE_NAME_MAX),
-      title: title.trim(),
-      body,
-      tags: tags.join(', '),
-      visibility: resolveTemplateInitialVisibility(defaultVisibility, orgScope),
-    });
     setOpen(true);
   };
 
   return (
     <>
-      <Button
-        type="button"
-        size="sm"
-        variant="outline"
-        disabled={disabled}
-        title={disabled ? disabledHint : undefined}
-        onClick={() => void handleOpen()}
-        data-testid="note-save-as-template"
-      >
-        {t('templates.saveAsTemplateBtn')}
-      </Button>
+      {!hideTrigger && (
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={disabled}
+          title={disabled ? disabledHint : undefined}
+          onClick={() => void handleOpen()}
+          data-testid="note-save-as-template"
+        >
+          {t('templates.saveAsTemplateBtn')}
+        </Button>
+      )}
 
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent closeLabel={common('close')} data-testid="note-save-as-template-dialog">
@@ -764,6 +802,9 @@ export function NoteVersionHistoryButton({
   prepareRestore,
   getCurrentRevision,
   onRestored,
+  open: controlledOpen,
+  onOpenChange,
+  hideTrigger = false,
 }: {
   slug: string;
   note: Note;
@@ -777,12 +818,20 @@ export function NoteVersionHistoryButton({
   prepareRestore?: (() => Promise<boolean>) | undefined;
   getCurrentRevision?: (() => number) | undefined;
   onRestored: () => Promise<void>;
+  open?: boolean | undefined;
+  onOpenChange?: ((open: boolean) => void) | undefined;
+  hideTrigger?: boolean | undefined;
 }) {
   const t = useTranslations('notes');
   const common = useTranslations('common');
   const f = useFormat();
   const api = useMemo(() => clientForOrg(slug), [slug]);
-  const [open, setOpen] = useState(false);
+  const [internalOpen, setInternalOpen] = useState(false);
+  const open = controlledOpen ?? internalOpen;
+  const setOpen = (next: boolean) => {
+    if (controlledOpen === undefined) setInternalOpen(next);
+    onOpenChange?.(next);
+  };
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [diffMode, setDiffMode] = useState<'unified' | 'side'>('unified');
 
@@ -836,12 +885,21 @@ export function NoteVersionHistoryButton({
     },
   });
 
+  const restoreResetRef = useRef(restoreMutation.reset);
+  restoreResetRef.current = restoreMutation.reset;
+  const prevOpenRef = useRef(false);
+  useEffect(() => {
+    if (open && !prevOpenRef.current) {
+      restoreResetRef.current();
+      void queryClient.invalidateQueries({
+        queryKey: orpc.notes.versions.key({ input: { noteId: note.id } }),
+      });
+    }
+    prevOpenRef.current = open;
+  }, [open, note.id]);
+
   const handleOpen = async () => {
-    restoreMutation.reset();
     await beforeOpen?.();
-    await queryClient.invalidateQueries({
-      queryKey: orpc.notes.versions.key({ input: { noteId: note.id } }),
-    });
     setOpen(true);
   };
 
@@ -849,16 +907,18 @@ export function NoteVersionHistoryButton({
 
   return (
     <>
-      <Button
-        type="button"
-        size="sm"
-        variant="outline"
-        disabled={disabled}
-        onClick={() => void handleOpen()}
-        data-testid="note-version-history-open"
-      >
-        {t('versions.openBtn')}
-      </Button>
+      {!hideTrigger && (
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={disabled}
+          onClick={() => void handleOpen()}
+          data-testid="note-version-history-open"
+        >
+          {t('versions.openBtn')}
+        </Button>
+      )}
 
       <Sheet open={open} onOpenChange={setOpen}>
         <SheetContent closeLabel={common('close')} className="sm:max-w-2xl" data-testid="note-version-history-drawer">

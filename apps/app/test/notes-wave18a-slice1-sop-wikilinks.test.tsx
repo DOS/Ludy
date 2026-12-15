@@ -17,6 +17,54 @@ vi.mock('../src/lib/api.ts', () => ({
   errorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error ?? '')),
 }));
 
+vi.mock('@ludy/ui/components/popover', async () => {
+  const { cloneElement, createContext, isValidElement, useContext, useState } = await import('react');
+  const PopoverCtx = createContext<{ open: boolean; setOpen: (v: boolean) => void }>({ open: false, setOpen: () => undefined });
+  return {
+    Popover: ({
+      open: controlledOpen,
+      onOpenChange,
+      defaultOpen = false,
+      children,
+    }: {
+      open?: boolean;
+      onOpenChange?: (next: boolean) => void;
+      defaultOpen?: boolean;
+      children?: ReactNode;
+    }) => {
+      const [internalOpen, setInternalOpen] = useState(defaultOpen);
+      const open = controlledOpen ?? internalOpen;
+      const setOpen = (next: boolean) => {
+        if (controlledOpen === undefined) setInternalOpen(next);
+        onOpenChange?.(next);
+      };
+      return <PopoverCtx.Provider value={{ open, setOpen }}>{children}</PopoverCtx.Provider>;
+    },
+    PopoverTrigger: ({ render, children, ...rest }: { render?: ReactNode; children?: ReactNode } & Record<string, unknown>) => {
+      const ctx = useContext(PopoverCtx);
+      const onClick = () => ctx.setOpen(!ctx.open);
+      if (isValidElement(render)) {
+        const rProps = render.props as Record<string, unknown>;
+        return cloneElement(
+          render as React.ReactElement<Record<string, unknown>>,
+          { ...rest, onClick },
+          children ?? (rProps.children as ReactNode),
+        );
+      }
+      return (
+        <button type="button" onClick={onClick} {...rest}>
+          {children}
+        </button>
+      );
+    },
+    PopoverContent: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => {
+      const ctx = useContext(PopoverCtx);
+      return ctx.open ? <div {...rest}>{children}</div> : null;
+    },
+    PopoverTitle: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => <div {...rest}>{children}</div>,
+  };
+});
+
 const { NoteSopBadge, NoteSopControlBar } = await import('../src/components/notes/note-sop-controls.tsx');
 const { NoteTocPanel } = await import('../src/components/notes/note-toc-panel.tsx');
 
@@ -96,12 +144,12 @@ describe('extractMarkdownHeadings & addDaysIsoDate (#8532)', () => {
   });
 });
 
-describe('NoteSopBadge & NoteSopControlBar SSR (#8532)', () => {
-  it('shows promote action for managers on regular notes and hides for non-managers', () => {
+describe('NoteSopBadge & NoteSopControlBar SSR (#8532, #9020)', () => {
+  it('hides SOP chrome completely on regular notes so personal notes stay distraction-free', () => {
     const note = makeNote({ docKind: 'note' });
     expect(renderWithIntl('vi', <NoteSopBadge note={note} />)).toBe('');
 
-    const promoteHtml = renderWithIntl(
+    const managerNonSop = renderWithIntl(
       'vi',
       <NoteSopControlBar
         note={note}
@@ -112,8 +160,7 @@ describe('NoteSopBadge & NoteSopControlBar SSR (#8532)', () => {
         onUpdateSop={vi.fn()}
       />,
     );
-    expect(promoteHtml).toContain('data-testid="note-sop-promote-btn"');
-    expect(promoteHtml).toContain('Đặt làm quy trình (SOP)');
+    expect(managerNonSop).toBe('');
 
     const hiddenForMember = renderWithIntl(
       'vi',
@@ -129,7 +176,7 @@ describe('NoteSopBadge & NoteSopControlBar SSR (#8532)', () => {
     expect(hiddenForMember).toBe('');
   });
 
-  it('renders active, overdue, verification attribution, and review cycle presets in VI and EN', () => {
+  it('renders slim SOP strip by default and reveals lifecycle presets, verify, and demote inside Manage popover', () => {
     const overdueSop = makeNote({
       docKind: 'sop',
       sopStatus: 'active',
@@ -140,7 +187,7 @@ describe('NoteSopBadge & NoteSopControlBar SSR (#8532)', () => {
       reviewOverdue: true,
     });
 
-    const viHtml = renderWithIntl(
+    const slimViHtml = renderWithIntl(
       'vi',
       <NoteSopControlBar
         note={overdueSop}
@@ -151,17 +198,33 @@ describe('NoteSopBadge & NoteSopControlBar SSR (#8532)', () => {
         onUpdateSop={vi.fn()}
       />,
     );
-    expect(viHtml).toContain('data-testid="note-sop-control-bar"');
-    expect(viHtml).toContain('data-sop-state="review_due"');
-    expect(viHtml).toContain('Quá hạn rà soát');
-    expect(viHtml).toContain('Chị Lan');
-    expect(viHtml).toContain('data-testid="note-sop-verify-btn"');
-    expect(viHtml).toContain('Xác nhận hiệu lực');
-    expect(viHtml).toContain('data-testid="note-sop-cycle-90"');
-    expect(viHtml).toContain('data-testid="note-sop-cycle-180"');
-    expect(viHtml).toContain('data-testid="note-sop-cycle-365"');
-    expect(viHtml).toContain('data-testid="note-sop-review-date-input"');
-    expect(viHtml).toContain('data-testid="note-sop-demote-btn"');
+    expect(slimViHtml).toContain('data-testid="note-sop-control-bar"');
+    expect(slimViHtml).toContain('data-sop-state="review_due"');
+    expect(slimViHtml).toContain('Quá hạn rà soát');
+    expect(slimViHtml).toContain('Chị Lan');
+    expect(slimViHtml).toContain('data-testid="note-sop-manage-trigger"');
+    expect(slimViHtml).not.toContain('data-testid="note-sop-cycle-90"');
+
+    const manageOpenHtml = renderWithIntl(
+      'vi',
+      <NoteSopControlBar
+        note={overdueSop}
+        canManageSop
+        pending={false}
+        disabled={false}
+        todayIso="2026-12-13"
+        onUpdateSop={vi.fn()}
+        defaultManageOpen
+      />,
+    );
+    expect(manageOpenHtml).toContain('data-testid="note-sop-manage-popover"');
+    expect(manageOpenHtml).toContain('data-testid="note-sop-verify-btn"');
+    expect(manageOpenHtml).toContain('Xác nhận hiệu lực');
+    expect(manageOpenHtml).toContain('data-testid="note-sop-cycle-90"');
+    expect(manageOpenHtml).toContain('data-testid="note-sop-cycle-180"');
+    expect(manageOpenHtml).toContain('data-testid="note-sop-cycle-365"');
+    expect(manageOpenHtml).toContain('data-testid="note-sop-review-date-input"');
+    expect(manageOpenHtml).toContain('data-testid="note-sop-demote-btn"');
 
     const enReadOnly = renderWithIntl(
       'en',
@@ -176,6 +239,7 @@ describe('NoteSopBadge & NoteSopControlBar SSR (#8532)', () => {
     );
     expect(enReadOnly).toContain('SOP · Active');
     expect(enReadOnly).toContain('Chị Lan');
+    expect(enReadOnly).not.toContain('data-testid="note-sop-manage-trigger"');
     expect(enReadOnly).not.toContain('data-testid="note-sop-verify-btn"');
     expect(enReadOnly).not.toContain('data-testid="note-sop-status-select"');
   });
