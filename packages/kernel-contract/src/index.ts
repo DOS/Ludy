@@ -270,6 +270,7 @@ export * from './meeting-voice-cue.ts';
 export * from './meeting-decision-conflict.ts';
 export * from './meeting-open-points.ts';
 export * from './meeting-open-focus.ts';
+export * from './meeting-project-status.ts';
 export * from './meeting-procedure.ts';
 export * from './meeting-catch-up.ts';
 export * from './meeting-chat-recap.ts';

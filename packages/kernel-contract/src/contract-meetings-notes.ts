@@ -361,6 +361,7 @@ import { zVoiceCueDraft, zVoiceCueDrafted } from './meeting-voice-cue.ts';
 import { zDecisionConflictAnswer } from './meeting-decision-conflict.ts';
 import { zOpenPointsAnswer } from './meeting-open-points.ts';
 import { zOpenFocusAnswer, zOpenFocusAsk } from './meeting-open-focus.ts';
+import { zProjectStatusAnswer, zProjectStatusInput } from './meeting-project-status.ts';
 import { zProcedureAnswer, zProcedureSave, zProcedureSaved } from './meeting-procedure.ts';
 import {
   zDigestAnswer,
@@ -913,6 +914,12 @@ export const meetingsContract = {
   // reads, each with a one-line reason built from the row's own facts, or, with AI off, the budget spent or no pick holding up, the code-built top five. Nothing is stored or sent.
   openFocus: {
     pick: oc.input(zOpenFocusAsk).output(zOpenFocusAnswer),
+  },
+  // "Tiến độ dự án qua các cuộc họp" (#9051): `write` is the click (the button shows with AI off too) that has the caller's own Vy write the status of one project from the published minutes of its meetings of the last
+  // 30 days: at most four points of what was decided and four of what may be at risk, each citing the minutes; what is still open is code's, and with AI off, the budget spent or no point holding up the answer is the
+  // code-only timeline of decisions. Nothing is stored or sent.
+  projectStatus: {
+    write: oc.input(zProjectStatusInput).output(zProjectStatusAnswer),
   },
   // The week's meeting load (#4770), for an owner or an admin: per member the meetings and minutes of a week, and the recurring series that may be worth trimming, read by code from the meetings the caller reads (no
   // extra right to read, no text, no model call, nothing stored).
