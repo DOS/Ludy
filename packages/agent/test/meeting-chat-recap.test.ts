@@ -91,6 +91,18 @@ describe('namesGrounded (#8896)', () => {
     expect(namesGrounded('Gửi báo giá qua Zalo.', cited)).toBe(false);
   });
 
+  it('looks at a name behind a letter that has no case, or a digit (#9114)', () => {
+    // A modifier apostrophe, a modifier turned comma, a tatweel, a Chinese character and a digit in front of the name.
+    for (const prefix of [0x2bc, 0x2bb, 0x640, 0x4e2d].map((code) => String.fromCodePoint(code))) {
+      expect(namesGrounded(`Gửi báo giá như ${prefix}Hùng.`, cited), prefix).toBe(false);
+      // A name the cited text holds is still held, whatever stands in front of it.
+      expect(namesGrounded(`Gửi báo giá như ${prefix}An.`, cited), prefix).toBe(true);
+    }
+    expect(namesGrounded('Gửi báo giá như 2Hùng.', cited)).toBe(false);
+    expect(namesGrounded('Gửi báo giá như 2An.', 'Gửi báo giá cho khách A An 2')).toBe(true);
+    expect(namesGrounded('Gửi báo giá cho khách A, chịAn phụ trách.', cited)).toBe(true);
+  });
+
   it('lets a sentence start with an ordinary opener, and does not check lower-case words', () => {
     expect(namesGrounded('Cần gửi báo giá cho khách A.', cited)).toBe(true);
     expect(namesGrounded('Nhóm gửi báo giá cho khách A.', cited)).toBe(true);

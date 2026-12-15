@@ -8,6 +8,7 @@ import { randomBytes } from 'node:crypto';
 import { escapePromptFences } from '../injection-guards.ts';
 import { privateText, revealPrivateText } from '../private-text.ts';
 import { inventsLink } from './link-guard.ts';
+import { NAME_GLUE } from './theme-guard.ts';
 import { checkCatchUp, CatchUpError } from './meeting-catch-up.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
@@ -54,8 +55,6 @@ const SENTENCE_OPENERS: ReadonlySet<string> = new Set(['nhom', 'doi', 'can', 'da
 
 // Letters from the phonetic blocks (IPA, phonetic extensions: "ʜ" is a small capital H) look like a capital or a small letter of the Latin alphabet but are neither; a word written with one is a look-alike and must be a word of the cited text.
 const LOOK_ALIKE = /[\u0250-\u02AF\u1D00-\u1DBF]/u;
-// Where a lower-case letter is followed by an upper-case one inside a word ("chịHùng"): a name glued to the word before it.
-const GLUED = /(?<=\p{Ll})(?=\p{Lu})/u;
 
 /**
  * Whether the names a line writes come from its cited text. Both texts are put in NFKC first (a circled or full-width letter becomes the letter). Every capitalised word of the line (a name, a place, a product, an
@@ -65,13 +64,13 @@ const GLUED = /(?<=\p{Ll})(?=\p{Lu})/u;
  * either); a line that fails falls back to the code-built list.
  */
 export function namesGrounded(text: string, citedText: string): boolean {
-  const cited = new Set(citedText.normalize('NFKC').split(WORD_SPLIT).flatMap((w) => w.split(GLUED)).map((w) => fold(w)).filter((w) => w !== ''));
+  const cited = new Set(citedText.normalize('NFKC').split(WORD_SPLIT).flatMap((w) => w.split(NAME_GLUE)).map((w) => fold(w)).filter((w) => w !== ''));
   let sentenceStart = true;
   for (const raw of text.normalize('NFKC').split(/\s+/u)) {
     let first = true;
     for (const part of raw.split(WORD_SPLIT)) {
       if (part === '') continue;
-      for (const word of part.split(GLUED)) {
+      for (const word of part.split(NAME_GLUE)) {
         const folded = fold(word);
         if (LOOK_ALIKE.test(word) && !cited.has(folded)) return false;
         if (capitalised(word) && !cited.has(folded) && !(sentenceStart && first && SENTENCE_OPENERS.has(folded))) return false;
