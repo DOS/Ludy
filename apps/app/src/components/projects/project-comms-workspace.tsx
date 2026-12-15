@@ -54,6 +54,7 @@ import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { Popover, PopoverContent, PopoverTrigger } from '@ludy/ui/components/popover';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { Textarea } from '@ludy/ui/components/textarea';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/tooltip';
 import { cn } from '@ludy/ui/lib/utils';
 import { useFormat, useLocaleSetting } from '../../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../../lib/api.ts';
@@ -515,6 +516,32 @@ function MentionPickerBar({
   );
 }
 
+/** Render a relative timestamp visually while preserving the full localized timestamp for screen readers. */
+function RelativeTimeText({
+  iso,
+  relative,
+  absolute,
+  className,
+}: {
+  iso: string;
+  relative: string;
+  absolute: string;
+  className?: string;
+}) {
+  return (
+    <time dateTime={iso} className={cn('tabular-nums', className)}>
+      {relative ? (
+        <>
+          <span>{relative}</span>
+          <span className="sr-only"> ({absolute})</span>
+        </>
+      ) : (
+        absolute
+      )}
+    </time>
+  );
+}
+
 export function ProjectCommsWorkspace({
   slug,
   projectId,
@@ -776,6 +803,12 @@ export function ProjectCommsWorkspace({
     }),
   );
   const scheduledItems: readonly ProjectCommsScheduledItem[] = scheduledQuery.data?.items ?? [];
+
+  useEffect(() => {
+    if (scheduledItems.length === 0) {
+      setScheduledPopoverOpen(false);
+    }
+  }, [scheduledItems.length]);
 
   const bookmarksQuery = useQuery(
     orpc.projects.comms.bookmarks.list.queryOptions({
@@ -2085,7 +2118,7 @@ export function ProjectCommsWorkspace({
               )}
             </div>
 
-            <div className="flex items-center justify-between gap-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
               <div className="min-w-0 flex-1">
                 <Label htmlFor={`comms-status-select-${projectId}`} className="sr-only">
                   {t('comms.threadStatusSelectLabel')}
@@ -2387,13 +2420,12 @@ export function ProjectCommsWorkspace({
                               {thread.title}
                             </span>
                           </span>
-                          <time
-                            dateTime={thread.lastMessageAt}
-                            title={f.dateTime(thread.lastMessageAt)}
-                            className="shrink-0 text-xs text-muted-foreground tabular-nums"
-                          >
-                            {relativeLast || f.dateTime(thread.lastMessageAt)}
-                          </time>
+                          <RelativeTimeText
+                            iso={thread.lastMessageAt}
+                            relative={relativeLast}
+                            absolute={f.dateTime(thread.lastMessageAt)}
+                            className="shrink-0 text-xs text-muted-foreground"
+                          />
                         </div>
 
                         <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
@@ -2862,13 +2894,12 @@ export function ProjectCommsWorkspace({
                         <div className="min-w-0 flex-1 space-y-1.5">
                           <div className="flex flex-wrap items-center gap-1.5 text-xs">
                             <span className="font-semibold text-foreground">{authorName}</span>
-                            <time
-                              dateTime={msgTimestamp}
-                              title={f.dateTime(msgTimestamp)}
-                              className="text-muted-foreground tabular-nums"
-                            >
-                              {relativeMsgTime || f.dateTime(msgTimestamp)}
-                            </time>
+                            <RelativeTimeText
+                              iso={msgTimestamp}
+                              relative={relativeMsgTime}
+                              absolute={f.dateTime(msgTimestamp)}
+                              className="text-muted-foreground"
+                            />
                             {msg.editedAt && !msg.deletedAt && (
                               <span className="text-muted-foreground">({t('comms.editedLabel')})</span>
                             )}
@@ -3085,19 +3116,25 @@ export function ProjectCommsWorkspace({
                               )}
                             >
                               {effectiveCanWrite && (
-                                <button
-                                  type="button"
-                                  aria-label={t('comms.addReaction')}
-                                  title={t('comms.addReaction')}
-                                  aria-expanded={reactionPickerMessageId === msg.id}
-                                  onClick={() =>
-                                    setReactionPickerMessageId((prev) => (prev === msg.id ? null : msg.id))
-                                  }
-                                  data-testid={`comms-react-toggle-${msg.id}`}
-                                  className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-7 md:min-h-0 md:min-w-0"
-                                >
-                                  <SmilePlusIcon className="size-3.5" />
-                                </button>
+                                <Tooltip>
+                                  <TooltipTrigger
+                                    render={
+                                      <button
+                                        type="button"
+                                        aria-label={t('comms.addReaction')}
+                                        aria-expanded={reactionPickerMessageId === msg.id}
+                                        onClick={() =>
+                                          setReactionPickerMessageId((prev) => (prev === msg.id ? null : msg.id))
+                                        }
+                                        data-testid={`comms-react-toggle-${msg.id}`}
+                                        className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-7 md:min-h-0 md:min-w-0"
+                                      >
+                                        <SmilePlusIcon className="size-3.5" />
+                                      </button>
+                                    }
+                                  />
+                                  <TooltipContent>{t('comms.addReaction')}</TooltipContent>
+                                </Tooltip>
                               )}
 
                               {!effectiveLinkedTaskId && effectiveCanWrite && isPublished && (
@@ -3125,75 +3162,95 @@ export function ProjectCommsWorkspace({
                                 </Button>
                               )}
 
-                              <button
-                                type="button"
-                                aria-pressed={isBookmarked}
-                                aria-label={isBookmarked ? t('comms.bookmarkRemove') : t('comms.bookmarkAdd')}
-                                title={isBookmarked ? t('comms.bookmarkRemove') : t('comms.bookmarkAdd')}
-                                disabled={addBookmarkMutation.isPending || removeBookmarkMutation.isPending}
-                                onClick={() => {
-                                  if (isBookmarked) {
-                                    removeBookmarkMutation.mutate({
-                                      projectId,
-                                      messageId: msg.id,
-                                      idempotencyKey: crypto.randomUUID(),
-                                    });
-                                  } else {
-                                    addBookmarkMutation.mutate({
-                                      projectId,
-                                      threadId: activeThread.id,
-                                      messageId: msg.id,
-                                      idempotencyKey: crypto.randomUUID(),
-                                    });
+                              <Tooltip>
+                                <TooltipTrigger
+                                  render={
+                                    <button
+                                      type="button"
+                                      aria-pressed={isBookmarked}
+                                      aria-label={isBookmarked ? t('comms.bookmarkRemove') : t('comms.bookmarkAdd')}
+                                      disabled={addBookmarkMutation.isPending || removeBookmarkMutation.isPending}
+                                      onClick={() => {
+                                        if (isBookmarked) {
+                                          removeBookmarkMutation.mutate({
+                                            projectId,
+                                            messageId: msg.id,
+                                            idempotencyKey: crypto.randomUUID(),
+                                          });
+                                        } else {
+                                          addBookmarkMutation.mutate({
+                                            projectId,
+                                            threadId: activeThread.id,
+                                            messageId: msg.id,
+                                            idempotencyKey: crypto.randomUUID(),
+                                          });
+                                        }
+                                      }}
+                                      data-testid={`comms-bookmark-toggle-${msg.id}`}
+                                      className={cn(
+                                        'inline-flex min-h-11 min-w-11 items-center justify-center rounded-md text-xs transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-7 md:min-h-0 md:min-w-0',
+                                        isBookmarked
+                                          ? 'bg-primary/15 text-primary'
+                                          : 'text-muted-foreground hover:bg-muted hover:text-foreground',
+                                      )}
+                                    >
+                                      <ProjectIcon name="flag" className="size-3.5" />
+                                    </button>
                                   }
-                                }}
-                                data-testid={`comms-bookmark-toggle-${msg.id}`}
-                                className={cn(
-                                  'inline-flex min-h-11 min-w-11 items-center justify-center rounded-md text-xs transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-7 md:min-h-0 md:min-w-0',
-                                  isBookmarked
-                                    ? 'bg-primary/15 text-primary'
-                                    : 'text-muted-foreground hover:bg-muted hover:text-foreground',
-                                )}
-                              >
-                                <ProjectIcon name="flag" className="size-3.5" />
-                              </button>
+                                />
+                                <TooltipContent>
+                                  {isBookmarked ? t('comms.bookmarkRemove') : t('comms.bookmarkAdd')}
+                                </TooltipContent>
+                              </Tooltip>
 
                               {canModify && (
-                                <label
-                                  title={t('comms.attachToMessageButton')}
-                                  className="inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center rounded-md text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-within:ring-2 focus-within:ring-ring md:size-7 md:min-h-0 md:min-w-0"
-                                >
-                                  <ProjectIcon name="paperclip" className="size-3.5" />
-                                  <span className="sr-only">{t('comms.attachToMessageButton')}</span>
-                                  <input
-                                    type="file"
-                                    multiple
-                                    disabled={uploadingMessageId === msg.id}
-                                    onChange={(e) => {
-                                      void handleAttachToExistingMessage(msg.id, e.target.files);
-                                      e.target.value = '';
-                                    }}
-                                    data-testid={`comms-message-file-input-${msg.id}`}
-                                    className="sr-only"
+                                <Tooltip>
+                                  <TooltipTrigger
+                                    render={
+                                      <label
+                                        className="inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center rounded-md text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-within:ring-2 focus-within:ring-ring md:size-7 md:min-h-0 md:min-w-0"
+                                      >
+                                        <ProjectIcon name="paperclip" className="size-3.5" />
+                                        <span className="sr-only">{t('comms.attachToMessageButton')}</span>
+                                        <input
+                                          type="file"
+                                          multiple
+                                          disabled={uploadingMessageId === msg.id}
+                                          onChange={(e) => {
+                                            void handleAttachToExistingMessage(msg.id, e.target.files);
+                                            e.target.value = '';
+                                          }}
+                                          data-testid={`comms-message-file-input-${msg.id}`}
+                                          className="sr-only"
+                                        />
+                                      </label>
+                                    }
                                   />
-                                </label>
+                                  <TooltipContent>{t('comms.attachToMessageButton')}</TooltipContent>
+                                </Tooltip>
                               )}
 
                               {canModify && canEditText && (
-                                <button
-                                  type="button"
-                                  aria-label={t('comms.editMessage')}
-                                  title={t('comms.editMessage')}
-                                  onClick={() => {
-                                    setEditingMessageId(msg.id);
-                                    setEditingMessageBody(msg.body);
-                                    setConfirmDeleteMessageId(null);
-                                  }}
-                                  data-testid={`comms-message-edit-${msg.id}`}
-                                  className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-7 md:min-h-0 md:min-w-0"
-                                >
-                                  <ProjectIcon name="edit" className="size-3.5" />
-                                </button>
+                                <Tooltip>
+                                  <TooltipTrigger
+                                    render={
+                                      <button
+                                        type="button"
+                                        aria-label={t('comms.editMessage')}
+                                        onClick={() => {
+                                          setEditingMessageId(msg.id);
+                                          setEditingMessageBody(msg.body);
+                                          setConfirmDeleteMessageId(null);
+                                        }}
+                                        data-testid={`comms-message-edit-${msg.id}`}
+                                        className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-7 md:min-h-0 md:min-w-0"
+                                      >
+                                        <ProjectIcon name="edit" className="size-3.5" />
+                                      </button>
+                                    }
+                                  />
+                                  <TooltipContent>{t('comms.editMessage')}</TooltipContent>
+                                </Tooltip>
                               )}
 
                               {canModify &&
@@ -3229,16 +3286,22 @@ export function ProjectCommsWorkspace({
                                     </Button>
                                   </div>
                                 ) : (
-                                  <button
-                                    type="button"
-                                    aria-label={t('comms.deleteMessage')}
-                                    title={t('comms.deleteMessage')}
-                                    onClick={() => setConfirmDeleteMessageId(msg.id)}
-                                    data-testid={`comms-message-delete-${msg.id}`}
-                                    className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-destructive focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-7 md:min-h-0 md:min-w-0"
-                                  >
-                                    <ProjectIcon name="trash" className="size-3.5" />
-                                  </button>
+                                  <Tooltip>
+                                    <TooltipTrigger
+                                      render={
+                                        <button
+                                          type="button"
+                                          aria-label={t('comms.deleteMessage')}
+                                          onClick={() => setConfirmDeleteMessageId(msg.id)}
+                                          data-testid={`comms-message-delete-${msg.id}`}
+                                          className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-destructive focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-7 md:min-h-0 md:min-w-0"
+                                        >
+                                          <ProjectIcon name="trash" className="size-3.5" />
+                                        </button>
+                                      }
+                                    />
+                                    <TooltipContent>{t('comms.deleteMessage')}</TooltipContent>
+                                  </Tooltip>
                                 ))}
                             </div>
                           )}
@@ -3433,7 +3496,7 @@ export function ProjectCommsWorkspace({
                               className="w-56 p-1.5"
                             >
                               <div
-                                role="menu"
+                                role="group"
                                 aria-label={t('comms.composerMoreActionsLabel')}
                                 className="flex flex-col gap-0.5"
                               >
@@ -3489,22 +3552,28 @@ export function ProjectCommsWorkspace({
                             </PopoverContent>
                           </Popover>
 
-                          <Button
-                            type="button"
-                            variant={replyMentionPickerOpen || replyMentions.length > 0 ? 'secondary' : 'ghost'}
-                            size="sm"
-                            aria-label={t('comms.mentionButton')}
-                            title={t('comms.mentionButton')}
-                            aria-expanded={replyMentionPickerOpen}
-                            onClick={() => setReplyMentionPickerOpen((prev) => !prev)}
-                            data-testid="comms-reply-mention-toggle"
-                            className="min-h-11 min-w-11 gap-0.5 rounded-lg px-2 text-xs md:size-auto md:min-h-7 md:min-w-7"
-                          >
-                            <span aria-hidden="true" className="text-sm leading-none font-semibold">@</span>
-                            {replyMentions.length > 0 && (
-                              <span className="tabular-nums">{replyMentions.length}</span>
-                            )}
-                          </Button>
+                          <Tooltip>
+                            <TooltipTrigger
+                              render={
+                                <Button
+                                  type="button"
+                                  variant={replyMentionPickerOpen || replyMentions.length > 0 ? 'secondary' : 'ghost'}
+                                  size="sm"
+                                  aria-label={t('comms.mentionButton')}
+                                  aria-expanded={replyMentionPickerOpen}
+                                  onClick={() => setReplyMentionPickerOpen((prev) => !prev)}
+                                  data-testid="comms-reply-mention-toggle"
+                                  className="min-h-11 min-w-11 gap-0.5 rounded-lg px-2 text-xs md:size-auto md:min-h-7 md:min-w-7"
+                                >
+                                  <span aria-hidden="true" className="text-sm leading-none font-semibold">@</span>
+                                  {replyMentions.length > 0 && (
+                                    <span className="tabular-nums">{replyMentions.length}</span>
+                                  )}
+                                </Button>
+                              }
+                            />
+                            <TooltipContent>{t('comms.mentionButton')}</TooltipContent>
+                          </Tooltip>
 
                           {parsedReplyScheduledIso && (
                             <span className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 text-xs text-primary">
@@ -4155,13 +4224,12 @@ export function ProjectCommsInboxPanel({ orgSlug }: { orgSlug: string }) {
                       <span className="min-w-0 truncate">
                         {hit.projectName} · #{hit.channelName} · {hit.authorName}
                       </span>
-                      <time
-                        dateTime={hit.createdAt}
-                        title={f.dateTime(hit.createdAt)}
-                        className="shrink-0 tabular-nums"
-                      >
-                        {relativeTime || f.dateTime(hit.createdAt)}
-                      </time>
+                      <RelativeTimeText
+                        iso={hit.createdAt}
+                        relative={relativeTime}
+                        absolute={f.dateTime(hit.createdAt)}
+                        className="shrink-0"
+                      />
                     </div>
                     <p className="truncate text-sm font-semibold text-foreground">{hit.threadTitle}</p>
                     <p className="line-clamp-1 truncate text-xs text-muted-foreground">{hit.excerpt}</p>
@@ -4206,13 +4274,12 @@ export function ProjectCommsInboxPanel({ orgSlug }: { orgSlug: string }) {
                       <span className="min-w-0 truncate">
                         {bm.projectName} · #{bm.channelName} · {bm.authorName}
                       </span>
-                      <time
-                        dateTime={bm.messageCreatedAt}
-                        title={f.dateTime(bm.messageCreatedAt)}
-                        className="shrink-0 tabular-nums"
-                      >
-                        {relativeTime || f.dateTime(bm.messageCreatedAt)}
-                      </time>
+                      <RelativeTimeText
+                        iso={bm.messageCreatedAt}
+                        relative={relativeTime}
+                        absolute={f.dateTime(bm.messageCreatedAt)}
+                        className="shrink-0"
+                      />
                     </div>
                     <p className="truncate text-sm font-semibold text-foreground">{bm.threadTitle}</p>
                     <p className="line-clamp-1 truncate text-xs text-muted-foreground">{bm.body}</p>
@@ -4296,9 +4363,11 @@ export function ProjectCommsInboxPanel({ orgSlug }: { orgSlug: string }) {
                 </Link>
 
                 <div className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground tabular-nums">
-                  <time dateTime={item.lastMessageAt} title={f.dateTime(item.lastMessageAt)}>
-                    {relativeLast || f.dateTime(item.lastMessageAt)}
-                  </time>
+                  <RelativeTimeText
+                    iso={item.lastMessageAt}
+                    relative={relativeLast}
+                    absolute={f.dateTime(item.lastMessageAt)}
+                  />
                   {hasUnread && (
                     <Button
                       type="button"

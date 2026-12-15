@@ -99,9 +99,11 @@ test('Wave 20 Slice 4 Project Comms & Inbox declutter, viewport-locked 3-pane, h
   await expect(page.getByTestId('comms-thread-title')).toHaveText('Chủ đề mở đầu tiên');
 
   // Schedule a reply via compact + composer and verify slim scheduled badge popover (zero top strip)
+  const problems: string[] = [];
   await page.getByTestId('comms-reply-input').fill('Tin nhắn hẹn giờ cho buổi sáng.');
   await page.getByTestId('comms-composer-plus-trigger').click();
   await expect(page.getByTestId('comms-composer-plus-popover')).toBeVisible();
+  problems.push(...(await auditSurface(page, '1440px light plus-popover-open', false)));
   await page.getByTestId('comms-schedule-toggle').click();
   await page.getByTestId('comms-schedule-preset-tomorrow').click();
   await page.getByTestId('comms-reply-submit').click();
@@ -152,7 +154,6 @@ test('Wave 20 Slice 4 Project Comms & Inbox declutter, viewport-locked 3-pane, h
   await expect(page.getByTestId('comms-checkins-filter-cadence')).toBeVisible();
   await expect(page.getByTestId('comms-checkins-filter-mood')).toBeVisible();
 
-  const problems: string[] = [];
   problems.push(...(await auditSurface(page, '1440px light checkins')));
 
   // 3) 1440px light & dark audits on Discussions

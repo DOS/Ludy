@@ -655,7 +655,7 @@ export function ProjectCommsCheckinPanel({
         {headerSlot && (
           <div
             data-testid="comms-checkins-vy-slot"
-            className="min-w-0 max-w-full has-[[data-testid='comms-blocker-summary-panel']]:w-full has-[[data-testid='comms-blocker-summary-panel']]:basis-full"
+            className="min-w-0 max-w-full has-[[data-testid='comms-blocker-summary-panel']]:w-full has-[[data-testid='comms-blocker-summary-panel']]:basis-full has-[[data-slot='alert']]:w-full has-[[data-slot='alert']]:basis-full"
           >
             {headerSlot}
           </div>
@@ -777,10 +777,16 @@ export function ProjectCommsCheckinPanel({
                     <span aria-hidden="true" className="text-muted-foreground">·</span>
                     <time
                       dateTime={item.createdAt}
-                      title={f.dateTime(item.createdAt)}
                       className="text-muted-foreground tabular-nums"
                     >
-                      {relativeCreated || f.dateTime(item.createdAt)}
+                      {relativeCreated ? (
+                        <>
+                          <span>{relativeCreated}</span>
+                          <span className="sr-only"> ({f.dateTime(item.createdAt)})</span>
+                        </>
+                      ) : (
+                        f.dateTime(item.createdAt)
+                      )}
                     </time>
                   </div>
                   <Button

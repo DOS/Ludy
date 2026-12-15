@@ -575,6 +575,10 @@ describe('Wave 20 Slice 4: Decluttered Project Comms & Inbox UX (#9021)', () => 
         .querySelector('[data-testid="comms-composer-plus-trigger"]')!
         .dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
     });
+    const plusPopover = container.querySelector('[data-testid="comms-composer-plus-popover"]');
+    expect(plusPopover).not.toBeNull();
+    expect(plusPopover!.querySelector('[role="group"]')).not.toBeNull();
+    expect(plusPopover!.querySelector('[role="menu"]')).toBeNull();
     expect(container.querySelector('[data-testid="comms-reply-attach-button"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="comms-reply-poll-button"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="comms-schedule-toggle"]')).not.toBeNull();
@@ -648,7 +652,7 @@ describe('Wave 20 Slice 4: Decluttered Project Comms & Inbox UX (#9021)', () => 
 
     const inboxList = container.querySelector('[data-testid="comms-inbox-list"]');
     expect(inboxList?.className).toContain('divide-y');
-    expect(container.querySelector('[data-testid="card"]')).toBeNull();
+    expect(container.querySelector('[data-slot="card"]')).toBeNull();
     expect(container.querySelector(`[data-testid="comms-inbox-snippet-${OPEN_THREAD_ID}"]`)?.textContent).toContain(
       'Dự án A · #Thảo luận chung',
     );
