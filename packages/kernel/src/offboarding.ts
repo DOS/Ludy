@@ -220,6 +220,7 @@ export const EXPORT_TABLES = {
   'finance.period_balance_delta': { from: 'ludy_finance.period_balance_delta', omit: [] },
   'finance.legal_entity_books': { from: 'ludy_finance.legal_entity_books', omit: [] },
   'finance.household_profile': { from: 'ludy_finance.household_profile', omit: [] },
+  'finance.micro_enterprise_profile': { from: 'ludy_finance.micro_enterprise_profile', omit: [] },
   'finance.marketplace_vat_rate': { from: 'ludy_finance.marketplace_vat_rate', omit: [] },
   // The items an owner entered into the 90-day cash forecast (#5326): planning input, the label in the owner's own words.
   'finance.cash_forecast_item': { from: 'ludy_finance.cash_forecast_item', omit: [] },

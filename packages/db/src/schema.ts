@@ -801,6 +801,20 @@ export type HouseholdQttExpenseOverrideTable = Refine<
 export const MARKETPLACE_VAT_METHODS = ['deduction', 'none'] as const;
 export type MarketplaceVatMethod = (typeof MARKETPLACE_VAT_METHODS)[number];
 export type MarketplaceVatRateTable = Refine<G.FinanceMarketplaceVatRateTable, { method: MarketplaceVatMethod; legal_entity_id: LegalEntityColumn }, 'legal_entity_id'>;
+// Circular 58/2026/TT-BTC micro-enterprise opt-in profile (#8905, TT58-1; Refs #8461): dated VAT/CIT tax-method preset over TT133 books.
+export const MICRO_ENTERPRISE_VAT_METHODS = ['deduction', 'percentage'] as const;
+export type MicroEnterpriseVatMethod = (typeof MICRO_ENTERPRISE_VAT_METHODS)[number];
+export const MICRO_ENTERPRISE_CIT_METHODS = ['income', 'percentage'] as const;
+export type MicroEnterpriseCitMethod = (typeof MICRO_ENTERPRISE_CIT_METHODS)[number];
+export type MicroEnterpriseProfileTable = Refine<
+  G.FinanceMicroEnterpriseProfileTable,
+  {
+    vat_method: ColumnType<MicroEnterpriseVatMethod, MicroEnterpriseVatMethod, never>;
+    cit_method: ColumnType<MicroEnterpriseCitMethod, MicroEnterpriseCitMethod, never>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
 export type HouseholdThresholdTable = Refine<G.FinanceHouseholdThresholdTable, { status: HouseholdRuleStatus }>;
 // The 2026 reductions as dated law rows (#3710): `kind` is the tax the cut applies to.
 export const HOUSEHOLD_REDUCTION_KINDS = ['vat', 'pit'] as const;
@@ -3853,6 +3867,7 @@ type Refined = Tables<{
   'ludy_finance.household_qtt_expense_override': HouseholdQttExpenseOverrideTable;
   'ludy_finance.opening_invoice': OpeningInvoiceTable;
   'ludy_finance.marketplace_vat_rate': MarketplaceVatRateTable;
+  'ludy_finance.micro_enterprise_profile': MicroEnterpriseProfileTable;
   'ludy_finance.household_threshold': HouseholdThresholdTable;
   'ludy_finance.household_trade_rate': HouseholdTradeRateTable;
   'ludy_finance.household_tax_reduction': HouseholdTaxReductionTable;

@@ -69,6 +69,7 @@ export const KEPT: Readonly<Record<string, string>> = {
   'ludy_finance.stock_warehouse': 'the warehouses per legal entity referenced by stock_move and stock_count: kept with the stock book (#7040)',
   'ludy_finance.legal_entity_books': "each entity's accounting regime, which the kept entries were booked under (#1403)",
   'ludy_finance.household_profile': "a household business's tax group and PIT method, and the representative who signs its books: the books of Circular 152 are views over the kept ledger through this profile, so it stays with the accounting records (#2517)",
+  'ludy_finance.micro_enterprise_profile': 'append-only Circular 58/2026 micro-enterprise accounting profiles (View-Over-TT133), kept with the books (Accounting Law 88/2015, Art. 41) (#8905)',
 };
 
 export type PurgeCatalog = {
