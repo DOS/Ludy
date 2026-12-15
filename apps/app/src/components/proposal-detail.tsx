@@ -936,7 +936,7 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
       size="sm"
       disabled={!item.canEdit || busy}
       aria-label={sale ? t('revenueAccountFor', { line: String(l.lineNo) }) : t('debitAccountFor', { line: String(l.lineNo) })}
-      className="w-full"
+      className="w-full min-h-11"
       value={l.account === UNCLASSIFIED_ACCOUNT_CODE ? '' : l.account}
       onChange={(e) => setLineAccounts((prev) => ({ ...prev, [l.lineNo]: e.target.value }))}
     >
@@ -1531,7 +1531,7 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
                       {t('exchangeRate', { currency: payload.invoice.currency })}
                       <Input className="mt-1 w-40" inputMode="decimal" value={exchangeRate} onChange={(e) => setExchangeRate(e.target.value)} placeholder="25450" />
                     </Label>
-                    <Button type="submit" variant="outline" size="sm" disabled={busy || !enteredRate}>
+                    <Button type="submit" variant="outline" size="sm" className="min-h-11" disabled={busy || !enteredRate}>
                       {t('saveExchangeRate')}
                     </Button>
                     {exchangeRate.trim() !== '' && (

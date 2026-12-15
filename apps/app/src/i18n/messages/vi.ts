@@ -20622,6 +20622,9 @@ export const vi = {
     totalRow: 'Tổng cộng ({count} dòng)',
     emptyTitle: 'Chưa có phát sinh trong kỳ',
     emptyHint: 'Chưa có bút toán đã ghi sổ nào thuộc các tài khoản của sổ này trong kỳ đã chọn.',
+    pageOf: 'Trang {page}/{total}',
+    prevPage: 'Trang trước',
+    nextPage: 'Trang sau',
     columns: {
       date: 'Ngày ghi sổ',
       reference: 'Số chứng từ',
@@ -33240,6 +33243,7 @@ export const vi = {
       FCT_VOUCHER_STALE: 'Dữ liệu bản tính thuế nhà thầu hoặc chế độ sổ sách đã thay đổi; hãy từ chối và lập lại đề xuất.',
       FCT_ZERO_TAX: 'Tổng thuế nhà thầu phải nộp bằng 0 nên không cần lập bút toán.',
       PURCHASE_DOCUMENT_NOT_FOUND: 'Không tìm thấy chứng từ mua vào hợp lệ thuộc đơn vị này.',
+      TT58_BOOK_NOT_APPLICABLE: 'Sổ này không áp dụng cho phương pháp kế toán hiện tại của doanh nghiệp.',
       VAT_OFFSET_LATER_EXISTS: 'Đã có bút toán bù trừ thuế GTGT của một kỳ sau chưa đảo. Hãy đảo bút toán đó trước khi bù trừ kỳ này.',
       VAT_OFFSET_REVERSAL_LATE: 'Bút toán bù trừ thuế GTGT của kỳ này đã bị đảo bằng bút toán ghi sau ngày cuối kỳ, nên sổ cuối kỳ vẫn còn bút toán đó và không lập lại bằng đề xuất này được. Hãy lập phiếu kế toán tay (một bút toán đảo không đảo lại được); lần sau hãy ghi ngày đảo không muộn hơn ngày cuối kỳ.',
       VAT_OFFSET_KEY_RESERVED: 'Nhãn [vat-offset:kỳ] chỉ do đề xuất bù trừ thuế GTGT tạo ra. Hãy dùng đề xuất đó thay vì tự gõ nhãn.',

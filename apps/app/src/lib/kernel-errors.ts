@@ -2811,6 +2811,7 @@ export const KERNEL_ERROR_CODES = [
   'FCT_VOUCHER_STALE',
   'FCT_ZERO_TAX',
   'PURCHASE_DOCUMENT_NOT_FOUND',
+  'TT58_BOOK_NOT_APPLICABLE',
 ] as const;
 
 export type KernelErrorCode = (typeof KERNEL_ERROR_CODES)[number];
