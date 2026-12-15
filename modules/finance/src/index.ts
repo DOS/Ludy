@@ -205,6 +205,24 @@ import { stockOpeningCommands, stockOpeningQueries } from './stock-opening.ts';
 import { stockExportCommands } from './stock-export.ts';
 import { householdCommands, householdQueries } from './household.ts';
 import { tt58ProfileCommands, tt58ProfileQueries } from './tt58-profile.ts';
+import { tt58StatementQueries } from './tt58-statements.ts';
+export { buildTt58StatementsWorkbook } from './tt58-statements.ts';
+export {
+  B01_LINES_TT58,
+  B01_TT58,
+  B02_LINES_TT58,
+  TT58_DRAFT_WATERMARK,
+  buildB01Dnsn,
+  buildB02Dnsn,
+  type BuildB01DnsnOptions,
+  type BuildB02DnsnOptions,
+  type Tt58B01DnsnData,
+  type Tt58B01DnsnResult,
+  type Tt58B02DnsnData,
+  type Tt58B02DnsnResult,
+  type Tt58DnsnLine,
+  type Tt58ExemptResult,
+} from './domain/tt58-reports.ts';
 import { householdBookCommands, householdBookQueries } from './household-books.ts';
 import { householdReturnQueries } from './household-return.ts';
 import { householdCalendarQueries } from './household-calendar.ts';
@@ -591,6 +609,7 @@ export const financeQueries: FinanceQueryList = [
   ...householdS2dQueries,
   ...householdS2eQueries,
   ...tt58ProfileQueries,
+  ...tt58StatementQueries,
   ...fixedAssetQueries,
   ...bankFeedQueries,
   ...bankAccountNumberQueries,
