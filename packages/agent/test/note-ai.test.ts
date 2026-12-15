@@ -117,6 +117,40 @@ describe('checkNoteSummary (#1677)', () => {
   });
 });
 
+describe('short links and bare domains in a note summary and to-do suggestions (#8965)', () => {
+  const source = 'Tài liệu ở rb.gy/x nhé, hẹn gặp ở TP.HCM.';
+
+  it('drops a summary sentence and a bullet that write a short link, a bare domain, an IP address or a word with a slash the note does not write, and keeps one it holds', () => {
+    const out = checkNoteSummary(
+      JSON.stringify({
+        summary: 'Xem rb.gy/y. Xem shorturl.at/x. Xem GOO.GL. Xem abc.app. Xem goo。gl. Xem 1.2.3.4. Xem 360.cn. Xem docs/bao-gia. Xem rb.gy/x.',
+        bullets: ['Xem rb.gy/y', 'Xem GOO.GL', 'Xem goo。gl', 'Xem rb.gy/x', 'Hẹn gặp ở TP.HCM'],
+      }),
+      source,
+    );
+    expect(out.summary).toBe('Xem rb.gy/x.');
+    expect(out.bullets).toEqual(['Xem rb.gy/x', 'Hẹn gặp ở TP.HCM']);
+    expect(out.dropped).toBe(11);
+  });
+
+  it('drops a to-do title and blanks a detail that write a link the note does not write', () => {
+    const out = checkTodoSuggestions(
+      JSON.stringify({
+        suggestions: [
+          { title: 'Xem rb.gy/y', details: '', dueOn: null },
+          { title: 'Xem GOO.GL', details: '', dueOn: null },
+          { title: 'Xem goo。gl', details: '', dueOn: null },
+          { title: 'Xem 1.2.3.4', details: '', dueOn: null },
+          { title: 'Xem rb.gy/x', details: 'Thêm ở abc.app', dueOn: null },
+        ],
+      }),
+      { noteTitle: 'Ghi chú A', noteBody: source, today: TODAY },
+    );
+    expect(out.suggestions).toEqual([{ title: 'Xem rb.gy/x', details: '', dueOn: null }]);
+    expect(out.dropped).toBe(5);
+  });
+});
+
 describe('checkTodoSuggestions (#1677)', () => {
   it('caps at 10 suggestions, grounds dates and figures strictly in note text, and sanitizes XSS/links', () => {
     const noteText =

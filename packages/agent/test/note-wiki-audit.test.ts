@@ -265,6 +265,30 @@ describe('note-wiki-audit (#8782)', () => {
     expect(parsed.findings.some((f) => f.noteIds.includes(DOC_ARCHIVED_SOP.id))).toBe(false);
   });
 
+  // #8965: a short link, a bare domain, an IP address or a word with a slash that the fixed list misses is a link the audited documents do not write.
+  it('refuses a summary and drops a finding that write a short link, a bare domain, an IP address or a word with a slash no cited document writes, and keeps one a document holds (#8965)', () => {
+    const docs = [{ ...DOC_OVERDUE, body: `Mẫu đơn ở rb.gy/x.\n${DOC_OVERDUE.body}` }, DOC_CONFLICT_UNVERIFIED];
+    const finding = (detail: string, title = 'Xung đột thời hạn hoàn tiền') => ({
+      kind: 'potential_conflict',
+      severity: 'high',
+      title,
+      detail,
+      noteIds: [DOC_OVERDUE.id, DOC_CONFLICT_UNVERIFIED.id],
+      suggestedAction: 'create_todo',
+    });
+    for (const bad of ['Xem rb.gy/y.', 'Xem shorturl.at/x.', 'Xem GOO.GL.', 'Xem abc.app.', 'Xem goo。gl.', 'Xem 1.2.3.4.', 'Xem 360.cn.', 'Xem docs/bao-gia.']) {
+      expect(() => checkNoteWikiAudit(JSON.stringify({ summary: bad, findings: [] }), { docs, language: 'vi' }), bad).toThrow(NoteWikiAuditError);
+      const dropped = checkNoteWikiAudit(JSON.stringify({ summary: 'Đã rà soát tài liệu.', findings: [finding(bad)] }), { docs, language: 'vi' });
+      expect(dropped.droppedFindings, bad).toBe(1);
+      expect(dropped.aiFindingCount, bad).toBe(0);
+      const titled = checkNoteWikiAudit(JSON.stringify({ summary: 'Đã rà soát tài liệu.', findings: [finding('Hai SOP quy định khác nhau.', bad)] }), { docs, language: 'vi' });
+      expect(titled.droppedFindings, bad).toBe(1);
+    }
+    const kept = checkNoteWikiAudit(JSON.stringify({ summary: 'Mẫu đơn ở rb.gy/x.', findings: [finding('Mẫu đơn ở rb.gy/x khác thời hạn.')] }), { docs, language: 'vi' });
+    expect(kept.droppedFindings).toBe(0);
+    expect(kept.findings.find((f) => f.kind === 'potential_conflict')?.detail).toBe('Mẫu đơn ở rb.gy/x khác thời hạn.');
+  });
+
   it('escapes prompt fences in untrusted titles/excerpts and rejects prompt-tag leaks or autonomous directives', async () => {
     const { ports, captured } = makePorts(
       JSON.stringify({
