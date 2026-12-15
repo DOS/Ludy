@@ -111,6 +111,9 @@ describe('customerVoiceLines', () => {
     // Neighbouring decisions and item titles are read together too (the facts of a meeting are its decisions, then its summary lines, then its item titles), and an email address cut after the "@".
     expect(lines(['Khách chê giá', 'Gọi 0901', '234567', 'Khách cần giao nhanh'])).toEqual(['Khách chê giá', 'Khách cần giao nhanh']);
     expect(lines(['Khách chê giá', 'Email lan@', 'congty.vn', 'Khách cần giao nhanh'])).toEqual(['Khách chê giá', 'Khách cần giao nhanh']);
+    // The same when the first half is the whole of its fact, and when the address is cut before the "@".
+    expect(lines(['Khách chê giá', 'lan@', 'congty.vn', 'Khách cần giao nhanh'])).toEqual(['Khách chê giá', 'Khách cần giao nhanh']);
+    expect(lines(['Khách chê giá', 'Email lan', '@congty.vn', 'Khách cần giao nhanh'])).toEqual(['Khách chê giá', 'Khách cần giao nhanh']);
     // Ordinary neighbours are kept: figures and dates that are not a phone number. (An amount cut in the middle of its digits across two lines reads like a number and is held back: it fails closed.)
     expect(lines(['Báo giá 120.000.000 đồng là cao', 'Hẹn 2026-12-18', 'Giao 15 xe', 'Khách chê giá'])).toHaveLength(4);
   });
@@ -120,8 +123,10 @@ describe('customerVoiceLines', () => {
     const lines = (list: string[]) => customerVoiceLines(facts([meeting(1, { facts: list })]), { holdsLink: bare }).map((l) => l.text);
     expect(lines(['Khách chê giá', 'Xem congty.vn/gia', 'Mở bit.ly/abc', 'Khách cần giao nhanh'])).toEqual(['Khách chê giá', 'Khách cần giao nhanh']);
     expect(lines(['Khách chê giá', 'Xem congty.', 'vn/gia', 'Khách cần giao nhanh'])).toEqual(['Khách chê giá', 'Khách cần giao nhanh']);
-    // Without the check a bare link is not this package's to find.
-    expect(customerVoiceLines(facts([meeting(1, { facts: ['Xem congty.vn/gia'] })]))).toHaveLength(1);
+    // The check is the caller's: a fact the contact rule does not hold is held back when the check says so, and not otherwise.
+    const marked = (list: string[], on: boolean) => customerVoiceLines(facts([meeting(1, { facts: list })]), on ? { holdsLink: (text: string) => text.includes('nội bộ') } : {}).map((l) => l.text);
+    expect(marked(['Khách chê giá', 'Xem trang nội bộ'], true)).toEqual(['Khách chê giá']);
+    expect(marked(['Khách chê giá', 'Xem trang nội bộ'], false)).toEqual(['Khách chê giá', 'Xem trang nội bộ']);
     expect(customerVoiceEligibleCount(facts([meeting(1, { facts: ['Xem congty.vn/gia', 'Khách chê giá'] })]), { holdsLink: bare })).toBe(1);
   });
 

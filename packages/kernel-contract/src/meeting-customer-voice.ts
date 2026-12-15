@@ -165,6 +165,19 @@ function contactHeldBack(texts: readonly string[], hold: CustomerVoiceHold): boo
     held[i] = true;
     held[i + 1] = true;
   }
+  // A fact that ends with an "@" (an email address cut after it) or begins with one is the half of an address whatever its neighbour holds alone (the other half, a bare domain, may be held back by itself already, and
+  // then the pair above is not looked at): both halves go.
+  for (let i = 0; i < texts.length; i += 1) {
+    const text = customerVoiceFlat(texts[i] as string).normalize('NFKC');
+    if (text.endsWith('@') && i + 1 < texts.length) {
+      held[i] = true;
+      held[i + 1] = true;
+    }
+    if (text.startsWith('@') && i > 0) {
+      held[i] = true;
+      held[i - 1] = true;
+    }
+  }
   for (const i of triples) {
     held[i] = true;
     held[i + 1] = true;
