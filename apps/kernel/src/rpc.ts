@@ -352,6 +352,7 @@ import {
 } from './project-comms-ai.ts';
 import { prepareProjectCycleSummary, projectCycleSummaryAi } from './project-cycle-summary-ai.ts';
 import { preparePortalFeedbackDigest, preparePortalStatusDraft, projectPortalAi } from './project-portal-ai.ts';
+import { projectScheduleAi, runProjectScheduleAssist } from './project-schedule-ai.ts';
 import { prepareRoadmapChangelogDraft, prepareRoadmapDedupe, prepareRoadmapSignalMatch, projectRoadmapAi } from './project-roadmap-ai.ts';
 import { prepareProjectTriageAssist, projectTriageAi } from './project-triage-ai.ts';
 import {
@@ -1548,6 +1549,15 @@ export function createRpcHandler(
                   conversationReader.projectPortalFeedbackDigest.bind(conversationReader),
               }
             : {}),
+        }
+      : null,
+    suggestionBudget(),
+  );
+  const projectScheduleCoworker = projectScheduleAi(
+    conversationReader?.projectScheduleRiskAssist
+      ? {
+          projectScheduleRiskAssist:
+            conversationReader.projectScheduleRiskAssist.bind(conversationReader),
         }
       : null,
     suggestionBudget(),
@@ -9763,6 +9773,11 @@ export function createRpcHandler(
       ),
       get: os.projects.get.handler(projectsQuery('projects.project.get')),
       board: os.projects.board.handler(projectsQuery('projects.board')),
+      scheduleAssist: os.projects.scheduleAssist.handler(({ context, input }) =>
+        inProjects(context, (orgId, actor) =>
+          runProjectScheduleAssist({ runtime, ai: projectScheduleCoworker }, orgId, actor, input),
+        ),
+      ),
       weeklyStatus: os.projects.weeklyStatus.handler(({ context, input }) =>
         inProjects(context, async (orgId, actor) => {
           const source = await runtime.query<ProjectWeeklyStatusSource>('projects.weekly_status_source', { projectId: input.projectId }, { actor, orgId });
