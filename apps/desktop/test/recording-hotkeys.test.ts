@@ -304,9 +304,15 @@ describe('recording hotkeys lifecycle manager (#9122)', () => {
       shortcut: reg.adapter,
       platform: 'win32',
       handlers: {
-        onBookmark: () => events.push('bookmark'),
-        onQuickNoteFocus: () => events.push('note'),
-        onTogglePause: () => events.push('pause'),
+        onBookmark: () => {
+          events.push('bookmark');
+        },
+        onQuickNoteFocus: () => {
+          events.push('note');
+        },
+        onTogglePause: () => {
+          events.push('pause');
+        },
       },
     });
 
@@ -385,9 +391,15 @@ describe('recording hotkeys lifecycle manager (#9122)', () => {
       shortcut: reg.adapter,
       platform: 'darwin',
       handlers: {
-        onBookmark: () => events.push('bookmark'),
-        onQuickNoteFocus: () => events.push('note'),
-        onTogglePause: () => events.push('pause'),
+        onBookmark: () => {
+          events.push('bookmark');
+        },
+        onQuickNoteFocus: () => {
+          events.push('note');
+        },
+        onTogglePause: () => {
+          events.push('pause');
+        },
       },
     });
 
