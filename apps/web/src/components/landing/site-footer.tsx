@@ -35,6 +35,12 @@ export function SiteFooter({ dict }: { dict: Dictionary }) {
           <a href={LEGAL_PAGES.privacy.path} className="text-muted hover:text-fg">
             {footer.privacy}
           </a>
+          <a href={LEGAL_PAGES.terms.path} className="text-muted hover:text-fg">
+            {footer.terms}
+          </a>
+          <a href={LEGAL_PAGES.support.path} className="text-muted hover:text-fg">
+            {footer.support}
+          </a>
           <a href={LICENSE_URL} className="text-muted hover:text-fg">
             AGPL-3.0
           </a>

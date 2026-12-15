@@ -9,7 +9,9 @@ import { esignEn } from '../src/content/esign-en';
 import { hrmEn } from '../src/content/hrm-en';
 import { marketingEn } from '../src/content/marketing-en';
 import { privacyEn } from '../src/content/privacy-en';
+import { supportEn } from '../src/content/support-en';
 import { teamworkEn } from '../src/content/teamwork-en';
+import { termsEn } from '../src/content/terms-en';
 import { allowedPhrases, vietnameseLeft } from './vietnamese';
 
 function strings(value: unknown, path: string): Array<[path: string, text: string]> {
@@ -19,7 +21,7 @@ function strings(value: unknown, path: string): Array<[path: string, text: strin
   return [];
 }
 
-const copy = [...strings(en, 'en'), ...strings(accountingEn, 'accountingEn'), ...strings(crmEn, 'crmEn'), ...strings(marketingEn, 'marketingEn'), ...strings(esignEn, 'esignEn'), ...strings(hrmEn, 'hrmEn'), ...strings(teamworkEn, 'teamworkEn'), ...strings(privacyEn, 'privacyEn')].map(([path, text]) => [path, text.normalize('NFC')] as const);
+const copy = [...strings(en, 'en'), ...strings(accountingEn, 'accountingEn'), ...strings(crmEn, 'crmEn'), ...strings(marketingEn, 'marketingEn'), ...strings(esignEn, 'esignEn'), ...strings(hrmEn, 'hrmEn'), ...strings(teamworkEn, 'teamworkEn'), ...strings(privacyEn, 'privacyEn'), ...strings(termsEn, 'termsEn'), ...strings(supportEn, 'supportEn')].map(([path, text]) => [path, text.normalize('NFC')] as const);
 
 describe('the English copy (content/en.ts)', () => {
   it('has no Vietnamese but the allowed example names', () => {
