@@ -1291,31 +1291,67 @@ export const signApi = {
     client.sign.envelope.void({ envelopeId, ...(reason ? { reason } : {}), idempotencyKey: crypto.randomUUID() }),
   acknowledgeDecline: (envelopeId: string) =>
     client.sign.envelope.acknowledge_decline({ envelopeId, idempotencyKey: crypto.randomUUID() }),
-  addEnvelopeDocument: (input: {
-    envelopeId: string;
-    sourceFileId: string;
-    title?: string;
-    sourceDocxSha256?: string;
-  }) => client.sign.envelope.document.add({ ...input, idempotencyKey: crypto.randomUUID() }),
+  addEnvelopeDocument: (
+    input: {
+      envelopeId: string;
+      sourceFileId: string;
+      title?: string;
+      sourceDocxSha256?: string;
+    },
+    orgSlug?: string | null,
+    expectedSessionId?: string | null,
+  ) => {
+    const resolvedOrg = orgSlug === undefined ? getCurrentOrg() : orgSlug;
+    const scopedClient =
+      expectedSessionId !== undefined
+        ? createORPCClient<ContractRouterClient<typeof contract>>(
+            new RPCLink({
+              url: `${serverOrigin()}/api/rpc`,
+              headers: () => resolvePinnedRequestHeaders(resolvedOrg, expectedSessionId),
+            }),
+          )
+        : orgSlug && typeof clientForOrg === 'function'
+          ? clientForOrg(orgSlug)
+          : client;
+    return scopedClient.sign.envelope.document.add({ ...input, idempotencyKey: crypto.randomUUID() });
+  },
   removeEnvelopeDocument: (input: { envelopeId: string; documentId: string }) =>
     client.sign.envelope.document.remove({ ...input, idempotencyKey: crypto.randomUUID() }),
   reorderEnvelopeDocuments: (input: { envelopeId: string; documentIds: string[] }) =>
     client.sign.envelope.document.reorder({ ...input, idempotencyKey: crypto.randomUUID() }),
   checkPacketConsistency: (input: SignPacketConsistencyCheckInput): Promise<SignPacketConsistencyCheckResult> =>
     client.sign.packet.consistency_check(input),
-  addSigner: (input: {
-    envelopeId: string;
-    routingOrder?: number;
-    signerRole: SignSignerRole;
-    roleLabel?: string;
-    name: string;
-    email?: string;
-    phone?: string;
-    deliveryMode: SignDeliveryMode;
-    requireEmailOtp: boolean;
-    passcode?: string | null;
-    passcodeHint?: string | null;
-  }) => client.sign.signer.add({ ...input, idempotencyKey: crypto.randomUUID() }),
+  addSigner: (
+    input: {
+      envelopeId: string;
+      routingOrder?: number;
+      signerRole: SignSignerRole;
+      roleLabel?: string;
+      name: string;
+      email?: string;
+      phone?: string;
+      deliveryMode: SignDeliveryMode;
+      requireEmailOtp: boolean;
+      passcode?: string | null;
+      passcodeHint?: string | null;
+    },
+    orgSlug?: string | null,
+    expectedSessionId?: string | null,
+  ) => {
+    const resolvedOrg = orgSlug === undefined ? getCurrentOrg() : orgSlug;
+    const scopedClient =
+      expectedSessionId !== undefined
+        ? createORPCClient<ContractRouterClient<typeof contract>>(
+            new RPCLink({
+              url: `${serverOrigin()}/api/rpc`,
+              headers: () => resolvePinnedRequestHeaders(resolvedOrg, expectedSessionId),
+            }),
+          )
+        : orgSlug && typeof clientForOrg === 'function'
+          ? clientForOrg(orgSlug)
+          : client;
+    return scopedClient.sign.signer.add({ ...input, idempotencyKey: crypto.randomUUID() });
+  },
   removeSigner: (
     envelopeId: string,
     signerId: string,

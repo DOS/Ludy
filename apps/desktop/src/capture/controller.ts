@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import type { FetchLike } from '../exchange.ts';
 import type { CaptureTrayState } from '../tray-model.ts';
 import {
+  appendMeetingNote,
   createDesktopMeeting,
   CAPTURE_EVENT_NOT_NEAR,
   DesktopApiError,
@@ -40,6 +41,7 @@ import {
   type CapturePiece,
   type CaptureSource,
 } from './interface.ts';
+import { createLiveNoteQueue, type LiveNoteQueue } from './live-note-queue.ts';
 import { createDesktopLiveSender, type LocalRecordingStore, type RecordingMeta } from './live-sender.ts';
 import { sanitizePastedJoinUrl, type OfferedWindow } from './windows.ts';
 
@@ -117,6 +119,23 @@ export interface PillViewState {
   eventDetached: boolean;
   /** True on macOS when a silent-loopback warning can be resolved in System Settings -> System Audio Recording Only. */
   macAudioSettingsAvailable?: boolean;
+  /** Number of timestamped bookmarks and quick notes saved during this recording session. */
+  notesCount?: number;
+  /** True while the collapsible 1-line Quick Note bar is expanded below the pill bar. */
+  notesExpanded?: boolean;
+  /** Short transient status feedback for the latest bookmark or quick note action. */
+  noteStatus?: string | null;
+  /** True when noteStatus describes an error or deferred retry rather than a saved confirmation. */
+  noteStatusError?: boolean;
+}
+
+export interface PillNoteResult {
+  ok: boolean;
+  elapsedSeconds?: number;
+  notesCount?: number;
+  statusText?: string;
+  code?: string;
+  queued?: boolean;
 }
 
 export interface AgendaSuggestionView {
@@ -124,15 +143,24 @@ export interface AgendaSuggestionView {
   suggestedId: string | null;
 }
 
-/** Pill window height: base bar, plus the calendar event row, plus the warning allowance and optional macOS settings button. */
-export function pillWindowHeight(state: Pick<PillViewState, 'warning' | 'eventTitle' | 'macAudioSettingsAvailable'>): number {
-  return 68 + (state.eventTitle ? 56 : 0) + (state.warning ? 64 : 0) + (state.warning && state.macAudioSettingsAvailable ? 64 : 0);
+/** Pill window height: base bar, plus optional Quick Note bar and status line, plus calendar event row, plus warning allowance and optional macOS settings button. */
+export function pillWindowHeight(
+  state: Pick<PillViewState, 'warning' | 'eventTitle' | 'macAudioSettingsAvailable' | 'notesExpanded' | 'noteStatus'>,
+): number {
+  return (
+    68 +
+    (state.notesExpanded ? 52 : 0) +
+    (state.noteStatus ? 24 : 0) +
+    (state.eventTitle ? 56 : 0) +
+    (state.warning ? 64 : 0) +
+    (state.warning && state.macAudioSettingsAvailable ? 64 : 0)
+  );
 }
 
 /** Top-right workArea position for the pill window with 16 px margin, clamped inside workArea bounds. */
 export function pillWindowBounds(
   workArea: { x: number; y: number; width: number; height: number },
-  state: Pick<PillViewState, 'warning' | 'eventTitle' | 'macAudioSettingsAvailable'>,
+  state: Pick<PillViewState, 'warning' | 'eventTitle' | 'macAudioSettingsAvailable' | 'notesExpanded' | 'noteStatus'>,
 ): { x: number; y: number; width: number; height: number } {
   const width = PILL_WINDOW_WIDTH;
   const height = pillWindowHeight(state);
@@ -161,6 +189,7 @@ export interface CaptureControllerDeps {
   ui: CaptureUIHost;
   platform?: NodeJS.Platform;
   now?: () => number;
+  noteSleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   setInterval?: (cb: () => void, ms: number) => unknown;
   clearInterval?: (handle: unknown) => void;
   log?: (message: string) => void;
@@ -184,6 +213,25 @@ const DEFAULT_EVENT_TITLE = 'Sự kiện lịch';
 const META_WRITE_TRIES = 3;
 const META_WRITE_RETRY_MS = 100;
 const RECOVERY_WARNING_TEXT = 'Không lưu được thông tin khôi phục: nếu ứng dụng bị ngắt, bản ghi này có thể không tải lên lại được.';
+const NOTE_STATUS_TTL_MS = 4_000;
+const NOTE_FLUSH_TIMEOUT_MS = 5_000;
+const NOTE_TEXT_MAX = 500;
+
+function formatNoteClock(elapsedSeconds: number): string {
+  const total = Math.max(0, Math.floor(elapsedSeconds));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  const two = (n: number) => String(n).padStart(2, '0');
+  return h > 0 ? `${h}:${two(m)}:${two(s)}` : `${two(m)}:${two(s)}`;
+}
+
+function mapLiveNoteErrorVi(code: string, transient: boolean): string {
+  if (code === 'NOTES_TOO_LONG') return 'Ghi chú cuộc họp đã đạt giới hạn độ dài.';
+  if (code === 'MEETING_CAPTURE_ENDED') return 'Bản ghi đã kết thúc, không thể thêm ghi chú.';
+  if (transient) return 'Đang chờ mạng để gửi lại ghi chú.';
+  return 'Chưa lưu được ghi chú, thử lại sau.';
+}
 
 const BLOCKER_MESSAGES: Record<'title' | 'consentMethod' | 'consentAgreed', string> = {
   title: 'Vui lòng nhập tên cuộc họp trước khi ghi.',
@@ -316,6 +364,12 @@ export function createCaptureController(deps: CaptureControllerDeps) {
     macAudioSettingsAvailable: boolean;
     eventTitle: string | null;
     eventDetached: boolean;
+    noteQueue: LiveNoteQueue;
+    notesCount: number;
+    notesExpanded: boolean;
+    noteStatus: string | null;
+    noteStatusError: boolean;
+    noteStatusUntil: number | null;
     stopPromise: Promise<void> | null;
     pumpPromise: Promise<void> | null;
     stopReason: 'user' | 'mic_lost' | 'storage_full' | 'unknown' | null;
@@ -403,6 +457,10 @@ export function createCaptureController(deps: CaptureControllerDeps) {
     eventTitle: run.eventTitle,
     eventDetached: run.eventDetached,
     ...(run.macAudioSettingsAvailable ? { macAudioSettingsAvailable: true } : {}),
+    ...(run.notesCount > 0 ? { notesCount: run.notesCount } : {}),
+    ...(run.notesExpanded ? { notesExpanded: true } : {}),
+    ...(run.noteStatus ? { noteStatus: run.noteStatus } : {}),
+    ...(run.noteStatus && run.noteStatusError ? { noteStatusError: true } : {}),
   });
 
   async function openConsent(options?: { preselectedEventId?: string | null }): Promise<ConsentWindowViewState> {
@@ -668,10 +726,48 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       }, DESKTOP_HEARTBEAT_INTERVAL_MS);
       const elapsedTimer = setTimer(() => {
         if (!active) return;
-        const elapsedMs = now() - active.startedAt;
+        const currentNow = now();
+        if (active.noteStatus !== null && active.noteStatusUntil !== null && currentNow >= active.noteStatusUntil) {
+          active.noteStatus = null;
+          active.noteStatusError = false;
+          active.noteStatusUntil = null;
+        }
+        const elapsedMs = currentNow - active.startedAt;
         deps.onTrayState({ elapsedMs });
         deps.ui.updatePill(pillView(active, elapsedMs));
       }, 1000);
+
+      const noteQueue = createLiveNoteQueue({
+        send: async (entry, signal) => {
+          const res = await appendMeetingNote(
+            deps.fetch,
+            apiUrl,
+            session.token,
+            {
+              meetingId: created.meetingId,
+              elapsedSeconds: entry.elapsedSeconds,
+              ...(entry.text !== undefined ? { text: entry.text } : {}),
+            },
+            signal ? { signal } : undefined,
+          );
+          return { updatedAt: res.updatedAt };
+        },
+        ...(deps.noteSleep ? { sleep: deps.noteSleep } : {}),
+        onSaved: (entry) => {
+          if (!active || active.meetingId !== created.meetingId) return;
+          active.notesCount += 1;
+          active.noteStatus = entry.isBookmark
+            ? `Đã đánh dấu ${formatNoteClock(entry.elapsedSeconds)}`
+            : `Đã lưu ghi chú ${formatNoteClock(entry.elapsedSeconds)}`;
+          active.noteStatusError = false;
+          active.noteStatusUntil = now() + NOTE_STATUS_TTL_MS;
+          deps.ui.updatePill(pillView(active, now() - active.startedAt));
+        },
+        onError: (code, status) => {
+          // Never log note text; log only error code and HTTP status.
+          log(`live note append failed (${code}${status !== null ? ` HTTP ${status}` : ''})`);
+        },
+      });
 
       active = {
         recordingId,
@@ -689,6 +785,12 @@ export function createCaptureController(deps: CaptureControllerDeps) {
         // Only an event the person chose or confirmed was sent as agendaId; the window never sends a bare suggestion.
         eventTitle: draft.agendaId ? (agendaEvents.find((e) => e.id === draft.agendaId)?.title ?? DEFAULT_EVENT_TITLE) : null,
         eventDetached: false,
+        noteQueue,
+        notesCount: 0,
+        notesExpanded: false,
+        noteStatus: null,
+        noteStatusError: false,
+        noteStatusUntil: null,
         stopPromise: null,
         pumpPromise: null,
         stopReason: null,
@@ -792,6 +894,85 @@ export function createCaptureController(deps: CaptureControllerDeps) {
     return { ok: true };
   }
 
+  function setPillNotesExpanded(expanded: boolean): { ok: boolean; expanded: boolean } {
+    const run = active;
+    if (!run || phase !== 'recording') return { ok: false, expanded: false };
+    run.notesExpanded = expanded;
+    deps.ui.updatePill(pillView(run, now() - run.startedAt));
+    return { ok: true, expanded: run.notesExpanded };
+  }
+
+  async function appendBookmark(): Promise<PillNoteResult> {
+    const run = active;
+    if (!run || phase !== 'recording') return { ok: false, code: 'NOT_RECORDING' };
+    const elapsedSeconds = Math.min(86_400, Math.max(0, Math.floor((now() - run.startedAt) / 1000)));
+    const outcome = await run.noteQueue.enqueue({ elapsedSeconds, isBookmark: true });
+    if (outcome.ok) {
+      return {
+        ok: true,
+        elapsedSeconds,
+        notesCount: run.notesCount,
+        statusText: `Đã đánh dấu ${formatNoteClock(elapsedSeconds)}`,
+      };
+    }
+    const statusText = mapLiveNoteErrorVi(outcome.code, outcome.transient);
+    if (active === run) {
+      run.noteStatus = statusText;
+      run.noteStatusError = true;
+      run.noteStatusUntil = now() + NOTE_STATUS_TTL_MS;
+      deps.ui.updatePill(pillView(run, now() - run.startedAt));
+    }
+    return {
+      ok: false,
+      elapsedSeconds,
+      notesCount: run.notesCount,
+      statusText,
+      code: outcome.code,
+      ...(outcome.transient ? { queued: true } : {}),
+    };
+  }
+
+  async function appendQuickNote(rawText: string, capturedElapsedSeconds?: number): Promise<PillNoteResult> {
+    const run = active;
+    if (!run || phase !== 'recording') return { ok: false, code: 'NOT_RECORDING' };
+    const text = rawText
+      .replace(/[\s\u0085]+/g, ' ')
+      .replace(/\p{Cc}/gu, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, NOTE_TEXT_MAX);
+    if (text === '') return { ok: false, code: 'EMPTY_NOTE' };
+    const currentElapsed = Math.min(86_400, Math.max(0, Math.floor((now() - run.startedAt) / 1000)));
+    const elapsedSeconds =
+      capturedElapsedSeconds !== undefined && Number.isFinite(capturedElapsedSeconds)
+        ? Math.min(86_400, Math.max(0, Math.floor(capturedElapsedSeconds)))
+        : currentElapsed;
+    const outcome = await run.noteQueue.enqueue({ elapsedSeconds, text, isBookmark: false });
+    if (outcome.ok) {
+      return {
+        ok: true,
+        elapsedSeconds,
+        notesCount: run.notesCount,
+        statusText: `Đã lưu ghi chú ${formatNoteClock(elapsedSeconds)}`,
+      };
+    }
+    const statusText = mapLiveNoteErrorVi(outcome.code, outcome.transient);
+    if (active === run) {
+      run.noteStatus = statusText;
+      run.noteStatusError = true;
+      run.noteStatusUntil = now() + NOTE_STATUS_TTL_MS;
+      deps.ui.updatePill(pillView(run, now() - run.startedAt));
+    }
+    return {
+      ok: false,
+      elapsedSeconds,
+      notesCount: run.notesCount,
+      statusText,
+      code: outcome.code,
+      ...(outcome.transient ? { queued: true } : {}),
+    };
+  }
+
   async function pumpPieces(run: NonNullable<typeof active>): Promise<void> {
     try {
       for await (const piece of deps.capture.pieces as AsyncIterable<CapturePiece>) {
@@ -838,6 +1019,9 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       await deps.capture.stop().catch(() => undefined);
       await run.pumpPromise?.catch(() => undefined);
       if (run.liveSender) await run.liveSender.finish().catch(() => undefined);
+      // Flush pending or transiently deferred quick notes/bookmarks BEFORE uploadDesktopMedia or recordingStopped sets ended_at.
+      await run.noteQueue.flush(AbortSignal.timeout(NOTE_FLUSH_TIMEOUT_MS)).catch(() => undefined);
+      run.noteQueue.clear();
 
       const elapsedSeconds = Math.min(24 * 3600, Math.max(1, Math.round((now() - run.startedAt) / 1000)));
       // A copy that cannot be read (a piece that does not open, a key store that no longer unwraps the key) is not an empty one: it is kept, never deleted as if nothing had been recorded (#5861).
@@ -936,6 +1120,9 @@ export function createCaptureController(deps: CaptureControllerDeps) {
     startCapture,
     stopCapture,
     detachEvent,
+    appendBookmark,
+    appendQuickNote,
+    setPillNotesExpanded,
     reportConsentError(error: string): CaptureStartOutcome {
       deps.ui.updateConsentState(currentView({ busy: false, error }));
       return { ok: false, error };

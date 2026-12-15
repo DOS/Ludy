@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Who did the talking (#4765): each speaker's talk time and share, turns and longest monologue, on a meeting's page and as one line under the published summary. Worked out in code
+// Who did the talking (#4765): each speaker's talk time and share, turns, longest monologue and the questions they asked (#8845: lines that end in a question mark or a closed list of
+// Vietnamese question words, and how many per 10 minutes of their talk time), on a meeting's page and as one line under the published summary. Worked out in code
 // (lib/talk-time.ts) from the transcript lines the page already reads, so there is no model call, no new request and no new audit row, a reader sees the figures of the lines they may read
 // and the figures go when the transcript does. Speaker names are shown as plain text.
 import { useQuery } from '@tanstack/react-query';
-import { useTranslations } from 'use-intl';
+import { useLocale, useTranslations } from 'use-intl';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { clock } from './meeting-transcript.tsx';
@@ -27,8 +28,14 @@ function useFigures(meetingId: string, publishedOnly = false): SpeakerFigures | 
   return figures && figures.speakers.length >= 2 ? figures : null;
 }
 
+// Questions per 10 minutes with one decimal in the reader's language ("2,5"); a dash while the speaker has not talked long enough for a rate to mean anything.
+function rate(value: number | null, locale: string, none: string): string {
+  return value === null ? none : new Intl.NumberFormat(locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(value);
+}
+
 export function MeetingTalkTime({ meetingId }: { meetingId: string }) {
   const t = useTranslations('meetings.talkTime');
+  const locale = useLocale();
   const figures = useFigures(meetingId);
   if (!figures) return null;
   const percents = wholePercents(figures.speakers.map((s) => s.share));
@@ -56,8 +63,14 @@ export function MeetingTalkTime({ meetingId }: { meetingId: string }) {
               <TableHead scope="col" className="py-1 pr-3 text-right">
                 {t('turns')}
               </TableHead>
-              <TableHead scope="col" className="py-1 pr-0 text-right">
+              <TableHead scope="col" className="py-1 pr-3 text-right">
                 {t('longest')}
+              </TableHead>
+              <TableHead scope="col" className="py-1 pr-3 text-right">
+                {t('questions')}
+              </TableHead>
+              <TableHead scope="col" className="py-1 pr-0 text-right">
+                {t('questionsRate')}
               </TableHead>
             </TableRow>
           </TableHeader>
@@ -77,11 +90,14 @@ export function MeetingTalkTime({ meetingId }: { meetingId: string }) {
                 </TableCell>
                 <TableCell className="py-1.5 pr-3 text-right font-mono text-xs tabular-nums">{clock(s.seconds)}</TableCell>
                 <TableCell className="py-1.5 pr-3 text-right tabular-nums">{s.turns}</TableCell>
-                <TableCell className="py-1.5 pr-0 text-right font-mono text-xs tabular-nums">{clock(s.longestMonologue)}</TableCell>
+                <TableCell className="py-1.5 pr-3 text-right font-mono text-xs tabular-nums">{clock(s.longestMonologue)}</TableCell>
+                <TableCell className="py-1.5 pr-3 text-right tabular-nums">{s.questions}</TableCell>
+                <TableCell className="py-1.5 pr-0 text-right tabular-nums">{rate(s.questionsPer10Min, locale, t('questionsNone'))}</TableCell>
               </TableRow>
             ))}
           </TableBody>
         </Table>
+        <p className="mt-2 text-xs text-muted-foreground">{t('questionsNote')}</p>
       </CardContent>
     </Card>
   );

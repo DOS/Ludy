@@ -19,15 +19,17 @@
 // nothing needs discarding but what expires on its own. Each envelope is AES-256-GCM under the deployment's credential
 // key with a binding no channel credential uses, so neither can be opened as the other.
 import { randomUUID } from 'node:crypto';
-import { DomainError, fileKey, putFile, sha256Hex, type BlobStore, type CredentialBroker, type Runtime, type UserActor } from '@ludy/kernel-runtime';
+import { DomainError, EgressError, fileKey, putFile, sha256Hex, type BlobStore, type CredentialBroker, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import {
   MAX_IMPORT_BYTES,
   PORTAL_CHALLENGE_SECONDS,
   PORTAL_SESSION_SECONDS,
   PORTAL_XML_PER_REQUEST,
+  type ConnectorProbeResult,
   type PortalCaptchaView,
   type PortalListDirection,
   type PortalListResult,
+  type PortalTestLoginInput,
   type PortalXmlResult,
 } from '@ludy/kernel-contract';
 import {
@@ -44,6 +46,15 @@ import {
   type PortalXmlPlan,
 } from '@ludy/mod-finance';
 import { ConcurrencyLimiter } from './concurrency.ts';
+import {
+  CONNECTOR_PROBE_TIMEOUT_MS,
+  ConnectorProbeRateLimiter,
+  buildConnectorProbeResult,
+  hasControlCharacter,
+  measureLatency,
+  rateLimitedProbeResult,
+  withProbeTimeout,
+} from './connector-probe.ts';
 import { RateLimiter } from './rate-limit.ts';
 import { safeFilename, sniffType } from './sniff.ts';
 import { TaxPortalError, type TaxPortalClient } from './tax-portal.ts';
@@ -62,6 +73,9 @@ export interface PortalSyncDeps {
   limits?: { captchaPerUser?: number; captchaPerOrg?: number; loginPerUser?: number; loginPerOrg?: number; listPerOrg?: number; captchaPerProcess?: number; loginPerProcess?: number; listPerProcess?: number };
   // One deadline for each fetchList or fetchXml step, shared by all its portal requests (TAX_PORTAL_STEP_SECONDS).
   stepMs?: number;
+  // Shared 3-tier probe rate limiter for stateless pre-flight login tests (#8836, PROBE-2).
+  probeLimiter?: ConnectorProbeRateLimiter;
+  probeTimeoutMs?: number;
 }
 
 // The browser went away (the request's abort signal), passed from the RPC handler.
@@ -72,6 +86,7 @@ export interface StepOptions {
 export interface PortalSync {
   captcha(orgId: string, actor: UserActor, period: string): Promise<PortalCaptchaView>;
   login(orgId: string, actor: UserActor, input: { period: string; challenge: string; captcha: string; password: string; consent: true }): Promise<{ session: string; expiresInSeconds: number }>;
+  testLogin(orgId: string, actor: UserActor, input: PortalTestLoginInput): Promise<ConnectorProbeResult>;
   fetchList(orgId: string, actor: UserActor, input: { period: string; session: string; direction?: PortalListDirection | undefined }, options?: StepOptions): Promise<PortalListResult>;
   fetchXml(orgId: string, actor: UserActor, input: { period: string; session: string; listId: string }, options?: StepOptions): Promise<PortalXmlResult>;
 }
@@ -143,6 +158,8 @@ export function createPortalSync(deps: PortalSyncDeps): PortalSync {
   const lists = { user: limiter(limits.listPerOrg ?? 4), person: limiter((limits.listPerOrg ?? 4) * 2), org: limiter(limits.listPerOrg ?? 4), process: limiter(limits.listPerProcess ?? 30) };
   const stepMs = deps.stepMs ?? 90_000;
   const busy = new ConcurrencyLimiter({ total: 8, perKey: 1 });
+  const probeLimiter = deps.probeLimiter ?? new ConnectorProbeRateLimiter({ now });
+  const probeTimeoutMs = Math.min(Math.max(1, deps.probeTimeoutMs ?? CONNECTOR_PROBE_TIMEOUT_MS), CONNECTOR_PROBE_TIMEOUT_MS);
 
   type Limits = { user: RateLimiter; person: RateLimiter; org: RateLimiter; process: RateLimiter };
   const take = (group: Limits, orgId: string, userId: string) => {
@@ -283,6 +300,196 @@ export function createPortalSync(deps: PortalSyncDeps): PortalSync {
         const session = seal({ token, exp: now() + PORTAL_SESSION_SECONDS * 1000, taxCode: loginTaxCode, nonce: randomUUID() }, orgId, SESSION, actor.userId, input.period);
         return { session, expiresInSeconds: PORTAL_SESSION_SECONDS };
       });
+    },
+
+    // Stateless pre-flight login probe (#8836, PROBE-2): verifies ephemeral CAPTCHA + password against the fixed CQT portal
+    // origin without starting fetchList, storing any session, or writing to the database.
+    async testLogin(orgId, actor, input) {
+      const started = now();
+      const captchaAnswer = input.captcha.trim();
+      const secrets: Array<string | undefined | null> = [input.password, input.password.trim(), input.captcha, captchaAnswer];
+      vatPeriodRange(input.period);
+
+      // Validate legalEntityId ownership BEFORE any outbound network call or rate-limit burn.
+      if (input.legalEntityId !== undefined && input.legalEntityId !== null) {
+        const entities = await runtime.query<Array<{ id: string }>>('finance.legal_entities.list', {}, { actor, orgId });
+        if (!entities.some((e) => e.id === input.legalEntityId)) {
+          throw new DomainError('LEGAL_ENTITY_NOT_FOUND', 404, 'Không tìm thấy pháp nhân trong tổ chức này');
+        }
+      }
+
+      const { taxCode } = await authorize(orgId, actor);
+
+      if (!captchaAnswer || !input.password || hasControlCharacter(captchaAnswer) || hasControlCharacter(input.password)) {
+        return buildConnectorProbeResult(
+          {
+            ok: false,
+            state: 'invalid_input',
+            latencyMs: measureLatency(started, now),
+            detailVi: 'Mật khẩu hoặc mã xác nhận không hợp lệ. Vui lòng kiểm tra lại.',
+            detailEn: 'Password or CAPTCHA answer is invalid. Please check your input.',
+          },
+          secrets,
+        );
+      }
+
+      let challenge: Record<string, unknown>;
+      try {
+        challenge = open(input.challenge, orgId, CHALLENGE, actor.userId, input.period);
+      } catch {
+        return buildConnectorProbeResult(
+          {
+            ok: false,
+            state: 'invalid_input',
+            latencyMs: measureLatency(started, now),
+            detailVi: 'Mã xác nhận không còn dùng được; hãy lấy mã mới rồi thử lại.',
+            detailEn: 'CAPTCHA challenge is no longer valid; please load a new CAPTCHA and try again.',
+          },
+          secrets,
+        );
+      }
+      if (typeof challenge.key !== 'string' || typeof challenge.exp !== 'number' || challenge.exp <= now()) {
+        return buildConnectorProbeResult(
+          {
+            ok: false,
+            state: 'invalid_input',
+            latencyMs: measureLatency(started, now),
+            detailVi: 'Mã xác nhận đã hết hạn; hãy lấy mã mới rồi thử lại.',
+            detailEn: 'CAPTCHA challenge has expired; please load a new CAPTCHA and try again.',
+          },
+          secrets,
+        );
+      }
+
+      const ticket = probeLimiter.take(orgId, actor.userId);
+      if (!ticket.allowed) {
+        return rateLimitedProbeResult(ticket.retryAfterSeconds, measureLatency(started, now), secrets);
+      }
+
+      const release = busy.tryAcquire(orgId);
+      if (!release) {
+        return buildConnectorProbeResult(
+          {
+            ok: false,
+            state: 'rate_limited',
+            latencyMs: measureLatency(started, now),
+            detailVi: 'Đang có một lượt lấy dữ liệu từ cổng thuế cho đơn vị này; hãy đợi lượt đó xong rồi kiểm tra lại.',
+            detailEn: 'A tax portal sync is already running for this organization; wait for it to finish and try again.',
+          },
+          secrets,
+        );
+      }
+
+      try {
+        const token = await withProbeTimeout(
+          client.login(taxCode, input.password, { key: challenge.key, answer: captchaAnswer }),
+          probeTimeoutMs,
+        );
+        // Ephemeral token is discarded immediately; also added to scrub list as defense in depth.
+        secrets.push(token);
+        const latencyMs = measureLatency(started, now);
+        return buildConnectorProbeResult(
+          {
+            ok: true,
+            state: 'ok',
+            latencyMs,
+            detailVi: 'Đăng nhập cổng thuế thành công (chưa kéo danh sách hóa đơn). Hãy nhập mã xác nhận mới để bắt đầu lấy dữ liệu.',
+            detailEn: 'Tax portal login succeeded (no invoice list pulled). Solve the refreshed CAPTCHA to start syncing.',
+            meta: { accountLabel: taxCode },
+          },
+          secrets,
+        );
+      } catch (error) {
+        const latencyMs = measureLatency(started, now);
+        if (error instanceof EgressError && error.code === 'timeout') {
+          return buildConnectorProbeResult(
+            {
+              ok: false,
+              state: 'unreachable',
+              latencyMs,
+              detailVi: 'Hết thời gian chờ phản hồi từ cổng thuế (8 giây). Hãy thử lại sau.',
+              detailEn: 'Timed out waiting for the tax portal (8 seconds). Please try again later.',
+            },
+            secrets,
+          );
+        }
+        if (error instanceof TaxPortalError) {
+          switch (error.kind) {
+            case 'WRONG_CAPTCHA':
+              return buildConnectorProbeResult(
+                {
+                  ok: false,
+                  state: 'invalid_input',
+                  latencyMs,
+                  detailVi: 'Mã xác nhận chưa đúng hoặc đã hết hạn; hãy lấy mã mới và nhập lại.',
+                  detailEn: 'CAPTCHA answer is incorrect or expired; please refresh the CAPTCHA and try again.',
+                },
+                secrets,
+              );
+            case 'WRONG_PASSWORD':
+              return buildConnectorProbeResult(
+                {
+                  ok: false,
+                  state: 'auth_failed',
+                  latencyMs,
+                  detailVi: 'Cổng thuế không chấp nhận mật khẩu này. Hãy kiểm tra lại: nhập sai nhiều lần cổng thuế sẽ khóa tài khoản.',
+                  detailEn: 'The tax portal rejected this password. Check carefully: repeated wrong attempts will lock the account.',
+                },
+                secrets,
+              );
+            case 'ACCOUNT_LOCKED':
+              return buildConnectorProbeResult(
+                {
+                  ok: false,
+                  state: 'auth_failed',
+                  latencyMs,
+                  detailVi: 'Tài khoản cổng thuế đang bị khóa; cần mở khóa trên hoadondientu.gdt.gov.vn (mục Quên mật khẩu).',
+                  detailEn: 'This tax portal account is locked; unlock it on hoadondientu.gdt.gov.vn (Forgot password).',
+                },
+                secrets,
+              );
+            case 'RATE_LIMITED':
+              return buildConnectorProbeResult(
+                {
+                  ok: false,
+                  state: 'rate_limited',
+                  latencyMs,
+                  detailVi: 'Cổng thuế đang giới hạn số lần truy cập; hãy thử lại sau ít phút.',
+                  detailEn: 'The tax portal is rate-limiting requests; please try again in a few minutes.',
+                },
+                secrets,
+              );
+            case 'BLOCKED':
+            case 'UNAVAILABLE':
+            case 'TOO_SLOW':
+            case 'BAD_ANSWER':
+            case 'TOO_LARGE':
+            case 'SESSION_EXPIRED':
+              return buildConnectorProbeResult(
+                {
+                  ok: false,
+                  state: 'unreachable',
+                  latencyMs,
+                  detailVi: 'Không kết nối được tới cổng thuế lúc này; cổng thuế có thể đang quá tải hoặc bảo trì.',
+                  detailEn: 'Could not reach the tax portal right now; it may be overloaded or under maintenance.',
+                },
+                secrets,
+              );
+          }
+        }
+        return buildConnectorProbeResult(
+          {
+            ok: false,
+            state: 'unreachable',
+            latencyMs,
+            detailVi: 'Không kết nối được tới cổng thuế lúc này. Hãy thử lại sau.',
+            detailEn: 'Could not reach the tax portal right now. Please try again later.',
+          },
+          secrets,
+        );
+      } finally {
+        release();
+      }
     },
 
     async fetchList(orgId, actor, input, options = {}) {

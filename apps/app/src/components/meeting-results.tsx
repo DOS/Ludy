@@ -364,6 +364,12 @@ function AskVy({ itemId, answer, onAnswer }: { itemId: string; answer: AssigneeA
   );
 }
 
+// A personal to-do (and the calendar block that hangs on it) is offered only for work with no team task yet: an accepted item already has one, and a second copy
+// of the same work is what the batch path refuses too (#7522, #8859).
+export function canOfferPersonalTodo({ notesOn, status, stage, isRecorder, tainted }: { notesOn: boolean; status: ActionItemView['status']; stage: ActionItemView['stage']; isRecorder: boolean; tainted: boolean }): boolean {
+  return notesOn && status !== 'accepted' && (stage === 'published' || (isRecorder && !tainted));
+}
+
 function Item({
   meetingId,
   item,
@@ -439,7 +445,7 @@ function Item({
   });
   const remove = useMutation({ mutationFn: () => orpc.meetings.actionItems.delete.call({ itemId: item.id }), onSuccess: refresh });
   const open = item.status === 'suggested';
-  const canSavePersonalTodo = notesOn && (item.stage === 'published' || (isRecorder && !item.tainted));
+  const canSavePersonalTodo = canOfferPersonalTodo({ notesOn, status: item.status, stage: item.stage, isRecorder, tainted: item.tainted });
   const effectiveTodo =
     savedTodo !== null && (localSavedTodo === null || (savedTodo.revision ?? 0) >= (localSavedTodo.revision ?? 0))
       ? savedTodo
@@ -456,7 +462,13 @@ function Item({
       onTodoUpdated={setLocalSavedTodo}
     />
   ) : null;
-  const personalTodoControl = canSavePersonalTodo ? (
+  // An item that already became a team task keeps only the badge of a to-do saved before it was accepted (#8859).
+  const savedTodoBadgeOnly = notesOn && !canSavePersonalTodo && item.status === 'accepted' && effectiveTodoId !== null;
+  const personalTodoControl = savedTodoBadgeOnly ? (
+    <span className="inline-flex flex-wrap items-center gap-2 text-xs text-muted-foreground" data-testid="saved-as-personal-todo">
+      <Badge variant="secondary">{t('savedAsPersonalTodo')}</Badge>
+    </span>
+  ) : canSavePersonalTodo ? (
     effectiveTodoId !== null ? (
       <span className="inline-flex flex-wrap items-center gap-2 text-xs text-muted-foreground" data-testid="saved-as-personal-todo">
         <Badge variant="secondary">{t('savedAsPersonalTodo')}</Badge>

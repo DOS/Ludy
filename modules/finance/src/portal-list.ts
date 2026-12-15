@@ -31,8 +31,10 @@ import {
   XLSX_CONTENT_TYPE,
   zId,
   zLocalDate,
+  zPortalReconcileInput,
   zPortalThreeWayInput,
   zVatPeriod,
+  type PortalExportXlsxOutput,
   type PortalListDirection,
   type PortalListView,
   type PortalReconciliation,
@@ -51,10 +53,12 @@ import {
   reconcilePortalThreeWay,
   shiftCalendarDate,
   type LudyInvoice,
+  type PortalReconcileFilter,
   type PortalRow,
   type Reconciliation,
   type ThreeWayBankLine,
 } from './domain/portal-reconcile.ts';
+import { buildPortalReconcileWorkbook } from './portal-list-export.ts';
 import { vatPeriod, type VatPeriod } from './domain/vat-return.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import {
@@ -460,7 +464,9 @@ async function ludyInvoices(
         'd.foreign_vat_amount',
         'd.foreign_total',
         'd.source_file_id',
+        'j.id as entry_id',
         'j.entry_date',
+        'j.description as entry_description',
         sql<string | null>`q.payload #>> '{invoice,template}'`.as('template'),
       ])
       .where('d.org_id', '=', ctx.orgId)
@@ -549,10 +555,30 @@ async function ludyInvoices(
   const proposalsById = new Map([...inPeriodProposals, ...outProposals].map((p) => [p.id, p]));
   if (docsById.size + proposalsById.size > PORTAL_RECONCILE_LIMIT) throw tooLarge();
 
+  // Batch-load distinct journal account codes for booked documents so A/B/C/D categorization (#8834) uses deterministic ledger prefixes.
+  const entryIds = [...new Set([...docsById.values()].map((d) => d.entry_id).filter((id): id is string => id !== null))];
+  const accountsByEntry = new Map<string, string[]>();
+  if (entryIds.length > 0) {
+    const lineRows = await ctx.trx
+      .selectFrom('ludy_finance.journal_line')
+      .select(['entry_id', 'account_code'])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', legalEntityId)
+      .where(sql<boolean>`entry_id = ANY(${sql.val(entryIds)}::uuid[])`)
+      .distinct()
+      .execute();
+    for (const lr of lineRows) {
+      const codes = accountsByEntry.get(lr.entry_id);
+      if (codes) codes.push(lr.account_code);
+      else accountsByEntry.set(lr.entry_id, [lr.account_code]);
+    }
+  }
+
   const out: LudyInvoice[] = [...docsById.values()].map((d) => {
     const currency = d.currency.trim().toUpperCase();
     const isForeign = currency !== 'VND';
     const hasForeign = isForeign && d.foreign_vat_amount !== null && d.foreign_total !== null;
+    const accountCodes = d.entry_id ? accountsByEntry.get(d.entry_id) : undefined;
     return {
       kind: 'document',
       id: d.id,
@@ -570,15 +596,19 @@ async function ludyInvoices(
       sourceFileId: d.source_file_id,
       postingDate: d.entry_date,
       ...(isForeign && !hasForeign ? { foreignAmountsMissing: true } : {}),
+      ...(accountCodes && accountCodes.length > 0 ? { accountCodes } : {}),
+      ...(d.entry_description ? { description: d.entry_description } : {}),
     };
   });
   for (const p of proposalsById.values()) {
     // A pending proposal's payload passed zPurchaseProposal when it was stored; it is read defensively all the same.
     const payload = p.payload as {
       sourceFileId?: unknown;
+      description?: unknown;
       seller?: { taxCode?: unknown; name?: unknown };
       buyer?: { taxCode?: unknown; name?: unknown };
       invoice?: Record<string, unknown>;
+      lines?: unknown;
     } | null;
     const invoice = payload?.invoice;
     if (!invoice || typeof invoice.series !== 'string' || typeof invoice.number !== 'string' || typeof invoice.issueDate !== 'string') continue;
@@ -590,6 +620,21 @@ async function ludyInvoices(
     const foreign = invoice.foreign && typeof invoice.foreign === 'object' ? (invoice.foreign as Record<string, unknown>) : null;
     const isForeignConverted = currency !== 'VND' && foreign !== null;
     const hasForeign = isForeignConverted && typeof foreign.vatTotal === 'string' && typeof foreign.total === 'string';
+    const proposalAccounts: string[] = [];
+    if (Array.isArray(payload?.lines)) {
+      for (const line of payload.lines) {
+        if (!line || typeof line !== 'object') continue;
+        const rec = line as Record<string, unknown>;
+        if (typeof rec.debitAccount === 'string' && rec.debitAccount.trim()) proposalAccounts.push(rec.debitAccount.trim());
+        if (typeof rec.accountCode === 'string' && rec.accountCode.trim()) proposalAccounts.push(rec.accountCode.trim());
+      }
+    }
+    const proposalDescription =
+      typeof payload?.description === 'string'
+        ? payload.description
+        : typeof invoice.description === 'string'
+          ? invoice.description
+          : null;
     out.push({
       kind: 'proposal',
       id: p.id,
@@ -607,6 +652,8 @@ async function ludyInvoices(
       sourceFileId: parsedSourceFileId.success ? parsedSourceFileId.data.toLowerCase() : p.source_file_id,
       postingDate: null,
       ...(isForeignConverted && !hasForeign ? { foreignAmountsMissing: true } : {}),
+      ...(proposalAccounts.length > 0 ? { accountCodes: proposalAccounts } : {}),
+      ...(proposalDescription ? { description: proposalDescription } : {}),
     });
   }
   return out;
@@ -626,7 +673,7 @@ async function loadPortalRows(ctx: QueryContext, done: readonly string[]): Promi
   if (done.length === 0) return [];
   const rawRows = await ctx.trx
     .selectFrom('ludy_finance.portal_invoice_row')
-    .select(['list_id', 'row_no', 'seller_tax_code', 'seller_name', 'buyer_tax_code', 'buyer_name', 'template', 'series', 'number', 'issue_date', 'currency', 'subtotal', 'vat_amount', 'total', 'status', 'status_label'])
+    .select(['list_id', 'row_no', 'seller_tax_code', 'seller_name', 'buyer_tax_code', 'buyer_name', 'template', 'series', 'number', 'issue_date', 'currency', 'subtotal', 'vat_amount', 'total', 'status', 'status_label', 'check_result'])
     .where('org_id', '=', ctx.orgId)
     .where('list_id', 'in', done)
     .orderBy('list_id')
@@ -649,6 +696,7 @@ async function loadPortalRows(ctx: QueryContext, done: readonly string[]): Promi
     total: r.total,
     status: r.status,
     statusLabel: r.status_label,
+    checkResult: r.check_result,
   }));
 }
 
@@ -716,25 +764,87 @@ export async function reconcilePeriod(
   periodKey: string,
   legalEntityId: string,
   direction: PortalListDirection = 'purchase',
+  filter?: PortalReconcileFilter,
 ): Promise<{ period: VatPeriod; lists: PortalListView[]; reconciliation: Reconciliation }> {
   const period = vatPeriod(periodKey);
   const lists = await periodLists(ctx, periodKey, legalEntityId, direction);
   const done = lists.filter((l) => l.status === 'done').map((l) => l.id);
   const rows = await loadPortalRows(ctx, done);
   // Without a list there is nothing to compare: Ludy's invoices are not all reported as "not on the portal".
-  const reconciliation = done.length === 0 ? reconcilePortalList([], [], period) : reconcilePortalList(rows, await ludyInvoices(ctx, rows, period, legalEntityId, direction), period);
+  const reconciliation =
+    done.length === 0
+      ? reconcilePortalList([], [], period, filter)
+      : reconcilePortalList(rows, await ludyInvoices(ctx, rows, period, legalEntityId, direction), period, filter);
   return { period, lists, reconciliation };
 }
 
 export const portalListReconcile = defineQuery({
   name: 'finance.portal_list.reconcile',
-  input: z.object({ period: zVatPeriod, legalEntityId: zId.optional(), direction: z.enum(PORTAL_LIST_DIRECTIONS).optional() }),
+  input: zPortalReconcileInput,
   access: ALL,
   handler: async (ctx, input): Promise<PortalReconciliation> => {
     const direction = input.direction ?? 'purchase';
-    const { period, lists, reconciliation } = await reconcilePeriod(ctx, input.period, await resolveLegalEntity(ctx, input.legalEntityId), direction);
-    const items = firstPerOutcome(reconciliation.items, PORTAL_RECONCILE_ITEMS_PER_OUTCOME);
-    return { direction, period, lists, summary: reconciliation.summary, items, truncated: items.length < reconciliation.items.length };
+    const filter: PortalReconcileFilter = {
+      channel: input.channel,
+      checkResultKind: input.checkResultKind,
+      docCategory: input.docCategory,
+    };
+    const { period, lists, reconciliation } = await reconcilePeriod(ctx, input.period, await resolveLegalEntity(ctx, input.legalEntityId), direction, filter);
+    const items = firstPerOutcome(reconciliation.items, PORTAL_RECONCILE_ITEMS_PER_OUTCOME).map((item) => {
+      if (!item.ludy) return item;
+      const { accountCodes: _accounts, description: _desc, ...wireLudy } = item.ludy;
+      return { ...item, ludy: wireLudy };
+    });
+    return {
+      direction,
+      period,
+      lists,
+      summary: reconciliation.summary,
+      items,
+      truncated: items.length < reconciliation.items.length,
+      threeWayVnd: reconciliation.threeWayVnd,
+      channelCounts: reconciliation.channelCounts,
+      categoryCounts: reconciliation.categoryCounts,
+    };
+  },
+});
+
+export const portalListExportXlsx = defineQuery({
+  name: 'finance.portal_list.export_xlsx',
+  input: zPortalReconcileInput,
+  access: ALL,
+  handler: async (ctx, input): Promise<PortalExportXlsxOutput> => {
+    const direction = input.direction ?? 'purchase';
+    const filter: PortalReconcileFilter = {
+      channel: input.channel,
+      checkResultKind: input.checkResultKind,
+      docCategory: input.docCategory,
+    };
+    const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+    const { period, reconciliation } = await reconcilePeriod(ctx, input.period, legalEntityId, direction, filter);
+    const entityRow = await ctx.trx
+      .selectFrom('ludy_kernel.legal_entity')
+      .select(['name'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', legalEntityId)
+      .executeTakeFirst();
+    const bytes = await buildPortalReconcileWorkbook({
+      period,
+      direction,
+      reconciliation,
+      filter,
+      orgName: entityRow?.name,
+    });
+    const suffixParts = [input.channel, input.checkResultKind, input.docCategory ? `cat-${input.docCategory}` : undefined].filter(
+      (v): v is NonNullable<typeof v> => Boolean(v),
+    );
+    const suffix = suffixParts.length > 0 ? `-${suffixParts.join('-')}` : '';
+    return {
+      filename: `doi-chieu-cqt-${direction}-${period.period}${suffix}.xlsx`,
+      mimeType: XLSX_CONTENT_TYPE,
+      xlsxBase64: Buffer.from(bytes).toString('base64'),
+      rowCount: reconciliation.items.length,
+    };
   },
 });
 

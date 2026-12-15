@@ -2,7 +2,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import type { PortalListDirection, ReconcileOutcome } from '@ludy/kernel-contract';
+import type { PortalDocCategory, PortalListDirection, ReconcileOutcome } from '@ludy/kernel-contract';
 import { Alert, AlertDescription, AlertTitle } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -19,11 +19,19 @@ import { keepEntity } from '../lib/legal-entity-choice.ts';
 import { canSyncFromPortal } from '../lib/portal-sync.ts';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient, uploadFiles } from '../lib/api.ts';
+import { saveBase64File } from '../lib/save-file.ts';
 import {
+  PORTAL_CATEGORY_FILTER_KEYS,
+  PORTAL_FILTER_KEYS,
   SECTIONS,
   canImportPortalList,
+  categoryFilterInputOf,
+  categoryPillCount,
+  filterInputOf,
+  filterPillCount,
   formatPeriod,
   invoiceLabel,
+  isZeroMoney,
   itemsByOutcome,
   mailFailed,
   outcomeTotal,
@@ -31,12 +39,21 @@ import {
   pollWhilePending,
   pollWhileSending,
   portalSearch,
+  type PortalCategoryFilterKey,
+  type PortalFilterKey,
   type PortalSearch,
   type ReconcileItem,
 } from '../lib/portal-list.ts';
 import { defaultPeriod, periodChoiceOf, periodKey, switchKind, yearOptions, type PeriodChoice, type PeriodKind } from '../lib/vat.ts';
 
 const SKIPPED_SHOWN = 20;
+
+const DOC_CATEGORY_BADGE_VARIANT: Readonly<Record<PortalDocCategory, 'outline' | 'brand' | 'secondary'>> = {
+  A: 'outline',
+  B: 'brand',
+  C: 'secondary',
+  D: 'outline',
+};
 
 function ItemRow({ item, slug, direction }: { item: ReconcileItem; slug: string; direction: PortalListDirection }) {
   const t = useTranslations('portalList');
@@ -81,7 +98,18 @@ function ItemRow({ item, slug, direction }: { item: ReconcileItem; slug: string;
       </TableCell>
       <TableCell>
         <div className="flex flex-wrap items-center gap-1">
+          {item.docCategory && (
+            <Badge variant={DOC_CATEGORY_BADGE_VARIANT[item.docCategory]} data-testid={`portal-doc-category-${item.docCategory}`}>
+              {t(`categories.badge.${item.docCategory}`)}
+            </Badge>
+          )}
+          {item.channel === 'pos_cash_register' && <Badge variant="brand">{t('channels.pos_cash_register')}</Badge>}
           {item.portal?.statusLabel && <Badge variant={item.portal.status === 'cancelled' || item.portal.status === 'replaced' ? 'destructive' : 'outline'}>{item.portal.statusLabel}</Badge>}
+          {item.warnings?.map((w) => (
+            <Badge key={w} variant="destructive" data-testid={`portal-warning-${w}`}>
+              {t(`warnings.${w}`)}
+            </Badge>
+          ))}
           {notes.map((n) => (
             <Badge key={n} variant="warning">
               {n}
@@ -265,7 +293,10 @@ export function PortalListPage() {
   // from a notification link (#2157); once settled, keep the shell switcher aligned and drop the transient query param.
   const entity = useChosenEntity();
   const pendingEntity = !entity.ready && search.legalEntityId ? { legalEntityId: search.legalEntityId } : {};
-  const setChoice = (next: PeriodChoice) => void navigate({ to: '/$slug/portal-invoices', params: { slug }, search: { ...portalSearch(periodKey(next), fallbackKey, direction), ...pendingEntity } });
+  const setChoice = (next: PeriodChoice) => {
+    exportXlsx.reset();
+    void navigate({ to: '/$slug/portal-invoices', params: { slug }, search: { ...portalSearch(periodKey(next), fallbackKey, direction), ...pendingEntity } });
+  };
   const searchEntityValid = Boolean(search.legalEntityId && entity.entities?.some((e) => e.id === search.legalEntityId));
   const activeEntityId = searchEntityValid ? search.legalEntityId : entity.legalEntityId;
   useEffect(() => {
@@ -275,8 +306,20 @@ export function PortalListPage() {
   }, [entity.ready, search.legalEntityId, searchEntityValid, slug, navigate, period, fallbackKey, direction]);
   const sales = direction === 'sale';
   const sx = sales ? 'sale.' : '';
+  const [filterKey, setFilterKey] = useState<PortalFilterKey>('all');
+  const [categoryKey, setCategoryKey] = useState<PortalCategoryFilterKey>('all');
+  const activeFilter = filterInputOf(filterKey);
+  const activeCategoryFilter = categoryFilterInputOf(categoryKey);
+  const reconcileInput = {
+    period,
+    legalEntityId: activeEntityId,
+    direction,
+    ...(activeFilter.channel ? { channel: activeFilter.channel } : {}),
+    ...(activeFilter.checkResultKind ? { checkResultKind: activeFilter.checkResultKind } : {}),
+    ...(activeCategoryFilter.docCategory ? { docCategory: activeCategoryFilter.docCategory } : {}),
+  };
   const report = useQuery({
-    ...orpc.portalList.reconcile.queryOptions({ input: { period, legalEntityId: activeEntityId, direction } }),
+    ...orpc.portalList.reconcile.queryOptions({ input: reconcileInput }),
     enabled: entity.ready,
     refetchInterval: (q) => pollWhilePending(q.state.data),
   });
@@ -289,6 +332,13 @@ export function PortalListPage() {
   const [syncOpen, setSyncOpen] = useState(false);
 
   const refresh = () => void queryClient.invalidateQueries({ queryKey: orpc.portalList.reconcile.key() });
+  const exportXlsx = useMutation({
+    mutationFn: async () => {
+      const res = await client.portalList.exportXlsx(reconcileInput);
+      saveBase64File({ filename: res.filename, mimeType: res.mimeType, contentBase64: res.xlsxBase64 });
+      return res;
+    },
+  });
   const importList = useMutation({
     mutationFn: async (file: File) => {
       const uploaded = await uploadFiles([file], 'import');
@@ -349,8 +399,11 @@ export function PortalListPage() {
           if (next !== 'purchase' && next !== 'sale') return;
           if (next === direction) return;
           importList.reset();
+          exportXlsx.reset();
           setProblem(null);
           setSyncOpen(false);
+          setFilterKey('all');
+          setCategoryKey('all');
           void navigate({ to: '/$slug/portal-invoices', params: { slug }, search: { ...portalSearch(period, fallbackKey, next), ...pendingEntity } });
         }}
       >
@@ -506,20 +559,124 @@ export function PortalListPage() {
                   </AlertDescription>
                 </Alert>
               )}
-              <section aria-label={t('summaryTitle')} className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                {(
-                  [
-                    ['missing', data.summary.missing],
-                    ['amount_mismatch', data.summary.amountMismatch],
-                    ['void_in_ludy', data.summary.voidInLudy],
-                    ['not_on_portal', data.summary.notOnPortal],
-                  ] as const
-                ).map(([outcome, count]) => (
-                  <Card key={outcome} className="block p-4">
-                    <p className="text-xs text-subtle-foreground">{t(`${sx}tiles.${outcome}`)}</p>
-                    <p className={`mt-1 text-2xl font-semibold tabular-nums ${count > 0 ? 'text-warning' : 'text-foreground'}`}>{f.number(count)}</p>
-                  </Card>
-                ))}
+              <section aria-label={t('summaryTitle')} className="space-y-4">
+                {data.threeWayVnd && (
+                  <div className="space-y-3" data-testid="portal-three-way-vnd">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h2 className="text-base font-semibold text-foreground">{t('threeWay.title')}</h2>
+                        <p className="text-xs text-muted-foreground">{t('threeWay.subtitle')}</p>
+                      </div>
+                      <Button
+                        variant="outline"
+                        className="min-h-11"
+                        loading={exportXlsx.isPending}
+                        disabled={exportXlsx.isPending || !entity.ready}
+                        onClick={() => {
+                          exportXlsx.reset();
+                          exportXlsx.mutate();
+                        }}
+                        data-testid="portal-export-xlsx"
+                      >
+                        {t('threeWay.exportXlsx')}
+                      </Button>
+                    </div>
+                    {exportXlsx.error && <ErrorText>{errorMessage(exportXlsx.error)}</ErrorText>}
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+                      <Card className="block p-4">
+                        <p className="text-xs text-subtle-foreground">{t('threeWay.portalCard')}</p>
+                        <p className="mt-1 text-lg font-semibold text-foreground tabular-nums">{f.money(data.threeWayVnd.portalTotalVnd, 'VND')}</p>
+                        <p className="mt-0.5 text-xs text-muted-foreground">{t('threeWay.invoiceCount', { count: data.threeWayVnd.portalCount })}</p>
+                      </Card>
+                      <Card className="block p-4">
+                        <p className="text-xs text-subtle-foreground">{t('threeWay.filesCard')}</p>
+                        <p className="mt-1 text-lg font-semibold text-foreground tabular-nums">{f.money(data.threeWayVnd.filesTotalVnd, 'VND')}</p>
+                        <p className="mt-0.5 text-xs text-muted-foreground">{t('threeWay.invoiceCount', { count: data.threeWayVnd.filesCount })}</p>
+                      </Card>
+                      <Card className="block p-4">
+                        <p className="text-xs text-subtle-foreground">{t('threeWay.booksCard')}</p>
+                        <p className="mt-1 text-lg font-semibold text-foreground tabular-nums">{f.money(data.threeWayVnd.booksTotalVnd, 'VND')}</p>
+                        <p className="mt-0.5 text-xs text-muted-foreground">{t('threeWay.invoiceCount', { count: data.threeWayVnd.booksCount })}</p>
+                      </Card>
+                      <Card className="block p-4">
+                        <p className="text-xs text-subtle-foreground">{t('threeWay.portalMinusFiles')}</p>
+                        <p className={`mt-1 text-lg font-semibold tabular-nums ${isZeroMoney(data.threeWayVnd.portalMinusFilesVnd) ? 'text-success' : 'text-warning'}`}>
+                          {f.money(data.threeWayVnd.portalMinusFilesVnd, 'VND')}
+                        </p>
+                        <p className="mt-0.5 text-xs text-muted-foreground">{t('threeWay.portalMinusFilesHint')}</p>
+                      </Card>
+                      <Card className="block p-4">
+                        <p className="text-xs text-subtle-foreground">{t('threeWay.portalMinusBooks')}</p>
+                        <p className={`mt-1 text-lg font-semibold tabular-nums ${isZeroMoney(data.threeWayVnd.portalMinusBooksVnd) ? 'text-success' : 'text-warning'}`}>
+                          {f.money(data.threeWayVnd.portalMinusBooksVnd, 'VND')}
+                        </p>
+                        <p className="mt-0.5 text-xs text-muted-foreground">{t('threeWay.portalMinusBooksHint')}</p>
+                      </Card>
+                    </div>
+                    {data.threeWayVnd.excludedForeignCount > 0 && (
+                      <p className="text-xs text-muted-foreground">{t('threeWay.excludedForeign', { count: data.threeWayVnd.excludedForeignCount })}</p>
+                    )}
+                    <div className="flex flex-wrap gap-2" role="group" aria-label={t('filters.label')}>
+                      {PORTAL_FILTER_KEYS.map((key) => {
+                        const active = filterKey === key;
+                        const pillCount = filterPillCount(data.channelCounts, key);
+                        return (
+                          <Button
+                            key={key}
+                            type="button"
+                            size="sm"
+                            variant={active ? 'default' : 'outline'}
+                            className="min-h-11 px-3"
+                            aria-pressed={active}
+                            onClick={() => setFilterKey(key)}
+                            data-testid={`portal-filter-${key}`}
+                          >
+                            {t(`filters.${key}`)}
+                            {pillCount !== null ? ` (${f.number(pillCount)})` : ''}
+                          </Button>
+                        );
+                      })}
+                    </div>
+                    {data.categoryCounts && (
+                      <div className="flex flex-wrap gap-2" role="group" aria-label={t('categories.filterLabel')} data-testid="portal-category-filters">
+                        {PORTAL_CATEGORY_FILTER_KEYS.map((key) => {
+                          const active = categoryKey === key;
+                          const pillCount = categoryPillCount(data.categoryCounts, key);
+                          return (
+                            <Button
+                              key={key}
+                              type="button"
+                              size="sm"
+                              variant={active ? 'default' : 'outline'}
+                              className="min-h-11 px-3"
+                              aria-pressed={active}
+                              onClick={() => setCategoryKey(key)}
+                              data-testid={`portal-category-${key}`}
+                            >
+                              {t(`categories.${key}`)}
+                              {pillCount !== null ? ` (${f.number(pillCount)})` : ''}
+                            </Button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                  {(
+                    [
+                      ['missing', data.summary.missing],
+                      ['amount_mismatch', data.summary.amountMismatch],
+                      ['void_in_ludy', data.summary.voidInLudy],
+                      ['not_on_portal', data.summary.notOnPortal],
+                    ] as const
+                  ).map(([outcome, count]) => (
+                    <Card key={outcome} className="block p-4">
+                      <p className="text-xs text-subtle-foreground">{t(`${sx}tiles.${outcome}`)}</p>
+                      <p className={`mt-1 text-2xl font-semibold tabular-nums ${count > 0 ? 'text-warning' : 'text-foreground'}`}>{f.number(count)}</p>
+                    </Card>
+                  ))}
+                </div>
               </section>
               <div className="space-y-1 text-sm text-muted-foreground">
                 <p>{t(`${sx}summaryLine`, { portal: data.summary.portalInvoices, matched: data.summary.matched, inbox: data.summary.inInbox })}</p>

@@ -34,7 +34,10 @@ import { MeetingAskThread } from './meeting-ask-customer.tsx';
 import { ConversationTasks } from './conversation-tasks.tsx';
 import { RoadmapSignalModal } from './roadmap-signal-modal.tsx';
 import { PersonalDataSection } from './conversation-erase.tsx';
-import { isConversationAccessDenied, OfflineVerifyNotice, POLL_MS, useContactName, useMe, usePreserveParentScroll, useVerifyUnpauseState, verifySharedRefetch } from './conversation-inbox.tsx';
+import { conversationDetailQueryOptions, isConversationAccessDenied, OfflineVerifyNotice, POLL_MS, useContactName, useMe, usePreserveParentScroll, useVerifyUnpauseState, verifySharedRefetch } from './conversation-inbox.tsx';
+import { conversationPollInterval } from '../lib/conversation-detail-incremental.ts';
+import { useStreamLive } from '../lib/stream-hook.ts';
+import { useDocumentVisible } from '../lib/use-document-visible.ts';
 import { useCustomerAiState } from './conversation-intent.tsx';
 import { FollowupReplyInsert } from './followup-draft.tsx';
 import { QuoteReplyInsert } from './quote-send.tsx';
@@ -578,15 +581,18 @@ export function ContactPanel({
   const contactName = useContactName();
   const { canWrite, canWriteDirect, isAdmin } = useMe();
   const [roadmapSignalOpen, setRoadmapSignalOpen] = useState(false);
-  const detailOptions = orpc.conversations.get.queryOptions({ input: { conversationId } });
+  const streamLive = useStreamLive();
+  const pageVisible = useDocumentVisible();
+  const detailOptions = conversationDetailQueryOptions(conversationId, streamLive);
   const [denied, setDenied] = useState<{ id: string; error: Error } | null>(null);
   const currentDenied = denied?.id === conversationId ? denied.error : null;
+  const active = !paused && !currentDenied;
   const detail = useQuery({
     ...detailOptions,
-    enabled: !paused && !currentDenied,
-    refetchInterval: paused || currentDenied ? false : POLL_MS,
-    refetchOnWindowFocus: !paused && !currentDenied,
-    refetchOnReconnect: !paused && !currentDenied,
+    enabled: active,
+    refetchInterval: conversationPollInterval({ active, streamLive, pageVisible, intervalMs: POLL_MS }),
+    refetchOnWindowFocus: active,
+    refetchOnReconnect: active,
   });
   // Hide stale contact/task data behind PanelSkeleton while verifying or PaneError while retaining tasks/NewTask state across transient errors,
   // sharing a single fresh post-unpause verification request with ConversationThread.

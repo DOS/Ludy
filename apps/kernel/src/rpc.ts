@@ -442,6 +442,16 @@ import { explainSupplierPayableLine, supplierPayableLineAi } from './finance-sup
 import { misaCheck } from './misa-check.ts';
 import { explainMisaAmisBlockers, misaAmisBlockerNotesAi } from './finance-misa-amis-blocker-notes-ai.ts';
 import { runIntegrationProbe } from './integration-probe.ts';
+import {
+  ConnectorProbeRateLimiter,
+  probeEInvoiceDraft,
+  probeMarketplaceDraft,
+  probeMisaDraft,
+  probeSepayDraft,
+  probeTingeeDraft,
+  resolveSepayProbeHost,
+  resolveTingeeProbeHost,
+} from './connector-probe.ts';
 import type { AmisClient } from '@ludy/misa-amis';
 import { explainMisaCheckLine, misaCheckLineAi } from './finance-misa-check-line-ai.ts';
 import { misaAmisPreview } from './misa-amis-preview.ts';
@@ -449,7 +459,7 @@ import { bankCandidatesLineAi, explainBankCandidatesLine } from './finance-bank-
 import { bankLineAccountAi, suggestBankLineAccount } from './finance-bank-line-account-ai.ts';
 import { explainPayrollMatch, payrollMatchAi } from './finance-payroll-match-ai.ts';
 import { explainSignDepositMatch, signDepositMatchAi } from './finance-sign-deposit-match-ai.ts';
-import { DomainError, egressFetch, fileKey, hasFreshMfa, moduleOffOf, putFile, readVerified, sha256Hex, type BlobStore, type CredentialBroker, type Runtime, type UserActor } from '@ludy/kernel-runtime';
+import { DomainError, egressFetch, fileKey, hasFreshMfa, moduleOffOf, putFile, readVerified, sha256Hex, type BlobStore, type CredentialBroker, type guardedRequest, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { DraftBudget } from './ai-draft-limit.ts';
 import { BlueskyLoginBudget } from './bluesky-login-limit.ts';
 import { ChatAlertSaveBudget, ChatAlertTestBudget, requestChatAlertTest, saveChatAlert } from './chat-alert-save.ts';
@@ -723,6 +733,9 @@ export interface RpcChannels {
   // Stateless 8-second probe clients for Test-Before-Save (Wave 66c, #7990).
   misaAmisProbeClient?: AmisClient | undefined;
   misaAspProbeClient?: AmisClient | undefined;
+  // Optional overrides for SSRF-safe pre-save connector probes (#8835, tests).
+  connectorProbeRequest?: typeof guardedRequest | undefined;
+  connectorProbeLimiter?: ConnectorProbeRateLimiter | undefined;
   // The push of vouchers to MISA AMIS is switched on too (MISA_AMIS_PUSH=on, after the sandbox check, #3902). Off: the confirm route answers 404 and the screen draws no button.
   misaAmisPush?: boolean;
   // The push to MISA ASP is switched on too (MISA_ASP_PUSH=on, #4113): its own switch, so AMIS's push and ASP's are on or off apart.
@@ -955,6 +968,8 @@ export function createRpcHandler(
   // The same for SePay, which allows 3 calls a second per address: connecting makes one read call, so an org may try a few times a minute and the whole deployment a few more.
   const sepayConnectsPerOrg = new RateLimiter({ perMinute: 5, ...connectClock });
   const sepayConnectsAll = new RateLimiter({ perMinute: 30, maxKeys: 1, ...connectClock });
+  // Shared per-user + per-org + per-process rate limiter for pre-save connector probes (#8835).
+  const connectorProbeLimiter = channels?.connectorProbeLimiter ?? new ConnectorProbeRateLimiter(connectClock);
   const defaultTaxLookupLimiter = new TaxLookupLimiter();
   // Vy's brief on Home has its own rate limit and one-at-a-time lock, so opening Home never makes a reply or post draft wait.
   const briefs = draftBucket();
@@ -3921,6 +3936,7 @@ export function createRpcHandler(
       extensionStatus: os.meetings.extensionStatus.handler(meetingsQuery('meetings.meeting.extension_status')),
       linkTargets: os.meetings.linkTargets.handler(meetingsQuery('meetings.meeting.link_targets')),
       recordingStopped: os.meetings.recordingStopped.handler(meetingsCommand('meetings.meeting.recording_stopped')),
+      notesAppend: os.meetings.notesAppend.handler(meetingsCommand('meetings.notes.append')),
       captureHeartbeat: os.meetings.captureHeartbeat.handler(meetingsCommand('meetings.capture.heartbeat')),
       captureSuggest: os.meetings.captureSuggest.handler(meetingsQuery('meetings.capture.suggest')),
       captureDetachEvent: os.meetings.captureDetachEvent.handler(meetingsCommand('meetings.capture.detach_event')),
@@ -7541,6 +7557,26 @@ export function createRpcHandler(
             return runtime.execute('finance.einvoice_connection.record_test', { id: row.id, state, templates }, { actor, orgId });
           }),
         ),
+        // Stateless pre-save probe for an unsaved e-invoice draft connection (#8836, PROBE-2): owner/admin user-only, fixed origins, zero DB writes.
+        testDraft: os.einvoice.connections.testDraft.handler(({ context, input }) =>
+          inFinance(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới kiểm tra được kết nối hóa đơn điện tử');
+            const provider = einvoiceProviderOf(input.provider);
+            if (!provider) throw new DomainError('EINVOICE_DISABLED', 404, 'Nhà cung cấp hóa đơn điện tử này chưa được bật');
+            return probeEInvoiceDraft(
+              {
+                runtime,
+                provider,
+                limiter: connectorProbeLimiter,
+                ...(channels?.connectorProbeRequest ? { request: channels.connectorProbeRequest } : {}),
+                ...(channels?.connectClock ? { now: channels.connectClock } : {}),
+              },
+              actor,
+              orgId,
+              input,
+            );
+          }),
+        ),
         disconnect: os.einvoice.connections.disconnect.handler(({ context, input }) =>
           inFinance(context, async (orgId, actor) => {
             await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới ngắt được kết nối hóa đơn điện tử');
@@ -7731,6 +7767,26 @@ export function createRpcHandler(
               state = error instanceof MarketplaceProviderError && error.kind === 'credentials' ? 'wrong_credentials' : 'unreachable';
             }
             return runtime.execute('finance.marketplace_connection.record_test', { id: row.id, state }, { actor, orgId });
+          }),
+        ),
+        // Stateless pre-save probe for an unsaved marketplace draft connection (#8836, PROBE-2): owner/admin user-only, fixed origins, zero DB writes.
+        testDraft: os.marketplace.connections.testDraft.handler(({ context, input }) =>
+          inFinance(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới kiểm tra được kết nối sàn');
+            const provider = marketplaceProviderOf(input.adapter);
+            if (!provider) throw new DomainError('MARKETPLACE_DISABLED', 404, 'Bộ kết nối sàn này chưa được bật');
+            return probeMarketplaceDraft(
+              {
+                runtime,
+                provider,
+                limiter: connectorProbeLimiter,
+                ...(channels?.connectorProbeRequest ? { request: channels.connectorProbeRequest } : {}),
+                ...(channels?.connectClock ? { now: channels.connectClock } : {}),
+              },
+              actor,
+              orgId,
+              input,
+            );
           }),
         ),
         disconnect: os.marketplace.connections.disconnect.handler(({ context, input }) =>
@@ -8082,6 +8138,27 @@ export function createRpcHandler(
             return runtime.execute<{ queued: boolean }>('finance.misa_amis_connection.request_test', { id: input.id }, { actor, orgId });
           }),
         ),
+        // Stateless pre-save probe for an unsaved MISA AMIS/ASP draft (#8835): owner/admin only, validates legalEntityId ownership before any outbound call, zero DB writes.
+        testDraft: os.misaAmis.connections.testDraft.handler(({ context, input }) =>
+          inFinance(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới kiểm tra được kết nối MISA AMIS');
+            if (!channels || !(input.product === 'asp' ? channels.misaAsp : channels.misaAmis)) {
+              throw new DomainError('MISA_AMIS_DISABLED', 404, input.product === 'asp' ? 'Bộ kết nối MISA ASP chưa được bật trên hệ thống này' : 'Bộ kết nối MISA AMIS chưa được bật trên hệ thống này');
+            }
+            return probeMisaDraft(
+              {
+                runtime,
+                limiter: connectorProbeLimiter,
+                misaAmisProbeClient: channels.misaAmisProbeClient,
+                misaAspProbeClient: channels.misaAspProbeClient,
+                ...(channels.connectClock ? { now: channels.connectClock } : {}),
+              },
+              actor,
+              orgId,
+              input,
+            );
+          }),
+        ),
         // The MISA name of a unit of Ludy on a MISA ASP connection (#4125): typed as the catalogue spells it, or cleared; the next check validates it. Owner or admin; nothing is sent by it.
         setUnitAlias: os.misaAmis.connections.setUnitAlias.handler(({ context, input }) =>
           inFinance(context, async (orgId, actor) => {
@@ -8370,6 +8447,9 @@ export function createRpcHandler(
       reconcile: os.portalList.reconcile.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.portal_list.reconcile', input, { actor, orgId })),
       ),
+      exportXlsx: os.portalList.exportXlsx.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.portal_list.export_xlsx', input, { actor, orgId })),
+      ),
       reconcileThreeWay: os.portalList.reconcileThreeWay.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.portal_reconcile.three_way', input, { actor, orgId })),
       ),
@@ -8383,6 +8463,13 @@ export function createRpcHandler(
     portalSync: {
       captcha: os.portalSync.captcha.handler(({ context, input }) => inPortalSync(context, (orgId, actor, sync) => sync.captcha(orgId, actor, input.period))),
       login: os.portalSync.login.handler(({ context, input }) => inPortalSync(context, (orgId, actor, sync) => sync.login(orgId, actor, input))),
+      // Stateless pre-flight login probe (#8836, PROBE-2): owner/admin user-only, fixed origin, zero DB writes.
+      testLogin: os.portalSync.testLogin.handler(({ context, input }) =>
+        inPortalSync(context, async (orgId, actor, sync) => {
+          await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới kiểm tra được đăng nhập cổng thuế');
+          return sync.testLogin(orgId, actor, input);
+        }),
+      ),
       // The request's signal: a browser that went away stops the step before its next portal request.
       fetchList: os.portalSync.fetchList.handler(({ context, input, signal }) => inPortalSync(context, (orgId, actor, sync) => sync.fetchList(orgId, actor, input, signal ? { signal } : {}))),
       fetchXml: os.portalSync.fetchXml.handler(({ context, input, signal }) => inPortalSync(context, (orgId, actor, sync) => sync.fetchXml(orgId, actor, input, signal ? { signal } : {}))),
@@ -8687,6 +8774,28 @@ export function createRpcHandler(
           return { connectionId };
         }),
       ),
+      // Stateless pre-save probe for an unsaved Tingee credential draft (#8835): owner/admin only, fixed origin via guardedRequest, rate-limited, zero DB writes.
+      testTingee: os.bankFeeds.testTingee.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới kiểm tra được kết nối nguồn giao dịch ngân hàng');
+          const hosted = channels?.bankFeedHosted;
+          if (!channels || !hosted || !Object.hasOwn(hosted, 'bank_tingee')) {
+            throw new DomainError('BANK_FEED_TINGEE_DISABLED', 404, 'Nguồn giao dịch Tingee chưa được bật trên máy chủ này');
+          }
+          const host = resolveTingeeProbeHost(hosted.bank_tingee as BankFeedProvider);
+          return probeTingeeDraft(
+            {
+              limiter: connectorProbeLimiter,
+              host,
+              ...(channels.connectorProbeRequest ? { request: channels.connectorProbeRequest } : {}),
+              ...(channels.connectClock ? { now: channels.connectClock } : {}),
+            },
+            actor,
+            orgId,
+            input,
+          );
+        }),
+      ),
       connectSepay: os.bankFeeds.connectSepay.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
@@ -8718,6 +8827,28 @@ export function createRpcHandler(
           };
           const { connectionId } = await runtime.execute<{ connectionId: string }>('kernel.channel.connect', command, { actor, orgId });
           return { connectionId };
+        }),
+      ),
+      // Stateless pre-save probe for an unsaved SePay credential draft (#8835): owner/admin only, fixed origin via guardedRequest, rate-limited, zero DB writes.
+      testSepay: os.bankFeeds.testSepay.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới kiểm tra được kết nối nguồn giao dịch ngân hàng');
+          const hosted = channels?.bankFeedHosted;
+          if (!channels || !hosted || !Object.hasOwn(hosted, 'bank_sepay')) {
+            throw new DomainError('BANK_FEED_SEPAY_DISABLED', 404, 'Nguồn giao dịch SePay chưa được bật trên máy chủ này');
+          }
+          const host = resolveSepayProbeHost(hosted.bank_sepay as BankFeedProvider);
+          return probeSepayDraft(
+            {
+              limiter: connectorProbeLimiter,
+              host,
+              ...(channels.connectorProbeRequest ? { request: channels.connectorProbeRequest } : {}),
+              ...(channels.connectClock ? { now: channels.connectClock } : {}),
+            },
+            actor,
+            orgId,
+            input,
+          );
         }),
       ),
       // The webhook hook key (#4203): no idempotency key, so a replay never hands the secret out again; the answer is the key, shown once.
@@ -9006,6 +9137,12 @@ export function createRpcHandler(
         inEmail(context, (orgId, actor) => {
           const { idempotencyKey, ...rest } = input;
           return runtime.execute('email.campaign.schedule', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      pickCampaignWinner: os.email.pickCampaignWinner.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.campaign.pick_winner', rest, { actor, orgId, idempotencyKey });
         }),
       ),
       pauseCampaign: os.email.pauseCampaign.handler(({ context, input }) =>

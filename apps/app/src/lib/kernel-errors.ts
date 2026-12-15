@@ -1040,10 +1040,11 @@ export const KERNEL_ERROR_CODES = [
   'SPEAKER_NAME_UNCHANGED',
   'SPEAKER_GUESS_BUSY',
   'SPEAKER_GUESS_NO_TARGETS',
-  // The recorder's rough notes (Meetings A5, #3163).
+  // The recorder's rough notes (Meetings A5, #3163; live quick notes #8827).
   'NOTES_EMPTY',
   'NOTES_TOO_LONG',
   'NOTES_STALE',
+  'MEETING_CAPTURE_ENDED',
   // A draft of the meeting changed since the form opened it (#5926): a redaction, an erase, a new draft or another tab.
   'DRAFT_STALE',
   // The meeting (its place) changed since the minutes page opened it (#6054): a redaction, an erase or another tab.
@@ -1632,6 +1633,11 @@ export const KERNEL_ERROR_CODES = [
   'AUDIENCE_NOT_FOUND',
   'PRESET_AUDIENCE_NOT_FOUND',
   'SEGMENT_BELOW_MINIMUM',
+  'CAMPAIGN_AB_MIN_RECIPIENTS',
+  'CAMPAIGN_AB_NOT_ENABLED',
+  'CAMPAIGN_AB_NOT_RUNNING',
+  'CAMPAIGN_AB_NOT_STARTED',
+  'CAMPAIGN_AB_WINNER_ALREADY_DECIDED',
   'CAMPAIGN_AI_DRAFT_LIMIT',
   'CAMPAIGN_ALREADY_DONE',
   'CAMPAIGN_APPROVAL_REQUIRED',
@@ -3035,6 +3041,7 @@ const LIBRARY_CODES: ReadonlySet<KernelErrorCode> = new Set([
   'MEDIA_PROBE_UNAVAILABLE',
   'MEDIA_RETENTION_PASSED',
   'MEDIA_TOO_LONG',
+  'MEETING_CAPTURE_ENDED',
   'MEETING_HAS_DEAL',
   'MEETING_HAS_PROJECT',
   'MEETING_NOT_FOUND',

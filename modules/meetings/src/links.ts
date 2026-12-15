@@ -96,7 +96,7 @@ const targetMissing = () => new DomainError('LINK_TARGET_NOT_FOUND', 404, 'The p
 // (as the caller: the project's own policies and role rules decide, so a project the caller cannot open is not found).
 async function checkTarget(ctx: CommandContext, kind: MeetingLinkKind, targetId: string, userId: string): Promise<void> {
   if (kind === 'party') {
-    const found = await ctx.trx.selectFrom('ludy_kernel.party').select('id').where('org_id', '=', ctx.orgId).where('id', '=', targetId).executeTakeFirst();
+    const found = await ctx.trx.selectFrom('ludy_kernel.party').select('id').where('org_id', '=', ctx.orgId).where('id', '=', targetId).where('erased_at', 'is', null).where('duplicate_of', 'is', null).executeTakeFirst();
     if (!found) throw targetMissing();
     return;
   }
@@ -371,7 +371,7 @@ async function namedByTranscript(ctx: QueryContext, meetingId: string, linkedPar
   const { rows } = await sql<{ id: string; name: string; folded: string }>`
     SELECT p.id, p.name, f.folded FROM ludy_kernel.party p
     CROSS JOIN LATERAL (SELECT ludy_kernel.search_fold(p.name) AS folded) f
-    WHERE p.org_id = ${ctx.orgId}::uuid AND p.duplicate_of IS NULL AND p.id <> ALL(${linkedParties}::uuid[])
+    WHERE p.org_id = ${ctx.orgId}::uuid AND p.duplicate_of IS NULL AND p.erased_at IS NULL AND p.id <> ALL(${linkedParties}::uuid[])
       AND pg_catalog.length(f.folded) >= 3 AND pg_catalog.strpos(${body}, ' ' || f.folded || ' ') > 0
     ORDER BY p.id LIMIT ${PARTY_SCAN_MAX}`.execute(ctx.trx);
   const parties = rows
@@ -505,6 +505,7 @@ export const meetingLinkTargets = defineQuery({
         AND m.recorder_user_id = ${userId}::uuid
         AND (m.text_retention_date IS NULL OR m.text_retention_date > ${today}::date)
         AND p.duplicate_of IS NULL
+        AND p.erased_at IS NULL
       GROUP BY p.id, p.name
       ORDER BY max(coalesce(m.started_at, m.created_at)) DESC, p.id DESC
       LIMIT ${MEETING_LINK_TARGETS_MAX}`.execute(ctx.trx);

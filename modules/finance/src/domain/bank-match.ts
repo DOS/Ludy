@@ -19,8 +19,13 @@
 // The last two are weaker than everything above, are given only for the one line a person opens, and are never enough for a bulk match.
 // The line's suggestion is the party of the strongest reason when no other party shares that reason; otherwise the
 // candidates are listed and none is chosen.
-import { BANK_MATCH_REASONS, type BankMatchReason } from '@ludy/kernel-contract';
-import { Decimal, money } from '@ludy/l10n-vn';
+import {
+  BANK_MATCH_REASONS,
+  type BankMatchReason,
+  type ConfidenceReasonCode,
+  type ConfidenceTier,
+} from '@ludy/kernel-contract';
+import { Decimal, evaluateBankMatchConfidence, money } from '@ludy/l10n-vn';
 import { foldVietnamese } from './portal-status.ts';
 import { matchesInvoiceTransferTag } from './vietqr-collection.ts';
 
@@ -95,6 +100,9 @@ export interface MatchCandidate {
 export interface LineMatch {
   suggested: MatchCandidate | null;
   candidates: MatchCandidate[];
+  confidenceTier: ConfidenceTier;
+  confidenceScore: string;
+  confidenceReasons: ConfidenceReasonCode[];
 }
 
 // At most this many candidates are listed.
@@ -210,7 +218,7 @@ function isPreparedMatchParties(value: readonly MatchParty[] | PreparedMatchPart
 // Ranks the parties a line may be about. amount: the line's amount without its sign; invoices: invoices of the line's
 // direction for exactly that amount; balances: parties whose open balance on the line's side equals it.
 export function matchLine(
-  line: { description: string; amount: string },
+  line: { description: string; amount: string; ambiguous?: boolean | undefined },
   parties: readonly MatchParty[] | PreparedMatchParties,
   invoices: readonly MatchInvoice[],
   balances: readonly MatchBalance[],
@@ -302,7 +310,20 @@ export function matchLine(
 
   const candidates = BANK_MATCH_REASONS.flatMap((r) => byReason.get(r) ?? []).slice(0, MAX_CANDIDATES);
   const strongest = BANK_MATCH_REASONS.map((r) => byReason.get(r) ?? []).find((list) => list.length > 0) ?? [];
-  return { suggested: strongest.length === 1 ? (strongest[0] as MatchCandidate) : null, candidates };
+  const suggested = strongest.length === 1 ? (strongest[0] as MatchCandidate) : null;
+  const confidence = evaluateBankMatchConfidence({
+    reason: suggested ? suggested.reason : (strongest[0]?.reason ?? null),
+    candidateCount: candidates.length,
+    amount: amount.toFixed(),
+    isAmbiguous: Boolean(line.ambiguous) || strongest.length > 1,
+  });
+  return {
+    suggested,
+    candidates,
+    confidenceTier: confidence.tier,
+    confidenceScore: confidence.score,
+    confidenceReasons: confidence.reasons,
+  };
 }
 
 // Maximum calendar days between the two sides of an internal bank-to-bank transfer (#6764).

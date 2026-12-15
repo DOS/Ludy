@@ -17,6 +17,7 @@ import {
   OPEN_ACTIONS_OFFSET_MAX,
   OPEN_ACTIONS_OPTIONS_MAX,
   OPEN_ACTIONS_PAGE_DEFAULT,
+  ITEM_FLAGS,
   OPEN_ACTIONS_WORDS_MAX,
   SERIES_TASK_STATUSES,
   zOpenActionItemsInput,
@@ -27,12 +28,14 @@ import {
   type OpenActionItemsResponse,
 } from '@ludy/kernel-contract';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
-import { seatsOf, stampOf } from './results.ts';
+import { itemIsClean, seatsOf, stampOf } from './results.ts';
+import { VI_FOLD_FROM, VI_FOLD_TO, unfoldedSearchTerms } from './search-fold.ts';
 import { vnDay } from './retention.ts';
 import { ROLES, userOf } from './transcript.ts';
 
 const HELD_AT = sql`coalesce(m.started_at, m.created_at)`;
-const EFFECTIVE_DUE = sql`coalesce((t.due AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, a.when_parsed)`;
+// The day an item is due: the task's own due date once a task the caller can read exists (a person who cleared it on accept chose no date), the date spoken in the meeting otherwise (no task yet, or one the caller cannot read).
+const EFFECTIVE_DUE = sql`(CASE WHEN t.id IS NOT NULL THEN (t.due AT TIME ZONE 'Asia/Ho_Chi_Minh')::date ELSE a.when_parsed END)`;
 const TITLE_BATCH_MAX = 50;
 const LINKS_PER_MEETING_MAX = 10;
 const LINKS_READ = 50;
@@ -115,17 +118,21 @@ export async function canReadFilterTargets(
   ctx: QueryContext,
   input: { partyId?: string | undefined; dealId?: string | undefined; projectId?: string | undefined },
 ): Promise<boolean> {
+  // The resolvers key their maps by the id the database returns (lower case), so a UUID the caller wrote in upper case is canonicalized first; the same lower-case form is what the link filter compares.
   if (input.partyId !== undefined) {
-    const parties = await resolvePartyNamesBatch(ctx, [input.partyId]);
-    if (!parties.has(input.partyId)) return false;
+    const partyId = input.partyId.toLowerCase();
+    const parties = await resolvePartyNamesBatch(ctx, [partyId]);
+    if (!parties.has(partyId)) return false;
   }
   if (input.dealId !== undefined) {
-    const deals = await resolveDealTitlesBatch(ctx, [input.dealId]);
-    if (!deals.has(input.dealId)) return false;
+    const dealId = input.dealId.toLowerCase();
+    const deals = await resolveDealTitlesBatch(ctx, [dealId]);
+    if (!deals.has(dealId)) return false;
   }
   if (input.projectId !== undefined) {
-    const projects = await resolveProjectTitlesBatch(ctx, [input.projectId]);
-    if (!projects.has(input.projectId)) return false;
+    const projectId = input.projectId.toLowerCase();
+    const projects = await resolveProjectTitlesBatch(ctx, [projectId]);
+    if (!projects.has(projectId)) return false;
   }
   return true;
 }
@@ -203,6 +210,7 @@ interface RawOpenActionRow {
   who_drafted: string;
   who_parsed: string | null;
   when_drafted: string;
+  flags: unknown;
   effective_due: string | null;
   overdue: boolean;
   status: string;
@@ -278,6 +286,27 @@ async function resolveFilterOptions(ctx: QueryContext, today: string): Promise<{
   return { partyOptions, dealOptions, projectOptions };
 }
 
+// The text a search word is matched against: the action's title, the meeting's title and who the action was drafted for.
+const SEARCH_TEXT = sql`a.title || ' ' || m.title || ' ' || coalesce(a.who_drafted, '')`;
+
+// The Vietnamese-only fold of a text, for terms that ludy_kernel.search_fold would empty (CJK, Hangul, Cyrillic, emoji, flags): NFC, then the same diacritic map, then lower case.
+const rawFolded = (text: RawBuilder<unknown>) =>
+  sql`pg_catalog.lower(pg_catalog.translate(pg_catalog.normalize(${text}, 'NFC'), ${VI_FOLD_FROM}, ${VI_FOLD_TO}))`;
+
+/**
+ * One search word as a condition, the rule of meetings.meeting.list: a word the SQL fold empties is matched on the raw text, never as "matches every row" (an empty fold is a substring of anything);
+ * a mixed word keeps the folded part and also needs each unfolded run in the text.
+ */
+function wordCondition(word: string): RawBuilder<unknown> {
+  const normalized = word.normalize('NFC');
+  const extraTerms = unfoldedSearchTerms(normalized);
+  if (extraTerms.length > 0) {
+    return sql`((ludy_kernel.search_fold(${word}) = '' OR pg_catalog.strpos(ludy_kernel.search_fold(${SEARCH_TEXT}), ludy_kernel.search_fold(${word})) > 0)
+      AND NOT EXISTS (SELECT 1 FROM pg_catalog.unnest(${sql.val(extraTerms)}::text[]) AS t(term) WHERE pg_catalog.strpos(${rawFolded(SEARCH_TEXT)}, pg_catalog.lower(pg_catalog.translate(t.term, ${VI_FOLD_FROM}, ${VI_FOLD_TO}))) = 0))`;
+  }
+  return sql`(CASE WHEN ludy_kernel.search_fold(${word}) = '' THEN pg_catalog.strpos(${rawFolded(SEARCH_TEXT)}, pg_catalog.lower(pg_catalog.translate(${normalized}, ${VI_FOLD_FROM}, ${VI_FOLD_TO}))) > 0 ELSE pg_catalog.strpos(ludy_kernel.search_fold(${SEARCH_TEXT}), ludy_kernel.search_fold(${word})) > 0 END)`;
+}
+
 export const openActionItemsList = defineQuery({
   name: 'meetings.action_item.open_list',
   input: zOpenActionItemsInput,
@@ -306,31 +335,34 @@ export const openActionItemsList = defineQuery({
       });
     }
 
+    // The filters bind the same lower-case id that passed the readable-target check above.
     const baseConditions: RawBuilder<unknown>[] = [];
     if (input.partyId !== undefined) {
+      const partyId = input.partyId.toLowerCase();
       baseConditions.push(
-        sql`EXISTS (SELECT 1 FROM ludy_meetings.meeting_link l WHERE l.org_id = m.org_id AND l.meeting_id = m.id AND l.party_id = ${input.partyId}::uuid)`,
+        sql`EXISTS (SELECT 1 FROM ludy_meetings.meeting_link l WHERE l.org_id = m.org_id AND l.meeting_id = m.id AND l.party_id = ${partyId}::uuid)`,
       );
     }
     if (input.dealId !== undefined) {
+      const dealId = input.dealId.toLowerCase();
       baseConditions.push(
-        sql`EXISTS (SELECT 1 FROM ludy_meetings.meeting_link l WHERE l.org_id = m.org_id AND l.meeting_id = m.id AND l.deal_id = ${input.dealId}::uuid)`,
+        sql`EXISTS (SELECT 1 FROM ludy_meetings.meeting_link l WHERE l.org_id = m.org_id AND l.meeting_id = m.id AND l.deal_id = ${dealId}::uuid)`,
       );
     }
     if (input.projectId !== undefined) {
+      const projectId = input.projectId.toLowerCase();
       baseConditions.push(
-        sql`EXISTS (SELECT 1 FROM ludy_meetings.meeting_link l WHERE l.org_id = m.org_id AND l.meeting_id = m.id AND l.project_id = ${input.projectId}::uuid)`,
+        sql`EXISTS (SELECT 1 FROM ludy_meetings.meeting_link l WHERE l.org_id = m.org_id AND l.meeting_id = m.id AND l.project_id = ${projectId}::uuid)`,
       );
     }
     if (ownerScope === 'mine') {
       baseConditions.push(sql`coalesce(p.holder_user_id, a.who_parsed) = ${userId}::uuid`);
     } else if (ownerScope === 'unassigned') {
-      baseConditions.push(sql`coalesce(p.holder_user_id, a.who_parsed) IS NULL`);
+      // Nobody holds the item, and no task was made from it: an accepted item whose task the caller cannot read, or whose seat has no human holder, is assigned (the card says so) and is not listed here.
+      baseConditions.push(sql`(a.status = 'suggested' AND coalesce(p.holder_user_id, a.who_parsed) IS NULL)`);
     }
     for (const word of wordsOf(input.q)) {
-      baseConditions.push(
-        sql`(ludy_kernel.search_fold(${word}) = '' OR pg_catalog.strpos(ludy_kernel.search_fold(a.title || ' ' || m.title || ' ' || coalesce(a.who_drafted, '')), ludy_kernel.search_fold(${word})) > 0)`,
-      );
+      baseConditions.push(wordCondition(word));
     }
 
     const overdueExpr = sql`(${EFFECTIVE_DUE} IS NOT NULL AND ${EFFECTIVE_DUE} < ${today}::date)`;
@@ -365,6 +397,7 @@ export const openActionItemsList = defineQuery({
         a.who_drafted,
         a.who_parsed,
         a.when_drafted,
+        a.flags,
         pg_catalog.to_char(${EFFECTIVE_DUE}, 'YYYY-MM-DD') AS effective_due,
         ${overdueExpr} AS overdue,
         a.status,
@@ -406,6 +439,8 @@ export const openActionItemsList = defineQuery({
     const rows: OpenActionItemRow[] = pageRaw.map((r) => {
       const taskHidden = r.task_id !== null && r.task_status === null;
       const assigned = r.status === 'accepted';
+      const flags = ITEM_FLAGS.filter((flag) => Array.isArray(r.flags) && r.flags.includes(flag));
+      const seats = r.who_parsed !== null ? (seatsByUser.get(r.who_parsed) ?? []) : [];
       return {
         id: r.id,
         meetingId: r.meeting_id,
@@ -421,9 +456,11 @@ export const openActionItemsList = defineQuery({
         assigned,
         taskStatus: (r.task_status ?? null) as OpenActionItemRow['taskStatus'],
         ...(taskHidden ? { taskHidden: true } : {}),
+        flags,
+        clean: !assigned && itemIsClean({ flags, whoUserId: r.who_parsed, whenDate: r.effective_due }, seats.length),
         links: linksByMeeting.get(r.meeting_id) ?? [],
         updatedAt: stampOf(r.updated_at),
-        ...(!assigned ? { positions: r.who_parsed !== null ? (seatsByUser.get(r.who_parsed) ?? []) : [] } : {}),
+        ...(!assigned ? { positions: seats } : {}),
       };
     });
 

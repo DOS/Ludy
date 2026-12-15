@@ -489,7 +489,7 @@ export async function lineMatchFor(
   // The payment reminders whose transfer note the line writes (#6709): a customer pays, so only money in, and read only when the text holds a code of that shape.
   const remindedHits = inflow ? await remindedParties(ctx, line) : [];
   const match = matchLine(
-    { description: line.description, amount: line.amount },
+    { description: line.description, amount: line.amount, ambiguous: line.ambiguous },
     parties.map((p) => ({ id: p.id, name: p.name, taxCode: p.tax_code })),
     matchedInvoices.map((i) => ({ partyId: i.party_id, series: i.invoice_series, number: i.invoice_number, total: i.total })),
     balances.flatMap((b) => (b.party_id ? [{ partyId: b.party_id, balance: b.balance }] : [])),
@@ -522,6 +522,9 @@ export async function lineMatchFor(
         : null,
     suggested: match.suggested ? (view(match.suggested)[0] ?? null) : null,
     candidates: match.candidates.flatMap(view),
+    confidenceTier: match.confidenceTier,
+    confidenceScore: match.confidenceScore,
+    confidenceReasons: match.confidenceReasons,
   };
   // The invoice read stops at CANDIDATE_ROWS: at that size a party's second invoice of the amount may lie past the cut, so a caller that
   // counts a party's invoices must not trust the count.
@@ -681,7 +684,7 @@ export async function lineMatchesFor(
       const learnedHits = learnedByLine.get(line.id) ?? { text: [], account: [] };
       const remindedHits = inflow ? (remindedByLine.get(line.id) ?? []) : [];
       const match = matchLine(
-        { description: line.description, amount: line.amount },
+        { description: line.description, amount: line.amount, ambiguous: line.ambiguous },
         preparedParties,
         matchedInvoices.map((i) => ({ partyId: i.party_id, series: i.invoice_series, number: i.invoice_number, total: i.total })),
         [],
@@ -706,6 +709,9 @@ export async function lineMatchesFor(
             : null,
         suggested: match.suggested ? (view(match.suggested)[0] ?? null) : null,
         candidates: match.candidates.flatMap(view),
+        confidenceTier: match.confidenceTier,
+        confidenceScore: match.confidenceScore,
+        confidenceReasons: match.confidenceReasons,
       };
       results.set(line.id, {
         made,

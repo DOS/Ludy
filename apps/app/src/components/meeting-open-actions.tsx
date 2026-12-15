@@ -51,6 +51,14 @@ export const EMPTY_OPEN_ACTIONS_FILTERS: OpenActionsFilters = {
   q: '',
 };
 
+/**
+ * Whether the page can turn forward: there is a next page AND the page on screen is the one asked for. While the next page loads the screen keeps showing the previous one (`keepPreviousData`, `isPlaceholderData`):
+ * its `hasMore` is the old page's, so a second click would skip a page or ask for one past the end (#8815).
+ */
+export function canTurnNext(input: { hasMore: boolean; isPlaceholderData: boolean }): boolean {
+  return input.hasMore && !input.isPlaceholderData;
+}
+
 export function openActionsInput(filters: OpenActionsFilters, page: number): OpenActionItemsInput {
   const q = filters.q.trim();
   const offset = page * OPEN_ACTIONS_PAGE_DEFAULT;
@@ -340,7 +348,8 @@ function OpenActionCard({
 
   const isAssigned = row.assigned || acceptedLocal;
   const singleSeat = row.positions?.length === 1 ? (row.positions[0] as { id: string; title: string }) : null;
-  const canQuickAccept = !isAssigned && canAccept && singleSeat !== null && row.title.trim() !== '';
+  // The 1-click task only for a clean item (no flag, an attendee matched, a date parsed, one seat: the rule of accept_clean); a flagged or incomplete one goes through the form, where a person looks at it (#8857).
+  const canQuickAccept = !isAssigned && canAccept && row.clean && singleSeat !== null && row.title.trim() !== '';
   const formId = `open-action-accept-form-${row.id}`;
 
   const quickAccept = useMutation({
@@ -410,6 +419,17 @@ function OpenActionCard({
             {tSeries('unassigned')}
           </Badge>
         ) : null}
+
+        {!isAssigned && row.flags.includes('contact_in_title') && (
+          <Badge variant="outline" data-testid="open-action-flag-contact">
+            {t('flagContact')}
+          </Badge>
+        )}
+        {!isAssigned && row.flags.includes('asked_aloud') && (
+          <Badge variant="outline" data-testid="open-action-flag-asked-aloud">
+            {t('flagAskedAloud')}
+          </Badge>
+        )}
 
         {whoDisplay !== '' && (
           <span className="min-w-0 break-words text-muted-foreground" data-testid="open-action-owner">
@@ -782,7 +802,7 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
               type="button"
               size="sm"
               variant="outline"
-              disabled={!data.hasMore}
+              disabled={!canTurnNext({ hasMore: data.hasMore, isPlaceholderData: query.isPlaceholderData })}
               onClick={() => turn(1)}
               className="max-md:min-h-11"
             >

@@ -413,6 +413,11 @@ describe('route enumeration with an extension token (#2582)', () => {
       ['POST', '/api/rpc/meetings/delete'],
       ['POST', '/api/rpc/meetings/readers/add'],
       ['POST', '/api/rpc/meetings/settings/get'],
+      // Private meeting notes read and full-overwrite routes stay closed to tokens (#8827): tokens may only append timestamped lines via POST /api/rpc/meetings/notesAppend.
+      ['POST', '/api/rpc/meetings/notesGet'],
+      ['POST', '/api/rpc/meetings/notesSave'],
+      ['POST', '/api/rpc/meetings/results/notesGet'],
+      ['POST', '/api/rpc/meetings/results/notesSave'],
       // The member's calendar (B1, #3165): only the `agenda` scope's one read (listed in auth-extension.ts) reaches it; the list, the suggestion, the switch and the link stay closed to every token.
       ['POST', '/api/rpc/meetings/agenda/list'],
       ['POST', '/api/rpc/meetings/agenda/suggest'],

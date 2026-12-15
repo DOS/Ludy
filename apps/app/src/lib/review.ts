@@ -2,7 +2,7 @@
 // a proposal. The server decides every approval; these only shape the requests and the keys.
 
 import { z } from 'zod';
-import { ADS_PROPOSAL_KIND_PREFIX, EINVOICE_ISSUE_KIND, PROPOSAL_APPROVE_PERMISSION, isEngageProposalKind } from '@ludy/kernel-contract';
+import { ADS_PROPOSAL_KIND_PREFIX, EINVOICE_ISSUE_KIND, PROPOSAL_APPROVE_PERMISSION, isEngageProposalKind, type ConfidenceTier } from '@ludy/kernel-contract';
 import { readSearch, type Defined } from './search.ts';
 
 // A request to open the way to spend on an ad platform (ADR-0043 point 1, #2294): the org switch, an account's flag, a cap set
@@ -92,6 +92,44 @@ export function hasUnclassifiedLines(item: { unclassifiedLines?: number }): bool
 }
 export function countUnclassified(items: ReadonlyArray<{ unclassifiedLines?: number }>): number {
   return items.filter(hasUnclassifiedLines).length;
+}
+
+// Deterministic 3-tier confidence triage filters and high-confidence batch selection (#8837).
+// Selecting high-confidence items strictly preserves bulkSelectable, MFA step-up, and four-eyes approval.
+export type ConfidenceFilter = 'all' | ConfidenceTier;
+
+export function countByConfidenceTier(
+  items: ReadonlyArray<{ confidenceTier?: ConfidenceTier | undefined }>,
+): Record<ConfidenceTier, number> {
+  const counts: Record<ConfidenceTier, number> = { high: 0, medium: 0, low: 0 };
+  for (const item of items) {
+    if (item.confidenceTier === 'high' || item.confidenceTier === 'medium' || item.confidenceTier === 'low') {
+      counts[item.confidenceTier] += 1;
+    }
+  }
+  return counts;
+}
+
+export function matchesConfidenceFilter(
+  item: { confidenceTier?: ConfidenceTier | undefined },
+  filter: ConfidenceFilter,
+): boolean {
+  if (filter === 'all') return true;
+  return item.confidenceTier === filter;
+}
+
+export function highConfidenceSelectable<
+  T extends {
+    status: string;
+    failedChecks: number;
+    kind: string;
+    duplicateOf: string | null;
+    unclassifiedLines?: number;
+    anomalyChecks?: number | undefined;
+    confidenceTier?: ConfidenceTier | undefined;
+  },
+>(items: readonly T[], reversalKind: string): T[] {
+  return items.filter((item) => item.confidenceTier === 'high' && bulkSelectable(item, reversalKind));
 }
 
 // Whether a list row shows the "matched" success badge: only when invoice checks ran and none failed or warned. A

@@ -619,6 +619,18 @@ async function main(): Promise<void> {
   ipcMain.handle('desktop-capture:pill-init', (ev) => (isPillSender(ev) ? lastPillView : null));
   ipcMain.handle('desktop-capture:stop', (ev) => (isPillSender(ev) ? controller.stopCapture('user') : undefined));
   ipcMain.handle('desktop-capture:pill-detach-event', (ev) => (isPillSender(ev) ? controller.detachEvent() : { ok: false }));
+  ipcMain.handle('desktop-capture:pill-bookmark', (ev) => (isPillSender(ev) ? controller.appendBookmark() : { ok: false }));
+  ipcMain.handle('desktop-capture:pill-quick-note', (ev, text: unknown, elapsedSeconds?: unknown) =>
+    isPillSender(ev)
+      ? controller.appendQuickNote(
+          typeof text === 'string' ? text : '',
+          typeof elapsedSeconds === 'number' && Number.isFinite(elapsedSeconds) ? elapsedSeconds : undefined,
+        )
+      : { ok: false },
+  );
+  ipcMain.handle('desktop-capture:pill-set-expanded', (ev, expanded: unknown) =>
+    isPillSender(ev) ? controller.setPillNotesExpanded(expanded === true) : { ok: false, expanded: false },
+  );
   ipcMain.handle('desktop-capture:open-mac-audio-settings', (ev) => {
     if (!isDarwin || (!isConsentSender(ev) && !isPillSender(ev))) return;
     void shell

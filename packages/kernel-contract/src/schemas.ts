@@ -634,6 +634,43 @@ export const zBulkApproveItems = z
 
 // The most learned rule ids an Inbox item lists; a proposal with more is not grouped by them.
 export const LEARNED_RULE_IDS_MAX = 50;
+
+// Deterministic 3-tier confidence triage (#8837): matches CONFIDENCE_TIERS and CONFIDENCE_REASON_CODES in @ludy/l10n-vn.
+export const CONFIDENCE_TIERS = ['high', 'medium', 'low'] as const;
+export const zConfidenceTier = z.enum(CONFIDENCE_TIERS);
+export type ConfidenceTier = z.infer<typeof zConfidenceTier>;
+
+export const CONFIDENCE_REASON_CODES = [
+  'xml_signature_verified',
+  'xml_signature_unverified',
+  'ai_extracted_pdf',
+  'ai_extracted_image',
+  'non_invoice_proposal',
+  'rule_vendor_exact',
+  'rule_learned_keyword',
+  'rule_vendor_default',
+  'rule_builtin',
+  'rule_user_chosen',
+  'rule_unclassified',
+  'rule_history_overridden',
+  'high_value_amount',
+  'failed_checks',
+  'warn_checks',
+  'anomaly_checks',
+  'possible_duplicate',
+  'bank_match_strong',
+  'bank_match_learned',
+  'bank_match_weak',
+  'bank_match_ambiguous',
+  'bank_match_none',
+  'bank_account_learned',
+  'bank_account_keyword',
+  'bank_account_ai_suggested',
+] as const;
+export const zConfidenceReasonCode = z.enum(CONFIDENCE_REASON_CODES);
+export type ConfidenceReasonCode = z.infer<typeof zConfidenceReasonCode>;
+export const zConfidenceScore = z.string().regex(/^0\.\d{2}$/, 'confidence score 0.00..0.99');
+
 export const zInboxItem = z.object({
   id: zId,
   kind: z.string(),
@@ -681,6 +718,10 @@ export const zInboxItem = z.object({
   // list does not show it as posted (#2054), and its file may be read again and the invoice recorded anew. False for any
   // other proposal.
   voided: z.boolean(),
+  // Deterministic 3-tier confidence triage (#8837): 'high' never auto-posts or bypasses R3/MFA/four-eyes approval.
+  confidenceTier: zConfidenceTier.optional(),
+  confidenceScore: zConfidenceScore.optional(),
+  confidenceReasons: z.array(zConfidenceReasonCode).optional(),
 });
 
 // Cash and bank vouchers (issue #327; cash-voucher.ts has the rest).
@@ -3407,3 +3448,24 @@ export const zSocialAccountTrend = z.object({
   // profile views, oldest first, each day as Google last gave it; empty on other channels.
   performance: z.array(z.object({ day: z.string(), calls: z.number().int(), directions: z.number().int(), websiteClicks: z.number().int(), views: z.number().int() })),
 });
+
+// Shared pre-save connector probe result (#8835, PROBE-1): stateless diagnostic returned before saving credentials.
+export const CONNECTOR_PROBE_STATES = ['ok', 'auth_failed', 'unreachable', 'rate_limited', 'invalid_input'] as const;
+export type ConnectorProbeState = (typeof CONNECTOR_PROBE_STATES)[number];
+export const zConnectorProbeState = z.enum(CONNECTOR_PROBE_STATES);
+
+export const zConnectorProbeMeta = z.strictObject({
+  previewCount: z.number().int().min(0).optional(),
+  accountLabel: z.string().trim().min(1).max(200).optional(),
+});
+export type ConnectorProbeMeta = z.infer<typeof zConnectorProbeMeta>;
+
+export const zConnectorProbeResult = z.strictObject({
+  ok: z.boolean(),
+  state: zConnectorProbeState,
+  latencyMs: z.number().int().min(0),
+  detailVi: z.string().min(1).max(500),
+  detailEn: z.string().min(1).max(500),
+  meta: zConnectorProbeMeta.optional(),
+});
+export type ConnectorProbeResult = z.infer<typeof zConnectorProbeResult>;

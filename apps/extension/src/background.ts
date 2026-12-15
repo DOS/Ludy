@@ -6,6 +6,7 @@
 import { consentBlocker, type ConsentMethod } from './consent.ts';
 import { loadState, saveState, activeAccount } from './state.ts';
 import { recordRecentMeeting, recentMeetingsAccountKey } from './recent-meetings.ts';
+import { clearSessionLiveNotes } from './live-notes-session.ts';
 import { isOwnSender, LOST_KEY, parseLost, parseStartRequest, parseTick, pendingScopeKey, RECORDING_KEY, type CaptureStart, type LostState, type RecordingScope, type RecordingState, type StartReply, type StartRequest, type StopReply } from './messages.ts';
 import { createClient } from './api.ts';
 import { formatClock } from '@ludy/meeting-recorder';
@@ -75,6 +76,7 @@ async function markLost(lost: LostState): Promise<void> {
         }
       : { ...lost, ...(address ? { address } : {}) };
   await chrome.storage.local.remove(RECORDING_KEY);
+  await clearSessionLiveNotes(chrome.storage.session);
   await chrome.storage.local.set({ [LOST_KEY]: scopedLost });
   if (lost.uploaded) {
     await chrome.storage.local.remove(pendingScopeKey(lost.meetingId)).catch(() => undefined);
@@ -132,6 +134,7 @@ function recordStoppedRecordingId(meetingId: string): void {
 }
 
 async function removeRecordingKeyWithRetry(): Promise<boolean> {
+  await clearSessionLiveNotes(chrome.storage.session);
   const first = await chrome.storage.local.remove(RECORDING_KEY).then(() => true, () => false);
   if (first) return true;
   return chrome.storage.local.remove(RECORDING_KEY).then(() => true, () => false);

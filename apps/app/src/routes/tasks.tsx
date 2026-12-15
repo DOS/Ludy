@@ -1,38 +1,26 @@
 // Team tasks (ADR-0029, issue #258): work given to positions of the chart, held by members or AI agents. Every member
 // reads them; owners, admins and members give work, comment and change status. A task made from untrusted content
 // (an email, a run that read one) is marked, so nobody acts on it unchecked.
-import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { PROJECT_TASK_MAP_LIMIT, type FilterAst, type SavedViewSort } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
-import { Card } from '@ludy/ui/components/card';
-import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
-import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
-import { meetingsInstalled } from '../components/linked-meetings.tsx';
-import { ConfirmDialog } from '../components/confirm-dialog.tsx';
-import { RecordNotesPanel, notesInstalled } from '../components/notes-panel.tsx';
-import { ProjectDependencies, shouldConfirmBlockedStatusMove, splitTaskDependencies } from '../components/project-dependencies.tsx';
-import { ProjectTaskCustomFieldsSection } from '../components/project-custom-fields-dialog.tsx';
-import { ProjectSubIssuesSection } from '../components/project-sub-issues.tsx';
-import { ProjectTaskAttachmentsSection } from '../components/project-task-attachments.tsx';
-import { TaskChecklistBadge, TaskChecklistSection } from '../components/task-checklist.tsx';
+import { TaskChecklistBadge } from '../components/task-checklist.tsx';
 import { EditTaskPanel, NewTaskPanel } from '../components/task-panel.tsx';
-import { TaskConversationLink } from '../components/task-conversation-link.tsx';
 import { TaskFilterBar } from '../components/task-filter-bar.tsx';
-import { TaskTimeTrackingPanel } from '../components/project-time-panel.tsx';
-import { TaskRecurrenceControl, formatRecurrenceBadgeLabel } from '../components/task-recurrence-control.tsx';
+import { DirectMeetingLink, TaskDetailWorkspace } from '../components/tasks/task-detail-workspace.tsx';
 import { DataTable, Empty, ErrorText, ListSkeleton, LoadError, PageHeader, PageSkeleton } from '../components/ui.tsx';
 import { ViewTabs, type ViewState } from '../components/view-tabs.tsx';
 import { useFormat } from '../i18n/provider.tsx';
-import { OPEN_TASK_STATUSES, TASK_LIST_LIMIT, TASK_STATUSES, agentPermissions, conversationOf, fromTodo, meetingItemOf, meetingSourceOf, socialPostOf, type TaskFilter, type TaskStatus, type TasksSearch } from '../lib/agents.ts';
-import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { OPEN_TASK_STATUSES, TASK_LIST_LIMIT, agentPermissions, type TaskFilter, type TasksSearch } from '../lib/agents.ts';
+import { errorMessage, orpc } from '../lib/api.ts';
 import { isModuleOff } from '../lib/errors.ts';
 import { filterTasksByProject, projectsInstalled, taskProjectMap, taskProjectOptions } from '../lib/projects.ts';
 import { myWorkShortcut, stepSelection } from '../lib/my-work.ts';
@@ -44,7 +32,7 @@ import { useDebounced } from '../lib/use-debounced.ts';
 
 type Chart = Awaited<ReturnType<typeof orpc.chart.get.call>>;
 
-const refresh = () => void queryClient.invalidateQueries();
+export { DirectMeetingLink };
 
 function statusVariant(status: string): 'success' | 'warning' | 'outline' | 'secondary' {
   if (status === 'done') return 'success';
@@ -342,11 +330,6 @@ export function TasksPage() {
 export function TaskDetailPage() {
   const { slug, id } = useParams({ strict: false }) as { slug: string; id: string };
   const t = useTranslations('tasks');
-  const rootAssignee = useRootAssigneeLabel();
-  const ta = useTranslations('agents');
-  const tn = useTranslations('notes');
-  const tp = useTranslations('projects');
-  const f = useFormat();
   const org = useQuery(orpc.org.get.queryOptions());
   const chart = useQuery(orpc.chart.get.queryOptions());
   const detail = useQuery(orpc.tasks.get.queryOptions({ input: { id } }));
@@ -360,25 +343,7 @@ export function TaskDetailPage() {
     enabled: projectsInstalled(),
     retry: false,
   });
-  const resolvedProjectId =
-    taskProjectsQuery.data?.[0]?.project.id ?? recurrenceQuery.data?.projectId ?? null;
-  const depsQuery = useQuery({
-    ...orpc.projects.listDependencies.queryOptions({ input: { projectId: resolvedProjectId ?? '', taskId: id } }),
-    enabled: projectsInstalled() && resolvedProjectId !== null,
-    retry: false,
-  });
-  const openBlockerCount = useMemo(
-    () => splitTaskDependencies(depsQuery.data?.edges ?? [], id).openBlockerCount,
-    [depsQuery.data?.edges, id],
-  );
   const perms = agentPermissions(org.data?.role);
-  const [editingTaskId, setEditingTaskId] = useState<string | null>(null);
-  const editing = editingTaskId === id;
-  const [pendingBlockedStatus, setPendingBlockedStatus] = useState<TaskStatus | null>(null);
-  const [body, setBody] = useState('');
-  const [commentKey, setCommentKey] = useState(() => crypto.randomUUID());
-  const comment = useMutation(orpc.tasks.comment.mutationOptions({ onSuccess: refresh }));
-  const setStatus = useMutation(orpc.tasks.setStatus.mutationOptions({ onSuccess: refresh }));
 
   const back = (
     <Link to="/$slug/tasks" params={{ slug }} className="text-sm text-link hover:underline">
@@ -401,275 +366,17 @@ export function TaskDetailPage() {
       </div>
     );
   }
-  const { task, comments, proposal } = detail.data;
-  const projectRecurrence = recurrenceQuery.data ?? null;
-  const postId = socialPostOf(task.sourceRef);
-  const meetingItemId = meetingItemOf(task.sourceRef);
-  const directMeetingId = meetingSourceOf(task.sourceRef);
-  const conversationId = conversationOf(task.sourceRef);
-  const members = org.data?.members ?? [];
-  const authorName = (c: (typeof comments)[number]) =>
-    c.authorType === 'agent'
-      ? t('author.agent')
-      : c.authorType === 'user'
-        ? (members.find((m) => m.userId === c.authorId)?.displayName ?? members.find((m) => m.userId === c.authorId)?.email ?? t('author.user'))
-        : t('author.system');
 
   return (
-    <div className="space-y-6">
-      <div>{back}</div>
-      <PageHeader
-        title={taskTitleText(task)}
-        subtitle={positionTitle(chart.data, task.assigneePositionId, rootAssignee, t('unknownPosition'))}
-        actions={
-          perms.tasks ? (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={task.checkedOut}
-              title={task.checkedOut ? t('checkedOut') : undefined}
-              onClick={() => setEditingTaskId(task.id)}
-            >
-              {t('edit')}
-            </Button>
-          ) : undefined
-        }
-      />
-      {editing && perms.tasks && <EditTaskPanel key={task.id} taskId={task.id} chart={chart.data} onClose={() => setEditingTaskId(null)} />}
-      <Card className="gap-3 p-4">
-        <div className="flex flex-wrap items-center gap-2">
-          <Badge variant={statusVariant(task.status)}>{t(`status.${task.status}`)}</Badge>
-          {task.tainted && <Badge variant="warning">{t('tainted')}</Badge>}
-          {task.checkedOut && <Badge variant="secondary">{t('checkedOut')}</Badge>}
-          {task.due && (
-            <Badge variant="outline">
-              {t('dueLabel')}: {f.date(task.due)}
-            </Badge>
-          )}
-          <TaskChecklistBadge steps={task.checklist ?? []} />
-          {projectRecurrence?.recurrence && (
-            <Badge variant="outline" className="gap-1" data-testid="task-recurrence-badge">
-              <ProjectIcon name="repeat" className="size-3" />
-              <span>{formatRecurrenceBadgeLabel(projectRecurrence.recurrence, tp)}</span>
-            </Badge>
-          )}
-          <span className="text-xs text-muted-foreground">{f.dateTime(task.createdAt)}</span>
-        </div>
-        {task.tainted && <p className="text-sm text-warning">{t('taintedHint')}</p>}
-        <div>
-          <p className="text-xs text-subtle-foreground">{t('description')}</p>
-          <p className="text-sm whitespace-pre-wrap text-foreground">{task.description ?? t('noDescription')}</p>
-        </div>
-        <TaskChecklistSection key={task.id} taskId={task.id} checklist={task.checklist ?? []} revision={task.revision} checkedOut={task.checkedOut} readOnly={!perms.tasks || editing} />
-        {proposal && (
-          <p className="text-sm text-muted-foreground">
-            {t('proposal', { title: proposal.title })}{' '}
-            <Link to="/$slug/inbox/$id" params={{ slug, id: proposal.id }} className="text-link underline">
-              {t('openProposal')}
-            </Link>
-          </p>
-        )}
-        {/* Handed over from a member's own to-do (#1674), which stays theirs alone. */}
-        {fromTodo(task.sourceRef) && <p className="text-sm text-muted-foreground">{t('fromTodo')}</p>}
-        {/* A Social post's task (#1193) says only counts: the post page has the rest, and answers 404 to a member who
-            may not see the post. */}
-        {postId && (
-          <p className="text-sm">
-            <Link to="/$slug/social/$id" params={{ slug, id: postId }} className="text-link underline">
-              {t('openPost')}
-            </Link>
-          </p>
-        )}
-        {meetingItemId && <MeetingLink itemId={meetingItemId} slug={slug} />}
-        {directMeetingId && <DirectMeetingLink meetingId={directMeetingId} slug={slug} />}
-        {conversationId && <TaskConversationLink conversationId={conversationId} slug={slug} />}
-        {perms.tasks && (
-          <label className="block w-56 text-xs">
-            <span className="text-subtle-foreground">{t('setStatus')}</span>
-            <NativeSelect
-              className="mt-1 w-full"
-              value={task.status}
-              disabled={setStatus.isPending}
-              onChange={(e) => {
-                const nextStatus = e.target.value as TaskStatus;
-                if (shouldConfirmBlockedStatusMove(task.status, nextStatus, openBlockerCount)) {
-                  setPendingBlockedStatus(nextStatus);
-                  return;
-                }
-                setStatus.mutate({ id: task.id, status: nextStatus, idempotencyKey: crypto.randomUUID() });
-              }}
-            >
-              {TASK_STATUSES.map((s) => (
-                <NativeSelectOption key={s} value={s}>
-                  {t(`status.${s}`)}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
-          </label>
-        )}
-        {setStatus.error && <ErrorText>{errorMessage(setStatus.error)}</ErrorText>}
-      </Card>
-
-      {pendingBlockedStatus && (
-        <ConfirmDialog
-          open
-          onOpenChange={(open) => {
-            if (!open) setPendingBlockedStatus(null);
-          }}
-          title={tp('dependencies.moveBlockedTitle')}
-          description={tp('dependencies.moveBlockedDesc', {
-            title: task.title,
-            count: openBlockerCount,
-          })}
-          confirm={tp('dependencies.moveBlockedConfirm')}
-          onConfirm={() => {
-            setStatus.mutate({ id: task.id, status: pendingBlockedStatus, idempotencyKey: crypto.randomUUID() });
-            setPendingBlockedStatus(null);
-          }}
-        />
-      )}
-
-      {resolvedProjectId && (
-        <>
-          <ProjectSubIssuesSection
-            slug={slug}
-            projectId={resolvedProjectId}
-            taskId={task.id}
-            canWrite={perms.tasks && !task.checkedOut}
-            onChanged={refresh}
-          />
-          <ProjectDependencies
-            projectId={resolvedProjectId}
-            taskId={task.id}
-            canWrite={perms.tasks && !task.checkedOut}
-            onChanged={refresh}
-          />
-          <ProjectTaskAttachmentsSection
-            slug={slug}
-            projectId={resolvedProjectId}
-            taskId={task.id}
-            canWrite={perms.tasks && !task.checkedOut}
-            onChanged={refresh}
-          />
-          <TaskTimeTrackingPanel
-            projectId={resolvedProjectId}
-            taskId={task.id}
-            taskTitle={task.title}
-            canWrite={perms.tasks && !task.checkedOut}
-          />
-          <ProjectTaskCustomFieldsSection
-            slug={slug}
-            projectId={resolvedProjectId}
-            taskId={task.id}
-            canWrite={perms.tasks && !task.checkedOut}
-          />
-        </>
-      )}
-
-      {projectRecurrence && (
-        <TaskRecurrenceControl
-          projectId={projectRecurrence.projectId}
-          taskId={task.id}
-          canEdit={perms.tasks && !task.checkedOut}
-          view={projectRecurrence}
-          onUpdated={refresh}
-        />
-      )}
-
-      <section>
-        <h2 className="mb-3 text-sm font-semibold text-foreground">{t('comments')}</h2>
-        {comments.length === 0 ? (
-          <p className="text-sm text-muted-foreground">{t('noComments')}</p>
-        ) : (
-          <ul className="space-y-2">
-            {comments.map((c) => (
-              <li key={c.id}>
-                <Card className="gap-1 p-3" data-testid="comment">
-                  <div className="flex flex-wrap items-center gap-2 text-xs text-subtle-foreground">
-                    <span className="font-medium text-foreground">{authorName(c)}</span>
-                    {c.authorType === 'agent' && <Badge variant="secondary">{ta('aiBadge')}</Badge>}
-                    {c.tainted && <Badge variant="warning">{t('tainted')}</Badge>}
-                    <span>{f.dateTime(c.createdAt)}</span>
-                  </div>
-                  <p className="text-sm whitespace-pre-wrap text-foreground">{c.body}</p>
-                </Card>
-              </li>
-            ))}
-          </ul>
-        )}
-        {perms.tasks && (
-          <form
-            className="mt-3 flex gap-2"
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (!body.trim()) return;
-              comment.mutate(
-                { id: task.id, body: body.trim(), idempotencyKey: commentKey },
-                {
-                  onSuccess: () => {
-                    setBody('');
-                    setCommentKey(crypto.randomUUID());
-                  },
-                },
-              );
-            }}
-          >
-            <Input maxLength={10000} placeholder={t('commentPlaceholder')} aria-label={t('commentPlaceholder')} value={body} onChange={(e) => setBody(e.target.value)} />
-            <Button type="submit" disabled={comment.isPending || !body.trim()}>
-              {t('send')}
-            </Button>
-          </form>
-        )}
-        {comment.error && (
-          <div className="mt-2">
-            <ErrorText>{errorMessage(comment.error)}</ErrorText>
-          </div>
-        )}
-      </section>
-      {notesInstalled() && (
-        <RecordNotesPanel
-          slug={slug}
-          target={{ targetType: 'kernel.task', targetId: task.id }}
-          headingId={`notes-task-${task.id}`}
-          label={tn('panel.toggleOf', { name: taskTitleText(task) })}
-          empty={tn('panel.emptyRecord')}
-        />
-      )}
-    </div>
-  );
-}
-
-// The meeting a task came from (#2580). Only a reader of the meeting is told where it is; anyone else, and the days after the meeting's text is erased, read
-// "the record cannot be opened": the same answer for an unknown item, so the task reveals nothing of the meeting.
-function MeetingLink({ itemId, slug }: { itemId: string; slug: string }) {
-  const t = useTranslations('tasks');
-  const source = useQuery({ ...orpc.meetings.actionItems.source.queryOptions({ input: { itemId } }), retry: false });
-  if (source.isPending) return null;
-  if (source.error) return <p className="text-sm text-muted-foreground">{t('meetingClosed')}</p>;
-  return (
-    <p className="text-sm">
-      <Link to="/$slug/meetings/$id" params={{ slug, id: source.data.meetingId }} className="text-link underline">
-        {t('openMeeting')}
-      </Link>
-    </p>
-  );
-}
-
-/** Provenance link for tasks proposed directly from a meeting (#2608): opens /meetings/$id only when readable; neutral fallback otherwise. */
-export function DirectMeetingLink({ meetingId, slug }: { meetingId: string; slug: string }) {
-  const t = useTranslations('tasks');
-  const installed = meetingsInstalled();
-  const detail = useQuery({ ...orpc.meetings.get.queryOptions({ input: { meetingId } }), enabled: installed, retry: false });
-  if (!installed) return <p className="text-sm text-muted-foreground" data-testid="task-provenance-closed">{t('meetingClosed')}</p>;
-  if (detail.isPending) return null;
-  if (detail.error) return <p className="text-sm text-muted-foreground" data-testid="task-provenance-closed">{t('meetingClosed')}</p>;
-  const title = detail.data.title.trim();
-  return (
-    <p className="text-sm" data-testid="task-provenance-meeting">
-      <Link to="/$slug/meetings/$id" params={{ slug, id: meetingId }} className="text-link underline">
-        {title ? t('openMeetingNamed', { title }) : t('openMeeting')}
-      </Link>
-    </p>
+    <TaskDetailWorkspace
+      key={detail.data.task.id}
+      slug={slug}
+      detail={detail.data}
+      org={org.data}
+      chart={chart.data}
+      perms={perms}
+      projectEntry={taskProjectsQuery.data?.[0] ?? null}
+      projectRecurrence={recurrenceQuery.data ?? null}
+    />
   );
 }

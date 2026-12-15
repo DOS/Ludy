@@ -296,6 +296,46 @@ export function removeRecentMeeting(
   });
 }
 
+/**
+ * The entries one refresh of the list asks the server about (#8861). Every entry the popup has not yet checked since it opened, a finished one included: the server answers 404 for a meeting that was
+ * deleted or whose text retention ended, and a finished entry that was never asked again would keep that meeting's title, with an "Open" link to a 404, for the whole seven days. `checked` holds the
+ * `accountKey|meetingId` keys already asked in this popup (it lives as long as the popup page, so this is once per popup open); `forceAll` is the Refresh button, which asks again whatever was checked.
+ */
+export function recentMeetingsToCheck(
+  items: readonly RecentMeetingEntry[],
+  accountKey: string,
+  checked: ReadonlySet<string>,
+  forceAll: boolean,
+): RecentMeetingEntry[] {
+  return items.filter((item) => forceAll || !checked.has(`${accountKey}|${item.meetingId}`));
+}
+
+// What the server said about one entry: the part of `ExtensionMeetingStatusResult` in api.ts that this file reads (a local type, so this file needs nothing from the client; the result is assignable to it).
+export type RecentServerAnswer =
+  | { state: 'found'; status: MeetingServerStatus; hasAudio: boolean; hasVideo: boolean; lengthSeconds: number | null }
+  | { state: 'not_found' }
+  | { state: 'unknown' };
+
+/**
+ * Applies what the server said about one entry (#8861): a meeting that is found takes its current status and length, a 404 (deleted, or past its text retention) removes the entry and with it the title
+ * (a finished entry included), and an answer that is neither (the network, the server, a bad reply: `unknown`) changes nothing, so an offline popup never empties the list. True when the stored list changed.
+ */
+export async function applyRecentMeetingServerStatus(
+  area: StorageArea,
+  accountKey: string | null,
+  meetingId: string,
+  result: RecentServerAnswer,
+  nowMs = Date.now(),
+): Promise<boolean> {
+  if (result.state === 'found') {
+    return (await updateRecentMeetingStatus(area, accountKey, meetingId, mapServerStatusToRecent(result), result.lengthSeconds, nowMs)).changed;
+  }
+  if (result.state === 'not_found') {
+    return (await removeRecentMeeting(area, accountKey, meetingId, nowMs)).removed;
+  }
+  return false;
+}
+
 export function clearRecentMeetingsForAccount(
   area: StorageArea,
   accountKey: string | null,

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The recorder's rough notes (A5, #3163): the limit is counted in code points (#5785) and a save may carry the `updatedAt` it was loaded from (#5786).
 import { describe, expect, it } from 'vitest';
-import { NOTES_BODY_MAX, zNotesMinutesFacts, zNotesSave, zNotesSaved } from '../src/index.ts';
+import { NOTES_APPEND_TEXT_MAX, NOTES_BODY_MAX, zNotesAppend, zNotesAppended, zNotesMinutesFacts, zNotesSave, zNotesSaved } from '../src/index.ts';
 
 const MEETING = '0198a0b4-3c5d-7e6f-8a9b-0c1d2e3f4a5b';
 const EMOJI = '\u{1F600}';
@@ -50,5 +50,31 @@ describe('a line of the notes handed to the minutes run counts code points too (
     expect(zNotesMinutesFacts.safeParse(facts(full)).success).toBe(true);
     expect(zNotesMinutesFacts.safeParse(facts(`${full}${EMOJI}`)).success).toBe(false);
     expect(zNotesMinutesFacts.safeParse(facts('a'.repeat(NOTES_BODY_MAX + 1))).success).toBe(false);
+  });
+});
+
+describe('live quick notes and timestamp bookmark append (#8827)', () => {
+  it('validates zNotesAppend bounds and rejects extra fields', () => {
+    expect(zNotesAppend.parse({ meetingId: MEETING, elapsedSeconds: 0 })).toEqual({ meetingId: MEETING, elapsedSeconds: 0 });
+    expect(zNotesAppend.parse({ meetingId: MEETING, elapsedSeconds: 86_400, text: 'a'.repeat(NOTES_APPEND_TEXT_MAX) })).toMatchObject({
+      meetingId: MEETING,
+      elapsedSeconds: 86_400,
+    });
+    expect(zNotesAppend.safeParse({ meetingId: MEETING, elapsedSeconds: -1 }).success).toBe(false);
+    expect(zNotesAppend.safeParse({ meetingId: MEETING, elapsedSeconds: 86_401 }).success).toBe(false);
+    expect(zNotesAppend.safeParse({ meetingId: MEETING, elapsedSeconds: 1.5 }).success).toBe(false);
+    expect(zNotesAppend.safeParse({ meetingId: MEETING, elapsedSeconds: 5, text: 'a'.repeat(NOTES_APPEND_TEXT_MAX + 1) }).success).toBe(false);
+    expect(zNotesAppend.safeParse({ meetingId: MEETING, elapsedSeconds: 5, extra: true }).success).toBe(false);
+  });
+
+  it('validates zNotesAppended strictly without body or note length', () => {
+    expect(zNotesAppended.parse({ meetingId: MEETING, saved: true, updatedAt: '2026-12-14T16:00:00.000Z' })).toEqual({
+      meetingId: MEETING,
+      saved: true,
+      updatedAt: '2026-12-14T16:00:00.000Z',
+    });
+    expect(zNotesAppended.safeParse({ meetingId: MEETING, saved: false, updatedAt: '2026-12-14T16:00:00.000Z' }).success).toBe(false);
+    expect(zNotesAppended.safeParse({ meetingId: MEETING, saved: true, updatedAt: '2026-12-14T16:00:00.000Z', body: 'leak' }).success).toBe(false);
+    expect(zNotesAppended.safeParse({ meetingId: MEETING, saved: true, updatedAt: '2026-12-14T16:00:00.000Z', length: 10 }).success).toBe(false);
   });
 });

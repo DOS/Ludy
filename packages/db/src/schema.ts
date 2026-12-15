@@ -1708,6 +1708,16 @@ export const EMAIL_CAMPAIGN_SKIP_REASONS = ['suppressed', 'unsubscribed', 'freq_
 export type EmailCampaignSkipReason = (typeof EMAIL_CAMPAIGN_SKIP_REASONS)[number];
 export const EMAIL_GUARD_PAUSE_REASONS = ['complaint_rate', 'hard_bounce_rate', 'both'] as const;
 export type EmailGuardPauseReason = (typeof EMAIL_GUARD_PAUSE_REASONS)[number];
+export const EMAIL_AB_WINNER_METRICS = ['clicks', 'delivered'] as const;
+export type EmailAbWinnerMetric = (typeof EMAIL_AB_WINNER_METRICS)[number];
+export const EMAIL_AB_WINNERS = ['A', 'B'] as const;
+export type EmailAbWinner = (typeof EMAIL_AB_WINNERS)[number];
+export const EMAIL_AB_VARIANTS = ['A', 'B', 'winner'] as const;
+export type EmailAbVariant = (typeof EMAIL_AB_VARIANTS)[number];
+export const EMAIL_AB_PHASES = ['test', 'remainder'] as const;
+export type EmailAbPhase = (typeof EMAIL_AB_PHASES)[number];
+export const EMAIL_LINK_AB_VARIANTS = ['', 'A', 'B', 'winner'] as const;
+export type EmailLinkAbVariant = (typeof EMAIL_LINK_AB_VARIANTS)[number];
 export const EMAIL_SEQUENCE_TRIGGER_KINDS = ['topic_subscribed'] as const;
 export type EmailSequenceTriggerKind = (typeof EMAIL_SEQUENCE_TRIGGER_KINDS)[number];
 export const EMAIL_SEQUENCE_STATUSES = ['draft', 'pending_approval', 'active', 'paused', 'archived'] as const;
@@ -1749,18 +1759,25 @@ export type EmailCampaignTable = Refine<
     locale: Generated<EmailTemplateLocale>;
     status: Generated<EmailCampaignStatus>;
     pause_reason: EmailCampaignPauseReason | null;
+    ab_winner_metric: EmailAbWinnerMetric | null;
+    ab_winner: EmailAbWinner | null;
   }
 >;
 export type EmailCampaignApprovalTable = Refine<
   G.EmailCampaignApprovalTable,
   { decision: ColumnType<EmailCampaignApprovalDecision, EmailCampaignApprovalDecision, G.NotGranted> }
 >;
-export type EmailCampaignLinkTable = G.EmailCampaignLinkTable;
+export type EmailCampaignLinkTable = Refine<
+  G.EmailCampaignLinkTable,
+  { ab_variant: ColumnType<EmailLinkAbVariant, EmailLinkAbVariant | undefined, G.NotGranted> }
+>;
 export type EmailCampaignRecipientTable = Refine<
   G.EmailCampaignRecipientTable,
   {
     status: Generated<EmailCampaignRecipientStatus>;
     skip_reason: EmailCampaignSkipReason | null;
+    ab_variant: EmailAbVariant | null;
+    ab_phase: ColumnType<EmailAbPhase | null, EmailAbPhase | null, G.NotGranted>;
   }
 >;
 export type EmailMarketingSettingTable = Refine<

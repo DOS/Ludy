@@ -9,6 +9,7 @@
 // is kept for a while by its facts (the masked text and the options). A failure is named, never quoted.
 import { AiBudgetExhaustedError, bankLineAccountFactsText, type BankLineAccountFacts, type InboxReader } from '@ludy/agent';
 import type { BankAccountSuggestRead, BankAccountSuggestion } from '@ludy/kernel-contract';
+import { evaluateBankAccountSuggestionConfidence } from '@ludy/l10n-vn';
 import type { DraftBudget } from './ai-draft-limit.ts';
 
 export interface BankLineAccountAi {
@@ -34,9 +35,28 @@ export async function suggestBankLineAccount(
   now: () => number = Date.now,
 ): Promise<BankAccountSuggestion> {
   const answer = (state: BankAccountSuggestion['ai'], suggestion: BankAccountSuggestion['suggestion'] = null): BankAccountSuggestion => ({ ai: state, suggestion });
+  const buildSuggestion = (
+    account: string,
+    name: string,
+    source: 'learned' | 'keyword' | 'ai',
+  ): NonNullable<BankAccountSuggestion['suggestion']> => {
+    const confidence = evaluateBankAccountSuggestionConfidence({
+      source,
+      amount: read.amount,
+      isAmbiguous: read.ambiguous,
+    });
+    return {
+      account,
+      name,
+      source,
+      confidenceTier: confidence.tier,
+      confidenceScore: confidence.score,
+      confidenceReasons: confidence.reasons,
+    };
+  };
   if (!read.eligible || read.options.length === 0) return answer('none');
-  if (read.learned) return answer('none', { account: read.learned.code, name: read.learned.name, source: 'learned' });
-  if (read.keyword) return answer('none', { account: read.keyword.code, name: read.keyword.name, source: 'keyword' });
+  if (read.learned) return answer('none', buildSuggestion(read.learned.code, read.learned.name, 'learned'));
+  if (read.keyword) return answer('none', buildSuggestion(read.keyword.code, read.keyword.name, 'keyword'));
   if (!ai.reader) return answer('off');
   const told: BankLineAccountFacts = { direction: read.direction, description: read.description, options: read.options };
   // The facts text holds the statement's text masked, so the key never holds a number or an address from the statement.
@@ -44,7 +64,7 @@ export async function suggestBankLineAccount(
   const optionOf = (code: string) => read.options.find((o) => o.code === code) ?? null;
   const picked = (code: string): BankAccountSuggestion => {
     const option = optionOf(code);
-    return option ? answer('used', { account: option.code, name: option.name, source: 'ai' }) : answer('failed');
+    return option ? answer('used', buildSuggestion(option.code, option.name, 'ai')) : answer('failed');
   };
   const hit = ai.kept.get(key);
   if (hit && now() - hit.at < (hit.code === null ? BANK_LINE_ACCOUNT_REFUSED_KEEP_MS : BANK_LINE_ACCOUNT_KEEP_MS)) return hit.code === null ? answer('failed') : picked(hit.code);

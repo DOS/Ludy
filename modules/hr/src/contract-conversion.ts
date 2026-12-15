@@ -349,7 +349,13 @@ export async function loadContractConversionHub(
   for (const emp of employees) {
     const rawTerms = termsByEmp.get(emp.id);
     if (!rawTerms || rawTerms.length === 0) continue;
-    const empTerms = rawTerms.filter((t) => iso(t.effective_from) <= asOf);
+    // Apply the effective_from <= asOf cutoff only for explicit historical asOf snapshots;
+    // the live Hub (asOf omitted) must reflect already-signed future-dated renewals/conversions
+    // (e.g., 1-click indefinite conversion effective contractEndOn + 1) so handled rows exit immediately.
+    const empTerms =
+      parsed.asOf !== undefined
+        ? rawTerms.filter((t) => iso(t.effective_from) <= asOf)
+        : rawTerms;
     if (empTerms.length === 0) continue;
 
     const latestTerm = empTerms[empTerms.length - 1];

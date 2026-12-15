@@ -188,6 +188,30 @@ suite('the minutes link for people outside the org (#4822)', () => {
     expect((await view((await makeLink(plain)).token))?.leftOut).toBe(0);
   });
 
+  it('does not send the due words of an action item that hold a phone number, an email or a link, and still sends a plain one (#8881)', async () => {
+    await setSwitch(true);
+    const id = await published('Họp có hạn ghi tay');
+    // Titles the rule does not flag; the free text of the due words is what holds the contact detail, with no parsed date.
+    const dues: Array<[string, string]> = [
+      ['Việc A 8881', 'sau khi anh Nam (0901 234 567) duyệt'],
+      ['Việc B 8881', 'hỏi nam@example.com'],
+      ['Việc C 8881', 'xem https://example.com/han-rieng'],
+      ['Việc D 8881', 'thứ ba tuần sau'],
+    ];
+    for (const [title, when] of dues) {
+      await sqlAdmin(
+        `INSERT INTO ludy_meetings.action_item (org_id, meeting_id, title, who_drafted, when_drafted, stage, transcript_seconds, flags) VALUES ($1, $2, $3, 'Lan', $4, 'published', 30, '[]'::jsonb)`,
+        [orgId, id, title, when],
+      );
+    }
+    const page = await view((await makeLink(id)).token);
+    const dueOf = Object.fromEntries((page?.actionItems ?? []).map((i) => [i.text, i.due]));
+    // The seed item keeps its plain due words; the three with a contact detail are still on the page, with no due text; the plain one keeps it.
+    expect(dueOf).toEqual({ 'Gửi báo giá': 'thứ sáu', 'Việc A 8881': null, 'Việc B 8881': null, 'Việc C 8881': null, 'Việc D 8881': 'thứ ba tuần sau' });
+    const text = JSON.stringify(page);
+    for (const secret of ['0901 234 567', 'nam@example.com', 'example.com', 'anh Nam']) expect(text, secret).not.toContain(secret);
+  });
+
   it('answers the published summary, decisions and action items, counts the open, and never a draft or the transcript', async () => {
     await setSwitch(true);
     const id = await published('Họp với Công ty A');
@@ -718,6 +742,48 @@ suite('the minutes link for people outside the org (#4822)', () => {
     } finally {
       await sqlAdmin('UPDATE ludy_kernel.user_account SET disabled_at = NULL WHERE id = $1', [disabledUser]);
     }
+  });
+
+  it('stops serving a link whose creator was stepped down to viewer, and serves it again once they are a member again (#8883)', async () => {
+    await setSwitch(true);
+    const creator = await upsertIdentity(db, {
+      issuer: 'mlink-8883',
+      subject: 'demoted-creator',
+      email: 'demoted8883@mlink.test',
+      name: 'Demoted Creator',
+    });
+    users.demoted8883 = creator;
+    await sqlAdmin(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [orgId, creator]);
+    const meetingId = await published('Họp kiểm tra người tạo bị hạ quyền', 'demoted8883');
+    const link = await makeLink(meetingId, 'demoted8883');
+    const orgOf = async () =>
+      (await appPool.query<{ org_id: string | null }>("SELECT ludy_meetings.public_page_org('minutes_link', $1) AS org_id", [link.token])).rows[0]?.org_id;
+    const viewRows = async () => (await appPool.query<{ page: unknown }>('SELECT page FROM ludy_meetings.minutes_link_view($1)', [link.token])).rows;
+    const views = async () =>
+      (await sqlAdmin<{ views: number }>('SELECT views FROM ludy_meetings.minutes_link WHERE org_id = $1 AND id = $2', [orgId, link.linkId])).rows[0]?.views;
+    const setRole = (role: string) => sqlAdmin('UPDATE ludy_kernel.tenant_member SET role = $3 WHERE org_id = $1 AND user_id = $2', [orgId, creator, role]);
+
+    expect(await orgOf()).toBe(orgId);
+    // A member, an admin and an owner may make a link, so the link of each keeps serving.
+    for (const role of ['admin', 'owner', 'member']) {
+      await setRole(role);
+      expect(await orgOf(), role).toBe(orgId);
+    }
+    const servedBefore = await views();
+
+    // Stepped down to viewer: the same nothing as a removed creator, and no view is counted.
+    await setRole('viewer');
+    expect(await orgOf()).toBeNull();
+    expect(await viewRows()).toHaveLength(0);
+    expect(await views()).toBe(servedBefore);
+
+    // Made a member again: it opens again, and the view is counted.
+    await setRole('member');
+    expect(await orgOf()).toBe(orgId);
+    const reopened = await viewRows();
+    expect(reopened).toHaveLength(1);
+    expect(reopened[0]?.page).toMatchObject({ title: 'Họp kiểm tra người tạo bị hạ quyền', orgName: 'Công ty Chia Sẻ' });
+    expect(await views()).toBe((servedBefore ?? 0) + 1);
   });
 
   it('answers an org whose Meetings is not entitled with the same opaque 404 as an unknown token over HTTP, before the definer runs, and counts no view (#5851)', async () => {

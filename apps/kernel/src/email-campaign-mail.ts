@@ -21,12 +21,17 @@ export const emailCampaignMailTemplate: MailTemplate = {
         : undefined;
     const clickTrackingSnapshot =
       typeof input.payload.clickTrackingEnabled === 'boolean' ? input.payload.clickTrackingEnabled : undefined;
+    const abVariant =
+      input.payload.abVariant === 'A' || input.payload.abVariant === 'B' || input.payload.abVariant === 'winner'
+        ? input.payload.abVariant
+        : undefined;
     const rendered = await input.query<CampaignRenderContextResult>('email.campaign.render_context', {
       campaignId: input.sourceId,
       ...(contactPointId ? { contactPointId } : {}),
       ...(topicId ? { topicId } : {}),
       ...(campaignRevision !== undefined ? { campaignRevision } : {}),
       ...(clickTrackingSnapshot !== undefined ? { clickTrackingSnapshot } : {}),
+      ...(abVariant !== undefined ? { abVariant } : {}),
       brandName: input.brand,
       publicUrl: input.publicUrl,
       unsubscribeUrl: input.unsubscribeUrl ?? null,
@@ -84,12 +89,14 @@ export const emailCampaignTestMailTemplate: MailTemplate = {
         : (input.sourceId ?? '');
     const testRecipientName = typeof input.payload.recipientName === 'string' ? input.payload.recipientName : undefined;
     const testRecipientEmail = typeof input.payload.recipientEmail === 'string' ? input.payload.recipientEmail : undefined;
+    const abVariant = input.payload.abVariant === 'A' || input.payload.abVariant === 'B' ? input.payload.abVariant : undefined;
     if (!campaignId || !testRecipientEmail) return null;
 
     const rendered = await input.query<CampaignRenderContextResult>('email.campaign.render_context', {
       campaignId,
       ...(testRecipientName ? { testRecipientName } : {}),
       testRecipientEmail,
+      ...(abVariant ? { abVariant } : {}),
       brandName: input.brand,
       publicUrl: input.publicUrl,
       unsubscribeUrl: null,

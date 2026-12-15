@@ -148,7 +148,7 @@ bootstrapDom.installScopedDom();
 const { createRoot } = await import('react-dom/client');
 await bootstrapDom.teardownScopedDom();
 
-const { MeetingOpenActions, EMPTY_OPEN_ACTIONS_FILTERS, openActionsInput } = await import('../src/components/meeting-open-actions.tsx');
+const { MeetingOpenActions, EMPTY_OPEN_ACTIONS_FILTERS, canTurnNext, openActionsInput } = await import('../src/components/meeting-open-actions.tsx');
 
 const SAMPLE_RESPONSE: OpenActionItemsResponse = {
   rows: [
@@ -165,6 +165,8 @@ const SAMPLE_RESPONSE: OpenActionItemsResponse = {
       whenDate: '2026-12-05',
       overdue: true,
       assigned: true,
+      flags: [],
+      clean: false,
       taskStatus: 'in_progress',
       links: [
         { kind: 'party', id: PARTY_ID, name: 'Công ty Hoa Sen' },
@@ -184,6 +186,8 @@ const SAMPLE_RESPONSE: OpenActionItemsResponse = {
       whenDate: null,
       overdue: false,
       assigned: false,
+      flags: [],
+      clean: false,
       taskStatus: null,
       links: [{ kind: 'project', id: PROJECT_ID, name: 'Dự án ERP' }],
     },
@@ -272,6 +276,14 @@ describe('MeetingOpenActions (#8773)', () => {
     });
     return container;
   }
+
+  // #8815: the screen keeps the previous page (`keepPreviousData`) while the next loads, and that page's `hasMore` is the old one.
+  it('does not turn to the next page while the page on screen is the previous one still showing as a placeholder (#8815)', () => {
+    expect(canTurnNext({ hasMore: true, isPlaceholderData: false })).toBe(true);
+    expect(canTurnNext({ hasMore: true, isPlaceholderData: true })).toBe(false);
+    expect(canTurnNext({ hasMore: false, isPlaceholderData: false })).toBe(false);
+    expect(canTurnNext({ hasMore: false, isPlaceholderData: true })).toBe(false);
+  });
 
   it('builds compact RPC inputs omitting unset filters', () => {
     expect(openActionsInput(EMPTY_OPEN_ACTIONS_FILTERS, 0)).toEqual({ limit: 30 });
@@ -430,6 +442,8 @@ describe('MeetingOpenActions (#8773)', () => {
           whenDate: '2026-12-20',
           overdue: false,
           assigned: true,
+          flags: [],
+          clean: false,
           taskStatus: 'todo',
           links: [],
           updatedAt: '2026-12-01T02:00:00.000Z',
@@ -447,6 +461,8 @@ describe('MeetingOpenActions (#8773)', () => {
           whenDate: '2026-12-20',
           overdue: false,
           assigned: false,
+          flags: [],
+          clean: true,
           taskStatus: null,
           links: [],
           updatedAt: '2026-12-02T03:00:00.000Z',
@@ -465,6 +481,8 @@ describe('MeetingOpenActions (#8773)', () => {
           whenDate: null,
           overdue: false,
           assigned: false,
+          flags: [],
+          clean: false,
           taskStatus: null,
           links: [],
           updatedAt: '2026-12-03T04:00:00.000Z',
@@ -483,6 +501,8 @@ describe('MeetingOpenActions (#8773)', () => {
           whenDate: null,
           overdue: false,
           assigned: false,
+          flags: [],
+          clean: false,
           taskStatus: null,
           links: [],
           updatedAt: '2026-12-04T05:00:00.000Z',
@@ -572,6 +592,120 @@ describe('MeetingOpenActions (#8773)', () => {
     expect(viewerContainer.querySelector('[data-testid="open-action-accept-toggle"]')).toBeNull();
   });
 
+  it('offers the 1-click task to a clean item only; a flagged or incomplete one shows its flags and goes through the form (#8857)', async () => {
+    const idClean = '00000000-0000-4000-8000-000000000401';
+    const idContact = '00000000-0000-4000-8000-000000000402';
+    const idAsked = '00000000-0000-4000-8000-000000000403';
+    const idUndated = '00000000-0000-4000-8000-000000000404';
+    const flaggedResponse: OpenActionItemsResponse = {
+      ...SAMPLE_RESPONSE,
+      rows: [
+        {
+          id: idClean,
+          meetingId: MEETING_ID_1,
+          meetingTitle: 'Họp chốt báo giá',
+          heldAt: '2026-12-02T02:00:00.000Z',
+          title: 'Gửi báo giá cho khách',
+          who: 'Lan',
+          whoUserId: USER_LAN,
+          assigneeSeat: null,
+          when: '20/12',
+          whenDate: '2026-12-20',
+          overdue: false,
+          assigned: false,
+          flags: [],
+          clean: true,
+          taskStatus: null,
+          links: [],
+          updatedAt: '2026-12-02T03:00:00.000Z',
+          positions: [SEAT_LAN],
+        },
+        {
+          id: idContact,
+          meetingId: MEETING_ID_1,
+          meetingTitle: 'Họp chốt báo giá',
+          heldAt: '2026-12-02T02:00:00.000Z',
+          title: 'Gọi 0912345678 hỏi giá',
+          who: 'Lan',
+          whoUserId: USER_LAN,
+          assigneeSeat: null,
+          when: '20/12',
+          whenDate: '2026-12-20',
+          overdue: false,
+          assigned: false,
+          flags: ['contact_in_title'],
+          clean: false,
+          taskStatus: null,
+          links: [],
+          updatedAt: '2026-12-02T03:00:00.000Z',
+          positions: [SEAT_LAN],
+        },
+        {
+          id: idAsked,
+          meetingId: MEETING_ID_1,
+          meetingTitle: 'Họp chốt báo giá',
+          heldAt: '2026-12-02T02:00:00.000Z',
+          title: 'Hạn nộp báo cáo là khi nào',
+          who: 'Lan',
+          whoUserId: USER_LAN,
+          assigneeSeat: null,
+          when: '20/12',
+          whenDate: '2026-12-20',
+          overdue: false,
+          assigned: false,
+          flags: ['asked_aloud'],
+          clean: false,
+          taskStatus: null,
+          links: [],
+          updatedAt: '2026-12-02T03:00:00.000Z',
+          positions: [SEAT_LAN],
+        },
+        {
+          id: idUndated,
+          meetingId: MEETING_ID_1,
+          meetingTitle: 'Họp chốt báo giá',
+          heldAt: '2026-12-02T02:00:00.000Z',
+          title: 'Việc chưa có ngày',
+          who: 'Lan',
+          whoUserId: USER_LAN,
+          assigneeSeat: null,
+          when: '20/12',
+          whenDate: null,
+          overdue: false,
+          assigned: false,
+          flags: [],
+          clean: false,
+          taskStatus: null,
+          links: [],
+          updatedAt: '2026-12-02T03:00:00.000Z',
+          positions: [SEAT_LAN],
+        },
+      ],
+      totalOpen: 4,
+      overdueCount: 0,
+    };
+    state.openHandler = async () => flaggedResponse;
+    const container = await mountOpenActions('vi');
+    await waitUntil(() => container.querySelectorAll('[data-testid="open-action-card"]').length === 4, '4 cards');
+    const cards = container.querySelectorAll('[data-testid="open-action-card"]');
+    const msgs = catalog('vi').meetings.openActions;
+
+    // The clean item has the 1-click button; the others do not, and each asks for the form with the plain create-task label.
+    expect(cards[0]?.querySelector('[data-testid="open-action-quick-accept"]')).not.toBeNull();
+    for (const index of [1, 2, 3]) {
+      expect(cards[index]?.querySelector('[data-testid="open-action-quick-accept"]'), `card ${index}`).toBeNull();
+      expect(cards[index]?.querySelector('[data-testid="open-action-accept-toggle"]')?.textContent, `card ${index} toggle`).toBe(msgs.accept.createTask);
+    }
+    // The flags are shown as the meeting's own screen shows them.
+    expect(cards[1]?.querySelector('[data-testid="open-action-flag-contact"]')?.textContent).toBe(msgs.flagContact);
+    expect(cards[1]?.querySelector('[data-testid="open-action-flag-asked-aloud"]')).toBeNull();
+    expect(cards[2]?.querySelector('[data-testid="open-action-flag-asked-aloud"]')?.textContent).toBe(msgs.flagAskedAloud);
+    expect(cards[2]?.querySelector('[data-testid="open-action-flag-contact"]')).toBeNull();
+    expect(cards[0]?.querySelector('[data-testid="open-action-flag-contact"]')).toBeNull();
+    expect(cards[0]?.querySelector('[data-testid="open-action-flag-asked-aloud"]')).toBeNull();
+    expect(cards[3]?.querySelector('[data-testid="open-action-flag-contact"]')).toBeNull();
+  });
+
   it('handles inline form submit, AI-off/AI-on assignee suggestion, and stale accept error refresh (#8805)', async () => {
     const idUnmatched = '00000000-0000-4000-8000-000000000301';
     const singleUnmatchedResponse: OpenActionItemsResponse = {
@@ -590,6 +724,8 @@ describe('MeetingOpenActions (#8773)', () => {
           whenDate: null,
           overdue: false,
           assigned: false,
+          flags: [],
+          clean: false,
           taskStatus: null,
           links: [],
           updatedAt: '2026-12-04T05:00:00.000Z',

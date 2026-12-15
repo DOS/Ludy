@@ -19,8 +19,17 @@ import { Empty, ErrorText, Spinner } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { splitQuoted } from '../lib/email-text.ts';
 import { channelsOfPosts, INBOX_PAGE_SIZE, inboxListInput, mergeConversationPages, nextConversationCursor } from '../lib/conversation-inbox.ts';
+import {
+  COMPOSING_EXPIRY_REFRESH_MS,
+  conversationPollInterval,
+  fetchConversationDetailIncremental,
+  markConversationFullRefresh,
+  nextConversationExpiryMs,
+} from '../lib/conversation-detail-incremental.ts';
 import { client, errorMessage, fetchConversationImage, orpc, queryClient } from '../lib/api.ts';
 import { getConfig } from '../lib/auth.ts';
+import { useStreamLive } from '../lib/stream-hook.ts';
+import { useDocumentVisible } from '../lib/use-document-visible.ts';
 import { appendQuoteMessage, canInsertQuoteLink } from '../lib/quote-reply.ts';
 import { takeReplyHandoff } from '../lib/reply-handoff.ts';
 import { ReplyHandlingTimer } from '../lib/reply-timing.ts';
@@ -36,7 +45,7 @@ import { REPLY_INSERT_EVENT, type ReplyInsert } from './quote-send.tsx';
 import { AiWrittenBadge } from './ai-written-badge.tsx';
 
 export const STATUSES: readonly ConversationStatus[] = ['new', 'pending', 'resolved'];
-// Lists and the open thread are read again this often (the stream's hints do not carry conversations yet).
+// Fallback poll interval for lists, counts, and open threads when the SSE stream is down or unavailable (#8202).
 export const POLL_MS = 6_000;
 // How often typing in the reply box tells the server (it takes one mark in 20 seconds, and a mark lives 60).
 const COMPOSING_EVERY_MS = 30_000;
@@ -520,9 +529,37 @@ export function trimInfinitePagesToFirst<T extends { pages: unknown[]; pageParam
 
 const EMPTY_CONVERSATION_PAGES: ConversationSummary[] = [];
 
-// The threads of a list as pages (#2339): the first page and every older page asked for with "load older", each read again every POLL_MS so the
-// list stays live. A page starts after the last thread of the one before it (last message time and id), so a thread that moves up between two
-// reads can land on two pages: it is shown once (mergeConversationPages).
+export function conversationDetailQueryOptions(conversationId: string, streamLive = true) {
+  const base = orpc.conversations.get.queryOptions({ input: { conversationId } });
+  return {
+    ...base,
+    queryFn: async ({ signal }: { signal: AbortSignal }) => {
+      const qc = queryClient as { getQueryData?: (key: readonly unknown[]) => ConversationDetail | undefined };
+      const fetchDetail = (input: { conversationId: string; afterSeq?: number }, s?: AbortSignal) => {
+        const fn = (
+          client as {
+            conversations?: {
+              get?: (arg: { conversationId: string; afterSeq?: number }, opts?: { signal?: AbortSignal }) => Promise<ConversationDetail>;
+            };
+          }
+        ).conversations?.get;
+        if (typeof fn === 'function') return fn(input, s ? { signal: s } : undefined);
+        return (base.queryFn as unknown as (ctx: { signal: AbortSignal }) => Promise<ConversationDetail>)({ signal: s ?? signal });
+      };
+      return fetchConversationDetailIncremental(conversationId, {
+        getCached: () => (typeof qc.getQueryData === 'function' ? qc.getQueryData(base.queryKey) : undefined),
+        fetchDetail,
+        streamLive,
+        signal,
+      });
+    },
+  };
+}
+
+// The threads of a list as pages (#2339): the first page and every older page asked for with "load older", refreshed on
+// `conversation` stream hints while the SSE stream is live and falling back to POLL_MS only while disconnected and the
+// tab is visible (#8202). A page starts after the last thread of the one before it (last message time and id), so a
+// thread that moves up between two reads can land on two pages: it is shown once (mergeConversationPages).
 export function useConversationPages(input: ListInput, { enabled = true, paused = false }: { enabled?: boolean; paused?: boolean } = {}) {
   const listOptions = orpc.conversations.list.infiniteOptions({
     input: (cursor: { at: string | null; id: string } | undefined) => ({ ...input, ...(cursor ? { before: cursor } : {}) }),
@@ -531,16 +568,41 @@ export function useConversationPages(input: ListInput, { enabled = true, paused 
   });
   const listKeyId = JSON.stringify(listOptions.queryKey);
   const searching = typeof input.q === 'string' && input.q.trim() !== '';
+  const streamLive = useStreamLive();
   const [denied, setDenied] = useState<{ id: string; error: Error } | null>(null);
   const currentDenied = denied?.id === listKeyId ? denied.error : null;
+  const active = enabled && !paused && !currentDenied;
+  const refetchPagesRef = useRef<(() => Promise<unknown>) | null>(null);
+  const pageVisible = useDocumentVisible(() => {
+    if (active && !streamLive && !searching) void refetchPagesRef.current?.();
+  });
   const pages = useInfiniteQuery({
     ...listOptions,
-    enabled: enabled && !paused && !currentDenied,
-    // A list of search results is not read again on a timer (#8202): the search runs on what the person typed, and a refresh on coming back to the tab or a change of the text reads it again.
-    refetchInterval: enabled && !paused && !currentDenied && !searching ? POLL_MS : false,
-    refetchOnWindowFocus: enabled && !paused && !currentDenied,
-    refetchOnReconnect: enabled && !paused && !currentDenied,
+    enabled: active,
+    // Do not poll while `q` is set, while the tab is hidden, or while the SSE stream is live (#8202).
+    refetchInterval: conversationPollInterval({ active, streamLive, pageVisible, searching, intervalMs: POLL_MS }),
+    refetchOnWindowFocus: active,
+    refetchOnReconnect: active,
   });
+  refetchPagesRef.current = () => pages.refetch({ cancelRefetch: false });
+  const listHasComposing = Boolean(pages.data?.pages.some((p) => p.conversations.some((c) => c.composing.length > 0)));
+  useEffect(() => {
+    if (!active || !streamLive || !pageVisible || searching || !listHasComposing) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const arm = () => {
+      timer = setTimeout(() => {
+        void refetchPagesRef.current?.().finally(() => {
+          if (!cancelled) arm();
+        });
+      }, COMPOSING_EXPIRY_REFRESH_MS);
+    };
+    arm();
+    return () => {
+      cancelled = true;
+      if (timer !== null) clearTimeout(timer);
+    };
+  }, [active, streamLive, pageVisible, searching, listHasComposing]);
   const effectiveError = pages.error ?? (pages.data ? null : currentDenied);
   const accessDenied = isConversationAccessDenied(effectiveError);
   // Verify on unpause or deferred activation: trim any previously loaded older pages down to page 1 even when enabled is still false
@@ -732,8 +794,17 @@ export function ConversationInbox({ kind, posts, empty }: { kind: ConversationKi
   const offered = (channels.data ?? []).filter((c) => channelIds.includes(c.id));
   const narrowed = channel !== '' && channelIds.includes(channel) ? { connectionId: channel } : {};
   const postFilter = posts && posts.length > 0 ? { posts: posts.map((p) => ({ connectionId: p.connectionId, externalPostId: p.externalPostId })) } : {};
+  const streamLive = useStreamLive();
+  const refetchCountsRef = useRef<(() => Promise<unknown>) | null>(null);
+  const pageVisible = useDocumentVisible(() => {
+    if (!streamLive) void refetchCountsRef.current?.();
+  });
   const list = useConversationPages({ status, kind, limit: INBOX_PAGE_SIZE, ...narrowed, ...postFilter });
-  const counts = useQuery({ ...orpc.conversations.counts.queryOptions({ input: { kind, ...narrowed, ...postFilter } }), refetchInterval: POLL_MS });
+  const counts = useQuery({
+    ...orpc.conversations.counts.queryOptions({ input: { kind, ...narrowed, ...postFilter } }),
+    refetchInterval: conversationPollInterval({ active: true, streamLive, pageVisible, intervalMs: POLL_MS }),
+  });
+  refetchCountsRef.current = () => counts.refetch({ cancelRefetch: false });
   const items = list.items;
   // The thread shown: the one chosen while it is still in the list or was opened from it, else the first.
   const openId = selected ?? items[0]?.id ?? null;
@@ -1019,17 +1090,54 @@ export function ConversationThread({
   const f = useFormat();
   const contactName = useContactName();
   const { userId, members, canWrite, canWriteDirect, isAdmin } = useMe();
-  const detailOptions = orpc.conversations.get.queryOptions({ input: { conversationId } });
+  const streamLive = useStreamLive();
+  const detailOptions = conversationDetailQueryOptions(conversationId, streamLive);
   const [denied, setDenied] = useState<{ id: string; error: Error } | null>(null);
   const currentDenied = denied?.id === conversationId ? denied.error : null;
+  const active = !paused && !currentDenied;
+  const refetchDetailRef = useRef<(() => Promise<unknown>) | null>(null);
+  const pageVisible = useDocumentVisible(() => {
+    if (active && !streamLive) {
+      markConversationFullRefresh(conversationId);
+      void refetchDetailRef.current?.();
+    }
+  });
   const detail = useQuery({
     ...detailOptions,
-    enabled: !paused && !currentDenied,
-    refetchInterval: paused || currentDenied ? false : POLL_MS,
-    refetchOnWindowFocus: !paused && !currentDenied,
-    refetchOnReconnect: !paused && !currentDenied,
+    enabled: active,
+    refetchInterval: conversationPollInterval({ active, streamLive, pageVisible, intervalMs: POLL_MS }),
+    refetchOnWindowFocus: active,
+    refetchOnReconnect: active,
   });
+  refetchDetailRef.current = () => detail.refetch({ cancelRefetch: false });
   const data = detail.data;
+  const hasDetail = data !== undefined;
+  const expiryReplyAllowed = data?.reply.allowed ?? false;
+  const expiryReplyWindowUntil = data?.conversation.replyWindowUntil ?? null;
+  const expiryHasComposing = (data?.conversation.composing.length ?? 0) > 0;
+  useEffect(() => {
+    if (!active || !streamLive || !pageVisible || !hasDetail) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const arm = () => {
+      const delay = nextConversationExpiryMs({
+        replyAllowed: expiryReplyAllowed,
+        replyWindowUntil: expiryReplyWindowUntil,
+        hasComposing: expiryHasComposing,
+      });
+      if (delay === null) return;
+      timer = setTimeout(() => {
+        void refetchDetailRef.current?.().finally(() => {
+          if (!cancelled) arm();
+        });
+      }, delay);
+    };
+    arm();
+    return () => {
+      cancelled = true;
+      if (timer !== null) clearTimeout(timer);
+    };
+  }, [active, streamLive, pageVisible, hasDetail, expiryReplyAllowed, expiryReplyWindowUntil, expiryHasComposing]);
   // Re-verify access with a fresh post-unpause request (shared with ContactPanel via verifySharedRefetch) before showing private messages,
   // while keeping ReplyBox mounted across verifying/error states so typed text and live send mutations survive.
   const { verifying: verifyingAccess, offline: verifyingOffline } = useVerifyUnpauseState(
@@ -1488,8 +1596,20 @@ export function MessageRow({ message: m, detail, members, userId, canWrite, canW
   // A customer message names its own author (in a comment thread the replies are other people's), else the thread's contact.
   const customer = m.authorName ?? (m.authorTail ? t('anonymous', { tail: m.authorTail }) : contact);
   const author = mine ? (m.authorKind === 'member' ? (m.authorUserId === userId ? t('you') : (members.find((x) => x.userId === m.authorUserId)?.displayName ?? t('member'))) : t('platformSide')) : customer;
-  const settle = useMutation({ mutationFn: (action: 'retry' | 'mark_sent') => client.conversations.settle({ messageId: m.id, action }), onSuccess: refresh });
-  const hide = useMutation({ mutationFn: (hidden: boolean) => client.conversations.hide({ messageId: m.id, hidden }), onSuccess: refresh });
+  const settle = useMutation({
+    mutationFn: (action: 'retry' | 'mark_sent') => client.conversations.settle({ messageId: m.id, action }),
+    onSuccess: () => {
+      markConversationFullRefresh(detail.conversation.id);
+      refresh();
+    },
+  });
+  const hide = useMutation({
+    mutationFn: (hidden: boolean) => client.conversations.hide({ messageId: m.id, hidden }),
+    onSuccess: () => {
+      markConversationFullRefresh(detail.conversation.id);
+      refresh();
+    },
+  });
   const [privateOpen, setPrivateOpen] = useState(false);
   const [privateRestorable, setPrivateRestorable] = useState(true);
   const privateTriggerRef = useRef<HTMLButtonElement>(null);
@@ -1680,6 +1800,7 @@ export function MessageRow({ message: m, detail, members, userId, canWrite, canW
               provider={detail.conversation.channel.provider}
               textareaRef={privateTextRef}
               onSent={() => {
+                markConversationFullRefresh(detail.conversation.id);
                 if (onOpenConversation) setPrivateRestorable(false);
               }}
               onClose={() => setPrivateOpen(false)}

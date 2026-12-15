@@ -25,6 +25,15 @@ export const en: Dictionary = {
     otherLangLabel: 'View in Vietnamese',
     openMenu: 'Open menu',
     closeMenu: 'Close menu',
+    viewAllProducts: 'View all products',
+    products: [
+      { key: 'teamwork', name: 'Teamwork', summary: 'Team tasks, notes and meeting minutes in one place.', coworker: N.gm },
+      { key: 'finance', name: 'Accounting', summary: 'Invoices, vouchers, bank statements and double-entry ledgers.', coworker: N.finance },
+      { key: 'crm', name: 'CRM', summary: 'Unified inbox, social comments, deal pipeline and bookings.', coworker: N.sales },
+      { key: 'marketing', name: 'Marketing', summary: 'Social publishing, ads tracking, Email Marketing and reports.', coworker: N.marketing },
+      { key: 'hr', name: 'HRM', summary: 'Employee records, contracts, timekeeping and payroll.', coworker: N.finance },
+      { key: 'sign', name: 'eSign', summary: 'Sign PDF/.docx bundles via link or QR with deposit tracking.', coworker: N.gm },
+    ],
   },
   hero: {
     eyebrow: 'Built for solo founders and SMEs',
@@ -263,11 +272,18 @@ export const en: Dictionary = {
         page: 'finance',
       },
       {
-        key: 'engage',
-        name: 'Ludy Engage',
-        body: 'Shared inbox, CRM, public bookings, and scheduled posts backed by the same customer data.',
-        agent: `${N.sales}, ${N.marketing}`,
-        page: 'engage',
+        key: 'crm',
+        name: 'Ludy CRM',
+        body: `Unified inbox, social comments, customer profiles, deal pipeline and bookings; ${N.sales} drafts replies and syncs with Finance.`,
+        agent: N.sales,
+        page: 'crm',
+      },
+      {
+        key: 'marketing',
+        name: 'Ludy Marketing',
+        body: `Multi-channel social publishing, Meta/Google/TikTok Ads, Email Marketing and reports; ${N.marketing} drafts, you approve.`,
+        agent: N.marketing,
+        page: 'marketing',
       },
       {
         key: 'hr',
@@ -310,13 +326,22 @@ export const en: Dictionary = {
         taskDue: '16:00',
         stepDone: '1 of 3 done',
       },
-      engage: {
+      crm: {
         channel: 'Shared Inbox · Omnichannel',
         stage: 'Booking ready',
         customerName: 'Cửa hàng Hoa Mai',
         message: 'Is Tuesday afternoon available for a sample review?',
         draftLabel: `${N.sales} draft reply`,
         draftReply: 'Please pick 14:00 or 15:30 Tuesday directly on our booking link.',
+      },
+      marketing: {
+        header: 'Post schedule & Ads',
+        badge: '4 channels',
+        postTitle: 'New ST25 harvest: Nov wholesale offer',
+        postMeta: 'Facebook, Instagram, TikTok, Zalo OA',
+        status: 'Needs approval',
+        adsLabel: 'Oct ad spend',
+        adsValue: '₫13.2M · +22% ROAS',
       },
       sign: {
         header: 'ST25 Supply Agreement',
@@ -564,14 +589,24 @@ export const en: Dictionary = {
         },
       ],
     },
-    social: {
-      name: 'Ludy Engage',
-      body: 'Shared Inbox, CRM (contacts, companies, deals, bookings), Marketing and Reports in one app.',
+    crm: {
+      name: 'Ludy CRM',
+      body: 'Unified Inbox, social comments, customer profiles, companies, deal pipeline and bookings sharing one directory with Finance.',
       points: [
-        'Shared team inbox for Zalo OA customer messages',
+        'Shared team inbox for Zalo OA customer messages and social comments',
         'Contacts and companies shared with Ludy Finance, deal pipeline board and public booking pages',
+      ],
+      people: [
+        { name: 'Hoa', initials: 'H', agent: false },
+        { name: `${N.sales}`, initials: '', agent: true },
+      ],
+    },
+    marketing: {
+      name: 'Ludy Marketing',
+      body: 'Multi-channel social publishing, ad tracking, consent-first Email Marketing and reports in one app.',
+      points: [
         'Schedule posts across Facebook, Instagram, TikTok, LinkedIn and Zalo OA with human approval',
-        'Track Facebook and Instagram ad performance and unified reports',
+        'Track Meta, Google and TikTok ad performance, Email Marketing and unified reports',
       ],
       people: [
         { name: 'Minh', initials: 'M', agent: false },
@@ -589,7 +624,7 @@ export const en: Dictionary = {
         { label: 'Thu 22/10', today: false, post: null },
       ],
     },
-    // The booking pieces the Ludy Engage page and the sales coworker's suggestion draw (the CRM group).
+    // The booking pieces the Ludy CRM page and the sales coworker's suggestion draw.
     sales: {
       calendar: {
         title: 'External calendar of Hoa',
@@ -634,7 +669,7 @@ export const en: Dictionary = {
         'Convert Word (.docx) to A4 PDF cleanly, bundle 1-5 PDF packets and start from 6 SME templates',
         'Place signatures, red stamps, one-click page initials, VAT formulas and optional AI playbook checks',
         'Send via Zalo, direct links or QR scan-to-sign at the counter with optional email OTP and custom branding',
-        'Hand off from Engage quotes and meeting minutes, collect QR deposits and export audit packages',
+        'Hand off from CRM quotes and meeting minutes, collect QR deposits and export audit packages',
       ],
       soonLabel: 'Coming soon',
       soon: 'Public CA digital signature connections (VNPT SmartCA, Viettel MySign, MISA WeSign) and e-labor contract certification',

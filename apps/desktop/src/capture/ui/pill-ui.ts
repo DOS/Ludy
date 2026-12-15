@@ -9,6 +9,19 @@ export interface PillViewPayload {
   eventTitle?: string | null;
   eventDetached?: boolean;
   macAudioSettingsAvailable?: boolean;
+  notesCount?: number;
+  notesExpanded?: boolean;
+  noteStatus?: string | null;
+  noteStatusError?: boolean;
+}
+
+export interface PillNoteResponse {
+  ok: boolean;
+  elapsedSeconds?: number;
+  notesCount?: number;
+  statusText?: string;
+  code?: string;
+  queued?: boolean;
 }
 
 export const PILL_STOP_LABEL = 'Dừng ghi';
@@ -17,6 +30,9 @@ export const PILL_DETACH_LABEL = 'Không phải cuộc họp này';
 export const PILL_DETACHING_LABEL = 'Đang gỡ...';
 export const PILL_DETACHED_TEXT = 'Đã gỡ sự kiện lịch';
 export const PILL_DETACH_FAILED_TEXT = 'Chưa gỡ được, thử lại';
+export const PILL_NOTE_SAVE_LABEL = 'Lưu';
+export const PILL_NOTE_SAVING_LABEL = 'Đang lưu...';
+export const PILL_NOTE_FAILED_TEXT = 'Chưa lưu được ghi chú, thử lại sau.';
 
 export function formatPillClock(elapsedMs: number): string {
   const total = Math.floor(Math.max(0, elapsedMs) / 1000);
@@ -33,6 +49,9 @@ export function bootPillUi(): void {
       pillInit(): Promise<PillViewPayload | null>;
       pillStop(): Promise<void>;
       pillDetachEvent(): Promise<{ ok: boolean }>;
+      pillBookmark?: () => Promise<PillNoteResponse>;
+      pillQuickNote?: (text: string, elapsedSeconds?: number) => Promise<PillNoteResponse>;
+      pillSetExpanded?: (expanded: boolean) => Promise<{ ok: boolean; expanded: boolean }>;
       openMacAudioSettings?: () => Promise<void>;
       onPillUpdate(cb: (state: PillViewPayload) => void): () => void;
     };
@@ -48,13 +67,72 @@ export function bootPillUi(): void {
   const eventTitleEl = document.getElementById('pill-event-title')!;
   const detachBtn = document.getElementById('pill-detach') as HTMLButtonElement;
   const detachStatus = document.getElementById('pill-detach-status')!;
+  const bookmarkBtn = document.getElementById('pill-bookmark') as HTMLButtonElement | null;
+  const noteToggleBtn = document.getElementById('pill-note-toggle') as HTMLButtonElement | null;
+  const notesCountEl = document.getElementById('pill-notes-count');
+  const noteBarEl = document.getElementById('pill-note-bar');
+  const noteInputEl = document.getElementById('pill-note-input') as HTMLInputElement | null;
+  const noteSaveBtn = document.getElementById('pill-note-save') as HTMLButtonElement | null;
+  const noteStatusEl = document.getElementById('pill-note-status');
 
   let stopping = false;
   let detaching = false;
+  let bookmarking = false;
+  let savingNote = false;
+  let notesExpanded = false;
+  let pendingExpandTarget: boolean | null = null;
+  let lastElapsedMs = 0;
+  let capturedNoteSeconds: number | null = null;
+
+  const currentElapsedSeconds = (): number => Math.floor(Math.max(0, lastElapsedMs) / 1000);
+
+  const renderNoteCount = (count: number) => {
+    if (!notesCountEl) return;
+    if (count > 0) {
+      notesCountEl.textContent = String(count);
+      notesCountEl.classList.remove('hidden');
+    } else {
+      notesCountEl.textContent = '';
+      notesCountEl.classList.add('hidden');
+    }
+  };
+
+  const renderNoteStatus = (status: string | null | undefined, isError = false) => {
+    if (!noteStatusEl) return;
+    if (status) {
+      noteStatusEl.textContent = status;
+      noteStatusEl.classList.remove('hidden');
+      if (isError) noteStatusEl.classList.add('is-error');
+      else noteStatusEl.classList.remove('is-error');
+    } else {
+      noteStatusEl.textContent = '';
+      noteStatusEl.classList.add('hidden');
+      noteStatusEl.classList.remove('is-error');
+    }
+  };
+
+  const setExpandedUi = (expanded: boolean, focusTarget: 'input' | 'toggle' | 'none' = 'none') => {
+    notesExpanded = expanded;
+    noteToggleBtn?.setAttribute?.('aria-expanded', expanded ? 'true' : 'false');
+    if (noteBarEl) {
+      if (expanded) noteBarEl.classList.remove('hidden');
+      else noteBarEl.classList.add('hidden');
+    }
+    if (expanded) {
+      if (capturedNoteSeconds === null) capturedNoteSeconds = currentElapsedSeconds();
+      if (focusTarget === 'input') noteInputEl?.focus?.();
+    } else {
+      capturedNoteSeconds = null;
+      if (focusTarget === 'toggle') noteToggleBtn?.focus?.();
+    }
+  };
 
   const render = (state: PillViewPayload | null) => {
     if (!state) return;
-    titleEl.textContent = state.title || 'Đang ghi cuộc họp';
+    lastElapsedMs = state.elapsedMs;
+    const titleText = state.title || 'Đang ghi cuộc họp';
+    titleEl.textContent = titleText;
+    titleEl.setAttribute?.('title', titleText);
     clockEl.textContent = formatPillClock(state.elapsedMs);
     if (state.warning) {
       warningEl.textContent = state.warning;
@@ -69,6 +147,12 @@ export function bootPillUi(): void {
         macSettingsBtn.classList.add('hidden');
       }
     }
+    renderNoteCount(state.notesCount ?? 0);
+    const serverExpanded = state.notesExpanded === true;
+    if (pendingExpandTarget === null && serverExpanded !== notesExpanded) {
+      setExpandedUi(serverExpanded, 'none');
+    }
+    renderNoteStatus(state.noteStatus ?? null, state.noteStatusError === true);
     if (state.eventTitle) {
       eventRow.classList.remove('hidden');
       eventTitleEl.textContent = state.eventTitle;
@@ -93,6 +177,91 @@ export function bootPillUi(): void {
       eventRow.classList.remove('detached');
     }
   };
+
+  const submitQuickNote = () => {
+    if (!noteInputEl || !bridge.pillQuickNote || savingNote || stopping) return;
+    const text = noteInputEl.value.trim();
+    if (!text) return;
+    const elapsedSeconds = capturedNoteSeconds ?? currentElapsedSeconds();
+    savingNote = true;
+    if (noteSaveBtn) {
+      noteSaveBtn.disabled = true;
+      noteSaveBtn.textContent = PILL_NOTE_SAVING_LABEL;
+    }
+    noteInputEl.disabled = true;
+    void bridge
+      .pillQuickNote(text, elapsedSeconds)
+      .catch((): PillNoteResponse => ({ ok: false, statusText: PILL_NOTE_FAILED_TEXT }))
+      .then((res) => {
+        savingNote = false;
+        noteInputEl.disabled = false;
+        if (noteSaveBtn) {
+          noteSaveBtn.disabled = false;
+          noteSaveBtn.textContent = PILL_NOTE_SAVE_LABEL;
+        }
+        if (typeof res.notesCount === 'number') renderNoteCount(res.notesCount);
+        if (res.statusText) renderNoteStatus(res.statusText, !res.ok);
+        if (res.ok || res.queued) {
+          noteInputEl.value = '';
+          capturedNoteSeconds = null;
+        }
+        if (notesExpanded) noteInputEl.focus?.();
+      });
+  };
+
+  bookmarkBtn?.addEventListener('click', () => {
+    if (!bridge.pillBookmark || bookmarking || stopping) return;
+    bookmarking = true;
+    bookmarkBtn.disabled = true;
+    void bridge
+      .pillBookmark()
+      .catch((): PillNoteResponse => ({ ok: false, statusText: PILL_NOTE_FAILED_TEXT }))
+      .then((res) => {
+        bookmarking = false;
+        bookmarkBtn.disabled = false;
+        if (typeof res.notesCount === 'number') renderNoteCount(res.notesCount);
+        if (res.statusText) renderNoteStatus(res.statusText, !res.ok);
+      });
+  });
+
+  const requestExpand = (next: boolean, focusTarget: 'input' | 'toggle') => {
+    pendingExpandTarget = next;
+    setExpandedUi(next, focusTarget);
+    void bridge
+      .pillSetExpanded?.(next)
+      .catch(() => undefined)
+      .finally(() => {
+        if (pendingExpandTarget === next) pendingExpandTarget = null;
+      });
+  };
+
+  noteToggleBtn?.addEventListener('click', () => {
+    if (stopping) return;
+    const next = !notesExpanded;
+    requestExpand(next, next ? 'input' : 'toggle');
+  });
+
+  noteInputEl?.addEventListener('input', () => {
+    if (noteInputEl.value.trim().length > 0 && capturedNoteSeconds === null) {
+      capturedNoteSeconds = currentElapsedSeconds();
+    } else if (noteInputEl.value.trim().length === 0) {
+      capturedNoteSeconds = null;
+    }
+  });
+
+  noteInputEl?.addEventListener('keydown', (ev: KeyboardEvent) => {
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      submitQuickNote();
+    } else if (ev.key === 'Escape') {
+      ev.preventDefault();
+      requestExpand(false, 'toggle');
+    }
+  });
+
+  noteSaveBtn?.addEventListener('click', () => {
+    submitQuickNote();
+  });
 
   stopBtn.addEventListener('click', () => {
     if (stopping) return;

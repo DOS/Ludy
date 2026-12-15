@@ -62,6 +62,7 @@ describe('the routes an extension token may reach', () => {
       'POST /api/rpc/meetings/extensionStatus meetings write=false',
       'POST /api/rpc/meetings/linkTargets meetings write=false',
       'POST /api/rpc/meetings/recordingStopped meetings write=true',
+      'POST /api/rpc/meetings/notesAppend meetings write=true',
       'POST /api/rpc/meetings/captureHeartbeat meetings write=true',
       'POST /api/rpc/meetings/agenda/next agenda write=false',
       'POST /api/rpc/meetings/captureSuggest agenda write=false',
@@ -112,6 +113,12 @@ describe('the routes an extension token may reach', () => {
     expect(matchExtensionRoute('GET', '/api/extension/revoke')).toBeNull();
     expect(matchExtensionRoute('POST', '/api/rpc/meetings/linkTargets')?.scope).toBe('meetings');
     expect(matchExtensionRoute('GET', '/api/rpc/meetings/linkTargets')).toBeNull();
+    expect(matchExtensionRoute('POST', '/api/rpc/meetings/notesAppend')).toMatchObject({ scope: 'meetings', write: true });
+    expect(matchExtensionRoute('GET', '/api/rpc/meetings/notesAppend')).toBeNull();
+    expect(matchExtensionRoute('POST', '/api/rpc/meetings/notesGet')).toBeNull();
+    expect(matchExtensionRoute('POST', '/api/rpc/meetings/notesSave')).toBeNull();
+    expect(matchExtensionRoute('POST', '/api/rpc/meetings/results/notesGet')).toBeNull();
+    expect(matchExtensionRoute('POST', '/api/rpc/meetings/results/notesSave')).toBeNull();
     expect(matchExtensionRoute('POST', '/api/rpc/projects/extensionLinkTargets')).toBeNull();
     expect(matchExtensionRoute('POST', '/api/rpc/meetings/get')).toBeNull();
     expect(matchExtensionRoute('POST', '/api/rpc/meetings/create/extra')).toBeNull();
@@ -146,6 +153,7 @@ describe('the routes an extension token may reach', () => {
       ['POST', '/api/rpc/meetings/create'],
       ['POST', '/api/rpc/meetings/extensionStatus'],
       ['POST', '/api/rpc/meetings/recordingStopped'],
+      ['POST', '/api/rpc/meetings/notesAppend'],
       ['POST', '/api/rpc/meetings/captureHeartbeat'],
       ['POST', '/api/rpc/meetings/captureDetachEvent'],
       ['POST', '/api/files/uploads'],

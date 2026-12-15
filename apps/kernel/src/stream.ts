@@ -52,7 +52,7 @@ export const PENDING_HINT_LIMIT = 200;
 export const MAX_BUFFERED_BYTES = 256 * 1024;
 
 const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
-const PAYLOAD = new RegExp(`^(${UUID}) ([a-z_]{1,32}) (${UUID})(?: (${UUID}))?(?: @(${UUID})(\\+shared)?)?$`);
+const PAYLOAD = new RegExp(`^(${UUID}) ([a-z_]{1,32}) (${UUID})(?: (${UUID}))?(?: @(${UUID})(\\+shared)?)?(?: ~(pub|priv):(${UUID}))?$`);
 const UUID_ONLY = new RegExp(`^${UUID}$`);
 const TYPES: ReadonlySet<string> = new Set(STREAM_HINT_TYPES);
 const TICKET = /^[A-Za-z0-9_-]{43}$/;
@@ -86,6 +86,8 @@ export const HINT_APPS: Readonly<Record<StreamHintType, string>> = {
   crm_deal: 'crm',
   crm_party: 'crm',
   home_layout: 'kernel',
+  conversation: 'social',
+  conversation_message: 'social',
 };
 // The apps whose hints a stream filters: the ones with entities on the stream.
 export const STREAM_FILTERED_APPS: readonly string[] = [...new Set(Object.values(HINT_APPS).filter((app) => app !== 'kernel'))];
@@ -100,6 +102,11 @@ export function entityNamed(type: StreamHintType, legalEntityId: string | undefi
   return legalEntityId !== undefined || !ENTITY_HINT_TYPES.has(type);
 }
 
+// Hint types carrying conversation audience (`pub`/`priv`) and channel_connection_id routing (#8202).
+export const CONVERSATION_HINT_TYPES: ReadonlySet<StreamHintType> = new Set<StreamHintType>(['conversation', 'conversation_message']);
+
+export type ConversationAudience = 'pub' | 'priv';
+
 export interface ParsedHint {
   orgId: string;
   hint: StreamHint;
@@ -109,22 +116,28 @@ export interface ParsedHint {
   userId?: string;
   // A shared note: the streams that read the org's shared notes may get it too.
   shared?: true;
+  // A conversation's visibility class (`pub` for comment_thread, `priv` for direct/email/lead) and channel connection id (#8202).
+  conversationAudience?: ConversationAudience;
+  conversationChannelId?: string;
 }
 
 // A notification payload, or null for anything that is not exactly `<org_id> <known type> <id>`, optionally followed
-// by ` <legal_entity_id>`, then by ` @<user_id>`, which a shared note follows with `+shared`. A hint of an
-// ENTITY_HINT_TYPES type that names no entity is null too, as is one of a RECIPIENT_HINT_TYPES type that names no
-// recipient, and `+shared` on any other type than a note: fail closed, it reaches no stream.
+// by ` <legal_entity_id>`, then by ` @<user_id>`, which a shared note follows with `+shared`, or for `conversation`
+// by ` ~<pub|priv>:<channel_connection_id>`. A hint of an ENTITY_HINT_TYPES type that names no entity is null too,
+// as is one of a RECIPIENT_HINT_TYPES type that names no recipient, `+shared` on any other type than a note, or a
+// `conversation` hint without its audience and channel (or any other type with one): fail closed, it reaches no stream.
 export function parseHint(payload: string): ParsedHint | null {
   const match = PAYLOAD.exec(payload);
   if (!match) return null;
-  const [, orgId, type, id, legalEntityId, userId, shared] = match as unknown as [
+  const [, orgId, type, id, legalEntityId, userId, shared, convAudience, convChannelId] = match as unknown as [
     string,
     string,
     string,
     string,
     string | undefined,
     string | undefined,
+    string | undefined,
+    ConversationAudience | undefined,
     string | undefined,
   ];
   if (!TYPES.has(type)) return null;
@@ -132,34 +145,80 @@ export function parseHint(payload: string): ParsedHint | null {
   if (!entityNamed(hint.type, legalEntityId)) return null;
   if (userId === undefined && RECIPIENT_HINT_TYPES.has(hint.type)) return null;
   if (shared !== undefined && !SHARED_HINT_TYPES.has(hint.type)) return null;
+  if (CONVERSATION_HINT_TYPES.has(hint.type)) {
+    if (legalEntityId !== undefined || userId !== undefined || shared !== undefined) return null;
+    if (convAudience === undefined || convChannelId === undefined) return null;
+  } else if (convAudience !== undefined || convChannelId !== undefined) {
+    return null;
+  }
   return {
     orgId,
     hint,
     ...(legalEntityId === undefined ? {} : { legalEntityId }),
     ...(userId === undefined ? {} : { userId }),
     ...(shared === undefined ? {} : { shared: true as const }),
+    ...(convAudience === undefined ? {} : { conversationAudience: convAudience }),
+    ...(convChannelId === undefined ? {} : { conversationChannelId: convChannelId }),
   };
 }
 
 // The legal entities a stream may hear about: every entity of the org, or exactly these (none for an empty set); and
 // whether it may hear about other members' shared notes (absent: it may not).
+// conversations: direct-message read permission and channel_access scope (absent: fail closed for conversation hints).
 // appsOff: the apps (of STREAM_FILTERED_APPS) the org does not have on now, so a stream does not push their hints; absent: none is off.
-export type StreamScope = ({ all: true } | { all: false; entities: ReadonlySet<string> }) & { sharedNotes?: boolean; appsOff?: ReadonlySet<string> };
+export interface ConversationStreamScope {
+  direct: boolean;
+  channels: '*' | ReadonlySet<string>;
+}
+export type StreamScope = ({ all: true } | { all: false; entities: ReadonlySet<string> }) & {
+  sharedNotes?: boolean;
+  conversations?: ConversationStreamScope;
+  appsOff?: ReadonlySet<string>;
+};
 export const ALL_ENTITIES: StreamScope = { all: true };
 
 // The scope a kernel.stream.check result grants (packages/kernel/src/queries.ts: `legalEntities` is '*' or a list of
-// entity ids, `sharedNotes` a boolean). Anything else throws, so a malformed answer ends the stream as `unavailable`
-// instead of widening it.
+// entity ids, `sharedNotes` a boolean, optional `conversations` with direct boolean and channels '*' or list of uuids).
+// Anything else throws, so a malformed answer ends the stream as `unavailable` instead of widening it.
 export function streamScopeOf(result: unknown): StreamScope {
-  const answer = result as { legalEntities?: unknown; sharedNotes?: unknown } | null;
+  const answer = result as { legalEntities?: unknown; sharedNotes?: unknown; conversations?: unknown } | null;
   const legalEntities = answer?.legalEntities;
   const sharedNotes = answer?.sharedNotes;
   if (typeof sharedNotes !== 'boolean') throw new Error('kernel.stream.check returned no shared-note access');
-  if (legalEntities === '*') return { all: true, sharedNotes };
+  let conversations: ConversationStreamScope | undefined;
+  if (answer?.conversations !== undefined) {
+    const raw = answer.conversations as { direct?: unknown; channels?: unknown } | null;
+    if (!raw || typeof raw !== 'object' || typeof raw.direct !== 'boolean') {
+      throw new Error('kernel.stream.check returned invalid conversation scope');
+    }
+    if (raw.channels === '*') {
+      conversations = { direct: raw.direct, channels: '*' };
+    } else if (Array.isArray(raw.channels) && raw.channels.every((id): id is string => typeof id === 'string' && UUID_ONLY.test(id))) {
+      conversations = { direct: raw.direct, channels: new Set(raw.channels) };
+    } else {
+      throw new Error('kernel.stream.check returned invalid conversation channels');
+    }
+  }
+  const convProp = conversations === undefined ? {} : { conversations };
+  if (legalEntities === '*') return { all: true, sharedNotes, ...convProp };
   if (Array.isArray(legalEntities) && legalEntities.every((id): id is string => typeof id === 'string' && UUID_ONLY.test(id))) {
-    return { all: false, entities: new Set(legalEntities), sharedNotes };
+    return { all: false, entities: new Set(legalEntities), sharedNotes, ...convProp };
   }
   throw new Error('kernel.stream.check returned no legal-entity scope');
+}
+
+// Whether a stream with this scope may hear about a conversation hint (#8202): fails closed when conversation scope
+// or hint metadata is absent, requires direct access for `priv` kinds (direct/email/lead), and respects channel_access.
+export function canSeeConversation(
+  scope: StreamScope,
+  type: StreamHintType,
+  audience: ConversationAudience | undefined,
+  channelId: string | undefined,
+): boolean {
+  if (!CONVERSATION_HINT_TYPES.has(type)) return true;
+  if (!scope.conversations || audience === undefined || channelId === undefined) return false;
+  if (audience === 'priv' && !scope.conversations.direct) return false;
+  return scope.conversations.channels === '*' || scope.conversations.channels.has(channelId);
 }
 
 // Whether a stream with this scope may get a hint about a row of this entity (undefined: an org-wide row).
@@ -208,7 +267,14 @@ export interface HubSubscriber {
   // an org-wide row. userId: the recipient of a member's own row, for the subscriber to drop the hint when its stream
   // is another user's; absent for a row every member may hear about. shared: a shared note, which a stream that reads
   // the org's shared notes may get too.
-  hint(hint: StreamHint, legalEntityId?: string, userId?: string, shared?: boolean): void;
+  hint(
+    hint: StreamHint,
+    legalEntityId?: string,
+    userId?: string,
+    shared?: boolean,
+    conversationAudience?: ConversationAudience,
+    conversationChannelId?: string,
+  ): void;
   // The process can no longer see changes (listener lost, shutdown): the stream must end.
   close(reason: StreamCloseReason): void;
 }
@@ -289,7 +355,16 @@ export class StreamHub {
     if (!parsed) return;
     const set = this.byOrg.get(parsed.orgId);
     if (!set) return;
-    for (const subscriber of set) subscriber.hint(parsed.hint, parsed.legalEntityId, parsed.userId, parsed.shared === true);
+    for (const subscriber of set) {
+      subscriber.hint(
+        parsed.hint,
+        parsed.legalEntityId,
+        parsed.userId,
+        parsed.shared === true,
+        parsed.conversationAudience,
+        parsed.conversationChannelId,
+      );
+    }
   }
 
   // Deleting from a Set or Map while iterating it is safe: a closed stream unsubscribes itself here.
@@ -511,6 +586,8 @@ interface HeldHint {
   legalEntityId: string | undefined;
   userId: string | undefined;
   shared: boolean;
+  conversationAudience: ConversationAudience | undefined;
+  conversationChannelId: string | undefined;
 }
 
 export class StreamConnection implements HubSubscriber {
@@ -566,11 +643,19 @@ export class StreamConnection implements HubSubscriber {
   // checked again, when it is sent, against the scope then in force (a re-check may have narrowed it, or taken away
   // shared notes). A hint that arrives while a re-check that will widen the scope runs is dropped too: fail closed, the
   // app's poll covers it.
-  hint(hint: StreamHint, legalEntityId?: string, userId?: string, shared = false): void {
+  hint(
+    hint: StreamHint,
+    legalEntityId?: string,
+    userId?: string,
+    shared = false,
+    conversationAudience?: ConversationAudience,
+    conversationChannelId?: string,
+  ): void {
     if (this.closed) return;
     if (appOffFor(this.scope, hint.type)) return;
     if (!forRecipient(this.scope, this.userId, hint.type, userId, shared)) return;
     if (!entityNamed(hint.type, legalEntityId)) return;
+    if (!canSeeConversation(this.scope, hint.type, conversationAudience, conversationChannelId)) return;
     // The apps changed: check again before this hint goes out, so the filter above is the new set when the app reads kernel.org.apps.
     if (hint.type === 'org_apps') {
       this.sinceCheck = this.recheckEvery;
@@ -579,13 +664,15 @@ export class StreamConnection implements HubSubscriber {
     }
     if (!inScope(this.scope, legalEntityId)) return;
     if (!this.resyncPending) {
-      // Keyed by the entity too: an extraction hint carries its file's id, and two readings of one file may belong to
-      // different entities, so a narrowing re-check must not drop the in-scope one with the other.
-      this.pending.set(`${hint.type}:${hint.id}:${legalEntityId ?? ''}`, {
+      // Keyed by the entity and conversation scope too: an extraction hint carries its file's id, and two readings of one file may belong to
+      // different entities, and bulk conversation hints (STREAM_HINT_MANY_ID) can differ by audience/channel, so a narrowing re-check must not drop an in-scope one.
+      this.pending.set(`${hint.type}:${hint.id}:${legalEntityId ?? ''}:${conversationAudience ?? ''}:${conversationChannelId ?? ''}`, {
         hint: { type: hint.type, id: hint.id },
         legalEntityId,
         userId,
         shared,
+        conversationAudience,
+        conversationChannelId,
       });
       if (this.pending.size > PENDING_HINT_LIMIT) {
         this.pending.clear();
@@ -621,6 +708,7 @@ export class StreamConnection implements HubSubscriber {
       if (appOffFor(this.scope, held.hint.type)) continue;
       if (!inScope(this.scope, held.legalEntityId)) continue;
       if (!forRecipient(this.scope, this.userId, held.hint.type, held.userId, held.shared)) continue;
+      if (!canSeeConversation(this.scope, held.hint.type, held.conversationAudience, held.conversationChannelId)) continue;
       this.sinceCheck++;
       this.send(sseEvent('invalidate', held.hint));
     }
