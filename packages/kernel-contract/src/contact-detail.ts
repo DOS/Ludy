@@ -157,48 +157,78 @@ const isLetterOrDigit = (c: string | undefined): boolean => c !== undefined && /
 // (#9067, PO decision after the independent review) The loosenings apply to a text only when it holds no phone sign anywhere and no label of a personal number. A phone sign is a +, a standalone country or area code (84, 028, 0912),
 // a phone word (every word of PHONE_WORDS_* except the ones that are everyday words, and liên hệ, di động), in any case and also when glued to digits (Zalo1). Computed once per text, linear.
 const SIGN_EXCLUDED: ReadonlySet<string> = new Set(['hệ', 'he', 'động']);
-const PERSONAL_WORDS: ReadonlySet<string> = new Set(['cccd', 'cmnd', 'bhxh', 'stk']);
+const PERSONAL_WORDS: ReadonlySet<string> = new Set(['cccd', 'cmnd', 'bhxh', 'stk', 'tk', 'taikhoan']);
+// (#9070) Look-alike letters of the Greek and Cyrillic scripts are read as the Latin letter they resemble (Zаlo with a Cyrillic а), and a digit of another script as its ASCII digit (٨٤), before the words and codes are looked for.
+const CONFUSABLE_PAIRS: readonly (readonly [string, string])[] = [
+  ['а', 'a'], ['е', 'e'], ['о', 'o'], ['р', 'p'], ['с', 'c'], ['х', 'x'], ['у', 'y'], ['к', 'k'], ['м', 'm'], ['т', 't'], ['н', 'h'], ['в', 'b'], ['і', 'i'], ['ј', 'j'], ['ѕ', 's'], ['ԁ', 'd'], ['ӏ', 'l'],
+  ['α', 'a'], ['ο', 'o'], ['ρ', 'p'], ['ν', 'v'], ['ι', 'i'], ['τ', 't'], ['κ', 'k'], ['ε', 'e'], ['υ', 'u'], ['χ', 'x'],
+];
+const CONFUSABLES: ReadonlyMap<string, string> = new Map(CONFUSABLE_PAIRS);
+const foldLower = (text: string): string => text.toLowerCase().replace(/[\u0370-\u03ff\u0400-\u052f]/gu, (c) => CONFUSABLES.get(c) ?? c);
+const DIGIT_VALUES = new Map<string, string>();
+function asciiDigits(text: string): string {
+  return text.replace(/[\u0080-\u{10ffff}]/gu, (c) => {
+    if (!/^\p{Nd}$/u.test(c)) return c;
+    let value = DIGIT_VALUES.get(c);
+    if (value === undefined) {
+      const cp = c.codePointAt(0) as number;
+      let first = cp;
+      while (/^\p{Nd}$/u.test(String.fromCodePoint(first - 1))) first -= 1;
+      value = String((cp - first) % 10);
+      DIGIT_VALUES.set(c, value);
+    }
+    return value;
+  });
+}
+// The words of a text with the letters of a spelled-apart word joined (one space, dot, dash, underscore, slash or middle dot between single letters: Z A L O, Z-A-L-O, s.đ.t, S.T.K).
+function spelledWords(lower: string): string[] {
+  return [...lower.matchAll(/(?<!\p{L})(?:\p{L}[ .\-_/\u00b7\u2022]){1,7}\p{L}(?!\p{L})/gu)].map((match) => match[0].replace(/[ .\-_/\u00b7\u2022]/g, ''));
+}
+// Phone words that make a token a phone word when it merely starts with them (Zaloem, SĐTanh, Facebookanh); the 3 letter and everyday ones are left out.
+const GLUED_PREFIXES: readonly string[] = ['zalo', 'sdt', 'sđt', 'hotline', 'phone', 'viber', 'whatsapp', 'telegram', 'skype', 'wechat', 'kakao', 'mobile', 'telephone', 'telefon', 'lienhe', 'dienthoai', 'facebook', 'messenger'];
+const SIGN_EXTRA: ReadonlySet<string> = new Set(['nhắn', 'facebook', 'messenger', 'tg']);
 function hasPhoneSign(text: string): boolean {
   if (text.includes('+')) return true;
-  const tokens = text.toLowerCase().match(/\p{L}+/gu) ?? [];
+  const lower = foldLower(text);
+  const tokens = lower.match(/\p{L}+/gu) ?? [];
   for (let i = 0; i < tokens.length; i += 1) {
     const token = tokens[i] as string;
-    if (isPhoneWord(token) && !SIGN_EXCLUDED.has(token)) return true;
+    if ((isPhoneWord(token) && !SIGN_EXCLUDED.has(token)) || SIGN_EXTRA.has(token) || GLUED_PREFIXES.some((word) => token.startsWith(word))) return true;
     const next = tokens[i + 1];
-    if ((token === 'liên' || token === 'lien') && (next === 'hệ' || next === 'he')) return true;
+    if ((token === 'liên' || token === 'lien') && (next === 'hệ' || next === 'he' || next === 'lạc' || next === 'lac')) return true;
     if (token === 'di' && (next === 'động' || next === 'dong')) return true;
+    if ((token === 'số' || token === 'so') && (next === 'máy' || next === 'may')) return true;
+    if (token === 'nhan' && next === 'tin') return true;
   }
-  // A phone word spelled with its letters apart, one space or one dot between them (Z A L O, Z.A.L.O, s.đ.t).
-  for (const match of text.toLowerCase().matchAll(/(?<!\p{L})(?:\p{L}[ .]){1,7}\p{L}(?!\p{L})/gu)) {
-    const word = match[0].replace(/[ .]/g, '');
-    if (isPhoneWord(word) && !SIGN_EXCLUDED.has(word)) return true;
-  }
-  // A standalone 2 to 4 digit run that is 84 or starts with 0 (a country or area code); a day or a month in a date (05/12) is no code.
+  // A phone word spelled with its letters apart.
+  for (const word of spelledWords(lower)) if ((isPhoneWord(word) && !SIGN_EXCLUDED.has(word)) || SIGN_EXTRA.has(word)) return true;
+  // A standalone 2 to 4 digit run that is 84 or starts with 0 (a country or area code), in any script; a day or a month in a date (05/12) is no code.
+  const digits = asciiDigits(text);
   const joiner = (c: string | undefined): boolean => c === '.' || c === ',' || c === '-' || c === '/';
-  for (const match of text.matchAll(/\d+/g)) {
+  for (const match of digits.matchAll(/\d+/g)) {
     const run = match[0];
     if (run.length < 2 || run.length > 4 || !(run === '84' || run.startsWith('0'))) continue;
-    const before = text[(match.index as number) - 1];
-    const after = text[(match.index as number) + run.length];
+    const before = digits[(match.index as number) - 1];
+    const after = digits[(match.index as number) + run.length];
     if (isLetterOrDigit(before) || isLetterOrDigit(after)) continue;
-    if ((joiner(before) && isDigitChar(text[(match.index as number) - 2])) || (joiner(after) && isDigitChar(text[(match.index as number) + run.length + 1]))) continue;
+    if ((joiner(before) && isDigitChar(digits[(match.index as number) - 2])) || (joiner(after) && isDigitChar(digits[(match.index as number) + run.length + 1]))) continue;
     return true;
   }
   return false;
 }
-// A label of a personal number (CCCD, CMND, BHXH, STK, số tài khoản, tài khoản, số tk, căn cước, bảo hiểm xã hội, with or without accents) anywhere in the text: those numbers are personal data (Decree 13/2023) and are never loosened.
+// A label of a personal number (CCCD, CMND, BHXH, STK, TK, S.T.K, taikhoan, số tài khoản, tài khoản, số tk, căn cước, bảo hiểm xã hội, with or without accents) anywhere in the text: those numbers are personal data (Decree 13/2023) and are never loosened.
 function hasPersonalLabel(text: string): boolean {
-  const tokens = text.toLowerCase().match(/\p{L}+/gu) ?? [];
+  const lower = foldLower(text);
+  const tokens = lower.match(/\p{L}+/gu) ?? [];
   for (let i = 0; i < tokens.length; i += 1) {
     const token = tokens[i] as string;
     if (PERSONAL_WORDS.has(token)) return true;
     const next = tokens[i + 1];
     if ((token === 'tài' && next === 'khoản') || (token === 'tai' && next === 'khoan')) return true;
-    if ((token === 'số' || token === 'so') && next === 'tk') return true;
     if ((token === 'căn' && next === 'cước') || (token === 'can' && next === 'cuoc')) return true;
     if ((token === 'bảo' && next === 'hiểm' && tokens[i + 2] === 'xã' && tokens[i + 3] === 'hội') || (token === 'bao' && next === 'hiem' && tokens[i + 2] === 'xa' && tokens[i + 3] === 'hoi')) return true;
   }
-  return false;
+  return spelledWords(lower).some((word) => PERSONAL_WORDS.has(word));
 }
 const ean13Valid = (digits: string): boolean => {
   let sum = 0;
@@ -214,14 +244,14 @@ function isKnownIdentifier(text: string, start: number, last: number, loosened: 
   // A code: the whole run is digits, joined at most by single dashes (no space, no dot: a code carries no second number), and 1 to 8 capital ASCII letters stand right before it or before one dash that stands right before it,
   // and neither the letters nor the word before them name a phone.
   if (!/^\d+(?:-\d+)*$/.test(run)) return false;
-  // At most 13 digits in all, and the first group no phone shape of its own: 0 and 1 to 9 with 9 to 11 digits, 84 with 11 or 12 (SN0912345678 and A84912345678 are phone numbers; HD-0001234567 is a code).
+  // At most 13 digits in all: a longer run is no code (the phone shape of its groups is judged below).
   if (run.replace(/-/g, '').length > 13) return false;
   // At most 3 dash groups (DH-2026-001245-7); no group and no window of 2 or 3 of them reads as a phone number (DH-0912-345-678, DH-2026-0912-345678).
   const groups = run.split('-');
   if (groups.length > 3) return false;
   // One predicate for the first group, each later group and each window of 2 or 3 groups, with no upper limit (a mobile padded with extra digits is still one): 0[1-9] with 9 or more digits, 84 with 11 or more,
-  // 00[1-9] with 10 or more (A00912345678). HD-0001234567, DH-2026-001245, GHN1234567890 and BG-202612-0034 are none of them.
-  const phoneShaped = (digits: string): boolean => (/^0[1-9]/.test(digits) && digits.length >= 9) || (digits.startsWith('84') && digits.length >= 11) || (/^00[1-9]/.test(digits) && digits.length >= 10);
+  // 00[1-9] with 10 or more (A00912345678), a mobile written without its 0 (3, 5, 7, 8 or 9 first, 9 or more digits: DH912345678) and a service number (1900 or 1800 first, 8 or more digits: A1900123456). HD-0001234567, DH-2026-001245, GHN1234567890 and BG-202612-0034 are none of them.
+  const phoneShaped = (digits: string): boolean => (/^0[1-9]/.test(digits) && digits.length >= 9) || (digits.startsWith('84') && digits.length >= 11) || (/^00[1-9]/.test(digits) && digits.length >= 10) || (/^1[89]00/.test(digits) && digits.length >= 8) || (/^[35789]/.test(digits) && digits.length >= 9);
   for (let k = 0; k < groups.length; k += 1) if (phoneShaped(groups[k] as string)) return false;
   for (let k = 0; k < groups.length - 1; k += 1) {
     let joined = groups[k] as string;

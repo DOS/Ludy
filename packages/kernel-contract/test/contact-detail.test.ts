@@ -916,4 +916,35 @@ describe('holdsContactDetail: no loosening in a text that holds a phone sign or 
     for (const text of ['SN0912345678123', 'A0912345678012', 'A091234567801', 'A8491234567890', 'A00912345678', 'DH-09123456780987', 'GHN84912345678901', 'DH-1-091234567801', 'DH-0912-34567801', 'DH-091-234567801']) expect(holdsContactDetail(text), text).toBe(true);
     for (const text of ['HD-0001234567', 'DH-2026-001245', 'GHN1234567890', 'BG-202612-0034', 'SN20261205001']) expect(holdsContactDetail(text), text).toBe(false);
   });
+
+  it('reads look-alike letters of other scripts and digits of other scripts as the Latin letter and the ASCII digit in the gate (#9070)', () => {
+    for (const text of ['Zаlo MST 0312345678', 'Zаlo: GHN1234567890', 'Z\u0430lo 987.654.321 đ', 'ЅĐT MST 0312345678', 'tеl MST 0312345678', 'Zαlo MST 0312345678', '٨٤ MST 0312345678', '٠٢٨ MST 0312345678', '８４ MST 0312345678']) expect(holdsContactDetail(text), text).toBe(true);
+  });
+
+  it('reads a phone word that merely starts a token, and a phone word spelled apart with any separator, as a phone sign (#9070)', () => {
+    for (const text of ['Zaloem MST 0312345678', 'SĐTanh MST 0312345678', 'Facebookanh MST 0312345678', 'Zalo1 MST 0312345678', 'Z-A-L-O MST 0312345678', 'Z_A_L_O MST 0312345678', 'Z/A/L/O MST 0312345678', 'Z·A·L·O MST 0312345678']) expect(holdsContactDetail(text), text).toBe(true);
+  });
+
+  it('adds liên lạc, số máy, nhắn, facebook, messenger and tg to the phone words (#9070)', () => {
+    for (const text of ['Liên lạc MST 0312345678', 'Lien lac MST 0312345678', 'Số máy MST 0312345678', 'So may MST 0312345678', 'Nhắn MST 0312345678', 'Nhan tin MST 0312345678', 'Facebook MST 0312345678', 'Messenger MST 0312345678', 'tg MST 0312345678', 'TG: MST 0312345678']) expect(holdsContactDetail(text), text).toBe(true);
+  });
+
+  it('adds TK, S.T.K and taikhoan to the personal labels (#9070)', () => {
+    for (const text of ['TK VCB1234567890123', 'S.T.K VCB1234567890123', 'taikhoan VCB1234567890123', 'TK MST 0312345678', 's t k MST 0312345678']) expect(holdsContactDetail(text), text).toBe(true);
+  });
+
+  it('reads a mobile written without its 0, a service number and a prefix that ends in he as no code (#9070)', () => {
+    for (const text of ['DH912345678', 'DH-1-912345678', 'DH-9123456789', 'A1900123456', 'A1800123456', 'XHE0912345678']) expect(holdsContactDetail(text), text).toBe(true);
+    for (const text of ['DH-2026-001245', 'GHN1234567890', 'BG-202612-0034', 'HD-0001234567', 'SN20261205001']) expect(holdsContactDetail(text), text).toBe(false);
+  });
+
+  it('finds a phone word however far before the code, and 25 or more marks after it (#9070)', () => {
+    for (const text of ['SĐT anh Nam A0912345678', 'Zalo số 1 A0912345678', 'Zalo A1 B0912345678', 'Zalo 12345 A0912345678', `Zalo${'!'.repeat(30)} A0912345678`, `Zalo${'-'.repeat(30)}A0912345678`]) expect(holdsContactDetail(text), text).toBe(true);
+  });
+
+  it('stays linear on look-alike letters, digits of other scripts and spelled-apart words', () => {
+    const started = Date.now();
+    for (const text of ['а'.repeat(300000), '٨'.repeat(300000), 'Z-'.repeat(150000), 'tg '.repeat(100000), 'Zаlo '.repeat(50000)]) holdsContactDetail(text);
+    expect(Date.now() - started).toBeLessThan(5000);
+  });
 });
