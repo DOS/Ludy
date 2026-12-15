@@ -1500,7 +1500,13 @@ function verifyConversionOutputLine(
   if (FORBIDDEN_CONVERSION_AUTO_MUTATE_RE.test(normalized)) return null;
   if (hasRecruitingAddress(normalized)) return null;
   if (statedFiguresProblem(normalized, allowedFacts) !== null) return null;
-  if (forbidden.length > 0 && findForbiddenLeaks(cleaned, forbidden).length > 0) return null;
+  if (
+    forbidden.length > 0 &&
+    (findForbiddenLeaks(cleaned, forbidden).length > 0 ||
+      findForbiddenLeaks(normalized, forbidden).length > 0)
+  ) {
+    return null;
+  }
   return cleaned;
 }
 
@@ -2130,7 +2136,13 @@ function verifyZeroPiiPromptOutputLine(
   if (CURRENCY_OR_MONEY_SCALE_RE.test(normalized)) return null;
   if (hasRecruitingAddress(normalized)) return null;
   if (statedFiguresProblem(normalized, allowedFacts) !== null) return null;
-  if (forbidden.length > 0 && findForbiddenLeaks(cleaned, forbidden).length > 0) return null;
+  if (
+    forbidden.length > 0 &&
+    (findForbiddenLeaks(cleaned, forbidden).length > 0 ||
+      findForbiddenLeaks(normalized, forbidden).length > 0)
+  ) {
+    return null;
+  }
   return cleaned;
 }
 

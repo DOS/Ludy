@@ -257,8 +257,12 @@ export async function computePayrollCloseHub(
   const mEnd = monthEnd(month);
   const financeInstalled = ctx.installed('finance');
 
+  // Run GL reconciliation first because `computePayrollGlReconcile` enters `WriteScope` via
+  // `ctx.tryRun('finance.payroll_posting.regime', ...)`, which must not overlap sibling `ctx.trx` work (#1710).
+  const glRes = await computeGlSafely(ctx, month, entity.id);
+
   // 1. Batch-load target month payroll run, pre-close request counts, timesheet period,
-  //    departing employees, bank template presence, GL reconcile, and BHXH C12 reconcile.
+  //    departing employees, bank template presence, and BHXH C12 reconcile.
   const [
     targetRun,
     priorApprovedRun,
@@ -268,7 +272,6 @@ export async function computePayrollCloseHub(
     timesheetPeriodRow,
     departingEmployees,
     bankTemplateRow,
-    glRes,
     bhxhRes,
   ] = await Promise.all([
     ctx.trx
@@ -358,7 +361,6 @@ export async function computePayrollCloseHub(
       .where(legalEntityScopeSql('legal_entity_id'))
       .limit(1)
       .executeTakeFirst(),
-    computeGlSafely(ctx, month, entity.id),
     computeBhxhSafely(ctx, month, entity.id),
   ]);
 
@@ -818,6 +820,26 @@ export async function computePayrollCloseHub(
         status: missingBankCount > 0 ? 'warning' : 'pending',
         blockingCount: 0,
         warningCount: missingBankCount,
+        targetRoute: '/hr/payroll',
+        targetSectionAnchor: '#hr-payroll-disbursement',
+      };
+    }
+    if (runState === 'paid' || runState === 'closed') {
+      if (paymentVoucherStatus === 'verified') {
+        return {
+          id: 'disbursement_bank',
+          status: 'done',
+          blockingCount: 0,
+          warningCount: 0,
+          targetRoute: '/hr/payroll',
+          targetSectionAnchor: '#hr-payroll-disbursement',
+        };
+      }
+      return {
+        id: 'disbursement_bank',
+        status: 'warning',
+        blockingCount: 0,
+        warningCount: 1,
         targetRoute: '/hr/payroll',
         targetSectionAnchor: '#hr-payroll-disbursement',
       };

@@ -34,6 +34,8 @@ import {
   SubjectVault,
   parseVaultKey,
   type Actor,
+  type SystemActor,
+  type UserActor,
 } from '@ludy/kernel-runtime';
 import { PAYROLL_POSTING_MAPS, money } from '@ludy/l10n-vn';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
@@ -101,14 +103,14 @@ suite('HR Stage 28C S28C-1 Unified Monthly Payroll Close Hub & Ly Audit (#9005)'
     new CredentialVault([root]).deriveKeys(SUBJECT_WRAP_INFO),
   );
 
-  const asUser = (userId: string): Actor => ({
+  const asUser = (userId: string): UserActor => ({
     type: 'user',
     userId,
     aal: 'aal1',
     sessionId: randomUUID(),
   });
 
-  const asMfa = (userId: string): Actor => ({
+  const asMfa = (userId: string): UserActor => ({
     type: 'user',
     userId,
     aal: 'aal2',
@@ -254,6 +256,7 @@ suite('HR Stage 28C S28C-1 Unified Monthly Payroll Close Hub & Ly Audit (#9005)'
     ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
 
     // Non-user actor refused 403 on AI orchestration
+    const systemActor: SystemActor = { type: 'system', component: 'worker' };
     await expect(
       runHrPayrollCloseAuditWithLy(
         hrPayrollCloseHubAi(null, new DraftBudget({ perUserPerMinute: 20 })),
@@ -265,7 +268,7 @@ suite('HR Stage 28C S28C-1 Unified Monthly Payroll Close Hub & Ly Audit (#9005)'
         },
         rt,
         o.orgId,
-        { type: 'system', task: 'worker' },
+        systemActor,
         { month: '2026-09', lang: 'vi', withAi: false },
       ),
     ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
@@ -401,14 +404,14 @@ suite('HR Stage 28C S28C-1 Unified Monthly Payroll Close Hub & Ly Audit (#9005)'
       asMfa(o.owner),
     );
 
-    // End empLeaver in 2026-09 and bootstrap pending offboarding tasks
+    // End empLeaver on 2026-09-30 (full month worked -> zero MoM variance anomaly) and bootstrap pending offboarding tasks
     await o.exec(o.owner, 'hr.payroll.employee.end', {
       employeeId: empLeaver.employeeId!,
-      endedOn: '2026-09-20',
+      endedOn: '2026-09-30',
     });
     await o.exec<HrOffboardingBootstrapResult>(o.admin, 'hr.offboarding.bootstrap', {
       employeeId: empLeaver.employeeId!,
-      endedOn: '2026-09-20',
+      endedOn: '2026-09-30',
     });
 
     // Open draft 2026-09 run + pending leave/OT/corrections + published unfrozen timesheet period
@@ -446,8 +449,8 @@ suite('HR Stage 28C S28C-1 Unified Monthly Payroll Close Hub & Ly Audit (#9005)'
       { month: '2026-09', notifyEmployees: false },
     );
 
-    // Verify openMany & open are NEVER called
-    const openManySpy = vi.spyOn(SubjectVault.prototype, 'openMany');
+    // Verify SubjectVault unwrap/open are NEVER called
+    const unwrapSpy = vi.spyOn(SubjectVault.prototype, 'unwrap');
     const openSpy = vi.spyOn(SubjectVault.prototype, 'open');
 
     const draftHub = await o.exec<HrPayrollCloseHubResult>(
@@ -455,7 +458,7 @@ suite('HR Stage 28C S28C-1 Unified Monthly Payroll Close Hub & Ly Audit (#9005)'
       'hr.payroll.close_hub.read',
       { month: '2026-09' },
     );
-    expect(openManySpy).not.toHaveBeenCalled();
+    expect(unwrapSpy).not.toHaveBeenCalled();
     expect(openSpy).not.toHaveBeenCalled();
     expect(draftHub.overallStatus).toBe('blocked');
     expect(draftHub.gates.runApproval.runState).toBe('draft');
@@ -485,7 +488,7 @@ suite('HR Stage 28C S28C-1 Unified Monthly Payroll Close Hub & Ly Audit (#9005)'
     const offChecklist = await o.query<HrOffboardingChecklistView>(
       o.admin,
       'hr.offboarding.checklist',
-      { employeeId: empLeaver.employeeId!, endedOn: '2026-09-20' },
+      { employeeId: empLeaver.employeeId!, endedOn: '2026-09-30' },
     );
     for (const task of offChecklist.tasks) {
       if (task.status === 'pending') {
@@ -541,7 +544,7 @@ suite('HR Stage 28C S28C-1 Unified Monthly Payroll Close Hub & Ly Audit (#9005)'
     );
     expect(money(approvedBlockedHub.gates.runApproval.totals.net).equals(expectedNet)).toBe(true);
 
-    // Verify Finance-unavailable graceful degradation when Finance is uninstalled
+    // Verify Finance-unavailable graceful degradation AND assert openMany is never invoked
     await adminDb.transaction().execute(async (trx) => {
       await sql`SELECT ludy_kernel.ctx_write(jsonb_build_object(
         'v', 1, 'org', ${o.orgId}::uuid, 'actor', 'user', 'user', ${o.owner}::uuid,
@@ -569,6 +572,12 @@ suite('HR Stage 28C S28C-1 Unified Monthly Payroll Close Hub & Ly Audit (#9005)'
           emit: async () => randomUUID(),
           activity: async () => undefined,
           permissionEntity: () => undefined,
+          open: async () => {
+            throw new Error('open MUST NOT be called in hr.payroll.close_hub.read');
+          },
+          openMany: async () => {
+            throw new Error('openMany MUST NOT be called in hr.payroll.close_hub.read');
+          },
         } as unknown as Parameters<typeof payrollCloseHubRead.handler>[0],
         { month: '2026-09' },
       );
@@ -618,11 +627,31 @@ suite('HR Stage 28C S28C-1 Unified Monthly Payroll Close Hub & Ly Audit (#9005)'
     });
     await approveProposal(o, payNet.proposalId);
 
+    const storedBhxhLines = (
+      await adminPool.query<{
+        employee_id: string;
+        bhxh_wage: string | null;
+        employee_insurance: string | null;
+        employer_insurance: string | null;
+      }>(
+        `SELECT employee_id,
+                breakdown->'insurance'->'funds'->0->>'wage' AS bhxh_wage,
+                employee_insurance::text AS employee_insurance,
+                employer_insurance::text AS employer_insurance
+           FROM ludy_hr.payroll_line
+          WHERE org_id = $1 AND run_id = $2 AND status = 'calculated' AND kind = 'pay'`,
+        [o.orgId, sepRun.runId],
+      )
+    ).rows;
+    const bhxhByEmp = new Map(storedBhxhLines.map((r) => [r.employee_id, r]));
+
     const csvRows = ['Họ và tên,Mức đóng,NLĐ đóng,Đơn vị đóng'];
     for (const line of activeLines) {
-      csvRows.push(
-        `${line.employeeName},${line.figures!.gross},${money(line.figures!.employeeInsurance).toFixed(0)},${money(line.figures!.employerInsurance).toFixed(0)}`,
-      );
+      const stored = bhxhByEmp.get(line.employeeId);
+      const wage = money(stored?.bhxh_wage ?? line.figures!.gross).toFixed(0);
+      const empIns = money(stored?.employee_insurance ?? line.figures!.employeeInsurance).toFixed(0);
+      const erIns = money(stored?.employer_insurance ?? line.figures!.employerInsurance).toFixed(0);
+      csvRows.push(`${line.employeeName},${wage},${empIns},${erIns}`);
     }
     const c12Saved = await o.exec<HrC12SaveResult>(o.admin, 'hr.declaration.c12.save', {
       periodMonth: '2026-09',
@@ -666,6 +695,7 @@ suite('HR Stage 28C S28C-1 Unified Monthly Payroll Close Hub & Ly Audit (#9005)'
     expect(readyHub.overallStatus).toBe('ready');
 
     // Verify `closed` run state on branch entity (`draft` -> `closed` directly in DB respects freeze trigger)
+    // and never regresses to `blocked` on `disbursement_bank` even if employee bank data is absent/erased
     const closedRun = await o.exec<HrRunWritten>(o.owner, 'hr.payroll.run.open', {
       month: '2026-09',
       legalEntityId: branch.id,
@@ -683,6 +713,7 @@ suite('HR Stage 28C S28C-1 Unified Monthly Payroll Close Hub & Ly Audit (#9005)'
     );
     expect(closedHub.overallStatus).toBe('closed');
     expect(closedHub.gates.runApproval.runState).toBe('closed');
+    expect(closedHub.steps.find((s) => s.id === 'disbursement_bank')?.status).not.toBe('blocked');
 
     // 6. Zero-PII metered Ly Pre-Disbursement Auditor orchestration
     const ports: HrPayrollCloseHubAiPorts = {
@@ -744,7 +775,7 @@ suite('HR Stage 28C S28C-1 Unified Monthly Payroll Close Hub & Ly Audit (#9005)'
       { month: '2026-09', lang: 'vi', withAi: true },
     );
     expect(liveAudit.ai).toBe('used');
-    expect(openManySpy).not.toHaveBeenCalled();
+    expect(unwrapSpy).not.toHaveBeenCalled();
     expect(openSpy).not.toHaveBeenCalled();
     expect(capturedPromptPayload).toContain('"month":"2026-09"');
     expect(capturedPromptPayload).not.toContain(defaultEntityId);

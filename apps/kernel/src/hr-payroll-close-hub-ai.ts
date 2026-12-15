@@ -78,7 +78,20 @@ function addForbiddenMoneyVariants(
 ): void {
   if (!raw) return;
   const trimmed = raw.trim().replace(/^-/, '');
-  const intPart = trimmed.split('.')[0] ?? '';
+  let clean = trimmed;
+  if (clean.includes('.') && clean.includes(',')) {
+    clean =
+      clean.lastIndexOf('.') > clean.lastIndexOf(',')
+        ? clean.replace(/,/g, '')
+        : clean.replace(/\./g, '').replace(',', '.');
+  } else if ((clean.match(/\./g) ?? []).length > 1) {
+    clean = clean.replace(/\./g, '');
+  } else if ((clean.match(/,/g) ?? []).length > 1) {
+    clean = clean.replace(/,/g, '');
+  } else {
+    clean = clean.replace(',', '.');
+  }
+  const intPart = clean.split('.')[0] ?? '';
   if (intPart.length < 4 || /^0+$/.test(intPart)) return;
   if (allowedCompactHaystack.includes(intPart)) return;
   set.add(intPart);
