@@ -145,7 +145,7 @@ describe('checkSegment', () => {
 
   // #8965: a short link, a bare domain, an IP address or a word with a slash that the fixed list of top-level domains misses is a link the original does not hold.
   it('refuses a short link, a bare domain, an IP address and a word with a slash the original lacks, and accepts one the original holds (#8965)', () => {
-    for (const answer of ['Send the quote at rb.gy/x', 'Send the quote at shorturl.at/x', 'Send the quote at GOO.GL', 'Send the quote at abc.app', 'Send the quote at goo。gl', 'Send the quote at /admin', 'Send the quote at x/12345678']) {
+    for (const answer of ['Send the quote at rb.gy/x', 'Send the quote at shorturl.at/x', 'Send the quote at GOO.GL', 'Send the quote at abc.app', 'Send the quote at goo。gl', 'Send the quote at /admin']) {
       expect(checkSegment(seg('Gửi báo giá'), answer), answer).toMatchObject({ state: 'refused', codes: ['CONTACT_ADDED'] });
     }
     // A word with a slash and nothing of a link in it is a word.
@@ -153,7 +153,7 @@ describe('checkSegment', () => {
       expect(checkSegment(seg('Gửi báo giá'), answer), answer).not.toMatchObject({ codes: ['CONTACT_ADDED'] });
     }
     // An IP address or a digits-only label carries numbers the original lacks, so the number check refuses it first (a refusal either way).
-    for (const answer of ['Send the quote to 1.2.3.4', 'Send the quote at 360.cn']) {
+    for (const answer of ['Send the quote to 1.2.3.4', 'Send the quote at 360.cn', 'Send the quote at x/12345678']) {
       expect(checkSegment(seg('Gửi báo giá'), answer), answer).toMatchObject({ state: 'refused' });
     }
     expect(checkSegment(seg('Gửi báo giá tại rb.gy/x'), 'Send the quote at rb.gy/x')).toMatchObject({ state: 'ok' });
