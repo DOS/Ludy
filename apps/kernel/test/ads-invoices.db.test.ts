@@ -6,7 +6,7 @@
 // - ads.invoices.list filters by fromMonth/toMonth and enforces org isolation.
 // - ads.account.delete_history cleans up ludy_ads.ad_invoice rows alongside ad_spend_day and ad_sync_run.
 // - ads.invoice.posting_source (#9129) returns the posting contract under org RLS and le_scope, with positive decimal-string
-//   amounts, refuses viewers, and answers a missing, foreign-org or out-of-scope invoice with the same ADS_INVOICE_NOT_FOUND.
+//   amounts (a zero total is ADS_INVOICE_AMOUNT_ZERO), refuses viewers, and answers a missing, foreign-org or out-of-scope invoice with the same ADS_INVOICE_NOT_FOUND.
 // Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run creates and drops its own database.
 import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -240,6 +240,7 @@ suite('ads platform invoices on PostgreSQL (#6735)', () => {
         invoices: [
           { externalInvoiceId: 'pst-inv-2026-10', month: '2026-10', issueDate: '2026-11-01', dueDate: '2026-11-30', amount: '1234.50', currency: 'USD', invoiceType: 'invoice', pdfUrl: null },
           { externalInvoiceId: 'pst-cm-2026-10', month: '2026-10', issueDate: null, dueDate: null, amount: '-150000', currency: 'VND', invoiceType: 'credit_memo', pdfUrl: null },
+          { externalInvoiceId: 'pst-zero-2026-10', month: '2026-10', issueDate: null, dueDate: null, amount: '0', currency: 'VND', invoiceType: 'invoice', pdfUrl: null },
         ],
       },
       { actor: SYSTEM, orgId: orgA, idempotencyKey: randomUUID() },
@@ -247,6 +248,7 @@ suite('ads platform invoices on PostgreSQL (#6735)', () => {
     const stored = await api.query<AdInvoiceView[]>('ads.invoices.list', { adAccountId: linked.adAccountId }, { actor: asUser(ownerA), orgId: orgA });
     const invoice = stored.find((i) => i.externalInvoiceId === 'pst-inv-2026-10') as AdInvoiceView;
     const memo = stored.find((i) => i.externalInvoiceId === 'pst-cm-2026-10') as AdInvoiceView;
+    const zero = stored.find((i) => i.externalInvoiceId === 'pst-zero-2026-10') as AdInvoiceView;
     const [account] = await admin<{ legal_entity_id: string; provider: string; name: string }>(
       'SELECT legal_entity_id::text, provider, name FROM ludy_ads.ad_account WHERE org_id = $1 AND id = $2',
       [orgA, linked.adAccountId],
@@ -272,6 +274,9 @@ suite('ads platform invoices on PostgreSQL (#6735)', () => {
     });
     // A credit memo is stored negative and read as a positive amount; its side is the invoiceType.
     expect(await source(memo.id, ownerA)).toMatchObject({ amount: '150000', currency: 'VND', invoiceType: 'credit_memo', issueDate: null });
+
+    // A zero-total invoice has nothing to post.
+    await expect(source(zero.id, ownerA)).rejects.toMatchObject({ code: 'ADS_INVOICE_AMOUNT_ZERO', status: 422 });
 
     // A missing invoice and another org's invoice get the same answer.
     await expect(source(randomUUID(), ownerA)).rejects.toMatchObject({ code: 'ADS_INVOICE_NOT_FOUND', status: 404 });

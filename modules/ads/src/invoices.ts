@@ -187,6 +187,10 @@ export const adsInvoicePostingSource = defineQuery({
       .where('i.id', '=', input.adInvoiceId)
       .executeTakeFirst();
     if (!row) throw new DomainError('ADS_INVOICE_NOT_FOUND', 404, 'Không tìm thấy hóa đơn quảng cáo này');
+    // A zero-total invoice has nothing to post (a voucher line needs one positive side), so it is refused here rather than
+    // handed to Accounting as a source.
+    const amount = new Decimal(row.amount);
+    if (amount.isZero()) throw new DomainError('ADS_INVOICE_AMOUNT_ZERO', 422, 'Hóa đơn quảng cáo này có số tiền bằng 0 nên không cần hạch toán');
 
     return {
       adInvoiceId: row.id,
@@ -198,7 +202,7 @@ export const adsInvoicePostingSource = defineQuery({
       month: row.month,
       issueDate: dayText(row.issue_date),
       // A credit memo is stored with a negative total; the side it posts on is invoiceType, so the amount is always positive.
-      amount: new Decimal(row.amount).abs().toFixed(),
+      amount: amount.abs().toFixed(),
       currency: row.currency,
       invoiceType: row.invoice_type as AdInvoiceType,
       expenseAccountCode: row.expense_account_code,
