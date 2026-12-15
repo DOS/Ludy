@@ -5,6 +5,8 @@ import {
   allowlistedFetch,
   ConnectorError,
   FacebookPageConnector,
+  FacebookPagePublisher,
+  fetchFacebookPageAvatarUrl,
   Graph,
   GraphError,
   META_BUC_MAX_RETRY_MINUTES,
@@ -238,6 +240,64 @@ describe('FacebookPageConnector', () => {
   it('refuses a malformed app id or Graph version', () => {
     expect(() => new FacebookPageConnector({ ...APP, appId: 'abc' })).toThrow();
     expect(() => new FacebookPageConnector({ ...APP, graphVersion: '24' })).toThrow();
+  });
+
+  it('extracts non-silhouette HTTPS Page avatars during OAuth exchange and publisher lookup (#9013)', async () => {
+    const pageAvatar = 'https://scontent.xx.fbcdn.net/v/t39.30808-1/page-111.jpg';
+    const { seen, fetchImpl } = graphFake({
+      ...happy,
+      '/v24.0/me/accounts': {
+        body: {
+          data: [
+            {
+              id: '111',
+              name: 'Quán Cà Phê A',
+              access_token: 'page-token-111',
+              tasks: ['CREATE_CONTENT'],
+              picture: { data: { url: pageAvatar, is_silhouette: false } },
+            },
+            {
+              id: '222',
+              name: 'Silhouette Page',
+              access_token: 'page-token-222',
+              tasks: ['CREATE_CONTENT'],
+              picture: { data: { url: 'https://scontent.xx.fbcdn.net/silhouette.png', is_silhouette: true } },
+            },
+            {
+              id: '444',
+              name: 'Http Page',
+              access_token: 'page-token-444',
+              tasks: ['CREATE_CONTENT'],
+              picture: { data: { url: 'http://scontent.xx.fbcdn.net/insecure.jpg', is_silhouette: false } },
+            },
+          ],
+        },
+      },
+      '/v24.0/111': {
+        body: { id: '111', picture: { data: { url: pageAvatar, is_silhouette: false } } },
+      },
+      '/v24.0/222': {
+        body: { id: '222', picture: { data: { url: 'https://scontent.xx.fbcdn.net/default.png', is_silhouette: true } } },
+      },
+    });
+
+    const accounts = await new FacebookPageConnector(APP, fetchImpl).exchange({
+      code: 'the-code',
+      redirectUri: REDIRECT,
+      codeVerifier: null,
+    });
+    expect(accounts.map((a) => ({ id: a.externalAccountId, avatarUrl: a.avatarUrl }))).toEqual([
+      { id: '111', avatarUrl: pageAvatar },
+      { id: '222', avatarUrl: undefined },
+      { id: '444', avatarUrl: undefined },
+    ]);
+    const accountsReq = seen.find((s) => s.url.pathname === '/v24.0/me/accounts');
+    expect(accountsReq?.url.searchParams.get('fields')).toContain('picture.width(160).height(160){url,is_silhouette}');
+
+    const publisher = new FacebookPagePublisher(APP, fetchImpl);
+    await expect(publisher.avatarUrl({ externalAccountId: '111', secret: JSON.stringify({ accessToken: 'page-token-111' }) })).resolves.toBe(pageAvatar);
+    await expect(publisher.avatarUrl({ externalAccountId: '222', secret: JSON.stringify({ accessToken: 'page-token-222' }) })).resolves.toBeNull();
+    await expect(fetchFacebookPageAvatarUrl(new Graph(APP.appSecret, 'v24.0', fetchImpl), '111', JSON.stringify({ accessToken: 'page-token-111' }))).resolves.toBe(pageAvatar);
   });
 });
 

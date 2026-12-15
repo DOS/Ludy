@@ -36,7 +36,7 @@ import { commentResult } from './comment.ts';
 import { graphTime, pagingCursor, platformLink, RECENT_PAGES_MAX, RECENT_POSTS_MAX, recentSince } from './recent.ts';
 import { videoCoverOf } from './cover.ts';
 import { postTypeOf } from './post-type.ts';
-import { Graph, GraphError, graphPublishResult, MetaLogin, type MetaAppConfig } from './meta.ts';
+import { Graph, GraphError, graphPublishResult, MetaLogin, safeHttpsMetaUrl, type MetaAppConfig } from './meta.ts';
 import { InstagramConversations, platformUserHash } from './meta-conversation.ts';
 import type { AuthorizeInput, ExchangeInput, Fetch, OAuthConnector } from './oauth.ts';
 
@@ -113,7 +113,7 @@ export class InstagramConnector implements OAuthConnector {
     const me = await this.login.graph.call<{ id?: unknown }>('GET', 'me', { token, params: { fields: 'id' } }).catch(() => ({ id: undefined }));
     const grantedByHash = typeof me.id === 'string' && NUMERIC_ID.test(me.id) ? platformUserHash(this.app.appSecret, me.id) : undefined;
     const accounts: ConnectedAccount[] = [];
-    for (const row of await this.login.pages(token, 'id,name,access_token,tasks,instagram_business_account{id,username,name}')) {
+    for (const row of await this.login.pages(token, 'id,name,access_token,tasks,instagram_business_account{id,username,name,profile_picture_url}')) {
       const ig = row.instagram_business_account;
       const tasks = Array.isArray(row.tasks) ? row.tasks : [];
       if (typeof row.id !== 'string' || !NUMERIC_ID.test(row.id) || typeof row.access_token !== 'string' || !row.access_token) continue;
@@ -122,6 +122,7 @@ export class InstagramConnector implements OAuthConnector {
         await this.subscribePage(row.id, row.access_token, scopes);
       }
       const handle = typeof ig.username === 'string' && ig.username ? `@${ig.username}` : typeof ig.name === 'string' && ig.name ? ig.name : `Instagram ${ig.id}`;
+      const avatarUrl = safeHttpsMetaUrl(ig.profile_picture_url);
       accounts.push({
         provider: 'instagram',
         externalAccountId: ig.id,
@@ -130,9 +131,31 @@ export class InstagramConnector implements OAuthConnector {
         expiresAt: null,
         secret: JSON.stringify({ accessToken: row.access_token, pageId: row.id } satisfies InstagramSecret),
         ...(grantedByHash ? { grantedByHash } : {}),
+        ...(avatarUrl ? { avatarUrl } : {}),
       });
     }
     return accounts;
+  }
+}
+
+/** Looks up a connected Instagram business account's current profile picture URL using its sealed Page token (#9013). */
+export async function fetchInstagramAvatarUrl(
+  graphOrApp: Graph | (Pick<MetaAppConfig, 'appSecret' | 'graphVersion'> & { fetchImpl?: Fetch }),
+  externalAccountId: string,
+  secret: string,
+): Promise<string | null> {
+  if (!NUMERIC_ID.test(externalAccountId)) return null;
+  const s = secretOf(secret);
+  if (!s) return null;
+  const graph = graphOrApp instanceof Graph ? graphOrApp : new Graph(graphOrApp.appSecret, graphOrApp.graphVersion, graphOrApp.fetchImpl);
+  try {
+    const res = await graph.call<{ profile_picture_url?: unknown }>('GET', externalAccountId, {
+      token: s.accessToken,
+      params: { fields: 'profile_picture_url' },
+    });
+    return safeHttpsMetaUrl(res.profile_picture_url) ?? null;
+  } catch {
+    return null;
   }
 }
 
@@ -232,6 +255,10 @@ export class InstagramPublisher implements Publisher {
     this.conversations = new InstagramConversations(this.graph);
     this.waitMs = timing.waitMs ?? WAIT_MS;
     this.pollMs = timing.pollMs ?? POLL_MS;
+  }
+
+  async avatarUrl(input: { externalAccountId: string; secret: string }): Promise<string | null> {
+    return fetchInstagramAvatarUrl(this.graph, input.externalAccountId, input.secret);
   }
 
   async publish(input: PublishInput): Promise<PublishResult> {

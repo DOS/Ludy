@@ -2,7 +2,7 @@
 // Nuelink 3-column empty-state grid, and per-channel settings in a right-side Sheet (#6957).
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
-import { useId, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { SOCIAL_QUEUE_SLOTS_MAX } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -14,9 +14,9 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { cn } from '@ludy/ui/lib/utils';
+import { ChannelAvatar } from '../components/channel-avatar.tsx';
 import {
   ConnectPlatformGrid,
-  PlatformBadge,
   SocialConnectDialog,
   needsFocusedStep,
   type ConnectPlatformId,
@@ -511,6 +511,30 @@ export function SocialChannelsPage() {
 
   const waiting = useQuery(orpc.social.channels.waiting.queryOptions({ input: {} }));
   const pausedOn = new Map((waiting.data ?? []).map((w) => [w.connectionId, w.paused]));
+  const avatarRows = useQuery(orpc.social.channels.avatars.queryOptions({ input: {} }));
+  const avatars = new Map((avatarRows.data ?? []).map((a) => [a.connectionId, a.avatarDataUrl]));
+  const hasAvatarChannels = (channels.data ?? []).some((c) => c.provider === 'facebook_page' || c.provider === 'instagram');
+  const [avatarSyncNotice, setAvatarSyncNotice] = useState<'queued' | 'none' | null>(null);
+  const avatarSyncTimer = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (avatarSyncTimer.current !== null) window.clearTimeout(avatarSyncTimer.current);
+    },
+    [],
+  );
+  const syncAvatars = useMutation({
+    mutationFn: () => client.social.channels.syncAvatars({}),
+    onSuccess: (res) => {
+      setAvatarSyncNotice(res.queued ? 'queued' : 'none');
+      if (res.queued) {
+        if (avatarSyncTimer.current !== null) window.clearTimeout(avatarSyncTimer.current);
+        avatarSyncTimer.current = window.setTimeout(() => {
+          avatarSyncTimer.current = null;
+          void queryClient.invalidateQueries({ queryKey: orpc.social.channels.avatars.key() });
+        }, 2500);
+      }
+    },
+  });
 
   const openConnectDialog = (platform: ConnectPlatformId | null, prefill?: ConnectPrefill) => {
     setConnectPlatform(platform);
@@ -671,8 +695,35 @@ export function SocialChannelsPage() {
                   </Button>
                 </Card>
               ) : (
-                <div className="grid grid-cols-1 gap-3 md:grid-cols-2" data-testid="connected-channels-list">
-                  {visibleChannels.map((c) => {
+                <>
+                  {isAdmin && hasAvatarChannels && (
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-h-5 text-xs text-muted-foreground" role="status" aria-live="polite">
+                        {avatarSyncNotice === 'queued'
+                          ? t('syncAvatarsQueued')
+                          : avatarSyncNotice === 'none'
+                            ? t('syncAvatarsNone')
+                            : null}
+                      </div>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="max-md:min-h-11"
+                        disabled={syncAvatars.isPending}
+                        onClick={() => {
+                          setAvatarSyncNotice(null);
+                          syncAvatars.mutate();
+                        }}
+                        data-testid="sync-channel-avatars-button"
+                      >
+                        {syncAvatars.isPending ? t('syncAvatarsPending') : t('syncAvatars')}
+                      </Button>
+                    </div>
+                  )}
+                  {syncAvatars.error && <ErrorText>{errorMessage(syncAvatars.error)}</ErrorText>}
+                  <div className="grid grid-cols-1 gap-3 md:grid-cols-2" data-testid="connected-channels-list">
+                    {visibleChannels.map((c) => {
                 const needsReconnect =
                   c.status !== 'active' || (c.expiresAt !== null && NO_RENEWAL.includes(c.provider) && Date.parse(c.expiresAt) - Date.now() < WARN_BEFORE_MS);
                 const fbHasComments =
@@ -694,7 +745,7 @@ export function SocialChannelsPage() {
                       <div className="flex items-start justify-between gap-2">
                         <div className="flex min-w-0 items-center gap-3">
                           {isSelecting && <ChannelBulkCheckbox connectionId={c.id} displayName={c.displayName} checked={selectedIds.has(c.id)} onToggle={toggleSelectedChannel} />}
-                          <PlatformBadge provider={c.provider} size="sm" />
+                          <ChannelAvatar name={c.displayName} provider={c.provider} avatarDataUrl={avatars.get(c.id)} size="md" />
                           <div className="min-w-0">
                             <p className="truncate text-sm font-medium text-foreground">{c.displayName}</p>
                             <p className="truncate text-xs text-subtle-foreground">
@@ -771,8 +822,9 @@ export function SocialChannelsPage() {
                     )}
                   </Card>
                 );
-              })}
-                </div>
+                    })}
+                  </div>
+                </>
               )}
             </div>
           )}
@@ -861,7 +913,7 @@ export function SocialChannelsPage() {
             <>
               <SheetHeader>
                 <div className="flex items-center gap-3">
-                  <PlatformBadge provider={settingsChannel.provider} size="sm" />
+                  <ChannelAvatar name={settingsChannel.displayName} provider={settingsChannel.provider} avatarDataUrl={avatars.get(settingsChannel.id)} size="md" />
                   <div className="min-w-0">
                     <SheetTitle className="truncate">{settingsChannel.displayName}</SheetTitle>
                     <SheetDescription>{t('channelSettingsDesc')}</SheetDescription>
