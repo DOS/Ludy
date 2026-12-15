@@ -41,6 +41,7 @@ import {
 import { FieldOptionsAndAttachmentEditor } from '../components/sign/field-options-editor.tsx';
 import { FieldLogicEditor } from '../components/sign/field-logic-editor.tsx';
 import { FieldOverlayLayer, PricingTableConfigEditor } from '../components/sign/field-placer.tsx';
+import { SignTemplateStudioAdapter } from '../components/sign/sign-template-studio-adapter.tsx';
 import type {
   SignFieldCondition,
   SignFieldFormula,
@@ -80,6 +81,7 @@ import {
   type SignApprovalMode,
   type SignDocxConvertCompletedResult,
   type SignDocxToPdfWarning,
+  type SignProposedField,
   type SignSharedSummary,
   type SignSignerRecord,
   type SignStarterTemplateKind,
@@ -98,13 +100,13 @@ import {
   autoFieldKeyFromLabel,
   clampFieldBox,
   createDefaultPricingTableConfig,
-  createPlacedFieldBox,
   isChoiceFieldType,
   isPricingTableFieldType,
   normalizeChoiceOptions,
   nudgeFieldBox,
   planDetectedTagsForTemplateRoles,
   planInitialAllPrecedingPages,
+  planInitialsForAllSigners,
   SIGN_ATTACHMENT_CHECKLIST_PACKS,
   planAttachmentChecklistPack,
   type SignAttachmentChecklistPackKey,
@@ -112,11 +114,30 @@ import {
   signerChipStyle,
   type DraftFieldPlacement,
   type InitialAllPosition,
+  type InitialPageScope,
+  type NormalizedBox,
   type SignDeliveryMode,
   type SignFieldType,
   type SignRoutingMode,
   type SignSignerRole,
 } from '../lib/sign-fields.ts';
+import {
+  canRedoFieldHistory,
+  canUndoFieldHistory,
+  commitDraggedFieldHistory,
+  createFieldHistory,
+  hasStudioQueryParam,
+  pushFieldHistory,
+  redoFieldHistory,
+  undoFieldHistory,
+  type FieldHistoryState,
+} from '../lib/sign-prepare-studio.ts';
+import {
+  buildTemplateFieldDraft,
+  buildTemplateFieldsFromVySuggestions,
+  canOpenTemplateStudio,
+  clearTemplateDocInitials,
+} from '../lib/sign-template-studio.ts';
 import { buildDirectSigningUrl, buildPublicHubUrl, buildSigningUrl, copyTextToClipboard } from '../lib/sign-hash.ts';
 import { evaluateBulkTemplateEligibility } from '../lib/sign-bulk-csv.ts';
 import { shouldDropDeepLinkedTemplate, signTemplatesSearchAfterDrop } from '../lib/sign-templates-search.ts';
@@ -1534,12 +1555,14 @@ export function InstantiateTemplateForm({
 export function SignTemplatesPage() {
   const t = useTranslations('sign.templates');
   const tSign = useTranslations('sign');
+  const tTplStudio = useTranslations('sign.templateStudio');
   const common = useTranslations('common');
   const locale = useLocale();
   const navigate = useNavigate();
   const { slug } = useParams({ strict: false }) as { slug?: string };
   // `?template=<uuid>` (validated by parseSignTemplatesSearch) opens that template, for example a just-saved one.
-  const search = useSearch({ strict: false }) as { template?: string };
+  // `?studio=1` opens the full-screen 3-pane Template Prepare Studio for writers.
+  const search = useSearch({ strict: false }) as { template?: string; studio?: '1' };
   const deepLinkTemplateId = search.template ?? null;
   const appliedDeepLinkRef = useRef<string | null>(null);
 
@@ -1586,8 +1609,16 @@ export function SignTemplatesPage() {
   const [metaSubject, setMetaSubject] = useState('');
   const [metaMessage, setMetaMessage] = useState('');
   const [rolesDraft, setRolesDraft] = useState<EditableTemplateRole[]>([]);
-  const [fieldsDraft, setFieldsDraft] = useState<DraftFieldPlacement[]>([]);
+  const [fieldHistory, setFieldHistory] = useState<FieldHistoryState>(() => createFieldHistory([]));
+  const fieldsDraft = fieldHistory.present;
+  const canUndoFields = canUndoFieldHistory(fieldHistory);
+  const canRedoFields = canRedoFieldHistory(fieldHistory);
   const [initialAllPosition, setInitialAllPosition] = useState<InitialAllPosition>('bottom-right');
+  const [initialAllScope, setInitialAllScope] = useState<InitialPageScope>('preceding');
+  const [snappingEnabled, setSnappingEnabled] = useState(true);
+  const [studioOpen, setStudioOpen] = useState(false);
+  const studioTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const autoOpenedStudioForRef = useRef<string | null>(null);
   const [selectedFieldId, setSelectedFieldId] = useState<string | null>(null);
   const [activeDocIndex, setActiveDocIndex] = useState(1);
   const [activeRoleId, setActiveRoleId] = useState<string>('');
@@ -1655,7 +1686,41 @@ export function SignTemplatesPage() {
     updater: DraftFieldPlacement[] | ((prev: DraftFieldPlacement[]) => DraftFieldPlacement[]),
   ) => {
     draftTracker.markFieldsEdited();
-    setFieldsDraft(updater);
+    setFieldHistory((prev) => {
+      const next = typeof updater === 'function' ? updater(prev.present) : updater;
+      return pushFieldHistory(prev, next);
+    });
+  };
+
+  const updateFieldsDraftLive = (
+    updater: DraftFieldPlacement[] | ((prev: DraftFieldPlacement[]) => DraftFieldPlacement[]),
+  ) => {
+    draftTracker.markFieldsEdited();
+    setFieldHistory((prev) => ({
+      ...prev,
+      present: typeof updater === 'function' ? updater(prev.present) : updater,
+    }));
+  };
+
+  const handleCommitFieldBox = (fieldId: string, originBox: NormalizedBox, finalBox: NormalizedBox) => {
+    draftTracker.markFieldsEdited();
+    setFieldHistory((prev) => {
+      const before = prev.present.map((f) => (f.localId === fieldId ? { ...f, ...clampFieldBox(originBox) } : f));
+      const after = prev.present.map((f) => (f.localId === fieldId ? { ...f, ...clampFieldBox(finalBox) } : f));
+      return commitDraggedFieldHistory(prev, before, after);
+    });
+  };
+
+  const handleUndoFields = () => {
+    if (!canUndoFields) return;
+    draftTracker.markFieldsEdited();
+    setFieldHistory((prev) => undoFieldHistory(prev));
+  };
+
+  const handleRedoFields = () => {
+    if (!canRedoFields) return;
+    draftTracker.markFieldsEdited();
+    setFieldHistory((prev) => redoFieldHistory(prev));
   };
 
   useEffect(() => {
@@ -1663,8 +1728,13 @@ export function SignTemplatesPage() {
     previousSlugRef.current = slug;
     createPickTokenRef.current += 1;
     pendingCreatedIdRef.current = null;
+    autoOpenedStudioForRef.current = null;
     draftTracker.clearLoaded();
     setSelectedId(null);
+    setStudioOpen(false);
+    setFieldHistory(createFieldHistory([]));
+    setSelectedFieldId(null);
+    setSnappingEnabled(true);
     setFreshDirectUrl(null);
     setVySuggestedFields(null);
     setQuickDirectFormPending(false);
@@ -1905,8 +1975,10 @@ export function SignTemplatesPage() {
       setMetaSubject(detail.template.subject ?? '');
       setMetaMessage(detail.template.message ?? '');
       setRolesDraft(toEditableRoles(detail.roles));
-      setFieldsDraft(toDraftFields(detail.fields));
+      setFieldHistory(createFieldHistory(toDraftFields(detail.fields)));
       setSelectedFieldId(null);
+      setStudioOpen(false);
+      setVySuggestedFields(null);
       setActiveDocIndex(1);
       setPageNumber(1);
       setDetectedPages(null);
@@ -1925,7 +1997,7 @@ export function SignTemplatesPage() {
     }
     if (sync.syncFields) {
       const nextFields = toDraftFields(detail.fields);
-      setFieldsDraft(nextFields);
+      setFieldHistory(createFieldHistory(nextFields));
       setSelectedFieldId((prev) => (prev && nextFields.some((f) => f.localId === prev) ? prev : null));
     }
     if (bundleDocuments.length > 0 && activeDocIndex > bundleDocuments.length) {
@@ -2095,11 +2167,11 @@ export function SignTemplatesPage() {
         }
         const nonCcRoles = res.roles.filter((r) => r.signerRole !== 'cc');
         const nonCcIds = new Set(nonCcRoles.map((r) => r.id));
-        setFieldsDraft((prev) => {
-          const filtered = prev.filter((f) => nonCcIds.has(f.signerId));
-          if (filtered.length !== prev.length) {
+        setFieldHistory((prev) => {
+          const filtered = prev.present.filter((f) => nonCcIds.has(f.signerId));
+          if (filtered.length !== prev.present.length) {
             draftTracker.markFieldsEdited(res.templateId);
-            return filtered;
+            return pushFieldHistory(prev, filtered);
           }
           return prev;
         });
@@ -2161,7 +2233,7 @@ export function SignTemplatesPage() {
       const fresh = queryClient.getQueryData<SignTemplateDetail>(['sign', 'templates', 'detail', res.templateId]);
       if (fresh && draftTracker.acceptSavedFields(res.templateId, vars.fieldsRev, fresh.template.version)) {
         const nextFields = toDraftFields(fresh.fields);
-        setFieldsDraft(nextFields);
+        setFieldHistory(createFieldHistory(nextFields));
         setSelectedFieldId((prev) => (prev && nextFields.some((f) => f.localId === prev) ? prev : null));
       }
       toast(t('savedFieldsToast'));
@@ -2341,7 +2413,7 @@ export function SignTemplatesPage() {
         }
         if (draftTracker.acceptSavedFields(templateId, fieldsRev, fresh.template.version)) {
           const nextFields = toDraftFields(fresh.fields);
-          setFieldsDraft(nextFields);
+          setFieldHistory(createFieldHistory(nextFields));
           setSelectedFieldId((prev) => (prev && nextFields.some((f) => f.localId === prev) ? prev : null));
         }
       }
@@ -2425,7 +2497,7 @@ export function SignTemplatesPage() {
         }
         if (fieldsUpdated && draftTracker.acceptSavedFields(templateId, fieldsRev, fresh.template.version)) {
           const nextFields = toDraftFields(fresh.fields);
-          setFieldsDraft(nextFields);
+          setFieldHistory(createFieldHistory(nextFields));
           setSelectedFieldId((prev) => (prev && nextFields.some((f) => f.localId === prev) ? prev : null));
         }
       }
@@ -2655,9 +2727,37 @@ export function SignTemplatesPage() {
     [fieldsForActiveDoc, selectedFieldId],
   );
   const editable = detail ? detail.template.status !== 'archived' : false;
+  const canOpenStudio = Boolean(
+    detail &&
+      canOpenTemplateStudio({
+        status: detail.template.status,
+        role: roleHere,
+        canWriteSign,
+      }),
+  );
   const fieldsSaving = fieldsMutation.isPending;
   const fieldsEditable = editable && !fieldsSaving;
+  const fieldsDirty = Boolean(detail && draftTracker.hasDirtyFields(detail.template.id));
   const effectivePageCount = activeDoc?.pageCount ?? detectedPages ?? 1;
+
+  // Close Studio immediately if the template becomes non-editable or role is viewer.
+  useEffect(() => {
+    if (!canOpenStudio && studioOpen) {
+      setStudioOpen(false);
+    }
+  }, [canOpenStudio, studioOpen]);
+
+  // Honor `?studio=1` deep link once per [slug, templateId] for writers only (viewers never open Studio).
+  useEffect(() => {
+    const wantsStudio =
+      search.studio === '1' ||
+      (typeof window !== 'undefined' && hasStudioQueryParam(window.location.search));
+    if (!wantsStudio || !detail || !canOpenStudio) return;
+    const key = `${slug ?? ''}:${detail.template.id}`;
+    if (autoOpenedStudioForRef.current === key) return;
+    autoOpenedStudioForRef.current = key;
+    setStudioOpen(true);
+  }, [search.studio, detail, canOpenStudio, slug]);
   const autoSendAllowed = detail ? canAutoSendTemplate(detail) : false;
   const detectedTags = activeDoc?.detectedTags ?? detail?.template.detectedTags ?? [];
   const tplTagPlan = useMemo(() => {
@@ -2766,38 +2866,34 @@ export function SignTemplatesPage() {
     toast(tSign('tags.appliedToast', { count: String(placed.length) }));
   };
 
-  const handleAddField = (fieldType: SignFieldType) => {
+  const handleAddField = (
+    fieldType: SignFieldType,
+    coords?: { pageNumber: number; xCenterNorm: number; yCenterNorm: number },
+    labelOverride?: string,
+  ) => {
     if (!fieldsEditable || !activeRoleId) return;
     const curDocIndex = activeDoc?.docIndex ?? 1;
-    const samePageCount = fieldsForActiveDoc.filter((f) => f.pageNumber === pageNumber).length;
-    const box = createPlacedFieldBox({ fieldType, existingOnPageCount: samePageCount });
-    const label = fieldType === 'attachment' ? tSign('fields.attachmentPresets.idCard') : null;
     const localId = `tpl-field-${crypto.randomUUID()}`;
     updateFieldsDraft((prev) => {
-      const existingKeys = new Set(prev.map((f) => f.fieldKey).filter((k): k is string => Boolean(k)));
-      const fieldKey = autoFieldKeyFromLabel(label, fieldType, existingKeys);
-      const next: DraftFieldPlacement = {
+      const existingOnDoc = prev.filter((f) => (f.docIndex ?? 1) === curDocIndex);
+      const next = buildTemplateFieldDraft({
         localId,
         docIndex: curDocIndex,
-        signerId: activeRoleId,
+        roleId: activeRoleId,
         fieldType,
         pageNumber,
-        ...box,
-        label,
-        required: fieldType === 'formula' ? false : true,
-        proposedByAi: false,
-        fontSizePt: null,
-        options: isChoiceFieldType(fieldType)
-          ? defaultTplChoiceOptions()
-          : isPricingTableFieldType(fieldType)
-            ? createDefaultPricingTableConfig()
-            : null,
-        fieldKey,
-        condition: null,
-        formula: fieldType === 'formula' ? { expression: '0', decimals: 0, currency: 'VND' } : null,
-      };
+        existingOnDoc,
+        existingAll: prev,
+        coords,
+        labelOverride,
+        defaultAttachmentLabel: tSign('fields.attachmentPresets.idCard'),
+        defaultChoiceOptions: defaultTplChoiceOptions(),
+      });
       return [...prev, next];
     });
+    if (coords?.pageNumber && coords.pageNumber !== pageNumber) {
+      setPageNumber(coords.pageNumber);
+    }
     setSelectedFieldId(localId);
   };
 
@@ -2850,6 +2946,7 @@ export function SignTemplatesPage() {
       pageCount: effectivePageCount,
       existingFields: fieldsForActiveDoc,
       position: initialAllPosition,
+      scope: initialAllScope,
     });
     if (plan.added.length === 0) {
       toast(tSign('fields.initialAllAlreadyPlacedToast'));
@@ -2874,6 +2971,117 @@ export function SignTemplatesPage() {
     setSelectedFieldId(placed[0]!.localId);
     setPageNumber(placed[0]!.pageNumber);
     toast(tSign('fields.initialAllAddedToast', { count: String(placed.length) }));
+  };
+
+  const handleInitialAllSigners = () => {
+    if (!fieldsEditable || !detail || effectivePageCount < 2) return;
+    const curDocIndex = activeDoc?.docIndex ?? 1;
+    const plan = planInitialsForAllSigners({
+      signers: detail.roles,
+      pageCount: effectivePageCount,
+      existingFields: fieldsForActiveDoc,
+      position: initialAllPosition,
+      scope: initialAllScope,
+    });
+    if (plan.added.length === 0) {
+      toast(tSign('fields.initialAllAlreadyPlacedToast'));
+      return;
+    }
+    const placed: DraftFieldPlacement[] = plan.added.map((item) => ({
+      localId: `tpl-field-${crypto.randomUUID()}`,
+      docIndex: curDocIndex,
+      signerId: item.signerId,
+      fieldType: 'initials',
+      pageNumber: item.pageNumber,
+      xNorm: item.xNorm,
+      yNorm: item.yNorm,
+      wNorm: item.wNorm,
+      hNorm: item.hNorm,
+      label: item.label,
+      required: item.required,
+      proposedByAi: false,
+      fontSizePt: null,
+    }));
+    updateFieldsDraft((prev) => [...prev, ...placed]);
+    setSelectedFieldId(placed[0]!.localId);
+    setPageNumber(placed[0]!.pageNumber);
+    toast(tSign('fields.initialAllAddedToast', { count: String(placed.length) }));
+  };
+
+  const handleClearPlacedInitials = () => {
+    if (!fieldsEditable) return;
+    const curDocIndex = activeDoc?.docIndex ?? 1;
+    const result = clearTemplateDocInitials(fieldsDraft, curDocIndex);
+    if (result.removedCount === 0) return;
+    updateFieldsDraft(result.remaining);
+    setSelectedFieldId((prev) => (prev && result.remaining.some((f) => f.localId === prev) ? prev : null));
+  };
+
+  const handleApplyVySuggestionsInStudio = () => {
+    if (!detail || !vySuggestedFields || vySuggestedFields.templateId !== detail.template.id) return;
+    const targetRoleId = activeRoleId || nonCcSavedRoles[0]?.id || null;
+    if (!targetRoleId) {
+      void handleApplyVySuggestedFields(detail);
+      return;
+    }
+    const curDocIndex = activeDoc?.docIndex ?? 1;
+    const placed = buildTemplateFieldsFromVySuggestions({
+      suggested: vySuggestedFields.fields,
+      roleId: targetRoleId,
+      docIndex: curDocIndex,
+      pageCount: effectivePageCount,
+      existingAll: fieldsDraft,
+      defaultChoiceOptions: defaultTplChoiceOptions(),
+      nextLocalId: () => `tpl-vy-${crypto.randomUUID()}`,
+    });
+    if (placed.length === 0) return;
+    updateFieldsDraft((prev) => [...prev, ...placed]);
+    setSelectedFieldId(placed[0]!.localId);
+    setPageNumber(placed[0]!.pageNumber);
+    setVySuggestedFields(null);
+    toast(t('vySuggestFieldsApplied', { count: String(placed.length) }));
+  };
+
+  const handleApplySingleVyProposal = (proposal: SignProposedField, adjustedBox?: NormalizedBox) => {
+    if (!fieldsEditable) return;
+    const targetRoleId = activeRoleId || proposal.signerId || nonCcSavedRoles[0]?.id;
+    if (!targetRoleId) return;
+    const curDocIndex = activeDoc?.docIndex ?? 1;
+    const clamped = clampFieldBox(
+      adjustedBox ?? {
+        xNorm: proposal.xNorm,
+        yNorm: proposal.yNorm,
+        wNorm: proposal.wNorm,
+        hNorm: proposal.hNorm,
+      },
+    );
+    const localId = `tpl-vy-${crypto.randomUUID()}`;
+    updateFieldsDraft((prev) => {
+      const existingKeys = new Set(prev.map((f) => f.fieldKey).filter((k): k is string => Boolean(k)));
+      const fieldKey = autoFieldKeyFromLabel(proposal.label, proposal.fieldType, existingKeys);
+      const next: DraftFieldPlacement = {
+        localId,
+        docIndex: curDocIndex,
+        signerId: targetRoleId,
+        fieldType: proposal.fieldType,
+        pageNumber: proposal.pageNumber,
+        ...clamped,
+        label: proposal.label,
+        required: proposal.fieldType === 'formula' ? false : proposal.required,
+        proposedByAi: true,
+        fontSizePt: null,
+        options: isChoiceFieldType(proposal.fieldType)
+          ? defaultTplChoiceOptions()
+          : isPricingTableFieldType(proposal.fieldType)
+            ? createDefaultPricingTableConfig()
+            : null,
+        fieldKey,
+        condition: null,
+        formula: proposal.fieldType === 'formula' ? { expression: '0', decimals: 0, currency: 'VND' } : null,
+      };
+      return [...prev, next];
+    });
+    setSelectedFieldId(localId);
   };
 
   const handleSelectBundleDoc = (docIndex: number, targetPage = 1) => {
@@ -3281,9 +3489,21 @@ export function SignTemplatesPage() {
                       </div>
 
                       <div className="flex flex-wrap gap-2">
+                        {canOpenStudio ? (
+                          <Button
+                            ref={studioTriggerRef}
+                            type="button"
+                            className="min-h-11"
+                            onClick={() => setStudioOpen(true)}
+                            data-testid="sign-tpl-open-studio-btn"
+                          >
+                            {tTplStudio('openButton')}
+                          </Button>
+                        ) : null}
                         {detail.template.status !== 'archived' ? (
                           <Button
                             type="button"
+                            variant={canOpenStudio ? 'outline' : 'default'}
                             className="min-h-11"
                             onClick={openInstantiateDialog}
                             data-testid="sign-tpl-instantiate-btn"
@@ -3694,6 +3914,18 @@ export function SignTemplatesPage() {
                     <CardTitle className="text-base">{t('fieldsSectionTitle', { count: String(fieldsDraft.length) })}</CardTitle>
                     {editable ? (
                       <div className="flex flex-wrap items-center gap-2">
+                        {canOpenStudio ? (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="min-h-11"
+                            onClick={() => setStudioOpen(true)}
+                            data-testid="sign-tpl-fields-open-studio-btn"
+                          >
+                            {tTplStudio('openButton')}
+                          </Button>
+                        ) : null}
                         {canWriteSign ? (
                           <AiActionButton
                             aiModule="sign"
@@ -4083,37 +4315,41 @@ export function SignTemplatesPage() {
                       </div>
                     ) : null}
 
-                    <PdfCanvasViewer
-                      pdfBytes={pdfQuery.data ?? null}
-                      pageNumber={pageNumber}
-                      pageCount={effectivePageCount}
-                      scale={scale}
-                      onPageChange={setPageNumber}
-                      onScaleChange={setScale}
-                      onPageCountDetected={setDetectedPages}
-                      renderOverlay={(page) => (
-                        <FieldOverlayLayer
-                          pageNumber={page}
-                          fields={fieldsForActiveDoc}
-                          proposals={[]}
-                          signers={overlaySigners}
-                          selectedFieldId={selectedFieldId}
-                          editable={fieldsEditable}
-                          onSelectField={setSelectedFieldId}
-                          onUpdateFieldBox={(fieldId, box) =>
-                            updateFieldsDraft((prev) =>
-                              prev.map((f) => (f.localId === fieldId ? { ...f, ...clampFieldBox(box) } : f)),
-                            )
-                          }
-                          onDeleteField={(fieldId) => {
-                            updateFieldsDraft((prev) => prev.filter((f) => f.localId !== fieldId));
-                            if (selectedFieldId === fieldId) setSelectedFieldId(null);
-                          }}
-                          onApplyProposal={() => {}}
-                          onDismissProposal={() => {}}
-                        />
-                      )}
-                    />
+                    {!studioOpen ? (
+                      <PdfCanvasViewer
+                        pdfBytes={pdfQuery.data ?? null}
+                        pageNumber={pageNumber}
+                        pageCount={effectivePageCount}
+                        scale={scale}
+                        onPageChange={setPageNumber}
+                        onScaleChange={setScale}
+                        onPageCountDetected={setDetectedPages}
+                        renderOverlay={(page) => (
+                          <FieldOverlayLayer
+                            pageNumber={page}
+                            fields={fieldsForActiveDoc}
+                            proposals={[]}
+                            signers={overlaySigners}
+                            selectedFieldId={selectedFieldId}
+                            editable={fieldsEditable}
+                            snappingEnabled={snappingEnabled}
+                            onSelectField={setSelectedFieldId}
+                            onUpdateFieldBox={(fieldId, box) =>
+                              updateFieldsDraftLive((prev) =>
+                                prev.map((f) => (f.localId === fieldId ? { ...f, ...clampFieldBox(box) } : f)),
+                              )
+                            }
+                            onCommitFieldBox={handleCommitFieldBox}
+                            onDeleteField={(fieldId) => {
+                              updateFieldsDraft((prev) => prev.filter((f) => f.localId !== fieldId));
+                              if (selectedFieldId === fieldId) setSelectedFieldId(null);
+                            }}
+                            onApplyProposal={() => {}}
+                            onDismissProposal={() => {}}
+                          />
+                        )}
+                      />
+                    ) : null}
 
                     {selectedField && editable ? (
                       <div className="flex flex-wrap items-center gap-1.5 text-xs">
@@ -4398,6 +4634,123 @@ export function SignTemplatesPage() {
           }
         }}
       />
+
+      {detail && canOpenStudio ? (
+        <SignTemplateStudioAdapter
+          open={studioOpen}
+          onClose={() => setStudioOpen(false)}
+          triggerRef={studioTriggerRef}
+          nestedDialogOpen={dryRunOpen || instOpen || archiveOpen || duplicateTarget !== null}
+          orgKey={slug ?? 'default'}
+          templateId={detail.template.id}
+          templateTitle={metaTitle.trim() || detail.template.title}
+          templateStatus={detail.template.status}
+          inspectStatus={detail.template.inspectStatus}
+          routingMode={metaRouting}
+          pdfBytes={pdfQuery.data ?? null}
+          pageNumber={pageNumber}
+          pageCount={effectivePageCount}
+          scale={scale}
+          onPageChange={setPageNumber}
+          onScaleChange={setScale}
+          onPageCountDetected={setDetectedPages}
+          documents={bundleDocuments}
+          activeDocIndex={activeDoc?.docIndex ?? 1}
+          onSelectDocument={(docIndex) => handleSelectBundleDoc(docIndex, 1)}
+          roles={detail.roles}
+          activeRoleId={activeRoleId || null}
+          onSelectRole={setActiveRoleId}
+          savingRoles={rolesMutation.isPending}
+          onSaveQuickRoles={(nextRoles) =>
+            rolesMutation.mutate({
+              templateId: detail.template.id,
+              rolesRev: draftTracker.getRolesRevision(detail.template.id),
+              ...(metaRouting !== detail.template.routingMode ? { routingMode: metaRouting } : {}),
+              roles: nextRoles,
+            })
+          }
+          fields={fieldsDraft}
+          fieldsOnDoc={fieldsForActiveDoc}
+          selectedFieldId={selectedFieldId}
+          onSelectField={setSelectedFieldId}
+          onAddField={handleAddField}
+          onUpdateFieldBox={(fieldId, box) =>
+            updateFieldsDraftLive((prev) =>
+              prev.map((f) => (f.localId === fieldId ? { ...f, ...clampFieldBox(box) } : f)),
+            )
+          }
+          onCommitFieldBox={handleCommitFieldBox}
+          onDeleteField={(fieldId) => {
+            updateFieldsDraft((prev) => prev.filter((f) => f.localId !== fieldId));
+            if (selectedFieldId === fieldId) setSelectedFieldId(null);
+          }}
+          onPatchSelectedField={(fieldId, patch) =>
+            updateFieldsDraft((prev) =>
+              prev.map((f) => (f.localId === fieldId ? { ...f, ...patch } : f)),
+            )
+          }
+          onAddAttachmentPack={handleAddAttachmentPack}
+          initialAllPosition={initialAllPosition}
+          onChangeInitialAllPosition={setInitialAllPosition}
+          initialAllScope={initialAllScope}
+          onChangeInitialAllScope={setInitialAllScope}
+          onInitialAllPrecedingPages={handleInitialAllPrecedingPages}
+          onInitialAllSigners={handleInitialAllSigners}
+          onClearPlacedInitials={handleClearPlacedInitials}
+          canUndo={canUndoFields}
+          canRedo={canRedoFields}
+          onUndo={handleUndoFields}
+          onRedo={handleRedoFields}
+          snappingEnabled={snappingEnabled}
+          onToggleSnapping={() => setSnappingEnabled((prev) => !prev)}
+          onOpenPreview={() => setDryRunOpen(true)}
+          canPreview={
+            rolesDraft.length > 0 ||
+            detail.roles.length > 0 ||
+            fieldsDraft.length > 0 ||
+            detail.fields.length > 0
+          }
+          fieldsDirty={fieldsDirty}
+          savingFields={fieldsSaving}
+          onSaveFields={() => {
+            if (nonCcSavedRoles.length === 0) return;
+            fieldsMutation.mutate({
+              templateId: detail.template.id,
+              fieldsRev: draftTracker.getFieldsRevision(detail.template.id),
+              fields: toTemplateFieldsSetPayload(fieldsDraft),
+            });
+          }}
+          onPrimaryAction={() => {
+            if (detail.template.status === 'draft') {
+              updateMutation.mutate({ templateId: detail.template.id, status: 'active' });
+            } else {
+              openInstantiateDialog();
+            }
+          }}
+          canPrimaryAction={
+            detail.template.status === 'draft'
+              ? detail.template.inspectStatus === 'passed' && !updateMutation.isPending
+              : detail.template.status === 'active'
+          }
+          primaryActionLoading={
+            updateMutation.isPending && updateMutation.variables?.status === 'active'
+          }
+          onVySuggestFields={() =>
+            vySuggestFieldsMutation.mutate({
+              templateId: detail.template.id,
+              language: locale === 'en' ? 'en' : 'vi',
+              // A template title often names a past counterparty;
+              // Vy gets a neutral title instead (#8426, #8486).
+              omitTitle: true,
+            })
+          }
+          vySuggestingFields={vySuggestFieldsMutation.isPending}
+          vySuggestions={vySuggestedFields}
+          onApplyAllVySuggestions={handleApplyVySuggestionsInStudio}
+          onApplySingleVyProposal={handleApplySingleVyProposal}
+          onDismissVySuggestions={() => setVySuggestedFields(null)}
+        />
+      ) : null}
 
       {detail ? (
         <SignSignerDryRunDialog

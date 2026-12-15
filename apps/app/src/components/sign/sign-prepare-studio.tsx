@@ -129,7 +129,10 @@ export interface SignFieldPalettePanelProps {
   signers: readonly SignSignerRecord[];
   activeSignerId: string | null;
   onSelectSigner: (signerId: string) => void;
+  recipientsHeading?: string;
+  editSignersLabel?: string;
   onEditSigners?: () => void;
+  extraRecipientPanel?: ReactNode;
   onAddSelfSigner?: () => void;
   addingSelfSigner?: boolean;
   canAddSelfSigner?: boolean;
@@ -160,7 +163,10 @@ export function SignFieldPalettePanel({
   signers,
   activeSignerId,
   onSelectSigner,
+  recipientsHeading,
+  editSignersLabel,
   onEditSigners,
+  extraRecipientPanel,
   onAddSelfSigner,
   addingSelfSigner = false,
   canAddSelfSigner = false,
@@ -229,7 +235,7 @@ export function SignFieldPalettePanel({
       {/* Recipient switcher (DocuSign tinted pill + eSign.com color dot & Edit) */}
       <div className="space-y-1.5" data-testid="studio-recipient-switcher">
         <div className="flex items-center justify-between gap-2">
-          <span className="text-xs font-semibold text-foreground">{tStudio('recipientsHeading')}</span>
+          <span className="text-xs font-semibold text-foreground">{recipientsHeading ?? tStudio('recipientsHeading')}</span>
           {onEditSigners ? (
             <Button
               type="button"
@@ -239,10 +245,12 @@ export function SignFieldPalettePanel({
               onClick={onEditSigners}
               data-testid="studio-edit-signers-btn"
             >
-              {tStudio('editSignersButton')}
+              {editSignersLabel ?? tStudio('editSignersButton')}
             </Button>
           ) : null}
         </div>
+
+        {extraRecipientPanel}
 
         {assignableSigners.length > 0 ? (
           <div className="space-y-1">
@@ -573,6 +581,19 @@ export interface SignPrepareStudioProps {
   vySuggestingFields?: boolean;
   vyConfidentialBlocked?: boolean;
   inspectorContent: ReactNode;
+  breadcrumbText?: string;
+  recipientsHeading?: string;
+  editSignersLabel?: string;
+  onEditSigners?: () => void;
+  extraRecipientPanel?: ReactNode;
+  canvasBanner?: ReactNode;
+  saveButtonLabel?: string;
+  saveButtonTestId?: string;
+  primaryActionLabel?: string;
+  primaryActionTestId?: string;
+  primaryActionLoading?: boolean;
+  hidePrimaryAction?: boolean;
+  externalAnnouncement?: string;
 }
 
 const MIN_STUDIO_SCALE = 0.4;
@@ -642,6 +663,19 @@ export function SignPrepareStudio({
   vySuggestingFields = false,
   vyConfidentialBlocked = false,
   inspectorContent,
+  breadcrumbText,
+  recipientsHeading,
+  editSignersLabel,
+  onEditSigners,
+  extraRecipientPanel,
+  canvasBanner,
+  saveButtonLabel,
+  saveButtonTestId = 'sign-save-fields-btn',
+  primaryActionLabel,
+  primaryActionTestId = 'sign-send-open-btn',
+  primaryActionLoading = false,
+  hidePrimaryAction = false,
+  externalAnnouncement,
 }: SignPrepareStudioProps) {
   const t = useTranslations('sign');
   const tStudio = useTranslations('sign.prepareStudio');
@@ -651,6 +685,13 @@ export function SignPrepareStudio({
   const [rightTab, setRightTab] = useState<'pages' | 'properties'>('pages');
   const [mobilePane, setMobilePane] = useState<'fields' | 'canvas' | 'right'>('canvas');
   const [announcement, setAnnouncement] = useState('');
+
+  // Sync external adapter announcements (e.g. Vy apply-all, quick role save) into the single live region.
+  useEffect(() => {
+    if (open && externalAnnouncement) {
+      setAnnouncement(externalAnnouncement);
+    }
+  }, [open, externalAnnouncement]);
 
   // Auto-switch right rail to Properties when a field is selected, and back to Pages if deselected.
   useEffect(() => {
@@ -781,7 +822,7 @@ export function SignPrepareStudio({
               {envelopeTitle}
             </h2>
             <p className="truncate text-xs text-muted-foreground" data-testid="studio-breadcrumb">
-              {tStudio('stepBreadcrumb')}
+              {breadcrumbText ?? tStudio('stepBreadcrumb')}
             </p>
           </div>
         </div>
@@ -877,15 +918,18 @@ export function SignPrepareStudio({
             variant="outline"
             size="sm"
             className="min-h-11 text-xs"
-            disabled={!fieldsDirty}
+            aria-disabled={!fieldsDirty || savingFields || undefined}
             loading={savingFields}
-            onClick={onSaveDraft}
-            data-testid="sign-save-fields-btn"
+            onClick={() => {
+              if (!fieldsDirty || savingFields) return;
+              onSaveDraft();
+            }}
+            data-testid={saveButtonTestId}
           >
-            {tStudio('saveDraftButton')}
+            {saveButtonLabel ?? tStudio('saveDraftButton')}
           </Button>
 
-          {/* Send / Schedule */}
+          {/* Send / Schedule / Primary action */}
           {canScheduleSend && onOpenSendLater ? (
             <Button
               type="button"
@@ -899,16 +943,22 @@ export function SignPrepareStudio({
             </Button>
           ) : null}
 
-          <Button
-            type="button"
-            size="sm"
-            className="min-h-11 text-xs"
-            disabled={!canSend}
-            onClick={onOpenSend}
-            data-testid="sign-send-open-btn"
-          >
-            {tStudio('sendButton')}
-          </Button>
+          {!hidePrimaryAction ? (
+            <Button
+              type="button"
+              size="sm"
+              className="min-h-11 text-xs"
+              aria-disabled={!canSend || primaryActionLoading || undefined}
+              loading={primaryActionLoading}
+              onClick={() => {
+                if (!canSend || primaryActionLoading) return;
+                onOpenSend();
+              }}
+              data-testid={primaryActionTestId}
+            >
+              {primaryActionLabel ?? tStudio('sendButton')}
+            </Button>
+          ) : null}
         </div>
       </header>
 
@@ -961,7 +1011,10 @@ export function SignPrepareStudio({
             signers={signers}
             activeSignerId={activeSignerId}
             onSelectSigner={onSelectSigner}
-            onEditSigners={onClose}
+            {...(recipientsHeading ? { recipientsHeading } : {})}
+            {...(editSignersLabel ? { editSignersLabel } : {})}
+            onEditSigners={onEditSigners ?? onClose}
+            {...(extraRecipientPanel ? { extraRecipientPanel } : {})}
             {...(onAddSelfSigner ? { onAddSelfSigner } : {})}
             addingSelfSigner={addingSelfSigner}
             canAddSelfSigner={canAddSelfSigner}
@@ -1001,6 +1054,7 @@ export function SignPrepareStudio({
           data-testid="studio-center-canvas"
         >
           <SignStudioCoachmark orgKey={orgKey} />
+          {canvasBanner}
           <PdfCanvasViewer
             pdfBytes={pdfBytes}
             pageNumber={pageNumber}
