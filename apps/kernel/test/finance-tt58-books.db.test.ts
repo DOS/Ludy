@@ -231,7 +231,7 @@ suite('Circular 58/2026 simplified books & year-end/tax-brief awareness (#8907)'
 
     const data = await qry<any>(
       o,
-      'finance.tt58.export_book_data',
+      'finance.tt58.export_book_xlsx',
       { year: 2027, book: 'S1-DNSN', legalEntityId: o.company },
       o.viewer,
     );
@@ -322,7 +322,7 @@ suite('Circular 58/2026 simplified books & year-end/tax-brief awareness (#8907)'
       TT58_BOOK_NOT_APPLICABLE_REASON,
     );
     await expectCode(
-      qry(orgA, 'finance.tt58.export_book_data', { year: 2027, book: 'S3a-DNSN', legalEntityId: orgA.company }),
+      qry(orgA, 'finance.tt58.export_book_xlsx', { year: 2027, book: 'S3a-DNSN', legalEntityId: orgA.company }),
       TT58_BOOK_NOT_APPLICABLE_REASON,
     );
 
