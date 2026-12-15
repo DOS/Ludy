@@ -104,7 +104,7 @@ export function writesCount(text: string, nounSource: string): boolean {
 
 // Where a lower-case letter is followed by an upper-case one inside a word ("chịHùng"): a name glued to the word before it.
 const GLUED = /(?<=\p{Ll})(?=\p{Lu})/u;
-const LOOK_ALIKE = /[ɐ-ʯᴀ-ᶿ]/u;
+const LOOK_ALIKE = /[\u0250-\u02AF\u1D00-\u1DBF]/u;
 const lowerVi = (word: string): string => word.toLocaleLowerCase('vi');
 const isCapitalised = (word: string): boolean => {
   const first = word.charAt(0);

@@ -126,7 +126,7 @@ describe('namesGrounded', () => {
       'Anh Ba chê giá cao.',
       'Khach chê giá cao.',
       'Chê giá cao, Nhiều khách nói.',
-      'Khách chê giá ᴀ.',
+      'Khách chê giá \u1d00.',
     ]) expect(namesGrounded(text, CITED, OPENERS), text).toBe(false);
   });
 
