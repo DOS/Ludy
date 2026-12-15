@@ -40,8 +40,7 @@ import {
 } from '../components/hr-stage11c-cards.tsx';
 import { HrSelfPitAuthorizationCard } from '../components/hr-pit-finalization-self-card.tsx';
 import { HrSelfChatLinkCard } from '../components/hr-self-chat-link-card.tsx';
-import {
-  HrSelfCoworkerCard,
+import { HrSelfCoworkerCard,
   type HrSelfCorrectionPrefill,
   type HrSelfEmploymentLetterDraftPrefill,
   type HrSelfLeavePrefill,
@@ -49,6 +48,7 @@ import {
   type HrSelfProfileChangeDraftPrefill,
   type HrSelfSalaryAdvancePrefill,
 } from '../components/hr-self-coworker-card.tsx';
+import { HrSelfServiceHubPanel } from '../components/hr/HrSelfServiceHubPanel.tsx';
 import { HrSelfAssetsCard } from '../components/hr-stage6c-panels.tsx';
 import { HrSelfCertificatesCard } from '../components/hr-certificates-panels.tsx';
 import { HrSelfEmployeeDocumentsCard } from '../components/hr-employee-documents-panels.tsx';
@@ -434,16 +434,51 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
     submitMut.mutate();
   };
 
+  const jumpRafRef = useRef<number | null>(null);
+  const jumpTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (jumpRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(jumpRafRef.current);
+      }
+      if (jumpTimerRef.current !== null) {
+        clearTimeout(jumpTimerRef.current);
+      }
+    };
+  }, []);
+
   const scrollIntoViewDeferred = (selectorOrId: string, isSelector = false) => {
     if (typeof document === 'undefined') return;
+    if (jumpRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(jumpRafRef.current);
+      jumpRafRef.current = null;
+    }
+    if (jumpTimerRef.current !== null) {
+      clearTimeout(jumpTimerRef.current);
+      jumpTimerRef.current = null;
+    }
     const run = () => {
+      jumpRafRef.current = null;
+      jumpTimerRef.current = null;
       const el = isSelector ? document.querySelector(selectorOrId) : document.getElementById(selectorOrId);
-      el?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      el?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
     };
     if (typeof requestAnimationFrame === 'function') {
-      requestAnimationFrame(run);
+      jumpRafRef.current = requestAnimationFrame(run);
     } else {
-      run();
+      jumpTimerRef.current = setTimeout(run, 0);
+    }
+  };
+
+  const handleJumpToSection = (targetTab: 'pay' | 'profile', targetAnchor: string) => {
+    if (teamPeek.selectedId) {
+      teamPeek.closePeek();
+    }
+    setActiveTab(targetTab);
+    const id = targetAnchor.replace(/^#/, '');
+    if (id) {
+      scrollIntoViewDeferred(id);
     }
   };
 
@@ -650,6 +685,10 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
                   value={managesTeam ? f.number(pendingTeamLeaveCount) : (profile.departmentName ?? t('profile.unassigned'))}
                 />
               </StatStrip>
+            )}
+
+            {linked && (
+              <HrSelfServiceHubPanel linked={linked} onJumpToSection={handleJumpToSection} />
             )}
 
             {(linked || isOrgManagerRole) && (
@@ -1207,6 +1246,7 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
 
           <TabsContent value="pay" className="space-y-6">
             {linked && (
+              <div id="hr-my-payslips">
               <Card id="hr-my-payslips-section" className="block space-y-3 p-4" data-testid="hr-my-payslips">
           <div>
             <h2 className="text-base font-medium text-foreground">{t('payslips.title')}</h2>
@@ -1257,27 +1297,46 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
           )}
           {openLineId && <SelfPayslipDetail key={openLineId} lineId={openLineId} receipt={openReceipt} onClose={() => setOpenLineId(null)} />}
               </Card>
+              </div>
             )}
 
             {linked && <HrSelfCompensationCard />}
-            {linked && <HrSelfPitAuthorizationCard />}
+            {linked && (
+              <div id="hr-my-pit">
+                <HrSelfPitAuthorizationCard />
+              </div>
+            )}
             {linked && <HrSelfDependentsCard linked={linked} />}
             {(linked || managesTeam) && <HrSelfAdvanceTripCards linked={linked} prefill={advancePrefill} />}
           </TabsContent>
 
           <TabsContent value="profile" className="space-y-6">
-            {linked && <HrSelfOnboardingCard />}
             {linked && (
-              <HrSelfProfileLettersCard
-                linked={linked}
-                prefillProfileChange={profileChangePrefill}
-                prefillEmploymentLetter={employmentLetterPrefill}
-              />
+              <div id="hr-my-onboarding">
+                <HrSelfOnboardingCard />
+              </div>
             )}
-            {linked && <HrSelfEmployeeDocumentsCard />}
+            {linked && (
+              <div id="hr-my-profile-letters">
+                <HrSelfProfileLettersCard
+                  linked={linked}
+                  prefillProfileChange={profileChangePrefill}
+                  prefillEmploymentLetter={employmentLetterPrefill}
+                />
+              </div>
+            )}
+            {linked && (
+              <div id="hr-my-documents">
+                <HrSelfEmployeeDocumentsCard />
+              </div>
+            )}
             {linked && <HrSelfCertificatesCard />}
             {linked && <HrSelfAssetsCard />}
-            {linked && <HrSelfPoliciesCard />}
+            {linked && (
+              <div id="hr-my-policies">
+                <HrSelfPoliciesCard />
+              </div>
+            )}
             {linked && <HrSelfChatLinkCard />}
           </TabsContent>
         </Tabs>
