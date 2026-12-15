@@ -37,8 +37,8 @@ const COPY = {
     vyRole: 'Tổng quản AI · Điều phối cả đội',
     coworkers: [
       { code: 'Ly', color: '#5D2BFF', role: 'Tài chính & Nhân sự' },
-      { code: 'Dy', color: '#0B7A56', role: 'Engage · CSKH & Bán hàng' },
-      { code: 'Uy', color: '#5D2BFF', role: 'Engage · MXH & Ads' },
+      { code: 'Dy', color: '#0B7A56', role: 'CRM · CSKH & Bán hàng' },
+      { code: 'Uy', color: '#5D2BFF', role: 'Marketing · MXH & Ads' },
     ],
     trustBar: '5 quy tắc cố định · Duyệt 2 lớp (2FA)',
   },
@@ -50,8 +50,8 @@ const COPY = {
     vyRole: 'AI General Manager · Coordinates the team',
     coworkers: [
       { code: 'Ly', color: '#5D2BFF', role: 'Finance & HR' },
-      { code: 'Dy', color: '#0B7A56', role: 'Engage · Care & Sales' },
-      { code: 'Uy', color: '#5D2BFF', role: 'Engage · Social & Ads' },
+      { code: 'Dy', color: '#0B7A56', role: 'CRM · Care & Sales' },
+      { code: 'Uy', color: '#5D2BFF', role: 'Marketing · Social & Ads' },
     ],
     trustBar: '5 rule checks · 2FA human approval',
   },
