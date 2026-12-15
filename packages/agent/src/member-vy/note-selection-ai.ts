@@ -13,6 +13,7 @@ import {
   isTrustedPersonContact,
 } from '../injection-guards.ts';
 import { privateText, revealPrivateText } from '../private-text.ts';
+import { inventsLink } from './link-guard.ts';
 import { numbersIn } from './meeting-summary.ts';
 import { contactsIn } from './meeting-translation.ts';
 import { extractJsonObject, hasPromptTagLeak, NoteAiError, sanitizeNoteAiText, type NoteAiLanguage } from './note-ai.ts';
@@ -119,11 +120,12 @@ function figuresIn(text: string): Set<string> {
   return new Set(numbersIn(text).map(figureKey));
 }
 
-function hasUngroundedContact(candidate: string, allowedContacts: ReadonlySet<string>): boolean {
+// A contact the selection does not write, or a short link, a bare domain, an IP address or a word with a slash that it does not hold letter for letter (#8965).
+function hasUngroundedContact(candidate: string, allowedContacts: ReadonlySet<string>, sourceText: string): boolean {
   for (const contact of contactsIn(candidate)) {
     if (!allowedContacts.has(contact)) return true;
   }
-  return false;
+  return inventsLink(candidate, sourceText);
 }
 
 function hasUngroundedNumber(text: string, allowedFigures: ReadonlySet<string>): boolean {
@@ -168,7 +170,7 @@ export function checkNoteSelectionTransform(
     hasPromptTagLeak(rawLine) ||
     hasPromptTagOrFenceLeak(rawLine) ||
     hasStealthControls(rawLine) ||
-    hasUngroundedContact(cleanedLine, allowedContacts) ||
+    hasUngroundedContact(cleanedLine, allowedContacts, sourceSelection) ||
     hasUngroundedNumber(cleanedLine, allowedFigures) ||
     hasObfuscatedContactOrLink(cleanedLine, trustedContacts) ||
     hasAutonomousActionDirective(cleanedLine) ||
@@ -191,7 +193,7 @@ export function checkNoteSelectionTransform(
         throw new NoteSelectionAiError('SELECTION_TRANSFORM_UNPARSABLE');
       }
       if (
-        hasUngroundedContact(cleaned, allowedContacts) ||
+        hasUngroundedContact(cleaned, allowedContacts, sourceSelection) ||
         hasUngroundedNumber(cleaned, allowedFigures) ||
         hasObfuscatedContactOrLink(cleaned, trustedContacts) ||
         (!sourceHasMoneyScaleWords && hasUngroundedMoneyOrScaleWords(cleaned))

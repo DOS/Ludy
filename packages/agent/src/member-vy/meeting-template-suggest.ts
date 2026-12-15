@@ -10,6 +10,7 @@ import { hasAutonomousActionDirective, hasObfuscatedContactOrLink, hasPromptMark
 import { privateText, revealPrivateText } from '../private-text.ts';
 import { foldTitleText } from './meeting-chapters.ts';
 import { dayWordsGrounded, numberWordsGrounded } from './meeting-grounding.ts';
+import { inventsLink } from './link-guard.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
 import { hasContact, numbersIn, SUMMARY_LIMITS, transcriptLines, type SummarySegment } from './meeting-summary.ts';
@@ -99,6 +100,8 @@ export function checkTemplateSuggestion(raw: string, segments: readonly SummaryS
     text.length > TEMPLATE_SUGGEST_LIMITS.reasonChars ||
     hasContact(text) ||
     hasObfuscatedContactOrLink(text) ||
+    // A short link, a bare domain or an IP address the fixed lists miss (#8965), unless the cited line writes the same word.
+    inventsLink(text, citedText) ||
     hasPromptMarkupLeak(String(root.reason)) ||
     hasPromptMarkupLeak(text) ||
     hasAutonomousActionDirective(text) ||

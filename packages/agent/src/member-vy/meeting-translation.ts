@@ -16,6 +16,7 @@ import { privateText, revealPrivateText, type PrivateText } from '../private-tex
 import { glossaryData, glossaryTerms, spellGlossary, termsInSource, writesTerm } from './glossary.ts';
 import { KNOWN_WORDS, addsName, midSentenceCapitals, norm, trimEdges, wordsOf } from '../added-names.ts';
 import { datesOrWeekdaysDiffer } from '../meeting-translation-dates.ts';
+import { inventsLink } from './link-guard.ts';
 import { numbersIn } from './meeting-summary.ts';
 import { refuseMoved } from './meeting-translation-order.ts';
 import { amountsDisagree } from './translation-amounts.ts';
@@ -264,6 +265,12 @@ const carries = (written: string, name: string): boolean => hasTermWithBoundary(
 const carriesExactTerm = (text: string, term: string): boolean =>
   hasTermWithBoundary(text, term, /[\p{Script=Latin}\p{Nd}\p{M}]/u, /[\p{Script=Latin}\p{Nd}\p{M}]/u);
 
+// A Chinese, Japanese or Korean text has no spaces and joins sentences with "。" or a full stop, so each run of such characters is read as one ASCII letter when a link is looked for (#8965, #8988): "你好.谢谢" becomes
+// "a.a", which is not a domain, while "淘宝.cn" becomes "a.cn" and "请访问goo。gl" becomes "agoo。gl" (the ideographic full stop is not part of a run, so it still reads as a dot), which are. A letter and not a space, so a
+// label made of such characters cannot hide a top-level domain. Any other text is read as it is.
+const CJK_RUN = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+/gu;
+const linkView = (text: string, cjk: boolean): string => (cjk ? text.replace(CJK_RUN, 'a') : text);
+
 /**
  * What code says about one translated segment against its original. Refused (the original shows, the model's text is dropped): nothing came back, an empty text, one over its
  * length, the original unchanged, a digit run the original does not hold, a decimal figure whose point moved, a link, address or phone number the original does not hold, a negation the translation dropped or added. Warned (the text shows with a mark): a digit
@@ -293,6 +300,8 @@ export function checkSegment(source: TranslationSegmentInput, answered: string |
   const known = contactsIn(source.text);
   for (const contact of contactsIn(text)) if (!known.has(contact)) return refuse('CONTACT_ADDED');
   if (hasObfuscatedContactOrLink(text, [source.text])) return refuse('CONTACT_ADDED');
+  // A short link, a bare domain, an IP address or a word with a slash the fixed list misses (#8965), unless the original (or a glossary term written into the text) holds the very same word.
+  if (inventsLink(linkView(text, cjk), linkView([source.text, ...glossary].join('\n'), cjk))) return refuse('CONTACT_ADDED');
   if (hasAutonomousActionDirective(text)) return refuse('CONTACT_ADDED');
   // A written money or scale phrase the source does not ground, in either language ("percent" grounds "phần trăm", #7206).
   if (moneyWordsUngrounded(source.text, text)) return refuse('INVENTED_NUMBER');

@@ -115,6 +115,30 @@ describe('checkSummary', () => {
     expect(out.decisions).toEqual(['Giữ giá cũ']);
   });
 
+  // #8965: a short link, a bare domain or an IP address that the fixed list of top-level domains misses is a link nobody gave, unless the transcript writes the very same word.
+  it('removes a sentence, a decision, an item and a "who" or a "when" that carry a short link, a bare domain or an IP address the transcript does not write (#8965)', () => {
+    const out = checkSummary(
+      body({
+        summary: 'Họp báo giá. Xem rb.gy/x nhé. Xem GOO.GL nhé. Vào abc.app nhé. Xem goo。gl nhé. Vào 1.2.3.4 nhé. Xem 360.cn nhé. Xem /admin nhé.',
+        decisions: ['Xem shorturl.at/x', 'Giữ giá cũ'],
+        items: [
+          { title: 'Gửi rb.gy/x', who: '', when: '', seconds: null },
+          { title: 'Gửi báo giá', who: 'Nam xem rb.gy/x', when: 'xem goo。gl', seconds: null },
+        ],
+      }),
+      SEGMENTS,
+    );
+    expect(out.summary).toBe('Họp báo giá.');
+    expect(out.decisions).toEqual(['Giữ giá cũ']);
+    expect(out.items).toEqual([{ title: 'Gửi báo giá', who: '', when: '', seconds: null }]);
+  });
+
+  it('lets a link-like word through when the transcript writes the very same word (#8965)', () => {
+    const withLink: SummarySegment[] = [...SEGMENTS, seg(80, 100, 'Nam', 'Tài liệu ở rb.gy/x nhé.')];
+    const out = checkSummary(body({ summary: 'Họp báo giá. Tài liệu ở rb.gy/x nhé. Tài liệu ở rb.gy/y nhé.', decisions: [], items: [] }), withLink);
+    expect(out.summary).toBe('Họp báo giá. Tài liệu ở rb.gy/x nhé.');
+  });
+
   it('keeps an item whose title carries a contact detail (the meetings module flags it for a person to read) but not one with a foreign figure', () => {
     const out = checkSummary(body({ summary: 'Họp.', decisions: [], items: [{ title: 'Nhắn anh@evil.example', who: '', when: '', seconds: null }] }), SEGMENTS);
     expect(out.items).toHaveLength(1);
@@ -417,6 +441,36 @@ describe('enhanced notes', () => {
     const lines = (out.enhanced.sections[0] as { lines: Array<{ own: boolean; text: string }> }).lines.filter((l) => !l.own);
     expect(lines.map((l) => l.text)).toEqual(['Giá vẫn là 120 triệu như đã ghi.']);
     expect(out.dropped).toBe(5);
+  });
+
+  // #8965: an added line with a short link, a bare domain or an IP address that neither the transcript nor the recorder's notes write is dropped; the recorder's own line stays verbatim.
+  it('removes an added line that carries a short link, a bare domain or an IP address no source writes (#8965)', () => {
+    const notes = ['báo giá khách A 120 triệu', 'tài liệu ở rb.gy/x'];
+    const out = checkEnhanced(
+      answer({
+        sections: [
+          {
+            key: 'all',
+            lines: [
+              { note: 1 },
+              { note: 2 },
+              { text: 'Xem rb.gy/y nhé.', seconds: 25 },
+              { text: 'Xem GOO.GL nhé.', seconds: 25 },
+              { text: 'Vào abc.app nhé.', seconds: 25 },
+              { text: 'Xem goo。gl nhé.', seconds: 25 },
+              { text: 'Vào 360.cn nhé.', seconds: 25 },
+              { text: 'Xem lại rb.gy/x nhé.', seconds: 25 },
+              { text: 'Chốt giữ giá cũ.', seconds: 60 },
+            ],
+          },
+        ],
+      }),
+      SEGMENTS,
+      notes,
+    );
+    const lines = (out.enhanced.sections[0] as { lines: Array<{ own: boolean; text: string }> }).lines;
+    expect(lines.filter((l) => l.own).map((l) => l.text)).toEqual(notes);
+    expect(lines.filter((l) => !l.own).map((l) => l.text)).toEqual(['Xem lại rb.gy/x nhé.', 'Chốt giữ giá cũ.']);
   });
 
   it('uses each note line once, drops a number that is not a note and an answer shaped wrongly, and refuses an expansion that added nothing', () => {

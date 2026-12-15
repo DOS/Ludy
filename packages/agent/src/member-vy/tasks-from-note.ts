@@ -11,6 +11,7 @@ import {
   stripStealthControls,
 } from '../injection-guards.ts';
 import { privateText, revealPrivateText } from '../private-text.ts';
+import { inventsLink } from './link-guard.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
 
@@ -107,7 +108,8 @@ export function stripTaskProposalControlChars(raw: string): string {
   return out;
 }
 
-function sanitizeTitle(raw: unknown): string | null {
+// `cited` is the note (and the transcript segments) the proposal rests on: a short link, a bare domain, an IP address or a word with a slash that it does not hold letter for letter is a link nobody gave (#8965).
+function sanitizeTitle(raw: unknown, cited: string): string | null {
   if (typeof raw !== 'string') return null;
   const bounded = raw.slice(0, MAX_RAW_GUARD_TITLE_CHARS);
   if (STEALTH_FORMAT_CONTROL_RE.test(bounded) || hasPromptMarkupLeak(bounded)) return null;
@@ -118,6 +120,7 @@ function sanitizeTitle(raw: unknown): string | null {
     hasAutonomousActionDirective(cleaned) ||
     /https?:\/\/|mailto:|tel:/i.test(cleaned) ||
     hasObfuscatedContactOrLink(cleaned, []) ||
+    inventsLink(cleaned, cited) ||
     hasUngroundedMoneyOrScaleWords(cleaned) ||
     hasUngroundedMoneyOrIdToken(cleaned, [])
   ) {
@@ -402,6 +405,7 @@ export function validateProposedTasks(
   const entries = parseProposalsJson(raw, onUnparsable);
   const allowedIds = new Set(input.seats.map((s) => s.positionId));
   const sourceText = `${input.sourceTitle}\n${input.sourceBody}`;
+  const citedText = [sourceText, ...(input.segments ?? []).map((seg) => seg.text)].join('\n');
   const hasSegments = Boolean(input.segments && input.segments.length > 0);
   const seenTitles = new Set<string>();
   const proposals: CheckedTaskProposal[] = [];
@@ -413,7 +417,7 @@ export function validateProposedTasks(
       continue;
     }
     const row = entry as Record<string, unknown>;
-    const title = sanitizeTitle(row.title);
+    const title = sanitizeTitle(row.title, citedText);
     if (!title) {
       dropped++;
       continue;

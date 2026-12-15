@@ -102,6 +102,18 @@ describe('checkOpenPoints', () => {
     expect(out.dropped).toBe(7);
   });
 
+  // #8965: a short link, a bare domain or an IP address that the fixed list of top-level domains misses is a link nobody gave, unless the very line the reader opens writes the same word.
+  it('drops a point that writes a short link, a bare domain or an IP address the cited line does not write, and keeps one the line holds (#8965)', () => {
+    const said = [seg(0, 5, 'Lan', 'Ai xem tài liệu ở rb.gy/x?')];
+    const point = (text: string) => ({ kind: 'question', text, second: 0 });
+    const answer = {
+      points: [point('Ai xem rb.gy/y?'), point('Ai xem shorturl.at/x?'), point('Ai xem GOO.GL?'), point('Ai xem abc.app?'), point('Ai xem goo。gl?'), point('Ai xem 1.2.3.4?'), point('Ai xem 360.cn?'), point('Ai xem /admin?'), point('Ai xem tài liệu ở rb.gy/x?')],
+    };
+    const out = checkOpenPoints(json(answer), said);
+    expect(out.questions.map((q) => q.text)).toEqual(['Ai xem tài liệu ở rb.gy/x?']);
+    expect(out.dropped).toBe(8);
+  });
+
   it('holds a figure to the very line the reader opens: a figure said elsewhere in the meeting does not pass', () => {
     // 120 is said at 0:00; a point resting on the 65 s line may not use it.
     const out = checkOpenPoints(json({ points: [{ kind: 'decision', text: 'Giá 120 triệu', second: 65 }, { kind: 'decision', text: 'Họp lại lúc 9 giờ', second: 65 }] }), SEGMENTS);

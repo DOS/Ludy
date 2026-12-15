@@ -14,6 +14,7 @@ import { privateText, revealPrivateText } from '../private-text.ts';
 import { negationFlippedAgainst } from '../translation-negation.ts';
 import { foldTitleText } from './meeting-chapters.ts';
 import { claimsGrounded } from './meeting-grounding.ts';
+import { inventsLink } from './link-guard.ts';
 import { contactsIn } from './meeting-translation.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
@@ -137,13 +138,15 @@ function factsOf(segments: readonly SummarySegment[]): Facts {
 }
 
 // The text rules a title and a step share (the figures are compared by the caller, against the lines each rests on).
-// `moneyHeld` is whether the text the string rests on says money or scale words itself: the cited lines for a step, the whole transcript for the title.
-function textBreaks(raw: string, text: string, moneyHeld: boolean, min: number, max: number): boolean {
+// `moneyHeld` is whether the text the string rests on says money or scale words itself: the cited lines for a step, the whole transcript for the title. `source` is that text, which the string may repeat a
+// link-like word of letter for letter (#8965).
+function textBreaks(raw: string, text: string, moneyHeld: boolean, min: number, max: number, source: string): boolean {
   return (
     length(text) < min ||
     length(text) > max ||
     hasContact(text) ||
     hasObfuscatedContactOrLink(text) ||
+    inventsLink(text, source) ||
     hasPromptMarkupLeak(raw) ||
     hasPromptMarkupLeak(text) ||
     hasAutonomousActionDirective(text) ||
@@ -173,7 +176,7 @@ export function checkProcedure(raw: string, segments: readonly SummarySegment[])
   const addsName = nameGuard(nameSources, { prose: true, foldMarks: true, headingSeparators: true });
   const capsUngrounded = titleCaseUngrounded(nameSources, { prose: true, foldMarks: true });
   if (
-    textBreaks(root.title, title, facts.moneyScaleInTranscript, PROCEDURE_LIMITS.minTitleChars, PROCEDURE_LIMITS.titleChars) ||
+    textBreaks(root.title, title, facts.moneyScaleInTranscript, PROCEDURE_LIMITS.minTitleChars, PROCEDURE_LIMITS.titleChars, transcriptText) ||
     titleFigures.some((n) => !facts.allFigures.has(n)) ||
     headingAddsName(addsName, title) ||
     capsUngrounded(title) ||
@@ -217,7 +220,7 @@ export function checkProcedure(raw: string, segments: readonly SummarySegment[])
     if (
       !linesReal ||
       backedByTaintedLine ||
-      textBreaks(step.text, text, hasUngroundedMoneyOrScaleWords(citedText), PROCEDURE_LIMITS.minChars, PROCEDURE_LIMITS.textChars) ||
+      textBreaks(step.text, text, hasUngroundedMoneyOrScaleWords(citedText), PROCEDURE_LIMITS.minChars, PROCEDURE_LIMITS.textChars, citedText) ||
       numbersIn(text).some((n) => !said.has(n)) ||
       // A number in words, a weekday or relative day or a quotation that no cited line says; a name nobody said in them; a step that turns a cited line around ("Đừng gửi" written as "Gửi").
       !claimsGrounded(text, citedText) ||

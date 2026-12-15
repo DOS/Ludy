@@ -16,6 +16,7 @@ import {
   hasUngroundedMoneyOrScaleWords,
 } from '../injection-guards.ts';
 import { privateText, revealPrivateText } from '../private-text.ts';
+import { inventsLink } from './link-guard.ts';
 import { type BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
 
@@ -100,30 +101,33 @@ const zRawNoteOrganize = z.object({
 
 const BARE_URL_RE = /\b(?:https?:\/\/|javascript:|data:)[^\s)>\]]*/gi;
 
-function isUnsafeOrganizeText(text: string): boolean {
+// `cited` is what the model was shown about the note (its title, its excerpt, its tags) and the notebooks' names: a short link, a bare domain, an IP address or a word with a slash that it does not hold letter for
+// letter is a link nobody gave (#8965).
+function isUnsafeOrganizeText(text: string, cited: string): boolean {
   return (
     hasPromptTagLeak(text) ||
     hasAutonomousActionDirective(text) ||
     hasObfuscatedContactOrLink(text, []) ||
+    inventsLink(text, cited) ||
     hasUngroundedMoneyOrScaleWords(text) ||
     hasUngroundedMoneyOrIdToken(text, [])
   );
 }
 
-function sanitizeReason(raw: string | undefined): { value: string; leaked: boolean } {
+function sanitizeReason(raw: string | undefined, cited: string): { value: string; leaked: boolean } {
   if (!raw) return { value: '', leaked: false };
   if (hasStealthControls(raw) || hasPromptTagLeak(raw)) return { value: '', leaked: true };
   const cleaned = sanitizeNoteAiText(raw.replace(BARE_URL_RE, ' '), ORGANIZE_LIMITS.maxReasonChars);
-  if ((raw.trim().length > 0 && cleaned.length === 0) || isUnsafeOrganizeText(cleaned)) {
+  if ((raw.trim().length > 0 && cleaned.length === 0) || isUnsafeOrganizeText(cleaned, cited)) {
     return { value: '', leaked: true };
   }
   return { value: cleaned, leaked: false };
 }
 
-function normalizeCandidateTag(rawTag: string): { value: string | null; leaked: boolean } {
+function normalizeCandidateTag(rawTag: string, cited: string): { value: string | null; leaked: boolean } {
   if (hasStealthControls(rawTag) || hasPromptTagLeak(rawTag)) return { value: null, leaked: true };
   const cleaned = sanitizeNoteAiText(rawTag.replace(BARE_URL_RE, ' '), ORGANIZE_LIMITS.maxTagChars + 12);
-  if (isUnsafeOrganizeText(cleaned)) return { value: null, leaked: true };
+  if (isUnsafeOrganizeText(cleaned, cited)) return { value: null, leaked: true };
   const stripped = cleaned.replace(/^#+/, '').replace(/[,;\r\n]/g, ' ').trim().toLowerCase();
   if (stripped.length === 0 || stripped.length > ORGANIZE_LIMITS.maxTagChars) return { value: null, leaked: false };
   if (/^https?:|^javascript:|^data:/.test(stripped)) return { value: null, leaked: false };
@@ -220,7 +224,9 @@ export function checkNoteOrganize(
       continue;
     }
 
-    const reason = sanitizeReason(item.reason);
+    // What the model was shown about this note (the title and excerpt as sent, its tags) and the notebooks' names.
+    const cited = [clipText(note.title, ORGANIZE_LIMITS.maxTitleChars), clipText(note.body, ORGANIZE_LIMITS.maxBodyChars), ...note.tags, ...input.notebooks.map((nb) => nb.name)].join('\n');
+    const reason = sanitizeReason(item.reason, cited);
     if (reason.leaked) {
       dropped += 1;
       continue;
@@ -249,7 +255,7 @@ export function checkNoteOrganize(
           dropped += 1;
           continue;
         }
-        const normalized = normalizeCandidateTag(rawTag);
+        const normalized = normalizeCandidateTag(rawTag, cited);
         if (normalized.leaked || !normalized.value || existingTags.has(normalized.value) || tags.includes(normalized.value)) {
           dropped += 1;
           continue;
