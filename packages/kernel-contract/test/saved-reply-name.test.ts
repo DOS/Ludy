@@ -169,6 +169,8 @@ describe('fillSavedReplyPlaceholders (#9086)', () => {
   it('leaves literal {name} and plain text without supported placeholders unchanged', () => {
     const raw = 'Chào anh, giá {name} 100k ạ';
     expect(fillSavedReplyPlaceholders(raw, { contactName: 'Lan', companyName: 'X' })).toBe(raw);
+    const nfd = 'Cha\u0300o ba\u0323n \uE000';
+    expect(fillSavedReplyPlaceholders(nfd, { contactName: 'Lan' })).toBe(nfd);
     expect(hasNamePlaceholder(raw)).toBe(false);
   });
 });

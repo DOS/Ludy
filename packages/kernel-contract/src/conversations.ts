@@ -632,24 +632,35 @@ export interface SavedReplyMergeValues {
 /** Fills all saved reply merge fields (`{tên}`, `{công_ty}`, `{lịch_hẹn}`, `{cơ_hội}`) as plain text with safe fallbacks for missing values. */
 export function fillSavedReplyPlaceholders(text: string, values: SavedReplyMergeValues): string {
   const body = text.normalize('NFC');
-  if (!new RegExp(MERGE_PLACEHOLDERS.source, MERGE_PLACEHOLDERS.flags).test(body)) return text;
   const contact = usableMergeValue(values.contactName, FILLED_NAME_MAX);
   const company = usableMergeValue(values.companyName, FILLED_NAME_MAX);
   const booking = usableMergeValue(values.nextBookingTime, FILLED_NAME_MAX);
   const deal = usableMergeValue(values.openDealTitle, FILLED_DEAL_MAX);
+  let matched = false;
+  let hasMissing = false;
   const replaced = body
     .replaceAll(MISSING_MARK, '')
     .replace(
       MERGE_PLACEHOLDERS,
       (_m: string, gName?: string, gCompany?: string, gBooking?: string, gDeal?: string) => {
-        if (gName !== undefined) return contact ?? MISSING_MARK;
-        if (gCompany !== undefined) return company ?? MISSING_MARK;
-        if (gBooking !== undefined) return booking ?? MISSING_MARK;
-        if (gDeal !== undefined) return deal ?? MISSING_MARK;
+        matched = true;
+        const val =
+          gName !== undefined
+            ? contact
+            : gCompany !== undefined
+              ? company
+              : gBooking !== undefined
+                ? booking
+                : gDeal !== undefined
+                  ? deal
+                  : null;
+        if (val !== null) return val;
+        hasMissing = true;
         return MISSING_MARK;
       },
     );
-  return replaced.includes(MISSING_MARK) ? tidyDroppedMarkers(replaced) : replaced;
+  if (!matched) return text;
+  return hasMissing ? tidyDroppedMarkers(replaced) : replaced;
 }
 
 // Another thread of the same customer, as the contact panel lists it: what it is and where it stands.

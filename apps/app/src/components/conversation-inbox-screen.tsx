@@ -867,39 +867,41 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
       ? activeThread.status !== 'resolved' && (activeThread.kind === 'comment_thread' || canWriteDirect)
       : status !== 'resolved' && canWriteDirect);
   const shortcutHandlerRef = useRef<(e: KeyboardEvent) => void>(() => undefined);
-  shortcutHandlerRef.current = (e: KeyboardEvent) => {
-    const doc = typeof document === 'undefined' ? null : document;
-    const action = resolveInboxShortcut({
-      key: e.key,
-      metaKey: e.metaKey,
-      ctrlKey: e.ctrlKey,
-      altKey: e.altKey,
-      shiftKey: e.shiftKey,
-      isComposing: e.isComposing,
-      keyCode: e.keyCode,
-      covered,
-      activated,
-      editable: isShortcutEditableTarget(e.target, doc?.activeElement),
-      hasBlockingOverlay: hasBlockingShortcutOverlay(doc),
-      canWrite,
-      itemIds: items.map((c) => c.id),
-      openId,
-      activeCanResolve,
-    });
-    if (!action) return;
-    e.preventDefault();
-    if (action.type === 'open') {
-      captureAnchorNow();
-      if (!split) openReading(action.conversationId);
-      onSearch({ ...search, c: action.conversationId });
-      const row = listUlRef.current?.querySelector?.(`[data-conversation-id="${action.conversationId}"]`) as HTMLElement | null | undefined;
-      row?.scrollIntoView?.({ block: 'nearest' });
-      return;
-    }
-    if (!bulkBusy && !shortcutResolve.isPending) {
-      shortcutResolve.mutate(action.conversationId);
-    }
-  };
+  useEffect(() => {
+    shortcutHandlerRef.current = (e: KeyboardEvent) => {
+      const doc = typeof document === 'undefined' ? null : document;
+      const action = resolveInboxShortcut({
+        key: e.key,
+        metaKey: e.metaKey,
+        ctrlKey: e.ctrlKey,
+        altKey: e.altKey,
+        shiftKey: e.shiftKey,
+        isComposing: e.isComposing,
+        keyCode: e.keyCode,
+        covered,
+        activated,
+        editable: isShortcutEditableTarget(e.target, doc?.activeElement),
+        hasBlockingOverlay: hasBlockingShortcutOverlay(doc),
+        canWrite,
+        itemIds: items.map((c) => c.id),
+        openId,
+        activeCanResolve,
+      });
+      if (!action) return;
+      e.preventDefault();
+      if (action.type === 'open') {
+        captureAnchorNow();
+        if (!split) openReading(action.conversationId);
+        onSearch({ ...search, c: action.conversationId });
+        const row = listUlRef.current?.querySelector?.(`[data-conversation-id="${action.conversationId}"]`) as HTMLElement | null | undefined;
+        row?.scrollIntoView?.({ block: 'nearest' });
+        return;
+      }
+      if (!bulkBusy && !shortcutResolve.isPending) {
+        shortcutResolve.mutate(action.conversationId);
+      }
+    };
+  });
   useEffect(() => {
     if (!activated || covered || typeof window === 'undefined') return;
     const onKeyDown = (e: KeyboardEvent) => shortcutHandlerRef.current(e);
