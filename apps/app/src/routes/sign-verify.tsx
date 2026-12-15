@@ -19,7 +19,7 @@ import { SignBrandedHeader } from '../components/sign/sign-public-branding.tsx';
 import { SignVerifyProofCard, SignVerifyStepsStrip } from '../components/sign/sign-verify-proof-card.tsx';
 import { ErrorText, PageCanvas, PageHeader, ScreenTitle } from '../components/ui.tsx';
 import { LocaleSwitcher, useFormat, useLocaleSetting } from '../i18n/provider.tsx';
-import { errorMessage, getCurrentOrg } from '../lib/api.ts';
+import { errorMessage } from '../lib/api.ts';
 import { publicErrorMessage } from '../lib/public-errors.ts';
 import { publicSignApi, signApi } from '../lib/sign-api.ts';
 import {
@@ -721,7 +721,7 @@ function SignVerifyPageInner({ orgSlug }: { orgSlug: string }) {
 
 function SignVerifyPageWithRouterParams({ orgSlug }: { orgSlug?: string | undefined }) {
   const { slug } = useParams({ strict: false }) as { slug?: string };
-  const activeOrgSlug = orgSlug ?? slug ?? getCurrentOrg() ?? '';
+  const activeOrgSlug = orgSlug ?? slug ?? '';
   return <SignVerifyPageInner orgSlug={activeOrgSlug} />;
 }
 
@@ -730,7 +730,7 @@ export function SignVerifyPage({ orgSlug }: { orgSlug?: string | undefined } = {
   if (router) {
     return <SignVerifyPageWithRouterParams orgSlug={orgSlug} />;
   }
-  return <SignVerifyPageInner orgSlug={orgSlug ?? getCurrentOrg() ?? ''} />;
+  return <SignVerifyPageInner orgSlug={orgSlug ?? ''} />;
 }
 
 // Public zero-login verifier (/-/sign/verify#code=<certificateCode>): standalone Ludy chrome, VI/EN toggle,
