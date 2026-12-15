@@ -16,7 +16,7 @@ import {
   type DealStageKind,
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
-import { Decimal, money } from '@ludy/l10n-vn';
+import { Decimal, money, type DecimalValue } from '@ludy/l10n-vn';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -124,7 +124,7 @@ export function computeDealAnalytics(params: {
     return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
   });
 
-  const byStage = new Map<string, { count: number; amount: Decimal }>();
+  const byStage = new Map<string, { count: number; amount: DecimalValue }>();
   for (const row of params.stageTotals) {
     byStage.set(row.stage_id, { count: row.n, amount: money(row.amount) });
   }
@@ -160,7 +160,7 @@ export function computeDealAnalytics(params: {
 
   const openStages = ordered.filter((s) => s.kind === 'open');
   const openSuffixCounts = new Map<string, number>();
-  const openSuffixAmounts = new Map<string, Decimal>();
+  const openSuffixAmounts = new Map<string, DecimalValue>();
   let runningCount = wonCount;
   let runningAmount = wonAmount;
   for (let i = openStages.length - 1; i >= 0; i -= 1) {
@@ -289,7 +289,7 @@ export function aggregateLostReasonCategories(
   rows: readonly LostReasonAggRow[],
   lostCount: number,
 ): Array<{ category: DealLostReasonCategory; count: number; amount: string; sharePct: number }> {
-  const byCategory = new Map<DealLostReasonCategory, { count: number; amount: Decimal }>();
+  const byCategory = new Map<DealLostReasonCategory, { count: number; amount: DecimalValue }>();
   for (const row of rows) {
     const category = classifyLostReason(row.reason);
     const prev = byCategory.get(category) ?? { count: 0, amount: money('0') };
