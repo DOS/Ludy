@@ -20,6 +20,7 @@ export * from './meeting-deal-update.ts';
 export * from './meeting-decision-conflict.ts';
 export * from './meeting-pay-promise.ts';
 export * from './meeting-open-points.ts';
+export * from './meeting-open-focus.ts';
 export * from './meeting-procedure.ts';
 export * from './meeting-catch-up.ts';
 export * from './meeting-chat-recap.ts';

@@ -7,6 +7,7 @@
 import { randomBytes } from 'node:crypto';
 import { escapePromptFences } from '../injection-guards.ts';
 import { privateText, revealPrivateText } from '../private-text.ts';
+import { inventsLink } from './link-guard.ts';
 import { checkCatchUp, CatchUpError } from './meeting-catch-up.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
@@ -82,53 +83,8 @@ export function namesGrounded(text: string, citedText: string): boolean {
   return true;
 }
 
-// A domain-like word: a part with a letter that ends a name ("goo", "forms", "abc") and then a dot and at least two letters ("gl", "gle", "app"). Looked at part by part, with anchored tests only, so a long run of
-// characters from the model cannot make it slow.
-function looksLikeDomain(word: string): boolean {
-  const parts = word.split('.');
-  for (let i = 1; i < parts.length; i += 1) {
-    const before = parts[i - 1] as string;
-    const after = parts[i] as string;
-    if (/^\p{L}{2}/u.test(after) && /[\p{L}\p{N}-]$/u.test(before) && /\p{L}/u.test(before)) return true;
-  }
-  return false;
-}
-// The punctuation a word may carry around it in a sentence, taken off by a scan (not a regular expression with a repeated class at the end).
-const LEADING_MARKS = new Set(['(', '"', "'", '[']);
-const TRAILING_MARKS = new Set(['.', ',', ';', ':', '!', '?', ')', '"', "'", ']']);
-function trimMarks(token: string): string {
-  let start = 0;
-  let end = token.length;
-  while (start < end && LEADING_MARKS.has(token.charAt(start))) start += 1;
-  while (end > start && TRAILING_MARKS.has(token.charAt(end - 1))) end -= 1;
-  return token.slice(start, end);
-}
-// A date written with slashes ("5/3", "05/03/2026") is a date, not a path.
-const SLASH_DATE = /^\d{1,2}\/\d{1,2}(?:\/\d{2,4})?$/u;
-
-// The dots a browser reads as a dot: NFKC maps the full-width one (U+FF0E) and, mostly, the others; the ideographic full stop (U+3002, also what U+FF61 becomes), the one dot leader (U+2024) and the small full stop
-// (U+FE52) are named so that none depends on that.
-const plainDots = (text: string): string => text.normalize('NFKC').replace(/[\u3002\u2024\uFE52\uFF61]/gu, '.');
-
-/**
- * Whether a line writes a link the cited text does not hold. The checks of the catch-up find a link written with a scheme, "www." or an "@", and a fixed list of top-level domains; the chat apps this text goes to
- * (Zalo, Messenger) also turn a bare domain into a link ("goo.gl/abc", "forms.gle/x", "abc.app", a markdown "[xem](abc.app/x)"). So a word that looks like a domain, or holds a slash (a date aside), or a markdown
- * link, is refused unless the cited text holds the very same word, letter for letter. Both texts are put in NFKC first and the dots a browser reads as a dot are made plain ("goo．gl", "goo。gl", "abc․app"), and the
- * words of the cited text lose the marks around them as the line's words do.
- */
-export function inventsLink(text: string, citedText: string): boolean {
-  const line = plainDots(text);
-  const cited = plainDots(citedText);
-  const held = new Set(cited.split(/\s+/u).map((w) => trimMarks(w)));
-  if (line.includes('](') && !cited.includes('](')) return true;
-  for (const raw of line.split(/\s+/u)) {
-    const word = trimMarks(raw);
-    if (word === '' || held.has(word)) continue;
-    if (SLASH_DATE.test(word)) continue;
-    if (word.includes('/') || looksLikeDomain(word)) return true;
-  }
-  return false;
-}
+// The link check is the shared one (link-guard.ts, #8910); it stays exported from here for the callers and tests that import it from this file.
+export { inventsLink };
 
 export interface ChatRecapChecked {
   // The checked lines, at most `max`; empty when a line failed a check (the caller then shows the code-built list) or the answer held none.
