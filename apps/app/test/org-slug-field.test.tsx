@@ -69,6 +69,7 @@ const { OrgSlugField } = await import('../src/routes/settings/fields.tsx');
 const valueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
 
 function typeInput(node: FakeDomNode, nextValue: string): void {
+  if (node.tagName === 'INPUT' && node.type === '') node.type = 'text';
   valueSetter.call(node, nextValue);
   node.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
 }
@@ -79,6 +80,7 @@ function clickNode(node: FakeDomNode): void {
 
 async function flush(): Promise<void> {
   await act(async () => {
+    for (let i = 0; i < 8; i += 1) await Promise.resolve();
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
   });
 }
@@ -109,7 +111,7 @@ describe('OrgSlugField 1-step owner confirmation UI (#8971)', () => {
     await act(async () => {
       root.render(
         <QueryClientProvider client={qc}>
-          <IntlProvider locale={locale} messages={catalog(locale)}>
+          <IntlProvider locale={locale} timeZone="Asia/Ho_Chi_Minh" messages={catalog(locale)}>
             <dl>
               <OrgSlugField slug={slug} />
             </dl>
