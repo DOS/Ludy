@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // SSR & mounted DOM render tests for CrmEnrichmentPanel (#8943) in Vietnamese and English.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, type ReactNode } from 'react';
+import { act, type ReactElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
@@ -157,10 +157,19 @@ vi.mock('@ludy/ui/components/sheet', async () => {
   };
 });
 
-vi.mock('@ludy/ui/components/dialog', async () => {
-  const { createElement: h } = await import('react');
+vi.mock('@ludy/ui/components/dialog', async (importOriginal) => {
+  const { cloneElement, createElement: h, isValidElement } = await import('react');
+  const renderAs = (renderProp: unknown, props: Record<string, unknown>, children?: ReactNode) =>
+    isValidElement(renderProp)
+      ? cloneElement(renderProp as ReactElement<Record<string, unknown>>, props, children)
+      : h('button', { type: 'button', ...props }, children);
   return {
+    ...(await importOriginal<object>()),
     Dialog: ({ open, children }: { open: boolean; children?: ReactNode }) => (open ? h('div', { 'data-slot': 'dialog' }, children) : null),
+    DialogTrigger: ({ render: r, disabled, children }: { render?: unknown; disabled?: boolean; children?: ReactNode }) =>
+      renderAs(r, { disabled }, children),
+    DialogClose: ({ render: r, onClick, children }: { render?: unknown; onClick?: () => void; children?: ReactNode }) =>
+      renderAs(r, { onClick }, children),
     DialogContent: ({ children, closeLabel, ...rest }: { children?: ReactNode; closeLabel: string; [k: string]: unknown }) =>
       h('section', { role: 'dialog', 'data-close-label': closeLabel, ...rest }, children),
     DialogHeader: ({ children }: { children?: ReactNode }) => h('header', null, children),
