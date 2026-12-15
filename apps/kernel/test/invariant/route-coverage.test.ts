@@ -182,6 +182,8 @@ const PUBLIC: Record<string, string> = {
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
+  '/.well-known/oauth-protected-resource':
+    "root RFC 9728 protected resource metadata alias for the MCP endpoint (#9026, Refs #8034): static JSON identical to /.well-known/oauth-protected-resource/mcp naming the resource, issuer, and offered scopes; no tenant data, no state",
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 
