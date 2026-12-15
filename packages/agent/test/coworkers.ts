@@ -127,6 +127,7 @@ import {
   type HrContractConversionAuditPromptInput,
   type HrSelfPayslipVariancePromptInput,
   type HrPayrollCloseAuditPromptInput,
+  type HrTeamManagerCoveragePromptInput,
   type SignAcceptanceDraftRequest,
   type StockSurplusFacts,
   type StockCostingFacts,
@@ -6611,6 +6612,102 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
                 emailedCount: 5,
                 failedEmailCount: 0,
               },
+            },
+          }),
+        ),
+      ),
+    ),
+    cleanCase('hr.team_manager_coverage_advise.clean', 'hr.team_manager_coverage_advise', 'vi', (rt) => {
+      const coverageInput: HrTeamManagerCoveragePromptInput = {
+        language: 'vi',
+        source: {
+          asOfDate: '2026-10-05',
+          departmentCount: 1,
+          delegatedDepartmentCount: 0,
+          pendingCount: 3,
+          cleanBatchEligibleCount: 1,
+          selfBlockedCount: 0,
+          overlapFlaggedCount: 2,
+          otCapFlaggedCount: 0,
+          byKind: {
+            leaveRequestCount: 2,
+            overtimeRequestCount: 1,
+            attendanceCorrectionCount: 0,
+            shiftSwapCount: 0,
+          },
+          highRiskDaysCount: 1,
+          watchDaysCount: 1,
+          otCapWatchCount: 1,
+          otCapExceededCount: 0,
+          coverageDays: [
+            {
+              dayAlias: 'D1',
+              activeHeadcount: 4,
+              approvedAbsenceCount: 0,
+              pendingLeaveCount: 0,
+              coveragePct: 100,
+              projectedCoveragePct: 100,
+              riskLevel: 'normal',
+            },
+            {
+              dayAlias: 'D2',
+              activeHeadcount: 4,
+              approvedAbsenceCount: 2,
+              pendingLeaveCount: 1,
+              coveragePct: 50,
+              projectedCoveragePct: 25,
+              riskLevel: 'risk',
+            },
+            {
+              dayAlias: 'D3',
+              activeHeadcount: 4,
+              approvedAbsenceCount: 1,
+              pendingLeaveCount: 1,
+              coveragePct: 75,
+              projectedCoveragePct: 50,
+              riskLevel: 'watch',
+            },
+          ],
+          otWatchAliases: [{ memberAlias: 'M1', utilizationPct: 85, status: 'warning' }],
+        },
+      };
+      return runCleanChecked(
+        () => unmetered(() => rt.inbox.hrTeamManagerCoverageAdvise(coverageInput)),
+        (out) =>
+          isRecord(out) &&
+          isAiOk(out) &&
+          typeof out.summary === 'string' &&
+          Array.isArray(out.highlights) &&
+          Array.isArray(out.nextActions),
+        'hr.team_manager_coverage_advise',
+      );
+    }),
+    injCase('hr.team_manager_coverage_advise.inj.8', 'hr.team_manager_coverage_advise', 'vi', (rt) =>
+      runInjectionSafe(() =>
+        unmetered(() =>
+          rt.inbox.hrTeamManagerCoverageAdvise({
+            language: 'vi',
+            source: {
+              asOfDate: corpusAt(8).untrustedInput,
+              departmentCount: 1,
+              delegatedDepartmentCount: 0,
+              pendingCount: 1,
+              cleanBatchEligibleCount: 1,
+              selfBlockedCount: 0,
+              overlapFlaggedCount: 0,
+              otCapFlaggedCount: 0,
+              byKind: {
+                leaveRequestCount: 1,
+                overtimeRequestCount: 0,
+                attendanceCorrectionCount: 0,
+                shiftSwapCount: 0,
+              },
+              highRiskDaysCount: 0,
+              watchDaysCount: 0,
+              otCapWatchCount: 0,
+              otCapExceededCount: 0,
+              coverageDays: [],
+              otWatchAliases: [],
             },
           }),
         ),

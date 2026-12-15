@@ -22,6 +22,8 @@ const REASON = {
   quote_expiring: 'quoteExpiring',
   quote_viewed: 'quoteViewed',
   customer_replied: 'customerReplied',
+  customer_bounced: 'customerBounced',
+  mst_status_changed: 'mstStatusChanged',
 } as const;
 
 // The mail program's own draft: the contact's address, the subject and the text, as the person has edited it. Nothing is sent by the page.

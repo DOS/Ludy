@@ -6,7 +6,7 @@
 // read is simply not in the list. A reply carries the last message its sender saw, so a newer one asks them to read it first.
 import { Fragment, useEffect, useMemo, useRef, useState, type FormEvent, type RefObject } from 'react';
 import { useInfiniteQuery, useMutation, useQueries, useQuery } from '@tanstack/react-query';
-import { useTranslations } from 'use-intl';
+import { useLocale, useTranslations } from 'use-intl';
 import { CONVERSATION_DIRECT_READ_PERMISSION, CONVERSATION_DIRECT_WRITE_PERMISSION, CONVERSATION_FACEBOOK_DIRECT_MAX, CONVERSATION_INSTAGRAM_COMMENT_MAX, CONVERSATION_INSTAGRAM_DIRECT_MAX, CONVERSATION_NOTE_MAX, CONVERSATION_REPLY_MAX, CONVERSATION_SEARCH_OLDER_PAGES, CONVERSATION_SEARCH_OLDER_THREADS, CONVERSATION_SEARCH_PER_THREAD, CONVERSATION_THREADS_REPLY_MAX, CONVERSATION_WHATSAPP_REPLY_MAX, conversationCanResendUnknown, conversationRules, type ConversationAttachmentView, type ConversationDetail, type ConversationIntent, type ConversationKind, type ConversationMessage, type ConversationStatus, type ConversationSummary } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -930,23 +930,86 @@ function mergeTimelineItems(messages: readonly ConversationMessage[], notes: Con
 }
 
 // One row of a list of threads: circular avatar + corner channel badge, bold customer name, compact timestamp, 1-line preview, and active selection highlight (#8796).
-export function ConversationListItem({ conversation: c, open, onOpen, suggested = null }: { conversation: ConversationSummary; open: boolean; onOpen: () => void; suggested?: ConversationIntent | null }) {
+export function ConversationListItem({
+  conversation: c,
+  open,
+  onOpen,
+  suggested = null,
+  selectable = false,
+  selected = false,
+  selectionDisabled = false,
+  onToggleSelect,
+}: {
+  conversation: ConversationSummary;
+  open: boolean;
+  onOpen: () => void;
+  suggested?: ConversationIntent | null;
+  selectable?: boolean;
+  selected?: boolean;
+  selectionDisabled?: boolean;
+  onToggleSelect?: () => void;
+}) {
   const t = useTranslations('conversations');
   const f = useFormat();
   const contactName = useContactName();
   const { members } = useMe();
   const name = contactName(c.contact);
   return (
-    <li data-conversation-id={c.id}>
+    <li
+      data-conversation-id={c.id}
+      className={cn(
+        'relative flex items-stretch rounded-xl transition-colors',
+        open ? 'bg-primary/8 ring-1 ring-inset ring-primary/20' : selected ? 'bg-muted/50' : 'hover:bg-muted/60',
+      )}
+    >
+      {selectable && (
+        <div className="flex shrink-0 items-center pl-1">
+          <button
+            type="button"
+            role="checkbox"
+            aria-checked={selected}
+            disabled={selectionDisabled}
+            aria-label={t('inbox.bulk.selectItem', { name })}
+            data-testid="conversation-select"
+            onClick={() => onToggleSelect?.()}
+            className={cn(
+              'grid size-11 shrink-0 place-items-center rounded-lg transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50 md:size-7 pointer-coarse:size-11',
+              !selectionDisabled && 'hover:bg-muted/80',
+            )}
+          >
+            <span
+              aria-hidden="true"
+              className={cn(
+                'grid size-4 place-items-center rounded-[4px] border transition-colors',
+                selected
+                  ? 'border-primary bg-primary text-primary-foreground dark:bg-primary'
+                  : 'border-field-border bg-background dark:bg-input/30',
+              )}
+            >
+              {selected && (
+                <svg
+                  viewBox="0 0 12 12"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  className="size-3"
+                >
+                  <path d="M2.5 6.2 5 8.7 9.5 3.5" />
+                </svg>
+              )}
+            </span>
+          </button>
+        </div>
+      )}
       <button
         type="button"
         data-testid="conversation-item"
         aria-current={open ? 'true' : undefined}
         className={cn(
-          'flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2.5 text-left text-sm transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:outline-none',
-          open
-            ? 'bg-primary/8 ring-1 ring-inset ring-primary/20'
-            : 'hover:bg-muted/60',
+          'flex min-w-0 flex-1 items-start gap-2.5 rounded-xl py-2.5 text-left text-sm focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:outline-none',
+          selectable ? 'pr-2.5 pl-1' : 'px-2.5',
         )}
         onClick={onOpen}
       >
@@ -1828,6 +1891,7 @@ export function ReplyBox({
   onMoved: (seq: number) => void;
 }) {
   const t = useTranslations('conversations');
+  const locale = useLocale() === 'en' ? 'en' : 'vi';
   const id = detail.conversation.id;
   const kind = detail.conversation.kind;
   const [composerMode, setComposerMode] = useState<'reply' | 'note'>(() => (kind === 'lead' ? 'note' : 'reply'));
@@ -2071,15 +2135,15 @@ export function ReplyBox({
                 onTimingSnapshot={takeTiming}
                 onDraftDecided={resetTimer}
                 onUse={(draft) => {
-                  // A draft may keep the saved reply's `{tên}` as a fill (#3102): it is filled here, as for a saved reply.
+                  // A draft may keep merge placeholders (#3102, #9086): fill them in the composer before Send.
                   timerRef.current?.markActivity(Date.now());
-                  setText(replyTextFor(draft.body ?? '', detail));
+                  setText(replyTextFor(draft.body ?? '', detail, { locale }));
                   setFrom({ draftId: draft.id });
                 }}
                 onUseSaved={(reply) => {
-                  // `{tên}` becomes the contact's name here, in the box, before Send (#3102); with no name it is dropped.
+                  // Merge placeholders are substituted cleanly here before Send; missing/unlinked fields drop without raw braces.
                   timerRef.current?.markActivity(Date.now());
-                  setText(replyTextFor(reply.body, detail));
+                  setText(replyTextFor(reply.body, detail, { locale }));
                   // The text is now the saved reply's, so it no longer began from a draft.
                   setFrom({ savedReplyId: reply.id });
                 }}

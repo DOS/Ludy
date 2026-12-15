@@ -1140,6 +1140,19 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    hrTeamManagerCoverageAdvise: async () => ({
+      output: {
+        summary:
+          'Tính từ 2026-10-05 (1 bộ phận): còn 3 đơn chờ duyệt cấp 1, gồm 1 đơn đủ điều kiện duyệt nhanh và 2 đơn trùng rủi ro độ phủ.',
+        highlights: [
+          'Ngày D2 rủi ro cao (độ phủ hiện tại 50%, dự kiến 25%); nhân sự M1 đạt 85% trần OT.',
+        ],
+        nextActions: [
+          'Duyệt nhanh 1 đơn sạch và kiểm tra lịch thay thế cho 2 đơn trùng ngày D2, D3.',
+        ],
+      },
+      usage: zeroUsage,
+    }),
   });
 
   return createCoworkerEvalRuntime(STUB_CONFIG, {

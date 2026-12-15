@@ -14,9 +14,12 @@ import type {
   CrmEnrichmentCoverageOutput,
   CrmEnrichmentDyHintOutput,
   CrmEnrichmentWebsiteProbeOutput,
+  CrmHygieneSummaryOutput,
   EnrichmentField,
   EnrichmentPropertyCoverage,
+  MstRiskWarning,
 } from '@ludy/kernel-contract';
+import { isMstRiskStatus } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
@@ -43,6 +46,9 @@ import {
   SheetTitle,
 } from '@ludy/ui/components/sheet';
 import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
+import { ConfirmDialog } from './confirm-dialog.tsx';
+import { isCrmAiEnabled } from './crm-hygiene-badge.tsx';
+import { FollowupDraftAction } from './followup-draft.tsx';
 import { Empty, ErrorText, LoadError } from './ui.tsx';
 import { refreshParties } from './party-edit.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -278,6 +284,7 @@ function PreviewEnrichSheet({
     onSuccess: (res) => {
       clearSelection();
       void queryClient.invalidateQueries({ queryKey: orpc.crm.enrichment.coverage.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.crm.enrichment.hygiene.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.crm.enrichment.preview.key() });
       refreshParties();
       onApplied(res.appliedCount);
@@ -552,6 +559,316 @@ function WebsiteProbeDialog({
   );
 }
 
+function HygieneShieldCard({
+  canEdit,
+  taxLookupEnabled,
+  onApplied,
+}: {
+  canEdit: boolean;
+  taxLookupEnabled: boolean;
+  onApplied: (appliedCount: number) => void;
+}) {
+  const t = useTranslations('contacts.enrichment');
+  const f = useFormat();
+  const aiEnabled = isCrmAiEnabled();
+  const [includeTaxLookup, setIncludeTaxLookup] = useState(false);
+  const [confirmVerifiedMst, setConfirmVerifiedMst] = useState<MstRiskWarning | null>(null);
+  const [shieldError, setShieldError] = useState<string | null>(null);
+
+  const hygiene = useQuery({
+    ...orpc.crm.enrichment.hygiene.queryOptions({
+      input: { includeTaxLookup, limit: 25 },
+    }),
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
+
+  const applyAddress = useMutation({
+    mutationFn: async ({
+      risk,
+      confirmOverwriteVerified = false,
+    }: {
+      risk: MstRiskWarning;
+      confirmOverwriteVerified?: boolean;
+    }) => {
+      if (!risk.registeredAddress) return null;
+      return orpc.crm.enrichment.apply.call({
+        idempotencyKey: makeIdempotencyKey(),
+        items: [
+          {
+            partyId: risk.partyId,
+            expectedVersion: risk.partyVersion,
+            field: 'address',
+            value: risk.registeredAddress,
+            source: 'vietnam_mst_lookup',
+            ...(confirmOverwriteVerified ? { confirmOverwriteVerified: true } : {}),
+          },
+        ],
+      });
+    },
+    onMutate: () => {
+      setShieldError(null);
+    },
+    onSuccess: (res) => {
+      if (!res) return;
+      setConfirmVerifiedMst(null);
+      onApplied(res.appliedCount);
+      void queryClient.invalidateQueries({ queryKey: orpc.crm.enrichment.coverage.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.crm.enrichment.hygiene.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.crm.enrichment.preview.key() });
+      refreshParties();
+    },
+    onError: (err, vars) => {
+      const code = (err as { code?: unknown } | null)?.code;
+      if (code === 'VERIFIED_VALUE_PROTECTED' && !vars.confirmOverwriteVerified) {
+        setConfirmVerifiedMst(vars.risk);
+        return;
+      }
+      setShieldError(errorMessage(err));
+    },
+  });
+
+  const raw = hygiene.data as Partial<CrmHygieneSummaryOutput> | undefined;
+  const data = raw && 'summary' in raw ? (raw as CrmHygieneSummaryOutput) : undefined;
+  const bouncedEmails = data?.bouncedEmails ?? [];
+  const mstRisks = data?.mstRisks ?? [];
+  const summary = data?.summary;
+  const effectiveTaxEnabled = data?.taxLookupEnabled ?? taxLookupEnabled;
+
+  return (
+    <Card data-testid="enrichment-shield-card">
+      <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div className="space-y-1">
+          <CardTitle className="flex items-center gap-2">
+            <ShieldCheckIcon className="size-4 text-primary" />
+            <span>{t('shield.title')}</span>
+          </CardTitle>
+          <CardDescription>{t('shield.subtitle')}</CardDescription>
+        </div>
+        {canEdit && effectiveTaxEnabled && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className={PHONE_TARGET}
+            disabled={hygiene.isFetching}
+            onClick={() => {
+              if (includeTaxLookup) {
+                void hygiene.refetch();
+              } else {
+                setIncludeTaxLookup(true);
+              }
+            }}
+            data-testid="shield-refresh-mst"
+          >
+            {hygiene.isFetching ? t('shield.refreshingMst') : t('shield.refreshMst')}
+          </Button>
+        )}
+      </CardHeader>
+      <CardContent className="space-y-4">
+        {shieldError && <ErrorText>{shieldError}</ErrorText>}
+        {hygiene.isLoading ? (
+          <p className="text-xs text-muted-foreground" role="status">
+            {t('shield.loading')}
+          </p>
+        ) : hygiene.error ? (
+          <LoadError error={hygiene.error} refetch={hygiene.refetch} isFetching={hygiene.isFetching} />
+        ) : !data ? (
+          <Empty title={t('shield.emptyTitle')} hint={t('shield.emptyHint')} compact />
+        ) : (
+          <>
+            <div className="flex flex-wrap gap-2" data-testid="shield-summary-badges">
+              <Badge variant={summary && summary.bouncedCount > 0 ? 'destructive' : 'secondary'} className="tabular-nums">
+                {t('shield.bouncedMetric', { count: f.number(summary?.bouncedCount ?? 0) })}
+              </Badge>
+              <Badge variant={summary && summary.mstRiskCount > 0 ? 'destructive' : 'secondary'} className="tabular-nums">
+                {t('shield.mstMetric', { count: f.number(summary?.mstRiskCount ?? 0) })}
+              </Badge>
+              <Badge variant={summary && summary.mstAddressDriftCount > 0 ? 'warning' : 'secondary'} className="tabular-nums">
+                {t('shield.driftMetric', { count: f.number(summary?.mstAddressDriftCount ?? 0) })}
+              </Badge>
+              <Badge variant={summary && summary.impactedOpenDeals > 0 ? 'warning' : 'outline'} className="tabular-nums">
+                {t('shield.openDealsMetric', { count: f.number(summary?.impactedOpenDeals ?? 0) })}
+              </Badge>
+            </div>
+
+            {!data.taxLookupEnabled && (
+              <p className="text-xs text-muted-foreground" data-testid="shield-mst-off-note">
+                {t('shield.mstOffNote')}
+              </p>
+            )}
+
+            {data.taxLookupStopReason && (
+              <p className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground" role="status">
+                {t(`preview.mstStop.${data.taxLookupStopReason}`)}
+              </p>
+            )}
+
+            {bouncedEmails.length === 0 && mstRisks.length === 0 ? (
+              <Empty title={t('shield.emptyTitle')} hint={t('shield.emptyHint')} compact />
+            ) : (
+              <div className="space-y-4">
+                {bouncedEmails.length > 0 && (
+                  <div className="space-y-2" data-testid="shield-bounced-section">
+                    <h3 className="text-xs font-semibold text-muted-foreground">
+                      {t('shield.bouncedSection')}
+                    </h3>
+                    <ul className="space-y-2">
+                      {bouncedEmails.map((item) => (
+                        <li
+                          key={`${item.partyId}:${item.email}`}
+                          className="space-y-2 rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-sm"
+                          data-testid="shield-bounced-item"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-medium text-foreground">{item.partyName}</span>
+                              <span className="text-xs text-muted-foreground break-all">{item.email}</span>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <Badge variant="destructive">
+                                {t(`shield.bouncedReason.${item.suppressionReason ?? 'unknown'}`)}
+                              </Badge>
+                              {item.hasOpenDeal && <Badge variant="outline">{t('shield.openDealBadge')}</Badge>}
+                              {item.hasSentQuote && <Badge variant="warning">{t('shield.sentQuoteBadge')}</Badge>}
+                            </div>
+                          </div>
+                          {canEdit && aiEnabled && (
+                            <FollowupDraftAction
+                              input={{
+                                reason: 'customer_bounced',
+                                partyId: item.partyId,
+                                ...(item.latestDealId ? { dealId: item.latestDealId } : {}),
+                              }}
+                              label={item.partyName}
+                              buttonLabel={t('shield.askMessage')}
+                              buttonAriaLabel={t('shield.askMessageOf', { name: item.partyName })}
+                            />
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {mstRisks.length > 0 && (
+                  <div className="space-y-2" data-testid="shield-mst-section">
+                    <h3 className="text-xs font-semibold text-muted-foreground">
+                      {t('shield.mstSection')}
+                    </h3>
+                    <ul className="space-y-2">
+                      {mstRisks.map((risk) => {
+                        const statusRisk = isMstRiskStatus(risk.mstStatus);
+                        return (
+                          <li
+                            key={`${risk.partyId}:${risk.cacheId}`}
+                            className={`space-y-2 rounded-lg border p-3 text-sm ${
+                              statusRisk
+                                ? 'border-destructive/40 bg-destructive/10'
+                                : 'border-warning/40 bg-warning/10'
+                            }`}
+                            data-testid="shield-mst-item"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-medium text-foreground">{risk.partyName}</span>
+                                <Badge variant="outline" className="font-mono">
+                                  {risk.taxCode}
+                                </Badge>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <Badge variant={statusRisk ? 'destructive' : 'secondary'}>
+                                  {t(`shield.mstStatus.${risk.mstStatus}`)}
+                                </Badge>
+                                {risk.addressDrifted && (
+                                  <Badge variant="warning">{t('shield.addressDriftBadge')}</Badge>
+                                )}
+                                {risk.hasOpenDeal && <Badge variant="outline">{t('shield.openDealBadge')}</Badge>}
+                                {risk.hasSentQuote && <Badge variant="warning">{t('shield.sentQuoteBadge')}</Badge>}
+                              </div>
+                            </div>
+                            {risk.addressDrifted && (
+                              <div className="space-y-0.5 text-xs text-muted-foreground">
+                                {risk.storedAddress && (
+                                  <p>{t('shield.storedAddress', { value: risk.storedAddress })}</p>
+                                )}
+                                {risk.registeredAddress && (
+                                  <p className="font-medium text-foreground">
+                                    {t('shield.registeredAddress', { value: risk.registeredAddress })}
+                                  </p>
+                                )}
+                              </div>
+                            )}
+                            <div className="flex flex-wrap items-center gap-2">
+                              {canEdit && risk.addressDrifted && risk.registeredAddress && (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  className={PHONE_TARGET}
+                                  disabled={applyAddress.isPending}
+                                  loading={
+                                    applyAddress.isPending && applyAddress.variables?.risk.partyId === risk.partyId
+                                  }
+                                  onClick={() => applyAddress.mutate({ risk })}
+                                  data-testid="shield-apply-address"
+                                >
+                                  {applyAddress.isPending && applyAddress.variables?.risk.partyId === risk.partyId
+                                    ? t('shield.applyingAddress')
+                                    : t('shield.applyTaxAddress')}
+                                </Button>
+                              )}
+                              {canEdit && aiEnabled && (
+                                <FollowupDraftAction
+                                  input={{
+                                    reason: 'mst_status_changed',
+                                    partyId: risk.partyId,
+                                    ...(risk.latestDealId ? { dealId: risk.latestDealId } : {}),
+                                  }}
+                                  label={risk.partyName}
+                                  buttonLabel={t('shield.askMessage')}
+                                  buttonAriaLabel={t('shield.askMessageOf', { name: risk.partyName })}
+                                />
+                              )}
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            )}
+          </>
+        )}
+      </CardContent>
+      <ConfirmDialog
+        open={confirmVerifiedMst !== null}
+        onOpenChange={(open) => {
+          if (!open) setConfirmVerifiedMst(null);
+        }}
+        title={t('shield.confirmVerifiedTitle')}
+        description={
+          confirmVerifiedMst
+            ? t('shield.confirmVerifiedDescription', {
+                name: confirmVerifiedMst.partyName,
+                current: confirmVerifiedMst.storedAddress ?? t('preview.emptyValue'),
+                next: confirmVerifiedMst.registeredAddress ?? '',
+              })
+            : ''
+        }
+        confirm={t('shield.confirmVerifiedAction')}
+        destructive
+        onConfirm={() => {
+          if (confirmVerifiedMst) {
+            applyAddress.mutate({ risk: confirmVerifiedMst, confirmOverwriteVerified: true });
+          }
+        }}
+      />
+    </Card>
+  );
+}
+
 export function CrmEnrichmentPanel({
   canEdit,
   defaultScope = 'contacts',
@@ -819,6 +1136,12 @@ export function CrmEnrichmentPanel({
           )}
         </CardContent>
       </Card>
+
+      <HygieneShieldCard
+        canEdit={canEdit}
+        taxLookupEnabled={data.taxLookupEnabled}
+        onApplied={(count) => setStatusNotice(t('appliedNotice', { count: f.number(count) }))}
+      />
 
       {canEdit && (
         <PreviewEnrichSheet
