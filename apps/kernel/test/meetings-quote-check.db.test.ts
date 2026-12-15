@@ -500,7 +500,8 @@ suite('Vy checking a draft quote against published meeting minutes (#6337)', () 
       visibility: 'org',
       startedAt: '2026-11-18T03:00:00Z',
       decisions: ['Chốt điều khoản thanh toán 50% trước và 50% sau nghiệm thu.'],
-      items: [{ title: CANARY_CONTACT_ITEM, contactInTitle: true }],
+      // The second item carries a phone number but its stored flag is empty (written before a rule change): the rule of today leaves it out too (#8989).
+      items: [{ title: CANARY_CONTACT_ITEM, contactInTitle: true }, { title: 'CANARY_UNFLAGGED_CONTACT gọi 0912345678' }],
     });
     const m3 = await seedMeeting({
       dealId: deal.id,
@@ -525,6 +526,7 @@ suite('Vy checking a draft quote against published meeting minutes (#6337)', () 
       CANARY_DRAFT_DECISION,
       CANARY_PRIVATE_MEETING,
       CANARY_CONTACT_ITEM,
+      'CANARY_UNFLAGGED_CONTACT',
       CANARY_EXPIRED,
       'CANARY_OLDEST_FOURTH_DECISION',
     ]) {
