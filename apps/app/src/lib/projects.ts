@@ -9,6 +9,7 @@ import {
   type ProjectBoard,
   type ProjectColumn,
   type ProjectColumnColor,
+  type ProjectHealthStatus,
   type ProjectLabelColorToken,
   type ProjectMilestoneStatus,
   type ProjectStatus,
@@ -383,6 +384,15 @@ export function projectStatusVariant(status: ProjectStatus): 'brand' | 'warning'
   if (status === 'active') return 'brand';
   if (status === 'on_hold') return 'warning';
   if (status === 'done') return 'success';
+  return 'outline';
+}
+
+export function projectHealthVariant(
+  health: ProjectHealthStatus | null,
+): 'success' | 'warning' | 'destructive' | 'outline' {
+  if (health === 'on_track') return 'success';
+  if (health === 'at_risk') return 'warning';
+  if (health === 'off_track') return 'destructive';
   return 'outline';
 }
 

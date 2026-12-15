@@ -6,7 +6,7 @@
 // shared. The lock and the word "Riêng tư" or "Dùng chung" are always beside the title. Owners and admins may pin,
 // archive or delete a shared note; viewers write nothing. The server and the row policies decide; the screen only
 // hides what can never succeed.
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
@@ -19,6 +19,8 @@ import {
   formatMeetingSummaryNote,
   type EnexImportResult,
   type Note,
+  type NoteEmbeddedProject,
+  type NoteEmbeddedTask,
   type NoteLinkTargetInput,
   type NoteListView,
   type NoteSelectionTransformMode,
@@ -41,6 +43,7 @@ import { Input } from '@ludy/ui/components/input';
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '@ludy/ui/components/popover';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { SegmentedControl, SegmentedControlItem } from '@ludy/ui/components/segmented-control';
+import { Skeleton } from '@ludy/ui/components/skeleton';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { cn } from '@ludy/ui/lib/utils';
 import { meetingsInstalled } from '../components/linked-meetings.tsx';
@@ -64,6 +67,12 @@ import { NoteShareCommsDialog } from '../components/note-share-comms-dialog.tsx'
 import { NoteShareDialog } from '../components/note-share-dialog.tsx';
 import { NoteBreadcrumbs, NoteReparentPicker } from '../components/notes/note-breadcrumbs.tsx';
 import { countOpenNoteComments } from '../components/notes/note-comments-panel.tsx';
+import {
+  NoteProjectEmbedCard,
+  NoteTaskEmbedCard,
+  NoteUnavailableEmbedCard,
+} from '../components/notes/note-embed-cards.tsx';
+import { NoteEmbedPickerDialog, type NoteEmbedPickerTab } from '../components/notes/note-embed-picker.tsx';
 import { NoteKnowledgeQaPanel } from '../components/notes/note-knowledge-qa-panel.tsx';
 import { NotesGovernancePanel } from '../components/notes/note-governance-table.tsx';
 import { NoteWikiAuditDialog } from '../components/notes/note-wiki-audit-dialog.tsx';
@@ -83,7 +92,13 @@ import { VisibilityBadge, refreshNotes } from '../components/notes-panel.tsx';
 import { Empty, ErrorText, ListSkeleton, LoadError, Spinner } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, clientForOrg, errorMessage, orpc, queryClient } from '../lib/api.ts';
-import { Markdown, toggleMarkdownTaskLine, type CalloutVariant, type WikiLinkResolver } from '../lib/markdown.tsx';
+import {
+  Markdown,
+  toggleMarkdownTaskLine,
+  type CalloutVariant,
+  type MarkdownEmbedBlock,
+  type WikiLinkResolver,
+} from '../lib/markdown.tsx';
 import { applyFormat, shortcutFormat, type MarkdownFormat } from '../lib/markdown-edit.ts';
 import { createAutosaver, type Autosaver, type NoteValues, type SaveState } from '../lib/note-autosave.ts';
 import type { NoteTocHeading } from '../lib/note-toc.ts';
@@ -101,6 +116,7 @@ import {
   findActiveSlashCommand,
   findTodayDailyNote,
   foldSearchText,
+  insertNoteEmbedToken,
   todayLocalDate,
   type NoteSlashCommandId,
   type NoteSlashCommandItem,
@@ -121,9 +137,11 @@ import {
 } from '../lib/notes-nav-prefs.ts';
 import { useScreenTitle } from '../lib/screen-title.ts';
 import { toast } from '../lib/toast.ts';
+import { useDebounced } from '../lib/use-debounced.ts';
 import {
   buildNoteBreadcrumbs,
   cleanNoteLineText,
+  extractNoteEmbedIds,
   extractNoteTodoTitle,
   findActiveWikiAutocomplete,
   insertWikiLinkAt,
@@ -256,6 +274,11 @@ function Editor({
   const [wikiIndex, setWikiIndex] = useState(0);
   const [slashDismissedAt, setSlashDismissedAt] = useState<number | null>(null);
   const [slashIndex, setSlashIndex] = useState(0);
+  const [embedPicker, setEmbedPicker] = useState<{
+    open: boolean;
+    tab: NoteEmbedPickerTab;
+    range: { start: number; end: number } | null;
+  }>({ open: false, tab: 'task', range: null });
   const locked = applyingSummary || summarySyncError;
   const bodyRef = useRef<HTMLTextAreaElement>(null);
   const wikiListboxId = `note-wiki-listbox-${note.id}`;
@@ -296,6 +319,67 @@ function Editor({
   const liveTitle = editable ? values.title : note.title;
   const liveBody = editable ? values.body : note.body;
   const liveTags = useMemo(() => (editable ? parseTags(values.tags) : note.tags), [editable, values.tags, note.tags]);
+
+  const debouncedEmbedBody = useDebounced(liveBody, 300);
+  const embedIds = useMemo(() => extractNoteEmbedIds(debouncedEmbedBody), [debouncedEmbedBody]);
+  const hasEmbeds = embedIds.taskIds.length > 0 || embedIds.projectIds.length > 0;
+  const embedsQuery = useQuery({
+    ...orpc.notes.resolveEmbeds.queryOptions({ input: embedIds }),
+    enabled: role !== undefined && hasEmbeds && (showPreview || printOpen || !editable),
+    placeholderData: keepPreviousData,
+    retry: false,
+  });
+
+  const renderResolvedEmbed = (embed: MarkdownEmbedBlock, interactive: boolean) => {
+    const map = embed.embedType === 'task' ? embedsQuery.data?.tasks : embedsQuery.data?.projects;
+    const resolved = map ? (map[embed.id] ?? map[embed.id.toUpperCase()]) : undefined;
+    if (resolved === undefined) {
+      if (embedsQuery.isPending || embedsQuery.isFetching) {
+        return <Skeleton className="h-16 w-full rounded-lg" data-testid="note-embed-loading" />;
+      }
+      return <NoteUnavailableEmbedCard />;
+    }
+    if (resolved === null) {
+      return <NoteUnavailableEmbedCard />;
+    }
+    if (embed.embedType === 'task') {
+      return <NoteTaskEmbedCard slug={slug} task={resolved as NoteEmbeddedTask} interactive={interactive} />;
+    }
+    return <NoteProjectEmbedCard slug={slug} project={resolved as NoteEmbeddedProject} interactive={interactive} />;
+  };
+
+  const openEmbedPicker = (tab: NoteEmbedPickerTab, overrideRange?: { start: number; end: number }) => {
+    if (locked) return;
+    const el = bodyRef.current;
+    const range = overrideRange ?? {
+      start: el?.selectionStart ?? values.body.length,
+      end: el?.selectionEnd ?? values.body.length,
+    };
+    setEmbedPicker({
+      open: true,
+      tab: tab === 'project' && hasProjects ? 'project' : 'task',
+      range,
+    });
+  };
+
+  const handlePickEmbed = (embedType: NoteEmbedPickerTab, id: string) => {
+    if (locked) return;
+    const el = bodyRef.current;
+    const start = embedPicker.range?.start ?? el?.selectionStart ?? values.body.length;
+    const end = embedPicker.range?.end ?? el?.selectionEnd ?? start;
+    const next = insertNoteEmbedToken(values.body, start, end, embedType, id);
+    if (next.value.length > NOTE_BODY_MAX) return;
+    edit({ body: next.value });
+    setCursorPos(next.caret);
+    setSelection({ start: next.caret, end: next.caret });
+    setEmbedPicker((prev) => ({ ...prev, open: false, range: null }));
+    requestAnimationFrame(() => {
+      const target = bodyRef.current;
+      if (!target) return;
+      target.focus();
+      target.setSelectionRange(next.caret, next.caret);
+    });
+  };
 
   const exportSingleMd = async () => {
     if (exportingSingle) return;
@@ -745,12 +829,12 @@ function Editor({
 
   const slashCommands = useMemo<NoteSlashCommandItem[]>(
     () =>
-      NOTE_SLASH_COMMANDS.map((spec) => ({
+      NOTE_SLASH_COMMANDS.filter((spec) => spec.id !== 'embedProject' || hasProjects).map((spec) => ({
         ...spec,
         label: t(`slashMenu.commands.${spec.id}.label`),
         description: t(`slashMenu.commands.${spec.id}.description`),
       })),
-    [t],
+    [t, hasProjects],
   );
   const slashMatch = editable && showEditor && !locked ? findActiveSlashCommand(values.body, cursorPos) : null;
   const slashOpen = slashMatch !== null && slashDismissedAt !== slashMatch.from ? slashMatch : null;
@@ -762,6 +846,16 @@ function Editor({
 
   const pickSlashCommand = (commandId: NoteSlashCommandId) => {
     if (!slashOpen || locked) return;
+    if (commandId === 'embedTask' || commandId === 'embedProject') {
+      const next = applySlashCommand(values.body, slashOpen.from, cursorPos, commandId);
+      edit({ body: next.value });
+      setCursorPos(next.caret);
+      setSelection({ start: next.caret, end: next.caret });
+      setSlashDismissedAt(null);
+      setSlashIndex(0);
+      openEmbedPicker(commandId === 'embedProject' ? 'project' : 'task', { start: next.caret, end: next.caret });
+      return;
+    }
     const next = applySlashCommand(values.body, slashOpen.from, cursorPos, commandId, {
       tableCol1: t('slashMenu.tableCol1'),
       tableCol2: t('slashMenu.tableCol2'),
@@ -1075,6 +1169,7 @@ function Editor({
         isTaskSynced={canMakeTodo ? isTaskSynced : undefined}
         syncedTaskLabel={t('syncedTodoBadge')}
         headingIdPrefix={headingIdPrefix}
+        renderEmbed={(embed) => renderResolvedEmbed(embed, true)}
       />
     );
 
@@ -1373,21 +1468,38 @@ function Editor({
                       </Button>
                     )}
                     {!inTrash && editable && (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="ghost"
-                        disabled={blocked || state === 'conflict'}
-                        onClick={() => {
-                          setDocMoreOpen(false);
-                          setSopVyOpen(true);
-                        }}
-                        className="w-full justify-start gap-2 max-md:min-h-11"
-                        data-testid="note-menu-standardize-sop"
-                      >
-                        <ProjectIcon name="sparkles" className="size-3.5" />
-                        <span>{t('sopVy.triggerButton')}</span>
-                      </Button>
+                      <>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          disabled={locked}
+                          onClick={() => {
+                            setDocMoreOpen(false);
+                            openEmbedPicker('task');
+                          }}
+                          className="w-full justify-start gap-2 max-md:min-h-11"
+                          data-testid="note-menu-insert-embed-btn"
+                        >
+                          <ProjectIcon name="board" className="size-3.5" />
+                          <span>{t('embeds.insertMenuAction')}</span>
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          disabled={blocked || state === 'conflict'}
+                          onClick={() => {
+                            setDocMoreOpen(false);
+                            setSopVyOpen(true);
+                          }}
+                          className="w-full justify-start gap-2 max-md:min-h-11"
+                          data-testid="note-menu-standardize-sop"
+                        >
+                          <ProjectIcon name="sparkles" className="size-3.5" />
+                          <span>{t('sopVy.triggerButton')}</span>
+                        </Button>
+                      </>
                     )}
                     {!inTrash && (
                       <>
@@ -1783,6 +1895,18 @@ function Editor({
                             {t(`toolbar.${kind}`)}
                           </Button>
                         ))}
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="max-md:min-h-11"
+                          disabled={locked}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => openEmbedPicker('task')}
+                          data-testid="note-insert-embed-btn"
+                        >
+                          {t('embeds.insertButton')}
+                        </Button>
                         {canMakeTodo && (
                           <Button
                             type="button"
@@ -2017,6 +2141,7 @@ function Editor({
                     resolveWikiLink={resolveWikiLink}
                     calloutLabels={calloutLabels}
                     headingIdPrefix={headingIdPrefix}
+                    renderEmbed={(embed) => renderResolvedEmbed(embed, true)}
                   />
                 )}
                 {!note.mine && <p className="text-xs text-subtle-foreground">{t('readOnly')}</p>}
@@ -2070,7 +2195,26 @@ function Editor({
           tags={liveTags}
           updatedAt={note.updatedAt}
           calloutLabels={calloutLabels}
+          renderEmbed={(embed) => renderResolvedEmbed(embed, false)}
         />
+        {editable && (
+          <NoteEmbedPickerDialog
+            open={embedPicker.open}
+            onOpenChange={(nextOpen) => {
+              setEmbedPicker((prev) =>
+                nextOpen ? { ...prev, open: true } : { ...prev, open: false, range: null },
+              );
+              if (!nextOpen) {
+                requestAnimationFrame(() => {
+                  bodyRef.current?.focus();
+                });
+              }
+            }}
+            initialTab={embedPicker.tab}
+            projectsEnabled={hasProjects}
+            onPick={handlePickEmbed}
+          />
+        )}
         {canShareComms && (
           <NoteShareCommsDialog
             open={shareCommsState.open}
