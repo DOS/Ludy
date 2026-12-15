@@ -122,7 +122,7 @@ export function AnalyticsOverviewPanel({
         <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
           <span>{t('window.rangeHint', { from: f.date(data.from), to: f.date(data.to) })}</span>
           <Badge variant="outline">
-            {t('kpi.activeSources', { active: data.sources.active, total: data.sources.total })}
+            {t('kpi.activeSources', { active: f.number(data.sources.active), total: f.number(data.sources.total) })}
           </Badge>
         </div>
       </div>
@@ -464,7 +464,7 @@ export function AnalyticsSourcesPanel({
           <Card>
             <CardHeader>
               <CardTitle>{t('csvImport.title')}</CardTitle>
-              <CardDescription>{t('csvImport.hint', { maxRows: ANALYTICS_CSV_MAX_ROWS })}</CardDescription>
+              <CardDescription>{t('csvImport.hint', { maxRows: f.number(ANALYTICS_CSV_MAX_ROWS) })}</CardDescription>
             </CardHeader>
             <CardContent>
               {sources.length === 0 ? (
@@ -529,8 +529,8 @@ export function AnalyticsSourcesPanel({
                   {importResult && (
                     <Alert role="status" aria-live="polite">
                       {t('csvImport.successSummary', {
-                        processed: importResult.rowsProcessed,
-                        upserted: importResult.rowsUpserted,
+                        processed: f.number(importResult.rowsProcessed),
+                        upserted: f.number(importResult.rowsUpserted),
                         from: f.date(importResult.dateRange.from),
                         to: f.date(importResult.dateRange.to),
                       })}
