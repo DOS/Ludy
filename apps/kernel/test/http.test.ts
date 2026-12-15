@@ -369,7 +369,7 @@ describe('configuration guards', () => {
     expect(loadConfig({ ...base, LUDY_MODULES: 'kernel' }).LUDY_MODULES).toEqual(['kernel']);
     expect(loadConfig({ ...base, LUDY_MODULES: ' Finance ' }).LUDY_MODULES).toEqual(['kernel', 'finance']);
     expect(loadConfig({ ...base, LUDY_MODULES: 'finance,kernel' }).LUDY_MODULES).toEqual(['kernel', 'finance']);
-    expect(() => loadConfig({ ...base, LUDY_MODULES: 'kernel,service' })).toThrow(/LUDY_MODULES \(unknown module\(s\) service; available: kernel, finance, social, ads, crm, notes, hr, meetings, projects, sign, email\)/);
+    expect(() => loadConfig({ ...base, LUDY_MODULES: 'kernel,service' })).toThrow(/LUDY_MODULES \(unknown module\(s\) service; available: kernel, finance, social, ads, crm, notes, hr, meetings, projects, sign, email, analytics\)/);
   });
 
   it('never resolves the session check to "no check" by default', () => {

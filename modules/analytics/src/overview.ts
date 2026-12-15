@@ -18,10 +18,14 @@ const MAX_CRM_DEALS_SAMPLE = 100;
 const MAX_ADS_ACCOUNTS_SAMPLE = 25;
 
 interface FinanceOverviewShape {
-  revenue?: string;
-  expenses?: string;
-  profit?: string;
-  cash?: string;
+  cash?: { amount?: string };
+  profit?: { amount?: string };
+  months?: Array<{
+    month?: string;
+    revenue?: string;
+    costs?: string;
+    profit?: string;
+  }>;
 }
 
 interface CrmDealPageShape {
@@ -96,14 +100,18 @@ export const analyticsOverviewGet = defineCommand({
         .executeTakeFirst(),
     ]);
 
-    const financeRes = await safeQuery<FinanceOverviewShape>(ctx, 'finance.overview', { month });
+    const financeRes = await safeQuery<FinanceOverviewShape>(ctx, 'finance.overview', {
+      range: 'this_month',
+      asOf: range.to,
+    });
+    const currentMonthFinance = financeRes?.months?.find((entry) => entry.month === month);
     const finance = financeRes
       ? {
           available: true,
-          revenue: toMoney(money(financeRes.revenue ?? '0')),
-          expenses: toMoney(money(financeRes.expenses ?? '0')),
-          profit: toMoney(money(financeRes.profit ?? '0')),
-          cash: toMoney(money(financeRes.cash ?? '0')),
+          revenue: toMoney(money(currentMonthFinance?.revenue ?? '0')),
+          expenses: toMoney(money(currentMonthFinance?.costs ?? '0')),
+          profit: toMoney(money(financeRes.profit?.amount ?? currentMonthFinance?.profit ?? '0')),
+          cash: toMoney(money(financeRes.cash?.amount ?? '0')),
         }
       : {
           available: false,
