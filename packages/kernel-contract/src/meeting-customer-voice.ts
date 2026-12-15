@@ -144,7 +144,7 @@ function contactHeldBack(texts: readonly string[], hold: CustomerVoiceHold): boo
   const read = (text: string): string => customerVoiceFlat(text).normalize('NFKC');
   const held = texts.map((text) => !customerVoiceEligible(text) || (link !== undefined && link(read(text))));
   // The facts the model could be given, in order: a fact held back alone, or empty (blank, only invisible characters), is not one of them, so the two sides of such a fact are neighbours here (a number broken
-  // around a dropped line, "Gọi 0901", "hoặc lan@congty.vn", "234 567", is read together by the model all the same).
+  // around a dropped line, "Gọi 0901", "hoặc lan@example.com", "234 567", is read together by the model all the same).
   const live: number[] = [];
   texts.forEach((text, index) => {
     if (!held[index] && read(text) !== '') live.push(index);
@@ -189,7 +189,7 @@ function contactHeldBack(texts: readonly string[], hold: CustomerVoiceHold): boo
       held[order[k - 1] as number] = true;
     }
   }
-  // A fact held back alone whose digits run up to the boundary with a neighbour's digits ("Lan 0901 234" then "567, email lan@congty.vn") is a number cut in the middle: the neighbour goes too. Read over the facts in
+  // A fact held back alone whose digits run up to the boundary with a neighbour's digits ("Lan 0901 234" then "567, email lan@example.com") is a number cut in the middle: the neighbour goes too. Read over the facts in
   // order, blank ones skipped, so the cut may lie around an empty line.
   for (let k = 0; k + 1 < order.length; k += 1) {
     const left = order[k] as number;
