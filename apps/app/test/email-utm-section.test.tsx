@@ -5,12 +5,19 @@
 import { type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
-import { describe, expect, it } from 'vitest';
-import { EmailUtmDetailBadge, EmailUtmSection, buildUtmSavePayload, hasInvalidUtmInputs } from '../src/components/email-utm-section.tsx';
+import { describe, expect, it, vi } from 'vitest';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { I18nProvider } from '../src/i18n/provider.tsx';
 import { catalog, setActiveLocale } from '../src/i18n/runtime.ts';
+
+vi.mock('../src/lib/api.ts', () => ({
+  errorMessage: (e: unknown) => String(e),
+}));
+
+const { EmailUtmDetailBadge, EmailUtmSection, buildUtmSavePayload, hasInvalidUtmInputs } = await import(
+  '../src/components/email-utm-section.tsx'
+);
 
 function renderWithIntl(locale: 'vi' | 'en', node: ReactNode): string {
   setActiveLocale(locale);
