@@ -60,6 +60,10 @@ describe('scrubContactDetails: a number next to a removed link, with a word or l
     for (const text of ['Họp 18/12/2026 9:30 zalo.me', 'Họp lúc 9:30 18/12/2026 zalo.me', 'acme.vn họp 18/12/2026 14:00', '12/12/2026 09:30 acme.vn', 'acme.vn ngày 12/12/2026 09:30']) {
       expect(scrubContactDetails(text, 200), text).toBe(text.replace(/ ?(zalo\.me|acme\.vn) ?/u, ' ').trim());
     }
+    // Punctuation around the date or the time does not make it a number (Codex review of #9153).
+    for (const text of ['H\u1ecdp 18/12/2026 9:30, zalo.me', 'H\u1ecdp 18/12/2026, 9:30 zalo.me', 'H\u1ecdp (18/12/2026 9:30) zalo.me', 'H\u1ecdp 18/12/2026 9:30. zalo.me', 'H\u1ecdp 18/12/2026; 9:30; zalo.me']) {
+      expect(scrubContactDetails(text, 200), text).toBe(text.replace(' zalo.me', '').trim());
+    }
     expect(scrubContactDetails('acme.vn 12/12/2026 09:30', 200)).toBe('');
   });
 

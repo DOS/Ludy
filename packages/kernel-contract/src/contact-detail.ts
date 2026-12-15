@@ -986,7 +986,12 @@ const GAP_WORDS_MAX = 2;
 const GLUED_LETTERS = /^\p{L}{1,3}(?=\p{N})/u;
 // A token that is a date or a time of day on its own ("18/12", "18/12/2026", "9:30", "09:30:00"): a run made only of them next to a link is a meeting reminder, no phone number.
 const CALENDAR_TOKEN = /^(?:\d{1,2}[/.-]\d{1,2}|\d{1,2}:\d{2}(?::\d{2})?(?:[.,]\d{1,3})?)$/u;
-const isCalendarToken = (token: string): boolean => CALENDAR_TOKEN.test(token) || isDateRun(token);
+// Brackets in front of it and a comma, a colon, a full stop or a closing bracket behind it do not change what it is ("9:30,", "(18/12/2026").
+const CALENDAR_EDGES = /^[([{]+|[)\]},;:.]+$/gu;
+const isCalendarToken = (token: string): boolean => {
+  const core = token.replace(CALENDAR_EDGES, '');
+  return CALENDAR_TOKEN.test(core) || isDateRun(core);
+};
 // The digits a run needs to be a phone number for the scrub: the same 7 as `stripPhoneRuns` (a number of 7 or 8 digits is a landline or a service number, a mobile number without its 0 has 9).
 const PHONE_RUN_DIGITS_MIN = 7;
 // The phone sign put where a removed token stood, in the text that is judged: `Tel:`, the strongest one of the rule (it holds a service number such as `Tel: 1800/1234` as well as a mobile).
