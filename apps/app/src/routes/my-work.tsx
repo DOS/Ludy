@@ -39,14 +39,12 @@ import {
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
-import { Card } from '@ludy/ui/components/card';
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@ludy/ui/components/dialog';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Popover, PopoverContent, PopoverTrigger } from '@ludy/ui/components/popover';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { RepeatIcon } from '@ludy/ui/components/repeat-icon';
-import { StickyActionBar } from '@ludy/ui/components/sticky-action-bar';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/tooltip';
 import { cn } from '@ludy/ui/lib/utils';
 import { DateInput } from '../components/date-input.tsx';
@@ -58,11 +56,9 @@ import { MyWorkVyPlannerPanel } from '../components/my-work-vy-planner.tsx';
 import { MyWorkFocusBar } from '../components/my-work/my-work-focus-bar.tsx';
 import {
   MyWorkSmartFilterDialog,
-  MyWorkSmartFiltersStrip,
   type ActiveSmartFilter,
   type SmartFilterFormValue,
 } from '../components/my-work/my-work-smart-filters.tsx';
-import { MyWorkStreakCard } from '../components/my-work/my-work-streak-card.tsx';
 import { MY_WORK_LIST_COLOR_DOT, MyWorkToolbar, type MyWorkTab } from '../components/my-work/my-work-toolbar.tsx';
 import { MyWorkInlineDuePopover, MyWorkInlinePriorityPopover } from '../components/my-work/my-work-inline-popovers.tsx';
 import { MyWorkShortcutsDialog } from '../components/my-work/my-work-shortcuts-dialog.tsx';
@@ -128,6 +124,7 @@ import {
 } from '../lib/my-work-prefs.ts';
 import {
   DEFAULT_MY_WORK_DISPLAY_PREFS,
+  myWorkTableGridClass,
   readMyWorkDisplayPrefs,
   writeMyWorkDisplayPrefs,
   type MyWorkDisplayPrefs,
@@ -204,17 +201,26 @@ function DueChip({
     ? (todo.dueTime ? t('dueAt', { day: f.date(todo.dueOn), time: todo.dueTime }) : f.date(todo.dueOn))
     : '';
   return (
-    <span className="inline-flex flex-wrap items-center gap-1">
+    <span className="inline-flex flex-wrap items-center gap-1.5">
       {hasDue && (
-        <Badge variant={todo.overdue ? 'destructive' : 'outline'} data-testid="todo-due">
+        <span
+          data-testid="todo-due"
+          className={cn(
+            'inline-flex items-center text-xs tabular-nums',
+            todo.overdue ? 'font-medium text-destructive' : 'text-muted-foreground',
+          )}
+        >
           {todo.overdue && <span className="sr-only">{t('overdue')}: </span>}
           {label}
-        </Badge>
+        </span>
       )}
       {hasTimeblock && todo.dueTime && todo.durationMinutes !== null && (
-        <Badge variant="secondary" data-testid="todo-timeblock-badge">
+        <span
+          data-testid="todo-timeblock-badge"
+          className="inline-flex items-center rounded bg-muted px-1.5 py-0.5 text-xs font-medium text-foreground tabular-nums"
+        >
           {t('timeblock.badge', { time: todo.dueTime, minutes: todo.durationMinutes })}
-        </Badge>
+        </span>
       )}
     </span>
   );
@@ -224,17 +230,22 @@ function DeadlineChip({ deadlineDate, today }: { deadlineDate: string | null; to
   const t = useTranslations('myWork');
   const f = useFormat();
   if (!deadlineDate) return null;
-  const variant = deadlineDate < today ? 'destructive' : deadlineDate === today ? 'warning' : 'outline';
+  const toneClass =
+    deadlineDate < today
+      ? 'font-medium text-destructive'
+      : deadlineDate === today
+        ? 'font-medium text-warning'
+        : 'text-muted-foreground';
   return (
-    <Badge variant={variant} className="gap-1" data-testid="todo-deadline">
+    <span className={cn('inline-flex items-center gap-1 text-xs tabular-nums', toneClass)} data-testid="todo-deadline">
       <ProjectIcon name="flag" className="size-3 shrink-0" />
       <span className="sr-only">{t('fieldDeadline')}: </span>
       {f.date(deadlineDate)}
-    </Badge>
+    </span>
   );
 }
 
-/** Compact recurring schedule badge on a personal to-do row or editor (#3557). */
+/** Compact recurring schedule indicator on a personal to-do row or editor (#3557). */
 export function TodoRecurrenceBadge({ recurrence }: { recurrence: TodoRecurrence | null | undefined }) {
   const t = useTranslations('myWork');
   if (!recurrence) return null;
@@ -249,10 +260,10 @@ export function TodoRecurrenceBadge({ recurrence }: { recurrence: TodoRecurrence
     label = recurrence.interval === 1 ? t('recurrence.badgeMonthly') : t('recurrence.badgeMonthlyMultiple', { n: String(recurrence.interval) });
   }
   return (
-    <Badge variant="outline" className="gap-1" data-testid="todo-recurrence-badge">
-      <RepeatIcon aria-hidden="true" className="size-3" />
+    <span className="inline-flex items-center gap-1 text-xs text-muted-foreground" data-testid="todo-recurrence-badge">
+      <RepeatIcon aria-hidden="true" className="size-3 shrink-0" />
       <span>{label}</span>
-    </Badge>
+    </span>
   );
 }
 
@@ -500,18 +511,16 @@ export function TodoSourceBadge({ sourceNote, slug }: { sourceNote: TodoSourceNo
         search={{ note: sourceNote.id }}
         data-testid="todo-source-note"
         aria-label={t('openSourceNote', { title: sourceNote.title ?? '' })}
-        className="inline-flex max-w-44 rounded-full focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+        className="inline-flex max-w-44 items-center truncate rounded px-1 py-0.5 text-xs text-muted-foreground hover:bg-muted/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
       >
-        <Badge variant="outline" className="max-w-full hover:bg-muted">
-          <span className="truncate">{t('sourceNoteBadge', { title: sourceNote.title ?? '' })}</span>
-        </Badge>
+        <span className="truncate">{t('sourceNoteBadge', { title: sourceNote.title ?? '' })}</span>
       </Link>
     );
   }
   return (
-    <Badge variant="outline" className="text-subtle-foreground" data-testid="todo-source-note-unavailable">
+    <span className="text-xs text-subtle-foreground" data-testid="todo-source-note-unavailable">
       {t('sourceNoteUnavailable')}
-    </Badge>
+    </span>
   );
 }
 
@@ -570,7 +579,7 @@ function TaskRow({
       data-testid="my-work-task"
       aria-current={selected ? 'true' : undefined}
       className={cn(
-        'flex flex-wrap items-center gap-3 px-4 py-2',
+        'group flex flex-wrap items-center gap-3 px-3 py-2 hover:bg-muted/25',
         selected && 'bg-primary/5 ring-1 ring-primary/40 ring-inset',
       )}
     >
@@ -583,11 +592,9 @@ function TaskRow({
           to="/$slug/projects/$id"
           params={{ slug, id: task.project.id }}
           data-testid="my-work-task-project"
-          className="inline-flex max-w-44 rounded-full focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+          className="inline-flex max-w-44 items-center truncate rounded px-1 py-0.5 text-xs text-muted-foreground hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
         >
-          <Badge variant="outline" className="max-w-full hover:bg-muted">
-            <span className="truncate">{task.project.name}</span>
-          </Badge>
+          <span className="truncate">{task.project.name}</span>
         </Link>
       )}
       {task.tainted && (
@@ -604,10 +611,10 @@ function TaskRow({
         />
       )}
       {properties.due && task.due && (
-        <Badge variant={task.overdue ? 'destructive' : 'outline'}>
+        <span className={cn('text-xs tabular-nums', task.overdue ? 'font-medium text-destructive' : 'text-muted-foreground')}>
           {task.overdue && <span className="sr-only">{t('overdue')}: </span>}
           {f.dateTime(task.due)}
-        </Badge>
+        </span>
       )}
       {onStartFocus && (
         <Button
@@ -617,38 +624,16 @@ function TaskRow({
           data-testid={`my-work-focus-trigger-${task.id}`}
           aria-label={t('focus.startFor', { title: taskTitleText(task) })}
           onClick={onStartFocus}
-          className="shrink-0 text-muted-foreground hover:text-foreground max-md:min-h-11 max-md:min-w-11"
+          className={cn(
+            'shrink-0 text-muted-foreground hover:text-foreground max-md:min-h-11 max-md:min-w-11',
+            !focusActive && 'transition-opacity motion-reduce:transition-none md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100',
+          )}
         >
           <ProjectIcon name="play" className="size-3.5" />
         </Button>
       )}
     </li>
   );
-}
-
-function myWorkTableGridClass(props: Pick<MyWorkDisplayProperties, 'due' | 'deadline' | 'list'>): string {
-  if (props.due && props.deadline && props.list) {
-    return 'grid grid-cols-[minmax(0,1fr)_auto] items-center sm:grid-cols-[minmax(0,1fr)_9.5rem_8.5rem] md:grid-cols-[minmax(0,1fr)_9rem_8rem_10.5rem]';
-  }
-  if (props.due && props.deadline && !props.list) {
-    return 'grid grid-cols-[minmax(0,1fr)_auto] items-center sm:grid-cols-[minmax(0,1fr)_9.5rem_8.5rem] md:grid-cols-[minmax(0,1fr)_9rem_8rem]';
-  }
-  if (props.due && !props.deadline && props.list) {
-    return 'grid grid-cols-[minmax(0,1fr)_auto] items-center sm:grid-cols-[minmax(0,1fr)_9.5rem] md:grid-cols-[minmax(0,1fr)_9rem_10.5rem]';
-  }
-  if (props.due && !props.deadline && !props.list) {
-    return 'grid grid-cols-[minmax(0,1fr)_auto] items-center sm:grid-cols-[minmax(0,1fr)_9.5rem] md:grid-cols-[minmax(0,1fr)_9rem]';
-  }
-  if (!props.due && props.deadline && props.list) {
-    return 'grid grid-cols-[minmax(0,1fr)] items-center sm:grid-cols-[minmax(0,1fr)_8.5rem] md:grid-cols-[minmax(0,1fr)_8rem_10.5rem]';
-  }
-  if (!props.due && props.deadline && !props.list) {
-    return 'grid grid-cols-[minmax(0,1fr)] items-center sm:grid-cols-[minmax(0,1fr)_8.5rem] md:grid-cols-[minmax(0,1fr)_8rem]';
-  }
-  if (!props.due && !props.deadline && props.list) {
-    return 'grid grid-cols-[minmax(0,1fr)] items-center md:grid-cols-[minmax(0,1fr)_10.5rem]';
-  }
-  return 'grid grid-cols-[minmax(0,1fr)] items-center';
 }
 
 function TaskTableRow({
@@ -658,6 +643,9 @@ function TaskTableRow({
   projectsActive,
   properties = DEFAULT_MY_WORK_DISPLAY_PREFS.properties,
   showListCol = properties.list,
+  showActionsCol = true,
+  deadlineCellVis = 'hidden lg:block',
+  listCellVis = 'hidden lg:block',
   tableGridClass,
   selected = false,
   focusActive = false,
@@ -669,6 +657,9 @@ function TaskTableRow({
   projectsActive: boolean;
   properties?: MyWorkDisplayProperties | undefined;
   showListCol?: boolean | undefined;
+  showActionsCol?: boolean | undefined;
+  deadlineCellVis?: string | undefined;
+  listCellVis?: string | undefined;
   tableGridClass: string;
   selected?: boolean | undefined;
   focusActive?: boolean | undefined;
@@ -686,11 +677,11 @@ function TaskTableRow({
       aria-current={selected ? 'true' : undefined}
       className={cn(
         tableGridClass,
-        'border-b border-border/60 last:border-b-0 hover:bg-muted/30',
+        'group border-b border-border/60 last:border-b-0 hover:bg-muted/25',
         selected && 'bg-primary/5 ring-1 ring-primary/40 ring-inset',
       )}
     >
-      <div role="cell" className="min-w-0 px-3 py-2">
+      <div role="cell" className="min-w-0 px-3 py-1.5">
         <div className="flex flex-wrap items-center gap-2">
           <Badge variant="secondary">{t('teamTask')}</Badge>
           <Link to="/$slug/tasks/$id" params={{ slug, id: task.id }} className="min-w-0 flex-1 truncate text-sm text-link hover:underline">
@@ -701,11 +692,9 @@ function TaskTableRow({
               to="/$slug/projects/$id"
               params={{ slug, id: task.project.id }}
               data-testid="my-work-task-project"
-              className="inline-flex max-w-44 rounded-full focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+              className="inline-flex max-w-44 items-center truncate rounded px-1 py-0.5 text-xs text-muted-foreground hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
             >
-              <Badge variant="outline" className="max-w-full hover:bg-muted">
-                <span className="truncate">{task.project.name}</span>
-              </Badge>
+              <span className="truncate">{task.project.name}</span>
             </Link>
           )}
           {task.tainted && (
@@ -721,6 +710,32 @@ function TaskTableRow({
               label={t('stepsDone', { done: String(task.steps.done), total: String(task.steps.total) })}
             />
           )}
+        </div>
+      </div>
+      {properties.due && (
+        <div role="cell" className="px-2 py-1.5 whitespace-nowrap">
+          {task.due ? (
+            <span className={cn('text-xs tabular-nums', task.overdue ? 'font-medium text-destructive' : 'text-muted-foreground')}>
+              {task.overdue && <span className="sr-only">{t('overdue')}: </span>}
+              {f.dateTime(task.due)}
+            </span>
+          ) : (
+            <span className="text-xs text-subtle-foreground">{t('table.noDate')}</span>
+          )}
+        </div>
+      )}
+      {properties.deadline && (
+        <div role="cell" className={cn(deadlineCellVis, 'px-2 py-1.5 whitespace-nowrap')}>
+          <span className="text-xs text-subtle-foreground">{t('table.noDate')}</span>
+        </div>
+      )}
+      {showListCol && (
+        <div role="cell" className={cn(listCellVis, 'px-2 py-1.5 whitespace-nowrap')}>
+          <span className="text-xs text-subtle-foreground">{t('teamTask')}</span>
+        </div>
+      )}
+      {showActionsCol && (
+        <div role="cell" className="flex items-center justify-end gap-1 px-3 pb-2 max-md:col-span-full md:px-2 md:py-1.5">
           {onStartFocus && (
             <Button
               type="button"
@@ -729,33 +744,14 @@ function TaskTableRow({
               data-testid={`my-work-focus-trigger-${task.id}`}
               aria-label={t('focus.startFor', { title: taskTitleText(task) })}
               onClick={onStartFocus}
-              className="shrink-0 text-muted-foreground hover:text-foreground max-md:min-h-11 max-md:min-w-11"
+              className={cn(
+                'shrink-0 text-muted-foreground hover:text-foreground max-md:min-h-11 max-md:min-w-11',
+                !focusActive && 'transition-opacity motion-reduce:transition-none md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100',
+              )}
             >
               <ProjectIcon name="play" className="size-3.5" />
             </Button>
           )}
-        </div>
-      </div>
-      {properties.due && (
-        <div role="cell" className="px-3 py-2 whitespace-nowrap">
-          {task.due ? (
-            <Badge variant={task.overdue ? 'destructive' : 'outline'}>
-              {task.overdue && <span className="sr-only">{t('overdue')}: </span>}
-              {f.dateTime(task.due)}
-            </Badge>
-          ) : (
-            <span className="text-xs text-subtle-foreground">{t('table.noDate')}</span>
-          )}
-        </div>
-      )}
-      {properties.deadline && (
-        <div role="cell" className="hidden px-3 py-2 whitespace-nowrap sm:block">
-          <span className="text-xs text-subtle-foreground">{t('table.noDate')}</span>
-        </div>
-      )}
-      {showListCol && (
-        <div role="cell" className="hidden px-3 py-2 whitespace-nowrap md:block">
-          <span className="text-xs text-subtle-foreground">{t('teamTask')}</span>
         </div>
       )}
     </div>
@@ -1171,9 +1167,7 @@ export function MyWorkPage() {
   const tomorrow = addTodoLocalDays(today, 1);
   const thisWeekend = thisWeekendFrom(today);
   const nextMon = nextMondayFrom(today);
-  const freshToday = () => zonedDate(viewerTz, Date.now());
   const freshTomorrow = () => addTodoLocalDays(zonedDate(viewerTz, Date.now()), 1);
-  const freshNextMonday = () => nextMondayFrom(zonedDate(viewerTz, Date.now()));
   const [layoutMode, setLayoutMode] = useMyWorkLayoutMode();
   const [splitCalendarOpen, setSplitCalendarOpen] = useMyWorkSplitCalendar();
   const initialNav = useMemo<MyWorkNavSelection | null>(() => peekPendingMyWorkNav() ?? parseMyWorkSearch(undefined), []);
@@ -1588,7 +1582,6 @@ export function MyWorkPage() {
         : [],
     [needsCalendarData, filtered.todos],
   );
-  const overduePersonalTodos = useMemo(() => (needsWork ? filtered.todos.filter((item) => item.overdue) : []), [needsWork, filtered.todos]);
   const quickMoveDays = useMemo(() => {
     if (!upcoming) return [];
     const base = upcoming.days.slice(0, 14).map((d) => d.date);
@@ -2361,17 +2354,147 @@ export function MyWorkPage() {
     return `${weekday}, ${f.date(day)}`;
   };
 
+  const splitRailItems = calendarItemsByDay[splitRailDay] ?? [];
+  const showSplitCalendar = splitCalendarOpen && view !== 'calendar' && needsWork;
   const displayProps = displayPrefs.properties;
   const showListCol = view === 'upcoming' || displayProps.list;
+  const showActionsCol = view !== 'done';
+  const deadlineCellVis = showSplitCalendar ? 'hidden xl:block' : 'hidden lg:block';
+  const listCellVis = showSplitCalendar ? 'hidden xl:block' : 'hidden lg:block';
   const tableGridClass = myWorkTableGridClass({
     due: displayProps.due,
     deadline: displayProps.deadline,
     list: showListCol,
+    actions: showActionsCol,
+    compactWidth: showSplitCalendar,
   });
 
-  const row = (todo: TodoSummary, group: readonly TodoSummary[]) => {
+  const isTodoFocusActive = (todoId: string) =>
+    focusSession?.targetKind === 'todo' && focusSession.targetId === todoId;
+
+  const renderTodoActionButtons = (todo: TodoSummary, group: readonly TodoSummary[], layout: 'list' | 'table') => {
     const up = view === 'open' && displayPrefs.sortBy === 'manual' ? moveTarget(group, todo.id, 'up') : null;
     const down = view === 'open' && displayPrefs.sortBy === 'manual' ? moveTarget(group, todo.id, 'down') : null;
+    const focusActiveRow = isTodoFocusActive(todo.id);
+    const revealClass =
+      view === 'trash' || focusActiveRow
+        ? ''
+        : 'transition-opacity motion-reduce:transition-none md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100';
+    const hasActions =
+      (needsWork && todo.status === 'open' && writer) ||
+      (view === 'open' && todo.status === 'open') ||
+      view === 'open' ||
+      view === 'trash';
+    if (!hasActions) return null;
+    return (
+      <div
+        data-testid="todo-row-actions"
+        className={cn(
+          'flex flex-wrap items-center gap-1',
+          layout === 'list' ? 'ml-auto' : 'justify-end',
+          revealClass,
+        )}
+      >
+        {needsWork && todo.status === 'open' && writer && (
+          <>
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              className="max-md:min-h-11"
+              onClick={() => {
+                timeblockMutation.reset();
+                untimeblockMutation.reset();
+                setTimeblockPrompt({
+                  todo,
+                  dueOn: todo.dueOn ?? today,
+                  dueTime: todo.dueTime ?? '09:00',
+                  durationMinutes: todo.durationMinutes ?? 30,
+                });
+              }}
+              data-testid="todo-timeblock-trigger"
+            >
+              {t('timeblock.button')}
+              <span className="sr-only"> ({todo.title})</span>
+            </Button>
+            {todo.dueTime !== null && todo.durationMinutes !== null && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                className="max-md:min-h-11"
+                disabled={untimeblockMutation.isPending}
+                onClick={() => untimeblockMutation.mutate({ todoId: todo.id, revision: todo.revision, title: todo.title })}
+                data-testid="todo-untimeblock-btn"
+              >
+                {t('timeblock.clear')}
+              </Button>
+            )}
+          </>
+        )}
+        {view === 'open' && todo.status === 'open' && (
+          <Button
+            type="button"
+            variant={focusActiveRow ? 'secondary' : 'ghost'}
+            size="icon-xs"
+            data-testid={`my-work-focus-trigger-${todo.id}`}
+            aria-label={t('focus.startFor', { title: todo.title })}
+            onClick={() =>
+              startFocusForTarget({
+                targetKind: 'todo',
+                targetId: todo.id,
+                projectId: null,
+                title: todo.title,
+              })
+            }
+            className="shrink-0 text-muted-foreground hover:text-foreground max-md:min-h-11 max-md:min-w-11"
+          >
+            <ProjectIcon name="play" className="size-3.5" />
+          </Button>
+        )}
+        {view === 'open' && (
+          <span className="inline-flex items-center gap-0.5">
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              disabled={!up || act.isPending}
+              aria-label={t('moveUp', { title: todo.title })}
+              onClick={() => up && act.mutate({ what: 'reorder', todoId: todo.id, ...up })}
+              className="text-muted-foreground hover:text-foreground max-md:min-h-11 max-md:min-w-11"
+            >
+              ↑
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              disabled={!down || act.isPending}
+              aria-label={t('moveDown', { title: todo.title })}
+              onClick={() => down && act.mutate({ what: 'reorder', todoId: todo.id, ...down })}
+              className="text-muted-foreground hover:text-foreground max-md:min-h-11 max-md:min-w-11"
+            >
+              ↓
+            </Button>
+          </span>
+        )}
+        {view === 'trash' && (
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            className="max-md:min-h-11"
+            disabled={act.isPending}
+            onClick={() => act.mutate({ what: 'restore', todoId: todo.id })}
+          >
+            {t('restore')}
+          </Button>
+        )}
+      </div>
+    );
+  };
+
+  const row = (todo: TodoSummary, group: readonly TodoSummary[]) => {
     const todoList = todo.listId ? listById.get(todo.listId) : undefined;
     const canDragUpcoming = view === 'upcoming' && todo.status === 'open' && editing !== todo.id && !reschedule.isPending;
     const canDragReorder =
@@ -2451,7 +2574,7 @@ export function MyWorkPage() {
             : undefined
         }
         className={cn(
-          'flex flex-wrap items-center gap-2 px-4 py-2 sm:gap-3',
+          'group flex flex-wrap items-center gap-2 px-3 py-2 sm:gap-2.5 hover:bg-muted/25',
           visibleSelected === todo.id && 'bg-primary/5 ring-1 ring-primary/40 ring-inset',
           draggedTodoId === todo.id && 'opacity-60',
           isDropBefore && 'border-t-2 border-t-primary',
@@ -2502,15 +2625,18 @@ export function MyWorkPage() {
             <Button
               key={tag}
               type="button"
-              variant={tagFilter === tag ? 'secondary' : 'outline'}
-              size="sm"
+              variant={tagFilter === tag ? 'secondary' : 'ghost'}
+              size="xs"
               data-testid="todo-tag-chip"
               aria-label={t('tagShow', { tag })}
               onClick={() => {
                 setTagFilter((current) => (current === tag ? '' : tag));
                 setSelected(null);
               }}
-              className="h-auto rounded-full px-2 py-0.5 text-xs font-normal"
+              className={cn(
+                'h-auto shrink-0 rounded-full px-1.5 py-0.5 text-xs font-normal max-md:min-h-11',
+                tagFilter === tag ? 'text-foreground' : 'text-muted-foreground hover:text-foreground',
+              )}
             >
               #{tag}
             </Button>
@@ -2519,13 +2645,13 @@ export function MyWorkPage() {
           <Button
             type="button"
             variant="ghost"
-            size="sm"
+            size="xs"
             data-testid="todo-list-badge"
             onClick={() => {
               setListFilter(todoList.id);
               setSelected(null);
             }}
-            className="h-auto gap-1.5 rounded-full px-2 py-0.5 text-xs text-subtle-foreground"
+            className="h-auto gap-1.5 rounded-full px-1.5 py-0.5 text-xs text-subtle-foreground hover:text-foreground max-md:min-h-11"
           >
             <span className={cn('size-2 rounded-full', LIST_COLOR_DOT[todoList.color ?? 'slate'])} aria-hidden="true" />
             <span className="max-w-28 truncate">{todoList.name}</span>
@@ -2566,77 +2692,6 @@ export function MyWorkPage() {
           />
         )}
         {displayProps.deadline && <DeadlineChip deadlineDate={todo.deadlineDate} today={today} />}
-        {needsWork && todo.status === 'open' && writer && (
-          <div className="flex flex-wrap items-center gap-1">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="max-md:min-h-11"
-              onClick={() => {
-                timeblockMutation.reset();
-                untimeblockMutation.reset();
-                setTimeblockPrompt({
-                  todo,
-                  dueOn: todo.dueOn ?? today,
-                  dueTime: todo.dueTime ?? '09:00',
-                  durationMinutes: todo.durationMinutes ?? 30,
-                });
-              }}
-              data-testid="todo-timeblock-trigger"
-            >
-              {t('timeblock.button')}
-              <span className="sr-only"> ({todo.title})</span>
-            </Button>
-            {todo.dueTime !== null && todo.durationMinutes !== null && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="max-md:min-h-11"
-                disabled={untimeblockMutation.isPending}
-                onClick={() => untimeblockMutation.mutate({ todoId: todo.id, revision: todo.revision, title: todo.title })}
-                data-testid="todo-untimeblock-btn"
-              >
-                {t('timeblock.clear')}
-              </Button>
-            )}
-          </div>
-        )}
-        {needsWork && todo.status === 'open' && todo.overdue && (
-          <div className="flex flex-wrap items-center gap-1" data-testid="todo-overdue-actions">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={reschedule.isPending}
-              onClick={() => reschedule.mutate({ todoIds: [todo.id], dueOn: freshTomorrow() })}
-              data-testid="todo-reschedule-tomorrow"
-            >
-              {t('reschedule.tomorrow')}
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={reschedule.isPending}
-              onClick={() => reschedule.mutate({ todoIds: [todo.id], dueOn: freshNextMonday() })}
-              data-testid="todo-reschedule-next-monday"
-            >
-              {t('reschedule.nextMonday')}
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={reschedule.isPending}
-              onClick={() => setReschedulePrompt({ todoIds: [todo.id], bulk: false, dueOn: freshTomorrow() })}
-              data-testid="todo-reschedule-pick"
-            >
-              {t('reschedule.pickDate')}
-            </Button>
-          </div>
-        )}
         {view === 'upcoming' && todo.status === 'open' && (
           <div className="flex flex-wrap items-center gap-1" data-testid="todo-upcoming-move">
             {todo.dueOn && (
@@ -2698,48 +2753,12 @@ export function MyWorkPage() {
           </Link>
         )}
         {view === 'done' && todo.doneAt && <span className="text-xs text-subtle-foreground">{t('doneOn', { at: f.dateTime(todo.doneAt) })}</span>}
-        {view === 'open' && todo.status === 'open' && (
-          <Button
-            type="button"
-            variant={focusSession?.targetKind === 'todo' && focusSession.targetId === todo.id ? 'secondary' : 'ghost'}
-            size="icon-xs"
-            data-testid={`my-work-focus-trigger-${todo.id}`}
-            aria-label={t('focus.startFor', { title: todo.title })}
-            onClick={() =>
-              startFocusForTarget({
-                targetKind: 'todo',
-                targetId: todo.id,
-                projectId: null,
-                title: todo.title,
-              })
-            }
-            className="shrink-0 text-muted-foreground hover:text-foreground max-md:min-h-11 max-md:min-w-11"
-          >
-            <ProjectIcon name="play" className="size-3.5" />
-          </Button>
-        )}
-        {view === 'open' && (
-          <span className="flex gap-1">
-            <Button type="button" variant="ghost" size="sm" disabled={!up || act.isPending} aria-label={t('moveUp', { title: todo.title })} onClick={() => up && act.mutate({ what: 'reorder', todoId: todo.id, ...up })}>
-              ↑
-            </Button>
-            <Button type="button" variant="ghost" size="sm" disabled={!down || act.isPending} aria-label={t('moveDown', { title: todo.title })} onClick={() => down && act.mutate({ what: 'reorder', todoId: todo.id, ...down })}>
-              ↓
-            </Button>
-          </span>
-        )}
-        {view === 'trash' && (
-          <Button type="button" variant="outline" size="sm" disabled={act.isPending} onClick={() => act.mutate({ what: 'restore', todoId: todo.id })}>
-            {t('restore')}
-          </Button>
-        )}
+        {renderTodoActionButtons(todo, group, 'list')}
       </li>
     );
   };
 
   const tableRowsForTodo = (todo: TodoSummary, group: readonly TodoSummary[]) => {
-    const up = view === 'open' && displayPrefs.sortBy === 'manual' ? moveTarget(group, todo.id, 'up') : null;
-    const down = view === 'open' && displayPrefs.sortBy === 'manual' ? moveTarget(group, todo.id, 'down') : null;
     const todoList = todo.listId ? listById.get(todo.listId) : undefined;
     const canDragUpcoming = view === 'upcoming' && todo.status === 'open' && editing !== todo.id && !reschedule.isPending;
     const canDragReorder =
@@ -2823,7 +2842,7 @@ export function MyWorkPage() {
         }
         className={cn(
           tableGridClass,
-          'border-b border-border/60 last:border-b-0 hover:bg-muted/25',
+          'group border-b border-border/60 last:border-b-0 hover:bg-muted/25',
           visibleSelected === todo.id && 'bg-primary/5 ring-1 ring-primary/40 ring-inset',
           draggedTodoId === todo.id && 'opacity-60',
           isDropBefore && 'border-t-2 border-t-primary',
@@ -2834,7 +2853,7 @@ export function MyWorkPage() {
           <div
             className={cn(
               'flex min-w-0 flex-wrap items-center gap-2',
-              !(todo.overdue || (todo.dueTime !== null && todo.durationMinutes !== null)) && 'md:flex-nowrap md:overflow-hidden',
+              !(todo.dueTime !== null && todo.durationMinutes !== null) && 'md:flex-nowrap md:overflow-hidden',
             )}
           >
             {(needsWork || view === 'done') && (todo.status === 'open' || todo.status === 'done') ? (
@@ -2858,8 +2877,7 @@ export function MyWorkPage() {
               type="button"
               data-testid="todo-title"
               className={cn(
-                'min-h-6 min-w-32 flex-1 truncate text-left text-sm text-foreground hover:underline focus-visible:underline focus-visible:outline-none',
-                !(todo.overdue || (todo.dueTime !== null && todo.durationMinutes !== null)) && 'md:min-w-0',
+                'min-h-6 min-w-32 flex-1 truncate text-left text-sm text-foreground hover:underline focus-visible:underline focus-visible:outline-none md:min-w-0',
                 todo.status === 'done' && 'text-subtle-foreground line-through',
               )}
               onClick={() => {
@@ -2884,15 +2902,18 @@ export function MyWorkPage() {
                 <Button
                   key={tag}
                   type="button"
-                  variant={tagFilter === tag ? 'secondary' : 'outline'}
-                  size="sm"
+                  variant={tagFilter === tag ? 'secondary' : 'ghost'}
+                  size="xs"
                   data-testid="todo-tag-chip"
                   aria-label={t('tagShow', { tag })}
                   onClick={() => {
                     setTagFilter((current) => (current === tag ? '' : tag));
                     setSelected(null);
                   }}
-                  className="h-auto shrink-0 rounded-full px-2 py-0.5 text-xs font-normal"
+                  className={cn(
+                    'h-auto shrink-0 rounded-full px-1.5 py-0.5 text-xs font-normal max-md:min-h-11',
+                    tagFilter === tag ? 'text-foreground' : 'text-muted-foreground hover:text-foreground',
+                  )}
                 >
                   #{tag}
                 </Button>
@@ -2915,118 +2936,12 @@ export function MyWorkPage() {
             {!displayProps.due && displayProps.timeblock && (
               <DueChip todo={todo} showDue={false} showTimeblock={true} />
             )}
-            {needsWork && todo.status === 'open' && writer && (
-              <div className="flex shrink-0 items-center gap-1">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="xs"
-                  className="max-md:min-h-11"
-                  onClick={() => {
-                    timeblockMutation.reset();
-                    untimeblockMutation.reset();
-                    setTimeblockPrompt({
-                      todo,
-                      dueOn: todo.dueOn ?? today,
-                      dueTime: todo.dueTime ?? '09:00',
-                      durationMinutes: todo.durationMinutes ?? 30,
-                    });
-                  }}
-                  data-testid="todo-timeblock-trigger"
-                >
-                  {t('timeblock.button')}
-                  <span className="sr-only"> ({todo.title})</span>
-                </Button>
-                {todo.dueTime !== null && todo.durationMinutes !== null && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="xs"
-                    className="max-md:min-h-11"
-                    disabled={untimeblockMutation.isPending}
-                    onClick={() => untimeblockMutation.mutate({ todoId: todo.id, revision: todo.revision, title: todo.title })}
-                    data-testid="todo-untimeblock-btn"
-                  >
-                    {t('timeblock.clear')}
-                  </Button>
-                )}
-              </div>
-            )}
-            {needsWork && todo.status === 'open' && todo.overdue && (
-              <div className="flex flex-wrap items-center gap-1" data-testid="todo-overdue-actions">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={reschedule.isPending}
-                  onClick={() => reschedule.mutate({ todoIds: [todo.id], dueOn: freshTomorrow() })}
-                  data-testid="todo-reschedule-tomorrow"
-                >
-                  {t('reschedule.tomorrow')}
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={reschedule.isPending}
-                  onClick={() => reschedule.mutate({ todoIds: [todo.id], dueOn: freshNextMonday() })}
-                  data-testid="todo-reschedule-next-monday"
-                >
-                  {t('reschedule.nextMonday')}
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={reschedule.isPending}
-                  onClick={() => setReschedulePrompt({ todoIds: [todo.id], bulk: false, dueOn: freshTomorrow() })}
-                  data-testid="todo-reschedule-pick"
-                >
-                  {t('reschedule.pickDate')}
-                </Button>
-              </div>
-            )}
             {todo.status === 'handed_over' && todo.taskId && (
               <Link to="/$slug/tasks/$id" params={{ slug, id: todo.taskId }} data-testid="todo-handed-over" className="text-xs text-link hover:underline">
                 <Badge variant="secondary">{t('handedOver')}</Badge> {t('openTask')}
               </Link>
             )}
             {view === 'done' && todo.doneAt && <span className="text-xs text-subtle-foreground">{t('doneOn', { at: f.dateTime(todo.doneAt) })}</span>}
-            {view === 'open' && todo.status === 'open' && (
-              <Button
-                type="button"
-                variant={focusSession?.targetKind === 'todo' && focusSession.targetId === todo.id ? 'secondary' : 'ghost'}
-                size="icon-xs"
-                data-testid={`my-work-focus-trigger-${todo.id}`}
-                aria-label={t('focus.startFor', { title: todo.title })}
-                onClick={() =>
-                  startFocusForTarget({
-                    targetKind: 'todo',
-                    targetId: todo.id,
-                    projectId: null,
-                    title: todo.title,
-                  })
-                }
-                className="shrink-0 text-muted-foreground hover:text-foreground max-md:min-h-11 max-md:min-w-11"
-              >
-                <ProjectIcon name="play" className="size-3.5" />
-              </Button>
-            )}
-            {view === 'open' && (
-              <span className="flex gap-1">
-                <Button type="button" variant="ghost" size="sm" disabled={!up || act.isPending} aria-label={t('moveUp', { title: todo.title })} onClick={() => up && act.mutate({ what: 'reorder', todoId: todo.id, ...up })}>
-                  ↑
-                </Button>
-                <Button type="button" variant="ghost" size="sm" disabled={!down || act.isPending} aria-label={t('moveDown', { title: todo.title })} onClick={() => down && act.mutate({ what: 'reorder', todoId: todo.id, ...down })}>
-                  ↓
-                </Button>
-              </span>
-            )}
-            {view === 'trash' && (
-              <Button type="button" variant="outline" size="sm" disabled={act.isPending} onClick={() => act.mutate({ what: 'restore', todoId: todo.id })}>
-                {t('restore')}
-              </Button>
-            )}
           </div>
         </div>
         {displayProps.due && (
@@ -3059,7 +2974,7 @@ export function MyWorkPage() {
           </div>
         )}
         {displayProps.deadline && (
-          <div role="cell" className="hidden px-2 py-1.5 whitespace-nowrap sm:block">
+          <div role="cell" className={cn(deadlineCellVis, 'px-2 py-1.5 whitespace-nowrap')}>
             <div className="flex items-center gap-1">
               {todo.deadlineDate ? (
                 <DeadlineChip deadlineDate={todo.deadlineDate} today={today} />
@@ -3128,7 +3043,7 @@ export function MyWorkPage() {
           </div>
         )}
         {showListCol && (
-          <div role="cell" className="hidden px-2 py-1.5 whitespace-nowrap md:block">
+          <div role="cell" className={cn(listCellVis, 'px-2 py-1.5 whitespace-nowrap')}>
             {view === 'upcoming' && todo.status === 'open' ? (
               <div className="flex items-center gap-1" data-testid="todo-upcoming-move">
                 {todo.dueOn && (
@@ -3193,7 +3108,7 @@ export function MyWorkPage() {
                   setListFilter(todoList.id);
                   setSelected(null);
                 }}
-                className="h-auto gap-1.5 rounded-full px-2 py-0.5 text-xs text-subtle-foreground"
+                className="h-auto gap-1.5 rounded-full px-1.5 py-0.5 text-xs text-subtle-foreground hover:text-foreground"
               >
                 <span className={cn('size-2 rounded-full', LIST_COLOR_DOT[todoList.color ?? 'slate'])} aria-hidden="true" />
                 <span className="max-w-28 truncate">{todoList.name}</span>
@@ -3203,93 +3118,101 @@ export function MyWorkPage() {
             )}
           </div>
         )}
+        {showActionsCol && (
+          <div role="cell" className="px-3 pb-2 max-md:col-span-full md:px-2 md:py-1.5">
+            {renderTodoActionButtons(todo, group, 'table')}
+          </div>
+        )}
       </div>,
     ];
   };
 
-  const renderGroupItems = (groupTodosList: readonly TodoSummary[], groupTasksList: readonly MyWorkTask[] = []) => {
-    if (layoutMode === 'list') {
-      return (
-        <ul className="divide-y" data-testid="my-work-list">
-          {groupTodosList.map((todo) => row(todo, groupTodosList))}
-          {groupTasksList.map((task) => (
-            <TaskRow
-              key={task.id}
-              task={task}
-              slug={slug}
-              chart={chart.data}
-              projectsActive={projectsActive}
-              properties={displayProps}
-              selected={visibleSelected === task.id}
-              focusActive={focusSession?.targetKind === 'task' && focusSession.targetId === task.id}
-              onStartFocus={
-                view === 'open'
-                  ? () =>
-                      startFocusForTarget({
-                        targetKind: 'task',
-                        targetId: task.id,
-                        projectId: projectsActive ? (task.project?.id ?? null) : null,
-                        title: taskTitleText(task),
-                      })
-                  : undefined
-              }
-            />
-          ))}
-        </ul>
-      );
-    }
-    return (
-      <div className="overflow-x-auto">
-        <div role="table" className="w-full text-sm" data-testid="my-work-table">
-          <div role="rowgroup">
-            <div
-              role="row"
-              className={cn(tableGridClass, 'border-b border-border bg-muted/35 text-left text-xs font-medium text-subtle-foreground')}
-            >
-              <div role="columnheader" className="px-3 py-2 font-medium">{t('table.colTask')}</div>
-              {displayProps.due && (
-                <div role="columnheader" className="px-3 py-2 font-medium whitespace-nowrap">{t('table.colDueOn')}</div>
-              )}
-              {displayProps.deadline && (
-                <div role="columnheader" className="hidden px-3 py-2 font-medium whitespace-nowrap sm:block">{t('table.colDeadline')}</div>
-              )}
-              {showListCol && (
-                <div role="columnheader" className="hidden px-3 py-2 font-medium whitespace-nowrap md:block">{t('table.colList')}</div>
-              )}
-            </div>
-          </div>
-          <div role="rowgroup">
-            {groupTodosList.flatMap((todo) => tableRowsForTodo(todo, groupTodosList))}
-            {groupTasksList.map((task) => (
-              <TaskTableRow
-                key={task.id}
-                task={task}
-                slug={slug}
-                chart={chart.data}
-                projectsActive={projectsActive}
-                properties={displayProps}
-                showListCol={showListCol}
-                tableGridClass={tableGridClass}
-                selected={visibleSelected === task.id}
-                focusActive={focusSession?.targetKind === 'task' && focusSession.targetId === task.id}
-                onStartFocus={
-                  view === 'open'
-                    ? () =>
-                        startFocusForTarget({
-                          targetKind: 'task',
-                          targetId: task.id,
-                          projectId: projectsActive ? (task.project?.id ?? null) : null,
-                          title: taskTitleText(task),
-                        })
-                    : undefined
-                }
-              />
-            ))}
-          </div>
-        </div>
+  const renderTaskListRow = (task: MyWorkTask) => (
+    <TaskRow
+      key={task.id}
+      task={task}
+      slug={slug}
+      chart={chart.data}
+      projectsActive={projectsActive}
+      properties={displayProps}
+      selected={visibleSelected === task.id}
+      focusActive={focusSession?.targetKind === 'task' && focusSession.targetId === task.id}
+      onStartFocus={
+        view === 'open'
+          ? () =>
+              startFocusForTarget({
+                targetKind: 'task',
+                targetId: task.id,
+                projectId: projectsActive ? (task.project?.id ?? null) : null,
+                title: taskTitleText(task),
+              })
+          : undefined
+      }
+    />
+  );
+
+  const renderTaskTableRow = (task: MyWorkTask) => (
+    <TaskTableRow
+      key={task.id}
+      task={task}
+      slug={slug}
+      chart={chart.data}
+      projectsActive={projectsActive}
+      properties={displayProps}
+      showListCol={showListCol}
+      showActionsCol={showActionsCol}
+      deadlineCellVis={deadlineCellVis}
+      listCellVis={listCellVis}
+      tableGridClass={tableGridClass}
+      selected={visibleSelected === task.id}
+      focusActive={focusSession?.targetKind === 'task' && focusSession.targetId === task.id}
+      onStartFocus={
+        view === 'open'
+          ? () =>
+              startFocusForTarget({
+                targetKind: 'task',
+                targetId: task.id,
+                projectId: projectsActive ? (task.project?.id ?? null) : null,
+                title: taskTitleText(task),
+              })
+          : undefined
+      }
+    />
+  );
+
+  const renderListItems = (groupTodosList: readonly TodoSummary[], groupTasksList: readonly MyWorkTask[] = []) => (
+    <ul className="divide-y divide-border/60" data-testid="my-work-list">
+      {groupTodosList.map((todo) => row(todo, groupTodosList))}
+      {groupTasksList.map(renderTaskListRow)}
+    </ul>
+  );
+
+  const tableHeaderRowgroup = (
+    <div
+      role="rowgroup"
+      data-testid="my-work-table-header"
+      className="max-md:sr-only md:sticky md:top-12 md:z-10 md:border-b md:border-border md:bg-background/95 md:backdrop-blur-xs"
+    >
+      <div
+        role="row"
+        className={cn(tableGridClass, 'text-left text-xs font-medium text-subtle-foreground')}
+      >
+        <div role="columnheader" className="px-3 py-2 font-medium">{t('table.colTask')}</div>
+        {displayProps.due && (
+          <div role="columnheader" className="px-2 py-2 font-medium whitespace-nowrap">{t('table.colDueOn')}</div>
+        )}
+        {displayProps.deadline && (
+          <div role="columnheader" className={cn(deadlineCellVis, 'px-2 py-2 font-medium whitespace-nowrap')}>{t('table.colDeadline')}</div>
+        )}
+        {showListCol && (
+          <div role="columnheader" className={cn(listCellVis, 'px-2 py-2 font-medium whitespace-nowrap')}>{t('table.colList')}</div>
+        )}
+        {showActionsCol && (
+          <div role="columnheader" className="px-2 py-2 text-right font-medium whitespace-nowrap">{t('table.colActions')}</div>
+        )}
       </div>
-    );
-  };
+    </div>
+  );
 
   const renderInlineDayQuickAdd = (bucketDay: string) => {
     if (!writer) return null;
@@ -3396,74 +3319,48 @@ export function MyWorkPage() {
     return t('display.allGroup');
   };
 
-  const overdueBulkBar = needsWork && overduePersonalTodos.length > 0 && (
-    <StickyActionBar
-      placement="card-footer"
-      role="region"
-      aria-label={t('reschedule.bulkTitle', { count: overduePersonalTodos.length })}
-      data-testid="overdue-bulk-bar"
-      className="rounded-xl border border-destructive/30 bg-muted/35"
-      status={
-        <div className="min-w-0 space-y-0.5 text-xs text-foreground">
-          <p className="font-medium text-destructive">{t('reschedule.bulkTitle', { count: overduePersonalTodos.length })}</p>
-          <p className="text-subtle-foreground">{t('reschedule.bulkHint')}</p>
-        </div>
-      }
-      actions={
-        <>
-          <Button
-            type="button"
-            variant="destructive"
-            size="sm"
-            loading={reschedule.isPending}
-            disabled={reschedule.isPending}
-            aria-label={t('reschedule.todayAria')}
-            onClick={() => reschedule.mutate({ todoIds: overduePersonalTodos.map((item) => item.id), dueOn: freshToday(), bulk: true })}
-            data-testid="bulk-reschedule-today"
-          >
-            {t('reschedule.today')}
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={reschedule.isPending}
-            onClick={() => reschedule.mutate({ todoIds: overduePersonalTodos.map((item) => item.id), dueOn: freshTomorrow(), bulk: true })}
-            data-testid="bulk-reschedule-tomorrow"
-          >
-            {t('reschedule.tomorrow')}
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={reschedule.isPending}
-            onClick={() => reschedule.mutate({ todoIds: overduePersonalTodos.map((item) => item.id), dueOn: freshNextMonday(), bulk: true })}
-            data-testid="bulk-reschedule-next-monday"
-          >
-            {t('reschedule.nextMonday')}
-          </Button>
-          <Button
-            type="button"
-            variant="default"
-            size="sm"
-            disabled={reschedule.isPending}
-            onClick={() => setReschedulePrompt({ todoIds: overduePersonalTodos.map((item) => item.id), bulk: true, dueOn: freshTomorrow() })}
-            data-testid="bulk-reschedule-overdue"
-          >
-            {t('reschedule.bulkButton')}
-          </Button>
-        </>
-      }
-    />
-  );
-
   const upcomingHasAnyItems =
     upcoming !== null &&
     (upcoming.overdueTodos.length > 0 || upcoming.overdueTasks.length > 0 || upcoming.days.some((d) => d.todos.length > 0 || d.tasks.length > 0));
 
-  const splitRailItems = calendarItemsByDay[splitRailDay] ?? [];
-  const showSplitCalendar = splitCalendarOpen && view !== 'calendar' && needsWork;
+  const openCreateSmartFilterDialog = () => {
+    smartFilterCreate.reset();
+    smartFilterUpdate.reset();
+    smartFilterDelete.reset();
+    setSmartFilterDialog({
+      mode: 'create',
+      filter: null,
+      initialCriteria: buildCriteriaFromCurrentFilters({
+        priorityFilter,
+        tagFilter,
+        listFilter: effectiveListFilter,
+        projectFilter: effectiveProjectFilter,
+        searchQuery,
+      }),
+    });
+  };
+
+  const openEditSmartFilterDialog = (item: TodoFilterSummary) => {
+    smartFilterCreate.reset();
+    smartFilterUpdate.reset();
+    smartFilterDelete.reset();
+    setSmartFilterDialog({ mode: 'edit', filter: item });
+  };
+
+  const togglePinSmartFilter = (item: TodoFilterSummary) => {
+    smartFilterUpdate.mutate({
+      filterId: item.id,
+      revision: item.revision,
+      icon: item.icon,
+      value: {
+        name: item.name,
+        color: item.color,
+        pinned: !item.pinned,
+        criteria: item.criteria,
+      },
+    });
+  };
+
   const visibleCount =
     view === 'open'
       ? activeList
@@ -3537,11 +3434,6 @@ export function MyWorkPage() {
           setPriorityFilter(next);
           setSelected(null);
         }}
-        sortMode={displayPrefs.sortBy}
-        onSortModeChange={(next) => {
-          updateDisplayPrefs({ ...displayPrefs, sortBy: next });
-          setSelected(null);
-        }}
         projectsActive={projectsActive}
         projectOptions={projectOptions}
         effectiveProjectFilter={effectiveProjectFilter}
@@ -3559,6 +3451,17 @@ export function MyWorkPage() {
           setSelected(null);
         }}
         onClearTagFilter={() => setTagFilter('')}
+        weeklyStreak={weeklyStreak}
+        savedSmartFilters={savedSmartFilters}
+        activeSmartFilter={activeSmartFilter}
+        onSelectSmartFilter={(next) => {
+          setActiveSmartFilter(next);
+          setSelected(null);
+        }}
+        smartFilterPending={smartFilterCreate.isPending || smartFilterUpdate.isPending || smartFilterDelete.isPending}
+        onOpenCreateSmartFilter={openCreateSmartFilterDialog}
+        onOpenEditSmartFilter={openEditSmartFilterDialog}
+        onTogglePinSmartFilter={togglePinSmartFilter}
       />
       <MyWorkVyPlannerPanel
         slug={slug}
@@ -3573,6 +3476,8 @@ export function MyWorkPage() {
           open={shutdownOpen}
           onOpenChange={setShutdownOpen}
           viewerTz={viewerTz}
+          weeklyStreak={weeklyStreak}
+          today={today}
         />
       )}
       <div className={cn('min-w-0', showSplitCalendar ? 'grid gap-4 lg:grid-cols-[minmax(0,1fr)_340px] lg:items-start' : '')}>
@@ -3588,54 +3493,6 @@ export function MyWorkPage() {
                 }
               : {})}
           />
-          {needsWork && (
-            <MyWorkSmartFiltersStrip
-              savedFilters={savedSmartFilters}
-              activeFilter={activeSmartFilter}
-              onSelectFilter={(next) => {
-                setActiveSmartFilter(next);
-                setSelected(null);
-              }}
-              writer={writer}
-              pending={smartFilterCreate.isPending || smartFilterUpdate.isPending || smartFilterDelete.isPending}
-              onOpenCreateDialog={() => {
-                smartFilterCreate.reset();
-                smartFilterUpdate.reset();
-                smartFilterDelete.reset();
-                setSmartFilterDialog({
-                  mode: 'create',
-                  filter: null,
-                  initialCriteria: buildCriteriaFromCurrentFilters({
-                    priorityFilter,
-                    tagFilter,
-                    listFilter: effectiveListFilter,
-                    projectFilter: effectiveProjectFilter,
-                    searchQuery,
-                  }),
-                });
-              }}
-              onOpenEditDialog={(item) => {
-                smartFilterCreate.reset();
-                smartFilterUpdate.reset();
-                smartFilterDelete.reset();
-                setSmartFilterDialog({ mode: 'edit', filter: item });
-              }}
-              onTogglePin={(item) => {
-                smartFilterUpdate.mutate({
-                  filterId: item.id,
-                  revision: item.revision,
-                  icon: item.icon,
-                  value: {
-                    name: item.name,
-                    color: item.color,
-                    pinned: !item.pinned,
-                    criteria: item.criteria,
-                  },
-                });
-              }}
-            />
-          )}
-          {view !== 'trash' && <MyWorkStreakCard summary={weeklyStreak} today={today} locale={locale} />}
           {needsWork && effectiveListFilter === 'all' && work.data?.noSeatHint && (
             <Alert className="border-border bg-muted/35" data-testid="my-work-no-seat-hint">
               <AlertDescription className="flex flex-wrap items-center justify-between gap-2 text-xs text-foreground">
@@ -3650,59 +3507,49 @@ export function MyWorkPage() {
               </AlertDescription>
             </Alert>
           )}
-          {(view === 'open' || view === 'upcoming') && (
-            <div className="space-y-2">
-              <MyWorkDayStrip
-                today={today}
-                weekAnchor={weekAnchor}
-                selectedDay={selectedDayFilter}
-                countsByDay={dayStripCounts}
-                locale={locale}
-                onWeekAnchorChange={(nextWeek) => {
-                  setWeekAnchor(nextWeek);
-                  setSplitRailAnchor(null);
-                }}
-                onSelectDay={(day) => {
-                  setSplitRailAnchor(null);
-                  if (view === 'upcoming') {
-                    setSelectedDayFilter((cur) => (cur === day ? null : day));
-                    if (typeof document !== 'undefined') {
-                      document.querySelector(`[data-testid="upcoming-day-${day}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-                    }
-                  } else {
-                    setSelectedDayFilter((cur) => (cur === day ? null : day));
-                  }
-                }}
-                onTodayClick={() => {
-                  setWeekAnchor(today);
-                  setSplitRailAnchor(null);
-                  if (view === 'upcoming') {
-                    setSelectedDayFilter(null);
-                    if (typeof document !== 'undefined') {
-                      document.querySelector(`[data-testid="upcoming-day-${today}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-                    }
-                  } else {
-                    setSelectedDayFilter(null);
-                  }
-                }}
-              />
-              {selectedDayFilter && view === 'open' && (
-                <div className="flex items-center justify-between gap-2 text-xs text-subtle-foreground" data-testid="day-strip-active-filter">
-                  <span>{dayBucketHeading(selectedDayFilter)}</span>
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="ghost"
-                    onClick={() => setSelectedDayFilter(null)}
-                    data-testid="day-strip-clear-filter"
-                  >
-                    {t('dayStrip.clearDayFilter')}
-                  </Button>
-                </div>
-              )}
+          {view === 'upcoming' && (
+            <MyWorkDayStrip
+              today={today}
+              weekAnchor={weekAnchor}
+              selectedDay={selectedDayFilter}
+              countsByDay={dayStripCounts}
+              locale={locale}
+              onWeekAnchorChange={(nextWeek) => {
+                setWeekAnchor(nextWeek);
+                setSplitRailAnchor(null);
+              }}
+              onSelectDay={(day) => {
+                setSplitRailAnchor(null);
+                setSelectedDayFilter((cur) => (cur === day ? null : day));
+                if (typeof document !== 'undefined') {
+                  document.querySelector(`[data-testid="upcoming-day-${day}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+                }
+              }}
+              onTodayClick={() => {
+                setWeekAnchor(today);
+                setSplitRailAnchor(null);
+                setSelectedDayFilter(null);
+                if (typeof document !== 'undefined') {
+                  document.querySelector(`[data-testid="upcoming-day-${today}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+                }
+              }}
+            />
+          )}
+          {selectedDayFilter && view === 'open' && (
+            <div className="flex items-center justify-between gap-2 text-xs text-subtle-foreground" data-testid="day-strip-active-filter">
+              <span>{dayBucketHeading(selectedDayFilter)}</span>
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                onClick={() => setSelectedDayFilter(null)}
+                data-testid="day-strip-clear-filter"
+                className="max-md:min-h-11"
+              >
+                {t('dayStrip.clearDayFilter')}
+              </Button>
             </div>
           )}
-          {overdueBulkBar}
           {list.isPending || (view === 'calendar' && calendarQuery.isPending) ? (
             <ListSkeleton />
           ) : list.error || (view === 'calendar' && calendarQuery.error) ? (
@@ -3772,82 +3619,248 @@ export function MyWorkPage() {
                 }
               />
             ) : (
-              <div className="space-y-2.5" data-testid="my-work-upcoming-agenda">
-                {(upcoming.overdueTodos.length > 0 || upcoming.overdueTasks.length > 0) && (
-                  <section aria-labelledby="upcoming-group-overdue" data-testid="upcoming-group-overdue">
-                    <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
-                      <h2 id="upcoming-group-overdue" className="text-sm font-medium text-destructive">
-                        {t('groups.overdue')} <span className="text-subtle-foreground tabular-nums">({upcoming.overdueTodos.length + upcoming.overdueTasks.length})</span>
-                      </h2>
-                      {upcoming.overdueTodos.length > 0 && (
-                        <OverdueReschedulePopover
-                          today={today}
-                          tomorrow={tomorrow}
-                          thisWeekend={thisWeekend}
-                          nextMonday={nextMon}
-                          locale={locale}
-                          pending={reschedule.isPending}
-                          onRescheduleTo={(dueOn) =>
-                            reschedule.mutate({ todoIds: upcoming.overdueTodos.map((item) => item.id), dueOn, bulk: true })
-                          }
-                          onPickDate={() =>
-                            setReschedulePrompt({
-                              todoIds: upcoming.overdueTodos.map((item) => item.id),
-                              bulk: true,
-                              dueOn: freshTomorrow(),
-                            })
-                          }
-                        />
-                      )}
-                    </div>
-                    <Card className="block p-0">
-                      {renderGroupItems(upcoming.overdueTodos, upcoming.overdueTasks)}
-                    </Card>
-                  </section>
-                )}
-                {upcoming.days.map((bucket) => {
-                  const count = bucket.todos.length + bucket.tasks.length;
-                  const isDropTarget = dropDay === bucket.date;
-                  return (
+              layoutMode === 'table' ? (
+                <div className="space-y-2" data-testid="my-work-upcoming-agenda">
+                  <div
+                    role="table"
+                    aria-label={t('title')}
+                    className="w-full border-y border-border/70 text-sm"
+                    data-testid="my-work-table"
+                  >
+                    {tableHeaderRowgroup}
+                    {(upcoming.overdueTodos.length > 0 || upcoming.overdueTasks.length > 0) && (
+                      <div
+                        role="rowgroup"
+                        aria-labelledby="upcoming-group-overdue"
+                        data-testid="upcoming-group-overdue"
+                        className="border-t border-border/70 first:border-t-0"
+                      >
+                        <div role="row" className="flex flex-wrap items-center justify-between gap-2 bg-muted/20 px-3 py-1.5">
+                          <div role="rowheader" className="flex min-w-0 items-center gap-1.5">
+                            <h2 id="upcoming-group-overdue" className="text-xs font-semibold tracking-wide text-destructive">
+                              {t('groups.overdue')}{' '}
+                              <span className="text-subtle-foreground tabular-nums">
+                                ({upcoming.overdueTodos.length + upcoming.overdueTasks.length})
+                              </span>
+                            </h2>
+                          </div>
+                          {upcoming.overdueTodos.length > 0 && (
+                            <div role="cell">
+                              <OverdueReschedulePopover
+                                today={today}
+                                tomorrow={tomorrow}
+                                thisWeekend={thisWeekend}
+                                nextMonday={nextMon}
+                                locale={locale}
+                                pending={reschedule.isPending}
+                                onRescheduleTo={(dueOn) =>
+                                  reschedule.mutate({ todoIds: upcoming.overdueTodos.map((item) => item.id), dueOn, bulk: true })
+                                }
+                                onPickDate={() =>
+                                  setReschedulePrompt({
+                                    todoIds: upcoming.overdueTodos.map((item) => item.id),
+                                    bulk: true,
+                                    dueOn: freshTomorrow(),
+                                  })
+                                }
+                              />
+                            </div>
+                          )}
+                        </div>
+                        {upcoming.overdueTodos.flatMap((todo) => tableRowsForTodo(todo, upcoming.overdueTodos))}
+                        {upcoming.overdueTasks.map(renderTaskTableRow)}
+                      </div>
+                    )}
+                    {upcoming.days.map((bucket) => {
+                      const count = bucket.todos.length + bucket.tasks.length;
+                      const isDropTarget = dropDay === bucket.date;
+                      return (
+                        <div
+                          role="rowgroup"
+                          key={bucket.date}
+                          aria-labelledby={`upcoming-day-${bucket.date}`}
+                          data-testid={`upcoming-day-${bucket.date}`}
+                          data-drop-date={bucket.date}
+                          onDragOver={(e) => {
+                            if (!draggedTodoId && !draggedTodoIdRef.current) return;
+                            e.preventDefault();
+                            e.dataTransfer.dropEffect = 'move';
+                            if (dropDay !== bucket.date) setDropDay(bucket.date);
+                          }}
+                          onDragLeave={(e) => {
+                            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                              setDropDay((cur) => (cur === bucket.date ? null : cur));
+                            }
+                          }}
+                          onDrop={(e) => {
+                            e.preventDefault();
+                            const id = e.dataTransfer.getData(TODO_DRAG_MIME) || draggedTodoIdRef.current || draggedTodoId;
+                            draggedTodoIdRef.current = null;
+                            setDropDay(null);
+                            setDraggedTodoId(null);
+                            if (!id) return;
+                            const draggedItem = filtered.todos.find((x) => x.id === id);
+                            if (!draggedItem || draggedItem.dueOn === bucket.date) return;
+                            reschedule.mutate({ todoIds: [id], dueOn: bucket.date });
+                          }}
+                          className={cn(
+                            'border-t border-border/70 first:border-t-0 motion-safe:transition-colors',
+                            isDropTarget && 'bg-primary/5 ring-2 ring-primary/50',
+                          )}
+                        >
+                          <div role="row" className="flex flex-wrap items-center justify-between gap-2 bg-muted/20 px-3 py-1.5">
+                            <div role="rowheader" className="flex min-w-0 items-center gap-1.5">
+                              <h2 id={`upcoming-day-${bucket.date}`} className="text-xs font-semibold text-foreground">
+                                {dayBucketHeading(bucket.date)}{' '}
+                                <span className="text-subtle-foreground tabular-nums">({count})</span>
+                              </h2>
+                            </div>
+                            {isDropTarget && (
+                              <div role="cell">
+                                <Badge variant="secondary" data-testid="upcoming-drop-indicator">
+                                  {t('upcoming.dropHere')}
+                                </Badge>
+                              </div>
+                            )}
+                          </div>
+                          {count === 0 ? (
+                            <div role="row">
+                              <div role="cell" className="col-span-full">
+                                {inlineAddDay === bucket.date && writer ? (
+                                  <div className="p-3" data-testid={`day-bucket-quick-add-form-${bucket.date}`}>
+                                    <TodoQuickAddBar
+                                      listId={activeList ? activeList.id : null}
+                                      defaultDueOn={bucket.date}
+                                      lists={personalLists}
+                                      ariaLabel={t('inlineAdd.placeholderForDay', { day: f.date(bucket.date) })}
+                                      placeholder={t('inlineAdd.placeholderForDay', { day: f.date(bucket.date) })}
+                                      autoFocus
+                                      showInlineSubmit={false}
+                                      showHint={false}
+                                      testIdPrefix={`day-${bucket.date}`}
+                                      onCreated={() => setInlineAddDay(null)}
+                                    />
+                                  </div>
+                                ) : (
+                                  <div className="flex items-center justify-between gap-2 px-3 py-1">
+                                    <p className="text-xs text-subtle-foreground">{t('upcoming.emptyDay')}</p>
+                                    {writer && (
+                                      <Button
+                                        type="button"
+                                        variant="ghost"
+                                        size="xs"
+                                        data-testid={`day-bucket-quick-add-trigger-${bucket.date}`}
+                                        onClick={() => setInlineAddDay(bucket.date)}
+                                        className="h-7 gap-1 text-xs text-muted-foreground hover:text-foreground max-md:min-h-11"
+                                      >
+                                        <ProjectIcon name="plus" className="size-3.5" />
+                                        {t('inlineAdd.button')}
+                                      </Button>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          ) : (
+                            <>
+                              {bucket.todos.flatMap((todo) => tableRowsForTodo(todo, bucket.todos))}
+                              {bucket.tasks.map(renderTaskTableRow)}
+                              {writer && (
+                                <div role="row">
+                                  <div role="cell" className="col-span-full">
+                                    {renderInlineDayQuickAdd(bucket.date)}
+                                  </div>
+                                </div>
+                              )}
+                            </>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-4" data-testid="my-work-upcoming-agenda">
+                  {(upcoming.overdueTodos.length > 0 || upcoming.overdueTasks.length > 0) && (
                     <section
-                      key={bucket.date}
-                      aria-labelledby={`upcoming-day-${bucket.date}`}
-                      data-testid={`upcoming-day-${bucket.date}`}
-                      data-drop-date={bucket.date}
-                      onDragOver={(e) => {
-                        if (!draggedTodoId && !draggedTodoIdRef.current) return;
-                        e.preventDefault();
-                        e.dataTransfer.dropEffect = 'move';
-                        if (dropDay !== bucket.date) setDropDay(bucket.date);
-                      }}
-                      onDragLeave={(e) => {
-                        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-                          setDropDay((cur) => (cur === bucket.date ? null : cur));
-                        }
-                      }}
-                      onDrop={(e) => {
-                        e.preventDefault();
-                        const id = e.dataTransfer.getData(TODO_DRAG_MIME) || draggedTodoIdRef.current || draggedTodoId;
-                        draggedTodoIdRef.current = null;
-                        setDropDay(null);
-                        setDraggedTodoId(null);
-                        if (!id) return;
-                        const draggedItem = filtered.todos.find((x) => x.id === id);
-                        if (!draggedItem || draggedItem.dueOn === bucket.date) return;
-                        reschedule.mutate({ todoIds: [id], dueOn: bucket.date });
-                      }}
+                      aria-labelledby="upcoming-group-overdue"
+                      data-testid="upcoming-group-overdue"
+                      className="space-y-1.5 border-t border-border/70 pt-3 first:border-t-0 first:pt-0"
                     >
-                      <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
-                        <h2 id={`upcoming-day-${bucket.date}`} className="text-sm font-medium text-foreground">
-                          {dayBucketHeading(bucket.date)} <span className="text-subtle-foreground tabular-nums">({count})</span>
+                      <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                        <h2 id="upcoming-group-overdue" className="text-xs font-semibold tracking-wide text-destructive">
+                          {t('groups.overdue')} <span className="text-subtle-foreground tabular-nums">({upcoming.overdueTodos.length + upcoming.overdueTasks.length})</span>
                         </h2>
-                        {isDropTarget && (
-                          <Badge variant="secondary" data-testid="upcoming-drop-indicator">
-                            {t('upcoming.dropHere')}
-                          </Badge>
+                        {upcoming.overdueTodos.length > 0 && (
+                          <OverdueReschedulePopover
+                            today={today}
+                            tomorrow={tomorrow}
+                            thisWeekend={thisWeekend}
+                            nextMonday={nextMon}
+                            locale={locale}
+                            pending={reschedule.isPending}
+                            onRescheduleTo={(dueOn) =>
+                              reschedule.mutate({ todoIds: upcoming.overdueTodos.map((item) => item.id), dueOn, bulk: true })
+                            }
+                            onPickDate={() =>
+                              setReschedulePrompt({
+                                todoIds: upcoming.overdueTodos.map((item) => item.id),
+                                bulk: true,
+                                dueOn: freshTomorrow(),
+                              })
+                            }
+                          />
                         )}
                       </div>
-                      <Card className={cn('block p-0 motion-safe:transition-colors', isDropTarget && 'bg-primary/5 ring-2 ring-primary/50')}>
+                      {renderListItems(upcoming.overdueTodos, upcoming.overdueTasks)}
+                    </section>
+                  )}
+                  {upcoming.days.map((bucket) => {
+                    const count = bucket.todos.length + bucket.tasks.length;
+                    const isDropTarget = dropDay === bucket.date;
+                    return (
+                      <section
+                        key={bucket.date}
+                        aria-labelledby={`upcoming-day-${bucket.date}`}
+                        data-testid={`upcoming-day-${bucket.date}`}
+                        data-drop-date={bucket.date}
+                        onDragOver={(e) => {
+                          if (!draggedTodoId && !draggedTodoIdRef.current) return;
+                          e.preventDefault();
+                          e.dataTransfer.dropEffect = 'move';
+                          if (dropDay !== bucket.date) setDropDay(bucket.date);
+                        }}
+                        onDragLeave={(e) => {
+                          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                            setDropDay((cur) => (cur === bucket.date ? null : cur));
+                          }
+                        }}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          const id = e.dataTransfer.getData(TODO_DRAG_MIME) || draggedTodoIdRef.current || draggedTodoId;
+                          draggedTodoIdRef.current = null;
+                          setDropDay(null);
+                          setDraggedTodoId(null);
+                          if (!id) return;
+                          const draggedItem = filtered.todos.find((x) => x.id === id);
+                          if (!draggedItem || draggedItem.dueOn === bucket.date) return;
+                          reschedule.mutate({ todoIds: [id], dueOn: bucket.date });
+                        }}
+                        className={cn(
+                          'space-y-1.5 border-t border-border/70 pt-3 first:border-t-0 first:pt-0 motion-safe:transition-colors',
+                          isDropTarget && 'bg-primary/5 ring-2 ring-primary/50',
+                        )}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                          <h2 id={`upcoming-day-${bucket.date}`} className="text-xs font-semibold text-foreground">
+                            {dayBucketHeading(bucket.date)} <span className="text-subtle-foreground tabular-nums">({count})</span>
+                          </h2>
+                          {isDropTarget && (
+                            <Badge variant="secondary" data-testid="upcoming-drop-indicator">
+                              {t('upcoming.dropHere')}
+                            </Badge>
+                          )}
+                        </div>
                         {count === 0 ? (
                           inlineAddDay === bucket.date && writer ? (
                             <div className="p-3" data-testid={`day-bucket-quick-add-form-${bucket.date}`}>
@@ -3884,15 +3897,15 @@ export function MyWorkPage() {
                           )
                         ) : (
                           <>
-                            {renderGroupItems(bucket.todos, bucket.tasks)}
+                            {renderListItems(bucket.todos, bucket.tasks)}
                             {renderInlineDayQuickAdd(bucket.date)}
                           </>
                         )}
-                      </Card>
-                    </section>
-                  );
-                })}
-              </div>
+                      </section>
+                    );
+                  })}
+                </div>
+              )
             )
           ) : activeList && view === 'open' ? (
             visibleSectionGroups.every((s) => s.items.length === 0) && (activeList.sections.length === 0 || selectedDayFilter !== null) ? (
@@ -3915,23 +3928,70 @@ export function MyWorkPage() {
                   ) : undefined
                 }
               />
-            ) : (
-              visibleSectionGroups.map((sec) => (
-                <section
-                  key={sec.id ?? 'unsectioned'}
-                  aria-labelledby={sec.id ? `todo-section-${sec.id}` : undefined}
-                  data-testid={sec.id ? `todo-section-${sec.id}` : 'todo-section-unsectioned'}
-                  className="space-y-2"
-                >
-                  {(sec.name !== null || activeList.sections.length > 0) && (
-                    <h3 id={sec.id ? `todo-section-${sec.id}` : undefined} className="text-sm font-medium text-foreground">
-                      {sec.name ?? t('unsectioned')} <span className="text-subtle-foreground">({sec.items.length})</span>
-                    </h3>
-                  )}
-                  <Card className="block p-0">
-                    {sec.items.length > 0 && renderGroupItems(sec.items)}
+            ) : layoutMode === 'table' ? (
+              <div
+                role="table"
+                aria-label={t('title')}
+                className="w-full border-y border-border/70 text-sm"
+                data-testid="my-work-table"
+              >
+                {tableHeaderRowgroup}
+                {visibleSectionGroups.map((sec) => (
+                  <div
+                    role="rowgroup"
+                    key={sec.id ?? 'unsectioned'}
+                    aria-labelledby={sec.id ? `todo-section-${sec.id}` : undefined}
+                    data-testid={sec.id ? `todo-section-${sec.id}` : 'todo-section-unsectioned'}
+                    className="border-t border-border/70 first:border-t-0"
+                  >
+                    {(sec.name !== null || activeList.sections.length > 0) && (
+                      <div role="row" className="bg-muted/20 px-3 py-1.5">
+                        <div role="rowheader">
+                          <h2 id={sec.id ? `todo-section-${sec.id}` : undefined} className="text-xs font-semibold text-foreground">
+                            {sec.name ?? t('unsectioned')}{' '}
+                            <span className="text-subtle-foreground tabular-nums">({sec.items.length})</span>
+                          </h2>
+                        </div>
+                      </div>
+                    )}
+                    {sec.items.flatMap((todo) => tableRowsForTodo(todo, sec.items))}
                     {sec.id !== null && (
-                      <div className={cn('p-3', sec.items.length > 0 && 'border-t')}>
+                      <div role="row" className={cn(sec.items.length > 0 && 'border-t border-border/60')}>
+                        <div role="cell" className="col-span-full p-2.5">
+                          <TodoQuickAddBar
+                            listId={activeList.id}
+                            sectionId={sec.id}
+                            lists={personalLists}
+                            ariaLabel={t('quickAddInSection', { name: sec.name ?? '' })}
+                            placeholder={t('quickAddInSection', { name: sec.name ?? '' })}
+                            showInlineSubmit={false}
+                            showHint={false}
+                            testIdPrefix={`section-${sec.id}`}
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {visibleSectionGroups.map((sec) => (
+                  <section
+                    key={sec.id ?? 'unsectioned'}
+                    aria-labelledby={sec.id ? `todo-section-${sec.id}` : undefined}
+                    data-testid={sec.id ? `todo-section-${sec.id}` : 'todo-section-unsectioned'}
+                    className="space-y-1.5 border-t border-border/70 pt-3 first:border-t-0 first:pt-0"
+                  >
+                    {(sec.name !== null || activeList.sections.length > 0) && (
+                      <h2 id={sec.id ? `todo-section-${sec.id}` : undefined} className="px-1 text-xs font-semibold text-foreground">
+                        {sec.name ?? t('unsectioned')}{' '}
+                        <span className="text-subtle-foreground tabular-nums">({sec.items.length})</span>
+                      </h2>
+                    )}
+                    {sec.items.length > 0 && renderListItems(sec.items)}
+                    {sec.id !== null && (
+                      <div className={cn('p-2.5', sec.items.length > 0 && 'border-t border-border/60')}>
                         <TodoQuickAddBar
                           listId={activeList.id}
                           sectionId={sec.id}
@@ -3944,9 +4004,9 @@ export function MyWorkPage() {
                         />
                       </div>
                     )}
-                  </Card>
-                </section>
-              ))
+                  </section>
+                ))}
+              </div>
             )
           ) : (view === 'open' ? visibleGroups.length === 0 : filtered.todos.length === 0 && filtered.tasks.length === 0) ? (
             <Empty
@@ -3991,91 +4051,219 @@ export function MyWorkPage() {
               }
             />
           ) : view === 'open' ? (
-            visibleGroups.map((g) => {
-              const isCollapsed = collapsedGroups[g.id] === true;
-              const groupLabel = displayGroupLabel(g);
-              const groupCount = g.items.length + g.tasks.length;
-              const isOverdueDueGroup = g.kind === 'due' && g.dueGroup === 'overdue';
-              const isTodayDueGroup = g.kind === 'due' && g.dueGroup === 'today';
-              return (
-                <section key={g.id} aria-labelledby={`todo-group-${g.id}`} data-testid={`todo-group-${g.id}`}>
-                  <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-1.5">
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon-xs"
-                        aria-expanded={!isCollapsed}
-                        aria-controls={`todo-group-body-${g.id}`}
-                        aria-label={isCollapsed ? t('groupExpand', { group: groupLabel }) : t('groupCollapse', { group: groupLabel })}
-                        data-testid={`todo-group-toggle-${g.id}`}
-                        onClick={() => toggleGroupCollapsed(g.id)}
-                        className="text-muted-foreground hover:text-foreground max-md:min-h-11 max-md:min-w-11"
-                      >
-                        <svg
-                          viewBox="0 0 12 12"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth={1.5}
-                          aria-hidden="true"
-                          className={cn('size-3 shrink-0 transition-transform motion-reduce:transition-none', isCollapsed && '-rotate-90')}
-                        >
-                          <path d="M2.5 4.25L6 7.75L9.5 4.25" strokeLinecap="round" strokeLinejoin="round" />
-                        </svg>
-                      </Button>
-                      {g.kind === 'list' && (
-                        <span
-                          className={cn('size-2.5 shrink-0 rounded-full', LIST_COLOR_DOT[g.color ?? 'slate'])}
-                          aria-hidden="true"
-                        />
+            layoutMode === 'table' ? (
+              <div
+                role="table"
+                aria-label={t('title')}
+                className="w-full border-y border-border/70 text-sm"
+                data-testid="my-work-table"
+              >
+                {tableHeaderRowgroup}
+                {visibleGroups.map((g) => {
+                  const isCollapsed = collapsedGroups[g.id] === true;
+                  const groupLabel = displayGroupLabel(g);
+                  const groupCount = g.items.length + g.tasks.length;
+                  const isOverdueDueGroup = g.kind === 'due' && g.dueGroup === 'overdue';
+                  const isTodayDueGroup = g.kind === 'due' && g.dueGroup === 'today';
+                  return (
+                    <div
+                      role="rowgroup"
+                      key={g.id}
+                      aria-labelledby={`todo-group-${g.id}`}
+                      data-testid={`todo-group-${g.id}`}
+                      className="border-t border-border/70 first:border-t-0"
+                    >
+                      <div role="row" className="flex flex-wrap items-center justify-between gap-2 bg-muted/20 px-3 py-1.5">
+                        <div role="rowheader" className="flex min-w-0 items-center gap-1.5">
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-xs"
+                            aria-expanded={!isCollapsed}
+                            aria-label={isCollapsed ? t('groupExpand', { group: groupLabel }) : t('groupCollapse', { group: groupLabel })}
+                            data-testid={`todo-group-toggle-${g.id}`}
+                            onClick={() => toggleGroupCollapsed(g.id)}
+                            className="text-muted-foreground hover:text-foreground max-md:min-h-11 max-md:min-w-11"
+                          >
+                            <svg
+                              viewBox="0 0 12 12"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth={1.5}
+                              aria-hidden="true"
+                              className={cn('size-3 shrink-0 transition-transform motion-reduce:transition-none', isCollapsed && '-rotate-90')}
+                            >
+                              <path d="M2.5 4.25L6 7.75L9.5 4.25" strokeLinecap="round" strokeLinejoin="round" />
+                            </svg>
+                          </Button>
+                          {g.kind === 'list' && (
+                            <span
+                              className={cn('size-2.5 shrink-0 rounded-full', LIST_COLOR_DOT[g.color ?? 'slate'])}
+                              aria-hidden="true"
+                            />
+                          )}
+                          <h2 id={`todo-group-${g.id}`} className={cn('text-xs font-semibold tracking-wide', isOverdueDueGroup ? 'text-destructive' : 'text-foreground')}>
+                            {groupLabel}
+                          </h2>
+                          <span className="text-xs text-subtle-foreground tabular-nums" data-testid={`todo-group-count-${g.id}`}>
+                            ({groupCount})
+                          </span>
+                        </div>
+                        {isOverdueDueGroup && g.items.length > 0 && (
+                          <div role="cell">
+                            <OverdueReschedulePopover
+                              today={today}
+                              tomorrow={tomorrow}
+                              thisWeekend={thisWeekend}
+                              nextMonday={nextMon}
+                              locale={locale}
+                              pending={reschedule.isPending}
+                              onRescheduleTo={(dueOn) =>
+                                reschedule.mutate({ todoIds: g.items.map((item) => item.id), dueOn, bulk: true })
+                              }
+                              onPickDate={() =>
+                                setReschedulePrompt({
+                                  todoIds: g.items.map((item) => item.id),
+                                  bulk: true,
+                                  dueOn: freshTomorrow(),
+                                })
+                              }
+                            />
+                          </div>
+                        )}
+                      </div>
+                      {!isCollapsed && (
+                        <>
+                          {groupCount === 0 ? (
+                            <div role="row">
+                              <div role="cell" className="col-span-full px-3 py-2.5 text-xs text-subtle-foreground" data-testid={`todo-group-empty-${g.id}`}>
+                                {t('display.emptyGroup')}
+                              </div>
+                            </div>
+                          ) : (
+                            <>
+                              {g.items.flatMap((todo) => tableRowsForTodo(todo, g.items))}
+                              {g.tasks.map(renderTaskTableRow)}
+                            </>
+                          )}
+                          {isTodayDueGroup && writer && (
+                            <div role="row">
+                              <div role="cell" className="col-span-full">
+                                {renderInlineDayQuickAdd(today)}
+                              </div>
+                            </div>
+                          )}
+                        </>
                       )}
-                      <h2 id={`todo-group-${g.id}`} className={cn('text-sm font-medium', isOverdueDueGroup ? 'text-destructive' : 'text-foreground')}>
-                        {groupLabel}
-                      </h2>
-                      <Badge variant="secondary" className="tabular-nums" data-testid={`todo-group-count-${g.id}`}>
-                        {groupCount}
-                      </Badge>
                     </div>
-                    {isOverdueDueGroup && g.items.length > 0 && (
-                      <OverdueReschedulePopover
-                        today={today}
-                        tomorrow={tomorrow}
-                        thisWeekend={thisWeekend}
-                        nextMonday={nextMon}
-                        locale={locale}
-                        pending={reschedule.isPending}
-                        onRescheduleTo={(dueOn) =>
-                          reschedule.mutate({ todoIds: g.items.map((item) => item.id), dueOn, bulk: true })
-                        }
-                        onPickDate={() =>
-                          setReschedulePrompt({
-                            todoIds: g.items.map((item) => item.id),
-                            bulk: true,
-                            dueOn: freshTomorrow(),
-                          })
-                        }
-                      />
-                    )}
-                  </div>
-                  {!isCollapsed && (
-                    <Card id={`todo-group-body-${g.id}`} className="block p-0">
-                      {groupCount === 0 ? (
-                        <p className="px-4 py-3 text-xs text-subtle-foreground" data-testid={`todo-group-empty-${g.id}`}>
-                          {t('display.emptyGroup')}
-                        </p>
-                      ) : (
-                        renderGroupItems(g.items, g.tasks)
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {visibleGroups.map((g) => {
+                  const isCollapsed = collapsedGroups[g.id] === true;
+                  const groupLabel = displayGroupLabel(g);
+                  const groupCount = g.items.length + g.tasks.length;
+                  const isOverdueDueGroup = g.kind === 'due' && g.dueGroup === 'overdue';
+                  const isTodayDueGroup = g.kind === 'due' && g.dueGroup === 'today';
+                  return (
+                    <section
+                      key={g.id}
+                      aria-labelledby={`todo-group-${g.id}`}
+                      data-testid={`todo-group-${g.id}`}
+                      className="space-y-1.5 border-t border-border/70 pt-3 first:border-t-0 first:pt-0"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-xs"
+                            aria-expanded={!isCollapsed}
+                            aria-label={isCollapsed ? t('groupExpand', { group: groupLabel }) : t('groupCollapse', { group: groupLabel })}
+                            data-testid={`todo-group-toggle-${g.id}`}
+                            onClick={() => toggleGroupCollapsed(g.id)}
+                            className="text-muted-foreground hover:text-foreground max-md:min-h-11 max-md:min-w-11"
+                          >
+                            <svg
+                              viewBox="0 0 12 12"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth={1.5}
+                              aria-hidden="true"
+                              className={cn('size-3 shrink-0 transition-transform motion-reduce:transition-none', isCollapsed && '-rotate-90')}
+                            >
+                              <path d="M2.5 4.25L6 7.75L9.5 4.25" strokeLinecap="round" strokeLinejoin="round" />
+                            </svg>
+                          </Button>
+                          {g.kind === 'list' && (
+                            <span
+                              className={cn('size-2.5 shrink-0 rounded-full', LIST_COLOR_DOT[g.color ?? 'slate'])}
+                              aria-hidden="true"
+                            />
+                          )}
+                          <h2 id={`todo-group-${g.id}`} className={cn('text-xs font-semibold tracking-wide', isOverdueDueGroup ? 'text-destructive' : 'text-foreground')}>
+                            {groupLabel}
+                          </h2>
+                          <span className="text-xs text-subtle-foreground tabular-nums" data-testid={`todo-group-count-${g.id}`}>
+                            ({groupCount})
+                          </span>
+                        </div>
+                        {isOverdueDueGroup && g.items.length > 0 && (
+                          <OverdueReschedulePopover
+                            today={today}
+                            tomorrow={tomorrow}
+                            thisWeekend={thisWeekend}
+                            nextMonday={nextMon}
+                            locale={locale}
+                            pending={reschedule.isPending}
+                            onRescheduleTo={(dueOn) =>
+                              reschedule.mutate({ todoIds: g.items.map((item) => item.id), dueOn, bulk: true })
+                            }
+                            onPickDate={() =>
+                              setReschedulePrompt({
+                                todoIds: g.items.map((item) => item.id),
+                                bulk: true,
+                                dueOn: freshTomorrow(),
+                              })
+                            }
+                          />
+                        )}
+                      </div>
+                      {!isCollapsed && (
+                        <div>
+                          {groupCount === 0 ? (
+                            <p className="px-3 py-2.5 text-xs text-subtle-foreground" data-testid={`todo-group-empty-${g.id}`}>
+                              {t('display.emptyGroup')}
+                            </p>
+                          ) : (
+                            renderListItems(g.items, g.tasks)
+                          )}
+                          {isTodayDueGroup && renderInlineDayQuickAdd(today)}
+                        </div>
                       )}
-                      {isTodayDueGroup && renderInlineDayQuickAdd(today)}
-                    </Card>
-                  )}
-                </section>
-              );
-            })
+                    </section>
+                  );
+                })}
+              </div>
+            )
+          ) : layoutMode === 'table' ? (
+            <div
+              role="table"
+              aria-label={t('title')}
+              className="w-full border-y border-border/70 text-sm"
+              data-testid="my-work-table"
+            >
+              {tableHeaderRowgroup}
+              <div role="rowgroup">
+                {filtered.todos.flatMap((todo) => tableRowsForTodo(todo, filtered.todos))}
+              </div>
+            </div>
           ) : (
-            <Card className="block p-0">
-              {renderGroupItems(filtered.todos)}
-            </Card>
+            <div className="border-y border-border/70">
+              {renderListItems(filtered.todos)}
+            </div>
           )}
           {(!effectiveProjectFilter || !needsWork) && todos.length >= LIST_LIMIT && <p className="text-xs text-subtle-foreground">{t('truncated', { count: String(LIST_LIMIT) })}</p>}
           {needsWork && effectiveListFilter === 'all' && work.data?.tasksTruncated && (
@@ -4232,7 +4420,7 @@ export function MyWorkPage() {
           }
         />
       )}
-      {listDialog && (
+      {writer && listDialog && (
         <ListEditDialog
           mode={listDialog.mode}
           list={listDialog.list}

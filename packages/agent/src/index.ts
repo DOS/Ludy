@@ -139,6 +139,7 @@ export * from './crm-followup.ts';
 export * from './meeting-brief.ts';
 export * from './meeting-research.ts';
 export * from './contact-profile.ts';
+export * from './crm-enrichment.ts';
 export * from './conversation-task-title.ts';
 export * from './summary.ts';
 export * from './summary-model.ts';

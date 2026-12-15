@@ -20,6 +20,7 @@ export interface SealedPendingAccount {
   };
   grantedByHash?: string;
   placeId?: string;
+  avatarUrl?: string;
 }
 
 export interface OAuthPendingSelectionStoreOptions {

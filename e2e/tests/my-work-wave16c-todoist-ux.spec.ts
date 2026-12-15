@@ -121,7 +121,9 @@ test('Wave 16C full My Work UX: chrome, search, week strip, display popover, inl
     await expect(page.getByTestId('todo-row').filter({ hasText: todoBeta })).toBeVisible();
   });
 
-  await test.step('Step 2: Week strip `< Hôm nay >` navigation and Overdue `Dời lịch` popover', async () => {
+  await test.step('Step 2: Week strip `< Hôm nay >` on Upcoming tab and Overdue `Dời lịch` popover', async () => {
+    await expect(page.getByTestId('my-work-day-strip')).toHaveCount(0);
+    await page.getByTestId('my-work-tab-upcoming').click();
     const dayStrip = page.getByTestId('my-work-day-strip');
     await expect(dayStrip).toBeVisible();
     const initialMonth = await page.getByTestId('day-strip-month-label').textContent();
@@ -129,6 +131,7 @@ test('Wave 16C full My Work UX: chrome, search, week strip, display popover, inl
     await page.getByTestId('day-strip-prev-week').click();
     await page.getByTestId('day-strip-today').click();
     expect(await page.getByTestId('day-strip-month-label').textContent()).toBe(initialMonth);
+    await page.getByTestId('my-work-tab-open').click();
 
     // Reschedule overdue item to Today via the Overdue bucket Reschedule popover.
     await page.getByTestId('overdue-reschedule-popover-trigger').click();
@@ -237,7 +240,8 @@ test('Wave 16C full My Work UX: chrome, search, week strip, display popover, inl
       problems.push(...(await checkHorizontalOverflow(page, `mobile-360 ${theme} open`)));
       problems.push(...(await runAxeAudit(page, `mobile-360 ${theme} open`, true)));
 
-      // Open Keyboard Shortcuts dialog on mobile and audit with settled opacity.
+      // Open Keyboard Shortcuts dialog from overflow menu on mobile and audit with settled opacity.
+      await page.getByTestId('my-work-more-menu-trigger').click();
       await page.getByTestId('my-work-shortcuts-button').click();
       const shortcutsDialog = page.getByTestId('my-work-shortcuts-dialog');
       await waitOpacitySettled(shortcutsDialog);

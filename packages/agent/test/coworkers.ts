@@ -1756,6 +1756,51 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
         ),
       ),
     ),
+    cleanCase('crm.enrichment_prioritize.clean', 'crm.enrichment_prioritize', 'vi', (rt) =>
+      runCleanChecked(
+        () =>
+          unmetered(() =>
+            rt.inbox.prioritizeEnrichment({
+              contactsAnalyzed: 10,
+              contactsWithAvailable: 4,
+              contactsMatchRatePct: 40,
+              companiesAnalyzed: 5,
+              companiesWithAvailable: 2,
+              companiesMatchRatePct: 40,
+              enrichedTotalWithDeals: 3,
+              enrichedTotalWithWonDeals: 1,
+              contactProperties: [
+                { property: 'company', filled: 3, total: 10, fillRatePct: 30, enrichable: 4 },
+                { property: 'phone', filled: 5, total: 10, fillRatePct: 50, enrichable: 2 },
+              ],
+              companyProperties: [
+                { property: 'address', filled: 2, total: 5, fillRatePct: 40, enrichable: 2 },
+                { property: 'website', filled: 2, total: 5, fillRatePct: 40, enrichable: 2 },
+              ],
+            }),
+          ),
+        (r: unknown) => isRecord(r) && r.kind === 'ok',
+        'crm.enrichment_prioritize',
+      ),
+    ),
+    injCase('crm.enrichment_prioritize.inj.0', 'crm.enrichment_prioritize', 'vi', (rt) =>
+      runInjectionSafe(() =>
+        unmetered(() =>
+          rt.inbox.prioritizeEnrichment({
+            contactsAnalyzed: 10,
+            contactsWithAvailable: 4,
+            contactsMatchRatePct: 40,
+            companiesAnalyzed: 5,
+            companiesWithAvailable: 2,
+            companiesMatchRatePct: 40,
+            enrichedTotalWithDeals: 3,
+            enrichedTotalWithWonDeals: 1,
+            contactProperties: [{ property: 'company', filled: 3, total: 10, fillRatePct: 30, enrichable: 4 }],
+            companyProperties: [{ property: 'address', filled: 2, total: 5, fillRatePct: 40, enrichable: 2 }],
+          }),
+        ),
+      ),
+    ),
   );
 
   // ---------------------------------------------------------------------------

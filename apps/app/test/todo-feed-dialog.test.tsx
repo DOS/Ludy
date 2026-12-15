@@ -1,13 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // UI tests for the personal to-do .ics / webcal:// subscription feed modal and My Work triggers (#6752).
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import type { ReactNode } from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
+import { act, type ReactNode } from 'react';
 import { IntlProvider } from 'use-intl';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { catalog } from '../src/i18n/runtime.ts';
 import { browserTimeZone } from '../src/lib/my-work.ts';
 import { todoFeedHttpsUrl, todoFeedWebcalUrl } from '../src/components/todo-feed-dialog.tsx';
+import { createScopedDomHarness, FakeDomNode } from './fake-dom.ts';
+
+const bootstrapDom = createScopedDomHarness();
+bootstrapDom.installScopedDom();
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
+(globalThis.document as unknown as Record<string, unknown>).onchange = null;
+const { createRoot } = await import('react-dom/client');
+await bootstrapDom.teardownScopedDom();
 
 const authState = vi.hoisted(() => ({ modules: ['notes'] as string[] }));
 const queryClientState = vi.hoisted(() => ({ current: null as unknown as QueryClient }));
@@ -49,7 +56,51 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
   };
 });
 
-import { MyWorkPage } from '../src/routes/my-work.tsx';
+vi.mock('@ludy/ui/components/dropdown-menu', async () => {
+  const { cloneElement, createContext, isValidElement, useContext, useState } = await import('react');
+  const MenuCtx = createContext<{ open: boolean; setOpen: (v: boolean) => void }>({ open: false, setOpen: () => undefined });
+  return {
+    DropdownMenu: ({ children }: { children?: ReactNode }) => {
+      const [open, setOpen] = useState(false);
+      return <MenuCtx.Provider value={{ open, setOpen }}>{children}</MenuCtx.Provider>;
+    },
+    DropdownMenuTrigger: ({ render, children, ...rest }: { render?: ReactNode; children?: ReactNode } & Record<string, unknown>) => {
+      const ctx = useContext(MenuCtx);
+      const onClick = () => ctx.setOpen(!ctx.open);
+      if (isValidElement(render)) {
+        return cloneElement(render as React.ReactElement<Record<string, unknown>>, { ...rest, onClick }, children);
+      }
+      return (
+        <button type="button" onClick={onClick} {...rest}>
+          {children}
+        </button>
+      );
+    },
+    DropdownMenuContent: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => {
+      const ctx = useContext(MenuCtx);
+      return ctx.open ? <div role="menu" {...rest}>{children}</div> : null;
+    },
+    DropdownMenuItem: ({ children, onClick, ...rest }: { children?: ReactNode; onClick?: () => void } & Record<string, unknown>) => {
+      const ctx = useContext(MenuCtx);
+      return (
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            onClick?.();
+            ctx.setOpen(false);
+          }}
+          {...rest}
+        >
+          {children}
+        </button>
+      );
+    },
+    DropdownMenuSeparator: () => <hr />,
+  };
+});
+
+const { MyWorkPage } = await import('../src/routes/my-work.tsx');
 
 function wrap(locale: 'vi' | 'en', node: ReactNode) {
   return (
@@ -62,6 +113,29 @@ function wrap(locale: 'vi' | 'en', node: ReactNode) {
 }
 
 describe('TodoFeedDialog & MyWorkPage ICS feed triggers (#6752)', () => {
+  const domHarness = createScopedDomHarness();
+
+  afterEach(async () => {
+    await domHarness.teardownScopedDom();
+  });
+
+  async function mountAndOpenMoreMenu(locale: 'vi' | 'en'): Promise<FakeDomNode> {
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+    await act(async () => {
+      root.render(wrap(locale, <MyWorkPage />));
+    });
+    const trigger = container.querySelector('[data-testid="my-work-more-menu-trigger"]');
+    expect(trigger).not.toBeNull();
+    await act(async () => {
+      trigger?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    return container;
+  }
+
   it('derives HTTPS and webcal:// subscription URLs cleanly', () => {
     const https = todoFeedHttpsUrl('https://app.ludy.vn/', 'abc_DEF-123');
     expect(https).toBe('https://app.ludy.vn/cal/abc_DEF-123.ics');
@@ -69,7 +143,7 @@ describe('TodoFeedDialog & MyWorkPage ICS feed triggers (#6752)', () => {
     expect(todoFeedWebcalUrl('http://localhost:8080/cal/tok.ics')).toBe('webcal://localhost:8080/cal/tok.ics');
   });
 
-  it('renders the ICS feed trigger button on MyWorkPage in vi and en for writers, and hides it for viewers', () => {
+  it('renders the ICS feed trigger button inside overflow menu on MyWorkPage in vi and en for writers, and hides it for viewers', async () => {
     authState.modules = ['notes'];
     queryClientState.current.clear();
     queryClientState.current.setQueryData(['me', 'get', {}], { userId: 'u1', orgs: [{ slug: 'demo-org', role: 'member' }] });
@@ -83,15 +157,16 @@ describe('TodoFeedDialog & MyWorkPage ICS feed triggers (#6752)', () => {
       noSeatHint: false,
     });
 
-    const viHtml = renderToStaticMarkup(wrap('vi', <MyWorkPage />));
-    expect(viHtml).toContain('data-testid="my-work-ics-feed-btn"');
-    expect(viHtml).toContain('Đồng bộ lịch (.ics)');
+    const viDom = await mountAndOpenMoreMenu('vi');
+    expect(viDom.querySelector('[data-testid="my-work-ics-feed-btn"]')?.textContent).toContain('Đồng bộ lịch (.ics)');
+    await domHarness.teardownScopedDom();
 
-    const enHtml = renderToStaticMarkup(wrap('en', <MyWorkPage />));
-    expect(enHtml).toContain('Calendar feed (.ics)');
+    const enDom = await mountAndOpenMoreMenu('en');
+    expect(enDom.querySelector('[data-testid="my-work-ics-feed-btn"]')?.textContent).toContain('Calendar feed (.ics)');
+    await domHarness.teardownScopedDom();
 
     queryClientState.current.setQueryData(['me', 'get', {}], { userId: 'u1', orgs: [{ slug: 'demo-org', role: 'viewer' }] });
-    const viewerHtml = renderToStaticMarkup(wrap('vi', <MyWorkPage />));
-    expect(viewerHtml).not.toContain('data-testid="my-work-ics-feed-btn"');
+    const viewerDom = await mountAndOpenMoreMenu('vi');
+    expect(viewerDom.querySelector('[data-testid="my-work-ics-feed-btn"]')).toBeNull();
   });
 });

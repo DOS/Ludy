@@ -6,7 +6,7 @@
 // is a button a person presses, read-only, and shows nothing but the sheet when the model is off, busy, out of budget or refused.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
-import { useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { money, toMoney, type PayrollBreakdown } from '@ludy/l10n-vn';
 import {
@@ -44,6 +44,7 @@ import { HrContractorsWorkspace } from '../components/hr-contractors-workspace.t
 import { HrExecutiveDashboard } from '../components/hr-executive-dashboard.tsx';
 import { HrDepartmentCostPanel } from '../components/hr-department-cost-panel.tsx';
 import { HrPayrollVariancePanel } from '../components/hr-payroll-variance-panel.tsx';
+import { HrPayrollCloseHubPanel } from '../components/hr/HrPayrollCloseHubPanel.tsx';
 import { HrPayrollVietQrPanel } from '../components/hr-payroll-vietqr-panel.tsx';
 import { ThirteenthMonthPanel } from '../components/hr-thirteenth-month-panel.tsx';
 import { HrPayrollAdjustmentsPanel } from '../components/hr-stage6b-cards.tsx';
@@ -63,7 +64,17 @@ import { expenseReimbursementOf, splitBonusAndRetroPay } from '../lib/hr-payslip
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { cashAccountChoices } from '../lib/vouchers.ts';
 
-const refresh = () => queryClient.invalidateQueries({ queryKey: orpc.hr.key() });
+const invalidateCloseHub = () => {
+  const closeHubKey = orpc.hr?.payroll?.closeHub?.key;
+  if (typeof closeHubKey === 'function') {
+    return queryClient.invalidateQueries({ queryKey: closeHubKey() });
+  }
+  return Promise.resolve();
+};
+const refresh = async () => {
+  await queryClient.invalidateQueries({ queryKey: orpc.hr.key() });
+  await invalidateCloseHub();
+};
 // A sensitive read leaves an audit row each time: the screen reads once and again only after its own change.
 const ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
 const NUM = 'text-right font-sans tabular-nums whitespace-nowrap';
@@ -1166,11 +1177,15 @@ export function Sheet({
   approvedRuns,
   onBack,
   orgSlug: orgSlugProp,
+  pendingAnchor,
+  onAnchorHandled,
 }: {
   runId: string;
   approvedRuns: readonly { id: string; month: string }[];
   onBack: () => void;
   orgSlug?: string | undefined;
+  pendingAnchor?: string | null | undefined;
+  onAnchorHandled?: (() => void) | undefined;
 }) {
   const t = useTranslations('hrPayroll');
   const f = useFormat();
@@ -1239,8 +1254,59 @@ export function Sheet({
       await refresh();
     },
   });
-  if (q.isPending) return <TableSkeleton columns={7} />;
-  if (q.error) return <LoadError error={q.error} refetch={q.refetch} isFetching={q.isFetching} />;
+  const anchorRafRef = useRef<number | null>(null);
+  const anchorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    return () => {
+      if (anchorRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(anchorRafRef.current);
+      }
+      if (anchorTimerRef.current !== null) {
+        clearTimeout(anchorTimerRef.current);
+      }
+    };
+  }, []);
+  useEffect(() => {
+    if (!pendingAnchor || q.isPending || q.error || !q.data || typeof document === 'undefined') return;
+    const anchorId = pendingAnchor;
+    if (anchorRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(anchorRafRef.current);
+      anchorRafRef.current = null;
+    }
+    if (anchorTimerRef.current !== null) {
+      clearTimeout(anchorTimerRef.current);
+      anchorTimerRef.current = null;
+    }
+    const run = () => {
+      anchorRafRef.current = null;
+      anchorTimerRef.current = null;
+      const target = document.getElementById(anchorId) ?? document.getElementById('hr-payroll-sheet');
+      target?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+      if (target && typeof (target as HTMLElement).focus === 'function') {
+        (target as HTMLElement).focus({ preventScroll: true });
+      }
+      onAnchorHandled?.();
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      anchorRafRef.current = requestAnimationFrame(run);
+    } else {
+      anchorTimerRef.current = setTimeout(run, 0);
+    }
+  }, [onAnchorHandled, pendingAnchor, q.data, q.error, q.isPending]);
+  if (q.isPending) {
+    return (
+      <div id="hr-payroll-sheet" tabIndex={-1} className="outline-none">
+        <TableSkeleton columns={7} />
+      </div>
+    );
+  }
+  if (q.error) {
+    return (
+      <div id="hr-payroll-sheet" tabIndex={-1} className="outline-none">
+        <LoadError error={q.error} refetch={q.refetch} isFetching={q.isFetching} />
+      </div>
+    );
+  }
   const s = q.data;
   const draft = s.run.status === 'draft';
   const hasPayLines = s.lines.some((l) => l.kind === 'pay');
@@ -1270,7 +1336,7 @@ export function Sheet({
   });
   const hasLineFilters = normalizedLineSearch !== '' || lineFlagFilter !== 'all';
   return (
-    <>
+    <div id="hr-payroll-sheet" tabIndex={-1} className="outline-none">
       <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
         <div>
           <h2 className="text-lg font-semibold" data-testid="hr-sheet-title">
@@ -1606,8 +1672,10 @@ export function Sheet({
       {s.run.status === 'approved' && <Settlement runId={runId} />}
       {!draft && orgSlug && (
         <Card
+          id="hr-payroll-gl-reconcile"
+          tabIndex={-1}
           padding="md"
-          className="mt-4 flex flex-wrap items-center justify-between gap-3 print:hidden"
+          className="mt-4 flex flex-wrap items-center justify-between gap-3 outline-none print:hidden"
           data-testid="hr-payroll-gl-reconcile-card"
         >
           <div className="min-w-0">
@@ -1629,10 +1697,22 @@ export function Sheet({
           </a>
         </Card>
       )}
-      {s.run.status === 'approved' && <HrBankExportPanel runId={runId} month={s.run.month} legalEntityId={s.run.legalEntityId} />}
-      {s.run.status === 'approved' && <HrPayrollVietQrPanel runId={runId} month={s.run.month} />}
-      {!draft && <HrPayslipPublishPanel runId={runId} runStatus={s.run.status} canManage={true} />}
-      {!draft && <HrPayslipEmailPanel runId={runId} />}
+      {s.run.status === 'approved' && (
+        <div id="hr-payroll-disbursement" tabIndex={-1} className="outline-none">
+          <div id="hr-payroll-bank-export" tabIndex={-1} className="outline-none">
+            <HrBankExportPanel runId={runId} month={s.run.month} legalEntityId={s.run.legalEntityId} />
+          </div>
+          <div id="hr-payroll-vietqr" tabIndex={-1} className="outline-none">
+            <HrPayrollVietQrPanel runId={runId} month={s.run.month} />
+          </div>
+        </div>
+      )}
+      {!draft && (
+        <div id="hr-payroll-payslips" tabIndex={-1} className="outline-none">
+          <HrPayslipPublishPanel runId={runId} runStatus={s.run.status} canManage={true} />
+          <HrPayslipEmailPanel runId={runId} />
+        </div>
+      )}
       {s.rules.length > 0 && (
         <DisclosureCard
           className="mt-6"
@@ -1716,7 +1796,7 @@ export function Sheet({
           }
         />
       )}
-    </>
+    </div>
   );
 }
 
@@ -1725,7 +1805,9 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
   const f = useFormat();
   const [activeTab, setActiveTab] = useState<'payroll' | 'contractors'>('payroll');
   const list = useQuery({ ...orpc.hr.payroll.runs.list.queryOptions({ input: { limit: 24 } }), ...ONCE });
+  const entitiesQ = useQuery({ ...orpc.legalEntities.list.queryOptions(), ...ONCE });
   const [open, setOpen] = useState<string | null>(null);
+  const [pendingAnchor, setPendingAnchor] = useState<string | null>(null);
   const [month, setMonth] = useState(() => vietnamToday().slice(0, 7));
   const [runMonthSearch, setRunMonthSearch] = useState('');
   const [runStatusFilter, setRunStatusFilter] = useState<'all' | 'draft' | 'approved'>('all');
@@ -1737,6 +1819,103 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
     },
   });
   const rows = list.data ?? [];
+  const entities = Array.isArray(entitiesQ.data) ? entitiesQ.data : [];
+  const hubScopeRef = useRef<{ month: string; legalEntityId: string; runId: string | null }>({
+    month,
+    legalEntityId: '',
+    runId: null,
+  });
+  const jumpRafRef = useRef<number | null>(null);
+  const jumpTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (jumpRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(jumpRafRef.current);
+      }
+      if (jumpTimerRef.current !== null) {
+        clearTimeout(jumpTimerRef.current);
+      }
+    };
+  }, []);
+
+  const scrollIntoViewDeferred = useCallback((anchorId: string) => {
+    if (typeof document === 'undefined' || !anchorId) return;
+    if (jumpRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(jumpRafRef.current);
+      jumpRafRef.current = null;
+    }
+    if (jumpTimerRef.current !== null) {
+      clearTimeout(jumpTimerRef.current);
+      jumpTimerRef.current = null;
+    }
+    const run = () => {
+      jumpRafRef.current = null;
+      jumpTimerRef.current = null;
+      const target =
+        document.getElementById(anchorId) ??
+        (anchorId !== 'hr-payroll-sheet' ? document.getElementById('hr-payroll-sheet') : null);
+      target?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+      if (target && typeof (target as HTMLElement).focus === 'function') {
+        (target as HTMLElement).focus({ preventScroll: true });
+      }
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      jumpRafRef.current = requestAnimationFrame(run);
+    } else {
+      jumpTimerRef.current = setTimeout(run, 0);
+    }
+  }, []);
+
+  const handleCloseHubScopeChange = useCallback(
+    (scope: { month: string; legalEntityId: string; runId: string | null }) => {
+      hubScopeRef.current = scope;
+    },
+    [],
+  );
+
+  const handleSelectRun = useCallback((runId: string) => {
+    setOpen(runId);
+  }, []);
+
+  const handleClearPendingAnchor = useCallback(() => {
+    setPendingAnchor(null);
+  }, []);
+
+  const handleJumpToLocalAnchor = useCallback(
+    (anchor: string) => {
+      const id = anchor.replace(/^#/, '');
+      if (!id) return;
+      if (id === 'hr-payroll-runs') {
+        setOpen(null);
+        setPendingAnchor(null);
+        scrollIntoViewDeferred(id);
+        return;
+      }
+      const scope = hubScopeRef.current;
+      const targetRunId =
+        scope.runId ??
+        rows.find(
+          (r) =>
+            r.month === scope.month &&
+            (scope.legalEntityId === '' || r.legalEntityId === scope.legalEntityId),
+        )?.id ??
+        rows.find((r) => r.month === month)?.id ??
+        rows[0]?.id;
+      if (targetRunId && open !== targetRunId) {
+        setOpen(targetRunId);
+        setPendingAnchor(id);
+        return;
+      }
+      if (!open) {
+        setPendingAnchor(id);
+        return;
+      }
+      scrollIntoViewDeferred(id);
+    },
+    [month, open, rows, scrollIntoViewDeferred],
+  );
+
   const normalizedRunSearch = runMonthSearch.trim().toLowerCase();
   const filteredRuns = rows.filter((r) => {
     if (runStatusFilter === 'draft' && r.status !== 'draft') return false;
@@ -1745,7 +1924,8 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
     return true;
   });
   const hasRunFilters = normalizedRunSearch !== '' || runStatusFilter !== 'all';
-  const sheetMonth = rows.find((r) => r.id === open)?.month;
+  const openRunSummary = open ? rows.find((r) => r.id === open) : undefined;
+  const sheetMonth = openRunSummary?.month;
   const approvedRuns = rows.filter((r) => r.status !== 'draft' && (sheetMonth === undefined || r.month < sheetMonth)).map((r) => ({ id: r.id, month: r.month }));
   const matchingMonthRuns = rows.filter((r) => r.month === month);
   const selectedMonthRunId = matchingMonthRuns.length === 1 ? matchingMonthRuns[0]?.id : undefined;
@@ -1791,13 +1971,27 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
         </div>
       ) : (
         <div id="hr-payroll-tabpanel-payroll" role="tabpanel" aria-labelledby="hr-payroll-tab-payroll" className="min-w-0">
+          <HrPayrollCloseHubPanel
+            orgSlug={orgSlugProp}
+            legalEntities={entities}
+            selectedLegalEntityId={openRunSummary?.legalEntityId}
+            activeRunMonth={openRunSummary?.month}
+            onSelectRun={handleSelectRun}
+            onJumpToLocalAnchor={handleJumpToLocalAnchor}
+            onScopeChange={handleCloseHubScopeChange}
+          />
           {open ? (
             <Sheet
               key={open}
               runId={open}
               approvedRuns={approvedRuns}
-              onBack={() => setOpen(null)}
+              onBack={() => {
+                setPendingAnchor(null);
+                setOpen(null);
+              }}
               orgSlug={orgSlugProp ?? ''}
+              pendingAnchor={pendingAnchor}
+              onAnchorHandled={handleClearPendingAnchor}
             />
           ) : (
             <div className="space-y-6">
@@ -1831,7 +2025,7 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
                   />
                 </StatStrip>
               )}
-              <Card padding="md" className="block" aria-label={t('openTitle')}>
+              <Card id="hr-payroll-runs" tabIndex={-1} padding="md" className="block outline-none" aria-label={t('openTitle')}>
                 <div className="flex flex-wrap items-end gap-3">
                   <div className="space-y-1">
                     <Label htmlFor="hr-month">{t('month')}</Label>

@@ -1,14 +1,23 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // SSR checks for 1-step Evernote (.enex) and Todoist (.csv) import entry points on NotesPage and MyWorkPage (#3564).
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import type { ReactNode } from 'react';
+import { act, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_TIME_ZONE } from '@ludy/kernel-contract';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { en as enMessages } from '../src/i18n/messages/en.ts';
 import { catalog } from '../src/i18n/runtime.ts';
+import { browserTimeZone } from '../src/lib/my-work.ts';
+import { createScopedDomHarness, FakeDomNode } from './fake-dom.ts';
+
+const bootstrapDom = createScopedDomHarness();
+bootstrapDom.installScopedDom();
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
+(globalThis.document as unknown as Record<string, unknown>).onchange = null;
+const { createRoot } = await import('react-dom/client');
+await bootstrapDom.teardownScopedDom();
 
 const testState = vi.hoisted(() => ({
   client: null as unknown as QueryClient,
@@ -68,6 +77,50 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
   };
 });
 
+vi.mock('@ludy/ui/components/dropdown-menu', async () => {
+  const { cloneElement, createContext, isValidElement, useContext, useState } = await import('react');
+  const MenuCtx = createContext<{ open: boolean; setOpen: (v: boolean) => void }>({ open: false, setOpen: () => undefined });
+  return {
+    DropdownMenu: ({ children }: { children?: ReactNode }) => {
+      const [open, setOpen] = useState(false);
+      return <MenuCtx.Provider value={{ open, setOpen }}>{children}</MenuCtx.Provider>;
+    },
+    DropdownMenuTrigger: ({ render, children, ...rest }: { render?: ReactNode; children?: ReactNode } & Record<string, unknown>) => {
+      const ctx = useContext(MenuCtx);
+      const onClick = () => ctx.setOpen(!ctx.open);
+      if (isValidElement(render)) {
+        return cloneElement(render as React.ReactElement<Record<string, unknown>>, { ...rest, onClick }, children);
+      }
+      return (
+        <button type="button" onClick={onClick} {...rest}>
+          {children}
+        </button>
+      );
+    },
+    DropdownMenuContent: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => {
+      const ctx = useContext(MenuCtx);
+      return ctx.open ? <div role="menu" {...rest}>{children}</div> : null;
+    },
+    DropdownMenuItem: ({ children, onClick, ...rest }: { children?: ReactNode; onClick?: () => void } & Record<string, unknown>) => {
+      const ctx = useContext(MenuCtx);
+      return (
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            onClick?.();
+            ctx.setOpen(false);
+          }}
+          {...rest}
+        >
+          {children}
+        </button>
+      );
+    },
+    DropdownMenuSeparator: () => <hr />,
+  };
+});
+
 const { NotesPage, resolveEnexPostImportSearch } = await import('../src/routes/notes.tsx');
 const { MyWorkPage, collectTodosForImportPreview } = await import('../src/routes/my-work.tsx');
 const { resolveNoteImportParseError } = await import('../src/components/note-import-dialog.tsx');
@@ -83,13 +136,42 @@ function renderInLocale(locale: 'vi' | 'en', node: ReactNode) {
 }
 
 describe('Notes v2 E5a (#3564) import buttons and role gating', () => {
-  it('shows .enex and .csv import buttons for writers in vi and en, and hides them for viewers', () => {
+  const domHarness = createScopedDomHarness();
+
+  afterEach(async () => {
+    await domHarness.teardownScopedDom();
+  });
+
+  async function mountAndOpenMoreMenu(locale: 'vi' | 'en'): Promise<FakeDomNode> {
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={testState.client}>
+          <IntlProvider locale={locale} timeZone={DEFAULT_TIME_ZONE} messages={catalog(locale)}>
+            <MyWorkPage />
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+    });
+    const trigger = container.querySelector('[data-testid="my-work-more-menu-trigger"]');
+    expect(trigger).not.toBeNull();
+    await act(async () => {
+      trigger?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    return container;
+  }
+
+  it('shows .enex and .csv import buttons for writers in vi and en, and hides them for viewers', async () => {
     testState.client.clear();
     testState.client.setQueryData(['me', 'get', {}], { orgs: [{ slug: 'demo-org', role: 'member' }] });
     testState.client.setQueryData(['notes', 'notebooks', 'list', {}], { notebooks: [], allCount: 0, unfiledCount: 0 });
     testState.client.setQueryData(['notes', 'list', { view: 'mine' }], []);
     testState.client.setQueryData(['notes', 'todos', 'lists', 'list', {}], { lists: [] });
-    testState.client.setQueryData(['notes', 'todos', 'myWork', { timeZone: 'UTC' }], { todos: [], tasks: [], tasksTruncated: false });
+    testState.client.setQueryData(['notes', 'todos', 'myWork', { timeZone: browserTimeZone() }], { todos: [], tasks: [], tasksTruncated: false });
 
     const notesVi = renderInLocale('vi', <NotesPage />);
     expect(notesVi).toContain('data-testid="notes-import-enex-btn"');
@@ -98,16 +180,18 @@ describe('Notes v2 E5a (#3564) import buttons and role gating', () => {
     const notesEn = renderInLocale('en', <NotesPage />);
     expect(notesEn).toContain('Import .enex');
 
-    const workVi = renderInLocale('vi', <MyWorkPage />);
-    expect(workVi).toContain('data-testid="my-work-import-csv-btn"');
-    expect(workVi).toContain('Nhập .csv');
+    const workViDom = await mountAndOpenMoreMenu('vi');
+    expect(workViDom.querySelector('[data-testid="my-work-import-csv-btn"]')?.textContent).toContain('Nhập .csv');
+    await domHarness.teardownScopedDom();
 
-    const workEn = renderInLocale('en', <MyWorkPage />);
-    expect(workEn).toContain('Import .csv');
+    const workEnDom = await mountAndOpenMoreMenu('en');
+    expect(workEnDom.querySelector('[data-testid="my-work-import-csv-btn"]')?.textContent).toContain('Import .csv');
+    await domHarness.teardownScopedDom();
 
     testState.client.setQueryData(['me', 'get', {}], { orgs: [{ slug: 'demo-org', role: 'viewer' }] });
     expect(renderInLocale('vi', <NotesPage />)).not.toContain('data-testid="notes-import-enex-btn"');
-    expect(renderInLocale('vi', <MyWorkPage />)).not.toContain('data-testid="my-work-import-csv-btn"');
+    const workViewerDom = await mountAndOpenMoreMenu('vi');
+    expect(workViewerDom.querySelector('[data-testid="my-work-import-csv-btn"]')).toBeNull();
   });
 
   it('maps client NOTE_TOO_LONG to generic 100,000-char importer copy instead of Vy copy', () => {

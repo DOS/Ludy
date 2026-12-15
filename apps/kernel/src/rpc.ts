@@ -12,6 +12,7 @@ import { githubHookKeyHash, githubOAuthStateDigest } from './projects-github-web
 import { runHrIdOcrAutofill } from './hr-id-ocr.ts';
 import { hrReceiptOcrAi, runHrReceiptOcrAutofill } from './hr-receipt-ocr.ts';
 import { RateLimiter } from './rate-limit.ts';
+import { fetchChannelAvatarDataUrl } from './channel-avatar-fetch.ts';
 import { sandboxAdPlatform, sandboxWriteLogin, type AdPlatform } from '@ludy/ad-platform';
 import { EInvoiceProviderError, SANDBOX_EINVOICE_SECRET, type ConnectionState, type EInvoiceProvider } from '@ludy/einvoice';
 import { EMAIL_DKIM_PROVIDER, MAX_SENDER_DOMAINS_PER_ORG, newDomainMaterial, normalizeCampaignSubject, normalizeDomain } from '@ludy/mod-email';
@@ -26,7 +27,14 @@ import {
 } from '@ludy/mod-sign';
 import { SANDBOX_CA_SECRET, createSandboxCaAdapter } from '@ludy/sign';
 import type { EmailBlock, EmailLintResult, EmailTemplateLocale, EmailTopicList, PartyChoice, ProjectAutomationProposalView, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord } from '@ludy/kernel-contract';
-import type { ContactProfileExtractSourceOutput, McpWakeView, MeetingHookView, MeetingResearchSourceOutput } from '@ludy/kernel-contract';
+import type {
+  ContactProfileExtractSourceOutput,
+  CrmEnrichmentApplyOutput,
+  CrmEnrichmentCoverageOutput,
+  McpWakeView,
+  MeetingHookView,
+  MeetingResearchSourceOutput,
+} from '@ludy/kernel-contract';
 import { makePairingCode } from './mcp-endpoint.ts';
 import { assertWakeHostPublic, makeWakeSecret, type WakeResolve } from './mcp-wake-setup.ts';
 import { adLaunchCapable } from './ads-launch-capable.ts';
@@ -110,7 +118,7 @@ import { getPartyTaxLookupAdapter } from './tax-lookup-casso.ts';
 import { runContactImportTaxLookup } from './tax-lookup-import.ts';
 import type { z } from 'zod';
 import type { CompanyCandidates, ConversationAutoDraft, ConversationTaskTitleSourceOutput, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
-import type { FollowupSource, MeetingBriefSource, SuggestedSlots } from '@ludy/mod-crm';
+import type { EnrichmentAiSourceOutput, FollowupSource, MeetingBriefSource, SuggestedSlots } from '@ludy/mod-crm';
 import type { MeetingResults, MeetingPortalUpdateSource, Notes, Transcript } from '@ludy/kernel-contract';
 import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectPortalFeedbackDigestSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
 import { enrichMeetingSignalMatchSource, starterPlaybookSopNotes } from '@ludy/mod-projects';
@@ -350,6 +358,9 @@ import { crmFollowupAi, draftCrmFollowup } from './crm-followup-ai.ts';
 import { meetingBriefAi, prepareMeetingBrief } from './crm-meeting-brief-ai.ts';
 import { meetingResearchAi, prepareMeetingResearch } from './crm-meeting-research-ai.ts';
 import { contactProfileExtractAi, extractContactProfileWithDy } from './contact-profile-ai.ts';
+import { crmEnrichmentAi, prioritizeCrmEnrichmentWithDy } from './crm-enrichment-ai.ts';
+import { runCrmEnrichmentPreview } from './crm-enrichment-preview.ts';
+import { createCompanyWebsiteProbeService } from './crm-enrichment-website.ts';
 import { prepareProjectWeeklyStatus, projectWeeklyStatusAi } from './project-weekly-status-ai.ts';
 import { prepareProjectBudgetHealthBrief, projectBudgetHealthAi } from './project-budget-health-ai.ts';
 import { prepareProjectPortfolioExecutiveBrief, projectPortfolioBriefAi } from './project-portfolio-brief-ai.ts';
@@ -750,6 +761,8 @@ export interface RpcChannels {
   // Stateless 8-second probe clients for Test-Before-Save (Wave 66c, #7990).
   misaAmisProbeClient?: AmisClient | undefined;
   misaAspProbeClient?: AmisClient | undefined;
+  // Tests only: override avatar download/SSRF fetcher during OAuth finish.
+  fetchChannelAvatar?: ((url: string) => Promise<string | null>) | undefined;
   // Optional overrides for SSRF-safe pre-save connector probes (#8835, tests).
   connectorProbeRequest?: typeof guardedRequest | undefined;
   connectorProbeLimiter?: ConnectorProbeRateLimiter | undefined;
@@ -887,6 +900,7 @@ function sealPendingAccount(broker: CredentialBroker, orgId: string, account: Co
     credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
     ...(account.grantedByHash ? { grantedByHash: account.grantedByHash } : {}),
     ...(account.placeId ? { placeId: account.placeId } : {}),
+    ...(account.avatarUrl ? { avatarUrl: account.avatarUrl } : {}),
   };
 }
 
@@ -908,7 +922,8 @@ async function connectSocialEntries(
   connector: OAuthConnector,
   orgId: string,
   actor: UserActor,
-  entries: readonly { command: ChannelConnectInput; accountForSubscribe: () => ConnectedAccount }[],
+  entries: readonly { command: ChannelConnectInput; accountForSubscribe: () => ConnectedAccount; avatarUrl?: string }[],
+  avatarSync?: { enabled: boolean; fetch: (url: string) => Promise<string | null> },
 ): Promise<{ connections: { connectionId: string; displayName: string; reconnected: boolean }[]; failed: { displayName: string; code: string }[] }> {
   const connections: { connectionId: string; displayName: string; reconnected: boolean }[] = [];
   const failed: { displayName: string; code: string }[] = [];
@@ -921,6 +936,22 @@ async function connectSocialEntries(
           await connector.subscribe(entry.accountForSubscribe());
         } catch (err) {
           console.warn('[channels] OAuth webhook subscribe failed', err instanceof Error ? err.name : typeof err);
+        }
+      }
+      if (avatarSync?.enabled && entry.avatarUrl && connections.length < 10) {
+        try {
+          const avatarDataUrl = await avatarSync.fetch(entry.avatarUrl);
+          if (avatarDataUrl) {
+            await runtime.execute(
+              'social.channel.set_avatar',
+              { connectionId: done.connectionId, avatarDataUrl },
+              { actor, orgId },
+            );
+          }
+        } catch (avatarError) {
+          if (!(avatarError instanceof DomainError && avatarError.code === 'MODULE_OFF')) {
+            console.warn(`[channels] connect avatar sync failed: ${avatarError instanceof DomainError ? avatarError.code : 'unknown'}`);
+          }
         }
       }
       connections.push({ connectionId: done.connectionId, displayName: entry.command.displayName, reconnected: done.reconnected });
@@ -1045,6 +1076,8 @@ export function createRpcHandler(
   // The same for SePay, which allows 3 calls a second per address: connecting makes one read call, so an org may try a few times a minute and the whole deployment a few more.
   const sepayConnectsPerOrg = new RateLimiter({ perMinute: 5, ...connectClock });
   const sepayConnectsAll = new RateLimiter({ perMinute: 30, maxKeys: 1, ...connectClock });
+  // Per-org cap on manual channel avatar backfill requests (#9013).
+  const avatarSyncsPerOrg = new RateLimiter({ perMinute: 6, ...connectClock });
   // Shared per-user + per-org + per-process rate limiter for pre-save connector probes (#8835).
   const connectorProbeLimiter = channels?.connectorProbeLimiter ?? new ConnectorProbeRateLimiter(connectClock);
   const oauthPendingSelections = channels?.oauthPendingSelections ?? new OAuthPendingSelectionStore(connectClock);
@@ -1550,6 +1583,12 @@ export function createRpcHandler(
     conversationReader?.extractContactProfile ? { extractContactProfile: conversationReader.extractContactProfile.bind(conversationReader) } : null,
     drafts,
   );
+  // Dy's optional CRM enrichment prioritization draft (#8943): non-PII aggregate stats only, sharing the drafts' rate budget.
+  const crmEnrichmentCoworker = crmEnrichmentAi(
+    conversationReader?.prioritizeEnrichment ? { prioritizeEnrichment: conversationReader.prioritizeEnrichment.bind(conversationReader) } : null,
+    drafts,
+  );
+  const companyWebsiteProbe = createCompanyWebsiteProbeService();
   // Dy's task title suggestion in "Tạo việc" from a conversation (#6577): reads caller-scoped thread facts under RLS.
   const conversationTaskTitleCoworker = conversationTaskTitleAi(
     conversationReader?.suggestTaskTitle ? { suggestTaskTitle: conversationReader.suggestTaskTitle.bind(conversationReader) } : null,
@@ -4914,6 +4953,45 @@ export function createRpcHandler(
           ),
         ),
       },
+      enrichment: {
+        coverage: os.crm.enrichment.coverage.handler(({ context }) =>
+          inCrm(context, async (orgId, actor) => {
+            const cov = await runtime.query<CrmEnrichmentCoverageOutput>('crm.enrichment.coverage', {}, { actor, orgId });
+            const provider = getPartyTaxLookupAdapter(runtime)?.provider;
+            return { ...cov, taxLookupEnabled: cov.taxLookupEnabled && provider !== undefined && provider.id !== 'off' };
+          }),
+        ),
+        preview: os.crm.enrichment.preview.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) =>
+            runCrmEnrichmentPreview({
+              runtime,
+              adapter: getPartyTaxLookupAdapter(runtime),
+              defaultLimiter: defaultTaxLookupLimiter,
+              orgId,
+              actor,
+              input,
+            }),
+          ),
+        ),
+        websiteProbe: os.crm.enrichment.websiteProbe.handler(({ context, input }) =>
+          inCrm(context, async (orgId, actor) => {
+            await runtime.query('crm.enrichment.probe_access', input.partyId ? { partyId: input.partyId } : {}, { actor, orgId });
+            return companyWebsiteProbe.probe({ url: input.url, orgId, userId: actor.userId });
+          }),
+        ),
+        apply: os.crm.enrichment.apply.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) =>
+            runtime.execute<CrmEnrichmentApplyOutput>('crm.enrichment.apply', { items: input.items }, { actor, orgId, idempotencyKey: input.idempotencyKey }),
+          ),
+        ),
+        dyHint: os.crm.enrichment.dyHint.handler(({ context }) =>
+          inCrm(context, (orgId, actor) =>
+            prioritizeCrmEnrichmentWithDy(crmEnrichmentCoworker, orgId, actor.userId, {
+              readSource: () => runtime.query<EnrichmentAiSourceOutput>('crm.enrichment.ai_source', {}, { actor, orgId }),
+            }),
+          ),
+        ),
+      },
       contactImport: {
         stage: os.crm.contactImport.stage.handler(crmCommand('crm.import.stage')),
         preview: os.crm.contactImport.preview.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.import.preview', input, { actor, orgId }))),
@@ -5594,6 +5672,19 @@ export function createRpcHandler(
       },
       channels: {
         waiting: os.social.channels.waiting.handler(socialQuery('social.channel.waiting')),
+        avatars: os.social.channels.avatars.handler(socialQuery('social.channel.avatars')),
+        syncAvatars: os.social.channels.syncAvatars.handler(({ context, input }) =>
+          inSocial(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới đồng bộ được ảnh đại diện kênh');
+            const limit = avatarSyncsPerOrg.take(orgId);
+            if (!limit.allowed) {
+              throw new DomainError('RATE_LIMITED', 429, 'Đã đồng bộ ảnh đại diện nhiều lần trong phút này, hãy đợi một lát rồi thử lại', {
+                retryAfterSeconds: limit.retryAfterSeconds,
+              });
+            }
+            return runtime.execute('social.channel_avatars.sync_request', input, { actor, orgId });
+          }),
+        ),
       },
       queues: {
         get: os.social.queues.get.handler(socialQuery('social.queue.get')),
@@ -5956,8 +6047,12 @@ export function createRpcHandler(
             const entries = taken.map((account) => ({
               command: pendingChannelConnectInput(sealPendingAccount(broker, orgId, account)),
               accountForSubscribe: () => account,
+              ...(account.avatarUrl ? { avatarUrl: account.avatarUrl } : {}),
             }));
-            const { connections, failed } = await connectSocialEntries(runtime, connector, orgId, actor, entries);
+            const { connections, failed } = await connectSocialEntries(runtime, connector, orgId, actor, entries, {
+              enabled: social,
+              fetch: channels?.fetchChannelAvatar ?? fetchChannelAvatarDataUrl,
+            });
             return { status: 'connected' as const, connections, failed, skipped };
           }
           const connections: { connectionId: string; displayName: string; reconnected: boolean }[] = [];
@@ -6073,8 +6168,12 @@ export function createRpcHandler(
               ...(pending.grantedByHash ? { grantedByHash: pending.grantedByHash } : {}),
               ...(pending.placeId ? { placeId: pending.placeId } : {}),
             }),
+            ...(pending.avatarUrl ? { avatarUrl: pending.avatarUrl } : {}),
           }));
-          const { connections, failed } = await connectSocialEntries(runtime, connector, orgId, actor, entries);
+          const { connections, failed } = await connectSocialEntries(runtime, connector, orgId, actor, entries, {
+            enabled: social,
+            fetch: channels?.fetchChannelAvatar ?? fetchChannelAvatarDataUrl,
+          });
           return { connections, failed, skipped: 0 };
         }),
       ),

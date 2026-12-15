@@ -137,7 +137,7 @@ export function PortalSyncPanel({ period, periodLabel, onChanged, onClose }: { p
           <h2 className="text-base font-semibold text-foreground">{t('title')}</h2>
           <p className="mt-1 text-sm text-muted-foreground">{t('intro', { period: periodLabel })}</p>
         </div>
-        <Button variant="ghost" size="sm" onClick={onClose} disabled={phase === 'working'}>
+        <Button variant="ghost" size="sm" className="min-h-11" onClick={onClose} disabled={phase === 'working'}>
           {t('close')}
         </Button>
       </div>
@@ -263,6 +263,7 @@ export function PortalSyncPanel({ period, periodLabel, onChanged, onClose }: { p
           <Button
             variant="outline"
             size="sm"
+            className="min-h-11"
             onClick={() => {
               setError(null);
               setProgress(null);

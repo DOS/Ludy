@@ -95,6 +95,8 @@ vi.mock('@tanstack/react-router', () => ({
 }));
 
 const { MyWorkToolbar } = await import('../src/components/my-work/my-work-toolbar.tsx');
+const { MyWorkFiltersPanel } = await import('../src/components/my-work/my-work-filters-popover.tsx');
+const { MyWorkDisplayPanel } = await import('../src/components/my-work/my-work-display-popover.tsx');
 const { MyWorkPage } = await import('../src/routes/my-work.tsx');
 
 function renderWithIntl(locale: 'vi' | 'en', node: ReactNode): string {
@@ -279,8 +281,6 @@ describe('Wave 16C Slice 1 (#8046, #8045): My Work chrome, instant search, week 
         onHorizonChange={() => {}}
         priorityFilter={null}
         onPriorityFilterChange={() => {}}
-        sortMode="manual"
-        onSortModeChange={() => {}}
         projectsActive={true}
         projectOptions={[{ id: 'p-1', name: 'Quyết toán Q4' }]}
         effectiveProjectFilter=""
@@ -297,22 +297,79 @@ describe('Wave 16C Slice 1 (#8046, #8045): My Work chrome, instant search, week 
     expect(toolbarVi).toContain('data-testid="my-work-header"');
     expect(toolbarVi).toContain('Kế toán tháng 12');
     expect(toolbarVi).toContain('data-testid="my-work-header-count"');
-    expect(toolbarVi).toContain('data-testid="my-work-layout-table"');
-    expect(toolbarVi).toContain('data-testid="my-work-layout-list"');
-    expect(toolbarVi).toContain('data-testid="my-work-split-calendar-toggle"');
-    expect(toolbarVi).toContain('data-testid="my-work-ics-feed-btn"');
-    expect(toolbarVi).toContain('data-testid="my-work-import-csv-btn"');
+    expect(toolbarVi).toContain('data-testid="my-work-display-trigger"');
+    expect(toolbarVi).toContain('data-testid="my-work-more-menu-trigger"');
+    expect(toolbarVi).toContain('data-testid="my-work-filters-trigger"');
     expect(toolbarVi).toContain('data-testid="my-work-workbar"');
     expect(toolbarVi).toContain('data-testid="my-work-search-input"');
     expect(toolbarVi).toContain('data-testid="my-work-search-clear"');
-    expect(toolbarVi).toContain('data-testid="my-work-lists-sidebar"');
+    expect(toolbarVi).toContain('data-testid="my-work-mobile-list-bar"');
     expect(toolbarVi).toContain('data-testid="selected-list-header"');
     expect(toolbarVi).toContain('data-testid="edit-selected-list-button"');
-    expect(toolbarVi).toContain('data-testid="my-work-tag-bar"');
-    expect(toolbarVi).toContain('data-testid="tag-filter-thue"');
+    expect(toolbarVi).toContain('data-testid="my-work-clear-list-filter"');
+    expect(toolbarVi).not.toContain('data-testid="my-work-lists-sidebar"');
+    expect(toolbarVi).not.toContain('data-testid="my-work-layout-table"');
+    expect(toolbarVi).not.toContain('data-testid="my-work-split-calendar-toggle"');
+
+    const filtersPanelVi = renderWithIntl(
+      'vi',
+      <MyWorkFiltersPanel
+        priorityFilter={null}
+        onPriorityFilterChange={() => {}}
+        showProjectFilter={true}
+        projectOptions={[{ id: 'p-1', name: 'Quyết toán Q4' }]}
+        effectiveProjectFilter=""
+        onProjectFilterChange={() => {}}
+        tagChips={[{ tag: 'thue', count: 2 }]}
+        tagFilter=""
+        onToggleTagFilter={() => {}}
+        onClearTagFilter={() => {}}
+        showSmartFilters={true}
+        savedSmartFilters={[]}
+        activeSmartFilter={null}
+        onSelectSmartFilter={() => {}}
+        writer={true}
+        onClearFilters={() => {}}
+      />,
+    );
+    expect(filtersPanelVi).toContain('data-testid="my-work-priority-filter"');
+    expect(filtersPanelVi).toContain('data-testid="my-work-project-filter"');
+    expect(filtersPanelVi).toContain('data-testid="my-work-tag-bar"');
+    expect(filtersPanelVi).toContain('data-testid="tag-filter-thue"');
+    expect(filtersPanelVi).toContain('data-testid="my-work-smart-filters-strip"');
+
+    const displayPanelVi = renderWithIntl(
+      'vi',
+      <MyWorkDisplayPanel
+        prefs={{
+          groupBy: 'due',
+          sortBy: 'manual',
+          showTeamTasks: true,
+          showEmptyGroups: false,
+          properties: {
+            due: true,
+            deadline: true,
+            list: true,
+            priority: true,
+            tags: true,
+            steps: true,
+            timeblock: true,
+          },
+        }}
+        onPrefsChange={() => {}}
+        onReset={() => {}}
+        layoutMode="table"
+        onLayoutModeChange={() => {}}
+        splitCalendarOpen={false}
+        onSplitCalendarChange={() => {}}
+      />,
+    );
+    expect(displayPanelVi).toContain('data-testid="my-work-display-layout-table"');
+    expect(displayPanelVi).toContain('data-testid="my-work-display-layout-list"');
+    expect(displayPanelVi).toContain('data-testid="my-work-display-split-calendar"');
   });
 
-  it('renders Overdue Reschedule quick popover and collapsible bucket headers while preserving legacy overdue controls', () => {
+  it('renders Overdue Reschedule quick popover and collapsible bucket headers while dropping redundant overdue bars', () => {
     const popoverMenuVi = renderWithIntl(
       'vi',
       <OverdueRescheduleMenu
@@ -391,10 +448,10 @@ describe('Wave 16C Slice 1 (#8046, #8045): My Work chrome, instant search, week 
     expect(pageHtmlVi).toContain('data-testid="todo-group-count-overdue"');
     expect(pageHtmlVi).toContain('data-testid="todo-group-toggle-today"');
     expect(pageHtmlVi).toContain('data-testid="overdue-reschedule-popover-trigger"');
-    expect(pageHtmlVi).toContain('data-testid="overdue-bulk-bar"');
-    expect(pageHtmlVi).toContain('data-testid="bulk-reschedule-today"');
-    expect(pageHtmlVi).toContain('data-testid="bulk-reschedule-overdue"');
-    expect(pageHtmlVi).toContain('data-testid="todo-overdue-actions"');
-    expect(pageHtmlVi).toContain('data-testid="todo-reschedule-tomorrow"');
+    expect(pageHtmlVi).toContain('data-testid="todo-inline-due-trigger"');
+    expect(pageHtmlVi).not.toContain('data-testid="overdue-bulk-bar"');
+    expect(pageHtmlVi).not.toContain('data-testid="bulk-reschedule-today"');
+    expect(pageHtmlVi).not.toContain('data-testid="todo-overdue-actions"');
+    expect(pageHtmlVi).not.toContain('data-testid="todo-reschedule-tomorrow"');
   });
 });
