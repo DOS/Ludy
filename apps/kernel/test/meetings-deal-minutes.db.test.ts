@@ -122,9 +122,14 @@ suite('the published minutes of a deal\'s meetings (#5889)', () => {
     await item(m, 'published', 'Gọi 0912345678 chốt đơn', 'An', ['contact_in_title']);
     await item(m, 'published', 'Gửi báo giá bộ quà', 'An', ['asked_aloud']);
     await item(m, 'published', 'Chuẩn bị mẫu', 'An', ['asked_aloud', 'contact_in_title']);
+    // Written before a rule change: the stored flag is empty, the rule of today still leaves the title out (#8989).
+    await item(m, 'published', 'Gửi mail cho ceo@acme.example', 'An', []);
+    await item(m, 'published', 'Xem 0987654321 hôm nay', 'An', ['asked_aloud']);
     const got = await minutes('recorder', deal);
     expect(got.lines).toEqual([{ kind: 'item', text: 'Gửi báo giá bộ quà' }]);
     expect(JSON.stringify(got)).not.toContain('0912345678');
+    expect(JSON.stringify(got)).not.toContain('ceo@acme.example');
+    expect(JSON.stringify(got)).not.toContain('0987654321');
   });
 
   it('leaves out an attendees-only meeting the asker is not a reader of, and gives it to a reader', async () => {

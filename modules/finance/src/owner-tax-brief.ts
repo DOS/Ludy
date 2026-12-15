@@ -16,6 +16,7 @@ import { money } from '@ludy/l10n-vn';
 import { prefixConditionSql } from './account-prefix-sql.ts';
 import { financeCitEstimate } from './cit-estimate.ts';
 import { canonical } from './domain/money.ts';
+import { ledgerPeriod } from './domain/ledger-reports.ts';
 import { monthBounds } from './domain/month-close.ts';
 import {
   computeBriefSha256,
@@ -38,6 +39,7 @@ import {
 } from './domain/owner-tax-brief.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { financeTaxRiskAuditPeriod } from './tax-risk-audit.ts';
+import { readTt58ProfileView } from './tt58-profile.ts';
 import { loadVatReport } from './vat.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -268,10 +270,18 @@ async function computeOwnerTaxBriefSnapshot(
   } else {
     const quarter = quarterOfMonth(period);
     const year = Number(period.slice(0, 4));
+    let tt58PercentageMethod = false;
+    if (year >= 2026) {
+      const quarterStart = ledgerPeriod(quarter).from;
+      const tt58Profile = await readTt58ProfileView(ctx, legalEntityId, { date: quarterStart, today: b.last });
+      if (tt58Profile.eligible && tt58Profile.active?.enabled === true && tt58Profile.active.citMethod === 'percentage') {
+        tt58PercentageMethod = true;
+      }
+    }
     let ratePercent: string | null = null;
     let estimatedQuarter = '0';
     let citPayable = positivePayable(ledgerBalances.net3334);
-    if (year >= CIT_RATE_FIRST_YEAR) {
+    if (!tt58PercentageMethod && year >= CIT_RATE_FIRST_YEAR) {
       try {
         const estimate = await financeCitEstimate(ctx, { quarter, legalEntityId }, b.last);
         ratePercent = estimate.rate.percent;
@@ -282,13 +292,22 @@ async function computeOwnerTaxBriefSnapshot(
             : ledgerBalances.net3334,
         );
       } catch (err) {
-        if (!(err instanceof DomainError) || (err.code !== 'CIT_YEAR_UNSUPPORTED' && err.code !== 'CIT_QUARTER_NOT_STARTED')) {
+        if (
+          !(err instanceof DomainError) ||
+          (err.code !== 'CIT_YEAR_UNSUPPORTED' &&
+            err.code !== 'CIT_QUARTER_NOT_STARTED' &&
+            err.code !== 'CIT_TT58_PERCENTAGE_METHOD')
+        ) {
           throw err;
+        }
+        if (err.code === 'CIT_TT58_PERCENTAGE_METHOD') {
+          tt58PercentageMethod = true;
         }
       }
     }
     cit = {
       householdExempt: false,
+      ...(tt58PercentageMethod ? { tt58PercentageMethod: true as const } : {}),
       quarter,
       ratePercent,
       estimatedQuarter,

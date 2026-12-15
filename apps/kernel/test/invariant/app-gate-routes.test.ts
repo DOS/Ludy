@@ -145,6 +145,8 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   '/api/projects/intake/view': { app: 'projects', gate: 'sql', why: '#8342 (Wave 17F Slice 1 public intake form view gated in SQL via ludy_projects.public_page_org + runtime.appEntitled + project_intake_form_view -> opaque 404)' },
   '/api/projects/intake/submit': { app: 'projects', gate: 'sql', why: '#8342 (Wave 17F Slice 1 public intake form submit gated in SQL via ludy_projects.public_page_org + runtime.appEntitled + project_intake_form_submit -> opaque 404)' },
   '/api/projects/portal/deliverable/download': { app: 'projects', gate: 'sql', why: '#8342 (Wave 17F Slice 2 Client Portal curated deliverable download gated in SQL via ludy_projects.public_page_org + runtime.appEntitled + portal_deliverable_download -> opaque 404)' },
+  // #9027 (Refs #8034): OpenAI Apps / Connectors Directory domain verification challenge route (kernel-level, 404 when unset).
+  '/.well-known/openai-apps-challenge': { app: 'kernel', gate: 'kernel', why: '#9027 (OpenAI Apps / Connectors Directory domain verification challenge; returns 200 text/plain when OPENAI_APPS_CHALLENGE_TOKEN is set and 404 when unset, no tenant data)' },
 };
 
 // The paths of the two lists of route-coverage.test.ts: a key at the start of a line inside `const PUBLIC` or `const PENDING`. A line at the key indent that

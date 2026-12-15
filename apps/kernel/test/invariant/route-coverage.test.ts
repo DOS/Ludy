@@ -99,6 +99,8 @@ const PUBLIC: Record<string, string> = {
     "RFC 8414 authorization server metadata of the embedded OAuth 2.1 server (ADR-0032, #2975): static JSON about the deployment's endpoints and capabilities; no tenant data",
   '/.well-known/openid-configuration':
     "the OpenID Connect Discovery form of the same authorization server metadata (ADR-0032, #2975): static JSON; no tenant data",
+  '/.well-known/openai-apps-challenge':
+    'OpenAI Apps / Connectors Directory domain verification challenge (#9027, Refs #8034): returns 200 text/plain with the configured OPENAI_APPS_CHALLENGE_TOKEN (cache-control: public, max-age=300, standard security headers) when set, 404 when unset (never falls through to SPA index.html), and 405 on unsupported methods; no tenant data, no state',
   '/oauth/*':
     "the embedded OAuth 2.1 authorization server (ADR-0032, #2975): authorize, token, registration, revocation and JWKS. Public by protocol: a request proves itself with PKCE (S256 only), a single-use code or a rotating refresh token stored only as a hash, is rate limited per address, and grants nothing until a signed-in owner or admin consents on the SPA through /api/rpc",
   '/mcp':
