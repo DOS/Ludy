@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Offline client-side Web Crypto SHA-256 PDF verifier (/$slug/sign/verify & public /-/sign/verify): zero file bytes ever leave the browser (#3325, #7831).
 import { useMutation } from '@tanstack/react-query';
+import { useParams, useRouter } from '@tanstack/react-router';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { Alert, AlertDescription, AlertTitle } from '@ludy/ui/components/alert';
@@ -15,9 +16,10 @@ import { cn } from '@ludy/ui/lib/utils';
 import { AiActionButton } from '../components/ai-action-button.tsx';
 import { CoworkerAttribution } from '../components/proposal-surface.tsx';
 import { SignBrandedHeader } from '../components/sign/sign-public-branding.tsx';
+import { SignVerifyProofCard, SignVerifyStepsStrip } from '../components/sign/sign-verify-proof-card.tsx';
 import { ErrorText, PageCanvas, PageHeader, ScreenTitle } from '../components/ui.tsx';
 import { LocaleSwitcher, useFormat, useLocaleSetting } from '../i18n/provider.tsx';
-import { errorMessage } from '../lib/api.ts';
+import { errorMessage, getCurrentOrg } from '../lib/api.ts';
 import { publicErrorMessage } from '../lib/public-errors.ts';
 import { publicSignApi, signApi } from '../lib/sign-api.ts';
 import {
@@ -29,6 +31,7 @@ import {
   scrubVerifyCodeHash,
   subscribeToHash,
 } from '../lib/sign-hash.ts';
+import { resolveVerifyStepStatus } from '../lib/sign-verify-visual.ts';
 import { toast } from '../lib/toast.ts';
 
 interface ParsedCertificateJson {
@@ -92,6 +95,7 @@ export function extractCertificateJsonFields(rawText: string): ParsedCertificate
 }
 
 interface SignVerifyWorkspaceBodyProps {
+  scopeKey?: string;
   certificateCode: string;
   onCertificateCodeChange: (code: string) => void;
   onVerdictChange?: (verdict: VerifyVerdict | null) => void;
@@ -99,6 +103,7 @@ interface SignVerifyWorkspaceBodyProps {
 }
 
 function SignVerifyWorkspaceBody({
+  scopeKey = 'default',
   certificateCode,
   onCertificateCodeChange,
   onVerdictChange,
@@ -116,11 +121,50 @@ function SignVerifyWorkspaceBody({
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [verdict, setVerdict] = useState<VerifyVerdict | null>(null);
+  const [verifiedAt, setVerifiedAt] = useState<string | null>(null);
   const pickGenerationRef = useRef(0);
+  const prevScopeKeyRef = useRef(scopeKey);
+  const pdfInputRef = useRef<HTMLInputElement>(null);
+  const certJsonInputRef = useRef<HTMLInputElement>(null);
 
   const updateVerdict = (next: VerifyVerdict | null) => {
     setVerdict(next);
+    setVerifiedAt(next ? new Date().toISOString() : null);
     onVerdictChange?.(next);
+  };
+
+  useEffect(() => {
+    if (prevScopeKeyRef.current !== scopeKey) {
+      prevScopeKeyRef.current = scopeKey;
+      pickGenerationRef.current += 1;
+      setFileName(null);
+      setComputedSha256(null);
+      setComputing(false);
+      setFileError(null);
+      setIsDragOver(false);
+      setChecking(false);
+      setError(null);
+      setVerdict(null);
+      setVerifiedAt(null);
+      if (pdfInputRef.current) pdfInputRef.current.value = '';
+      if (certJsonInputRef.current) certJsonInputRef.current.value = '';
+    }
+  }, [scopeKey]);
+
+  const handleReset = () => {
+    pickGenerationRef.current += 1;
+    setFileName(null);
+    setComputedSha256(null);
+    setComputing(false);
+    setFileError(null);
+    setIsDragOver(false);
+    setChecking(false);
+    setError(null);
+    updateVerdict(null);
+    onCertificateCodeChange('');
+    if (pdfInputRef.current) pdfInputRef.current.value = '';
+    if (certJsonInputRef.current) certJsonInputRef.current.value = '';
+    pdfInputRef.current?.focus();
   };
 
   const processPdfFile = async (file: File | null | undefined) => {
@@ -251,45 +295,60 @@ function SignVerifyWorkspaceBody({
     }
   };
 
+  const steps = resolveVerifyStepStatus({
+    hasFile: Boolean(fileName),
+    computing,
+    hasComputedSha256: Boolean(computedSha256),
+    hasFileError: Boolean(fileError),
+    checking,
+    hasVerdict: Boolean(verdict),
+    verdictMatched: verdict ? verdict.matched : null,
+    hasCheckError: Boolean(error),
+  });
+
   return (
-    <div className="grid gap-6 lg:grid-cols-2">
-      <Card>
-        <CardHeader className="space-y-1.5">
-          <div className="flex items-center gap-2.5">
-            <span
-              className="inline-flex size-6 shrink-0 items-center justify-center rounded-full bg-primary/10 text-xs font-semibold text-primary"
-              aria-hidden="true"
+    <div className="space-y-6">
+      <SignVerifyStepsStrip steps={steps} />
+
+      <div className="grid gap-6 lg:grid-cols-2 print:hidden">
+        <Card>
+          <CardHeader className="space-y-1.5">
+            <div className="flex items-center gap-2.5">
+              <span
+                className="inline-flex size-6 shrink-0 items-center justify-center rounded-full bg-primary/10 text-xs font-semibold text-primary"
+                aria-hidden="true"
+              >
+                1
+              </span>
+              <CardTitle className="text-base">{t('pickFile')}</CardTitle>
+            </div>
+            <CardDescription>{t('dropHint')}</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <label
+              htmlFor="verify-pdf-file"
+              onDragOver={handleDropZoneDragOver}
+              onDragLeave={handleDropZoneDragLeave}
+              onDrop={handleDropZoneDrop}
+              className={cn(
+                'flex min-h-36 cursor-pointer flex-col items-center justify-center gap-2.5 rounded-xl border border-dashed px-4 py-6 text-center transition-colors focus-within:ring-2 focus-within:ring-ring focus-within:ring-offset-2',
+                isDragOver
+                  ? 'border-primary bg-primary/5'
+                  : computedSha256
+                    ? 'border-success/50 bg-success/5 hover:bg-success/10'
+                    : 'border-border bg-muted/20 hover:border-primary/50 hover:bg-muted/40',
+              )}
+              data-testid="verify-pdf-dropzone"
             >
-              1
-            </span>
-            <CardTitle className="text-base">{t('pickFile')}</CardTitle>
-          </div>
-          <CardDescription>{t('dropHint')}</CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          <label
-            htmlFor="verify-pdf-file"
-            onDragOver={handleDropZoneDragOver}
-            onDragLeave={handleDropZoneDragLeave}
-            onDrop={handleDropZoneDrop}
-            className={cn(
-              'flex min-h-36 cursor-pointer flex-col items-center justify-center gap-2.5 rounded-xl border border-dashed px-4 py-6 text-center transition-colors focus-within:ring-2 focus-within:ring-ring focus-within:ring-offset-2',
-              isDragOver
-                ? 'border-primary bg-primary/5'
-                : computedSha256
-                  ? 'border-success/50 bg-success/5 hover:bg-success/10'
-                  : 'border-border bg-muted/20 hover:border-primary/50 hover:bg-muted/40',
-            )}
-            data-testid="verify-pdf-dropzone"
-          >
-            <input
-              id="verify-pdf-file"
-              type="file"
-              accept="application/pdf,.pdf"
-              className="sr-only"
-              onChange={(e) => void handlePdfPick(e)}
-              data-testid="verify-pdf-input"
-            />
+              <input
+                ref={pdfInputRef}
+                id="verify-pdf-file"
+                type="file"
+                accept="application/pdf,.pdf"
+                className="sr-only"
+                onChange={(e) => void handlePdfPick(e)}
+                data-testid="verify-pdf-input"
+              />
             <span
               className={cn(
                 'flex size-10 items-center justify-center rounded-xl transition-colors',
@@ -407,6 +466,7 @@ function SignVerifyWorkspaceBody({
           <div className="space-y-1.5 border-t border-border/60 pt-4">
             <Label htmlFor="verify-cert-json">{t('loadCertificateJson')}</Label>
             <Input
+              ref={certJsonInputRef}
               id="verify-cert-json"
               type="file"
               accept="application/json,.json"
@@ -484,6 +544,19 @@ function SignVerifyWorkspaceBody({
           ) : null}
         </CardContent>
       </Card>
+      </div>
+
+      <SignVerifyProofCard
+        scopeKey={scopeKey}
+        steps={steps}
+        showStepsStrip={false}
+        fileName={fileName}
+        computedSha256={computedSha256}
+        certificateCode={certificateCode}
+        verdict={verdict}
+        verifiedAt={verifiedAt}
+        onReset={handleReset}
+      />
     </div>
   );
 }
@@ -491,9 +564,11 @@ function SignVerifyWorkspaceBody({
 // Authenticated workspace-only helper: deterministic 2-line partner verification note with optional Vy enrichment.
 // Never mounted on the unauthenticated public /-/sign/verify page.
 function WorkspaceVerifyNoteCard({
+  scopeKey,
   certificateCode,
   verdict,
 }: {
+  scopeKey: string;
   certificateCode: string;
   verdict: VerifyVerdict | null;
 }) {
@@ -504,6 +579,7 @@ function WorkspaceVerifyNoteCard({
   const cleanCode = (verdict?.certificateCode ?? certificateCode).trim().toUpperCase();
   const isValidCode = SIGN_CERTIFICATE_CODE_PATTERN.test(cleanCode);
   const [vySummary, setVySummary] = useState<{ code: string; text: string } | null>(null);
+  const prevScopeKeyRef = useRef(scopeKey);
 
   const vyMutation = useMutation({
     mutationFn: (code: string) =>
@@ -527,6 +603,14 @@ function WorkspaceVerifyNoteCard({
     },
   });
 
+  useEffect(() => {
+    if (prevScopeKeyRef.current !== scopeKey) {
+      prevScopeKeyRef.current = scopeKey;
+      setVySummary(null);
+      vyMutation.reset();
+    }
+  }, [scopeKey, vyMutation]);
+
   if (!isValidCode) return null;
 
   const verifyUrl = buildPublicVerifyUrl(cleanCode);
@@ -542,7 +626,7 @@ function WorkspaceVerifyNoteCard({
   };
 
   return (
-    <Card className="mt-6" data-testid="verify-partner-note-card">
+    <Card className="mt-6 print:hidden" data-testid="verify-partner-note-card">
       <CardHeader className="space-y-1.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <CardTitle className="text-base">{t('partnerNoteTitle')}</CardTitle>
@@ -605,22 +689,48 @@ function WorkspaceVerifyNoteCard({
   );
 }
 
-export function SignVerifyPage() {
+function SignVerifyPageInner({ orgSlug }: { orgSlug: string }) {
   const t = useTranslations('sign.verify');
   const [certificateCode, setCertificateCode] = useState('');
   const [verdict, setVerdict] = useState<VerifyVerdict | null>(null);
+  const prevOrgSlugRef = useRef(orgSlug);
+
+  useEffect(() => {
+    if (prevOrgSlugRef.current !== orgSlug) {
+      prevOrgSlugRef.current = orgSlug;
+      setCertificateCode('');
+      setVerdict(null);
+    }
+  }, [orgSlug]);
 
   return (
     <PageCanvas>
-      <PageHeader title={t('title')} subtitle={t('subtitle')} info={t('offlineNote')} />
+      <div className="print:hidden">
+        <PageHeader title={t('title')} subtitle={t('subtitle')} info={t('offlineNote')} />
+      </div>
       <SignVerifyWorkspaceBody
+        scopeKey={orgSlug}
         certificateCode={certificateCode}
         onCertificateCodeChange={setCertificateCode}
         onVerdictChange={setVerdict}
       />
-      <WorkspaceVerifyNoteCard certificateCode={certificateCode} verdict={verdict} />
+      <WorkspaceVerifyNoteCard scopeKey={orgSlug} certificateCode={certificateCode} verdict={verdict} />
     </PageCanvas>
   );
+}
+
+function SignVerifyPageWithRouterParams({ orgSlug }: { orgSlug?: string | undefined }) {
+  const { slug } = useParams({ strict: false }) as { slug?: string };
+  const activeOrgSlug = orgSlug ?? slug ?? getCurrentOrg() ?? '';
+  return <SignVerifyPageInner orgSlug={activeOrgSlug} />;
+}
+
+export function SignVerifyPage({ orgSlug }: { orgSlug?: string | undefined } = {}) {
+  const router = useRouter({ warn: false });
+  if (router) {
+    return <SignVerifyPageWithRouterParams orgSlug={orgSlug} />;
+  }
+  return <SignVerifyPageInner orgSlug={orgSlug ?? getCurrentOrg() ?? ''} />;
 }
 
 // Public zero-login verifier (/-/sign/verify#code=<certificateCode>): standalone Ludy chrome, VI/EN toggle,
@@ -648,16 +758,19 @@ export function SignPublicVerifyPage() {
   return (
     <div className="flex min-h-screen flex-col bg-background" data-testid="sign-public-verify-page">
       <ScreenTitle name={t('publicPageTitle')} />
-      <SignBrandedHeader
-        badgeContent={<Badge variant="outline">{t('publicBadge')}</Badge>}
-        rightContent={<LocaleSwitcher />}
-      />
+      <div className="print:hidden">
+        <SignBrandedHeader
+          badgeContent={<Badge variant="outline">{t('publicBadge')}</Badge>}
+          rightContent={<LocaleSwitcher />}
+        />
+      </div>
       <main className="mx-auto w-full max-w-4xl flex-1 space-y-6 px-4 py-6 sm:px-6">
-        <div className="space-y-1.5">
+        <div className="space-y-1.5 print:hidden">
           <h1 className="text-xl font-semibold tracking-tight text-foreground sm:text-2xl">{t('title')}</h1>
           <p className="text-sm text-muted-foreground">{t('subtitle')}</p>
         </div>
         <SignVerifyWorkspaceBody
+          scopeKey="public"
           certificateCode={certificateCode}
           onCertificateCodeChange={(next) => {
             setCertificateCode(next);
@@ -666,7 +779,7 @@ export function SignPublicVerifyPage() {
           prefilledFromHash={prefilledFromHash}
         />
       </main>
-      <footer className="border-t bg-card/60 px-4 py-4">
+      <footer className="border-t bg-card/60 px-4 py-4 print:hidden">
         <div className="mx-auto max-w-4xl text-xs text-muted-foreground">{t('publicFooterNote')}</div>
       </footer>
     </div>
