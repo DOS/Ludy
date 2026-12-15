@@ -172,6 +172,8 @@ const PENDING_TABLES = new Set<string>([
   // #7981 / #7985 (Wave 63b; Refs #7890): ludy_finance.payment_reminder_log graduated to active RLS checks in Step 1.
   // #8732 (Upgrade 3 Slice 1/3, step 1; Refs #8572): ludy_finance.owner_tax_confirmation and ludy_finance.period_carry_forward graduated to active RLS checks in Step 1.
   // #7360 (Marketplace stock write-back, Build 14e-1; Refs #2525): marketplace_stock_listing, marketplace_stock_push_batch, and marketplace_stock_push_item graduated to active RLS checks in Step 1.
+  // #8905 (TT58-1, step 0; Refs #8461): dated append-only Circular 58/2026 micro-enterprise profile. Lands before its table.
+  'ludy_finance.micro_enterprise_profile',
   // #7039 (Stock costing methods, Build 14a, step 0; Refs #2525): per-entity fiscal-year costing policy and append-only FIFO closing layers. Lands before their tables.
   'ludy_finance.stock_costing_policy',
   // #7042 (Optional lot and expiry tracking, Build 14d; Refs #2525): ludy_finance.stock_lot graduated to active RLS checks in Step 1.
@@ -762,6 +764,8 @@ const APPEND_ONLY = new Set<string>([
   'ludy_finance.marketplace_connection_file',
   // #4303 S3a: the VAT method and rate of an entity's marketplace sales from a date: a change is a new dated row, never an edit (the books of a closed period keep the rate they were posted with).
   'ludy_finance.marketplace_vat_rate',
+  // #8905 (TT58-1, step 0; Refs #8461): dated append-only Circular 58/2026 micro-enterprise profile (SELECT and INSERT only; no runtime role holds UPDATE or DELETE).
+  'ludy_finance.micro_enterprise_profile',
   // #8732 (Upgrade 3 Slice 1/3, step 0): append-only owner tax brief confirmation ledger (SELECT and INSERT only; no runtime role holds UPDATE or DELETE).
   'ludy_finance.owner_tax_confirmation',
   // #7918 (Wave 65a, step 0b; Refs #7892, #7929): idempotency log of generated recurring fixed-expense voucher proposals; append-only (SELECT and INSERT only).
@@ -3657,6 +3661,26 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       return {
         setup: [{ table: 'ludy_kernel.legal_entity', values: { org_id: o.id, id: entity, name: `RLS matrix VAT rate ${tag()}`, kind: 'branch', created_by: o.owner } }],
         row: { org_id: o.id, id: randomUUID(), legal_entity_id: entity, effective_from: '2026-01-01', method: 'deduction', vat_percent: '8', created_by: o.owner },
+      };
+    },
+  },
+  // #8905 (TT58-1, step 0; Refs #8461): dated append-only Circular 58/2026 micro-enterprise profile over TT133 books, one row per (org, entity, effective_from).
+  // Tenant roles read and insert; nothing updates or deletes it. Each seeded row names a non-household entity of its own. Lands in PENDING_TABLES before its migration.
+  'ludy_finance.micro_enterprise_profile': {
+    make: (o) => {
+      const entity = randomUUID();
+      return {
+        setup: [{ table: 'ludy_kernel.legal_entity', values: { org_id: o.id, id: entity, name: `RLS matrix micro enterprise ${tag()}`, kind: 'branch', created_by: o.owner } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          legal_entity_id: entity,
+          effective_from: '2026-07-01',
+          enabled: 'true',
+          vat_method: 'deduction',
+          cit_method: 'income',
+          created_by: o.owner,
+        },
       };
     },
   },
