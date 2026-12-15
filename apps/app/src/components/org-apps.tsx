@@ -114,10 +114,10 @@ export function OrgAppsCard() {
     );
   };
   return (
-    <Card className="block space-y-3 p-4" data-testid="org-apps">
+    <Card className="block space-y-3 p-3" data-testid="org-apps">
       <div>
         <h2 className="text-sm font-medium text-muted-foreground">{t('title')}</h2>
-        <p className="mt-1 text-sm text-subtle-foreground">{t('hint')}</p>
+        <p className="mt-0.5 text-xs text-subtle-foreground">{t('hint')}</p>
       </div>
       <div className="space-y-2">
         {sections.map((section) => {

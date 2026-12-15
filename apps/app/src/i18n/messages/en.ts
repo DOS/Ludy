@@ -123,6 +123,7 @@ export const en = {
     email: 'Email Marketing',
     hr: 'HR',
     sign: 'eSign',
+    analytics: 'Analytics',
   },
   nav: {
     legalEntity: 'Legal entity',
@@ -334,6 +335,7 @@ export const en = {
     ads: 'Ads',
     adsCampaigns: 'Campaigns',
     email: 'Email Marketing',
+    analytics: 'Analytics',
     // The tabs of a menu item and the screens Ctrl K finds that are no item (#3225).
     aiCoworkersMenu: 'AI coworkers',
     aiBudgetMenu: 'Budgets',
@@ -354,6 +356,7 @@ export const en = {
       marketing: 'Marketing',
       hr: 'HR',
       sign: 'eSign',
+      analytics: 'Analytics',
       ai: 'Ludy AI',
     },
     appNames: {
@@ -363,6 +366,7 @@ export const en = {
       marketing: '{brand} Marketing',
       hr: '{brand} HR',
       sign: '{brand} eSign',
+      analytics: '{brand} Analytics',
       ai: '{brand} AI',
     },
     appsLabel: 'Apps',
@@ -34885,6 +34889,15 @@ export const en = {
   // The label of every registered command and query, by its name (#1654), for the audit log and its export.
   // apps/kernel/test/command-labels.test.ts fails on a registered name without one.
   commands: {
+    analytics: {
+      source: {
+        list: 'List analytics data sources',
+        create: 'Create an analytics data source',
+      },
+      overview: {
+        get: 'Read cross-app analytics overview',
+      },
+    },
     email: {
       audience: {
         create: 'Create an email audience list or segment',
@@ -44975,6 +44988,7 @@ export const en = {
       finance: 'Finance AI coworker',
       sales: 'Sales AI coworker',
       marketing: 'Marketing AI coworker',
+      analytics: 'Analytics AI coworker',
     },
     sourceTags: {
       rule: 'By rule',

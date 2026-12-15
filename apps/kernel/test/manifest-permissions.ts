@@ -7,6 +7,7 @@ import * as kernel from '@ludy/kernel';
 import { LEDGER_APPROVE_PERMISSION, kernelManifest } from '@ludy/kernel';
 import type { ModuleManifest, PermissionDeclaration } from '@ludy/kernel-contract';
 import { adsManifest } from '@ludy/mod-ads';
+import { analyticsManifest } from '@ludy/mod-analytics';
 import { crmManifest } from '@ludy/mod-crm';
 import { emailManifest } from '@ludy/mod-email';
 import { financeManifest } from '@ludy/mod-finance';
@@ -34,6 +35,7 @@ export const MODULE_MANIFESTS: Manifests = {
   finance: { manifest: financeManifest, file: 'modules/finance/src/manifest.ts' },
   social: { manifest: socialManifest, file: 'modules/social/src/manifest.ts' },
   ads: { manifest: adsManifest, file: 'modules/ads/src/manifest.ts' },
+  analytics: { manifest: analyticsManifest, file: 'modules/analytics/src/manifest.ts' },
   crm: { manifest: crmManifest, file: 'modules/crm/src/manifest.ts' },
   email: { manifest: emailManifest, file: 'modules/email/src/manifest.ts' },
   notes: { manifest: notesManifest, file: 'modules/notes/src/manifest.ts' },

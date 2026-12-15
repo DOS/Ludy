@@ -1,7 +1,7 @@
 // What the AI agents screens decide on their own (ADR-0029, issue #258): the chart as a tree, who may use which
 // control, and how far a budget is spent. The server enforces every rule; these only hide what can never succeed.
 import { z } from 'zod';
-import { COWORKER_BY_MODULE, COWORKER_ROSTER, todoDueInstant, type CoworkerKey } from '@ludy/kernel-contract';
+import { COWORKER_BY_MODULE, COWORKER_ROSTER, todoDueInstant } from '@ludy/kernel-contract';
 import type { Role } from './members.ts';
 import { readSearch, type Defined } from './search.ts';
 
@@ -215,8 +215,8 @@ export function taskDueFromDay(dueOn: string, timeZone: string): string | null {
   }
 }
 
-export type ActiveCoworkerKey = Exclude<CoworkerKey, 'system'>;
-export const ACTIVE_COWORKER_KEYS: readonly ActiveCoworkerKey[] = ['gm', 'finance', 'sales', 'marketing'];
+export const ACTIVE_COWORKER_KEYS = ['gm', 'finance', 'sales', 'marketing'] as const;
+export type ActiveCoworkerKey = (typeof ACTIVE_COWORKER_KEYS)[number];
 
 const GM_MODULES: readonly string[] = ['kernel', 'notes', 'projects', 'meetings', 'sign'];
 
