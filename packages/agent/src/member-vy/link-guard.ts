@@ -23,18 +23,23 @@ export function trimMarks(token: string): string {
 }
 
 /**
- * Whether a word looks like a domain: a part with a letter that ends a name ("goo", "forms", "abc"), then a dot, then at least two lower-case letters ("gl", "gle", "app"). A dotted Vietnamese abbreviation is not one:
- * "TP.HCM" and "Q.1" and "v.v." have no two lower-case letters after the dot. Looked at part by part, with anchored tests only.
+ * Whether a word looks like a domain: a part with a letter that ends a name ("goo", "forms", "abc"), then a dot, then at least two letters ("gl", "gle", "app"), in any case ("GOO.GL", "ABC.APP"). Looked at part by
+ * part, with anchored tests only. Strict on purpose: every guard is fail-closed, and a false positive only means the code-built text is shown. A dotted Vietnamese abbreviation that this finds ("TP.HCM") is let through
+ * by name in ABBREVIATIONS, not by a looser rule; "Q.1" and "v.v." have a digit or a single letter after the dot and are not found at all.
  */
 export function looksLikeDomain(word: string): boolean {
   const parts = word.split('.');
   for (let i = 1; i < parts.length; i += 1) {
     const before = parts[i - 1] as string;
     const after = parts[i] as string;
-    if (/^\p{Ll}{2}/u.test(after) && /[\p{L}\p{N}-]$/u.test(before) && /\p{L}/u.test(before)) return true;
+    if (/^\p{L}{2}/u.test(after) && /[\p{L}\p{N}-]$/u.test(before) && /\p{L}/u.test(before)) return true;
   }
   return false;
 }
+
+// The dotted abbreviations of Vietnamese cities that a text may carry (#8910), compared whole, after NFKC and plain dots, without case: "TP.HCM", "TP.HN", "TP.ĐN", "TP.HP", "TP.CT". An explicit list and never a prefix
+// rule, so "tp.evil.com" and "TP.HCM/x" are still found.
+const ABBREVIATIONS: ReadonlySet<string> = new Set(['tp.hcm', 'tp.hn', 'tp.đn', 'tp.hp', 'tp.ct']);
 
 /**
  * Whether a text writes a link the cited text does not hold: a word that looks like a domain, a word with a slash (a date aside), or a markdown link "](", unless the cited text holds the very same word. Both
@@ -49,7 +54,7 @@ export function inventsLink(text: string, citedText = ''): boolean {
   for (const raw of line.split(/\s+/u)) {
     const word = trimMarks(raw);
     if (word === '' || held.has(word)) continue;
-    if (SLASH_DATE.test(word)) continue;
+    if (SLASH_DATE.test(word) || ABBREVIATIONS.has(word.toLowerCase())) continue;
     if (word.includes('/') || looksLikeDomain(word)) return true;
   }
   return false;

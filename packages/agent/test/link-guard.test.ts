@@ -6,13 +6,13 @@ import { inventsLink, looksLikeDomain, plainDots, trimMarks } from '../src/membe
 
 describe('looksLikeDomain', () => {
   it('finds a bare domain by its shape', () => {
-    for (const word of ['goo.gl', 'goo.gl/abc', 'forms.gle/x', 'rb.gy/x', 'is.gd/x', 'shorturl.at/x', 'abc.app', 'abc.dev/x', 'sub.abc-def.app']) {
+    for (const word of ['goo.gl', 'goo.gl/abc', 'forms.gle/x', 'rb.gy/x', 'is.gd/x', 'shorturl.at/x', 'abc.app', 'abc.dev/x', 'sub.abc-def.app', 'GOO.GL', 'ABC.APP', 'Abc.App', 'TP.HCM']) {
       expect(looksLikeDomain(word), word).toBe(true);
     }
   });
 
-  it('leaves dotted Vietnamese abbreviations, figures, dates and plain words alone', () => {
-    for (const word of ['TP.HCM', 'Q.1', 'v.v.', 'TP.Hồ', 'P.12', '15.000.000', '1.5', '18.12', '5/3', 'xong', 'Hết.Tiếp', 'A.B.C']) {
+  it('leaves figures, dates, a digit or a single letter after a dot, and plain words alone', () => {
+    for (const word of ['Q.1', 'v.v.', 'P.12', '15.000.000', '1.5', '18.12', '5/3', 'xong', 'A.B.C', 'Q.7']) {
       expect(looksLikeDomain(word), word).toBe(false);
     }
   });
@@ -30,7 +30,16 @@ describe('inventsLink', () => {
     expect(inventsLink('Xem goo.gl/abc nhé', 'Link: Goo.gl/abc')).toBe(true);
     expect(inventsLink('Xem [xem](abc.app/x)', 'Xem [xem](abc.app/x) đi')).toBe(false);
     expect(inventsLink('Hạn 5/3 và 05/03/2026 tại TP.HCM, Q.1, v.v.')).toBe(false);
+    expect(inventsLink('Từ TP.HN đến TP.ĐN, qua TP.HP và TP.CT, tp.hcm, Tp.Hcm.')).toBe(false);
+    // The abbreviations are compared after NFKC, so the full-width form is the same word.
+    expect(inventsLink('Họp tại ＴＰ．ＨＣＭ.')).toBe(false);
     expect(inventsLink('Họp lúc 18.12 với 15.000.000 đ')).toBe(false);
+  });
+
+  it('still finds a domain written in upper case, and a domain that only starts like an allowed abbreviation', () => {
+    for (const text of ['Xem GOO.GL', 'Mở ABC.APP', 'Xem GOO.GL/ABC', 'Họp tại TP.HCM/abc', 'Xem tp.evil.com', 'Xem TP.HCM.vn', 'Xem Q.evil.com']) {
+      expect(inventsLink(text), text).toBe(true);
+    }
   });
 
   it('works on a long run of characters without taking long', () => {
@@ -50,7 +59,7 @@ describe('plainDots and trimMarks', () => {
 
 describe('hasShownContact and bare links (#8910)', () => {
   it('flags a bare-domain link and a markdown link, and stays quiet on abbreviations', () => {
-    for (const text of ['Xem goo.gl/abc.', 'Điền forms.gle/x.', 'Mở abc.app.', 'Xem [xem](abc.app/x).', 'Xem goo。gl.']) {
+    for (const text of ['Xem goo.gl/abc.', 'Điền forms.gle/x.', 'Mở abc.app.', 'Xem [xem](abc.app/x).', 'Xem goo。gl.', 'Xem GOO.GL.', 'Mở ABC.APP.']) {
       expect(hasShownContact(text), text).toBe(true);
     }
     for (const text of ['Họp tại TP.HCM, Q.1.', 'Chốt hạn 18/12 và 5/3.', 'Ngân sách 15.000.000 đ cho quý 4.']) {
