@@ -34440,6 +34440,10 @@ export const vi = {
         s2e: 'Xem sổ chi tiết tiền S2e của hộ kinh doanh trong một kỳ, từng tài khoản tiền mặt và ngân hàng',
         export: 'Tải một sổ của hộ kinh doanh dạng Excel',
       },
+      tt58: {
+        profile_get: 'Xem hồ sơ doanh nghiệp siêu nhỏ Thông tư 58 của một pháp nhân',
+        profile_set: 'Ghi hồ sơ doanh nghiệp siêu nhỏ Thông tư 58 của một pháp nhân từ đầu năm tài chính',
+      },
       collection_setting: {
         get: 'Xem cài đặt nhắc thu nợ của tổ chức',
         set: 'Đổi cài đặt nhắc thu nợ của tổ chức',

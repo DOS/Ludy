@@ -34436,6 +34436,10 @@ export const en = {
         s2e: 'View the household cash and bank book S2e for a period, one section per cash and bank account',
         export: 'Download a household book as an Excel file',
       },
+      tt58: {
+        profile_get: 'View the Circular 58 micro-enterprise profile of a legal entity',
+        profile_set: 'Record the Circular 58 micro-enterprise profile of a legal entity from a fiscal year start',
+      },
       collection_setting: {
         get: 'View the org\'s payment reminder settings',
         set: 'Change the org\'s payment reminder settings',

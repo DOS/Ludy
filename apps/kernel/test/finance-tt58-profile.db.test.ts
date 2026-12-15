@@ -233,7 +233,7 @@ suite('Circular 58/2026 micro-enterprise profile (#8905)', () => {
     // Metadata-only audit event recorded.
     const audits = await admin((c) =>
       c.query<{ command: string; detail: Record<string, unknown> }>(
-        "SELECT command, detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'finance.tt58.profile_set' ORDER BY occurred_at",
+        "SELECT command, detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'finance.tt58.profile_set' AND outcome = 'ok' ORDER BY occurred_at",
         [o.orgId],
       ),
     );
@@ -293,9 +293,13 @@ suite('Circular 58/2026 micro-enterprise profile (#8905)', () => {
     );
 
     // Non-December fiscal year (end month = 6 -> start 07-01) accepts 2026-07-01.
-    await admin((c) =>
-      c.query('UPDATE ludy_kernel.tax_profile SET fiscal_year_end_month = 6 WHERE org_id = $1', [o.orgId]),
-    );
+    await admin(async (c) => {
+      await c.query('DELETE FROM ludy_kernel.tax_profile WHERE org_id = $1', [o.orgId]);
+      await c.query(
+        'INSERT INTO ludy_kernel.tax_profile (org_id, fiscal_year_end_month, updated_by) VALUES ($1, 6, $2)',
+        [o.orgId, o.owner],
+      );
+    });
     const julStart = await exec<Tt58ProfileView>(o, 'finance.tt58.profile_set', {
       legalEntityId: o.company,
       effectiveFrom: '2026-07-01',
@@ -400,7 +404,7 @@ suite('Circular 58/2026 micro-enterprise profile (#8905)', () => {
           vatMethod: 'deduction',
           citMethod: 'income',
         },
-        { actor: { type: 'system', name: 'worker' }, orgId: orgA.orgId, idempotencyKey: randomUUID() },
+        { actor: { type: 'system' }, orgId: orgA.orgId, idempotencyKey: randomUUID() },
       ),
       'FORBIDDEN',
     );
