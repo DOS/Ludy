@@ -125,8 +125,8 @@ function hasPhone(text: string): boolean {
 // every other white space a plain space, the dashes of typography (en and em dash, the minus sign) a plain dash, and the brackets of an area or country code written before a number, (090) 1234567, [028] 38221234 or
 // (+84) 901234567, taken off so the code joins the digits. Only a code that starts with 0 or is 84 counts, so a bracketed year or a count such as (2026) or (1000) stays as it is.
 const BRACKETED_CODE = /[([](\+?84|0\d{1,3})[)\]][ ]?/gu;
-// (#8958) Characters that print as nothing are dropped too: every default-ignorable code point (the combining grapheme joiner, variation selectors, the Hangul fillers, the tag characters) next to the format characters, and
-// a combining mark right after a digit; the braille blank counts as a space, and the dots that are no ASCII dot (the ideographic full stop U+3002 and its half-width form, the one dot leader U+2024, the small full stop
+// (#8958) Characters that print as nothing are dropped too: every default-ignorable code point (the combining grapheme joiner, variation selectors, the Hangul fillers, the tag characters) next to the format characters,
+// the private-use, unassigned and surrogate code points, and a combining mark right after a digit; control characters, the line and paragraph separators and the braille blank count as a space, and the dots that are no ASCII dot (the ideographic full stop U+3002 and its half-width form, the one dot leader U+2024, the small full stop
 // U+FE52) become a plain dot.
 // A phone number split by something other than a space, dot or dash is read the way it prints: in a chain of digit groups joined by a comma, slash, underscore, middle dot, bullet, semicolon, bar, quote, star, tilde, hash,
 // backslash or bracket (a space before or after it, or the sign doubled, does not matter), the groups from the first one that starts with 0 or 84, or that stands behind a phone context (+84 28/38221234), to the end
@@ -170,9 +170,9 @@ export function normaliseContactText(text: string): string {
   return joinPhoneChains(
     text
       .normalize('NFKC')
-      .replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, '')
+      .replace(/[\p{Cf}\p{Co}\p{Cn}\p{Cs}\p{Default_Ignorable_Code_Point}]/gu, '')
       .replace(/(?<=\d)\p{M}+/gu, '')
-      .replace(/[\s\u2800]/gu, ' ')
+      .replace(/[\s\p{Cc}\p{Zl}\p{Zp}\u2800]/gu, ' ')
       .replace(/[\u2010-\u2015\u2212]/gu, '-')
       .replace(/[\u3002\uff61\u2024\ufe52]/gu, '.')
       .replace(BRACKETED_CODE, (_whole: string, code: string) => `${code === '84' ? '+84' : code} `),
@@ -221,7 +221,11 @@ function scan(text: string): boolean {
 export function holdsContactDetail(text: string): boolean {
   if (scan(text)) return true;
   const normal = normaliseContactText(text);
-  return normal !== text && scan(normal);
+  if (normal !== text && scan(normal)) return true;
+  // The text an MCP client is sent is plainLine of it (private-use, unassigned and surrogate code points, the Hangul fillers, the braille blank and the like dropped, control characters a space), which joins digit groups the
+  // two views above may leave apart: it is judged as well, in its own form and normalised.
+  const plain = plainLine(text, text.length);
+  return plain !== text && plain !== normal && (scan(plain) || scan(normaliseContactText(plain)));
 }
 
 const COMMON_DOMAIN_TLDS: ReadonlySet<string> = new Set([

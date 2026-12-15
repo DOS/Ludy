@@ -459,6 +459,38 @@ describe('holdsContactDetail: separators, invisible characters and phone words (
     }
   });
 
+  // MEDIUM-1 of the security review of #8904: the text an MCP client is sent is plainLine of the title, so every character it drops or turns into a space must not hide a phone number.
+  it('finds a phone number split by every character plainLine drops or turns into a space', () => {
+    const hidden = [
+      '\u2800',
+      '\u3164',
+      '\u115f',
+      '\u1160',
+      '\uffa0',
+      '\u180b',
+      '\u180c',
+      '\u180d',
+      '\u034f',
+      '\ufe00',
+      '\ufe0f',
+      '\u{e0100}',
+      '\ue000',
+      '\u{f0000}',
+      '\u0378',
+      '\ud800',
+      '\u0001',
+      '\u0007',
+      '\u001f',
+      '\u2028',
+      '\u2029',
+      '\u200b',
+    ];
+    for (const mark of hidden) {
+      const title = `Gọi anh Nam 0912${mark}345${mark}678`;
+      expect(holdsContactDetail(title), JSON.stringify(title)).toBe(true);
+    }
+  });
+
   it('stays linear on long runs of the new separators and invisible characters', () => {
     const started = Date.now();
     for (const text of ['1,'.repeat(5000), '1/'.repeat(5000), '\u034f'.repeat(50_000) + '1', '1\u2800'.repeat(20_000), 's'.repeat(50_000) + ' 1.500.000']) holdsContactDetail(text);
