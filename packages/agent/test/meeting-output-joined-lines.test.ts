@@ -4,7 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import { checkCatchUp } from '../src/member-vy/meeting-catch-up.ts';
 import { checkCommitments } from '../src/member-vy/meeting-commitments.ts';
-import { hasShownContact, linesHeldByJoin, repeatsContactDigits } from '../src/member-vy/meeting-grounding.ts';
+import { asciiDigitsAndMinus, hasShownContact, linesHeldByJoin, phonesWritten, repeatsContactDigits } from '../src/member-vy/meeting-grounding.ts';
 import { checkOpenPoints } from '../src/member-vy/meeting-open-points.ts';
 
 describe('linesHeldByJoin', () => {
@@ -36,16 +36,34 @@ describe('linesHeldByJoin', () => {
   });
 });
 
-describe('repeatsContactDigits', () => {
-  it('finds a piece of three digits or more of a phone number the cited text writes, however it is spaced', () => {
-    const cited = 'Số của tôi là 0901 234 567, tôi sẽ gửi báo giá';
-    for (const text of ['liên hệ 0901 234', 'xác nhận 567', 'Gọi 090 1234', 'số 234 nhé', '０９０１']) expect(repeatsContactDigits(text, cited), text).toBe(true);
+describe('phonesWritten and repeatsContactDigits', () => {
+  const ARABIC_INDIC = (digits: string): string => Array.from(digits, (ch) => String.fromCodePoint(0x0660 + Number(ch))).join('');
+  const phones = phonesWritten(['Số của tôi là 0901 234 567, tôi sẽ gửi báo giá']);
+
+  it('finds the phone numbers a text writes, in ASCII digits, and not a figure or a grouped amount', () => {
+    expect([...phones]).toEqual(['0901234567']);
+    expect([...phonesWritten([`Gọi ${ARABIC_INDIC('0901234567')} nhé`])]).toEqual(['0901234567']);
+    expect(phonesWritten(['Báo giá 150.000.000 đ cho 20 bộ ngày 12/12/2026']).size).toBe(0);
   });
 
-  it('leaves a figure, a number that is no piece, and a cited text with no phone number alone', () => {
-    const cited = 'Số của tôi là 0901 234 567, tôi sẽ gửi 20 bộ';
-    for (const text of ['gửi 20 bộ', 'họp lúc 9 giờ', 'báo giá 120 triệu', 'ngày 12 tháng 12']) expect(repeatsContactDigits(text, cited), text).toBe(false);
-    expect(repeatsContactDigits('họp lúc 234 giờ', 'Họp lúc 234 giờ, chốt 15.000.000 đồng')).toBe(false);
+  it('finds a piece of three digits or more of such a number, however it is spaced or written', () => {
+    for (const text of ['liên hệ 0901 234', 'xác nhận 567', 'Gọi 090 1234', 'số 234 nhé', '０９０１', `xác nhận ${ARABIC_INDIC('234')}`, `số ${String.fromCodePoint(0x06f2, 0x06f3, 0x06f4)} nhé`]) expect(repeatsContactDigits(text, phones), text).toBe(true);
+  });
+
+  it('leaves a figure, a date, an amount with its currency and a two-digit figure next to the number alone', () => {
+    for (const text of ['gửi 20 bộ', 'họp lúc 9 giờ', 'báo giá 120 triệu', 'ngày 12 tháng 12', 'ngày 12/12/2026', 'chốt 15.000.000 đ', 'chốt 150.000.000 đ cho 34 bộ', 'gọi 09 để hỏi 67 bộ']) expect(repeatsContactDigits(text, phones), text).toBe(false);
+    expect(repeatsContactDigits('họp lúc 234 giờ', phonesWritten(['Họp lúc 234 giờ, chốt 15.000.000 đồng']))).toBe(false);
+    expect(asciiDigitsAndMinus(`${ARABIC_INDIC('12')} − ${ARABIC_INDIC('3')}`)).toBe('12 - 3');
+  });
+
+  it('reads a source of 200k characters with many numbers in under a second', () => {
+    const source = Array.from({ length: 2000 }, (_, i) => `Lan nói số ${String(900000000 + i * 7)} rồi hẹn ngày ${i % 28} tháng 12, báo giá ${(i % 800) + 100}.000.000 đ cho khách ${'x'.repeat(40)}`).join('\n');
+    expect(source.length).toBeGreaterThan(200_000);
+    const started = Date.now();
+    const many = phonesWritten(source.split('\n'));
+    for (let i = 0; i < 200; i += 1) repeatsContactDigits(`Gọi lại khách số ${i} và ${String(900000000 + i)}`, many);
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(many.size).toBe(2000);
   });
 });
 
@@ -57,6 +75,24 @@ describe('catch-up: a number split over two lines', () => {
     const out = checkCatchUp(answer('Gọi Lan theo số 0901 234', 'Xác nhận lại 567 với Lan'), input);
     expect(out.lines).toEqual([]);
     expect(out.dropped).toBe(2);
+  });
+
+  it('drops a piece of a number the summary writes although the line cites another text, and a piece written in Arabic-Indic digits', () => {
+    const withSummary = { summary: 'Chị Lan cho số 0901 234 567 để chốt báo giá.', decisions: ['Họp lại thứ Hai'], items: [{ id: 'i1', title: 'Gửi báo giá', who: 'Lan', when: '' }] };
+    const raw = JSON.stringify({ lines: [
+      { text: 'Họp lại thứ Hai, ghi nhớ 234', cite: { kind: 'decision', index: 1 } },
+      { text: `Họp lại thứ Hai, nhớ ${String.fromCodePoint(0x0665, 0x0666, 0x0667)}`, cite: { kind: 'decision', index: 1 } },
+      { text: 'Họp lại thứ Hai', cite: { kind: 'decision', index: 1 } },
+    ] });
+    const out = checkCatchUp(raw, withSummary);
+    expect(out.lines.map((line) => line.text)).toEqual(['Họp lại thứ Hai']);
+    expect(out.dropped).toBe(2);
+  });
+
+  it('keeps a line with a figure, a date or an amount next to a cited number', () => {
+    const source = { decisions: ['Gọi Lan 0901 234 567, chốt 20 bộ ngày 12/12, giá 15.000.000 đ'], items: [] };
+    const raw = JSON.stringify({ lines: [{ text: 'Chốt 20 bộ ngày 12/12 với giá 15.000.000 đ', cite: { kind: 'decision', index: 1 } }] });
+    expect(checkCatchUp(raw, source).lines).toHaveLength(1);
   });
 
   it('still drops the whole number, and keeps a line that has nothing to do with the split one', () => {
@@ -83,6 +119,25 @@ describe('open points: a number split over a question and a decision', () => {
     ] });
     const out = checkOpenPoints(withOther, segments);
     expect(out.questions.map((line) => line.text)).toEqual(['Ai gọi lại cho khách']);
+    expect(out.decisions).toEqual([]);
+    expect(out.dropped).toBe(2);
+  });
+});
+
+describe('open points: a piece of a number from a transcript line the point does not cite', () => {
+  const segments = [
+    { startSeconds: 10, endSeconds: 20, speakerLabel: 'Lan', text: 'Số của tôi là 0901 234 567.' },
+    { startSeconds: 65, endSeconds: 80, speakerLabel: 'Nam', text: 'Ai gọi lại cho khách hôm nay? Chưa chốt giá.' },
+  ];
+
+  it('drops the points that carry a piece of it, and keeps a clean point', () => {
+    const raw = JSON.stringify({ points: [
+      { kind: 'question', text: 'Ai gọi lại cho khách, nhớ 234', second: 65 },
+      { kind: 'decision', text: `Chưa chốt giá, xác nhận ${String.fromCodePoint(0x0665, 0x0666, 0x0667)}`, second: 65 },
+      { kind: 'question', text: 'Ai gọi lại cho khách hôm nay', second: 65 },
+    ] });
+    const out = checkOpenPoints(raw, segments);
+    expect(out.questions.map((line) => line.text)).toEqual(['Ai gọi lại cho khách hôm nay']);
     expect(out.decisions).toEqual([]);
     expect(out.dropped).toBe(2);
   });

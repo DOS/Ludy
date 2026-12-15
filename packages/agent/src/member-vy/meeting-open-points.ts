@@ -14,7 +14,7 @@ import { nameGuard } from '../added-names.ts';
 import { swappedDateGuard } from '../meeting-translation-dates.ts';
 import { swappedAmountGuard } from './translation-amounts.ts';
 import type { BoundPorts } from './ports.ts';
-import { dayWordsGrounded, linesHeldByJoin, numberWordsGrounded, repeatsContactDigits } from './meeting-grounding.ts';
+import { dayWordsGrounded, linesHeldByJoin, numberWordsGrounded, phonesWritten, repeatsContactDigits } from './meeting-grounding.ts';
 import { inventsLink } from './link-guard.ts';
 import { runFeature } from './run-feature.ts';
 import { hasContact, numbersIn, SUMMARY_LIMITS, transcriptLines, type SummarySegment } from './meeting-summary.ts';
@@ -105,6 +105,8 @@ export function checkOpenPoints(raw: string, segments: readonly SummarySegment[]
   const swappedDate = swappedDateGuard(segments.map((s) => s.text).join('\n'));
   // An amount that keeps the digits of one said at the cited second but changes its scale or currency (#7178): judged against the lines that start at that second.
   const textAt = new Map<number, string>();
+  // The phone numbers the transcript writes, once: a line may not carry a piece of one (#9150).
+  const phones = phonesWritten(segments.map((segment) => segment.text));
   for (const s of segments) textAt.set(wholeSecond(s.startSeconds), `${textAt.get(wholeSecond(s.startSeconds)) ?? ''}\n${s.text}`);
   const kept: Record<OpenPointKind, { lines: OpenPointLine[]; seen: Set<string> }> = { question: { lines: [], seen: new Set() }, decision: { lines: [], seen: new Set() } };
   let dropped = 0;
@@ -128,8 +130,8 @@ export function checkOpenPoints(raw: string, segments: readonly SummarySegment[]
       hasObfuscatedContactOrLink(text) ||
       // A short link, a bare domain or an IP address the fixed lists miss (#8965), unless the very line the reader opens writes the same word.
       inventsLink(text, textAt.get(point.second) ?? '') ||
-      // A piece of a phone number the line writes (#9150): the number may not be split over lines.
-      repeatsContactDigits(text, textAt.get(point.second) ?? '') ||
+      // A piece of a phone number the transcript writes (#9150): the number may not be split over lines, whichever line the point cites.
+      repeatsContactDigits(text, phones) ||
       hasPromptMarkupLeak(point.text) ||
       hasPromptMarkupLeak(text) ||
       hasAutonomousActionDirective(text) ||

@@ -37,15 +37,45 @@ export function hasShownContact(text: string, citedText = ''): boolean {
   return contactsIn(masked).size > 0;
 }
 
+const ARABIC_INDIC_DIGIT_OFFSET = 0x0660 - 0x0030;
+const EXTENDED_ARABIC_DIGIT_OFFSET = 0x06f0 - 0x0030;
+
+/** A text in NFKC with the Arabic-Indic and the Persian digits written as ASCII digits and the dashes and the minus sign as a hyphen (NFKC already turns the full-width ones into ASCII). */
+export function asciiDigitsAndMinus(text: string): string {
+  const nfkc = text.normalize('NFKC').replace(/[\u2212\u2010-\u2015]/g, '-');
+  let out = '';
+  for (const ch of nfkc) {
+    const cp = ch.codePointAt(0) ?? 0;
+    if (cp >= 0x0660 && cp <= 0x0669) out += String.fromCodePoint(cp - ARABIC_INDIC_DIGIT_OFFSET);
+    else if (cp >= 0x06f0 && cp <= 0x06f9) out += String.fromCodePoint(cp - EXTENDED_ARABIC_DIGIT_OFFSET);
+    else out += ch;
+  }
+  return out;
+}
+
 /**
- * Whether a line repeats a run of three digits or more that belongs to a phone number the cited text writes (#9150). A line that cites a text with a number in it may not carry a piece of that number, whatever
- * words stand between the pieces: the model can split "0901 234 567" over two lines ("liên hệ 0901 234", "xác nhận 567"), and no check of one line, or of two lines read joined, sees a number whose pieces have words
- * between them. A run of two digits or less is a figure ("20 bộ"), not a piece. A number is the phone-like run of nine digits or more that `contactsIn` finds. Linear.
+ * The phone numbers (nine digits or more, as `contactsIn` finds them) that some of the texts write, as digit strings, read in ASCII digits and with a grouped amount and its currency ("150.000.000 đ") left out first.
+ * A feature collects them once from everything its prompt carries (#9150). Linear in the texts.
  */
-export function repeatsContactDigits(text: string, citedText: string): boolean {
-  const phones = [...contactsIn(citedText)].filter((contact) => contact.startsWith('tel:')).map((contact) => contact.slice(4));
-  if (phones.length === 0) return false;
-  for (const group of maskGroupedAmounts(text.normalize('NFKC')).match(/[0-9]{3,}/g) ?? []) if (phones.some((phone) => phone.includes(group))) return true;
+export function phonesWritten(texts: readonly string[]): ReadonlySet<string> {
+  const phones = new Set<string>();
+  for (const text of texts) {
+    for (const contact of contactsIn(maskGroupedAmounts(asciiDigitsAndMinus(text)))) if (contact.startsWith('tel:')) phones.add(contact.slice(4));
+  }
+  return phones;
+}
+
+/**
+ * Whether a line carries a run of three digits or more that belongs to one of `phones`, the numbers the source the feature reads writes (#9150). A line may not carry a piece of such a number, cited or not and whatever
+ * words stand between the pieces: the model can split "0901 234 567" over two lines ("liên hệ 0901 234", "xác nhận 567"), and no check of one line, or of two lines read joined, sees a number whose pieces have words
+ * between them; and the piece may come from a line the answer does not cite. The line is read in ASCII digits with a grouped amount and its currency left out first. A run of two digits or less is a figure
+ * ("20 bộ"), not a piece. Linear in the line, times the few numbers a source writes.
+ */
+export function repeatsContactDigits(text: string, phones: ReadonlySet<string>): boolean {
+  if (phones.size === 0) return false;
+  for (const group of maskGroupedAmounts(asciiDigitsAndMinus(text)).match(/[0-9]{3,}/g) ?? []) {
+    for (const phone of phones) if (phone.includes(group)) return true;
+  }
   return false;
 }
 
