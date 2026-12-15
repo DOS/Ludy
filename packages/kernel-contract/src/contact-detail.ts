@@ -432,8 +432,14 @@ function isHostPiece(piece: string): boolean {
   return true;
 }
 function isBareDomain(token: string): boolean {
-  // Both the token as written and its NFKC form are judged: NFKC turns a symbol glued to a domain into letters (shopee.vn™ becomes shopee.vnTM).
-  return token.split(NOT_HOST_CHARS).some((piece) => isHostPiece(piece)) || token.normalize('NFKC').split(NOT_HOST_CHARS).some((piece) => isHostPiece(piece));
+  // The token as written and its NFKC form are judged: NFKC turns a symbol glued to a domain into letters (shopee.vn™ becomes shopee.vnTM). A combining mark that NFKC could not fold into its letter (U+0338 after l, U+0301
+  // after a digit, U+20E3 after c) sits inside a host name a linkifier reads (IDNA maps it to an xn-- domain), so the NFKC form is judged without its marks as well (#9056); Vietnamese letters are precomposed by then
+  // and carry no marks.
+  const folded = token.normalize('NFKC');
+  const judge = (text: string): boolean => text.split(NOT_HOST_CHARS).some((piece) => isHostPiece(piece));
+  if (judge(token) || judge(folded)) return true;
+  const stripped = folded.replace(/\p{M}/gu, '');
+  return stripped !== folded && judge(stripped);
 }
 function scan(text: string): boolean {
   const lower = text.toLowerCase();
