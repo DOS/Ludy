@@ -93,11 +93,11 @@ describe('projectStatusLines', () => {
     const texts = (list: string[]): string[] =>
       projectStatusLines(facts([meeting(1, { facts: list.map((text) => ({ kind: 'summary' as const, text })) })])).map((line) => line.text);
     for (const split of [
-      ['Gọi chị Lan 0901', 'hoặc lan@congty.vn', '234 567'],
+      ['Gọi chị Lan 0901', 'hoặc lan@example.com', '234 567'],
       ['Gọi 0901', '\u200b', '234567'],
       ['SĐT: 090.', '1234567'],
       ['Gọi 09', '01 23', '4567'],
-      ['lan@', 'congty.vn'],
+      ['lan@', 'example.com'],
     ]) {
       // The pieces that make the contact detail go (and, by the shared rule, the fact next to a cut address); a fact two places away stays.
       const kept = texts(['Giữ lịch.', 'Chốt gói A.', ...split]);
