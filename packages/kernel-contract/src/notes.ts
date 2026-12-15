@@ -4,7 +4,8 @@
 import { z } from 'zod';
 import { DEFAULT_TIME_ZONE, isTimeZone, zTimeZone, zonedDate, zonedInstant, zoneOffsetMs } from './calendar.ts';
 import { zSalesWeekStart } from './crm-sales-week.ts';
-import { zId } from './schemas.ts';
+import type { ProjectHealthStatus, ProjectStatus } from './projects.ts';
+import { zId, zTaskStatus } from './schemas.ts';
 
 export const NOTE_VISIBILITIES = ['private', 'org'] as const;
 export type NoteVisibility = (typeof NOTE_VISIBILITIES)[number];
@@ -2393,3 +2394,118 @@ export const zNoteSopGovernanceItem: z.ZodType<NoteSopGovernanceItem, NoteSopGov
   openCommentCount: z.number().int().min(0),
   resolvedCommentCount: z.number().int().min(0),
 });
+
+// Wave 21A Slice 1 (#9088, Refs #9087): RLS-safe batch embed resolver for live Task & Project cards inside notes.
+export const NOTE_EMBED_MAX_IDS = 50;
+export const NOTE_EMBED_PROJECT_PREVIEW_TASKS_MAX = 5;
+export const NOTE_EMBED_TASK_PRIORITIES = ['urgent', 'high', 'medium', 'low'] as const;
+export type NoteEmbedTaskPriority = (typeof NOTE_EMBED_TASK_PRIORITIES)[number];
+export type NoteEmbedTaskStatus = z.infer<typeof zTaskStatus>;
+
+const NOTE_EMBED_PROJECT_STATUSES = ['active', 'on_hold', 'done', 'archived'] as const satisfies readonly ProjectStatus[];
+const NOTE_EMBED_PROJECT_HEALTH_STATUSES = ['on_track', 'at_risk', 'off_track'] as const satisfies readonly ProjectHealthStatus[];
+
+export interface NoteEmbedsResolveInput {
+  taskIds?: string[] | undefined;
+  projectIds?: string[] | undefined;
+}
+
+export interface NoteEmbedsResolveParsed {
+  taskIds: string[];
+  projectIds: string[];
+}
+
+export const zNoteEmbedsResolveInput: z.ZodType<NoteEmbedsResolveParsed, NoteEmbedsResolveInput> = z.strictObject({
+  taskIds: z.array(zId).max(NOTE_EMBED_MAX_IDS).default([]),
+  projectIds: z.array(zId).max(NOTE_EMBED_MAX_IDS).default([]),
+});
+
+export interface NoteEmbeddedTask {
+  id: string;
+  title: string;
+  status: NoteEmbedTaskStatus;
+  due: string | null;
+  priority: NoteEmbedTaskPriority | null;
+  taskKey: string | null;
+  assigneeName: string | null;
+  projectId: string | null;
+  projectName: string | null;
+  canEditStatus: boolean;
+}
+
+export const zNoteEmbeddedTask: z.ZodType<NoteEmbeddedTask, NoteEmbeddedTask> = z.strictObject({
+  id: zId,
+  title: z.string(),
+  status: zTaskStatus,
+  due: z.string().nullable(),
+  priority: z.enum(NOTE_EMBED_TASK_PRIORITIES).nullable(),
+  taskKey: z.string().nullable(),
+  assigneeName: z.string().nullable(),
+  projectId: zId.nullable(),
+  projectName: z.string().nullable(),
+  canEditStatus: z.boolean(),
+});
+
+export interface NoteEmbeddedProjectPreviewTask {
+  id: string;
+  title: string;
+  status: NoteEmbedTaskStatus;
+  priority: NoteEmbedTaskPriority | null;
+  due: string | null;
+}
+
+export const zNoteEmbeddedProjectPreviewTask: z.ZodType<NoteEmbeddedProjectPreviewTask, NoteEmbeddedProjectPreviewTask> =
+  z.strictObject({
+    id: zId,
+    title: z.string(),
+    status: zTaskStatus,
+    priority: z.enum(NOTE_EMBED_TASK_PRIORITIES).nullable(),
+    due: z.string().nullable(),
+  });
+
+export interface NoteEmbeddedProject {
+  id: string;
+  name: string;
+  status: ProjectStatus;
+  healthStatus: ProjectHealthStatus | null;
+  targetOn: string | null;
+  openTaskCount: number;
+  doneTaskCount: number;
+  totalTaskCount: number;
+  previewTasks: NoteEmbeddedProjectPreviewTask[];
+}
+
+export const zNoteEmbeddedProject: z.ZodType<NoteEmbeddedProject, NoteEmbeddedProject> = z.strictObject({
+  id: zId,
+  name: z.string(),
+  status: z.enum(NOTE_EMBED_PROJECT_STATUSES),
+  healthStatus: z.enum(NOTE_EMBED_PROJECT_HEALTH_STATUSES).nullable(),
+  targetOn: z.string().nullable(),
+  openTaskCount: z.number().int().nonnegative(),
+  doneTaskCount: z.number().int().nonnegative(),
+  totalTaskCount: z.number().int().nonnegative(),
+  previewTasks: z.array(zNoteEmbeddedProjectPreviewTask).max(NOTE_EMBED_PROJECT_PREVIEW_TASKS_MAX),
+});
+
+export interface NoteEmbedsResolveOutput {
+  tasks: Record<string, NoteEmbeddedTask | null>;
+  projects: Record<string, NoteEmbeddedProject | null>;
+}
+
+export const zNoteEmbedsResolveOutput: z.ZodType<NoteEmbedsResolveOutput, NoteEmbedsResolveOutput> = z.strictObject({
+  tasks: z.record(z.string(), zNoteEmbeddedTask.nullable()),
+  projects: z.record(z.string(), zNoteEmbeddedProject.nullable()),
+});
+
+export interface ProjectEmbedTaskMeta {
+  taskId: string;
+  projectId: string;
+  projectName: string;
+  priority: NoteEmbedTaskPriority | null;
+  taskKey: string | null;
+}
+
+export interface ProjectEmbedsResolveResult {
+  tasks: ProjectEmbedTaskMeta[];
+  projects: NoteEmbeddedProject[];
+}

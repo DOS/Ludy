@@ -2,6 +2,7 @@
 // The MCP endpoint and the authorization server's routes on the HTTP edge (ADR-0051 decision 2, ADR-0032, issue #2975).
 //
 //   POST /mcp                                    the stateless MCP endpoint (mcp-protocol.ts); GET and DELETE answer 405
+//   /.well-known/oauth-protected-resource        RFC 9728 root alias: identical to /.well-known/oauth-protected-resource/mcp (#9026)
 //   /.well-known/oauth-protected-resource/mcp    RFC 9728: the resource, the issuer, the scopes
 //   /.well-known/oauth-authorization-server      RFC 8414, and /.well-known/openid-configuration: the provider's own metadata
 //   /oauth/*                                     the provider: authorize, token, register, revoke, jwks (public by protocol)
@@ -504,7 +505,7 @@ export function mountMcp(app: Hono<any>, deps: McpDeps): void {
 
   const tooMany = tooManyRequests;
 
-  app.get('/.well-known/oauth-protected-resource/mcp', (c) => {
+  const protectedResourceMetadata = (c: Context) => {
     c.header('cache-control', 'public, max-age=3600');
     return c.json({
       resource: oauth.resource,
@@ -513,7 +514,9 @@ export function mountMcp(app: Hono<any>, deps: McpDeps): void {
       bearer_methods_supported: ['header'],
       resource_name: 'Ludy',
     });
-  });
+  };
+  app.get('/.well-known/oauth-protected-resource', protectedResourceMetadata);
+  app.get('/.well-known/oauth-protected-resource/mcp', protectedResourceMetadata);
 
   // --- the consent page's two calls: made by the SPA, with the signed-in user's own bearer and the interaction cookie the provider set ---
   const details = async (c: Context) => {

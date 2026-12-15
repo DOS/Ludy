@@ -38138,6 +38138,9 @@ export const en = {
         extract_source: 'Read pending note attachment metadata for extraction',
         list: 'List attachments of a note',
       },
+      embeds: {
+        resolve: 'Resolve live task and project embeds inside a note',
+      },
       extension: {
         exchanged: 'Record a browser extension token exchange for Notes',
       },
@@ -38401,6 +38404,9 @@ export const en = {
         update: 'Update a project cycle',
       },
       cycle_summary_source: 'Read cycle metrics and task titles for one project',
+      embeds: {
+        resolve: 'Read live project and task metadata for note embeds',
+      },
       goal: {
         checkin: 'Record a weekly project goal check-in',
         checkins: 'List project goal check-in history',

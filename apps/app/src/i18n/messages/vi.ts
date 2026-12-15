@@ -38142,6 +38142,9 @@ export const vi = {
         extract_source: 'Đọc thông tin tệp đính kèm ghi chú chờ trích xuất',
         list: 'Xem danh sách tệp đính kèm của ghi chú',
       },
+      embeds: {
+        resolve: 'Tải thông tin thẻ nhúng công việc và dự án trong ghi chú',
+      },
       extension: {
         exchanged: 'Ghi nhận lượt kết nối tiện ích dùng quyền Ghi chú',
       },
@@ -38405,6 +38408,9 @@ export const vi = {
         update: 'Cập nhật thông tin chu kỳ',
       },
       cycle_summary_source: 'Đọc số liệu chu kỳ và tên công việc của một dự án',
+      embeds: {
+        resolve: 'Đọc thông tin dự án và công việc cho thẻ nhúng ghi chú',
+      },
       goal: {
         checkin: 'Ghi nhận cập nhật tiến độ mục tiêu dự án',
         checkins: 'Xem lịch sử cập nhật tiến độ mục tiêu dự án',

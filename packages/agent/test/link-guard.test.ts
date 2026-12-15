@@ -153,6 +153,42 @@ describe('inventsLink', () => {
   });
 });
 
+describe('a combining mark in a host name (#9056)', () => {
+  // The marks have no precomposed form, so NFKC leaves them: U+0338 after "l" and "o", U+0301 after "0", U+20E3 after "c". A linkifier takes them into the host (IDNA maps it to an "xn--" domain).
+  const FIVE = ['Xem evil\u0338.com', 'Xem evil\u0338.vn', 'Xem goo\u0338.gl', 'Mở 360\u0301.cn', 'Xem abc\u20e3.app'];
+
+  it('finds a bare domain whose label before the dot ends in a combining mark', () => {
+    for (const text of FIVE) expect(inventsLink(text), text).toBe(true);
+    for (const word of ['evil\u0338.com', 'goo\u0338.gl', '360\u0301.cn', 'abc\u20e3.app', 'sub.evil\u0338.com/x']) expect(looksLikeDomain(word), word).toBe(true);
+  });
+
+  it('finds a mark after the first letter of the label after the dot, and in the middle of a digits-only label', () => {
+    for (const word of ['goo.g\u0338l', 'abc.a\u0338pp', '360.c\u0338n', '3\u030160.cn']) expect(looksLikeDomain(word), word).toBe(true);
+  });
+
+  it('lets through what the cited text holds, letter for letter', () => {
+    expect(inventsLink('Xem evil\u0338.com', 'Link: evil\u0338.com')).toBe(false);
+    expect(inventsLink('Xem evil\u0338.com', 'Link: evil.com')).toBe(true);
+  });
+
+  it('leaves Vietnamese text with combining diacritics (NFD) and the names of the allow-list alone', () => {
+    const nfd = 'Hồ Chí Minh'.normalize('NFD');
+    expect(nfd).not.toBe('Hồ Chí Minh');
+    for (const text of [nfd, `Họp tại ${nfd}, ${'Việt Nam'.normalize('NFD')}.`, 'Họp tại TP.HCM, Q.1, v.v.', `Gửi ${'Nguyễn Văn Á'.normalize('NFD')} trước 5/3 và 15.000.000 đ`]) {
+      expect(inventsLink(text), text).toBe(false);
+    }
+  });
+
+  it('works on 300,000 characters of marks without taking long', () => {
+    const marks = '\u0338'.repeat(300_000);
+    for (const text of [`a${marks}.com`, `1${'\u0301'.repeat(300_000)}.cn`, `a.${marks}`, `a\u0338.`.repeat(150_000), `${'a\u0338'.repeat(150_000)}`]) {
+      const started = Date.now();
+      inventsLink(text);
+      expect(Date.now() - started).toBeLessThan(2000);
+    }
+  });
+});
+
 describe('plainDots and trimMarks', () => {
   it('makes the dots a browser reads as a dot plain, and trims the marks around a word', () => {
     expect(plainDots('goo。gl goo．gl abc․app abc﹒app goo｡gl')).toBe('goo.gl goo.gl abc.app abc.app goo.gl');

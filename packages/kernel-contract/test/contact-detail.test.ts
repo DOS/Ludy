@@ -716,6 +716,28 @@ describe('holdsContactDetail: separators, invisible characters and phone words (
     for (const line of ['Mua tại shopee.vn\u2122', 'Xem evil.pro\u2120', 'Web(evil.pro\u2122)']) expect(scrubContactDetails(line, 200), line).toBe('');
   });
 
+  // #9056: a combining mark with no precomposed form hides a bare domain from the host judging.
+  it('finds a bare domain with a combining mark before the dot or in the ending (#9056)', () => {
+    for (const title of ['Xem evil\u0338.com', 'Xem evil\u0338.vn', 'Xem goo\u0338.gl', 'M\u1edf 360\u0301.cn', 'Xem abc\u20e3.app', 'Xem goo.g\u0338l', 'Xem sub.evil\u0338.com/x']) {
+      expect(holdsContactDetail(title), title).toBe(true);
+    }
+  });
+
+  it('leaves Vietnamese text with combining diacritics (NFD), abbreviations and file names alone (#9056)', () => {
+    const nfd = (text: string): string => text.normalize('NFD');
+    for (const title of [nfd('H\u1ed3 Ch\u00ed Minh'), `H\u1ecdp t\u1ea1i ${nfd('H\u1ed3 Ch\u00ed Minh')}, ${nfd('Vi\u1ec7t Nam')}.`, 'H\u1ecdp t\u1ea1i TP.HCM, Q.1, v.v.', 'S\u1eeda Next.js', nfd('Nguy\u1ec5n V\u0103n \u00c1 g\u1eedi b\u00e1o gi\u00e1 tr\u01b0\u1edbc 5/3')]) {
+      expect(holdsContactDetail(title), title).toBe(false);
+    }
+  });
+
+  it('works on 300,000 characters of combining marks without taking long (#9056)', () => {
+    for (const text of [`a${'\u0338'.repeat(300_000)}.com`, `a\u0338.`.repeat(150_000), 'a\u0338'.repeat(150_000), `1${'\u0301'.repeat(300_000)}.cn`]) {
+      const started = Date.now();
+      holdsContactDetail(text);
+      expect(Date.now() - started).toBeLessThan(3000);
+    }
+  });
+
   it('stays linear on long runs of the new separators and invisible characters', () => {
     const started = Date.now();
     for (const text of ['1,'.repeat(5000), '1/'.repeat(5000), '\u034f'.repeat(50_000) + '1', '1\u2800'.repeat(20_000), 's'.repeat(50_000) + ' 1.500.000']) holdsContactDetail(text);
@@ -915,5 +937,57 @@ describe('holdsContactDetail: no loosening in a text that holds a phone sign or 
   it('reads a mobile number padded with extra digits as a phone number, not a code (PO re-review of #9068)', () => {
     for (const text of ['SN0912345678123', 'A0912345678012', 'A091234567801', 'A8491234567890', 'A00912345678', 'DH-09123456780987', 'GHN84912345678901', 'DH-1-091234567801', 'DH-0912-34567801', 'DH-091-234567801']) expect(holdsContactDetail(text), text).toBe(true);
     for (const text of ['HD-0001234567', 'DH-2026-001245', 'GHN1234567890', 'BG-202612-0034', 'SN20261205001']) expect(holdsContactDetail(text), text).toBe(false);
+  });
+
+  it('reads look-alike letters of other scripts and digits of other scripts as the Latin letter and the ASCII digit in the gate (#9070)', () => {
+    for (const text of ['Zаlo MST 0312345678', 'Zаlo: GHN1234567890', 'Z\u0430lo 987.654.321 đ', 'ЅĐT MST 0312345678', 'tеl MST 0312345678', 'Zαlo MST 0312345678', '٨٤ MST 0312345678', '٠٢٨ MST 0312345678', '８４ MST 0312345678']) expect(holdsContactDetail(text), text).toBe(true);
+  });
+
+  it('reads a phone word that merely starts a token, and a phone word spelled apart with any separator, as a phone sign (#9070)', () => {
+    for (const text of ['Zaloem MST 0312345678', 'SĐTanh MST 0312345678', 'Facebookanh MST 0312345678', 'Zalo1 MST 0312345678', 'Z-A-L-O MST 0312345678', 'Z_A_L_O MST 0312345678', 'Z/A/L/O MST 0312345678', 'Z·A·L·O MST 0312345678']) expect(holdsContactDetail(text), text).toBe(true);
+  });
+
+  it('adds liên lạc, số máy, nhắn, facebook, messenger and tg to the phone words (#9070)', () => {
+    for (const text of ['Liên lạc MST 0312345678', 'Lien lac MST 0312345678', 'Số máy MST 0312345678', 'So may MST 0312345678', 'Nhắn MST 0312345678', 'Nhan tin MST 0312345678', 'Facebook MST 0312345678', 'Messenger MST 0312345678', 'tg MST 0312345678', 'TG: MST 0312345678']) expect(holdsContactDetail(text), text).toBe(true);
+  });
+
+  it('adds TK, S.T.K and taikhoan to the personal labels (#9070)', () => {
+    for (const text of ['TK VCB1234567890123', 'S.T.K VCB1234567890123', 'taikhoan VCB1234567890123', 'TK MST 0312345678', 's t k MST 0312345678']) expect(holdsContactDetail(text), text).toBe(true);
+  });
+
+  it('reads a mobile written without its 0, a service number and a prefix that ends in he as no code (#9070)', () => {
+    for (const text of ['DH912345678', 'DH-1-912345678', 'DH-9123456789', 'A1900123456', 'A1800123456', 'XHE0912345678']) expect(holdsContactDetail(text), text).toBe(true);
+    for (const text of ['DH-2026-001245', 'GHN1234567890', 'BG-202612-0034', 'HD-0001234567', 'SN20261205001']) expect(holdsContactDetail(text), text).toBe(false);
+  });
+
+  it('finds a phone word however far before the code, and 25 or more marks after it (#9070)', () => {
+    for (const text of ['SĐT anh Nam A0912345678', 'Zalo số 1 A0912345678', 'Zalo A1 B0912345678', 'Zalo 12345 A0912345678', `Zalo${'!'.repeat(30)} A0912345678`, `Zalo${'-'.repeat(30)}A0912345678`]) expect(holdsContactDetail(text), text).toBe(true);
+  });
+
+  it('stays linear on look-alike letters, digits of other scripts and spelled-apart words', () => {
+    // A code tail makes the loosening gate run (it is lazy: only a phone-shaped candidate run asks for it), so foldLower, spelledWord and asciiDigits are timed too.
+    const tail = ' DH-2026-001245';
+    const started = Date.now();
+    for (const text of ['а'.repeat(300000), '٨'.repeat(300000), 'Z-'.repeat(150000), 'tg '.repeat(100000), 'Zаlo '.repeat(50000)]) holdsContactDetail(text + tail);
+    expect(Date.now() - started).toBeLessThan(5000);
+  });
+
+  it('keeps what dev flags flagged: a code next to a digit of another script, and a stray letter in front of a spelled-apart word (review of #9075)', () => {
+    for (const text of ['٥/84 MST 0312345678', '84/٥ MST 0312345678', '١-028 MST 0312345678', 'Giá 987.654.321 đ ٥/84', 'x/Z A L O MST 0312345678', 'x-S.Đ.T MST 0312345678', 'a_Z.A.L.O 987.654.321 đ', 'Z A L O/x MST 0312345678', 'HD s t k_Z A L O 987.654.321đ']) expect(holdsContactDetail(text), text).toBe(true);
+  });
+
+  it('reads more look-alike letters, capitals included, and spelled-apart words with a comma or a hyphenation point (review of #9075)', () => {
+    for (const text of ['Ζalo MST 0312345678', 'PHOΝE MST 0312345678', 'HOTLIΝE MST 0312345678', 'PΗONE MST 0312345678', 'Ƶalo MST 0312345678', 'ᴢalo MST 0312345678', 'Zalօ MST 0312345678', 'Zɑlo MST 0312345678', 'SÐT MST 0312345678', 'Z‧A‧L‧O MST 0312345678', 'Z, A, L, O MST 0312345678']) expect(holdsContactDetail(text), text).toBe(true);
+  });
+
+  it('finds a spelled-apart phone word behind any number of stray letters, and a 9 letter one (second review of #9075, Gemini)', () => {
+    for (const text of ['a/b/c/d/e/f/C A L L MST 0312345678', 'a/b/c/d/e/f/g/T E L MST 0312345678', 'q/w/x/y/u/i/v/F A X MST 0312345678', 'm/n/q/r/u/v/w/S M S 987.654.321 đ', 'a/b/c/d/e/Z A L O MST 0312345678', 'm-e-s-s-e-n-g-e-r MST 0312345678', 'd i e n t h o a i MST 0312345678', 't.e.l.e.p.h.o.n.e MST 0312345678', `${'a/'.repeat(40)}Z A L O MST 0312345678`]) expect(holdsContactDetail(text), text).toBe(true);
+  });
+
+  it('stays linear on one very long run of spelled-apart letters', () => {
+    const tail = ' DH-2026-001245'; // a candidate run, so the gate runs
+    const started = Date.now();
+    for (const text of ['a '.repeat(80000), 'a,'.repeat(80000), 'a/b '.repeat(40000), `${'a '.repeat(60000)}bb`, 'a b '.repeat(30000) + 'Zalo']) holdsContactDetail(text + tail);
+    expect(Date.now() - started).toBeLessThan(5000);
   });
 });
