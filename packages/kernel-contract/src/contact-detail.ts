@@ -196,6 +196,13 @@ function joinPhoneChains(text: string): string {
     for (const g of groups) digitsBefore.push((digitsBefore[digitsBefore.length - 1] as number) + g[0].length);
     const dates = dateGroups(groups, chain);
     const context = phoneContextBefore(text, offset, chain.replace(/\D/g, ''));
+    // The text between a group and the one before it, and (computed once, from the end backwards, so a long chain is walked once) whether every group from i onward has three digits and is joined to the one before it by the
+    // same text as group i is.
+    const joinerBefore: string[] = groups.map((g, i) => (i === 0 ? '' : chain.slice(((groups[i - 1] as RegExpMatchArray).index as number) + (groups[i - 1] as RegExpMatchArray)[0].length, g.index)));
+    const threeFrom: boolean[] = groups.map(() => false);
+    for (let i = groups.length - 1; i >= 0; i -= 1) {
+      threeFrom[i] = (groups[i] as RegExpMatchArray)[0].length === 3 && (i === groups.length - 1 || (threeFrom[i + 1] === true && joinerBefore[i + 1] === joinerBefore[i]));
+    }
     for (let k = 0; k < groups.length - 1; k += 1) {
       if ((digitsBefore[groups.length] as number) - (digitsBefore[k] as number) < 8) break;
       const group = groups[k] as RegExpMatchArray;
@@ -207,16 +214,9 @@ function joinPhoneChains(text: string): string {
         if (joiner === '.' || joiner === '-') continue;
         if (group[0].length === 3 && previous[0].length <= 3) {
           if (joiner === ',' || joiner === '\u00b7') continue;
-          // A spaced comma (2, 000, 000, 000 or 2 , 000 , 000) is a thousands separator when every group after it is three digits joined the same way.
-          if (/^ ?[,\u00b7] ?$/u.test(joiner)) {
-            let same = true;
-            for (let i = k; i < groups.length; i += 1) {
-              const g = groups[i] as RegExpMatchArray;
-              const before = groups[i - 1] as RegExpMatchArray;
-              if (g[0].length !== 3 || chain.slice((before.index as number) + before[0].length, g.index) !== joiner) same = false;
-            }
-            if (same) continue;
-          }
+          // A spaced comma (2, 000, 000, 000 or 2 , 000 , 000) is a thousands separator when every group after it is three digits joined the same way. (A window of only three-digit groups holds a multiple of three digits, so
+          // it cannot hide a 10-digit mobile or an 11-digit landline, only an old 9-digit number: Tổ 3, 091, 234, 567 is a list.)
+          if (/^ ?[,\u00b7] ?$/u.test(joiner) && threeFrom[k]) continue;
         }
       }
       const zero = group[0].startsWith('0');
@@ -475,6 +475,6 @@ export function scrubContactDetails(raw: string, maxCodePoints: number): string 
   const noPhones = stripPhoneRuns(keptTokens.join(' '));
   const collapsed = noPhones.replace(/\s+/g, ' ').trim();
   if (collapsed === '') return '';
-  if (holdsContactDetail(collapsed.normalize('NFKC'))) return '';
+  if (holdsContactDetail(collapsed) || holdsContactDetail(collapsed.normalize('NFKC'))) return '';
   return [...collapsed].slice(0, maxCodePoints).join('').trim();
 }

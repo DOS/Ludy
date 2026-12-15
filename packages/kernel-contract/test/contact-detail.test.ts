@@ -695,6 +695,27 @@ describe('holdsContactDetail: separators, invisible characters and phone words (
     for (const title of ['0912, 345, 678', 'Gọi 0912, 345, 678', 'Tổ 3, 091,234,5678']) expect(holdsContactDetail(title), title).toBe(true);
   });
 
+  // HIGH-1 and LOW-2 of the fourth-round re-review of #8987.
+  it('stays linear on a long chain of spaced thousands groups (HIGH-1)', () => {
+    // Each call of a text of 300,000 characters takes well under a second; a quadratic walk takes tens of seconds, so a generous bound per call is no flake.
+    for (const text of ['1' + ', 000'.repeat(60_000), '1' + ' , 000'.repeat(60_000), '1' + ' \u00b7 000'.repeat(60_000), '0912' + ', 345'.repeat(60_000)]) {
+      const started = Date.now();
+      holdsContactDetail(text);
+      expect(Date.now() - started).toBeLessThan(3000);
+      const scrubStarted = Date.now();
+      scrubContactDetails(text, 200);
+      expect(Date.now() - scrubStarted).toBeLessThan(3000);
+    }
+  });
+
+  it('a list of three-digit groups with a spaced comma is no phone number (LOW-1)', () => {
+    for (const title of ['Tổ 3, 091, 234, 567', 'Zalo 1, 012, 345, 678', 'Mã 2,012,203,400']) expect(holdsContactDetail(title), title).toBe(false);
+  });
+
+  it('the prep scrubber judges the line as written and in its NFKC form (LOW-2)', () => {
+    for (const line of ['Mua tại shopee.vn\u2122', 'Xem evil.pro\u2120', 'Web(evil.pro\u2122)']) expect(scrubContactDetails(line, 200), line).toBe('');
+  });
+
   it('stays linear on long runs of the new separators and invisible characters', () => {
     const started = Date.now();
     for (const text of ['1,'.repeat(5000), '1/'.repeat(5000), '\u034f'.repeat(50_000) + '1', '1\u2800'.repeat(20_000), 's'.repeat(50_000) + ' 1.500.000']) holdsContactDetail(text);
