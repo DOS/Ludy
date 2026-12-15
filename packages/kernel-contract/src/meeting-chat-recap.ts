@@ -4,6 +4,7 @@
 // `write` is the click that has the caller's own Vy word the recap; lines that fail the code checks (a date, a figure, a name or a contact the cited text does not hold) never reach the
 // reader: the whole answer falls back to the code-built list. Nothing is stored (member_vy_result keeps counts only).
 import { z } from 'zod';
+import { holdsContactDetail } from './contact-detail.ts';
 import { zBriefStatus } from './meeting-brief.ts';
 import { zId } from './schemas.ts';
 
@@ -79,16 +80,21 @@ const cutLine = (text: string, max: number): string => {
  */
 export function chatRecapLines(facts: Pick<ChatRecapFacts, 'decisions' | 'items'>, shorter: boolean): { lines: string[]; total: number } {
   const all: string[] = [];
+  // The lines are checked once more as they are built: whitespace of any kind (a carriage return, a thin space) has become a plain space by now, so a phone number the published row wrote with such a separator is seen here
+  // even if the source filter missed it, and a line that fails is left out (not the whole list).
+  const keep = (line: string): void => {
+    if (!holdsContactDetail(line)) all.push(line);
+  };
   for (const decision of facts.decisions) {
     const text = oneLine(decision);
-    if (text !== '') all.push(`• ${cutLine(text, CHAT_RECAP_LINE_MAX - 2)}`);
+    if (text !== '') keep(`• ${cutLine(text, CHAT_RECAP_LINE_MAX - 2)}`);
   }
   for (const item of facts.items) {
     const title = oneLine(item.title);
     if (title === '') continue;
     const detail = [oneLine(item.who), oneLine(item.when)].filter((part) => part !== '').join(', ');
     const line = detail === '' ? `• ${title}` : `• ${title} (${detail})`;
-    all.push(cutLine(line, CHAT_RECAP_LINE_MAX));
+    keep(cutLine(line, CHAT_RECAP_LINE_MAX));
   }
   return { lines: all.slice(0, shorter ? CHAT_RECAP_SHORT_LINES_MAX : CHAT_RECAP_LINES_MAX), total: all.length };
 }

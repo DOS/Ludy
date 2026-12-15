@@ -51,24 +51,31 @@ const WORD_SPLIT = /[^\p{L}\p{N}]+/u;
 // that its cited text does not hold ("Hùng gửi báo giá" over an item of Lan) fails the check and the caller shows the code-built list.
 const SENTENCE_OPENERS: ReadonlySet<string> = new Set(['nhom', 'doi', 'can', 'da', 'se', 'hay', 'moi', 'cac', 'chung', 'ca', 'viec', 'team', 'we', 'the', 'all', 'please', 'need', 'everyone']);
 
+// Letters from the phonetic blocks (IPA, phonetic extensions: "ʜ" is a small capital H) look like a capital or a small letter of the Latin alphabet but are neither; a word written with one is a look-alike and must be a word of the cited text.
+const LOOK_ALIKE = /[\u0250-\u02AF\u1D00-\u1DBF]/u;
+// Where a lower-case letter is followed by an upper-case one inside a word ("chịHùng"): a name glued to the word before it.
+const GLUED = /(?<=\p{Ll})(?=\p{Lu})/u;
+
 /**
- * Whether the names a line writes come from its cited text. Every capitalised word of the line (a name, a place, a product, an acronym) must be a word of the cited text, compared without case or accents,
- * the first word of a sentence included: an owner is never moved from one item to another, and an owner the minutes do not hold is never invented. The one exemption is an ordinary sentence opener
- * (SENTENCE_OPENERS). A name written in lower case is not told from a word, and a claim in plain words is not checked (the catch-up checks do not either); a line that fails falls back to the code-built list.
+ * Whether the names a line writes come from its cited text. Both texts are put in NFKC first (a circled or full-width letter becomes the letter). Every capitalised word of the line (a name, a place, a product, an
+ * acronym) must be a word of the cited text, compared without case or accents, the first word of a sentence included: an owner is never moved from one item to another, and an owner the minutes do not hold is never
+ * invented. A name glued to the word before it, with a separator ("chị/Hùng", "anh-Hùng") or with none ("chịHùng"), is a word of its own, and a word written with a look-alike letter must be held by the cited text as
+ * written. The one exemption is an ordinary sentence opener (SENTENCE_OPENERS). A name written entirely in lower case is not told from a word, and a claim in plain words is not checked (the catch-up checks do not
+ * either); a line that fails falls back to the code-built list.
  */
 export function namesGrounded(text: string, citedText: string): boolean {
-  const cited = new Set(citedText.split(WORD_SPLIT).map((w) => fold(w)).filter((w) => w !== ''));
+  const cited = new Set(citedText.normalize('NFKC').split(WORD_SPLIT).flatMap((w) => w.split(GLUED)).map((w) => fold(w)).filter((w) => w !== ''));
   let sentenceStart = true;
-  for (const raw of text.split(/\s+/u)) {
-    // A word glued to another by a slash, a dash or the like ("chị/Hùng", "anh-Hùng") is still a word of its own: each part is looked at, and only the first of a sentence may be an opener.
+  for (const raw of text.normalize('NFKC').split(/\s+/u)) {
     let first = true;
-    for (const word of raw.split(WORD_SPLIT)) {
-      if (word === '') continue;
-      if (capitalised(word)) {
+    for (const part of raw.split(WORD_SPLIT)) {
+      if (part === '') continue;
+      for (const word of part.split(GLUED)) {
         const folded = fold(word);
-        if (!cited.has(folded) && !(sentenceStart && first && SENTENCE_OPENERS.has(folded))) return false;
+        if (LOOK_ALIKE.test(word) && !cited.has(folded)) return false;
+        if (capitalised(word) && !cited.has(folded) && !(sentenceStart && first && SENTENCE_OPENERS.has(folded))) return false;
+        first = false;
       }
-      first = false;
     }
     sentenceStart = /[.!?:;]$/u.test(raw);
   }
@@ -99,17 +106,24 @@ function trimMarks(token: string): string {
 // A date written with slashes ("5/3", "05/03/2026") is a date, not a path.
 const SLASH_DATE = /^\d{1,2}\/\d{1,2}(?:\/\d{2,4})?$/u;
 
+// The dots a browser reads as a dot: NFKC maps the full-width one (U+FF0E) and, mostly, the others; the ideographic full stop (U+3002, also what U+FF61 becomes), the one dot leader (U+2024) and the small full stop
+// (U+FE52) are named so that none depends on that.
+const plainDots = (text: string): string => text.normalize('NFKC').replace(/[\u3002\u2024\uFE52\uFF61]/gu, '.');
+
 /**
  * Whether a line writes a link the cited text does not hold. The checks of the catch-up find a link written with a scheme, "www." or an "@", and a fixed list of top-level domains; the chat apps this text goes to
  * (Zalo, Messenger) also turn a bare domain into a link ("goo.gl/abc", "forms.gle/x", "abc.app", a markdown "[xem](abc.app/x)"). So a word that looks like a domain, or holds a slash (a date aside), or a markdown
- * link, is refused unless the cited text holds the very same word (compared without case).
+ * link, is refused unless the cited text holds the very same word, letter for letter. Both texts are put in NFKC first and the dots a browser reads as a dot are made plain ("goo．gl", "goo。gl", "abc․app"), and the
+ * words of the cited text lose the marks around them as the line's words do.
  */
 export function inventsLink(text: string, citedText: string): boolean {
-  const held = new Set(citedText.split(/\s+/u).map((w) => w.toLowerCase()));
-  if (text.includes('](') && !citedText.includes('](')) return true;
-  for (const raw of text.split(/\s+/u)) {
-    const word = trimMarks(raw.toLowerCase());
-    if (word === '' || held.has(word) || held.has(raw.toLowerCase())) continue;
+  const line = plainDots(text);
+  const cited = plainDots(citedText);
+  const held = new Set(cited.split(/\s+/u).map((w) => trimMarks(w)));
+  if (line.includes('](') && !cited.includes('](')) return true;
+  for (const raw of line.split(/\s+/u)) {
+    const word = trimMarks(raw);
+    if (word === '' || held.has(word)) continue;
     if (SLASH_DATE.test(word)) continue;
     if (word.includes('/') || looksLikeDomain(word)) return true;
   }

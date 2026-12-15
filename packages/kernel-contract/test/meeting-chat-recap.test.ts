@@ -44,6 +44,15 @@ describe('chatRecapLines (#8896)', () => {
     expect(out.total).toBe(3);
   });
 
+  it('leaves out a line that holds a phone number written with a carriage return or a thin space, and keeps the rest', () => {
+    const out = chatRecapLines(
+      { decisions: ['Gọi 090\r123\u20094567 để chốt.', 'Giữ lịch giao hàng ngày 15.'], items: [item('Gửi báo giá', 'An', 'thứ Sáu'), item('Liên hệ 090 123 4567 ngay', 'Lan')] },
+      false,
+    );
+    expect(out.lines).toEqual(['• Giữ lịch giao hàng ngày 15.', '• Gửi báo giá (An, thứ Sáu)']);
+    expect(out.total).toBe(2);
+  });
+
   it('gives an empty recap for no rows, and every line it builds fits the answer and status shapes', () => {
     expect(chatRecapLines({ decisions: [], items: [] }, false)).toEqual({ lines: [], total: 0 });
     const built = chatRecapLines({ decisions: ['y'.repeat(400)], items: [item('z'.repeat(400), 'An', 'thứ Sáu')] }, false);

@@ -70,6 +70,16 @@ describe('namesGrounded (#8896)', () => {
     expect(namesGrounded('Đã chốt: Hùng gửi báo giá.', cited)).toBe(false);
   });
 
+  it('looks at a name glued on with no separator, and at one written with a look-alike letter', () => {
+    expect(namesGrounded('Gửi báo giá, chịHùng phụ trách.', cited)).toBe(false);
+    expect(namesGrounded('Gửi báo giá, anhHùng phụ trách.', cited)).toBe(false);
+    expect(namesGrounded('Gửi báo giá, ʜùng phụ trách.', cited)).toBe(false);
+    expect(namesGrounded('Gửi báo giá, Ⓗùng phụ trách.', cited)).toBe(false);
+    expect(namesGrounded('Gửi báo giá, chịAn phụ trách.', cited)).toBe(true);
+    // A look-alike word the cited text holds as written is not refused.
+    expect(namesGrounded('Gửi báo giá, ʜùng phụ trách.', 'Gửi báo giá ʜùng thứ Sáu')).toBe(true);
+  });
+
   it('looks at a name glued to another word by a slash or a dash', () => {
     expect(namesGrounded('Gửi báo giá, chị/Hùng phụ trách.', cited)).toBe(false);
     expect(namesGrounded('Gửi báo giá, anh-Hùng phụ trách.', cited)).toBe(false);
@@ -105,6 +115,18 @@ describe('inventsLink (#8896)', () => {
     ]) {
       expect(inventsLink(text, cited), text).toBe(true);
     }
+  });
+
+  it('refuses a link written with a full-width, ideographic or look-alike dot or slash', () => {
+    for (const text of ['Xem goo．gl', 'Xem goo。gl', 'Xem goo｡gl', 'Xem abc．app／x', 'Xem abc․app', 'Xem abc﹒app']) {
+      expect(inventsLink(text, cited), text).toBe(true);
+    }
+  });
+
+  it('compares a word of the cited text letter for letter, and trims the marks around it as the line\'s words are', () => {
+    expect(inventsLink('Xem GOO.GL/ABC', 'Xem goo.gl/abc')).toBe(true);
+    expect(inventsLink('Xem goo.gl/abc', 'Xem goo.gl/abc')).toBe(false);
+    expect(inventsLink('Họp ở TP.HCM,', 'Họp ở TP.HCM.')).toBe(false);
   });
 
   it('lets a line through that holds no link, a date written with slashes, and a word the cited text holds', () => {
