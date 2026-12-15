@@ -74,7 +74,7 @@ export interface HashAnchorProvider {
   verifyAnchor(digest: string, proof: {
     readonly merkleRoot: string;
     readonly steps: readonly MerkleProofStep[];
-    readonly txId: string;
+    readonly txId: string | null;
     readonly blockRef: string | null;
   }): Promise<HashAnchorVerifyResult>;
 }
