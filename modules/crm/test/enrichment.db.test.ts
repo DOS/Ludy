@@ -17,9 +17,17 @@ import { createOrg, kernelCommands, kernelManifest, kernelQueries, upsertIdentit
 import type {
   CrmEnrichmentApplyOutput,
   CrmEnrichmentCoverageOutput,
+  CrmHygieneBatchOutput,
+  CrmPartyHygieneOutput,
 } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
-import { crmCommands, crmManifest, crmQueries, type EnrichmentPreviewQueryResult } from '../src/index.ts';
+import {
+  crmCommands,
+  crmManifest,
+  crmQueries,
+  type EnrichmentPreviewQueryResult,
+  type HygieneSummaryPrepared,
+} from '../src/index.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
@@ -469,5 +477,192 @@ suite('crm.enrichment (#8943)', () => {
     expect(payloadStr).not.toContain('confirmed-new@saomai.test');
     expect(payloadStr).not.toContain('hello@saomai.test');
     expect(payloadStr).toContain('appliedCount');
+  });
+
+  it('monitors E1 B2B MST status & address drift and E2 bounced/suppressed emails with org isolation and erased exclusion (#9083)', async () => {
+    const orgA = await org();
+    const orgB = await org();
+
+    await execute(orgA, 'crm.pipeline.setup', {});
+    const stages = await rt.query<Array<{ id: string; kind: string }>>('crm.stage.list', {}, { actor: asUser(orgA.owner), orgId: orgA.orgId });
+    const openStage = stages.find((s) => s.kind === 'open')!;
+
+    // Org A B2B company with existing address and enterprise MST that becomes suspended + drifted.
+    const coSuspended = await execute<{ partyId: string; version: number }>(orgA, 'kernel.party.create', {
+      kind: 'organization',
+      name: 'Cong ty Binh Minh',
+      taxCode: '0309998881',
+      address: '10 Cu Chinh Lan, Q.Tan Binh, TP.HCM',
+      email: 'billing@binhminh.test',
+    });
+    await execute(orgA, 'crm.deal.create', {
+      partyId: coSuspended.partyId,
+      title: 'Goi cung cap nam 2027',
+      amount: '95000000',
+      stageId: openStage.id,
+      expectedClose: null,
+    });
+    await adminPool.query(
+      "INSERT INTO ludy_kernel.tax_lookup_cache (org_id, tax_code, found, name, address, status_text, source, fetched_at, expires_at, updated_at) VALUES ($1, '0309998881', true, 'Cong ty Binh Minh', '88 Nguyen Hue, Q.1, TP.HCM', 'Tạm ngừng kinh doanh có thời hạn', 'casso', now(), now() + interval '1 day', now())",
+      [orgA.orgId],
+    );
+
+    // Org A active B2B company whose address drifted cleanly.
+    const coDrift = await execute<{ partyId: string; version: number }>(orgA, 'kernel.party.create', {
+      kind: 'organization',
+      name: 'Cong ty Nam Viet',
+      taxCode: '0309998882',
+      address: '20 Hai Ba Trung, Ha Noi',
+    });
+    await adminPool.query(
+      "INSERT INTO ludy_kernel.tax_lookup_cache (org_id, tax_code, found, name, address, status_text, source, fetched_at, expires_at, updated_at) VALUES ($1, '0309998882', true, 'Cong ty Nam Viet', '55 Trang Tien, Hoan Kiem, Ha Noi', 'Đang hoạt động', 'casso', now() - interval '1 hour', now() + interval '1 day', now())",
+      [orgA.orgId],
+    );
+
+    // Household business (HKD) in Org A cache (if malformed) and 12-digit personal ID: never surfaced.
+    const coHkd = await execute<{ partyId: string; version: number }>(orgA, 'kernel.party.create', {
+      kind: 'organization',
+      name: 'Ho Kinh Doanh Hoa Lan',
+      taxCode: '0309998883',
+      address: '5 Cho Ben Thanh, Q.1',
+    });
+    await adminPool.query(
+      "INSERT INTO ludy_kernel.tax_lookup_cache (org_id, tax_code, found, name, address, status_text, source, fetched_at, expires_at, updated_at) VALUES ($1, '0309998883', true, 'Ho kinh doanh Hoa Lan', '99 Cho Lon', 'Ngừng hoạt động', 'casso', now(), now() + interval '1 day', now())",
+      [orgA.orgId],
+    );
+
+    // Person linked to coSuspended whose email hard-bounced in Org A.
+    const personBounced = await execute<{ partyId: string; version: number }>(orgA, 'kernel.party.create', {
+      kind: 'person',
+      name: 'Pham Minh Tuan',
+      email: 'tuan-bounce@binhminh.test',
+    });
+    await adminPool.query('UPDATE ludy_kernel.party SET company_id = $2 WHERE org_id = $1 AND id = $3', [orgA.orgId, coSuspended.partyId, personBounced.partyId]);
+    await adminPool.query(
+      "INSERT INTO ludy_kernel.mail_suppression (org_id, to_hash, scope, reason) VALUES ($1, ludy_kernel.mail_address_hash('tuan-bounce@binhminh.test'), 'all', 'hard_bounce')",
+      [orgA.orgId],
+    );
+
+    // Erased party in Org A with matching suppressed email: must NEVER appear.
+    const erasedParty = await execute<{ partyId: string; version: number }>(orgA, 'kernel.party.create', {
+      kind: 'person',
+      name: 'Nguoi Da Xoa',
+      email: 'erased-bounced@binhminh.test',
+    });
+    await adminPool.query(
+      "INSERT INTO ludy_kernel.mail_suppression (org_id, to_hash, scope, reason) VALUES ($1, ludy_kernel.mail_address_hash('erased-bounced@binhminh.test'), 'all', 'hard_bounce')",
+      [orgA.orgId],
+    );
+    await adminPool.query(
+      "UPDATE ludy_kernel.party SET erased_at = now(), name = 'Đã xóa theo yêu cầu' WHERE org_id = $1 AND id = $2",
+      [orgA.orgId, erasedParty.partyId],
+    );
+
+    // Check Org A hygiene summary (tax_lookup = off by default).
+    const hygieneA = await rt.query<HygieneSummaryPrepared>(
+      'crm.enrichment.hygiene_candidates',
+      { includeTaxLookup: true, limit: 25 },
+      { actor: asUser(orgA.member), orgId: orgA.orgId },
+    );
+    expect(hygieneA.taxLookupEnabled).toBe(false);
+    expect(hygieneA.uncachedTaxLookupParties).toHaveLength(0);
+    expect(hygieneA.bouncedEmails.map((b) => b.partyId)).toEqual([personBounced.partyId]);
+    expect(hygieneA.bouncedEmails[0]).toMatchObject({
+      email: 'tuan-bounce@binhminh.test',
+      suppressionScope: 'all',
+      suppressionReason: 'hard_bounce',
+    });
+    expect(hygieneA.mstRisks.map((m) => m.partyId)).toEqual([coSuspended.partyId, coDrift.partyId]);
+    expect(hygieneA.mstRisks[0]).toMatchObject({
+      partyId: coSuspended.partyId,
+      mstStatus: 'suspended',
+      addressDrifted: true,
+      hasOpenDeal: true,
+    });
+    expect(hygieneA.mstRisks[1]).toMatchObject({
+      partyId: coDrift.partyId,
+      mstStatus: 'active',
+      addressDrifted: true,
+    });
+    expect(hygieneA.mstRisks.some((m) => m.partyId === coHkd.partyId)).toBe(false);
+
+    // Org B sees zero alerts from Org A.
+    const hygieneB = await rt.query<HygieneSummaryPrepared>(
+      'crm.enrichment.hygiene_candidates',
+      { includeTaxLookup: false, limit: 25 },
+      { actor: asUser(orgB.owner), orgId: orgB.orgId },
+    );
+    expect(hygieneB.bouncedEmails).toHaveLength(0);
+    expect(hygieneB.mstRisks).toHaveLength(0);
+
+    // Per-party and batched hygiene checks: personBounced inherits employer company's mstRisk!
+    const singlePerson = await rt.query<CrmPartyHygieneOutput>(
+      'crm.contact.hygiene',
+      { partyId: personBounced.partyId },
+      { actor: asUser(orgA.viewer), orgId: orgA.orgId },
+    );
+    expect(singlePerson.emailRisk?.suppressionReason).toBe('hard_bounce');
+    expect(singlePerson.mstRisk?.partyId).toBe(coSuspended.partyId);
+
+    // Alternate unsuppressed email override clears suppression warning for Quote Send preflight.
+    const overrideClean = await rt.query<CrmPartyHygieneOutput>(
+      'crm.contact.hygiene',
+      { partyId: personBounced.partyId, email: 'fresh-alias@binhminh.test' },
+      { actor: asUser(orgA.member), orgId: orgA.orgId },
+    );
+    expect(overrideClean.emailRisk).toBeNull();
+    expect(overrideClean.checkedEmail).toBe('fresh-alias@binhminh.test');
+
+    const batch = await rt.query<CrmHygieneBatchOutput>(
+      'crm.contact.hygiene_batch',
+      { partyIds: [coSuspended.partyId, personBounced.partyId, erasedParty.partyId] },
+      { actor: asUser(orgA.member), orgId: orgA.orgId },
+    );
+    const erasedEntry = batch.items.find((i) => i.partyId === erasedParty.partyId)!;
+    expect(erasedEntry.emailRisk).toBeNull();
+    expect(erasedEntry.mstRisk).toBeNull();
+
+    // Address drift appears in crm.enrichment.preview_candidates and applies cleanly through Runtime.execute().
+    const prevDrift = await preview(orgA, { kind: 'organization' });
+    const driftCand = prevDrift.items.find((i) => i.partyId === coDrift.partyId && i.field === 'address');
+    expect(driftCand).toMatchObject({
+      source: 'vietnam_mst_lookup',
+      currentValue: '20 Hai Ba Trung, Ha Noi',
+      proposedValue: '55 Trang Tien, Hoan Kiem, Ha Noi',
+    });
+    await execute(orgA, 'crm.enrichment.apply', {
+      items: [
+        {
+          partyId: coDrift.partyId,
+          expectedVersion: coDrift.version,
+          field: 'address',
+          value: '55 Trang Tien, Hoan Kiem, Ha Noi',
+          source: 'vietnam_mst_lookup',
+        },
+      ],
+    });
+    const afterDriftApply = await rt.query<HygieneSummaryPrepared>(
+      'crm.enrichment.hygiene_candidates',
+      { includeTaxLookup: false, limit: 25 },
+      { actor: asUser(orgA.member), orgId: orgA.orgId },
+    );
+    expect(afterDriftApply.mstRisks.some((m) => m.partyId === coDrift.partyId)).toBe(false);
+
+    // Updating person's email via Runtime.execute('kernel.party.update') clears the bounce risk even though historical contact_point remains.
+    await execute(orgA, 'kernel.party.update', {
+      partyId: personBounced.partyId,
+      version: personBounced.version,
+      name: 'Pham Minh Tuan',
+      taxCode: null,
+      address: null,
+      email: 'tuan-updated@binhminh.test',
+      phone: null,
+    });
+    const afterEmailFix = await rt.query<CrmPartyHygieneOutput>(
+      'crm.contact.hygiene',
+      { partyId: personBounced.partyId },
+      { actor: asUser(orgA.member), orgId: orgA.orgId },
+    );
+    expect(afterEmailFix.emailRisk).toBeNull();
   });
 });

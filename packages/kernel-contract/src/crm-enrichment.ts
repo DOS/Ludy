@@ -213,3 +213,171 @@ export const zCrmEnrichmentDyHintOutput = z.strictObject({
   tainted: z.literal(true),
 });
 export type CrmEnrichmentDyHintOutput = z.infer<typeof zCrmEnrichmentDyHintOutput>;
+
+// -------------------------------------------------------------------------------------------------------------
+// Slices E1 & E2 (#9083): Company MST Operating-Status Monitor & Bounced/Suppressed Email Risk Shield.
+// -------------------------------------------------------------------------------------------------------------
+
+export const MST_OPERATING_STATUSES = ['active', 'suspended', 'abandoned', 'inactive', 'unknown'] as const;
+export type MstOperatingStatus = (typeof MST_OPERATING_STATUSES)[number];
+
+export const HYGIENE_EMAIL_SUPPRESSION_REASONS = [
+  'hard_bounce',
+  'complaint',
+  'unsubscribe_all',
+  'manual',
+  'provider',
+  'erasure',
+] as const;
+export type HygieneEmailSuppressionReason = (typeof HYGIENE_EMAIL_SUPPRESSION_REASONS)[number];
+
+export const MX_HEALTH_STATUSES = ['unchecked', 'valid', 'no_mx', 'invalid_domain', 'unavailable'] as const;
+export type MxHealthStatus = (typeof MX_HEALTH_STATUSES)[number];
+
+const ABANDONED_MST_STATUS_RE = /\b(?:bo tron|bo dia chi|(?:khong|ngung) hoat dong tai dia chi|abandoned)\b/;
+const SUSPENDED_MST_STATUS_RE = /\b(?:tam ngung|suspended|paused)\b/;
+const INACTIVE_MST_STATUS_RE =
+  /\b(?:ngung hoat dong|nghi kinh doanh|giai the|cham dut|dong ma so thue|dong mst|khoa mst|khong hoat dong|thu hoi|inactive|closed|dissolved|ceased|revoked)\b/;
+const ACTIVE_MST_STATUS_RE = /\b(?:dang hoat dong|hoat dong|active|operating)\b/;
+
+function foldHygieneAsciiLower(text: string): string {
+  return text
+    .normalize('NFD')
+    .replace(/\p{Diacritic}/gu, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/** Classifies a tax registry operating-status string into canonical E1 risk categories. */
+export function classifyMstOperatingStatus(statusText: string | null | undefined): MstOperatingStatus {
+  if (!statusText) return 'unknown';
+  const folded = foldHygieneAsciiLower(statusText);
+  if (!folded) return 'unknown';
+  if (ABANDONED_MST_STATUS_RE.test(folded)) return 'abandoned';
+  if (SUSPENDED_MST_STATUS_RE.test(folded)) return 'suspended';
+  if (INACTIVE_MST_STATUS_RE.test(folded)) return 'inactive';
+  if (ACTIVE_MST_STATUS_RE.test(folded)) return 'active';
+  return 'unknown';
+}
+
+/** Returns true when a company's MST operating status signals compliance/billing risk. */
+export function isMstRiskStatus(status: MstOperatingStatus): boolean {
+  return status === 'abandoned' || status === 'suspended' || status === 'inactive';
+}
+
+/** Normalizes street addresses for case-, accent-, and punctuation-insensitive drift comparison. */
+export function normalizeAddressForComparison(raw: string | null | undefined): string {
+  if (!raw) return '';
+  return raw
+    .normalize('NFD')
+    .replace(/\p{Diacritic}/gu, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase()
+    .replace(/[.,;:/\\()-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/** Returns true when both stored and tax-registered addresses are non-empty and materially differ. */
+export function hasMstAddressDrift(
+  storedAddress: string | null | undefined,
+  registeredAddress: string | null | undefined,
+): boolean {
+  const stored = normalizeAddressForComparison(storedAddress);
+  const registered = normalizeAddressForComparison(registeredAddress);
+  return stored !== '' && registered !== '' && stored !== registered;
+}
+
+export const zEmailRiskWarning = z.strictObject({
+  partyId: zId,
+  partyKind: zPartyKind,
+  partyName: z.string().max(300),
+  partyVersion: z.number().int().min(1),
+  email: z.string().max(254),
+  suppressed: z.boolean(),
+  suppressionScope: z.enum(['all', 'marketing']).nullable(),
+  suppressionReason: z.enum(HYGIENE_EMAIL_SUPPRESSION_REASONS).nullable(),
+  suppressedAt: z.iso.datetime({ offset: true }).nullable(),
+  mxStatus: z.enum(MX_HEALTH_STATUSES),
+  hasOpenDeal: z.boolean(),
+  hasSentQuote: z.boolean(),
+  latestDealId: zId.nullable(),
+});
+export type EmailRiskWarning = z.infer<typeof zEmailRiskWarning>;
+
+export const zMstRiskWarning = z.strictObject({
+  partyId: zId,
+  partyKind: z.literal('organization'),
+  partyName: z.string().max(300),
+  partyVersion: z.number().int().min(1),
+  taxCode: z.string().max(40),
+  cacheId: zId,
+  mstStatus: z.enum(MST_OPERATING_STATUSES),
+  statusText: z.string().max(200).nullable(),
+  storedAddress: z.string().max(500).nullable(),
+  registeredAddress: z.string().max(500).nullable(),
+  addressDrifted: z.boolean(),
+  fetchedAt: z.iso.datetime({ offset: true }),
+  hasOpenDeal: z.boolean(),
+  hasSentQuote: z.boolean(),
+  latestDealId: zId.nullable(),
+});
+export type MstRiskWarning = z.infer<typeof zMstRiskWarning>;
+
+export const zCrmHygieneSummaryInput = z.strictObject({
+  includeTaxLookup: z.boolean().default(false),
+  limit: z.number().int().min(1).max(ENRICHMENT_PREVIEW_MAX_PARTIES).default(25),
+});
+export type CrmHygieneSummaryInput = z.infer<typeof zCrmHygieneSummaryInput>;
+
+export const zCrmHygieneSummaryOutput = z.strictObject({
+  bouncedEmails: z.array(zEmailRiskWarning),
+  mstRisks: z.array(zMstRiskWarning),
+  summary: z.strictObject({
+    bouncedCount: z.number().int().min(0),
+    mstRiskCount: z.number().int().min(0),
+    mstAddressDriftCount: z.number().int().min(0),
+    impactedOpenDeals: z.number().int().min(0),
+  }),
+  taxLookupEnabled: z.boolean(),
+  taxLookupApplied: z.boolean(),
+  taxLookupStopReason: z.enum(['rate_limit', 'unavailable', 'disabled']).nullable().optional(),
+});
+export type CrmHygieneSummaryOutput = z.infer<typeof zCrmHygieneSummaryOutput>;
+
+export const zCrmPartyHygieneInput = z.strictObject({
+  partyId: zId,
+  email: z.string().trim().max(254).optional(),
+  checkMx: z.boolean().default(false),
+});
+export type CrmPartyHygieneInput = z.infer<typeof zCrmPartyHygieneInput>;
+
+export const zCrmPartyHygieneOutput = z.strictObject({
+  partyId: zId,
+  partyVersion: z.number().int().min(1).nullable(),
+  emailRisk: zEmailRiskWarning.nullable(),
+  mstRisk: zMstRiskWarning.nullable(),
+  checkedEmail: z.string().max(254).nullable(),
+  mxStatus: z.enum(MX_HEALTH_STATUSES),
+  taxLookupEnabled: z.boolean(),
+});
+export type CrmPartyHygieneOutput = z.infer<typeof zCrmPartyHygieneOutput>;
+
+export const zCrmHygieneBatchInput = z.strictObject({
+  partyIds: z.array(zId).max(100),
+});
+export type CrmHygieneBatchInput = z.infer<typeof zCrmHygieneBatchInput>;
+
+export const zCrmHygieneBatchItem = z.strictObject({
+  partyId: zId,
+  emailRisk: zEmailRiskWarning.nullable(),
+  mstRisk: zMstRiskWarning.nullable(),
+});
+export type CrmHygieneBatchItem = z.infer<typeof zCrmHygieneBatchItem>;
+
+export const zCrmHygieneBatchOutput = z.strictObject({
+  items: z.array(zCrmHygieneBatchItem),
+});
+export type CrmHygieneBatchOutput = z.infer<typeof zCrmHygieneBatchOutput>;

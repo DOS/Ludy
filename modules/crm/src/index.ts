@@ -141,7 +141,24 @@ export {
   type EnrichmentPreviewQueryResult,
   type UncachedTaxLookupParty,
 } from './enrichment.ts';
+export {
+  checkEmailSuppressionDirect,
+  contactHygiene,
+  contactHygieneBatch,
+  contactHygieneDb,
+  enrichmentHygiene,
+  enrichmentHygieneCandidates,
+  hygieneQueries,
+  loadEmailSuppressionHits,
+  loadMstStatusRisks,
+  type EmailSuppressionHit,
+  type HygieneSummaryPrepared,
+  type MstRiskHit,
+  type PartyHygieneDbResult,
+  type UncachedMstMonitorParty,
+} from './hygiene.ts';
+import { hygieneQueries } from './hygiene.ts';
 
 export const crmCommands = [...crmEngageProposalCommands, ...eventTypeCommands, ...bookingCommands, ...bookingZnsCommands, ...orderZnsCommands, ...shippingCommands, ...bookingFeedCommands, ...dealCommands, ...dealMeetingUpdateCommands, ...stageCommands, ...importCommands, ...nextStepCommands, ...attentionCommands, ...quoteCommands, ...quotePdfCommands, ...salesOrderCommands, ...mcpCrmWriteCommands, ...meetingFactsCommands, ...profileSuggestCommands, ...bookingPrepCommands, ...dueBackCommands, ...enrichmentCommands];
-export const crmQueries = [...eventTypeQueries, ...bookingQueries, ...bookingZnsQueries, ...orderZnsQueries, ...shippingQueries, ...crmAgentQueries, ...bookingFeedQueries, ...dealQueries, ...boardQueries, ...contactQueries, ...companySuggestQueries, ...profileSuggestQueries, ...importQueries, ...nextStepQueries, ...attentionQueries, ...quoteQueries, quoteSuggestSource, ...followupQueries, ...meetingBriefQueries, ...meetingFactsQueries, quoteReport, ...quotePdfQueries, ...salesOrderQueries, ...segmentBehaviourQueries, crmToday, crmWonDealsSignals, crmOpenDealsSignals, ...mcpCrmQueries, ...crmWakeQueries, ...quietCustomerQueries, ...dueBackQueries, ...reviewAskQueries, ...bookingPrepQueries, ...salesWeekQueries, ...enrichmentQueries];
+export const crmQueries = [...eventTypeQueries, ...bookingQueries, ...bookingZnsQueries, ...orderZnsQueries, ...shippingQueries, ...crmAgentQueries, ...bookingFeedQueries, ...dealQueries, ...boardQueries, ...contactQueries, ...companySuggestQueries, ...profileSuggestQueries, ...importQueries, ...nextStepQueries, ...attentionQueries, ...quoteQueries, quoteSuggestSource, ...followupQueries, ...meetingBriefQueries, ...meetingFactsQueries, quoteReport, ...quotePdfQueries, ...salesOrderQueries, ...segmentBehaviourQueries, crmToday, crmWonDealsSignals, crmOpenDealsSignals, ...mcpCrmQueries, ...crmWakeQueries, ...quietCustomerQueries, ...dueBackQueries, ...reviewAskQueries, ...bookingPrepQueries, ...salesWeekQueries, ...enrichmentQueries, ...hygieneQueries];
 export { crmManifest } from './manifest.ts';

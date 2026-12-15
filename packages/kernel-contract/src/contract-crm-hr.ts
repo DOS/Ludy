@@ -29,6 +29,12 @@ import {
   zCrmEnrichmentPreviewOutput,
   zCrmEnrichmentWebsiteProbeInput,
   zCrmEnrichmentWebsiteProbeOutput,
+  zCrmHygieneBatchInput,
+  zCrmHygieneBatchOutput,
+  zCrmHygieneSummaryInput,
+  zCrmHygieneSummaryOutput,
+  zCrmPartyHygieneInput,
+  zCrmPartyHygieneOutput,
 } from './crm-enrichment.ts';
 import {
   zHrCandidateEmailDeliveryView,
@@ -1116,11 +1122,15 @@ export const crmContract = {
     // SG1 contact "Can chu y" list and per-member "Da xem" marks (#4993).
     attention: oc.input(zPartyAttentionQuery).output(zPartyAttentionList),
     markAttentionSeen: oc.input(zPartyAttentionMarkSeen).output(zPartyAttentionSeen),
+    // E1/E2 data hygiene and delivery-risk check for one contact or a bounded batch (#9083).
+    hygiene: oc.input(zCrmPartyHygieneInput).output(zCrmPartyHygieneOutput),
+    hygieneBatch: oc.input(zCrmHygieneBatchInput).output(zCrmHygieneBatchOutput),
   },
   // CRM Data Enrichment Coverage & PDPL-compliant enricher (#8943): 100% single-tenant first-party + public B2B lookups.
   enrichment: {
     coverage: oc.input(z.strictObject({})).output(zCrmEnrichmentCoverageOutput),
     preview: oc.input(zCrmEnrichmentPreviewInput).output(zCrmEnrichmentPreviewOutput),
+    hygiene: oc.input(zCrmHygieneSummaryInput).output(zCrmHygieneSummaryOutput),
     websiteProbe: oc.input(zCrmEnrichmentWebsiteProbeInput).output(zCrmEnrichmentWebsiteProbeOutput),
     apply: oc.input(zCrmEnrichmentApplyRpcInput).output(zCrmEnrichmentApplyOutput),
     dyHint: oc.input(z.strictObject({})).output(zCrmEnrichmentDyHintOutput),
