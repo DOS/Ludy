@@ -898,9 +898,13 @@ export function scrubContactDetails(raw: string, maxCodePoints: number): string 
   // (#9108) Parenthesised, circled and dingbat digits and CJK numerals are read as digits as well, before plainLine's NFKC.
   const foldedRaw = foldNumerals(raw);
   const folded = asciiDigits(foldedRaw === raw ? plain : plainLine(foldedRaw, foldedRaw.length));
-  if (folded !== plain) {
-    const before = strip(plain);
-    if (before === '' || holds(before)) return '';
+  // The texts dev stripped and judged (the text as it is, and with only the digits of other scripts read as ASCII, the numerals of #9108 left as written): each gets every check the folded text gets below, so reading the
+  // numerals as digits never takes a fail-closed check away (PO security review of #9115).
+  const devViews = [...new Set([plain, asciiDigits(plain)])].filter((view) => view !== folded);
+  for (const view of devViews) {
+    const own = strip(view);
+    if (own === '' || holds(own)) return '';
+    for (const variant of [strip(view, true), strip(view, false, true, true)]) if (variant !== own && holds(variant)) return '';
   }
   // (#9117) The text stripped the way it was before the marks were taken off (a mark kept where it stands), as written and with the digits read as ASCII: a mark that made the old strip join a chain and fail closed is
   // not simply dropped now. Fails closed when either still holds. Without a mark in the text it is the same strip as below.
@@ -909,12 +913,6 @@ export function scrubContactDetails(raw: string, maxCodePoints: number): string 
       const old = strip(view, false, false);
       if (old === '' || holds(old)) return '';
     }
-  }
-  // (#9108) The digits of other scripts read as ASCII but the numerals left as written: the view the scrub judged before the numerals were read.
-  const asciiOnly = asciiDigits(plain);
-  if (asciiOnly !== folded && asciiOnly !== plain) {
-    const before = strip(asciiOnly);
-    if (before === '' || holds(before)) return '';
   }
   const collapsed = strip(folded);
   if (collapsed === '') return '';

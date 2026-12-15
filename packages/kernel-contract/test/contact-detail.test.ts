@@ -1221,3 +1221,11 @@ describe('holdsContactDetail: a combining mark inside a number or after its sepa
     expect(Date.now() - started).toBeLessThan(5000);
   });
 });
+
+describe('scrubContactDetails: numerals read as digits keep every fail-closed check of the other-script digit text (#9108, PO security review of #9115)', () => {
+  it('returns nothing for a number that a Tel word and numerals or digits of other scripts hid', () => {
+    for (const text of ['Tel: 0\u066924\u00b281\u2478', 'Tel: \u24ff\u30073-1\u3251  \u247d4\u2476 \u066000 nh\u00e9', 'tel:viber \u247b436\u2473\u2468\u00bd4 0312345678', 'Tel: \u247812345678', 'tel:viber \u247812/345/678', 'https://zalo.me \u247812/345/678']) {
+      expect(scrubContactDetails(text, 100), text).toBe('');
+    }
+  });
+});
