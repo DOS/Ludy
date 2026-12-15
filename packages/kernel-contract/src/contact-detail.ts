@@ -222,6 +222,8 @@ function spelledWord(lower: string, test: (word: string) => boolean): boolean {
 }
 // Phone words that make a token a phone word when it merely starts with them (Zaloem, SĐTanh, Facebookanh); the 3 letter and everyday ones are left out.
 const GLUED_PREFIXES: readonly string[] = ['zalo', 'sdt', 'sđt', 'hotline', 'phone', 'viber', 'whatsapp', 'telegram', 'skype', 'wechat', 'kakao', 'mobile', 'telephone', 'telefon', 'lienhe', 'dienthoai', 'facebook', 'messenger'];
+// The long sign words that stay one word when a tone or a horn is put on a letter (Zàlo, Zalơ): GLUED_PREFIXES without the ones that are Vietnamese words with the marks off.
+const TONED_SIGN_WORDS: readonly string[] = ['zalo', 'hotline', 'phone', 'viber', 'whatsapp', 'telegram', 'skype', 'wechat', 'kakao', 'mobile', 'telephone', 'telefon', 'facebook', 'messenger'];
 const SIGN_EXTRA: ReadonlySet<string> = new Set(['nhắn', 'facebook', 'messenger', 'tg', 'ib', 'inbox']);
 function lowerHasSign(lower: string): boolean {
   const tokens = lower.match(/\p{L}+/gu) ?? [];
@@ -238,7 +240,19 @@ function lowerHasSign(lower: string): boolean {
   for (const token of lower.match(/[\p{L}\p{N}]{3,12}/gu) ?? []) {
     if (!/[0-9i]/.test(token)) continue;
     const digitsAsLetters = token.replace(/0/g, 'o').replace(/1/g, 'l').replace(/3/g, 'e').replace(/4/g, 'a').replace(/5/g, 's');
-    for (const variant of [digitsAsLetters, token.replace(/i/g, 'l'), digitsAsLetters.replace(/i/g, 'l')]) if ((isPhoneWord(variant) && !SIGN_EXCLUDED.has(variant)) || SIGN_EXTRA.has(variant)) return true;
+    for (const variant of [digitsAsLetters, token.replace(/i/g, 'l'), digitsAsLetters.replace(/i/g, 'l')]) {
+      if ((isPhoneWord(variant) && !SIGN_EXCLUDED.has(variant)) || SIGN_EXTRA.has(variant)) return true;
+      // (#9108) The same swap inside a longer token (xZaIo, ZaIoanh, 4ZaIo): a long phone word that the swap made, not one the token already holds (iPhone keeps its phone).
+      for (const word of GLUED_PREFIXES) {
+        const at = variant.indexOf(word);
+        if (at >= 0 && token.slice(at, at + word.length) !== word) return true;
+      }
+    }
+  }
+  // (#9108) A tone or a horn on a long sign word (Zàlo, Zalô, Zalơ, Hotlìne). Only the words that no Vietnamese word turns into once its marks are off (gói and gỏi are not goi here), and only as the start of a token.
+  for (const token of tokens) {
+    const bare = token.normalize('NFD').replace(/\p{M}/gu, '').replace(/\u0111/gu, 'd');
+    if (bare !== token && TONED_SIGN_WORDS.some((word) => bare.startsWith(word))) return true;
   }
   // A phone word spelled with its letters apart.
   if (spelledWord(lower, (word) => (isPhoneWord(word) && !SIGN_EXCLUDED.has(word)) || SIGN_EXTRA.has(word))) return true;

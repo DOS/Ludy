@@ -1080,3 +1080,17 @@ describe('holdsContactDetail: no loosening in a text that holds a phone sign or 
     expect(Date.now() - started).toBeLessThan(5000);
   });
 });
+
+describe('holdsContactDetail: a sign word glued to look-alikes or with a tone keeps the loosenings off (#9108)', () => {
+  it('reads a swapped letter inside a longer token and a tone or horn on a long sign word as the sign', () => {
+    for (const text of ['xZaIo MST 0312345678', 'ZaIoanh MST 0312345678', '4ZaIo MST 0312345678', 'x4ZaIo MST 0312345678', 'Z\u00e0lo MST 0312345678', 'Zal\u00f4 MST 0312345678', 'Zal\u01a1 nh\u00e9, 987.654.321 \u0111', 'Z\u00e0loAnh MST 0312345678', 'Hotl\u00ecne MST 0312345678', 'Vib\u00ear MST 0312345678']) {
+      expect(holdsContactDetail(text), text).toBe(true);
+    }
+  });
+
+  it('leaves ordinary words alone that the same reading could catch', () => {
+    for (const text of ['H\u00e8 n\u00e0y iPhone MST 0312345678', 'G\u00f3i h\u00e0ng MST 0312345678', 'G\u1ecfi cu\u1ed1n, MST 0312345678', 'Gonzalo MST 0312345678', 'Mobifone MST 0312345678', 'Skyline MST 0312345678', 'Ph\u00f2ng h\u1ecdp, MST 0312345678']) {
+      expect(holdsContactDetail(text), text).toBe(false);
+    }
+  });
+});
