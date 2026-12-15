@@ -34897,6 +34897,13 @@ export const en = {
       overview: {
         get: 'Read cross-app analytics overview',
       },
+      bigquery: {
+        query: 'Run a read-only BigQuery analytics query',
+        usage: 'View daily BigQuery scan usage and caps',
+        budget: {
+          set: 'Update BigQuery per-query and daily scan-byte caps',
+        },
+      },
     },
     email: {
       audience: {

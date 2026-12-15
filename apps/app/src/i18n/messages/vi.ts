@@ -34901,6 +34901,13 @@ export const vi = {
       overview: {
         get: 'Xem tổng quan phân tích liên ứng dụng',
       },
+      bigquery: {
+        query: 'Chạy truy vấn BigQuery chỉ đọc',
+        usage: 'Xem dung lượng quét BigQuery và hạn mức trong ngày',
+        budget: {
+          set: 'Cập nhật hạn mức dung lượng quét BigQuery theo truy vấn và theo ngày',
+        },
+      },
     },
     email: {
       audience: {
