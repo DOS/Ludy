@@ -120,7 +120,7 @@ describe('summarizePipelineInsightsWithDy', () => {
       await summarizePipelineInsightsWithDy(failAi, 'org-1', 'u-1', 90, { readSource: async () => makeSource() }),
     ).toMatchObject({ ai: 'failed' });
 
-    let release: () => void = () => undefined;
+    let release: (() => void) | null = null;
     const busyAi = pipelineInsightsAi(
       {
         summarizePipelineInsights: () =>
@@ -131,11 +131,11 @@ describe('summarizePipelineInsightsWithDy', () => {
       new DraftBudget(),
     );
     const first = summarizePipelineInsightsWithDy(busyAi, 'org-1', 'u-1', 90, { readSource: async () => makeSource() });
-    await vi.waitFor(() => expect(release).toBeDefined());
+    await vi.waitFor(() => expect(release).not.toBeNull());
     expect(
       await summarizePipelineInsightsWithDy(busyAi, 'org-1', 'u-1', 90, { readSource: async () => makeSource() }),
     ).toMatchObject({ ai: 'busy' });
-    release();
+    (release as (() => void) | null)?.();
     await first;
   });
 });

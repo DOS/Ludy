@@ -350,7 +350,7 @@ export const mcpQuotePresets = defineQuery({
       .where('qp.org_id', '=', ctx.orgId);
     if (!includeArchived) q = q.where('qp.active', '=', true);
     if (pattern !== null) {
-      q = q.where(sql<boolean>`(pg_catalog.lower(qp.name) LIKE ${pattern} ESCAPE '\' OR pg_catalog.lower(qp.description) LIKE ${pattern} ESCAPE '\')`);
+      q = q.where(sql<boolean>`(pg_catalog.lower(qp.name) LIKE ${pattern} ESCAPE '\\' OR pg_catalog.lower(qp.description) LIKE ${pattern} ESCAPE '\\')`);
     }
     if (input.cursor) {
       q = q.where(sql<boolean>`(qp.created_at, qp.id) < (${input.cursor.createdAt}::timestamptz, ${input.cursor.id}::uuid)`);

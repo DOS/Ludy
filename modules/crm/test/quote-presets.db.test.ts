@@ -159,9 +159,9 @@ suite('crm.quote_preset & crm.mcp.quote_presets on PostgreSQL (#9084)', () => {
     expect(updated.unitPrice).toBe('3200000');
     expect(updated.vatRate).toBe('10%');
 
-    // Second preset for search & cross-org checks
+    // Second preset for search & cross-org checks (includes % and _ to test LIKE escaping)
     const second = await exec<QuotePreset>(orgA, 'crm.quote_preset.create', {
-      name: 'Triển khai CRM',
+      name: 'Triển khai CRM 100%_std',
       description: 'Cấu hình quy trình bán hàng ban đầu',
       unit: null,
       unitPrice: '5000000',
@@ -170,6 +170,11 @@ suite('crm.quote_preset & crm.mcp.quote_presets on PostgreSQL (#9084)', () => {
 
     const searched = await rt.query<QuotePreset[]>('crm.quote_preset.list', { q: 'triển khai' }, { actor: asUser(orgA.owner), orgId: orgA.orgId });
     expect(searched.map((p) => p.id)).toEqual([second.id]);
+
+    const escapedSearch = await rt.query<QuotePreset[]>('crm.quote_preset.list', { q: '100%_' }, { actor: asUser(orgA.owner), orgId: orgA.orgId });
+    expect(escapedSearch.map((p) => p.id)).toEqual([second.id]);
+    const unmatchedWildcard = await rt.query<QuotePreset[]>('crm.quote_preset.list', { q: 'SME%' }, { actor: asUser(orgA.owner), orgId: orgA.orgId });
+    expect(unmatchedWildcard).toEqual([]);
 
     // Archive hides preset from default active list, shows in includeArchived, and frees active name
     const archived = await exec<QuotePreset>(orgA, 'crm.quote_preset.archive', { presetId: created.id, active: false });

@@ -107,7 +107,7 @@ export const quotePresetList = defineQuery({
       FROM ludy_crm.quote_preset p
       WHERE p.org_id = ${ctx.orgId}::uuid
         AND (${includeArchived}::boolean OR p.active)
-        AND (${pattern}::text IS NULL OR pg_catalog.lower(p.name) LIKE ${pattern} ESCAPE '\' OR pg_catalog.lower(p.description) LIKE ${pattern} ESCAPE '\')
+        AND (${pattern}::text IS NULL OR pg_catalog.lower(p.name) LIKE ${pattern} ESCAPE '\\' OR pg_catalog.lower(p.description) LIKE ${pattern} ESCAPE '\\')
       ORDER BY p.active DESC, pg_catalog.lower(p.name) ASC, p.created_at DESC, p.id ASC
       LIMIT ${LIST_LIMIT}
     `.execute(ctx.trx);

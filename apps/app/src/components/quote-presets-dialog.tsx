@@ -236,7 +236,7 @@ export function QuotePresetsDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl" data-testid="quote-presets-dialog">
+      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl" closeLabel={t('close')} data-testid="quote-presets-dialog">
         <DialogHeader>
           <DialogTitle>{t('dialogTitle')}</DialogTitle>
           <DialogDescription>{t('dialogHint')}</DialogDescription>

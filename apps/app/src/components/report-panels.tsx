@@ -244,7 +244,7 @@ export function SalesPanel({ slug }: { slug: string }) {
   const columns = board.data?.columns ?? [];
   const totals = pipelineTotals(columns);
   const dealCount = totals.open.deals + totals.won.deals + totals.lost.deals;
-  const hasAnyDeals = dealCount > 0 || (analytics.data?.totalDeals ?? 0) > 0;
+  const hasAnyDeals = dealCount > 0 || (analytics.data?.totalDeals ?? 0) > 0 || period !== '90';
 
   return (
     <section aria-label={t('title')}>
