@@ -4,6 +4,7 @@
 // domains from crove.com to ludy.vn and ludy.so on 2026-10-30; ADR-0027).
 export const GITHUB_URL = 'https://github.com/DOS/Ludy';
 export const DOCS_URL = `${GITHUB_URL}#readme`;
+export const MCP_GUIDE_URL = `${GITHUB_URL}/blob/main/docs/runbooks/mcp-connect-claude-chatgpt.md`;
 export const SECURITY_URL = `${GITHUB_URL}/blob/main/SECURITY.md`;
 export const LICENSE_URL = `${GITHUB_URL}/blob/main/LICENSE`;
 export const APP_URL = (process.env.NEXT_PUBLIC_APP_URL || 'https://app.ludy.vn').replace(/\/+$/, '');
@@ -34,17 +35,23 @@ export const RETIRED_PAGES: Readonly<Record<string, string>> = {
 };
 export const appPagePath = (key: AppPageKey) => APP_PAGES[key].path;
 
-// Pages that are not an app: legal text. Same rule as the app pages (one public path for both languages, the English tree
-// at `enRoute` behind the proxy). /privacy is the address the Chrome Web Store listing of the Ludy extension links
-// (ludy.vn and ludy.so both serve this app); it is in the footer and the sitemap but is not an app card.
+// Pages that are not an app: legal and support text. Same rule as the app pages (one public path for both languages, the
+// English tree at `enRoute` behind the proxy). /privacy, /terms and /support are linked from the footer, the sitemap, the
+// Chrome Web Store listing and AI connector directories (ludy.vn and ludy.so both serve this app); they are not app cards.
 export const LEGAL_PAGES = {
   privacy: { path: '/privacy', enRoute: '/en/privacy' },
+  terms: { path: '/terms', enRoute: '/en/terms' },
+  support: { path: '/support', enRoute: '/en/support' },
 } as const;
 export type LegalPageKey = keyof typeof LEGAL_PAGES;
 // The version of the privacy page and the day it took effect (ISO date). The copy of both languages shows them, and
-// privacy-page.test.ts checks that they do. Change them in the same commit as any change to what the page says.
-export const PRIVACY_VERSION = '1.5';
-export const PRIVACY_UPDATED = '2026-12-10';
+// app-pages.test.ts checks that they do. Change them in the same commit as any change to what the page says.
+export const PRIVACY_VERSION = '1.6';
+export const PRIVACY_UPDATED = '2026-12-15';
+// The version of the terms page and the day it took effect (ISO date). Change them in the same commit as any change to
+// what the terms page says.
+export const TERMS_VERSION = '1.0';
+export const TERMS_UPDATED = '2026-12-15';
 // Where a privacy request goes by email (deletion, export, questions): the address the owner gave on 2026-11-13. null hides the
 // contact line, so a deployment of this site with no address shows none. Never invent one.
 export const PRIVACY_CONTACT_EMAIL: string | null = 'hi@ludy.so';

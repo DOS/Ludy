@@ -4,8 +4,16 @@ import { useMutation } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import { OAUTH_MAX_ACCOUNTS_PER_GRANT, type OAUTH_AD_PROVIDERS, type OAUTH_CHANNEL_PROVIDERS } from '@ludy/kernel-contract';
+import {
+  OAUTH_MAX_ACCOUNTS_PER_GRANT,
+  isOAuthMultiAccountProvider,
+  type OAUTH_AD_PROVIDERS,
+  type OAUTH_CHANNEL_PROVIDERS,
+  type OAuthMultiAccountProvider,
+} from '@ludy/kernel-contract';
 import { Card } from '@ludy/ui/components/card';
+import { cn } from '@ludy/ui/lib/utils';
+import { SocialOAuthPicker, type OAuthPickerCandidate } from '../components/social-oauth-picker.tsx';
 import { ErrorText, ScreenTitle, Spinner } from '../components/ui.tsx';
 import { adProviderName, isAdOAuthProvider, isAdWriteOAuthProvider } from '../lib/ads.ts';
 import { client, errorMessage, queryClient, setCurrentOrg } from '../lib/api.ts';
@@ -22,6 +30,7 @@ type Callback =
 
 type FinishResult =
   | { kind: 'channels'; connections: { displayName: string }[]; failed?: { displayName: string; code: string }[]; skipped?: number }
+  | { kind: 'select'; selectionId: string; expiresAt: string; candidates: OAuthPickerCandidate[]; skipped: number }
   | { kind: 'github'; displayName: string; projectId: string };
 
 // Read once per page load: the address bar is cleaned right after, so a reload never replays the code.
@@ -101,7 +110,23 @@ export function OAuthCallbackPage() {
       }
       // The oauth providers are a fixed list in the contract; the server refuses any other.
       const res = await client.channels.oauthFinish({ provider: provider as OAuthProvider, state: c.state, code: c.code });
-      return { kind: 'channels', ...res };
+      if (res.status === 'select') {
+        return { kind: 'select', selectionId: res.selectionId, expiresAt: res.expiresAt, candidates: res.candidates, skipped: res.skipped };
+      }
+      return { kind: 'channels', connections: res.connections, failed: res.failed, skipped: res.skipped };
+    },
+    onSuccess: (result) => {
+      if (result.kind !== 'select') void queryClient.invalidateQueries();
+    },
+  });
+  const selectAccounts = useMutation({
+    mutationFn: async (input: { selectionId: string; externalAccountIds: string[] }) => {
+      if (!isOAuthMultiAccountProvider(provider)) throw new Error('Provider does not support account selection');
+      return client.channels.oauthSelect({
+        provider: provider as OAuthMultiAccountProvider,
+        selectionId: input.selectionId,
+        externalAccountIds: input.externalAccountIds,
+      });
     },
     onSuccess: () => void queryClient.invalidateQueries(),
   });
@@ -151,9 +176,16 @@ export function OAuthCallbackPage() {
   const githubTakenError =
     isGithub && finish.error && (finish.error as { code?: unknown } | null)?.code === 'CHANNEL_ACCOUNT_TAKEN';
 
+  const pendingSelection = !selectAccounts.data && finish.data?.kind === 'select' ? finish.data : null;
+  const channelsResult = selectAccounts.data
+    ? { kind: 'channels' as const, ...selectAccounts.data }
+    : finish.data?.kind === 'channels'
+      ? finish.data
+      : null;
+
   return (
-    <main className="flex min-h-full items-center justify-center bg-background px-4">
-      <Card className="block w-full max-w-md space-y-4 p-6">
+    <main className="flex min-h-full items-center justify-center bg-background px-4 py-6">
+      <Card className={cn('block w-full space-y-4 p-6', pendingSelection ? 'max-w-lg' : 'max-w-md')}>
         <ScreenTitle name={`${title}: ${name}`} />
         <h1 className="text-lg font-semibold text-foreground">
           {title}: {name}
@@ -168,17 +200,27 @@ export function OAuthCallbackPage() {
         {finish.data?.kind === 'github' && (
           <p className="text-sm text-foreground">{tg('oauthConnected', { name: finish.data.displayName })}</p>
         )}
-        {finish.data?.kind === 'channels' && (
+        {pendingSelection && (
+          <SocialOAuthPicker
+            candidates={pendingSelection.candidates}
+            skipped={pendingSelection.skipped}
+            slug={slug}
+            pending={selectAccounts.isPending}
+            error={selectAccounts.error ? errorMessage(selectAccounts.error) : null}
+            onSubmit={(externalAccountIds) => selectAccounts.mutate({ selectionId: pendingSelection.selectionId, externalAccountIds })}
+          />
+        )}
+        {channelsResult && (
           <>
-            <p className="text-sm text-foreground">{connectedText(finish.data.connections.map((c) => c.displayName).join(', '))}</p>
-            {(finish.data.failed?.length ?? 0) > 0 && <ErrorText>{failedText((finish.data.failed ?? []).map((c) => c.displayName).join(', '))}</ErrorText>}
+            <p className="text-sm text-foreground">{connectedText(channelsResult.connections.map((c) => c.displayName).join(', '))}</p>
+            {(channelsResult.failed?.length ?? 0) > 0 && <ErrorText>{failedText((channelsResult.failed ?? []).map((c) => c.displayName).join(', '))}</ErrorText>}
             {/* An account refused because its token can change campaigns while running ads is off: the person is told to remove the app, not only that it failed. */}
-            {finish.data.failed?.some((c) => c.code === 'OAUTH_WRITE_PERMISSION') && <ErrorText>{kernelErrorMessage('OAUTH_WRITE_PERMISSION', undefined, root, { server: null })}</ErrorText>}
-            {(finish.data.skipped ?? 0) > 0 && <p className="text-sm text-muted-foreground">{ads ? ta('oauth.skipped', { count: String(finish.data.skipped ?? 0), max: String(OAUTH_MAX_ACCOUNTS_PER_GRANT) }) : t('oauthSkipped', { count: finish.data.skipped ?? 0, max: OAUTH_MAX_ACCOUNTS_PER_GRANT })}</p>}
+            {channelsResult.failed?.some((c) => c.code === 'OAUTH_WRITE_PERMISSION') && <ErrorText>{kernelErrorMessage('OAUTH_WRITE_PERMISSION', undefined, root, { server: null })}</ErrorText>}
+            {(channelsResult.skipped ?? 0) > 0 && <p className="text-sm text-muted-foreground">{ads ? ta('oauth.skipped', { count: String(channelsResult.skipped ?? 0), max: String(OAUTH_MAX_ACCOUNTS_PER_GRANT) }) : t('oauthSkipped', { count: channelsResult.skipped ?? 0, max: OAUTH_MAX_ACCOUNTS_PER_GRANT })}</p>}
           </>
         )}
         {finish.error && <ErrorText>{githubTakenError ? tg('installationTakenError') : errorMessage(finish.error)}</ErrorText>}
-        {!busy && back}
+        {!busy && !pendingSelection && back}
       </Card>
     </main>
   );
