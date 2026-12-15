@@ -161,12 +161,6 @@ export function buildYearEnd(legalEntityId: string, year: number, today: string,
         rows.statements = na('statements');
         continue;
       }
-      if (key === 'statements' && reads.tt58?.citMethod === 'income') {
-        // Circular 58/2026 cit_method = 'income' micro-enterprises file B01-DNSN & B02-DNSN within 90 days of FY end.
-        const when = returnDue(obligation, year, reads.tax.fiscalYearEndMonth);
-        rows.statements = one('statements', reads.tax.marked.has(obligation), when === null ? !over : today <= when.periodEnd, when?.due ?? null);
-        continue;
-      }
       if (!reads.tax.obligations.includes(obligation)) continue;
       const when = returnDue(obligation, year, reads.tax.fiscalYearEndMonth);
       // A return cannot be filed before its period has ended.

@@ -71,7 +71,7 @@ async function loadTt58BookLines(
     .select([
       'e.id as entry_id',
       'e.entry_date as entry_date',
-      'e.reference as reference',
+      'e.source_id as reference',
       'e.description as description',
       'l.account_code as account_code',
       'l.debit as debit',
@@ -137,6 +137,13 @@ export async function readTt58Books(
   const fyEndMonth = initialProfile.fiscalYearEndMonth;
   const yearPeriod = ledgerPeriod(String(input.year), fyEndMonth);
   const requestedPeriod = input.period ? ledgerPeriod(input.period, fyEndMonth) : yearPeriod;
+  if (requestedPeriod.from < yearPeriod.from || requestedPeriod.to > yearPeriod.to) {
+    throw new DomainError(
+      'TT58_PERIOD_OUTSIDE_YEAR',
+      422,
+      `Kỳ ${requestedPeriod.period} nằm ngoài năm tài chính ${input.year} (${yearPeriod.from} đến ${yearPeriod.to})`,
+    );
+  }
 
   const profileView =
     initialProfile.date === yearPeriod.from

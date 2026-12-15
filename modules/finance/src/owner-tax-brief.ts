@@ -271,7 +271,7 @@ async function computeOwnerTaxBriefSnapshot(
     const year = Number(period.slice(0, 4));
     let tt58PercentageMethod = false;
     if (year >= 2026) {
-      const tt58Profile = await readTt58ProfileView(ctx, legalEntityId, { date: b.first, today: b.last });
+      const tt58Profile = await readTt58ProfileView(ctx, legalEntityId, { date: b.from, today: b.last });
       if (tt58Profile.eligible && tt58Profile.active?.enabled === true && tt58Profile.active.citMethod === 'percentage') {
         tt58PercentageMethod = true;
       }

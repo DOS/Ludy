@@ -210,7 +210,6 @@ describe('Circular 58/2026 simplified books domain (#8907)', () => {
 
     const tt58Income = buildYearEnd('00000000-0000-4000-8000-000000000001', 2027, '2028-01-15', {
       ...baseReads,
-      tax: { obligations: [], fiscalYearEndMonth: 12, marked: new Set() },
       tt58: { group: 1, vatMethod: 'deduction', citMethod: 'income' },
     });
     const stmt = tt58Income.items.find((i) => i.key === 'statements');
@@ -225,5 +224,14 @@ describe('Circular 58/2026 simplified books domain (#8907)', () => {
       statementsDueDays: 90,
       draftPreview: true,
     });
+
+    // Respects tax_profile obligations when financial_statements is not registered
+    const tt58IncomeUnregistered = buildYearEnd('00000000-0000-4000-8000-000000000001', 2027, '2028-01-15', {
+      ...baseReads,
+      tax: { obligations: [], fiscalYearEndMonth: 12, marked: new Set() },
+      tt58: { group: 1, vatMethod: 'deduction', citMethod: 'income' },
+    });
+    expect(tt58IncomeUnregistered.items.find((i) => i.key === 'statements')?.state).toBe('na');
+    expect(tt58IncomeUnregistered.tt58?.statementsForms).toEqual(['B01-DNSN', 'B02-DNSN']);
   });
 });

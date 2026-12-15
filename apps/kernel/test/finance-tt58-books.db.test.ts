@@ -246,6 +246,20 @@ suite('Circular 58/2026 simplified books & year-end/tax-brief awareness (#8907)'
     expect(bytes.length).toBeGreaterThan(1000);
     expect(bytes.subarray(0, 4).equals(Buffer.from([0x50, 0x4b, 0x03, 0x04]))).toBe(true);
 
+    // Register financial_statements obligation on o's tax_profile
+    await admin((c) =>
+      c.query(
+        "INSERT INTO ludy_kernel.tax_profile (org_id, obligations, fiscal_year_end_month, created_by) VALUES ($1, ARRAY['financial_statements']::text[], 12, $2)",
+        [o.orgId, o.owner],
+      ),
+    );
+
+    // Reject period outside requested fiscal year
+    await expectCode(
+      qry(o, 'finance.tt58.books', { year: 2027, period: '2026-03', book: 'S1-DNSN', legalEntityId: o.company }),
+      'TT58_PERIOD_OUTSIDE_YEAR',
+    );
+
     // Year-End checklist shows 90-day B01-DNSN / B02-DNSN guidance for Group 1 (cit_method = income)
     const yearEnd = await qry<YearEnd>(o, 'finance.year_end', {
       year: 2027,
