@@ -206,7 +206,20 @@ describe('SignSettingsReadinessBar & SignSettingsPage SSR (Slice 93, #8994)', ()
       connections: [],
     } satisfies SignCaSettingsResult);
     ownerQc.setQueryData(['sign', 'member_signature', 'list', 'acme-vn'], {
-      items: [{ kind: 'signature' }],
+      items: [
+        {
+          id: '01900000-0000-7000-8000-000000000099',
+          kind: 'signature',
+          signatureKind: 'draw',
+          signatureTypedText: null,
+          signaturePngBase64: 'iVBORw0KGgo=',
+          imageSha256: 'deadbeef',
+          widthPx: 240,
+          heightPx: 80,
+          createdAt: '2026-12-15T00:00:00.000Z',
+          updatedAt: '2026-12-15T00:00:00.000Z',
+        },
+      ],
     });
 
     const ownerHtml = renderToStaticMarkup(

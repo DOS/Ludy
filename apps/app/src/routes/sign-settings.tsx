@@ -2083,7 +2083,7 @@ export function SignSettingsPage() {
               <span
                 aria-hidden="true"
                 data-testid={`sign-settings-nav-group-label-${group.id}`}
-                className="px-1.5 text-xs font-medium tracking-wide text-muted-foreground uppercase"
+                className="px-1.5 text-xs font-medium text-muted-foreground"
               >
                 {tSettingsHub(`groups.${group.id}`)}
               </span>

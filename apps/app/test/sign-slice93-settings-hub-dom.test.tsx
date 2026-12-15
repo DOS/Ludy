@@ -165,7 +165,7 @@ describe('SignSettingsReadinessBar mounted DOM behavior (Slice 93, #8994)', () =
 
   async function mountHost(props: { initialSlug?: string; role?: 'owner' | 'viewer' } = {}) {
     dom = createScopedDomHarness();
-    const { container } = dom.installScopedDom();
+    const container = dom.installScopedDom();
     root = createRoot(container as unknown as Element);
     await act(async () => {
       root?.render(
