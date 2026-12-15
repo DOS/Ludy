@@ -716,6 +716,28 @@ describe('holdsContactDetail: separators, invisible characters and phone words (
     for (const line of ['Mua tại shopee.vn\u2122', 'Xem evil.pro\u2120', 'Web(evil.pro\u2122)']) expect(scrubContactDetails(line, 200), line).toBe('');
   });
 
+  // #9056: a combining mark with no precomposed form hides a bare domain from the host judging.
+  it('finds a bare domain with a combining mark before the dot or in the ending (#9056)', () => {
+    for (const title of ['Xem evil\u0338.com', 'Xem evil\u0338.vn', 'Xem goo\u0338.gl', 'M\u1edf 360\u0301.cn', 'Xem abc\u20e3.app', 'Xem goo.g\u0338l', 'Xem sub.evil\u0338.com/x']) {
+      expect(holdsContactDetail(title), title).toBe(true);
+    }
+  });
+
+  it('leaves Vietnamese text with combining diacritics (NFD), abbreviations and file names alone (#9056)', () => {
+    const nfd = (text: string): string => text.normalize('NFD');
+    for (const title of [nfd('H\u1ed3 Ch\u00ed Minh'), `H\u1ecdp t\u1ea1i ${nfd('H\u1ed3 Ch\u00ed Minh')}, ${nfd('Vi\u1ec7t Nam')}.`, 'H\u1ecdp t\u1ea1i TP.HCM, Q.1, v.v.', 'S\u1eeda Next.js', nfd('Nguy\u1ec5n V\u0103n \u00c1 g\u1eedi b\u00e1o gi\u00e1 tr\u01b0\u1edbc 5/3')]) {
+      expect(holdsContactDetail(title), title).toBe(false);
+    }
+  });
+
+  it('works on 300,000 characters of combining marks without taking long (#9056)', () => {
+    for (const text of [`a${'\u0338'.repeat(300_000)}.com`, `a\u0338.`.repeat(150_000), 'a\u0338'.repeat(150_000), `1${'\u0301'.repeat(300_000)}.cn`]) {
+      const started = Date.now();
+      holdsContactDetail(text);
+      expect(Date.now() - started).toBeLessThan(3000);
+    }
+  });
+
   it('stays linear on long runs of the new separators and invisible characters', () => {
     const started = Date.now();
     for (const text of ['1,'.repeat(5000), '1/'.repeat(5000), '\u034f'.repeat(50_000) + '1', '1\u2800'.repeat(20_000), 's'.repeat(50_000) + ' 1.500.000']) holdsContactDetail(text);
