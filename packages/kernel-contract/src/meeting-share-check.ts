@@ -139,7 +139,7 @@ export function shareCheckLines(source: { summary: string; decisions: readonly s
   const held = factsHeldBack(
     written.map((entry) => entry.raw),
     {},
-    { paragraphs: written.map((entry) => entry.paragraph), failClosedNeighbours: written.map((entry) => entry.kind === 'summary') },
+    { paragraphs: written.map((entry) => entry.paragraph), failClosedNeighbours: written.map((entry) => entry.kind === 'summary'), shown: shareCheckFlat },
   );
   const lines: ShareCheckLine[] = [];
   let skipped = 0;

@@ -143,3 +143,45 @@ describe('factsHeldBack: size', () => {
     expect(Date.now() - startedLong).toBeLessThan(5000);
   });
 });
+
+describe('factsHeldBack: the form that is sent is the form that is read', () => {
+  // A cut that stops right after a domain makes one: "acme.com" then "1 rồi" cut away, and "…" read as "..." under NFKC.
+  const sentForm = (text: string): string => factFlat(text, 300, true);
+  const padded = (domain: string, tail: string): string => {
+    const head = 'Khách hỏi giá ';
+    return `${head}${'a'.repeat(299 - head.length - 1 - domain.length)} ${domain}${tail}`;
+  };
+
+  it('holds back a fact whose sent form ends in a domain that the whole text hides (acme.com1, congty.vn2024, shopee.vn5)', () => {
+    for (const [domain, tail] of [['acme.com', '1 rồi'], ['congty.vn', '2024 rồi'], ['shopee.vn', '5 rồi']] as const) {
+      const text = padded(domain, tail);
+      expect(sentForm(text).normalize('NFKC').endsWith(`${domain}...`), domain).toBe(true);
+      const held = factsHeldBack([text, 'Khách cần giao nhanh'], {}, { shown: sentForm });
+      expect(held, domain).toEqual([true, false]);
+      // Not asked for the sent form: the default form (300 units) does not end on the domain.
+      expect(factEligible(text, sentForm), domain).toBe(false);
+    }
+  });
+
+  it('holds back the same fact on the summary path (a sentence in a paragraph) and the decision path', () => {
+    const text = padded('acme.com', '1 rồi');
+    expect(factsHeldBack(['Họp về giá.', text], {}, { shown: sentForm, paragraphs: [0, 1] })).toEqual([false, true]);
+    expect(factsHeldBack([text, 'Chốt kế hoạch.'], {}, { shown: sentForm, failClosedNeighbours: [true, true] })).toEqual([true, true]);
+  });
+
+  it('reads a join of facts whole, not cut at 300 units: a number that the cut of the first fact would hide', () => {
+    const first = `${'😀'.repeat(147)} 0901`;
+    expect(first.length).toBeLessThanOrEqual(300);
+    expect(first.length + 1 + '234 567'.length).toBeGreaterThan(300);
+    expect(factsHeldBack([first, '234 567', 'Khách cần giao nhanh'])).toEqual([true, true, false]);
+    // The same with ASCII padding, where the cut of a joined text would lose the digits at its end.
+    const ascii = `${'a'.repeat(293)} 0901`;
+    expect(factsHeldBack([ascii, '234 567'])).toEqual([true, true]);
+  });
+
+  it('holds back a fact whose whole text holds a contact detail in NFKC although its flat cut does not', () => {
+    // Full-width digits past the 300th unit are in the whole text only.
+    const text = `${'a'.repeat(298)} ０９０１２３４５６７８`;
+    expect(factEligible(text)).toBe(false);
+  });
+});

@@ -15,6 +15,12 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { migrate } from '../src/migrate.ts';
 import {
   ACTOR_ORIGINS,
+  ANALYTICS_ALERT_SEVERITIES,
+  ANALYTICS_CHART_TYPES,
+  ANALYTICS_DATA_SOURCE_KINDS,
+  ANALYTICS_DATA_SOURCE_LAYERS,
+  ANALYTICS_DATA_SOURCE_STATUSES,
+  ANALYTICS_REFRESH_CADENCES,
   CONVERSATION_PARTY_LINKED_BYS,
   EXPENSE_BUDGET_CATEGORIES,
   RECURRING_EXPENSE_VOUCHER_TYPES,
@@ -524,7 +530,7 @@ import {
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
-const SCHEMAS = ['ludy_kernel', 'ludy_finance', 'ludy_social', 'ludy_crm', 'ludy_notes', 'ludy_ads', 'ludy_hr', 'ludy_meetings', 'ludy_projects', 'ludy_sign', 'ludy_email'];
+const SCHEMAS = ['ludy_kernel', 'ludy_finance', 'ludy_social', 'ludy_crm', 'ludy_notes', 'ludy_ads', 'ludy_hr', 'ludy_meetings', 'ludy_projects', 'ludy_sign', 'ludy_email', 'ludy_analytics'];
 const suite = ADMIN ? describe : describe.skip;
 
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
@@ -667,6 +673,12 @@ const UNIONS = unions({
   'ludy_hr.payroll_employment.probation_role_tier': HR_PROBATION_ROLE_TIERS,
   'ludy_hr.payroll_employment.region': HR_REGIONS,
   'ludy_ads.ad_account.last_error_kind': AD_ERROR_KINDS,
+  'ludy_analytics.anomaly_alert.severity': ANALYTICS_ALERT_SEVERITIES,
+  'ludy_analytics.data_source.kind': ANALYTICS_DATA_SOURCE_KINDS,
+  'ludy_analytics.data_source.layer': ANALYTICS_DATA_SOURCE_LAYERS,
+  'ludy_analytics.data_source.refresh_cadence': ANALYTICS_REFRESH_CADENCES,
+  'ludy_analytics.data_source.status': ANALYTICS_DATA_SOURCE_STATUSES,
+  'ludy_analytics.saved_view.chart_type': ANALYTICS_CHART_TYPES,
   'ludy_email.audience.kind': EMAIL_AUDIENCE_KINDS,
   'ludy_email.campaign.ab_winner': EMAIL_AB_WINNERS,
   'ludy_email.campaign.ab_winner_metric': EMAIL_AB_WINNER_METRICS,

@@ -364,6 +364,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_notes_comments_read_acks.sql',
       // #8770 (Email drip sequences): org_purge restates the full table list adding ludy_email.sequence_enrollment, ludy_email.sequence_step, and ludy_email.sequence ahead of ludy_email.signup_form and ludy_email.topic.
       'ludy_kernel_org_purge_email_drip_sequences.sql',
+      // #9060 (Analytics V1 Wave 1 Slice 1): org_purge restates the full table list adding the six ludy_analytics core tables in child-before-parent order.
+      'ludy_kernel_org_purge_analytics.sql',
     ]);
   });
 });

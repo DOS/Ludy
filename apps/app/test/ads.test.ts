@@ -478,6 +478,10 @@ describe('the words of the screen', () => {
     // They say it only reads, with the permission named, and that the connection lasts about 60 days.
     expect(en.ads.connectMeta.note).toContain('only asks for permission to read ad reports');
     expect(vi.ads.connectMeta.note).toContain('chỉ xin quyền đọc báo cáo quảng cáo');
+    expect(vi.ads.connectTikTok.note).toContain('trừ khi bạn bật chạy quảng cáo');
+    expect(en.ads.connectTikTok.note).toContain('unless you turn on running ads');
+    expect(vi.ads.connectX.note).toContain('trừ khi bạn bật chạy quảng cáo');
+    expect(en.ads.connectX.note).toContain('unless you turn on running ads');
     expect(en.ads.connectMeta.expiry).toContain('60 days');
     expect(vi.ads.connectMeta.expiry).toContain('60 ngày');
     // The success text names the connected accounts in both languages.
@@ -621,6 +625,26 @@ describe('the connection that can run ads (ADR-0043, W0b)', () => {
     expect(disconnectConfirmText(inEn, sandboxWrite('active'))).toBe(`${body} ${closes}`);
     expect(disconnectConfirmText(inVi, metaWrite('active'))).toContain(inVi('ads.settings.disconnectBody', { name }));
     expect(disconnectConfirmText(inVi, metaWrite('active'))).toContain(inVi('ads.write.platformNote'));
+
+    // Google, TikTok and X use separate write connections: never claim Meta read connections close, and show platform-specific revoke notes.
+    const googleWrite = account({ provider: 'google_ads', writeConnectionStatus: 'active', canRunAds: true });
+    const tiktokWrite = account({ provider: 'tiktok_ads', writeConnectionStatus: 'active', canRunAds: true });
+    const xWrite = account({ provider: 'x_ads', writeConnectionStatus: 'active', canRunAds: true });
+    for (const [acc, key] of [
+      [googleWrite, 'ads.write.platformNoteGoogle'],
+      [tiktokWrite, 'ads.write.platformNoteTikTok'],
+      [xWrite, 'ads.write.platformNoteX'],
+    ] as const) {
+      for (const t of [inEn, inVi]) {
+        const confirm = disableConfirmText(t, [acc]);
+        expect(confirm, `${acc.provider} confirm`).toContain(t(key));
+        expect(confirm, `${acc.provider} no meta note`).not.toContain(t('ads.write.platformNote'));
+        expect(confirm, `${acc.provider} no read close`).not.toContain(t('ads.write.disableClosesReads'));
+        expect(disabledToastText(t, [acc], 1, 0)).toContain(t(key));
+        expect(accountOffToastText(t, acc, 1)).toContain(t(key));
+        expect(disconnectConfirmText(t, acc)).toContain(t(key));
+      }
+    }
   });
 });
 
