@@ -6,16 +6,18 @@
 // address, so a link (Home's, a notification's) opens the screen where it should.
 // Layout (#3582, #7335, DESIGN.md 3.4 and 5.3): full-bleed edge-to-edge split pane from xl with search and filters integrated at the top of the left triage column
 // and the reading pane (thread, then the contact panel, or beside it from 2xl) filling the height. Below xl it is a list and then the conversation full screen with a back control.
-import { useQuery } from '@tanstack/react-query';
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { useEffect, useId, useMemo, useRef, useState, type RefObject } from 'react';
 import { useTranslations } from 'use-intl';
-import { CONVERSATION_INTENTS, CONVERSATION_SEARCH_DAYS } from '@ludy/kernel-contract';
+import { CONVERSATION_BULK_MAX, CONVERSATION_INTENTS, CONVERSATION_SEARCH_DAYS, type ConversationBulkResolveAction, type ConversationBulkResult, type ConversationDetail, type ConversationStatus } from '@ludy/kernel-contract';
 import { Link, useParams } from '@tanstack/react-router';
+import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from '@ludy/ui/components/empty';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '@ludy/ui/components/popover';
+import { StickyActionBar } from '@ludy/ui/components/sticky-action-bar';
 import { cn } from '@ludy/ui/lib/utils';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect } from '@ludy/ui/components/native-select';
@@ -30,11 +32,12 @@ import { sortByIntent } from '../lib/conversation-intent.ts';
 import { INBOX_SPLIT_UP, useMediaQuery } from '../lib/media.ts';
 import { isFocusLost, usePendingStatusTabFocus } from '../lib/conversation-focus.ts';
 import { TOUCH_BUTTON } from '../lib/conversation-touch.ts';
+import { useScrollRoom } from '../lib/scroll-room.ts';
 import { withSearch } from '../lib/search.ts';
 import { useStreamLive } from '../lib/stream-hook.ts';
 import { useDebounced } from '../lib/use-debounced.ts';
 import { useDocumentVisible } from '../lib/use-document-visible.ts';
-import { ConversationListItem, ConversationThread, LoadOlderConversations, OfflineVerifyNotice, POLL_MS, SearchOlderMessages, STATUSES, useConversationPages, useOlderSearch, useMe, useVerifyOnUnpause, verifySharedRefetch } from './conversation-inbox.tsx';
+import { ConversationListItem, ConversationThread, conversationDetailQueryOptions, LoadOlderConversations, OfflineVerifyNotice, POLL_MS, SearchOlderMessages, STATUSES, useConversationPages, useOlderSearch, useMe, useVerifyOnUnpause, verifySharedRefetch, type Member } from './conversation-inbox.tsx';
 import { useIntentSuggestions } from './conversation-intent.tsx';
 import { ContactPanel } from './conversation-contact-panel.tsx';
 import { EmailAddressChip } from './conversation-email-address.tsx';
@@ -273,6 +276,272 @@ export function shouldClearDeferredInitialOpen(args: {
   );
 }
 
+export const BULK_UNASSIGNED_VALUE = '__unassigned__';
+
+export function selectVisibleIds(
+  current: ReadonlySet<string>,
+  visible: readonly { id: string }[],
+  max: number = CONVERSATION_BULK_MAX,
+): Set<string> {
+  const next = new Set(current);
+  for (const item of visible) {
+    if (next.size >= max) break;
+    next.add(item.id);
+  }
+  return next;
+}
+
+export function toggleSelectedId(
+  current: ReadonlySet<string>,
+  id: string,
+  max: number = CONVERSATION_BULK_MAX,
+): Set<string> {
+  const next = new Set(current);
+  if (next.has(id)) {
+    next.delete(id);
+    return next;
+  }
+  if (next.size >= max) return new Set(current);
+  next.add(id);
+  return next;
+}
+
+export function parseBulkAssignTarget(value: string): string | null | undefined {
+  if (value === '') return undefined;
+  return value === BULK_UNASSIGNED_VALUE ? null : value;
+}
+
+function isElementBlockingShortcuts(node: unknown): boolean {
+  if (!node || typeof node !== 'object') return false;
+  let current: unknown = node;
+  let depth = 0;
+  while (current && typeof current === 'object' && depth < 12) {
+    const el = current as {
+      tagName?: string;
+      isContentEditable?: boolean;
+      getAttribute?: (name: string) => string | null;
+      parentNode?: unknown;
+      closest?: (selector: string) => unknown;
+    };
+    const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+    if (el.isContentEditable === true) return true;
+    const ce = el.getAttribute?.('contenteditable');
+    if (ce === '' || ce === 'true' || ce === 'plaintext-only') return true;
+    const role = el.getAttribute?.('role');
+    if (role === 'dialog' || role === 'alertdialog' || role === 'menu' || role === 'listbox') return true;
+    if (el.getAttribute?.('data-slot') === 'popover-content') return true;
+    if (depth === 0 && typeof el.closest === 'function') {
+      if (
+        el.closest(
+          'input, textarea, select, [contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-slot="popover-content"]',
+        ) !== null
+      ) {
+        return true;
+      }
+    }
+    current = el.parentNode;
+    depth += 1;
+  }
+  return false;
+}
+
+export function isShortcutEditableTarget(target: EventTarget | null, activeElement?: unknown): boolean {
+  return isElementBlockingShortcuts(target) || isElementBlockingShortcuts(activeElement);
+}
+
+export function hasBlockingShortcutOverlay(doc: Pick<Document, 'body' | 'querySelector'> | null | undefined): boolean {
+  if (!doc) return false;
+  const query = (sel: string) => doc.body?.querySelector?.(sel) ?? doc.querySelector?.(sel) ?? null;
+  return query('[role="dialog"], [role="alertdialog"], [role="menu"], [aria-modal="true"], [data-slot="popover-content"]') !== null;
+}
+
+export type InboxShortcutAction =
+  | { type: 'open'; conversationId: string }
+  | { type: 'resolve'; conversationId: string };
+
+export function resolveInboxShortcut(args: {
+  key: string;
+  metaKey?: boolean | undefined;
+  ctrlKey?: boolean | undefined;
+  altKey?: boolean | undefined;
+  shiftKey?: boolean | undefined;
+  isComposing?: boolean | undefined;
+  keyCode?: number | undefined;
+  covered: boolean;
+  activated: boolean;
+  editable: boolean;
+  hasBlockingOverlay: boolean;
+  canWrite: boolean;
+  itemIds: readonly string[];
+  openId: string | null;
+  activeCanResolve: boolean;
+}): InboxShortcutAction | null {
+  if (
+    args.covered ||
+    !args.activated ||
+    args.editable ||
+    args.hasBlockingOverlay ||
+    args.isComposing ||
+    args.keyCode === 229 ||
+    args.metaKey ||
+    args.ctrlKey ||
+    args.altKey ||
+    args.shiftKey
+  ) {
+    return null;
+  }
+  const key = args.key.toLowerCase();
+  if (key === 'j') {
+    if (args.itemIds.length === 0) return null;
+    if (!args.openId) return { type: 'open', conversationId: args.itemIds[0]! };
+    const idx = args.itemIds.indexOf(args.openId);
+    if (idx < 0) return { type: 'open', conversationId: args.itemIds[0]! };
+    if (idx + 1 < args.itemIds.length) return { type: 'open', conversationId: args.itemIds[idx + 1]! };
+    return null;
+  }
+  if (key === 'k') {
+    if (args.itemIds.length === 0) return null;
+    if (!args.openId) return { type: 'open', conversationId: args.itemIds[0]! };
+    const idx = args.itemIds.indexOf(args.openId);
+    if (idx < 0) return { type: 'open', conversationId: args.itemIds[0]! };
+    if (idx > 0) return { type: 'open', conversationId: args.itemIds[idx - 1]! };
+    return null;
+  }
+  if (key === 'e') {
+    if (!args.canWrite || !args.openId || !args.activeCanResolve) return null;
+    return { type: 'resolve', conversationId: args.openId };
+  }
+  return null;
+}
+
+type BulkFeedback = {
+  kind: 'resolve' | 'reopen' | 'assign';
+  done: number;
+  skipped: number;
+};
+
+function InboxBulkActionBar({
+  status,
+  selectedCount,
+  members,
+  assignTarget,
+  onAssignTargetChange,
+  busy,
+  pendingAction,
+  onResolve,
+  onReopen,
+  onAssign,
+  onClear,
+  scrollContainerRef,
+}: {
+  status: ConversationStatus;
+  selectedCount: number;
+  members: readonly Member[];
+  assignTarget: string;
+  onAssignTargetChange: (value: string) => void;
+  busy: boolean;
+  pendingAction: 'resolve' | 'reopen' | 'assign' | null;
+  onResolve: () => void;
+  onReopen: () => void;
+  onAssign: () => void;
+  onClear: () => void;
+  scrollContainerRef?: RefObject<HTMLDivElement | null> | undefined;
+}) {
+  const ti = useTranslations('conversations.inbox');
+  const barRef = useRef<HTMLDivElement>(null);
+  useScrollRoom(barRef, 'bottom', scrollContainerRef);
+  return (
+    <StickyActionBar
+      ref={barRef}
+      placement="sticky"
+      className="gap-2 border-border/70 px-3 py-2"
+      data-testid="inbox-bulk-bar"
+      status={
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+          <span className="font-medium text-foreground">{ti('bulk.selectedCount', { count: selectedCount })}</span>
+          {selectedCount >= CONVERSATION_BULK_MAX && (
+            <span className="text-muted-foreground">{ti('bulk.capHint', { max: String(CONVERSATION_BULK_MAX) })}</span>
+          )}
+        </div>
+      }
+      actions={
+        <>
+          {status !== 'resolved' && (
+            <Button
+              type="button"
+              size="sm"
+              className={TOUCH_BUTTON}
+              loading={pendingAction === 'resolve'}
+              disabled={busy}
+              data-testid="inbox-bulk-resolve"
+              onClick={onResolve}
+            >
+              {ti('bulk.resolve')}
+            </Button>
+          )}
+          {status === 'resolved' && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className={TOUCH_BUTTON}
+              loading={pendingAction === 'reopen'}
+              disabled={busy}
+              data-testid="inbox-bulk-reopen"
+              onClick={onReopen}
+            >
+              {ti('bulk.reopen')}
+            </Button>
+          )}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <NativeSelect
+              size="sm"
+              className="max-w-44 rounded-md text-xs md:h-8"
+              aria-label={ti('bulk.assignLabel')}
+              value={assignTarget}
+              disabled={busy}
+              data-testid="inbox-bulk-assign"
+              onChange={(e) => onAssignTargetChange(e.target.value)}
+            >
+              <option value="">{ti('bulk.assignPlaceholder')}</option>
+              <option value={BULK_UNASSIGNED_VALUE}>{ti('bulk.unassigned')}</option>
+              {members.map((m) => (
+                <option key={m.userId} value={m.userId}>
+                  {m.displayName ?? m.email}
+                </option>
+              ))}
+            </NativeSelect>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className={TOUCH_BUTTON}
+              loading={pendingAction === 'assign'}
+              disabled={busy || assignTarget === ''}
+              data-testid="inbox-bulk-assign-apply"
+              onClick={onAssign}
+            >
+              {ti('bulk.applyAssign')}
+            </Button>
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className={TOUCH_BUTTON}
+            disabled={busy}
+            data-testid="inbox-bulk-clear"
+            onClick={onClear}
+          >
+            {ti('bulk.clear')}
+          </Button>
+        </>
+      }
+    />
+  );
+}
+
 export function InboxScreen({ search, onSearch, covered = false }: { search: InboxSearch; onSearch: (next: InboxSearch) => void; covered?: boolean }) {
   const t = useTranslations('conversations');
   const ti = useTranslations('conversations.inbox');
@@ -311,7 +580,11 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
     undefined,
     counts.data !== undefined,
   );
-  const { canWrite } = useMe();
+  const { members, canWrite, canWriteDirect } = useMe();
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [assignTarget, setAssignTarget] = useState('');
+  const [bulkFeedback, setBulkFeedback] = useState<BulkFeedback | null>(null);
+  const [bulkError, setBulkError] = useState<unknown>(null);
   const systemAiOn = getConfig().aiEnabled === true;
   // The AI coworker's suggested intents for the top of the New list (a read, never stored); the list may be ordered by them, a sort of the page only.
   // The threads the older messages of a search matched are added after the search's own list, each once.
@@ -533,8 +806,106 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
     lastVisiblePageCountRef.current = 0;
     restoreTargetRef.current = null;
     setReading(false);
+    setSelectedIds(new Set());
+    setAssignTarget('');
+    setBulkFeedback(null);
+    setBulkError(null);
     onSearch(withSearch(search, { c: undefined, ...next }));
   };
+  const invalidateInbox = () => void queryClient.invalidateQueries({ queryKey: orpc.conversations.key() });
+  const finishBulk = (kind: BulkFeedback['kind'], res: ConversationBulkResult) => {
+    setBulkError(null);
+    setBulkFeedback({ kind, done: res.done.length, skipped: res.skipped.length });
+    setSelectedIds(new Set());
+    setAssignTarget('');
+    invalidateInbox();
+  };
+  const bulkResolve = useMutation({
+    mutationFn: ({ conversationIds, action }: { conversationIds: string[]; action: ConversationBulkResolveAction }) =>
+      client.conversations.bulkResolve({ conversationIds, action }),
+    onSuccess: (res, vars) => finishBulk(vars.action, res),
+    onError: (err) => setBulkError(err),
+  });
+  const bulkAssign = useMutation({
+    mutationFn: ({ conversationIds, assigneeUserId }: { conversationIds: string[]; assigneeUserId: string | null }) =>
+      client.conversations.bulkAssign({ conversationIds, assigneeUserId }),
+    onSuccess: (res) => finishBulk('assign', res),
+    onError: (err) => setBulkError(err),
+  });
+  const shortcutResolve = useMutation({
+    mutationFn: (conversationId: string) => client.conversations.resolve({ conversationId }),
+    onSuccess: (_res, conversationId) => {
+      setBulkError(null);
+      setSelectedIds((prev) => {
+        if (!prev.has(conversationId)) return prev;
+        const next = new Set(prev);
+        next.delete(conversationId);
+        return next;
+      });
+      invalidateInbox();
+    },
+    onError: (err) => setBulkError(err),
+  });
+  const bulkBusy = bulkResolve.isPending || bulkAssign.isPending;
+  const pendingBulkAction: 'resolve' | 'reopen' | 'assign' | null = bulkResolve.isPending
+    ? (bulkResolve.variables?.action ?? 'resolve')
+    : bulkAssign.isPending
+      ? 'assign'
+      : null;
+  const activeSummary = openId ? items.find((c) => c.id === openId) ?? null : null;
+  const detailQueryOpts = openId ? conversationDetailQueryOptions(openId, streamLive) : null;
+  const cachedActiveDetail =
+    detailQueryOpts && typeof queryClient.getQueryData === 'function'
+      ? queryClient.getQueryData<ConversationDetail | undefined>(detailQueryOpts.queryKey)
+      : undefined;
+  const activeThread = activeSummary ?? cachedActiveDetail?.conversation ?? null;
+  const activeCanResolve =
+    canWrite &&
+    readingVisible &&
+    openId !== null &&
+    (activeThread
+      ? activeThread.status !== 'resolved' && (activeThread.kind === 'comment_thread' || canWriteDirect)
+      : status !== 'resolved' && canWriteDirect);
+  const shortcutHandlerRef = useRef<(e: KeyboardEvent) => void>(() => undefined);
+  shortcutHandlerRef.current = (e: KeyboardEvent) => {
+    const doc = typeof document === 'undefined' ? null : document;
+    const action = resolveInboxShortcut({
+      key: e.key,
+      metaKey: e.metaKey,
+      ctrlKey: e.ctrlKey,
+      altKey: e.altKey,
+      shiftKey: e.shiftKey,
+      isComposing: e.isComposing,
+      keyCode: e.keyCode,
+      covered,
+      activated,
+      editable: isShortcutEditableTarget(e.target, doc?.activeElement),
+      hasBlockingOverlay: hasBlockingShortcutOverlay(doc),
+      canWrite,
+      itemIds: items.map((c) => c.id),
+      openId,
+      activeCanResolve,
+    });
+    if (!action) return;
+    e.preventDefault();
+    if (action.type === 'open') {
+      captureAnchorNow();
+      if (!split) openReading(action.conversationId);
+      onSearch({ ...search, c: action.conversationId });
+      const row = listUlRef.current?.querySelector?.(`[data-conversation-id="${action.conversationId}"]`) as HTMLElement | null | undefined;
+      row?.scrollIntoView?.({ block: 'nearest' });
+      return;
+    }
+    if (!bulkBusy && !shortcutResolve.isPending) {
+      shortcutResolve.mutate(action.conversationId);
+    }
+  };
+  useEffect(() => {
+    if (!activated || covered || typeof window === 'undefined') return;
+    const onKeyDown = (e: KeyboardEvent) => shortcutHandlerRef.current(e);
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activated, covered]);
   // The first thread of a list is opened for good once the current list query succeeds (never from stale cache while re-verifying or after a refetch error): answering it moves it to another tab, and it stays on screen (the address names it from then on).
   const first = listReady ? items[0]?.id : undefined;
   // A thread the reader may no longer read has just gone: it is not opened again from the list that still holds it until the next poll.
@@ -589,12 +960,12 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="inbox" data-reading={reading}>
       {/* Soft tinted workspace canvas with clean elevated surfaces (Intercom/Crisp split-pane pattern, #8796). */}
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-muted/40 xl:grid xl:grid-cols-[316px_minmax(0,1fr)] xl:gap-2.5 xl:p-2.5 2xl:grid-cols-[340px_minmax(0,1fr)]">
+      <div className="flex min-h-0 flex-1 flex-col overflow-x-clip bg-muted/40 xl:grid xl:grid-cols-[316px_minmax(0,1fr)] xl:gap-2.5 xl:overflow-hidden xl:p-2.5 2xl:grid-cols-[340px_minmax(0,1fr)]">
         {showList && (
         <section
           ref={listRef}
           aria-label={t('listLabel')}
-          className={cn(paneClass, 'flex flex-col overflow-hidden bg-card xl:rounded-2xl xl:border xl:border-border/70 xl:shadow-xs')}
+          className={cn(paneClass, 'flex flex-col overflow-x-clip bg-card xl:overflow-hidden xl:rounded-2xl xl:border xl:border-border/70 xl:shadow-xs')}
           data-testid="inbox-list"
           onBlur={(e) => {
             if (!e.currentTarget.contains(e.relatedTarget)) captureAnchorNow();
@@ -858,7 +1229,100 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
                 {tn('budget')}
               </p>
             )}
+            {canWrite && !hideList && listReady && items.length > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-xs" data-testid="inbox-selection-bar">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={bulkBusy}
+                    data-testid="inbox-bulk-select-visible"
+                    className={cn('h-7 rounded-md px-2 text-xs text-muted-foreground hover:text-foreground', TOUCH_BUTTON)}
+                    onClick={() => {
+                      setBulkError(null);
+                      setBulkFeedback(null);
+                      setSelectedIds((prev) => selectVisibleIds(prev, items));
+                    }}
+                  >
+                    {selectedIds.size > 0
+                      ? ti('bulk.selectAll')
+                      : ti('bulk.selectVisible', { count: String(Math.min(items.length, CONVERSATION_BULK_MAX)) })}
+                  </Button>
+                  {selectedIds.size > 0 && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      disabled={bulkBusy}
+                      data-testid="inbox-bulk-clear-top"
+                      className={cn('h-7 rounded-md px-2 text-xs text-muted-foreground hover:text-foreground', TOUCH_BUTTON)}
+                      onClick={() => setSelectedIds(new Set())}
+                    >
+                      {ti('bulk.clear')}
+                    </Button>
+                  )}
+                </div>
+                <span className="hidden text-subtle-foreground xl:inline" data-testid="inbox-shortcuts-hint">
+                  {ti('shortcutsHint')}
+                </span>
+              </div>
+            )}
           </div>
+          {canWrite && !hideList && (bulkError !== null || bulkFeedback !== null) && (
+            <div className="shrink-0 space-y-1.5 border-b border-border/60 px-3 py-2">
+              {bulkError !== null && (
+                <Alert variant="destructive" data-testid="inbox-bulk-error">
+                  <AlertDescription className="flex items-center justify-between gap-2 text-xs">
+                    <span>{errorMessage(bulkError)}</span>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      aria-label={ti('bulk.dismissResult')}
+                      className={cn('h-6 px-1.5 text-xs max-sm:min-w-11 pointer-coarse:min-w-11', TOUCH_BUTTON)}
+                      onClick={() => setBulkError(null)}
+                    >
+                      <NavIcon name="close" className="size-3.5" />
+                    </Button>
+                  </AlertDescription>
+                </Alert>
+              )}
+              {bulkFeedback !== null && (
+                <Alert role="status" data-testid="inbox-bulk-result">
+                  <AlertDescription className="flex items-center justify-between gap-2 text-xs text-foreground">
+                    <span>
+                      {bulkFeedback.done === 0
+                        ? ti('bulk.noneChanged', { skipped: String(bulkFeedback.skipped) })
+                        : [
+                            ti(
+                              bulkFeedback.kind === 'resolve'
+                                ? 'bulk.doneResolve'
+                                : bulkFeedback.kind === 'reopen'
+                                  ? 'bulk.doneReopen'
+                                  : 'bulk.doneAssign',
+                              { done: String(bulkFeedback.done) },
+                            ),
+                            bulkFeedback.skipped > 0 ? ti('bulk.partialSkipped', { skipped: String(bulkFeedback.skipped) }) : null,
+                          ]
+                            .filter(Boolean)
+                            .join(' ')}
+                    </span>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      aria-label={ti('bulk.dismissResult')}
+                      className={cn('h-6 px-1.5 text-xs max-sm:min-w-11 pointer-coarse:min-w-11', TOUCH_BUTTON)}
+                      onClick={() => setBulkFeedback(null)}
+                    >
+                      <NavIcon name="close" className="size-3.5" />
+                    </Button>
+                  </AlertDescription>
+                </Alert>
+              )}
+            </div>
+          )}
           <div
             ref={listScrollRef}
             onScroll={(e) => scheduleScrollCapture(e.currentTarget.scrollTop)}
@@ -887,19 +1351,30 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
             {activated && !listRefetchFailed && items.length > 0 && (
               <div className={hideList ? 'hidden' : undefined} data-testid="inbox-list-content">
                 <ul ref={listUlRef} className="space-y-0.5 p-2">
-                  {items.map((c) => (
-                    <ConversationListItem
-                      key={c.id}
-                      conversation={c}
-                      open={c.id === openId}
-                      onOpen={() => {
-                        captureAnchorNow();
-                        openReading(c.id);
-                        onSearch({ ...search, c: c.id });
-                      }}
-                      suggested={suggested.get(c.id) ?? null}
-                    />
-                  ))}
+                  {items.map((c) => {
+                    const isSelected = selectedIds.has(c.id);
+                    return (
+                      <ConversationListItem
+                        key={c.id}
+                        conversation={c}
+                        open={c.id === openId}
+                        selectable={canWrite}
+                        selected={isSelected}
+                        selectionDisabled={bulkBusy || (!isSelected && selectedIds.size >= CONVERSATION_BULK_MAX)}
+                        onToggleSelect={() => {
+                          setBulkError(null);
+                          setBulkFeedback(null);
+                          setSelectedIds((prev) => toggleSelectedId(prev, c.id));
+                        }}
+                        onOpen={() => {
+                          captureAnchorNow();
+                          openReading(c.id);
+                          onSearch({ ...search, c: c.id });
+                        }}
+                        suggested={suggested.get(c.id) ?? null}
+                      />
+                    );
+                  })}
                 </ul>
                 <div className="p-3 pt-0 empty:hidden">
                   <LoadOlderConversations hasMore={list.hasMore} loading={list.loadingMore} failed={list.loadFailed} onLoad={list.loadMore} />
@@ -907,6 +1382,42 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
               </div>
             )}
             {activated && !hideList && !listRefetchFailed && search.q && list.searchPartial && <SearchOlderMessages older={older} days={CONVERSATION_SEARCH_DAYS} />}
+            {canWrite && !hideList && selectedIds.size > 0 && (
+              <InboxBulkActionBar
+                status={status}
+                selectedCount={selectedIds.size}
+                members={members}
+                assignTarget={assignTarget}
+                onAssignTargetChange={setAssignTarget}
+                busy={bulkBusy}
+                pendingAction={pendingBulkAction}
+                scrollContainerRef={split ? listScrollRef : undefined}
+                onResolve={() => {
+                  if (bulkBusy || selectedIds.size === 0) return;
+                  bulkResolve.reset?.();
+                  setBulkError(null);
+                  bulkResolve.mutate({ conversationIds: [...selectedIds], action: 'resolve' });
+                }}
+                onReopen={() => {
+                  if (bulkBusy || selectedIds.size === 0) return;
+                  bulkResolve.reset?.();
+                  setBulkError(null);
+                  bulkResolve.mutate({ conversationIds: [...selectedIds], action: 'reopen' });
+                }}
+                onAssign={() => {
+                  if (bulkBusy || selectedIds.size === 0) return;
+                  const target = parseBulkAssignTarget(assignTarget);
+                  if (target === undefined) return;
+                  bulkAssign.reset?.();
+                  setBulkError(null);
+                  bulkAssign.mutate({ conversationIds: [...selectedIds], assigneeUserId: target });
+                }}
+                onClear={() => {
+                  setSelectedIds(new Set());
+                  setAssignTarget('');
+                }}
+              />
+            )}
           </div>
         </section>
         )}

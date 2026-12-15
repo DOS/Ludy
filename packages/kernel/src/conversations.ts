@@ -52,6 +52,8 @@ import {
   googleBusinessPollDelayMinutes,
   conversationRules,
   zConversationAssign,
+  zConversationBulkAssign,
+  zConversationBulkResolve,
   zConversationAutoDraftSet,
   zConversationAwayReplyApprove,
   zConversationAwayReplyEnqueue,
@@ -159,6 +161,7 @@ import {
   type ConversationPersonalDataResult,
   type ConversationAttachmentView,
   type ConversationAutoDraft,
+  type ConversationBulkResult,
   type ConversationCounted,
   type ConversationChannelCounts,
   type ConversationChannelErased,
@@ -167,6 +170,7 @@ import {
   type ConversationPrivateReplied,
   type ConversationPurged,
   type ConversationRetention,
+  type ConversationSavedReplyContext,
   type ConversationDetail,
   type ConversationEvent,
   type ConversationKind,
@@ -3200,6 +3204,104 @@ export const conversationPostCounts = defineQuery({
   },
 });
 
+const EMPTY_SAVED_REPLY_CONTEXT: ConversationSavedReplyContext = {
+  companyName: null,
+  nextBookingAt: null,
+  openDealTitle: null,
+};
+
+// Loads non-erased company, earliest upcoming confirmed verified booking (scoped to member hosts matching CRM bookings),
+// and latest open CRM deal for the thread's linked canonical contact (#9086). Never throws when CRM is off or unlinked.
+async function loadSavedReplyContext(
+  ctx: Pick<QueryContext, 'trx' | 'orgId' | 'role' | 'installed' | 'appEnabled'>,
+  partyId: string | null,
+  me: string | null,
+): Promise<ConversationSavedReplyContext> {
+  if (!partyId) return { ...EMPTY_SAVED_REPLY_CONTEXT };
+  const partyRes = await sql<{
+    canonical_id: string;
+    erased_at: Date | null;
+    company_name: string | null;
+    company_erased_at: Date | null;
+  }>`
+    WITH RECURSIVE party_chain(id, duplicate_of, depth) AS (
+      SELECT p.id, p.duplicate_of, 1
+      FROM ludy_kernel.party p
+      WHERE p.org_id = ${ctx.orgId}::uuid AND p.id = ${partyId}::uuid
+      UNION ALL
+      SELECT p.id, p.duplicate_of, pc.depth + 1
+      FROM party_chain pc
+      JOIN ludy_kernel.party p ON p.org_id = ${ctx.orgId}::uuid AND p.id = pc.duplicate_of
+      WHERE pc.depth < 10
+    ),
+    canonical AS (
+      SELECT id FROM party_chain WHERE duplicate_of IS NULL ORDER BY depth DESC LIMIT 1
+    )
+    SELECT
+      p.id AS canonical_id,
+      p.erased_at,
+      CASE WHEN p.kind = 'organization' THEN p.name ELSE comp.name END AS company_name,
+      CASE WHEN p.kind = 'organization' THEN p.erased_at ELSE comp.erased_at END AS company_erased_at
+    FROM canonical c
+    JOIN ludy_kernel.party p ON p.org_id = ${ctx.orgId}::uuid AND p.id = c.id
+    LEFT JOIN ludy_kernel.party comp0 ON comp0.org_id = ${ctx.orgId}::uuid AND comp0.id = p.company_id
+    LEFT JOIN ludy_kernel.party comp ON comp.org_id = ${ctx.orgId}::uuid AND comp.id = COALESCE(comp0.duplicate_of, comp0.id)
+    LIMIT 1`.execute(ctx.trx);
+  const partyRow = partyRes.rows[0];
+  if (!partyRow || partyRow.erased_at !== null) return { ...EMPTY_SAVED_REPLY_CONTEXT };
+  const companyName = partyRow.company_erased_at === null ? (partyRow.company_name ?? null) : null;
+  const crmOn = ctx.installed('crm') && (ctx.appEnabled ? await ctx.appEnabled('crm') : true);
+  if (!crmOn) return { companyName, nextBookingAt: null, openDealTitle: null };
+
+  const canonicalId = partyRow.canonical_id;
+  const dealPromise = sql<{ title: string }>`
+    SELECT d.title
+    FROM ludy_crm.deal d
+    JOIN ludy_crm.pipeline_stage s ON s.org_id = d.org_id AND s.id = d.stage_id
+    JOIN ludy_kernel.party dp ON dp.org_id = d.org_id AND dp.id = d.party_id
+    WHERE d.org_id = ${ctx.orgId}::uuid
+      AND (dp.id = ${canonicalId}::uuid OR dp.duplicate_of = ${canonicalId}::uuid)
+      AND dp.erased_at IS NULL
+      AND s.kind = 'open'
+      AND d.closed_at IS NULL
+    ORDER BY d.updated_at DESC, d.id DESC
+    LIMIT 1`.execute(ctx.trx);
+
+  const canReadBookings = ctx.role !== 'viewer' && !(ctx.role === 'member' && me === null);
+  const restrictMemberBooking = ctx.role === 'member';
+  const bookingPromise = canReadBookings
+    ? sql<{ starts_at: Date | string }>`
+        SELECT b.starts_at
+        FROM ludy_crm.booking b
+        LEFT JOIN ludy_crm.event_type e ON e.org_id = b.org_id AND e.id = b.event_type_id
+        LEFT JOIN ludy_kernel.calendar_event ev ON ev.org_id = b.org_id AND ev.id = b.calendar_event_id
+        JOIN ludy_kernel.party bp ON bp.org_id = b.org_id AND bp.id = b.party_id
+        WHERE b.org_id = ${ctx.orgId}::uuid
+          AND (bp.id = ${canonicalId}::uuid OR bp.duplicate_of = ${canonicalId}::uuid)
+          AND bp.erased_at IS NULL
+          AND b.status = 'confirmed'
+          AND b.party_unverified = false
+          AND b.starts_at > now()
+          AND (
+            ${!restrictMemberBooking}
+            OR e.host_user_id = ${me}::uuid
+            OR ev.user_id = ${me}::uuid
+            OR EXISTS (
+              SELECT 1 FROM ludy_kernel.calendar_event h
+              WHERE h.org_id = b.org_id AND h.id = ANY(b.hold_event_ids) AND h.user_id = ${me}::uuid
+            )
+          )
+        ORDER BY b.starts_at ASC, b.id ASC
+        LIMIT 1`.execute(ctx.trx)
+    : Promise.resolve({ rows: [] as Array<{ starts_at: Date | string }> });
+
+  const [dealRes, bookingRes] = await Promise.all([dealPromise, bookingPromise]);
+  const openDealTitle = dealRes.rows[0]?.title ?? null;
+  const bookingStart = bookingRes.rows[0]?.starts_at;
+  const nextBookingAt = bookingStart !== undefined && bookingStart !== null ? new Date(bookingStart).toISOString() : null;
+  return { companyName, nextBookingAt, openDealTitle };
+}
+
 export const conversationGet = defineQuery({
   name: 'kernel.conversation.get',
   input: zConversationGet,
@@ -3384,6 +3486,7 @@ export const conversationGet = defineQuery({
           pendingPhoneStatus: consentRow.pending_phone_status as 'none' | 'pending' | 'accepted' | 'dismissed',
         }
       : null;
+    const savedReplyContext = await loadSavedReplyContext(ctx, row.party_id, me);
     return {
       conversation,
       others: otherRows.map((o) => ({
@@ -3429,6 +3532,7 @@ export const conversationGet = defineQuery({
       hideAllowed,
       shareInfoAllowed,
       shareConsent,
+      savedReplyContext,
       // A gap the history read could not fill, shown on the threads that were alive after it began.
       gap,
     };
@@ -5246,6 +5350,194 @@ export const conversationReopen = defineCommand({
     }
     ctx.audit({ conversation_id: conversation.id });
     return { conversationId: conversation.id };
+  },
+});
+
+interface LockedBulkConversationRow {
+  id: string;
+  kind: ConversationKind;
+  channel_connection_id: string;
+  status: ConversationStatus;
+  assignee_user_id: string | null;
+  write_allowed: boolean;
+}
+
+interface AssigneeCapability {
+  role: MemberRole;
+  canDirect: boolean;
+  channels: Set<string> | null;
+}
+
+const sortBulkIds = (ids: readonly string[]): string[] => [...ids].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+
+// Locks caller-readable conversations in deterministic UUID order (preventing deadlocks across concurrent bulk/single calls)
+// and computes conversation write permission inside the same scan so read-only direct holders cannot mutate threads (#9086).
+async function lockConversationsBulk(ctx: CommandContext, ids: readonly string[]): Promise<Map<string, LockedBulkConversationRow>> {
+  const ordered = sortBulkIds(ids);
+  if (ordered.length === 0) return new Map();
+  const { rows } = await sql<LockedBulkConversationRow>`
+    SELECT c.id,
+           c.kind,
+           c.channel_connection_id,
+           c.status,
+           c.assignee_user_id,
+           (ludy_kernel.conversation_access(c.kind, c.channel_connection_id, true) OR ludy_kernel.ctx_mcp_engage_write()) AS write_allowed
+    FROM ludy_kernel.conversation c
+    WHERE c.org_id = ${ctx.orgId}::uuid
+      AND c.id = ANY(${ordered}::uuid[])
+    ORDER BY c.id
+    FOR UPDATE OF c`.execute(ctx.trx);
+  return new Map(rows.map((r) => [r.id, r]));
+}
+
+async function loadAssigneeCapability(ctx: CommandContext, userId: string): Promise<AssigneeCapability | null> {
+  const member = await ctx.trx
+    .selectFrom('ludy_kernel.tenant_member')
+    .select('role')
+    .where('org_id', '=', ctx.orgId)
+    .where('user_id', '=', userId)
+    .executeTakeFirst();
+  if (!member || member.role === 'viewer') return null;
+  if (member.role === 'owner' || member.role === 'admin') {
+    return { role: member.role as MemberRole, canDirect: true, channels: null };
+  }
+  const [held, chanRows] = await Promise.all([
+    ctx.trx
+      .selectFrom('ludy_kernel.role_assignment as a')
+      .innerJoin('ludy_kernel.role_permission as p', 'p.role_key', 'a.role_key')
+      .select('p.permission')
+      .where('a.org_id', '=', ctx.orgId)
+      .where('a.user_id', '=', userId)
+      .where('a.legal_entity_id', 'is', null)
+      .where('p.permission', 'in', ['kernel.conversation.direct.read', 'kernel.conversation.direct.write'])
+      .execute(),
+    ctx.trx
+      .selectFrom('ludy_kernel.channel_access')
+      .select('channel_connection_id')
+      .where('org_id', '=', ctx.orgId)
+      .where('user_id', '=', userId)
+      .execute(),
+  ]);
+  const perms = new Set(held.map((r) => r.permission));
+  const canDirect = perms.has('kernel.conversation.direct.read') && perms.has('kernel.conversation.direct.write');
+  const channels = chanRows.length === 0 ? null : new Set(chanRows.map((r) => r.channel_connection_id));
+  return { role: member.role as MemberRole, canDirect, channels };
+}
+
+function assigneeCanHandle(capability: AssigneeCapability, row: Pick<LockedBulkConversationRow, 'kind' | 'channel_connection_id'>): boolean {
+  if (capability.role === 'owner' || capability.role === 'admin') return true;
+  if ((row.kind === 'direct' || row.kind === 'email' || row.kind === 'lead') && !capability.canDirect) return false;
+  return capability.channels === null || capability.channels.has(row.channel_connection_id);
+}
+
+export const conversationBulkResolve = defineCommand({
+  name: 'kernel.conversation.bulk_resolve',
+  input: zConversationBulkResolve,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  handler: async (ctx, input): Promise<ConversationBulkResult> => {
+    const me = requireUser(ctx);
+    const locked = await lockConversationsBulk(ctx, input.conversationIds);
+    const done: string[] = [];
+    const skipped: ConversationBulkResult['skipped'] = [];
+    for (const conversationId of input.conversationIds) {
+      const row = locked.get(conversationId);
+      // Missing, cross-tenant, RLS-hidden, and read-only direct threads all share the exact same skip reason so existence never leaks.
+      if (!row || !row.write_allowed) {
+        skipped.push({ conversationId, reason: 'not_allowed' });
+        continue;
+      }
+      if ((input.action === 'resolve' && row.status === 'resolved') || (input.action === 'reopen' && row.status !== 'resolved')) {
+        skipped.push({ conversationId, reason: 'unchanged' });
+        continue;
+      }
+      done.push(row.id);
+    }
+    if (done.length > 0) {
+      if (input.action === 'resolve') {
+        await sql`
+          UPDATE ludy_kernel.conversation
+          SET status = 'resolved', resolved_at = ${ctx.now}::timestamptz, resolved_by = ${me}::uuid, updated_at = ${ctx.now}::timestamptz
+          WHERE org_id = ${ctx.orgId}::uuid
+            AND id = ANY(${done}::uuid[])`.execute(ctx.trx);
+      } else {
+        await sql`
+          WITH latest AS (
+            SELECT DISTINCT ON (m.conversation_id)
+              m.conversation_id,
+              m.direction
+            FROM ludy_kernel.conversation_message m
+            WHERE m.org_id = ${ctx.orgId}::uuid
+              AND m.conversation_id = ANY(${done}::uuid[])
+            ORDER BY m.conversation_id, m.seq DESC
+          )
+          UPDATE ludy_kernel.conversation c
+          SET status = CASE WHEN l.direction = 'out' THEN 'pending' ELSE 'new' END,
+              resolved_at = NULL,
+              resolved_by = NULL,
+              updated_at = ${ctx.now}::timestamptz
+          FROM (SELECT u.id FROM pg_catalog.unnest(${done}::uuid[]) AS u(id)) req
+          LEFT JOIN latest l ON l.conversation_id = req.id
+          WHERE c.org_id = ${ctx.orgId}::uuid
+            AND c.id = req.id`.execute(ctx.trx);
+      }
+    }
+    ctx.audit({
+      action: input.action,
+      done: done.length,
+      conversation_ids: done,
+      skipped: skipped.map((s) => ({ conversation_id: s.conversationId, reason: s.reason })),
+    });
+    return { done, skipped };
+  },
+});
+
+export const conversationBulkAssign = defineCommand({
+  name: 'kernel.conversation.bulk_assign',
+  input: zConversationBulkAssign,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  handler: async (ctx, input): Promise<ConversationBulkResult> => {
+    requireUser(ctx);
+    const capability = input.assigneeUserId !== null ? await loadAssigneeCapability(ctx, input.assigneeUserId) : null;
+    if (input.assigneeUserId !== null && !capability) {
+      throw new DomainError('ASSIGNEE_NOT_ALLOWED', 422, 'Người này không xử lý được hội thoại này');
+    }
+    const locked = await lockConversationsBulk(ctx, input.conversationIds);
+    const done: string[] = [];
+    const skipped: ConversationBulkResult['skipped'] = [];
+    for (const conversationId of input.conversationIds) {
+      const row = locked.get(conversationId);
+      if (!row || !row.write_allowed) {
+        skipped.push({ conversationId, reason: 'not_allowed' });
+        continue;
+      }
+      if (capability !== null && !assigneeCanHandle(capability, row)) {
+        skipped.push({ conversationId, reason: 'assignee_not_allowed' });
+        continue;
+      }
+      if (row.assignee_user_id === input.assigneeUserId) {
+        skipped.push({ conversationId, reason: 'unchanged' });
+        continue;
+      }
+      done.push(row.id);
+    }
+    if (done.length > 0) {
+      await sql`
+        UPDATE ludy_kernel.conversation
+        SET assignee_user_id = ${input.assigneeUserId}::uuid, updated_at = ${ctx.now}::timestamptz
+        WHERE org_id = ${ctx.orgId}::uuid
+          AND id = ANY(${done}::uuid[])`.execute(ctx.trx);
+    }
+    ctx.audit({
+      assigned: input.assigneeUserId !== null,
+      done: done.length,
+      conversation_ids: done,
+      skipped: skipped.map((s) => ({ conversation_id: s.conversationId, reason: s.reason })),
+    });
+    return { done, skipped };
   },
 });
 
@@ -8284,6 +8576,8 @@ export function buildConversationCommands(options: ConversationQuotaOptions = {}
     conversationAssign,
     conversationResolve,
     conversationReopen,
+    conversationBulkResolve,
+    conversationBulkAssign,
     conversationNoteAdd,
     conversationLinkContact,
     conversationFollowUp,

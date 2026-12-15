@@ -47,6 +47,7 @@ export const TIKTOK_SHOP_RETENTION_DAYS = 90;
 export const CONVERSATION_NOTE_MAX = 5_000;
 export const CONVERSATION_EVENTS_MAX = 1_000;
 export const CONVERSATION_LIST_MAX = 100;
+export const CONVERSATION_BULK_MAX = 50;
 export const CONVERSATION_SEARCH_MAX = 100;
 // The posts one list asks about at most (the post page lists the threads of all its channels).
 export const CONVERSATION_POSTS_MAX = 20;
@@ -548,15 +549,26 @@ export const CONVERSATION_DRAFT_MESSAGES = 12;
 export const zSavedReplyView = z.strictObject({ id: zId, title: z.string(), body: z.string(), keywords: z.array(z.string()), useCount: z.number().int() });
 export type SavedReplyView = z.infer<typeof zSavedReplyView>;
 
-// The one placeholder a saved reply may hold (#3102, plan docs/plan/conversations.md section 5.6): the contact's display name, written `{tên}`. It is
-// filled in the reply box when the reply is picked, so the person reads the final text before pressing Send, and the send command refuses a body that
-// still holds it, so the braces never reach a customer. No other field is a placeholder. Case and the missing diacritic are tolerated ("{Tên}", "{ten}"),
-// and spaces inside the braces; the body is read in NFC so a name typed with combining marks matches too.
+// Placeholders a saved reply may hold (#3102, #9086, plan docs/plan/conversations.md section 5.6): filled in the reply
+// box when picked so a person reads the final plain text before pressing Send. `hasNamePlaceholder` and `fillNamePlaceholder`
+// remain focused on `{tên}` so existing send guards and AI draft checks keep their exact behaviour.
 export const SAVED_REPLY_NAME_PLACEHOLDER = '{tên}';
+export const SAVED_REPLY_COMPANY_PLACEHOLDER = '{công_ty}';
+export const SAVED_REPLY_BOOKING_PLACEHOLDER = '{lịch_hẹn}';
+export const SAVED_REPLY_DEAL_PLACEHOLDER = '{cơ_hội}';
+export const SAVED_REPLY_PLACEHOLDERS = [
+  SAVED_REPLY_NAME_PLACEHOLDER,
+  SAVED_REPLY_COMPANY_PLACEHOLDER,
+  SAVED_REPLY_BOOKING_PLACEHOLDER,
+  SAVED_REPLY_DEAL_PLACEHOLDER,
+] as const;
 // One or two braces each side ("{tên}", "{{tên}}"): bounded, so a text of many braces cannot make the match slow.
 const NAME_PLACEHOLDER = /\{{1,2}[^\S\n]*t[eê]n[^\S\n]*\}{1,2}/giu;
-// The longest name that is put into a reply: a platform name is untrusted text of any length.
+const MERGE_PLACEHOLDERS = /\{{1,2}[^\S\n]*(?:(t[eê]n)|(c[oô]ng[ \t_]+ty|company(?:[ \t_]+name)?)|(l[iị]ch[ \t_]+h[eẹ]n|(?:next[ \t_]+)?booking)|(c[oơ][ \t_]+h[oộ]i|(?:open[ \t_]+)?deal))[^\S\n]*\}{1,2}/giu;
+// The longest merge value put into a reply: untrusted CRM/platform text of any length is sanitized to one line of plain text.
 const FILLED_NAME_MAX = 100;
+const FILLED_DEAL_MAX = 120;
+const MISSING_MARK = '\uE000';
 
 /** Picks the contact name used to fill `{tên}`: the linked contact's name first, else the name the platform gave, or null when neither is usable. */
 export function contactNameOf(contact: { partyName: string | null | undefined; displayName: string | null | undefined }): string | null {
@@ -568,36 +580,29 @@ export function hasNamePlaceholder(text: string): boolean {
   return new RegExp(NAME_PLACEHOLDER.source, NAME_PLACEHOLDER.flags).test(text.normalize('NFC'));
 }
 
-// What of a contact's name may be put into a reply: one line, no control or invisible characters, no braces (so a name can never write a placeholder),
-// at most FILLED_NAME_MAX characters. Null when nothing is left.
-function usableName(name: string | null | undefined): string | null {
-  if (!name) return null;
+// One line of plain text, no control or invisible characters, no braces (so substituted text can never write a placeholder),
+// bounded to `maxLen` Unicode code points. Null when nothing is left.
+function usableMergeValue(value: string | null | undefined, maxLen = FILLED_NAME_MAX): string | null {
+  if (!value) return null;
   const cleaned = Array.from(
-    name
+    value
       .normalize('NFC')
       .replace(/[\p{Cc}\p{Cf}{}]/gu, ' ')
       .replace(/\s+/gu, ' ')
       .trim(),
   )
-    .slice(0, FILLED_NAME_MAX)
+    .slice(0, maxLen)
     .join('')
     .trim();
   return cleaned === '' ? null : cleaned;
 }
 
-/** Fills the placeholder of a saved reply (or of a draft that kept it) with the contact's name. With no usable name the placeholder is dropped and the text
- * around it tidied (no double space, no space or stray comma before a mark), so no "{tên}" ever stays. A text with no placeholder comes back unchanged. */
-export function fillNamePlaceholder(text: string, name: string | null | undefined): string {
-  const body = text.normalize('NFC');
-  if (!hasNamePlaceholder(body)) return text;
-  const filled = usableName(name);
-  if (filled !== null) return body.replace(NAME_PLACEHOLDER, () => filled);
-  // Each placeholder becomes a mark, and only the spaces and the marks of punctuation next to a mark are tidied: the rest of the text stays as written.
-  const MARK = '\uE000';
-  return body
-    .replaceAll(MARK, '')
-    .replace(NAME_PLACEHOLDER, MARK)
-    .replace(/\uE000(?:[^\S\n]*\uE000)+/gu, MARK)
+// Each missing placeholder becomes `MISSING_MARK`, and only adjacent spaces/empty parens/punctuation marks are tidied.
+function tidyDroppedMarkers(text: string): string {
+  return text
+    .replace(/\([^\S\n]*\uE000[^\S\n]*\)/gu, MISSING_MARK)
+    .replace(/\[[^\S\n]*\uE000[^\S\n]*\]/gu, MISSING_MARK)
+    .replace(/\uE000(?:[^\S\n]*\uE000)+/gu, MISSING_MARK)
     .replace(/(^|\n)[^\S\n]*\uE000[^\S\n]*(?:[,;:]+[^\S\n]*)?/gu, '$1')
     .replace(/[,;:][^\S\n]*\uE000(?=[,.!?…])/gu, '')
     .replace(/([([])[^\S\n]*\uE000[^\S\n]*/gu, '$1')
@@ -605,6 +610,46 @@ export function fillNamePlaceholder(text: string, name: string | null | undefine
     .replace(/[^\S\n]*\uE000[^\S\n]*(?=\n|$)/gu, '')
     .replace(/[^\S\n]*\uE000[^\S\n]*/gu, ' ')
     .trim();
+}
+
+/** Fills `{tên}` of a saved reply (or of a draft that kept it) with the contact's name. With no usable name the placeholder is dropped and the text
+ * around it tidied (no double space, no space or stray comma before a mark), so no `{tên}` ever stays. A text with no placeholder comes back unchanged. */
+export function fillNamePlaceholder(text: string, name: string | null | undefined): string {
+  const body = text.normalize('NFC');
+  if (!hasNamePlaceholder(body)) return text;
+  const filled = usableMergeValue(name, FILLED_NAME_MAX);
+  if (filled !== null) return body.replace(NAME_PLACEHOLDER, () => filled);
+  return tidyDroppedMarkers(body.replaceAll(MISSING_MARK, '').replace(NAME_PLACEHOLDER, MISSING_MARK));
+}
+
+export interface SavedReplyMergeValues {
+  contactName?: string | null | undefined;
+  companyName?: string | null | undefined;
+  nextBookingTime?: string | null | undefined;
+  openDealTitle?: string | null | undefined;
+}
+
+/** Fills all saved reply merge fields (`{tên}`, `{công_ty}`, `{lịch_hẹn}`, `{cơ_hội}`) as plain text with safe fallbacks for missing values. */
+export function fillSavedReplyPlaceholders(text: string, values: SavedReplyMergeValues): string {
+  const body = text.normalize('NFC');
+  if (!new RegExp(MERGE_PLACEHOLDERS.source, MERGE_PLACEHOLDERS.flags).test(body)) return text;
+  const contact = usableMergeValue(values.contactName, FILLED_NAME_MAX);
+  const company = usableMergeValue(values.companyName, FILLED_NAME_MAX);
+  const booking = usableMergeValue(values.nextBookingTime, FILLED_NAME_MAX);
+  const deal = usableMergeValue(values.openDealTitle, FILLED_DEAL_MAX);
+  const replaced = body
+    .replaceAll(MISSING_MARK, '')
+    .replace(
+      MERGE_PLACEHOLDERS,
+      (_m: string, gName?: string, gCompany?: string, gBooking?: string, gDeal?: string) => {
+        if (gName !== undefined) return contact ?? MISSING_MARK;
+        if (gCompany !== undefined) return company ?? MISSING_MARK;
+        if (gBooking !== undefined) return booking ?? MISSING_MARK;
+        if (gDeal !== undefined) return deal ?? MISSING_MARK;
+        return MISSING_MARK;
+      },
+    );
+  return replaced.includes(MISSING_MARK) ? tidyDroppedMarkers(replaced) : replaced;
 }
 
 // Another thread of the same customer, as the contact panel lists it: what it is and where it stands.
@@ -691,6 +736,13 @@ export const zConversationSharePhoneResolved = z.strictObject({
 });
 export type ConversationSharePhoneResolved = z.infer<typeof zConversationSharePhoneResolved>;
 
+export const zConversationSavedReplyContext = z.strictObject({
+  companyName: z.string().nullable(),
+  nextBookingAt: z.iso.datetime({ offset: true }).nullable(),
+  openDealTitle: z.string().nullable(),
+});
+export type ConversationSavedReplyContext = z.infer<typeof zConversationSavedReplyContext>;
+
 export const zConversationDetail = z.strictObject({
   conversation: zConversationSummary,
   messages: z.array(zConversationMessage),
@@ -714,6 +766,8 @@ export const zConversationDetail = z.strictObject({
   suggestions: z.array(zSavedReplyView),
   // The customer's other threads that the reader may read (CV3, the contact panel): newest first, at most CONVERSATION_OTHERS_MAX.
   others: z.array(zConversationOther),
+  // Linked contact & CRM context used to fill saved reply merge fields when composing a reply (#9086).
+  savedReplyContext: zConversationSavedReplyContext.optional(),
 });
 export type ConversationDetail = z.infer<typeof zConversationDetail>;
 
@@ -816,6 +870,29 @@ export const zConversationSettle = z.strictObject({ messageId: zId, action: z.en
 export const zConversationHide = z.strictObject({ messageId: zId, hidden: z.boolean() });
 export const zConversationAssign = z.strictObject({ conversationId: zId, assigneeUserId: zId.nullable() });
 export const zConversationId = z.strictObject({ conversationId: zId });
+// Bounded bulk triage (#9086): up to 50 unique conversation IDs in the caller's active org.
+export const CONVERSATION_BULK_RESOLVE_ACTIONS = ['resolve', 'reopen'] as const;
+export type ConversationBulkResolveAction = (typeof CONVERSATION_BULK_RESOLVE_ACTIONS)[number];
+export const CONVERSATION_BULK_SKIP_REASONS = ['not_allowed', 'unchanged', 'assignee_not_allowed'] as const;
+export type ConversationBulkSkipReason = (typeof CONVERSATION_BULK_SKIP_REASONS)[number];
+const zLowerId = zId.transform((id) => id.toLowerCase());
+const uniqueConversationIds = (ids: readonly string[]) => new Set(ids).size === ids.length;
+export const zConversationBulkIds = z.array(zLowerId).min(1).max(CONVERSATION_BULK_MAX).refine(uniqueConversationIds, 'each conversation once');
+export const zConversationBulkResolve = z.strictObject({
+  conversationIds: zConversationBulkIds,
+  action: z.enum(CONVERSATION_BULK_RESOLVE_ACTIONS),
+});
+export type ConversationBulkResolveInput = z.infer<typeof zConversationBulkResolve>;
+export const zConversationBulkAssign = z.strictObject({
+  conversationIds: zConversationBulkIds,
+  assigneeUserId: zLowerId.nullable(),
+});
+export type ConversationBulkAssignInput = z.infer<typeof zConversationBulkAssign>;
+export const zConversationBulkResult = z.strictObject({
+  done: z.array(zId),
+  skipped: z.array(z.strictObject({ conversationId: zId, reason: z.enum(CONVERSATION_BULK_SKIP_REASONS) })),
+});
+export type ConversationBulkResult = z.infer<typeof zConversationBulkResult>;
 export const zConversationNoteAdd = z.strictObject({ conversationId: zId, body: z.string().trim().min(1).max(CONVERSATION_NOTE_MAX).refine(noNul, 'NUL character') });
 export const zConversationLinkContact = z.strictObject({ conversationId: zId, partyId: zId.nullable() });
 // "Create task" from a conversation (CV3, #3295, plan docs/plan/conversations.md section 4 point 2): a person's own title (never the customer's words, which a task

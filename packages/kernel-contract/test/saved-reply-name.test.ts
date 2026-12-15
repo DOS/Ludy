@@ -2,7 +2,20 @@
 // The contact-name placeholder of a saved reply (#3102): `{tên}` is filled with the contact's name, and with no usable name it is dropped cleanly, so no
 // brace ever stays in a text that goes to a customer.
 import { describe, expect, it } from 'vitest';
-import { contactNameOf, fillNamePlaceholder, hasNamePlaceholder, SAVED_REPLY_NAME_PLACEHOLDER } from '../src/index.ts';
+import {
+  CONVERSATION_BULK_MAX,
+  contactNameOf,
+  fillNamePlaceholder,
+  fillSavedReplyPlaceholders,
+  hasNamePlaceholder,
+  SAVED_REPLY_BOOKING_PLACEHOLDER,
+  SAVED_REPLY_COMPANY_PLACEHOLDER,
+  SAVED_REPLY_DEAL_PLACEHOLDER,
+  SAVED_REPLY_NAME_PLACEHOLDER,
+  SAVED_REPLY_PLACEHOLDERS,
+  zConversationBulkAssign,
+  zConversationBulkResolve,
+} from '../src/index.ts';
 
 describe('hasNamePlaceholder', () => {
   it('sees the placeholder in its spellings and nothing else', () => {
@@ -114,6 +127,78 @@ describe('fillNamePlaceholder', () => {
         expect(hasNamePlaceholder(out)).toBe(false);
         expect(out).not.toMatch(/[{}]/u);
       }
+    }
+  });
+});
+
+describe('fillSavedReplyPlaceholders (#9086)', () => {
+  it('substitutes contact name, company name, next booking time, and open deal title as plain text', () => {
+    expect(SAVED_REPLY_COMPANY_PLACEHOLDER).toBe('{công_ty}');
+    expect(SAVED_REPLY_BOOKING_PLACEHOLDER).toBe('{lịch_hẹn}');
+    expect(SAVED_REPLY_DEAL_PLACEHOLDER).toBe('{cơ_hội}');
+    expect(SAVED_REPLY_PLACEHOLDERS).toEqual(['{tên}', '{công_ty}', '{lịch_hẹn}', '{cơ_hội}']);
+    const template = 'Chào {tên} ({công_ty}), hẹn {lịch_hẹn} trao đổi về {cơ_hội}.';
+    const out = fillSavedReplyPlaceholders(template, {
+      contactName: 'Chị Hương',
+      companyName: 'Công ty An Khang',
+      nextBookingTime: '09:30 20/12/2026',
+      openDealTitle: 'Gói phần mềm Q1',
+    });
+    expect(out).toBe('Chào Chị Hương (Công ty An Khang), hẹn 09:30 20/12/2026 trao đổi về Gói phần mềm Q1.');
+  });
+
+  it('drops missing or unlinked fields cleanly without braces, null literals, or re-injection', () => {
+    expect(
+      fillSavedReplyPlaceholders('Chào {tên} ({công_ty}), lịch {lịch_hẹn} cho {cơ_hội}.', {
+        contactName: 'Lan\n\u200B{cơ_hội}',
+        companyName: null,
+        nextBookingTime: undefined,
+        openDealTitle: '  ',
+      }),
+    ).toBe('Chào Lan cơ_hội, lịch cho.');
+    expect(
+      fillSavedReplyPlaceholders('Hi {tên}, {company} / {booking} / {deal}!', {
+        contactName: null,
+        companyName: 'Minh Tâm Co',
+        nextBookingTime: null,
+        openDealTitle: null,
+      }),
+    ).toBe('Hi, Minh Tâm Co / / !');
+  });
+
+  it('leaves literal {name} and plain text without supported placeholders unchanged', () => {
+    const raw = 'Chào anh, giá {name} 100k ạ';
+    expect(fillSavedReplyPlaceholders(raw, { contactName: 'Lan', companyName: 'X' })).toBe(raw);
+    expect(hasNamePlaceholder(raw)).toBe(false);
+  });
+});
+
+describe('bulk triage schemas (#9086)', () => {
+  const id = (n: number) => `01900000-0000-7000-8000-${String(n).padStart(12, '0')}`;
+
+  it('enforces strict objects, unique IDs, and the 50-thread limit', () => {
+    expect(CONVERSATION_BULK_MAX).toBe(50);
+    expect(zConversationBulkResolve.safeParse({ conversationIds: Array.from({ length: 50 }, (_, i) => id(i + 1)), action: 'resolve' }).success).toBe(true);
+    expect(zConversationBulkResolve.safeParse({ conversationIds: Array.from({ length: 51 }, (_, i) => id(i + 1)), action: 'resolve' }).success).toBe(false);
+    expect(zConversationBulkResolve.safeParse({ conversationIds: [], action: 'resolve' }).success).toBe(false);
+    expect(zConversationBulkResolve.safeParse({ conversationIds: [id(1), id(1)], action: 'reopen' }).success).toBe(false);
+    expect(zConversationBulkResolve.safeParse({ conversationIds: [id(1)], action: 'resolve', extra: 1 }).success).toBe(false);
+
+    expect(zConversationBulkAssign.safeParse({ conversationIds: [id(1)], assigneeUserId: id(2) }).success).toBe(true);
+    expect(zConversationBulkAssign.safeParse({ conversationIds: [id(1)], assigneeUserId: null }).success).toBe(true);
+    expect(zConversationBulkAssign.safeParse({ conversationIds: [id(1), id(1)], assigneeUserId: null }).success).toBe(false);
+
+    // Uppercase UUIDs normalize to lowercase before deduplication and handler lookup.
+    const upperHex = '01900000-0000-7000-8000-0000000000AB';
+    const parsedResolve = zConversationBulkResolve.safeParse({ conversationIds: [upperHex], action: 'resolve' });
+    expect(parsedResolve.success).toBe(true);
+    if (parsedResolve.success) expect(parsedResolve.data.conversationIds).toEqual([upperHex.toLowerCase()]);
+    expect(zConversationBulkResolve.safeParse({ conversationIds: [upperHex, upperHex.toLowerCase()], action: 'resolve' }).success).toBe(false);
+    const parsedAssign = zConversationBulkAssign.safeParse({ conversationIds: [upperHex], assigneeUserId: '01900000-0000-7000-8000-0000000000CD' });
+    expect(parsedAssign.success).toBe(true);
+    if (parsedAssign.success) {
+      expect(parsedAssign.data.conversationIds).toEqual([upperHex.toLowerCase()]);
+      expect(parsedAssign.data.assigneeUserId).toBe('01900000-0000-7000-8000-0000000000cd');
     }
   });
 });

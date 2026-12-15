@@ -35,6 +35,7 @@ vi.mock('../src/lib/api.ts', async () => {
 });
 
 const { NoChannelsEmpty } = await import('../src/components/conversation-inbox-screen.tsx');
+const { ConversationListItem } = await import('../src/components/conversation-inbox.tsx');
 const { PaneError, ThreadSkeleton, PanelSkeleton } = await import('../src/components/conversation-states.tsx');
 
 type Locale = 'en' | 'vi';
@@ -113,6 +114,35 @@ describe('tap targets (IN-8)', () => {
       </NativeSelect>,
     );
     expect(/<select [^>]*>/.exec(selectHtml)?.[0] ?? '').toContain('max-md:min-h-11');
+    // Selectable thread list checkbox uses real @ludy/ui Checkbox with 44 px touch target hit inset (#9086).
+    const rowHtml = render(
+      <ConversationListItem
+        conversation={{
+          id: '01900000-0000-7000-8000-000000000001',
+          kind: 'comment_thread',
+          status: 'new',
+          channel: { connectionId: '01900000-0000-7000-8000-000000000002', provider: 'sandbox', displayName: 'Shop' },
+          postId: 'post-1',
+          contact: { identityId: null, displayName: 'Chị Lan', idTail: 'ab12', partyId: null, partyName: null },
+          assigneeUserId: null,
+          lastSeq: 1,
+          lastMessageAt: '2026-12-15T10:00:00.000Z',
+          lastInboundAt: '2026-12-15T10:00:00.000Z',
+          replyWindowUntil: null,
+          preview: 'Cho hỏi giá',
+          unread: false,
+          composing: [],
+          intent: null,
+        }}
+        open={false}
+        selectable
+        selected
+        onOpen={() => undefined}
+        onToggleSelect={() => undefined}
+      />,
+    );
+    expect(rowHtml).toContain('data-testid="conversation-select"');
+    expect(rowHtml).toContain('max-md:after:-inset-3.5');
     // The classes are strings only here; the measured 44 px at 390 wide is the Playwright test of the empty Inbox (e2e/tests/conversations.spec.ts).
   });
 });
