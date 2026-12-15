@@ -39,6 +39,7 @@ import { zTranscriptExport, zTranscriptExportInput } from './meeting-transcript-
 import { zMeetingTranscriptAttach, zMeetingTranscriptFileImportCall, zMeetingTranscriptFileImported } from './meeting-transcript-file.ts';
 import { zSalesInsightAnswer, zSalesInsightStatus } from './meeting-sales-insight.ts';
 import { zCatchUpAnswer, zCatchUpStatus } from './meeting-catch-up.ts';
+import { zChatRecapAnswer, zChatRecapInput, zChatRecapStatus } from './meeting-chat-recap.ts';
 import { zReminderOverdueItems, zReminderWordsAsk, zReminderWording } from './meeting-reminder.ts';
 import { zPayPromiseCheckOutput, zPayPromiseVyAnswer } from './meeting-pay-promise.ts';
 import { zNotesMinutesAnswer, zNotesMinutesApplied, zNotesMinutesApply, zNotesMinutesStatus } from './meeting-notes-minutes.ts';
@@ -877,6 +878,12 @@ export const meetingsContract = {
   catchUp: {
     status: oc.input(zMeetingRef).output(zCatchUpStatus),
     write: oc.input(zMeetingRef).output(zCatchUpAnswer),
+  },
+  // "Tóm tắt cho nhóm chat" (#8896): a short recap of the published decisions and action items to copy into a chat group; Ludy sends nothing. `status` is the button (the code-built list, which works with AI off,
+  // and whether the caller's own Vy may be asked), `write` the click that has the caller's own Vy word it, or the shorter one; an answer that fails a code check falls back to the code-built list. Nothing is stored.
+  chatRecap: {
+    status: oc.input(zMeetingRef).output(zChatRecapStatus),
+    write: oc.input(zChatRecapInput).output(zChatRecapAnswer),
   },
   // Draft minutes from typed notes for an unrecorded meeting (#5129, L32): only the recorder, only when zero transcript segments exist, and only returns a cited draft proposal without applying or publishing automatically.
   notesMinutes: {

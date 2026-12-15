@@ -142,6 +142,8 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 export function checkCatchUp(
   raw: string,
   input: { decisions: readonly string[]; items: ReadonlyArray<{ id: string; title: string; who: string; when: string }> },
+  // The most lines kept: five for a catch-up; the chat recap of the same published minutes (#8896) holds each line to the same checks and asks for more.
+  maxLines: number = CATCH_UP_LINES_MAX,
 ): CatchUpChecked {
   let parsed: unknown;
   try {
@@ -228,7 +230,7 @@ export function checkCatchUp(
     }
 
     const folded = foldTitleText(text);
-    if (folded === '' || seen.has(folded) || kept.length >= CATCH_UP_LINES_MAX) {
+    if (folded === '' || seen.has(folded) || kept.length >= maxLines) {
       dropped += 1;
       continue;
     }
