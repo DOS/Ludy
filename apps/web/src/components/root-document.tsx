@@ -5,6 +5,7 @@ import { bodyFont, codeFont } from '../app/fonts';
 import type { AppPageCopy } from '../content/app-page';
 import type { Dictionary } from '../content/vi';
 import { SITE_URL } from '../content/site';
+import { GoogleAnalytics } from './google-analytics';
 
 // Applies a theme the visitor picked earlier before the first paint; without one the page is light.
 const THEME_SCRIPT = `try{var t=localStorage.getItem('ludy-theme');if(t===null){var l=localStorage.getItem('crove-theme');if(l==='light'||l==='dark'){t=l;try{localStorage.setItem('ludy-theme',l);localStorage.removeItem('crove-theme')}catch(e){}}}if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t)}catch(e){}`;
@@ -67,7 +68,10 @@ export function RootDocument({ lang, children }: { lang: string; children: React
       <head>
         <script dangerouslySetInnerHTML={{ __html: THEME_SCRIPT }} />
       </head>
-      <body>{children}</body>
+      <body>
+        {children}
+        <GoogleAnalytics measurementId={process.env.NEXT_PUBLIC_GA_MEASUREMENT_ID} />
+      </body>
     </html>
   );
 }

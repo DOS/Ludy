@@ -156,7 +156,7 @@ function SalesAnalyticsSection({
               <Stat label={t('funnelDeals')} note={t('dealCount', { count: analytics.totalDeals })}>
                 {f.money(analytics.totalAmount)}
               </Stat>
-              <Stat label={t('winRate')} note={t('wonLostRatio', { won: analytics.wonCount, lost: analytics.lostCount })}>
+              <Stat label={t('winRate')} note={t('wonLostRatio', { won: f.number(analytics.wonCount), lost: f.number(analytics.lostCount) })}>
                 {pct(analytics.winRatePct)}
               </Stat>
               <Stat label={t('avgCycle')}>

@@ -15,6 +15,7 @@ import { briefFiguresPaired } from './brief-figure-pairing.ts';
 import { AskError, ASK_LIMITS, checkAnswer, checkSentenceBase, type AskLine, type CheckedSentence } from './meeting-ask.ts';
 import { dayWordsGrounded, numberWordsGrounded } from './meeting-grounding.ts';
 import type { BoundPorts } from './ports.ts';
+import { themeNamesGrounded, writesCount } from './theme-guard.ts';
 import { runFeature } from './run-feature.ts';
 
 export const CUSTOMER_VOICE_LIMITS = {
@@ -65,45 +66,13 @@ function jsonObject(raw: string): Record<string, unknown> {
   }
 }
 
-// How many customers or meetings raised something is code's to say (from the citations, shown beside the theme), so a theme may not write an exact count of them: a number (a digit, a percentage or a number word)
-// in front of a customer or meeting noun, with at most punctuation and one measure word between ("2 khách", "2khách", "hai khach", "ba vị khách", "15% khách", "2, khách", "hai doanh nghiệp", "2 nhóm khách", "phần
-// trăm khách"). Read on the text with its accents folded, so a missing mark does not hide a count, and whatever the cited facts hold (the shared figure checks read a digit that no cited fact writes and a number word
-// before a unit such as "hai ngày"; they do not see "hai khách", and a digit that an unrelated cited fact writes ("2 tuần") is "grounded" for them). A vague quantifier ("nhiều khách") is no count and stays.
-// Anchored by the noun, no repeated class around it.
-const COUNT_NUMBER = String.raw`(?:\d+(?:[.,]\d+)?\s*%|\d+(?:[.,]\d+)*|phan\s+tram|mot|hai|ba|bon|tu|nam|sau|bay|bam|tam|chin|muoi|chuc|tram|nghin|ngan|trieu|ty|both|one|two|three|four|five|six|seven|eight|nine|ten|dozen|hundred|thousand)`;
-const COUNT_NOUN = String.raw`(?:khach(?:\s+hang)?|cuoc\s+hop|buoi\s+hop|cuoc\s+gap|buoi\s+gap|lan\s+gap|nguoi|doanh\s+nghiep|cong\s+ty|ben|don\s+vi|noi|nhom|luot|customers?|clients?|meetings?|people|buyers?|companies|businesses|firms?|teams?|groups?)`;
-const COUNT_OF_CUSTOMERS = new RegExp(String.raw`(?<![a-z0-9])(?!mot\s+so\s)${COUNT_NUMBER}[\s,;:.\-/()]*(?:(?:vi|cai|con|chu|ca)\s+)?(?:(?:trong\s+)?so\s+(?:cac\s+)?)?${COUNT_NOUN}(?![a-z0-9])`, 'u');
-// Case and marks folded, đ as d: the words a count is read by.
-const foldForCount = (text: string): string => text.normalize('NFKC').normalize('NFD').replace(/\p{M}+/gu, '').toLowerCase().replace(/đ/gu, 'd');
-const writesCountOfCustomers = (text: string): boolean => COUNT_OF_CUSTOMERS.test(foldForCount(text));
+// How many customers or meetings raised something is code's to say (from the citations, shown beside the theme), so a theme may not write an exact count of them: the shared rule (`writesCount`, theme-guard.ts) reads
+// a number next to one of these nouns, written without accents and in lower case. A vague quantifier ("nhiều khách", "một số khách") is no count and stays.
+export const CUSTOMER_VOICE_COUNT_NOUNS = String.raw`khach(?:\s+hang)?|cuoc\s+hop|buoi\s+hop|cuoc\s+gap|buoi\s+gap|lan\s+gap|nguoi|doanh\s+nghiep|cong\s+ty|ben|don\s+vi|noi|nhom|luot|customers?|clients?|meetings?|people|buyers?|companies|businesses|firms?|teams?|groups?`;
 
 // The words a theme may open with that are no name (compared exactly, as written, accents and capital included): the prompt has every theme start with "Khách". Nothing else is exempt: the first word of a theme is a name
-// like any other unless a cited fact writes it, so "Phan chê giá", "Hoa chê giá" and "Nam chê giá" are refused.
+// like any other unless a cited fact writes it, so "Phan chê giá", "Hoa chê giá" and "Nam chê giá" are refused (`themeNamesGrounded`, theme-guard.ts).
 const THEME_OPENERS: ReadonlySet<string> = new Set(['Khách', 'Nhiều', 'Các', 'Một', 'Vài', 'Hầu', 'Đa', 'Phần', 'Cả', 'Mọi']);
-// Where a lower-case letter is followed by an upper-case one inside a word ("chịHùng"): a name glued to the word before it.
-const GLUED = /(?<=\p{Ll})(?=\p{Lu})/u;
-const LOOK_ALIKE = /[\u0250-\u02AF\u1D00-\u1DBF]/u;
-const lowerVi = (word: string): string => word.toLocaleLowerCase('vi');
-
-/**
- * Whether the names a theme writes come from the cited facts. Every capitalised word of the theme (a name, a place, a product, an acronym) must be a word of the cited facts, compared in lower case WITH its accents
- * ("Tuấn" is not "tuần"), the first word of the theme included, except an opener of THEME_OPENERS at the start. Words are cut at every character that is not a letter or a digit ("Pro,Hoa" is two words), a name glued to the
- * word before it ("chị/Hùng", "chịHùng") is a word of its own, and a word written with a look-alike letter must be held as written. A name written entirely in lower case is not told from a word. Pure, linear.
- */
-function themeNamesGrounded(text: string, citedText: string): boolean {
-  const split = (value: string): string[] => value.normalize('NFKC').split(/[^\p{L}\p{N}]+/u).flatMap((word) => word.split(GLUED)).filter((word) => word !== '');
-  const cited = new Set(split(citedText).map(lowerVi));
-  const words = split(text);
-  for (const [index, word] of words.entries()) {
-    if (LOOK_ALIKE.test(word) && !cited.has(lowerVi(word))) return false;
-    const first = word.charAt(0);
-    const capitalised = first !== lowerVi(first) && first === first.toLocaleUpperCase('vi');
-    if (!capitalised || cited.has(lowerVi(word))) continue;
-    if (index === 0 && THEME_OPENERS.has(word)) continue;
-    return false;
-  }
-  return true;
-}
 
 export interface CheckedCustomerVoice {
   // The themes that held up, in the order the model gave them: the checked sentence and the numbers (counting from 1, as the facts were numbered) of the facts it cites.
@@ -139,9 +108,9 @@ export function checkCustomerVoice(raw: string, facts: readonly AskLine[]): Chec
     const cited = lines.map((line) => line.text);
     if (cited.length === 0 || !briefFiguresPaired(sentence.text, cited)) return false;
     const citedJoined = cited.join('\n');
-    if (writesCountOfCustomers(sentence.text)) return false;
+    if (writesCount(sentence.text, CUSTOMER_VOICE_COUNT_NOUNS)) return false;
     // The names of the theme, read strictly (`themeNamesGrounded`): `checkSentenceBase` reads a name in the middle of a sentence only. No name of a meeting is given to the model, so none is held.
-    if (!themeNamesGrounded(sentence.text, citedJoined)) return false;
+    if (!themeNamesGrounded(sentence.text, citedJoined, THEME_OPENERS)) return false;
     return numberWordsGrounded(sentence.text, citedJoined) && dayWordsGrounded(sentence.text, citedJoined);
   });
   const kept = sound.slice(0, CUSTOMER_VOICE_LIMITS.themes);
