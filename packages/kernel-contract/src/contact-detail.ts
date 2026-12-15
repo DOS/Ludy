@@ -216,20 +216,18 @@ function isKnownIdentifier(text: string, start: number, last: number, loosened: 
   if (!/^\d+(?:-\d+)*$/.test(run)) return false;
   // At most 13 digits in all, and the first group no phone shape of its own: 0 and 1 to 9 with 9 to 11 digits, 84 with 11 or 12 (SN0912345678 and A84912345678 are phone numbers; HD-0001234567 is a code).
   if (run.replace(/-/g, '').length > 13) return false;
-  // At most 3 dash groups (DH-2026-001245-7), no group after the first and no window of 2 or 3 of them reads as a phone number (DH-0912-345-678, DH-2026-0912-345678): the digits of a window joined are 9 to 11 and start with 0, or 9 to 12 and start with 84.
+  // At most 3 dash groups (DH-2026-001245-7); no group and no window of 2 or 3 of them reads as a phone number (DH-0912-345-678, DH-2026-0912-345678).
   const groups = run.split('-');
   if (groups.length > 3) return false;
-  const phoneLike = (digits: string): boolean => digits.length >= 9 && ((digits.startsWith('0') && digits.length <= 11) || (digits.startsWith('84') && digits.length <= 12));
-  // The first group is phone-shaped, with no upper limit (a mobile padded with extra digits is still one): 0[1-9] with 9 or more digits, 84 with 11 or more, 00[1-9] with 10 or more (A00912345678).
-  const first = groups[0] as string;
-  if ((/^0[1-9]/.test(first) && first.length >= 9) || (first.startsWith('84') && first.length >= 11) || (/^00[1-9]/.test(first) && first.length >= 10)) return false;
-  // A group after the first is no phone number on its own either (DH-2026-0912345678, DH-1-0912345678); the first one is the glued form (SN0912345678, HD-0001234567) the PO accepted.
-  for (let k = 1; k < groups.length; k += 1) if (phoneLike(groups[k] as string)) return false;
+  // One predicate for the first group, each later group and each window of 2 or 3 groups, with no upper limit (a mobile padded with extra digits is still one): 0[1-9] with 9 or more digits, 84 with 11 or more,
+  // 00[1-9] with 10 or more (A00912345678). HD-0001234567, DH-2026-001245, GHN1234567890 and BG-202612-0034 are none of them.
+  const phoneShaped = (digits: string): boolean => (/^0[1-9]/.test(digits) && digits.length >= 9) || (digits.startsWith('84') && digits.length >= 11) || (/^00[1-9]/.test(digits) && digits.length >= 10);
+  for (let k = 0; k < groups.length; k += 1) if (phoneShaped(groups[k] as string)) return false;
   for (let k = 0; k < groups.length - 1; k += 1) {
     let joined = groups[k] as string;
     for (let e = k + 1; e < groups.length && joined.length <= 12; e += 1) {
       joined += groups[e] as string;
-      if (phoneLike(joined)) return false;
+      if (phoneShaped(joined)) return false;
     }
   }
   let i = start - 1;
