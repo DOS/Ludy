@@ -402,6 +402,8 @@ function dateGroups(groups: RegExpMatchArray[], chain: string): number[] {
 // group of the chain when a phone context stands in front of it (+84 28/38221234, Hotline 1900/6600; 8 to 12 digits), or at any group that starts with 0 (9 to 11 digits) or with 84 (9 to 12 digits). A window never starts at a
 // thousands group (exactly three digits behind one to three, joined by a bare comma, dot or middle dot: 2,000,000,000) or behind a dot or dash, never holds nothing but date groups (nor starts at a whole date with no phone context in front), and has at most four groups unless a phone
 // context is in front, it starts with 84, or its first group has three digits or more (028/38/22/12/34). Behind the weak gọi, a window that no phone starts like and that a currency word follows is an amount.
+// The digits of a window behind a phone word that read like a phone number: a mobile without its 0, or a number with its country code and a digit glued in front.
+const WORD_PHONE_DIGITS = /^(?:[35789]\d{8}|\d?84\d{9,10})$/;
 function joinOneChain(chain: string, text: string, offset: number): string {
   {
     if (!HAS_NEW_SEPARATOR.test(chain)) return chain;
@@ -410,6 +412,9 @@ function joinOneChain(chain: string, text: string, offset: number): string {
     for (const g of groups) digitsBefore.push((digitsBefore[digitsBefore.length - 1] as number) + g[0].length);
     const dates = dateGroups(groups, chain);
     const context = phoneContextBefore(text, offset, chain.replace(/\D/g, ''));
+    // (#9117) A phone word of the wider list (Zalo, Viber, LH ...) in front of the chain, with no context of the stronger kind: the chain from its first group is a phone number only when its digits read like one (a mobile without
+    // its 0, a digit glued in front of the country code); a window that starts with a 0 may have 5 groups: Zalo 912/345/678, Zalo 584/912/345/678, Zalo 5-09/12/34/56/78. A list of amounts or codes after such a word stays clean.
+    const wordContext = context === 0 && phoneWordBefore(text, offset);
     // The text between a group and the one before it, and (computed once, from the end backwards, so a long chain is walked once) whether every group from i onward has three digits and is joined to the one before it by the
     // same text as group i is.
     const joinerBefore: string[] = groups.map((g, i) => (i === 0 ? '' : chain.slice(((groups[i - 1] as RegExpMatchArray).index as number) + (groups[i - 1] as RegExpMatchArray)[0].length, g.index)));
@@ -436,11 +441,13 @@ function joinOneChain(chain: string, text: string, offset: number): string {
       const zero = group[0].startsWith('0');
       const country = group[0].startsWith('84');
       const behind = k === 0 && context > 0;
-      if (!behind && !zero && !country) continue;
+      const viaWord = k === 0 && wordContext && !behind && !zero && !country;
+      if (!behind && !zero && !country && !viaWord) continue;
       for (let e = Math.min(k + 4, groups.length - 1); e > k; e -= 1) {
         const total = (digitsBefore[e + 1] as number) - (digitsBefore[k] as number);
         const count = e - k + 1;
-        if (count === 5 && !(behind || country || group[0].length >= 3)) continue;
+        if (count === 5 && !(behind || country || viaWord || (k === 0 && wordContext) || group[0].length >= 3)) continue;
+        if (viaWord && !WORD_PHONE_DIGITS.test(chain.slice(from, (groups[e] as RegExpMatchArray).index! + (groups[e] as RegExpMatchArray)[0].length).replace(/\D/g, ''))) continue;
         const fits = behind ? total >= 8 && total <= 12 : zero ? total >= 9 && total <= 11 : total >= 9 && total <= 12;
         if (!fits) continue;
         let onlyDates = true;
@@ -475,7 +482,7 @@ function joinPhoneChains(text: string): string {
         if (result !== rest) return chain.slice(0, skip) + result;
       }
     }
-    const lead = /^\d{1,2}[.-]/.exec(chain);
+    const lead = /^(?:\d{1,2}[.-]){1,2}/.exec(chain);
     // A lead that ends in a dot in front of a group of exactly three digits is the thousands part of an amount (50.000/100.000, 1.000/2.000/3.000), not a glued digit.
     if (lead !== null && STARTS_LIKE_PHONE.test(chain.slice(lead[0].length)) && !(lead[0].endsWith('.') && /^\d{3}(?!\d)/.test(chain.slice(lead[0].length)))) {
       const rest = chain.slice(lead[0].length);

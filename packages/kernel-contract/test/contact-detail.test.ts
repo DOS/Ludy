@@ -1078,6 +1078,22 @@ describe('holdsContactDetail: a combining mark inside a number or after its sepa
     expect(scrubContactDetails('H\u1ecdp tel: 509 12/34/56/78 nh\u00e9', 200)).toBe('');
   });
 
+  it('finds a chain behind a phone word with a mobile without its 0, a typo in the country code or glued short groups (PO list for #9117)', () => {
+    for (const text of ['Zalo: 1.2.0912/345/678', 'Zalo 1-2-0912/345/678', 'Zalo 584/912/345/678', 'Zalo 5-09/12/34/56/78', 'Zalo 912/345/678', 'Zalo: 912/345/678', 'LH 912/345/678 nhé', 'Viber 912,345,678', 'Họp tel: 509 12/34/56/78 nhé']) {
+      expect(holdsContactDetail(text), text).toBe(true);
+      const scrubbed = scrubContactDetails(text, 200);
+      expect(/[0-9]{3}/u.test(scrubbed), scrubbed).toBe(false);
+      expect(holdsContactDetail(scrubbed), scrubbed).toBe(false);
+    }
+  });
+
+  it('leaves amounts, lists and codes alone behind the same words, and a 9-digit number with no phone word', () => {
+    for (const text of [
+      'Zalo 1.000/2.000/3.000 đ', 'Zalo 50.000/100.000', 'Zalo Pay 2.000, 3.000, 5.000 đồng', 'LH 100200/300/400', 'Call 20240001/0002/0003', 'Zalo 2026/2027', 'Zalo 10/11/12/13/14', 'Zalo 101,102,103,104',
+      'Mã 912/345/678', 'Tổng 912/345/678 đ', 'Số 912/345/678', 'Phòng 584/912', 'Lô 5-09/12/34/56/78', 'Ngày 05-09-2026 lúc 12/34/56/78', 'Zalo 3-5 người, 912 345',
+    ]) expect(holdsContactDetail(text), text).toBe(false);
+  });
+
   it('scrubs a glued chain behind a phone word without leaving a readable number', () => {
     const scrubbed = scrubContactDetails('Tel: 50912/345/678', 200);
     expect(/[0-9]{3}/u.test(scrubbed), scrubbed).toBe(false);
