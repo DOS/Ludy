@@ -204,6 +204,7 @@ async function start(request: StartRequest): Promise<StartReply> {
     consentAgreed: request.consentAgreed,
     keepVideo: request.keepVideo,
     liveNotes: request.liveNotes,
+    ...(request.summaryTemplate ? { summaryTemplate: request.summaryTemplate } : {}),
     streamId: request.streamId,
     ...(request.joinUrl ? { joinUrl: request.joinUrl } : {}),
     ...(request.projectId ? { projectId: request.projectId } : {}),
