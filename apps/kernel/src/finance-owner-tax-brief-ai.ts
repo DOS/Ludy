@@ -64,10 +64,10 @@ export function buildOwnerTaxBriefNoteFacts(
 
 export function ownerTaxBriefCacheKey(
   orgId: string,
-  brief: Pick<OwnerTaxBriefOut, 'legalEntityId' | 'period' | 'ledgerFingerprint'>,
+  brief: Pick<OwnerTaxBriefOut, 'legalEntityId' | 'period' | 'ledgerFingerprint' | 'confirmationStatus'>,
   language: 'vi' | 'en',
 ): string {
-  return `${orgId}\n${brief.legalEntityId}\n${brief.period}\n${brief.ledgerFingerprint}\n${language}`;
+  return `${orgId}\n${brief.legalEntityId}\n${brief.period}\n${brief.ledgerFingerprint}\n${brief.confirmationStatus}\n${language}`;
 }
 
 export async function draftOwnerTaxBriefNote(

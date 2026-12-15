@@ -414,7 +414,7 @@ import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeeting
 import { draftReorder, stockAi, suggestItems, suggestMarketplaceItems } from './stock-ai.ts';
 import { authorizeReturnText } from './marketplace-authorize-return.ts';
 import { partnerConnectSecret } from './marketplace-partner-app.ts';
-import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, buildStatementsHtkkXml, isAllowedReceiptFileSource, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, parseLyActionDraftDeterministic, readVerifiedTaxFilingReceipt, withIntakeAiApplyAuth, type EInvoiceSuggestSource, type LyActionDraft, type ManagerialPnlReport, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type StatementsFiling, type SuggestSource, type TaxFilingReceiptListResult, type TaxFilingReceiptMeta, type TaxFilingReceiptRecordResult, type TaxRiskAuditReport, type TaxRiskExplanationHistoryResult, type TaxRiskExplanationRecordResult, type OwnerTaxBriefPeriodResult, type OwnerTaxBriefConfirmResult, type CarryForwardListResult, type CarryForwardResolveResult } from '@ludy/mod-finance';
+import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, buildStatementsHtkkXml, buildTt58BookWorkbook, buildTt58StatementsWorkbook, isAllowedReceiptFileSource, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, parseLyActionDraftDeterministic, readVerifiedTaxFilingReceipt, withIntakeAiApplyAuth, type EInvoiceSuggestSource, type LyActionDraft, type ManagerialPnlReport, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type StatementsFiling, type SuggestSource, type TaxFilingReceiptListResult, type TaxFilingReceiptMeta, type TaxFilingReceiptRecordResult, type TaxRiskAuditReport, type TaxRiskExplanationHistoryResult, type TaxRiskExplanationRecordResult, type OwnerTaxBriefPeriodResult, type OwnerTaxBriefConfirmResult, type CarryForwardListResult, type CarryForwardResolveResult } from '@ludy/mod-finance';
 import { lookupFxRates } from './fx-rate-hub.ts';
 import { cashForecastAi, explainCashForecast } from './finance-cash-forecast-ai.ts';
 import { budgetAlertAi, explainBudgetAlert } from './finance-budget-alert-ai.ts';
@@ -8682,15 +8682,32 @@ export function createRpcHandler(
       statements: os.tt58.statements.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.tt58.statements', input, { actor, orgId })),
       ),
-      exportStatementsXlsx: os.tt58.exportStatementsXlsx.handler(({ context, input }) =>
-        inFinance(context, (orgId, actor) => runtime.query('finance.tt58.export_statements_xlsx', input, { actor, orgId })),
-      ),
+      exportStatementsXlsx: os.tt58.exportStatementsXlsx.handler(async ({ context, input }) => {
+        const data = await inFinance(context, (orgId, actor) => runtime.query<any>('finance.tt58.export_statements_data', input, { actor, orgId }));
+        const bytes = await buildTt58StatementsWorkbook(data.view, data.unit);
+        return {
+          filename: `bctc-tt58-draft-${input.year}.xlsx`,
+          mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          xlsxBase64: Buffer.from(bytes).toString('base64'),
+          draftPreview: true,
+        };
+      }),
       books: os.tt58.books.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.tt58.books', input, { actor, orgId })),
       ),
-      exportBookXlsx: os.tt58.exportBookXlsx.handler(({ context, input }) =>
-        inFinance(context, (orgId, actor) => runtime.query('finance.tt58.export_book_xlsx', input, { actor, orgId })),
-      ),
+      exportBookXlsx: os.tt58.exportBookXlsx.handler(async ({ context, input }) => {
+        const data = await inFinance(context, (orgId, actor) => runtime.query<any>('finance.tt58.export_book_data', input, { actor, orgId }));
+        const bytes = await buildTt58BookWorkbook(data.view, data.unit);
+        const bookCode = data.view.selectedBook?.code ?? input.book;
+        return {
+          filename: `so-${bookCode.toLowerCase()}-tt58-draft-${data.view.period.period}.xlsx`,
+          mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          xlsxBase64: Buffer.from(bytes).toString('base64'),
+          book: bookCode,
+          rowCount: data.view.selectedBook?.totals.rowCount ?? 0,
+          draftPreview: true,
+        };
+      }),
     },
     bank: {
       preview: os.bank.preview.handler(({ context, input }) =>

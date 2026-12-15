@@ -12,12 +12,10 @@ import type { MemberRole } from '@ludy/db';
 import {
   TT58_BOOK_NOT_APPLICABLE_REASON,
   TT58_NOT_ACTIVE_REASON,
-  XLSX_CONTENT_TYPE,
   vietnamToday,
   zTt58BookExportXlsxInput,
   zTt58BooksInput,
   type Tt58BookCode,
-  type Tt58BookExportXlsxOutput,
   type Tt58BooksInput,
   type Tt58BooksView,
 } from '@ludy/kernel-contract';
@@ -86,7 +84,7 @@ async function loadTt58BookLines(
 
   if (excludeClosing) {
     query = query.where(
-      sql<boolean>`NOT EXISTS (SELECT 1 FROM ludy_finance.journal_line c WHERE c.org_id = e.org_id AND c.entry_id = e.id AND c.account_code LIKE '911%')`,
+      sql<boolean>`NOT EXISTS (SELECT 1 FROM ludy_finance.journal_line c WHERE c.org_id = e.org_id AND c.entry_id = e.id AND c.legal_entity_id = l.legal_entity_id AND ${prefixConditionSql(sql.ref('c.account_code'), '911')})`,
     );
   }
 
@@ -305,23 +303,14 @@ export const tt58BooksQuery = defineQuery({
   },
 });
 
-export const tt58ExportBookXlsxQuery = defineQuery({
-  name: 'finance.tt58.export_book_xlsx',
+export const tt58ExportBookDataQuery = defineQuery({
+  name: 'finance.tt58.export_book_data',
   input: zTt58BookExportXlsxInput,
   access: ALL,
-  handler: async (ctx, input): Promise<Tt58BookExportXlsxOutput> => {
+  handler: async (ctx, input): Promise<{ view: Tt58BooksView; unit: BookExportUnit }> => {
     const { view, unit } = await readTt58Books(ctx, input);
-    const bytes = await buildTt58BookWorkbook(view, unit);
-    const bookCode = view.selectedBook?.code ?? input.book;
-    return {
-      filename: `so-${bookCode.toLowerCase()}-tt58-draft-${view.period.period}.xlsx`,
-      mimeType: XLSX_CONTENT_TYPE,
-      xlsxBase64: Buffer.from(bytes).toString('base64'),
-      book: bookCode,
-      rowCount: view.selectedBook?.totals.rowCount ?? 0,
-      draftPreview: true,
-    };
+    return { view, unit };
   },
 });
 
-export const tt58BookQueries = [tt58BooksQuery, tt58ExportBookXlsxQuery];
+export const tt58BookQueries = [tt58BooksQuery, tt58ExportBookDataQuery];
