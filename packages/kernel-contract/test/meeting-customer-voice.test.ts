@@ -43,6 +43,11 @@ describe('customerVoiceEligible', () => {
     expect(customerVoiceEligible('Gọi 0901​234​567')).toBe(false);
   });
 
+  it('is read alone: a number split over lines is the lines\' business (see customerVoiceLines)', () => {
+    expect(customerVoiceEligible('SĐT: 090')).toBe(true);
+    expect(customerVoiceEligible('1234567')).toBe(true);
+  });
+
   it('refuses a blank fact', () => {
     expect(customerVoiceEligible('')).toBe(false);
     expect(customerVoiceEligible('   ')).toBe(false);
@@ -96,6 +101,19 @@ describe('customerVoiceLines', () => {
     const lines = customerVoiceLines(facts([meeting(1, { title: 'Họp khách 0901 234 567' })]));
     expect(lines[0]?.meeting).toBe('');
     expect(lines[0]?.text).toBe('Khách 1 thấy giá cao');
+  });
+
+  it('holds back a phone number broken over neighbouring facts, and only the facts that make it', () => {
+    const lines = (list: string[]) => customerVoiceLines(facts([meeting(1, { facts: list })])).map((l) => l.text);
+    // Over two lines, as a summary cut at the line break gives them, however the break falls.
+    expect(lines(['Khách chê giá', 'SĐT: 090', '1234567', 'Khách cần giao nhanh'])).toEqual(['Khách chê giá', 'Khách cần giao nhanh']);
+    expect(lines(['Khách chê giá', 'Gọi 0901', '234 567', 'Khách cần giao nhanh'])).toEqual(['Khách chê giá', 'Khách cần giao nhanh']);
+    // Over three lines.
+    expect(lines(['Khách chê giá', 'Gọi 090', '123', '4567 nhé', 'Khách cần giao nhanh'])).toEqual(['Khách chê giá', 'Khách cần giao nhanh']);
+    // Inside one fact, as before.
+    expect(lines(['Khách chê giá', 'SĐT: 090. 1234567', 'Khách cần giao nhanh'])).toEqual(['Khách chê giá', 'Khách cần giao nhanh']);
+    // Ordinary neighbours are kept: figures and dates that are not a phone number. (An amount cut in the middle of its digits across two lines reads like a number and is held back: it fails closed.)
+    expect(lines(['Báo giá 120.000.000 đồng là cao', 'Hẹn 2026-12-18', 'Giao 15 xe', 'Khách chê giá'])).toHaveLength(4);
   });
 
   it('gives nothing for a window with no meeting', () => {

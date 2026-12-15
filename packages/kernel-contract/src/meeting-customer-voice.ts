@@ -127,8 +127,48 @@ const vnDay = (iso: string): string => {
   return new Date(at.getTime() + 7 * 3_600_000).toISOString().slice(0, 10);
 };
 
-// The facts of one meeting that may be given, in the order read (blank ones and ones with a contact detail left out).
-const eligibleFactsOf = (meeting: CustomerVoiceMeeting): string[] => meeting.facts.filter((fact) => customerVoiceEligible(fact)).map((fact) => customerVoiceFlat(fact)).filter((text) => text !== '');
+/**
+ * Which of a meeting's facts must not be given because of a contact detail, read fact by fact AND across neighbours: a summary is cut into lines, and a phone number broken over two or three lines ("SĐT: 090" and
+ * "1234567", "Gọi 0901" and "234 567") holds no contact detail in any one of them but reads as one when the model puts them together. A fact is held back when it holds one alone; when two neighbours hold one read
+ * together (joined by a space, and joined with nothing, as a number broken in the middle of its digits); and when three do and no pair inside them already does. Only the facts that make the contact detail are held
+ * back, never their neighbours. Pure, bounded by the facts of one meeting.
+ */
+function contactHeldBack(texts: readonly string[]): boolean[] {
+  const held = texts.map((text) => !customerVoiceEligible(text));
+  const together = (from: number, to: number): boolean => {
+    const parts = texts.slice(from, to + 1);
+    return holdsContact(parts.join(' ')) || holdsContact(parts.join(''));
+  };
+  const hits = (from: number, to: number): boolean => {
+    for (let i = from; i <= to; i += 1) if (held[i]) return true;
+    return false;
+  };
+  const pairs: number[] = [];
+  for (let i = 0; i + 1 < texts.length; i += 1) if (!hits(i, i + 1) && together(i, i + 1)) pairs.push(i);
+  const heldPairs = new Set(pairs.flatMap((i) => [i, i + 1]));
+  const triples: number[] = [];
+  for (let i = 0; i + 2 < texts.length; i += 1) {
+    // A triple counts only when none of its facts holds one alone and no pair inside it does.
+    if (hits(i, i + 2) || heldPairs.has(i) || heldPairs.has(i + 1) || heldPairs.has(i + 2)) continue;
+    if (together(i, i + 2)) triples.push(i);
+  }
+  for (const i of pairs) {
+    held[i] = true;
+    held[i + 1] = true;
+  }
+  for (const i of triples) {
+    held[i] = true;
+    held[i + 1] = true;
+    held[i + 2] = true;
+  }
+  return held;
+}
+
+// The facts of one meeting that may be given, in the order read (blank ones and ones with a contact detail, alone or across neighbours, left out).
+const eligibleFactsOf = (meeting: CustomerVoiceMeeting): string[] => {
+  const held = contactHeldBack(meeting.facts);
+  return meeting.facts.flatMap((fact, index) => (held[index] === true ? [] : [customerVoiceFlat(fact)])).filter((text) => text !== '');
+};
 
 /** How many facts pass `customerVoiceEligible` in all, before the cap: more than CUSTOMER_VOICE_FACTS_MAX means the numbered lines left some out. */
 export const customerVoiceEligibleCount = (facts: CustomerVoiceFacts): number => facts.meetings.reduce((sum, meeting) => sum + eligibleFactsOf(meeting).length, 0);
