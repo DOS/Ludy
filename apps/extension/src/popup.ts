@@ -46,7 +46,21 @@ import {
   saveLastSummaryTemplate,
   suggestMeetingTitle,
 } from './meeting-prefill.ts';
-import { LOST_KEY, pendingScopeKey, readLost, readPendingScope, RECORDING_KEY, tabAddress, type LostState, type RecordingScope, type RecordingState, type StartReply, type StopReply } from './messages.ts';
+import {
+  LOST_KEY,
+  pendingScopeKey,
+  readLost,
+  readPendingScope,
+  RECORDING_KEY,
+  recordingElapsedMs,
+  tabAddress,
+  type LostState,
+  type PauseReply,
+  type RecordingScope,
+  type RecordingState,
+  type StartReply,
+  type StopReply,
+} from './messages.ts';
 import { captureActiveTab, CLIP_BODY_MAX, CLIP_TITLE_MAX, NOTES_SCOPE, parseTagsInput, WEB_CLIPPER_PERMISSIONS } from './page-capture.ts';
 import { formatClock, createIndexedDbChunkStore, noticeToCopy, otherNoticeLanguage, RECORDING_NOTICE, type RecordingMeta, type RecordingNoticeLanguage } from '@ludy/meeting-recorder';
 import { reportEnded, uploadSaved } from './capture-run.ts';
@@ -98,6 +112,7 @@ let summaryTemplatePicked = false;
 const popupLang = (): 'vi' | 'en' => (T === ENGLISH ? 'en' : 'vi');
 let ticker: ReturnType<typeof setInterval> | undefined;
 let stopping = false;
+let pauseBusy = false;
 let activePanelTab: 'meetings' | 'notes' = 'meetings';
 let confirmDiscardId: string | null = null;
 let discardBusyId: string | null = null;
@@ -258,12 +273,14 @@ function recordingBanner(
   onMount: Array<() => void>,
   liveContext: LiveNoteContext | null = null,
 ): Node[] {
-  const elapsedSecondsNow = (): number => Math.min(86_400, Math.max(0, Math.floor((Date.now() - recording.startedAt) / 1000)));
-  const clock = h('span', { class: 'rec' });
+  const isPaused = recording.paused === true;
+  const elapsedMsNow = (): number => recordingElapsedMs(recording, Date.now());
+  const elapsedSecondsNow = (): number => Math.min(86_400, Math.max(0, Math.floor(elapsedMsNow() / 1000)));
+  const clock = h('span', { class: isPaused ? 'rec rec-paused' : 'rec' });
   let bookmarkBtn: HTMLButtonElement | null = null;
   const updateClock = () => {
-    const elapsedMs = Date.now() - recording.startedAt;
-    clock.textContent = `REC ${formatClock(elapsedMs)}`;
+    const elapsedMs = elapsedMsNow();
+    clock.textContent = `${isPaused ? 'PAUSE' : 'REC'} ${formatClock(elapsedMs)}`;
     if (bookmarkBtn) {
       bookmarkBtn.textContent = T.recBookmark.replace('{time}', formatElapsedStamp(Math.floor(Math.max(0, elapsedMs) / 1000)));
     }
@@ -330,7 +347,7 @@ function recordingBanner(
     ) as HTMLButtonElement;
 
     const syncControlsDisabled = (busy: boolean) => {
-      const disabled = busy || stopping;
+      const disabled = busy || stopping || pauseBusy;
       if (bookmarkBtn) bookmarkBtn.disabled = disabled;
       noteInput.disabled = disabled;
       saveBtn.disabled = disabled;
@@ -426,6 +443,7 @@ function recordingBanner(
   updateClock();
   onMount.push(() => {
     clearTicker();
+    if (isPaused) return;
     const id = setInterval(() => {
       if (!clock.isConnected) clearInterval(id);
       else updateClock();
@@ -436,11 +454,34 @@ function recordingBanner(
   return [
     h(
       'div',
-      { class: 'rec-card' },
-      h('div', { class: 'rec-header' }, h('span', { class: 'rec-dot', 'aria-hidden': 'true' }), clock, h('span', { class: 'rec-title' }, label)),
+      { class: isPaused ? 'rec-card is-paused' : 'rec-card' },
+      h(
+        'div',
+        { class: 'rec-header' },
+        h('span', { class: isPaused ? 'rec-dot is-paused' : 'rec-dot', 'aria-hidden': 'true' }),
+        clock,
+        ...(isPaused ? [h('span', { class: 'badge badge-warn rec-paused-badge', id: 'rec-paused-badge' }, T.pausedBadge)] : []),
+        h('span', { class: 'rec-title' }, label),
+      ),
       ...(scopeMatch === 'same' && recording.micMissing ? [h('p', { class: 'error' }, T.micMissing)] : []),
       ...liveNotesNodes,
-      h('button', { class: 'danger btn-block', id: 'stop-recording', ...(stopping ? { disabled: true } : {}), onclick: () => void stopRecording() }, T.stop),
+      h(
+        'div',
+        { class: 'rec-controls' },
+        h(
+          'button',
+          {
+            class: isPaused ? 'primary btn-block' : 'btn-secondary btn-block',
+            id: 'pause-recording',
+            type: 'button',
+            'aria-pressed': isPaused ? 'true' : 'false',
+            ...(stopping || pauseBusy ? { disabled: true } : {}),
+            onclick: () => void togglePauseRecording(!isPaused),
+          },
+          pauseBusy ? (isPaused ? T.resuming : T.pausing) : isPaused ? T.resume : T.pause,
+        ),
+        h('button', { class: 'danger btn-block', id: 'stop-recording', ...(stopping || pauseBusy ? { disabled: true } : {}), onclick: () => void stopRecording() }, T.stop),
+      ),
     ),
   ];
 }
@@ -1984,11 +2025,40 @@ async function startRecording(): Promise<void> {
   await render();
 }
 
+async function togglePauseRecording(wantPaused: boolean): Promise<void> {
+  if (pauseBusy || stopping) return;
+  pauseBusy = true;
+  const pauseBtn = document.getElementById('pause-recording') as HTMLButtonElement | null;
+  const stopBtn = document.getElementById('stop-recording') as HTMLButtonElement | null;
+  if (pauseBtn) {
+    pauseBtn.disabled = true;
+    pauseBtn.textContent = wantPaused ? T.pausing : T.resuming;
+  }
+  if (stopBtn) stopBtn.disabled = true;
+  let reply: PauseReply | null = null;
+  try {
+    reply = (await chrome.runtime.sendMessage({ type: wantPaused ? 'pause' : 'resume' })) as PauseReply;
+  } catch {
+    reply = null;
+  } finally {
+    pauseBusy = false;
+  }
+  if (!reply || !reply.ok) {
+    notice = reply && !reply.ok && reply.reason === 'idle' ? T.recordingIdle : wantPaused ? T.pauseFailed : T.resumeFailed;
+  } else if (notice === T.pauseFailed || notice === T.resumeFailed) {
+    notice = '';
+  }
+  await mountShellAfterStorageRead();
+  await render();
+}
+
 async function stopRecording(): Promise<void> {
-  if (stopping) return;
+  if (stopping || pauseBusy) return;
   stopping = true;
   notice = T.uploading;
+  const pauseBtn = document.getElementById('pause-recording') as HTMLButtonElement | null;
   const stopBtn = document.getElementById('stop-recording') as HTMLButtonElement | null;
+  if (pauseBtn) pauseBtn.disabled = true;
   if (stopBtn) stopBtn.disabled = true;
   const existingNotice = document.getElementById('popup-notice');
   if (existingNotice) existingNotice.replaceChildren(notice);

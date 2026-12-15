@@ -19,6 +19,8 @@ contextBridge.exposeInMainWorld('ludyDesktopBridge', {
   },
 
   pillInit: () => ipcRenderer.invoke('desktop-capture:pill-init'),
+  pillPause: () => ipcRenderer.invoke('desktop-capture:pause'),
+  pillResume: () => ipcRenderer.invoke('desktop-capture:resume'),
   pillStop: () => ipcRenderer.invoke('desktop-capture:stop'),
   pillDetachEvent: () => ipcRenderer.invoke('desktop-capture:pill-detach-event'),
   pillBookmark: () => ipcRenderer.invoke('desktop-capture:pill-bookmark'),
@@ -39,6 +41,16 @@ contextBridge.exposeInMainWorld('ludyDesktopBridge', {
     const listener = () => cb();
     ipcRenderer.on('desktop-capture:worker-stop', listener);
     return () => ipcRenderer.removeListener('desktop-capture:worker-stop', listener);
+  },
+  onWorkerPause: (cb) => {
+    const listener = () => cb();
+    ipcRenderer.on('desktop-capture:worker-pause', listener);
+    return () => ipcRenderer.removeListener('desktop-capture:worker-pause', listener);
+  },
+  onWorkerResume: (cb) => {
+    const listener = () => cb();
+    ipcRenderer.on('desktop-capture:worker-resume', listener);
+    return () => ipcRenderer.removeListener('desktop-capture:worker-resume', listener);
   },
   onWorkerPcm: (cb) => {
     const listener = (_event, buffer) => cb(buffer);

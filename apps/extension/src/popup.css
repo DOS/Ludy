@@ -399,6 +399,7 @@ button.btn-danger:hover:not(:disabled) {
   background: var(--danger-hover);
 }
 
+#pause-recording,
 #stop-recording,
 #capture-save {
   min-height: 44px;
@@ -682,6 +683,11 @@ textarea {
   gap: 8px;
 }
 
+.rec-card.is-paused {
+  background: var(--warning-soft);
+  border-color: var(--warning);
+}
+
 .rec-dot {
   width: 8px;
   height: 8px;
@@ -690,11 +696,29 @@ textarea {
   flex: 0 0 auto;
 }
 
+.rec-dot.is-paused {
+  background: var(--warning);
+}
+
 .rec {
   color: var(--danger);
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+
+.rec.rec-paused {
+  color: var(--warning);
+}
+
+.rec-paused-badge {
+  flex: 0 0 auto;
+}
+
+.rec-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
 .rec-title {

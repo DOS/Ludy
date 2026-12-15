@@ -50,9 +50,26 @@ export function createSilenceMonitor(options: SilenceMonitorOptions) {
   let micSilentTicks = 0;
   let loopbackAlerted = false;
   let micAlerted = false;
+  let paused = false;
+
+  const resetCounts = (): void => {
+    loopbackSilentTicks = 0;
+    micSilentTicks = 0;
+    loopbackAlerted = false;
+    micAlerted = false;
+  };
 
   return {
     recordTick(loopbackRms: number, micRms: number): SilenceSnapshot {
+      if (paused) {
+        return {
+          loopbackSilent: false,
+          micSilent: false,
+          loopbackRms,
+          micRms,
+          newlyTriggered: [],
+        };
+      }
       const newlyTriggered: SilentAlertKind[] = [];
       if (options.checkLoopback) {
         if (loopbackRms <= threshold) {
@@ -86,11 +103,16 @@ export function createSilenceMonitor(options: SilenceMonitorOptions) {
         newlyTriggered,
       };
     },
+    setPaused(nextPaused: boolean): void {
+      if (paused === nextPaused) return;
+      paused = nextPaused;
+      resetCounts();
+    },
+    isPaused(): boolean {
+      return paused;
+    },
     reset(): void {
-      loopbackSilentTicks = 0;
-      micSilentTicks = 0;
-      loopbackAlerted = false;
-      micAlerted = false;
+      resetCounts();
     },
   };
 }
