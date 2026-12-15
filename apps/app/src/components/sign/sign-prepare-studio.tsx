@@ -917,7 +917,8 @@ export function SignPrepareStudio({
             type="button"
             variant="outline"
             size="sm"
-            className="min-h-11 text-xs"
+            className="min-h-11 text-xs aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+            focusableWhenDisabled
             aria-disabled={!fieldsDirty || savingFields || undefined}
             loading={savingFields}
             onClick={() => {
@@ -947,7 +948,8 @@ export function SignPrepareStudio({
             <Button
               type="button"
               size="sm"
-              className="min-h-11 text-xs"
+              className="min-h-11 text-xs aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+              focusableWhenDisabled
               aria-disabled={!canSend || primaryActionLoading || undefined}
               loading={primaryActionLoading}
               onClick={() => {

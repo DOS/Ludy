@@ -83,7 +83,7 @@ export interface SignTemplateStudioAdapterProps {
   readonly savingRoles: boolean;
   readonly onSaveQuickRoles: (
     nextRoles: ReturnType<typeof buildQuickRolesSavePayload>,
-  ) => void;
+  ) => Promise<boolean> | void;
   readonly fields: readonly DraftFieldPlacement[];
   readonly fieldsOnDoc: readonly DraftFieldPlacement[];
   readonly selectedFieldId: string | null;
@@ -321,9 +321,10 @@ export function SignTemplateStudioAdapter({
     ]);
   };
 
-  const handleCommitQuickRoles = () => {
+  const handleCommitQuickRoles = async () => {
     if (savingRoles || quickRolesDraft.length === 0) return;
-    onSaveQuickRoles(buildQuickRolesSavePayload(quickRolesDraft));
+    const res = await onSaveQuickRoles(buildQuickRolesSavePayload(quickRolesDraft));
+    if (res === false) return;
     setQuickRoleEditOpen(false);
     setExternalAnnouncement(tTplStudio('announceRolesSaved'));
   };
@@ -419,10 +420,11 @@ export function SignTemplateStudioAdapter({
         <Button
           type="button"
           size="sm"
-          className="min-h-11 text-xs"
+          className="min-h-11 text-xs aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+          focusableWhenDisabled
           aria-disabled={savingRoles || quickRolesDraft.length === 0 || undefined}
           loading={savingRoles}
-          onClick={handleCommitQuickRoles}
+          onClick={() => void handleCommitQuickRoles()}
           data-testid="studio-quick-role-save-btn"
         >
           {tTplStudio('quickEditSave')}

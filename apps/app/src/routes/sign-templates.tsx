@@ -2747,13 +2747,13 @@ export function SignTemplatesPage() {
     }
   }, [canOpenStudio, studioOpen]);
 
-  // Honor `?studio=1` deep link once per [slug, templateId] for writers only (viewers never open Studio).
+  // Honor `?studio=1` deep link once per org slug for writers only (viewers never open Studio).
   useEffect(() => {
     const wantsStudio =
       search.studio === '1' ||
       (typeof window !== 'undefined' && hasStudioQueryParam(window.location.search));
     if (!wantsStudio || !detail || !canOpenStudio) return;
-    const key = `${slug ?? ''}:${detail.template.id}`;
+    const key = slug ?? 'default';
     if (autoOpenedStudioForRef.current === key) return;
     autoOpenedStudioForRef.current = key;
     setStudioOpen(true);
@@ -4166,7 +4166,7 @@ export function SignTemplatesPage() {
                       </div>
                     )}
 
-                    {selectedField && editable ? (
+                    {selectedField && editable && !studioOpen ? (
                       <div className="space-y-3 rounded-md border border-border bg-card p-3">
                         <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                           <div className="space-y-1">
@@ -4351,7 +4351,7 @@ export function SignTemplatesPage() {
                       />
                     ) : null}
 
-                    {selectedField && editable ? (
+                    {selectedField && editable && !studioOpen ? (
                       <div className="flex flex-wrap items-center gap-1.5 text-xs">
                         <Button
                           type="button"
@@ -4661,14 +4661,19 @@ export function SignTemplatesPage() {
           activeRoleId={activeRoleId || null}
           onSelectRole={setActiveRoleId}
           savingRoles={rolesMutation.isPending}
-          onSaveQuickRoles={(nextRoles) =>
-            rolesMutation.mutate({
-              templateId: detail.template.id,
-              rolesRev: draftTracker.getRolesRevision(detail.template.id),
-              ...(metaRouting !== detail.template.routingMode ? { routingMode: metaRouting } : {}),
-              roles: nextRoles,
-            })
-          }
+          onSaveQuickRoles={async (nextRoles) => {
+            try {
+              await rolesMutation.mutateAsync({
+                templateId: detail.template.id,
+                rolesRev: draftTracker.getRolesRevision(detail.template.id),
+                ...(metaRouting !== detail.template.routingMode ? { routingMode: metaRouting } : {}),
+                roles: nextRoles,
+              });
+              return true;
+            } catch {
+              return false;
+            }
+          }}
           fields={fieldsDraft}
           fieldsOnDoc={fieldsForActiveDoc}
           selectedFieldId={selectedFieldId}

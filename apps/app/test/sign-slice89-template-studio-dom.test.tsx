@@ -299,10 +299,11 @@ describe('SignTemplateStudioAdapter mounted DOM behavior (#8933)', () => {
     expect(activeEl()).toBe(heading);
     expect(byTestId(container, 'studio-live-region')?.textContent).toBe('');
 
-    // Clicking Save transitions to busy (aria-disabled) WITHOUT dropping focus to document.body.
+    // Clicking Save transitions to busy (aria-disabled, never native disabled) WITHOUT dropping focus to document.body.
     const saveBtn = byTestId(container, 'studio-template-save-fields-btn');
     await clickNode(saveBtn);
     expect(saveBtn?.getAttribute('aria-disabled')).toBe('true');
+    expect(saveBtn?.getAttribute('disabled')).toBeNull();
     expect(activeEl()).toBe(saveBtn);
 
     // Quick Role Edit opens, adds a role, and saves.
