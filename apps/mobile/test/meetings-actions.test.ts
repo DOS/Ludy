@@ -494,4 +494,88 @@ describe('acceptCleanMeetingActionItems action executor', () => {
       },
     });
   });
+
+  it('aborts cleanly without N redundant RPCs when the meeting is missing (MEETING_NOT_FOUND or meeting NOT_FOUND)', async () => {
+    const item2 = fakeItem({ id: '00000000-0000-4000-8000-000000000202', title: 'Mục thứ hai' });
+    let acceptCalls = 0;
+
+    // Direct meeting NOT_FOUND message on acceptClean surfaces not-found immediately with 0 fallback calls.
+    const missingMeetingCleanClient = {
+      meetings: {
+        actionItems: {
+          acceptClean: async () => {
+            throw Object.assign(new Error('Meeting not found'), { code: 'NOT_FOUND', status: 404 });
+          },
+          accept: async () => {
+            acceptCalls += 1;
+            return { itemId: ITEM_ID, taskId: TASK_ID };
+          },
+        },
+      },
+    } as unknown as LudyClient;
+
+    expect(
+      await acceptCleanMeetingActionItems(
+        { client: missingMeetingCleanClient },
+        { meetingId: MEETING_ID, items: [fakeItem(), item2], role: 'member', confirmed: true },
+      ),
+    ).toEqual({ ok: false, reason: 'not-found', code: 'NOT_FOUND' });
+    expect(acceptCalls).toBe(0);
+
+    // Even when fallback runs (generic 404 NOT_FOUND on acceptClean), meeting-level not-found aborts on the 1st item.
+    const fallbackMissingMeetingClient = {
+      meetings: {
+        actionItems: {
+          acceptClean: async () => {
+            throw Object.assign(new Error('Not found'), { code: 'NOT_FOUND', status: 404 });
+          },
+          accept: async () => {
+            acceptCalls += 1;
+            throw Object.assign(new Error('Meeting missing'), { code: 'MEETING_NOT_FOUND', status: 404 });
+          },
+        },
+      },
+    } as unknown as LudyClient;
+
+    expect(
+      await acceptCleanMeetingActionItems(
+        { client: fallbackMissingMeetingClient },
+        { meetingId: MEETING_ID, items: [fakeItem(), item2], role: 'member', confirmed: true },
+      ),
+    ).toEqual({ ok: false, reason: 'not-found', code: 'MEETING_NOT_FOUND' });
+    expect(acceptCalls).toBe(1);
+
+    // Per-item ACTION_ITEM_NOT_FOUND continues through the remaining items.
+    let perItemCalls = 0;
+    const oneItemMissingClient = {
+      meetings: {
+        actionItems: {
+          accept: async (args: { itemId: string }) => {
+            perItemCalls += 1;
+            if (args.itemId === ITEM_ID) {
+              throw Object.assign(new Error('Item missing'), { code: 'ACTION_ITEM_NOT_FOUND', status: 404 });
+            }
+            return { itemId: args.itemId, taskId: TASK_ID };
+          },
+        },
+      },
+    } as unknown as LudyClient;
+
+    expect(
+      await acceptCleanMeetingActionItems(
+        { client: oneItemMissingClient },
+        { meetingId: MEETING_ID, items: [fakeItem(), item2], role: 'member', confirmed: true },
+      ),
+    ).toEqual({
+      ok: true,
+      value: {
+        accepted: 1,
+        taskIds: [TASK_ID],
+        skippedCount: 0,
+        failed: [{ itemId: ITEM_ID, title: 'Gửi hợp đồng cho khách', reason: 'not-found' }],
+        usedFallback: true,
+      },
+    });
+    expect(perItemCalls).toBe(2);
+  });
 });

@@ -16,7 +16,6 @@ export type MeetingResults = Awaited<ReturnType<LudyClient['meetings']['results'
 export type MeetingResultView = NonNullable<MeetingResults['published']>;
 export type MeetingActionItem = MeetingResults['items'][number];
 export type MeetingActionItemAccepted = Awaited<ReturnType<LudyClient['meetings']['actionItems']['accept']>>;
-export type MeetingActionItemsAccepted = Awaited<ReturnType<LudyClient['meetings']['actionItems']['acceptClean']>>;
 export type MeetingLinkTargets = Awaited<ReturnType<LudyClient['meetings']['linkTargets']>>;
 export type MeetingLinkTargetOption = MeetingLinkTargets['projects'][number];
 export type ChartResult = Awaited<ReturnType<LudyClient['chart']['get']>>;

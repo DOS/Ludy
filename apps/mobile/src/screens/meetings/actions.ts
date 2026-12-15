@@ -355,8 +355,11 @@ export async function acceptCleanMeetingActionItems(
         },
       };
     } catch (error) {
-      const { code } = readErrorCodeAndStatus(error);
-      if (code !== 'COMMAND_NOT_FOUND' && !(code === 'NOT_FOUND' && !isMeetingsModuleUnavailableError(error))) {
+      const { code, message } = readErrorCodeAndStatus(error);
+      const commandAbsent =
+        code === 'COMMAND_NOT_FOUND' ||
+        (code === 'NOT_FOUND' && !isMeetingsModuleUnavailableError(error) && !/meeting/i.test(message));
+      if (!commandAbsent) {
         return mapMeetingError(error, deps.onKernelError);
       }
     }
@@ -375,7 +378,8 @@ export async function acceptCleanMeetingActionItems(
       taskIds.push(outcome.value.taskId);
       continue;
     }
-    if (FATAL_BULK_REASONS.has(outcome.reason)) {
+    const isMeetingGone = outcome.reason === 'not-found' && outcome.code !== 'ACTION_ITEM_NOT_FOUND';
+    if (FATAL_BULK_REASONS.has(outcome.reason) || isMeetingGone) {
       if (taskIds.length === 0 && failed.length === 0) {
         return outcome;
       }

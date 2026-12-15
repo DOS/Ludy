@@ -1242,4 +1242,73 @@ describe('clearing the uploaded entries', () => {
     expect(res.items[0]?.status).toBe('uploaded');
     expect(res.items[0]?.pendingNotes).toBeUndefined();
   });
+
+  it('preserves pendingNotes without silently uploading or wiping notes when notesAppend is unavailable on pre-created item', async () => {
+    clearCaptureConfigCache();
+    const store = createMeetingRecordingQueueStore(memoryStore());
+    let mediaCalls = 0;
+    await store.save(SCOPE, [
+      {
+        ...storedItem(1, 'queued'),
+        serverMeetingId: MEETING_ID,
+        pendingNotes: [{ elapsedSeconds: 30, text: 'Lưu lại ghi chú này' }],
+      },
+    ]);
+
+    const missingFnController = createMeetingRecordingController({
+      store,
+      crypto: nodeCrypto,
+      createClient: () => ({ meetings: { create: async () => ({ meetingId: MEETING_ID }) } }) as unknown as LudyClient,
+      blobPort: fakeBlobPort({ 'file:///var/mobile/meeting-1.m4a': AUDIO_BYTES }),
+      fetchFn: async () => {
+        mediaCalls += 1;
+        return jsonResponse(200, { fileId: FILE_ID });
+      },
+      getAccessToken: async () => 'token-valid',
+      now: () => 1_764_700_000_000,
+    });
+
+    const missingRes = await missingFnController.drain(SCOPE);
+    expect(missingRes.uploadedCount).toBe(0);
+    expect(missingRes.failedCount).toBe(1);
+    expect(mediaCalls).toBe(0);
+    expect(missingRes.items[0]?.status).toBe('failed');
+    expect(missingRes.items[0]?.retryable).toBe(true);
+    expect(missingRes.items[0]?.lastErrorCode).toBe('NOTES_APPEND_UNAVAILABLE');
+    expect(missingRes.items[0]?.pendingNotes).toEqual([{ elapsedSeconds: 30, text: 'Lưu lại ghi chú này' }]);
+
+    // Even when notesAppend throws 404 NOT_FOUND on an older server, notes remain preserved rather than cleared.
+    await store.save(SCOPE, [
+      {
+        ...storedItem(2, 'queued'),
+        serverMeetingId: MEETING_ID,
+        pendingNotes: [{ elapsedSeconds: 42 }],
+      },
+    ]);
+    const notFoundController = createMeetingRecordingController({
+      store,
+      crypto: nodeCrypto,
+      createClient: () =>
+        ({
+          meetings: {
+            create: async () => ({ meetingId: MEETING_ID }),
+            notesAppend: async () => {
+              throw Object.assign(new Error('Not found'), { code: 'NOT_FOUND', status: 404 });
+            },
+          },
+        }) as unknown as LudyClient,
+      blobPort: fakeBlobPort({ 'file:///var/mobile/meeting-2.m4a': AUDIO_BYTES }),
+      fetchFn: async () => {
+        mediaCalls += 1;
+        return jsonResponse(200, { fileId: FILE_ID });
+      },
+      getAccessToken: async () => 'token-valid',
+      now: () => 1_764_700_000_000,
+    });
+    const notFoundRes = await notFoundController.drain(SCOPE);
+    expect(notFoundRes.failedCount).toBe(1);
+    expect(mediaCalls).toBe(0);
+    expect(notFoundRes.items[0]?.lastErrorCode).toBe('NOTES_APPEND_UNAVAILABLE');
+    expect(notFoundRes.items[0]?.pendingNotes).toEqual([{ elapsedSeconds: 42 }]);
+  });
 });

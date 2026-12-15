@@ -579,7 +579,11 @@ export async function uploadMeetingRecordingToServer(
     return { ok: false, kind: 'permanent', code: 'MEETING_NOT_FOUND', retryAfterSeconds: null };
   }
 
-  if (remainingNotes.length > 0 && client && typeof client.meetings.notesAppend === 'function') {
+  if (remainingNotes.length > 0) {
+    const notesAppend = client?.meetings?.notesAppend;
+    if (typeof notesAppend !== 'function') {
+      return { ok: false, kind: 'permanent', code: 'NOTES_APPEND_UNAVAILABLE', retryAfterSeconds: null };
+    }
     while (remainingNotes.length > 0) {
       if (input.isActive && !input.isActive()) {
         return { ok: false, kind: 'stale', code: 'STALE_SESSION', retryAfterSeconds: null };
@@ -587,7 +591,7 @@ export async function uploadMeetingRecordingToServer(
       const note = remainingNotes[0];
       if (!note) break;
       try {
-        await client.meetings.notesAppend({
+        await notesAppend({
           meetingId,
           elapsedSeconds: note.elapsedSeconds,
           ...(note.text ? { text: note.text } : {}),
@@ -596,16 +600,13 @@ export async function uploadMeetingRecordingToServer(
         await input.onPendingNoteFlushed?.(remainingNotes);
       } catch (error) {
         const classified = classifyRpcError(error, deps.onKernelError);
-        if (
-          classified.kind === 'permanent' &&
-          (classified.code === 'NOTES_TOO_LONG' ||
-            classified.code === 'VALIDATION' ||
-            classified.code === 'COMMAND_NOT_FOUND' ||
-            classified.code === 'NOT_FOUND')
-        ) {
+        if (classified.kind === 'permanent' && (classified.code === 'NOTES_TOO_LONG' || classified.code === 'VALIDATION')) {
           remainingNotes = [];
           await input.onPendingNoteFlushed?.(remainingNotes);
           break;
+        }
+        if (classified.kind === 'permanent' && (classified.code === 'COMMAND_NOT_FOUND' || classified.code === 'NOT_FOUND')) {
+          return { ok: false, kind: 'permanent', code: 'NOTES_APPEND_UNAVAILABLE', retryAfterSeconds: null };
         }
         return classified;
       }
@@ -992,12 +993,13 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
               const meetingGone = outcome.code === 'MEETING_NOT_FOUND' && target.serverMeetingId !== null;
               // A create key the server saw with other details: visible, and the member's retry makes a new key.
               const keyMismatch = outcome.code === 'IDEMPOTENCY_MISMATCH' && target.serverMeetingId === null;
+              const notesUnavailable = outcome.code === 'NOTES_APPEND_UNAVAILABLE';
               const updated: QueuedMeetingRecording = {
                 ...target,
                 status: 'failed',
                 attempts: target.attempts + 1,
                 nextRetryAt: null,
-                retryable: meetingGone || keyMismatch,
+                retryable: meetingGone || keyMismatch || notesUnavailable,
                 lastErrorCode: outcome.code,
                 updatedAt: nowMs,
               };
