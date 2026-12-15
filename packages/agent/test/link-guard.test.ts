@@ -2,7 +2,7 @@
 // The bare-domain link check shared by the member-Vy meeting outputs (#8910).
 import { describe, expect, it } from 'vitest';
 import { hasShownContact } from '../src/member-vy/meeting-grounding.ts';
-import { inventsLink, looksLikeDomain, looksLikeIpv4, plainDots, slashWordIsLink, trimMarks } from '../src/member-vy/link-guard.ts';
+import { inventsLink, linkGuardFor, looksLikeDomain, looksLikeIpv4, plainDots, slashWordIsLink, trimMarks } from '../src/member-vy/link-guard.ts';
 
 describe('looksLikeDomain', () => {
   it('finds a bare domain by its shape', () => {
@@ -48,16 +48,19 @@ describe('looksLikeIpv4 (#8965)', () => {
 
 describe('slashWordIsLink (#8988)', () => {
   it('lets a word with a slash through: and/or, km/h, OK/NG, Có/Không and the like', () => {
-    for (const word of ['và/hoặc', 'and/or', 'km/h', 'OK/NG', 'Có/Không', 'chị/Hùng', 'kg/m2', 'Yes/No', 'A/B', 'docs/bao-gia', 'x/1234']) {
+    for (const word of ['và/hoặc', 'and/or', 'km/h', 'OK/NG', 'Có/Không', 'chị/Hùng', 'kg/m2', 'Yes/No', 'A/B', 'docs/bao-gia', 'x/1234', '/']) {
       expect(slashWordIsLink(word), word).toBe(false);
     }
   });
 
   it('refuses a slash word that holds a dot, a colon, an @, 5 digits, a leading slash, a link mark or "go" first', () => {
-    for (const word of ['goo.gl/x', 'abc.app/x', '1.2.3.4/x', '/admin', 'localhost:3000/x', 'x/12345678', 'go/link', 'GO/link', 'a/b@c', 'a\\b/c', 'a/b%20c', 'a/b=c', 'a/b#c', 'a/b&c', 'a/b~c', 'a/b?c']) {
+    for (const word of ['goo.gl/x', 'abc.app/x', '1.2.3.4/x', '/admin', '//', '//evil', 'localhost:3000/x', 'x/12345678', 'go/link', 'GO/link', 'a/b@c', 'a\\b/c', 'a/b%20c', 'a/b=c', 'a/b#c', 'a/b&c', 'a/b~c', 'a/b?c']) {
       expect(slashWordIsLink(word), word).toBe(true);
     }
     expect(slashWordIsLink('goal/x')).toBe(false);
+    // A lone slash between words is a separator (#9002).
+    expect(inventsLink('Q&A / Hỏi đáp')).toBe(false);
+    expect(inventsLink('Họp // Hỏi đáp')).toBe(true);
   });
 });
 
@@ -75,6 +78,42 @@ describe('inventsLink: addresses and digit labels (#8965)', () => {
   it('lets figures, dates, abbreviations and the short forms through', () => {
     expect(inventsLink('Tổng 15.000.000.000 đ, 1.250.000.000 đ và 15.000.000 đ, tỷ lệ 1.5, giờ 18.12, ngày 28.11.2026.')).toBe(false);
     expect(inventsLink('Họp tại TP.HCM, Q.1, v.v. hạn 5/3.')).toBe(false);
+  });
+});
+
+describe('a lone slash (#9002)', () => {
+  it('is a separator between two words, and a link when it follows a colon or another lone slash', () => {
+    expect(inventsLink('Q&A / Hỏi đáp')).toBe(false);
+    expect(inventsLink('Mua / Bán và A / B')).toBe(false);
+    for (const text of ['https: / / evil', 'Xem https: / / evil . pro', 'Xem http: /evil', 'Xem https： / / evil', 'Xem / /evil', 'Xem ／／evil', 'Xem //evil', 'Xem / evil.pro', 'Xem /admin']) {
+      expect(inventsLink(text), text).toBe(true);
+    }
+    // Whatever the cited text holds: a link written with spaces is no word a line copies.
+    expect(inventsLink('Xem https: / / evil', 'Xem https: / / evil')).toBe(true);
+  });
+});
+
+describe('linkGuardFor (#9002)', () => {
+  const cases = ['Xem goo.gl/abc', 'Mở abc.app', 'Q&A / Hỏi đáp', 'Máy 1.2.3.4', 'TP.HCM và 15.000.000', 'Xem [x](abc.app)', 'Họp tuần', 'https: / / evil'];
+  const cited = ['', 'Link: goo.gl/abc', 'abc.app 1.2.3.4', 'Xem [x](abc.app)'];
+
+  it('answers as inventsLink does for every text and cited text', () => {
+    for (const source of cited) {
+      const guard = linkGuardFor(source);
+      for (const text of cases) expect(guard(text), `${text} | ${source}`).toBe(inventsLink(text, source));
+    }
+    expect(linkGuardFor()('Mở abc.app')).toBe(true);
+  });
+
+  it('works out the cited side once: 2000 texts against a 60 KB cited text take milliseconds, not seconds', () => {
+    const transcript = Array.from({ length: 1500 }, (_, i) => `Dòng ${i} bàn về giá, giao hàng và hợp đồng 12.${i % 90}`).join('\n').slice(0, 60_000);
+    const started = Date.now();
+    const guard = linkGuardFor(transcript);
+    let refused = 0;
+    for (let i = 0; i < 2000; i += 1) if (guard(i % 2 === 0 ? `Họp số ${i} về báo giá` : `Xem abc${i}.app`)) refused += 1;
+    expect(refused).toBe(1000);
+    // Rebuilding the cited side for each text took six seconds for these 2000; a generous bound.
+    expect(Date.now() - started).toBeLessThan(2000);
   });
 });
 

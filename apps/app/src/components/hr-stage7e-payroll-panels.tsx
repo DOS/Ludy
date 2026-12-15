@@ -67,11 +67,19 @@ export function HrPayslipPublishPanel({
     enabled: canManage,
   });
 
+  const invalidateCloseHub = async () => {
+    const closeHubKey = orpc.hr?.payroll?.closeHub?.key;
+    if (typeof closeHubKey === 'function') {
+      await queryClient.invalidateQueries({ queryKey: closeHubKey() });
+    }
+  };
+
   const publishMut = useMutation({
     mutationFn: () => client.hr.payroll.payslips.publish({ runId }),
     onSuccess: async (res) => {
       setLastPublish(res);
       await queryClient.invalidateQueries({ queryKey: orpc.hr.payroll.payslips.key() });
+      await invalidateCloseHub();
     },
   });
 
@@ -89,6 +97,7 @@ export function HrPayslipPublishPanel({
     onSuccess: async (_res, vars) => {
       setResolutionNotes((cur) => ({ ...cur, [vars.receiptId]: '' }));
       await queryClient.invalidateQueries({ queryKey: orpc.hr.payroll.payslips.key() });
+      await invalidateCloseHub();
     },
   });
 
