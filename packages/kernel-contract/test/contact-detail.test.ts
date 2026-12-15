@@ -809,9 +809,26 @@ describe('holdsContactDetail: amounts, tax codes, barcodes and codes (#9067)', (
     for (const text of ['Liên hệ0912345678', 'lh0912345678', 'sn0912345678', 'Gọi tôi0912345678', 'abcDH0912345678', 'ÀDH0912345678', 'ABCDEFGHI0912345678', 'Dh0912345678']) expect(holdsContactDetail(text), text).toBe(true);
   });
 
+  it('reads a code as the digits glued to its prefix only: no second number after a space, dot or dash, in any spelling (review of #9068)', () => {
+    for (const text of [
+      'DH1 0912345678', 'A1 0912 345 678', 'Ghi chú X0 0912345678 nhé', 'DH-2026 0912345678', 'DH-2026-0912-345-678', 'DH-0912-345-678', 'DH-2026-0912-345678', 'DH-84-912-345-678', 'AB12-0912.345.678', 'DH1.0912.345.678',
+      'DH1 84 912 345 678', 'DH0912345678 0987654321', 'DH12 ０９１２３４５６７８',
+    ]) expect(holdsContactDetail(text), text).toBe(true);
+    for (const text of ['DH-2026-001245 xong', 'DH-2026-001245-7', 'GHN1234567890 giao']) expect(holdsContactDetail(text), text).toBe(false);
+  });
+
+  it('keeps a code flagged behind a phone word, and a prefix that holds a phone word in any spelling', () => {
+    for (const text of ['sđt: A1 0912345678', 'Tel: A0912345678', 'Zalo DH0912345678', 'Liên hệ DH0912345678', 'Gọi DH0912345678']) expect(holdsContactDetail(text), text).toBe(true);
+    for (const text of ['GOI0912345678', 'LIENHE0912345678', 'SMS0912345678', 'CALLME0912345678', 'ZALOME0912345678', 'TELL0912345678', 'DT0912345678', 'HL0912345678']) expect(holdsContactDetail(text), text).toBe(true);
+  });
+
+  it('keeps an amount flagged behind a phone word of any kind, with or without a colon', () => {
+    for (const text of ['Zalo 912.345.678 đ', 'LH 912.345.678 đ', 'Liên hệ 912.345.678đ', 'ĐT 912.345.678 đ', 'Sms: 912.345.678 đ']) expect(holdsContactDetail(text), text).toBe(true);
+  });
+
   it('stays linear on hostile runs of codes, labels and amounts', () => {
     const started = Date.now();
-    for (const text of ['A1 '.repeat(100000), 'AB-1 '.repeat(60000), '9'.repeat(300000), 'MST 0 '.repeat(50000), '987.654.321 đ '.repeat(20000), 'GHN123456789 '.repeat(20000)]) holdsContactDetail(text);
+    for (const text of ['A1 '.repeat(100000), 'AB-1 '.repeat(60000), '9'.repeat(300000), 'MST 0 '.repeat(50000), '987.654.321 đ '.repeat(20000), 'GHN123456789 '.repeat(20000), `DH-${'1-'.repeat(150000)}1`, `DH-${'0912-'.repeat(60000)}1`]) holdsContactDetail(text);
     expect(Date.now() - started).toBeLessThan(5000);
   });
 });
