@@ -9,16 +9,26 @@ import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
+// Responsive breakpoint matching apps/app/src/lib/projects.ts (defaultProjectView switches board <-> list).
+const PHONE_BREAKPOINT_PX = 768;
+
 async function openEditTaskDialog(page: Page, taskTitle: string): Promise<void> {
-  const boardEditBtn = page.getByRole('button', { name: `Sửa ${taskTitle}`, exact: true });
-  if ((await boardEditBtn.count()) > 0 && (await boardEditBtn.first().isVisible())) {
-    await boardEditBtn.first().click();
+  const viewportWidth = page.viewportSize()?.width ?? 1440;
+  const isPhone = viewportWidth < PHONE_BREAKPOINT_PX;
+  // Wait for the responsive view transition before locating view-specific edit controls.
+  await expect(
+    page.getByRole('tab', { name: isPhone ? 'Danh sách' : 'Bảng', exact: true }),
+  ).toHaveAttribute('aria-selected', 'true');
+  if (isPhone) {
+    const listRow = page.locator('[data-testid="project-list-row"]', { hasText: taskTitle }).first();
+    await expect(listRow).toBeVisible();
+    await listRow.getByTestId('list-row-menu-trigger').click();
+    await page.getByTestId('task-menu-edit-item').click();
     return;
   }
-  const listRow = page.locator('[data-testid="project-list-row"]', { hasText: taskTitle }).first();
-  await expect(listRow).toBeVisible();
-  await listRow.getByTestId('list-row-menu-trigger').click();
-  await page.getByTestId('task-menu-edit-item').click();
+  const boardEditBtn = page.getByRole('button', { name: `Sửa ${taskTitle}`, exact: true }).first();
+  await expect(boardEditBtn).toBeVisible();
+  await boardEditBtn.click();
 }
 
 async function auditModalSurface(
