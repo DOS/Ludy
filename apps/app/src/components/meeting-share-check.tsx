@@ -51,16 +51,16 @@ export function ShareCheckBody({ status, answer, running, error, onRun }: ShareC
       <div className="space-y-1">
         <p className="text-xs text-muted-foreground">{t('desc')}</p>
         <p className="text-xs text-muted-foreground" data-testid="share-check-lines">
-          {t('linesRead', { count: read })}
+          {t('linesRead', { count: String(read) })}
         </p>
         {skipped > 0 && (
           <p className="text-xs text-muted-foreground" data-testid="share-check-skipped">
-            {t('skipped', { count: skipped })}
+            {t('skipped', { count: String(skipped) })}
           </p>
         )}
         {more && (
           <p className="text-xs text-muted-foreground" data-testid="share-check-more">
-            {t('more', { count: read })}
+            {t('more', { count: String(read) })}
           </p>
         )}
       </div>
@@ -94,12 +94,12 @@ export function ShareCheckBody({ status, answer, running, error, onRun }: ShareC
         )}
         {!running && answer?.state === 'checked' && answer.flags.length > 0 && (
           <div className="space-y-2" data-testid="share-check-flags">
-            <p className="text-sm font-medium text-foreground">{t('flagged', { count: answer.flags.length })}</p>
+            <p className="text-sm font-medium text-foreground">{t('flagged', { count: String(answer.flags.length) })}</p>
             <ul className="space-y-2">
               {answer.flags.map((flag) => (
                 <li key={flag.n} className="rounded-md border bg-muted/30 p-2 text-sm" data-testid="share-check-flag">
                   <p className="text-xs text-muted-foreground">
-                    {t('line', { n: flag.n })} · {t(`kinds.${flag.kind}`)} · <span className="font-medium text-foreground">{t(`categories.${flag.category}`)}</span>
+                    {t('line', { n: String(flag.n) })} · {t(`kinds.${flag.kind}`)} · <span className="font-medium text-foreground">{t(`categories.${flag.category}`)}</span>
                   </p>
                   <p className="whitespace-pre-wrap break-words">{flag.text}</p>
                 </li>
@@ -109,7 +109,7 @@ export function ShareCheckBody({ status, answer, running, error, onRun }: ShareC
         )}
         {!running && answer?.state === 'checked' && (
           <p className="text-xs text-muted-foreground" data-testid="share-check-note">
-            {t('checkedNote', { checked: answer.checked })}
+            {t('checkedNote', { checked: String(answer.checked) })}
           </p>
         )}
       </div>
