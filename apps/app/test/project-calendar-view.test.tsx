@@ -14,7 +14,6 @@ import {
   type ReactElement,
   type ReactNode,
 } from 'react';
-import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -166,6 +165,13 @@ vi.mock('../src/lib/api.ts', async () => {
     errorMessage: (err: unknown) => String(err),
   };
 });
+
+const bootstrapDom = createScopedDomHarness();
+bootstrapDom.installScopedDom();
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
+(globalThis.document as unknown as Record<string, unknown>).onchange = null;
+const { createRoot } = await import('react-dom/client');
+await bootstrapDom.teardownScopedDom();
 
 const { ProjectCalendarView } = await import('../src/components/projects/project-calendar-view.tsx');
 const { ProjectWorkToolbar } = await import('../src/components/project-work-toolbar.tsx');

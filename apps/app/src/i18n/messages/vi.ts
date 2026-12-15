@@ -24273,7 +24273,7 @@ export const vi = {
       unscheduledEmpty: 'Mọi công việc đang mở đều đã có hạn hoàn thành.',
       closeUnscheduledAria: 'Đóng danh sách việc chưa có hạn',
       vyScheduleBtn: 'Nhờ {gm} rà soát tiến độ',
-      addTaskOnDateAria: 'Thêm công việc cho ngày {date}',
+      addTaskOnDateAria: 'Thêm việc cho ngày {date}',
       addTaskShort: 'Thêm việc',
       quickCreateTitle: 'Thêm việc nhanh',
       quickCreatePlaceholder: 'Nhập tên công việc...',
