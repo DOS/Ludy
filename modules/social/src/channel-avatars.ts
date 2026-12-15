@@ -49,6 +49,7 @@ export const channelAvatarSet = defineCommand({
   input: z.strictObject({
     connectionId: zId,
     avatarDataUrl: z.string().max(CHANNEL_AVATAR_MAX_BYTES + 4096).nullable(),
+    preserveExisting: z.boolean().optional(),
   }),
   risk: 'R1',
   sideEffect: 'internal',
@@ -82,8 +83,9 @@ export const channelAvatarSet = defineCommand({
     }
 
     const updatedBy = ctx.actor.type === 'user' ? ctx.actor.userId : connection.connected_by;
-    const syncedAt = avatarDataUrl ? ctx.now : null;
-    await ctx.trx
+    const syncedAt = ctx.now;
+    const keepExisting = input.preserveExisting === true && avatarDataUrl === null;
+    const saved = await ctx.trx
       .insertInto('ludy_social.channel_policy')
       .values({
         org_id: ctx.orgId,
@@ -94,24 +96,33 @@ export const channelAvatarSet = defineCommand({
         updated_at: ctx.now,
       })
       .onConflict((oc) =>
-        oc.columns(['org_id', 'channel_connection_id']).doUpdateSet({
-          avatar_data_url: avatarDataUrl,
-          avatar_synced_at: syncedAt,
-          updated_by: updatedBy,
-          updated_at: ctx.now,
-        }),
+        oc.columns(['org_id', 'channel_connection_id']).doUpdateSet(
+          keepExisting
+            ? {
+                avatar_synced_at: syncedAt,
+                updated_by: updatedBy,
+                updated_at: ctx.now,
+              }
+            : {
+                avatar_data_url: avatarDataUrl,
+                avatar_synced_at: syncedAt,
+                updated_by: updatedBy,
+                updated_at: ctx.now,
+              },
+        ),
       )
-      .execute();
+      .returning(['avatar_data_url', 'avatar_synced_at'])
+      .executeTakeFirstOrThrow();
 
     ctx.audit({
       connection_id: input.connectionId,
-      cleared: avatarDataUrl === null,
+      cleared: saved.avatar_data_url === null,
       ...(bytes !== null ? { bytes } : {}),
     });
     return {
       connectionId: input.connectionId,
-      avatarDataUrl,
-      avatarSyncedAt: syncedAt ? syncedAt.toISOString() : null,
+      avatarDataUrl: saved.avatar_data_url,
+      avatarSyncedAt: saved.avatar_synced_at ? saved.avatar_synced_at.toISOString() : syncedAt.toISOString(),
     };
   },
 });

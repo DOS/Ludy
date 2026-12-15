@@ -2,7 +2,7 @@
 // SSRF-safe channel avatar downloader (#9013): fetches remote CDN images strictly over HTTPS via the
 // @ludy/kernel-runtime egress guard (zero cookies/auth headers, DNS-pinned public IPs, strict CDN host allowlist,
 // bounded redirects/bytes), verifies real PNG/JPEG/WebP magic bytes (rejecting SVG/HTML/oversize), and re-encodes as
-// an inline raster data URL matching ludy_social.channel_policy.avatar_data_url's CHECK constraint.
+// an inline raster data URL matching the channel policy avatar CHECK constraint.
 import { guardedFetch, type EgressOptions } from '@ludy/kernel-runtime';
 
 export const AVATAR_FETCH_TIMEOUT_MS = 5_000;

@@ -2,7 +2,7 @@
 // Nuelink 3-column empty-state grid, and per-channel settings in a right-side Sheet (#6957).
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
-import { useId, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { SOCIAL_QUEUE_SLOTS_MAX } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -503,12 +503,21 @@ export function SocialChannelsPage() {
   const avatars = new Map((avatarRows.data ?? []).map((a) => [a.connectionId, a.avatarDataUrl]));
   const hasAvatarChannels = (channels.data ?? []).some((c) => c.provider === 'facebook_page' || c.provider === 'instagram');
   const [avatarSyncNotice, setAvatarSyncNotice] = useState<'queued' | 'none' | null>(null);
+  const avatarSyncTimer = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (avatarSyncTimer.current !== null) window.clearTimeout(avatarSyncTimer.current);
+    },
+    [],
+  );
   const syncAvatars = useMutation({
     mutationFn: () => client.social.channels.syncAvatars({}),
     onSuccess: (res) => {
       setAvatarSyncNotice(res.queued ? 'queued' : 'none');
       if (res.queued) {
-        window.setTimeout(() => {
+        if (avatarSyncTimer.current !== null) window.clearTimeout(avatarSyncTimer.current);
+        avatarSyncTimer.current = window.setTimeout(() => {
+          avatarSyncTimer.current = null;
           void queryClient.invalidateQueries({ queryKey: orpc.social.channels.avatars.key() });
         }, 2500);
       }

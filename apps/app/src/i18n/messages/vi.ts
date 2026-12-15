@@ -33689,6 +33689,8 @@ export const vi = {
       REPORT_LINK_INVALID: 'Liên kết báo cáo không hợp lệ, đã bị thu hồi hoặc đã hết hạn',
       BRAND_LOGO_INVALID: 'Logo phải là ảnh PNG, WebP hoặc JPEG',
       BRAND_LOGO_TOO_LARGE: 'Logo lớn hơn 64 KB; hãy chọn ảnh nhỏ hơn',
+      AVATAR_INVALID: 'Ảnh đại diện kênh phải là ảnh PNG, WebP hoặc JPEG',
+      AVATAR_TOO_LARGE: 'Ảnh đại diện kênh vượt quá giới hạn 128 KB',
       BRAND_ACCENT_INVALID: 'Màu nhấn phải ở dạng #rrggbb',
       BRAND_ACCENT_LOW_CONTRAST: 'Màu nhấn quá nhạt so với nền trang; hãy chọn màu đậm hơn',
       LINK_INVALID: 'Liên kết phải bắt đầu bằng http:// hoặc https://',

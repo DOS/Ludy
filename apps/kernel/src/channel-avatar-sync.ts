@@ -73,11 +73,21 @@ export async function runChannelAvatarSyncJob(
       );
       const avatarUrl = await publisher.avatarUrl({ externalAccountId: item.externalAccountId, secret });
       if (!avatarUrl) {
+        await deps.runtime.execute(
+          'social.channel.set_avatar',
+          { connectionId: item.connectionId, avatarDataUrl: null },
+          options,
+        );
         skipped += 1;
         continue;
       }
       const avatarDataUrl = await download(avatarUrl);
       if (!avatarDataUrl) {
+        await deps.runtime.execute(
+          'social.channel.set_avatar',
+          { connectionId: item.connectionId, avatarDataUrl: null, preserveExisting: true },
+          options,
+        );
         failed += 1;
         continue;
       }

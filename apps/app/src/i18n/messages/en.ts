@@ -33685,6 +33685,8 @@ export const en = {
       REPORT_LINK_INVALID: 'The report link is not valid, was revoked or has expired',
       BRAND_LOGO_INVALID: 'The logo must be a PNG, WebP or JPEG image',
       BRAND_LOGO_TOO_LARGE: 'The logo is over 64 KB; choose a smaller image',
+      AVATAR_INVALID: 'The channel avatar must be a PNG, WebP or JPEG image',
+      AVATAR_TOO_LARGE: 'The channel avatar exceeds the 128 KB limit',
       BRAND_ACCENT_INVALID: 'The accent colour must be written as #rrggbb',
       BRAND_ACCENT_LOW_CONTRAST: 'The accent colour is too light on the page; choose a darker one',
       LINK_INVALID: 'A link must start with http:// or https://',

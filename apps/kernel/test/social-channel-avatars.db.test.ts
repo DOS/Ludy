@@ -226,6 +226,41 @@ suite('channel real avatars on PostgreSQL (#9013)', () => {
         [ig.connectionId, JPEG_DATA_URL],
       ]),
     );
+
+    // Transient CDN download failure preserves previously cached photo while stamping avatar_synced_at;
+    // confirmed silhouette/null URL clears any stale photo and stamps avatar_synced_at so batch advances.
+    const fbNoPhotoGraph: Fetch = async () =>
+      new Response(JSON.stringify({ id: 'fb-worker-1', picture: { data: { url: 'https://scontent.xx.fbcdn.net/s.png', is_silhouette: true } } }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    const retrySummary = await runChannelAvatarSyncJob(
+      {
+        runtime: worker,
+        broker: vault,
+        publishers: {
+          facebook_page: new FacebookPagePublisher(APP, fbNoPhotoGraph),
+          instagram: new InstagramPublisher(APP, igGraph),
+        },
+        downloadAvatar: async () => null,
+      },
+      org.orgId,
+    );
+    expect(retrySummary).toEqual({ checked: 2, synced: 0, skipped: 1, failed: 1 });
+    const afterRetry = await rt.query<ChannelAvatarItem[]>('social.channel.avatars', {}, { actor: asUser(org.owner), orgId: org.orgId });
+    expect(new Map(afterRetry.map((a) => [a.connectionId, a.avatarDataUrl]))).toEqual(
+      new Map([[ig.connectionId, JPEG_DATA_URL]]),
+    );
+    await admin(async (c) => {
+      const rows = (
+        await c.query<{ channel_connection_id: string; avatar_synced_at: Date | null }>(
+          'SELECT channel_connection_id, avatar_synced_at FROM ludy_social.channel_policy WHERE org_id = $1 ORDER BY channel_connection_id',
+          [org.orgId],
+        )
+      ).rows;
+      expect(rows).toHaveLength(2);
+      for (const r of rows) expect(r.avatar_synced_at).not.toBeNull();
+    });
   });
 
   it('syncs avatar best-effort on oauthFinish and enforces admin RBAC & rate limit on syncAvatars RPC', async () => {
