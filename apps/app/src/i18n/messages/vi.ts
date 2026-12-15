@@ -32430,6 +32430,15 @@ export const vi = {
       INVALID_PARTY_KIND: 'Chỉ tra cứu website công khai cho hồ sơ công ty',
       NO_ACTIVE_HYGIENE_RISK: 'Liên hệ này hiện không còn cảnh báo email lỗi hoặc mã số thuế cần xử lý.',
       VERIFIED_VALUE_PROTECTED: 'Giá trị này đã được con người xác minh và cần xác nhận ghi đè rõ ràng',
+      ANALYTICS_DAILY_BYTE_BUDGET_EXCEEDED: 'Đã dùng hết hạn mức dung lượng quét BigQuery trong ngày cho kết nối này',
+      ANALYTICS_QUERY_BYTE_CAP_EXCEEDED: 'Truy vấn BigQuery vượt quá hạn mức dung lượng quét cho mỗi lần chạy',
+      ANALYTICS_SQL_INVALID: 'Chỉ cho phép một câu lệnh SELECT hoặc WITH chỉ đọc trên BigQuery',
+      BIGQUERY_INVALID_RESPONSE: 'BigQuery trả về thông tin dung lượng quét không hợp lệ, vui lòng thử lại',
+      BIGQUERY_NOT_CONFIGURED: 'Hệ thống chưa cấu hình kết nối chạy truy vấn trực tiếp BigQuery',
+      INVALID_BUDGET: 'Hạn mức dung lượng quét BigQuery theo ngày phải lớn hơn hoặc bằng hạn mức mỗi truy vấn',
+      INVALID_SOURCE: 'Nguồn dữ liệu đã chọn không phải là kết nối truy vấn trực tiếp BigQuery',
+      INVALID_USAGE_STATE: 'Không thể đọc bộ đếm dung lượng quét BigQuery trong ngày',
+      SOURCE_INACTIVE: 'Kết nối BigQuery này hiện không hoạt động',
       PARTY_LINK_REQUIRED: 'Chủ hoặc quản trị viên của tổ chức cần gắn đối tác này cho pháp nhân của bạn trước',
       INVALID_LEGAL_ENTITY_NAME: 'Tên pháp nhân không hợp lệ: một dòng, từ 1 đến 200 ký tự',
       LEGAL_ENTITY_NOT_FOUND: 'Không tìm thấy pháp nhân này',
@@ -34900,6 +34909,13 @@ export const vi = {
       },
       overview: {
         get: 'Xem tổng quan phân tích liên ứng dụng',
+      },
+      bigquery: {
+        query: 'Chạy truy vấn BigQuery chỉ đọc',
+        usage: 'Xem dung lượng quét BigQuery và hạn mức trong ngày',
+        budget: {
+          set: 'Cập nhật hạn mức dung lượng quét BigQuery theo truy vấn và theo ngày',
+        },
       },
     },
     email: {
