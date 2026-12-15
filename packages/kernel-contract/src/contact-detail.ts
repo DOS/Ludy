@@ -112,7 +112,7 @@ const BARCODE_LABELS = ['mã vạch', 'barcode', 'ean'];
 // Words that name a phone, as a whole word right before a run or as the whole, the start or the end of a code prefix (GOI0912345678, LIENHE0912345678, ZALOME0912345678). Two-letter ones only as a whole word.
 const PHONE_WORDS_LONG: readonly string[] = [
   'tel', 'sdt', 'sđt', 'zalo', 'hotline', 'phone', 'fax', 'viber', 'call', 'mobile', 'whatsapp', 'telegram', 'goi', 'gọi', 'lienhe', 'sms', 'hệ', 'thoại', 'thoai', 'động', 'didong', 'dienthoai',
-  'cell', 'contact', 'skype', 'wechat', 'line', 'kakao', 'alo', 'mob', 'mobi', 'num', 'fone',
+  'cell', 'contact', 'skype', 'wechat', 'line', 'kakao', 'alo', 'mob', 'mobi', 'num', 'fone', 'telephone', 'telefon',
 ];
 const PHONE_WORDS_SHORT: ReadonlySet<string> = new Set(['dt', 'đt', 'lh', 'hl', 'zl', 'he', 'fb', 'wa', 'za', 'dd', 'ph']);
 const isPhoneWord = (word: string): boolean => PHONE_WORDS_SHORT.has(word) || PHONE_WORDS_LONG.includes(word);
@@ -168,6 +168,11 @@ function hasPhoneSign(text: string): boolean {
     if ((token === 'liên' || token === 'lien') && (next === 'hệ' || next === 'he')) return true;
     if (token === 'di' && (next === 'động' || next === 'dong')) return true;
   }
+  // A phone word spelled with its letters apart, one space or one dot between them (Z A L O, Z.A.L.O, s.đ.t).
+  for (const match of text.toLowerCase().matchAll(/(?<!\p{L})(?:\p{L}[ .]){1,7}\p{L}(?!\p{L})/gu)) {
+    const word = match[0].replace(/[ .]/g, '');
+    if (isPhoneWord(word) && !SIGN_EXCLUDED.has(word)) return true;
+  }
   // A standalone 2 to 4 digit run that is 84 or starts with 0 (a country or area code); a day or a month in a date (05/12) is no code.
   const joiner = (c: string | undefined): boolean => c === '.' || c === ',' || c === '-' || c === '/';
   for (const match of text.matchAll(/\d+/g)) {
@@ -181,14 +186,17 @@ function hasPhoneSign(text: string): boolean {
   }
   return false;
 }
-// A label of a personal number (CCCD, CMND, BHXH, STK, số tài khoản, tài khoản, số tk) anywhere in the text: those numbers are personal data (Decree 13/2023) and are never loosened.
+// A label of a personal number (CCCD, CMND, BHXH, STK, số tài khoản, tài khoản, số tk, căn cước, bảo hiểm xã hội, with or without accents) anywhere in the text: those numbers are personal data (Decree 13/2023) and are never loosened.
 function hasPersonalLabel(text: string): boolean {
   const tokens = text.toLowerCase().match(/\p{L}+/gu) ?? [];
   for (let i = 0; i < tokens.length; i += 1) {
     const token = tokens[i] as string;
     if (PERSONAL_WORDS.has(token)) return true;
-    if (token === 'tài' && tokens[i + 1] === 'khoản') return true;
-    if (token === 'số' && tokens[i + 1] === 'tk') return true;
+    const next = tokens[i + 1];
+    if ((token === 'tài' && next === 'khoản') || (token === 'tai' && next === 'khoan')) return true;
+    if ((token === 'số' || token === 'so') && next === 'tk') return true;
+    if ((token === 'căn' && next === 'cước') || (token === 'can' && next === 'cuoc')) return true;
+    if ((token === 'bảo' && next === 'hiểm' && tokens[i + 2] === 'xã' && tokens[i + 3] === 'hội') || (token === 'bao' && next === 'hiem' && tokens[i + 2] === 'xa' && tokens[i + 3] === 'hoi')) return true;
   }
   return false;
 }

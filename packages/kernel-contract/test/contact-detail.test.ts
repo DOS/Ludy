@@ -893,4 +893,22 @@ describe('holdsContactDetail: no loosening in a text that holds a phone sign or 
     for (const text of ['Zalo '.repeat(60000), 'MST 03 '.repeat(50000), '84 '.repeat(100000), `${'tài '.repeat(50000)}khoản`, '0123 '.repeat(60000)]) holdsContactDetail(text);
     expect(Date.now() - started).toBeLessThan(5000);
   });
+
+  it('reads the unaccented labels of a personal number, and more phone spellings, as the PO decided (third round of #9068)', () => {
+    for (const text of [
+      'tai khoan VCB1234567890123', 'So tai khoan VCB1234567890123', 'so tk MST 0312345678', 'So TK MST 0312345678', 'can cuoc DH-2026-001245', 'căn cước DH-2026-001245', 'bao hiem xa hoi GHN1234567890', 'bảo hiểm xã hội GHN1234567890',
+      'cccd MST 0312345678', 'cmnd MST 0312345678', 'bhxh MST 0312345678',
+    ]) expect(holdsContactDetail(text), text).toBe(true);
+    for (const text of [
+      'Telephone MST 0312345678', 'telefon MST 0312345678', 'dien thoai MST 0312345678', 'DT MST 0312345678', 'Z A L O MST 0312345678', 'Z.A.L.O MST 0312345678', 's.đ.t MST 0312345678', 'Z a l o: GHN1234567890',
+      'S D T 987.654.321 đ', 'T E L 987.654.321 đ',
+    ]) expect(holdsContactDetail(text), text).toBe(true);
+    for (const text of ['A B C D MST 0312345678', 'Bảo hiểm xe GHN1234567890', 'Căn hộ DH-2026-001245']) expect(holdsContactDetail(text), text).toBe(false);
+  });
+
+  it('stays linear on spaced letters and long label runs', () => {
+    const started = Date.now();
+    for (const text of ['a '.repeat(150000), 'a.'.repeat(150000), 'bảo hiểm xã '.repeat(30000), 'tai '.repeat(70000)]) holdsContactDetail(text);
+    expect(Date.now() - started).toBeLessThan(5000);
+  });
 });
