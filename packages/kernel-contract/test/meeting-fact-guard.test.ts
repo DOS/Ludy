@@ -15,7 +15,7 @@ const around = (middle: string[]): string[] => [OK[0], ...middle, OK[1]];
 
 describe('factFlat and cutUtf16', () => {
   it('puts a fact on one line, in UTF-16 units, and never leaves half of a surrogate pair', () => {
-    expect(factFlat('a​\tb\n\nc')).toBe('a b c');
+    expect(factFlat('a\u200b\tb\n\nc')).toBe('a b c');
     expect(factFlat('😀'.repeat(400)).length).toBeLessThanOrEqual(MEETING_FACT_TEXT_CHARS);
     expect(/[\ud800-\udbff]$/u.test(factFlat('😀'.repeat(400)))).toBe(false);
     expect(/[\ud800-\udbff]$/u.test(cutUtf16(`${'a'.repeat(299)}😀`, 300))).toBe(false);
@@ -32,7 +32,7 @@ describe('factFlat and cutUtf16', () => {
 
 describe('factEligible', () => {
   it('keeps out a contact detail read as stored or as flattened, and a blank', () => {
-    for (const bad of ['Gọi 0901234567', 'Gọi 0901 234 567', 'Gọi 0901​234567', 'Mail ceo@acme.example', 'Xem https://acme.example/x', '', '   ']) expect(factEligible(bad), bad).toBe(false);
+    for (const bad of ['Gọi 0901234567', 'Gọi 0901 234 567', 'Gọi 0901\u200b234567', 'Mail ceo@acme.example', 'Xem https://acme.example/x', '', '   ']) expect(factEligible(bad), bad).toBe(false);
     for (const ok of ['Khách thấy giá cao', 'Khách hẹn ngày 2026-12-18, báo giá 120.000.000 đồng', 'SĐT: 090', '1234567']) expect(factEligible(ok), ok).toBe(true);
   });
 });
@@ -60,7 +60,7 @@ describe('factsHeldBack: a number or an address broken over neighbouring facts',
   it('reads the facts left after a held or a blank one is taken out: the two sides of it are neighbours', () => {
     expect(kept(around(['Gọi chị Lan 0901', 'hoặc lan@example.com', '234 567']))).toEqual([...OK]);
     expect(kept(around(['Gọi chị Lan 0901', 'Xem congty.vn', '234567']), { holdsLink: bare })).toEqual([...OK]);
-    expect(kept(around(['Gọi 0901', '​', '⁠', '234567']))).toEqual([...OK]);
+    expect(kept(around(['Gọi 0901', '\u200b', '\u2060', '234567']))).toEqual([...OK]);
     expect(kept(['Gọi 0901', 'Xem https://acme.example/x', '234 567', 'Giao hàng trễ.'])).toEqual(['Giao hàng trễ.']);
     expect(kept(around(['Gọi 0901', '', '234567']))).toEqual([...OK]);
   });
@@ -78,7 +78,7 @@ describe('factsHeldBack: a number or an address broken over neighbouring facts',
   });
 
   it('is by the one rule, so a contact the rule finds is held in any of the three features', () => {
-    expect(kept(around(['Gọi khách theo số 0901234567', 'Nhắn số 0901​234567 giúp']))).toEqual([...OK]);
+    expect(kept(around(['Gọi khách theo số 0901234567', 'Nhắn số 0901\u200b234567 giúp']))).toEqual([...OK]);
   });
 });
 

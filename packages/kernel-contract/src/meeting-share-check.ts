@@ -135,7 +135,7 @@ export function shareCheckLines(source: { summary: string; decisions: readonly s
   });
   for (const raw of source.decisions) entries.push({ kind: 'decision', raw, paragraph: -1 });
   for (const raw of source.items) entries.push({ kind: 'item', raw, paragraph: -1 });
-  const written = entries.filter((entry) => shareCheckFlat(entry.raw) !== '');
+  const written = entries.map((entry) => ({ ...entry, flat: shareCheckFlat(entry.raw) })).filter((entry) => entry.flat !== '');
   const held = factsHeldBack(
     written.map((entry) => entry.raw),
     {},
@@ -150,7 +150,7 @@ export function shareCheckLines(source: { summary: string; decisions: readonly s
     } else if (lines.length >= SHARE_CHECK_LINES_MAX) {
       more = true;
     } else {
-      lines.push({ n: lines.length + 1, kind: entry.kind, text: shareCheckFlat(entry.raw) });
+      lines.push({ n: lines.length + 1, kind: entry.kind, text: entry.flat });
     }
   });
   return { lines, skipped: Math.min(skipped, SHARE_CHECK_SKIPPED_MAX), more };
