@@ -1,0 +1,140 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// "Khách nói gì tháng này" (#9050): the pure code both sides use. Which facts may be given to the model (never one that holds a contact detail), how they are numbered for Vy, the meetings a theme stands on (counted
+// from its citations by code) and the code-only list of tracked words per customer meeting.
+import { describe, expect, it } from 'vitest';
+import {
+  CUSTOMER_VOICE_CITES_MAX,
+  CUSTOMER_VOICE_FACTS_MAX,
+  CUSTOMER_VOICE_FACTS_PER_MEETING_MAX,
+  customerVoiceEligible,
+  customerVoiceLines,
+  customerVoiceTerms,
+  customerVoiceThemeOf,
+  zCustomerVoiceAnswer,
+  zCustomerVoiceFacts,
+  type CustomerVoiceFacts,
+  type CustomerVoiceMeeting,
+} from '../src/index.ts';
+
+const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+const meeting = (n: number, over: Partial<CustomerVoiceMeeting> = {}): CustomerVoiceMeeting => ({
+  meetingId: id(n),
+  title: `Họp khách ${n}`,
+  startedAt: `2026-12-${String(10 + n).padStart(2, '0')}T02:00:00.000Z`,
+  facts: [`Khách ${n} thấy giá cao`],
+  hits: [],
+  ...over,
+});
+const facts = (meetings: CustomerVoiceMeeting[]): CustomerVoiceFacts => ({ meetings, cut: false, empty: meetings.length === 0 });
+
+describe('customerVoiceEligible', () => {
+  it('keeps a plain fact and a date or an amount written in it', () => {
+    expect(customerVoiceEligible('Khách thấy giá cao')).toBe(true);
+    expect(customerVoiceEligible('Khách hẹn ngày 2026-12-18, báo giá 120.000.000 đồng')).toBe(true);
+  });
+
+  it('never offers a fact with a link, an address or a phone number, however it is spaced', () => {
+    expect(customerVoiceEligible('Gọi khách theo số 0901 234 567')).toBe(false);
+    expect(customerVoiceEligible('Gửi cho khach@example.com')).toBe(false);
+    expect(customerVoiceEligible('Xem https://example.com/bao-gia')).toBe(false);
+    // A no-break space and a zero-width space inside the number do not hide it.
+    expect(customerVoiceEligible('Gọi 0901 234 567')).toBe(false);
+    expect(customerVoiceEligible('Gọi 0901​234​567')).toBe(false);
+  });
+
+  it('refuses a blank fact', () => {
+    expect(customerVoiceEligible('')).toBe(false);
+    expect(customerVoiceEligible('   ')).toBe(false);
+  });
+});
+
+describe('customerVoiceLines', () => {
+  it('numbers the eligible facts from 1, meeting by meeting in the order read, each with its meeting and Vietnam day', () => {
+    const lines = customerVoiceLines(
+      facts([meeting(2, { facts: ['Khách chê giá', 'Gọi 0901 234 567', 'Khách cần giao nhanh'] }), meeting(1, { startedAt: '2026-12-10T18:30:00.000Z' })]),
+    );
+    expect(lines.map((l) => [l.n, l.text])).toEqual([
+      [1, 'Khách chê giá'],
+      [2, 'Khách cần giao nhanh'],
+      [3, 'Khách 1 thấy giá cao'],
+    ]);
+    expect(lines[0]).toMatchObject({ meetingId: id(2), meeting: 'Họp khách 2', date: '2026-12-12' });
+    // 18:30 UTC is already the next day in Vietnam.
+    expect(lines[2]).toMatchObject({ meetingId: id(1), date: '2026-12-11' });
+  });
+
+  it('keeps the text on one line and gives at most the cap, newest meeting first', () => {
+    const many = Array.from({ length: 6 }, (_, i) => meeting(i + 1, { facts: Array.from({ length: CUSTOMER_VOICE_FACTS_PER_MEETING_MAX }, (__, j) => `Ý ${i}-${j}\nxuống dòng`) }));
+    const lines = customerVoiceLines(facts(many));
+    expect(lines).toHaveLength(CUSTOMER_VOICE_FACTS_MAX);
+    expect(lines[0]?.text).toBe('Ý 0-0 xuống dòng');
+    expect(lines.at(-1)?.n).toBe(CUSTOMER_VOICE_FACTS_MAX);
+  });
+
+  it('gives nothing for a window with no meeting', () => {
+    expect(customerVoiceLines(facts([]))).toEqual([]);
+  });
+});
+
+describe('customerVoiceThemeOf', () => {
+  const data = facts([meeting(1, { facts: ['Giá cao', 'Giá cao quá'] }), meeting(2, { facts: ['Giao chậm'] }), meeting(3, { facts: ['Giá cao'] })]);
+  const lines = customerVoiceLines(data);
+
+  it('counts the distinct meetings the citations name, in the order they are first named', () => {
+    // Lines 1 and 2 are the same meeting; 4 is meeting 3.
+    const theme = customerVoiceThemeOf('Khách chê giá cao', [4, 1, 2], lines, data);
+    expect(theme?.count).toBe(2);
+    expect(theme?.meetings.map((m) => m.meetingId)).toEqual([id(3), id(1)]);
+    expect(theme?.meetings[0]).toMatchObject({ title: 'Họp khách 3', heldAt: data.meetings[2]?.startedAt });
+  });
+
+  it('ignores a citation that names no line, and gives no theme when none is left', () => {
+    expect(customerVoiceThemeOf('x', [0, 99, 3], lines, data)?.count).toBe(1);
+    expect(customerVoiceThemeOf('x', [0, 99], lines, data)).toBeNull();
+    expect(customerVoiceThemeOf('x', [], lines, data)).toBeNull();
+  });
+
+  it('never counts more meetings than a theme may cite', () => {
+    const wide = facts(Array.from({ length: 9 }, (_, i) => meeting(i + 1)));
+    const wideLines = customerVoiceLines(wide);
+    const theme = customerVoiceThemeOf('x', wideLines.map((l) => l.n), wideLines, wide);
+    expect(theme?.count).toBe(CUSTOMER_VOICE_CITES_MAX);
+    expect(theme?.meetings).toHaveLength(CUSTOMER_VOICE_CITES_MAX);
+  });
+});
+
+describe('customerVoiceTerms', () => {
+  it('lists the meetings with a hit, each with its words most often first, and leaves the others out', () => {
+    const rows = customerVoiceTerms(
+      facts([
+        meeting(1, { hits: [{ term: 'giá', count: 2 }, { term: 'đối thủ', count: 5 }, { term: 'giao hàng', count: 2 }] }),
+        meeting(2),
+        meeting(3, { hits: [{ term: 'giá', count: 1 }] }),
+      ]),
+    );
+    expect(rows.map((r) => r.meetingId)).toEqual([id(1), id(3)]);
+    expect(rows[0]?.hits.map((h) => h.term)).toEqual(['đối thủ', 'giá', 'giao hàng']);
+  });
+
+  it('gives an empty list when nothing is tracked or nothing hit', () => {
+    expect(customerVoiceTerms(facts([meeting(1)]))).toEqual([]);
+    expect(customerVoiceTerms(facts([]))).toEqual([]);
+  });
+});
+
+describe('the shapes', () => {
+  it('parses a facts read and refuses an extra key', () => {
+    expect(zCustomerVoiceFacts.safeParse(facts([meeting(1)])).success).toBe(true);
+    expect(zCustomerVoiceFacts.safeParse({ ...facts([]), extra: 1 }).success).toBe(false);
+  });
+
+  it('parses an answer and refuses more than six themes or a theme with no meeting', () => {
+    const ref = { meetingId: id(1), title: 'Họp', heldAt: '2026-12-11T02:00:00.000Z' };
+    const theme = { text: 'Khách chê giá', meetings: [ref], count: 1 };
+    const base = { by: 'vy', why: null, themes: [theme], terms: [], meetings: 1, offered: 1, cut: false, dropped: 0 };
+    expect(zCustomerVoiceAnswer.safeParse(base).success).toBe(true);
+    expect(zCustomerVoiceAnswer.safeParse({ ...base, themes: Array.from({ length: 7 }, () => theme) }).success).toBe(false);
+    expect(zCustomerVoiceAnswer.safeParse({ ...base, themes: [{ ...theme, meetings: [], count: 1 }] }).success).toBe(false);
+    expect(zCustomerVoiceAnswer.safeParse({ ...base, why: 'nope' }).success).toBe(false);
+  });
+});
