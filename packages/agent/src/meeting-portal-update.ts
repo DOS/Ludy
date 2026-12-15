@@ -41,6 +41,11 @@ const DECISION_PROMPT_CHARS = 300;
 const ITEM_PROMPT_CHARS = 260;
 const LANGUAGE = { vi: 'Vietnamese', en: 'English' } as const;
 
+// What the prompt says in place of the project name, the portal label and the meeting title (never the real ones).
+const PROJECT_PLACEHOLDER = '(the project; its name is not given)';
+const PORTAL_PLACEHOLDER = '(the client portal; its name is not given)';
+const MEETING_PLACEHOLDER = '(the meeting; its title is not given)';
+
 const UUID_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i;
 
 function sanitizeUntrustedBlock(value: string): string {
@@ -110,9 +115,11 @@ export function meetingPortalUpdateDraftPrompt(
   const wrap = (tag: string, content: string) => `<${tag}-${nonce}>\n${content}\n</${tag}-${nonce}>`;
   const inner = [
     `Meeting date: ${sanitizeUntrustedBlock(plainLine(facts.meetingDate, 20))}`,
-    wrap('project', sanitizeUntrustedBlock(plainLine(facts.projectName, TITLE_PROMPT_CHARS))),
-    wrap('portal', sanitizeUntrustedBlock(plainLine(facts.portalLabel, TITLE_PROMPT_CHARS))),
-    wrap('meeting', sanitizeUntrustedBlock(plainLine(facts.meetingTitle, TITLE_PROMPT_CHARS) || '(untitled)')),
+    // The names of the project, of the portal link and of the meeting are NOT sent (#9146): they carry customer and company names (a meeting title can come from an outside calendar invite), as the other meeting
+    // features of the member's Vy leave them out. The facts still hold them for the checks of the answer (a name the answer writes that is one of them stays allowed); the model is given neutral words.
+    wrap('project', PROJECT_PLACEHOLDER),
+    wrap('portal', PORTAL_PLACEHOLDER),
+    wrap('meeting', MEETING_PLACEHOLDER),
     summary ? wrap('summary', sanitizeUntrustedBlock(summary)) : wrap('summary', '(none)'),
     decisions.length > 0 ? wrap('decisions', decisions.join('\n')) : wrap('decisions', '(none)'),
     items.length > 0 ? wrap('items', items.join('\n')) : wrap('items', '(none)'),
