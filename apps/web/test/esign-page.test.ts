@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Regression coverage for the Ludy eSign public landing page (/esign and /en/esign, #4605, #5109, #5583, #5677, #5731, #6278, #6745, #6870, #6980, #7056, #7093, #7616, #7783, #7848, #7879, #8000, #8051, #8117, #8141, #8191, #8234, #8284, #8325, #8403, #8470, #8499, #8551, #8585, #8633, #8695):
+// Regression coverage for the Ludy eSign public landing page (/esign and /en/esign, #4605, #5109, #5583, #5677, #5731, #6278, #6745, #6870, #6980, #7056, #7093, #7616, #7783, #7848, #7879, #8000, #8051, #8117, #8141, #8191, #8234, #8284, #8325, #8403, #8470, #8499, #8551, #8585, #8633, #8695, #8932):
 // enforces visual-first scannability budgets, zero developer jargon on public copy, core business coverage (Zalo, QR, VietQR, CCCD, 9 SME templates, Vy), bilingual group/visual parity, interactive hero wiring, GPU-only CSS keyframes, 4-vendor 9-row comparison, ASCII font-mono tokens, and DESIGN.md rules.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -171,6 +171,9 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
       // and sender-side signer dry-run simulator as Signer/Approver/CC on desktop and 375 px phone in VI/EN for conditional fields, Decimal formulas/pricing and VietQR in browser memory with Vy flow check (#8587 / PR #8591).
       // Live Wave 23 eSign packages (#8695): collected signer form & pricing responses table + formula-safe UTF-8 CSV export across completed direct link, public hub, bulk send, template and folder contracts with deterministic + Vy tax ID / total outlier hygiene (#8634 / PR #8643),
       // and 1-click template clone & variant builder preserving multi-doc .docx merge vars, roles and conditional/formula fields without touching live direct/hub links, plus optional Vy variant field suggestions (#8635 / PR #8649).
+      // Live Wave 25 eSign UX Overhaul (#8932): Calm 4-tier Home Dashboard + eSign sidebar shortcuts (Slice 86, #8762 / PR #8771),
+      // full-screen 3-pane Prepare Studio with direct drag-drop onto PDF, Undo/Redo, alignment snapping & page thumbnails (Slice 87, #8763 / PR #8772),
+      // and 2-step draft setup wizard & 1-click Self-Sign flow (Slice 88, #8764 / PR #8813).
       const packageMarkers =
         lang === 'vi'
           ? [
@@ -277,6 +280,9 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
               'Nhân bản biến thể mẫu 1 chạm (giữ biến .docx nhiều tệp, vai trò, ô điều kiện/công thức, tách riêng link ký & cổng mẫu)',
               'MST/lệch tổng & ô biến thể',
               'Không tự thêm ô',
+              'Trang chủ 4 tầng gọn & lối tắt thanh bên',
+              'Studio 3 cột kéo thả ô lên PDF (Hoàn tác/Làm lại, căn lề & ảnh trang)',
+              'Soạn 2 bước & Tự ký 1 chạm',
             ]
           : [
               'Folders',
@@ -382,6 +388,9 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
               '1-click template variant clone (keeps multi-doc .docx merge vars, roles & conditional/formula fields without touching live direct/hub links)',
               'tax ID/totals & variant fields',
               'Never auto-adds fields',
+              'Calm 4-tier Home & sidebar shortcuts',
+              'Full-screen 3-pane Prepare Studio (drag-drop on PDF, Undo/Redo, snapping & page thumbnails)',
+              '2-step setup & 1-click Self-Sign',
             ];
       for (const marker of packageMarkers) {
         expect(text, `${lang} missing live package marker "${marker}"`).toContain(marker);
