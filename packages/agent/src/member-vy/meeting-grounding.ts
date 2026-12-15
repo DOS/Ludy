@@ -117,14 +117,18 @@ function sourceReadings(text: string): string[] {
 // A figure written right after a number with a sign between ("0912/345/678/12", "0912:345:678/12") joins it in the reading above: the digits of the groups are taken from the start of a run of groups that make a phone-shaped
 // number, however many groups come after it (at most six groups are put together, and a phone has at most twelve digits).
 const AMOUNT_RUN_RE = /^[1-9]\d{0,2}(?: \d{3}){2,}$/;
-const CURRENCY_AFTER_RE = /^[ \t]{0,4}(?:đồng|vnđ|vnd|usd|eur|đ|₫)(?![\p{L}\p{N}])/iu;
-function phoneShapedRuns(reading: string): string[] {
+// The amounts written with spaces and a currency word right after them, read in the text before any amount is blanked (the blanking of a later amount leaves its currency word behind, which must not count for this run).
+const CURRENCY_RUN_RE = /(?<![0-9])[1-9]\d{0,2}(?: \d{3}){2,}(?=[ \t]{0,4}(?:đồng|vnđ|vnd|usd|eur|đ|₫)(?![\p{L}\p{N}]))/giu;
+function currencyRunsIn(text: string): ReadonlySet<string> {
+  return new Set(stripInvisibleFormat(asciiDigitsAndMinus(text).replace(/[\p{Zs}\p{Zl}\p{Zp}]/gu, ' ')).match(CURRENCY_RUN_RE) ?? []);
+}
+function phoneShapedRuns(reading: string, currencyRuns: ReadonlySet<string>): string[] {
   const phones: string[] = [];
   for (const match of reading.matchAll(/[0-9]+(?: [0-9]+)*/g)) {
     const run = match[0];
-    // A run that is an amount written with its currency ("1 050 123 456 đồng": one to three digits, then groups of three, then a currency word) has no number inside it: only the run as a whole is looked at
+    // A run that is an amount written with its currency ("1 050 123 456 đồng": one to three digits, then groups of three, then a currency word right after it) has no number inside it: only the run as a whole is looked at
     // (the Codex review of #9158). Any other run is scanned from every group, since a number may follow a small figure ("Phòng 12 0901 234 567") and a number may look like an amount ("84 912 345 678", "3 090 123 456").
-    const amount = AMOUNT_RUN_RE.test(run) && CURRENCY_AFTER_RE.test(reading.slice(match.index + run.length, match.index + run.length + 8));
+    const amount = AMOUNT_RUN_RE.test(run) && currencyRuns.has(run);
     const groups = run.split(' ');
     for (let from = 0; from < (amount ? 1 : groups.length); from += 1) {
       if (!/^(?:0|84)/.test(groups[from] as string)) continue;
@@ -162,6 +166,7 @@ export function phonePiecesIn(texts: readonly string[]): ReadonlySet<string> {
     }
   };
   for (const text of texts) {
+    const currencyRuns = currencyRunsIn(text);
     for (const reading of sourceReadings(text)) {
       for (const contact of contactsIn(reading)) {
         if (!contact.startsWith('tel:')) continue;
@@ -169,7 +174,7 @@ export function phonePiecesIn(texts: readonly string[]): ReadonlySet<string> {
         if (PHONE_SHAPE_RE.test(phone)) addPieces(phone);
       }
       for (const match of reading.match(SERVICE_NUMBER_RE) ?? []) if (isServiceNumber(match, text)) addPieces(match.replace(/[^0-9]/g, ''));
-      for (const phone of phoneShapedRuns(reading)) addPieces(phone);
+      for (const phone of phoneShapedRuns(reading, currencyRuns)) addPieces(phone);
     }
   }
   return pieces;
