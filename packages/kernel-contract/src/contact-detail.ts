@@ -482,6 +482,9 @@ function joinPhoneChains(text: string): string {
     return chain;
   });
 }
+// (#9117) A combining mark right after a digit, or after a space, dot, dash, bracket, plus or one of the separators of a chain (0912 ́345 678, 0912-́345-678, 09 ́12 34 ́56 78) is no part of a Vietnamese letter (those are
+// preceded by a letter) and breaks the run of digits for the scans below: it is taken off before the number is looked for and before it is stripped.
+const MARK_IN_NUMBER = /(?<=[\d\s.\-+()[\]{}/,;:|'*~#\\_\u00b7\u2022\u2010-\u2015\u2212])\p{M}+/gu;
 // foreign: how a digit of another script (Arabic-Indic, Devanagari, Thai ...) is read: 'fold' as its ASCII digit (#9099), so a phone number written with them is found like any other; 'keep' as the character it is (what the rule judged
 // before, where it breaks a run of digits); 'space' as a space. holdsContactDetail judges all three views and holds when any does, so reading these digits can never hide what was held before (PO review of #9107).
 export function normaliseContactText(text: string, foreign: 'fold' | 'keep' | 'space' = 'fold'): string {
@@ -489,7 +492,7 @@ export function normaliseContactText(text: string, foreign: 'fold' | 'keep' | 's
   return joinPhoneChains(
     (foreign === 'fold' ? asciiDigits(nfkc) : foreign === 'space' ? nonAsciiDigitsToSpace(nfkc) : nfkc)
       .replace(/[\p{Cf}\p{Co}\p{Cn}\p{Cs}\p{Default_Ignorable_Code_Point}]/gu, '')
-      .replace(/(?<=\d)\p{M}+/gu, '')
+      .replace(MARK_IN_NUMBER, '')
       .replace(/[\s\p{Cc}\p{Zl}\p{Zp}\u2800]/gu, ' ')
       .replace(/[\u2010-\u2015\u2212\u02d7\u301c\u2e3a\u2e3b]/gu, '-')
       .replace(/[\u3002\uff61\u2024\ufe52]/gu, '.')
@@ -637,6 +640,7 @@ function isDomainToken(lowerCore: string): boolean {
   return hasPath || labels.length >= 3 || COMMON_DOMAIN_TLDS.has(tld);
 }
 
+const BARE_SCHEME = /^(?:tel|sms|mailto):?$/iu;
 function isContactToken(token: string): boolean {
   const nfkcLower = token.normalize('NFKC').toLowerCase();
   if (hasSchemeOrWww(nfkcLower) || hasEmail(nfkcLower)) return true;
@@ -721,8 +725,9 @@ export function scrubContactDetails(raw: string, maxCodePoints: number): string 
   if (maxCodePoints <= 0) return '';
   const plain = plainLine(raw, raw.length);
   if (plain === '') return '';
-  const strip = (clean: string): string => {
-    const keptTokens = clean.split(' ').filter((token) => token !== '' && !isContactToken(token));
+  // keepScheme: a bare "Tel:" or "sms:" with no number on it stays in the text that is judged (not in what is returned), so a number it announced that is still there after the phone runs are stripped is held (#9117).
+  const strip = (clean: string, keepScheme = false): string => {
+    const keptTokens = clean.replace(MARK_IN_NUMBER, '').split(' ').filter((token) => token !== '' && ((keepScheme && BARE_SCHEME.test(token)) || !isContactToken(token)));
     return stripPhoneRuns(keptTokens.join(' ')).replace(/\s+/g, ' ').trim();
   };
   // (#9099) Digits of other scripts are read as ASCII digits first, so a number written with them is stripped like any other. The text is also stripped and judged the way it was before they were read (the digit left as the
@@ -735,5 +740,7 @@ export function scrubContactDetails(raw: string, maxCodePoints: number): string 
   const collapsed = strip(folded);
   if (collapsed === '') return '';
   if (holdsContactDetail(collapsed) || holdsContactDetail(collapsed.normalize('NFKC'))) return '';
+  const withScheme = strip(folded, true);
+  if (withScheme !== collapsed && (holdsContactDetail(withScheme) || holdsContactDetail(withScheme.normalize('NFKC')))) return '';
   return [...collapsed].slice(0, maxCodePoints).join('').trim();
 }

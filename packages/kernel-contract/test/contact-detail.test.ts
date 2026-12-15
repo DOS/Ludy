@@ -1039,3 +1039,37 @@ describe('holdsContactDetail: no loosening in a text that holds a phone sign or 
     for (const text of ['x̲zalo nhé, 987.654.321 đ', 'Gọi̲em 987.654.321 đ', 'a\u0301zalo nhé, 987.654.321 đ', 'Za̲l̂o DH-2026-001245(1.500.000']) expect(holdsContactDetail(text), text).toBe(true);
   });
 });
+
+describe('holdsContactDetail: a combining mark inside a number or after its separator (#9117)', () => {
+  it('finds a number with a mark between its digits or right after a separator, and scrubs it', () => {
+    for (const text of ['0912 ́345 678', 'Gọi 0912 ̣345 678 nhé', '0912-́345-678', '09 ́12 34 ́56 78', '0912́.345̣.678', 'Zalo: 09́1234́56́78']) {
+      expect(holdsContactDetail(text), text).toBe(true);
+      const scrubbed = scrubContactDetails(text, 200);
+      expect(/[0-9]{4}/u.test(scrubbed), scrubbed).toBe(false);
+      expect(holdsContactDetail(scrubbed), scrubbed).toBe(false);
+    }
+    expect(scrubContactDetails('Gọi 0912 ̣345 678 nhé', 200)).toBe('Gọi nhé');
+  });
+
+  it('scrubs a glued chain behind a phone word without leaving a readable number', () => {
+    const scrubbed = scrubContactDetails('Tel: 50912/345/678', 200);
+    expect(/[0-9]{3}/u.test(scrubbed), scrubbed).toBe(false);
+    expect(holdsContactDetail(scrubbed), scrubbed).toBe(false);
+  });
+
+  it('removes a number and keeps the words around it, a bare scheme word included', () => {
+    expect(scrubContactDetails('Tel 0912.345.678 xong', 200)).toBe('Tel xong');
+    expect(scrubContactDetails('Gọi tel:0912345678 nhé', 200)).toBe('Gọi nhé');
+  });
+
+  it('leaves amounts and codes with a mark alone, and stays linear with a code tail', () => {
+    for (const text of ['1.500.000́đ', 'Mã DH-2026-001245́', 'Tổng 2, 000, 000 đ']) expect(holdsContactDetail(text), text).toBe(holdsContactDetail(text.replace(/\p{M}/gu, '')));
+    const started = Date.now();
+    const tail = ' DH-2026-001245';
+    for (const text of ['1́ '.repeat(100000), '1.́'.repeat(100000), '0́'.repeat(150000)]) {
+      holdsContactDetail(text + tail);
+      scrubContactDetails(text + tail, 300000);
+    }
+    expect(Date.now() - started).toBeLessThan(5000);
+  });
+});
