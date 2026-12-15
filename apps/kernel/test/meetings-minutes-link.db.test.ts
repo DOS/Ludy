@@ -188,6 +188,30 @@ suite('the minutes link for people outside the org (#4822)', () => {
     expect((await view((await makeLink(plain)).token))?.leftOut).toBe(0);
   });
 
+  it('does not send the due words of an action item that hold a phone number, an email or a link, and still sends a plain one (#8881)', async () => {
+    await setSwitch(true);
+    const id = await published('Họp có hạn ghi tay');
+    // Titles the rule does not flag; the free text of the due words is what holds the contact detail, with no parsed date.
+    const dues: Array<[string, string]> = [
+      ['Việc A 8881', 'sau khi anh Nam (0901 234 567) duyệt'],
+      ['Việc B 8881', 'hỏi nam@example.com'],
+      ['Việc C 8881', 'xem https://example.com/han-rieng'],
+      ['Việc D 8881', 'thứ ba tuần sau'],
+    ];
+    for (const [title, when] of dues) {
+      await sqlAdmin(
+        `INSERT INTO ludy_meetings.action_item (org_id, meeting_id, title, who_drafted, when_drafted, stage, transcript_seconds, flags) VALUES ($1, $2, $3, 'Lan', $4, 'published', 30, '[]'::jsonb)`,
+        [orgId, id, title, when],
+      );
+    }
+    const page = await view((await makeLink(id)).token);
+    const dueOf = Object.fromEntries((page?.actionItems ?? []).map((i) => [i.text, i.due]));
+    // The seed item keeps its plain due words; the three with a contact detail are still on the page, with no due text; the plain one keeps it.
+    expect(dueOf).toEqual({ 'Gửi báo giá': 'thứ sáu', 'Việc A 8881': null, 'Việc B 8881': null, 'Việc C 8881': null, 'Việc D 8881': 'thứ ba tuần sau' });
+    const text = JSON.stringify(page);
+    for (const secret of ['0901 234 567', 'nam@example.com', 'example.com', 'anh Nam']) expect(text, secret).not.toContain(secret);
+  });
+
   it('answers the published summary, decisions and action items, counts the open, and never a draft or the transcript', async () => {
     await setSwitch(true);
     const id = await published('Họp với Công ty A');

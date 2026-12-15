@@ -4,7 +4,7 @@
 // all get the same answer (null). What the definer returns is checked again here against the page's strict schema, so a key it should not carry never reaches a stranger.
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { MINUTES_TOKEN_PATTERN, zMinutesPage, type MinutesPage } from '@ludy/kernel-contract';
+import { MINUTES_TOKEN_PATTERN, holdsContactDetail, zMinutesPage, type MinutesPage } from '@ludy/kernel-contract';
 import type { Runtime } from '@ludy/kernel-runtime';
 import { publicPageAllowed } from './public-page-gate.ts';
 
@@ -22,5 +22,7 @@ export async function minutesView(runtime: Runtime, body: unknown): Promise<Minu
   });
   if (page === null) return null;
   const parsed = zMinutesPage.safeParse(page);
-  return parsed.success ? parsed.data : null;
+  if (!parsed.success) return null;
+  // The due words of an item are free text: one that holds a phone number, an email or a link is not sent to a stranger, with the rule the app applies to a title (#8881).
+  return { ...parsed.data, actionItems: parsed.data.actionItems.map((i) => (i.due !== null && holdsContactDetail(i.due) ? { ...i, due: null } : i)) };
 }

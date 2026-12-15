@@ -18,6 +18,7 @@ import {
   DEFAULT_TIME_ZONE,
   ITEMS_PER_MEETING_MAX,
   formatMeetingSummaryNote,
+  holdsContactDetail,
   parseStoredSections,
   zActionItemAccept,
   zActionItemAcceptClean,
@@ -47,48 +48,6 @@ import { attendeeNames, cleanName } from './speaker.ts';
 import { emitTrackerAlert } from './tracker-alerts.ts';
 import { ROLES, draftLineState, lockPublishedLines, missingAnchors, openMeeting, userOf } from './transcript.ts';
 
-// What code finds wrong with an item's text: a link, an email address or a phone number in a title (a task is read by every member, and a title the model
-// wrote from a transcript must not carry a way to reach someone off the page). Fixed words, never the text.
-// Linear scans, no backtracking regex: a title is at most ITEM_TITLE_MAX (300) characters in the contract and in the table, and the scans are linear anyway.
-export const hasLink = (lower: string): boolean => lower.includes('http://') || lower.includes('https://') || lower.includes('www.');
-// An email: a non-empty part before an '@' and, between two '@' or after the last, a part with a '.' that has a character on each side of it.
-function hasEmail(token: string): boolean {
-  const parts = token.split('@');
-  for (let i = 1; i < parts.length; i += 1) {
-    const before = parts[i - 1] as string;
-    const after = parts[i] as string;
-    const dot = after.indexOf('.', 1);
-    if (before.length > 0 && dot > 0 && dot < after.length - 1) return true;
-  }
-  return false;
-}
-// A date written with dashes or dots (2026-12-08, 08-12-2026, 08.12.2026) is a run of digits and separators too, but it is no way to reach anyone (#7667): a month of 1 to 12 and a day of 1 to 31, the year of four digits first
-// or last. A longer run that only holds a date among other digits is not one.
-function isDateRun(run: string): boolean {
-  const ymd = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(run);
-  const dmy = /^(\d{1,2})[-.](\d{1,2})[-.](\d{4})$/.exec(run);
-  const month = Number(ymd ? ymd[2] : dmy ? dmy[2] : 0);
-  const day = Number(ymd ? ymd[3] : dmy ? dmy[1] : 0);
-  return (ymd !== null || dmy !== null) && month >= 1 && month <= 12 && day >= 1 && day <= 31;
-}
-// A phone-like run: digits with spaces, dots and dashes between them, nine characters or more from the first digit to the last, and not a date.
-function hasPhone(text: string): boolean {
-  let start = -1;
-  let last = -1;
-  for (let i = 0; i <= text.length; i += 1) {
-    const c = i < text.length ? (text[i] as string) : '';
-    const digit = c >= '0' && c <= '9';
-    if (digit) {
-      if (start < 0) start = i;
-      last = i;
-    } else if (!(c === ' ' || c === '\t' || c === '\n' || c === '.' || c === '-')) {
-      if (start >= 0 && last - start + 1 >= 9 && !isDateRun(text.slice(start, last + 1))) return true;
-      start = -1;
-      last = -1;
-    }
-  }
-  return false;
-}
 /**
  * The flags an item has after its title was looked at again: what code finds in the title now, plus the mark that it was asked for out loud (#4807), which a title or a date edited by the recorder, or a title
  * redacted, does not take away (the mark says where the item came from, not what its title holds).
@@ -97,10 +56,10 @@ export function flagsAfterEdit(existing: unknown, title: string): ItemFlag[] {
   const kept = Array.isArray(existing) && existing.includes('asked_aloud') ? (['asked_aloud'] as const) : [];
   return [...new Set<ItemFlag>([...itemFlags(title), ...kept])];
 }
+// What code finds wrong with an item's text: a link, an email address or a phone number in a title (a task is read by every member, and a title the model wrote from a transcript must not carry a way to reach
+// someone off the page). Fixed words, never the text. The rule itself is `holdsContactDetail` of the contract package.
 export function itemFlags(title: string): ItemFlag[] {
-  const lower = title.toLowerCase();
-  const found = hasLink(lower) || hasPhone(title) || lower.split(/\s+/).some((token) => hasEmail(token));
-  return found ? ['contact_in_title'] : [];
+  return holdsContactDetail(title) ? ['contact_in_title'] : [];
 }
 
 // A clean item: no flag, an attendee matched, a date parsed, exactly one seat held by that attendee. Anything else a person decides one by one.
@@ -510,7 +469,8 @@ export const resultPublish = defineCommand({
       decisions: published && Array.isArray(published.decisions) ? published.decisions.filter((d): d is string => typeof d === 'string') : null,
       // An item whose title holds a phone number, an email or a link stays out of the payload (#7589), as it stays out of the portal update, the deal update, the quote check and the MCP read: the receiver is a machine the recorder does not read.
       // It is left out when the stored flag says so (what the other readers go by) or when the rule says so now for its title, so an item flagged by an earlier version of the rule still stays out.
-      items: eventSent.map((i) => ({ title: i.title, whoDrafted: i.who_drafted, whenParsed: i.when_parsed })),
+      // The owner is free text too: one that holds a phone number, an email or a link is sent as no owner (#8882).
+      items: eventSent.map((i) => ({ title: i.title, whoDrafted: holdsContactDetail(i.who_drafted) ? '' : i.who_drafted, whenParsed: i.when_parsed })),
     });
     // The wake-up for an agent (#3803): when this call published a result of a meeting the recorder shared with the whole company, one event with the meeting's id and the instant, and no word of the minutes.
     // A publish of items alone, an attendees-only meeting and a refused publish emit nothing. The same transaction stores it, so a rollback sends nothing.
