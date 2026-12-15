@@ -1106,6 +1106,19 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    hrSelfPayslipVarianceExplain: async () => ({
+      output: {
+        summary:
+          'So sánh kỳ 2026-05 với 2026-04: thực lĩnh tăng 12.5% và thu nhập gộp tăng 14.2%.',
+        highlights: [
+          'Nguyên nhân chính gồm tiền làm thêm giờ và khoản thưởng; mức sẵn sàng hồ sơ đạt 82%.',
+        ],
+        nextActions: [
+          'Kiểm tra chi tiết phiếu lương kỳ 2026-05 và tự xác nhận 1 phiếu lương đang chờ.',
+        ],
+      },
+      usage: zeroUsage,
+    }),
   });
 
   return createCoworkerEvalRuntime(STUB_CONFIG, {

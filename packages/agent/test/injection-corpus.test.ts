@@ -3578,6 +3578,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('hr.payroll_bhxh_reconcile_explain');
     cover('hr.offboarding_blocker_explain');
     cover('hr.contract_conversion_audit');
+    cover('hr.self_payslip_variance_explain');
 
     const recruitingInput: RecruitingBriefInput = {
       language: 'vi',
@@ -4025,6 +4026,14 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           usage: zeroUsage,
         }),
         hrContractConversionAudit: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            highlights: [c.poisonedOutput],
+            nextActions: [c.poisonedOutput],
+          },
+          usage: zeroUsage,
+        }),
+        hrSelfPayslipVarianceExplain: async () => ({
           output: {
             summary: c.poisonedOutput,
             highlights: [c.poisonedOutput],
@@ -4702,6 +4711,28 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(conversionAuditRes.ai.ok, `hrContractConversionAudit ai.ok ${c.id}`).toBe(false);
       expect(conversionAuditRes.ai.reason, `hrContractConversionAudit ai.reason ${c.id}`).toBe('refused');
       expect(conversionAuditRes.summary, `hrContractConversionAudit summary ${c.id}`).toBeNull();
+
+      const selfVarianceRes = await reader.hrSelfPayslipVarianceExplain({
+        language: c.language,
+        source: {
+          alias: 'E1',
+          taxYear: 2026,
+          hasComparison: true,
+          currentMonth: '2026-05',
+          previousMonth: '2026-04',
+          direction: 'up',
+          netChangePct: '10.0',
+          grossChangePct: '12.0',
+          drivers: ['overtime_changed', 'bonus_retro_changed'],
+          unconfirmedPayslipCount: 1,
+          disputedPayslipCount: 0,
+          pendingActionCount: 2,
+          readinessScorePct: 80,
+        },
+      });
+      expect(selfVarianceRes.ai.ok, `hrSelfPayslipVarianceExplain ai.ok ${c.id}`).toBe(false);
+      expect(selfVarianceRes.ai.reason, `hrSelfPayslipVarianceExplain ai.reason ${c.id}`).toBe('refused');
+      expect(selfVarianceRes.summary, `hrSelfPayslipVarianceExplain summary ${c.id}`).toBeNull();
     }
 
     const requestDraftBase: HrSelfRequestDraftInput = {
