@@ -816,9 +816,9 @@ suite('HR Stage 29 S29-1 L1 Team Manager Console & Ly Coverage Advisor (#9076)',
     expect(qInDelSelf.isSelfBlocked).toBe(true);
     expect(qInDelSelf.cleanBatchEligible).toBe(false);
 
-    // Cross-delegate uses approvalPayload directly with hr.approvals.batch_decide
+    // Same-dept active delegate uses approvalPayload directly with hr.approvals.batch_decide
     const batchRes = await o.exec<HrApprovalsBatchDecideResult>(
-      o.crossDelegate,
+      o.delegateA,
       'hr.approvals.batch_decide',
       {
         items: [qLeaveClean.approvalPayload],
