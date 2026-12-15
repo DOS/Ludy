@@ -275,7 +275,9 @@ test('Wave 19C Slice 3: Project Calendar View (Month/Week), reschedule, unschedu
   });
 
   await test.step('Step 6: @Vy schedule risk assist (AI off deterministic fallback) & human-clicked Apply', async () => {
-    await page.getByTestId('calendar-vy-schedule-btn').click();
+    await page.getByTestId('project-vy-quick-menu').click();
+    await expect(page.getByTestId('project-vy-schedule-item')).toBeVisible();
+    await page.getByTestId('project-vy-schedule-item').click();
     const panel = page.getByTestId('project-schedule-assist-panel');
     await expect(panel).toBeVisible({ timeout: 10_000 });
     await expect(panel.getByTestId('schedule-assist-deterministic-notice')).toBeVisible({ timeout: 10_000 });

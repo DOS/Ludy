@@ -75,11 +75,11 @@ test('deeper GitHub sync controls: reopen toggle, branch copy, review/CI badges,
   const projectId = projectPath.split('/').at(-1) ?? '';
 
   // Create one task in To do
-  await page.getByTestId('quick-add-todo').click();
-  const quickForm = page.getByTestId('quick-add-form-todo');
-  await quickForm.getByLabel('Tên việc').fill('Sửa lỗi đồng bộ Đặng');
-  await quickForm.getByRole('button', { name: 'Thêm', exact: true }).click();
-  await expect(quickForm).toBeHidden();
+  await page.getByTestId('empty-onboarding-add-task').click();
+  const addDialog = page.getByTestId('project-header-add-task-dialog');
+  await addDialog.getByTestId('project-header-add-task-title').fill('Sửa lỗi đồng bộ Đặng');
+  await addDialog.getByTestId('project-header-add-task-submit').click();
+  await expect(addDialog).toBeHidden();
 
   const bindingState = {
     id: '00000000-0000-4000-8000-000000000101',

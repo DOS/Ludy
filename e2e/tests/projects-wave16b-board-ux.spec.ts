@@ -208,7 +208,8 @@ test('Wave 16B full flow: toolbar, display grouping/swimlanes, inline metadata p
     const alphaCard = page.getByTestId('project-task-card').filter({ hasText: taskAlpha }).first();
     await expect(alphaCard).toBeVisible();
 
-    // Click priority inline trigger and choose "high".
+    // Hover resting card so unset Priority pill becomes visible, then click inline trigger and choose "high".
+    await alphaCard.hover();
     await alphaCard.getByTestId('task-priority-badge').click();
     const priorityPopover = page.getByTestId('inline-priority-popover');
     await waitOpacitySettled(priorityPopover);

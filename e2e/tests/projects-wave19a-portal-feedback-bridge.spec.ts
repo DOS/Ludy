@@ -74,13 +74,15 @@ test('Wave 19A Slice 2: Portal feedback 1-click Share to Comms & Create Revision
   await createDialog.getByLabel('Tên dự án').press('Control+Enter');
   await expect(page).toHaveURL(new RegExp(`/${slug}/projects/[0-9a-f-]+$`));
 
-  await page.getByTestId('quick-add-todo').click();
-  const quickAddForm = page.getByTestId('quick-add-form-todo');
-  await quickAddForm.getByLabel('Tên việc').fill('Bàn giao trang chủ v1');
-  await quickAddForm.getByRole('button', { name: 'Thêm', exact: true }).click();
-  await expect(quickAddForm).toBeHidden();
+  await page.getByTestId('empty-onboarding-add-task').click();
+  const addDialog = page.getByTestId('project-header-add-task-dialog');
+  await addDialog.getByTestId('project-header-add-task-title').fill('Bàn giao trang chủ v1');
+  await addDialog.getByTestId('project-header-add-task-submit').click();
+  await expect(addDialog).toBeHidden();
 
   // 2) Open Portal tab: create Client Portal link with client feedback enabled & allowlist task
+  await page.getByTestId('project-tabs-more-trigger').click();
+  await expect(page.getByTestId('view-toggle-portal')).toBeVisible();
   await page.getByTestId('view-toggle-portal').click();
   await expect(page.getByTestId('project-portal-panel')).toBeVisible();
 
@@ -137,6 +139,8 @@ test('Wave 19A Slice 2: Portal feedback 1-click Share to Comms & Create Revision
   await expect(page.getByTestId('comms-messages-list')).toContainText('Cần đổi màu nút đăng ký');
 
   // 5) Return to Portal tab -> click "Tạo việc chỉnh sửa" -> verify task created & opens
+  await page.getByTestId('project-tabs-more-trigger').click();
+  await expect(page.getByTestId('view-toggle-portal')).toBeVisible();
   await page.getByTestId('view-toggle-portal').click();
   await expect(page.getByTestId('project-portal-panel')).toBeVisible();
 
@@ -159,6 +163,8 @@ test('Wave 19A Slice 2: Portal feedback 1-click Share to Comms & Create Revision
   await expect(page.getByTestId('project-board')).toContainText('Chỉnh sửa: Bàn giao trang chủ v1');
 
   // 6) WCAG 2.2 AA & 360px mobile overflow audit on Portal tab (light + dark)
+  await page.getByTestId('project-tabs-more-trigger').click();
+  await expect(page.getByTestId('view-toggle-portal')).toBeVisible();
   await page.getByTestId('view-toggle-portal').click();
   await expect(page.getByTestId('project-portal-panel')).toBeVisible();
 

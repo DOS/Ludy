@@ -295,9 +295,17 @@ describe('ProjectPortfolioView & ProjectPortfolioGantt SSR rendering', () => {
     onIncludeArchivedChange: () => undefined,
   };
 
-  it('renders Portfolio Table with inline health edit for managers, read-only badge for viewers, derived date marker, budget burn, and workload strip', () => {
-    const viHtml = renderToStaticMarkup(
+  it('renders Portfolio Table collapsed summary by default and expanded KPI/Workload strips when requested', () => {
+    const viDefaultHtml = renderToStaticMarkup(
       wrap('vi', <ProjectPortfolioView {...baseFilterProps} data={OVERVIEW_FIXTURE} />),
+    );
+    expect(viDefaultHtml).toContain('data-testid="portfolio-table"');
+    expect(viDefaultHtml).toContain('data-testid="portfolio-summary-toggle"');
+    expect(viDefaultHtml).toContain('aria-expanded="false"');
+    expect(viDefaultHtml).not.toContain('data-testid="portfolio-workload-strip"');
+
+    const viHtml = renderToStaticMarkup(
+      wrap('vi', <ProjectPortfolioView {...baseFilterProps} data={OVERVIEW_FIXTURE} initialSummaryExpanded />),
     );
     expect(viHtml).toContain('data-testid="portfolio-table"');
     expect(viHtml).toContain(`data-testid="portfolio-health-select-${PROJECT_EXPLICIT.id}"`);
@@ -305,6 +313,7 @@ describe('ProjectPortfolioView & ProjectPortfolioGantt SSR rendering', () => {
     expect(viHtml).toContain(`data-testid="portfolio-derived-date-${PROJECT_DERIVED.id}"`);
     expect(viHtml).toContain('Tự suy ra');
     expect(viHtml).toContain('84%');
+    expect(viHtml).toContain('data-testid="portfolio-summary-strip"');
     expect(viHtml).toContain('data-testid="portfolio-workload-strip"');
     expect(viHtml).toContain('2 quá hạn');
     expect(viHtml).toContain('data-testid="portfolio-export-csv"');

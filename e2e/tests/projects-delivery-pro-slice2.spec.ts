@@ -63,22 +63,30 @@ test('Delivery Analytics tab renders metrics, formula-safe CSV export, AI-off fa
   const projectUrl = new URL(page.url()).pathname;
 
   await test.step('add tasks to project so deterministic distribution and analytics load', async () => {
+    await expect(page.getByTestId('project-empty-onboarding')).toBeVisible();
+    await page.getByTestId('empty-onboarding-add-task').click();
+    const addDialog = page.getByTestId('project-header-add-task-dialog');
+    await addDialog.getByTestId('project-header-add-task-title').fill('Việc 1 - Giao hàng');
+    await addDialog.getByTestId('project-header-add-task-submit').click();
+    await expect(addDialog).toBeHidden();
+
     await expect(page.getByTestId('project-board')).toBeVisible();
-    for (const title of ['Việc 1 - Giao hàng', 'Việc 2 - Kiểm thử']) {
-      await page.getByTestId('quick-add-todo').click();
-      const form = page.getByTestId('quick-add-form-todo');
-      await expect(form).toBeVisible();
-      await form.getByLabel('Tên việc').fill(title);
-      await form.getByRole('button', { name: 'Thêm', exact: true }).click();
-      await expect(form).toBeHidden();
-    }
+    await page.getByTestId('quick-add-todo').click();
+    const form = page.getByTestId('quick-add-form-todo');
+    await expect(form).toBeVisible();
+    await form.getByLabel('Tên việc').fill('Việc 2 - Kiểm thử');
+    await form.getByRole('button', { name: 'Thêm', exact: true }).click();
+    await expect(form).toBeHidden();
     await expect(page.getByTestId('project-task-card')).toHaveCount(2);
   });
 
-  await test.step('switch to Analytics tab, verify cards/tables, and download formula-safe CSV', async () => {
+  await test.step('switch to Analytics tab via More menu, verify cards/tables, and download formula-safe CSV', async () => {
+    const moreTrigger = page.getByTestId('project-tabs-more-trigger');
+    await moreTrigger.click();
     const analyticsTab = page.getByTestId('view-toggle-analytics');
+    await expect(analyticsTab).toBeVisible();
     await analyticsTab.click();
-    await expect(analyticsTab).toHaveAttribute('aria-selected', 'true');
+    await expect(moreTrigger).toHaveAttribute('data-active-tab', 'analytics');
     const panel = page.getByTestId('project-delivery-analytics-panel');
     await expect(panel).toBeVisible();
     await expect(panel.getByTestId('analytics-kpi-grid')).toBeVisible();

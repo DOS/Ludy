@@ -53,12 +53,15 @@ test('org toggle, standalone goals progress rollup, and project/milestone alignm
   await page.goto(projectsUrl);
   await page.waitForLoadState('networkidle');
 
-  // 1. Default OFF: toggle badge reads "Đang tắt" and Goals tab is hidden
+  // 1. Default OFF: settings popover toggle badge reads "Đang tắt" and Goals tab is hidden
+  await page.getByTestId('projects-settings-popover-trigger').click();
+  await expect(page.getByTestId('projects-settings-popover')).toBeVisible();
   await expect(page.getByTestId('projects-goals-toggle')).toBeVisible();
   await expect(page.getByTestId('projects-goals-toggle-state')).toContainText('Đang tắt');
+  await page.keyboard.press('Escape');
   await expect(page.getByTestId('projects-goals-tab')).toHaveCount(0);
 
-  // Create a project and add 1 done task + 1 todo task
+  // Create a project and add 1 todo task + 1 done task
   await page.getByTestId('new-project-button').click();
   const createDialog = page.getByTestId('create-project-dialog');
   await createDialog.getByLabel('Tên dự án').fill('Enterprise Launch');
@@ -66,23 +69,25 @@ test('org toggle, standalone goals progress rollup, and project/milestone alignm
   await expect(page).toHaveURL(new RegExp(`/${slug}/projects/[0-9a-f-]+$`));
   const projectPath = new URL(page.url()).pathname;
 
+  await page.getByTestId('empty-onboarding-add-task').click();
+  const addDialog = page.getByTestId('project-header-add-task-dialog');
+  await addDialog.getByTestId('project-header-add-task-title').fill('Launch Checklist Pending');
+  await addDialog.getByTestId('project-header-add-task-submit').click();
+  await expect(addDialog).toBeHidden();
+
   await page.getByTestId('quick-add-done').click();
   const doneForm = page.getByTestId('quick-add-form-done');
   await doneForm.getByLabel('Tên việc').fill('Launch Checklist Done');
   await doneForm.getByRole('button', { name: 'Thêm', exact: true }).click();
   await expect(doneForm).toBeHidden();
 
-  await page.getByTestId('quick-add-todo').click();
-  const todoForm = page.getByTestId('quick-add-form-todo');
-  await todoForm.getByLabel('Tên việc').fill('Launch Checklist Pending');
-  await todoForm.getByRole('button', { name: 'Thêm', exact: true }).click();
-  await expect(todoForm).toBeHidden();
-
   // 2. Enable Goals toggle on Projects workspace
   await page.goto(projectsUrl);
   await page.waitForLoadState('networkidle');
+  await page.getByTestId('projects-settings-popover-trigger').click();
   await page.getByTestId('projects-goals-toggle').click();
   await expect(page.getByTestId('projects-goals-toggle-state')).toContainText('Đang bật');
+  await page.keyboard.press('Escape');
   await expect(page.getByTestId('projects-goals-tab')).toBeVisible();
 
   // 3. Create Goal in Goals tab and link project
@@ -110,12 +115,18 @@ test('org toggle, standalone goals progress rollup, and project/milestone alignm
   await expect(goalCard).toContainText('Đạt 50%');
   await expect(goalCard).toContainText('1/2 việc đã xong');
 
-  // 4. Open Project detail -> verify Project Header badge + Milestone alignment panel
+  // 4. Open Project detail -> verify Inspector Goal alignment + Milestone alignment panel
   await page.goto(projectPath);
   await page.waitForLoadState('networkidle');
+  await page.getByTestId('project-info-drawer-trigger').click();
+  await expect(page.getByTestId('project-info-drawer')).toBeVisible();
   await expect(page.getByTestId('project-header-goal-alignment')).toContainText('Enterprise Q2 Goal');
   await expect(page.getByTestId('project-header-goal-alignment')).toContainText('50%');
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('project-info-drawer')).toBeHidden();
 
+  await page.getByTestId('project-tabs-more-trigger').click();
+  await expect(page.getByTestId('project-milestones-button')).toBeVisible();
   await page.getByTestId('project-milestones-button').click();
   await expect(page.getByTestId('project-milestones-dialog')).toBeVisible();
   await page.getByTestId('project-milestone-name-input').fill('Pilot Cutover');
@@ -136,7 +147,12 @@ test('org toggle, standalone goals progress rollup, and project/milestone alignm
   await page.setViewportSize({ width: 360, height: 800 });
   problems.push(...(await auditScreen(page, `${projectsUrl}?tab=goals`, 'light')));
 
+  const settingsTriggerBox = await page.getByTestId('projects-settings-popover-trigger').boundingBox();
+  expect(settingsTriggerBox && settingsTriggerBox.height >= 44).toBe(true);
+  await page.getByTestId('projects-settings-popover-trigger').click();
+  await expect(page.getByTestId('projects-goals-toggle')).toBeVisible();
   const toggleBox = await page.getByTestId('projects-goals-toggle').boundingBox();
+  await page.keyboard.press('Escape');
   const goalsTabBox = await page.getByTestId('projects-goals-tab').boundingBox();
   const createBtnBox = await page.getByTestId('project-goal-create-open').boundingBox();
   expect(toggleBox && toggleBox.height >= 44).toBe(true);
