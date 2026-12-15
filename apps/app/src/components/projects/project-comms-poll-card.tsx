@@ -169,14 +169,16 @@ export function ProjectCommsPollCard({
   return (
     <div
       data-testid={`comms-poll-card-${messageId}`}
-      className="space-y-2.5 rounded-lg border border-border bg-muted/20 p-3"
+      className="space-y-2.5 rounded-lg bg-muted/25 p-3"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <Badge variant="brand">{t('comms.pollBadge')}</Badge>
-          <Badge variant="outline">
+        <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+          <ProjectIcon name="list" className="size-3.5 text-primary" />
+          <span className="font-medium text-foreground">{t('comms.pollBadge')}</span>
+          <span aria-hidden="true">·</span>
+          <span>
             {poll.allowMultiple ? t('comms.pollMultiChoiceBadge') : t('comms.pollSingleChoiceBadge')}
-          </Badge>
+          </span>
           {isClosed && (
             <Badge variant="secondary" data-testid={`comms-poll-closed-badge-${messageId}`}>
               {t('comms.pollClosedBadge')}

@@ -61,6 +61,7 @@ export const MODEL_FEATURES = [
   'meetings.procedure',
   'meetings.catch_up',
   'meetings.chat_recap',
+  'meetings.share_check',
   'meetings.notes_minutes',
   'meetings.sales_insight',
   'meetings.label_suggest',

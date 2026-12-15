@@ -33,6 +33,7 @@ import {
   OpenPointsModelError, generateMeetingOpenPointsText,
   CATCH_UP_TIMEOUT_MS, CatchUpModelError, generateMeetingCatchUpText,
   CHAT_RECAP_TIMEOUT_MS, ChatRecapModelError, generateMeetingChatRecapText,
+  SHARE_CHECK_TIMEOUT_MS, ShareCheckModelError, generateMeetingShareCheckText,
   NOTES_MINUTES_TIMEOUT_MS, NotesMinutesModelError, generateMeetingNotesMinutesText,
   SALES_INSIGHT_TIMEOUT_MS, SalesInsightModelError, generateMeetingSalesInsightText,
   TEMPLATE_SUGGEST_TIMEOUT_MS, TemplateSuggestModelError, generateMeetingTemplateSuggestText,
@@ -62,7 +63,7 @@ import {
   FollowupReplyError, checkMeetingFollowupReplies, serializeFollowupReplySubject,
   OpenPointsError, ProcedureError, draftProcedure, type MeetingProcedureAnswer, listOpenPoints,
   titleTranscriptFits, commitmentsTranscriptFits, openPointsTranscriptFits, procedureTranscriptFits,
-  CatchUpError, writeCatchUp, ChatRecapError, writeChatRecap, NotesMinutesError, draftMinutesFromNotes,
+  CatchUpError, writeCatchUp, ChatRecapError, writeChatRecap, ShareCheckError, writeShareCheck, NotesMinutesError, draftMinutesFromNotes,
   SalesInsightError, analyzeSalesInsight, computeCustomerTalkShare,
   TemplateSuggestError, suggestMeetingTemplate, QuoteCheckError, checkQuoteAgainstMinutes, serializeQuoteCheckSubject,
 } from '@ludy/agent/member-vy';
@@ -105,6 +106,7 @@ import {
   type CommitmentsAnswer, type OpenPointsAnswer, type ProcedureAnswer, type ProcedureFacts,
   CATCH_UP_ESTIMATE, type CatchUpAnswer, type CatchUpFacts, type CatchUpStatus,
   CHAT_RECAP_ESTIMATE, chatRecapLines, holdsContactDetail, type ChatRecapAnswer, type ChatRecapFacts, type ChatRecapStatus,
+  SHARE_CHECK_ESTIMATE, type ShareCheckAnswer, type ShareCheckFacts, type ShareCheckStatus,
   NOTES_MINUTES_ESTIMATE, type NotesMinutesAnswer, type NotesMinutesFacts, type NotesMinutesStatus,
   type SalesInsightAnswer, type SalesInsightStatus, type TemplateVyAnswer,
   zQuoteCheckAnswer, type QuoteCheckAnswer, type QuoteCheckFacts, type QuoteCheckStatus,
@@ -275,6 +277,8 @@ export function summaryModelPort(config: AiConfig, timeoutMs: number = SUMMARY_T
           return generateMeetingCatchUpText(config, prompt, Math.min(timeoutMs, CATCH_UP_TIMEOUT_MS));
         case 'meetings.chat_recap':
           return generateMeetingChatRecapText(config, prompt, Math.min(timeoutMs, CHAT_RECAP_TIMEOUT_MS));
+        case 'meetings.share_check':
+          return generateMeetingShareCheckText(config, prompt, Math.min(timeoutMs, SHARE_CHECK_TIMEOUT_MS));
         case 'meetings.notes_minutes':
           return generateMeetingNotesMinutesText(config, prompt, Math.min(timeoutMs, NOTES_MINUTES_TIMEOUT_MS));
         case 'meetings.sales_insight':
@@ -353,6 +357,8 @@ function codeOf(error: unknown): string {
   if (error instanceof CatchUpModelError) return error.kind === 'timeout' ? 'CATCH_UP_TIMEOUT' : 'CATCH_UP_FAILED';
   if (error instanceof ChatRecapError) return error.code;
   if (error instanceof ChatRecapModelError) return error.kind === 'timeout' ? 'CHAT_RECAP_TIMEOUT' : 'CHAT_RECAP_FAILED';
+  if (error instanceof ShareCheckError) return error.code;
+  if (error instanceof ShareCheckModelError) return error.kind === 'timeout' ? 'SHARE_CHECK_TIMEOUT' : 'SHARE_CHECK_FAILED';
   if (error instanceof NotesMinutesError) return error.code;
   if (error instanceof NotesMinutesModelError) return error.kind === 'timeout' ? 'NOTES_MINUTES_TIMEOUT' : 'NOTES_MINUTES_FAILED';
   if (error instanceof SalesInsightError) return error.code;
@@ -471,6 +477,13 @@ function chatRecapCodeOf(error: unknown): string {
   if (error instanceof SummaryModelError && error.kind === 'timeout') return 'CHAT_RECAP_TIMEOUT';
   const code = codeOf(error);
   return code === 'SUMMARY_FAILED' || code === 'SUMMARY_TIMEOUT' ? 'CHAT_RECAP_FAILED' : code;
+}
+
+function shareCheckCodeOf(error: unknown): string {
+  if (error instanceof ShareCheckError || error instanceof ShareCheckModelError) return codeOf(error);
+  if (error instanceof SummaryModelError && error.kind === 'timeout') return 'SHARE_CHECK_TIMEOUT';
+  const code = codeOf(error);
+  return code === 'SUMMARY_FAILED' || code === 'SUMMARY_TIMEOUT' ? 'SHARE_CHECK_FAILED' : code;
 }
 
 function catchUpCodeOf(error: unknown): string {
@@ -6210,6 +6223,123 @@ export async function runMeetingChatRecap(
     }
     if (result.lines.length === 0) return fallback(null, result.dropped, built.lines);
     return { state: 'written', errorCode: null, lines: result.lines, total: built.total, dropped: 0 };
+  } finally {
+    ticket.release();
+  }
+}
+
+/** Expected token and price estimate shown on the share-check button before the click. */
+function shareCheckEstimate(price: MeetingBriefDeps['price']): NonNullable<ShareCheckStatus['estimate']> {
+  const priced = price !== undefined && (isPositivePrice(price.inputPerMTok) || isPositivePrice(price.outputPerMTok));
+  return { ...SHARE_CHECK_ESTIMATE, cost: priced ? aiCost([SHARE_CHECK_ESTIMATE], price) : null };
+}
+
+/** The share-check button: ready only for the recorder of a meeting with published minutes, and whether their own Vy may be asked now (#9049). */
+export async function shareCheckStatusOf(
+  deps: Pick<MeetingBriefDeps, 'runtime' | 'price' | 'model' | 'meter'>,
+  orgId: string,
+  actor: UserActor,
+  meetingId: string,
+): Promise<ShareCheckStatus> {
+  const status = await deps.runtime.query<ShareCheckStatus>('meetings.share_check.status', { meetingId }, { actor, orgId });
+  if (!status.ready || !status.available) return status;
+  if (!deps.model || !deps.meter(actor)) return { ...status, available: false, reason: 'off', estimate: null };
+  return { ...status, estimate: shareCheckEstimate(deps.price) };
+}
+
+/**
+ * Runs the recorder's own Vy once under meetings.share_check over the numbered published lines and stores counts only (#9049). The model's answer is only numbers and fixed categories, parsed by a strict schema:
+ * a checked answer ('checked') holds the flagged lines with the published rows' own text, and anything that breaks a rule (the model failed or timed out, the answer did not follow the schema, the run stopped) is
+ * 'failed' with the code that says why, never an empty "nothing found".
+ */
+export async function runMeetingShareCheck(deps: MeetingBriefDeps, orgId: string, actor: UserActor, input: { meetingId: string }): Promise<ShareCheckAnswer> {
+  const as = { actor, orgId };
+  const meetingId = input.meetingId;
+  const timeoutMs = deps.timeoutMs ?? SHARE_CHECK_TIMEOUT_MS;
+  const model = deps.model;
+  const meter = deps.meter(actor);
+  const status = await deps.runtime.query<ShareCheckStatus>('meetings.share_check.status', { meetingId }, as);
+  if (status.notReadyReason === 'not_recorder') throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can check the minutes before sharing them');
+  if (status.notReadyReason === 'not_published') throw new DomainError('SHARE_CHECK_NOT_PUBLISHED', 422, 'Meeting minutes are not published yet');
+  if (!status.ready) throw new DomainError('SHARE_CHECK_EMPTY', 422, 'There is nothing to check in these minutes');
+  if (status.reason === 'forbidden') throw new DomainError('VY_NOT_ALLOWED', 403, 'You do not have permission to use Vy');
+  if (status.reason === 'paused' || status.reason === 'budget') throw new DomainError('AI_BUDGET_EXHAUSTED', 422, 'Vy is paused or out of monthly AI budget');
+  if (status.reason === 'off' || !model || !meter) throw new DomainError('SHARE_CHECK_OFF', 422, 'The check before sharing by Vy is not turned on here');
+
+  const ticket = deps.budget.take(orgId, actor.userId);
+  if (!ticket.allowed) throw new DomainError('SHARE_CHECK_BUSY', 429, 'Vy is busy; try again in a few minutes', { retryAfterSeconds: ticket.retryAfterSeconds });
+
+  const failedAnswer = (errorCode: string, checked = status.lines): ShareCheckAnswer => ({ state: 'failed', errorCode, flags: [], checked, skipped: status.skipped, more: status.more });
+
+  try {
+    let started: { meetingId: string; runId: string };
+    try {
+      started = await deps.runtime.execute<{ meetingId: string; runId: string }>('meetings.share_check.start', { meetingId }, as);
+    } catch (error: unknown) {
+      if (error instanceof DomainError && error.code === 'VY_RUN_BUSY') {
+        console.error('[meetings-share-check] run not started: SHARE_CHECK_BUSY');
+        return failedAnswer('SHARE_CHECK_BUSY');
+      }
+      throw error;
+    }
+    const runId = started.runId;
+    const fail = async (errorCode: string): Promise<ShareCheckAnswer> => {
+      try {
+        await deps.runtime.execute('kernel.member_vy.result.store', { runId, outcome: { status: 'failed', errorCode } }, as);
+      } catch (storeError: unknown) {
+        console.error(`[meetings-share-check] failed result not stored: ${shareCheckCodeOf(storeError)}`);
+      }
+      console.error(`[meetings-share-check] run failed: ${errorCode}`);
+      return failedAnswer(errorCode);
+    };
+
+    // The run is open from the start above: a refusal here (the caller's access gone since the status check) closes it as failed before it is thrown, so no run stays `running`.
+    let facts: ShareCheckFacts;
+    try {
+      facts = await deps.runtime.query<ShareCheckFacts>('meetings.share_check.facts', { meetingId }, as);
+    } catch (error: unknown) {
+      await fail(error instanceof DomainError ? error.code : shareCheckCodeOf(error));
+      throw error;
+    }
+    if (facts.lines.length === 0) {
+      ticket.refund?.();
+      return await fail('SHARE_CHECK_EMPTY');
+    }
+
+    let flags: Array<{ n: number; kind: 'summary' | 'decision' | 'item'; text: string; category: ShareCheckAnswer['flags'][number]['category'] }>;
+    // How many of the lines Vy was really given: the subject is capped after escaping, so a line that did not fit was not read, and the answer says so (never `checked` of lines that were not shown).
+    let read = facts.lines.length;
+    try {
+      const bound = bindPorts({ orgId, memberUserId: actor.userId }, { model, memory: nothingToRemember, knowledge: noKnowledge });
+      const result = await withDeadline(
+        withAiScope({ orgId, memberRunId: runId, meter }, () => writeShareCheck({ lines: facts.lines, language: facts.language }, bound)),
+        timeoutMs,
+      );
+      flags = result.flags;
+      read = result.read;
+    } catch (error: unknown) {
+      return await fail(shareCheckCodeOf(error));
+    }
+
+    // Counts only: how many lines were read, how many the contact rule kept out, how many were flagged and how many in each category. Never a line, a number of a line or a flag.
+    const byCategory: Record<string, number> = {};
+    for (const flag of flags) byCategory[flag.category] = (byCategory[flag.category] ?? 0) + 1;
+    let stored: { stored: boolean; status: 'ready' | 'failed' };
+    try {
+      stored = await deps.runtime.execute<{ stored: boolean; status: 'ready' | 'failed' }>(
+        'kernel.member_vy.result.store',
+        { runId, outcome: { status: 'ready', body: JSON.stringify({ v: 1, lines: read, skipped: facts.skipped, flags: flags.length, byCategory }) } },
+        as,
+      );
+    } catch (error: unknown) {
+      if (error instanceof DomainError && error.code === 'VY_RUN_NOT_LIVE') return failedAnswer('AI_STOPPED', read);
+      return await fail(shareCheckCodeOf(error));
+    }
+    if (stored.status === 'failed') {
+      console.error('[meetings-share-check] run failed: AI_STOPPED');
+      return failedAnswer('AI_STOPPED', read);
+    }
+    return { state: 'checked', errorCode: null, flags, checked: read, skipped: facts.skipped, more: facts.more || read < facts.lines.length };
   } finally {
     ticket.release();
   }

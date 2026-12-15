@@ -125,6 +125,7 @@ test('Wave 18D Slice 3 Comms Quick Polls & 3-Question Async Check-ins E2E (#8657
   await expect(opt2Btn).toBeEnabled();
 
   // 2) Create a multi-choice Poll inside the active thread and vote on 2 options
+  await page.getByTestId('comms-composer-plus-trigger').click();
   await page.getByTestId('comms-reply-poll-button').click();
   await expect(pollDialog).toBeVisible();
   await pollDialog.getByTestId('comms-poll-question-input').fill('Hạng mục nào cần rà soát kỹ trước khi giao?');
@@ -193,7 +194,7 @@ test('Wave 18D Slice 3 Comms Quick Polls & 3-Question Async Check-ins E2E (#8657
   await expect(page.locator('[data-testid^="comms-checkin-list-item-"]')).toHaveCount(2);
 
   // Filter by mood = blocked
-  await page.getByTestId('comms-checkins-filter-mood-blocked').click();
+  await page.getByTestId('comms-checkins-filter-mood').selectOption('blocked');
   await expect(page.locator('[data-testid^="comms-checkin-list-item-"]')).toHaveCount(1);
   await expect(page.getByTestId(`comms-checkin-list-item-${blockedCheckinId}`)).toContainText(
     'Đang chờ kế toán duyệt điều khoản thanh toán đợt 2.',

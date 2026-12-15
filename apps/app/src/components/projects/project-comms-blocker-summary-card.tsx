@@ -19,6 +19,7 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
+import { cn } from '@ludy/ui/lib/utils';
 import { useLocaleSetting } from '../../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../../lib/api.ts';
 import { toast } from '../../lib/toast.ts';
@@ -184,15 +185,16 @@ export function ProjectCommsBlockerSummaryCard({
     <section
       aria-label={t('comms.blockerSummaryRegionLabel')}
       data-testid="comms-blocker-summary-card"
-      className="space-y-2.5"
+      className={cn('space-y-2.5', (result || activeError) && 'w-full')}
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card px-3.5 py-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <Label htmlFor={windowSelectId} className="sr-only">
             {t('comms.blockerSummaryWindowLabel')}
           </Label>
           <NativeSelect
             id={windowSelectId}
+            size="sm"
             value={String(sinceDays)}
             onChange={(e) => {
               const next = Number(e.target.value);
@@ -201,7 +203,7 @@ export function ProjectCommsBlockerSummaryCard({
               }
             }}
             data-testid="comms-blocker-summary-window"
-            className="min-h-11 w-auto max-w-full text-xs md:min-h-8"
+            className="w-auto max-w-full text-xs"
           >
             {BLOCKER_WINDOW_OPTIONS.map((days) => (
               <NativeSelectOption key={days} value={String(days)}>
@@ -216,7 +218,7 @@ export function ProjectCommsBlockerSummaryCard({
             loading={summaryMutation.isPending}
             onClick={() => summaryMutation.mutate()}
             data-testid="comms-blocker-summary-trigger"
-            className="min-h-11 max-w-full gap-1.5 text-xs md:min-h-8"
+            className="min-h-11 max-w-full gap-1.5 text-xs md:min-h-7"
           >
             <ProjectIcon name="sparkles" className="size-3.5 shrink-0 text-primary" />
             <span className="truncate">
@@ -288,7 +290,7 @@ export function ProjectCommsBlockerSummaryCard({
               {t('comms.blockerSummaryEmpty')}
             </p>
           ) : (
-            <ul className="space-y-2" data-testid="comms-blocker-summary-list">
+            <ul className="divide-y divide-border" data-testid="comms-blocker-summary-list">
               {result.blockers.map((blocker) => {
                 const effectiveTaskId = createdTaskIds[blocker.sourceMessageId] ?? blocker.linkedTaskId;
                 const isConfirming = confirmingMessageId === blocker.sourceMessageId;
@@ -299,7 +301,7 @@ export function ProjectCommsBlockerSummaryCard({
                   <li
                     key={blocker.sourceMessageId}
                     data-testid={`comms-blocker-item-${blocker.sourceMessageId}`}
-                    className="space-y-2 rounded-lg border border-border bg-card p-3"
+                    className="space-y-2 py-2.5 first:pt-1 last:pb-0"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex min-w-0 flex-wrap items-center gap-1.5">
