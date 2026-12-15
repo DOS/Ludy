@@ -1150,3 +1150,52 @@ describe('holdsContactDetail: a combining mark inside a number or after its sepa
     expect(Date.now() - started).toBeLessThan(5000);
   });
 });
+
+describe('holdsContactDetail: any sign between the groups of a number, and near variants of the chain cases (#9140 parts 2 and 3)', () => {
+  it('finds a number whose groups are joined by any character that is no letter, digit, mark, space, dot or dash', () => {
+    for (const text of ['0912:345:678', '0912!345!678', '0912=345=678', '0912\u2215345\u2215678', '0912\u2044345\u2044678', 'G\u1ecdi 0912 ? 345 ? 678', '0912?345?678', '0912+345+678', '0912&345&678', '0912%345%678', '0912@345@678', '0912$345$678', '0912\u2192345\u2192678', 'Zalo 912:345:678', '0912 : 345 : 678', '0912::345::678']) {
+      expect(holdsContactDetail(text), text).toBe(true);
+      const scrubbed = scrubContactDetails(text, 200);
+      expect(/[0-9]{3}/u.test(scrubbed), text).toBe(false);
+      expect(holdsContactDetail(scrubbed), text).toBe(false);
+    }
+  });
+
+  it('keeps times, dates, amounts, ratios and sums clean with the same signs', () => {
+    for (const text of ['H\u1ecdp 09:30 ng\u00e0y 12/05', 'T\u1eeb 08:30 \u0111\u1ebfn 09:30', 'T\u1ec9 l\u1ec7 9:5:1', '\u0110i\u1ec3m 8:9:10', '12%+15%+20%', '2+2=4', 'Ph\u00f2ng 0912?', 'H\u1ea1n 15:00 h\u00f4m 12/05, m\u00e3 0123:45', 'S\u1ed1 0900:12:34 ghi ch\u00fa']) {
+      expect(holdsContactDetail(text), text).toBe(false);
+    }
+  });
+
+  it('never holds less than the list of separators did, whatever sign is added next to it', () => {
+    for (const text of ['\u0111\u1ed3ng 500+456 ? 12:1234 456/28 nh\u00e9', '0912/345/678 = 12:30', '0912,345,678 + 5%', '(028) 3822:1234']) {
+      const withoutExtra = text.replace(/[:=+%?]/gu, ' ');
+      if (holdsContactDetail(withoutExtra)) expect(holdsContactDetail(text), text).toBe(true);
+    }
+  });
+
+  it('finds the chain behind a phone word with a mark or look-alike on the word, a filler word, a glued digit and short groups in front', () => {
+    for (const text of ['Za\u0332lo 912/345/678', 'Z\u00e1lo 912/345/678', 'Z\u0430lo 912/345/678', 'ZAL\u00d4 912/345/678', 'Zalo em 912/345/678', 'Zalo c\u1ee7a ch\u1ecb 912/345/678', 'Zalo s\u1ed1 912/345/678', 'Viber em 584/912/345/678', 'Zalo5-09/12/34/56/78', 'Zalo 1.2.912/345/678', 'Zalo: 1.2.912/345/678', 'Zalo 1-2-912/345/678']) {
+      expect(holdsContactDetail(text), text).toBe(true);
+      const scrubbed = scrubContactDetails(text, 200);
+      expect(/[0-9]{3}/u.test(scrubbed), text).toBe(false);
+      expect(holdsContactDetail(scrubbed), text).toBe(false);
+    }
+  });
+
+  it('leaves amounts, dates and lists alone behind the same words', () => {
+    for (const text of ['Zalo 1.000/2.000/3.000 \u0111', 'Zalo 50.000/100.000', 'Zalo 300/500/700\u0111', 'Zalo em 300/500/700 ngh\u00ecn', 'Zalo em 1.2.3', 'Zalo c\u1ee7a ch\u1ecb 1.500.000\u0111', 'Zalo 05/12/26, 15/12', 'Zalo5 500/700/900k', 'M\u00e3 912/345/678', 'T\u1ed5ng 912/345/678 \u0111', 'Zalo 2026/2027', 'Zalo em \u0111i h\u1ecdp 912/345/678', 'Zalo 7.000/8.000/9.000']) {
+      expect(holdsContactDetail(text), text).toBe(false);
+    }
+  });
+
+  it('stays linear on long chains of any sign, with a code tail', () => {
+    const tail = ' DH-2026-001245';
+    const started = Date.now();
+    for (const text of ['1:'.repeat(50000), '0:9'.repeat(33000), '912!'.repeat(25000), '0 ? '.repeat(25000), 'Zalo em '.repeat(12000)]) {
+      holdsContactDetail(text + tail);
+      scrubContactDetails(text + tail, 300000);
+    }
+    expect(Date.now() - started).toBeLessThan(5000);
+  });
+});
