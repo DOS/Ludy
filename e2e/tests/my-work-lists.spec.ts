@@ -21,6 +21,7 @@ test('a member organizes personal to-do lists, sections, priorities and #tags pr
   await expect(page).toHaveURL(new RegExp(`/${slug}/my-work$`));
 
   await test.step('creates a personal list with color and sections', async () => {
+    await page.getByTestId('my-work-more-menu-trigger').click();
     await page.getByTestId('new-list-button').click();
     await page.getByTestId('list-dialog-name').fill('Thuế tháng 11');
     await page.getByTestId('list-color-blue').click();
@@ -53,16 +54,22 @@ test('a member organizes personal to-do lists, sections, priorities and #tags pr
     await firstSectionAdd.press('Enter');
     await expect(page.getByTestId('todo-row').filter({ hasText: 'Việc ưu tiên thấp' })).toBeVisible();
 
-    await page.getByTestId('my-work-sort').selectOption('priority');
+    await page.getByTestId('my-work-display-trigger').click();
+    await expect(page.getByTestId('my-work-display-popover')).toBeVisible();
+    await page.getByTestId('my-work-display-sort-by').selectOption('priority');
+    await page.keyboard.press('Escape');
     await expect.poll(() => page.getByTestId('todo-title').allTextContents()).toEqual(['Nộp tờ khai GTGT', 'Việc ưu tiên thấp']);
 
+    await page.getByTestId('my-work-filters-trigger').click();
+    await expect(page.getByTestId('my-work-filters-popover')).toBeVisible();
     await page.getByTestId('tag-filter-thue').click();
     await expect(page.getByTestId('todo-row')).toHaveCount(1);
     await page.getByTestId('tag-filter-thue').click();
     await expect(page.getByTestId('todo-row')).toHaveCount(2);
+    await page.keyboard.press('Escape');
 
     await page.reload();
-    await page.getByTestId('list-nav-item').filter({ hasText: 'Thuế tháng 11' }).click();
+    await page.locator('a[data-testid^="sidebar-my-work-list-"]').filter({ hasText: 'Thuế tháng 11' }).click();
     await expect(page.getByTestId('todo-row')).toHaveCount(2);
   });
 
@@ -71,7 +78,7 @@ test('a member organizes personal to-do lists, sections, priorities and #tags pr
     await page.getByTestId('list-dialog-delete').click();
     await page.getByTestId('list-dialog-confirm-delete').click();
 
-    await page.getByTestId('list-nav-inbox').click();
+    await page.getByTestId('sidebar-my-work-inbox').click();
     await expect(page.getByTestId('todo-row').filter({ hasText: 'Nộp tờ khai GTGT' })).toBeVisible();
   });
 
@@ -87,7 +94,7 @@ test('a member organizes personal to-do lists, sections, priorities and #tags pr
       { slug, email: otherEmail },
     );
     await other.goto(`/${slug}/my-work`);
-    await expect(other.getByTestId('list-nav-item')).toHaveCount(0);
+    await expect(other.locator('a[data-testid^="sidebar-my-work-list-"]')).toHaveCount(0);
     await expect(other.getByTestId('todo-row')).toHaveCount(0);
     await other.close();
   });
