@@ -153,7 +153,10 @@ function contactHeldBack(texts: readonly string[], hold: CustomerVoiceHold): boo
     const parts = live.slice(from, to + 1).map((index) => texts[index] as string);
     const spaced = parts.join(' ');
     const glued = parts.join('');
-    return holdsContact(spaced) || holdsContact(glued) || (link !== undefined && (link(read(spaced)) || link(read(glued))));
+    // For the link check a fact that opens like a sentence (a capital letter, then lower-case ones: "Khách chê giá") is not the tail of an address, so "cao." and "Khách" are not glued into "cao.Khách"; a tail such as
+    // "vn/gia" or "VN" is.
+    const linkGlued = parts.reduce((joined, part, at) => (at === 0 || /^\p{Lu}\p{Ll}/u.test(read(part)) ? `${joined} ${part}` : `${joined}${part}`), '');
+    return holdsContact(spaced) || holdsContact(glued) || (link !== undefined && (link(read(spaced)) || link(read(linkGlued))));
   };
   const pairs: number[] = [];
   for (let i = 0; i + 1 < live.length; i += 1) if (together(i, i + 1)) pairs.push(i);

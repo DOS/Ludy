@@ -134,6 +134,11 @@ describe('customerVoiceLines', () => {
     const marked = (list: string[], on: boolean) => customerVoiceLines(facts([meeting(1, { facts: list })]), on ? { holdsLink: (text: string) => text.includes('nội bộ') } : {}).map((l) => l.text);
     expect(marked(['Khách chê giá', 'Xem trang nội bộ'], true)).toEqual(['Khách chê giá']);
     expect(marked(['Khách chê giá', 'Xem trang nội bộ'], false)).toEqual(['Khách chê giá', 'Xem trang nội bộ']);
+    // A sentence that ends with a full stop followed by a fact that opens a sentence is no address ("cao." + "Khách" is not "cao.Khách"), while a tail such as "vn/gia" still is.
+    const dotted = (text: string): boolean => /\p{L}\.\p{L}/u.test(text);
+    const sentences = (list: string[]) => customerVoiceLines(facts([meeting(1, { facts: list })]), { holdsLink: dotted }).map((l) => l.text);
+    expect(sentences(['Khách chê giá cao.', 'Khách cần giao nhanh', 'Gửi báo giá mới'])).toEqual(['Khách chê giá cao.', 'Khách cần giao nhanh', 'Gửi báo giá mới']);
+    expect(sentences(['Khách chê giá', 'Xem congty.', 'vn/gia', 'Khách cần giao nhanh'])).toEqual(['Khách chê giá', 'Khách cần giao nhanh']);
     expect(customerVoiceEligibleCount(facts([meeting(1, { facts: ['Xem congty.vn/gia', 'Khách chê giá'] })]), { holdsLink: bare })).toBe(1);
   });
 
