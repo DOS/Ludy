@@ -1024,7 +1024,7 @@ describe('holdsContactDetail: no loosening in a text that holds a phone sign or 
 
   it('finds a chain with one or two digits glued in front of its first group, in ASCII and in other scripts (PO review of #9107)', () => {
     for (const text of [
-      '70912/345/678', 'Zalo: 50912/345/678', 'Zalo: 1-0912/345/678', 'Zalo em 5-0912,345,678', 'Zalo 120912/345/678', 'Gọi 12.0912,345,678',
+      '70912/345/678', 'Zalo: 50912/345/678', 'Zalo: 1-0912/345/678', 'Zalo em 5-0912,345,678', 'Zalo: 50203/345/678', 'Zalo 5-0208/123/456', 'Zalo 120912/345/678', 'Gọi 12.0912,345,678',
       '٧0912/345/678', 'Zalo: ٥0912/345/678', 'Zalo em ٥-0912,345,678', 'stk ߉0912/345/678-inbo𝟬x', 'Tel ٥: ３８.２２１.２３４đ',
     ]) {
       expect(holdsContactDetail(text), text).toBe(true);
