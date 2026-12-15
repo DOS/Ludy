@@ -5,6 +5,7 @@
 //   - whom something concerns (`themeNamesGrounded`): a name, a place or a product may be written only when a cited fact writes it, in the same letters, accents and capital included.
 // Nothing here reads a database, calls a model or keeps state; every function is pure and linear in the length of its text (a bounded look-ahead after each number, a single pass over the words).
 import { hasInvisibleFormat } from '../injection-guards.ts';
+import { NAME_GLUE } from '../name-glue.ts';
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------
 // Exact counts
@@ -198,8 +199,6 @@ export function writesCount(text: string, nounSource: string): boolean {
 // Names
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------
 
-// Where a lower-case letter is followed by an upper-case one inside a word ("chịHùng"): a name glued to the word before it.
-const GLUED = /(?<=\p{Ll})(?=\p{Lu})/u;
 const LOOK_ALIKE = /[\u0250-\u02AF\u1D00-\u1DBF]/u;
 const lowerVi = (word: string): string => word.toLocaleLowerCase('vi');
 const isCapitalised = (word: string): boolean => {
@@ -210,7 +209,7 @@ const wordsOf = (value: string): string[] =>
   value
     .normalize('NFKC')
     .split(/[^\p{L}\p{N}]+/u)
-    .flatMap((word) => word.split(GLUED))
+    .flatMap((word) => word.split(NAME_GLUE))
     .filter((word) => word !== '');
 
 /**
