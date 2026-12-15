@@ -24,5 +24,13 @@ export async function minutesView(runtime: Runtime, body: unknown): Promise<Minu
   const parsed = zMinutesPage.safeParse(page);
   if (!parsed.success) return null;
   // The due words of an item are free text: one that holds a phone number, an email or a link is not sent to a stranger, with the rule the app applies to a title (#8881).
-  return { ...parsed.data, actionItems: parsed.data.actionItems.map((i) => (i.due !== null && holdsContactDetail(i.due) ? { ...i, due: null } : i)) };
+  // The item is judged again by the rule of today, as the webhook does (#8903): the definer leaves out the items whose stored flag says `contact_in_title`, and an item written before a fix of the rule has no such flag, so a
+  // title that holds a contact detail now is left out here and counted in `leftOut`, as the others are. The stored flag is left as it is: no backfill.
+  const kept = parsed.data.actionItems.filter((i) => !holdsContactDetail(i.text));
+  const withheld = parsed.data.actionItems.length - kept.length;
+  return {
+    ...parsed.data,
+    actionItems: kept.map((i) => (i.due !== null && holdsContactDetail(i.due) ? { ...i, due: null } : i)),
+    leftOut: Math.min(100, parsed.data.leftOut + withheld),
+  };
 }

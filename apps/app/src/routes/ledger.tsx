@@ -15,6 +15,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/ta
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { PartyBalanceConfirmationDialog } from '../components/party-balance-confirmation-dialog.tsx';
 import { PeriodLockPanel } from '../components/period-lock.tsx';
+import { Tt58StatementsPanel } from '../components/tt58-statements-panel.tsx';
 import { YearArchivePanel } from '../components/year-archive.tsx';
 import { DataTable, Empty, ErrorText, LoadError, Notice, PageCanvas, PageHeader, TableSkeleton, TOTAL_RULE } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -658,7 +659,17 @@ function Statements({ period }: { period: string }) {
   const t = useTranslations('ledger');
   const f = useFormat();
   const entity = useChosenEntity();
-  const query = useQuery({ ...orpc.ledger.statements.queryOptions({ input: { period, legalEntityId: entity.legalEntityId } }), enabled: entity.ready });
+  const statementYear = Number(period.slice(0, 4));
+  const checkTt58 = entity.ready && Number.isInteger(statementYear) && statementYear >= 2026;
+  const tt58Query = useQuery({
+    ...orpc.tt58.statements.queryOptions({ input: { year: statementYear, legalEntityId: entity.legalEntityId } }),
+    enabled: checkTt58,
+  });
+  const tt58Active = tt58Query.data?.active === true;
+  const query = useQuery({
+    ...orpc.ledger.statements.queryOptions({ input: { period, legalEntityId: entity.legalEntityId } }),
+    enabled: entity.ready && (!checkTt58 || (!tt58Query.isPending && !tt58Active)),
+  });
   const exportXlsx = useMutation({
     mutationFn: async () => {
       const response = await apiFetch(`/api/export/statements.xlsx?${exportQuery({ period }, entity.legalEntityId)}`);
@@ -672,6 +683,10 @@ function Statements({ period }: { period: string }) {
   });
   // B02 reads against the same period a year earlier unless the user picks the period before (a month or a quarter).
   const [compare, setCompare] = useState<StatementCompare>('last_year');
+  if (checkTt58 && tt58Query.isPending) return <TableSkeleton columns={4} />;
+  if (tt58Active && tt58Query.data) {
+    return <Tt58StatementsPanel data={tt58Query.data} legalEntityId={entity.legalEntityId} />;
+  }
   if (query.isPending) return <TableSkeleton columns={4} />;
   if (query.error) return <LoadError error={query.error} refetch={query.refetch} isFetching={query.isFetching} />;
   const data = query.data;
