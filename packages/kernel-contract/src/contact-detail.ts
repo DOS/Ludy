@@ -184,15 +184,15 @@ function asciiDigits(text: string): string {
     return value;
   });
 }
-// The words of a text with the letters of a spelled-apart word joined (one space, dot, dash, underscore, slash or middle dot between single letters: Z A L O, Z-A-L-O, s.đ.t, S.T.K). Every window of 2 to 8 of the letters of a
-// match is returned, so a stray letter in front of or behind the word (x/Z A L O) cannot hide it; a match is at most 15 characters long, so this is linear.
-function spelledWords(lower: string): string[] {
-  const words: string[] = [];
-  for (const match of lower.matchAll(/(?<!\p{L})(?:\p{L}(?:[ .\-_/\u00b7\u2022\u2027]|, ?)){1,7}\p{L}(?!\p{L})/gu)) {
+// True when a word spelled apart in the text (one space, dot, dash, underscore, slash, middle dot, hyphenation point or ", " between single letters: Z A L O, Z-A-L-O, s.đ.t, S.T.K) is one `test` accepts. The whole run of single
+// letters is matched, whatever its length, and every window of 2 to 12 of its letters is judged, so stray letters in front of or behind the word (x/Z A L O, a/b/c/d/e/f/C A L L) cannot hide it and a 9 letter word (messenger) fits.
+// One match per run, windows of at most 11 steps per letter: linear.
+function spelledWord(lower: string, test: (word: string) => boolean): boolean {
+  for (const match of lower.matchAll(/(?<!\p{L})(?:\p{L}(?:[ .\-_/\u00b7\u2022\u2027]|, ?))+\p{L}(?!\p{L})/gu)) {
     const letters = match[0].replace(/[ .\-_/\u00b7\u2022\u2027,]/g, '');
-    for (let from = 0; from < letters.length; from += 1) for (let to = from + 2; to <= letters.length && to - from <= 8; to += 1) words.push(letters.slice(from, to));
+    for (let from = 0; from < letters.length - 1; from += 1) for (let to = from + 2; to <= letters.length && to - from <= 12; to += 1) if (test(letters.slice(from, to))) return true;
   }
-  return words;
+  return false;
 }
 // Phone words that make a token a phone word when it merely starts with them (Zaloem, SĐTanh, Facebookanh); the 3 letter and everyday ones are left out.
 const GLUED_PREFIXES: readonly string[] = ['zalo', 'sdt', 'sđt', 'hotline', 'phone', 'viber', 'whatsapp', 'telegram', 'skype', 'wechat', 'kakao', 'mobile', 'telephone', 'telefon', 'lienhe', 'dienthoai', 'facebook', 'messenger'];
@@ -211,7 +211,7 @@ function hasPhoneSign(text: string): boolean {
     if (token === 'nhan' && next === 'tin') return true;
   }
   // A phone word spelled with its letters apart.
-  for (const word of spelledWords(lower)) if ((isPhoneWord(word) && !SIGN_EXCLUDED.has(word)) || SIGN_EXTRA.has(word)) return true;
+  if (spelledWord(lower, (word) => (isPhoneWord(word) && !SIGN_EXCLUDED.has(word)) || SIGN_EXTRA.has(word))) return true;
   // A standalone 2 to 4 digit run that is 84 or starts with 0 (a country or area code), in the text as written and with the digits of other scripts read as ASCII; a day or a month in a date (05/12) is no code.
   const digits = asciiDigits(text);
   return hasStandaloneCode(text) || (digits !== text && hasStandaloneCode(digits));
@@ -241,7 +241,7 @@ function hasPersonalLabel(text: string): boolean {
     if ((token === 'căn' && next === 'cước') || (token === 'can' && next === 'cuoc')) return true;
     if ((token === 'bảo' && next === 'hiểm' && tokens[i + 2] === 'xã' && tokens[i + 3] === 'hội') || (token === 'bao' && next === 'hiem' && tokens[i + 2] === 'xa' && tokens[i + 3] === 'hoi')) return true;
   }
-  return spelledWords(lower).some((word) => PERSONAL_WORDS.has(word));
+  return spelledWord(lower, (word) => PERSONAL_WORDS.has(word));
 }
 const ean13Valid = (digits: string): boolean => {
   let sum = 0;

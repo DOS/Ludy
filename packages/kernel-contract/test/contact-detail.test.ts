@@ -955,4 +955,14 @@ describe('holdsContactDetail: no loosening in a text that holds a phone sign or 
   it('reads more look-alike letters, capitals included, and spelled-apart words with a comma or a hyphenation point (review of #9075)', () => {
     for (const text of ['Ζalo MST 0312345678', 'PHOΝE MST 0312345678', 'HOTLIΝE MST 0312345678', 'PΗONE MST 0312345678', 'Ƶalo MST 0312345678', 'ᴢalo MST 0312345678', 'Zalօ MST 0312345678', 'Zɑlo MST 0312345678', 'SÐT MST 0312345678', 'Z‧A‧L‧O MST 0312345678', 'Z, A, L, O MST 0312345678']) expect(holdsContactDetail(text), text).toBe(true);
   });
+
+  it('finds a spelled-apart phone word behind any number of stray letters, and a 9 letter one (second review of #9075, Gemini)', () => {
+    for (const text of ['a/b/c/d/e/f/C A L L MST 0312345678', 'a/b/c/d/e/f/g/T E L MST 0312345678', 'q/w/x/y/u/i/v/F A X MST 0312345678', 'm/n/q/r/u/v/w/S M S 987.654.321 đ', 'a/b/c/d/e/Z A L O MST 0312345678', 'm-e-s-s-e-n-g-e-r MST 0312345678', 'd i e n t h o a i MST 0312345678', 't.e.l.e.p.h.o.n.e MST 0312345678', `${'a/'.repeat(40)}Z A L O MST 0312345678`]) expect(holdsContactDetail(text), text).toBe(true);
+  });
+
+  it('stays linear on one very long run of spelled-apart letters', () => {
+    const started = Date.now();
+    for (const text of ['a '.repeat(150000), 'a,'.repeat(100000), 'a/b '.repeat(70000), `${'a '.repeat(100000)}bb`, 'a b '.repeat(50000) + 'Zalo']) holdsContactDetail(text);
+    expect(Date.now() - started).toBeLessThan(5000);
+  });
 });
