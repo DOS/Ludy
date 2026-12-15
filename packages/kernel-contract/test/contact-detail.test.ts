@@ -79,6 +79,43 @@ describe('holdsContactDetail', () => {
     expect(holdsContactDetail('Gọi 1 0901234567 đ')).toBe(true);
     expect(holdsContactDetail('Báo giá 5 0901234567 VND')).toBe(true);
   });
+
+  // The strings of the security review of #8898: each was flagged before the amount exemption and must stay flagged.
+  it('flags a dotted group of phone length that is no round amount, with or without a currency mark (#8898 review)', () => {
+    for (const title of ['Gọi 901.234.567', 'Gọi 912.345.678', 'Gọi 389.123.456', 'Gọi 2.838.221.234', 'Gọi 842.838.221.234', 'Gọi 0, 901.234.567', 'Gọi 1.500.000đ 901.234.567']) {
+      expect(holdsContactDetail(title), title).toBe(true);
+    }
+  });
+
+  it('flags a number of phone length followed by a currency mark, the 84 forms included (#8898 review)', () => {
+    for (const title of [
+      'Gọi 84 901 234 567 đ',
+      'Gọi 84.901.234.567 đ',
+      'Gọi 84901234567đ',
+      'Gọi 84901234567 VND',
+      'Gọi 901234567đ',
+      'Gọi 10901234567đ',
+      'Gọi 901 234 567 Đ',
+      'Gọi 901 234 567 DONG',
+      'Gọi 901 234 567 $',
+      'Gọi 901 234 567 €',
+      'Gọi 901.234.567\u200bđ',
+    ]) {
+      expect(holdsContactDetail(title), title).toBe(true);
+    }
+  });
+
+  it('flags a number behind a plus sign however the plus sign is separated, and a bracketed 84 (#8898 review)', () => {
+    for (const title of ['Gọi + 84 901 234 567 đ', 'Gọi +\u00a084 901 234 567đ', 'Gọi +\u200b84 901 234 567 đ', 'Gọi (+84) 901 234 567 đ', 'Gọi (84) 901 234 567 đ', 'Gọi (84)901234567đ']) {
+      expect(holdsContactDetail(title), title).toBe(true);
+    }
+  });
+
+  it('keeps the round amounts of the review unflagged: a phone-length run that ends in 000000 and is dotted or has a currency mark, and any other length with dots or a currency mark', () => {
+    for (const title of ['Chi 100.000.000 đồng', 'Báo giá 1.500.000.000đ', 'Báo giá 250 000 000 VND', 'Báo giá 1.500.000', 'Báo giá 100.000.000', 'Báo giá 5000000000đ', 'Báo giá 1.500.000.000.000', 'Báo giá 12.000.000.000 VND']) {
+      expect(holdsContactDetail(title), title).toBe(false);
+    }
+  });
 });
 
 describe('normaliseContactText', () => {
@@ -87,6 +124,7 @@ describe('normaliseContactText', () => {
     expect(normaliseContactText('a\u00a0b\u2009c')).toBe('a b c');
     expect(normaliseContactText('(090) 1234567')).toBe('090 1234567');
     expect(normaliseContactText('(+84) 901234567')).toBe('+84 901234567');
+    expect(normaliseContactText('(84) 901 234 567')).toBe('+84 901 234 567');
     expect(normaliseContactText('(2026) báo cáo')).toBe('(2026) báo cáo');
     expect(normaliseContactText('(1000) 200000')).toBe('(1000) 200000');
     expect(normaliseContactText('[028] 38221234')).toBe('028 38221234');

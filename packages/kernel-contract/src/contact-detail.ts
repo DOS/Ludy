@@ -25,18 +25,26 @@ function isDateRun(run: string): boolean {
   const day = Number(ymd ? ymd[3] : dmy ? dmy[1] : 0);
   return (ymd !== null || dmy !== null) && month >= 1 && month <= 12 && day >= 1 && day <= 31;
 }
-// An amount of money is a long run of digits too, but it is no way to reach anyone (#8894). A run that starts with a digit other than 0, is not written after a '+', and either has a currency mark right after it
-// (đ, ₫, vnd, vnđ, đồng, dong, usd, eur, $, €) or is written with dots as thousands separators (1.500.000.000) is an amount. A run grouped by spaces (250 000 000) is read as an amount only with its currency mark,
-// because without one it has the shape of a phone number. The one dotted shape that is a phone number is a country code and three groups of three (84.901.234.567).
+// An amount of money is a long run of digits too, but it is no way to reach anyone (#8894). The rule (a PO decision after the security review of #8898), applied to a run of digits and its separators, D being the number
+// of its digits:
+// - never an amount: a run that starts with 0, or that has a '+' before it (looking back over spaces, no-break and other white space, format characters and an opening bracket), and a run that is not shaped like an
+//   amount (plain digits, or one to three digits and then groups of exactly three split by dots or single spaces);
+// - a run of the length of a phone number (D from 9 to 12) is an amount only when it ends in 000000 and is written with dots or has a currency mark right after it (đ, ₫, vnd, vnđ, đồng, dong, usd, eur, $, €): so
+//   100.000.000, 1.500.000.000 and 250 000 000 VND stay amounts, and 901.234.567, 901234567đ and 84 901 234 567 đ stay phone numbers;
+// - any other length is an amount when it is written with dots as thousands separators or has a currency mark right after it.
 const CURRENCY_AFTER = /^ {0,2}(?:đ|₫|vnd|vnđ|đồng|dong|usd|eur|\$|€)(?![\p{L}\p{N}])/iu;
-// The shape of an amount: plain digits, or one to three digits and then groups of exactly three, split by dots or by single spaces; never a run starting with 0.
 const AMOUNT_SHAPE = /^(?:[1-9]\d*|[1-9]\d{0,2}(?:[. ]\d{3})+)$/;
+function plusBehind(before: string): boolean {
+  const kept = before.replace(/[\s\p{Cf}(]+$/u, '');
+  return kept.endsWith('+');
+}
 function isAmountRun(run: string, before: string, after: string): boolean {
-  if (before === '+' || !AMOUNT_SHAPE.test(run)) return false;
-  if (CURRENCY_AFTER.test(after)) return true;
-  if (!/^\d{1,3}(?:\.\d{3})+$/.test(run)) return false;
-  const groups = run.split('.');
-  return !(groups.length === 4 && groups[0] === '84');
+  if (!AMOUNT_SHAPE.test(run) || plusBehind(before)) return false;
+  const digits = run.replace(/\D/g, '').length;
+  const dotted = run.includes('.');
+  const currency = CURRENCY_AFTER.test(after);
+  if (digits >= 9 && digits <= 12) return run.replace(/\D/g, '').endsWith('000000') && (dotted || currency);
+  return dotted || currency;
 }
 // A phone-like run: digits with spaces, dots and dashes between them, nine characters or more from the first digit to the last, and neither a date nor an amount.
 function hasPhone(text: string): boolean {
@@ -51,7 +59,7 @@ function hasPhone(text: string): boolean {
     } else if (!(c === ' ' || c === '\t' || c === '\n' || c === '.' || c === '-')) {
       if (start >= 0 && last - start + 1 >= 9) {
         const run = text.slice(start, last + 1);
-        if (!isDateRun(run) && !isAmountRun(run, start > 0 ? (text[start - 1] as string) : '', text.slice(last + 1, last + 10))) return true;
+        if (!isDateRun(run) && !isAmountRun(run, text.slice(Math.max(0, start - 8), start), text.slice(last + 1, last + 10))) return true;
       }
       start = -1;
       last = -1;
@@ -69,7 +77,7 @@ export function normaliseContactText(text: string): string {
     .replace(/\p{Cf}/gu, '')
     .replace(/\s/gu, ' ')
     .replace(/[\u2010-\u2015\u2212]/gu, '-')
-    .replace(BRACKETED_CODE, (_whole: string, code: string) => `${code} `);
+    .replace(BRACKETED_CODE, (_whole: string, code: string) => `${code === '84' ? '+84' : code} `);
 }
 function scan(text: string): boolean {
   const lower = text.toLowerCase();
