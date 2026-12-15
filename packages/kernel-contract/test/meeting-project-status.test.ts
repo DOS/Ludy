@@ -55,15 +55,46 @@ describe('projectStatusLines', () => {
       ]),
     );
     expect(out).toEqual([
-      { n: 1, meetingId: id(1), kind: 'decision', text: 'Chốt gói A', meeting: 'Họp dự án 1', date: '2026-12-09' },
-      { n: 2, meetingId: id(1), kind: 'item', text: 'Gửi báo giá', meeting: 'Họp dự án 1', date: '2026-12-09' },
+      { n: 1, meetingId: id(1), kind: 'decision', text: 'Chốt gói A', meeting: 1, date: '2026-12-09' },
+      { n: 2, meetingId: id(1), kind: 'item', text: 'Gửi báo giá', meeting: 1, date: '2026-12-09' },
     ]);
   });
 
-  it('does not give the title of a meeting that holds a contact detail, and keeps its facts', () => {
-    const out = projectStatusLines(facts([meeting(1, { title: 'Họp gọi 0901234567', facts: [{ kind: 'decision', text: 'Chốt gói A' }] })]));
-    expect(out).toHaveLength(1);
-    expect(out[0]?.meeting).toBe('');
+  it('gives a meeting as a number counting from 1 in the order read, never its title, whatever the title holds', () => {
+    const out = projectStatusLines(
+      facts([
+        meeting(1, { title: 'Họp gọi 0901234567', facts: [{ kind: 'decision', text: 'Chốt gói A' }] }),
+        meeting(2, { title: 'Họp với công ty Misa', facts: [{ kind: 'decision', text: 'Giữ lịch' }] }),
+      ]),
+    );
+    expect(out.map((line) => line.meeting)).toEqual([1, 2]);
+    expect(JSON.stringify(out)).not.toContain('Misa');
+    expect(JSON.stringify(out)).not.toContain('0901');
+  });
+
+  it('holds back a phone number or an address that a split makes over two or three neighbouring facts, and only the facts that make it', () => {
+    const texts = (list: string[]): string[] =>
+      projectStatusLines(facts([meeting(1, { facts: list.map((text) => ({ kind: 'summary' as const, text })) })])).map((line) => line.text);
+    // A number cut in the middle of its digits: joined with nothing, and joined with a space.
+    expect(texts(['Giá chưa chốt.', 'SĐT: 090', '1234567', 'Giao hàng trễ.'])).toEqual(['Giá chưa chốt.', 'Giao hàng trễ.']);
+    expect(texts(['Giá chưa chốt.', 'Gọi 0901', '234 567', 'Giao hàng trễ.'])).toEqual(['Giá chưa chốt.', 'Giao hàng trễ.']);
+    // Three facts: no pair of them holds it, the three read together do.
+    expect(texts(['Chốt gói A.', 'SĐT: 090', '1234', '567 nữa', 'Giao hàng trễ.'])).toEqual(['Chốt gói A.', 'Giao hàng trễ.']);
+    // An address cut after its "@", around a fact that holds a contact alone, and read again once that one is left out.
+    expect(texts(['Gửi cho lan@', 'example.com', 'Giao hàng trễ.'])).toEqual(['Giao hàng trễ.']);
+    expect(texts(['Gọi 0901', 'Xem https://acme.example/x', '234 567', 'Giao hàng trễ.'])).toEqual(['Giao hàng trễ.']);
+    // Facts that only sit side by side and make nothing stay.
+    expect(texts(['Chốt gói A giá 120.000.000 đồng.', 'Giao trong 2 tuần.', 'Giữ lịch.'])).toEqual(['Chốt gói A giá 120.000.000 đồng.', 'Giao trong 2 tuần.', 'Giữ lịch.']);
+  });
+
+  it('holds back a fact that holds a bare link, alone or across neighbours, as the caller says it is one', () => {
+    const hold = { holdsLink: (text: string): boolean => /\bbit\.ly\/\S+/iu.test(text) };
+    const out = (list: string[]): string[] => projectStatusLines(facts([meeting(1, { facts: list.map((text) => ({ kind: 'summary' as const, text })) })]), hold).map((line) => line.text);
+    expect(out(['Xem bit.ly/abc để biết thêm', 'Giữ lịch.'])).toEqual(['Giữ lịch.']);
+    expect(out(['Xem bit.', 'ly/abc', 'Giữ lịch.'])).toEqual(['Giữ lịch.']);
+    expect(out(['Giá cao.', 'Khách chê.'])).toEqual(['Giá cao.', 'Khách chê.']);
+    expect(projectStatusEligibleCount(facts([meeting(1, { facts: [{ kind: 'summary', text: 'Xem bit.ly/abc' }, { kind: 'summary', text: 'Giữ lịch.' }] })]), hold)).toBe(1);
+    expect(projectStatusTimeline(facts([meeting(1, { facts: [{ kind: 'decision', text: 'Xem bit.ly/abc' }, { kind: 'decision', text: 'Giữ lịch.' }] })]), hold)[0]?.texts).toEqual(['Giữ lịch.']);
   });
 
   it('takes the cap in rounds over the meetings, newest first, so a month is read and not only its newest few', () => {

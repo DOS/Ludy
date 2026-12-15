@@ -59,8 +59,10 @@ const answer = (over: Partial<ProjectStatusAnswer> = {}): ProjectStatusAnswer =>
   ...over,
 });
 
-function render(node: ReactNode, locale: 'en' | 'vi' = 'en') {
+function render(node: ReactNode, locale: 'en' | 'vi' = 'en', status?: unknown) {
   client.current.clear();
+  // What the status query would have answered, put in the cache (nothing is fetched while rendering).
+  if (status !== undefined) client.current.setQueryData(['meetings', 'projectStatus', 'status'], status);
   setActiveLocale(locale);
   return renderToStaticMarkup(
     <QueryClientProvider client={client.current}>
@@ -71,6 +73,19 @@ function render(node: ReactNode, locale: 'en' | 'vi' = 'en') {
 const text = (html: string) => html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
 
 describe('MeetingProjectStatus', () => {
+  it('shows what one run is expected to cost when Vy may be asked, and only then', () => {
+    const priced = text(render(<MeetingProjectStatus projectId={id(9)} slug="acme" />, 'en', { enabled: true, reason: null, estimate: { inputTokens: 3000, outputTokens: 450, cost: '0.016' } }));
+    expect(priced).toMatch(/Each run costs about/u);
+    const unpriced = text(render(<MeetingProjectStatus projectId={id(9)} slug="acme" />, 'en', { enabled: true, reason: null, estimate: { inputTokens: 3000, outputTokens: 450, cost: null } }));
+    expect(unpriced).toMatch(/Each run is one AI call, about 3[,.\s]?450 tokens/u);
+    // With AI off or nothing answered yet the button stays and no figure shows.
+    for (const status of [undefined, { enabled: false, reason: 'off', estimate: null }]) {
+      const html = render(<MeetingProjectStatus projectId={id(9)} slug="acme" />, 'en', status);
+      expect(html).toContain('data-testid="project-status-run"');
+      expect(html).not.toContain('project-status-estimate');
+    }
+  });
+
   it('has one labelled button, at least 44 px on a phone, that controls a polite live region that is there from the start', () => {
     const html = render(<MeetingProjectStatus projectId={id(9)} slug="acme" />);
     expect(html.match(/data-testid="project-status-run"/g)).toHaveLength(1);

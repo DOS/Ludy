@@ -16,6 +16,7 @@ import {
   PROJECT_STATUS_FACTS_PER_MEETING_MAX,
   PROJECT_STATUS_MEETINGS_MAX,
   PROJECT_STATUS_OPEN_PER_MEETING_MAX,
+  projectStatusFlat,
   zAskStarted,
   zBriefEmpty,
   zProjectStatusFacts,
@@ -118,6 +119,9 @@ export const projectStatusFacts = defineQuery({
       .where('org_id', '=', ctx.orgId)
       .where('stage', '=', 'published')
       .where('meeting_id', 'in', ids)
+      // An item whose title carries a phone number, an email or a link (flag contact_in_title) is not given to the model, nor shown: left out in SQL, whatever the rule of today says of its title (as the org-wide
+      // minutes read does). Not `flags = '[]'`: that would also drop an item with another flag.
+      .where(sql<boolean>`NOT pg_catalog.jsonb_exists(flags, 'contact_in_title')`)
       .orderBy('meeting_id')
       .orderBy('created_at')
       .orderBy('id')
@@ -154,6 +158,11 @@ export const projectStatusFacts = defineQuery({
       const openTitles = (open.items.get(meeting.id) ?? []).map((item) => item.title.trim()).filter((title) => title !== '');
       const shownOpen = openTitles.slice(0, PROJECT_STATUS_OPEN_PER_MEETING_MAX);
       const facts = all.slice(0, PROJECT_STATUS_FACTS_PER_MEETING_MAX);
+      // The cap must not cut a number or an address in the middle: a kept fact that ends in a digit or an "@" may be the first half of one whose second half is the fact cut off, and the neighbour check never sees that
+      // half. The trailing run of such facts is left out too.
+      if (all.length > facts.length) {
+        while (facts.length > 0 && /[\d@]$/u.test(projectStatusFlat((facts[facts.length - 1] as { text: string }).text).normalize('NFKC'))) facts.pop();
+      }
       if (facts.length === 0 && shownOpen.length === 0) continue;
       out.push({
         meetingId: meeting.id,

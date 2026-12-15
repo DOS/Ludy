@@ -17,7 +17,7 @@ import { Runtime } from '@ludy/kernel-runtime';
 import { meetingsCommands, meetingsQueries, setSummaryEnabled } from '@ludy/mod-meetings';
 import { projectsCommands, projectsQueries } from '@ludy/mod-projects';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
-import { runMeetingProjectStatus, type MeetingBriefDeps } from '../src/member-vy-ports.ts';
+import { projectStatusStatusOf, runMeetingProjectStatus, type MeetingBriefDeps } from '../src/member-vy-ports.ts';
 import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -27,7 +27,7 @@ const suite = ADMIN ? describe : describe.skip;
 interface SentFact {
   n: number;
   kind: string;
-  meeting: string;
+  meeting: number;
   date: string;
   text: string;
 }
@@ -110,11 +110,11 @@ suite('Vy writing the status of a project from its meetings (#9051)', () => {
     for (const title of result.items ?? []) await addItem(id, title);
     return id;
   }
-  async function addItem(meetingId: string, title: string, stage: 'draft' | 'published' = 'published'): Promise<void> {
+  async function addItem(meetingId: string, title: string, stage: 'draft' | 'published' = 'published', flags: string[] = []): Promise<void> {
     await sqlAdmin(
       `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, who_parsed, when_drafted, when_parsed, stage, status, task_id, tainted, transcript_seconds, flags)
-       VALUES ($1, $2, $3, $4, '', NULL, '', NULL, $5, 'suggested', NULL, false, 15, '[]'::jsonb)`,
-      [orgId, randomUUID(), meetingId, title, stage],
+       VALUES ($1, $2, $3, $4, '', NULL, '', NULL, $5, 'suggested', NULL, false, 15, $6::jsonb)`,
+      [orgId, randomUUID(), meetingId, title, stage, JSON.stringify(flags)],
     );
   }
 
@@ -181,16 +181,19 @@ suite('Vy writing the status of a project from its meetings (#9051)', () => {
     const forNam = sent[0] as SentFact[];
     // Numbered from 1 in rounds over the meetings, newest first: the first fact of each, then the second of each. A meeting's own facts are its decisions, then its summary lines (a bullet is taken off), then its
     // action item titles.
+    // The meeting is given as a number counting from 1 in the order read (newest first), never as its title.
     expect(forNam.map((f) => [f.n, f.kind, f.meeting, f.text])).toEqual([
-      [1, 'decision', 'Họp Alpha một', 'Chốt gói A giá 120.000.000 đồng'],
-      [2, 'summary', 'Họp Alpha hai', 'Đội thiết kế xong bản đầu.'],
-      [3, 'summary', 'Họp Alpha một', 'Nhà cung cấp báo trễ vật liệu.'],
-      [4, 'summary', 'Họp Alpha một', 'Khách hỏi về tiến độ'],
-      [5, 'item', 'Họp Alpha một', 'Gửi báo giá mới'],
+      [1, 'decision', 1, 'Chốt gói A giá 120.000.000 đồng'],
+      [2, 'summary', 2, 'Đội thiết kế xong bản đầu.'],
+      [3, 'summary', 1, 'Nhà cung cấp báo trễ vật liệu.'],
+      [4, 'summary', 1, 'Khách hỏi về tiến độ'],
+      [5, 'item', 1, 'Gửi báo giá mới'],
     ]);
     for (const fact of forNam) expect(Object.keys(fact).sort()).toEqual(['date', 'kind', 'meeting', 'n', 'text']);
     const given = (lastPrompt as unknown as { user: string }).user;
     for (const secret of ['nội bộ', 'lương thưởng', 'nháp', 'chi phí mật', 'Họp kín', 'thưởng riêng', 'từ lâu', ...Object.values(users), '@project-status.test']) expect(given, secret).not.toContain(secret);
+    // Neither a meeting's title nor the name of the project goes to the model.
+    for (const name of ['Họp Alpha', 'Dự án Alpha']) expect(given, name).not.toContain(name);
     // What is still open is code's: the published item no one has finished, per meeting.
     expect(out).toMatchObject({ by: 'vy', why: null, meetings: 2, facts: 5, offered: 5, cut: false, dropped: 0, timeline: [] });
     expect(out.open.map((r) => [r.title, r.texts, r.more])).toEqual([['Họp Alpha một', ['Gửi báo giá mới'], 0]]);
@@ -198,7 +201,7 @@ suite('Vy writing the status of a project from its meetings (#9051)', () => {
     // `lan` reads the attendees-only meeting of the project too.
     sent = [];
     await status('lan');
-    expect((sent[0] as SentFact[]).map((f) => f.meeting)).toContain('Họp kín Alpha');
+    expect((sent[0] as SentFact[]).map((f) => f.text)).toContain('Họp kín bàn về thưởng riêng.');
   });
 
   it('never sends a fact or a meeting title that holds a contact detail to the model, and never shows one', async () => {
@@ -215,8 +218,8 @@ suite('Vy writing the status of a project from its meetings (#9051)', () => {
     expect(modelCalls).toBe(1);
     const facts = sent[0] as SentFact[];
     expect(facts.map((f) => f.text)).toEqual(['Giữ lịch ra mắt', 'Nhà cung cấp báo trễ vật liệu.', 'Soạn hợp đồng']);
-    // The title of the meeting holds a phone number: the facts stand without it.
-    for (const fact of facts) expect(fact.meeting).toBe('');
+    // The title of the meeting holds a phone number: no title is given, only the number of the meeting.
+    for (const fact of facts) expect(fact.meeting).toBe(1);
     const given = (lastPrompt as unknown as { user: string }).user;
     for (const secret of ['0901', '234', 'khach@example.com', 'example.test', 'Gọi khách', 'Nhắn số', '0987']) expect(given, secret).not.toContain(secret);
     // The still-open block shows no item that holds a contact detail either, and counts it among the ones not shown.
@@ -249,7 +252,7 @@ suite('Vy writing the status of a project from its meetings (#9051)', () => {
     const model = saying(() => ({
       // The facts are numbered in rounds: 1 and 2 are the decisions of the two meetings, 3 and 4 their summary lines.
       decided: [
-        { text: 'Đã chốt gói A giá 120.000.000 đồng và giữ lịch ra mắt vào thứ sáu.', cites: [1, 2] },
+        { text: 'Dự án đã chốt gói A giá 120.000.000 đồng và giữ lịch ra mắt vào thứ sáu.', cites: [1, 2] },
         { text: 'Đội thiết kế xong bản đầu.', cites: [4] },
         { text: 'Đã chốt gói A giá 150.000.000 đồng.', cites: [2] },
         { text: 'Hai dự án cùng giữ lịch.', cites: [1] },
@@ -260,7 +263,7 @@ suite('Vy writing the status of a project from its meetings (#9051)', () => {
     const out = await status('nam', { model });
     expect(out).toMatchObject({ by: 'vy', why: null, meetings: 2, facts: 4, offered: 4, cut: false, dropped: 5, timeline: [] });
     expect(out.decided.map((p) => [p.text, p.count, p.meetings.map((m) => m.title)])).toEqual([
-      ['Đã chốt gói A giá 120.000.000 đồng và giữ lịch ra mắt vào thứ sáu.', 2, ['Họp Alpha một', 'Họp Alpha hai']],
+      ['Dự án đã chốt gói A giá 120.000.000 đồng và giữ lịch ra mắt vào thứ sáu.', 2, ['Họp Alpha một', 'Họp Alpha hai']],
     ]);
     expect(out.risks.map((p) => [p.text, p.count])).toEqual([['Nhà cung cấp báo trễ vật liệu nên có thể chậm tiến độ.', 1]]);
     const rows = (await resultRows()).slice(before);
@@ -322,14 +325,46 @@ suite('Vy writing the status of a project from its meetings (#9051)', () => {
     expect((await resultRows()).length).toBe(runs);
   });
 
-  it('shows the code-only timeline when Vy is busy', async () => {
+  it('takes the rate-limit ticket before the audited read: a click over the limit reads nothing and answers PROJECT_STATUS_BUSY', async () => {
     await projectMeeting(-100, 'Họp Alpha', { summary: 'Nhà cung cấp báo trễ vật liệu.', decisions: ['Giữ lịch ra mắt'] });
     const budget = new DraftBudget({ perUserPerMinute: 1, perOrgPerMinute: 200 });
     const first = await status('nam', { budget });
     expect(first.by).toBe('vy');
-    const second = await status('nam', { budget });
-    expect(second).toMatchObject({ by: 'rules', why: 'busy', meetings: 1 });
+    const reads = vi.spyOn(runtime, 'query');
+    try {
+      await expect(status('nam', { budget })).rejects.toMatchObject({ code: 'PROJECT_STATUS_BUSY', status: 429 });
+      expect(reads.mock.calls.map((call) => call[0])).not.toContain('meetings.project_status.facts');
+    } finally {
+      reads.mockRestore();
+    }
     expect(modelCalls).toBe(1);
+    // The ticket is given back after a run: another member is not held up by it.
+    expect((await status('rec', { budget })).meetings).toBe(1);
+  });
+
+  it('shows the expected cost on the card only when Vy may be asked now, and refuses a viewer', async () => {
+    const price = { inputPerMTok: '3', outputPerMTok: '15' };
+    const on = await projectStatusStatusOf({ runtime, price, model: saying(() => ({})), meter: () => meter }, orgId, asUser('nam'));
+    expect(on).toMatchObject({ enabled: true, reason: null, estimate: { inputTokens: 3000, outputTokens: 450 } });
+    expect(on.estimate?.cost).toMatch(/^\d+(?:\.\d+)?$/u);
+    const unpriced = await projectStatusStatusOf({ runtime, model: saying(() => ({})), meter: () => meter }, orgId, asUser('nam'));
+    expect(unpriced.estimate).toEqual({ inputTokens: 3000, outputTokens: 450, cost: null });
+    expect(await projectStatusStatusOf({ runtime, model: null, meter: () => meter }, orgId, asUser('nam'))).toEqual({ enabled: false, reason: 'off', estimate: null });
+    setSummaryEnabled(false);
+    expect(await projectStatusStatusOf({ runtime, price, model: saying(() => ({})), meter: () => meter }, orgId, asUser('nam'))).toMatchObject({ enabled: false, reason: 'off', estimate: null });
+    setSummaryEnabled(true);
+    await expect(projectStatusStatusOf({ runtime, price, model: saying(() => ({})), meter: () => meter }, orgId, asUser('view'))).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  it('never gives the model a phone number or an address that two or three neighbouring lines make together, nor an action item flagged contact_in_title', async () => {
+    const id = await projectMeeting(-100, 'Họp Alpha', { summary: 'Giá chưa chốt.\nSĐT: 090\n1234567\nGiao hàng trễ.\nLiên hệ lan@\nexample.com\nChốt gói A.', decisions: ['Giữ lịch ra mắt'], items: ['Soạn hợp đồng'] });
+    // Flagged when the item was written, whatever its title says now.
+    await addItem(id, 'Soạn báo giá cho khách', 'published', ['contact_in_title']);
+    await status('nam');
+    const facts = sent[0] as SentFact[];
+    expect(facts.map((f) => f.text)).toEqual(['Giữ lịch ra mắt', 'Giá chưa chốt.', 'Giao hàng trễ.', 'Chốt gói A.', 'Soạn hợp đồng']);
+    const given = (lastPrompt as unknown as { user: string }).user;
+    for (const secret of ['090', '1234567', 'lan@', 'example.com', 'Soạn báo giá']) expect(given, secret).not.toContain(secret);
   });
 
   it('refuses a viewer before any run or call', async () => {

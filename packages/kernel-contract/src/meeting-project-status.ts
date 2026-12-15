@@ -141,8 +141,9 @@ export interface ProjectStatusLine {
   kind: ProjectStatusKind;
   // The fact as people wrote it (flat), and nothing else: the checks on Vy's points read this text only, so a meeting's name or day is never "written in a cited fact".
   text: string;
-  // The meeting the fact comes from, given to the model in fields of their own.
-  meeting: string;
+  // The meeting the fact comes from, as a number (the same number for every fact of a meeting, counting from 1 in the order read) and its day, given to the model in fields of their own. No meeting title is given to the
+  // model (data minimisation: a title carries customer and company names), and none of the project's.
+  meeting: number;
   date: string;
 }
 
@@ -153,24 +154,104 @@ const vnDay = (iso: string): string => {
   return new Date(at.getTime() + 7 * 3_600_000).toISOString().slice(0, 10);
 };
 
-// The facts of one meeting that may be given, in the order read (blank ones and ones with a contact detail left out).
-const eligibleFactsOf = (meeting: ProjectStatusMeeting): Array<{ kind: ProjectStatusKind; text: string }> =>
-  meeting.facts.filter((fact) => projectStatusEligible(fact.text)).map((fact) => ({ kind: fact.kind, text: projectStatusFlat(fact.text) })).filter((fact) => fact.text !== '');
+/** What else holds a fact back from the model, given by the caller (the kernel passes the bare-link check of the member-Vy checks: this package imports no agent code). */
+export interface ProjectStatusHold {
+  holdsLink?: (text: string) => boolean;
+}
 
-/** How many facts pass `projectStatusEligible` in all, before the cap: more than PROJECT_STATUS_FACTS_MAX means the numbered lines left some out. */
-export const projectStatusEligibleCount = (facts: ProjectStatusFacts): number => facts.meetings.reduce((sum, meeting) => sum + eligibleFactsOf(meeting).length, 0);
+const readOf = (text: string): string => projectStatusFlat(text).normalize('NFKC');
 
 /**
- * The facts Vy is given, numbered from 1: those that pass `projectStatusEligible`, at most PROJECT_STATUS_FACTS_MAX, taken in rounds over the meetings (the first fact of each meeting, newest meeting first, then the
- * second of each, and so on), so that a month of meetings is seen by Vy and not only its newest few. A point cites numbers, and the route maps them back to the meetings they came from, so a citation can only name a
- * fact (and a meeting) the caller reads. Pure.
+ * Which of a meeting's facts must not be given because of a contact detail, read fact by fact AND across neighbours: a summary is cut into lines, and a phone number broken over two or three lines ("SĐT: 090" and
+ * "1234567", "Gọi 0901" and "234 567") holds no contact detail in any one of them but reads as one when the model puts them together. A fact is held back when it holds one alone (or a bare link, by `hold`); when
+ * two neighbours hold one read together (joined by a space, and joined with nothing, as a number broken in the middle of its digits); and when three do and no pair inside them already does. Only the facts that make
+ * the contact detail are held back, never their neighbours. Pure, bounded by the facts of one meeting.
  */
-export function projectStatusLines(facts: ProjectStatusFacts): ProjectStatusLine[] {
-  const perMeeting = facts.meetings.map((meeting) => ({
-    // A title that holds a contact detail is not given either (the facts and the title are text people typed): the facts still stand, without the name of their meeting.
-    where: { meeting: projectStatusEligible(meeting.title) ? projectStatusFlat(meeting.title).slice(0, 120) : '', date: vnDay(meeting.startedAt) },
+function contactHeldBack(texts: readonly string[], hold: ProjectStatusHold): boolean[] {
+  const link = hold.holdsLink;
+  const held = texts.map((text) => !projectStatusEligible(text) || (link !== undefined && link(readOf(text))));
+  // The facts the model could be given, in order: a fact held back alone, or empty (blank, only invisible characters), is not one of them, so the two sides of such a fact are neighbours here (a number broken
+  // around a dropped line, "Gọi 0901", "hoặc lan@example.com", "234 567", is read together by the model all the same).
+  const live: number[] = [];
+  texts.forEach((text, index) => {
+    if (!held[index] && readOf(text) !== '') live.push(index);
+  });
+  const together = (from: number, to: number): boolean => {
+    const parts = live.slice(from, to + 1).map((index) => texts[index] as string);
+    const spaced = parts.join(' ');
+    const glued = parts.join('');
+    // For the link check a fact that opens like a sentence (a capital letter, then lower-case ones: "Khách chê giá") is not the tail of an address, so "cao." and "Khách" are not glued into "cao.Khách"; a tail such
+    // as "vn/gia" or "VN" is.
+    const linkGlued = parts.reduce((joined, part, at) => (at === 0 || /^\p{Lu}\p{Ll}/u.test(readOf(part)) ? `${joined} ${part}` : `${joined}${part}`), '');
+    return holdsContact(spaced) || holdsContact(glued) || (link !== undefined && (link(readOf(spaced)) || link(readOf(linkGlued))));
+  };
+  const pairs: number[] = [];
+  for (let i = 0; i + 1 < live.length; i += 1) if (together(i, i + 1)) pairs.push(i);
+  const heldPairs = new Set(pairs.flatMap((i) => [i, i + 1]));
+  const triples: number[] = [];
+  for (let i = 0; i + 2 < live.length; i += 1) {
+    // A triple counts only when no pair inside it does.
+    if (heldPairs.has(i) || heldPairs.has(i + 1) || heldPairs.has(i + 2)) continue;
+    if (together(i, i + 2)) triples.push(i);
+  }
+  const hold1 = (i: number): void => {
+    held[live[i] as number] = true;
+  };
+  for (const i of pairs) {
+    hold1(i);
+    hold1(i + 1);
+  }
+  for (const i of triples) {
+    hold1(i);
+    hold1(i + 1);
+    hold1(i + 2);
+  }
+  const order = texts.map((_text, index) => index).filter((index) => readOf(texts[index] as string) !== '');
+  // A fact that ends with an "@" (an email address cut after it) or begins with one is the half of an address whatever its neighbour holds: both halves go. The neighbour is the next fact written, held back or not.
+  for (let k = 0; k < order.length; k += 1) {
+    const text = readOf(texts[order[k] as number] as string);
+    if (text.endsWith('@') && k + 1 < order.length) {
+      held[order[k] as number] = true;
+      held[order[k + 1] as number] = true;
+    }
+    if (text.startsWith('@') && k > 0) {
+      held[order[k] as number] = true;
+      held[order[k - 1] as number] = true;
+    }
+  }
+  // A fact held back alone whose digits run up to the boundary with a neighbour's digits ("Lan 0901 234" then "567, email lan@example.com") is a number cut in the middle: the neighbour goes too. Read over the facts in
+  // order, blank ones skipped, so the cut may lie around an empty line.
+  for (let k = 0; k + 1 < order.length; k += 1) {
+    const left = order[k] as number;
+    const right = order[k + 1] as number;
+    if (held[left] === held[right]) continue;
+    if (/\d$/u.test(readOf(texts[left] as string)) && /^\d/u.test(readOf(texts[right] as string))) {
+      held[left] = true;
+      held[right] = true;
+    }
+  }
+  return held;
+}
+
+// The facts of one meeting that may be given, in the order read (blank ones and ones with a contact detail, alone or across neighbours, left out).
+const eligibleFactsOf = (meeting: ProjectStatusMeeting, hold: ProjectStatusHold): Array<{ kind: ProjectStatusKind; text: string }> => {
+  const held = contactHeldBack(meeting.facts.map((fact) => fact.text), hold);
+  return meeting.facts.flatMap((fact, index) => (held[index] === true ? [] : [{ kind: fact.kind, text: projectStatusFlat(fact.text) }])).filter((fact) => fact.text !== '');
+};
+
+/** How many facts may be given in all, before the cap: more than PROJECT_STATUS_FACTS_MAX means the numbered lines left some out. */
+export const projectStatusEligibleCount = (facts: ProjectStatusFacts, hold: ProjectStatusHold = {}): number => facts.meetings.reduce((sum, meeting) => sum + eligibleFactsOf(meeting, hold).length, 0);
+
+/**
+ * The facts Vy is given, numbered from 1: those that may be given (no contact detail, alone or across neighbours), at most PROJECT_STATUS_FACTS_MAX, taken in rounds over the meetings (the first fact of each meeting,
+ * newest meeting first, then the second of each, and so on), so that a month of meetings is seen by Vy and not only its newest few. A point cites numbers, and the route maps them back to the meetings they came from,
+ * so a citation can only name a fact (and a meeting) the caller reads. Pure.
+ */
+export function projectStatusLines(facts: ProjectStatusFacts, hold: ProjectStatusHold = {}): ProjectStatusLine[] {
+  const perMeeting = facts.meetings.map((meeting, index) => ({
+    where: { meeting: index + 1, date: vnDay(meeting.startedAt) },
     meetingId: meeting.meetingId,
-    entries: eligibleFactsOf(meeting),
+    entries: eligibleFactsOf(meeting, hold),
   }));
   const lines: Omit<ProjectStatusLine, 'n'>[] = [];
   for (let round = 0; lines.length < PROJECT_STATUS_FACTS_MAX && round < PROJECT_STATUS_FACTS_PER_MEETING_MAX; round += 1) {
@@ -208,9 +289,9 @@ const rowOf = (meeting: ProjectStatusMeeting, texts: string[], total: number, ma
  * The code-only timeline: per meeting (newest first, as read), its published decisions that may be shown (no contact detail), at most PROJECT_STATUS_TIMELINE_PER_MEETING_MAX each, with how many more there are.
  * Meetings with no decision are left out. Pure.
  */
-export function projectStatusTimeline(facts: ProjectStatusFacts): ProjectStatusRow[] {
+export function projectStatusTimeline(facts: ProjectStatusFacts, hold: ProjectStatusHold = {}): ProjectStatusRow[] {
   return facts.meetings.flatMap((meeting) => {
-    const texts = eligibleFactsOf(meeting).filter((fact) => fact.kind === 'decision').map((fact) => fact.text);
+    const texts = eligibleFactsOf(meeting, hold).filter((fact) => fact.kind === 'decision').map((fact) => fact.text);
     const row = rowOf(meeting, texts, texts.length, PROJECT_STATUS_TIMELINE_PER_MEETING_MAX);
     return row === null ? [] : [row];
   });

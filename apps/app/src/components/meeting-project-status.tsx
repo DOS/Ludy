@@ -3,7 +3,7 @@
 // reads: at most four points of what was decided and four of what may be at risk, every one checked by code against the facts it cites; the number of meetings behind a point is counted by code from those citations.
 // What is still open is code's, in every answer (the published action items still open of those meetings). With AI off, the budget spent, or no point that holds up, the same button shows the code-only timeline of the
 // published decisions of each meeting instead. Facts with a contact detail are not given to Vy and are not shown. The answer lives only in this component's state: nothing is stored.
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useId } from 'react';
 import { useTranslations } from 'use-intl';
@@ -14,10 +14,16 @@ import { ErrorText } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
 
+const READ_ONCE = { staleTime: 5 * 60_000, refetchOnWindowFocus: false } as const;
+
 export function MeetingProjectStatus({ projectId, slug }: { projectId: string; slug: string }) {
   const t = useTranslations('meetings.projectStatus');
   const panelId = useId();
+  const f = useFormat();
   const run = useMutation({ mutationFn: (): Promise<ProjectStatusAnswer> => orpc.meetings.projectStatus.write.call({ projectId }) });
+  // What one run is expected to cost, when Vy may be asked now: the button works with AI off too (the code-only blocks), so this only adds the figure.
+  const status = useQuery({ ...orpc.meetings.projectStatus.status.queryOptions({ input: {} }), ...READ_ONCE });
+  const estimate = status.data?.enabled === true ? status.data.estimate : null;
   return (
     <div className="space-y-2 border-t pt-3" data-testid="project-status">
       <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
@@ -25,6 +31,11 @@ export function MeetingProjectStatus({ projectId, slug }: { projectId: string; s
           {t('submit')}
         </Button>
         <span className="text-xs text-muted-foreground">{t('hint')}</span>
+        {estimate !== null && (
+          <span className="text-xs text-muted-foreground" data-testid="project-status-estimate">
+            {estimate.cost !== null ? t('estimate', { cost: f.aiAmount(estimate.cost) }) : t('estimateTokens', { tokens: f.number(estimate.inputTokens + estimate.outputTokens) })}
+          </span>
+        )}
       </div>
       <div id={panelId} aria-live="polite" className="space-y-2" data-testid="project-status-live">
         {run.isPending && <p className="text-xs text-muted-foreground">{t('running')}</p>}

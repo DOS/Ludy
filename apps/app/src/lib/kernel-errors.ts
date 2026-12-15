@@ -1095,6 +1095,7 @@ export const KERNEL_ERROR_CODES = [
   'PROCEDURE_STALE',
   'PROCEDURE_RESULT_GONE',
   'PROCEDURE_RESULT_INVALID',
+  'PROJECT_STATUS_BUSY',
   'PROCEDURE_ALREADY_SAVED',
   // Catch-up summary for a member who missed a meeting (#5130).
   'CATCH_UP_OFF',
@@ -1137,6 +1138,7 @@ export const KERNEL_ERROR_CODES = [
   'OPEN_FOCUS_OFF',
   // Vy writing the status of a project from its meetings (#9051).
   'PROJECT_STATUS_OFF',
+  'PROJECT_STATUS_BUSY',
   // The published minutes as a Word file (#4774).
   'MINUTES_NOT_PUBLISHED',
   // Attaching published interview or 1:1 meeting minutes to HR records (#5914).
