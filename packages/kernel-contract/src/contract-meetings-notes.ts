@@ -72,6 +72,8 @@ import {
   zNoteCommentUpdate,
   zNoteCommentUpdated,
   zNoteCreate,
+  zNoteEmbedsResolveInput,
+  zNoteEmbedsResolveOutput,
   zNoteFromMeetingSummary,
   zNoteLinkAdd,
   zNoteLinkRemove,
@@ -498,6 +500,7 @@ import {
 export const notesContract = {
   list: oc.input(zNoteList).output(z.array(zNoteSummary)),
   get: oc.input(zNoteRef).output(zNote),
+  resolveEmbeds: oc.input(zNoteEmbedsResolveInput).output(zNoteEmbedsResolveOutput),
   backlinks: oc.input(zNoteBacklinksInput).output(z.array(zNoteSummary)),
   outgoingLinks: oc.input(zNoteOutgoingLinksInput).output(z.array(zNoteSummary)),
   search: oc.input(zNoteSearch).output(z.array(zNoteSummary)),
