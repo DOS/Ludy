@@ -101,6 +101,8 @@ function createStubRuntime() {
         text = JSON.stringify({
           sentences: [{ text: 'Lan phu trach chot lich quay chup san pham.', cites: [1] }],
         });
+      } else if (feature === 'meetings.open_focus') {
+        text = JSON.stringify({ picks: [{ n: 1, reason: 'Quá hạn, chưa giao cho ai.' }] });
       } else if (feature === 'meetings.assignee') {
         text = JSON.stringify({ n: 1 });
       } else if (feature === 'meetings.adherence') {

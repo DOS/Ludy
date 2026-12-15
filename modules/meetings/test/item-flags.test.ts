@@ -11,7 +11,7 @@ describe('itemFlags', () => {
     expect(itemFlags('Gọi www.evil.example')).toEqual(['contact_in_title']);
     expect(itemFlags('Mail anh@evil.example nhé')).toEqual(['contact_in_title']);
     expect(itemFlags('Gọi 0912 345 678 ngay')).toEqual(['contact_in_title']);
-    expect(itemFlags('Chi 100.000.000 đồng')).toEqual(['contact_in_title']);
+    expect(itemFlags('Chi 100.000.000 đồng')).toEqual([]);
     expect(itemFlags('họp @ 9.30')).toEqual([]);
     expect(itemFlags('a@b')).toEqual([]);
     expect(itemFlags('@.@.')).toEqual([]);
@@ -24,8 +24,8 @@ describe('itemFlags', () => {
     for (const title of ['Gọi 0912-345-678', 'Gọi 090-123-4567 trước 2026-12-08', 'Gọi 0912.345.678', 'Gọi 0912 345 678', 'Số 2026-12-08 0912345678', 'Mã 2026-13-45', 'Mã 2026-12-08-0912']) {
       expect(itemFlags(title), title).toEqual(['contact_in_title']);
     }
-    // The amount stays flagged as the earlier test pins it, and a long hostile run of digits and dashes is still linear.
-    expect(itemFlags('Chi 100.000.000 đồng')).toEqual(['contact_in_title']);
+    // An amount with a currency mark is no phone number (#8894), and a long hostile run of digits and dashes is still linear.
+    expect(itemFlags('Chi 100.000.000 đồng')).toEqual([]);
     const started = performance.now();
     itemFlags('1-'.repeat(5_000));
     itemFlags('2026-12-08 '.repeat(2_000));

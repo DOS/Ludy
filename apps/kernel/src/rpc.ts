@@ -410,7 +410,7 @@ import {
   type SignAi,
 } from './sign-ai.ts';
 import { draftProjectAcceptanceSummary, signAcceptanceAi } from './sign-acceptance-ai.ts';
-import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeetingAdherence, assigneeStatusOf, runMeetingAssignee, briefStatusOf, digestStatusOf, followupNoteStatusOf, followupReplyStatusOf, labelSuggestStatusOf, meetingVyStatusOf, procedureStatusOf, runMeetingBrief, runMeetingFollowupNote, runMeetingFollowupReply, runMeetingTitle, runMeetingDigest, askStatusOf, plainAskLines, notesVyStatusOf, readNotesVyResults, runLiveNotes, runMeetingAsk, runMeetingDecisionsAsk, runMeetingChapters, runMeetingSummary, runMeetingTranslation, runNotesEnhance, runNotesKnowledgeQa, runNotesOrganize, runNotesStandardizeSop, runNotesAuditWiki, runNotesSuggestTodos, runNotesSummarize, runNotesTodoPlan, runNotesDailyReview, runNotesTransformSelection, runProjectsTasksFromNote, runProjectsTasksFromSource, runTranscriptTranslation, tasksFromNoteStatusOf, tasksFromSourceStatusOf, titleStatusOf, transcriptTranslationStatusOf, translationStatusOf, type ModelPort, runMeetingCommitments, runMeetingLabelSuggest, wordLookalikesStatusOf, runMeetingWordLookalikes, speakerGuessStatusOf, runMeetingSpeakerGuess, runMeetingOpenPoints, runMeetingDecisionConflict, runMeetingPayPromise, runMeetingProcedure, catchUpStatusOf, runMeetingCatchUp, chatRecapStatusOf, runMeetingChatRecap, notesMinutesStatusOf, runMeetingNotesMinutes, runMeetingSalesInsight, salesInsightStatusOf, runMeetingTemplateSuggest, quoteCheckStatusOf, runMeetingQuoteCheck } from './member-vy-ports.ts';
+import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeetingAdherence, assigneeStatusOf, runMeetingAssignee, briefStatusOf, digestStatusOf, followupNoteStatusOf, followupReplyStatusOf, labelSuggestStatusOf, meetingVyStatusOf, procedureStatusOf, runMeetingBrief, runMeetingFollowupNote, runMeetingFollowupReply, runMeetingTitle, runMeetingDigest, askStatusOf, plainAskLines, notesVyStatusOf, readNotesVyResults, runLiveNotes, runMeetingAsk, runMeetingDecisionsAsk, runMeetingChapters, runMeetingSummary, runMeetingTranslation, runNotesEnhance, runNotesKnowledgeQa, runNotesOrganize, runNotesStandardizeSop, runNotesAuditWiki, runNotesSuggestTodos, runNotesSummarize, runNotesTodoPlan, runNotesDailyReview, runNotesTransformSelection, runProjectsTasksFromNote, runProjectsTasksFromSource, runTranscriptTranslation, tasksFromNoteStatusOf, tasksFromSourceStatusOf, titleStatusOf, transcriptTranslationStatusOf, translationStatusOf, type ModelPort, runMeetingCommitments, runMeetingLabelSuggest, wordLookalikesStatusOf, runMeetingWordLookalikes, speakerGuessStatusOf, runMeetingSpeakerGuess, runMeetingOpenPoints, runMeetingDecisionConflict, runMeetingPayPromise, runMeetingProcedure, catchUpStatusOf, runMeetingCatchUp, chatRecapStatusOf, runMeetingChatRecap, notesMinutesStatusOf, runMeetingNotesMinutes, runMeetingSalesInsight, salesInsightStatusOf, runMeetingTemplateSuggest, quoteCheckStatusOf, runMeetingQuoteCheck, runMeetingOpenFocus } from './member-vy-ports.ts';
 import { draftReorder, stockAi, suggestItems, suggestMarketplaceItems } from './stock-ai.ts';
 import { authorizeReturnText } from './marketplace-authorize-return.ts';
 import { partnerConnectSecret } from './marketplace-partner-app.ts';
@@ -800,7 +800,7 @@ export interface RpcChannels {
   gitlab?: GitlabClient;
   bitbucket?: BitbucketClient;
   // Email E9 (#546) campaign AI writer; rides on channels so http.ts stays unchanged.
-  emailWriter?: Pick<EmailWriter, 'draft' | 'rewrite'> & Partial<Pick<EmailWriter, 'draftSequence'>>;
+  emailWriter?: Pick<EmailWriter, 'draft' | 'rewrite'> & Partial<Pick<EmailWriter, 'draftSequence' | 'suggestSignupFormCopy'>>;
 }
 
 function githubFailure(error: unknown): DomainError {
@@ -995,6 +995,8 @@ export function createRpcHandler(
   const meetingBriefs = draftBucket(6, 30);
   // The weekly digest (#3949) is one call per click: its own budget, so it never makes a brief or a question wait.
   const meetingDigests = draftBucket(6, 30);
+  // Picking what to do first on the Open actions tab (#8899) is one short call per click: its own budget, so it never makes a digest, a brief or a question wait.
+  const meetingOpenFocus = draftBucket(6, 30);
   // Naming who an action item belongs to (#3921) is one short call per click: its own budget, so it never makes a brief or a question wait.
   const meetingAssignees = draftBucket(12, 60);
   // Checking a meeting's agenda against its transcript (#3959) reads a whole transcript: its own budget, a few a minute, so it never makes a summary or a question wait.
@@ -4467,6 +4469,13 @@ export function createRpcHandler(
         status: os.meetings.digest.status.handler(({ context }) => inMeetings(context, (orgId, actor) => digestStatusOf({ runtime, price: aiPrice, model: summaryModel, meter: aiMeter ?? (() => null) }, orgId, actor))),
         recap: os.meetings.digest.recap.handler(({ context, input }) =>
           inMeetings(context, (orgId, actor) => runMeetingDigest({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: meetingDigests, price: aiPrice }, orgId, actor, input)),
+        ),
+      },
+      // What to do first on the Open actions tab (#8899): the click has the member's own Vy pick at most five of the open rows the member reads, each with a one-line reason built from the row's own facts and checked by
+      // code; with AI off, the budget spent or no pick holding up, the answer is the code-built top five. Nothing is stored or sent. See member-vy-ports.ts.
+      openFocus: {
+        pick: os.meetings.openFocus.pick.handler(({ context, input }) =>
+          inMeetings(context, (orgId, actor) => runMeetingOpenFocus({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: meetingOpenFocus, price: aiPrice }, orgId, actor, input)),
         ),
       },
       // Who an action item belongs to, by Vy, when code found nobody (#3921, step 2): the click has the member's own Vy pick one of the people the member may give the work to from the said name, or nobody; the model
@@ -9104,6 +9113,65 @@ export function createRpcHandler(
         inEmail(context, (orgId, actor) => {
           const { idempotencyKey, ...rest } = input;
           return runtime.execute('email.signup_form.update', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      suggestSignupFormCopyWithAi: os.email.suggestSignupFormCopyWithAi.handler(({ context, input }) =>
+        inEmail(context, async (orgId, actor) => {
+          const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+          if (role !== 'owner' && role !== 'admin') {
+            throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới gợi ý nội dung biểu mẫu được');
+          }
+          const { topics } = await runtime.query<{ topics: Array<{ id: string; name: string; preferenceText: string; archivedAt: string | null }> }>(
+            'email.topic.list',
+            {},
+            { actor, orgId },
+          );
+          const topic = topics.find((tp) => tp.id === input.topicId && tp.archivedAt === null);
+          if (!topic) {
+            throw new DomainError('TOPIC_NOT_FOUND', 404, 'Chủ đề email không tồn tại hoặc đã lưu trữ');
+          }
+          const emailWriter = aiEnabled ? channels?.emailWriter : undefined;
+          if (!emailWriter?.suggestSignupFormCopy) {
+            throw new DomainError('AI_NOT_CONFIGURED', 503, 'Máy chủ chưa cấu hình AI (AI_BASE_URL, AI_MODEL)');
+          }
+          const ticket = emailDrafts.take(orgId, actor.userId);
+          if (!ticket.allowed) {
+            throw new DomainError(
+              'RATE_LIMITED',
+              429,
+              ticket.reason === 'busy'
+                ? 'Đang gợi ý nội dung biểu mẫu bằng AI, hãy đợi xong rồi thử lại'
+                : 'Đã gợi ý bằng AI nhiều lần trong phút này, hãy thử lại sau ít phút',
+              { retryAfterSeconds: ticket.retryAfterSeconds },
+            );
+          }
+          let result: Awaited<ReturnType<NonNullable<EmailWriter['suggestSignupFormCopy']>>>;
+          try {
+            result = await emailWriter.suggestSignupFormCopy({
+              topicName: topic.name,
+              preferenceText: topic.preferenceText,
+              goal: input.goal ?? null,
+              language: input.language,
+            });
+          } catch (error: unknown) {
+            refuseBudget(error);
+            console.error('[email-ai] signup form copy suggest failed', error instanceof Error ? error.name : typeof error);
+            throw new DomainError(
+              'AI_DRAFT_FAILED',
+              503,
+              `${COWORKERS.marketing} không gợi ý được nội dung biểu mẫu lúc này, hãy thử lại sau`,
+            );
+          } finally {
+            ticket.release();
+          }
+          if (result.kind !== 'draft') {
+            throw new DomainError(
+              'AI_DRAFT_EMPTY',
+              422,
+              `${COWORKERS.marketing} không gợi ý được tiêu đề phù hợp từ chủ đề này, hãy bổ sung mô tả ngắn`,
+            );
+          }
+          return result.draft;
         }),
       ),
       previewImport: os.email.previewImport.handler(({ context, input }) =>

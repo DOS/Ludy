@@ -9,7 +9,7 @@ import { act, type ReactElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AskStatus, AssigneeAnswer, OpenActionItemsInput, OpenActionItemsResponse } from '@ludy/kernel-contract';
+import type { AskStatus, AssigneeAnswer, OpenActionItemsInput, OpenActionItemsResponse, OpenFocusAnswer } from '@ludy/kernel-contract';
 import { catalog } from '../src/i18n/runtime.ts';
 import { setOrgModules } from '../src/lib/org-modules.ts';
 import { currentToasts, dismissToast } from '../src/lib/toast.ts';
@@ -45,6 +45,8 @@ const state = vi.hoisted(() => ({
   assigneeSuggestCalls: [] as Array<{ itemId: string }>,
   assigneeSuggestHandler: null as null | ((input: { itemId: string }) => Promise<AssigneeAnswer>),
   askStatus: null as AskStatus | null,
+  focusCalls: [] as Array<Record<string, unknown>>,
+  focusHandler: null as null | (() => Promise<OpenFocusAnswer>),
   aiMeter: null as MockMeter | null,
 }));
 
@@ -275,6 +277,11 @@ vi.mock('../src/lib/api.ts', async () => {
               if (state.acceptHandler) return state.acceptHandler(payload);
               return { itemId: String(payload.itemId ?? ''), taskId: '55555555-5555-4555-8555-555555555555' };
             }
+            if (route === 'meetings.openFocus.pick') {
+              state.focusCalls.push(input ?? {});
+              if (state.focusHandler) return state.focusHandler();
+              return null;
+            }
             if (route === 'meetings.assignee.suggest') {
               const payload = (input ?? { itemId: '' }) as { itemId: string };
               state.assigneeSuggestCalls.push(payload);
@@ -409,6 +416,8 @@ describe('MeetingOpenActions (#8773)', () => {
     state.assigneeSuggestHandler = null;
     state.askStatus = ON_STATUS;
     state.aiMeter = OK_METER;
+    state.focusCalls = [];
+    state.focusHandler = null;
   });
 
   afterEach(async () => {
@@ -978,6 +987,70 @@ describe('MeetingOpenActions (#8773)', () => {
       'form title resynced to fresh redacted title',
     );
     expect(onContainer.querySelector('[data-testid="open-action-assignee-suggestion"]')).toBeNull();
+  });
+  // #8899: one button that works with AI off too, asks with the filters the tab shows, answers in a polite panel, and drops the answer when the filters change.
+  it('has one "what to do first" button, with AI off too, that asks with the tab filters and shows the answer in a polite panel until the filters change (#8899)', async () => {
+    const [first, second] = SAMPLE_RESPONSE.rows as [OpenActionItemsResponse['rows'][number], OpenActionItemsResponse['rows'][number]];
+    const pickOf = (row: typeof first, reason: string | null) => ({
+      id: row.id,
+      meetingId: row.meetingId,
+      meetingTitle: row.meetingTitle,
+      heldAt: row.heldAt,
+      title: row.title,
+      whenDate: row.whenDate,
+      overdue: row.overdue,
+      assigned: row.assigned,
+      reason,
+    });
+    state.focusHandler = async () => ({ by: 'vy', why: null, picks: [pickOf(first, 'Quá hạn.'), pickOf(second, 'Chưa giao cho ai.')], rows: 2, offered: 2, more: false, dropped: 0 });
+    // AI off: the button is there all the same, and its answer is the code order.
+    state.aiMeter = { ...OK_METER, aiOn: false, state: 'none', percent: null };
+    const container = await mountOpenActions('vi');
+    await waitUntil(() => container.querySelector('[data-testid="open-focus-run"]') !== null, 'focus button with AI off');
+    expect(container.querySelectorAll('[data-testid="open-focus-run"]')).toHaveLength(1);
+    const button = container.querySelector('[data-testid="open-focus-run"]');
+    expect(button?.textContent).toContain(catalog('vi').meetings.openFocus.submit);
+    expect(button?.getAttribute('type')).toBe('button');
+    expect(button?.className).toContain('max-md:min-h-11');
+    expect(button?.getAttribute('aria-controls')).toBe(container.querySelector('[data-testid="open-focus-live"]')?.getAttribute('id'));
+    expect(container.querySelector('[data-testid="open-focus-live"]')?.getAttribute('aria-live')).toBe('polite');
+    expect(container.querySelector('[data-testid="open-focus-panel"]')).toBeNull();
+    expect(state.focusCalls).toEqual([]);
+
+    await act(async () => {
+      if (button) clickNode(button);
+      await flushAsync();
+    });
+    await waitUntil(() => container.querySelector('[data-testid="open-focus-panel"]') !== null, 'focus panel');
+    // The tab has no filter yet, so the ask is empty; the server reads the first rows of the same list.
+    expect(state.focusCalls).toEqual([{}]);
+    const picks = container.querySelectorAll('[data-testid="open-focus-pick"]');
+    expect(picks).toHaveLength(2);
+    expect(picks[0]?.textContent).toContain(first.title);
+    expect(picks[0]?.textContent).toContain('Quá hạn.');
+    expect(container.querySelectorAll('[data-testid="open-focus-meeting-link"]')[0]?.getAttribute('href')).toBe(`/acme/meetings/${first.meetingId}`);
+
+    // A filter change drops the answer: it belongs to the filters it was made with. The next ask carries the new filter.
+    const ownerSelect = container.querySelector('#open-actions-owner');
+    await act(async () => {
+      if (ownerSelect) setSelectValue(ownerSelect, 'mine');
+      await flushAsync();
+    });
+    await waitUntil(() => container.querySelector('[data-testid="open-focus-panel"]') === null, 'panel dropped with the filters');
+    await act(async () => {
+      const again = container.querySelector('[data-testid="open-focus-run"]');
+      if (again) clickNode(again);
+      await flushAsync();
+    });
+    await waitUntil(() => state.focusCalls.length === 2, 'second ask');
+    expect(state.focusCalls[1]).toEqual({ ownerScope: 'mine' });
+  });
+
+  it('shows no "what to do first" button when the list has no row', async () => {
+    state.openHandler = async () => ({ ...SAMPLE_RESPONSE, rows: [], totalOpen: 0, overdueCount: 0 });
+    const container = await mountOpenActions('vi');
+    await waitUntil(() => container.querySelector('[data-testid="open-actions-region"]')?.textContent.includes(catalog('vi').meetings.openActions.none) === true, 'empty list');
+    expect(container.querySelector('[data-testid="open-focus-run"]')).toBeNull();
   });
 
   it('shows bulk accept only for >= 2 clean single-seat items, requires ConfirmDialog, runs sequentially with basedOn, and guards double-submit (#8912)', async () => {

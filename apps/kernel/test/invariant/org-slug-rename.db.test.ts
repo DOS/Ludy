@@ -171,10 +171,25 @@ suite('org slug reserved blocklist and owner rename on PostgreSQL (#8759)', () =
       ),
     );
 
-    // Without fresh MFA: refused 403 STEP_UP_REQUIRED.
-    await expect(
-      rt.execute('kernel.org.rename_slug', { slug: 'dos-mfa-test' }, { actor: asUser(owner), orgId: created.orgId }),
-    ).rejects.toMatchObject({ code: 'STEP_UP_REQUIRED', status: 403 });
+    // Transition (#8971, owner decision 2026-12-15): accept either current R3
+    // (403 STEP_UP_REQUIRED) or new R2 owner-confirmed rename ({ orgId, slug }).
+    let previousSlug = created.slug;
+    const withoutMfa = await rt
+      .execute<{ orgId: string; slug: string }>(
+        'kernel.org.rename_slug',
+        { slug: 'dos-mfa-test' },
+        { actor: asUser(owner), orgId: created.orgId, idempotencyKey: randomUUID() },
+      )
+      .then(
+        (value) => ({ ok: true as const, value }),
+        (error: unknown) => ({ ok: false as const, error }),
+      );
+    if (withoutMfa.ok) {
+      expect(withoutMfa.value).toEqual({ orgId: created.orgId, slug: 'dos-mfa-test' });
+      previousSlug = withoutMfa.value.slug;
+    } else {
+      expect(withoutMfa.error).toMatchObject({ code: 'STEP_UP_REQUIRED', status: 403 });
+    }
 
     // Non-owners with fresh MFA: refused 403 FORBIDDEN.
     for (const nonOwner of [admin, member, viewer]) {
@@ -202,7 +217,7 @@ suite('org slug reserved blocklist and owner rename on PostgreSQL (#8759)', () =
           )
         ).rows[0]?.detail,
     );
-    expect(auditRow).toMatchObject({ oldSlug: created.slug, newSlug: 'dos' });
+    expect(auditRow).toMatchObject({ oldSlug: previousSlug, newSlug: 'dos' });
 
     // 2-char slug is valid.
     const twoChar = await rt.execute<{ orgId: string; slug: string }>(
