@@ -112,7 +112,7 @@ describe('holdsContactDetail', () => {
   });
 
   // The strings of the second security review of #8898.
-  it('flags a phone number behind an amount: a mixed dot and space run is judged piece by piece (#8898 second review)', () => {
+  it('flags a phone number behind an amount: a run with dots and spaces is never an amount (#8898 second review)', () => {
     for (const title of ['Gọi 1.500.000 901.234.567', 'Chi 500.000 901.234.567', 'Gọi 1.000 901.234.567', 'Gọi 500.000 901 234 567 đ', 'Gọi 1 000 901 234 567đ', 'Gọi 1.500.000 901.234.567 đ']) {
       expect(holdsContactDetail(title), title).toBe(true);
     }
@@ -167,8 +167,53 @@ describe('holdsContactDetail', () => {
     }
   });
 
+  // The strings of the third security review of #8898.
+  it('flags a phone number cut into small dotted and spaced pieces: a run with dots and spaces is never an amount (#8898 third review)', () => {
+    for (const title of [
+      'Gọi 84.901 234.567',
+      'Gọi 91.234 5.678',
+      'Gọi 9.012 345.678',
+      'Gọi 90.123 45.678',
+      'Gọi 9.123 456.789',
+      'Gọi 901.234 567.890',
+      'Gọi 901.234 567đ',
+      'Gọi 901.234 567 đ',
+      'Gọi 912.345 678 đ',
+      'Gọi 912.345 678 VND',
+      'Gọi 84.901 234 567 đ',
+      'Gọi 1.500.000 901.234 567đ',
+      'Gọi 1.500 901.234 567đ',
+      'Gọi 901.234\u00a0567đ',
+    ]) {
+      expect(holdsContactDetail(title), title).toBe(true);
+    }
+  });
+
+  it('flags a run of more than 12 digits even when it ends in zeros (#8898 third review)', () => {
+    for (const title of ['Gọi 901.234.567.000.000', 'Gọi 901234567000000đ', 'Gọi 84.901.234.567.000.000', 'Báo giá 1.500.000.000.000', 'Gọi 1 084 901 234 567 đ']) {
+      expect(holdsContactDetail(title), title).toBe(true);
+    }
+  });
+
+  it('looks back over colons and a tel prefix, and over spaces inside the bracket of an 84 (#8898 third review)', () => {
+    for (const title of [
+      'Gọi +tel:84901000000đ',
+      'Gọi +: 84901000000đ',
+      'Gọi tel:+84901000000đ',
+      'Gọi tel: + 84 901 000 000 đ',
+      'Gọi ( 84 ) 901 000 000 đ',
+      'Gọi 84 ) 901 000 000 đ',
+      'Gọi [ 84 ] 901.000.000đ',
+      'Gọi <84> 901 000 000 đ',
+      'Gọi {84} 901 000 000 đ',
+      'Gọi 84) 901 000 000 đ',
+    ]) {
+      expect(holdsContactDetail(title), title).toBe(true);
+    }
+  });
+
   it('keeps the round amounts of the review unflagged: a phone-length run that ends in 000000 and is dotted or has a currency mark, and any other length with dots or a currency mark', () => {
-    for (const title of ['Chi 100.000.000 đồng', 'Báo giá 1.500.000.000đ', 'Báo giá 250 000 000 VND', 'Báo giá 1.500.000', 'Báo giá 100.000.000', 'Báo giá 5000000000đ', 'Báo giá 1.500.000.000.000', 'Báo giá 12.000.000.000 VND', 'Thanh toán 12.345.678đ', 'Chi 1.500.000 và 2.000.000', 'Báo giá 1 500 000 đ', 'Chi 1.500.000 2.000.000', 'Chi 1.500.000 250 000 000 VND', 'Báo giá 901.000.000đ']) {
+    for (const title of ['Chi 100.000.000 đồng', 'Báo giá 1.500.000.000đ', 'Báo giá 250 000 000 VND', 'Báo giá 1.500.000', 'Báo giá 100.000.000', 'Báo giá 5000000000đ', 'Báo giá 12.000.000.000 VND', 'Thanh toán 12.345.678đ', 'Chi 1.500.000 và 2.000.000', 'Báo giá 1 500 000 đ', 'Báo giá 901.000.000đ', '1.500.000.000đ', '250 000 000 VND', '1 500 000 đ']) {
       expect(holdsContactDetail(title), title).toBe(false);
     }
   });

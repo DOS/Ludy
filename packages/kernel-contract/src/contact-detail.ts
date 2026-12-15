@@ -25,60 +25,54 @@ function isDateRun(run: string): boolean {
   const day = Number(ymd ? ymd[3] : dmy ? dmy[1] : 0);
   return (ymd !== null || dmy !== null) && month >= 1 && month <= 12 && day >= 1 && day <= 31;
 }
-// An amount of money is a long run of digits too, but it is no way to reach anyone (#8894). The rule (PO decisions after the two security reviews of #8898), applied to a run of digits and its separators, D being the number
-// of its digits:
-// - never an amount: a run that has a '+' before it (looked for over any number of spaces, no-break and other white space, format characters and opening brackets ( [ { <), or a '84' closed by a bracket before it
-//   (84) 84] 84} 84>, read as +84; and a piece that starts with 0 or is not shaped like an amount (plain digits, or one to three digits and then groups of exactly three split by dots or single spaces);
-// - a run that holds both a dot group and a space is split at its spaces (the words after a space with no dot stay together, 901 234 567 is one piece) and each piece is judged on its own: the run is an amount only when
-//   every piece is, so 1.500.000 901.234.567 is a phone number behind an amount;
-// - D of 9 or more (a phone, or a longer run, an international number or one inside a longer run): an amount only when it ends in 000000 and is written with dots or has a currency mark right after it (đ, ₫, vnd, vnđ,
-//   đồng, dong, usd, eur, $, €): so 100.000.000, 1.500.000.000 and 250 000 000 VND stay amounts, and 901.234.567, 901234567đ, 84 901 234 567 đ and 1.234.567.890.123 stay phone numbers;
-// - D of 7 or 8 (a local landline has this shape too): written with dots, an amount with a currency mark or ending in 000 (1.500.000, 12.345.678đ); written with spaces, an amount only with a currency mark and
-//   ending in 000 (1 500 000 đ), so 38.221.234 and 38 221 234 đ stay phone numbers;
+// An amount of money is a long run of digits too, but it is no way to reach anyone (#8894). The rule (PO decisions after the three security reviews of #8898), applied to a run of digits and its separators, D being the
+// number of its digits:
+// - never an amount: a run that has a '+' before it, or an 84 closed by a bracket (84) 84] 84} 84> ( 84 ), read as +84. The look-back goes over any number of spaces, no-break and other white space, format
+//   characters, opening brackets ( [ { <, colons and a tel prefix, so +84, + 84, +(84, +tel:84 and tel: +84 all count; and a run that starts with 0 or is not shaped like an amount (plain digits, or one to three digits
+//   and then groups of exactly three split by dots or single spaces);
+// - a run written with both dots and spaces is never an amount (a real amount has one kind of separator, and cutting such a run into small pieces would let a phone number through);
+// - a run of more than 12 digits is never an amount, even when it ends in zeros;
+// - D from 9 to 12: an amount only when it ends in 000000 and is written with dots or has a currency mark right after it (đ, ₫, vnd, vnđ, đồng, dong, usd, eur, $, €): so 100.000.000, 1.500.000.000 and 250 000 000 VND
+//   stay amounts, and 901.234.567, 901234567đ, 84 901 234 567 đ and 1.234.567.890.123 stay phone numbers (a phone-length round number such as 901.000.000đ stays an amount, accepted);
+// - D of 7 or 8 (a local landline has this shape too): written with dots, an amount with a currency mark or ending in 000 (1.500.000, 12.345.678đ); written with spaces, an amount only with a currency mark and ending
+//   in 000 (1 500 000 đ), so 38.221.234 and 38 221 234 đ stay phone numbers;
 // - D under 7: an amount when it is written with dots as thousands separators or has a currency mark right after it.
 const CURRENCY_AFTER = /^ {0,2}(?:đ|₫|vnd|vnđ|đồng|dong|usd|eur|\$|€)(?![\p{L}\p{N}])/iu;
 const AMOUNT_SHAPE = /^(?:[1-9]\d*|[1-9]\d{0,2}(?:[. ]\d{3})+)$/;
-const SKIPPED_BEFORE = /^[\s\p{Cf}([{<]$/u;
+const SKIPPED_BEFORE = /^[\s\p{Cf}([{<:]$/u;
+const BLANK = /^[\s\p{Cf}]$/u;
+const CLOSING_BRACKETS = ')]}>';
 const isDigitChar = (c: string | undefined): boolean => c !== undefined && c >= '0' && c <= '9';
-// A '+' (or an 84 closed by a bracket) right before the run, however far the spaces, hidden characters and opening brackets between them go. One pass back from the run, no regular expression on the whole prefix.
+const isSkippedBefore = (c: string | undefined): boolean => c !== undefined && SKIPPED_BEFORE.test(c);
+// A '+' (or an 84 closed by a bracket) right before the run, however far the spaces, hidden characters, opening brackets, colons and a tel prefix between them go. One pass back from the run, no regular expression on the
+// whole prefix.
 function plusBehind(text: string, start: number): boolean {
   let i = start - 1;
-  while (i >= 0 && SKIPPED_BEFORE.test(text[i] as string)) i -= 1;
+  for (;;) {
+    while (i >= 0 && isSkippedBefore(text[i])) i -= 1;
+    if (i >= 2 && text.slice(i - 2, i + 1).toLowerCase() === 'tel') i -= 3;
+    else break;
+  }
   if (i < 0) return false;
   const c = text[i] as string;
   if (c === '+') return true;
-  return (c === ')' || c === ']' || c === '}' || c === '>') && text[i - 1] === '4' && text[i - 2] === '8' && !isDigitChar(text[i - 3]);
-}
-function pieceIsAmount(piece: string, after: string): boolean {
-  if (!AMOUNT_SHAPE.test(piece)) return false;
-  const digits = piece.replace(/\D/g, '');
-  const dotted = piece.includes('.');
-  const currency = CURRENCY_AFTER.test(after);
-  if (digits.length >= 9) return digits.endsWith('000000') && (dotted || currency);
-  if (digits.length >= 7) return dotted ? currency || digits.endsWith('000') : currency && digits.endsWith('000');
-  return dotted || currency;
-}
-// The pieces of a run that holds both dots and spaces: a token with a dot is a piece, the tokens with no dot between them stay together. An empty token (two spaces) leaves a piece that is no amount.
-function mixedPieces(run: string): string[] {
-  const pieces: string[] = [];
-  let plain: string[] = [];
-  for (const token of run.split(' ')) {
-    if (token.includes('.')) {
-      if (plain.length > 0) pieces.push(plain.join(' '));
-      plain = [];
-      pieces.push(token);
-    } else plain.push(token);
-  }
-  if (plain.length > 0) pieces.push(plain.join(' '));
-  return pieces;
+  if (!CLOSING_BRACKETS.includes(c)) return false;
+  let j = i - 1;
+  while (j >= 0 && BLANK.test(text[j] as string)) j -= 1;
+  return text[j] === '4' && text[j - 1] === '8' && !isDigitChar(text[j - 2]);
 }
 function isAmountRun(text: string, start: number, last: number): boolean {
   if (plusBehind(text, start)) return false;
   const run = text.slice(start, last + 1);
-  const after = text.slice(last + 1, last + 10);
-  if (!run.includes('.') || !run.includes(' ')) return pieceIsAmount(run, after);
-  const pieces = mixedPieces(run);
-  return pieces.every((piece, i) => pieceIsAmount(piece, i === pieces.length - 1 ? after : ''));
+  if (run.includes('.') && run.includes(' ')) return false;
+  if (!AMOUNT_SHAPE.test(run)) return false;
+  const digits = run.replace(/\D/g, '');
+  const dotted = run.includes('.');
+  const currency = CURRENCY_AFTER.test(text.slice(last + 1, last + 10));
+  if (digits.length > 12) return false;
+  if (digits.length >= 9) return digits.endsWith('000000') && (dotted || currency);
+  if (digits.length >= 7) return dotted ? currency || digits.endsWith('000') : currency && digits.endsWith('000');
+  return dotted || currency;
 }
 // A phone-like run: digits with spaces, dots and dashes between them, nine characters or more from the first digit to the last, and neither a date nor an amount.
 function hasPhone(text: string): boolean {
