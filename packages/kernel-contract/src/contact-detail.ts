@@ -956,6 +956,42 @@ function digitRuns(tokens: readonly string[]): number[] {
   }
   return runs;
 }
+// For each token, the digits of the run that ends at it and the index of the token the run starts at (-1 when there is none): one forward pass, linear, the mirror of `digitRuns`.
+function digitRunsBefore(tokens: readonly string[]): { digits: number[]; start: number[] } {
+  const digits: number[] = [];
+  const start: number[] = [];
+  let carry = 0;
+  let from = -1;
+  tokens.forEach((token, i) => {
+    if (token !== '') {
+      if (/\p{L}/u.test(token)) {
+        carry = 0;
+        from = -1;
+      } else {
+        const own = digitCount(token);
+        if (carry === 0 && own > 0) from = i;
+        carry = Math.min(PHONE_RUN_DIGITS_MIN, carry + own);
+        if (carry === 0) from = -1;
+      }
+    }
+    digits.push(carry);
+    start.push(from);
+  });
+  return { digits, start };
+}
+// A word that may stand between a removed link and the number it announces ("zalo.me em 912/345/678", "zalo.me: số 912/345/678"): up to two of them, short, letters only.
+const GAP_WORD = /^[(["'\u201c]?\p{L}{1,6}[)\]"'\u201d:;,.]*$/u;
+const GAP_WORDS_MAX = 2;
+// One or two letters stuck to the front of a number ("x912/345/678"): the judged text reads the number without them.
+const GLUED_LETTERS = /^\p{L}{1,3}(?=\p{N})/u;
+// A token that is a date or a time of day on its own ("18/12", "18/12/2026", "9:30", "09:30:00"): a run made only of them next to a link is a meeting reminder, no phone number.
+const CALENDAR_TOKEN = /^(?:\d{1,2}[/.-]\d{1,2}|\d{1,2}:\d{2}(?::\d{2})?(?:[.,]\d{1,3})?)$/u;
+// Brackets in front of it and a comma, a colon, a full stop or a closing bracket behind it do not change what it is ("9:30,", "(18/12/2026").
+const CALENDAR_EDGES = /^[([{]+|[)\]},;:.]+$/gu;
+const isCalendarToken = (token: string): boolean => {
+  const core = token.replace(CALENDAR_EDGES, '');
+  return CALENDAR_TOKEN.test(core) || isDateRun(core);
+};
 // The digits a run needs to be a phone number for the scrub: the same 7 as `stripPhoneRuns` (a number of 7 or 8 digits is a landline or a service number, a mobile number without its 0 has 9).
 const PHONE_RUN_DIGITS_MIN = 7;
 // The phone sign put where a removed token stood, in the text that is judged: `Tel:`, the strongest one of the rule (it holds a service number such as `Tel: 1800/1234` as well as a mobile).
@@ -974,14 +1010,70 @@ export function scrubContactDetails(raw: string, maxCodePoints: number): string 
   // markRemoved: where a link, an address or a scheme word is taken out right in front of the digits of a phone number (a run of 7 or more, in one token or cut into groups), a phone sign (`Tel:`) stands in the text that is judged
   // (not in what is returned), so the number that the removed token announced is held and not returned ("https://zalo.me 912/345/678", "zalo.me 912 345/678", #9140): the groups of such a number are joined by a character the
   // phone runs do not strip.
-  const strip = (clean: string, keepScheme = false, marks = true, markRemoved = false): string => {
+  const strip = (clean: string, keepScheme = false, marks = true, markRemoved = false, placed = false): string => {
     const tokens = (marks ? clean.replace(MARK_IN_NUMBER, '') : clean).split(' ');
-    const runs = markRemoved ? digitRuns(tokens) : [];
     const keptTokens: string[] = [];
+    if (!placed) {
+      // The strip as it was before this change (dev's own): the sign stands where the removed token stood, in front of a run that starts right behind it. It is kept as its own view, so nothing it judged is lost.
+      const runs = markRemoved ? digitRuns(tokens) : [];
+      tokens.forEach((token, at) => {
+        if (token === '') return;
+        if ((keepScheme && isBareScheme(token)) || !isContactToken(token)) keptTokens.push(token);
+        else if (markRemoved && (runs[at + 1] as number) >= PHONE_RUN_DIGITS_MIN) keptTokens.push(REMOVED_TOKEN_MARK);
+      });
+      return stripPhoneRuns(keptTokens.join(' ')).replace(/\s+/g, ' ').trim();
+    }
+    // (#9140) The number may follow the removed token right away, after a short word or two, or with letters stuck to it, or stand in front of it ("912/345/678 zalo.me"): the judged text gets the phone sign where the number
+    // begins, and the letters stuck to any token of that run are read away. A run made only of dates and times of day is left alone where dev held nothing (a reminder "Họp 18/12/2026 9:30 zalo.me" is no phone number).
+    const bare = tokens.map((token) => token.replace(GLUED_LETTERS, ''));
+    const ahead = digitRuns(bare);
+    const behind = digitRunsBefore(bare);
+    // The first token at or after each index that has a letter in it (the end of the run that starts there), and the count of tokens with digits that are no date or time of day, up to each index.
+    const letterAt: number[] = Array.from({ length: tokens.length + 1 }, () => tokens.length);
+    for (let i = tokens.length - 1; i >= 0; i -= 1) letterAt[i] = /\p{L}/u.test(bare[i] as string) ? i : (letterAt[i + 1] as number);
+    const other: number[] = [0];
+    bare.forEach((token) => other.push((other[other.length - 1] as number) + (digitCount(token) > 0 && !isCalendarToken(token) ? 1 : 0)));
+    const calendarOnly = (from: number, to: number): boolean => (other[to + 1] as number) - (other[from] as number) === 0;
+    const signAt = new Set<number>();
+    const cutDiff: number[] = Array.from({ length: tokens.length + 1 }, () => 0);
+    const mark = (from: number, to: number): void => {
+      signAt.add(from);
+      cutDiff[from] = (cutDiff[from] as number) + 1;
+      cutDiff[to + 1] = (cutDiff[to + 1] as number) - 1;
+    };
+    const removed = tokens.map((token) => token !== '' && !(keepScheme && isBareScheme(token)) && isContactToken(token));
+    // A token with no letter and no digit ("-", "|", "(") stands between a link and a short word without counting as one.
+    const isFiller = (token: string): boolean => token === '' || !/[\p{L}\p{N}]/u.test(token);
     tokens.forEach((token, at) => {
+      if (!removed[at]) return;
+      let next = at + 1;
+      let gap = 0;
+      while (next < tokens.length && gap < GAP_WORDS_MAX && !removed[next] && (isFiller(tokens[next] as string) || GAP_WORD.test(tokens[next] as string))) {
+        if (!isFiller(tokens[next] as string)) gap += 1;
+        next += 1;
+      }
+      if ((ahead[next] as number) >= PHONE_RUN_DIGITS_MIN) {
+        const last = (letterAt[next] as number) - 1;
+        if (!calendarOnly(next, last)) mark(next, last);
+      }
+      let back = at - 1;
+      gap = 0;
+      while (back >= 0 && gap < GAP_WORDS_MAX && !removed[back] && (isFiller(tokens[back] as string) || GAP_WORD.test(tokens[back] as string))) {
+        if (!isFiller(tokens[back] as string)) gap += 1;
+        back -= 1;
+      }
+      if (back >= 0 && (behind.digits[back] as number) >= PHONE_RUN_DIGITS_MIN) {
+        const from = behind.start[back] as number;
+        if (!calendarOnly(from, back)) mark(from, back);
+      }
+    });
+    let cutting = 0;
+    tokens.forEach((token, at) => {
+      cutting += cutDiff[at] as number;
       if (token === '') return;
-      if ((keepScheme && isBareScheme(token)) || !isContactToken(token)) keptTokens.push(token);
-      else if (markRemoved && (runs[at + 1] as number) >= PHONE_RUN_DIGITS_MIN) keptTokens.push(REMOVED_TOKEN_MARK);
+      if (signAt.has(at)) keptTokens.push(REMOVED_TOKEN_MARK);
+      if (removed[at]) return;
+      keptTokens.push(cutting > 0 ? token.replace(GLUED_LETTERS, '') : token);
     });
     return stripPhoneRuns(keptTokens.join(' ')).replace(/\s+/g, ' ').trim();
   };
@@ -1009,7 +1101,7 @@ export function scrubContactDetails(raw: string, maxCodePoints: number): string 
   for (const view of devViews) {
     const own = strip(view);
     if (own === '' || holds(own)) return '';
-    for (const variant of [strip(view, true), strip(view, false, true, true)]) if (variant !== own && holds(variant)) return '';
+    for (const variant of [strip(view, true), strip(view, false, true, true), strip(view, false, true, true, true)]) if (variant !== own && holds(variant)) return '';
   }
   // (#9117) The text stripped the way it was before the marks were taken off (a mark kept where it stands), as written and with the digits read as ASCII: a mark that made the old strip join a chain and fail closed is
   // not simply dropped now. Fails closed when either still holds. Without a mark in the text it is the same strip as below.
@@ -1027,5 +1119,8 @@ export function scrubContactDetails(raw: string, maxCodePoints: number): string 
   // (#9140) The text stripped with a phone word where a link, an address or a scheme word was taken out in front of a mobile-sized number: fails closed when that holds. It only adds holds.
   const withMark = strip(folded, false, true, true);
   if (withMark !== collapsed && holds(withMark)) return '';
+  // (#9140) And with the sign where the number begins when it stands in front of the removed token, or a short word or letters stand between them: a view of its own next to the one above, so it can only add holds.
+  const withPlaced = strip(folded, false, true, true, true);
+  if (withPlaced !== collapsed && withPlaced !== withMark && holds(withPlaced)) return '';
   return [...collapsed].slice(0, maxCodePoints).join('').trim();
 }
