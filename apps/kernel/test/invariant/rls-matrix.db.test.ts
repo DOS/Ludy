@@ -3676,7 +3676,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           id: randomUUID(),
           legal_entity_id: entity,
           effective_from: '2026-07-01',
-          enabled: true,
+          enabled: 'true',
           vat_method: 'deduction',
           cit_method: 'income',
           created_by: o.owner,
