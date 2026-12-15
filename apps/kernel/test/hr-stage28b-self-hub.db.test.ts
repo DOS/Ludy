@@ -243,31 +243,31 @@ suite('HR Stage 28B S28B-1 Unified /hr/my Self-Service Hub & Ly Variance Explain
       userId: o.staffB,
     });
 
-    // Open & approve 2026-04 payroll run (baseline month)
-    const runApr = await o.exec<HrRunWritten>(o.owner, 'hr.payroll.run.open', { month: '2026-04' });
-    const aprSheet = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', {
-      runId: runApr.runId,
+    // Open & approve 2026-09 payroll run (baseline month; >= 2026-07 so all 2026 rules including pit_meal_cash_cap are in force)
+    const runSep = await o.exec<HrRunWritten>(o.owner, 'hr.payroll.run.open', { month: '2026-09' });
+    const sepSheet = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', {
+      runId: runSep.runId,
     });
-    const aprLineA = aprSheet.lines.find((l) => l.employeeId === empA.employeeId)!;
+    const sepLineA = sepSheet.lines.find((l) => l.employeeId === empA.employeeId)!;
     await o.exec(
       o.owner,
       'hr.payroll.run.approve',
-      { runId: runApr.runId, fingerprint: aprSheet.fingerprint, acceptFlags: true },
+      { runId: runSep.runId, fingerprint: sepSheet.fingerprint, acceptFlags: true },
       asMfa(o.owner),
     );
-    await o.exec(o.owner, 'hr.payslip.publish', { runId: runApr.runId });
+    await o.exec(o.owner, 'hr.payslip.publish', { runId: runSep.runId });
 
-    // Open & customize 2026-05 payroll run for Staff A (OT + bonus + allowance + advance + expenseReimbursement)
+    // Open & customize 2026-10 payroll run for Staff A (OT + bonus + allowance + advance + expenseReimbursement)
     // while leaving Staff B unchanged so Staff B produces direction='flat' & drivers=['net_unchanged'].
-    const runMay = await o.exec<HrRunWritten>(o.owner, 'hr.payroll.run.open', { month: '2026-05' });
-    const maySheetBefore = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', {
-      runId: runMay.runId,
+    const runOct = await o.exec<HrRunWritten>(o.owner, 'hr.payroll.run.open', { month: '2026-10' });
+    const octSheetBefore = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', {
+      runId: runOct.runId,
     });
-    const mayLineA = maySheetBefore.lines.find((l) => l.employeeId === empA.employeeId)!;
+    const octLineA = octSheetBefore.lines.find((l) => l.employeeId === empA.employeeId)!;
     await o.exec(o.owner, 'hr.payroll.line.inputs.set', {
-      lineId: mayLineA.id,
+      lineId: octLineA.id,
       inputs: {
-        ...mayLineA.inputs,
+        ...octLineA.inputs,
         allowances: [
           { label: 'Phụ cấp ăn trưa', type: 'meal_cash', amount: '730000', namedInContract: false },
         ],
@@ -277,31 +277,32 @@ suite('HR Stage 28B S28B-1 Unified /hr/my Self-Service Hub & Ly Variance Explain
         expenseReimbursement: '1200000',
       },
     });
-    const maySheetAfter = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', {
-      runId: runMay.runId,
+    const octSheetAfter = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', {
+      runId: runOct.runId,
     });
-    const mayLineAAfter = maySheetAfter.lines.find((l) => l.employeeId === empA.employeeId)!;
+    const octLineAAfter = octSheetAfter.lines.find((l) => l.employeeId === empA.employeeId)!;
+    expect(octLineAAfter.status).toBe('calculated');
     await o.exec(
       o.owner,
       'hr.payroll.run.approve',
-      { runId: runMay.runId, fingerprint: maySheetAfter.fingerprint, acceptFlags: true },
+      { runId: runOct.runId, fingerprint: octSheetAfter.fingerprint, acceptFlags: true },
       asMfa(o.owner),
     );
-    await o.exec(o.owner, 'hr.payslip.publish', { runId: runMay.runId });
+    await o.exec(o.owner, 'hr.payslip.publish', { runId: runOct.runId });
 
-    // Open a DRAFT 2026-06 run (must be excluded from self hub!)
-    await o.exec<HrRunWritten>(o.owner, 'hr.payroll.run.open', { month: '2026-06' });
+    // Open a DRAFT 2026-11 run (must be excluded from self hub!)
+    await o.exec<HrRunWritten>(o.owner, 'hr.payroll.run.open', { month: '2026-11' });
 
-    // Staff A disputes 2026-04 receipt (leaves 2026-05 unconfirmed -> 1 unconfirmed, 1 disputed)
+    // Staff A disputes 2026-09 receipt (leaves 2026-10 unconfirmed -> 1 unconfirmed, 1 disputed)
     const receiptsA = await o.query<Array<{ id: string; month: string }>>(
       o.staffA,
       'hr.self.payslip_receipt.list',
       {},
     );
-    const aprReceiptA = receiptsA.find((r) => r.month === '2026-04')!;
+    const sepReceiptA = receiptsA.find((r) => r.month === '2026-09')!;
     await o.exec(o.staffA, 'hr.self.payslip.dispute', {
-      receiptId: aprReceiptA.id,
-      reason: 'Cần đối chiếu ngày công kỳ tháng 4',
+      receiptId: sepReceiptA.id,
+      reason: 'Cần đối chiếu ngày công kỳ tháng 9',
     });
 
     // PIT finalization items for 2026: Staff A authorized with 03/TNCN issued, Staff B with different ref
@@ -378,21 +379,21 @@ suite('HR Stage 28B S28B-1 Unified /hr/my Self-Service Hub & Ly Variance Explain
     expect(serializedA).not.toContain(CERT_REF_B);
     expect(serializedA).not.toContain(empB.employeeId!);
 
-    // Verify draft 2026-06 run excluded; latest 2 approved are 2026-05 vs 2026-04
+    // Verify draft 2026-11 run excluded; latest 2 approved are 2026-10 vs 2026-09
     const pvA = hubA.payslipVariance!;
     expect(pvA.hasComparison).toBe(true);
-    expect(pvA.current?.month).toBe('2026-05');
-    expect(pvA.previous?.month).toBe('2026-04');
+    expect(pvA.current?.month).toBe('2026-10');
+    expect(pvA.previous?.month).toBe('2026-09');
     expect(pvA.direction).toBe('up');
     expect(pvA.unconfirmedCount).toBe(1);
     expect(pvA.disputedCount).toBe(1);
 
     // Exact decimal.js deltas
     const expectedNetDelta = toMoney(
-      money(mayLineAAfter.figures!.net).minus(money(aprLineA.figures!.net)),
+      money(octLineAAfter.figures!.net).minus(money(sepLineA.figures!.net)),
     );
     const expectedGrossDelta = toMoney(
-      money(mayLineAAfter.figures!.gross).minus(money(aprLineA.figures!.gross)),
+      money(octLineAAfter.figures!.gross).minus(money(sepLineA.figures!.gross)),
     );
     expect(pvA.deltas?.net).toBe(expectedNetDelta);
     expect(pvA.deltas?.gross).toBe(expectedGrossDelta);
@@ -413,18 +414,18 @@ suite('HR Stage 28B S28B-1 Unified /hr/my Self-Service Hub & Ly Variance Explain
     expect(pvA.netChangePct).not.toBeNull();
     expect(pvA.grossChangePct).not.toBeNull();
 
-    // Exact YTD 03/TNCN summary across 2026 approved runs (Apr + May; draft Jun excluded)
+    // Exact YTD 03/TNCN summary across 2026 approved runs (Sep + Oct; draft Nov excluded)
     const pitSummaryA = hubA.pitSummary!;
     expect(pitSummaryA.taxYear).toBe(2026);
     expect(pitSummaryA.approvedMonthsCount).toBe(2);
     expect(pitSummaryA.grossYtd).toBe(
-      toMoney(money(aprLineA.figures!.gross).plus(money(mayLineAAfter.figures!.gross))),
+      toMoney(money(sepLineA.figures!.gross).plus(money(octLineAAfter.figures!.gross))),
     );
     expect(pitSummaryA.pitWithheldYtd).toBe(
-      toMoney(money(aprLineA.figures!.pit).plus(money(mayLineAAfter.figures!.pit))),
+      toMoney(money(sepLineA.figures!.pit).plus(money(octLineAAfter.figures!.pit))),
     );
     expect(pitSummaryA.netYtd).toBe(
-      toMoney(money(aprLineA.figures!.net).plus(money(mayLineAAfter.figures!.net))),
+      toMoney(money(sepLineA.figures!.net).plus(money(octLineAAfter.figures!.net))),
     );
     expect(pitSummaryA.eligibilityStatus).toBe('eligible');
     expect(pitSummaryA.authorizationStatus).toBe('pending_sign');
@@ -567,7 +568,7 @@ suite('HR Stage 28B S28B-1 Unified /hr/my Self-Service Hub & Ly Variance Explain
     expect(offExplain.ai).toBe('off');
     expect(offExplain.linked).toBe(true);
     expect(offExplain.hasComparison).toBe(true);
-    expect(offExplain.summary).toContain('2026-05');
+    expect(offExplain.summary).toContain('2026-10');
     expect(offExplain.summary).not.toContain('Nguyễn Văn An');
     expect(offExplain.summary).not.toContain(CERT_REF_A);
     expect(offExplain.summary).not.toContain(RAW_CCCD_A);
@@ -608,7 +609,7 @@ suite('HR Stage 28B S28B-1 Unified /hr/my Self-Service Hub & Ly Variance Explain
     );
     expect(liveExplain.ai).toBe('used');
     expect(seenPromptPayload).toContain('"alias":"E1"');
-    expect(seenPromptPayload).toContain('2026-05');
+    expect(seenPromptPayload).toContain('2026-10');
     expect(seenPromptPayload).not.toContain('Nguyễn Văn An');
     expect(seenPromptPayload).not.toContain(empA.employeeId!);
     expect(seenPromptPayload).not.toContain(RAW_CCCD_A);
@@ -629,7 +630,7 @@ suite('HR Stage 28B S28B-1 Unified /hr/my Self-Service Hub & Ly Variance Explain
               aiEnabled: true,
               generate: async () => ({
                 output: {
-                  summary: `Lương kỳ 2026-05 của bạn tăng thêm 3.000.000 VND, chứng từ ${CERT_REF_A}.`,
+                  summary: `Lương kỳ 2026-10 của bạn tăng thêm 3.000.000 VND, chứng từ ${CERT_REF_A}.`,
                   highlights: [],
                   nextActions: [],
                 },
@@ -699,6 +700,14 @@ suite('HR Stage 28B S28B-1 Unified /hr/my Self-Service Hub & Ly Variance Explain
     expect(killedExplain.ai).toBe('off');
     expect(killedExplain.summary).toBe(killedExplain.deterministicSummary);
 
+    // Release kill switch before subsequent HR write commands
+    await adminPool.query(
+      `UPDATE ludy_kernel.kill_switch
+          SET released_at = now(), released_by = $2
+        WHERE org_id = $1 AND released_at IS NULL`,
+      [o.orgId, o.owner],
+    );
+
     // Zero-PII audit event assertion
     const auditRows = (
       await adminPool.query<{ detail: Record<string, unknown> }>(
@@ -728,11 +737,11 @@ suite('HR Stage 28B S28B-1 Unified /hr/my Self-Service Hub & Ly Variance Explain
     // 7. PDPL erasure exclusion: once employee is erased, hr.self.hub.read returns linked=false
     await o.exec(o.owner, 'hr.payroll.employee.end', {
       employeeId: empB.employeeId!,
-      endedOn: '2026-06-01',
+      endedOn: '2026-12-01',
     });
     await adminPool.query(
       `UPDATE ludy_hr.payroll_employee
-          SET ended_on = ((now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - interval '10 years 1 day')::date
+          SET ended_on = ((now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - interval '10 years 2 days')::date
         WHERE org_id = $1 AND id = $2`,
       [o.orgId, empB.employeeId!],
     );
