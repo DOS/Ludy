@@ -1123,6 +1123,17 @@ describe('holdsContactDetail: a combining mark inside a number or after its sepa
     expect(holdsContactDetail(scrubbed), scrubbed).toBe(false);
   });
 
+  it('scrubs a number behind a bare scheme word written with other punctuation, without leaving it readable (review of #9119)', () => {
+    for (const pre of ['Tel\uff1a', 'TEL\uff1a', 'Tel\ufe55', 'tel:+', 'tel://', 'tel:/', 'Tel:-', '"Tel:"', '(Tel:)', 'Tel:,', 'Tel::', 'Tel:;', '*Tel:*', 'Tel:.']) {
+      for (const number of ['912/345/678', '1900/6600']) {
+        const text = `${pre} ${number}`;
+        const scrubbed = scrubContactDetails(text, 200);
+        expect(/[0-9]{3}/u.test(scrubbed), text).toBe(false);
+        expect(holdsContactDetail(scrubbed), text).toBe(false);
+      }
+    }
+  });
+
   it('removes a number and keeps the words around it, a bare scheme word included', () => {
     expect(scrubContactDetails('Tel 0912.345.678 xong', 200)).toBe('Tel xong');
     expect(scrubContactDetails('Gọi tel:0912345678 nhé', 200)).toBe('Gọi nhé');

@@ -695,7 +695,9 @@ function isDomainToken(lowerCore: string): boolean {
   return hasPath || labels.length >= 3 || COMMON_DOMAIN_TLDS.has(tld);
 }
 
-const BARE_SCHEME = /^(?:tel|sms|mailto):?$/iu;
+const BARE_SCHEME_WORDS: ReadonlySet<string> = new Set(['tel', 'sms', 'mailto']);
+// A token that is only a scheme word with punctuation around it (Tel:, tel:, Tel： with a full-width colon, (Tel:), tel://, *Tel:*): its letters, read after NFKC in lower case, are the word and nothing else.
+const isBareScheme = (token: string): boolean => /^[^\p{L}\p{N}]*[\p{L}]+[^\p{L}\p{N}]*$/u.test(token.normalize('NFKC')) && BARE_SCHEME_WORDS.has(token.normalize('NFKC').toLowerCase().replace(/[^\p{L}]/gu, ''));
 function isContactToken(token: string): boolean {
   const nfkcLower = token.normalize('NFKC').toLowerCase();
   if (hasSchemeOrWww(nfkcLower) || hasEmail(nfkcLower)) return true;
@@ -782,7 +784,7 @@ export function scrubContactDetails(raw: string, maxCodePoints: number): string 
   if (plain === '') return '';
   // keepScheme: a bare "Tel:" or "sms:" with no number on it stays in the text that is judged (not in what is returned), so a number it announced that is still there after the phone runs are stripped is held (#9117).
   const strip = (clean: string, keepScheme = false, marks = true): string => {
-    const keptTokens = (marks ? clean.replace(MARK_IN_NUMBER, '') : clean).split(' ').filter((token) => token !== '' && ((keepScheme && BARE_SCHEME.test(token)) || !isContactToken(token)));
+    const keptTokens = (marks ? clean.replace(MARK_IN_NUMBER, '') : clean).split(' ').filter((token) => token !== '' && ((keepScheme && isBareScheme(token)) || !isContactToken(token)));
     return stripPhoneRuns(keptTokens.join(' ')).replace(/\s+/g, ' ').trim();
   };
   // (#9099) Digits of other scripts are read as ASCII digits first, so a number written with them is stripped like any other. The text is also stripped and judged the way it was before they were read (the digit left as the
