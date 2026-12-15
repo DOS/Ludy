@@ -18,6 +18,7 @@ import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 
 export const refreshQuoteQueries = () => {
   void queryClient.invalidateQueries({ queryKey: orpc.crm.quotes.key() });
+  void queryClient.invalidateQueries({ queryKey: orpc.crm.quotes.presets.key() });
   void queryClient.invalidateQueries({ queryKey: orpc.crm.deals.list.key() });
 };
 

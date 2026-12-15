@@ -87,6 +87,42 @@ describe('the report panels', () => {
     expect(html).toContain('href="/$slug/deals"');
   });
 
+  it('renders conversion funnel, lost-reason breakdown, and Dy insights entrypoint cleanly (#9084)', () => {
+    client.current.setQueryData(['crm', 'deals', 'board', {}], {
+      columns: [
+        { stage: stage('s1', 'Mới', 'open', 1), count: 2, total: '1000000', cards: [], truncated: false },
+        { stage: stage('s3', 'Thắng', 'won', 2), count: 1, total: '2000000', cards: [], truncated: false },
+        { stage: stage('s4', 'Thua', 'lost', 3), count: 1, total: '500000', cards: [], truncated: false },
+      ],
+    });
+    client.current.setQueryData(['crm', 'deals', 'analytics', { days: 90 }], {
+      days: 90,
+      totalDeals: 4,
+      totalAmount: '3500000',
+      openCount: 2,
+      openAmount: '1000000',
+      wonCount: 1,
+      wonAmount: '2000000',
+      lostCount: 1,
+      lostAmount: '500000',
+      winRatePct: 50,
+      avgCycleDays: 12.5,
+      funnel: [
+        { stageId: 's1', name: 'Mới', kind: 'open', position: 1, currentCount: 2, currentAmount: '1000000', reachedCount: 4, reachedAmount: '3500000', conversionFromPrevPct: 100, conversionFromTopPct: 100 },
+        { stageId: 's3', name: 'Thắng', kind: 'won', position: 2, currentCount: 1, currentAmount: '2000000', reachedCount: 1, reachedAmount: '2000000', conversionFromPrevPct: 25, conversionFromTopPct: 25 },
+        { stageId: 's4', name: 'Thua', kind: 'lost', position: 3, currentCount: 1, currentAmount: '500000', reachedCount: 1, reachedAmount: '500000', conversionFromPrevPct: null, conversionFromTopPct: 25 },
+      ],
+      lostReasons: [{ reason: 'Giá cao quá', category: 'price', count: 1, amount: '500000', sharePct: 100 }],
+    });
+    const html = render(<SalesPanel slug="acme" />);
+    expect(html).toContain('data-testid="sales-funnel-analytics"');
+    expect(html).toContain(T.sales.analyticsTitle);
+    expect(html).toContain('Giá cao quá');
+    expect(html).toContain(T.sales.lostCategories.price);
+    expect(html).toContain('data-testid="sales-insights-ask"');
+    expect(html).not.toContain('{sales}');
+  });
+
   it('holds all the post report output in one place, with the figures only once (#3658)', () => {
     const html = render(<PostsPanel slug="acme" />);
     expect(html).toContain(T.posts.title);

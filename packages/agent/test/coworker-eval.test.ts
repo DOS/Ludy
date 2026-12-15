@@ -386,6 +386,16 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    pipelineInsights: async () => ({
+      output: {
+        summary: 'Nhieu co hoi dang dung o buoc Bao gia voi ly do thua chu yeu la gia.',
+        takeaways: [
+          'Chuan hoa mau bao gia de rut ngan thoi gian phan hoi.',
+          'Theo sat cac co hoi o buoc Thuong luong truoc khi chot.',
+        ],
+      },
+      usage: zeroUsage,
+    }),
     taskTitle: async () => ({
       output: { title: 'Gửi báo giá gói dịch vụ tháng cho khách' },
       usage: zeroUsage,

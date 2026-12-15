@@ -48,6 +48,7 @@ export interface LudyCrmSchema {
   'ludy_crm.quote': CrmQuoteTable;
   'ludy_crm.quote_line': CrmQuoteLineTable;
   'ludy_crm.quote_link': CrmQuoteLinkTable;
+  'ludy_crm.quote_preset': CrmQuotePresetTable;
   'ludy_crm.quote_setting': CrmQuoteSettingTable;
   'ludy_crm.sales_order': CrmSalesOrderTable;
   'ludy_crm.sales_order_delivery': CrmSalesOrderDeliveryTable;
@@ -1164,6 +1165,22 @@ export interface CrmQuoteLinkTable {
   revoked_by: string | null;
   first_viewed_at: ColumnType<Date | null, Date | string | null, NotGranted>;
   views: ColumnType<number, number | undefined, NotGranted>;
+}
+
+/** ludy_crm.quote_preset */
+export interface CrmQuotePresetTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  name: string;
+  description: string;
+  unit: string | null;
+  unit_price: string;
+  vat_rate: Generated<string>;
+  active: Generated<boolean>;
+  created_by: ColumnType<string, string, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_by: string | null;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_crm.quote_setting */

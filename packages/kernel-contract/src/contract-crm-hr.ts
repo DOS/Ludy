@@ -197,6 +197,11 @@ import {
   zQuoteDefaults,
   zQuoteDefaultsQuery,
   zQuoteDeleted,
+  zQuotePreset,
+  zQuotePresetArchive,
+  zQuotePresetCreate,
+  zQuotePresetListQuery,
+  zQuotePresetUpdate,
   zQuoteReport,
   zQuoteReportQuery,
   zQuoteLinkCreated,
@@ -220,6 +225,8 @@ import {
   zBoard,
   zBoardQuery,
   zDeal,
+  zDealAnalytics,
+  zDealAnalyticsQuery,
   zDealCreate,
   zDealDelete,
   zDealDeleted,
@@ -230,6 +237,8 @@ import {
   zDealSetting,
   zDealSettingSet,
   zDealUpdate,
+  zPipelineInsightsInput,
+  zPipelineInsightsResult,
   zNextStepChanged,
   zNextStepDone,
   zNextStepListQuery,
@@ -1153,6 +1162,9 @@ export const crmContract = {
     list: oc.input(zDealListQuery).output(zDealPage),
     get: oc.input(zDealRef).output(zDeal),
     byParty: oc.input(zPartyDealsQuery).output(z.array(zDeal)),
+    // Pipeline funnel conversion & lost-reason breakdown + Dy zero-PII insights (#9084).
+    analytics: oc.input(zDealAnalyticsQuery).output(zDealAnalytics),
+    insights: oc.input(zPipelineInsightsInput).output(zPipelineInsightsResult),
     // The deal's bookings the caller may read, upcoming and past (#3103); owners, admins and members only, since a booking shows its guest.
     bookings: oc.input(zDealBookingsQuery).output(zDealBookings),
     // The conversations of the deal's contact since the deal opened (#2333), newest activity first, with no message body.
@@ -1200,6 +1212,12 @@ export const crmContract = {
     suggest: oc.input(zQuoteSuggestInput).output(zQuoteSuggested),
     // The "Báo giá" tab of the Reports screen (#2699): counts and totals by status.
     report: oc.input(zQuoteReportQuery).output(zQuoteReport),
+    presets: {
+      list: oc.input(zQuotePresetListQuery).output(z.array(zQuotePreset)),
+      create: oc.input(zQuotePresetCreate).output(zQuotePreset),
+      update: oc.input(zQuotePresetUpdate).output(zQuotePreset),
+      archive: oc.input(zQuotePresetArchive).output(zQuotePreset),
+    },
     save: oc.input(zQuoteSave).output(zQuote),
     deleteDraft: oc.input(zQuoteRef).output(zQuoteDeleted),
     send: oc.input(zQuoteSend).output(zQuoteSent),

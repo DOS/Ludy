@@ -160,8 +160,7 @@ const PENDING_TABLES = new Set<string>([
   'ludy_analytics.metric_daily',
   'ludy_analytics.query_usage_daily',
   'ludy_analytics.saved_view',
-  // #9084 (step 0): reusable CRM-local quote item presets (org_id, apply_tenant_rls, REVOKE DELETE). Lands before its table.
-  'ludy_crm.quote_preset',
+  // #9084 Step 0 -> Step 1: ludy_crm.quote_preset graduated to active RLS checks.
   // #8178 Step 0 -> Step 1 (Zalo ZNS order notices): ludy_crm.order_zns_template and ludy_crm.party_zns_consent graduated to active RLS checks.
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',

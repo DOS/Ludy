@@ -255,6 +255,7 @@ export const EXPORT_TABLES = {
   'crm.quote': { from: 'ludy_crm.quote', omit: [] },
   'crm.quote_line': { from: 'ludy_crm.quote_line', omit: [] },
   'crm.quote_link': { from: 'ludy_crm.quote_link', omit: ['token_sha256'] },
+  'crm.quote_preset': { from: 'ludy_crm.quote_preset', omit: [] },
   'crm.quote_setting': { from: 'ludy_crm.quote_setting', omit: [] },
   'crm.sales_order': { from: 'ludy_crm.sales_order', omit: [] },
   'crm.sales_order_line': { from: 'ludy_crm.sales_order_line', omit: [] },

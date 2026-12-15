@@ -259,7 +259,7 @@ export const QUOTE_PAGE_PATH = '/-/quote';
 // it does with AI off. A line's price is empty when no source holds one; priceFrom says where a price came from.
 export const QUOTE_SUGGEST_STATES = ['used', 'off', 'busy', 'budget', 'failed', 'refused', 'words_off', 'no_text'] as const;
 export type QuoteSuggestState = (typeof QUOTE_SUGGEST_STATES)[number];
-export const QUOTE_PRICE_FROM = ['earlier', 'message', 'deal'] as const;
+export const QUOTE_PRICE_FROM = ['earlier', 'preset', 'message', 'deal'] as const;
 export const zQuoteSuggestInput = z.strictObject({ dealId: zId });
 export type QuoteSuggestInput = z.infer<typeof zQuoteSuggestInput>;
 export const zQuoteSuggestedLine = z.strictObject({
@@ -286,3 +286,52 @@ export const zQuoteReport = z.strictObject({
   byStatus: z.array(zQuoteReportFigure.extend({ status: z.enum(QUOTE_STATUSES) })),
 });
 export type QuoteReport = z.infer<typeof zQuoteReport>;
+
+// Reusable CRM-local quote item presets (#9084, plan docs/plan/crm-quotes.md sections 2 and 10):
+// Org-level standard packages and service items stored in ludy_crm.quote_preset without waiting on Finance stock setup.
+export const QUOTE_PRESET_NAME_MAX = 120;
+export const QUOTE_PRESET_PAGE_SIZE = 50;
+
+export const zQuotePresetCreate = z.strictObject({
+  name: z.string().trim().min(1).max(QUOTE_PRESET_NAME_MAX),
+  description: z.string().trim().min(1).max(QUOTE_DESCRIPTION_MAX),
+  unit: z.string().trim().min(1).max(QUOTE_UNIT_MAX).nullable().optional(),
+  unitPrice: zUnitPrice,
+  vatRate: z.string().trim().min(1).max(QUOTE_VAT_RATE_INPUT_MAX).optional(),
+});
+export type QuotePresetCreate = z.infer<typeof zQuotePresetCreate>;
+
+export const zQuotePresetUpdate = z.strictObject({
+  presetId: zId,
+  name: z.string().trim().min(1).max(QUOTE_PRESET_NAME_MAX),
+  description: z.string().trim().min(1).max(QUOTE_DESCRIPTION_MAX),
+  unit: z.string().trim().min(1).max(QUOTE_UNIT_MAX).nullable(),
+  unitPrice: zUnitPrice,
+  vatRate: z.string().trim().min(1).max(QUOTE_VAT_RATE_INPUT_MAX),
+});
+export type QuotePresetUpdate = z.infer<typeof zQuotePresetUpdate>;
+
+export const zQuotePresetArchive = z.strictObject({
+  presetId: zId,
+  active: z.boolean().optional(),
+});
+export type QuotePresetArchive = z.infer<typeof zQuotePresetArchive>;
+
+export const zQuotePresetListQuery = z.strictObject({
+  includeArchived: z.boolean().optional(),
+  q: z.string().trim().max(100).optional(),
+});
+export type QuotePresetListQuery = z.infer<typeof zQuotePresetListQuery>;
+
+export const zQuotePreset = z.strictObject({
+  id: zId,
+  name: z.string(),
+  description: z.string(),
+  unit: z.string().nullable(),
+  unitPrice: z.string(),
+  vatRate: z.string(),
+  active: z.boolean(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type QuotePreset = z.infer<typeof zQuotePreset>;
