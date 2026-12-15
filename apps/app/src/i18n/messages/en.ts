@@ -35464,6 +35464,9 @@ export const en = {
       },
     },
     finance: {
+      sales_order: {
+        settlement: 'Read sales order details, payment documents, and remaining amount',
+      },
       customer: {
         brief_summary: "Read a customer's open/overdue receivables and last 3 sales invoices",
       },

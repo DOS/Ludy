@@ -60,7 +60,7 @@ suite('finance.sales_order.settlement (#9130)', () => {
   };
 
   // An e-invoice draft of the order's lines (one draft line per order line), in the state asked; written below the draft guard, as the issue job would leave it.
-  async function draft(o: Org, buyer: string, orderId: string, lineNos: number[], state: 'draft' | 'issued'): Promise<void> {
+  async function draft(o: Org, buyer: string | null, orderId: string, lineNos: number[], state: 'draft' | 'issued'): Promise<void> {
     await admin(async (c) => {
       await c.query('BEGIN');
       await c.query('SET LOCAL session_replication_role = replica');
@@ -166,6 +166,27 @@ suite('finance.sales_order.settlement (#9130)', () => {
     expect(agingOpen).toBe(300);
     expect(ag.buckets.not_due).toBe('300');
     expect(ag.overdue.total).toBe('0');
+  });
+
+  
+  it('agrees with finance.aging when the draft has buyer_party_id: null (e.g. from draft_from_order)', async () => {
+    const o = await org();
+    const c = await party(o, 'Khách C');
+    const order = randomUUID();
+    // A draft with no buyer (draft_from_order default), which was issued.
+    await draft(o, null, order, [1], 'issued');
+    // A posted sale document which resolved the party (c).
+    await sale(o, c, order, '3', day(-20), '1000');
+    // Partially paid.
+    await receipt(o, c, day(-5), '400');
+
+    const s = await settlement(o, [order]);
+    expect(s.items).toEqual([
+      { orderId: order, invoiced: 'issued', issuedTotal: '1000', openAmount: '600', state: 'partly_paid', dueDate: day(10) },
+    ]);
+    const ag = await aging(o);
+    const agingOpen = Object.values(ag.buckets).reduce((sum, v) => sum + Number(v), 0);
+    expect(agingOpen).toBe(600);
   });
 
   it('reads an unpaid invoice past its due date as overdue, a draft not issued as not invoiced, an unknown order as none, and a mix of drafts as partly', async () => {

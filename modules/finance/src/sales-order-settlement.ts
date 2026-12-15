@@ -101,7 +101,7 @@ export const salesOrderSettlementQuery = defineQuery({
 
     // The buyers' sale documents in the books whose lines carry one of the orders; a party and the parties marked as its duplicates are one customer.
     const documents: OrderDocument[] = [];
-    if (buyers.size > 0) {
+    if (orderIds.length > 0) {
       const { rows } = await sql<{ order_id: string; document_id: string; legal_entity_id: string; party_id: string; total: string }>`
         SELECT DISTINCT pl.source_id AS order_id, d.id AS document_id, d.legal_entity_id, coalesce(x.duplicate_of, x.id) AS party_id, d.total
         FROM ludy_finance.purchase_document d
@@ -110,12 +110,6 @@ export const salesOrderSettlementQuery = defineQuery({
         WHERE d.org_id = ${ctx.orgId}::uuid
           AND d.direction = 'sale'
           AND NOT EXISTS (SELECT 1 FROM ludy_finance.purchase_document_void v WHERE v.org_id = d.org_id AND v.document_id = d.id)
-          -- Every party of the buyers' groups (the kept party and those marked as its duplicates), so the documents are found by (org_id, party_id) on the party index.
-          AND d.party_id IN (
-            SELECT g.id FROM ludy_kernel.party g
-            WHERE g.org_id = ${ctx.orgId}::uuid
-              AND coalesce(g.duplicate_of, g.id) IN (
-                SELECT coalesce(p.duplicate_of, p.id) FROM ludy_kernel.party p WHERE p.org_id = ${ctx.orgId}::uuid AND p.id = ANY(${sql.val([...buyers])}::uuid[])))
           AND pl.source_kind = ${ORDER_SOURCE_KIND}
           AND pl.source_id = ANY(${sql.val(orderIds)}::uuid[])
       `.execute(ctx.trx);
