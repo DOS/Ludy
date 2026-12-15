@@ -150,18 +150,20 @@ suite('eSign #8400 radar deposit settled-installment exclusion on PostgreSQL 17'
   });
 
   it('excludes deposits settled by paid or waived installments while keeping unpaid deposits and pending installments', async () => {
-    // 1. Deposit with matching PAID installment (case-insensitive memo) -> excluded.
+    // 1. Deposit with matching PAID installment -> excluded.
     const envPaid = await createCompletedEnvelope(orgA, ownerA, 'paid-dep', 'HD Coc Da Thu');
     await adminReplica(
       `INSERT INTO ludy_sign.envelope_deposit
-         (org_id, envelope_id, amount, currency, memo_token, due_days, snapshot_frozen_at, created_by)
-       VALUES ($1::uuid, $2::uuid, '5000000.00', 'VND', 'CK-PAID01', 7, now() - interval '1 day', $3::uuid)`,
+         (org_id, envelope_id, amount, currency, memo_token, due_days, snapshot_frozen_at,
+          snapshot_bank_code, snapshot_bank_name, snapshot_account_number, snapshot_account_holder, created_by)
+       VALUES ($1::uuid, $2::uuid, '5000000', 'VND', 'CK-PAID01', 7, now() - interval '1 day',
+          'VCB', 'Vietcombank', '0123456789', 'CONG TY ORG A', $3::uuid)`,
       [orgA, envPaid, ownerA],
     );
     await adminReplica(
       `INSERT INTO ludy_sign.envelope_installment
          (org_id, envelope_id, seq, label, amount, currency, due_date, memo_token, status, paid_at, created_by)
-       VALUES ($1::uuid, $2::uuid, 1, 'Dat coc', '5000000.00', 'VND', current_date + 5, 'ck-paid01', 'paid', now(), $3::uuid)`,
+       VALUES ($1::uuid, $2::uuid, 1, 'Dat coc', '5000000', 'VND', current_date + 5, 'CK-PAID01', 'paid', now(), $3::uuid)`,
       [orgA, envPaid, ownerA],
     );
 
@@ -169,14 +171,16 @@ suite('eSign #8400 radar deposit settled-installment exclusion on PostgreSQL 17'
     const envWaived = await createCompletedEnvelope(orgA, ownerA, 'waived-dep', 'HD Coc Mien Thu');
     await adminReplica(
       `INSERT INTO ludy_sign.envelope_deposit
-         (org_id, envelope_id, amount, currency, memo_token, due_days, snapshot_frozen_at, created_by)
-       VALUES ($1::uuid, $2::uuid, '3000000.00', 'VND', 'CK-WAIV02', 7, now() - interval '1 day', $3::uuid)`,
+         (org_id, envelope_id, amount, currency, memo_token, due_days, snapshot_frozen_at,
+          snapshot_bank_code, snapshot_bank_name, snapshot_account_number, snapshot_account_holder, created_by)
+       VALUES ($1::uuid, $2::uuid, '3000000', 'VND', 'CK-WAIV02', 7, now() - interval '1 day',
+          'VCB', 'Vietcombank', '0123456789', 'CONG TY ORG A', $3::uuid)`,
       [orgA, envWaived, ownerA],
     );
     await adminReplica(
       `INSERT INTO ludy_sign.envelope_installment
          (org_id, envelope_id, seq, label, amount, currency, due_date, memo_token, status, created_by)
-       VALUES ($1::uuid, $2::uuid, 1, 'Dat coc mien', '3000000.00', 'VND', current_date + 5, 'CK-WAIV02', 'waived', $3::uuid)`,
+       VALUES ($1::uuid, $2::uuid, 1, 'Dat coc mien', '3000000', 'VND', current_date + 5, 'CK-WAIV02', 'waived', $3::uuid)`,
       [orgA, envWaived, ownerA],
     );
 
@@ -184,16 +188,18 @@ suite('eSign #8400 radar deposit settled-installment exclusion on PostgreSQL 17'
     const envMixed = await createCompletedEnvelope(orgA, ownerA, 'mixed-dep', 'HD Coc Da Thu + Ky 2 Cho');
     await adminReplica(
       `INSERT INTO ludy_sign.envelope_deposit
-         (org_id, envelope_id, amount, currency, memo_token, due_days, snapshot_frozen_at, created_by)
-       VALUES ($1::uuid, $2::uuid, '4000000.00', 'VND', 'CK-MIX101', 7, now() - interval '1 day', $3::uuid)`,
+         (org_id, envelope_id, amount, currency, memo_token, due_days, snapshot_frozen_at,
+          snapshot_bank_code, snapshot_bank_name, snapshot_account_number, snapshot_account_holder, created_by)
+       VALUES ($1::uuid, $2::uuid, '4000000', 'VND', 'CK-MIX101', 7, now() - interval '1 day',
+          'VCB', 'Vietcombank', '0123456789', 'CONG TY ORG A', $3::uuid)`,
       [orgA, envMixed, ownerA],
     );
     await adminReplica(
       `INSERT INTO ludy_sign.envelope_installment
          (org_id, envelope_id, seq, label, amount, currency, due_date, memo_token, status, paid_at, created_by)
        VALUES
-         ($1::uuid, $2::uuid, 1, 'Ky 1 Coc', '4000000.00', 'VND', current_date + 3, 'CK-MIX101', 'paid', now(), $3::uuid),
-         ($1::uuid, $2::uuid, 2, 'Ky 2 Nghiem thu', '6000000.00', 'VND', current_date + 10, 'CK-MIX102', 'pending', NULL, $3::uuid)`,
+         ($1::uuid, $2::uuid, 1, 'Ky 1 Coc', '4000000', 'VND', current_date + 3, 'CK-MIX101', 'paid', now(), $3::uuid),
+         ($1::uuid, $2::uuid, 2, 'Ky 2 Nghiem thu', '6000000', 'VND', current_date + 10, 'CK-MIX102', 'pending', NULL, $3::uuid)`,
       [orgA, envMixed, ownerA],
     );
 
@@ -201,14 +207,16 @@ suite('eSign #8400 radar deposit settled-installment exclusion on PostgreSQL 17'
     const envUnpaid = await createCompletedEnvelope(orgA, ownerA, 'unpaid-dep', 'HD Coc Chua Thu');
     await adminReplica(
       `INSERT INTO ludy_sign.envelope_deposit
-         (org_id, envelope_id, amount, currency, memo_token, due_days, snapshot_frozen_at, created_by)
-       VALUES ($1::uuid, $2::uuid, '8000000.00', 'VND', 'CK-OPEN04', 7, now() - interval '1 day', $3::uuid)`,
+         (org_id, envelope_id, amount, currency, memo_token, due_days, snapshot_frozen_at,
+          snapshot_bank_code, snapshot_bank_name, snapshot_account_number, snapshot_account_holder, created_by)
+       VALUES ($1::uuid, $2::uuid, '8000000', 'VND', 'CK-OPEN04', 7, now() - interval '1 day',
+          'VCB', 'Vietcombank', '0123456789', 'CONG TY ORG A', $3::uuid)`,
       [orgA, envUnpaid, ownerA],
     );
     await adminReplica(
       `INSERT INTO ludy_sign.envelope_installment
          (org_id, envelope_id, seq, label, amount, currency, due_date, memo_token, status, paid_at, created_by)
-       VALUES ($1::uuid, $2::uuid, 1, 'Phi khac', '1000000.00', 'VND', current_date + 2, 'CK-OTHER99', 'paid', now(), $3::uuid)`,
+       VALUES ($1::uuid, $2::uuid, 1, 'Phi khac', '1000000', 'VND', current_date + 2, 'CK-OTHER99', 'paid', now(), $3::uuid)`,
       [orgA, envUnpaid, ownerA],
     );
 
@@ -217,7 +225,7 @@ suite('eSign #8400 radar deposit settled-installment exclusion on PostgreSQL 17'
     await adminReplica(
       `INSERT INTO ludy_sign.envelope_installment
          (org_id, envelope_id, seq, label, amount, currency, due_date, memo_token, status, paid_at, created_by)
-       VALUES ($1::uuid, $2::uuid, 1, 'Ky 1 Org B', '8000000.00', 'VND', current_date + 5, 'CK-OPEN04', 'paid', now(), $3::uuid)`,
+       VALUES ($1::uuid, $2::uuid, 1, 'Ky 1 Org B', '8000000', 'VND', current_date + 5, 'CK-OPEN04', 'paid', now(), $3::uuid)`,
       [orgB, envOrgB, ownerB],
     );
 
