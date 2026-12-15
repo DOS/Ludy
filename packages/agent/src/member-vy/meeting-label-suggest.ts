@@ -8,6 +8,7 @@
 import { nameGuard } from '../added-names.ts';
 import { hasAutonomousActionDirective, hasInvisibleFormat, hasPromptMarkupLeak } from '../injection-guards.ts';
 import { privateText, revealPrivateText } from '../private-text.ts';
+import { inventsLink } from './link-guard.ts';
 import { hasContact } from './meeting-summary.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
@@ -79,7 +80,7 @@ function jsonObject(raw: string): unknown {
 
 /**
  * The checks. `raw` is the model's text; the answer is what survives, in the model's order, at most three and at most what the meeting has room for (`rules.maxLabels` less the labels it has). A suggestion is dropped (and
- * counted) when it is not a string, when the label rules refuse it (the same ones a typed label meets), when it carries a link, an e-mail address, a phone number, hidden characters, prompt markup or an instruction to act,
+ * counted) when it is not a string, when the label rules refuse it (the same ones a typed label meets), when it carries a link (a bare domain too, unless a text it was given writes the same word), an e-mail address, a phone number, hidden characters, prompt markup or an instruction to act,
  * when it names a person the title and the labels it was given do not (when `sources` is given), when it repeats (whatever the case) a label of this meeting or an earlier suggestion, or when it would pass the limit. None left is LABEL_SUGGEST_EMPTY.
  */
 export function checkLabelSuggestions(raw: string, existing: readonly string[], rules: LabelRules, sources?: readonly string[]): MeetingLabelSuggestAnswer {
@@ -89,6 +90,8 @@ export function checkLabelSuggestions(raw: string, existing: readonly string[], 
   const seen = new Set(existing.map((label) => rules.key(label)));
   // With the texts the model was given (the title and the labels), a capitalised word after the first that none of them holds is a name the model made up ("Khách Nguyễn Văn Nam", #7386): such a suggestion is dropped.
   const addsName = sources === undefined ? null : nameGuard(sources, { prose: true, foldMarks: true });
+  // A link the model made up (#9002): a bare domain or an IP is no "hasContact" match, so only the words of the texts the model was given may be written as one.
+  const citedText = (sources ?? []).join('\n');
   const labels: string[] = [];
   let dropped = 0;
   for (const entry of root.labels as unknown[]) {
@@ -101,6 +104,7 @@ export function checkLabelSuggestions(raw: string, existing: readonly string[], 
       hasPromptMarkupLeak(label) ||
       hasAutonomousActionDirective(label) ||
       hasContact(label) ||
+      inventsLink(label, citedText) ||
       (addsName !== null && addsName(label)) ||
       seen.has(rules.key(label)) ||
       labels.length >= room

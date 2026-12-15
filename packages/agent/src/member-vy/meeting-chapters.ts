@@ -11,6 +11,7 @@ import { headingAddsName, nameGuard, titleCaseUngrounded } from '../added-names.
 import { GLOSSARY_LINE, glossaryData, glossaryTerms, spellGlossary } from './glossary.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
+import { inventsLink } from './link-guard.ts';
 import { hasContact, numbersIn, SUMMARY_LIMITS, transcriptLines, type SummarySegment } from './meeting-summary.ts';
 
 export const CHAPTER_LIMITS = {
@@ -102,7 +103,7 @@ export function anchorSeconds(segments: readonly SummarySegment[]): Set<number> 
 
 /**
  * The checks. `raw` is the model's text; the answer is what survives: sorted by second, one chapter a second, at most the cap. A chapter is dropped (and counted) when its second is not an
- * integer equal to the whole second of a real line, its title is empty after cleaning, it carries a way to reach someone off the page, a run of 8 or more digits, or a figure the transcript does not write.
+ * integer equal to the whole second of a real line, its title is empty after cleaning, it carries a way to reach someone off the page or a link the transcript and the glossary do not hold (#9002), a run of 8 or more digits, or a figure the transcript does not write.
  * No chapter left is CHAPTERS_EMPTY.
  */
 export function checkChapters(raw: string, segments: readonly SummarySegment[], glossary: readonly string[] = []): MeetingChaptersBody {
@@ -113,6 +114,8 @@ export function checkChapters(raw: string, segments: readonly SummarySegment[], 
   const transcriptText = segments.map((s) => s.text).join('\n');
   const known = new Set(numbersIn(transcriptText));
   const transcriptHasMoneyScaleWords = hasUngroundedMoneyOrScaleWords(transcriptText);
+  // A link the model made up (#9002): a bare domain or an IP is no "hasContact" match, so the words the meeting holds (the transcript and the glossary) are what a title may write one from.
+  const citedText = [transcriptText, ...glossary].join('\n');
   // A name nobody said (#7144): the transcript, the speaker labels and the glossary are what a chapter may name; a heading in Title Case or ALL CAPS is read word by word instead (#7500).
   const nameSources = [transcriptText, ...segments.map((s) => s.speakerLabel), ...glossary];
   const addsName = nameGuard(nameSources, { prose: true, foldMarks: true, headingSeparators: true });
@@ -134,6 +137,7 @@ export function checkChapters(raw: string, segments: readonly SummarySegment[], 
       !anchors.has(second) ||
       title === '' ||
       hasContact(title) ||
+      inventsLink(title, citedText) ||
       hasPromptMarkupLeak(entry.title) ||
       hasPromptMarkupLeak(title) ||
       hasAutonomousActionDirective(title) ||

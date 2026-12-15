@@ -70,6 +70,21 @@ describe('checkChapters', () => {
     expect(out.dropped).toBe(9);
   });
 
+  it('drops a chapter whose title writes a bare-domain link or an IP the transcript does not hold, and only that chapter (#9002)', () => {
+    const lines = [seg(0, 20, 'Lan', 'Chào mọi người, hôm nay họp về báo giá.'), seg(20, 50, 'Nam', 'Em sẽ gửi báo giá.'), seg(65, 80, 'Lan', 'Chốt giữ giá cũ.')];
+    for (const title of ['Điền forms.gle/abc', 'Chốt rb.gy/x', 'Xem goo.gl/x', 'Mở abc.app', 'Họp s.id/x', 'Xem GOO.GL', 'Xem goo。gl']) {
+      const out = checkChapters(json({ chapters: [{ title, startSecond: 0 }, { title: 'Chốt giữ giá', startSecond: 20 }] }), lines);
+      expect(out, title).toEqual({ chapters: [{ title: 'Chốt giữ giá', startSeconds: 20 }], dropped: 1 });
+    }
+  });
+
+  it('lets a chapter write a domain the transcript or the glossary holds (#9002)', () => {
+    const lines = [seg(0, 20, 'Lan', 'Chào mọi người, mình vào crove.vn để xem báo giá.'), seg(20, 50, 'Nam', 'Em sẽ gửi báo giá.')];
+    expect(checkChapters(json({ chapters: [{ title: 'Vào crove.vn xem giá', startSecond: 0 }] }), lines).chapters).toEqual([{ title: 'Vào crove.vn xem giá', startSeconds: 0 }]);
+    expect(checkChapters(json({ chapters: [{ title: 'Mở ludy.app', startSecond: 20 }] }), lines, ['ludy.app']).chapters).toEqual([{ title: 'Mở ludy.app', startSeconds: 20 }]);
+    expect(codeOf(() => checkChapters(json({ chapters: [{ title: 'Mở ludy.app', startSecond: 20 }] }), lines))).toBe('CHAPTERS_EMPTY');
+  });
+
   it('drops a title with a link, an email, a phone, a run of digits or a figure the transcript does not say', () => {
     const answer = {
       chapters: [
