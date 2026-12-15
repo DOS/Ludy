@@ -20,6 +20,7 @@ import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { copyText, minutesShareUrl } from '../lib/minutes-link.ts';
 import { toast } from '../lib/toast.ts';
 import { ConfirmDialog } from './confirm-dialog.tsx';
+import { MeetingShareCheck } from './meeting-share-check.tsx';
 import { ErrorText } from './ui.tsx';
 
 // True when focus dropped to body/null/disconnected (or optionally remained inside a closing dialog), so focus recovery never steals focus the user moved elsewhere.
@@ -481,6 +482,8 @@ export function MinutesLinkPanel({
   if (list.error) return <ErrorText>{errorMessage(list.error)}</ErrorText>;
   if (manager && list.data.items.length === 0) return null;
   return (
+    <>
+      {!manager && <MeetingShareCheck meetingId={meetingId} />}
     <MinutesLinkView
       slug={slug}
       enabled={list.data.enabled}
@@ -512,5 +515,6 @@ export function MinutesLinkPanel({
       }}
       idPrefix={idPrefix}
     />
+    </>
   );
 }
