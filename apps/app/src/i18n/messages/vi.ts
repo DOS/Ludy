@@ -23427,6 +23427,7 @@ export const vi = {
       projects_delivery_insights: 'Phân tích tiến độ, rủi ro và điểm nghẽn chu kỳ bằng Vy',
       projects_portal_status_draft: 'Soạn bản nháp cập nhật tiến độ cho cổng khách hàng bằng Vy',
       projects_portal_feedback_digest: 'Tổng hợp phản hồi và yêu cầu chỉnh sửa từ cổng khách hàng bằng {gm}',
+      projects_schedule_risk_assist: 'Phân tích rủi ro lịch trình và hạn chót dự án bằng {gm}',
       projects_automation_rule_draft: 'Soạn bản nháp quy tắc tự động hóa dự án từ mô tả tiếng Việt hoặc tiếng Anh bằng Vy',
       projects_automation_vy_suggest: 'Soạn gợi ý @Vy không tự ý ghi đè để người dùng duyệt trước khi áp dụng',
       projects_goal_checkin_draft: 'Soạn bản nháp cập nhật tiến độ mục tiêu hàng tuần bằng Vy',

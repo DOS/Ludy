@@ -23424,6 +23424,7 @@ export const en = {
       projects_delivery_insights: 'Analyzing sprint delivery trends, risks, and retro notes with Vy',
       projects_portal_status_draft: 'Drafting a client portal status update with Vy',
       projects_portal_feedback_digest: 'Summarizing client portal feedback and revision requests with {gm}',
+      projects_schedule_risk_assist: 'Analyzing project schedule and deadline risks with {gm}',
       projects_automation_rule_draft: 'Drafting a project automation rule from natural language with Vy',
       projects_automation_vy_suggest: 'Drafting non-destructive @Vy task suggestions for human approval',
       projects_goal_checkin_draft: 'Drafting a weekly project goal check-in update with Vy',
