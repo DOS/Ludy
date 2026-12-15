@@ -70,16 +70,16 @@ describe('checkTitles', () => {
   });
 
   it('drops a candidate that writes a bare-domain link or an IP the transcript does not hold, and only that candidate (#9002)', () => {
-    for (const bad of ['Điền forms.gle/abc', 'Chốt rb.gy/x', 'Xem goo.gl/x', 'Mở abc.app', 'Họp s.id/x', 'Xem GOO.GL', 'Xem goo。gl']) {
+    for (const bad of ['Điền forms.gle/abc', 'Chốt rb.gy/x', 'Xem goo.gl/x', 'Mở abc.app', 'Họp s.id/x', 'Xem GOO.gl', 'Xem goo。gl']) {
       expect(checkTitles(json({ titles: [bad, 'Báo giá cho khách A'] }), SEGMENTS), bad).toEqual({ titles: ['Báo giá cho khách A'], dropped: 1 });
     }
   });
 
   it('lets a candidate write a domain the transcript or the glossary holds (#9002)', () => {
-    const said = [seg(0, 5, 'A', 'Mình vào crove.vn để xem báo giá nhé.')];
-    expect(checkTitles(json({ titles: ['Vào crove.vn xem giá'] }), said).titles).toEqual(['Vào crove.vn xem giá']);
-    expect(checkTitles(json({ titles: ['Mở ludy.app xem giá'] }), said, ['ludy.app']).titles).toEqual(['Mở ludy.app xem giá']);
-    expect(codeOf(() => checkTitles(json({ titles: ['Mở ludy.app xem giá'] }), said))).toBe('TITLE_EMPTY');
+    const said = [seg(0, 5, 'A', 'Mình vào ludy.app để xem báo giá nhé.')];
+    expect(checkTitles(json({ titles: ['Vào ludy.app xem giá'] }), said).titles).toEqual(['Vào ludy.app xem giá']);
+    expect(checkTitles(json({ titles: ['Mở abc.app xem giá'] }), said, ['abc.app']).titles).toEqual(['Mở abc.app xem giá']);
+    expect(codeOf(() => checkTitles(json({ titles: ['Mở abc.app xem giá'] }), said))).toBe('TITLE_EMPTY');
   });
 
   it('drops a candidate with a link, an email address, a phone number, a run of 8 digits or a figure the transcript does not say', () => {

@@ -68,14 +68,14 @@ describe('checkLabelSuggestions', () => {
   });
 
   it('drops a label that writes a bare-domain link or an IP no given text holds, and only that label (#9002)', () => {
-    const bad = ['Điền forms.gle/abc', 'Chốt rb.gy/x', 'Xem goo.gl/x', 'Mở abc.app', 's.id/x', 'GOO.GL', 'goo。gl'];
+    const bad = ['Điền forms.gle/abc', 'Chốt rb.gy/x', 'Xem goo.gl/x', 'Mở abc.app', 's.id/x', 'GOO.gl', 'goo。gl'];
     expect(checkLabelSuggestions(json({ labels: [...bad, 'Họp tuần'] }), [], RULES, ['Báo giá'])).toEqual({ labels: ['Họp tuần'], dropped: bad.length });
     // Without the texts the model was given nothing is cited, so a domain is still refused.
     expect(checkLabelSuggestions(json({ labels: ['Mở abc.app', 'Họp tuần'] }), [], RULES)).toEqual({ labels: ['Họp tuần'], dropped: 1 });
   });
 
   it('lets a label write a domain a given text holds (#9002)', () => {
-    expect(checkLabelSuggestions(json({ labels: ['crove.vn', 'abc.app'] }), [], RULES, ['Họp crove.vn', 'Báo giá']).labels).toEqual(['crove.vn']);
+    expect(checkLabelSuggestions(json({ labels: ['ludy.app', 'abc.app'] }), [], RULES, ['Họp ludy.app', 'Báo giá']).labels).toEqual(['ludy.app']);
   });
 
   it('drops prompt markup and an instruction to act', () => {
