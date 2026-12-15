@@ -231,6 +231,8 @@ describe('sign-template-studio helpers (#8933)', () => {
         hNorm: 0.05,
         label: 'Họ và tên',
         required: true,
+        confidence: 0.92,
+        proposedByAi: true,
       },
       {
         fieldKey: 'sig_a',
@@ -242,6 +244,8 @@ describe('sign-template-studio helpers (#8933)', () => {
         hNorm: 0.1,
         label: 'Chữ ký',
         required: true,
+        confidence: 0.95,
+        proposedByAi: true,
       },
     ];
     const proposals = toStudioProposalsFromVyTemplateFields({

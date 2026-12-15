@@ -243,6 +243,8 @@ describe('SignTemplateStudioAdapter mounted DOM behavior (#8933)', () => {
                   hNorm: 0.05,
                   label: 'Họ tên',
                   required: true,
+                  confidence: 0.9,
+                  proposedByAi: true,
                 },
               ],
             }}
