@@ -2,7 +2,7 @@
 // Wave 21A Slice 3 (#9090, Refs #9087): unit, SSR, and DOM tests for Live Task & Project embed cards,
 // /task & /project slash commands, searchable embed picker, quick status toggle, Print support, and public-note redaction.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, type ReactNode } from 'react';
+import { act, type ReactElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -117,6 +117,12 @@ vi.mock('../src/lib/api.ts', async () => {
         if (prop === 'key') {
           return (opts?: { input?: unknown }) => (opts && 'input' in opts ? [...path, opts.input] : path);
         }
+        if (prop === 'mutationOptions') {
+          return () => ({ mutationFn: () => Promise.resolve({}) });
+        }
+        if (prop === 'call') {
+          return () => Promise.resolve({});
+        }
         if (path.join('.') === 'tasks' && prop === 'setStatus') {
           return (input: { id: string; status: string; idempotencyKey: string }) => testState.setStatusSpy(input);
         }
@@ -159,29 +165,108 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
   };
 });
 
-vi.mock('@ludy/ui/components/dialog', () => ({
-  Dialog: ({ open, children }: { open?: boolean; children?: ReactNode }) => (open ? <div data-mock-dialog>{children}</div> : null),
-  DialogClose: ({ children }: { children?: ReactNode }) => <button type="button">{children}</button>,
-  DialogContent: ({
-    children,
-    closeLabel,
-    initialFocus: _initialFocus,
-    ...rest
-  }: { children?: ReactNode; closeLabel?: string; initialFocus?: unknown } & Record<string, unknown>) => (
-    <div data-close-label={closeLabel} {...rest}>
-      {children}
-    </div>
-  ),
-  DialogDescription: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => (
-    <p {...rest}>{children}</p>
-  ),
-  DialogHeader: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => (
-    <div {...rest}>{children}</div>
-  ),
-  DialogTitle: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => (
-    <h2 {...rest}>{children}</h2>
-  ),
-}));
+vi.mock('@ludy/ui/components/dialog', async () => {
+  const React = await import('react');
+  const DialogCtx = React.createContext<{ open: boolean; setOpen: (next: boolean) => void }>({
+    open: false,
+    setOpen: () => undefined,
+  });
+  return {
+    Dialog: ({
+      open = false,
+      onOpenChange,
+      children,
+    }: {
+      open?: boolean;
+      onOpenChange?: (next: boolean) => void;
+      children?: ReactNode;
+    }) =>
+      React.createElement(
+        DialogCtx.Provider,
+        { value: { open, setOpen: (next: boolean) => onOpenChange?.(next) } },
+        children,
+      ),
+    DialogTrigger: ({
+      render,
+      children,
+      ...rest
+    }: {
+      render?: ReactElement<Record<string, unknown>>;
+      children?: ReactNode;
+    } & Record<string, unknown>) => {
+      const { setOpen } = React.useContext(DialogCtx);
+      if (render && React.isValidElement(render)) {
+        return React.cloneElement(
+          render,
+          { ...rest, onClick: () => setOpen(true) },
+          children ?? (render.props.children as ReactNode),
+        );
+      }
+      return React.createElement('button', { type: 'button', ...rest, onClick: () => setOpen(true) }, children);
+    },
+    DialogClose: ({
+      render,
+      children,
+      onClick,
+      ...rest
+    }: {
+      render?: ReactElement<Record<string, unknown>>;
+      children?: ReactNode;
+      onClick?: (e: MouseEvent) => void;
+    } & Record<string, unknown>) => {
+      const { setOpen } = React.useContext(DialogCtx);
+      const handleClick = (e: MouseEvent) => {
+        onClick?.(e);
+        setOpen(false);
+      };
+      if (render && React.isValidElement(render)) {
+        return React.cloneElement(
+          render,
+          { ...rest, onClick: handleClick },
+          children ?? (render.props.children as ReactNode),
+        );
+      }
+      return React.createElement('button', { type: 'button', ...rest, onClick: handleClick }, children);
+    },
+    DialogOverlay: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) =>
+      React.createElement('div', rest, children),
+    DialogPortal: ({ children }: { children?: ReactNode }) => children,
+    DialogContent: ({
+      children,
+      closeLabel,
+      variant: _variant,
+      finalFocus: _finalFocus,
+      initialFocus: _initialFocus,
+      ...rest
+    }: {
+      children?: ReactNode;
+      closeLabel?: string;
+      variant?: string;
+      finalFocus?: unknown;
+      initialFocus?: unknown;
+    } & Record<string, unknown>) => {
+      const { open } = React.useContext(DialogCtx);
+      if (!open) return null;
+      return (
+        <div role="dialog" data-mock-dialog data-close-label={closeLabel} {...rest}>
+          {children}
+        </div>
+      );
+    },
+    DialogDescription: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => (
+      <p {...rest}>{children}</p>
+    ),
+    DialogFooter: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => (
+      <div {...rest}>{children}</div>
+    ),
+    DialogHeader: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => (
+      <div {...rest}>{children}</div>
+    ),
+    DialogTitle: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => (
+      <h2 {...rest}>{children}</h2>
+    ),
+  };
+});
 
 const bootstrapDom = createScopedDomHarness();
 bootstrapDom.installScopedDom();

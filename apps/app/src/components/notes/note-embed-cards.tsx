@@ -67,7 +67,8 @@ export function NoteTaskEmbedCard({
         await onStatusChange(task.id, nextStatus);
         return;
       }
-      await clientForOrg(slug).tasks.setStatus({
+      const { setStatus: setTaskStatus } = clientForOrg(slug).tasks;
+      await setTaskStatus({
         id: task.id,
         status: nextStatus,
         idempotencyKey: crypto.randomUUID(),
