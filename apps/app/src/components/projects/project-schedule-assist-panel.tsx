@@ -3,6 +3,7 @@
 // Consumes orpc.projects.scheduleAssist, works 100% deterministically when AI is off, and requires explicit
 // human click on Apply before updating any task date (never auto-applies).
 import { useQuery } from '@tanstack/react-query';
+import { useEffect, useRef } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import type {
   ProjectScheduleAssistFallbackReason,
@@ -86,6 +87,16 @@ export function ProjectScheduleAssistPanel({
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
   });
+
+  const wasOpenRef = useRef(open);
+  useEffect(() => {
+    const reopened = open && !wasOpenRef.current;
+    wasOpenRef.current = open;
+    if (reopened && initialResult === undefined && query.isFetched) {
+      onRefresh?.();
+      void query.refetch();
+    }
+  }, [open, initialResult, query.isFetched, query.refetch, onRefresh]);
 
   if (!open) return null;
 

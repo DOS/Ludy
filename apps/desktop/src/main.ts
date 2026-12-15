@@ -67,7 +67,7 @@ import { listMeetingWindows, resolveHelperExePath } from './capture/windows.ts';
 import { deviceNameFor } from './connect-url.ts';
 import { loadUpdateConfig, parseLudyUrl } from './config.ts';
 import { trayIconPng } from './icons.ts';
-import { createNotificationPoller, resolveNotificationUrl } from './notifications.ts';
+import { buildPrepMeetingUrl, createNotificationPoller, resolveNotificationUrl } from './notifications.ts';
 import {
   createDesktopPrefsController,
   createPrefsStore,
@@ -75,7 +75,7 @@ import {
   formatAcceleratorLabel,
 } from './prefs.ts';
 import { submitQuickAdd, type QuickAddInput } from './quick-add.ts';
-import { uploadDesktopMedia } from './server-api.ts';
+import { fetchAgendaPrep, uploadDesktopMedia, type AgendaPrepItem } from './server-api.ts';
 import { createLogger } from './redact.ts';
 import { createShell } from './shell.ts';
 import { createSmoke, smokeDirFor, type SmokeCommand } from './smoke.ts';
@@ -855,6 +855,7 @@ async function main(): Promise<void> {
 
   let lastSpec = describeTray(desktop.model());
   let homeUpcomingEvents: HomeUpcomingEvent[] = [];
+  let homeAgendaPrep: AgendaPrepItem[] = [];
   let homeAgendaSessionKey: string | null = null;
   let homeAgendaRefreshSeq = 0;
   let refreshingHomeAgenda: { key: string; promise: Promise<HomeUpcomingEvent[]> } | null = null;
@@ -902,6 +903,7 @@ async function main(): Promise<void> {
     return buildHomeViewState(spec, {
       agendaEnabled,
       upcomingEvents: agendaEnabled ? homeUpcomingEvents : [],
+      agendaPrep: agendaEnabled ? homeAgendaPrep : [],
       recentMeetings,
       macPermissions,
       ...(agendaEnabled && homeUpcomingEvents.length > 0 ? { nowMs: Date.now() } : {}),
@@ -960,6 +962,7 @@ async function main(): Promise<void> {
     if (!key) {
       homeAgendaRefreshSeq += 1;
       homeUpcomingEvents = [];
+      homeAgendaPrep = [];
       homeAgendaSessionKey = null;
       pushHomeState();
       return [];
@@ -974,8 +977,21 @@ async function main(): Promise<void> {
         return [];
       }
       homeUpcomingEvents = res.events.slice(0, MAX_HOME_UPCOMING_EVENTS);
+      homeAgendaPrep = homeAgendaPrep.filter((item) => homeUpcomingEvents.some((ev) => ev.id.toLowerCase() === item.agendaId));
       homeAgendaSessionKey = key;
       pushHomeState();
+      if (homeUpcomingEvents.length > 0 && homeWindow && !homeWindow.isDestroyed()) {
+        const sess = desktop.currentSession();
+        if (sess && sess.agendaEnabled) {
+          const prep = await fetchAgendaPrep(globalThis.fetch, sess.apiUrl ?? sess.ludyUrl, sess.token);
+          if (seq === homeAgendaRefreshSeq && homeSessionKeyOf() === key) {
+            homeAgendaPrep = prep && prep.enabled ? prep.items : [];
+            pushHomeState();
+          }
+        }
+      } else if (homeUpcomingEvents.length === 0) {
+        homeAgendaPrep = [];
+      }
       return homeUpcomingEvents;
     })();
     const tracked = run.finally(() => {
@@ -1222,10 +1238,12 @@ async function main(): Promise<void> {
     if (currentAgendaKey === null) {
       if (homeAgendaSessionKey !== null || homeUpcomingEvents.length > 0) homeAgendaRefreshSeq += 1;
       homeUpcomingEvents = [];
+      homeAgendaPrep = [];
       homeAgendaSessionKey = null;
     } else if (currentAgendaKey !== homeAgendaSessionKey) {
       homeAgendaRefreshSeq += 1;
       homeUpcomingEvents = [];
+      homeAgendaPrep = [];
       homeAgendaSessionKey = currentAgendaKey;
       if (homeWindow && !homeWindow.isDestroyed()) {
         void refreshHomeAgenda();
@@ -1259,6 +1277,19 @@ async function main(): Promise<void> {
     const canRecord = lastSpec.items.some((item) => item.kind === 'action' && item.id === 'record' && item.enabled);
     if (!canRecord) return false;
     void ensureConsentWindow({ preselectedEventId: eventId });
+    return true;
+  });
+  ipcMain.handle('desktop:home-open-prep-meeting', (ev, meetingId: unknown) => {
+    if (!isHomeSender(ev) || typeof meetingId !== 'string' || meetingId.length === 0) return false;
+    const sess = desktop.currentSession();
+    if (!sess || homeSessionKeyOf() === null) return false;
+    const normalizedId = meetingId.trim().toLowerCase();
+    if (!homeAgendaPrep.some((item) => item.previousMeetingId === normalizedId)) return false;
+    const url = buildPrepMeetingUrl(sess.ludyUrl, sess.orgSlug, normalizedId);
+    if (!url) return false;
+    void openExternalChecked(url).catch((error: unknown) =>
+      log(`open prep meeting failed: ${error instanceof Error ? error.message : String(error)}`),
+    );
     return true;
   });
   ipcMain.handle('desktop:home-open-recent-meeting', (ev, meetingId: unknown) => {

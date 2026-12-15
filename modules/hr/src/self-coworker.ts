@@ -63,7 +63,7 @@ async function assertSelfPortalCallerAccess(ctx: QueryContext): Promise<void> {
   if (!linked) throw selfNotLinked();
 }
 
-async function readHrSelfAiMeta(ctx: QueryContext, includeNotesKillSwitch: boolean): Promise<HrSelfAiStatusContext> {
+export async function readHrSelfAiMeta(ctx: QueryContext, includeNotesKillSwitch: boolean): Promise<HrSelfAiStatusContext> {
   const targets = includeNotesKillSwitch ? ['hr', 'notes'] : ['hr'];
   const { rows } = await sql<{ ai_stopped: boolean; budget_spent: boolean }>`
     SELECT

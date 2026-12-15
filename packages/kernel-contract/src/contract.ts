@@ -95,6 +95,7 @@ export type ContractRouter = {
   bookEntities: typeof financeContractParts.bookEntities;
   periodLock: typeof financeContractParts.periodLock;
   booksRegime: typeof financeContractParts.booksRegime;
+  tt58: typeof financeContractParts.tt58;
   fixedAssets: typeof financeContractParts.fixedAssets;
   yearArchive: typeof financeContractParts.yearArchive;
   periodArchive: typeof financeContractParts.periodArchive;
@@ -193,6 +194,7 @@ export const contract: ContractRouter = {
   bookEntities: financeContractParts.bookEntities,
   periodLock: financeContractParts.periodLock,
   booksRegime: financeContractParts.booksRegime,
+  tt58: financeContractParts.tt58,
   fixedAssets: financeContractParts.fixedAssets,
   yearArchive: financeContractParts.yearArchive,
   periodArchive: financeContractParts.periodArchive,

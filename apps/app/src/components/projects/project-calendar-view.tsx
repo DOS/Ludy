@@ -73,6 +73,7 @@ export interface ProjectCalendarViewProps {
 }
 
 const MAX_MONTH_VISIBLE_ITEMS = 4;
+const CALENDAR_DRAG_MIME = 'application/x-ludy-calendar-task';
 
 const WEEKDAY_KEYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] as const;
 
@@ -484,11 +485,12 @@ export function ProjectCalendarView({
   ) => {
     if (!canWrite || task.checkedOut) return;
     const currentDueDay = taskDueDay(task.due, timeZone) || null;
-    if (currentDueDay === nextDueDay) {
+    const currentStart = task.startOn && isCalendarDate(task.startOn) ? task.startOn : null;
+    const payload = buildReschedulePayload(task, nextDueDay, timeZone);
+    if (currentDueDay === nextDueDay && payload.startOn === currentStart) {
       onDone?.();
       return;
     }
-    const payload = buildReschedulePayload(task, nextDueDay, timeZone);
     onResetSaveError?.();
     onRescheduleTask(
       {
@@ -516,6 +518,7 @@ export function ProjectCalendarView({
     setDraggingTaskId(task.id);
     if (event.dataTransfer) {
       event.dataTransfer.effectAllowed = 'move';
+      event.dataTransfer.setData(CALENDAR_DRAG_MIME, task.id);
       event.dataTransfer.setData('text/plain', task.id);
     }
   };
@@ -526,7 +529,7 @@ export function ProjectCalendarView({
   };
 
   const handleDayDragOver = (event: DragEvent<HTMLElement>, date: string) => {
-    if (!canWrite) return;
+    if (!canWrite || !draggingTaskId) return;
     event.preventDefault();
     if (event.dataTransfer) {
       event.dataTransfer.dropEffect = 'move';
@@ -540,7 +543,11 @@ export function ProjectCalendarView({
     event.preventDefault();
     setDragOverDate(null);
     if (!canWrite) return;
-    const droppedId = event.dataTransfer?.getData('text/plain') || draggingTaskId;
+    const transferredId = event.dataTransfer?.getData(CALENDAR_DRAG_MIME) || '';
+    const droppedId =
+      draggingTaskId && (!transferredId || transferredId === draggingTaskId)
+        ? draggingTaskId
+        : transferredId;
     setDraggingTaskId(null);
     if (!droppedId) return;
     const task = tasksById.get(droppedId);

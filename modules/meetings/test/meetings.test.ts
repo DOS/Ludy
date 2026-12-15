@@ -340,6 +340,7 @@ describe('meetings commands and queries construction', () => {
       'meetings.adherence.status',
       'meetings.agenda.list',
       'meetings.agenda.next',
+      'meetings.agenda.prep',
       'meetings.agenda.suggest',
       'meetings.agenda.attendee_hashes',
       'meetings.capture.suggest',
