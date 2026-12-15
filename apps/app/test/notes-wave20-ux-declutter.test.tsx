@@ -647,16 +647,14 @@ describe('Wave 20 Slice 3 (#9020): Notion/Linear Docs Canvas declutter', () => {
     seedWorkspace(openNote);
     const container = await mountNotesPage('vi');
 
-    const keydownHandlers = new Set<(e: unknown) => void>();
-    const origAdd = globalThis.window.addEventListener.bind(globalThis.window);
-    globalThis.window.addEventListener = (
-      type: string,
-      fn: EventListenerOrEventListenerObject,
-      opts?: boolean | AddEventListenerOptions,
-    ) => {
-      if (type === 'keydown' && typeof fn === 'function') keydownHandlers.add(fn);
-      return origAdd(type, fn, opts);
-    };
+    const keydownHandlers = new Set<(e: KeyboardEvent) => void>();
+    const origAdd = globalThis.window.addEventListener;
+    globalThis.window.addEventListener = ((type: string, fn: unknown, opts?: unknown) => {
+      if (type === 'keydown' && typeof fn === 'function') {
+        keydownHandlers.add(fn as (e: KeyboardEvent) => void);
+      }
+      origAdd.call(globalThis.window, type, fn as EventListenerOrEventListenerObject, opts as boolean);
+    }) as typeof globalThis.window.addEventListener;
 
     await act(async () => {
       clickNode(container.querySelector('[data-testid="note-doc-outline-btn"]'));
@@ -666,12 +664,12 @@ describe('Wave 20 Slice 3 (#9020): Notion/Linear Docs Canvas declutter', () => {
 
     // Prevented Escape (e.g. from editor autocomplete) keeps Inspector open; unhandled Escape closes it.
     await act(async () => {
-      for (const fn of keydownHandlers) fn({ key: 'Escape', defaultPrevented: true });
+      for (const fn of keydownHandlers) fn({ key: 'Escape', defaultPrevented: true } as unknown as KeyboardEvent);
     });
     expect(container.querySelector('[data-testid="notes-right-inspector"]')).not.toBeNull();
 
     await act(async () => {
-      for (const fn of keydownHandlers) fn({ key: 'Escape', defaultPrevented: false });
+      for (const fn of keydownHandlers) fn({ key: 'Escape', defaultPrevented: false } as unknown as KeyboardEvent);
     });
     expect(container.querySelector('[data-testid="notes-right-inspector"]')).toBeNull();
   });

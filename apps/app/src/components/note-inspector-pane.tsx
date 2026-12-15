@@ -103,14 +103,14 @@ export function NoteInspectorPaneEmpty({
   const hasOnClose = Boolean(onClose);
 
   useEffect(() => {
-    if (!hasOnClose || hiddenBelowLg || typeof window === 'undefined') return;
+    if (!hasOnClose || typeof window === 'undefined') return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.key !== 'Escape') return;
       onCloseRef.current?.();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [hasOnClose, hiddenBelowLg]);
+  }, [hasOnClose]);
 
   return (
     <>
@@ -385,7 +385,7 @@ export function NoteInspectorPane({
                         key={tag}
                         variant="outline"
                         size="sm"
-                        className="h-auto rounded-full px-2 py-0.5 text-xs"
+                        className="h-auto rounded-full px-2 py-0.5 text-xs max-md:min-h-11"
                         onClick={() => onClickTag(tag)}
                         aria-label={t('tagShow', { tag })}
                       >
