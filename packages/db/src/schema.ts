@@ -3074,7 +3074,7 @@ export type ProjectGoalMetricType = (typeof PROJECT_GOAL_METRIC_TYPES)[number];
 export const PROJECT_MILESTONE_STATUSES = ['open', 'completed', 'archived'] as const;
 export type ProjectMilestoneStatus = (typeof PROJECT_MILESTONE_STATUSES)[number];
 
-export const PROJECT_SAVED_VIEW_MODES = ['board', 'list', 'timeline', 'analytics'] as const;
+export const PROJECT_SAVED_VIEW_MODES = ['board', 'list', 'table', 'calendar', 'timeline', 'analytics'] as const;
 export type ProjectSavedViewMode = (typeof PROJECT_SAVED_VIEW_MODES)[number];
 
 export const PROJECT_CUSTOM_FIELD_TYPES = [
