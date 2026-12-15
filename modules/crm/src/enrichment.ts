@@ -47,7 +47,7 @@ const ERASED_PARTY_NAME = 'Đã xóa theo yêu cầu';
 const PHONE_PATTERN = /^\+?[0-9 ().-]{3,30}$/;
 const EMAIL_MAX_LENGTH = 254;
 const ADDRESS_MAX_LENGTH = 500;
-const COVERAGE_BATCH_CAP = 100;
+const COVERAGE_KIND_BATCH_CAP = 500;
 
 function isEmpty(value: string | null | undefined): boolean {
   return value === null || value === undefined || value.trim() === '';
@@ -836,8 +836,15 @@ export async function loadEnrichmentCoverage(ctx: QueryContext): Promise<CrmEnri
     enriched_total_won_deals: 0,
   };
 
-  // 2. Compute exact available enrichment candidates from lawful single-tenant sources (bounded batch).
-  const preview = await computePreviewBatch(ctx, { kind: 'all', limit: COVERAGE_BATCH_CAP });
+  // 2. Compute available enrichment candidates separately per kind (bounded per kind so contacts cannot starve companies).
+  const contactPreview =
+    agg.contacts_analyzed > 0
+      ? await computePreviewBatch(ctx, { kind: 'person', limit: COVERAGE_KIND_BATCH_CAP })
+      : { items: [], partiesScanned: 0, taxLookupEnabled, uncachedTaxLookupParties: [] };
+  const companyPreview =
+    agg.companies_analyzed > 0
+      ? await computePreviewBatch(ctx, { kind: 'organization', limit: COVERAGE_KIND_BATCH_CAP })
+      : { items: [], partiesScanned: 0, taxLookupEnabled, uncachedTaxLookupParties: [] };
 
   const contactEnrichableParties = new Set<string>();
   const companyEnrichableParties = new Set<string>();
@@ -868,11 +875,14 @@ export async function loadEnrichmentCoverage(ctx: QueryContext): Promise<CrmEnri
     }
   };
 
-  for (const item of preview.items) {
+  for (const item of contactPreview.items) {
+    trackEnrichable(item.partyKind, item.partyId, item.field);
+  }
+  for (const item of companyPreview.items) {
     trackEnrichable(item.partyKind, item.partyId, item.field);
   }
   // Organizations with a valid enterprise tax code missing address also have available enrichment when MST lookup is enabled.
-  for (const mstParty of preview.uncachedTaxLookupParties) {
+  for (const mstParty of companyPreview.uncachedTaxLookupParties) {
     trackEnrichable('organization', mstParty.partyId, 'address');
   }
 

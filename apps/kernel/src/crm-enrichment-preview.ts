@@ -174,11 +174,13 @@ export async function runCrmEnrichmentPreview({
     );
   }
 
+  let addedFromLiveLookup = 0;
   for (const p of targetParties) {
     const entry = fetchedByCode.get(p.taxCode);
     if (!entry || !entry.found || entry.household) continue;
     const address = cleanAddress(entry.address);
     if (!address) continue;
+    addedFromLiveLookup += 1;
     items.push({
       id: `${p.partyId}:address:vietnam_mst_lookup`,
       partyId: p.partyId,
@@ -199,7 +201,7 @@ export async function runCrmEnrichmentPreview({
     items,
     partiesScanned: prepared.partiesScanned,
     taxLookupEnabled: true,
-    taxLookupApplied: missesForWrite.length > 0,
+    taxLookupApplied: addedFromLiveLookup > 0,
     taxLookupStopReason: stopReason,
   };
 }
