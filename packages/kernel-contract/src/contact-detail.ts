@@ -409,11 +409,31 @@ const BRACKETED_CODE = /[([](\+?84|0\d{1,3})[)\]][ ]?/gu;
 // backslash or bracket (a space before or after it, or the sign doubled, does not matter), the groups from the first one that starts with 0 or 84, or that stands behind a phone context (+84 28/38221234), to the end
 // are joined with dots when they hold 9 to 12 digits and no full date (0901,234,567 and 090)1234567 read as 0901.234.567 and 090.1234567). Anything else keeps its separators, so 1,500,000đ, 12/2026, 15/12 - 20/12,
 // 2026/2027, 1520/2026/BC, 101,102,103 and (1000) 200000 are not touched, and the rule then judges the dotted form.
-const NEW_SEPARATOR_CHARS = ",/_\\u00b7\\u30fb\\u3001\\uff64\\u2022\\u2027\\u2219\\u22c5\\u201a;|'\\u2019*~#\\\\()\\[\\]{}<>\\u2768\\u2769\\u27e8\\u27e9\\u300c\\u300d\\u3010\\u3011\\u300a\\u300b\\u00ab\\u00bb\\u201c\\u201d\"";
-const NEW_SEPARATOR_RUN = ` ?[${NEW_SEPARATOR_CHARS}]+ ?`;
-const DIGIT_CHAIN = new RegExp(`\\d+(?:(?:${NEW_SEPARATOR_RUN}|[ .-])\\d+)*`, 'gu');
-const HAS_NEW_SEPARATOR = new RegExp(`[${NEW_SEPARATOR_CHARS}]`, 'u');
-const NEW_SEPARATOR_RUN_ALL = new RegExp(NEW_SEPARATOR_RUN, 'gu');
+// (#9140) Any character that is no letter, digit, mark, white space, dot or dash can stand between the groups (0912:345:678, 0912!345!678, 0912=345=678, 0912∕345∕678, 0912 ? 345 ? 678), not only a list of them. The sign is
+// put in the class itself (a negated class), so that no character is missed; the exceptions below (dates, thousands, amounts, codes) are decided on the groups, not on the sign. The list the rule used before is kept as the
+// narrow reading: holdsContactDetail judges it too when the text holds a sign the list did not have, so a window the wide chain takes differently can never hide what the narrow one found.
+const SEPARATOR_CHARS_WIDE = '^\\p{L}\\p{N}\\p{M}\\s.\\-';
+const SEPARATOR_CHARS_NARROW = ",/_\\u00b7\\u30fb\\u3001\\uff64\\u2022\\u2027\\u2219\\u22c5\\u201a;|'\\u2019*~#\\\\()\\[\\]{}<>\\u2768\\u2769\\u27e8\\u27e9\\u300c\\u300d\\u3010\\u3011\\u300a\\u300b\\u00ab\\u00bb\\u201c\\u201d\"";
+interface SeparatorKind {
+  readonly chain: RegExp;
+  readonly has: RegExp;
+  readonly runAll: RegExp;
+}
+const separatorKind = (chars: string): SeparatorKind => {
+  const run = ` ?[${chars}]+ ?`;
+  return { chain: new RegExp(`\\d+(?:(?:${run}|[ .-])\\d+)*`, 'gu'), has: new RegExp(`[${chars}]`, 'u'), runAll: new RegExp(run, 'gu') };
+};
+const WIDE_SEPARATORS = separatorKind(SEPARATOR_CHARS_WIDE);
+const NARROW_SEPARATORS = separatorKind(SEPARATOR_CHARS_NARROW);
+// A sign that the wide reading takes and the narrow list did not have.
+const HAS_EXTRA_SEPARATOR = new RegExp(`(?![${SEPARATOR_CHARS_NARROW}])[${SEPARATOR_CHARS_WIDE}]`, 'u');
+// Whether the chains of a text are also read with the narrow list. Read on the text after NFKC (a vulgar fraction becomes digits joined by U+2044) and with the code in brackets that the normaliser turns into +84 ((84)28/3822),
+// because both put a sign into the text that the raw text did not have, and the wide chain then joins across it.
+const BRACKETED_CODE_ANY = new RegExp(BRACKETED_CODE.source, 'u');
+const needsNarrowReading = (text: string): boolean => {
+  const nfkc = text.normalize('NFKC');
+  return HAS_EXTRA_SEPARATOR.test(nfkc) || BRACKETED_CODE_ANY.test(nfkc);
+};
 // The groups of a chain that belong to a date, as 0 (none), 1 (part of a pair) or 2 (part of a whole date). A whole date is day, month and year or year, month and day, each pair joined by one of / . -. A pair is day and month
 // (08/12) or month and year (12/2026), and counts as dates only when it ends the chain or a list separator follows it (, or ;, with at most one space): 09/12/345678 and 03/12 345 678 are phone numbers written like a date. A window
 // of groups that holds nothing but date groups is dates (08/12, 09/12; 12/2026, 01/2027), not a phone number; one group beside them that is no date (09/12/2034/56) keeps it a phone number.
@@ -449,10 +469,46 @@ function dateGroups(groups: RegExpMatchArray[], chain: string): number[] {
 // The digits of a window behind a phone word that read like a phone number: a mobile without its 0, or a number with its country code and a digit glued in front.
 // The phone words whose chain gets the second look: the chat apps and the abbreviation for liên hệ, not the everyday words of the wider list (hệ, line, num, call ...).
 const WORD_CONTEXT_WORDS: ReadonlySet<string> = new Set(['zalo', 'viber', 'whatsapp', 'telegram', 'wechat', 'kakao', 'skype', 'lh', 'zl']);
+// Words that may stand between a strong phone word and the number (Zalo em 912/345/678, Zalo của chị 912/345/678, Zalo số 912/345/678): at most two of them, and nothing else (#9140).
+const FILLER_WORDS: ReadonlySet<string> = new Set([
+  'em', 'anh', 'chi', 'cua', 'so', 'la', 'minh', 'toi', 'to', 'tui', 'moi', 'cu', 'oi', 'ne', 'nha', 'nhe', 'a', 'me', 'ib', 'shop', 'nhan', 'tin', 'co', 'bac', 'chu', 'cho', 'tai', 'khoan', 'moi', 'nay', 'chinh',
+]);
+const foldWord = (word: string): string => confusableLower(word).normalize('NFD').replace(/\p{M}/gu, '').replace(/\u0111/gu, 'd');
+// True when a strong phone word stands in front of `start`: right before it, or behind up to three short numbers (Zalo 1.2. 912/..., Zalo #12: ...), up to two filler words (Zalo em ..., Zalo của chị ...) and with a digit run glued
+// to the word (Zalo5-09/...); a mark or a look-alike letter inside the word does not hide it (Zálo, Za̲lo, Zаlo). Only the last 48 characters are read.
+function strongWordBefore(text: string, start: number): boolean {
+  const floor = Math.max(0, start - 48);
+  const slice = text.slice(floor, start);
+  // A token with no letter or digit (a lone combining mark) is a break, as it is for the plain reading of a word.
+  const tokens = slice.split(/[^\p{L}\p{M}\p{N}]+/u).filter((token) => /[\p{L}\p{N}]/u.test(token));
+  if (floor > 0 && tokens.length > 0 && /[\p{L}\p{M}\p{N}]/u.test(text[floor - 1] as string) && /^[\p{L}\p{M}\p{N}]/u.test(slice)) tokens.shift();
+  let numbers = 0;
+  let fillers = 0;
+  for (let i = tokens.length - 1; i >= 0; i -= 1) {
+    const token = tokens[i] as string;
+    if (/^\d{1,4}$/u.test(token)) {
+      numbers += 1;
+      if (numbers > 3) return false;
+      continue;
+    }
+    const folded = foldWord(token);
+    // The word as it is (marks taken off, look-alikes read) and the part of it behind its last mark (a mark taken as a break: x̲zalo), so that no reading that holds a word is lost.
+    const behindMark = foldWord(token.split(/\p{M}+/u).pop() as string);
+    if (WORD_CONTEXT_WORDS.has(folded) || WORD_CONTEXT_WORDS.has(behindMark)) return true;
+    const glued = /^(\p{L}[\p{L}\p{M}]*?)\d{1,4}$/u.exec(token);
+    if (glued !== null && WORD_CONTEXT_WORDS.has(foldWord(glued[1] as string))) return true;
+    if (FILLER_WORDS.has(folded) && fillers < 2) {
+      fillers += 1;
+      continue;
+    }
+    return false;
+  }
+  return false;
+}
 const WORD_PHONE_DIGITS = /^(?:3[2-9]\d{7}|5[689]\d{7}|7[06-9]\d{7}|8[1-9]\d{7}|9\d{8}|\d?84\d{9,10})$/;
-function joinOneChain(chain: string, text: string, offset: number, word = false): string {
+function joinOneChain(chain: string, text: string, offset: number, word: boolean, sep: SeparatorKind): string {
   {
-    if (!HAS_NEW_SEPARATOR.test(chain)) return chain;
+    if (!sep.has.test(chain)) return chain;
     const groups = [...chain.matchAll(/\d+/gu)];
     const digitsBefore: number[] = [0];
     for (const g of groups) digitsBefore.push((digitsBefore[digitsBefore.length - 1] as number) + g[0].length);
@@ -461,7 +517,7 @@ function joinOneChain(chain: string, text: string, offset: number, word = false)
     // (#9117) The second pass (word): a strong phone word (Zalo, Viber, LH ...) in front of the chain, with no context of the stronger kind. Only the window at the first group is tried, and only when the first pass found nothing, so
     // it can add holds and never take one away. It is a phone number only when its digits read like one (a mobile without its 0, a digit glued in front of the country code) or it starts with a 0 with 5 groups, and it is no
     // amount (a dot or a dash inside, a date group, a thousands tail) : Zalo 912/345/678, Zalo 584/912/345/678, Zalo 5-09/12/34/56/78. A list of amounts or codes after such a word stays clean.
-    const wordContext = word && context === 0 && phoneWordBefore(text, offset, (w) => WORD_CONTEXT_WORDS.has(w));
+    const wordContext = word && context === 0 && (strongWordBefore(text, offset) || phoneWordBefore(text, offset, (w) => WORD_CONTEXT_WORDS.has(w)));
     if (word && !wordContext) return chain;
     // The text between a group and the one before it, and (computed once, from the end backwards, so a long chain is walked once) whether every group from i onward has three digits and is joined to the one before it by the
     // same text as group i is.
@@ -526,8 +582,8 @@ function joinOneChain(chain: string, text: string, offset: number, word = false)
         const phoneShaped = zero || country || group[0] === '1900' || group[0] === '1800' || (count === 2 && group[0].length === 4 && (groups[e] as RegExpMatchArray)[0].length === 4);
         if (behind && context === 1 && !phoneShaped && CURRENCY_WORD_AFTER.test(text.slice(offset + endOfLast, offset + endOfLast + 10))) continue;
         const window = chain.slice(from, endOfLast);
-        if (!HAS_NEW_SEPARATOR.test(window)) continue;
-        return chain.slice(0, from) + window.replace(NEW_SEPARATOR_RUN_ALL, '.') + chain.slice(endOfLast);
+        if (!sep.has.test(window)) continue;
+        return chain.slice(0, from) + window.replace(sep.runAll, '.') + chain.slice(endOfLast);
       }
     }
     return chain;
@@ -537,31 +593,32 @@ function joinOneChain(chain: string, text: string, offset: number, word = false)
 const STARTS_LIKE_PHONE = /^(?:0(?:[3-9]|1[2-9]|2[1-9]|20[3-9])|84)/;
 // (#9099, PO review) Digits glued in front of a chain's first group hide it from joinOneChain, whose windows start at a group that starts with 0 or 84: 70912/345/678, Zalo: 1-0912/345/678, Zalo em 5-0912,345,678. A chain is therefore also
 // looked at from behind one or two glued digits (when what is left has 4 to 5 digits in its first group and starts like a phone number) and from behind a one or two digit group joined by a dot or a dash. Pre-existing in ASCII; a digit of another script becomes one of these.
-function joinPhoneChains(text: string): string {
-  return text.replace(DIGIT_CHAIN, (chain: string, offset: number) => {
-    const joined = joinChainFrom(chain, text, offset, false);
-    return joined !== chain ? joined : joinChainFrom(chain, text, offset, true);
+function joinPhoneChains(text: string, sep: SeparatorKind): string {
+  return text.replace(sep.chain, (chain: string, offset: number) => {
+    const joined = joinChainFrom(chain, text, offset, false, sep);
+    return joined !== chain ? joined : joinChainFrom(chain, text, offset, true, sep);
   });
 }
 // One look at a chain: as it stands, behind one or two glued digits, behind one or two short groups. The word pass (a strong phone word in front, #9117) runs only when the first one found nothing.
-function joinChainFrom(chain: string, text: string, offset: number, word: boolean): string {
-  const joined = joinOneChain(chain, text, offset, word);
+function joinChainFrom(chain: string, text: string, offset: number, word: boolean, sep: SeparatorKind): string {
+  const joined = joinOneChain(chain, text, offset, word, sep);
   if (joined !== chain) return joined;
   const first = /^\d+/.exec(chain)?.[0] ?? '';
   for (let skip = 1; skip <= 2; skip += 1) {
     if (first.length >= skip + 4 && first.length <= skip + 5 && STARTS_LIKE_PHONE.test(first.slice(skip))) {
       const rest = chain.slice(skip);
-      const result = joinOneChain(rest, text, offset + skip, word);
+      const result = joinOneChain(rest, text, offset + skip, word, sep);
       if (result !== rest) return chain.slice(0, skip) + result;
     }
   }
   // One short group in front, then two: 1-09-12/345/678 is looked at from 09 first (as before), and from 12 when that finds nothing. A lead that ends in a dot in front of a group of exactly three digits is the thousands part of
   // an amount (50.000/100.000, 1.000/2.000/3.000), not a glued digit.
-  for (const pattern of [/^\d{1,2}[.-]/, /^(?:\d{1,2}[.-]){2}/]) {
+  for (const [pattern, thousands] of [[/^\d{1,2}[.-]/, true], [/^(?:\d{1,2}[.-]){2}/, false]] as const) {
     const lead = pattern.exec(chain);
-    if (lead === null || !STARTS_LIKE_PHONE.test(chain.slice(lead[0].length)) || (lead[0].endsWith('.') && /^\d{3}(?!\d)/.test(chain.slice(lead[0].length)))) continue;
+    // The thousands guard is for a lead of one group (50.000/...); in 1.2.912/... the last group of the lead has one or two digits, so it is no thousands part.
+    if (lead === null || !(STARTS_LIKE_PHONE.test(chain.slice(lead[0].length)) || (word && /^[35789]\d/.test(chain.slice(lead[0].length)))) || (thousands && lead[0].endsWith('.') && /^\d{3}(?!\d)/.test(chain.slice(lead[0].length)))) continue;
     const rest = chain.slice(lead[0].length);
-    const result = joinOneChain(rest, text, offset + lead[0].length, word);
+    const result = joinOneChain(rest, text, offset + lead[0].length, word, sep);
     if (result !== rest) return lead[0] + result;
   }
   return chain;
@@ -574,7 +631,7 @@ const MARK_AFTER_DIGIT = /(?<=\d)\p{M}+/gu;
 // foreign: how a digit of another script (Arabic-Indic, Devanagari, Thai ...) is read: 'fold' as its ASCII digit (#9099), so a phone number written with them is found like any other; 'keep' as the character it is (what the rule judged
 // before, where it breaks a run of digits); 'space' as a space; 'ascii' as 'fold' but with the numerals of #9108 (⑴ ❶ 一 ...) left as written, the view the rule judged before they were read. marks: 'all' takes off every mark no letter stands in front of, 'digit' only a mark right after a digit (the rule before #9117). holdsContactDetail judges every
 // combination and holds when any does, so reading these digits or marks can never hide what was held before (PO review of #9107, #9119).
-export function normaliseContactText(text: string, foreign: 'fold' | 'keep' | 'space' | 'ascii' = 'fold', marks: 'all' | 'digit' = 'all'): string {
+export function normaliseContactText(text: string, foreign: 'fold' | 'keep' | 'space' | 'ascii' = 'fold', marks: 'all' | 'digit' = 'all', narrow = false): string {
   const nfkc = (foreign === 'fold' ? foldNumerals(text) : text).normalize('NFKC');
   return joinPhoneChains(
     (foreign === 'fold' || foreign === 'ascii' ? asciiDigits(nfkc) : foreign === 'space' ? nonAsciiDigitsToSpace(nfkc) : nfkc)
@@ -584,6 +641,7 @@ export function normaliseContactText(text: string, foreign: 'fold' | 'keep' | 's
       .replace(/[\u2010-\u2015\u2212\u02d7\u301c\u2e3a\u2e3b]/gu, '-')
       .replace(/[\u3002\uff61\u2024\ufe52]/gu, '.')
       .replace(BRACKETED_CODE, (_whole: string, code: string) => `${code === '84' ? '+84' : code} `),
+    narrow ? NARROW_SEPARATORS : WIDE_SEPARATORS,
   );
 }
 // A bare domain (#8958): letters, digits or hyphens, a dot, and then two or more lower-case letters, optionally followed by a path, a query or a port: evil.pro, acme.vn/bao-gia, mail.corp.example. No list of domain endings,
@@ -652,23 +710,37 @@ export function holdsContactDetail(text: string): boolean {
   if (normal !== text && scan(normal)) return true;
   // The views with a digit of another script left as it is and read as a space, and with a mark taken off only after a digit as before #9117: whatever the rule held before it read these digits and marks is still held (they only add, #9099).
   const seen = new Set<string>([text, normal]);
-  // The 'ascii' views differ from the 'fold' one only in a text that holds a numeral of #9108.
-  for (const [foreign, marks] of viewsOf(text)) {
-    const view = normaliseContactText(text, foreign, marks);
-    if (seen.has(view)) continue;
-    seen.add(view);
-    if (scan(view)) return true;
+  // (#9140) With a sign between the groups that the list of separators did not have, the chains are also read with that list, as before.
+  const narrows = needsNarrowReading(text) ? [false, true] : [false];
+  const views = viewsOf(text);
+  for (const narrow of narrows) {
+    if (narrow) {
+      const view = normaliseContactText(text, 'fold', 'all', true);
+      if (!seen.has(view)) {
+        seen.add(view);
+        if (scan(view)) return true;
+      }
+    }
+    for (const [foreign, marks] of views) {
+      const view = normaliseContactText(text, foreign, marks, narrow);
+      if (seen.has(view)) continue;
+      seen.add(view);
+      if (scan(view)) return true;
+    }
   }
   // The text an MCP client is sent is plainLine of it (private-use, unassigned and surrogate code points, the Hangul fillers, the braille blank and the like dropped, control characters a space), which joins digit groups the
   // views above may leave apart: it is judged as well, in its own form and in every view.
   const plain = plainLine(text, text.length);
   if (plain === text) return false;
   if (!seen.has(plain) && scan(plain)) return true;
-  for (const [foreign, marks] of [['fold', 'all'] as const, ...viewsOf(plain)]) {
-    const view = normaliseContactText(plain, foreign, marks);
-    if (seen.has(view)) continue;
-    seen.add(view);
-    if (scan(view)) return true;
+  const plainViews = [['fold', 'all'] as const, ...viewsOf(plain)];
+  for (const narrow of needsNarrowReading(plain) ? [false, true] : [false]) {
+    for (const [foreign, marks] of plainViews) {
+      const view = normaliseContactText(plain, foreign, marks, narrow);
+      if (seen.has(view)) continue;
+      seen.add(view);
+      if (scan(view)) return true;
+    }
   }
   return false;
 }
