@@ -89,7 +89,7 @@ export function inventsLink(text: string, citedText: string): boolean {
   const held = new Set(citedText.split(/\s+/u).map((w) => w.toLowerCase()));
   if (text.includes('](') && !citedText.includes('](')) return true;
   for (const raw of text.split(/\s+/u)) {
-    const word = raw.toLowerCase().replace(/^[("'\[]+|[.,;:!?)"'\]]+$/gu, '');
+    const word = raw.toLowerCase().replace(/^[("'[]+|[.,;:!?)"'\]]+$/gu, '');
     if (word === '' || held.has(word) || held.has(raw.toLowerCase())) continue;
     if (SLASH_DATE.test(word)) continue;
     if (word.includes('/') || DOMAIN_LIKE.test(word)) return true;
