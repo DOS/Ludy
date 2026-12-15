@@ -11,6 +11,8 @@ import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/
 import {
   TT58_BOOK_NOT_APPLICABLE_REASON,
   TT58_NOT_ACTIVE_REASON,
+  XLSX_CONTENT_TYPE,
+  type Tt58BookExportXlsxOutput,
   type Tt58BooksView,
   type YearEnd,
 } from '@ludy/kernel-contract';
@@ -229,15 +231,20 @@ suite('Circular 58/2026 simplified books & year-end/tax-brief awareness (#8907)'
     );
     expect(s2b.selectedBook?.totals.netTotal).toBe('10000000');
 
-    const data = await qry<any>(
+    const xlsx = await qry<Tt58BookExportXlsxOutput>(
       o,
       'finance.tt58.export_book_xlsx',
       { year: 2027, book: 'S1-DNSN', legalEntityId: o.company },
       o.viewer,
     );
-    expect(data.view.period.period).toBe('2027');
-    expect(data.view.selectedBook?.code).toBe('S1-DNSN');
-    expect(data.view.selectedBook?.totals.rowCount).toBe(1);
+    expect(xlsx.filename).toBe('so-s1-dnsn-tt58-draft-2027.xlsx');
+    expect(xlsx.mimeType).toBe(XLSX_CONTENT_TYPE);
+    expect(xlsx.book).toBe('S1-DNSN');
+    expect(xlsx.rowCount).toBe(1);
+    expect(xlsx.draftPreview).toBe(true);
+    const bytes = Buffer.from(xlsx.xlsxBase64, 'base64');
+    expect(bytes.length).toBeGreaterThan(1000);
+    expect(bytes.subarray(0, 4).equals(Buffer.from([0x50, 0x4b, 0x03, 0x04]))).toBe(true);
 
     // Register financial_statements obligation on o's tax_profile
     await admin((c) =>
