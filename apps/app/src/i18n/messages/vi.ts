@@ -32014,6 +32014,7 @@ export const vi = {
       MEETING_TITLE_TOO_LONG: 'Tên cuộc họp dài tối đa 200 ký tự.',
       MEETING_PLACE_TOO_LONG: 'Nơi họp dài tối đa 200 ký tự.',
       DIGEST_OFF: 'Hệ thống này chưa bật việc nhờ Vy tóm tắt tuần.',
+      OPEN_FOCUS_OFF: 'Hệ thống này chưa bật tính năng gợi ý việc nên làm trước.',
       DIGEST_BUSY: 'Vy đang bận viết các bản tóm tắt. Hãy thử lại sau vài phút.',
       MINUTES_NOT_PUBLISHED: 'Người ghi chưa xuất bản biên bản, nên chưa có tệp để tải về, chưa có liên kết để chia sẻ và chưa có bản gốc để đặt bản dịch bên cạnh.',
       HR_MINUTES_ALREADY_ATTACHED: 'Cuộc họp này đã có bản sao biên bản trên hồ sơ nhân sự đã chọn. Hãy xác nhận ghi đè để thay thế bằng bản công bố hiện tại.',

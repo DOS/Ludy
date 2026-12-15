@@ -1113,6 +1113,8 @@ export const KERNEL_ERROR_CODES = [
   // The weekly digest across meetings (#3949).
   'DIGEST_OFF',
   'DIGEST_BUSY',
+  // Vy picking which open action items to do first (#8899).
+  'OPEN_FOCUS_OFF',
   // The published minutes as a Word file (#4774).
   'MINUTES_NOT_PUBLISHED',
   // Attaching published interview or 1:1 meeting minutes to HR records (#5914).
