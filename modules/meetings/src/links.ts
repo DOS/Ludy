@@ -154,7 +154,7 @@ async function projectIsGone(ctx: CommandContext, projectId: string): Promise<bo
 // Whether the caller may open a project, for a read that must say nothing about a project they cannot open (a private project of others, one that is gone, a deployment without Projects): it is the same
 // answer as for a project with no meetings, so a read never confirms that a project exists or which meetings are linked to it. It asks for the one title (projects.project.titles, the same row
 // security and the same template rule as projects.project.get) and not for the whole project (its owner's profile, its goals), which this read never uses (#7517).
-async function projectIsOpen(ctx: QueryContext, projectId: string): Promise<boolean> {
+export async function projectIsOpen(ctx: QueryContext, projectId: string): Promise<boolean> {
   const answer = await ctx.query<Array<{ id: string; name: string }>>('projects.project.titles', { projectIds: [projectId] });
   return answer.status === 'ok' && answer.value.some((p) => p.id === projectId);
 }

@@ -459,10 +459,11 @@ const schema = z.object({
   EMAIL_UNSUBSCRIBE_KEY: optional,
   EMAIL_UNSUBSCRIBE_KEY_FILE: optional.pipe(z.string().startsWith('/', 'EMAIL_UNSUBSCRIBE_KEY_FILE is an absolute path').optional()),
   EMAIL_UNSUBSCRIBE_KEY_PREVIOUS: optional,
-  // The MCP endpoint and its embedded OAuth 2.1 authorization server (ADR-0051 decision 2, ADR-0032, #2975). Off by default. On: OAUTH_JWKS is the
+  // The MCP endpoint and its embedded OAuth 2.1 authorization server (ADR-0051 decision 2, ADR-0032, #2975, #9026). Off by default. On: OAUTH_JWKS is the
   // private key set (a JSON Web Key Set with at least one ES256 key that has a `kid`) the access tokens are signed with, OAUTH_COOKIE_KEYS signs the
-  // authorization server's short-lived cookies (one or more secrets of 32 characters or more, comma separated, the first signs), and APP_URL, when set,
-  // is PUBLIC_URL's own origin (the consent page and the interaction cookie share the API's origin in this step). Nothing is generated at boot.
+  // authorization server's short-lived cookies (one or more secrets of 32 characters or more, comma separated, the first signs), and when APP_URL is
+  // another origin than PUBLIC_URL (for example https://app.ludy.vn with https://api.ludy.vn), both origins must be https while the OAuth issuer,
+  // metadata, consent page and interaction cookies stay strictly first-party on PUBLIC_URL. Nothing is generated at boot.
   OAUTH_SERVER: z.enum(['on', 'off']).default('off'),
   OAUTH_JWKS: optional,
   OAUTH_COOKIE_KEYS: optional,
@@ -1798,8 +1799,22 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     if (!usable) throw new Error('OAUTH_JWKS must be a JSON Web Key Set of ES256 private keys (kty EC, crv P-256, with kid and d)');
     const cookieKeys = (config.OAUTH_COOKIE_KEYS ?? '').split(',').map((k) => k.trim()).filter((k) => k.length > 0);
     if (cookieKeys.length === 0 || cookieKeys.some((k) => k.length < 32)) throw new Error('OAUTH_SERVER=on needs OAUTH_COOKIE_KEYS: one or more secrets of at least 32 characters, comma separated');
-    if (config.APP_URL !== undefined && new URL(config.APP_URL).origin !== new URL(config.PUBLIC_URL).origin) {
-      throw new Error('OAUTH_SERVER=on needs APP_URL to be PUBLIC_URL\'s own origin: the consent page and the interaction cookie share the API origin in this step');
+    if (!URL.canParse(config.PUBLIC_URL)) throw new Error('OAUTH_SERVER=on needs a valid http(s) PUBLIC_URL');
+    const oauthPublicUrl = new URL(config.PUBLIC_URL);
+    if (oauthPublicUrl.protocol !== 'https:' && oauthPublicUrl.protocol !== 'http:') {
+      throw new Error('OAUTH_SERVER=on needs a valid http(s) PUBLIC_URL');
+    }
+    if (oauthPublicUrl.username !== '' || oauthPublicUrl.password !== '') {
+      throw new Error('OAUTH_SERVER=on does not allow user information in PUBLIC_URL');
+    }
+    if (!isLocalUrl(config.PUBLIC_URL) && oauthPublicUrl.protocol !== 'https:') {
+      throw new Error('OAUTH_SERVER=on needs an https PUBLIC_URL on a public deployment');
+    }
+    if (config.APP_URL !== undefined) {
+      const oauthAppUrl = new URL(config.APP_URL);
+      if (oauthAppUrl.origin !== oauthPublicUrl.origin && (oauthPublicUrl.protocol !== 'https:' || oauthAppUrl.protocol !== 'https:')) {
+        throw new Error("OAUTH_SERVER=on with APP_URL on another origin than PUBLIC_URL requires both PUBLIC_URL and APP_URL to use https (otherwise APP_URL must be PUBLIC_URL's own origin)");
+      }
     }
   }
   if (config.MCP_ALLOWED_ORIGINS !== undefined) {

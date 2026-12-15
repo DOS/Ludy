@@ -1140,6 +1140,9 @@ export const KERNEL_ERROR_CODES = [
   // Vy rolling up what customers said across customer meetings (#9050).
   'CUSTOMER_VOICE_OFF',
   'CUSTOMER_VOICE_BUSY',
+  // Vy writing the status of a project from its meetings (#9051).
+  'PROJECT_STATUS_OFF',
+  'PROJECT_STATUS_BUSY',
   // The published minutes as a Word file (#4774).
   'MINUTES_NOT_PUBLISHED',
   // Attaching published interview or 1:1 meeting minutes to HR records (#5914).
@@ -3136,6 +3139,7 @@ const LIBRARY_CODES: ReadonlySet<KernelErrorCode> = new Set([
   'PROCEDURE_BUSY',
   'PROCEDURE_RESULT_GONE',
   'PROCEDURE_RESULT_INVALID',
+  'PROJECT_STATUS_BUSY',
   'PROCEDURE_STALE',
   'PROCEDURE_STEP_REFUSED',
   'PROJECT_LINK_UNAVAILABLE',

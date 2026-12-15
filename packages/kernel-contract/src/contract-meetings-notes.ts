@@ -365,6 +365,7 @@ import { zDecisionConflictAnswer } from './meeting-decision-conflict.ts';
 import { zOpenPointsAnswer } from './meeting-open-points.ts';
 import { zOpenFocusAnswer, zOpenFocusAsk } from './meeting-open-focus.ts';
 import { zCustomerVoiceAnswer, zCustomerVoiceStatus } from './meeting-customer-voice.ts';
+import { zProjectStatusAnswer, zProjectStatusInput, zProjectStatusStatus } from './meeting-project-status.ts';
 import { zProcedureAnswer, zProcedureSave, zProcedureSaved } from './meeting-procedure.ts';
 import {
   zDigestAnswer,
@@ -930,6 +931,14 @@ export const meetingsContract = {
     // The card's button: whether Vy may be asked now and what one roll-up is expected to cost.
     status: oc.input(zBriefEmpty).output(zCustomerVoiceStatus),
     gather: oc.input(zBriefEmpty).output(zCustomerVoiceAnswer),
+  },
+  // "Tiến độ dự án qua các cuộc họp" (#9051): `write` is the click (the button shows with AI off too) that has the caller's own Vy write the status of one project from the published minutes of its meetings of the last
+  // 30 days: at most four points of what was decided and four of what may be at risk, each citing the minutes; what is still open is code's, and with AI off, the budget spent or no point holding up the answer is the
+  // code-only timeline of decisions. Nothing is stored or sent.
+  projectStatus: {
+    // The card's button: whether Vy may be asked now and what one status is expected to cost.
+    status: oc.input(zBriefEmpty).output(zProjectStatusStatus),
+    write: oc.input(zProjectStatusInput).output(zProjectStatusAnswer),
   },
   // The week's meeting load (#4770), for an owner or an admin: per member the meetings and minutes of a week, and the recurring series that may be worth trimming, read by code from the meetings the caller reads (no
   // extra right to read, no text, no model call, nothing stored).

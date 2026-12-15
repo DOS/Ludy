@@ -159,6 +159,7 @@ export * from './pay-promise-model.ts';
 export * from './open-points-model.ts';
 export * from './open-focus-model.ts';
 export * from './customer-voice-model.ts';
+export * from './project-status-model.ts';
 export * from './procedure-model.ts';
 export * from './catch-up-model.ts';
 export * from './chat-recap-model.ts';
