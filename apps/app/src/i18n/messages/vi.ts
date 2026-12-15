@@ -23458,6 +23458,7 @@ export const vi = {
       hr_payroll_bhxh_reconcile_explain: 'Ly giải trình đối chiếu BHXH/BHYT/BHTN/KPCĐ theo quỹ (3383/3384/3385-3386/3382), C12, D02-LT và TK1-TS từ số liệu tổng hợp (không gửi PII)',
       hr_offboarding_blocker_explain: '{finance} tóm tắt mục chặn quyết toán nghỉ việc, 03/TNCN và D02-LT từ số liệu tổng hợp (không gửi PII)',
       hr_contract_conversion_audit: '{finance} kiểm tra tuân thủ Điều 20/25 chuyển đổi hợp đồng và thử việc từ số liệu tổng hợp (không gửi PII)',
+      hr_self_payslip_variance_explain: '{finance} giải thích biến động phiếu lương theo tháng từ phần trăm và mã nguyên nhân (không gửi PII hay số tiền VND)',
       today_brief: 'Bản tin hằng ngày của Vy trên Tổng quan',
       today_weekly: 'Mục "Tuần này" của Vy trên Tổng quan',
       kernel_coworker_chat: 'Trò chuyện với cộng sự AI qua cổng agent bên ngoài',
@@ -35438,6 +35439,11 @@ export const vi = {
         holidays: {
           list: 'Xem lịch nghỉ lễ nhà nước và ngày tùy chỉnh cho pháp nhân của bạn',
         },
+        hub: {
+          ai_audit: 'Ghi nhận lượt giải thích biến động phiếu lương cá nhân bằng cộng sự AI (chỉ lưu siêu dữ liệu, không lưu PII hay số tiền VND)',
+          ai_status: 'Kiểm tra trạng thái AI và ngân sách cho trung tâm tự phục vụ nhân sự',
+          read: 'Xem trung tâm tự phục vụ gồm biến động phiếu lương theo tháng, tổng hợp 03/TNCN năm và mức độ sẵn sàng hồ sơ',
+        },
         leave: {
           balance: 'Xem số dư phép năm và dòng nghỉ phép của chính bạn',
           request_cancel: 'Hủy đơn xin nghỉ phép đang chờ duyệt của chính bạn',
@@ -36659,6 +36665,7 @@ export const vi = {
         link: 'Gắn một cuộc họp đã ghi vào sự kiện lịch của bạn',
         list: 'Xem các cuộc họp hôm nay trong lịch của bạn',
         next: 'Xem các cuộc họp sắp diễn ra trong lịch của bạn (thẻ "Sắp họp" của tiện ích)',
+        prep: 'Xem tóm tắt chuẩn bị trước cuộc họp sắp diễn ra (quyết định và việc còn dở buổi trước)',
         replace: 'Cập nhật các cuộc họp đã lưu từ lịch của một thành viên (hệ thống)',
         set_read_events: 'Bật hoặc tắt việc đọc tên và giờ cuộc họp trong lịch của bạn',
         suggest: 'Xem sự kiện lịch trùng giờ với một cuộc họp bạn đã ghi',
