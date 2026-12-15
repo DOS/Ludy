@@ -261,8 +261,9 @@ function stripPhoneRuns(text: string): string {
       }
     }
     if (lastDigitPos < 0) {
-      parts.push(ch);
-      i += 1;
+      // No digit in [i, j): the scan from any later start inside it stops at the same j and finds none either, so the whole run is kept as it is and the loop goes on at j (strictly linear, #8962).
+      parts.push(text.slice(i, j));
+      i = j;
       continue;
     }
     let end = lastDigitPos + 1;
