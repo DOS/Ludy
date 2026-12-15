@@ -7,6 +7,7 @@
 import { dayWordsGrounded } from '../day-words.ts';
 import { hasObfuscatedContactOrLink, numberWordsIn } from '../injection-guards.ts';
 import { quotedPhrases, squashSpaces } from './meeting-ask.ts';
+import { inventsLink } from './link-guard.ts';
 import { contactsIn } from './meeting-translation.ts';
 
 // Unambiguous grouped currency numbers (e.g., 15.000.000 đ, 15.000.000.000 đ, 150.000.000 ₫) are excluded from phone checks,
@@ -15,8 +16,11 @@ const CURRENCY_GROUPED_AMOUNT_RE =
   /(?:^|(?<=[\s(]))(?!84\.)[1-9]\d{0,2}(?:\.\d{3}){2,}(?=[ \t]{0,4}(?:đồng|vnđ|vnd|usd|eur|đ|₫)(?![\p{L}\p{N}]))/giu;
 const PHONE_PREFIX_RE = /(?:^|[^\p{L}\p{N}])(?:\+?84|\(\+?84\)|0\d{0,3}|\(0\d{0,3}\))[ \t.-]{1,6}$/u;
 
-/** Whether a sentence carries a link, an address or a phone number (a grouped amount written with its currency is a figure, not a phone number). */
-export function hasShownContact(text: string): boolean {
+/**
+ * Whether a sentence carries a link, an address or a phone number (a grouped amount written with its currency is a figure, not a phone number). A bare-domain link ("goo.gl/abc", "abc.app"), a word with a slash
+ * and a markdown link are a link too (#8910), unless the cited text, when one is given, holds the very same word.
+ */
+export function hasShownContact(text: string, citedText = ''): boolean {
   const lower = text.toLowerCase();
   if (lower.includes('http://') || lower.includes('https://') || lower.includes('www.')) return true;
   const masked = text.replace(CURRENCY_GROUPED_AMOUNT_RE, (match, offset: number, full: string) => {
@@ -24,6 +28,7 @@ export function hasShownContact(text: string): boolean {
     return PHONE_PREFIX_RE.test(prev) ? match : ' ';
   });
   if (hasObfuscatedContactOrLink(masked)) return true;
+  if (inventsLink(text, citedText)) return true;
   return contactsIn(masked).size > 0;
 }
 

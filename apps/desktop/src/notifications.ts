@@ -110,6 +110,17 @@ export function resolveNotificationUrl(ludyUrl: string, path: string): string | 
   }
 }
 
+/**
+ * Builds the 1-click Ludy Web deep link for a prior meeting in the Pre-Meeting Prep Card (#8914).
+ * Refuses any non-UUID meeting id, invalid org slug, or non-matching origin.
+ */
+export function buildPrepMeetingUrl(ludyUrl: string, orgSlug: string, previousMeetingId: string): string | null {
+  const meetingId = validUuid(previousMeetingId);
+  const slug = validSlug(orgSlug);
+  if (!meetingId || !slug) return null;
+  return resolveNotificationUrl(ludyUrl, `/${encodeURIComponent(slug)}/meetings/${encodeURIComponent(meetingId)}`);
+}
+
 export interface NotificationTargetSession {
   ludyUrl: string;
   apiUrl?: string | undefined;

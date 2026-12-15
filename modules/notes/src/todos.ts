@@ -10,6 +10,7 @@ import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import {
+  OPEN_ACTIONS_PAGE_MAX,
   PROJECT_TASK_MAP_LIMIT,
   REBALANCE_AT,
   TODO_LISTS_MAX,
@@ -30,7 +31,9 @@ import {
   todoDueInstant,
   todoLocalTime,
   todoStanding,
+  zId,
   zMyWorkInput,
+  zNoteMeetingHandoffActionItemTodo,
   zNoteMeetingHandoffState,
   zNoteMeetingHandoffStateInput,
   zTodoComplete,
@@ -55,6 +58,7 @@ import {
   type MeetingDetail,
   type MyWork,
   type MyWorkTask,
+  type NoteMeetingHandoffActionItemTodo,
   type NoteMeetingHandoffState,
   type ProjectTaskProjectEntry,
   type TaskChecklistStep,
@@ -2091,6 +2095,54 @@ export const meetingHandoffState = defineQuery({
   },
 });
 
+// Batch-loads the caller's own personal to-do/timebox metadata for a page of action item IDs (#8912).
+// Non-sensitive: returns UUIDs, revision, status, and schedule slots only (no titles/details), scoped strictly
+// to the caller's own to-dos under RLS (ADR-0037). Called internally via ctx.query from meetings.action_item.open_list.
+export const meetingHandoffActionItemTodos = defineQuery({
+  name: 'notes.meeting_handoff.action_item_todos',
+  input: z.strictObject({ actionItemIds: z.array(zId).max(OPEN_ACTIONS_PAGE_MAX) }),
+  access: READERS,
+  handler: async (ctx, input): Promise<NoteMeetingHandoffActionItemTodo[]> => {
+    const userId = userOf(ctx.actor);
+    if (input.actionItemIds.length === 0) return [];
+    const todoRows = await ctx.trx
+      .selectFrom('ludy_notes.todo')
+      .select([
+        'id',
+        'source_action_item_id',
+        'revision',
+        'status',
+        'due_on',
+        'due_at',
+        'duration_minutes',
+        'time_zone',
+        'calendar_event_id',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('owner_user_id', '=', userId)
+      .where('source_action_item_id', 'is not', null)
+      .where(sql<boolean>`source_action_item_id = ANY(${sql.val(input.actionItemIds)}::uuid[])`)
+      .where('deleted_at', 'is', null)
+      .execute();
+    return todoRows
+      .filter((r): r is typeof r & { source_action_item_id: string } => r.source_action_item_id !== null)
+      .map((r) => {
+        const dueAt = r.due_at === null ? null : new Date(r.due_at);
+        return zNoteMeetingHandoffActionItemTodo.parse({
+          actionItemId: r.source_action_item_id,
+          todoId: r.id,
+          revision: r.revision,
+          status: r.status,
+          dueOn: r.due_on,
+          dueTime: dueAt ? todoLocalTime(dueAt, r.time_zone) : null,
+          durationMinutes: r.duration_minutes ?? null,
+          timeZone: r.time_zone,
+          calendarEventId: r.calendar_event_id ?? null,
+        });
+      });
+  },
+});
+
 async function touchTodo(ctx: CommandContext, todoId: string): Promise<void> {
   await ctx.trx
     .updateTable('ludy_notes.todo')
@@ -2708,7 +2760,7 @@ export const todoCommands = [
   todoLinkRemove,
 ];
 export const todoQueries = [todoList, todoGet, todoCounts];
-export const meetingHandoffQueries = [meetingHandoffState];
+export const meetingHandoffQueries = [meetingHandoffState, meetingHandoffActionItemTodos];
 export const todoListCommands = [todoListCreate, todoListUpdate, todoListDelete];
 export const todoListQueries = [todoListList];
 // My work reads to-dos and the kernel's tasks, so it is the module's, not the to-do list's.

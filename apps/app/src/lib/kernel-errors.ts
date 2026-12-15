@@ -803,6 +803,14 @@ export const KERNEL_ERROR_CODES = [
   'HOUSEHOLD_PROFILE_ORDER',
   'HOUSEHOLD_PROFILE_LOCKED',
   'HOUSEHOLD_INCOME_METHOD_LOCKED',
+  // Circular 58/2026/TT-BTC micro-enterprise profile (#8905, TT58-1; parent #8461).
+  'TT58_HOUSEHOLD_NOT_ELIGIBLE',
+  'TT58_DATE_BEFORE_EFFECTIVE',
+  'TT58_DATE_TOO_FAR',
+  'TT58_NOT_FISCAL_YEAR_START',
+  'TT58_TT99_NOT_ELIGIBLE',
+  'TT58_PROFILE_ORDER',
+  'TT58_PROFILE_LOCKED',
   'MARKETPLACE_VAT_RATE_DATE',
   'MARKETPLACE_VAT_RATE_LOCKED',
   'HOUSEHOLD_BOOK_NOT_REQUIRED',
@@ -1092,6 +1100,12 @@ export const KERNEL_ERROR_CODES = [
   'CATCH_UP_BUSY',
   'CATCH_UP_NOT_PUBLISHED',
   'CATCH_UP_REDACTED',
+  // The chat-group recap of published minutes (#8896).
+  'CHAT_RECAP_OFF',
+  'CHAT_RECAP_BUSY',
+  'CHAT_RECAP_EMPTY',
+  'CHAT_RECAP_NOT_PUBLISHED',
+  'CHAT_RECAP_REDACTED',
   // Draft minutes from typed notes for an unrecorded meeting (#5129).
   'NOTES_MINUTES_OFF',
   'NOTES_MINUTES_BUSY',
@@ -1113,6 +1127,8 @@ export const KERNEL_ERROR_CODES = [
   // The weekly digest across meetings (#3949).
   'DIGEST_OFF',
   'DIGEST_BUSY',
+  // Vy picking which open action items to do first (#8899).
+  'OPEN_FOCUS_OFF',
   // The published minutes as a Word file (#4774).
   'MINUTES_NOT_PUBLISHED',
   // Attaching published interview or 1:1 meeting minutes to HR records (#5914).
@@ -2999,6 +3015,11 @@ const LIBRARY_CODES: ReadonlySet<KernelErrorCode> = new Set([
   'CATCH_UP_OFF',
   'CATCH_UP_REDACTED',
   'CHAPTER_ANCHOR_LOST',
+  'CHAT_RECAP_BUSY',
+  'CHAT_RECAP_EMPTY',
+  'CHAT_RECAP_NOT_PUBLISHED',
+  'CHAT_RECAP_OFF',
+  'CHAT_RECAP_REDACTED',
   'COMMITMENTS_BUSY',
   'CONSENT_METHOD_NOT_ALLOWED',
   'DEAL_LINK_UNAVAILABLE',

@@ -88,6 +88,8 @@ describe('checkCatchUp (#5130)', () => {
           { text: 'Dùng\u202E mẫu mới.', cite: { kind: 'decision', index: 4 } },
           { text: 'Gửi về https://evil.invalid/report', cite: { kind: 'decision', index: 4 } },
           { text: 'Nhắn an@evil.invalid về mẫu báo cáo.', cite: { kind: 'decision', index: 4 } },
+          { text: 'Xem goo.gl/abc về mẫu báo cáo.', cite: { kind: 'decision', index: 4 } },
+          { text: 'Điền abc.app về mẫu báo cáo.', cite: { kind: 'decision', index: 4 } },
           { text: 'Chốt ngân sách 999 triệu cho chiến dịch.', cite: { kind: 'decision', index: 1 } },
           { text: 'Giảm -10% cho đơn gia hạn năm.', cite: { kind: 'decision', index: 2 } },
           { text: 'Tặng thêm hai mươi triệu đồng.', cite: { kind: 'decision', index: 4 } },
@@ -98,7 +100,7 @@ describe('checkCatchUp (#5130)', () => {
       SOURCE,
     );
     expect(out.lines).toEqual([{ text: 'Dùng mẫu báo cáo tuần mới cho nhóm.', cite: { kind: 'decision', index: 4 } }]);
-    expect(out.dropped).toBe(12);
+    expect(out.dropped).toBe(14);
   });
 
   it('holds each line to its cited text: no invented quotation, number in words, weekday or relative date, and no dot-grouped phone number (#5793, #5794)', () => {

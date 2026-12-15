@@ -526,6 +526,7 @@ import {
   zHouseholdRulesGet,
 } from './household.ts';
 import { zHouseholdTaxCalendar, zHouseholdTaxCalendarGet } from './household-calendar.ts';
+import { zTt58ProfileGetInput, zTt58ProfileSetInput, zTt58ProfileView } from './tt58-profile.ts';
 import {
   zBankAccountSuggestion,
   zBankBalanceCheck,
@@ -1431,6 +1432,12 @@ export const financeContractParts = {
     state: oc.output(zBooksRegimeState),
     set: oc.input(zBooksRegimeSetInput.extend({ idempotencyKey: zId })).output(zBooksRegimeResult),
     cancel: oc.input(zBooksRegimeCancelInput.extend({ idempotencyKey: zId })).output(zBooksRegimeResult),
+  },
+  // Circular 58/2026/TT-BTC micro-enterprise opt-in profile (#8905, TT58-1; parent #8461): View-Over-TT133 dated
+  // (vatMethod, citMethod) profile. Every role reads; owners and admins write append-only rows (R1, audited).
+  tt58: {
+    profileGet: oc.input(zTt58ProfileGetInput.optional()).output(zTt58ProfileView),
+    profileSet: oc.input(zTt58ProfileSetInput.extend({ idempotencyKey: zId })).output(zTt58ProfileView),
   },
   // The register of fixed assets and prepaid costs (#919): every member reads it with what each asset has posted and
   // what is left; owners, admins and members add an entry (from an approved purchase line or by hand) and stop one

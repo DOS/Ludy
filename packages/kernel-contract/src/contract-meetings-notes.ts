@@ -39,6 +39,7 @@ import { zTranscriptExport, zTranscriptExportInput } from './meeting-transcript-
 import { zMeetingTranscriptAttach, zMeetingTranscriptFileImportCall, zMeetingTranscriptFileImported } from './meeting-transcript-file.ts';
 import { zSalesInsightAnswer, zSalesInsightStatus } from './meeting-sales-insight.ts';
 import { zCatchUpAnswer, zCatchUpStatus } from './meeting-catch-up.ts';
+import { zChatRecapAnswer, zChatRecapInput, zChatRecapStatus } from './meeting-chat-recap.ts';
 import { zReminderOverdueItems, zReminderWordsAsk, zReminderWording } from './meeting-reminder.ts';
 import { zPayPromiseCheckOutput, zPayPromiseVyAnswer } from './meeting-pay-promise.ts';
 import { zNotesMinutesAnswer, zNotesMinutesApplied, zNotesMinutesApply, zNotesMinutesStatus } from './meeting-notes-minutes.ts';
@@ -359,6 +360,7 @@ import { zTemplateSuggestion, zTemplateVyAnswer } from './meeting-template-sugge
 import { zVoiceCueDraft, zVoiceCueDrafted } from './meeting-voice-cue.ts';
 import { zDecisionConflictAnswer } from './meeting-decision-conflict.ts';
 import { zOpenPointsAnswer } from './meeting-open-points.ts';
+import { zOpenFocusAnswer, zOpenFocusAsk } from './meeting-open-focus.ts';
 import { zProcedureAnswer, zProcedureSave, zProcedureSaved } from './meeting-procedure.ts';
 import {
   zDigestAnswer,
@@ -419,6 +421,8 @@ import {
   zAgendaListInput,
   zAgendaNext,
   zAgendaNextInput,
+  zAgendaPrep,
+  zAgendaPrepInput,
   zAgendaReadEventsSet,
   zAgendaSetReadEvents,
   zAgendaSuggestInput,
@@ -878,6 +882,12 @@ export const meetingsContract = {
     status: oc.input(zMeetingRef).output(zCatchUpStatus),
     write: oc.input(zMeetingRef).output(zCatchUpAnswer),
   },
+  // "Tóm tắt cho nhóm chat" (#8896): a short recap of the published decisions and action items to copy into a chat group; Ludy sends nothing. `status` is the button (the code-built list, which works with AI off,
+  // and whether the caller's own Vy may be asked), `write` the click that has the caller's own Vy word it, or the shorter one; an answer that fails a code check falls back to the code-built list. Nothing is stored.
+  chatRecap: {
+    status: oc.input(zMeetingRef).output(zChatRecapStatus),
+    write: oc.input(zChatRecapInput).output(zChatRecapAnswer),
+  },
   // Draft minutes from typed notes for an unrecorded meeting (#5129, L32): only the recorder, only when zero transcript segments exist, and only returns a cited draft proposal without applying or publishing automatically.
   notesMinutes: {
     status: oc.input(zMeetingRef).output(zNotesMinutesStatus),
@@ -898,6 +908,11 @@ export const meetingsContract = {
     facts: oc.input(zDigestAsk).output(zDigestFacts),
     status: oc.input(zBriefEmpty).output(zDigestStatus),
     recap: oc.input(zDigestAsk).output(zDigestAnswer),
+  },
+  // "What to do first" on the Open actions tab (#8899): `pick` is the click (the button shows with AI off too) that has the caller's own Vy pick at most five of the open rows the caller
+  // reads, each with a one-line reason built from the row's own facts, or, with AI off, the budget spent or no pick holding up, the code-built top five. Nothing is stored or sent.
+  openFocus: {
+    pick: oc.input(zOpenFocusAsk).output(zOpenFocusAnswer),
   },
   // The week's meeting load (#4770), for an owner or an admin: per member the meetings and minutes of a week, and the recurring series that may be worth trimming, read by code from the meetings the caller reads (no
   // extra right to read, no text, no model call, nothing stored).
@@ -974,6 +989,8 @@ export const meetingsContract = {
     list: oc.input(zAgendaListInput).output(zAgendaList),
     // The extension's "Sắp họp" card (B2, #3166, the `agenda` token scope): the next few events, title, time and join host only.
     next: oc.input(zAgendaNextInput).output(zAgendaNext),
+    // Pre-meeting prep card (#8914, ADR-0047 point 10, `agenda` scope): up to 3 published prior decisions and 3 open action items per upcoming event in the calling member's 30-minute window.
+    prep: oc.input(zAgendaPrepInput).output(zAgendaPrep),
     suggest: oc.input(zAgendaSuggestInput).output(zAgendaSuggestion),
     setReadEvents: oc.input(zAgendaSetReadEvents).output(zAgendaReadEventsSet),
     link: oc.input(zAgendaLink).output(zAgendaLinked),

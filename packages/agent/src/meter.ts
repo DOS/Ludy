@@ -182,6 +182,8 @@ export const AI_FEATURES = {
   'meetings.brief_daily': 'meetings',
   // The member's Vy writing the few sentences of the weekly digest across meetings (#3949): one call over at most 60 short facts the member's own reads found, the member waiting for it, through their own meter.
   'meetings.digest': 'meetings',
+  // The member's Vy picking which open action items to do first from the rows the member reads (#8899): one call over at most 50 short rows, the member waiting for it, through their own meter, with a cap on the answer.
+  'meetings.open_focus': 'meetings',
   // The member's Vy naming who an action item belongs to from the name said in the meeting (#3921): one call over a name and at most 100 names, the member waiting for it, through their own meter.
   'meetings.assignee': 'meetings',
   // The recorder's Vy checking whether a meeting covered its agenda (#3959): one call over a short agenda and the transcript the recorder reads, the recorder waiting for it, through their own meter.
@@ -203,6 +205,8 @@ export const AI_FEATURES = {
   'meetings.procedure': 'meetings',
   // A member's Vy catching them up in a few cited lines on published minutes they missed (#5130): one call over published minutes only, through their own meter.
   'meetings.catch_up': 'meetings',
+  // The caller's Vy wording the chat recap of published decisions and action items (#8896): one call over published rows only, through their own meter.
+  'meetings.chat_recap': 'meetings',
   // The recorder's Vy drafting minutes from typed notes when a meeting has no audio recording (#5129): one call over typed notes only, through their own meter.
   'meetings.notes_minutes': 'meetings',
   // The recorder's Vy drafting a personal-note follow-up email from the meeting's facts (#4292): one call, the member waiting for it, through their own meter.
@@ -235,6 +239,8 @@ export const AI_FEATURES = {
   'projects.portal_status_draft': 'projects',
   // Vy's client portal feedback & revision digest (#8704, Wave 19A Slice 4): <<< >>> fenced feedback, strict sourceFeedbackId grounding, deterministic AI-off fallback, human confirms reply or task creation.
   'projects.portal_feedback_digest': 'projects',
+  // Vy's schedule & deadline risk helper (#8918, Wave 19C Slice 4): <<< >>> fenced board tasks/milestones/seats, strict taskId & weekday YYYY-MM-DD grounding, deterministic AI-off fallback, strictly read-only.
+  'projects.schedule_risk_assist': 'projects',
   // Vy's omnichannel roadmap signal match suggestions (#4492): suggests up to 3 existing items or 1 tainted new-idea draft, never writes signals.
   'projects.roadmap_signal_match': 'projects',
   // Vy's triage proposal for one triage inbox item (#4493, ADR-0058): proposes priority, seat, cycle, or duplicate from allowlisted candidate IDs only; human accepts/merges/declines.
@@ -345,6 +351,8 @@ export const AI_FEATURES = {
   'hr.offboarding_blocker_explain': 'hr',
   // Ly's zero-PII Labor Code 2019 Art. 20/25 probation & contract conversion compliance audit (#8748 Stage 28A S28-1): reads anonymized aggregate bucket counts only (0 employee names, 0 IDs, 0 emails, 0 CCCD/MST).
   'hr.contract_conversion_audit': 'hr',
+  // Ly's zero-PII employee self-service payslip MoM variance explainer (#8929 Stage 28B S28B-1): reads alias E1, YYYY-MM labels, direction/percentage bands, driver flags, and readiness counts only (0 names, 0 IDs, 0 CCCD/MST/BHXH/bank, 0 certificate_03_ref, 0 raw VND amounts).
+  'hr.self_payslip_variance_explain': 'hr',
   // Vy (the general manager) proposing signing field placements on a draft eSign PDF (#3351): one call over page sizes, declared signer role keys and bounded page text per ask, the member waiting for it. A key of its own, so field proposals never cut off risky clause summaries or other AI features.
   'sign.field_propose': 'sign',
   // Vy (the general manager) summarizing risky clauses with exact verbatim quotes from a draft eSign PDF (#3351): one call over bounded page text per ask, the member waiting for it.

@@ -8,6 +8,7 @@ import { SECTIONS_MAX, zBuiltInSummaryTemplate, zMeetingSummaryTemplate, zSectio
 import { MEETING_LABELS_MAX, zLabelValue } from './meeting-labels.ts';
 import { INVISIBLE_PATTERN } from './invisible-chars.ts';
 import { zPlaceValue } from './meeting-place.ts';
+import { zNoteMeetingHandoffActionItemTodo } from './notes.ts';
 import { zId } from './schemas.ts';
 
 // `in_call_chat`: the recorder pasted the recording notice in the call's chat (Meetings A1, #3159).
@@ -208,9 +209,10 @@ export const zMeetingCreate = z.strictObject({
   lengthSeconds: z.number().int().nonnegative().optional(),
   // A live recording says what it knows of the call, and the server refuses a second capture of the same call (ADR-0055 slice 1, #4123). An extension token is always a live capture, with or without this.
   capture: zCaptureStart.optional(),
-  // Optional project and customer (party) to link atomically when creating a meeting (#8723); checked under caller RLS before writing.
+  // Optional project, customer (party), and deal to link atomically when creating a meeting (#8723, #8913); checked under caller RLS before writing.
   projectId: zId.optional(),
   partyId: zId.optional(),
+  dealId: zId.optional(),
 });
 export type MeetingCreate = z.infer<typeof zMeetingCreate>;
 
@@ -1809,6 +1811,7 @@ export const zSeriesOpenItem = z.strictObject({
   // True when the task now sits with a seat holder other than the person the item was parsed to (#7315): the drafted `who` is then not its owner any more, and the lines Vy is given leave the owner out.
   whoMoved: z.boolean().optional(),
   when: z.string(),
+  // The date spoken in the meeting, only while no task the caller can read decides the item's day; null once one does (its own `due` is the day, NULL when cleared), so briefItemDue reads one rule everywhere (#8887).
   whenDate: z.string().nullable(),
   // True when the item was accepted into a task; false is "chưa giao" (a suggestion nobody accepted).
   assigned: z.boolean(),
@@ -2015,6 +2018,8 @@ export const zOpenActionItemRow = z.strictObject({
   updatedAt: z.string().optional(),
   // Active seats currently held by the matched `whoUserId` on unassigned rows (#8805).
   positions: z.array(z.strictObject({ id: zId, title: z.string() })).optional(),
+  // Caller's own personal to-do/timebox handoff for an unassigned row, batch-loaded under caller RLS when Notes is enabled (#8912).
+  savedTodo: zNoteMeetingHandoffActionItemTodo.nullable().optional(),
 });
 export type OpenActionItemRow = z.infer<typeof zOpenActionItemRow>;
 

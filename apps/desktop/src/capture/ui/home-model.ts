@@ -8,11 +8,28 @@ export type { MacMicAccessStatus };
 export const MAX_HOME_UPCOMING_EVENTS = 5;
 export const MAX_HOME_RECENT_MEETINGS = 5;
 const MAX_EVENT_TITLE_CHARS = 160;
+const MAX_PREP_DECISIONS = 3;
+const MAX_PREP_ACTIONS = 3;
+const MAX_PREP_TEXT_CHARS = 140;
 const DEFAULT_UPCOMING_TITLE = 'Sự kiện lịch';
 const DEFAULT_RECENT_TITLE = 'Cuộc họp';
 const IMMINENT_BEFORE_MS = 5 * 60 * 1000;
 const IMMINENT_AFTER_MS = 2 * 60 * 1000;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export interface HomeAgendaPrepActionItem {
+  title: string;
+  dueDate: string | null;
+}
+
+export interface HomeAgendaPrep {
+  agendaId: string;
+  previousMeetingId: string;
+  previousMeetingTitle: string;
+  previousMeetingDate: string;
+  decisions: string[];
+  openActions: HomeAgendaPrepActionItem[];
+}
 
 export interface HomeAction {
   id: TrayItemId;
@@ -28,6 +45,7 @@ export interface HomeUpcomingEvent {
   endsAt: string;
   joinHost: string | null;
   imminent?: boolean | undefined;
+  prep?: HomeAgendaPrep | undefined;
 }
 
 export interface HomeRecentMeeting {
@@ -46,6 +64,7 @@ export interface HomeMacPermissions {
 export interface HomeViewContext {
   agendaEnabled?: boolean | undefined;
   upcomingEvents?: readonly HomeUpcomingEvent[] | undefined;
+  agendaPrep?: readonly HomeAgendaPrep[] | undefined;
   recentMeetings?: readonly HomeRecentMeeting[] | undefined;
   macPermissions?: HomeMacPermissions | null | undefined;
   nowMs?: number | undefined;
@@ -95,9 +114,55 @@ function isImminent(startsAt: string, nowMs: number | undefined): boolean {
   return deltaMs <= IMMINENT_BEFORE_MS && deltaMs >= -IMMINENT_AFTER_MS;
 }
 
+function sanitizeAgendaPrep(items: readonly HomeAgendaPrep[] | undefined): Map<string, HomeAgendaPrep> {
+  const out = new Map<string, HomeAgendaPrep>();
+  if (!items || items.length === 0) return out;
+  for (const item of items) {
+    if (out.size >= MAX_HOME_UPCOMING_EVENTS) break;
+    if (!item || typeof item.agendaId !== 'string' || typeof item.previousMeetingId !== 'string') continue;
+    const agendaId = item.agendaId.trim().toLowerCase();
+    const previousMeetingId = item.previousMeetingId.trim().toLowerCase();
+    if (!UUID_RE.test(agendaId) || !UUID_RE.test(previousMeetingId) || out.has(agendaId)) continue;
+    const previousMeetingTitle =
+      typeof item.previousMeetingTitle === 'string'
+        ? [...item.previousMeetingTitle.trim()].slice(0, MAX_PREP_TEXT_CHARS).join('').trim()
+        : '';
+    if (previousMeetingTitle === '') continue;
+    const previousMeetingDate =
+      typeof item.previousMeetingDate === 'string' && !Number.isNaN(Date.parse(item.previousMeetingDate))
+        ? item.previousMeetingDate
+        : '';
+    const decisions = (Array.isArray(item.decisions) ? item.decisions : [])
+      .filter((d): d is string => typeof d === 'string')
+      .map((d) => [...d.trim()].slice(0, MAX_PREP_TEXT_CHARS).join('').trim())
+      .filter((d) => d !== '')
+      .slice(0, MAX_PREP_DECISIONS);
+    const openActions = (Array.isArray(item.openActions) ? item.openActions : [])
+      .flatMap((a) => {
+        if (!a || typeof a.title !== 'string') return [];
+        const title = [...a.title.trim()].slice(0, MAX_PREP_TEXT_CHARS).join('').trim();
+        if (title === '') return [];
+        const dueDate = typeof a.dueDate === 'string' && a.dueDate.trim() !== '' ? a.dueDate.trim().slice(0, 32) : null;
+        return [{ title, dueDate }];
+      })
+      .slice(0, MAX_PREP_ACTIONS);
+    if (decisions.length === 0 && openActions.length === 0) continue;
+    out.set(agendaId, {
+      agendaId,
+      previousMeetingId,
+      previousMeetingTitle,
+      previousMeetingDate,
+      decisions,
+      openActions,
+    });
+  }
+  return out;
+}
+
 function sanitizeUpcomingEvents(
   events: readonly HomeUpcomingEvent[] | undefined,
   nowMs: number | undefined,
+  prepByAgendaId: ReadonlyMap<string, HomeAgendaPrep>,
 ): HomeUpcomingEvent[] {
   if (!events || events.length === 0) return [];
   const out: HomeUpcomingEvent[] = [];
@@ -109,6 +174,7 @@ function sanitizeUpcomingEvents(
     const startsAt = typeof event.startsAt === 'string' ? event.startsAt : '';
     const endsAt = typeof event.endsAt === 'string' ? event.endsAt : '';
     const imminent = event.imminent === true || isImminent(startsAt, nowMs);
+    const prep = prepByAgendaId.get(event.id.trim().toLowerCase());
     out.push({
       id: event.id,
       title,
@@ -116,6 +182,7 @@ function sanitizeUpcomingEvents(
       endsAt,
       joinHost: typeof event.joinHost === 'string' && event.joinHost.trim().length > 0 ? event.joinHost.trim() : null,
       ...(imminent ? { imminent: true } : {}),
+      ...(prep ? { prep } : {}),
     });
   }
   return out;
@@ -173,7 +240,8 @@ export function buildHomeViewState(spec: TraySpec, context: HomeViewContext = {}
   }
 
   const agendaEnabled = Boolean(context.agendaEnabled);
-  const upcomingEvents = agendaEnabled ? sanitizeUpcomingEvents(context.upcomingEvents, context.nowMs) : [];
+  const prepByAgendaId = agendaEnabled ? sanitizeAgendaPrep(context.agendaPrep) : new Map<string, HomeAgendaPrep>();
+  const upcomingEvents = agendaEnabled ? sanitizeUpcomingEvents(context.upcomingEvents, context.nowMs, prepByAgendaId) : [];
   const recentMeetings = spec.icon === 'signed-out' ? [] : sanitizeRecentMeetings(context.recentMeetings);
 
   return {

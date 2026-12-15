@@ -135,6 +135,7 @@ export interface LudyFinanceSchema {
   'ludy_finance.marketplace_stock_push_batch': FinanceMarketplaceStockPushBatchTable;
   'ludy_finance.marketplace_stock_push_item': FinanceMarketplaceStockPushItemTable;
   'ludy_finance.marketplace_vat_rate': FinanceMarketplaceVatRateTable;
+  'ludy_finance.micro_enterprise_profile': FinanceMicroEnterpriseProfileTable;
   'ludy_finance.misa_amis_connection': FinanceMisaAmisConnectionTable;
   'ludy_finance.misa_amis_match': FinanceMisaAmisMatchTable;
   'ludy_finance.misa_amis_match_check': FinanceMisaAmisMatchCheckTable;
@@ -1583,6 +1584,13 @@ export interface EmailSignupFormTable {
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  embed_enabled: Generated<boolean>;
+  embed_allowed_origins: Generated<string[]>;
+  button_label: string | null;
+  accent_preset: Generated<string>;
+  collect_phone: Generated<boolean>;
+  collect_company: Generated<boolean>;
+  redirect_url: string | null;
 }
 
 /** ludy_email.subscription */
@@ -2581,6 +2589,19 @@ export interface FinanceMarketplaceVatRateTable {
   method: ColumnType<string, string, NotGranted>;
   vat_percent: ColumnType<string | null, string | null, NotGranted>;
   created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+}
+
+/** ludy_finance.micro_enterprise_profile */
+export interface FinanceMicroEnterpriseProfileTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  effective_from: ColumnType<string, string, NotGranted>;
+  enabled: ColumnType<boolean, boolean, NotGranted>;
+  vat_method: ColumnType<string, string, NotGranted>;
+  cit_method: ColumnType<string, string, NotGranted>;
+  created_by: ColumnType<string, string, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
 }
 

@@ -19,9 +19,15 @@ concurrency:
 
 jobs:
   bun-unit:
-    name: Unit tests on Bun (latest)
+    name: Unit tests on Bun (latest, shard ${{ matrix.shard }} of 2)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # Split across 2 parallel shards with a 25-minute limit (matching ci.yml's unit job, #8955)
+    # because the unsharded unit suite exceeded 20 minutes under Bun.
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -39,17 +45,20 @@ jobs:
       - name: Install pnpm
         run: npm install -g pnpm@10.34.7 --no-fund --no-audit
 
-      # The unit project also holds the web and media suites, so their dependencies are installed as ci.yml's unit job does.
+      # Every module and app in the unit project, matching ci.yml's unit job (#8955).
       - name: Install dependencies
-        run: pnpm install --frozen-lockfile --filter "@ludy/kernel-server..." --filter "@ludy/app..." --filter "@ludy/web" --filter "@ludy/media..." --filter "ludy-monorepo"
+        run: pnpm install --frozen-lockfile --filter "@ludy/kernel-server..." --filter "@ludy/app..." --filter "./modules/*" --filter "@ludy/e2e" --filter "@ludy/web" --filter "@ludy/extension" --filter "@ludy/desktop" --filter "@ludy/mobile" --filter "@ludy/media..." --filter "@ludy/bot" --filter "ludy-monorepo"
 
       - name: Bun version
         run: bun --version
 
       # --bun makes the vitest bin run under Bun instead of the Node in its shebang. S3 and database tests are not
       # part of this canary (they need MinIO and PostgreSQL); the unit project skips what lacks its service.
+      # Cap workers at 2 on the 4-vCPU runner (#4072, #8955) so child-process-spawning suites keep CPU headroom.
       - name: Unit tests (Bun runtime)
-        run: bun --bun run vitest run --project unit
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: bun --bun run vitest run --project unit --shard="$SHARD/2" --maxWorkers=2
 
   typescript-next:
     name: Typecheck on typescript@next
@@ -94,11 +103,18 @@ jobs:
       - name: Lockfile is unchanged
         run: git diff --exit-code -- pnpm-lock.yaml package.json
 
-  # The only job with a write permission and the only one that touches issues. It runs only when a canary failed.
+  # The only job with a write permission and the only one that touches issues. It runs when a canary failed or was
+  # cancelled (GitHub reports job timeouts as cancelled; cancel-in-progress is false, #8955).
   report:
     name: Open or update the tracking issue
     needs: [bun-unit, typescript-next]
-    if: ${{ always() && (needs.bun-unit.result == 'failure' || needs.typescript-next.result == 'failure') }}
+    if: >-
+      ${{ always() && (
+      needs.bun-unit.result == 'failure' ||
+      needs.bun-unit.result == 'cancelled' ||
+      needs.typescript-next.result == 'failure' ||
+      needs.typescript-next.result == 'cancelled'
+      ) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -114,9 +130,11 @@ jobs:
             const { owner, repo } = context.repo;
             const runUrl = `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
             const title = 'Nightly canary failing: Bun runtime or typescript@next';
+            const formatResult = (result) =>
+              result === 'cancelled' ? `${result} (timeout/cancelled)` : result;
             const lines = [
-              `- Unit tests on Bun (latest): ${process.env.BUN_RESULT}`,
-              `- Typecheck on typescript@next: ${process.env.TS_RESULT}`,
+              `- Unit tests on Bun (latest): ${formatResult(process.env.BUN_RESULT)}`,
+              `- Typecheck on typescript@next: ${formatResult(process.env.TS_RESULT)}`,
             ];
             const body = `Run ${runUrl}\n\n${lines.join('\n')}`;
             const open = await github.paginate(github.rest.issues.listForRepo, {
