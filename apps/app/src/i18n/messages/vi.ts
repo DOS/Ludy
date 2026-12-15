@@ -39175,7 +39175,7 @@ export const vi = {
       saveFieldsButton: 'Lưu ô ký',
       activateTemplateButton: 'Kích hoạt mẫu',
       instantiateTemplateButton: 'Tạo hồ sơ từ mẫu',
-      vyBannerTitle: '{gm} gợi ý {count} ô ký cho mẫu này',
+      vyBannerTitle: 'Vy gợi ý {count} ô ký cho mẫu này',
       vyBannerDeterministicTitle: 'Hệ thống gợi ý {count} ô ký cơ bản cho mẫu này',
       vyBannerApplyAll: 'Áp dụng tất cả',
       vyBannerDismiss: 'Bỏ qua',

@@ -1683,7 +1683,7 @@ export function SignTemplatesPage() {
   };
 
   const updateFieldsDraft = (
-    updater: DraftFieldPlacement[] | ((prev: DraftFieldPlacement[]) => DraftFieldPlacement[]),
+    updater: DraftFieldPlacement[] | ((prev: readonly DraftFieldPlacement[]) => DraftFieldPlacement[]),
   ) => {
     draftTracker.markFieldsEdited();
     setFieldHistory((prev) => {
@@ -1693,7 +1693,7 @@ export function SignTemplatesPage() {
   };
 
   const updateFieldsDraftLive = (
-    updater: DraftFieldPlacement[] | ((prev: DraftFieldPlacement[]) => DraftFieldPlacement[]),
+    updater: DraftFieldPlacement[] | ((prev: readonly DraftFieldPlacement[]) => DraftFieldPlacement[]),
   ) => {
     draftTracker.markFieldsEdited();
     setFieldHistory((prev) => ({

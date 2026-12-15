@@ -39171,7 +39171,7 @@ export const en = {
       saveFieldsButton: 'Save fields',
       activateTemplateButton: 'Activate template',
       instantiateTemplateButton: 'Use template',
-      vyBannerTitle: '{gm} suggested {count} fields for this template',
+      vyBannerTitle: 'Vy suggested {count} fields for this template',
       vyBannerDeterministicTitle: 'Suggested {count} starter fields for this template',
       vyBannerApplyAll: 'Apply all',
       vyBannerDismiss: 'Dismiss',

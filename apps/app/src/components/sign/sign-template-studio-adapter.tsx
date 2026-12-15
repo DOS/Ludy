@@ -15,7 +15,6 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import type {
-  SignInspectStatus,
   SignProposedField,
   SignTemplateDocumentSummary,
   SignTemplateRoleRecord,
@@ -65,7 +64,7 @@ export interface SignTemplateStudioAdapterProps {
   readonly templateId: string;
   readonly templateTitle: string;
   readonly templateStatus: SignTemplateStatus;
-  readonly inspectStatus: SignInspectStatus;
+  readonly inspectStatus: SignTemplateDocumentSummary['inspectStatus'];
   readonly routingMode: SignRoutingMode;
   readonly pdfBytes: Uint8Array | null;
   readonly pageNumber: number;

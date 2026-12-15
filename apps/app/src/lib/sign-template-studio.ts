@@ -90,7 +90,9 @@ export function toStudioDocumentsFromTemplateDocs(
     inspectError: doc.inspectError,
     pageCount: doc.pageCount,
     pageDimensions: doc.pageDimensions,
-    detectedTags: doc.detectedTags,
+    detectedTags: doc.detectedTags.map(({ options, ...rest }) =>
+      options ? { ...rest, options } : rest,
+    ),
     sizeBytes: doc.sizeBytes,
     createdAt: doc.createdAt,
     updatedAt: doc.updatedAt,
@@ -236,7 +238,7 @@ export function buildTemplateFieldsFromVySuggestions(input: {
       pageNumber: Math.max(1, Math.min(maxPage, item.pageNumber)),
       ...clamped,
       label: item.label,
-      required: item.fieldType === 'formula' ? false : item.required,
+      required: item.required,
       proposedByAi: true,
       fontSizePt: null,
       options: isChoiceFieldType(item.fieldType)
@@ -246,7 +248,7 @@ export function buildTemplateFieldsFromVySuggestions(input: {
           : null,
       fieldKey,
       condition: null,
-      formula: item.fieldType === 'formula' ? { expression: '0', decimals: 0, currency: 'VND' } : null,
+      formula: null,
     });
   }
   return placed;
