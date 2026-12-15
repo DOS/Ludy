@@ -10,8 +10,8 @@
 //
 // This file holds the shapes and the pure code both sides use (the model call is in packages/agent, the card in apps/app). No model call, database or network access here.
 import { z } from 'zod';
-import { holdsContactDetail } from './contact-detail.ts';
 import { zAskStatus } from './meeting-ask.ts';
+import { MEETING_FACT_RAW_CHARS_MAX, MEETING_FACT_TEXT_CHARS, cutUtf16, factEligible, factFlat, factsHeldBack, type FactHold } from './meeting-fact-guard.ts';
 import { PROJECT_MEETINGS_MAX, zProjectMeetingsInput } from './meetings.ts';
 import { zId } from './schemas.ts';
 
@@ -31,9 +31,9 @@ export const PROJECT_STATUS_CITES_MAX = 6;
 // The open items shown for one meeting and the decisions shown for one meeting in the code-only timeline.
 export const PROJECT_STATUS_OPEN_PER_MEETING_MAX = 8;
 export const PROJECT_STATUS_TIMELINE_PER_MEETING_MAX = 6;
-const TEXT_CHARS = 300;
+const TEXT_CHARS = MEETING_FACT_TEXT_CHARS;
 // The longest fact the read may hand over (UTF-16 units, as zod counts them): the module cuts a longer sentence of the minutes to this before it is parsed, so one long paragraph cannot fail the whole read.
-export const PROJECT_STATUS_FACT_CHARS_MAX = 2_000;
+export const PROJECT_STATUS_FACT_CHARS_MAX = MEETING_FACT_RAW_CHARS_MAX;
 // What one run is expected to use (one call over at most 60 short facts), for a figure shown before the member asks. An estimate, not a promise: the meter records what the provider reports.
 export const PROJECT_STATUS_ESTIMATE = { inputTokens: 3_000, outputTokens: 450 } as const;
 
@@ -127,23 +127,14 @@ export type ProjectStatusAnswer = z.infer<typeof zProjectStatusAnswer>;
 // The pure code both sides use
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------
 
-/** A text cut to at most `max` UTF-16 units (the length zod counts), never leaving half of a surrogate pair at the end. */
-export function projectStatusCut(value: string, max: number): string {
-  if (value.length <= max) return value;
-  let end = max;
-  const last = value.charCodeAt(end - 1);
-  if (last >= 0xd800 && last <= 0xdbff) end -= 1;
-  return value.slice(0, end);
-}
+/** A text cut to at most `max` UTF-16 units (the length zod counts), never leaving half of a surrogate pair at the end (the shared guard's cut). */
+export const projectStatusCut = (value: string, max: number): string => cutUtf16(value, max);
 
 /** A text on one line, no control character, at most TEXT_CHARS UTF-16 units (cut without leaving a lone surrogate). */
-export const projectStatusFlat = (value: string): string => projectStatusCut(value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\s]+/gu, ' ').trim(), TEXT_CHARS);
-
-// The text as the model would be given it: flat and in NFKC. A contact detail that only shows once the text is flattened ("0901", a no-break space, "234 567") must be found before it is sent or shown.
-const holdsContact = (value: string): boolean => holdsContactDetail(value) || holdsContactDetail(projectStatusFlat(value).normalize('NFKC'));
+export const projectStatusFlat = (value: string): string => factFlat(value);
 
 /** Whether a text may be given to the model or shown in a code-only block: no link, email address or phone number in it, read as stored and read as it would be sent. */
-export const projectStatusEligible = (text: string): boolean => text.trim() !== '' && !holdsContact(text);
+export const projectStatusEligible = (text: string): boolean => factEligible(text);
 
 export interface ProjectStatusLine {
   // Counting from 1: the number a point cites.
@@ -166,87 +157,11 @@ const vnDay = (iso: string): string => {
 };
 
 /** What else holds a fact back from the model, given by the caller (the kernel passes the bare-link check of the member-Vy checks: this package imports no agent code). */
-export interface ProjectStatusHold {
-  holdsLink?: (text: string) => boolean;
-}
-
-const readOf = (text: string): string => projectStatusFlat(text).normalize('NFKC');
-
-/**
- * Which of a meeting's facts must not be given because of a contact detail, read fact by fact AND across neighbours: a summary is cut into lines, and a phone number broken over two or three lines ("SĐT: 090" and
- * "1234567", "Gọi 0901" and "234 567") holds no contact detail in any one of them but reads as one when the model puts them together. A fact is held back when it holds one alone (or a bare link, by `hold`); when
- * two neighbours hold one read together (joined by a space, and joined with nothing, as a number broken in the middle of its digits); and when three do and no pair inside them already does. Only the facts that make
- * the contact detail are held back, never their neighbours. Pure, bounded by the facts of one meeting.
- */
-function contactHeldBack(texts: readonly string[], hold: ProjectStatusHold): boolean[] {
-  const link = hold.holdsLink;
-  const held = texts.map((text) => !projectStatusEligible(text) || (link !== undefined && link(readOf(text))));
-  // The facts the model could be given, in order: a fact held back alone, or empty (blank, only invisible characters), is not one of them, so the two sides of such a fact are neighbours here (a number broken
-  // around a dropped line, "Gọi 0901", "hoặc lan@example.com", "234 567", is read together by the model all the same).
-  const live: number[] = [];
-  texts.forEach((text, index) => {
-    if (!held[index] && readOf(text) !== '') live.push(index);
-  });
-  const together = (from: number, to: number): boolean => {
-    const parts = live.slice(from, to + 1).map((index) => texts[index] as string);
-    const spaced = parts.join(' ');
-    const glued = parts.join('');
-    // For the link check a fact that opens like a sentence (a capital letter, then lower-case ones: "Khách chê giá") is not the tail of an address, so "cao." and "Khách" are not glued into "cao.Khách"; a tail such
-    // as "vn/gia" or "VN" is.
-    const linkGlued = parts.reduce((joined, part, at) => (at === 0 || /^\p{Lu}\p{Ll}/u.test(readOf(part)) ? `${joined} ${part}` : `${joined}${part}`), '');
-    return holdsContact(spaced) || holdsContact(glued) || (link !== undefined && (link(readOf(spaced)) || link(readOf(linkGlued))));
-  };
-  const pairs: number[] = [];
-  for (let i = 0; i + 1 < live.length; i += 1) if (together(i, i + 1)) pairs.push(i);
-  const heldPairs = new Set(pairs.flatMap((i) => [i, i + 1]));
-  const triples: number[] = [];
-  for (let i = 0; i + 2 < live.length; i += 1) {
-    // A triple counts only when no pair inside it does.
-    if (heldPairs.has(i) || heldPairs.has(i + 1) || heldPairs.has(i + 2)) continue;
-    if (together(i, i + 2)) triples.push(i);
-  }
-  const hold1 = (i: number): void => {
-    held[live[i] as number] = true;
-  };
-  for (const i of pairs) {
-    hold1(i);
-    hold1(i + 1);
-  }
-  for (const i of triples) {
-    hold1(i);
-    hold1(i + 1);
-    hold1(i + 2);
-  }
-  const order = texts.map((_text, index) => index).filter((index) => readOf(texts[index] as string) !== '');
-  // A fact that ends with an "@" (an email address cut after it) or begins with one is the half of an address whatever its neighbour holds: both halves go. The neighbour is the next fact written, held back or not.
-  for (let k = 0; k < order.length; k += 1) {
-    const text = readOf(texts[order[k] as number] as string);
-    if (text.endsWith('@') && k + 1 < order.length) {
-      held[order[k] as number] = true;
-      held[order[k + 1] as number] = true;
-    }
-    if (text.startsWith('@') && k > 0) {
-      held[order[k] as number] = true;
-      held[order[k - 1] as number] = true;
-    }
-  }
-  // A fact held back alone whose digits run up to the boundary with a neighbour's digits ("Lan 0901 234" then "567, email lan@example.com") is a number cut in the middle: the neighbour goes too. Read over the facts in
-  // order, blank ones skipped, so the cut may lie around an empty line.
-  for (let k = 0; k + 1 < order.length; k += 1) {
-    const left = order[k] as number;
-    const right = order[k + 1] as number;
-    if (held[left] === held[right]) continue;
-    if (/\d$/u.test(readOf(texts[left] as string)) && /^\d/u.test(readOf(texts[right] as string))) {
-      held[left] = true;
-      held[right] = true;
-    }
-  }
-  return held;
-}
+export type ProjectStatusHold = FactHold;
 
 // The facts of one meeting that may be given, in the order read (blank ones and ones with a contact detail, alone or across neighbours, left out).
 const eligibleFactsOf = (meeting: ProjectStatusMeeting, hold: ProjectStatusHold): Array<{ kind: ProjectStatusKind; text: string }> => {
-  const held = contactHeldBack(meeting.facts.map((fact) => fact.text), hold);
+  const held = factsHeldBack(meeting.facts.map((fact) => fact.text), hold);
   return meeting.facts.flatMap((fact, index) => (held[index] === true ? [] : [{ kind: fact.kind, text: projectStatusFlat(fact.text) }])).filter((fact) => fact.text !== '');
 };
 
@@ -315,7 +230,7 @@ export function projectStatusTimeline(facts: ProjectStatusFacts, hold: ProjectSt
 export function projectStatusOpen(facts: ProjectStatusFacts, hold: ProjectStatusHold = {}): ProjectStatusRow[] {
   return facts.meetings.flatMap((meeting) => {
     // The same held-set as the facts: an item that holds a contact detail alone, or makes one with its neighbours, or a bare link, is not shown; it is counted in `more`.
-    const held = contactHeldBack(meeting.open, hold);
+    const held = factsHeldBack(meeting.open, hold);
     const shown = meeting.open.flatMap((text, index) => (held[index] === true ? [] : [projectStatusFlat(text)])).filter((text) => text !== '');
     // A meeting whose open items are all hidden still has a row: the card must not say nothing is open.
     const row = rowOf(meeting, shown, meeting.open.length + meeting.openMore, PROJECT_STATUS_OPEN_PER_MEETING_MAX, true);
