@@ -34,7 +34,7 @@ describe('scrubContactDetails: a number next to a removed link, with a word or l
   });
 
   it('keeps what dev scrubbed to nothing: several removed tokens and numbers on both sides, letterless addresses, glued letters on later tokens (PO security review)', () => {
-    for (const text of ['https://zalo.me 12/12/2026 zalo.me 5 x912/345/678', 'acme.com 912 1@2.3 91/23/45 x912/345/678', 'a@b.vn \u0661\u0662\u0663 1.500.000 912/345/678 Tel:Zalo:', 'Tel:Zalo: 0912345678 12:30 www.x 91/23/45 x912/345/678']) {
+    for (const text of ['https://zalo.me 12/12/2026 zalo.me 5 x912/345/678', 'acme.com 912 1@2.3 91/23/45 x912/345/678', 'a@example.com \u0661\u0662\u0663 1.500.000 912/345/678 Tel:Zalo:', 'Tel:Zalo: 0912345678 12:30 www.x 91/23/45 x912/345/678']) {
       expect(scrubContactDetails(text, 300), text).toBe('');
     }
   });
