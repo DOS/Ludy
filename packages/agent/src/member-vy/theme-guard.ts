@@ -5,6 +5,7 @@
 //   - whom something concerns (`themeNamesGrounded`): a name, a place or a product may be written only when a cited fact writes it, in the same letters, accents and capital included.
 // Nothing here reads a database, calls a model or keeps state; every function is pure and linear in the length of its text (a bounded look-ahead after each number, a single pass over the words).
 import { hasInvisibleFormat } from '../injection-guards.ts';
+import { NAME_GLUE } from '../name-glue.ts';
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------
 // Exact counts
@@ -198,9 +199,6 @@ export function writesCount(text: string, nounSource: string): boolean {
 // Names
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------
 
-// Where a name starts inside a word: an upper-case letter that follows a letter with no case or a lower-case one, a digit or a modifier letter ("chịHùng", "ʼHùng", "ـHùng" with a tatweel, "中Hùng", "2Hùng"). The
-// name is a word of its own, so a caseless prefix cannot hide it from the rule that a name must be written with a capital in the cited text (#9114). An upper-case letter after an upper-case one starts nothing.
-export const NAME_GLUE = /(?<=[\p{Ll}\p{Lm}\p{Lo}\p{Lt}\p{N}])(?=\p{Lu})/u;
 const LOOK_ALIKE = /[\u0250-\u02AF\u1D00-\u1DBF]/u;
 const lowerVi = (word: string): string => word.toLocaleLowerCase('vi');
 const isCapitalised = (word: string): boolean => {

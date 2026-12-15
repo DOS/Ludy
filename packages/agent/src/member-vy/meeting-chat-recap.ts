@@ -6,9 +6,9 @@
 // a check, the answer is empty and the caller shows the code-built list instead. Nothing is stored here.
 import { randomBytes } from 'node:crypto';
 import { escapePromptFences } from '../injection-guards.ts';
+import { NAME_GLUE } from '../name-glue.ts';
 import { privateText, revealPrivateText } from '../private-text.ts';
 import { inventsLink } from './link-guard.ts';
-import { NAME_GLUE } from './theme-guard.ts';
 import { checkCatchUp, CatchUpError } from './meeting-catch-up.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';

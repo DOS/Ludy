@@ -17,7 +17,7 @@
 // fenced as untrusted data. Nothing is stored or sent here; the brief is computed when it is read.
 import { draftFiguresOutside, draftLinksOutside } from './conversation.ts';
 import { crmFollowupDong } from './crm-followup.ts';
-import { NAME_GLUE } from './member-vy/theme-guard.ts';
+import { NAME_GLUE } from './name-glue.ts';
 import {
   hasAutonomousActionDirective,
   hasObfuscatedContactOrLink,

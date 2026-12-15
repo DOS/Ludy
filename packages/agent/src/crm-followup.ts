@@ -13,7 +13,7 @@
 // So even a model that tried to state a price or to point at another address cannot put a figure or a link in front of a customer that the books do not hold. Nothing is sent here.
 import { money } from '@ludy/l10n-vn';
 import { draftFiguresOutside, draftLinksOutside } from './conversation.ts';
-import { NAME_GLUE } from './member-vy/theme-guard.ts';
+import { NAME_GLUE } from './name-glue.ts';
 import { reminderTextProblem } from './reminder.ts';
 
 export type CrmFollowupReason =
