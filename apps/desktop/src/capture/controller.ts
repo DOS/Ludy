@@ -26,8 +26,11 @@ import {
 } from '../server-api.ts';
 import {
   consentBlocker,
+  DEFAULT_SUMMARY_TEMPLATE,
   formatCaptureAlreadyRunning,
+  normalizeSummaryTemplate,
   RECORDING_NOTICE,
+  type BuiltInSummaryTemplate,
   type RecordingNoticeLanguage,
 } from './consent.ts';
 import {
@@ -53,6 +56,7 @@ export interface CaptureDraft {
   consentAgreed: boolean;
   noticeLanguage: RecordingNoticeLanguage;
   liveNotes: boolean;
+  summaryTemplate?: BuiltInSummaryTemplate;
   targetPid?: number;
   source: CaptureSource;
   agendaId?: string;
@@ -104,6 +108,7 @@ export interface ConsentWindowViewState {
   clearLinkSelection?: boolean;
   strictConsentPolicy?: boolean;
   macAudioSettingsAvailable?: boolean;
+  summaryTemplate?: BuiltInSummaryTemplate;
   noticeVersion: string;
   noticeText: { vi: string; en: string };
 }
@@ -177,6 +182,8 @@ export interface CaptureControllerDeps {
   fetch: FetchLike;
   listWindows(): Promise<OfferedWindow[]>;
   getSession(): CaptureSessionInfo | null;
+  getSummaryTemplate?: (session: CaptureSessionInfo | null) => BuiltInSummaryTemplate | Promise<BuiltInSummaryTemplate>;
+  onSummaryTemplateUsed?: (template: BuiltInSummaryTemplate, session: CaptureSessionInfo) => void | Promise<void>;
   onTrayState(patch: Partial<CaptureTrayState>): void;
   onUploadComplete?: (info: {
     meetingId: string;
@@ -349,6 +356,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
   let linkTargets: DesktopLinkTargets = { projects: [], parties: [] };
   let linkTargetsSessionKey: string | null = null;
   let strictConsentKey: string | null = null;
+  let rememberedSummaryTemplate: BuiltInSummaryTemplate = DEFAULT_SUMMARY_TEMPLATE;
   let active: {
     recordingId: string;
     meetingId: string;
@@ -402,6 +410,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       clearLinkSelection: false,
       strictConsentPolicy: isStrictConsentPolicy(sess),
       macAudioSettingsAvailable: false,
+      summaryTemplate: rememberedSummaryTemplate,
       noticeVersion: RECORDING_NOTICE.version,
       noticeText: RECORDING_NOTICE.text,
       ...overrides,
@@ -470,10 +479,20 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       linkTargets = { projects: [], parties: [] };
       linkTargetsSessionKey = null;
     }
-    await Promise.all([refreshWindows(), refreshAgenda(), refreshLinkTargets()]);
+    const [, , , loadedTemplate] = await Promise.all([
+      refreshWindows(),
+      refreshAgenda(),
+      refreshLinkTargets(),
+      deps.getSummaryTemplate
+        ? Promise.resolve(deps.getSummaryTemplate(deps.getSession()))
+            .then((tpl) => normalizeSummaryTemplate(tpl))
+            .catch(() => DEFAULT_SUMMARY_TEMPLATE)
+        : Promise.resolve(DEFAULT_SUMMARY_TEMPLATE),
+    ]);
+    rememberedSummaryTemplate = sessionKeyOf(deps.getSession()) === key ? loadedTemplate : DEFAULT_SUMMARY_TEMPLATE;
     const requestedId = typeof options?.preselectedEventId === 'string' && options.preselectedEventId.length > 0 ? options.preselectedEventId : null;
     const preselectedEventId = requestedId !== null && agendaEvents.some((e) => e.id === requestedId) ? requestedId : null;
-    const view = currentView({ preselectedEventId });
+    const view = currentView({ preselectedEventId, summaryTemplate: rememberedSummaryTemplate });
     deps.ui.updateConsentState(view);
     return view;
   }
@@ -628,6 +647,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       // Step 2: Create the server meeting with the confirmed consent record BEFORE capturing or storing any audio.
       const projectId = optionalUuid(draft.projectId);
       const partyId = optionalUuid(draft.partyId);
+      const summaryTemplate = normalizeSummaryTemplate(draft.summaryTemplate);
       const createPromise = createDesktopMeeting(
         deps.fetch,
         apiUrl,
@@ -637,6 +657,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
           consentMethod: draft.consentMethod as ConsentMethod,
           consentNoticeVersion: RECORDING_NOTICE.version,
           liveNotes: draft.liveNotes,
+          summaryTemplate,
           ...(draft.agendaId ? { agendaId: draft.agendaId } : {}),
           ...(joinUrl ? { joinUrl } : {}),
           ...(projectId ? { projectId } : {}),
@@ -798,6 +819,8 @@ export function createCaptureController(deps: CaptureControllerDeps) {
 
       active.pumpPromise = pumpPieces(active);
       phase = 'recording';
+      rememberedSummaryTemplate = summaryTemplate;
+      void Promise.resolve(deps.onSummaryTemplateUsed?.(summaryTemplate, session)).catch(() => undefined);
       deps.onTrayState({ phase: 'recording', meetingTitle: title, elapsedMs: 0, warning: initialWarning });
       deps.ui.closeConsent();
       deps.ui.showPill(pillView(active, 0));

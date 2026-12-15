@@ -356,7 +356,8 @@ describe('G5 PII scan (#1628)', () => {
     }
   });
 
-  it('passes on the tree as it is, with a valid allowlist whose every entry is still needed', () => {
+  // This one scans the whole tracked tree (about 10k paths), which takes about 5.3 s on a loaded CI runner and so overran vitest's default 5 s (#8986). The scan itself is unchanged: only the time it may take.
+  it('passes on the tree as it is, with a valid allowlist whose every entry is still needed', { timeout: 30_000 }, () => {
     const allowlist = JSON.parse(readFileSync(ALLOWLIST_FILE, 'utf8'));
     expect(allowlistErrors(allowlist)).toEqual([]);
     const paths = trackedPaths();

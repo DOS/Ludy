@@ -2,10 +2,17 @@
 // Pre-recording UX helpers (#7919): clean default titles from allowlisted active meeting tabs (never non-meeting tabs),
 // 1-click timestamped quick titles, and remembering the member's last-used consent method while keeping consentAgreed
 // strictly unchecked on every recording (ADR-0047).
-import { CONSENT_METHODS, type ConsentMethod } from './consent.ts';
+import {
+  CONSENT_METHODS,
+  DEFAULT_SUMMARY_TEMPLATE,
+  normalizeSummaryTemplate,
+  type BuiltInSummaryTemplate,
+  type ConsentMethod,
+} from './consent.ts';
 import type { StorageArea } from './state.ts';
 
 export const LAST_CONSENT_METHOD_KEY = 'ludy-extension-last-consent-method';
+export const LAST_SUMMARY_TEMPLATE_KEY = 'ludy-extension-last-summary-template';
 const TITLE_MAX = 200;
 
 const MEET_HOST = 'meet.google.com';
@@ -40,6 +47,27 @@ export async function saveLastConsentMethod(area: StorageArea, method: ConsentMe
 
 export async function clearLastConsentMethod(area: StorageArea): Promise<void> {
   await area.remove(LAST_CONSENT_METHOD_KEY);
+}
+
+export function readLastSummaryTemplate(raw: unknown): BuiltInSummaryTemplate {
+  return normalizeSummaryTemplate(raw);
+}
+
+export async function loadLastSummaryTemplate(area: StorageArea): Promise<BuiltInSummaryTemplate> {
+  try {
+    const stored = await area.get(LAST_SUMMARY_TEMPLATE_KEY);
+    return readLastSummaryTemplate(stored[LAST_SUMMARY_TEMPLATE_KEY]);
+  } catch {
+    return DEFAULT_SUMMARY_TEMPLATE;
+  }
+}
+
+export async function saveLastSummaryTemplate(area: StorageArea, template: BuiltInSummaryTemplate): Promise<void> {
+  await area.set({ [LAST_SUMMARY_TEMPLATE_KEY]: normalizeSummaryTemplate(template) });
+}
+
+export async function clearLastSummaryTemplate(area: StorageArea): Promise<void> {
+  await area.remove(LAST_SUMMARY_TEMPLATE_KEY);
 }
 
 function two(n: number): string {
