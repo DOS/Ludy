@@ -196,7 +196,7 @@ suite('Vy rolling up what customers said this month (#9050)', () => {
       -100,
       'Họp khách 0901 234 567',
       {
-        summary: 'Khách chê giá cao.\nGọi khách theo số 0901234567\nXem https://example.test/gia\nNhắn số 0901​234567 giúp',
+        summary: 'Khách chê giá cao.\nGọi khách theo số 0901234567\nXem https://example.test/gia\nNhắn số 0901​234567 giúp\nSĐT 0912\n345 678\nLiên hệ 028\n38221234',
         decisions: ['Gửi báo giá cho khach@example.com', 'Gọi 0901 234 567 để chốt', 'Giảm giá cho khách'],
       },
       { link: 'party' },
@@ -208,7 +208,8 @@ suite('Vy rolling up what customers said this month (#9050)', () => {
     // The title of the meeting holds a phone number: the facts stand without it.
     for (const fact of facts) expect(fact.meeting).toBe('');
     const given = (lastPrompt as unknown as { user: string }).user;
-    for (const secret of ['0901', '234', 'khach@example.com', 'example.test', 'Gọi khách', 'Nhắn số']) expect(given, secret).not.toContain(secret);
+    // A number cut over two lines of the summary ("SĐT 0912" and "345 678", "Liên hệ 028" and "38221234") is held back too: each line alone holds none.
+    for (const secret of ['0901', '234', '0912', '345', '028', '38221234', 'khach@example.com', 'example.test', 'Gọi khách', 'Nhắn số', 'Liên hệ', 'SĐT']) expect(given, secret).not.toContain(secret);
   });
 
   it('asks nothing when no customer meeting is in the window, and nothing when every fact holds a contact detail', async () => {
