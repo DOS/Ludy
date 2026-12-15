@@ -4,7 +4,7 @@
 // "Nguyễn"); the tabs above the filter bar open the member's own views and the org's shared ones. Owners, admins and
 // members add a contact in a side panel (components/add-contact-panel.tsx) and edit one on its row (a tax code can be added, never changed); viewers read. A row opens a panel with the
 // contact's details, its notes (with the notes module) and its timeline.
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslations } from 'use-intl';
@@ -322,6 +322,8 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
       input: (cursor: string | undefined) => ({ filters: asked, ...(sort ? { sort } : {}), ...(cursor ? { cursor } : {}) }),
       initialPageParam: undefined as string | undefined,
       getNextPageParam: (page) => page.next ?? undefined,
+      // Keep the current list mounted while a debounced search or filter refetches so an open ContactSheet does not unmount and remount mid-interaction (#9125).
+      placeholderData: keepPreviousData,
     }),
   );
   const rows = contacts.data?.pages.flatMap((p) => p.items) ?? [];
@@ -655,7 +657,7 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
           {contacts.hasNextPage && (
             <div className="mt-3 flex flex-wrap items-center gap-3">
               <p className="text-xs text-muted-foreground">{t(mode === 'companies' ? 'companiesMore' : 'more', { count: rows.length })}</p>
-              <Button variant="outline" size="sm" disabled={contacts.isFetchingNextPage} onClick={() => void contacts.fetchNextPage()}>
+              <Button variant="outline" size="sm" disabled={contacts.isFetchingNextPage || contacts.isPlaceholderData} onClick={() => void contacts.fetchNextPage()}>
                 {t('loadMore')}
               </Button>
             </div>
