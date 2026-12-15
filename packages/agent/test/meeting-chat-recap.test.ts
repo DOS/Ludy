@@ -55,27 +55,29 @@ function fakeModel(answer: string) {
 }
 
 describe('namesGrounded (#8896)', () => {
-  const owners = new Set(['an', 'lan']);
   const cited = 'Gửi báo giá cho khách A An thứ Sáu';
 
   it('accepts the owner and the words the cited text holds, with or without accents and case', () => {
-    expect(namesGrounded('An gửi báo giá cho khách A trước thứ Sáu.', cited, owners)).toBe(true);
-    expect(namesGrounded('an gui bao gia cho khach A.', cited, owners)).toBe(true);
+    expect(namesGrounded('An gửi báo giá cho khách A trước thứ Sáu.', cited)).toBe(true);
+    expect(namesGrounded('an gui bao gia cho khach A.', cited)).toBe(true);
   });
 
-  it('refuses an owner of another row of the minutes, even as the first word of the line', () => {
-    expect(namesGrounded('Lan gửi báo giá cho khách A.', cited, owners)).toBe(false);
-    expect(namesGrounded('Báo giá do Lan gửi.', cited, owners)).toBe(false);
+  it('refuses a name the cited text does not hold, as the first word of the line or in the middle of it', () => {
+    expect(namesGrounded('Lan gửi báo giá cho khách A.', cited)).toBe(false);
+    expect(namesGrounded('Hùng gửi báo giá cho khách A trước thứ Sáu.', cited)).toBe(false);
+    expect(namesGrounded('Báo giá do Lan gửi.', cited)).toBe(false);
+    expect(namesGrounded('Đã chốt: Hùng gửi báo giá.', cited)).toBe(false);
   });
 
   it('refuses a capitalised word in the middle of a sentence that the cited text does not hold', () => {
-    expect(namesGrounded('Gửi báo giá cho Bình.', cited, owners)).toBe(false);
-    expect(namesGrounded('Gửi báo giá qua Zalo.', cited, owners)).toBe(false);
+    expect(namesGrounded('Gửi báo giá cho Bình.', cited)).toBe(false);
+    expect(namesGrounded('Gửi báo giá qua Zalo.', cited)).toBe(false);
   });
 
-  it('lets a sentence start with a word that is not an owner, and does not check lower-case words', () => {
-    expect(namesGrounded('Cần gửi báo giá cho khách A.', cited, owners)).toBe(true);
-    expect(namesGrounded('gửi báo giá cho khách hàng', cited, owners)).toBe(true);
+  it('lets a sentence start with an ordinary opener, and does not check lower-case words', () => {
+    expect(namesGrounded('Cần gửi báo giá cho khách A.', cited)).toBe(true);
+    expect(namesGrounded('Nhóm gửi báo giá cho khách A.', cited)).toBe(true);
+    expect(namesGrounded('gửi báo giá cho khách hàng', cited)).toBe(true);
   });
 });
 
@@ -116,10 +118,13 @@ describe('checkChatRecap (#8896)', () => {
     }
   });
 
-  it('empties the answer when a name moves from one item to another', () => {
-    const out = checkChatRecap(lines(item('An rà soát danh sách đơn gia hạn tuần tới.', ITEM_B)), SOURCE);
-    expect(out.lines).toEqual([]);
-    expect(out.dropped).toBe(1);
+  it('empties the answer when a name moves from one item to another, or a name the minutes do not hold appears', () => {
+    const moved = checkChatRecap(lines(item('An rà soát danh sách đơn gia hạn tuần tới.', ITEM_B)), SOURCE);
+    expect(moved.lines).toEqual([]);
+    expect(moved.dropped).toBe(1);
+    const invented = checkChatRecap(lines(item('Hùng rà soát danh sách đơn gia hạn tuần tới.', ITEM_B)), SOURCE);
+    expect(invented.lines).toEqual([]);
+    expect(invented.dropped).toBe(1);
   });
 
   it('keeps at most three lines for the shorter recap and six for the full one', () => {

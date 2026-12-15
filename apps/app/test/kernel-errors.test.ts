@@ -346,6 +346,7 @@ describe('kernel error codes', () => {
       'CATCH_UP_REDACTED',
       'CHAPTER_ANCHOR_LOST',
       'CHAT_RECAP_BUSY',
+      'CHAT_RECAP_EMPTY',
       'CHAT_RECAP_NOT_PUBLISHED',
       'CHAT_RECAP_OFF',
       'CHAT_RECAP_REDACTED',

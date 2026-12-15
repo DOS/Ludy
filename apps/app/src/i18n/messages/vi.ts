@@ -32006,6 +32006,7 @@ export const vi = {
       CATCH_UP_REDACTED: 'Biên bản có thông tin đã được ẩn nên chưa dùng Vy tóm tắt nhanh tại đây.',
       CHAT_RECAP_OFF: 'Hệ thống này chưa bật tính năng soạn tóm tắt cho nhóm chat bằng AI.',
       CHAT_RECAP_BUSY: 'AI đang bận soạn tóm tắt khác. Hãy thử lại sau vài phút.',
+      CHAT_RECAP_EMPTY: 'Biên bản này chưa có gì để tóm tắt.',
       CHAT_RECAP_NOT_PUBLISHED: 'Biên bản cuộc họp chưa được công bố nên chưa có gì để tóm tắt.',
       CHAT_RECAP_REDACTED: 'Biên bản có thông tin đã được ẩn nên chưa soạn tóm tắt cho nhóm chat tại đây.',
       NOTES_MINUTES_OFF: 'Hệ thống này chưa bật tính năng soạn biên bản từ ghi chú bằng Vy.',

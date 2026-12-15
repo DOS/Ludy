@@ -32004,6 +32004,7 @@ export const en = {
       CATCH_UP_REDACTED: 'These shared minutes contain redacted details, so Vy catch-up is unavailable.',
       CHAT_RECAP_OFF: 'Writing the chat-group recap with AI is not turned on on this system.',
       CHAT_RECAP_BUSY: 'AI is busy writing another recap. Try again in a few minutes.',
+      CHAT_RECAP_EMPTY: 'There is nothing to recap in these minutes.',
       CHAT_RECAP_NOT_PUBLISHED: 'The meeting minutes are not published yet, so there is nothing to recap.',
       CHAT_RECAP_REDACTED: 'These minutes contain redacted details, so the chat-group recap is unavailable here.',
       NOTES_MINUTES_OFF: 'Vy drafting minutes from typed notes is not turned on on this system.',

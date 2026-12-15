@@ -91,7 +91,7 @@ suite('chat recap of published minutes (#8896)', () => {
     ...over,
   });
 
-  async function seedMeeting(opts: { published?: boolean; redacted?: boolean; expired?: boolean } = {}) {
+  async function seedMeeting(opts: { published?: boolean; redacted?: boolean; expired?: boolean; onlyContact?: boolean } = {}) {
     const meetingId = randomUUID();
     const retentionExpr = opts.expired ? 'current_date - 1' : 'current_date + 365';
     await sqlAdmin(
@@ -121,13 +121,15 @@ suite('chat recap of published minutes (#8896)', () => {
     if (opts.published !== false) {
       const decisions = opts.redacted
         ? [`Liên hệ ${REDACTION_MARK_BY_KIND.email} để nhận báo giá.`]
-        : ['Chốt ngân sách 15.000.000 đ cho chiến dịch tháng 12.', 'Giữ lịch phát hành vào thứ sáu.', PHONE_DECISION];
+        : opts.onlyContact
+          ? [PHONE_DECISION]
+          : ['Chốt ngân sách 15.000.000 đ cho chiến dịch tháng 12.', 'Giữ lịch phát hành vào thứ sáu.', PHONE_DECISION];
       await sqlAdmin(
         `INSERT INTO ludy_meetings.meeting_result (org_id, meeting_id, summary, decisions, feature, stage)
          VALUES ($1, $2, $3, $4::jsonb, 'manual', 'published')`,
         [orgId, meetingId, SECRET_SUMMARY, JSON.stringify(decisions)],
       );
-      await sqlAdmin(
+      if (!opts.onlyContact) await sqlAdmin(
         `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, who_parsed, when_drafted, stage, status, task_id, tainted, transcript_seconds, flags)
          VALUES
            ($1, $2, $3, 'Gửi báo giá 15.000.000 đ cho khách A', 'Lan', null, 'thứ năm', 'published', 'suggested', null, false, 10, '[]'::jsonb),
@@ -194,6 +196,7 @@ suite('chat recap of published minutes (#8896)', () => {
     const { meetingId } = await seedMeeting();
     const unpub = await seedMeeting({ published: false });
     const redacted = await seedMeeting({ redacted: true });
+    const onlyContact = await seedMeeting({ onlyContact: true });
     const expired = await seedMeeting({ expired: true });
 
     // A non-reader (even the org owner) and an expired text date are a 404; a viewer is refused; 0 model calls.
@@ -219,6 +222,11 @@ suite('chat recap of published minutes (#8896)', () => {
     expect(await refuses(runMeetingChatRecap(deps(), orgId, asUser('reader'), { meetingId: unpub.meetingId }))).toMatchObject({ code: 'CHAT_RECAP_NOT_PUBLISHED', status: 422 });
     expect(await chatRecapStatusOf(deps(), orgId, asUser('reader'), redacted.meetingId)).toMatchObject({ ready: false, notReadyReason: 'redacted', lines: [], available: false });
     expect(await refuses(runMeetingChatRecap(deps(), orgId, asUser('reader'), { meetingId: redacted.meetingId }))).toMatchObject({ code: 'CHAT_RECAP_REDACTED', status: 422 });
+
+    // Only a decision with a phone number: nothing is left to recap, so the status says so and no run is opened.
+    expect(await chatRecapStatusOf(deps(), orgId, asUser('reader'), onlyContact.meetingId)).toMatchObject({ ready: false, notReadyReason: 'empty', lines: [], available: false });
+    expect(await refuses(exec('reader', 'meetings.chat_recap.start', { meetingId: onlyContact.meetingId }))).toMatchObject({ code: 'CHAT_RECAP_EMPTY', status: 422 });
+    expect(await runMeetingChatRecap(deps(), orgId, asUser('reader'), { meetingId: onlyContact.meetingId })).toEqual({ state: 'none', errorCode: null, lines: [], total: 0, dropped: 0 });
 
     // AI off (the switch, or no model): the list is still there and Vy is not offered; asking for Vy's wording is refused.
     setSummaryEnabled(false);

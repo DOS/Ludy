@@ -2,7 +2,7 @@
 // "Tóm tắt cho nhóm chat" (#8896, ADR-0049): one call of the caller's own Vy over the PUBLISHED decisions and action items of one meeting (no summary, transcript, draft, note, CRM, party or other meeting),
 // worded as a few short lines to copy into a chat group. Every line must cite one published decision index or action item id and pass the checks of the catch-up (prompt injection, stealth controls,
 // contact and link, figures, a quotation, a number in words, a weekday or relative date, a day and month swapped, a dropped negation), and a NAME the line writes (an owner) must be one the cited text
-// holds (a name of another row of the minutes may not move onto this line). A recap pasted into a chat group goes to people who read it as the company's word, so it is all or nothing: when one line fails
+// holds (a name of another row of the minutes may not move onto this line, and a name the minutes do not hold may not appear). A recap pasted into a chat group goes to people who read it as the company's word, so it is all or nothing: when one line fails
 // a check, the answer is empty and the caller shows the code-built list instead. Nothing is stored here.
 import { randomBytes } from 'node:crypto';
 import { escapePromptFences } from '../injection-guards.ts';
@@ -46,31 +46,23 @@ const edgeTrim = (token: string): string => token.replace(/^[^\p{L}\p{N}]+|[^\p{
 // A capitalised word, "An", "Bình", "Zalo" or "VAT": a name, a product or an acronym (a word of digits only is a figure, which the number check holds).
 const capitalised = (word: string): boolean => /^\p{Lu}/u.test(word) && /\p{L}/u.test(word);
 
-/** The capitalised words the owners of the published rows are written with ("chị Nguyễn Thị An": Nguyễn, Thị, An), folded; a line may use one only if its own cited text holds it. */
-function ownerWords(items: ChatRecapSource['items']): Set<string> {
-  const out = new Set<string>();
-  for (const item of items) {
-    for (const raw of item.who.split(/\s+/u)) {
-      const word = edgeTrim(raw);
-      if (word !== '' && capitalised(word)) out.add(fold(word));
-    }
-  }
-  return out;
-}
+// Capitalised words a sentence may start with although the cited text does not hold them: ordinary openers, never a person. Folded (no case, no accents). A name is not here: a line that starts with a name
+// that its cited text does not hold ("Hùng gửi báo giá" over an item of Lan) fails the check and the caller shows the code-built list.
+const SENTENCE_OPENERS: ReadonlySet<string> = new Set(['nhom', 'doi', 'can', 'da', 'se', 'hay', 'moi', 'cac', 'chung', 'ca', 'viec', 'team', 'we', 'the', 'all', 'please', 'need', 'everyone']);
 
 /**
- * Whether the names a line writes come from its cited text: a capitalised word in the middle of a sentence (a name, a place, a product) must be a word of the cited text, and an owner's name of ANY row of
- * the minutes (the first word of a sentence included) must be a word of the cited text, so an owner is never moved from one item to another. A word is compared without case or accents.
+ * Whether the names a line writes come from its cited text. Every capitalised word of the line (a name, a place, a product, an acronym) must be a word of the cited text, compared without case or accents,
+ * the first word of a sentence included: an owner is never moved from one item to another, and an owner the minutes do not hold is never invented. The one exemption is an ordinary sentence opener
+ * (SENTENCE_OPENERS). A name written in lower case is not told from a word, and a claim in plain words is not checked (the catch-up checks do not either); a line that fails falls back to the code-built list.
  */
-export function namesGrounded(text: string, citedText: string, owners: ReadonlySet<string>): boolean {
+export function namesGrounded(text: string, citedText: string): boolean {
   const cited = new Set(citedText.split(/\s+/u).map((raw) => fold(edgeTrim(raw))).filter((w) => w !== ''));
-  const tokens = text.split(/\s+/u);
   let sentenceStart = true;
-  for (const raw of tokens) {
+  for (const raw of text.split(/\s+/u)) {
     const word = edgeTrim(raw);
     if (word !== '' && capitalised(word)) {
       const folded = fold(word);
-      if (!cited.has(folded) && (!sentenceStart || owners.has(folded))) return false;
+      if (!cited.has(folded) && !(sentenceStart && SENTENCE_OPENERS.has(folded))) return false;
     }
     sentenceStart = /[.!?:;]$/u.test(raw);
   }
@@ -92,7 +84,6 @@ export function checkChatRecap(raw: string, source: Pick<ChatRecapSource, 'decis
     if (error instanceof CatchUpError) throw new ChatRecapError('CHAT_RECAP_UNPARSABLE', 'Vy chat recap response was not valid JSON with a lines array');
     throw error;
   }
-  const owners = ownerWords(source.items);
   const itemById = new Map(source.items.map((item) => [item.id, item]));
   let dropped = checked.dropped;
   const kept: string[] = [];
@@ -104,7 +95,7 @@ export function checkChatRecap(raw: string, source: Pick<ChatRecapSource, 'decis
             const item = itemById.get(line.cite.itemId);
             return item ? [item.title, item.who, item.when].filter((part) => part.trim() !== '').join(' ') : '';
           })();
-    if (!namesGrounded(line.text, cited, owners)) {
+    if (!namesGrounded(line.text, cited)) {
       dropped += 1;
       continue;
     }

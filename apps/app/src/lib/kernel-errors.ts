@@ -1095,6 +1095,7 @@ export const KERNEL_ERROR_CODES = [
   // The chat-group recap of published minutes (#8896).
   'CHAT_RECAP_OFF',
   'CHAT_RECAP_BUSY',
+  'CHAT_RECAP_EMPTY',
   'CHAT_RECAP_NOT_PUBLISHED',
   'CHAT_RECAP_REDACTED',
   // Draft minutes from typed notes for an unrecorded meeting (#5129).
@@ -3005,6 +3006,7 @@ const LIBRARY_CODES: ReadonlySet<KernelErrorCode> = new Set([
   'CATCH_UP_REDACTED',
   'CHAPTER_ANCHOR_LOST',
   'CHAT_RECAP_BUSY',
+  'CHAT_RECAP_EMPTY',
   'CHAT_RECAP_NOT_PUBLISHED',
   'CHAT_RECAP_OFF',
   'CHAT_RECAP_REDACTED',

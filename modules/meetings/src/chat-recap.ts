@@ -163,6 +163,8 @@ const chatRecapStart = defineCommand({
     const data = await readPublished(ctx, input.meetingId);
     if (data.kind === 'not_published') throw new DomainError('CHAT_RECAP_NOT_PUBLISHED', 422, 'Meeting minutes are not published yet');
     if (data.kind === 'redacted') throw new DomainError('CHAT_RECAP_REDACTED', 422, 'Meeting minutes contain redacted content');
+    // Nothing left to recap after the contact rule: no run is opened (the status says so too).
+    if (chatRecapLines(recapSource(data.decisions, data.items), false).lines.length === 0) throw new DomainError('CHAT_RECAP_EMPTY', 422, 'There is nothing to recap in these minutes');
     const vy = await vyReason(ctx);
     if (vy === 'off') throw new DomainError('CHAT_RECAP_OFF', 422, 'Vy writing the chat recap is turned off for this workspace');
     if (vy === 'forbidden') throw new DomainError('VY_NOT_ALLOWED', 403, 'You do not have permission to use Vy');
