@@ -986,9 +986,9 @@ suite('the extension token past the HTTP edge: scope, standing and meetings (#25
     const otherOffAgendaId = randomUUID();
 
     // Create 3 real tasks for linked-task status filtering (open in_progress, done, cancelled).
-    const openTaskId = (await runtime.execute<{ taskId: string }>('kernel.task.create', { title: 'Open linked task' }, { actor: browser(users.member), orgId: orgA })).taskId;
-    const doneTaskId = (await runtime.execute<{ taskId: string }>('kernel.task.create', { title: 'Done linked task' }, { actor: browser(users.member), orgId: orgA })).taskId;
-    const cancelledTaskId = (await runtime.execute<{ taskId: string }>('kernel.task.create', { title: 'Cancelled linked task' }, { actor: browser(users.member), orgId: orgA })).taskId;
+    const openTaskId = (await runtime.execute<{ taskId: string }>('kernel.task.create', { title: 'Open linked task', assigneePositionId: null }, { actor: browser(users.member), orgId: orgA })).taskId;
+    const doneTaskId = (await runtime.execute<{ taskId: string }>('kernel.task.create', { title: 'Done linked task', assigneePositionId: null }, { actor: browser(users.member), orgId: orgA })).taskId;
+    const cancelledTaskId = (await runtime.execute<{ taskId: string }>('kernel.task.create', { title: 'Cancelled linked task', assigneePositionId: null }, { actor: browser(users.member), orgId: orgA })).taskId;
 
     await admin(async (c) => {
       await c.query(`UPDATE ludy_kernel.task SET status = 'in_progress', due = '2026-12-22T05:00:00Z'::timestamptz WHERE org_id = $1 AND id = $2`, [orgA, openTaskId]);
@@ -1077,9 +1077,9 @@ suite('the extension token past the HTTP edge: scope, standing and meetings (#25
 
       // Private notes and transcript segments on prevPublishedId must never leak.
       await c.query(
-        `INSERT INTO ludy_meetings.meeting_note (org_id, meeting_id, author_user_id, body)
-         VALUES ($1, $2, $3, 'SECRET_PRIVATE_NOTE_NEVER_LEAK')`,
-        [orgA, prevPublishedId, users.member],
+        `INSERT INTO ludy_meetings.meeting_note (org_id, meeting_id, body)
+         VALUES ($1, $2, 'SECRET_PRIVATE_NOTE_NEVER_LEAK')`,
+        [orgA, prevPublishedId],
       );
       await c.query(
         `INSERT INTO ludy_meetings.transcript_segment (org_id, meeting_id, start_seconds, end_seconds, speaker_label, text, stage)
@@ -1087,18 +1087,18 @@ suite('the extension token past the HTTP edge: scope, standing and meetings (#25
         [orgA, prevPublishedId],
       );
 
-      // Upcoming and out-of-window calendar_agenda rows.
+      // Upcoming and out-of-window calendar_agenda rows (20-26 min ahead so starts_at - 15m > now() and prior tests' recordings at now() do not hide them).
       await c.query(
         `INSERT INTO ludy_meetings.calendar_agenda (org_id, id, connection_id, user_id, external_id, title, starts_at, ends_at, time_zone, join_url, invitee_count, series_id)
          VALUES
-           ($1, $2, $3, $4, 'ev-pub', 'Họp tuần này', now() + interval '10 minutes', now() + interval '40 minutes', 'Asia/Ho_Chi_Minh', 'https://meet.google.com/abc-defg-hij?pwd=SECRET_JOIN', 3, $5),
-           ($1, $6, $3, $4, 'ev-draft', 'Họp nháp', now() + interval '12 minutes', now() + interval '42 minutes', 'Asia/Ho_Chi_Minh', NULL, 2, $7),
-           ($1, $8, $3, $4, 'ev-exp', 'Họp hết hạn', now() + interval '14 minutes', now() + interval '44 minutes', 'Asia/Ho_Chi_Minh', NULL, 2, $9),
-           ($1, $10, $3, $4, 'ev-empty', 'Họp trống sau lọc', now() + interval '16 minutes', now() + interval '46 minutes', 'Asia/Ho_Chi_Minh', NULL, 2, $11),
+           ($1, $2, $3, $4, 'ev-pub', 'Họp tuần này', now() + interval '20 minutes', now() + interval '50 minutes', 'Asia/Ho_Chi_Minh', 'https://meet.google.com/abc-defg-hij?pwd=SECRET_JOIN', 3, $5),
+           ($1, $6, $3, $4, 'ev-draft', 'Họp nháp', now() + interval '22 minutes', now() + interval '52 minutes', 'Asia/Ho_Chi_Minh', NULL, 2, $7),
+           ($1, $8, $3, $4, 'ev-exp', 'Họp hết hạn', now() + interval '24 minutes', now() + interval '54 minutes', 'Asia/Ho_Chi_Minh', NULL, 2, $9),
+           ($1, $10, $3, $4, 'ev-empty', 'Họp trống sau lọc', now() + interval '26 minutes', now() + interval '56 minutes', 'Asia/Ho_Chi_Minh', NULL, 2, $11),
            ($1, $12, $3, $4, 'ev-far', 'Họp quá xa', now() + interval '45 minutes', now() + interval '75 minutes', 'Asia/Ho_Chi_Minh', NULL, 2, $5),
            ($1, $13, $3, $4, 'ev-ended', 'Họp đã qua', now() - interval '60 minutes', now() - interval '10 minutes', 'Asia/Ho_Chi_Minh', NULL, 2, $5),
-           ($1, $14, $15, $16, 'ev-owner', 'Họp owner không có quyền đọc', now() + interval '10 minutes', now() + interval '40 minutes', 'Asia/Ho_Chi_Minh', NULL, 2, $5),
-           ($1, $17, $18, $19, 'ev-other-off', 'Họp tắt đọc lịch', now() + interval '10 minutes', now() + interval '40 minutes', 'Asia/Ho_Chi_Minh', NULL, 2, $5)`,
+           ($1, $14, $15, $16, 'ev-owner', 'Họp owner không có quyền đọc', now() + interval '20 minutes', now() + interval '50 minutes', 'Asia/Ho_Chi_Minh', NULL, 2, $5),
+           ($1, $17, $18, $19, 'ev-other-off', 'Họp tắt đọc lịch', now() + interval '20 minutes', now() + interval '50 minutes', 'Asia/Ho_Chi_Minh', NULL, 2, $5)`,
         [
           orgA,
           agendaInWindowId,

@@ -134,6 +134,8 @@ async function mountPopup(opts: {
       const db = {
         objectStoreNames: { contains: () => true },
         createObjectStore: () => ({}),
+        close: () => undefined,
+        onversionchange: null as null | (() => void),
         transaction: () => ({
           objectStore: () => ({
             getAll: () => {
@@ -291,7 +293,7 @@ describe('extension popup Sắp họp Pre-Meeting Prep Card (#8914)', () => {
       expect(openBtn?.textContent).toBe('Mở trên Ludy');
       openBtn?.click();
       await flushTicks();
-      expect(openedTabs).toEqual([`https://app.ludy.vn/o/dos/meetings/${PREV_MEETING_ID}`]);
+      expect(openedTabs).toEqual([`https://app.ludy.vn/dos/meetings/${PREV_MEETING_ID}`]);
     } finally {
       vi.unstubAllGlobals();
     }

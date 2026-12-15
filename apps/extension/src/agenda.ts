@@ -129,17 +129,16 @@ export function readAgendaPrep(raw: unknown): AgendaPrep | null {
   return { enabled, items: out };
 }
 
-// Builds a safe Ludy deep link to the prior meeting after strict UUID validation and origin pinning via ludyUrl (#8914).
+// Builds a safe Ludy deep link to the prior meeting after strict UUID, org slug, and origin validation via ludyUrl (#8914).
 export function agendaPrepUrl(baseAddress: string, previousMeetingId: string, orgSlug?: string): string | null {
   const id = previousMeetingId.trim().toLowerCase();
   if (!AGENDA_UUID_RE.test(id)) return null;
   const parsed = parseAddress(baseAddress, { allowLoopbackIp: true });
   if ('problem' in parsed || parsed.origin !== baseAddress) return null;
   const slug = orgSlug?.trim() ?? '';
-  if (slug !== '' && (slug.includes('/') || slug.includes('\\') || slug === '.' || slug === '..')) return null;
-  const path = slug !== '' ? `/o/${encodeURIComponent(slug)}/meetings/${encodeURIComponent(id)}` : `/meetings/${encodeURIComponent(id)}`;
+  if (slug === '' || slug.includes('/') || slug.includes('\\') || slug === '.' || slug === '..') return null;
   try {
-    return ludyUrl(parsed.origin, path);
+    return ludyUrl(parsed.origin, `/${encodeURIComponent(slug)}/meetings/${encodeURIComponent(id)}`);
   } catch {
     return null;
   }

@@ -980,7 +980,7 @@ async function main(): Promise<void> {
       homeAgendaPrep = homeAgendaPrep.filter((item) => homeUpcomingEvents.some((ev) => ev.id.toLowerCase() === item.agendaId));
       homeAgendaSessionKey = key;
       pushHomeState();
-      if (homeUpcomingEvents.length > 0) {
+      if (homeUpcomingEvents.length > 0 && homeWindow && !homeWindow.isDestroyed()) {
         const sess = desktop.currentSession();
         if (sess && sess.agendaEnabled) {
           const prep = await fetchAgendaPrep(globalThis.fetch, sess.apiUrl ?? sess.ludyUrl, sess.token);
@@ -989,7 +989,7 @@ async function main(): Promise<void> {
             pushHomeState();
           }
         }
-      } else {
+      } else if (homeUpcomingEvents.length === 0) {
         homeAgendaPrep = [];
       }
       return homeUpcomingEvents;

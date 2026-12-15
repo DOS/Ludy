@@ -117,14 +117,14 @@ export const zAgendaPrepInput = z.strictObject({});
 export type AgendaPrepInput = z.infer<typeof zAgendaPrepInput>;
 export const zAgendaPrepActionItem = z.strictObject({
   title: z.string(),
-  dueDate: z.string().nullable(),
+  dueDate: z.string().max(10).nullable(),
 });
 export type AgendaPrepActionItem = z.infer<typeof zAgendaPrepActionItem>;
 export const zAgendaPrepItem = z.strictObject({
   agendaId: zId,
   previousMeetingId: zId,
   previousMeetingTitle: z.string(),
-  previousMeetingDate: z.string(),
+  previousMeetingDate: z.iso.datetime({ offset: true }),
   decisions: z.array(z.string()).max(AGENDA_PREP_DECISIONS_MAX),
   openActions: z.array(zAgendaPrepActionItem).max(AGENDA_PREP_ACTIONS_MAX),
 });

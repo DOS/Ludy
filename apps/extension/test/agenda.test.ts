@@ -78,8 +78,9 @@ describe('pre-meeting prep parsing, deep link guard, and bilingual copy (#8914)'
   });
 
   it('builds safe Ludy deep links strictly after UUID and origin validation', () => {
-    expect(agendaPrepUrl('https://app.ludy.vn', PREV_MEETING_ID, 'dos')).toBe(`https://app.ludy.vn/o/dos/meetings/${PREV_MEETING_ID}`);
-    expect(agendaPrepUrl('https://app.ludy.vn', PREV_MEETING_ID)).toBe(`https://app.ludy.vn/meetings/${PREV_MEETING_ID}`);
+    expect(agendaPrepUrl('https://app.ludy.vn', PREV_MEETING_ID, 'dos')).toBe(`https://app.ludy.vn/dos/meetings/${PREV_MEETING_ID}`);
+    expect(agendaPrepUrl('https://app.ludy.vn', PREV_MEETING_ID)).toBeNull();
+    expect(agendaPrepUrl('https://app.ludy.vn', PREV_MEETING_ID, '')).toBeNull();
     expect(agendaPrepUrl('https://app.ludy.vn', 'not-a-uuid', 'dos')).toBeNull();
     expect(agendaPrepUrl('https://app.ludy.vn', '../settings', 'dos')).toBeNull();
     expect(agendaPrepUrl('https://app.ludy.vn', 'javascript:alert(1)', 'dos')).toBeNull();
