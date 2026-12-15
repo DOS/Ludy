@@ -348,7 +348,7 @@ suite('crm.enrichment (#8943)', () => {
             },
           ],
         },
-        { actor: { type: 'system', name: 'worker' }, orgId: o.orgId, idempotencyKey: randomUUID() },
+        { actor: { type: 'system', component: 'worker' }, orgId: o.orgId, idempotencyKey: randomUUID() },
       ),
     ).rejects.toMatchObject({ status: 403 });
 
