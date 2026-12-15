@@ -425,16 +425,17 @@ suite('inbox bulk triage and saved-reply merge context (#9086)', () => {
       )[0]!.id;
 
       const addBooking = async (typeId: string, calHost: string, startsSql: string, endsSql: string, opts: { status?: string; unverified?: boolean } = {}) => {
+        const isCancelled = opts.status === 'cancelled';
         const calId = (
           await rows<{ id: string }>(
-            `INSERT INTO ludy_kernel.calendar_event (org_id, user_id, starts_at, ends_at, time_zone, kind, status, created_by)
-             VALUES ($1, $2, ${startsSql}, ${endsSql}, 'Asia/Ho_Chi_Minh', 'booking', 'active', $2) RETURNING id`,
-            [o.orgId, calHost],
+            `INSERT INTO ludy_kernel.calendar_event (org_id, user_id, starts_at, ends_at, time_zone, kind, status, cancelled_at, created_by)
+             VALUES ($1, $2, ${startsSql}, ${endsSql}, 'Asia/Ho_Chi_Minh', 'booking', $3, ${isCancelled ? 'now()' : 'NULL'}, $2) RETURNING id`,
+            [o.orgId, calHost, isCancelled ? 'cancelled' : 'active'],
           )
         )[0]!.id;
         await rows(
-          `INSERT INTO ludy_crm.booking (org_id, event_type_id, calendar_event_id, starts_at, ends_at, status, party_id, party_unverified, visitor_name, time_zone)
-           VALUES ($1, $2, $3, ${startsSql}, ${endsSql}, $4, $5, $6, 'Chị Hoa', 'Asia/Ho_Chi_Minh')`,
+          `INSERT INTO ludy_crm.booking (org_id, event_type_id, calendar_event_id, starts_at, ends_at, status, cancelled_at, party_id, party_unverified, visitor_name, time_zone)
+           VALUES ($1, $2, $3, ${startsSql}, ${endsSql}, $4, ${isCancelled ? 'now()' : 'NULL'}, $5, $6, 'Chị Hoa', 'Asia/Ho_Chi_Minh')`,
           [o.orgId, typeId, calId, opts.status ?? 'confirmed', personRes.partyId, opts.unverified ?? false],
         );
       };

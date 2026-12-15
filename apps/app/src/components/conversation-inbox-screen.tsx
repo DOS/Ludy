@@ -168,9 +168,8 @@ export function NoChannelsEmpty({ slug, address, canConnect = true }: { slug: st
 }
 
 function findScrollAnchor(listEl: HTMLUListElement | null, viewportTop: number): { id: string; offset: number } | null {
-  if (!listEl) return null;
+  if (!listEl?.children || listEl.children.length === 0) return null;
   const rows = listEl.children;
-  if (rows.length === 0) return null;
   let lo = 0;
   let hi = rows.length - 1;
   let found = -1;
@@ -186,7 +185,7 @@ function findScrollAnchor(listEl: HTMLUListElement | null, viewportTop: number):
   }
   if (found < 0) return null;
   const target = rows[found] as HTMLElement;
-  const id = target.dataset.conversationId;
+  const id = target.dataset?.conversationId ?? target.getAttribute?.('data-conversation-id');
   return id ? { id, offset: target.getBoundingClientRect().top - viewportTop } : null;
 }
 
@@ -641,7 +640,7 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
     if (hideList) return;
     const container = listScrollRef.current;
     const isContainerScroll = container !== null && container.scrollHeight > container.clientHeight;
-    const scrollPos = isContainerScroll ? container.scrollTop : typeof window !== 'undefined' ? window.scrollY : 0;
+    const scrollPos = isContainerScroll ? container.scrollTop : typeof window !== 'undefined' ? (window.scrollY ?? 0) : 0;
     if (isContainerScroll) listScrollTopRef.current = scrollPos;
     else if (typeof window !== 'undefined') windowScrollYRef.current = scrollPos;
     if (scrollPos <= 0) {
@@ -713,9 +712,9 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
     if (!hideList && !listRefetchFailed && list.loaded && target?.anchorId && listUlRef.current) {
       const ul = listUlRef.current;
       let anchorEl: HTMLElement | null = null;
-      for (const child of ul.children) {
+      for (const child of ul.children ?? []) {
         const row = child as HTMLElement;
-        if (row.dataset.conversationId === target.anchorId) {
+        if (row.dataset?.conversationId === target.anchorId) {
           anchorEl = row;
           break;
         }
@@ -753,9 +752,9 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
       const ul = listUlRef.current;
       let anchorRow: HTMLElement | null = null;
       if (target?.anchorId && ul) {
-        for (const child of ul.children) {
+        for (const child of ul.children ?? []) {
           const row = child as HTMLElement;
-          if (row.dataset.conversationId === target.anchorId) {
+          if (row.dataset?.conversationId === target.anchorId) {
             anchorRow = row;
             break;
           }

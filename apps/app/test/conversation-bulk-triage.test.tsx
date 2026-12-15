@@ -314,6 +314,7 @@ function patchDomGlobals(body: FakeDomNode): () => void {
     g[key] = value;
   };
   setGlobal('scrollTo', () => undefined);
+  setGlobal('scrollY', 0);
   const doc = g.document as Record<string, unknown>;
   doc.oninput = null;
   doc.onchange = null;
