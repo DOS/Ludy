@@ -86,6 +86,7 @@ export const financeManifest = defineModule({
       marketplace_stock_push_batch: columns(['org_id', 'id', 'legal_entity_id', 'connection_id', 'batch_digest', 'status', 'requested_by', 'requested_at', 'completed_at', 'total_items', 'succeeded_items', 'failed_items', 'ambiguous_items', 'created_at', 'updated_at']),
       marketplace_stock_push_item: columns(['org_id', 'id', 'legal_entity_id', 'batch_id', 'listing_id', 'item_id', 'warehouse_id', 'expected_on_hand', 'safety_buffer', 'pushed_quantity', 'status', 'error_code', 'provider_request_id', 'sent_at', 'completed_at', 'created_at', 'updated_at']),
       marketplace_vat_rate: columns(['org_id', 'id', 'legal_entity_id', 'effective_from', 'method', 'vat_percent', 'created_by', 'created_at']),
+      micro_enterprise_profile: columns(['org_id', 'id', 'legal_entity_id', 'effective_from', 'enabled', 'vat_method', 'cit_method', 'created_by', 'created_at']),
       misa_amis_callback_pending: columns(['seq', 'org_refid', 'voucher_type', 'org_company_code', 'success', 'error_code', 'received_at', 'claimed_at', 'product'], { error_message: 'sensitive' }),
       // The item lookup columns (#4153): the typed search term and, for at most 10 minutes, the firm's own item codes and names are classified like a catalogue name (misa_amis_match.candidate_name); the member who asked, the dates and the fixed failure code are internal.
       misa_amis_connection: columns(['org_id', 'id', 'legal_entity_id', 'channel_connection_id', 'org_company_code', 'last_test_state', 'last_tested_at', 'created_by', 'created_at', 'product', 'default_service_item_code', 'default_sales_item_code', 'default_sales_stock_code', 'unit_aliases', 'item_lookup_state', 'item_lookup_requested_by', 'item_lookup_requested_at', 'item_lookup_expires_at', 'item_lookup_failure'], { item_lookup_term: 'pii', item_lookup_result: 'pii' }),
@@ -172,6 +173,7 @@ export const financeManifest = defineModule({
     { type: 'finance.journal_entry', table: 'journal_entry', legalEntityScoped: true, audit: 'append_only' },
     { type: 'finance.journal_voucher', table: 'journal_voucher', legalEntityScoped: true, numbering: { docType: 'finance.journal_voucher' }, audit: 'append_only' },
     { type: 'finance.marketplace_connection', table: 'marketplace_connection', legalEntityScoped: true, audit: 'command' },
+    { type: 'finance.micro_enterprise_profile', table: 'micro_enterprise_profile', legalEntityScoped: true, audit: 'append_only' },
     { type: 'finance.misa_amis_connection', table: 'misa_amis_connection', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.misa_amis_push', table: 'misa_amis_push', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.owner_tax_confirmation', table: 'owner_tax_confirmation', legalEntityScoped: true, audit: 'append_only' },

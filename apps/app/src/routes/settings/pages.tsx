@@ -29,6 +29,7 @@ import { BankAccountNumbersCard } from '../bank-account-numbers.tsx';
 import { BankAccountRulesCard } from '../bank-account-rules.tsx';
 import { BankPartyRulesCard } from '../bank-party-rules.tsx';
 import { BooksRegimeCard } from '../books-regime.tsx';
+import { Tt58ProfileCard } from '../tt58-profile.tsx';
 import { EventTypesCard } from '../event-types.tsx';
 import { IntegrationsSection } from '../integrations.tsx';
 import { MarketplaceVatRateCard } from '../marketplace-vat-rate.tsx';
@@ -250,6 +251,10 @@ export function SettingsAccountingPage() {
           {/* The regime the books follow, Circular 133 or 99, and the switch (#1403). Every member reads it; an owner chooses, an owner or an admin takes a choice back. */}
           <Anchor id={SETTINGS_CARD.booksRegime}>
             <BooksRegimeCard key={`books-regime:${org.slug}`} role={org.role} />
+          </Anchor>
+          {/* Circular 58/2026/TT-BTC micro-enterprise opt-in profile (#8905, TT58-1; parent #8461). Optional view over TT133, Draft/Preview until #61. */}
+          <Anchor id={SETTINGS_CARD.tt58Profile}>
+            <Tt58ProfileCard key={`tt58-profile:${org.slug}`} role={org.role} />
           </Anchor>
           {/* The chart of accounts belongs to the finance module (#319). */}
           <Anchor id={SETTINGS_CARD.chartOfAccounts}>
