@@ -98,13 +98,17 @@ test('Wave 15H calendar sync bar, quick export, Notes Meetings Hub, and meeting-
     await page.keyboard.press('Escape');
     await expect(page.getByTestId('todo-editor')).toHaveCount(0);
 
-    // Switch to My Work Calendar tab and verify MyWorkCalendarSyncBar.
+    // Switch to My Work Calendar tab and verify collapsed MyWorkCalendarSyncBar popover.
     await page.getByTestId('my-work-tab-calendar').click();
     await expect(page.getByTestId('my-work-calendar-view')).toBeVisible();
     const syncBar = page.getByTestId('my-work-calendar-sync-bar');
     await expect(syncBar).toBeVisible();
-    await expect(syncBar.getByTestId('calendar-sync-manage-link')).toBeVisible();
-    await expect(syncBar.getByTestId('calendar-sync-feed-btn')).toBeVisible();
+    await syncBar.getByTestId('calendar-sync-status-trigger').click();
+    const syncPopover = page.getByTestId('calendar-sync-popover');
+    await expect(syncPopover).toBeVisible();
+    await expect(syncPopover.getByTestId('calendar-sync-manage-link')).toBeVisible();
+    await expect(syncPopover.getByTestId('calendar-sync-feed-btn')).toBeVisible();
+    await page.keyboard.press('Escape');
   });
 
   await test.step('Notes Meetings bucket hub, 1-click import, and deterministic Vy checklist-to-todos + recap copy', async () => {
