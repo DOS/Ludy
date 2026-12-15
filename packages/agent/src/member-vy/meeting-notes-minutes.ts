@@ -188,7 +188,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 // that line; a summary sentence rests on the notes as a whole and a "who" or "when" is a name or a date, so they are not asked. A numeric date written day and month swapped, or a weekday the
 // cited text does not hold, is looked at for every text (the digit rule below compares figures as a set, so "5/3" passes against "3/5").
 function isGroundedText(cleanText: string, citedText: string, citedHasMoneyScale: boolean, polarity: boolean): boolean {
-  if (hasNotesContact(cleanText)) return false;
+  if (hasNotesContact(cleanText, citedText)) return false;
   if (hasAutonomousActionDirective(cleanText)) return false;
   if (hasPromptMarkupLeak(cleanText)) return false;
   if (!citedHasMoneyScale && hasUngroundedMoneyOrScaleWords(cleanText)) return false;

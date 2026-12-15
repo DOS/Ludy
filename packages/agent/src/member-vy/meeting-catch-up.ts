@@ -212,8 +212,8 @@ export function checkCatchUp(
     const citedHasMoneyScale = hasUngroundedMoneyOrScaleWords(citedText) || hasUngroundedMoneyOrScaleWords(normCited);
     const lineHasMoneyScale = hasUngroundedMoneyOrScaleWords(text) || hasUngroundedMoneyOrScaleWords(normText);
     if (
-      hasShownContact(text) ||
-      hasShownContact(normText) ||
+      hasShownContact(text, citedText) ||
+      hasShownContact(normText, citedText) ||
       hasAutonomousActionDirective(text) ||
       hasAutonomousActionDirective(normText) ||
       hasPromptMarkupLeak(text) ||
