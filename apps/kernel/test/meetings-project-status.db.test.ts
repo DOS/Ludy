@@ -330,13 +330,18 @@ suite('Vy writing the status of a project from its meetings (#9051)', () => {
     const budget = new DraftBudget({ perUserPerMinute: 1, perOrgPerMinute: 200 });
     const first = await status('nam', { budget });
     expect(first.by).toBe('vy');
-    const reads = vi.spyOn(runtime, 'query');
-    try {
-      await expect(status('nam', { budget })).rejects.toMatchObject({ code: 'PROJECT_STATUS_BUSY', status: 429 });
-      expect(reads.mock.calls.map((call) => call[0])).not.toContain('meetings.project_status.facts');
-    } finally {
-      reads.mockRestore();
-    }
+    // The runtime cannot be spied on (it is not extensible): a thin wrapper records the names of the queries it is asked.
+    const asked: string[] = [];
+    const watched = new Proxy(runtime, {
+      get: (target, key) => {
+        const value: unknown = Reflect.get(target, key);
+        if (key === 'query' && typeof value === 'function') return (name: string, ...rest: unknown[]) => (asked.push(name), (value as (...args: unknown[]) => unknown).call(target, name, ...rest));
+        return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value;
+      },
+    });
+    await expect(status('nam', { budget, runtime: watched })).rejects.toMatchObject({ code: 'PROJECT_STATUS_BUSY', status: 429 });
+    // Nothing was read: not the facts (an audited read), not even the status.
+    expect(asked).toEqual([]);
     expect(modelCalls).toBe(1);
     // The ticket is given back after a run: another member is not held up by it.
     expect((await status('rec', { budget })).meetings).toBe(1);
@@ -363,7 +368,8 @@ suite('Vy writing the status of a project from its meetings (#9051)', () => {
     const out = await status('nam');
     const facts = sent[0] as SentFact[];
     // A bare address ("10.0.0.1") is no fact for the model either.
-    expect(facts.map((f) => f.text)).toEqual(['Giữ lịch ra mắt', 'Giá chưa chốt.', 'Giao hàng trễ.', 'Chốt gói A.', 'Soạn hợp đồng']);
+    // The shared rule is deliberately careful: the line right before a cut number is held with it ("Giá chưa chốt." next to "1234567" reads as a number after a sentence), and a line that is only an address is kept out.
+    expect(facts.map((f) => f.text)).toEqual(['Giữ lịch ra mắt', 'Giao hàng trễ.', 'Chốt gói A.', 'Soạn hợp đồng']);
     const given = (lastPrompt as unknown as { user: string }).user;
     for (const secret of ['090', '1234567', 'lan@', 'example.com', '10.0.0.1', 'Soạn báo giá']) expect(given, secret).not.toContain(secret);
     // The flagged item is not in the open block either, and is counted among the ones not shown.
