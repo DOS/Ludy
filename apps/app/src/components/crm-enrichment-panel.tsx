@@ -6,7 +6,6 @@
 // - Compact InfoPopover for PDPL Law 91/2025/QH15 disclosures (zero walls of prose), @ludy/ui primitives only,
 //   semantic color tokens only, 44px mobile touch targets, VI/EN i18n parity with {sales} interpolation.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { Building2, Globe, ShieldCheck, Sparkles, Users } from 'lucide-react';
 import { useId, useMemo, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import type {
@@ -50,6 +49,52 @@ import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { useCoworkerNames } from '../lib/coworker-names.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
+
+function UsersIcon({ className }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="6" cy="5.5" r="2.25" />
+      <path d="M2 13a4 4 0 0 1 8 0" />
+      <circle cx="11.5" cy="6" r="1.75" />
+      <path d="M11.5 10.5c1.4 0 2.5.9 2.5 2.5" />
+    </svg>
+  );
+}
+
+function BuildingIcon({ className }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M3 14V3.5A1.5 1.5 0 0 1 4.5 2h7A1.5 1.5 0 0 1 13 3.5V14" />
+      <path d="M1.5 14h13M6 5h1M9 5h1M6 8h1M9 8h1M6.5 14v-3h3v3" />
+    </svg>
+  );
+}
+
+function GlobeIcon({ className }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="8" cy="8" r="6" />
+      <path d="M2 8h12M8 2a9 9 0 0 1 0 12M8 2a9 9 0 0 0 0 12" />
+    </svg>
+  );
+}
+
+function ShieldCheckIcon({ className }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M8 1.5 13 3.5V7.5c0 3.2-2.1 5.4-5 7-2.9-1.6-5-3.8-5-7V3.5L8 1.5Z" />
+      <path d="m5.75 8 1.5 1.5 3-3" />
+    </svg>
+  );
+}
+
+function SparklesIcon({ className }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M8 2 9.4 6.6 14 8l-4.6 1.4L8 14l-1.4-4.6L2 8l4.6-1.4L8 2Z" />
+    </svg>
+  );
+}
 
 function clampPct(value: number): number {
   if (!Number.isFinite(value)) return 0;
@@ -338,7 +383,7 @@ function PreviewEnrichSheet({
                           <Badge variant="outline">{t(`sources.${item.source}`)}</Badge>
                           {item.isHumanVerified && (
                             <Badge variant="secondary" className="gap-1">
-                              <ShieldCheck className="size-3" aria-hidden="true" />
+                              <ShieldCheckIcon className="size-3" />
                               {t('preview.verifiedBadge')}
                             </Badge>
                           )}
@@ -587,7 +632,7 @@ export function CrmEnrichmentPanel({
               disabled={askDy.isPending || totalAnalyzed === 0}
               data-testid="enrichment-ask-dy"
             >
-              <Sparkles className="size-3.5" aria-hidden="true" />
+              <SparklesIcon className="size-3.5" />
               {askDy.isPending ? t('dy.asking', { sales: salesName }) : t('dy.ask', { sales: salesName })}
             </Button>
             <Button
@@ -598,7 +643,7 @@ export function CrmEnrichmentPanel({
               onClick={() => setWebsiteOpen(true)}
               data-testid="enrichment-open-website"
             >
-              <Globe className="size-3.5" aria-hidden="true" />
+              <GlobeIcon className="size-3.5" />
               {t('actions.websiteProbe')}
             </Button>
             <Button
@@ -626,7 +671,7 @@ export function CrmEnrichmentPanel({
         <Card padding="sm" data-testid="enrichment-dy-card">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <Sparkles className="size-4 text-primary" aria-hidden="true" />
+              <SparklesIcon className="size-4 text-primary" />
               <span className="text-sm font-medium text-foreground">{t('dy.title', { sales: salesName })}</span>
               <Badge variant="outline">{t('dy.draftBadge')}</Badge>
             </div>
@@ -697,7 +742,7 @@ export function CrmEnrichmentPanel({
           <CardHeader>
             <CardTitle className="flex items-center justify-between gap-2">
               <span className="inline-flex items-center gap-2">
-                <Users className="size-4 text-muted-foreground" aria-hidden="true" />
+                <UsersIcon className="size-4 text-muted-foreground" />
                 {t('summary.contactsTitle')}
               </span>
               <Badge variant="secondary" className="tabular-nums">
@@ -723,7 +768,7 @@ export function CrmEnrichmentPanel({
           <CardHeader>
             <CardTitle className="flex items-center justify-between gap-2">
               <span className="inline-flex items-center gap-2">
-                <Building2 className="size-4 text-muted-foreground" aria-hidden="true" />
+                <BuildingIcon className="size-4 text-muted-foreground" />
                 {t('summary.companiesTitle')}
               </span>
               <Badge variant="secondary" className="tabular-nums">
