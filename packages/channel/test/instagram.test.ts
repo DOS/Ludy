@@ -137,6 +137,50 @@ describe('InstagramConnector', () => {
       subscribed_fields: 'feed,messages,message_echoes',
     });
   });
+
+  it('defers Page webhook subscription when deferSubscribe is true, and subscribes only selected accounts via subscribe() (#9012)', async () => {
+    const IG2 = '17841400000000002';
+    const { fetchImpl, calls } = graph({
+      'POST /oauth/access_token': [{ body: { access_token: 'short' } }, { body: { access_token: 'long-user-token' } }],
+      'GET /me/permissions': [
+        {
+          body: {
+            data: [
+              'pages_show_list',
+              'pages_read_engagement',
+              'instagram_basic',
+              'instagram_content_publish',
+              'instagram_manage_insights',
+              'instagram_manage_comments',
+              'instagram_manage_messages',
+              'pages_manage_metadata',
+            ].map((permission) => ({ permission, status: 'granted' })),
+          },
+        },
+      ],
+      'GET /me': [{ body: { id: '999888777666555' } }],
+      'GET /me/accounts': [
+        {
+          body: {
+            data: [
+              { id: '111', name: 'Quán A', access_token: 'page-token-111', tasks: ['CREATE_CONTENT'], instagram_business_account: { id: IG, username: 'quan.a' } },
+              { id: '222', name: 'Quán B', access_token: 'page-token-222', tasks: ['CREATE_CONTENT'], instagram_business_account: { id: IG2, username: 'quan.b' } },
+            ],
+          },
+        },
+      ],
+      'POST /222/subscribed_apps': [{ body: { success: true } }],
+    });
+    const connector = new InstagramConnector(APP, fetchImpl);
+    const accounts = await connector.exchange({ code: 'c', redirectUri: REDIRECT, codeVerifier: null, deferSubscribe: true });
+    expect(accounts.map((a) => a.externalAccountId)).toEqual([IG, IG2]);
+    expect(calls.filter((c) => c.route.endsWith('/subscribed_apps'))).toEqual([]);
+
+    await connector.subscribe(accounts[1]!);
+    expect(calls.filter((c) => c.route.endsWith('/subscribed_apps')).map((c) => ({ route: c.route, form: c.form }))).toEqual([
+      { route: 'POST /222/subscribed_apps', form: { subscribed_fields: 'feed,messages,message_echoes' } },
+    ]);
+  });
 });
 
 describe('InstagramPublisher', () => {
