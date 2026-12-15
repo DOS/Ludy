@@ -55,11 +55,13 @@ export function InlinePriorityEditor({
   task,
   projectId,
   canEdit,
+  hideWhenUnsetUntilHover = false,
   onPrioritySaved,
 }: {
   task: ProjectTaskCard;
   projectId?: string | undefined;
   canEdit: boolean;
+  hideWhenUnsetUntilHover?: boolean | undefined;
   onPrioritySaved?: ((taskId: string, priority: ProjectTaskPriority) => void) | undefined;
 }) {
   const t = useTranslations('projects');
@@ -126,6 +128,10 @@ export function InlinePriorityEditor({
               'inline-flex min-h-11 items-center rounded-md transition-opacity focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-50 md:min-h-5',
               priority === 'none' &&
                 'border border-dashed border-border/80 bg-transparent px-1.5 text-xs text-muted-foreground hover:border-foreground/30 hover:bg-muted/50 hover:text-foreground',
+              hideWhenUnsetUntilHover &&
+                priority === 'none' &&
+                !open &&
+                'md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 focus-visible:opacity-100',
             )}
           />
         }
@@ -354,12 +360,14 @@ export function InlineMilestoneEditor({
   projectId,
   milestones,
   canEdit,
+  hideWhenUnsetUntilHover = false,
   onMilestoneSaved,
 }: {
   task: ProjectTaskCard;
   projectId?: string | undefined;
   milestones: readonly ProjectMilestone[];
   canEdit: boolean;
+  hideWhenUnsetUntilHover?: boolean | undefined;
   onMilestoneSaved?: ((taskId: string, milestoneId: string | null) => void) | undefined;
 }) {
   const t = useTranslations('projects');
@@ -437,6 +445,10 @@ export function InlineMilestoneEditor({
               'inline-flex min-h-11 max-w-40 items-center rounded-md transition-opacity focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-50 md:min-h-5',
               !task.milestoneName &&
                 'border border-dashed border-border/80 bg-transparent px-1.5 text-xs text-muted-foreground hover:border-foreground/30 hover:bg-muted/50 hover:text-foreground',
+              hideWhenUnsetUntilHover &&
+                !task.milestoneName &&
+                !open &&
+                'md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 focus-visible:opacity-100',
             )}
           />
         }

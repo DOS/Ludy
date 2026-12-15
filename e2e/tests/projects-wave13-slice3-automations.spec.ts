@@ -95,11 +95,11 @@ test('automations rule builder, proposal/run tabs, task @Vy panel, and mobile WC
   await expect(autoDialog).toBeHidden();
 
   // Seed task after checking empty Runs tab, then open Task Dialog to inspect Tier 2 @Vy Assist Panel
-  await page.getByTestId('quick-add-todo').click();
-  const todoForm = page.getByTestId('quick-add-form-todo');
-  await todoForm.getByLabel('Tên việc').fill('Release Review Task');
-  await todoForm.getByRole('button', { name: 'Thêm', exact: true }).click();
-  await expect(todoForm).toBeHidden();
+  await page.getByTestId('empty-onboarding-add-task').click();
+  const addDialog = page.getByTestId('project-header-add-task-dialog');
+  await addDialog.getByTestId('project-header-add-task-title').fill('Release Review Task');
+  await addDialog.getByTestId('project-header-add-task-submit').click();
+  await expect(addDialog).toBeHidden();
 
   const taskCard = page.locator('[data-testid="project-board"] [data-testid="project-task-card"]', {
     hasText: 'Release Review Task',
