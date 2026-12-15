@@ -74,6 +74,7 @@ async function readOpenItems(trx: Trx, orgId: string, meetingIds: readonly strin
     .where('i.org_id', '=', orgId)
     .where(sql<boolean>`i.meeting_id = ANY(${sql.val(uniqueIds)}::uuid[])`)
     .where('i.stage', '=', 'published')
+    .where('i.status', '<>', 'dismissed')
     .orderBy('i.meeting_id')
     .orderBy('i.transcript_seconds')
     .orderBy('i.created_at')

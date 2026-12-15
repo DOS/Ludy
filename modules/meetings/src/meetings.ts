@@ -944,6 +944,7 @@ export const meetingList = defineQuery({
       .where('a.org_id', '=', ctx.orgId)
       .where(sql<boolean>`a.meeting_id = ANY(${sql.val(meetingIds)}::uuid[])`)
       .where('a.stage', '=', 'published')
+      .where('a.status', '<>', 'dismissed')
       .where((eb) => eb.or([eb('t.status', 'is', null), eb('t.status', 'in', [...SERIES_TASK_STATUSES])]))
       .groupBy('a.meeting_id')
       .execute();

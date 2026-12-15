@@ -989,6 +989,8 @@ export const KERNEL_ERROR_CODES = [
   // The summary and the action items of a meeting (#2580).
   'ACTION_ITEM_NOT_FOUND',
   'ACTION_ITEM_ACCEPTED',
+  'ACTION_ITEM_DISMISSED',
+  'ACTION_ITEM_NOT_PUBLISHED',
   'TOO_MANY_ITEMS',
   'NOTHING_TO_PUBLISH',
   // Publishing chapters whose transcript lines changed since they were saved (#3881).
@@ -3025,7 +3027,9 @@ const LIBRARY_CODES: ReadonlySet<KernelErrorCode> = new Set([
   'QUOTE_CHECK_BUSY',
   // AI Meeting Notes (#6544): kernel errors worded in English by modules/meetings so the SPA translates them in every locale.
   'ACTION_ITEM_ACCEPTED',
+  'ACTION_ITEM_DISMISSED',
   'ACTION_ITEM_NOT_FOUND',
+  'ACTION_ITEM_NOT_PUBLISHED',
   'ADHERENCE_BUSY',
   'ADHERENCE_OFF',
   'AGENDA_EVENT_LINKED',

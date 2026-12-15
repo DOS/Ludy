@@ -327,7 +327,9 @@ describe('kernel error codes', () => {
     const tVi = translatorFor('vi');
     const meetingsCodes = [
       'ACTION_ITEM_ACCEPTED',
+      'ACTION_ITEM_DISMISSED',
       'ACTION_ITEM_NOT_FOUND',
+      'ACTION_ITEM_NOT_PUBLISHED',
       'ADHERENCE_BUSY',
       'ADHERENCE_OFF',
       'AGENDA_EVENT_LINKED',

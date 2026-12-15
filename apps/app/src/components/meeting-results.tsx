@@ -368,7 +368,7 @@ function AskVy({ itemId, answer, onAnswer }: { itemId: string; answer: AssigneeA
 // A personal to-do (and the calendar block that hangs on it) is offered only for work with no team task yet: an accepted item already has one, and a second copy
 // of the same work is what the batch path refuses too (#7522, #8859).
 export function canOfferPersonalTodo({ notesOn, status, stage, isRecorder, tainted }: { notesOn: boolean; status: ActionItemView['status']; stage: ActionItemView['stage']; isRecorder: boolean; tainted: boolean }): boolean {
-  return notesOn && status !== 'accepted' && (stage === 'published' || (isRecorder && !tainted));
+  return notesOn && status === 'suggested' && (stage === 'published' || (isRecorder && !tainted));
 }
 
 function Item({
@@ -506,6 +506,7 @@ function Item({
         {item.flags.includes('asked_aloud') && <Badge variant="outline">{t('flagAskedAloud')}</Badge>}
         {item.tainted && <Badge variant="outline">{t('fromVy')}</Badge>}
         {item.status === 'accepted' && <Badge>{t('accepted')}</Badge>}
+        {item.status === 'dismissed' && <Badge variant="secondary">{t('dismissed')}</Badge>}
         {item.stage === 'draft' && <Badge variant="secondary">{t('draft')}</Badge>}
       </div>
       {open ? (
@@ -1188,6 +1189,7 @@ export function MeetingResults({
   const eligibleTodoItemIds = items
     .filter(
       (item) =>
+        item.status === 'suggested' &&
         (item.stage === 'published' || (isRecorder && !item.tainted)) &&
         (item.whoUserId === null || (currentUserId !== null && item.whoUserId === currentUserId)),
     )

@@ -576,6 +576,7 @@ export const morningMailContent = defineQuery({
             .where('org_id', '=', ctx.orgId)
             .where('meeting_id', 'in', previousMeetingIds)
             .where('stage', '=', 'published')
+            .where('status', '<>', 'dismissed')
             .orderBy('transcript_seconds')
             .orderBy('created_at')
             .orderBy('id')

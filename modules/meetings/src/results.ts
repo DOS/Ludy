@@ -10,6 +10,7 @@
 //                                 copied into it), and the database function action_item_accept marks the item, once.
 //   meetings.action_item.accept_clean   the same for every clean item at once (its attendee holds exactly one seat, its date is parsed, its title carries no
 //                                 link, email or phone, no flag): never a seat picked for an attendee who holds none or several.
+//   meetings.action_item.dismiss  the recorder hides a published unaccepted item non-destructively from Open actions without deleting rows or minutes (#9022).
 //   meetings.result.get / meetings.action_item.source   what the caller may read, and where a task came from.
 // The model's output (part B) lands in the recorder's own member_vy_result and the recorder's own command copies it into the draft rows here, as the
 // transcript's does; no agent context writes these tables. Audit rows carry ids and counts, never the text.
@@ -23,6 +24,7 @@ import {
   zActionItemAccept,
   zActionItemAcceptClean,
   zActionItemCreate,
+  zActionItemDismiss,
   zActionItemEdit,
   zActionItemRef,
   zActionItemSource,
@@ -537,8 +539,8 @@ export const resultPublish = defineCommand({
         }
         if (input.createPersonalTodos) {
           const eligible = publishedItems.filter(
-            // An accepted item already has its team task (#7522): a personal to-do beside it would be a second copy of the same work.
-            (item) => item.status !== 'accepted' && (item.who_parsed === null || item.who_parsed === userId) && item.title.trim() !== '',
+            // An accepted item already has its team task (#7522) and a dismissed item was closed (#9022); only open suggestions become personal to-dos.
+            (item) => item.status === 'suggested' && (item.who_parsed === null || item.who_parsed === userId) && item.title.trim() !== '',
           );
           if (eligible.length > 0) {
             const todoRes = await ctx.tryRun<TodoFromMeetingActionItemsResult>(
@@ -595,6 +597,7 @@ async function acceptItem(ctx: CommandContext, itemId: string, choice: { title: 
     .executeTakeFirst();
   if (!item) throw itemNotFound();
   await openMeeting(ctx.trx, ctx.orgId, item.meeting_id); // the text-retention gate, as for every other read and write of a meeting's text
+  if (item.status === 'dismissed') throw new DomainError('ACTION_ITEM_DISMISSED', 409, 'This action item has already been dismissed');
   if (item.status !== 'suggested') throw new DomainError('ACTION_ITEM_ACCEPTED', 409, 'A task was already made from this action item');
   // The title the person confirmed is the title of the item they were shown: one a redaction has changed since is not put on a task (#5926). With the stamp of the item they saw, a title that differs from the item's is
   // their own edit and they are the author of it. Without a stamp (a caller that does not send one: the mobile app until it does, an agent) nothing shows that the title was ever seen, so it must be the item's own title as read
@@ -640,6 +643,49 @@ export const actionItemAccept = defineCommand({
     const taskId = await acceptItem(ctx, input.itemId, { title: input.title, due: input.due, positionId: input.positionId, basedOn: input.basedOn });
     ctx.audit({ itemId: input.itemId, taskId });
     return { itemId: input.itemId, taskId };
+  },
+});
+
+// Non-destructively hides a published unaccepted action item from Open actions (#9022), recorder-only via ludy_meetings.action_item_dismiss.
+export const actionItemDismiss = defineCommand({
+  name: 'meetings.action_item.dismiss',
+  input: zActionItemDismiss,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: ROLES,
+  handler: async (ctx, input) => {
+    const userId = userOf(ctx.actor);
+    const item = await ctx.trx
+      .selectFrom('ludy_meetings.action_item')
+      .select(['id', 'meeting_id', 'stage', 'status', 'task_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.itemId)
+      .executeTakeFirst();
+    if (!item) throw itemNotFound();
+    const meeting = await openMeeting(ctx.trx, ctx.orgId, item.meeting_id);
+    if (meeting.recorder_user_id !== userId) throw recorderOnly('dismiss its action items');
+    if (item.stage !== 'published') {
+      throw new DomainError('ACTION_ITEM_NOT_PUBLISHED', 409, 'Only published action items can be dismissed');
+    }
+    if (item.status === 'accepted' || item.task_id !== null) {
+      throw new DomainError('ACTION_ITEM_ACCEPTED', 409, 'A task was already made from this action item');
+    }
+    if (item.status === 'dismissed') {
+      throw new DomainError('ACTION_ITEM_DISMISSED', 409, 'This action item has already been dismissed');
+    }
+    try {
+      await sql`SELECT ludy_meetings.action_item_dismiss(${ctx.orgId}::uuid, ${input.itemId}::uuid)`.execute(ctx.trx);
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : '';
+      if (message.includes('MEETINGS_ITEM_ACCEPTED')) throw new DomainError('ACTION_ITEM_ACCEPTED', 409, 'A task was already made from this action item');
+      if (message.includes('MEETINGS_ITEM_DISMISSED')) throw new DomainError('ACTION_ITEM_DISMISSED', 409, 'This action item has already been dismissed');
+      if (message.includes('MEETINGS_ITEM_NOT_PUBLISHED')) throw new DomainError('ACTION_ITEM_NOT_PUBLISHED', 409, 'Only published action items can be dismissed');
+      if (message.includes('MEETINGS_ITEM_FORBIDDEN')) throw recorderOnly('dismiss its action items');
+      if (message.includes('MEETINGS_ITEM_NOT_FOUND')) throw itemNotFound();
+      throw error;
+    }
+    ctx.audit({ meetingId: item.meeting_id, itemId: input.itemId });
+    return { itemId: input.itemId, dismissed: true as const };
   },
 });
 
@@ -695,8 +741,8 @@ export const actionItemAcceptClean = defineCommand({
       const attempt = await ctx.tryRun<{ itemId: string; taskId: string }>(
         'meetings.action_item.accept',
         { itemId: row.id, confirmed: true, title: row.title, due: row.when_parsed, positionId: (held[0] as { id: string }).id },
-        // An item another person accepted, or one a redaction changed since the list above was read, is left to them (the redacted one stays open for the person to look at again).
-        { recover: (refusal) => refusal.code === 'ACTION_ITEM_ACCEPTED' || refusal.code === 'DRAFT_STALE' },
+        // An item another person accepted or dismissed, or one a redaction changed since the list above was read, is left to them (the redacted one stays open for the person to look at again).
+        { recover: (refusal) => refusal.code === 'ACTION_ITEM_ACCEPTED' || refusal.code === 'ACTION_ITEM_DISMISSED' || refusal.code === 'DRAFT_STALE' },
       );
       if (attempt.status === 'ok') taskIds.push(attempt.value.taskId);
     }
@@ -760,7 +806,7 @@ export const meetingResultGet = defineQuery({
           id: i.id,
           updatedAt: stampOf(i.updated_at),
           stage: i.stage as 'draft' | 'published',
-          status: i.status as 'suggested' | 'accepted',
+          status: i.status as ActionItemView['status'],
           title: i.title,
           who: i.who_drafted,
           whoUserId: i.who_parsed,
@@ -797,5 +843,5 @@ export const actionItemSource = defineQuery({
   },
 });
 
-export const resultCommands = [meetingTemplateSet, meetingSummarySave, actionItemCreate, actionItemEdit, actionItemDelete, resultPublish, actionItemAccept, actionItemAcceptClean];
+export const resultCommands = [meetingTemplateSet, meetingSummarySave, actionItemCreate, actionItemEdit, actionItemDelete, resultPublish, actionItemAccept, actionItemDismiss, actionItemAcceptClean];
 export const resultQueries = [meetingResultGet, actionItemSource];
