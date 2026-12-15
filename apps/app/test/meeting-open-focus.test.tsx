@@ -86,7 +86,9 @@ describe('MeetingOpenFocus', () => {
     const controls = /data-testid="open-focus-run"[^>]*aria-controls="([^"]+)"|aria-controls="([^"]+)"[^>]*data-testid="open-focus-run"/.exec(html);
     const panelId = controls?.[1] ?? controls?.[2];
     expect(panelId).toBeTruthy();
-    expect(html).toMatch(new RegExp(`<div[^>]*id="${(panelId as string).replace(/[:]/g, '\\$&')}"[^>]*aria-live="polite"|<div[^>]*aria-live="polite"[^>]*id="${(panelId as string).replace(/[:]/g, '\\$&')}"`));
+    // The live region is the element that carries that id (found by its tag text, no pattern built from the id).
+    const region = (html.match(/<div[^>]*>/g) ?? []).find((tag) => tag.includes(`id="${panelId as string}"`));
+    expect(region).toContain('aria-live="polite"');
     // Nothing is shown before the click.
     expect(html).not.toContain('data-testid="open-focus-panel"');
     expect(text(html)).toContain(catalog('en').meetings.openFocus.submit);
