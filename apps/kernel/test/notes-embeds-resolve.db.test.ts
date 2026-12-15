@@ -269,6 +269,18 @@ suite('Wave 21A Slice 1 (#9088): notes.embeds.resolve RLS-safe batch resolver on
       name: 'Beta Ops',
       healthStatus: 'at_risk',
     });
+    const { projectId: projCancelledOnly } = await exec<{ projectId: string }>(
+      owner.userId,
+      orgId,
+      'projects.project.create',
+      { name: 'Cancelled Only' },
+    );
+    await exec(owner.userId, orgId, 'projects.task.create', {
+      projectId: projCancelledOnly,
+      title: 'Only cancelled task',
+      assigneePositionId: null,
+      status: 'cancelled',
+    });
 
     // Enable GitHub task key prefix on projAlpha BEFORE creating tasks so task_number allocates LUD-1..
     await withAdmin(async (c) => {
@@ -507,6 +519,25 @@ suite('Wave 21A Slice 1 (#9088): notes.embeds.resolve RLS-safe batch resolver on
       previewTasks: [{ id: tBeta, title: 'Beta task', status: 'todo', priority: 'medium', due: null }],
     });
     expect(resolved.projects[missingId]).toBeNull();
+
+    // Cancelled-only project yields 0 counts and empty previewTasks; uppercase requested UUID keys are preserved.
+    const upperTaskKey = tDue1.toUpperCase();
+    const edgeResolved = await query<NoteEmbedsResolveOutput>(member.userId, orgId, 'notes.embeds.resolve', {
+      taskIds: [upperTaskKey],
+      projectIds: [projCancelledOnly],
+    });
+    expect(edgeResolved.tasks[upperTaskKey]?.id).toBe(tDue1);
+    expect(edgeResolved.projects[projCancelledOnly]).toEqual({
+      id: projCancelledOnly,
+      name: 'Cancelled Only',
+      status: 'active',
+      healthStatus: null,
+      targetOn: null,
+      openTaskCount: 0,
+      doneTaskCount: 0,
+      totalTaskCount: 0,
+      previewTasks: [],
+    });
 
     // Viewer role resolves embeds cleanly with canEditStatus: false.
     const viewerResolved = await query<NoteEmbedsResolveOutput>(viewer.userId, orgId, 'notes.embeds.resolve', {
