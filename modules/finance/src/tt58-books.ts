@@ -86,7 +86,7 @@ async function loadTt58BookLines(
 
   if (excludeClosing) {
     query = query.where(
-      sql<boolean>`NOT EXISTS (SELECT 1 FROM ludy_finance.journal_line c WHERE c.org_id = e.org_id AND c.entry_id = e.id AND c.account_code LIKE '911%')`,
+      sql<boolean>`NOT EXISTS (SELECT 1 FROM ludy_finance.journal_line c WHERE c.org_id = e.org_id AND c.entry_id = e.id AND c.legal_entity_id = e.legal_entity_id AND ${prefixConditionSql(sql.ref('c.account_code'), '911')})`,
     );
   }
 

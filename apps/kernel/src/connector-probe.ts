@@ -837,6 +837,9 @@ export async function probeMisaDraft(
     }
   } else {
     selectedEntity = entities.find((e) => e.isDefault) ?? entities[0];
+    if (!selectedEntity) {
+      throw new DomainError('LEGAL_ENTITY_NOT_FOUND', 404, 'Không tìm thấy pháp nhân trong tổ chức này');
+    }
   }
 
   const client = product === 'asp' ? deps.misaAspProbeClient : deps.misaAmisProbeClient;
@@ -1132,6 +1135,9 @@ export async function probeEInvoiceDraft(
     }
   } else {
     selectedEntity = entities.find((e) => e.isDefault) ?? entities[0];
+    if (!selectedEntity) {
+      throw new DomainError('LEGAL_ENTITY_NOT_FOUND', 404, 'Không tìm thấy pháp nhân trong tổ chức này');
+    }
   }
 
   if (provider.capabilities.signing === 'seller_token') {
@@ -1371,8 +1377,14 @@ export async function probeMarketplaceDraft(
 
   // Validate legalEntityId ownership BEFORE any outbound network call or rate-limit burn.
   const entities = await deps.runtime.query<LegalEntityRow[]>('finance.legal_entities.list', {}, { actor, orgId });
+  let selectedEntity: LegalEntityRow | undefined;
   if (input.legalEntityId !== undefined && input.legalEntityId !== null) {
-    const selectedEntity = entities.find((e) => e.id === input.legalEntityId);
+    selectedEntity = entities.find((e) => e.id === input.legalEntityId);
+    if (!selectedEntity) {
+      throw new DomainError('LEGAL_ENTITY_NOT_FOUND', 404, 'Không tìm thấy pháp nhân trong tổ chức này');
+    }
+  } else {
+    selectedEntity = entities.find((e) => e.isDefault) ?? entities[0];
     if (!selectedEntity) {
       throw new DomainError('LEGAL_ENTITY_NOT_FOUND', 404, 'Không tìm thấy pháp nhân trong tổ chức này');
     }

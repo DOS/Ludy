@@ -317,13 +317,18 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
   const applied: FilterAst = contactFilterToAst({ ...bar, search: searchTerm });
   // What is asked of the server: the bar's conditions and the screen's kind, which a picked view cannot change.
   const asked: FilterAst = { ...applied, all: [...applied.all, { field: 'kind', op: 'is', value: kind }] };
-  const contacts = useInfiniteQuery(
-    orpc.crm.contacts.list.infiniteOptions({
-      input: (cursor: string | undefined) => ({ filters: asked, ...(sort ? { sort } : {}), ...(cursor ? { cursor } : {}) }),
-      initialPageParam: undefined as string | undefined,
-      getNextPageParam: (page) => page.next ?? undefined,
-    }),
-  );
+  const listOptions = orpc.crm.contacts.list.infiniteOptions({
+    input: (cursor: string | undefined) => ({ filters: asked, ...(sort ? { sort } : {}), ...(cursor ? { cursor } : {}) }),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (page) => page.next ?? undefined,
+  });
+  const contacts = useInfiniteQuery({
+    ...listOptions,
+    queryKey: [...listOptions.queryKey, slug],
+    // Keep the current org's list mounted while a debounced search or filter refetches so an open ContactSheet does not unmount and remount mid-interaction, without leaking rows across org switches (#9125).
+    placeholderData: (previousData, previousQuery) =>
+      typeof slug === 'string' && slug.length > 0 && previousQuery?.queryKey.at(-1) === slug ? previousData : undefined,
+  });
   const rows = contacts.data?.pages.flatMap((p) => p.items) ?? [];
   const displayRows = deepContact && !rows.some((r) => r.id === deepContact.id) ? [deepContact, ...rows] : rows;
   const rowPartyIds = useMemo(() => [...new Set(displayRows.map((c) => c.id))].slice(0, 100), [displayRows]);
@@ -655,7 +660,7 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
           {contacts.hasNextPage && (
             <div className="mt-3 flex flex-wrap items-center gap-3">
               <p className="text-xs text-muted-foreground">{t(mode === 'companies' ? 'companiesMore' : 'more', { count: rows.length })}</p>
-              <Button variant="outline" size="sm" disabled={contacts.isFetchingNextPage} onClick={() => void contacts.fetchNextPage()}>
+              <Button variant="outline" size="sm" disabled={contacts.isFetchingNextPage || contacts.isPlaceholderData} onClick={() => void contacts.fetchNextPage()}>
                 {t('loadMore')}
               </Button>
             </div>
