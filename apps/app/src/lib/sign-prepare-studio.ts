@@ -192,6 +192,7 @@ export function areFieldSnapshotsEqual(
     if (
       left.localId !== right.localId ||
       left.documentId !== right.documentId ||
+      (left.docIndex ?? 1) !== (right.docIndex ?? 1) ||
       left.signerId !== right.signerId ||
       left.fieldType !== right.fieldType ||
       left.pageNumber !== right.pageNumber ||
