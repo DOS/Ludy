@@ -213,10 +213,7 @@ export function EmailAudiencesPanel({
     setReceivedDaysError(null);
     setClickedDaysError(null);
     if (syncPreviewNow) {
-      setDebouncedPreviewInput({
-        filter: next,
-        ...(next.topicId ? { topicId: next.topicId } : {}),
-      });
+      setDebouncedPreviewInput({ filter: next });
     }
   };
 
@@ -320,28 +317,20 @@ export function EmailAudiencesPanel({
     filterNeverEmailed,
   ]);
 
-  const draftPreviewKey = useMemo(
-    () => JSON.stringify({ filter: draftFilterResult.filter, topicId: filterTopicId || undefined }),
-    [draftFilterResult.filter, filterTopicId],
-  );
+  const draftPreviewKey = useMemo(() => JSON.stringify(draftFilterResult.filter), [draftFilterResult.filter]);
   const [debouncedPreviewInput, setDebouncedPreviewInput] = useState<{
     filter: EmailSegmentFilter;
-    topicId?: string;
   }>(() => ({
     filter: draftFilterResult.filter,
-    ...(filterTopicId ? { topicId: filterTopicId } : {}),
   }));
 
   useEffect(() => {
     if (!editorOpen || kind !== 'segment' || !draftFilterResult.valid) return;
     const handle = setTimeout(() => {
-      setDebouncedPreviewInput({
-        filter: draftFilterResult.filter,
-        ...(filterTopicId ? { topicId: filterTopicId } : {}),
-      });
+      setDebouncedPreviewInput({ filter: draftFilterResult.filter });
     }, PREVIEW_DEBOUNCE_MS);
     return () => clearTimeout(handle);
-  }, [draftPreviewKey, editorOpen, kind, draftFilterResult.valid, draftFilterResult.filter, filterTopicId]);
+  }, [draftPreviewKey, editorOpen, kind, draftFilterResult.valid, draftFilterResult.filter]);
 
   const audiencesQuery = useQuery(orpc.email.audiences.queryOptions({ input: { includeArchived: false } }));
   const detailQuery = useQuery({

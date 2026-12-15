@@ -613,4 +613,34 @@ SUITE('Email dynamic CRM & email-activity audience segments (#8944)', () => {
     expect(mcpErr).toBeInstanceOf(DomainError);
     expect((mcpErr as DomainError).status).toBe(403);
   });
+
+  it('scopes preview_count subscribedMailable to filter.topicId even under matchMode any when input.topicId is omitted', async () => {
+    const topicA2 = (
+      await exec<{ id: string }>(orgA, 'owner', 'email.topic.create', {
+        name: 'Bản tin khuyến mãi phụ',
+        preferenceText: 'Đồng ý nhận tin khuyến mãi phụ',
+        isDefault: false,
+      })
+    ).id;
+    const cTopic2B2b = await exec<{ id: string; partyId: string }>(orgA, 'owner', 'email.contact.create', {
+      email: 'topic2-b2b@dynseg.test',
+      name: 'Công ty Chỉ Đăng Ký Chủ Đề 2',
+      topicIds: [topicA2],
+      consentBasis: 'in_person',
+    });
+    await adminQuery(
+      `UPDATE ludy_kernel.party
+          SET kind = 'organization', tax_code = '0103334445'
+        WHERE org_id = $1 AND id = $2`,
+      [orgA, cTopic2B2b.partyId],
+    );
+
+    // matchMode 'any' with topicId=topicA OR hasTaxCode=true (no explicit input.topicId):
+    // totalMatched = openAlpha (topicA) + wonB2b (both) + suppressedB2b (both) + cTopic2B2b (hasTaxCode) = 4
+    // subscribedMailable must scope to filter.topicId (topicA) minus suppressions: openAlpha + wonB2b = 2 (excludes topicA2-only cTopic2B2b).
+    expect(await preview({ matchMode: 'any', topicId: topicA, hasTaxCode: true })).toEqual({
+      totalMatched: 4,
+      subscribedMailable: 2,
+    });
+  });
 });

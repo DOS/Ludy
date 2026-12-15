@@ -681,7 +681,7 @@ export const emailAudiencePreviewCount = defineQuery({
     const totalRow = await totalQ.clearSelect().select(sql<string>`count(*)::text`.as('cnt')).executeTakeFirst();
     const totalMatched = Number(totalRow?.cnt ?? '0');
 
-    const targetTopicId = input.topicId ?? ((filter.matchMode ?? 'all') === 'all' ? filter.topicId : undefined);
+    const targetTopicId = input.topicId ?? filter.topicId;
     let subscribedEmails: string[];
     if (targetTopicId) {
       const { q: subQ } = buildAudienceBaseQuery(ctx, virtualAudience, targetTopicId, resolved, nowMs);

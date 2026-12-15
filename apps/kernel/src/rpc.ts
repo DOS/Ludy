@@ -9221,6 +9221,10 @@ export function createRpcHandler(
           if (role !== 'owner' && role !== 'admin' && role !== 'member') {
             throw new DomainError('FORBIDDEN', 403, 'Vai trò chỉ xem không gợi ý được bộ lọc phân khúc');
           }
+          const emailWriter = aiEnabled ? channels?.emailWriter : undefined;
+          if (!emailWriter?.draftSegmentFilter) {
+            throw new DomainError('AI_NOT_CONFIGURED', 503, 'Máy chủ chưa cấu hình AI (AI_BASE_URL, AI_MODEL)');
+          }
           const topicList = await runtime.query<EmailTopicList>('email.topic.list', {}, { actor, orgId });
           const availableTopics = topicList.topics
             .filter((tp) => !tp.archivedAt)
@@ -9248,10 +9252,6 @@ export function createRpcHandler(
               .map((p) => ({ id: p.id, name: p.name }));
           } catch {
             availableCompanies = [];
-          }
-          const emailWriter = aiEnabled ? channels?.emailWriter : undefined;
-          if (!emailWriter?.draftSegmentFilter) {
-            throw new DomainError('AI_NOT_CONFIGURED', 503, 'Máy chủ chưa cấu hình AI (AI_BASE_URL, AI_MODEL)');
           }
           const ticket = emailDrafts.take(orgId, actor.userId);
           if (!ticket.allowed) {
