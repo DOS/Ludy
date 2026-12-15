@@ -685,6 +685,7 @@ function Statements({ period }: { period: string }) {
   // B02 reads against the same period a year earlier unless the user picks the period before (a month or a quarter).
   const [compare, setCompare] = useState<StatementCompare>('last_year');
   if (checkTt58 && tt58Query.isPending) return <TableSkeleton columns={4} />;
+  if (checkTt58 && tt58Query.error) return <LoadError error={tt58Query.error} refetch={tt58Query.refetch} isFetching={tt58Query.isFetching} />;
   if (tt58Active && tt58Query.data) {
     return (
       <div className="space-y-8">

@@ -32,6 +32,16 @@ export function Tt58BooksViewPanel({
   const locale = useLocale();
   const f = useFormat();
   const selectedBook = data.selectedBook;
+  const [page, setPage] = useState(1);
+  const [prevDeps, setPrevDeps] = useState({ year: data.year, legalEntityId, selectedBook: selectedBook?.code });
+  if (data.year !== prevDeps.year || legalEntityId !== prevDeps.legalEntityId || selectedBook?.code !== prevDeps.selectedBook) {
+    setPage(1);
+    setPrevDeps({ year: data.year, legalEntityId, selectedBook: selectedBook?.code });
+  }
+
+  const rowsPerPage = 50;
+  const totalPages = selectedBook ? Math.ceil(selectedBook.rows.length / rowsPerPage) : 0;
+  const pagedRows = selectedBook ? selectedBook.rows.slice((page - 1) * rowsPerPage, page * rowsPerPage) : [];
 
   const exportXlsx = useMutation({
     mutationFn: async () => {
@@ -142,7 +152,35 @@ export function Tt58BooksViewPanel({
           {selectedBook.rows.length === 0 ? (
             <Empty title={t('emptyTitle')} hint={t('emptyHint')} />
           ) : (
-            <DataTable
+            <>
+              {totalPages > 1 && (
+                <div className="flex items-center justify-between pb-2">
+                  <span className="text-sm text-muted-foreground">
+                    {t('pageOf', { page: String(page), total: String(totalPages) })}
+                  </span>
+                  <div className="flex gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="min-h-11"
+                      disabled={page <= 1}
+                      onClick={() => setPage(page - 1)}
+                    >
+                      {t('prevPage')}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="min-h-11"
+                      disabled={page >= totalPages}
+                      onClick={() => setPage(page + 1)}
+                    >
+                      {t('nextPage')}
+                    </Button>
+                  </div>
+                </div>
+              )}
+              <DataTable
               stickyFirstCol
               numeric={[4, 5, 6]}
               head={[
@@ -171,7 +209,7 @@ export function Tt58BooksViewPanel({
                 </TableRow>
               }
             >
-              {selectedBook.rows.map((row, index) => (
+              {pagedRows.map((row, index) => (
                 <TableRow key={`${row.entryId}-${row.accountCode}-${index}`}>
                   <TableCell className="whitespace-nowrap font-mono text-xs text-muted-foreground">
                     {f.date(row.entryDate)}
@@ -193,6 +231,7 @@ export function Tt58BooksViewPanel({
                 </TableRow>
               ))}
             </DataTable>
+            </>
           )}
         </Card>
       )}
@@ -210,6 +249,12 @@ export function Tt58BooksPanel({
   legalEntityId?: string | undefined;
 }) {
   const [selectedBook, setSelectedBook] = useState<Tt58BookCode | undefined>(undefined);
+  const [prevDeps, setPrevDeps] = useState({ year, legalEntityId });
+  if (year !== prevDeps.year || legalEntityId !== prevDeps.legalEntityId) {
+    setSelectedBook(undefined);
+    setPrevDeps({ year, legalEntityId });
+  }
+
   const query = useQuery({
     ...orpc.tt58.books.queryOptions({
       input: {
@@ -222,8 +267,16 @@ export function Tt58BooksPanel({
     enabled: Number.isInteger(year) && year >= 2026,
   });
 
+  if (query.error) {
+    const err = query.error as any;
+    const code = err?.code || err?.data?.code;
+    if (code === 'TT58_BOOK_NOT_APPLICABLE' && selectedBook !== undefined) {
+      setSelectedBook(undefined);
+    }
+  }
+
   if (query.isPending) return <TableSkeleton columns={7} />;
-  if (query.error) return <LoadError error={query.error} refetch={query.refetch} isFetching={query.isFetching} />;
+  if (query.error && (query.error as any)?.code !== 'TT58_BOOK_NOT_APPLICABLE' && (query.error as any)?.data?.code !== 'TT58_BOOK_NOT_APPLICABLE') return <LoadError error={query.error} refetch={query.refetch} isFetching={query.isFetching} />;
   if (!query.data || !query.data.active) return null;
 
   return (
