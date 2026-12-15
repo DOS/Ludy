@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The core security cases of the output checks that the member-mode Vy features writing about meetings share (#9072, #9074), kept where the invariant suite runs them from the base branch (#9103), so that a pull
 // request cannot loosen a check and its tests together: the exact count a sentence may not write however it is spelled (digits, number words, accents, a missing mark, a tone typed on another letter, an invisible
-// character, a gap of any length, a number glued to its noun) and the name that is not in the cited facts (a name that is also an ordinary word, a look-alike letter, a name glued to a word). Copied from
+// character, a gap of any length, a number glued to its noun) and the name that is not in the cited facts (a name that is also an ordinary word, a look-alike letter, a name glued to a word, a name behind a letter with no case or a digit, #9114). Copied from
 // theme-guard.test.ts, which stays as it is. Self-contained: it imports only the code under test.
 import { describe, expect, it } from 'vitest';
 import { CUSTOMER_VOICE_COUNT_NOUNS } from '../../src/member-vy/meeting-customer-voice.ts';
@@ -225,6 +225,30 @@ describe('themeNamesGrounded', () => {
     for (const text of ['Dự án chờ Tuấn báo trễ vật liệu.', 'Dự án đã chốt gói A giá 120.000.000 đồng.', 'Nhà cung cấp báo trễ vật liệu.', 'Tuấn báo trễ vật liệu.']) {
       expect(themeNamesGrounded(text, cited, PROJECT_OPENERS), text).toBe(true);
     }
+  });
+
+  it('looks at a name behind a letter that has no case, or a digit (#9114)', () => {
+    const cited = 'Khách chê giá 2 Tuấn nhắc An';
+    // A modifier apostrophe, a modifier turned comma, a tatweel and a Chinese character in front of the name.
+    for (const prefix of [0x2bc, 0x2bb, 0x640, 0x4e2d].map((code) => String.fromCodePoint(code))) {
+      expect(themeNamesGrounded(`Khách chê giá như ${prefix}Hùng`, cited, OPENERS), prefix).toBe(false);
+      expect(themeNamesGrounded(`Dự án trễ như ${prefix}Hùng`, cited, PROJECT_OPENERS), prefix).toBe(false);
+      // A name the cited facts write with a capital stays held behind the same prefix.
+      expect(themeNamesGrounded(`Khách nhắc ${prefix}An`, cited, OPENERS), prefix).toBe(true);
+    }
+    expect(themeNamesGrounded('Dự án trễ như 2Hùng', cited, PROJECT_OPENERS)).toBe(false);
+    expect(themeNamesGrounded('Dự án trễ như 2An', cited, PROJECT_OPENERS)).toBe(true);
+    // An upper-case letter after an upper-case one starts no name, and a name after a lower-case letter still does.
+    expect(themeNamesGrounded('Khách nhắc VAT', 'Khách nhắc VAT', OPENERS)).toBe(true);
+    expect(themeNamesGrounded('Khách nhắc chịHùng', cited, OPENERS)).toBe(false);
+  });
+
+  it('reads 300k characters of caseless prefixes and capitals in a moment (#9114)', () => {
+    const long = `Khách ${'\u02bcAn 2Bình '.repeat(30_000)}`;
+    const started = Date.now();
+    expect(themeNamesGrounded(long, 'Khách An Bình', OPENERS)).toBe(true);
+    expect(themeNamesGrounded(`${long} Hùng`, 'Khách An Bình', OPENERS)).toBe(false);
+    expect(Date.now() - started).toBeLessThan(5000);
   });
 
   it('is linear: a long text of words is read in a moment', () => {
