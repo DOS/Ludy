@@ -53,6 +53,11 @@ export interface RenewalCalendarRow {
    * amounts to collect and gets no payment reminder (a report is not a confirmed payment either).
    */
   awaitingCheck: boolean;
+  /**
+   * An unconfirmed VietQR deposit (no signer transfer notice yet): still counted under amounts to collect, with a
+   * calm micro-label noting that accounting reconciliation happens in Finance/Accounting (#8400).
+   */
+  awaitingAccountingMatch: boolean;
 }
 
 export interface RenewalCurrencyTotal {
@@ -365,6 +370,7 @@ function renewalRow(
     autoRenew: obligation.autoRenew,
     paymentCode: '',
     awaitingCheck: false,
+    awaitingAccountingMatch: false,
   };
 }
 
@@ -460,6 +466,7 @@ export function buildRenewalCalendar(input: BuildRenewalCalendarInput): RenewalC
       autoRenew: false,
       paymentCode: code,
       awaitingCheck: false,
+      awaitingAccountingMatch: false,
     });
   }
 
@@ -484,6 +491,7 @@ export function buildRenewalCalendar(input: BuildRenewalCalendarInput): RenewalC
     }
     if (key) seenEnvelopeMemo.add(key);
     const currency = normalizeCurrency(dep.currency);
+    const awaitingCheck = Boolean(dep.signerNoticeAt && dep.signerNoticeAt.trim());
     push({
       id: `deposit:${dep.envelopeId}:${memo || date}`,
       kind: 'deposit',
@@ -500,7 +508,8 @@ export function buildRenewalCalendar(input: BuildRenewalCalendarInput): RenewalC
       renewalNoticeDate: null,
       autoRenew: false,
       paymentCode: memo,
-      awaitingCheck: Boolean(dep.signerNoticeAt && dep.signerNoticeAt.trim()),
+      awaitingCheck,
+      awaitingAccountingMatch: !awaitingCheck,
     });
   }
 

@@ -104,6 +104,7 @@ test('Wave 17C Pomodoro Focus Bar + End-of-Day Shutdown Ritual + 360px WCAG 2.2 
   await expect(page.getByTestId('todo-group-overdue')).toBeVisible();
 
   await test.step('Step 1: Start Wave 17C Pomodoro Focus Bar and exit cleanly', async () => {
+    await page.getByTestId('my-work-more-menu-trigger').click();
     await page.getByTestId('my-work-toolbar-focus-btn').click();
     const focusBar = page.getByTestId('my-work-focus-bar');
     await expect(focusBar).toBeVisible({ timeout: 10_000 });
@@ -113,6 +114,7 @@ test('Wave 17C Pomodoro Focus Bar + End-of-Day Shutdown Ritual + 360px WCAG 2.2 
   });
 
   await test.step('Step 2: End-of-Day Shutdown Ritual - done summary, batch rollover, Top 3, standup copy & WCAG audit', async () => {
+    await page.getByTestId('my-work-more-menu-trigger').click();
     await page.getByTestId('my-work-shutdown-btn').click();
     const modal = page.getByTestId('my-work-shutdown-modal');
     await waitOpacitySettled(modal);

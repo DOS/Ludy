@@ -352,6 +352,9 @@ describe('TodoQuickAddBar & ShellNav SSR rendering (#3556)', () => {
     const myWorkHtml = renderInApp('vi', <MyWorkPage />);
     expect(myWorkHtml).toContain('Thêm việc, Enter để lưu');
     expect(myWorkHtml).toContain('Alt+Q');
+    expect(myWorkHtml).toContain('data-testid="quick-add-hint"');
+    expect(myWorkHtml).toContain('aria-describedby=');
+    expect(myWorkHtml).toContain('sr-only');
 
     const fullQuickCreate = buildQuickCreateItems({
       modules: ['kernel', 'finance', 'notes', 'projects', 'crm', 'sign'],

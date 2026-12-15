@@ -6,6 +6,7 @@ import { useTranslations } from 'use-intl';
 import type { CalendarConnectionView, TodoFeedView } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
+import { Popover, PopoverContent, PopoverTrigger } from '@ludy/ui/components/popover';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { cn } from '@ludy/ui/lib/utils';
 import { useFormat } from '../i18n/provider.tsx';
@@ -19,6 +20,7 @@ export interface MyWorkCalendarSyncBarProps {
   writer: boolean;
   compact?: boolean | undefined;
   onOpenFeedDialog: () => void;
+  defaultOpen?: boolean | undefined;
 }
 
 function latestSyncedTimestamp(connections: readonly CalendarConnectionView[]): string | null {
@@ -35,15 +37,16 @@ function latestSyncedTimestamp(connections: readonly CalendarConnectionView[]): 
   return latestIso;
 }
 
-export function MyWorkCalendarSyncBar({
+export function MyWorkCalendarSyncDetails({
   slug,
   connections,
   feed,
   loading = false,
   writer,
   compact = false,
+  inPopover = false,
   onOpenFeedDialog,
-}: MyWorkCalendarSyncBarProps) {
+}: Omit<MyWorkCalendarSyncBarProps, 'defaultOpen'> & { inPopover?: boolean | undefined }) {
   const t = useTranslations('myWork.syncBar');
   const f = useFormat();
 
@@ -53,12 +56,13 @@ export function MyWorkCalendarSyncBar({
   const hasAnySync = connections.length > 0 || feed !== null;
 
   return (
-    <section
-      aria-label={t('label')}
-      data-testid={compact ? 'split-rail-calendar-sync-bar' : 'my-work-calendar-sync-bar'}
+    <div
+      data-testid={inPopover ? 'calendar-sync-details-popover' : undefined}
       className={cn(
-        'rounded-lg border border-border bg-muted/30 text-xs',
-        compact ? 'space-y-2 p-2.5' : 'flex flex-wrap items-center justify-between gap-2.5 px-3 py-2.5',
+        'text-xs',
+        inPopover || compact
+          ? 'space-y-2.5'
+          : 'flex flex-wrap items-center justify-between gap-2.5',
       )}
     >
       <div className="flex min-w-0 flex-wrap items-center gap-1.5">
@@ -124,7 +128,7 @@ export function MyWorkCalendarSyncBar({
             className={cn(
               buttonVariants({
                 variant: attentionConnections.length > 0 ? 'destructive' : 'outline',
-                size: compact ? 'xs' : 'sm',
+                size: compact || inPopover ? 'xs' : 'sm',
               }),
               'max-md:min-h-11',
             )}
@@ -138,7 +142,7 @@ export function MyWorkCalendarSyncBar({
           <Button
             type="button"
             variant="outline"
-            size={compact ? 'xs' : 'sm'}
+            size={compact || inPopover ? 'xs' : 'sm'}
             onClick={onOpenFeedDialog}
             data-testid="calendar-sync-feed-btn"
             className="max-md:min-h-11"
@@ -147,6 +151,103 @@ export function MyWorkCalendarSyncBar({
           </Button>
         </div>
       )}
+    </div>
+  );
+}
+
+export function MyWorkCalendarSyncBar({
+  slug,
+  connections,
+  feed,
+  loading = false,
+  writer,
+  compact = false,
+  onOpenFeedDialog,
+  defaultOpen,
+}: MyWorkCalendarSyncBarProps) {
+  const t = useTranslations('myWork.syncBar');
+  const attentionConnections = connections.filter((c) => c.status === 'expired' || Boolean(c.statusReason));
+  const needsAttention = attentionConnections.length > 0;
+  const hasAnySync = connections.length > 0 || feed !== null;
+
+  if (needsAttention) {
+    return (
+      <section
+        aria-label={t('label')}
+        data-testid={compact ? 'split-rail-calendar-sync-bar' : 'my-work-calendar-sync-bar'}
+        className={cn(
+          'rounded-lg border border-destructive/40 bg-destructive/5 text-xs',
+          compact ? 'p-2.5' : 'px-3 py-2.5',
+        )}
+      >
+        <MyWorkCalendarSyncDetails
+          slug={slug}
+          connections={connections}
+          feed={feed}
+          loading={loading}
+          writer={writer}
+          compact={compact}
+          onOpenFeedDialog={onOpenFeedDialog}
+        />
+      </section>
+    );
+  }
+
+  const compactSummary = loading
+    ? t('loading')
+    : !hasAnySync
+      ? t('compactNotConnected')
+      : connections.length > 0
+        ? t('compactConnected', { count: connections.length })
+        : feed?.includeTitles
+          ? t('icsFeedTitlesActive')
+          : t('icsFeedActive');
+
+  return (
+    <section
+      aria-label={t('label')}
+      data-testid={compact ? 'split-rail-calendar-sync-bar' : 'my-work-calendar-sync-bar'}
+      className="flex items-center gap-2"
+    >
+      <Popover defaultOpen={defaultOpen}>
+        <PopoverTrigger
+          data-testid="calendar-sync-status-trigger"
+          render={
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              className="h-auto min-h-7 gap-1.5 rounded-full px-2.5 py-1 text-xs font-normal text-muted-foreground hover:text-foreground max-md:min-h-11"
+            />
+          }
+        >
+          <ProjectIcon name="calendar" className="size-3.5 shrink-0" />
+          <span
+            aria-hidden="true"
+            className={cn(
+              'size-2 shrink-0 rounded-full',
+              loading ? 'bg-muted-foreground/40' : hasAnySync ? 'bg-label-green' : 'bg-muted-foreground/40',
+            )}
+          />
+          <span className="truncate">{compactSummary}</span>
+        </PopoverTrigger>
+        <PopoverContent
+          align="start"
+          data-testid="calendar-sync-popover"
+          className="w-80 max-w-[calc(100vw-2rem)] p-3"
+        >
+          <MyWorkCalendarSyncDetails
+            slug={slug}
+            connections={connections}
+            feed={feed}
+            loading={loading}
+            writer={writer}
+            compact={compact}
+            inPopover
+            onOpenFeedDialog={onOpenFeedDialog}
+          />
+        </PopoverContent>
+      </Popover>
     </section>
   );
 }
