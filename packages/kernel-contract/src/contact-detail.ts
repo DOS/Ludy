@@ -115,15 +115,24 @@ const PHONE_WORDS_SHORT: ReadonlySet<string> = new Set(['dt', 'đt', 'lh', 'hl',
 const isPhoneWord = (word: string): boolean => PHONE_WORDS_SHORT.has(word) || PHONE_WORDS_LONG.includes(word);
 // A code prefix names a phone when it is a phone word, starts with a short one (DTX, LHA), starts or ends with a three letter one (TEL, SMS, GOI) or holds a longer one anywhere (AZALOB, RECALLX).
 const prefixNamesPhone = (lower: string): boolean =>
-  isPhoneWord(lower) || ['dt', 'đt', 'lh', 'hl', 'zl'].some((word) => lower.startsWith(word)) || PHONE_WORDS_LONG.some((word) => (word.length >= 4 ? lower.includes(word) : lower.startsWith(word) || lower.endsWith(word)));
+  isPhoneWord(lower) || ['dt', 'đt', 'lh', 'hl', 'zl', 'he'].some((word) => lower.startsWith(word)) || ['dt', 'đt', 'lh', 'hl', 'zl'].some((word) => lower.endsWith(word)) || PHONE_WORDS_LONG.some((word) => (word.length >= 4 ? lower.includes(word) : lower.startsWith(word) || lower.endsWith(word)));
 // True when the word right before index start, read as letters behind every character that is no letter and no digit (spaces, colons, brackets, slashes, quotes, arrows), is a phone word: Zalo (912.345.678 đ), Liên hệ A1 0912345678,
 // sđt: DH0912345678, Điện thoại A0912345678.
 function phoneWordBefore(text: string, start: number): boolean {
+  const floor = Math.max(0, start - 24);
   let i = start - 1;
-  while (i >= 0 && !isLetter(text[i]) && !isDigitChar(text[i])) i -= 1;
+  // Behind the punctuation, up to three short numbers (1 to 4 digits: Zalo 1 A0912345678, Zalo #12: DH0912345678) are skipped too.
+  for (let skipped = 0; skipped <= 3; skipped += 1) {
+    while (i >= floor && !isLetter(text[i]) && !isDigitChar(text[i])) i -= 1;
+    if (i < floor || !isDigitChar(text[i])) break;
+    let j = i;
+    while (j >= floor && isDigitChar(text[j])) j -= 1;
+    if (i - j > 4 || (j >= floor && isLetter(text[j]))) return false;
+    i = j;
+  }
   let j = i;
   while (j >= 0 && i - j < 10 && isLetter(text[j])) j -= 1;
-  return i > j && isPhoneWord(text.slice(j + 1, i + 1).toLowerCase());
+  return i >= floor && i > j && isPhoneWord(text.slice(j + 1, i + 1).toLowerCase());
 }
 // True when the text right before index start (spaces and colons skipped) ends with one of the labels, as a word of its own.
 function labelBefore(text: string, start: number, labels: readonly string[]): boolean {
@@ -140,14 +149,17 @@ function isKnownIdentifier(text: string, start: number, last: number): boolean {
   // A code: the whole run is digits, joined at most by single dashes (no space, no dot: a code carries no second number), and 1 to 8 capital ASCII letters stand right before it or before one dash that stands right before it,
   // and neither the letters nor the word before them name a phone.
   if (!/^\d+(?:-\d+)*$/.test(run)) return false;
-  // At most 3 dash groups (DH-2026-001245-7), and no window of 2 or 3 of them reads as a phone number (DH-0912-345-678, DH-2026-0912-345678): the digits of a window joined are 9 to 11 and start with 0, or 9 to 12 and start with 84.
+  // At most 3 dash groups (DH-2026-001245-7), no group after the first and no window of 2 or 3 of them reads as a phone number (DH-0912-345-678, DH-2026-0912-345678): the digits of a window joined are 9 to 11 and start with 0, or 9 to 12 and start with 84.
   const groups = run.split('-');
   if (groups.length > 3) return false;
+  const phoneLike = (digits: string): boolean => digits.length >= 9 && ((digits.startsWith('0') && digits.length <= 11) || (digits.startsWith('84') && digits.length <= 12));
+  // A group after the first is no phone number on its own either (DH-2026-0912345678, DH-1-0912345678); the first one is the glued form (SN0912345678, HD-0001234567) the PO accepted.
+  for (let k = 1; k < groups.length; k += 1) if (phoneLike(groups[k] as string)) return false;
   for (let k = 0; k < groups.length - 1; k += 1) {
     let joined = groups[k] as string;
     for (let e = k + 1; e < groups.length && joined.length <= 12; e += 1) {
       joined += groups[e] as string;
-      if (joined.length >= 9 && ((joined.startsWith('0') && joined.length <= 11) || (joined.startsWith('84') && joined.length <= 12))) return false;
+      if (phoneLike(joined)) return false;
     }
   }
   let i = start - 1;
