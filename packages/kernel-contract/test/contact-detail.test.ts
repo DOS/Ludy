@@ -1035,6 +1035,17 @@ describe('holdsContactDetail: no loosening in a text that holds a phone sign or 
     for (const text of ['1.500.000đ', 'Tổng 2, 000, 000', 'Ngày 12-05-2026', '1-2/3/4 mục', 'Phòng 12.05 tầng 3']) expect(holdsContactDetail(text), text).toBe(false);
   });
 
+  it('leaves lists of amounts and codes alone that the glue and lead rules could cut into a chain (PO review of #9107)', () => {
+    for (const text of [
+      'Giá 1.000/2.000/3.000 đ', 'Vé 50.000/100.000', 'Phí 2.000, 3.000, 5.000 đồng', 'Giá 1.000;2.000;3.000', 'Ngân sách 10.000.000/20.000.000',
+      'Mã 10012/345/678', 'Mã SP 100200/300/400', 'Seri 20240001/0002/0003',
+    ]) {
+      expect(holdsContactDetail(text), text).toBe(false);
+      // (the scrub's own digit run strip, unchanged from dev, still cuts 10.000.000 and 20240001; what matters here is that the text is not held and not emptied)
+      expect(scrubContactDetails(text, 200) === '', text).toBe(false);
+    }
+  });
+
   it('keeps a phone sign that a mark inside a word would hide when the marks are taken off (PO review of #9107)', () => {
     for (const text of ['x̲zalo nhé, 987.654.321 đ', 'Gọi̲em 987.654.321 đ', 'a\u0301zalo nhé, 987.654.321 đ', 'Za̲l̂o DH-2026-001245(1.500.000']) expect(holdsContactDetail(text), text).toBe(true);
   });

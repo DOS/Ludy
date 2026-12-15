@@ -459,22 +459,25 @@ function joinOneChain(chain: string, text: string, offset: number): string {
     return chain;
   }
 }
+// What a mobile or landline number written with its trunk 0 or with the country code starts like: 03 to 09, the old 012 to 019, an area code 021 to 029 (not 00, 01x below 012 or 020, which no number has), or 84.
+const STARTS_LIKE_PHONE = /^(?:0(?:[3-9]|1[2-9]|2[1-9])|84)/;
 // (#9099, PO review) Digits glued in front of a chain's first group hide it from joinOneChain, whose windows start at a group that starts with 0 or 84: 70912/345/678, Zalo: 1-0912/345/678, Zalo em 5-0912,345,678. A chain is therefore also
-// looked at from behind one or two glued digits (when what is left has 4 digits or more and starts with 0 or 84) and from behind a one or two digit group joined by a dot or a dash. Pre-existing in ASCII; a digit of another script becomes one of these.
+// looked at from behind one or two glued digits (when what is left has 4 to 5 digits in its first group and starts like a phone number) and from behind a one or two digit group joined by a dot or a dash. Pre-existing in ASCII; a digit of another script becomes one of these.
 function joinPhoneChains(text: string): string {
   return text.replace(DIGIT_CHAIN, (chain: string, offset: number) => {
     const joined = joinOneChain(chain, text, offset);
     if (joined !== chain) return joined;
     const first = /^\d+/.exec(chain)?.[0] ?? '';
     for (let skip = 1; skip <= 2; skip += 1) {
-      if (first.length >= skip + 4 && /^(?:0|84)/.test(first.slice(skip))) {
+      if (first.length >= skip + 4 && first.length <= skip + 5 && STARTS_LIKE_PHONE.test(first.slice(skip))) {
         const rest = chain.slice(skip);
         const result = joinOneChain(rest, text, offset + skip);
         if (result !== rest) return chain.slice(0, skip) + result;
       }
     }
     const lead = /^\d{1,2}[.-]/.exec(chain);
-    if (lead !== null) {
+    // A lead that ends in a dot in front of a group of exactly three digits is the thousands part of an amount (50.000/100.000, 1.000/2.000/3.000), not a glued digit.
+    if (lead !== null && STARTS_LIKE_PHONE.test(chain.slice(lead[0].length)) && !(lead[0].endsWith('.') && /^\d{3}(?!\d)/.test(chain.slice(lead[0].length)))) {
       const rest = chain.slice(lead[0].length);
       const result = joinOneChain(rest, text, offset + lead[0].length);
       if (result !== rest) return lead[0] + result;
