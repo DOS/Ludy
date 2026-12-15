@@ -788,7 +788,7 @@ describe('holdsContactDetail: amounts, tax codes, barcodes and codes (#9067)', (
   });
 
   it('keeps a person-bound number flagged: CCCD, BHXH and bank account numbers are personal data (Decree 13/2023)', () => {
-    for (const text of ['CCCD 079123456719', 'CMND 079123456', 'BHXH 7912345671', 'Mã số BHXH 7912345671', 'STK 0123456789012', 'Số tài khoản 1903 4567 8901', 'Số tài khoản: 9704 1234 5678 9012']) expect(holdsContactDetail(text), text).toBe(true);
+    for (const text of ['CCCD 079123456789', 'CMND 079123456', 'BHXH 7912345671', 'Mã số BHXH 7912345671', 'STK 0123456789012', 'Số tài khoản 1903 4567 8901', 'Số tài khoản: 9704 1234 5678 9012']) expect(holdsContactDetail(text), text).toBe(true);
   });
 
   it('keeps a tax code flagged when words stand between the label and the number, or when the label is a part of a word', () => {
@@ -796,13 +796,18 @@ describe('holdsContactDetail: amounts, tax codes, barcodes and codes (#9067)', (
   });
 
   it('clears a 13 digit barcode that starts with neither 0 nor 84 behind mã vạch, barcode or EAN, and nothing else', () => {
-    for (const text of ['Mã vạch 8935001234567', 'Barcode: 8935001234567', 'EAN 8935001234567']) expect(holdsContactDetail(text), text).toBe(false);
-    for (const text of ['SKU 8935001234567', 'Mã vạch 0935001234567', 'Mã vạch 8435001234567', 'Mã vạch 893500123456', 'Mã vạch 89350012345678']) expect(holdsContactDetail(text), text).toBe(true);
+    for (const text of ['Mã vạch 8935001234562', 'Barcode: 8935001234562', 'EAN 8935001234562']) expect(holdsContactDetail(text), text).toBe(false);
+    for (const text of ['SKU 8935001234562', 'Mã vạch 8935001234567', 'Mã vạch 0935001234567', 'Mã vạch 8435001234567', 'Mã vạch 893500123456', 'Mã vạch 89350012345678']) expect(holdsContactDetail(text), text).toBe(true);
   });
 
   it('reads digits glued to capital ASCII letters, or joined to them by one dash, as a code, unless the letters name a phone', () => {
-    for (const text of ['GHN1234567890', 'SN20261205001', 'SN0912345678', 'DH-2026-001245', 'HD-0001234567', 'Mã GHN-1234567890', 'Báo giá BG-202612-0034 có hiệu lực']) expect(holdsContactDetail(text), text).toBe(false);
+    for (const text of ['GHN1234567890', 'SN20261205001', 'DH-2026-001245', 'HD-0001234567', 'Mã GHN-1234567890', 'Báo giá BG-202612-0034 có hiệu lực']) expect(holdsContactDetail(text), text).toBe(false);
     for (const text of ['SĐT0912345678', 'Zalo0912345678', 'ZALO0912345678', 'HOTLINE0912345678', 'TEL-0912345678', 'LH0912345678', 'ĐT-0912345678', 'PHONE0912345678']) expect(holdsContactDetail(text), text).toBe(true);
+  });
+
+  it('reads a glued code as a phone number when its first digit group looks like one (second review of #9068, PO)', () => {
+    for (const text of ['SN0912345678', 'A0912345678', 'GHN0912345678', 'A84912345678', 'X-0912345678', 'DH-0912345678']) expect(holdsContactDetail(text), text).toBe(true);
+    for (const text of ['HD-0001234567', 'GHN1234567890', 'SN20261205001']) expect(holdsContactDetail(text), text).toBe(false);
   });
 
   it('never reads lower case or Vietnamese letters, or more than 8 letters, glued to digits as a code', () => {
@@ -842,6 +847,50 @@ describe('holdsContactDetail: amounts, tax codes, barcodes and codes (#9067)', (
   it('stays linear on hostile runs of codes, labels and amounts', () => {
     const started = Date.now();
     for (const text of ['A1 '.repeat(100000), 'AB-1 '.repeat(60000), '9'.repeat(300000), 'MST 0 '.repeat(50000), '987.654.321 đ '.repeat(20000), 'GHN123456789 '.repeat(20000), `DH-${'1-'.repeat(150000)}1`, `DH-${'0912-'.repeat(60000)}1`]) holdsContactDetail(text);
+    expect(Date.now() - started).toBeLessThan(5000);
+  });
+});
+
+describe('holdsContactDetail: no loosening in a text that holds a phone sign or a personal label (PO review of #9068)', () => {
+  it('keeps every exemption off when a phone word, a + or a standalone code stands anywhere in the text', () => {
+    for (const text of [
+      'Gọi MST 0312345678', 'SĐT/MST: 0912345678', '+84 MST 0912345678', 'Hotline MSDN 0912345678', 'Zalo: mã vạch 8935001234562', 'LH EAN 8935001234562',
+      'Số điện thoại của em là A0912345678 nhé', 'SĐT chị Lan A0912345678', 'Liên hệ: chị Lan (DH0912345678)', '+84 STK AB0580852205', 'SĐT anh Nam là 987.654.321 đ', 'Zalo chị Lan 987.654.321 đ',
+      'Zalo1 A0912345678', 'TEL1A0912345678', 'Gọi\u00a0MST 0312345678', 'ZALO ơi MST 0312345678', 'Di động của em: MST 0312345678', 'FB MST 0312345678', 'Skype: DH-2026-001245 987.654.321 đ', '(028) MST 0312345678',
+      'MST 0312345678 liên hệ chị Lan', 'SĐT: 1 GHN1234567890',
+    ]) expect(holdsContactDetail(text), text).toBe(true);
+  });
+
+  it('keeps a number flagged when a personal label stands anywhere in the text', () => {
+    for (const text of ['Số tài khoản VCB0123456789', 'STK: TCB19034567890123', 'CCCD A099123456789', 'BHXH A7912345671', 'MST 0312345678, số tài khoản 12345', 'Tài khoản: MST 0312345678', 'Số TK MST 0312345678', 'CMND DH-2026-001245']) expect(holdsContactDetail(text), text).toBe(true);
+  });
+
+  it('caps a code at 13 digits in all', () => {
+    for (const text of ['A09123456780987654321', 'DH-09123456780987654321', 'GHN0912345678098765432101234567890123', 'DH-2026-0912345678-1']) expect(holdsContactDetail(text), text).toBe(true);
+    expect(holdsContactDetail('DH-2026-001245-7')).toBe(false);
+  });
+
+  it('adds the phone words FB, WA, ZA, DD, CELL, CONTACT, SKYPE, WECHAT, LINE, KAKAO, ALO, MOB, MOBI, NUM, PH, FONE and 3 letter words anywhere in a prefix', () => {
+    for (const word of ['FB', 'WA', 'ZA', 'DD', 'CELL', 'CONTACT', 'SKYPE', 'WECHAT', 'LINE', 'KAKAO', 'ALO', 'MOB', 'MOBI', 'NUM', 'PH', 'FONE']) {
+      expect(holdsContactDetail(`${word}0912345678`), word).toBe(true);
+      expect(holdsContactDetail(`${word} A1234567890`), word).toBe(true);
+    }
+    for (const text of ['XTELX0912345678', 'XSDTX0912345678', 'XGOIX0912345678', 'XDTX0912345678', 'XSMSX0912345678']) expect(holdsContactDetail(text), text).toBe(true);
+  });
+
+  it('clears a barcode only with a valid EAN-13 check digit, and a label with at most one colon and two spaces', () => {
+    expect(holdsContactDetail('Mã vạch 8935001234562')).toBe(false);
+    for (const text of ['Mã vạch 8935001234567', 'Mã vạch 8935001234563', 'MST::: 0912345678', 'MST:  : 0912345678', 'MST   0912345678', 'MST : 0912345678', 'MST- 0912345678', 'MST\u00a0\u00a0\u00a00912345678']) expect(holdsContactDetail(text), text).toBe(true);
+    for (const text of ['MST 0312345678', 'MST: 0312345678', 'MST:0312345678', 'MST  0312345678']) expect(holdsContactDetail(text), text).toBe(false);
+  });
+
+  it('keeps a tax code that starts with 8 flagged (a personal tax code)', () => {
+    for (const text of ['MST 8312345671', 'Mã số thuế: 8012345678-001']) expect(holdsContactDetail(text), text).toBe(true);
+  });
+
+  it('stays linear on a long text with many phone words and digit runs', () => {
+    const started = Date.now();
+    for (const text of ['Zalo '.repeat(60000), 'MST 03 '.repeat(50000), '84 '.repeat(100000), `${'tài '.repeat(50000)}khoản`, '0123 '.repeat(60000)]) holdsContactDetail(text);
     expect(Date.now() - started).toBeLessThan(5000);
   });
 });
