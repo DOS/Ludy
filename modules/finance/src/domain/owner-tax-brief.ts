@@ -31,6 +31,7 @@ export interface OwnerTaxBriefVatSummary {
 
 export interface OwnerTaxBriefCitSummary {
   householdExempt: boolean;
+  tt58PercentageMethod?: true;
   quarter: string | null;
   ratePercent: string | null;
   estimatedQuarter: Money;

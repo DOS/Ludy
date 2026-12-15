@@ -206,7 +206,17 @@ import { stockExportCommands } from './stock-export.ts';
 import { householdCommands, householdQueries } from './household.ts';
 import { tt58ProfileCommands, tt58ProfileQueries } from './tt58-profile.ts';
 import { tt58StatementQueries } from './tt58-statements.ts';
+import { tt58BookQueries } from './tt58-books.ts';
 export { buildTt58StatementsWorkbook } from './tt58-statements.ts';
+export { buildTt58BookWorkbook } from './tt58-books.ts';
+export {
+  TT58_BOOK_ROW_LIMIT,
+  buildTt58Book,
+  matchesTt58BookAccount,
+  tt58ApplicableBooks,
+  tt58BookExcludesClosing,
+  type Tt58SourceJournalLine,
+} from './domain/tt58-books.ts';
 export {
   B01_LINES_TT58,
   B01_TT58,
@@ -610,6 +620,7 @@ export const financeQueries: FinanceQueryList = [
   ...householdS2eQueries,
   ...tt58ProfileQueries,
   ...tt58StatementQueries,
+  ...tt58BookQueries,
   ...fixedAssetQueries,
   ...bankFeedQueries,
   ...bankAccountNumberQueries,

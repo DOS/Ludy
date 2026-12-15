@@ -45,12 +45,26 @@ export const zYearEndItem = z.object({
 });
 export type YearEndItem = z.infer<typeof zYearEndItem>;
 
+// Circular 58/2026/TT-BTC micro-enterprise profile guidance on the year-end checklist (#8907, TT58-3):
+// omitted unless TT58 is active for the requested fiscal year.
+export const zYearEndTt58 = z.object({
+  group: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)]),
+  vatMethod: z.enum(['deduction', 'percentage']),
+  citMethod: z.enum(['income', 'percentage']),
+  statementsExempt: z.boolean(),
+  statementsForms: z.array(z.enum(['B01-DNSN', 'B02-DNSN'])),
+  statementsDueDays: z.literal(90).nullable(),
+  draftPreview: z.literal(true),
+});
+export type YearEndTt58 = z.infer<typeof zYearEndTt58>;
+
 // Every item once, in the fixed order. over: the year has ended on the database's day (Vietnam time).
 export const zYearEnd = z.object({
   year: zCloseYear,
   legalEntityId: zId,
   over: z.boolean(),
   items: z.array(zYearEndItem).max(YEAR_END_ITEMS.length),
+  tt58: zYearEndTt58.optional(),
 });
 export type YearEnd = z.infer<typeof zYearEnd>;
 

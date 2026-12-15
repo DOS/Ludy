@@ -8685,6 +8685,12 @@ export function createRpcHandler(
       exportStatementsXlsx: os.tt58.exportStatementsXlsx.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.tt58.export_statements_xlsx', input, { actor, orgId })),
       ),
+      books: os.tt58.books.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.tt58.books', input, { actor, orgId })),
+      ),
+      exportBookXlsx: os.tt58.exportBookXlsx.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.tt58.export_book_xlsx', input, { actor, orgId })),
+      ),
     },
     bank: {
       preview: os.bank.preview.handler(({ context, input }) =>

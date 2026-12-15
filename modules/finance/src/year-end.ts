@@ -17,6 +17,8 @@ import { liveDepreciationLine } from './depreciation-live.ts';
 import { householdProfileView } from './household.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { databaseToday, periodLockedThrough } from './period-lock.ts';
+import { tt58TaxMethodGroup } from './domain/tt58-profile.ts';
+import { readTt58ProfileView } from './tt58-profile.ts';
 import { closingIsStale, isClosed } from './year-closing.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -198,6 +200,20 @@ export async function financeYearEnd(ctx: QueryContext, input: FinanceYearEndInp
       ? true
       : carryResultLines(await retainedEarningsBalance(ctx, entity, yearLast(input.year, fyEndMonth))).length > 0;
   const balances = await balancesToReview(ctx, entity, input.year, fyEndMonth);
+  let tt58: YearEndReads['tt58'];
+  if (!household && input.year >= 2026) {
+    const profileView = await readTt58ProfileView(ctx, entity, {
+      date: yearStart(input.year, fyEndMonth),
+      today,
+    });
+    if (profileView.eligible && profileView.active?.enabled === true) {
+      tt58 = {
+        group: tt58TaxMethodGroup(profileView.active.vatMethod, profileView.active.citMethod),
+        vatMethod: profileView.active.vatMethod,
+        citMethod: profileView.active.citMethod,
+      };
+    }
+  }
   return buildYearEnd(entity, input.year, today, {
     household,
     balances: balances.total,
@@ -215,6 +231,7 @@ export async function financeYearEnd(ctx: QueryContext, input: FinanceYearEndInp
     tax,
     householdReturn: household ? await householdReturn(ctx, entity, input.year) : { required: false, prepared: false },
     einvoice: await einvoiceSeries(ctx, entity, input.year),
+    ...(tt58 ? { tt58 } : {}),
   });
 }
 
