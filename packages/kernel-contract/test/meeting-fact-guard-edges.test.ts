@@ -108,20 +108,31 @@ describe('shareCheckLines: the cap on what is read (#9138)', () => {
     }
   });
 
-  it('holds the last fact given of a cut list, and the first fact of the list after it', () => {
+  it('holds the last two facts given of a cut list, and the first two facts of the list after it (#9144)', () => {
     const cap = { sourceMax: 3 };
     const out = shareCheckLines({ summary: '', decisions: ['d1', 'd2', 'd3', 'd4', 'd5'], items: ['i1', 'i2'] }, cap);
-    expect(out.lines.map((line) => line.text)).toEqual(['d1', 'd2', 'i2']);
-    expect(out.skipped).toBe(2);
+    expect(out.lines.map((line) => line.text)).toEqual(['d1']);
+    expect(out.skipped).toBe(4);
     expect(out.more).toBe(true);
     const cutItems = shareCheckLines({ summary: '', decisions: ['d1'], items: ['i1', 'i2', 'i3', 'i4', 'i5'] }, cap);
-    expect(cutItems.lines.map((line) => line.text)).toEqual(['d1', 'i1', 'i2']);
-    expect(cutItems.skipped).toBe(1);
+    expect(cutItems.lines.map((line) => line.text)).toEqual(['d1', 'i1']);
+    expect(cutItems.skipped).toBe(2);
     expect(cutItems.more).toBe(true);
     // A list cut by the caller (the read stopped at a row limit) is treated as cut, whatever its length.
     const byFlag = shareCheckLines({ summary: '', decisions: [], items: ['i1', 'i2'] }, { sourceMax: 3, itemsCut: true });
-    expect(byFlag.lines.map((line) => line.text)).toEqual(['i1']);
+    expect(byFlag.lines.map((line) => line.text)).toEqual([]);
     expect(byFlag.more).toBe(true);
+  });
+
+  it('holds the first fragment of a three-piece number that crosses the cut, with held lines in both read-ahead slots (#9144)', () => {
+    const held = Array.from({ length: SHARE_CHECK_SOURCE_MAX - 3 }, (_, i) => `Gọi 0901234567 số ${i}`);
+    const decisions = [...held, 'SĐT: 090', '123', 'Gọi 0901234567', 'Gọi 0912345678', '4567'];
+    expect(decisions).toHaveLength(SHARE_CHECK_SOURCE_MAX + 2);
+    const out = shareCheckLines({ summary: '', decisions, items: [] }, { sourceMax: SHARE_CHECK_SOURCE_MAX });
+    expect(out.lines).toEqual([]);
+    expect(out.more).toBe(true);
+    // The same chain on the dev reading: all three pieces are held.
+    expect(factsHeldBack(decisions.slice(-5))).toEqual([true, true, true, true, true]);
   });
 
   it('holds nothing at the cap exactly, and nothing without a cap', () => {
@@ -136,8 +147,8 @@ describe('shareCheckLines: the cap on what is read (#9138)', () => {
   it('keeps a phone number past the cap out of the count, and one inside the cap in it', () => {
     const many = [...items(SHARE_CHECK_SOURCE_MAX - 3), 'Gọi 0901234567', 'x', 'y', 'Gọi 0912345678'];
     const out = shareCheckLines({ summary: '', decisions: [], items: many }, { sourceMax: SHARE_CHECK_SOURCE_MAX });
-    // The phone number inside the cap is held; the fact before it is not part of it; the last fact given is held because the list was cut.
-    expect(out.skipped).toBe(2);
+    // The phone number inside the cap is held; the fact before it is not part of it; the last two facts given are held because the list was cut.
+    expect(out.skipped).toBe(3);
     expect(out.more).toBe(true);
   });
 

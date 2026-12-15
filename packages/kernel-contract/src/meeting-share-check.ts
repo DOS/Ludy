@@ -131,6 +131,9 @@ export function shareCheckSentences(summary: string): string[] {
  * space and with none) or whose paragraph holds one as a whole: the shared guard `factsHeldBack` decides, over the sentences as written, before the cut at SHARE_CHECK_LINE_CHARS. Such a line is counted in `skipped`,
  * and the recorder is told to read those lines. At most SHARE_CHECK_LINES_MAX lines are kept; `more` says there were more. Pure.
  */
+/** How many facts at each edge of a cut list are held back (#9144): a contact detail can be cut over three facts, so one held fact at the edge is not enough. */
+const CUT_EDGE_HELD = 2;
+
 /** How `shareCheckLines` cuts the decisions and the action items it is given (#9138). */
 export interface ShareCheckCap {
   /** The most decisions, and the most action items, that are read and may be given to the model. Up to two more of each are only read by the guard (a number or an address can be cut over three facts), never given. */
@@ -165,16 +168,17 @@ export function shareCheckLines(
     {},
     { paragraphs: written.map((entry) => entry.paragraph), failClosedNeighbours: written.map((entry) => entry.kind === 'summary'), shown: shareCheckFlat },
   );
-  // A cut list: what lies past its end was not read, so the last fact given of it, and the first fact given of the list after it, may be one half of a contact detail: both are held back.
+  // A cut list: what lies past its end was not read, so the last two facts given of it, and the first two facts given of the list after it, may be parts of a contact detail (a number or an address cut over three facts,
+  // the first fragment of which would be sent while its partners are held or never read): they are held back.
   const given = (kind: ShareCheckKind): number[] => written.flatMap((entry, index) => (entry.kind === kind && !entry.overflow && held[index] !== true ? [index] : []));
-  const holdAt = (index: number | undefined): void => {
-    if (index !== undefined) held[index] = true;
+  const holdAll = (indexes: readonly number[]): void => {
+    for (const index of indexes) held[index] = true;
   };
   if (listCut.decision) {
-    holdAt(given('decision').at(-1));
-    holdAt(given('item')[0]);
+    holdAll(given('decision').slice(-CUT_EDGE_HELD));
+    holdAll(given('item').slice(0, CUT_EDGE_HELD));
   }
-  if (listCut.item) holdAt(given('item').at(-1));
+  if (listCut.item) holdAll(given('item').slice(-CUT_EDGE_HELD));
   const lines: ShareCheckLine[] = [];
   let skipped = 0;
   let more = listCut.decision || listCut.item;
