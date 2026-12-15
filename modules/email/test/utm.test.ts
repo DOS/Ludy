@@ -265,7 +265,7 @@ describe('renderEmailTemplate & extractCampaignOutboundLinks UTM integration (#8
         blocks: longBlocks,
       },
       {},
-      null,
+      undefined,
       { utm },
     );
     expect(longRendered.text).toContain(`Long: ${longUrl}`);
