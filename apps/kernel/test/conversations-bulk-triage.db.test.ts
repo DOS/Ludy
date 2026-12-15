@@ -205,7 +205,7 @@ suite('inbox bulk triage and saved-reply merge context (#9086)', () => {
 
       // Metadata-only audit: IDs and counts present, zero customer message text or display names.
       const audits = await rows<{ command: string; detail: Record<string, unknown> }>(
-        "SELECT command, detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.conversation.bulk_resolve' ORDER BY id",
+        "SELECT command, detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.conversation.bulk_resolve' AND outcome = 'ok' ORDER BY id",
         [o.orgId],
       );
       expect(audits).toHaveLength(3);
@@ -382,11 +382,16 @@ suite('inbox bulk triage and saved-reply merge context (#9086)', () => {
       const stages = await exec<PipelineStage[]>(o.orgId, o.owner, 'crm.pipeline.setup', {});
       const openStage = stages.find((s) => s.kind === 'open')!;
       const wonStage = stages.find((s) => s.kind === 'won')!;
-      await exec(o.orgId, o.owner, 'crm.deal.create', {
+      const wonDeal = await exec<{ id: string; version: number }>(o.orgId, o.owner, 'crm.deal.create', {
         partyId: personRes.partyId,
         title: 'Cơ hội đã thắng',
         amount: '10000000',
         expectedClose: null,
+        stageId: openStage.id,
+      });
+      await exec(o.orgId, o.owner, 'crm.deal.move', {
+        dealId: wonDeal.id,
+        version: wonDeal.version,
         stageId: wonStage.id,
       });
       const olderDeal = await exec<{ id: string }>(o.orgId, o.owner, 'crm.deal.create', {

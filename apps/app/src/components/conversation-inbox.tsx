@@ -10,7 +10,6 @@ import { useLocale, useTranslations } from 'use-intl';
 import { CONVERSATION_DIRECT_READ_PERMISSION, CONVERSATION_DIRECT_WRITE_PERMISSION, CONVERSATION_FACEBOOK_DIRECT_MAX, CONVERSATION_INSTAGRAM_COMMENT_MAX, CONVERSATION_INSTAGRAM_DIRECT_MAX, CONVERSATION_NOTE_MAX, CONVERSATION_REPLY_MAX, CONVERSATION_SEARCH_OLDER_PAGES, CONVERSATION_SEARCH_OLDER_THREADS, CONVERSATION_SEARCH_PER_THREAD, CONVERSATION_THREADS_REPLY_MAX, CONVERSATION_WHATSAPP_REPLY_MAX, conversationCanResendUnknown, conversationRules, type ConversationAttachmentView, type ConversationDetail, type ConversationIntent, type ConversationKind, type ConversationMessage, type ConversationStatus, type ConversationSummary } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
-import { Checkbox } from '@ludy/ui/components/checkbox';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@ludy/ui/components/dropdown-menu';
 import { NativeSelect } from '@ludy/ui/components/native-select';
 import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
@@ -964,14 +963,44 @@ export function ConversationListItem({
       )}
     >
       {selectable && (
-        <div className="flex shrink-0 items-center pl-2.5 pr-0.5">
-          <Checkbox
-            checked={selected}
+        <div className="flex shrink-0 items-center pl-1">
+          <button
+            type="button"
+            role="checkbox"
+            aria-checked={selected}
             disabled={selectionDisabled}
             aria-label={t('inbox.bulk.selectItem', { name })}
             data-testid="conversation-select"
-            onCheckedChange={() => onToggleSelect?.()}
-          />
+            onClick={() => onToggleSelect?.()}
+            className={cn(
+              'grid size-11 shrink-0 place-items-center rounded-lg transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50 md:size-7 pointer-coarse:size-11',
+              !selectionDisabled && 'hover:bg-muted/80',
+            )}
+          >
+            <span
+              aria-hidden="true"
+              className={cn(
+                'grid size-4 place-items-center rounded-[4px] border transition-colors',
+                selected
+                  ? 'border-primary bg-primary text-primary-foreground dark:bg-primary'
+                  : 'border-field-border bg-background dark:bg-input/30',
+              )}
+            >
+              {selected && (
+                <svg
+                  viewBox="0 0 12 12"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  className="size-3"
+                >
+                  <path d="M2.5 6.2 5 8.7 9.5 3.5" />
+                </svg>
+              )}
+            </span>
+          </button>
         </div>
       )}
       <button
@@ -980,7 +1009,7 @@ export function ConversationListItem({
         aria-current={open ? 'true' : undefined}
         className={cn(
           'flex min-w-0 flex-1 items-start gap-2.5 rounded-xl py-2.5 text-left text-sm focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:outline-none',
-          selectable ? 'pr-2.5 pl-1.5' : 'px-2.5',
+          selectable ? 'pr-2.5 pl-1' : 'px-2.5',
         )}
         onClick={onOpen}
       >

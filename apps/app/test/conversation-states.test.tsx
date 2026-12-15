@@ -114,7 +114,7 @@ describe('tap targets (IN-8)', () => {
       </NativeSelect>,
     );
     expect(/<select [^>]*>/.exec(selectHtml)?.[0] ?? '').toContain('max-md:min-h-11');
-    // Selectable thread list checkbox uses real @ludy/ui Checkbox with 44 px touch target hit inset (#9086).
+    // Selectable thread list checkbox enforces >= 28 px desktop (WCAG 2.2 AA target-size) and 44 px mobile/touch hit area (#9086).
     const rowHtml = render(
       <ConversationListItem
         conversation={{
@@ -142,7 +142,10 @@ describe('tap targets (IN-8)', () => {
       />,
     );
     expect(rowHtml).toContain('data-testid="conversation-select"');
-    expect(rowHtml).toContain('max-md:after:-inset-3.5');
+    expect(rowHtml).toContain('role="checkbox"');
+    expect(rowHtml).toContain('size-11');
+    expect(rowHtml).toContain('md:size-7');
+    expect(rowHtml).toContain('pointer-coarse:size-11');
     // The classes are strings only here; the measured 44 px at 390 wide is the Playwright test of the empty Inbox (e2e/tests/conversations.spec.ts).
   });
 });
