@@ -24,7 +24,7 @@ describe('linesHeldByJoin', () => {
   });
 
   it('never makes a run with a line that holds a contact alone (the feature let it through on its citation)', () => {
-    const alone = (text: string): boolean => text.includes('acme.com');
+    const alone = (text: string): boolean => text.startsWith('Xem ');
     expect(linesHeldByJoin(['Xem acme.com', 'rồi gọi lại'], alone)).toEqual([false, false]);
   });
 
