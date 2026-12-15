@@ -479,6 +479,12 @@ import {
   EMAIL_CLICK_REDIRECTS_PER_MINUTE,
   resolveCampaignClickRedirect,
 } from './email-click.ts';
+import {
+  EMAIL_OPEN_HEADERS,
+  EMAIL_OPEN_PIXEL_GIF,
+  EMAIL_OPEN_PIXELS_PER_MINUTE,
+  recordCampaignOpen,
+} from './email-open.ts';
 import { parseUnsubscribeKeyRing, type UnsubscribeKeyRing } from './email-unsubscribe-tokens.ts';
 import {
   computePreferencesVersion,
@@ -4950,6 +4956,30 @@ export function createHttpApp(deps: HttpDeps) {
       } catch (error) {
         return problem(c, error);
       }
+    });
+
+    const emailOpenPixels = new RateLimiter({ perMinute: EMAIL_OPEN_PIXELS_PER_MINUTE });
+    app.get('/-/o/:token', async (c) => {
+      if (c.req.method !== 'GET') {
+        return c.text('Method not allowed', 405, { ...EMAIL_OPEN_HEADERS, 'content-type': 'text/plain; charset=utf-8' });
+      }
+      const limited = emailBudget(c, emailOpenPixels);
+      if (limited) return limited;
+      for (const [header, value] of Object.entries(EMAIL_OPEN_HEADERS)) {
+        c.header(header, value);
+      }
+      try {
+        await recordCampaignOpen(
+          runtime,
+          c.req.param('token'),
+          unsubscribeKeyRing,
+          undefined,
+          c.req.header('user-agent'),
+        );
+      } catch (error) {
+        return problem(c, error);
+      }
+      return c.body(new Uint8Array(EMAIL_OPEN_PIXEL_GIF), 200, EMAIL_OPEN_HEADERS);
     });
   }
 
