@@ -37,6 +37,15 @@ export function guardPortalDraftFacts(facts: MeetingPortalUpdateDraftFacts): Mee
   return { ...facts, summary: held[0] === true ? '' : facts.summary, decisions, items };
 }
 
+/**
+ * Whether the prompt would carry no minutes at all: the sent texts (the prompt's own cleaning, which deletes a control or format character) of the summary, the decisions and the items are all empty. A decision made
+ * only of invisible characters is empty, so no call is made for it. Pure.
+ */
+export function portalDraftHasNothingToSend(facts: MeetingPortalUpdateDraftFacts): boolean {
+  const sent = meetingPortalUpdateSentTexts(facts);
+  return sent.summary === '' && sent.decisions.every((d) => d === '') && sent.items.every((i) => i === '');
+}
+
 export function meetingPortalUpdateAi(
   reader: MeetingPortalUpdateAi['reader'],
   budget: DraftBudget,
@@ -134,7 +143,7 @@ export async function draftMeetingPortalUpdateWithVy(
     items: minutes.items.map((i) => ({ title: i.title, whenDate: i.whenDate })),
   });
   // What the model may be given is judged before anything is spent: nothing left, nothing asked.
-  if (given.summary.trim() === '' && given.decisions.every((d) => d.trim() === '') && given.items.length === 0) return empty('empty');
+  if (portalDraftHasNothingToSend(given)) return empty('empty');
 
   // The ticket is the per-user and per-org rate of drafts, not the spend: every call is metered by the AI meter and stopped by the budget whatever happens to the ticket. It is given back when the call
   // fails, is refused by the checks or comes back empty, so a person who got no draft can ask again at once (the db test pins it, #6674). The one-in-flight rule and ai_budget_exhausted bound the spend of

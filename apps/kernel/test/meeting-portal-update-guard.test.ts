@@ -3,7 +3,7 @@
 // prompt. The facts are judged through the agent's own sent texts, summary then decisions then items, and what is held is not given to the model.
 import { describe, expect, it } from 'vitest';
 import type { MeetingPortalUpdateDraftFacts } from '@ludy/agent';
-import { guardPortalDraftFacts } from '../src/meeting-portal-update-ai.ts';
+import { guardPortalDraftFacts, portalDraftHasNothingToSend } from '../src/meeting-portal-update-ai.ts';
 
 const facts = (over: Partial<MeetingPortalUpdateDraftFacts> = {}): MeetingPortalUpdateDraftFacts => ({
   language: 'vi',
@@ -51,5 +51,18 @@ describe('guardPortalDraftFacts', () => {
   it('keeps ordinary minutes as they are', () => {
     const input = facts({ summary: 'Nhóm đã thống nhất giao diện.', decisions: ['Giao 15 xe ngày 20/10', 'Báo giá 120.000.000 đồng'], items: [item('Hoàn thiện màn hình thanh toán', '2026-12-18')] });
     expect(guardPortalDraftFacts(input)).toEqual(input);
+  });
+});
+
+describe('portalDraftHasNothingToSend', () => {
+  it('is empty when the summary, the decisions and the items are blank or made only of invisible characters', () => {
+    expect(portalDraftHasNothingToSend(facts())).toBe(true);
+    expect(portalDraftHasNothingToSend(facts({ summary: ' \u200b\u2060 ', decisions: ['\u200b', '\u0001\u00ad', '   '], items: [item('\u200b'), item('  ')] }))).toBe(true);
+  });
+
+  it('is not empty when any text is left once the prompt has cleaned it', () => {
+    expect(portalDraftHasNothingToSend(facts({ summary: 'Nhóm đã họp.' }))).toBe(false);
+    expect(portalDraftHasNothingToSend(facts({ decisions: ['\u200b', 'Chốt bố cục'] }))).toBe(false);
+    expect(portalDraftHasNothingToSend(facts({ items: [item('Soạn hợp đồng')] }))).toBe(false);
   });
 });
