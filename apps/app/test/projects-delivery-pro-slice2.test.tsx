@@ -378,7 +378,8 @@ describe('Projects Delivery Pro Slice 2 CSV & UI (#6487, ADR-0065)', () => {
     );
 
     const html = renderToStaticMarkup(wrap('vi', <ProjectDetailView initialView="analytics" />));
-    expect(html).toContain('view-toggle-analytics');
+    expect(html).toContain('project-tabs-more-trigger');
+    expect(html).toContain('data-active-tab="analytics"');
     expect(html).toContain('project-delivery-analytics-panel');
     expect(html).toContain('project-saved-views-bar');
     expect(html).not.toContain('project-seat-filter');

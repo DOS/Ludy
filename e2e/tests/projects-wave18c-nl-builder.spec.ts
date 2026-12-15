@@ -72,7 +72,9 @@ test('deterministic Vietnamese NL rule builder (AI off), example chips, explicit
   const projectPath = new URL(page.url()).pathname;
   const automationsPath = `${projectPath}?view=automations`;
 
-  // Open Automations tab
+  // Open Automations tab via More menu
+  await page.getByTestId('project-tabs-more-trigger').click();
+  await expect(page.getByTestId('view-toggle-automations')).toBeVisible();
   await page.getByTestId('view-toggle-automations').click();
   const studio = page.getByTestId('project-automation-studio');
   await expect(studio).toBeVisible({ timeout: 15_000 });

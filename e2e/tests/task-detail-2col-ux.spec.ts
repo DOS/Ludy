@@ -75,13 +75,13 @@ test('TaskDetailPage 2-column Linear/Plane layout, inline editing, smart + strip
   await createDialog.getByLabel('Tên dự án').press('Control+Enter');
   await expect(page).toHaveURL(new RegExp(`/${slug}/projects/[0-9a-f-]+$`));
 
-  // Quick-add a clean task in the project board
-  await expect(page.getByTestId('project-board')).toBeVisible();
-  await page.getByTestId('quick-add-todo').click();
-  const quickAddForm = page.getByTestId('quick-add-form-todo');
-  await quickAddForm.getByLabel('Tên việc').fill('Code frontend DOS.AI');
-  await quickAddForm.getByRole('button', { name: 'Thêm', exact: true }).click();
-  await expect(quickAddForm).toBeHidden();
+  // Add a clean task from the empty project onboarding canvas
+  await expect(page.getByTestId('project-empty-onboarding')).toBeVisible();
+  await page.getByTestId('empty-onboarding-add-task').click();
+  const addDialog = page.getByTestId('project-header-add-task-dialog');
+  await addDialog.getByTestId('project-header-add-task-title').fill('Code frontend DOS.AI');
+  await addDialog.getByTestId('project-header-add-task-submit').click();
+  await expect(addDialog).toBeHidden();
   await expect(page.getByText('Code frontend DOS.AI').first()).toBeVisible();
 
   // Navigate to /:slug/tasks and open the task's standalone detail page (/tasks/:id)

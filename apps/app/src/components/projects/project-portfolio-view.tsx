@@ -283,6 +283,7 @@ export interface ProjectPortfolioViewProps {
   onOwnerFilterChange: (next: string) => void;
   onSearchChange: (next: string) => void;
   onIncludeArchivedChange: (next: boolean) => void;
+  initialSummaryExpanded?: boolean | undefined;
 }
 
 export function ProjectPortfolioView({
@@ -300,12 +301,14 @@ export function ProjectPortfolioView({
   onOwnerFilterChange,
   onSearchChange,
   onIncludeArchivedChange,
+  initialSummaryExpanded = false,
 }: ProjectPortfolioViewProps) {
   const t = useTranslations('projects');
   const tp = useTranslations('projects.portfolio');
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const [savingProjectId, setSavingProjectId] = useState<string | null>(null);
   const [briefOpen, setBriefOpen] = useState(false);
+  const [summaryExpanded, setSummaryExpanded] = useState(initialSummaryExpanded);
 
   const updateProject = useMutation(orpc.projects.update.mutationOptions());
 
@@ -409,6 +412,7 @@ export function ProjectPortfolioView({
   const owners = data?.owners ?? [];
   const workload = data?.workload ?? [];
   const totals = data?.totals;
+  const hasSummaryContent = Boolean((totals && totals.projectCount > 0) || workload.length > 0);
 
   return (
     <div className="space-y-4" data-testid="projects-portfolio-view">
@@ -470,6 +474,20 @@ export function ProjectPortfolioView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {hasSummaryContent && (
+            <Button
+              type="button"
+              variant={summaryExpanded ? 'secondary' : 'outline'}
+              size="sm"
+              aria-expanded={summaryExpanded}
+              className="min-h-11 md:min-h-9"
+              onClick={() => setSummaryExpanded((prev) => !prev)}
+              data-testid="portfolio-summary-toggle"
+            >
+              <ProjectIcon name="filters" />
+              <span>{tp('summaryToggle')}</span>
+            </Button>
+          )}
           <Button
             type="button"
             variant="secondary"
@@ -502,8 +520,8 @@ export function ProjectPortfolioView({
         <LoadError error={error} refetch={refetch} isFetching={isFetching} />
       ) : (
         <>
-          {/* Compact KPI summary bar */}
-          {totals && totals.projectCount > 0 && (
+          {/* Collapsible KPI & Workload summary strips */}
+          {summaryExpanded && totals && totals.projectCount > 0 && (
             <div
               className="grid grid-cols-2 gap-3 sm:grid-cols-4"
               data-testid="portfolio-summary-strip"
@@ -541,7 +559,7 @@ export function ProjectPortfolioView({
           )}
 
           {/* Owner / Assignee Workload Bottleneck Strip */}
-          {workload.length > 0 && (
+          {summaryExpanded && workload.length > 0 && (
             <Card className="p-3.5" data-testid="portfolio-workload-strip">
               <div className="mb-2.5 flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">

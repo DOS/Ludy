@@ -179,13 +179,17 @@ test('Wave 18B Workload AI-off deterministic rebalance proposal + explicit human
 
   const taskOneTitle = 'Đối soát chứng từ tháng 18B';
   const taskTwoTitle = 'Tổng hợp báo cáo tiến độ 18B';
-  for (const title of [taskOneTitle, taskTwoTitle]) {
-    await page.getByTestId('quick-add-todo').click();
-    const form = page.getByTestId('quick-add-form-todo');
-    await form.getByLabel('Tên việc').fill(title);
-    await form.getByRole('button', { name: 'Thêm', exact: true }).click();
-    await expect(form).toBeHidden();
-  }
+  await page.getByTestId('empty-onboarding-add-task').click();
+  const addDialog = page.getByTestId('project-header-add-task-dialog');
+  await addDialog.getByTestId('project-header-add-task-title').fill(taskOneTitle);
+  await addDialog.getByTestId('project-header-add-task-submit').click();
+  await expect(addDialog).toBeHidden();
+
+  await page.getByTestId('quick-add-todo').click();
+  const form = page.getByTestId('quick-add-form-todo');
+  await form.getByLabel('Tên việc').fill(taskTwoTitle);
+  await form.getByRole('button', { name: 'Thêm', exact: true }).click();
+  await expect(form).toBeHidden();
 
   // Pick a non-holiday weekday in Week 1 (or shift forward by 2 weeks if the current week is all Tet holidays).
   const todayIso = todayHoChiMinhIso();
