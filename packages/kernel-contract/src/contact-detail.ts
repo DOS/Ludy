@@ -787,23 +787,36 @@ export function scrubContactDetails(raw: string, maxCodePoints: number): string 
     const keptTokens = (marks ? clean.replace(MARK_IN_NUMBER, '') : clean).split(' ').filter((token) => token !== '' && ((keepScheme && isBareScheme(token)) || !isContactToken(token)));
     return stripPhoneRuns(keptTokens.join(' ')).replace(/\s+/g, ' ').trim();
   };
+  // A text is judged once, as it is and in its NFKC form (the same text comes up in several of the steps below).
+  const judged = new Map<string, boolean>();
+  const holds = (text: string): boolean => {
+    let result = judged.get(text);
+    if (result === undefined) {
+      const nfkc = text.normalize('NFKC');
+      result = holdsContactDetail(text) || (nfkc !== text && holdsContactDetail(nfkc));
+      judged.set(text, result);
+    }
+    return result;
+  };
   // (#9099) Digits of other scripts are read as ASCII digits first, so a number written with them is stripped like any other. The text is also stripped and judged the way it was before they were read (the digit left as the
   // character it is), and the scrub fails closed when that view still holds a contact detail: it can only return '' more often than before, never keep what was dropped.
   const folded = asciiDigits(plain);
   if (folded !== plain) {
     const before = strip(plain);
-    if (before === '' || holdsContactDetail(before) || holdsContactDetail(before.normalize('NFKC'))) return '';
+    if (before === '' || holds(before)) return '';
   }
   // (#9117) The text stripped the way it was before the marks were taken off (a mark kept where it stands), as written and with the digits read as ASCII: a mark that made the old strip join a chain and fail closed is
-  // not simply dropped now. Fails closed when either still holds.
-  for (const view of folded === plain ? [plain] : [plain, folded]) {
-    const old = strip(view, false, false);
-    if (old === '' || holdsContactDetail(old) || holdsContactDetail(old.normalize('NFKC'))) return '';
+  // not simply dropped now. Fails closed when either still holds. Without a mark in the text it is the same strip as below.
+  if (/\p{M}/u.test(plain)) {
+    for (const view of folded === plain ? [plain] : [plain, folded]) {
+      const old = strip(view, false, false);
+      if (old === '' || holds(old)) return '';
+    }
   }
   const collapsed = strip(folded);
   if (collapsed === '') return '';
-  if (holdsContactDetail(collapsed) || holdsContactDetail(collapsed.normalize('NFKC'))) return '';
+  if (holds(collapsed)) return '';
   const withScheme = strip(folded, true);
-  if (withScheme !== collapsed && (holdsContactDetail(withScheme) || holdsContactDetail(withScheme.normalize('NFKC')))) return '';
+  if (withScheme !== collapsed && holds(withScheme)) return '';
   return [...collapsed].slice(0, maxCodePoints).join('').trim();
 }
