@@ -485,6 +485,22 @@ export const zOwnerTaxBriefConfirmOut = z.object({
 });
 export type OwnerTaxBriefConfirmOut = z.infer<typeof zOwnerTaxBriefConfirmOut>;
 
+// Upgrade 3 BRIEF-3 (#8734; Refs #8572): Ly in-screen Owner Tax Confirmation Brief readiness note
+// (PII-free booleans/bands/counts only, <= 350 chars, deterministic AI-off fallback, zero chat).
+export const zOwnerTaxBriefNoteAsk = z.object({
+  period: zMonth,
+  legalEntityId: zId.optional(),
+  lang: z.enum(['vi', 'en']).optional(),
+});
+export type OwnerTaxBriefNoteAsk = z.infer<typeof zOwnerTaxBriefNoteAsk>;
+
+export const zOwnerTaxBriefNoteOut = z.object({
+  ai: z.enum(['used', 'off', 'busy', 'budget', 'failed']),
+  note: z.string().min(1).max(350),
+  fallback: z.boolean(),
+});
+export type OwnerTaxBriefNoteOut = z.infer<typeof zOwnerTaxBriefNoteOut>;
+
 export const CARRY_FORWARD_ITEM_KIND_VALUES = ['missing_invoice', 'unresolved_finding', 'unlinked_bank_line'] as const;
 export const zCarryForwardItemKind = z.enum(CARRY_FORWARD_ITEM_KIND_VALUES);
 

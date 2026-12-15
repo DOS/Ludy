@@ -23,6 +23,10 @@ export function FormPanel({
   label,
   testId,
   wide = false,
+  contentClassName,
+  bodyClassName,
+  formClassName,
+  fieldsetClassName,
   busy = false,
   noValidate = false,
   formId: formIdProp,
@@ -41,6 +45,14 @@ export function FormPanel({
   testId?: string | undefined;
   // A form with a row of columns (the voucher's lines) takes a wider column from sm up.
   wide?: boolean;
+  // Optional width override for multi-column panels such as the 2-column project task modal.
+  contentClassName?: string | undefined;
+  // Optional SheetBody className override for custom layouts (for example, a full-bleed 2-column grid).
+  bodyClassName?: string | undefined;
+  // Optional <form> className override when `outside` is rendered alongside the form in SheetBody.
+  formClassName?: string | undefined;
+  // Optional <fieldset> className override (for example `contents` in a 2-column grid).
+  fieldsetClassName?: string | undefined;
   busy?: boolean;
   noValidate?: boolean;
   // Optional form id used when `outside` places secondary forms/sections in SheetBody and the footer submit button binds via `form={formId}`.
@@ -129,7 +141,7 @@ export function FormPanel({
     <>
       {/* While a save is on its way the fields are locked, so what is typed after pressing Save is not silently dropped when the panel closes. */}
       {onSubmit ? (
-        <fieldset disabled={busy} className="m-0 min-w-0 space-y-4 border-0 p-0">
+        <fieldset disabled={busy} className={fieldsetClassName ?? 'm-0 min-w-0 space-y-4 border-0 p-0'}>
           {children}
         </fieldset>
       ) : (
@@ -140,7 +152,7 @@ export function FormPanel({
   const wrappedOutside = outside !== undefined ? <FormPanelCloseContext.Provider value={runRequestClose}>{outside}</FormPanelCloseContext.Provider> : null;
   const content = (
     <>
-      <SheetBody className="space-y-4">
+      <SheetBody className={bodyClassName ?? 'space-y-4'}>
         {fields}
         {!onSubmit ? wrappedOutside : null}
       </SheetBody>
@@ -156,7 +168,11 @@ export function FormPanel({
         if (!open) requestClose();
       }}
     >
-      <SheetContent closeLabel={root('common.close')} className={wide ? 'sm:max-w-2xl' : undefined} {...(testId ? { 'data-testid': testId } : {})}>
+      <SheetContent
+        closeLabel={root('common.close')}
+        className={contentClassName ?? (wide ? 'sm:max-w-2xl' : undefined)}
+        {...(testId ? { 'data-testid': testId } : {})}
+      >
         <SheetHeader>
           <SheetTitle>{title}</SheetTitle>
           {description && <SheetDescription>{description}</SheetDescription>}
@@ -164,13 +180,13 @@ export function FormPanel({
         {onSubmit ? (
           outside !== undefined ? (
             <>
-              <SheetBody className="space-y-4">
+              <SheetBody className={bodyClassName ?? 'space-y-4'}>
                 <form
                   id={activeFormId}
                   ref={formRef}
                   aria-label={label ?? title}
                   noValidate={noValidate}
-                  className="space-y-4"
+                  className={formClassName ?? 'space-y-4'}
                   onSubmit={onSubmit}
                   onKeyDown={onKeyDown}
                 >

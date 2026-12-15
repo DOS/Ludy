@@ -1286,3 +1286,201 @@ export const zEmailContactInviteResult = z.strictObject({
 });
 export type EmailContactInviteResult = z.infer<typeof zEmailContactInviteResult>;
 
+// Multi-step drip email automation sequences (#8770).
+export const EMAIL_SEQUENCE_TRIGGER_KINDS = ['topic_subscribed'] as const;
+export type EmailSequenceTriggerKind = (typeof EMAIL_SEQUENCE_TRIGGER_KINDS)[number];
+
+export const EMAIL_SEQUENCE_STATUSES = ['draft', 'pending_approval', 'active', 'paused', 'archived'] as const;
+export type EmailSequenceStatus = (typeof EMAIL_SEQUENCE_STATUSES)[number];
+
+export const EMAIL_SEQUENCE_ENROLLMENT_STATUSES = [
+  'active',
+  'completed',
+  'stopped_unsubscribed',
+  'stopped_replied',
+  'stopped_suppressed',
+  'stopped_manual',
+  'paused',
+] as const;
+export type EmailSequenceEnrollmentStatus = (typeof EMAIL_SEQUENCE_ENROLLMENT_STATUSES)[number];
+
+export const EMAIL_SEQUENCE_MAX_STEPS = 10;
+export const EMAIL_SEQUENCE_MAX_DELAY_HOURS = 2160;
+
+const NO_CTRL_RE = /^\P{Cc}*$/u;
+const HEX64_RE = /^[0-9a-f]{64}$/;
+
+export const zEmailSequenceStepInput = z.strictObject({
+  stepOrder: z.number().int().min(1).max(EMAIL_SEQUENCE_MAX_STEPS),
+  delayHours: z.number().int().min(0).max(EMAIL_SEQUENCE_MAX_DELAY_HOURS),
+  locale: z.enum(EMAIL_TEMPLATE_LOCALES).default('vi'),
+  subject: z.string().trim().min(1).max(200).regex(NO_CTRL_RE),
+  preheader: z.string().trim().max(200).regex(NO_CTRL_RE).nullable().optional(),
+  blocks: zEmailBlocks,
+});
+export type EmailSequenceStepInput = z.infer<typeof zEmailSequenceStepInput>;
+
+export const zEmailSequenceStepView = z.strictObject({
+  id: zId,
+  stepOrder: z.number().int().min(1).max(EMAIL_SEQUENCE_MAX_STEPS),
+  delayHours: z.number().int().min(0).max(EMAIL_SEQUENCE_MAX_DELAY_HOURS),
+  locale: z.enum(EMAIL_TEMPLATE_LOCALES),
+  subject: z.string(),
+  preheader: z.string().nullable(),
+  blocks: zEmailBlocks,
+  contentHash: z.string().regex(HEX64_RE),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type EmailSequenceStepView = z.infer<typeof zEmailSequenceStepView>;
+
+export const zEmailSequenceEnrollmentCounts = z.strictObject({
+  active: z.number().int().min(0),
+  completed: z.number().int().min(0),
+  stoppedUnsubscribed: z.number().int().min(0),
+  stoppedReplied: z.number().int().min(0),
+  stoppedSuppressed: z.number().int().min(0),
+  stoppedManual: z.number().int().min(0),
+  paused: z.number().int().min(0),
+  total: z.number().int().min(0),
+});
+export type EmailSequenceEnrollmentCounts = z.infer<typeof zEmailSequenceEnrollmentCounts>;
+
+export const zEmailSequenceEnrollmentView = z.strictObject({
+  id: zId,
+  sequenceId: zId,
+  contactPointId: zId,
+  contactEmail: z.string().nullable(),
+  contactName: z.string().nullable(),
+  status: z.enum(EMAIL_SEQUENCE_ENROLLMENT_STATUSES),
+  currentStep: z.number().int().min(0).max(EMAIL_SEQUENCE_MAX_STEPS),
+  nextSendAt: z.string().nullable(),
+  enrolledAt: z.string(),
+  completedAt: z.string().nullable(),
+  stoppedAt: z.string().nullable(),
+});
+export type EmailSequenceEnrollmentView = z.infer<typeof zEmailSequenceEnrollmentView>;
+
+export const zEmailSequenceSummary = z.strictObject({
+  id: zId,
+  name: z.string(),
+  topicId: zId,
+  topicName: z.string(),
+  triggerKind: z.enum(EMAIL_SEQUENCE_TRIGGER_KINDS),
+  status: z.enum(EMAIL_SEQUENCE_STATUSES),
+  stopOnReply: z.boolean(),
+  stopOnUnsubscribe: z.boolean(),
+  currentContentHash: z.string().regex(HEX64_RE),
+  approvedContentHash: z.string().regex(HEX64_RE).nullable(),
+  approvedBy: zId.nullable(),
+  approvedAt: z.string().nullable(),
+  aiDrafted: z.boolean(),
+  stepCount: z.number().int().min(0),
+  counts: zEmailSequenceEnrollmentCounts,
+  createdBy: zId.nullable(),
+  updatedBy: zId.nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type EmailSequenceSummary = z.infer<typeof zEmailSequenceSummary>;
+
+export const zEmailSequenceDetail = zEmailSequenceSummary.extend({
+  steps: z.array(zEmailSequenceStepView),
+  enrollments: z.array(zEmailSequenceEnrollmentView),
+  stepCounts: z.array(
+    z.strictObject({
+      stepOrder: z.number().int().min(1).max(EMAIL_SEQUENCE_MAX_STEPS),
+      count: z.number().int().min(0),
+    }),
+  ),
+});
+export type EmailSequenceDetail = z.infer<typeof zEmailSequenceDetail>;
+
+export const zEmailSequenceListInput = z.strictObject({
+  status: z.enum(EMAIL_SEQUENCE_STATUSES).optional(),
+  topicId: zId.optional(),
+});
+export type EmailSequenceListInput = z.infer<typeof zEmailSequenceListInput>;
+
+export const zEmailSequenceList = z.strictObject({
+  sequences: z.array(zEmailSequenceSummary),
+});
+export type EmailSequenceList = z.infer<typeof zEmailSequenceList>;
+
+export const zEmailSequenceGetInput = z.strictObject({
+  id: zId,
+});
+export type EmailSequenceGetInput = z.infer<typeof zEmailSequenceGetInput>;
+
+export const zEmailSequenceCreateCall = z.strictObject({
+  name: z.string().trim().min(1).max(160).regex(NO_CTRL_RE),
+  topicId: zId,
+  triggerKind: z.enum(EMAIL_SEQUENCE_TRIGGER_KINDS).default('topic_subscribed'),
+  stopOnReply: z.boolean().default(true),
+  stopOnUnsubscribe: z.boolean().default(true),
+  aiDrafted: z.boolean().default(false),
+  steps: z.array(zEmailSequenceStepInput).min(1).max(EMAIL_SEQUENCE_MAX_STEPS),
+  idempotencyKey: zId,
+});
+export type EmailSequenceCreateCall = z.infer<typeof zEmailSequenceCreateCall>;
+
+export const zEmailSequenceUpdateCall = z.strictObject({
+  id: zId,
+  name: z.string().trim().min(1).max(160).regex(NO_CTRL_RE).optional(),
+  topicId: zId.optional(),
+  stopOnReply: z.boolean().optional(),
+  stopOnUnsubscribe: z.boolean().optional(),
+  aiDrafted: z.boolean().optional(),
+  steps: z.array(zEmailSequenceStepInput).min(1).max(EMAIL_SEQUENCE_MAX_STEPS).optional(),
+  idempotencyKey: zId,
+});
+export type EmailSequenceUpdateCall = z.infer<typeof zEmailSequenceUpdateCall>;
+
+export const zEmailSequenceRefCall = z.strictObject({
+  id: zId,
+  idempotencyKey: zId,
+});
+export type EmailSequenceRefCall = z.infer<typeof zEmailSequenceRefCall>;
+
+export const zEmailSequenceDecideCall = z.strictObject({
+  id: zId,
+  decision: z.enum(['approve', 'reject']),
+  expectedContentHash: z.string().regex(HEX64_RE),
+  reason: z.string().trim().max(500).nullable().optional(),
+  idempotencyKey: zId,
+});
+export type EmailSequenceDecideCall = z.infer<typeof zEmailSequenceDecideCall>;
+
+export const zEmailSequenceStopEnrollmentCall = z.strictObject({
+  enrollmentId: zId,
+  idempotencyKey: zId,
+});
+export type EmailSequenceStopEnrollmentCall = z.infer<typeof zEmailSequenceStopEnrollmentCall>;
+
+export const zEmailSequenceAiDraftCall = z.strictObject({
+  goal: z.string().trim().min(1).max(2000),
+  topicName: z.string().trim().max(160).nullable().optional(),
+  voice: z.string().trim().max(1200).nullable().optional(),
+  language: z.enum(EMAIL_TEMPLATE_LOCALES).default('vi'),
+});
+export type EmailSequenceAiDraftCall = z.infer<typeof zEmailSequenceAiDraftCall>;
+
+export const zEmailSequenceAiDraftStep = z.strictObject({
+  stepOrder: z.number().int().min(1).max(3),
+  delayHours: z.number().int().min(0).max(EMAIL_SEQUENCE_MAX_DELAY_HOURS),
+  locale: z.enum(EMAIL_TEMPLATE_LOCALES),
+  subject: z.string(),
+  preheader: z.string(),
+  blocks: zEmailBlocks,
+  lintIssues: z.array(zEmailTemplateLintIssue),
+});
+export type EmailSequenceAiDraftStep = z.infer<typeof zEmailSequenceAiDraftStep>;
+
+export const zEmailSequenceAiDraftResult = z.strictObject({
+  name: z.string(),
+  steps: z.array(zEmailSequenceAiDraftStep).min(1).max(3),
+  aiDrafted: z.literal(true),
+});
+export type EmailSequenceAiDraftResult = z.infer<typeof zEmailSequenceAiDraftResult>;
+
+

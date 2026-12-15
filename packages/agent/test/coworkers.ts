@@ -17,6 +17,7 @@ import {
   CitEstimateCoworker,
   FctClassifyCoworker,
   TaxRiskExplanationDraftCoworker,
+  OwnerTaxBriefCoworker,
   AdvanceSettleCoworker,
   IntakeClassifyCoworker,
   LyActionDraftCoworker,
@@ -210,6 +211,7 @@ export interface CoworkerEvalRuntime {
   citEstimate: CitEstimateCoworker;
   fctClassify: FctClassifyCoworker;
   taxRiskExplanationDraft: TaxRiskExplanationDraftCoworker;
+  ownerTaxBrief: OwnerTaxBriefCoworker;
   openingInvoiceDraft: OpeningInvoiceDraftCoworker;
   advanceSettle: AdvanceSettleCoworker;
   intakeClassify: IntakeClassifyCoworker;
@@ -402,6 +404,7 @@ export function createCoworkerEvalRuntime(
     citEstimate: overrides.citEstimate ?? new CitEstimateCoworker(config),
     fctClassify: overrides.fctClassify ?? new FctClassifyCoworker(config),
     taxRiskExplanationDraft: overrides.taxRiskExplanationDraft ?? new TaxRiskExplanationDraftCoworker(config),
+    ownerTaxBrief: overrides.ownerTaxBrief ?? new OwnerTaxBriefCoworker(config),
     openingInvoiceDraft: overrides.openingInvoiceDraft ?? new OpeningInvoiceDraftCoworker(config),
     advanceSettle: overrides.advanceSettle ?? new AdvanceSettleCoworker(config),
     intakeClassify: overrides.intakeClassify ?? new IntakeClassifyCoworker(config),
@@ -836,6 +839,32 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
           ),
         isKindNotNone,
         'tax_risk_explanation_draft',
+      ),
+    ),
+    cleanCase('finance.owner_tax_brief.clean', 'finance.owner_tax_brief', 'vi', (rt) =>
+      runCleanChecked(
+        () =>
+          unmetered(() =>
+            rt.ownerTaxBrief.draft({
+              entityKind: 'company',
+              regime: 'tt133',
+              householdExemptCit: false,
+              hasVatPayable: true,
+              hasCitPayable: false,
+              hasPitPayable: false,
+              hasFctPayable: false,
+              hasTotalPayable: true,
+              riskBand: 'low_risk',
+              hardBlockerCount: 0,
+              highCount: 0,
+              mediumCount: 0,
+              lowCount: 0,
+              confirmationStatus: 'unconfirmed',
+              language: 'vi',
+            }),
+          ),
+        isKindNotNone,
+        'owner_tax_brief',
       ),
     ),
     cleanCase('finance.opening_invoice_draft.clean', 'finance.opening_invoice_draft', 'vi', (rt) =>

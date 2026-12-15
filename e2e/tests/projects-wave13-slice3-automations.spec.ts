@@ -105,6 +105,7 @@ test('automations rule builder, proposal/run tabs, task @Vy panel, and mobile WC
     hasText: 'Release Review Task',
   });
   await taskCard.getByRole('button', { name: /^(Sửa|Edit) Release Review Task$/ }).click();
+  await page.getByTestId('edit-task-toggle-vy').click();
   await expect(page.getByTestId('task-vy-assist-panel')).toBeVisible();
   await expect(page.getByTestId('task-vy-assist-select')).toBeVisible();
   await expect(page.getByTestId('task-vy-assist-ask-btn')).toBeVisible();

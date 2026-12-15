@@ -113,7 +113,7 @@ const itemNotFound = () => new DomainError('ACTION_ITEM_NOT_FOUND', 404, 'Action
 // A form sends back the `updatedAt` it was shown (#5926); a row that has changed since (a redaction, an erase, a new draft, another tab) is refused, so what is saved is never the text of a screen that is out of date.
 const draftStale = () => new DomainError('DRAFT_STALE', 409, 'This draft changed since you opened it; read it again before saving');
 // A row's stamp as the forms hold it: the text of its updated_at, to the millisecond (the way notes.get reads it, #5786).
-const stampOf = (text: string): string => new Date(text).toISOString();
+export const stampOf = (text: string): string => new Date(text).toISOString();
 
 type Trx = QueryContext['trx'];
 

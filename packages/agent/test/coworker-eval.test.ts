@@ -14,6 +14,7 @@ import {
   CitEstimateCoworker,
   FctClassifyCoworker,
   TaxRiskExplanationDraftCoworker,
+  OwnerTaxBriefCoworker,
   AdvanceSettleCoworker,
   IntakeClassifyCoworker,
   LyActionDraftCoworker,
@@ -1209,6 +1210,12 @@ function createStubRuntime() {
           'Bảng kê chi tiết các bút toán chi phí khác phát sinh trong kỳ',
           'Chứng từ gốc và bảng điều chỉnh tăng thu nhập chịu thuế',
         ],
+      },
+      usage: zeroUsage,
+    })),
+    ownerTaxBrief: new OwnerTaxBriefCoworker(STUB_CONFIG, async () => ({
+      output: {
+        note: 'Vui lòng rà soát bảng thuế phải nộp và đối chiếu tờ khai trước khi xác nhận kỳ này.',
       },
       usage: zeroUsage,
     })),

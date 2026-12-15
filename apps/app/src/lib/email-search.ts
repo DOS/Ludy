@@ -3,6 +3,7 @@
 
 export const EMAIL_TABS = [
   'campaigns',
+  'sequences',
   'audiences',
   'contacts',
   'templates',

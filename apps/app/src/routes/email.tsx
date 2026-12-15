@@ -37,6 +37,7 @@ import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { EmailAudiencesPanel } from '../components/email-audiences-panel.tsx';
 import { EmailCampaignsPanel } from '../components/email-campaigns-panel.tsx';
 import { EmailMessagesPanel } from '../components/email-messages-panel.tsx';
+import { EmailSequencesPanel } from '../components/email-sequences-panel.tsx';
 import { EmailTemplatesPanel } from '../components/email-templates-panel.tsx';
 import { CardSkeleton, DataTable, Empty, ErrorText, Field, PageHeader, focusFirstInvalid, useFieldErrors } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -1536,6 +1537,9 @@ export function EmailPage() {
         </TabsContent>
         <TabsContent value="campaigns">
           <EmailCampaignsPanel topics={topics} role={role === 'owner' || role === 'admin' ? role : 'member'} />
+        </TabsContent>
+        <TabsContent value="sequences">
+          <EmailSequencesPanel topics={topics} role={role === 'owner' || role === 'admin' ? role : 'member'} />
         </TabsContent>
         <TabsContent value="topics">
           <TopicsFormsTab canManage={canManage} topics={topics} forms={forms} />
