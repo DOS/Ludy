@@ -212,17 +212,17 @@ suite('Analytics V1 Wave 1 Slice 2B BigQuery push-down and D-3 byte caps (#9128)
 
     // Audit log carries IDs and byte counts only (never SQL text or credentials).
     const auditRows = await withAdmin(async (c) => {
-      const { rows } = await c.query<{ command: string; payload: Record<string, unknown> }>(
-        `SELECT command, payload FROM ludy_kernel.audit_event
+      const { rows } = await c.query<{ command: string; detail: Record<string, unknown> }>(
+        `SELECT command, detail FROM ludy_kernel.audit_event
          WHERE org_id = $1 AND command = 'analytics.bigquery.query'
-         ORDER BY created_at DESC LIMIT 1`,
+         ORDER BY occurred_at DESC, id DESC LIMIT 1`,
         [org.orgId],
       );
       return rows;
     });
     expect(auditRows).toHaveLength(1);
-    const auditJson = JSON.stringify(auditRows[0]!.payload);
-    expect(auditRows[0]!.payload).toMatchObject({
+    const auditJson = JSON.stringify(auditRows[0]!.detail);
+    expect(auditRows[0]!.detail).toMatchObject({
       connectionId: source.id,
       usageDate: '2026-12-15',
       jobId: 'bq-job-1',
