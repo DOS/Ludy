@@ -69,6 +69,9 @@ export interface ProjectCalendarViewProps {
   initialMode?: ProjectCalendarMode | undefined;
   initialUnscheduledOpen?: boolean | undefined;
   initialVyPanelOpen?: boolean | undefined;
+  vyPanelOpen?: boolean | undefined;
+  onVyPanelOpenChange?: ((open: boolean) => void) | undefined;
+  hideVyTrigger?: boolean | undefined;
   initialScheduleAssistResult?: ProjectScheduleAssistResult | null | undefined;
 }
 
@@ -428,6 +431,9 @@ export function ProjectCalendarView({
   initialMode = 'month',
   initialUnscheduledOpen = false,
   initialVyPanelOpen = false,
+  vyPanelOpen: controlledVyPanelOpen,
+  onVyPanelOpenChange,
+  hideVyTrigger = false,
   initialScheduleAssistResult,
 }: ProjectCalendarViewProps) {
   const t = useTranslations('projects');
@@ -439,7 +445,15 @@ export function ProjectCalendarView({
   const [mode, setMode] = useState<ProjectCalendarMode>(initialMode);
   const [anchorDate, setAnchorDate] = useState<string>(today);
   const [unscheduledOpen, setUnscheduledOpen] = useState(initialUnscheduledOpen);
-  const [vyPanelOpen, setVyPanelOpen] = useState(initialVyPanelOpen);
+  const [internalVyPanelOpen, setInternalVyPanelOpen] = useState(initialVyPanelOpen);
+  const vyPanelOpen = controlledVyPanelOpen ?? internalVyPanelOpen;
+  const setVyPanelOpen = (next: boolean | ((prev: boolean) => boolean)) => {
+    const resolved = typeof next === 'function' ? next(vyPanelOpen) : next;
+    if (controlledVyPanelOpen === undefined) {
+      setInternalVyPanelOpen(resolved);
+    }
+    onVyPanelOpenChange?.(resolved);
+  };
   const [expandedDates, setExpandedDates] = useState<ReadonlySet<string>>(() => new Set());
   const [draggingTaskId, setDraggingTaskId] = useState<string | null>(null);
   const [dragOverDate, setDragOverDate] = useState<string | null>(null);
@@ -774,18 +788,20 @@ export function ProjectCalendarView({
             <span>{t('calendar.unscheduledToggle', { count: String(bucketed.unscheduled.length) })}</span>
           </Button>
 
-          <Button
-            type="button"
-            variant={vyPanelOpen ? 'default' : 'outline'}
-            size="sm"
-            aria-expanded={vyPanelOpen}
-            onClick={() => setVyPanelOpen((prev) => !prev)}
-            data-testid="calendar-vy-schedule-btn"
-            className="min-h-11 gap-1.5 px-2.5 text-xs md:min-h-8"
-          >
-            <ProjectIcon name="sparkles" className="size-3.5" />
-            <span>{t('calendar.vyScheduleBtn')}</span>
-          </Button>
+          {!hideVyTrigger && (
+            <Button
+              type="button"
+              variant={vyPanelOpen ? 'default' : 'outline'}
+              size="sm"
+              aria-expanded={vyPanelOpen}
+              onClick={() => setVyPanelOpen((prev) => !prev)}
+              data-testid="calendar-vy-schedule-btn"
+              className="min-h-11 gap-1.5 px-2.5 text-xs md:min-h-8"
+            >
+              <ProjectIcon name="sparkles" className="size-3.5" />
+              <span>{t('calendar.vyScheduleBtn')}</span>
+            </Button>
+          )}
         </div>
       </div>
 

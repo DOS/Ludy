@@ -256,8 +256,11 @@ describe('projects SSR screens & board (#2591)', () => {
     expect(boardHtml).toContain('Đồng nghiệp AI đang xử lý');
     expect(boardHtml).toContain('Quá hạn');
     expect(boardHtml).toContain('3');
-    // Checked-out task locks status switch so only t2 select is enabled and t1 is disabled.
-    expect(boardHtml).toContain('disabled=""');
+    // Checked-out task locks drag & column move while unlocked task remains draggable; list status trigger is disabled for t1.
+    expect(boardHtml).toContain('data-task-id="t1"');
+    expect(boardHtml).toContain('draggable="false"');
+    expect(boardHtml).toContain('draggable="true"');
+    expect(boardHtml).toContain('data-testid="task-card-menu-trigger"');
 
     const listHtml = renderToStaticMarkup(
       wrap(
@@ -279,6 +282,8 @@ describe('projects SSR screens & board (#2591)', () => {
     );
     expect(listHtml).toContain('data-testid="project-list"');
     expect(listHtml).toContain('data-testid="project-list-row"');
+    expect(listHtml).toContain('data-testid="list-row-status-trigger"');
+    expect(listHtml).toContain('disabled=""');
   });
 
   it('renders ProjectsPage list and ProjectDetailPage entity-hidden banner + seat hint banner', () => {

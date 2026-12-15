@@ -1107,6 +1107,11 @@ export const KERNEL_ERROR_CODES = [
   'CHAT_RECAP_EMPTY',
   'CHAT_RECAP_NOT_PUBLISHED',
   'CHAT_RECAP_REDACTED',
+  // The check of published minutes before they are shared (#9049).
+  'SHARE_CHECK_OFF',
+  'SHARE_CHECK_BUSY',
+  'SHARE_CHECK_EMPTY',
+  'SHARE_CHECK_NOT_PUBLISHED',
   // Draft minutes from typed notes for an unrecorded meeting (#5129).
   'NOTES_MINUTES_OFF',
   'NOTES_MINUTES_BUSY',
@@ -1130,6 +1135,9 @@ export const KERNEL_ERROR_CODES = [
   'DIGEST_BUSY',
   // Vy picking which open action items to do first (#8899).
   'OPEN_FOCUS_OFF',
+  // Vy rolling up what customers said across customer meetings (#9050).
+  'CUSTOMER_VOICE_OFF',
+  'CUSTOMER_VOICE_BUSY',
   // The published minutes as a Word file (#4774).
   'MINUTES_NOT_PUBLISHED',
   // Attaching published interview or 1:1 meeting minutes to HR records (#5914).
@@ -2875,6 +2883,10 @@ const LIBRARY_CODES: ReadonlySet<KernelErrorCode> = new Set([
   'HR_CONTRACT_INVALID',
   'CAPTURE_ALREADY_RUNNING',
   'CAPTURE_EVENT_NOT_NEAR',
+  'SHARE_CHECK_BUSY',
+  'SHARE_CHECK_EMPTY',
+  'SHARE_CHECK_NOT_PUBLISHED',
+  'SHARE_CHECK_OFF',
   'SIGN_MINUTES_NOT_SHARED',
   'SIGN_MINUTES_SIGNING_OFF',
   'SIGN_MINUTES_CHANGED',
@@ -3036,6 +3048,8 @@ const LIBRARY_CODES: ReadonlySet<KernelErrorCode> = new Set([
   'CHAT_RECAP_NOT_PUBLISHED',
   'CHAT_RECAP_OFF',
   'CHAT_RECAP_REDACTED',
+  'CUSTOMER_VOICE_BUSY',
+  'CUSTOMER_VOICE_OFF',
   'COMMITMENTS_BUSY',
   'CONSENT_METHOD_NOT_ALLOWED',
   'DEAL_LINK_UNAVAILABLE',

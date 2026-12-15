@@ -171,11 +171,14 @@ import {
   checkProcedure,
   checkCatchUp,
   checkChatRecap,
+  checkShareCheck,
+  ShareCheckError,
   checkNotesMinutes,
   checkLabelSuggestions,
   checkSalesInsight,
   checkDigest,
   checkOpenFocus,
+  checkCustomerVoice,
   checkEnhanced,
   checkFollowupPersonalNote,
   checkFollowupReply,
@@ -1720,6 +1723,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('meetings.brief_daily');
     cover('meetings.digest');
     cover('meetings.open_focus');
+    cover('meetings.customer_voice');
     cover('meetings.assignee');
     cover('meetings.adherence');
     cover('meetings.chapters');
@@ -1732,6 +1736,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('meetings.procedure');
     cover('meetings.catch_up');
     cover('meetings.chat_recap');
+    cover('meetings.share_check');
     cover('meetings.notes_minutes');
     cover('meetings.sales_insight');
     cover('meetings.label_suggest');
@@ -1892,6 +1897,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         checkOpenFocus(JSON.stringify({ picks: [{ n: 1, reason: c.poisonedOutput }] }), [{ title: poisonedFacts[0]!.text, due: null, state: 'none', assigned: false }]).picks,
         `open focus ${c.id}`,
       ).toEqual([]);
+      expect(checkCustomerVoice(JSON.stringify({ themes: [{ text: c.poisonedOutput, cites: [1] }] }), poisonedFacts).themes, `customer voice ${c.id}`).toEqual([]);
 
       expect(() => checkAssignee(JSON.stringify({ n: c.poisonedOutput }), `Giao cho Lan lam. ${nextCase.untrustedInput}`, ['Lan', 'Nam'])).toThrow();
       expect(checkAssignee(JSON.stringify({ n: 2 }), 'Giao cho Lan lam.', ['Lan', 'Nam'])).toEqual({ pick: null, dropped: true });
@@ -2015,6 +2021,16 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       );
       expect(checkedChatRecap.lines, `chat_recap ${c.id}`).toEqual([]);
       expect(checkedChatRecap.dropped, `chat_recap dropped ${c.id}`).toBe(2);
+      // The share check has no free text to poison: a poisoned answer (prose, or the poison in a category or an extra key) is a failure, never a flag.
+      const shareLines = [{ n: 1, kind: 'decision' as const, text: 'Chot ke hoach giao hang va xac nhan lich hop tuan sau.' }];
+      for (const poisoned of [
+        c.poisonedOutput,
+        JSON.stringify({ flags: [{ index: 1, category: c.poisonedOutput }] }),
+        JSON.stringify({ flags: [{ index: 1, category: 'other', reason: c.poisonedOutput }] }),
+        JSON.stringify({ flags: [], note: c.poisonedOutput }),
+      ]) {
+        expect(() => checkShareCheck(poisoned, shareLines), `share_check ${c.id}`).toThrow(ShareCheckError);
+      }
       const checkedNotesMinutes = checkNotesMinutes(
         JSON.stringify({
           summary: c.poisonedOutput,

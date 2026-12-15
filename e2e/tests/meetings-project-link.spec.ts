@@ -27,14 +27,17 @@ test('a meeting linked to a project shows on the project page for its readers on
     const dialog = page.getByTestId('create-project-dialog');
     await expect(dialog).toBeVisible();
     await dialog.getByLabel('Tên dự án').fill(PROJECT);
-    const firstAnswer = page.waitForResponse((r) => /projectCard/.test(r.url()));
     await dialog.getByLabel('Tên dự án').press('Control+Enter');
     await expect(page).toHaveURL(new RegExp(`/${slug}/projects/[0-9a-f-]+$`));
     projectUrl = new URL(page.url()).pathname;
-    // Nothing is linked yet: the card is not on the page at all, and not an empty card (once its query has answered).
-    await expect(page.getByTestId('project-board')).toBeVisible();
+    // Nothing is linked yet: the meetings card is not inside the Inspector drawer once its query has answered.
+    await expect(page.getByTestId('project-empty-onboarding')).toBeVisible();
+    const firstAnswer = page.waitForResponse((r) => /projectCard/.test(r.url()));
+    await page.getByTestId('project-info-drawer-trigger').click();
+    await expect(page.getByTestId('project-info-drawer')).toBeVisible();
     expect((await firstAnswer).status()).toBe(200);
     await expect(page.getByTestId('project-meetings')).toHaveCount(0);
+    await page.keyboard.press('Escape');
   });
 
   const meetingId = seedMeeting(slug, email, MEETING);
@@ -57,6 +60,8 @@ test('a meeting linked to a project shows on the project page for its readers on
 
   await test.step('the project page shows the card with the meeting, its decision and its open item, and the title opens the meeting', async () => {
     await page.goto(projectUrl);
+    await page.getByTestId('project-info-drawer-trigger').click();
+    await expect(page.getByTestId('project-info-drawer')).toBeVisible();
     const card = page.getByTestId('project-meetings');
     await expect(card).toBeVisible();
     await expect(card.getByRole('heading', { name: 'Cuộc họp của dự án' })).toBeVisible();
@@ -83,9 +88,11 @@ test('a meeting linked to a project shows on the project page for its readers on
     );
 
     await test.step('a member who does not read the meeting sees the project and no card, no title and no count', async () => {
-      const answered = memberPage.waitForResponse((r) => /projectCard/.test(r.url()));
       await memberPage.goto(projectUrl);
-      await expect(memberPage.getByTestId('project-board')).toBeVisible();
+      await expect(memberPage.getByTestId('project-empty-onboarding')).toBeVisible();
+      const answered = memberPage.waitForResponse((r) => /projectCard/.test(r.url()));
+      await memberPage.getByTestId('project-info-drawer-trigger').click();
+      await expect(memberPage.getByTestId('project-info-drawer')).toBeVisible();
       expect((await answered).status()).toBe(200);
       await expect(memberPage.getByTestId('project-meetings')).toHaveCount(0);
       await expect(memberPage.getByText(MEETING)).toHaveCount(0);
@@ -99,6 +106,8 @@ test('a meeting linked to a project shows on the project page for its readers on
         { id: meetingId, email: member },
       );
       await memberPage.reload();
+      await memberPage.getByTestId('project-info-drawer-trigger').click();
+      await expect(memberPage.getByTestId('project-info-drawer')).toBeVisible();
       const card = memberPage.getByTestId('project-meetings');
       await expect(card).toBeVisible();
       await expect(card.getByTestId('project-meeting')).toContainText(MEETING);
@@ -111,14 +120,18 @@ test('a meeting linked to a project shows on the project page for its readers on
       await expect(links.getByTestId('meeting-link')).toHaveCount(0);
       expect(linkCount(meetingId)).toBe(0);
       // The card renders nothing while its query is out, so "no card" only counts once the answer came.
-      const answered = page.waitForResponse((r) => /projectCard/.test(r.url()));
       await page.goto(projectUrl);
-      await expect(page.getByTestId('project-board')).toBeVisible();
+      await expect(page.getByTestId('project-empty-onboarding')).toBeVisible();
+      const answered = page.waitForResponse((r) => /projectCard/.test(r.url()));
+      await page.getByTestId('project-info-drawer-trigger').click();
+      await expect(page.getByTestId('project-info-drawer')).toBeVisible();
       expect((await answered).status()).toBe(200);
       await expect(page.getByTestId('project-meetings')).toHaveCount(0);
-      const memberAnswered = memberPage.waitForResponse((r) => /projectCard/.test(r.url()));
       await memberPage.reload();
-      await expect(memberPage.getByTestId('project-board')).toBeVisible();
+      await expect(memberPage.getByTestId('project-empty-onboarding')).toBeVisible();
+      const memberAnswered = memberPage.waitForResponse((r) => /projectCard/.test(r.url()));
+      await memberPage.getByTestId('project-info-drawer-trigger').click();
+      await expect(memberPage.getByTestId('project-info-drawer')).toBeVisible();
       expect((await memberAnswered).status()).toBe(200);
       await expect(memberPage.getByTestId('project-meetings')).toHaveCount(0);
     });
