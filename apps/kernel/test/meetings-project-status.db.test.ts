@@ -104,8 +104,9 @@ suite('Vy writing the status of a project from its meetings (#9051)', () => {
   // A meeting of the project: linked to it (or to `link`) and with a published result.
   async function projectMeeting(startMinutes: number, title: string, result: { summary?: string; decisions?: string[]; items?: string[] }, opts: { readers?: string[]; visibility?: 'attendees' | 'org'; link?: string | null } = {}): Promise<string> {
     const id = await seedMeeting('rec', startMinutes, { title, ...(opts.readers ? { readers: opts.readers } : {}), ...(opts.visibility ? { visibility: opts.visibility } : {}) });
+    // The summary column cannot be empty: a heading line alone holds no sentence, so it adds no fact.
     if (opts.link !== null) await sqlAdmin(`INSERT INTO ludy_meetings.meeting_link (org_id, meeting_id, project_id, created_by) VALUES ($1, $2, $3, $4)`, [orgId, id, opts.link ?? project, users.rec]);
-    await sqlAdmin(`INSERT INTO ludy_meetings.meeting_result (org_id, meeting_id, summary, decisions, feature, stage) VALUES ($1, $2, $3, $4::jsonb, 'manual', 'published')`, [orgId, id, result.summary ?? '', JSON.stringify(result.decisions ?? [])]);
+    await sqlAdmin(`INSERT INTO ludy_meetings.meeting_result (org_id, meeting_id, summary, decisions, feature, stage) VALUES ($1, $2, $3, $4::jsonb, 'manual', 'published')`, [orgId, id, result.summary ?? '## Tóm tắt', JSON.stringify(result.decisions ?? [])]);
     for (const title of result.items ?? []) await addItem(id, title);
     return id;
   }
