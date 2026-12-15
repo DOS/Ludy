@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The rule for a way to reach someone in a text (#7589, #7667, #8894): the forms it must find, however the text is spelled, and the forms it must leave alone.
 import { describe, expect, it } from 'vitest';
-import { holdsContactDetail, normaliseContactText } from '../src/index.ts';
+import { holdsContactDetail, normaliseContactText, scrubContactDetails } from '../src/index.ts';
 
 describe('holdsContactDetail', () => {
   it('finds a plain link, email address and phone number', () => {
@@ -269,5 +269,21 @@ describe('normaliseContactText', () => {
     expect(normaliseContactText('(1000) 200000')).toBe('(1000) 200000');
     expect(normaliseContactText('[028] 38221234')).toBe('028 38221234');
     expect(normaliseContactText('0901\u2013234\u2212567')).toBe('0901-234-567');
+  });
+});
+
+describe('scrubContactDetails on long runs without a digit (#8962)', () => {
+  it('keeps a long run of phone separators with no digit as it is and in linear time', () => {
+    // Each start inside the run used to scan to its end again: 200000 brackets took tens of seconds.
+    const run = '('.repeat(200_000);
+    const started = Date.now();
+    expect(scrubContactDetails(`${run} Họp`, 1_000_000)).toBe(`${run} Họp`);
+    expect(scrubContactDetails(`${'+ '.repeat(100_000)}Họp`, 1_000_000)).toBe(`${'+ '.repeat(100_000)}Họp`.trim());
+    expect(Date.now() - started).toBeLessThan(2000);
+  });
+
+  it('still strips a phone run that follows or precedes such a run', () => {
+    expect(scrubContactDetails('((((( x 0901 234 567 Họp', 100)).toBe('((((( x Họp');
+    expect(scrubContactDetails('Gọi 0901 234 567 ((((( Họp', 100)).toBe('Gọi ((((( Họp');
   });
 });

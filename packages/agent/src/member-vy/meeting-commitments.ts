@@ -22,6 +22,7 @@ import { negationFlippedAgainst } from '../translation-negation.ts';
 import { commitmentNotTheirs } from './commitment-ownership.ts';
 import type { BoundPorts } from './ports.ts';
 import { dayWordsGrounded, numberWordsGrounded } from './meeting-grounding.ts';
+import { inventsLink } from './link-guard.ts';
 import { runFeature } from './run-feature.ts';
 import { hasContact, numbersIn, SUMMARY_LIMITS, transcriptLines, type SummarySegment } from './meeting-summary.ts';
 
@@ -159,6 +160,8 @@ export function checkCommitments(raw: string, segments: readonly SummarySegment[
         text.length > COMMITMENT_LIMITS.textChars ||
         hasContact(text) ||
         hasObfuscatedContactOrLink(text) ||
+        // A short link, a bare domain or an IP address the fixed lists miss (#8965), unless the very line the reader opens writes the same word.
+        inventsLink(text, wordsOf.get(label)?.get(line.second as number) ?? '') ||
         hasPromptMarkupLeak(line.text) ||
         hasPromptMarkupLeak(text) ||
         hasAutonomousActionDirective(text) ||

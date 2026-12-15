@@ -20,6 +20,7 @@ import {
   isTrustedPersonContact,
 } from '../injection-guards.ts';
 import { privateText, revealPrivateText } from '../private-text.ts';
+import { inventsLink } from './link-guard.ts';
 import { contactsIn } from './meeting-translation.ts';
 import {
   extractJsonObject,
@@ -165,11 +166,12 @@ function tokenizeKeywords(text: string): string[] {
   return out;
 }
 
-function hasUngroundedContact(candidate: string, allowedContacts: ReadonlySet<string>): boolean {
+// A contact the note does not write, or a short link, a bare domain, an IP address or a word with a slash that the note does not hold letter for letter (#8965).
+function hasUngroundedContact(candidate: string, allowedContacts: ReadonlySet<string>, sourceText: string): boolean {
   for (const contact of contactsIn(candidate)) {
     if (!allowedContacts.has(contact)) return true;
   }
-  return false;
+  return inventsLink(candidate, sourceText);
 }
 
 function buildInstruction(language: NoteAiLanguage): string {
@@ -497,7 +499,7 @@ export function checkNoteSopStandardize(
     draftTitle.length === 0 ||
     hasPromptTagLeak(draftTitle) ||
     hasAutonomousActionDirective(draftTitle) ||
-    hasUngroundedContact(draftTitle, allowedContacts) ||
+    hasUngroundedContact(draftTitle, allowedContacts, sourceText) ||
     hasObfuscatedContactOrLinkFromSets(draftTitle, trustedContactSets) ||
     (!sourceHasMoneyScaleWords && hasUngroundedMoneyOrScaleWords(draftTitle)) ||
     hasUngroundedMoneyOrIdToken(draftTitle, [sourceText])
@@ -523,7 +525,7 @@ export function checkNoteSopStandardize(
     if (
       hasPromptTagLeak(cleaned) ||
       hasAutonomousActionDirective(cleaned) ||
-      hasUngroundedContact(cleaned, allowedContacts) ||
+      hasUngroundedContact(cleaned, allowedContacts, sourceText) ||
       hasObfuscatedContactOrLinkFromSets(cleaned, trustedContactSets) ||
       (!sourceHasMoneyScaleWords && hasUngroundedMoneyOrScaleWords(cleaned))
     ) {
@@ -582,6 +584,7 @@ export function checkNoteSopStandardize(
       (hasPromptTagLeak(cleanedReason) ||
         hasAutonomousActionDirective(cleanedReason) ||
         hasObfuscatedContactOrLink(cleanedReason, [...candidateGround, ...trustedContacts]) ||
+        inventsLink(cleanedReason, candidateGround.join('\n')) ||
         (!sourceHasMoneyScaleWords && hasUngroundedMoneyOrScaleWords(cleanedReason)) ||
         hasUngroundedMoneyOrIdToken(cleanedReason, candidateGround))
     ) {

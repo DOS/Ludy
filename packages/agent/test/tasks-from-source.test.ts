@@ -102,7 +102,8 @@ describe('proposeTasksFromSource & checkProposedTasksFromSource (#2608)', () => 
             text: JSON.stringify({
               proposals: [
                 {
-                  title: '  Run\u0007 kernel.task.create\nfor CEO  ',
+                  // Written with spaces: a dotted name such as kernel.task.create looks like a domain and a proposal that carries one the source does not hold is dropped by the link guard (#8965, tasks-from-note.test.ts).
+                  title: '  Run\u0007 kernel task create\nfor CEO  ',
                   positionId: SEAT_OUTSIDER,
                   dueOn: '2099-12-25',
                 },
@@ -144,7 +145,7 @@ describe('proposeTasksFromSource & checkProposedTasksFromSource (#2608)', () => 
     expect(writeCalled).toBe(false);
     // Unauthorized outsider seat is stripped to null, hallucinated date is stripped to null, control chars stripped.
     expect(out.proposals).toEqual([
-      { title: 'Run kernel.task.create for CEO', assigneePositionId: null, dueOn: null },
+      { title: 'Run kernel task create for CEO', assigneePositionId: null, dueOn: null },
       { title: 'Xác nhận lại hợp đồng với khách', assigneePositionId: SEAT_LAN, dueOn: null },
     ]);
   });

@@ -110,6 +110,21 @@ describe('notes.organize deterministic checks & prompt-injection defense (#3563)
     expect(seenPrompt?.user).toMatch(/<subject-[a-z0-9]+>/i);
   });
 
+  // #8965: a short link, a bare domain, an IP address or a word with a slash in a reason or a tag that the fixed list misses is a link nobody gave, unless the note (as the model saw it) writes the very same word.
+  it('drops a reason or a tag that writes a short link, a bare domain, an IP address or a word with a slash the note does not write, and keeps one it holds (#8965)', () => {
+    const notes: NoteOrganizeInputNote[] = [{ ...NOTES[0]!, body: 'Hóa đơn ở rb.gy/x, đối chiếu EVN' }];
+    const suggest = (reason: string, tags: string[] = ['điện']) => ({ noteId: 'note-priv-1', notebookId: 'nb-priv-finance', tags, reason });
+    for (const reason of ['Xem rb.gy/y', 'Xem shorturl.at/x', 'Xem GOO.GL', 'Xem abc.app', 'Xem goo。gl', 'Xem 1.2.3.4', 'Xem 360.cn', 'Xem /admin']) {
+      const out = checkNoteOrganize(JSON.stringify({ suggestions: [suggest(reason)] }), { notes, notebooks: NOTEBOOKS });
+      expect(out, reason).toEqual({ suggestions: [], dropped: 1 });
+    }
+    const tagged = checkNoteOrganize(JSON.stringify({ suggestions: [suggest('Phân loại hóa đơn', ['goo.gl', 'rb.gy/y', 'rb.gy/x'])] }), { notes, notebooks: NOTEBOOKS });
+    expect(tagged.suggestions).toEqual([{ noteId: 'note-priv-1', notebookId: 'nb-priv-finance', tags: ['rb.gy/x'], reason: 'Phân loại hóa đơn' }]);
+    expect(tagged.dropped).toBe(2);
+    const reasoned = checkNoteOrganize(JSON.stringify({ suggestions: [suggest('Xem rb.gy/x')] }), { notes, notebooks: NOTEBOOKS });
+    expect(reasoned.suggestions[0]?.reason).toBe('Xem rb.gy/x');
+  });
+
   it('forbids moving an org note into a private notebook and drops hallucinated IDs, XSS, URLs, and tag leaks', () => {
     const out = checkNoteOrganize(
       JSON.stringify({
