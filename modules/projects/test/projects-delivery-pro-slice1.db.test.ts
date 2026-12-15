@@ -925,4 +925,161 @@ suite('Projects Delivery Pro Slice 1 (#6486, ADR-0065)', () => {
       expect(cnt.rows[0]?.n).toBe(0);
     });
   });
+
+  it('supports table and calendar saved view modes, rejects invalid modes, and enforces org and project visibility RLS (#8917)', async () => {
+    const ownerA = await newPerson('w19c-owner-a');
+    const memberA = await newPerson('w19c-member-a');
+    const outsiderA = await newPerson('w19c-outsider-a');
+    const ownerB = await newPerson('w19c-owner-b');
+
+    const orgA = await createOrg(rt, asUser(ownerA.userId), 'Wave 19C Org A');
+    await inviteAndAccept(ownerA.userId, orgA.orgId, memberA.email, memberA.userId, 'member');
+    await inviteAndAccept(ownerA.userId, orgA.orgId, outsiderA.email, outsiderA.userId, 'member');
+    const orgB = await createOrg(rt, asUser(ownerB.userId), 'Wave 19C Org B');
+
+    const { projectId: projPublic } = await exec<{ projectId: string }>(ownerA.userId, orgA.orgId, 'projects.project.create', {
+      name: 'Public Delivery',
+    });
+    const { projectId: privProj } = await exec<{ projectId: string }>(ownerA.userId, orgA.orgId, 'projects.project.create', {
+      name: 'Private Delivery',
+      visibility: 'private',
+    });
+
+    // Create shared 'table' and private 'calendar' saved views in public project
+    const createdTable = await exec<ProjectSavedViewSaveResult>(ownerA.userId, orgA.orgId, 'projects.saved_view.save', {
+      projectId: projPublic,
+      name: 'Table Grid',
+      viewMode: 'table',
+      filters: { priority: 'high' },
+      sort: { field: 'due', dir: 'asc' },
+      shared: true,
+    });
+    expect(createdTable.view).toMatchObject({ name: 'Table Grid', viewMode: 'table', shared: true });
+
+    const createdCalendar = await exec<ProjectSavedViewSaveResult>(ownerA.userId, orgA.orgId, 'projects.saved_view.save', {
+      projectId: projPublic,
+      name: 'Personal Calendar',
+      viewMode: 'calendar',
+      filters: { includeCancelled: false },
+      shared: false,
+    });
+    expect(createdCalendar.view).toMatchObject({ name: 'Personal Calendar', viewMode: 'calendar', shared: false });
+
+    // List round-trips both modes for owner; member sees shared 'table' only; other org sees none under RLS
+    const ownerList = await query<ProjectSavedViewListResult>(ownerA.userId, orgA.orgId, 'projects.saved_view.list', {
+      projectId: projPublic,
+    });
+    expect(ownerList.views.find((v) => v.id === createdTable.viewId)?.viewMode).toBe('table');
+    expect(ownerList.views.find((v) => v.id === createdCalendar.viewId)?.viewMode).toBe('calendar');
+
+    const memberList = await query<ProjectSavedViewListResult>(memberA.userId, orgA.orgId, 'projects.saved_view.list', {
+      projectId: projPublic,
+    });
+    expect(memberList.views.find((v) => v.id === createdTable.viewId)?.viewMode).toBe('table');
+    expect(memberList.views.some((v) => v.id === createdCalendar.viewId)).toBe(false);
+
+    await expect(
+      query(ownerB.userId, orgB.orgId, 'projects.saved_view.list', { projectId: projPublic }),
+    ).rejects.toMatchObject({ code: 'PROJECT_NOT_FOUND', status: 404 });
+
+    // Update view_mode between 'table' and 'calendar'
+    const updatedToCalendar = await exec<ProjectSavedViewSaveResult>(ownerA.userId, orgA.orgId, 'projects.saved_view.save', {
+      viewId: createdTable.viewId,
+      projectId: projPublic,
+      viewMode: 'calendar',
+      filters: { priority: 'urgent' },
+    });
+    expect(updatedToCalendar.view.viewMode).toBe('calendar');
+
+    const updatedToTable = await exec<ProjectSavedViewSaveResult>(ownerA.userId, orgA.orgId, 'projects.saved_view.save', {
+      viewId: createdCalendar.viewId,
+      projectId: projPublic,
+      viewMode: 'table',
+      filters: {},
+    });
+    expect(updatedToTable.view.viewMode).toBe('table');
+
+    const afterUpdateList = await query<ProjectSavedViewListResult>(ownerA.userId, orgA.orgId, 'projects.saved_view.list', {
+      projectId: projPublic,
+    });
+    expect(afterUpdateList.views.find((v) => v.id === createdTable.viewId)?.viewMode).toBe('calendar');
+    expect(afterUpdateList.views.find((v) => v.id === createdCalendar.viewId)?.viewMode).toBe('table');
+
+    // Private project visibility RLS isolates 'table' and 'calendar' views from uninvited org members
+    const privTable = await exec<ProjectSavedViewSaveResult>(ownerA.userId, orgA.orgId, 'projects.saved_view.save', {
+      projectId: privProj,
+      name: 'Private Table',
+      viewMode: 'table',
+      filters: {},
+      shared: true,
+    });
+    const privCalendar = await exec<ProjectSavedViewSaveResult>(ownerA.userId, orgA.orgId, 'projects.saved_view.save', {
+      projectId: privProj,
+      name: 'Private Calendar',
+      viewMode: 'calendar',
+      filters: {},
+      shared: false,
+    });
+    const ownerPrivList = await query<ProjectSavedViewListResult>(ownerA.userId, orgA.orgId, 'projects.saved_view.list', {
+      projectId: privProj,
+    });
+    expect(ownerPrivList.views.find((v) => v.id === privTable.viewId)?.viewMode).toBe('table');
+    expect(ownerPrivList.views.find((v) => v.id === privCalendar.viewId)?.viewMode).toBe('calendar');
+
+    await expect(
+      query(outsiderA.userId, orgA.orgId, 'projects.saved_view.list', { projectId: privProj }),
+    ).rejects.toMatchObject({ code: 'PROJECT_NOT_FOUND', status: 404 });
+    await expect(
+      exec(outsiderA.userId, orgA.orgId, 'projects.saved_view.save', {
+        projectId: privProj,
+        name: 'Outsider Table',
+        viewMode: 'table',
+        filters: {},
+      }),
+    ).rejects.toMatchObject({ code: 'PROJECT_NOT_FOUND', status: 404 });
+    await expect(
+      exec(outsiderA.userId, orgA.orgId, 'projects.saved_view.save', {
+        viewId: privTable.viewId,
+        viewMode: 'calendar',
+        filters: {},
+      }),
+    ).rejects.toMatchObject({ code: 'SAVED_VIEW_NOT_FOUND', status: 404 });
+
+    // Invalid view_mode rejected by contract validation (422) on both create and update
+    await expect(
+      exec(ownerA.userId, orgA.orgId, 'projects.saved_view.save', {
+        projectId: projPublic,
+        name: 'Invalid Mode Create',
+        viewMode: 'kanban',
+        filters: {},
+      }),
+    ).rejects.toMatchObject({ code: 'VALIDATION', status: 422 });
+    await expect(
+      exec(ownerA.userId, orgA.orgId, 'projects.saved_view.save', {
+        viewId: createdTable.viewId,
+        viewMode: 'kanban',
+        filters: {},
+      }),
+    ).rejects.toMatchObject({ code: 'VALIDATION', status: 422 });
+
+    // Invalid view_mode rejected by PostgreSQL CHECK constraint directly (SQLSTATE 23514)
+    await expect(
+      withAdmin((c) =>
+        c.query(
+          `INSERT INTO ludy_projects.project_saved_view (org_id, project_id, user_id, name, view_mode, filters)
+           VALUES ($1, $2, $3, 'Bad SQL Mode', 'kanban', '{}'::jsonb)`,
+          [orgA.orgId, projPublic, ownerA.userId],
+        ),
+      ),
+    ).rejects.toMatchObject({ code: '23514', constraint: 'project_saved_view_view_mode_check' });
+
+    await expect(
+      withAdmin((c) =>
+        c.query(`UPDATE ludy_projects.project_saved_view SET view_mode = 'kanban' WHERE org_id = $1 AND id = $2`, [
+          orgA.orgId,
+          createdTable.viewId,
+        ]),
+      ),
+    ).rejects.toMatchObject({ code: '23514', constraint: 'project_saved_view_view_mode_check' });
+  });
 });

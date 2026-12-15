@@ -143,6 +143,8 @@ export const PHONE_BREAKPOINT_PX = 768;
 export type ProjectViewMode =
   | 'board'
   | 'list'
+  | 'table'
+  | 'calendar'
   | 'timeline'
   | 'comms'
   | 'time'
@@ -156,6 +158,8 @@ export type ProjectStatusFilter = 'open' | ProjectStatus | 'all';
 const PROJECT_VIEW_MODES = new Set<ProjectViewMode>([
   'board',
   'list',
+  'table',
+  'calendar',
   'timeline',
   'comms',
   'time',
