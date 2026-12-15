@@ -10,7 +10,7 @@ import { NEXT_MEETING_STEP, type NextMeetingConfirmed, type NextMeetingStatus } 
 import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
-import { ErrorText } from './ui.tsx';
+import { ErrorText, ListSkeleton, LoadError } from './ui.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 
 // Read fresh each time the card mounts: the days are the minutes' now (an item redacted since is gone).
@@ -32,13 +32,166 @@ export function nextMeetingAgendaText(input: { title: string; dayText: string; m
   return [input.title, `${input.dayText} ${toTime(input.minute)}`, '', ...(input.agenda.length > 0 ? [input.agendaTitle, ...input.agenda.map((a) => `- ${a}`)] : [])].join('\n');
 }
 
-export function MeetingNextMeeting({ meetingId }: { meetingId: string }) {
-  const status = useQuery({ ...orpc.meetings.next.status.queryOptions({ input: { meetingId } }), ...FRESH });
-  if (!status.data || (status.data.candidates.length === 0 && status.data.suggestions.length === 0)) return null;
-  return <NextMeetingCard meetingId={meetingId} status={status.data} refresh={() => void status.refetch()} />;
+// Plain open-items agenda fallback when no date or calendar slot is available to schedule automatically (#8981).
+export function openItemsAgendaText(input: { title: string; agendaTitle: string; agenda: readonly string[] }): string {
+  const header = input.title.trim();
+  const bullets = input.agenda
+    .map((item) => item.trim())
+    .filter((item) => item !== '')
+    .map((item) => `- ${item}`);
+  if (header === '' && bullets.length === 0) return '';
+  if (header === '') return [input.agendaTitle, ...bullets].join('\n');
+  return [header, ...(bullets.length > 0 ? ['', input.agendaTitle, ...bullets] : [])].join('\n');
 }
 
-function NextMeetingCard({ meetingId, status, refresh }: { meetingId: string; status: NextMeetingStatus; refresh: () => void }) {
+export interface MeetingNextMeetingProps {
+  meetingId: string;
+  /** Render inside a dialog (shows loading, error, and empty-schedule fallback instead of collapsing to null) (#8981). */
+  inDialog?: boolean;
+  /** Meeting title fallback when `meetings.next.status` cannot propose a calendar slot (#8981). */
+  fallbackTitle?: string;
+  /** Open-item titles from the current view as a clipboard fallback when no calendar slot is proposed (#8981). */
+  fallbackAgenda?: readonly string[];
+}
+
+function uniqueNonEmptyItems(items: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of items) {
+    const trimmed = raw.trim();
+    if (trimmed === '' || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+  }
+  return out;
+}
+
+async function copyAgendaToClipboard(text: string): Promise<boolean> {
+  if (text === '') return false;
+  const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard;
+  if (!clipboard?.writeText) return false;
+  try {
+    await clipboard.writeText(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function NextMeetingOpenItemsFallback({
+  title,
+  agenda,
+  heading,
+  note,
+}: {
+  title: string;
+  agenda: readonly string[];
+  heading?: string | undefined;
+  note: string;
+}) {
+  const t = useTranslations('meetings.next');
+  const [copied, setCopied] = useState<'ok' | 'failed' | null>(null);
+  const items = uniqueNonEmptyItems(agenda);
+  const text = openItemsAgendaText({ title, agendaTitle: t('agendaTitle'), agenda: items });
+
+  const copyOpenItems = async () => {
+    setCopied((await copyAgendaToClipboard(text)) ? 'ok' : 'failed');
+  };
+
+  return (
+    <section className="space-y-3" data-testid="meeting-next-empty" aria-label={heading ?? t('title')}>
+      <div className="space-y-1">
+        {heading && <h3 className="text-sm font-semibold text-foreground">{heading}</h3>}
+        <p className="text-xs text-muted-foreground">{note}</p>
+      </div>
+      {items.length > 0 ? (
+        <>
+          <div className="space-y-1">
+            <h4 className="text-xs font-medium text-muted-foreground">{t('agendaTitle')}</h4>
+            <ul className="list-disc space-y-0.5 pl-5 text-xs" data-testid="next-fallback-agenda">
+              {items.map((item, idx) => (
+                <li key={`${idx}-${item}`}>{item}</li>
+              ))}
+            </ul>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="max-md:min-h-11"
+              onClick={() => void copyOpenItems()}
+              data-testid="next-copy-open-items"
+            >
+              {t('copyOpenItems')}
+            </Button>
+          </div>
+        </>
+      ) : (
+        <p className="text-xs text-muted-foreground">{t('agendaNone')}</p>
+      )}
+      <p className="text-xs text-muted-foreground" role="status" aria-live="polite" data-testid="next-fallback-state">
+        {copied === 'ok' ? t('copied') : copied === 'failed' ? t('copyFailed') : ''}
+      </p>
+    </section>
+  );
+}
+
+export function MeetingNextMeeting({
+  meetingId,
+  inDialog = false,
+  fallbackTitle = '',
+  fallbackAgenda = [],
+}: MeetingNextMeetingProps) {
+  const t = useTranslations('meetings.next');
+  const status = useQuery({ ...orpc.meetings.next.status.queryOptions({ input: { meetingId } }), ...FRESH });
+  if (!inDialog) {
+    if (!status.data || (status.data.candidates.length === 0 && status.data.suggestions.length === 0)) return null;
+    return <NextMeetingCard meetingId={meetingId} status={status.data} refresh={() => void status.refetch()} />;
+  }
+  if (status.isPending) {
+    return (
+      <div className="py-2" role="status" aria-live="polite" data-testid="meeting-next-loading">
+        <ListSkeleton rows={2} />
+      </div>
+    );
+  }
+  const effectiveTitle = status.data?.title || fallbackTitle;
+  const effectiveAgenda = status.data && status.data.agenda.length > 0 ? status.data.agenda : fallbackAgenda;
+  if (status.isError) {
+    return (
+      <div className="space-y-3" data-testid="meeting-next-error">
+        <LoadError error={status.error} refetch={status.refetch} isFetching={status.isFetching} />
+        {effectiveAgenda.length > 0 && (
+          <NextMeetingOpenItemsFallback title={effectiveTitle} agenda={effectiveAgenda} note={t('loadErrorDesc')} />
+        )}
+      </div>
+    );
+  }
+  if (!status.data || (status.data.candidates.length === 0 && status.data.suggestions.length === 0)) {
+    return (
+      <NextMeetingOpenItemsFallback
+        title={effectiveTitle}
+        agenda={effectiveAgenda}
+        heading={t('emptyTitle')}
+        note={t('emptyDesc')}
+      />
+    );
+  }
+  return <NextMeetingCard meetingId={meetingId} status={status.data} refresh={() => void status.refetch()} inDialog />;
+}
+
+function NextMeetingCard({
+  meetingId,
+  status,
+  refresh,
+  inDialog = false,
+}: {
+  meetingId: string;
+  status: NextMeetingStatus;
+  refresh: () => void;
+  inDialog?: boolean;
+}) {
   const t = useTranslations('meetings.next');
   const locale = useLocale();
   // The days the minutes gave, or (none given) the recorder's own free days as suggestions.
@@ -93,9 +246,13 @@ function NextMeetingCard({ meetingId, status, refresh }: { meetingId: string; st
   };
   const blocked = minute === null || day === '';
   return (
-    <section className="space-y-3 rounded-lg border p-3" data-testid="meeting-next" aria-label={t('title')}>
+    <section
+      className={inDialog ? 'space-y-3' : 'space-y-3 rounded-lg border p-3'}
+      data-testid="meeting-next"
+      aria-label={t('title')}
+    >
       <div className="space-y-1">
-        <h3 className="text-sm font-semibold">{t('title')}</h3>
+        {!inDialog && <h3 className="text-sm font-semibold">{t('title')}</h3>}
         <p className="text-xs text-muted-foreground">{suggested ? t('descSuggested') : t('desc')}</p>
       </div>
       <div className="grid gap-3 sm:grid-cols-3">

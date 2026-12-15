@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import type { EmailBlock, EmailTemplateKind, EmailTemplateLocale } from '@ludy/kernel-contract';
+import type { EmailBlock, EmailTemplateKind, EmailTemplateLocale, ResolvedEmailUtmParams } from '@ludy/kernel-contract';
+import { appendUtmParams } from './utm.ts';
+
+export interface RenderEmailTemplateOptions {
+  readonly utm?: ResolvedEmailUtmParams | null | undefined;
+}
 
 export interface MarketingFooterContext {
   legalName: string;
@@ -66,7 +71,11 @@ function renderButtonHtml(label: string, url: string): string {
   return `<table role="presentation" cellspacing="0" cellpadding="0" border="0" style="margin:20px 0;"><tr><td style="border-radius:8px;background-color:#1d4ed8;"><a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer" style="display:inline-block;padding:12px 22px;font-family:${EMAIL_FONT_STACK};font-size:15px;font-weight:600;line-height:1.25;color:#ffffff;text-decoration:none;border-radius:8px;">${escapeHtml(label)}</a></td></tr></table>`;
 }
 
-function renderBlockHtml(block: EmailBlock, fields: Readonly<Record<string, string | null | undefined>>): { html: string; text: string } {
+function renderBlockHtml(
+  block: EmailBlock,
+  fields: Readonly<Record<string, string | null | undefined>>,
+  linkOpts?: { readonly utm?: ResolvedEmailUtmParams | null | undefined; readonly unsubscribeUrl?: string | null | undefined },
+): { html: string; text: string } {
   switch (block.type) {
     case 'heading': {
       const resolved = substituteFields(block.text, fields).trim();
@@ -95,7 +104,8 @@ function renderBlockHtml(block: EmailBlock, fields: Readonly<Record<string, stri
     }
     case 'button': {
       const label = substituteFields(block.label, fields).trim();
-      const url = safeRenderedUrl(substituteFields(block.url, fields));
+      const safeUrl = safeRenderedUrl(substituteFields(block.url, fields));
+      const url = appendUtmParams(safeUrl, linkOpts?.utm, { unsubscribeUrl: linkOpts?.unsubscribeUrl });
       return {
         html: renderButtonHtml(label, url),
         text: `${label}: ${url}`,
@@ -141,7 +151,10 @@ function renderBlockHtml(block: EmailBlock, fields: Readonly<Record<string, stri
       const title = substituteFields(block.title, fields).trim();
       const body = substituteFields(block.body, fields).trim();
       const btnLabel = block.buttonLabel ? substituteFields(block.buttonLabel, fields).trim() : '';
-      const btnUrl = block.buttonUrl ? safeRenderedUrl(substituteFields(block.buttonUrl, fields)) : '';
+      const rawBtnUrl = block.buttonUrl ? safeRenderedUrl(substituteFields(block.buttonUrl, fields)) : '';
+      const btnUrl = rawBtnUrl
+        ? appendUtmParams(rawBtnUrl, linkOpts?.utm, { unsubscribeUrl: linkOpts?.unsubscribeUrl })
+        : '';
       const badgeHtml = badge
         ? `<div style="display:inline-block;padding:3px 10px;margin-bottom:10px;font-family:${EMAIL_FONT_STACK};font-size:11px;font-weight:600;letter-spacing:0.02em;color:#1d4ed8;background-color:#dbeafe;border-radius:999px;">${escapeHtml(badge)}</div>`
         : '';
@@ -223,22 +236,33 @@ export function renderEmailTemplate(
   },
   fields: Readonly<Record<string, string | null | undefined>>,
   marketingFooter?: MarketingFooterContext,
+  options?: RenderEmailTemplateOptions,
 ): RenderedEmailTemplate {
   const subject = cleanHeaderText(substituteFields(template.subject, fields), 240);
   const preheader = cleanHeaderText(substituteFields(template.preheader, fields), 240);
+
+  const resolvedFooter =
+    template.kind === 'campaign'
+      ? (marketingFooter ?? defaultMarketingFooterContext(template.locale, fields.org_name ?? 'Ludy', fields))
+      : undefined;
+  const linkOpts = options?.utm
+    ? {
+        utm: options.utm,
+        unsubscribeUrl: resolvedFooter?.unsubscribeUrl ?? fields.unsubscribe_url ?? null,
+      }
+    : undefined;
 
   const htmlParts: string[] = [];
   const textParts: string[] = [];
 
   for (const block of template.blocks) {
-    const rendered = renderBlockHtml(block, fields);
+    const rendered = renderBlockHtml(block, fields, linkOpts);
     if (rendered.html) htmlParts.push(rendered.html);
     if (rendered.text) textParts.push(rendered.text);
   }
 
-  if (template.kind === 'campaign') {
-    const footer = marketingFooter ?? defaultMarketingFooterContext(template.locale, fields.org_name ?? 'Ludy', fields);
-    const renderedFooter = renderMarketingFooter(template.locale, footer);
+  if (resolvedFooter) {
+    const renderedFooter = renderMarketingFooter(template.locale, resolvedFooter);
     htmlParts.push(renderedFooter.html);
     textParts.push(renderedFooter.text);
   }

@@ -4,3 +4,4 @@ export * from './campaigns.ts';
 export * from './defaults.ts';
 export * from './render.ts';
 export * from './starter-templates.ts';
+export * from './utm.ts';

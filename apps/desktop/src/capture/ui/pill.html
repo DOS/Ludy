@@ -7,10 +7,11 @@
     <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>
-    <main class="pill-shell" aria-label="Thanh trạng thái đang ghi cuộc họp">
+    <main id="pill-shell" class="pill-shell" aria-label="Thanh trạng thái đang ghi cuộc họp">
       <div class="pill-bar">
         <div class="pill-meta">
           <span class="rec-dot" aria-hidden="true"></span>
+          <span id="pill-paused-badge" class="pill-paused-badge hidden">Tạm dừng</span>
           <span id="pill-title" class="pill-title">Đang ghi cuộc họp</span>
           <span id="pill-clock" class="pill-clock" aria-live="off">00:00</span>
         </div>
@@ -20,6 +21,7 @@
             <span>Ghi chú</span>
             <span id="pill-notes-count" class="pill-notes-count hidden" aria-hidden="true"></span>
           </button>
+          <button id="pill-pause" class="pill-action" type="button" aria-pressed="false" aria-label="Tạm dừng ghi âm">Tạm dừng</button>
           <button id="pill-stop" class="stop" type="button" aria-label="Dừng ghi âm và lưu cuộc họp">Dừng ghi</button>
         </div>
       </div>

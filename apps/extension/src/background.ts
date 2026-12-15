@@ -7,7 +7,24 @@ import { consentBlocker, type ConsentMethod } from './consent.ts';
 import { loadState, saveState, activeAccount } from './state.ts';
 import { recordRecentMeeting, recentMeetingsAccountKey } from './recent-meetings.ts';
 import { clearSessionLiveNotes } from './live-notes-session.ts';
-import { isOwnSender, LOST_KEY, parseLost, parseStartRequest, parseTick, pendingScopeKey, RECORDING_KEY, type CaptureStart, type LostState, type RecordingScope, type RecordingState, type StartReply, type StartRequest, type StopReply } from './messages.ts';
+import {
+  isOwnSender,
+  LOST_KEY,
+  parseLost,
+  parseStartRequest,
+  parseTick,
+  pendingScopeKey,
+  RECORDING_KEY,
+  recordingElapsedMs,
+  type CaptureStart,
+  type LostState,
+  type PauseReply,
+  type RecordingScope,
+  type RecordingState,
+  type StartReply,
+  type StartRequest,
+  type StopReply,
+} from './messages.ts';
 import { createClient } from './api.ts';
 import { formatClock } from '@ludy/meeting-recorder';
 import { T } from './strings.ts';
@@ -50,11 +67,23 @@ async function ensureOffscreen(): Promise<void> {
   }
 }
 
-async function setBadge(state: RecordingState | null, elapsedMs = 0): Promise<void> {
-  await chrome.action.setBadgeText({ text: state ? 'REC' : '' });
-  if (state) await chrome.action.setBadgeBackgroundColor({ color: '#d92d20' });
+async function setBadge(state: RecordingState | null, elapsedMs?: number): Promise<void> {
+  if (!state) {
+    await chrome.action.setBadgeText({ text: '' });
+    await chrome.action.setTitle({ title: 'Ludy' });
+    return;
+  }
+  const shownMs = elapsedMs ?? recordingElapsedMs(state);
+  if (state.paused === true) {
+    await chrome.action.setBadgeText({ text: '||' });
+    await chrome.action.setBadgeBackgroundColor({ color: '#d97706' });
+    await chrome.action.setTitle({ title: `${T.pausedTitle} (${formatClock(shownMs)})` });
+    return;
+  }
+  await chrome.action.setBadgeText({ text: 'REC' });
+  await chrome.action.setBadgeBackgroundColor({ color: '#d92d20' });
   // Keep global badge tooltip title-free so switching accounts never exposes a recording title across members/orgs.
-  await chrome.action.setTitle({ title: state ? `${T.recordingTitle} (${formatClock(elapsedMs)})` : 'Ludy' });
+  await chrome.action.setTitle({ title: `${T.recordingTitle} (${formatClock(shownMs)})` });
 }
 
 // The recording ended by itself (A1, #3159): the badge says "!" (not "REC", nothing is recording) until the member opens the popup, which
@@ -95,7 +124,7 @@ async function markLost(lost: LostState): Promise<void> {
     if (recentKey) {
       const lengthSeconds =
         existing && existing.meetingId === lost.meetingId
-          ? Math.max(0, Math.round((lost.at - existing.startedAt) / 1000))
+          ? Math.max(0, Math.round(recordingElapsedMs(existing, lost.at) / 1000))
           : 0;
       await recordRecentMeeting(chrome.storage.local, recentKey, {
         meetingId: lost.meetingId,
@@ -249,6 +278,67 @@ async function isOffscreenOpen(): Promise<boolean | 'unknown'> {
 }
 
 let stopInFlight: Promise<StopReply> | null = null;
+let pauseInFlight: Promise<PauseReply> | null = null;
+
+function setPaused(wantPaused: boolean): Promise<PauseReply> {
+  if (stopInFlight) return Promise.resolve({ ok: false, reason: 'idle' });
+  const run = (pauseInFlight ?? Promise.resolve<PauseReply>({ ok: false, reason: 'idle' })).then(
+    () => runPauseToggle(wantPaused),
+    () => runPauseToggle(wantPaused),
+  );
+  const tracked = run.finally(() => {
+    if (pauseInFlight === tracked) pauseInFlight = null;
+  });
+  pauseInFlight = tracked;
+  return tracked;
+}
+
+async function runPauseToggle(wantPaused: boolean): Promise<PauseReply> {
+  if (stopInFlight) return { ok: false, reason: 'idle' };
+  const stored = (await chrome.storage.local.get(RECORDING_KEY).catch(() => ({}) as Record<string, unknown>))[RECORDING_KEY] as RecordingState | undefined;
+  if (!stored || stoppedRecordingIds.has(stored.meetingId)) {
+    return { ok: false, reason: 'idle' };
+  }
+  let reply: PauseReply | null = null;
+  try {
+    const raw = (await chrome.runtime.sendMessage({
+      target: 'offscreen',
+      type: wantPaused ? 'capture-pause' : 'capture-resume',
+    })) as PauseReply | undefined;
+    if (raw && typeof raw.ok === 'boolean') reply = raw;
+  } catch {
+    reply = null;
+  }
+  if (!reply) return { ok: false, reason: 'error' };
+  if (!reply.ok) {
+    if (reply.reason === 'idle') {
+      await removeRecordingKeyWithRetry().catch(() => undefined);
+      await setBadge(null).catch(() => undefined);
+      await closeOffscreen().catch(() => undefined);
+    }
+    return reply;
+  }
+  const latest = (await chrome.storage.local.get(RECORDING_KEY).catch(() => ({}) as Record<string, unknown>))[RECORDING_KEY] as RecordingState | undefined;
+  if (!latest || latest.meetingId !== stored.meetingId || stoppedRecordingIds.has(latest.meetingId) || stopInFlight) {
+    return { ok: false, reason: 'idle' };
+  }
+  const nextRecording: RecordingState = {
+    meetingId: latest.meetingId,
+    title: latest.title,
+    startedAt: latest.startedAt,
+    keepVideo: latest.keepVideo,
+    micMissing: latest.micMissing,
+    ...(latest.orgId ? { orgId: latest.orgId } : {}),
+    ...(latest.address ? { address: latest.address } : {}),
+    ...(latest.tokenId ? { tokenId: latest.tokenId } : {}),
+    paused: reply.paused,
+    elapsedMs: reply.elapsedMs,
+    ...(!reply.paused ? { resumedAt: reply.resumedAt ?? Date.now() } : {}),
+  };
+  await chrome.storage.local.set({ [RECORDING_KEY]: nextRecording });
+  await setBadge(nextRecording, reply.elapsedMs).catch(() => undefined);
+  return reply;
+}
 
 function stop(): Promise<StopReply> {
   if (!stopInFlight) {
@@ -306,7 +396,7 @@ async function runStop(): Promise<StopReply> {
             meetingId: reply.meetingId,
             title: existing.title,
             recordedAtMs: nowMs,
-            lengthSeconds: Math.max(0, Math.round((nowMs - existing.startedAt) / 1000)),
+            lengthSeconds: Math.max(0, Math.round(recordingElapsedMs(existing, nowMs) / 1000)),
             status: 'uploaded',
           });
         })().catch(() => undefined)
@@ -332,9 +422,17 @@ chrome.runtime.onMessage.addListener((raw, sender, respond) => {
     if (!tick) return undefined;
     void chrome.storage.local.get(RECORDING_KEY).then((stored) => {
       const state = stored[RECORDING_KEY] as RecordingState | undefined;
-      if (state) void setBadge(state, tick.elapsedMs);
+      if (state && state.paused !== true) void setBadge(state, tick.elapsedMs);
     });
     return undefined;
+  }
+  if (message.type === 'pause') {
+    void setPaused(true).then(respond, () => respond({ ok: false, reason: 'error' } satisfies PauseReply));
+    return true;
+  }
+  if (message.type === 'resume') {
+    void setPaused(false).then(respond, () => respond({ ok: false, reason: 'error' } satisfies PauseReply));
+    return true;
   }
   if (message.type === 'lost') {
     const lost = parseLost(raw);

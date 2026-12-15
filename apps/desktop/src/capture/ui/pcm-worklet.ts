@@ -17,11 +17,19 @@ export function registerPcmWorklet(): void {
 
     constructor() {
       super();
-      this.port.onmessage = (event: MessageEvent<ArrayBuffer>) => {
+      this.port.onmessage = (event: MessageEvent<ArrayBuffer | { type?: string }>) => {
+        const msg = event.data as unknown;
+        if (msg && typeof msg === 'object' && 'type' in msg && (msg as { type?: unknown }).type === 'clear') {
+          this.queue.length = 0;
+          this.offset = 0;
+          return;
+        }
+        if (!msg || typeof (msg as ArrayBuffer).byteLength !== 'number') return;
+        const buf = msg as ArrayBuffer;
         // Only consume complete 16-bit stereo PCM frames (4 bytes per frame) so odd pipe splits cannot throw RangeError or slip channels.
-        const alignedBytes = event.data.byteLength - (event.data.byteLength % 4);
+        const alignedBytes = buf.byteLength - (buf.byteLength % 4);
         if (alignedBytes === 0) return;
-        const view = new Int16Array(event.data, 0, alignedBytes / 2);
+        const view = new Int16Array(buf, 0, alignedBytes / 2);
         const floats = new Float32Array(view.length);
         for (let i = 0; i < view.length; i++) {
           floats[i] = (view[i] ?? 0) / 32768;

@@ -759,5 +759,42 @@ describe('a manifest rebuilt after it went invalid keeps every slot that is stil
     await store.restartExpiry(T0 + 20 * DAY_);
     expect((await store.sweepState(T0 + 21 * DAY_)).expiryEpoch).toBe(T0 + 20 * DAY_);
   });
+
+  it('persists pre-tagged projectId, partyId, and pendingNotes across cold starts and sanitizes invalid entries', async () => {
+    const kv = memoryStore();
+    const store1 = createMeetingRecordingQueueStore(kv);
+    const projectId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const partyId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const valid = makeRecording(1, {
+      projectId,
+      partyId,
+      pendingNotes: [
+        { elapsedSeconds: 5 },
+        { elapsedSeconds: 42, text: 'Ghi chú có dấu tiếng Việt' },
+      ],
+    });
+    const invalid = makeRecording(2, {
+      projectId: 'not-a-uuid',
+      partyId: '../bad',
+      pendingNotes: [
+        { elapsedSeconds: -5, text: 'invalid' },
+        { elapsedSeconds: 10, text: '  hợp lệ  ' },
+      ],
+    });
+
+    expect(await store1.save(SCOPE_A, [valid, invalid])).toBe(true);
+
+    const store2 = createMeetingRecordingQueueStore(kv);
+    const reloaded = await store2.load(SCOPE_A);
+    expect(reloaded[0]?.projectId).toBe(projectId);
+    expect(reloaded[0]?.partyId).toBe(partyId);
+    expect(reloaded[0]?.pendingNotes).toEqual([
+      { elapsedSeconds: 5 },
+      { elapsedSeconds: 42, text: 'Ghi chú có dấu tiếng Việt' },
+    ]);
+    expect(reloaded[1]?.projectId).toBeUndefined();
+    expect(reloaded[1]?.partyId).toBeUndefined();
+    expect(reloaded[1]?.pendingNotes).toEqual([{ elapsedSeconds: 10, text: 'hợp lệ' }]);
+  });
 });
 

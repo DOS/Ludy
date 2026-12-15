@@ -16,6 +16,8 @@ export type MeetingResults = Awaited<ReturnType<LudyClient['meetings']['results'
 export type MeetingResultView = NonNullable<MeetingResults['published']>;
 export type MeetingActionItem = MeetingResults['items'][number];
 export type MeetingActionItemAccepted = Awaited<ReturnType<LudyClient['meetings']['actionItems']['accept']>>;
+export type MeetingLinkTargets = Awaited<ReturnType<LudyClient['meetings']['linkTargets']>>;
+export type MeetingLinkTargetOption = MeetingLinkTargets['projects'][number];
 export type ChartResult = Awaited<ReturnType<LudyClient['chart']['get']>>;
 export type ChartPosition = ChartResult['positions'][number];
 export type MeetingVisibility = MeetingListItem['visibility'];
@@ -25,6 +27,7 @@ export type MeetingSeatOption = { id: string; title: string };
 export const MEETINGS_PAGE_LIMIT = 20;
 export const MEETING_SEARCH_MAX = 200;
 export const ACTION_ITEM_TITLE_MAX = 300;
+export const MAX_BULK_ACCEPT_ITEMS = 100;
 
 export function normalizeMeetingSearchQuery(raw: string): string {
   return raw.replaceAll('\u0000', '').trim().slice(0, MEETING_SEARCH_MAX).trim();
@@ -295,6 +298,75 @@ export function resolveActionItemAcceptState(
   };
 }
 
+const CONTACT_VALUE_RE = /(?:\S+@\S+\.\S+|\+?\d[\d\s().-]{6,}\d)/;
+
+function cleanShareOwner(who: string): string | null {
+  const trimmed = who.trim();
+  if (!trimmed || CONTACT_VALUE_RE.test(trimmed)) return null;
+  return trimmed;
+}
+
+/**
+ * Formats ONLY published minutes (title, held time, published summary, published decisions, and published action items)
+ * for 1-tap copy or native share. Never reads drafts, transcripts, audio metadata, or attendee lists/contacts.
+ */
+export function formatPublishedMinutesForShare(input: {
+  title: string;
+  heldAtLabel?: string | null;
+  results: MeetingResults | null | undefined;
+  locale: Locale;
+}): string | null {
+  const results = input.results;
+  if (!results) return null;
+
+  const summary = results.published?.summary.trim() ?? '';
+  const decisions = cleanDecisions(results.published?.decisions);
+  const publishedItems = results.items.filter((item) => item.stage === 'published' && item.title.trim().length > 0);
+
+  if (summary.length === 0 && decisions.length === 0 && publishedItems.length === 0) {
+    return null;
+  }
+
+  const sections: string[] = [];
+  const cleanTitle = input.title.trim();
+  const heldAt = input.heldAtLabel?.trim() ?? '';
+  if (cleanTitle) {
+    sections.push(heldAt ? `${cleanTitle}\n${heldAt}` : cleanTitle);
+  } else if (heldAt) {
+    sections.push(heldAt);
+  }
+
+  if (summary) {
+    const label = input.locale === 'vi' ? 'Tóm tắt' : 'Summary';
+    sections.push(`${label}:\n${summary}`);
+  }
+
+  if (decisions.length > 0) {
+    const label = input.locale === 'vi' ? 'Quyết định' : 'Decisions';
+    sections.push(`${label}:\n${decisions.map((decision) => `- ${decision}`).join('\n')}`);
+  }
+
+  if (publishedItems.length > 0) {
+    const label = input.locale === 'vi' ? 'Việc cần làm' : 'Action items';
+    const itemLines = publishedItems.map((item) => {
+      const meta: string[] = [];
+      const owner = cleanShareOwner(item.who);
+      if (owner) meta.push(owner);
+      const due = formatActionItemDue(item, input.locale);
+      if (due) meta.push(due);
+      const itemTitle = item.title.trim();
+      return meta.length > 0 ? `- ${itemTitle} (${meta.join(', ')})` : `- ${itemTitle}`;
+    });
+    sections.push(`${label}:\n${itemLines.join('\n')}`);
+  }
+
+  return sections.join('\n\n');
+}
+
+export function selectCleanActionItems(items: readonly MeetingActionItem[]): MeetingActionItem[] {
+  return items.filter((item) => item.status === 'suggested' && item.clean === true && isValidUuid(item.id));
+}
+
 /**
  * Maps unknown errors to safe localized user feedback without echoing raw server text, tokens, or PII.
  */
@@ -305,6 +377,7 @@ export function safeMeetingErrorKey(
     | 'module-disabled'
     | 'not-found'
     | 'already-accepted'
+    | 'no-clean-items'
     | 'invalid-input'
     | 'stale'
     | 'rate-limited'
@@ -317,6 +390,7 @@ export function safeMeetingErrorKey(
   | 'meetings.moduleDisabled'
   | 'meetings.detail.error.notFound'
   | 'meetings.detail.alreadyAccepted'
+  | 'meetings.detail.bulkAcceptNoneLeft'
   | 'meetings.detail.error.invalidInput'
   | 'meetings.detail.error.stale'
   | 'meetings.detail.error.rateLimited'
@@ -334,6 +408,8 @@ export function safeMeetingErrorKey(
       return 'meetings.detail.error.notFound';
     case 'already-accepted':
       return 'meetings.detail.alreadyAccepted';
+    case 'no-clean-items':
+      return 'meetings.detail.bulkAcceptNoneLeft';
     case 'invalid-input':
       return 'meetings.detail.error.invalidInput';
     case 'stale':

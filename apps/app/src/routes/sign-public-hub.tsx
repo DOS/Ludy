@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Mobile-first public self-service eSign template hub (/-/sign/p/$orgSlug, zero CAPTCHA, zero raw link tokens) (#3820).
 import { useNavigate, useParams } from '@tanstack/react-router';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
+import { Input } from '@ludy/ui/components/input';
+import { Label } from '@ludy/ui/components/label';
 import { cn } from '@ludy/ui/lib/utils';
 import {
   getBrandedCtaAttributes,
@@ -23,6 +25,7 @@ import {
   type SignPublicBranding,
 } from '../lib/sign-api.ts';
 import { publicErrorMessage } from '../lib/public-errors.ts';
+import { filterPublicHubTemplates } from '../lib/sign-bulk-public-ux.ts';
 import { toast } from '../lib/toast.ts';
 import {
   handoffDirectSigningToken,
@@ -45,63 +48,234 @@ export function SignPublicHubDirectory({
   branding,
   items,
   onSelectTemplate,
+  resetKey,
 }: {
   orgName: string;
   branding?: SignPublicBranding | null | undefined;
   items: readonly PublicHubTemplateItem[];
   onSelectTemplate: (templateId: string) => void;
+  resetKey?: string | undefined;
 }) {
   const t = useTranslations('sign.publicHub');
   const tDirect = useTranslations('sign.direct');
   const tSign = useTranslations('sign');
+  const tBulkPublic = useTranslations('sign.bulkPublicV2');
   const ctaBrand = getBrandedCtaAttributes(branding);
+  const searchId = useId();
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const interactedRef = useRef(false);
+  const pendingResetAnnounceRef = useRef(false);
+  const prevResetKeyRef = useRef(resetKey ?? orgName);
+  const [query, setQuery] = useState('');
+  const [announcement, setAnnouncement] = useState('');
+
+  const showSearch = items.length >= 2;
+  const visibleItems = useMemo(
+    () => (showSearch ? filterPublicHubTemplates(items, query) : [...items]),
+    [items, query, showSearch],
+  );
+
+  useEffect(() => {
+    const nextKey = resetKey ?? orgName;
+    if (prevResetKeyRef.current === nextKey) return;
+    prevResetKeyRef.current = nextKey;
+    interactedRef.current = false;
+    pendingResetAnnounceRef.current = false;
+    setQuery('');
+    setAnnouncement('');
+  }, [resetKey, orgName]);
+
+  useEffect(() => {
+    if (!interactedRef.current || !showSearch) return;
+    if (pendingResetAnnounceRef.current) {
+      pendingResetAnnounceRef.current = false;
+      setAnnouncement(tBulkPublic('publicHubSearchAnnounceReset', { total: String(items.length) }));
+      return;
+    }
+    setAnnouncement(
+      tBulkPublic('publicHubSearchAnnounce', {
+        visible: String(visibleItems.length),
+        total: String(items.length),
+      }),
+    );
+  }, [query, visibleItems.length, items.length, showSearch, tBulkPublic]);
+
+  const handleQueryChange = (next: string) => {
+    interactedRef.current = true;
+    setQuery(next);
+  };
+
+  const handleClearSearch = () => {
+    interactedRef.current = true;
+    setQuery('');
+    searchInputRef.current?.focus();
+  };
+
+  const handleResetEmptySearch = () => {
+    interactedRef.current = true;
+    pendingResetAnnounceRef.current = true;
+    setQuery('');
+    searchInputRef.current?.focus();
+  };
 
   return (
     <div className="space-y-4" data-testid="sign-public-hub-directory">
-      <div className="space-y-1">
+      <div className="space-y-1.5">
         <Badge variant="outline">{orgName}</Badge>
         <h1 className="text-xl font-semibold tracking-tight text-foreground">{t('heading', { org: orgName })}</h1>
         <p className="text-sm text-muted-foreground">{t('subtitle')}</p>
+        <p
+          className="inline-flex items-center gap-1.5 text-xs text-muted-foreground"
+          data-testid="sign-public-trust-badge"
+        >
+          <svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.75"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            className="size-3.5 shrink-0 text-primary"
+            aria-hidden="true"
+          >
+            <path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" />
+            <path d="m9 12 2 2 4-4" />
+          </svg>
+          <span>{tBulkPublic('publicTrustBadge')}</span>
+        </p>
       </div>
 
-      <ul className="grid grid-cols-1 gap-3" data-testid="sign-public-hub-list">
-        {items.map((item) => {
-          const isApprover = item.signerRole === 'approver';
-          return (
-            <li key={item.templateId}>
-              <Card data-testid={`sign-public-hub-item-${item.templateId}`}>
-                <CardHeader className="space-y-2 pb-3">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Badge variant="secondary">
-                      {isApprover ? tDirect('roleBadgeApprover') : tDirect('roleBadgeSigner')}
-                    </Badge>
-                    {item.roleLabel ? (
-                      <span className="text-xs font-medium text-muted-foreground">{item.roleLabel}</span>
-                    ) : null}
-                    <Badge variant="outline">{tSign('pagesCount', { count: String(item.pageCount) })}</Badge>
-                    {item.requireEmailOtp ? <Badge variant="outline">{t('otpRequiredBadge')}</Badge> : null}
-                    {item.hasCountersigner ? <Badge variant="secondary">{t('countersignBadge')}</Badge> : null}
-                  </div>
-                  <CardTitle className="text-base leading-snug">{item.title}</CardTitle>
-                  {item.description ? <CardDescription>{item.description}</CardDescription> : null}
-                </CardHeader>
-                <CardContent className="pt-0">
-                  <Button
-                    type="button"
-                    className={cn('min-h-11 w-full sm:w-auto', ctaBrand.className)}
-                    style={ctaBrand.style}
-                    {...(ctaBrand['data-sign-branded-cta'] ? { 'data-sign-branded-cta': ctaBrand['data-sign-branded-cta'] } : {})}
-                    onClick={() => onSelectTemplate(item.templateId)}
-                    data-testid={`sign-public-hub-open-${item.templateId}`}
-                  >
-                    {isApprover ? t('openFormApprover') : t('openFormSigner')}
-                  </Button>
-                </CardContent>
-              </Card>
-            </li>
-          );
-        })}
-      </ul>
+      {showSearch ? (
+        <div className="space-y-1.5">
+          <div className="relative">
+            <Label htmlFor={searchId} className="sr-only">
+              {tBulkPublic('publicHubSearchLabel')}
+            </Label>
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.75"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
+              aria-hidden="true"
+            >
+              <circle cx="11" cy="11" r="8" />
+              <path d="m21 21-4.3-4.3" />
+            </svg>
+            <Input
+              ref={searchInputRef}
+              id={searchId}
+              type="search"
+              value={query}
+              placeholder={tBulkPublic('publicHubSearchPlaceholder')}
+              onChange={(e) => handleQueryChange(e.target.value)}
+              className={cn('min-h-11 pl-9 text-sm', query.length > 0 ? 'pr-12' : 'pr-3')}
+              data-testid="sign-public-hub-search"
+            />
+            {query.length > 0 ? (
+              <button
+                type="button"
+                onClick={handleClearSearch}
+                aria-label={tBulkPublic('publicHubSearchClear')}
+                className="absolute top-1/2 right-0.5 inline-flex min-h-11 min-w-11 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                data-testid="sign-public-hub-search-clear"
+              >
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  className="size-4"
+                  aria-hidden="true"
+                >
+                  <path d="M18 6 6 18" />
+                  <path d="m6 6 12 12" />
+                </svg>
+              </button>
+            ) : null}
+          </div>
+          {query.trim().length > 0 ? (
+            <p className="text-xs text-muted-foreground tabular-nums" data-testid="sign-public-hub-search-count">
+              {tBulkPublic('publicHubSearchCount', {
+                visible: String(visibleItems.length),
+                total: String(items.length),
+              })}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+
+      {showSearch && visibleItems.length === 0 ? (
+        <div
+          className="rounded-lg border border-dashed border-border bg-muted/20 px-4 py-6 text-center"
+          data-testid="sign-public-hub-search-empty"
+        >
+          <p className="text-sm font-medium text-foreground">{tBulkPublic('publicHubSearchEmptyTitle')}</p>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={handleResetEmptySearch}
+            className="mt-3 min-h-11"
+            data-testid="sign-public-hub-search-reset"
+          >
+            {tBulkPublic('publicHubSearchReset')}
+          </Button>
+        </div>
+      ) : (
+        <ul className="grid grid-cols-1 gap-3" data-testid="sign-public-hub-list">
+          {visibleItems.map((item) => {
+            const isApprover = item.signerRole === 'approver';
+            return (
+              <li key={item.templateId}>
+                <Card data-testid={`sign-public-hub-item-${item.templateId}`}>
+                  <CardHeader className="space-y-2 pb-3">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Badge variant="secondary">
+                        {isApprover ? tDirect('roleBadgeApprover') : tDirect('roleBadgeSigner')}
+                      </Badge>
+                      {item.roleLabel ? (
+                        <span className="text-xs font-medium text-muted-foreground">{item.roleLabel}</span>
+                      ) : null}
+                      <Badge variant="outline">{tSign('pagesCount', { count: String(item.pageCount) })}</Badge>
+                      {item.requireEmailOtp ? <Badge variant="outline">{t('otpRequiredBadge')}</Badge> : null}
+                      {item.hasCountersigner ? <Badge variant="secondary">{t('countersignBadge')}</Badge> : null}
+                    </div>
+                    <CardTitle className="text-base leading-snug">{item.title}</CardTitle>
+                    {item.description ? <CardDescription>{item.description}</CardDescription> : null}
+                  </CardHeader>
+                  <CardContent className="pt-0">
+                    <Button
+                      type="button"
+                      className={cn('min-h-11 w-full sm:w-auto', ctaBrand.className)}
+                      style={ctaBrand.style}
+                      {...(ctaBrand['data-sign-branded-cta'] ? { 'data-sign-branded-cta': ctaBrand['data-sign-branded-cta'] } : {})}
+                      onClick={() => onSelectTemplate(item.templateId)}
+                      data-testid={`sign-public-hub-open-${item.templateId}`}
+                    >
+                      {isApprover ? t('openFormApprover') : t('openFormSigner')}
+                    </Button>
+                  </CardContent>
+                </Card>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+
+      <div
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        className="sr-only"
+        data-testid="sign-public-hub-search-live-region"
+      >
+        {announcement}
+      </div>
     </div>
   );
 }
@@ -459,6 +633,7 @@ export function SignPublicHubPage({ orgSlug: propOrgSlug }: { orgSlug?: string |
             branding={hub.branding}
             items={hub.items}
             onSelectTemplate={handleSelectTemplate}
+            resetKey={orgSlug}
           />
         ) : (
           <div className="space-y-4">

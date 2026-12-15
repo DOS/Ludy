@@ -65,6 +65,7 @@ const BOARD_GROUP_BY_OPTIONS: readonly ProjectGroupBy[] = [
 ];
 
 const TIMELINE_DISPLAY_PROPERTIES: readonly ProjectDisplayProperty[] = ['assignee'];
+const CALENDAR_DISPLAY_PROPERTIES: readonly ProjectDisplayProperty[] = ['id', 'priority', 'assignee', 'milestone'];
 
 export interface ProjectDisplaySortOption {
   value: string;
@@ -74,7 +75,7 @@ export interface ProjectDisplaySortOption {
 export interface ProjectDisplayPopoverProps {
   prefs: ProjectDisplayPrefs;
   actions: ProjectDisplayPrefsActions;
-  view?: 'board' | 'list' | 'table' | 'timeline' | undefined;
+  view?: 'board' | 'list' | 'table' | 'calendar' | 'timeline' | undefined;
   sortValue?: string | undefined;
   sortOptions?: readonly ProjectDisplaySortOption[] | undefined;
   onSortChange?: ((value: string) => void) | undefined;
@@ -100,6 +101,11 @@ function isDisplayCustomized({
     const timelineCancelledCustomized = Boolean(onIncludeCancelledChange && includeCancelled);
     return !prefs.properties.assignee || timelineCancelledCustomized;
   }
+  if (view === 'calendar') {
+    const calendarPropsCustomized = CALENDAR_DISPLAY_PROPERTIES.some((prop) => !prefs.properties[prop]);
+    const calendarCancelledCustomized = Boolean(onIncludeCancelledChange && includeCancelled);
+    return !prefs.showCompleted || calendarPropsCustomized || calendarCancelledCustomized;
+  }
   return (
     hasNonDefaultDisplayPrefs(prefs) ||
     Boolean(onSortChange && sortValue) ||
@@ -120,7 +126,9 @@ export function ProjectDisplayPanel({
 }: Omit<ProjectDisplayPopoverProps, 'defaultOpen' | 'open' | 'onOpenChange'> & { headingAsPopoverTitle?: boolean | undefined }) {
   const t = useTranslations('projects');
   const isTimelineView = view === 'timeline';
+  const isCalendarView = view === 'calendar';
   const isBoardView = view === 'board';
+  const showGroupingControls = !isTimelineView && !isCalendarView;
   const showSwimlanes = view === undefined || view === 'board';
   const groupOptions = isBoardView ? BOARD_GROUP_BY_OPTIONS : PROJECT_GROUP_BY_VALUES;
   const effectiveGroupValue: ProjectGroupBy =
@@ -130,7 +138,11 @@ export function ProjectDisplayPanel({
   );
   const effectiveSwimlaneValue: ProjectSwimlaneBy =
     prefs.swimlaneBy !== 'none' && prefs.swimlaneBy === effectiveGroupValue ? 'none' : prefs.swimlaneBy;
-  const visibleProperties = isTimelineView ? TIMELINE_DISPLAY_PROPERTIES : PROJECT_DISPLAY_PROPERTIES;
+  const visibleProperties = isTimelineView
+    ? TIMELINE_DISPLAY_PROPERTIES
+    : isCalendarView
+      ? CALENDAR_DISPLAY_PROPERTIES
+      : PROJECT_DISPLAY_PROPERTIES;
   const customized = isDisplayCustomized({
     prefs,
     view,
@@ -143,6 +155,14 @@ export function ProjectDisplayPanel({
   const handleReset = () => {
     if (isTimelineView) {
       if (!prefs.properties.assignee) actions.toggleProperty('assignee');
+      if (onIncludeCancelledChange && includeCancelled) onIncludeCancelledChange(false);
+      return;
+    }
+    if (isCalendarView) {
+      if (!prefs.showCompleted) actions.setShowCompleted(true);
+      for (const prop of CALENDAR_DISPLAY_PROPERTIES) {
+        if (!prefs.properties[prop]) actions.toggleProperty(prop);
+      }
       if (onIncludeCancelledChange && includeCancelled) onIncludeCancelledChange(false);
       return;
     }
@@ -172,7 +192,7 @@ export function ProjectDisplayPanel({
         </Button>
       </div>
 
-      {!isTimelineView && (
+      {showGroupingControls && (
         <div className="mt-3 space-y-2.5 border-b border-border pb-3">
           <div className="flex items-center justify-between gap-2">
             <Label htmlFor="display-group-by-select" className="shrink-0 text-xs text-muted-foreground">
@@ -242,7 +262,7 @@ export function ProjectDisplayPanel({
 
       {(!isTimelineView || onIncludeCancelledChange) && (
         <div className="mt-3 space-y-1 border-b border-border pb-3">
-          {!isTimelineView && (
+          {showGroupingControls && (
             <>
               <label className="flex min-h-11 cursor-pointer items-center justify-between gap-3 rounded-md px-1 text-xs text-foreground hover:bg-muted/50 md:min-h-8">
                 <span>{t('display.showEmptyCols')}</span>
@@ -260,15 +280,17 @@ export function ProjectDisplayPanel({
                   onCheckedChange={(checked) => actions.setShowSubIssues(checked)}
                 />
               </label>
-              <label className="flex min-h-11 cursor-pointer items-center justify-between gap-3 rounded-md px-1 text-xs text-foreground hover:bg-muted/50 md:min-h-8">
-                <span>{t('display.showCompleted')}</span>
-                <Switch
-                  data-testid="display-toggle-completed"
-                  checked={prefs.showCompleted}
-                  onCheckedChange={(checked) => actions.setShowCompleted(checked)}
-                />
-              </label>
             </>
+          )}
+          {!isTimelineView && (
+            <label className="flex min-h-11 cursor-pointer items-center justify-between gap-3 rounded-md px-1 text-xs text-foreground hover:bg-muted/50 md:min-h-8">
+              <span>{t('display.showCompleted')}</span>
+              <Switch
+                data-testid="display-toggle-completed"
+                checked={prefs.showCompleted}
+                onCheckedChange={(checked) => actions.setShowCompleted(checked)}
+              />
+            </label>
           )}
           {onIncludeCancelledChange && (
             <label className="flex min-h-11 cursor-pointer items-center justify-between gap-3 rounded-md px-1 text-xs text-foreground hover:bg-muted/50 md:min-h-8">

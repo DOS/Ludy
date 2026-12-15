@@ -1976,7 +1976,12 @@
         "preheader",
         "replyTo",
         "subject",
-        "topicId"
+        "topicId",
+        "utmCampaign",
+        "utmContent",
+        "utmEnabled",
+        "utmMedium",
+        "utmSource"
       ],
       "required": [
         "blocks",
@@ -1984,7 +1989,7 @@
         "subject",
         "topicId"
       ],
-      "inputSchemaSha256": "6df4cb0558e49a0c83904bf4ff4c1c234a13464b8dc97768afed176ade653d72",
+      "inputSchemaSha256": "c0e77bc38dca8c0cc1fbf53ddf0780b96b7cb7393b1d953859336588d7f7524a",
       "outputSchemaSha256": "484f18ab0ef3ac867c6b6560b438b73dfdef0920a0f5d14ff6d4b2ab4b22650b"
     },
     {

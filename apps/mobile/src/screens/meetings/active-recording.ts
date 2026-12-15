@@ -3,7 +3,12 @@
 
 import type { RecordedMeetingAudio } from '../../platform/audio-recorder.ts';
 import type { MeetingVisibility } from './model.ts';
-import type { LiveConsentMethod, MeetingConsentPolicy, MeetingLanguage } from './recording-model.ts';
+import type {
+  LiveConsentMethod,
+  MeetingConsentPolicy,
+  MeetingLanguage,
+  PendingRecordingNote,
+} from './recording-model.ts';
 
 export interface ActiveRecordingSessionMeta {
   serverUrl: string;
@@ -15,11 +20,15 @@ export interface ActiveRecordingSessionMeta {
   visibility: MeetingVisibility;
   consentMethod: LiveConsentMethod;
   consentPolicy: MeetingConsentPolicy;
+  projectId?: string | null;
+  partyId?: string | null;
+  pendingNotes?: PendingRecordingNote[];
 }
 
 export interface ActiveRecordingStore {
   get(): ActiveRecordingSessionMeta | null;
   set(meta: ActiveRecordingSessionMeta): void;
+  update(updater: (current: ActiveRecordingSessionMeta) => ActiveRecordingSessionMeta): void;
   clear(): void;
   matchesScope(params: { serverUrl: string; orgSlug: string; userId: string | null }): boolean;
   subscribe(listener: () => void): () => void;
@@ -39,6 +48,11 @@ export function createActiveRecordingStore(): ActiveRecordingStore {
     },
     set(meta) {
       current = meta;
+      emit();
+    },
+    update(updater) {
+      if (!current) return;
+      current = updater(current);
       emit();
     },
     clear() {

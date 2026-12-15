@@ -51,10 +51,16 @@ function stats() {
   const roster = readFileSync(join(ROOT, 'apps/web/src/content/roster.ts'), 'utf8');
   // A coworker is on the roster with a scope only when it has shipped work (DESIGN.md 6.2).
   const coworkers = [...roster.matchAll(/^\s{2}(gm|finance|sales|marketing|system):\s*\{[^}]*?name:\s*'([^']+)'[\s\S]*?(?=^\s{2}(?:gm|finance|sales|marketing|system):|^\};)/gm)].filter((m) => /scope:/.test(m[0])).map((m) => m[2]);
-  const mcpTools = (readFileSync(join(ROOT, 'apps/kernel/src/mcp-endpoint.ts'), 'utf8').match(/name: 'ludy_[a-z_]+'/g) ?? []).length;
+  const mcpCatalog = JSON.parse(readFileSync(join(ROOT, 'apps/kernel/test/fixtures/mcp-tool-catalog.json'), 'utf8'));
+  const mcpAll = new Map();
+  for (const list of Object.values(mcpCatalog)) {
+    for (const tool of list) mcpAll.set(tool.name, tool);
+  }
+  const mcpTools = mcpAll.size;
+  const mcpReadTools = [...mcpAll.values()].filter((tool) => tool.annotations?.readOnlyHint).length;
   const languages = readdirSync(join(ROOT, 'apps/app/src/i18n/messages')).filter((f) => /^[a-z]{2}\.ts$/.test(f)).length;
   const tsLines = Number(execFileSync('sh', ['-c', "git ls-files '*.ts' '*.tsx' | xargs cat | wc -l"], { cwd: ROOT, encoding: 'utf8' }).trim());
-  return { modules, commands, queries, migrations, adrs, invariantSuites, testCases, coworkers, mcpTools, languages, tsLines };
+  return { modules, commands, queries, migrations, adrs, invariantSuites, testCases, coworkers, mcpTools, mcpReadTools, languages, tsLines };
 }
 
 const fmt = (n) => n.toLocaleString('en-US');
@@ -126,7 +132,7 @@ function hero(t) {
   const cardW = 252;
   const y2 = 218;
   const xs = [28, 28 + cardW + 24, 28 + (cardW + 24) * 2];
-  return svg(W, H, 'Your Ludy team', 'You approve. Vy coordinates. Ly reads invoices, Dy handles customers and sales, Uy drafts posts. The AI proposes, you decide.', [
+  return svg(W, H, 'Your Ludy team', 'You approve. Vy coordinates across every app. Ly handles finance and HR, Dy handles CRM and sales, Uy handles marketing. The AI proposes, you decide.', [
     text(W / 2, 38, 'Your team: you decide, the AI coworkers do the work', { size: 20, weight: 700, fill: t.fg, anchor: 'middle' }),
     // owner and Vy
     box(W / 2 - 372, 62, 292, 74, { fill: t.surface, stroke: t.lineStrong }),
@@ -139,9 +145,9 @@ function hero(t) {
     line(`M${W / 2 + 205} 170V196H${xs[1] + cardW / 2}V${y2}`, t.lineStrong, { sw: 1.5 }),
     line(`M${W / 2 + 205} 196H${xs[0] + cardW / 2}V${y2}`, t.lineStrong, { sw: 1.5 }),
     line(`M${W / 2 + 205} 196H${xs[2] + cardW / 2}V${y2}`, t.lineStrong, { sw: 1.5 }),
-    node(xs[0], y2, cardW, 146, 'Ly', 'Accounting (AI)', ['Reads invoices, drafts the', 'journal entry for you'], 'L', { chipText: 'checked by rules, then you' }),
-    node(xs[1], y2, cardW, 146, 'Dy', 'Sales and customers (AI)', ['The Inbox, your customers', 'and your sales'], 'D', { chipText: 'drafts, you send' }),
-    node(xs[2], y2, cardW, 146, 'Uy', 'Marketing (AI)', ['Drafts and schedules', 'your posts'], 'U', { chipText: 'you publish' }),
+    node(xs[0], y2, cardW, 146, 'Ly', 'Finance & HR (AI)', ['Reads invoices, drafts entries', 'and reviews payroll'], 'L', { chipText: 'checked by rules, then you' }),
+    node(xs[1], y2, cardW, 146, 'Dy', 'CRM & sales (AI)', ['Unified inbox, customer', 'profiles and deals'], 'D', { chipText: 'drafts, you send' }),
+    node(xs[2], y2, cardW, 146, 'Uy', 'Marketing (AI)', ['Social posts, ad drafts', 'and email campaigns'], 'U', { chipText: 'you publish' }),
   ].join('\n'), t);
 }
 
@@ -188,7 +194,7 @@ function numbers(t, s) {
     [String(s.adrs), 'design decisions', 'each one written down'],
     [String(s.languages), 'app languages', 'Vietnamese and English'],
     [String(s.coworkers.length), 'AI coworkers', s.coworkers.join(', ')],
-    [String(s.mcpTools), 'read-only MCP tools', 'for Claude and ChatGPT'],
+    [String(s.mcpTools), 'MCP tools', `${s.mcpReadTools} read, ${s.mcpTools - s.mcpReadTools} scoped`],
     [`${round(s.tsLines, 10000) / 1000}k+`, 'lines of TypeScript', 'tests included'],
   ];
   const tw = (W - 56 - 4 * 14) / 5;
@@ -208,34 +214,34 @@ function numbers(t, s) {
 
 // 4. The feature grid, with small line icons drawn here (24 by 24, stroke only).
 const ICONS = {
-  inbox: 'M3 13l3-8h12l3 8v6H3zM3 13h5l1 3h6l1-3h5',
-  ledger: 'M5 4h14v16H5zM9 8h6M9 12h6M9 16h3',
-  chart: 'M4 20V10M10 20V4M16 20v-8M22 20H2',
-  calendar: 'M4 6h16v14H4zM4 10h16M8 3v4M16 3v4',
-  mic: 'M12 3a3 3 0 0 1 3 3v5a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3zM6 11a6 6 0 0 0 12 0M12 17v4',
-  chat: 'M4 5h16v11H9l-5 4z',
   note: 'M6 3h9l4 4v14H6zM14 3v5h5M9 13h7M9 17h5',
+  ledger: 'M5 4h14v16H5zM9 8h6M9 12h6M9 16h3',
+  chat: 'M4 5h16v11H9l-5 4z',
+  megaphone: 'M3 11v2a1 1 0 0 0 1 1h2l4 4v-4h1l7 3V7l-7 3H4a1 1 0 0 0-1 1z',
+  users: 'M9 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM3 19a6 6 0 0 1 12 0M16 7a2.5 2.5 0 0 1 0 5M18 19a5 5 0 0 0-3-4.6',
+  pen: 'M16 3l5 5-11 11H5v-5zM13 6l5 5',
+  spark: 'M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5L18 18M18 6l-2.5 2.5M8.5 15.5L6 18',
+  plug: 'M9 3v5M15 3v5M6 8h12v4a6 6 0 0 1-12 0zM12 18v3',
   shield: 'M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z',
   server: 'M4 4h16v6H4zM4 14h16v6H4zM8 7h.01M8 17h.01',
-  spark: 'M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5L18 18M18 6l-2.5 2.5M8.5 15.5L6 18',
 };
 function features(t) {
   const W = 880;
   const H = 376;
   const cards = [
-    ['inbox', 'AI Inbox', 'The AI proposes. You approve, edit or reject.'],
-    ['ledger', 'Accounting (TT133)', 'Entries that always balance, and period locks.'],
-    ['chart', 'Tax and reports', 'VAT return working, B01 and B02, Excel.'],
-    ['chat', 'Engage', 'Customers, sales and social posts in one place.'],
-    ['calendar', 'Bookings', 'Booking pages, event types, working hours.'],
-    ['mic', 'Meetings', 'Record meetings. AI notes and summaries are optional.'],
-    ['note', 'Notes and to-dos', 'Personal notes and lists, with notifications.'],
-    ['spark', 'Vy and the team', 'AI coworkers that propose; a person decides.'],
-    ['shield', 'Private by design', 'Row-level isolation and an audit log.'],
-    ['server', 'Yours to run', 'Open source (AGPL). One command to start, no cloud account.'],
+    ['note', 'Teamwork', 'Projects, tasks, notes and AI meeting minutes.'],
+    ['ledger', 'Finance', 'TT133 books, e-invoices, bank matching and tax.'],
+    ['chat', 'CRM', 'Unified inbox, contacts, deals, quotes, bookings.'],
+    ['megaphone', 'Marketing', 'Social posts, ad spend and email campaigns.'],
+    ['users', 'HR & Payroll', 'Employees, contracts, leave and payroll runs.'],
+    ['pen', 'eSign', 'Sign PDF/.docx via link or QR, verify offline.'],
+    ['spark', 'AI Coworkers', 'Vy, Ly, Dy and Uy propose; you decide.'],
+    ['plug', 'MCP Ready', 'Connect Claude and ChatGPT with scoped OAuth.'],
+    ['shield', 'Private by design', 'Row-level tenancy and tamper-evident audit.'],
+    ['server', 'Yours to run', 'AGPL-3.0 open source. One docker compose up.'],
   ];
   const cw = (W - 56 - 4 * 14) / 5;
-  const parts = [text(W / 2, 38, 'Everything a small business does every month', { size: 20, weight: 700, fill: t.fg, anchor: 'middle' })];
+  const parts = [text(W / 2, 38, 'Seven integrated apps on one open-source kernel', { size: 20, weight: 700, fill: t.fg, anchor: 'middle' })];
   const wrap = (s, n) => {
     const out = [];
     let cur = '';
@@ -254,7 +260,7 @@ function features(t) {
     parts.push(text(x + 14, y + 72, title, { size: 13.5, weight: 700, fill: t.fg }));
     wrap(desc, 21).forEach((l, k) => parts.push(text(x + 14, y + 90 + k * 15, l, { size: 11.5, fill: t.muted })));
   });
-  return svg(W, H, 'What Ludy does', 'AI Inbox, accounting, tax reports, Engage, bookings, meetings, notes, AI coworkers, private by design, yours to run.', parts.join('\n'), t);
+  return svg(W, H, 'The 7-app Ludy suite', 'Teamwork, Finance, CRM, Marketing, HR and Payroll, eSign, AI Coworkers, MCP Ready, private by design, yours to run.', parts.join('\n'), t);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------------
