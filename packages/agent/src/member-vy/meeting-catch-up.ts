@@ -15,7 +15,7 @@ import {
 } from '../injection-guards.ts';
 import { privateText, revealPrivateText } from '../private-text.ts';
 import { foldTitleText } from './meeting-chapters.ts';
-import { claimsGrounded, hasShownContact } from './meeting-grounding.ts';
+import { claimsGrounded, hasShownContact, linesHeldByJoin, repeatsContactDigits } from './meeting-grounding.ts';
 import { numbersIn } from './meeting-summary.ts';
 import { datesOrWeekdaysDiffer } from '../meeting-translation-dates.ts';
 import { negationFlippedAgainst } from '../translation-negation.ts';
@@ -214,6 +214,8 @@ export function checkCatchUp(
     if (
       hasShownContact(text, citedText) ||
       hasShownContact(normText, citedText) ||
+      // A piece of a phone number the cited text writes (#9150): the number may not be split over lines.
+      repeatsContactDigits(text, citedText) ||
       hasAutonomousActionDirective(text) ||
       hasAutonomousActionDirective(normText) ||
       hasPromptMarkupLeak(text) ||
@@ -238,7 +240,10 @@ export function checkCatchUp(
     kept.push({ text, cite: resolvedCite });
   }
 
-  return { lines: kept, dropped };
+  // Each line passed alone: a number or an address the model split over two or three of them is judged joined (#9150).
+  const heldByJoin = linesHeldByJoin(kept.map((line) => line.text), (text) => hasShownContact(text) || hasShownContact(toAsciiDigitsAndMinus(text)));
+  const lines = kept.filter((_, index) => heldByJoin[index] !== true);
+  return { lines, dropped: dropped + (kept.length - lines.length) };
 }
 
 /** Asks the member's Vy to summarize published minutes into at most five cited catch-up lines. */
