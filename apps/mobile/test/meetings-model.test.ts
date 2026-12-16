@@ -17,6 +17,7 @@ import {
   canDismissOpenAction,
   canManageMeetingMinutesLinks,
   canRunTranscriptSearch,
+  createMeetingSearchDebouncer,
   foldSearchWord,
   formatActionItemDue,
   formatMeetingDuration,
@@ -706,7 +707,7 @@ describe('Slice 3e transcript search, segment jump, and shareable minutes link h
       text: `Nội dung đoạn ${index + 1}`,
       stage: 'published',
       corrected: false,
-      source: 'vy',
+      source: 'ludy',
     };
   }
 
@@ -754,6 +755,36 @@ describe('Slice 3e transcript search, segment jump, and shareable minutes link h
     const normalizedEmoji = normalizeMeetingSearchQuery(overMaxWithEmoji);
     expect(normalizedEmoji.length).toBe(MEETING_SEARCH_MAX - 1);
     expect(normalizedEmoji).not.toMatch(/[\uD800-\uDFFF]/);
+
+    // Debouncer preserves full 200 chars (unlike 100-char contact search), cancels superseded timers, and supports flush().
+    let nextTimerId = 0;
+    const timers = new Map<number, () => void>();
+    const cleared: number[] = [];
+    const debouncer = createMeetingSearchDebouncer(300, {
+      setTimeout: (fn) => {
+        nextTimerId += 1;
+        timers.set(nextTimerId, fn);
+        return nextTimerId as unknown as ReturnType<typeof setTimeout>;
+      },
+      clearTimeout: (id) => {
+        const key = id as unknown as number;
+        cleared.push(key);
+        timers.delete(key);
+      },
+    });
+    const fired: string[] = [];
+    const long200 = 'x'.repeat(200);
+    debouncer.schedule('abc', (q) => fired.push(q));
+    expect(debouncer.pending()).toBe(true);
+    debouncer.schedule(`  ${long200}ignored  `, (q) => fired.push(q));
+    expect(cleared).toEqual([1]);
+    debouncer.flush();
+    expect(debouncer.pending()).toBe(false);
+    expect(fired).toEqual([long200]);
+    debouncer.schedule('cancel me', (q) => fired.push(q));
+    debouncer.cancel();
+    expect(debouncer.pending()).toBe(false);
+    expect(fired).toEqual([long200]);
 
     const hit1 = makeSearchHit({ segmentId: SEG_1 });
     const hit2 = makeSearchHit({ segmentId: SEG_2, meetingId: MEETING_2 });
@@ -923,12 +954,16 @@ describe('Slice 3e transcript search, segment jump, and shareable minutes link h
 
     expect(listSource).toContain('searchMeetingTranscripts');
     expect(listSource).toContain('isSameTenantEpoch');
-    expect(listSource).toContain('searchRequestSeqRef');
+    expect(listSource).toContain('createMeetingSearchDebouncer');
+    expect(listSource).toContain('allPages');
+    expect(listSource).toContain('.slice(0, -1)');
+    expect(listSource).toContain('onSubmitEditing');
     expect(listSource).toContain('initialSegmentId={selectedSegmentId}');
 
     expect(detailSource).toContain('initialSegmentId');
     expect(detailSource).toContain('loadMeetingTranscript');
     expect(detailSource).toContain('resolveFocusedSegmentId');
+    expect(detailSource).toContain('accessible={isFocused}');
     expect(detailSource).toContain('scrollTo(');
     expect(detailSource).toContain('MinutesLinkCard');
     expect(detailSource).toContain('Share.share');

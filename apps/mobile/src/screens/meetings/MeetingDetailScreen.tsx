@@ -272,7 +272,8 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   const transcriptCardYRef = useRef<number | null>(null);
   const segmentListYRef = useRef<number | null>(null);
   const focusedSegmentYRef = useRef<number | null>(null);
-  const scrolledJumpKeyRef = useRef<string | null>(null);
+  const lastScrolledYRef = useRef<number | null>(null);
+  const userScrolledRef = useRef(false);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -287,7 +288,8 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     transcriptCardYRef.current = null;
     segmentListYRef.current = null;
     focusedSegmentYRef.current = null;
-    scrolledJumpKeyRef.current = null;
+    lastScrolledYRef.current = null;
+    userScrolledRef.current = false;
     setCachedDetail(null);
     setCacheLoaded(false);
     setAcceptingItemId(null);
@@ -518,31 +520,31 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
 
   useEffect(() => {
     focusedSegmentYRef.current = null;
-    scrolledJumpKeyRef.current = null;
+    lastScrolledYRef.current = null;
+    userScrolledRef.current = false;
     setExtraBefore(0);
     setExtraAfter(0);
     setJumpToken((n) => n + 1);
   }, [targetSegmentId, meetingId]);
 
   const liveData = detailQuery.data ?? null;
-  const errorReason = detailQuery.isError ? (detailQuery.error.reason ?? null) : null;
-  const isModuleDisabled = errorReason === 'module-disabled';
-  const isNotFound = errorReason === 'not-found';
-  const isAuthError = errorReason === 'auth';
-  const isOffline = isReadOnly || errorReason === 'offline';
+  const detailErrorReason = detailQuery.isError ? (detailQuery.error.reason ?? null) : null;
+  const detailModuleDisabled = detailErrorReason === 'module-disabled';
+  const detailNotFound = detailErrorReason === 'not-found';
+  const detailAuthError = detailErrorReason === 'auth';
+  const detailOffline = isReadOnly || detailErrorReason === 'offline';
 
-  const meeting: MeetingDetail | MeetingListItem | null = isAuthError
+  const cachedOrInitialMeeting: MeetingDetail | MeetingListItem | null = detailAuthError
     ? null
     : (liveData?.meeting ?? cachedDetail?.meeting ?? initialMeeting ?? null);
   const results: MeetingResults | null = liveData ? liveData.results : (cachedDetail?.results ?? null);
   const resultsRestricted = liveData?.resultsRestricted ?? false;
   const chartPositions = liveData?.chartPositions ?? [];
-  const effectiveReadOnly = isReadOnly || isOffline;
 
   const isRecorder =
-    (meeting && 'isRecorder' in meeting ? meeting.isRecorder : undefined) ??
+    (cachedOrInitialMeeting && 'isRecorder' in cachedOrInitialMeeting ? cachedOrInitialMeeting.isRecorder : undefined) ??
     results?.isRecorder ??
-    Boolean(userId && meeting?.recorderUserId === userId);
+    Boolean(userId && cachedOrInitialMeeting?.recorderUserId === userId);
   const hasPublishedMinutes = Boolean(results?.published);
 
   const transcriptQueryKey = useMemo(
@@ -553,9 +555,9 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     !isReadOnly &&
     cacheLoaded &&
     role !== 'viewer' &&
-    !isModuleDisabled &&
-    !isNotFound &&
-    !isAuthError &&
+    !detailModuleDisabled &&
+    !detailNotFound &&
+    !detailAuthError &&
     Boolean(liveData?.meeting.hasTranscript || initialMeeting?.hasTranscript || targetSegmentId);
 
   // `meetings.transcript.get` is an audited read; keep staleTime long and refetchOnWindowFocus disabled.
@@ -566,7 +568,6 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     queryKey: transcriptQueryKey,
     queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
-      const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
       const outcome = await loadMeetingTranscript(
         {
           client,
@@ -591,10 +592,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
 
       if (!outcome.ok) {
         if (outcome.reason === 'auth' || outcome.reason === 'module-disabled') {
-          void meetingsCache.clearScope({ serverUrl, orgSlug, userId });
-          if (mountedRef.current && scopeRef.current === activeScope) {
-            setCachedDetail(null);
-          }
+          handleScopeRevokedFromChild();
         }
         throw Object.assign(new Error(outcome.reason), {
           reason: outcome.reason,
@@ -612,6 +610,14 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
 
   const transcript = transcriptQuery.data ?? null;
   const transcriptErrorReason = transcriptQuery.isError ? (transcriptQuery.error.reason ?? null) : null;
+  const isModuleDisabled = detailModuleDisabled || transcriptErrorReason === 'module-disabled';
+  const isNotFound = detailNotFound || transcriptErrorReason === 'not-found';
+  const isAuthError = detailAuthError || transcriptErrorReason === 'auth';
+  const isOffline = detailOffline || transcriptErrorReason === 'offline';
+  const errorReason = detailErrorReason ?? transcriptErrorReason;
+  const meeting: MeetingDetail | MeetingListItem | null = isAuthError ? null : cachedOrInitialMeeting;
+  const effectiveReadOnly = isReadOnly || isOffline;
+
   const transcriptSegments = useMemo(() => transcript?.segments ?? [], [transcript]);
   const resolvedFocusedSegmentId = useMemo(
     () => resolveFocusedSegmentId(transcriptSegments, targetSegmentId),
@@ -629,15 +635,16 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   );
 
   function maybeScrollToFocusedSegment() {
-    if (!resolvedFocusedSegmentId) return;
+    if (!resolvedFocusedSegmentId || userScrolledRef.current) return;
     const cardY = transcriptCardYRef.current;
     const listY = segmentListYRef.current;
     const segY = focusedSegmentYRef.current;
     if (cardY === null || listY === null || segY === null) return;
-    const jumpKey = `${meetingId}:${resolvedFocusedSegmentId}:${jumpToken}`;
-    if (scrolledJumpKeyRef.current === jumpKey) return;
-    scrolledJumpKeyRef.current = jumpKey;
     const targetY = Math.max(0, cardY + listY + segY - 24);
+    if (lastScrolledYRef.current !== null && Math.abs(targetY - lastScrolledYRef.current) <= 8) {
+      return;
+    }
+    lastScrolledYRef.current = targetY;
     scrollViewRef.current?.scrollTo({ y: targetY, animated: true });
   }
 
@@ -648,7 +655,8 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
 
   function handleJumpToFocusedSegment() {
     if (!resolvedFocusedSegmentId) return;
-    scrolledJumpKeyRef.current = null;
+    userScrolledRef.current = false;
+    lastScrolledYRef.current = null;
     setJumpToken((n) => n + 1);
   }
 
@@ -835,6 +843,9 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       ref={scrollViewRef}
       style={[styles.scrollContainer, { backgroundColor: palette.background }]}
       contentContainerStyle={styles.scrollContent}
+      onScrollBeginDrag={() => {
+        userScrolledRef.current = true;
+      }}
       refreshControl={
         <RefreshControl
           refreshing={
@@ -1223,6 +1234,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                             }
                           : undefined
                       }
+                      accessible={isFocused}
                       accessibilityLabel={
                         isFocused
                           ? `${t('meetings.detail.transcriptMatchBadge')}: ${timeLabel} ${segment.speakerLabel}: ${segment.text}`

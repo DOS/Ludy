@@ -37,7 +37,6 @@ import {
 } from '../../ui/parts.tsx';
 import { styles, usePalette } from '../../ui/theme.ts';
 import { buildWebUrl, formatDateTimeShort, type Locale } from '../approvals/format.ts';
-import { createSearchDebouncer } from '../contacts/model.ts';
 import { fetchDeploymentAiEnabled, isValidUuid, type OrgRole } from '../conversations/model.ts';
 import {
   listMeetings,
@@ -51,10 +50,13 @@ import { MeetingDetailScreen } from './MeetingDetailScreen.tsx';
 import {
   buildMeetingsListWebPath,
   canRunTranscriptSearch,
+  createMeetingSearchDebouncer,
   formatMeetingDateTime,
   formatMeetingDuration,
   formatTranscriptClock,
+  MEETING_SEARCH_DEBOUNCE_MS,
   MEETING_SEARCH_HITS_MAX,
+  MEETING_SEARCH_MAX,
   MEETING_SEARCH_MIN,
   MEETING_SEARCH_PAGE_LIMIT,
   MEETINGS_PAGE_LIMIT,
@@ -143,10 +145,11 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
   const [openActionsTotal, setOpenActionsTotal] = useState<number | null>(null);
 
   const mountedRef = useRef(true);
-  const searchRequestSeqRef = useRef(0);
+  const debouncedQueryRef = useRef('');
+  debouncedQueryRef.current = debouncedQuery;
   const scopeRef = useRef(`${serverUrl}:${orgSlug}:${userId ?? ''}`);
   scopeRef.current = `${serverUrl}:${orgSlug}:${userId ?? ''}`;
-  const debouncerRef = useRef(createSearchDebouncer(300));
+  const debouncerRef = useRef(createMeetingSearchDebouncer(MEETING_SEARCH_DEBOUNCE_MS));
 
   useEffect(() => {
     mountedRef.current = true;
@@ -170,8 +173,8 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
 
   useEffect(() => {
     let cancelled = false;
-    searchRequestSeqRef.current += 1;
     debouncerRef.current.cancel();
+    debouncedQueryRef.current = '';
     setRawQuery('');
     setDebouncedQuery('');
     setSelectedSegmentId(null);
@@ -284,16 +287,13 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
   }
 
   function handleQueryChange(next: string) {
-    searchRequestSeqRef.current += 1;
     setRawQuery(next);
     debouncerRef.current.schedule(next, (normalized) => {
-      searchRequestSeqRef.current += 1;
       setDebouncedQuery(normalizeMeetingSearchQuery(normalized));
     });
   }
 
   function handleClearQuery() {
-    searchRequestSeqRef.current += 1;
     debouncerRef.current.cancel();
     setRawQuery('');
     setDebouncedQuery('');
@@ -466,7 +466,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     queryFn: async ({ pageParam, signal }) => {
       const startEpoch = meetingsCache.epoch();
       const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}`;
-      const requestSeq = ++searchRequestSeqRef.current;
+      const requestedQuery = debouncedQuery;
       const outcome = await searchMeetingTranscripts(
         {
           client,
@@ -474,23 +474,22 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
           onKernelError: (err) => void session.reportKernelError(err),
         },
         {
-          q: debouncedQuery,
+          q: requestedQuery,
           role,
           limit: MEETING_SEARCH_PAGE_LIMIT,
           offset: pageParam,
         },
       );
 
-      if (
-        signal.aborted ||
-        !isSameTenantEpoch(activeScope, startEpoch) ||
-        requestSeq !== searchRequestSeqRef.current
-      ) {
+      if (signal.aborted || !isSameTenantEpoch(activeScope, startEpoch)) {
         throw new Error('stale-session');
       }
 
       if (!outcome.ok) {
-        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+        if (
+          (outcome.reason === 'module-disabled' || outcome.reason === 'auth') &&
+          debouncedQueryRef.current === requestedQuery
+        ) {
           void meetingsCache.clearScope({ serverUrl, orgSlug, userId });
           qc.removeQueries({ queryKey: ['meetings', 'detail', serverUrl, orgSlug] });
           if (mountedRef.current && scopeRef.current === activeScope) {
@@ -506,7 +505,9 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
       return outcome.value;
     },
     getNextPageParam: (lastPage, allPages) => {
-      const currentOffset = allPages.reduce((sum, page) => sum + page.hits.length, 0);
+      const currentOffset = allPages
+        .slice(0, -1)
+        .reduce((sum, page) => sum + page.hits.length, 0);
       return nextTranscriptSearchOffset(currentOffset, lastPage);
     },
     enabled: transcriptSearchEnabled,
@@ -709,6 +710,8 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
                 accessibilityLabel={t('meetings.searchLabel')}
                 value={rawQuery}
                 onChangeText={handleQueryChange}
+                onSubmitEditing={() => debouncerRef.current.flush()}
+                maxLength={MEETING_SEARCH_MAX}
                 placeholder={t('meetings.searchPlaceholder')}
                 placeholderTextColor={palette.muted}
                 autoCorrect={false}

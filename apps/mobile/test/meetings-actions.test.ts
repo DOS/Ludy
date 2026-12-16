@@ -963,7 +963,7 @@ describe('Slice 3e transcript search, transcript read, and minutes-link executor
                 text: 'Xin chào cả nhóm',
                 stage: 'draft' as const,
                 corrected: false,
-                source: 'vy' as const,
+                source: 'ludy' as const,
               },
             ],
           }),

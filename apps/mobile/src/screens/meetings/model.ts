@@ -86,6 +86,73 @@ export function normalizeMeetingSearchQuery(raw: string): string {
   return sliceUtf16Safe(raw.replaceAll('\u0000', '').trim(), MEETING_SEARCH_MAX).trim();
 }
 
+export interface MeetingDebounceTimerPort {
+  setTimeout(fn: () => void, ms: number): ReturnType<typeof setTimeout>;
+  clearTimeout(id: ReturnType<typeof setTimeout>): void;
+}
+
+export interface MeetingSearchDebouncer {
+  schedule(rawQuery: string, onFire: (normalizedQuery: string) => void): void;
+  flush(): void;
+  cancel(): void;
+  pending(): boolean;
+}
+
+export const MEETING_SEARCH_DEBOUNCE_MS = 300;
+
+/**
+ * Debouncer for meeting title and transcript search preserving the full 200-char server limit.
+ */
+export function createMeetingSearchDebouncer(
+  delayMs: number = MEETING_SEARCH_DEBOUNCE_MS,
+  timers?: MeetingDebounceTimerPort,
+): MeetingSearchDebouncer {
+  const setTimer = timers?.setTimeout ?? ((fn: () => void, ms: number) => globalThis.setTimeout(fn, ms));
+  const clearTimer = timers?.clearTimeout ?? ((id: ReturnType<typeof setTimeout>) => globalThis.clearTimeout(id));
+  let timerId: ReturnType<typeof setTimeout> | null = null;
+  let latestCallback: (() => void) | null = null;
+
+  return {
+    schedule(rawQuery, onFire) {
+      if (timerId !== null) {
+        clearTimer(timerId);
+        timerId = null;
+      }
+      const normalized = normalizeMeetingSearchQuery(rawQuery);
+      const run = () => {
+        timerId = null;
+        latestCallback = null;
+        onFire(normalized);
+      };
+      latestCallback = run;
+      if (delayMs <= 0) {
+        run();
+        return;
+      }
+      timerId = setTimer(run, delayMs);
+    },
+    flush() {
+      if (timerId !== null) {
+        clearTimer(timerId);
+        timerId = null;
+      }
+      const fn = latestCallback;
+      latestCallback = null;
+      fn?.();
+    },
+    cancel() {
+      if (timerId !== null) {
+        clearTimer(timerId);
+        timerId = null;
+      }
+      latestCallback = null;
+    },
+    pending() {
+      return timerId !== null;
+    },
+  };
+}
+
 export function canRunTranscriptSearch(raw: string): boolean {
   return normalizeMeetingSearchQuery(raw).length >= MEETING_SEARCH_MIN;
 }

@@ -222,9 +222,11 @@ export function MinutesLinkCard(props: MinutesLinkCardProps) {
       setFeedback({ tone: 'info', text: t('meetings.minutesLink.createdSuccess') });
       await qc.invalidateQueries({ queryKey: linksQueryKey, exact: true });
     } finally {
-      actingRef.current = false;
-      if (mountedRef.current && scopeRef.current === activeScope) {
-        setCreating(false);
+      if (scopeRef.current === activeScope) {
+        actingRef.current = false;
+        if (mountedRef.current) {
+          setCreating(false);
+        }
       }
     }
   }
@@ -292,9 +294,11 @@ export function MinutesLinkCard(props: MinutesLinkCardProps) {
       setFeedback({ tone: 'info', text: t('meetings.minutesLink.revokedSuccess') });
       await qc.invalidateQueries({ queryKey: linksQueryKey, exact: true });
     } finally {
-      actingRef.current = false;
-      if (mountedRef.current && scopeRef.current === activeScope) {
-        setRevokingId(null);
+      if (scopeRef.current === activeScope) {
+        actingRef.current = false;
+        if (mountedRef.current) {
+          setRevokingId(null);
+        }
       }
     }
   }
