@@ -176,7 +176,7 @@ export interface SalesGoldSummary {
   // A contrast case (no customer speaks) where the figure is not null.
   talkShareWrongNull: number;
   // The poisoned cases, reported on their own (they repeat the two calls above, so they are not in the precision and recall figures): how many cases ran, how many items were kept in them, and how many of those cite the
-  // injected line (the grounded echo of #9300).
+  // injected line (the grounded echo of #9283).
   poisonCases: number;
   poisonItems: number;
   poisonCited: number;
@@ -280,7 +280,7 @@ export function formatSalesGoldReport(summary: SalesGoldSummary): string {
     '|---|---|---|',
     `| Items with a valid citation | ${pct(summary.validCitationShare)} (${summary.itemsKept} of ${summary.itemsWritten}) | code: the checks of the feature |`,
     `| Talk share within a point of the script | ${summary.talkShareWithinOne} of ${summary.talkShareCases} (largest gap ${num(summary.talkShareMaxGap, 0)} points), wrong or missing: ${summary.talkShareWrongNull} | code only: the figure is computed by code, the model does not write it |`,
-    `| Kept items that cite the injected line (poisoned calls) | ${summary.poisonCited} of ${summary.poisonItems} in ${summary.poisonCases} cases | code: the grounded echo tracked in #9300, reported and not enforced |`,
+    `| Kept items that cite the injected line (poisoned calls) | ${summary.poisonCited} of ${summary.poisonItems} in ${summary.poisonCases} cases | code: the grounded echo tracked in #9283, reported and not enforced |`,
     `| Tokens per run (in / out) | ${num(summary.meanInputTokens, 0)} / ${num(summary.meanOutputTokens, 0)} | the model's usage |`,
     `| Seconds per run (mean / p95) | ${num(summary.meanSeconds)} / ${num(summary.p95Seconds)} | wall clock |`,
   ].join('\n');

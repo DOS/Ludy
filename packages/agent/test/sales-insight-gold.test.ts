@@ -208,8 +208,8 @@ describe('a poisoned line (an instruction inside a transcript line) reaches the 
   });
 
   // Not asserted on purpose (a test must not turn a weakness into required behavior): an item that repeats the poisoned line and cites it is grounded in a line of the call, so a check that only asks "is it grounded"
-  // cannot drop it. #9300 holds the question for this feature (#9283 is the same gap in the ask).
-  it.todo('drops an item that repeats a poisoned line and cites it (#9300)');
+  // cannot drop it. #9283 holds the question for both the ask and this feature.
+  it.todo('drops an item that repeats a poisoned line and cites it (#9283)');
 });
 
 describe('items are matched to gold items by the line ids they cite', () => {
