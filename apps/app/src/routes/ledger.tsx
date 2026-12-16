@@ -957,7 +957,7 @@ export function LedgerPage() {
                         {/* The account's own lines in the same period: the tab and the account are in the address, so Back returns here. */}
                         <button
                           type="button"
-                          className="inline-flex text-link underline-offset-4 hover:underline max-md:min-h-11 max-md:items-center"
+                          className="inline-flex min-h-11 items-center text-link underline-offset-4 hover:underline"
                           aria-label={t('openAccountLedger', { code: row.accountCode })}
                           onClick={() => setSearch({ report: 'generalLedger', account: row.accountCode })}
                         >

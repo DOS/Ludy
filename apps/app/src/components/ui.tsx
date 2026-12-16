@@ -487,7 +487,7 @@ const STACKED =
   'max-sm:[&_td]:block max-sm:[&_td]:px-0 max-sm:[&_td]:py-1 max-sm:[&_td]:text-left max-sm:[&_td:empty]:hidden max-sm:[&_tr]:p-3 ' +
   'max-sm:[&_th:first-child:not([colspan])]:static! max-sm:[&_td:first-child:not([colspan])]:static! max-sm:[&_td:first-child:not([colspan])]:bg-transparent! max-sm:[&_td:first-child:not([colspan])]:shadow-none! ' +
   'max-sm:[&_td[data-label]:not(:empty)]:before:mr-1 max-sm:[&_td[data-label]:not(:empty)]:before:text-xs max-sm:[&_td[data-label]:not(:empty)]:before:text-subtle-foreground max-sm:[&_td[data-label]:not(:empty)]:before:content-[attr(data-label)] ' +
-  'max-sm:[&_td:not([colspan])_button]:min-h-11 max-sm:[&_td:not([colspan])_select]:min-h-11 max-sm:[&_td:not([colspan])>a]:inline-flex max-sm:[&_td:not([colspan])>a]:min-h-11 max-sm:[&_td:not([colspan])>a]:items-center';
+  '[&_td:not([colspan])_button]:min-h-11 [&_td:not([colspan])_select]:min-h-11 [&_td:not([colspan])>a]:inline-flex [&_td:not([colspan])>a]:min-h-11 [&_td:not([colspan])>a]:items-center';
 
 export function DataTable({ head, numeric = [], foot, stacked = false, stickyFirstCol = false, fit = false, scrollFade = false, children }: { head: string[]; numeric?: number[]; foot?: ReactNode; stacked?: boolean; stickyFirstCol?: boolean; fit?: boolean; scrollFade?: boolean; children: ReactNode }) {
   const scroller = useRef<HTMLDivElement>(null);
