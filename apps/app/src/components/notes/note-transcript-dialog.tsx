@@ -242,7 +242,16 @@ export function NoteTranscriptDialog({
   const titleHintRef = useRef<string | undefined>(undefined);
   const submittingRef = useRef(false);
 
-  const createdNoteRef = useRef<{ noteId: string; revision: number } | null>(null);
+  const createdNoteRef = useRef<{
+    noteId: string;
+    revision: number;
+    tainted: boolean;
+    visibility: NoteVisibility;
+    notebookId: string | null;
+    projectId: string | null;
+    taskTarget: 'todo' | 'project';
+    saveProjectDefault: boolean;
+  } | null>(null);
   const completedActionIdsRef = useRef<Set<string>>(new Set());
   const projectConfirmKeyRef = useRef<TranscriptIdempotencyEntry | null>(null);
   const itemTaskKeysRef = useRef<Map<string, TranscriptIdempotencyEntry>>(new Map());
@@ -364,9 +373,8 @@ export function NoteTranscriptDialog({
       ) {
         return;
       }
-      // Preserve user's existing draft & edits whenever @Vy falls back to deterministic extraction.
+      // Preserve user's existing draft & edits (including AI provenance flag if already @Vy-generated) on fallback.
       if (res.source === 'deterministic') {
-        setSource('deterministic');
         setFallbackReason(res.fallbackReason ?? 'unavailable');
         setRefineError(null);
         return;
@@ -428,16 +436,28 @@ export function NoteTranscriptDialog({
             ? { link: { targetType: 'projects.project', targetId: vars.payloadProjectId } }
             : {}),
         });
-        savedNote = { noteId: written.noteId, revision: written.revision };
+        savedNote = {
+          noteId: written.noteId,
+          revision: written.revision,
+          tainted: vars.payloadTainted,
+          visibility: vars.payloadVisibility,
+          notebookId: vars.payloadNotebookId,
+          projectId: vars.payloadProjectId,
+          taskTarget: vars.payloadTaskTarget,
+          saveProjectDefault: vars.payloadSaveProjectDefault,
+        };
         createdNoteRef.current = savedNote;
       }
 
+      const effectiveTainted = savedNote.tainted;
+      const effectiveSavedProjectId = savedNote.projectId;
+      const effectiveSavedTaskTarget = savedNote.taskTarget;
       const remaining = vars.items.filter((item) => !completedActionIdsRef.current.has(item.localId));
       let newlyCreated = 0;
 
       if (remaining.length > 0) {
-        if (vars.payloadTaskTarget === 'project' && vars.payloadProjectId) {
-          if (vars.payloadTainted) {
+        if (effectiveSavedTaskTarget === 'project' && effectiveSavedProjectId) {
+          if (effectiveTainted) {
             const proposedItems = remaining.map((item) => ({
               title: clipText(item.title, PROJECT_TASK_TITLE_MAX),
               assigneePositionId: null,
@@ -447,14 +467,14 @@ export function NoteTranscriptDialog({
               projectConfirmKeyRef.current,
               JSON.stringify({
                 noteId: savedNote.noteId,
-                projectId: vars.payloadProjectId,
+                projectId: effectiveSavedProjectId,
                 items: proposedItems,
               }),
             );
             projectConfirmKeyRef.current = confirmKeyState;
             const res = await api.projects.confirmTasksFromNote({
               noteId: savedNote.noteId,
-              projectId: vars.payloadProjectId,
+              projectId: effectiveSavedProjectId,
               confirmed: true,
               timeZone: vars.timeZone,
               items: proposedItems,
@@ -474,7 +494,7 @@ export function NoteTranscriptDialog({
                 existingKey,
                 JSON.stringify({
                   noteId: savedNote.noteId,
-                  projectId: vars.payloadProjectId,
+                  projectId: effectiveSavedProjectId,
                   title: cleanTitle,
                   speaker: speakerTrim,
                   dueIso,
@@ -482,7 +502,7 @@ export function NoteTranscriptDialog({
               );
               itemTaskKeysRef.current.set(item.localId, itemKeyState);
               const createdTask = await api.projects.createTask({
-                projectId: vars.payloadProjectId,
+                projectId: effectiveSavedProjectId,
                 title: cleanTitle,
                 ...(speakerTrim ? { description: `${speakerTrim}` } : {}),
                 assigneePositionId: null,
@@ -500,7 +520,7 @@ export function NoteTranscriptDialog({
                 .catch(() => undefined);
             }
           }
-        } else if (vars.payloadTainted) {
+        } else if (effectiveTainted) {
           for (let offset = 0; offset < remaining.length; offset += 10) {
             const chunk = remaining.slice(offset, offset + 10);
             const accepted = await api.notes.todos.acceptSuggestions({
@@ -528,8 +548,8 @@ export function NoteTranscriptDialog({
               dueOn: item.dueOn.trim() || null,
               timeZone: vars.timeZone,
               sourceNoteId: savedNote.noteId,
-              ...(vars.payloadProjectId
-                ? { link: { targetType: 'projects.project', targetId: vars.payloadProjectId } }
+              ...(effectiveSavedProjectId
+                ? { link: { targetType: 'projects.project', targetId: effectiveSavedProjectId } }
                 : {}),
             });
             completedActionIdsRef.current.add(item.localId);
@@ -540,6 +560,11 @@ export function NoteTranscriptDialog({
 
       return {
         ...vars,
+        payloadVisibility: savedNote.visibility,
+        payloadNotebookId: savedNote.notebookId,
+        payloadProjectId: savedNote.projectId,
+        payloadTaskTarget: savedNote.taskTarget,
+        payloadSaveProjectDefault: savedNote.saveProjectDefault,
         noteId: savedNote.noteId,
         createdCount: Math.max(newlyCreated, completedActionIdsRef.current.size),
       };
@@ -587,8 +612,8 @@ export function NoteTranscriptDialog({
         void refreshNotes();
         setPartialSavedNote({
           noteId: createdNoteRef.current.noteId,
-          visibility: vars.payloadVisibility,
-          notebookId: vars.payloadNotebookId,
+          visibility: createdNoteRef.current.visibility,
+          notebookId: createdNoteRef.current.notebookId,
         });
       }
     },
@@ -674,7 +699,7 @@ export function NoteTranscriptDialog({
 
   const fallbackBannerMessage = useMemo(() => {
     if (blockedText !== null) return blockedText;
-    if (source === 'deterministic' && fallbackReason !== null) {
+    if (fallbackReason !== null) {
       const key = normalizeFallbackReasonKey(fallbackReason);
       if (key === 'budget' && resetOnLabel) {
         return t('fallback.budgetDate', { resetOn: resetOnLabel });
@@ -682,7 +707,7 @@ export function NoteTranscriptDialog({
       return t(`fallback.${key}`);
     }
     return null;
-  }, [blockedText, source, fallbackReason, resetOnLabel, t]);
+  }, [blockedText, fallbackReason, resetOnLabel, t]);
 
   const rawByteCount = useMemo(
     () => (open ? measureUtf8Bytes(rawTranscript) : 0),
@@ -695,9 +720,10 @@ export function NoteTranscriptDialog({
   );
   const isRefining = proposeMutation.isPending;
   const isBusy = isRefining || saveMutation.isPending;
+  const noteFieldsLocked = isBusy || partialSavedNote !== null;
 
   const handleVisibilityChange = (nextVis: NoteVisibility) => {
-    if (isBusy) return;
+    if (noteFieldsLocked) return;
     draftVersionRef.current += 1;
     setVisibility(nextVis);
     setValidationError(null);
@@ -711,7 +737,7 @@ export function NoteTranscriptDialog({
   };
 
   const handleProjectChange = (nextProjectId: string) => {
-    if (isBusy) return;
+    if (noteFieldsLocked) return;
     draftVersionRef.current += 1;
     setProjectId(nextProjectId);
     setValidationError(null);
@@ -732,7 +758,7 @@ export function NoteTranscriptDialog({
   };
 
   const handleTranscriptTextChange = (nextRaw: string) => {
-    if (isBusy) return;
+    if (noteFieldsLocked) return;
     draftVersionRef.current += 1;
     resetPersistenceRefs();
     setRawTranscript(nextRaw);
@@ -744,7 +770,7 @@ export function NoteTranscriptDialog({
   };
 
   const handleFormatChange = (nextFormat: NoteTranscriptSourceFormat) => {
-    if (isBusy) return;
+    if (noteFieldsLocked) return;
     draftVersionRef.current += 1;
     resetPersistenceRefs();
     setSourceFormat(nextFormat);
@@ -753,7 +779,7 @@ export function NoteTranscriptDialog({
   };
 
   const loadTranscriptFile = async (file: File) => {
-    if (isBusy) return;
+    if (noteFieldsLocked) return;
     const sessionId = activeSessionRef.current;
     const originSlug = slug;
     const originEpoch = getCacheEpoch(queryClient);
@@ -814,7 +840,7 @@ export function NoteTranscriptDialog({
   };
 
   const handleRefineWithVy = () => {
-    if (isBusy) return;
+    if (noteFieldsLocked) return;
     setRefineError(null);
     setValidationError(null);
     if (rawTranscript.trim().length === 0) {
@@ -959,7 +985,7 @@ export function NoteTranscriptDialog({
             <div
               onDragOver={(e) => {
                 e.preventDefault();
-                if (!isBusy) setIsDragActive(true);
+                if (!noteFieldsLocked) setIsDragActive(true);
               }}
               onDragLeave={() => setIsDragActive(false)}
               onDrop={handleDrop}
@@ -978,7 +1004,7 @@ export function NoteTranscriptDialog({
                   tabIndex={-1}
                   aria-hidden="true"
                   aria-label={t('uploadButton')}
-                  disabled={isBusy}
+                  disabled={noteFieldsLocked}
                   onChange={(e) => {
                     const fSelected = e.target.files?.[0];
                     if (fSelected) void loadTranscriptFile(fSelected);
@@ -992,7 +1018,7 @@ export function NoteTranscriptDialog({
                     type="button"
                     size="sm"
                     variant="outline"
-                    disabled={isBusy}
+                    disabled={noteFieldsLocked}
                     onClick={() => fileInputRef.current?.click()}
                     className="gap-1.5 max-md:min-h-11"
                     data-testid="note-transcript-upload-btn"
@@ -1011,7 +1037,7 @@ export function NoteTranscriptDialog({
                 <NativeSelect
                   id={`${idPrefix}-format`}
                   value={sourceFormat}
-                  disabled={isBusy}
+                  disabled={noteFieldsLocked}
                   onChange={(e) => handleFormatChange(e.target.value as NoteTranscriptSourceFormat)}
                   className="w-full max-md:min-h-11"
                   data-testid="note-transcript-format-select"
@@ -1035,7 +1061,7 @@ export function NoteTranscriptDialog({
                 id={`${idPrefix}-raw`}
                 value={rawTranscript}
                 rows={4}
-                disabled={isBusy}
+                disabled={noteFieldsLocked}
                 placeholder={t('transcriptPlaceholder')}
                 aria-invalid={isTranscriptOverLimit || undefined}
                 onChange={(e) => handleTranscriptTextChange(e.target.value)}
@@ -1051,7 +1077,7 @@ export function NoteTranscriptDialog({
                 loading={isRefining}
                 blockedReason={blockedText}
                 {...(fallbackBannerMessage !== null ? { blockedReasonId: fallbackBannerId } : {})}
-                disabled={saveMutation.isPending}
+                disabled={saveMutation.isPending || partialSavedNote !== null}
                 onClick={handleRefineWithVy}
                 className="gap-1.5 max-md:min-h-11"
                 data-testid="note-transcript-refine-btn"
@@ -1104,7 +1130,7 @@ export function NoteTranscriptDialog({
                   value={title}
                   maxLength={NOTE_TITLE_MAX}
                   required
-                  disabled={isBusy}
+                  disabled={noteFieldsLocked}
                   placeholder={t('titlePlaceholder')}
                   aria-invalid={(submitAttempted && title.trim().length === 0) || undefined}
                   onChange={(e) => {
@@ -1139,7 +1165,7 @@ export function NoteTranscriptDialog({
                   value={summary}
                   maxLength={NOTE_TRANSCRIPT_SUMMARY_CHARS_MAX}
                   rows={2}
-                  disabled={isBusy}
+                  disabled={noteFieldsLocked}
                   placeholder={t('summaryPlaceholder')}
                   onChange={(e) => {
                     draftVersionRef.current += 1;
@@ -1160,7 +1186,7 @@ export function NoteTranscriptDialog({
                     type="button"
                     size="sm"
                     variant="outline"
-                    disabled={isBusy || bullets.length >= NOTE_TRANSCRIPT_BULLETS_MAX}
+                    disabled={noteFieldsLocked || bullets.length >= NOTE_TRANSCRIPT_BULLETS_MAX}
                     onClick={() => {
                       draftVersionRef.current += 1;
                       setBullets((prev) => [...prev, '']);
@@ -1177,7 +1203,7 @@ export function NoteTranscriptDialog({
                     <Input
                       value={b}
                       maxLength={NOTE_TRANSCRIPT_BULLET_CHARS_MAX}
-                      disabled={isBusy}
+                      disabled={noteFieldsLocked}
                       placeholder={t('bulletPlaceholder')}
                       aria-label={t('bulletAria', { n: String(idx + 1) })}
                       onChange={(e) => {
@@ -1191,7 +1217,7 @@ export function NoteTranscriptDialog({
                       type="button"
                       size="icon"
                       variant="ghost"
-                      disabled={isBusy}
+                      disabled={noteFieldsLocked}
                       aria-label={t('removeBulletAria', { n: String(idx + 1) })}
                       onClick={() => {
                         draftVersionRef.current += 1;
@@ -1215,7 +1241,7 @@ export function NoteTranscriptDialog({
                     type="button"
                     size="sm"
                     variant="outline"
-                    disabled={isBusy || decisions.length >= NOTE_TRANSCRIPT_DECISIONS_MAX}
+                    disabled={noteFieldsLocked || decisions.length >= NOTE_TRANSCRIPT_DECISIONS_MAX}
                     onClick={() => {
                       draftVersionRef.current += 1;
                       setDecisions((prev) => [...prev, '']);
@@ -1232,7 +1258,7 @@ export function NoteTranscriptDialog({
                     <Input
                       value={d}
                       maxLength={NOTE_TRANSCRIPT_BULLET_CHARS_MAX}
-                      disabled={isBusy}
+                      disabled={noteFieldsLocked}
                       placeholder={t('decisionPlaceholder')}
                       aria-label={t('decisionAria', { n: String(idx + 1) })}
                       onChange={(e) => {
@@ -1246,7 +1272,7 @@ export function NoteTranscriptDialog({
                       type="button"
                       size="icon"
                       variant="ghost"
-                      disabled={isBusy}
+                      disabled={noteFieldsLocked}
                       aria-label={t('removeDecisionAria', { n: String(idx + 1) })}
                       onClick={() => {
                         draftVersionRef.current += 1;
@@ -1420,7 +1446,7 @@ export function NoteTranscriptDialog({
                 <NativeSelect
                   id={`${idPrefix}-visibility`}
                   value={visibility}
-                  disabled={isBusy}
+                  disabled={noteFieldsLocked}
                   onChange={(e) => handleVisibilityChange(e.target.value === 'org' ? 'org' : 'private')}
                   className="w-full max-md:min-h-11"
                   data-testid="note-transcript-visibility-select"
@@ -1437,7 +1463,7 @@ export function NoteTranscriptDialog({
                 <NativeSelect
                   id={`${idPrefix}-notebook`}
                   value={effectiveNotebookId}
-                  disabled={isBusy}
+                  disabled={noteFieldsLocked}
                   onChange={(e) => {
                     draftVersionRef.current += 1;
                     setNotebookId(e.target.value);
@@ -1471,7 +1497,7 @@ export function NoteTranscriptDialog({
                   <NativeSelect
                     id={`${idPrefix}-project`}
                     value={projectId}
-                    disabled={isBusy}
+                    disabled={noteFieldsLocked}
                     onChange={(e) => handleProjectChange(e.target.value)}
                     className="w-full max-md:min-h-11"
                     data-testid="note-transcript-project-select"
@@ -1493,7 +1519,7 @@ export function NoteTranscriptDialog({
                     <NativeSelect
                       id={`${idPrefix}-task-target`}
                       value={taskTarget}
-                      disabled={isBusy}
+                      disabled={noteFieldsLocked}
                       onChange={(e) => setTaskTarget(e.target.value === 'project' ? 'project' : 'todo')}
                       className="w-full max-md:min-h-11"
                       data-testid="note-transcript-task-target-select"
@@ -1510,7 +1536,7 @@ export function NoteTranscriptDialog({
               <label className="flex min-h-9 cursor-pointer items-center gap-2.5 max-md:min-h-11">
                 <Checkbox
                   checked={saveAsProjectDefault}
-                  disabled={isBusy}
+                  disabled={noteFieldsLocked}
                   onCheckedChange={(checked) => setSaveAsProjectDefault(Boolean(checked))}
                   data-testid="note-transcript-save-project-default-nb"
                 />

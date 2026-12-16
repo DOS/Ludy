@@ -533,6 +533,50 @@ describe('NotesMeetingsHub & NoteTranscriptDialog (#9410)', () => {
     expect(surface.getAttribute('data-source')).toBe('ai');
     expect(titleInput.value).toBe('Họp ra mắt sản phẩm Q4 (@Vy)');
     expect(container.querySelector('[data-testid="proposal-source-tag"]')?.getAttribute('data-source-tag')).toBe('ai');
+
+    // Re-running @Vy when it falls back to deterministic MUST preserve AI edits AND tainted ('ai') provenance!
+    testState.proposeSpy.mockResolvedValueOnce({
+      source: 'deterministic',
+      fallbackReason: 'budget',
+      proposal: {
+        detectedFormat: 'vtt',
+        title: 'Biên bản rơi về mặc định',
+        summary: 'Không được ghi đè đề xuất AI trước đó',
+        bullets: [],
+        decisions: [],
+        speakers: ['Minh', 'Lan'],
+        actionItems: [],
+      },
+    });
+
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="note-transcript-refine-btn"]'));
+      await flushMicrotasks();
+    });
+
+    expect(surface.getAttribute('data-source')).toBe('ai');
+    expect(titleInput.value).toBe('Họp ra mắt sản phẩm Q4 (@Vy)');
+    expect(container.querySelector('[data-testid="note-transcript-fallback-banner"]')?.textContent).toContain(
+      'Ngân sách AI',
+    );
+
+    // Confirming Save still records tainted: true from the @Vy-generated content even after subsequent fallback.
+    testState.noteCreateSpy.mockResolvedValueOnce({ noteId: NOTE_CREATED_ID, revision: 1 });
+    testState.todoAcceptSpy.mockResolvedValueOnce({
+      noteId: NOTE_CREATED_ID,
+      created: 1,
+      todoIds: ['99999999-9999-4999-8999-999999999999'],
+    });
+    await act(async () => {
+      container.querySelector('form')!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+      await flushMicrotasks();
+    });
+    expect(testState.noteCreateSpy).toHaveBeenCalledTimes(1);
+    expect(testState.noteCreateSpy.mock.calls[0]![0]).toMatchObject({
+      tainted: true,
+      title: 'Họp ra mắt sản phẩm Q4 (@Vy)',
+    });
+    expect(testState.todoAcceptSpy).toHaveBeenCalledTimes(1);
   });
 
   it('auto-routes Project Notebook defaults, enforces org-note/private-notebook constraint, and handles partial-error retry cleanly', async () => {
@@ -597,6 +641,19 @@ describe('NotesMeetingsHub & NoteTranscriptDialog (#9410)', () => {
     expect(testState.noteCreateSpy).toHaveBeenCalledTimes(1);
     expect(container.querySelector('[data-testid="note-transcript-partial-alert"]')).not.toBeNull();
     expect(onCreated).not.toHaveBeenCalled();
+
+    // Already-saved Note & destination controls stay locked while action item retry remains available.
+    expect((container.querySelector('[data-testid="note-transcript-title-input"]') as FakeDomNode).disabled).toBe(true);
+    expect((container.querySelector('[data-testid="note-transcript-visibility-select"]') as FakeDomNode).disabled).toBe(
+      true,
+    );
+    expect((container.querySelector('[data-testid="note-transcript-notebook-select"]') as FakeDomNode).disabled).toBe(
+      true,
+    );
+    expect((container.querySelector('[data-testid="note-transcript-project-select"]') as FakeDomNode).disabled).toBe(
+      true,
+    );
+    expect((container.querySelector('[data-testid="note-transcript-textarea"]') as FakeDomNode).disabled).toBe(true);
 
     // Retry submit -> MUST reuse createdNoteRef (notes.create still called only once!) and finish task creation.
     await act(async () => {

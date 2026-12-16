@@ -69,8 +69,13 @@ const HTML_ENTITIES: ReadonlyArray<readonly [string, string]> = [
 
 const DECISION_MARKERS = [
   'quyet dinh',
+  'ket luan',
   'chot:',
   'da chot',
+  'chot phuong an',
+  'chot ke hoach',
+  'chot lich',
+  'chot trien khai',
   'thong nhat',
   'dong y',
   'agreed',
@@ -357,22 +362,53 @@ function stripInlineTagsAndCaptureSpeaker(rawLine: string): {
   };
 }
 
+function rawTimestampPrefixLength(raw: string, requireFullMatch: boolean): number {
+  let i = 0;
+  let digits = 0;
+  while (i < raw.length && isDigit(raw[i]) && digits < 4) {
+    i += 1;
+    digits += 1;
+  }
+  if (digits < 1 || raw[i] !== ':') return 0;
+  i += 1;
+  if (!isDigit(raw[i]) || !isDigit(raw[i + 1])) return 0;
+  i += 2;
+  if (raw[i] === ':') {
+    i += 1;
+    if (!isDigit(raw[i]) || !isDigit(raw[i + 1])) return 0;
+    i += 2;
+  }
+  if (raw[i] === '.' || raw[i] === ',') {
+    i += 1;
+    let frac = 0;
+    while (i < raw.length && isDigit(raw[i]) && frac < 4) {
+      i += 1;
+      frac += 1;
+    }
+    if (frac === 0) return 0;
+  }
+  if (requireFullMatch) {
+    return i === raw.length ? i : 0;
+  }
+  return raw[i] === ' ' || raw[i] === '\t' ? i : 0;
+}
+
 function stripLeadingTimestampPrefix(line: string): string {
   let s = line.trimStart();
   if (s.startsWith('[')) {
     const close = s.indexOf(']');
-    if (close > 1 && close <= 16 && startsWithVttTimestamp(s.slice(1, close).trim())) {
+    if (close > 1 && close <= 16 && rawTimestampPrefixLength(s.slice(1, close).trim(), true) > 0) {
       s = s.slice(close + 1).trimStart();
     }
   } else if (s.startsWith('(')) {
     const close = s.indexOf(')');
-    if (close > 1 && close <= 16 && startsWithVttTimestamp(s.slice(1, close).trim())) {
+    if (close > 1 && close <= 16 && rawTimestampPrefixLength(s.slice(1, close).trim(), true) > 0) {
       s = s.slice(close + 1).trimStart();
     }
-  } else if (startsWithVttTimestamp(s)) {
-    const sp = s.indexOf(' ');
-    if (sp > 0 && sp <= 16) {
-      s = s.slice(sp + 1).trimStart();
+  } else {
+    const tsLen = rawTimestampPrefixLength(s, false);
+    if (tsLen > 0) {
+      s = s.slice(tsLen).trimStart();
     }
   }
   return s;
@@ -706,11 +742,11 @@ export function extractGroundedDueDate(text: string, today: string): string | nu
   if (folded.includes('hom nay') || folded.includes('today')) {
     return isRealCalendarDate(today) ? today : null;
   }
+  if (folded.includes('ngay kia') || folded.includes('day after tomorrow')) {
+    return addLocalDays(today, 2);
+  }
   if (folded.includes('ngay mai') || folded.includes('tomorrow')) {
     return addLocalDays(today, 1);
-  }
-  if (folded.includes('ngay kia')) {
-    return addLocalDays(today, 2);
   }
   if (!isRealCalendarDate(today)) return null;
 
@@ -770,7 +806,8 @@ function isActionableUtterance(text: string): { matched: boolean; strippedTitle:
 }
 
 function isDecisionUtterance(text: string): boolean {
-  const folded = foldAscii(text);
+  const folded = foldAscii(text).trim();
+  if (folded.startsWith('chot ')) return true;
   for (const marker of DECISION_MARKERS) {
     if (folded.includes(marker)) return true;
   }

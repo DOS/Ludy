@@ -85,10 +85,25 @@ describe('note-transcript-import client utilities (#9410)', () => {
     const parsed = parseTranscriptLinearClient(hostile, 'vtt');
     expect(Date.now() - t0).toBeLessThan(150);
     expect(parsed.utterances.length).toBeGreaterThan(0);
+
+    // Raw timestamps without milliseconds strip cleanly without corrupting speaker labels.
+    const rawTsPreview = buildClientTranscriptProposalPreview({
+      transcript: '[00:10] **Tùng**: Cần kiểm tra tồn kho trước ngày kia\n01:25:30 Hà: Đã chốt phương án.',
+      today: '2026-12-15',
+      language: 'vi',
+    });
+    expect(rawTsPreview.detectedFormat).toBe('txt');
+    expect(rawTsPreview.speakers).toEqual(['Tùng', 'Hà']);
+    expect(rawTsPreview.actionItems[0]?.speaker).toBe('Tùng');
+    expect(rawTsPreview.actionItems[0]?.dueOn).toBe('2026-12-17');
   });
 
   it('extracts grounded due dates accurately and builds bounded Markdown without em dashes', () => {
     expect(extractGroundedDueDate('Hoàn thành vào ngày mai', '2026-12-15')).toBe('2026-12-16');
+    expect(extractGroundedDueDate('Hoàn thành vào ngày kia', '2026-12-15')).toBe('2026-12-17');
+    expect(extractGroundedDueDate('I will send the report the day after tomorrow', '2026-12-15')).toBe(
+      '2026-12-17',
+    );
     // Tuesday 2026-12-15 + "next Friday" / "thứ Sáu tuần sau" -> +10 days = 2026-12-25.
     expect(extractGroundedDueDate('Gửi báo giá thứ Sáu tuần sau', '2026-12-15')).toBe('2026-12-25');
     expect(extractGroundedDueDate('Send proposal next Friday', '2026-12-15')).toBe('2026-12-25');

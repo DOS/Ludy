@@ -52,7 +52,7 @@ async function runAxeAudit(page: Page, label: string, includeStructure: boolean)
     problems.push(`${label}: ${v.impact} ${v.id} on ${v.nodes.map((n) => n.target.join(' ')).slice(0, 3).join(', ')}`);
   }
   if (includeStructure) {
-    const structure = await AxeBuilder({ page }).withRules(STRUCTURE_RULES).analyze();
+    const structure = await new AxeBuilder({ page }).withRules(STRUCTURE_RULES).analyze();
     for (const v of structure.violations) {
       problems.push(`${label}: ${v.id} on ${v.nodes.map((n) => n.target.join(' ')).slice(0, 3).join(', ')}`);
     }
@@ -98,13 +98,13 @@ test('Wave 23 Slice 3: instant .vtt transcript drop into Notes, Project Notebook
     await page.getByTestId('notebook-name-input').fill(notebookName);
     await page.getByTestId('notebook-visibility-select').selectOption('org');
     await page.getByTestId('notebook-submit-btn').click();
-    await expect(page.getByText(notebookName)).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByTestId('notebooks-sidebar').getByText(notebookName)).toBeVisible({ timeout: 10_000 });
 
     await page.goto(`/${slug}/projects`);
     await page.waitForLoadState('networkidle');
     await page.getByTestId('new-project-button').click();
     const createDialog = page.getByTestId('create-project-dialog');
-    await expect(createDialog).toBeVisible();
+    await waitOpacitySettled(createDialog);
     await createDialog.getByLabel('Tên dự án', { exact: true }).fill(projectName);
     await createDialog.getByLabel('Tên dự án', { exact: true }).press('Control+Enter');
     await expect(page).toHaveURL(new RegExp(`/${slug}/projects/[0-9a-f-]+$`));
