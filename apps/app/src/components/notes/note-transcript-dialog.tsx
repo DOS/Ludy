@@ -429,6 +429,7 @@ export function NoteTranscriptDialog({
       timeZone: string;
     }) => {
       const api = clientForOrg(vars.originSlug);
+      const wasReused = createdNoteRef.current !== null;
       let savedNote = createdNoteRef.current;
       if (!savedNote) {
         const noteKeyState = resolveTranscriptIdempotencyKey(
@@ -542,6 +543,13 @@ export function NoteTranscriptDialog({
             }
           }
         } else if (effectiveTainted) {
+          if (wasReused) {
+            const latestNote = await api.notes.get({ noteId: savedNote.noteId }).catch(() => null);
+            if (latestNote && typeof latestNote.revision === 'number' && latestNote.revision > 0) {
+              savedNote = { ...savedNote, revision: latestNote.revision };
+              createdNoteRef.current = savedNote;
+            }
+          }
           for (let offset = 0; offset < remaining.length; offset += 10) {
             const chunk = remaining.slice(offset, offset + 10);
             const chunkItems = chunk.map((item) => ({

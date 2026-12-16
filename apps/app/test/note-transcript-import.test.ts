@@ -140,6 +140,28 @@ describe('note-transcript-import client utilities (#9410)', () => {
         dueOn: null,
       },
     ]);
+    // Splits multi-speaker voice tags inside the same WebVTT cue (both multi-line and inline).
+    const multiSpeakerVtt = buildClientTranscriptProposalPreview({
+      transcript: [
+        'WEBVTT',
+        '',
+        '00:00:01.000 --> 00:00:06.000',
+        '<v Lan>Cần gửi báo cáo ngày mai.</v>',
+        '<v Minh>Cần kiểm tra tồn kho.</v>',
+        '',
+        '00:00:07.000 --> 00:00:10.000',
+        '<v Tùng>Chốt phương án A.</v> <v Hà>Sẽ bàn giao thiết kế trước 2026-12-24.</v>',
+      ].join('\n'),
+      today: '2026-12-15',
+      language: 'vi',
+    });
+    expect(multiSpeakerVtt.speakers).toEqual(['Lan', 'Minh', 'Tùng', 'Hà']);
+    expect(multiSpeakerVtt.decisions).toEqual(['Tùng: Chốt phương án A.']);
+    expect(multiSpeakerVtt.actionItems).toEqual([
+      { title: 'Cần gửi báo cáo ngày mai.', speaker: 'Lan', dueOn: '2026-12-16' },
+      { title: 'Cần kiểm tra tồn kho.', speaker: 'Minh', dueOn: null },
+      { title: 'Bàn giao thiết kế trước 2026-12-24.', speaker: 'Hà', dueOn: '2026-12-24' },
+    ]);
   });
 
   it('extracts grounded due dates accurately and builds bounded Markdown without em dashes', () => {
@@ -157,6 +179,9 @@ describe('note-transcript-import client utilities (#9410)', () => {
     // Tuesday 2026-12-15 + "next Friday" / "thứ Sáu tuần sau" -> +10 days = 2026-12-25.
     expect(extractGroundedDueDate('Gửi báo giá thứ Sáu tuần sau', '2026-12-15')).toBe('2026-12-25');
     expect(extractGroundedDueDate('Send proposal next Friday', '2026-12-15')).toBe('2026-12-25');
+    // Unrelated "next" (e.g. "Next step:") MUST NOT push Friday to next week.
+    expect(extractGroundedDueDate('Next step: send the report Friday.', '2026-12-16')).toBe('2026-12-18');
+    expect(extractGroundedDueDate('Send the report Friday next week.', '2026-12-16')).toBe('2026-12-25');
     expect(extractGroundedDueDate('Deadline 30/02/2026', '2026-12-15')).toBeNull();
 
     const md = formatTranscriptNoteMarkdown({

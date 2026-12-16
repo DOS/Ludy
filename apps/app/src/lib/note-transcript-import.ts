@@ -67,38 +67,12 @@ const HTML_ENTITIES: ReadonlyArray<readonly [string, string]> = [
   ['&amp;', '&'],
 ];
 
-const DECISION_MARKERS = [
-  'quyet dinh',
-  'ket luan',
-  'chot:',
-  'da chot',
-  'chot phuong an',
-  'chot ke hoach',
-  'chot lich',
-  'chot trien khai',
-  'thong nhat',
-  'dong y',
-  'agreed',
-  'decided',
-  'decision:',
-  'conclusion:',
-  'we will',
-  'chung ta se',
-] as const;
+const DECISION_COLON_RE = /(?:^|[^a-z0-9])(?:chot|decision|conclusion):/;
+const DECISION_PHRASE_RE =
+  /(?:^|[^a-z0-9])(?:quyet dinh|ket luan|da chot|chot phuong an|chot ke hoach|chot lich|chot trien khai|thong nhat|dong y|agreed|decided|we will|chung ta se)(?=[^a-z0-9]|$)/;
 
-const ACTION_PREFIXES = [
-  'action item:',
-  'action:',
-  'todo:',
-  'to-do:',
-  'next step:',
-  'task:',
-  'viec can lam:',
-  'hanh dong:',
-  'dau viec:',
-  'can lam:',
-  'giao viec:',
-] as const;
+const ACTION_PREFIX_RE =
+  /^(?:[-*+]\s*(?:\[\s\]\s*)?)?(?:action(?:\s+item)?s?|to-?dos?|next\s+steps?|tasks?|việc\s+cần\s+làm|hành\s+động|đầu\s+việc|cần\s+làm|giao\s+việc)\s*:\s*(.+)$/iu;
 
 const ACTION_SIGNALS_VI_RE =
   /(?:^|[^a-z0-9])(?:se|can|phai|phu trach|nho|ban giao|gui|hoan thanh|hoan tat|cap nhat|kiem tra|chuan bi|lien he|dat lich|xu ly|bao cao)(?=[^a-z0-9]|$)/;
@@ -106,13 +80,13 @@ const ACTION_SIGNALS_EN_RE =
   /(?:^|[^a-z0-9])(?:will|i'll|we'll|need to|needs to|follow up|action item|send|prepare|update|check|review|schedule|share|finalize|create)(?=[^a-z0-9]|$)/;
 
 const WEEKDAY_DETECTOR: ReadonlyArray<{ weekday: number; re: RegExp }> = [
-  { weekday: 0, re: /(?:^|[^a-z0-9])(chu nhat|sunday)(?=[^a-z0-9]|$)/ },
-  { weekday: 1, re: /(?:^|[^a-z0-9])(thu 2|thu hai|t2|monday)(?=[^a-z0-9]|$)/ },
-  { weekday: 2, re: /(?:^|[^a-z0-9])(thu 3|thu ba|t3|tuesday)(?=[^a-z0-9]|$)/ },
-  { weekday: 3, re: /(?:^|[^a-z0-9])(thu 4|thu tu|t4|wednesday)(?=[^a-z0-9]|$)/ },
-  { weekday: 4, re: /(?:^|[^a-z0-9])(thu 5|thu nam|t5|thursday)(?=[^a-z0-9]|$)/ },
-  { weekday: 5, re: /(?:^|[^a-z0-9])(thu 6|thu sau|t6|friday)(?=[^a-z0-9]|$)/ },
-  { weekday: 6, re: /(?:^|[^a-z0-9])(thu 7|thu bay|t7|saturday)(?=[^a-z0-9]|$)/ },
+  { weekday: 0, re: /(?:^|[^a-z0-9])(chu nhat|sunday)(?=[^a-z0-9]|$)/g },
+  { weekday: 1, re: /(?:^|[^a-z0-9])(thu 2|thu hai|t2|monday)(?=[^a-z0-9]|$)/g },
+  { weekday: 2, re: /(?:^|[^a-z0-9])(thu 3|thu ba|t3|tuesday)(?=[^a-z0-9]|$)/g },
+  { weekday: 3, re: /(?:^|[^a-z0-9])(thu 4|thu tu|t4|wednesday)(?=[^a-z0-9]|$)/g },
+  { weekday: 4, re: /(?:^|[^a-z0-9])(thu 5|thu nam|t5|thursday)(?=[^a-z0-9]|$)/g },
+  { weekday: 5, re: /(?:^|[^a-z0-9])(thu 6|thu sau|t6|friday)(?=[^a-z0-9]|$)/g },
+  { weekday: 6, re: /(?:^|[^a-z0-9])(thu 7|thu bay|t7|saturday)(?=[^a-z0-9]|$)/g },
 ];
 
 const ISO_DATE_RE = /\b(\d{4}-\d{2}-\d{2})\b/g;
@@ -267,57 +241,14 @@ function isCueTimingLine(line: string): boolean {
   return startsWithVttTimestamp(left) && startsWithVttTimestamp(right);
 }
 
-function stripInlineTagsAndCaptureSpeaker(rawLine: string): {
-  text: string;
+interface CueVoiceSegment {
   voiceSpeaker: string | null;
-} {
-  const safeInput = stripDangerousTagBlocks(rawLine);
-  let out = '';
-  let voiceSpeaker: string | null = null;
-  let cachedGt = -2;
-  let i = 0;
+  text: string;
+  closedVoice: boolean;
+}
 
-  while (i < safeInput.length) {
-    const ch = safeInput[i]!;
-    if (ch === '<') {
-      const next = safeInput[i + 1];
-      if (
-        cachedGt !== -1 &&
-        (next === '/' ||
-          next === '!' ||
-          next === '?' ||
-          isAsciiWordChar(next) ||
-          isDigit(next))
-      ) {
-        const gt = safeInput.indexOf('>', i + 1);
-        if (gt < 0) {
-          cachedGt = -1;
-        } else {
-          const inner = safeInput.slice(i + 1, gt).trim();
-          const lower = inner.toLowerCase();
-          if (voiceSpeaker === null && (lower === 'v' || lower.startsWith('v ') || lower.startsWith('v.'))) {
-            let sp = inner.slice(1);
-            if (sp.startsWith('.')) {
-              const firstSpace = sp.indexOf(' ');
-              sp = firstSpace >= 0 ? sp.slice(firstSpace + 1) : '';
-            }
-            const candidate = clipText(collapseSpaces(sp), NOTE_TRANSCRIPT_SPEAKER_CHARS_MAX);
-            if (candidate.length > 0) {
-              voiceSpeaker = candidate;
-            }
-          }
-          i = gt + 1;
-          out += ' ';
-          continue;
-        }
-      }
-    }
-    out += ch;
-    i += 1;
-  }
-
-  // Decode entities then neutralize any decoded HTML/script tag blocks and remaining angle brackets in strict O(n) time.
-  const decoded = stripDangerousTagBlocks(decodeHtmlEntities(out));
+function scrubSegmentPlainText(rawFragment: string): string {
+  const decoded = stripDangerousTagBlocks(decodeHtmlEntities(rawFragment));
   let plain = '';
   let decodedGt = -2;
   let j = 0;
@@ -344,11 +275,80 @@ function stripInlineTagsAndCaptureSpeaker(rawLine: string): {
     plain += decoded[j] === '>' ? ' ' : decoded[j]!;
     j += 1;
   }
+  return collapseSpaces(plain);
+}
 
-  return {
-    text: collapseSpaces(plain),
-    voiceSpeaker,
+function splitCueVoiceSegmentsLinear(rawLine: string): CueVoiceSegment[] {
+  const safeInput = stripDangerousTagBlocks(rawLine);
+  const segments: CueVoiceSegment[] = [];
+  let buf = '';
+  let currentVoice: string | null = null;
+  let cachedGt = -2;
+  let i = 0;
+
+  const flushSeg = (closedVoice: boolean) => {
+    const cleanText = scrubSegmentPlainText(buf);
+    buf = '';
+    if (!cleanText && !closedVoice && currentVoice === null) return;
+    if (cleanText || (closedVoice && currentVoice !== null)) {
+      segments.push({ voiceSpeaker: currentVoice, text: cleanText, closedVoice });
+    }
   };
+
+  while (i < safeInput.length) {
+    const ch = safeInput[i]!;
+    if (ch === '{' && safeInput[i + 1] === '\\') {
+      let closeBrace = -1;
+      const scanEnd = Math.min(safeInput.length, i + 65);
+      for (let k = i + 2; k < scanEnd; k += 1) {
+        if (safeInput[k] === '}') {
+          closeBrace = k;
+          break;
+        }
+      }
+      if (closeBrace !== -1) {
+        i = closeBrace + 1;
+        continue;
+      }
+    }
+    if (ch === '<') {
+      const next = safeInput[i + 1];
+      if (
+        cachedGt !== -1 &&
+        (next === '/' || next === '!' || next === '?' || isAsciiWordChar(next) || isDigit(next))
+      ) {
+        const gt = safeInput.indexOf('>', i + 1);
+        if (gt < 0) {
+          cachedGt = -1;
+        } else {
+          const inner = safeInput.slice(i + 1, gt).trim();
+          const lower = inner.toLowerCase();
+          if (lower === 'v' || lower.startsWith('v ') || lower.startsWith('v\t') || lower.startsWith('v.')) {
+            flushSeg(false);
+            let sp = inner.slice(1);
+            if (sp.startsWith('.')) {
+              const firstSpace = sp.search(/[ \t]/);
+              sp = firstSpace >= 0 ? sp.slice(firstSpace + 1) : '';
+            }
+            const candidate = clipText(collapseSpaces(sp), NOTE_TRANSCRIPT_SPEAKER_CHARS_MAX);
+            currentVoice = candidate.length > 0 ? candidate : null;
+          } else if (lower === '/v') {
+            flushSeg(true);
+            currentVoice = null;
+          } else {
+            buf += ' ';
+          }
+          i = gt + 1;
+          continue;
+        }
+      }
+    }
+    buf += ch;
+    i += 1;
+  }
+
+  flushSeg(false);
+  return segments;
 }
 
 function rawTimestampPrefixLength(raw: string, requireFullMatch: boolean): number {
@@ -452,13 +452,26 @@ function cleanSpeakerCandidate(raw: string): string | null {
   s = collapseSpaces(s);
   if (s.length < 2 || s.length > NOTE_TRANSCRIPT_SPEAKER_CHARS_MAX) return null;
   if (isAsciiDigits(s) || s.includes('-->')) return null;
+  if (/\/\/|www\.|@/i.test(s)) return null;
+  if (/[.!?;]/.test(s.replace(/(?<![\p{L}\p{N}])\p{Lu}\p{L}{0,3}\./gu, ''))) return null;
+  if (s.split(' ').length > 6) return null;
   const lower = foldAscii(s);
   if (
     lower === 'http' ||
     lower === 'https' ||
     lower === 'mailto' ||
     lower === 'note' ||
+    lower === 'notes' ||
     lower === 'summary' ||
+    lower === 'topic' ||
+    lower === 'agenda' ||
+    lower === 'deadline' ||
+    lower === 'due' ||
+    lower === 'due date' ||
+    lower === 'meeting' ||
+    lower === 'title' ||
+    lower === 'date' ||
+    lower === 'time' ||
     lower === 'tom tat' ||
     lower === 'quyet dinh' ||
     lower === 'decisions' ||
@@ -476,6 +489,7 @@ function cleanSpeakerCandidate(raw: string): string | null {
     lower === 'action' ||
     lower === 'todo' ||
     lower === 'to-do' ||
+    lower === 'to-dos' ||
     lower === 'task' ||
     lower === 'tasks' ||
     lower === 'next step' ||
@@ -667,29 +681,38 @@ export function parseTranscriptLinearClient(
   let inCue = detectedFormat === 'txt';
   let sawWebVttHeader = false;
   let activeSpeaker: string | null = null;
+  let activeSpeakerOpen = false;
   let pendingHeaderSpeaker: string | null = null;
   let currentCueParts: string[] = [];
 
-  const flushCue = () => {
-    if (currentCueParts.length === 0) return;
-    const joined = collapseSpaces(currentCueParts.join(' '));
-    currentCueParts = [];
-    if (!joined) {
-      activeSpeaker = null;
-      return;
-    }
-    const cueSpeaker = activeSpeaker;
-    activeSpeaker = null;
-    const { speaker: textSpeaker, text } = cueSpeaker
-      ? { speaker: cueSpeaker, text: joined }
-      : extractSpeakerPrefix(joined);
-    const finalSpeaker = cueSpeaker ?? textSpeaker;
+  const pushParsedUtterance = (speaker: string | null, text: string) => {
     const cleanText = collapseSpaces(text);
     if (!cleanText) return;
-    recordSpeaker(finalSpeaker);
+    recordSpeaker(speaker);
     if (utterances.length < MAX_UTTERANCES) {
-      utterances.push({ speaker: finalSpeaker, text: cleanText });
+      utterances.push({ speaker, text: cleanText });
     }
+  };
+
+  const flushCueSegment = () => {
+    if (currentCueParts.length === 0) {
+      return;
+    }
+    const joined = collapseSpaces(currentCueParts.join(' '));
+    currentCueParts = [];
+    if (!joined) return;
+    if (activeSpeaker !== null) {
+      pushParsedUtterance(activeSpeaker, joined);
+    } else {
+      const extracted = extractSpeakerPrefix(joined);
+      pushParsedUtterance(extracted.speaker, extracted.text);
+    }
+  };
+
+  const flushCue = () => {
+    flushCueSegment();
+    activeSpeaker = null;
+    activeSpeakerOpen = false;
   };
 
   for (let i = 0; i < rawLines.length; i += 1) {
@@ -718,7 +741,6 @@ export function parseTranscriptLinearClient(
         inVttHeaderMeta = false;
         flushCue();
         inCue = true;
-        activeSpeaker = null;
         continue;
       }
 
@@ -734,59 +756,76 @@ export function parseTranscriptLinearClient(
         if (isCueTimingLine(nextLine)) continue;
       }
 
-      const stripped = stripInlineTagsAndCaptureSpeaker(trimmed);
-      if (stripped.voiceSpeaker && !activeSpeaker) {
-        activeSpeaker = stripped.voiceSpeaker;
-      }
-      if (stripped.text) {
-        currentCueParts.push(stripped.text);
+      const segs = splitCueVoiceSegmentsLinear(trimmed);
+      for (const seg of segs) {
+        if (seg.voiceSpeaker !== null) {
+          if (currentCueParts.length > 0 && seg.voiceSpeaker !== activeSpeaker) {
+            flushCueSegment();
+          }
+          activeSpeaker = seg.voiceSpeaker;
+          activeSpeakerOpen = !seg.closedVoice;
+          if (seg.text) currentCueParts.push(seg.text);
+        } else {
+          if (
+            activeSpeaker !== null &&
+            !activeSpeakerOpen &&
+            seg.text &&
+            extractSpeakerPrefix(seg.text).speaker !== null
+          ) {
+            flushCueSegment();
+            activeSpeaker = null;
+          }
+          if (seg.text) currentCueParts.push(seg.text);
+          if (seg.closedVoice) activeSpeakerOpen = false;
+        }
       }
     } else {
       if (trimmed === '') {
         pendingHeaderSpeaker = null;
         continue;
       }
-      const stripped = stripInlineTagsAndCaptureSpeaker(trimmed);
-      if (!stripped.text) continue;
-      if (!stripped.voiceSpeaker) {
-        const headerSpeaker = matchHeaderSpeakerTime(stripped.text);
-        if (headerSpeaker) {
-          pendingHeaderSpeaker = headerSpeaker;
-          continue;
+      const segs = splitCueVoiceSegmentsLinear(trimmed);
+      if (segs.length === 0) continue;
+      if (segs.some((s) => s.voiceSpeaker !== null)) {
+        pendingHeaderSpeaker = null;
+        for (const seg of segs) {
+          if (!seg.text) continue;
+          if (seg.voiceSpeaker) {
+            pushParsedUtterance(seg.voiceSpeaker, seg.text);
+          } else {
+            const extracted = extractSpeakerPrefix(seg.text);
+            pushParsedUtterance(extracted.speaker, extracted.text);
+          }
         }
+        continue;
       }
-      const cueSpeaker = stripped.voiceSpeaker;
+      const lineText = segs.map((s) => s.text).filter(Boolean).join(' ');
+      if (!lineText) continue;
+      const headerSpeaker = matchHeaderSpeakerTime(lineText);
+      if (headerSpeaker) {
+        pendingHeaderSpeaker = headerSpeaker;
+        continue;
+      }
+      const tsStripped = stripLeadingTimestampPrefix(lineText);
+      const extracted = extractSpeakerPrefixNoTs(tsStripped.text);
       let finalSpeaker: string | null;
       let text: string;
-      if (cueSpeaker) {
+      if (extracted.speaker) {
         pendingHeaderSpeaker = null;
-        finalSpeaker = cueSpeaker;
-        text = stripped.text;
+        finalSpeaker = extracted.speaker;
+        text = extracted.text;
+      } else if (tsStripped.strippedTs) {
+        pendingHeaderSpeaker = null;
+        finalSpeaker = null;
+        text = tsStripped.text;
+      } else if (pendingHeaderSpeaker) {
+        finalSpeaker = pendingHeaderSpeaker;
+        text = extracted.text;
       } else {
-        const tsStripped = stripLeadingTimestampPrefix(stripped.text);
-        const extracted = extractSpeakerPrefixNoTs(tsStripped.text);
-        if (extracted.speaker) {
-          pendingHeaderSpeaker = null;
-          finalSpeaker = extracted.speaker;
-          text = extracted.text;
-        } else if (tsStripped.strippedTs) {
-          pendingHeaderSpeaker = null;
-          finalSpeaker = null;
-          text = tsStripped.text;
-        } else if (pendingHeaderSpeaker) {
-          finalSpeaker = pendingHeaderSpeaker;
-          text = extracted.text;
-        } else {
-          finalSpeaker = null;
-          text = extracted.text;
-        }
+        finalSpeaker = null;
+        text = extracted.text;
       }
-      const cleanText = collapseSpaces(text);
-      if (!cleanText) continue;
-      recordSpeaker(finalSpeaker);
-      if (utterances.length < MAX_UTTERANCES) {
-        utterances.push({ speaker: finalSpeaker, text: cleanText });
-      }
+      pushParsedUtterance(finalSpeaker, text);
     }
   }
 
@@ -871,9 +910,17 @@ export function extractGroundedDueDate(text: string, today: string): string | nu
   }
   if (!isRealCalendarDate(today)) return null;
 
-  const isNextWeek = /(?:^|[^a-z0-9])(?:tuan sau|tuan toi|next)(?=[^a-z0-9]|$)/.test(folded);
   for (const entry of WEEKDAY_DETECTOR) {
-    if (entry.re.test(folded)) {
+    entry.re.lastIndex = 0;
+    let wdMatch: RegExpExecArray | null;
+    while ((wdMatch = entry.re.exec(folded)) !== null) {
+      const tokenStart = wdMatch.index + (wdMatch[0].length - wdMatch[1]!.length);
+      const prefix = folded.slice(Math.max(0, tokenStart - 16), tokenStart);
+      const suffix = folded.slice(tokenStart + wdMatch[1]!.length, tokenStart + wdMatch[1]!.length + 24);
+      const isNextWeek =
+        /^\s+(tuan sau|tuan toi|next week)(?=[^a-z0-9]|$)/.test(suffix) ||
+        /(?:^|[^a-z0-9])next\s+$/.test(prefix) ||
+        /(?:^|[^a-z0-9])(?:tuan sau|tuan toi|next week)\s*$/.test(prefix);
       const [yStr, mStr, dStr] = today.split('-');
       const currentDow = new Date(Date.UTC(Number(yStr), Number(mStr) - 1, Number(dStr))).getUTCDay();
       const isoCurrent = currentDow === 0 ? 7 : currentDow;
@@ -905,16 +952,15 @@ function isActionableUtterance(text: string): { matched: boolean; strippedTitle:
   const trimmed = text.trim();
   if (!trimmed) return { matched: false, strippedTitle: '' };
 
-  if (trimmed.startsWith('- [ ] ') || trimmed.startsWith('* [ ] ')) {
-    return { matched: true, strippedTitle: trimmed.slice(6).trim() };
+  const prefixMatch = ACTION_PREFIX_RE.exec(trimmed);
+  if (prefixMatch) {
+    return { matched: true, strippedTitle: collapseSpaces(prefixMatch[1]!) };
+  }
+  if (/^[-*+]\s*\[\s\]\s+/.test(trimmed)) {
+    return { matched: true, strippedTitle: collapseSpaces(trimmed.replace(/^[-*+]\s*\[\s\]\s+/, '')) };
   }
 
   const folded = foldAscii(trimmed);
-  for (const prefix of ACTION_PREFIXES) {
-    if (folded.startsWith(prefix)) {
-      return { matched: true, strippedTitle: trimmed.slice(prefix.length).trim() };
-    }
-  }
   if (ACTION_SIGNALS_VI_RE.test(folded) || ACTION_SIGNALS_EN_RE.test(folded)) {
     const clean = collapseSpaces(
       trimmed
@@ -931,11 +977,7 @@ function isActionableUtterance(text: string): { matched: boolean; strippedTitle:
 
 function isDecisionUtterance(text: string): boolean {
   const folded = foldAscii(text).trim();
-  if (folded.startsWith('chot ')) return true;
-  for (const marker of DECISION_MARKERS) {
-    if (folded.includes(marker)) return true;
-  }
-  return false;
+  return folded.startsWith('chot ') || DECISION_COLON_RE.test(folded) || DECISION_PHRASE_RE.test(folded);
 }
 
 function defaultMeetingTitle(language: TranscriptLanguage): string {

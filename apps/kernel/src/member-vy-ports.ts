@@ -7504,13 +7504,11 @@ export async function runNotesProposeFromTranscript(
       );
       runId = started.runId;
     } catch (error: unknown) {
-      ticket.refund?.();
       if (error instanceof DomainError && (error.code === 'AI_BUDGET_EXHAUSTED' || error.code === 'VY_RUN_BUSY')) {
         return buildDeterministicFallback(error.code === 'VY_RUN_BUSY' ? 'busy' : 'budget');
       }
       throw error;
     }
-    keepTicket = true;
 
     const ports = bindPorts(
       { orgId, memberUserId: actor.userId },
@@ -7591,6 +7589,7 @@ export async function runNotesProposeFromTranscript(
       return buildDeterministicFallback('paused');
     }
 
+    keepTicket = true;
     return {
       source: 'ai',
       fallbackReason: null,

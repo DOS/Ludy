@@ -115,12 +115,16 @@ const NON_SPEAKER_LABELS = new Set([
   'action items',
   'todo',
   'to-do',
+  'to-dos',
   'task',
   'tasks',
+  'next step',
+  'next steps',
   'decision',
   'decisions',
   'decided',
   'agreed',
+  'conclusion',
   'note',
   'notes',
   'summary',
@@ -129,16 +133,17 @@ const NON_SPEAKER_LABELS = new Set([
   'deadline',
   'due',
   'due date',
-  'meeting',
-  'title',
-  'date',
-  'time',
   'viec can lam',
   'hanh dong',
+  'dau viec',
   'can lam',
+  'giao viec',
   'quyet dinh',
   'thong nhat',
   'ket luan',
+  'chot',
+  'da chot',
+  'dong y',
   'tom tat',
   'ghi chu',
   'muc tieu',
@@ -148,13 +153,18 @@ const NON_SPEAKER_LABELS = new Set([
   'cuoc hop',
   'ngay hop',
   'thoi gian',
+  'meeting',
+  'title',
+  'date',
+  'time',
 ]);
 
 const ACTION_PREFIX_RE =
-  /^(?:[-*+]\s*(?:\[\s\]\s*)?)?(?:action(?:\s+item)?s?|to-?do|tasks?|việc\s+cần\s+làm|hành\s+động|cần\s+làm|giao\s+việc)\s*:\s*(.+)$/iu;
+  /^(?:[-*+]\s*(?:\[\s\]\s*)?)?(?:action(?:\s+item)?s?|to-?dos?|next\s+steps?|tasks?|việc\s+cần\s+làm|hành\s+động|đầu\s+việc|cần\s+làm|giao\s+việc)\s*:\s*(.+)$/iu;
 
-const DECISION_PREFIX_RE =
-  /^(?:[-*+]\s*)?(?:decisions?|decided|agreed|quyết\s+định|thống\s+nhất|chốt|kết\s+luận)\s*:\s*(.+)$/iu;
+const DECISION_COLON_RE = /(?:^|[^a-z0-9])(?:chot|decision|conclusion):/;
+const DECISION_PHRASE_RE =
+  /(?:^|[^a-z0-9])(?:quyet dinh|ket luan|da chot|chot phuong an|chot ke hoach|chot lich|chot trien khai|thong nhat|dong y|agreed|decided|we will|chung ta se)(?=[^a-z0-9]|$)/;
 
 const VTT_CUE_TIMING_RE =
   /^\s*(?:\d{1,3}:)?\d{2}:\d{2}(?:\.\d{3})?\s+-->\s+(?:\d{1,3}:)?\d{2}:\d{2}(?:\.\d{3})?(?:[ \t].*)?$/;
@@ -347,6 +357,85 @@ function stripResidualMarkupLinear(raw: string): string {
   return text.replace(/</g, ' ').replace(/>/g, ' ');
 }
 
+interface CueVoiceSegment {
+  voiceSpeaker: string | null;
+  text: string;
+  closedVoice: boolean;
+}
+
+/** Splits a caption line by inline `<v Speaker>` voice switches while keeping strict O(n) complexity. */
+function splitCueVoiceSegmentsLinear(rawLine: string): CueVoiceSegment[] {
+  const safeInput = stripDangerousTagBlocks(rawLine);
+  const segments: CueVoiceSegment[] = [];
+  let buf = '';
+  let currentVoice: string | null = null;
+  let cachedGt = -1;
+  const len = safeInput.length;
+
+  const flushSeg = (closedVoice: boolean) => {
+    const cleanText = collapseSpaces(stripResidualMarkupLinear(buf));
+    buf = '';
+    if (!cleanText && !closedVoice && currentVoice === null) return;
+    if (cleanText || (closedVoice && currentVoice !== null)) {
+      segments.push({ voiceSpeaker: currentVoice, text: cleanText, closedVoice });
+    }
+  };
+
+  let i = 0;
+  while (i < len) {
+    const ch = safeInput[i]!;
+    if (ch === '{' && safeInput[i + 1] === '\\') {
+      let closeBrace = -1;
+      const scanEnd = Math.min(len, i + 65);
+      for (let k = i + 2; k < scanEnd; k++) {
+        if (safeInput[k] === '}') {
+          closeBrace = k;
+          break;
+        }
+      }
+      if (closeBrace !== -1) {
+        i = closeBrace + 1;
+        continue;
+      }
+    }
+    if (ch === '<') {
+      if (cachedGt < i) {
+        const found = safeInput.indexOf('>', i + 1);
+        cachedGt = found === -1 ? Number.POSITIVE_INFINITY : found;
+      }
+      if (cachedGt !== Number.POSITIVE_INFINITY && cachedGt - i <= 220) {
+        const inner = safeInput.slice(i + 1, cachedGt);
+        const nextCh = inner[0];
+        const isTagLike =
+          nextCh !== undefined &&
+          (/[A-Za-z/?!]/.test(nextCh) || /^\d{1,3}:\d{2}[:.]\d{2}/.test(inner));
+        if (isTagLike && !inner.includes('<')) {
+          const trimmedInner = inner.trim();
+          const lowerInner = trimmedInner.toLowerCase();
+          if (lowerInner === 'v' || lowerInner.startsWith('v ') || lowerInner.startsWith('v\t') || lowerInner.startsWith('v.')) {
+            flushSeg(false);
+            const spaceIdx = trimmedInner.search(/[ \t]/);
+            const rawSp = spaceIdx !== -1 ? trimmedInner.slice(spaceIdx + 1) : '';
+            currentVoice = cleanSpeakerName(rawSp);
+          } else if (lowerInner === '/v') {
+            flushSeg(true);
+            currentVoice = null;
+          } else {
+            buf += ' ';
+          }
+          i = cachedGt + 1;
+          continue;
+        }
+      }
+    }
+    buf += ch;
+    i++;
+  }
+
+  flushSeg(false);
+  return segments;
+}
+
 function cleanSpeakerName(raw: string): string | null {
   const plain = collapseSpaces(stripResidualMarkupLinear(raw).replace(/^[*_`[\]]+|[*_`[\]]+$/g, ''));
   if (!plain || plain.length > NOTE_TRANSCRIPT_LIMITS.maxSpeakerChars) return null;
@@ -459,27 +548,53 @@ export function parseTranscriptLinear(
         currentTimestamp = null;
         return;
       }
-      let cueSpeaker: string | null = null;
-      const cleanedParts: string[] = [];
-      for (const rawCueLine of cueLines) {
-        const { text: strippedTags, voiceSpeaker } = stripCueTagsLinear(rawCueLine);
-        if (!cueSpeaker && voiceSpeaker) {
-          cueSpeaker = cleanSpeakerName(voiceSpeaker);
-        }
-        const safeLine = collapseSpaces(stripResidualMarkupLinear(strippedTags));
-        if (safeLine) cleanedParts.push(safeLine);
-      }
-      cueLines = [];
-      const joined = collapseSpaces(cleanedParts.join(' '));
       const ts = currentTimestamp;
       currentTimestamp = null;
-      if (!joined) return;
-      if (cueSpeaker) {
-        pushUtterance(cueSpeaker, ts, joined);
-      } else {
-        const extracted = extractLeadingSpeakerAndText(joined, true);
-        pushUtterance(extracted.speaker, ts, extracted.text);
+      const linesToFlush = cueLines;
+      cueLines = [];
+
+      let activeSpeaker: string | null = null;
+      let activeSpeakerOpen = false;
+      let parts: string[] = [];
+
+      const flushSegment = () => {
+        const joined = collapseSpaces(parts.join(' '));
+        parts = [];
+        if (!joined) return;
+        if (activeSpeaker !== null) {
+          pushUtterance(activeSpeaker, ts, joined);
+        } else {
+          const extracted = extractLeadingSpeakerAndText(joined, true);
+          pushUtterance(extracted.speaker, ts, extracted.text);
+        }
+      };
+
+      for (const rawCueLine of linesToFlush) {
+        const segs = splitCueVoiceSegmentsLinear(rawCueLine);
+        for (const seg of segs) {
+          if (seg.voiceSpeaker !== null) {
+            if (parts.length > 0 && seg.voiceSpeaker !== activeSpeaker) {
+              flushSegment();
+            }
+            activeSpeaker = seg.voiceSpeaker;
+            activeSpeakerOpen = !seg.closedVoice;
+            if (seg.text) parts.push(seg.text);
+          } else {
+            if (
+              activeSpeaker !== null &&
+              !activeSpeakerOpen &&
+              seg.text &&
+              extractLeadingSpeakerAndText(seg.text, true).speaker !== null
+            ) {
+              flushSegment();
+              activeSpeaker = null;
+            }
+            if (seg.text) parts.push(seg.text);
+            if (seg.closedVoice) activeSpeakerOpen = false;
+          }
+        }
       }
+      flushSegment();
     };
 
     for (; i < lines.length; i++) {
@@ -560,16 +675,24 @@ export function parseTranscriptLinear(
         continue;
       }
 
-      const { text: stripped, voiceSpeaker } = stripCueTagsLinear(trimmed);
-      const safe = collapseSpaces(stripResidualMarkupLinear(stripped));
-      if (!safe) continue;
-
-      if (voiceSpeaker) {
-        const cleanSp = cleanSpeakerName(voiceSpeaker);
+      const segs = splitCueVoiceSegmentsLinear(trimmed);
+      if (segs.some((s) => s.voiceSpeaker !== null)) {
         pendingHeaderSpeaker = null;
-        pushUtterance(cleanSp, null, safe);
+        for (const seg of segs) {
+          if (!seg.text) continue;
+          if (seg.voiceSpeaker) {
+            pushUtterance(seg.voiceSpeaker, null, seg.text);
+          } else {
+            const extracted = extractLeadingSpeakerAndText(seg.text, true);
+            pushUtterance(extracted.speaker, null, extracted.text);
+          }
+        }
         continue;
       }
+
+      const { text: stripped } = stripCueTagsLinear(trimmed);
+      const safe = collapseSpaces(stripResidualMarkupLinear(stripped));
+      if (!safe) continue;
 
       const extracted = extractLeadingSpeakerAndText(safe, true);
       if (extracted.speaker) {
@@ -619,13 +742,13 @@ function lastDayOfMonthIso(year: number, month: number): string {
 }
 
 const WEEKDAY_DETECTOR: ReadonlyArray<{ weekday: number; re: RegExp }> = [
-  { weekday: 0, re: /(?:^|[^a-z0-9])(chu nhat|sunday)(?=[^a-z0-9]|$)/ },
-  { weekday: 1, re: /(?:^|[^a-z0-9])(thu 2|thu hai|t2|monday)(?=[^a-z0-9]|$)/ },
-  { weekday: 2, re: /(?:^|[^a-z0-9])(thu 3|thu ba|t3|tuesday)(?=[^a-z0-9]|$)/ },
-  { weekday: 3, re: /(?:^|[^a-z0-9])(thu 4|thu tu|t4|wednesday)(?=[^a-z0-9]|$)/ },
-  { weekday: 4, re: /(?:^|[^a-z0-9])(thu 5|thu nam|t5|thursday)(?=[^a-z0-9]|$)/ },
-  { weekday: 5, re: /(?:^|[^a-z0-9])(thu 6|thu sau|t6|friday)(?=[^a-z0-9]|$)/ },
-  { weekday: 6, re: /(?:^|[^a-z0-9])(thu 7|thu bay|t7|saturday)(?=[^a-z0-9]|$)/ },
+  { weekday: 0, re: /(?:^|[^a-z0-9])(chu nhat|sunday)(?=[^a-z0-9]|$)/g },
+  { weekday: 1, re: /(?:^|[^a-z0-9])(thu 2|thu hai|t2|monday)(?=[^a-z0-9]|$)/g },
+  { weekday: 2, re: /(?:^|[^a-z0-9])(thu 3|thu ba|t3|tuesday)(?=[^a-z0-9]|$)/g },
+  { weekday: 3, re: /(?:^|[^a-z0-9])(thu 4|thu tu|t4|wednesday)(?=[^a-z0-9]|$)/g },
+  { weekday: 4, re: /(?:^|[^a-z0-9])(thu 5|thu nam|t5|thursday)(?=[^a-z0-9]|$)/g },
+  { weekday: 5, re: /(?:^|[^a-z0-9])(thu 6|thu sau|t6|friday)(?=[^a-z0-9]|$)/g },
+  { weekday: 6, re: /(?:^|[^a-z0-9])(thu 7|thu bay|t7|saturday)(?=[^a-z0-9]|$)/g },
 ];
 
 /** Deterministically extracts a calendar-valid due date from an utterance and verifies provenance against `noteSupportsDate`. */
@@ -647,8 +770,9 @@ export function extractGroundedDueDate(text: string, today: string): string | nu
     if (valid) return valid;
   }
 
-  const dmyMatch = /(?:^|[^\d/-])(\d{1,2})[/-](\d{1,2})(?:[/-](\d{2,4}))?(?!\d)/.exec(folded);
-  if (dmyMatch) {
+  const dmyRe = /(?:^|[^\d/-])(\d{1,2})[/-](\d{1,2})(?:[/-](\d{2,4}))?(?!\d)/g;
+  let dmyMatch: RegExpExecArray | null;
+  while ((dmyMatch = dmyRe.exec(folded)) !== null) {
     const d = Number(dmyMatch[1]);
     const m = Number(dmyMatch[2]);
     const rawYear = dmyMatch[3];
@@ -669,7 +793,11 @@ export function extractGroundedDueDate(text: string, today: string): string | nu
   if (viDateMatch) {
     const d = Number(viDateMatch[1]);
     const m = Number(viDateMatch[2]);
-    const year = viDateMatch[3] ? Number(viDateMatch[3]) : todayYear;
+    const year = viDateMatch[3]
+      ? Number(viDateMatch[3])
+      : m < todayMonth && todayMonth === 12
+        ? todayYear + 1
+        : todayYear;
     const iso = `${String(year).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
     const valid = tryCandidate(iso);
     if (valid) return valid;
@@ -689,16 +817,24 @@ export function extractGroundedDueDate(text: string, today: string): string | nu
     if (valid) return valid;
   }
 
-  const isNextWeek = /(?:tuan sau|tuan toi|next week)/.test(folded);
   for (const entry of WEEKDAY_DETECTOR) {
-    if (entry.re.test(folded)) {
+    entry.re.lastIndex = 0;
+    let wdMatch: RegExpExecArray | null;
+    while ((wdMatch = entry.re.exec(folded)) !== null) {
+      const tokenStart = wdMatch.index + (wdMatch[0].length - wdMatch[1]!.length);
+      const prefix = folded.slice(Math.max(0, tokenStart - 16), tokenStart);
+      const suffix = folded.slice(tokenStart + wdMatch[1]!.length, tokenStart + wdMatch[1]!.length + 24);
+      const isNextWeek =
+        /^\s+(tuan sau|tuan toi|next week)(?=[^a-z0-9]|$)/.test(suffix) ||
+        /(?:^|[^a-z0-9])next\s+$/.test(prefix) ||
+        /(?:^|[^a-z0-9])(?:tuan sau|tuan toi|next week)\s*$/.test(prefix);
       const valid = tryCandidate(nextWeekdayIso(today, entry.weekday, isNextWeek));
       if (valid) return valid;
     }
   }
 
   if (/(?:^|[^a-z0-9])(?:cuoi thang|end of (?:this |next )?month)(?=[^a-z0-9]|$)/.test(folded)) {
-    const nextMonth = /(?:thang sau|next month)/.test(folded);
+    const nextMonth = /(?:^|[^a-z0-9])(?:thang sau|next month)(?=[^a-z0-9]|$)/.test(folded);
     const iso = nextMonth
       ? todayMonth === 12
         ? lastDayOfMonthIso(todayYear + 1, 1)
@@ -711,24 +847,27 @@ export function extractGroundedDueDate(text: string, today: string): string | nu
   return null;
 }
 
+const ACTION_SIGNALS_VI_RE =
+  /(?:^|[^a-z0-9])(?:se|can|phai|phu trach|nho|ban giao|gui|hoan thanh|hoan tat|cap nhat|kiem tra|chuan bi|lien he|dat lich|xu ly|bao cao)(?=[^a-z0-9]|$)/;
+const ACTION_SIGNALS_EN_RE =
+  /(?:^|[^a-z0-9])(?:will|i'll|we'll|need to|needs to|follow up|action item|send|prepare|update|check|review|schedule|share|finalize|create)(?=[^a-z0-9]|$)/;
+
 function isActionableUtterance(text: string): { matched: boolean; strippedTitle: string } {
-  const prefixMatch = ACTION_PREFIX_RE.exec(text);
+  const trimmed = text.trim();
+  if (!trimmed) return { matched: false, strippedTitle: '' };
+
+  const prefixMatch = ACTION_PREFIX_RE.exec(trimmed);
   if (prefixMatch) {
     return { matched: true, strippedTitle: collapseSpaces(prefixMatch[1]!) };
   }
-  if (/^[-*+]\s*\[\s\]\s+/.test(text)) {
-    return { matched: true, strippedTitle: collapseSpaces(text.replace(/^[-*+]\s*\[\s\]\s+/, '')) };
+  if (/^[-*+]\s*\[\s\]\s+/.test(trimmed)) {
+    return { matched: true, strippedTitle: collapseSpaces(trimmed.replace(/^[-*+]\s*\[\s\]\s+/, '')) };
   }
 
-  const folded = foldAscii(text);
-  const viSignals =
-    /(?:^|\s)(?:se|can|phai|phu trach|nho|ban giao|gui|hoan thanh|hoan tat|cap nhat|kiem tra|chuan bi|lien he|dat lich|xu ly|bao cao)\b/;
-  const enSignals =
-    /(?:^|\s)(?:will|i'll|we'll|need to|needs to|follow up|action item|send|prepare|update|check|review|schedule|share|finalize|create)\b/;
-
-  if (viSignals.test(folded) || enSignals.test(folded)) {
+  const folded = foldAscii(trimmed);
+  if (ACTION_SIGNALS_VI_RE.test(folded) || ACTION_SIGNALS_EN_RE.test(folded)) {
     const clean = collapseSpaces(
-      text
+      trimmed
         .replace(/^(?:tôi|mình|em|anh|chị)\s+sẽ\s+/iu, '')
         .replace(/^(?:i|we)\s+(?:will|'ll)\s+/iu, '')
         .replace(/^let's\s+/iu, ''),
@@ -737,17 +876,12 @@ function isActionableUtterance(text: string): { matched: boolean; strippedTitle:
       return { matched: true, strippedTitle: clean.charAt(0).toUpperCase() + clean.slice(1) };
     }
   }
-  return { matched: false, strippedTitle: text };
+  return { matched: false, strippedTitle: trimmed };
 }
 
-function extractDecisionText(text: string): string | null {
-  const prefixMatch = DECISION_PREFIX_RE.exec(text);
-  if (prefixMatch) return collapseSpaces(prefixMatch[1]!);
-  const folded = foldAscii(text);
-  if (/(?:^|\s)(?:thong nhat|quyet dinh|chot phuong an|chot lich|we agreed|decided to|agreed to|agreed|decided)\b/.test(folded)) {
-    return text;
-  }
-  return null;
+function isDecisionUtterance(text: string): boolean {
+  const folded = foldAscii(text).trim();
+  return folded.startsWith('chot ') || DECISION_COLON_RE.test(folded) || DECISION_PHRASE_RE.test(folded);
 }
 
 function defaultMeetingTitle(language: NoteTranscriptLanguage): string {
@@ -781,10 +915,9 @@ export function parseTranscriptToNoteDeterministic(input: NoteTranscriptProposeI
   const seenBullets = new Set<string>();
 
   for (const u of parsed.utterances) {
-    const decision = extractDecisionText(u.text);
-    if (decision && decisions.length < NOTE_TRANSCRIPT_LIMITS.maxDecisions) {
+    if (isDecisionUtterance(u.text) && decisions.length < NOTE_TRANSCRIPT_LIMITS.maxDecisions) {
       const clippedDecision = clipText(
-        u.speaker ? `${u.speaker}: ${decision}` : decision,
+        u.speaker ? `${u.speaker}: ${u.text}` : u.text,
         NOTE_TRANSCRIPT_LIMITS.maxBulletChars,
       );
       const decKey = clippedDecision.toLowerCase();

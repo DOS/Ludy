@@ -20,7 +20,7 @@ import {
   zTodoAcceptSuggestions,
   zTodoSummary,
 } from '@ludy/kernel-contract';
-import type { CommandContext } from '@ludy/kernel-runtime';
+import { DomainError, type CommandContext } from '@ludy/kernel-runtime';
 import { todoAcceptSuggestions } from '../src/vy.ts';
 
 const ORG_ID = '0198a0b4-3c5d-7e6f-8a9b-0c1d2e3f4a50';
@@ -362,6 +362,29 @@ describe('todoAcceptSuggestions handler (#3522)', () => {
     expect(linkInserts).toHaveLength(1);
     expect(linkInserts[0]?.parameters).toContain(projectId);
     expect(audits[0]).toMatchObject({ noteId: NOTE_ID, target: 'private' });
+  });
+
+  it('rejects link target with 404 NOTE_LINK_TARGET_NOT_FOUND before inserting todos when actor lacks target access (#9410)', async () => {
+    const foreignProjectId = '0198a0b4-3c5d-7e6f-8a9b-0c1d2e3f4e99';
+    const { trx, insertedSeqs } = createTodoAcceptTrx({
+      note: { id: NOTE_ID, revision: 2, deleted_at: null },
+    });
+    const { ctx } = makeTodoCtx(trx);
+    (ctx as unknown as { query: CommandContext['query'] }).query = async () => {
+      throw new DomainError('PROJECT_NOT_FOUND', 404, 'Not found');
+    };
+    const blockedInput = zTodoAcceptSuggestions.parse({
+      noteId: NOTE_ID,
+      noteRevision: 2,
+      link: { targetType: 'projects.project', targetId: foreignProjectId },
+      items: [{ title: 'Should not be created' }],
+    });
+
+    await expect(todoAcceptSuggestions.handler(ctx, blockedInput)).rejects.toMatchObject({
+      code: 'NOTE_LINK_TARGET_NOT_FOUND',
+      status: 404,
+    });
+    expect(insertedSeqs).toEqual([]);
   });
 
   it('rejects replay when any prior row exists or todo_source_run_once_uq conflicts', async () => {

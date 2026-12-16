@@ -133,6 +133,23 @@ describe('parseTranscriptLinear & parseTranscriptToNoteDeterministic (#9410)', (
       speaker: 'Tùng',
       dueOn: '2026-12-18',
     });
+
+    const multiCue = parseTranscriptToNoteDeterministic({
+      transcript: [
+        'WEBVTT',
+        '',
+        '00:00:01.000 --> 00:00:05.000',
+        '<v Lan>Cần gửi báo cáo.</v>',
+        '<v Minh>Cần kiểm tra tồn kho.</v>',
+      ].join('\n'),
+      today: '2026-12-16',
+      language: 'vi',
+    });
+    expect(multiCue.speakers).toEqual(['Lan', 'Minh']);
+    expect(multiCue.actionItems).toEqual([
+      { title: 'Cần gửi báo cáo.', speaker: 'Lan', dueOn: null },
+      { title: 'Cần kiểm tra tồn kho.', speaker: 'Minh', dueOn: null },
+    ]);
   });
 
   it('processes adversarial 120KB inputs with nested unclosed brackets and unclosed ASS braces strictly in O(n) time', () => {
@@ -183,6 +200,9 @@ describe('parseTranscriptLinear & parseTranscriptToNoteDeterministic (#9410)', (
   it('rejects invalid calendar dates like Feb 31 during deterministic extraction', () => {
     expect(extractGroundedDueDate('Gửi báo cáo ngày 31/02/2026', '2026-02-10')).toBeNull();
     expect(extractGroundedDueDate('Submit on 2026-12-25', '2026-12-10')).toBe('2026-12-25');
+    expect(extractGroundedDueDate('Next step: send the report Friday.', '2026-12-16')).toBe('2026-12-18');
+    expect(extractGroundedDueDate('Send the report next Friday.', '2026-12-16')).toBe('2026-12-25');
+    expect(extractGroundedDueDate('Gửi báo cáo 05 tháng 01', '2026-12-16')).toBe('2027-01-05');
   });
 });
 

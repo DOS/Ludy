@@ -45,6 +45,7 @@ const testState = vi.hoisted(() => ({
   toastSpy: vi.fn(() => 1),
   invalidateSpy: vi.fn(async () => undefined),
   proposeSpy: vi.fn<(input: Record<string, unknown>) => Promise<NoteTranscriptProposeResult>>(),
+  noteGetSpy: vi.fn<(input: Record<string, unknown>) => Promise<{ id: string; revision: number }>>(),
   noteCreateSpy: vi.fn<(input: Record<string, unknown>) => Promise<{ noteId: string; revision: number }>>(),
   projectCreateTaskSpy: vi.fn<(input: Record<string, unknown>) => Promise<{ projectId: string; taskId: string }>>(),
   confirmTasksFromNoteSpy: vi.fn<(input: Record<string, unknown>) => Promise<{ projectId: string; noteId: string; createdCount: number; linkedCount: number; taskIds: string[] }>>(),
@@ -107,6 +108,9 @@ vi.mock('../src/lib/api.ts', async () => {
         }
         if (path.join('.') === 'notes' && prop === 'proposeFromTranscript') {
           return (input: Record<string, unknown>) => testState.proposeSpy(input);
+        }
+        if (path.join('.') === 'notes' && prop === 'get') {
+          return (input: Record<string, unknown>) => testState.noteGetSpy(input);
         }
         if (path.join('.') === 'notes' && prop === 'create') {
           return (input: Record<string, unknown>) => testState.noteCreateSpy(input);
@@ -253,12 +257,17 @@ function renderWithIntl(locale: 'vi' | 'en', node: ReactNode): string {
 
 function makeNotebook(overrides: Partial<NotebookSummary> & { id: string; name: string }): NotebookSummary {
   return {
-    stackName: null,
-    visibility: 'org',
+    authorUserId: 'u-1',
     mine: true,
+    editable: true,
+    visibility: 'org',
+    stackName: null,
     pinned: false,
-    sortOrder: 0,
+    sortKey: 'a0',
     noteCount: 0,
+    revision: 1,
+    createdAt: '2026-12-10T00:00:00.000Z',
+    updatedAt: '2026-12-10T00:00:00.000Z',
     ...overrides,
   };
 }
@@ -270,15 +279,15 @@ function makeProject(overrides: Partial<ProjectSummary> & { id: string; name: st
     ownerName: 'Minh',
     status: 'active',
     visibility: 'org',
-    taskCount: 0,
-    doneCount: 0,
-    overdueCount: 0,
     targetOn: null,
-    progressPercent: 0,
+    memberCount: 1,
+    openTaskCount: 0,
+    doneTaskCount: 0,
+    canManage: true,
     createdAt: '2026-12-10T00:00:00.000Z',
     updatedAt: '2026-12-10T00:00:00.000Z',
     ...overrides,
-  } as ProjectSummary;
+  };
 }
 
 function seedQueries(opts: {
@@ -338,6 +347,7 @@ describe('NotesMeetingsHub & NoteTranscriptDialog (#9410)', () => {
     testState.toastSpy.mockReset();
     testState.invalidateSpy.mockReset();
     testState.proposeSpy.mockReset();
+    testState.noteGetSpy.mockReset();
     testState.noteCreateSpy.mockReset();
     testState.projectCreateTaskSpy.mockReset();
     testState.confirmTasksFromNoteSpy.mockReset();
@@ -346,21 +356,23 @@ describe('NotesMeetingsHub & NoteTranscriptDialog (#9410)', () => {
     testState.noteLinkAddSpy.mockReset();
     clearPendingNotesNav();
     const store = new Map<string, string>();
-    (globalThis as unknown as { window?: Record<string, unknown> }).window = {
-      localStorage: {
-        getItem: (k: string) => store.get(k) ?? null,
-        setItem: (k: string, v: string) => void store.set(k, v),
-        removeItem: (k: string) => void store.delete(k),
-      },
-      dispatchEvent: () => true,
-      addEventListener: () => undefined,
-      removeEventListener: () => undefined,
+    const g = globalThis as unknown as Record<string, unknown>;
+    g.localStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k),
     };
+    g.dispatchEvent = () => true;
+    g.window = globalThis;
   });
 
   afterEach(async () => {
     vi.restoreAllMocks();
     await domHarness.teardownScopedDom();
+    const g = globalThis as unknown as Record<string, unknown>;
+    delete g.localStorage;
+    delete g.dispatchEvent;
+    delete g.window;
   });
 
   async function mountNode(locale: 'vi' | 'en', element: ReactNode): Promise<FakeDomNode> {
@@ -593,6 +605,73 @@ describe('NotesMeetingsHub & NoteTranscriptDialog (#9410)', () => {
     expect(testState.noteCreateSpy).toHaveBeenCalledTimes(1);
     expect(testState.todoAcceptSpy).toHaveBeenCalledTimes(2);
     expect(testState.todoAcceptSpy.mock.calls[1]![0].idempotencyKey).toBe(acceptKey1);
+  });
+
+  it('refreshes stale noteRevision via notes.get when retrying acceptSuggestions after partial failure', async () => {
+    seedQueries({ status: { available: true, reason: null, resetOn: null }, aiOn: true });
+    const onCreated = vi.fn();
+
+    const container = await mountNode(
+      'vi',
+      <NoteTranscriptDialog
+        open={true}
+        onOpenChange={() => undefined}
+        slug="demo"
+        notebooks={[]}
+        onCreated={onCreated}
+      />,
+    );
+
+    const textarea = container.querySelector('[data-testid="note-transcript-textarea"]')!;
+    await act(async () => {
+      setInputValue(textarea, 'Lan: Cần gửi báo cáo tuần trước 2026-12-23.');
+    });
+
+    testState.proposeSpy.mockResolvedValueOnce({
+      source: 'ai',
+      fallbackReason: null,
+      proposal: {
+        detectedFormat: 'txt',
+        title: 'Họp tuần (@Vy)',
+        summary: 'Tổng kết công việc tuần.',
+        bullets: ['Chuẩn bị báo cáo'],
+        decisions: [],
+        speakers: ['Lan'],
+        actionItems: [{ title: 'Gửi báo cáo tuần', speaker: 'Lan', dueOn: '2026-12-23' }],
+      },
+    });
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="note-transcript-refine-btn"]'));
+      await flushMicrotasks();
+    });
+
+    testState.noteCreateSpy.mockResolvedValueOnce({ noteId: NOTE_CREATED_ID, revision: 1 });
+    testState.todoAcceptSpy
+      .mockRejectedValueOnce(new Error('NOTE_REVISION_CONFLICT'))
+      .mockResolvedValueOnce({
+        noteId: NOTE_CREATED_ID,
+        created: 1,
+        todoIds: ['bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'],
+      });
+    testState.noteGetSpy.mockResolvedValueOnce({ id: NOTE_CREATED_ID, revision: 2 });
+
+    await act(async () => {
+      container.querySelector('form')!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+      await flushMicrotasks();
+    });
+    expect(testState.todoAcceptSpy).toHaveBeenCalledTimes(1);
+    expect(testState.todoAcceptSpy.mock.calls[0]![0]).toMatchObject({ noteRevision: 1 });
+    const staleKey = testState.todoAcceptSpy.mock.calls[0]![0].idempotencyKey;
+
+    await act(async () => {
+      container.querySelector('form')!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+      await flushMicrotasks();
+    });
+    expect(testState.noteGetSpy).toHaveBeenCalledWith({ noteId: NOTE_CREATED_ID });
+    expect(testState.todoAcceptSpy).toHaveBeenCalledTimes(2);
+    expect(testState.todoAcceptSpy.mock.calls[1]![0]).toMatchObject({ noteRevision: 2 });
+    expect(testState.todoAcceptSpy.mock.calls[1]![0].idempotencyKey).not.toBe(staleKey);
+    expect(onCreated).toHaveBeenCalledTimes(1);
   });
 
   it('reuses stable idempotencyKey for notes.create and notes.todos.create across dropped-response retries', async () => {

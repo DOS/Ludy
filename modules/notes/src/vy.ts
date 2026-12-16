@@ -31,7 +31,7 @@ import {
   type WorkingHours,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
-import { insertRecordLink } from './links.ts';
+import { canOpen, insertRecordLink } from './links.ts';
 import { lockNote, lockNotesEraseShared } from './locks.ts';
 import { assertAuthor, assertNotInTrash, clearsSopVerification, loadForChange, recordNoteVersionSnapshot } from './notes.ts';
 import { TODO_SUMMARY_COLUMNS, detailsOf, due, lockTodoSortOrder, placeFrontBatch, remindAt, todoSummaryRow } from './todos.ts';
@@ -341,6 +341,10 @@ export const todoAcceptSuggestions = defineCommand({
     // Verify note readability and baseline revision under caller RLS before acquiring any lock so probing an
     // unreadable note returns 404 immediately without lock-wait timing leakage.
     let note = await assertSourceNoteCurrent();
+    // Verify caller access to optional link target before acquiring locks or rebalancing sort keys.
+    if (input.link && !(await canOpen(ctx, input.link.targetType, input.link.targetId))) {
+      throw new DomainError('NOTE_LINK_TARGET_NOT_FOUND', 404, 'Không tìm thấy bản ghi để gắn liên kết');
+    }
     // Hold shared notes.erase before reading committed note revision / acquiring todo_accept_run / todo_sort_order /
     // notes.note so personalDataErase shared-note redactions cannot commit or race past stale MVCC revision reads.
     await lockNotesEraseShared(ctx);
