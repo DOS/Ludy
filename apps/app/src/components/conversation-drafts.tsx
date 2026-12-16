@@ -354,7 +354,35 @@ function updateSavedRepliesCaches(
   }
 }
 
-function restoreSavedRepliesFields(snapshots: QueryCacheSnapshot | undefined, expectedOrg: string | null | undefined): void {
+type SavedReplyRollbackTarget =
+  | { mode: 'create'; optimisticId: string }
+  | { mode: 'update' | 'delete'; id: string };
+
+function revertSavedReplyList(
+  currentList: SavedReplyView[],
+  snapshotList: SavedReplyView[],
+  target: SavedReplyRollbackTarget,
+): SavedReplyView[] {
+  if (target.mode === 'create') {
+    return currentList.filter((r) => r.id !== target.optimisticId);
+  }
+  const snapIdx = snapshotList.findIndex((r) => r.id === target.id);
+  if (snapIdx < 0) return currentList;
+  const prevItem = snapshotList[snapIdx]!;
+  if (target.mode === 'update') {
+    return currentList.map((r) => (r.id === target.id ? prevItem : r));
+  }
+  if (currentList.some((r) => r.id === target.id)) return currentList;
+  const next = [...currentList];
+  next.splice(Math.min(snapIdx, next.length), 0, prevItem);
+  return next;
+}
+
+function revertSavedReplyEntry(
+  snapshots: QueryCacheSnapshot | undefined,
+  expectedOrg: string | null | undefined,
+  target: SavedReplyRollbackTarget,
+): void {
   if (!snapshots || snapshots.length === 0) return;
   if (expectedOrg !== activeOrg()) return;
   if (snapshotOrgs.has(snapshots) && snapshotOrgs.get(snapshots) !== activeOrg()) return;
@@ -372,8 +400,9 @@ function restoreSavedRepliesFields(snapshots: QueryCacheSnapshot | undefined, ex
     ) {
       const prevReplies = (data as { replies: SavedReplyView[] }).replies;
       const curObj = current as { replies: SavedReplyView[] };
-      if (!sameSavedReplyArrays(curObj.replies, prevReplies)) {
-        qc.setQueryData(key, { ...curObj, replies: prevReplies });
+      const nextReplies = revertSavedReplyList(curObj.replies, prevReplies, target);
+      if (!sameSavedReplyArrays(curObj.replies, nextReplies)) {
+        qc.setQueryData(key, { ...curObj, replies: nextReplies });
       }
     } else if (
       'suggestions' in data &&
@@ -383,8 +412,9 @@ function restoreSavedRepliesFields(snapshots: QueryCacheSnapshot | undefined, ex
     ) {
       const prevSuggestions = (data as ConversationDetail).suggestions;
       const curDetail = current as ConversationDetail;
-      if (!sameSavedReplyArrays(curDetail.suggestions, prevSuggestions)) {
-        qc.setQueryData(key, { ...curDetail, suggestions: prevSuggestions });
+      const nextSuggestions = revertSavedReplyList(curDetail.suggestions, prevSuggestions, target);
+      if (!sameSavedReplyArrays(curDetail.suggestions, nextSuggestions)) {
+        qc.setQueryData(key, { ...curDetail, suggestions: nextSuggestions });
       }
     }
   }
@@ -437,8 +467,12 @@ export function useSavedRepliesState() {
       }
       return { org, snapshots, optimisticId };
     },
-    onError: (_error, _vars, context) => {
-      restoreSavedRepliesFields(context?.snapshots, context?.org);
+    onError: (_error, vars, context) => {
+      if (vars.id) {
+        revertSavedReplyEntry(context?.snapshots, context?.org, { mode: 'update', id: vars.id });
+      } else if (context?.optimisticId) {
+        revertSavedReplyEntry(context?.snapshots, context?.org, { mode: 'create', optimisticId: context.optimisticId });
+      }
     },
     onSuccess: (done, { session }, context) => {
       if (context && context.org !== activeOrg()) return;
@@ -467,8 +501,8 @@ export function useSavedRepliesState() {
       }
       return { org, snapshots };
     },
-    onError: (_error, _id, context) => {
-      restoreSavedRepliesFields(context?.snapshots, context?.org);
+    onError: (_error, id, context) => {
+      revertSavedReplyEntry(context?.snapshots, context?.org, { mode: 'delete', id });
     },
     onSuccess: (_data, id, context) => {
       if (context && context.org !== activeOrg()) return;

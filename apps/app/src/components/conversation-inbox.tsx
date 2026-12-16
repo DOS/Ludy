@@ -336,8 +336,10 @@ export async function applyOptimisticConversationStatus(
         }
       }
       if (changed) {
-        modifiedCounts.set(JSON.stringify(key), counts);
         qc.setQueryData(key, counts);
+        const stored =
+          typeof qc.getQueryData === 'function' ? (qc.getQueryData(key) as Record<string, number> | undefined) : undefined;
+        modifiedCounts.set(JSON.stringify(key), stored ?? counts);
       }
     }
   }
@@ -440,7 +442,7 @@ export function rollbackOptimisticConversationStatus(
               assigneeFilter === 'me' &&
               (result.currentUserId
                 ? targetAssignee !== result.currentUserId
-                : live !== undefined && live.assigneeUserId !== saved.row.assigneeUserId)
+                : targetAssignee === null || (live !== undefined && live.assigneeUserId !== saved.row.assigneeUserId))
             ) {
               return false;
             }
@@ -549,7 +551,10 @@ export async function applyOptimisticConversationAssignee(
             out.push(row);
             return;
           }
-          if ((assigneeFilter === 'none' && assigneeUserId !== null) || (assigneeFilter === 'me' && currentUserId && assigneeUserId !== currentUserId)) {
+          const outsideMeFilter =
+            assigneeFilter === 'me' &&
+            (currentUserId ? assigneeUserId !== currentUserId : assigneeUserId === null || assigneeUserId !== row.assigneeUserId);
+          if ((assigneeFilter === 'none' && assigneeUserId !== null) || outsideMeFilter) {
             removedById.set(row.id, { row, pageIndex, rowIndex });
             pageChanged = true;
             return;

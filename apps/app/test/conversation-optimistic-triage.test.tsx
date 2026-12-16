@@ -478,6 +478,8 @@ async function flush(ticks = 6) {
   });
 }
 
+const seedCache = (key: QueryKey, value: unknown) => (testState.qc.setQueryData as (k: QueryKey, v: unknown) => void)(key, value);
+
 describe('optimistic cache helpers and safety invariants (#9224)', () => {
   beforeEach(() => {
     testState.org = 'shop-a';
@@ -510,7 +512,9 @@ describe('optimistic cache helpers and safety invariants (#9224)', () => {
     testState.qc.setQueryData(
       c1DetailKey,
       makeDetail(c1, {
-        others: [{ ...c3, kind: 'comment_thread', lastMessageAt: null, subject: null, preview: null, unread: false } as ConversationDetail['others'][number]],
+        others: [
+          { ...c3, kind: 'comment_thread', lastMessageAt: null, subject: undefined, preview: undefined, unread: false } as unknown as ConversationDetail['others'][number],
+        ],
       }),
     );
     testState.qc.setQueryData(c3DetailKey, makeDetail(c3, { messages: [makeMessage({ direction: 'out', authorKind: 'member', authorUserId: 'u1' })] }));
@@ -589,11 +593,11 @@ describe('optimistic cache helpers and safety invariants (#9224)', () => {
 
   it('prevents cross-org rollback leakage and never resets errored queries (#3673)', async () => {
     const c1 = makeSummary(id(1), { status: 'new' });
-    const listKey = orpc.conversations.list.queryOptions({ input: { status: 'new' } }).queryKey;
+    const listKey: QueryKey = orpc.conversations.list.queryOptions({ input: { status: 'new' } }).queryKey;
     const okDetailKey = orpc.conversations.get.queryOptions({ input: { conversationId: id(1) } }).queryKey;
     const errDetailKey = orpc.conversations.get.queryOptions({ input: { conversationId: id(2) } }).queryKey;
 
-    testState.qc.setQueryData(listKey, { pages: [{ conversations: [c1], more: false }], pageParams: [undefined] });
+    seedCache(listKey, { pages: [{ conversations: [c1], more: false }], pageParams: [undefined] });
     testState.qc.setQueryData(okDetailKey, makeDetail(c1));
     // Simulate a #3673 query that retained stale data while failing into status='error'.
     testState.qc.setQueryData(errDetailKey, makeDetail(makeSummary(id(2), { status: 'new' })));
@@ -648,6 +652,17 @@ describe('optimistic cache helpers and safety invariants (#9224)', () => {
     rollbackOptimisticConversationAssignee(result);
     expect((testState.qc.getQueryData(noneKey) as { pages: Array<{ conversations: ConversationSummary[] }> }).pages[0]!.conversations).toHaveLength(1);
     expect((testState.qc.getQueryData(detailKey) as ConversationDetail).conversation.assigneeUserId).toBeNull();
+
+    // Even before useMe resolves (currentUserId === null), reassigning or unassigning a 'me'-list row prunes it from assignee=me.
+    const meRow = makeSummary(id(2), { assigneeUserId: 'u1' });
+    const meOnlyKey: QueryKey = [['conversations', 'list'], { type: 'infinite', input: { status: 'new', assignee: 'me' } }];
+    testState.qc.setQueryData(meOnlyKey, { pages: [{ conversations: [meRow], more: false }], pageParams: [undefined] });
+    const nullIdAssign = await applyOptimisticConversationAssignee([id(2)], 'u2', null);
+    expect((testState.qc.getQueryData(meOnlyKey) as { pages: Array<{ conversations: ConversationSummary[] }> }).pages[0]!.conversations).toHaveLength(0);
+    rollbackOptimisticConversationAssignee(nullIdAssign);
+    expect((testState.qc.getQueryData(meOnlyKey) as { pages: Array<{ conversations: ConversationSummary[] }> }).pages[0]!.conversations).toHaveLength(1);
+    await applyOptimisticConversationAssignee([id(2)], null, null);
+    expect((testState.qc.getQueryData(meOnlyKey) as { pages: Array<{ conversations: ConversationSummary[] }> }).pages[0]!.conversations).toHaveLength(0);
   });
 });
 
@@ -678,14 +693,14 @@ describe('mounted optimistic triage and UI primitives (#9224)', () => {
   });
 
   const seedDefaults = () => {
-    testState.qc.setQueryData(orpc.org.get.queryOptions().queryKey, {
+    seedCache(orpc.org.get.queryOptions().queryKey, {
       role: 'owner',
       permissions: [],
       members: testState.members,
       conversationAddress: null,
     });
-    testState.qc.setQueryData(orpc.me.get.queryOptions().queryKey, { userId: 'u1' });
-    testState.qc.setQueryData(orpc.channels.list.queryOptions({ input: { includeMessaging: true } }).queryKey, [
+    seedCache(orpc.me.get.queryOptions().queryKey, { userId: 'u1' });
+    seedCache(orpc.channels.list.queryOptions({ input: { includeMessaging: true } }).queryKey, [
       { id: 'ch1', provider: 'sandbox', displayName: 'Shop', status: 'active' },
     ]);
   };
@@ -1028,6 +1043,62 @@ describe('mounted optimistic triage and UI primitives (#9224)', () => {
       expect(container.querySelectorAll('[data-testid="saved-reply"]')).toHaveLength(1);
       expect((testState.qc.getQueryData(detailKey) as ConversationDetail).suggestions).toHaveLength(1);
       expect((testState.qc.getQueryData(detailKey) as ConversationDetail).messages.map((m) => m.id)).toEqual(['m1', 'm-sse']);
+
+      // 4. Failed delete of reply A only re-inserts A, preserving concurrent edits to reply B.
+      const savedKey = orpc.conversations.savedReplies.queryOptions().queryKey;
+      const replyB: SavedReplyView = { id: id(51), title: 'Giờ mở cửa', body: '8h đến 21h ạ.', keywords: ['giờ'], useCount: 1 };
+      testState.savedReplies = [...testState.savedReplies, replyB];
+      testState.qc.setQueryData(savedKey, { replies: testState.savedReplies });
+      testState.qc.setQueryData(detailKey, (cur: ConversationDetail | undefined) =>
+        cur ? { ...cur, suggestions: testState.savedReplies } : cur,
+      );
+      await flush();
+      expect(container.querySelectorAll('[data-testid="saved-reply"]')).toHaveLength(2);
+
+      const deferredDeleteA = createDeferred<{ id: string }>();
+      const deferredUpdateB = createDeferred<{ id: string }>();
+      testState.deleteSavedReplyHandler = () => deferredDeleteA.promise;
+      testState.updateSavedReplyHandler = () => deferredUpdateB.promise;
+
+      const rows = container.querySelectorAll('[data-testid="saved-reply"]');
+      const deleteABtn = rows[0]!.querySelectorAll('button')[1]!;
+      await act(async () => {
+        deleteABtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      });
+      await flush();
+      // Edit B while delete A is in flight and resolve B first.
+      const remainingB = container.querySelector('[data-testid="saved-reply"]')!;
+      await act(async () => {
+        remainingB.querySelectorAll('button')[0]!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      });
+      await act(async () => {
+        inputValue(container.querySelector('#saved-title')!, 'Giờ mở cửa cuối tuần');
+      });
+      await act(async () => {
+        container.querySelector('[data-testid="saved-reply-form"]')!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+      });
+      await flush();
+
+      // While B's save is in flight (with optimistic title in cache), delete A rejects: A returns at index 0 while B keeps its edited title.
+      await act(async () => {
+        deferredDeleteA.reject(new Error('Delete A blocked'));
+      });
+      await flush();
+      const restoredReplies = (testState.qc.getQueryData(savedKey) as { replies: SavedReplyView[] }).replies;
+      expect(restoredReplies.map((r) => [r.id, r.title])).toEqual([
+        [id(50), 'Chào khách'],
+        [id(51), 'Giờ mở cửa cuối tuần'],
+      ]);
+      const restoredDetail = testState.qc.getQueryData(detailKey) as ConversationDetail;
+      expect(restoredDetail.suggestions.map((r) => [r.id, r.title])).toEqual([
+        [id(50), 'Chào khách'],
+        [id(51), 'Giờ mở cửa cuối tuần'],
+      ]);
+      expect(restoredDetail.messages.map((m) => m.id)).toEqual(['m1', 'm-sse']);
+      await act(async () => {
+        deferredUpdateB.resolve({ id: id(51) });
+      });
+      await flush();
     } finally {
       restore();
     }
@@ -1035,7 +1106,7 @@ describe('mounted optimistic triage and UI primitives (#9224)', () => {
 
   it('consolidates AvailabilityControl Switch+Tooltip, DraftPanel Tooltip, and ContactPanel DisclosureCard & touch targets with zero native titles', async () => {
     seedDefaults();
-    testState.qc.setQueryData(orpc.conversations.availability.queryOptions({ input: {} }).queryKey, { me: { status: 'available' } });
+    seedCache(orpc.conversations.availability.queryOptions({ input: {} }).queryKey, { me: { status: 'available' } });
     const availabilityHtml = renderToStaticMarkup(
       <QueryClientProvider client={testState.qc}>
         <IntlProvider locale="en" messages={catalog('en')}>
@@ -1053,8 +1124,8 @@ describe('mounted optimistic triage and UI primitives (#9224)', () => {
     testState.qc.setQueryData(orpc.conversations.get.queryOptions({ input: { conversationId: id(1) } }).queryKey, detail);
     testState.qc.setQueryData(orpc.conversations.tasks.queryOptions({ input: { conversationId: id(1) } }).queryKey, { tasks: [] });
     testState.qc.setQueryData(orpc.email.topics.queryOptions().queryKey, { topics: [] });
-    testState.qc.setQueryData(orpc.chart.get.queryOptions().queryKey, { positions: [] });
-    testState.qc.setQueryData(
+    seedCache(orpc.chart.get.queryOptions().queryKey, { positions: [] });
+    seedCache(
       orpc.crm.deals.list.queryOptions({ input: { partyId: 'p1', status: 'open' } }).queryKey,
       { items: [{ id: 'd1' }] },
     );
