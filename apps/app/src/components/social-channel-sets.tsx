@@ -6,6 +6,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { useId, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { SOCIAL_QUEUE_SLOTS_MAX } from '@ludy/kernel-contract';
+import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
@@ -118,7 +119,7 @@ function SharedQueue({ set, canEdit }: { set: SetRow; canEdit: boolean }) {
     mutationFn: (queue: { timeZone: string; slots: At[] } | null) => client.social.channelSets.setQueue({ setId: set.id, queue }),
     onSuccess: (out, sent) => {
       // A change made while the save was on its way stays in the draft.
-      setDraft((d) => (d === sent ? null : d));
+      setDraft((d) => (sent === null || d === sent ? null : d));
       setDone({ following: out.following.length, own: out.own.length });
       // The members' own queues changed too.
       void queryClient.invalidateQueries({ queryKey: orpc.social.key() });
@@ -265,9 +266,50 @@ function GroupSuggestButton({ connectionIds, timeZone, slots, full, onSuggest }:
         {tq('suggest')}
       </Button>
       <span id={reason ? `${id}-why` : `${id}-how`} className="text-xs text-subtle-foreground">
-        {reason ?? t('queueSuggestHint', { days: String(BEST_TIME_DAYS), zone, marketing: names.marketing })}
+        {reason ?? t('queueSuggestHint', { days: String(BEST_TIME_DAYS), zone, name: names.marketing })}
       </span>
     </>
+  );
+}
+
+// Whether a channel's queue follows a channel set's shared queue (#9256) or keeps its own slots, and the one-click
+// switch to a set's shared queue. Editing the slots or the time zone below turns a follow into the channel's own slots.
+export function QueueFollow({ connectionId, followsSet, canEdit, unsaved }: { connectionId: string; followsSet: { id: string; name: string } | null; canEdit: boolean; unsaved: boolean }) {
+  const t = useTranslations('social');
+  const sets = useQuery(orpc.social.channelSets.list.queryOptions({ input: {} }));
+  const follow = useMutation({
+    mutationFn: (setId: string | null) => client.social.queues.followSet({ connectionId, setId }),
+    onSuccess: () => void queryClient.invalidateQueries({ queryKey: orpc.social.key() }),
+  });
+  const groups = (sets.data ?? []).filter((s) => s.queue && s.connectionIds.includes(connectionId) && s.id !== followsSet?.id);
+  if (!followsSet && groups.length === 0) return null;
+  return (
+    <div className="space-y-1.5">
+      <div className="flex flex-wrap items-center gap-2">
+        {followsSet ? <Badge variant="secondary">{t('queueFollows', { name: followsSet.name })}</Badge> : <Badge variant="outline">{t('queueOwn')}</Badge>}
+        {canEdit && followsSet && (
+          <Button variant="ghost" size="sm" className="max-md:min-h-11" disabled={unsaved || follow.isPending} onClick={() => follow.mutate(null)}>
+            {t('queueUseOwn')}
+          </Button>
+        )}
+        {canEdit &&
+          groups.map((g) => (
+            <Button
+              key={g.id}
+              variant="outline"
+              size="sm"
+              className="max-md:min-h-11"
+              disabled={unsaved || follow.isPending}
+              onClick={() => follow.mutate(g.id)}
+            >
+              {t('queueUseGroup', { name: g.name })}
+            </Button>
+          ))}
+      </div>
+      {followsSet && canEdit && <p className="text-xs text-subtle-foreground">{t('queueFollowsHint')}</p>}
+      {canEdit && groups.length > 0 && <p className="text-xs text-subtle-foreground">{unsaved ? t('saveQueueFirst') : t('queueUseGroupHint')}</p>}
+      {follow.error && <ErrorText>{errorMessage(follow.error)}</ErrorText>}
+    </div>
   );
 }
 

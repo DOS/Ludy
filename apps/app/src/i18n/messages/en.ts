@@ -30343,7 +30343,7 @@ export const en = {
       queueClear: 'Remove shared schedule',
       queueClearHint: 'Channels following the group keep the slots they have, as their own schedule.',
       queueSaved: '{following, number} following the group schedule, {own, number} keeping their own.',
-      queueSuggestHint: '{marketing} pools {days} days of metrics across the group to suggest the best times, in {zone}.',
+      queueSuggestHint: '{name} pools {days} days of metrics across the group to suggest the best times, in {zone}.',
       queueSuggestFew: 'Needs at least {min} posts with metrics across the group\'s channels ({posts} so far)',
     },
     bulkDrafts: {
@@ -34910,7 +34910,10 @@ export const en = {
       AI_SUMMARY_EMPTY: '{marketing} could not write a summary of this period; try again',
       AI_SUMMARY_FIGURE_INVENTED: '{marketing} wrote a number that is not among the period\'s figures, so its summary was dropped; write it again',
       CHANNEL_SET_NOT_FOUND: 'This channel set was not found',
+      CHANNEL_SET_NO_QUEUE: 'This channel set has no shared schedule yet',
+      CHANNEL_NOT_IN_SET: 'This channel is not in the chosen channel set',
       CHANNEL_SETS_FULL: 'An organization keeps at most 50 channel sets',
+      QUEUE_NOT_FOUND: 'This channel has no queue yet',
       THREAD_NOT_RETRYABLE: 'The thread of this channel does not need another try',
       NOTHING_TO_DUPLICATE: 'None of the channels of this post that you may use is still connected, so it cannot be duplicated',
       DUPLICATE_IN_PAST: 'The planned time of the copy has passed; pick a time in the future',
@@ -39707,6 +39710,7 @@ export const en = {
         list: 'List channel sets',
         remove: 'Remove a channel set',
         save: 'Save a channel set',
+        set_queue: 'Set shared queue for a channel set',
       },
       chat_alert: {
         get: 'Read the chat alert',
@@ -39902,6 +39906,7 @@ export const en = {
       },
       queue: {
         check_low: 'Check for a queue running low',
+        follow_set: 'Follow or leave a channel set queue',
         get: 'Read the queue',
         move_to_front: 'Move a post to the front of the queue',
         open_slots: "Read the queue's open slots",

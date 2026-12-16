@@ -2175,12 +2175,15 @@ export const queueGet = defineQuery({
     const followed = queue.inherit_set_id
       ? await ctx.trx
           .selectFrom('ludy_social.channel_set')
-          .select(['id', 'name', 'connection_ids'])
+          .select(['id', 'name', 'connection_ids', 'queue_time_zone'])
           .where('org_id', '=', ctx.orgId)
           .where('id', '=', queue.inherit_set_id)
           .executeTakeFirst()
       : undefined;
-    const followsSet = followed && followed.connection_ids.includes(input.connectionId) ? { id: followed.id, name: followed.name } : null;
+    const followsSet =
+      followed && followed.queue_time_zone !== null && followed.connection_ids.includes(input.connectionId.toLowerCase())
+        ? { id: followed.id, name: followed.name }
+        : null;
     const slots = await ctx.trx
       .selectFrom('ludy_social.queue_slot')
       .select(['weekday', 'minute', 'label', 'label_id', 'active'])

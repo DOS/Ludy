@@ -43,7 +43,7 @@ import { PublishHoldCard } from '../components/social-publish-hold.tsx';
 import { BannedWordsCard } from '../components/social-banned-words.tsx';
 import { ReviewChecklistCard } from '../components/social-review-checklist.tsx';
 import { ChannelAccessCard, useChannelScope } from '../components/social-channel-access.tsx';
-import { ChannelSetsCard } from '../components/social-channel-sets.tsx';
+import { ChannelSetsCard, QueueFollow } from '../components/social-channel-sets.tsx';
 import { TelegramChats } from '../components/social-telegram-chats.tsx';
 import { SignatureEditor } from '../components/social-signature.tsx';
 import { QueueCopy, QueueSuggestButton } from '../components/social-queue-tools.tsx';
@@ -365,47 +365,6 @@ function QueueEditor({ channel, canEdit, copyTargets }: { channel: Channel; canE
         unsaved={Boolean(draft)}
         canEdit={canEdit}
       />
-    </div>
-  );
-}
-
-// Whether the channel's queue follows a channel set's shared queue (#9256) or keeps its own slots, and the one-click
-// switch to a set's shared queue. Editing the slots or the time zone below turns a follow into the channel's own slots.
-function QueueFollow({ connectionId, followsSet, canEdit, unsaved }: { connectionId: string; followsSet: { id: string; name: string } | null; canEdit: boolean; unsaved: boolean }) {
-  const t = useTranslations('social');
-  const sets = useQuery(orpc.social.channelSets.list.queryOptions({ input: {} }));
-  const follow = useMutation({
-    mutationFn: (setId: string | null) => client.social.queues.followSet({ connectionId, setId }),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: orpc.social.key() }),
-  });
-  const groups = (sets.data ?? []).filter((s) => s.queue && s.connectionIds.includes(connectionId) && s.id !== followsSet?.id);
-  if (!followsSet && groups.length === 0) return null;
-  return (
-    <div className="space-y-1.5">
-      <div className="flex flex-wrap items-center gap-2">
-        {followsSet ? <Badge variant="secondary">{t('queueFollows', { name: followsSet.name })}</Badge> : <Badge variant="outline">{t('queueOwn')}</Badge>}
-        {canEdit && followsSet && (
-          <Button variant="ghost" size="sm" className="max-md:min-h-11" disabled={unsaved || follow.isPending} onClick={() => follow.mutate(null)}>
-            {t('queueUseOwn')}
-          </Button>
-        )}
-        {canEdit &&
-          groups.map((g) => (
-            <Button
-              key={g.id}
-              variant="outline"
-              size="sm"
-              className="max-md:min-h-11"
-              disabled={unsaved || follow.isPending}
-              onClick={() => follow.mutate(g.id)}
-            >
-              {t('queueUseGroup', { name: g.name })}
-            </Button>
-          ))}
-      </div>
-      {followsSet && canEdit && <p className="text-xs text-subtle-foreground">{t('queueFollowsHint')}</p>}
-      {canEdit && groups.length > 0 && <p className="text-xs text-subtle-foreground">{unsaved ? t('saveQueueFirst') : t('queueUseGroupHint')}</p>}
-      {follow.error && <ErrorText>{errorMessage(follow.error)}</ErrorText>}
     </div>
   );
 }

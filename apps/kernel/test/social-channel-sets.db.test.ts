@@ -126,7 +126,9 @@ suite('social channel sets on PostgreSQL (#774)', () => {
 
   // A shared posting queue on a set (#9256).
   type Queue = { slots: { weekday: number; minute: number }[]; timeZone: string | null; nextFree: string[]; followsSet?: { id: string; name: string } | null };
+  type PostView = { variants: { id: string; connectionId: string; revision: number; contentHash: string; queueSlotAt: string | null }[] };
   const queueOf = (o: Org, user: string, connectionId: string) => rt.query<Queue>('social.queue.get', { connectionId }, { actor: asUser(user), orgId: o.orgId });
+  const getPost = (o: Org, postId: string) => rt.query<PostView>('social.post.get', { postId }, { actor: asUser(o.viewer), orgId: o.orgId });
   const shared = { timeZone: 'Asia/Ho_Chi_Minh', slots: [{ weekday: 1, minute: 540 }, { weekday: 3, minute: 1200 }] };
   const plain = (q: Queue) => q.slots.map((s) => ({ weekday: s.weekday, minute: s.minute }));
 
@@ -152,6 +154,25 @@ suite('social channel sets on PostgreSQL (#774)', () => {
     const kept = await queueOf(o, o.owner, own);
     expect(plain(kept)).toEqual([{ weekday: 5, minute: 600 }]);
     expect(kept.followsSet).toBeNull();
+    // Scheduling a post with "Thêm vào hàng đợi" places the inheriting channel on the set's next free slot and the
+    // overridden channel on its own next free slot.
+    const nextA = (await queueOf(o, o.viewer, a)).nextFree[0];
+    const nextOwn = kept.nextFree[0];
+    const { postId } = await exec<{ postId: string }>(o, o.member, 'social.post.create', {
+      body: 'Bài đăng dùng hàng đợi nhóm',
+      channels: [{ connectionId: a }, { connectionId: own }],
+    });
+    await exec(o, o.member, 'social.post.submit', { postId });
+    const created = await getPost(o, postId);
+    await exec(o, o.owner, 'social.variant.decide', {
+      postId,
+      decision: 'approved',
+      variants: created.variants.map((v) => ({ variantId: v.id, revision: v.revision, contentHash: v.contentHash })),
+    });
+    await exec(o, o.owner, 'social.variant.schedule', { postId, queue: true });
+    const scheduled = await getPost(o, postId);
+    expect(scheduled.variants.find((v) => v.connectionId === a)?.queueSlotAt).toBe(nextA);
+    expect(scheduled.variants.find((v) => v.connectionId === own)?.queueSlotAt).toBe(nextOwn);
     const listed = (await sets(o, o.member))[0] as Set & { queue: unknown; following: string[] };
     expect(listed.queue).toEqual(shared);
     expect(new Set(listed.following)).toEqual(new Set([a, b]));
@@ -225,5 +246,26 @@ suite('social channel sets on PostgreSQL (#774)', () => {
     // Another org cannot reach the set.
     const other = await org();
     expect(await code(exec(other, other.owner, 'social.channel_set.set_queue', { setId: second, queue: shared }))).toBe('CHANNEL_SET_NOT_FOUND');
+  });
+
+  it('locks removed and added members in id order without deadlock when saving sets concurrently', async () => {
+    const o = await org();
+    const raw = [await connection(o.orgId, o.owner), await connection(o.orgId, o.owner)].sort();
+    const low = raw[0] as string;
+    const high = raw[1] as string;
+    const setS = (await exec<{ setId: string }>(o, o.owner, 'social.channel_set.save', { name: 'Bộ S', connectionIds: [high] })).setId;
+    const setT = (await exec<{ setId: string }>(o, o.owner, 'social.channel_set.save', { name: 'Bộ T', connectionIds: [low, high] })).setId;
+    await exec(o, o.owner, 'social.channel_set.set_queue', { setId: setS, queue: shared });
+    // Concurrently: S removes high and adds low while T configures [low, high], so both lock [low, high] in id order.
+    const [savedS, queuedT] = await Promise.all([
+      exec<{ setId: string }>(o, o.owner, 'social.channel_set.save', { setId: setS, name: 'Bộ S', connectionIds: [low] }),
+      exec<{ following: string[]; own: string[] }>(o, o.owner, 'social.channel_set.set_queue', {
+        setId: setT,
+        queue: { timeZone: 'UTC', slots: [{ weekday: 2, minute: 600 }] },
+      }),
+    ]);
+    expect(savedS.setId).toBe(setS);
+    expect([...queuedT.following, ...queuedT.own].sort()).toEqual([low, high]);
+    expect((await queueOf(o, o.owner, high)).followsSet).not.toEqual({ id: setS, name: 'Bộ S' });
   });
 });

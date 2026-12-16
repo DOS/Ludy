@@ -30347,7 +30347,7 @@ export const vi = {
       queueClear: 'Bỏ lịch chung',
       queueClearHint: 'Các kênh đang theo lịch nhóm giữ nguyên khung giờ hiện có, thành lịch riêng của kênh.',
       queueSaved: '{following, number} kênh theo lịch nhóm, {own, number} kênh giữ lịch riêng.',
-      queueSuggestHint: '{marketing} gộp số liệu {days} ngày của mọi kênh trong nhóm để gợi ý giờ đẹp, theo múi giờ {zone}.',
+      queueSuggestHint: '{name} gộp số liệu {days} ngày của mọi kênh trong nhóm để gợi ý giờ đẹp, theo múi giờ {zone}.',
       queueSuggestFew: 'Cần ít nhất {min} bài có số liệu trên các kênh của nhóm (hiện có {posts} bài)',
     },
     bulkDrafts: {
@@ -34914,7 +34914,10 @@ export const vi = {
       AI_SUMMARY_EMPTY: '{marketing} chưa viết được tóm tắt cho kỳ này, hãy thử lại',
       AI_SUMMARY_FIGURE_INVENTED: '{marketing} đã đưa vào một con số không có trong số liệu của kỳ nên bản tóm tắt bị bỏ; hãy bấm viết lại',
       CHANNEL_SET_NOT_FOUND: 'Không tìm thấy bộ kênh này',
+      CHANNEL_SET_NO_QUEUE: 'Bộ kênh này chưa có lịch đăng chung',
+      CHANNEL_NOT_IN_SET: 'Kênh này không thuộc bộ kênh đã chọn',
       CHANNEL_SETS_FULL: 'Mỗi tổ chức lưu tối đa 50 bộ kênh',
+      QUEUE_NOT_FOUND: 'Kênh này chưa có hàng đợi',
       THREAD_NOT_RETRYABLE: 'Chuỗi bài của kênh này không cần thử lại',
       NOTHING_TO_DUPLICATE: 'Các kênh bạn dùng được của bài này không còn kết nối nên chưa nhân bản được',
       DUPLICATE_IN_PAST: 'Giờ dự kiến của bản sao đã qua; hãy chọn một giờ ở tương lai',
@@ -39711,6 +39714,7 @@ export const vi = {
         list: 'Xem các bộ kênh',
         remove: 'Xóa bộ kênh',
         save: 'Lưu bộ kênh',
+        set_queue: 'Đặt lịch đăng chung cho bộ kênh',
       },
       chat_alert: {
         get: 'Xem cài đặt báo qua chat',
@@ -39906,6 +39910,7 @@ export const vi = {
       },
       queue: {
         check_low: 'Kiểm tra hàng đợi sắp hết bài',
+        follow_set: 'Theo hoặc bỏ lịch chung của bộ kênh',
         get: 'Xem hàng đợi',
         move_to_front: 'Đưa bài lên đầu hàng đợi',
         open_slots: 'Xem khung giờ còn trống trong hàng đợi',
