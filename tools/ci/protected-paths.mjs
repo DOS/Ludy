@@ -18,6 +18,7 @@ export const PROTECTED_PATHS = [
   // CI, repository config and the agent harness.
   [/^\.github\/workflows\//, 'CI workflow'],
   [/^\.github\/actions\//, 'CI action'],
+  [/^\.github\/codeql\//, 'CodeQL scan config'],
   [/^\.github\/CODEOWNERS$/, 'code owners'],
   [/^\.githooks\//, 'git hook'],
   [/^tools\/install-git-hooks\.mjs$/, 'git hook installer'],

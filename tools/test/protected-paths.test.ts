@@ -8,6 +8,7 @@ describe('protected-path detection (G6)', () => {
   it('flags the G6 paths, the gate itself, dependencies and test runners', () => {
     const protectedFiles = [
       '.github/workflows/ci.yml',
+      '.github/codeql/codeql-config.yml',
       '.github/CODEOWNERS',
       '.githooks/pre-commit',
       'tools/install-git-hooks.mjs',
