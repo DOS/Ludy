@@ -212,6 +212,8 @@ const PENDING_TABLES = new Set<string>([
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
+  // #9180 (eSign Slice 95b, ADR-0069, step 0): non-PII post-seal hash anchor receipt per sealed envelope (org_id, apply_tenant_rls). Lands before its table.
+  'ludy_sign.envelope_anchor_receipt',
   // #7721 Step 0 -> #7731 (eSign Slice 20; Refs #3318): ludy_sign.clause_snippet graduated to active RLS checks.
   // #7358 Step 0 -> #7353 (eSign Slice 15a; Refs #3318): ludy_sign.envelope_folder, ludy_sign.envelope_star, and ludy_sign.folder graduated to active RLS checks.
   // #7835 Step 0 -> #7840 (eSign Wave 4B Slice 30; Refs #3318): ludy_sign.envelope_installment graduated to active RLS checks.
@@ -8460,6 +8462,27 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   },
   // eSign Slice 1 (#3330 / #3323): a signing packet whose source_file_id is a logical ref to ludy_kernel.file (no cross-module FK).
   'ludy_sign.envelope': { make: (o) => ({ row: signEnvelopeRow(o) }) },
+  // eSign Slice 95b / ADR-0069 (#9180, step 0): non-PII post-seal hash anchor receipt bound to an envelope (tenant RLS via apply_tenant_rls). Lands in PENDING_TABLES before its migration.
+  'ludy_sign.envelope_anchor_receipt': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const envelope = signEnvelopeRow(o);
+      return {
+        setup: [{ table: 'ludy_sign.envelope', values: envelope }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          envelope_id: envelope.id,
+          sealed_sha256: envelope.source_sha256,
+          provider_id: 'none',
+          provider_kind: 'none',
+          status: 'pending',
+          merkle_root: hex64(),
+          merkle_proof_json: '[]',
+        },
+      };
+    },
+  },
   // eSign Slice 9a (#6346, step 0): pre-send internal approval step bound to a draft envelope; agent reads none.
   'ludy_sign.envelope_approval_step': {
     make: (o) => {

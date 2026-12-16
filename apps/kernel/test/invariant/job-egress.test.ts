@@ -190,6 +190,11 @@ const OTHER_SENDS: Readonly<Record<string, OtherSendWhy>> = {
   // The sweep (every minute) hands queued eSign outbound webhook deliveries to sign-hook-deliver; each exists only for an endpoint an owner or admin configured through sign.webhook.create,
   // which declares the external effect (eSign Slice 5b, #4438 / #4440).
   [otherSendKey(`${QUEUES.signHookSweep} handler`, QUEUES.signHookDeliver)]: { command: 'sign.webhook.create' },
+  // ADR-0069 hash anchoring (#9180, step 0): the sweep (QUEUE_EGRESS: 'none') batches one-way sealed_sha256 digests into domain-separated Merkle roots (zero PII; confidential hr_contract and meeting_minutes default opt-out)
+  // and enqueues opaque batch jobs to sign-anchor-submit only when SIGN_HASH_ANCHOR_PROVIDER is configured (default 'none' makes zero network calls).
+  [otherSendKey('sign-anchor-sweep handler', 'sign-anchor-submit')]: {
+    reason: 'ADR-0069 post-seal hash anchoring sweep (#9180): batches one-way sealed_sha256 digests into domain-separated Merkle roots (zero PII, confidential envelopes default opt-out) and submits only when an anchor provider is configured',
+  },
   // The push to MISA AMIS (S3b, #3902): while rows wait for MISA's answer the job queues itself again a little later, for a connection whose vouchers an owner or admin confirmed through
   // finance.misa_amis.push, which declares the external effect; the job's own send is committed to the external_call ledger by finance.misa_amis.push_begin before it is made.
   [otherSendKey(`${QUEUES.misaAmisPush} handler`, QUEUES.misaAmisPush)]: { command: 'finance.misa_amis.push' },
@@ -223,7 +228,9 @@ const OTHER_SENDS: Readonly<Record<string, OtherSendWhy>> = {
 // Reviewed send sites that may be listed before the site exists, so the two steps of an invariant change can land apart (the PENDING_DEPS pattern): each names the issue that adds
 // the site. While the site is absent from the code the entry is not required to be found and its command is not required to exist; once the site is found it is reviewed like
 // any other. Remove the entry here once the site is on the base branch.
-const OTHER_SENDS_PENDING: Readonly<Record<string, string>> = {};
+const OTHER_SENDS_PENDING: Readonly<Record<string, string>> = {
+  [otherSendKey('sign-anchor-sweep handler', 'sign-anchor-submit')]: '#9180',
+};
 
 // Events that feed a queue with egress and that no command emits: a definer writes them for a request without one.
 const NO_COMMAND: Readonly<Record<string, string>> = {
