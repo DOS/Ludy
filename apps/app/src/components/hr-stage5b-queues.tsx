@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Owner/admin HR review queues for employee onboarding confirmations and 2-level overtime (OT) requests (#4448, Stage 5B).
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useEffect, useRef, useState } from 'react';
+import { startTransition, useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   HR_ONBOARDING_STATUSES,
@@ -17,11 +17,19 @@ import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { cn } from '@ludy/ui/lib/utils';
+import {
+  handleOptimisticQueueError,
+  isSameOrgContext,
+  prepareOptimisticQueueMutation,
+  useMountedRef,
+} from './hr/hr-optimistic-queue.ts';
+import { QueueCardsSkeleton } from './hr/hr-skeletons.tsx';
 import { HrApprovalPeekSheet } from './hr-approval-peek.tsx';
-import { ErrorText, TableSkeleton } from './ui.tsx';
+import { ErrorText } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { useListPeekNav } from '../lib/list-peek-nav.ts';
+import { toast } from '../lib/toast.ts';
 
 const ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
 const PHONE_TARGET = 'max-md:min-h-11';
@@ -39,26 +47,102 @@ export function HrOnboardingReviewQueue() {
   const [statusFilter, setStatusFilter] = useState<HrOnboardingStatus | ''>('');
   const [notes, setNotes] = useState<Record<string, string>>({});
   const listRef = useRef<HTMLDivElement>(null);
+  const mountedRef = useMountedRef();
+
+  const onboardingListOptions = orpc.hr.onboarding.list.queryOptions({
+    input: {
+      limit: 100,
+      ...(statusFilter ? { status: statusFilter } : {}),
+    },
+  });
 
   const q = useQuery({
-    ...orpc.hr.onboarding.list.queryOptions({
-      input: {
-        limit: 100,
-        ...(statusFilter ? { status: statusFilter } : {}),
-      },
-    }),
+    ...onboardingListOptions,
     ...ONCE,
   });
+
+  const restoreOnboardingNote = (submissionId: string, note: string) => {
+    setNotes((cur) => ({ ...cur, [submissionId]: note }));
+  };
+
+  const clearOnboardingNote = (submissionId: string) => {
+    setNotes((cur) => {
+      if (!(submissionId in cur)) return cur;
+      const next = { ...cur };
+      delete next[submissionId];
+      return next;
+    });
+  };
 
   const approve = useMutation({
     mutationFn: ({ submissionId, note }: { submissionId: string; note?: string }) =>
       client.hr.onboarding.approve({ submissionId, ...(note ? { note } : {}) }),
-    onSuccess: refreshHr,
+    onMutate: (vars) =>
+      prepareOptimisticQueueMutation<HrOnboardingSubmissionView>({
+        itemId: vars.submissionId,
+        cancelPrefixKey: orpc.hr.onboarding.list.key(),
+        queryKey: onboardingListOptions.queryKey,
+        statusFilter,
+        nextStatus: 'approved',
+        previousNote: notes[vars.submissionId],
+        clearNote: () => clearOnboardingNote(vars.submissionId),
+        updateRow: (row) => ({
+          ...row,
+          status: 'approved',
+          decisionNote: vars.note ?? row.decisionNote,
+        }),
+      }),
+    onError: (err, _vars, context) =>
+      handleOptimisticQueueError({
+        err,
+        context,
+        mountedRef,
+        restoreNote: restoreOnboardingNote,
+        formatRollbackToast: (message) => th('toast.rollbackFailed', { message }),
+      }),
+    onSuccess: (_res, _vars, context) => {
+      if (!isSameOrgContext(context)) return;
+      toast(th('toast.onboardingApproved'), 'success');
+    },
+    onSettled: async (_res, _err, _vars, context) => {
+      if (!isSameOrgContext(context)) return;
+      await refreshHr();
+    },
   });
   const reject = useMutation({
     mutationFn: ({ submissionId, note }: { submissionId: string; note?: string }) =>
       client.hr.onboarding.reject({ submissionId, ...(note ? { note } : {}) }),
-    onSuccess: refreshHr,
+    onMutate: (vars) =>
+      prepareOptimisticQueueMutation<HrOnboardingSubmissionView>({
+        itemId: vars.submissionId,
+        cancelPrefixKey: orpc.hr.onboarding.list.key(),
+        queryKey: onboardingListOptions.queryKey,
+        statusFilter,
+        nextStatus: 'rejected',
+        previousNote: notes[vars.submissionId],
+        clearNote: () => clearOnboardingNote(vars.submissionId),
+        updateRow: (row) => ({
+          ...row,
+          status: 'rejected',
+          decisionNote: vars.note ?? row.decisionNote,
+        }),
+      }),
+    onError: (err, _vars, context) =>
+      handleOptimisticQueueError({
+        err,
+        context,
+        mountedRef,
+        restoreNote: restoreOnboardingNote,
+        formatRollbackToast: (message) => th('toast.rollbackFailed', { message }),
+      }),
+    onSuccess: (_res, _vars, context) => {
+      if (!isSameOrgContext(context)) return;
+      toast(th('toast.onboardingRejected'), 'success');
+    },
+    onSettled: async (_res, _err, _vars, context) => {
+      if (!isSameOrgContext(context)) return;
+      await refreshHr();
+    },
   });
 
   const rows: readonly HrOnboardingSubmissionView[] = q.data ?? [];
@@ -103,13 +187,16 @@ export function HrOnboardingReviewQueue() {
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 className="text-base font-medium text-foreground">{t('title')}</h2>
-          <p className="text-xs text-subtle-foreground">{t('subtitle')}</p>
+          <p className="text-xs text-muted-foreground">{t('subtitle')}</p>
         </div>
         <NativeSelect
           className={PHONE_SELECT_TARGET}
           aria-label={t('filterLabel')}
           value={statusFilter}
-          onChange={(ev) => setStatusFilter((ev.target.value || '') as HrOnboardingStatus | '')}
+          onChange={(ev) => {
+            const nextStatus = (ev.target.value || '') as HrOnboardingStatus | '';
+            startTransition(() => setStatusFilter(nextStatus));
+          }}
           data-testid="hr-onboarding-queue-filter"
         >
           <NativeSelectOption value="">{t('filterAll')}</NativeSelectOption>
@@ -123,15 +210,15 @@ export function HrOnboardingReviewQueue() {
       {approve.error && <ErrorText>{errorMessage(approve.error)}</ErrorText>}
       {reject.error && <ErrorText>{errorMessage(reject.error)}</ErrorText>}
       {q.isPending ? (
-        <TableSkeleton columns={4} rows={2} />
+        <QueueCardsSkeleton rows={2} testId="hr-onboarding-queue-skeleton" />
       ) : q.error ? (
         <ErrorText>{errorMessage(q.error)}</ErrorText>
       ) : rows.length === 0 ? (
-        <p className="text-sm text-subtle-foreground" data-testid="hr-onboarding-queue-empty">
+        <p className="text-sm text-muted-foreground" data-testid="hr-onboarding-queue-empty">
           {t('empty')}
         </p>
       ) : (
-        <div ref={listRef} className="space-y-2">
+        <div ref={listRef} className="divide-y divide-border rounded-md bg-muted/30">
           {rows.map((r) => {
             const note = notes[r.id]?.trim() || undefined;
             const { confirmedItems, updatedFields } = describeOnboarding(r);
@@ -143,8 +230,8 @@ export function HrOnboardingReviewQueue() {
                 data-selected={selected ? 'true' : undefined}
                 onClick={(event) => peek.onRowClick(r.id, event)}
                 className={cn(
-                  'cursor-pointer space-y-2 rounded-md border p-3 text-sm transition-colors',
-                  selected ? 'border-primary/50 bg-primary/5' : 'hover:bg-muted/40',
+                  'cursor-pointer space-y-2 p-3 text-sm transition-colors',
+                  selected ? 'bg-primary/10 ring-1 ring-inset ring-primary/40' : 'hover:bg-muted/50',
                 )}
                 data-testid="hr-onboarding-queue-row"
               >
@@ -162,6 +249,7 @@ export function HrOnboardingReviewQueue() {
                       type="button"
                       size="xs"
                       variant="ghost"
+                      className={PHONE_TARGET}
                       data-peek-trigger={r.id}
                       data-testid="hr-onboarding-queue-peek-btn"
                       aria-label={th('peek.inspectOf', { name: r.employeeName })}
@@ -172,14 +260,14 @@ export function HrOnboardingReviewQueue() {
                   </div>
                 </div>
                 {confirmedItems.length > 0 && (
-                  <p className="text-xs text-subtle-foreground">{t('itemsConfirmed', { items: confirmedItems.join(', ') })}</p>
+                  <p className="text-xs text-muted-foreground">{t('itemsConfirmed', { items: confirmedItems.join(', ') })}</p>
                 )}
                 <p className="text-xs text-foreground">
                   {updatedFields.length > 0
                     ? t('pendingFields', { fields: updatedFields.join(' · ') })
                     : t('noFieldsHint')}
                 </p>
-                {r.note && <p className="text-xs text-subtle-foreground">{r.note}</p>}
+                {r.note && <p className="text-xs text-muted-foreground">{r.note}</p>}
                 {r.decisionNote && <p className="text-xs text-muted-foreground">{r.decisionNote}</p>}
                 {r.status === 'pending' && (
                   <div className="flex flex-wrap items-center gap-2">
@@ -303,14 +391,17 @@ export function HrOvertimeReviewQueue() {
   const [statusFilter, setStatusFilter] = useState<HrOvertimeStatus | ''>('');
   const [notes, setNotes] = useState<Record<string, string>>({});
   const listRef = useRef<HTMLDivElement>(null);
+  const mountedRef = useMountedRef();
+
+  const overtimeListOptions = orpc.hr.overtimeRequests.list.queryOptions({
+    input: {
+      limit: 100,
+      ...(statusFilter ? { status: statusFilter } : {}),
+    },
+  });
 
   const q = useQuery({
-    ...orpc.hr.overtimeRequests.list.queryOptions({
-      input: {
-        limit: 100,
-        ...(statusFilter ? { status: statusFilter } : {}),
-      },
-    }),
+    ...overtimeListOptions,
     ...ONCE,
   });
 
@@ -320,30 +411,145 @@ export function HrOvertimeReviewQueue() {
   });
   const requireL1 = settingsQ.data?.requireL1 ?? false;
 
+  const restoreOvertimeNote = (requestId: string, note: string) => {
+    setNotes((cur) => ({ ...cur, [requestId]: note }));
+  };
+
+  const clearOvertimeNote = (requestId: string) => {
+    setNotes((cur) => {
+      if (!(requestId in cur)) return cur;
+      const next = { ...cur };
+      delete next[requestId];
+      return next;
+    });
+  };
+
   const setRequireL1 = useMutation({
     mutationFn: (next: boolean) => client.hr.overtimeRequests.settings.set({ requireL1: next }),
-    onSuccess: refreshHr,
+    onSuccess: async () => {
+      await refreshHr();
+      toast(th('toast.overtimeRuleUpdated'), 'success');
+    },
+    onError: (err) => {
+      toast(th('toast.actionFailed', { message: errorMessage(err) }), 'error');
+    },
   });
 
   const approveL1 = useMutation({
     mutationFn: ({ requestId, note }: { requestId: string; note?: string }) =>
       client.hr.overtimeRequests.approveL1({ requestId, ...(note ? { note } : {}) }),
-    onSuccess: refreshHr,
+    onMutate: (vars) =>
+      prepareOptimisticQueueMutation<HrOvertimeRequestView>({
+        itemId: vars.requestId,
+        cancelPrefixKey: orpc.hr.overtimeRequests.list.key(),
+        queryKey: overtimeListOptions.queryKey,
+        statusFilter,
+        nextStatus: 'pending_final',
+        previousNote: notes[vars.requestId],
+        clearNote: () => clearOvertimeNote(vars.requestId),
+        updateRow: (row) => ({
+          ...row,
+          status: 'pending_final',
+          decisionNote: vars.note ?? row.decisionNote,
+        }),
+      }),
+    onError: (err, _vars, context) =>
+      handleOptimisticQueueError({
+        err,
+        context,
+        mountedRef,
+        restoreNote: restoreOvertimeNote,
+        formatRollbackToast: (message) => th('toast.rollbackFailed', { message }),
+      }),
+    onSuccess: (_res, _vars, context) => {
+      if (!isSameOrgContext(context)) return;
+      toast(th('toast.overtimeL1Approved'), 'success');
+    },
+    onSettled: async (_res, _err, _vars, context) => {
+      if (!isSameOrgContext(context)) return;
+      await refreshHr();
+    },
   });
   const approveFinal = useMutation({
     mutationFn: ({ requestId, note }: { requestId: string; note?: string }) =>
       client.hr.overtimeRequests.approveFinal({ requestId, ...(note ? { note } : {}) }),
-    onSuccess: refreshHr,
+    onMutate: (vars) =>
+      prepareOptimisticQueueMutation<HrOvertimeRequestView>({
+        itemId: vars.requestId,
+        cancelPrefixKey: orpc.hr.overtimeRequests.list.key(),
+        queryKey: overtimeListOptions.queryKey,
+        statusFilter,
+        nextStatus: 'approved',
+        previousNote: notes[vars.requestId],
+        clearNote: () => clearOvertimeNote(vars.requestId),
+        updateRow: (row) => ({
+          ...row,
+          status: 'approved',
+          decisionNote: vars.note ?? row.decisionNote,
+        }),
+      }),
+    onError: (err, _vars, context) =>
+      handleOptimisticQueueError({
+        err,
+        context,
+        mountedRef,
+        restoreNote: restoreOvertimeNote,
+        formatRollbackToast: (message) => th('toast.rollbackFailed', { message }),
+      }),
+    onSuccess: (_res, _vars, context) => {
+      if (!isSameOrgContext(context)) return;
+      toast(th('toast.overtimeApproved'), 'success');
+    },
+    onSettled: async (_res, _err, _vars, context) => {
+      if (!isSameOrgContext(context)) return;
+      await refreshHr();
+    },
   });
   const reject = useMutation({
     mutationFn: ({ requestId, note }: { requestId: string; note?: string }) =>
       client.hr.overtimeRequests.reject({ requestId, ...(note ? { note } : {}) }),
-    onSuccess: refreshHr,
+    onMutate: (vars) =>
+      prepareOptimisticQueueMutation<HrOvertimeRequestView>({
+        itemId: vars.requestId,
+        cancelPrefixKey: orpc.hr.overtimeRequests.list.key(),
+        queryKey: overtimeListOptions.queryKey,
+        statusFilter,
+        nextStatus: 'rejected',
+        previousNote: notes[vars.requestId],
+        clearNote: () => clearOvertimeNote(vars.requestId),
+        updateRow: (row) => ({
+          ...row,
+          status: 'rejected',
+          decisionNote: vars.note ?? row.decisionNote,
+        }),
+      }),
+    onError: (err, _vars, context) =>
+      handleOptimisticQueueError({
+        err,
+        context,
+        mountedRef,
+        restoreNote: restoreOvertimeNote,
+        formatRollbackToast: (message) => th('toast.rollbackFailed', { message }),
+      }),
+    onSuccess: (_res, _vars, context) => {
+      if (!isSameOrgContext(context)) return;
+      toast(th('toast.overtimeRejected'), 'success');
+    },
+    onSettled: async (_res, _err, _vars, context) => {
+      if (!isSameOrgContext(context)) return;
+      await refreshHr();
+    },
   });
   const creditCompOff = useMutation({
     mutationFn: ({ requestId }: { requestId: string }) =>
       client.hr.overtimeRequests.creditCompOff({ requestId }),
-    onSuccess: refreshHr,
+    onSuccess: async () => {
+      await refreshHr();
+      toast(th('toast.compOffCredited'), 'success');
+    },
+    onError: (err) => {
+      toast(th('toast.actionFailed', { message: errorMessage(err) }), 'error');
+    },
   });
 
   const rows: readonly HrOvertimeRequestView[] = q.data ?? [];
@@ -366,7 +572,7 @@ export function HrOvertimeReviewQueue() {
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 className="text-base font-medium text-foreground">{t('title')}</h2>
-          <p className="text-xs text-subtle-foreground">{t('subtitle')}</p>
+          <p className="text-xs text-muted-foreground">{t('subtitle')}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Button
@@ -386,7 +592,10 @@ export function HrOvertimeReviewQueue() {
             className={PHONE_SELECT_TARGET}
             aria-label={t('filterLabel')}
             value={statusFilter}
-            onChange={(ev) => setStatusFilter((ev.target.value || '') as HrOvertimeStatus | '')}
+            onChange={(ev) => {
+              const nextStatus = (ev.target.value || '') as HrOvertimeStatus | '';
+              startTransition(() => setStatusFilter(nextStatus));
+            }}
             data-testid="hr-overtime-queue-filter"
           >
             <NativeSelectOption value="">{t('filterAll')}</NativeSelectOption>
@@ -398,7 +607,7 @@ export function HrOvertimeReviewQueue() {
           </NativeSelect>
         </div>
       </div>
-      <p className="text-xs text-subtle-foreground" data-testid="hr-overtime-require-l1-hint">
+      <p className="text-xs text-muted-foreground" data-testid="hr-overtime-require-l1-hint">
         {t('requireL1Hint')}
       </p>
       {setRequireL1.error && <ErrorText>{errorMessage(setRequireL1.error)}</ErrorText>}
@@ -407,15 +616,15 @@ export function HrOvertimeReviewQueue() {
       {reject.error && <ErrorText>{errorMessage(reject.error)}</ErrorText>}
       {creditCompOff.error && <ErrorText>{errorMessage(creditCompOff.error)}</ErrorText>}
       {q.isPending ? (
-        <TableSkeleton columns={4} rows={2} />
+        <QueueCardsSkeleton rows={2} testId="hr-overtime-queue-skeleton" />
       ) : q.error ? (
         <ErrorText>{errorMessage(q.error)}</ErrorText>
       ) : rows.length === 0 ? (
-        <p className="text-sm text-subtle-foreground" data-testid="hr-overtime-queue-empty">
+        <p className="text-sm text-muted-foreground" data-testid="hr-overtime-queue-empty">
           {t('empty')}
         </p>
       ) : (
-        <div ref={listRef} className="space-y-2">
+        <div ref={listRef} className="divide-y divide-border rounded-md bg-muted/30">
           {rows.map((r) => {
             const note = notes[r.id]?.trim() || undefined;
             const pending = r.status === 'pending_l1' || r.status === 'pending_final';
@@ -427,8 +636,8 @@ export function HrOvertimeReviewQueue() {
                 data-selected={selected ? 'true' : undefined}
                 onClick={(event) => peek.onRowClick(r.id, event)}
                 className={cn(
-                  'cursor-pointer space-y-2 rounded-md border p-3 text-sm transition-colors',
-                  selected ? 'border-primary/50 bg-primary/5' : 'hover:bg-muted/40',
+                  'cursor-pointer space-y-2 p-3 text-sm transition-colors',
+                  selected ? 'bg-primary/10 ring-1 ring-inset ring-primary/40' : 'hover:bg-muted/50',
                 )}
                 data-testid="hr-overtime-queue-row"
               >
@@ -482,6 +691,7 @@ export function HrOvertimeReviewQueue() {
                     type="button"
                     size="xs"
                     variant="ghost"
+                    className={PHONE_TARGET}
                     data-peek-trigger={r.id}
                     data-testid="hr-overtime-queue-peek-btn"
                     aria-label={th('peek.inspectOf', { name: r.employeeName })}
@@ -490,7 +700,7 @@ export function HrOvertimeReviewQueue() {
                     {th('peek.inspect')}
                   </Button>
                 </div>
-                {r.reason && <p className="text-xs text-subtle-foreground">{r.reason}</p>}
+                {r.reason && <p className="text-xs text-muted-foreground">{r.reason}</p>}
                 {r.decisionNote && <p className="text-xs text-muted-foreground">{r.decisionNote}</p>}
                 {pending && (
                   <div className="flex flex-wrap items-center gap-2">

@@ -3,7 +3,7 @@
 // Displays monthly departing employees, blockers, final settlement totals, 03/TNCN & D02-LT status,
 // 1-click 4-sheet .xlsx download, and an explicit human-approved confirmation flow for settle_and_close.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useEffect, useRef, useState } from 'react';
+import { startTransition, useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   vietnamToday,
@@ -22,9 +22,11 @@ import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { StepUpPrompt } from '../two-factor.tsx';
 import { DataTable, ErrorText, Notice } from '../ui.tsx';
+import { HrHubSkeleton } from './hr-skeletons.tsx';
 import { useFormat } from '../../i18n/provider.tsx';
 import { client, clientForOrg, errorMessage, isStepUpRequired, orpc, queryClient } from '../../lib/api.ts';
 import { saveBase64File } from '../../lib/save-file.ts';
+import { toast } from '../../lib/toast.ts';
 
 const MONTH_RE = /^(20\d{2})-(0[1-9]|1[0-2])$/;
 const ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
@@ -113,7 +115,12 @@ export function HrOffboardingPackCard({
       return res;
     },
     onSuccess: (res) => {
-      setActionNotice(t('downloadSuccess', { filename: res.filename }));
+      const msg = t('downloadSuccess', { filename: res.filename });
+      setActionNotice(msg);
+      toast(msg);
+    },
+    onError: (err) => {
+      toast(errorMessage(err), 'error');
     },
   });
 
@@ -143,16 +150,21 @@ export function HrOffboardingPackCard({
     onSuccess: (res) => {
       setConfirmOpen(false);
       setOverrideNote('');
-      setActionNotice(
-        t('settleSuccess', {
-          settled: String(res.settledCount),
-          certs: String(res.certificatesIssuedCount),
-          d02: String(res.d02DecreaseCount),
-        }),
-      );
-      void queryClient.invalidateQueries({ queryKey: orpc.hr.key() });
-      void queryClient.invalidateQueries({ queryKey: ['hr', 'payroll', 'offboardingPack', 'summary'] });
+      const msg = t('settleSuccess', {
+        settled: String(res.settledCount),
+        certs: String(res.certificatesIssuedCount),
+        d02: String(res.d02DecreaseCount),
+      });
+      setActionNotice(msg);
+      const invalidation = Promise.all([
+        queryClient.invalidateQueries({ queryKey: orpc.hr.key() }),
+        queryClient.invalidateQueries({ queryKey: ['hr', 'payroll', 'offboardingPack', 'summary'] }),
+      ]);
+      toast(msg, 'success', { holdUntil: invalidation });
       onSettled?.(res);
+    },
+    onError: (err) => {
+      if (!isStepUpRequired(err)) toast(errorMessage(err), 'error');
     },
   });
 
@@ -240,7 +252,10 @@ export function HrOffboardingPackCard({
             type="month"
             className={PHONE_INPUT_TARGET}
             value={month}
-            onChange={(e) => setMonth(e.target.value)}
+            onChange={(e) => {
+              const nextMonth = e.target.value;
+              startTransition(() => setMonth(nextMonth));
+            }}
             data-testid="hr-offboarding-pack-month"
           />
         </div>
@@ -251,7 +266,10 @@ export function HrOffboardingPackCard({
               id="hr-offboarding-pack-entity"
               className={PHONE_SELECT_TARGET}
               value={activeEntityId}
-              onChange={(e) => setLegalEntityId(e.target.value)}
+              onChange={(e) => {
+                const nextEntity = e.target.value;
+                startTransition(() => setLegalEntityId(nextEntity));
+              }}
               data-testid="hr-offboarding-pack-entity"
             >
               <NativeSelectOption value="">{t('defaultEntity')}</NativeSelectOption>
@@ -290,7 +308,7 @@ export function HrOffboardingPackCard({
 
       {confirmOpen && (
         <div
-          className="mt-4 space-y-3 rounded-md border border-border bg-muted/20 p-4"
+          className="mt-4 space-y-3 rounded-md bg-muted/30 p-4"
           data-testid="hr-offboarding-pack-confirm-box"
         >
           <div className="space-y-1">
@@ -364,7 +382,14 @@ export function HrOffboardingPackCard({
       )}
 
       {summaryQuery.isLoading && !summary && (
-        <p className="mt-3 text-sm text-muted-foreground">{t('loading')}</p>
+        <div className="mt-4">
+          <HrHubSkeleton
+            columns={7}
+            rows={2}
+            hasToolbar={false}
+            testId="hr-offboarding-pack-skeleton"
+          />
+        </div>
       )}
 
       {summary && (
@@ -407,7 +432,7 @@ export function HrOffboardingPackCard({
             </Badge>
           </div>
 
-          <dl className="grid grid-cols-1 gap-3 rounded-md border border-border bg-muted/30 p-3 text-sm sm:grid-cols-4">
+          <dl className="grid grid-cols-1 gap-3 rounded-md bg-muted/30 p-3 text-sm sm:grid-cols-4">
             <div>
               <dt className="text-muted-foreground">{t('netPayLabel')}</dt>
               <dd className="font-medium tabular-nums text-foreground">

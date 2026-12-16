@@ -5,7 +5,7 @@
 // - RBAC-safe Internal Directory (no wages, CCCD, bank, tax ID, or DOB year)
 // - Deterministic Birthdays (day/month only) & 1+ year Work Anniversaries
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { startTransition, useMemo, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   vietnamToday,
@@ -23,8 +23,9 @@ import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
-import { cn } from '@ludy/ui/lib/utils';
-import { Empty, ErrorText, TableSkeleton } from './ui.tsx';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
+import { HrTeamGridSkeleton, QueueCardsSkeleton } from './hr/hr-skeletons.tsx';
+import { Empty, ErrorText } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc } from '../lib/api.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
@@ -106,7 +107,7 @@ export function HrAbsenceCoverageCard({
 
   return (
     <div
-      className="space-y-2 rounded-md border border-border bg-muted/30 p-3"
+      className="space-y-2 rounded-md bg-muted/30 p-3"
       data-testid="hr-absence-coverage-card"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -115,7 +116,7 @@ export function HrAbsenceCoverageCard({
             <h3 className="text-sm font-medium text-foreground">{t('coverageTitle')}</h3>
             <Badge variant="secondary">{t('coverageBadge')}</Badge>
           </div>
-          <p className="text-xs text-subtle-foreground">{t('coverageHint')}</p>
+          <p className="text-xs text-muted-foreground">{t('coverageHint')}</p>
         </div>
         <Button
           type="button"
@@ -248,34 +249,19 @@ export function HrTeamDirectoryWorkspace({
     return HR_TEAM_TABS.map((id) => ({ id, label: labels[id] }));
   }, [t]);
 
-  const tabRefs = useRef<Record<HrTeamTab, HTMLButtonElement | null>>({
-    absences: null,
-    orgChart: null,
-    directory: null,
-    celebrations: null,
-  });
   const tabId = (id: HrTeamTab) => `hr-team-tab-${mode}-${id}`;
   const panelId = (id: HrTeamTab) => `hr-team-tabpanel-${mode}-${id}`;
-
-  const onTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, current: HrTeamTab) => {
-    if (event.altKey || event.ctrlKey || event.metaKey) return;
-    const next = nextHrTeamTab(current, event.key);
-    if (!next) return;
-    event.preventDefault();
-    setTab(next);
-    tabRefs.current[next]?.focus();
-  };
 
   return (
     <Card className="mt-6 block space-y-4 p-4" data-testid="hr-team-workspace">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 className="text-base font-medium text-foreground">{t('title')}</h2>
-          <p className="text-xs text-subtle-foreground">{t('subtitle')}</p>
+          <p className="text-xs text-muted-foreground">{t('subtitle')}</p>
         </div>
         {entities.length > 1 && tab !== 'celebrations' && (
           <div className="flex items-center gap-2">
-            <Label htmlFor={`hr-team-entity-${mode}`} className="text-xs text-subtle-foreground">
+            <Label htmlFor={`hr-team-entity-${mode}`} className="text-xs text-muted-foreground">
               {t('filters.legalEntity')}
             </Label>
             <NativeSelect
@@ -283,8 +269,11 @@ export function HrTeamDirectoryWorkspace({
               className={PHONE_SELECT_TARGET}
               value={legalEntityId}
               onChange={(ev) => {
-                setLegalEntityId(ev.target.value);
-                setDepartmentId('');
+                const nextEntity = ev.target.value;
+                startTransition(() => {
+                  setLegalEntityId(nextEntity);
+                  setDepartmentId('');
+                });
               }}
               data-testid="hr-team-entity-filter"
             >
@@ -299,374 +288,392 @@ export function HrTeamDirectoryWorkspace({
         )}
       </div>
 
-      <div
-        role="tablist"
-        aria-label={t('title')}
-        className="flex flex-wrap gap-2 border-b border-border pb-2"
+      <Tabs
+        value={tab}
+        onValueChange={(next) => startTransition(() => setTab(next as HrTeamTab))}
+        className="space-y-4"
       >
-        {tabs.map((item) => {
-          const active = tab === item.id;
-          return (
-            <button
-              key={item.id}
-              ref={(el) => {
-                tabRefs.current[item.id] = el;
-              }}
-              id={tabId(item.id)}
-              type="button"
-              role="tab"
-              aria-selected={active}
-              aria-controls={active ? panelId(item.id) : undefined}
-              tabIndex={active ? 0 : -1}
-              onClick={() => setTab(item.id)}
-              onKeyDown={(ev) => onTabKeyDown(ev, item.id)}
-              data-testid={`hr-team-tab-${item.id}`}
-              className={cn(
-                'inline-flex min-h-11 items-center rounded-md px-3 py-2 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                active
-                  ? 'bg-primary text-primary-foreground'
-                  : 'bg-muted/50 text-muted-foreground hover:bg-muted hover:text-foreground',
-              )}
-            >
-              {item.label}
-            </button>
-          );
-        })}
-      </div>
+        <TabsList
+          variant="line"
+          activateOnFocus
+          aria-label={t('title')}
+          className="w-full justify-start overflow-x-auto border-b border-border pb-1.5"
+        >
+          {tabs.map((item) => {
+            const active = tab === item.id;
+            return (
+              <TabsTrigger
+                key={item.id}
+                value={item.id}
+                id={tabId(item.id)}
+                aria-controls={active ? panelId(item.id) : undefined}
+                tabIndex={active ? 0 : -1}
+                data-testid={`hr-team-tab-${item.id}`}
+                className="min-h-11 flex-none px-3"
+              >
+                {item.label}
+              </TabsTrigger>
+            );
+          })}
+        </TabsList>
 
-      {tab === 'absences' && (
-        <div
+        <TabsContent
+          value="absences"
           id={panelId('absences')}
-          role="tabpanel"
           aria-labelledby={tabId('absences')}
           className="space-y-4"
           data-testid="hr-team-panel-absences"
         >
-          <div className="flex flex-wrap items-end gap-3">
-            <div className="space-y-1">
-              <Label htmlFor={`hr-absence-start-${mode}`}>{t('filters.startOn')}</Label>
-              <Input
-                id={`hr-absence-start-${mode}`}
-                type="date"
-                value={startOn}
-                onChange={(ev) => {
-                  const next = ev.target.value || today;
-                  setStartOn(next);
-                  if (endOn < next) setEndOn(next);
-                }}
-                className={PHONE_TARGET}
-                data-testid="hr-team-absence-start"
-              />
-            </div>
-            <div className="space-y-1">
-              <Label htmlFor={`hr-absence-end-${mode}`}>{t('filters.endOn')}</Label>
-              <Input
-                id={`hr-absence-end-${mode}`}
-                type="date"
-                min={startOn}
-                value={endOn}
-                onChange={(ev) => setEndOn(ev.target.value || startOn)}
-                className={PHONE_TARGET}
-                data-testid="hr-team-absence-end"
-              />
-            </div>
-            <div className="space-y-1">
-              <Label htmlFor={`hr-absence-dept-${mode}`}>{t('filters.department')}</Label>
-              <NativeSelect
-                id={`hr-absence-dept-${mode}`}
-                value={departmentId}
-                onChange={(ev) => setDepartmentId(ev.target.value)}
-                className={PHONE_SELECT_TARGET}
-                data-testid="hr-team-absence-dept"
-              >
-                <NativeSelectOption value="">{t('filters.allDepartments')}</NativeSelectOption>
-                {deptOptions.map((d) => (
-                  <NativeSelectOption key={d.id} value={d.id}>
-                    {d.name}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
-            </div>
-          </div>
+          {tab === 'absences' && (
+            <>
+              <div className="flex flex-wrap items-end gap-3">
+                <div className="space-y-1">
+                  <Label htmlFor={`hr-absence-start-${mode}`}>{t('filters.startOn')}</Label>
+                  <Input
+                    id={`hr-absence-start-${mode}`}
+                    type="date"
+                    value={startOn}
+                    onChange={(ev) => {
+                      const next = ev.target.value || today;
+                      startTransition(() => {
+                        setStartOn(next);
+                        if (endOn < next) setEndOn(next);
+                      });
+                    }}
+                    className={PHONE_TARGET}
+                    data-testid="hr-team-absence-start"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor={`hr-absence-end-${mode}`}>{t('filters.endOn')}</Label>
+                  <Input
+                    id={`hr-absence-end-${mode}`}
+                    type="date"
+                    min={startOn}
+                    value={endOn}
+                    onChange={(ev) => {
+                      const next = ev.target.value || startOn;
+                      startTransition(() => setEndOn(next));
+                    }}
+                    className={PHONE_TARGET}
+                    data-testid="hr-team-absence-end"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor={`hr-absence-dept-${mode}`}>{t('filters.department')}</Label>
+                  <NativeSelect
+                    id={`hr-absence-dept-${mode}`}
+                    value={departmentId}
+                    onChange={(ev) => {
+                      const nextDept = ev.target.value;
+                      startTransition(() => setDepartmentId(nextDept));
+                    }}
+                    className={PHONE_SELECT_TARGET}
+                    data-testid="hr-team-absence-dept"
+                  >
+                    <NativeSelectOption value="">{t('filters.allDepartments')}</NativeSelectOption>
+                    {deptOptions.map((d) => (
+                      <NativeSelectOption key={d.id} value={d.id}>
+                        {d.name}
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                </div>
+              </div>
 
-          {canViewCoverage && (
-            <HrAbsenceCoverageCard
-              {...(entityFilter ? { legalEntityId: entityFilter } : {})}
-              {...(deptFilter ? { departmentId: deptFilter } : {})}
-              startOn={startOn}
-              endOn={endOn >= startOn ? endOn : startOn}
-              lang={lang}
-            />
+              {canViewCoverage && (
+                <HrAbsenceCoverageCard
+                  {...(entityFilter ? { legalEntityId: entityFilter } : {})}
+                  {...(deptFilter ? { departmentId: deptFilter } : {})}
+                  startOn={startOn}
+                  endOn={endOn >= startOn ? endOn : startOn}
+                  lang={lang}
+                />
+              )}
+
+              {absencesQ.isPending ? (
+                <QueueCardsSkeleton rows={3} showActions={false} testId="hr-team-absences-skeleton" />
+              ) : absencesQ.error ? (
+                <ErrorText>{errorMessage(absencesQ.error)}</ErrorText>
+              ) : absences.length === 0 ? (
+                <Empty title={t('absences.empty')} />
+              ) : (
+                <ul className="divide-y divide-border rounded-md bg-muted/30" data-testid="hr-team-absence-list">
+                  {absences.map((a) => (
+                    <li
+                      key={`${a.source}:${a.requestId}`}
+                      data-testid="hr-team-absence-item"
+                      className="flex flex-wrap items-center justify-between gap-2 p-3 text-sm"
+                    >
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-medium text-foreground">{a.employeeName}</span>
+                        <Badge variant="outline">{a.departmentName ?? t('absences.unassignedDept')}</Badge>
+                        <Badge variant={a.source === 'trip' ? 'secondary' : 'outline'}>
+                          {t(`absences.sources.${a.source}`)}
+                        </Badge>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground tabular-nums">
+                        <span>
+                          {f.date(a.startOn)} - {f.date(a.endOn)}
+                        </span>
+                        <Badge variant="secondary">{t('absences.daysCount', { days: a.days })}</Badge>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </>
           )}
+        </TabsContent>
 
-          {absencesQ.isPending ? (
-            <TableSkeleton columns={4} rows={3} />
-          ) : absencesQ.error ? (
-            <ErrorText>{errorMessage(absencesQ.error)}</ErrorText>
-          ) : absences.length === 0 ? (
-            <Empty title={t('absences.empty')} />
-          ) : (
-            <ul className="space-y-2" data-testid="hr-team-absence-list">
-              {absences.map((a) => (
-                <li
-                  key={`${a.source}:${a.requestId}`}
-                  data-testid="hr-team-absence-item"
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border p-3 text-sm"
-                >
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-medium text-foreground">{a.employeeName}</span>
-                    <Badge variant="outline">{a.departmentName ?? t('absences.unassignedDept')}</Badge>
-                    <Badge variant={a.source === 'trip' ? 'secondary' : 'outline'}>
-                      {t(`absences.sources.${a.source}`)}
-                    </Badge>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground tabular-nums">
-                    <span>
-                      {f.date(a.startOn)} - {f.date(a.endOn)}
-                    </span>
-                    <Badge variant="secondary">{t('absences.daysCount', { days: a.days })}</Badge>
-                  </div>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-      )}
-
-      {tab === 'orgChart' && (
-        <div
+        <TabsContent
+          value="orgChart"
           id={panelId('orgChart')}
-          role="tabpanel"
           aria-labelledby={tabId('orgChart')}
-          tabIndex={0}
+          tabIndex={tab === 'orgChart' ? 0 : -1}
           className="space-y-4 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           data-testid="hr-team-panel-org-chart"
         >
-          {orgChartQ.isPending ? (
-            <TableSkeleton columns={3} rows={3} />
-          ) : orgChartQ.error ? (
-            <ErrorText>{errorMessage(orgChartQ.error)}</ErrorText>
-          ) : (orgChartQ.data?.totalActive ?? 0) === 0 && deptOptions.length === 0 ? (
-            <Empty title={t('orgChart.empty')} />
-          ) : (
-            <div className="space-y-4">
-              <div
-                className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-primary/30 bg-primary/5 p-3"
-                data-testid="hr-org-chart-root"
-              >
-                <h3 className="text-sm font-semibold text-foreground">
-                  {t('orgChart.rootTitle', { count: String(orgChartQ.data?.totalActive ?? 0) })}
-                </h3>
-              </div>
+          {tab === 'orgChart' && (
+            orgChartQ.isPending ? (
+              <HrTeamGridSkeleton cards={3} testId="hr-team-org-chart-skeleton" />
+            ) : orgChartQ.error ? (
+              <ErrorText>{errorMessage(orgChartQ.error)}</ErrorText>
+            ) : (orgChartQ.data?.totalActive ?? 0) === 0 && deptOptions.length === 0 ? (
+              <Empty title={t('orgChart.empty')} />
+            ) : (
+              <div className="space-y-4">
+                <div
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-primary/30 bg-primary/5 p-3"
+                  data-testid="hr-org-chart-root"
+                >
+                  <h3 className="text-sm font-semibold text-foreground">
+                    {t('orgChart.rootTitle', { count: String(orgChartQ.data?.totalActive ?? 0) })}
+                  </h3>
+                </div>
 
-              <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3" data-testid="hr-org-chart-grid">
-                {deptOptions.map((dept) => (
-                  <div
-                    key={dept.id}
-                    data-testid="hr-org-chart-dept-card"
-                    className="space-y-2 rounded-md border border-border bg-card p-3"
-                  >
-                    <div className="flex flex-wrap items-start justify-between gap-2">
-                      <div>
-                        <h4 className="font-medium text-foreground">
-                          {dept.name}
-                          {dept.code ? <span className="ml-1.5 text-xs text-subtle-foreground">({dept.code})</span> : null}
-                        </h4>
-                        <p className="text-xs text-muted-foreground">
-                          {dept.managerName
-                            ? t('orgChart.managerPrefix', { name: dept.managerName })
-                            : t('orgChart.noManager')}
-                        </p>
+                <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3" data-testid="hr-org-chart-grid">
+                  {deptOptions.map((dept) => (
+                    <div
+                      key={dept.id}
+                      data-testid="hr-org-chart-dept-card"
+                      className="space-y-2 rounded-md bg-muted/30 p-3"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div>
+                          <h4 className="font-medium text-foreground">
+                            {dept.name}
+                            {dept.code ? <span className="ml-1.5 text-xs text-muted-foreground">({dept.code})</span> : null}
+                          </h4>
+                          <p className="text-xs text-muted-foreground">
+                            {dept.managerName
+                              ? t('orgChart.managerPrefix', { name: dept.managerName })
+                              : t('orgChart.noManager')}
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Badge variant="outline">{t(`orgChart.payFunctions.${dept.payFunction}`)}</Badge>
+                          <Badge variant="secondary">{t('orgChart.headcount', { count: String(dept.activeEmployees) })}</Badge>
+                        </div>
                       </div>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <Badge variant="outline">{t(`orgChart.payFunctions.${dept.payFunction}`)}</Badge>
-                        <Badge variant="secondary">{t('orgChart.headcount', { count: String(dept.activeEmployees) })}</Badge>
-                      </div>
+                      {dept.members.length > 0 && (
+                        <ul className="space-y-1 border-t border-border pt-2 text-xs">
+                          {dept.members.map((m) => (
+                            <li key={m.id} className="flex items-center justify-between gap-2">
+                              <span className="font-medium text-foreground">{m.displayName}</span>
+                              <span className="text-muted-foreground">{m.jobTitle ?? '-'}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
                     </div>
-                    {dept.members.length > 0 && (
+                  ))}
+
+                  {(orgChartQ.data?.unassignedCount ?? 0) > 0 && (
+                    <div
+                      data-testid="hr-org-chart-unassigned-card"
+                      className="space-y-2 rounded-md bg-muted/20 p-3"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <h4 className="font-medium text-foreground">{t('orgChart.unassignedTitle')}</h4>
+                        <Badge variant="secondary">
+                          {t('orgChart.headcount', { count: String(orgChartQ.data?.unassignedCount ?? 0) })}
+                        </Badge>
+                      </div>
                       <ul className="space-y-1 border-t border-border pt-2 text-xs">
-                        {dept.members.map((m) => (
+                        {(orgChartQ.data?.unassignedMembers ?? []).map((m) => (
                           <li key={m.id} className="flex items-center justify-between gap-2">
                             <span className="font-medium text-foreground">{m.displayName}</span>
                             <span className="text-muted-foreground">{m.jobTitle ?? '-'}</span>
                           </li>
                         ))}
                       </ul>
-                    )}
-                  </div>
-                ))}
-
-                {(orgChartQ.data?.unassignedCount ?? 0) > 0 && (
-                  <div
-                    data-testid="hr-org-chart-unassigned-card"
-                    className="space-y-2 rounded-md border border-dashed border-border bg-muted/20 p-3"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <h4 className="font-medium text-foreground">{t('orgChart.unassignedTitle')}</h4>
-                      <Badge variant="secondary">
-                        {t('orgChart.headcount', { count: String(orgChartQ.data?.unassignedCount ?? 0) })}
-                      </Badge>
                     </div>
-                    <ul className="space-y-1 border-t border-border pt-2 text-xs">
-                      {(orgChartQ.data?.unassignedMembers ?? []).map((m) => (
-                        <li key={m.id} className="flex items-center justify-between gap-2">
-                          <span className="font-medium text-foreground">{m.displayName}</span>
-                          <span className="text-muted-foreground">{m.jobTitle ?? '-'}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
+                  )}
+                </div>
               </div>
-            </div>
+            )
           )}
-        </div>
-      )}
+        </TabsContent>
 
-      {tab === 'directory' && (
-        <div
+        <TabsContent
+          value="directory"
           id={panelId('directory')}
-          role="tabpanel"
           aria-labelledby={tabId('directory')}
           className="space-y-4"
           data-testid="hr-team-panel-directory"
         >
-          <div className="flex flex-wrap items-end justify-between gap-3">
-            <div className="flex flex-wrap items-end gap-3">
-              <div className="space-y-1">
-                <Label htmlFor={`hr-dir-search-${mode}`}>{t('filters.search')}</Label>
-                <Input
-                  id={`hr-dir-search-${mode}`}
-                  type="search"
-                  value={search}
-                  placeholder={t('filters.searchPlaceholder')}
-                  onChange={(ev) => setSearch(ev.target.value)}
-                  className={`min-w-64 ${PHONE_TARGET}`}
-                  data-testid="hr-team-directory-search"
-                />
-              </div>
-              <div className="space-y-1">
-                <Label htmlFor={`hr-dir-dept-${mode}`}>{t('filters.department')}</Label>
-                <NativeSelect
-                  id={`hr-dir-dept-${mode}`}
-                  value={departmentId}
-                  onChange={(ev) => setDepartmentId(ev.target.value)}
-                  className={PHONE_SELECT_TARGET}
-                  data-testid="hr-team-directory-dept"
-                >
-                  <NativeSelectOption value="">{t('filters.allDepartments')}</NativeSelectOption>
-                  {deptOptions.map((d) => (
-                    <NativeSelectOption key={d.id} value={d.id}>
-                      {d.name}
-                    </NativeSelectOption>
-                  ))}
-                </NativeSelect>
-              </div>
-            </div>
-            {directoryQ.data && (
-              <span className="text-xs text-subtle-foreground" data-testid="hr-team-directory-count">
-                {t('directory.totalCount', { shown: String(directoryItems.length), total: String(directoryQ.data.totalActive) })}
-              </span>
-            )}
-          </div>
-
-          <p className="text-xs text-subtle-foreground">{t('directory.privacyNote')}</p>
-
-          {directoryQ.isPending ? (
-            <TableSkeleton columns={4} rows={4} />
-          ) : directoryQ.error ? (
-            <ErrorText>{errorMessage(directoryQ.error)}</ErrorText>
-          ) : directoryItems.length === 0 ? (
-            <Empty title={t('directory.empty')} />
-          ) : (
-            <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3" data-testid="hr-team-directory-grid">
-              {directoryItems.map((m) => (
-                <div
-                  key={m.id}
-                  data-testid="hr-team-directory-card"
-                  className="space-y-1.5 rounded-md border border-border bg-card p-3 text-sm"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-medium text-foreground">{m.displayName}</span>
-                    {m.isManager && <Badge variant="secondary">{t('directory.managerBadge')}</Badge>}
+          {tab === 'directory' && (
+            <>
+              <div className="flex flex-wrap items-end justify-between gap-3">
+                <div className="flex flex-wrap items-end gap-3">
+                  <div className="space-y-1">
+                    <Label htmlFor={`hr-dir-search-${mode}`}>{t('filters.search')}</Label>
+                    <Input
+                      id={`hr-dir-search-${mode}`}
+                      type="search"
+                      value={search}
+                      placeholder={t('filters.searchPlaceholder')}
+                      onChange={(ev) => {
+                        const nextSearch = ev.target.value;
+                        startTransition(() => setSearch(nextSearch));
+                      }}
+                      className={`min-w-64 ${PHONE_TARGET}`}
+                      data-testid="hr-team-directory-search"
+                    />
                   </div>
-                  <p className="text-xs text-muted-foreground">{m.jobTitle ?? t('directory.noTitle')}</p>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {m.departmentName && <Badge variant="outline">{m.departmentName}</Badge>}
-                    <Badge variant="outline">{t(`directory.tenure.${m.tenureBucket}`)}</Badge>
-                  </div>
-                  <div className="space-y-0.5 pt-1 text-xs text-subtle-foreground">
-                    <p>{m.workEmail ?? t('directory.noEmail')}</p>
-                    {m.startedOn && <p className="tabular-nums">{t('directory.startedPrefix', { date: f.date(m.startedOn) })}</p>}
+                  <div className="space-y-1">
+                    <Label htmlFor={`hr-dir-dept-${mode}`}>{t('filters.department')}</Label>
+                    <NativeSelect
+                      id={`hr-dir-dept-${mode}`}
+                      value={departmentId}
+                      onChange={(ev) => {
+                        const nextDept = ev.target.value;
+                        startTransition(() => setDepartmentId(nextDept));
+                      }}
+                      className={PHONE_SELECT_TARGET}
+                      data-testid="hr-team-directory-dept"
+                    >
+                      <NativeSelectOption value="">{t('filters.allDepartments')}</NativeSelectOption>
+                      {deptOptions.map((d) => (
+                        <NativeSelectOption key={d.id} value={d.id}>
+                          {d.name}
+                        </NativeSelectOption>
+                      ))}
+                    </NativeSelect>
                   </div>
                 </div>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
+                {directoryQ.data && (
+                  <span className="text-xs text-muted-foreground" data-testid="hr-team-directory-count">
+                    {t('directory.totalCount', { shown: String(directoryItems.length), total: String(directoryQ.data.totalActive) })}
+                  </span>
+                )}
+              </div>
 
-      {tab === 'celebrations' && (
-        <div
+              <p className="text-xs text-muted-foreground">{t('directory.privacyNote')}</p>
+
+              {directoryQ.isPending ? (
+                <HrTeamGridSkeleton cards={6} testId="hr-team-directory-skeleton" />
+              ) : directoryQ.error ? (
+                <ErrorText>{errorMessage(directoryQ.error)}</ErrorText>
+              ) : directoryItems.length === 0 ? (
+                <Empty title={t('directory.empty')} />
+              ) : (
+                <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3" data-testid="hr-team-directory-grid">
+                  {directoryItems.map((m) => (
+                    <div
+                      key={m.id}
+                      data-testid="hr-team-directory-card"
+                      className="space-y-1.5 rounded-md bg-muted/30 p-3 text-sm"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-medium text-foreground">{m.displayName}</span>
+                        {m.isManager && <Badge variant="secondary">{t('directory.managerBadge')}</Badge>}
+                      </div>
+                      <p className="text-xs text-muted-foreground">{m.jobTitle ?? t('directory.noTitle')}</p>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {m.departmentName && <Badge variant="outline">{m.departmentName}</Badge>}
+                        <Badge variant="outline">{t(`directory.tenure.${m.tenureBucket}`)}</Badge>
+                      </div>
+                      <div className="space-y-0.5 pt-1 text-xs text-muted-foreground">
+                        <p>{m.workEmail ?? t('directory.noEmail')}</p>
+                        {m.startedOn && <p className="tabular-nums">{t('directory.startedPrefix', { date: f.date(m.startedOn) })}</p>}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+        </TabsContent>
+
+        <TabsContent
+          value="celebrations"
           id={panelId('celebrations')}
-          role="tabpanel"
           aria-labelledby={tabId('celebrations')}
           className="space-y-4"
           data-testid="hr-team-panel-celebrations"
         >
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <p className="text-xs text-subtle-foreground">{t('celebrations.privacyNote')}</p>
-            <div className="flex items-center gap-2">
-              <Label htmlFor={`hr-cel-window-${mode}`} className="text-xs text-subtle-foreground">
-                {t('filters.windowDays')}
-              </Label>
-              <NativeSelect
-                id={`hr-cel-window-${mode}`}
-                value={String(windowDays)}
-                onChange={(ev) => setWindowDays(Number(ev.target.value) || 30)}
-                className={PHONE_SELECT_TARGET}
-                data-testid="hr-team-celebrations-window"
-              >
-                <NativeSelectOption value="7">7</NativeSelectOption>
-                <NativeSelectOption value="14">14</NativeSelectOption>
-                <NativeSelectOption value="30">30</NativeSelectOption>
-                <NativeSelectOption value="60">60</NativeSelectOption>
-              </NativeSelect>
-            </div>
-          </div>
+          {tab === 'celebrations' && (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <p className="text-xs text-muted-foreground">{t('celebrations.privacyNote')}</p>
+                <div className="flex items-center gap-2">
+                  <Label htmlFor={`hr-cel-window-${mode}`} className="text-xs text-muted-foreground">
+                    {t('filters.windowDays')}
+                  </Label>
+                  <NativeSelect
+                    id={`hr-cel-window-${mode}`}
+                    value={String(windowDays)}
+                    onChange={(ev) => {
+                      const nextDays = Number(ev.target.value) || 30;
+                      startTransition(() => setWindowDays(nextDays));
+                    }}
+                    className={PHONE_SELECT_TARGET}
+                    data-testid="hr-team-celebrations-window"
+                  >
+                    <NativeSelectOption value="7">7</NativeSelectOption>
+                    <NativeSelectOption value="14">14</NativeSelectOption>
+                    <NativeSelectOption value="30">30</NativeSelectOption>
+                    <NativeSelectOption value="60">60</NativeSelectOption>
+                  </NativeSelect>
+                </div>
+              </div>
 
-          {celebrationsQ.isPending ? (
-            <TableSkeleton columns={3} rows={3} />
-          ) : celebrationsQ.error ? (
-            <ErrorText>{errorMessage(celebrationsQ.error)}</ErrorText>
-          ) : celebrations.length === 0 ? (
-            <Empty title={t('celebrations.empty', { days: String(windowDays) })} />
-          ) : (
-            <ul className="space-y-2" data-testid="hr-team-celebrations-list">
-              {celebrations.map((c) => (
-                <li
-                  key={`${c.kind}:${c.employeeId}:${c.occurrenceDate}`}
-                  data-testid="hr-team-celebration-item"
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border p-3 text-sm"
-                >
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-medium text-foreground">{c.displayName}</span>
-                    {c.departmentName && <Badge variant="outline">{c.departmentName}</Badge>}
-                    <Badge variant={c.kind === 'anniversary' ? 'secondary' : 'outline'}>
-                      {c.kind === 'anniversary'
-                        ? t('celebrations.anniversaryLabel', { years: String(c.yearsOfService ?? 1) })
-                        : t('celebrations.birthdayLabel')}
-                    </Badge>
-                  </div>
-                  <span className="text-xs font-medium text-muted-foreground tabular-nums">
-                    {t('celebrations.dayMonthPrefix', { date: c.dayMonth })}
-                  </span>
-                </li>
-              ))}
-            </ul>
+              {celebrationsQ.isPending ? (
+                <QueueCardsSkeleton rows={3} showActions={false} testId="hr-team-celebrations-skeleton" />
+              ) : celebrationsQ.error ? (
+                <ErrorText>{errorMessage(celebrationsQ.error)}</ErrorText>
+              ) : celebrations.length === 0 ? (
+                <Empty title={t('celebrations.empty', { days: String(windowDays) })} />
+              ) : (
+                <ul className="divide-y divide-border rounded-md bg-muted/30" data-testid="hr-team-celebrations-list">
+                  {celebrations.map((c) => (
+                    <li
+                      key={`${c.kind}:${c.employeeId}:${c.occurrenceDate}`}
+                      data-testid="hr-team-celebration-item"
+                      className="flex flex-wrap items-center justify-between gap-2 p-3 text-sm"
+                    >
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-medium text-foreground">{c.displayName}</span>
+                        {c.departmentName && <Badge variant="outline">{c.departmentName}</Badge>}
+                        <Badge variant={c.kind === 'anniversary' ? 'secondary' : 'outline'}>
+                          {c.kind === 'anniversary'
+                            ? t('celebrations.anniversaryLabel', { years: String(c.yearsOfService ?? 1) })
+                            : t('celebrations.birthdayLabel')}
+                        </Badge>
+                      </div>
+                      <span className="text-xs font-medium text-muted-foreground tabular-nums">
+                        {t('celebrations.dayMonthPrefix', { date: c.dayMonth })}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </>
           )}
-        </div>
-      )}
+        </TabsContent>
+      </Tabs>
     </Card>
   );
 }
