@@ -2167,8 +2167,9 @@ export function CandidateDetailPanel({
 }
 
 function readInitialCandidateId(): string | null {
-  if (typeof window === 'undefined') return null;
-  const candidateId = new URLSearchParams(window.location.search).get('candidateId');
+  const search = typeof window === 'undefined' ? undefined : window.location?.search;
+  if (!search) return null;
+  const candidateId = new URLSearchParams(search).get('candidateId');
   return candidateId && /^[0-9a-f-]{36}$/i.test(candidateId) ? candidateId : null;
 }
 

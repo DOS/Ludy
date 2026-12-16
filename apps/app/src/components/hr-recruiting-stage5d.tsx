@@ -76,7 +76,7 @@ export function CvIntakePanel({
   };
 
   const extract = useMutation({
-    mutationFn: () => {
+    mutationFn: (_vars: { startedOrg: string | null }) => {
       if (!selectedFile) throw new Error('missing file');
       extractAbortRef.current?.abort();
       const controller = new AbortController();
@@ -87,9 +87,8 @@ export function CvIntakePanel({
         signal: controller.signal,
       });
     },
-    onMutate: () => ({ startedOrg: getCurrentOrg() }),
-    onError: (err, _vars, context) => {
-      if (context && context.startedOrg !== getCurrentOrg()) return;
+    onError: (err, vars) => {
+      if (vars.startedOrg !== getCurrentOrg()) return;
       if (err instanceof Error && err.name === 'AbortError') return;
       toast(t('toast.actionFailed', { message: errorMessage(err) }), 'error');
     },
@@ -150,15 +149,19 @@ export function CvIntakePanel({
           className="max-md:min-h-11"
           loading={extract.isPending}
           disabled={!selectedFile || extract.isPending}
-          onClick={() =>
-            extract.mutate(undefined, {
-              onSuccess: (draft, _vars, context) => {
-                if (context && context.startedOrg !== getCurrentOrg()) return;
-                toast(t('toast.cvExtracted'), 'success');
-                onDraftReady(draft);
+          onClick={() => {
+            const startedOrg = getCurrentOrg();
+            extract.mutate(
+              { startedOrg },
+              {
+                onSuccess: (draft) => {
+                  if (startedOrg !== getCurrentOrg()) return;
+                  toast(t('toast.cvExtracted'), 'success');
+                  onDraftReady(draft);
+                },
               },
-            })
-          }
+            );
+          }}
           data-testid="hr-cv-extract-submit"
         >
           {extract.isPending ? t('cvExtract.extracting') : t('cvExtract.extractButton')}
@@ -389,6 +392,7 @@ type InviteDraftRequestVars = {
   lang: 'vi' | 'en';
   selectionKey: string;
   requestSeq: number;
+  startedOrg: string | null;
 };
 
 export function buildInviteSelectionKey(
@@ -508,7 +512,6 @@ export function EngageInvitePanel({
         ...(vars.interviewerUserId ? { interviewerUserId: vars.interviewerUserId } : {}),
         lang: vars.lang,
       }),
-    onMutate: () => ({ startedOrg: getCurrentOrg() }),
   });
 
   const handleChannelChange = (nextChannel: HrEngageChannel) => {
@@ -549,10 +552,11 @@ export function EngageInvitePanel({
       lang: locale,
       selectionKey: currentSelectionKey,
       requestSeq: nextSeq,
+      startedOrg: getCurrentOrg(),
     };
     generate.mutate(vars, {
-      onSuccess: (res, _v, context) => {
-        if (context && context.startedOrg !== getCurrentOrg()) return;
+      onSuccess: (res, requestVars) => {
+        if (requestVars.startedOrg !== getCurrentOrg()) return;
         if (
           !shouldAcceptInviteDraftResponse(
             {
@@ -560,7 +564,7 @@ export function EngageInvitePanel({
               selectionKey: selectionKeyRef.current,
               requestSeq: requestSeqRef.current,
             },
-            vars,
+            requestVars,
           )
         ) {
           return;
@@ -570,8 +574,8 @@ export function EngageInvitePanel({
         setCopied(false);
         toast(t('toast.engageDraftReady'), 'success');
       },
-      onError: (err, _v, context) => {
-        if (context && context.startedOrg !== getCurrentOrg()) return;
+      onError: (err, requestVars) => {
+        if (requestVars.startedOrg !== getCurrentOrg()) return;
         if (
           !shouldAcceptInviteDraftResponse(
             {
@@ -579,7 +583,7 @@ export function EngageInvitePanel({
               selectionKey: selectionKeyRef.current,
               requestSeq: requestSeqRef.current,
             },
-            vars,
+            requestVars,
           )
         ) {
           return;

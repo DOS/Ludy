@@ -321,7 +321,7 @@ const ENTITIES: LegalEntity[] = [
     id: LE_ID,
     name: 'Công ty Mẫu Tuyển Dụng',
     kind: 'company',
-    taxCode: '0300000032',
+    taxCode: '0100000001',
     parentId: null,
     isDefault: true,
     createdAt: NOW_ISO,
@@ -1014,12 +1014,13 @@ describe('Stage 32 S32-1 /hr/recruiting UI/UX craft and optimistic updates (#945
     const showClosedLabel = container
       .querySelectorAll('label')
       .find((el) => el.textContent.includes(viMessages.hrRecruiting.showClosedOpenings));
-    const showClosedCheckbox = showClosedLabel ? showClosedLabel.querySelector('[role="checkbox"]') : null;
-    expect(showClosedCheckbox).toBeDefined();
-    if (!showClosedCheckbox) throw new Error('Expected showClosed checkbox');
+    const showClosedInput = showClosedLabel?.querySelectorAll('input').find((el) => el.type === 'checkbox');
+    if (!showClosedInput) throw new Error('Expected showClosed checkbox input');
     await act(async () => {
-      clickNode(showClosedCheckbox);
+      showClosedInput.checked = true;
+      showClosedInput.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
     });
+    expect(showClosedLabel?.querySelector('[role="checkbox"]')?.getAttribute('aria-checked')).toBe('true');
 
     const closeBtns = () =>
       container
