@@ -39,8 +39,8 @@ async function sellerOf(ctx: Reader, org: Org, frozen: Frozen): Promise<QuoteDoc
 
 // A draft is read live. A quote that has been sent is frozen at the moment of sending (Q2, #2694): the buyer is the snapshot taken then and the date is the
 // day it was sent, so the file does not move when the customer's record changes; the seller is `sellerOf`.
-export async function loadQuoteDocument(ctx: Reader, quoteId: string): Promise<QuoteDocumentData> {
-  const quote = await loadQuote(ctx, quoteId);
+export async function loadQuoteDocument(ctx: Reader, quoteId: string, now: Date = new Date()): Promise<QuoteDocumentData> {
+  const quote = await loadQuote(ctx, quoteId, now);
   const row = await ctx.trx
     .selectFrom('ludy_crm.quote')
     .select(['sent_at', 'issuer_entity_id', 'buyer_name', 'buyer_tax_code', 'buyer_address', 'buyer_email', 'seller_name', 'seller_tax_code', 'seller_address', 'seller_phone', 'seller_email', 'seller_bank_note', 'seller_logo_file_id', 'seller_logo_frozen'])
@@ -99,3 +99,55 @@ export const quoteMailDocument = defineCommand({
 });
 
 export const quotePdfCommands = [quoteMailDocument];
+
+const LOGO_PDF_ATTESTATION_TTL_MS = 60_000;
+const LOGO_PDF_ATTESTATION_MAX = 2048;
+const attestedLogoPdfs = new Map<string, { pdfSha256: string; expiresAt: number }>();
+
+function logoAttestationKey(params: {
+  orgId: string;
+  quoteId: string;
+  logoFileId: string;
+  logoFileSha256: string;
+}): string {
+  return `${params.orgId}:${params.quoteId}:${params.logoFileId}:${params.logoFileSha256}`;
+}
+
+// Records the server-computed SHA-256 of a sent quote PDF rendered with its DB-verified letterhead logo
+// outside the DB transaction (e.g., RPC handler reading BlobStore before Runtime.execute('crm.quote.accept')).
+export function attestSentQuoteLogoPdf(params: {
+  orgId: string;
+  quoteId: string;
+  logoFileId: string;
+  logoFileSha256: string;
+  pdfSha256: string;
+}): void {
+  const now = Date.now();
+  for (const [k, v] of attestedLogoPdfs) {
+    if (v.expiresAt <= now) attestedLogoPdfs.delete(k);
+  }
+  if (attestedLogoPdfs.size >= LOGO_PDF_ATTESTATION_MAX) {
+    const oldestKey = attestedLogoPdfs.keys().next().value;
+    if (oldestKey !== undefined) attestedLogoPdfs.delete(oldestKey);
+  }
+  attestedLogoPdfs.set(logoAttestationKey(params), {
+    pdfSha256: params.pdfSha256.toLowerCase(),
+    expiresAt: now + LOGO_PDF_ATTESTATION_TTL_MS,
+  });
+}
+
+export function getAttestedSentQuoteLogoPdf(params: {
+  orgId: string;
+  quoteId: string;
+  logoFileId: string;
+  logoFileSha256: string;
+}): string | null {
+  const key = logoAttestationKey(params);
+  const entry = attestedLogoPdfs.get(key);
+  if (!entry) return null;
+  if (entry.expiresAt <= Date.now()) {
+    attestedLogoPdfs.delete(key);
+    return null;
+  }
+  return entry.pdfSha256;
+}

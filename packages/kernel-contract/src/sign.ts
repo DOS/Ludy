@@ -1570,6 +1570,7 @@ export type SignEnvelopeBySourceItem = {
   signedCount: number;
   createdAt: string;
   updatedAt: string;
+  sourceSha256?: string | null | undefined;
   stale?: boolean | undefined;
 };
 export const zSignEnvelopeBySourceItem: z.ZodType<SignEnvelopeBySourceItem, SignEnvelopeBySourceItem> =
@@ -1586,6 +1587,8 @@ export const zSignEnvelopeBySourceItem: z.ZodType<SignEnvelopeBySourceItem, Sign
     signedCount: z.number().int().min(0),
     createdAt: z.string(),
     updatedAt: z.string(),
+    // Effective Doc 1 source PDF SHA-256 (prefers envelope_document doc 1 over envelope header so packet swaps are caught, #9292).
+    sourceSha256: z.string().nullable().optional(),
     // A meeting-minutes envelope made for other minutes than the ones published now (the server compares the revision it stored at creation with the current one, #4532); absent means no.
     stale: z.boolean().optional(),
   });
@@ -2177,6 +2180,8 @@ export const zSignEnvelopeCreateInput = z.strictObject({
   sourceId: zId.nullable().optional(),
   sourceFileId: zId,
   sourceDocxSha256: z.string().regex(SIGN_SHA256_HEX_PATTERN).optional(),
+  // Expected CRM quote version when creating a crm_quote envelope; rejects concurrent draft edits or sends with STALE_VERSION (#9292).
+  expectedQuoteVersion: z.number().int().min(1).optional(),
   autoRemindBeforeExpiry: z.boolean().optional(),
   expiresAt: z.iso.datetime({ offset: true }).nullable().optional(),
   idempotencyKey: zId.optional(),

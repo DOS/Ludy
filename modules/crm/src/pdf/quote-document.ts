@@ -7,6 +7,7 @@
 // @ludy/l10n-vn made them), written with dots between thousands and a comma for decimals. The words come from the quote and the seller's and buyer's
 // own records, never from a customer's message. The letterhead's logo (#2814) is drawn when the caller hands in one already read and checked by ./image.ts; the
 // document itself reads no file.
+import { createHash } from 'node:crypto';
 import type { Quote, QuoteLine } from '@ludy/kernel-contract';
 import { writtenVatRate } from '@ludy/l10n-vn';
 import { quoteFonts, type FontSet, type FontWeight } from './fonts.ts';
@@ -401,4 +402,16 @@ export function renderQuotePdf(doc: QuoteDocument, fonts: FontSet = quoteFonts()
   section(w, 'Thông tin thanh toán', doc.seller.bankNote);
   footers(w, doc);
   return w.doc.toBytes();
+}
+
+// Canonical deterministic SHA-256 hex digest of a sent quote PDF rendered without a letterhead logo (#9292).
+export function sentQuotePdfSha256(
+  doc: Pick<QuoteDocument, 'quote' | 'seller' | 'buyer' | 'issuedOn'>,
+  fonts: FontSet = quoteFonts(),
+): string {
+  const bytes = renderQuotePdf(
+    { quote: doc.quote, seller: doc.seller, buyer: doc.buyer, issuedOn: doc.issuedOn, logo: null },
+    fonts,
+  );
+  return createHash('sha256').update(bytes).digest('hex');
 }
