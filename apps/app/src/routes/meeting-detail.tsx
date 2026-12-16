@@ -63,12 +63,15 @@ import { Empty, ErrorText, PageCanvas, ScreenTitle } from '../components/ui.tsx'
 import { useFormat } from '../i18n/provider.tsx';
 import { apiFetch, errorMessage, fetchVideoTicket, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
 import { isMeetingDetailTab, parseMeetingDetailTab, syncMeetingDetailTabUrl, type MeetingDetailTab } from '../lib/meeting-detail-tab.ts';
+import { useMediaQuery } from '../lib/media.ts';
 import { installedModules } from '../lib/org-modules.ts';
 import { applyRate, readStoredRate, seekPlayers, storeRate, type PlaybackRate } from '../lib/playback.ts';
 import { toast } from '../lib/toast.ts';
 import type { TranscriptFocus } from '../lib/transcript-focus.ts';
 import { createVideoTicketPlayer, videoStreamUrl, type VideoTicketPlayer } from '../lib/video-ticket.ts';
 import '../styles/meetings-detail-ux.css';
+
+const LG_DESKTOP_QUERY = '(min-width: 64rem)';
 
 const CONSENT_KEYS = { told_at_start: 'toldAtStart', in_invite: 'inInvite', in_writing: 'inWriting', in_call_chat: 'inCallChat', platform_notice: 'platformNotice' } as const;
 
@@ -213,6 +216,8 @@ function MeetingSyncedMediaColumn({
   const [autoFollowEnabled, setAutoFollowEnabled] = useState(true);
   const sidePaneRef = useRef<HTMLDivElement | null>(null);
   const miniPlayerRef = useRef<HTMLElement | null>(null);
+  const isLgDesktop = useMediaQuery(LG_DESKTOP_QUERY);
+  const usesSplitScrollContainer = isTwoColumnDesktop && isLgDesktop;
 
   useEffect(() => {
     setCurrentTimeSeconds(null);
@@ -240,7 +245,7 @@ function MeetingSyncedMediaColumn({
     const measure = () => {
       const player = miniPlayerRef.current;
       const height = player ? Math.ceil(player.getBoundingClientRect().height) : 0;
-      if (isTwoColumnDesktop) {
+      if (usesSplitScrollContainer) {
         sidePane.style.setProperty('scroll-padding-top', `${Math.max(height, 1) + 8}px`);
         sidePane.style.setProperty('--meetings-mini-player-scroll-margin', '0px');
       } else {
@@ -259,7 +264,7 @@ function MeetingSyncedMediaColumn({
       sidePane.style.removeProperty('scroll-padding-top');
       sidePane.style.removeProperty('--meetings-mini-player-scroll-margin');
     };
-  }, [hasMiniPlayerVisible, isTwoColumnDesktop, showMediaAndTranscript, audioUrl, videoUrl, audioLoading, videoLoading]);
+  }, [hasMiniPlayerVisible, usesSplitScrollContainer, showMediaAndTranscript, audioUrl, videoUrl, audioLoading, videoLoading]);
 
   const seekFromMiniPlayer = (second: number) => {
     if (seekPlayers([audioRef.current, videoRef.current], second)) {

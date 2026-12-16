@@ -559,11 +559,34 @@ describe('MeetingDetailPage workspace, URL persistence, skeleton, and disclosure
     const body = domHarness.installScopedDom();
     const savedHistory = (globalThis as { history?: unknown }).history;
     const savedLocation = (globalThis as { location?: unknown }).location;
+    const savedMatchMedia = (globalThis as { matchMedia?: unknown }).matchMedia;
     const savedCreateObjectURL = URL.createObjectURL;
     const savedRevokeObjectURL = URL.revokeObjectURL;
     const loc = { pathname: `/acme/meetings/${MEETING_ID}`, search: `?seg=${SEG_2_ID}`, hash: '' };
     const replaceCalls: string[] = [];
     const popListeners = new Set<() => void>();
+    const mediaListeners = new Set<() => void>();
+    let isLgViewport = true;
+
+    (globalThis as unknown as {
+      matchMedia: (query: string) => {
+        matches: boolean;
+        media: string;
+        addEventListener: (_t: string, fn: () => void) => void;
+        removeEventListener: (_t: string, fn: () => void) => void;
+      };
+    }).matchMedia = (query: string) => ({
+      get matches() {
+        return query === '(min-width: 64rem)' ? isLgViewport : false;
+      },
+      media: query,
+      addEventListener: (_t, fn) => {
+        if (query === '(min-width: 64rem)') mediaListeners.add(fn);
+      },
+      removeEventListener: (_t, fn) => {
+        if (query === '(min-width: 64rem)') mediaListeners.delete(fn);
+      },
+    });
 
     const origAdd = globalThis.addEventListener;
     globalThis.addEventListener = ((type: string, fn: EventListenerOrEventListenerObject, options?: boolean | AddEventListenerOptions) => {
@@ -661,6 +684,22 @@ describe('MeetingDetailPage workspace, URL persistence, skeleton, and disclosure
       expect(mediaPane?.style.getPropertyValue('scroll-padding-top')).toBe('48px');
       expect(mediaPane?.style.getPropertyValue('--meetings-mini-player-scroll-margin')).toBe('0px');
 
+      // Resizing Summary view below lg (mobile/tablet) switches sticky clearance back to root-scroller margin.
+      isLgViewport = false;
+      await act(async () => {
+        for (const fn of mediaListeners) fn();
+      });
+      expect(mediaPane?.style.getPropertyValue('scroll-padding-top')).toBe('');
+      expect(mediaPane?.style.getPropertyValue('--meetings-mini-player-scroll-margin')).toBe('56px');
+
+      // Resizing back to lg+ restores desktop split container scroll-padding-top.
+      isLgViewport = true;
+      await act(async () => {
+        for (const fn of mediaListeners) fn();
+      });
+      expect(mediaPane?.style.getPropertyValue('scroll-padding-top')).toBe('48px');
+      expect(mediaPane?.style.getPropertyValue('--meetings-mini-player-scroll-margin')).toBe('0px');
+
       // Smooth disclosure on native player toggles expanded state without unmounting <audio>.
       const mediaToggle = container.querySelector('[data-testid="meeting-media-disclosure-toggle"]');
       const mediaPanel = container.querySelector('[data-testid="meeting-media-disclosure-panel"]');
@@ -686,6 +725,8 @@ describe('MeetingDetailPage workspace, URL persistence, skeleton, and disclosure
       if (origImpl) apiFetchSpy.mockImplementation(origImpl);
       URL.createObjectURL = savedCreateObjectURL;
       URL.revokeObjectURL = savedRevokeObjectURL;
+      if (savedMatchMedia !== undefined) (globalThis as { matchMedia?: unknown }).matchMedia = savedMatchMedia;
+      else delete (globalThis as { matchMedia?: unknown }).matchMedia;
       if (savedHistory !== undefined) (globalThis as { history?: unknown }).history = savedHistory;
       else delete (globalThis as { history?: unknown }).history;
       if (savedLocation !== undefined) (globalThis as { location?: unknown }).location = savedLocation;
