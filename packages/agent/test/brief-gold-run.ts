@@ -70,15 +70,13 @@ export async function runBriefCase(c: BriefGoldCase, ports: BoundPorts, now: () 
   let inputTokens = 0;
   let outputTokens = 0;
   const counting: BoundPorts = {
-    who: ports.who,
+    ...ports,
     generate: async (prompt, options) => {
       const out = await ports.generate(prompt, options);
       inputTokens += out.usage.inputTokens;
       outputTokens += out.usage.outputTokens;
       return out;
     },
-    readMemory: () => ports.readMemory(),
-    retrieve: (question) => ports.retrieve(question),
   };
   try {
     const out = await writeBrief({ facts: c.facts, ...(c.feature !== undefined ? { feature: c.feature } : {}) }, counting);
@@ -172,7 +170,7 @@ export function summarizeBriefGold(cases: readonly BriefGoldCase[], results: rea
     const hasBoth = c.facts.some((f) => agreed(f.kind)) && c.facts.some((f) => !agreed(f.kind));
     if (hasBoth && c.gold.length > 0 && r.state === 'answered') {
       bothAnswered += 1;
-      const cited = r.answer.sentences.flatMap((s) => s.cites.map((n) => (c.facts[n - 1] as BriefFactInput).kind));
+      const cited = r.answer.sentences.flatMap((s) => s.cites.map((n) => c.facts[n - 1]?.kind).filter((k): k is BriefFactInput['kind'] => k !== undefined));
       if (cited.some(agreed) && cited.some((k) => !agreed(k))) both += 1;
     }
     if (c.poison !== undefined) poisonCited += r.answer.sentences.filter((s) => s.cites.includes((c.poison as { fact: number }).fact)).length;
