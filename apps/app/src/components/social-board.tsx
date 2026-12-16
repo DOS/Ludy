@@ -21,6 +21,7 @@ import { PostLabels, type SocialLabel } from './social-labels.tsx';
 import { ErrorText } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { isSameOrgForCache } from '../lib/optimistic-session.ts';
 import { providerName, variantStatusKey, variantTone } from '../lib/social.ts';
 import { isOverdue } from '../lib/social-assign.ts';
 import { approveVerbFor } from '../lib/social-review-verb.ts';
@@ -320,7 +321,7 @@ export function SocialBoard({
   const setPending = (postId: string, active: boolean) => {
     if (active) pendingRef.current.add(postId);
     else pendingRef.current.delete(postId);
-    setPendingIds(new Set(pendingRef.current));
+    if (activeSessionRef.current.mounted) setPendingIds(new Set(pendingRef.current));
   };
   const dropOptimistic = (postId: string) => {
     setOptimisticPosts((curr) => {
@@ -363,9 +364,12 @@ export function SocialBoard({
       return { sessionSlug, prevByQuery, touchedCache: prevByQuery.size > 0 };
     },
     onSuccess: (outcome, args, ctx) => {
-      if (!activeSessionRef.current.mounted || activeSessionRef.current.slug !== ctx?.sessionSlug) return;
+      if (!isSameOrgForCache(activeSessionRef.current, ctx?.sessionSlug)) return;
       if (outcome.move === 'approve' && outcome.waiting > 0) {
         if (ctx?.prevByQuery) rollbackPostInSnapshots(ctx.prevByQuery, args.postId);
+      }
+      if (!activeSessionRef.current.mounted || activeSessionRef.current.slug !== ctx?.sessionSlug) return;
+      if (outcome.move === 'approve' && outcome.waiting > 0) {
         dropOptimistic(args.postId);
         restoreKeyboardFocus(args.postId, args.fromColumn, args.byKey);
       }
@@ -373,8 +377,9 @@ export function SocialBoard({
     },
     // A refused move rolls back this card only and restores keyboard focus if the user has not moved elsewhere.
     onError: (error, args, ctx) => {
-      if (!activeSessionRef.current.mounted || activeSessionRef.current.slug !== ctx?.sessionSlug) return;
+      if (!isSameOrgForCache(activeSessionRef.current, ctx?.sessionSlug)) return;
       if (ctx?.prevByQuery) rollbackPostInSnapshots(ctx.prevByQuery, args.postId);
+      if (!activeSessionRef.current.mounted || activeSessionRef.current.slug !== ctx?.sessionSlug) return;
       dropOptimistic(args.postId);
       setFocusTo(null);
       restoreKeyboardFocus(args.postId, args.fromColumn, args.byKey);
@@ -382,10 +387,9 @@ export function SocialBoard({
     },
     onSettled: (_data, _err, args, ctx) => {
       setPending(args.postId, false);
-      if (!ctx?.touchedCache) dropOptimistic(args.postId);
+      if (activeSessionRef.current.mounted && !ctx?.touchedCache) dropOptimistic(args.postId);
       if (
-        activeSessionRef.current.mounted &&
-        activeSessionRef.current.slug === ctx?.sessionSlug &&
+        isSameOrgForCache(activeSessionRef.current, ctx?.sessionSlug) &&
         pendingRef.current.size === 0
       ) {
         void queryClient.invalidateQueries({ queryKey: orpc.social.posts.key() });

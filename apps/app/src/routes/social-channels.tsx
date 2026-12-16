@@ -55,6 +55,7 @@ import { queueRoom, slotsToAdd } from '../lib/social-queue-slots.ts';
 import { ErrorText, PageHeader, Spinner } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { isSameOrgForCache } from '../lib/optimistic-session.ts';
 import { isAdOAuthProvider } from '../lib/ads.ts';
 import { getConfig } from '../lib/auth.ts';
 import { YoutubeCommentsPanel } from '../components/youtube-comments-panel.tsx';
@@ -222,7 +223,7 @@ function QueueEditor({ channel, canEdit, copyTargets }: { channel: Channel; canE
       return { sessionSlug, previousQueue };
     },
     onError: (_err, _vars, ctx) => {
-      if (!activeSessionRef.current.mounted || activeSessionRef.current.slug !== ctx?.sessionSlug) return;
+      if (!isSameOrgForCache(activeSessionRef.current, ctx?.sessionSlug)) return;
       if (ctx?.previousQueue !== undefined) {
         queryClient.setQueryData(queueQueryKey, (currentData: unknown) =>
           currentData === undefined ? currentData : ctx.previousQueue,
@@ -230,11 +231,12 @@ function QueueEditor({ channel, canEdit, copyTargets }: { channel: Channel; canE
       }
     },
     onSuccess: () => {
+      if (!activeSessionRef.current.mounted) return;
       setDraft(null);
       setSuggested(new Map());
     },
     onSettled: (_data, _err, _vars, ctx) => {
-      if (!activeSessionRef.current.mounted || activeSessionRef.current.slug !== ctx?.sessionSlug) return;
+      if (!isSameOrgForCache(activeSessionRef.current, ctx?.sessionSlug)) return;
       void queryClient.invalidateQueries({ queryKey: queueQueryKey });
       void queryClient.invalidateQueries({ queryKey: orpc.social.queues.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.social.posts.key() });

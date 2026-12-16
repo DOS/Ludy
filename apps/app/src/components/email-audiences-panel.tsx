@@ -625,7 +625,7 @@ export function EmailAudiencesPanel({
       )}
 
       <Sheet
-        open={editorOpen}
+        open={active && editorOpen}
         onOpenChange={(open) => {
           setEditorOpen(open);
           if (!open) resetEditor();
@@ -1126,7 +1126,7 @@ export function EmailAudiencesPanel({
         </SheetContent>
       </Sheet>
 
-      <Sheet open={selectedId !== null} onOpenChange={(nextOpen) => { if (!nextOpen) selectAudience(null); }}>
+      <Sheet open={active && selectedId !== null} onOpenChange={(nextOpen) => { if (!nextOpen) selectAudience(null); }}>
         <SheetContent closeLabel={tCommon('close')} className="sm:max-w-xl" data-testid="email-audience-detail">
           {detailQuery.isLoading ? (
             <>

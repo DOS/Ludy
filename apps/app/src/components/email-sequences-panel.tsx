@@ -6,7 +6,7 @@
 // - Optional marketing coworker 3-step AI draft (always tainted draft, metered via AI budget; core works 100% with AI off)
 // - Sandboxed srcDoc preview iframe (sandbox="") with HTML escaping and http(s)-only CTA links
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { MoreHorizontalIcon } from './sign/sign-icons.tsx';
 import { useTranslations } from 'use-intl';
 import {
@@ -254,6 +254,8 @@ export function EmailSequencesPanel({
   const activeTopics = topics.filter((tp) => tp.archivedAt === null);
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const activeRef = useRef(active);
+  activeRef.current = active;
   const [sheetOpen, setSheetOpen] = useState(false);
   useEffect(() => {
     if (!active) {
@@ -291,7 +293,7 @@ export function EmailSequencesPanel({
     ...orpc.email.createSequence.mutationOptions(),
     onSuccess: (created) => {
       refreshSequences();
-      setSelectedId(created.id);
+      if (activeRef.current) setSelectedId(created.id);
       setSheetOpen(false);
       toast(t('createdToast'), 'success');
     },
@@ -301,7 +303,7 @@ export function EmailSequencesPanel({
     ...orpc.email.updateSequence.mutationOptions(),
     onSuccess: (updated) => {
       refreshSequences();
-      setSelectedId(updated.id);
+      if (activeRef.current) setSelectedId(updated.id);
       setSheetOpen(false);
       toast(t('updatedToast'), 'success');
     },
@@ -832,7 +834,7 @@ export function EmailSequencesPanel({
         </div>
       )}
 
-      <Sheet open={sheetOpen} onOpenChange={setSheetOpen}>
+      <Sheet open={active && sheetOpen} onOpenChange={setSheetOpen}>
         <SheetContent closeLabel={t('cancelButton')} className="w-full sm:max-w-3xl">
           <form onSubmit={handleSave} className="flex min-h-0 flex-1 flex-col">
             <SheetHeader>

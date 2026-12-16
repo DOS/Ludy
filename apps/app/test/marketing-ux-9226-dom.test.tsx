@@ -5,11 +5,11 @@
 // 3. EmailPage zero-duplicate-navigation (single-view vs contextual sub-tabs), TableSkeleton loading, DisclosureCard keepMounted, StatCard metrics, and optimistic guard rollback.
 // 4. Ads AccountHeader condensed Badge chips + InfoPopover capability/sync details, and Breakdowns footnote InfoPopover.
 import { QueryClientProvider } from '@tanstack/react-query';
-import { act, type ReactElement, type ReactNode } from 'react';
+import { act, useState, type ReactElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AdAccountView, AdsSummary, EmailCampaign, EmailCampaignDetail } from '@ludy/kernel-contract';
+import type { AdAccountView, AdsSummary, EmailCampaign, EmailCampaignDetail, EmailContact } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { I18nProvider } from '../src/i18n/provider.tsx';
@@ -756,5 +756,203 @@ describe('Marketing Studio UX overhaul DOM & optimistic regressions (#9226)', ()
     });
     expect(daysContainer.textContent).toContain(en.ads.notFinalHint);
     expect(daysContainer.textContent).toContain(en.ads.reachHint);
+  });
+
+  it('rolls back and invalidates ContactsTab cache even if user switches tabs before server rejects', async () => {
+    const contact: EmailContact = {
+      id: uuid(51),
+      partyId: uuid(52),
+      partyName: 'Lan Nguyễn',
+      kind: 'email',
+      valueNorm: 'lan@example.com',
+      sourceTrust: 'user',
+      verifiedAt: '2026-12-01T00:00:00.000Z',
+      erasedAt: null,
+      suppressed: false,
+      suppressionScope: null,
+      suppressionReason: null,
+      subscriptions: [
+        {
+          id: uuid(61),
+          topicId: uuid(71),
+          topicName: 'Bản tin',
+          status: 'subscribed',
+          latestEventId: uuid(81),
+          operatorNote: null,
+          updatedAt: '2026-12-01T00:00:00.000Z',
+        },
+      ],
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    };
+    const contactsKey = ['email', 'contacts', { limit: 100 }];
+    harness.queryClient.setQueryData(['me', 'get'], { userId: 'u1', orgs: [{ slug: 'hoa-mai', role: 'owner' }] });
+    harness.queryClient.setQueryData(['email', 'topics'], { topics: [] });
+    harness.queryClient.setQueryData(['email', 'signupForms'], { forms: [] });
+    harness.queryClient.setQueryData(['email', 'campaigns', {}], { campaigns: [] });
+    harness.queryClient.setQueryData(['email', 'domains'], { domains: [] });
+    harness.queryClient.setQueryData(contactsKey, { contacts: [contact] });
+    harness.search = { tab: 'contacts' };
+
+    const subDeferred = deferred<unknown>();
+    harness.onClientCall = () => subDeferred.promise;
+
+    const container = await mount(<EmailPage />, 'vi');
+    const optOutBtn = container
+      .querySelectorAll('button')
+      .find((b) => b.textContent.trim() === viMessages.email.contacts.optOutAction)!;
+    expect(optOutBtn).toBeDefined();
+
+    await act(async () => {
+      clickNode(optOutBtn);
+      for (let i = 0; i < 4; i += 1) await Promise.resolve();
+    });
+    const optimistic = harness.queryClient.getQueryData(contactsKey) as { contacts: EmailContact[] };
+    expect(optimistic.contacts[0]?.subscriptions[0]?.status).toBe('unsubscribed');
+
+    // Unmount EmailPage (simulating tab/route unmount in the same org) before the mutation settles.
+    await domHarness.teardownScopedDom();
+
+    await act(async () => {
+      subDeferred.reject(new Error('Subscription change failed'));
+      for (let i = 0; i < 6; i += 1) await Promise.resolve();
+    });
+
+    const rolledBack = harness.queryClient.getQueryData(contactsKey) as { contacts: EmailContact[] };
+    expect(rolledBack.contacts[0]?.subscriptions[0]?.status).toBe('subscribed');
+    expect(harness.queryClient.getQueryState(contactsKey)?.isInvalidated).toBe(true);
+  });
+
+  it('keeps EmailCampaignsPanel detail Sheet closed when save settles after switching tabs (keepMounted)', async () => {
+    const draftCampaign: EmailCampaign = {
+      id: uuid(31),
+      name: 'Chiến dịch nháp',
+      topicId: uuid(32),
+      topicName: 'Bản tin',
+      audienceId: uuid(33),
+      audienceName: 'Khách VIP',
+      locale: 'vi',
+      fromLocalPart: 'news',
+      replyTo: null,
+      subject: '[QC] Tiêu đề thử',
+      preheader: '',
+      blocks: [{ type: 'text', text: 'Nội dung thử' }],
+      revision: 1,
+      contentHash: 'b'.repeat(64),
+      status: 'draft',
+      aiDrafted: false,
+      scheduledAt: null,
+      startedAt: null,
+      sentAt: null,
+      pausedAt: null,
+      pauseReason: null,
+      cancelledAt: null,
+      totalRecipients: 0,
+      queuedCount: 0,
+      skippedCount: 0,
+      createdBy: uuid(34),
+      createdAt: '2026-12-14T07:00:00.000Z',
+      updatedAt: '2026-12-14T07:00:00.000Z',
+      abEnabled: false,
+      abSubjectB: null,
+      abPreheaderB: null,
+      abSplitPercent: null,
+      abWaitHours: null,
+      abWinnerMetric: null,
+      abTestStartedAt: null,
+      abWinner: null,
+      abWinnerDecidedAt: null,
+      abWinnerReason: null,
+      utmEnabled: false,
+      utmSource: null,
+      utmMedium: null,
+      utmCampaign: null,
+      utmContent: null,
+      lintIssues: [],
+    };
+    harness.queryClient.setQueryData(['email', 'marketingStatus'], {
+      setting: {
+        qcLabelEnabled: true,
+        fourEyesEnabled: true,
+        fourEyesAbove: 500,
+        clickTrackingEnabled: false,
+        openTrackingEnabled: true,
+        warmupDailyCap: 200,
+        maxDailyCap: 5000,
+        monthlySendCap: 2500,
+        guardPausedAt: null,
+        guardPauseReason: null,
+        guardResumedAt: null,
+        guardResumeReason: null,
+      },
+      metrics: {
+        windowDays: 7,
+        sentCount: 0,
+        complaintCount: 0,
+        hardBounceCount: 0,
+        complaintRate: 0,
+        hardBounceRate: 0,
+        sentToday: 0,
+        effectiveDailyCap: 200,
+        sentThisMonth: 0,
+        effectiveMonthlyCap: 2500,
+        complaintsSupported: true,
+      },
+    });
+    harness.queryClient.setQueryData(['email', 'audiences', { includeArchived: false }], { audiences: [] });
+    harness.queryClient.setQueryData(['email', 'campaigns', {}], { campaigns: [draftCampaign] });
+    harness.queryClient.setQueryData(['org', 'get'], { role: 'owner', members: [] });
+    harness.queryClient.setQueryData(['email', 'domains'], { domains: [] });
+
+    const saveDeferred = deferred<EmailCampaign>();
+    harness.onClientCall = (path) => {
+      if (path.join('.') === 'email.updateCampaign') return saveDeferred.promise;
+      return Promise.resolve({});
+    };
+
+    let setActiveTab!: (v: boolean) => void;
+    const Host = () => {
+      const [active, setActive] = useState(true);
+      setActiveTab = setActive;
+      return <EmailCampaignsPanel topics={[]} role="owner" active={active} orgSlug="hoa-mai" />;
+    };
+
+    const container = await mount(<Host />, 'vi');
+    const editBtn = container
+      .querySelectorAll('button')
+      .find((b) => b.textContent.trim() === viMessages.email.campaigns.editButton)!;
+    expect(editBtn).toBeDefined();
+
+    await act(async () => {
+      clickNode(editBtn);
+      for (let i = 0; i < 4; i += 1) await Promise.resolve();
+    });
+
+    const composerSheet = container.querySelector('[data-testid="email-campaign-composer-sheet"]')!;
+    expect(composerSheet).not.toBeNull();
+    const form = composerSheet.querySelector('form')!;
+    expect(form).not.toBeNull();
+    await act(async () => {
+      form.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+      for (let i = 0; i < 4; i += 1) await Promise.resolve();
+    });
+
+    // User switches away to Sequences tab while updateCampaign is still pending.
+    await act(async () => {
+      setActiveTab(false);
+      for (let i = 0; i < 4; i += 1) await Promise.resolve();
+    });
+
+    await act(async () => {
+      saveDeferred.resolve({ ...draftCampaign, revision: 2 });
+      for (let i = 0; i < 6; i += 1) await Promise.resolve();
+    });
+
+    expect(container.querySelector('[data-testid="email-campaign-detail"]')).toBeNull();
+    await act(async () => {
+      setActiveTab(true);
+      for (let i = 0; i < 4; i += 1) await Promise.resolve();
+    });
+    expect(container.querySelector('[data-testid="email-campaign-detail"]')).toBeNull();
   });
 });

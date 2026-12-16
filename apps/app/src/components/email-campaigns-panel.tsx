@@ -47,6 +47,7 @@ import { useFormat } from '../i18n/provider.tsx';
 import { useAiAvailability } from '../lib/ai-availability.ts';
 import { errorMessage, fetchEmailPreviewTicket, isTrustedEmailPreviewUrl, orpc, queryClient } from '../lib/api.ts';
 import { useCoworkerNames } from '../lib/coworker-names.ts';
+import { isSameOrgForCache } from '../lib/optimistic-session.ts';
 import { toast } from '../lib/toast.ts';
 import { TOUCH_BUTTON } from '../lib/touch.ts';
 import { cn } from '@ludy/ui/lib/utils';
@@ -210,6 +211,8 @@ export function EmailCampaignsPanel({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingRevision, setEditingRevision] = useState<number | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const activeRef = useRef(active);
+  activeRef.current = active;
   const editingIdRef = useRef<string | null>(null);
   editingIdRef.current = editingId;
   const composerEpochRef = useRef(0);
@@ -316,9 +319,9 @@ export function EmailCampaignsPanel({
     orpc.email.createCampaign.mutationOptions({
       onSuccess: (created) => {
         setComposerOpen(false);
-        setSelectedId(created.id);
         setEditingId(created.id);
         setEditingRevision(created.revision);
+        if (activeRef.current) setSelectedId(created.id);
         refreshCampaigns();
         toast(t('savedToast'));
       },
@@ -329,8 +332,8 @@ export function EmailCampaignsPanel({
     orpc.email.updateCampaign.mutationOptions({
       onSuccess: (updated) => {
         setComposerOpen(false);
-        setSelectedId(updated.id);
         setEditingRevision(updated.revision);
+        if (activeRef.current) setSelectedId(updated.id);
         refreshCampaigns();
         toast(t('savedToast'));
       },
@@ -470,7 +473,7 @@ export function EmailCampaignsPanel({
         return { sessionSlug, prevByKey };
       },
       onError: (_err, _vars, ctx) => {
-        if (!activeSessionRef.current.mounted || activeSessionRef.current.slug !== ctx?.sessionSlug) return;
+        if (!isSameOrgForCache(activeSessionRef.current, ctx?.sessionSlug)) return;
         if (!ctx?.prevByKey) return;
         for (const [key, revert] of ctx.prevByKey) {
           queryClient.setQueryData(key, (current: unknown) => {
@@ -494,8 +497,7 @@ export function EmailCampaignsPanel({
       onSettled: (_data, _err, _vars, ctx) => {
         settingPendingRef.current = Math.max(0, settingPendingRef.current - 1);
         if (
-          activeSessionRef.current.mounted &&
-          activeSessionRef.current.slug === ctx?.sessionSlug &&
+          isSameOrgForCache(activeSessionRef.current, ctx?.sessionSlug) &&
           settingPendingRef.current === 0
         ) {
           refreshCampaigns();
@@ -1140,7 +1142,7 @@ export function EmailCampaignsPanel({
         )}
       </div>
 
-      <Sheet open={composerOpen} onOpenChange={setComposerOpen}>
+      <Sheet open={active && composerOpen} onOpenChange={setComposerOpen}>
         <SheetContent closeLabel={tCommon('close')} className="sm:max-w-2xl" data-testid="email-campaign-composer-sheet">
           <SheetHeader>
             <div className="flex flex-wrap items-center gap-2">
@@ -1912,7 +1914,7 @@ export function EmailCampaignsPanel({
         </SheetContent>
       </Sheet>
 
-      <Sheet open={selectedId !== null} onOpenChange={(nextOpen) => { if (!nextOpen) closeDetailSheet(); }}>
+      <Sheet open={active && selectedId !== null} onOpenChange={(nextOpen) => { if (!nextOpen) closeDetailSheet(); }}>
         <SheetContent closeLabel={tCommon('close')} className="sm:max-w-2xl" data-testid="email-campaign-detail">
           {detailQuery.isLoading ? (
             <>

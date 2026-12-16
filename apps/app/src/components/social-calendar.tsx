@@ -44,6 +44,7 @@ import { UnansweredComments, UnansweredProvider } from './social-unanswered.tsx'
 import { ErrorText, Spinner } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { isSameOrgForCache } from '../lib/optimistic-session.ts';
 import { providerName, VARIANT_TONE, variantStatusKey, variantTone } from '../lib/social.ts';
 import { BEST_TIME_DAYS, bestSlotSearch, channelBestTimes, knownZone, listedPosts, takenTimes, weekBestSlots, type BestTimeSuggestion } from '../lib/social-best-time.ts';
 import {
@@ -1021,7 +1022,7 @@ export function SocialCalendar({
   const markPending = (postId: string, active: boolean) => {
     if (active) pendingPostsRef.current.add(postId);
     else pendingPostsRef.current.delete(postId);
-    setPendingPosts(new Set(pendingPostsRef.current));
+    if (activeSessionRef.current.mounted) setPendingPosts(new Set(pendingPostsRef.current));
   };
   // Picking posts for the bulk bar (#1057): a post leaves the selection when it leaves the month or week shown.
   const [picking, setPicking] = useState(false);
@@ -1079,7 +1080,7 @@ export function SocialCalendar({
       return { sessionSlug, postId, snapshots, resMap, plannedIds };
     },
     onSuccess: ({ result, planRevision }, m, ctx) => {
-      if (!activeSessionRef.current.mounted || activeSessionRef.current.slug !== ctx?.sessionSlug) return;
+      if (!isSameOrgForCache(activeSessionRef.current, ctx?.sessionSlug)) return;
       if (ctx?.postId && (result.refused.length > 0 || planRevision !== undefined)) {
         if (result.refused.length > 0) rollbackPostSnapshots(ctx.snapshots, ctx.postId);
         const movedIds = new Set(result.moved.map((item) => item.v.id));
@@ -1112,18 +1113,19 @@ export function SocialCalendar({
           }
         }
       }
-      setMoved(result);
+      if (activeSessionRef.current.mounted && activeSessionRef.current.slug === ctx?.sessionSlug) {
+        setMoved(result);
+      }
     },
     onError: (_error, _m, ctx) => {
-      if (!activeSessionRef.current.mounted || activeSessionRef.current.slug !== ctx?.sessionSlug) return;
+      if (!isSameOrgForCache(activeSessionRef.current, ctx?.sessionSlug)) return;
       if (ctx?.postId) rollbackPostSnapshots(ctx.snapshots, ctx.postId);
     },
     onSettled: (_data, _err, _m, ctx) => {
       if (ctx?.postId) markPending(ctx.postId, false);
-      setBlocked(false);
+      if (activeSessionRef.current.mounted) setBlocked(false);
       if (
-        activeSessionRef.current.mounted &&
-        activeSessionRef.current.slug === ctx?.sessionSlug &&
+        isSameOrgForCache(activeSessionRef.current, ctx?.sessionSlug) &&
         pendingPostsRef.current.size === 0
       ) {
         void queryClient.invalidateQueries({ queryKey: orpc.social.posts.key() });
@@ -1150,7 +1152,7 @@ export function SocialCalendar({
       return { sessionSlug, snapshots };
     },
     onSuccess: (res, request, ctx) => {
-      if (!activeSessionRef.current.mounted || activeSessionRef.current.slug !== ctx?.sessionSlug) return;
+      if (!isSameOrgForCache(activeSessionRef.current, ctx?.sessionSlug)) return;
       if (res && typeof res.revision === 'number' && ctx?.snapshots) {
         for (const snap of ctx.snapshots) {
           queryClient.setQueryData(snap.key, (current: unknown) =>
@@ -1158,21 +1160,27 @@ export function SocialCalendar({
           );
         }
       }
+      if (!activeSessionRef.current.mounted || activeSessionRef.current.slug !== ctx?.sessionSlug) return;
       // An editor opened meanwhile for another post stays open.
       setPlanning((open) => (open && open.post.id !== request.postId ? open : null));
       setDone(t('calendar.planDone', { when: f.dateTime(request.scheduledAt) }));
     },
     onError: (error, request, ctx) => {
-      if (!activeSessionRef.current.mounted || activeSessionRef.current.slug !== ctx?.sessionSlug) return;
+      if (!isSameOrgForCache(activeSessionRef.current, ctx?.sessionSlug)) return;
       rollbackPostSnapshots(ctx?.snapshots, request.postId);
-      if ((error as { code?: unknown }).code === 'STALE_REVISION') setPlanning(null);
-    },
-    onSettled: (_data, _err, request, ctx) => {
-      markPending(request.postId, false);
-      setBlocked(false);
       if (
         activeSessionRef.current.mounted &&
         activeSessionRef.current.slug === ctx?.sessionSlug &&
+        (error as { code?: unknown }).code === 'STALE_REVISION'
+      ) {
+        setPlanning(null);
+      }
+    },
+    onSettled: (_data, _err, request, ctx) => {
+      markPending(request.postId, false);
+      if (activeSessionRef.current.mounted) setBlocked(false);
+      if (
+        isSameOrgForCache(activeSessionRef.current, ctx?.sessionSlug) &&
         pendingPostsRef.current.size === 0
       ) {
         void queryClient.invalidateQueries({ queryKey: orpc.social.posts.key() });
@@ -1227,7 +1235,7 @@ export function SocialCalendar({
       setDone(t('calendar.slotDone', { when: f.dateTime(r.slotAt) }));
     },
     onError: (_error, r, ctx) => {
-      if (!activeSessionRef.current.mounted || activeSessionRef.current.slug !== ctx?.sessionSlug) return;
+      if (!isSameOrgForCache(activeSessionRef.current, ctx?.sessionSlug)) return;
       rollbackPostSnapshots(ctx?.snapshots, r.postId);
       if (ctx?.removedByKey) {
         for (const [key, removedSlot] of ctx.removedByKey) {
@@ -1245,10 +1253,9 @@ export function SocialCalendar({
     },
     onSettled: (_data, _err, r, ctx) => {
       markPending(r.postId, false);
-      setBlocked(false);
+      if (activeSessionRef.current.mounted) setBlocked(false);
       if (
-        activeSessionRef.current.mounted &&
-        activeSessionRef.current.slug === ctx?.sessionSlug &&
+        isSameOrgForCache(activeSessionRef.current, ctx?.sessionSlug) &&
         pendingPostsRef.current.size === 0
       ) {
         void queryClient.invalidateQueries({ queryKey: orpc.social.posts.key() });

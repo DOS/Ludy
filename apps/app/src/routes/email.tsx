@@ -47,6 +47,7 @@ import { useFormat } from '../i18n/provider.tsx';
 import { serverOrigin } from '../lib/api-base.ts';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { DEFAULT_EMAIL_TAB, parseEmailSearch, type EmailTab } from '../lib/email-search.ts';
+import { isSameOrgForCache } from '../lib/optimistic-session.ts';
 import { toast } from '../lib/toast.ts';
 import { TOUCH_BUTTON } from '../lib/touch.ts';
 
@@ -506,7 +507,7 @@ function ContactsTab({ topics, orgSlug }: { topics: EmailTopic[]; orgSlug?: stri
   const setSubPending = (key: string, active: boolean) => {
     if (active) pendingSubsRef.current.add(key);
     else pendingSubsRef.current.delete(key);
-    setPendingSubs(new Set(pendingSubsRef.current));
+    if (activeSessionRef.current.mounted) setPendingSubs(new Set(pendingSubsRef.current));
   };
   const searchId = useId();
   const topicFilterId = useId();
@@ -565,14 +566,16 @@ function ContactsTab({ topics, orgSlug }: { topics: EmailTopic[]; orgSlug?: stri
         return { subKey, sessionSlug, prevByKey };
       },
       onError: (err, vars, ctx) => {
-        if (!ctx || !activeSessionRef.current.mounted || activeSessionRef.current.slug !== ctx.sessionSlug) return;
+        if (!ctx || !isSameOrgForCache(activeSessionRef.current, ctx.sessionSlug)) return;
         const { prevByKey, subKey } = ctx;
         for (const [key, prevStatus] of prevByKey) {
           queryClient.setQueryData(key, (current: unknown) =>
             patchContactSubscription(current, vars.contactPointId, vars.topicId, prevStatus),
           );
         }
-        setSubErrors((curr) => ({ ...curr, [subKey]: errorMessage(err) }));
+        if (activeSessionRef.current.mounted && activeSessionRef.current.slug === ctx.sessionSlug) {
+          setSubErrors((curr) => ({ ...curr, [subKey]: errorMessage(err) }));
+        }
       },
       onSuccess: () => {
         toast(t('updatedToast'));
@@ -581,8 +584,7 @@ function ContactsTab({ topics, orgSlug }: { topics: EmailTopic[]; orgSlug?: stri
         const subKey = ctx?.subKey ?? `${vars.contactPointId}:${vars.topicId}`;
         setSubPending(subKey, false);
         if (
-          activeSessionRef.current.mounted &&
-          activeSessionRef.current.slug === ctx?.sessionSlug &&
+          isSameOrgForCache(activeSessionRef.current, ctx?.sessionSlug) &&
           pendingSubsRef.current.size === 0
         ) {
           await refreshContacts();
