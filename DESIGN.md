@@ -296,7 +296,7 @@ layout:
 motion:
   # The ambient loop of the hero chart (site) and what prefers-reduced-motion: reduce does (both files).
   site-travel-up: "3.6s ease-in-out infinite"
-  app-reduced-animation-duration: "0.01ms"
+  app-reduced-transition-duration: "80ms"
   site-reduced-animation-duration: "1ms"
 parity:
   # Each marketing token and the app token it equals, in both themes (DESIGN.md 3.1). The exceptions are listed.
@@ -731,6 +731,25 @@ Approve, edit and reject have equal visual access (reject is not hidden in a men
 | On-demand AI suggestion | `{name} gợi ý` | `Suggested by {name}` | `proposalSurface.draftLabels.suggestedBy` |
 | Recorded AI source tag | `AI đề xuất` | `AI suggested` | `proposalSurface.sourceTags.ai` |
 
+### 5.7 Offline SHA-256 verification, proof cards and optional hash anchoring (ADR-0069)
+
+Any app that seals PDFs, audit packs, invoices, payslips, or signed minutes reuses the shared eSign verification components rather than building custom hash checkers:
+
+- **Offline SHA-256 Verification & Proof Card:** reuse `SignVerifyProofCard` and `SignVerifyStepsStrip` (`apps/app/src/components/sign/sign-verify-proof-card.tsx`) together with `apps/app/src/lib/sign-verify-visual.ts` (`splitSha256Blocks`, `compareSha256Fingerprints`, `resolveVerifyStepStatus`, `buildVerifyProofText`) and `apps/app/src/lib/sign-hash.ts` (`hashFileSha256`, `sha256Hex`). Verification runs 100% locally in the browser (`0` file bytes leave the device), displays an 8-block SHA-256 fingerprint comparison with first-mismatch highlighting, and produces a printable and 1-click copyable plain-text verification receipt.
+- **Optional Independent Hash Anchor UI ([ADR-0069](docs/adr/0069-esign-open-hash-anchor-provider.md)):** reuse `SignVerifyAnchorBlock` (`apps/app/src/components/sign/sign-verify-anchor-block.tsx`) and `apps/app/src/lib/sign-anchor-display.ts` (`SignHashAnchorReceipt`, `shouldDisplayAnchorReceipt`, `sanitizeAnchorExplorerUrl`, `truncateAnchorHex`, `formatAnchorProviderLabel`, `buildAnchorProofSummaryLines`). The block renders nothing (`null`) when `providerKind === 'none'` or no anchor receipt exists, uses calm Web2 copy with zero crypto wallets, gas prompts, or crypto jargon, allows only public `https://` explorer URLs, and always includes the honest Vietnam legal complement note (hash anchoring complements and never replaces licensed public CA digital signatures or statutory TSA timestamps under Law `20/2023/QH15`, Decree `23/2025/ND-CP`, and Decree `337/2025/ND-CP`).
+
+### 5.8 Calm workspace, Vietnamese search and reusable accessibility patterns (Waves 25 to 28)
+
+Product lines building document studios, template catalogs, or multi-step operational hubs reuse these proven calm-workspace patterns:
+
+- **3-pane full-screen document studio:** `SignPrepareStudio` (`apps/app/src/components/sign/sign-prepare-studio.tsx`) paired with `PdfPageThumbnailsRail` (`apps/app/src/components/sign/pdf-page-thumbnails-rail.tsx`) keeps the document canvas dominant with compact 2-column grouped icon tiles and zero verbose left-rail helper text.
+- **Vietnamese diacritic-folding instant search:** `foldVietnameseText` (`apps/app/src/lib/sign-template-filter.ts`) maps `đ`/`Đ` to `d`, strips Unicode NFD combining marks, lowercases, and collapses whitespace so users can search Vietnamese titles with or without marks; pair with `filterAndSortTemplates` and `computeTemplateFilterCounts` for instant client-side filtering.
+- **1-glance progress and readiness bars:** `SignSentProgressHero` (`apps/app/src/components/sign/sign-sent-progress-hero.tsx`), `SignSettingsReadinessBar` (`apps/app/src/components/sign/sign-settings-readiness-bar.tsx`), and `SignBulkProgressStrip` (`apps/app/src/components/sign/sign-bulk-progress-strip.tsx`) present multi-step status or setup completion in one compact top strip without stacking alert cards above primary lists.
+- **Mandatory reusable accessibility invariants:**
+  - Keep interactive buttons focusable while async work runs by using `aria-disabled` plus a synchronous busy `useRef` guard (never hard-disable or unmount a focused control mid-action).
+  - Mount polite `role="status"` (`aria-live="polite"`) live regions empty on initial render and populate them only after user-triggered state changes.
+  - Enforce 44px touch targets (`min-h-11` / `max-md:min-h-11`) on buttons, chips, and icon actions on mobile viewports.
+
 ## 6. Marketing site (`apps/web`)
 
 ### 6.1 Home page anatomy
@@ -827,6 +846,7 @@ SEO trade-off: with one URL per page, search engines see one language, Vietnames
 - Routing: TanStack Router. Server state: TanStack Query through the oRPC client (`apps/app/src/lib/api.ts`); realtime invalidation comes from the SSE stream (`apps/app/src/lib/stream.ts`); the screens poll only while the stream is down.
 - Every write goes through a kernel command (`Runtime.execute()`); the UI updates optimistically only where the command is idempotent and the rollback is visible.
 - Modules contribute their own apps, menu groups, items and routes through their manifests (ADR-0031, `MODULE_SCREENS`); the shell keeps only how they look (`apps/app/src/lib/apps.ts`) and does not hardcode module navigation.
+- **Open Hash Anchor Provider Port & Merkle Engine ([ADR-0069](docs/adr/0069-esign-open-hash-anchor-provider.md)):** any module storing SHA-256 evidence under [ADR-0013](docs/adr/0013-evidence-storage-and-integrity.md) reuses `packages/sign/src/anchor-port.ts` (re-exported from `@ludy/sign`: `HashAnchorProvider`, `NoopHashAnchorProvider`, `SandboxHashAnchorProvider`, `HttpHashAnchorProvider`, `buildMerkleTree`, `verifyMerkleProof`, `formatSafeExplorerUrl`). Open-source defaults to `none` with zero DOS dependencies (`docker compose up` stays 100% standalone); private Ludy Cloud plugs in the DOS Chain adapter through the composition root ([ADR-0030](docs/adr/0030-composition-root.md)). See [docs/guides/reusable-verification-and-anchor-components.md](docs/guides/reusable-verification-and-anchor-components.md) for exact imports, guardrails, and cross-app reuse examples.
 
 ## 10. Do not
 
@@ -875,3 +895,9 @@ Sources:
 - [Designing for AI agents: 8 UX patterns that build trust in 2026](https://pub.towardsai.net/designing-for-ai-agents-8-ux-patterns-that-build-trust-in-2026-713a0c926933), Towards AI.
 - [Human-in-the-loop patterns: approval, input and escalation](https://understandingdata.com/posts/human-in-the-loop-patterns/), Understanding Data.
 - [Web typography trends 2026](https://madegooddesigns.com/web-typography-trends-2026/), Made Good Designs.
+
+Internal reuse guides and ADRs:
+
+- [Reusable Verification, Hash Anchor, and Calm Workspace Components](docs/guides/reusable-verification-and-anchor-components.md) (cross-app engineering guide for Accounting, HRM, Projects, Notes/Meetings, CRM/Marketing, and eSign).
+- [ADR-0069: Open Hash Anchor Provider Interface (OSS) and Ludy Cloud DOS Chain Adapter](docs/adr/0069-esign-open-hash-anchor-provider.md).
+- [ADR-0013: Evidence Storage and Integrity](docs/adr/0013-evidence-storage-and-integrity.md).

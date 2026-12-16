@@ -114,12 +114,17 @@ function devLineReading(text: string): string {
  * "0912:345:678", "(090) 123 4567") written as spaces, and a letter O next to a digit written as a zero ("O9O1 234 567"). The shared contact rule reads all of these; the agent does not import it, so the readings that
  * matter for a number split over lines are repeated here.
  */
-function phoneReading(text: string, joiners: string = JOINERS, bracketsEndNumber = false): string {
+function phoneReading(text: string, joiners: string = JOINERS, bracketsEndNumber = false, bracketsTakeSpace = false): string {
   // Spaces of every kind are a space and the invisible characters go ("090\u200b123\u00a04567"), as the shared contact rule reads them.
   const folded = stripInvisibleFormat(asciiDigitsAndMinus(text).replace(/[\p{Zs}\p{Zl}\p{Zp}]/gu, ' '));
   // A bracket that opens right after a digit starts something else ("0901 234 567 (12 bộ còn thiếu)"); any other bracket is a space ("(090) 123 4567").
   const marked = blankDates(maskGroupedAmounts(folded));
-  const plain = (bracketsEndNumber ? marked.replace(/(?<=[0-9])[ \t]*[([{]/g, ' ~ ') : marked).replace(/[()[\]{}]/g, ' ');
+  const ended = bracketsEndNumber ? marked.replace(/(?<=[0-9])[ \t]*[([{]/g, ' ~ ') : marked;
+  // Each bracket is a space (the reading before #9235, which the lines are read with and the source is read with too), or, as a reading of its own for the source, a run of brackets and the spaces around them is one space:
+  // "(090) 123 4567. 70" and "0901 (234 567)" are then runs of single-space groups, which two spaces (a bracket between groups) ended, and the shared rule reads a figure after the number as part of it (twelve digits, not
+  // phone-shaped), so neither saw the number (#9235). The match starts only at the start of a run of spaces, or a long run of them with no bracket after it would be tried again from every place in it (quadratic: the Codex
+  // review of #9239), and it takes the whole run (the look-behind sees the text before the replacement, so a bracket right after spaces a match has taken would be left behind: ") )").
+  const plain = bracketsTakeSpace ? ended.replace(/(?<![ \t])[ \t]*(?:[()[\]{}][ \t]*)+/g, ' ') : ended.replace(/[()[\]{}]/g, ' ');
   const joined = joiners === '' ? plain : plain.replace(new RegExp(`(?<=[0-9])[ \\t]*[${joiners}][ \\t]*(?=[0-9])`, 'g'), ' ');
   return joined.replace(/(?<=[0-9])[Oo]|[Oo](?=[0-9])/g, '0');
 }
@@ -136,7 +141,8 @@ function sourceReadings(text: string): string[] {
   const blanked = blankDates(maskGroupedAmounts(ascii));
   const readings = new Set<string>([blankDates(devLineReading(text))]);
   // The signs between groups of digits joined, joined except a comma and a semicolon, or not joined; and a bracket after a digit ending the number or not.
-  for (const joiners of [JOINERS, JOINERS_NO_STOPS, '']) for (const ends of [false, true]) readings.add(phoneReading(text, joiners, ends));
+  // Both bracket readings: the pieces are a superset of the ones before #9235 by construction.
+  for (const joiners of [JOINERS, JOINERS_NO_STOPS, '']) for (const ends of [false, true]) for (const takes of [false, true]) readings.add(phoneReading(text, joiners, ends, takes));
   for (const piece of blanked.split(NUMBER_BREAKS_RE)) if (/[0-9]/.test(piece)) readings.add(piece.replace(/(?<=[0-9])[Oo]|[Oo](?=[0-9])/g, '0'));
   return [...readings];
 }

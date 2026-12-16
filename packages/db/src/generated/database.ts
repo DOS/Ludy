@@ -1341,6 +1341,7 @@ export interface CrmQuoteTable {
   seller_logo_frozen: Generated<boolean>;
   actor_origin: ColumnType<string, string | undefined, NotGranted>;
   tainted: ColumnType<boolean, boolean | undefined, NotGranted>;
+  accepted_envelope_id: string | null;
 }
 
 /** ludy_crm.sales_order_delivery */
