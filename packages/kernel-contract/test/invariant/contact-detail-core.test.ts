@@ -1241,6 +1241,15 @@ describe('holdsContactDetail: any sign between the groups of a number, and near 
     }
   });
 
+  it('leaves a clock time with a fraction of a second alone, in a sentence, a transcript cue or a video note (Codex review of #9148)', () => {
+    for (const text of ['Ho\u00e0n t\u1ea5t l\u00fac 09:30:00.123', 'Xem l\u1ea1i \u0111o\u1ea1n 00:12:34.567 trong video', 'L\u00fac 08:15:30.500 h\u1ec7 th\u1ed1ng l\u1ed7i', '00:00:01.000 --> 00:00:04.000', '00:01:23,456 --> 00:01:25,789', 'L\u00fac 23:59:59.9']) {
+      expect(holdsContactDetail(text), text).toBe(false);
+      expect(scrubContactDetails(text, 100), text).toBe(text);
+    }
+    expect(holdsContactDetail('0912:345:678')).toBe(true);
+    expect(holdsContactDetail('G\u1ecdi 09:30:00.123 0912345678')).toBe(true);
+  });
+
   it('never holds less than the list of separators did, whatever sign is added next to it', () => {
     for (const text of ['\u0111\u1ed3ng 500+456 ? 12:1234 456/28 nh\u00e9', '0912/345/678 = 12:30', '0912,345,678 + 5%', '(028) 3822:1234']) {
       const withoutExtra = text.replace(/[:=+%?]/gu, ' ');
