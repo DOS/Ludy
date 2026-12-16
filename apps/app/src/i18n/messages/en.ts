@@ -35792,6 +35792,8 @@ export const en = {
       },
     },
     finance: {
+    debt_offset: { candidates: "Debt offset candidates", propose: "Propose debt offset" },
+
       sales_order: {
         settlement: 'Read sales order details, payment documents, and remaining amount',
       },
@@ -35812,6 +35814,8 @@ export const en = {
       },
       quarter_summary: 'View the figures of a quarter that has ended: revenue, costs, profit, cash, receivables, payables, tax and stock',
       advance: {
+      prepare_settlement: "Prepare advance settlement",
+
         list: 'View the staff advances (account 141) still open per person, with the oldest advance not settled',
         settle_candidates: 'Find eligible purchase documents to settle an open staff advance (account 141)',
       },

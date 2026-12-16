@@ -18,6 +18,7 @@ import { financeAiEfficiencySummaryQuery } from './ai-efficiency.ts';
 import { financeWorkbenchSummaryQuery } from './workbench.ts';
 import { financeRiskControlSummaryQuery } from './risk-control.ts';
 import { financeRecoveryVoidedListQuery } from './voucher-recovery.ts';
+import { financeDebtOffsetCandidatesQuery, financeDebtOffsetProposeQuery } from './debt-offset.ts';
 import { recordPurchase, revisePurchase } from './record.ts';
 import { cashVouchers, openForeignInvoices, prepareVoucher, recordVoucher, voucherGet, vouchersList } from './cash-voucher.ts';
 import { prepareJournalVoucher, recordJournalVoucher } from './journal-voucher.ts';
@@ -110,7 +111,7 @@ import { financeCitEstimateQuery } from './cit-estimate.ts';
 import { financeForm01TndnQuery } from './form-01-tndn.ts';
 import { exportReceivableReview, financeReceivableReviewQuery } from './receivable-review.ts';
 import { financeAdvanceListQuery } from './advance-list.ts';
-import { financeAdvanceSettleCandidatesQuery } from './advance-settle-candidates.ts';
+import { financeAdvanceSettleCandidatesQuery, financeAdvanceSettlePrepareQuery } from './advance-settle-candidates.ts';
 import { citYearInputCommands } from './cit-year-input.ts';
 import { partyInvoiceSummaryQuery } from './invoice-summary.ts';
 import { salesOrderSettlementQuery } from './sales-order-settlement.ts';
@@ -680,7 +681,7 @@ export const financeQueries: FinanceQueryList = [
   financeForm01TndnQuery,
   financeReceivableReviewQuery,
   financeAdvanceListQuery,
-  financeAdvanceSettleCandidatesQuery,
+  financeAdvanceSettleCandidatesQuery, financeAdvanceSettlePrepareQuery,
   partyInvoiceSummaryQuery,
   salesOrderSettlementQuery,
   supplierBriefSummaryQuery,
@@ -772,6 +773,9 @@ export const financeQueries: FinanceQueryList = [
   ...categorizationQueries,
   ...intakeQueries(),
   financeInvoiceAdjustmentMatchQuery,
+  financeDebtOffsetCandidatesQuery,
+  financeDebtOffsetProposeQuery,
+  financeAdvanceSettlePrepareQuery,
   financeAiEfficiencySummaryQuery,
   financeWorkbenchSummaryQuery,
   financeRiskControlSummaryQuery,

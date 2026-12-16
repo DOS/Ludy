@@ -35796,6 +35796,8 @@ export const vi = {
       },
     },
     finance: {
+    debt_offset: { candidates: "Danh sách ứng viên bù trừ công nợ", propose: "Lập đề xuất bù trừ công nợ" },
+
       sales_order: {
         settlement: 'Xem chi tiết đơn hàng bán, các chứng từ thanh toán và số tiền còn thiếu',
       },
@@ -35816,6 +35818,8 @@ export const vi = {
       },
       quarter_summary: 'Xem số liệu của một quý đã qua: doanh thu, chi phí, lợi nhuận, tiền, công nợ, thuế và kho',
       advance: {
+      prepare_settlement: "Lập đề xuất quyết toán tạm ứng",
+
         list: 'Xem các khoản tạm ứng nhân viên (tài khoản 141) còn mở theo từng người, kèm khoản tạm ứng cũ nhất chưa hoàn',
         settle_candidates: 'Tìm các chứng từ mua hàng phù hợp để quyết toán khoản tạm ứng nhân viên (tài khoản 141)',
       },

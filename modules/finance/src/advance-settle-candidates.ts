@@ -201,6 +201,14 @@ async function advanceSettleCandidates(ctx: QueryContext, input: AdvanceSettleCa
     LIMIT ${ADVANCE_SETTLE_CANDIDATES_MAX + 1}`.execute(ctx.trx);
 
   const truncated = docRes.rows.length > ADVANCE_SETTLE_CANDIDATES_MAX;
+    let isOverdue = false;
+  if (oldestDate) {
+    const asOfMs = new Date(asOf).getTime();
+    const oldestMs = new Date(oldestDate).getTime();
+    const daysOpen = Math.floor((asOfMs - oldestMs) / 86400000);
+    isOverdue = daysOpen > 30;
+  }
+
   const candidates: AdvanceSettleCandidate[] = [];
   for (const r of docRes.rows.slice(0, ADVANCE_SETTLE_CANDIDATES_MAX)) {
     const matchReason = classifyAdvanceMatchReason({
@@ -229,6 +237,7 @@ async function advanceSettleCandidates(ctx: QueryContext, input: AdvanceSettleCa
     partyName,
     openBalance,
     oldestDate,
+    isOverdue,
     candidates,
     truncated,
   });
@@ -239,4 +248,72 @@ export const financeAdvanceSettleCandidatesQuery = defineQuery({
   input: zAdvanceSettleCandidatesInput,
   access: SETTLERS,
   handler: (ctx, input) => advanceSettleCandidates(ctx, input),
+});
+
+import { zAdvanceSettlePrepareInput, type AdvanceSettlePrepareInput, type JournalVoucherRequest } from '@ludy/kernel-contract';
+
+export async function advanceSettlePrepare(ctx: QueryContext, input: AdvanceSettlePrepareInput): Promise<JournalVoucherRequest> {
+  const entity = await resolveLegalEntity(ctx, input.legalEntityId);
+  const today = await databaseToday(ctx.trx);
+  const asOf = input.asOf !== undefined && input.asOf < today ? input.asOf : today;
+
+  const partyRow = await ctx.trx
+    .selectFrom('ludy_kernel.party as p')
+    .leftJoin('ludy_kernel.party as k', (join) => join.onRef('k.org_id', '=', 'p.org_id').onRef('k.id', '=', 'p.duplicate_of'))
+    .select([
+      sql<string>\`coalesce(p.duplicate_of, p.id)\`.as('kept_id'),
+    ])
+    .where('p.org_id', '=', ctx.orgId)
+    .where('p.id', '=', input.partyId)
+    .executeTakeFirst();
+  if (!partyRow) throw partyNotFound();
+  const keptPartyId = partyRow.kept_id;
+
+  const lines: { account: string; partyId: string | null; debit: string; credit: string }[] = [];
+  let totalDebit = new Decimal(0);
+
+  if (input.selectedIds.length > 0) {
+    const docs = await ctx.trx
+      .selectFrom('ludy_finance.purchase_document as d')
+      .leftJoin('ludy_kernel.party as p', (join) => join.onRef('p.org_id', '=', 'd.org_id').onRef('p.id', '=', 'd.party_id'))
+      .select([
+        'd.id',
+        'd.total',
+        sql<string>\`coalesce(p.duplicate_of, p.id)\`.as('supplier_party_id'),
+      ])
+      .where('d.org_id', '=', ctx.orgId)
+      .where('d.legal_entity_id', '=', entity)
+      .where('d.id', 'in', input.selectedIds)
+      .execute();
+      
+    for (const doc of docs) {
+      const docTotal = new Decimal(doc.total);
+      totalDebit = totalDebit.plus(docTotal);
+      lines.push({ account: '331', partyId: doc.supplier_party_id, debit: canonical(docTotal), credit: '0' });
+    }
+  }
+
+  if (input.refundAmount && new Decimal(input.refundAmount).greaterThan(0)) {
+    const refund = new Decimal(input.refundAmount);
+    totalDebit = totalDebit.plus(refund);
+    lines.push({ account: '111', partyId: null, debit: canonical(refund), credit: '0' });
+  }
+
+  if (totalDebit.greaterThan(0)) {
+    lines.push({ account: '141', partyId: keptPartyId, debit: '0', credit: canonical(totalDebit) });
+  }
+
+  return {
+    date: asOf,
+    description: 'Quyết toán tạm ứng',
+    legalEntityId: entity,
+    lines,
+  };
+}
+
+export const financeAdvanceSettlePrepareQuery = defineQuery({
+  name: 'finance.advance.prepare_settlement',
+  input: zAdvanceSettlePrepareInput,
+  access: SETTLERS,
+  handler: (ctx, input) => advanceSettlePrepare(ctx, input),
 });

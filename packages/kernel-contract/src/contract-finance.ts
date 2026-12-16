@@ -37,7 +37,7 @@ import {
   zBooksRegimeState,
   zVoucherType,
 } from './schemas.ts';
-import { zMonth } from './journal-voucher.ts';
+import { zMonth, zJournalVoucherRequest } from './journal-voucher.ts';
 import { zMarketplaceVatRateSet, zMarketplaceVatRates, zMarketplaceVatRatesGet } from './marketplace-vat-rate.ts';
 import { zFinanceWorkbenchSummary, zFinanceWorkbenchSummaryInput } from './finance-workbench.ts';
 import { zForm01TndnInput, zForm01TndnReport } from './finance-form-01-tndn.ts';
@@ -453,9 +453,11 @@ import {
   zAdvanceSettleCandidatesInput,
   zAdvanceSettleProposal,
   zAdvanceSettleProposeInput,
+  zAdvanceSettlePrepareInput,
   zStaffAdvances,
   zStaffAdvancesInput,
 } from './staff-advances.ts';
+import { zDebtOffsetCandidatesInput, zDebtOffsetCandidates, zDebtOffsetProposeInput } from './finance-debt-offset.ts';
 import { zCitEstimateExplanation, zCitYearInputSaved, zCitYearInputSet, zFinanceCitEstimate, zFinanceCitEstimateExplainAsk, zFinanceCitEstimateInput } from './finance-cit-estimate.ts';
 import { zCashCountWorksheet, zCashCountWorksheetInput } from './cash-count.ts';
 import { zCashVoucherPage, zCashVoucherPrintView, zOpenForeignInvoice, zVoucherCursor } from './cash-voucher.ts';
@@ -1372,6 +1374,11 @@ export const financeContractParts = {
     get: oc.input(zStaffAdvancesInput).output(zStaffAdvances),
     settleCandidates: oc.input(zAdvanceSettleCandidatesInput).output(zAdvanceSettleCandidates),
     proposeSettle: oc.input(zAdvanceSettleProposeInput).output(zAdvanceSettleProposal),
+    prepareSettle: oc.input(zAdvanceSettlePrepareInput).output(zJournalVoucherRequest),
+  },
+  financeDebtOffset: {
+    candidates: oc.input(zDebtOffsetCandidatesInput).output(zDebtOffsetCandidates),
+    propose: oc.input(zDebtOffsetProposeInput).output(zJournalVoucherRequest),
   },
   // Universal multi-file intake dropzone, 3-tier classifier & batch approval (Wave 66a, #7989).
   financeIntake: {

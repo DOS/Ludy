@@ -9,6 +9,7 @@ import { useTranslations } from 'use-intl';
 import type { LyActionDraftContract, LyActionVoucherTypeContract } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
+import { DebtOffsetAdvancePanel } from "./debt-offset-advance-panel.tsx";
 import { Card } from '@ludy/ui/components/card';
 import { NavIcon, type NavIconName } from '@ludy/ui/components/nav-icon';
 import { Skeleton } from '@ludy/ui/components/skeleton';
@@ -340,6 +341,7 @@ export function AccountingWorkbench({ slug, legalEntityId, ready }: AccountingWo
           </Link>
         </div>
       </Card>
+      <DebtOffsetAdvancePanel slug={slug} legalEntityId={legalEntityId} />
     </section>
   );
 }
