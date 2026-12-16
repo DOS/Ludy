@@ -86,7 +86,7 @@ export function isPartialViewError(error: unknown): boolean {
 
 function isSilentSettlementError(error: unknown): boolean {
   const code = errorCodeOf(error);
-  return code === SIGNAL_PARTIAL_VIEW_CODE || code === 'FORBIDDEN' || code === 'UNAUTHORIZED' || isModuleOff(error, 'finance');
+  return code === SIGNAL_PARTIAL_VIEW_CODE || code === 'FORBIDDEN' || code === 'UNAUTHORIZED' || isModuleOff(error);
 }
 
 function parseUtcDayMs(day: string): number | null {

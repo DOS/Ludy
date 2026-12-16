@@ -36,6 +36,7 @@ const testState = vi.hoisted(() => ({
   dealOrders: [] as SalesOrderSummary[],
   contactOrders: [] as SalesOrderSummary[],
   contactOrdersNext: null as { createdAt: string; id: string } | null,
+  contactOrdersError: null as unknown,
   settlementResult: { items: [] } as SalesOrderSettlement,
   settlementError: null as unknown,
   settlementCalls: [] as Array<{ orderIds: string[] }>,
@@ -113,6 +114,7 @@ vi.mock('../src/lib/api.ts', async () => {
                 if (route === 'crm.salesOrders.list') {
                   const input = (args?.input ?? {}) as { partyId?: string };
                   testState.contactOrdersCalls.push(input);
+                  if (testState.contactOrdersError) throw testState.contactOrdersError;
                   return { items: testState.contactOrders, next: testState.contactOrdersNext };
                 }
                 if (route === 'financeSalesOrders.settlement') {
@@ -405,6 +407,7 @@ describe('OrderSettlementChip mounted DOM: finance gating, partial scope, InfoPo
     testState.dealOrders = [makeOrder(ORDER_1, 'DH-2026-0001')];
     testState.contactOrders = [makeOrder(ORDER_1, 'DH-2026-0001')];
     testState.contactOrdersNext = null;
+    testState.contactOrdersError = null;
     testState.settlementResult = { items: [makeSettlement({ state: 'overdue', dueDate: '2026-12-10' })] };
     testState.settlementError = null;
     testState.settlementCalls = [];
@@ -796,6 +799,37 @@ describe('OrderSettlementChip mounted DOM: finance gating, partial scope, InfoPo
       () => transientContainer.querySelector('[data-testid="contact-payment-reminder-box"]') !== null,
       'reminder draft still succeeds when settlement query transiently fails',
     );
+
+    // NOTHING_OVERDUE when no aggregated chip exists shows clear no-overdue status notice.
+    testState.reminderDraftError = Object.assign(new Error('not overdue'), { code: 'NOTHING_OVERDUE', status: 409 });
+    await act(async () => {
+      click(transientContainer.querySelector('[data-testid="contact-payment-reminder-draft"]'));
+    });
+    await waitUntil(
+      () => transientContainer.querySelector('[data-testid="contact-payment-reminder-no-overdue"]') !== null,
+      'no-overdue hint rendered',
+    );
+
+    // Mid-session CRM module disable (`MODULE_OFF` with data.module = 'crm') hides ContactOrderSettlementSection silently.
+    await domHarness.teardownScopedDom();
+    testState.qc.clear();
+    testState.settlementError = null;
+    testState.contactOrdersCalls = [];
+    testState.contactOrdersError = Object.assign(new Error('module off'), { code: 'MODULE_OFF', status: 404, data: { module: 'crm' } });
+    const crmOffContainer = await mountNode(
+      <ContactOrderSettlementSection
+        conversationId={CONVERSATION_ID}
+        partyId={PARTY_ID}
+        partyName="Công ty An Phát"
+        conversationKind="direct"
+        canWrite
+        canReply
+      />,
+    );
+    await waitUntil(() => testState.contactOrdersCalls.length > 0, 'contact orders queried');
+    expect(crmOffContainer.querySelector('[data-testid="contact-order-settlement"]')).toBeNull();
+    expect(crmOffContainer.textContent).toBe('');
+    testState.contactOrdersError = null;
 
     // Cursor `next !== null` on paid recent orders shows partial paid status and keeps draft reminder button available.
     await domHarness.teardownScopedDom();
