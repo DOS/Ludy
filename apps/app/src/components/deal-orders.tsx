@@ -9,7 +9,7 @@ import { useMutation, useQueries, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
-import { ENGAGE_WAKE_ROWS_MAX, ORDER_LINE_INVOICE_ORDERS_MAX, QUOTE_ACCEPTED_VIA, SALES_ORDER_REASON_MAX, SALES_ORDER_SETTLEMENT_ORDERS_MAX, SIGN_BY_SOURCE_MAX, vietnamToday, type QuoteAcceptedVia, type QuoteSummary, type ReviewAskCandidate, type ReviewLinkItem, type SalesOrder, type SalesOrderSettlementItem, type SalesOrderSummary, type SignEnvelopeBySourceItem } from '@ludy/kernel-contract';
+import { ENGAGE_WAKE_ROWS_MAX, ORDER_LINE_INVOICE_ORDERS_MAX, QUOTE_ACCEPTED_VIA, SALES_ORDER_REASON_MAX, SIGN_BY_SOURCE_MAX, vietnamToday, type QuoteAcceptedVia, type QuoteSummary, type ReviewAskCandidate, type ReviewLinkItem, type SalesOrder, type SalesOrderSettlementItem, type SalesOrderSummary, type SignEnvelopeBySourceItem } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
@@ -654,7 +654,7 @@ export function DealOrders({
   const orders = useQuery(orpc.crm.salesOrders.byDeal.queryOptions({ input: { dealId } }));
   // What Kế toán holds on the lines of the deal's confirmed orders: one read for all of them, only where its module runs. A failed read leaves the screen as it was.
   const confirmedIds = (orders.data ?? []).filter((o) => o.status === 'confirmed').map((o) => o.id).slice(0, ORDER_LINE_INVOICE_ORDERS_MAX);
-  const settlementOrderIds = (orders.data ?? []).filter((o) => o.status === 'confirmed').map((o) => o.id).slice(0, SALES_ORDER_SETTLEMENT_ORDERS_MAX);
+  const settlementOrderIds = (orders.data ?? []).filter((o) => o.status === 'confirmed').map((o) => o.id);
   const settlements = useOrderSettlements(settlementOrderIds);
   const states = useQuery({
     ...orpc.einvoice.drafts.orderLines.queryOptions({ input: { orderIds: confirmedIds } }),

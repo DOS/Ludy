@@ -36,6 +36,7 @@ import { isModuleOff } from '../lib/errors.ts';
 import { formatDate, formatMoney } from '../lib/format.ts';
 import { installedModules } from '../lib/org-modules.ts';
 import { canInsertQuoteLink } from '../lib/quote-reply.ts';
+import { SAFETY_POLL_MS, pollEvery, useStreamLive } from '../lib/stream-hook.ts';
 
 const DAY_MS = 86_400_000;
 const ISO_DAY = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -55,8 +56,11 @@ type SettlementBadgeData = SalesOrderSettlementItem & {
 interface AggregatedSettlement {
   item: SalesOrderSettlementItem;
   orderCount: number;
+  queriedCount: number;
   invoicedCount: number;
   estimated: boolean;
+  truncated: boolean;
+  hasMoreOrders: boolean;
   undatedAmount: string | null;
 }
 
@@ -150,7 +154,12 @@ function earliestDueDate(items: readonly SalesOrderSettlementItem[]): string | n
 
 export function aggregateOrderSettlements(
   items: readonly SettlementBadgeData[],
-  options?: { estimated?: boolean | undefined; undatedAmount?: string | null | undefined },
+  options?: {
+    estimated?: boolean | undefined;
+    undatedAmount?: string | null | undefined;
+    totalOrdersCount?: number | undefined;
+    hasMoreOrders?: boolean | undefined;
+  },
 ): AggregatedSettlement | null {
   const active = items.filter((i) => i.state !== 'not_invoiced');
   if (active.length === 0) return null;
@@ -172,6 +181,10 @@ export function aggregateOrderSettlements(
   const undatedFromItem = items.find((i) => hasPositiveDecimal(i.undatedAmount))?.undatedAmount ?? null;
   const undatedAmount = hasPositiveDecimal(options?.undatedAmount) ? (options?.undatedAmount ?? null) : undatedFromItem;
   const estimated = Boolean(options?.estimated) || hasPositiveDecimal(undatedAmount) || items.some((i) => Boolean(i.estimated));
+  const queriedCount = items.length;
+  const orderCount = Math.max(queriedCount, options?.totalOrdersCount ?? queriedCount);
+  const hasMoreOrders = Boolean(options?.hasMoreOrders);
+  const truncated = hasMoreOrders || orderCount > queriedCount;
 
   return {
     item: {
@@ -182,23 +195,28 @@ export function aggregateOrderSettlements(
       state,
       dueDate: state === 'paid' ? null : earliestDueDate(active),
     },
-    orderCount: items.length,
+    orderCount,
+    queriedCount,
     invoicedCount: active.length,
     estimated,
+    truncated,
+    hasMoreOrders,
     undatedAmount,
   };
 }
 
 export function useOrderSettlements(orderIds: readonly string[], options?: { enabled?: boolean | undefined }) {
   const financeOn = financeModuleEnabled();
+  const streamLive = useStreamLive();
   const deduped: string[] = [];
   const seen = new Set<string>();
   for (const id of orderIds) {
     if (!seen.has(id)) {
       seen.add(id);
-      deduped.push(id);
+      if (deduped.length < SALES_ORDER_SETTLEMENT_ORDERS_MAX) {
+        deduped.push(id);
+      }
     }
-    if (deduped.length >= SALES_ORDER_SETTLEMENT_ORDERS_MAX) break;
   }
 
   const enabled = Boolean(options?.enabled ?? true) && financeOn && deduped.length > 0;
@@ -207,9 +225,14 @@ export function useOrderSettlements(orderIds: readonly string[], options?: { ena
     enabled,
     retry: false,
     staleTime: 60_000,
+    refetchInterval: (q) =>
+      !enabled || (q.state.error && isSilentSettlementError(q.state.error))
+        ? false
+        : pollEvery(streamLive, 60_000, SAFETY_POLL_MS),
   });
 
   const isPartialView = Boolean(query.isError && isPartialViewError(query.error));
+  const isSilentError = Boolean(query.isError && isSilentSettlementError(query.error));
   const items = !enabled || query.isError || !query.data ? [] : query.data.items;
   const itemsByOrderId = new Map<string, SalesOrderSettlementItem>();
   for (const item of items) {
@@ -219,7 +242,11 @@ export function useOrderSettlements(orderIds: readonly string[], options?: { ena
   return {
     items,
     itemsByOrderId,
+    totalOrdersCount: seen.size,
+    queriedCount: deduped.length,
+    isTruncated: seen.size > deduped.length,
     isPartialView,
+    isSilentError,
     isPending: enabled && query.isPending,
     isError: Boolean(query.isError),
     enabled,
@@ -236,37 +263,58 @@ interface OrderSettlementChipProps {
   settlement: SettlementBadgeData | readonly SettlementBadgeData[] | null | undefined;
   estimated?: boolean | undefined;
   undatedAmount?: string | null | undefined;
+  totalOrdersCount?: number | undefined;
+  hasMoreOrders?: boolean | undefined;
   today?: string | undefined;
   className?: string | undefined;
   testId?: string | undefined;
 }
 
-export function OrderSettlementChip({ settlement, estimated, undatedAmount, today, className, testId }: OrderSettlementChipProps) {
+export function OrderSettlementChip({
+  settlement,
+  estimated,
+  undatedAmount,
+  totalOrdersCount,
+  hasMoreOrders,
+  today,
+  className,
+  testId,
+}: OrderSettlementChipProps) {
   const t = useTranslations('quotes.orders.settlement');
   const locale = useLocale() as Locale;
   const list = Array.isArray(settlement) ? settlement : settlement ? [settlement] : [];
-  const aggregated = aggregateOrderSettlements(list, { estimated, undatedAmount });
+  const aggregated = aggregateOrderSettlements(list, { estimated, undatedAmount, totalOrdersCount, hasMoreOrders });
 
   if (!aggregated) return null;
 
   const { item } = aggregated;
   if (item.state === 'not_invoiced') return null;
 
+  const partialPaid = item.state === 'paid' && aggregated.truncated;
   const overdueDays = item.state === 'overdue' ? overdueDaysOf(item.dueDate, today) : null;
-  const label =
-    item.state === 'paid'
+  const label = partialPaid
+    ? t('partialPaid', { count: String(aggregated.queriedCount) })
+    : item.state === 'paid'
       ? t('paid')
       : item.state === 'overdue'
         ? overdueDays !== null
           ? t('overdueDays', { days: String(overdueDays) })
           : t('overdue')
         : t('owed', { amount: formatMoney(item.openAmount, locale, 'VND') });
+  const variant = partialPaid ? 'outline' : badgeVariantFor(item.state);
 
   return (
     <span className={cn('inline-flex flex-wrap items-center gap-1', className)} data-testid={testId ?? 'order-settlement-chip'} data-state={item.state}>
-      <Badge variant={badgeVariantFor(item.state)} className="tabular-nums" data-testid="order-settlement-badge">
+      <Badge variant={variant} className="tabular-nums" data-testid="order-settlement-badge">
         {label}
       </Badge>
+      {aggregated.truncated && !partialPaid && (
+        <Badge variant="outline" className="tabular-nums" data-testid="order-settlement-truncated">
+          {aggregated.hasMoreOrders
+            ? t('partialOrdersPlusTag', { count: String(aggregated.queriedCount) })
+            : t('partialOrdersTag', { queried: String(aggregated.queriedCount), total: String(aggregated.orderCount) })}
+        </Badge>
+      )}
       {aggregated.estimated && (
         <Badge variant="outline" data-testid="order-settlement-estimate">
           {t('estimateTag')}
@@ -275,8 +323,20 @@ export function OrderSettlementChip({ settlement, estimated, undatedAmount, toda
       <InfoPopover label={t('infoLabel', { status: label })} title={t('infoTitle')} side="bottom" align="start" className="md:size-6 md:min-h-6 md:min-w-6">
         <div className="space-y-1 text-xs leading-relaxed tabular-nums">
           <p className="font-medium text-foreground">{t(`invoiced.${item.invoiced}`)}</p>
-          {aggregated.orderCount > 1 && (
-            <p>{t('ordersCount', { invoiced: String(aggregated.invoicedCount), total: String(aggregated.orderCount) })}</p>
+          {aggregated.truncated ? (
+            <p className="font-medium text-warning" data-testid="order-settlement-truncated-note">
+              {aggregated.hasMoreOrders
+                ? t('ordersCountPartialMoreInfo', { invoiced: String(aggregated.invoicedCount), queried: String(aggregated.queriedCount) })
+                : t('ordersCountPartialInfo', {
+                    invoiced: String(aggregated.invoicedCount),
+                    queried: String(aggregated.queriedCount),
+                    total: String(aggregated.orderCount),
+                  })}
+            </p>
+          ) : (
+            aggregated.orderCount > 1 && (
+              <p>{t('ordersCount', { invoiced: String(aggregated.invoicedCount), total: String(aggregated.orderCount) })}</p>
+            )
           )}
           <p>{t('issuedTotal', { amount: formatMoney(item.issuedTotal, locale, 'VND') })}</p>
           {hasPositiveDecimal(item.openAmount) && (
@@ -308,11 +368,17 @@ export function DealSettlementSummary({ dealId }: { dealId: string }) {
   const confirmedIds = (orders.data ?? []).filter((o) => o.status === 'confirmed').map((o) => o.id);
   const settlements = useOrderSettlements(confirmedIds, { enabled: financeOn && confirmedIds.length > 0 });
 
-  if (!financeOn || settlements.isPartialView || settlements.isError || settlements.items.length === 0) {
+  if (!financeOn || settlements.isPartialView || settlements.isSilentError || settlements.isError || settlements.items.length === 0) {
     return null;
   }
 
-  return <OrderSettlementChip settlement={settlements.items} testId="deal-settlement-chip" />;
+  return (
+    <OrderSettlementChip
+      settlement={settlements.items}
+      totalOrdersCount={settlements.totalOrdersCount}
+      testId="deal-settlement-chip"
+    />
+  );
 }
 
 type SettlementTranslator = ReturnType<typeof useTranslations<'quotes.orders.settlement'>>;
@@ -446,24 +512,31 @@ export function ContactOrderSettlementSection({
     retry: false,
   });
   const orders = ordersQuery.data?.items ?? [];
+  const hasMoreOrders = Boolean(ordersQuery.data?.next);
   const orderIds = orders.map((o) => o.id);
   const settlements = useOrderSettlements(orderIds, { enabled: active && orderIds.length > 0 });
 
   const [hiddenPartial, setHiddenPartial] = useState(false);
   const [draftState, setDraftState] = useState<ReminderDraftBoxState | null>(null);
   const [customerPaused, setCustomerPaused] = useState(false);
+  const [noOverdueDirect, setNoOverdueDirect] = useState(false);
   const [copied, setCopied] = useState(false);
   const [inserted, setInserted] = useState(false);
 
   const ai = useAiAvailability('finance', { enabled: active && draftState !== null });
   const aiUnavailable = ai.status === 'off' || ai.status === 'budgetStop';
 
-  const aggregated = aggregateOrderSettlements(settlements.items, { undatedAmount: draftState?.draft?.other ?? null });
+  const aggregated = aggregateOrderSettlements(settlements.items, {
+    undatedAmount: draftState?.draft?.other ?? null,
+    totalOrdersCount: orders.length,
+    hasMoreOrders,
+  });
 
   const draftMutation = useMutation({
     mutationFn: async () => client.paymentReminders.draft({ partyId }),
     onMutate: () => {
       setCustomerPaused(false);
+      setNoOverdueDirect(false);
       setCopied(false);
       setInserted(false);
       wordingMutation.reset();
@@ -491,25 +564,33 @@ export function ContactOrderSettlementSection({
         setDraftState(null);
         return;
       }
-      if (code === 'NOTHING_OVERDUE' && aggregated) {
-        const text = formatChipFallbackReminderText(
-          {
-            partyName,
-            orders,
-            settlementsByOrderId: settlements.itemsByOrderId,
-            totalOpenAmount: aggregated.item.openAmount,
-          },
-          locale,
-          t,
-        );
-        setDraftState({
-          mode: 'chip_fallback',
-          draft: null,
-          text,
-          originalText: text,
-          aiState: 'deterministic',
-          wordingNotice: null,
-        });
+      if (code === 'NOTHING_OVERDUE') {
+        const openDebt =
+          aggregated &&
+          (aggregated.item.state === 'unpaid' || aggregated.item.state === 'partly_paid' || aggregated.item.state === 'overdue');
+        if (openDebt) {
+          const text = formatChipFallbackReminderText(
+            {
+              partyName,
+              orders,
+              settlementsByOrderId: settlements.itemsByOrderId,
+              totalOpenAmount: aggregated.item.openAmount,
+            },
+            locale,
+            t,
+          );
+          setDraftState({
+            mode: 'chip_fallback',
+            draft: null,
+            text,
+            originalText: text,
+            aiState: 'deterministic',
+            wordingNotice: null,
+          });
+        } else {
+          setNoOverdueDirect(true);
+          setDraftState(null);
+        }
       }
     },
   });
@@ -552,11 +633,20 @@ export function ContactOrderSettlementSection({
     },
   });
 
-  if (!active || hiddenPartial || settlements.isPartialView || settlements.isError || !aggregated) {
+  const silentOrdersError = Boolean(ordersQuery.isError && isSilentSettlementError(ordersQuery.error));
+  if (!active || hiddenPartial || settlements.isPartialView || settlements.isSilentError || silentOrdersError) {
     return null;
   }
 
-  const hasOpenDebt = aggregated.item.state === 'unpaid' || aggregated.item.state === 'partly_paid' || aggregated.item.state === 'overdue';
+  const transientUnavailable = settlements.isError || ordersQuery.isError;
+  if (!transientUnavailable && !aggregated && !hasMoreOrders) {
+    return null;
+  }
+
+  const hasOpenDebt =
+    aggregated !== null &&
+    (aggregated.item.state === 'unpaid' || aggregated.item.state === 'partly_paid' || aggregated.item.state === 'overdue');
+  const canDraftReminder = canWrite && (hasOpenDebt || hasMoreOrders || (transientUnavailable && (ordersQuery.isError || orders.length > 0)));
   const publicThread = !canInsertQuoteLink(conversationKind);
   const draftError =
     draftMutation.error &&
@@ -586,14 +676,30 @@ export function ContactOrderSettlementSection({
     <div className="space-y-2 border-b border-border/60 py-2.5" data-testid="contact-order-settlement">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-xs font-semibold text-foreground">{t('contactTitle')}</p>
-        <OrderSettlementChip
-          settlement={settlements.items}
-          undatedAmount={draftState?.draft?.other ?? null}
-          testId="contact-settlement-chip"
-        />
+        {aggregated ? (
+          <OrderSettlementChip
+            settlement={settlements.items}
+            undatedAmount={draftState?.draft?.other ?? null}
+            totalOrdersCount={orders.length}
+            hasMoreOrders={hasMoreOrders}
+            testId="contact-settlement-chip"
+          />
+        ) : (
+          hasMoreOrders && (
+            <Badge variant="outline" className="tabular-nums" data-testid="order-settlement-truncated">
+              {t('partialOrdersPlusTag', { count: String(orders.length) })}
+            </Badge>
+          )
+        )}
       </div>
 
-      {hasOpenDebt && canWrite && (
+      {transientUnavailable && (
+        <p className="text-xs text-muted-foreground" role="status" data-testid="contact-order-settlement-unavailable">
+          {t('settlementUnavailableHint')}
+        </p>
+      )}
+
+      {canDraftReminder && (
         <div className="space-y-2">
           <Button
             type="button"
@@ -610,6 +716,11 @@ export function ContactOrderSettlementSection({
           {customerPaused && (
             <p className="text-xs text-muted-foreground" role="status" data-testid="contact-payment-reminder-paused">
               {t('customerPausedHint')}
+            </p>
+          )}
+          {noOverdueDirect && (
+            <p className="text-xs text-muted-foreground" role="status" data-testid="contact-payment-reminder-no-overdue">
+              {t('noOverdueDirectHint')}
             </p>
           )}
           {draftError && <ErrorText>{errorMessage(draftError)}</ErrorText>}
@@ -744,6 +855,7 @@ export function ContactOrderSettlementSection({
               disabled={wordingMutation.isPending}
               onClick={() => {
                 wordingMutation.reset();
+                setNoOverdueDirect(false);
                 setDraftState(null);
               }}
               data-testid="contact-payment-reminder-close"

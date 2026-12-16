@@ -149,6 +149,19 @@ describe('invalidateHint', () => {
     expect(stale()).toEqual(['customers', 'detail1', 'documents', 'parties', 'salesGaps', 'vendors']);
   });
 
+  it('journal_entry and document: invalidate financeSalesOrders.settlement for live order chips (#9223)', async () => {
+    for (const type of ['journal_entry', 'document'] as const) {
+      const qc = new QueryClient();
+      const settlementKey = orpc.financeSalesOrders.settlement.queryKey({ input: { orderIds: [P1] } });
+      const meKey = orpc.me.get.queryKey();
+      qc.setQueryData(settlementKey, { items: [] });
+      qc.setQueryData(meKey, {});
+      await invalidateHint(qc, { type, id: type === 'journal_entry' ? ENTRY : DOC });
+      expect(qc.getQueryState(settlementKey)?.isInvalidated).toBe(true);
+      expect(qc.getQueryState(meKey)?.isInvalidated).toBe(false);
+    }
+  });
+
   it('social_post: the calendar, that post and the queues', async () => {
     const { qc, stale } = seeded();
     await invalidateHint(qc, { type: 'social_post', id: SOCIAL });

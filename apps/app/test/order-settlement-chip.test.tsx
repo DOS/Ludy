@@ -35,6 +35,7 @@ const testState = vi.hoisted(() => ({
   aiMeter: { aiOn: true, state: 'ok', resetAt: null as string | null, percent: 10 },
   dealOrders: [] as SalesOrderSummary[],
   contactOrders: [] as SalesOrderSummary[],
+  contactOrdersNext: null as { createdAt: string; id: string } | null,
   settlementResult: { items: [] } as SalesOrderSettlement,
   settlementError: null as unknown,
   settlementCalls: [] as Array<{ orderIds: string[] }>,
@@ -112,7 +113,7 @@ vi.mock('../src/lib/api.ts', async () => {
                 if (route === 'crm.salesOrders.list') {
                   const input = (args?.input ?? {}) as { partyId?: string };
                   testState.contactOrdersCalls.push(input);
-                  return { items: testState.contactOrders, next: null };
+                  return { items: testState.contactOrders, next: testState.contactOrdersNext };
                 }
                 if (route === 'financeSalesOrders.settlement') {
                   const input = (args?.input ?? { orderIds: [] }) as { orderIds: string[] };
@@ -403,6 +404,7 @@ describe('OrderSettlementChip mounted DOM: finance gating, partial scope, InfoPo
     testState.aiMeter = { aiOn: true, state: 'ok', resetAt: null, percent: 10 };
     testState.dealOrders = [makeOrder(ORDER_1, 'DH-2026-0001')];
     testState.contactOrders = [makeOrder(ORDER_1, 'DH-2026-0001')];
+    testState.contactOrdersNext = null;
     testState.settlementResult = { items: [makeSettlement({ state: 'overdue', dueDate: '2026-12-10' })] };
     testState.settlementError = null;
     testState.settlementCalls = [];
@@ -520,7 +522,7 @@ describe('OrderSettlementChip mounted DOM: finance gating, partial scope, InfoPo
     expect(testState.settlementCalls).toEqual([]);
     expect(noFinanceContainer.textContent).toBe('');
 
-    // Bounding to SALES_ORDER_SETTLEMENT_ORDERS_MAX (100).
+    // Bounding to SALES_ORDER_SETTLEMENT_ORDERS_MAX (100) and flagging truncated deal order sets honestly.
     await domHarness.teardownScopedDom();
     testState.qc.clear();
     testState.modules = ['kernel', 'crm', 'finance'];
@@ -528,9 +530,34 @@ describe('OrderSettlementChip mounted DOM: finance gating, partial scope, InfoPo
     testState.dealOrders = Array.from({ length: SALES_ORDER_SETTLEMENT_ORDERS_MAX + 5 }, (_, idx) =>
       makeOrder(`00000000-0000-4000-8000-${String(idx + 1).padStart(12, '0')}`, `DH-${idx + 1}`),
     );
-    await mountNode(<DealOrders dealId={DEAL_ID} canEdit />);
+    testState.settlementResult = {
+      items: testState.dealOrders.slice(0, SALES_ORDER_SETTLEMENT_ORDERS_MAX).map((o, idx) =>
+        makeSettlement({
+          orderId: o.id,
+          state: idx === 0 ? 'overdue' : 'paid',
+          openAmount: idx === 0 ? '12000000' : '0',
+          dueDate: idx === 0 ? '2026-12-10' : null,
+        }),
+      ),
+    };
+    const boundedContainer = await mountNode(
+      <>
+        <DealSettlementSummary dealId={DEAL_ID} />
+        <DealOrders dealId={DEAL_ID} canEdit />
+      </>,
+    );
     await waitUntil(() => testState.settlementCalls.length > 0, 'bounded settlement query called');
     expect(testState.settlementCalls[0]?.orderIds).toHaveLength(SALES_ORDER_SETTLEMENT_ORDERS_MAX);
+    expect(boundedContainer.querySelector('[data-testid="order-settlement-truncated"]')?.textContent).toContain('100/105');
+
+    // Never display bare "Đã thu" across >100 confirmed orders when unqueried orders exist.
+    const partialPaidHtml = renderSsr(
+      <OrderSettlementChip
+        settlement={[makeSettlement({ state: 'paid', openAmount: '0', dueDate: null })]}
+        totalOrdersCount={SALES_ORDER_SETTLEMENT_ORDERS_MAX + 5}
+      />,
+    );
+    expect(partialPaidHtml).toContain('Đã thu 1 đơn gần nhất');
   });
 
   it('drafts polite payment reminder in CS Inbox via finance.payment_reminder.draft with AI off, inserts into reply on person click, and never auto-sends', async () => {
@@ -739,6 +766,59 @@ describe('OrderSettlementChip mounted DOM: finance gating, partial scope, InfoPo
     expect(testState.contactOrdersCalls).toEqual([]);
     expect(testState.settlementCalls).toEqual([]);
     expect(disabledContainer.textContent).toBe('');
+
+    // Transient non-partial 500 error keeps ContactOrderSettlementSection and reminder drafting usable.
+    await domHarness.teardownScopedDom();
+    testState.qc.clear();
+    testState.modules = ['kernel', 'crm', 'finance'];
+    testState.settlementError = Object.assign(new Error('upstream timeout'), { code: 'INTERNAL_SERVER_ERROR', status: 500 });
+    const transientContainer = await mountNode(
+      <ContactOrderSettlementSection
+        conversationId={CONVERSATION_ID}
+        partyId={PARTY_ID}
+        partyName="Công ty An Phát"
+        conversationKind="direct"
+        canWrite
+        canReply
+      />,
+    );
+    await waitUntil(
+      () => transientContainer.querySelector('[data-testid="contact-order-settlement-unavailable"]') !== null,
+      'transient unavailable notice rendered',
+    );
+    expect(transientContainer.querySelector('[data-testid="contact-payment-reminder-draft"]')).not.toBeNull();
+    testState.reminderDraftError = null;
+    testState.reminderDraftResult = makeReminderDraft();
+    await act(async () => {
+      click(transientContainer.querySelector('[data-testid="contact-payment-reminder-draft"]'));
+    });
+    await waitUntil(
+      () => transientContainer.querySelector('[data-testid="contact-payment-reminder-box"]') !== null,
+      'reminder draft still succeeds when settlement query transiently fails',
+    );
+
+    // Cursor `next !== null` on paid recent orders shows partial paid status and keeps draft reminder button available.
+    await domHarness.teardownScopedDom();
+    testState.qc.clear();
+    testState.settlementError = null;
+    testState.settlementResult = { items: [makeSettlement({ state: 'paid', openAmount: '0', dueDate: null })] };
+    testState.contactOrdersNext = { createdAt: '2026-10-01T00:00:00.000Z', id: ORDER_1 };
+    const pagedContainer = await mountNode(
+      <ContactOrderSettlementSection
+        conversationId={CONVERSATION_ID}
+        partyId={PARTY_ID}
+        partyName="Công ty An Phát"
+        conversationKind="direct"
+        canWrite
+        canReply
+      />,
+    );
+    await waitUntil(
+      () => pagedContainer.querySelector('[data-testid="contact-settlement-chip"]') !== null,
+      'paged contact chip rendered',
+    );
+    expect(pagedContainer.textContent).toContain('Đã thu 1 đơn gần nhất');
+    expect(pagedContainer.querySelector('[data-testid="contact-payment-reminder-draft"]')).not.toBeNull();
   });
 
   it('formats deterministic reminder text helpers directly in vi and en', () => {

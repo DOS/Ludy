@@ -101,6 +101,8 @@ export function hintMatches(hint: StreamHint, query: Query, knownConversationCon
         path === 'financeOverview.explain' ||
         // The Home money tiles (#4785) read the same entries: what customers owe (131), what the org owes (331) and the bank accounts (112).
         path === 'financeHomeMoney.get' ||
+        // Wave 1B-4 (#9223) sales order settlement chips depend on 131 receivables and payments.
+        path === 'financeSalesOrders.settlement' ||
         // The cash forecast reads the same entries (cash, receivables, payables) and the coworker's note on it; the month-close checklist counts bank lines settled by vouchers, settlements and payouts recorded, and the period lock, all of which are entries.
         path === 'financeCashForecast.get' ||
         path === 'financeCashForecast.explain' ||
@@ -117,7 +119,7 @@ export function hintMatches(hint: StreamHint, query: Query, knownConversationCon
     }
     case 'document': {
       // The sales invoice number gaps (#2140) read every recorded sale, so a new or voided document changes them.
-      if (path === 'documents.list' || path === 'documents.listPage' || path === 'parties.list' || path === 'parties.vendors' || path === 'parties.pick' || path === 'parties.customers' || path === 'vat.salesNumberGaps') return true;
+      if (path === 'documents.list' || path === 'documents.listPage' || path === 'parties.list' || path === 'parties.vendors' || path === 'parties.pick' || path === 'parties.customers' || path === 'vat.salesNumberGaps' || path === 'financeSalesOrders.settlement') return true;
       const result = detail(query)?.result;
       return path === 'inbox.get' && (result?.documentId === id || result?.voidedDocumentId === id);
     }
