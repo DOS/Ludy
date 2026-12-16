@@ -593,9 +593,10 @@ function Editor({
 
       const snapshots: Array<readonly [readonly unknown[], unknown]> = [];
       const prevNote = queryClient.getQueryData<Note>(noteQueryKey);
-      if (prevNote !== undefined) {
-        snapshots.push([noteQueryKey, prevNote]);
-      }
+      const prevNoteFlags =
+        prevNote && prevNote.id === note.id
+          ? { pinned: prevNote.pinned, archivedAt: prevNote.archivedAt }
+          : null;
       for (const [key, data] of queryClient.getQueriesData({ queryKey: listKey })) {
         if (data !== undefined) snapshots.push([key, data]);
       }
@@ -606,9 +607,9 @@ function Editor({
       if (action === 'pin' || action === 'unpin') {
         const nextPinned = action === 'pin';
         const summaryPatch: NoteSummary = { ...note, pinned: nextPinned };
-        if (prevNote && prevNote.id === note.id) {
-          queryClient.setQueryData<Note>(noteQueryKey, { ...prevNote, pinned: nextPinned });
-        }
+        queryClient.setQueryData<Note>(noteQueryKey, (old) =>
+          old && old.id === note.id ? { ...old, pinned: nextPinned } : old,
+        );
         for (const [key, old] of queryClient.getQueriesData<NoteSummary[]>({ queryKey: listKey })) {
           if (!old) continue;
           const viewArg = extractNoteListViewFromKey(key);
@@ -621,9 +622,9 @@ function Editor({
       } else {
         const archivedAt = new Date().toISOString();
         const summaryPatch: NoteSummary = { ...note, archivedAt, pinned: false };
-        if (prevNote && prevNote.id === note.id) {
-          queryClient.setQueryData<Note>(noteQueryKey, { ...prevNote, archivedAt, pinned: false });
-        }
+        queryClient.setQueryData<Note>(noteQueryKey, (old) =>
+          old && old.id === note.id ? { ...old, archivedAt, pinned: false } : old,
+        );
         for (const [key, old] of queryClient.getQueriesData<NoteSummary[]>({ queryKey: listKey })) {
           if (!old) continue;
           const viewArg = extractNoteListViewFromKey(key);
@@ -638,12 +639,19 @@ function Editor({
         }
       }
 
-      return { snapshots };
+      return { noteQueryKey, prevNoteFlags, snapshots };
     },
     onError: (err, _action, context) => {
+      if (context?.noteQueryKey && context.prevNoteFlags) {
+        const { pinned, archivedAt } = context.prevNoteFlags;
+        queryClient.setQueryData<Note>(context.noteQueryKey, (old) =>
+          old && old.id === note.id ? { ...old, pinned, archivedAt } : old,
+        );
+      }
       for (const [key, snapshot] of context?.snapshots ?? []) {
         queryClient.setQueryData(key, snapshot);
       }
+      void refreshNotes();
       toast(errorMessage(err), 'error');
     },
     onSuccess: (done, action) => {
@@ -1149,7 +1157,6 @@ function Editor({
     onMutate: (target) => {
       const noteQueryKey = orpc.notes.get.queryOptions({ input: { noteId: note.id } }).queryKey;
       void queryClient.cancelQueries({ queryKey: noteQueryKey, exact: true });
-      const previousNote = queryClient.getQueryData<Note>(noteQueryKey);
       const tempLinkId = `optimistic-${crypto.randomUUID()}`;
       const optimisticLink: NoteLink = {
         id: tempLinkId,
@@ -1158,18 +1165,17 @@ function Editor({
         createdAt: new Date().toISOString(),
         available: true,
       };
-      if (previousNote && previousNote.id === note.id) {
-        const already = previousNote.links.some(
+      let added = false;
+      queryClient.setQueryData<Note>(noteQueryKey, (old) => {
+        if (!old || old.id !== note.id) return old;
+        const already = old.links.some(
           (l) => l.targetType === target.targetType && l.targetId === target.targetId,
         );
-        if (!already) {
-          queryClient.setQueryData<Note>(noteQueryKey, {
-            ...previousNote,
-            links: [...previousNote.links, optimisticLink],
-          });
-        }
-      }
-      return { noteQueryKey, previousNote, tempLinkId };
+        if (already) return old;
+        added = true;
+        return { ...old, links: [...old.links, optimisticLink] };
+      });
+      return { noteQueryKey, tempLinkId: added ? tempLinkId : null };
     },
     onSuccess: (done, _target, context) => {
       if (context?.noteQueryKey && context.tempLinkId) {
@@ -1184,9 +1190,15 @@ function Editor({
       void refreshNotes();
     },
     onError: (err, _target, context) => {
-      if (context?.noteQueryKey && context.previousNote !== undefined) {
-        queryClient.setQueryData(context.noteQueryKey, context.previousNote);
+      if (context?.noteQueryKey && context.tempLinkId) {
+        const tempLinkId = context.tempLinkId;
+        queryClient.setQueryData<Note>(context.noteQueryKey, (old) =>
+          old && old.id === note.id
+            ? { ...old, links: old.links.filter((item) => item.id !== tempLinkId) }
+            : old,
+        );
       }
+      void refreshNotes();
       toast(errorMessage(err), 'error');
     },
   });
@@ -1195,20 +1207,32 @@ function Editor({
     onMutate: (linkId) => {
       const noteQueryKey = orpc.notes.get.queryOptions({ input: { noteId: note.id } }).queryKey;
       void queryClient.cancelQueries({ queryKey: noteQueryKey, exact: true });
-      const previousNote = queryClient.getQueryData<Note>(noteQueryKey);
-      if (previousNote && previousNote.id === note.id) {
-        queryClient.setQueryData<Note>(noteQueryKey, {
-          ...previousNote,
-          links: previousNote.links.filter((item) => item.id !== linkId),
-        });
-      }
-      return { noteQueryKey, previousNote };
+      let removedLink: NoteLink | undefined;
+      let removedIndex = 0;
+      queryClient.setQueryData<Note>(noteQueryKey, (old) => {
+        if (!old || old.id !== note.id) return old;
+        const idx = old.links.findIndex((item) => item.id === linkId);
+        if (idx === -1) return old;
+        removedLink = old.links[idx];
+        removedIndex = idx;
+        return { ...old, links: old.links.filter((item) => item.id !== linkId) };
+      });
+      return { noteQueryKey, removedLink, removedIndex };
     },
     onSuccess: () => void refreshNotes(),
     onError: (err, _linkId, context) => {
-      if (context?.noteQueryKey && context.previousNote !== undefined) {
-        queryClient.setQueryData(context.noteQueryKey, context.previousNote);
+      if (context?.noteQueryKey && context.removedLink) {
+        const removedLink = context.removedLink;
+        const removedIndex = context.removedIndex;
+        queryClient.setQueryData<Note>(context.noteQueryKey, (old) => {
+          if (!old || old.id !== note.id) return old;
+          if (old.links.some((item) => item.id === removedLink.id)) return old;
+          const nextLinks = [...old.links];
+          nextLinks.splice(Math.min(removedIndex, nextLinks.length), 0, removedLink);
+          return { ...old, links: nextLinks };
+        });
       }
+      void refreshNotes();
       toast(errorMessage(err), 'error');
     },
   });

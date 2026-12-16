@@ -981,7 +981,7 @@ describe('Wave 22 Slice 4 (#9219): caret coordinates, transitions, zero-skeleton
     expect(currentToasts().some((item) => item.tone === 'error' && item.message.includes('Network failure'))).toBe(true);
   });
 
-  it('applies 0ms optimistic pin, archive, and linkRemove updates in NotesPage with snapshot rollback on failure', async () => {
+  it('applies 0ms optimistic pin, archive, linkAdd, and linkRemove updates in NotesPage with scoped rollback preserving saved edits', async () => {
     const noteA = makeNote({
       id: NOTE_A_ID,
       title: 'Ghi chú chính',
@@ -996,19 +996,25 @@ describe('Wave 22 Slice 4 (#9219): caret coordinates, transitions, zero-skeleton
         },
       ],
     });
+    let currentServerNote = noteA;
     testState.search = { list: 'mine', note: NOTE_A_ID };
     seedNotesWorkspace([noteA], [noteA]);
+    testState.client.setQueryData(['tasks', 'list', {}], [{ id: TASK_B_ID, title: 'Việc B', tainted: false }]);
+    testState.notesGetImpl.mockImplementation(async () => currentServerNote);
+    const valueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
 
     const pinDeferred = createDeferred<{ noteId: string; revision: number }>();
     const archiveDeferred = createDeferred<{ noteId: string; revision: number }>();
+    const linkAddDeferred = createDeferred<{ noteId: string; linkId: string }>();
     const unlinkDeferred = createDeferred<{ noteId: string; linkId: string }>();
     testState.notesPinImpl.mockReturnValue(pinDeferred.promise);
     testState.notesArchiveImpl.mockReturnValue(archiveDeferred.promise);
+    testState.notesLinkAddImpl.mockReturnValue(linkAddDeferred.promise);
     testState.notesLinkRemoveImpl.mockReturnValue(unlinkDeferred.promise);
 
     const { container } = await mountWithIntl(<NotesPage />);
 
-    // 1. Optimistic linkRemove inside Inspector Details tab -> immediately removes link, rolls back on error
+    // 1a. Optimistic linkRemove inside Inspector Details tab -> immediately removes link, scoped rollback preserves concurrent autosave
     await act(async () => {
       container.querySelector('[data-testid="note-doc-details-btn"]')!.dispatchEvent({
         type: 'click',
@@ -1029,12 +1035,64 @@ describe('Wave 22 Slice 4 (#9219): caret coordinates, transitions, zero-skeleton
     });
     expect(testState.client.getQueryData<Note>(['notes', 'get', { noteId: NOTE_A_ID }])?.links).toHaveLength(0);
 
+    // Concurrent autosave bumps note body & revision while linkRemove is in flight; rollback must preserve saved text & revision
+    currentServerNote = { ...noteA, title: 'Ghi chú đã tự lưu', body: 'Nội dung mới đã lưu', revision: 4 };
+    testState.client.setQueryData<Note>(['notes', 'get', { noteId: NOTE_A_ID }], {
+      ...currentServerNote,
+      links: [],
+    });
+
     await act(async () => {
       unlinkDeferred.reject(new Error('Unlink failed'));
       await flushAsyncMutation();
     });
-    expect(testState.client.getQueryData<Note>(['notes', 'get', { noteId: NOTE_A_ID }])?.links).toHaveLength(1);
+    const afterUnlinkError = testState.client.getQueryData<Note>(['notes', 'get', { noteId: NOTE_A_ID }]);
+    expect(afterUnlinkError?.links).toHaveLength(1);
+    expect(afterUnlinkError?.body).toBe('Nội dung mới đã lưu');
+    expect(afterUnlinkError?.revision).toBe(4);
     expect(currentToasts().some((t) => t.tone === 'error' && t.message.includes('Unlink failed'))).toBe(true);
+
+    // 1b. Optimistic linkAdd -> immediately appends optimistic link, scoped rollback removes only temp link & preserves concurrent autosave
+    await act(async () => {
+      container.querySelector('[data-testid="add-record-link"]')!.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    const targetSelect = container.querySelector('[data-testid="record-link-target"]')!;
+    await act(async () => {
+      valueSetter.call(targetSelect, TASK_B_ID);
+      targetSelect.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+    });
+    await act(async () => {
+      container.querySelector('[data-testid="record-link-save"]')!.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+      await flushAsyncMutation();
+    });
+    const midLinks = testState.client.getQueryData<Note>(['notes', 'get', { noteId: NOTE_A_ID }])?.links ?? [];
+    expect(midLinks).toHaveLength(2);
+    expect(midLinks.some((item) => item.id.startsWith('optimistic-') && item.targetId === TASK_B_ID)).toBe(true);
+
+    currentServerNote = { ...currentServerNote, body: 'Lưu song song linkAdd', revision: 5 };
+    testState.client.setQueryData<Note>(['notes', 'get', { noteId: NOTE_A_ID }], (old) =>
+      old ? { ...old, body: 'Lưu song song linkAdd', revision: 5 } : old,
+    );
+    await act(async () => {
+      linkAddDeferred.reject(new Error('Link add failed'));
+      await flushAsyncMutation();
+    });
+    const afterAddError = testState.client.getQueryData<Note>(['notes', 'get', { noteId: NOTE_A_ID }]);
+    expect(afterAddError?.links).toHaveLength(1);
+    expect(afterAddError?.links[0]?.id).toBe(LINK_ID);
+    expect(afterAddError?.body).toBe('Lưu song song linkAdd');
+    expect(afterAddError?.revision).toBe(5);
+    expect(currentToasts().some((t) => t.tone === 'error' && t.message.includes('Link add failed'))).toBe(true);
 
     // 2. Optimistic Pin -> updates note & pinned list immediately, rolls back on error
     await act(async () => {
