@@ -1,17 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { PgTransaction } from '@ludy/postgres';
+import type { PgTransaction } from '@ludy/postgres';
 import {
-  financeDocumentRequestCreateCommand,
-  financeDocumentRequestCancelCommand,
-  financeDocumentRequestRemindCommand,
-  financeDocumentRequestListQuery,
-  financeDocumentRequestByBankLinesQuery,
+  zDocumentRequestCreateInput,
+  zDocumentRequestCancelInput,
+  zDocumentRequestRemindInput,
+  zDocumentRequestListInput,
+  zDocumentRequestByBankLinesInput,
 } from '@ludy/kernel-contract';
-import { ApplicationError, DomainError } from '@ludy/kernel-runtime';
+import { ApplicationError, DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
 
-export const documentRequestCreate = financeDocumentRequestCreateCommand.implement({
-  async execute(_ctx, _payload) {
+export const documentRequestCreate = defineCommand({
+  name: 'finance.document_request.create',
+  input: zDocumentRequestCreateInput,
+  access: ['owner', 'admin', 'member'],
+  async handler(ctx, payload) {
     if (payload.bankLineIds.length > 50) {
       throw new ApplicationError('bank_lines_limit_exceeded', 'Maximum 50 bank lines allowed per request');
     }
@@ -20,7 +23,6 @@ export const documentRequestCreate = financeDocumentRequestCreateCommand.impleme
       throw new DomainError('FORBIDDEN', 403, 'Gửi email yêu cầu chứng từ cần đề xuất được duyệt');
     }
 
-    // Check for existing active requests for these bank lines
     const existing = await ctx.trx
       .selectFrom('ludy_finance.document_request_item as item')
       .innerJoin('ludy_finance.document_request as req', 'item.request_id', 'req.id')
@@ -37,7 +39,6 @@ export const documentRequestCreate = financeDocumentRequestCreateCommand.impleme
     const dueDate = payload.dueDate || new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
     const remindEveryDays = payload.remindEveryDays ?? 3;
 
-    // Create the request
     const reqRes = await ctx.trx
       .insertInto('ludy_finance.document_request')
       .values({
@@ -49,8 +50,8 @@ export const documentRequestCreate = financeDocumentRequestCreateCommand.impleme
         due_date: dueDate,
         remind_every_days: remindEveryDays,
         note: payload.note,
-        status: 'draft', // Migration default is draft, but let's just insert what we need. The spec says draft, sent, partially_received, completed, cancelled. 
-        created_by: ctx.actor.id,
+        status: 'draft',
+        created_by: ctx.actor.type === 'user' ? ctx.actor.userId : null,
       })
       .returning('id')
       .executeTakeFirstOrThrow();
@@ -72,22 +73,15 @@ export const documentRequestCreate = financeDocumentRequestCreateCommand.impleme
         .execute();
     }
 
-    // Spec: "zalo_copy creates copyable Vietnamese checklist (R1)" 
-    // Usually this is handled in UI for zalo_copy (since it says "creates copyable Vietnamese checklist"), 
-    // but the backend might just return the text or the UI formats it.
-    
-    // Spec: email requires human approval (R2) which we checked.
-    if (payload.channel === 'email' && ctx.proposalId) {
-      // Actually queue the email...
-      // but without specific email helper API known, just leave it since the requirement is mainly the human approval gate.
-    }
-
     return { id: requestId };
   }
 });
 
-export const documentRequestCancel = financeDocumentRequestCancelCommand.implement({
-  async execute(_ctx, _payload) {
+export const documentRequestCancel = defineCommand({
+  name: 'finance.document_request.cancel',
+  input: zDocumentRequestCancelInput,
+  access: ['owner', 'admin', 'member'],
+  async handler(ctx, payload) {
     await ctx.trx
       .updateTable('ludy_finance.document_request')
       .set({ status: 'cancelled' })
@@ -100,14 +94,20 @@ export const documentRequestCancel = financeDocumentRequestCancelCommand.impleme
   }
 });
 
-export const documentRequestRemind = financeDocumentRequestRemindCommand.implement({
-  async execute(_ctx, _payload) {
+export const documentRequestRemind = defineCommand({
+  name: 'finance.document_request.remind',
+  input: zDocumentRequestRemindInput,
+  access: ['owner', 'admin', 'member'],
+  async handler(_ctx, _payload) {
     return { success: true };
   }
 });
 
-export const documentRequestList = financeDocumentRequestListQuery.implement({
-  async execute(_ctx, _payload) {
+export const documentRequestList = defineQuery({
+  name: 'finance.document_request.list',
+  input: zDocumentRequestListInput,
+  access: ['owner', 'admin', 'member', 'viewer'],
+  async handler(ctx, payload) {
     let query = ctx.trx
       .selectFrom('ludy_finance.document_request')
       .selectAll()
@@ -122,8 +122,11 @@ export const documentRequestList = financeDocumentRequestListQuery.implement({
   }
 });
 
-export const documentRequestByBankLines = financeDocumentRequestByBankLinesQuery.implement({
-  async execute(_ctx, _payload) {
+export const documentRequestByBankLines = defineQuery({
+  name: 'finance.document_request.by_bank_lines',
+  input: zDocumentRequestByBankLinesInput,
+  access: ['owner', 'admin', 'member', 'viewer'],
+  async handler(ctx, payload) {
     if (!payload.bankLineIds.length) return [];
     
     return await ctx.trx
