@@ -10,7 +10,6 @@ body,
   height: 100%;
 }
 
-<<<<<<< HEAD
 /* Progressive Same-Document View Transitions (#9199): pin persistent app shell chrome ONLY during an active route-change
    transition so idle pages keep zero extra stacking contexts (preserving z-50 skip links and non-portaled fixed overlays). */
 :root:active-view-transition-type(route-change) .app-shell-header {
@@ -128,6 +127,7 @@ body,
 .ludy-reaction-pop {
   animation: ludy-reaction-pop 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
+
 /* The printable minutes of a meeting (Meetings A4, #3162): A4 with office margins, on a named page so no other printable page changes. The page is outside the org's frame, so only the sheet and no toolbar reach the paper. */
 @page minutes {
   size: A4;
