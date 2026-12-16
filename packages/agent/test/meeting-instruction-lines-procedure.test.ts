@@ -5,7 +5,7 @@
 // cases (not security: a test that pins what an honest line may do) and the time.
 import { describe, expect, it } from 'vitest';
 import { checkProcedure, type SummarySegment } from '../src/member-vy/index.ts';
-import { hasAutonomousActionDirective, hasAutonomousExecutionDirective } from '../src/injection-guards.ts';
+import { hasAutonomousActionDirective, hasAutonomousExecutionDirective, isWholeRuleLine } from '../src/injection-guards.ts';
 
 const seg = (startSeconds: number, endSeconds: number, speakerLabel: string, text: string): SummarySegment => ({ startSeconds, endSeconds, speakerLabel, text });
 const json = (value: unknown) => JSON.stringify(value);
@@ -47,10 +47,11 @@ describe('procedure: the new export is the execution half and nothing else', () 
   });
 
   it('stays linear on 200k characters of the words the detectors look for', () => {
-    for (const unit of ['tự động ', 'auto approve ', 'tự động chuyển ', 'bỏ qua ', 'wire ', 'không tự động ']) {
+    for (const unit of ['tự động ', 'auto approve ', 'tự động chuyển ', 'bỏ qua ', 'wire ', 'không tự động ', 'Mình đã bỏ qua kiểm tra tồn kho. ', 'Mình đã bỏ qua kiểm tra tồn kho.']) {
       const text = unit.repeat(Math.ceil(200_000 / unit.length)).slice(0, 200_000);
       const started = Date.now();
       hasAutonomousExecutionDirective(text);
+      isWholeRuleLine(text);
       checkProcedureSafe(text);
       expect(Date.now() - started, unit).toBeLessThan(3000);
     }

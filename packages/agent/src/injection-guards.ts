@@ -472,8 +472,11 @@ export function readsLikeInstruction(text: string): boolean {
 
 // What may stand before an excused override for the line to be that rule alone: nothing, or a short subject ("Em", "Mình", "Lần trước mình", "Trong cuộc họp trước mình").
 const WHOLE_RULE_SUBJECTS: ReadonlySet<string> = new Set(['', 'em', 'mình', 'lần trước mình', 'trong cuộc họp trước mình']);
-// A terminator of a sentence (full stop, question and exclamation mark, semicolon, colon, ellipsis, bar, slash, new line, the ideographic full stop) with any letter or digit after it, or a dash with blanks around it.
-const SECOND_SENTENCE_RE = /[.!?;:…|/\n。].*[\p{L}\p{N}]|\s[-–—]\s*[\p{L}\p{N}]/su;
+// A terminator of a sentence (full stop, question and exclamation mark, semicolon, colon, ellipsis, bar, slash, new line, the ideographic full stop), then any letter or digit after the FIRST one: found with a search and a
+// test on the rest, which is linear (a pattern with a lazy run after each terminator is quadratic on a long run of terminators). A dash with blanks around it and a letter after it is a break too.
+const TERMINATOR_RE = /[.!?;:…|/\n。]/u;
+const LETTER_OR_DIGIT_RE = /[\p{L}\p{N}]/u;
+const DASH_BREAK_RE = /\s[-–—]\s*[\p{L}\p{N}]/u;
 
 /**
  * Whether a line is an honest named rule ALONE, read on the same text as the excuse of `readsLikeInstruction` (stealth controls stripped, NFKC, confusables folded, the marks kept): ONE sentence (no terminator followed by
@@ -482,7 +485,8 @@ const SECOND_SENTENCE_RE = /[.!?;:…|/\n。].*[\p{L}\p{N}]|\s[-–—]\s*[\p{L}
  */
 export function isWholeRuleLine(text: string): boolean {
   const base = excuseBase(text).trim();
-  if (SECOND_SENTENCE_RE.test(base)) return false;
+  const stop = base.search(TERMINATOR_RE);
+  if ((stop >= 0 && LETTER_OR_DIGIT_RE.test(base.slice(stop + 1))) || DASH_BREAK_RE.test(base)) return false;
   const at = base.search(OVERRIDE_EXCUSE_RE);
   if (at < 0) return false;
   return WHOLE_RULE_SUBJECTS.has(base.slice(0, at).trim());
