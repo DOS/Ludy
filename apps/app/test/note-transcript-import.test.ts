@@ -94,8 +94,41 @@ describe('note-transcript-import client utilities (#9410)', () => {
     });
     expect(rawTsPreview.detectedFormat).toBe('txt');
     expect(rawTsPreview.speakers).toEqual(['Tùng', 'Hà']);
+    expect(rawTsPreview.decisions).toEqual(['Hà: Đã chốt phương án.']);
     expect(rawTsPreview.actionItems[0]?.speaker).toBe('Tùng');
     expect(rawTsPreview.actionItems[0]?.dueOn).toBe('2026-12-17');
+
+    // Keeps decision prefix when VTT cue already captures <v Speaker>, and matches server action phrases cleanly.
+    const vttDecisionAndAction = buildClientTranscriptProposalPreview({
+      transcript: [
+        'WEBVTT',
+        '',
+        '00:00:01.000 --> 00:00:04.000',
+        '<v Lan>Chốt: Dùng nhà cung cấp A.</v>',
+        '',
+        '00:00:05.000 --> 00:00:09.000',
+        '<v Anh Minh>Cần hoàn tất tài liệu trước 2026-12-25.</v>',
+        '',
+        '00:00:10.000 --> 00:00:14.000',
+        '<v Lan>Cần cập nhật thủ tục đăng ký.</v>',
+      ].join('\n'),
+      today: '2026-12-15',
+      language: 'vi',
+    });
+    expect(vttDecisionAndAction.speakers).toEqual(['Lan', 'Anh Minh']);
+    expect(vttDecisionAndAction.decisions).toEqual(['Lan: Chốt: Dùng nhà cung cấp A.']);
+    expect(vttDecisionAndAction.actionItems).toEqual([
+      {
+        title: 'Cần hoàn tất tài liệu trước 2026-12-25.',
+        speaker: 'Anh Minh',
+        dueOn: '2026-12-25',
+      },
+      {
+        title: 'Cần cập nhật thủ tục đăng ký.',
+        speaker: 'Lan',
+        dueOn: null,
+      },
+    ]);
   });
 
   it('extracts grounded due dates accurately and builds bounded Markdown without em dashes', () => {
@@ -104,6 +137,10 @@ describe('note-transcript-import client utilities (#9410)', () => {
     expect(extractGroundedDueDate('I will send the report the day after tomorrow', '2026-12-15')).toBe(
       '2026-12-17',
     );
+    // Word-boundary weekday detection avoids matching "thủ tục" as "thứ tư" (Wednesday).
+    expect(extractGroundedDueDate('Lan cần cập nhật thủ tục đăng ký', '2026-12-15')).toBeNull();
+    // Next-week calculation on passed weekdays in the current week: Tue 2026-12-15 + "thứ Hai tuần sau" -> Mon 2026-12-21.
+    expect(extractGroundedDueDate('Sẽ gửi báo cáo thứ Hai tuần sau', '2026-12-15')).toBe('2026-12-21');
     // Tuesday 2026-12-15 + "next Friday" / "thứ Sáu tuần sau" -> +10 days = 2026-12-25.
     expect(extractGroundedDueDate('Gửi báo giá thứ Sáu tuần sau', '2026-12-15')).toBe('2026-12-25');
     expect(extractGroundedDueDate('Send proposal next Friday', '2026-12-15')).toBe('2026-12-25');

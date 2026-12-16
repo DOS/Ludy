@@ -684,7 +684,7 @@ function isActionableUtterance(text: string): { matched: boolean; strippedTitle:
 
   const folded = foldAscii(text);
   const viSignals =
-    /(?:^|\s)(?:se|can|phu trach|nho|ban giao|gui|chot|hoan thanh|cap nhat|kiem tra|chuan bi|lien he|dat lich|xu ly|bao cao)\b/;
+    /(?:^|\s)(?:se|can|phai|phu trach|nho|ban giao|gui|hoan thanh|hoan tat|cap nhat|kiem tra|chuan bi|lien he|dat lich|xu ly|bao cao)\b/;
   const enSignals =
     /(?:^|\s)(?:will|i'll|we'll|need to|needs to|follow up|action item|send|prepare|update|check|review|schedule|share|finalize|create)\b/;
 

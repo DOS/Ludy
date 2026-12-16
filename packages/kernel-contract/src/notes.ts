@@ -302,32 +302,38 @@ export const zSopReviewDate = z.iso.date();
 
 // A new note: private unless the caller shares it (a panel on a record shares by default, notes.md decision N-7),
 // optionally filed in a notebook, marked as an SOP, and linked to one record at once.
-export const zNoteCreate = z
-  .strictObject({
-    title: zTitle,
-    body: zBody.default(''),
-    tags: zTags.default([]),
-    visibility: z.enum(NOTE_VISIBILITIES).default('private'),
-    editableByOrg: z.boolean().optional(),
-    parentNoteId: zId.nullable().optional(),
-    notebookId: zId.nullable().optional(),
-    docKind: z.enum(NOTE_DOC_KINDS).optional(),
-    sopStatus: z.enum(NOTE_SOP_STATUSES).nullable().optional(),
-    reviewDueOn: zSopReviewDate.nullable().optional(),
-    tainted: z.boolean().optional(),
-    link: zNoteLinkTarget.optional(),
-  })
-  .superRefine((v, ctx) => {
-    const kind = v.docKind ?? 'note';
-    if (kind === 'note') {
-      if (v.sopStatus !== undefined && v.sopStatus !== null) {
-        ctx.addIssue({ code: 'custom', path: ['sopStatus'], message: 'sopStatus is only allowed when docKind is sop' });
-      }
-      if (v.reviewDueOn !== undefined && v.reviewDueOn !== null) {
-        ctx.addIssue({ code: 'custom', path: ['reviewDueOn'], message: 'reviewDueOn is only allowed when docKind is sop' });
-      }
+const zNoteCreateFields = z.strictObject({
+  title: zTitle,
+  body: zBody.default(''),
+  tags: zTags.default([]),
+  visibility: z.enum(NOTE_VISIBILITIES).default('private'),
+  editableByOrg: z.boolean().optional(),
+  parentNoteId: zId.nullable().optional(),
+  notebookId: zId.nullable().optional(),
+  docKind: z.enum(NOTE_DOC_KINDS).optional(),
+  sopStatus: z.enum(NOTE_SOP_STATUSES).nullable().optional(),
+  reviewDueOn: zSopReviewDate.nullable().optional(),
+  tainted: z.boolean().optional(),
+  link: zNoteLinkTarget.optional(),
+});
+
+function checkNoteCreateSop(
+  v: { docKind?: NoteDocKind | undefined; sopStatus?: NoteSopStatus | null | undefined; reviewDueOn?: string | null | undefined },
+  ctx: z.RefinementCtx,
+): void {
+  const kind = v.docKind ?? 'note';
+  if (kind === 'note') {
+    if (v.sopStatus !== undefined && v.sopStatus !== null) {
+      ctx.addIssue({ code: 'custom', path: ['sopStatus'], message: 'sopStatus is only allowed when docKind is sop' });
     }
-  });
+    if (v.reviewDueOn !== undefined && v.reviewDueOn !== null) {
+      ctx.addIssue({ code: 'custom', path: ['reviewDueOn'], message: 'reviewDueOn is only allowed when docKind is sop' });
+    }
+  }
+}
+
+export const zNoteCreate = zNoteCreateFields.superRefine(checkNoteCreateSop);
+export const zNoteCreateCall = zNoteCreateFields.extend({ idempotencyKey: zId.optional() }).superRefine(checkNoteCreateSop);
 export type NoteCreateInput = z.input<typeof zNoteCreate>;
 
 export const zNoteSetSopStatus = z
@@ -981,24 +987,29 @@ export const zTodoReminder = z.union([z.enum(['auto', 'off']), z.strictObject({ 
 export type TodoReminder = z.infer<typeof zTodoReminder>;
 
 // A new to-do: the title, and optionally its details, steps, priority, tags, personal list/section, due day and time, and source note, in the caller's time zone.
-export const zTodoCreate = z
-  .strictObject({
-    title: zTodoTitle,
-    details: zTodoDetails.default(''),
-    checklist: zChecklist.default([]),
-    priority: zTodoPriority.default(4),
-    tags: zTags.default([]),
-    listId: zId.nullable().default(null),
-    sectionId: zTodoSectionId.nullable().default(null),
-    dueOn: zDay.nullable().default(null),
-    dueTime: zTime.nullable().default(null),
-    deadlineDate: zDay.nullable().optional(),
-    timeZone: zTimeZone.default(DEFAULT_TIME_ZONE),
-    reminder: zTodoReminder.default('auto'),
-    recurrence: zTodoRecurrence.nullable().optional(),
-    link: zNoteLinkTarget.optional(),
-    sourceNoteId: zId.optional(),
-  })
+const zTodoCreateFields = z.strictObject({
+  title: zTodoTitle,
+  details: zTodoDetails.default(''),
+  checklist: zChecklist.default([]),
+  priority: zTodoPriority.default(4),
+  tags: zTags.default([]),
+  listId: zId.nullable().default(null),
+  sectionId: zTodoSectionId.nullable().default(null),
+  dueOn: zDay.nullable().default(null),
+  dueTime: zTime.nullable().default(null),
+  deadlineDate: zDay.nullable().optional(),
+  timeZone: zTimeZone.default(DEFAULT_TIME_ZONE),
+  reminder: zTodoReminder.default('auto'),
+  recurrence: zTodoRecurrence.nullable().optional(),
+  link: zNoteLinkTarget.optional(),
+  sourceNoteId: zId.optional(),
+});
+
+export const zTodoCreate = zTodoCreateFields
+  .refine(dueTimeNeedsDay, DUE_TIME_NEEDS_DAY)
+  .refine(sectionNeedsList, SECTION_NEEDS_LIST);
+export const zTodoCreateCall = zTodoCreateFields
+  .extend({ idempotencyKey: zId.optional() })
   .refine(dueTimeNeedsDay, DUE_TIME_NEEDS_DAY)
   .refine(sectionNeedsList, SECTION_NEEDS_LIST);
 export type TodoCreateInput = z.input<typeof zTodoCreate>;
@@ -1862,6 +1873,7 @@ export const zTodoAcceptSuggestions = z.strictObject({
   runId: zId.optional(),
   items: z.array(zTodoAcceptSuggestionRow).min(1).max(10),
 });
+export const zTodoAcceptSuggestionsCall = zTodoAcceptSuggestions.extend({ idempotencyKey: zId.optional() });
 export type TodoAcceptSuggestionsInput = z.input<typeof zTodoAcceptSuggestions>;
 
 export const zTodoAcceptSuggestionsResult = z.object({

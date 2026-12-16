@@ -13,7 +13,8 @@ import {
   parseTranscriptToNoteDeterministic,
   proposeNoteFromTranscript,
   sanitizeTranscriptProposalForFallback,
-  type ModelPort,
+  type ModelAnswer,
+  type ModelPrompt,
   type Ports,
 } from '../src/member-vy/index.ts';
 
@@ -23,11 +24,11 @@ const noopMemory: Ports['memory'] = {
   forget: async () => undefined,
 };
 
-function makePorts(generate: ModelPort['generate']): ReturnType<typeof bindPorts> {
+function makePorts(generate: (prompt: ModelPrompt) => Promise<ModelAnswer>): ReturnType<typeof bindPorts> {
   return bindPorts(
     { orgId: 'org-1', memberUserId: 'user-1' },
     {
-      model: { generate },
+      model: { generate: (_who, prompt) => generate(prompt) },
       memory: noopMemory,
       knowledge: noKnowledge,
     },
@@ -126,6 +127,8 @@ describe('parseTranscriptLinear & parseTranscriptToNoteDeterministic (#9410)', (
     });
     expect(detRaw.detectedFormat).toBe('txt');
     expect(detRaw.speakers).toEqual(['Tùng', 'Hà']);
+    expect(detRaw.decisions).toEqual(['Hà: Đã chốt giữ nguyên đơn giá tháng 12']);
+    expect(detRaw.actionItems).toHaveLength(1);
     expect(detRaw.actionItems[0]).toMatchObject({
       speaker: 'Tùng',
       dueOn: '2026-12-18',

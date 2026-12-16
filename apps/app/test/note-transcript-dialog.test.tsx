@@ -560,13 +560,16 @@ describe('NotesMeetingsHub & NoteTranscriptDialog (#9410)', () => {
       'Ngân sách AI',
     );
 
-    // Confirming Save still records tainted: true from the @Vy-generated content even after subsequent fallback.
+    // Confirming Save still records tainted: true from the @Vy-generated content even after subsequent fallback,
+    // and retries of notes.todos.acceptSuggestions reuse the exact same idempotencyKey after network loss.
     testState.noteCreateSpy.mockResolvedValueOnce({ noteId: NOTE_CREATED_ID, revision: 1 });
-    testState.todoAcceptSpy.mockResolvedValueOnce({
-      noteId: NOTE_CREATED_ID,
-      created: 1,
-      todoIds: ['99999999-9999-4999-8999-999999999999'],
-    });
+    testState.todoAcceptSpy
+      .mockRejectedValueOnce(new Error('Network blip'))
+      .mockResolvedValueOnce({
+        noteId: NOTE_CREATED_ID,
+        created: 1,
+        todoIds: ['99999999-9999-4999-8999-999999999999'],
+      });
     await act(async () => {
       container.querySelector('form')!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
       await flushMicrotasks();
@@ -575,8 +578,78 @@ describe('NotesMeetingsHub & NoteTranscriptDialog (#9410)', () => {
     expect(testState.noteCreateSpy.mock.calls[0]![0]).toMatchObject({
       tainted: true,
       title: 'Họp ra mắt sản phẩm Q4 (@Vy)',
+      idempotencyKey: expect.any(String),
     });
     expect(testState.todoAcceptSpy).toHaveBeenCalledTimes(1);
+    const acceptKey1 = testState.todoAcceptSpy.mock.calls[0]![0].idempotencyKey;
+    expect(typeof acceptKey1).toBe('string');
+
+    await act(async () => {
+      container.querySelector('form')!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+      await flushMicrotasks();
+    });
+    expect(testState.noteCreateSpy).toHaveBeenCalledTimes(1);
+    expect(testState.todoAcceptSpy).toHaveBeenCalledTimes(2);
+    expect(testState.todoAcceptSpy.mock.calls[1]![0].idempotencyKey).toBe(acceptKey1);
+  });
+
+  it('reuses stable idempotencyKey for notes.create and notes.todos.create across dropped-response retries', async () => {
+    seedQueries({ status: { available: false, reason: 'off', resetOn: null }, aiOn: false });
+    const onCreated = vi.fn();
+
+    const container = await mountNode(
+      'vi',
+      <NoteTranscriptDialog
+        open={true}
+        onOpenChange={() => undefined}
+        slug="demo"
+        notebooks={[]}
+        onCreated={onCreated}
+      />,
+    );
+
+    const textarea = container.querySelector('[data-testid="note-transcript-textarea"]')!;
+    await act(async () => {
+      setInputValue(textarea, 'Lan: Cần kiểm tra tồn kho trước 2026-12-23.');
+    });
+
+    // Simulate dropped network response on notes.create first, then success + dropped response on notes.todos.create!
+    testState.noteCreateSpy
+      .mockRejectedValueOnce(new Error('Dropped response'))
+      .mockResolvedValueOnce({ noteId: NOTE_CREATED_ID, revision: 1 });
+    testState.todoCreateSpy
+      .mockRejectedValueOnce(new Error('Dropped todo response'))
+      .mockResolvedValueOnce({ todoId: '77777777-7777-4777-8777-777777777771', revision: 1 });
+
+    // Submit 1: notes.create rejects before createdNoteRef is stored.
+    await act(async () => {
+      container.querySelector('form')!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+      await flushMicrotasks();
+    });
+    expect(testState.noteCreateSpy).toHaveBeenCalledTimes(1);
+    const noteKey1 = testState.noteCreateSpy.mock.calls[0]![0].idempotencyKey;
+    expect(typeof noteKey1).toBe('string');
+
+    // Submit 2: notes.create retries with identical idempotencyKey and succeeds; todo.create rejects.
+    await act(async () => {
+      container.querySelector('form')!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+      await flushMicrotasks();
+    });
+    expect(testState.noteCreateSpy).toHaveBeenCalledTimes(2);
+    expect(testState.noteCreateSpy.mock.calls[1]![0].idempotencyKey).toBe(noteKey1);
+    expect(testState.todoCreateSpy).toHaveBeenCalledTimes(1);
+    const todoKey1 = testState.todoCreateSpy.mock.calls[0]![0].idempotencyKey;
+    expect(typeof todoKey1).toBe('string');
+
+    // Submit 3: skips notes.create and retries notes.todos.create with identical idempotencyKey.
+    await act(async () => {
+      container.querySelector('form')!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+      await flushMicrotasks();
+    });
+    expect(testState.noteCreateSpy).toHaveBeenCalledTimes(2);
+    expect(testState.todoCreateSpy).toHaveBeenCalledTimes(2);
+    expect(testState.todoCreateSpy.mock.calls[1]![0].idempotencyKey).toBe(todoKey1);
+    expect(onCreated).toHaveBeenCalledTimes(1);
   });
 
   it('auto-routes Project Notebook defaults, enforces org-note/private-notebook constraint, and handles partial-error retry cleanly', async () => {

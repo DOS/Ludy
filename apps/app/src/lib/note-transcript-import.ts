@@ -97,38 +97,27 @@ const ACTION_PREFIXES = [
   'hanh dong:',
   'dau viec:',
   'can lam:',
+  'giao viec:',
 ] as const;
 
-const ACTION_VERBS = [
-  'se gui',
-  'se tao',
-  'se cap nhat',
-  'se chot',
-  'se kiem tra',
-  'se lien he',
-  'se hoan thanh',
-  'se chuan bi',
-  'phai ',
-  'can gui',
-  'can lam',
-  'can chot',
-  'can cap nhat',
-  'need to',
-  'needs to',
-  'will send',
-  'will prepare',
-  'will review',
-  'will update',
-  'will schedule',
-  'will share',
-  'will create',
-  'follow up',
-  'assign ',
-  'phu trach',
-] as const;
+const ACTION_SIGNALS_VI_RE =
+  /(?:^|[^a-z0-9])(?:se|can|phai|phu trach|nho|ban giao|gui|hoan thanh|hoan tat|cap nhat|kiem tra|chuan bi|lien he|dat lich|xu ly|bao cao)(?=[^a-z0-9]|$)/;
+const ACTION_SIGNALS_EN_RE =
+  /(?:^|[^a-z0-9])(?:will|i'll|we'll|need to|needs to|follow up|action item|send|prepare|update|check|review|schedule|share|finalize|create)(?=[^a-z0-9]|$)/;
+
+const WEEKDAY_DETECTOR: ReadonlyArray<{ weekday: number; re: RegExp }> = [
+  { weekday: 0, re: /(?:^|[^a-z0-9])(chu nhat|sunday)(?=[^a-z0-9]|$)/ },
+  { weekday: 1, re: /(?:^|[^a-z0-9])(thu 2|thu hai|t2|monday)(?=[^a-z0-9]|$)/ },
+  { weekday: 2, re: /(?:^|[^a-z0-9])(thu 3|thu ba|t3|tuesday)(?=[^a-z0-9]|$)/ },
+  { weekday: 3, re: /(?:^|[^a-z0-9])(thu 4|thu tu|t4|wednesday)(?=[^a-z0-9]|$)/ },
+  { weekday: 4, re: /(?:^|[^a-z0-9])(thu 5|thu nam|t5|thursday)(?=[^a-z0-9]|$)/ },
+  { weekday: 5, re: /(?:^|[^a-z0-9])(thu 6|thu sau|t6|friday)(?=[^a-z0-9]|$)/ },
+  { weekday: 6, re: /(?:^|[^a-z0-9])(thu 7|thu bay|t7|saturday)(?=[^a-z0-9]|$)/ },
+];
 
 const ISO_DATE_RE = /\b(\d{4}-\d{2}-\d{2})\b/g;
 const DMY_DATE_RE = /\b(\d{1,2})[/-](\d{1,2})(?:[/-](\d{2,4}))?\b/g;
+const VI_DATE_RE = /(?:^|[^\d])(\d{1,2})\s+thang\s+(\d{1,2})(?:\s+nam\s+(\d{4}))?(?!\d)/;
 
 function foldAscii(text: string): string {
   return text
@@ -431,11 +420,38 @@ function cleanSpeakerCandidate(raw: string): string | null {
     lower === 'summary' ||
     lower === 'tom tat' ||
     lower === 'quyet dinh' ||
+    lower === 'decisions' ||
     lower === 'decision' ||
+    lower === 'decided' ||
+    lower === 'agreed' ||
+    lower === 'conclusion' ||
+    lower === 'ket luan' ||
+    lower === 'thong nhat' ||
+    lower === 'chot' ||
+    lower === 'da chot' ||
+    lower === 'dong y' ||
     lower === 'action item' ||
+    lower === 'action items' ||
     lower === 'action' ||
     lower === 'todo' ||
-    lower === 'task'
+    lower === 'to-do' ||
+    lower === 'task' ||
+    lower === 'tasks' ||
+    lower === 'next step' ||
+    lower === 'next steps' ||
+    lower === 'viec can lam' ||
+    lower === 'hanh dong' ||
+    lower === 'dau viec' ||
+    lower === 'can lam' ||
+    lower === 'giao viec' ||
+    lower === 'ghi chu' ||
+    lower === 'muc tieu' ||
+    lower === 'han' ||
+    lower === 'han chot' ||
+    lower === 'chu de' ||
+    lower === 'cuoc hop' ||
+    lower === 'ngay hop' ||
+    lower === 'thoi gian'
   ) {
     return null;
   }
@@ -617,10 +633,13 @@ export function parseTranscriptLinearClient(
       activeSpeaker = null;
       return;
     }
-    const { speaker: textSpeaker, text } = extractSpeakerPrefix(joined);
-    const finalSpeaker = activeSpeaker ?? textSpeaker;
-    const cleanText = collapseSpaces(text);
+    const cueSpeaker = activeSpeaker;
     activeSpeaker = null;
+    const { speaker: textSpeaker, text } = cueSpeaker
+      ? { speaker: cueSpeaker, text: joined }
+      : extractSpeakerPrefix(joined);
+    const finalSpeaker = cueSpeaker ?? textSpeaker;
+    const cleanText = collapseSpaces(text);
     if (!cleanText) return;
     recordSpeaker(finalSpeaker);
     if (utterances.length < MAX_UTTERANCES) {
@@ -681,8 +700,11 @@ export function parseTranscriptLinearClient(
       if (trimmed === '') continue;
       const stripped = stripInlineTagsAndCaptureSpeaker(trimmed);
       if (!stripped.text) continue;
-      const { speaker: textSpeaker, text } = extractSpeakerPrefix(stripped.text);
-      const finalSpeaker = stripped.voiceSpeaker ?? textSpeaker;
+      const cueSpeaker = stripped.voiceSpeaker;
+      const { speaker: textSpeaker, text } = cueSpeaker
+        ? { speaker: cueSpeaker, text: stripped.text }
+        : extractSpeakerPrefix(stripped.text);
+      const finalSpeaker = cueSpeaker ?? textSpeaker;
       const cleanText = collapseSpaces(text);
       if (!cleanText) continue;
       recordSpeaker(finalSpeaker);
@@ -739,45 +761,54 @@ export function extractGroundedDueDate(text: string, today: string): string | nu
   }
 
   const folded = foldAscii(text);
-  if (folded.includes('hom nay') || folded.includes('today')) {
+  const viDateMatch = VI_DATE_RE.exec(folded);
+  if (viDateMatch) {
+    const dayNum = Number(viDateMatch[1]);
+    const monthNum = Number(viDateMatch[2]);
+    const yearNum = viDateMatch[3] ? Number(viDateMatch[3]) : todayYear;
+    if (dayNum >= 1 && dayNum <= 31 && monthNum >= 1 && monthNum <= 12) {
+      const candidate = `${String(yearNum).padStart(4, '0')}-${String(monthNum).padStart(2, '0')}-${String(dayNum).padStart(2, '0')}`;
+      if (isRealCalendarDate(candidate)) return candidate;
+    }
+  }
+
+  if (/(?:^|[^a-z0-9])(?:hom nay|today)(?=[^a-z0-9]|$)/.test(folded)) {
     return isRealCalendarDate(today) ? today : null;
   }
-  if (folded.includes('ngay kia') || folded.includes('day after tomorrow')) {
+  if (/(?:^|[^a-z0-9])(?:ngay kia|ngay mot|day after tomorrow)(?=[^a-z0-9]|$)/.test(folded)) {
     return addLocalDays(today, 2);
   }
-  if (folded.includes('ngay mai') || folded.includes('tomorrow')) {
+  const withoutDayAfter = folded.replace(/(?:^|[^a-z0-9])day after tomorrow(?=[^a-z0-9]|$)/g, ' ');
+  if (/(?:^|[^a-z0-9])(?:ngay mai|sang mai|chieu mai|toi mai|tomorrow)(?=[^a-z0-9]|$)/.test(withoutDayAfter)) {
     return addLocalDays(today, 1);
   }
   if (!isRealCalendarDate(today)) return null;
 
-  const weekdayTargets: ReadonlyArray<readonly [string, number]> = [
-    ['thu hai', 1],
-    ['thu ba', 2],
-    ['thu tu', 3],
-    ['thu nam', 4],
-    ['thu sau', 5],
-    ['thu bay', 6],
-    ['chu nhat', 0],
-    ['monday', 1],
-    ['tuesday', 2],
-    ['wednesday', 3],
-    ['thursday', 4],
-    ['friday', 5],
-    ['saturday', 6],
-    ['sunday', 0],
-  ];
-  for (const [label, targetDow] of weekdayTargets) {
-    if (folded.includes(label)) {
+  const isNextWeek = /(?:^|[^a-z0-9])(?:tuan sau|tuan toi|next)(?=[^a-z0-9]|$)/.test(folded);
+  for (const entry of WEEKDAY_DETECTOR) {
+    if (entry.re.test(folded)) {
       const [yStr, mStr, dStr] = today.split('-');
       const currentDow = new Date(Date.UTC(Number(yStr), Number(mStr) - 1, Number(dStr))).getUTCDay();
-      let delta = (targetDow - currentDow + 7) % 7;
-      if (folded.includes('tuan sau') || folded.includes('next ')) {
+      const isoCurrent = currentDow === 0 ? 7 : currentDow;
+      const isoTarget = entry.weekday === 0 ? 7 : entry.weekday;
+      let delta = isoTarget - isoCurrent;
+      if (isNextWeek) {
         delta += 7;
-      } else if (delta === 0) {
-        delta = 7;
+      } else if (delta < 0) {
+        delta += 7;
       }
       return addLocalDays(today, delta);
     }
+  }
+
+  if (/(?:^|[^a-z0-9])(?:cuoi thang|end of (?:this |next )?month)(?=[^a-z0-9]|$)/.test(folded)) {
+    const todayMonth = Number(today.slice(5, 7));
+    const nextMonth = /(?:^|[^a-z0-9])(?:thang sau|next month)(?=[^a-z0-9]|$)/.test(folded);
+    const targetYear = nextMonth && todayMonth === 12 ? todayYear + 1 : todayYear;
+    const targetMonth = nextMonth ? (todayMonth === 12 ? 1 : todayMonth + 1) : todayMonth;
+    const d = new Date(Date.UTC(targetYear, targetMonth, 0));
+    const iso = `${String(d.getUTCFullYear()).padStart(4, '0')}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
+    return isRealCalendarDate(iso) ? iso : null;
   }
 
   return null;
@@ -797,9 +828,15 @@ function isActionableUtterance(text: string): { matched: boolean; strippedTitle:
       return { matched: true, strippedTitle: trimmed.slice(prefix.length).trim() };
     }
   }
-  for (const verb of ACTION_VERBS) {
-    if (folded.includes(verb)) {
-      return { matched: true, strippedTitle: trimmed };
+  if (ACTION_SIGNALS_VI_RE.test(folded) || ACTION_SIGNALS_EN_RE.test(folded)) {
+    const clean = collapseSpaces(
+      trimmed
+        .replace(/^(?:tôi|mình|em|anh|chị)\s+sẽ\s+/iu, '')
+        .replace(/^(?:i|we)\s+(?:will|'ll)\s+/iu, '')
+        .replace(/^let's\s+/iu, ''),
+    );
+    if (clean.length >= 4) {
+      return { matched: true, strippedTitle: clean.charAt(0).toUpperCase() + clean.slice(1) };
     }
   }
   return { matched: false, strippedTitle: trimmed };

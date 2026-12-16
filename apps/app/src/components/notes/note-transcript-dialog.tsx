@@ -253,8 +253,11 @@ export function NoteTranscriptDialog({
     saveProjectDefault: boolean;
   } | null>(null);
   const completedActionIdsRef = useRef<Set<string>>(new Set());
+  const noteCreateKeyRef = useRef<TranscriptIdempotencyEntry | null>(null);
   const projectConfirmKeyRef = useRef<TranscriptIdempotencyEntry | null>(null);
   const itemTaskKeysRef = useRef<Map<string, TranscriptIdempotencyEntry>>(new Map());
+  const todoItemKeysRef = useRef<Map<string, TranscriptIdempotencyEntry>>(new Map());
+  const todoAcceptChunkKeysRef = useRef<Map<string, TranscriptIdempotencyEntry>>(new Map());
 
   const [rawTranscript, setRawTranscript] = useState('');
   const [sourceFormat, setSourceFormat] = useState<NoteTranscriptSourceFormat>('auto');
@@ -329,8 +332,11 @@ export function NoteTranscriptDialog({
   const resetPersistenceRefs = () => {
     createdNoteRef.current = null;
     completedActionIdsRef.current = new Set();
+    noteCreateKeyRef.current = null;
     projectConfirmKeyRef.current = null;
     itemTaskKeysRef.current = new Map();
+    todoItemKeysRef.current = new Map();
+    todoAcceptChunkKeysRef.current = new Map();
     setPartialSavedNote(null);
   };
 
@@ -425,12 +431,27 @@ export function NoteTranscriptDialog({
       const api = clientForOrg(vars.originSlug);
       let savedNote = createdNoteRef.current;
       if (!savedNote) {
+        const noteKeyState = resolveTranscriptIdempotencyKey(
+          noteCreateKeyRef.current,
+          JSON.stringify({
+            sessionId: vars.sessionId,
+            title: vars.payloadTitle,
+            body: vars.payloadBody,
+            tags: vars.payloadTags,
+            visibility: vars.payloadVisibility,
+            tainted: vars.payloadTainted,
+            notebookId: vars.payloadNotebookId,
+            projectId: vars.payloadProjectId,
+          }),
+        );
+        noteCreateKeyRef.current = noteKeyState;
         const written = await api.notes.create({
           title: vars.payloadTitle,
           body: vars.payloadBody,
           tags: vars.payloadTags,
           visibility: vars.payloadVisibility,
           tainted: vars.payloadTainted,
+          idempotencyKey: noteKeyState.key,
           ...(vars.payloadNotebookId ? { notebookId: vars.payloadNotebookId } : {}),
           ...(vars.payloadProjectId
             ? { link: { targetType: 'projects.project', targetId: vars.payloadProjectId } }
@@ -523,17 +544,30 @@ export function NoteTranscriptDialog({
         } else if (effectiveTainted) {
           for (let offset = 0; offset < remaining.length; offset += 10) {
             const chunk = remaining.slice(offset, offset + 10);
+            const chunkItems = chunk.map((item) => ({
+              title: clipText(item.title, TODO_TITLE_MAX),
+              details: item.speaker.trim(),
+              dueOn: item.dueOn.trim() || null,
+              dueTime: null,
+              timeZone: vars.timeZone,
+              reminder: 'auto' as const,
+            }));
+            const chunkId = chunk.map((item) => item.localId).join(',');
+            const existingChunkKey = todoAcceptChunkKeysRef.current.get(chunkId) ?? null;
+            const chunkKeyState = resolveTranscriptIdempotencyKey(
+              existingChunkKey,
+              JSON.stringify({
+                noteId: savedNote.noteId,
+                noteRevision: savedNote.revision,
+                items: chunkItems,
+              }),
+            );
+            todoAcceptChunkKeysRef.current.set(chunkId, chunkKeyState);
             const accepted = await api.notes.todos.acceptSuggestions({
               noteId: savedNote.noteId,
               noteRevision: savedNote.revision,
-              items: chunk.map((item) => ({
-                title: clipText(item.title, TODO_TITLE_MAX),
-                details: item.speaker.trim(),
-                dueOn: item.dueOn.trim() || null,
-                dueTime: null,
-                timeZone: vars.timeZone,
-                reminder: 'auto',
-              })),
+              items: chunkItems,
+              idempotencyKey: chunkKeyState.key,
             });
             for (const item of chunk) {
               completedActionIdsRef.current.add(item.localId);
@@ -542,12 +576,29 @@ export function NoteTranscriptDialog({
           }
         } else {
           for (const item of remaining) {
+            const cleanTitle = clipText(item.title, TODO_TITLE_MAX);
+            const cleanDetails = item.speaker.trim();
+            const cleanDueOn = item.dueOn.trim() || null;
+            const existingTodoKey = todoItemKeysRef.current.get(item.localId) ?? null;
+            const todoKeyState = resolveTranscriptIdempotencyKey(
+              existingTodoKey,
+              JSON.stringify({
+                noteId: savedNote.noteId,
+                projectId: effectiveSavedProjectId,
+                title: cleanTitle,
+                details: cleanDetails,
+                dueOn: cleanDueOn,
+                timeZone: vars.timeZone,
+              }),
+            );
+            todoItemKeysRef.current.set(item.localId, todoKeyState);
             await api.notes.todos.create({
-              title: clipText(item.title, TODO_TITLE_MAX),
-              details: item.speaker.trim(),
-              dueOn: item.dueOn.trim() || null,
+              title: cleanTitle,
+              details: cleanDetails,
+              dueOn: cleanDueOn,
               timeZone: vars.timeZone,
               sourceNoteId: savedNote.noteId,
+              idempotencyKey: todoKeyState.key,
               ...(effectiveSavedProjectId
                 ? { link: { targetType: 'projects.project', targetId: effectiveSavedProjectId } }
                 : {}),
@@ -635,8 +686,11 @@ export function NoteTranscriptDialog({
       submittingRef.current = false;
       createdNoteRef.current = null;
       completedActionIdsRef.current = new Set();
+      noteCreateKeyRef.current = null;
       projectConfirmKeyRef.current = null;
       itemTaskKeysRef.current = new Map();
+      todoItemKeysRef.current = new Map();
+      todoAcceptChunkKeysRef.current = new Map();
       setPartialSavedNote(null);
 
       setRawTranscript('');
