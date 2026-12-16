@@ -901,12 +901,17 @@
   }
 }
 
-/* Below-the-fold layout/paint deferral utility (#9202) with containment fallback where content-visibility is absent. */
+/* Below-the-fold layout/paint deferral utility (#9202) with containment fallback and print expansion. */
 @utility ludy-cv-auto {
   content-visibility: auto;
   contain-intrinsic-size: auto 320px;
 
   @supports not (content-visibility: auto) {
     contain: layout style paint;
+  }
+
+  @media print {
+    content-visibility: visible;
+    contain: none;
   }
 }

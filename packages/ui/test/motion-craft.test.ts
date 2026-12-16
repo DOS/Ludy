@@ -22,6 +22,7 @@ describe('globals.css shimmer and content-visibility utilities (#9202)', () => {
     expect(globalsCss).toContain('content-visibility: auto;');
     expect(globalsCss).toContain('contain-intrinsic-size: auto 320px;');
     expect(globalsCss).toContain('contain: layout style paint;');
+    expect(globalsCss).toContain('content-visibility: visible;');
     expect(globalsCss).toContain('@utility ludy-skeleton-shimmer');
     expect(globalsCss).toContain('transform: translateX(-100%);');
     expect(globalsCss).toContain('transform: translateX(100%);');
@@ -62,7 +63,9 @@ describe('Skeleton & Table craft (#9202)', () => {
     );
     expect(basic).toContain('transition-colors duration-100');
     expect(basic).toContain('tabular-nums');
-    expect(basic).toContain('focus-visible:ring-2');
+    expect(basic).toContain('focus-visible:outline-ring');
+    expect(basic).toContain('focus-visible:ring-3');
+    expect(basic).not.toContain('focus-visible:outline-none');
     expect(basic).not.toContain('scroll-fade-x');
     expect(basic).not.toContain('table-scroll-frame');
 
@@ -74,8 +77,9 @@ describe('Skeleton & Table craft (#9202)', () => {
       ),
     );
     expect(faded).toContain('data-slot="table-scroll-frame"');
-    expect(faded).toContain('has-[[data-slot=table-container]:focus-visible]:ring-2');
+    expect(faded).toContain('has-[[data-slot=table-container]:focus-visible]:outline-ring');
+    expect(faded).toContain('has-[[data-slot=table-container]:focus-visible]:ring-3');
     expect(faded).toContain('scroll-fade-x');
-    expect(faded).not.toContain('data-slot="table-container" class="relative w-full overflow-x-auto focus-visible:outline-none focus-visible:ring-2');
+    expect(faded).not.toMatch(/<div[^>]*data-slot="table-container"[^>]*focus-visible:ring-/);
   });
 });

@@ -16,6 +16,7 @@ const STICKY_FIRST_COL =
   "print:[&_th:first-child:not([colspan])]:static! print:[&_td:first-child:not([colspan])]:static!"
 
 // `container` reaches the scrolling wrapper, e.g. to bound its height so a sticky header has something to stick in.
+// Notice `scrollFade` disables the start edge of a sticky first column if both are enabled on the same horizontally scrolled table.
 function Table({
   className,
   container,
@@ -28,8 +29,10 @@ function Table({
       data-slot="table-container"
       {...container}
       className={cn(
-        "relative w-full overflow-x-auto focus-visible:outline-none",
-        scrollFade ? "scroll-fade-x print:scroll-fade-none" : "focus-visible:ring-2 focus-visible:ring-ring/50",
+        "relative w-full overflow-x-auto",
+        scrollFade
+          ? "scroll-fade-x print:scroll-fade-none focus-visible:outline-none"
+          : "focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring focus-visible:ring-3 focus-visible:ring-inset focus-visible:ring-ring/50",
         container?.className
       )}
     >
@@ -44,11 +47,11 @@ function Table({
 
   if (!scrollFade) return scrollContainer
 
-  // Keep the focus ring on an unmasked ancestor so scroll-fade's mask-image never clips keyboard focus.
+  // Keep the focus indicator on an unmasked ancestor so scroll-fade's mask-image never clips keyboard focus.
   return (
     <div
       data-slot="table-scroll-frame"
-      className="relative w-full rounded-md has-[[data-slot=table-container]:focus-visible]:ring-2 has-[[data-slot=table-container]:focus-visible]:ring-ring/50"
+      className="relative w-full rounded-md has-[[data-slot=table-container]:focus-visible]:outline-2 has-[[data-slot=table-container]:focus-visible]:outline-offset-2 has-[[data-slot=table-container]:focus-visible]:outline-ring has-[[data-slot=table-container]:focus-visible]:ring-3 has-[[data-slot=table-container]:focus-visible]:ring-ring/50"
     >
       {scrollContainer}
     </div>
