@@ -18,6 +18,7 @@ import {
   type MeetingActionFailureReason,
 } from './actions.ts';
 import {
+  areMeetingTemplatesEqual,
   buildSaveSummaryPayload,
   buildSectionDraftValues,
   canEditMeetingDraft,
@@ -38,6 +39,7 @@ import {
   type MeetingSummaryTemplate,
   type MeetingVisibility,
   type MinutesTemplateCopy,
+  type PinnedMeetingTemplate,
 } from './model.ts';
 
 const SUMMARY_STATUS_POLL_MS = 5000;
@@ -124,6 +126,7 @@ export function DraftMinutesCard(props: DraftMinutesCardProps) {
   const [draftDecisionRows, setDraftDecisionRows] = useState<EditableDecisionRow[]>([]);
   const [draftReflowed, setDraftReflowed] = useState(false);
   const [editingBasedOn, setEditingBasedOn] = useState<string | null | undefined>(undefined);
+  const [editingTemplate, setEditingTemplate] = useState<PinnedMeetingTemplate | null>(null);
   const [draftConflictStale, setDraftConflictStale] = useState(false);
 
   const [savingDraft, setSavingDraft] = useState(false);
@@ -163,6 +166,7 @@ export function DraftMinutesCard(props: DraftMinutesCardProps) {
     setDraftDecisionRows([]);
     setDraftReflowed(false);
     setEditingBasedOn(undefined);
+    setEditingTemplate(null);
     setDraftConflictStale(false);
     setSavingDraft(false);
     setReloadingDraft(false);
@@ -277,6 +281,19 @@ export function DraftMinutesCard(props: DraftMinutesCardProps) {
   const anyBusy = savingDraft || reloadingDraft || isSummarizing || copyingVy || reviewing || publishing;
   const actionsDisabled = isReadOnly || isDetailPending || !hasLiveResults;
 
+  const activeEditorTemplate: PinnedMeetingTemplate =
+    isEditingDraft && editingTemplate
+      ? editingTemplate
+      : { summaryTemplate, minutesTemplate };
+  const editorTemplateDefs = resolveMeetingTemplateSections(
+    activeEditorTemplate.summaryTemplate,
+    activeEditorTemplate.minutesTemplate,
+  );
+  const hasLiveTemplateShift =
+    isEditingDraft &&
+    editingTemplate !== null &&
+    !areMeetingTemplatesEqual(editingTemplate, { summaryTemplate, minutesTemplate });
+
   // Keep all hooks unconditionally called above any early return (Rules of Hooks).
   const parsedPreviewSections = useMemo(
     () =>
@@ -285,6 +302,15 @@ export function DraftMinutesCard(props: DraftMinutesCardProps) {
         : null,
     [draftSummary, summaryTemplate, minutesTemplate, templateDefs],
   );
+
+  useEffect(() => {
+    if (!hasLiveTemplateShift) return;
+    setDraftConflictStale(true);
+    setDraftFeedback({
+      tone: 'danger',
+      text: t('meetings.detail.draft.error.templateMismatch'),
+    });
+  }, [hasLiveTemplateShift]);
 
   if (!isRecorder || role === 'viewer') {
     return null;
@@ -320,6 +346,7 @@ export function DraftMinutesCard(props: DraftMinutesCardProps) {
     }
     setDraftDecisionRows((sourceDraft?.decisions ?? []).map((text) => makeDecisionRow(text)));
     setEditingBasedOn(sourceDraft === null ? null : sourceDraft.updatedAt);
+    setEditingTemplate({ summaryTemplate: activeTemplate, minutesTemplate: activeCopy });
   }
 
   function handleStartEdit() {
@@ -334,6 +361,7 @@ export function DraftMinutesCard(props: DraftMinutesCardProps) {
   function handleCancelEdit() {
     if (savingDraft || reloadingDraft) return;
     setIsEditingDraft(false);
+    setEditingTemplate(null);
     setDraftConflictStale(false);
     setDraftFeedback(null);
   }
@@ -358,11 +386,19 @@ export function DraftMinutesCard(props: DraftMinutesCardProps) {
     if (!mountedRef.current || actingRef.current || !canEdit || actionsDisabled || draftConflictStale) {
       return;
     }
+    if (hasLiveTemplateShift) {
+      setDraftConflictStale(true);
+      setDraftFeedback({
+        tone: 'danger',
+        text: t('meetings.detail.draft.error.templateMismatch'),
+      });
+      return;
+    }
     const decisionTexts = draftDecisionRows.map((row) => row.text);
     const built = buildSaveSummaryPayload({
       meetingId,
-      template: summaryTemplate,
-      copy: minutesTemplate,
+      template: activeEditorTemplate.summaryTemplate,
+      copy: activeEditorTemplate.minutesTemplate,
       summaryText: draftSummaryText,
       sectionValues: draftSectionValues,
       decisions: decisionTexts,
@@ -391,8 +427,8 @@ export function DraftMinutesCard(props: DraftMinutesCardProps) {
           meetingId,
           isRecorder,
           role,
-          template: summaryTemplate,
-          copy: minutesTemplate,
+          template: activeEditorTemplate.summaryTemplate,
+          copy: activeEditorTemplate.minutesTemplate,
           summaryText: draftSummaryText,
           sectionValues: draftSectionValues,
           decisions: decisionTexts,
@@ -432,6 +468,7 @@ export function DraftMinutesCard(props: DraftMinutesCardProps) {
 
       setDraftConflictStale(false);
       setIsEditingDraft(false);
+      setEditingTemplate(null);
       setDraftFeedback({ tone: 'info', text: t('meetings.detail.draft.savedSuccess') });
       await onRefreshMeeting();
     } finally {
@@ -523,6 +560,7 @@ export function DraftMinutesCard(props: DraftMinutesCardProps) {
 
       setPendingVyRunId(null);
       setIsEditingDraft(false);
+      setEditingTemplate(null);
       setDraftConflictStale(false);
       setDraftFeedback(null);
       setVyFeedback({ tone: 'info', text: t('meetings.detail.vy.copiedSuccess') });
@@ -728,6 +766,7 @@ export function DraftMinutesCard(props: DraftMinutesCardProps) {
       }
 
       setIsEditingDraft(false);
+      setEditingTemplate(null);
       setDraftConflictStale(false);
       setDraftFeedback(null);
       setPublishFeedback({ tone: 'info', text: t('meetings.detail.publish.success') });
@@ -809,7 +848,7 @@ export function DraftMinutesCard(props: DraftMinutesCardProps) {
 
       {isEditingDraft ? (
         <View style={{ gap: 10 }}>
-          {templateDefs.length === 0 ? (
+          {editorTemplateDefs.length === 0 ? (
             <View style={{ gap: 6 }}>
               <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
                 {t('meetings.detail.draft.summaryLabel')}
@@ -845,7 +884,7 @@ export function DraftMinutesCard(props: DraftMinutesCardProps) {
                   </Body>
                 </Banner>
               ) : null}
-              {templateDefs.map((def) => (
+              {editorTemplateDefs.map((def) => (
                 <View key={def.key} style={{ gap: 6 }}>
                   <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
                     {def.title}
@@ -858,7 +897,7 @@ export function DraftMinutesCard(props: DraftMinutesCardProps) {
                     }
                     multiline
                     numberOfLines={3}
-                    maxLength={draftReflowed ? RESULT_SUMMARY_MAX : SECTION_TEXT_MAX}
+                    maxLength={SECTION_TEXT_MAX}
                     placeholder={t('meetings.detail.draft.sectionPlaceholder', { title: def.title })}
                     placeholderTextColor={palette.muted}
                     textAlignVertical="top"

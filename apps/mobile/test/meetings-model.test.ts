@@ -6,6 +6,7 @@ import { CLOUD_API_ORIGIN, CLOUD_APP_ORIGIN, serverPolicy } from '../src/config.
 import { createSharePort } from '../src/platform/share.ts';
 import {
   agendaJoinHostLabel,
+  areMeetingTemplatesEqual,
   buildMeetingListInput,
   buildMeetingsListWebPath,
   buildMeetingWebPath,
@@ -1194,6 +1195,10 @@ describe('Slice 3e transcript search, segment jump, and shareable minutes link h
     expect(detailSource).toContain('refreshed.isError || !refreshed.data?.results');
     expect(draftCardSource).toContain('saveMeetingDraftSummary');
     expect(draftCardSource).toContain('meetings.detail.draft.reloadError');
+    expect(draftCardSource).toContain('maxLength={SECTION_TEXT_MAX}');
+    expect(draftCardSource).not.toContain('maxLength={draftReflowed');
+    expect(draftCardSource).toContain('areMeetingTemplatesEqual');
+    expect(draftCardSource).toContain('setEditingTemplate');
     expect(draftCardSource).toContain('loadMeetingSummaryStatus');
     expect(draftCardSource).toContain('summarizeMeetingWithVy');
     expect(draftCardSource).toContain('copyMeetingVySummaryToDraft');
@@ -1202,5 +1207,61 @@ describe('Slice 3e transcript search, segment jump, and shareable minutes link h
     expect(draftCardSource).toContain('Alert.alert(');
     expect(draftCardSource).toContain('isSameTenantEpoch');
     expect(draftCardSource).toContain('SUMMARY_STATUS_POLL_MS');
+  });
+
+  it('detects built-in and custom template shifts during an edit session via areMeetingTemplatesEqual', () => {
+    const customCopyA = {
+      name: 'Hop tuan',
+      hash: 'a'.repeat(32),
+      sections: [
+        { key: 's1', title: 'Tien do', hint: '' },
+        { key: 's2', title: 'De xuat', hint: '' },
+      ],
+    };
+    const customCopyB = {
+      name: 'Hop tuan',
+      hash: 'b'.repeat(32),
+      sections: [
+        { key: 's1', title: 'Tien do', hint: '' },
+        { key: 's3', title: 'Rui ro', hint: '' },
+      ],
+    };
+
+    expect(
+      areMeetingTemplatesEqual(
+        { summaryTemplate: 'supplier', minutesTemplate: null },
+        { summaryTemplate: 'supplier', minutesTemplate: null },
+      ),
+    ).toBe(true);
+    expect(
+      areMeetingTemplatesEqual(
+        { summaryTemplate: 'supplier', minutesTemplate: null },
+        { summaryTemplate: 'briefing', minutesTemplate: null },
+      ),
+    ).toBe(false);
+    expect(
+      areMeetingTemplatesEqual(
+        { summaryTemplate: 'general', minutesTemplate: null },
+        { summaryTemplate: 'briefing', minutesTemplate: null },
+      ),
+    ).toBe(false);
+    expect(
+      areMeetingTemplatesEqual(
+        { summaryTemplate: 'custom', minutesTemplate: customCopyA },
+        { summaryTemplate: 'custom', minutesTemplate: { ...customCopyA, sections: [...customCopyA.sections] } },
+      ),
+    ).toBe(true);
+    expect(
+      areMeetingTemplatesEqual(
+        { summaryTemplate: 'custom', minutesTemplate: customCopyA },
+        { summaryTemplate: 'custom', minutesTemplate: customCopyB },
+      ),
+    ).toBe(false);
+    expect(
+      areMeetingTemplatesEqual(
+        { summaryTemplate: 'custom', minutesTemplate: customCopyA },
+        { summaryTemplate: 'custom', minutesTemplate: null },
+      ),
+    ).toBe(false);
   });
 });

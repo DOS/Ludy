@@ -1627,4 +1627,42 @@ export function mapVySummaryStatusReasonKey(
   }
 }
 
+export interface PinnedMeetingTemplate {
+  summaryTemplate: MeetingSummaryTemplate;
+  minutesTemplate: MinutesTemplateCopy | null;
+}
+
+/**
+ * Compares two meeting template snapshots so an active mobile edit session detects any template swap
+ * (built-in code change or custom copy change) even when `draft.updatedAt` stays unchanged on the server.
+ */
+export function areMeetingTemplatesEqual(
+  left: PinnedMeetingTemplate,
+  right: PinnedMeetingTemplate,
+): boolean {
+  if (left.summaryTemplate !== right.summaryTemplate) {
+    return false;
+  }
+  if (left.summaryTemplate !== 'custom') {
+    return true;
+  }
+  const leftCopy = left.minutesTemplate;
+  const rightCopy = right.minutesTemplate;
+  if (!leftCopy || !rightCopy) {
+    return !leftCopy && !rightCopy;
+  }
+  return (
+    leftCopy.hash === rightCopy.hash &&
+    leftCopy.sections.length === rightCopy.sections.length &&
+    leftCopy.sections.every((section, index) => {
+      const other = rightCopy.sections[index];
+      return (
+        other !== undefined &&
+        section.key === other.key &&
+        section.title === other.title
+      );
+    })
+  );
+}
+
 export { isLikelyNetworkError };
