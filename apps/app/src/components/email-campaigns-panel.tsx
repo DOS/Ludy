@@ -27,6 +27,7 @@ import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
+import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
 import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -46,6 +47,7 @@ import { useFormat } from '../i18n/provider.tsx';
 import { useAiAvailability } from '../lib/ai-availability.ts';
 import { errorMessage, fetchEmailPreviewTicket, isTrustedEmailPreviewUrl, orpc, queryClient } from '../lib/api.ts';
 import { useCoworkerNames } from '../lib/coworker-names.ts';
+import { isSameOrgForCache } from '../lib/optimistic-session.ts';
 import { toast } from '../lib/toast.ts';
 import { TOUCH_BUTTON } from '../lib/touch.ts';
 import { cn } from '@ludy/ui/lib/utils';
@@ -186,9 +188,13 @@ export function CampaignSenderSummary({
 export function EmailCampaignsPanel({
   topics,
   role,
+  active = true,
+  orgSlug,
 }: {
   topics: readonly EmailTopic[];
   role: 'owner' | 'admin' | 'member';
+  active?: boolean;
+  orgSlug?: string | undefined;
 }) {
   const t = useTranslations('email.campaigns');
   const tUtm = useTranslations('email.utm');
@@ -205,9 +211,26 @@ export function EmailCampaignsPanel({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingRevision, setEditingRevision] = useState<number | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const activeRef = useRef(active);
+  activeRef.current = active;
   const editingIdRef = useRef<string | null>(null);
   editingIdRef.current = editingId;
   const composerEpochRef = useRef(0);
+  const activeSessionRef = useRef({ slug: orgSlug, mounted: true });
+  activeSessionRef.current.slug = orgSlug;
+  const settingPendingRef = useRef(0);
+  useEffect(() => {
+    activeSessionRef.current.mounted = true;
+    return () => {
+      activeSessionRef.current.mounted = false;
+    };
+  }, []);
+  useEffect(() => {
+    if (!active) {
+      setComposerOpen(false);
+      setSelectedId(null);
+    }
+  }, [active]);
 
   const [name, setName] = useState('');
   const [topicId, setTopicId] = useState('');
@@ -296,9 +319,9 @@ export function EmailCampaignsPanel({
     orpc.email.createCampaign.mutationOptions({
       onSuccess: (created) => {
         setComposerOpen(false);
-        setSelectedId(created.id);
         setEditingId(created.id);
         setEditingRevision(created.revision);
+        if (activeRef.current) setSelectedId(created.id);
         refreshCampaigns();
         toast(t('savedToast'));
       },
@@ -309,8 +332,8 @@ export function EmailCampaignsPanel({
     orpc.email.updateCampaign.mutationOptions({
       onSuccess: (updated) => {
         setComposerOpen(false);
-        setSelectedId(updated.id);
         setEditingRevision(updated.revision);
+        if (activeRef.current) setSelectedId(updated.id);
         refreshCampaigns();
         toast(t('savedToast'));
       },
@@ -393,9 +416,92 @@ export function EmailCampaignsPanel({
 
   const updateSettingMutation = useMutation(
     orpc.email.updateMarketingSetting.mutationOptions({
+      onMutate: async (vars) => {
+        const sessionSlug = activeSessionRef.current.slug;
+        settingPendingRef.current += 1;
+        await queryClient.cancelQueries({ queryKey: orpc.email.marketingStatus.key() });
+        type MarketingStatus = NonNullable<typeof statusQuery.data>;
+        type Setting = MarketingStatus['setting'];
+        const prevByKey = new Map<
+          readonly unknown[],
+          {
+            fields: Partial<Setting>;
+            effectiveMonthlyCap?: number;
+          }
+        >();
+        for (const [key, old] of queryClient.getQueriesData({ queryKey: orpc.email.marketingStatus.key() })) {
+          if (!old || typeof old !== 'object' || !('setting' in old) || !('metrics' in old)) continue;
+          const prev = old as MarketingStatus;
+          prevByKey.set(key, {
+            fields: {
+              ...(vars.qcLabelEnabled !== undefined ? { qcLabelEnabled: prev.setting.qcLabelEnabled } : {}),
+              ...(vars.fourEyesEnabled !== undefined ? { fourEyesEnabled: prev.setting.fourEyesEnabled } : {}),
+              ...(vars.fourEyesAbove !== undefined ? { fourEyesAbove: prev.setting.fourEyesAbove } : {}),
+              ...(vars.clickTrackingEnabled !== undefined
+                ? { clickTrackingEnabled: prev.setting.clickTrackingEnabled }
+                : {}),
+              ...(vars.openTrackingEnabled !== undefined ? { openTrackingEnabled: prev.setting.openTrackingEnabled } : {}),
+              ...(vars.monthlySendCap !== undefined ? { monthlySendCap: prev.setting.monthlySendCap } : {}),
+            },
+            ...(vars.monthlySendCap !== undefined && vars.monthlySendCap !== null
+              ? { effectiveMonthlyCap: prev.metrics.effectiveMonthlyCap }
+              : {}),
+          });
+        }
+        queryClient.setQueriesData({ queryKey: orpc.email.marketingStatus.key() }, (old: unknown) => {
+          if (!old || typeof old !== 'object' || !('setting' in old) || !('metrics' in old)) return old;
+          const prev = old as MarketingStatus;
+          return {
+            ...prev,
+            setting: {
+              ...prev.setting,
+              ...(vars.qcLabelEnabled !== undefined ? { qcLabelEnabled: vars.qcLabelEnabled } : {}),
+              ...(vars.fourEyesEnabled !== undefined ? { fourEyesEnabled: vars.fourEyesEnabled } : {}),
+              ...(vars.fourEyesAbove !== undefined ? { fourEyesAbove: vars.fourEyesAbove } : {}),
+              ...(vars.clickTrackingEnabled !== undefined
+                ? { clickTrackingEnabled: vars.clickTrackingEnabled }
+                : {}),
+              ...(vars.openTrackingEnabled !== undefined ? { openTrackingEnabled: vars.openTrackingEnabled } : {}),
+              ...(vars.monthlySendCap !== undefined ? { monthlySendCap: vars.monthlySendCap } : {}),
+            },
+            metrics:
+              vars.monthlySendCap !== undefined && vars.monthlySendCap !== null
+                ? { ...prev.metrics, effectiveMonthlyCap: vars.monthlySendCap }
+                : prev.metrics,
+          };
+        });
+        return { sessionSlug, prevByKey };
+      },
+      onError: (_err, _vars, ctx) => {
+        if (!isSameOrgForCache(activeSessionRef.current, ctx?.sessionSlug)) return;
+        if (!ctx?.prevByKey) return;
+        for (const [key, revert] of ctx.prevByKey) {
+          queryClient.setQueryData(key, (current: unknown) => {
+            if (!current || typeof current !== 'object' || !('setting' in current) || !('metrics' in current)) {
+              return current;
+            }
+            const cur = current as NonNullable<typeof statusQuery.data>;
+            return {
+              ...cur,
+              setting: { ...cur.setting, ...revert.fields },
+              ...(revert.effectiveMonthlyCap !== undefined
+                ? { metrics: { ...cur.metrics, effectiveMonthlyCap: revert.effectiveMonthlyCap } }
+                : {}),
+            };
+          });
+        }
+      },
       onSuccess: () => {
-        refreshCampaigns();
         toast(t('settingsSavedToast'));
+      },
+      onSettled: (_data, _err, _vars, ctx) => {
+        settingPendingRef.current = Math.max(0, settingPendingRef.current - 1);
+        if (
+          isSameOrgForCache(activeSessionRef.current, ctx?.sessionSlug) &&
+          settingPendingRef.current === 0
+        ) {
+          refreshCampaigns();
+        }
       },
     }),
   );
@@ -641,35 +747,53 @@ export function EmailCampaignsPanel({
       {status && (
         <Card className="space-y-3 p-4" data-testid="email-marketing-guard-card">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
+            <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-base font-medium text-foreground">{t('guardTitle')}</h2>
-              <p className="text-sm text-muted-foreground">
-                {t('guardMetricsSummary', {
-                  sent: String(metrics?.sentCount ?? 0),
-                  complaints: String(metrics?.complaintCount ?? 0),
-                  complaintRate: ((metrics?.complaintRate ?? 0) * 100).toFixed(2),
-                  bounces: String(metrics?.hardBounceCount ?? 0),
-                  bounceRate: ((metrics?.hardBounceRate ?? 0) * 100).toFixed(2),
-                  sentToday: String(metrics?.sentToday ?? 0),
-                  dailyCap: String(metrics?.effectiveDailyCap ?? 50),
-                })}
-              </p>
+              <Badge variant={setting?.guardPausedAt ? 'destructive' : 'secondary'}>
+                {setting?.guardPausedAt ? t('guardStatusPaused') : t('guardStatusHealthy')}
+              </Badge>
+              <InfoPopover label={t('guardTitle')} title={t('guardTitle')}>
+                <div className="space-y-2 text-xs leading-relaxed">
+                  <p className="tabular-nums">
+                    {t('guardMetricsSummary', {
+                      sent: String(metrics?.sentCount ?? 0),
+                      complaints: String(metrics?.complaintCount ?? 0),
+                      complaintRate: ((metrics?.complaintRate ?? 0) * 100).toFixed(2),
+                      bounces: String(metrics?.hardBounceCount ?? 0),
+                      bounceRate: ((metrics?.hardBounceRate ?? 0) * 100).toFixed(2),
+                      sentToday: String(metrics?.sentToday ?? 0),
+                      dailyCap: String(metrics?.effectiveDailyCap ?? 50),
+                    })}
+                  </p>
+                  {metrics && !metrics.complaintsSupported && <p>{t('plainSmtpNotice')}</p>}
+                </div>
+              </InfoPopover>
             </div>
-            <Badge variant={setting?.guardPausedAt ? 'destructive' : 'secondary'}>
-              {setting?.guardPausedAt ? t('guardStatusPaused') : t('guardStatusHealthy')}
+            <Badge variant="outline" className="tabular-nums">
+              {metrics?.sentToday ?? 0} / {metrics?.effectiveDailyCap ?? 50}
             </Badge>
           </div>
 
           {metrics && (
             <div className="space-y-1.5 rounded-md border border-border bg-muted/30 p-3" data-testid="email-monthly-quota-meter">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <span className="font-medium text-foreground">
-                  {t('monthlyQuotaMeterLabel', {
-                    sent: String(metrics.sentThisMonth),
-                    cap: String(metrics.effectiveMonthlyCap),
-                  })}
-                </span>
+                <div className="flex items-center gap-1">
+                  <span className="font-medium text-foreground tabular-nums">
+                    {t('monthlyQuotaMeterLabel', {
+                      sent: String(metrics.sentThisMonth),
+                      cap: String(metrics.effectiveMonthlyCap),
+                    })}
+                  </span>
+                  <InfoPopover label={t('monthlyQuotaAriaLabel')} title={t('monthlyQuotaAriaLabel')}>
+                    <p>
+                      {t(setting?.monthlySendCap === null ? 'monthlyCapDefaultHint' : 'monthlyCapCustomHint', {
+                        cap: String(metrics.effectiveMonthlyCap),
+                      })}
+                    </p>
+                  </InfoPopover>
+                </div>
                 <Badge
+                  className="tabular-nums"
                   variant={
                     metrics.sentThisMonth >= metrics.effectiveMonthlyCap
                       ? 'destructive'
@@ -699,18 +823,7 @@ export function EmailCampaignsPanel({
                   }}
                 />
               </div>
-              <p className="text-xs text-muted-foreground">
-                {t(setting?.monthlySendCap === null ? 'monthlyCapDefaultHint' : 'monthlyCapCustomHint', {
-                  cap: String(metrics.effectiveMonthlyCap),
-                })}
-              </p>
             </div>
-          )}
-
-          {metrics && !metrics.complaintsSupported && (
-            <p className="rounded-md border border-border bg-muted px-3 py-2 text-xs text-muted-foreground" role="note">
-              {t('plainSmtpNotice')}
-            </p>
           )}
 
           {setting?.guardPausedAt && (
@@ -732,11 +845,11 @@ export function EmailCampaignsPanel({
                     )}
                   </Field>
                   <ConfirmDialog
-                    render={<Button type="button" variant="outline" className={TOUCH_BUTTON} disabled={guardResumeReason.trim().length < 3 || resumeGuardMutation.isPending} />}
                     title={t('guardResumeConfirmTitle')}
                     description={t('guardResumeConfirmBody')}
                     confirm={t('guardResumeButton')}
                     cancel={t('cancelAction')}
+                    render={<Button type="button" variant="outline" className={TOUCH_BUTTON} disabled={guardResumeReason.trim().length < 3 || resumeGuardMutation.isPending} />}
                     onConfirm={() =>
                       resumeGuardMutation.mutate({
                         reason: guardResumeReason.trim(),
@@ -780,19 +893,25 @@ export function EmailCampaignsPanel({
                   />
                   <span>{t('fourEyesToggleLabel')}</span>
                 </label>
-                <label className="flex min-h-[44px] items-center gap-2 text-foreground cursor-pointer">
-                  <Checkbox
-                    checked={setting.clickTrackingEnabled}
-                    onCheckedChange={(checked) =>
-                      updateSettingMutation.mutate({
-                        clickTrackingEnabled: checked === true,
-                        idempotencyKey: crypto.randomUUID(),
-                      })
-                    }
-                  />
-                  <span>{t('clickTrackingToggleLabel')}</span>
-                </label>
-                <div className="flex items-center gap-1">
+                <div className="flex items-center gap-1.5">
+                  <label className="flex min-h-[44px] items-center gap-2 text-foreground cursor-pointer">
+                    <Checkbox
+                      checked={setting.clickTrackingEnabled}
+                      onCheckedChange={(checked) =>
+                        updateSettingMutation.mutate({
+                          clickTrackingEnabled: checked === true,
+                          idempotencyKey: crypto.randomUUID(),
+                        })
+                      }
+                    />
+                    <span>{t('clickTrackingToggleLabel')}</span>
+                  </label>
+                  <Badge variant="outline">PDPL</Badge>
+                  <InfoPopover label="PDPL" title={t('clickTrackingToggleLabel')}>
+                    {t('clickTrackingPdplNotice')}
+                  </InfoPopover>
+                </div>
+                <div className="flex items-center gap-1.5">
                   <label className="flex min-h-[44px] items-center gap-2 text-foreground cursor-pointer">
                     <Checkbox
                       checked={setting.openTrackingEnabled}
@@ -806,8 +925,13 @@ export function EmailCampaignsPanel({
                     />
                     <span>{t('openTrackingToggleLabel')}</span>
                   </label>
+                  {setting.openTrackingEnabled && (
+                    <Badge variant="outline" data-testid="email-open-tracking-mpp-notice">
+                      Apple MPP
+                    </Badge>
+                  )}
                   <InfoPopover label={t('openTrackingInfoLabel')} title={t('openTrackingToggleLabel')}>
-                    {t('openTrackingInfoBody')}
+                    {setting.openTrackingEnabled ? t('openTrackingMppNotice') : t('openTrackingInfoBody')}
                   </InfoPopover>
                 </div>
               </div>
@@ -818,7 +942,7 @@ export function EmailCampaignsPanel({
                     min={0}
                     max={1000000}
                     aria-label={t('fourEyesAboveLabel')}
-                    className="min-h-11 w-28"
+                    className="min-h-11 w-28 tabular-nums"
                     value={fourEyesThresholdInput}
                     onChange={(e) => setFourEyesThresholdInput(e.target.value)}
                   />
@@ -895,18 +1019,6 @@ export function EmailCampaignsPanel({
                   )}
                 </div>
               </div>
-              <p className="w-full rounded-md border border-border bg-muted px-3 py-2 text-xs text-muted-foreground" role="note">
-                {t('clickTrackingPdplNotice')}
-              </p>
-              {setting.openTrackingEnabled && (
-                <p
-                  className="w-full rounded-md border border-border bg-muted px-3 py-2 text-xs text-muted-foreground"
-                  role="note"
-                  data-testid="email-open-tracking-mpp-notice"
-                >
-                  {t('openTrackingMppNotice')}
-                </p>
-              )}
               {updateSettingMutation.error && (
                 <div className="w-full">
                   <ErrorText>{errorMessage(updateSettingMutation.error)}</ErrorText>
@@ -970,7 +1082,7 @@ export function EmailCampaignsPanel({
                           {t(`pauseReasons.${camp.pauseReason}`)}
                         </Badge>
                       )}
-                      <Badge variant="outline">v{camp.revision}</Badge>
+                      <Badge variant="outline" className="tabular-nums">v{camp.revision}</Badge>
                       {camp.abEnabled && (
                         <Badge variant="outline" data-testid="email-campaign-card-ab-badge">
                           {t('abBadge')}
@@ -983,7 +1095,7 @@ export function EmailCampaignsPanel({
                       )}
                     </div>
                     <p className="text-sm text-foreground">{camp.subject}</p>
-                    <p className="text-xs text-muted-foreground">
+                    <p className="text-xs text-muted-foreground tabular-nums">
                       {camp.topicName} / {camp.audienceName} ({camp.queuedCount}/{camp.totalRecipients})
                     </p>
                   </div>
@@ -1030,7 +1142,7 @@ export function EmailCampaignsPanel({
         )}
       </div>
 
-      <Sheet open={composerOpen} onOpenChange={setComposerOpen}>
+      <Sheet open={active && composerOpen} onOpenChange={setComposerOpen}>
         <SheetContent closeLabel={tCommon('close')} className="sm:max-w-2xl" data-testid="email-campaign-composer-sheet">
           <SheetHeader>
             <div className="flex flex-wrap items-center gap-2">
@@ -1069,28 +1181,24 @@ export function EmailCampaignsPanel({
                 </ProposalSurface>
               )}
 
-              <div className="rounded-md border border-border bg-muted/40 p-3" data-testid="email-campaign-ai-coworker">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <CoworkerAttribution
-                    coworker="marketing"
-                    title={t('aiSectionTitle', { name: marketingName })}
-                    titleAs="h3"
-                    source={t('aiSectionHint', { name: marketingName })}
-                  />
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    aria-expanded={aiOpen}
-                    className={TOUCH_BUTTON}
-                    onClick={() => setAiOpen((prev) => !prev)}
-                  >
+              <DisclosureCard
+                data-testid="email-campaign-ai-coworker"
+                open={aiOpen}
+                onOpenChange={setAiOpen}
+                keepMounted
+                title={t('aiSectionTitle', { name: marketingName })}
+                summary={t('aiSectionHint', { name: marketingName })}
+                badge={
+                  <Badge variant="outline">
                     {aiOpen ? t('aiToggleClose') : t('aiToggleButton', { name: marketingName })}
-                  </Button>
-                </div>
-
-                {aiOpen && (
-                  <div className="mt-3 space-y-3 border-t border-border pt-3">
+                  </Badge>
+                }
+              >
+                  <div className="space-y-3">
+                    <CoworkerAttribution
+                      coworker="marketing"
+                      source={t('aiSectionHint', { name: marketingName })}
+                    />
                     {aiAvailability.status === 'off' && (
                       <p className="text-xs text-muted-foreground" data-testid="email-campaign-ai-off-notice">
                         {t('aiOffNotice')}
@@ -1275,8 +1383,8 @@ export function EmailCampaignsPanel({
                           />
                           <p className="text-xs font-medium text-foreground">{t('aiSubjectVariantsTitle')}</p>
                           <div className="flex flex-wrap gap-2">
-                            {subjectVariants.map((variant, idx) => (
-                              <div key={`${idx}-${variant}`} className="flex flex-wrap items-center gap-1">
+                            {[...new Set(subjectVariants)].map((variant) => (
+                              <div key={variant} className="flex flex-wrap items-center gap-1">
                                 <Button
                                   type="button"
                                   variant="outline"
@@ -1315,8 +1423,7 @@ export function EmailCampaignsPanel({
                     {aiDraftMutation.error && <ErrorText>{errorMessage(aiDraftMutation.error)}</ErrorText>}
                     {aiRewriteMutation.error && <ErrorText>{errorMessage(aiRewriteMutation.error)}</ErrorText>}
                   </div>
-                )}
-              </div>
+              </DisclosureCard>
 
               <div className="grid gap-4 sm:grid-cols-2">
                 <Field label={t('nameLabel')} id="email-campaign-name">
@@ -1568,9 +1675,9 @@ export function EmailCampaignsPanel({
                           tag="ai"
                         />
                         <div className="flex flex-wrap gap-2">
-                          {abSubjectBSuggestions.map((variant, idx) => (
+                          {[...new Set(abSubjectBSuggestions)].map((variant) => (
                             <Button
-                              key={`${idx}-${variant}`}
+                              key={variant}
                               type="button"
                               variant="outline"
                               size="sm"
@@ -1807,7 +1914,7 @@ export function EmailCampaignsPanel({
         </SheetContent>
       </Sheet>
 
-      <Sheet open={selectedId !== null} onOpenChange={(nextOpen) => { if (!nextOpen) closeDetailSheet(); }}>
+      <Sheet open={active && selectedId !== null} onOpenChange={(nextOpen) => { if (!nextOpen) closeDetailSheet(); }}>
         <SheetContent closeLabel={tCommon('close')} className="sm:max-w-2xl" data-testid="email-campaign-detail">
           {detailQuery.isLoading ? (
             <>
@@ -1913,7 +2020,7 @@ export function EmailCampaignsPanel({
                     {previewError && <ErrorText>{previewError}</ErrorText>}
                     {trustedPreviewUrl && (
                       <iframe
-                        title={t('previewTitle')}
+                        aria-label={t('previewTitle')}
                         sandbox=""
                         src={trustedPreviewUrl}
                         referrerPolicy="no-referrer"
@@ -2099,6 +2206,10 @@ export function EmailCampaignsPanel({
                             {(['A', 'B'] as const).map((choice) => (
                               <ConfirmDialog
                                 key={choice}
+                                title={t('abPickConfirmTitle', { winner: choice })}
+                                description={t('abPickConfirmBody', { winner: choice })}
+                                confirm={choice === 'A' ? t('abPickAButton') : t('abPickBButton')}
+                                cancel={t('cancelAction')}
                                 render={
                                   <Button
                                     type="button"
@@ -2108,10 +2219,6 @@ export function EmailCampaignsPanel({
                                     data-testid={`email-campaign-ab-pick-${choice.toLowerCase()}`}
                                   />
                                 }
-                                title={t('abPickConfirmTitle', { winner: choice })}
-                                description={t('abPickConfirmBody', { winner: choice })}
-                                confirm={choice === 'A' ? t('abPickAButton') : t('abPickBButton')}
-                                cancel={t('cancelAction')}
                                 onConfirm={() =>
                                   pickWinnerMutation.mutate({
                                     id: detail.campaign.id,
@@ -2154,12 +2261,12 @@ export function EmailCampaignsPanel({
                     </Button>
                     {canManage && (
                       <ConfirmDialog
-                        render={<Button type="button" variant="outline" className={TOUCH_BUTTON} />}
                         title={t('cancelConfirmTitle')}
                         description={detail.campaign.name}
                         confirm={t('cancelCampaignButton')}
                         cancel={t('cancelAction')}
                         destructive
+                        render={<Button type="button" variant="outline" className={TOUCH_BUTTON} />}
                         onConfirm={() => cancelMutation.mutate({ id: detail.campaign.id, idempotencyKey: crypto.randomUUID() })}
                       >
                         {t('cancelCampaignButton')}
@@ -2183,11 +2290,11 @@ export function EmailCampaignsPanel({
                     </Field>
                     <div className="flex flex-wrap gap-2">
                       <ConfirmDialog
-                        render={<Button type="button" className={TOUCH_BUTTON} disabled={decideMutation.isPending} />}
                         title={t('approveConfirmTitle')}
                         description={t('approveConfirmBody', { count: String(detail.estimatedEligibleCount) })}
                         confirm={t('approveButton')}
                         cancel={t('cancelAction')}
+                        render={<Button type="button" className={TOUCH_BUTTON} disabled={decideMutation.isPending} />}
                         onConfirm={() =>
                           decideMutation.mutate({
                             id: detail.campaign.id,
@@ -2245,6 +2352,10 @@ export function EmailCampaignsPanel({
                       </Field>
                       {scheduleAtInvalid && <ErrorText>{t('invalidScheduleAt')}</ErrorText>}
                       <ConfirmDialog
+                        title={t('scheduleConfirmTitle')}
+                        description={t('scheduleConfirmBody', { count: String(detail.estimatedEligibleCount) })}
+                        confirm={trimmedScheduleAt ? t('scheduleButton') : t('sendNowButton')}
+                        cancel={t('cancelAction')}
                         render={
                           <Button
                             type="button"
@@ -2252,10 +2363,6 @@ export function EmailCampaignsPanel({
                             disabled={scheduleMutation.isPending || scheduleAtInvalid}
                           />
                         }
-                        title={t('scheduleConfirmTitle')}
-                        description={t('scheduleConfirmBody', { count: String(detail.estimatedEligibleCount) })}
-                        confirm={trimmedScheduleAt ? t('scheduleButton') : t('sendNowButton')}
-                        cancel={t('cancelAction')}
                         onConfirm={() => {
                           if (scheduleAtInvalid) return;
                           scheduleMutation.mutate({
@@ -2284,12 +2391,12 @@ export function EmailCampaignsPanel({
                       {t('pauseButton')}
                     </Button>
                     <ConfirmDialog
-                      render={<Button type="button" variant="outline" className={TOUCH_BUTTON} />}
                       title={t('cancelConfirmTitle')}
                       description={detail.campaign.name}
                       confirm={t('cancelCampaignButton')}
                       cancel={t('cancelAction')}
                       destructive
+                      render={<Button type="button" variant="outline" className={TOUCH_BUTTON} />}
                       onConfirm={() => cancelMutation.mutate({ id: detail.campaign.id, idempotencyKey: crypto.randomUUID() })}
                     >
                       {t('cancelCampaignButton')}
@@ -2300,22 +2407,22 @@ export function EmailCampaignsPanel({
                 {canManage && detail.campaign.status === 'paused' && (
                   <div className="flex flex-wrap gap-2">
                     <ConfirmDialog
-                      render={<Button type="button" className={TOUCH_BUTTON} disabled={resumeMutation.isPending} />}
                       title={t('resumeConfirmTitle')}
                       description={detail.campaign.name}
                       confirm={t('resumeCampaignButton')}
                       cancel={t('cancelAction')}
+                      render={<Button type="button" className={TOUCH_BUTTON} disabled={resumeMutation.isPending} />}
                       onConfirm={() => resumeMutation.mutate({ id: detail.campaign.id, idempotencyKey: crypto.randomUUID() })}
                     >
                       {t('resumeCampaignButton')}
                     </ConfirmDialog>
                     <ConfirmDialog
-                      render={<Button type="button" variant="outline" className={TOUCH_BUTTON} />}
                       title={t('cancelConfirmTitle')}
                       description={detail.campaign.name}
                       confirm={t('cancelCampaignButton')}
                       cancel={t('cancelAction')}
                       destructive
+                      render={<Button type="button" variant="outline" className={TOUCH_BUTTON} />}
                       onConfirm={() => cancelMutation.mutate({ id: detail.campaign.id, idempotencyKey: crypto.randomUUID() })}
                     >
                       {t('cancelCampaignButton')}
@@ -2381,7 +2488,7 @@ export function EmailCampaignsPanel({
                 {detail.approvals.length > 0 && (
                   <div className="space-y-2 border-t border-border pt-3">
                     <h4 className="text-sm font-medium text-foreground">{t('approvalsTitle')}</h4>
-                    <ul className="space-y-1 text-xs text-muted-foreground">
+                    <ul className="space-y-1 text-xs text-muted-foreground tabular-nums">
                       {detail.approvals.map((ap) => (
                         <li key={ap.id}>
                           v{ap.revision} - {t(`approvalDecisions.${ap.decision}`)} - {ap.decidedByName ?? ap.decidedBy} - {dateTime(ap.createdAt)}
@@ -2404,53 +2511,59 @@ export function EmailCampaignsPanel({
                       )}
                   </div>
                   <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-                    <div className="rounded-md border border-border bg-muted/40 p-2.5">
-                      <p className="text-xs text-muted-foreground">{t('analyticsDelivered')}</p>
-                      <p className="text-lg font-semibold text-foreground">{detail.analytics.deliveredCount}</p>
-                    </div>
-                    <div className="rounded-md border border-border bg-muted/40 p-2.5">
-                      <p className="text-xs text-muted-foreground">{t('analyticsBounced')}</p>
-                      <p className="text-lg font-semibold text-foreground">{detail.analytics.bouncedCount}</p>
-                      {detail.analytics.bouncedCount > 0 && (
-                        <p className="text-xs text-muted-foreground">
-                          {t('analyticsBounceBreakdown', {
-                            hard: String(detail.analytics.hardBouncedCount),
-                            soft: String(detail.analytics.softBouncedCount),
-                          })}
-                        </p>
-                      )}
-                    </div>
-                    <div className="rounded-md border border-border bg-muted/40 p-2.5">
-                      <p className="text-xs text-muted-foreground">{t('analyticsComplaints')}</p>
-                      <p className="text-lg font-semibold text-foreground">{detail.analytics.complainedCount}</p>
-                    </div>
-                    <div className="rounded-md border border-border bg-muted/40 p-2.5">
-                      <p className="text-xs text-muted-foreground">{t('analyticsUnsubscribes')}</p>
-                      <p className="text-lg font-semibold text-foreground">{detail.analytics.unsubscribedCount}</p>
-                    </div>
+                    <StatCard
+                      density="compact"
+                      label={t('analyticsDelivered')}
+                      value={detail.analytics.deliveredCount}
+                    />
+                    <StatCard
+                      density="compact"
+                      label={t('analyticsBounced')}
+                      value={detail.analytics.bouncedCount}
+                      hint={
+                        detail.analytics.bouncedCount > 0 ? (
+                          <span className="tabular-nums">
+                            {t('analyticsBounceBreakdown', {
+                              hard: String(detail.analytics.hardBouncedCount),
+                              soft: String(detail.analytics.softBouncedCount),
+                            })}
+                          </span>
+                        ) : undefined
+                      }
+                    />
+                    <StatCard
+                      density="compact"
+                      label={t('analyticsComplaints')}
+                      value={detail.analytics.complainedCount}
+                    />
+                    <StatCard
+                      density="compact"
+                      label={t('analyticsUnsubscribes')}
+                      value={detail.analytics.unsubscribedCount}
+                    />
                     {(detail.analytics.clickTrackingEnabled || detail.analytics.totalClicks > 0 || detail.analytics.links.length > 0) && (
-                      <div className="rounded-md border border-border bg-muted/40 p-2.5">
-                        <p className="text-xs text-muted-foreground">{t('analyticsClicks')}</p>
-                        <p className="text-lg font-semibold text-foreground">{detail.analytics.totalClicks}</p>
-                      </div>
+                      <StatCard
+                        density="compact"
+                        label={t('analyticsClicks')}
+                        value={detail.analytics.totalClicks}
+                      />
                     )}
                     {(detail.analytics.openTrackingEnabled || detail.analytics.openCount > 0) && (
-                      <div className="rounded-md border border-border bg-muted/40 p-2.5" data-testid="email-campaign-analytics-opens">
-                        <div className="flex items-center gap-1">
-                          <p className="text-xs text-muted-foreground">{t('analyticsOpens')}</p>
+                      <StatCard
+                        density="compact"
+                        data-testid="email-campaign-analytics-opens"
+                        label={t('analyticsOpens')}
+                        value={detail.analytics.openCount}
+                        delta={`${formatPercentRate(
+                          detail.analytics.openCount,
+                          detail.analytics.deliveredCount > 0 ? detail.analytics.deliveredCount : detail.analytics.sentCount,
+                        )}%`}
+                        info={
                           <InfoPopover label={t('analyticsOpensMppLabel')} title={t('analyticsOpensMppTitle')}>
                             {t('analyticsOpensMppBody')}
                           </InfoPopover>
-                        </div>
-                        <p className="text-lg font-semibold tabular-nums text-foreground">{detail.analytics.openCount}</p>
-                        <p className="text-xs tabular-nums text-muted-foreground">
-                          {formatPercentRate(
-                            detail.analytics.openCount,
-                            detail.analytics.deliveredCount > 0 ? detail.analytics.deliveredCount : detail.analytics.sentCount,
-                          )}
-                          %
-                        </p>
-                      </div>
+                        }
+                      />
                     )}
                   </div>
 
@@ -2479,8 +2592,8 @@ export function EmailCampaignsPanel({
                         {detail.analytics.links.map((link) => (
                           <TableRow key={link.id}>
                             <TableCell className="max-w-xs truncate font-mono text-xs">{link.targetUrl}</TableCell>
-                            <TableCell className="text-xs">v{link.revision}</TableCell>
-                            <TableCell className="text-xs font-medium">{link.clickCount}</TableCell>
+                            <TableCell className="text-xs tabular-nums">v{link.revision}</TableCell>
+                            <TableCell className="text-xs font-medium tabular-nums">{link.clickCount}</TableCell>
                             <TableCell className="text-xs text-muted-foreground">
                               {link.lastClickedAt ? dateTime(link.lastClickedAt) : '-'}
                             </TableCell>
@@ -2556,8 +2669,8 @@ export function EmailCampaignsPanel({
                             />
                             <p className="text-sm text-foreground">{activeSummary.overview}</p>
                             <ul className="list-disc space-y-1 pl-4 text-xs text-muted-foreground">
-                              {activeSummary.takeaways.map((item, idx) => (
-                                <li key={idx}>{item}</li>
+                              {[...new Set(activeSummary.takeaways)].map((item) => (
+                                <li key={item}>{item}</li>
                               ))}
                             </ul>
                           </ProposalSurface>
@@ -2570,7 +2683,7 @@ export function EmailCampaignsPanel({
                 {detail.counts.total > 0 && (
                   <div className="space-y-2 border-t border-border pt-3">
                     <h4 className="text-sm font-medium text-foreground">{t('recipientsTitle')}</h4>
-                    <p className="text-xs text-muted-foreground">
+                    <p className="text-xs text-muted-foreground tabular-nums">
                       {t('recipientCountsSummary', {
                         total: String(detail.counts.total),
                         queued: String(detail.counts.queued),

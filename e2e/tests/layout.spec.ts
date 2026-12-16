@@ -332,7 +332,7 @@ test.describe('at phone width', () => {
     const tabs = page.getByRole('tab');
     await expect(tabs).toHaveCount(6);
     await expect(page.getByRole('button', { name: 'Công cụ' })).toBeVisible();
-    await expect(page.getByRole('group', { name: 'Cách xem bài' }).getByRole('button')).toHaveCount(3);
+    await expect(page.getByRole('radiogroup', { name: 'Cách xem bài' }).getByRole('radio')).toHaveCount(3);
     // The header is the tools menu and "Soạn bài", on one row at this width (#3655: no more than two rows on a phone).
     const header = await Promise.all([page.getByRole('button', { name: 'Công cụ' }), page.getByRole('link', { name: 'Soạn bài' }).first()].map((b) => b.evaluate((el) => el.getBoundingClientRect().top)));
     expect(Math.abs((header[0] ?? 0) - (header[1] ?? 0))).toBeLessThan(8);

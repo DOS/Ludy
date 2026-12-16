@@ -5,6 +5,8 @@ import { hostname } from 'node:os';
 import { serve } from '@hono/node-server';
 import type { Server } from 'node:http';
 import { configureUploadTimeouts } from './upload-timeouts.ts';
+import type { HashAnchorProvider } from '@ludy/sign';
+import { resolveHashAnchorProviderFromConfig, setSignHashAnchorProvider } from './sign-anchor.ts';
 import { memberMeter } from './ai-meter.ts';
 import { createMeetingsBriefWriter, summaryModelPort, type ModelPort } from './member-vy-ports.ts';
 import {
@@ -288,6 +290,8 @@ export interface KernelAdapters {
   externalAgentChat?: ExternalAgentChatPort | null;
   // Org provisioning port (#7278): creates an org's default Vy at the agent gateway and ends it when the entitlement is disabled; defaults to NOOP_AGENT_PROVISIONING_PORT (no call) when AGENT_GATEWAY_URL is unset.
   agentProvisioning?: AgentProvisioningPort | null;
+  // Post-seal eSign hash anchor provider (ADR-0069, #9230): defaults to NoopHashAnchorProvider ('none') when SIGN_HASH_ANCHOR_PROVIDER is unset.
+  signHashAnchor?: HashAnchorProvider | null;
 }
 
 export type ResolvedAdapters = Required<KernelAdapters>;
@@ -1327,7 +1331,9 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
       (config.externalAgentGateway ? createExternalAgentHttpClient(config.externalAgentGateway) : NOOP_EXTERNAL_AGENT_CHAT_PORT),
     agentProvisioning:
       adapters.agentProvisioning ?? (config.externalAgentGateway ? createAgentProvisioningHttpClient(config.externalAgentGateway) : NOOP_AGENT_PROVISIONING_PORT),
+    signHashAnchor: adapters.signHashAnchor ?? resolveHashAnchorProviderFromConfig(config),
   };
+  setSignHashAnchorProvider(resolved.signHashAnchor);
 
   function buildRuntime(
     connectionString: string,
@@ -1890,6 +1896,7 @@ export function defaultAdapters(config: Config): KernelAdapters {
     broker: createCredentialBroker(config),
     externalAgentChat: config.externalAgentGateway ? createExternalAgentHttpClient(config.externalAgentGateway) : NOOP_EXTERNAL_AGENT_CHAT_PORT,
     agentProvisioning: config.externalAgentGateway ? createAgentProvisioningHttpClient(config.externalAgentGateway) : NOOP_AGENT_PROVISIONING_PORT,
+    signHashAnchor: resolveHashAnchorProviderFromConfig(config),
   };
 }
 

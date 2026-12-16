@@ -73,6 +73,17 @@ export interface CanonicalCertificateEvent {
   occurredAtIso: string;
 }
 
+export interface CanonicalCertificateAnchorReceipt {
+  providerId: string;
+  providerKind: 'opentimestamps' | 'rfc3161_tsa' | 'evm_json_rpc' | 'custom';
+  status: 'anchored';
+  txId: string | null;
+  blockRef: string | null;
+  merkleRoot: string;
+  anchoredAtIso: string | null;
+  explorerUrl: string | null;
+}
+
 export interface CanonicalCertificateArtifactInput {
   envelopeId: string;
   orgId: string;
@@ -85,6 +96,7 @@ export interface CanonicalCertificateArtifactInput {
   documents?: readonly PdfSealCertificateDocument[];
   signers: readonly PdfSealCertificateSigner[];
   events: readonly CanonicalCertificateEvent[];
+  anchorReceipt?: CanonicalCertificateAnchorReceipt | null | undefined;
 }
 
 export function generateRawSigningToken(): string {
@@ -523,6 +535,25 @@ export function buildPdfSealInputBytes(
   });
 }
 
+export function buildAuditCertificateAnchorLines(
+  receipt: CanonicalCertificateAnchorReceipt | null | undefined,
+): string[] {
+  if (!receipt || receipt.status !== 'anchored') return [];
+  const lines: string[] = [
+    'Independent Hash Anchor',
+    `Provider: ${receipt.providerId} (${receipt.providerKind})`,
+  ];
+  if (receipt.txId) lines.push(`Reference ID: ${receipt.txId}`);
+  if (receipt.blockRef) lines.push(`Block Reference: ${receipt.blockRef}`);
+  lines.push(`Merkle Root: ${receipt.merkleRoot}`);
+  if (receipt.anchoredAtIso) lines.push(`Anchored At (UTC): ${receipt.anchoredAtIso}`);
+  if (receipt.explorerUrl) lines.push(`Verification Record: ${receipt.explorerUrl}`);
+  lines.push(
+    'Legal Note: Hash anchoring provides complementary tamper-evident proof of existence and never replaces licensed public CA digital signatures or statutory TSA timestamps under Vietnam law.',
+  );
+  return lines;
+}
+
 export function buildCanonicalCertificateArtifact(input: CanonicalCertificateArtifactInput): {
   json: string;
   bytes: Uint8Array;
@@ -539,6 +570,9 @@ export function buildCanonicalCertificateArtifact(input: CanonicalCertificateArt
     completedAtIso: input.completedAtIso,
     eventChainTipHash: input.eventChainTipHash,
     ...(input.documents && input.documents.length > 0 ? { documents: input.documents } : {}),
+    ...(input.anchorReceipt && input.anchorReceipt.status === 'anchored'
+      ? { anchorReceipt: input.anchorReceipt }
+      : {}),
     signers: input.signers,
     events: input.events,
   };

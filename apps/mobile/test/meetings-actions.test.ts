@@ -5,12 +5,17 @@ import {
   acceptCleanMeetingActionItems,
   acceptMeetingActionItem,
   acceptOpenActionItem,
+  createMeetingMinutesLink,
   dismissMeetingActionItem,
   listMeetings,
   loadAgendaPrep,
   loadMeetingDetail,
   loadMeetingLinkTargets,
+  loadMeetingMinutesLinks,
+  loadMeetingTranscript,
   loadOpenActionItems,
+  revokeMeetingMinutesLink,
+  searchMeetingTranscripts,
 } from '../src/screens/meetings/actions.ts';
 import type {
   MeetingActionItem,
@@ -871,5 +876,323 @@ describe('Slice 3d Pre-Meeting Prep and Open Actions executors', () => {
       reason: 'stale',
       code: 'ACTION_ITEM_NOT_PUBLISHED',
     });
+  });
+});
+
+describe('Slice 3e transcript search, transcript read, and minutes-link executors', () => {
+  const SEG_1 = '00000000-0000-4000-8000-000000000701';
+  const LINK_1 = '00000000-0000-4000-8000-000000000801';
+  const TOKEN_1 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef0123456789_';
+
+  it('searchMeetingTranscripts enforces min query length, blocks offline/viewer, and maps errors', async () => {
+    const seen: unknown[] = [];
+    const client = {
+      meetings: {
+        search: async (input: unknown) => {
+          seen.push(input);
+          return {
+            hits: [
+              {
+                meetingId: MEETING_ID,
+                meetingTitle: 'Họp quý 4',
+                heldAt: '2026-12-10T08:00:00.000Z',
+                segmentId: SEG_1,
+                startSeconds: 95,
+                speakerLabel: 'Minh',
+                text: 'Chốt chiết khấu 5%',
+                stage: 'published' as const,
+              },
+            ],
+            hasMore: false,
+            capped: false,
+          };
+        },
+      },
+    } as unknown as LudyClient;
+
+    expect(await searchMeetingTranscripts({ client, isOffline: true }, { q: 'chiết khấu', role: 'member' })).toEqual({
+      ok: false,
+      reason: 'offline',
+    });
+    expect(await searchMeetingTranscripts({ client }, { q: 'chiết khấu', role: 'viewer' })).toEqual({
+      ok: false,
+      reason: 'viewer',
+    });
+    expect(await searchMeetingTranscripts({ client }, { q: ' a ', role: 'member' })).toEqual({
+      ok: false,
+      reason: 'invalid-input',
+    });
+    expect(seen).toHaveLength(0);
+
+    const res = await searchMeetingTranscripts(
+      { client },
+      { q: '  chiết khấu ', role: 'member', limit: 20, offset: 0 },
+    );
+    expect(res.ok).toBe(true);
+    expect(seen).toEqual([{ q: 'chiết khấu', limit: 20, offset: 0 }]);
+
+    const rateClient = {
+      meetings: {
+        search: async () => {
+          throw Object.assign(new Error('Too fast'), { code: 'RATE_LIMITED', status: 429, retryAfterSeconds: 12 });
+        },
+      },
+    } as unknown as LudyClient;
+    expect(await searchMeetingTranscripts({ client: rateClient }, { q: 'chiết khấu', role: 'member' })).toEqual({
+      ok: false,
+      reason: 'rate-limited',
+      code: 'RATE_LIMITED',
+      retryAfterSeconds: 12,
+    });
+  });
+
+  it('loadMeetingTranscript validates UUID, blocks viewer/offline, and returns segments', async () => {
+    const client = {
+      meetings: {
+        transcript: {
+          get: async () => ({
+            meetingId: MEETING_ID,
+            isRecorder: true,
+            stage: 'draft' as const,
+            segments: [
+              {
+                id: SEG_1,
+                startSeconds: 10,
+                endSeconds: 20,
+                speakerLabel: 'Lan',
+                text: 'Xin chào cả nhóm',
+                stage: 'draft' as const,
+                corrected: false,
+                source: 'ludy' as const,
+              },
+            ],
+          }),
+        },
+      },
+    } as unknown as LudyClient;
+
+    expect(await loadMeetingTranscript({ client, isOffline: true }, { meetingId: MEETING_ID, role: 'member' })).toEqual({
+      ok: false,
+      reason: 'offline',
+    });
+    expect(await loadMeetingTranscript({ client }, { meetingId: MEETING_ID, role: 'viewer' })).toEqual({
+      ok: false,
+      reason: 'viewer',
+    });
+    expect(await loadMeetingTranscript({ client }, { meetingId: 'bad-id', role: 'member' })).toEqual({
+      ok: false,
+      reason: 'invalid-input',
+    });
+
+    const loaded = await loadMeetingTranscript({ client }, { meetingId: MEETING_ID, role: 'member' });
+    expect(loaded.ok).toBe(true);
+    if (loaded.ok) {
+      expect(loaded.value.stage).toBe('draft');
+      expect(loaded.value.segments[0]?.id).toBe(SEG_1);
+    }
+  });
+
+  it('loadMeetingMinutesLinks queries switch.get and list, respects org switch, and enforces role access', async () => {
+    let switchCalls = 0;
+    let listCalls = 0;
+    const client = {
+      meetings: {
+        minutesLink: {
+          switch: {
+            get: async () => {
+              switchCalls += 1;
+              return { enabled: false };
+            },
+          },
+          list: async () => {
+            listCalls += 1;
+            return {
+              enabled: true,
+              items: [
+                {
+                  id: LINK_1,
+                  state: 'live' as const,
+                  createdAt: '2026-12-10T08:00:00.000Z',
+                  expiresAt: '2027-01-09T08:00:00.000Z',
+                  revokedAt: null,
+                  views: 1,
+                  firstViewedAt: null,
+                },
+              ],
+            };
+          },
+        },
+      },
+    } as unknown as LudyClient;
+
+    expect(
+      await loadMeetingMinutesLinks({ client, isOffline: true }, { meetingId: MEETING_ID, isRecorder: true, role: 'member' }),
+    ).toEqual({ ok: false, reason: 'offline' });
+    expect(
+      await loadMeetingMinutesLinks({ client }, { meetingId: MEETING_ID, isRecorder: true, role: 'viewer' }),
+    ).toEqual({ ok: false, reason: 'viewer' });
+    expect(
+      await loadMeetingMinutesLinks({ client }, { meetingId: MEETING_ID, isRecorder: false, role: 'member' }),
+    ).toEqual({ ok: false, reason: 'auth' });
+    expect(switchCalls).toBe(0);
+    expect(listCalls).toBe(0);
+
+    const recorderLoaded = await loadMeetingMinutesLinks(
+      { client },
+      { meetingId: MEETING_ID, isRecorder: true, role: 'member' },
+    );
+    expect(recorderLoaded.ok).toBe(true);
+    if (recorderLoaded.ok) {
+      expect(recorderLoaded.value.enabled).toBe(false);
+      expect(recorderLoaded.value.items).toHaveLength(1);
+    }
+    expect(switchCalls).toBe(1);
+    expect(listCalls).toBe(1);
+
+    // Non-recorder admin can inspect existing links for moderation/revocation.
+    const adminLoaded = await loadMeetingMinutesLinks(
+      { client },
+      { meetingId: MEETING_ID, isRecorder: false, role: 'admin' },
+    );
+    expect(adminLoaded.ok).toBe(true);
+
+    // Missing switch.get fails closed (enabled: false) even when list.enabled is true.
+    const noSwitchClient = {
+      meetings: {
+        minutesLink: {
+          list: async () => ({ enabled: true, items: [] }),
+        },
+      },
+    } as unknown as LudyClient;
+    expect(
+      await loadMeetingMinutesLinks(
+        { client: noSwitchClient },
+        { meetingId: MEETING_ID, isRecorder: true, role: 'member' },
+      ),
+    ).toEqual({
+      ok: true,
+      value: { enabled: false, items: [] },
+    });
+
+    const enabledClient = {
+      meetings: {
+        minutesLink: {
+          switch: { get: async () => ({ enabled: true }) },
+          list: async () => ({ enabled: true, items: [] }),
+        },
+      },
+    } as unknown as LudyClient;
+    expect(
+      await loadMeetingMinutesLinks(
+        { client: enabledClient },
+        { meetingId: MEETING_ID, isRecorder: true, role: 'member' },
+      ),
+    ).toEqual({
+      ok: true,
+      value: { enabled: true, items: [] },
+    });
+  });
+
+  it('createMeetingMinutesLink and revokeMeetingMinutesLink enforce recorder/confirm guards and map server errors', async () => {
+    const createCalls: unknown[] = [];
+    const revokeCalls: unknown[] = [];
+    const client = {
+      meetings: {
+        minutesLink: {
+          create: async (input: unknown) => {
+            createCalls.push(input);
+            return {
+              linkId: LINK_1,
+              token: TOKEN_1,
+              expiresAt: '2027-01-09T08:00:00.000Z',
+              path: `/-/minutes#${TOKEN_1}`,
+            };
+          },
+          revoke: async (input: unknown) => {
+            revokeCalls.push(input);
+            return { linkId: LINK_1, revoked: true as const };
+          },
+        },
+      },
+    } as unknown as LudyClient;
+
+    expect(
+      await createMeetingMinutesLink({ client }, { meetingId: MEETING_ID, isRecorder: false, role: 'admin' }),
+    ).toEqual({ ok: false, reason: 'auth' });
+    expect(
+      await createMeetingMinutesLink({ client }, { meetingId: 'bad-id', isRecorder: true, role: 'member' }),
+    ).toEqual({ ok: false, reason: 'invalid-input' });
+
+    const created = await createMeetingMinutesLink(
+      { client },
+      { meetingId: MEETING_ID, isRecorder: true, role: 'member' },
+    );
+    expect(created).toEqual({
+      ok: true,
+      value: {
+        linkId: LINK_1,
+        token: TOKEN_1,
+        expiresAt: '2027-01-09T08:00:00.000Z',
+        path: `/-/minutes#${TOKEN_1}`,
+      },
+    });
+    expect(createCalls).toEqual([{ meetingId: MEETING_ID }]);
+
+    expect(
+      await revokeMeetingMinutesLink(
+        { client },
+        { meetingId: MEETING_ID, linkId: LINK_1, isRecorder: true, role: 'member', confirmed: false },
+      ),
+    ).toEqual({ ok: false, reason: 'invalid-input' });
+    expect(
+      await revokeMeetingMinutesLink(
+        { client },
+        { meetingId: MEETING_ID, linkId: LINK_1, isRecorder: false, role: 'member', confirmed: true },
+      ),
+    ).toEqual({ ok: false, reason: 'auth' });
+    expect(revokeCalls).toHaveLength(0);
+
+    const revokedByAdmin = await revokeMeetingMinutesLink(
+      { client },
+      { meetingId: MEETING_ID, linkId: LINK_1, isRecorder: false, role: 'admin', confirmed: true },
+    );
+    expect(revokedByAdmin).toEqual({ ok: true, value: { linkId: LINK_1, revoked: true } });
+    expect(revokeCalls).toEqual([{ meetingId: MEETING_ID, linkId: LINK_1 }]);
+
+    const errorCases: Array<{ code: string; status: number; reason: string }> = [
+      { code: 'MINUTES_LINK_OFF', status: 409, reason: 'minutes-link-off' },
+      { code: 'MINUTES_NOT_PUBLISHED', status: 409, reason: 'minutes-not-published' },
+      { code: 'MINUTES_LINK_LIMIT', status: 409, reason: 'minutes-link-limit' },
+      { code: 'MINUTES_LINK_NOT_FOUND', status: 404, reason: 'minutes-link-not-found' },
+    ];
+    for (const entry of errorCases) {
+      const errClient = {
+        meetings: {
+          minutesLink: {
+            create: async () => {
+              throw Object.assign(new Error(entry.code), { code: entry.code, status: entry.status });
+            },
+            revoke: async () => {
+              throw Object.assign(new Error(entry.code), { code: entry.code, status: entry.status });
+            },
+          },
+        },
+      } as unknown as LudyClient;
+      if (entry.reason === 'minutes-link-not-found') {
+        expect(
+          await revokeMeetingMinutesLink(
+            { client: errClient },
+            { meetingId: MEETING_ID, linkId: LINK_1, isRecorder: true, role: 'member', confirmed: true },
+          ),
+        ).toEqual({ ok: false, reason: entry.reason, code: entry.code });
+      } else {
+        expect(
+          await createMeetingMinutesLink(
+            { client: errClient },
+            { meetingId: MEETING_ID, isRecorder: true, role: 'member' },
+          ),
+        ).toEqual({ ok: false, reason: entry.reason, code: entry.code });
+      }
+    }
   });
 });

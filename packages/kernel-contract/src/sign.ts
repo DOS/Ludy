@@ -624,12 +624,38 @@ export interface SignPublicDelegateResult {
   delegatedAt: string;
 }
 
+export interface SignPublicVerifyAnchorReceipt {
+  providerId: string;
+  providerKind: 'none' | 'opentimestamps' | 'rfc3161_tsa' | 'evm_json_rpc' | 'custom';
+  status: 'pending' | 'anchored' | 'failed' | 'skipped';
+  txId: string | null;
+  blockRef: string | null;
+  merkleRoot: string;
+  anchoredAt: string | null;
+  explorerUrl: string | null;
+}
+
+export const zSignPublicVerifyAnchorReceipt: z.ZodType<
+  SignPublicVerifyAnchorReceipt,
+  SignPublicVerifyAnchorReceipt
+> = z.strictObject({
+  providerId: z.string(),
+  providerKind: z.enum(['none', 'opentimestamps', 'rfc3161_tsa', 'evm_json_rpc', 'custom']),
+  status: z.enum(['pending', 'anchored', 'failed', 'skipped']),
+  txId: z.string().nullable(),
+  blockRef: z.string().nullable(),
+  merkleRoot: z.string(),
+  anchoredAt: z.string().nullable(),
+  explorerUrl: z.string().nullable(),
+});
+
 export interface SignPublicVerifyResult {
   matched: true;
   envelopeStatus: 'completed';
   completedAt: string;
   signerCount: number;
   sealedSha256: string;
+  anchorReceipt?: SignPublicVerifyAnchorReceipt | undefined;
 }
 
 export type SignPublicViewInput = z.infer<typeof zSignPublicViewInput>;
@@ -2115,6 +2141,7 @@ export type ZSignEnvelopeVerifyResultShape = {
       certificateCode: string | null;
       pointersConsistent: boolean;
     };
+    anchorReceipt?: SignPublicVerifyAnchorReceipt | undefined;
   };
 export const zSignEnvelopeVerifyResult: z.ZodType<ZSignEnvelopeVerifyResultShape, ZSignEnvelopeVerifyResultShape> = z.strictObject({
   envelopeId: zId,
@@ -2135,6 +2162,7 @@ export const zSignEnvelopeVerifyResult: z.ZodType<ZSignEnvelopeVerifyResultShape
     certificateCode: z.string().nullable(),
     pointersConsistent: z.boolean(),
   }),
+  anchorReceipt: zSignPublicVerifyAnchorReceipt.optional(),
 });
 
 export const zSignEnvelopeCreateInput = z.strictObject({
@@ -5351,6 +5379,76 @@ export interface SignHookTargetRow {
   url: string;
   sealed: { keyId: string; envelope: string };
   previous: { keyId: string; envelope: string } | null;
+}
+
+// ---------------------------------------------------------------------------
+// Slice 95d / ADR-0069 (#9230): Post-seal independent hash anchoring contracts
+// ---------------------------------------------------------------------------
+
+export const SIGN_HASH_ANCHOR_KINDS = [
+  'none',
+  'opentimestamps',
+  'rfc3161_tsa',
+  'evm_json_rpc',
+  'custom',
+] as const;
+export type SignHashAnchorKindContract = (typeof SIGN_HASH_ANCHOR_KINDS)[number];
+
+export const SIGN_HASH_ANCHOR_RECEIPT_STATUSES = [
+  'pending',
+  'anchored',
+  'failed',
+  'skipped',
+] as const;
+export type SignHashAnchorReceiptStatusContract = (typeof SIGN_HASH_ANCHOR_RECEIPT_STATUSES)[number];
+
+export type ZSignAnchorMerkleProofStepShape = {
+  position: 'left' | 'right';
+  siblingSha256: string;
+};
+export const zSignAnchorMerkleProofStep: z.ZodType<
+  ZSignAnchorMerkleProofStepShape,
+  ZSignAnchorMerkleProofStepShape
+> = z.strictObject({
+  position: z.enum(['left', 'right']),
+  siblingSha256: z.string().regex(/^[0-9a-f]{64}$/),
+});
+
+export type ZSignAnchorRecordInputShape = {
+  envelopeId: string;
+  sealedSha256: string;
+  providerId: string;
+  providerKind: SignHashAnchorKindContract;
+  status: SignHashAnchorReceiptStatusContract;
+  merkleRoot: string;
+  merkleProof: ZSignAnchorMerkleProofStepShape[];
+  txId?: string | null | undefined;
+  blockRef?: string | null | undefined;
+  explorerUrlTemplate?: string | null | undefined;
+  anchoredAt?: string | null | undefined;
+  errorMessage?: string | null | undefined;
+};
+export const zSignAnchorRecordInput: z.ZodType<ZSignAnchorRecordInputShape, ZSignAnchorRecordInputShape> =
+  z.strictObject({
+    envelopeId: zId,
+    sealedSha256: z.string().regex(/^[0-9a-f]{64}$/),
+    providerId: z.string().trim().min(1).max(64),
+    providerKind: z.enum(SIGN_HASH_ANCHOR_KINDS),
+    status: z.enum(SIGN_HASH_ANCHOR_RECEIPT_STATUSES),
+    merkleRoot: z.string().regex(/^[0-9a-f]{64}$/),
+    merkleProof: z.array(zSignAnchorMerkleProofStep).max(64),
+    txId: z.string().trim().min(1).max(256).nullable().optional(),
+    blockRef: z.string().trim().min(1).max(256).nullable().optional(),
+    explorerUrlTemplate: z.string().trim().min(1).max(500).nullable().optional(),
+    anchoredAt: z.string().trim().min(1).max(64).nullable().optional(),
+    errorMessage: z.string().trim().min(1).max(500).nullable().optional(),
+  });
+export type SignAnchorRecordInput = z.infer<typeof zSignAnchorRecordInput>;
+
+export interface SignAnchorRecordResult {
+  envelopeId: string;
+  status: SignHashAnchorReceiptStatusContract;
+  recorded: boolean;
 }
 
 // ---------------------------------------------------------------------------

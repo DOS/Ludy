@@ -228,7 +228,7 @@ export function HrPitAnnualReconcilePanel({
             className={buttonVariants({
               variant: 'outline',
               size: 'sm',
-              className: `${PHONE_TARGET} max-w-full max-sm:h-auto max-sm:whitespace-normal`,
+              className: `${PHONE_TARGET} min-h-11 max-w-full max-sm:h-auto max-sm:whitespace-normal`,
             })}
             data-testid="hr-pit-annual-open-ledger"
           >

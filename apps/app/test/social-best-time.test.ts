@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { PublishedSample } from '@ludy/mod-social/contract';
-import { BEST_TIME_MIN_POSTS, QUEUE_SUGGEST_MAX, channelBestTimes, knownZone, listedPosts, nextOccurrence, queueSuggestions, suggestBestTimes, takenTimes, weekBestSlots, bestSlotSearch } from '../src/lib/social-best-time.ts';
+import { BEST_TIME_MIN_POSTS, QUEUE_SUGGEST_MAX, channelBestTimes, groupQueueSuggestions, knownZone, listedPosts, nextOccurrence, queueSuggestions, suggestBestTimes, takenTimes, weekBestSlots, bestSlotSearch } from '../src/lib/social-best-time.ts';
 
 const HCM = 'Asia/Ho_Chi_Minh';
 const NY = 'America/New_York';
@@ -223,5 +223,31 @@ describe('best times on the days a calendar shows (#2221)', () => {
   it('opens the composer for the channel at the slot', () => {
     const [first] = weekBestSlots(slots, week, { timeZone: HCM, nowMs: now });
     expect(bestSlotSearch(first as { at: number }, 'conn-1')).toEqual({ at: '2026-10-21T13:00:00.000Z', channel: 'conn-1' });
+  });
+});
+
+describe('shared queue suggestions across a channel set (#9256)', () => {
+  const sample = (publishedAt: string, reactions: number, connectionId: string): PublishedSample => ({ connectionId, publishedAt, metrics: { reactions } });
+  // Three posts on one channel and two on another of the brand, none enough alone: Tuesday 20:00 and Thursday 12:00 in HCM.
+  const rows = [
+    sample('2026-10-06T13:00:00Z', 30, 'fb'),
+    sample('2026-10-13T13:00:00Z', 30, 'fb'),
+    sample('2026-10-08T05:00:00Z', 20, 'fb'),
+    sample('2026-10-15T05:00:00Z', 20, 'ig'),
+    sample('2026-10-20T13:00:00Z', 30, 'ig'),
+    sample('2026-10-06T13:00:00Z', 900, 'other'),
+  ];
+
+  it('pools the members, leaves other channels out, and needs the minimum across the group', () => {
+    expect(queueSuggestions(rows, 'fb', HCM, [])).toEqual({ state: 'few', posts: 3 });
+    expect(groupQueueSuggestions(rows, ['fb', 'ig'], HCM, [])).toEqual({
+      state: 'ready',
+      slots: [
+        { weekday: 2, minute: 1200, posts: 3, engagement: 30 },
+        { weekday: 4, minute: 720, posts: 2, engagement: 20 },
+      ],
+    });
+    expect(groupQueueSuggestions(rows, ['fb'], HCM, [])).toEqual({ state: 'few', posts: 3 });
+    expect(groupQueueSuggestions(rows, ['fb', 'ig'], HCM, [{ weekday: 2, minute: 1200 }])).toMatchObject({ state: 'ready', slots: [{ weekday: 4, minute: 720 }] });
   });
 });

@@ -462,6 +462,7 @@ export interface LudySignSchema {
   'ludy_sign.clause_snippet': SignClauseSnippetTable;
   'ludy_sign.deposit_profile': SignDepositProfileTable;
   'ludy_sign.envelope': SignEnvelopeTable;
+  'ludy_sign.envelope_anchor_receipt': SignEnvelopeAnchorReceiptTable;
   'ludy_sign.envelope_approval_step': SignEnvelopeApprovalStepTable;
   'ludy_sign.envelope_comment': SignEnvelopeCommentTable;
   'ludy_sign.envelope_deposit': SignEnvelopeDepositTable;
@@ -8026,6 +8027,26 @@ export interface SignDepositProfileTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_sign.envelope_anchor_receipt */
+export interface SignEnvelopeAnchorReceiptTable {
+  org_id: string;
+  id: Generated<string>;
+  envelope_id: string;
+  sealed_sha256: string;
+  provider_id: string;
+  provider_kind: string;
+  status: Generated<string>;
+  tx_id: string | null;
+  block_ref: string | null;
+  merkle_root: string;
+  merkle_proof_json: ColumnType<unknown, string | undefined, string>;
+  explorer_url_template: string | null;
+  anchored_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  error_message: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_sign.envelope_approval_step */
 export interface SignEnvelopeApprovalStepTable {
   org_id: string;
@@ -8755,6 +8776,8 @@ export interface SocialChannelSetTable {
   updated_by: string;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  queue_time_zone: string | null;
+  queue_slots: ColumnType<unknown, string | undefined, string>;
 }
 
 /** ludy_social.chat_alert */
@@ -9194,6 +9217,7 @@ export interface SocialQueueTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   low_days: number | null;
   low_alerted_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  inherit_set_id: string | null;
 }
 
 /** ludy_social.report_branding */
