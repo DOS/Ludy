@@ -108,8 +108,8 @@ export { importCancel, importCommands, importCommit, importExpire, importFillTax
 
 export { dealSettingGet, dealSettingSet, nextStepCommands, nextStepDone, nextStepList, nextStepQueries, nextStepRaise, nextStepSnooze, staleDays } from './next-steps.ts';
 
-export { loadQuoteDocument, quoteDocument, quoteMailDocument, quotePdfCommands, type QuoteDocumentData, type QuoteLogoFile } from './quote-pdf.ts';
-export { renderQuotePdf, type QuoteDocument, type QuoteParty } from './pdf/quote-document.ts';
+export { attestSentQuoteLogoPdf, loadQuoteDocument, quoteDocument, quoteMailDocument, quotePdfCommands, type QuoteDocumentData, type QuoteLogoFile } from './quote-pdf.ts';
+export { renderQuotePdf, sentQuotePdfSha256, type QuoteDocument, type QuoteParty } from './pdf/quote-document.ts';
 export { readLogoImage, type ExifOrientation, type PdfImage } from './pdf/image.ts';
 export { dealHasQuotes, dealQuotes, quoteCommands, quoteDefaults, quoteDeleteDraft, newQuoteToken, quoteGet, quoteLinkCreate, quoteLinkRevoke, quoteList, quoteLogoRemove, quoteLogoSet, quoteQueries, quoteRevise, quoteSave, quoteSend, quoteSettingGet, quoteSettingSet, quoteTokenHash } from './quotes.ts';
 

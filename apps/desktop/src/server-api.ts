@@ -3,7 +3,15 @@
 // meeting creation (which writes the consent record), capture heartbeat, live audio chunks, upload grants and final media.
 // Never sends the bearer token anywhere except ludyUrl (and presigned upload POSTs only to validated storage URLs).
 import type { FetchLike } from './exchange.ts';
-import { normalizeSummaryTemplate, type BuiltInSummaryTemplate, type CaptureHeld } from './capture/consent.ts';
+import {
+  normalizeMeetingLanguage,
+  normalizeMeetingVisibility,
+  normalizeSummaryTemplate,
+  type BuiltInSummaryTemplate,
+  type CaptureHeld,
+  type MeetingLanguage,
+  type MeetingVisibility,
+} from './capture/consent.ts';
 
 export interface PublicDesktopConfig {
   desktopSignIn: boolean;
@@ -464,6 +472,8 @@ export async function detachCaptureEvent(fetchImpl: FetchLike, ludyUrl: string, 
 
 export interface DesktopMeetingCreateInput {
   title: string;
+  language?: MeetingLanguage;
+  visibility?: MeetingVisibility;
   consentMethod: ConsentMethod;
   consentNoticeVersion: string;
   liveNotes: boolean;
@@ -487,8 +497,8 @@ export async function createDesktopMeeting(
   const payload = {
     json: {
       title: input.title.trim(),
-      language: 'vi',
-      visibility: 'attendees',
+      language: normalizeMeetingLanguage(input.language),
+      visibility: normalizeMeetingVisibility(input.visibility),
       keepVideo: false,
       consentMethod: input.consentMethod,
       consentNoticeVersion: input.consentNoticeVersion,
@@ -768,6 +778,100 @@ async function uploadPreparedMedia(
     if (!res.ok) throw await readFailure(res);
     return (await res.json()) as { fileId: string };
   }, options);
+}
+
+export type DesktopMeetingServerStatus = 'ready' | 'processing' | 'completed' | 'error';
+
+export type DesktopMeetingStatusResult =
+  | {
+      state: 'found';
+      meetingId: string;
+      status: DesktopMeetingServerStatus;
+      keepVideo: boolean;
+      liveNotes: boolean;
+      hasAudio: boolean;
+      hasVideo: boolean;
+      lengthSeconds: number | null;
+    }
+  | { state: 'not_found' }
+  | { state: 'unauthorized' }
+  | { state: 'unknown' };
+
+const VALID_MEETING_SERVER_STATUSES: ReadonlySet<string> = new Set<DesktopMeetingServerStatus>([
+  'ready',
+  'processing',
+  'completed',
+  'error',
+]);
+
+export function readDesktopMeetingStatus(raw: unknown, expectedMeetingId: string): DesktopMeetingStatusResult {
+  const body = typeof raw === 'object' && raw !== null && 'json' in raw ? (raw as { json: unknown }).json : raw;
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) return { state: 'unknown' };
+  const rec = body as Record<string, unknown>;
+  const normalizedExpected = typeof expectedMeetingId === 'string' ? expectedMeetingId.trim().toLowerCase() : '';
+  if (!LINK_TARGET_UUID_RE.test(normalizedExpected)) return { state: 'unknown' };
+  if (typeof rec.meetingId !== 'string' || rec.meetingId.trim().toLowerCase() !== normalizedExpected) {
+    return { state: 'unknown' };
+  }
+  if (
+    typeof rec.status !== 'string' ||
+    !VALID_MEETING_SERVER_STATUSES.has(rec.status) ||
+    typeof rec.keepVideo !== 'boolean' ||
+    typeof rec.liveNotes !== 'boolean' ||
+    typeof rec.hasAudio !== 'boolean' ||
+    typeof rec.hasVideo !== 'boolean'
+  ) {
+    return { state: 'unknown' };
+  }
+  const lengthSeconds =
+    typeof rec.lengthSeconds === 'number' && Number.isFinite(rec.lengthSeconds) && rec.lengthSeconds >= 0
+      ? Math.round(rec.lengthSeconds)
+      : null;
+  return {
+    state: 'found',
+    meetingId: normalizedExpected,
+    status: rec.status as DesktopMeetingServerStatus,
+    keepVideo: rec.keepVideo,
+    liveNotes: rec.liveNotes,
+    hasAudio: rec.hasAudio,
+    hasVideo: rec.hasVideo,
+    lengthSeconds,
+  };
+}
+
+export async function fetchDesktopMeetingStatus(
+  fetchImpl: FetchLike,
+  ludyUrl: string,
+  token: string,
+  meetingId: string,
+  options?: { signal?: AbortSignal },
+): Promise<DesktopMeetingStatusResult> {
+  const normalizedId = typeof meetingId === 'string' ? meetingId.trim().toLowerCase() : '';
+  if (!LINK_TARGET_UUID_RE.test(normalizedId)) return { state: 'unknown' };
+  try {
+    const response = await fetchImpl(`${ludyUrl}/api/rpc/meetings/extensionStatus`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({ json: { meetingId: normalizedId } }),
+      redirect: 'error',
+      signal: combineRequestSignal(REQUEST_TIMEOUT_MS, options?.signal),
+    });
+    if (response.status === 404) {
+      await response.body?.cancel().catch(() => undefined);
+      return { state: 'not_found' };
+    }
+    if (response.status === 401) {
+      await response.body?.cancel().catch(() => undefined);
+      return { state: 'unauthorized' };
+    }
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
+      return { state: 'unknown' };
+    }
+    return readDesktopMeetingStatus(await response.json().catch(() => null), normalizedId);
+  } catch {
+    return { state: 'unknown' };
+  }
 }
 
 export async function fetchDesktopNotifications(

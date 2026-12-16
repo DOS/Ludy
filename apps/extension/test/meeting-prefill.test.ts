@@ -57,6 +57,17 @@ describe('meeting prefill helpers (#7919)', () => {
     // Microsoft Teams named and generic titles.
     expect(suggestMeetingTitle({ url: 'https://teams.microsoft.com/l/meetup-join/1', title: 'Sprint Planning | Microsoft Teams' }, fixedNow, 'en')).toBe('Sprint Planning');
     expect(suggestMeetingTitle({ url: 'https://teams.live.com/meet/123', title: 'Microsoft Teams' }, fixedNow, 'vi')).toBe('Họp Teams 12:01 10/12');
+
+    // Missing or blank tab.title on matched meeting URLs still falls back cleanly instead of returning null.
+    expect(suggestMeetingTitle({ url: 'https://meet.google.com/abc-defg-hij' }, fixedNow, 'vi')).toBe('Họp Google Meet 12:01 10/12');
+    expect(suggestMeetingTitle({ url: 'https://meet.google.com/abc-defg-hij', title: '   ' }, fixedNow, 'en')).toBe('Google Meet 12:01 10/12');
+    expect(suggestMeetingTitle({ url: 'https://zoom.us/j/12345' }, fixedNow, 'en')).toBe('Zoom Meeting 12:01 10/12');
+    expect(suggestMeetingTitle({ url: 'https://teams.live.com/meet/123', title: '' }, fixedNow, 'vi')).toBe('Họp Teams 12:01 10/12');
+
+    // Extracted DOM room title takes precedence over a generic/code-only tab title.
+    expect(
+      suggestMeetingTitle({ url: 'https://meet.google.com/upq-uhaz-ibm', title: 'Meet - upq-uhaz-ibm' }, fixedNow, 'vi', 'BD Meeting'),
+    ).toBe('BD Meeting');
   });
 
   it('strips control characters and caps suggested titles at 200 characters', () => {
@@ -67,13 +78,14 @@ describe('meeting prefill helpers (#7919)', () => {
     expect(suggested).not.toMatch(/\p{Cc}/u);
   });
 
-  it('never suggests titles for non-meeting, non-https, missing-title, or lookalike tabs', () => {
+  it('never suggests titles for non-meeting, landing, non-https, or lookalike tabs', () => {
     expect(suggestMeetingTitle({ url: 'https://mail.google.com/mail/u/0/#inbox', title: 'Private Inbox' }, fixedNow, 'vi')).toBeNull();
+    expect(suggestMeetingTitle({ url: 'https://meet.google.com/', title: 'Google Meet' }, fixedNow, 'vi')).toBeNull();
+    expect(suggestMeetingTitle({ url: 'https://meet.google.com/landing', title: 'Google Meet' }, fixedNow, 'vi')).toBeNull();
+    expect(suggestMeetingTitle({ url: 'https://zoom.us/wc/home', title: 'Zoom' }, fixedNow, 'vi')).toBeNull();
     expect(suggestMeetingTitle({ url: 'http://meet.google.com/abc-defg-hij', title: 'Meet - abc-defg-hij' }, fixedNow, 'vi')).toBeNull();
     expect(suggestMeetingTitle({ url: 'chrome-extension://abc/popup.html', title: 'Ludy' }, fixedNow, 'vi')).toBeNull();
     expect(suggestMeetingTitle({ url: 'https://evil-meet.google.com.example/abc', title: 'Meet - abc' }, fixedNow, 'vi')).toBeNull();
-    expect(suggestMeetingTitle({ url: 'https://meet.google.com/abc-defg-hij' }, fixedNow, 'vi')).toBeNull();
-    expect(suggestMeetingTitle({ url: 'https://meet.google.com/abc-defg-hij', title: '   ' }, fixedNow, 'vi')).toBeNull();
     expect(suggestMeetingTitle({ url: 'not-a-url', title: 'Meet' }, fixedNow, 'vi')).toBeNull();
     expect(suggestMeetingTitle(null, fixedNow, 'vi')).toBeNull();
   });

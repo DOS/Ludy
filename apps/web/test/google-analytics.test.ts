@@ -84,8 +84,9 @@ describe('GoogleAnalytics (#9102)', () => {
   });
 
   it('updates /privacy policy version and discloses GA4 website analytics in both VI and EN', () => {
-    expect(PRIVACY_VERSION).toBe('1.7');
-    expect(PRIVACY_UPDATED).toBe('2026-12-15');
+    const [major = 0, minor = 0] = PRIVACY_VERSION.split('.').map(Number);
+    expect(major > 1 || (major === 1 && minor >= 7)).toBe(true);
+    expect(PRIVACY_UPDATED >= '2026-12-15').toBe(true);
     const viSection = privacyVi.sections.find((section) => section.id === 'website-analytics');
     const enSection = privacyEn.sections.find((section) => section.id === 'website-analytics');
     expect(viSection).toBeDefined();

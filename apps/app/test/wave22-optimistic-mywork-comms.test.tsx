@@ -16,6 +16,7 @@ import {
   MODULE_SCREENS,
   addTodoLocalDays,
   todoDueInstant,
+  todoStanding,
   zonedDate,
   type contract,
   type MyCalendar,
@@ -493,7 +494,7 @@ function makeTodo(overrides: Partial<TodoSummary> & { id: string; title: string 
     deadlineDate: null,
     durationMinutes: null,
     calendarEventId: null,
-    timeZone: DEFAULT_TIME_ZONE,
+    timeZone: browserTimeZone(),
     remindAt: null,
     group: 'none',
     overdue: false,
@@ -567,7 +568,7 @@ function seedMyWork(overrides: Partial<MyWork> = {}): void {
 function wrapApp(node: ReactNode): ReactNode {
   return (
     <QueryClientProvider client={testState.client}>
-      <IntlProvider locale="vi" timeZone={DEFAULT_TIME_ZONE} messages={catalog('vi')}>
+      <IntlProvider locale="vi" timeZone={browserTimeZone()} messages={catalog('vi')}>
         {node}
       </IntlProvider>
     </QueryClientProvider>
@@ -2727,6 +2728,107 @@ describe('Wave 22 Slice 2 (#9215): My Work 0ms optimistic UI, rollback & keepPre
     await flushMicrotasks();
     expect(container.querySelector('[data-testid="todo-editor"]')).toBeNull();
     expect(requestedGetIds).toEqual(['todo-reconciled-open']);
+  });
+
+  it('keeps todoStanding and applyOptimisticTodoQuickUpdate consistent after 17:00 UTC across UTC and Asia/Ho_Chi_Minh (#9449)', () => {
+    const post17UtcNow = new Date('2026-12-16T18:30:00.000Z');
+    const utcToday = zonedDate('UTC', post17UtcNow.getTime());
+    const vnToday = zonedDate(DEFAULT_TIME_ZONE, post17UtcNow.getTime());
+    expect(utcToday).toBe('2026-12-16');
+    expect(vnToday).toBe('2026-12-17');
+
+    // A dueOn in UTC on 2026-12-16 is still 'today' in UTC, whereas the same date string in Asia/Ho_Chi_Minh is already 'overdue'.
+    expect(todoStanding({ dueOn: utcToday, dueAt: null, timeZone: 'UTC' }, post17UtcNow)).toEqual({
+      group: 'today',
+      overdue: false,
+    });
+    expect(todoStanding({ dueOn: utcToday, dueAt: null, timeZone: DEFAULT_TIME_ZONE }, post17UtcNow)).toEqual({
+      group: 'overdue',
+      overdue: true,
+    });
+    expect(todoStanding({ dueOn: vnToday, dueAt: null, timeZone: DEFAULT_TIME_ZONE }, post17UtcNow)).toEqual({
+      group: 'today',
+      overdue: false,
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      const tzKeys = {
+        myWorkKey: ['notes', 'todos', 'myWork'],
+        listKey: ['notes', 'todos', 'list'],
+      };
+      const utcMyWorkKey = ['notes', 'todos', 'myWork', { timeZone: 'UTC' }];
+      qc.setQueryData<MyWork>(utcMyWorkKey, {
+        todos: [
+          makeTodo({
+            id: 'todo-utc-today',
+            title: 'Việc UTC hôm nay',
+            priority: 1,
+            group: 'today',
+            dueOn: utcToday,
+            timeZone: 'UTC',
+          }),
+          makeTodo({
+            id: 'todo-vn-today',
+            title: 'Việc VN hôm nay',
+            priority: 1,
+            group: 'today',
+            dueOn: vnToday,
+            timeZone: DEFAULT_TIME_ZONE,
+          }),
+        ],
+        tasks: [],
+        tasksTruncated: false,
+        projectsAvailable: true,
+        noSeatHint: false,
+      });
+
+      applyOptimisticTodoQuickUpdate(
+        qc,
+        tzKeys,
+        { todoId: 'todo-utc-today', priority: 2, viewerTz: 'UTC' },
+        post17UtcNow,
+      );
+      const afterUtcPrio = qc.getQueryData<MyWork>(utcMyWorkKey)?.todos.find((t) => t.id === 'todo-utc-today');
+      expect(afterUtcPrio).toMatchObject({
+        priority: 2,
+        group: 'today',
+        overdue: false,
+        timeZone: 'UTC',
+      });
+
+      // Priority-only quickUpdate preserves the todo's own timeZone (matching server todoStanding).
+      applyOptimisticTodoQuickUpdate(
+        qc,
+        tzKeys,
+        { todoId: 'todo-vn-today', priority: 2, viewerTz: 'UTC' },
+        post17UtcNow,
+      );
+      const afterVnPrio = qc.getQueryData<MyWork>(utcMyWorkKey)?.todos.find((t) => t.id === 'todo-vn-today');
+      expect(afterVnPrio).toMatchObject({
+        priority: 2,
+        group: 'today',
+        overdue: false,
+        timeZone: DEFAULT_TIME_ZONE,
+      });
+
+      // Re-dating to viewer's local today switches timeZone to viewerTz and keeps group 'today'.
+      applyOptimisticTodoQuickUpdate(
+        qc,
+        tzKeys,
+        { todoId: 'todo-vn-today', dueOn: utcToday, viewerTz: 'UTC' },
+        post17UtcNow,
+      );
+      const afterRedate = qc.getQueryData<MyWork>(utcMyWorkKey)?.todos.find((t) => t.id === 'todo-vn-today');
+      expect(afterRedate).toMatchObject({
+        dueOn: utcToday,
+        group: 'today',
+        overdue: false,
+        timeZone: 'UTC',
+      });
+    } finally {
+      qc.clear();
+    }
   });
 });
 

@@ -4,11 +4,19 @@
 // or loosened without updating this policy fails the build and triggers security review.
 
 export const BASE_PERMISSIONS = ['identity', 'storage'] as const;
-// Asked only when the member turns the meetings feature on, and given back when it is turned off (`activeTab` lets the popup read the active meeting tab URL on click to prevent duplicate capture, #4123).
-export const MEETINGS_OPTIONAL_PERMISSIONS = ['offscreen', 'tabCapture', 'activeTab'] as const;
+// Asked only when the member turns the meetings feature on, and given back when it is turned off (`activeTab` lets the popup read the active meeting tab URL on click to prevent duplicate capture, #4123; `scripting` + pinned meeting origins enable live call badge detection and room title extraction).
+export const MEETINGS_OPTIONAL_PERMISSIONS = ['offscreen', 'tabCapture', 'activeTab', 'scripting'] as const;
+// Strictly pinned meeting host origins asked only when the member turns Meetings on, and revoked when turned off (owner decision 2026-12-16).
+export const MEETINGS_OPTIONAL_HOST_PERMISSIONS = [
+  'https://meet.google.com/*',
+  'https://*.zoom.us/*',
+  'https://teams.microsoft.com/*',
+  'https://teams.live.com/*',
+] as const;
 // Asked only when the member enables the Web Clipper toggle inside Notes, and given back when turned off.
 export const WEB_CLIPPER_OPTIONAL_PERMISSIONS = ['activeTab', 'scripting'] as const;
 export const OPTIONAL_PERMISSIONS = [...new Set([...MEETINGS_OPTIONAL_PERMISSIONS, ...WEB_CLIPPER_OPTIONAL_PERMISSIONS])] as const;
+export const OPTIONAL_HOST_PERMISSIONS = [...MEETINGS_OPTIONAL_HOST_PERMISSIONS] as const;
 // The Ludy Cloud API origin granted at install (`https://api.ludy.vn/*`).
 export const DEFAULT_HOST_PERMISSIONS = ['https://api.ludy.vn/*'] as const;
 
@@ -24,11 +32,13 @@ const FORBIDDEN_KEYS = [
   'update_url',
   'declarative_net_request',
   'sandbox',
-  'optional_host_permissions',
 ] as const;
 
 const sameSet = (actual: unknown, expected: readonly string[]): boolean =>
-  Array.isArray(actual) && actual.length === expected.length && [...actual].map(String).sort().join('\n') === [...expected].sort().join('\n');
+  Array.isArray(actual) &&
+  actual.length === expected.length &&
+  actual.every((item): item is string => typeof item === 'string') &&
+  [...actual].sort().join('\n') === [...expected].sort().join('\n');
 
 // `web_accessible_resources` is absent, or exactly one entry: `connected.html` for the pinned app origin pattern, with no extra keys (`extension_ids`, `use_dynamic_url`).
 function webAccessibleViolations(value: unknown, appMatches: readonly string[]): string[] {
@@ -57,6 +67,9 @@ export function manifestViolations(manifest: Record<string, unknown>, expected?:
   if (!sameSet(manifest.permissions, BASE_PERMISSIONS)) problems.push(`permissions must be exactly [${BASE_PERMISSIONS.join(', ')}], found ${JSON.stringify(manifest.permissions)}`);
   if (!sameSet(manifest.optional_permissions, OPTIONAL_PERMISSIONS)) {
     problems.push(`optional_permissions must be exactly [${OPTIONAL_PERMISSIONS.join(', ')}], found ${JSON.stringify(manifest.optional_permissions)}`);
+  }
+  if (!sameSet(manifest.optional_host_permissions, OPTIONAL_HOST_PERMISSIONS)) {
+    problems.push(`optional_host_permissions must be exactly [${OPTIONAL_HOST_PERMISSIONS.join(', ')}], found ${JSON.stringify(manifest.optional_host_permissions)}`);
   }
   if (!sameSet(manifest.host_permissions, hostPermissions)) {
     problems.push(`host_permissions must be exactly [${hostPermissions.join(', ')}], found ${JSON.stringify(manifest.host_permissions)}`);

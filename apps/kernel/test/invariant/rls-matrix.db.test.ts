@@ -216,6 +216,8 @@ const PENDING_TABLES = new Set<string>([
   // project_comms_read, and project_comms_thread under #2604 project_visibility and briefing_sealed_closed.
   // #8340 (Wave 17D Slice 2): ludy_projects.project_comms_attachment and ludy_projects.project_comms_bookmark graduated to active RLS checks.
   // #8342 (Wave 17F Slice 1): ludy_projects.project_intake_form graduated into active RLS checks.
+  // #9409 (Wave 23 Slice 2, Step 0): per-project member ICS calendar feed (SHA-256 token hash only). Lands before its table.
+  'ludy_projects.project_calendar_feed',
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
@@ -431,6 +433,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_projects.project_automation_proposal', () => 'false'], // Projects Pro Wave 13 (#6617 / #6618 / #6621, ADR-0066); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_automation_rule', () => 'false'], // Projects Pro Wave 13 (#6617 / #6618 / #6621, ADR-0066); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_automation_run', () => 'false'], // Projects Pro Wave 13 (#6617 / #6618 / #6621, ADR-0066); read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_calendar_feed', () => 'false'], // Per-project member ICS feed (#9409 Step 0, ADR-0037); owner-only in user context, agent contexts read none.
   ['ludy_projects.project_comms_attachment', () => 'false'], // Projects Comms v2 Wave 17D (#8340); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_comms_bookmark', () => 'false'], // Author-only personal Comms message bookmarks (#8340); owner-only in user context, agent contexts read none.
   ['ludy_projects.project_comms_channel', () => 'false'], // Projects Comms Wave 15G (#7715 / #7716 / #7717); read in user and system contexts only, agent contexts read none.
@@ -711,6 +714,8 @@ const AUTHOR_ONLY = new Map<string, string>([
   ['ludy_notes.todo_filter', 'false'],
   // A personal to-do list is its owner's alone, the system context's included (ADR-0037).
   ['ludy_notes.todo_list', 'false'],
+  // Per-project member ICS calendar feed (#9409 Step 0, Refs #9407): owner-only in user context, system sees and changes none.
+  ['ludy_projects.project_calendar_feed', 'false'],
   // Author-only personal Comms message bookmarks (#8340, Wave 17D Slice 2): read and written by that member alone in a user context; the system context sees and changes none of it.
   ['ludy_projects.project_comms_bookmark', 'false'],
   // Per-member starred envelope state (#7358 / #7353 Slice 15a): read and written by that member alone in a user context; the system context sees and changes none of it.
@@ -7812,6 +7817,23 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           trigger_event: 'task.created',
           depth: 0,
           status: 'applied',
+        },
+      };
+    },
+  },
+  // Wave 23 Slice 2 (#9409 Step 0, Refs #9407): per-project member revocable ICS calendar feed (SHA-256 token hash only); tenant roles update only privacy/filter preferences and revoked_at.
+  'ludy_projects.project_calendar_feed': {
+    update: { set: 'revoked_at = revoked_at' },
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      return {
+        setup: [{ table: 'ludy_projects.project', values: project }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          project_id: project.id,
+          member_id: o.owner,
+          token_sha256: hex64(),
         },
       };
     },

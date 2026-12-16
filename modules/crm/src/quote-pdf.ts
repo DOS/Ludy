@@ -39,8 +39,8 @@ async function sellerOf(ctx: Reader, org: Org, frozen: Frozen): Promise<QuoteDoc
 
 // A draft is read live. A quote that has been sent is frozen at the moment of sending (Q2, #2694): the buyer is the snapshot taken then and the date is the
 // day it was sent, so the file does not move when the customer's record changes; the seller is `sellerOf`.
-export async function loadQuoteDocument(ctx: Reader, quoteId: string): Promise<QuoteDocumentData> {
-  const quote = await loadQuote(ctx, quoteId);
+export async function loadQuoteDocument(ctx: Reader, quoteId: string, now: Date = new Date()): Promise<QuoteDocumentData> {
+  const quote = await loadQuote(ctx, quoteId, now);
   const row = await ctx.trx
     .selectFrom('ludy_crm.quote')
     .select(['sent_at', 'issuer_entity_id', 'buyer_name', 'buyer_tax_code', 'buyer_address', 'buyer_email', 'seller_name', 'seller_tax_code', 'seller_address', 'seller_phone', 'seller_email', 'seller_bank_note', 'seller_logo_file_id', 'seller_logo_frozen'])
@@ -99,3 +99,51 @@ export const quoteMailDocument = defineCommand({
 });
 
 export const quotePdfCommands = [quoteMailDocument];
+
+const attestedLogoPdfs = new Map<string, { pdfSha256: string; count: number }>();
+
+function logoAttestationKey(params: {
+  orgId: string;
+  quoteId: string;
+  logoFileId: string;
+  logoFileSha256: string;
+}): string {
+  return `${params.orgId}:${params.quoteId}:${params.logoFileId}:${params.logoFileSha256}`;
+}
+
+// Records the server-computed SHA-256 of a sent quote PDF rendered with its DB-verified letterhead logo
+// outside the DB transaction for the duration of the caller's synchronous in-process Runtime.execute call.
+// Ref-counted release avoids TTL expiration under lock waits/retries and prevents overlapping calls from
+// clearing each other; no cross-process store is needed because os.crm.quotes.accept runs in-process and
+// crm.quote.accept_approved rejects 'esign'.
+export function attestSentQuoteLogoPdf(params: {
+  orgId: string;
+  quoteId: string;
+  logoFileId: string;
+  logoFileSha256: string;
+  pdfSha256: string;
+}): () => void {
+  const key = logoAttestationKey(params);
+  const existing = attestedLogoPdfs.get(key);
+  const pdfSha256 = params.pdfSha256.toLowerCase();
+  const next = existing ? { pdfSha256, count: existing.count + 1 } : { pdfSha256, count: 1 };
+  attestedLogoPdfs.set(key, next);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const cur = attestedLogoPdfs.get(key);
+    if (!cur) return;
+    if (cur.count <= 1) attestedLogoPdfs.delete(key);
+    else cur.count -= 1;
+  };
+}
+
+export function getAttestedSentQuoteLogoPdf(params: {
+  orgId: string;
+  quoteId: string;
+  logoFileId: string;
+  logoFileSha256: string;
+}): string | null {
+  return attestedLogoPdfs.get(logoAttestationKey(params))?.pdfSha256 ?? null;
+}

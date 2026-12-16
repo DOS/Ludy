@@ -93,6 +93,8 @@ export const DEPS_REACH: Readonly<Record<string, readonly Reach[]>> = {
   'channels.broker': [],
   'channels.publishers': ['publishers'],
   'channels.refreshers': ['provider:channel'],
+  // Narrowed external OAuth hub revoker for Social channels drained after disconnect or erase_channel (#9255, #9354): bound to the operator-pinned hub origin over HTTPS with zero redirects.
+  'channels.oauthHubRevoker': ['provider:channel'],
   // The bank feed adapters (ADR-0039, #2044): the offline sandbox reaches nothing; a real adapter is classified here,
   // with its provider, before it is added.
   'channels.bankFeeds': [],

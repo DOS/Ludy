@@ -921,3 +921,134 @@ describe('withOAuthHubPublisher & withOAuthHubConversationAdapter (#9255)', () =
     expect(new ZaloOaPublisher({ hubBacked: true }).provider).toBe('zalo_oa');
   });
 });
+
+describe('OAuthHubClient streaming, BOM, and 429 handling (#9354)', () => {
+  it('parses multi-chunk UTF-8 JSON payloads split across multi-byte characters', async () => {
+    const jsonText = JSON.stringify({
+      connectionId: CONN_ID,
+      provider: 'facebook-page',
+      access_token: 'RAW-FB-TOKEN',
+      metadata: { displayName: 'Quán Cà Phê Việt' },
+    });
+    const bytes = new TextEncoder().encode(jsonText);
+    const split = jsonText.indexOf('Quán') + 3;
+    const client = new OAuthHubClient({
+      baseUrl: HUB_URL,
+      apiKey: API_KEY,
+      fetch: async () => {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(bytes.subarray(0, split));
+            controller.enqueue(bytes.subarray(split));
+            controller.close();
+          },
+        });
+        return new Response(stream, { status: 200, headers: { 'content-type': 'application/json' } });
+      },
+    });
+
+    const cred = await client.resolveCredential('facebook-page', CONN_ID);
+    expect(cred.access_token).toBe('RAW-FB-TOKEN');
+    expect(cred.metadata.displayName).toBe('Quán Cà Phê Việt');
+  });
+
+  it('classifies mid-stream timeouts as TIMEOUT, mid-stream errors as NETWORK without leaking secrets, and invalid JSON as BAD_RESPONSE', async () => {
+    let timedOutCancelled = false;
+    const slowBodyClient = new OAuthHubClient({
+      baseUrl: HUB_URL,
+      apiKey: API_KEY,
+      timeoutMs: 15,
+      fetch: async () => {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('{"access_token":"PARTIAL'));
+          },
+          cancel() {
+            timedOutCancelled = true;
+          },
+        });
+        return new Response(stream, { status: 200, headers: { 'content-type': 'application/json' } });
+      },
+    });
+    const timeoutErr = await slowBodyClient.resolveCredential('youtube', CONN_ID).catch((e: unknown) => e);
+    expect(timeoutErr).toBeInstanceOf(OAuthHubError);
+    expect(timeoutErr).toMatchObject({ kind: 'transient', code: 'TIMEOUT' });
+    expect(timedOutCancelled).toBe(true);
+
+    const erroredBodyClient = new OAuthHubClient({
+      baseUrl: HUB_URL,
+      apiKey: API_KEY,
+      fetch: async () => {
+        const stream = new ReadableStream<Uint8Array>(
+          {
+            pull(controller) {
+              controller.error(new Error(`stream reset with ${API_KEY}`));
+            },
+          },
+          new CountQueuingStrategy({ highWaterMark: 0 }),
+        );
+        return new Response(stream, { status: 200, headers: { 'content-type': 'application/json' } });
+      },
+    });
+    const networkErr = await erroredBodyClient.resolveCredential('youtube', CONN_ID).catch((e: unknown) => e);
+    expect(networkErr).toBeInstanceOf(OAuthHubError);
+    expect(networkErr).toMatchObject({ kind: 'transient', code: 'NETWORK' });
+    expect((networkErr as Error).message).not.toContain(API_KEY);
+
+    const badJsonClient = new OAuthHubClient({
+      baseUrl: HUB_URL,
+      apiKey: API_KEY,
+      fetch: async () => new Response('not-json', { status: 200, headers: { 'content-type': 'text/plain' } }),
+    });
+    const badJsonErr = await badJsonClient.resolveCredential('youtube', CONN_ID).catch((e: unknown) => e);
+    expect(badJsonErr).toBeInstanceOf(OAuthHubError);
+    expect(badJsonErr).toMatchObject({ kind: 'transient', code: 'BAD_RESPONSE' });
+  });
+
+  it('preserves HTTP 429 Retry-After when body read errors and strips leading UTF-8 BOM on JSON responses', async () => {
+    const client429 = new OAuthHubClient({
+      baseUrl: HUB_URL,
+      apiKey: API_KEY,
+      now: () => NOW,
+      fetch: async () => {
+        const stream = new ReadableStream<Uint8Array>(
+          {
+            pull(controller) {
+              controller.error(new Error('429 body aborted'));
+            },
+          },
+          new CountQueuingStrategy({ highWaterMark: 0 }),
+        );
+        return new Response(stream, {
+          status: 429,
+          headers: {
+            'content-type': 'application/json',
+            'retry-after': '120',
+          },
+        });
+      },
+    });
+    const rateErr = await client429.resolveCredential('youtube', CONN_ID).catch((e: unknown) => e);
+    expect(rateErr).toBeInstanceOf(OAuthHubError);
+    expect(rateErr).toMatchObject({ kind: 'rate_limited', code: '429' });
+    expect((rateErr as OAuthHubError).retryAt?.toISOString()).toBe(new Date(NOW.getTime() + 120_000).toISOString());
+
+    const jsonBytes = new TextEncoder().encode(
+      JSON.stringify({
+        connectionId: CONN_ID,
+        provider: 'youtube',
+        access_token: 'RAW-BOM-TOKEN',
+      }),
+    );
+    const bomBytes = new Uint8Array(3 + jsonBytes.byteLength);
+    bomBytes.set([0xef, 0xbb, 0xbf], 0);
+    bomBytes.set(jsonBytes, 3);
+    const bomClient = new OAuthHubClient({
+      baseUrl: HUB_URL,
+      apiKey: API_KEY,
+      fetch: async () => new Response(bomBytes, { status: 200, headers: { 'content-type': 'application/json' } }),
+    });
+    const cred = await bomClient.resolveCredential('youtube', CONN_ID);
+    expect(cred.access_token).toBe('RAW-BOM-TOKEN');
+  });
+});

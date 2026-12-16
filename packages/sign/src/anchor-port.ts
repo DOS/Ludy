@@ -784,3 +784,8 @@ export function parseStrictIso8601(raw: string | undefined | null): number {
 
   return Date.parse(raw);
 }
+
+
+export function isSimulatedSandboxAnchorReceipt(receipt: { providerId?: string | null; txId?: string | null }): boolean {
+  return receipt.providerId === 'sandbox' || (typeof receipt.txId === 'string' && receipt.txId.startsWith('sbx-anchor-'));
+}

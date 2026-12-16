@@ -32,6 +32,7 @@ import { publicErrorMessage } from '../lib/public-errors.ts';
 import {
   intakeTokenOfHash,
   loadProjectIntakeView,
+  readOwnRecordValue,
   submitProjectIntakeForm,
   subscribeToPortalHash,
   validateIntakeCustomAnswers,
@@ -91,7 +92,7 @@ export function PublicIntakeFormCard({
   const handleCustomValueChange = (key: string, value: string) => {
     setCustomValues((prev) => ({ ...prev, [key]: value }));
     setCustomErrors((prev) => {
-      if (!(key in prev)) return prev;
+      if (!Object.hasOwn(prev, key)) return prev;
       const next = { ...prev };
       delete next[key];
       return next;
@@ -297,8 +298,8 @@ export function PublicIntakeFormCard({
               {customQuestions.map((question) => {
                 const inputId = `${idPrefix}-custom-${question.key}`;
                 const errorId = `${inputId}-error`;
-                const fieldValue = customValues[question.key] ?? '';
-                const fieldError = customErrors[question.key];
+                const fieldValue = readOwnRecordValue(customValues, question.key) ?? '';
+                const fieldError = readOwnRecordValue(customErrors, question.key);
 
                 return (
                   <div

@@ -9,6 +9,9 @@ import {
   PROJECT_AUTOMATION_ACTIONS_MAX,
   PROJECT_AUTOMATION_COMMS_MESSAGE_MAX,
   PROJECT_AUTOMATION_CONDITIONS_MAX,
+  PROJECT_AUTOMATION_DUE_SOON_DAYS_DEFAULT,
+  PROJECT_AUTOMATION_DUE_SOON_DAYS_MAX,
+  PROJECT_AUTOMATION_DUE_SOON_DAYS_MIN,
   PROJECT_AUTOMATION_GOAL_HEALTH_VALUES,
   PROJECT_AUTOMATION_RULES_ENABLED_MAX,
   PROJECT_AUTOMATION_RULE_DESCRIPTION_MAX,
@@ -33,6 +36,7 @@ import {
   type ProjectAutomationRunView,
   type ProjectAutomationSimulateInput,
   type ProjectAutomationSimulateResult,
+  type ProjectAutomationTriggerConfig,
   type ProjectAutomationTriggerEvent,
   type ProjectColumn,
   type ProjectCustomField,
@@ -360,6 +364,10 @@ function triggerTranslation(
       return t('automations.triggers.cycle_completed');
     case 'task.overdue':
       return t('automations.triggers.task_overdue');
+    case 'task.due_soon':
+      return t('automations.triggers.task_due_soon');
+    case 'custom_field.changed':
+      return t('automations.triggers.custom_field_changed');
     case 'meeting.minutes_published':
       return t('automations.triggers.meeting_minutes_published');
     case 'meeting.action_item_overdue':
@@ -371,6 +379,25 @@ function triggerTranslation(
     case 'milestone.completed':
       return t('automations.triggers.milestone_completed');
   }
+}
+
+const DUE_SOON_DAYS_OPTIONS = Array.from(
+  { length: PROJECT_AUTOMATION_DUE_SOON_DAYS_MAX - PROJECT_AUTOMATION_DUE_SOON_DAYS_MIN + 1 },
+  (_, index) => PROJECT_AUTOMATION_DUE_SOON_DAYS_MIN + index,
+);
+
+function buildBuilderTriggerConfig(
+  triggerEvent: ProjectAutomationTriggerEvent,
+  daysBefore: number,
+  fieldId: string,
+): ProjectAutomationTriggerConfig | undefined {
+  if (triggerEvent === 'task.due_soon') {
+    return { daysBefore };
+  }
+  if (triggerEvent === 'custom_field.changed') {
+    return fieldId ? { fieldId } : {};
+  }
+  return undefined;
 }
 
 export function ProjectAutomationStudio({
@@ -425,6 +452,8 @@ export function ProjectAutomationStudio({
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [triggerEvent, setTriggerEvent] = useState<ProjectAutomationTriggerEvent>('task.created');
+  const [triggerConfigDaysBefore, setTriggerConfigDaysBefore] = useState<number>(PROJECT_AUTOMATION_DUE_SOON_DAYS_DEFAULT);
+  const [triggerConfigFieldId, setTriggerConfigFieldId] = useState<string>('');
   const [conditionRows, setConditionRows] = useState<ConditionDraftRow[]>(() => [
     createEmptyConditionDraftRow('cond-0', customFields[0]?.id ?? ''),
   ]);
@@ -589,20 +618,33 @@ export function ProjectAutomationStudio({
       const built = draftRowToAction(row);
       if (built) liveActions.push(built);
     }
+    const activeTriggerConfig = buildBuilderTriggerConfig(
+      triggerEvent,
+      triggerConfigDaysBefore,
+      triggerConfigFieldId,
+    );
     return formatAutomationRuleSentence(
-      { triggerEvent, conditions: liveConditions, actions: liveActions },
+      {
+        triggerEvent,
+        ...(activeTriggerConfig ? { triggerConfig: activeTriggerConfig } : {}),
+        conditions: liveConditions,
+        actions: liveActions,
+      },
       ruleSentenceLookup,
       locale,
     );
-  }, [triggerEvent, hasNoConditions, conditionRows, actionRows, ruleSentenceLookup, locale]);
+  }, [triggerEvent, triggerConfigDaysBefore, triggerConfigFieldId, hasNoConditions, conditionRows, actionRows, ruleSentenceLookup, locale]);
   const conditionFieldOptions: readonly ProjectAutomationConditionField[] = isGoalHealthRule
     ? ['goal_health']
     : CONDITION_FIELD_OPTIONS;
+  const disallowWakeForTrigger = triggerEvent === 'task.due_soon' || triggerEvent === 'custom_field.changed';
   const actionTypeOptions = isMeetingRule
     ? MEETING_ACTION_TYPE_OPTIONS
     : isProjectLevelRule
       ? PROJECT_LEVEL_ACTION_TYPE_OPTIONS
-      : ACTION_TYPE_OPTIONS;
+      : disallowWakeForTrigger
+        ? ACTION_TYPE_OPTIONS.filter((opt) => opt !== 'wake_mcp_agent')
+        : ACTION_TYPE_OPTIONS;
 
   const clearStaleNlPreview = () => {
     if (vyDraft !== null) {
@@ -615,6 +657,12 @@ export function ProjectAutomationStudio({
   const handleTriggerChange = (next: ProjectAutomationTriggerEvent) => {
     clearStaleNlPreview();
     setTriggerEvent(next);
+    if (next !== 'task.due_soon') {
+      setTriggerConfigDaysBefore(PROJECT_AUTOMATION_DUE_SOON_DAYS_DEFAULT);
+    }
+    if (next !== 'custom_field.changed') {
+      setTriggerConfigFieldId('');
+    }
     const toMeeting = isProjectAutomationMeetingTrigger(next);
     const toProjectLevel = isProjectAutomationProjectLevelTrigger(next);
     const toGoalHealth = next === 'goal.health_changed';
@@ -632,7 +680,9 @@ export function ProjectAutomationStudio({
     } else if (isMeetingRule || isProjectLevelRule) {
       setConditionRows([createEmptyConditionDraftRow(nextRowId('cond'), customFields[0]?.id ?? '')]);
     }
-    if (toMeeting !== isMeetingRule || toProjectLevel !== isProjectLevelRule) {
+    const toNoWakeTask = next === 'task.due_soon' || next === 'custom_field.changed';
+    const wasNoWakeTask = triggerEvent === 'task.due_soon' || triggerEvent === 'custom_field.changed';
+    if (toMeeting !== isMeetingRule || toProjectLevel !== isProjectLevelRule || toNoWakeTask !== wasNoWakeTask) {
       setActionRows((prev) =>
         actionRowsForTrigger(next, prev, () => createDefaultActionDraftRowFor(next, nextRowId('act'), actionDefaults)),
       );
@@ -645,6 +695,8 @@ export function ProjectAutomationStudio({
     setName('');
     setDescription('');
     setTriggerEvent('task.created');
+    setTriggerConfigDaysBefore(PROJECT_AUTOMATION_DUE_SOON_DAYS_DEFAULT);
+    setTriggerConfigFieldId('');
     setConditionRows([createEmptyConditionDraftRow(nextRowId('cond'), customFields[0]?.id ?? '')]);
     setActionRows([createDefaultActionDraftRow(nextRowId('act'), actionDefaults)]);
     setFormError(null);
@@ -710,6 +762,7 @@ export function ProjectAutomationStudio({
           name: res.draft.name,
           description: res.draft.description,
           triggerEvent: res.draft.triggerEvent,
+          triggerConfig: res.draft.triggerConfig,
           conditions: res.draft.conditions,
           actions: res.draft.actions,
           aiDrafted: source === 'ai',
@@ -847,6 +900,7 @@ export function ProjectAutomationStudio({
     name: string;
     description: string | null | undefined;
     triggerEvent: ProjectAutomationTriggerEvent;
+    triggerConfig?: ProjectAutomationTriggerConfig | undefined;
     conditions: readonly ProjectAutomationCondition[];
     actions: readonly ProjectAutomationAction[];
     aiDrafted: boolean;
@@ -856,6 +910,8 @@ export function ProjectAutomationStudio({
     setName(payload.name.slice(0, PROJECT_AUTOMATION_RULE_NAME_MAX));
     setDescription((payload.description ?? '').slice(0, PROJECT_AUTOMATION_RULE_DESCRIPTION_MAX));
     setTriggerEvent(payload.triggerEvent);
+    setTriggerConfigDaysBefore(payload.triggerConfig?.daysBefore ?? PROJECT_AUTOMATION_DUE_SOON_DAYS_DEFAULT);
+    setTriggerConfigFieldId(payload.triggerConfig?.fieldId ?? '');
     setConditionRows(
       payload.conditions.length > 0
         ? payload.conditions.slice(0, PROJECT_AUTOMATION_CONDITIONS_MAX).map((c) => conditionToDraftRow(c, nextRowId('cond')))
@@ -904,6 +960,7 @@ export function ProjectAutomationStudio({
       name: payload.name,
       description: payload.description,
       triggerEvent: payload.triggerEvent,
+      triggerConfig: payload.triggerConfig,
       conditions: payload.conditions ?? [],
       actions: payload.actions,
       aiDrafted: false,
@@ -917,6 +974,7 @@ export function ProjectAutomationStudio({
       name: vyDraft.name,
       description: vyDraft.description,
       triggerEvent: vyDraft.triggerEvent,
+      triggerConfig: vyDraft.triggerConfig,
       conditions: vyDraft.conditions,
       actions: vyDraft.actions,
       aiDrafted: vyDraftSource !== 'deterministic',
@@ -931,6 +989,7 @@ export function ProjectAutomationStudio({
       name: rule.name,
       description: rule.description,
       triggerEvent: rule.triggerEvent,
+      triggerConfig: rule.triggerConfig,
       conditions: rule.conditions,
       actions: rule.actions,
       aiDrafted: rule.aiDrafted,
@@ -945,6 +1004,7 @@ export function ProjectAutomationStudio({
       name: clonedName,
       description: rule.description,
       triggerEvent: rule.triggerEvent,
+      ...(rule.triggerConfig ? { triggerConfig: rule.triggerConfig } : {}),
       conditions: rule.conditions,
       actions: rule.actions,
       enabled: atLimit ? false : rule.enabled,
@@ -1014,10 +1074,12 @@ export function ProjectAutomationStudio({
     setFormError(null);
     const built = buildDraftPayload();
     if (!built) return;
+    const triggerConfig = buildBuilderTriggerConfig(triggerEvent, triggerConfigDaysBefore, triggerConfigFieldId);
     setDryRunLabel(name.trim() || t('automations.dryRun.builderLabel'));
     simulateRule.mutate({
       projectId,
       triggerEvent,
+      ...(triggerConfig && Object.keys(triggerConfig).length > 0 ? { triggerConfig } : {}),
       conditions: built.conditions,
       actions: built.actions,
     });
@@ -1029,6 +1091,7 @@ export function ProjectAutomationStudio({
     simulateRule.mutate({
       projectId,
       triggerEvent: rule.triggerEvent,
+      ...(rule.triggerConfig ? { triggerConfig: rule.triggerConfig } : {}),
       conditions: rule.conditions,
       actions: rule.actions,
     });
@@ -1043,6 +1106,7 @@ export function ProjectAutomationStudio({
     const built = buildDraftPayload();
     if (!built) return;
     const { conditions, actions: builtActions } = built;
+    const triggerConfig = buildBuilderTriggerConfig(triggerEvent, triggerConfigDaysBefore, triggerConfigFieldId);
 
     if (editingRuleId) {
       updateRule.mutate(
@@ -1052,6 +1116,7 @@ export function ProjectAutomationStudio({
           name: trimmedName,
           description: description.trim() || null,
           triggerEvent,
+          triggerConfig: triggerConfig ?? {},
           conditions,
           actions: builtActions,
           idempotencyKey: crypto.randomUUID(),
@@ -1071,6 +1136,7 @@ export function ProjectAutomationStudio({
       name: trimmedName,
       description: description.trim() || null,
       triggerEvent,
+      ...(triggerConfig && Object.keys(triggerConfig).length > 0 ? { triggerConfig } : {}),
       conditions,
       actions: builtActions,
       enabled: !atLimit,
@@ -1086,6 +1152,7 @@ export function ProjectAutomationStudio({
       name: vyDraft.name.slice(0, PROJECT_AUTOMATION_RULE_NAME_MAX),
       description: vyDraft.description?.slice(0, PROJECT_AUTOMATION_RULE_DESCRIPTION_MAX) ?? null,
       triggerEvent: vyDraft.triggerEvent,
+      ...(vyDraft.triggerConfig ? { triggerConfig: vyDraft.triggerConfig } : {}),
       conditions: vyDraft.conditions,
       actions: vyDraft.actions,
       enabled: !atLimit,
@@ -1507,6 +1574,60 @@ export function ProjectAutomationStudio({
                       </NativeSelectOption>
                     ))}
                   </NativeSelect>
+                  {triggerEvent === 'task.due_soon' && (
+                    <div className="space-y-1 pt-1.5">
+                      <Label htmlFor={`${formId}-days-before`}>{t('automations.form.triggerDaysBeforeLabel')}</Label>
+                      <NativeSelect
+                        id={`${formId}-days-before`}
+                        value={String(triggerConfigDaysBefore)}
+                        onChange={(e) => {
+                          clearStaleNlPreview();
+                          const nextDays = Number.parseInt(e.target.value, 10);
+                          if (Number.isInteger(nextDays)) {
+                            setTriggerConfigDaysBefore(nextDays);
+                          }
+                        }}
+                        data-testid="automations-rule-days-before-select"
+                      >
+                        {DUE_SOON_DAYS_OPTIONS.map((days) => (
+                          <NativeSelectOption key={days} value={String(days)}>
+                            {t('automations.form.triggerDaysBeforeOption', { days })}
+                          </NativeSelectOption>
+                        ))}
+                      </NativeSelect>
+                      <p className="text-xs text-muted-foreground" data-testid="automations-rule-due-soon-help">
+                        {t('automations.form.triggerDueSoonHelp')}
+                      </p>
+                    </div>
+                  )}
+                  {triggerEvent === 'custom_field.changed' && (
+                    <div className="space-y-1 pt-1.5">
+                      <Label htmlFor={`${formId}-trigger-cf`}>{t('automations.form.triggerCustomFieldLabel')}</Label>
+                      <NativeSelect
+                        id={`${formId}-trigger-cf`}
+                        value={triggerConfigFieldId}
+                        onChange={(e) => {
+                          clearStaleNlPreview();
+                          setTriggerConfigFieldId(e.target.value);
+                        }}
+                        data-testid="automations-rule-custom-field-select"
+                      >
+                        <NativeSelectOption value="">{t('automations.form.triggerCustomFieldAll')}</NativeSelectOption>
+                        {customFields
+                          .filter((cf) => cf.archivedAt === null || cf.id === triggerConfigFieldId)
+                          .map((cf) => (
+                            <NativeSelectOption key={cf.id} value={cf.id}>
+                              {cf.archivedAt ? `${cf.name} (${t('automations.form.triggerCustomFieldArchived')})` : cf.name}
+                            </NativeSelectOption>
+                          ))}
+                        {triggerConfigFieldId && !customFields.some((cf) => cf.id === triggerConfigFieldId) && (
+                          <NativeSelectOption value={triggerConfigFieldId}>
+                            {t('automations.form.triggerCustomFieldArchived')}
+                          </NativeSelectOption>
+                        )}
+                      </NativeSelect>
+                    </div>
+                  )}
                   {triggerEvent === 'meeting.minutes_published' && (
                     <p className="text-xs text-muted-foreground" data-testid="automations-rule-minutes-published-help">
                       {t('automations.form.meetingMinutesPublishedHelp')}

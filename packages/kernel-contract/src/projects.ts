@@ -683,6 +683,7 @@ export const zProjectTaskCard = z.object({
   subIssueDoneCount: z.number().int().nonnegative().optional(),
   attachmentCount: z.number().int().nonnegative().optional(),
   customFields: z.array(zProjectTaskCustomFieldValue).optional(),
+  goals: z.array(zProjectGoalAlignmentBadge).optional(),
 });
 export type ProjectTaskCard = z.infer<typeof zProjectTaskCard>;
 

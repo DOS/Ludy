@@ -2916,6 +2916,8 @@ export const PROJECT_AUTOMATION_TRIGGER_EVENTS = [
   'triage.received',
   'cycle.completed',
   'task.overdue',
+  'task.due_soon',
+  'custom_field.changed',
   'meeting.minutes_published',
   'meeting.action_item_overdue',
   'goal.health_changed',
