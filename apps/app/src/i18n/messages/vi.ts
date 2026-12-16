@@ -12595,6 +12595,10 @@ export const vi = {
       colRetention: 'Lưu âm thanh',
       readersCount: '{count, number} người đọc',
       openActionsCount: '{count, number} việc mở',
+      moreBadgesAria: 'Xem thêm {count} nhãn và liên kết của {title}',
+      moreBadgesTitle: 'Nhãn & liên kết khác',
+      moreLabelsHeading: 'Nhãn',
+      moreLinksHeading: 'Liên kết',
     },
     openFocus: {
       submit: '{gm} chọn việc nên làm trước',
