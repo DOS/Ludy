@@ -374,6 +374,7 @@ type AppliedStatusMutation = {
 
 export interface OptimisticStatusResult {
   org: string | null;
+  action: 'resolve' | 'reopen';
   currentUserId: string | null;
   snapshots: QueryCacheSnapshot;
   statusMeta: Map<
@@ -429,6 +430,7 @@ export async function applyOptimisticConversationStatus(
   if (ids.size === 0) {
     return {
       org,
+      action,
       currentUserId,
       snapshots: [],
       statusMeta,
@@ -458,6 +460,7 @@ export async function applyOptimisticConversationStatus(
   if (activeOrg() !== org) {
     return {
       org,
+      action,
       currentUserId,
       snapshots: [],
       statusMeta,
@@ -525,6 +528,7 @@ export async function applyOptimisticConversationStatus(
   if (typeof qc.setQueryData !== 'function') {
     return {
       org,
+      action,
       currentUserId,
       snapshots,
       statusMeta,
@@ -652,6 +656,7 @@ export async function applyOptimisticConversationStatus(
   }
   return {
     org,
+    action,
     currentUserId,
     snapshots,
     statusMeta,
@@ -719,12 +724,21 @@ export function rollbackOptimisticConversationStatus(
       const info = result.statusMeta.get(c.id);
       const statusKnown = Boolean(info?.statusKnown);
       const keyEpoch = result.keyEpochs.get(keyId);
-      const canRevertDetail = applied ? isCacheInAppliedEpoch(qc, key, keyEpoch) : statusKnown;
+      const canRevertDetail = applied ? isCacheInAppliedEpoch(qc, key, keyEpoch) : statusKnown && !detailIsExternal;
       const targetPrevStatus = applied ? applied.prevStatus : info?.prevStatus;
       const expectedNextStatus = applied ? applied.nextStatus : info?.nextStatus;
+      const detailLive = liveById.get(c.id);
+      const externalDetailOverride = Boolean(
+        detailLive?.fromExternal &&
+          targetPrevStatus !== undefined &&
+          detailLive.row.status !== targetPrevStatus &&
+          (detailLive.rank.lastSeq > c.lastSeq ||
+            (detailLive.rank.lastSeq === c.lastSeq && detailLive.rank.updatedAt >= detailRank.updatedAt)),
+      );
       const convMatches = Boolean(
         revertIds.has(c.id) &&
           canRevertDetail &&
+          !externalDetailOverride &&
           targetPrevStatus !== undefined &&
           expectedNextStatus !== undefined &&
           c.status === expectedNextStatus &&
@@ -806,9 +820,9 @@ export function rollbackOptimisticConversationStatus(
             if (!info || listStatus !== info.prevStatus) return false;
             const liveEntry = resolveFresherLive(liveById, cid, saved);
             const live = liveEntry?.row;
-            // Skip re-inserting stale removed rows if another cache moved to an unrelated status or a fresh server update settled status.
+            // Skip re-inserting stale removed rows if another cache moved to an unrelated status or a fresh server update settled reopen.
             if (liveEntry) {
-              if (info.statusKnown) {
+              if (info.statusKnown && result.action === 'resolve') {
                 if (liveEntry.row.status !== info.prevStatus && liveEntry.row.status !== info.nextStatus) return false;
               } else if (
                 (liveEntry.fromExternal && liveEntry.row.status !== info.prevStatus) ||
@@ -865,8 +879,14 @@ export function rollbackOptimisticConversationStatus(
       if (!matchesCountScope(info, input)) continue;
       const liveEntry = liveById.get(cid);
       if (liveEntry) {
-        if (info.statusKnown && liveEntry.row.status !== info.nextStatus && liveEntry.row.status !== info.prevStatus) continue;
-        if (!info.statusKnown && liveEntry.fromExternal && liveEntry.row.status !== info.prevStatus) continue;
+        if (info.statusKnown && result.action === 'resolve') {
+          if (liveEntry.row.status !== info.nextStatus && liveEntry.row.status !== info.prevStatus) continue;
+        } else if (
+          (liveEntry.fromExternal && liveEntry.row.status !== info.prevStatus) ||
+          (!liveEntry.fromExternal && liveEntry.row.status !== info.nextStatus && liveEntry.row.status !== info.prevStatus)
+        ) {
+          continue;
+        }
       }
       counts[info.prevStatus] = (counts[info.prevStatus] ?? 0) + 1;
       changed = true;
@@ -921,14 +941,16 @@ export async function applyOptimisticConversationAssignee(
   const qc = queryClient as QueryCacheClientOps;
   const assigneeRank = new Map<string, SnapshotRank>();
   const preApplyDetailRanks = new Map<string, SnapshotRank>();
+  const preApplyListRanks = new Map<string, SnapshotRank>();
   for (const [key, data] of snapshots) {
     if (!data || typeof data !== 'object' || qc.getQueryState?.(key)?.status === 'error') continue;
+    const keyId = JSON.stringify(key);
     const updatedAt = qc.getQueryState?.(key)?.dataUpdatedAt ?? 0;
     if ('conversation' in data && (data as ConversationDetail).conversation) {
       const c = (data as ConversationDetail).conversation;
       if (!ids.has(c.id)) continue;
       const rank: SnapshotRank = { lastSeq: c.lastSeq, updatedAt, isDetail: true };
-      preApplyDetailRanks.set(JSON.stringify(key), rank);
+      preApplyDetailRanks.set(keyId, rank);
       if (isFresherRank(rank, assigneeRank.get(c.id))) {
         assigneeRank.set(c.id, rank);
         assigneeMeta.set(c.id, { prevAssignee: c.assigneeUserId });
@@ -937,6 +959,7 @@ export async function applyOptimisticConversationAssignee(
       for (const c of collectListRows(data)) {
         if (!ids.has(c.id)) continue;
         const rank: SnapshotRank = { lastSeq: c.lastSeq, updatedAt, isDetail: false };
+        if (isFresherRank(rank, preApplyListRanks.get(keyId))) preApplyListRanks.set(keyId, rank);
         if (isFresherRank(rank, assigneeRank.get(c.id))) {
           assigneeRank.set(c.id, rank);
           assigneeMeta.set(c.id, { prevAssignee: c.assigneeUserId });
@@ -957,6 +980,7 @@ export async function applyOptimisticConversationAssignee(
       const keyId = JSON.stringify(key);
       const entryUpdatedAt = qc.getQueryState?.(key)?.dataUpdatedAt ?? 0;
       const removedById = new Map<string, SavedRemovedListRow>();
+      let bestListTargetRank: SnapshotRank | undefined;
       const { nextData, changed } = transformConversationList(data, (rows, pageIndex) => {
         let pageChanged = false;
         const out: ConversationSummary[] = [];
@@ -965,6 +989,8 @@ export async function applyOptimisticConversationAssignee(
             out.push(row);
             return;
           }
+          const targetRank = assigneeRank.get(row.id);
+          if (targetRank && isFresherRank(targetRank, bestListTargetRank)) bestListTargetRank = targetRank;
           const outsideMeFilter =
             assigneeFilter === 'me' &&
             (currentUserId ? assigneeUserId !== currentUserId : assigneeUserId === null || assigneeUserId !== row.assigneeUserId);
@@ -985,6 +1011,7 @@ export async function applyOptimisticConversationAssignee(
       if (changed) {
         if (removedById.size > 0) removedLists.set(keyId, { key, removedById });
         writeOptimisticCacheData(qc, key, nextData, entryUpdatedAt);
+        recordStaleApplyStamp(qc, key, preApplyListRanks.get(keyId), bestListTargetRank, staleAtApply);
       }
     } else if ('conversation' in data && (data as ConversationDetail).conversation) {
       const detail = data as ConversationDetail;

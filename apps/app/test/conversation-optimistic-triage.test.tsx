@@ -879,6 +879,20 @@ describe('optimistic cache helpers and safety invariants (#9224)', () => {
     // Server confirmed c15 is 'new', so resolvedOnlyKey must NOT resurrect c15 as 'resolved', while c16 returns to resolvedOnlyKey.
     expect(rolledResolved.map((c) => c.id)).toEqual([id(16)]);
 
+    // Reopen with cached fresh detail (statusKnown === true) also avoids resurrecting removed resolved rows or counts on external push.
+    const c17 = makeSummary(id(17), { status: 'resolved', lastSeq: 5 });
+    const c17DetailKey = orpc.conversations.get.queryOptions({ input: { conversationId: id(17) } }).queryKey;
+    testState.qc.setQueryData(c17DetailKey, makeDetail(c17), { updatedAt: 2000 });
+    testState.qc.setQueryData(resolvedOnlyKey, { pages: [{ conversations: [c17], more: false }], pageParams: [undefined] }, { updatedAt: 2000 });
+    testState.qc.setQueryData(countsKey, { new: 0, pending: 0, resolved: 1, unread: 0 });
+    const knownReopen = await applyOptimisticConversationStatus([id(17)], 'reopen', 'u1');
+    expect(knownReopen.statusMeta.get(id(17))?.statusKnown).toBe(true);
+    testState.qc.setQueryData(c17DetailKey, makeDetail({ ...c17, status: 'new' }), { updatedAt: 2000 });
+    rollbackOptimisticConversationStatus(knownReopen);
+    expect((testState.qc.getQueryData(c17DetailKey) as ConversationDetail).conversation.status).toBe('new');
+    expect((testState.qc.getQueryData(resolvedOnlyKey) as { pages: Array<{ conversations: ConversationSummary[] }> }).pages[0]!.conversations).toHaveLength(0);
+    expect(testState.qc.getQueryData(countsKey)).toEqual({ new: 1, pending: 0, resolved: 0, unread: 0 });
+
     // Completing A must NOT cancel unrelated conversation B's in-flight conversations.get fetch, while restarting A's own cancelled fetch on error.
     const convA = makeSummary(id(20), { status: 'new' });
     const convB = makeSummary(id(21), { status: 'new' });
