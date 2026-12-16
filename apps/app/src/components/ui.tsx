@@ -495,22 +495,30 @@ export function DataTable({ head, numeric = [], foot, stacked = false, stickyFir
   const header = useRef<HTMLTableSectionElement>(null);
   useScrollRoom(header, 'top', scroller);
   const [scrolls, setScrolls] = useState(false);
+  const [scrolledToEnd, setScrolledToEnd] = useState(true);
   useLayoutEffect(() => {
     const el = scroller.current;
     if (!el) return;
-    const measure = () => setScrolls(el.scrollHeight > el.clientHeight + 1 || el.scrollWidth > el.clientWidth + 1);
+    const measure = () => {
+      setScrolls(el.scrollHeight > el.clientHeight + 1 || el.scrollWidth > el.clientWidth + 1);
+      setScrolledToEnd(el.scrollWidth <= el.clientWidth + 1 || el.scrollLeft + el.clientWidth >= el.scrollWidth - 1);
+    };
     measure();
+    el.addEventListener('scroll', measure);
     const observer = new ResizeObserver(measure);
     observer.observe(el);
     if (el.firstElementChild) observer.observe(el.firstElementChild);
-    return () => observer.disconnect();
+    return () => {
+      el.removeEventListener('scroll', measure);
+      observer.disconnect();
+    };
   }, []);
   return (
     <div className={cn('overflow-hidden rounded-xl border bg-card print:overflow-visible', stacked && 'max-sm:border-0 max-sm:bg-transparent')}>
       <Table
         stickyFirstCol={stickyFirstCol}
         className={cn(fit ? 'min-w-0' : 'min-w-[640px]', '[&_td]:whitespace-normal print:min-w-0', stacked && STACKED)}
-        container={{ ref: scroller, className: cn('max-h-[max(24rem,calc(100dvh-10rem))] overflow-y-auto print:max-h-none print:overflow-visible', stacked && 'max-sm:max-h-none max-sm:overflow-visible', scrollFade && 'accounting-table-scroll-fade'), tabIndex: scrolls ? 0 : undefined }}
+        container={{ ref: scroller, className: cn('max-h-[max(24rem,calc(100dvh-10rem))] overflow-y-auto print:max-h-none print:overflow-visible', stacked && 'max-sm:max-h-none max-sm:overflow-visible', scrollFade && !scrolledToEnd && 'accounting-table-scroll-fade'), tabIndex: scrolls ? 0 : undefined }}
       >
         {/* The rule under the header is a shadow: a collapsed border does not move with a sticky row. */}
         <TableHeader ref={header} className="sticky top-0 z-10 bg-muted [&_th]:bg-muted [&_th]:shadow-[inset_0_-1px_0_var(--color-border)] [&_tr]:border-b-0">

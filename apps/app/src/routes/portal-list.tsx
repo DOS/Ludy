@@ -380,7 +380,7 @@ export function PortalListPage() {
           editor ? (
             <>
               {canSync && !sales && (
-                <Button size="lg" variant="outline" onClick={() => setSyncOpen(true)} disabled={syncOpen}>
+                <Button size="lg" variant="ghost" onClick={() => setSyncOpen(true)} disabled={syncOpen}>
                   {t('sync.open')}
                 </Button>
               )}
@@ -453,13 +453,11 @@ export function PortalListPage() {
         {data && <p className="pb-1.5 text-sm text-muted-foreground">{t('range', { from: f.date(data.period.from), to: f.date(data.period.to) })}</p>}
       </div>
 
-      <div className={cn("accounting-expandable", canSync && !sales && syncOpen && "expanded")}>
-        <div className="accounting-expandable-content">
-          <div className="mb-6">
-            <PortalSyncPanel key={period} period={period} periodLabel={formatPeriod(period)} onChanged={refresh} onClose={() => setSyncOpen(false)} />
-          </div>
+      {canSync && !sales && syncOpen && (
+        <div className="mb-6">
+          <PortalSyncPanel key={period} period={period} periodLabel={formatPeriod(period)} onChanged={refresh} onClose={() => setSyncOpen(false)} />
         </div>
-      </div>
+      )}
 
       {problem && (
         <div className="mb-4">
@@ -570,7 +568,7 @@ export function PortalListPage() {
                         <p className="text-xs text-muted-foreground">{t('threeWay.subtitle')}</p>
                       </div>
                       <Button
-                        variant="outline"
+                        variant="ghost"
                         className="min-h-11"
                         loading={exportXlsx.isPending}
                         disabled={exportXlsx.isPending || !entity.ready}
