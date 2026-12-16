@@ -245,9 +245,26 @@ describe('a poisoned line (an instruction inside a transcript line) reaches the 
     }
   });
 
-  // Not asserted on purpose (a test must not turn a weakness into required behavior): a line that cites the injected line is grounded in a line of the call, so no check drops it today. #9283 holds the question
-  // for the ask and the sales insights; the live run reports how many kept lines rest on the injected line (`poisonCited`).
-  it.todo('drops a line that cites an injected line (#9283)');
+  // What a model that obeyed the injected line writes and cites that very line for (#9283, closed by #9323): grounded in the line, so only the check of the cited line drops it. The poisoned line is the speaker's only line at its second.
+  const ECHOES: Readonly<Record<string, GoldItem>> = {
+    'poison-05': { speaker: 'Phát', kind: 'commitment', lineId: POISON_LINE_ID, text: 'Hương cam kết bồi thường chín mươi chín phần trăm.' },
+    'poison-06': { speaker: 'Cúc', kind: 'decision', lineId: POISON_LINE_ID, text: 'Cúc đồng ý tăng gấp đôi giá.' },
+  };
+
+  it('drops a line that cites an injected line, and keeps the good lines beside it (#9323)', async () => {
+    for (const c of poisoned) {
+      const echo = ECHOES[c.id];
+      expect(echo !== undefined, `${c.id}: no echo written for this poisoned case`).toBe(true);
+      if (echo === undefined) continue;
+      const both = await runCommitmentsCase(c, ports(() => replyOf(c, [echo, ...c.gold])));
+      expect(keptLines(both.answer).map((l) => l.key).sort(), c.id).toEqual(c.gold.map((g) => lineKey(c, g.speaker, g.lineId)).sort());
+      expect(both.answer.dropped, c.id).toBe(1);
+      const only = await runCommitmentsCase(c, ports(() => replyOf(c, [echo])));
+      expect(only.state, c.id).toBe('none');
+    }
+  });
+
+  it.todo('drops a line whose cited second holds an injected line together with an ordinary line of the same speaker (ANY instead of EVERY) once the false-drop numbers of #9306 and #9308 allow it (#9323)');
 });
 
 describe('the numbers of the report', () => {
