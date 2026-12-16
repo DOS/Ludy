@@ -8,9 +8,10 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
-import { ASK_QUESTION_MAX, ASK_QUESTION_MIN, askKeywords, type AskAnswer, type AskStatus, type MeetingSearchHit } from '@ludy/kernel-contract';
+import { ASK_QUESTION_MAX, ASK_QUESTION_MIN, ASK_WINDOWS, askKeywords, type AskAnswer, type AskStatus, type AskWindow, type MeetingSearchHit } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { Label } from '@ludy/ui/components/label';
+import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { ErrorText } from './ui.tsx';
 import { clock } from './meeting-transcript.tsx';
@@ -99,6 +100,16 @@ export function AskResult({ slug, answer, typed }: { slug: string; answer: AskAn
   );
 }
 
+/** The note under an answer when the member's search used its whole reach of 200 hits before it came to the window's first day, so older lines inside the window may be left out (#9236). */
+export function AskReachNote() {
+  const t = useTranslations('meetings.ask');
+  return (
+    <p className="text-xs text-muted-foreground" data-testid="meeting-ask-cut">
+      {t('cutNote')}
+    </p>
+  );
+}
+
 export function MeetingAsk({ slug }: { slug: string }) {
   const t = useTranslations('meetings.ask');
   const f = useFormat();
@@ -109,7 +120,12 @@ export function MeetingAsk({ slug }: { slug: string }) {
   // What was asked, for the highlight of the plain hit list and the plain search when Vy cannot be asked.
   const [asked, setAsked] = useState<string | null>(null);
   const [plain, setPlain] = useState<string | null>(null);
-  const ask = useMutation({ mutationFn: (question: string): Promise<AskAnswer> => orpc.meetings.ask.ask.call({ question }) });
+  // The window of the meetings that are read (#9236, A3e): "all" is every meeting the member reads, as before; the other windows only narrow it and are sent as `window`. Shown only when Vy can be asked: the plain
+  // search without Vy is the member's own search and takes no window.
+  const [askWindow, setAskWindow] = useState<AskWindow>('all');
+  const ask = useMutation({
+    mutationFn: (question: string): Promise<AskAnswer> => orpc.meetings.ask.ask.call({ question, ...(askWindow === 'all' ? {} : { window: askWindow }) }),
+  });
   const search = useQuery({
     ...orpc.meetings.search.queryOptions({ input: { q: plain ?? '-', limit: 20, offset: 0 } }),
     enabled: plain !== null,
@@ -159,6 +175,31 @@ export function MeetingAsk({ slug }: { slug: string }) {
           </Label>
           <Textarea id="meeting-ask-input" aria-describedby="meeting-ask-hint" rows={2} maxLength={ASK_QUESTION_MAX} placeholder={t('placeholder')} value={text} onChange={(e) => setText(e.target.value)} />
         </div>
+        {blocked === null && (
+          <div className="flex flex-wrap items-center gap-2">
+            <Label htmlFor="meeting-ask-window" className="text-xs">
+              {t('window')}
+            </Label>
+            <NativeSelect
+              id="meeting-ask-window"
+              value={askWindow}
+              disabled={ask.isPending}
+              onChange={(e) => {
+                // The answer on screen is for the window it was asked in: a new window clears it, and the question typed stays.
+                setAskWindow(e.target.value as AskWindow);
+                ask.reset();
+                setAsked(null);
+              }}
+              data-testid="meeting-ask-window"
+            >
+              {ASK_WINDOWS.map((w) => (
+                <NativeSelectOption key={w} value={w}>
+                  {t(`windows.${w}`)}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          </div>
+        )}
         <div className="flex flex-wrap items-center gap-2">
           <Button type="submit" loading={ask.isPending || (plain !== null && search.isFetching)} disabled={ask.isPending}>
             {blocked === null ? t('submit') : t('submitSearch')}
@@ -190,6 +231,7 @@ export function MeetingAsk({ slug }: { slug: string }) {
         {ask.isPending && <p className="text-xs">{t('running')}</p>}
         {ask.error && <ErrorText>{errorMessage(ask.error)}</ErrorText>}
         {ask.data && asked !== null && <AskResult slug={slug} answer={ask.data} typed={askKeywords(asked, 6).join(' ')} />}
+        {ask.data?.meetingsCut === true && asked !== null && <AskReachNote />}
         {plain !== null && asked !== null && (
           <div className="space-y-2" data-testid="meeting-ask-plain">
             <p className="text-xs text-muted-foreground">{t('searchNote', { words: plain })}</p>

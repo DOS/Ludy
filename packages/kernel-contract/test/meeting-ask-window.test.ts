@@ -57,8 +57,12 @@ describe('the window in the input', () => {
     expect(zAskInput.safeParse({ question: QUESTION, meetingId: ID }).success).toBe(true);
   });
 
-  it('is refused without a customer, with one meeting, and with a window that does not exist', () => {
-    expect(zAskInput.safeParse({ question: QUESTION, window: 'days30' }).success).toBe(false);
+  it('is accepted on the question across all meetings too, in every window (A3e, #9236)', () => {
+    for (const window of ASK_WINDOWS) expect(zAskInput.safeParse({ question: QUESTION, window }).success, window).toBe(true);
+  });
+
+  it('is refused with one meeting, on the plain lines without a customer, and with a window that does not exist', () => {
+    expect(zAskMeetingLinesInput.safeParse({ question: QUESTION, window: 'days30' }).success).toBe(false);
     expect(zAskInput.safeParse({ question: QUESTION, meetingId: ID, window: 'days30' }).success).toBe(false);
     expect(zAskMeetingLinesInput.safeParse({ question: QUESTION, meetingId: ID, window: 'days30' }).success).toBe(false);
     expect(zAskInput.safeParse({ question: QUESTION, target: TARGET, window: 'days365' }).success).toBe(false);
