@@ -24110,7 +24110,7 @@ export const en = {
         journal: { reverse: 'Reversed a journal entry' },
         journal_voucher: {
         print_payload: 'Load voucher print payload', record: 'Posted an accounting voucher' },
-        voucher: { record: 'Posted a receipt or payment voucher' },
+        voucher: { print_payload: 'Load voucher print payload', record: 'Posted a receipt or payment voucher' },
         period: { lock: 'Locked an accounting period', unlock: 'Unlocked an accounting period' },
         payment_reminder: { send: 'Sent a payment reminder', zalo_settle: 'Updated Zalo OA payment reminder delivery status' },
         einvoice: {
