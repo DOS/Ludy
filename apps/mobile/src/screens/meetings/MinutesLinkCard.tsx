@@ -71,12 +71,9 @@ export function MinutesLinkCard(props: MinutesLinkCardProps) {
 
   const mountedRef = useRef(true);
   const actingRef = useRef(false);
-  const createdLinkRef = useRef<CreatedMinutesLinkState | null>(null);
-  createdLinkRef.current = createdLink;
   const fetchSeqRef = useRef(0);
   const minValidFetchSeqRef = useRef(0);
-  const awaitingCreateRefreshRef = useRef(false);
-  const createdAtDataRef = useRef<MinutesLinkItems | null>(null);
+  const latestFetchSeqRef = useRef(0);
   const scopeRef = useRef(`${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`);
   scopeRef.current = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
 
@@ -89,10 +86,8 @@ export function MinutesLinkCard(props: MinutesLinkCardProps) {
 
   useEffect(() => {
     actingRef.current = false;
-    createdLinkRef.current = null;
     minValidFetchSeqRef.current = fetchSeqRef.current;
-    awaitingCreateRefreshRef.current = false;
-    createdAtDataRef.current = null;
+    latestFetchSeqRef.current = fetchSeqRef.current;
     setCreatedLink(null);
     setCreating(false);
     setRevokingId(null);
@@ -146,17 +141,8 @@ export function MinutesLinkCard(props: MinutesLinkCardProps) {
         });
       }
 
-      if (
-        fetchSeq > minValidFetchSeqRef.current &&
-        mountedRef.current &&
-        scopeRef.current === activeScope
-      ) {
-        const currentCreated = createdLinkRef.current;
-        if (currentCreated && reconcileCreatedMinutesLink(currentCreated, outcome.value) === null) {
-          createdLinkRef.current = null;
-          setCreatedLink(null);
-          setFeedback((prev) => (prev?.tone === 'info' ? null : prev));
-        }
+      if (scopeRef.current === activeScope) {
+        latestFetchSeqRef.current = fetchSeq;
       }
 
       return outcome.value;
@@ -172,14 +158,13 @@ export function MinutesLinkCard(props: MinutesLinkCardProps) {
   useEffect(() => {
     if (!createdLink || !data) return;
     const shouldReconcile =
-      !data.enabled || (!awaitingCreateRefreshRef.current && data !== createdAtDataRef.current);
+      !data.enabled || latestFetchSeqRef.current > minValidFetchSeqRef.current;
     if (!shouldReconcile) return;
     if (reconcileCreatedMinutesLink(createdLink, data) === null) {
-      createdLinkRef.current = null;
       setCreatedLink(null);
       setFeedback((prev) => (prev?.tone === 'info' ? null : prev));
     }
-  }, [data, linksQuery.dataUpdatedAt, createdLink]);
+  }, [data, linksQuery.dataUpdatedAt, linksQuery.isFetching, createdLink]);
 
   if (!hasPublishedMinutes || !canManage) {
     return null;
@@ -255,18 +240,9 @@ export function MinutesLinkCard(props: MinutesLinkCardProps) {
         expiresAt: outcome.value.expiresAt,
       };
       minValidFetchSeqRef.current = fetchSeqRef.current;
-      awaitingCreateRefreshRef.current = true;
-      createdAtDataRef.current = qc.getQueryData<MinutesLinkItems>(linksQueryKey) ?? data;
-      createdLinkRef.current = nextCreated;
       setCreatedLink(nextCreated);
       setFeedback({ tone: 'info', text: t('meetings.minutesLink.createdSuccess') });
-      try {
-        await qc.invalidateQueries({ queryKey: linksQueryKey, exact: true });
-      } finally {
-        if (scopeRef.current === activeScope) {
-          awaitingCreateRefreshRef.current = false;
-        }
-      }
+      await qc.invalidateQueries({ queryKey: linksQueryKey, exact: true });
     } finally {
       if (scopeRef.current === activeScope) {
         actingRef.current = false;
@@ -330,18 +306,12 @@ export function MinutesLinkCard(props: MinutesLinkCardProps) {
       if (!outcome.ok) {
         setFeedback({ tone: 'danger', text: formatOutcomeError(outcome) });
         if (outcome.reason === 'minutes-link-not-found') {
-          if (createdLinkRef.current?.linkId === linkId) {
-            createdLinkRef.current = null;
-          }
           setCreatedLink((prev) => (prev?.linkId === linkId ? null : prev));
           await qc.invalidateQueries({ queryKey: linksQueryKey, exact: true });
         }
         return;
       }
 
-      if (createdLinkRef.current?.linkId === linkId) {
-        createdLinkRef.current = null;
-      }
       setCreatedLink((prev) => (prev?.linkId === linkId ? null : prev));
       setFeedback({ tone: 'info', text: t('meetings.minutesLink.revokedSuccess') });
       await qc.invalidateQueries({ queryKey: linksQueryKey, exact: true });
@@ -505,7 +475,6 @@ export function MinutesLinkCard(props: MinutesLinkCardProps) {
                 <SecondaryButton
                   label={t('meetings.minutesLink.dismissButton')}
                   onPress={() => {
-                    createdLinkRef.current = null;
                     setCreatedLink(null);
                     setFeedback(null);
                   }}

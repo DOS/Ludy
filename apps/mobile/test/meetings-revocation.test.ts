@@ -588,7 +588,7 @@ describe('mobile MinutesLinkCard remote revoke and disabled sharing reconciliati
     const cardSource = readFileSync(join(meetingsDir, 'MinutesLinkCard.tsx'), 'utf8');
 
     expect(cardSource).toContain('reconcileCreatedMinutesLink');
-    expect(cardSource).toContain('fetchSeq > minValidFetchSeqRef.current');
+    expect(cardSource).toContain('latestFetchSeqRef.current > minValidFetchSeqRef.current');
     expect(cardSource).toContain('{createdLink && !permissions.disabledByOrg ?');
   });
 });
