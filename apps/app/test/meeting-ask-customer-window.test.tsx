@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The window of the question about one customer's meetings (A3d, #9189), in English and Vietnamese: the selector next to the box with its four windows (all of them by default), the labels the member reads, and the
+// short note that says the oldest meetings were left out. The box as it was (label, hint, button) is unchanged. Rendered on the server.
+import { QueryClientProvider } from '@tanstack/react-query';
+import { renderToStaticMarkup } from 'react-dom/server';
+import type { ReactNode } from 'react';
+import { IntlProvider } from 'use-intl';
+import { describe, expect, it, vi } from 'vitest';
+import { ASK_WINDOWS, type AskStatus } from '@ludy/kernel-contract';
+import { catalog } from '../src/i18n/runtime.ts';
+
+const client = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
+
+vi.mock('../src/lib/api.ts', async () => {
+  const { QueryClient: QC } = await import('@tanstack/react-query');
+  client.current = new QC();
+  const node = (path: string[]): unknown =>
+    new Proxy(() => undefined, {
+      get: (_t, prop: string) => {
+        if (prop === 'queryOptions') return () => ({ queryKey: path, queryFn: () => Promise.reject(new Error('not fetched')) });
+        if (prop === 'key') return () => path;
+        return node([...path, prop]);
+      },
+    });
+  return { orpc: node([]), queryClient: client.current, errorMessage: String };
+});
+vi.mock('../src/i18n/provider.tsx', () => ({ useFormat: () => ({ date: (v: string) => `date:${v.slice(0, 10)}`, aiAmount: (v: string) => `$${v}`, number: (v: number | bigint | string) => String(v) }) }));
+vi.mock('@tanstack/react-router', async (importOriginal) => {
+  const { createElement } = await import('react');
+  return {
+    ...(await importOriginal<object>()),
+    useParams: () => ({ slug: 'acme' }),
+    Link: ({ children, to, ...rest }: { children?: ReactNode; to: string } & Record<string, unknown>) => createElement('a', { href: to, ...rest }, children),
+  };
+});
+
+const { AskCutNote, MeetingAskCustomer } = await import('../src/components/meeting-ask-customer.tsx');
+
+const PARTY = '0198a0b4-3c5d-7e6f-8a9b-0c1d2e3f4a5b';
+const STATUS: AskStatus = { enabled: true, reason: null, estimate: { inputTokens: 6800, outputTokens: 600, cost: '0.0123' } };
+const METER = { aiOn: true, state: 'ok', percent: 10, scope: null, resetAt: '2026-12-01T00:00:00Z' };
+
+function render(node: ReactNode, locale: 'en' | 'vi' = 'en') {
+  return renderToStaticMarkup(
+    <QueryClientProvider client={client.current}>
+      <IntlProvider locale={locale} messages={catalog(locale)}>
+        {node}
+      </IntlProvider>
+    </QueryClientProvider>,
+  );
+}
+const box = (locale: 'en' | 'vi' = 'en') => {
+  client.current.clear();
+  client.current.setQueryData(['meetings', 'ask', 'status'], STATUS);
+  client.current.setQueryData(['ai', 'meter'], METER);
+  return render(<MeetingAskCustomer kind="party" targetId={PARTY} />, locale);
+};
+
+describe('the window selector', () => {
+  it('shows next to the box with the four windows, "all" chosen, in English', () => {
+    const html = box('en');
+    expect(html).toContain('data-testid="ask-customer-window"');
+    expect(html).toContain('Ask within');
+    for (const label of ['The last 30 days', 'The last 90 days', 'This quarter', 'All time']) expect(html, label).toContain(label);
+    // One option per window, in the order of the contract, and "all" is the chosen one.
+    for (const window of ASK_WINDOWS) expect(html, window).toContain(`value="${window}"`);
+    const chosen = html.match(/<option\b[^>]*\bselected\b[^>]*>/g) ?? [];
+    expect(chosen).toHaveLength(1);
+    expect(chosen[0]).toContain('value="all"');
+  });
+
+  it('reads in Vietnamese', () => {
+    const html = box('vi');
+    expect(html).toContain('Hỏi trong');
+    for (const label of ['30 ngày qua', '90 ngày qua', 'Quý này', 'Tất cả']) expect(html, label).toContain(label);
+  });
+
+  it('keeps the box as it was: the label, the hint and the button are still there, and no cap note shows before a question', () => {
+    const html = box('en');
+    expect(html).toContain('Ask about this customer');
+    expect(html).toContain('data-testid="meeting-ask-customer"');
+    expect(html).not.toContain('data-testid="ask-customer-cut"');
+  });
+});
+
+describe('the cap note', () => {
+  it('says that only the newest meetings of the period were read, with the cap, in both languages', () => {
+    const en = render(<AskCutNote />, 'en');
+    expect(en).toContain('data-testid="ask-customer-cut"');
+    expect(en).toContain('Only the 8 newest meetings in this period were read; older ones were left out.');
+    expect(render(<AskCutNote />, 'vi')).toContain('Chỉ đọc 8 cuộc họp mới nhất trong khoảng này; các cuộc họp cũ hơn không được đọc.');
+  });
+});

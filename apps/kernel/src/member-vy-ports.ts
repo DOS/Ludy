@@ -87,7 +87,7 @@ import {
   type DigestFacts, type DigestStatus, type AssigneeAnswer, type AssigneeAsk, type AssigneeFacts,
   type AssigneeStatus, BRIEF_ESTIMATE, briefLines, type BriefAnswer, type BriefFacts, type BriefStatus,
   type BriefTarget, DEFAULT_TIME_ZONE, zNoteTodoSuggestion, zTranscriptTranslationResult, zonedDate,
-  templateSections, type AskAnswer, type AskInput, type AskLines, type AskTarget, type AskStatus,
+  templateSections, type AskAnswer, type AskInput, type AskLines, type AskTarget, type AskStatus, type AskWindow,
   type FollowupDraft, type FollowupNoteAnswer, type FollowupNoteAsk, type FollowupNoteStatus,
   type FollowupReplyCheckAnswer, type FollowupReplyFacts, type FollowupReplyStatus,
   type LiveNotesDone, type LiveNotesInput, type MeetingSummaryTemplate, type MinutesTemplateCopy,
@@ -2710,19 +2710,26 @@ async function runGroundedAsk<TLine>(
   }
 }
 
-export async function runMeetingAsk(deps: MeetingAskDeps, orgId: string, actor: UserActor, question: string, meetingId?: string, target?: AskTarget): Promise<AskAnswer> {
-  return runGroundedAsk(
+export async function runMeetingAsk(deps: MeetingAskDeps, orgId: string, actor: UserActor, question: string, meetingId?: string, target?: AskTarget, window?: AskWindow): Promise<AskAnswer> {
+  // Whether the customer's meetings in the window were more than the cap (#9189): the lines read says so, and the answer carries it as a note for the member, whatever the state.
+  const note = { meetingsCut: false };
+  const answer = await runGroundedAsk(
     deps,
     orgId,
     actor,
     'meetings-ask',
-    async () => (await deps.runtime.query<AskLines>('meetings.ask.lines', { question, ...(meetingId ? { meetingId } : {}), ...(target ? { target } : {}) }, { actor, orgId })).lines,
+    async () => {
+      const read = await deps.runtime.query<AskLines>('meetings.ask.lines', { question, ...(meetingId ? { meetingId } : {}), ...(target ? { target } : {}), ...(target && window ? { window } : {}) }, { actor, orgId });
+      note.meetingsCut = read.cut === true;
+      return read.lines;
+    },
     (lines, bound) =>
       askAcrossMeetings(
         { question, lines: lines.map((l) => ({ meetingTitle: l.meetingTitle, heldAt: l.heldAt, startSeconds: l.startSeconds, speakerLabel: l.speakerLabel, text: l.text })) },
         bound,
       ),
   );
+  return note.meetingsCut ? { ...answer, meetingsCut: true } : answer;
 }
 
 /** The member's Vy answering a question across published decisions from the register (#6257 slice 2), reusing the `meetings.ask` feature and counts-only result. */

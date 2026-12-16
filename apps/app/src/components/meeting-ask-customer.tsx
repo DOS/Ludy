@@ -7,9 +7,10 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { useParams } from '@tanstack/react-router';
 import { useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
-import { ASK_QUESTION_MAX, ASK_QUESTION_MIN, askKeywords, type AskAnswer, type AskTarget } from '@ludy/kernel-contract';
+import { ASK_MEETINGS_MAX, ASK_QUESTION_MAX, ASK_QUESTION_MIN, ASK_WINDOWS, askKeywords, type AskAnswer, type AskTarget, type AskWindow } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { Label } from '@ludy/ui/components/label';
+import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { ErrorText } from './ui.tsx';
 import { AskResult, askBlocked } from './meeting-ask.tsx';
@@ -34,6 +35,16 @@ export function MeetingAskThread({ conversationId, partyId }: { conversationId: 
   return <MeetingAskCustomer kind="thread" targetId={conversationId} />;
 }
 
+/** The note under an answer or a plain list when the customer's meetings in the window were more than the cap and the oldest were left out (#9189). */
+export function AskCutNote() {
+  const t = useTranslations('meetings.askCustomer');
+  return (
+    <p className="text-xs text-muted-foreground" data-testid="ask-customer-cut">
+      {t('cutNote', { count: String(ASK_MEETINGS_MAX) })}
+    </p>
+  );
+}
+
 export function MeetingAskCustomer({ kind, targetId }: AskTarget) {
   const t = useTranslations('meetings.askCustomer');
   const ta = useTranslations('meetings.ask');
@@ -45,11 +56,14 @@ export function MeetingAskCustomer({ kind, targetId }: AskTarget) {
   const [text, setText] = useState('');
   const [tooShort, setTooShort] = useState(false);
   const [asked, setAsked] = useState<string | null>(null);
+  // The window of the customer's meetings that are read (#9189, A3d): "all" is every linked meeting, as before; the other windows only narrow it and are sent as `window`.
+  const [askWindow, setAskWindow] = useState<AskWindow>('all');
+  const windowInput = askWindow === 'all' ? {} : { window: askWindow };
   // The question of a plain list, when Vy cannot be asked.
   const [plain, setPlain] = useState<string | null>(null);
-  const ask = useMutation({ mutationFn: (question: string): Promise<AskAnswer> => orpc.meetings.ask.ask.call({ question, target }) });
+  const ask = useMutation({ mutationFn: (question: string): Promise<AskAnswer> => orpc.meetings.ask.ask.call({ question, target, ...windowInput }) });
   const lines = useQuery({
-    ...orpc.meetings.ask.lines.queryOptions({ input: { question: plain ?? '-'.repeat(ASK_QUESTION_MIN), target } }),
+    ...orpc.meetings.ask.lines.queryOptions({ input: { question: plain ?? '-'.repeat(ASK_QUESTION_MIN), target, ...windowInput } }),
     enabled: plain !== null,
     staleTime: 30_000,
     refetchOnWindowFocus: false,
@@ -103,6 +117,29 @@ export function MeetingAskCustomer({ kind, targetId }: AskTarget) {
           />
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <Label htmlFor={`ask-customer-window-${kind}`} className="text-xs">
+            {t('window')}
+          </Label>
+          <NativeSelect
+            id={`ask-customer-window-${kind}`}
+            value={askWindow}
+            onChange={(e) => {
+              // The answer on screen is for the window it was asked in: a new window clears it, and the question typed stays.
+              setAskWindow(e.target.value as AskWindow);
+              ask.reset();
+              setAsked(null);
+              setPlain(null);
+            }}
+            data-testid="ask-customer-window"
+          >
+            {ASK_WINDOWS.map((w) => (
+              <NativeSelectOption key={w} value={w}>
+                {t(`windows.${w}`)}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
           <Button type="submit" loading={ask.isPending || (plain !== null && lines.isFetching)} disabled={ask.isPending || (plain !== null && lines.isFetching)}>
             {blocked === null ? ta('submit') : ta('submitSearch')}
           </Button>
@@ -127,6 +164,7 @@ export function MeetingAskCustomer({ kind, targetId }: AskTarget) {
         {ask.isPending && <p className="text-xs">{ta('running')}</p>}
         {ask.error && <ErrorText>{errorMessage(ask.error)}</ErrorText>}
         {ask.data && asked !== null && <AskResult slug={slug} answer={ask.data} typed={askKeywords(asked, 6).join(' ')} />}
+        {asked !== null && (ask.data?.meetingsCut === true || (plain !== null && lines.data?.cut === true)) && <AskCutNote />}
         {plain !== null && asked !== null && (
           <div className="space-y-2" data-testid="ask-customer-plain">
             <p className="text-xs text-muted-foreground">{t('plainNote')}</p>

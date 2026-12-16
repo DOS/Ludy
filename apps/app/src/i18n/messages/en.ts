@@ -12252,6 +12252,9 @@ export const en = {
       hint: 'Vy reads only the transcript lines of the meetings linked here that you can read (up to 40 lines from 8 meetings), sent to the AI provider of this system. The answer is shown only to you and is not saved.',
       plainNote: 'Without Vy, this box lists the lines of the meetings linked here that hold the main words of your question.',
       none: 'Nothing found in the linked meetings you can read',
+      window: 'Ask within',
+      windows: { days30: 'The last 30 days', days90: 'The last 90 days', quarter: 'This quarter', all: 'All time' },
+      cutNote: 'Only the {count} newest meetings in this period were read; older ones were left out.',
     },
     askThis: {
       label: 'Ask about this meeting',
