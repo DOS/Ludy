@@ -10,7 +10,6 @@
 // A voucher is corrected by reversing its entry (finance.journal.reverse); it keeps its number.
 import { adInvoicePostingVoucherRequest } from './ad-invoice-posting.ts';
 import { z } from 'zod';
-import { dbErrorCode } from '@ludy/kernel-runtime';
 import {
   JOURNAL_VOUCHER_COMMAND,
   JOURNAL_VOUCHER_KIND,
@@ -334,7 +333,7 @@ export const recordJournalVoucher = defineCommand({
           .values({ org_id: ctx.orgId, ad_invoice_id: payload.adInvoicePosting.adInvoiceId, journal_voucher_id: result.voucherId })
           .execute();
       } catch (err: any) {
-        if (err.code === dbErrorCode.unique_violation) throw ctx.error(409, 'AD_INVOICE_ALREADY_POSTED', 'Hóa đơn quảng cáo này đã được hạch toán.');
+        if (err.code === '23505') throw ctx.error(409, 'AD_INVOICE_ALREADY_POSTED', 'Hóa đơn quảng cáo này đã được hạch toán.');
         throw err;
       }
     }
