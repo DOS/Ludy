@@ -369,7 +369,7 @@ export function OpeningForm({
     <Card className="mb-6 block p-4" data-testid="hr-opening-form">
       <div className="mb-3 flex items-center justify-between">
         <h2 className="text-base font-medium text-foreground">{opening ? t('openingForm.editTitle') : t('openingForm.newTitle')}</h2>
-        <Button variant="ghost" size="sm" onClick={closeForm}>
+        <Button variant="ghost" size="sm" className="max-md:min-w-11" onClick={closeForm}>
           {t('close')}
         </Button>
       </div>
@@ -580,10 +580,10 @@ export function OpeningForm({
       </div>
       {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
       <div className="mt-4 flex gap-2">
-        <Button loading={save.isPending} disabled={!canSave} onClick={() => save.mutate()} data-testid="hr-opening-save">
+        <Button className="max-md:min-w-11" loading={save.isPending} disabled={!canSave} onClick={() => save.mutate()} data-testid="hr-opening-save">
           {t('save')}
         </Button>
-        <Button variant="ghost" onClick={closeForm}>
+        <Button variant="ghost" className="max-md:min-w-11" onClick={closeForm}>
           {t('cancel')}
         </Button>
       </div>
@@ -754,7 +754,7 @@ export function CandidateForm({
           <h2 className="text-base font-medium text-foreground">{candidate ? t('candidateForm.editTitle') : t('candidateForm.newTitle')}</h2>
           {cvDraft && <Badge variant="proposal">{t('cvExtract.proposalBadge')}</Badge>}
         </div>
-        <Button variant="ghost" size="sm" onClick={onClose}>
+        <Button variant="ghost" size="sm" className="max-md:min-w-11" onClick={onClose}>
           {t('close')}
         </Button>
       </div>
@@ -924,10 +924,10 @@ export function CandidateForm({
       </div>
       {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
       <div className="mt-4 flex gap-2">
-        <Button loading={save.isPending} disabled={!canSave} onClick={(ev) => { if (!datesBlockSave(ev.currentTarget)) save.mutate(); }} data-testid="hr-candidate-save">
+        <Button className="max-md:min-w-11" loading={save.isPending} disabled={!canSave} onClick={(ev) => { if (!datesBlockSave(ev.currentTarget)) save.mutate(); }} data-testid="hr-candidate-save">
           {t('save')}
         </Button>
-        <Button variant="ghost" onClick={onClose}>
+        <Button variant="ghost" className="max-md:min-w-11" onClick={onClose}>
           {t('cancel')}
         </Button>
       </div>
@@ -1993,11 +1993,11 @@ export function CandidateDetailPanel({
         </div>
         <div className="flex gap-2">
           {activeCandidate.stage !== 'hired' && showNotErased && (
-            <Button size="sm" variant="outline" aria-expanded={editing} onClick={() => setEditing((v) => !v)}>
+            <Button size="sm" variant="outline" className="max-md:min-w-11" aria-expanded={editing} onClick={() => setEditing((v) => !v)}>
               {t('edit')}
             </Button>
           )}
-          <Button size="sm" variant="ghost" onClick={onClose}>
+          <Button size="sm" variant="ghost" className="max-md:min-w-11" onClick={onClose}>
             {t('close')}
           </Button>
         </div>
@@ -2081,6 +2081,7 @@ export function CandidateDetailPanel({
                   key={targetStage}
                   size="sm"
                   variant={targetStage === 'rejected' ? 'outline' : 'secondary'}
+                  className="max-md:min-w-11"
                   disabled={!check.allowed || move.isPending || erase.isPending}
                   loading={move.isPending && move.variables === targetStage}
                   onClick={() => move.mutate(targetStage)}
@@ -2148,7 +2149,7 @@ export function CandidateDetailPanel({
                 <Button size="sm" variant="destructive" loading={erase.isPending} disabled={erase.isPending || move.isPending} onClick={() => erase.mutate()} data-testid="hr-candidate-erase-confirm">
                   {t('erase.confirmButton')}
                 </Button>
-                <Button size="sm" variant="ghost" disabled={erase.isPending} onClick={() => setConfirmErase(false)}>
+                <Button size="sm" variant="ghost" className="max-md:min-w-11" disabled={erase.isPending} onClick={() => setConfirmErase(false)}>
                   {t('cancel')}
                 </Button>
               </div>
@@ -2503,12 +2504,13 @@ export function HrRecruitingContent() {
                   <TableCell data-label={t('fields.budgetBand')} className={NUM}>{band === '-' ? '-' : <MoneyText>{band}</MoneyText>}</TableCell>
                   <TableCell data-label={t('fields.candidateCount')} className={NUM}>{o.candidateCount}</TableCell>
                   <TableCell className="space-x-1 text-right">
-                    <Button variant="ghost" size="sm" onClick={() => setEditingOpening(o)}>
+                    <Button variant="ghost" size="sm" className="max-md:min-w-11" onClick={() => setEditingOpening(o)}>
                       {t('edit')}
                     </Button>
                     <Button
                       variant="ghost"
                       size="sm"
+                      className="max-md:min-w-11"
                       loading={toggleOpening.isPending && toggleOpening.variables?.id === o.id}
                       disabled={toggleOpening.isPending}
                       onClick={() => toggleOpening.mutate(o)}
@@ -2641,7 +2643,7 @@ export function HrRecruitingContent() {
                     )}
                   </TableCell>
                   <TableCell className="text-right">
-                    <Button variant="ghost" size="sm" onClick={() => setOpenCandidateId(c.id)} data-testid="hr-candidate-open">
+                    <Button variant="ghost" size="sm" className="max-md:min-w-11" onClick={() => setOpenCandidateId(c.id)} data-testid="hr-candidate-open">
                       {t('open')}
                     </Button>
                   </TableCell>
