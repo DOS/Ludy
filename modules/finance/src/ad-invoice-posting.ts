@@ -2,7 +2,6 @@
 import { type QueryContext, DomainError } from '@ludy/kernel-runtime';
 import { type AdInvoicePostingRequest, type JournalVoucherRequest } from '@ludy/kernel-contract';
 import { money } from '@ludy/l10n-vn';
-import Decimal from 'decimal.js';
 import { lastDayOf } from './marketplace-settlement-months.ts';
 
 export async function adInvoicePostingVoucherRequest(ctx: QueryContext, req: AdInvoicePostingRequest): Promise<JournalVoucherRequest> {
@@ -21,7 +20,7 @@ export async function adInvoicePostingVoucherRequest(ctx: QueryContext, req: AdI
   
   const vndAmount = money(source.amount)
     .times(rate ?? 1)
-    .toDecimalPlaces(0, Decimal.ROUND_HALF_UP)
+    .toDecimalPlaces(0, 4)
     .toString();
 
   // Builds balanced 2 lines (invoice: Dr expenseAccount / Cr 331; credit_memo: reverse; default expenseAccount: ad_account.expenseAccountCode else 6421 TT133 / 6418 TT200 & TT99).
