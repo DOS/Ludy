@@ -4022,7 +4022,9 @@ type Refined = Tables<{
   'ludy_social.post_comment': SocialPostCommentTable;
 }>;
 
+type BaseDatabase = { [K in keyof G.Database]: K extends keyof Refined ? Refined[K] : G.Database[K] };
+
 // Every table ludy_tenant may read: the generated table type, or its refinement above.
-export type Database = { [K in keyof G.Database]: K extends keyof Refined ? Refined[K] : G.Database[K] } & {
+export interface Database extends BaseDatabase {
   'ludy_finance.ad_invoice_posting': AdInvoicePostingTable;
-};
+}
