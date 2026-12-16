@@ -108,7 +108,7 @@ suite('eSign hash anchor security invariants (ADR-0069, #9230)', () => {
 
     await adminPool!.query(
       `INSERT INTO ludy_sign.envelope (
-         org_id, id, title, status, routing_mode, source_kind,
+         org_id, id, title, status, routing_mode, source_kind, source_id,
          source_file_id, source_storage_key, source_generation, source_sha256,
          inspect_status, page_count,
          sealed_file_id, sealed_storage_key, sealed_generation, sealed_sha256, seal_status,
@@ -116,18 +116,19 @@ suite('eSign hash anchor security invariants (ADR-0069, #9230)', () => {
          completed_at, created_by
        )
        VALUES (
-         $1, $2, $3, 'completed', 'sequential', $4,
-         $5, $6, $7, $8,
+         $1, $2, $3, 'completed', 'sequential', $4, $5,
+         $6, $7, $8, $9,
          'passed', 1,
-         $9, $10, $11, $12, 'sealed',
-         $13, $14, $15, $16, $17,
-         now(), $18
+         $10, $11, $12, $13, 'sealed',
+         $14, $15, $16, $17, $18,
+         now(), $19
        )`,
       [
         params.orgId,
         envelopeId,
         `Invariant Envelope ${params.seed}`,
         params.sourceKind,
+        params.sourceKind === 'meeting_minutes' ? randomUUID() : null,
         fileId,
         srcKey,
         srcGen,

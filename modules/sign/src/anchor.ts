@@ -142,12 +142,18 @@ const signAnchorRecord = defineCommand({
       throw new DomainError('SIGN_ANCHOR_INVALID_PROOF', 422, 'Merkle inclusion proof does not match sealedSha256 and merkleRoot');
     }
 
-    const explorerTemplate = input.explorerUrlTemplate ?? null;
-    if (explorerTemplate !== null) {
+    let explorerTemplate: string | null = null;
+    if (input.explorerUrlTemplate !== undefined && input.explorerUrlTemplate !== null) {
+      const normalized = input.explorerUrlTemplate.trim().replace(/^https:\/\//i, 'https://');
       const probeTx = input.txId ?? 'probe';
-      if (formatSafeAnchorExplorerUrl(explorerTemplate, probeTx) === null) {
+      if (
+        !normalized.startsWith('https://') ||
+        normalized.includes('#') ||
+        formatSafeAnchorExplorerUrl(normalized, probeTx) === null
+      ) {
         throw new DomainError('SIGN_ANCHOR_UNSAFE_URL', 422, 'Anchor explorer URL template must be a valid public HTTPS URL');
       }
+      explorerTemplate = normalized;
     }
 
     let anchoredAtDate: Date | null = null;

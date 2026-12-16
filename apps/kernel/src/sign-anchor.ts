@@ -20,6 +20,7 @@ import {
   SandboxHashAnchorProvider,
   buildMerkleTree,
   createBlindingDigest,
+  formatSafeExplorerUrl,
   type HashAnchorKind,
   type HashAnchorProvider,
   type MerkleProofStep,
@@ -250,11 +251,17 @@ export async function runSignAnchorSubmit(
     if (result.status === 'disabled') {
       return 'skipped';
     }
+    const normalizedTemplate =
+      typeof result.explorerUrlTemplate === 'string'
+        ? result.explorerUrlTemplate.trim().replace(/^https:\/\//i, 'https://')
+        : null;
     const safeExplorerTemplate =
-      result.explorerUrlTemplate &&
-      result.explorerUrlTemplate.length <= 500 &&
-      !result.explorerUrlTemplate.includes('#')
-        ? result.explorerUrlTemplate
+      normalizedTemplate !== null &&
+      normalizedTemplate.startsWith('https://') &&
+      normalizedTemplate.length <= 500 &&
+      !normalizedTemplate.includes('#') &&
+      formatSafeExplorerUrl(normalizedTemplate, result.txId) !== null
+        ? normalizedTemplate
         : null;
     for (const entry of job.entries) {
       await deps.runtime.execute(
