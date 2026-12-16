@@ -264,13 +264,18 @@ export type QueryCacheClientOps = {
 };
 
 const snapshotOrgs = new WeakMap<QueryCacheSnapshot, string | null>();
+const snapshotCancelledFetching = new WeakMap<QueryCacheSnapshot, QueryKey[]>();
 
-export async function snapshotQueryCaches(prefixes: readonly QueryKey[]): Promise<QueryCacheSnapshot> {
+export async function snapshotQueryCaches(
+  prefixes: readonly QueryKey[],
+  shouldInclude?: (key: QueryKey, data: unknown) => boolean,
+): Promise<QueryCacheSnapshot> {
   const org = activeOrg();
   const qc = queryClient as QueryCacheClientOps;
   if (typeof qc.getQueriesData !== 'function') {
     const empty: QueryCacheSnapshot = [];
     snapshotOrgs.set(empty, org);
+    snapshotCancelledFetching.set(empty, []);
     return empty;
   }
   const seen = new Set<string>();
@@ -282,16 +287,19 @@ export async function snapshotQueryCaches(prefixes: readonly QueryKey[]): Promis
       if (seen.has(id)) continue;
       seen.add(id);
       if (data === undefined || qc.getQueryState?.(key)?.status === 'error') continue;
+      if (shouldInclude && !shouldInclude(key, data)) continue;
       candidateKeys.push(key);
       fallbackData.set(id, data);
     }
   }
+  const cancelledFetching = candidateKeys.filter((key) => qc.getQueryState?.(key)?.fetchStatus === 'fetching');
   if (candidateKeys.length > 0 && typeof qc.cancelQueries === 'function') {
     await Promise.all(candidateKeys.map((queryKey) => qc.cancelQueries!({ queryKey, exact: true })));
   }
   if (activeOrg() !== org) {
     const empty: QueryCacheSnapshot = [];
     snapshotOrgs.set(empty, org);
+    snapshotCancelledFetching.set(empty, []);
     return empty;
   }
   const out: QueryCacheSnapshot = [];
@@ -302,22 +310,40 @@ export async function snapshotQueryCaches(prefixes: readonly QueryKey[]): Promis
     out.push([key, latest]);
   }
   snapshotOrgs.set(out, org);
+  snapshotCancelledFetching.set(out, cancelledFetching);
   return out;
 }
 
+export function refetchCancelledSnapshots(snapshots: QueryCacheSnapshot | undefined): void {
+  if (!snapshots) return;
+  if (snapshotOrgs.has(snapshots) && snapshotOrgs.get(snapshots) !== activeOrg()) return;
+  const cancelledKeys = snapshotCancelledFetching.get(snapshots);
+  if (!cancelledKeys || cancelledKeys.length === 0) return;
+  snapshotCancelledFetching.delete(snapshots);
+  const qc = queryClient as QueryCacheClientOps;
+  if (typeof qc.invalidateQueries !== 'function') return;
+  for (const queryKey of cancelledKeys) {
+    if (qc.getQueryState?.(queryKey)?.status === 'error') continue;
+    if (typeof qc.getQueryData === 'function' && qc.getQueryData(queryKey) === undefined) continue;
+    void qc.invalidateQueries({ queryKey, exact: true });
+  }
+}
+
 export function restoreQueryCaches(snapshots: QueryCacheSnapshot | undefined): void {
-  if (!snapshots || snapshots.length === 0) return;
+  if (!snapshots) return;
   if (snapshotOrgs.has(snapshots) && snapshotOrgs.get(snapshots) !== activeOrg()) return;
   const qc = queryClient as QueryCacheClientOps;
-  if (typeof qc.setQueryData !== 'function') return;
-  for (const [key, data] of snapshots) {
-    if (data === undefined || qc.getQueryState?.(key)?.status === 'error') continue;
-    if (typeof qc.getQueryData === 'function') {
-      const current = qc.getQueryData(key);
-      if (current === undefined || current === data) continue;
+  if (snapshots.length > 0 && typeof qc.setQueryData === 'function') {
+    for (const [key, data] of snapshots) {
+      if (data === undefined || qc.getQueryState?.(key)?.status === 'error') continue;
+      if (typeof qc.getQueryData === 'function') {
+        const current = qc.getQueryData(key);
+        if (current === undefined || current === data) continue;
+      }
+      qc.setQueryData(key, data);
     }
-    qc.setQueryData(key, data);
   }
+  refetchCancelledSnapshots(snapshots);
 }
 
 function sameSavedReplyArrays(a: readonly SavedReplyView[], b: readonly SavedReplyView[]): boolean {
@@ -383,41 +409,43 @@ function revertSavedReplyEntry(
   expectedOrg: string | null | undefined,
   target: SavedReplyRollbackTarget,
 ): void {
-  if (!snapshots || snapshots.length === 0) return;
+  if (!snapshots) return;
   if (expectedOrg !== activeOrg()) return;
   if (snapshotOrgs.has(snapshots) && snapshotOrgs.get(snapshots) !== activeOrg()) return;
   const qc = queryClient as QueryCacheClientOps;
-  if (typeof qc.setQueryData !== 'function') return;
-  for (const [key, data] of snapshots) {
-    if (!data || typeof data !== 'object' || qc.getQueryState?.(key)?.status === 'error') continue;
-    const current = typeof qc.getQueryData === 'function' ? qc.getQueryData(key) : data;
-    if (!current || typeof current !== 'object') continue;
-    if (
-      'replies' in data &&
-      Array.isArray((data as { replies?: unknown }).replies) &&
-      'replies' in current &&
-      Array.isArray((current as { replies?: unknown }).replies)
-    ) {
-      const prevReplies = (data as { replies: SavedReplyView[] }).replies;
-      const curObj = current as { replies: SavedReplyView[] };
-      const nextReplies = revertSavedReplyList(curObj.replies, prevReplies, target);
-      if (!sameSavedReplyArrays(curObj.replies, nextReplies)) {
-        qc.setQueryData(key, { ...curObj, replies: nextReplies });
-      }
-    } else if (
-      'suggestions' in data &&
-      Array.isArray((data as { suggestions?: unknown }).suggestions) &&
-      'suggestions' in current &&
-      Array.isArray((current as { suggestions?: unknown }).suggestions)
-    ) {
-      const prevSuggestions = (data as ConversationDetail).suggestions;
-      const curDetail = current as ConversationDetail;
-      const nextSuggestions = revertSavedReplyList(curDetail.suggestions, prevSuggestions, target);
-      if (!sameSavedReplyArrays(curDetail.suggestions, nextSuggestions)) {
-        qc.setQueryData(key, { ...curDetail, suggestions: nextSuggestions });
+  if (snapshots.length > 0 && typeof qc.setQueryData === 'function') {
+    for (const [key, data] of snapshots) {
+      if (!data || typeof data !== 'object' || qc.getQueryState?.(key)?.status === 'error') continue;
+      const current = typeof qc.getQueryData === 'function' ? qc.getQueryData(key) : data;
+      if (!current || typeof current !== 'object') continue;
+      if (
+        'replies' in data &&
+        Array.isArray((data as { replies?: unknown }).replies) &&
+        'replies' in current &&
+        Array.isArray((current as { replies?: unknown }).replies)
+      ) {
+        const prevReplies = (data as { replies: SavedReplyView[] }).replies;
+        const curObj = current as { replies: SavedReplyView[] };
+        const nextReplies = revertSavedReplyList(curObj.replies, prevReplies, target);
+        if (!sameSavedReplyArrays(curObj.replies, nextReplies)) {
+          qc.setQueryData(key, { ...curObj, replies: nextReplies });
+        }
+      } else if (
+        'suggestions' in data &&
+        Array.isArray((data as { suggestions?: unknown }).suggestions) &&
+        'suggestions' in current &&
+        Array.isArray((current as { suggestions?: unknown }).suggestions)
+      ) {
+        const prevSuggestions = (data as ConversationDetail).suggestions;
+        const curDetail = current as ConversationDetail;
+        const nextSuggestions = revertSavedReplyList(curDetail.suggestions, prevSuggestions, target);
+        if (!sameSavedReplyArrays(curDetail.suggestions, nextSuggestions)) {
+          qc.setQueryData(key, { ...curDetail, suggestions: nextSuggestions });
+        }
       }
     }
   }
+  refetchCancelledSnapshots(snapshots);
 }
 
 // Holds the saved-reply draft and save/delete mutations so the Inbox page can keep them alive across settings drawer close/reopen.
@@ -435,6 +463,13 @@ export function useSavedRepliesState() {
     ];
   const detailKey = (): QueryKey =>
     (orpc.conversations as { get?: { key?: () => QueryKey } } | undefined)?.get?.key?.() ?? ['conversations', 'get'];
+  const detailHasSavedReply =
+    (replyId: string) =>
+    (_key: QueryKey, data: unknown): boolean => {
+      if (!data || typeof data !== 'object' || !('suggestions' in data)) return true;
+      const suggestions = (data as { suggestions?: unknown }).suggestions;
+      return Array.isArray(suggestions) && suggestions.some((s) => Boolean(s && typeof s === 'object' && (s as { id?: unknown }).id === replyId));
+    };
   const reload = () => {
     void queryClient.invalidateQueries({ queryKey: savedRepliesKey() });
     // Refresh open conversation details so DraftPanel suggestions reflect updated or deleted replies at once.
@@ -454,7 +489,10 @@ export function useSavedRepliesState() {
     onMutate: async ({ session, id, title, body, keywords }) => {
       const org = activeOrg();
       const optimisticId = id ? null : `optimistic-${session}-${Date.now()}`;
-      const snapshots = await snapshotQueryCaches(id ? [savedRepliesKey(), detailKey()] : [savedRepliesKey()]);
+      const snapshots = await snapshotQueryCaches(
+        id ? [savedRepliesKey(), detailKey()] : [savedRepliesKey()],
+        id ? detailHasSavedReply(id) : undefined,
+      );
       if (activeOrg() === org) {
         updateSavedRepliesCaches(
           snapshots,
@@ -491,7 +529,7 @@ export function useSavedRepliesState() {
     mutationFn: (id: string) => client.conversations.deleteSavedReply({ id }),
     onMutate: async (id) => {
       const org = activeOrg();
-      const snapshots = await snapshotQueryCaches([savedRepliesKey(), detailKey()]);
+      const snapshots = await snapshotQueryCaches([savedRepliesKey(), detailKey()], detailHasSavedReply(id));
       if (activeOrg() === org) {
         updateSavedRepliesCaches(
           snapshots,

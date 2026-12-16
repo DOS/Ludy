@@ -798,6 +798,61 @@ describe('optimistic cache helpers and safety invariants (#9224)', () => {
     expect(restoredAfterAssign).toHaveLength(1);
     expect(restoredAfterAssign[0]).toMatchObject({ assigneeUserId: null, intent: 'order_or_price', preview: 'Refetched list' });
   });
+
+  it('reverts detail status on failed reopen even when newer list forced statusKnown=false, and isolates or restarts cancelled fetches (#9224)', async () => {
+    const resolvedConv = makeSummary(id(12), { status: 'resolved', lastSeq: 4 });
+    const d12Key = orpc.conversations.get.queryOptions({ input: { conversationId: id(12) } }).queryKey;
+    const resolvedListKey: QueryKey = [['conversations', 'list'], { type: 'infinite', input: { status: 'resolved' } }];
+    const countsKey = orpc.conversations.counts.queryOptions({ input: {} }).queryKey;
+
+    testState.qc.setQueryData(d12Key, makeDetail(resolvedConv), { updatedAt: 1000 });
+    testState.qc.setQueryData(resolvedListKey, { pages: [{ conversations: [resolvedConv], more: false }], pageParams: [undefined] }, { updatedAt: 2000 });
+    testState.qc.setQueryData(countsKey, { new: 0, pending: 0, resolved: 1, unread: 0 });
+
+    const reopenRes = await applyOptimisticConversationStatus([id(12)], 'reopen', 'u1');
+    expect(reopenRes.statusMeta.get(id(12))?.statusKnown).toBe(false);
+    expect((testState.qc.getQueryData(d12Key) as ConversationDetail).conversation.status).toBe('new');
+    expect((testState.qc.getQueryData(resolvedListKey) as { pages: Array<{ conversations: ConversationSummary[] }> }).pages[0]!.conversations).toHaveLength(0);
+
+    rollbackOptimisticConversationStatus(reopenRes);
+    expect((testState.qc.getQueryData(d12Key) as ConversationDetail).conversation.status).toBe('resolved');
+    expect((testState.qc.getQueryData(resolvedListKey) as { pages: Array<{ conversations: ConversationSummary[] }> }).pages[0]!.conversations).toHaveLength(1);
+
+    // Completing A must NOT cancel unrelated conversation B's in-flight conversations.get fetch, while restarting A's own cancelled fetch on error.
+    const convA = makeSummary(id(20), { status: 'new' });
+    const convB = makeSummary(id(21), { status: 'new' });
+    const dAKey = orpc.conversations.get.queryOptions({ input: { conversationId: id(20) } }).queryKey;
+    const dBKey = orpc.conversations.get.queryOptions({ input: { conversationId: id(21) } }).queryKey;
+    testState.qc.setQueryData(dAKey, makeDetail(convA));
+    testState.qc.setQueryData(dBKey, makeDetail(convB));
+    testState.qc.getQueryCache().find({ queryKey: dAKey, exact: true })!.setState({ fetchStatus: 'fetching' });
+    testState.qc.getQueryCache().find({ queryKey: dBKey, exact: true })!.setState({ fetchStatus: 'fetching' });
+
+    const cancelSpy = vi.spyOn(testState.qc, 'cancelQueries');
+    const invalidateSpy = vi.spyOn(testState.qc, 'invalidateQueries');
+    try {
+      const resStatusA = await applyOptimisticConversationStatus([id(20)], 'resolve', 'u1');
+      const cancelledStrings = cancelSpy.mock.calls.map(([f]) => JSON.stringify(f?.queryKey));
+      expect(cancelledStrings).toContain(JSON.stringify(dAKey));
+      expect(cancelledStrings).not.toContain(JSON.stringify(dBKey));
+
+      rollbackOptimisticConversationStatus(resStatusA);
+      const invalidatedStrings = invalidateSpy.mock.calls.map(([f]) => JSON.stringify(f?.queryKey));
+      expect(invalidatedStrings).toContain(JSON.stringify(dAKey));
+      expect(invalidatedStrings).not.toContain(JSON.stringify(dBKey));
+
+      cancelSpy.mockClear();
+      testState.qc.getQueryCache().find({ queryKey: dBKey, exact: true })!.setState({ fetchStatus: 'fetching' });
+      const resAssignA = await applyOptimisticConversationAssignee([id(20)], 'u2', 'u1');
+      const assignCancelled = cancelSpy.mock.calls.map(([f]) => JSON.stringify(f?.queryKey));
+      expect(assignCancelled).toContain(JSON.stringify(dAKey));
+      expect(assignCancelled).not.toContain(JSON.stringify(dBKey));
+      rollbackOptimisticConversationAssignee(resAssignA);
+    } finally {
+      cancelSpy.mockRestore();
+      invalidateSpy.mockRestore();
+    }
+  });
 });
 
 describe('mounted optimistic triage and UI primitives (#9224)', () => {

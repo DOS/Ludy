@@ -41,7 +41,7 @@ import { TOUCH_BUTTON } from '../lib/conversation-touch.ts';
 import { toast } from '../lib/toast.ts';
 import { ConversationAvatar } from './conversation-avatar.tsx';
 import { PersonalDataSection } from './conversation-erase.tsx';
-import { DraftAskTrigger, DraftPanel, activeOrg, replyTextFor, restoreQueryCaches, snapshotQueryCaches, type QueryCacheClientOps, type QueryCacheSnapshot } from './conversation-drafts.tsx';
+import { DraftAskTrigger, DraftPanel, activeOrg, refetchCancelledSnapshots, replyTextFor, restoreQueryCaches, snapshotQueryCaches, type QueryCacheClientOps, type QueryCacheSnapshot } from './conversation-drafts.tsx';
 import { IntentBadge, IntentBar, useCustomerAiState, useSpamSuggested } from './conversation-intent.tsx';
 import { PaneError, ThreadSkeleton } from './conversation-states.tsx';
 import { REPLY_INSERT_EVENT, type ReplyInsert } from './quote-send.tsx';
@@ -287,6 +287,7 @@ export interface OptimisticStatusResult {
   removedLists: Map<string, { key: QueryKey; removedById: Map<string, SavedRemovedListRow> }>;
   modifiedCounts: Map<string, Record<string, number>>;
   staleAtApply: Map<string, StaleApplyStamp>;
+  appliedDetailStatuses: Map<string, { prevStatus: ConversationStatus; nextStatus: ConversationStatus }>;
 }
 
 export async function applyOptimisticConversationStatus(
@@ -300,13 +301,23 @@ export async function applyOptimisticConversationStatus(
   const removedLists: OptimisticStatusResult['removedLists'] = new Map();
   const modifiedCounts: OptimisticStatusResult['modifiedCounts'] = new Map();
   const staleAtApply: OptimisticStatusResult['staleAtApply'] = new Map();
-  if (ids.size === 0) return { org, currentUserId, snapshots: [], statusMeta, removedLists, modifiedCounts, staleAtApply };
-  const snapshots = await snapshotQueryCaches([
-    conversationQueryPrefix('list', ['conversations', 'list']),
-    conversationQueryPrefix('counts', ['conversations', 'counts']),
-    conversationQueryPrefix('get', ['conversations', 'get']),
-  ]);
-  if (activeOrg() !== org) return { org, currentUserId, snapshots: [], statusMeta, removedLists, modifiedCounts, staleAtApply };
+  const appliedDetailStatuses: OptimisticStatusResult['appliedDetailStatuses'] = new Map();
+  if (ids.size === 0) return { org, currentUserId, snapshots: [], statusMeta, removedLists, modifiedCounts, staleAtApply, appliedDetailStatuses };
+  const snapshots = await snapshotQueryCaches(
+    [
+      conversationQueryPrefix('list', ['conversations', 'list']),
+      conversationQueryPrefix('counts', ['conversations', 'counts']),
+      conversationQueryPrefix('get', ['conversations', 'get']),
+    ],
+    (_key, data) => {
+      if (data && typeof data === 'object' && 'conversation' in data && (data as ConversationDetail).conversation) {
+        const d = data as ConversationDetail;
+        return ids.has(d.conversation.id) || (Array.isArray(d.others) && d.others.some((o) => ids.has(o.id)));
+      }
+      return true;
+    },
+  );
+  if (activeOrg() !== org) return { org, currentUserId, snapshots: [], statusMeta, removedLists, modifiedCounts, staleAtApply, appliedDetailStatuses };
 
   const qc = queryClient as QueryCacheClientOps;
   const statusRank = new Map<string, SnapshotRank>();
@@ -351,7 +362,7 @@ export async function applyOptimisticConversationStatus(
   }
 
   if (typeof qc.setQueryData !== 'function') {
-    return { org, currentUserId, snapshots, statusMeta, removedLists, modifiedCounts, staleAtApply };
+    return { org, currentUserId, snapshots, statusMeta, removedLists, modifiedCounts, staleAtApply, appliedDetailStatuses };
   }
 
   for (const [key, data] of snapshots) {
@@ -410,6 +421,9 @@ export async function applyOptimisticConversationStatus(
           })
         : detail.others;
       if (convChanged || othersChanged) {
+        if (convChanged) {
+          appliedDetailStatuses.set(JSON.stringify(key), { prevStatus: c.status, nextStatus });
+        }
         writeOptimisticCacheData(
           qc,
           key,
@@ -445,7 +459,7 @@ export async function applyOptimisticConversationStatus(
       }
     }
   }
-  return { org, currentUserId, snapshots, statusMeta, removedLists, modifiedCounts, staleAtApply };
+  return { org, currentUserId, snapshots, statusMeta, removedLists, modifiedCounts, staleAtApply, appliedDetailStatuses };
 }
 
 function snapshotLiveListRows(
@@ -494,13 +508,16 @@ export function rollbackOptimisticConversationStatus(
         updatedAt: effectiveUpdatedAt(qc, key, result.staleAtApply),
         isDetail: true,
       };
+      const applied = result.appliedDetailStatuses.get(JSON.stringify(key));
       const info = result.statusMeta.get(c.id);
+      const targetPrevStatus = info?.statusKnown ? info.prevStatus : applied?.prevStatus;
+      const expectedNextStatus = info?.statusKnown ? info.nextStatus : applied?.nextStatus;
       const convMatches = Boolean(
         revertIds.has(c.id) &&
-          info &&
-          info.statusKnown &&
-          c.status === info.nextStatus &&
-          info.prevStatus !== info.nextStatus,
+          targetPrevStatus !== undefined &&
+          expectedNextStatus !== undefined &&
+          c.status === expectedNextStatus &&
+          targetPrevStatus !== expectedNextStatus,
       );
       let othersChanged = false;
       const nextOthers = Array.isArray(detail.others)
@@ -512,7 +529,7 @@ export function rollbackOptimisticConversationStatus(
             return { ...o, status: oInfo.prevStatus };
           })
         : detail.others;
-      const nextConv = convMatches && info ? { ...c, status: info.prevStatus } : c;
+      const nextConv = convMatches && targetPrevStatus ? { ...c, status: targetPrevStatus } : c;
       upsertLiveRow(liveById, nextConv, detailRank);
       if (convMatches || othersChanged) {
         writeOptimisticCacheData(
@@ -608,6 +625,7 @@ export function rollbackOptimisticConversationStatus(
     }
     if (changed) qc.setQueryData(key, counts);
   }
+  if (!onlyIds) refetchCancelledSnapshots(result.snapshots);
 }
 
 export interface OptimisticAssigneeResult {
@@ -630,10 +648,18 @@ export async function applyOptimisticConversationAssignee(
   const removedLists: OptimisticAssigneeResult['removedLists'] = new Map();
   const staleAtApply: OptimisticAssigneeResult['staleAtApply'] = new Map();
   if (ids.size === 0) return { org, snapshots: [], targetAssignee: assigneeUserId, assigneeMeta, removedLists, staleAtApply };
-  const snapshots = await snapshotQueryCaches([
-    conversationQueryPrefix('list', ['conversations', 'list']),
-    conversationQueryPrefix('get', ['conversations', 'get']),
-  ]);
+  const snapshots = await snapshotQueryCaches(
+    [
+      conversationQueryPrefix('list', ['conversations', 'list']),
+      conversationQueryPrefix('get', ['conversations', 'get']),
+    ],
+    (_key, data) => {
+      if (data && typeof data === 'object' && 'conversation' in data && (data as ConversationDetail).conversation) {
+        return ids.has((data as ConversationDetail).conversation.id);
+      }
+      return true;
+    },
+  );
   if (activeOrg() !== org) return { org, snapshots: [], targetAssignee: assigneeUserId, assigneeMeta, removedLists, staleAtApply };
 
   const qc = queryClient as QueryCacheClientOps;
@@ -807,6 +833,7 @@ export function rollbackOptimisticConversationAssignee(
     });
     if (changed) writeOptimisticCacheData(qc, key, nextData, entryUpdatedAt);
   }
+  if (!onlyIds) refetchCancelledSnapshots(result.snapshots);
 }
 
 export interface Member {
