@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { useTranslations } from 'use-intl';
+import { useLocale, useTranslations } from 'use-intl';
 import {
   EMAIL_AB_DEFAULT_SPLIT_PERCENT,
   EMAIL_AB_DEFAULT_WAIT_HOURS,
@@ -18,6 +18,7 @@ import {
   type EmailAiRewriteAction,
   type EmailBlock,
   type EmailCampaign,
+  type EmailCampaignAiSummaryResult,
   type EmailPreviewTicketInput,
   type EmailTemplateLocale,
   type EmailTopic,
@@ -47,6 +48,7 @@ import { errorMessage, fetchEmailPreviewTicket, isTrustedEmailPreviewUrl, orpc, 
 import { useCoworkerNames } from '../lib/coworker-names.ts';
 import { toast } from '../lib/toast.ts';
 import { TOUCH_BUTTON } from '../lib/touch.ts';
+import { cn } from '@ludy/ui/lib/utils';
 
 const DEFAULT_CAMPAIGN_BLOCKS: EmailBlock[] = [
   { type: 'heading', level: 2, text: 'Tin mới dành cho {{recipient_name}}' },
@@ -192,6 +194,7 @@ export function EmailCampaignsPanel({
   const tUtm = useTranslations('email.utm');
   const tSurface = useTranslations('proposalSurface');
   const tCommon = useTranslations('common');
+  const uiLocale: 'vi' | 'en' = useLocale() === 'en' ? 'en' : 'vi';
   const marketingName = useCoworkerNames().marketing;
   const { dateTime } = useFormat();
   const canManage = role === 'owner' || role === 'admin';
@@ -245,6 +248,10 @@ export function EmailCampaignsPanel({
   const [testSendVariant, setTestSendVariant] = useState<EmailAbWinner>('A');
   const [guardResumeReason, setGuardResumeReason] = useState('');
   const [fourEyesThresholdInput, setFourEyesThresholdInput] = useState('500');
+  const [monthlyCapInput, setMonthlyCapInput] = useState('');
+  const [summaryState, setSummaryState] = useState<(EmailCampaignAiSummaryResult & { campaignId: string }) | null>(null);
+  const selectedIdRef = useRef<string | null>(null);
+  selectedIdRef.current = selectedId;
 
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
@@ -258,6 +265,12 @@ export function EmailCampaignsPanel({
       setFourEyesThresholdInput(String(statusQuery.data.setting.fourEyesAbove));
     }
   }, [statusQuery.data?.setting.fourEyesAbove]);
+  useEffect(() => {
+    const cap = statusQuery.data?.setting.monthlySendCap;
+    if (cap !== undefined) {
+      setMonthlyCapInput(cap === null ? '' : String(cap));
+    }
+  }, [statusQuery.data?.setting.monthlySendCap]);
   const audiencesQuery = useQuery(orpc.email.audiences.queryOptions({ input: { includeArchived: false } }));
   const campaignsQuery = useQuery({
     ...orpc.email.campaigns.queryOptions({ input: {} }),
@@ -409,6 +422,20 @@ export function EmailCampaignsPanel({
     orpc.email.rewriteCampaignWithAi.mutationOptions(),
   );
 
+  const summarizeMutation = useMutation(
+    orpc.email.summarizeCampaignWithAi.mutationOptions(),
+  );
+
+  const cloneMutation = useMutation(
+    orpc.email.cloneCampaign.mutationOptions({
+      onSuccess: (cloned) => {
+        refreshCampaigns();
+        loadIntoComposer(cloned);
+        toast(t('clonedToast'));
+      },
+    }),
+  );
+
   const openPreview = async (target: EmailPreviewTicketInput) => {
     setPreviewLoading(true);
     setPreviewError(null);
@@ -462,6 +489,8 @@ export function EmailCampaignsPanel({
     setPreviewUrl(null);
     setPreviewError(null);
     setPreviewImagesBlocked(false);
+    setSummaryState(null);
+    summarizeMutation.reset();
   };
 
   const openDetailSheet = (id: string) => {
@@ -471,6 +500,8 @@ export function EmailCampaignsPanel({
       setPreviewUrl(null);
       setPreviewError(null);
       setPreviewImagesBlocked(false);
+      setSummaryState(null);
+      summarizeMutation.reset();
     }
     setSelectedId(id);
   };
@@ -629,6 +660,53 @@ export function EmailCampaignsPanel({
             </Badge>
           </div>
 
+          {metrics && (
+            <div className="space-y-1.5 rounded-md border border-border bg-muted/30 p-3" data-testid="email-monthly-quota-meter">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-medium text-foreground">
+                  {t('monthlyQuotaMeterLabel', {
+                    sent: String(metrics.sentThisMonth),
+                    cap: String(metrics.effectiveMonthlyCap),
+                  })}
+                </span>
+                <Badge
+                  variant={
+                    metrics.sentThisMonth >= metrics.effectiveMonthlyCap
+                      ? 'destructive'
+                      : metrics.sentThisMonth >= Math.round(metrics.effectiveMonthlyCap * 0.8)
+                        ? 'outline'
+                        : 'secondary'
+                  }
+                >
+                  {Math.min(100, Math.round((metrics.sentThisMonth / Math.max(1, metrics.effectiveMonthlyCap)) * 100))}%
+                </Badge>
+              </div>
+              <div
+                role="progressbar"
+                aria-label={t('monthlyQuotaAriaLabel')}
+                aria-valuemin={0}
+                aria-valuemax={metrics.effectiveMonthlyCap}
+                aria-valuenow={Math.min(metrics.sentThisMonth, metrics.effectiveMonthlyCap)}
+                className="h-2.5 w-full overflow-hidden rounded-full bg-muted"
+              >
+                <div
+                  className={cn(
+                    'h-full rounded-full transition-all',
+                    metrics.sentThisMonth >= metrics.effectiveMonthlyCap ? 'bg-destructive' : 'bg-primary',
+                  )}
+                  style={{
+                    width: `${Math.min(100, Math.round((metrics.sentThisMonth / Math.max(1, metrics.effectiveMonthlyCap)) * 100))}%`,
+                  }}
+                />
+              </div>
+              <p className="text-xs text-muted-foreground">
+                {t(setting?.monthlySendCap === null ? 'monthlyCapDefaultHint' : 'monthlyCapCustomHint', {
+                  cap: String(metrics.effectiveMonthlyCap),
+                })}
+              </p>
+            </div>
+          )}
+
           {metrics && !metrics.complaintsSupported && (
             <p className="rounded-md border border-border bg-muted px-3 py-2 text-xs text-muted-foreground" role="note">
               {t('plainSmtpNotice')}
@@ -714,37 +792,126 @@ export function EmailCampaignsPanel({
                   />
                   <span>{t('clickTrackingToggleLabel')}</span>
                 </label>
+                <div className="flex items-center gap-1">
+                  <label className="flex min-h-[44px] items-center gap-2 text-foreground cursor-pointer">
+                    <Checkbox
+                      checked={setting.openTrackingEnabled}
+                      data-testid="email-open-tracking-toggle"
+                      onCheckedChange={(checked) =>
+                        updateSettingMutation.mutate({
+                          openTrackingEnabled: checked === true,
+                          idempotencyKey: crypto.randomUUID(),
+                        })
+                      }
+                    />
+                    <span>{t('openTrackingToggleLabel')}</span>
+                  </label>
+                  <InfoPopover label={t('openTrackingInfoLabel')} title={t('openTrackingToggleLabel')}>
+                    {t('openTrackingInfoBody')}
+                  </InfoPopover>
+                </div>
               </div>
-              <div className="flex items-center gap-2">
-                <Input
-                  type="number"
-                  min={0}
-                  max={1000000}
-                  aria-label={t('fourEyesAboveLabel')}
-                  className="min-h-11 w-28"
-                  value={fourEyesThresholdInput}
-                  onChange={(e) => setFourEyesThresholdInput(e.target.value)}
-                />
-                <Button
-                  type="button"
-                  variant="outline"
-                  className={TOUCH_BUTTON}
-                  disabled={updateSettingMutation.isPending}
-                  onClick={() => {
-                    const parsed = Number.parseInt(fourEyesThresholdInput, 10);
-                    if (!Number.isFinite(parsed) || parsed < 0) return;
-                    updateSettingMutation.mutate({
-                      fourEyesAbove: parsed,
-                      idempotencyKey: crypto.randomUUID(),
-                    });
-                  }}
-                >
-                  {t('saveThresholdButton')}
-                </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex items-center gap-2">
+                  <Input
+                    type="number"
+                    min={0}
+                    max={1000000}
+                    aria-label={t('fourEyesAboveLabel')}
+                    className="min-h-11 w-28"
+                    value={fourEyesThresholdInput}
+                    onChange={(e) => setFourEyesThresholdInput(e.target.value)}
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className={TOUCH_BUTTON}
+                    disabled={updateSettingMutation.isPending}
+                    onClick={() => {
+                      const parsed = Number.parseInt(fourEyesThresholdInput, 10);
+                      if (!Number.isFinite(parsed) || parsed < 0) return;
+                      updateSettingMutation.mutate({
+                        fourEyesAbove: parsed,
+                        idempotencyKey: crypto.randomUUID(),
+                      });
+                    }}
+                  >
+                    {t('saveThresholdButton')}
+                  </Button>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Input
+                    type="number"
+                    min={1}
+                    max={10000000}
+                    aria-label={t('monthlyCapAboveLabel')}
+                    placeholder={t('monthlyCapPlaceholder', { cap: String(metrics?.effectiveMonthlyCap ?? 10000) })}
+                    className="min-h-11 w-32 tabular-nums"
+                    data-testid="email-monthly-cap-input"
+                    value={monthlyCapInput}
+                    onChange={(e) => setMonthlyCapInput(e.target.value)}
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className={TOUCH_BUTTON}
+                    data-testid="email-monthly-cap-save"
+                    disabled={updateSettingMutation.isPending}
+                    onClick={() => {
+                      const raw = monthlyCapInput.trim();
+                      if (!raw) {
+                        updateSettingMutation.mutate({
+                          monthlySendCap: null,
+                          idempotencyKey: crypto.randomUUID(),
+                        });
+                        return;
+                      }
+                      const parsed = Number.parseInt(raw, 10);
+                      if (!Number.isFinite(parsed) || parsed < 1 || parsed > 10_000_000) return;
+                      updateSettingMutation.mutate({
+                        monthlySendCap: parsed,
+                        idempotencyKey: crypto.randomUUID(),
+                      });
+                    }}
+                  >
+                    {t('saveMonthlyCapButton')}
+                  </Button>
+                  {setting.monthlySendCap !== null && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className={TOUCH_BUTTON}
+                      disabled={updateSettingMutation.isPending}
+                      onClick={() =>
+                        updateSettingMutation.mutate({
+                          monthlySendCap: null,
+                          idempotencyKey: crypto.randomUUID(),
+                        })
+                      }
+                    >
+                      {t('resetMonthlyCapButton')}
+                    </Button>
+                  )}
+                </div>
               </div>
               <p className="w-full rounded-md border border-border bg-muted px-3 py-2 text-xs text-muted-foreground" role="note">
                 {t('clickTrackingPdplNotice')}
               </p>
+              {setting.openTrackingEnabled && (
+                <p
+                  className="w-full rounded-md border border-border bg-muted px-3 py-2 text-xs text-muted-foreground"
+                  role="note"
+                  data-testid="email-open-tracking-mpp-notice"
+                >
+                  {t('openTrackingMppNotice')}
+                </p>
+              )}
+              {updateSettingMutation.error && (
+                <div className="w-full">
+                  <ErrorText>{errorMessage(updateSettingMutation.error)}</ErrorText>
+                </div>
+              )}
             </div>
           )}
         </Card>
@@ -757,6 +924,8 @@ export function EmailCampaignsPanel({
             {t('newButton')}
           </Button>
         </div>
+
+        {cloneMutation.error && <ErrorText>{errorMessage(cloneMutation.error)}</ErrorText>}
 
         {campaignsQuery.isLoading ? (
           <CardSkeleton />
@@ -796,6 +965,11 @@ export function EmailCampaignsPanel({
                       <Badge variant={camp.status === 'paused' || camp.status === 'cancelled' ? 'destructive' : 'secondary'}>
                         {t(`statuses.${camp.status}`)}
                       </Badge>
+                      {camp.status === 'paused' && camp.pauseReason && (
+                        <Badge variant="outline" data-testid="email-campaign-card-pause-reason">
+                          {t(`pauseReasons.${camp.pauseReason}`)}
+                        </Badge>
+                      )}
                       <Badge variant="outline">v{camp.revision}</Badge>
                       {camp.abEnabled && (
                         <Badge variant="outline" data-testid="email-campaign-card-ab-badge">
@@ -832,6 +1006,22 @@ export function EmailCampaignsPanel({
                         {t('editButton')}
                       </Button>
                     )}
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className={TOUCH_BUTTON}
+                      aria-label={`${t('cloneButton')}: ${camp.name}`}
+                      data-testid="email-campaign-card-clone"
+                      disabled={cloneMutation.isPending}
+                      onClick={() =>
+                        cloneMutation.mutate({
+                          id: camp.id,
+                          idempotencyKey: crypto.randomUUID(),
+                        })
+                      }
+                    >
+                      {t('cloneButton')}
+                    </Button>
                   </div>
                 </ProposalSurface>
               );
@@ -1649,6 +1839,9 @@ export function EmailCampaignsPanel({
                         revision: String(detail.campaign.revision),
                         status: t(`statuses.${detail.campaign.status}`),
                       })}
+                      {detail.campaign.status === 'paused' && detail.campaign.pauseReason
+                        ? ` (${t(`pauseReasons.${detail.campaign.pauseReason}`)})`
+                        : ''}
                     </SheetDescription>
                   </div>
                   <div className="flex flex-wrap gap-2">
@@ -1672,11 +1865,28 @@ export function EmailCampaignsPanel({
                         {t('editButton')}
                       </Button>
                     )}
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className={TOUCH_BUTTON}
+                      data-testid="email-campaign-detail-clone"
+                      disabled={cloneMutation.isPending}
+                      onClick={() =>
+                        cloneMutation.mutate({
+                          id: detail.campaign.id,
+                          idempotencyKey: crypto.randomUUID(),
+                        })
+                      }
+                    >
+                      {t('cloneButton')}
+                    </Button>
                   </div>
                 </div>
               </SheetHeader>
 
               <SheetBody className="space-y-4">
+                {cloneMutation.error && <ErrorText>{errorMessage(cloneMutation.error)}</ErrorText>}
                 {(previewLoading || previewError || trustedPreviewUrl) && (
                   <Card className="space-y-3 p-4" data-testid="email-campaign-preview-card">
                     <div className="flex items-center justify-between gap-2">
@@ -2185,11 +2395,15 @@ export function EmailCampaignsPanel({
                 <div className="space-y-3 border-t border-border pt-3" data-testid="email-campaign-analytics">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h4 className="text-sm font-medium text-foreground">{t('analyticsTitle')}</h4>
-                    {!detail.analytics.clickTrackingEnabled && detail.analytics.totalClicks === 0 && detail.analytics.links.length === 0 && (
-                      <span className="text-xs text-muted-foreground">{t('analyticsClicksDisabledHint')}</span>
-                    )}
+                    {!detail.analytics.clickTrackingEnabled &&
+                      !detail.analytics.openTrackingEnabled &&
+                      detail.analytics.totalClicks === 0 &&
+                      detail.analytics.openCount === 0 &&
+                      detail.analytics.links.length === 0 && (
+                        <span className="text-xs text-muted-foreground">{t('analyticsClicksDisabledHint')}</span>
+                      )}
                   </div>
-                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
                     <div className="rounded-md border border-border bg-muted/40 p-2.5">
                       <p className="text-xs text-muted-foreground">{t('analyticsDelivered')}</p>
                       <p className="text-lg font-semibold text-foreground">{detail.analytics.deliveredCount}</p>
@@ -2220,7 +2434,35 @@ export function EmailCampaignsPanel({
                         <p className="text-lg font-semibold text-foreground">{detail.analytics.totalClicks}</p>
                       </div>
                     )}
+                    {(detail.analytics.openTrackingEnabled || detail.analytics.openCount > 0) && (
+                      <div className="rounded-md border border-border bg-muted/40 p-2.5" data-testid="email-campaign-analytics-opens">
+                        <div className="flex items-center gap-1">
+                          <p className="text-xs text-muted-foreground">{t('analyticsOpens')}</p>
+                          <InfoPopover label={t('analyticsOpensMppLabel')} title={t('analyticsOpensMppTitle')}>
+                            {t('analyticsOpensMppBody')}
+                          </InfoPopover>
+                        </div>
+                        <p className="text-lg font-semibold tabular-nums text-foreground">{detail.analytics.openCount}</p>
+                        <p className="text-xs tabular-nums text-muted-foreground">
+                          {formatPercentRate(
+                            detail.analytics.openCount,
+                            detail.analytics.deliveredCount > 0 ? detail.analytics.deliveredCount : detail.analytics.sentCount,
+                          )}
+                          %
+                        </p>
+                      </div>
+                    )}
                   </div>
+
+                  {(detail.analytics.openTrackingEnabled || detail.analytics.openCount > 0) && (
+                    <p
+                      className="rounded-md border border-border bg-muted px-3 py-2 text-xs text-muted-foreground"
+                      role="note"
+                      data-testid="email-campaign-analytics-mpp-note"
+                    >
+                      {t('analyticsOpenMppNote')}
+                    </p>
+                  )}
 
                   {detail.analytics.links.length > 0 && (
                     <Table container={{ className: 'max-h-52 overflow-y-auto' }} className="text-xs">
@@ -2247,6 +2489,82 @@ export function EmailCampaignsPanel({
                       </TableBody>
                     </Table>
                   )}
+
+                  {(() => {
+                    const hasSummaryMetrics =
+                      detail.analytics.sentCount > 0 || detail.analytics.deliveredCount > 0;
+                    const activeSummary =
+                      summaryState && summaryState.campaignId === detail.campaign.id ? summaryState : null;
+                    return (
+                      <div className="space-y-2 border-t border-border pt-3" data-testid="email-campaign-ai-summary">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-1">
+                            <h5 className="text-sm font-medium text-foreground">
+                              {t('aiSummaryTitle', { name: marketingName })}
+                            </h5>
+                            <InfoPopover label={t('aiSummaryInfoLabel', { name: marketingName })} title={t('aiSummaryTitle', { name: marketingName })}>
+                              {t('aiSummaryInfoBody', { name: marketingName })}
+                            </InfoPopover>
+                          </div>
+                          <AiActionButton
+                            aiModule="email"
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className={TOUCH_BUTTON}
+                            data-testid="email-campaign-ai-summary-button"
+                            disabled={!hasSummaryMetrics || summarizeMutation.isPending}
+                            onClick={() => {
+                              const reqCampaignId = detail.campaign.id;
+                              summarizeMutation.mutate(
+                                { campaignId: reqCampaignId, language: uiLocale },
+                                {
+                                  onSuccess: (res) => {
+                                    if (selectedIdRef.current !== reqCampaignId) return;
+                                    setSummaryState({ campaignId: reqCampaignId, ...res });
+                                  },
+                                },
+                              );
+                            }}
+                          >
+                            {summarizeMutation.isPending
+                              ? t('aiSummaryGenerating')
+                              : activeSummary
+                                ? t('aiSummaryRegenerateButton', { name: marketingName })
+                                : t('aiSummaryButton', { name: marketingName })}
+                          </AiActionButton>
+                        </div>
+
+                        {aiAvailability.status === 'off' && (
+                          <p className="text-xs text-muted-foreground" data-testid="email-campaign-ai-summary-off-notice">
+                            {t('aiSummaryOffNotice')}
+                          </p>
+                        )}
+                        {!hasSummaryMetrics && (
+                          <p className="text-xs text-muted-foreground">{t('aiSummaryNoDataHint')}</p>
+                        )}
+                        {summarizeMutation.error && <ErrorText>{errorMessage(summarizeMutation.error)}</ErrorText>}
+                        {activeSummary && (
+                          <ProposalSurface proposed className="space-y-2 p-3" data-testid="email-campaign-ai-summary-card">
+                            <CoworkerAttribution
+                              coworker="marketing"
+                              showRole={false}
+                              badgeLabel={tSurface('draftLabels.suggestedBy', { name: marketingName })}
+                              badgeVariant="proposal"
+                              source={t('aiSummaryTaintedNote', { name: marketingName })}
+                              tag="ai"
+                            />
+                            <p className="text-sm text-foreground">{activeSummary.overview}</p>
+                            <ul className="list-disc space-y-1 pl-4 text-xs text-muted-foreground">
+                              {activeSummary.takeaways.map((item, idx) => (
+                                <li key={idx}>{item}</li>
+                              ))}
+                            </ul>
+                          </ProposalSurface>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 {detail.counts.total > 0 && (

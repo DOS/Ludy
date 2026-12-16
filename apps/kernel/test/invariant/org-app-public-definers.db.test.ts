@@ -46,19 +46,7 @@ interface PendingEntry {
 // Two-step escape hatches (docs/security/invariant-suite.md): pre-register an upcoming definer here in step 1
 // so `Invariant suite (from base)` stays green while step 2 lands its migration/caller, then promote in step 3.
 // Every entry must cite an issue (#NNN) in `reason` and carry a YYYY-MM-DD `expires` date (expired entries fail CI).
-const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
-  {
-    fn: 'ludy_email.campaign_open_record(uuid,uuid,integer)',
-    app: 'email',
-    mode: 'direct',
-    entitlement: 'public_page_gate',
-    callerFile: 'email-open.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: 'Two-step pre-registration for #9082 (Email V1 opt-in open tracking definer ludy_email.campaign_open_record)',
-    expires: '2027-01-31',
-  },
-];
+const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
 // intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is
 // enforced where the grant is redeemed (exchangeBotGrant calls entitledTo before a session token is issued). Ring and launch claim check org_app_on, an active tenant and an active recorder in SQL; the end does
@@ -198,6 +186,7 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_email.unsubscribe_view(uuid,uuid,uuid,uuid,text)', app: 'email', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'email-unsubscribe.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_email.unsubscribe_apply(uuid,uuid,uuid,uuid,text,text,uuid[],uuid[])', app: 'email', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'email-unsubscribe.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_email.campaign_click_resolve(uuid,uuid,uuid,text)', app: 'email', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'email-click.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_email.campaign_open_record(uuid,uuid,integer)', app: 'email', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'email-open.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_notes.public_page_org(text,text)', app: 'notes', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'public-page-gate.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_notes.todo_feed_events(text)', app: 'notes', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'notes-todo-feed.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_notes.note_share_link_view(text)', app: 'notes', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'notes-share-link.ts', secdef: true, appExecutable: true },

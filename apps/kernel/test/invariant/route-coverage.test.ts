@@ -156,6 +156,8 @@ const PUBLIC: Record<string, string> = {
     'sandboxed email template preview (#541, Email E4, email plan section 3.5): ticket-authenticated HTML preview served only for sandboxed iframe embedding (no allow-scripts, no allow-same-origin, strict CSP, nosniff, private no-store, no-referrer); ticket minted behind authenticate() for org managers with email app on, re-checks session standing on every GET',
   '/-/c/:token':
     'public Email campaign click-count and safe-redirect endpoint (#545, Email E8, ADR-0034): GET only verifies the HMAC-SHA256 token against the dedicated click/unsubscribe key ring (zero PII in the token), gates via publicPageAllowed (org_app_on + billing entitlement), resolves target_url and revision strictly from ludy_email.campaign_link in the database so no open redirect is possible, refuses tampered, unknown, expired, or off-org tokens with a generic 404 without mutating state or redirecting, sets strict CSP, no-store, no-referrer, and noindex headers, and increments click_count only when marketing_setting.click_tracking_enabled is true',
+  '/-/o/:token':
+    'public Email opt-in campaign open-count pixel endpoint (#9082, Email V1 D-2, ADR-0034): GET only verifies the HMAC-SHA256 token against the dedicated click/unsubscribe key ring (zero PII in the token), gates via publicPageAllowed (org_app_on + billing entitlement) and isAutomated bot filtering, returns a uniform 1x1 transparent GIF with strict CSP, no-store, no-referrer, nosniff, and noindex headers on every outcome (including invalid, expired, off-org, or unentitled tokens), and increments ludy_email.campaign.open_count only when marketing_setting.open_tracking_enabled is true',
   '/api/bot/exchange':
     'meeting bot grant exchange (#6081, L4b-3, ADR-0052): not behind a browser session; the bot proves itself with the single-use capture grant of #6089 (stored only as a hash, spent once under a row lock, one meeting, short expiry) and gets a short-lived session token stored only as a hash; behind the MEETINGS_BOT flag, org_app_on + entitlement checks, a per-IP rate limit and a small body cap, one refusal for every reason with no hint',
   '/api/bot/chunk':
@@ -184,8 +186,6 @@ const PUBLIC: Record<string, string> = {
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
-  '/-/o/:token':
-    'public Email opt-in campaign open-count pixel endpoint (#9082, Email V1 D-2, ADR-0034): GET only verifies the HMAC-SHA256 token against the dedicated click/unsubscribe key ring (zero PII in the token), gates via publicPageAllowed (org_app_on + billing entitlement) and isAutomated bot filtering, returns a uniform 1x1 transparent GIF with strict CSP, no-store, no-referrer, nosniff, and noindex headers on every outcome (including invalid, expired, off-org, or unentitled tokens), and increments ludy_email.campaign.open_count only when marketing_setting.open_tracking_enabled is true',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 
@@ -301,6 +301,14 @@ describe('route enumeration (ADR-0028, gate T1)', () => {
     const registered = routesOf(app(refusingAuthenticate({ count: 0 }))).filter((r) => r.path === '/-/c/:token');
     for (const route of registered) {
       expect(['GET', 'HEAD'], `/-/c/:token must be GET-only, found ${route.method}`).toContain(route.method);
+    }
+  });
+
+  it('keeps /-/o/:token GET-only once registered (#9082)', () => {
+    const registered = routesOf(app(refusingAuthenticate({ count: 0 }))).filter((r) => r.path === '/-/o/:token');
+    expect(registered.length).toBeGreaterThanOrEqual(1);
+    for (const route of registered) {
+      expect(['GET', 'HEAD'], `/-/o/:token must be GET-only, found ${route.method}`).toContain(route.method);
     }
   });
 
