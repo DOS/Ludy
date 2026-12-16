@@ -1,0 +1,47 @@
+# Runbook: prebuilt Vercel deploys
+
+The landing page (`apps/web`, Next.js) and the hosted app (`apps/app`, Vite) can be built on a GitHub Actions runner and deployed with `vercel deploy --prebuilt`, so Vercel's paid build minutes are not used. Issue [#9120](https://github.com/DOS/Ludy/issues/9120). The pieces:
+
+- `.github/workflows/deploy-vercel-prebuilt.yml` runs on a push to `dev`, `main` or `release`, or by hand. It never runs on a pull request.
+- `tools/deploy/vercel-prebuilt.mjs` plans which apps build and deploy, writes the synthetic `.vercel/project.json`, packs the output and checks the archive before a deploy. Its tests are `tools/test/vercel-prebuilt.test.ts`.
+
+Until the repository variables below are set, the workflow does nothing on a push, and Vercel's Git builds (`apps/*/vercel.json`) keep deploying as before. A self-hosted Ludy needs none of this.
+
+## Two stages
+
+| Stage | Runner | Holds | Does |
+|---|---|---|---|
+| Build | `vars.DOS_CI_RUNNER`, else GitHub-hosted | no secret at all | installs the app, runs `vercel build`, packs `.vercel/` |
+| Deploy | GitHub-hosted, in environment `vercel-beta` or `vercel-production` | `VERCEL_TOKEN` | checks the archive, runs `vercel deploy --prebuilt`, smoke-checks the domain |
+
+The deploy stage refuses an archive with a path or symlink leaving `.vercel/`, a hard link, device or other special entry, a setuid file, a dotenv file (only a regular `.env.example`, `.env.sample` or `.env.template` inside `output/` passes), or metadata for another app, project, commit, branch or target.
+
+## Which branch deploys where
+
+| Branch | Landing page (`web`) | App (`app`) | Needs |
+|---|---|---|---|
+| `dev` | preview | preview | `VERCEL_PREBUILT_BETA_ENABLED=true` |
+| `main` | Production | not built | `VERCEL_PREBUILT_PROD_ENABLED=true` |
+| `release` | not built | Production | `VERCEL_PREBUILT_PROD_ENABLED=true` |
+
+`release` is moved by `release-branch.yml` to a `v*` tag, so the app still reaches Production only with a release. A push made with the default `GITHUB_TOKEN` starts no workflow: a `release` move pushed that way needs a manual run of this workflow on `release` (or the GitHub App token that `release-branch.yml` already supports).
+
+A manual run defaults to `build_only` (a dry run on any branch). It deploys only on a branch from the table with that branch's switch on.
+
+## Setup (coordinator, with the owner's approval)
+
+These are production and credential steps: a worker never runs them ([contributing](../contributing.md#production-secret-and-credential-steps)).
+
+1. Runner: allow this repository on the `dos-ci` runner group for push and manual runs only, and set the repository variable `DOS_CI_RUNNER` to its label. Without it the build runs GitHub-hosted.
+2. Repository variable `VERCEL_PREBUILT_PROJECTS_JSON` (ids are not secrets, but they stay out of the repository):
+   `{"orgId":"team_…","web":{"projectId":"prj_…","productionDomain":"<landing domain>","previewAlias":"<optional beta host>"},"app":{"projectId":"prj_…","productionDomain":"<app domain>"}}`
+3. Repository variables `VERCEL_PUBLIC_ENV_BETA_JSON` and `VERCEL_PUBLIC_ENV_PROD_JSON`: `{"web":{"NEXT_PUBLIC_…":"…"},"app":{"VITE_API_URL":"…", …}}`, copied from the Vercel projects' public build variables. Only `NEXT_PUBLIC_*` for `web` and `VITE_*` (not `VITE_BUILD`, which the workflow sets to the commit on an app Production build) for `app` are accepted. A Production app build needs `VITE_API_URL`.
+4. GitHub environments `vercel-beta` (branch `dev`) and `vercel-production` (branches `main` and `release`, with required reviewers), each with the secret `VERCEL_TOKEN`.
+5. Dry run: run the workflow by hand on `dev` with `build_only` on and both apps; both builds must pass.
+6. Beta: set `VERCEL_PREBUILT_BETA_ENABLED=true`, push to `dev`, check the deploy summary and the preview.
+7. Production (owner's approval in the coordinator's chat): set `VERCEL_PREBUILT_PROD_ENABLED=true`, check the landing page after the next push to `main` and the app (its `/version` reload check included) after the next release.
+8. Only after 6 and 7 pass: turn off Vercel's Git builds (`git.deploymentEnabled` in `apps/web/vercel.json` and `apps/app/vercel.json`) in a separate PR, so a push is not built twice.
+
+## Roll back
+
+Set `VERCEL_PREBUILT_BETA_ENABLED` and `VERCEL_PREBUILT_PROD_ENABLED` to `false` (and turn Vercel's Git builds back on if step 8 ran). A bad deploy is rolled back in Vercel by promoting the previous deployment.
