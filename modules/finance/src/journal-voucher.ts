@@ -330,7 +330,7 @@ export const recordJournalVoucher = defineCommand({
       try {
         await ctx.trx
           .insertInto('ludy_finance.ad_invoice_posting')
-          .values({ org_id: ctx.orgId, ad_invoice_id: payload.adInvoicePosting.adInvoiceId, journal_voucher_id: result.voucherId })
+          .values({ org_id: ctx.orgId, ad_invoice_id: payload.adInvoicePosting.adInvoiceId, journal_voucher_id: result.voucherId, proposal_id: ctx.proposalId })
           .execute();
       } catch (err: any) {
         if (err.code === '23505') throw new DomainError('AD_INVOICE_ALREADY_POSTED', 409, 'Hóa đơn quảng cáo này đã được hạch toán.');

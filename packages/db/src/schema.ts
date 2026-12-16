@@ -1192,6 +1192,7 @@ export type AdInvoicePostingTable = {
   legal_entity_id: LegalEntityColumn;
   ad_invoice_id: string;
   journal_voucher_id: string;
+  proposal_id: string;
   created_at: Generated<string>;
 };
 

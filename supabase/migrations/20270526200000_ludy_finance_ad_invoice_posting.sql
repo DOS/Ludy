@@ -8,13 +8,15 @@ CREATE TABLE IF NOT EXISTS ludy_finance.ad_invoice_posting (
   legal_entity_id uuid NOT NULL,
   ad_invoice_id uuid NOT NULL,
   journal_voucher_id uuid NOT NULL,
+  proposal_id uuid NOT NULL,
   created_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
   PRIMARY KEY (org_id, id),
   CONSTRAINT ad_invoice_posting_jv_fk FOREIGN KEY (org_id, journal_voucher_id)
     REFERENCES ludy_finance.journal_voucher (org_id, id) ON DELETE CASCADE,
-  CONSTRAINT ad_invoice_posting_ad_invoice_uq UNIQUE (org_id, ad_invoice_id),
-  CONSTRAINT ad_invoice_posting_jv_uq UNIQUE (org_id, journal_voucher_id)
+  CONSTRAINT ad_invoice_posting_ad_invoice_uq UNIQUE (org_id, ad_invoice_id)
 );
+
+CREATE INDEX IF NOT EXISTS ad_invoice_posting_jv_idx ON ludy_finance.ad_invoice_posting (org_id, journal_voucher_id);
 
 
 SELECT ludy_kernel.apply_tenant_rls('ludy_finance.ad_invoice_posting');

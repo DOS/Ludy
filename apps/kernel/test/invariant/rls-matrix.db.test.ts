@@ -166,8 +166,7 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.template_version',
   // #542 (Email E5, step 1): subscription topics.
   'ludy_email.topic',
-  // #9174 (Cross-App Deep Linking Wave 1A-2, step 0; Refs #9093): the link of a posted ad invoice to its journal voucher (unique per invoice, freed on reversal). Lands before its table.
-  'ludy_finance.ad_invoice_posting',
+  // #9174 -> Step 1: ludy_finance.ad_invoice_posting graduated to active RLS checks.
   // #8168: ludy_finance.bank_line_voucher_link graduated to active RLS checks.
   // #7918 -> #7929 (Wave 65a, step 1; Refs #7892): ludy_finance.expense_budget, ludy_finance.recurring_expense_generation, and ludy_finance.recurring_expense_template graduated to active RLS checks.
   // #7986 -> #7990 (Wave 66c, step 1; Refs #7895): ludy_finance.export_template graduated to active RLS checks.
@@ -214,8 +213,7 @@ const PENDING_TABLES = new Set<string>([
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
-  // #9180 (eSign Slice 95b, ADR-0069, step 0): non-PII post-seal hash anchor receipt per sealed envelope (org_id, apply_tenant_rls). Lands before its table.
-  'ludy_sign.envelope_anchor_receipt',
+  // #9180 Step 0 -> #9230 (eSign Slice 95d, ADR-0069): ludy_sign.envelope_anchor_receipt graduated to active RLS checks.
   // #7721 Step 0 -> #7731 (eSign Slice 20; Refs #3318): ludy_sign.clause_snippet graduated to active RLS checks.
   // #7358 Step 0 -> #7353 (eSign Slice 15a; Refs #3318): ludy_sign.envelope_folder, ludy_sign.envelope_star, and ludy_sign.folder graduated to active RLS checks.
   // #7835 Step 0 -> #7840 (eSign Wave 4B Slice 30; Refs #3318): ludy_sign.envelope_installment graduated to active RLS checks.
@@ -1582,7 +1580,7 @@ const openingEntries = new Map<string, string>();
 // seeds both the linked voucher and one spare unlinked posted voucher cached here; every later probe links a fresh bank_line to the cached spare voucher and rolls back.
 const bankLineLinkProbeVouchers = new Map<string, string>();
 // An ad invoice posting (#9174) names a posted journal voucher (tenant roles hold no INSERT on journal_entry) and its proposal: the first factory call for an org (beforeAll, as admin) seeds both and caches them here.
-const adInvoicePostingProbeRefs = new Map<string, { voucher: string }>();
+const adInvoicePostingProbeRefs = new Map<string, { voucher: string; proposal: string }>();
 const journalEntry = (org: string, id: string): Row => ({
   table: 'ludy_finance.journal_entry',
   values: { org_id: org, id, entry_date: '2026-10-01', description: 'rls matrix', source_type: 'rls.matrix', source_id: randomUUID() },
@@ -3016,35 +3014,24 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // probe names the cached voucher and proposal, which any number of links may share. Lands in PENDING_TABLES before its migration.
   'ludy_finance.ad_invoice_posting': {
     make: (o) => {
-      const invoiceId = randomUUID();
-      const account = randomUUID();
-      const connection = { ...channelConnectionRow(o), provider: 'sandbox_ads' };
-      const row = (seeded: { voucher: string }) => ({ org_id: o.id, id: randomUUID(), ad_invoice_id: invoiceId, journal_voucher_id: seeded.voucher });
-      const setupInvoice = [
-        { table: 'ludy_kernel.channel_connection', values: connection },
-        { table: 'ludy_ads.ad_account', values: { org_id: o.id, id: account, channel_connection_id: connection.id, provider: 'sandbox_ads', external_account_id: connection.external_account_id, name: 'RLS matrix ads', backfill_from: '2025-10-01' } },
-        { table: 'ludy_ads.ad_invoice', values: { org_id: o.id, id: invoiceId, ad_account_id: account, external_invoice_id: `inv-${tag()}`, month: '2026-10', amount: '1000000', currency: 'VND' } }
-      ];
+      const row = (seeded: { voucher: string; proposal: string }) => ({ org_id: o.id, id: randomUUID(), ad_invoice_id: randomUUID(), journal_voucher_id: seeded.voucher, proposal_id: seeded.proposal });
       const cached = adInvoicePostingProbeRefs.get(o.id);
-      if (cached) return { setup: setupInvoice, row: row(cached) };
-      const seedVoucher = randomUUID();
-      const seedEntry = randomUUID();
-      const probeVoucher = randomUUID();
-      const probeEntry = randomUUID();
-      adInvoicePostingProbeRefs.set(o.id, { voucher: probeVoucher });
+      if (cached) return { setup: [], row: row(cached) };
+      const seeded = { voucher: randomUUID(), proposal: randomUUID() };
+      const entry = randomUUID();
+      adInvoicePostingProbeRefs.set(o.id, seeded);
       return {
         setup: [
-          ...setupInvoice,
-          { table: 'ludy_finance.journal_voucher', values: { org_id: o.id, id: seedVoucher, voucher_date: '2026-10-01', description: 'RLS matrix ad invoice seed' } },
-          { table: 'ludy_finance.journal_entry', values: { ...journalEntry(o.id, seedEntry).values, source_type: 'finance.journal_voucher', source_id: seedVoucher } },
-          balancingLine(o.id, seedEntry, 1, 'debit'),
-          balancingLine(o.id, seedEntry, 2, 'credit'),
-          { table: 'ludy_finance.journal_voucher', values: { org_id: o.id, id: probeVoucher, voucher_date: '2026-10-01', description: 'RLS matrix ad invoice probe' } },
-          { table: 'ludy_finance.journal_entry', values: { ...journalEntry(o.id, probeEntry).values, source_type: 'finance.journal_voucher', source_id: probeVoucher } },
-          balancingLine(o.id, probeEntry, 1, 'debit'),
-          balancingLine(o.id, probeEntry, 2, 'credit'),
+          { table: 'ludy_finance.journal_voucher', values: { org_id: o.id, id: seeded.voucher, voucher_date: '2026-10-01', description: 'RLS matrix ad invoice' } },
+          { table: 'ludy_finance.journal_entry', values: { ...journalEntry(o.id, entry).values, source_type: 'finance.journal_voucher', source_id: seeded.voucher } },
+          balancingLine(o.id, entry, 1, 'debit'),
+          balancingLine(o.id, entry, 2, 'credit'),
+          {
+            table: 'ludy_kernel.proposal',
+            values: { org_id: o.id, id: seeded.proposal, kind: 'rls.matrix', command: 'rls.matrix', status: 'rejected', title: 'RLS matrix', payload: '{}' },
+          },
         ],
-        row: row({ voucher: seedVoucher }),
+        row: row(seeded),
       };
     },
   },

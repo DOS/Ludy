@@ -10,7 +10,7 @@ export const financeManifest = defineModule({
   tables: {
     ludy_finance: {
       account: columns(['code', 'name', 'parent_code', 'standard']),
-      ad_invoice_posting: columns(['org_id', 'id', 'legal_entity_id', 'ad_invoice_id', 'journal_voucher_id', 'created_at']),
+      ad_invoice_posting: columns(['org_id', 'id', 'legal_entity_id', 'ad_invoice_id', 'journal_voucher_id', 'proposal_id', 'created_at']),
       bank_account_number: columns(['org_id', 'id', 'legal_entity_id', 'bank_code', 'created_by', 'created_at'], { bank_account: 'payment', account_number: 'payment' }),
       bank_account_rule: columns(['org_id', 'id', 'legal_entity_id', 'key_version', 'account_code', 'confirmed_by', 'confirmed_at', 'source_voucher_id', 'created_at'], { key_hash: 'pii' }),
       bank_feed_account: columns(['org_id', 'id', 'legal_entity_id', 'channel_connection_id', 'cursor', 'last_synced_at', 'created_by', 'created_at', 'feed_from', 'last_pull_outcome', 'last_pull_outcome_at', 'last_pull_item'], { bank_account: 'payment', external_account_id: 'payment', account_number: 'payment' }),

@@ -8,7 +8,6 @@ import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { sql } from 'kysely';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
@@ -238,8 +237,8 @@ suite('general journal vouchers (#888)', () => {
     const approved = await approve(req.proposalId);
     expect(approved.code).toMatch(/^NVK00\d+$/);
 
-    const link = await db.query(sql`SELECT journal_voucher_id FROM ludy_finance.ad_invoice_posting WHERE org_id = ${o.orgId} AND ad_invoice_id = ${adInvoiceId}`);
-    expect(link.rows[0].journal_voucher_id).toBe(approved.voucherId);
+    const link = await db.selectFrom('ludy_finance.ad_invoice_posting').select('journal_voucher_id').where('org_id', '=', o.orgId).where('ad_invoice_id', '=', adInvoiceId).executeTakeFirst();
+    expect(link?.journal_voucher_id).toBe(approved.voucherId);
 
     await expect(request({ adInvoicePosting: { adInvoiceId } } as any)).rejects.toThrow('AD_INVOICE_ALREADY_POSTED');
   });
