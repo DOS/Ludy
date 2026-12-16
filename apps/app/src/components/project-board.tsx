@@ -31,17 +31,18 @@ import {
   DropdownMenuTrigger,
 } from '@ludy/ui/components/dropdown-menu';
 import { Input } from '@ludy/ui/components/input';
-import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { Popover, PopoverContent, PopoverTrigger } from '@ludy/ui/components/popover';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/tooltip';
+import '../styles/projects-motion.css';
 import { ConfirmDialog } from './confirm-dialog.tsx';
 import { DateInput } from './date-input.tsx';
 import {
   InlineAssigneeEditor,
   InlineDueDateEditor,
   InlineMilestoneEditor,
+  InlinePopoverSelect,
   InlinePriorityEditor,
 } from './project-inline-meta-editors.tsx';
 import { applyIssueTemplateTitle } from './project-issue-templates-dialog.tsx';
@@ -74,6 +75,7 @@ import {
   COLUMN_COLOR_DOT_CLASS,
   ISSUE_TYPE_BADGE_VARIANT,
   ISSUE_TYPE_ICON_NAME,
+  PRIORITY_ICON_NAME,
   PROJECT_LABEL_SWATCH,
   PROJECT_LABEL_TONE,
   PROJECT_TASK_ISSUE_TYPES,
@@ -301,20 +303,24 @@ function QuickAddTask({
       className="space-y-2 rounded-lg border border-primary/40 bg-card p-2.5"
     >
       {issueTemplates.length > 0 && (
-        <NativeSelect
-          aria-label={t('softwareMeta.useTemplateLabel')}
+        <InlinePopoverSelect
+          ariaLabel={t('softwareMeta.useTemplateLabel')}
           value={templateId}
-          onChange={(e) => handleSelectTemplate(e.target.value)}
-          data-testid="quick-add-template-select"
-          className="w-full text-xs [&>select]:min-h-11 md:[&>select]:min-h-8"
-        >
-          <NativeSelectOption value="">{t('softwareMeta.useTemplateNone')}</NativeSelectOption>
-          {issueTemplates.map((tpl) => (
-            <NativeSelectOption key={tpl.id} value={tpl.id}>
-              {tpl.name}
-            </NativeSelectOption>
-          ))}
-        </NativeSelect>
+          onValueChange={handleSelectTemplate}
+          triggerTestId="quick-add-template-select"
+          popoverTestId="quick-add-template-popover"
+          optionTestIdPrefix="quick-add-template-option-"
+          triggerClassName="w-full"
+          popoverClassName="w-64"
+          options={[
+            { value: '', label: t('softwareMeta.useTemplateNone') },
+            ...issueTemplates.map((tpl) => ({
+              value: tpl.id,
+              label: tpl.name,
+              iconName: 'template' as const,
+            })),
+          ]}
+        />
       )}
       <Input
         autoFocus
@@ -346,21 +352,27 @@ function QuickAddTask({
       )}
       {showMore && (
         <div className="grid gap-2">
-          <NativeSelect
-            aria-label={t('board.quickAddAssignee')}
+          <InlinePopoverSelect
+            ariaLabel={t('board.quickAddAssignee')}
             value={assignee}
-            onChange={(e) => setAssignee(e.target.value)}
-            className="h-9 w-full text-xs md:h-8"
-          >
-            <NativeSelectOption value="">{rootAssignee}</NativeSelectOption>
-            {seats
-              .filter((s) => s.status !== 'archived')
-              .map((seat) => (
-                <NativeSelectOption key={seat.id} value={seat.id}>
-                  {seatOptionLabel(seat, t('modals.aiSeatSuffix'), t('modals.openSeatSuffix'))}
-                </NativeSelectOption>
-              ))}
-          </NativeSelect>
+            onValueChange={setAssignee}
+            triggerTestId="quick-add-assignee-picker"
+            popoverTestId="quick-add-assignee-popover"
+            optionTestIdPrefix="quick-add-assignee-option-"
+            triggerClassName="w-full"
+            popoverClassName="w-60"
+            options={[
+              { value: '', label: rootAssignee, iconName: 'user' as const },
+              ...seats
+                .filter((s) => s.status !== 'archived')
+                .map((seat) => ({
+                  value: seat.id,
+                  label: seatOptionLabel(seat, t('modals.aiSeatSuffix'), t('modals.openSeatSuffix')),
+                  iconName: (seat.holder?.type === 'agent' ? 'bot' : 'user') as 'bot' | 'user',
+                  iconClassName: seat.holder?.type === 'agent' ? 'text-primary' : 'text-muted-foreground',
+                })),
+            ]}
+          />
           <DateInput
             value={dueOn}
             onChange={setDueOn}
@@ -368,45 +380,56 @@ function QuickAddTask({
             className="text-xs"
           />
           <div className="grid grid-cols-2 gap-1.5">
-            <NativeSelect
-              aria-label={t('softwareMeta.priorityLabel')}
+            <InlinePopoverSelect<ProjectTaskPriority>
+              ariaLabel={t('softwareMeta.priorityLabel')}
               value={priority}
-              onChange={(e) => setPriority(e.target.value as ProjectTaskPriority)}
-              className="w-full text-xs [&>select]:min-h-11 md:[&>select]:min-h-8"
-            >
-              {PROJECT_TASK_PRIORITIES.map((p) => (
-                <NativeSelectOption key={p} value={p}>
-                  {t(`softwareMeta.priorities.${p}`)}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
-            <NativeSelect
-              aria-label={t('softwareMeta.issueTypeLabel')}
+              onValueChange={setPriority}
+              triggerTestId="quick-add-priority-picker"
+              popoverTestId="quick-add-priority-popover"
+              optionTestIdPrefix="quick-add-priority-option-"
+              triggerClassName="w-full"
+              popoverClassName="w-44"
+              options={PROJECT_TASK_PRIORITIES.map((p) => ({
+                value: p,
+                label: t(`softwareMeta.priorities.${p}`),
+                ...(p !== 'none' ? { iconName: PRIORITY_ICON_NAME[p] } : {}),
+              }))}
+            />
+            <InlinePopoverSelect<ProjectTaskIssueType>
+              ariaLabel={t('softwareMeta.issueTypeLabel')}
               value={issueType}
-              onChange={(e) => setIssueType(e.target.value as ProjectTaskIssueType)}
-              className="w-full text-xs [&>select]:min-h-11 md:[&>select]:min-h-8"
-            >
-              {PROJECT_TASK_ISSUE_TYPES.map((kind) => (
-                <NativeSelectOption key={kind} value={kind}>
-                  {t(`softwareMeta.issueTypes.${kind}`)}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
+              onValueChange={setIssueType}
+              triggerTestId="quick-add-issue-type-picker"
+              popoverTestId="quick-add-issue-type-popover"
+              optionTestIdPrefix="quick-add-issue-type-option-"
+              triggerClassName="w-full"
+              popoverClassName="w-44"
+              options={PROJECT_TASK_ISSUE_TYPES.map((kind) => ({
+                value: kind,
+                label: t(`softwareMeta.issueTypes.${kind}`),
+                iconName: ISSUE_TYPE_ICON_NAME[kind],
+              }))}
+            />
           </div>
           {milestones.length > 0 && (
-            <NativeSelect
-              aria-label={t('softwareMeta.milestonesLabel')}
+            <InlinePopoverSelect
+              ariaLabel={t('softwareMeta.milestonesLabel')}
               value={milestoneId}
-              onChange={(e) => setMilestoneId(e.target.value)}
-              className="w-full text-xs [&>select]:min-h-11 md:[&>select]:min-h-8"
-            >
-              <NativeSelectOption value="">{t('softwareMeta.milestoneOptionNone')}</NativeSelectOption>
-              {milestones.map((ms) => (
-                <NativeSelectOption key={ms.id} value={ms.id}>
-                  {ms.name}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
+              onValueChange={setMilestoneId}
+              triggerTestId="quick-add-milestone-picker"
+              popoverTestId="quick-add-milestone-popover"
+              optionTestIdPrefix="quick-add-milestone-option-"
+              triggerClassName="w-full"
+              popoverClassName="w-56"
+              options={[
+                { value: '', label: t('softwareMeta.milestoneOptionNone') },
+                ...milestones.map((ms) => ({
+                  value: ms.id,
+                  label: ms.name,
+                  iconName: 'target' as const,
+                })),
+              ]}
+            />
           )}
           {labels.length > 0 && (
             <ProjectTaskLabelsSelector
@@ -794,7 +817,7 @@ function TaskMetaBadges({
   return (
     <div className="flex flex-wrap items-center gap-1.5">
       {displayPrefs.properties.assignee && (
-        <InlineAssigneeEditor task={task} seats={seats} canEdit={canEdit} variant="card" />
+        <InlineAssigneeEditor task={task} projectId={projectId} seats={seats} canEdit={canEdit} variant="card" />
       )}
       <TaskSoftwareMetaBadges
         task={task}
@@ -817,7 +840,7 @@ function TaskMetaBadges({
         onSetTaskPoints={onSetTaskPoints}
       />
       {displayPrefs.properties.dueDate && (
-        <InlineDueDateEditor task={task} canEdit={canEdit} variant="card" />
+        <InlineDueDateEditor task={task} projectId={projectId} canEdit={canEdit} variant="card" />
       )}
       {task.recurrence && (
         <Badge variant="outline" className="h-5 gap-1 px-1.5 text-xs" data-testid="task-recurrence-badge">
@@ -1389,8 +1412,10 @@ function TaskBoardCard({
     <li
       data-testid="project-task-card"
       data-task-id={task.id}
+      data-vt-task-id={task.id}
       data-task-status={task.status}
       data-column-id={resolvedColumnId ?? undefined}
+      data-dragging={dragging ? 'true' : undefined}
       data-kbd-active={kbdActive ? 'true' : undefined}
       tabIndex={kbdActive ? 0 : -1}
       draggable={draggable}
@@ -1403,9 +1428,11 @@ function TaskBoardCard({
       onDragEnd={onDragEnd}
       onDragOver={onDragOverCard}
       onDrop={onDropOnCard}
-      className={`group rounded-lg border border-border bg-card p-3 transition-colors hover:border-foreground/25 ${
+      className={`vt-card group rounded-lg border border-border bg-card p-3 transition-all duration-150 hover:border-foreground/25 ${
         draggable ? 'cursor-grab active:cursor-grabbing' : ''
-      } ${dragging ? 'opacity-40' : ''} ${selected ? 'border-primary/60 bg-primary/5 ring-1 ring-primary' : ''} ${
+      } ${dragging ? 'opacity-60 shadow-sm border-primary/60 motion-safe:rotate-1 motion-safe:scale-[1.01]' : ''} ${
+        selected ? 'border-primary/60 bg-primary/5 ring-1 ring-primary' : ''
+      } ${
         kbdActive ? 'ring-2 ring-primary ring-offset-1 ring-offset-background' : ''
       } ${dropRing}`}
     >
@@ -2075,7 +2102,10 @@ export function ProjectBoardView({
       if (!onUpdateTaskGroupFields) return;
       const targetDynamic = dynamicBoardBuckets[currentIdx + columnMoveRequest.delta];
       if (!targetDynamic || targetDynamic.readOnly) return;
-      onUpdateTaskGroupFields(task.id, targetDynamic.seedPatch);
+      const nextPatch = targetDynamic.seedPatch;
+      queueMicrotask(() => {
+        onUpdateTaskGroupFields(task.id, nextPatch);
+      });
       return;
     }
     const currentKey = bucketKeyOfTask(task, customColumns);
@@ -2085,7 +2115,9 @@ export function ProjectBoardView({
     onColumnMoveHandled?.();
     const targetBucket = allBuckets[currentIdx + columnMoveRequest.delta];
     if (!targetBucket) return;
-    moveAcrossBuckets(task.id, targetBucket);
+    queueMicrotask(() => {
+      moveAcrossBuckets(task.id, targetBucket);
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [columnMoveRequest, canEdit, tasks]);
 
@@ -2292,6 +2324,7 @@ export function ProjectBoardView({
         data-testid="project-column"
         data-group-key={bucket.key}
         data-collapsed={isCollapsed ? 'true' : 'false'}
+        data-drop-over={isOver ? 'true' : undefined}
         onDragEnter={(e) => {
           if (canEdit && !cellReadOnly) e.preventDefault();
         }}
@@ -2315,7 +2348,7 @@ export function ProjectBoardView({
               : undefined,
           )
         }
-        className={`flex min-w-0 flex-col rounded-xl border bg-muted/35 transition-colors max-md:w-[85vw] max-md:max-w-[320px] max-md:shrink-0 max-md:snap-start ${
+        className={`project-board-column flex min-w-0 flex-col rounded-xl border bg-muted/35 transition-colors max-md:w-[85vw] max-md:max-w-[320px] max-md:shrink-0 max-md:snap-start ${
           isCollapsed
             ? 'p-1.5 md:w-12 md:shrink-0 md:items-center md:py-2.5'
             : opts?.compactWidth
@@ -2323,7 +2356,7 @@ export function ProjectBoardView({
               : hasCollapsedColumns
                 ? 'p-2.5 md:min-w-64 md:flex-1'
                 : 'p-2.5 md:w-72 md:shrink-0'
-        } ${isOver ? 'border-primary/60 bg-primary/5 ring-2 ring-primary/30' : 'border-border'}`}
+        } ${isOver ? 'border-primary bg-primary/8 ring-2 ring-primary/40 shadow-xs' : 'border-border'}`}
       >
         {isCollapsed ? (
           <div className="flex items-center justify-between gap-2 md:flex-col md:justify-start md:gap-2.5">
@@ -2490,10 +2523,11 @@ export function ProjectBoardView({
         key={task.id}
         data-testid={indentedChild ? 'list-sub-issue-row' : 'project-list-row'}
         data-task-id={task.id}
+        data-vt-task-id={task.id}
         data-task-status={task.status}
         data-kbd-active={rowKbdActive ? 'true' : undefined}
         tabIndex={rowKbdActive ? 0 : -1}
-        className={`group flex min-h-11 flex-wrap items-center justify-between gap-2 px-3 py-1.5 transition-colors hover:bg-muted/30 sm:flex-nowrap ${
+        className={`vt-card group flex min-h-11 flex-wrap items-center justify-between gap-2 px-3 py-1.5 transition-colors hover:bg-muted/30 sm:flex-nowrap ${
           indentedChild ? 'border-l-2 border-l-primary/40 bg-muted/10 pl-8' : ''
         } ${rowSelected ? 'bg-primary/5 ring-1 ring-inset ring-primary/50' : ''} ${
           rowKbdActive ? 'ring-2 ring-inset ring-primary' : ''
@@ -2615,10 +2649,10 @@ export function ProjectBoardView({
               onSetTaskPoints={onSetTaskPoints}
             />
             {displayPrefs.properties.assignee && (
-              <InlineAssigneeEditor task={task} seats={seats} canEdit={canEdit} variant="list" />
+              <InlineAssigneeEditor task={task} projectId={projectId} seats={seats} canEdit={canEdit} variant="list" />
             )}
             {displayPrefs.properties.dueDate && (
-              <InlineDueDateEditor task={task} canEdit={canEdit} variant="list" />
+              <InlineDueDateEditor task={task} projectId={projectId} canEdit={canEdit} variant="list" />
             )}
             {displayPrefs.showSubIssues && displayPrefs.properties.subIssues && (
               <TaskChecklistBadge steps={task.checklist ?? []} className="inline-flex items-center gap-1 tabular-nums" />
@@ -3009,6 +3043,8 @@ export function ProjectBoardView({
                                   data-testid="project-column"
                                   data-column-id={isCustom ? bucket.column.id : undefined}
                                   data-status={status}
+                                  data-collapsed="false"
+                                  data-drop-over={isOver ? 'true' : undefined}
                                   onDragEnter={(e) => {
                                     if (canEdit) e.preventDefault();
                                   }}
@@ -3026,8 +3062,8 @@ export function ProjectBoardView({
                                   onDrop={(e) =>
                                     handleDropOnSwimlaneStatusBucket(e, bucket, lane.key, lane.seedPatch, lane.readOnly)
                                   }
-                                  className={`flex min-w-0 flex-col rounded-xl border bg-muted/35 p-2.5 transition-colors max-md:w-[82vw] max-md:max-w-[310px] max-md:shrink-0 max-md:snap-start md:w-72 md:shrink-0 ${
-                                    isOver ? 'border-primary/60 bg-primary/5 ring-2 ring-primary/30' : 'border-border'
+                                  className={`project-board-column flex min-w-0 flex-col rounded-xl border bg-muted/35 p-2.5 transition-colors max-md:w-[82vw] max-md:max-w-[310px] max-md:shrink-0 max-md:snap-start md:w-72 md:shrink-0 ${
+                                    isOver ? 'border-primary bg-primary/8 ring-2 ring-primary/40 shadow-xs' : 'border-border'
                                   }`}
                                 >
                                   <header className="mb-2 flex items-center justify-between gap-1.5 px-1">
@@ -3284,6 +3320,7 @@ export function ProjectBoardView({
                 data-column-id={isCustom ? bucket.column.id : undefined}
                 data-status={status}
                 data-collapsed={isCollapsed ? 'true' : 'false'}
+                data-drop-over={isOver ? 'true' : undefined}
                 onDragEnter={(e) => {
                   if (canEdit) e.preventDefault();
                 }}
@@ -3299,7 +3336,7 @@ export function ProjectBoardView({
                   }
                 }}
                 onDrop={(e) => handleDropOnBucket(e, bucket)}
-                className={`flex min-w-0 flex-col rounded-xl border bg-muted/35 transition-colors max-md:w-[85vw] max-md:max-w-[320px] max-md:shrink-0 max-md:snap-start ${
+                className={`project-board-column flex min-w-0 flex-col rounded-xl border bg-muted/35 transition-colors max-md:w-[85vw] max-md:max-w-[320px] max-md:shrink-0 max-md:snap-start ${
                   isCollapsed
                     ? 'p-1.5 md:w-12 md:shrink-0 md:items-center md:py-2.5'
                     : hasCustomColumns
@@ -3309,7 +3346,7 @@ export function ProjectBoardView({
                         : 'p-2.5'
                 } ${
                   isOver
-                    ? 'border-primary/60 bg-primary/5 ring-2 ring-primary/30'
+                    ? 'border-primary bg-primary/8 ring-2 ring-primary/40 shadow-xs'
                     : overWip
                       ? 'border-warning/60'
                       : 'border-border'
@@ -3515,17 +3552,22 @@ export function ProjectBoardView({
         <div className="space-y-3" data-testid="project-list">
           {hasAnyHierarchy && (
             <div className="flex flex-wrap items-center justify-end gap-2">
-              <NativeSelect
-                aria-label={t('softwareMeta.subIssues.listModeLabel')}
+              <InlinePopoverSelect<SubIssueListMode>
+                ariaLabel={t('softwareMeta.subIssues.listModeLabel')}
                 value={subIssueListMode}
-                onChange={(e) => setSubIssueListMode(e.target.value as SubIssueListMode)}
-                data-testid="list-sub-issues-mode-select"
-                className="min-w-48 text-xs [&>select]:min-h-11 md:[&>select]:min-h-8"
-              >
-                <NativeSelectOption value="grouped">{t('softwareMeta.subIssues.listModeGrouped')}</NativeSelectOption>
-                <NativeSelectOption value="all">{t('softwareMeta.subIssues.listModeAll')}</NativeSelectOption>
-                <NativeSelectOption value="hide">{t('softwareMeta.subIssues.listModeHide')}</NativeSelectOption>
-              </NativeSelect>
+                onValueChange={setSubIssueListMode}
+                align="end"
+                triggerTestId="list-sub-issues-mode-select"
+                popoverTestId="list-sub-issues-mode-popover"
+                optionTestIdPrefix="list-sub-issues-mode-option-"
+                triggerClassName="min-w-48"
+                popoverClassName="w-52"
+                options={[
+                  { value: 'grouped', label: t('softwareMeta.subIssues.listModeGrouped') },
+                  { value: 'all', label: t('softwareMeta.subIssues.listModeAll') },
+                  { value: 'hide', label: t('softwareMeta.subIssues.listModeHide') },
+                ]}
+              />
             </div>
           )}
 

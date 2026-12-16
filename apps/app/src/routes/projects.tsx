@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Projects list and board/list screens (/$slug/projects and /$slug/projects/$id, issue #2591, ADR-0048).
 import { createTanstackQueryUtils } from '@orpc/tanstack-query';
-import { hashKey, useMutation, useQuery } from '@tanstack/react-query';
+import { hashKey, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   PROJECT_SORT_FIELDS,
   type FilterAst,
@@ -152,7 +152,7 @@ import { TaskFilterBar } from '../components/task-filter-bar.tsx';
 import { Empty, ErrorText, ListSkeleton, LoadError, PageHeader, PageSkeleton } from '../components/ui.tsx';
 import { ViewTabs, type ViewState } from '../components/view-tabs.tsx';
 import { useFormat } from '../i18n/provider.tsx';
-import { clientForOrg, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { clientForOrg, errorMessage, orpc } from '../lib/api.ts';
 import {
   ISSUE_TYPE_ICON_NAME,
   PRIORITY_ICON_NAME,
@@ -207,6 +207,19 @@ import {
   type ProjectViewSelectDetail,
 } from '../lib/project-nav-prefs.ts';
 import { useDebounced } from '../lib/use-debounced.ts';
+import '../styles/projects-motion.css';
+import { runViewTransition } from '../lib/view-transition.ts';
+import {
+  applyOptimisticTaskCreate,
+  applyOptimisticTaskRemove,
+  endProjectBoardWave,
+  invalidateClientProjectQueries,
+  reconcileOptimisticTaskCreate,
+  rollbackOptimisticTaskCreate,
+  rollbackOptimisticTaskRemove,
+  type OptimisticCreateTaskContext,
+  type OptimisticRemoveTaskContext,
+} from '../lib/project-optimistic.ts';
 
 export function boardOrderClientForOrg(
   targetSlug: string,
@@ -363,9 +376,27 @@ export function ProjectsPage() {
   const [templateOpen, setTemplateOpen] = useState(false);
   const [settingsPopoverOpen, setSettingsPopoverOpen] = useState(false);
   const debouncedPortfolioSearch = useDebounced(search.trim(), 200);
+  const projectsViewContainerRef = useRef<HTMLDivElement>(null);
 
   const selectProjectsViewMode = (nextMode: 'cards' | 'portfolio' | 'gantt') => {
-    setProjectsViewMode(nextMode);
+    if (nextMode !== projectsViewMode) {
+      const activeInContainer =
+        typeof document !== 'undefined' &&
+        projectsViewContainerRef.current !== null &&
+        document.activeElement !== null &&
+        projectsViewContainerRef.current.contains(document.activeElement);
+      runViewTransition(
+        () => {
+          setProjectsViewMode(nextMode);
+        },
+        {
+          cardMorph: false,
+          focusTarget: activeInContainer ? () => projectsViewContainerRef.current : undefined,
+        },
+      );
+    } else {
+      setProjectsViewMode(nextMode);
+    }
     if (typeof window !== 'undefined' && typeof window.history?.replaceState === 'function' && window.location?.href) {
       try {
         const url = new URL(window.location.href);
@@ -674,7 +705,8 @@ export function ProjectsPage() {
             )}
           </div>
 
-          {projectsViewMode === 'portfolio' ? (
+          <div ref={projectsViewContainerRef} tabIndex={-1} className="outline-none">
+            {projectsViewMode === 'portfolio' ? (
             <ProjectPortfolioView
               slug={slug}
               data={portfolioQuery.data}
@@ -741,6 +773,7 @@ export function ProjectsPage() {
               </ul>
             </>
           )}
+          </div>
         </>
       )}
     </div>
@@ -996,6 +1029,8 @@ export function ProjectDetailView({
   const [projectNavMode] = useProjectNavMode();
   const [automationsTabEnabled] = useProjectAutomationsTabEnabled();
   const signAppEnabled = useSignAppEnabled();
+  const activeQueryClient = useQueryClient();
+  const workViewContainerRef = useRef<HTMLDivElement>(null);
 
   const [initialRequestedView] = useState<ProjectViewMode | undefined>(() => {
     if (initialView !== undefined) return initialView;
@@ -1011,6 +1046,8 @@ export function ProjectDetailView({
     if (initialRequestedView) return initialRequestedView;
     return typeof window === 'undefined' ? 'board' : defaultProjectView(window.innerWidth);
   });
+  const viewRef = useRef<ProjectViewMode>(view);
+  viewRef.current = view;
   const [commsChannelId, setCommsChannelId] = useState<string | null>(() => {
     if (typeof window === 'undefined' || !window.location) return null;
     return new URLSearchParams(window.location.search).get('channelId');
@@ -1176,15 +1213,47 @@ export function ProjectDetailView({
       next.viewMode === 'analytics'
         ? next.viewMode
         : 'board';
-    setView(restoredView);
-    if (
-      restoredView === 'board' ||
-      restoredView === 'list' ||
-      restoredView === 'table' ||
-      restoredView === 'calendar' ||
-      restoredView === 'timeline'
-    ) {
-      setLastWorkView(restoredView);
+    const commitSavedViewState = () => {
+      setView(restoredView);
+      if (
+        restoredView === 'board' ||
+        restoredView === 'list' ||
+        restoredView === 'table' ||
+        restoredView === 'calendar' ||
+        restoredView === 'timeline'
+      ) {
+        setLastWorkView(restoredView);
+      }
+      setPriorityFilters(nextPriorities);
+      setIssueTypeFilters(nextIssueTypes);
+      setLabelFilters([...nextLabelIds]);
+      setMilestoneFilter(nextMilestoneId);
+      setCycleFilter(nextCycleFilter);
+      setCustomFieldFilters([...nextCustomFieldFilters]);
+      setPositionId(nextPositionId);
+      setIncludeCancelled(nextIncludeCancelled);
+      setTimelinePositionId(nextPositionId);
+      setTimelineIncludeCancelled(nextIncludeCancelled);
+      setBar(astToTaskFilter((next.filters.bar ?? { v: 1, all: [] }) as FilterAst));
+      setSort(next.sort);
+      setSortByCustomFieldId('');
+      setSortDirection('asc');
+      setSelectedTaskIds([]);
+      setKernelViewClearKey((n) => n + 1);
+      lastSelectedTaskIdRef.current = null;
+    };
+    if (restoredView !== view) {
+      const activeInContainer =
+        typeof document !== 'undefined' &&
+        workViewContainerRef.current !== null &&
+        document.activeElement !== null &&
+        workViewContainerRef.current.contains(document.activeElement);
+      runViewTransition(commitSavedViewState, {
+        cardMorph: (view === 'board' || view === 'list') && (restoredView === 'board' || restoredView === 'list'),
+        focusTarget: activeInContainer ? () => workViewContainerRef.current : undefined,
+      });
+    } else {
+      commitSavedViewState();
     }
     if (typeof window !== 'undefined' && typeof window.history?.replaceState === 'function' && window.location?.href) {
       try {
@@ -1199,23 +1268,6 @@ export function ProjectDetailView({
         // Ignore invalid synthetic test URLs.
       }
     }
-    setPriorityFilters(nextPriorities);
-    setIssueTypeFilters(nextIssueTypes);
-    setLabelFilters([...nextLabelIds]);
-    setMilestoneFilter(nextMilestoneId);
-    setCycleFilter(nextCycleFilter);
-    setCustomFieldFilters([...nextCustomFieldFilters]);
-    setPositionId(nextPositionId);
-    setIncludeCancelled(nextIncludeCancelled);
-    setTimelinePositionId(nextPositionId);
-    setTimelineIncludeCancelled(nextIncludeCancelled);
-    setBar(astToTaskFilter((next.filters.bar ?? { v: 1, all: [] }) as FilterAst));
-    setSort(next.sort);
-    setSortByCustomFieldId('');
-    setSortDirection('asc');
-    setSelectedTaskIds([]);
-    setKernelViewClearKey((n) => n + 1);
-    lastSelectedTaskIdRef.current = null;
   };
   const boardQueueRef = useRef(createBoardMutationQueue());
   const activeContextRef = useRef({ slug, id });
@@ -1447,45 +1499,164 @@ export function ProjectDetailView({
   });
   const commsUnreadCount = commsChannelsBadgeQuery.data?.unreadTotal ?? 0;
 
+  const resolveViewFocusTarget = () => {
+    if (typeof document === 'undefined' || !workViewContainerRef.current || !document.activeElement) {
+      return undefined;
+    }
+    return workViewContainerRef.current.contains(document.activeElement)
+      ? () => workViewContainerRef.current
+      : undefined;
+  };
+
   const enqueueBoardMutation = (
     optimisticUpdate: (items: readonly ProjectTaskCard[]) => ProjectTaskCard[],
     mutationFn: (orgClient: BoardOrderClient, markCommitted: () => void) => Promise<void>,
   ) => {
     const queryKey = boardQueryOptions.queryKey;
-    void boardQueueRef.current.enqueue({
-      slug,
-      projectId: id,
-      queryKey,
-      keyHash: hashKey(queryKey),
-      clientForOrg: boardOrderClientForOrg,
-      getBoard: (key) => queryClient.getQueryData<ProjectBoard>(key),
-      setBoard: (key, board) => {
-        queryClient.setQueryData<ProjectBoard>(key, board);
+    const activeCardIdForFocus =
+      activeTaskId !== null &&
+      typeof document !== 'undefined' &&
+      workViewContainerRef.current !== null &&
+      workViewContainerRef.current.contains(document.activeElement)
+        ? activeTaskId
+        : null;
+    runViewTransition(
+      () => {
+        void boardQueueRef.current.enqueue({
+          slug,
+          projectId: id,
+          queryKey,
+          keyHash: hashKey(queryKey),
+          clientForOrg: boardOrderClientForOrg,
+          getBoard: (key) => activeQueryClient.getQueryData<ProjectBoard>(key),
+          setBoard: (key, boardData) => {
+            activeQueryClient.setQueryData<ProjectBoard>(key, boardData);
+          },
+          cancelQueries: (key) => {
+            void activeQueryClient.cancelQueries({ queryKey: key });
+          },
+          refreshQueries: () => {
+            invalidateClientProjectQueries(activeQueryClient, refreshProjectQueries);
+          },
+          isActiveContext: (capturedSlug, capturedProjectId) =>
+            activeContextRef.current.slug === capturedSlug &&
+            activeContextRef.current.id === capturedProjectId,
+          onStart: () => setMoveError(null),
+          onError: setMoveError,
+          optimisticUpdate,
+          mutationFn,
+        });
       },
-      cancelQueries: (key) => {
-        void queryClient.cancelQueries({ queryKey: key });
+      {
+        cardMorph: view === 'board' || view === 'list',
+        focusTarget:
+          activeCardIdForFocus !== null && typeof document !== 'undefined'
+            ? () => {
+                const selector = `[data-task-id="${activeCardIdForFocus}"][data-kbd-active="true"]`;
+                if (typeof document.querySelector === 'function') {
+                  return document.querySelector<HTMLElement>(selector);
+                }
+                return document.body?.querySelector?.<HTMLElement>(selector) ?? null;
+              }
+            : undefined,
       },
-      refreshQueries: refreshProjectQueries,
-      isActiveContext: (capturedSlug, capturedProjectId) =>
-        activeContextRef.current.slug === capturedSlug && activeContextRef.current.id === capturedProjectId,
-      onStart: () => setMoveError(null),
-      onError: setMoveError,
-      optimisticUpdate,
-      mutationFn,
-    });
+    );
   };
 
-  const createTask = useMutation(
-    orpc.projects.createTask.mutationOptions({
-      onSuccess: refreshProjectQueries,
-    }),
-  );
+  type CreateTaskMutateHolder = {
+    value: OptimisticCreateTaskContext | undefined;
+    serverTaskId?: string | undefined;
+    cancelled: boolean;
+  };
+  const baseCreateTask = orpc.projects.createTask.mutationOptions<CreateTaskMutateHolder>();
+  const createTask = useMutation({
+    ...baseCreateTask,
+    onMutate: (vars) => {
+      const holder: CreateTaskMutateHolder = { value: undefined, cancelled: false };
+      runViewTransition(
+        () => {
+          if (holder.cancelled) return;
+          const created = applyOptimisticTaskCreate(activeQueryClient, {
+            projectId: vars.projectId,
+            title: vars.title,
+            description: vars.description,
+            assigneePositionId: vars.assigneePositionId,
+            due: vars.due,
+            checklist: vars.checklist,
+            cycleId: vars.cycleId ?? undefined,
+            status: vars.status,
+            columnId: vars.columnId,
+            priority: vars.priority,
+            issueType: vars.issueType,
+            milestoneId: vars.milestoneId,
+            labelIds: vars.labelIds,
+          });
+          if (holder.serverTaskId) {
+            reconcileOptimisticTaskCreate(activeQueryClient, created, holder.serverTaskId);
+          }
+          holder.value = created;
+        },
+        { cardMorph: view === 'board' || view === 'list' },
+      );
+      return holder;
+    },
+    onSuccess: (res, _vars, holder) => {
+      const nextTaskId = (res as { taskId?: string } | undefined)?.taskId;
+      if (holder) {
+        if (nextTaskId) holder.serverTaskId = nextTaskId;
+        if (holder.value) {
+          reconcileOptimisticTaskCreate(activeQueryClient, holder.value, nextTaskId);
+        }
+      }
+    },
+    onError: (err, _vars, holder) => {
+      if (holder) {
+        holder.cancelled = true;
+        rollbackOptimisticTaskCreate(activeQueryClient, holder.value);
+      }
+      toast(errorMessage(err), 'error');
+    },
+    onSettled: () => {
+      endProjectBoardWave(activeQueryClient, () => {
+        invalidateClientProjectQueries(activeQueryClient, refreshProjectQueries);
+      });
+    },
+  });
 
-  const removeTask = useMutation(
-    orpc.projects.removeTask.mutationOptions({
-      onSuccess: refreshProjectQueries,
-    }),
-  );
+  type RemoveTaskMutateHolder = {
+    value: OptimisticRemoveTaskContext | undefined;
+    cancelled: boolean;
+  };
+  const baseRemoveTask = orpc.projects.removeTask.mutationOptions<RemoveTaskMutateHolder>();
+  const removeTask = useMutation({
+    ...baseRemoveTask,
+    onMutate: (vars) => {
+      const holder: RemoveTaskMutateHolder = { value: undefined, cancelled: false };
+      runViewTransition(
+        () => {
+          if (holder.cancelled) return;
+          holder.value = applyOptimisticTaskRemove(activeQueryClient, {
+            projectId: vars.projectId,
+            taskId: vars.taskId,
+          });
+        },
+        { cardMorph: view === 'board' || view === 'list' },
+      );
+      return holder;
+    },
+    onError: (err, _vars, holder) => {
+      if (holder) {
+        holder.cancelled = true;
+        rollbackOptimisticTaskRemove(activeQueryClient, holder.value);
+      }
+      toast(errorMessage(err), 'error');
+    },
+    onSettled: () => {
+      endProjectBoardWave(activeQueryClient, () => {
+        invalidateClientProjectQueries(activeQueryClient, refreshProjectQueries);
+      });
+    },
+  });
 
   const setTaskGroupMetadata = useMutation(
     orpc.projects.task.setMetadata.mutationOptions({
@@ -1570,24 +1741,37 @@ export function ProjectDetailView({
     }),
   );
 
-  const handleViewChange = (next: ProjectViewMode) => {
-    userPickedView.current = true;
-    setView(next);
-    if (
-      next === 'board' ||
-      next === 'list' ||
-      next === 'table' ||
-      next === 'calendar' ||
-      next === 'timeline'
-    ) {
-      setLastWorkView(next);
-    }
-    if (next !== 'board' && next !== 'list' && next !== 'table') {
-      setSelectedTaskIds([]);
-      lastSelectedTaskIdRef.current = null;
-    }
-    if (next !== 'calendar') {
-      setCalendarVyPanelOpen(false);
+  const handleViewChange = (next: ProjectViewMode, opts?: { animate?: boolean | undefined }) => {
+    const commitViewState = () => {
+      userPickedView.current = true;
+      setView(next);
+      if (
+        next === 'board' ||
+        next === 'list' ||
+        next === 'table' ||
+        next === 'calendar' ||
+        next === 'timeline'
+      ) {
+        setLastWorkView(next);
+      }
+      if (next !== 'board' && next !== 'list' && next !== 'table') {
+        setSelectedTaskIds([]);
+        lastSelectedTaskIdRef.current = null;
+      }
+      if (next !== 'calendar') {
+        setCalendarVyPanelOpen(false);
+      }
+    };
+    const currentView = viewRef.current;
+    const isWorkMode = (m: ProjectViewMode) =>
+      m === 'board' || m === 'list' || m === 'table' || m === 'calendar' || m === 'timeline';
+    if (opts?.animate !== false && next !== currentView && (isWorkMode(currentView) || isWorkMode(next))) {
+      runViewTransition(commitViewState, {
+        cardMorph: (currentView === 'board' || currentView === 'list') && (next === 'board' || next === 'list'),
+        focusTarget: resolveViewFocusTarget(),
+      });
+    } else {
+      commitViewState();
     }
     if (typeof window !== 'undefined' && typeof window.history?.replaceState === 'function' && window.location?.href) {
       try {
@@ -2796,24 +2980,36 @@ export function ProjectDetailView({
                 preSavedViewSnapshotRef.current = null;
                 setSelectedSavedViewId(null);
                 userPickedView.current = true;
-                setView(restored.view);
-                setBar(restored.filters.bar);
-                setSort(restored.filters.sort);
-                setPositionId(restored.filters.positionId);
-                setIncludeCancelled(restored.filters.includeCancelled);
-                setTimelinePositionId(restored.filters.timelinePositionId);
-                setTimelineIncludeCancelled(restored.filters.timelineIncludeCancelled);
-                setPriorityFilters(restored.filters.priorityFilters);
-                setIssueTypeFilters(restored.filters.issueTypeFilters);
-                setLabelFilters(restored.filters.labelFilters);
-                setMilestoneFilter(restored.filters.milestoneFilter);
-                setCycleFilter(restored.filters.cycleFilter);
-                setCustomFieldFilters(restored.filters.customFieldFilters);
-                setSortByCustomFieldId(restored.filters.sortByCustomFieldId);
-                setSortDirection(restored.filters.sortDirection);
-                setSelectedTaskIds([]);
-                setKernelViewClearKey((n) => n + 1);
-                lastSelectedTaskIdRef.current = null;
+                const applyRestoredSavedView = () => {
+                  setView(restored.view);
+                  setBar(restored.filters.bar);
+                  setSort(restored.filters.sort);
+                  setPositionId(restored.filters.positionId);
+                  setIncludeCancelled(restored.filters.includeCancelled);
+                  setTimelinePositionId(restored.filters.timelinePositionId);
+                  setTimelineIncludeCancelled(restored.filters.timelineIncludeCancelled);
+                  setPriorityFilters(restored.filters.priorityFilters);
+                  setIssueTypeFilters(restored.filters.issueTypeFilters);
+                  setLabelFilters(restored.filters.labelFilters);
+                  setMilestoneFilter(restored.filters.milestoneFilter);
+                  setCycleFilter(restored.filters.cycleFilter);
+                  setCustomFieldFilters(restored.filters.customFieldFilters);
+                  setSortByCustomFieldId(restored.filters.sortByCustomFieldId);
+                  setSortDirection(restored.filters.sortDirection);
+                  setSelectedTaskIds([]);
+                  setKernelViewClearKey((n) => n + 1);
+                  lastSelectedTaskIdRef.current = null;
+                };
+                if (restored.view !== view) {
+                  runViewTransition(applyRestoredSavedView, {
+                    cardMorph:
+                      (view === 'board' || view === 'list') &&
+                      (restored.view === 'board' || restored.view === 'list'),
+                    focusTarget: resolveViewFocusTarget(),
+                  });
+                } else {
+                  applyRestoredSavedView();
+                }
                 return;
               }
               if (toolbarActiveSavedViewId === null) {
@@ -3408,6 +3604,7 @@ export function ProjectDetailView({
         />
       )}
 
+      <div ref={workViewContainerRef} tabIndex={-1} className="space-y-3 outline-none">
       {view === 'comms' ? (
         <ProjectCommsWorkspace
           key={project.id}
@@ -3602,9 +3799,9 @@ export function ProjectDetailView({
           }}
           onRescheduleTask={(input, onSuccess) => {
             const queryKey = boardQueryOptions.queryKey;
-            const previousBoard = queryClient.getQueryData<ProjectBoard>(queryKey);
+            const previousBoard = activeQueryClient.getQueryData<ProjectBoard>(queryKey);
             if (previousBoard) {
-              queryClient.setQueryData<ProjectBoard>(queryKey, {
+              activeQueryClient.setQueryData<ProjectBoard>(queryKey, {
                 ...previousBoard,
                 tasks: previousBoard.tasks.map((item) =>
                   item.id === input.taskId
@@ -3633,7 +3830,7 @@ export function ProjectDetailView({
                 },
                 onError: (err) => {
                   if (previousBoard) {
-                    queryClient.setQueryData<ProjectBoard>(queryKey, previousBoard);
+                    activeQueryClient.setQueryData<ProjectBoard>(queryKey, previousBoard);
                   }
                   toast(errorMessage(err), 'error');
                 },
@@ -3913,6 +4110,7 @@ export function ProjectDetailView({
           )}
         </>
       )}
+      </div>
 
       </div>
 
