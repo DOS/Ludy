@@ -236,9 +236,10 @@ export const projectTaskBulkUpdate = defineCommand({
     const projectTaskIds = lockedTasks.map((t) => t.project_task_id);
     await applyBulkLabelChanges(ctx, project.id, projectTaskIds, addLabelIds, removeLabelIds);
     const customFieldUpdates = input.customFieldUpdates ?? [];
-    if (customFieldUpdates.length > 0) {
-      await applyBulkCustomFieldUpdates(ctx, project.id, sortedTaskIds, customFieldUpdates);
-    }
+    const customFieldChanges =
+      customFieldUpdates.length > 0
+        ? await applyBulkCustomFieldUpdates(ctx, project.id, sortedTaskIds, customFieldUpdates)
+        : { changedFieldIds: [] as string[], changedTaskIds: [] as string[] };
 
     for (const task of lockedTasks) {
       if (targetColumn !== null && task.status !== targetColumn.task_status) {
@@ -288,6 +289,12 @@ export const projectTaskBulkUpdate = defineCommand({
       projectId: project.id,
       taskIds: sortedTaskIds,
       changedFields,
+      ...(customFieldChanges.changedFieldIds.length > 0
+        ? {
+            customFieldIds: customFieldChanges.changedFieldIds,
+            customFieldTaskIds: customFieldChanges.changedTaskIds,
+          }
+        : {}),
     });
     await ctx.activity(
       'projects.project',

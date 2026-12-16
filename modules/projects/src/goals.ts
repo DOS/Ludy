@@ -729,10 +729,11 @@ export async function loadProjectAlignedGoalsSummary(
   goalsEnabled: boolean;
   projectGoals: ProjectGoalAlignmentBadge[];
   milestoneGoals: Map<string, ProjectGoalAlignmentBadge[]>;
+  taskGoals: Map<string, ProjectGoalAlignmentBadge[]>;
 }> {
   const goalsEnabled = await readProjectsGoalsEnabled(ctx.trx, ctx.orgId);
   if (!goalsEnabled) {
-    return { goalsEnabled: false, projectGoals: [], milestoneGoals: new Map() };
+    return { goalsEnabled: false, projectGoals: [], milestoneGoals: new Map(), taskGoals: new Map() };
   }
 
   const { rows: linkRows } = await sql<{
@@ -755,7 +756,7 @@ export async function loadProjectAlignedGoalsSummary(
      ORDER BY l.created_at ASC, l.id ASC`.execute(ctx.trx);
 
   if (linkRows.length === 0) {
-    return { goalsEnabled: true, projectGoals: [], milestoneGoals: new Map() };
+    return { goalsEnabled: true, projectGoals: [], milestoneGoals: new Map(), taskGoals: new Map() };
   }
 
   const uniqueGoalIds = Array.from(new Set(linkRows.map((l) => l.goal_id)));
@@ -771,6 +772,7 @@ export async function loadProjectAlignedGoalsSummary(
 
   const projectGoals: ProjectGoalAlignmentBadge[] = [];
   const milestoneGoals = new Map<string, ProjectGoalAlignmentBadge[]>();
+  const taskGoals = new Map<string, ProjectGoalAlignmentBadge[]>();
 
   for (const link of linkRows) {
     const goal = goalsById.get(link.goal_id);
@@ -790,10 +792,14 @@ export async function loadProjectAlignedGoalsSummary(
       const list = milestoneGoals.get(link.milestone_id) ?? [];
       list.push(badge);
       milestoneGoals.set(link.milestone_id, list);
+    } else if (link.task_id !== null) {
+      const list = taskGoals.get(link.task_id) ?? [];
+      list.push(badge);
+      taskGoals.set(link.task_id, list);
     }
   }
 
-  return { goalsEnabled: true, projectGoals, milestoneGoals };
+  return { goalsEnabled: true, projectGoals, milestoneGoals, taskGoals };
 }
 
 /**

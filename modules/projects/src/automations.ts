@@ -9,6 +9,9 @@ import { kernelManifest, notifyMembers } from '@ludy/kernel';
 import {
   PROJECT_AUTOMATION_COMMS_MESSAGE_MAX,
   PROJECT_AUTOMATION_COMMS_THREAD_TITLE,
+  PROJECT_AUTOMATION_DUE_SOON_DAYS_DEFAULT,
+  PROJECT_AUTOMATION_DUE_SOON_DAYS_MAX,
+  PROJECT_AUTOMATION_DUE_SOON_DAYS_MIN,
   PROJECT_AUTOMATION_GOAL_HEALTH_VALUES,
   PROJECT_AUTOMATION_PROPOSALS_LIST_DEFAULT,
   PROJECT_AUTOMATION_RECOMMENDATIONS_MAX,
@@ -33,6 +36,7 @@ import {
   isProjectAutomationProjectLevelTrigger,
   projectAutomationMeetingRuleProblem,
   projectAutomationProjectLevelRuleProblem,
+  projectAutomationTriggerConfigProblem,
   zProjectAutomationDispatchInput,
   zProjectAutomationDraftRuleInput,
   zProjectAutomationProposalApproveResult,
@@ -79,6 +83,7 @@ import {
   type ProjectAutomationSimulateResult,
   type ProjectAutomationSlaBreachedItem,
   type ProjectAutomationSlaSummaryResult,
+  type ProjectAutomationTriggerConfig,
   type ProjectAutomationTriggerEvent,
   type ProjectAutomationVyActionType,
   type ProjectCustomField,
@@ -126,9 +131,18 @@ const ALLOWLISTED_COMMS_PLACEHOLDER_RE =
   /\{\{(task\.key|task\.title|task\.priority|task\.status|project\.name|rule\.name|overdue\.days)\}\}/g;
 const SLA_WATCHDOG_TRIGGER_EVENTS = new Set<string>([
   'task.overdue',
+  'task.due_soon',
   'triage.received',
   'meeting.action_item_overdue',
 ]);
+
+function vietnamCalendarDay(now: Date): string {
+  return new Date(now.getTime() + 7 * 3_600_000).toISOString().slice(0, 10);
+}
+
+function calendarDaysBetweenYmd(fromYmd: string, toYmd: string): number {
+  return Math.round((Date.parse(`${toYmd}T00:00:00Z`) - Date.parse(`${fromYmd}T00:00:00Z`)) / DAY_MS);
+}
 
 function deriveDeterministicUuidV5(namespace: string, seed: string): string {
   const hash = createHash('sha1')
@@ -248,10 +262,11 @@ function deriveChainedTriggerEventId(
   triggerEvent: ProjectAutomationTriggerEvent,
   targetTaskId: string,
   depth: number,
+  extra?: string,
 ): string {
   const hash = createHash('sha1')
     .update(Buffer.from(AUTOMATION_CHAIN_NAMESPACE.replace(/-/g, ''), 'hex'))
-    .update(`${parentEventId}:${depth}:${triggerEvent}:${targetTaskId}`)
+    .update(extra ? `${parentEventId}:${depth}:${triggerEvent}:${targetTaskId}:${extra}` : `${parentEventId}:${depth}:${triggerEvent}:${targetTaskId}`)
     .digest();
   hash[6] = (hash[6]! & 0x0f) | 0x50;
   hash[8] = (hash[8]! & 0x3f) | 0x80;
@@ -326,6 +341,7 @@ interface RuleRow {
   name: string;
   description: string | null;
   trigger_event: string;
+  trigger_config?: unknown;
   conditions: unknown;
   actions: unknown;
   enabled: boolean;
@@ -414,13 +430,60 @@ function asArray<T>(raw: unknown): T[] {
   return Array.isArray(raw) ? (raw as T[]) : [];
 }
 
+function normalizeRuleTriggerConfig(
+  triggerEvent: string,
+  rawConfig: ProjectAutomationTriggerConfig | undefined,
+): ProjectAutomationTriggerConfig {
+  const problem = projectAutomationTriggerConfigProblem(triggerEvent, rawConfig);
+  if (problem) {
+    throw invalidRule(
+      triggerEvent === 'task.due_soon'
+        ? 'Cấu hình số ngày trước hạn chỉ hợp lệ từ 1 đến 7 ngày cho sự kiện sắp đến hạn'
+        : triggerEvent === 'custom_field.changed'
+          ? 'Cấu hình trường tùy chỉnh chỉ áp dụng cho sự kiện trường tùy chỉnh thay đổi'
+          : 'Sự kiện đã chọn không hỗ trợ cấu hình triggerConfig bổ sung',
+    );
+  }
+  if (triggerEvent === 'task.due_soon') {
+    const days = rawConfig?.daysBefore ?? PROJECT_AUTOMATION_DUE_SOON_DAYS_DEFAULT;
+    return {
+      daysBefore: Math.min(PROJECT_AUTOMATION_DUE_SOON_DAYS_MAX, Math.max(PROJECT_AUTOMATION_DUE_SOON_DAYS_MIN, days)),
+    };
+  }
+  if (triggerEvent === 'custom_field.changed') {
+    return rawConfig?.fieldId ? { fieldId: rawConfig.fieldId } : {};
+  }
+  return {};
+}
+
+function parseStoredTriggerConfig(triggerEvent: string, raw: unknown): ProjectAutomationTriggerConfig | undefined {
+  const obj = asRecord(raw);
+  if (triggerEvent === 'task.due_soon') {
+    const rawDays = typeof obj.daysBefore === 'number' && Number.isInteger(obj.daysBefore) ? obj.daysBefore : PROJECT_AUTOMATION_DUE_SOON_DAYS_DEFAULT;
+    const daysBefore = Math.min(
+      PROJECT_AUTOMATION_DUE_SOON_DAYS_MAX,
+      Math.max(PROJECT_AUTOMATION_DUE_SOON_DAYS_MIN, rawDays),
+    );
+    return { daysBefore };
+  }
+  if (triggerEvent === 'custom_field.changed') {
+    if (typeof obj.fieldId === 'string' && PROPOSAL_TASK_UUID_RE.test(obj.fieldId)) {
+      return { fieldId: obj.fieldId };
+    }
+    return undefined;
+  }
+  return undefined;
+}
+
 function toRuleView(row: RuleRow): ProjectAutomationRuleView {
+  const triggerConfig = parseStoredTriggerConfig(row.trigger_event, row.trigger_config);
   return {
     id: row.id,
     projectId: row.project_id,
     name: row.name,
     description: row.description,
     triggerEvent: row.trigger_event as ProjectAutomationTriggerEvent,
+    ...(triggerConfig ? { triggerConfig } : {}),
     conditions: asArray<ProjectAutomationCondition>(row.conditions),
     actions: asArray<ProjectAutomationAction>(row.actions),
     enabled: Boolean(row.enabled),
@@ -508,12 +571,16 @@ async function validateRuleReferences(
   actions: readonly ProjectAutomationAction[],
   // Assignees the stored rule already names (an update): kept as they are, so a rule whose assignee lost their position since it was saved can still be renamed or switched off (#7150).
   keptAssignees: ReadonlySet<string> = new Set(),
+  triggerConfigFieldId?: string,
 ): Promise<ProjectAutomationAction[]> {
   const columnIds = new Set<string>();
   const labelIds = new Set<string>();
   const userIds = new Set<string>();
   const templateIds = new Set<string>();
   const customFieldIds = new Set<string>();
+  if (triggerConfigFieldId) {
+    customFieldIds.add(triggerConfigFieldId);
+  }
 
   for (const cond of conditions) {
     if (cond.field === 'custom_field' && cond.customFieldId) {
@@ -1267,6 +1334,7 @@ export const projectAutomationRulesList = defineQuery({
         'name',
         'description',
         'trigger_event',
+        'trigger_config',
         'conditions',
         'actions',
         'enabled',
@@ -1365,6 +1433,7 @@ export const projectAutomationRuleCreate = defineCommand({
       'name',
       'description',
       'trigger_event',
+      'trigger_config',
       'conditions',
       'actions',
       'enabled',
@@ -1391,7 +1460,15 @@ export const projectAutomationRuleCreate = defineCommand({
       );
     }
 
-    const normalizedActions = await validateRuleReferences(ctx, project, input.conditions, input.actions);
+    const triggerConfig = normalizeRuleTriggerConfig(input.triggerEvent, input.triggerConfig);
+    const normalizedActions = await validateRuleReferences(
+      ctx,
+      project,
+      input.conditions,
+      input.actions,
+      new Set(),
+      triggerConfig.fieldId,
+    );
 
     if (input.enabled) {
       const countRow = await ctx.trx
@@ -1423,6 +1500,7 @@ export const projectAutomationRuleCreate = defineCommand({
           name: input.name,
           description,
           trigger_event: input.triggerEvent,
+          trigger_config: JSON.stringify(triggerConfig),
           conditions: JSON.stringify(input.conditions),
           actions: JSON.stringify(normalizedActions),
           enabled: input.enabled,
@@ -1438,6 +1516,7 @@ export const projectAutomationRuleCreate = defineCommand({
           'name',
           'description',
           'trigger_event',
+          'trigger_config',
           'conditions',
           'actions',
           'enabled',
@@ -1494,6 +1573,7 @@ export const projectAutomationRuleUpdate = defineCommand({
       'name',
       'description',
       'trigger_event',
+      'trigger_config',
       'conditions',
       'actions',
       'enabled',
@@ -1516,6 +1596,7 @@ export const projectAutomationRuleUpdate = defineCommand({
         'name',
         'description',
         'trigger_event',
+        'trigger_config',
         'conditions',
         'actions',
         'enabled',
@@ -1533,12 +1614,20 @@ export const projectAutomationRuleUpdate = defineCommand({
 
     if (!existing) throw ruleNotFound();
 
+    const nextTriggerEvent = (input.triggerEvent ?? existing.trigger_event) as ProjectAutomationTriggerEvent;
+    const rawTriggerConfig =
+      input.triggerConfig !== undefined
+        ? input.triggerConfig
+        : nextTriggerEvent !== existing.trigger_event
+          ? undefined
+          : parseStoredTriggerConfig(nextTriggerEvent, existing.trigger_config);
+    const nextTriggerConfig = normalizeRuleTriggerConfig(nextTriggerEvent, rawTriggerConfig);
     const nextConditions = input.conditions ?? asArray<ProjectAutomationCondition>(existing.conditions);
     const nextActionsRaw = input.actions ?? asArray<ProjectAutomationAction>(existing.actions);
-    const nextMeetingProblem = projectAutomationMeetingRuleProblem(input.triggerEvent ?? existing.trigger_event, nextConditions, nextActionsRaw);
+    const nextMeetingProblem = projectAutomationMeetingRuleProblem(nextTriggerEvent, nextConditions, nextActionsRaw);
     if (nextMeetingProblem) throw invalidRule('Quy tắc bắt đầu từ cuộc họp không có điều kiện và chỉ chạy: tạo việc, thông báo, webhook hoặc đánh thức agent');
     const nextProjectLevelProblem = projectAutomationProjectLevelRuleProblem(
-      input.triggerEvent ?? existing.trigger_event,
+      nextTriggerEvent,
       nextConditions,
       nextActionsRaw,
     );
@@ -1550,7 +1639,14 @@ export const projectAutomationRuleUpdate = defineCommand({
     const keptAssignees = new Set(
       asArray<ProjectAutomationAction>(existing.actions).flatMap((a) => (a.type === 'create_task' && a.assignUserId ? [a.assignUserId] : [])),
     );
-    const nextActions = await validateRuleReferences(ctx, project, nextConditions, nextActionsRaw, keptAssignees);
+    const nextActions = await validateRuleReferences(
+      ctx,
+      project,
+      nextConditions,
+      nextActionsRaw,
+      keptAssignees,
+      nextTriggerConfig.fieldId,
+    );
     const nextEnabled = input.enabled !== undefined ? input.enabled : Boolean(existing.enabled);
 
     if (nextEnabled && !existing.enabled) {
@@ -1584,7 +1680,8 @@ export const projectAutomationRuleUpdate = defineCommand({
         .set({
           name: input.name ?? existing.name,
           description: nextDescription,
-          trigger_event: (input.triggerEvent ?? existing.trigger_event) as ProjectAutomationTriggerEvent,
+          trigger_event: nextTriggerEvent,
+          trigger_config: JSON.stringify(nextTriggerConfig),
           conditions: JSON.stringify(nextConditions),
           actions: JSON.stringify(nextActions),
           enabled: nextEnabled,
@@ -1600,6 +1697,7 @@ export const projectAutomationRuleUpdate = defineCommand({
           'name',
           'description',
           'trigger_event',
+          'trigger_config',
           'conditions',
           'actions',
           'enabled',
@@ -2912,6 +3010,7 @@ function reachableDispatchTriggerEvents(
   if (hasTaskTarget && depth < PROJECT_AUTOMATION_RECURSION_DEPTH_MAX) {
     triggers.add('task.status_changed');
     triggers.add('task.priority_changed');
+    triggers.add('custom_field.changed');
     if (triggerEvent === 'task.status_changed') {
       triggers.add('task.subtasks_all_done');
     }
@@ -3284,10 +3383,11 @@ async function executeProjectAutomationDispatch(
     targetTaskId: string | null,
     depth: number,
     currentTriggerEventId: string,
+    eventFieldId: string | null = null,
   ): Promise<void> => {
     const rules = (await ctx.trx
       .selectFrom('ludy_projects.project_automation_rule')
-      .select(['id', 'name', 'trigger_event', 'conditions', 'actions', 'updated_at'])
+      .select(['id', 'name', 'trigger_event', 'trigger_config', 'conditions', 'actions', 'updated_at'])
       .where('org_id', '=', ctx.orgId)
       .where('project_id', '=', projectRow.id)
       .where('enabled', '=', true)
@@ -3302,6 +3402,7 @@ async function executeProjectAutomationDispatch(
       id: string;
       name: string;
       trigger_event: string;
+      trigger_config: unknown;
       conditions: unknown;
       actions: unknown;
       updated_at: Date | string;
@@ -3319,11 +3420,49 @@ async function executeProjectAutomationDispatch(
       taskState !== null
         ? await loadTaskFieldValuesMap(ctx.trx, ctx.orgId, projectRow.id, taskState.taskId)
         : new Map<string, CustomFieldValueRow>();
+    const todayVn = triggerEvent === 'task.due_soon' ? vietnamCalendarDay(ctx.now) : null;
+    const taskDueVn =
+      triggerEvent === 'task.due_soon' && taskState?.due ? vietnamCalendarDay(new Date(taskState.due)) : null;
 
     let statusChangedByRule = false;
     let priorityChangedByRule = false;
+    const changedCustomFieldIdsByRule = new Set<string>();
 
     for (const rule of rules) {
+      const ruleConfig = parseStoredTriggerConfig(triggerEvent, rule.trigger_config);
+      if (triggerEvent === 'custom_field.changed' && ruleConfig?.fieldId && ruleConfig.fieldId !== eventFieldId) {
+        continue;
+      }
+      if (triggerEvent === 'task.due_soon') {
+        if (
+          !taskState ||
+          !taskDueVn ||
+          !todayVn ||
+          taskState.status === 'done' ||
+          taskState.status === 'cancelled'
+        ) {
+          continue;
+        }
+        if (input.dueOn && input.dueOn !== taskDueVn) {
+          continue;
+        }
+        const daysUntilDue = calendarDaysBetweenYmd(todayVn, taskDueVn);
+        const daysBefore = ruleConfig?.daysBefore ?? PROJECT_AUTOMATION_DUE_SOON_DAYS_DEFAULT;
+        if (daysUntilDue < 0 || daysUntilDue > daysBefore) {
+          continue;
+        }
+      }
+
+      const effectiveDueOn = triggerEvent === 'task.due_soon' ? (taskDueVn ?? input.dueOn) : input.dueOn;
+      const runDetailContext = (base: Record<string, unknown>): Record<string, unknown> =>
+        withExtraDetail({
+          ...base,
+          ...(input.meetingId ? { meetingId: input.meetingId } : {}),
+          ...(input.actionItemId ? { actionItemId: input.actionItemId } : {}),
+          ...(effectiveDueOn ? { dueOn: effectiveDueOn } : {}),
+          ...(eventFieldId ? { fieldId: eventFieldId } : {}),
+        });
+
       const lockScope = `${rule.id}:${currentTriggerEventId}`;
       await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext(${ctx.orgId}), pg_catalog.hashtext(${lockScope}))`.execute(
         ctx.trx,
@@ -3341,11 +3480,11 @@ async function executeProjectAutomationDispatch(
           ? existingRun.updated_at
           : new Date(existingRun.updated_at)
         : null;
-      // A failed or skipped meeting-rule run can recover once the rule is edited after the failure (#7597),
+      // A failed or skipped meeting-rule or due_soon run can recover once the rule is edited after the failure (#7597, #9408),
       // without weakening the once-per-event guarantee for applied runs or bypassing meeting-reader checks.
       const replaceRunId =
         existingRun !== undefined &&
-        isProjectAutomationMeetingTrigger(triggerEvent) &&
+        (isProjectAutomationMeetingTrigger(triggerEvent) || triggerEvent === 'task.due_soon') &&
         (existingRun.status === 'failed' || existingRun.status === 'skipped') &&
         existingUpdatedAt !== null &&
         ruleUpdatedAt.getTime() > existingUpdatedAt.getTime()
@@ -3365,7 +3504,7 @@ async function executeProjectAutomationDispatch(
           triggerEvent,
           depth: PROJECT_AUTOMATION_RECURSION_DEPTH_MAX,
           status: 'skipped',
-          detail: withExtraDetail({ reason: 'recursion_depth_exceeded', attemptedDepth: depth }),
+          detail: runDetailContext({ reason: 'recursion_depth_exceeded', attemptedDepth: depth }),
           errorCode: 'PROJECT_AUTOMATION_DEPTH_EXCEEDED',
         });
         continue;
@@ -3385,12 +3524,7 @@ async function executeProjectAutomationDispatch(
           triggerEvent,
           depth,
           status: 'skipped',
-          detail: withExtraDetail({
-            reason: 'meeting_rule_not_allowed',
-            ...(input.meetingId ? { meetingId: input.meetingId } : {}),
-            ...(input.actionItemId ? { actionItemId: input.actionItemId } : {}),
-            ...(input.dueOn ? { dueOn: input.dueOn } : {}),
-          }),
+          detail: runDetailContext({ reason: 'meeting_rule_not_allowed' }),
           ...(replaceRunId ? { replaceRunId } : {}),
         });
         continue;
@@ -3409,7 +3543,7 @@ async function executeProjectAutomationDispatch(
           triggerEvent,
           depth,
           status: 'skipped',
-          detail: withExtraDetail({ reason: 'project_level_rule_not_allowed' }),
+          detail: runDetailContext({ reason: 'project_level_rule_not_allowed' }),
         });
         continue;
       }
@@ -3426,7 +3560,8 @@ async function executeProjectAutomationDispatch(
             triggerEvent,
             depth,
             status: 'skipped',
-            detail: withExtraDetail({ reason: 'conditions_not_matched' }),
+            detail: runDetailContext({ reason: 'conditions_not_matched' }),
+            ...(replaceRunId ? { replaceRunId } : {}),
           });
         }
         continue;
@@ -3447,11 +3582,12 @@ async function executeProjectAutomationDispatch(
           triggerEvent,
           depth,
           status: 'deferred_locked',
-          detail: withExtraDetail({
+          detail: runDetailContext({
             reason: 'task_checked_out',
             checkoutRunId: taskState.checkoutRunId,
           }),
           errorCode: 'TASK_CHECKED_OUT',
+          ...(replaceRunId ? { replaceRunId } : {}),
         });
         continue;
       }
@@ -3471,6 +3607,7 @@ async function executeProjectAutomationDispatch(
         let actionErrorMessage: string | null = null;
         let ruleStatusChanged = false;
         let rulePriorityChanged = false;
+        const ruleChangedCustomFieldIds = new Set<string>();
         let createdTaskId: string | null = null;
 
         try {
@@ -3601,7 +3738,7 @@ async function executeProjectAutomationDispatch(
                   action.dateValue !== undefined ||
                   action.boolValue !== undefined ||
                   action.optionKeys !== undefined;
-                await applyBulkCustomFieldUpdates(ctx, projectRow.id, [taskState.taskId], [
+                const cfResult = await applyBulkCustomFieldUpdates(ctx, projectRow.id, [taskState.taskId], [
                   {
                     fieldId: action.fieldId,
                     value: hasValue
@@ -3616,6 +3753,9 @@ async function executeProjectAutomationDispatch(
                       : null,
                   },
                 ]);
+                for (const changedFieldId of cfResult.changedFieldIds) {
+                  ruleChangedCustomFieldIds.add(changedFieldId);
+                }
                 executedActions.push('set_custom_field');
                 break;
               }
@@ -3756,8 +3896,9 @@ async function executeProjectAutomationDispatch(
               case 'wake_mcp_agent': {
                 // No wake is sent for a meeting event yet (#7090): the wake body of an MCP agent has a fixed list of triggers.
                 if (isProjectAutomationMeetingTrigger(triggerEvent)) break;
-                // Project-level triggers (goal.health_changed, cycle.started, milestone.completed) also skip MCP wake until ludy_kernel.mcp_wake_body_ok widens its trigger allowlist.
+                // Project-level triggers (goal.health_changed, cycle.started, milestone.completed) and Wave 23 triggers also skip MCP wake until ludy_kernel.mcp_wake_body_ok widens its trigger allowlist.
                 if (isProjectAutomationProjectLevelTrigger(triggerEvent)) break;
+                if (triggerEvent === 'task.due_soon' || triggerEvent === 'custom_field.changed') break;
                 ruleWakes.push({
                   runId: '',
                   projectId: projectRow.id,
@@ -3824,11 +3965,8 @@ async function executeProjectAutomationDispatch(
             triggerEvent,
             depth,
             status: 'failed',
-            detail: withExtraDetail({
+            detail: runDetailContext({
               reason: actionErrorMessage ?? actionErrorCode,
-              ...(input.meetingId ? { meetingId: input.meetingId } : {}),
-              ...(input.actionItemId ? { actionItemId: input.actionItemId } : {}),
-              ...(input.dueOn ? { dueOn: input.dueOn } : {}),
             }),
             errorCode: actionErrorCode,
             ...(replaceRunId ? { replaceRunId } : {}),
@@ -3838,6 +3976,9 @@ async function executeProjectAutomationDispatch(
 
         if (ruleStatusChanged) statusChangedByRule = true;
         if (rulePriorityChanged) priorityChangedByRule = true;
+        for (const changedFieldId of ruleChangedCustomFieldIds) {
+          changedCustomFieldIdsByRule.add(changedFieldId);
+        }
 
         const runId = await recordAutomationRun(ctx, {
           projectId: projectRow.id,
@@ -3847,11 +3988,8 @@ async function executeProjectAutomationDispatch(
           triggerEvent,
           depth,
           status: 'applied',
-          detail: withExtraDetail({
+          detail: runDetailContext({
             actions: executedActions,
-            ...(input.meetingId ? { meetingId: input.meetingId } : {}),
-            ...(input.actionItemId ? { actionItemId: input.actionItemId } : {}),
-            ...(input.dueOn ? { dueOn: input.dueOn } : {}),
             ...(input.goalId ? { goalId: input.goalId } : {}),
             ...(input.goalHealth ? { goalHealth: input.goalHealth } : {}),
             ...(input.cycleId ? { cycleId: input.cycleId } : {}),
@@ -3924,10 +4062,33 @@ async function executeProjectAutomationDispatch(
             deriveChainedTriggerEventId(currentTriggerEventId, 'task.priority_changed', targetTaskId, depth + 1),
           );
         }
+        if (targetTaskId && changedCustomFieldIdsByRule.size > 0) {
+          for (const changedFieldId of [...changedCustomFieldIdsByRule].sort()) {
+            await runRulesForEvent(
+              'custom_field.changed',
+              targetTaskId,
+              depth + 1,
+              deriveChainedTriggerEventId(
+                currentTriggerEventId,
+                'custom_field.changed',
+                targetTaskId,
+                depth + 1,
+                changedFieldId,
+              ),
+              changedFieldId,
+            );
+          }
+        }
       }
     };
 
-    await runRulesForEvent(input.triggerEvent, input.taskId ?? null, input.depth, input.triggerEventId);
+    await runRulesForEvent(
+      input.triggerEvent,
+      input.taskId ?? null,
+      input.depth,
+      input.triggerEventId,
+      input.triggerEvent === 'custom_field.changed' ? (input.fieldId ?? null) : null,
+    );
 
     if (
       input.triggerEvent === 'task.status_changed' &&
@@ -3971,6 +4132,8 @@ async function executeProjectAutomationDispatch(
       triggerEventId: input.triggerEventId,
       ...(input.meetingId ? { meetingId: input.meetingId } : {}),
       ...(input.actionItemId ? { actionItemId: input.actionItemId } : {}),
+      ...(input.dueOn ? { dueOn: input.dueOn } : {}),
+      ...(input.fieldId ? { fieldId: input.fieldId } : {}),
       ...(input.goalId ? { goalId: input.goalId } : {}),
       ...(input.goalHealth ? { goalHealth: input.goalHealth } : {}),
       ...(input.cycleId ? { cycleId: input.cycleId } : {}),
@@ -4135,6 +4298,18 @@ export const projectAutomationRunRetry = defineCommand({
       typeof targetDetail.milestoneId === 'string' && PROPOSAL_TASK_UUID_RE.test(targetDetail.milestoneId)
         ? targetDetail.milestoneId
         : undefined;
+    const retryDueOn =
+      targetRun.trigger_event === 'task.due_soon' &&
+      typeof targetDetail.dueOn === 'string' &&
+      /^\d{4}-\d{2}-\d{2}$/.test(targetDetail.dueOn)
+        ? targetDetail.dueOn
+        : undefined;
+    const retryFieldId =
+      targetRun.trigger_event === 'custom_field.changed' &&
+      typeof targetDetail.fieldId === 'string' &&
+      PROPOSAL_TASK_UUID_RE.test(targetDetail.fieldId)
+        ? targetDetail.fieldId
+        : undefined;
 
     const dispatch = await executeProjectAutomationDispatch(
       ctx,
@@ -4145,6 +4320,8 @@ export const projectAutomationRunRetry = defineCommand({
         ...(retryGoalHealth ? { goalHealth: retryGoalHealth } : {}),
         ...(retryCycleId ? { cycleId: retryCycleId } : {}),
         ...(retryMilestoneId ? { milestoneId: retryMilestoneId } : {}),
+        ...(retryDueOn ? { dueOn: retryDueOn } : {}),
+        ...(retryFieldId ? { fieldId: retryFieldId } : {}),
         triggerEventId: nextCandidate.triggerEventId,
         triggerEvent: targetRun.trigger_event as ProjectAutomationTriggerEvent,
         depth: 0,
@@ -4529,6 +4706,13 @@ export const projectAutomationSimulate = defineQuery({
     userOf(ctx.actor);
     const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
     const now = new Date();
+    const normalizedConfig = normalizeRuleTriggerConfig(input.triggerEvent, input.triggerConfig);
+    if (normalizedConfig.fieldId) {
+      const activeFields = await loadProjectCustomFields(ctx.trx, ctx.orgId, project.id, false);
+      if (!activeFields.some((f) => f.id === normalizedConfig.fieldId)) {
+        throw invalidRule('Trường tùy chỉnh không tồn tại hoặc đã lưu trữ trong dự án');
+      }
+    }
 
     // A meeting event starts from a meeting, not from a task: there is no open task for a rule to match, so the dry run lists none and shows only the actions it would run (#7090).
     if (isProjectAutomationMeetingTrigger(input.triggerEvent)) {
@@ -4670,7 +4854,15 @@ export const projectAutomationSimulate = defineQuery({
     const matches: ProjectAutomationSimulateMatch[] = [];
     let firstMatchDue: Date | string | null = null;
     let firstMatchLegalEntityId: string | null = null;
+    const simulateTodayVn = input.triggerEvent === 'task.due_soon' ? vietnamCalendarDay(now) : null;
+    const simulateDaysBefore = normalizedConfig.daysBefore ?? PROJECT_AUTOMATION_DUE_SOON_DAYS_DEFAULT;
     for (const row of evaluatedRows) {
+      if (input.triggerEvent === 'task.due_soon' && simulateTodayVn) {
+        if (!row.due) continue;
+        const dueVn = vietnamCalendarDay(new Date(row.due));
+        const daysUntilDue = calendarDaysBetweenYmd(simulateTodayVn, dueVn);
+        if (daysUntilDue < 0 || daysUntilDue > simulateDaysBefore) continue;
+      }
       const taskState: DispatchTaskState = {
         taskId: row.task_id,
         projectTaskId: row.project_task_id,

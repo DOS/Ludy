@@ -48,6 +48,9 @@ export interface ProjectsAutomationRuleDispatchJob {
   // The overdue event of a meeting action item (#7090): the item by id and the due date (YYYY-MM-DD) it is late for, which together make its event id.
   actionItemId?: string;
   dueOn?: string;
+  fieldId?: string;
+  customFieldIds?: string[];
+  customFieldTaskIds?: string[];
   triggeredAt?: string;
   overdueDays?: number;
 }
@@ -151,6 +154,7 @@ async function runSingleDispatch(
     meetingId?: string;
     actionItemId?: string;
     dueOn?: string;
+    fieldId?: string;
     ruleIds?: string[];
     triggerEventId: string;
     triggerEvent: ProjectAutomationTriggerEvent;
@@ -306,24 +310,38 @@ export async function runProjectsAutomationDispatchJob(
 
   if (Array.isArray(job.taskIds) && job.taskIds.length > 0 && job.projectId) {
     const changed = new Set(job.changedFields ?? []);
-    const triggers: ProjectAutomationTriggerEvent[] = [];
-    // Status changes within bulk_update call kernel.task.set_status (which emits kernel.task.status_changed);
-    // only emit priority change here so rules never double-fire on a single status change.
-    if (changed.has('priority')) triggers.push('task.priority_changed');
-
     let applied = 0;
     let deferredLocked = 0;
-    for (const trig of triggers) {
+    // Status changes within bulk_update call kernel.task.set_status (which emits kernel.task.status_changed);
+    // only emit priority change and custom_field.changed here so rules never double-fire on a single status change.
+    if (changed.has('priority')) {
       for (const taskId of job.taskIds) {
         const res = await runSingleDispatch(deps.runtime, job.orgId, {
           projectId: job.projectId,
           taskId,
-          triggerEventId: derivedUuid(`${job.eventId}:${trig}:${taskId}`),
-          triggerEvent: trig,
+          triggerEventId: derivedUuid(`${job.eventId}:task.priority_changed:${taskId}`),
+          triggerEvent: 'task.priority_changed',
           ...(job.triggeredAt ? { triggeredAt: job.triggeredAt } : {}),
         });
         applied += res.applied;
         deferredLocked += res.deferredLocked;
+      }
+    }
+    if (changed.has('customFieldUpdates') && Array.isArray(job.customFieldIds) && job.customFieldIds.length > 0) {
+      const cfTaskIds = Array.isArray(job.customFieldTaskIds) && job.customFieldTaskIds.length > 0 ? job.customFieldTaskIds : job.taskIds;
+      for (const fieldId of job.customFieldIds) {
+        for (const taskId of cfTaskIds) {
+          const res = await runSingleDispatch(deps.runtime, job.orgId, {
+            projectId: job.projectId,
+            taskId,
+            fieldId,
+            triggerEventId: derivedUuid(`${job.eventId}:custom_field.changed:${taskId}:${fieldId}`),
+            triggerEvent: 'custom_field.changed',
+            ...(job.triggeredAt ? { triggeredAt: job.triggeredAt } : {}),
+          });
+          applied += res.applied;
+          deferredLocked += res.deferredLocked;
+        }
       }
     }
     return { applied, deferredLocked };
@@ -337,6 +355,8 @@ export async function runProjectsAutomationDispatchJob(
     ...(job.goalId ? { goalId: job.goalId } : {}),
     ...(job.goalHealth ? { goalHealth: job.goalHealth } : {}),
     ...(job.triageItemId ? { triageItemId: job.triageItemId } : {}),
+    ...(job.dueOn ? { dueOn: job.dueOn } : {}),
+    ...(job.fieldId ? { fieldId: job.fieldId } : {}),
     triggerEventId: job.eventId,
     triggerEvent: job.triggerEvent,
     ...(job.triggeredAt ? { triggeredAt: job.triggeredAt } : {}),
@@ -436,6 +456,33 @@ export async function sweepProjectsAutomationOverdue(
       taskId: row.task_id,
       triggerEventId: derivedUuid(`overdue:${row.org_id}:${row.project_id}:${row.task_id}:${dueIso}`),
       triggerEvent: 'task.overdue',
+      triggeredAt: now.toISOString(),
+    });
+    applied += res.applied;
+    deferredLocked += res.deferredLocked;
+  }
+
+  return { checked: rows.length, applied, deferredLocked };
+}
+
+export async function sweepProjectsAutomationDueSoon(
+  deps: { runtime: Runtime; workerDb: Db; now?: () => Date },
+): Promise<{ checked: number; applied: number; deferredLocked: number }> {
+  const now = deps.now ? deps.now() : new Date();
+  const { rows } = await sql<{ org_id: string; project_id: string; task_id: string; due_on: string }>`
+    SELECT org_id, project_id, task_id, due_on::text AS due_on
+      FROM ludy_projects.automation_due_soon_due(${PROJECT_AUTOMATION_OVERDUE_SWEEP_BATCH}::int)`.execute(deps.workerDb);
+
+  let applied = 0;
+  let deferredLocked = 0;
+  for (const row of rows) {
+    if (!(await deps.runtime.appOn(row.org_id, 'projects', { fresh: true }))) continue;
+    const res = await runSingleDispatch(deps.runtime, row.org_id, {
+      projectId: row.project_id,
+      taskId: row.task_id,
+      dueOn: row.due_on,
+      triggerEventId: derivedUuid(`due_soon:${row.org_id}:${row.project_id}:${row.task_id}:${row.due_on}`),
+      triggerEvent: 'task.due_soon',
       triggeredAt: now.toISOString(),
     });
     applied += res.applied;
