@@ -2,6 +2,7 @@
 import { useEffect, useSyncExternalStore } from 'react';
 import { fetchStreamTicket, queryClient } from './api.ts';
 import { getConfig } from './auth.ts';
+import { invalidateQueriesWithOptimisticGuard } from './cache-epoch.ts';
 import { markAllConversationsFullRefresh } from './conversation-detail-incremental.ts';
 import { createHintBatcher, invalidateHints, startStreamClient, type EventSourceLike } from './stream.ts';
 
@@ -46,7 +47,7 @@ export function useInvalidationStream(slug: string): void {
       resync: () => {
         batch.flush();
         markAllConversationsFullRefresh();
-        void queryClient.invalidateQueries();
+        void invalidateQueriesWithOptimisticGuard(queryClient);
       },
       // A normal call then signs out, leaves the org or asks for MFA (the query cache's error handler).
       accessChanged: () => {
