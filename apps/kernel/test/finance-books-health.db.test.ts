@@ -24,11 +24,7 @@ suite('finance.books_health.summary', () => {
   let o: { orgId: string; owner: string };
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
 
-  async function person(role: string): Promise<string> {
-    const userId = randomUUID();
-    await upsertIdentity(db, { userId: userId, email: `${role}@example.com`, name: role, phone: null, type: 'google' });
-    return userId;
-  }
+  const person = (name: string) => upsertIdentity(db, { issuer: 'test', subject: randomUUID(), email: `${name}-${randomUUID().slice(0, 8)}@health.test`, name: null });
 
   beforeAll(async () => {
     const root = new pg.Client({ connectionString: ADMIN });
