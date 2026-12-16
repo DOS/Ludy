@@ -834,6 +834,7 @@ export function OrgLayout() {
           {canQuickCapture && <QuickCaptureDialog slug={slug} open={quickCaptureOpen} onOpenChange={setQuickCaptureOpen} />}
         </div>
         <VyDrawer
+          key={org?.orgId}
           orgId={org?.orgId}
           slug={slug}
           open={vyDrawerOpen}
@@ -846,6 +847,8 @@ export function OrgLayout() {
           permissionsLoaded={orgDetail.isSuccess}
           aiMeter={aiMeter.data}
           todayItems={vyToday.data?.items ?? []}
+          todayLoading={vyToday.isLoading}
+          todayError={vyToday.isError !== null}
           role={roleHere}
           modules={installedModules()}
           prompt={vyPrompt}

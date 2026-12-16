@@ -63,7 +63,9 @@ const VY_COWORKER_KEY: ChatCoworkerKey = 'gm';
 
 export interface CoworkerChatPanelHandle {
   submitMessage: (text: string) => void;
+  interrupt: () => void;
   isStreaming: boolean;
+  isReady: boolean;
 }
 
 export interface CoworkerChatPanelProps {
@@ -453,7 +455,12 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     void submitMessage();
   };
 
-  useImperativeHandle(ref, () => ({ submitMessage, get isStreaming() { return isStreaming; } }), [submitMessage, isStreaming]);
+  useImperativeHandle(ref, () => ({
+    submitMessage,
+    interrupt: () => void handleInterrupt(),
+    get isStreaming() { return isStreaming; },
+    get isReady() { return status === 'ready' && coworkersQuery.data?.enabled === true; }
+  }), [submitMessage, isStreaming, status, coworkersQuery.data?.enabled]);
 
   const handleComposerKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === 'Enter' && !event.shiftKey && !isImeComposing(event)) {
