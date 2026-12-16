@@ -197,11 +197,30 @@ export function reconcileOptimisticCommsMessage(
   });
 }
 
+export function hasCommsUserReaction(
+  queryClient: QueryClient,
+  keys: Pick<CommsCacheKeys, 'threadsGetKey'>,
+  input: { projectId: string; threadId: string; messageId: string; emoji: string },
+  currentUserId: string | null,
+): boolean {
+  if (typeof queryClient.getQueriesData !== 'function') return false;
+  const actorId = currentUserId ?? 'optimistic-user';
+  for (const [, data] of queryClient.getQueriesData<ProjectCommsThreadGetResult>({ queryKey: keys.threadsGetKey })) {
+    if (!data || data.thread.id !== input.threadId || data.thread.projectId !== input.projectId) continue;
+    const msg = data.messages.find((item) => item.id === input.messageId);
+    if (msg) {
+      return (msg.reactions[input.emoji] ?? []).includes(actorId);
+    }
+  }
+  return false;
+}
+
 export function applyOptimisticCommsReactMessage(
   queryClient: QueryClient,
   keys: Pick<CommsCacheKeys, 'threadsGetKey'>,
   input: { projectId: string; threadId: string; messageId: string; emoji: string },
   currentUserId: string | null,
+  desiredReacted?: boolean | undefined,
 ): void {
   const actorId = currentUserId ?? 'optimistic-user';
   updateMatchingQueries<ProjectCommsThreadGetResult>(queryClient, keys.threadsGetKey, (data) => {
@@ -212,9 +231,11 @@ export function applyOptimisticCommsReactMessage(
         if (msg.id !== input.messageId) return msg;
         const currentUsers = msg.reactions[input.emoji] ?? [];
         const hasReacted = currentUsers.includes(actorId);
-        const nextUsers = hasReacted
-          ? currentUsers.filter((uid) => uid !== actorId)
-          : [...currentUsers, actorId];
+        const shouldReact = desiredReacted !== undefined ? desiredReacted : !hasReacted;
+        if (shouldReact === hasReacted) return msg;
+        const nextUsers = shouldReact
+          ? [...currentUsers, actorId]
+          : currentUsers.filter((uid) => uid !== actorId);
         const nextReactions: Record<string, string[]> = { ...msg.reactions };
         if (nextUsers.length === 0) {
           delete nextReactions[input.emoji];

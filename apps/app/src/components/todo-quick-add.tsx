@@ -18,6 +18,7 @@ import { RepeatIcon } from '@ludy/ui/components/repeat-icon';
 import { cn } from '@ludy/ui/lib/utils';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { getCurrentOrg } from '../lib/http-fetch.ts';
 import { browserTimeZone } from '../lib/my-work.ts';
 import {
   buildTodoCreatePayload,
@@ -189,6 +190,7 @@ export function TodoQuickAddBar({
     }) => client.notes.todos.create(v.payload),
     onMutate: async (v) => {
       const originEpoch = getCacheEpoch(queryClient);
+      const originSharedOrg = getCurrentOrg();
       let cleared = false;
       let clearedDraftVersion = v.draftVersion;
       if (mountedRef.current) {
@@ -213,6 +215,7 @@ export function TodoQuickAddBar({
 
       return {
         originEpoch,
+        originSharedOrg,
         handle,
         cleared,
         clearedDraftVersion,
@@ -242,10 +245,16 @@ export function TodoQuickAddBar({
     },
     onError: (err, _sent, ctx) => {
       rollbackTodoTx(queryClient, ctx?.handle);
-      if (ctx && getCacheEpoch(queryClient) !== ctx.originEpoch) return;
+      if (ctx) {
+        if (getCacheEpoch(queryClient) !== ctx.originEpoch) return;
+        const sharedOrg = getCurrentOrg();
+        if (sharedOrg !== null && ctx.originSharedOrg !== null && sharedOrg !== ctx.originSharedOrg) return;
+      }
       const restoreFailedDraft = () => {
         if (!mountedRef.current || !ctx) return;
         if (getCacheEpoch(queryClient) !== ctx.originEpoch) return;
+        const sharedOrg = getCurrentOrg();
+        if (sharedOrg !== null && ctx.originSharedOrg !== null && sharedOrg !== ctx.originSharedOrg) return;
         draftVersionRef.current += 1;
         valueRef.current = ctx.rawInput;
         setValue(ctx.rawInput);

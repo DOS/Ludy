@@ -58,6 +58,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/too
 import { cn } from '@ludy/ui/lib/utils';
 import { useFormat, useLocaleSetting } from '../../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../../lib/api.ts';
+import { getCurrentOrg } from '../../lib/http-fetch.ts';
 import {
   fetchProjectCommsAttachmentBlob,
   triggerBlobDownload,
@@ -74,6 +75,7 @@ import {
   applyOptimisticCommsReactMessage,
   applyOptimisticCommsUpdateMessage,
   enqueueCommsTx,
+  hasCommsUserReaction,
   isOptimisticCommsMessageId,
   makeOptimisticCommsMessageId,
   reconcileOptimisticCommsMessage,
@@ -988,7 +990,13 @@ export function ProjectCommsWorkspace({
     },
     onError: (err, _variables, ctx) => {
       rollbackCommsTx(queryClient, ctx?.handle);
-      if (!ctx || (getCacheEpoch(queryClient) === ctx.originEpoch && slugRef.current === ctx.originSlug)) {
+      const sharedOrg = getCurrentOrg();
+      if (
+        !ctx ||
+        (getCacheEpoch(queryClient) === ctx.originEpoch &&
+          slugRef.current === ctx.originSlug &&
+          (sharedOrg === null || sharedOrg === ctx.originSlug))
+      ) {
         toast(errorMessage(err), 'error');
       }
     },
@@ -1047,7 +1055,16 @@ export function ProjectCommsWorkspace({
             reconcileOptimisticCommsMessage(queryClient, commsCacheKeys, optimisticId, res, ctx?.originEpoch),
           );
         }
-        if (ctx && (getCacheEpoch(queryClient) !== ctx.originEpoch || slugRef.current !== ctx.originSlug)) return;
+        if (ctx) {
+          const sharedOrg = getCurrentOrg();
+          if (
+            getCacheEpoch(queryClient) !== ctx.originEpoch ||
+            slugRef.current !== ctx.originSlug ||
+            (sharedOrg !== null && sharedOrg !== ctx.originSlug)
+          ) {
+            return;
+          }
+        }
         const hadWindow = activeWindowMessageIdRef.current !== null;
         setActiveWindowMessageId(null);
         setPendingScrollMessageId(null);
@@ -1059,14 +1076,31 @@ export function ProjectCommsWorkspace({
             messageId: null,
           });
         }
-      } else if (!ctx || (getCacheEpoch(queryClient) === ctx.originEpoch && slugRef.current === ctx.originSlug)) {
-        void invalidateCommsQueries();
-        toast(t('comms.scheduledCreatedToast', { time: f.dateTime(variables.scheduledFor) }), 'success');
+      } else {
+        const sharedOrg = getCurrentOrg();
+        if (
+          !ctx ||
+          (getCacheEpoch(queryClient) === ctx.originEpoch &&
+            slugRef.current === ctx.originSlug &&
+            (sharedOrg === null || sharedOrg === ctx.originSlug))
+        ) {
+          void invalidateCommsQueries();
+          toast(t('comms.scheduledCreatedToast', { time: f.dateTime(variables.scheduledFor) }), 'success');
+        }
       }
     },
     onError: (err, variables, ctx) => {
       rollbackCommsTx(queryClient, ctx?.handle);
-      if (ctx && (getCacheEpoch(queryClient) !== ctx.originEpoch || slugRef.current !== ctx.originSlug)) return;
+      if (ctx) {
+        const sharedOrg = getCurrentOrg();
+        if (
+          getCacheEpoch(queryClient) !== ctx.originEpoch ||
+          slugRef.current !== ctx.originSlug ||
+          (sharedOrg !== null && sharedOrg !== ctx.originSlug)
+        ) {
+          return;
+        }
+      }
       let needsManualRestore = false;
       if (ctx) {
         const current = getCommsReplyDraft(replyDraftsRef.current, variables.threadId);
@@ -1088,7 +1122,14 @@ export function ProjectCommsWorkspace({
           action: {
             label: tc('restoreDraft'),
             run: () => {
-              if (getCacheEpoch(queryClient) !== savedOriginEpoch || slugRef.current !== savedOriginSlug) return;
+              const sharedOrg = getCurrentOrg();
+              if (
+                getCacheEpoch(queryClient) !== savedOriginEpoch ||
+                slugRef.current !== savedOriginSlug ||
+                (sharedOrg !== null && sharedOrg !== savedOriginSlug)
+              ) {
+                return;
+              }
               setReplyDrafts((prev) => setCommsReplyDraft(prev, variables.threadId, () => savedDraft));
               setScheduledForLocal(savedScheduled);
             },
@@ -1160,7 +1201,16 @@ export function ProjectCommsWorkspace({
       return { originEpoch, originSlug, handle, prevEditingId, prevEditingBody };
     },
     onSuccess: (_res, variables, ctx) => {
-      if (ctx && (getCacheEpoch(queryClient) !== ctx.originEpoch || slugRef.current !== ctx.originSlug)) return;
+      if (ctx) {
+        const sharedOrg = getCurrentOrg();
+        if (
+          getCacheEpoch(queryClient) !== ctx.originEpoch ||
+          slugRef.current !== ctx.originSlug ||
+          (sharedOrg !== null && sharedOrg !== ctx.originSlug)
+        ) {
+          return;
+        }
+      }
       if (variables.delete) {
         const deletedTargetedWindow = activeWindowMessageIdRef.current === variables.messageId;
         setActiveWindowMessageId((prev) => (prev === variables.messageId ? null : prev));
@@ -1177,7 +1227,16 @@ export function ProjectCommsWorkspace({
     },
     onError: (err, variables, ctx) => {
       rollbackCommsTx(queryClient, ctx?.handle);
-      if (ctx && (getCacheEpoch(queryClient) !== ctx.originEpoch || slugRef.current !== ctx.originSlug)) return;
+      if (ctx) {
+        const sharedOrg = getCurrentOrg();
+        if (
+          getCacheEpoch(queryClient) !== ctx.originEpoch ||
+          slugRef.current !== ctx.originSlug ||
+          (sharedOrg !== null && sharedOrg !== ctx.originSlug)
+        ) {
+          return;
+        }
+      }
       if (!variables.delete && ctx?.prevEditingId === variables.messageId) {
         const savedOriginEpoch = ctx.originEpoch;
         const savedOriginSlug = ctx.originSlug;
@@ -1190,7 +1249,14 @@ export function ProjectCommsWorkspace({
             action: {
               label: tc('restoreDraft'),
               run: () => {
-                if (getCacheEpoch(queryClient) !== savedOriginEpoch || slugRef.current !== savedOriginSlug) return;
+                const sharedOrg = getCurrentOrg();
+                if (
+                  getCacheEpoch(queryClient) !== savedOriginEpoch ||
+                  slugRef.current !== savedOriginSlug ||
+                  (sharedOrg !== null && sharedOrg !== savedOriginSlug)
+                ) {
+                  return;
+                }
                 setEditingMessageId(variables.messageId);
                 setEditingMessageBody(savedBody);
               },
@@ -1219,27 +1285,40 @@ export function ProjectCommsWorkspace({
         setPoppedReactionKey((cur) => (cur === popKey ? null : cur));
       }, 260);
 
+      let resolvedDesiredReacted: boolean | undefined;
       const handle = await enqueueCommsTx(queryClient, {
         cancelKeys: [commsCacheKeys.threadsGetKey],
         snapshotKeys: [commsCacheKeys.threadsGetKey],
-        apply: () =>
+        apply: () => {
+          const target = {
+            projectId: variables.projectId,
+            threadId: variables.threadId,
+            messageId: variables.messageId,
+            emoji: variables.emoji,
+          };
+          if (resolvedDesiredReacted === undefined) {
+            resolvedDesiredReacted = !hasCommsUserReaction(queryClient, commsCacheKeys, target, currentUserId);
+          }
           applyOptimisticCommsReactMessage(
             queryClient,
             commsCacheKeys,
-            {
-              projectId: variables.projectId,
-              threadId: variables.threadId,
-              messageId: variables.messageId,
-              emoji: variables.emoji,
-            },
+            target,
             currentUserId,
-          ),
+            resolvedDesiredReacted,
+          );
+        },
       });
       return { originEpoch, originSlug, handle };
     },
     onError: (err, _variables, ctx) => {
       rollbackCommsTx(queryClient, ctx?.handle);
-      if (!ctx || (getCacheEpoch(queryClient) === ctx.originEpoch && slugRef.current === ctx.originSlug)) {
+      const sharedOrg = getCurrentOrg();
+      if (
+        !ctx ||
+        (getCacheEpoch(queryClient) === ctx.originEpoch &&
+          slugRef.current === ctx.originSlug &&
+          (sharedOrg === null || sharedOrg === ctx.originSlug))
+      ) {
         toast(errorMessage(err), 'error');
       }
     },
@@ -4445,12 +4524,24 @@ export function ProjectCommsInboxPanel({ orgSlug }: { orgSlug: string }) {
     },
     onError: (err, _variables, ctx) => {
       rollbackCommsTx(queryClient, ctx?.handle);
-      if (!ctx || (getCacheEpoch(queryClient) === ctx.originEpoch && orgSlugRef.current === ctx.originSlug)) {
+      const sharedOrg = getCurrentOrg();
+      if (
+        !ctx ||
+        (getCacheEpoch(queryClient) === ctx.originEpoch &&
+          orgSlugRef.current === ctx.originSlug &&
+          (sharedOrg === null || sharedOrg === ctx.originSlug))
+      ) {
         toast(errorMessage(err), 'error');
       }
     },
     onSettled: (_data, _error, variables, ctx) => {
-      if (!ctx || (getCacheEpoch(queryClient) === ctx.originEpoch && orgSlugRef.current === ctx.originSlug)) {
+      const sharedOrg = getCurrentOrg();
+      if (
+        !ctx ||
+        (getCacheEpoch(queryClient) === ctx.originEpoch &&
+          orgSlugRef.current === ctx.originSlug &&
+          (sharedOrg === null || sharedOrg === ctx.originSlug))
+      ) {
         setMarkingReadIds((prev) => {
           if (!prev.has(variables.threadId)) return prev;
           const next = new Set(prev);

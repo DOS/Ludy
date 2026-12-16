@@ -260,14 +260,21 @@ export function reconcileOptimisticTodoId(
   if (expectedEpoch !== undefined && getCacheEpoch(queryClient) !== expectedEpoch) return;
   const replace = (item: TodoSummary): TodoSummary =>
     item.id === tempId ? { ...item, id: realTodoId, revision } : item;
-  updateAllMyWorkCaches(queryClient, keys, (data) =>
-    data.todos.some((item) => item.id === tempId)
-      ? { ...data, todos: data.todos.map(replace) }
-      : data,
-  );
-  updateAllTodoListCaches(queryClient, keys, (items) =>
-    items.some((item) => item.id === tempId) ? items.map(replace) : [...items],
-  );
+  updateAllMyWorkCaches(queryClient, keys, (data) => {
+    const hasTemp = data.todos.some((item) => item.id === tempId);
+    if (!hasTemp) return data;
+    const hasReal = data.todos.some((item) => item.id === realTodoId);
+    return {
+      ...data,
+      todos: hasReal ? data.todos.filter((item) => item.id !== tempId) : data.todos.map(replace),
+    };
+  });
+  updateAllTodoListCaches(queryClient, keys, (items) => {
+    const hasTemp = items.some((item) => item.id === tempId);
+    if (!hasTemp) return [...items];
+    const hasReal = items.some((item) => item.id === realTodoId);
+    return hasReal ? items.filter((item) => item.id !== tempId) : items.map(replace);
+  });
 }
 
 export function applyOptimisticTodoComplete(

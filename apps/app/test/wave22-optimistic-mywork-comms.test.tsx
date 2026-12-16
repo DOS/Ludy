@@ -420,6 +420,7 @@ const {
   applyOptimisticTodoComplete,
   applyOptimisticTodoCreate,
   applyOptimisticTodoQuickUpdate,
+  applyOptimisticTodoReschedule,
   buildOptimisticTodoFromCreate,
   enqueueTodoTx,
   readFreshCachedTodoForQuickUpdate,
@@ -428,6 +429,8 @@ const {
   settleTodoTx,
   updateTodoTx,
 } = await import('../src/lib/my-work-optimistic.ts');
+const { setCurrentOrg } = await import('../src/lib/http-fetch.ts');
+const { invalidateHint } = await import('../src/lib/stream.ts');
 const {
   applyOptimisticCommsMarkRead,
   enqueueCommsTx,
@@ -568,6 +571,7 @@ describe('Wave 22 Slice 2 (#9215): My Work 0ms optimistic UI, rollback & keepPre
   });
 
   afterEach(async () => {
+    setCurrentOrg(null);
     await domHarness.teardownScopedDom();
     clearAllToasts();
   });
@@ -1626,6 +1630,191 @@ describe('Wave 22 Slice 2 (#9215): My Work 0ms optimistic UI, rollback & keepPre
       untimeblockDefer.resolve({ todoId: 'todo-1', revision: 3 });
     });
     await flushMicrotasks();
+
+    // Part 10a: SSE stream invalidateHint defers watched todo queries while an optimistic tx is in flight, invalidates unrelated queries immediately, and flushes once drained.
+    const streamQc = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+    });
+    const orpcMyWorkKey = [['notes', 'todos', 'myWork'], { input: { timeZone: browserTimeZone() } }];
+    const orpcPanelKey = [['notes', 'panel'], { input: { targetType: 'kernel.task', targetId: '00000000-0000-4000-8000-000000000001' } }];
+    const streamKeys = {
+      myWorkKey: [['notes', 'todos', 'myWork']],
+      listKey: [['notes', 'todos', 'list']],
+    };
+    const dayPlus2 = addTodoLocalDays(TEST_TODAY, 2);
+    streamQc.setQueryData<MyWork>(orpcMyWorkKey, {
+      todos: [makeTodo({ id: 'todo-1', title: 'Việc D+0', group: 'today', dueOn: TEST_TODAY })],
+      tasks: [],
+      tasksTruncated: false,
+      projectsAvailable: true,
+      noSeatHint: false,
+    });
+    streamQc.setQueryData(orpcPanelKey, { notes: [] });
+    const streamTx1 = await enqueueTodoTx(streamQc, streamKeys, {
+      dirtyTodoIds: ['todo-1'],
+      apply: () => applyOptimisticTodoReschedule(streamQc, streamKeys, ['todo-1'], TEST_TOMORROW),
+    });
+    const streamTx2 = await enqueueTodoTx(streamQc, streamKeys, {
+      dirtyTodoIds: ['todo-1'],
+      apply: () => applyOptimisticTodoReschedule(streamQc, streamKeys, ['todo-1'], dayPlus2),
+    });
+    settleTodoTx(streamQc, streamTx1, () => undefined);
+    await invalidateHint(streamQc, { type: 'todo', id: '00000000-0000-4000-8000-000000000001' });
+    expect(streamQc.getQueryState(orpcPanelKey)?.isInvalidated).toBe(true);
+    expect(streamQc.getQueryState(orpcMyWorkKey)?.isInvalidated).toBe(false);
+    expect(streamQc.getQueryData<MyWork>(orpcMyWorkKey)?.todos[0]?.dueOn).toBe(dayPlus2);
+    settleTodoTx(streamQc, streamTx2, () => undefined);
+    expect(streamQc.getQueryState(orpcMyWorkKey)?.isInvalidated).toBe(true);
+
+    // Part 10b: Mid-flight server QueryCache update returning D+1 while tx2 (D+2) is pending keeps D+2 and updates rollback baseline to D+1.
+    clearAllToasts();
+    testState.calls = [];
+    testState.client.clear();
+    seedMyWork();
+    const myWorkRootKey = ['notes', 'todos', 'myWork', { timeZone: browserTimeZone() }];
+    const midTx1 = createDeferred<{ todoIds: string[] }>();
+    const midTx2 = createDeferred<{ todoIds: string[] }>();
+    testState.mutationHandlers.set('notes.todos.reschedule', (raw) => {
+      const inp = raw as { dueOn: string };
+      return inp.dueOn === TEST_TOMORROW ? midTx1.promise : midTx2.promise;
+    });
+    await domHarness.teardownScopedDom();
+    const body5 = domHarness.installScopedDom();
+    const container5 = new FakeDomNode(1, 'div');
+    body5.appendChild(container5);
+    const root5 = createRoot(container5 as unknown as Element);
+    domHarness.setMountedRoot(root5);
+    await act(async () => {
+      root5.render(wrapApp(<MyWorkPage />));
+    });
+    await act(async () => {
+      container5.querySelector('[data-testid="my-work-tab-upcoming"]')!.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    await flushMicrotasks();
+    const mvBtn = container5.querySelector('[data-todo-id="todo-1"]')?.querySelector('[data-testid="todo-move-next-day"]');
+    await act(async () => {
+      mvBtn!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+    await act(async () => {
+      mvBtn!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+    await act(async () => {
+      midTx1.resolve({ todoIds: ['todo-1'] });
+    });
+    await flushMicrotasks();
+    // Simulate polling/external fetch delivering D+1 from server while D+2 RPC is still in flight.
+    testState.client.setQueryData<MyWork>(myWorkRootKey, {
+      todos: [
+        makeTodo({ id: 'todo-1', title: 'Nộp tờ khai GTGT', priority: 1, group: 'next7', dueOn: TEST_TOMORROW }),
+        makeTodo({ id: 'todo-2', title: 'Gọi khách hàng B', priority: 2, group: 'today', dueOn: TEST_TODAY }),
+      ],
+      tasks: [],
+      tasksTruncated: false,
+      projectsAvailable: true,
+      noSeatHint: false,
+    });
+    expect(testState.client.getQueryData<MyWork>(myWorkRootKey)?.todos.find((t) => t.id === 'todo-1')?.dueOn).toBe(dayPlus2);
+    // Reject D+2 -> must roll back to fresh server D+1 (TEST_TOMORROW), not stale D+0!
+    await act(async () => {
+      midTx2.reject(new Error('D+2 failed'));
+    });
+    await flushMicrotasks();
+    expect(testState.client.getQueryData<MyWork>(myWorkRootKey)?.todos.find((t) => t.id === 'todo-1')?.dueOn).toBe(TEST_TOMORROW);
+
+    // Part 10c: Unmounted Org A Undo toast after switching to Org B reopens todo in Org A via RPC without leaking Org A cache into Org B.
+    clearAllToasts();
+    testState.calls = [];
+    testState.client.clear();
+    setCurrentOrg('demo-org');
+    testState.currentOrg = 'demo-org';
+    seedMyWork();
+    const slowCompleteCrossOrg = createDeferred<{ status: 'done'; nextTodoId: null }>();
+    testState.mutationHandlers.set('notes.todos.complete', () => slowCompleteCrossOrg.promise);
+    testState.mutationHandlers.set('notes.todos.reopen', () => Promise.resolve({ status: 'open' }));
+
+    await domHarness.teardownScopedDom();
+    const body6 = domHarness.installScopedDom();
+    const container6 = new FakeDomNode(1, 'div');
+    body6.appendChild(container6);
+    const root6 = createRoot(container6 as unknown as Element);
+    domHarness.setMountedRoot(root6);
+    await act(async () => {
+      root6.render(wrapApp(<MyWorkPage />));
+    });
+    const chk6 = container6.querySelector('[data-todo-id="todo-1"]')?.querySelector('[data-testid="todo-priority-checkbox"]');
+    await act(async () => {
+      chk6!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+    const undoToastOrgA = currentToasts().find((t) => t.action?.label === 'Hoàn tác');
+    expect(undoToastOrgA).toBeDefined();
+
+    // Unmount Org A page (leaving stale component activeSlugRef === 'demo-org') and enter Org B.
+    await domHarness.teardownScopedDom();
+    setCurrentOrg('org-b');
+    testState.currentOrg = 'org-b';
+    testState.client.clear();
+    testState.client.setQueryData<MyWork>(myWorkRootKey, {
+      todos: [makeTodo({ id: 'org-b-todo', title: 'Việc riêng của Org B', group: 'today', dueOn: TEST_TODAY })],
+      tasks: [],
+      tasksTruncated: false,
+      projectsAvailable: true,
+      noSeatHint: false,
+    });
+
+    await act(async () => {
+      slowCompleteCrossOrg.resolve({ status: 'done', nextTodoId: null });
+    });
+    await act(async () => {
+      runToastAction(undoToastOrgA!.id);
+    });
+    await flushMicrotasks();
+    const crossOrgReopen = testState.calls.find((c) => c.route === 'notes.todos.reopen');
+    expect(crossOrgReopen?.orgSlug).toBe('demo-org');
+    expect(testState.client.getQueryData<MyWork>(myWorkRootKey)?.todos.map((t) => t.id)).toEqual(['org-b-todo']);
+
+    // Part 10d: Concurrent K1/K2 isolated rollback when settled sibling op exists (keeps K1 settled todo-1 completed, restores K2 todo-2 cleanly).
+    const k1Key = ['notes', 'todos', 'myWork', { timeZone: browserTimeZone() }];
+    const k2Key = ['notes', 'todos', 'myWork', { timeZone: browserTimeZone(), priority: 4 }];
+    const isoKeys = { myWorkKey: ['notes', 'todos', 'myWork'], listKey: ['notes', 'todos', 'list'] };
+    testState.client.clear();
+    testState.client.setQueryData<MyWork>(k1Key, {
+      todos: [
+        makeTodo({ id: 'iso-1', title: 'Iso 1', priority: 1, group: 'today', dueOn: TEST_TODAY }),
+        makeTodo({ id: 'iso-2', title: 'Iso 2', priority: 4, group: 'today', dueOn: TEST_TODAY }),
+      ],
+      tasks: [],
+      tasksTruncated: false,
+      projectsAvailable: true,
+      noSeatHint: false,
+    });
+    const txIso1 = await enqueueTodoTx(testState.client, isoKeys, {
+      dirtyTodoIds: ['iso-1'],
+      apply: () => applyOptimisticTodoComplete(testState.client, isoKeys, 'iso-1'),
+    });
+    settleTodoTx(testState.client, txIso1, () => undefined);
+    testState.client.setQueryData<MyWork>(k2Key, {
+      todos: [makeTodo({ id: 'iso-2', title: 'Iso 2', priority: 4, group: 'today', dueOn: TEST_TODAY })],
+      tasks: [],
+      tasksTruncated: false,
+      projectsAvailable: true,
+      noSeatHint: false,
+    });
+    const txIso2 = await enqueueTodoTx(testState.client, isoKeys, {
+      dirtyTodoIds: ['iso-2'],
+      apply: () => applyOptimisticTodoComplete(testState.client, isoKeys, 'iso-2'),
+    });
+    expect(rollbackTodoTx(testState.client, txIso2)).toBe(true);
+    settleTodoTx(testState.client, txIso2, () => undefined);
+    expect(testState.client.getQueryData<MyWork>(k1Key)?.todos.map((t) => t.id)).toEqual(['iso-2']);
+    expect(testState.client.getQueryData<MyWork>(k2Key)?.todos.map((t) => t.id)).toEqual(['iso-2']);
   });
 });
 
@@ -1760,6 +1949,7 @@ describe('Wave 22 Slice 2 (#9215): Project Comms 0ms optimistic UI, rollback & k
   });
 
   afterEach(async () => {
+    setCurrentOrg(null);
     await domHarness.teardownScopedDom();
     clearAllToasts();
   });

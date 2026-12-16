@@ -78,6 +78,7 @@ import { TaskChecklistBadge } from '../components/task-checklist.tsx';
 import { TodoQuickAddBar } from '../components/todo-quick-add.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, clientForOrg, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { getCurrentOrg } from '../lib/http-fetch.ts';
 import { isModuleOff } from '../lib/errors.ts';
 import { SAFETY_POLL_MS, pollEvery, useStreamLive } from '../lib/stream-hook.ts';
 import { dismissToast, toast } from '../lib/toast.ts';
@@ -1681,6 +1682,12 @@ export function MyWorkPage() {
 
   const activeSlugRef = useRef(slug);
   activeSlugRef.current = slug;
+  const isSameOrgSession = (originEpoch: number, originSlug: string): boolean => {
+    if (getCacheEpoch(queryClient) !== originEpoch) return false;
+    const sharedOrg = getCurrentOrg();
+    if (sharedOrg !== null && sharedOrg !== originSlug) return false;
+    return activeSlugRef.current === originSlug;
+  };
   const quickUpdatePreFullRef = useRef<WeakMap<object, Todo>>(new WeakMap());
   const callMetaByVarRef = useRef<WeakMap<object, { originSlug: string; wasDirty?: boolean }>>(new WeakMap());
   const todoRpcChainRef = useRef<Map<string, Promise<unknown>>>(new Map());
@@ -1764,7 +1771,7 @@ export function MyWorkPage() {
           t('undoneToast', { title: v.title }),
           async () => {
             let undoHandle: TodoTxHandle | null | undefined;
-            if (activeSlugRef.current === undoSlug) {
+            if (isSameOrgSession(originEpoch, undoSlug)) {
               const undoNow = new Date();
               undoHandle = await enqueueTodoTx(queryClient, todoCacheKeys, {
                 detailTodoIds: [v.todoId],
@@ -1775,7 +1782,7 @@ export function MyWorkPage() {
             try {
               const completed = await completeOutcome;
               if (!completed) {
-                if (activeSlugRef.current === undoSlug) rollbackTodoTx(queryClient, undoHandle);
+                if (isSameOrgSession(originEpoch, undoSlug)) rollbackTodoTx(queryClient, undoHandle);
                 return false;
               }
               await runSerializedTodoBatchRpc(todoRpcChainRef.current, undoSlug, [v.todoId], () =>
@@ -1786,11 +1793,11 @@ export function MyWorkPage() {
               );
               return true;
             } catch (undoError) {
-              if (activeSlugRef.current === undoSlug) rollbackTodoTx(queryClient, undoHandle);
+              if (isSameOrgSession(originEpoch, undoSlug)) rollbackTodoTx(queryClient, undoHandle);
               throw undoError;
             } finally {
               settleTodoTx(queryClient, undoHandle, () => {
-                if (activeSlugRef.current === undoSlug) refresh();
+                if (isSameOrgSession(originEpoch, undoSlug)) refresh();
               });
             }
           },
@@ -1810,7 +1817,7 @@ export function MyWorkPage() {
       ctx?.resolveComplete?.(null);
       if (ctx?.toastId !== undefined) dismissToast(ctx.toastId);
       rollbackTodoTx(queryClient, ctx?.handle);
-      if (!ctx || (getCacheEpoch(queryClient) === ctx.originEpoch && activeSlugRef.current === ctx.originSlug)) {
+      if (!ctx || isSameOrgSession(ctx.originEpoch, ctx.originSlug)) {
         toast(errorMessage(err), 'error');
       }
     },
@@ -1855,13 +1862,13 @@ export function MyWorkPage() {
       return { originEpoch, originSlug, handle };
     },
     onSuccess: (updatedIds, v, ctx) => {
-      if (!ctx || getCacheEpoch(queryClient) !== ctx.originEpoch || activeSlugRef.current !== ctx.originSlug) return;
+      if (!ctx || !isSameOrgSession(ctx.originEpoch, ctx.originSlug)) return;
       const due = f.date(v.dueOn);
       toast(v.bulk ? t('reschedule.bulkMovedToast', { count: updatedIds.length, due }) : t('reschedule.movedToast', { due }), 'success');
     },
     onError: (err, _v, ctx) => {
       rollbackTodoTx(queryClient, ctx?.handle);
-      if (!ctx || (getCacheEpoch(queryClient) === ctx.originEpoch && activeSlugRef.current === ctx.originSlug)) {
+      if (!ctx || isSameOrgSession(ctx.originEpoch, ctx.originSlug)) {
         toast(errorMessage(err), 'error');
       }
     },
@@ -1911,12 +1918,12 @@ export function MyWorkPage() {
       return { originEpoch, originSlug, handle };
     },
     onSuccess: (_res, v, ctx) => {
-      if (ctx && (getCacheEpoch(queryClient) !== ctx.originEpoch || activeSlugRef.current !== ctx.originSlug)) return;
+      if (ctx && !isSameOrgSession(ctx.originEpoch, ctx.originSlug)) return;
       toast(t('timeblock.savedToast', { time: v.dueTime, minutes: v.durationMinutes }), 'success');
     },
     onError: (err, _v, ctx) => {
       rollbackTodoTx(queryClient, ctx?.handle);
-      if (!ctx || (getCacheEpoch(queryClient) === ctx.originEpoch && activeSlugRef.current === ctx.originSlug)) {
+      if (!ctx || isSameOrgSession(ctx.originEpoch, ctx.originSlug)) {
         toast(errorMessage(err), 'error');
       }
     },
@@ -1959,12 +1966,12 @@ export function MyWorkPage() {
       return { originEpoch, originSlug, handle };
     },
     onSuccess: (_res, v, ctx) => {
-      if (ctx && (getCacheEpoch(queryClient) !== ctx.originEpoch || activeSlugRef.current !== ctx.originSlug)) return;
+      if (ctx && !isSameOrgSession(ctx.originEpoch, ctx.originSlug)) return;
       toast(t('timeblock.clearedToast', { title: v.title }), 'success');
     },
     onError: (err, _v, ctx) => {
       rollbackTodoTx(queryClient, ctx?.handle);
-      if (!ctx || (getCacheEpoch(queryClient) === ctx.originEpoch && activeSlugRef.current === ctx.originSlug)) {
+      if (!ctx || isSameOrgSession(ctx.originEpoch, ctx.originSlug)) {
         toast(errorMessage(err), 'error');
       }
     },
@@ -2083,7 +2090,7 @@ export function MyWorkPage() {
     onError: (err, v, ctx) => {
       quickUpdatePreFullRef.current.delete(v);
       rollbackTodoTx(queryClient, ctx?.handle);
-      if (!ctx || (getCacheEpoch(queryClient) === ctx.originEpoch && activeSlugRef.current === ctx.originSlug)) {
+      if (!ctx || isSameOrgSession(ctx.originEpoch, ctx.originSlug)) {
         toast(errorMessage(err), 'error');
       }
     },
