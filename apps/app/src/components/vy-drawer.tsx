@@ -61,10 +61,10 @@ function useTitle() {
   const items = useTranslations('today.items');
   return (item: TodayItem): string => {
     const params = item.title.params ?? {};
-    const translate = items as unknown as { raw: (key: string) => unknown; (key: string, values: Record<string, string | number>): string };
     try {
-      if (typeof translate.raw(item.title.key) === 'string') {
-        const text = translate(item.title.key, params);
+      const translate = items as any;
+      const text = translate(item.title.key, params);
+      if (typeof text === 'string') {
         if (!text.endsWith(item.title.key)) return text;
       }
     } catch {}
@@ -134,9 +134,8 @@ export function VyDrawerBody({
       
       if (status === 'ready' && chatPanelRef.current) {
         if (!chatPanelRef.current.isStreaming) {
-          if (!chatPanelRef.current?.isStreaming) {
+          if (!chatPanelRef.current?.isStreaming && status === 'ready') {
           chatPanelRef.current?.submitMessage(draftText);
-          setDraftText('');
         }
         }
       } else {
@@ -203,8 +202,7 @@ export function VyDrawerBody({
       </div>
 
       <div className="flex-1 overflow-y-auto p-5 space-y-4">
-        {activeTab === 'feed' && (
-          <div role="tabpanel" tabIndex={0} aria-label={t('feedTab')} className="space-y-4 outline-none">
+        <div role="tabpanel" tabIndex={0} hidden={activeTab !== 'feed' ? true : undefined} aria-label={t('feedTab')} className="space-y-4 outline-none">
             <TodayBrief slug={slug} items={sortedItems} name={gmName} />
             
             <TodayMailSetting />
@@ -245,7 +243,6 @@ export function VyDrawerBody({
               />
             )}
           </div>
-        )}
 
         <div role="tabpanel" //@ts-expect-error hidden=until-found is standard HTML but not in React types yet
           hidden={activeTab !== 'tasks' ? 'until-found' : undefined} aria-label={t('tasksTab')} className="space-y-4 outline-none">
@@ -434,11 +431,8 @@ export function VyDrawer({
               gmName={gmName}
               canUseVy={canUseVy}
               permissionsLoaded={permissionsLoaded}
-              canViewAiBudgets={canViewAiBudgets}
               aiMeter={aiMeter}
               todayItems={todayItems}
-              todayLoading={todayLoading}
-              todayError={todayError}
               role={role}
               modules={modules}
               prompt={prompt}
