@@ -39,8 +39,8 @@ describe('meeting grounding checks', () => {
   });
 
   it('reads a number written in Vietnamese words as a whole: a run of number words, and a lone digit word before the unit of a count (#9390)', () => {
-    expect(spokenNumbersIn('Giảm sáu mươi phần trăm, giao hai chuyến, một triệu hai trăm nghìn, mười lăm ngày.')).toEqual(['sáu mươi', 'trăm', 'hai chuyến', 'một triệu hai trăm nghìn', 'mười lăm']);
-    expect(spokenNumbersIn('Hai Mươi Lăm Người')).toEqual(['hai mươi lăm']);
+    expect(spokenNumbersIn('Giảm sáu mươi phần trăm, giao hai chuyến, một triệu hai trăm nghìn, mười lăm ngày.')).toEqual(['sáu mươi', 'trăm', 'hai chuyến', 'một triệu hai trăm nghìn', 'mười năm']);
+    expect(spokenNumbersIn('Hai Mươi Lăm Người')).toEqual(['hai mươi năm']);
     expect(spokenNumbersIn('Cần sáu phần trăm.')).toEqual(['sáu phần trăm', 'trăm']);
     // Words that are not a number: a determiner, "both sides", a nickname, "this year", "mum and dad", a name, a lone "một" before a noun, "không".
     expect(spokenNumbersIn('Một số hàng, hai bên, anh Hai, chị Năm, năm nay, ba mẹ, bạn Linh, một hợp đồng, không một ai, hai cuộc họp.')).toEqual([]);
@@ -71,6 +71,22 @@ describe('meeting grounding checks', () => {
     for (const [sentence, cited] of same) expect(numberWordsGrounded(sentence, cited), `${sentence} | ${cited}`).toBe(true);
   });
 
+  it('keeps the same number written with another spelling of one of its words, and drops it behind an invisible filler (#9390)', () => {
+    const same: ReadonlyArray<readonly [string, string]> = [
+      ['Giảm hai mươi mốt phần trăm.', 'Giảm hai mươi một phần trăm.'],
+      ['Giảm hai mươi tư phần trăm.', 'Giảm hai mươi bốn phần trăm.'],
+      ['Giảm hai mươi lăm phần trăm.', 'Giảm hai mươi năm phần trăm.'],
+      ['Giảm mười lăm phần trăm.', 'Giảm mười năm phần trăm.'],
+      ['Một trăm linh năm ký.', 'Một trăm lẻ năm ký.'],
+      ['Chi hai tỷ đồng.', 'Chi hai tỉ đồng.'],
+      ['Giá một trăm nghìn.', 'Giá một trăm ngàn.'],
+    ];
+    for (const [sentence, cited] of same) expect(numberWordsGrounded(sentence, cited), `${sentence} | ${cited}`).toBe(true);
+    expect(spokenNumbersIn('Hai mươi\u3164triệu')).toEqual(['hai mươi triệu']);
+    expect(spokenNumbersIn('Linh lẻ linh lẻ')).toEqual([]);
+  });
+
+  it.todo('compares a number written in digits with the same number written in words, both ways ("Giảm 6 phần trăm" for "sáu phần trăm", "Hai mươi triệu" for "20 triệu"), a number split by a comma or quotes, units not on the list (tấn, tiếng, usd, khách), multipliers and fractions ("gấp ba", "hai phần ba") and English number words #9396');
   it.todo('compares a lone "một" and the nouns a sentence counts by itself ("một người" for "hai người", "ba việc" for two items) #9396');
 
   it('reads weekdays and relative dates by their letters, with or without accents, and leaves other words alone', () => {

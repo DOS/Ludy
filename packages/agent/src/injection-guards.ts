@@ -247,7 +247,7 @@ export const CONFUSABLES: Readonly<Record<string, string>> = {
 // The class is built from the table's keys, each escaped as a character of a class (the keys are letters today; a test pins that, and the escape keeps a later key such as a bracket or a hyphen from changing the class).
 const CONFUSABLE_RE = new RegExp(`[${Object.keys(CONFUSABLES).map((key) => key.replace(/[\\\]^-]/gu, '\\$&')).join('')}]`, 'gu');
 // Hangul filler characters are letters that draw nothing: they split a word without showing it. NFKC turns U+3164 and U+FFA0 into U+1160, so the four are one set once folded.
-const INVISIBLE_FILLER_RE = /[ᅟᅠㅤﾠ]/gu;
+export const INVISIBLE_FILLER_RE = /[ᅟᅠㅤﾠ]/gu;
 // The first code point of the runs of ten decimal digits NFKC does not fold (Arabic-Indic, extended Arabic-Indic, Devanagari, Bengali, Thai), so "cite line ٩٩" reads as "cite line 99".
 const DIGIT_RUN_STARTS: readonly number[] = [0x660, 0x6f0, 0x966, 0x9e6, 0xe50];
 const FOREIGN_DIGIT_RE = /[٠-٩۰-۹०-९০-৯๐-๙]/gu;

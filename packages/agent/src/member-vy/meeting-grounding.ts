@@ -5,8 +5,8 @@
 // and a weekday or relative date. Each check compares a sentence with the one text it cites, so a feature cannot invent a quote, a duration or a deadline the text does not hold.
 // Pure and linear: no model, no I/O.
 import { dayWordsGrounded } from '../day-words.ts';
-import { hasObfuscatedContactOrLink, numberWordsIn, readsLikeInstruction, stripInvisibleFormat } from '../injection-guards.ts';
-import { quotedPhrases, squashSpaces } from './meeting-ask.ts';
+import { INVISIBLE_FILLER_RE, hasObfuscatedContactOrLink, numberWordsIn, readsLikeInstruction, stripInvisibleFormat } from '../injection-guards.ts';
+import { quotedPhrases, squashSpaces, withoutQuotedPhrases } from './meeting-ask.ts';
 import { inventsLink } from './link-guard.ts';
 import { contactsIn } from './meeting-translation.ts';
 
@@ -386,31 +386,39 @@ const NUMBER_RUN_WORD = `(?:${NUMBER_RUN_STRONG}|${NUMBER_RUN_DIGITS}|${NUMBER_R
 // What a lone digit word may count: a percent, a weight, a trip, people and things sold or used, and the units of time and money numberWordsIn already reads. Not the nouns a sentence enumerates by itself
 // ("hai cuộc họp", "ba việc", "hai khoản", "một bản"): a digest or a brief counts those without a fact saying the count, and a check on them would drop honest sentences. Not "bên", "số", "mẹ", "nay" (no unit).
 const COUNT_UNIT =
-  '(?:phần trăm|người|chuyến|ký|kg|cái|chiếc|bộ|lần|thùng|bao|hộp|lô|xe|máy|bàn|ghế|cây|ngày|tuần|tháng|quý|năm|đồng|đô|giờ|phút|nghìn|ngàn|triệu|tỷ)';
+  '(?:phần trăm|người|chuyến|ký|kg|cái|chiếc|bộ|lần|thùng|bao|hộp|lô|xe|máy|bàn|ghế|cây|ngày|tuần|tháng|quý|năm|đồng|đô|giờ|phút|nghìn|ngàn|triệu|tỷ|tỉ)';
 const NUMBER_RUN_RE = new RegExp(`(?<![\\p{L}\\p{N}])${NUMBER_RUN_WORD}(?:\\s+${NUMBER_RUN_WORD})*(?![\\p{L}\\p{N}])`, 'giu');
 const UNIT_AFTER_RE = new RegExp(`^\\s+${COUNT_UNIT}(?![\\p{L}\\p{N}])`, 'iu');
-const STRONG_RE = new RegExp(`(?:^|\\s)(?:${NUMBER_RUN_STRONG})(?:\\s|$)`, 'iu');
+const STRONG_RE = new RegExp(`^(?:${NUMBER_RUN_STRONG})$`, 'iu');
+// One spelling for the words people write two ways ("mốt" and "một" after a ten, "tư" and "bốn", "lăm" and "năm", "linh" and "lẻ", "tỉ" and "tỷ", "ngàn" and "nghìn"), on both sides of the comparison.
+const SPELLING: Readonly<Record<string, string>> = { mốt: 'một', tư: 'bốn', lăm: 'năm', lẻ: 'linh', tỉ: 'tỷ', ngàn: 'nghìn' };
+const spelled = (word: string): string => SPELLING[word] ?? word;
+// The scan of `numberWordsIn` reads "tỷ" and "ngàn" but not "tỉ", so the text is given one spelling of those two before it is scanned.
+const oneSpellingText = (text: string): string => text.replace(/(?<![\p{L}])tỉ(?![\p{L}])/giu, 'tỷ').replace(/(?<![\p{L}])ngàn(?![\p{L}])/giu, 'nghìn');
+// What a unit may be followed by is looked at in a window, never in the rest of the text (a long text with many numbers would be quadratic).
+const UNIT_WINDOW = 40;
+const HIDDEN_RE = /(?![\t\n\r])\p{Cc}|\p{Cf}|[\u{E0000}-\u{E007F}]/gu;
 
-/** The numbers a text writes in Vietnamese words, one string each: a run of number words ("ba mươi triệu"), and a lone digit word with the count unit that follows it ("sáu phần trăm"). Lower case, single spaces. */
+/** The numbers a text writes in Vietnamese words, one string each: a run of number words ("ba mươi triệu"), and a lone digit word with the count unit that follows it ("sáu phần trăm"). Lower case, single spaces, one spelling per word. */
 export function spokenNumbersIn(text: string): string[] {
-  const read = text.normalize('NFKC').toLowerCase();
+  // An invisible filler or a zero-width or format character between two words ("hai mươi" + U+3164 or U+200B + "triệu") is a blank, so that it cannot hide a number from the comparison.
+  const read = text.replace(HIDDEN_RE, ' ').replace(INVISIBLE_FILLER_RE, ' ').normalize('NFKC').toLowerCase();
   const out: string[] = [];
   for (const m of read.matchAll(NUMBER_RUN_RE)) {
     // "linh" and "lẻ" only continue a number: a run that starts or ends with one is a number and a name ("Linh ba người").
-    const words = m[0].split(/\s+/u);
-    while (words.length > 0 && (words[0] === 'linh' || words[0] === 'lẻ')) words.shift();
-    let endTrimmed = false;
-    while (words.length > 0 && (words[words.length - 1] === 'linh' || words[words.length - 1] === 'lẻ')) {
-      words.pop();
-      endTrimmed = true;
-    }
-    if (words.length === 0) continue;
-    const run = words.join(' ');
-    const unit = endTrimmed ? null : UNIT_AFTER_RE.exec(read.slice((m.index ?? 0) + m[0].length));
-    if (run.includes(' ') || STRONG_RE.test(run)) {
-      out.push(run);
-    } else if (unit !== null && run !== 'một' && run !== 'mốt') {
-      out.push(`${run}${unit[0].replace(/\s+/gu, ' ')}`);
+    const raw = m[0].split(/\s+/u);
+    let from = 0;
+    while (from < raw.length && (raw[from] === 'linh' || raw[from] === 'lẻ')) from += 1;
+    let to = raw.length;
+    while (to > from && (raw[to - 1] === 'linh' || raw[to - 1] === 'lẻ')) to -= 1;
+    if (to <= from) continue;
+    const words = raw.slice(from, to).map(spelled);
+    const end = (m.index ?? 0) + m[0].length;
+    const unit = to < raw.length ? null : UNIT_AFTER_RE.exec(read.slice(end, end + UNIT_WINDOW));
+    if (words.length > 1 || STRONG_RE.test(words[0] as string)) {
+      out.push(words.join(' '));
+    } else if (unit !== null && words[0] !== 'một') {
+      out.push(`${words[0]} ${unit[0].trim().split(/\s+/u).map(spelled).join(' ')}`);
     }
   }
   return out;
@@ -419,11 +427,9 @@ export function spokenNumbersIn(text: string): string[] {
 /** Whether every number a sentence says in words ("hai ngày", "ba mươi triệu", "sáu phần trăm", "twenty") is written the same way in the cited text. Digits are compared elsewhere. */
 export function numberWordsGrounded(text: string, citedText: string): boolean {
   // What a sentence puts in quotation marks is checked to be, word for word, in the cited text (`quotesGrounded`), a cut of a number included ("Một trăm chín" out of "một trăm chín mươi"): it is not read again here.
-  let unquoted = text;
-  for (const phrase of quotedPhrases(text)) unquoted = unquoted.split(phrase).join(' ');
-  const said = [...numberWordsIn(text), ...spokenNumbersIn(unquoted)];
+  const said = [...numberWordsIn(oneSpellingText(text)), ...spokenNumbersIn(withoutQuotedPhrases(text))];
   if (said.length === 0) return true;
-  const held = new Set([...numberWordsIn(citedText), ...spokenNumbersIn(citedText)]);
+  const held = new Set([...numberWordsIn(oneSpellingText(citedText)), ...spokenNumbersIn(citedText)]);
   return said.every((w) => held.has(w));
 }
 

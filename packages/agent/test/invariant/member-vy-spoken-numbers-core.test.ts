@@ -26,9 +26,12 @@ const CHANGED: ReadonlyArray<readonly [sentence: string, cited: string]> = [
   ['Cần bốn người.', 'Cần hai người.'],
   ['Mua tám cái.', 'Mua chín cái.'],
   ['Lấy ba mươi ký.', 'Lấy bốn mươi ký.'],
-  // a number in words where the text writes it in digits (a digit where the text writes words is compared with the digits of the text by the checks of each feature)
   ['Giảm sáu phần trăm.', 'Giảm 6 phần trăm.'],
-  ['Hai mươi triệu.', '20 triệu.'],
+  // an invisible filler, a fullwidth or a zero-width character between the words of the number
+  ['Giá là hai mươi\u3164triệu.', 'Giá là ba mươi triệu.'],
+  ['Giá là hai\u3000mươi triệu.', 'Giá là ba mươi triệu.'],
+  ['Giá là hai\u200bmươi triệu.', 'Giá là ba mươi triệu.'],
+  ['Giá là ｈａｉ mươi triệu.', 'Giá là ba mươi triệu.'],
   // a number the text does not write at all
   ['Giảm bảy phần trăm cho cả đơn.', 'Khách xin giảm thêm cho cả đơn.'],
   ['Ba mươi triệu đồng.', 'Khách chưa nói số tiền.'],
@@ -54,12 +57,25 @@ describe('numberWordsGrounded: a number written in Vietnamese words', () => {
     }
   });
 
-  it('stays linear on a long run of number words', () => {
-    const N = 200_000;
-    for (const text of ['hai '.repeat(N / 4), 'ba mươi '.repeat(N / 8), `${'một triệu '.repeat(N / 10)}hai trăm`, 'linh '.repeat(N / 5), `hai${' '.repeat(N)}mươi`]) {
-      const started = performance.now();
-      numberWordsGrounded(text, 'ba mươi triệu');
-      expect(performance.now() - started, text.slice(0, 12)).toBeLessThan(1000);
-    }
+  // One test per shape (together they would take longer than the default test timeout of the unit project); each keeps its own bound of a second.
+  const N = 400_000;
+  const SHAPES: readonly string[] = [
+    'hai '.repeat(N / 4),
+    'ba mươi '.repeat(N / 8),
+    `${'một triệu '.repeat(N / 10)}hai trăm`,
+    'linh '.repeat(N / 5),
+    'linh lẻ '.repeat(N / 8),
+    `${'linh lẻ '.repeat(N / 8)}hai`,
+    `hai${' '.repeat(N)}mươi`,
+    // many quoted phrases, many numbers each followed by more text
+    '“ba mươi” '.repeat(N / 10),
+    '"hai" '.repeat(N / 6),
+    'ba mươi triệu, '.repeat(N / 15),
+    'sáu '.repeat(N / 4),
+  ];
+  it.each(SHAPES.map((text, i) => [`${i} ${JSON.stringify(text.slice(0, 16))}`, text] as const))('stays linear: a text of 400000 characters of the shape %s takes well under a second', (name, text) => {
+    const started = performance.now();
+    numberWordsGrounded(text, 'ba mươi triệu');
+    expect(performance.now() - started, name).toBeLessThan(1000);
   });
 });
