@@ -47,7 +47,7 @@ import { ChannelSetsCard } from '../components/social-channel-sets.tsx';
 import { TelegramChats } from '../components/social-telegram-chats.tsx';
 import { SignatureEditor } from '../components/social-signature.tsx';
 import { QueueCopy, QueueSuggestButton } from '../components/social-queue-tools.tsx';
-import { queueRoom, slotsToAdd } from '../lib/social-queue-slots.ts';
+import { QUEUE_ZONES as ZONES, WEEKDAYS, dayKeyOf, queueRoom, slotsToAdd } from '../lib/social-queue-slots.ts';
 import { ErrorText, PageHeader, Spinner } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -70,11 +70,6 @@ const CHANNEL_TONE = { active: 'success', expired: 'warning', error: 'destructiv
 // Platforms whose tokens Ludy cannot renew: the member reconnects before the date, and is warned two weeks ahead.
 const NO_RENEWAL: readonly string[] = ['linkedin', 'linkedin_page'];
 const WARN_BEFORE_MS = 14 * 86_400_000;
-// The time zones most Ludy orgs post in; the queue keeps any IANA zone it already has.
-const ZONES = ['Asia/Ho_Chi_Minh', 'Asia/Bangkok', 'Asia/Singapore', 'Asia/Tokyo', 'Australia/Sydney', 'Europe/London', 'America/New_York', 'America/Los_Angeles', 'UTC'];
-const WEEKDAYS = [1, 2, 3, 4, 5, 6, 7] as const;
-const DAY_KEYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] as const;
-const dayKeyOf = (weekday: number) => DAY_KEYS[(weekday - 1) % 7] ?? 'mon';
 // The windows the low-queue warning offers (#1079); a queue keeps any other value it already has (1 to 30).
 const LOW_DAYS = [1, 2, 3, 5, 7, 10, 14, 21, 30];
 
@@ -198,6 +193,7 @@ function QueueEditor({ channel, canEdit, copyTargets }: { channel: Channel; canE
   });
   if (queue.isLoading || !current) return <Spinner />;
   const sorted = [...current.slots].sort((a, b) => a.weekday - b.weekday || a.minute - b.minute);
+  const followsSet = queue.data?.followsSet ?? null;
   // The server's limit (#1172): the helpers add only as many slots as the queue has room for, and say why at the limit.
   const full = queueRoom(current.slots.length) === 0;
   const fullHint = `queue-full-${channel.id}`;
@@ -225,6 +221,7 @@ function QueueEditor({ channel, canEdit, copyTargets }: { channel: Channel; canE
   const lowDays = queue.data?.lowDays ?? null;
   return (
     <div className="space-y-3">
+      <QueueFollow connectionId={channel.id} followsSet={followsSet} canEdit={canEdit} unsaved={Boolean(draft)} />
       {paused && <p className="text-xs text-warning">{t('queuePausedNote')}</p>}
       {!paused && queue.data?.low && lowDays !== null && (
         <p className="text-xs text-warning">
@@ -368,6 +365,42 @@ function QueueEditor({ channel, canEdit, copyTargets }: { channel: Channel; canE
         unsaved={Boolean(draft)}
         canEdit={canEdit}
       />
+    </div>
+  );
+}
+
+// Whether the channel's queue follows a channel set's shared queue (#9256) or keeps its own slots, and the one-click
+// switch to a set's shared queue. Editing the slots or the time zone below turns a follow into the channel's own slots.
+function QueueFollow({ connectionId, followsSet, canEdit, unsaved }: { connectionId: string; followsSet: { id: string; name: string } | null; canEdit: boolean; unsaved: boolean }) {
+  const t = useTranslations('social');
+  const sets = useQuery(orpc.social.channelSets.list.queryOptions({ input: {} }));
+  const follow = useMutation({
+    mutationFn: (setId: string) => client.social.queues.followSet({ connectionId, setId }),
+    onSuccess: () => void queryClient.invalidateQueries(),
+  });
+  const groups = (sets.data ?? []).filter((s) => s.queue && s.connectionIds.includes(connectionId) && s.id !== followsSet?.id);
+  if (!followsSet && groups.length === 0) return null;
+  return (
+    <div className="space-y-1.5">
+      <div className="flex flex-wrap items-center gap-2">
+        {followsSet ? <Badge variant="secondary">{t('queueFollows', { name: followsSet.name })}</Badge> : <Badge variant="outline">{t('queueOwn')}</Badge>}
+        {canEdit &&
+          groups.map((g) => (
+            <Button
+              key={g.id}
+              variant="outline"
+              size="sm"
+              className="max-md:min-h-11"
+              disabled={unsaved || follow.isPending}
+              onClick={() => follow.mutate(g.id)}
+            >
+              {t('queueUseGroup', { name: g.name })}
+            </Button>
+          ))}
+      </div>
+      {followsSet && canEdit && <p className="text-xs text-subtle-foreground">{t('queueFollowsHint')}</p>}
+      {canEdit && groups.length > 0 && <p className="text-xs text-subtle-foreground">{unsaved ? t('saveQueueFirst') : t('queueUseGroupHint')}</p>}
+      {follow.error && <ErrorText>{errorMessage(follow.error)}</ErrorText>}
     </div>
   );
 }

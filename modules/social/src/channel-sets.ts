@@ -3,9 +3,12 @@
 // everyone reads. A channel disconnected later drops out of its sets when they are read.
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { zId } from '@ludy/kernel-contract';
+import { SOCIAL_QUEUE_SLOTS_MAX, zId } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
+import { channelScope, mayUse, refuseChannels } from './channel-access.ts';
+import { isValidTimeZone } from './domain/queue.ts';
+import { writeQueue } from './posts.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const ADMINS: readonly MemberRole[] = ['owner', 'admin'];
@@ -53,9 +56,26 @@ export const channelSetSave = defineCommand({
     if (clash && clash.id !== input.setId) throw new DomainError('CHANNEL_SET_NAME_TAKEN', 409, 'Đã có bộ kênh tên này');
     const values = { name, connection_ids: ids, updated_by: userId, updated_at: ctx.now };
     if (input.setId) {
-      const done = await ctx.trx.updateTable('ludy_social.channel_set').set(values).where('org_id', '=', ctx.orgId).where('id', '=', input.setId).executeTakeFirst();
-      if (Number(done.numUpdatedRows) === 0) throw new DomainError('CHANNEL_SET_NOT_FOUND', 404, 'Không tìm thấy bộ kênh này');
-      ctx.audit({ set_id: input.setId, channels: ids.length });
+      const done = await ctx.trx
+        .updateTable('ludy_social.channel_set')
+        .set(values)
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.setId)
+        .returning(['queue_time_zone', 'queue_slots'])
+        .executeTakeFirst();
+      if (!done) throw new DomainError('CHANNEL_SET_NOT_FOUND', 404, 'Không tìm thấy bộ kênh này');
+      // A channel taken out of the set stops following its shared queue (#9256) and keeps the slots it has; one added
+      // follows it when it has no slots of its own.
+      await ctx.trx
+        .updateTable('ludy_social.queue')
+        .set({ inherit_set_id: null })
+        .where('org_id', '=', ctx.orgId)
+        .where('inherit_set_id', '=', input.setId)
+        .where('channel_connection_id', 'not in', ids)
+        .execute();
+      const shared = sharedQueueOf(done);
+      const synced = shared ? await syncSetQueue(ctx, input.setId, ids, shared) : null;
+      ctx.audit({ set_id: input.setId, channels: ids.length, ...(synced ? { following: synced.following.length } : {}) });
       return { setId: input.setId };
     }
     const count = await ctx.trx.selectFrom('ludy_social.channel_set').select((e) => e.fn.countAll<string>().as('n')).where('org_id', '=', ctx.orgId).executeTakeFirst();
@@ -78,11 +98,18 @@ export const channelSetRemove = defineCommand({
   access: ADMINS,
   handler: async (ctx, input) => {
     requireUser(ctx);
+    // Its channels keep the slots they have, as their own (#9256).
+    await ctx.trx.updateTable('ludy_social.queue').set({ inherit_set_id: null }).where('org_id', '=', ctx.orgId).where('inherit_set_id', '=', input.setId).execute();
     const done = await ctx.trx.deleteFrom('ludy_social.channel_set').where('org_id', '=', ctx.orgId).where('id', '=', input.setId).executeTakeFirst();
     ctx.audit({ set_id: input.setId });
     return { setId: input.setId, removed: Number(done.numDeletedRows) > 0 };
   },
 });
+
+export interface SharedQueue {
+  timeZone: string;
+  slots: { weekday: number; minute: number }[];
+}
 
 export interface ChannelSet {
   id: string;
@@ -90,6 +117,9 @@ export interface ChannelSet {
   // Its channels still connected, in the order saved.
   connectionIds: string[];
   updatedAt: string;
+  // The set's shared queue (#9256), or null; following: its channels whose queue follows it.
+  queue: SharedQueue | null;
+  following: string[];
 }
 
 // The org's sets by name, each with the channels still connected.
@@ -98,16 +128,193 @@ export const channelSetList = defineQuery({
   input: z.object({}),
   access: ALL,
   handler: async (ctx): Promise<ChannelSet[]> => {
-    const rows = await ctx.trx.selectFrom('ludy_social.channel_set').select(['id', 'name', 'connection_ids', 'updated_at']).where('org_id', '=', ctx.orgId).orderBy('name').limit(CHANNEL_SETS_MAX).execute();
+    const rows = await ctx.trx
+      .selectFrom('ludy_social.channel_set')
+      .select(['id', 'name', 'connection_ids', 'updated_at', 'queue_time_zone', 'queue_slots'])
+      .where('org_id', '=', ctx.orgId)
+      .orderBy('name')
+      .limit(CHANNEL_SETS_MAX)
+      .execute();
     const all = [...new Set(rows.flatMap((r) => r.connection_ids))];
     const live = new Set(
       all.length === 0
         ? []
         : (await ctx.trx.selectFrom('ludy_kernel.channel_connection').select('id').where('org_id', '=', ctx.orgId).where('id', 'in', all).where('status', '<>', 'revoked').execute()).map((c) => c.id),
     );
-    return rows.map((r) => ({ id: r.id, name: r.name, connectionIds: r.connection_ids.filter((id) => live.has(id)), updatedAt: r.updated_at.toISOString() }));
+    const followers = new Map<string, string[]>();
+    if (rows.length > 0) {
+      const queues = await ctx.trx
+        .selectFrom('ludy_social.queue')
+        .select(['channel_connection_id', 'inherit_set_id'])
+        .where('org_id', '=', ctx.orgId)
+        .where(
+          'inherit_set_id',
+          'in',
+          rows.map((r) => r.id),
+        )
+        .execute();
+      for (const q of queues) if (q.inherit_set_id) followers.set(q.inherit_set_id, [...(followers.get(q.inherit_set_id) ?? []), q.channel_connection_id]);
+    }
+    return rows.map((r) => {
+      const connectionIds = r.connection_ids.filter((id) => live.has(id));
+      return {
+        id: r.id,
+        name: r.name,
+        connectionIds,
+        updatedAt: r.updated_at.toISOString(),
+        queue: sharedQueueOf(r),
+        following: connectionIds.filter((id) => (followers.get(r.id) ?? []).includes(id)),
+      };
+    });
   },
 });
 
-export const channelSetCommands = [channelSetSave, channelSetRemove];
+// The shared queue stored on a set, or null: none, or a stored value this code does not read.
+export function sharedQueueOf(row: { queue_time_zone: string | null; queue_slots: unknown }): SharedQueue | null {
+  if (row.queue_time_zone === null || !Array.isArray(row.queue_slots)) return null;
+  const slots = (row.queue_slots as unknown[])
+    .filter((x): x is { weekday: number; minute: number } => {
+      const s = x as { weekday?: unknown; minute?: unknown } | null;
+      return typeof s?.weekday === 'number' && typeof s.minute === 'number';
+    })
+    .map((x) => ({ weekday: x.weekday, minute: x.minute }))
+    .sort((a, b) => a.weekday - b.weekday || a.minute - b.minute);
+  return { timeZone: row.queue_time_zone, slots };
+}
+
+// Writes a set's shared queue into its member channels (#9256): every live member the caller may use whose queue
+// follows this set, has no queue yet, has no slots, or follows a set gone or no longer holding it, gets the set's time
+// zone and slots through social.queue.set's own write (queued posts placed again as there). A member with slots of
+// its own, or following another set that still holds it, keeps them: one channel follows one set at a time. The
+// members' queue rows are locked first in id order, before any post, so two writes over shared channels queue up.
+export async function syncSetQueue(ctx: CommandContext, setId: string, connectionIds: readonly string[], shared: SharedQueue): Promise<{ following: string[]; own: string[] }> {
+  const ids = [...new Set(connectionIds)].sort();
+  if (ids.length === 0) return { following: [], own: [] };
+  const scope = await channelScope(ctx);
+  const live = (await ctx.trx.selectFrom('ludy_kernel.channel_connection').select('id').where('org_id', '=', ctx.orgId).where('id', 'in', ids).where('status', '<>', 'revoked').execute())
+    .map((c) => c.id)
+    .filter((id) => mayUse(scope, id))
+    .sort();
+  if (live.length === 0) return { following: [], own: [] };
+  const queues = await ctx.trx
+    .selectFrom('ludy_social.queue')
+    .select(['id', 'channel_connection_id', 'inherit_set_id'])
+    .where('org_id', '=', ctx.orgId)
+    .where('channel_connection_id', 'in', live)
+    .orderBy('channel_connection_id')
+    .forUpdate()
+    .execute();
+  const byChannel = new Map(queues.map((q) => [q.channel_connection_id, q]));
+  const withSlots = new Set(
+    queues.length === 0
+      ? []
+      : (
+          await ctx.trx
+            .selectFrom('ludy_social.queue_slot')
+            .select('queue_id')
+            .distinct()
+            .where('org_id', '=', ctx.orgId)
+            .where(
+              'queue_id',
+              'in',
+              queues.map((q) => q.id),
+            )
+            .where('active', '=', true)
+            .execute()
+        ).map((r) => r.queue_id),
+  );
+  // The other sets members follow, to tell a live follow from one left behind.
+  const otherIds = [...new Set(queues.map((q) => q.inherit_set_id).filter((x): x is string => x !== null && x !== setId))];
+  const others = new Map(
+    otherIds.length === 0
+      ? []
+      : (await ctx.trx.selectFrom('ludy_social.channel_set').select(['id', 'connection_ids', 'queue_time_zone']).where('org_id', '=', ctx.orgId).where('id', 'in', otherIds).execute()).map((o) => [o.id, o]),
+  );
+  const following: string[] = [];
+  const own: string[] = [];
+  for (const id of live) {
+    const q = byChannel.get(id);
+    const other = q?.inherit_set_id && q.inherit_set_id !== setId ? others.get(q.inherit_set_id) : undefined;
+    const elsewhere = other !== undefined && other.queue_time_zone !== null && other.connection_ids.includes(id);
+    const follows = !q || q.inherit_set_id === setId || (!elsewhere && (q.inherit_set_id !== null || !withSlots.has(q.id)));
+    if (!follows) {
+      own.push(id);
+      continue;
+    }
+    await writeQueue(ctx, { connectionId: id, timeZone: shared.timeZone, slots: shared.slots }, setId);
+    following.push(id);
+  }
+  return { following, own };
+}
+
+const zSharedSlots = z
+  .array(z.strictObject({ weekday: z.number().int().min(1).max(7), minute: z.number().int().min(0).max(1439) }))
+  .max(SOCIAL_QUEUE_SLOTS_MAX)
+  .refine((slots) => new Set(slots.map((s) => `${s.weekday}:${s.minute}`)).size === slots.length, 'duplicate slot');
+
+// Sets or clears a set's shared queue (#9256). Set: its members follow it as syncSetQueue says. Cleared (queue null):
+// the members that followed it keep the slots they have, as their own.
+export const channelSetSetQueue = defineCommand({
+  name: 'social.channel_set.set_queue',
+  input: z.strictObject({
+    setId: zId,
+    queue: z.strictObject({ timeZone: z.string().min(1).max(64).refine(isValidTimeZone, 'unknown IANA time zone'), slots: zSharedSlots }).nullable(),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: ADMINS,
+  handler: async (ctx, input) => {
+    const userId = requireUser(ctx);
+    const set = await ctx.trx
+      .updateTable('ludy_social.channel_set')
+      .set({
+        queue_time_zone: input.queue?.timeZone ?? null,
+        queue_slots: JSON.stringify(input.queue?.slots ?? []),
+        updated_by: userId,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.setId)
+      .returning(['connection_ids'])
+      .executeTakeFirst();
+    if (!set) throw new DomainError('CHANNEL_SET_NOT_FOUND', 404, 'Không tìm thấy bộ kênh này');
+    if (input.queue === null) {
+      const left = await ctx.trx.updateTable('ludy_social.queue').set({ inherit_set_id: null }).where('org_id', '=', ctx.orgId).where('inherit_set_id', '=', input.setId).executeTakeFirst();
+      ctx.audit({ set_id: input.setId, cleared: true, released: Number(left.numUpdatedRows) });
+      return { setId: input.setId, following: [] as string[], own: [] as string[] };
+    }
+    const synced = await syncSetQueue(ctx, input.setId, set.connection_ids, { timeZone: input.queue.timeZone, slots: input.queue.slots });
+    ctx.audit({ set_id: input.setId, slots: input.queue.slots.length, following: synced.following.length, own: synced.own.length });
+    return { setId: input.setId, ...synced };
+  },
+});
+
+// "Dùng lịch theo nhóm" (#9256): a channel drops its own slots and follows the shared queue of a set that holds it.
+export const queueFollowSet = defineCommand({
+  name: 'social.queue.follow_set',
+  input: z.strictObject({ connectionId: zId, setId: zId }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: ADMINS,
+  handler: async (ctx, input) => {
+    requireUser(ctx);
+    await refuseChannels(ctx, [input.connectionId]);
+    const set = await ctx.trx
+      .selectFrom('ludy_social.channel_set')
+      .select(['connection_ids', 'queue_time_zone', 'queue_slots'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.setId)
+      .forShare()
+      .executeTakeFirst();
+    if (!set) throw new DomainError('CHANNEL_SET_NOT_FOUND', 404, 'Không tìm thấy bộ kênh này');
+    if (!set.connection_ids.includes(input.connectionId)) throw new DomainError('CHANNEL_NOT_IN_SET', 422, 'Kênh này không thuộc bộ kênh đã chọn');
+    const shared = sharedQueueOf(set);
+    if (!shared) throw new DomainError('CHANNEL_SET_NO_QUEUE', 409, 'Bộ kênh này chưa có lịch đăng chung');
+    const out = await writeQueue(ctx, { connectionId: input.connectionId, timeZone: shared.timeZone, slots: shared.slots }, input.setId);
+    ctx.audit({ set_id: input.setId, connection_id: input.connectionId });
+    return { setId: input.setId, queueId: out.queueId, moved: out.moved };
+  },
+});
+
+export const channelSetCommands = [channelSetSave, channelSetRemove, channelSetSetQueue, queueFollowSet];
 export const channelSetQueries = [channelSetList];

@@ -1342,145 +1342,171 @@ export const variantCancel = defineCommand({
 // slot when it still exists (after a time-zone change, at the same local clock time); the others move to the first
 // free slots. Nothing else moves. lowDays (#1079) turns on the warning when the queue runs low (null turns it off,
 // left out keeps it); a new value starts a new dip, so the team is told again if the queue is low by it.
+// A person's own edit that changes the slots or the time zone turns a follow of a channel set's shared queue (#9256)
+// off: the channel keeps its own slots from then on. Pausing or the low warning alone keeps the follow.
+const zQueueSet = z.strictObject({
+  connectionId: zId,
+  timeZone: zTimeZone,
+  paused: z.boolean().optional(),
+  lowDays: z.number().int().min(QUEUE_LOW_DAYS_MIN).max(QUEUE_LOW_DAYS_MAX).nullable().optional(),
+  slots: z
+    .array(z.strictObject({ weekday: z.number().int().min(1).max(7), minute: z.number().int().min(0).max(1439), label: z.string().trim().max(100).optional(), labelId: zId.nullable().optional() }))
+    .max(MAX_SLOTS),
+});
+export type QueueWrite = z.infer<typeof zQueueSet>;
+
 export const queueSet = defineCommand({
   name: 'social.queue.set',
-  input: z.strictObject({
-    connectionId: zId,
-    timeZone: zTimeZone,
-    paused: z.boolean().optional(),
-    lowDays: z.number().int().min(QUEUE_LOW_DAYS_MIN).max(QUEUE_LOW_DAYS_MAX).nullable().optional(),
-    slots: z
-      .array(z.strictObject({ weekday: z.number().int().min(1).max(7), minute: z.number().int().min(0).max(1439), label: z.string().trim().max(100).optional(), labelId: zId.nullable().optional() }))
-      .max(MAX_SLOTS),
-  }),
+  input: zQueueSet,
   risk: 'R1',
   sideEffect: 'internal',
   access: ADMINS,
   handler: async (ctx, input) => {
     requireUser(ctx);
     await refuseChannels(ctx, [input.connectionId]);
-    await liveConnections(ctx, [input.connectionId]);
-    if (new Set(input.slots.map((s) => `${s.weekday}:${s.minute}`)).size !== input.slots.length) {
-      throw new DomainError('DUPLICATE_SLOT', 422, 'Có khung giờ bị trùng');
-    }
-    // A slot kept for a content category names one of the org's labels (#745).
-    const labelIds = [...new Set(input.slots.map((s) => s.labelId).filter((id): id is string => typeof id === 'string'))];
-    if (labelIds.length > 0) {
-      const found = await ctx.trx.selectFrom('ludy_social.label').select('id').where('org_id', '=', ctx.orgId).where('id', 'in', labelIds).execute();
-      if (found.length !== labelIds.length) throw new DomainError('LABEL_NOT_FOUND', 404, 'Không tìm thấy nhãn này');
-    }
-    // Create the row if missing (a concurrent first set waits here instead of failing on the unique key), then lock
-    // it: schedule commands lock the same row before any variant.
-    const missing = await ctx.trx
-      .insertInto('ludy_social.queue')
-      .values({ org_id: ctx.orgId, channel_connection_id: input.connectionId, time_zone: input.timeZone, paused: input.paused ?? false, low_days: input.lowDays ?? null })
-      .onConflict((oc) => oc.columns(['org_id', 'channel_connection_id']).doNothing())
-      .returning('id')
-      .executeTakeFirst();
-    const locked = await lockQueue(ctx.trx, ctx.orgId, input.connectionId);
-    const before = missing ? null : locked;
-    const queueId = (locked as QueueState).id;
-    if (before && input.lowDays !== undefined) {
-      // Under the queue row's lock, which the low check takes too.
-      await ctx.trx
-        .updateTable('ludy_social.queue')
-        .set({ low_days: input.lowDays, low_alerted_at: sql<Date | null>`CASE WHEN low_days IS NOT DISTINCT FROM ${input.lowDays}::int THEN low_alerted_at END` })
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', before.id)
-        .execute();
-    }
-    if (before) {
-      await ctx.trx
-        .updateTable('ludy_social.queue')
-        .set({ time_zone: input.timeZone, paused: input.paused ?? before.paused, updated_at: ctx.now })
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', before.id)
-        .execute();
-      await ctx.trx.deleteFrom('ludy_social.queue_slot').where('org_id', '=', ctx.orgId).where('queue_id', '=', before.id).execute();
-    }
-    if (input.slots.length > 0) {
-      await ctx.trx
-        .insertInto('ludy_social.queue_slot')
-        .values(input.slots.map((s) => ({ org_id: ctx.orgId, queue_id: queueId, weekday: s.weekday, minute: s.minute, label: s.label ?? null, label_id: s.labelId ?? null })))
-        .execute();
-    }
-    const spec: QueueSpec = { timeZone: input.timeZone, slots: input.slots.map((x) => ({ weekday: x.weekday, minute: x.minute, labelId: x.labelId ?? null })) };
-    // Lock order: queue row, then the posts of the variants holding its slots (sorted), then those variants, as every
-    // post command locks a post before its variants. No new slot holder appears meanwhile: only schedule assigns
-    // slots, and it waits for the queue row this command holds.
-    const holderPosts = await ctx.trx
-      .selectFrom('ludy_social.post_variant')
-      .select('post_id')
-      .distinct()
+    return await writeQueue(ctx, input);
+  },
+});
+
+const slotKey = (s: { weekday: number; minute: number; labelId?: string | null | undefined }) => `${s.weekday}:${s.minute}:${s.labelId ?? ''}`;
+
+// The write behind social.queue.set, shared with a channel set's shared queue (#9256, channel-sets.ts). The caller has
+// checked the caller's role and channel scope. follow: the channel set the queue follows after this write (null: none),
+// or undefined for a person's own edit, which ends a follow when it changes the slots or the time zone.
+export async function writeQueue(ctx: CommandContext, input: QueueWrite, follow?: string | null): Promise<{ queueId: string; moved: { variantId: string; at: string | null }[] }> {
+  await liveConnections(ctx, [input.connectionId]);
+  if (new Set(input.slots.map((s) => `${s.weekday}:${s.minute}`)).size !== input.slots.length) {
+    throw new DomainError('DUPLICATE_SLOT', 422, 'Có khung giờ bị trùng');
+  }
+  // A slot kept for a content category names one of the org's labels (#745).
+  const labelIds = [...new Set(input.slots.map((s) => s.labelId).filter((id): id is string => typeof id === 'string'))];
+  if (labelIds.length > 0) {
+    const found = await ctx.trx.selectFrom('ludy_social.label').select('id').where('org_id', '=', ctx.orgId).where('id', 'in', labelIds).execute();
+    if (found.length !== labelIds.length) throw new DomainError('LABEL_NOT_FOUND', 404, 'Không tìm thấy nhãn này');
+  }
+  // Create the row if missing (a concurrent first set waits here instead of failing on the unique key), then lock
+  // it: schedule commands lock the same row before any variant.
+  const missing = await ctx.trx
+    .insertInto('ludy_social.queue')
+    .values({ org_id: ctx.orgId, channel_connection_id: input.connectionId, time_zone: input.timeZone, paused: input.paused ?? false, low_days: input.lowDays ?? null })
+    .onConflict((oc) => oc.columns(['org_id', 'channel_connection_id']).doNothing())
+    .returning('id')
+    .executeTakeFirst();
+  const locked = await lockQueue(ctx.trx, ctx.orgId, input.connectionId);
+  const before = missing ? null : locked;
+  const queueId = (locked as QueueState).id;
+  const changed =
+    before !== null &&
+    (before.spec.timeZone !== input.timeZone ||
+      before.spec.slots.length !== input.slots.length ||
+      (() => {
+        const had = new Set(before.spec.slots.map(slotKey));
+        return input.slots.some((x) => !had.has(slotKey(x)));
+      })());
+  const inherit = follow !== undefined ? follow : changed ? null : undefined;
+  if (inherit !== undefined) {
+    await ctx.trx.updateTable('ludy_social.queue').set({ inherit_set_id: inherit }).where('org_id', '=', ctx.orgId).where('id', '=', queueId).execute();
+  }
+  if (before && input.lowDays !== undefined) {
+    // Under the queue row's lock, which the low check takes too.
+    await ctx.trx
+      .updateTable('ludy_social.queue')
+      .set({ low_days: input.lowDays, low_alerted_at: sql<Date | null>`CASE WHEN low_days IS NOT DISTINCT FROM ${input.lowDays}::int THEN low_alerted_at END` })
       .where('org_id', '=', ctx.orgId)
-      .where('channel_connection_id', '=', input.connectionId)
-      .where('queue_slot_at', 'is not', null)
-      .where('status', 'not in', [...SLOT_FREED])
-      .orderBy('post_id')
+      .where('id', '=', before.id)
       .execute();
-    if (holderPosts.length > 0) {
-      await ctx.trx
-        .selectFrom('ludy_social.post')
-        .select('id')
-        .where('org_id', '=', ctx.orgId)
-        .where(
-          'id',
-          'in',
-          holderPosts.map((h) => h.post_id),
-        )
-        .orderBy('id')
-        .forUpdate()
-        .execute();
-    }
-    const holders = await ctx.trx
-      .selectFrom('ludy_social.post_variant')
-      .select(['id', 'post_id', 'status', 'queue_slot_at'])
+  }
+  if (before) {
+    await ctx.trx
+      .updateTable('ludy_social.queue')
+      .set({ time_zone: input.timeZone, paused: input.paused ?? before.paused, updated_at: ctx.now })
       .where('org_id', '=', ctx.orgId)
-      .where('channel_connection_id', '=', input.connectionId)
-      .where('queue_slot_at', 'is not', null)
-      .where('status', 'not in', [...SLOT_FREED])
-      .orderBy('queue_slot_at')
+      .where('id', '=', before.id)
+      .execute();
+    await ctx.trx.deleteFrom('ludy_social.queue_slot').where('org_id', '=', ctx.orgId).where('queue_id', '=', before.id).execute();
+  }
+  if (input.slots.length > 0) {
+    await ctx.trx
+      .insertInto('ludy_social.queue_slot')
+      .values(input.slots.map((s) => ({ org_id: ctx.orgId, queue_id: queueId, weekday: s.weekday, minute: s.minute, label: s.label ?? null, label_id: s.labelId ?? null })))
+      .execute();
+  }
+  const spec: QueueSpec = { timeZone: input.timeZone, slots: input.slots.map((x) => ({ weekday: x.weekday, minute: x.minute, labelId: x.labelId ?? null })) };
+  // Lock order: queue row, then the posts of the variants holding its slots (sorted), then those variants, as every
+  // post command locks a post before its variants. No new slot holder appears meanwhile: only schedule assigns
+  // slots, and it waits for the queue row this command holds.
+  const holderPosts = await ctx.trx
+    .selectFrom('ludy_social.post_variant')
+    .select('post_id')
+    .distinct()
+    .where('org_id', '=', ctx.orgId)
+    .where('channel_connection_id', '=', input.connectionId)
+    .where('queue_slot_at', 'is not', null)
+    .where('status', 'not in', [...SLOT_FREED])
+    .orderBy('post_id')
+    .execute();
+  if (holderPosts.length > 0) {
+    await ctx.trx
+      .selectFrom('ludy_social.post')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where(
+        'id',
+        'in',
+        holderPosts.map((h) => h.post_id),
+      )
       .orderBy('id')
       .forUpdate()
       .execute();
-    const now = ctx.now.getTime();
-    // In-flight variants and ones already due keep their slot untouched; nobody else may take it.
-    const movable = holders.filter((h) => MOVABLE.includes(h.status) && (h.queue_slot_at as Date).getTime() > now);
-    const reserved = new Set(holders.filter((h) => !movable.includes(h)).map((h) => (h.queue_slot_at as Date).getTime()));
-    const zoneChanged = before !== null && before.spec.timeZone !== input.timeZone;
-    const labelsOf = await labelsOfPosts(
-      ctx.trx,
-      ctx.orgId,
-      [...new Set(movable.map((q) => q.post_id))],
-    );
-    const placed = placeQueued(
-      spec,
-      movable.map((q) => {
-        const at = (q.queue_slot_at as Date).getTime();
-        return { id: q.id, slotAt: zoneChanged ? retime(at, (before as QueueState).spec.timeZone, input.timeZone) : at, labelIds: (labelsOf.get(q.post_id) ?? []).map((l) => l.id) };
-      }),
-      now,
-      reserved,
-    );
-    const was = new Map(movable.map((q) => [q.id, (q.queue_slot_at as Date).getTime()]));
-    const moved = placed.filter((p) => p.slotAt !== was.get(p.id));
-    // Clear first, then assign: two posts trading slots never meet on the unique slot index.
-    for (const p of moved) await setVariant(ctx, p.id, { queue_slot_at: null });
-    const posts = new Set<string>();
-    for (const p of moved) {
-      const row = movable.find((m) => m.id === p.id) as (typeof movable)[number];
-      posts.add(row.post_id);
-      if (p.slotAt === null) {
-        // No slot left within a year: the variant leaves the queue and waits for a person.
-        if (row.status === 'scheduled' || row.status === 'paused') await setVariant(ctx, p.id, { status: step(row, { type: 'unschedule' }) });
-        continue;
-      }
-      await setVariant(ctx, p.id, { queue_slot_at: new Date(p.slotAt) });
+  }
+  const holders = await ctx.trx
+    .selectFrom('ludy_social.post_variant')
+    .select(['id', 'post_id', 'status', 'queue_slot_at'])
+    .where('org_id', '=', ctx.orgId)
+    .where('channel_connection_id', '=', input.connectionId)
+    .where('queue_slot_at', 'is not', null)
+    .where('status', 'not in', [...SLOT_FREED])
+    .orderBy('queue_slot_at')
+    .orderBy('id')
+    .forUpdate()
+    .execute();
+  const now = ctx.now.getTime();
+  // In-flight variants and ones already due keep their slot untouched; nobody else may take it.
+  const movable = holders.filter((h) => MOVABLE.includes(h.status) && (h.queue_slot_at as Date).getTime() > now);
+  const reserved = new Set(holders.filter((h) => !movable.includes(h)).map((h) => (h.queue_slot_at as Date).getTime()));
+  const zoneChanged = before !== null && before.spec.timeZone !== input.timeZone;
+  const labelsOf = await labelsOfPosts(
+    ctx.trx,
+    ctx.orgId,
+    [...new Set(movable.map((q) => q.post_id))],
+  );
+  const placed = placeQueued(
+    spec,
+    movable.map((q) => {
+      const at = (q.queue_slot_at as Date).getTime();
+      return { id: q.id, slotAt: zoneChanged ? retime(at, (before as QueueState).spec.timeZone, input.timeZone) : at, labelIds: (labelsOf.get(q.post_id) ?? []).map((l) => l.id) };
+    }),
+    now,
+    reserved,
+  );
+  const was = new Map(movable.map((q) => [q.id, (q.queue_slot_at as Date).getTime()]));
+  const moved = placed.filter((p) => p.slotAt !== was.get(p.id));
+  // Clear first, then assign: two posts trading slots never meet on the unique slot index.
+  for (const p of moved) await setVariant(ctx, p.id, { queue_slot_at: null });
+  const posts = new Set<string>();
+  for (const p of moved) {
+    const row = movable.find((m) => m.id === p.id) as (typeof movable)[number];
+    posts.add(row.post_id);
+    if (p.slotAt === null) {
+      // No slot left within a year: the variant leaves the queue and waits for a person.
+      if (row.status === 'scheduled' || row.status === 'paused') await setVariant(ctx, p.id, { status: step(row, { type: 'unschedule' }) });
+      continue;
     }
-    for (const postId of posts) await refreshPostStatus(ctx, postId);
-    return { queueId, moved: moved.map((p) => ({ variantId: p.id, at: p.slotAt === null ? null : new Date(p.slotAt).toISOString() })) };
-  },
-});
+    await setVariant(ctx, p.id, { queue_slot_at: new Date(p.slotAt) });
+  }
+  for (const postId of posts) await refreshPostStatus(ctx, postId);
+  return { queueId, moved: moved.map((p) => ({ variantId: p.id, at: p.slotAt === null ? null : new Date(p.slotAt).toISOString() })) };
+}
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Queries
@@ -2140,11 +2166,21 @@ export const queueGet = defineQuery({
     if (!mayUse(await channelScope(ctx), input.connectionId)) throw channelNotAllowed([input.connectionId]);
     const queue = await ctx.trx
       .selectFrom('ludy_social.queue')
-      .select(['id', 'time_zone', 'paused', 'low_days', 'low_alerted_at'])
+      .select(['id', 'time_zone', 'paused', 'low_days', 'low_alerted_at', 'inherit_set_id'])
       .where('org_id', '=', ctx.orgId)
       .where('channel_connection_id', '=', input.connectionId)
       .executeTakeFirst();
-    if (!queue) return { connectionId: input.connectionId, queueId: null, timeZone: null, paused: false, slots: [], nextFree: [], lowDays: null, low: false };
+    if (!queue) return { connectionId: input.connectionId, queueId: null, timeZone: null, paused: false, slots: [], nextFree: [], lowDays: null, low: false, followsSet: null };
+    // The channel set whose shared queue this one follows (#9256), while the set still holds the channel.
+    const followed = queue.inherit_set_id
+      ? await ctx.trx
+          .selectFrom('ludy_social.channel_set')
+          .select(['id', 'name', 'connection_ids'])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', queue.inherit_set_id)
+          .executeTakeFirst()
+      : undefined;
+    const followsSet = followed && followed.connection_ids.includes(input.connectionId) ? { id: followed.id, name: followed.name } : null;
     const slots = await ctx.trx
       .selectFrom('ludy_social.queue_slot')
       .select(['weekday', 'minute', 'label', 'label_id', 'active'])
@@ -2177,6 +2213,7 @@ export const queueGet = defineQuery({
       // The warning when the queue runs low (#1079), and whether the last check found it low.
       lowDays: queue.low_days,
       low: queue.low_alerted_at !== null,
+      followsSet,
     };
   },
 });
