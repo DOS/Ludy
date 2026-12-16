@@ -478,9 +478,9 @@ describe('MeetingsPage ?tool=ask deep-link support', () => {
         });
       }
 
-      // ?meetingsTab=today works normally without opening Ask.
+      // ?meetingsTab=today activates Today tab and keeps inactive Recorded panel unmounted without opening Ask.
       expect(container.querySelector('[data-testid="meetings-tab-today"]')?.getAttribute('aria-selected')).toBe('true');
-      expect(container.querySelector('[data-testid="meetings-tool-ask"]')?.getAttribute('aria-expanded')).toBe('false');
+      expect(container.querySelector('[data-testid="meetings-tool-ask"]')).toBeNull();
       expect(container.querySelector('[data-testid="meeting-ask"]')).toBeNull();
 
       // Popstate navigation to ?tool=ask switches to recorded tab and opens MeetingAsk even with AI off.
