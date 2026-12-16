@@ -538,7 +538,7 @@ suite('channel connections through the API (ADR-0025)', () => {
   });
 
   describe('external OAuth hub grant tracking & revocation (#9255)', () => {
-    const asUser = (who: Account) => ({ type: 'user' as const, userId: who.userId, aal: 'aal1' as const });
+    const asUser = (who: Account) => ({ type: 'user' as const, userId: who.userId, sessionId: who.session, aal: 'aal1' as const });
 
     async function createTestOrg(creator: Account, name: string): Promise<{ orgId: string; slug: string }> {
       const res = await rpc('org/create', await tokenFor(creator), { name, idempotencyKey: randomUUID() }, { slug: null });
