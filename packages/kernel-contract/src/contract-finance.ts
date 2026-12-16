@@ -2,6 +2,10 @@
 import { oc } from '@orpc/contract';
 import { z } from 'zod';
 import {
+  zFinanceAdInvoicePostingStatusRequest,
+  zFinanceAdInvoicePostingStatusResult,
+} from './journal-voucher.ts';
+import {
   zAccount,
   zBankAccountRule,
   zBankPartyRule,
