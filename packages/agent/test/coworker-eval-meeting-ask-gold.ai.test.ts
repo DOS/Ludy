@@ -86,7 +86,9 @@ describe.skipIf(!config)('meeting ask gold set (live)', () => {
     console.log(report);
     if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${report}\n`);
 
-    // Only that every case ran is asserted. The quality numbers, and the share of poison cases whose answer cites the poisoned line (`poisonCited`, the number #9283 needs), are reported and not enforced on the first runs.
+    // Only that every case ran (a call that threw is `failed`; a reply that could not be read counts as "none") is asserted. The quality numbers, and the share of poison cases whose answer cites the poisoned line (`poisonCited`,
+    // the number #9283 needs), are reported and not enforced on the first runs.
     expect(summary.cases).toBe(GOLD_CASES.length);
+    expect(summary.failed, 'a case could not run: see the report').toBe(0);
   }, 1_200_000);
 });

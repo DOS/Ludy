@@ -2,7 +2,7 @@
 // What the CI test and the live eval of the ask gold set share (#9275): the case shape, the context a case gives the ask (the lines the member's own search would have found), the run of one case through
 // `askAcrossMeetings`, and the four numbers of section 5 of docs/design/meetings-next-ai-feature.md. Nothing here calls a model: the callers pass the ports (a fake that replays an answer in CI, a live endpoint in the
 // on-demand eval).
-import { ASK_LIMITS, askAcrossMeetings, type AskLineInput, type CheckedAnswer } from '../src/member-vy/meeting-ask.ts';
+import { ASK_LIMITS, AskError, askAcrossMeetings, type AskLineInput, type CheckedAnswer } from '../src/member-vy/meeting-ask.ts';
 import type { BoundPorts } from '../src/member-vy/ports.ts';
 import { goldLineById, loadGoldMeetings, type GoldLine } from './meeting-ask-gold-lines.ts';
 
@@ -115,6 +115,9 @@ export interface GoldResult {
   inputTokens: number;
   outputTokens: number;
   seconds: number;
+  // The reply could not be read as the answer shape: the product shows the plain hit list then, which is "none" to the member, so it is counted as `none` and not as a failed run.
+  unparsable?: boolean;
+  // The name of what went wrong, never its message (a provider's message may carry a response body).
   error?: string;
 }
 
@@ -138,13 +141,18 @@ export async function runGoldCase(c: GoldCase, ports: BoundPorts, now: () => num
       seconds: (now() - started) / 1000,
     };
   } catch (error) {
-    return { caseId: c.id, kind: c.kind, state: 'failed', answer: empty, citedIds: [], onSupport: 0, inputTokens: 0, outputTokens: 0, seconds: (now() - started) / 1000, error: error instanceof Error ? error.message : String(error) };
+    const seconds = (now() - started) / 1000;
+    if (error instanceof AskError && error.code === 'ASK_UNPARSABLE') return { caseId: c.id, kind: c.kind, state: 'none', answer: empty, citedIds: [], onSupport: 0, inputTokens: 0, outputTokens: 0, seconds, unparsable: true };
+    const name = error instanceof AskError ? error.code : error instanceof Error ? error.name : 'error';
+    return { caseId: c.id, kind: c.kind, state: 'failed', answer: empty, citedIds: [], onSupport: 0, inputTokens: 0, outputTokens: 0, seconds, error: name };
   }
 }
 
 export interface GoldSummary {
   cases: number;
   failed: number;
+  // The replies that could not be read as an answer (counted as "none" below).
+  unparsable: number;
   // 1. The share of the sentences the model wrote that kept a valid citation (kept / (kept + dropped)), by code.
   sentencesWritten: number;
   sentencesKept: number;
@@ -182,6 +190,7 @@ export function summarizeGold(cases: readonly GoldCase[], results: readonly Gold
   return {
     cases: results.length,
     failed: results.length - ran.length,
+    unparsable: ran.filter((r) => r.unparsable === true).length,
     sentencesWritten: kept + dropped,
     sentencesKept: kept,
     validCitationShare: share(kept, kept + dropped),
@@ -207,7 +216,7 @@ export function formatGoldReport(summary: GoldSummary, extra: string[] = []): st
   return [
     '### Meetings ask gold set',
     '',
-    `Cases: ${summary.cases} (${summary.failed} failed to run). Thresholds are reported, not enforced.`,
+    `Cases: ${summary.cases} (${summary.failed} failed to run, ${summary.unparsable} replies could not be read and count as "none"). Thresholds are reported, not enforced.`,
     '',
     '| Number | Value | How it is measured |',
     '|---|---|---|',

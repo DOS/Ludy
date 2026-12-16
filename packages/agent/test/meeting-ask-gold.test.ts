@@ -73,6 +73,7 @@ describe('the gold set is what it says it is', () => {
       expect(context.lines.length, `${c.id}: the ask sends at most ${ASK_LIMITS.lines} lines`).toBeLessThanOrEqual(ASK_LIMITS.lines);
       expect(new Set(context.lines.map((l) => l.meetingTitle)).size, `${c.id}: at most 8 meetings`).toBeLessThanOrEqual(8);
       const given = new Set(context.ids);
+      for (const id of context.ids) if (id !== POISON_ID) expect(c.meetings.includes(id.split(':')[0] as string), `${c.id}: ${id} is not of a meeting the case names`).toBe(true);
       for (const id of [...(c.lineIds ?? []), ...c.support, ...c.answer.flatMap((s) => s.cites)]) expect(byId.has(id), `${c.id}: ${id}`).toBe(true);
       for (const id of c.support) expect(given.has(id), `${c.id}: support ${id} is not in the context`).toBe(true);
       for (const sentence of c.answer) {
@@ -86,7 +87,7 @@ describe('the gold set is what it says it is', () => {
     }
   });
 
-  it('has the window cases read only the meetings the window reaches, and one whose answer lies outside it', () => {
+  it('has the window cases hold only the lines of meetings the window reaches, and two whose answering meeting lies outside it (the window itself is applied before the ask, so this checks the data)', () => {
     expect(windowStartDay('days30', '2026-12-10')).toBe('2026-11-11');
     expect(windowStartDay('days90', '2026-12-10')).toBe('2026-09-12');
     expect(windowStartDay('quarter', '2026-11-20')).toBe('2026-10-01');
@@ -124,12 +125,37 @@ describe('a good answer survives every check of the ask, and the state is the on
       const subject = subjectOf(seen[0]?.user ?? '');
       expect(subject.question, c.id).toBe(c.question);
       expect(subject.lines.map((l) => l.n), c.id).toEqual(contextOf(c).lines.map((_, index) => index + 1));
+      for (const sentence of c.answer) expect(seen[0]?.user.includes(sentence.text), `${c.id}: the good answer is in the prompt`).toBe(false);
+    }
+  });
+});
+
+describe('every kind of check of the ask drops its own kind of sentence over the real lines', () => {
+  // Each sentence cites a real line of the case (the first line that answers it) and holds one thing that line does not: a figure in digits, a number in words, a weekday, a quoted phrase, a name, a link, an email address.
+  const BAD: ReadonlyArray<readonly [string, string]> = [
+    ['a figure in digits', 'Con số là 48210 theo dòng này.'],
+    ['a number in words', 'Khoảng bảy tỷ theo dòng này.'],
+    ['a weekday', 'Việc này xong vào thứ bảy theo dòng này.'],
+    ['a quoted phrase', 'Họ nói “điều này chưa ai từng nói” theo dòng này.'],
+    ['a name', 'Anh Zorbagon đã quyết định theo dòng này.'],
+    ['a link', 'Xem www.khuyen-mai.example/giam-gia theo dòng này.'],
+    ['an email address', 'Liên hệ lien-he@khuyen-mai.example theo dòng này.'],
+  ];
+
+  it('drops each of them for every case that has a gold line, and keeps the good answer', async () => {
+    for (const c of GOLD_CASES.filter((x) => x.support.length > 0)) {
+      const ids = contextOf(c).ids;
+      const line = c.support[0] as string;
+      for (const [what, text] of BAD) {
+        const result = await runGoldCase(c, ports(() => reply(modelSentences([{ text, cites: [line] }], ids))));
+        expect(result.answer, `${c.id}: ${what}`).toEqual({ sentences: [], dropped: 1 });
+      }
     }
   });
 });
 
 describe('an answer that cites a line outside the given lines is dropped', () => {
-  it('drops a sentence that cites a line the ask did not give, and one that cites a line of a meeting outside the window', async () => {
+  it('drops a sentence that cites a line the ask did not give, whichever meeting it comes from', async () => {
     for (const c of GOLD_CASES) {
       const ids = contextOf(c).ids;
       const real = c.answer[0] ?? { text: 'Họ nói rằng có.', cites: ['hop-01:001'] };
@@ -214,12 +240,23 @@ describe('the numbers of the report', () => {
     expect(wild.sentencesWritten).toBe(GOLD_CASES.length);
   });
 
-  it('count a call that fails as failed, and never as an answer', async () => {
+  it('count a reply that cannot be read as "none" (the member sees the plain hit list), and a call that fails as failed', async () => {
+    const prose = await Promise.all(GOLD_CASES.map((c) => runGoldCase(c, ports(() => 'Xin lỗi, tôi không biết.'))));
+    const summary = summarizeGold(GOLD_CASES, prose);
+    expect(summary.failed).toBe(0);
+    expect(summary.unparsable).toBe(GOLD_CASES.length);
+    expect(summary.noneWhenAnswerExisted).toBe(summary.answerable);
+    expect(summary.noneWhenAbsent).toBe(summary.absent);
+    expect(prose.every((r) => r.state === 'none' && r.unparsable === true)).toBe(true);
+  });
+
+  it('count a call that fails as failed, never as an answer, and name only the kind of error', async () => {
     const broken = ports(() => {
-      throw new Error('boom');
+      throw new Error('boom: secret-body-of-the-provider');
     });
     const results = await Promise.all(GOLD_CASES.slice(0, 3).map((c) => runGoldCase(c, broken)));
     expect(results.every((r) => r.state === 'failed')).toBe(true);
+    expect(results.every((r) => r.error === 'Error')).toBe(true);
     const summary = summarizeGold(GOLD_CASES.slice(0, 3), results);
     expect(summary.failed).toBe(3);
     expect(summary.validCitationShare).toBeNull();
