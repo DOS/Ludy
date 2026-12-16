@@ -36,6 +36,7 @@ import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 const testState = vi.hoisted(() => ({
   queryClient: null as unknown as import('@tanstack/react-query').QueryClient,
   toastSpy: vi.fn(),
+  holdSubqueriesPending: true,
   openingsListImpl: null as null | (() => Promise<HrOpeningView[]>),
   openingsCloseImpl: null as null | ((input: { openingId: string; reopen: boolean }) => Promise<unknown>),
   candidatesListImpl: null as null | ((cursor?: string) => Promise<HrCandidateView[]>),
@@ -142,9 +143,53 @@ vi.mock('../src/lib/api.ts', async () => {
                   if (testState.preboardingListImpl) {
                     return testState.preboardingListImpl(opts?.input as { status?: string } | undefined);
                   }
+                  if (!testState.holdSubqueriesPending) return [];
                   return new Promise<HrPreboardingInviteSummary[]>(() => undefined);
                 },
               };
+            }
+            if (!testState.holdSubqueriesPending) {
+              if (joined === 'me.get') {
+                return { queryKey, queryFn: async () => ({ userId: OWNER_ID, role: 'owner' }) };
+              }
+              if (joined === 'hr.recruiting.analytics') {
+                return { queryKey, queryFn: async () => makeAnalytics() };
+              }
+              if (joined === 'hr.recruiting.followUpQueue') {
+                return { queryKey, queryFn: async () => makeFollowUpQueue() };
+              }
+              if (joined === 'hr.recruiting.interviewers.list') {
+                return { queryKey, queryFn: async () => INTERVIEWERS };
+              }
+              if (joined === 'hr.recruiting.candidates.returningHistory') {
+                return {
+                  queryKey,
+                  queryFn: async () => ({ returningCount: 0, previousApplications: [] }),
+                };
+              }
+              if (
+                joined === 'hr.recruiting.scorecards.list' ||
+                joined === 'hr.recruiting.offers.list' ||
+                joined === 'hr.recruiting.interviewBookings.list' ||
+                joined === 'hr.recruiting.email.list' ||
+                joined === 'hr.payroll.employees.list'
+              ) {
+                return { queryKey, queryFn: async () => [] };
+              }
+              if (joined === 'hr.recruiting.candidates.hirePreview') {
+                return {
+                  queryKey,
+                  queryFn: async () => ({
+                    candidateId: CAND_1_ID,
+                    legalEntityId: LE_ID,
+                    acceptedOffer: null,
+                    preboarding: null,
+                  }),
+                };
+              }
+              if (joined === 'hr.minutesCopy.list') {
+                return { queryKey, queryFn: async () => ({ items: [] }) };
+              }
             }
             return {
               queryKey,
@@ -565,6 +610,7 @@ describe('Stage 32 S32-1 /hr/recruiting UI/UX craft and optimistic updates (#945
     setCurrentOrg('demo-org');
     testState.queryClient.clear();
     testState.toastSpy.mockReset();
+    testState.holdSubqueriesPending = true;
     testState.openingsListImpl = null;
     testState.openingsCloseImpl = null;
     testState.candidatesListImpl = null;
@@ -948,6 +994,7 @@ describe('Stage 32 S32-1 /hr/recruiting UI/UX craft and optimistic updates (#945
   });
 
   it('optimistically updates toggleOpening and CandidateDetailPanel (move/erase) with row-scoped loading, STEP_UP rollback, and cross-org guard', async () => {
+    testState.holdSubqueriesPending = false;
     const body = domHarness.installScopedDom();
     const container = new FakeDomNode(1, 'div');
     body.appendChild(container);
