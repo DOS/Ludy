@@ -1105,6 +1105,78 @@ export function resolveMeetingsListAccessState(input: {
   };
 }
 
+export interface CreatedMinutesLinkState {
+  linkId: string;
+  url: string;
+  expiresAt: string;
+}
+
+/**
+ * Reconciles locally kept one-time `createdLink` state against refreshed server link data:
+ * clears it when org sharing is disabled (`enabled === false`) or when the link is missing,
+ * expired, or remotely revoked (`state !== 'live'`) (#9329).
+ */
+export function reconcileCreatedMinutesLink(
+  current: CreatedMinutesLinkState | null,
+  refreshed: Pick<MinutesLinkItems, 'enabled' | 'items'> | null | undefined,
+): CreatedMinutesLinkState | null {
+  if (!current || !refreshed) return current;
+  if (!refreshed.enabled) return null;
+  const matched = refreshed.items.find((item) => item.id === current.linkId);
+  return matched && matched.state === 'live' ? current : null;
+}
+
+const NOT_FOUND_SCOPE_QUERY_PREFIXES: ReadonlySet<string> = new Set([
+  'list',
+  'search',
+  'transcript-search',
+  'open-actions',
+  'prep',
+]);
+
+const NOT_FOUND_MEETING_QUERY_PREFIXES: ReadonlySet<string> = new Set([
+  'detail',
+  'transcript',
+  'minutes-link',
+]);
+
+/**
+ * Removes React Query entries affected when a single meeting returns `not-found`
+ * (revoked visibility or expired retention): clears `(serverUrl, orgSlug)` search,
+ * transcript-search, list, open-actions, and prep queries, plus `meetingId`-scoped
+ * detail, transcript, and minutes-link queries, without touching other meetings,
+ * other orgs/servers, or an optional `preserveQueryKey` (#9329).
+ */
+export function evictNotFoundMeetingQueries(
+  qc: Pick<QueryClient, 'removeQueries'>,
+  scope: { serverUrl: string; orgSlug: string; meetingId: string; preserveQueryKey?: QueryKey },
+): void {
+  if (!scope.meetingId) return;
+  const preserveHash = scope.preserveQueryKey ? hashKey(scope.preserveQueryKey) : null;
+  qc.removeQueries({
+    queryKey: ['meetings'],
+    predicate: (query) => {
+      const key = query.queryKey;
+      if (key[0] !== 'meetings' || key[2] !== scope.serverUrl || key[3] !== scope.orgSlug) {
+        return false;
+      }
+      if (preserveHash !== null && hashKey(key) === preserveHash) {
+        return false;
+      }
+      const kind = key[1];
+      if (typeof kind !== 'string') return false;
+      if (NOT_FOUND_SCOPE_QUERY_PREFIXES.has(kind)) {
+        return true;
+      }
+      if (NOT_FOUND_MEETING_QUERY_PREFIXES.has(kind)) {
+        const keyMeetingId = key.length === 5 ? key[4] : key[5];
+        return typeof keyMeetingId === 'string' && keyMeetingId === scope.meetingId;
+      }
+      return false;
+    },
+  });
+}
+
 /**
  * Removes all React Query caches for a revoked or disabled `(serverUrl, orgSlug)` Meetings scope
  * (detail, open-actions, transcript-search, prep, list, transcript, minutes-link, recording targets),

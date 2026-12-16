@@ -45,7 +45,7 @@ import {
   type LoadedAgendaPrep,
   type MeetingActionFailureReason,
 } from './actions.ts';
-import type { CachedMeetingsSnapshot } from './cache.ts';
+import { evictMeetingFromSnapshot, type CachedMeetingsSnapshot } from './cache.ts';
 import { MeetingDetailScreen } from './MeetingDetailScreen.tsx';
 import {
   buildMeetingsListWebPath,
@@ -637,6 +637,14 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
           setSelectedMeetingSummary(null);
           setSelectedSegmentId(null);
           setSelectedSearchQuery(null);
+        }}
+        onMeetingNotFound={(notFoundId) => {
+          setSelectedMeetingSummary((prev) => (prev?.id === notFoundId ? null : prev));
+          setCachedSnapshot((prev) =>
+            prev && prev.serverUrl === serverUrl && prev.orgSlug === orgSlug
+              ? evictMeetingFromSnapshot(prev, notFoundId)
+              : prev,
+          );
         }}
       />
     );
