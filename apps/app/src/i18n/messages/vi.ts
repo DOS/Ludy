@@ -12244,6 +12244,9 @@ export const vi = {
         default: 'Có lỗi xảy ra. Hãy thử lại.',
       },
       chip: '{title}, {date}, {time}',
+      window: 'Hỏi trong',
+      windows: { days30: '30 ngày qua', days90: '90 ngày qua', quarter: 'Quý này', all: 'Tất cả' },
+      cutNote: 'Chỉ tìm trong 200 dòng khớp mới nhất, nên các dòng cũ hơn trong khoảng này có thể bị bỏ sót. Chọn khoảng ngắn hơn để chắc chắn.',
     },
     // Ô trên trang liên hệ và trang thương vụ (#5980): cùng Vy với "hỏi về các cuộc họp", chỉ trong các cuộc họp gắn với khách này mà bạn được đọc.
     askCustomer: {
