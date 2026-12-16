@@ -477,12 +477,13 @@ describe('createMeetingAudioPlayerPort behavior, streaming auth, errors, and cle
     expect(fake.players[1]?.removed).toBe(true);
 
     // Dispose resets snapshot synchronously before slow temp cleanup so a newly loaded meeting is never clobbered.
+    const racingFake = createFakeExpoPlayback({ initiallyLoaded: true, duration: 90 });
     let releaseCleanup!: () => void;
     const cleanupGate = new Promise<void>((resolve) => {
       releaseCleanup = resolve;
     });
     const racingPort = createMeetingAudioPlayerPort({
-      loadModule: async () => fake.mod,
+      loadModule: async () => racingFake.mod,
       getAccessToken: async () => 'tok',
       prepareSource: async () => ({ source: { uri: 'file:///private/cache/temp-race.m4a' }, isTempFile: true }),
       deleteTempFile: async () => {
@@ -500,13 +501,14 @@ describe('createMeetingAudioPlayerPort behavior, streaming auth, errors, and cle
     expect(racingPort.snapshot().status).toBe('ready');
 
     // Org switch mid-flight prevents creating a player and cleans up the prepared temp file.
+    const staleFake = createFakeExpoPlayback({ initiallyLoaded: true, duration: 90 });
     let releasePrepare!: () => void;
     const blockingGate = new Promise<void>((resolve) => {
       releasePrepare = resolve;
     });
 
     const stalePort = createMeetingAudioPlayerPort({
-      loadModule: async () => fake.mod,
+      loadModule: async () => staleFake.mod,
       getAccessToken: async () => 'tok',
       isActive: (scope) => `${scope.serverUrl}|${scope.orgSlug ?? ''}|${scope.meetingId}` === activeScope,
       prepareSource: async () => {
@@ -528,6 +530,7 @@ describe('createMeetingAudioPlayerPort behavior, streaming auth, errors, and cle
 
     expect(await pendingLoad).toEqual({ ok: false, reason: 'unavailable' });
     expect(fake.players).toHaveLength(2);
+    expect(staleFake.players).toHaveLength(0);
     expect(deletedTemps).toContain('file:///private/cache/temp-stale.m4a');
   });
 
