@@ -89,7 +89,6 @@ export function VyDrawerBody({
   modules,
   prompt = null,
   canApproveFinance = false,
-  activeTab, setActiveTab, taskFilter, setTaskFilter, draftText, setDraftText, submittedPrompt, setSubmittedPrompt,
 }: {
   orgId?: string | undefined;
   slug: string;
@@ -106,14 +105,6 @@ export function VyDrawerBody({
   modules: readonly string[];
   prompt?: string | null | undefined;
   canApproveFinance?: boolean | undefined;
-  activeTab: 'feed' | 'tasks';
-  setActiveTab: (tab: 'feed' | 'tasks') => void;
-  taskFilter: 'all' | 'proposal' | 'suggested' | 'scheduled';
-  setTaskFilter: (filter: 'all' | 'proposal' | 'suggested' | 'scheduled') => void;
-  draftText: string;
-  setDraftText: (text: string) => void;
-  submittedPrompt: string | null;
-  setSubmittedPrompt: (text: string | null) => void;
 }) {
   const t = useTranslations('nav.vyDrawer');
   const tChat = useTranslations('coworkerChat');
