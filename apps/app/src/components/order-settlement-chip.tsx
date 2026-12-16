@@ -29,7 +29,7 @@ import { REPLY_INSERT_EVENT, type ReplyInsert } from './quote-send.tsx';
 import { ErrorText } from './ui.tsx';
 import type { Locale } from '../i18n/locale.ts';
 import { useAiAvailability } from '../lib/ai-availability.ts';
-import { client, errorMessage, orpc } from '../lib/api.ts';
+import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { TOUCH_BUTTON } from '../lib/conversation-touch.ts';
 import { isModuleOff } from '../lib/errors.ts';
 import { formatDate, formatMoney } from '../lib/format.ts';
@@ -211,9 +211,7 @@ export function aggregateOrderSettlements(
   };
 }
 
-export function useOrderSettlements(orderIds: readonly string[], options?: { enabled?: boolean | undefined }) {
-  const financeOn = financeModuleEnabled();
-  const streamLive = useStreamLive();
+function dedupeCappedOrderIds(orderIds: readonly string[]): { deduped: string[]; totalCount: number } {
   const deduped: string[] = [];
   const seen = new Set<string>();
   for (const id of orderIds) {
@@ -224,6 +222,13 @@ export function useOrderSettlements(orderIds: readonly string[], options?: { ena
       }
     }
   }
+  return { deduped, totalCount: seen.size };
+}
+
+export function useOrderSettlements(orderIds: readonly string[], options?: { enabled?: boolean | undefined }) {
+  const financeOn = financeModuleEnabled();
+  const streamLive = useStreamLive();
+  const { deduped, totalCount } = dedupeCappedOrderIds(orderIds);
 
   const enabled = Boolean(options?.enabled ?? true) && financeOn && deduped.length > 0;
   const query = useQuery({
@@ -245,9 +250,9 @@ export function useOrderSettlements(orderIds: readonly string[], options?: { ena
   return {
     items,
     itemsByOrderId,
-    totalOrdersCount: seen.size,
+    totalOrdersCount: totalCount,
     queriedCount: deduped.length,
-    isTruncated: seen.size > deduped.length,
+    isTruncated: totalCount > deduped.length,
     isPartialView,
     isSilentError,
     isPending: enabled && query.isPending,
@@ -372,18 +377,46 @@ export function DealSettlementSummary({ dealId }: { dealId: string }) {
     refetchInterval: settlementPollInterval(financeOn, streamLive),
   });
   const allOrders = orders.data ?? [];
-  const confirmedIds = allOrders.filter((o) => o.status === 'confirmed').map((o) => o.id);
-  const settlements = useOrderSettlements(confirmedIds, { enabled: financeOn && confirmedIds.length > 0 });
+  const hitByDealCap = allOrders.length === SALES_ORDER_SETTLEMENT_ORDERS_MAX;
+  // crm.deal.sales_orders caps at 100 rows without a cursor; when byDeal returns exactly 100 rows,
+  // probe crm.salesOrders.list to distinguish an exact 100-order deal from >100 confirmed orders.
+  const confirmedPage = useQuery({
+    ...orpc.crm.salesOrders.list.queryOptions({
+      input: { dealId, status: 'confirmed', limit: SALES_ORDER_SETTLEMENT_ORDERS_MAX },
+    }),
+    enabled: financeOn && hitByDealCap,
+    retry: false,
+    refetchInterval: settlementPollInterval(financeOn && hitByDealCap, streamLive),
+  });
+  const waitForCapCheck = hitByDealCap && confirmedPage.isPending;
+  const confirmedIds =
+    hitByDealCap && confirmedPage.isSuccess
+      ? confirmedPage.data.items.map((o) => o.id)
+      : allOrders.filter((o) => o.status === 'confirmed').map((o) => o.id);
+  const settlements = useOrderSettlements(confirmedIds, {
+    enabled: financeOn && confirmedIds.length > 0 && !waitForCapCheck,
+  });
 
-  if (!financeOn || settlements.isPartialView || settlements.isSilentError || settlements.isError || settlements.items.length === 0) {
+  if (
+    !financeOn ||
+    waitForCapCheck ||
+    (orders.isError && isSilentSettlementError(orders.error)) ||
+    (hitByDealCap && confirmedPage.isError && isSilentSettlementError(confirmedPage.error)) ||
+    settlements.isPartialView ||
+    settlements.isSilentError ||
+    settlements.isError ||
+    settlements.items.length === 0
+  ) {
     return null;
   }
+
+  const hasMoreOrders = hitByDealCap ? (confirmedPage.isSuccess ? Boolean(confirmedPage.data.next) : true) : false;
 
   return (
     <OrderSettlementChip
       settlement={settlements.items}
       totalOrdersCount={settlements.totalOrdersCount}
-      hasMoreOrders={allOrders.length >= SALES_ORDER_SETTLEMENT_ORDERS_MAX}
+      hasMoreOrders={hasMoreOrders}
       testId="deal-settlement-chip"
     />
   );
@@ -497,6 +530,69 @@ interface ContactOrderSettlementSectionProps {
   paused?: boolean | undefined;
 }
 
+type DraftMutationOutcome =
+  | { kind: 'finance_draft'; draft: PaymentReminderDraft }
+  | { kind: 'chip_fallback'; text: string }
+  | { kind: 'no_overdue' };
+
+async function resolveNothingOverdueFallback(params: {
+  partyId: string;
+  partyName: string;
+  locale: Locale;
+  t: SettlementTranslator;
+  hadCachedAggregated: boolean;
+}): Promise<DraftMutationOutcome> {
+  try {
+    const listOpts = orpc.crm.salesOrders.list.queryOptions({
+      input: { partyId: params.partyId, status: 'confirmed', limit: SALES_ORDER_SETTLEMENT_ORDERS_MAX },
+    });
+    await queryClient.cancelQueries({ queryKey: listOpts.queryKey, exact: true });
+    await queryClient.invalidateQueries({ queryKey: listOpts.queryKey, exact: true, refetchType: 'none' });
+    const freshOrdersPage = await queryClient.fetchQuery({ ...listOpts, staleTime: 0, retry: false });
+    const { deduped: freshOrderIds } = dedupeCappedOrderIds(freshOrdersPage.items.map((o) => o.id));
+    if (freshOrderIds.length === 0) {
+      return { kind: 'no_overdue' };
+    }
+    const settlementOpts = orpc.financeSalesOrders.settlement.queryOptions({ input: { orderIds: freshOrderIds } });
+    await queryClient.cancelQueries({ queryKey: settlementOpts.queryKey, exact: true });
+    await queryClient.invalidateQueries({ queryKey: settlementOpts.queryKey, exact: true, refetchType: 'none' });
+    const freshSettlements = await queryClient.fetchQuery({ ...settlementOpts, staleTime: 0, retry: false });
+    const freshAggregated = aggregateOrderSettlements(freshSettlements.items, {
+      totalOrdersCount: freshOrdersPage.items.length,
+      hasMoreOrders: Boolean(freshOrdersPage.next),
+    });
+    const openDebt =
+      freshAggregated !== null &&
+      (freshAggregated.item.state === 'unpaid' ||
+        freshAggregated.item.state === 'partly_paid' ||
+        freshAggregated.item.state === 'overdue');
+    if (!openDebt) {
+      return { kind: 'no_overdue' };
+    }
+    const freshByOrderId = new Map<string, SalesOrderSettlementItem>();
+    for (const item of freshSettlements.items) {
+      freshByOrderId.set(item.orderId, item);
+    }
+    return {
+      kind: 'chip_fallback',
+      text: formatChipFallbackReminderText(
+        {
+          partyName: params.partyName,
+          orders: freshOrdersPage.items,
+          settlementsByOrderId: freshByOrderId,
+          totalOpenAmount: freshAggregated.item.openAmount,
+        },
+        params.locale,
+        params.t,
+      ),
+    };
+  } catch (reReadError) {
+    if (isSilentSettlementError(reReadError)) throw reReadError;
+    if (!params.hadCachedAggregated) return { kind: 'no_overdue' };
+    throw reReadError;
+  }
+}
+
 export function ContactOrderSettlementSection({
   conversationId,
   partyId,
@@ -542,7 +638,7 @@ export function ContactOrderSettlementSection({
   });
 
   const draftMutation = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (): Promise<DraftMutationOutcome> => {
       // Check per-customer pause state ahead of reminder drafting because finance.payment_reminder.draft
       // throws NOTHING_OVERDUE before checking customer.paused when invoices are not yet due/overdue.
       const getCollection = client.paymentReminders.customer?.get;
@@ -552,7 +648,21 @@ export function ContactOrderSettlementSection({
           throw Object.assign(new Error('Customer collection paused'), { code: 'CUSTOMER_PAUSED', status: 409 });
         }
       }
-      return client.paymentReminders.draft({ partyId });
+      try {
+        const draft = await client.paymentReminders.draft({ partyId });
+        return { kind: 'finance_draft', draft };
+      } catch (error) {
+        if (errorCodeOf(error) !== 'NOTHING_OVERDUE') throw error;
+        // Re-read live settlement statuses before deciding on fallback so a payment cleared
+        // after the cached read never drafts a reminder for already-settled orders.
+        return resolveNothingOverdueFallback({
+          partyId,
+          partyName,
+          locale,
+          t,
+          hadCachedAggregated: aggregated !== null,
+        });
+      }
     },
     onMutate: () => {
       setCustomerPaused(false);
@@ -561,11 +671,27 @@ export function ContactOrderSettlementSection({
       setInserted(false);
       wordingMutation.reset();
     },
-    onSuccess: (draft) => {
-      const text = formatPaymentReminderDraftText(draft, locale, t);
+    onSuccess: (outcome) => {
+      if (outcome.kind === 'no_overdue') {
+        setNoOverdueDirect(true);
+        setDraftState(null);
+        return;
+      }
+      if (outcome.kind === 'chip_fallback') {
+        setDraftState({
+          mode: 'chip_fallback',
+          draft: null,
+          text: outcome.text,
+          originalText: outcome.text,
+          aiState: 'deterministic',
+          wordingNotice: null,
+        });
+        return;
+      }
+      const text = formatPaymentReminderDraftText(outcome.draft, locale, t);
       setDraftState({
         mode: 'finance_draft',
-        draft,
+        draft: outcome.draft,
         text,
         originalText: text,
         aiState: 'deterministic',
@@ -578,39 +704,9 @@ export function ContactOrderSettlementSection({
         setDraftState(null);
         return;
       }
-      const code = errorCodeOf(error);
-      if (code === 'CUSTOMER_PAUSED') {
+      if (errorCodeOf(error) === 'CUSTOMER_PAUSED') {
         setCustomerPaused(true);
         setDraftState(null);
-        return;
-      }
-      if (code === 'NOTHING_OVERDUE') {
-        const openDebt =
-          aggregated &&
-          (aggregated.item.state === 'unpaid' || aggregated.item.state === 'partly_paid' || aggregated.item.state === 'overdue');
-        if (openDebt) {
-          const text = formatChipFallbackReminderText(
-            {
-              partyName,
-              orders,
-              settlementsByOrderId: settlements.itemsByOrderId,
-              totalOpenAmount: aggregated.item.openAmount,
-            },
-            locale,
-            t,
-          );
-          setDraftState({
-            mode: 'chip_fallback',
-            draft: null,
-            text,
-            originalText: text,
-            aiState: 'deterministic',
-            wordingNotice: null,
-          });
-        } else {
-          setNoOverdueDirect(true);
-          setDraftState(null);
-        }
       }
     },
   });
@@ -659,7 +755,16 @@ export function ContactOrderSettlementSection({
   }
 
   const transientUnavailable = settlements.isError || ordersQuery.isError;
-  if (!transientUnavailable && !aggregated && !hasMoreOrders) {
+  const draftError =
+    draftMutation.error &&
+    !isSilentSettlementError(draftMutation.error) &&
+    errorCodeOf(draftMutation.error) !== 'CUSTOMER_PAUSED' &&
+    errorCodeOf(draftMutation.error) !== 'NOTHING_OVERDUE'
+      ? draftMutation.error
+      : null;
+  const hasActionFeedback = canWrite && (customerPaused || noOverdueDirect || Boolean(draftError));
+
+  if (!transientUnavailable && !aggregated && !hasMoreOrders && !hasActionFeedback) {
     return null;
   }
 
@@ -668,13 +773,6 @@ export function ContactOrderSettlementSection({
     (aggregated.item.state === 'unpaid' || aggregated.item.state === 'partly_paid' || aggregated.item.state === 'overdue');
   const canDraftReminder = canWrite && (hasOpenDebt || hasMoreOrders || (transientUnavailable && (ordersQuery.isError || orders.length > 0)));
   const publicThread = !canInsertQuoteLink(conversationKind);
-  const draftError =
-    draftMutation.error &&
-    !isSilentSettlementError(draftMutation.error) &&
-    errorCodeOf(draftMutation.error) !== 'CUSTOMER_PAUSED' &&
-    errorCodeOf(draftMutation.error) !== 'NOTHING_OVERDUE'
-      ? draftMutation.error
-      : null;
 
   const copyDraft = async () => {
     if (!draftState || draftState.text.trim() === '') return;
@@ -719,20 +817,22 @@ export function ContactOrderSettlementSection({
         </p>
       )}
 
-      {canDraftReminder && (
+      {(canDraftReminder || hasActionFeedback) && (
         <div className="space-y-2">
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            className={TOUCH_BUTTON}
-            loading={draftMutation.isPending}
-            disabled={draftMutation.isPending || wordingMutation.isPending}
-            onClick={() => draftMutation.mutate()}
-            data-testid="contact-payment-reminder-draft"
-          >
-            {t('draftReminder')}
-          </Button>
+          {canDraftReminder && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className={TOUCH_BUTTON}
+              loading={draftMutation.isPending}
+              disabled={draftMutation.isPending || wordingMutation.isPending}
+              onClick={() => draftMutation.mutate()}
+              data-testid="contact-payment-reminder-draft"
+            >
+              {t('draftReminder')}
+            </Button>
+          )}
           {customerPaused && (
             <p className="text-xs text-muted-foreground" role="status" data-testid="contact-payment-reminder-paused">
               {t('customerPausedHint')}

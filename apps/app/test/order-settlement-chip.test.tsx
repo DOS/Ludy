@@ -34,6 +34,7 @@ const testState = vi.hoisted(() => ({
   modules: ['kernel', 'crm', 'finance'] as string[],
   aiMeter: { aiOn: true, state: 'ok', resetAt: null as string | null, percent: 10 },
   dealOrders: [] as SalesOrderSummary[],
+  dealOrdersHasMore: false,
   contactOrders: [] as SalesOrderSummary[],
   contactOrdersNext: null as { createdAt: string; id: string } | null,
   contactOrdersError: null as unknown,
@@ -113,7 +114,19 @@ vi.mock('../src/lib/api.ts', async () => {
               queryFn: async () => {
                 if (route === 'crm.salesOrders.byDeal') return testState.dealOrders;
                 if (route === 'crm.salesOrders.list') {
-                  const input = (args?.input ?? {}) as { partyId?: string };
+                  const input = (args?.input ?? {}) as { partyId?: string; dealId?: string; limit?: number };
+                  if (input.dealId) {
+                    const confirmed = testState.dealOrders.filter((o) => o.status === 'confirmed');
+                    const cap = input.limit ?? SALES_ORDER_SETTLEMENT_ORDERS_MAX;
+                    const items = confirmed.slice(0, cap);
+                    return {
+                      items,
+                      next:
+                        testState.dealOrdersHasMore || confirmed.length > cap
+                          ? { createdAt: '2026-12-01T00:00:00.000Z', id: items.at(-1)?.id ?? '00000000-0000-4000-8000-000000000001' }
+                          : null,
+                    };
+                  }
                   testState.contactOrdersCalls.push(input);
                   if (testState.contactOrdersError) throw testState.contactOrdersError;
                   return { items: testState.contactOrders, next: testState.contactOrdersNext };
@@ -409,6 +422,7 @@ describe('OrderSettlementChip mounted DOM: finance gating, partial scope, InfoPo
     testState.modules = ['kernel', 'crm', 'finance'];
     testState.aiMeter = { aiOn: true, state: 'ok', resetAt: null, percent: 10 };
     testState.dealOrders = [makeOrder(ORDER_1, 'DH-2026-0001')];
+    testState.dealOrdersHasMore = false;
     testState.contactOrders = [makeOrder(ORDER_1, 'DH-2026-0001')];
     testState.contactOrdersNext = null;
     testState.contactOrdersError = null;
@@ -558,18 +572,45 @@ describe('OrderSettlementChip mounted DOM: finance gating, partial scope, InfoPo
     expect(testState.settlementCalls[0]?.orderIds).toHaveLength(SALES_ORDER_SETTLEMENT_ORDERS_MAX);
     expect(boundedContainer.querySelector('[data-testid="order-settlement-truncated"]')?.textContent).toContain('100/105');
 
-    // Never display bare "Đã thu" when byDeal reaches its 100-row limit even if all returned orders are paid.
+    // Exact 100 paid orders (no omitted rows beyond cap) renders clean "Đã thu" without false truncation.
     await domHarness.teardownScopedDom();
     testState.qc.clear();
+    testState.dealOrdersHasMore = false;
     testState.dealOrders = Array.from({ length: SALES_ORDER_SETTLEMENT_ORDERS_MAX }, (_, idx) =>
       makeOrder(`00000000-0000-4000-8000-${String(idx + 1000).padStart(12, '0')}`, `DH-P-${idx + 1}`),
     );
     testState.settlementResult = {
       items: testState.dealOrders.map((o) => makeSettlement({ orderId: o.id, state: 'paid', openAmount: '0', dueDate: null })),
     };
+    const exactCapPaidContainer = await mountNode(<DealSettlementSummary dealId={DEAL_ID} />);
+    await waitUntil(() => exactCapPaidContainer.querySelector('[data-testid="deal-settlement-chip"]') !== null, 'exact 100 deal paid rendered');
+    expect(exactCapPaidContainer.querySelector('[data-testid="order-settlement-badge"]')?.textContent).toBe('Đã thu');
+    expect(exactCapPaidContainer.querySelector('[data-testid="order-settlement-truncated"]')).toBeNull();
+
+    // Mixed 95 confirmed + 5 cancelled orders hitting byDeal's 100-row cap with next === null
+    // renders clean "Đã thu" without false truncation.
+    await domHarness.teardownScopedDom();
+    testState.qc.clear();
+    testState.dealOrdersHasMore = false;
+    testState.dealOrders = Array.from({ length: SALES_ORDER_SETTLEMENT_ORDERS_MAX }, (_, idx) =>
+      makeOrder(`00000000-0000-4000-8000-${String(idx + 2000).padStart(12, '0')}`, `DH-M-${idx + 1}`, idx >= 95 ? 'cancelled' : 'confirmed'),
+    );
+    testState.settlementResult = {
+      items: testState.dealOrders.slice(0, 95).map((o) => makeSettlement({ orderId: o.id, state: 'paid', openAmount: '0', dueDate: null })),
+    };
+    const mixedCapPaidContainer = await mountNode(<DealSettlementSummary dealId={DEAL_ID} />);
+    await waitUntil(() => mixedCapPaidContainer.querySelector('[data-testid="deal-settlement-chip"]') !== null, 'mixed 100 deal paid rendered');
+    expect(mixedCapPaidContainer.querySelector('[data-testid="order-settlement-badge"]')?.textContent).toBe('Đã thu');
+    expect(mixedCapPaidContainer.querySelector('[data-testid="order-settlement-truncated"]')).toBeNull();
+
+    // Never display bare "Đã thu" when crm.salesOrders.list confirms older rows exist beyond byDeal's 100-row cap.
+    await domHarness.teardownScopedDom();
+    testState.qc.clear();
+    testState.dealOrdersHasMore = true;
     const cappedPaidContainer = await mountNode(<DealSettlementSummary dealId={DEAL_ID} />);
     await waitUntil(() => cappedPaidContainer.querySelector('[data-testid="deal-settlement-chip"]') !== null, 'capped deal paid rendered');
     expect(cappedPaidContainer.textContent).toContain('Đã thu 100 đơn gần nhất');
+    testState.dealOrdersHasMore = false;
   });
 
   it('drafts polite payment reminder in CS Inbox via finance.payment_reminder.draft with AI off, inserts into reply on person click, and never auto-sends', async () => {
@@ -870,6 +911,40 @@ describe('OrderSettlementChip mounted DOM: finance gating, partial scope, InfoPo
     expect(crmOffContainer.querySelector('[data-testid="contact-order-settlement"]')).toBeNull();
     expect(crmOffContainer.textContent).toBe('');
     testState.contactOrdersError = null;
+
+    // Stale cached unpaid balance settled concurrently before click: NOTHING_OVERDUE must re-read live
+    // balances and refuse creating a stale chip_fallback reminder once settled.
+    await domHarness.teardownScopedDom();
+    testState.qc.clear();
+    testState.settlementError = null;
+    testState.settlementResult = { items: [makeSettlement({ state: 'unpaid', openAmount: '12000000', dueDate: '2027-01-15' })] };
+    testState.reminderDraftError = Object.assign(new Error('not overdue'), { code: 'NOTHING_OVERDUE', status: 409 });
+    const raceContainer = await mountNode(
+      <ContactOrderSettlementSection
+        conversationId={CONVERSATION_ID}
+        partyId={PARTY_ID}
+        partyName="Công ty An Phát"
+        conversationKind="direct"
+        canWrite
+        canReply
+      />,
+    );
+    await waitUntil(() => raceContainer.querySelector('[data-testid="contact-payment-reminder-draft"]') !== null, 'race unpaid chip mounted');
+    expect(normalize(raceContainer.textContent)).toContain('12.000.000');
+
+    // Customer settles invoice after initial cache load and before clicking Draft reminder.
+    testState.settlementCalls = [];
+    testState.settlementResult = { items: [makeSettlement({ state: 'paid', openAmount: '0', dueDate: null })] };
+    await act(async () => {
+      click(raceContainer.querySelector('[data-testid="contact-payment-reminder-draft"]'));
+    });
+    await waitUntil(
+      () => raceContainer.querySelector('[data-testid="contact-payment-reminder-no-overdue"]') !== null,
+      'stale cache re-read switched to no-overdue notice',
+    );
+    expect(testState.settlementCalls.length).toBeGreaterThan(0);
+    expect(raceContainer.querySelector('[data-testid="contact-payment-reminder-box"]')).toBeNull();
+    expect(raceContainer.textContent).toContain('Đã thu');
 
     // Cursor `next !== null` on paid recent orders shows partial paid status and keeps draft reminder button available.
     await domHarness.teardownScopedDom();
