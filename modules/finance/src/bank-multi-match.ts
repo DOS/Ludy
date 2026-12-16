@@ -49,7 +49,8 @@ export const bankMultiMatchCandidates = defineQuery({
     // The order the person gave, so the drafts come back in it.
     const byId = new Map(stored.map((l) => [l.id.toLowerCase(), l]));
     const lines = ids.flatMap((id) => (byId.get(id) ? [byId.get(id)!] : []));
-    const first = lines[0]!;
+    const first = lines[0];
+    if (!first) throw new DomainError('BANK_LINE_NOT_FOUND', 404, 'Không tìm thấy dòng sao kê; hãy tải lại trang ngân hàng');
     const inflow = new Decimal(first.amount).greaterThan(0);
     const problems: string[] = [];
     for (const line of lines) {
@@ -141,7 +142,7 @@ export const bankMultiMatchCandidates = defineQuery({
       allocations = input.allocations.map((a) => ({ bankLineId: byId.get(a.bankLineId.toLowerCase())!.id, invoiceId: a.invoiceId, amount: a.amount }));
       fit = fitOf(matchLines, invoices, allocations);
     } else {
-      const suggestion = mode === 'one_to_many' ? suggestOneToMany(matchLines[0]!, invoices) : suggestManyToOne(matchLines, invoices);
+      const suggestion = mode === 'one_to_many' && matchLines[0] ? suggestOneToMany(matchLines[0], invoices) : suggestManyToOne(matchLines, invoices);
       allocations = suggestion.allocations;
       fit = fitOf(matchLines, invoices, allocations);
     }
