@@ -827,7 +827,10 @@ describe('Wave 21A Slice 4 (#9091): 1-Click Project Kickoff from Notes', () => {
       'Dự án Ra mắt Gói SME Q4 (Vy)',
     );
     expect(container.querySelector('[data-testid="note-kickoff-fallback-banner"]')?.textContent).toContain(
-      viMessages.notes.projectKickoff.fallback.paused,
+      viMessages.notes.projectKickoff.fallback.aiReasons.paused,
+    );
+    expect(container.querySelector('[data-testid="note-kickoff-fallback-banner"]')?.textContent).not.toContain(
+      'cấu trúc ghi chú',
     );
   });
 
@@ -890,6 +893,23 @@ describe('Wave 21A Slice 4 (#9091): 1-Click Project Kickoff from Notes', () => {
     expect((container.querySelector('[data-testid="note-kickoff-task-priority-0"]') as FakeDomNode).value).toBe('high');
     expect((container.querySelector('[data-testid="note-kickoff-task-due-0"]') as FakeDomNode).value).toBe('17/11/2026');
     expect(container.querySelector('[data-testid="note-kickoff-fallback-banner"]')?.textContent).toContain('date:2027-01-01');
+
+    // Stale fallback keeps user edits and surfaces an honest notice without claiming newer note text was loaded.
+    testState.proposeSpy.mockResolvedValueOnce({
+      source: 'deterministic',
+      fallbackReason: 'stale',
+      proposal: buildClientNoteKickoffPreview('Tiêu đề mới', '## Mốc mới', { language: 'vi' }),
+    });
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="note-kickoff-refine-btn"]'));
+      await flushMicrotasks();
+    });
+    expect((container.querySelector('[data-testid="note-kickoff-name-input"]') as FakeDomNode).value).toBe(
+      'Tên dự án người dùng đã sửa',
+    );
+    expect(container.querySelector('[data-testid="note-kickoff-fallback-banner"]')?.textContent).toBe(
+      viMessages.notes.projectKickoff.fallback.stale,
+    );
   });
 
   it('defers buildClientNoteKickoffPreview while closed across liveBody updates until open is true (#9091, #9293)', async () => {

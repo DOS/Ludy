@@ -336,7 +336,7 @@ describe('proposeKickoffFromNote & checkProposedKickoff (#9089)', () => {
       { title: 'Việc B', milestoneTempId: 'm-2', priority: 'medium', dueOn: '2026-12-03' },
     ]);
 
-    // Rejects swapped ISO month/day, ambiguous DMY->MDY flip, yearless dates, URL path dates, hyphenated code suffixes, and invalid calendar dates.
+    // Rejects swapped ISO month/day, ambiguous DMY->MDY flip, yearless dates, URL/link targets, filenames, semver, cross-line/title-body merges, code suffixes, and invalid dates.
     const ungrounded = checkProposedKickoff(
       JSON.stringify({
         name: 'Edge dates',
@@ -346,25 +346,30 @@ describe('proposeKickoffFromNote & checkProposedKickoff (#9089)', () => {
           { tempId: 'm-1', name: 'Yearless', targetOn: '2026-12-20' },
           { tempId: 'm-2', name: 'Invalid', targetOn: '2026-02-31' },
           { tempId: 'm-3', name: 'Ambiguous DMY flip', targetOn: '2026-05-12' },
+          { tempId: 'm-4', name: 'Title-body join', targetOn: '2026-05-02' },
         ],
         tasks: [
-          { title: 'From URL', milestoneTempId: null, priority: null, dueOn: '2026-12-22' },
+          { title: 'From URL filename', milestoneTempId: null, priority: null, dueOn: '2026-12-22' },
           { title: 'From code suffix', milestoneTempId: null, priority: null, dueOn: '2026-12-24' },
+          { title: 'From semver', milestoneTempId: null, priority: null, dueOn: '2026-02-01' },
+          { title: 'From markdown link target', milestoneTempId: null, priority: null, dueOn: '2026-12-23' },
         ],
       }),
       {
-        noteTitle: 'Edge dates',
+        noteTitle: 'Phase 2',
         noteBody: [
+          'May 2026 roadmap.',
           'Chốt trước 2026-11-05 và 05/12/2026.',
           'Ghi chú 20/12 không ghi năm.',
-          'Link https://example.com/2026/12/22 và mã 2026-12-24-1.',
+          'Link https://example.com/files/report_2026-12-22.pdf và [tải](https://example.com/2026-12-23) và [xem](2026-12-23).',
+          'Phiên bản v1.2.26 và 1.2.26 và mã 2026-12-24-1.',
           'Ngày sai 2026-02-31 và 31/02/2026.',
         ].join('\n'),
       },
     );
     expect(ungrounded.proposal.targetOn).toBeNull();
-    expect(ungrounded.proposal.milestones.map((m) => m.targetOn)).toEqual([null, null, null]);
-    expect(ungrounded.proposal.tasks.map((t) => t.dueOn)).toEqual([null, null]);
+    expect(ungrounded.proposal.milestones.map((m) => m.targetOn)).toEqual([null, null, null, null]);
+    expect(ungrounded.proposal.tasks.map((t) => t.dueOn)).toEqual([null, null, null, null]);
 
     // Accepts ISO, VN (DD/MM/YYYY, D/M/YYYY, DD-MM-YYYY, DD.MM.YYYY, DD/MM/YY, tháng/năm), EN dates, unambiguous MDY, and dates in noteTitle.
     const fromTitle = checkProposedKickoff(

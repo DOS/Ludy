@@ -378,25 +378,23 @@ export function NoteProjectKickoffDialog({
   );
 
   const resetOnLabel = statusQuery.data?.resetOn ? f.date(`${statusQuery.data.resetOn}T00:00:00Z`) : null;
-  const blockedText = useMemo(() => {
-    if (blockedReason === null) return null;
-    if (blockedReason === 'budget') {
-      return resetOnLabel ? t('fallback.budgetDate', { resetOn: resetOnLabel }) : t('fallback.budget');
+  const activeFallbackKey =
+    blockedReason ?? (fallbackReason !== null ? normalizeFallbackReasonKey(fallbackReason) : null);
+  const formatFallbackMessage = (key: ReturnType<typeof normalizeFallbackReasonKey>): string => {
+    if (source === 'ai') {
+      const reasonText =
+        key === 'budget' && resetOnLabel
+          ? t('fallback.aiReasons.budgetDate', { resetOn: resetOnLabel })
+          : t(`fallback.aiReasons.${key}`);
+      return t('fallback.aiNotice', { reason: reasonText });
     }
-    return t(`fallback.${blockedReason}`);
-  }, [blockedReason, resetOnLabel, t]);
-
-  const fallbackBannerMessage = useMemo(() => {
-    if (blockedText !== null) return blockedText;
-    if (fallbackReason !== null) {
-      const key = normalizeFallbackReasonKey(fallbackReason);
-      if (key === 'budget' && resetOnLabel) {
-        return t('fallback.budgetDate', { resetOn: resetOnLabel });
-      }
-      return t(`fallback.${key}`);
+    if (key === 'budget' && resetOnLabel) {
+      return t('fallback.budgetDate', { resetOn: resetOnLabel });
     }
-    return null;
-  }, [blockedText, fallbackReason, resetOnLabel, t]);
+    return t(`fallback.${key}`);
+  };
+  const blockedText = blockedReason !== null ? formatFallbackMessage(blockedReason) : null;
+  const fallbackBannerMessage = activeFallbackKey !== null ? formatFallbackMessage(activeFallbackKey) : null;
 
   const duplicateMilestoneIds = useMemo(() => findDuplicateMilestoneIds(milestones), [milestones]);
   const selectedTasks = useMemo(() => tasks.filter((task) => task.selected), [tasks]);

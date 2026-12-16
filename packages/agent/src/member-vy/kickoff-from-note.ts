@@ -675,19 +675,66 @@ function parseExplicitYear(rawYear: string): number | null {
   return null;
 }
 
+function stripUrlsAndLinkTargetsLine(line: string): string {
+  // Unwrap markdown `[label](target)` -> `label` in linear O(n) time so link/image targets never contribute dates.
+  const len = line.length;
+  let out = '';
+  let noBracket = false;
+  let noParen = false;
+  let cachedFailedCloseBracket = -2;
+  let i = 0;
+
+  while (i < len) {
+    const ch = line[i]!;
+    if (!noBracket && !noParen && (ch === '[' || (ch === '!' && line[i + 1] === '['))) {
+      const bracketStart = ch === '!' ? i + 1 : i;
+      if (bracketStart >= cachedFailedCloseBracket) {
+        const closeBracket = line.indexOf(']', bracketStart + 1);
+        if (closeBracket === -1) {
+          noBracket = true;
+        } else if (line[closeBracket + 1] === '(') {
+          const closeParen = line.indexOf(')', closeBracket + 2);
+          if (closeParen === -1) {
+            noParen = true;
+          } else {
+            out += line.slice(bracketStart + 1, closeBracket);
+            i = closeParen + 1;
+            continue;
+          }
+        } else {
+          cachedFailedCloseBracket = closeBracket;
+        }
+      }
+    }
+    out += ch;
+    i++;
+  }
+
+  return out.replace(/(?:https?|ftp):\/\/[^\s)\]>]+|(?:mailto|tel):[^\s)\]>]+/gi, ' ');
+}
+
+function stripUrlsAndLinkTargetsPreservingLines(raw: string): string {
+  const normalized = raw.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
+  return normalized.split('\n').map(stripUrlsAndLinkTargetsLine).join('\n');
+}
+
 /** Collects all explicit calendar dates (`YYYY-MM-DD`) grounded in the source note text in O(n) linear time. */
 export function collectExplicitDatesFromNote(sourceText: string): Set<string> {
   const dates = new Set<string>();
-  const folded = foldText(stripInvisibleFormat(sourceText).normalize('NFKC'));
+  const withoutLinks = stripUrlsAndLinkTargetsPreservingLines(stripInvisibleFormat(sourceText).normalize('NFKC'));
+  const folded = foldText(withoutLinks);
 
-  for (const match of folded.matchAll(/(^|[^\d./-])(\d{4})([./-])(\d{1,2})\3(\d{1,2})(?!\d)(?![./-]\d)/g)) {
+  for (const match of folded.matchAll(/(^|[^\p{L}\d_./-])(\d{4})([./-])(\d{1,2})\3(\d{1,2})(?![\p{L}\d_])(?![./-][\p{L}\d_])/gu)) {
     const iso = toValidIsoDate(Number(match[2]), Number(match[4]), Number(match[5]));
     if (iso) dates.add(iso);
   }
-  for (const match of folded.matchAll(/(^|[^\d./-])(\d{1,2})([./-])(\d{1,2})\3(\d{2}|\d{4})(?!\d)(?![./-]\d)/g)) {
+  for (const match of folded.matchAll(/(^|[^\p{L}\d_./-])(\d{1,2})([./-])(\d{1,2})\3(\d{2}|\d{4})(?![\p{L}\d_])(?![./-][\p{L}\d_])/gu)) {
     const first = Number(match[2]);
     const second = Number(match[4]);
+    const sep = match[3]!;
     const rawYear = match[5]!;
+    // Reject dotted 2-digit suffixes like `1.2.26` (version numbers) unless a full 4-digit year is given.
+    if (rawYear.length === 2 && sep === '.') continue;
     const year = parseExplicitYear(rawYear);
     if (year === null) continue;
     const dmy = toValidIsoDate(year, second, first);
@@ -698,20 +745,20 @@ export function collectExplicitDatesFromNote(sourceText: string): Set<string> {
       if (mdy) dates.add(mdy);
     }
   }
-  for (const match of folded.matchAll(/(^|[^\d])(\d{1,2})\s+thang\s+(\d{1,2})(?:\s+nam\s+|,\s*)(\d{4})(?!\d)/g)) {
+  for (const match of folded.matchAll(/(^|[^\p{L}\d_])(\d{1,2})[ \t]+thang[ \t]+(\d{1,2})(?:[ \t]+nam[ \t]+|,[ \t]*)(\d{4})(?![\p{L}\d_])/gu)) {
     const iso = toValidIsoDate(Number(match[4]), Number(match[3]), Number(match[2]));
     if (iso) dates.add(iso);
   }
-  for (const match of folded.matchAll(/\b([a-z]{3,9})\s+(\d{1,2}),?\s+(\d{4})\b/g)) {
-    const month = MONTH_NAMES[match[1] ?? ''];
-    if (!month) continue;
-    const iso = toValidIsoDate(Number(match[3]), month, Number(match[2]));
-    if (iso) dates.add(iso);
-  }
-  for (const match of folded.matchAll(/\b(\d{1,2})\s+([a-z]{3,9}),?\s+(\d{4})\b/g)) {
+  for (const match of folded.matchAll(/(^|[^\p{L}\d_])([a-z]{3,9})[ \t]+(\d{1,2}),?[ \t]+(\d{4})(?![\p{L}\d_])/gu)) {
     const month = MONTH_NAMES[match[2] ?? ''];
     if (!month) continue;
-    const iso = toValidIsoDate(Number(match[3]), month, Number(match[1]));
+    const iso = toValidIsoDate(Number(match[4]), month, Number(match[3]));
+    if (iso) dates.add(iso);
+  }
+  for (const match of folded.matchAll(/(^|[^\p{L}\d_])(\d{1,2})[ \t]+([a-z]{3,9}),?[ \t]+(\d{4})(?![\p{L}\d_])/gu)) {
+    const month = MONTH_NAMES[match[3] ?? ''];
+    if (!month) continue;
+    const iso = toValidIsoDate(Number(match[4]), month, Number(match[2]));
     if (iso) dates.add(iso);
   }
 
@@ -746,9 +793,12 @@ export function checkProposedKickoff(
     throw new KickoffFromNoteError('PROPOSAL_UNPARSABLE', 'Model output missing project name');
   }
 
-  const sourceText = `${input.noteTitle}\n${input.noteBody}`;
-  const checkLink = linkGuardFor(sourceText);
-  const groundedDates = collectExplicitDatesFromNote(sourceText);
+  const checkLink = linkGuardFor(`${input.noteTitle}\n${input.noteBody}`);
+  // Scan title and body separately so trailing title tokens cannot join with leading body tokens across fields.
+  const groundedDates = new Set([
+    ...collectExplicitDatesFromNote(input.noteTitle),
+    ...collectExplicitDatesFromNote(input.noteBody),
+  ]);
   const nameResult = sanitizeAiField(parsed.name, KICKOFF_FROM_NOTE_LIMITS.maxNameChars, checkLink);
   if (nameResult.unsafe) {
     throw new KickoffFromNoteError('PROPOSAL_UNSAFE', 'Model output project name rejected by security guard');

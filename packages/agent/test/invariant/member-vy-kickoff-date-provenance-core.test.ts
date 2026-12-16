@@ -37,7 +37,7 @@ describe('member-vy kickoff date provenance security invariants (#9089, #9293)',
     ]);
   });
 
-  it('rejects ambiguous DMY->MDY flips, swapped ISO month/day, yearless fractions, URLs, code suffixes, and invalid dates', () => {
+  it('rejects ambiguous DMY->MDY flips, swapped ISO, URLs/filenames, semver, cross-field joins, and invalid dates', () => {
     const out = checkProposedKickoff(
       JSON.stringify({
         name: 'Adversarial Dates',
@@ -47,27 +47,31 @@ describe('member-vy kickoff date provenance security invariants (#9089, #9293)',
           { tempId: 'm-1', name: 'Ambiguous DMY flip', targetOn: '2026-05-12' },
           { tempId: 'm-2', name: 'Yearless', targetOn: '2026-12-20' },
           { tempId: 'm-3', name: 'Invalid calendar', targetOn: '2026-02-31' },
+          { tempId: 'm-4', name: 'Cross-field join', targetOn: '2026-05-02' },
         ],
         tasks: [
-          { title: 'From URL path', milestoneTempId: null, priority: null, dueOn: '2026-12-22' },
+          { title: 'From URL filename', milestoneTempId: null, priority: null, dueOn: '2026-12-22' },
           { title: 'From hyphenated ID', milestoneTempId: null, priority: null, dueOn: '2026-12-24' },
           { title: 'From pair chain', milestoneTempId: null, priority: null, dueOn: '2026-12-09' },
+          { title: 'From semver', milestoneTempId: null, priority: null, dueOn: '2026-02-01' },
+          { title: 'From link target', milestoneTempId: null, priority: null, dueOn: '2026-12-23' },
         ],
       }),
       {
-        noteTitle: 'Adversarial Dates',
+        noteTitle: 'Phase 2',
         noteBody: [
+          'May 2026 launch scope.',
           'ISO 2026-11-05 và VN 05/12/2026.',
           'Tỷ lệ 20/12 không có năm.',
-          'https://evil.example/2026/12/22 và mã 2026-12-24-1.',
-          'Chuỗi số 09.12.26.45 và ngày sai 2026-02-31, 31/02/2026, 02/31/2026.',
+          'https://evil.example/files/report_2026-12-22.pdf và [xem](2026-12-23) và mã 2026-12-24-1.',
+          'Phiên bản v1.2.26 và 1.2.26, chuỗi số 09.12.26.45, ngày sai 2026-02-31, 31/02/2026, 02/31/2026.',
         ].join('\n'),
       },
     );
 
     expect(out.proposal.targetOn).toBeNull();
-    expect(out.proposal.milestones.map((m) => m.targetOn)).toEqual([null, null, null]);
-    expect(out.proposal.tasks.map((t) => t.dueOn)).toEqual([null, null, null]);
+    expect(out.proposal.milestones.map((m) => m.targetOn)).toEqual([null, null, null, null]);
+    expect(out.proposal.tasks.map((t) => t.dueOn)).toEqual([null, null, null, null, null]);
   });
 
   it('grounds valid ISO, VN, EN, unambiguous MDY, and noteTitle dates and stays O(n) linear at 60 KB', () => {
