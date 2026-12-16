@@ -850,6 +850,75 @@ describe('MeetingOpenActions UX Overhaul M2a (#9220)', () => {
     expect(container.querySelector('[data-testid="open-actions-overdue-summary"]')?.textContent).toContain('1');
   });
 
+  it('coordinates optimistic waves across component unmount and remount on the same QueryClient', async () => {
+    const idA = '00000000-0000-4000-8000-000000000b41';
+    const idB = '00000000-0000-4000-8000-000000000b42';
+    const idC = '00000000-0000-4000-8000-000000000b43';
+    const initial = makeResponse(
+      [
+        makeRow({ id: idA, title: 'Việc mount 1', overdue: true }),
+        makeRow({ id: idB, title: 'Việc mount 2', overdue: false }),
+        makeRow({ id: idC, title: 'Việc giữ lại', overdue: false }),
+      ],
+      { totalOpen: 3, overdueCount: 1 },
+    );
+
+    const gates = new Map<string, { reject: (err: Error) => void }>();
+    let rejectNextRefetch = false;
+    state.openHandler = async () => {
+      if (rejectNextRefetch) throw new Error('OFFLINE');
+      return initial;
+    };
+    state.acceptHandler = (payload) =>
+      new Promise((_resolve, reject) => {
+        gates.set(String(payload.itemId), { reject });
+      });
+
+    // Mount #1: accept A (0ms removal), then unmount while A is still in flight.
+    const mount1 = await mountOpenActions('vi');
+    await waitUntil(() => mount1.querySelectorAll('[data-testid="open-action-card"]').length === 3, 'mount1 initial');
+    const btnA = mount1.querySelector(`[data-open-action-id="${idA}"] [data-testid="open-action-quick-accept"]`);
+    await act(async () => {
+      if (btnA) clickNode(btnA);
+      await flushAsync();
+    });
+    expect(mount1.querySelectorAll('[data-testid="open-action-card"]').map((c) => c.getAttribute('data-open-action-id'))).toEqual([idB, idC]);
+
+    await domHarness.teardownScopedDom();
+
+    // Mount #2 (same org, same QueryClient without clear): reads cached [B, C], accepts B before A settles.
+    const mount2 = await mountOpenActions('vi');
+    await waitUntil(() => mount2.querySelectorAll('[data-testid="open-action-card"]').length === 2, 'mount2 cached');
+    const btnB = mount2.querySelector(`[data-open-action-id="${idB}"] [data-testid="open-action-quick-accept"]`);
+    expect(btnB).not.toBeNull();
+    await act(async () => {
+      if (btnB) clickNode(btnB);
+      await flushAsync();
+    });
+    expect(mount2.querySelectorAll('[data-testid="open-action-card"]').map((c) => c.getAttribute('data-open-action-id'))).toEqual([idC]);
+    expect(mount2.querySelector('[data-testid="open-actions-total-badge"]')?.textContent).toContain('1');
+
+    // Keep refetch failing so only wave coordination restores rows cleanly.
+    rejectNextRefetch = true;
+
+    // A fails on unmounted Mount #1 -> A restores while B (still in flight on Mount #2) stays removed.
+    await act(async () => {
+      gates.get(idA)?.reject(new Error('FAIL_MOUNT1_A'));
+      await flushAsync();
+    });
+    expect(mount2.querySelectorAll('[data-testid="open-action-card"]').map((c) => c.getAttribute('data-open-action-id'))).toEqual([idA, idC]);
+    expect(mount2.querySelector('[data-testid="open-actions-total-badge"]')?.textContent).toContain('2');
+
+    // B fails on Mount #2 -> B restores WITHOUT wiping out A restored from Mount #1!
+    await act(async () => {
+      gates.get(idB)?.reject(new Error('FAIL_MOUNT2_B'));
+      await flushAsync();
+    });
+    expect(mount2.querySelectorAll('[data-testid="open-action-card"]').map((c) => c.getAttribute('data-open-action-id'))).toEqual([idA, idB, idC]);
+    expect(mount2.querySelector('[data-testid="open-actions-total-badge"]')?.textContent).toContain('3');
+    expect(mount2.querySelector('[data-testid="open-actions-overdue-summary"]')?.textContent).toContain('1');
+  });
+
   it('ignores stale rollback and error toast when org context changes before mutation settles', async () => {
     const idOrgA = '00000000-0000-4000-8000-000000000b21';
     const idOrgB = '00000000-0000-4000-8000-000000000b22';

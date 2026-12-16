@@ -302,7 +302,19 @@ type SnapshotClient = Pick<typeof queryClient, 'getQueriesData'> &
 type RestoreClient = Pick<typeof queryClient, 'setQueryData'> &
   Partial<Pick<typeof queryClient, 'getQueryCache'>>;
 
+interface OptimisticWave {
+  slug: string;
+  baseline: OpenActionListSnapshot;
+  inFlight: number;
+  settled: boolean;
+  pendingIds: Set<string>;
+  confirmedIds: Set<string>;
+  handledRows: Map<string, OpenActionItemRow>;
+}
+
 const SNAPSHOT_QUERIES = new WeakMap<OpenActionListSnapshot, Map<string, unknown>>();
+const WAVE_BY_CLIENT = new WeakMap<object, OptimisticWave>();
+const ACTIVE_SLUG_BY_CLIENT = new WeakMap<object, string>();
 
 function openListInputFromQueryKey(key: QueryKey): OpenActionItemsInput | undefined {
   const meta = key[1];
@@ -1314,17 +1326,6 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
   const bulkRunningRef = useRef(false);
   const activeSlugRef = useRef(slug);
   activeSlugRef.current = slug;
-  const nextWaveIdRef = useRef(0);
-  const activeWaveRef = useRef<{
-    id: number;
-    slug: string;
-    baseline: OpenActionListSnapshot;
-    inFlight: number;
-    settled: boolean;
-    pendingIds: Set<string>;
-    confirmedIds: Set<string>;
-    handledRows: Map<string, OpenActionItemRow>;
-  } | null>(null);
   const acceptedIdsRef = useRef<Set<string>>(new Set());
   const dismissedIdsRef = useRef<Set<string>>(new Set());
   const itemDraftsRef = useRef<Map<string, OpenActionAcceptDraft>>(new Map());
@@ -1341,13 +1342,17 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
 
   useEffect(() => {
     activeSlugRef.current = slug;
+    ACTIVE_SLUG_BY_CLIENT.set(queryClient, slug);
+    const currentWave = WAVE_BY_CLIENT.get(queryClient);
+    if (currentWave && currentWave.slug !== slug) {
+      WAVE_BY_CLIENT.delete(queryClient);
+    }
     bulkRunningRef.current = false;
     setBulkAccepting(false);
     setPendingBulkAcceptCount(0);
     setBulkDismissing(false);
     setPendingBulkDismissCount(0);
     setBulkError(null);
-    activeWaveRef.current = null;
   }, [slug]);
 
   useModulesVersion();
@@ -1441,24 +1446,25 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
     });
   }, []);
 
-  type OptimisticWave = NonNullable<typeof activeWaveRef.current>;
-
-  const isWaveLive = (wave: OptimisticWave | null): wave is OptimisticWave =>
-    wave !== null && activeSlugRef.current === wave.slug && snapshotMatchesLiveCache(wave.baseline);
+  const isWaveLive = (wave: OptimisticWave | null | undefined): wave is OptimisticWave => {
+    if (!wave || activeSlugRef.current !== wave.slug) return false;
+    const latestSlug = ACTIVE_SLUG_BY_CLIENT.get(queryClient);
+    if (latestSlug !== undefined && latestSlug !== wave.slug) return false;
+    return snapshotMatchesLiveCache(wave.baseline);
+  };
 
   const applyOptimisticRemoval = (rowsToRemove: readonly OpenActionItemRow[]): OptimisticWave => {
     void queryClient.cancelQueries({ queryKey: orpc.meetings.actionItems.openList.key() });
     const currentSnapshot = snapshotOpenActionCaches();
-    const existingWave = activeWaveRef.current;
+    const existingWave = WAVE_BY_CLIENT.get(queryClient) ?? null;
     const canReuseWave =
       existingWave !== null &&
       !existingWave.settled &&
-      existingWave.slug === activeSlugRef.current &&
-      snapshotMatchesLiveCache(existingWave.baseline);
+      existingWave.baseline.length > 0 &&
+      isWaveLive(existingWave);
     const wave: OptimisticWave = canReuseWave
       ? existingWave
       : {
-          id: (nextWaveIdRef.current += 1),
           slug: activeSlugRef.current,
           baseline: currentSnapshot,
           inFlight: 0,
@@ -1480,7 +1486,7 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
         }
       }
     }
-    activeWaveRef.current = wave;
+    WAVE_BY_CLIENT.set(queryClient, wave);
     const ids = new Set<string>();
     for (const row of rowsToRemove) {
       ids.add(row.id);
@@ -1504,15 +1510,17 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
           }),
         );
       }
-      setSelectedIds((prev) => {
-        let changed = false;
-        const next = new Set(prev);
-        for (const id of ids) {
-          if (next.delete(id)) changed = true;
-        }
-        return changed ? next : prev;
-      });
-      setOptimisticTick((n) => n + 1);
+      if (mountedRef.current) {
+        setSelectedIds((prev) => {
+          let changed = false;
+          const next = new Set(prev);
+          for (const id of ids) {
+            if (next.delete(id)) changed = true;
+          }
+          return changed ? next : prev;
+        });
+        setOptimisticTick((n) => n + 1);
+      }
     });
     return wave;
   };
@@ -1535,20 +1543,22 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
       restoreOpenActionCaches(wave.baseline, keepRemoved, queryClient, {
         removedRows: activeRows,
       });
-      setOptimisticTick((n) => n + 1);
+      if (mountedRef.current) {
+        setOptimisticTick((n) => n + 1);
+      }
     });
   };
 
   const completeOptimisticBatch = (wave: OptimisticWave, settledIds: readonly string[]): void => {
     if (!isWaveLive(wave) || wave.settled) {
-      if (activeWaveRef.current === wave) activeWaveRef.current = null;
+      if (WAVE_BY_CLIENT.get(queryClient) === wave) WAVE_BY_CLIENT.delete(queryClient);
       return;
     }
     for (const id of settledIds) wave.pendingIds.delete(id);
     wave.inFlight = Math.max(0, wave.inFlight - 1);
     if (wave.inFlight === 0) {
       wave.settled = true;
-      if (activeWaveRef.current === wave) activeWaveRef.current = null;
+      if (WAVE_BY_CLIENT.get(queryClient) === wave) WAVE_BY_CLIENT.delete(queryClient);
       invalidateOpenActionQueries();
     }
   };
@@ -1658,8 +1668,8 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
   });
 
   const handleSubmitAccept = (vars: AcceptOpenActionVariables) => {
-    const wave = activeWaveRef.current;
-    if (wave && !wave.settled && wave.slug === activeSlugRef.current && wave.pendingIds.has(vars.row.id)) {
+    const wave = WAVE_BY_CLIENT.get(queryClient);
+    if (wave && !wave.settled && isWaveLive(wave) && wave.pendingIds.has(vars.row.id)) {
       return;
     }
     singleAccept.mutate(vars);
