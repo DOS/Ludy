@@ -50,6 +50,14 @@ export const HOOK_DEFINER_EXECUTORS: Readonly<Record<string, readonly string[]>>
   dy_bundle_meeting_source: ['ludy_worker'],
 };
 
+// Exact parameter signatures pinned for strictly locked exceptions (#9313#issuecomment-7773671128).
+export const HOOK_DEFINER_ARG_TYPES: Readonly<Record<string, readonly string[]>> = {
+  dy_bundle_meeting_source: ['uuid', 'uuid'],
+};
+
+// Strictly locked single-column/exact-column exceptions where extra ALLOWED_SCALARS or key_id/kind columns are refused.
+export const EXACT_SCHEMA_DEFINERS: ReadonlySet<string> = new Set(['dy_bundle_meeting_source']);
+
 // The only two functions that may return a column named `body`, whatever its type.
 export const BODY_FUNCTIONS: readonly string[] = ['hook_delivery_get', 'chat_post_get'];
 
@@ -58,23 +66,27 @@ export function validateDefinerReturnType(rawRetType: string, proname = ''): { o
   const norm = rawRetType.toLowerCase().trim();
   if (norm === 'trigger') return { ok: true };
   const stripped = norm.replace(/^setof\s+/, '');
-  if (ALLOWED_SCALARS.has(stripped)) return { ok: true };
+  const exception = Object.hasOwn(HOOK_DEFINER_TEXT, proname)
+    ? HOOK_DEFINER_TEXT[proname]
+    : Object.hasOwn(PENDING_HOOK_DEFINER_TEXT, proname)
+      ? PENDING_HOOK_DEFINER_TEXT[proname]
+      : undefined;
+  const exactOnly = EXACT_SCHEMA_DEFINERS.has(proname);
+  if (!exactOnly && ALLOWED_SCALARS.has(stripped)) return { ok: true };
   const tableMatch = stripped.match(/^table\s*\((.*)\)$/);
   if (tableMatch) {
     const cols = (tableMatch[1] as string).split(',').map((c) => c.trim()).filter(Boolean);
     if (cols.length === 0) return { ok: false, reason: 'empty TABLE(...) definition' };
-    const exception = Object.hasOwn(HOOK_DEFINER_TEXT, proname)
-      ? HOOK_DEFINER_TEXT[proname]
-      : Object.hasOwn(PENDING_HOOK_DEFINER_TEXT, proname)
-        ? PENDING_HOOK_DEFINER_TEXT[proname]
-        : undefined;
+    if (exactOnly && (!exception || cols.length !== Object.keys(exception).length)) {
+      return { ok: false, reason: `${proname} must return strictly its exact approved columns (${exception ? Object.keys(exception).join(', ') : 'none'})` };
+    }
     for (const col of cols) {
       const parts = col.split(/\s+/);
       const colName = parts[0] as string;
       const colType = parts.slice(1).join(' ');
       if (colName === 'body' && !BODY_FUNCTIONS.includes(proname)) return { ok: false, reason: `a column named body is returned only by ${BODY_FUNCTIONS.join(' and ')}: ${proname || '(function)'} has ${col}` };
-      if (ALLOWED_SCALARS.has(colType)) continue;
-      if ((colType === 'text' || colType === 'varchar' || colType === 'character varying') && (colName === 'key_id' || colName === 'kind')) continue;
+      if (!exactOnly && ALLOWED_SCALARS.has(colType)) continue;
+      if (!exactOnly && (colType === 'text' || colType === 'varchar' || colType === 'character varying') && (colName === 'key_id' || colName === 'kind')) continue;
       if (exception && Object.hasOwn(exception, colName) && exception[colName] === colType) continue;
       return { ok: false, reason: `disallowed column in TABLE(...): ${col} (type ${colType} not permitted for ${colName})` };
     }

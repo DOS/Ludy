@@ -24,7 +24,7 @@ import { Runtime } from '@ludy/kernel-runtime';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { TEST_MANIFESTS } from './fixtures/manifests.ts';
 import { contextToken } from './fixtures/context-token.ts';
-import { BODY_FUNCTIONS, HOOK_DEFINER_EXECUTORS, HOOK_DEFINER_TEXT, PENDING_HOOK_DEFINER_TEXT, validateDefinerReturnType } from './fixtures/definer-return-types.ts';
+import { BODY_FUNCTIONS, HOOK_DEFINER_ARG_TYPES, HOOK_DEFINER_EXECUTORS, HOOK_DEFINER_TEXT, PENDING_HOOK_DEFINER_TEXT, validateDefinerReturnType } from './fixtures/definer-return-types.ts';
 import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswords, type DbIdentifiers } from './fixtures/db-identifiers.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -854,9 +854,14 @@ suite('meeting notes readers and permissions on PostgreSQL (#2575, ADR-0047)', (
   // the other login role included), and nothing outside BODY_FUNCTIONS returns a column named body.
   it('grants the eight active and one pending definers that return text to their own role alone', async () => {
     const { rows } = await admin((c) =>
-      c.query<{ proname: string; grantees: string[]; rettype: string }>(
+      c.query<{ proname: string; grantees: string[]; rettype: string; argtypes: string[] }>(
         `SELECT p.proname,
                 pg_get_function_result(p.oid) AS rettype,
+                ARRAY(
+                  SELECT pg_catalog.format_type(x.argtype, NULL)
+                  FROM pg_catalog.unnest(p.proargtypes) WITH ORDINALITY AS x(argtype, ord)
+                  ORDER BY x.ord
+                )::text[] AS argtypes,
                 COALESCE((SELECT array_agg(DISTINCT (CASE WHEN x.grantee = 0 THEN 'PUBLIC' ELSE (SELECT r.rolname FROM pg_roles r WHERE r.oid = x.grantee)::text END)::text)
                           FROM aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) x WHERE x.grantee <> p.proowner), '{}'::text[]) AS grantees
          FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
@@ -867,8 +872,14 @@ suite('meeting notes readers and permissions on PostgreSQL (#2575, ADR-0047)', (
     // All eight exist as SECURITY DEFINER on main (#5033), so none may be missing from the audit below.
     expect(present.map((r) => r.proname).sort(), 'the catalog query must find all eight text-returning definers').toEqual(Object.keys(HOOK_DEFINER_TEXT).sort());
     const pendingPresent = rows.filter((r) => Object.hasOwn(PENDING_HOOK_DEFINER_TEXT, r.proname));
+    for (const pendingName of Object.keys(PENDING_HOOK_DEFINER_TEXT)) {
+      expect(pendingPresent.filter((r) => r.proname === pendingName).length, `${pendingName} may have at most one overload`).toBeLessThanOrEqual(1);
+    }
     for (const fn of [...present, ...pendingPresent]) {
       expect([...fn.grantees].sort(), `${fn.proname} is executable by ${HOOK_DEFINER_EXECUTORS[fn.proname]?.join(', ')} alone`).toEqual([...(HOOK_DEFINER_EXECUTORS[fn.proname] ?? [])].sort());
+      if (Object.hasOwn(HOOK_DEFINER_ARG_TYPES, fn.proname)) {
+        expect(fn.argtypes, `${fn.proname} argument signature must match exact approved types`).toEqual([...(HOOK_DEFINER_ARG_TYPES[fn.proname] ?? [])]);
+      }
     }
     // A function that has text columns only by the exception: one that does not return `body` is not hook_delivery_get, and none other may.
     for (const fn of rows.filter((r) => /\bbody\b/i.test(r.rettype))) expect(BODY_FUNCTIONS, `only ${BODY_FUNCTIONS.join(' and ')} return a body column, not ${fn.proname}`).toContain(fn.proname);

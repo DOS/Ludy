@@ -2,7 +2,7 @@
 // The rule for what a ludy_meetings SECURITY DEFINER function may return (issue #2575, ADR-0047) and its locked exception (owner decision of 2026-11-15, meetings integrations A6, #3164, extended by one function for B4, #3168, by one for #3499, by one for #4043, by one for #4822, and by one pending for #9313#issuecomment-7773671128),
 // tried without a database: every other function that returns text still fails, the named ones (eight active plus pending dy_bundle_meeting_source) pass only with their named columns and exact types (B4, #3168, added chat_post_get the same day; #3499 added terms_for_member_vy; #4043 added glossary_for_recorder; #4822 added minutes_link_view; #9313 added dy_bundle_meeting_source pending Step 1), and `body` is returned by hook_delivery_get and chat_post_get alone.
 import { describe, expect, it } from 'vitest';
-import { BODY_FUNCTIONS, HOOK_DEFINER_EXECUTORS, HOOK_DEFINER_TEXT, PENDING_HOOK_DEFINER_TEXT, validateDefinerReturnType } from './fixtures/definer-return-types.ts';
+import { BODY_FUNCTIONS, EXACT_SCHEMA_DEFINERS, HOOK_DEFINER_ARG_TYPES, HOOK_DEFINER_EXECUTORS, HOOK_DEFINER_TEXT, PENDING_HOOK_DEFINER_TEXT, validateDefinerReturnType } from './fixtures/definer-return-types.ts';
 
 const ok = (type: string, name?: string) => validateDefinerReturnType(type, name).ok;
 
@@ -57,6 +57,9 @@ describe('what a ludy_meetings definer may return', () => {
       ['minutes_link_view', 'TABLE(page jsonb, body jsonb)'],
       ['minutes_link_view', 'TABLE(page jsonb, transcript jsonb)'],
       ['dy_bundle_meeting_source', 'TABLE(minutes jsonb, title text)'],
+      ['dy_bundle_meeting_source', 'TABLE(minutes jsonb, kind text)'],
+      ['dy_bundle_meeting_source', 'TABLE(minutes jsonb, transcript bytea)'],
+      ['dy_bundle_meeting_source', 'TABLE(minutes jsonb, id uuid)'],
       ['dy_bundle_meeting_source', 'TABLE(title text)'],
       ['dy_bundle_meeting_source', 'TABLE(summary text)'],
       ['dy_bundle_meeting_source', 'TABLE(minutes jsonb, body jsonb)'],
@@ -91,7 +94,8 @@ describe('what a ludy_meetings definer may return', () => {
     for (const name of ['hook_get_all', 'hook_delivery', 'hook_target2', 'Hook_Get', 'hook_gett', 'toString', 'constructor', '__proto__']) expect(ok('TABLE(id uuid, url text)', name), name).toBe(false);
     for (const name of ['glossary_for_recorder_all', 'Glossary_For_Recorder', 'glossary_for_member']) expect(ok('TABLE(term text)', name), name).toBe(false);
     for (const name of ['minutes_link_view_all', 'Minutes_Link_View', 'minutes_link_get', 'minutes_view']) expect(ok('TABLE(page jsonb)', name), name).toBe(false);
-    for (const name of ['dy_bundle_meeting_source_all', 'Dy_Bundle_Meeting_Source', 'dy_bundle_source', 'dy_bundle_meeting_view']) expect(ok('TABLE(minutes jsonb)', name), name).toBe(false);
+    for (const name of ['dy_bundle_meeting_source_all', 'Dy_Bundle_Meeting_Source', 'dy_bundle_source', 'dy_bundle_meeting_view', 'toString', 'constructor', '__proto__']) expect(ok('TABLE(minutes jsonb)', name), name).toBe(false);
+    expect(ok('uuid', 'dy_bundle_meeting_source')).toBe(false);
   });
 
   it('lets only hook_delivery_get and chat_post_get return a column named body, in any type', () => {
@@ -116,6 +120,10 @@ describe('what a ludy_meetings definer may return', () => {
       minutes_link_view: ['ludy_app'],
       dy_bundle_meeting_source: ['ludy_worker'],
     });
+    expect(HOOK_DEFINER_ARG_TYPES).toEqual({
+      dy_bundle_meeting_source: ['uuid', 'uuid'],
+    });
+    expect([...EXACT_SCHEMA_DEFINERS]).toEqual(['dy_bundle_meeting_source']);
     expect(Object.keys(HOOK_DEFINER_EXECUTORS).sort()).toEqual([...Object.keys(HOOK_DEFINER_TEXT), ...Object.keys(PENDING_HOOK_DEFINER_TEXT)].sort());
   });
 });
