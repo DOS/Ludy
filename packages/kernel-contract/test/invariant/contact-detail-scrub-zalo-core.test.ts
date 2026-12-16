@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The scrub cases of #9140, part 3, #9156, #9162, #9186 and #9192 (#9153: a link, an address or a scheme word that the scrub removes next to a mobile-sized number: the number may not be returned), kept where the invariant suite runs them from the base
-// branch (#9103), so that a pull request cannot loosen the scrub and these tests together. Copied from contact-detail-scrub-zalo.test.ts (in full, as of #9266), which stays as it is.
+// branch (#9103), so that a pull request cannot loosen the scrub and these tests together. Copied from contact-detail-scrub-zalo.test.ts (as of #9266, without the test that 9-digit sizes next to a unit are kept, which stays in the unit file), which stays as it is.
 import { describe, expect, it } from 'vitest';
 import { scrubContactDetails } from '../../src/contact-detail.ts';
 
@@ -286,12 +286,5 @@ describe('scrubContactDetails: a unit next to the groups, the window that ends b
     }
   });
 
-  it('keeps sizes with their unit whatever number of words stands in front of them', () => {
-    const words = ['xem', 'm\u1eabu', 't\u1ee7', 'g\u1ed7', 'cao', 'gi\u00e1', 'r\u1ebb', 'b\u00e0n', 'gh\u1ebf'];
-    for (let count = 0; count <= words.length; count += 1) {
-      const text = `https://shop.vn ${words.slice(0, count).join(' ')} 800 x 600 x 180 mm`;
-      expect(scrubContactDetails(text, 300), text).toContain('800 x 600 x 180 mm');
-    }
-    expect(scrubContactDetails('t\u1ee7 g\u1ed7 cao 800 x 600 x 180 mm, xem m\u1eabu gi\u00e1 r\u1ebb https://shop.vn', 300)).toContain('800 x 600 x 180 mm');
-  });
+  // The test that sizes with their unit (800 x 600 x 180 mm, with 0 to 9 words in front) are kept lives in the unit file: the invariant suite holds only what must be held and the keeps of figures that are no phone number.
 });
