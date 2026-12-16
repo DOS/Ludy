@@ -247,7 +247,7 @@ describe('scrubContactDetails: the same short word, or a single letter, between 
   });
 
   it('stays linear on 200k characters of figures joined by short words', () => {
-    for (const unit of ['zalo.me 1 em 2 em 3 em ', '1 a 2 b 3 c zalo.me ', 'zalo.me 12 x 34 x 56 x 78 x ', 'a 1 a 2 a 3 a 4 zalo.me ', 'zalo.me xem m\u1eabu t\u1ee7 g\u1ed7 cao 800 x 600 x 180 mm ', 'zalo.me 0912 x 345 x 678 kg ', 'zalo.me 1 - - - 2 x 3 x 4 - - - kg ', 'zalo.me +84 912 x 345 x 678 kg ', 'nh\u00e9 anh ch\u1ecb \u01a1i xem 0 x 912 x 345 x 678 kg zalo.me ', 'zalo.me 0815 x 555 x 651 x 216 x 505 x 832 x 7 x 755 x 325 ', '+84 815 x 555 x 651 x 216 zalo.me ', '- '.repeat(39) + 'x 912 x 345 x 678 kg nh\u00e9 anh ch\u1ecb \u01a1i zalo.me ', 'zalo.me 1 x 0815 x 555 x 651 x ', '1 x 0815 x 555 x 651 x 216 x 505 zalo.me ', '0815 x 555 x 651 x 216 x 505 x 8 x 9 x 10 x 11 x 12 x 13 x 14 x 15 x 16 x 17 x 18 zalo.me ', '- '.repeat(39) + '0815 x 555 x 651 x 216 x 505 x 832 x zalo.me ', 'zalo.me 9 giờ 08, 15 giờ 55, 16 giờ 51, ']) {
+    for (const unit of ['zalo.me 1 em 2 em 3 em ', '1 a 2 b 3 c zalo.me ', 'zalo.me 12 x 34 x 56 x 78 x ', 'a 1 a 2 a 3 a 4 zalo.me ', 'zalo.me xem m\u1eabu t\u1ee7 g\u1ed7 cao 800 x 600 x 180 mm ', 'zalo.me 0912 x 345 x 678 kg ', 'zalo.me 1 - - - 2 x 3 x 4 - - - kg ', 'zalo.me +84 912 x 345 x 678 kg ', 'nh\u00e9 anh ch\u1ecb \u01a1i xem 0 x 912 x 345 x 678 kg zalo.me ', 'zalo.me 0815 x 555 x 651 x 216 x 505 x 832 x 7 x 755 x 325 ', '+84 815 x 555 x 651 x 216 zalo.me ', '- '.repeat(39) + 'x 912 x 345 x 678 kg nh\u00e9 anh ch\u1ecb \u01a1i zalo.me ', 'zalo.me 1 x 0815 x 555 x 651 x ', '1 x 0815 x 555 x 651 x 216 x 505 zalo.me ', '0815 x 555 x 651 x 216 x 505 x 8 x 9 x 10 x 11 x 12 x 13 x 14 x 15 x 16 x 17 x 18 zalo.me ', '- '.repeat(39) + '0815 x 555 x 651 x 216 x 505 x 832 x zalo.me ', 'zalo.me 9 giờ 08, 15 giờ 55, 16 giờ 51, ', 'zalo.me 7:09, 2:37, 2:35, ', '8h15, 9h30, 9h45 zalo.me ', 'zalo.me 9 giờ 08 phút, 15 giờ 55 phút, ']) {
       const text = unit.repeat(Math.ceil(200_000 / unit.length)).slice(0, 200_000);
       const started = Date.now();
       scrubContactDetails(`${text}x`, 200);
@@ -441,5 +441,33 @@ describe('scrubContactDetails: a list of times whose groups join to an assigned 
     // No assertion here requires a phone-shaped figure to be returned: these runs start with 00 or 051.
     expect(scrubContactDetails('meet.google.com/x 14 giờ 00, 15 giờ 30, 16 giờ 00', 300)).not.toBe('');
     expect(scrubContactDetails('zalo.me 10 giờ 05, 11 giờ 30, 12 giờ 00', 300)).toContain('10 giờ 05');
+  });
+});
+
+describe('scrubContactDetails: times of day in a row that join to an assigned mobile number are held (#9346, item 10)', () => {
+  // The times of a schedule next to a link are no number to the window (a time of day is no group, "phút" is a word that ends a run), but their digits, joined, can be one: "7:09, 2:37, 2:35" is 709237235, a 0 and 9 digits. The run is held
+  // when it joins to the size of a number that starts with an assigned prefix (the 0 and 9 or 10 digits, 9 digits without the 0, or 84 and 9 or 10), from its first time or without it (one time of junk in front).
+  it('holds times written with a colon, glued with an h, or with the words giờ and phút, on either side of the link', () => {
+    for (const text of [
+      'zalo.me họp 7:09, 2:37, 2:35',
+      'họp 7:09, 2:37, 2:35 zalo.me',
+      'họp 8:15, 9:30, 9:45 meet.google.com/x',
+      'zalo.me 8h15, 9h30, 9h45',
+      '8h15, 9h30, 9h45 zalo.me',
+      'zalo.me lịch: 8h15 - 9h30 - 9h45',
+      'zalo.me 8 giờ 15 phút, 9 giờ 30 phút, 9 giờ 45 phút',
+      'zalo.me 9 giờ 08 phút, 15 giờ 55 phút, 16 giờ 51 phút',
+    ]) {
+      expect(scrubContactDetails(text, 300), text).toBe('');
+    }
+  });
+
+  it('keeps schedules that do not join to an assigned mobile number', () => {
+    // No assertion here requires a phone-shaped figure to be returned: these runs start with 1.
+    expect(scrubContactDetails('zalo.me họp 14:00, 15:30', 300)).not.toBe('');
+    expect(scrubContactDetails('họp 14:00, 15:30, 16:00 zalo.me', 300)).not.toBe('');
+    expect(scrubContactDetails('zalo.me 10h05, 11h30, 12h00', 300)).not.toBe('');
+    expect(scrubContactDetails('zalo.me 10 giờ 30 phút, 11 giờ 30 phút, 12 giờ 00 phút', 300)).not.toBe('');
+    expect(scrubContactDetails('https://shop.vn mở cửa 7:30 - 21:00', 300)).not.toBe('');
   });
 });
