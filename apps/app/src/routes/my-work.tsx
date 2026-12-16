@@ -5,7 +5,7 @@
 // N, J, K, X and E work the to-dos from the keyboard (DESIGN.md §5.2). A to-do can be handed over to a position as a
 // team task, after the member confirms the text the team will read.
 import { isImeComposing } from '../lib/ime.ts';
-import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
@@ -82,7 +82,8 @@ import { getCurrentOrg } from '../lib/http-fetch.ts';
 import { isModuleOff } from '../lib/errors.ts';
 import { SAFETY_POLL_MS, pollEvery, useStreamLive } from '../lib/stream-hook.ts';
 import { dismissToast, toast } from '../lib/toast.ts';
-import { getCacheEpoch } from '../lib/cache-epoch.ts';
+import { createOrgScopedKeepPreviousData, getCacheEpoch } from '../lib/cache-epoch.ts';
+import { readLiveOrgSlug } from '../lib/notes-cache-guard.ts';
 import {
   applyOptimisticTodoComplete,
   applyOptimisticTodoQuickUpdate,
@@ -1367,11 +1368,15 @@ export function MyWorkPage() {
     }),
     [listView, effectiveListFilter, tagFilter, priorityFilter],
   );
+  const readLiveOrg = (): string | null | undefined => readLiveOrgSlug(getCurrentOrg);
+  const keepOrgPreviousData = createOrgScopedKeepPreviousData(queryClient, slug, readLiveOrg);
+  const liveOrgNow = readLiveOrg();
+  const sameLiveOrg = liveOrgNow === undefined || liveOrgNow === null || liveOrgNow === slug;
   const work = useQuery({
     ...orpc.notes.todos.myWork.queryOptions({ input: myWorkInput }),
     refetchInterval,
     enabled: needsWork,
-    placeholderData: keepPreviousData,
+    placeholderData: keepOrgPreviousData,
   });
   const hasTodoFilters = effectiveListFilter !== 'all' || tagFilter !== '' || priorityFilter !== null;
   const streakDoneQuery = useQuery({
@@ -1384,8 +1389,9 @@ export function MyWorkPage() {
     ...orpc.notes.todos.list.queryOptions({ input: closedInput }),
     refetchInterval,
     enabled: view === 'done' || view === 'trash',
-    placeholderData: (prev) =>
-      keepPreviousData(prev) ?? (view === 'done' && !hasTodoFilters ? streakDoneQuery.data : undefined),
+    placeholderData: (prev, prevQuery) =>
+      keepOrgPreviousData(prev, prevQuery) ??
+      (view === 'done' && !hasTodoFilters && sameLiveOrg ? streakDoneQuery.data : undefined),
   });
   const streakDoneItems = view === 'done' && !hasTodoFilters ? (closed.data ?? []) : (streakDoneQuery.data ?? []);
   const weeklyStreak = useMemo(() => computeWeeklyStreak(streakDoneItems, today, viewerTz), [streakDoneItems, today, viewerTz]);
@@ -1503,7 +1509,7 @@ export function MyWorkPage() {
     ...orpc.calendar.get.queryOptions({ input: { from: calendarRange.from, to: calendarRange.to } }),
     enabled: needsCalendarData,
     refetchInterval,
-    placeholderData: keepPreviousData,
+    placeholderData: keepOrgPreviousData,
   });
   const isListTransitioning = list.isPlaceholderData || (needsCalendarData && calendarQuery.isPlaceholderData);
   const openTodoEditor = (todoId: string) => {

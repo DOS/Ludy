@@ -9,15 +9,15 @@ export interface ObservedQueryEntry {
   entry: unknown;
 }
 
-function readLiveOrgSlug(): string | null | undefined {
+export function readLiveOrgSlug(fallback?: () => string | null): string | null | undefined {
   let fn: (() => string | null) | undefined;
   try {
     // Partial vi.mock namespace proxies throw when reading omitted optional exports such as getCurrentOrg.
     fn = (apiModule as { getCurrentOrg?: (() => string | null) | undefined }).getCurrentOrg;
   } catch {
-    return undefined;
+    return fallback?.();
   }
-  return typeof fn === 'function' ? fn() : undefined;
+  return typeof fn === 'function' ? fn() : fallback?.();
 }
 
 export function isSameOrgContext(
