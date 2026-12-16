@@ -214,7 +214,10 @@ vi.mock('@ludy/ui/components/popover', async () => {
       ...rest
     }: { render?: ReactNode; children?: ReactNode; onClick?: (e: unknown) => void } & Record<string, unknown>) => {
       const ctx = useContext(PopoverCtx);
+      const isDisabled =
+        Boolean(rest.disabled) || (isValidElement(render) && Boolean((render.props as { disabled?: boolean }).disabled));
       const handleClick = (e: unknown) => {
+        if (isDisabled) return;
         onClick?.(e);
         ctx.setOpen(!ctx.open);
       };
@@ -262,8 +265,10 @@ vi.mock('@ludy/ui/components/dropdown-menu', async () => {
       ...rest
     }: { render?: ReactNode; children?: ReactNode; onClick?: (e: unknown) => void } & Record<string, unknown>) => {
       const ctx = useContext(MenuCtx);
+      const isDisabled =
+        Boolean(rest.disabled) || (isValidElement(render) && Boolean((render.props as { disabled?: boolean }).disabled));
       const handleClick = (e: unknown) => {
-        if (rest.disabled) return;
+        if (isDisabled) return;
         onClick?.(e);
         ctx.setOpen(!ctx.open);
       };
@@ -849,7 +854,7 @@ describe('Wave 22 Slice 2 (#9215): My Work 0ms optimistic UI, rollback & keepPre
     });
     await flushMicrotasks();
 
-    // Switch back to Open and change Priority filter while new myWork fetch is unresolved -> keepPreviousData preserves rows with zero skeleton.
+    // Switch back to Open and change Priority filter while new myWork fetch is unresolved -> keepPreviousData preserves rows with zero skeleton and locks row mutations.
     const pendingFiltered = createDeferred<MyWork>();
     testState.queryHandlers.set('notes.todos.myWork', () => pendingFiltered.promise);
     const openTab = container.querySelector('[data-testid="my-work-tab-open"]');
@@ -870,11 +875,135 @@ describe('Wave 22 Slice 2 (#9215): My Work 0ms optimistic UI, rollback & keepPre
     await flushMicrotasks();
     expect(container.querySelector('[aria-busy="true"]')).toBeNull();
     expect(container.querySelector('[data-todo-id="todo-1"]')).not.toBeNull();
+    expect(container.querySelector('[data-todo-id="todo-1"]')?.querySelector('[data-testid="todo-priority-checkbox"]')?.disabled).toBe(true);
+    expect(container.querySelector('[data-todo-id="todo-1"]')?.querySelector('[data-testid="todo-timeblock-trigger"]')?.disabled).toBe(true);
 
     await act(async () => {
       pendingFiltered.resolve({ todos: [], tasks: [], tasksTruncated: false, projectsAvailable: true, noSeatHint: false });
     });
     await flushMicrotasks();
+
+    // Switch to Upcoming with overdue todo A (P3), then change Priority filter to P4 while fetch B is unresolved -> bulk overdue reschedule MUST stay locked on placeholder data!
+    const yesterday = addTodoLocalDays(TEST_TODAY, -1);
+    const upcomingOverdueA = makeTodo({
+      id: 'todo-overdue-a',
+      title: 'Việc quá hạn danh sách A',
+      priority: 3,
+      group: 'overdue',
+      overdue: true,
+      dueOn: yesterday,
+    });
+    const upcomingOverdueB = makeTodo({
+      id: 'todo-overdue-b',
+      title: 'Việc quá hạn danh sách B',
+      priority: 4,
+      group: 'overdue',
+      overdue: true,
+      dueOn: yesterday,
+    });
+    const pendingUpcomingB = createDeferred<MyWork>();
+    testState.queryHandlers.set('notes.todos.myWork', (raw) => {
+      const inp = raw as { priority?: number } | undefined;
+      if (inp?.priority === 4) return pendingUpcomingB.promise;
+      if (inp?.priority === 3) {
+        return Promise.resolve({
+          todos: [upcomingOverdueA],
+          tasks: [],
+          tasksTruncated: false,
+          projectsAvailable: true,
+          noSeatHint: false,
+        } satisfies MyWork);
+      }
+      return Promise.resolve({ todos: [], tasks: [], tasksTruncated: false, projectsAvailable: true, noSeatHint: false });
+    });
+
+    const prioSelectP3 = container.querySelector('[data-testid="my-work-priority-filter"]')!;
+    await act(async () => {
+      for (const opt of prioSelectP3.querySelectorAll('option')) opt.selected = opt.value === '3';
+      prioSelectP3.value = '3';
+      prioSelectP3.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+
+    const upcomingTab = container.querySelector('[data-testid="my-work-tab-upcoming"]')!;
+    await act(async () => {
+      upcomingTab.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+    expect(container.querySelector('[data-todo-id="todo-overdue-a"]')).not.toBeNull();
+
+    // Now switch filter to P4 while upcoming P4 fetch is pending -> keeps overdue A dimmed and locks bulk overdue reschedule & row buttons!
+    testState.calls = [];
+    const prioFilterUpcoming = container.querySelector('[data-testid="my-work-priority-filter"]')!;
+    await act(async () => {
+      for (const opt of prioFilterUpcoming.querySelectorAll('option')) opt.selected = opt.value === '4';
+      prioFilterUpcoming.value = '4';
+      prioFilterUpcoming.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+
+    expect(container.querySelector('[aria-busy="true"]')).toBeNull();
+    expect(container.querySelector('[data-testid="my-work-upcoming-agenda"]')?.className).toContain('opacity-70');
+    expect(container.querySelector('[data-todo-id="todo-overdue-a"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="overdue-reschedule-popover-trigger"]')?.disabled).toBe(true);
+    expect(container.querySelector('[data-todo-id="todo-overdue-a"]')?.querySelector('[data-testid="todo-move-next-day"]')?.disabled).toBe(true);
+    expect(container.querySelector('[data-todo-id="todo-overdue-a"]')?.querySelector('[data-testid="todo-priority-checkbox"]')?.disabled).toBe(true);
+
+    // Even if clicks are dispatched to disabled triggers/buttons during transition, zero reschedule/complete mutations fire.
+    await act(async () => {
+      container.querySelector('[data-testid="overdue-reschedule-popover-trigger"]')?.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+      container.querySelector('[data-testid="overdue-reschedule-today"]')?.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+      container.querySelector('[data-todo-id="todo-overdue-a"]')?.querySelector('[data-testid="todo-move-next-day"]')?.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    await flushMicrotasks();
+    expect(testState.calls.some((c) => c.route === 'notes.todos.reschedule')).toBe(false);
+
+    // Resolve P4 upcoming fetch -> replaces overdue A with B and unlocks bulk reschedule targeting only B.
+    testState.mutationHandlers.set('notes.todos.reschedule', () => Promise.resolve({ todoIds: ['todo-overdue-b'] }));
+    await act(async () => {
+      pendingUpcomingB.resolve({
+        todos: [upcomingOverdueB],
+        tasks: [],
+        tasksTruncated: false,
+        projectsAvailable: true,
+        noSeatHint: false,
+      });
+    });
+    await flushMicrotasks();
+
+    expect(container.querySelector('[data-todo-id="todo-overdue-b"]')).not.toBeNull();
+    expect(container.querySelector('[data-todo-id="todo-overdue-a"]')).toBeNull();
+    const unlockedOverdueTrigger = container.querySelector('[data-testid="overdue-reschedule-popover-trigger"]')!;
+    expect(unlockedOverdueTrigger.disabled).toBeFalsy();
+    await act(async () => {
+      unlockedOverdueTrigger.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await act(async () => {
+      container.querySelector('[data-testid="overdue-reschedule-today"]')?.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    await flushMicrotasks();
+    const rescheduledCall = testState.calls.find((c) => c.route === 'notes.todos.reschedule');
+    expect((rescheduledCall?.input as { todoIds?: string[] } | undefined)?.todoIds).toEqual(['todo-overdue-b']);
   });
 
   it('guards cross-org rollback epochs, overlapping quickUpdate dirty details, and mid-flight Quick Capture drafts', async () => {

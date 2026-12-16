@@ -1404,6 +1404,7 @@ export function MyWorkPage() {
     return collectTodosForImportPreview(openItems, doneItems);
   }, [hasTodoFilters, needsWork, work.data?.todos, importOpenTodos.data, view, closed.data, importDoneTodos.data]);
   const list = needsWork ? work : closed;
+  const isListTransitioning = view === 'calendar' ? calendarQuery.isPlaceholderData : list.isPlaceholderData;
   const chart = useQuery({ ...orpc.chart.get.queryOptions(), enabled: (work.data?.tasks.length ?? 0) > 0 });
   const todos = useMemo(() => (needsWork ? (work.data?.todos ?? []) : (closed.data ?? [])), [needsWork, work.data, closed.data]);
   const tasks = useMemo(() => (needsWork && effectiveListFilter === 'all' ? (work.data?.tasks ?? []) : []), [needsWork, effectiveListFilter, work.data]);
@@ -2092,11 +2093,13 @@ export function MyWorkPage() {
   });
 
   const startBulkReschedule = (items: readonly TodoSummary[], dueOn: string) => {
+    if (list.isPlaceholderData) return;
     const todoIds = items.map((item) => item.id).filter((id) => !isOptimisticTodoId(id));
     if (todoIds.length === 0) return;
     reschedule.mutate({ todoIds, dueOn, bulk: true });
   };
   const openBulkReschedulePrompt = (items: readonly TodoSummary[]) => {
+    if (list.isPlaceholderData) return;
     const todoIds = items.map((item) => item.id).filter((id) => !isOptimisticTodoId(id));
     if (todoIds.length === 0) return;
     setReschedulePrompt({ todoIds, bulk: true, dueOn: freshTomorrow() });
@@ -2104,6 +2107,7 @@ export function MyWorkPage() {
   const hasPersistedTodo = (items: readonly TodoSummary[]) => items.some((item) => !isOptimisticTodoId(item.id));
 
   const handleInlineDueChange = (todoId: string, nextDueOn: string | null) => {
+    if (list.isPlaceholderData) return;
     if (nextDueOn !== null) {
       reschedule.mutate({ todoIds: [todoId], dueOn: nextDueOn });
       return;
@@ -2593,7 +2597,7 @@ export function MyWorkPage() {
     const selectedTodo = visibleSelected ? filtered.todos.find((x) => x.id === visibleSelected) : undefined;
     const selectedTask = !selectedTodo && visibleSelected ? filtered.tasks.find((x) => x.id === visibleSelected) : undefined;
     const setFocusedPriority = (priority: TodoPriority) => {
-      if (!writer || !selectedTodo || isOptimisticTodoId(selectedTodo.id) || selectedTodo.status !== 'open' || selectedTodo.priority === priority) return;
+      if (isListTransitioning || !writer || !selectedTodo || isOptimisticTodoId(selectedTodo.id) || selectedTodo.status !== 'open' || selectedTodo.priority === priority) return;
       quickUpdate.mutate({ todoId: selectedTodo.id, priority });
     };
     shortcuts.current = {
@@ -2605,7 +2609,7 @@ export function MyWorkPage() {
       toggleLayout: () => setLayoutMode(layoutMode === 'table' ? 'list' : 'table'),
       toggleSplitCalendar: () => setSplitCalendarOpen(!splitCalendarOpen),
       toggleShortcuts: () => setShortcutsOpen((open) => !open),
-      ...(selectedTodo && !isOptimisticTodoId(selectedTodo.id) && (needsWork || view === 'done') && (selectedTodo.status === 'open' || selectedTodo.status === 'done')
+      ...(selectedTodo && !isListTransitioning && !isOptimisticTodoId(selectedTodo.id) && (needsWork || view === 'done') && (selectedTodo.status === 'open' || selectedTodo.status === 'done')
         ? {
             toggleComplete: () => {
               if (selectedTodo.status === 'done') {
@@ -2623,7 +2627,7 @@ export function MyWorkPage() {
             },
           }
         : {}),
-      ...(selectedTodo && !isOptimisticTodoId(selectedTodo.id) && view !== 'trash'
+      ...(selectedTodo && !isListTransitioning && !isOptimisticTodoId(selectedTodo.id) && view !== 'trash'
         ? {
             open: () => setEditing(selectedTodo.id),
           }
@@ -2634,7 +2638,7 @@ export function MyWorkPage() {
               },
             }
           : {}),
-      ...(selectedTodo && writer && selectedTodo.status === 'open'
+      ...(selectedTodo && !isListTransitioning && writer && selectedTodo.status === 'open'
         ? {
             priority1: () => setFocusedPriority(1),
             priority2: () => setFocusedPriority(2),
@@ -2701,6 +2705,7 @@ export function MyWorkPage() {
 
   const renderTodoActionButtons = (todo: TodoSummary, group: readonly TodoSummary[], layout: 'list' | 'table') => {
     const persistedGroup = group.filter((item) => !isOptimisticTodoId(item.id));
+    const isRowLocked = isOptimisticTodoId(todo.id) || isListTransitioning;
     const up = view === 'open' && displayPrefs.sortBy === 'manual' ? moveTarget(persistedGroup, todo.id, 'up') : null;
     const down = view === 'open' && displayPrefs.sortBy === 'manual' ? moveTarget(persistedGroup, todo.id, 'down') : null;
     const focusActiveRow = isTodoFocusActive(todo.id);
@@ -2730,8 +2735,9 @@ export function MyWorkPage() {
               variant="outline"
               size="xs"
               className="max-md:min-h-11"
-              disabled={isOptimisticTodoId(todo.id)}
+              disabled={isRowLocked}
               onClick={() => {
+                if (isRowLocked) return;
                 timeblockMutation.reset();
                 untimeblockMutation.reset();
                 setTimeblockPrompt({
@@ -2752,8 +2758,8 @@ export function MyWorkPage() {
                 variant="ghost"
                 size="xs"
                 className="max-md:min-h-11"
-                disabled={isOptimisticTodoId(todo.id)}
-                onClick={() => untimeblockMutation.mutate({ todoId: todo.id, revision: todo.revision, title: todo.title })}
+                disabled={isRowLocked}
+                onClick={() => !isRowLocked && untimeblockMutation.mutate({ todoId: todo.id, revision: todo.revision, title: todo.title })}
                 data-testid="todo-untimeblock-btn"
               >
                 {t('timeblock.clear')}
@@ -2766,10 +2772,11 @@ export function MyWorkPage() {
             type="button"
             variant={focusActiveRow ? 'secondary' : 'ghost'}
             size="icon-xs"
-            disabled={isOptimisticTodoId(todo.id)}
+            disabled={isRowLocked}
             data-testid={`my-work-focus-trigger-${todo.id}`}
             aria-label={t('focus.startFor', { title: todo.title })}
             onClick={() =>
+              !isRowLocked &&
               startFocusForTarget({
                 targetKind: 'todo',
                 targetId: todo.id,
@@ -2788,9 +2795,9 @@ export function MyWorkPage() {
               type="button"
               variant="ghost"
               size="icon-xs"
-              disabled={!up || isOptimisticTodoId(todo.id) || isOptimisticTodoId(up.anchorId)}
+              disabled={!up || isRowLocked || isOptimisticTodoId(up.anchorId)}
               aria-label={t('moveUp', { title: todo.title })}
-              onClick={() => up && !isOptimisticTodoId(up.anchorId) && act.mutate({ what: 'reorder', todoId: todo.id, ...up })}
+              onClick={() => up && !isRowLocked && !isOptimisticTodoId(up.anchorId) && act.mutate({ what: 'reorder', todoId: todo.id, ...up })}
               className="text-muted-foreground hover:text-foreground max-md:min-h-11 max-md:min-w-11"
             >
               ↑
@@ -2799,9 +2806,9 @@ export function MyWorkPage() {
               type="button"
               variant="ghost"
               size="icon-xs"
-              disabled={!down || isOptimisticTodoId(todo.id) || isOptimisticTodoId(down.anchorId)}
+              disabled={!down || isRowLocked || isOptimisticTodoId(down.anchorId)}
               aria-label={t('moveDown', { title: todo.title })}
-              onClick={() => down && !isOptimisticTodoId(down.anchorId) && act.mutate({ what: 'reorder', todoId: todo.id, ...down })}
+              onClick={() => down && !isRowLocked && !isOptimisticTodoId(down.anchorId) && act.mutate({ what: 'reorder', todoId: todo.id, ...down })}
               className="text-muted-foreground hover:text-foreground max-md:min-h-11 max-md:min-w-11"
             >
               ↓
@@ -2814,8 +2821,8 @@ export function MyWorkPage() {
             variant="outline"
             size="xs"
             className="max-md:min-h-11"
-            disabled={isOptimisticTodoId(todo.id)}
-            onClick={() => act.mutate({ what: 'restore', todoId: todo.id })}
+            disabled={isRowLocked}
+            onClick={() => !isRowLocked && act.mutate({ what: 'restore', todoId: todo.id })}
           >
             {t('restore')}
           </Button>
@@ -2827,7 +2834,8 @@ export function MyWorkPage() {
   const row = (todo: TodoSummary, group: readonly TodoSummary[]) => {
     const todoList = todo.listId ? listById.get(todo.listId) : undefined;
     const isOptimisticRow = isOptimisticTodoId(todo.id);
-    const canDragUpcoming = view === 'upcoming' && todo.status === 'open' && editing !== todo.id && !isOptimisticRow;
+    const isRowLocked = isOptimisticRow || isListTransitioning;
+    const canDragUpcoming = view === 'upcoming' && todo.status === 'open' && editing !== todo.id && !isRowLocked;
     const canDragReorder =
       view === 'open'
       && displayPrefs.sortBy === 'manual'
@@ -2835,7 +2843,7 @@ export function MyWorkPage() {
       && writer
       && todo.status === 'open'
       && editing !== todo.id
-      && !isOptimisticRow;
+      && !isRowLocked;
     const canDrag = canDragUpcoming || canDragReorder;
     const isDropBefore = reorderDropTarget?.todoId === todo.id && reorderDropTarget.place === 'before';
     const isDropAfter = reorderDropTarget?.todoId === todo.id && reorderDropTarget.place === 'after';
@@ -2889,7 +2897,7 @@ export function MyWorkPage() {
                 if (
                   !draggedId ||
                   draggedId === todo.id ||
-                  isOptimisticRow ||
+                  isRowLocked ||
                   isOptimisticTodoId(draggedId) ||
                   !group.some((item) => item.id === draggedId)
                 ) {
@@ -2925,14 +2933,15 @@ export function MyWorkPage() {
             priority={todo.priority}
             checked={todo.status === 'done'}
             ariaLabel={todo.status === 'done' ? t('reopenTodo', { title: todo.title }) : t('completeTodo', { title: todo.title })}
-            disabled={isOptimisticRow}
-            onCheckedChange={(checked) =>
+            disabled={isRowLocked}
+            onCheckedChange={(checked) => {
+              if (isRowLocked) return;
               act.mutate(
                 checked
                   ? { what: 'complete', todoId: todo.id, title: todo.title, dueOn: todo.dueOn, timeZone: todo.timeZone, recurrence: todo.recurrence }
                   : { what: 'reopen', todoId: todo.id },
-              )
-            }
+              );
+            }}
           />
         ) : needsWork || view === 'done' ? (
           // A handed-over to-do has no checkbox; the space keeps its title in line with the others.
@@ -2944,7 +2953,7 @@ export function MyWorkPage() {
           className={cn('min-h-6 min-w-40 flex-1 truncate text-left text-sm text-foreground hover:underline focus-visible:underline focus-visible:outline-none', todo.status === 'done' && 'text-subtle-foreground line-through')}
           onClick={() => {
             setSelected(todo.id);
-            if (view !== 'trash' && !isOptimisticRow) setEditing(todo.id);
+            if (view !== 'trash' && !isRowLocked) setEditing(todo.id);
           }}
         >
           {todo.title}
@@ -2954,9 +2963,9 @@ export function MyWorkPage() {
             todoId={todo.id}
             todoTitle={todo.title}
             priority={todo.priority}
-            editable={writer && todo.status === 'open' && view !== 'trash' && !isOptimisticRow}
-            pending={isOptimisticRow}
-            onSelectPriority={(priority) => quickUpdate.mutate({ todoId: todo.id, priority })}
+            editable={writer && todo.status === 'open' && view !== 'trash' && !isRowLocked}
+            pending={isRowLocked}
+            onSelectPriority={(priority) => !isRowLocked && quickUpdate.mutate({ todoId: todo.id, priority })}
           />
         )}
         {displayProps.tags &&
@@ -3026,7 +3035,7 @@ export function MyWorkPage() {
               if (open) setInlineDeadlineId(null);
               setInlineDueId(open ? todo.id : null);
             }}
-            pending={isOptimisticRow}
+            pending={isRowLocked}
             onSelectDueOn={(nextDueOn) => handleInlineDueChange(todo.id, nextDueOn)}
           />
         )}
@@ -3039,9 +3048,9 @@ export function MyWorkPage() {
                   type="button"
                   variant="ghost"
                   size="sm"
-                  disabled={isOptimisticRow}
+                  disabled={isRowLocked}
                   aria-label={t('upcoming.prevDay', { title: todo.title })}
-                  onClick={() => reschedule.mutate({ todoIds: [todo.id], dueOn: addTodoLocalDays(todo.dueOn!, -1) })}
+                  onClick={() => !isRowLocked && reschedule.mutate({ todoIds: [todo.id], dueOn: addTodoLocalDays(todo.dueOn!, -1) })}
                   data-testid="todo-move-prev-day"
                 >
                   ‹
@@ -3050,9 +3059,9 @@ export function MyWorkPage() {
                   type="button"
                   variant="ghost"
                   size="sm"
-                  disabled={isOptimisticRow}
+                  disabled={isRowLocked}
                   aria-label={t('upcoming.nextDay', { title: todo.title })}
-                  onClick={() => reschedule.mutate({ todoIds: [todo.id], dueOn: addTodoLocalDays(todo.dueOn!, 1) })}
+                  onClick={() => !isRowLocked && reschedule.mutate({ todoIds: [todo.id], dueOn: addTodoLocalDays(todo.dueOn!, 1) })}
                   data-testid="todo-move-next-day"
                 >
                   ›
@@ -3062,8 +3071,9 @@ export function MyWorkPage() {
             <NativeSelect
               aria-label={t('upcoming.moveDateLabel', { title: todo.title })}
               value=""
-              disabled={isOptimisticRow}
+              disabled={isRowLocked}
               onChange={(e) => {
+                if (isRowLocked) return;
                 const value = e.target.value;
                 if (!value) return;
                 if (value === '__pick__') {
@@ -3100,7 +3110,8 @@ export function MyWorkPage() {
   const tableRowsForTodo = (todo: TodoSummary, group: readonly TodoSummary[]) => {
     const todoList = todo.listId ? listById.get(todo.listId) : undefined;
     const isOptimisticRow = isOptimisticTodoId(todo.id);
-    const canDragUpcoming = view === 'upcoming' && todo.status === 'open' && editing !== todo.id && !isOptimisticRow;
+    const isRowLocked = isOptimisticRow || isListTransitioning;
+    const canDragUpcoming = view === 'upcoming' && todo.status === 'open' && editing !== todo.id && !isRowLocked;
     const canDragReorder =
       view === 'open'
       && displayPrefs.sortBy === 'manual'
@@ -3108,7 +3119,7 @@ export function MyWorkPage() {
       && writer
       && todo.status === 'open'
       && editing !== todo.id
-      && !isOptimisticRow;
+      && !isRowLocked;
     const canDrag = canDragUpcoming || canDragReorder;
     const isDropBefore = reorderDropTarget?.todoId === todo.id && reorderDropTarget.place === 'before';
     const isDropAfter = reorderDropTarget?.todoId === todo.id && reorderDropTarget.place === 'after';
@@ -3165,7 +3176,7 @@ export function MyWorkPage() {
                 if (
                   !draggedId ||
                   draggedId === todo.id ||
-                  isOptimisticRow ||
+                  isRowLocked ||
                   isOptimisticTodoId(draggedId) ||
                   !group.some((item) => item.id === draggedId)
                 ) {
@@ -3209,14 +3220,15 @@ export function MyWorkPage() {
                 priority={todo.priority}
                 checked={todo.status === 'done'}
                 ariaLabel={todo.status === 'done' ? t('reopenTodo', { title: todo.title }) : t('completeTodo', { title: todo.title })}
-                disabled={isOptimisticRow}
-                onCheckedChange={(checked) =>
+                disabled={isRowLocked}
+                onCheckedChange={(checked) => {
+                  if (isRowLocked) return;
                   act.mutate(
                     checked
                       ? { what: 'complete', todoId: todo.id, title: todo.title, dueOn: todo.dueOn, timeZone: todo.timeZone, recurrence: todo.recurrence }
                       : { what: 'reopen', todoId: todo.id },
-                  )
-                }
+                  );
+                }}
               />
             ) : needsWork || view === 'done' ? (
               <span aria-hidden="true" className="size-4 shrink-0" />
@@ -3230,7 +3242,7 @@ export function MyWorkPage() {
               )}
               onClick={() => {
                 setSelected(todo.id);
-                if (view !== 'trash' && !isOptimisticRow) setEditing(todo.id);
+                if (view !== 'trash' && !isRowLocked) setEditing(todo.id);
               }}
             >
               {todo.title}
@@ -3240,9 +3252,9 @@ export function MyWorkPage() {
                 todoId={todo.id}
                 todoTitle={todo.title}
                 priority={todo.priority}
-                editable={writer && todo.status === 'open' && view !== 'trash' && !isOptimisticRow}
-                pending={isOptimisticRow}
-                onSelectPriority={(priority) => quickUpdate.mutate({ todoId: todo.id, priority })}
+                editable={writer && todo.status === 'open' && view !== 'trash' && !isRowLocked}
+                pending={isRowLocked}
+                onSelectPriority={(priority) => !isRowLocked && quickUpdate.mutate({ todoId: todo.id, priority })}
               />
             )}
             {displayProps.tags &&
@@ -3314,7 +3326,7 @@ export function MyWorkPage() {
                     if (open) setInlineDeadlineId(null);
                     setInlineDueId(open ? todo.id : null);
                   }}
-                  pending={isOptimisticRow}
+                  pending={isRowLocked}
                   onSelectDueOn={(nextDueOn) => handleInlineDueChange(todo.id, nextDueOn)}
                 />
               )}
@@ -3343,7 +3355,7 @@ export function MyWorkPage() {
                         type="button"
                         variant="ghost"
                         size="icon-xs"
-                        disabled={isOptimisticRow}
+                        disabled={isRowLocked}
                         aria-label={t('deadlineFor', { title: todo.title })}
                         data-testid="todo-inline-deadline-trigger"
                         className="text-muted-foreground opacity-70 hover:opacity-100 max-md:min-h-11 max-md:min-w-11"
@@ -3356,7 +3368,9 @@ export function MyWorkPage() {
                     <div className="flex items-center gap-1">
                       <DateInput
                         value={todo.deadlineDate ?? ''}
+                        disabled={isRowLocked}
                         onChange={(next) => {
+                          if (isRowLocked) return;
                           quickUpdate.mutate({ todoId: todo.id, deadlineDate: next || null });
                         }}
                         aria-label={t('deadlineFor', { title: todo.title })}
@@ -3367,8 +3381,9 @@ export function MyWorkPage() {
                           type="button"
                           variant="ghost"
                           size="icon-xs"
+                          disabled={isRowLocked}
                           aria-label={t('deadlineClear')}
-                          onClick={() => quickUpdate.mutate({ todoId: todo.id, deadlineDate: null })}
+                          onClick={() => !isRowLocked && quickUpdate.mutate({ todoId: todo.id, deadlineDate: null })}
                           className="max-md:min-h-11 max-md:min-w-11"
                         >
                           <ProjectIcon name="trash" className="size-3" />
@@ -3401,9 +3416,9 @@ export function MyWorkPage() {
                       type="button"
                       variant="ghost"
                       size="icon-xs"
-                      disabled={isOptimisticRow}
+                      disabled={isRowLocked}
                       aria-label={t('upcoming.prevDay', { title: todo.title })}
-                      onClick={() => reschedule.mutate({ todoIds: [todo.id], dueOn: addTodoLocalDays(todo.dueOn!, -1) })}
+                      onClick={() => !isRowLocked && reschedule.mutate({ todoIds: [todo.id], dueOn: addTodoLocalDays(todo.dueOn!, -1) })}
                       data-testid="todo-move-prev-day"
                     >
                       ‹
@@ -3412,9 +3427,9 @@ export function MyWorkPage() {
                       type="button"
                       variant="ghost"
                       size="icon-xs"
-                      disabled={isOptimisticRow}
+                      disabled={isRowLocked}
                       aria-label={t('upcoming.nextDay', { title: todo.title })}
-                      onClick={() => reschedule.mutate({ todoIds: [todo.id], dueOn: addTodoLocalDays(todo.dueOn!, 1) })}
+                      onClick={() => !isRowLocked && reschedule.mutate({ todoIds: [todo.id], dueOn: addTodoLocalDays(todo.dueOn!, 1) })}
                       data-testid="todo-move-next-day"
                     >
                       ›
@@ -3425,8 +3440,9 @@ export function MyWorkPage() {
                   aria-label={t('upcoming.moveDateLabel', { title: todo.title })}
                   size="sm"
                   value=""
-                  disabled={isOptimisticRow}
+                  disabled={isRowLocked}
                   onChange={(e) => {
+                    if (isRowLocked) return;
                     const value = e.target.value;
                     if (!value) return;
                     if (value === '__pick__') {
@@ -3934,11 +3950,11 @@ export function MyWorkPage() {
                 teamTasks={filtered.tasks}
                 writer={writer}
                 projectsActive={projectsActive}
-                timeblockPending={timeblockMutation.isPending || focusBlockMutation.isPending}
-                untimeblockPending={untimeblockMutation.isPending}
+                timeblockPending={timeblockMutation.isPending || focusBlockMutation.isPending || calendarQuery.isPlaceholderData}
+                untimeblockPending={untimeblockMutation.isPending || calendarQuery.isPlaceholderData}
                 creatingMeetingPrepId={creatingMeetingPrepId}
-                onTimeblockTodo={(v) => timeblockMutation.mutate(v)}
-                onUntimeblockTodo={(v) => untimeblockMutation.mutate(v)}
+                onTimeblockTodo={(v) => !calendarQuery.isPlaceholderData && timeblockMutation.mutate(v)}
+                onUntimeblockTodo={(v) => !calendarQuery.isPlaceholderData && untimeblockMutation.mutate(v)}
                 onCreateTimeblockedTodo={(v) => focusBlockMutation.mutate(v)}
                 onOpenEditTimeblock={(todo, fallbackDay, fallbackTime) => {
                   timeblockMutation.reset();
@@ -3969,7 +3985,7 @@ export function MyWorkPage() {
               />
             ) : (
               layoutMode === 'table' ? (
-                <div className="space-y-2" data-testid="my-work-upcoming-agenda">
+                <div className={cn('space-y-2 transition-opacity motion-reduce:transition-none', isListTransitioning && 'opacity-70')} data-testid="my-work-upcoming-agenda">
                   <div
                     role="table"
                     aria-label={t('title')}
@@ -4001,7 +4017,7 @@ export function MyWorkPage() {
                                 thisWeekend={thisWeekend}
                                 nextMonday={nextMon}
                                 locale={locale}
-                                pending={reschedule.isPending || !hasPersistedTodo(upcoming.overdueTodos)}
+                                pending={isListTransitioning || reschedule.isPending || !hasPersistedTodo(upcoming.overdueTodos)}
                                 onRescheduleTo={(dueOn) => startBulkReschedule(upcoming.overdueTodos, dueOn)}
                                 onPickDate={() => openBulkReschedulePrompt(upcoming.overdueTodos)}
                               />
@@ -4039,7 +4055,7 @@ export function MyWorkPage() {
                             draggedTodoIdRef.current = null;
                             setDropDay(null);
                             setDraggedTodoId(null);
-                            if (!id) return;
+                            if (!id || isListTransitioning || isOptimisticTodoId(id)) return;
                             const draggedItem = filtered.todos.find((x) => x.id === id);
                             if (!draggedItem || draggedItem.dueOn === bucket.date) return;
                             reschedule.mutate({ todoIds: [id], dueOn: bucket.date });
@@ -4121,7 +4137,7 @@ export function MyWorkPage() {
                   </div>
                 </div>
               ) : (
-                <div className="space-y-4" data-testid="my-work-upcoming-agenda">
+                <div className={cn('space-y-4 transition-opacity motion-reduce:transition-none', isListTransitioning && 'opacity-70')} data-testid="my-work-upcoming-agenda">
                   {(upcoming.overdueTodos.length > 0 || upcoming.overdueTasks.length > 0) && (
                     <section
                       aria-labelledby="upcoming-group-overdue"
@@ -4139,7 +4155,7 @@ export function MyWorkPage() {
                             thisWeekend={thisWeekend}
                             nextMonday={nextMon}
                             locale={locale}
-                            pending={reschedule.isPending || !hasPersistedTodo(upcoming.overdueTodos)}
+                            pending={isListTransitioning || reschedule.isPending || !hasPersistedTodo(upcoming.overdueTodos)}
                             onRescheduleTo={(dueOn) => startBulkReschedule(upcoming.overdueTodos, dueOn)}
                             onPickDate={() => openBulkReschedulePrompt(upcoming.overdueTodos)}
                           />
@@ -4174,7 +4190,7 @@ export function MyWorkPage() {
                           draggedTodoIdRef.current = null;
                           setDropDay(null);
                           setDraggedTodoId(null);
-                          if (!id) return;
+                          if (!id || isListTransitioning || isOptimisticTodoId(id)) return;
                           const draggedItem = filtered.todos.find((x) => x.id === id);
                           if (!draggedItem || draggedItem.dueOn === bucket.date) return;
                           reschedule.mutate({ todoIds: [id], dueOn: bucket.date });
@@ -4265,7 +4281,7 @@ export function MyWorkPage() {
               <div
                 role="table"
                 aria-label={t('title')}
-                className="w-full border-y border-border/70 text-sm"
+                className={cn('w-full border-y border-border/70 text-sm transition-opacity motion-reduce:transition-none', isListTransitioning && 'opacity-70')}
                 data-testid="my-work-table"
               >
                 {tableHeaderRowgroup}
@@ -4308,7 +4324,7 @@ export function MyWorkPage() {
                 ))}
               </div>
             ) : (
-              <div className="space-y-4">
+              <div className={cn('space-y-4 transition-opacity motion-reduce:transition-none', isListTransitioning && 'opacity-70')}>
                 {visibleSectionGroups.map((sec) => (
                   <section
                     key={sec.id ?? 'unsectioned'}
@@ -4388,7 +4404,7 @@ export function MyWorkPage() {
               <div
                 role="table"
                 aria-label={t('title')}
-                className="w-full border-y border-border/70 text-sm"
+                className={cn('w-full border-y border-border/70 text-sm transition-opacity motion-reduce:transition-none', isListTransitioning && 'opacity-70')}
                 data-testid="my-work-table"
               >
                 {tableHeaderRowgroup}
@@ -4450,7 +4466,7 @@ export function MyWorkPage() {
                               thisWeekend={thisWeekend}
                               nextMonday={nextMon}
                               locale={locale}
-                              pending={reschedule.isPending || !hasPersistedTodo(g.items)}
+                              pending={isListTransitioning || reschedule.isPending || !hasPersistedTodo(g.items)}
                               onRescheduleTo={(dueOn) => startBulkReschedule(g.items, dueOn)}
                               onPickDate={() => openBulkReschedulePrompt(g.items)}
                             />
@@ -4485,7 +4501,7 @@ export function MyWorkPage() {
                 })}
               </div>
             ) : (
-              <div className="space-y-4">
+              <div className={cn('space-y-4 transition-opacity motion-reduce:transition-none', isListTransitioning && 'opacity-70')}>
                 {visibleGroups.map((g) => {
                   const isCollapsed = collapsedGroups[g.id] === true;
                   const groupLabel = displayGroupLabel(g);
@@ -4542,7 +4558,7 @@ export function MyWorkPage() {
                             thisWeekend={thisWeekend}
                             nextMonday={nextMon}
                             locale={locale}
-                            pending={reschedule.isPending || !hasPersistedTodo(g.items)}
+                            pending={isListTransitioning || reschedule.isPending || !hasPersistedTodo(g.items)}
                             onRescheduleTo={(dueOn) => startBulkReschedule(g.items, dueOn)}
                             onPickDate={() => openBulkReschedulePrompt(g.items)}
                           />
@@ -4569,7 +4585,7 @@ export function MyWorkPage() {
             <div
               role="table"
               aria-label={t('title')}
-              className="w-full border-y border-border/70 text-sm"
+              className={cn('w-full border-y border-border/70 text-sm transition-opacity motion-reduce:transition-none', isListTransitioning && 'opacity-70')}
               data-testid="my-work-table"
             >
               {tableHeaderRowgroup}
@@ -4578,7 +4594,7 @@ export function MyWorkPage() {
               </div>
             </div>
           ) : (
-            <div className="border-y border-border/70">
+            <div className={cn('border-y border-border/70 transition-opacity motion-reduce:transition-none', isListTransitioning && 'opacity-70')}>
               {renderListItems(filtered.todos)}
             </div>
           )}
@@ -4768,7 +4784,7 @@ export function MyWorkPage() {
           reschedule.reset();
         }}
         onConfirm={(dueOn) => {
-          if (!reschedulePrompt) return;
+          if (!reschedulePrompt || list.isPlaceholderData) return;
           reschedule.mutate({ todoIds: reschedulePrompt.todoIds, dueOn, bulk: reschedulePrompt.bulk });
         }}
       />
