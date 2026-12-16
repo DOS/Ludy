@@ -26,14 +26,19 @@ export const en: Dictionary = {
     openMenu: 'Open menu',
     closeMenu: 'Close menu',
     viewAllProducts: 'View all products',
-    products: [
-      { key: 'teamwork', name: 'Teamwork', summary: 'Team tasks, notes and meeting minutes in one place.', coworker: N.gm },
-      { key: 'finance', name: 'Accounting', summary: 'Invoices, vouchers, bank statements and double-entry ledgers.', coworker: N.finance },
-      { key: 'crm', name: 'CRM', summary: 'Unified inbox, social comments, deal pipeline and bookings.', coworker: N.sales },
-      { key: 'marketing', name: 'Marketing', summary: 'Social publishing, ads tracking, Email Marketing and reports.', coworker: N.marketing },
-      { key: 'hr', name: 'HRM', summary: 'Employee records, contracts, timekeeping and payroll.', coworker: N.finance },
-      { key: 'sign', name: 'eSign', summary: 'Sign PDF/.docx bundles via link or QR with deposit tracking.', coworker: N.gm },
-    ],
+    mega: {
+      title: 'The Ludy Business OS',
+      subtitle: 'Finance, teamwork, CRM, marketing, HR and eSign running on one shared ledger.',
+      btnFree: 'Start free',
+      btnAll: 'Overview of all products',
+      cta: 'Learn more',
+      footer: [
+        { icon: 'ai' as const, title: 'AI Coworker Team', desc: 'Vy coordinates across apps while Ly, Dy and Uy run domain work.', link: 'Explore AI team', target: '#agents' },
+        { icon: 'docker' as const, title: 'Self-Hosted Open Source', desc: 'Run on your own server with one docker compose command.', link: 'View on GitHub', target: '#oss' },
+        { icon: 'price' as const, title: 'Simple SME Pricing', desc: 'Start free with sensible defaults, upgrade as you grow.', link: 'View pricing', target: '#pricing' }
+      ]
+    },
+    
   },
   hero: {
     eyebrow: 'Built for solo founders and SMEs',
@@ -251,61 +256,59 @@ export const en: Dictionary = {
     ],
   },
   appCards: {
-    title: 'Replace six disconnected apps with one operating system',
-    lead: 'Stop stitching together separate tools that never share context. All six apps run on one live record and one approval gate.',
-    more: 'See details',
-    agentLabel: 'AI coworker',
-    aiControlLabel: 'AI governance control center',
-    items: [
+    title: 'Six core apps. One shared source of truth.',
+    desc: 'Start with the app you need today and connect the rest without re-entering invoices, deals, or payroll.',
+    details: 'Learn more',
+    coworkerPrefix: 'AI coworker:',
+    apps: [
       {
-        key: 'teamwork',
-        name: 'Ludy Teamwork',
-        body: `My work, team tasks, notes, and meetings in one place with optional summaries from ${N.gm}.`,
-        agent: N.gm,
-        page: 'teamwork',
+        key: 'finance' as const, name: 'Ludy Finance', shortLabel: 'Finance', coworker: N.finance,
+        short: 'Invoices, vouchers, bank sync and double-entry ledgers.',
+        bullets: [
+          'Parse incoming invoices, run 5-step checks, and draft journal entries.',
+          'Track AR/AP, bank reconciliation, and ledgers posted only on approval.'
+        ]
       },
       {
-        key: 'finance',
-        name: 'Ludy Finance',
-        body: 'Pending invoices, vouchers, bank statements, sales, and double-entry ledgers posted only after your approval.',
-        agent: N.finance,
-        page: 'finance',
+        key: 'teamwork' as const, name: 'Ludy Teamwork', shortLabel: 'Teamwork', coworker: N.gm,
+        short: 'My work, team projects, shared notes and meeting briefs.',
+        bullets: [
+          'Keep personal tasks, team projects, and shared notes in one calm space.',
+          'Capture meetings and let Vy turn discussions into clear action items.'
+        ]
       },
       {
-        key: 'crm',
-        name: 'Ludy CRM',
-        body: `Unified inbox, social comments, customer profiles, deal pipeline and bookings; ${N.sales} drafts replies and syncs with Finance.`,
-        agent: N.sales,
-        page: 'crm',
+        key: 'crm' as const, name: 'Ludy CRM', shortLabel: 'CRM', coworker: N.sales,
+        short: 'Unified inbox, client bookings and deal pipeline.',
+        bullets: [
+          'Unify customer messages, comments, and bookings in one shared inbox.',
+          'Manage sales pipelines and hand off closed deals directly to Finance.'
+        ]
       },
       {
-        key: 'marketing',
-        name: 'Ludy Marketing',
-        body: `Multi-channel social publishing, Meta/Google/TikTok Ads, Email Marketing and reports; ${N.marketing} drafts, you approve.`,
-        agent: N.marketing,
-        page: 'marketing',
+        key: 'marketing' as const, name: 'Ludy Marketing', shortLabel: 'Marketing', coworker: N.marketing,
+        short: 'Multi-channel social, Email campaigns and Ads tracking.',
+        bullets: [
+          'Schedule social posts across channels and run targeted Email campaigns.',
+          'Track live Meta, Google, and TikTok Ads spend and ROAS in one view.'
+        ]
       },
       {
-        key: 'hr',
-        name: 'Ludy HR',
-        body: `Employee records, contracts, timekeeping, monthly payroll, and recruiting checked with ${N.finance} before approval.`,
-        agent: N.finance,
-        page: 'hr',
+        key: 'hr' as const, name: 'Ludy HR', shortLabel: 'HR', coworker: N.gm,
+        short: 'Attendance, leave approvals, contracts and payroll.',
+        bullets: [
+          'Manage staff records, attendance, and leave approvals with zero clutter.',
+          'Run payroll, statutory insurance, and tax filings linked to Accounting.'
+        ]
       },
       {
-        key: 'sign',
-        name: 'Ludy eSign',
-        body: 'Sign 1-5 PDF or .docx bundles with conditional fields and tax formulas via direct link or QR scan-to-sign, with remote QR deposits and offline verification.',
-        agent: N.gm,
-        page: 'sign',
-      },
-      {
-        key: 'ai',
-        name: 'Ludy AI',
-        body: `Org chart positions coordinated by ${N.gm}, monthly AI budgets with a stop switch, and opt-in external tool access.`,
-        agent: '',
-        page: '',
-      },
+        key: 'sign' as const, name: 'Ludy eSign', shortLabel: 'eSign', coworker: N.gm,
+        short: 'Electronic contracts, digital signatures and audit trails.',
+        bullets: [
+          'Send contracts for e-signature with full digital certificate support.',
+          'Seal tamper-evident audit trails with instant public verification.'
+        ]
+      }
     ],
     previews: {
       finance: {
