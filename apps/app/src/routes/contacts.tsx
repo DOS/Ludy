@@ -8,7 +8,7 @@ import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import { isSafePartyWebsiteUrl, type Contact, type FilterAst, type SavedViewSort } from '@ludy/kernel-contract';
+import { isSafePartyWebsiteUrl, type Contact, type CrmHygieneBatchItem, type FilterAst, type SavedViewSort } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { FilterBar } from '@ludy/ui/components/filter-bar';
@@ -25,6 +25,7 @@ import { CompanyAvatar } from '../components/company-avatar.tsx';
 import { CompanyPeople, PersonCompany } from '../components/company-link.tsx';
 import { ContactAttention } from '../components/contact-attention.tsx';
 import { ContactDeals } from '../components/contact-deals.tsx';
+import { ContactHygieneBadges, HygieneRiskBanner, indexHygieneBatch, isCrmAiEnabled, readPartyHygieneResult } from '../components/crm-hygiene-badge.tsx';
 import { ContactProfileSuggestions } from '../components/contact-profile-suggestions.tsx';
 import { CrmEnrichmentPanel } from '../components/crm-enrichment-panel.tsx';
 import { LinkedMeetings, meetingsInstalled } from '../components/linked-meetings.tsx';
@@ -142,6 +143,11 @@ function ContactSheet({ contact, canEdit, onClose }: { contact: Contact; canEdit
   const { slug } = useParams({ strict: false }) as { slug: string };
   const [editing, setEditing] = useState(false);
   const [tab, setTab] = useState<'overview' | 'deals' | 'notes'>('overview');
+  const hygiene = useQuery({
+    ...orpc.crm.contacts.hygiene.queryOptions({ input: { partyId: contact.id, checkMx: false } }),
+    retry: false,
+  });
+  const hygieneData = readPartyHygieneResult(hygiene.data);
   const summary = [
     contact.kind === 'person' ? contact.company?.name : contact.taxCode,
     contact.phone,
@@ -218,6 +224,18 @@ function ContactSheet({ contact, canEdit, onClose }: { contact: Contact; canEdit
                     <Button variant="outline" size="sm" className={PHONE_TARGET} onClick={() => setEditing(true)} aria-label={t('editOf', { name: contact.name })}>
                       {t('edit')}
                     </Button>
+                  )}
+                  {hygieneData && (
+                    <HygieneRiskBanner
+                      emailRisk={hygieneData.emailRisk}
+                      mstRisk={hygieneData.mstRisk}
+                      mxStatus={hygieneData.mxStatus}
+                      checkedEmail={hygieneData.checkedEmail}
+                      partyId={contact.id}
+                      canEdit={canEdit}
+                      aiEnabled={isCrmAiEnabled()}
+                      onEditContact={() => setEditing(true)}
+                    />
                   )}
                 </>
               )}
@@ -299,15 +317,28 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
   const applied: FilterAst = contactFilterToAst({ ...bar, search: searchTerm });
   // What is asked of the server: the bar's conditions and the screen's kind, which a picked view cannot change.
   const asked: FilterAst = { ...applied, all: [...applied.all, { field: 'kind', op: 'is', value: kind }] };
-  const contacts = useInfiniteQuery(
-    orpc.crm.contacts.list.infiniteOptions({
-      input: (cursor: string | undefined) => ({ filters: asked, ...(sort ? { sort } : {}), ...(cursor ? { cursor } : {}) }),
-      initialPageParam: undefined as string | undefined,
-      getNextPageParam: (page) => page.next ?? undefined,
-    }),
-  );
+  const listOptions = orpc.crm.contacts.list.infiniteOptions({
+    input: (cursor: string | undefined) => ({ filters: asked, ...(sort ? { sort } : {}), ...(cursor ? { cursor } : {}) }),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (page) => page.next ?? undefined,
+  });
+  const contacts = useInfiniteQuery({
+    ...listOptions,
+    queryKey: [...listOptions.queryKey, slug],
+    // Keep the current org's list mounted while a debounced search or filter refetches so an open ContactSheet does not unmount and remount mid-interaction, without leaking rows across org switches (#9125).
+    placeholderData: (previousData, previousQuery) =>
+      typeof slug === 'string' && slug.length > 0 && previousQuery?.queryKey.at(-1) === slug ? previousData : undefined,
+  });
   const rows = contacts.data?.pages.flatMap((p) => p.items) ?? [];
   const displayRows = deepContact && !rows.some((r) => r.id === deepContact.id) ? [deepContact, ...rows] : rows;
+  const rowPartyIds = useMemo(() => [...new Set(displayRows.map((c) => c.id))].slice(0, 100), [displayRows]);
+  const hygieneBatch = useQuery({
+    ...orpc.crm.contacts.hygieneBatch.queryOptions({ input: { partyIds: rowPartyIds } }),
+    enabled: section === 'list' && rowPartyIds.length > 0,
+    retry: false,
+    staleTime: 60_000,
+  });
+  const hygieneByParty = useMemo(() => indexHygieneBatch(hygieneBatch.data), [hygieneBatch.data]);
   const activeOpenId = openId ?? (deepContact ? deepContact.id : null);
   const openContact = activeOpenId ? (displayRows.find((c) => c.id === activeOpenId) ?? (deepContact?.id === activeOpenId ? deepContact : null)) : null;
   const clearDeepContact = () => {
@@ -611,7 +642,14 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
         <>
           <DataTable head={head} stacked>
             {displayRows.map((c) => (
-              <ContactRows key={c.id} mode={mode} contact={c} open={activeOpenId === c.id} onToggle={() => toggleContact(c.id)} />
+              <ContactRows
+                key={c.id}
+                mode={mode}
+                contact={c}
+                hygiene={hygieneByParty.get(c.id) ?? null}
+                open={activeOpenId === c.id}
+                onToggle={() => toggleContact(c.id)}
+              />
             ))}
           </DataTable>
           {contacts.error && (
@@ -622,7 +660,7 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
           {contacts.hasNextPage && (
             <div className="mt-3 flex flex-wrap items-center gap-3">
               <p className="text-xs text-muted-foreground">{t(mode === 'companies' ? 'companiesMore' : 'more', { count: rows.length })}</p>
-              <Button variant="outline" size="sm" disabled={contacts.isFetchingNextPage} onClick={() => void contacts.fetchNextPage()}>
+              <Button variant="outline" size="sm" disabled={contacts.isFetchingNextPage || contacts.isPlaceholderData} onClick={() => void contacts.fetchNextPage()}>
                 {t('loadMore')}
               </Button>
             </div>
@@ -641,7 +679,7 @@ export function CompaniesPage() {
   return <ContactsPage mode="companies" />;
 }
 
-export function ContactRows({ mode, contact, open, onToggle }: { mode: 'people' | 'companies'; contact: Contact; open: boolean; onToggle: () => void }) {
+export function ContactRows({ mode, contact, hygiene, open, onToggle }: { mode: 'people' | 'companies'; contact: Contact; hygiene?: CrmHygieneBatchItem | null; open: boolean; onToggle: () => void }) {
   const t = useTranslations('contacts');
   const f = useFormat();
   return (
@@ -655,20 +693,22 @@ export function ContactRows({ mode, contact, open, onToggle }: { mode: 'people' 
       <TableCell className="min-w-48">
         {/* The name opens the contact in the right-side Sheet (#3649, #7072). */}
         {mode === 'companies' ? (
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <CompanyAvatar name={contact.name} size="sm" />
             <button type="button" onClick={onToggle} aria-expanded={open} aria-label={t('openOf', { name: contact.name })} className={`rounded-sm text-left font-medium text-foreground outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 ${PHONE_TARGET}`}>
               {contact.name}
             </button>
             <AiWrittenBadge actorOrigin={contact.actorOrigin} tainted={contact.tainted} />
+            {hygiene && <ContactHygieneBadges emailRisk={hygiene.emailRisk} mstRisk={hygiene.mstRisk} />}
           </div>
         ) : (
-          <>
+          <div className="flex flex-wrap items-center gap-1.5">
             <button type="button" onClick={onToggle} aria-expanded={open} aria-label={t('openOf', { name: contact.name })} className={`rounded-sm text-left font-medium text-foreground outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 ${PHONE_TARGET}`}>
               {contact.name}
-            </button>{' '}
+            </button>
             <AiWrittenBadge actorOrigin={contact.actorOrigin} tainted={contact.tainted} />
-          </>
+            {hygiene && <ContactHygieneBadges emailRisk={hygiene.emailRisk} mstRisk={hygiene.mstRisk} />}
+          </div>
         )}
       </TableCell>
       {mode === 'companies' ? (

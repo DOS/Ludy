@@ -6,15 +6,16 @@
 // Dropping on a lost stage asks for an optional reason first. Won and Lost show the deals closed in the last 30 days.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
-import { useId, useRef, useState, type DragEvent } from 'react';
+import { useId, useMemo, useRef, useState, type DragEvent } from 'react';
 import { useTranslations } from 'use-intl';
-import { BOARD_CLOSED_DAYS, DEAL_LOST_REASON_MAX, type Board, type BoardColumn, type Deal, type FilterAst } from '@ludy/kernel-contract';
+import { BOARD_CLOSED_DAYS, DEAL_LOST_REASON_MAX, type Board, type BoardColumn, type CrmHygieneBatchItem, type Deal, type FilterAst } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect } from '@ludy/ui/components/native-select';
 import { Skeleton } from '@ludy/ui/components/skeleton';
 import { CompanyAvatar } from './company-avatar.tsx';
+import { ContactHygieneBadges, indexHygieneBatch } from './crm-hygiene-badge.tsx';
 import { DealPartyDuplicate, refreshDeals, type Member } from './deal-form.tsx';
 import { Empty, ErrorText, Field, MoneyText } from './ui.tsx';
 import { useLocaleSetting } from '../i18n/provider.tsx';
@@ -77,6 +78,7 @@ interface MoveInput {
 
 function Card({
   deal,
+  hygiene,
   columns,
   canEdit,
   ownerName,
@@ -89,6 +91,7 @@ function Card({
   dropBefore,
 }: {
   deal: Deal;
+  hygiene?: CrmHygieneBatchItem | null;
   columns: readonly BoardColumn[];
   canEdit: boolean;
   ownerName: string | null;
@@ -161,6 +164,7 @@ function Card({
         {deal.lostReason && <span className="block text-xs text-muted-foreground">{t('lostReason', { reason: deal.lostReason })}</span>}
       </div>
       <div className="space-y-1 px-3 pb-3">
+        {hygiene && <ContactHygieneBadges emailRisk={hygiene.emailRisk} mstRisk={hygiene.mstRisk} />}
         <DealPartyDuplicate deal={deal} canEdit={canEdit} />
         <p className="text-xs text-muted-foreground" data-testid="deal-card-owner">
           {ownerName ? t('board.owner', { name: ownerName }) : t('board.noOwner')}
@@ -246,6 +250,17 @@ export function DealBoard({
   );
 
   const columns = board.data?.columns ?? [];
+  const boardPartyIds = useMemo(
+    () => [...new Set(columns.flatMap((col) => col.cards.map((card) => card.partyId)))].slice(0, 100),
+    [columns],
+  );
+  const hygieneBatch = useQuery({
+    ...orpc.crm.contacts.hygieneBatch.queryOptions({ input: { partyIds: boardPartyIds } }),
+    enabled: boardPartyIds.length > 0,
+    retry: false,
+    staleTime: 60_000,
+  });
+  const hygieneByParty = useMemo(() => indexHygieneBatch(hygieneBatch.data), [hygieneBatch.data]);
   const send = (deal: Deal, drop: Drop, lostReason?: string | null) => {
     const input: MoveInput = { dealId: deal.id, version: deal.version, stageId: drop.stageId, ...(drop.beforeDealId ? { beforeDealId: drop.beforeDealId } : {}), ...(lostReason ? { lostReason } : {}) };
     move.mutate(input);
@@ -365,6 +380,7 @@ export function DealBoard({
                 <Card
                   key={deal.id}
                   deal={deal}
+                  hygiene={hygieneByParty.get(deal.partyId) ?? null}
                   columns={columns}
                   canEdit={canEdit}
                   ownerName={ownerNameOf(members, deal)}

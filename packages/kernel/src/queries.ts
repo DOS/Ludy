@@ -405,20 +405,31 @@ async function loadRuleOverrideStats(
   const entityIds = [...entitySet];
   const ruleIds = [...ruleSet];
   const { rows } = await sql<{ legal_entity_id: string; rule_id: string; confirmed: string; overridden: string }>`
+    WITH recent_proposals AS (
+      SELECT payload, legal_entity_id
+      FROM (
+        SELECT payload, legal_entity_id,
+          ROW_NUMBER() OVER (PARTITION BY legal_entity_id ORDER BY created_at DESC) as rn
+        FROM ludy_kernel.proposal
+        WHERE org_id = ${ctx.orgId}
+          AND legal_entity_id = ANY(${entityIds}::uuid[])
+          AND command = 'finance.purchase.record'
+          AND status = 'executed'
+          AND created_at >= NOW() - INTERVAL '180 days'
+          AND jsonb_typeof(payload -> 'lines') = 'array'
+      ) ranked
+      WHERE rn <= 1000
+    )
     SELECT
       p.legal_entity_id::text AS legal_entity_id,
       lower(COALESCE(l #>> '{accountRule,correctedRuleId}', l #>> '{accountRule,ruleId}')) AS rule_id,
       count(*) FILTER (WHERE l #>> '{accountRule,source}' = 'learned' AND lower(l #>> '{accountRule,ruleId}') = ANY(${ruleIds}::text[])) AS confirmed,
       count(*) FILTER (WHERE lower(l #>> '{accountRule,correctedRuleId}') = ANY(${ruleIds}::text[])) AS overridden
-    FROM ludy_kernel.proposal p
+    FROM recent_proposals p
     CROSS JOIN LATERAL jsonb_array_elements(
       CASE WHEN jsonb_typeof(p.payload -> 'lines') = 'array' THEN p.payload -> 'lines' ELSE '[]'::jsonb END
     ) l
-    WHERE p.org_id = ${ctx.orgId}
-      AND p.legal_entity_id = ANY(${entityIds}::uuid[])
-      AND p.command = 'finance.purchase.record'
-      AND p.status = 'executed'
-      AND (
+    WHERE (
         (l #>> '{accountRule,source}' = 'learned' AND lower(l #>> '{accountRule,ruleId}') = ANY(${ruleIds}::text[]))
         OR lower(l #>> '{accountRule,correctedRuleId}') = ANY(${ruleIds}::text[])
       )

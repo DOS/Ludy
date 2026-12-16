@@ -14,8 +14,10 @@ import { bounceAddress } from './invite-mail.ts';
 import { DEFAULT_BRAND_NAME } from './config.ts';
 import {
   campaignClickUrl,
+  campaignOpenUrl,
   getConfiguredUnsubscribeKeyRing,
   signCampaignClickToken,
+  signCampaignOpenToken,
   signUnsubscribeMailtoToken,
   signUnsubscribeToken,
   unsubscribeMailtoAddress,
@@ -68,6 +70,8 @@ export interface MailTemplateInput {
   unsubscribeUrl?: string | null;
   // Signed E8 campaign click-count redirect URL (/-/c/<token>) when click tracking is enabled (#545).
   campaignClickUrl?: ((target: { campaignId: string; linkId: string; urlHash: string }) => string | null) | undefined;
+  // Signed Email V1 campaign open-count pixel URL (/-/o/<token>) when open tracking is enabled (#9082).
+  campaignOpenUrl?: ((target: { campaignId: string; revision: number }) => string | null) | undefined;
   store?: BlobStore;
   execute<T>(command: string, input: unknown): Promise<T>;
   query?<T>(name: string, input: unknown): Promise<T>;
@@ -297,6 +301,20 @@ async function sendOne(deps: MailQueueDeps, job: MailJob, mail: Extract<QueuedMa
           return clickTok ? campaignClickUrl(clickTok, apiBaseUrl) : null;
         }
       : undefined;
+  const campaignOpenUrlFor =
+    mail.stream === 'marketing' && keyRing?.current
+      ? (target: { campaignId: string; revision: number }) => {
+          const openTok = signCampaignOpenToken(
+            {
+              orgId: job.orgId,
+              campaignId: target.campaignId,
+              revision: target.revision,
+            },
+            keyRing,
+          );
+          return openTok ? campaignOpenUrl(openTok, apiBaseUrl) : null;
+        }
+      : undefined;
   let content: Awaited<ReturnType<MailTemplate['render']>>;
   try {
     content = await template.render({
@@ -313,6 +331,7 @@ async function sendOne(deps: MailQueueDeps, job: MailJob, mail: Extract<QueuedMa
       conversationAddress: deps.bounceDomain && mail.conversationToken ? `${mail.conversationToken}@${deps.bounceDomain.toLowerCase()}` : null,
       unsubscribeUrl: payloadUnsub.url,
       ...(campaignClickUrlFor ? { campaignClickUrl: campaignClickUrlFor } : {}),
+      ...(campaignOpenUrlFor ? { campaignOpenUrl: campaignOpenUrlFor } : {}),
       ...(deps.store ? { store: deps.store } : {}),
       execute: <T>(command: string, input: unknown) => deps.runtime.execute<T>(command, input, { actor: ACTOR, orgId: job.orgId }),
       query: <T>(name: string, input: unknown) => deps.runtime.query<T>(name, input, { actor: ACTOR, orgId: job.orgId }),

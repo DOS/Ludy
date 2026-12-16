@@ -153,15 +153,8 @@ const MACHINERY = new Set([
 // main. One table per line, sorted, with a trailing comma, so PRs adding different tables touch different lines.
 const PENDING_TABLES = new Set<string>([
   // #6735 Step 0 -> Step 1 (Ads slice D): ludy_ads.ad_invoice graduated to active RLS checks.
-  // #9060 (Analytics V1 Wave 1 Slice 1, step 0 of 2): ludy_analytics core tenant tables (org_id, apply_tenant_rls). Land before their tables.
-  'ludy_analytics.anomaly_alert',
-  'ludy_analytics.cohort_retention_daily',
-  'ludy_analytics.data_source',
-  'ludy_analytics.metric_daily',
-  'ludy_analytics.query_usage_daily',
-  'ludy_analytics.saved_view',
-  // #9084 (step 0): reusable CRM-local quote item presets (org_id, apply_tenant_rls, REVOKE DELETE). Lands before its table.
-  'ludy_crm.quote_preset',
+  // #9060 Step 0 (#9062) -> Step 1 (Analytics V1 Wave 1 Slice 1): ludy_analytics.anomaly_alert, cohort_retention_daily, data_source, metric_daily, query_usage_daily, and saved_view graduated to active RLS checks.
+  // #9084 Step 0 -> Step 1: ludy_crm.quote_preset graduated to active RLS checks.
   // #8178 Step 0 -> Step 1 (Zalo ZNS order notices): ludy_crm.order_zns_template and ludy_crm.party_zns_consent graduated to active RLS checks.
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
@@ -219,6 +212,8 @@ const PENDING_TABLES = new Set<string>([
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
+  // #9180 (eSign Slice 95b, ADR-0069, step 0): non-PII post-seal hash anchor receipt per sealed envelope (org_id, apply_tenant_rls). Lands before its table.
+  'ludy_sign.envelope_anchor_receipt',
   // #7721 Step 0 -> #7731 (eSign Slice 20; Refs #3318): ludy_sign.clause_snippet graduated to active RLS checks.
   // #7358 Step 0 -> #7353 (eSign Slice 15a; Refs #3318): ludy_sign.envelope_folder, ludy_sign.envelope_star, and ludy_sign.folder graduated to active RLS checks.
   // #7835 Step 0 -> #7840 (eSign Wave 4B Slice 30; Refs #3318): ludy_sign.envelope_installment graduated to active RLS checks.
@@ -8467,6 +8462,27 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   },
   // eSign Slice 1 (#3330 / #3323): a signing packet whose source_file_id is a logical ref to ludy_kernel.file (no cross-module FK).
   'ludy_sign.envelope': { make: (o) => ({ row: signEnvelopeRow(o) }) },
+  // eSign Slice 95b / ADR-0069 (#9180, step 0): non-PII post-seal hash anchor receipt bound to an envelope (tenant RLS via apply_tenant_rls). Lands in PENDING_TABLES before its migration.
+  'ludy_sign.envelope_anchor_receipt': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const envelope = signEnvelopeRow(o);
+      return {
+        setup: [{ table: 'ludy_sign.envelope', values: envelope }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          envelope_id: envelope.id,
+          sealed_sha256: envelope.source_sha256,
+          provider_id: 'none',
+          provider_kind: 'none',
+          status: 'pending',
+          merkle_root: hex64(),
+          merkle_proof_json: '[]',
+        },
+      };
+    },
+  },
   // eSign Slice 9a (#6346, step 0): pre-send internal approval step bound to a draft envelope; agent reads none.
   'ludy_sign.envelope_approval_step': {
     make: (o) => {

@@ -4,12 +4,12 @@
 // - Feature Group: a sidebar section inside an App (defined in screens.ts / apps.ts).
 // - Module (ModuleId): an independently deployed (LUDY_MODULES) and org-toggleable (ADR-0053) unit.
 
-// The seven Apps in switcher order (#3225, #8777): Teamwork, Finance, CRM, Marketing, HR, eSign, Ludy AI.
-export const APP_IDS = ['teamwork', 'finance', 'crm', 'marketing', 'hr', 'sign', 'ai'] as const;
+// The eight Apps in switcher order (#3225, #8777, #9060): Teamwork, Finance, CRM, Marketing, HR, eSign, Analytics, Ludy AI.
+export const APP_IDS = ['teamwork', 'finance', 'crm', 'marketing', 'hr', 'sign', 'analytics', 'ai'] as const;
 export type AppId = (typeof APP_IDS)[number];
 
 // Every Module the build ships (plan Decision 12, ADR-0031). `kernel` is always on; the rest can be left out per deployment or toggled per org.
-export const MODULE_IDS = ['kernel', 'finance', 'social', 'ads', 'crm', 'notes', 'hr', 'meetings', 'projects', 'sign', 'email'] as const;
+export const MODULE_IDS = ['kernel', 'finance', 'social', 'ads', 'crm', 'notes', 'hr', 'meetings', 'projects', 'sign', 'email', 'analytics'] as const;
 export type ModuleId = (typeof MODULE_IDS)[number];
 
 export type SwitchableModuleId = Exclude<ModuleId, 'kernel'>;
@@ -33,10 +33,11 @@ export const MODULE_CATALOG: Readonly<Record<ModuleId, ModuleCatalogEntry>> = {
   email: { app: 'marketing', switchable: true },
   hr: { app: 'hr', switchable: true },
   sign: { app: 'sign', switchable: true },
+  analytics: { app: 'analytics', switchable: true },
 };
 
 // Switchable modules ordered by App (APP_IDS) and menu placement within each App.
-export const SWITCHABLE_MODULE_IDS = ['notes', 'projects', 'meetings', 'finance', 'crm', 'social', 'ads', 'email', 'hr', 'sign'] as const satisfies readonly SwitchableModuleId[];
+export const SWITCHABLE_MODULE_IDS = ['notes', 'projects', 'meetings', 'finance', 'crm', 'social', 'ads', 'email', 'hr', 'sign', 'analytics'] as const satisfies readonly SwitchableModuleId[];
 
 // Guard against catalog flags and SWITCHABLE_MODULE_IDS drifting out of lockstep at runtime.
 if (new Set(SWITCHABLE_MODULE_IDS).size !== SWITCHABLE_MODULE_IDS.length) {
@@ -57,10 +58,10 @@ for (const id of MODULE_IDS) {
 export const ORG_KINDS = ['solo', 'team'] as const;
 export type OrgKind = (typeof ORG_KINDS)[number];
 
-// The modules switched off at creation for each type. A module shipped later is on for both until this list names it (ADR-0053: on by default).
+// The modules switched off at creation for each type. Analytics is opt-in (OFF by default per org, owner decision D-1 #8804 / #9060).
 export const ORG_KIND_APPS_OFF: Readonly<Record<OrgKind, readonly SwitchableModuleId[]>> = {
-  solo: ['social', 'crm', 'ads', 'email', 'hr', 'sign'],
-  team: [],
+  solo: ['social', 'crm', 'ads', 'email', 'hr', 'sign', 'analytics'],
+  team: ['analytics'],
 };
 
 /** Return true when `id` is a canonical module shipped by the codebase, regardless of whether it is enabled in `LUDY_MODULES`. */

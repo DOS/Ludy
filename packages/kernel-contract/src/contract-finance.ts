@@ -466,6 +466,8 @@ import {
   zEInvoiceDraftFromOrder,
   zOrderLineInvoiceStates,
   zOrderLineInvoiceStatesInput,
+  zSalesOrderSettlement,
+  zSalesOrderSettlementInput,
   zStockMoveFromOrderLine,
   zStockMoveFromOrderLineResult,
 } from './finance-orders.ts';
@@ -1390,6 +1392,11 @@ export const financeContractParts = {
   },
   financeReceivableReview: {
     get: oc.input(zReceivableReviewInput).output(zReceivableReview),
+  },
+  // The payment status of CRM sales orders (1 to 100) as the books hold it (#9130, plan cross-app-deep-linking.md section 5.4), by finance.aging's rule: the chip of CRM Deals and the CS Inbox.
+  // Owners, admins and members, users only, a whole-books scope only (SIGNAL_PARTIAL_VIEW_CODE, 403, and no amount otherwise). Read only.
+  financeSalesOrders: {
+    settlement: oc.input(zSalesOrderSettlementInput).output(zSalesOrderSettlement),
   },
   // The quarterly CIT estimate worksheet (#6710), every role, read only, a company only: get answers the profit before tax of the year to date, the estimated CIT at the rate of the dated table, the part this quarter
   // adds and what 3334 already holds, labelled an estimate; explain is the finance coworker's explanation in at most two sentences, asked of the model outside any transaction, and a text that states anything the

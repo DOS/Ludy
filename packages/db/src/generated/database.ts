@@ -3,8 +3,8 @@
 
 import type { ColumnType, Generated } from 'kysely';
 
-/** Every table of ludy_kernel, ludy_finance, ludy_social, ludy_crm, ludy_notes, ludy_ads, ludy_hr, ludy_meetings, ludy_projects, ludy_sign, ludy_email that ludy_tenant may read. */
-export type Database = LudyAdsSchema & LudyCrmSchema & LudyEmailSchema & LudyFinanceSchema & LudyHrSchema & LudyKernelSchema & LudyMeetingsSchema & LudyNotesSchema & LudyProjectsSchema & LudySignSchema & LudySocialSchema;
+/** Every table of ludy_kernel, ludy_finance, ludy_social, ludy_crm, ludy_notes, ludy_ads, ludy_hr, ludy_meetings, ludy_projects, ludy_sign, ludy_email, ludy_analytics that ludy_tenant may read. */
+export type Database = LudyAdsSchema & LudyAnalyticsSchema & LudyCrmSchema & LudyEmailSchema & LudyFinanceSchema & LudyHrSchema & LudyKernelSchema & LudyMeetingsSchema & LudyNotesSchema & LudyProjectsSchema & LudySignSchema & LudySocialSchema;
 
 /**
  * The insert or update type of a column ludy_tenant may not insert or update: no value but undefined, which
@@ -30,6 +30,15 @@ export interface LudyAdsSchema {
   'ludy_ads.ad_token_revoke': AdsAdTokenRevokeTable;
 }
 
+export interface LudyAnalyticsSchema {
+  'ludy_analytics.anomaly_alert': AnalyticsAnomalyAlertTable;
+  'ludy_analytics.cohort_retention_daily': AnalyticsCohortRetentionDailyTable;
+  'ludy_analytics.data_source': AnalyticsDataSourceTable;
+  'ludy_analytics.metric_daily': AnalyticsMetricDailyTable;
+  'ludy_analytics.query_usage_daily': AnalyticsQueryUsageDailyTable;
+  'ludy_analytics.saved_view': AnalyticsSavedViewTable;
+}
+
 export interface LudyCrmSchema {
   'ludy_crm.booking': CrmBookingTable;
   'ludy_crm.booking_feed': CrmBookingFeedTable;
@@ -48,6 +57,7 @@ export interface LudyCrmSchema {
   'ludy_crm.quote': CrmQuoteTable;
   'ludy_crm.quote_line': CrmQuoteLineTable;
   'ludy_crm.quote_link': CrmQuoteLinkTable;
+  'ludy_crm.quote_preset': CrmQuotePresetTable;
   'ludy_crm.quote_setting': CrmQuoteSettingTable;
   'ludy_crm.sales_order': CrmSalesOrderTable;
   'ludy_crm.sales_order_delivery': CrmSalesOrderDeliveryTable;
@@ -848,6 +858,98 @@ export interface AdsAdTokenRevokeTable {
   settled_at: ColumnType<Date | null, NotGranted, NotGranted>;
 }
 
+/** ludy_analytics.anomaly_alert */
+export interface AnalyticsAnomalyAlertTable {
+  org_id: string;
+  id: Generated<string>;
+  source_id: string | null;
+  metric_key: string;
+  metric_date: string;
+  baseline_numeric: string;
+  actual_numeric: string;
+  delta_pct: string;
+  currency_code: Generated<string>;
+  severity: Generated<string>;
+  ai_summary: string | null;
+  acknowledged_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_analytics.cohort_retention_daily */
+export interface AnalyticsCohortRetentionDailyTable {
+  org_id: string;
+  id: Generated<string>;
+  source_id: string;
+  cohort_date: string;
+  day_offset: number;
+  cohort_size: number;
+  retained_count: number;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_analytics.data_source */
+export interface AnalyticsDataSourceTable {
+  org_id: string;
+  id: Generated<string>;
+  kind: string;
+  layer: string;
+  name: string;
+  status: Generated<string>;
+  refresh_cadence: Generated<string>;
+  credential_id: string | null;
+  config_json: ColumnType<unknown, string | undefined, string>;
+  last_synced_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  last_error: string | null;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_analytics.metric_daily */
+export interface AnalyticsMetricDailyTable {
+  org_id: string;
+  id: Generated<string>;
+  source_id: string;
+  metric_date: string;
+  metric_key: string;
+  dimension_json: ColumnType<unknown, string | undefined, string>;
+  dimension_hash: Generated<string>;
+  value_numeric: string;
+  currency_code: Generated<string>;
+  sample_count: Generated<string>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_analytics.query_usage_daily */
+export interface AnalyticsQueryUsageDailyTable {
+  org_id: string;
+  id: Generated<string>;
+  connection_id: string;
+  usage_date: string;
+  query_count: Generated<number>;
+  bytes_billed: Generated<string>;
+  max_bytes_per_query: Generated<string>;
+  max_bytes_per_day: Generated<string>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_analytics.saved_view */
+export interface AnalyticsSavedViewTable {
+  org_id: string;
+  id: Generated<string>;
+  source_id: string | null;
+  name: string;
+  query_spec_json: ColumnType<unknown, string | undefined, string>;
+  chart_type: Generated<string>;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_crm.booking_feed */
 export interface CrmBookingFeedTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -1166,6 +1268,22 @@ export interface CrmQuoteLinkTable {
   views: ColumnType<number, number | undefined, NotGranted>;
 }
 
+/** ludy_crm.quote_preset */
+export interface CrmQuotePresetTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  name: string;
+  description: string;
+  unit: string | null;
+  unit_price: string;
+  vat_rate: Generated<string>;
+  active: Generated<boolean>;
+  created_by: ColumnType<string, string, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_by: string | null;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_crm.quote_setting */
 export interface CrmQuoteSettingTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -1459,6 +1577,7 @@ export interface EmailCampaignTable {
   utm_medium: string | null;
   utm_campaign: string | null;
   utm_content: string | null;
+  open_count: ColumnType<number, number | undefined, NotGranted>;
 }
 
 /** ludy_email.consent_event */
@@ -1495,6 +1614,8 @@ export interface EmailMarketingSettingTable {
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   click_tracking_enabled: Generated<boolean>;
+  open_tracking_enabled: Generated<boolean>;
+  monthly_send_cap: number | null;
 }
 
 /** ludy_email.sender_domain */

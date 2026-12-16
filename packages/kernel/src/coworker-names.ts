@@ -31,7 +31,7 @@ export async function coworkerNames(ctx: Pick<QueryContext, 'orgId' | 'trx'>): P
   const seen = new Set<CoworkerKey>();
   for (const row of rows) {
     const key = COWORKER_BY_MODULE[row.module];
-    if (key === undefined || key === 'system' || seen.has(key)) continue;
+    if (key === undefined || key === 'system' || key === 'analytics' || seen.has(key)) continue;
     seen.add(key);
     names[key] = row.name;
   }

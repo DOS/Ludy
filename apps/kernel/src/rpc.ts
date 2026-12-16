@@ -17,6 +17,11 @@ import { sandboxAdPlatform, sandboxWriteLogin, type AdPlatform } from '@ludy/ad-
 import { EInvoiceProviderError, SANDBOX_EINVOICE_SECRET, type ConnectionState, type EInvoiceProvider } from '@ludy/einvoice';
 import { EMAIL_DKIM_PROVIDER, MAX_SENDER_DOMAINS_PER_ORG, newDomainMaterial, normalizeCampaignSubject, normalizeDomain } from '@ludy/mod-email';
 import {
+  executeBigQueryLiveQuery,
+  unconfiguredBigQueryClient,
+  type BigQueryClientPort,
+} from '@ludy/mod-analytics';
+import {
   STARTER_CONTRACT_TEMPLATES,
   STARTER_TEMPLATE_CATALOG,
   assertSignCaProviderAllowed,
@@ -26,7 +31,7 @@ import {
   validateSignaturePngBase64,
 } from '@ludy/mod-sign';
 import { SANDBOX_CA_SECRET, createSandboxCaAdapter } from '@ludy/sign';
-import type { EmailBlock, EmailLintResult, EmailTemplateLocale, EmailTopicList, PartyChoice, ProjectAutomationProposalView, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord } from '@ludy/kernel-contract';
+import type { EmailBlock, EmailCampaignDetail, EmailLintResult, EmailTemplateLocale, EmailTopicList, PartyChoice, ProjectAutomationProposalView, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord } from '@ludy/kernel-contract';
 import type {
   ContactProfileExtractSourceOutput,
   CrmEnrichmentApplyOutput,
@@ -109,6 +114,8 @@ import type {
   HrPayrollGlReconcileResult,
   HrSelfHubAiStatusResult,
   HrSelfHubReadResult,
+  HrTeamManagerConsoleAiStatusResult,
+  HrTeamManagerConsoleResult,
   HrPayrollPitAnnualReconcileResult,
   HrPayrollVarianceAiSource,
   OriginalRemedy,
@@ -118,7 +125,7 @@ import { getPartyTaxLookupAdapter } from './tax-lookup-casso.ts';
 import { runContactImportTaxLookup } from './tax-lookup-import.ts';
 import type { z } from 'zod';
 import type { CompanyCandidates, ConversationAutoDraft, ConversationTaskTitleSourceOutput, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
-import type { EnrichmentAiSourceOutput, FollowupSource, MeetingBriefSource, SuggestedSlots } from '@ludy/mod-crm';
+import type { DealInsightsSourceOutput, EnrichmentAiSourceOutput, FollowupSource, MeetingBriefSource, SuggestedSlots } from '@ludy/mod-crm';
 import type { MeetingResults, MeetingPortalUpdateSource, Notes, Transcript } from '@ludy/kernel-contract';
 import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectPortalFeedbackDigestSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
 import { enrichMeetingSignalMatchSource, starterPlaybookSopNotes } from '@ludy/mod-projects';
@@ -276,6 +283,11 @@ import {
   type HrPayrollCloseHubAiPorts,
 } from './hr-payroll-close-hub-ai.ts';
 import {
+  hrTeamManagerConsoleAi,
+  runHrTeamManagerCoverageAdviseWithLy,
+  type HrTeamManagerConsoleAiPorts,
+} from './hr-team-manager-console-ai.ts';
+import {
   generateShiftCoverageBrief,
   type ShiftCoverageAi,
   type ShiftCoveragePorts,
@@ -359,7 +371,9 @@ import { meetingBriefAi, prepareMeetingBrief } from './crm-meeting-brief-ai.ts';
 import { meetingResearchAi, prepareMeetingResearch } from './crm-meeting-research-ai.ts';
 import { contactProfileExtractAi, extractContactProfileWithDy } from './contact-profile-ai.ts';
 import { crmEnrichmentAi, prioritizeCrmEnrichmentWithDy } from './crm-enrichment-ai.ts';
-import { runCrmEnrichmentPreview } from './crm-enrichment-preview.ts';
+import { pipelineInsightsAi, summarizePipelineInsightsWithDy } from './crm-pipeline-insights-ai.ts';
+import { runContactHygiene, runCrmEnrichmentPreview, runCrmHygieneSummary } from './crm-enrichment-preview.ts';
+import { createMxHealthChecker } from './crm-enrichment-mx.ts';
 import { createCompanyWebsiteProbeService } from './crm-enrichment-website.ts';
 import { prepareProjectWeeklyStatus, projectWeeklyStatusAi } from './project-weekly-status-ai.ts';
 import { prepareProjectBudgetHealthBrief, projectBudgetHealthAi } from './project-budget-health-ai.ts';
@@ -814,6 +828,9 @@ export interface RpcChannels {
   // The CSV import's image URLs (#1258), fetched into the library through the egress guard; unset: refused. Rides here
   // for the same reason as stockPhotos.
   mediaUrls?: MediaUrls;
+  // Injectable BigQuery live-query push-down port for Analytics V1 Layer 2 (#9128, docs/plan/analytics-v1.md D-2 & D-3).
+  // Unset fails closed with BIGQUERY_NOT_CONFIGURED (503). Rides on RpcChannels so http.ts needs no changes.
+  analyticsBigQueryClient?: BigQueryClientPort | undefined;
   // Browser push for Social notifications (#1238, VAPID_*): the public key browsers subscribe with; unset: no push is
   // offered. Rides here for the same reason.
   push?: { publicKey: string };
@@ -824,7 +841,8 @@ export interface RpcChannels {
   gitlab?: GitlabClient;
   bitbucket?: BitbucketClient;
   // Email E9 (#546) campaign AI writer; rides on channels so http.ts stays unchanged.
-  emailWriter?: Pick<EmailWriter, 'draft' | 'rewrite'> & Partial<Pick<EmailWriter, 'draftSequence' | 'suggestSignupFormCopy' | 'draftSegmentFilter'>>;
+  emailWriter?: Pick<EmailWriter, 'draft' | 'rewrite'> &
+    Partial<Pick<EmailWriter, 'draftSequence' | 'suggestSignupFormCopy' | 'draftSegmentFilter' | 'summarizeCampaign'>>;
 }
 
 function githubFailure(error: unknown): DomainError {
@@ -1515,6 +1533,15 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const teamManagerConsoleAi = hrTeamManagerConsoleAi(
+    conversationReader?.hrTeamManagerCoverageAdvise
+      ? {
+          hrTeamManagerCoverageAdvise:
+            conversationReader.hrTeamManagerCoverageAdvise.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
   // The finance coworker's wording of a payment reminder (#2488): the same reader and model, a budget of its own. It reads no customer text (the model is told the
   // notice level, the language and the sender's name), so the org's switch for AI on its customers' messages does not apply.
   const reminderAi: ReminderAi = { reader: conversationReader?.reminderWords ? { reminderWords: conversationReader.reminderWords.bind(conversationReader) } : null, budget: suggestionBudget() };
@@ -1590,7 +1617,13 @@ export function createRpcHandler(
     conversationReader?.prioritizeEnrichment ? { prioritizeEnrichment: conversationReader.prioritizeEnrichment.bind(conversationReader) } : null,
     drafts,
   );
+  // Dy's optional pipeline conversion funnel & lost-reason insights (#9084): strictly zero-PII aggregates, sharing drafts' rate budget.
+  const pipelineInsightsCoworker = pipelineInsightsAi(
+    conversationReader?.summarizePipelineInsights ? { summarizePipelineInsights: conversationReader.summarizePipelineInsights.bind(conversationReader) } : null,
+    drafts,
+  );
   const companyWebsiteProbe = createCompanyWebsiteProbeService();
+  const contactMxChecker = createMxHealthChecker();
   // Dy's task title suggestion in "Tạo việc" from a conversation (#6577): reads caller-scoped thread facts under RLS.
   const conversationTaskTitleCoworker = conversationTaskTitleAi(
     conversationReader?.suggestTaskTitle ? { suggestTaskTitle: conversationReader.suggestTaskTitle.bind(conversationReader) } : null,
@@ -2198,6 +2231,24 @@ export function createRpcHandler(
         orgId,
       }),
   });
+  const hrTeamManagerConsoleAiPorts = (
+    orgId: string,
+    actor: UserActor,
+  ): HrTeamManagerConsoleAiPorts => ({
+    readConsole: (input) =>
+      runtime.query<HrTeamManagerConsoleResult>('hr.team.manager_console.read', input, {
+        actor,
+        orgId,
+      }),
+    recordAudit: (input) =>
+      runtime.execute('hr.team.manager_console.ai_audit', input, { actor, orgId }),
+    readAiStatus: (input) =>
+      runtime.query<HrTeamManagerConsoleAiStatusResult>(
+        'hr.team.manager_console.ai_status',
+        input,
+        { actor, orgId },
+      ),
+  });
   const hrQuery =
     (name: string) =>
     <I, O>({ context, input }: { context: RpcContext; input: I }): Promise<O> =>
@@ -2247,6 +2298,34 @@ export function createRpcHandler(
     (name: string) =>
     <I, O>({ context, input }: { context: RpcContext; input: I }): Promise<O> =>
       inSign(context, (orgId, actor) => runtime.query<O>(name, input, { actor, orgId }));
+
+  // The analytics module (#9060, #9127): answers 404 when the deployment leaves it out; per-org toggle enforced via MODULE_OFF.
+  const analytics = runtime.installed('analytics');
+  const inAnalytics = async <T>(context: RpcContext, fn: (orgId: string, actor: UserActor) => Promise<T>) => {
+    if (!analytics) throw new ORPCError('NOT_FOUND', { status: 404, message: 'Mô-đun Phân tích chưa được bật' });
+    return inOrg(context, fn);
+  };
+  const analyticsCommand =
+    (name: string) =>
+    <O, I extends { idempotencyKey?: string | undefined } = { idempotencyKey?: string | undefined }>({
+      context,
+      input,
+    }: {
+      context: RpcContext;
+      input: I;
+    }): Promise<O> =>
+      inAnalytics(context, (orgId, actor) => {
+        const { idempotencyKey, ...rest } = input;
+        return runtime.execute<O>(name, rest, { actor, orgId, ...(idempotencyKey ? { idempotencyKey } : {}) });
+      });
+  const analyticsNoIdempotencyCommand =
+    (name: string) =>
+    <I, O>({ context, input }: { context: RpcContext; input: I }): Promise<O> =>
+      inAnalytics(context, (orgId, actor) => runtime.execute<O>(name, input, { actor, orgId }));
+  const analyticsQuery =
+    (name: string) =>
+    <I, O>({ context, input }: { context: RpcContext; input: I }): Promise<O> =>
+      inAnalytics(context, (orgId, actor) => runtime.query<O>(name, input, { actor, orgId }));
 
   // The ads module (#2217): its procedures answer 404 when the deployment leaves it out, as the notes module's do.
   const ads = runtime.installed('ads');
@@ -3034,6 +3113,26 @@ export function createRpcHandler(
             generateAbsenceCoverageBrief(absenceCoverageAi, absenceCoveragePorts(orgId, actor), orgId, actor.userId, input),
           ),
         ),
+        managerConsole: {
+          read: os.hr.team.managerConsole.read.handler(hrQuery('hr.team.manager_console.read')),
+          aiStatus: os.hr.team.managerConsole.aiStatus.handler(
+            hrQuery('hr.team.manager_console.ai_status'),
+          ),
+          adviseCoverage: os.hr.team.managerConsole.adviseCoverage.handler(({ context, input }) =>
+            inHr(context, (orgId, actor) =>
+              runHrTeamManagerCoverageAdviseWithLy(
+                teamManagerConsoleAi,
+                hrTeamManagerConsoleAiPorts(orgId, actor),
+                runtime,
+                orgId,
+                actor,
+                input,
+                aiMeter ? aiMeter(actor) : 'runtime',
+                aiPrice ? { price: aiPrice } : undefined,
+              ),
+            ),
+          ),
+        },
       },
       attendance: {
         list: os.hr.attendance.list.handler(hrQuery('hr.attendance.list')),
@@ -4776,6 +4875,14 @@ export function createRpcHandler(
         list: os.crm.deals.list.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.deal.list', input, { actor, orgId }))),
         get: os.crm.deals.get.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.deal.get', input, { actor, orgId }))),
         byParty: os.crm.deals.byParty.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.party.deals', input, { actor, orgId }))),
+        analytics: os.crm.deals.analytics.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.deal.analytics', input, { actor, orgId }))),
+        insights: os.crm.deals.insights.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) =>
+            summarizePipelineInsightsWithDy(pipelineInsightsCoworker, orgId, actor.userId, input.days === undefined ? 90 : input.days, {
+              readSource: () => runtime.query<DealInsightsSourceOutput>('crm.deal.insights_source', input, { actor, orgId }),
+            }),
+          ),
+        ),
         bookings: os.crm.deals.bookings.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.deal.bookings', input, { actor, orgId }))),
         conversations: os.crm.deals.conversations.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.deal.conversations', input, { actor, orgId }))),
         create: os.crm.deals.create.handler(crmCommand('crm.deal.create')),
@@ -4802,7 +4909,13 @@ export function createRpcHandler(
                 ? { nextStepId: input.nextStepId }
                 : input.reason === 'quote_viewed'
                   ? { reason: 'quote_viewed' as const, quoteId: input.quoteId }
-                  : { reason: 'customer_replied' as const, partyId: input.partyId, conversationId: input.conversationId };
+                  : input.reason === 'customer_replied'
+                    ? { reason: 'customer_replied' as const, partyId: input.partyId, conversationId: input.conversationId }
+                    : {
+                        reason: input.reason,
+                        partyId: input.partyId,
+                        ...(input.dealId !== undefined ? { dealId: input.dealId } : {}),
+                      };
             const source = await runtime.query<FollowupSource>('crm.followup.source', queryInput, { actor, orgId });
             // No link is made here (#3114): the person's own crm.quotes.createLink makes it when they use the text.
             return draftCrmFollowup({ ai: followupCoworker }, orgId, actor.userId, source, input.hint);
@@ -4830,6 +4943,12 @@ export function createRpcHandler(
         byDeal: os.crm.quotes.byDeal.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.deal.quotes', input, { actor, orgId }))),
         defaults: os.crm.quotes.defaults.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.quote.defaults', input, { actor, orgId }))),
         report: os.crm.quotes.report.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.quote.report', input, { actor, orgId }))),
+        presets: {
+          list: os.crm.quotes.presets.list.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.quote_preset.list', input, { actor, orgId }))),
+          create: os.crm.quotes.presets.create.handler(crmCommand('crm.quote_preset.create')),
+          update: os.crm.quotes.presets.update.handler(crmCommand('crm.quote_preset.update')),
+          archive: os.crm.quotes.presets.archive.handler(crmCommand('crm.quote_preset.archive')),
+        },
         suggest: os.crm.quotes.suggest.handler(({ context, input }) =>
           inCrm(context, async (orgId, actor) => {
             // The published minutes of the deal's meetings the member reads join the source (#5889), asked for inside the suggestion once the model, the org's switch and the budget say yes.
@@ -4957,6 +5076,22 @@ export function createRpcHandler(
         ),
         attention: os.crm.contacts.attention.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.party.attention', input, { actor, orgId }))),
         markAttentionSeen: os.crm.contacts.markAttentionSeen.handler(crmCommand('crm.party.attention_seen')),
+        hygiene: os.crm.contacts.hygiene.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => {
+            const provider = getPartyTaxLookupAdapter(runtime)?.provider;
+            return runContactHygiene({
+              runtime,
+              mxChecker: contactMxChecker,
+              orgId,
+              actor,
+              input,
+              taxProviderActive: provider !== undefined && provider.id !== 'off',
+            });
+          }),
+        ),
+        hygieneBatch: os.crm.contacts.hygieneBatch.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.contact.hygiene_batch', input, { actor, orgId })),
+        ),
         // The company a person may work at (#2438): the three rules read in the member's own transaction, then the model orders the names outside it, through the
         // AI meter. Nothing is stored or linked. The org's switch for AI on its customers' messages covers it too (the names of its contacts reach the model):
         // with it off the companies come in their own order and the answer says `off`.
@@ -4988,6 +5123,18 @@ export function createRpcHandler(
         preview: os.crm.enrichment.preview.handler(({ context, input }) =>
           inCrm(context, (orgId, actor) =>
             runCrmEnrichmentPreview({
+              runtime,
+              adapter: getPartyTaxLookupAdapter(runtime),
+              defaultLimiter: defaultTaxLookupLimiter,
+              orgId,
+              actor,
+              input,
+            }),
+          ),
+        ),
+        hygiene: os.crm.enrichment.hygiene.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) =>
+            runCrmHygieneSummary({
               runtime,
               adapter: getPartyTaxLookupAdapter(runtime),
               defaultLimiter: defaultTaxLookupLimiter,
@@ -6809,6 +6956,8 @@ export function createRpcHandler(
       assign: os.conversations.assign.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.assign', input, { actor, orgId }))),
       resolve: os.conversations.resolve.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.resolve', input, { actor, orgId }))),
       reopen: os.conversations.reopen.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.reopen', input, { actor, orgId }))),
+      bulkResolve: os.conversations.bulkResolve.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.bulk_resolve', input, { actor, orgId }))),
+      bulkAssign: os.conversations.bulkAssign.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.bulk_assign', input, { actor, orgId }))),
       note: os.conversations.note.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.note', input, { actor, orgId }))),
       linkContact: os.conversations.linkContact.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.link_contact', input, { actor, orgId }))),
       followUp: os.conversations.followUp.handler(({ context, input }) => keyed(context, 'kernel.conversation.follow_up', input)),
@@ -7649,6 +7798,9 @@ export function createRpcHandler(
     },
     financeReceivableReview: {
       get: os.financeReceivableReview.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.receivable.review', input, { actor, orgId }))),
+    },
+    financeSalesOrders: {
+      settlement: os.financeSalesOrders.settlement.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.sales_order.settlement', input, { actor, orgId }))),
     },
     financeCitEstimate: {
       get: os.financeCitEstimate.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query<FinanceCitEstimate>('finance.cit.estimate', input, { actor, orgId }))),
@@ -9674,6 +9826,12 @@ export function createRpcHandler(
           return runtime.execute('email.campaign.update', rest, { actor, orgId, idempotencyKey });
         }),
       ),
+      cloneCampaign: os.email.cloneCampaign.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.campaign.clone', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
       submitCampaign: os.email.submitCampaign.handler(({ context, input }) =>
         inEmail(context, (orgId, actor) => {
           const { idempotencyKey, ...rest } = input;
@@ -9871,6 +10029,91 @@ export function createRpcHandler(
             aiDrafted: true as const,
             lintIssues,
           };
+        }),
+      ),
+      summarizeCampaignWithAi: os.email.summarizeCampaignWithAi.handler(({ context, input }) =>
+        inEmail(context, async (orgId, actor) => {
+          const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+          if (role !== 'owner' && role !== 'admin' && role !== 'member') {
+            throw new DomainError('FORBIDDEN', 403, 'Vai trò chỉ xem không tóm tắt được kết quả chiến dịch');
+          }
+          // Fetch campaign aggregates only; zero recipient email addresses or names are ever sent to AI.
+          const detail = await runtime.query<EmailCampaignDetail>('email.campaign.get', { id: input.campaignId }, { actor, orgId });
+          const emailWriter = aiEnabled ? channels?.emailWriter : undefined;
+          if (!emailWriter?.summarizeCampaign) {
+            throw new DomainError('AI_NOT_CONFIGURED', 503, 'Máy chủ chưa cấu hình AI (AI_BASE_URL, AI_MODEL)');
+          }
+          if (detail.analytics.sentCount === 0 && detail.analytics.deliveredCount === 0) {
+            throw new DomainError('CAMPAIGN_SUMMARY_NO_DATA', 422, 'Chiến dịch chưa có lượt gửi nào để tóm tắt kết quả');
+          }
+          const ticket = emailDrafts.take(orgId, actor.userId);
+          if (!ticket.allowed) {
+            throw new DomainError(
+              'RATE_LIMITED',
+              429,
+              ticket.reason === 'busy'
+                ? 'Đang chờ AI tóm tắt chiến dịch, hãy đợi xong rồi thử tiếp'
+                : 'Đã dùng AI nhiều lần trong phút này, hãy thử lại sau ít phút',
+              { retryAfterSeconds: ticket.retryAfterSeconds },
+            );
+          }
+          let summaryResult: Awaited<ReturnType<NonNullable<Pick<EmailWriter, 'summarizeCampaign'>['summarizeCampaign']>>>;
+          try {
+            summaryResult = await emailWriter.summarizeCampaign({
+              campaignName: detail.campaign.name,
+              status: detail.campaign.status,
+              language: input.language,
+              sentCount: detail.analytics.sentCount,
+              deliveredCount: detail.analytics.deliveredCount,
+              bouncedCount: detail.analytics.bouncedCount,
+              hardBouncedCount: detail.analytics.hardBouncedCount,
+              softBouncedCount: detail.analytics.softBouncedCount,
+              complainedCount: detail.analytics.complainedCount,
+              unsubscribedCount: detail.analytics.unsubscribedCount,
+              clickTrackingEnabled: detail.analytics.clickTrackingEnabled,
+              totalClicks: detail.analytics.totalClicks,
+              openTrackingEnabled: detail.analytics.openTrackingEnabled,
+              openCount: detail.analytics.openCount,
+              ...(detail.analytics.ab
+                ? {
+                    abEnabled: detail.campaign.abEnabled,
+                    abWinner: detail.campaign.abWinner,
+                    abVariantADelivered: detail.analytics.ab.variantA.delivered,
+                    abVariantBDelivered: detail.analytics.ab.variantB.delivered,
+                    abVariantAClicks: detail.analytics.ab.variantA.clicked,
+                    abVariantBClicks: detail.analytics.ab.variantB.clicked,
+                  }
+                : { abEnabled: detail.campaign.abEnabled, abWinner: detail.campaign.abWinner }),
+            });
+          } catch (error: unknown) {
+            refuseBudget(error);
+            console.error('[email-ai] campaign summary failed', error instanceof Error ? error.name : typeof error);
+            throw new DomainError('AI_SUMMARY_FAILED', 503, `${COWORKERS.marketing} chưa tóm tắt được chiến dịch lúc này, hãy thử lại sau`);
+          } finally {
+            ticket.release();
+          }
+          if (summaryResult.kind === 'none') {
+            if (summaryResult.code === 'FIGURES') {
+              throw new DomainError(
+                'AI_SUMMARY_FIGURE_INVENTED',
+                422,
+                `${COWORKERS.marketing} đã viết một con số không có trong số liệu của chiến dịch nên bản tóm tắt bị bỏ; hãy thử lại`,
+              );
+            }
+            if (summaryResult.code === 'EMPTY') {
+              throw new DomainError(
+                'AI_SUMMARY_EMPTY',
+                422,
+                `${COWORKERS.marketing} chưa viết được tóm tắt phù hợp cho chiến dịch này, hãy thử lại`,
+              );
+            }
+            throw new DomainError(
+              'AI_SUMMARY_FAILED',
+              422,
+              `${COWORKERS.marketing} không tạo được tóm tắt hợp lệ cho chiến dịch lúc này, hãy thử lại`,
+            );
+          }
+          return summaryResult.summary;
         }),
       ),
       sequences: os.email.sequences.handler(({ context, input }) =>
@@ -10249,6 +10492,9 @@ export function createRpcHandler(
       managedSpend: os.ads.managedSpend.handler(({ context, input }) => inAds(context, (orgId, actor) => runtime.query('ads.spend.managed', input, { actor, orgId }))),
       syncRuns: os.ads.syncRuns.handler(({ context, input }) => inAds(context, (orgId, actor) => runtime.query('ads.sync.runs', input, { actor, orgId }))),
       invoices: os.ads.invoices.handler(({ context, input }) => inAds(context, (orgId, actor) => runtime.query('ads.invoices.list', input, { actor, orgId }))),
+      invoicePostingSource: os.ads.invoicePostingSource.handler(({ context, input }) =>
+        inAds(context, (orgId, actor) => runtime.query('ads.invoice.posting_source', input, { actor, orgId })),
+      ),
     },
     // AI agents (ADR-0029). The kernel module owns them; a template of a module that is off answers MODULE_DISABLED.
     chart: {
@@ -13184,6 +13430,45 @@ export function createRpcHandler(
       },
       analytics: {
         summary: os.sign.analytics.summary.handler(signQuery('sign.analytics.summary')),
+      },
+    },
+    analytics: {
+      overview: {
+        get: os.analytics.overview.get.handler(analyticsNoIdempotencyCommand('analytics.overview.get')),
+        series: os.analytics.overview.series.handler(analyticsQuery('analytics.overview.series')),
+      },
+      source: {
+        list: os.analytics.source.list.handler(analyticsNoIdempotencyCommand('analytics.source.list')),
+        create: os.analytics.source.create.handler(analyticsCommand('analytics.source.create')),
+      },
+      metric: {
+        importCsv: os.analytics.metric.importCsv.handler(analyticsCommand('analytics.metric.import_csv')),
+      },
+      bigquery: {
+        usage: os.analytics.bigquery.usage.handler(({ context, input }) =>
+          inAnalytics(context, (orgId, actor) => runtime.execute('analytics.bigquery.usage', input, { actor, orgId })),
+        ),
+        budgetSet: os.analytics.bigquery.budgetSet.handler(({ context, input }) =>
+          inAnalytics(context, (orgId, actor) => {
+            const { idempotencyKey, ...rest } = input;
+            return runtime.execute('analytics.bigquery.budget.set', rest, {
+              actor,
+              orgId,
+              ...(idempotencyKey ? { idempotencyKey } : {}),
+            });
+          }),
+        ),
+        query: os.analytics.bigquery.query.handler(({ context, input }) =>
+          inAnalytics(context, (orgId, actor) =>
+            executeBigQueryLiveQuery({
+              runtime,
+              client: channels?.analyticsBigQueryClient ?? unconfiguredBigQueryClient,
+              orgId,
+              actor,
+              input,
+            }),
+          ),
+        ),
       },
     },
   });

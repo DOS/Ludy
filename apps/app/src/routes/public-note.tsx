@@ -12,6 +12,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { ErrorText, Logo, PageSkeleton, ScreenTitle } from '../components/ui.tsx';
+import { NotePublicRedactedEmbedCard } from '../components/notes/note-embed-cards.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { Markdown } from '../lib/markdown.tsx';
 import { addNoindexMeta } from '../lib/minutes-link.ts';
@@ -303,7 +304,7 @@ export function PublicNoteView({
 
           <section className="rounded-lg border border-border bg-card p-5 text-sm leading-relaxed text-foreground sm:p-6">
             {openView.body.trim() ? (
-              <Markdown text={openView.body} />
+              <Markdown text={openView.body} renderEmbed={() => <NotePublicRedactedEmbedCard />} />
             ) : (
               <p className="text-muted-foreground">{t('emptyBody')}</p>
             )}

@@ -17,6 +17,7 @@ const ENGAGE: Record<string, string> = {
   ludy_deal: 'crm.mcp.deal',
   ludy_quotes_list: 'crm.mcp.quotes',
   ludy_quote: 'crm.mcp.quote',
+  ludy_quote_presets: 'crm.mcp.quote_presets',
   ludy_sales_orders_list: 'crm.mcp.sales_orders',
   ludy_sales_order: 'crm.mcp.sales_order',
   ludy_sales_week_summary: 'crm.mcp.sales_week_summary',
@@ -39,7 +40,7 @@ const ENGAGE: Record<string, string> = {
 };
 // What a member-bound grant is offered of them: the records every role reads in the app (the database narrows the conversations to the member's rights). The results of Social and Ads and the guests' bookings
 // are a company grant's alone.
-const MEMBER_OFFERED = ['ludy_conversation', 'ludy_conversations_list', 'ludy_deal', 'ludy_deals_list', 'ludy_quote', 'ludy_quotes_list', 'ludy_sales_order', 'ludy_sales_orders_list', 'ludy_sales_week_summary'];
+const MEMBER_OFFERED = ['ludy_conversation', 'ludy_conversations_list', 'ludy_deal', 'ludy_deals_list', 'ludy_quote', 'ludy_quote_presets', 'ludy_quotes_list', 'ludy_sales_order', 'ludy_sales_orders_list', 'ludy_sales_week_summary'];
 
 describe('the Engage reads in the tool list (#3860)', () => {
   it('offers a company grant every one of them, and a member-bound grant only the records every role reads', () => {
@@ -88,6 +89,7 @@ describe('the Engage reads in the tool list (#3860)', () => {
     const over: Array<[string, Record<string, unknown>]> = [
       ['ludy_deals_list', { limit: 51 }],
       ['ludy_quotes_list', { limit: 51 }],
+      ['ludy_quote_presets', { limit: 51 }],
       ['ludy_sales_orders_list', { limit: 51 }],
       ['ludy_sales_week_summary', { weekStart: '2026-11-10' }],
       ['ludy_sales_week_summary', { weekStart: '2026-02-30' }],
@@ -117,6 +119,7 @@ describe('the Engage reads in the tool list (#3860)', () => {
     const defaults: Array<[string, Record<string, unknown>, Record<string, unknown>]> = [
       ['ludy_deals_list', {}, { limit: 25 }],
       ['ludy_quotes_list', {}, { limit: 25 }],
+      ['ludy_quote_presets', {}, { limit: 25 }],
       ['ludy_sales_orders_list', {}, { limit: 20 }],
       ['ludy_bookings_list', {}, { limit: 25, period: 'upcoming' }],
       ['ludy_conversations_list', {}, { limit: 15 }],
@@ -133,6 +136,7 @@ describe('the Engage reads in the tool list (#3860)', () => {
     const some = (n: number) => Array.from({ length: n }, () => ({}));
     expect(rows('ludy_deals_list', { deals: some(7), next: null })).toBe(7);
     expect(rows('ludy_quotes_list', { quotes: some(3), next: null })).toBe(3);
+    expect(rows('ludy_quote_presets', { presets: some(4), next: null })).toBe(4);
     expect(rows('ludy_quote', { lines: some(4) })).toBe(5);
     expect(rows('ludy_sales_orders_list', { orders: some(4), next: null })).toBe(4);
     expect(rows('ludy_sales_order', { lines: some(3) })).toBe(4);

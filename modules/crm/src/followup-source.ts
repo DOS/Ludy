@@ -11,6 +11,7 @@ import { zId, type CrmFollowupReason, type DealNextStepReason } from '@ludy/kern
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery } from '@ludy/kernel-runtime';
 import { findCustomerReplyForFollowup, findQuoteViewedForFollowup } from './attention.ts';
+import { ERASED_PARTY_NAME, loadEmailSuppressionHits, loadMstStatusRisks } from './hygiene.ts';
 
 const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 
@@ -32,6 +33,8 @@ const zFollowupSourceInput = z.union([
   z.strictObject({ nextStepId: zId }),
   z.strictObject({ reason: z.literal('quote_viewed'), quoteId: zId }),
   z.strictObject({ reason: z.literal('customer_replied'), partyId: zId, conversationId: zId }),
+  z.strictObject({ reason: z.literal('customer_bounced'), partyId: zId, dealId: zId.optional() }),
+  z.strictObject({ reason: z.literal('mst_status_changed'), partyId: zId, dealId: zId.optional() }),
 ]);
 
 export const followupSource = defineQuery({
@@ -53,15 +56,85 @@ export const followupSource = defineQuery({
           quote: { id: viewed.quoteId, label: viewed.label, total: viewed.total, validUntil: viewed.validUntil },
         };
       }
-      const reply = await findCustomerReplyForFollowup(ctx, input.partyId, input.conversationId);
+      if (input.reason === 'customer_replied') {
+        const reply = await findCustomerReplyForFollowup(ctx, input.partyId, input.conversationId);
+        return {
+          nextStepId: null,
+          reason: 'customer_replied',
+          dealId: null,
+          contactName: reply.contactName,
+          contactEmail: reply.contactEmail,
+          orgName: reply.orgName,
+          days: reply.quietDays,
+          quote: null,
+        };
+      }
+      const partyRow = await sql<{
+        canonical_id: string;
+        name: string;
+        email: string | null;
+        org_name: string;
+        erased: boolean;
+      }>`
+        SELECT
+          k.id AS canonical_id,
+          k.name,
+          k.email,
+          (SELECT t.name FROM ludy_kernel.tenant t WHERE t.org_id = k.org_id) AS org_name,
+          (
+            p.erased_at IS NOT NULL
+            OR p.name = ${ERASED_PARTY_NAME}
+            OR k.erased_at IS NOT NULL
+            OR k.name = ${ERASED_PARTY_NAME}
+            OR EXISTS (
+              SELECT 1 FROM ludy_kernel.contact_point cp
+              WHERE cp.org_id = k.org_id
+                AND cp.party_id IN (p.id, k.id)
+                AND cp.erased_at IS NOT NULL
+            )
+          ) AS erased
+        FROM ludy_kernel.party p
+        JOIN ludy_kernel.party k ON k.org_id = p.org_id AND k.id = coalesce(p.duplicate_of, p.id) AND k.duplicate_of IS NULL
+        WHERE p.org_id = ${ctx.orgId}::uuid AND p.id = ${input.partyId}::uuid
+      `.execute(ctx.trx);
+      const targetParty = partyRow.rows[0];
+      if (!targetParty || targetParty.erased) {
+        throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy liên hệ hoặc công ty này');
+      }
+      if (input.reason === 'customer_bounced') {
+        const hits = await loadEmailSuppressionHits(ctx, { partyIds: [targetParty.canonical_id] });
+        const hit = hits[0]?.warning;
+        if (!hit || !hit.suppressedAt) {
+          throw new DomainError('NO_ACTIVE_HYGIENE_RISK', 409, 'Liên hệ này hiện không có cảnh báo email bị chặn');
+        }
+        const bouncedDays = Math.max(0, Math.floor((Date.now() - Date.parse(hit.suppressedAt)) / 86_400_000));
+        return {
+          nextStepId: null,
+          reason: 'customer_bounced',
+          dealId: input.dealId ?? hit.latestDealId,
+          contactName: targetParty.name,
+          contactEmail: null,
+          orgName: targetParty.org_name,
+          days: bouncedDays,
+          quote: null,
+        };
+      }
+      const mstRes = await loadMstStatusRisks(ctx, {
+        partyIds: [targetParty.canonical_id],
+        includePersonCompany: true,
+      });
+      const mst = mstRes.byRequestedPartyId.get(targetParty.canonical_id)?.warning;
+      if (!mst) {
+        throw new DomainError('NO_ACTIVE_HYGIENE_RISK', 409, 'Công ty này hiện không có thay đổi trạng thái hoặc địa chỉ MST');
+      }
       return {
         nextStepId: null,
-        reason: 'customer_replied',
-        dealId: null,
-        contactName: reply.contactName,
-        contactEmail: reply.contactEmail,
-        orgName: reply.orgName,
-        days: reply.quietDays,
+        reason: 'mst_status_changed',
+        dealId: input.dealId ?? mst.latestDealId,
+        contactName: targetParty.name,
+        contactEmail: targetParty.email,
+        orgName: targetParty.org_name,
+        days: 0,
         quote: null,
       };
     }

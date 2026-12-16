@@ -12,6 +12,7 @@ import { Button } from '@ludy/ui/components/button';
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { DealBookings } from './booking-deal.tsx';
+import { HygieneRiskBanner, isCrmAiEnabled, readPartyHygieneResult } from './crm-hygiene-badge.tsx';
 import { DealForm, type Member } from './deal-form.tsx';
 import { DealQuotes } from './deal-quotes.tsx';
 import { LinkedMeetings, meetingsInstalled } from './linked-meetings.tsx';
@@ -66,6 +67,18 @@ export function DealSheet({ target, members, canEdit, onClose }: { target: DealS
   const hasMeetings = meetingsInstalled();
   const hasNotes = notesInstalled();
   const hasActivityContent = canEdit || hasMeetings || hasNotes;
+  const hygiene = useQuery({
+    ...orpc.crm.contacts.hygiene.queryOptions({
+      input: {
+        partyId: deal?.partyId ?? '00000000-0000-0000-0000-000000000000',
+        checkMx: false,
+      },
+    }),
+    enabled: deal !== null,
+    retry: false,
+    staleTime: 60_000,
+  });
+  const hygieneData = readPartyHygieneResult(hygiene.data);
 
   return (
     <Sheet open disablePointerDismissal onOpenChange={(open) => !open && onClose()}>
@@ -95,6 +108,18 @@ export function DealSheet({ target, members, canEdit, onClose }: { target: DealS
               </TabsList>
 
               <TabsContent value="details" className="space-y-6 pt-3">
+                {hygieneData && (
+                  <HygieneRiskBanner
+                    emailRisk={hygieneData.emailRisk}
+                    mstRisk={hygieneData.mstRisk}
+                    mxStatus={hygieneData.mxStatus}
+                    checkedEmail={hygieneData.checkedEmail}
+                    partyId={deal.partyId}
+                    dealId={deal.id}
+                    canEdit={canEdit}
+                    aiEnabled={isCrmAiEnabled()}
+                  />
+                )}
                 <Section id="deal-sheet-details" title={t('sheet.details')}>
                   {canEdit ? (
                     <DealForm key={deal.id} plain deal={deal} members={members} onDone={onClose} />
@@ -178,6 +203,19 @@ export function DealSheet({ target, members, canEdit, onClose }: { target: DealS
               </TabsContent>
 
               <TabsContent value="quotes" className="space-y-4 pt-3">
+                {hygieneData && (
+                  <HygieneRiskBanner
+                    emailRisk={hygieneData.emailRisk}
+                    mstRisk={hygieneData.mstRisk}
+                    mxStatus={hygieneData.mxStatus}
+                    checkedEmail={hygieneData.checkedEmail}
+                    partyId={deal.partyId}
+                    dealId={deal.id}
+                    canEdit={canEdit}
+                    aiEnabled={isCrmAiEnabled()}
+                    compact
+                  />
+                )}
                 <div id="deal-sheet-quotes">
                   <DealQuotes key={deal.id} deal={deal} canEdit={canEdit} />
                 </div>

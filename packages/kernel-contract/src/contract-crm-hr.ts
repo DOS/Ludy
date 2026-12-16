@@ -29,6 +29,12 @@ import {
   zCrmEnrichmentPreviewOutput,
   zCrmEnrichmentWebsiteProbeInput,
   zCrmEnrichmentWebsiteProbeOutput,
+  zCrmHygieneBatchInput,
+  zCrmHygieneBatchOutput,
+  zCrmHygieneSummaryInput,
+  zCrmHygieneSummaryOutput,
+  zCrmPartyHygieneInput,
+  zCrmPartyHygieneOutput,
 } from './crm-enrichment.ts';
 import {
   zHrCandidateEmailDeliveryView,
@@ -197,6 +203,11 @@ import {
   zQuoteDefaults,
   zQuoteDefaultsQuery,
   zQuoteDeleted,
+  zQuotePreset,
+  zQuotePresetArchive,
+  zQuotePresetCreate,
+  zQuotePresetListQuery,
+  zQuotePresetUpdate,
   zQuoteReport,
   zQuoteReportQuery,
   zQuoteLinkCreated,
@@ -220,6 +231,8 @@ import {
   zBoard,
   zBoardQuery,
   zDeal,
+  zDealAnalytics,
+  zDealAnalyticsQuery,
   zDealCreate,
   zDealDelete,
   zDealDeleted,
@@ -230,6 +243,7 @@ import {
   zDealSetting,
   zDealSettingSet,
   zDealUpdate,
+  zPipelineInsightsResult,
   zNextStepChanged,
   zNextStepDone,
   zNextStepListQuery,
@@ -744,6 +758,14 @@ import {
   zHrPayrollCloseHubResult,
 } from './hr-stage28c.ts';
 import {
+  zHrTeamManagerConsoleAiStatusInput,
+  zHrTeamManagerConsoleAiStatusResult,
+  zHrTeamManagerConsoleReadInput,
+  zHrTeamManagerConsoleResult,
+  zHrTeamManagerCoverageAdviseInput,
+  zHrTeamManagerCoverageAdviseResult,
+} from './hr-stage29.ts';
+import {
   zHrCertificateComplianceSummaryAsk,
   zHrCertificateComplianceSummaryResult,
   zHrCertificateCreate,
@@ -1116,11 +1138,15 @@ export const crmContract = {
     // SG1 contact "Can chu y" list and per-member "Da xem" marks (#4993).
     attention: oc.input(zPartyAttentionQuery).output(zPartyAttentionList),
     markAttentionSeen: oc.input(zPartyAttentionMarkSeen).output(zPartyAttentionSeen),
+    // E1/E2 data hygiene and delivery-risk check for one contact or a bounded batch (#9083).
+    hygiene: oc.input(zCrmPartyHygieneInput).output(zCrmPartyHygieneOutput),
+    hygieneBatch: oc.input(zCrmHygieneBatchInput).output(zCrmHygieneBatchOutput),
   },
   // CRM Data Enrichment Coverage & PDPL-compliant enricher (#8943): 100% single-tenant first-party + public B2B lookups.
   enrichment: {
     coverage: oc.input(z.strictObject({})).output(zCrmEnrichmentCoverageOutput),
     preview: oc.input(zCrmEnrichmentPreviewInput).output(zCrmEnrichmentPreviewOutput),
+    hygiene: oc.input(zCrmHygieneSummaryInput).output(zCrmHygieneSummaryOutput),
     websiteProbe: oc.input(zCrmEnrichmentWebsiteProbeInput).output(zCrmEnrichmentWebsiteProbeOutput),
     apply: oc.input(zCrmEnrichmentApplyRpcInput).output(zCrmEnrichmentApplyOutput),
     dyHint: oc.input(z.strictObject({})).output(zCrmEnrichmentDyHintOutput),
@@ -1153,6 +1179,9 @@ export const crmContract = {
     list: oc.input(zDealListQuery).output(zDealPage),
     get: oc.input(zDealRef).output(zDeal),
     byParty: oc.input(zPartyDealsQuery).output(z.array(zDeal)),
+    // Pipeline funnel conversion & lost-reason breakdown + Dy zero-PII insights (#9084).
+    analytics: oc.input(zDealAnalyticsQuery).output(zDealAnalytics),
+    insights: oc.input(zDealAnalyticsQuery).output(zPipelineInsightsResult),
     // The deal's bookings the caller may read, upcoming and past (#3103); owners, admins and members only, since a booking shows its guest.
     bookings: oc.input(zDealBookingsQuery).output(zDealBookings),
     // The conversations of the deal's contact since the deal opened (#2333), newest activity first, with no message body.
@@ -1200,6 +1229,12 @@ export const crmContract = {
     suggest: oc.input(zQuoteSuggestInput).output(zQuoteSuggested),
     // The "Báo giá" tab of the Reports screen (#2699): counts and totals by status.
     report: oc.input(zQuoteReportQuery).output(zQuoteReport),
+    presets: {
+      list: oc.input(zQuotePresetListQuery).output(z.array(zQuotePreset)),
+      create: oc.input(zQuotePresetCreate).output(zQuotePreset),
+      update: oc.input(zQuotePresetUpdate).output(zQuotePreset),
+      archive: oc.input(zQuotePresetArchive).output(zQuotePreset),
+    },
     save: oc.input(zQuoteSave).output(zQuote),
     deleteDraft: oc.input(zQuoteRef).output(zQuoteDeleted),
     send: oc.input(zQuoteSend).output(zQuoteSent),
@@ -1481,6 +1516,16 @@ export const hrContract = {
     absences: oc.input(zHrTeamAbsencesAsk).output(zHrTeamAbsencesResult),
     celebrations: oc.input(zHrTeamCelebrationsAsk).output(zHrTeamCelebrationsResult),
     absenceCoverage: oc.input(zHrAbsenceCoverageAsk).output(zHrAbsenceCoverageBrief),
+    // Stage 29 (S29-1, #9076): L1 Team Manager Console & zero-PII metered Ly coverage advisor.
+    managerConsole: {
+      read: oc.input(zHrTeamManagerConsoleReadInput).output(zHrTeamManagerConsoleResult),
+      aiStatus: oc
+        .input(zHrTeamManagerConsoleAiStatusInput)
+        .output(zHrTeamManagerConsoleAiStatusResult),
+      adviseCoverage: oc
+        .input(zHrTeamManagerCoverageAdviseInput)
+        .output(zHrTeamManagerCoverageAdviseResult),
+    },
   },
   attendance: {
     list: oc.input(zHrAttendanceList).output(zHrAttendanceListResult),
