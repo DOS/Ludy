@@ -16588,7 +16588,7 @@ export const vi = {
         aiBudgetHint: 'Hết ngân sách AI tháng này: dùng mẫu nhắc lịch sự cố định.',
         notOverdueFallbackHint: 'Hóa đơn chưa vào kỳ nhắc quá hạn; mẫu nhắc lịch sự được tạo từ số liệu đơn hàng.',
         notOverdueFallbackPartialHint: 'Hóa đơn chưa vào kỳ nhắc quá hạn; mẫu nhắc tạm tính từ {count} đơn xác nhận gần nhất (còn đơn cũ hơn chưa liệt kê).',
-        draftStaleSettledHint: 'Đơn hàng đã được cập nhật thành Đã thu; bản nháp này đã cũ, không thể sao chép hoặc chèn vào ô trả lời.',
+        draftStaleSettledHint: 'Tình trạng thanh toán đã cập nhật thành Đã thu; bản nháp này đã cũ, không thể sao chép hoặc chèn vào ô trả lời.',
         draftStaleChangedHint: 'Số tiền thanh toán vừa thay đổi; bản nháp này đã cũ. Hãy tạo lại nháp mới để cập nhật số liệu.',
         customerPausedHint: 'Khách hàng này đang tạm dừng nhắc thu nợ bên Kế toán.',
         draftTextLabel: 'Nội dung nhắc thanh toán',

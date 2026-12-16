@@ -886,6 +886,7 @@ export function ContactOrderSettlementSection({
       : null;
   const draftStaleReason = draftState?.staleReason ?? detectedStaleReason;
 
+  const hasTrackedAggregated = trackedAggregated !== null;
   const currentRefreshAt = Math.max(ordersQuery.dataUpdatedAt, settlements.dataUpdatedAt);
   const hasDraftState = draftState !== null;
   const draftIncludesUnlinked = draftState?.includesUnlinkedInvoices ?? false;
@@ -899,7 +900,7 @@ export function ContactOrderSettlementSection({
 
   useEffect(() => {
     if (!hasDraftState) return;
-    if (queriesReady && !trackedAggregated && !trackedHasMoreOrders && !draftIncludesUnlinked) {
+    if (queriesReady && !hasTrackedAggregated && !trackedHasMoreOrders && !draftIncludesUnlinked) {
       setDraftState(null);
       return;
     }
@@ -928,6 +929,7 @@ export function ContactOrderSettlementSection({
           if (cancelled) return;
           setDraftState((current) => {
             if (!current || current.draft?.invoiceKey !== expectedInvoiceKey || current.staleReason) return current;
+            const nextVerifiedAt = Math.max(current.lastVerifiedAt, verifiedAt);
             if (
               nextDraft.invoiceKey !== expectedInvoiceKey ||
               nextDraft.total !== expectedTotal ||
@@ -937,13 +939,13 @@ export function ContactOrderSettlementSection({
                 ...current,
                 staleReason: 'changed',
                 lastVerifiedSignature: verifiedSig,
-                lastVerifiedAt: verifiedAt,
+                lastVerifiedAt: nextVerifiedAt,
               };
             }
             return {
               ...current,
               lastVerifiedSignature: verifiedSig,
-              lastVerifiedAt: verifiedAt,
+              lastVerifiedAt: nextVerifiedAt,
               snapshotHasBaseline: true,
               snapshotHasOpenDebt: verifiedOpenDebt,
               snapshotSignature: verifiedSig,
@@ -970,7 +972,7 @@ export function ContactOrderSettlementSection({
                     ...current,
                     staleReason: 'settled',
                     lastVerifiedSignature: verifiedSig,
-                    lastVerifiedAt: verifiedAt,
+                    lastVerifiedAt: Math.max(current.lastVerifiedAt, verifiedAt),
                   }
                 : current,
             );
@@ -1005,9 +1007,9 @@ export function ContactOrderSettlementSection({
     draftStaleReason,
     draftTotal,
     hasDraftState,
+    hasTrackedAggregated,
     partyId,
     queriesReady,
-    trackedAggregated,
     trackedHasMoreOrders,
     trackedHasOpenDebt,
     trackedSignature,
@@ -1171,7 +1173,7 @@ export function ContactOrderSettlementSection({
       : null;
   const hasActionFeedback = canWrite && (customerPaused || noOverdueDirect || Boolean(draftError));
 
-  if (!transientUnavailable && !aggregated && !hasMoreOrders && !hasActionFeedback) {
+  if (!transientUnavailable && !aggregated && !hasMoreOrders && !hasActionFeedback && !draftState) {
     return null;
   }
 

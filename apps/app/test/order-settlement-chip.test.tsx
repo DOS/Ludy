@@ -1476,11 +1476,32 @@ describe('OrderSettlementChip mounted DOM: finance gating, partial scope, InfoPo
       expect(openingContainer.querySelector('[data-testid="contact-payment-reminder-insert"]')?.hasAttribute('disabled')).toBe(false);
       expect(openingContainer.querySelector('[data-testid="contact-payment-reminder-draft"]')).not.toBeNull();
 
+      // After a transient Finance re-verify failure, unrelated UI re-renders (AI polish/undo) must not cancel or loop draft re-verification,
+      // and clearing CRM orders must keep the active opening-balance draft visible.
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      testState.reminderDraftCalls = [];
+      testState.reminderDraftError = Object.assign(new Error('transient finance error'), { code: 'INTERNAL_SERVER_ERROR', status: 500 });
+      testState.contactOrders = [];
+      await act(async () => {
+        await testState.qc.invalidateQueries({ queryKey: ['crm', 'salesOrders', 'list'] });
+      });
+      await waitUntil(() => testState.reminderDraftCalls.length === 1, 'single re-verify attempt after clearing orders');
+      await act(async () => {
+        click(openingContainer.querySelector('[data-testid="contact-payment-reminder-wording"]'));
+      });
+      await waitUntil(() => openingContainer.querySelector('[data-testid="contact-payment-reminder-undo"]') !== null, 'opening polish applied cleanly');
+      await act(async () => {
+        click(openingContainer.querySelector('[data-testid="contact-payment-reminder-undo"]'));
+      });
+      expect(testState.reminderDraftCalls).toHaveLength(1);
+      expect(openingContainer.querySelector('[data-testid="contact-payment-reminder-box"]')).not.toBeNull();
+
       // Subsequent poll/refresh with no CRM status change still detects Finance NOTHING_OVERDUE and latches settled.
       await new Promise((resolve) => setTimeout(resolve, 5));
+      testState.contactOrders = [makeOrder(ORDER_1, 'DH-1')];
       testState.reminderDraftError = Object.assign(new Error('not overdue'), { code: 'NOTHING_OVERDUE', status: 409 });
       await act(async () => {
-        await testState.qc.invalidateQueries({ queryKey: ['financeSalesOrders', 'settlement'] });
+        await testState.qc.invalidateQueries({ queryKey: ['crm', 'salesOrders', 'list'] });
       });
       await waitUntil(() => openingContainer.querySelector('[data-testid="contact-payment-reminder-stale"]') !== null, 'opening draft latched settled via Finance NOTHING_OVERDUE');
       expect(openingContainer.querySelector('[data-testid="contact-payment-reminder-copy"]')?.hasAttribute('disabled')).toBe(true);
