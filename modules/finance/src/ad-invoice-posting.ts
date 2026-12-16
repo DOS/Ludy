@@ -2,7 +2,7 @@
 import { type HandlerContext } from '@ludy/kernel';
 import { type AdInvoicePostingRequest, type JournalVoucherRequest } from '@ludy/kernel-contract';
 import { money } from '@ludy/l10n-vn';
-import { lastDayOf } from '@ludy/l10n-vn';
+import { lastDayOf } from './marketplace-settlement-months.ts';
 
 export async function adInvoicePostingVoucherRequest(ctx: HandlerContext, req: AdInvoicePostingRequest): Promise<JournalVoucherRequest> {
   const { adInvoiceId, rate } = req.adInvoicePosting;

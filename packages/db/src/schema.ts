@@ -1186,13 +1186,14 @@ export type FixedAssetTable = Refine<
 
 // General journal vouchers (#888): phiếu kế toán khác, NVK. The insert trigger numbers each one per org (any number
 // given is replaced), and rows never change.
-export type FinanceAdInvoicePostingTable = Refine<
-  G.FinanceAdInvoicePostingTable,
-  {
-    legal_entity_id: LegalEntityColumn;
-  },
-  'legal_entity_id'
->;
+export type AdInvoicePostingTable = {
+  org_id: string;
+  id: Generated<string>;
+  legal_entity_id: LegalEntityColumn;
+  ad_invoice_id: string;
+  journal_voucher_id: string;
+  created_at: Generated<string>;
+};
 
 export type JournalVoucherTable = Refine<
   G.FinanceJournalVoucherTable,
@@ -3973,7 +3974,7 @@ type Refined = Tables<{
   'ludy_finance.owner_tax_confirmation': OwnerTaxConfirmationTable;
   'ludy_finance.period_carry_forward': PeriodCarryForwardTable;
   'ludy_finance.vat_return_filed': VatReturnFiledTable;
-  'ludy_finance.ad_invoice_posting': FinanceAdInvoicePostingTable;
+  'ludy_finance.ad_invoice_posting': AdInvoicePostingTable;
   'ludy_finance.journal_voucher': JournalVoucherTable;
   'ludy_finance.portal_invoice_list': PortalInvoiceListTable;
   'ludy_finance.portal_invoice_row': PortalInvoiceRowTable;
