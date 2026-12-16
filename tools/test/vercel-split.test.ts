@@ -96,7 +96,7 @@ describe('the build-time policy (apps/app/vite-csp.ts)', () => {
   it('allows the origin of Supabase Auth when it is not the one of the API', () => {
     const policy = metaCsp({ apiOrigin: API, authOrigin: 'https://auth.example.com' });
     expect(policy).toContain("connect-src 'self' https://www.googletagmanager.com https://analytics.google.com https://google.com https://auth.example.com https://api.example.com");
-    expect(together({ apiOrigin: API, authOrigin: 'https://auth.example.com' })).toEqual(directives(contentSecurityPolicy('https://auth.example.com/auth/v1', null, false, API).replace("connect-src 'self' https://www.googletagmanager.com https://analytics.google.com https://google.com https://auth.example.com", "connect-src 'self' https://www.googletagmanager.com https://analytics.google.com https://google.com https://auth.example.com https://api.example.com")));
+    expect(together({ apiOrigin: API, authOrigin: 'https://auth.example.com' })).toEqual(directives(contentSecurityPolicy('https://auth.example.com/auth/v1', null, false, API).replace("connect-src 'self' https://www.googletagmanager.com https://analytics.google.com https://google.com https://auth.example.com;", "connect-src 'self' https://www.googletagmanager.com https://analytics.google.com https://google.com https://auth.example.com https://api.example.com;")));
   });
 
   it('reads the origins from the build environment, and injects nothing without VITE_API_URL', () => {

@@ -77,7 +77,7 @@ describe('Turnstile on the booking form (#1353)', () => {
         .split('; ')
         .map((d) => [d.slice(0, d.indexOf(' ')), d.slice(d.indexOf(' ') + 1)]),
     );
-    expect(on.get('script-src')).toBe("'self' https://challenges.cloudflare.com");
+    expect(on.get('script-src')).toBe("'self' https://www.googletagmanager.com https://challenges.cloudflare.com");
     expect(on.get('frame-src')).toBe('https://challenges.cloudflare.com');
     expect(on.get('trusted-types')).toBe('ludy-sw ludy-turnstile');
     expect(on.get('require-trusted-types-for')).toBe("'script'");
