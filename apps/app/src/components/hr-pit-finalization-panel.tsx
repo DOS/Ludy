@@ -319,7 +319,7 @@ export function HrPitFinalizationPanel({
               : t('toast.cert03Cleared'),
       );
     },
-    onError: (err, _vars, context) => {
+    onError: (err, vars, context) => {
       const sameOrg =
         !context ||
         (context.startedOrg === getCurrentOrg() && context.startedOrgSlug === orgSlugRef.current);

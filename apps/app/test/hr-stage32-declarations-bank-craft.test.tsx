@@ -923,6 +923,7 @@ describe('Stage 32 S32-2 /hr/declarations and /hr/bank-templates UI/UX craft (#9
 
     let resolveConfirm!: (res: HrPitFinalizationActionResult) => void;
     let rejectCert!: (err: Error) => void;
+    let rejectClearCert!: (err: Error) => void;
     let updateCall = 0;
     testState.pitUpdateImpl = () => {
       updateCall += 1;
@@ -931,8 +932,13 @@ describe('Stage 32 S32-2 /hr/declarations and /hr/bank-templates UI/UX craft (#9
           resolveConfirm = resolve;
         });
       }
+      if (updateCall === 2) {
+        return new Promise<HrPitFinalizationActionResult>((_resolve, reject) => {
+          rejectCert = reject;
+        });
+      }
       return new Promise<HrPitFinalizationActionResult>((_resolve, reject) => {
-        rejectCert = reject;
+        rejectClearCert = reject;
       });
     };
     testState.pitSyncImpl = async () => ({ taxYear: 2026, createdCount: 1, updatedCount: 0, totalCount: 2 });
@@ -1052,8 +1058,58 @@ describe('Stage 32 S32-2 /hr/declarations and /hr/bank-templates UI/UX craft (#9
       () => container.querySelectorAll('[data-testid="hr-pit-finalization-row"]')[1]!.querySelector('[data-testid="hr-pit-row-cert03-badge"]') === null,
       'cert03 badge rolled back',
     );
+    expect(container.textContent).toContain('Lỗi cập nhật 03/TNCN');
     expect(testState.toastSpy).toHaveBeenLastCalledWith(
       viMessages.hrDeclarations.pitFinalization.toast.rollbackFailed.replace('{message}', 'Lỗi cập nhật 03/TNCN'),
+      'error',
+    );
+
+    // Clear cert03 fails -> rolls back badge, error text, rollback toast, and restored cert ref input
+    const listKeyA = ['hr', 'declarations', 'pitFinalization', 'list', { taxYear: 2026, limit: 200 }];
+    const issuedItem2 = { ...item2, certificate03Issued: true, certificate03Ref: 'CT-2026-001' };
+    pitData = makePitListResult([{ ...item1, authorizationStatus: 'authorized' }, issuedItem2]);
+    await act(async () => {
+      testState.queryClient.setQueryData(listKeyA, pitData);
+    });
+    await waitUntil(
+      () =>
+        container
+          .querySelectorAll('[data-testid="hr-pit-finalization-row"]')[1]!
+          .querySelector('[data-testid="hr-pit-row-cert03-badge"]') !== null,
+      'issued cert03 state ready for clear rollback check',
+    );
+    await act(async () => {
+      clickNode(
+        container
+          .querySelectorAll('[data-testid="hr-pit-finalization-row"]')[1]!
+          .querySelector('[data-testid="hr-pit-toggle-cert03"]')!,
+      );
+    });
+    expect(
+      container
+        .querySelectorAll('[data-testid="hr-pit-finalization-row"]')[1]!
+        .querySelector('[data-testid="hr-pit-row-cert03-badge"]'),
+    ).toBeNull();
+    await act(async () => {
+      rejectClearCert(new Error('Lỗi xóa chứng từ 03/TNCN'));
+    });
+    await waitUntil(
+      () =>
+        container
+          .querySelectorAll('[data-testid="hr-pit-finalization-row"]')[1]!
+          .querySelector('[data-testid="hr-pit-row-cert03-badge"]') !== null,
+      'cert03 badge restored on clear failure',
+    );
+    expect(
+      (
+        container
+          .querySelectorAll('[data-testid="hr-pit-finalization-row"]')[1]!
+          .querySelector('[data-testid="hr-pit-cert03-ref-input"]') as FakeDomNode
+      ).value,
+    ).toBe('CT-2026-001');
+    expect(container.textContent).toContain('Lỗi xóa chứng từ 03/TNCN');
+    expect(testState.toastSpy).toHaveBeenLastCalledWith(
+      viMessages.hrDeclarations.pitFinalization.toast.rollbackFailed.replace('{message}', 'Lỗi xóa chứng từ 03/TNCN'),
       'error',
     );
 
