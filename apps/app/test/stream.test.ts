@@ -149,6 +149,41 @@ describe('invalidateHint', () => {
     expect(stale()).toEqual(['customers', 'detail1', 'documents', 'parties', 'salesGaps', 'vendors']);
   });
 
+  it('journal_entry and document: invalidate financeSalesOrders.settlement for live order chips (#9223)', async () => {
+    for (const type of ['journal_entry', 'document'] as const) {
+      const qc = new QueryClient();
+      const settlementKey = orpc.financeSalesOrders.settlement.queryKey({ input: { orderIds: [P1] } });
+      const meKey = orpc.me.get.queryKey();
+      const seed = (key: QueryKey, value: unknown = {}) => qc.setQueryData(key, value);
+      seed(settlementKey, { items: [] });
+      seed(meKey);
+      await invalidateHint(qc, { type, id: type === 'journal_entry' ? ENTRY : DOC });
+      expect(qc.getQueryState(settlementKey)?.isInvalidated).toBe(true);
+      expect(qc.getQueryState(meKey)?.isInvalidated).toBe(false);
+    }
+  });
+
+  it('crm_deal and crm_party: invalidate salesOrders queries used by settlement chips (#9223)', async () => {
+    const qc = new QueryClient();
+    const byDealKey = orpc.crm.salesOrders.byDeal.queryKey({ input: { dealId: DEAL } });
+    const otherDealKey = orpc.crm.salesOrders.byDeal.queryKey({ input: { dealId: DEAL2 } });
+    const listContactKey = orpc.crm.salesOrders.list.queryKey({ input: { partyId: CONTACT, status: 'confirmed', limit: 100 } });
+    const listOtherKey = orpc.crm.salesOrders.list.queryKey({ input: { partyId: CONTACT2, status: 'confirmed', limit: 100 } });
+    const seed = (key: QueryKey, value: unknown = {}) => qc.setQueryData(key, value);
+    for (const k of [byDealKey, otherDealKey, listContactKey, listOtherKey]) seed(k);
+
+    await invalidateHint(qc, { type: 'crm_deal', id: DEAL });
+    expect(qc.getQueryState(byDealKey)?.isInvalidated).toBe(true);
+    expect(qc.getQueryState(otherDealKey)?.isInvalidated).toBe(false);
+    expect(qc.getQueryState(listContactKey)?.isInvalidated).toBe(true);
+
+    seed(listContactKey);
+    seed(listOtherKey);
+    await invalidateHint(qc, { type: 'crm_party', id: CONTACT });
+    expect(qc.getQueryState(listContactKey)?.isInvalidated).toBe(true);
+    expect(qc.getQueryState(listOtherKey)?.isInvalidated).toBe(false);
+  });
+
   it('social_post: the calendar, that post and the queues', async () => {
     const { qc, stale } = seeded();
     await invalidateHint(qc, { type: 'social_post', id: SOCIAL });
