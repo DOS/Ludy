@@ -1,0 +1,745 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Unit and mounted DOM tests for Wave 1B-4 payment settlement chips and Dy reminder draft reuse (Refs #9093, #9223):
+// - Covers all settlement states (not_invoiced, paid, unpaid, partly_paid, overdue) with tabular-nums OKLCH badges
+// - Verifies silent hiding on SIGNAL_PARTIAL_VIEW_CODE with zero amount leakage
+// - Verifies strict finance-module-enabled gating (zero RPCs and null render when disabled)
+// - Verifies estimate badge + InfoPopover explanation for undated customer balances
+// - Verifies CS Inbox "Nháp nhắc thanh toán" reuse of finance.payment_reminder.draft with AI-off parity,
+//   optional wording polish + undo, NOTHING_OVERDUE fallback, CUSTOMER_PAUSED handling, and zero auto-send
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, createContext, cloneElement, isValidElement, useContext, useState, type ReactNode } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { IntlProvider } from 'use-intl';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  SALES_ORDER_SETTLEMENT_ORDERS_MAX,
+  SIGNAL_PARTIAL_VIEW_CODE,
+  type PaymentReminderDraft,
+  type PaymentReminderWording,
+  type SalesOrderSettlement,
+  type SalesOrderSettlementItem,
+  type SalesOrderSummary,
+} from '@ludy/kernel-contract';
+import { catalog } from '../src/i18n/runtime.ts';
+import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
+
+const DEAL_ID = '00000000-0000-4000-8000-000000000010';
+const PARTY_ID = '00000000-0000-4000-8000-000000000020';
+const CONVERSATION_ID = '00000000-0000-4000-8000-000000000030';
+const ORDER_1 = '00000000-0000-4000-8000-000000000101';
+const ORDER_2 = '00000000-0000-4000-8000-000000000102';
+
+const testState = vi.hoisted(() => ({
+  qc: null as unknown as QueryClient,
+  modules: ['kernel', 'crm', 'finance'] as string[],
+  aiMeter: { aiOn: true, state: 'ok', resetAt: null as string | null, percent: 10 },
+  dealOrders: [] as SalesOrderSummary[],
+  contactOrders: [] as SalesOrderSummary[],
+  settlementResult: { items: [] } as SalesOrderSettlement,
+  settlementError: null as unknown,
+  settlementCalls: [] as Array<{ orderIds: string[] }>,
+  contactOrdersCalls: [] as Array<{ partyId?: string }>,
+  reminderDraftResult: null as PaymentReminderDraft | null,
+  reminderDraftError: null as unknown,
+  reminderDraftCalls: [] as Array<{ partyId: string }>,
+  reminderWordingResult: { ai: 'off', words: null } as PaymentReminderWording,
+  reminderWordingCalls: [] as Array<{ partyId: string; stage?: string; channel?: string }>,
+  reminderSendCalls: [] as unknown[],
+}));
+
+vi.mock('../src/lib/auth.ts', () => ({
+  getConfig: () => ({ modules: testState.modules, aiEnabled: testState.aiMeter.aiOn }),
+}));
+
+vi.mock('@tanstack/react-router', () => ({
+  useParams: () => ({ slug: 'acme' }),
+  Link: ({ children, to, ...rest }: { children?: ReactNode; to: string } & Record<string, unknown>) => (
+    <a href={to} {...rest}>
+      {children}
+    </a>
+  ),
+}));
+
+vi.mock('@ludy/ui/components/popover', () => {
+  const PopoverCtx = createContext<{ open: boolean; setOpen: (v: boolean) => void }>({
+    open: false,
+    setOpen: () => undefined,
+  });
+  return {
+    Popover: ({ children }: { children?: ReactNode }) => {
+      const [open, setOpen] = useState(false);
+      return <PopoverCtx.Provider value={{ open, setOpen }}>{children}</PopoverCtx.Provider>;
+    },
+    PopoverTrigger: ({ render, children, ...rest }: { render?: ReactNode; children?: ReactNode } & Record<string, unknown>) => {
+      const ctx = useContext(PopoverCtx);
+      const onClick = () => ctx.setOpen(!ctx.open);
+      if (isValidElement(render)) {
+        return cloneElement(render as React.ReactElement<Record<string, unknown>>, { ...rest, onClick }, children);
+      }
+      return (
+        <button type="button" onClick={onClick} {...rest}>
+          {children}
+        </button>
+      );
+    },
+    PopoverContent: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => {
+      const ctx = useContext(PopoverCtx);
+      return ctx.open ? <div {...rest}>{children}</div> : null;
+    },
+    PopoverTitle: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => <div {...rest}>{children}</div>,
+  };
+});
+
+vi.mock('../src/lib/api.ts', async () => {
+  const { QueryClient: QC } = await import('@tanstack/react-query');
+  testState.qc = new QC({
+    defaultOptions: {
+      queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
+      mutations: { retry: false },
+    },
+  });
+
+  const makeApi = (path: string[]): unknown =>
+    new Proxy(() => undefined, {
+      get: (_t, prop: string) => {
+        if (prop === 'queryOptions') {
+          return (args?: { input?: unknown }) => {
+            const route = path.join('.');
+            return {
+              queryKey: args?.input !== undefined ? [...path, args.input] : path,
+              queryFn: async () => {
+                if (route === 'crm.salesOrders.byDeal') return testState.dealOrders;
+                if (route === 'crm.salesOrders.list') {
+                  const input = (args?.input ?? {}) as { partyId?: string };
+                  testState.contactOrdersCalls.push(input);
+                  return { items: testState.contactOrders, next: null };
+                }
+                if (route === 'financeSalesOrders.settlement') {
+                  const input = (args?.input ?? { orderIds: [] }) as { orderIds: string[] };
+                  testState.settlementCalls.push(input);
+                  if (testState.settlementError) throw testState.settlementError;
+                  return testState.settlementResult;
+                }
+                if (route === 'einvoice.drafts.orderLines') return { orders: [] };
+                if (route === 'sign.app.status') return { enabled: false };
+                if (route === 'sign.envelope.by_source') return { items: [] };
+                if (route === 'crm.reviewAsks.list') return { items: [], reviewLinks: [] };
+                if (route === 'ai.meter') return testState.aiMeter;
+                if (route === 'chart.get') return { agents: [] };
+                if (route === 'chart.templates') return [];
+                return {};
+              },
+            };
+          };
+        }
+        if (prop === 'mutationOptions') {
+          return (opts?: Record<string, unknown>) => ({
+            mutationFn: async () => ({}),
+            ...opts,
+          });
+        }
+        if (prop === 'key') return () => path;
+        return makeApi([...path, prop]);
+      },
+    });
+
+  return {
+    orpc: makeApi([]),
+    client: {
+      paymentReminders: {
+        draft: async (input: { partyId: string }) => {
+          testState.reminderDraftCalls.push(input);
+          if (testState.reminderDraftError) throw testState.reminderDraftError;
+          return testState.reminderDraftResult;
+        },
+        wording: async (input: { partyId: string; stage?: string; channel?: string }) => {
+          testState.reminderWordingCalls.push(input);
+          return testState.reminderWordingResult;
+        },
+        send: async (input: unknown) => {
+          testState.reminderSendCalls.push(input);
+          return {};
+        },
+      },
+    },
+    queryClient: testState.qc,
+    errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)),
+  };
+});
+
+// Install scoped DOM before importing react-dom/client so React 19 registers event listeners cleanly.
+const bootstrapDom = createScopedDomHarness();
+bootstrapDom.installScopedDom();
+const { createRoot } = await import('react-dom/client');
+await bootstrapDom.teardownScopedDom();
+
+const {
+  ContactOrderSettlementSection,
+  DealSettlementSummary,
+  OrderSettlementChip,
+  aggregateOrderSettlements,
+  errorCodeOf,
+  financeModuleEnabled,
+  formatChipFallbackReminderText,
+  formatPaymentReminderDraftText,
+  hasPositiveDecimal,
+  isPartialViewError,
+  overdueDaysOf,
+} = await import('../src/components/order-settlement-chip.tsx');
+const { DealOrders } = await import('../src/components/deal-orders.tsx');
+const { REPLY_INSERT_EVENT } = await import('../src/components/quote-send.tsx');
+
+const normalize = (value: string) => value.replace(/\u00a0/g, ' ');
+
+function makeOrder(id: string, number: string, status: 'confirmed' | 'cancelled' = 'confirmed'): SalesOrderSummary {
+  return {
+    id,
+    number,
+    quoteId: '00000000-0000-4000-8000-000000000201',
+    quoteNumber: 'BG-2026-0001',
+    dealId: DEAL_ID,
+    dealTitle: 'Gói phần mềm năm',
+    partyId: PARTY_ID,
+    buyerName: 'Công ty An Phát',
+    orderDate: '2026-11-10',
+    status,
+    subtotal: '10000000',
+    vatAmount: '1000000',
+    total: '11000000',
+    lineCount: 1,
+    version: 1,
+    confirmedAt: '2026-11-10T09:00:00.000Z',
+    cancelledAt: null,
+  };
+}
+
+function makeSettlement(over: Partial<SalesOrderSettlementItem> = {}): SalesOrderSettlementItem {
+  return {
+    orderId: ORDER_1,
+    invoiced: 'issued',
+    issuedTotal: '12000000',
+    openAmount: '12000000',
+    state: 'unpaid',
+    dueDate: '2026-12-25',
+    ...over,
+  };
+}
+
+function makeReminderDraft(over: Partial<PaymentReminderDraft> = {}): PaymentReminderDraft {
+  return {
+    partyId: PARTY_ID,
+    name: 'Công ty An Phát',
+    email: 'anphat@example.test',
+    currency: 'VND',
+    org: 'Công ty TNHH Minh Quang',
+    termsDays: 30,
+    orgTermsDays: 30,
+    ownTermsDays: null,
+    invoiceKey: 'a'.repeat(64),
+    level: 1,
+    stage: 'overdue',
+    noticeLevel: 1,
+    defaultChannel: 'email',
+    zaloAvailable: true,
+    zaloUnavailableReason: null,
+    lang: 'vi',
+    invoices: [
+      {
+        id: '00000000-0000-4000-8000-000000000301',
+        series: '1C26TAA',
+        number: '0000042',
+        date: '2026-11-10',
+        dueDate: '2026-12-10',
+        daysOverdue: 6,
+        amountDue: '12000000',
+        currency: 'VND',
+        foreignTotal: null,
+        foreignAmountDue: null,
+        transferTag: 'LDY 1C26TAA-0000042',
+      },
+    ],
+    total: '12000000',
+    foreignTotals: [],
+    hasForeignCurrency: false,
+    allForeignAmounts: false,
+    other: '0',
+    lastReminder: null,
+    words: {
+      subject: 'Nhắc thanh toán hóa đơn đến hạn, Công ty TNHH Minh Quang',
+      greeting: 'Kính gửi Quý khách Công ty An Phát,',
+      lead: 'Cảm ơn Quý khách đã đồng hành cùng chúng tôi. Các hóa đơn sau đã đến hạn thanh toán.',
+      closing: 'Nếu Quý khách đã chuyển khoản, xin vui lòng bỏ qua thông báo này.',
+    },
+    payTo: [
+      {
+        id: '00000000-0000-4000-8000-000000000401',
+        bank: 'Vietcombank',
+        number: '0123456789',
+        holder: 'CONG TY TNHH MINH QUANG',
+        qr: null,
+      },
+    ],
+    memo: 'LN12345678',
+    ...over,
+  };
+}
+
+function renderSsr(node: ReactNode, locale: 'vi' | 'en' = 'vi'): string {
+  return normalize(
+    renderToStaticMarkup(
+      <QueryClientProvider client={testState.qc}>
+        <IntlProvider locale={locale} messages={catalog(locale)}>
+          {node}
+        </IntlProvider>
+      </QueryClientProvider>,
+    ),
+  );
+}
+
+async function waitUntil(predicate: () => boolean, label: string, maxAttempts = 60): Promise<void> {
+  for (let i = 0; i < maxAttempts; i += 1) {
+    if (predicate()) return;
+    await act(async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 2));
+    });
+  }
+  throw new Error(`Timed out waiting for: ${label}`);
+}
+
+describe('order-settlement-chip pure helpers', () => {
+  it('computes overdue days cleanly in UTC and returns null when not overdue', () => {
+    expect(overdueDaysOf('2026-12-10', '2026-12-15')).toBe(5);
+    expect(overdueDaysOf('2026-12-15', '2026-12-15')).toBeNull();
+    expect(overdueDaysOf('2026-12-20', '2026-12-15')).toBeNull();
+    expect(overdueDaysOf(null, '2026-12-15')).toBeNull();
+  });
+
+  it('aggregates multiple orders using decimal.js without floating point errors', () => {
+    expect(aggregateOrderSettlements([makeSettlement({ invoiced: 'none', issuedTotal: '0', openAmount: '0', state: 'not_invoiced', dueDate: null })])).toBeNull();
+
+    const combined = aggregateOrderSettlements([
+      makeSettlement({ orderId: ORDER_1, issuedTotal: '5000000', openAmount: '0', state: 'paid', dueDate: null }),
+      makeSettlement({ orderId: ORDER_2, issuedTotal: '7500000.5', openAmount: '2500000.5', state: 'overdue', dueDate: '2026-12-11' }),
+    ]);
+    expect(combined).not.toBeNull();
+    expect(combined?.item.state).toBe('overdue');
+    expect(combined?.item.issuedTotal).toBe('12500000.5');
+    expect(combined?.item.openAmount).toBe('2500000.5');
+    expect(combined?.item.dueDate).toBe('2026-12-11');
+    expect(combined?.invoicedCount).toBe(2);
+    expect(combined?.estimated).toBe(false);
+
+    const withUndated = aggregateOrderSettlements([makeSettlement()], { undatedAmount: '500000' });
+    expect(withUndated?.estimated).toBe(true);
+    expect(withUndated?.undatedAmount).toBe('500000');
+  });
+
+  it('detects SIGNAL_PARTIAL_VIEW_CODE and positive decimal amounts safely', () => {
+    expect(errorCodeOf({ code: SIGNAL_PARTIAL_VIEW_CODE })).toBe(SIGNAL_PARTIAL_VIEW_CODE);
+    expect(errorCodeOf({ data: { code: SIGNAL_PARTIAL_VIEW_CODE } })).toBe(SIGNAL_PARTIAL_VIEW_CODE);
+    expect(isPartialViewError({ code: SIGNAL_PARTIAL_VIEW_CODE })).toBe(true);
+    expect(isPartialViewError({ code: 'FORBIDDEN' })).toBe(false);
+    expect(hasPositiveDecimal('0')).toBe(false);
+    expect(hasPositiveDecimal('100')).toBe(true);
+  });
+});
+
+describe('OrderSettlementChip SSR states & bilingual copy', () => {
+  beforeEach(() => {
+    testState.qc.clear();
+    testState.modules = ['kernel', 'crm', 'finance'];
+  });
+
+  it('hides silently for not_invoiced and null settlement', () => {
+    expect(renderSsr(<OrderSettlementChip settlement={makeSettlement({ invoiced: 'none', issuedTotal: '0', openAmount: '0', state: 'not_invoiced', dueDate: null })} />)).toBe('');
+    expect(renderSsr(<OrderSettlementChip settlement={null} />)).toBe('');
+  });
+
+  it('renders paid, unpaid, partly_paid, and overdue badges with OKLCH tokens and tabular-nums', () => {
+    const paidHtml = renderSsr(<OrderSettlementChip settlement={makeSettlement({ openAmount: '0', state: 'paid', dueDate: null })} />);
+    expect(paidHtml).toContain('Đã thu');
+    expect(paidHtml).toContain('tabular-nums');
+    expect(paidHtml).toContain('text-success');
+    expect(renderSsr(<OrderSettlementChip settlement={makeSettlement({ openAmount: '0', state: 'paid', dueDate: null })} />, 'en')).toContain('Paid');
+
+    const unpaidHtml = renderSsr(<OrderSettlementChip settlement={makeSettlement({ openAmount: '12000000', state: 'unpaid' })} />);
+    expect(unpaidHtml).toContain('Còn nợ 12.000.000 ₫');
+    expect(unpaidHtml).toContain('text-warning');
+    expect(unpaidHtml).toContain('tabular-nums');
+    expect(renderSsr(<OrderSettlementChip settlement={makeSettlement({ openAmount: '12000000', state: 'unpaid' })} />, 'en')).toContain('Owed ₫12,000,000');
+
+    const partlyHtml = renderSsr(<OrderSettlementChip settlement={makeSettlement({ openAmount: '4500000', state: 'partly_paid' })} />);
+    expect(partlyHtml).toContain('Còn nợ 4.500.000 ₫');
+    expect(partlyHtml).toContain('text-warning');
+
+    const overdueHtml = renderSsr(
+      <OrderSettlementChip settlement={makeSettlement({ state: 'overdue', dueDate: '2026-12-10' })} today="2026-12-15" />,
+    );
+    expect(overdueHtml).toContain('Quá hạn 5 ngày');
+    expect(overdueHtml).toContain('text-destructive');
+    expect(overdueHtml).toContain('tabular-nums');
+    expect(
+      renderSsr(<OrderSettlementChip settlement={makeSettlement({ state: 'overdue', dueDate: '2026-12-10' })} today="2026-12-15" />, 'en'),
+    ).toContain('Overdue 5d');
+  });
+
+  it('renders estimate indicator when customer balance has undated amounts', () => {
+    const viHtml = renderSsr(<OrderSettlementChip settlement={makeSettlement()} estimated />);
+    expect(viHtml).toContain('data-testid="order-settlement-estimate"');
+    expect(viHtml).toContain('Ước tính');
+
+    const enHtml = renderSsr(<OrderSettlementChip settlement={makeSettlement()} undatedAmount="1500000" />, 'en');
+    expect(enHtml).toContain('data-testid="order-settlement-estimate"');
+    expect(enHtml).toContain('Estimate');
+  });
+});
+
+describe('OrderSettlementChip mounted DOM: finance gating, partial scope, InfoPopover, and Dy reminder reuse', () => {
+  const domHarness = createScopedDomHarness();
+
+  beforeEach(() => {
+    testState.qc.clear();
+    testState.modules = ['kernel', 'crm', 'finance'];
+    testState.aiMeter = { aiOn: true, state: 'ok', resetAt: null, percent: 10 };
+    testState.dealOrders = [makeOrder(ORDER_1, 'DH-2026-0001')];
+    testState.contactOrders = [makeOrder(ORDER_1, 'DH-2026-0001')];
+    testState.settlementResult = { items: [makeSettlement({ state: 'overdue', dueDate: '2026-12-10' })] };
+    testState.settlementError = null;
+    testState.settlementCalls = [];
+    testState.contactOrdersCalls = [];
+    testState.reminderDraftResult = makeReminderDraft();
+    testState.reminderDraftError = null;
+    testState.reminderDraftCalls = [];
+    testState.reminderWordingResult = {
+      ai: 'used',
+      words: {
+        lead: 'Kính mong Quý khách kiểm tra và hoàn tất thanh toán các hóa đơn bên dưới.',
+        closing: 'Xin cảm ơn Quý khách rất nhiều.',
+      },
+    };
+    testState.reminderWordingCalls = [];
+    testState.reminderSendCalls = [];
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    await domHarness.teardownScopedDom();
+  });
+
+  async function mountNode(node: ReactNode, locale: 'vi' | 'en' = 'vi'): Promise<FakeDomNode> {
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={testState.qc}>
+          <IntlProvider locale={locale} messages={catalog(locale)}>
+            {node}
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+    });
+    return container;
+  }
+
+  function click(node: FakeDomNode | null): void {
+    expect(node).not.toBeNull();
+    node!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+  }
+
+  it('opens InfoPopover with estimate explanation when customer has undated balance', async () => {
+    const container = await mountNode(
+      <OrderSettlementChip
+        settlement={makeSettlement({ state: 'unpaid', openAmount: '12000000', dueDate: '2026-12-25' })}
+        undatedAmount="2000000"
+      />,
+    );
+
+    const trigger = container.querySelector('[data-slot="info-popover-trigger"]');
+    expect(trigger).not.toBeNull();
+    await act(async () => {
+      click(trigger);
+    });
+
+    const text = normalize(container.textContent);
+    expect(text).toContain('Tình trạng thu tiền từ Kế toán');
+    expect(text).toContain('Còn phải thu: 12.000.000 ₫');
+    expect(text).toContain('Số dư chưa gắn hóa đơn: 2.000.000 ₫');
+    expect(container.querySelector('[data-testid="order-settlement-estimate-note"]')).not.toBeNull();
+  });
+
+  it('mounts chips in DealOrders and DealSettlementSummary, bounds to 100 orders, and hides silently on SIGNAL_PARTIAL_VIEW_CODE or finance off', async () => {
+    const container = await mountNode(
+      <>
+        <DealSettlementSummary dealId={DEAL_ID} />
+        <DealOrders dealId={DEAL_ID} canEdit />
+      </>,
+    );
+
+    await waitUntil(() => container.querySelector('[data-testid="deal-settlement-chip"]') !== null, 'deal chip rendered');
+    expect(normalize(container.textContent)).toContain('Quá hạn');
+    expect(testState.settlementCalls.length).toBeGreaterThan(0);
+
+    // Partial books scope: must hide silently with zero amounts and zero error text leaked.
+    await domHarness.teardownScopedDom();
+    testState.qc.clear();
+    testState.settlementCalls = [];
+    testState.settlementError = Object.assign(new Error('partial scope 999999'), { code: SIGNAL_PARTIAL_VIEW_CODE, status: 403 });
+    const partialContainer = await mountNode(
+      <>
+        <DealSettlementSummary dealId={DEAL_ID} />
+        <DealOrders dealId={DEAL_ID} canEdit />
+      </>,
+    );
+    await waitUntil(() => testState.settlementCalls.length > 0, 'settlement query attempted');
+    expect(partialContainer.querySelector('[data-testid="deal-settlement-chip"]')).toBeNull();
+    expect(partialContainer.querySelector('[data-testid="order-settlement-chip"]')).toBeNull();
+    expect(partialContainer.textContent).not.toContain('999999');
+    expect(partialContainer.textContent).not.toContain('12.000.000');
+
+    // Finance module disabled: zero settlement calls fire and no chip renders.
+    await domHarness.teardownScopedDom();
+    testState.qc.clear();
+    testState.modules = ['kernel', 'crm'];
+    testState.settlementError = null;
+    testState.settlementCalls = [];
+    expect(financeModuleEnabled()).toBe(false);
+    const noFinanceContainer = await mountNode(<DealSettlementSummary dealId={DEAL_ID} />);
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    expect(testState.settlementCalls).toEqual([]);
+    expect(noFinanceContainer.textContent).toBe('');
+
+    // Bounding to SALES_ORDER_SETTLEMENT_ORDERS_MAX (100).
+    await domHarness.teardownScopedDom();
+    testState.qc.clear();
+    testState.modules = ['kernel', 'crm', 'finance'];
+    testState.settlementCalls = [];
+    testState.dealOrders = Array.from({ length: SALES_ORDER_SETTLEMENT_ORDERS_MAX + 5 }, (_, idx) =>
+      makeOrder(`00000000-0000-4000-8000-${String(idx + 1).padStart(12, '0')}`, `DH-${idx + 1}`),
+    );
+    await mountNode(<DealOrders dealId={DEAL_ID} canEdit />);
+    await waitUntil(() => testState.settlementCalls.length > 0, 'bounded settlement query called');
+    expect(testState.settlementCalls[0]?.orderIds).toHaveLength(SALES_ORDER_SETTLEMENT_ORDERS_MAX);
+  });
+
+  it('drafts polite payment reminder in CS Inbox via finance.payment_reminder.draft with AI off, inserts into reply on person click, and never auto-sends', async () => {
+    testState.aiMeter = { aiOn: false, state: 'off', resetAt: null, percent: null };
+    testState.reminderDraftResult = makeReminderDraft({ other: '1500000' });
+
+    const dispatched: CustomEvent[] = [];
+    const globalTarget = globalThis as unknown as { dispatchEvent?: (ev: Event) => boolean };
+    const previousDispatchEvent = globalTarget.dispatchEvent;
+    globalTarget.dispatchEvent = (ev: Event) => {
+      dispatched.push(ev as CustomEvent);
+      return true;
+    };
+
+    try {
+      const container = await mountNode(
+        <ContactOrderSettlementSection
+          conversationId={CONVERSATION_ID}
+          partyId={PARTY_ID}
+          partyName="Công ty An Phát"
+          conversationKind="direct"
+          canWrite
+          canReply
+        />,
+      );
+
+      await waitUntil(() => container.querySelector('[data-testid="contact-payment-reminder-draft"]') !== null, 'draft button rendered');
+      expect(testState.reminderDraftCalls).toEqual([]);
+      expect(testState.reminderSendCalls).toEqual([]);
+
+      await act(async () => {
+        click(container.querySelector('[data-testid="contact-payment-reminder-draft"]'));
+      });
+
+      await waitUntil(() => container.querySelector('[data-testid="contact-payment-reminder-box"]') !== null, 'draft box rendered');
+      expect(testState.reminderDraftCalls).toEqual([{ partyId: PARTY_ID }]);
+      expect(testState.reminderSendCalls).toEqual([]);
+      expect(container.querySelector('[data-testid="contact-payment-reminder-wording"]')).toBeNull();
+      // Undated balance on draft (`other: '1500000'`) marks the chip as an estimate.
+      expect(container.querySelector('[data-testid="order-settlement-estimate"]')).not.toBeNull();
+
+      const textarea = container.querySelector('[data-testid="contact-payment-reminder-text"]')!;
+      expect(normalize(textarea.value)).toContain('12.000.000 ₫');
+      expect(textarea.value).toContain('LDY 1C26TAA-0000042');
+      expect(normalize(container.textContent)).toContain('AI đang tắt');
+
+      await act(async () => {
+        click(container.querySelector('[data-testid="contact-payment-reminder-insert"]'));
+      });
+      expect(testState.reminderSendCalls).toEqual([]);
+      const insertEvent = dispatched.find((e) => e.type === REPLY_INSERT_EVENT);
+      expect(insertEvent?.detail).toEqual({
+        conversationId: CONVERSATION_ID,
+        text: textarea.value,
+      });
+      expect(container.querySelector('[data-testid="contact-payment-reminder-inserted"]')).not.toBeNull();
+    } finally {
+      if (previousDispatchEvent === undefined) delete globalTarget.dispatchEvent;
+      else globalTarget.dispatchEvent = previousDispatchEvent;
+    }
+  });
+
+  it('supports optional AI wording polish and undo when AI is on, blocks reply insert on public comments, and handles NOTHING_OVERDUE and CUSTOMER_PAUSED', async () => {
+    const container = await mountNode(
+      <ContactOrderSettlementSection
+        conversationId={CONVERSATION_ID}
+        partyId={PARTY_ID}
+        partyName="Công ty An Phát"
+        conversationKind="comment_thread"
+        canWrite
+        canReply
+      />,
+    );
+
+    await waitUntil(() => container.querySelector('[data-testid="contact-payment-reminder-draft"]') !== null, 'draft button rendered');
+    await act(async () => {
+      click(container.querySelector('[data-testid="contact-payment-reminder-draft"]'));
+    });
+    await waitUntil(() => container.querySelector('[data-testid="contact-payment-reminder-wording"]') !== null, 'wording button rendered');
+
+    // Public comment thread must never offer direct reply insertion of private payment details.
+    expect(container.querySelector('[data-testid="contact-payment-reminder-insert"]')).toBeNull();
+
+    const original = container.querySelector('[data-testid="contact-payment-reminder-text"]')!.value;
+    await act(async () => {
+      click(container.querySelector('[data-testid="contact-payment-reminder-wording"]'));
+    });
+    await waitUntil(() => container.querySelector('[data-testid="contact-payment-reminder-undo"]') !== null, 'undo rendered');
+    expect(testState.reminderWordingCalls).toHaveLength(1);
+    const polished = container.querySelector('[data-testid="contact-payment-reminder-text"]')!.value;
+    expect(polished).toContain('Kính mong Quý khách kiểm tra');
+    expect(normalize(polished)).toContain('12.000.000 ₫');
+    expect(normalize(container.textContent)).toContain('Dy soạn lời nhắc');
+    expect(normalize(container.querySelector('[data-testid="contact-payment-reminder-wording-state"]')?.textContent ?? '')).toContain('Dy đã viết lại lời mở và kết');
+
+    await act(async () => {
+      click(container.querySelector('[data-testid="contact-payment-reminder-undo"]'));
+    });
+    expect(container.querySelector('[data-testid="contact-payment-reminder-text"]')!.value).toBe(original);
+    expect(container.querySelector('[data-testid="contact-payment-reminder-wording-state"]')).toBeNull();
+
+    // NOTHING_OVERDUE fallback on unpaid invoice not yet in reminder window.
+    await domHarness.teardownScopedDom();
+    testState.qc.clear();
+    testState.settlementResult = { items: [makeSettlement({ state: 'unpaid', dueDate: '2027-01-15' })] };
+    testState.reminderDraftError = Object.assign(new Error('not overdue'), { code: 'NOTHING_OVERDUE', status: 409 });
+    const fallbackContainer = await mountNode(
+      <ContactOrderSettlementSection
+        conversationId={CONVERSATION_ID}
+        partyId={PARTY_ID}
+        partyName="Công ty An Phát"
+        conversationKind="direct"
+        canWrite
+        canReply
+      />,
+    );
+    await waitUntil(() => fallbackContainer.querySelector('[data-testid="contact-payment-reminder-draft"]') !== null, 'unpaid draft button');
+    await act(async () => {
+      click(fallbackContainer.querySelector('[data-testid="contact-payment-reminder-draft"]'));
+    });
+    await waitUntil(
+      () => fallbackContainer.querySelector('[data-testid="contact-payment-reminder-fallback-note"]') !== null,
+      'fallback note rendered',
+    );
+    expect(normalize(fallbackContainer.querySelector('[data-testid="contact-payment-reminder-text"]')!.value)).toContain('DH-2026-0001');
+
+    // CUSTOMER_PAUSED notice.
+    await domHarness.teardownScopedDom();
+    testState.qc.clear();
+    testState.reminderDraftError = Object.assign(new Error('paused'), { code: 'CUSTOMER_PAUSED', status: 409 });
+    const pausedContainer = await mountNode(
+      <ContactOrderSettlementSection
+        conversationId={CONVERSATION_ID}
+        partyId={PARTY_ID}
+        partyName="Công ty An Phát"
+        conversationKind="direct"
+        canWrite
+        canReply
+      />,
+    );
+    await waitUntil(() => pausedContainer.querySelector('[data-testid="contact-payment-reminder-draft"]') !== null, 'paused draft button');
+    await act(async () => {
+      click(pausedContainer.querySelector('[data-testid="contact-payment-reminder-draft"]'));
+    });
+    await waitUntil(() => pausedContainer.querySelector('[data-testid="contact-payment-reminder-paused"]') !== null, 'paused notice rendered');
+  });
+
+  it('hides ContactOrderSettlementSection silently on SIGNAL_PARTIAL_VIEW_CODE or when finance module is disabled', async () => {
+    testState.settlementError = Object.assign(new Error('partial secret 888888'), { code: SIGNAL_PARTIAL_VIEW_CODE, status: 403 });
+    const partialContainer = await mountNode(
+      <ContactOrderSettlementSection
+        conversationId={CONVERSATION_ID}
+        partyId={PARTY_ID}
+        partyName="Công ty An Phát"
+        conversationKind="direct"
+        canWrite
+        canReply
+      />,
+    );
+    await waitUntil(() => testState.settlementCalls.length > 0, 'contact settlement queried');
+    expect(partialContainer.querySelector('[data-testid="contact-order-settlement"]')).toBeNull();
+    expect(partialContainer.textContent).not.toContain('888888');
+
+    await domHarness.teardownScopedDom();
+    testState.qc.clear();
+    testState.modules = ['kernel', 'crm'];
+    testState.contactOrdersCalls = [];
+    testState.settlementCalls = [];
+    const disabledContainer = await mountNode(
+      <ContactOrderSettlementSection
+        conversationId={CONVERSATION_ID}
+        partyId={PARTY_ID}
+        partyName="Công ty An Phát"
+        conversationKind="direct"
+        canWrite
+        canReply
+      />,
+    );
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    expect(testState.contactOrdersCalls).toEqual([]);
+    expect(testState.settlementCalls).toEqual([]);
+    expect(disabledContainer.textContent).toBe('');
+  });
+
+  it('formats deterministic reminder text helpers directly in vi and en', () => {
+    type TranslatorArg = Parameters<typeof formatPaymentReminderDraftText>[2];
+    const tVi = ((key: string, values?: Record<string, unknown>) => {
+      const entry = (catalog('vi').quotes.orders.settlement as Record<string, unknown>)[key] as string;
+      return Object.entries(values ?? {}).reduce((acc, [k, v]) => acc.replaceAll(`{${k}}`, String(v)), entry);
+    }) as unknown as TranslatorArg;
+    const tEn = ((key: string, values?: Record<string, unknown>) => {
+      const entry = (catalog('en').quotes.orders.settlement as Record<string, unknown>)[key] as string;
+      return Object.entries(values ?? {}).reduce((acc, [k, v]) => acc.replaceAll(`{${k}}`, String(v)), entry);
+    }) as unknown as TranslatorArg;
+
+    const viText = normalize(formatPaymentReminderDraftText(makeReminderDraft(), 'vi', tVi));
+    expect(viText).toContain('1C26TAA-0000042');
+    expect(viText).toContain('12.000.000 ₫');
+    expect(viText).toContain('Vietcombank');
+    expect(viText).toContain('LDY 1C26TAA-0000042');
+
+    const enFallback = normalize(
+      formatChipFallbackReminderText(
+        {
+          partyName: 'An Phat Co',
+          orders: [makeOrder(ORDER_1, 'DH-2026-0001')],
+          settlementsByOrderId: new Map([[ORDER_1, makeSettlement({ openAmount: '8500000', dueDate: '2026-12-30' })]]),
+          totalOpenAmount: '8500000',
+        },
+        'en',
+        tEn,
+      ),
+    );
+    expect(enFallback).toContain('Dear An Phat Co');
+    expect(enFallback).toContain('DH-2026-0001');
+  });
+});

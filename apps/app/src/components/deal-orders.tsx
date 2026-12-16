@@ -9,7 +9,7 @@ import { useMutation, useQueries, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
-import { ENGAGE_WAKE_ROWS_MAX, ORDER_LINE_INVOICE_ORDERS_MAX, QUOTE_ACCEPTED_VIA, SALES_ORDER_REASON_MAX, SIGN_BY_SOURCE_MAX, vietnamToday, type QuoteAcceptedVia, type QuoteSummary, type ReviewAskCandidate, type ReviewLinkItem, type SalesOrder, type SalesOrderSummary, type SignEnvelopeBySourceItem } from '@ludy/kernel-contract';
+import { ENGAGE_WAKE_ROWS_MAX, ORDER_LINE_INVOICE_ORDERS_MAX, QUOTE_ACCEPTED_VIA, SALES_ORDER_REASON_MAX, SALES_ORDER_SETTLEMENT_ORDERS_MAX, SIGN_BY_SOURCE_MAX, vietnamToday, type QuoteAcceptedVia, type QuoteSummary, type ReviewAskCandidate, type ReviewLinkItem, type SalesOrder, type SalesOrderSettlementItem, type SalesOrderSummary, type SignEnvelopeBySourceItem } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
@@ -26,6 +26,7 @@ import { keyFor, type KeyHolder } from '../lib/ads.ts';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { lineStateOf } from '../lib/order-handoff.ts';
 import { formatDate, formatMoney } from '../lib/format.ts';
+import { OrderSettlementChip, useOrderSettlements } from './order-settlement-chip.tsx';
 import { ReviewAskButton } from './review-ask-button.tsx';
 
 // Kế toán's commands exist only where its module runs; a business without it sees the order screen as before, with no invoice or stock button.
@@ -496,6 +497,7 @@ function OrderRow({
   order,
   canEdit,
   held,
+  settlement,
   signEnabled,
   canHandOffOrderSign,
   signEnvelope,
@@ -507,6 +509,7 @@ function OrderRow({
   order: SalesOrderSummary;
   canEdit: boolean;
   held: ReadonlyMap<number, 'draft' | 'issued'> | undefined;
+  settlement: SalesOrderSettlementItem | null;
   signEnabled: boolean;
   canHandOffOrderSign: boolean;
   signEnvelope: SignEnvelopeBySourceItem | null;
@@ -535,9 +538,12 @@ function OrderRow({
   return (
     <li className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border px-3 py-2 text-sm" data-testid="order-row">
       <div className="min-w-0 space-y-0.5">
-        <p className="font-medium text-foreground">
-          {order.number} <Badge variant={confirmed ? 'success' : 'destructive'}>{t(`status.${order.status}`)}</Badge>
-        </p>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <p className="font-medium text-foreground">
+            {order.number} <Badge variant={confirmed ? 'success' : 'destructive'}>{t(`status.${order.status}`)}</Badge>
+          </p>
+          {confirmed && settlement && <OrderSettlementChip settlement={settlement} />}
+        </div>
         <p className="text-xs text-muted-foreground">{t('meta', { date: formatDate(order.orderDate, locale), count: String(order.lineCount), total: formatMoney(order.total, locale, 'VND') })}</p>
         {order.quoteNumber && <p className="text-xs text-muted-foreground">{t('fromQuote', { quote: order.quoteNumber })}</p>}
         {acceptedViaEsign && (
@@ -648,6 +654,8 @@ export function DealOrders({
   const orders = useQuery(orpc.crm.salesOrders.byDeal.queryOptions({ input: { dealId } }));
   // What Kế toán holds on the lines of the deal's confirmed orders: one read for all of them, only where its module runs. A failed read leaves the screen as it was.
   const confirmedIds = (orders.data ?? []).filter((o) => o.status === 'confirmed').map((o) => o.id).slice(0, ORDER_LINE_INVOICE_ORDERS_MAX);
+  const settlementOrderIds = (orders.data ?? []).filter((o) => o.status === 'confirmed').map((o) => o.id).slice(0, SALES_ORDER_SETTLEMENT_ORDERS_MAX);
+  const settlements = useOrderSettlements(settlementOrderIds);
   const states = useQuery({
     ...orpc.einvoice.drafts.orderLines.queryOptions({ input: { orderIds: confirmedIds } }),
     enabled: confirmedIds.length > 0 && financeInstalled(),
@@ -718,6 +726,7 @@ export function DealOrders({
               order={o}
               canEdit={canEdit}
               held={heldOf(o.id)}
+              settlement={settlements.itemsByOrderId.get(o.id) ?? null}
               signEnabled={signEnabled}
               canHandOffOrderSign={signEnabled && asked.has(o.id)}
               signEnvelope={asked.has(o.id) ? (signByOrderId.get(o.id) ?? null) : null}

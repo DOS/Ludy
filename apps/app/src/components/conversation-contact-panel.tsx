@@ -40,6 +40,7 @@ import { useStreamLive } from '../lib/stream-hook.ts';
 import { useDocumentVisible } from '../lib/use-document-visible.ts';
 import { useCustomerAiState } from './conversation-intent.tsx';
 import { FollowupReplyInsert } from './followup-draft.tsx';
+import { ContactOrderSettlementSection } from './order-settlement-chip.tsx';
 import { QuoteReplyInsert } from './quote-send.tsx';
 
 const refresh = () => {
@@ -626,6 +627,7 @@ export function ContactPanel({
   const panelRef = useRef<HTMLElement>(null);
   usePreserveParentScroll(panelRef, hidePanelContent, detail.data !== undefined && !accessDenied, false);
   const crmInstalled = installedModules().includes('crm');
+  const financeInstalled = installedModules().includes('finance');
   const activePartyId = !accessDenied && !effectiveError && !hidePanelContent ? (detail.data?.conversation.contact.partyId ?? null) : null;
   const openDealsKey = activePartyId !== null && crmInstalled ? orpc.crm.deals.list.queryOptions({ input: { partyId: activePartyId, status: 'open' } }).queryKey : null;
   const tasksKey = !accessDenied && !effectiveError && !hidePanelContent && detail.data ? orpc.conversations.tasks.queryOptions({ input: { conversationId } }).queryKey : null;
@@ -767,6 +769,18 @@ export function ContactPanel({
               <div className="border-b border-border/60 py-2.5">
                 <ContactDeals key={`deals:${c.contact.partyId}`} contact={{ id: c.contact.partyId, name: c.contact.partyName ?? name, kind: 'person', taxCode: null }} canEdit={canWrite} openOnly />
               </div>
+            )}
+            {showPrivatePanel && !hidePanelContent && c.contact.partyId !== null && crmInstalled && financeInstalled && (
+              <ContactOrderSettlementSection
+                key={`settlement:${conversationId}:${c.contact.partyId}`}
+                conversationId={conversationId}
+                partyId={c.contact.partyId}
+                partyName={c.contact.partyName ?? name}
+                conversationKind={c.kind}
+                canWrite={canWrite}
+                canReply={detail.data.reply.allowed}
+                paused={paused}
+              />
             )}
             {showPrivatePanel && !hidePanelContent && c.contact.partyId !== null && crmInstalled && canWrite && (
               <div className="border-b border-border/60 py-2.5">
