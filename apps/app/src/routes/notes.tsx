@@ -6,7 +6,7 @@
 // shared. The lock and the word "Riêng tư" or "Dùng chung" are always beside the title. Owners and admins may pin,
 // archive or delete a shared note; viewers write nothing. The server and the row policies decide; the screen only
 // hides what can never succeed.
-import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
@@ -144,10 +144,12 @@ import {
 import { useScreenTitle } from '../lib/screen-title.ts';
 import { toast } from '../lib/toast.ts';
 import { useDebounced } from '../lib/use-debounced.ts';
+import { createOrgScopedKeepPreviousData } from '../lib/cache-epoch.ts';
 import {
   findQueryCacheEntry,
   isSameOrgContext,
   isSameQueryCacheEntry,
+  readLiveOrgSlug,
   wasObservedCacheCleared,
   type ObservedQueryEntry,
 } from '../lib/notes-cache-guard.ts';
@@ -277,14 +279,7 @@ function Editor({
   const f = useFormat();
   const navigate = useNavigate();
   const [values, setValues] = useState<NoteValues>(() => valuesOf(note));
-  const [editorMode, setEditorMode] = useState<NoteEditorMode>(
-    role !== undefined && role !== 'viewer' && (note.mine || (note.visibility === 'org' && note.editableByOrg === true))
-      ? 'write'
-      : 'preview',
-  );
-  const isPreviewOnly = editorMode === 'preview';
-  const showPreview = editorMode === 'preview' || editorMode === 'split';
-  const showEditor = editorMode !== 'preview';
+  const [userEditorMode, setUserEditorMode] = useState<NoteEditorMode | null>(null);
   const [state, setState] = useState<SaveState>('idle');
   const [saveError, setSaveError] = useState<unknown>(null);
   const [reloadingLatest, setReloadingLatest] = useState(false);
@@ -369,6 +364,11 @@ function Editor({
   const inTrash = note.deletedAt !== null;
   const isCollaborativeWiki = note.visibility === 'org' && note.editableByOrg === true;
   const editable = (note.mine || isCollaborativeWiki) && writer && !inTrash;
+  // Derive mode from live `editable` unless the member explicitly picked a mode; prevents cold-load `role === undefined` from locking the editor into preview.
+  const editorMode: NoteEditorMode = editable ? (userEditorMode ?? 'write') : 'preview';
+  const isPreviewOnly = editorMode === 'preview';
+  const showPreview = editorMode === 'preview' || editorMode === 'split';
+  const showEditor = editorMode !== 'preview';
   const canEditAuthorOnly = note.mine && writer && !inTrash;
   const canToggleWiki = note.visibility === 'org' && mayManage && !inTrash;
   const currentDepth = useMemo(() => {
@@ -391,7 +391,7 @@ function Editor({
   const embedsQuery = useQuery({
     ...orpc.notes.resolveEmbeds.queryOptions({ input: embedIds }),
     enabled: role !== undefined && hasEmbeds && (showPreview || printOpen || !editable),
-    placeholderData: keepPreviousData,
+    placeholderData: createOrgScopedKeepPreviousData(queryClient, slug, () => readLiveOrgSlug()),
     retry: false,
   });
 
@@ -2417,7 +2417,7 @@ function Editor({
                         variant={editorMode === 'write' ? 'outline' : 'ghost'}
                         size="sm"
                         className="max-md:min-h-11"
-                        onClick={() => setEditorMode('write')}
+                        onClick={() => setUserEditorMode('write')}
                         aria-pressed={editorMode === 'write'}
                         data-testid="note-mode-write"
                       >
@@ -2428,7 +2428,7 @@ function Editor({
                         variant={editorMode === 'split' ? 'outline' : 'ghost'}
                         size="sm"
                         className="hidden lg:inline-flex"
-                        onClick={() => setEditorMode('split')}
+                        onClick={() => setUserEditorMode('split')}
                         aria-pressed={editorMode === 'split'}
                         data-testid="note-mode-split"
                       >
@@ -2439,7 +2439,7 @@ function Editor({
                         variant={editorMode === 'preview' ? 'outline' : 'ghost'}
                         size="sm"
                         className="max-md:min-h-11"
-                        onClick={() => setEditorMode('preview')}
+                        onClick={() => setUserEditorMode('preview')}
                         aria-pressed={editorMode === 'preview'}
                         data-testid="note-mode-preview"
                       >
@@ -3180,16 +3180,22 @@ export function NotesPage() {
   const summaryForOpenNote = useMemo(() => {
     const noteId = search.note;
     if (!noteId) return undefined;
+    const liveOrg = readLiveOrgSlug();
+    if (liveOrg !== undefined && liveOrg !== null && liveOrg !== slug) return undefined;
     for (const pool of [visibleNotes, all.data ?? [], linkableNotes]) {
       const match = pool.find((item) => item.id === noteId);
       if (match) return match;
     }
     return undefined;
-  }, [search.note, visibleNotes, all.data, linkableNotes]);
+  }, [search.note, slug, visibleNotes, all.data, linkableNotes]);
   const open = useQuery({
     ...orpc.notes.get.queryOptions({ input: { noteId: search.note ?? '' } }),
     enabled: !isGovernanceView && Boolean(search.note),
-    placeholderData: () => (summaryForOpenNote ? buildNotePlaceholderFromSummary(summaryForOpenNote) : undefined),
+    placeholderData: () => {
+      const liveOrg = readLiveOrgSlug();
+      if (liveOrg !== undefined && liveOrg !== null && liveOrg !== slug) return undefined;
+      return summaryForOpenNote ? buildNotePlaceholderFromSummary(summaryForOpenNote) : undefined;
+    },
   });
   const emptyInspectorElRef = useRef<HTMLElement>(null);
   const emptyInspectorPresence = useAnimatedPresence(
