@@ -380,7 +380,7 @@ export function PortalListPage() {
           editor ? (
             <>
               {canSync && !sales && (
-                <Button size="lg" variant="ghost" onClick={() => setSyncOpen(true)} disabled={syncOpen}>
+                <Button size="lg" variant="outline" onClick={() => setSyncOpen(true)} disabled={syncOpen}>
                   {t('sync.open')}
                 </Button>
               )}
