@@ -165,10 +165,10 @@ jobs:
             ludy-extract.cache-to=type=gha,scope=e2e-ludy-extract,mode=max
             ludy-media.cache-to=type=gha,scope=e2e-ludy-media,mode=max
 
-      # Fresh volumes on every run: the runner starts empty. The images come from the step above (`--no-build`): a
-      # missing one fails the start instead of building it again without the cache.
+      # Fresh volumes on every run: the runner starts empty. The images Ludy builds come from the step above
+      # (`--no-build`, so none is built again without the cache); the pinned third-party ones are pulled as before.
       - name: Start the stack
-        run: docker compose -p ludy-e2e -f docker-compose.yml -f e2e/compose.e2e.yml up -d --no-build --pull never
+        run: docker compose -p ludy-e2e -f docker-compose.yml -f e2e/compose.e2e.yml up -d --no-build
 
       - name: Playwright
         env:

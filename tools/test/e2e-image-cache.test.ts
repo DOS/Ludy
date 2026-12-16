@@ -91,7 +91,7 @@ describe('the layer cache of the E2E shard images (#9387)', () => {
 
   it('starts the stack from the built images without building or pulling them, after the build', () => {
     const start = step(shard, 'Start the stack');
-    expect(start).toContain('run: docker compose -p ludy-e2e -f docker-compose.yml -f e2e/compose.e2e.yml up -d --no-build --pull never\n');
+    expect(start).toContain('run: docker compose -p ludy-e2e -f docker-compose.yml -f e2e/compose.e2e.yml up -d --no-build\n');
     expect(shard).not.toContain('stack:up\n');
     const order = ['uses: docker/setup-buildx-action@', READ_ONLY, READ_WRITE, '- name: Start the stack', '- name: Playwright\n'].map((n) => shard.indexOf(n));
     expect(order.every((at) => at > -1)).toBe(true);
@@ -113,5 +113,19 @@ describe('the layer cache of the E2E shard images (#9387)', () => {
     }
     const built = new Set(TARGETS.map((t) => imageOf(base.get(t) ?? '')));
     expect([...started].sort()).toEqual([...built].sort());
+  });
+
+  it('fetches the dependencies from the lockfile before the source in each image, so a source change keeps that layer', () => {
+    for (const file of ['Dockerfile', 'apps/extract/Dockerfile', 'apps/media/Dockerfile']) {
+      const text = withoutComments(read(file));
+      const order = ['COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./\n', 'COPY patches ./patches\n', 'RUN pnpm fetch\n', 'COPY . .\n'].map((n) => text.indexOf(n));
+      expect(order.every((at) => at > -1), file).toBe(true);
+      expect(order, file).toEqual([...order].sort((a, b) => a - b));
+      expect(text.match(/COPY \. \.\n/g), file).toHaveLength(1);
+      // Every install reads the fetched store first and still fails on a lockfile that does not match.
+      const installs = text.match(/pnpm install [^\n]*/g) ?? [];
+      expect(installs.length, file).toBeGreaterThan(0);
+      for (const install of installs) expect(install, file).toMatch(/^pnpm install --frozen-lockfile --prefer-offline /);
+    }
   });
 });

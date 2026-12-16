@@ -7,11 +7,17 @@ WORKDIR /app
 ENV CI=true
 # pnpm 10 is plain JavaScript; it downloads the pnpm version pinned in package.json (packageManager).
 RUN npm install -g pnpm@10.34.7 --no-fund --no-audit
+# Every dependency of the lockfile into pnpm's store first, from the files that pin them only, so a source change
+# reuses this layer (and the layer cache of the E2E shards, #9387) and only the install below runs again. The store
+# stays outside /app: no image copies it.
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY patches ./patches
+RUN pnpm fetch
 COPY . .
 
 # The web app is built with its development dependencies; only its static output reaches the image.
 FROM base AS web
-RUN pnpm install --frozen-lockfile --filter "@ludy/app..." \
+RUN pnpm install --frozen-lockfile --prefer-offline --filter "@ludy/app..." \
  && pnpm --filter @ludy/app build
 
 # The kernel with production dependencies only. --filter-prod follows dependencies, never devDependencies, when
@@ -22,7 +28,7 @@ RUN pnpm install --frozen-lockfile --filter "@ludy/app..." \
 # exceljs's dist (browser and ES5 builds, which bundle or load saxes; Node loads lib/). The image check fails if
 # any XML reader is left (apps/kernel/test/container/image-check.mjs, #1719).
 FROM base AS kernel
-RUN pnpm install --frozen-lockfile --prod --filter-prod "@ludy/kernel-server..." \
+RUN pnpm install --frozen-lockfile --prefer-offline --prod --filter-prod "@ludy/kernel-server..." \
  && rm -rf apps/extract apps/media apps/bot apps/app apps/web packages/ui \
  && rm -rf node_modules/.pnpm/saxes@* node_modules/.pnpm/xmlchars@* \
       node_modules/.pnpm/node_modules/saxes node_modules/.pnpm/node_modules/xmlchars \
