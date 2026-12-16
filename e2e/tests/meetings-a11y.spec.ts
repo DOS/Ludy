@@ -8,6 +8,7 @@ import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 import { exec, sql } from '../lib/db.ts';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
+import { waitForMotionSettled } from '../lib/motion-settled.ts';
 
 test.use({
   viewport: { width: 1280, height: 800 },
@@ -30,6 +31,7 @@ async function problemsOf(page: Page, label: string): Promise<string[]> {
   const problems: string[] = [];
   const widths = await page.evaluate(() => ({ page: document.documentElement.scrollWidth, view: document.documentElement.clientWidth }));
   if (widths.page > widths.view) problems.push(`${label}: scrolls sideways (${widths.page}px in ${widths.view}px)`);
+  await waitForMotionSettled(page);
   const scan = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']).analyze();
   for (const v of scan.violations.filter((x) => x.impact === 'serious' || x.impact === 'critical')) {
     problems.push(`${label}: ${v.impact} ${v.id} on ${v.nodes.map((n) => n.target.join(' ')).slice(0, 3).join(', ')}`);

@@ -24,7 +24,8 @@ import { isDesktopLgViewport, VyDrawer } from '../components/vy-drawer.tsx';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
 import { agentPermissions, aiConnectionsVisible } from '../lib/agents.ts';
 import { useAnimatedPresence } from '../lib/animated-presence.ts';
-import { orpc, errorMessage } from '../lib/api.ts';
+
+import { orpc } from '../lib/api.ts';
 import { ALL_NAV, NAV_KEYWORDS, SETTINGS_ITEMS, appOfPath, installedApps, isShellItemHidden, paletteName, visibleApps } from '../lib/apps.ts';
 import { getConfig } from '../lib/auth.ts';
 import { effectiveModules, installedItems } from '../lib/modules.ts';
@@ -759,6 +760,7 @@ export function OrgLayout() {
           quickCreateItems={quickCreateItems}
           onOpenQuickCapture={canQuickCapture ? () => setQuickCaptureOpen(true) : undefined}
           vyOpen={vyDrawerOpen}
+          canViewAiBudgets={canViewAiBudgets}
           onOpenVy={() => {
             setVyPrompt(null);
             setVyDrawerOpen((prev) => !prev);
@@ -767,7 +769,6 @@ export function OrgLayout() {
           gmName={gmName}
           unreadNotices={workUnread}
           aiMeter={aiMeter.data}
-          canViewAiBudgets={canViewAiBudgets}
           orgs={me.data?.orgs ?? []}
           email={me.data?.email}
         />
@@ -782,7 +783,7 @@ export function OrgLayout() {
             setVyDrawerOpen(true);
           }}
           vyOpen={vyDrawerOpen}
-          gmName={gmName}
+                    gmName={gmName}
           quickCreateItems={quickCreateItems}
           onOpenQuickCapture={canQuickCapture ? () => setQuickCaptureOpen(true) : undefined}
         />
@@ -843,11 +844,8 @@ export function OrgLayout() {
           gmName={gmName}
           canUseVy={canUseVy}
           permissionsLoaded={orgDetail.isSuccess}
-          canViewAiBudgets={canViewAiBudgets}
           aiMeter={aiMeter.data}
           todayItems={vyToday.data?.items ?? []}
-          todayLoading={vyToday.isPending}
-          todayError={vyToday.isError ? errorMessage(vyToday.error) : null}
           role={roleHere}
           modules={installedModules()}
           prompt={vyPrompt}

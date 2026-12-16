@@ -78,10 +78,12 @@ function DisclosureCard({
         aria-labelledby={triggerId}
         data-slot="disclosure-card-content"
         keepMounted={keepMounted}
-        className="text-sm"
+        className="ludy-disclosure-content text-sm"
       >
-        <div className="border-t border-border px-4 py-3">
-          {children}
+        <div className="min-h-0 overflow-hidden">
+          <div className="border-t border-border px-4 py-3">
+            {children}
+          </div>
         </div>
       </CollapsibleContent>
     </Collapsible>

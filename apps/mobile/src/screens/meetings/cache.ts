@@ -401,6 +401,25 @@ function chunkKey(gen: number, index: number): string {
   return `${GEN_CHUNK_PREFIX}${gen}.${index}`;
 }
 
+export function evictMeetingFromSnapshot(
+  snapshot: CachedMeetingsSnapshot | null,
+  meetingId: string,
+): CachedMeetingsSnapshot | null {
+  if (!snapshot) return snapshot;
+  const hadDetail = Object.hasOwn(snapshot.details, meetingId);
+  const nextMeetings = snapshot.meetings.filter((m) => m.id !== meetingId);
+  if (!hadDetail && nextMeetings.length === snapshot.meetings.length) {
+    return snapshot;
+  }
+  const nextDetails = { ...snapshot.details };
+  delete nextDetails[meetingId];
+  return {
+    ...snapshot,
+    meetings: nextMeetings,
+    details: nextDetails,
+  };
+}
+
 export function createMeetingsCache(store: KeyValue, options: { now?: () => number } = {}): MeetingsCache {
   const now = options.now ?? Date.now;
   let clearEpoch = 0;
@@ -730,20 +749,16 @@ export function createMeetingsCache(store: KeyValue, options: { now?: () => numb
       return serialize(async () => {
         if (isWriteStale(params)) return;
         const existing = await loadUnlocked(params.serverUrl, params.orgSlug, userId);
-        if (!existing) return;
-        const nextDetails = { ...existing.details };
-        const hadDetail = Object.hasOwn(nextDetails, params.meetingId);
-        delete nextDetails[params.meetingId];
-        const nextMeetings = existing.meetings.filter((m) => m.id !== params.meetingId);
-        if (!hadDetail && nextMeetings.length === existing.meetings.length) return;
+        const next = evictMeetingFromSnapshot(existing, params.meetingId);
+        if (!next || next === existing) return;
         await saveUnlocked(
           {
-            serverUrl: existing.serverUrl,
-            orgSlug: existing.orgSlug,
-            userId: existing.userId,
-            savedAt: existing.savedAt,
-            meetings: nextMeetings,
-            details: nextDetails,
+            serverUrl: next.serverUrl,
+            orgSlug: next.orgSlug,
+            userId: next.userId,
+            savedAt: next.savedAt,
+            meetings: next.meetings,
+            details: next.details,
           },
           params,
         );

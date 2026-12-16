@@ -42,6 +42,10 @@ import { OPEN_TASK_STATUSES, parseTasksSearch } from './lib/agents.ts';
 import { chooseEntity, keptEntity, type VisibleEntity } from './lib/legal-entity-choice.ts';
 import { ROUTE_PREFETCH_DELAY_MS, ROUTE_PREFETCH_MIN_STALE_TIME_MS, prefetchOrgQuery } from './lib/route-prefetch.ts';
 import { buildDefaultViewTransitionOption } from './lib/view-transitions.ts';
+import { bumpCacheEpoch } from './lib/cache-epoch.ts';
+import { browserTimeZone } from './lib/my-work.ts';
+import { readMyWorkDisplayPrefs } from './lib/my-work-display-prefs.ts';
+import { projectsInstalled } from './lib/projects.ts';
 import { parseNotesSearch } from './lib/notes.ts';
 import { parseAdsSearch } from './lib/ads.ts';
 import { parseEmailSearch } from './lib/email-search.ts';
@@ -698,11 +702,20 @@ const onboardingRoute = createRoute({
 async function enterOrg(slug: string) {
   await requireAuth();
   if (getCurrentOrg() !== slug) {
-    // Cached data belongs to one org; cancel in-flight prefetches and clear before switching orgs.
+    // Cached data belongs to one org; bump cache epoch, cancel in-flight prefetches and clear before switching orgs.
+    bumpCacheEpoch(queryClient);
     await queryClient.cancelQueries();
     queryClient.clear();
     setCurrentOrg(slug);
     appsLoadedFor = null;
+  }
+}
+
+function safeModuleInstalled(mod: 'notes' | 'projects'): boolean {
+  try {
+    return mod === 'projects' ? projectsInstalled() : installedModules().includes(mod);
+  } catch {
+    return false;
   }
 }
 
@@ -1180,8 +1193,40 @@ const notesRoute = createRoute({
   getParentRoute: () => orgRoute,
   path: 'notes',
   validateSearch: parseNotesSearch,
-  loader: ({ params }) => {
+  loaderDeps: ({ search }) => ({
+    list: search.list ?? ('mine' as const),
+    ...(search.view ? { view: search.view } : {}),
+    ...(search.notebook ? { notebook: search.notebook } : {}),
+    ...(search.stack ? { stack: search.stack } : {}),
+    ...(search.sop ? { sop: search.sop } : {}),
+    ...(search.tag ? { tag: search.tag } : {}),
+    ...(search.q ? { q: search.q } : {}),
+  }),
+  loader: ({ params, deps }) => {
+    if (!safeModuleInstalled('notes')) return;
     prefetchActiveOrg(params.slug, orpc.notes.notebooks.list.queryOptions({ input: {} }));
+    if (deps.view === 'governance' || deps.q) return;
+    // Wait until me.get (role) is already cached (e.g. in-app hover preload) before prefetching notes.list;
+    // on a cold load to /$slug/notes?note=..., prefetching notes.list ahead of me.get lets notes.tsx's summary
+    // placeholder mount <Editor> while role === undefined and lock editorMode to 'preview'.
+    if (!queryClient.getQueryData(orpc.me.get.queryKey())) return;
+    const sopFilter = deps.list === 'trash' ? undefined : deps.sop;
+    const sopQueryFilter =
+      sopFilter === 'sop'
+        ? { docKind: 'sop' as const }
+        : sopFilter === 'review_due'
+          ? { docKind: 'sop' as const, sopStatus: 'review_due' as const }
+          : {};
+    const notebookFilter = deps.notebook
+      ? { notebookId: deps.notebook }
+      : deps.stack
+        ? { stackName: deps.stack }
+        : {};
+    const baseInput = { view: deps.list, ...notebookFilter, ...sopQueryFilter };
+    prefetchActiveOrg(params.slug, orpc.notes.list.queryOptions({ input: baseInput }));
+    if (deps.tag) {
+      prefetchActiveOrg(params.slug, orpc.notes.list.queryOptions({ input: { ...baseInput, tag: deps.tag } }));
+    }
   },
   component: NotesPage,
 });
@@ -1190,7 +1235,18 @@ const myWorkRoute = createRoute({
   getParentRoute: () => orgRoute,
   path: 'my-work',
   loader: ({ params }) => {
+    if (!safeModuleInstalled('notes')) return;
+    const displayPrefs = readMyWorkDisplayPrefs(params.slug);
     prefetchActiveOrg(params.slug, orpc.notes.todos.lists.list.queryOptions({ input: {} }));
+    prefetchActiveOrg(
+      params.slug,
+      orpc.notes.todos.myWork.queryOptions({
+        input: {
+          timeZone: browserTimeZone(),
+          ...(displayPrefs.sortBy === 'priority' ? { sort: 'priority' as const } : {}),
+        },
+      }),
+    );
   },
   component: MyWorkPage,
 });
@@ -1259,8 +1315,28 @@ const adsCampaignsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'a
 // The reports of the Engage app (#2435), the last item of its menu: ?area= is the tab shown (the conversations, the sales, the posts or the ads).
 const reportsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'reports', validateSearch: parseReportsSearch, component: ReportsPage });
 const taskDetailRoute = createRoute({ getParentRoute: () => orgRoute, path: 'tasks/$id', component: TaskDetailPage });
-const projectsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'projects', component: ProjectsPage });
-const projectDetailRoute = createRoute({ getParentRoute: () => orgRoute, path: 'projects/$id', component: ProjectDetailPage });
+const projectsRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: 'projects',
+  loader: ({ params }) => {
+    if (!safeModuleInstalled('projects')) return;
+    prefetchActiveOrg(params.slug, orpc.projects.list.queryOptions({ input: { status: ['active', 'on_hold', 'done'] } }));
+    prefetchActiveOrg(params.slug, orpc.projects.settings.get.queryOptions({ input: {} }));
+  },
+  component: ProjectsPage,
+});
+const projectDetailRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: 'projects/$id',
+  loader: ({ params }) => {
+    if (!safeModuleInstalled('projects')) return;
+    if (!UUID.test(params.id)) return;
+    const id = params.id.toLowerCase();
+    prefetchActiveOrg(params.slug, orpc.projects.get.queryOptions({ input: { id } }));
+    prefetchActiveOrg(params.slug, orpc.projects.board.queryOptions({ input: { projectId: id } }));
+  },
+  component: ProjectDetailPage,
+});
 // eSign Slice 1c (#3325): envelopes, field placer + Vy overlays, and offline SHA-256 verifier.
 const signEnvelopesRoute = createRoute({
   getParentRoute: () => orgRoute,
