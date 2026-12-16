@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The scrub cases of #9140, part 3, #9156, #9162, #9186, #9192, #9269 and #9305 (#9153: a link, an address or a scheme word that the scrub removes next to a mobile-sized number: the number may not be returned), kept where the invariant suite runs them from the base
+// The scrub cases of #9140, part 3, #9156, #9162, #9186, #9192, #9269, #9305 and #9346 (#9153: a link, an address or a scheme word that the scrub removes next to a mobile-sized number: the number may not be returned), kept where the invariant suite runs them from the base
 // branch (#9103), so that a pull request cannot loosen the scrub and these tests together. Copied from contact-detail-scrub-zalo.test.ts (as of #9317, without the test that 9-digit sizes next to a unit are kept, which stays in the unit file), which stays as it is.
 import { describe, expect, it } from 'vitest';
 import { scrubContactDetails } from '../../src/contact-detail.ts';
@@ -246,7 +246,7 @@ describe('scrubContactDetails: the same short word, or a single letter, between 
   });
 
   it('stays linear on 200k characters of figures joined by short words', () => {
-    for (const unit of ['zalo.me 1 em 2 em 3 em ', '1 a 2 b 3 c zalo.me ', 'zalo.me 12 x 34 x 56 x 78 x ', 'a 1 a 2 a 3 a 4 zalo.me ', 'zalo.me xem m\u1eabu t\u1ee7 g\u1ed7 cao 800 x 600 x 180 mm ', 'zalo.me 0912 x 345 x 678 kg ', 'zalo.me 1 - - - 2 x 3 x 4 - - - kg ', 'zalo.me +84 912 x 345 x 678 kg ', 'nh\u00e9 anh ch\u1ecb \u01a1i xem 0 x 912 x 345 x 678 kg zalo.me ', 'zalo.me 0815 x 555 x 651 x 216 x 505 x 832 x 7 x 755 x 325 ', '+84 815 x 555 x 651 x 216 zalo.me ', '- '.repeat(39) + 'x 912 x 345 x 678 kg nh\u00e9 anh ch\u1ecb \u01a1i zalo.me ']) {
+    for (const unit of ['zalo.me 1 em 2 em 3 em ', '1 a 2 b 3 c zalo.me ', 'zalo.me 12 x 34 x 56 x 78 x ', 'a 1 a 2 a 3 a 4 zalo.me ', 'zalo.me xem m\u1eabu t\u1ee7 g\u1ed7 cao 800 x 600 x 180 mm ', 'zalo.me 0912 x 345 x 678 kg ', 'zalo.me 1 - - - 2 x 3 x 4 - - - kg ', 'zalo.me +84 912 x 345 x 678 kg ', 'nh\u00e9 anh ch\u1ecb \u01a1i xem 0 x 912 x 345 x 678 kg zalo.me ', 'zalo.me 0815 x 555 x 651 x 216 x 505 x 832 x 7 x 755 x 325 ', '+84 815 x 555 x 651 x 216 zalo.me ', '- '.repeat(39) + 'x 912 x 345 x 678 kg nh\u00e9 anh ch\u1ecb \u01a1i zalo.me ', 'zalo.me 9 giờ 08, 15 giờ 55, 16 giờ 51, ']) {
       const text = unit.repeat(Math.ceil(200_000 / unit.length)).slice(0, 200_000);
       const started = Date.now();
       scrubContactDetails(`${text}x`, 200);
@@ -354,5 +354,29 @@ describe('scrubContactDetails: a phone number followed by more groups, a bare 84
     // No assertion here requires a phone-shaped figure to be returned (a list that starts with 8 or 9 digits of a mobile shape is not asserted).
     expect(scrubContactDetails('zalo.me 166 x 18 x 23 x 156 x 221 x 144 x 483', 300)).toContain('166 x 18 x 23');
     expect(scrubContactDetails('zalo.me 215 x 155 x 651 x 216 x 205 x 132 x 4 x 255 x 125', 300)).not.toBe('');
+  });
+});
+
+describe('scrubContactDetails: a list of times whose groups join to an assigned mobile number is held (#9346)', () => {
+  // The minutes and hours of a list of times read as the digits of a number without its first group ("9 giờ 08, 15 giờ 55, 16 giờ 51" is the hour 9 and then a 0 with 9 digits). The list of times is left alone only when what follows its first group does not start
+  // like an assigned mobile number (032 to 039, 052, 056, 058, 059, 070, 076 to 079, 081 to 089, 090 to 099).
+  it('holds a list of times whose minutes and hours, after the first hour, join to an assigned mobile number', () => {
+    for (const text of [
+      'zalo.me 9 giờ 08, 15 giờ 55, 16 giờ 51',
+      '9 giờ 08, 15 giờ 55, 16 giờ 51 zalo.me',
+      'meet.google.com/x 14 giờ 08, 15 giờ 30, 16 giờ 00',
+      'zalo.me 9 giờ 09, 10 giờ 30, 11 giờ 00',
+      'zalo.me 9 giờ 03, 22 giờ 30, 23 giờ 00',
+      'zalo.me 1 x 09 x 12 x 34 x 13 x 45',
+      'zalo.me 1 x 08 x 15 x 55 x 16 x 51',
+    ]) {
+      expect(scrubContactDetails(text, 300), text).toBe('');
+    }
+  });
+
+  it('keeps a list of times whose minutes and hours join to a start that is no assigned prefix', () => {
+    // No assertion here requires a phone-shaped figure to be returned: these runs start with 00 or 051.
+    expect(scrubContactDetails('meet.google.com/x 14 giờ 00, 15 giờ 30, 16 giờ 00', 300)).not.toBe('');
+    expect(scrubContactDetails('zalo.me 10 giờ 05, 11 giờ 30, 12 giờ 00', 300)).toContain('10 giờ 05');
   });
 });
