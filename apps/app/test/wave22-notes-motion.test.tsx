@@ -15,6 +15,7 @@ import {
   type NoteEmbeddedTask,
   type NoteEmbedsResolveOutput,
   type NoteSummary,
+  type NotebookSummary,
   type NotebooksResponse,
 } from '@ludy/kernel-contract';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@ludy/ui/components/collapsible';
@@ -24,7 +25,14 @@ import {
   computeCaretPopoverPosition,
   getTextareaCaretViewportCoords,
 } from '../src/lib/caret-coordinates.ts';
-import { buildNotePlaceholderFromSummary, type NotesSearch } from '../src/lib/notes.ts';
+import {
+  applyOptimisticArchiveToNoteList,
+  applyOptimisticPinToNoteList,
+  buildNotePlaceholderFromSummary,
+  extractNoteListFilterFromKey,
+  matchesNoteListFilter,
+  type NotesSearch,
+} from '../src/lib/notes.ts';
 import { clearPendingNotesNav } from '../src/lib/notes-nav-prefs.ts';
 import { currentToasts, dismissToast } from '../src/lib/toast.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
@@ -35,6 +43,8 @@ const TASK_ID = '33333333-3333-4333-8333-333333333333';
 const TASK_B_ID = '66666666-6666-4666-8666-666666666666';
 const PROJECT_ID = '44444444-4444-4444-8444-444444444444';
 const LINK_ID = '55555555-5555-4555-8555-555555555555';
+const NOTEBOOK_1_ID = '77777777-7777-4777-8777-777777777777';
+const NOTEBOOK_2_ID = '88888888-8888-4888-8888-888888888888';
 
 interface Deferred<T> {
   promise: Promise<T>;
@@ -54,9 +64,12 @@ function createDeferred<T>(): Deferred<T> {
 
 const testState = vi.hoisted(() => ({
   client: null as unknown as QueryClient,
+  currentOrg: 'demo' as string | null,
+  slug: 'demo',
   search: {} as NotesSearch,
   pathname: '/demo/notes',
   searchStr: '',
+  navigateImpl: vi.fn<() => Promise<void>>(() => Promise.resolve()),
   notesGetImpl: vi.fn<(input: { noteId: string }) => Promise<Note>>(),
   notesUpdateImpl: vi.fn<(input: Record<string, unknown>) => Promise<{ noteId: string; revision: number }>>(),
   notesPinImpl: vi.fn<(input: { noteId: string }) => Promise<{ noteId: string; revision: number }>>(),
@@ -151,6 +164,10 @@ vi.mock('../src/lib/api.ts', async () => {
     orpc: node([]),
     client: node([]),
     clientForOrg: () => node([]),
+    getCurrentOrg: () => testState.currentOrg,
+    setCurrentOrg: (next: string | null) => {
+      testState.currentOrg = next;
+    },
     queryClient: testState.client,
     errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e ?? '')),
   };
@@ -176,10 +193,10 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
       const href = `${to.replace('$slug', params?.slug ?? '').replace('$id', params?.id ?? '')}${qs}`;
       return createElement('a', { href, ...rest }, children);
     },
-    useParams: () => ({ slug: 'demo' }),
+    useParams: () => ({ slug: testState.slug }),
     useSearch: () => testState.search,
     useLocation: () => ({ pathname: testState.pathname, searchStr: testState.searchStr }),
-    useNavigate: () => () => Promise.resolve(),
+    useNavigate: () => testState.navigateImpl,
   };
 });
 
@@ -406,7 +423,11 @@ const { NoteTaskEmbedCard, applyOptimisticEmbedTaskStatus } = await import(
 const domHarness = createScopedDomHarness(() => {
   testState.client.clear();
   clearPendingNotesNav();
+  testState.currentOrg = 'demo';
+  testState.slug = 'demo';
   testState.search = {};
+  testState.navigateImpl.mockReset();
+  testState.navigateImpl.mockImplementation(() => Promise.resolve());
   testState.notesGetImpl.mockReset();
   testState.notesUpdateImpl.mockReset();
   testState.notesPinImpl.mockReset();
@@ -479,12 +500,12 @@ function makeEmbeddedTask(overrides: Partial<NoteEmbeddedTask> = {}): NoteEmbedd
   };
 }
 
-function seedNotesWorkspace(noteList: NoteSummary[], cachedNotes: Note[]): void {
+function seedNotesWorkspace(noteList: NoteSummary[], cachedNotes: Note[], slug = 'demo'): void {
   testState.client.clear();
   testState.client.setQueryData(['me', 'get', {}], {
     userId: 'u-1',
     email: 'owner@example.com',
-    orgs: [{ orgId: 'org-1', slug: 'demo', name: 'Demo', role: 'owner' }],
+    orgs: [{ orgId: `org-${slug}`, slug, name: slug, role: 'owner' }],
   });
   const notebooks: NotebooksResponse = { notebooks: [], allCount: noteList.length, unfiledCount: noteList.length };
   testState.client.setQueryData(['notes', 'notebooks', 'list', {}], notebooks);
@@ -1153,5 +1174,706 @@ describe('Wave 22 Slice 4 (#9219): caret coordinates, transitions, zero-skeleton
     expect(testState.client.getQueryData<NoteSummary[]>(['notes', 'list', { view: 'mine' }])).toHaveLength(1);
     expect(testState.client.getQueryData<NoteSummary[]>(['notes', 'list', { view: 'archived' }])).toHaveLength(0);
     expect(currentToasts().some((t) => t.tone === 'error' && t.message.includes('Archive failed'))).toBe(true);
+  });
+
+  it('guards against cross-org cache restores and cleared-entry resurrection on failed pin, unpin, archive, link, and embed mutations (#9331)', async () => {
+    const enterTestOrg = async (nextSlug: string, seedFn?: () => void) => {
+      await testState.client.cancelQueries();
+      testState.client.clear();
+      testState.currentOrg = nextSlug;
+      testState.slug = nextSlug;
+      seedFn?.();
+    };
+
+    const noteA = makeNote({
+      id: NOTE_A_ID,
+      title: 'Bí mật nội bộ Org A',
+      pinned: false,
+      links: [
+        {
+          id: LINK_ID,
+          targetType: 'kernel.task',
+          targetId: TASK_ID,
+          createdAt: '2026-12-10T01:00:00.000Z',
+          available: true,
+        },
+      ],
+    });
+    const noteB = makeSummary({ id: NOTE_B_ID, title: 'Ghi chú Org B' });
+
+    // 1. Failed pin after Org A -> Org B switch never leaks Org A data into Org B or recreates cleared keys.
+    testState.currentOrg = 'org-a';
+    testState.slug = 'org-a';
+    testState.search = { list: 'mine', note: NOTE_A_ID };
+    seedNotesWorkspace([noteA], [noteA], 'org-a');
+    testState.client.setQueryData(['notes', 'search', { q: 'bí mật' }], [noteA]);
+    const pinDeferred = createDeferred<{ noteId: string; revision: number }>();
+    testState.notesPinImpl.mockReturnValue(pinDeferred.promise);
+
+    const { container, renderNext } = await mountWithIntl(<NotesPage />);
+    await act(async () => {
+      container.querySelector('[data-testid="note-doc-more-btn"]')!.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    await act(async () => {
+      container.querySelector('[data-testid="note-pin-btn"]')!.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+      await flushAsyncMutation();
+    });
+    expect(testState.client.getQueryData<NoteSummary[]>(['notes', 'list', { view: 'pinned' }])).toHaveLength(1);
+
+    await enterTestOrg('org-b', () => {
+      testState.client.setQueryData(['notes', 'list', { view: 'mine' }], [noteB]);
+      testState.client.setQueryData(['notes', 'list', { view: 'pinned' }], []);
+      testState.client.setQueryData(['notes', 'search', { q: 'bí mật' }], []);
+    });
+
+    await act(async () => {
+      pinDeferred.reject(new Error('Pin failed cross-org'));
+      await flushAsyncMutation();
+    });
+    expect(testState.client.getQueryData<Note>(['notes', 'get', { noteId: NOTE_A_ID }])).toBeUndefined();
+    expect(testState.client.getQueryData<NoteSummary[]>(['notes', 'list', { view: 'mine' }])).toEqual([noteB]);
+    expect(testState.client.getQueryData<NoteSummary[]>(['notes', 'list', { view: 'pinned' }])).toEqual([]);
+    expect(testState.client.getQueryData<NoteSummary[]>(['notes', 'search', { q: 'bí mật' }])).toEqual([]);
+    expect(currentToasts().some((item) => item.message.includes('Pin failed cross-org'))).toBe(false);
+
+    // 2. Rapid Org A -> Org B -> Org A switch (with fresh Org A server data) never restores stale pre-switch Org A snapshots.
+    const noteAPinned = makeNote({ ...noteA, pinned: true });
+    testState.search = { list: 'mine', note: NOTE_A_ID };
+    await enterTestOrg('org-a', () => {
+      seedNotesWorkspace([noteAPinned], [noteAPinned], 'org-a');
+    });
+    const unpinDeferred = createDeferred<{ noteId: string; revision: number }>();
+    testState.notesUnpinImpl.mockReturnValue(unpinDeferred.promise);
+    await renderNext(<NotesPage />);
+
+    await act(async () => {
+      container.querySelector('[data-testid="note-doc-more-btn"]')!.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    await act(async () => {
+      container.querySelector('[data-testid="note-pin-btn"]')!.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+      await flushAsyncMutation();
+    });
+
+    await enterTestOrg('org-b');
+    const freshNoteAFetched = makeNote({ ...noteA, title: 'Bản mới từ máy chủ Org A', pinned: true, revision: 9 });
+    await enterTestOrg('org-a', () => {
+      seedNotesWorkspace([freshNoteAFetched], [freshNoteAFetched], 'org-a');
+    });
+
+    await act(async () => {
+      unpinDeferred.reject(new Error('Stale unpin rejected'));
+      await flushAsyncMutation();
+    });
+    const freshNoteState = testState.client.getQueryData<Note>(['notes', 'get', { noteId: NOTE_A_ID }]);
+    expect(freshNoteState?.title).toBe('Bản mới từ máy chủ Org A');
+    expect(freshNoteState?.revision).toBe(9);
+    expect(freshNoteState?.pinned).toBe(true);
+    expect(testState.client.getQueryData<NoteSummary[]>(['notes', 'list', { view: 'pinned' }])).toEqual([freshNoteAFetched]);
+    expect(currentToasts().some((item) => item.message.includes('Stale unpin rejected'))).toBe(false);
+
+    // 3. Clearing queryClient (simulating enterOrg()) before archive rejection never recreates cleared entries,
+    // and archive success after switching to Org B never triggers navigation or toast in Org B.
+    const archiveFailDeferred = createDeferred<{ noteId: string; revision: number }>();
+    testState.notesArchiveImpl.mockReturnValueOnce(archiveFailDeferred.promise);
+    await enterTestOrg('org-a', () => {
+      seedNotesWorkspace([noteA], [noteA], 'org-a');
+    });
+    await renderNext(<NotesPage />);
+
+    await act(async () => {
+      container.querySelector('[data-testid="note-doc-more-btn"]')!.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    await act(async () => {
+      container.querySelector('[data-testid="note-archive-btn"]')!.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+      await flushAsyncMutation();
+    });
+
+    testState.client.clear();
+    await act(async () => {
+      archiveFailDeferred.reject(new Error('Archive failed after clear'));
+      await flushAsyncMutation();
+    });
+    expect(testState.client.getQueryData(['notes', 'get', { noteId: NOTE_A_ID }])).toBeUndefined();
+    expect(testState.client.getQueryData(['notes', 'list', { view: 'mine' }])).toBeUndefined();
+    expect(testState.client.getQueryData(['notes', 'list', { view: 'archived' }])).toBeUndefined();
+    expect(currentToasts().some((item) => item.message.includes('Archive failed after clear'))).toBe(false);
+
+    const archiveSuccessDeferred = createDeferred<{ noteId: string; revision: number }>();
+    testState.notesArchiveImpl.mockReturnValueOnce(archiveSuccessDeferred.promise);
+    await enterTestOrg('org-a', () => {
+      seedNotesWorkspace([noteA], [noteA], 'org-a');
+    });
+    await renderNext(<NotesPage />);
+    testState.navigateImpl.mockClear();
+
+    await act(async () => {
+      container.querySelector('[data-testid="note-doc-more-btn"]')!.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    await act(async () => {
+      container.querySelector('[data-testid="note-archive-btn"]')!.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+      await flushAsyncMutation();
+    });
+
+    await enterTestOrg('org-b');
+    await act(async () => {
+      archiveSuccessDeferred.resolve({ noteId: NOTE_A_ID, revision: 2 });
+      await flushAsyncMutation();
+    });
+    expect(testState.navigateImpl).not.toHaveBeenCalled();
+
+    // 4. Failed linkRemove & linkAdd after Org A -> Org B or clear() never recreate cleared note cache.
+    await enterTestOrg('org-a', () => {
+      seedNotesWorkspace([noteA], [noteA], 'org-a');
+      testState.client.setQueryData(['tasks', 'list', {}], [{ id: TASK_B_ID, title: 'Việc B', tainted: false }]);
+    });
+    const unlinkDeferred = createDeferred<{ noteId: string; linkId: string }>();
+    const linkAddDeferred = createDeferred<{ noteId: string; linkId: string }>();
+    testState.notesLinkRemoveImpl.mockReturnValue(unlinkDeferred.promise);
+    testState.notesLinkAddImpl.mockReturnValue(linkAddDeferred.promise);
+    await renderNext(<NotesPage />);
+
+    await act(async () => {
+      container.querySelector('[data-testid="note-doc-details-btn"]')!.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    await act(async () => {
+      container.querySelector('[data-testid="unlink-record"]')!.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+      await flushAsyncMutation();
+    });
+
+    await enterTestOrg('org-b');
+    await act(async () => {
+      unlinkDeferred.reject(new Error('Unlink failed cross-org'));
+      await flushAsyncMutation();
+    });
+    expect(testState.client.getQueryData(['notes', 'get', { noteId: NOTE_A_ID }])).toBeUndefined();
+    expect(currentToasts().some((item) => item.message.includes('Unlink failed cross-org'))).toBe(false);
+
+    await enterTestOrg('org-a', () => {
+      seedNotesWorkspace([noteA], [noteA], 'org-a');
+      testState.client.setQueryData(['tasks', 'list', {}], [{ id: TASK_B_ID, title: 'Việc B', tainted: false }]);
+    });
+    await renderNext(<NotesPage />);
+    const valueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
+    await act(async () => {
+      container.querySelector('[data-testid="add-record-link"]')!.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    const targetSelect = container.querySelector('[data-testid="record-link-target"]')!;
+    await act(async () => {
+      valueSetter.call(targetSelect, TASK_B_ID);
+      targetSelect.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+    });
+    await act(async () => {
+      container.querySelector('[data-testid="record-link-save"]')!.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+      await flushAsyncMutation();
+    });
+
+    testState.client.clear();
+    await act(async () => {
+      linkAddDeferred.reject(new Error('Link add failed after clear'));
+      await flushAsyncMutation();
+    });
+    expect(testState.client.getQueryData(['notes', 'get', { noteId: NOTE_A_ID }])).toBeUndefined();
+    expect(currentToasts().some((item) => item.message.includes('Link add failed after clear'))).toBe(false);
+
+    // 5. NoteTaskEmbedCard status mutation protects Org B's shared resolveEmbeds key and cleared cache entries.
+    const embedCacheKey = ['notes', 'resolveEmbeds', { taskIds: [TASK_ID], projectIds: [PROJECT_ID] }] as const;
+    const taskOrgA = makeEmbeddedTask({ status: 'todo' });
+    const taskOrgB = makeEmbeddedTask({ id: TASK_B_ID, title: 'Việc riêng Org B', taskKey: 'ORGB-1', status: 'todo' });
+    const orgBEmbedSnapshot: NoteEmbedsResolveOutput = {
+      tasks: { [TASK_B_ID]: taskOrgB },
+      projects: {
+        [PROJECT_ID]: {
+          id: PROJECT_ID,
+          name: 'Dự án Org B',
+          status: 'active',
+          healthStatus: 'on_track',
+          targetOn: null,
+          openTaskCount: 2,
+          doneTaskCount: 0,
+          totalTaskCount: 2,
+          previewTasks: [{ id: TASK_B_ID, title: taskOrgB.title, status: 'todo', priority: 'high', due: null }],
+        },
+      },
+    };
+
+    await enterTestOrg('org-a', () => {
+      testState.client.setQueryData<NoteEmbedsResolveOutput>(embedCacheKey, {
+        tasks: { [TASK_ID]: taskOrgA },
+        projects: {
+          [PROJECT_ID]: {
+            id: PROJECT_ID,
+            name: 'Dự án Org A',
+            status: 'active',
+            healthStatus: 'on_track',
+            targetOn: null,
+            openTaskCount: 4,
+            doneTaskCount: 1,
+            totalTaskCount: 5,
+            previewTasks: [{ id: TASK_ID, title: taskOrgA.title, status: 'todo', priority: 'high', due: null }],
+          },
+        },
+      });
+    });
+    const embedDeferred = createDeferred<{ taskId: string; status: string }>();
+    testState.tasksSetStatusImpl.mockReturnValueOnce(embedDeferred.promise);
+
+    const embedMount = await mountWithIntl(<NoteTaskEmbedCard slug="org-a" task={taskOrgA} />);
+    await act(async () => {
+      embedMount.container
+        .querySelector(`[data-testid="note-embed-task-status-select-${TASK_ID}"]`)!
+        .dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await act(async () => {
+      embedMount.container
+        .querySelector('[data-testid="note-embed-task-status-option-done"]')!
+        .dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      await flushAsyncMutation();
+    });
+    expect(testState.client.getQueryData<NoteEmbedsResolveOutput>(embedCacheKey)?.projects[PROJECT_ID]?.doneTaskCount).toBe(2);
+
+    await enterTestOrg('org-b', () => {
+      testState.client.setQueryData<NoteEmbedsResolveOutput>(embedCacheKey, orgBEmbedSnapshot);
+    });
+    await act(async () => {
+      embedDeferred.reject(new Error('Embed status failed cross-org'));
+      await flushAsyncMutation();
+    });
+    expect(testState.client.getQueryData<NoteEmbedsResolveOutput>(embedCacheKey)).toEqual(orgBEmbedSnapshot);
+    expect(currentToasts().some((item) => item.message.includes('Embed status failed cross-org'))).toBe(false);
+
+    // Clearing queryClient before NoteTaskEmbedCard rejection never recreates cleared resolveEmbeds entry.
+    const embedClearDeferred = createDeferred<{ taskId: string; status: string }>();
+    testState.tasksSetStatusImpl.mockReturnValueOnce(embedClearDeferred.promise);
+    await enterTestOrg('org-a', () => {
+      testState.client.setQueryData<NoteEmbedsResolveOutput>(embedCacheKey, {
+        tasks: { [TASK_ID]: taskOrgA },
+        projects: {},
+      });
+    });
+    await embedMount.renderNext(<NoteTaskEmbedCard slug="org-a" task={taskOrgA} />);
+    await act(async () => {
+      embedMount.container
+        .querySelector(`[data-testid="note-embed-task-toggle-${TASK_ID}"]`)!
+        .dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      await flushAsyncMutation();
+    });
+    testState.client.clear();
+    await act(async () => {
+      embedClearDeferred.reject(new Error('Embed status failed after clear'));
+      await flushAsyncMutation();
+    });
+    expect(testState.client.getQueryData(embedCacheKey)).toBeUndefined();
+    expect(currentToasts().some((item) => item.message.includes('Embed status failed after clear'))).toBe(false);
+
+    // 6. Org switch occurring mid-await inside cancelQueries aborts onMutate without writing Org A data into Org B.
+    const midAwaitDeferred = createDeferred<{ taskId: string; status: string }>();
+    testState.tasksSetStatusImpl.mockReturnValueOnce(midAwaitDeferred.promise);
+    await enterTestOrg('org-a', () => {
+      testState.client.setQueryData<NoteEmbedsResolveOutput>(embedCacheKey, {
+        tasks: { [TASK_ID]: taskOrgA },
+        projects: {},
+      });
+    });
+    await embedMount.renderNext(<NoteTaskEmbedCard slug="org-a" task={taskOrgA} />);
+    const origCancelQueries = testState.client.cancelQueries.bind(testState.client);
+    const cancelSpy = vi.spyOn(testState.client, 'cancelQueries').mockImplementationOnce(async (...args) => {
+      await origCancelQueries(...args);
+      testState.client.clear();
+      testState.currentOrg = 'org-b';
+      testState.slug = 'org-b';
+      testState.client.setQueryData<NoteEmbedsResolveOutput>(embedCacheKey, orgBEmbedSnapshot);
+    });
+    try {
+      await act(async () => {
+        embedMount.container
+          .querySelector(`[data-testid="note-embed-task-toggle-${TASK_ID}"]`)!
+          .dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+        await flushAsyncMutation();
+      });
+      expect(testState.client.getQueryData<NoteEmbedsResolveOutput>(embedCacheKey)).toEqual(orgBEmbedSnapshot);
+      await act(async () => {
+        midAwaitDeferred.reject(new Error('Mid-await failure'));
+        await flushAsyncMutation();
+      });
+      expect(testState.client.getQueryData<NoteEmbedsResolveOutput>(embedCacheKey)).toEqual(orgBEmbedSnapshot);
+      expect(currentToasts().some((item) => item.message.includes('Mid-await failure'))).toBe(false);
+    } finally {
+      cancelSpy.mockRestore();
+    }
+  });
+
+  it('preserves active notebook, tag, docKind, stack, visibility, and parent filters during optimistic pin/archive (#9331)', async () => {
+    const notebooks: NotebookSummary[] = [
+      {
+        id: NOTEBOOK_1_ID,
+        authorUserId: 'u-1',
+        mine: true,
+        editable: true,
+        visibility: 'private',
+        name: 'Sổ Kế hoạch',
+        stackName: 'Ops',
+        pinned: false,
+        sortKey: '001',
+        noteCount: 1,
+        revision: 1,
+        createdAt: '2026-12-10T01:00:00.000Z',
+        updatedAt: '2026-12-10T01:00:00.000Z',
+      },
+      {
+        id: NOTEBOOK_2_ID,
+        authorUserId: 'u-1',
+        mine: true,
+        editable: true,
+        visibility: 'private',
+        name: 'Sổ Nhân sự',
+        stackName: 'People',
+        pinned: false,
+        sortKey: '002',
+        noteCount: 1,
+        revision: 1,
+        createdAt: '2026-12-10T01:00:00.000Z',
+        updatedAt: '2026-12-10T01:00:00.000Z',
+      },
+    ];
+
+    const matchingNote = makeNote({
+      id: NOTE_A_ID,
+      title: 'Ghi chú tài chính Q4',
+      notebookId: NOTEBOOK_1_ID,
+      tags: ['finance'],
+      docKind: 'note',
+      visibility: 'private',
+      parentNoteId: null,
+      pinned: false,
+      archivedAt: null,
+    });
+    const otherNote = makeSummary({
+      id: NOTE_B_ID,
+      title: 'Ghi chú nhân sự đã ghim',
+      notebookId: NOTEBOOK_2_ID,
+      tags: ['hr'],
+      docKind: 'sop',
+      sopStatus: 'active',
+      visibility: 'org',
+      pinned: true,
+    });
+
+    // Unit checks for extractNoteListFilterFromKey & matchesNoteListFilter across oRPC and direct queryKey shapes.
+    const orpcStyleKey = [['notes', 'list'], { input: { view: 'pinned', notebookId: NOTEBOOK_1_ID, tag: 'finance' }, type: 'query' }] as const;
+    expect(extractNoteListFilterFromKey(orpcStyleKey)).toEqual({
+      view: 'pinned',
+      notebookId: NOTEBOOK_1_ID,
+      tag: 'finance',
+    });
+    expect(
+      matchesNoteListFilter(
+        { ...matchingNote, pinned: true },
+        { view: 'pinned', notebookId: NOTEBOOK_1_ID, tag: 'finance', stackName: 'Ops' },
+        { notebooks },
+      ),
+    ).toBe(true);
+    expect(
+      matchesNoteListFilter(
+        { ...matchingNote, pinned: true },
+        { view: 'pinned', notebookId: NOTEBOOK_2_ID },
+        { notebooks },
+      ),
+    ).toBe(false);
+    expect(
+      matchesNoteListFilter(
+        { ...matchingNote, pinned: true },
+        { view: 'pinned', notebookId: 'unfiled' },
+        { notebooks },
+      ),
+    ).toBe(false);
+    expect(
+      matchesNoteListFilter(
+        { ...matchingNote, pinned: true },
+        { view: 'pinned', tag: 'hr' },
+        { notebooks },
+      ),
+    ).toBe(false);
+    expect(
+      matchesNoteListFilter(
+        { ...matchingNote, pinned: true },
+        { view: 'pinned', docKind: 'sop' },
+        { notebooks },
+      ),
+    ).toBe(false);
+    expect(
+      matchesNoteListFilter(
+        { ...matchingNote, pinned: true },
+        { view: 'pinned', docType: 'sop' },
+        { notebooks },
+      ),
+    ).toBe(false);
+    expect(
+      matchesNoteListFilter(
+        { ...matchingNote, pinned: true },
+        { view: 'pinned', stackName: 'People' },
+        { notebooks },
+      ),
+    ).toBe(false);
+    expect(
+      matchesNoteListFilter(
+        { ...matchingNote, pinned: true },
+        { view: 'pinned', visibility: 'org' },
+        { notebooks },
+      ),
+    ).toBe(false);
+    expect(
+      matchesNoteListFilter(
+        { ...matchingNote, pinned: true },
+        { view: 'pinned', parentId: NOTE_B_ID },
+        { notebooks },
+      ),
+    ).toBe(false);
+    expect(
+      matchesNoteListFilter(
+        { ...matchingNote, pinned: true },
+        { view: 'pinned', customUnknownFilter: 'xyz' },
+        { notebooks },
+      ),
+    ).toBe(false);
+    expect(
+      matchesNoteListFilter(
+        { ...matchingNote, pinned: true, parentNoteId: NOTE_B_ID },
+        { view: 'pinned', parentNoteId: NOTE_B_ID },
+        { notebooks },
+      ),
+    ).toBe(true);
+    expect(
+      matchesNoteListFilter(
+        { ...matchingNote, pinned: true, parentNoteId: NOTE_B_ID },
+        { view: 'pinned', parentId: NOTE_A_ID, parentNoteId: NOTE_B_ID },
+        { notebooks },
+      ),
+    ).toBe(false);
+    expect(
+      matchesNoteListFilter(
+        { ...matchingNote, pinned: true },
+        { view: 'pinned', target: { targetType: 'kernel.task', targetId: TASK_ID } },
+        { notebooks },
+      ),
+    ).toBe(false);
+    expect(
+      matchesNoteListFilter(
+        { ...matchingNote, pinned: true },
+        { view: 'pinned', target: { targetType: 'kernel.task', targetId: TASK_ID } },
+        {
+          notebooks,
+          links: [{ targetType: 'kernel.task', targetId: TASK_ID }],
+        },
+      ),
+    ).toBe(true);
+    expect(
+      matchesNoteListFilter(
+        { ...otherNote, pinned: true, docKind: 'sop', sopStatus: 'active', reviewDueOn: '2026-12-10' },
+        { view: 'pinned', sopStatus: 'review_due' },
+        { notebooks, todayIso: '2026-12-16' },
+      ),
+    ).toBe(true);
+    expect(
+      matchesNoteListFilter(
+        { ...otherNote, pinned: true, docKind: 'sop', sopStatus: 'active', reviewDueOn: '2026-12-20' },
+        { view: 'pinned', sopStatus: 'review_due' },
+        { notebooks, todayIso: '2026-12-16' },
+      ),
+    ).toBe(false);
+    expect(
+      matchesNoteListFilter(
+        { ...otherNote, pinned: true, docKind: 'sop', sopStatus: 'draft' },
+        { view: 'pinned', sopStatus: 'active' },
+        { notebooks },
+      ),
+    ).toBe(false);
+
+    // Pure list helper checks (including limit truncation)
+    const pinnedOtherOnly = [otherNote];
+    expect(
+      applyOptimisticPinToNoteList(pinnedOtherOnly, matchingNote, true, { view: 'pinned', notebookId: NOTEBOOK_2_ID }, { notebooks }),
+    ).toBe(pinnedOtherOnly);
+    expect(
+      applyOptimisticPinToNoteList(pinnedOtherOnly, matchingNote, true, { view: 'pinned', notebookId: NOTEBOOK_1_ID }, { notebooks }),
+    ).toHaveLength(2);
+    expect(
+      applyOptimisticPinToNoteList(pinnedOtherOnly, matchingNote, true, { view: 'pinned', limit: 1 }, { notebooks }).map(
+        (item) => item.id,
+      ),
+    ).toEqual([NOTE_A_ID]);
+    expect(
+      applyOptimisticArchiveToNoteList([], matchingNote, '2026-12-16T00:00:00.000Z', { view: 'archived', tag: 'hr' }, { notebooks }),
+    ).toEqual([]);
+    expect(
+      applyOptimisticArchiveToNoteList([], matchingNote, '2026-12-16T00:00:00.000Z', { view: 'archived', tag: 'finance' }, { notebooks }),
+    ).toHaveLength(1);
+
+    // Full NotesPage DOM test with matching & non-matching filtered pinned/archived lists in queryClient.
+    testState.search = { list: 'mine', note: NOTE_A_ID };
+    seedNotesWorkspace([matchingNote], [matchingNote]);
+    testState.client.setQueryData(['notes', 'notebooks', 'list', {}], {
+      notebooks,
+      allCount: 2,
+      unfiledCount: 0,
+    } satisfies NotebooksResponse);
+
+    const kPinnedAll = ['notes', 'list', { view: 'pinned' }] as const;
+    const kPinnedMatchingNbTag = ['notes', 'list', { view: 'pinned', notebookId: NOTEBOOK_1_ID, tag: 'finance' }] as const;
+    const kPinnedOtherNb = ['notes', 'list', { view: 'pinned', notebookId: NOTEBOOK_2_ID }] as const;
+    const kPinnedOtherTag = ['notes', 'list', { view: 'pinned', tag: 'hr' }] as const;
+    const kPinnedSopOnly = ['notes', 'list', { view: 'pinned', docKind: 'sop' }] as const;
+    const kPinnedOrgOnly = ['notes', 'list', { view: 'pinned', visibility: 'org' }] as const;
+    const kPinnedParent = ['notes', 'list', { view: 'pinned', parentId: NOTE_B_ID }] as const;
+    const kArchivedAll = ['notes', 'list', { view: 'archived' }] as const;
+    const kArchivedMatching = ['notes', 'list', { view: 'archived', notebookId: NOTEBOOK_1_ID, tag: 'finance' }] as const;
+    const kArchivedOtherNb = ['notes', 'list', { view: 'archived', notebookId: NOTEBOOK_2_ID }] as const;
+    const kArchivedOtherTag = ['notes', 'list', { view: 'archived', tag: 'hr' }] as const;
+    const kArchivedSopOnly = ['notes', 'list', { view: 'archived', docKind: 'sop' }] as const;
+
+    testState.client.setQueryData(kPinnedAll, [otherNote]);
+    testState.client.setQueryData(kPinnedMatchingNbTag, []);
+    testState.client.setQueryData(kPinnedOtherNb, [otherNote]);
+    testState.client.setQueryData(kPinnedOtherTag, [otherNote]);
+    testState.client.setQueryData(kPinnedSopOnly, [otherNote]);
+    testState.client.setQueryData(kPinnedOrgOnly, [otherNote]);
+    testState.client.setQueryData(kPinnedParent, []);
+    testState.client.setQueryData(kArchivedAll, []);
+    testState.client.setQueryData(kArchivedMatching, []);
+    testState.client.setQueryData(kArchivedOtherNb, []);
+    testState.client.setQueryData(kArchivedOtherTag, []);
+    testState.client.setQueryData(kArchivedSopOnly, []);
+
+    const pinDeferred = createDeferred<{ noteId: string; revision: number }>();
+    const archiveDeferred = createDeferred<{ noteId: string; revision: number }>();
+    testState.notesPinImpl.mockReturnValue(pinDeferred.promise);
+    testState.notesArchiveImpl.mockReturnValue(archiveDeferred.promise);
+
+    const { container } = await mountWithIntl(<NotesPage />);
+
+    // Trigger optimistic Pin -> only unfiltered and matching filtered pinned lists receive matchingNote
+    await act(async () => {
+      container.querySelector('[data-testid="note-doc-more-btn"]')!.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    await act(async () => {
+      container.querySelector('[data-testid="note-pin-btn"]')!.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+      await flushAsyncMutation();
+    });
+
+    expect(testState.client.getQueryData<NoteSummary[]>(kPinnedAll)?.map((n) => n.id)).toEqual([NOTE_A_ID, NOTE_B_ID]);
+    expect(testState.client.getQueryData<NoteSummary[]>(kPinnedMatchingNbTag)?.map((n) => n.id)).toEqual([NOTE_A_ID]);
+    expect(testState.client.getQueryData<NoteSummary[]>(kPinnedOtherNb)?.map((n) => n.id)).toEqual([NOTE_B_ID]);
+    expect(testState.client.getQueryData<NoteSummary[]>(kPinnedOtherTag)?.map((n) => n.id)).toEqual([NOTE_B_ID]);
+    expect(testState.client.getQueryData<NoteSummary[]>(kPinnedSopOnly)?.map((n) => n.id)).toEqual([NOTE_B_ID]);
+    expect(testState.client.getQueryData<NoteSummary[]>(kPinnedOrgOnly)?.map((n) => n.id)).toEqual([NOTE_B_ID]);
+    expect(testState.client.getQueryData<NoteSummary[]>(kPinnedParent)).toEqual([]);
+
+    await act(async () => {
+      pinDeferred.reject(new Error('Pin rollback test'));
+      await flushAsyncMutation();
+    });
+    expect(testState.client.getQueryData<NoteSummary[]>(kPinnedAll)?.map((n) => n.id)).toEqual([NOTE_B_ID]);
+    expect(testState.client.getQueryData<NoteSummary[]>(kPinnedMatchingNbTag)).toEqual([]);
+
+    // Trigger optimistic Archive -> only unfiltered and matching filtered archived lists receive matchingNote
+    await act(async () => {
+      container.querySelector('[data-testid="note-doc-more-btn"]')!.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    await act(async () => {
+      container.querySelector('[data-testid="note-archive-btn"]')!.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+      await flushAsyncMutation();
+    });
+
+    expect(testState.client.getQueryData<NoteSummary[]>(kArchivedAll)?.map((n) => n.id)).toEqual([NOTE_A_ID]);
+    expect(testState.client.getQueryData<NoteSummary[]>(kArchivedMatching)?.map((n) => n.id)).toEqual([NOTE_A_ID]);
+    expect(testState.client.getQueryData<NoteSummary[]>(kArchivedOtherNb)).toEqual([]);
+    expect(testState.client.getQueryData<NoteSummary[]>(kArchivedOtherTag)).toEqual([]);
+    expect(testState.client.getQueryData<NoteSummary[]>(kArchivedSopOnly)).toEqual([]);
+
+    await act(async () => {
+      archiveDeferred.reject(new Error('Archive rollback test'));
+      await flushAsyncMutation();
+    });
+    expect(testState.client.getQueryData<NoteSummary[]>(kArchivedAll)).toEqual([]);
+    expect(testState.client.getQueryData<NoteSummary[]>(kArchivedMatching)).toEqual([]);
   });
 });
