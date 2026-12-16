@@ -241,6 +241,6 @@ suite('general journal vouchers (#888)', () => {
     const linkRows = await admin(async (c) => (await c.query('SELECT journal_voucher_id FROM ludy_finance.ad_invoice_posting WHERE org_id = $1 AND ad_invoice_id = $2', [o.orgId, adInvoiceId])).rows);
     expect(linkRows[0]?.journal_voucher_id).toBe(approved.voucherId);
 
-    await expect(request({ adInvoicePosting: { adInvoiceId } } as any)).rejects.toThrow('AD_INVOICE_ALREADY_POSTED');
+    await expect(request({ adInvoicePosting: { adInvoiceId } } as any)).rejects.toMatchObject({ code: 'AD_INVOICE_ALREADY_POSTED' });
   });
 });
