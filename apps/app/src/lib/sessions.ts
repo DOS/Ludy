@@ -30,7 +30,7 @@ export function sessionIdFromToken(token: string | null | undefined): string | n
 export function sortSessions<T extends SessionRow>(sessions: readonly T[], currentId: string | null): T[] {
   const rank = (s: T) => (s.sessionId === currentId ? 0 : s.status === 'active' ? 1 : 2);
   const time = (s: T) => Date.parse(s.status === 'revoked' ? (s.revokedAt ?? s.lastSeenAt) : s.lastSeenAt) || 0;
-  return [...sessions].sort((a, b) => rank(a) - rank(b) || time(b) - time(a));
+  return sessions.toSorted((a, b) => rank(a) - rank(b) || time(b) - time(a));
 }
 
 export function otherActiveSessionIds(sessions: readonly SessionRow[], currentId: string | null): string[] {

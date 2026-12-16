@@ -110,7 +110,7 @@ function PartyTable({
   if (ledger.rows.length === 0) return <Empty title={t('partiesEmpty')} hint={t('partiesEmptyHint')} />;
   return (
     <>
-      <DataTable
+      <DataTable scrollFade
         stickyFirstCol
         stacked
         numeric={[2, 3, 4, 5]}
@@ -214,7 +214,7 @@ function AccountLedger({ period, accountCode }: { period: string; accountCode: s
   const ledger = { ...first, lines: pages.flatMap((page) => page.lines) };
   return (
     <>
-    <DataTable
+    <DataTable scrollFade
       stickyFirstCol
       numeric={[6, 7, 8]}
       head={[
@@ -381,7 +381,7 @@ function StatementTable({
           </ul>
         </Alert>
       )}
-      <DataTable stickyFirstCol numeric={[2, ...extra.map((_, i) => 3 + i)]} head={[t('columns.item'), t('columns.lineCode'), amountHead, ...extra.map((c) => c.head)]}>
+      <DataTable scrollFade stickyFirstCol numeric={[2, ...extra.map((_, i) => 3 + i)]} head={[t('columns.item'), t('columns.lineCode'), amountHead, ...extra.map((c) => c.head)]}>
         {lines.map((line) => (
           // A total adds up the lines above it and stays in place, with the totals' rule over it (#2002).
           <TableRow key={line.code} className={line.total ? `font-medium ${TOTAL_RULE}` : ''}>
@@ -519,7 +519,7 @@ function B09MovementTable({
   return (
     <div className="space-y-2">
       <h3 className="text-sm font-medium text-foreground">{heading}</h3>
-      <DataTable
+      <DataTable scrollFade
         stickyFirstCol
         numeric={[2, 3, 4, 5]}
         head={[t('columns.code'), t('columns.item'), t('columns.opening'), t('columns.increase'), t('columns.decrease'), t('columns.closing')]}
@@ -562,12 +562,12 @@ function B09PartyTable({
   const t = useTranslations('ledger');
   const f = useFormat();
   return (
-    <div className="space-y-2">
+    <div className="ludy-cv-section space-y-2">
       <h3 className="text-sm font-medium text-foreground">{heading}</h3>
       {rows.length === 0 ? (
         <p className="text-xs text-subtle-foreground">{t('partiesEmpty')}</p>
       ) : (
-        <DataTable
+        <DataTable scrollFade
           stickyFirstCol
           numeric={[2, 3, 4, 5, 6, 7]}
           head={[
@@ -624,7 +624,7 @@ function B09NotesSection({ notes, from, to }: { notes: B09Data; from: string; to
       <B09MovementTable heading={t('b09Sections.inventories')} rows={notes.inventories.rows} total={notes.inventories.total} />
       <div className="space-y-2">
         <h3 className="text-sm font-medium text-foreground">{t('b09Sections.fixedAssets')}</h3>
-        <DataTable
+        <DataTable scrollFade
           stickyFirstCol
           numeric={[2, 3, 4, 5]}
           head={[t('columns.code'), t('columns.item'), t('columns.opening'), t('columns.increase'), t('columns.decrease'), t('columns.closing')]}
@@ -857,7 +857,7 @@ export function LedgerPage() {
           </Button>
         }
       />
-      <div className="mb-4 flex flex-wrap items-end gap-3">
+      <div className="mb-4 flex flex-wrap items-end gap-3 accounting-sticky-filter bg-background pb-3 pt-2">
         <label className="text-xs">
           <span className="text-subtle-foreground">{t('kind')}</span>
           <NativeSelect
@@ -915,7 +915,7 @@ export function LedgerPage() {
             ))}
           </TabsList>
         </div>
-        <TabsContent value="trialBalance">
+        <TabsContent value="trialBalance" className="accounting-below-fold mt-4">
           {data ? (
             <>
               {!data.trialBalance.balanced && (
@@ -926,7 +926,7 @@ export function LedgerPage() {
               {rows.length === 0 ? (
                 <LedgerEmpty />
               ) : (
-                <DataTable
+                <DataTable scrollFade
                   stickyFirstCol
                   numeric={[2, 3, 4, 5, 6, 7]}
                   head={[
@@ -957,7 +957,7 @@ export function LedgerPage() {
                         {/* The account's own lines in the same period: the tab and the account are in the address, so Back returns here. */}
                         <button
                           type="button"
-                          className="inline-flex text-link underline-offset-4 hover:underline max-md:min-h-11 max-md:items-center"
+                          className="inline-flex min-h-11 items-center text-link underline-offset-4 hover:underline"
                           aria-label={t('openAccountLedger', { code: row.accountCode })}
                           onClick={() => setSearch({ report: 'generalLedger', account: row.accountCode })}
                         >
@@ -982,7 +982,7 @@ export function LedgerPage() {
             reportStatus
           )}
         </TabsContent>
-        <TabsContent value="generalLedger">
+        <TabsContent value="generalLedger" className="accounting-below-fold mt-4">
           {data ? (
             <>
               {account === null ? (
@@ -1007,7 +1007,7 @@ export function LedgerPage() {
             reportStatus
           )}
         </TabsContent>
-        <TabsContent value="parties">
+        <TabsContent value="parties" className="accounting-below-fold mt-4">
           {data ? (
             <>
               <div className="space-y-8">
@@ -1041,11 +1041,11 @@ export function LedgerPage() {
             reportStatus
           )}
         </TabsContent>
-        <TabsContent value="statements">
+        <TabsContent value="statements" className="accounting-below-fold mt-4">
           <Statements period={period} />
         </TabsContent>
         {/* Locking a month and archiving a year are the end of a period, not a report (#3602): their own tab, so a lock is not a card under the trial balance. */}
-        <TabsContent value="closing">
+        <TabsContent value="closing" className="accounting-below-fold mt-4">
           <section aria-labelledby="ledger-closing">
             <h2 id="ledger-closing" className="mb-3 text-sm font-semibold">
               {t('closingTitle')}

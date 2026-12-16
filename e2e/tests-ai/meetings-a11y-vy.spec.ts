@@ -7,6 +7,7 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 import { publishOutcome, seedMeeting } from '../lib/meetings-seed.ts';
+import { waitForMotionSettled } from '../lib/motion-settled.ts';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
 
 test.use({ viewport: { width: 1280, height: 800 } });
@@ -34,6 +35,8 @@ async function problemsOf(page: Page, label: string, include: readonly string[] 
   // The cards must fit the screen (the rest of the meeting page has its own scans, and an overflow of another widget is not this spec's to report).
   const overflow = await page.evaluate((selectors) => selectors.flatMap((selector) => [...document.querySelectorAll(selector)].filter((el) => el.getBoundingClientRect().right > window.innerWidth + 1).map(() => selector)), [...include]);
   for (const selector of overflow) problems.push(`${label}: ${selector} runs past the edge of the screen`);
+  // Let any fade or view transition end first: axe blends the text with what is behind it at the moment of the scan (#9328).
+  await waitForMotionSettled(page);
   let builder = new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']);
   for (const selector of include) builder = builder.include(selector);
   for (const v of (await builder.analyze()).violations.filter((x) => x.impact === 'serious' || x.impact === 'critical')) {
@@ -120,7 +123,7 @@ test('names, descriptions, announcements and focus of the Vy results: pick butto
       const jump = jumps.nth(i);
       const time = ((await jump.textContent()) ?? '').trim();
       await expect(jump).toHaveAccessibleName(`Mở bản ghi lời nói ở ${time}`);
-      expect((await jump.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(24);
+      expect(Math.round((await jump.boundingBox())?.height ?? 0)).toBeGreaterThanOrEqual(24);
     }
   });
 

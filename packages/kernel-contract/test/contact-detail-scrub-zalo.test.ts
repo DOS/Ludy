@@ -247,11 +247,120 @@ describe('scrubContactDetails: the same short word, or a single letter, between 
   });
 
   it('stays linear on 200k characters of figures joined by short words', () => {
-    for (const unit of ['zalo.me 1 em 2 em 3 em ', '1 a 2 b 3 c zalo.me ', 'zalo.me 12 x 34 x 56 x 78 x ', 'a 1 a 2 a 3 a 4 zalo.me ']) {
+    for (const unit of ['zalo.me 1 em 2 em 3 em ', '1 a 2 b 3 c zalo.me ', 'zalo.me 12 x 34 x 56 x 78 x ', 'a 1 a 2 a 3 a 4 zalo.me ', 'zalo.me xem m\u1eabu t\u1ee7 g\u1ed7 cao 800 x 600 x 180 mm ', 'zalo.me 0912 x 345 x 678 kg ', 'zalo.me 1 - - - 2 x 3 x 4 - - - kg ', 'zalo.me +84 912 x 345 x 678 kg ', 'nh\u00e9 anh ch\u1ecb \u01a1i xem 0 x 912 x 345 x 678 kg zalo.me ', 'zalo.me 0815 x 555 x 651 x 216 x 505 x 832 x 7 x 755 x 325 ', '+84 815 x 555 x 651 x 216 zalo.me ', '- '.repeat(39) + 'x 912 x 345 x 678 kg nh\u00e9 anh ch\u1ecb \u01a1i zalo.me ']) {
       const text = unit.repeat(Math.ceil(200_000 / unit.length)).slice(0, 200_000);
       const started = Date.now();
       scrubContactDetails(`${text}x`, 200);
       expect(Date.now() - started, unit).toBeLessThan(3000);
     }
   }, 60_000);
+});
+
+describe('scrubContactDetails: a unit next to the groups, the window that ends before it (#9192)', () => {
+  it('holds a number with its 0 whatever unit or counting word stands next to it', () => {
+    for (const text of [
+      'zalo.me 0912 x 345 x 678 kg',
+      'zalo.me kg 0912 x 345 x 678',
+      'zalo.me 0912 m 345 m 678',
+      'zalo.me 0912 con 345 con 678',
+      'zalo.me 0912 h 345 h 678',
+      'zalo.me 0912 em 345 em 678 c\u00e1i',
+      'zalo.me 0912 x 345 x 678 th\u00f9ng',
+      '0912 c\u00e2y 345 c\u00e2y 678 zalo.me',
+    ]) {
+      expect(scrubContactDetails(text, 300), text).toBe('');
+    }
+  });
+
+  it('still holds a number with its 0 or its 84 when the unit stands past the window, and any number when the word behind it is a long one', () => {
+    for (const text of [
+      'zalo.me xem m\u1eabu t\u1ee7 g\u1ed7 cao 0912 x 345 x 678 mm',
+      'zalo.me xem m\u1eabu t\u1ee7 g\u1ed7 cao 84912 x 345 x 678 mm',
+      'zalo.me xem m\u1eabu t\u1ee7 g\u1ed7 cao 912 x 345 x 678 th\u00f9ng',
+      'zalo.me 912 x 345 x 678 th\u00f9ng',
+      // Past the window only an x between the groups counts (the independent review of #9266): other letters and the same word stay held.
+      'https://shop.vn w w w w w 886 y 3610 y 31 kg',
+      'https://shop.vn w w w w w 886 em 3610 em 31 kg',
+      'https://shop.vn xem m\u1eabu t\u1ee7 g\u1ed7 cao 989 y 186 y 113 mm',
+    ]) {
+      expect(scrubContactDetails(text, 300), text).toBe('');
+    }
+  });
+
+  it('keeps sizes with their unit whatever number of words stands in front of them', () => {
+    const words = ['xem', 'm\u1eabu', 't\u1ee7', 'g\u1ed7', 'cao', 'gi\u00e1', 'r\u1ebb', 'b\u00e0n', 'gh\u1ebf'];
+    for (let count = 0; count <= words.length; count += 1) {
+      const text = `https://shop.vn ${words.slice(0, count).join(' ')} 800 x 600 x 180 mm`;
+      expect(scrubContactDetails(text, 300), text).toContain('800 x 600 x 180 mm');
+    }
+    expect(scrubContactDetails('t\u1ee7 g\u1ed7 cao 800 x 600 x 180 mm, xem m\u1eabu gi\u00e1 r\u1ebb https://shop.vn', 300)).toContain('800 x 600 x 180 mm');
+  });
+});
+
+describe('scrubContactDetails: a leading 0 out of the window, a + in front of the number (#9269)', () => {
+  it('holds a number whose 0 or whose first group is just out of the window when a unit stands next to it', () => {
+    for (const text of [
+      'sdt 0 x 912 x 345 x 678 kg nh\u00e9 anh ch\u1ecb \u01a1i zalo.me',
+      'sdt 0 912 x 345 x 678 kg nh\u00e9 anh ch\u1ecb \u01a1i zalo.me',
+      'sdt 84 x 912 x 345 x 678 kg nh\u00e9 anh ch\u1ecb \u01a1i zalo.me',
+      'g\u1ecdi 0 912 x 345 x 678 mm nh\u00e9 anh ch\u1ecb \u01a1i a@example.com',
+      's\u1ed1 0 x 912 x 345 x 678 h nh\u00e9 anh ch\u1ecb \u01a1i zalo.me',
+    ]) {
+      expect(scrubContactDetails(text, 300), text).toBe('');
+    }
+  });
+
+  it('holds a number with a + in front of it whatever unit stands next to it', () => {
+    for (const text of [
+      'zalo.me +84 912 x 345 x 678 kg',
+      'zalo.me +84 912 c\u00e1i 345 c\u00e1i 678',
+      'zalo.me + 84 912 x 345 x 678 kg',
+      'zalo.me (+84) 912 x 345 x 678 mm',
+      '+84 912 m 345 m 678 zalo.me',
+    ]) {
+      expect(scrubContactDetails(text, 300), text).toBe('');
+    }
+  });
+
+  it('keeps sizes that are no phone number whatever stands next to them or past the window', () => {
+    // The release of a 9-digit size next to a unit ("593 x 390 x 182 mm 36", "8 kg + 518 x 822 x 340 mm", "5 x 800 x 600 x 180 mm") is the rule of #9266 and is not asserted here: a test must not require a phone-shaped figure to be returned.
+    expect(scrubContactDetails('https://shop.vn m\u1eabu gi\u00e1 t\u1ee7 r\u1ebb 120 x 60 x 75 cm 36', 300)).toContain('120 x 60 x 75 cm');
+    expect(scrubContactDetails('8 kg + 51 x 82 x 34 mm cao xem t\u1ea7ng www.acme.vn', 300)).toContain('51 x 82 x 34 mm');
+    expect(scrubContactDetails('zalo.me k\u1ec7 c\u00e1i 215 x 155 x 651 x 216 x 205 x 132 x 4 x 255 x 125', 300)).not.toBe('');
+  });
+});
+
+describe('scrubContactDetails: a phone number followed by more groups, a bare 84 group (#9305)', () => {
+  it('holds a number with its 0 or its +84 that goes on with more groups than the 12-digit limit', () => {
+    for (const text of [
+      'zalo.me 0815 x 555 x 651 x 216 x 505 x 832 x 7 x 755 x 325',
+      'zalo.me +84 815 x 555 x 651 x 216 x 505',
+      'zalo.me 0815 em 555 em 651 em 216 em 505 kg',
+      'zalo.me +84 815 em 555 em 651 em 216 em 505 em 832',
+      '0815 x 555 x 651 x 216 x 505 zalo.me',
+      '+84 815 x 555 x 651 x 216 zalo.me',
+      // 12 digits that start with a 0 are not the shape of a phone number but the start of one that goes on (the independent review of #9317).
+      'zalo.me 0815 x 555 x 651 x 21',
+      'zalo.me 0815 em 555 em 651 em 21',
+      'ch\u1ecb \u01a1i 0815 x 555 x 651 x 21 zalo.me',
+      // A long word right in front of the number ends the window on that word, not on its cap: the start of the number is known (the review of #9317).
+      'g\u1ecdi ngay 0815 x 555 x 651 x 216 x 505 zalo.me',
+      'li\u00ean 0815 x 555 x 651 x 216 x 505 zalo.me',
+      'li\u00ean +84 815 x 555 x 651 x 216 x 50 zalo.me',
+    ]) {
+      expect(scrubContactDetails(text, 300), text).toBe('');
+    }
+  });
+
+  it('holds a bare 84 group followed by figures next to a unit', () => {
+    for (const text of ['zalo.me 84 886 x 3610 x 31 kg', 'zalo.me 84 886 x 3610 x 31 mm', 'zalo.me kg 84 886 x 3610 x 31']) {
+      expect(scrubContactDetails(text, 300), text).toBe('');
+    }
+  });
+
+  it('keeps long lists of figures that do not start like a phone number', () => {
+    // No assertion here requires a phone-shaped figure to be returned (a list that starts with 8 or 9 digits of a mobile shape is not asserted).
+    expect(scrubContactDetails('zalo.me 166 x 18 x 23 x 156 x 221 x 144 x 483', 300)).toContain('166 x 18 x 23');
+    expect(scrubContactDetails('zalo.me 215 x 155 x 651 x 216 x 205 x 132 x 4 x 255 x 125', 300)).not.toBe('');
+  });
 });

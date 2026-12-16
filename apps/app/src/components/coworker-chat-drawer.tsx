@@ -2,22 +2,14 @@
 // Accessible in-app coworker chat drawer & panel (#5683, Refs #5673, #5682).
 // Consumes the kernel's authenticated SSE relay, treats all AI output as untrusted plain text (ADR-0018),
 // links directly to Ludy's human-approval Inbox, and degrades calmly when AI is off, unconfigured, or capped.
+import { isImeComposing } from '../lib/ime.ts';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import {
-  useEffect,
-  useId,
-  useRef,
-  useState,
-  type FormEvent,
-  type KeyboardEvent,
-  type RefObject,
-} from 'react';
+import { useEffect, useId, useRef, useState, forwardRef, useImperativeHandle, type FormEvent, type KeyboardEvent, type RefObject } from 'react';
 import { useTranslations } from 'use-intl';
 import { COWORKER_ROSTER, type AiMeter as AiMeterData } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
-import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
 import { Skeleton } from '@ludy/ui/components/skeleton';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { cn } from '@ludy/ui/lib/utils';
@@ -69,7 +61,13 @@ const PROMOTABLE_STATUS_CODES = new Set([
 
 const VY_COWORKER_KEY: ChatCoworkerKey = 'gm';
 
+export interface CoworkerChatPanelHandle {
+  submitMessage: (text: string) => void;
+  isStreaming: boolean;
+}
+
 export interface CoworkerChatPanelProps {
+  hideComposer?: boolean;
   orgId: string;
   slug: string;
   open: boolean;
@@ -82,7 +80,7 @@ export interface CoworkerChatPanelProps {
   embedded?: boolean | undefined;
 }
 
-export function CoworkerChatPanel({
+export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerChatPanelProps>(function CoworkerChatPanel({
   orgId,
   slug,
   open,
@@ -93,7 +91,8 @@ export function CoworkerChatPanel({
   onClose,
   composerRef,
   embedded = false,
-}: CoworkerChatPanelProps) {
+  hideComposer = false
+}, ref) {
   const t = useTranslations('coworkerChat');
   const queryClient = useQueryClient();
   const coworkerNames = useCoworkerNames();
@@ -161,8 +160,8 @@ export function CoworkerChatPanel({
     hydratedThreadRef.current = null;
     setIsStreaming(false);
     setActiveThreadId(null);
-    setDraftNewThread(false);
     setDraftText('');
+    setDraftNewThread(false);
     setChatState(createInitialChatState());
     setTurnErrorCode(null);
     setActionError(null);
@@ -369,10 +368,10 @@ export function CoworkerChatPanel({
     }
   };
 
-  const submitMessage = async () => {
-    const trimmed = draftText.trim();
+  const submitMessage = async (overrideText?: string) => {
+    const trimmed = (overrideText ?? draftText).trim();
     if (!trimmed || isStreaming || status !== 'ready' || coworkersQuery.data?.enabled !== true) return;
-    setDraftText('');
+    if (!overrideText) setDraftText('');
     setActionError(null);
     setTurnErrorCode(null);
     setInterruptedNotice(false);
@@ -454,8 +453,10 @@ export function CoworkerChatPanel({
     void submitMessage();
   };
 
+  useImperativeHandle(ref, () => ({ submitMessage, get isStreaming() { return isStreaming; } }), [submitMessage, isStreaming]);
+
   const handleComposerKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+    if (event.key === 'Enter' && !event.shiftKey && !isImeComposing(event)) {
       event.preventDefault();
       void submitMessage();
     }
@@ -680,7 +681,8 @@ export function CoworkerChatPanel({
             </div>
           )}
 
-          {/* Composer */}
+          {!hideComposer && (
+          <>
           <form onSubmit={handleSubmit} className="space-y-2" data-testid="coworker-chat-form">
             <label htmlFor={inputId} className="sr-only">
               {t('inputLabel', { name: selectedName })}
@@ -725,7 +727,10 @@ export function CoworkerChatPanel({
             </div>
           </form>
 
-          {/* ADR-0018 compact AI disclaimer & human approval Inbox link */}
+          </>
+        )}
+
+        {/* ADR-0018 compact AI disclaimer & human approval Inbox link */}
           <p
             data-testid="coworker-chat-disclaimer"
             className="text-xs leading-relaxed text-muted-foreground"
@@ -748,91 +753,5 @@ export function CoworkerChatPanel({
       )}
     </section>
   );
-}
+});
 
-export interface CoworkerChatDrawerProps {
-  orgId: string;
-  slug: string;
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  canUseVy: boolean;
-  permissionsLoaded: boolean;
-  aiMeter: AiMeterData | undefined;
-  initialPrompt?: string | null | undefined;
-  returnFocusRef?: RefObject<HTMLElement | null> | undefined;
-}
-
-export function CoworkerChatDrawer({
-  orgId,
-  slug,
-  open,
-  onOpenChange,
-  canUseVy,
-  permissionsLoaded,
-  aiMeter,
-  initialPrompt = null,
-  returnFocusRef,
-}: CoworkerChatDrawerProps) {
-  const t = useTranslations('coworkerChat');
-  const coworkerNames = useCoworkerNames();
-  const titleId = useId();
-  const composerRef = useRef<HTMLTextAreaElement>(null);
-  const wasOpenRef = useRef(false);
-
-  useEffect(() => {
-    if (wasOpenRef.current && !open) {
-      returnFocusRef?.current?.focus({ preventScroll: true });
-    }
-    wasOpenRef.current = open;
-  }, [open, returnFocusRef]);
-
-  const handleOpenChange = (nextOpen: boolean) => {
-    onOpenChange(nextOpen);
-    if (!nextOpen) {
-      globalThis.setTimeout(() => {
-        returnFocusRef?.current?.focus({ preventScroll: true });
-      }, 0);
-    }
-  };
-
-  const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === 'Escape') {
-      event.stopPropagation();
-      handleOpenChange(false);
-    }
-  };
-
-  return (
-    <Sheet open={open} onOpenChange={handleOpenChange}>
-      <SheetContent
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        closeLabel={t('close')}
-        className="sm:max-w-lg"
-        data-testid="coworker-chat-drawer"
-        onKeyDown={handleKeyDown}
-      >
-        <SheetHeader>
-          <CoworkerAttribution coworker="gm" name={coworkerNames.gm} />
-          <SheetTitle id={titleId}>{t('title', { name: coworkerNames.gm })}</SheetTitle>
-          <SheetDescription>{t('subtitle')}</SheetDescription>
-        </SheetHeader>
-        <SheetBody className="space-y-4">
-          <CoworkerChatPanel
-            key={orgId}
-            orgId={orgId}
-            slug={slug}
-            open={open}
-            canUseVy={canUseVy}
-            permissionsLoaded={permissionsLoaded}
-            aiMeter={aiMeter}
-            initialPrompt={initialPrompt}
-            onClose={() => handleOpenChange(false)}
-            composerRef={composerRef}
-          />
-        </SheetBody>
-      </SheetContent>
-    </Sheet>
-  );
-}

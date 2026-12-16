@@ -33,6 +33,7 @@ import {
 } from './actions.ts';
 import {
   canDismissOpenAction,
+  clearRevokedMeetingsQueries,
   mergeOpenActionPages,
   nextOpenActionsOffset,
   OPEN_ACTIONS_PAGE_LIMIT,
@@ -54,6 +55,7 @@ export interface OpenActionsViewProps {
   headerContent: ReactNode;
   onOpenMeeting: (meetingId: string) => void;
   onAllCountChange?: (count: number | null) => void;
+  onScopeRevoked?: (reason: 'module-disabled' | 'auth') => void;
 }
 
 type OpenActionsOwnerFilter = 'all' | 'mine';
@@ -253,6 +255,7 @@ export function OpenActionsView(props: OpenActionsViewProps) {
     headerContent,
     onOpenMeeting,
     onAllCountChange,
+    onScopeRevoked,
   } = props;
   const palette = usePalette();
   const qc = useQueryClient();
@@ -335,7 +338,12 @@ export function OpenActionsView(props: OpenActionsViewProps) {
       if (!outcome.ok) {
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
           void meetingsCache.clearScope({ serverUrl, orgSlug, userId });
-          qc.removeQueries({ queryKey: ['meetings', 'detail', serverUrl, orgSlug] });
+          clearRevokedMeetingsQueries(qc, {
+            serverUrl,
+            orgSlug,
+            preserveQueryKey: openActionsQueryKey,
+          });
+          onScopeRevoked?.(outcome.reason);
         }
         throw Object.assign(new Error(outcome.reason), { reason: outcome.reason });
       }

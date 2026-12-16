@@ -568,7 +568,7 @@ export function PortalListPage() {
                         <p className="text-xs text-muted-foreground">{t('threeWay.subtitle')}</p>
                       </div>
                       <Button
-                        variant="outline"
+                        variant="ghost"
                         className="min-h-11"
                         loading={exportXlsx.isPending}
                         disabled={exportXlsx.isPending || !entity.ready}

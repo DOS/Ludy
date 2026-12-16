@@ -1279,6 +1279,7 @@ export async function runMeetingSalesInsight(deps: MeetingSummaryDeps, orgId: st
     errorCode,
     deal: status.deal,
     customerTalkShare: null,
+    needs: [],
     concerns: [],
     buyingSignals: [],
     nextSteps: [],
@@ -1354,7 +1355,8 @@ export async function runMeetingSalesInsight(deps: MeetingSummaryDeps, orgId: st
     }
 
     const { answer, customerTalkShare } = result;
-    const totalItems = answer.concerns.length + answer.buyingSignals.length + answer.nextSteps.length;
+    const needs = answer.needs ?? [];
+    const totalItems = needs.length + answer.concerns.length + answer.buyingSignals.length + answer.nextSteps.length;
     let stored: { stored: boolean; status: 'ready' | 'failed' };
     try {
       stored = await deps.runtime.execute<{ stored: boolean; status: 'ready' | 'failed' }>(
@@ -1368,6 +1370,8 @@ export async function runMeetingSalesInsight(deps: MeetingSummaryDeps, orgId: st
               concerns: answer.concerns.length,
               buyingSignals: answer.buyingSignals.length,
               nextSteps: answer.nextSteps.length,
+              // The count of the needs only when the model answered that list (#9278): a reply without it keeps the counts row exactly as before.
+              ...(answer.needs ? { needs: answer.needs.length } : {}),
               dropped: answer.dropped,
             }),
           },
@@ -1387,6 +1391,7 @@ export async function runMeetingSalesInsight(deps: MeetingSummaryDeps, orgId: st
       errorCode: null,
       deal: dealMeta,
       customerTalkShare,
+      needs,
       concerns: answer.concerns,
       buyingSignals: answer.buyingSignals,
       nextSteps: answer.nextSteps,
@@ -2718,7 +2723,7 @@ async function runGroundedAsk<TLine>(
 }
 
 export async function runMeetingAsk(deps: MeetingAskDeps, orgId: string, actor: UserActor, question: string, meetingId?: string, target?: AskTarget, window?: AskWindow): Promise<AskAnswer> {
-  // Whether the customer's meetings in the window were more than the cap (#9189): the lines read says so, and the answer carries it as a note for the member, whatever the state.
+  // Whether older meetings may have been left out of the window (#9189 a customer's meetings over the cap, #9236 the search's reach used up): the lines read says so, and the answer carries it as a note for the member, whatever the state.
   const note = { meetingsCut: false };
   const answer = await runGroundedAsk(
     deps,
@@ -2726,7 +2731,7 @@ export async function runMeetingAsk(deps: MeetingAskDeps, orgId: string, actor: 
     actor,
     'meetings-ask',
     async () => {
-      const read = await deps.runtime.query<AskLines>('meetings.ask.lines', { question, ...(meetingId ? { meetingId } : {}), ...(target ? { target } : {}), ...(target && window ? { window } : {}) }, { actor, orgId });
+      const read = await deps.runtime.query<AskLines>('meetings.ask.lines', { question, ...(meetingId ? { meetingId } : {}), ...(target ? { target } : {}), ...(window && !meetingId ? { window } : {}) }, { actor, orgId });
       note.meetingsCut = read.cut === true;
       return read.lines;
     },

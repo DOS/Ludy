@@ -76,7 +76,7 @@ export function CommitmentsResult({ answer, onJump }: { answer: CommitmentsAnswe
                 <span>{line.text}</span>
                 <button
                   type="button"
-                  className="inline-flex min-h-6 items-center font-mono text-xs text-link underline max-md:min-h-11"
+                  className="inline-flex min-h-6 min-w-6 items-center font-mono text-xs text-link underline max-md:min-h-11"
                   title={t('open', { time: clock(line.seconds) })}
                   aria-label={t('open', { time: clock(line.seconds) })}
                   onClick={() => onJump(line.seconds, speaker.label)}

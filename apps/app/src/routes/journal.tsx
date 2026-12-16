@@ -361,7 +361,7 @@ export function JournalPage() {
       ) : (
         <div className="space-y-3">
           {journal.data?.map((entry) => (
-            <Card key={entry.id} className="block p-4">
+            <Card key={entry.id} className="ludy-cv-card block p-4">
               <div id={`entry-${entry.id}`} className="flex scroll-mt-4 flex-wrap items-baseline justify-between gap-2">
                 <p className="text-sm font-medium text-foreground">{entry.description}</p>
                 <div className="flex flex-wrap items-center gap-2">

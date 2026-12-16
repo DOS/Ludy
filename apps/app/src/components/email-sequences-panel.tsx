@@ -6,7 +6,8 @@
 // - Optional marketing coworker 3-step AI draft (always tainted draft, metered via AI budget; core works 100% with AI off)
 // - Sandboxed srcDoc preview iframe (sandbox="") with HTML escaping and http(s)-only CTA links
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { MoreHorizontalIcon } from './sign/sign-icons.tsx';
 import { useTranslations } from 'use-intl';
 import {
   EMAIL_SEQUENCE_MAX_DELAY_HOURS,
@@ -50,6 +51,7 @@ import { toast } from '../lib/toast.ts';
 import { TOUCH_BUTTON } from '../lib/touch.ts';
 
 interface StepDraft {
+  id: string;
   stepOrder: number;
   delayHours: number;
   locale: EmailTemplateLocale;
@@ -57,6 +59,9 @@ interface StepDraft {
   preheader: string;
   blocks: EmailBlock[];
 }
+
+let seqStepIdCounter = 0;
+const nextStepId = () => `seq-step-${++seqStepIdCounter}`;
 
 const DELAY_PRESETS = [
   { hours: 0, key: 'delayImmediate' },
@@ -66,6 +71,7 @@ const DELAY_PRESETS = [
 
 const DEFAULT_STEPS: StepDraft[] = [
   {
+    id: 'default-step-1',
     stepOrder: 1,
     delayHours: 0,
     locale: 'vi',
@@ -77,6 +83,7 @@ const DEFAULT_STEPS: StepDraft[] = [
     ],
   },
   {
+    id: 'default-step-2',
     stepOrder: 2,
     delayHours: 72,
     locale: 'vi',
@@ -88,6 +95,7 @@ const DEFAULT_STEPS: StepDraft[] = [
     ],
   },
   {
+    id: 'default-step-3',
     stepOrder: 3,
     delayHours: 168,
     locale: 'vi',
@@ -122,16 +130,6 @@ const refreshSequences = () => {
   void queryClient.invalidateQueries({ queryKey: orpc.email.sequences.key() });
   void queryClient.invalidateQueries({ queryKey: orpc.email.sequence.key() });
 };
-
-function MoreIcon() {
-  return (
-    <svg aria-hidden="true" viewBox="0 0 16 16" className="size-4 fill-current">
-      <circle cx="3" cy="8" r="1.4" />
-      <circle cx="8" cy="8" r="1.4" />
-      <circle cx="13" cy="8" r="1.4" />
-    </svg>
-  );
-}
 
 function readFirstHeading(blocks: readonly EmailBlock[]): string {
   const b = blocks.find((item) => item.type === 'heading');
@@ -243,9 +241,11 @@ function stoppedTotal(counts: EmailSequenceDetail['counts']): number {
 export function EmailSequencesPanel({
   topics,
   role,
+  active = true,
 }: {
   topics: readonly EmailTopic[];
   role: 'owner' | 'admin' | 'member';
+  active?: boolean;
 }) {
   const t = useTranslations('email.sequences');
   const tUtm = useTranslations('email.utm');
@@ -254,7 +254,15 @@ export function EmailSequencesPanel({
   const activeTopics = topics.filter((tp) => tp.archivedAt === null);
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const activeRef = useRef(active);
+  activeRef.current = active;
   const [sheetOpen, setSheetOpen] = useState(false);
+  useEffect(() => {
+    if (!active) {
+      setSheetOpen(false);
+      setSelectedId(null);
+    }
+  }, [active]);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingWasApproved, setEditingWasApproved] = useState(false);
 
@@ -285,7 +293,7 @@ export function EmailSequencesPanel({
     ...orpc.email.createSequence.mutationOptions(),
     onSuccess: (created) => {
       refreshSequences();
-      setSelectedId(created.id);
+      if (activeRef.current) setSelectedId(created.id);
       setSheetOpen(false);
       toast(t('createdToast'), 'success');
     },
@@ -295,7 +303,7 @@ export function EmailSequencesPanel({
     ...orpc.email.updateSequence.mutationOptions(),
     onSuccess: (updated) => {
       refreshSequences();
-      setSelectedId(updated.id);
+      if (activeRef.current) setSelectedId(updated.id);
       setSheetOpen(false);
       toast(t('updatedToast'), 'success');
     },
@@ -359,7 +367,7 @@ export function EmailSequencesPanel({
     setUtmError(null);
     setAiDrafted(false);
     setAiGoal('');
-    setSteps(DEFAULT_STEPS.map((s) => ({ ...s, blocks: s.blocks.map((b) => ({ ...b })) })));
+    setSteps(DEFAULT_STEPS.map((s) => ({ ...s, id: nextStepId(), blocks: s.blocks.map((b) => ({ ...b })) })));
     setActiveStepIdx(0);
     setSheetOpen(true);
   };
@@ -381,6 +389,7 @@ export function EmailSequencesPanel({
     setAiGoal('');
     setSteps(
       detail.steps.map((s) => ({
+        id: s.id,
         stepOrder: s.stepOrder,
         delayHours: s.delayHours,
         locale: s.locale,
@@ -406,6 +415,7 @@ export function EmailSequencesPanel({
     const nextSteps = reindexSteps([
       ...steps,
       {
+        id: nextStepId(),
         stepOrder: nextOrder,
         delayHours: 72,
         locale: steps[steps.length - 1]?.locale ?? 'vi',
@@ -553,13 +563,13 @@ export function EmailSequencesPanel({
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
                       <Badge variant="outline">{seq.topicName}</Badge>
-                      <Badge variant="outline">{t('stepCountBadge', { count: String(seq.stepCount) })}</Badge>
+                      <Badge variant="outline" className="tabular-nums">{t('stepCountBadge', { count: String(seq.stepCount) })}</Badge>
                       {seq.aiDrafted && <Badge variant="secondary">{t('aiDraftBadge')}</Badge>}
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                      <Badge variant="default">{t('pillActive', { count: String(seq.counts.active) })}</Badge>
-                      <Badge variant="secondary">{t('pillCompleted', { count: String(seq.counts.completed) })}</Badge>
-                      <Badge variant="outline">{t('pillStopped', { count: String(stopped) })}</Badge>
+                      <Badge variant="default" className="tabular-nums">{t('pillActive', { count: String(seq.counts.active) })}</Badge>
+                      <Badge variant="secondary" className="tabular-nums">{t('pillCompleted', { count: String(seq.counts.completed) })}</Badge>
+                      <Badge variant="outline" className="tabular-nums">{t('pillStopped', { count: String(stopped) })}</Badge>
                     </div>
                   </button>
                 </Card>
@@ -824,9 +834,9 @@ export function EmailSequencesPanel({
         </div>
       )}
 
-      <Sheet open={sheetOpen} onOpenChange={setSheetOpen}>
-        <SheetContent closeLabel={t('cancelButton')} className="w-full sm:max-w-3xl overflow-y-auto">
-          <form onSubmit={handleSave} className="flex flex-col h-full">
+      <Sheet open={active && sheetOpen} onOpenChange={setSheetOpen}>
+        <SheetContent closeLabel={t('cancelButton')} className="w-full sm:max-w-3xl">
+          <form onSubmit={handleSave} className="flex min-h-0 flex-1 flex-col">
             <SheetHeader>
               <div className="flex items-center gap-1.5">
                 <SheetTitle>{editingId ? t('editTitle') : t('createTitle')}</SheetTitle>
@@ -959,6 +969,7 @@ export function EmailSequencesPanel({
                             setAiDrafted(true);
                             setSteps(
                               res.steps.map((s) => ({
+                                id: nextStepId(),
                                 stepOrder: s.stepOrder,
                                 delayHours: s.delayHours,
                                 locale: s.locale,
@@ -1000,10 +1011,10 @@ export function EmailSequencesPanel({
                     {steps.map((step, idx) => {
                       const isCurrent = idx === activeStepIdx;
                       return (
-                        <li key={idx} className="relative">
+                        <li key={step.id} className="relative">
                           <span
                             aria-hidden="true"
-                            className={`absolute -left-6 top-3 flex size-5 items-center justify-center rounded-full border text-xs font-semibold ${isCurrent ? 'border-primary bg-primary text-primary-foreground' : 'border-border bg-card text-muted-foreground'}`}
+                            className={`absolute -left-6 top-3 flex size-5 items-center justify-center rounded-full border text-xs font-semibold tabular-nums ${isCurrent ? 'border-primary bg-primary text-primary-foreground' : 'border-border bg-card text-muted-foreground'}`}
                           >
                             {idx + 1}
                           </span>
@@ -1029,7 +1040,7 @@ export function EmailSequencesPanel({
                                 aria-label={t('stepMenuAria', { step: String(idx + 1) })}
                                 className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:min-h-8 md:min-w-8"
                               >
-                                <MoreIcon />
+                                <MoreHorizontalIcon className="size-4" />
                               </DropdownMenuTrigger>
                               <DropdownMenuContent align="end">
                                 <DropdownMenuItem disabled={idx === 0} onClick={() => moveStep(idx, -1)}>

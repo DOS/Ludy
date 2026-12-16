@@ -157,6 +157,22 @@ export function queueSuggestions(
   return slots.length > 0 ? { state: 'ready', slots } : { state: 'had' };
 }
 
+// "Gợi ý từ giờ đẹp" for a channel set's shared queue (#9256): Uy reads the brand as one channel, so the published posts
+// of all its member channels count together (at least BEST_TIME_MIN_POSTS between them) and the slots ranked best
+// across them are suggested for the whole group. Pure and deterministic: no model call.
+export const GROUP_KEY = 'channel-set';
+export function groupQueueSuggestions(
+  samples: readonly PublishedSample[],
+  connectionIds: readonly string[],
+  timeZone: string,
+  existing: readonly { weekday: number; minute: number }[],
+  max = QUEUE_SUGGEST_MAX,
+): QueueSuggestions {
+  const members = new Set(connectionIds);
+  const pooled = samples.filter((s) => members.has(s.connectionId)).map((s) => ({ ...s, connectionId: GROUP_KEY }));
+  return queueSuggestions(pooled, GROUP_KEY, timeZone, existing, max);
+}
+
 interface ListedVariant {
   id: string;
   connectionId: string;

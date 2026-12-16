@@ -299,8 +299,8 @@ export function FunnelAnalyticsSection({
               ]}
               numeric={[1, 2, 3, 4, 5, 6]}
             >
-              {[...(data.channelMetrics ?? [])]
-                .sort((a, b) => b.hiredCount - a.hiredCount || b.count - a.count)
+              {(data.channelMetrics ?? [])
+                .toSorted((a, b) => b.hiredCount - a.hiredCount || b.count - a.count)
                 .map((row) => {
                   const isKnownChannel = (HR_CANDIDATE_SOURCE_CHANNELS as readonly string[]).includes(row.channel);
                   const channelLabel = isKnownChannel

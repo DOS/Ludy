@@ -106,7 +106,7 @@ export function AdsPlatformInvoices({
                                 href={`/api/files/${inv.fileId}`}
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                className="inline-flex min-h-11 items-center text-link underline"
+                                className="inline-flex max-md:min-h-11 items-center text-link underline"
                               >
                                 {t('platformInvoices.openFile')}
                               </a>
@@ -115,7 +115,7 @@ export function AdsPlatformInvoices({
                                 href={inv.pdfUrl}
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                className="inline-flex min-h-11 items-center text-link underline"
+                                className="inline-flex max-md:min-h-11 items-center text-link underline"
                               >
                                 {t('platformInvoices.openPdf')}
                               </a>

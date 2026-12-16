@@ -376,6 +376,7 @@ describe('sign sealing payloads and certificate artifacts', () => {
       'clause_snippet',
       'deposit_profile',
       'envelope',
+      'envelope_anchor_receipt',
       'envelope_approval_step',
       'envelope_comment',
       'envelope_deposit',

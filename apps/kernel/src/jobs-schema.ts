@@ -183,6 +183,9 @@ export const QUEUES = {
   // Created by the eSign webhooks migration (20270316100000): signed HMAC outbound webhook delivery and its minute sweep (#4440).
   signHookDeliver: 'sign-hook-deliver',
   signHookSweep: 'sign-hook-sweep',
+  // Created by the eSign hash anchor receipt migration (20270526170000): two-stage post-seal Merkle hash anchoring sweep ('none') and submit (['tenant_url']) (ADR-0069, #9230).
+  signAnchorSweep: 'sign-anchor-sweep',
+  signAnchorSubmit: 'sign-anchor-submit',
   // Projects GitHub Integration (#5158/#5159, ADR-0060): webhook claim ('none'), inbound hydrate ('provider:github'), outbound sweep ('none'), outbound PATCH ('provider:github').
   projectsGithubWebhook: 'projects-github-webhook',
   projectsGithubHydrate: 'projects-github-hydrate',
@@ -380,6 +383,9 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   // eSign outbound webhooks (#4440): one signed HTTPS POST per delivery to an owner/admin-configured receiver URL through postSigned (egressFetch), and a sweep that reads and updates the database only.
   [QUEUES.signHookDeliver]: ['tenant_url'],
   [QUEUES.signHookSweep]: 'none',
+  // eSign post-seal independent hash anchoring (ADR-0069, #9230): sweep reads Postgres and builds Merkle roots only ('none'); submit posts opaque Merkle roots via egressFetch (['tenant_url']).
+  [QUEUES.signAnchorSweep]: 'none',
+  [QUEUES.signAnchorSubmit]: ['tenant_url'],
   // Projects GitHub integration (#5158/#5159, ADR-0060): webhook/sweep read/write Postgres only ('none'); hydrate and outbound PATCH call api.github.com via guarded transport ('provider:github').
   [QUEUES.projectsGithubWebhook]: 'none',
   [QUEUES.projectsGithubHydrate]: ['provider:github', 'provider:gitlab', 'provider:bitbucket'],
@@ -422,6 +428,7 @@ const QUEUE_POLICIES: Partial<Record<QueueName, 'stately' | 'exclusive'>> = {
   [QUEUES.signCaReconcile]: 'exclusive',
   [QUEUES.signBulkDispatch]: 'exclusive',
   [QUEUES.signHookDeliver]: 'stately',
+  [QUEUES.signAnchorSubmit]: 'stately',
   [QUEUES.projectsGithubHydrate]: 'stately',
   [QUEUES.projectsGithubOutbound]: 'stately',
 };

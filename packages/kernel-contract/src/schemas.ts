@@ -3193,6 +3193,12 @@ export const zSocialRateBases = z.object({ reach: zRateSums.optional(), impressi
 const zSocialTotals = z.object({ posts: z.number().int(), metrics: z.record(z.string(), z.number()), clicks: z.number().nullable(), rateBases: zSocialRateBases });
 export const zSocialWindowTotals = zSocialTotals.extend({ channels: z.array(zSocialTotals.extend({ connectionId: zId, provider: z.string() })) });
 
+// A channel set's shared posting queue (#9256): a time zone and weekly slots (1 Monday ... 7 Sunday, minute of the local day).
+export const zSocialSharedQueue = z.object({
+  timeZone: z.string().min(1).max(64),
+  slots: z.array(z.object({ weekday: z.number().int().min(1).max(7), minute: z.number().int().min(0).max(1439) })).max(SOCIAL_QUEUE_SLOTS_MAX),
+});
+
 export const zSocialQueue = z.object({
   connectionId: zId,
   queueId: zId.nullable(),
@@ -3203,6 +3209,8 @@ export const zSocialQueue = z.object({
   // The low-queue warning (#1079): its number of days, and whether the queue is low by it now.
   lowDays: z.number().int().nullable(),
   low: z.boolean(),
+  // The channel set whose shared queue this channel follows (#9256), or null: its own slots.
+  followsSet: z.object({ id: zId, name: z.string() }).nullable().optional(),
 });
 
 // The open slots of a channel's queue in a range of at most 31 days (#1158), each with the label it is kept for (#745);

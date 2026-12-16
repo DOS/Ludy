@@ -116,7 +116,7 @@ vi.mock('../src/components/social-chat-alert.tsx', () => ({ ChatAlertCard: stub(
 vi.mock('../src/components/social-plan-review.tsx', () => ({ PlanReviewCard: stub('plan-review') }));
 vi.mock('../src/components/social-calendar-feed.tsx', () => ({ CalendarFeedCard: stub('calendar-feed') }));
 vi.mock('../src/components/social-share.tsx', () => ({ ShareCard: stub('share') }));
-vi.mock('../src/components/social-channel-sets.tsx', () => ({ ChannelSetsCard: stub('channel-sets') }));
+vi.mock('../src/components/social-channel-sets.tsx', () => ({ ChannelSetsCard: stub('channel-sets'), QueueFollow: stub('queue-follow') }));
 
 const { SocialChannelsPage } = await import('../src/routes/social-channels.tsx');
 const { SocialInboxPage } = await import('../src/routes/social-inbox.tsx');

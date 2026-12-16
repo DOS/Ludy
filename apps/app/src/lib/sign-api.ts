@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tansta
 import { createORPCClient } from '@orpc/client';
 import { RPCLink } from '@orpc/client/fetch';
 import type { ContractRouterClient } from '@orpc/contract';
+import type { SignHashAnchorReceipt } from './sign-anchor-display.ts';
 import {
   SIGN_BULK_CHECK_ROWS_MAX,
   SIGN_BULK_MAX_RECIPIENTS,
@@ -813,6 +814,7 @@ export interface PublicCertificateVerifyResponse {
   completedAt?: string;
   signerCount?: number;
   eventCount?: number;
+  anchorReceipt?: SignHashAnchorReceipt | undefined;
 }
 
 export class SignSessionMismatchError extends Error {
