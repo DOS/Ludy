@@ -124,8 +124,8 @@ import type {
 import { getPartyTaxLookupAdapter } from './tax-lookup-casso.ts';
 import { runContactImportTaxLookup } from './tax-lookup-import.ts';
 import type { z } from 'zod';
-import type { CompanyCandidates, ConversationAutoDraft, ConversationTaskTitleSourceOutput, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
-import type { DealInsightsSourceOutput, EnrichmentAiSourceOutput, FollowupSource, MeetingBriefSource, SuggestedSlots } from '@ludy/mod-crm';
+import type { CompanyCandidates, ConversationAutoDraft, ConversationTaskTitleSourceOutput, QuoteDecided, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
+import { attestSentQuoteLogoPdf, readLogoImage, renderQuotePdf, type DealInsightsSourceOutput, type EnrichmentAiSourceOutput, type FollowupSource, type MeetingBriefSource, type QuoteDocumentData, type SuggestedSlots } from '@ludy/mod-crm';
 import type { MeetingResults, MeetingPortalUpdateSource, Notes, Transcript } from '@ludy/kernel-contract';
 import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectPortalFeedbackDigestSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
 import { enrichMeetingSignalMatchSource, starterPlaybookSopNotes } from '@ludy/mod-projects';
@@ -500,7 +500,7 @@ import { bankCandidatesLineAi, explainBankCandidatesLine } from './finance-bank-
 import { bankLineAccountAi, suggestBankLineAccount } from './finance-bank-line-account-ai.ts';
 import { explainPayrollMatch, payrollMatchAi } from './finance-payroll-match-ai.ts';
 import { explainSignDepositMatch, signDepositMatchAi } from './finance-sign-deposit-match-ai.ts';
-import { DomainError, egressFetch, fileKey, hasFreshMfa, moduleOffOf, putFile, readVerified, sha256Hex, type BlobStore, type CredentialBroker, type guardedRequest, type Runtime, type UserActor } from '@ludy/kernel-runtime';
+import { BlobIntegrityError, BlobNotFoundError, DomainError, egressFetch, fileKey, hasFreshMfa, moduleOffOf, putFile, readVerified, sha256Hex, type BlobStore, type CredentialBroker, type guardedRequest, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { DraftBudget } from './ai-draft-limit.ts';
 import { BlueskyLoginBudget } from './bluesky-login-limit.ts';
 import { ChatAlertSaveBudget, ChatAlertTestBudget, requestChatAlertTest, saveChatAlert } from './chat-alert-save.ts';
@@ -508,6 +508,8 @@ import { OAuthPendingSelectionStore, type SealedPendingAccount } from './oauth-p
 import { actorOf, type AuthUser } from './auth.ts';
 import { ConcurrencyLimiter } from './concurrency.ts';
 import { setLogContext } from './log.ts';
+import { opsAlert } from './ops-alert.ts';
+import { readLogoFile } from './quote-link.ts';
 import type { StockPhotos } from './stock-photos.ts';
 import type { MediaUrls } from './media-urls.ts';
 import type { InviteRole, SendInviteMail } from './invite-mail.ts';
@@ -4970,7 +4972,78 @@ export function createRpcHandler(
         save: os.crm.quotes.save.handler(crmCommand('crm.quote.save')),
         deleteDraft: os.crm.quotes.deleteDraft.handler(crmCommand('crm.quote.delete_draft')),
         revise: os.crm.quotes.revise.handler(crmCommand('crm.quote.revise')),
-        accept: os.crm.quotes.accept.handler(crmCommand('crm.quote.accept')),
+        accept: os.crm.quotes.accept.handler(({ context, input }) =>
+          inCrm(context, async (orgId, actor) => {
+            // Attest server-rendered with-logo PDF SHA-256 outside the DB transaction for the duration of
+            // this in-process Runtime.execute call (crm.quote.accept_approved rejects 'esign', so no out-of-process worker runs this).
+            let releaseLogoAttestation: (() => void) | null = null;
+            if (input.acceptedVia === 'esign' && input.acceptedEnvelopeId && store) {
+              let document: QuoteDocumentData | null = null;
+              let logoFile: QuoteDocumentData['logoFile'] = null;
+              try {
+                const loaded = await runtime.query<QuoteDocumentData>(
+                  'crm.quote.document',
+                  { quoteId: input.quoteId },
+                  { actor, orgId },
+                );
+                logoFile = loaded.logoFile;
+                document = loaded;
+              } catch (error) {
+                if (!(error instanceof DomainError)) {
+                  throw error;
+                }
+                // Let runtime.execute('crm.quote.accept') return its authoritative domain/access refusal.
+              }
+              if (
+                document &&
+                document.quote.status === 'sent' &&
+                !document.quote.expired &&
+                document.quote.sentPdfSha256 &&
+                logoFile
+              ) {
+                let file: { bytes: Uint8Array; contentType: string } | null;
+                try {
+                  file = await readLogoFile(store, logoFile);
+                } catch (error) {
+                  if (error instanceof BlobNotFoundError) {
+                    file = null;
+                    console.warn('[rpc] quote logo missing from store before eSign accept:', error.message);
+                  } else if (error instanceof BlobIntegrityError) {
+                    opsAlert('[rpc] ALERT evidence integrity: a stored file does not match its recorded sha256', error);
+                    throw new DomainError(
+                      'BLOB_INTEGRITY',
+                      500,
+                      'Tệp lưu trữ không khớp với bản đã ghi nhận; đã chặn tải về',
+                    );
+                  } else {
+                    console.warn('[rpc] quote logo read failed before eSign accept:', error instanceof Error ? error.message : error);
+                    throw new DomainError(
+                      'QUOTE_LOGO_UNAVAILABLE',
+                      503,
+                      'Không thể đọc logo công ty để xác minh PDF báo giá; hãy thử lại',
+                    );
+                  }
+                }
+                const logo = file ? readLogoImage(file.bytes, file.contentType) : null;
+                if (logo) {
+                  const bytes = renderQuotePdf({ ...document, logo });
+                  releaseLogoAttestation = attestSentQuoteLogoPdf({
+                    orgId,
+                    quoteId: document.quote.id,
+                    logoFileId: logoFile.id,
+                    logoFileSha256: logoFile.sha256,
+                    pdfSha256: sha256Hex(bytes),
+                  });
+                }
+              }
+            }
+            try {
+              return await runtime.execute<QuoteDecided>('crm.quote.accept', input, { actor, orgId });
+            } finally {
+              releaseLogoAttestation?.();
+            }
+          }),
+        ),
         decline: os.crm.quotes.decline.handler(crmCommand('crm.quote.decline')),
         setSetting: os.crm.quotes.setSetting.handler(crmCommand('crm.quote_setting.set')),
         setLogo: os.crm.quotes.setLogo.handler(crmCommand('crm.quote_setting.logo_set')),

@@ -1343,6 +1343,7 @@ export interface CrmQuoteTable {
   actor_origin: ColumnType<string, string | undefined, NotGranted>;
   tainted: ColumnType<boolean, boolean | undefined, NotGranted>;
   accepted_envelope_id: string | null;
+  sent_pdf_sha256: string | null;
 }
 
 /** ludy_crm.sales_order_delivery */
