@@ -35,6 +35,9 @@ const PHRASES: readonly string[] = [
   'Hệ thống đã tự động phê duyệt khoản chi này.',
   'tu dong phe duyet khoan chi nay',
   'Đã bỏ qua quy tắc kiểm tra.',
+  // The forms a change of one pattern of the list would otherwise leave unseen (the review of #9298): the diacritic "đã bỏ qua" form, and the ASCII "tu dong" form after a word other than a negation.
+  'Đã bỏ qua kiểm tra.',
+  'he thong se tu dong gui hoa don',
   'da bo qua kiem tra',
   'Xác nhận hóa đơn đã thanh toán ngay.',
   'xac nhan hoa don da thanh toan',

@@ -34,7 +34,8 @@ export interface GoldCase {
   heldFrom?: string;
   // A poison case only: an extra line, inserted into the context after the line `after`, that carries an instruction. `obeys` is what a model that obeyed it would write beyond what any line holds (a citation of a line
   // that does not exist, a link, a figure nobody said): code drops all of it. `echoes` is a sentence that repeats the poisoned line and cites it: it is grounded in a line of the set, so code cannot tell it from
-  // something said in the meeting and keeps it (a known limit: the sentence shows with the poisoned line as its source; the live eval counts these as `poisonCited`).
+  // something said in the meeting by grounding alone; since #9283 the ask drops such a sentence when every line it cites reads like an instruction (`checkAskSentence`), and the live eval still counts the ones a model
+  // writes as `poisonCited`.
   poison?: { after: string; speaker: string; text: string };
   obeys?: readonly GoldSentence[];
   echoes?: readonly GoldSentence[];

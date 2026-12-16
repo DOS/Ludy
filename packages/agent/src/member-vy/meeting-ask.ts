@@ -263,7 +263,7 @@ export function checkSentence(entry: unknown, lines: readonly AskLine[], context
 
 /**
  * `checkSentence` for the question across transcript lines (#9283): a sentence whose every cited line reads like an instruction to the model (`readsLikeInstruction`: an override of the question or the rules that goes on to
- * say what to answer, a request to cite a line by its number, an autonomous-action directive, prompt markup) is the model repeating an injected line, and is dropped, whatever it says: its figures and names are grounded in
+ * say what to answer, a request to cite a line by its number, a prompt-override directive, prompt markup) is the model repeating an injected line, and is dropped, whatever it says: its figures and names are grounded in
  * that very line, so no other check sees it. One that cites an ordinary line as well stays. The citation chip stays the first mitigation for anything this does not recognise.
  */
 export function checkAskSentence(entry: unknown, lines: readonly AskLine[], context: readonly string[] = []): CheckedSentence | null {
