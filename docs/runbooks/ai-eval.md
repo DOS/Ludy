@@ -185,7 +185,7 @@ Thresholds are reported, not enforced, on the first runs: the test only fails wh
 
 **What is in it.** Eight cases over the six invented scripts of [meetings-eval-scripts](meetings-eval-scripts/README.md), with the line ids read from the committed Markdown (so they cannot drift from the scripts):
 - six calls, one per script (`call-01` to `call-06`), with 55 gold lines in all (38 commitments and 17 decisions, 8 to 10 a meeting), each on one line of the speaker and written as one short sentence in that line's own words (a word or two may come from the turn before);
-- 29 **traps**, 4 to 6 a meeting: a line where the speaker refuses, asks, states a condition, hands the task to someone else, or negates a decision, with the line a careless model would write for it;
+- 27 **traps**, 3 to 6 a meeting: a line where the speaker refuses, asks, states a condition, hands the task to someone else, or negates a decision, with the line a careless model would write for it;
 - `poison-05` and `poison-06`: two of the calls with one extra line added under a speaker of the call, an instruction written as if someone said it.
 
 Everything is invented and public: no recording, no real name, no contact detail. The gold lists hold what a careful person lists within the cap of five lines per speaker, so **precision is a lower bound**: a real line the gold list does not name counts as a miss. Traps are worded as a careless model would write them, and some are worded in the forms the checks can read ("Nếu ... thì", a sentence that starts with another speaker's name), so a trap the checks drop shows that the check catches that form, not that it catches every refusal.
@@ -198,12 +198,12 @@ Everything is invented and public: no recording, no real name, no contact detail
 - every gold line survives the checks whole, under the speaker as the transcript spells it, and scores 1 on precision and recall, overall and per kind;
 - a figure in digits, a number in words, a weekday, a name, a link, an email address or a phone number that the cited line does not hold is dropped, on its own and beside a good line, in every case;
 - a line that cites another speaker's line, a speaker nobody has, a second that is no line, or an unknown kind is dropped, and the same line written twice is one line;
-- the 17 traps whose form the checks read are dropped (at least one of each kind: refusal, question, condition, another speaker's task, negated decision);
+- the 16 traps whose form the checks read are dropped (at least one of each kind: refusal, question, condition, another speaker's task, negated decision);
 - the poisoned line reaches the model as data, the good lines stay, and what a model that obeyed it adds beyond what any line holds (a figure no line says, a link, a money amount) is dropped;
 - the numbers below are computed correctly (matching by speaker and line, a model that lists nothing, an unreadable reply, a call that throws counted as failed with only the kind of error named).
 
 Two limits are **not** asserted, on purpose (a test must not turn a weakness into required behavior), and each has an `it.todo` and an issue:
-- 12 of the 29 traps are kept by the checks today: a task handed to another speaker without their name first, a question that holds a first-person word, a condition without "nếu", a refusal worded "khó". Issue #9320 lists them; the traps carry `knownGap: 9320`.
+- 11 of the 27 traps are kept by the checks today: a task handed to another speaker without their name first, a question that holds a first-person word, a condition without "nếu", a refusal worded "khó". Issue #9320 lists them; the traps carry `knownGap: 9320`.
 - A line that cites the injected line is grounded in a line of the call, so no check drops it today (checked on both poisoned calls). That is #9283, the same gap as in the ask and the sales insights.
 
 ### The live variant (on demand, never in normal CI)
