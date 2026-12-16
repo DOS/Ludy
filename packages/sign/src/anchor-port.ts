@@ -768,6 +768,9 @@ export function parseStrictIso8601(raw: string | undefined | null): number {
   }
 
   const checkDate = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
+  if (year >= 0 && year < 100) {
+    checkDate.setUTCFullYear(year);
+  }
   if (
     checkDate.getUTCFullYear() !== year ||
     checkDate.getUTCMonth() + 1 !== month ||
