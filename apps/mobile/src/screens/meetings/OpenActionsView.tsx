@@ -381,6 +381,29 @@ export function OpenActionsView(props: OpenActionsViewProps) {
       : t(safeMeetingErrorKey(outcome.reason));
   }
 
+  function isSameTenantEpoch(activeScope: string, startEpoch: number): boolean {
+    const cur = session.state();
+    return (
+      scopeRef.current === activeScope &&
+      meetingsCache.epoch() === startEpoch &&
+      cur.status === 'active' &&
+      !cur.readOnly &&
+      cur.serverUrl === serverUrl &&
+      cur.orgSlug === orgSlug
+    );
+  }
+
+  async function invalidateRowQueries(targetMeetingId: string) {
+    await Promise.all([
+      qc.invalidateQueries({ queryKey: ['meetings', 'open-actions', serverUrl, orgSlug] }),
+      qc.invalidateQueries({
+        queryKey: ['meetings', 'detail', serverUrl, orgSlug, userId ?? '', targetMeetingId],
+        exact: true,
+      }),
+      qc.invalidateQueries({ queryKey: ['meetings', 'prep', serverUrl, orgSlug] }),
+    ]);
+  }
+
   async function handleAcceptRow(row: OpenActionItemRow, positionId: string | null) {
     if (!mountedRef.current || actingItemRef.current !== null || isReadOnly || role === 'viewer') return;
     const startEpoch = meetingsCache.epoch();
@@ -409,15 +432,17 @@ export function OpenActionsView(props: OpenActionsViewProps) {
         },
       );
 
-      if (!mountedRef.current || scopeRef.current !== activeScope || meetingsCache.epoch() !== startEpoch) {
+      if (!isSameTenantEpoch(activeScope, startEpoch)) {
         return;
       }
 
       if (!outcome.ok) {
-        setItemFeedback((prev) => ({
-          ...prev,
-          [row.id]: { tone: 'danger', text: formatOutcomeError(outcome) },
-        }));
+        if (mountedRef.current) {
+          setItemFeedback((prev) => ({
+            ...prev,
+            [row.id]: { tone: 'danger', text: formatOutcomeError(outcome) },
+          }));
+        }
         if (
           outcome.reason === 'already-accepted' ||
           outcome.reason === 'already-dismissed' ||
@@ -428,11 +453,13 @@ export function OpenActionsView(props: OpenActionsViewProps) {
         return;
       }
 
-      setAcceptedIds((prev) => ({ ...prev, [row.id]: true }));
-      setItemFeedback((prev) => ({
-        ...prev,
-        [row.id]: { tone: 'info', text: t('meetings.detail.acceptedSuccess') },
-      }));
+      if (mountedRef.current) {
+        setAcceptedIds((prev) => ({ ...prev, [row.id]: true }));
+        setItemFeedback((prev) => ({
+          ...prev,
+          [row.id]: { tone: 'info', text: t('meetings.detail.acceptedSuccess') },
+        }));
+      }
 
       if (userId) {
         void meetingsCache
@@ -449,14 +476,7 @@ export function OpenActionsView(props: OpenActionsViewProps) {
           .catch(() => undefined);
       }
 
-      await Promise.all([
-        qc.invalidateQueries({ queryKey: ['meetings', 'open-actions', serverUrl, orgSlug] }),
-        qc.invalidateQueries({
-          queryKey: ['meetings', 'detail', serverUrl, orgSlug, userId ?? '', row.meetingId],
-          exact: true,
-        }),
-        qc.invalidateQueries({ queryKey: ['meetings', 'prep', serverUrl, orgSlug] }),
-      ]);
+      await invalidateRowQueries(row.meetingId);
     } finally {
       if (actingItemRef.current === row.id) {
         actingItemRef.current = null;
@@ -496,15 +516,17 @@ export function OpenActionsView(props: OpenActionsViewProps) {
         },
       );
 
-      if (!mountedRef.current || scopeRef.current !== activeScope || meetingsCache.epoch() !== startEpoch) {
+      if (!isSameTenantEpoch(activeScope, startEpoch)) {
         return;
       }
 
       if (!outcome.ok) {
-        setItemFeedback((prev) => ({
-          ...prev,
-          [row.id]: { tone: 'danger', text: formatOutcomeError(outcome) },
-        }));
+        if (mountedRef.current) {
+          setItemFeedback((prev) => ({
+            ...prev,
+            [row.id]: { tone: 'danger', text: formatOutcomeError(outcome) },
+          }));
+        }
         if (
           outcome.reason === 'already-dismissed' ||
           outcome.reason === 'already-accepted' ||
@@ -515,17 +537,12 @@ export function OpenActionsView(props: OpenActionsViewProps) {
         return;
       }
 
-      setDismissedIds((prev) => ({ ...prev, [row.id]: true }));
-      setBannerNotice(t('meetings.openActions.dismissedSuccess'));
+      if (mountedRef.current) {
+        setDismissedIds((prev) => ({ ...prev, [row.id]: true }));
+        setBannerNotice(t('meetings.openActions.dismissedSuccess'));
+      }
 
-      await Promise.all([
-        qc.invalidateQueries({ queryKey: ['meetings', 'open-actions', serverUrl, orgSlug] }),
-        qc.invalidateQueries({
-          queryKey: ['meetings', 'detail', serverUrl, orgSlug, userId ?? '', row.meetingId],
-          exact: true,
-        }),
-        qc.invalidateQueries({ queryKey: ['meetings', 'prep', serverUrl, orgSlug] }),
-      ]);
+      await invalidateRowQueries(row.meetingId);
     } finally {
       if (actingItemRef.current === row.id) {
         actingItemRef.current = null;

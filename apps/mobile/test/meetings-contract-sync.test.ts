@@ -556,7 +556,7 @@ describe('mobile meetings.create request body matches contract schema', () => {
     const contract = await loadContract();
 
     for (const template of ['briefing', 'customer', 'supplier', 'one_on_one'] as const) {
-      let capturedCreate: Record<string, unknown> | null = null;
+      const captured: { create: Record<string, unknown> | null } = { create: null };
       const { fn: fetchFn } = scriptedFetch({
         [`${SERVER}/api/config`]: [jsonResponse(200, { uploads: 'direct', aiEnabled: true })],
         [`${SERVER}/api/meetings/${MEETING_ID}/media`]: [jsonResponse(200, { fileId: FILE_ID })],
@@ -568,7 +568,7 @@ describe('mobile meetings.create request body matches contract schema', () => {
             ({
               meetings: {
                 create: async (input: Record<string, unknown>) => {
-                  capturedCreate = input;
+                  captured.create = input;
                   return { meetingId: MEETING_ID };
                 },
               },
@@ -586,9 +586,12 @@ describe('mobile meetings.create request body matches contract schema', () => {
       );
 
       expect(outcome).toEqual({ ok: true, meetingId: MEETING_ID, fileId: FILE_ID });
-      expect(capturedCreate).toMatchObject({ summaryTemplate: template });
-      expect(contract.zMeetingCreateCall.safeParse(capturedCreate).success).toBe(true);
-      const { idempotencyKey, ...cmd } = capturedCreate as Record<string, unknown>;
+      expect(captured.create).not.toBeNull();
+      const body = captured.create;
+      if (!body) throw new Error('expected meetings.create payload');
+      expect(body).toMatchObject({ summaryTemplate: template });
+      expect(contract.zMeetingCreateCall.safeParse(body).success).toBe(true);
+      const { idempotencyKey, ...cmd } = body;
       expect(idempotencyKey).toBeUndefined();
       expect(contract.zMeetingCreate.safeParse(cmd).success).toBe(true);
     }

@@ -460,6 +460,9 @@ describe('meetings screens wiring and regression guards', () => {
     expect(openFooter).toContain(': undefined');
     expect(openFooter).not.toMatch(/:\s*null\s*\}/);
     expect(openActionsSource).toContain('actingItemRef = useRef<string | null>(null)');
+    expect(openActionsSource).toContain('isSameTenantEpoch');
+    expect(openActionsSource).toContain('invalidateRowQueries');
+    expect(openActionsSource).toContain('minWidth: 48');
     expect(openActionsSource).toContain('Alert.alert(');
     expect(openActionsSource).toContain('canDismissOpenAction');
     expect(openActionsSource).toContain('acceptOpenActionItem');
@@ -623,8 +626,8 @@ describe('Pre-Meeting Prep and Open Actions pure helpers (Slice 3d)', () => {
     expect(nextOpenActionsOffset(1000, { rows: [r1], hasMore: true })).toBeUndefined();
 
     const chartPositions: ChartPosition[] = [
-      { id: POS_1, title: 'Chuyên viên kinh doanh', status: 'active' },
-      { id: POS_2, title: 'Kế toán trưởng', status: 'active' },
+      { id: POS_1, title: 'Chuyên viên kinh doanh', module: 'crm', roleKey: 'sales', status: 'active', reportsTo: null, holder: null, jobDescription: {}, leScope: ['*'] },
+      { id: POS_2, title: 'Kế toán trưởng', module: 'finance', roleKey: 'accountant', status: 'active', reportsTo: null, holder: null, jobDescription: {}, leScope: ['*'] },
     ];
     const oneSeat = resolveOpenActionAcceptState(makeOpenRow(), { role: 'member', chartPositions });
     expect(oneSeat.preselectedSeatId).toBe(POS_1);
