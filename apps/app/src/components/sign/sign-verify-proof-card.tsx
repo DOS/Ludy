@@ -8,6 +8,10 @@ import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { cn } from '@ludy/ui/lib/utils';
 import { useFormat } from '../../i18n/provider.tsx';
+import {
+  buildAnchorProofSummaryLines,
+  type SignHashAnchorReceipt,
+} from '../../lib/sign-anchor-display.ts';
 import { copyTextToClipboard } from '../../lib/sign-hash.ts';
 import {
   buildVerifyProofText,
@@ -18,6 +22,7 @@ import {
   type VerifyStepStatus,
 } from '../../lib/sign-verify-visual.ts';
 import { toast } from '../../lib/toast.ts';
+import { SignVerifyAnchorBlock } from './sign-verify-anchor-block.tsx';
 
 export interface SignVerifyProofVerdict {
   readonly matched: boolean;
@@ -158,6 +163,7 @@ export interface SignVerifyProofCardProps {
   readonly certificateCode: string;
   readonly verdict: SignVerifyProofVerdict | null;
   readonly verifiedAt: string | null;
+  readonly anchorReceipt?: SignHashAnchorReceipt | null | undefined;
   readonly onReset: () => void;
   readonly onPrint?: (() => void) | undefined;
 }
@@ -171,6 +177,7 @@ export function SignVerifyProofCard({
   certificateCode,
   verdict,
   verifiedAt,
+  anchorReceipt,
   onReset,
   onPrint,
 }: SignVerifyProofCardProps) {
@@ -231,11 +238,13 @@ export function SignVerifyProofCard({
   const effectiveCode = (verdict?.certificateCode ?? certificateCode).trim().toUpperCase();
   const formattedVerifiedAt = verifiedAt ? f.dateTime(verifiedAt) : '';
   const formattedCompletedAt = verdict?.completedAt ? f.dateTime(verdict.completedAt) : '';
+  const formattedAnchoredAt = anchorReceipt?.anchoredAt ? f.dateTime(anchorReceipt.anchoredAt) : '';
 
   const proofText = useMemo(() => {
     if (!verdict || !normComputed) return '';
-    return buildVerifyProofText({
-      locale: locale === 'en' ? 'en' : 'vi',
+    const normalizedLocale: 'vi' | 'en' = locale === 'en' ? 'en' : 'vi';
+    const baseText = buildVerifyProofText({
+      locale: normalizedLocale,
       matched: verdict.matched,
       documentTitle: verdict.title,
       fileName,
@@ -246,6 +255,19 @@ export function SignVerifyProofCard({
       computedSha256: normComputed,
       expectedSha256: normExpected || undefined,
     });
+    if (anchorReceipt?.status === 'anchored' && anchorReceipt.providerKind !== 'none') {
+      const anchorLines = buildAnchorProofSummaryLines(
+        {
+          ...anchorReceipt,
+          anchoredAt: formattedAnchoredAt || anchorReceipt.anchoredAt,
+        },
+        normalizedLocale,
+      );
+      if (anchorLines.length > 0) {
+        return `${baseText}\n${anchorLines.join('\n')}`;
+      }
+    }
+    return baseText;
   }, [
     verdict,
     normComputed,
@@ -256,6 +278,8 @@ export function SignVerifyProofCard({
     formattedVerifiedAt,
     verifiedAt,
     formattedCompletedAt,
+    anchorReceipt,
+    formattedAnchoredAt,
   ]);
 
   const handleCopyProof = async () => {
@@ -491,6 +515,8 @@ export function SignVerifyProofCard({
                 </div>
               </section>
             ) : null}
+
+            <SignVerifyAnchorBlock receipt={anchorReceipt} scopeKey={scopeKey} />
 
             <div className="flex flex-wrap items-center gap-2 border-t border-border/60 pt-4 print:hidden">
               <Button
