@@ -6,7 +6,8 @@ import {
   type FinanceVoucherPrintPayloadLine,
   voucherCode,
 } from '@ludy/kernel-contract';
-import { ALL } from './agent.ts';
+import type { MemberRole } from '@ludy/kernel-contract';
+const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 import { dongInWords, money } from '@ludy/l10n-vn';
 
 export const printPayload = defineQuery({
