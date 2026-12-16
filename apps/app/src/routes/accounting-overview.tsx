@@ -300,6 +300,7 @@ export function AccountingOverviewPage() {
           </label>
         }
       />
+      <BooksHealthCard slug={slug} />
       <AccountingWorkbench slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />
       {overview.isError && <LoadError error={overview.error} refetch={overview.refetch} isFetching={overview.isFetching} />}
       {!data && !overview.isError && (

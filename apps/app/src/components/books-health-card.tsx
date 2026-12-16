@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { useQuery } from '@tanstack/react-query';
+import { Link } from '@tanstack/react-router';
+import { useTranslations } from 'use-intl';
+import { Card } from '@ludy/ui/components/card';
+import { Skeleton } from '@ludy/ui/components/skeleton';
+import { AlertCircle } from 'lucide-react';
+import { cn } from '@ludy/ui/lib/utils';
+import { runtime } from '../lib/runtime.ts';
+import { useChosenEntity } from './entity-switcher.tsx';
+
+export function BooksHealthCard({ slug }: { slug: string }) {
+  const t = useTranslations('booksHealth');
+  const entity = useChosenEntity();
+  const query = useQuery({
+    queryKey: ['finance.books_health.summary', entity.legalEntityId],
+    queryFn: async () => {
+      return runtime.query('finance.books_health.summary', { legalEntityId: entity.legalEntityId });
+    },
+    enabled: entity.ready,
+  });
+
+  if (query.isError) {
+    return (
+      <Card className="mb-6 p-4 border-destructive/50 bg-destructive/10 text-destructive" role="alert">
+        <div className="flex items-center gap-2">
+          <AlertCircle className="size-5" />
+          <p className="text-sm font-medium">{t('error')}</p>
+        </div>
+      </Card>
+    );
+  }
+
+  if (query.isPending || !query.data) {
+    return (
+      <Card className="mb-6 p-4">
+        <div className="space-y-4">
+          <Skeleton className="h-6 w-1/3" />
+          <Skeleton className="h-2 w-full" />
+          <div className="flex gap-2">
+            <Skeleton className="h-11 w-24" />
+            <Skeleton className="h-11 w-24" />
+          </div>
+        </div>
+      </Card>
+    );
+  }
+
+  const data = query.data;
+  const { score, band, priorityHint, items } = data;
+
+  const bandColor = band === 'healthy' ? 'bg-primary' : band === 'attention' ? 'bg-warning' : 'bg-destructive';
+  const bandText = band === 'healthy' ? 'text-primary' : band === 'attention' ? 'text-warning' : 'text-destructive';
+
+  return (
+    <Card className="mb-6 p-4">
+      <div className="flex flex-col gap-4">
+        <div className="flex justify-between items-center">
+          <div>
+            <h2 className="text-lg font-semibold">{t('title')}</h2>
+            <p className="text-sm text-muted-foreground">{priorityHint.text}</p>
+          </div>
+          <div className={cn('text-2xl font-bold', bandText)}>{score}/100</div>
+        </div>
+
+        <div className="h-2 w-full bg-muted rounded-full overflow-hidden">
+          <div 
+            className={cn('h-full motion-reduce:transition-none', bandColor)}
+            style={{ width: `${score}%` }} 
+          />
+        </div>
+
+        <div className="flex flex-wrap gap-2">
+          {items.map((item) => {
+            let to = '/$slug/inbox';
+            let params: any = { slug };
+            let search: any = undefined;
+
+            if (item.key === 'unmatched_bank_lines') {
+              to = '/$slug/bank';
+            } else if (item.key === 'missing_purchase_invoices') {
+              to = '/$slug/inbox';
+            } else if (item.key === 'pending_proposals') {
+              to = '/$slug/vouchers';
+            } else if (item.key === 'tax_risk_blockers') {
+              to = '/$slug/month-end-hub';
+              search = { tab: 'tax-risk' };
+            } else if (item.key === 'month_close_readiness') {
+              to = '/$slug/month-end-hub';
+              search = { tab: 'checklist' };
+            }
+
+            const pillColor = item.severity === 'critical' ? 'bg-destructive text-destructive-foreground hover:bg-destructive/90' : 
+                              item.severity === 'warning' ? 'bg-warning text-warning-foreground hover:bg-warning/90' : 
+                              'bg-muted text-muted-foreground hover:bg-muted/80';
+
+            return (
+              <Link 
+                key={item.key} 
+                to={to as any} 
+                params={params}
+                search={search}
+                className={cn('inline-flex min-h-11 items-center justify-center rounded-md px-4 text-sm font-medium transition-colors', pillColor)}
+              >
+                {t(`items.${item.key}`)}
+                {item.count > 0 && <span className="ml-2 rounded-full bg-background/20 px-2 py-0.5 text-xs">{item.count}</span>}
+              </Link>
+            );
+          })}
+        </div>
+      </div>
+    </Card>
+  );
+}

@@ -20564,6 +20564,7 @@ export const vi = {
   memberRoles: {
     roles: {
       finance: {
+      books_health: { summary: "Xem sức khỏe sổ sách" },
       debt_offset: { candidates: 'Danh sách ứng viên bù trừ công nợ', propose: 'Lập đề xuất bù trừ công nợ' }, chief_accountant: 'Kế toán trưởng', accountant: 'Kế toán viên', viewer: 'Xem số liệu kế toán', entity_chief_accountant: 'Kế toán trưởng của pháp nhân' },
       social: { marketer: 'Marketing' },
       crm: { sales: 'Nhân viên kinh doanh' },
@@ -47068,6 +47069,17 @@ export const vi = {
     },
     retry: 'Thử lại',
     loading: 'Đang tải số liệu phân tích...',
+  },
+  booksHealth: {
+    title: "Sức khỏe sổ sách",
+    error: "Không thể lấy thông tin sức khỏe sổ sách.",
+    items: {
+      unmatched_bank_lines: "Khớp sổ phụ ngân hàng",
+      missing_purchase_invoices: "Hóa đơn mua vào",
+      pending_proposals: "Duyệt đề xuất",
+      tax_risk_blockers: "Rủi ro thuế",
+      month_close_readiness: "Khóa sổ",
+    }
   },
 } as const;
 
