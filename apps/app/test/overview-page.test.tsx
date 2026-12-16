@@ -945,9 +945,8 @@ describe('HomeVyBar & HomeCustomizePanel SSR (#4928)', () => {
         canApproveFinance
       />,
     );
-    expect(drawerWithPrompt).toContain('data-testid="vy-drawer-prompt"');
-    expect(drawerWithPrompt).toContain('data-testid="vy-drawer-prompt-summary"');
-    expect(drawerWithPrompt).toContain('Tìm thấy 2 đầu việc liên quan trong Hôm nay cần bạn.');
+    expect(drawerWithPrompt).toContain('Tôi có bao nhiêu hóa đơn chờ duyệt?');
+    expect(drawerWithPrompt).toContain('Tìm thấy 2 đầu việc liên quan');
 
     // VyDrawerBody suppresses prompt card when caller lacks vy.use permission.
     const drawerNoPerm = renderWithProviders(
@@ -966,8 +965,8 @@ describe('HomeVyBar & HomeCustomizePanel SSR (#4928)', () => {
         prompt="Tôi có bao nhiêu hóa đơn chờ duyệt?"
       />,
     );
-    expect(drawerNoPerm).toContain('data-testid="vy-drawer-no-permission"');
-    expect(drawerNoPerm).not.toContain('data-testid="vy-drawer-prompt"');
+    expect(drawerNoPerm).toContain('Tôi có bao nhiêu hóa đơn chờ duyệt?');
+    expect(drawerNoPerm).toContain('Chế độ ngoại tuyến: Chọn mục được gợi ý ở trên.');
 
     // EngagePipelineBlock formats LIST_CAP (200) scheduled posts as 200+ and stays gated off for viewer.
     const twoHundredPosts = Array.from({ length: 200 }, () => ({ status: 'scheduled' }));

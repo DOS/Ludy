@@ -49,7 +49,7 @@ export function MeetingTitleSuggest({ meetingId, isRecorder, hasTranscript }: { 
         <Button ref={runRef} size="sm" variant="outline" loading={suggest.isPending} disabled={busy} onClick={() => suggest.mutate()} data-testid="title-suggest-run">
           {t('button')}
         </Button>
-        <span className="text-xs text-muted-foreground">{t('note')}</span>
+        <span className="text-xs text-foreground">{t('note')}</span>
       </div>
       {/* One live region that is always in the page, so the changes are announced. */}
       <div role="status" aria-live="polite" className="space-y-2 empty:hidden">
@@ -71,7 +71,7 @@ export function TitleResult({ answer, picking, onPick, onDismiss }: { answer: Ti
   const t = useTranslations('meetings.titleSuggest');
   if (answer.state === 'none') {
     return (
-      <p className="text-sm text-muted-foreground" data-testid="title-none">
+      <p className="text-sm text-foreground" data-testid="title-none">
         {t('none')}
       </p>
     );
@@ -98,7 +98,7 @@ export function TitleResult({ answer, picking, onPick, onDismiss }: { answer: Ti
           </li>
         ))}
       </ul>
-      {answer.dropped > 0 && <p className="text-xs text-muted-foreground">{t('dropped', { count: String(answer.dropped) })}</p>}
+      {answer.dropped > 0 && <p className="text-xs text-foreground">{t('dropped', { count: String(answer.dropped) })}</p>}
       <Button size="sm" variant="ghost" disabled={picking !== null} onClick={onDismiss} data-testid="title-dismiss">
         {t('dismiss')}
       </Button>

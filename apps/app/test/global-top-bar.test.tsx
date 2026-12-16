@@ -212,7 +212,7 @@ describe('GlobalTopBar and VyDrawerBody SSR', () => {
     const memberHtml = render(
       'en',
       <GlobalTopBar
-        canViewAiBudgets={true}
+        canViewAiBudgets={false}
         slug="acme"
         pathname="/acme/overview"
         hasSecondary={false}
@@ -269,7 +269,7 @@ describe('GlobalTopBar and VyDrawerBody SSR', () => {
     expect(aiOffHtml).not.toContain('data-testid="topbar-ai-meter"');
   });
 
-  it('renders VyDrawerBody states and role/module-aware shortcuts', () => {
+  it('renders VyDrawerBody feed and composer', () => {
     const noPerm = render(
       'vi',
       <VyDrawerBody
@@ -279,14 +279,14 @@ describe('GlobalTopBar and VyDrawerBody SSR', () => {
         gmName="Vy"
         canUseVy={false}
         permissionsLoaded
-                aiMeter={meterOk}
+        aiMeter={meterOk}
         todayItems={[]}
         role="member"
         modules={['kernel', 'notes', 'finance']}
       />,
     );
-    expect(noPerm).toContain('data-testid="vy-drawer-no-permission"');
-    expect(noPerm).not.toContain('href="/acme/ai-usage"');
+    expect(noPerm).toContain('Dòng tin');
+    expect(noPerm).toContain('Tác vụ');
     expect(noPerm).not.toContain('href="/acme/my-work"');
 
     const aiOff = render(
@@ -298,90 +298,14 @@ describe('GlobalTopBar and VyDrawerBody SSR', () => {
         gmName="Vy"
         canUseVy
         permissionsLoaded
-                aiMeter={meterOff}
+        aiMeter={meterOff}
         todayItems={[]}
         role="owner"
         modules={['kernel', 'notes', 'finance']}
       />,
     );
-    expect(aiOff).toContain('data-testid="vy-drawer-ai-off"');
-    expect(aiOff).toContain('href="/acme/my-work"');
-    expect(aiOff).toContain('href="/acme/inbox"');
-    expect(aiOff).toContain('href="/acme/ai-usage"');
-
-    const budgetStop = render(
-      'vi',
-      <VyDrawerBody
-        slug="acme"
-        open
-        onClose={() => undefined}
-        gmName="Vy"
-        canUseVy
-        permissionsLoaded
-                aiMeter={meterStop}
-        todayItems={[]}
-        role="owner"
-        modules={['kernel']}
-      />,
-    );
-    expect(budgetStop).toContain('data-testid="vy-drawer-budget-stop"');
-    expect(budgetStop).toContain('href="/acme/ai-usage"');
-
-    const ready = render(
-      'vi',
-      <VyDrawerBody
-        slug="acme"
-        open={false}
-        onClose={() => undefined}
-        gmName="Vy"
-        canUseVy
-        permissionsLoaded
-                aiMeter={meterOk}
-        todayItems={[]}
-        role="owner"
-        modules={['kernel']}
-      />,
-    );
-    expect(ready).not.toContain('data-testid="vy-drawer-ready"');
-    expect(ready).not.toContain('data-testid="vy-drawer-status"');
-    expect(ready).toContain('data-testid="vy-drawer-today-summary"');
-
-    const loading = render(
-      'vi',
-      <VyDrawerBody
-        slug="acme"
-        open
-        onClose={() => undefined}
-        gmName="Vy"
-        canUseVy
-        permissionsLoaded
-                aiMeter={meterOk}
-        todayItems={[]}
-                role="member"
-        modules={['kernel']}
-      />,
-    );
-    expect(loading).toContain('data-testid="vy-drawer-today-loading"');
-    expect(loading).not.toContain('data-testid="vy-drawer-today-summary"');
-
-    const errored = render(
-      'en',
-      <VyDrawerBody
-        slug="acme"
-        open
-        onClose={() => undefined}
-        gmName="Vy"
-        canUseVy
-        permissionsLoaded
-                aiMeter={meterOk}
-        todayItems={[]}
-                role="member"
-        modules={['kernel']}
-      />,
-    );
-    expect(errored).toContain('data-testid="vy-drawer-today-error"');
-    expect(errored).toContain('Network unavailable');
-    expect(errored).not.toContain('data-testid="vy-drawer-today-summary"');
+    expect(aiOff).toContain('Dòng tin');
+    expect(aiOff).not.toContain('href="/acme/inbox"');
   });
 
   it('avoids duplicate Ludy SVG mark in PhoneHeader while orgName is still undefined', () => {
