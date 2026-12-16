@@ -166,6 +166,8 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.template_version',
   // #542 (Email E5, step 1): subscription topics.
   'ludy_email.topic',
+  // #9174 (Wave 1A-2, step 0; Refs #9093): ludy_finance.ad_invoice_posting link table.
+  'ludy_finance.ad_invoice_posting',
   // #8168: ludy_finance.bank_line_voucher_link graduated to active RLS checks.
   // #7918 -> #7929 (Wave 65a, step 1; Refs #7892): ludy_finance.expense_budget, ludy_finance.recurring_expense_generation, and ludy_finance.recurring_expense_template graduated to active RLS checks.
   // #7986 -> #7990 (Wave 66c, step 1; Refs #7895): ludy_finance.export_template graduated to active RLS checks.
@@ -3003,6 +3005,19 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   'ludy_email.unsubscribe_revocation': {
     make: (o) => ({
       row: { org_id: o.id, id: randomUUID(), token_sha256: hex64() },
+    }),
+  },
+  // #9174 (Wave 1A-2, step 0; Refs #9093): ad_invoice_posting link table.
+  // Takes the org's default legal entity via b_legal_entity; append-only (SELECT and INSERT only). Lands in PENDING_TABLES before its migration.
+  'ludy_finance.ad_invoice_posting': {
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        ad_invoice_id: randomUUID(),
+        journal_voucher_id: randomUUID(),
+        proposal_id: randomUUID(),
+      },
     }),
   },
   // The number of a bank account (#2183): the digits a statement file names, recorded on a bank account of an entity (the
