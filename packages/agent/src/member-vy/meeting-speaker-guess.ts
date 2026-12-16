@@ -417,11 +417,12 @@ export function checkSpeakerGuesses(
       dropped += 1;
       continue;
     }
-    const citedSegment = segments.find(
+    const covering = segments.filter(
       (s) => s.speakerLabel === label && seconds >= Math.floor(s.startSeconds) && seconds <= Math.ceil(s.endSeconds),
     );
-    // The cited line reads like an instruction to the model (#9323): a guess resting on it repeats an injected line.
-    if (!citedSegment || readsLikeInstruction(citedSegment.text)) {
+    const citedSegment = covering[0];
+    // Every line of this speaker that covers the cited second reads like an instruction to the model (#9323): a guess resting on them repeats an injected line.
+    if (!citedSegment || covering.every((s) => readsLikeInstruction(s.text))) {
       dropped += 1;
       continue;
     }
