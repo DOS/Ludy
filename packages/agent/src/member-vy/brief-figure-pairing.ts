@@ -34,6 +34,18 @@ export const withoutDays = (text: string): string => text.replace(DATE, ' ');
 export const sameDay = (claimed: Day, held: Day): boolean =>
   held.m === claimed.m && held.d === claimed.d && (claimed.y === null || held.y === null || held.y === claimed.y);
 
+// Each figure of a clause needs a figure of its own in the fact (#9392): "2 trên 2 người đã ký" is not "signed: 1 of 2", whose only 2 is the second figure of the fact, although every figure of the clause is written
+// somewhere in it. A figure the clause writes twice must be written twice. Linear: the fact's figures are few (a line of at most 600 characters), the clause's are checked one by one.
+function figuresHeldOnce(clause: readonly Figure[], held: readonly Figure[]): boolean {
+  const used = new Array<boolean>(held.length).fill(false);
+  for (const figure of clause) {
+    const at = held.findIndex((k, index) => !used[index] && sameFigure(k, figure));
+    if (at < 0) return false;
+    used[at] = true;
+  }
+  return true;
+}
+
 const TOKEN = /(?<![\p{L}\p{N}])\p{L}(?:[\p{L}\p{N}]|-(?=[\p{L}\p{N}]))*/gu;
 const CLAUSE_SEP = /([;\n]|[.!?,](?=\s|$)|\s(?:và|and)\s)/giu;
 const MAX_CLAUSES = 400;
@@ -155,11 +167,7 @@ export function briefFiguresPaired(sentenceText: string, citedTexts: readonly st
     if (clauseDays.length === 0 && clauseFigures.length === 0) continue;
 
     // Same-fact holder check: every figure and date in one clause must belong to at least one common cited fact.
-    const holders = factInfos.filter(
-      (f) =>
-        clauseDays.every((d) => f.days.some((k) => sameDay(d, k))) &&
-        clauseFigures.every((g) => f.figures.some((k) => sameFigure(k, g))),
-    );
+    const holders = factInfos.filter((f) => clauseDays.every((d) => f.days.some((k) => sameDay(d, k))) && figuresHeldOnce(clauseFigures, f.figures));
     if (holders.length === 0) return false;
 
     // Intra-fact swap check: reject swapped amounts within every holding fact.

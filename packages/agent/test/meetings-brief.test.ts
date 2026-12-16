@@ -156,6 +156,25 @@ describe('checkBrief', () => {
     expect(verdict('Cơ hội 500.000.000 đồng, dự kiến chốt 20/12.', [1])).toBe(1);
   });
 
+  it('holds a count to a figure of its own in the cited fact: "2 trên 2" is not "signed: 1 of 2" (#9392)', () => {
+    const sign = [
+      { text: 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp bơ sáu tháng (in progress; signed: 1 of 2; expires: 2026-12-05)' },
+      { text: 'Customer receivable for Khách sạn Biển Xanh: 12.000.000 VND; 2 open invoices; 1 overdue; overdue: 8.000.000 VND' },
+      { text: 'Open item: Gửi 2 bản ký cuối (not given to anyone yet); done 2 of 2' },
+    ];
+    const kept = (text: string, cites: number[]) => checkBrief(answer([{ text, cites }]), sign).sentences.length;
+    // a count the fact writes once, written twice
+    expect(kept('Hợp đồng cung cấp bơ có 2 trên 2 người đã ký.', [1])).toBe(0);
+    expect(kept('Hợp đồng cung cấp bơ có 1 trên 2 người đã ký.', [1])).toBe(1);
+    expect(kept('Hợp đồng cung cấp bơ có 2 người ký.', [1])).toBe(1);
+    // a count the fact writes twice may be written twice
+    expect(kept('Đã xong 2 trên 2 bản.', [3])).toBe(1);
+    // a figure the fact does not write at all is dropped as before
+    expect(kept('Hợp đồng cung cấp bơ có 3 trên 2 người đã ký.', [1])).toBe(0);
+    // an amount and a count of the same fact still pair
+    expect(kept('Còn nợ 12.000.000 VND trên 2 hóa đơn, 1 quá hạn.', [2])).toBe(1);
+  });
+
   it('refuses an answer that is not the expected object, and says nothing of an empty one', () => {
     expect(() => checkBrief('not json', facts)).toThrow(BriefError);
     expect(() => checkBrief('{"other": []}', facts)).toThrow(BriefError);
