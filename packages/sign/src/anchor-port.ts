@@ -387,7 +387,7 @@ function deriveSandboxReceipt(merkleRoot: string, now?: () => Date): {
 export class SandboxHashAnchorProvider implements HashAnchorProvider {
   readonly id: string;
   readonly kind: HashAnchorKind = 'custom';
-  private readonly now?: () => Date;
+  private readonly now: (() => Date) | undefined;
   private readonly explorerUrlTemplate: string | null;
 
   constructor(options: SandboxHashAnchorProviderOptions = {}) {
@@ -466,9 +466,19 @@ export interface HttpHashAnchorProviderOptions {
   readonly fetch?: typeof fetch;
 }
 
-async function readBoundedText(response: Response, maxBytes: number): Promise<string> {
+async function readBoundedText(
+  response: Response,
+  maxBytes: number,
+  signal: AbortSignal,
+): Promise<string> {
+  if (signal.aborted) {
+    throw new HashAnchorError('timeout', 'anchor response read timed out or was aborted');
+  }
   if (!response.body) {
     const text = await response.text();
+    if (signal.aborted) {
+      throw new HashAnchorError('timeout', 'anchor response read timed out or was aborted');
+    }
     if (Buffer.byteLength(text, 'utf8') > maxBytes) {
       throw new HashAnchorError('invalid_response', 'anchor response exceeded size limit');
     }
@@ -477,8 +487,16 @@ async function readBoundedText(response: Response, maxBytes: number): Promise<st
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
+  const onAbort = () => {
+    void reader.cancel(new HashAnchorError('timeout', 'anchor response read timed out or was aborted'));
+  };
+  signal.addEventListener('abort', onAbort, { once: true });
   try {
     while (true) {
+      if (signal.aborted) {
+        await reader.cancel();
+        throw new HashAnchorError('timeout', 'anchor response read timed out or was aborted');
+      }
       const { done, value } = await reader.read();
       if (done) break;
       if (value) {
@@ -491,6 +509,7 @@ async function readBoundedText(response: Response, maxBytes: number): Promise<st
       }
     }
   } finally {
+    signal.removeEventListener('abort', onAbort);
     reader.releaseLock();
   }
   return Buffer.concat(chunks).toString('utf8');
@@ -514,7 +533,7 @@ export class HttpHashAnchorProvider implements HashAnchorProvider {
 
   constructor(options: HttpHashAnchorProviderOptions) {
     this.id = normalizeProviderId(options.id, 'http');
-    const kind = options.kind ?? 'custom';
+    const kind: string = options.kind ?? 'custom';
     if (!isHashAnchorKind(kind) || kind === 'none') {
       throw new HashAnchorError('invalid_input', 'HttpHashAnchorProvider kind must be a non-none HashAnchorKind');
     }
@@ -588,15 +607,22 @@ export class HttpHashAnchorProvider implements HashAnchorProvider {
       }
     }
 
-    let response: Response;
+    let rawText: string;
     try {
-      response = await this.fetchImpl(url, {
+      const response = await this.fetchImpl(url, {
         method: 'POST',
         headers,
         body: JSON.stringify(payload),
         redirect: 'error',
         signal: controller.signal,
       });
+      if (response.status >= 300 && response.status < 400) {
+        throw new HashAnchorError('unsafe_url', 'anchor HTTP redirects are forbidden');
+      }
+      if (!response.ok) {
+        throw new HashAnchorError('unavailable', `anchor endpoint returned HTTP ${response.status}`);
+      }
+      rawText = await readBoundedText(response, MAX_ANCHOR_RESPONSE_BYTES, controller.signal);
     } catch (err: unknown) {
       if (err instanceof HashAnchorError) throw err;
       if (timedOut || controller.signal.aborted) {
@@ -613,14 +639,6 @@ export class HttpHashAnchorProvider implements HashAnchorProvider {
       }
     }
 
-    if (response.status >= 300 && response.status < 400) {
-      throw new HashAnchorError('unsafe_url', 'anchor HTTP redirects are forbidden');
-    }
-    if (!response.ok) {
-      throw new HashAnchorError('unavailable', `anchor endpoint returned HTTP ${response.status}`);
-    }
-
-    const rawText = await readBoundedText(response, MAX_ANCHOR_RESPONSE_BYTES);
     let parsed: unknown;
     try {
       parsed = JSON.parse(rawText);
