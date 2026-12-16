@@ -1062,6 +1062,18 @@ const WORDY_CONNECTORS: ReadonlySet<string> = new Set(['và', 'va', 'với', 'vo
 const WORDY_UNITS: ReadonlySet<string> = new Set(['cái', 'cai', 'chiếc', 'chiec', 'hộp', 'hop', 'gói', 'goi', 'bộ', 'bo', 'con', 'ly', 'đôi', 'doi', 'ml', 'l', 'k', 'tr', 'tỷ', 'ty', 'đ', 'd', 'm', 'kg', 'g', 'cm', 'mm', 'km', 'h', 'hz', 'gb', 'mb', 'tb', 'thùng', 'thung', 'xe', 'ca', 'lô', 'lo', 'sp', 'mét', 'met']);
 // The letters of a short word, in lower case (the signs inside it left out).
 const shortWordKey = (token: string): string => trimEdges(token, '(["\'\u201c', ')]"\'\u201d:;,.').replace(/[^\p{L}]/gu, '').toLowerCase();
+// A group of just 84 followed right away by another group of digits ("84 886 x 3610 x 31 kg"): the country code of a number, where a quantity list has a word after its 84 ("84 kg 3304 kg ...") (#9305).
+function bareCountryCode(tokens: readonly string[], kinds: readonly (WindowKind | undefined)[], first: number): boolean {
+  if (trimEdges(tokens[first] as string, '(["\'\u201c', ')]"\'\u201d:;,.') !== '84') return false;
+  for (let next = first + 1; next < tokens.length && next <= first + 3; next += 1) {
+    const token = tokens[next] as string;
+    if (token === '') continue;
+    const kind = kinds[next] ?? windowKind(token);
+    if (kind === 'digits') return true;
+    if (kind !== 'filler') return false;
+  }
+  return false;
+}
 // A + in front of the first group of a number, attached ("+84") or alone ("+ 84"): not when it follows a figure or a unit, where it is an addition ("8 kg + 518 x 822 x 340 mm").
 function plusPrefix(tokens: readonly string[], first: number): boolean {
   let at = first;
@@ -1263,16 +1275,20 @@ export function scrubContactDetails(raw: string, maxCodePoints: number): string 
           // One group of digits is stripped by the phone runs on its own: only a number cut into groups needs the window.
           // A number with letters among its digits needs 9, a mobile number without its 0: codes of two or three small figures next to a link are no phone number.
           if (found === null || found.groups < 2 || found.digits < (found.letters && placed !== 'wordy' ? WINDOW_DIGITS_MIN + 1 : WINDOW_DIGITS_MIN)) continue;
-          // The wordy reading reads the size of a phone number only (9 to 12 digits): a list of quantities joined by the same unit ("2083 cái 13 cái 99 cái") is longer or shorter.
-          if (placed === 'wordy' && found.digits > WORDY_DIGITS_MAX) continue;
           // And the shape of one: a 0 and 9 or 10 digits, a mobile number without its 0 (3, 5, 7, 8 or 9 and 8 more) or 84 and 9 or 10 digits: "1200 x 600 x 1800" (12006001800) is a size, no phone number.
           if (placed === 'wordy') {
             let joined = '';
             for (let i = found.first; i <= found.last; i += 1) if (!removedAt[i]) joined += ((tokens[i] as string).match(DIGIT_GROUP) ?? []).join('');
-            if (!WORDY_PHONE_SHAPE.test(joined)) continue;
+            // The wordy reading reads the size of a phone number (9 to 12 digits): a list of quantities joined by the same unit ("2083 cái 13 cái 99 cái") is longer or shorter. A longer run is read for its start only,
+            // when the start is known (a number after the link, or one before it whose start the window did not cut: no digits go on past it) and marks a phone number: its 0, or 84 and 9 digits behind a + ("0815 x 555 x 651 x 216 x 505 x 832 x 7", #9305):
+            // a list of figures that goes on after a phone number does not hide it.
+            const long = found.digits > WORDY_DIGITS_MAX || (found.digits === WORDY_DIGITS_MAX && !WORDY_PHONE_SHAPE.test(joined));
+            const plus = plusPrefix(tokens, found.first);
+            const marked = plus || (/^84\d{9,10}$/u.test(joined) && bareCountryCode(tokens, kinds, found.first));
+            if (long ? !((step === 1 || found.cutDigits === '') && (/^0\d{9}/u.test(joined) || (/^84\d{9}/u.test(joined) && plus))) : !WORDY_PHONE_SHAPE.test(joined)) continue;
             // A unit next to the figures excuses the 9 digits of a mobile number without its 0 (or 84 and 9 or 10 digits) only: a number with its 0 is a phone number next to "kg" as well (#9192).
-            // A number that starts with its 0 or with a + is a phone number next to any word; so is one whose start is out of the window when that start makes it one (#9269).
-            const prefixed = WORDY_PHONE_PREFIXED.test(joined) || (found.cutDigits !== '' && WORDY_PHONE_SHAPE.test(found.cutDigits + joined)) || plusPrefix(tokens, found.first);
+            // A number that starts with its 0, with a + or with a bare 84 group is a phone number next to any word; so is one whose start is out of the window when that start makes it one (#9269).
+            const prefixed = long || WORDY_PHONE_PREFIXED.test(joined) || (found.cutDigits !== '' && WORDY_PHONE_SHAPE.test(found.cutDigits + joined)) || marked;
             if (found.unit && !prefixed) continue;
             if (found.unitBeyond && WORDY_PHONE_NINE.test(joined) && !prefixed) continue;
           }
