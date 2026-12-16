@@ -1503,7 +1503,8 @@ async function meetingsView(
     );
   }
 
-  out.push(...(await agendaView(state, me, token, detectedTab !== null)));
+  const agenda = await agendaView(state, me, token, detectedTab !== null);
+  out.push(...agenda.beforeCard);
 
   if (!consentMethodLoaded) {
     if (draft.consentMethod === '') {
@@ -1761,6 +1762,7 @@ async function meetingsView(
       h('button', { class: 'btn-outline btn-block btn-sm', onclick: () => void turnOff() }, T.meetingsOff),
     ),
   );
+  out.push(...agenda.afterCard);
   out.push(...(await recentMeetingsView(state, me, token, onMount)));
   return out;
 }
@@ -2045,18 +2047,26 @@ function renderAgendaPrepCard(item: AgendaPrepItem, openUrl: string | null): Nod
 
 // The "Sắp họp" cards (B2, #3166): the member's next meetings, when the token holds the agenda scope; one button to ask for it when it does not. A click on "Ghi cuộc họp này" only fills the
 // title below; the consent step, the confirmations and "Bắt đầu ghi" are the member's, as always. A failing read (an old server, a refused scope) draws nothing.
-async function agendaView(state: State, me: Me, token: string, liveCallDetected = false): Promise<Node[]> {
+async function agendaView(
+  state: State,
+  me: Me,
+  token: string,
+  liveCallDetected = false,
+): Promise<{ beforeCard: Node[]; afterCard: Node[] }> {
   if (!me.scopes.includes(AGENDA_SCOPE)) {
-    return [
-      h(
-        'div',
-        { class: 'agenda', id: 'agenda-ask' },
-        h('p', { class: 'note' }, T.agendaNote),
-        h('button', { class: 'btn-secondary btn-sm', id: 'agenda-on', onclick: () => void signIn(state, true) }, T.agendaOn),
-      ),
-    ];
+    return {
+      beforeCard: [],
+      afterCard: [
+        h(
+          'div',
+          { class: 'agenda', id: 'agenda-ask' },
+          h('p', { class: 'note' }, T.agendaNote),
+          h('button', { class: 'btn-secondary btn-sm', id: 'agenda-on', onclick: () => void signIn(state, true) }, T.agendaOn),
+        ),
+      ],
+    };
   }
-  if (me.features.agenda !== true) return [];
+  if (me.features.agenda !== true) return { beforeCard: [], afterCard: [] };
   // Read once for each token while this popup is open: a redraw (a language toggle, a copied notice, a filled title) does not ask the server again, and each read is an audit row there.
   if (agendaRead?.token !== token) {
     agendaRead = { token, promise: createClient(state.apiAddress, token).agendaNext().catch(() => null) };
@@ -2064,9 +2074,14 @@ async function agendaView(state: State, me: Me, token: string, liveCallDetected 
     collapsedPrepIds.clear();
   }
   const next: AgendaNext | null = await agendaRead.promise;
-  if (!next) return [];
-  if (!next.enabled) return liveCallDetected ? [] : [h('p', { class: 'note', id: 'agenda-off' }, T.agendaOff)];
-  if (next.events.length === 0) return [];
+  if (!next) return { beforeCard: [], afterCard: [] };
+  if (!next.enabled) {
+    return {
+      beforeCard: [],
+      afterCard: liveCallDetected ? [] : [h('p', { class: 'note', id: 'agenda-off' }, T.agendaOff)],
+    };
+  }
+  if (next.events.length === 0) return { beforeCard: [], afterCard: [] };
 
   const prepByAgendaId = new Map<string, AgendaPrepItem>();
   if (next.events.some((ev) => typeof ev.id === 'string')) {
@@ -2129,15 +2144,18 @@ async function agendaView(state: State, me: Me, token: string, liveCallDetected 
     agendaCtrl.toggleOpen();
   });
 
-  return [
-    h(
-      'div',
-      { class: 'agenda', id: 'agenda' },
-      h('div', { class: 'agenda-header' }, h('strong', {}, T.agendaTitle), agendaToggle),
-      agendaBody,
-      ...(agendaNote ? [h('p', { class: 'note', id: 'agenda-filled', role: 'status' }, agendaNote)] : []),
-    ),
-  ];
+  return {
+    beforeCard: [
+      h(
+        'div',
+        { class: 'agenda', id: 'agenda' },
+        h('div', { class: 'agenda-header' }, h('strong', {}, T.agendaTitle), agendaToggle),
+        agendaBody,
+        ...(agendaNote ? [h('p', { class: 'note', id: 'agenda-filled', role: 'status' }, agendaNote)] : []),
+      ),
+    ],
+    afterCard: [],
+  };
 }
 
 // Puts the event's title in the recording form and nothing else: no consent is ticked, nothing starts.

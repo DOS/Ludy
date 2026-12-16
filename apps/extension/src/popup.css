@@ -148,7 +148,7 @@ body {
 .shell {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 5px;
 }
 
 /* Typography & basic helpers */
@@ -219,7 +219,7 @@ p {
   padding: 8px 10px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 5px;
 }
 
 /* Signed-out welcome */
@@ -272,7 +272,7 @@ p {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 5px 8px;
+  padding: 4px 8px;
   background: var(--card);
   border: 1px solid var(--border);
   border-radius: var(--radius-card);
@@ -583,7 +583,7 @@ textarea[aria-invalid='true'] {
 input[type='text'],
 input[type='date'],
 select {
-  min-height: 32px;
+  min-height: 30px;
 }
 
 textarea {
@@ -605,7 +605,7 @@ textarea {
 
 .note-compact {
   font-size: 11px;
-  line-height: 1.35;
+  line-height: 1.28;
 }
 
 /* Live meeting detection banner */
@@ -613,7 +613,7 @@ textarea {
   display: flex;
   align-items: center;
   gap: 7px;
-  padding: 6px 10px;
+  padding: 5px 8px;
   border-radius: var(--radius-card);
   background: var(--live-green-soft);
   border: 1px solid var(--live-green-border);
@@ -692,20 +692,20 @@ textarea {
   background: var(--bg);
   border: 1px solid var(--border);
   border-radius: var(--radius-card);
-  padding: 7px 8px;
+  padding: 6px 8px;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 4px;
 }
 
 .consent .note {
   font-size: 11px;
-  line-height: 1.3;
+  line-height: 1.28;
 }
 
 .consent .check-row label {
-  font-size: 11.5px;
-  line-height: 1.3;
+  font-size: 11px;
+  line-height: 1.28;
 }
 
 .consent-header {
@@ -750,8 +750,8 @@ textarea {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  min-height: 28px;
-  padding: 4px 8px;
+  min-height: 26px;
+  padding: 3px 8px;
   border-radius: var(--radius-control);
   transition-property: background-color, border-color, color;
   transition-duration: var(--motion-duration-press);

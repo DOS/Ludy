@@ -820,6 +820,22 @@ test('compact popup fits Start button inside 600px viewport, collapses options w
     await page.close();
   }
 
+  fakeApi.scopes = ['meetings', 'notes'];
+  fakeApi.features = { meetings: true, notes: true };
+  const dualPage = await popupGranted();
+  try {
+    await dualPage.setViewportSize({ width: 340, height: 600 });
+    await expect(dualPage.locator('#tab-meetings')).toBeVisible();
+    await expect(dualPage.locator('#start')).toBeVisible();
+    const dualStartBox = await dualPage.locator('#start').boundingBox();
+    expect(dualStartBox).not.toBeNull();
+    expect(dualStartBox!.y + dualStartBox!.height).toBeLessThanOrEqual(600);
+  } finally {
+    fakeApi.scopes = ['meetings'];
+    fakeApi.features = { meetings: true, notes: false };
+    await dualPage.close();
+  }
+
   fakeApi.created.length = 0;
   fakeApi.uploads.length = 0;
   const offscreenPage = await context.newPage();
