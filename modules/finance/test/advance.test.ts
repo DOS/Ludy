@@ -19,7 +19,7 @@ describe('buildStaffAdvances', () => {
   const asOf = '2026-12-06';
   it('lists only the persons with a debit balance, with the oldest unsettled date and the days open', () => {
     const built = buildStaffAdvances([person('b', 'An', '300', '2026-01-10'), person('a', 'Bình', '0', '2026-02-01'), person('c', 'Chi', '-50', '2026-02-01')], asOf);
-    expect(built.persons).toEqual([{ partyId: 'b', name: 'An', balance: '300', oldestDate: '2026-01-10', daysOpen: 330 }]);
+    expect(built.persons).toEqual([{ partyId: 'b', name: 'An', balance: '300', oldestDate: '2026-01-10', isOverdue: true, daysOpen: 330 }]);
     expect(built.total).toBe('300');
   });
 
@@ -34,7 +34,7 @@ describe('buildStaffAdvances', () => {
 
   it('puts a person with no date last, with no days, never today', () => {
     const built = buildStaffAdvances([person('b', 'Bình', '9000', null), person('a', 'An', '100', '2026-02-01')], asOf);
-    expect(built.persons.map((p) => [p.partyId, p.oldestDate, p.daysOpen])).toEqual([['a', '2026-02-01', 308], ['b', null, null]]);
+    expect(built.persons.map((p) => [p.partyId, p.oldestDate, p.isOverdue, p.daysOpen])).toEqual([['a', '2026-02-01', true, 308], ['b', null, false, null]]);
     expect(built.total).toBe('9100');
   });
 

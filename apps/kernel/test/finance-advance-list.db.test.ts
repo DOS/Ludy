@@ -139,7 +139,7 @@ suite('finance.advance.list (#6916)', () => {
       ['Bình', '1000', day(-30), false, 30],
     ]);
     // Read as of a past day: the later movements are not there yet.
-    expect(summary(await advances(o, { asOf: day(-95) }))).toEqual([['An', '500', day(-100), true, 5]]);
+    expect(summary(await advances(o, { asOf: day(-95) }))).toEqual([['An', '500', day(-100), false, 5]]);
   });
 
   it('finds the oldest advance a person credits do not cover whole, over all of their lines, however many persons and lines', async () => {
