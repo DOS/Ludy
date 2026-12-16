@@ -4,6 +4,7 @@
 import { useRef } from 'react';
 import { ActivityIndicator, Pressable, Text, View } from 'react-native';
 import {
+  AUDIO_SKIP_SECONDS,
   formatPlaybackRateLabel,
   type MeetingAudioSnapshot,
 } from '../../platform/audio-player.ts';
@@ -14,8 +15,14 @@ import {
   audioErrorMessageKey,
   computeAudioProgressRatio,
   formatPlaybackClock,
+  seekSecondsFromAccessibilityAction,
   seekSecondsFromTrackTap,
 } from './model.ts';
+
+const SEEK_TRACK_ACCESSIBILITY_ACTIONS: ReadonlyArray<{ readonly name: 'increment' | 'decrement' }> = [
+  { name: 'increment' },
+  { name: 'decrement' },
+];
 
 export interface AudioMiniPlayerCardProps {
   snapshot: MeetingAudioSnapshot;
@@ -283,6 +290,7 @@ export function AudioMiniPlayerCard(props: AudioMiniPlayerCardProps) {
 
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
         <Pressable
+          accessible
           accessibilityRole="adjustable"
           accessibilityLabel={t('meetings.detail.audio.seekTrackA11y', {
             current: currentLabel,
@@ -295,7 +303,22 @@ export function AudioMiniPlayerCard(props: AudioMiniPlayerCardProps) {
             text: `${currentLabel} / ${durationLabel}`,
           }}
           accessibilityState={{ disabled: effectiveDuration <= 0 || controlsDisabled }}
+          accessibilityActions={
+            effectiveDuration <= 0 || controlsDisabled ? undefined : SEEK_TRACK_ACCESSIBILITY_ACTIONS
+          }
           disabled={effectiveDuration <= 0 || controlsDisabled}
+          onAccessibilityAction={(event) => {
+            if (effectiveDuration <= 0 || controlsDisabled) return;
+            const target = seekSecondsFromAccessibilityAction(
+              event.nativeEvent.actionName,
+              clampedCurrent,
+              effectiveDuration,
+              AUDIO_SKIP_SECONDS,
+            );
+            if (target !== null) {
+              onSeekTo(target);
+            }
+          }}
           onLayout={(event) => {
             trackWidthRef.current = event.nativeEvent.layout.width;
           }}

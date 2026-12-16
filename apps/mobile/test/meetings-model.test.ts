@@ -73,6 +73,7 @@ import {
   sanitizeAgendaNext,
   sanitizeAgendaPrep,
   SECTION_TEXT_MAX,
+  seekSecondsFromAccessibilityAction,
   seekSecondsFromTrackTap,
   selectCleanActionItems,
   shouldAutoCopyVySummary,
@@ -1305,7 +1306,7 @@ describe('Slice 3e transcript search, segment jump, and shareable minutes link h
       text: `Dòng ${idx + 1}`,
       stage: 'published' as const,
       corrected: false,
-      source: 'machine' as const,
+      source: 'ludy' as const,
     }));
     const focusedWin = buildTranscriptWindow(manySegs, {
       focusedSegmentId: manySegs[10]?.id,
@@ -1324,6 +1325,12 @@ describe('Slice 3e transcript search, segment jump, and shareable minutes link h
     expect(seekSecondsFromTrackTap(100, 200, 120)).toBe(60);
     expect(seekSecondsFromTrackTap(-10, 200, 120)).toBe(0);
     expect(seekSecondsFromTrackTap(100, 0, 120)).toBeNull();
+    expect(seekSecondsFromAccessibilityAction('increment', 30, 120)).toBe(45);
+    expect(seekSecondsFromAccessibilityAction('increment', 112, 120)).toBe(120);
+    expect(seekSecondsFromAccessibilityAction('decrement', 10, 120)).toBe(0);
+    expect(seekSecondsFromAccessibilityAction('decrement', 45, 120)).toBe(30);
+    expect(seekSecondsFromAccessibilityAction('activate', 30, 120)).toBeNull();
+    expect(seekSecondsFromAccessibilityAction('increment', 30, 0)).toBeNull();
 
     expect(
       canShowMeetingAudioPlayer({
@@ -1384,6 +1391,8 @@ describe('Slice 3e transcript search, segment jump, and shareable minutes link h
     expect(detailSource).toContain('setAutoFollow(false)');
     expect(miniPlayerSource).toContain('minHeight: 48');
     expect(miniPlayerSource).toContain('tabular-nums');
+    expect(miniPlayerSource).toContain('accessibilityActions');
+    expect(miniPlayerSource).toContain('onAccessibilityAction');
     expect(miniPlayerSource).toContain('onCycleRate');
     expect(miniPlayerSource).toContain('onToggleAutoFollow');
   });

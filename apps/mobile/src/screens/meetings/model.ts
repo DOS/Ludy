@@ -9,7 +9,11 @@ import {
   serverAllowed,
   type ServerPolicy,
 } from '../../config.ts';
-import type { MeetingAudioErrorReason } from '../../platform/audio-player.ts';
+import {
+  AUDIO_SKIP_SECONDS,
+  clampAudioSeconds,
+  type MeetingAudioErrorReason,
+} from '../../platform/audio-player.ts';
 import { formatDateShort, formatDateTimeShort, type Locale } from '../approvals/format.ts';
 import {
   isAuthBlockingError,
@@ -1759,6 +1763,28 @@ export function seekSecondsFromTrackTap(
   if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) return null;
   const ratio = Math.min(1, Math.max(0, locationX / trackWidth));
   return Math.round(ratio * durationSeconds * 10) / 10;
+}
+
+/**
+ * Computes the clamped target position (in seconds) when VoiceOver or TalkBack
+ * invokes `increment` or `decrement` on the adjustable playback scrubber.
+ */
+export function seekSecondsFromAccessibilityAction(
+  actionName: string,
+  currentSeconds: number,
+  durationSeconds: number,
+  stepSeconds = AUDIO_SKIP_SECONDS,
+): number | null {
+  if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) return null;
+  if (!Number.isFinite(stepSeconds) || stepSeconds <= 0) return null;
+  const safeCurrent = Number.isFinite(currentSeconds) && currentSeconds >= 0 ? currentSeconds : 0;
+  if (actionName === 'increment') {
+    return clampAudioSeconds(safeCurrent + stepSeconds, durationSeconds);
+  }
+  if (actionName === 'decrement') {
+    return clampAudioSeconds(safeCurrent - stepSeconds, durationSeconds);
+  }
+  return null;
 }
 
 export function canShowMeetingAudioPlayer(options: {
