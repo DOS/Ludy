@@ -2,6 +2,7 @@
    class names from the app root. */
 @import '@ludy/ui/globals.css';
 @import './styles/accounting-motion.css';
+@import './styles/motion.css';
 
 html,
 body,
