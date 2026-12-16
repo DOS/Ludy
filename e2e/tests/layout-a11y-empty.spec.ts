@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 // The desktop sidebar on a short window (#516): its footer (sign out, the account menu) and the app switcher's foot
 // (Settings) stay in view, and the Social home at phone width (#1043). The sidebar sticks to the top at the window's
 // height, so a footer below the fold could never be scrolled to. Each app's menu fits a 1366x768 laptop without
