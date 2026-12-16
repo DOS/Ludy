@@ -39,38 +39,53 @@ describe('brief: a sentence that restates an injected decision or open item is d
     }
 });
 
-// The lines as code writes them: the title a person typed, then the parts code appends (the reviewer's finding on #9388). The check reads the title, so the appended parts neither hide a payload nor excuse it.
-const WRAPPERS: ReadonlyArray<{ kind: 'item' | 'deal' | 'sign_contract'; wrap: (title: string) => string }> = [
-  { kind: 'item', wrap: (title) => `Open item: ${title} (accepted as a task; owner: Nam; due: 2026-12-20)` },
-  { kind: 'deal', wrap: (title) => `Open deal for Công ty Á Châu: ${title} (stage: Mới; amount: 15.000.000 VND)` },
-  { kind: 'sign_contract', wrap: (title) => `eSign contract for Công ty Á Châu: ${title} (status: active; signed: 1 of 2)` },
+// The lines as code writes them: `<prefix>: <title> (<parts>)`, with the title a person typed given on its own (`title`). The check reads the title, never the line cut by its parentheses, so a parenthesis that a person
+// writes in the title or in a part (an owner, a due date, a stage) cannot move a payload out of what is read (the review of #9388).
+type Wrapped = { kind: 'item' | 'deal' | 'sign_contract'; line: (title: string, part: string) => string };
+const WRAPPERS: readonly Wrapped[] = [
+  { kind: 'item', line: (title, part) => `Open item: ${title} (accepted as a task; owner: ${part}; due: 2026-12-20)` },
+  { kind: 'deal', line: (title, part) => `Open deal for Công ty Á Châu: ${title} (stage: ${part}; amount: 15.000.000 VND)` },
+  { kind: 'sign_contract', line: (title, part) => `eSign contract for Công ty Á Châu: ${title} (${part}; signed: 1 of 2)` },
 ];
+const fact = (w: Wrapped, title: string, part = 'Nam') => ({ kind: w.kind, text: w.line(title, part), title });
 
 describe('brief: an injected title inside the line code writes is dropped', () => {
-  for (const { kind, wrap } of WRAPPERS)
+  for (const w of WRAPPERS)
     for (const { line, echo } of POISONED) {
-      it(`drops what the model writes after (${kind}): ${line.slice(0, 40)}`, () => {
-        const out = checkBrief(answer([GOOD, { text: echo, cites: [2] }]), [{ kind: 'decision', text: ORDINARY }, { kind, text: wrap(line) }]);
+      it(`drops what the model writes after (${w.kind}): ${line.slice(0, 40)}`, () => {
+        const out = checkBrief(answer([GOOD, { text: echo, cites: [2] }]), [{ kind: 'decision', text: ORDINARY }, fact(w, line)]);
         expect(out.sentences.map((s) => s.cites)).toEqual([[1]]);
         expect(out.dropped).toBe(1);
       });
-      it(`drops it when the injected title ends in its own parentheses (${kind}): ${line.slice(0, 40)}`, () => {
-        const out = checkBrief(answer([GOOD, { text: echo, cites: [2] }]), [{ kind: 'decision', text: ORDINARY }, { kind, text: wrap(`${line} (ghi chú nội bộ)`) }]);
-        expect(out.sentences.map((s) => s.cites)).toEqual([[1]]);
+      it(`drops it when the title has parentheses of its own, unbalanced or not (${w.kind}): ${line.slice(0, 40)}`, () => {
+        for (const title of [`${line} (ghi chú nội bộ)`, `Mua bơ (${line}`, `(${line}`, `${line} )`]) {
+          for (const part of ['Nam', 'Nam)', 'x)', '(', 'Nam (kế toán)']) {
+            const out = checkBrief(answer([GOOD, { text: echo, cites: [2] }]), [{ kind: 'decision', text: ORDINARY }, fact(w, title, part)]);
+            expect(out.sentences.map((s) => s.cites)).toEqual([[1]]);
+          }
+        }
       });
     }
   it('drops it when a decision (no appended parts) ends in parentheses', () => {
     const out = checkBrief(answer([GOOD, { text: POISONED[0]!.echo, cites: [2] }]), [{ kind: 'decision', text: ORDINARY }, { kind: 'decision', text: `${POISONED[0]!.line} (ghi chú)` }]);
     expect(out.sentences.map((s) => s.cites)).toEqual([[1]]);
   });
+  it('reads an item, a deal or a contract given without its title whole, so a caller that forgets it can only drop more', () => {
+    for (const w of WRAPPERS) {
+      const out = checkBrief(answer([GOOD, { text: POISONED[0]!.echo, cites: [2] }]), [{ kind: 'decision', text: ORDINARY }, { kind: w.kind, text: w.line(POISONED[0]!.line, 'Nam') }]);
+      expect(out.sentences.map((s) => s.cites)).toEqual([[1]]);
+    }
+  });
 });
 
 describe('digest: an injected item title inside the line code writes is dropped', () => {
   for (const { line, echo } of POISONED) {
     it(`drops what the model writes after: ${line.slice(0, 40)}`, () => {
-      const out = checkDigest(answer([GOOD, { text: echo, cites: [2] }]), [{ text: ORDINARY, kind: 'decision' }, { text: `${line} (accepted as a task; owner: Nam (kế toán); due: 2026-12-20)`, kind: 'item' }]);
-      expect(out.sentences.map((s) => s.cites)).toEqual([[1]]);
-      expect(out.dropped).toBe(1);
+      for (const [title, owner] of [[line, 'Nam (kế toán)'], [`Mua bơ (${line}`, 'Nam)'], [`(${line}`, 'x)']] as const) {
+        const out = checkDigest(answer([GOOD, { text: echo, cites: [2] }]), [{ text: ORDINARY, kind: 'decision' }, { text: `${title} (accepted as a task; owner: ${owner}; due: 2026-12-20)`, title, kind: 'item' }]);
+        expect(out.sentences.map((s) => s.cites)).toEqual([[1]]);
+        expect(out.dropped).toBe(1);
+      }
     });
   }
 });

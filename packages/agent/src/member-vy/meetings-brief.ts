@@ -32,6 +32,8 @@ export const BRIEF_LIMITS = {
 export interface BriefFactInput {
   kind: 'decision' | 'item' | 'deal' | 'supplier_payable' | 'supplier_bill' | 'customer_receivable' | 'customer_invoice' | 'sign_contract' | 'sign_obligation';
   text: string;
+  // For an open item, a deal and an eSign contract: the title a person typed, as it sits in `text` (given by the code that wrote the line, never found by parsing it). Not sent to the model.
+  title?: string | undefined;
 }
 
 export type BriefErrorCode = 'BRIEF_UNPARSABLE' | 'BRIEF_NOTHING' | 'BRIEF_TOO_LONG';
@@ -68,32 +70,19 @@ function wordsHold(sentence: CheckedSentence, facts: readonly { text: string }[]
   return numberWordsGrounded(sentence.text, cited) && dayWordsGrounded(sentence.text, cited);
 }
 
-// A fact the member can see, as the checks read it: the text, and its kind when the caller knows it (the digest gives decision or item; a caller that gives none is read as a decision, the text whole).
-type BriefCheckedFact = AskLine & { kind?: BriefFactInput['kind'] | undefined };
+type BriefCheckedFact = AskLine & { kind?: BriefFactInput['kind'] | undefined; title?: string | undefined };
 
-// The kinds whose line is written by code around a title a person typed whole: `Open item: <title> (<parts>)`, `Open deal for X: <title> (<parts>)`, `eSign contract for X: <title> (<parts>)` (and the digest's
-// `<title> (<parts>)` for an item). A decision is the text itself. The other kinds are records of the page (a payable, a bill, an invoice, a receivable, an obligation) whose fields a person typed (an invoice number), so an
-// instruction-like word in one field is data inside a record the sentence may rightly restate ("keeps prompt injection inside invoice numbers as data"); that is a declared limit of #9388.
+// A fact the member can see, as the checks read it: the text, its kind when the caller knows it (the digest gives decision or item; a caller that gives none is read as a decision, the text whole), and for an open item, a
+// deal and an eSign contract the title a person typed, on its own: code writes those lines as `<prefix>: <title> (<parts>)` and the parts hold text of other people too (an owner, a due date, a stage), so a title is never
+// found by cutting the line, which anyone could steer with a parenthesis in one of the parts (the review of #9388). The other kinds are records of the page (a payable, a bill, an invoice, a receivable, an obligation) whose
+// fields a person typed (an invoice number), so an instruction-like word in one field is data inside a record the sentence may rightly restate ("keeps prompt injection inside invoice numbers as data"): a declared
+// limit of #9388, and the parts of an item, a deal and a contract with them (#9400).
 const TITLE_KINDS: ReadonlySet<string> = new Set(['item', 'deal', 'sign_contract']);
 
-/** The text without the parenthesised parts code appends (`(accepted as a task; owner: Nam; due: ...)`), found by matching the closing parenthesis back; unbalanced text is kept whole. */
-function withoutPartsSuffix(text: string): string {
-  const end = text.trimEnd();
-  if (!end.endsWith(')')) return text;
-  let depth = 0;
-  for (let i = end.length - 1; i >= 0; i--) {
-    const c = end[i];
-    if (c === ')') depth++;
-    else if (c === '(' && --depth === 0) return end.slice(0, i);
-  }
-  return text;
-}
-
-// What the instruction check reads of a fact: the text a person typed. Code appends the parts after an item's, a deal's and a contract's title, so an honest title "Đừng bỏ qua quy tắc hai người ký" is not read
-// together with "(accepted as a task; owner: Nam)", which the allow list of #9308 would no longer excuse; a title cannot hide in the removed part, which code writes after it.
+// What the instruction check reads of a fact: the text a person typed. An item, a deal or a contract without its title (a caller that gives none) is read whole, which can only drop more.
 function readText(fact: BriefCheckedFact): string | null {
   if (fact.kind === undefined || fact.kind === 'decision') return fact.text;
-  return TITLE_KINDS.has(fact.kind) ? withoutPartsSuffix(fact.text) : null;
+  return TITLE_KINDS.has(fact.kind) ? (fact.title ?? fact.text) : null;
 }
 
 /**

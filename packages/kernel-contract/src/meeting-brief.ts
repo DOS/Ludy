@@ -285,6 +285,8 @@ export interface BriefLine {
     | 'sign_obligation';
   // The fact as the model is given it (English words around the data, which stays as people wrote it).
   text: string;
+  // For an open item, a deal and an eSign contract: the title a person typed, as it sits in `text`, given on its own so a check reads what a person wrote and never parses the words and parts code wraps around it.
+  title?: string;
   source: BriefSource;
 }
 
@@ -331,13 +333,15 @@ export function briefLines(facts: BriefFacts): BriefLine[] {
         ...(briefItemDue(item) !== null ? [`due: ${briefItemDue(item)}`] : []),
         ...(item.taskStatus !== null ? [`status: ${STATUS_TEXT[item.taskStatus] ?? item.taskStatus}`] : []),
       ];
-      lines.push({ kind: 'item', text: `Open item: ${oneLine(item.title, TEXT_CHARS)} (${parts.join('; ')})`, source });
+      const title = oneLine(item.title, TEXT_CHARS);
+      lines.push({ kind: 'item', text: `Open item: ${title} (${parts.join('; ')})`, title, source });
     }
   }
   for (const deal of facts.deals) {
     const parts = [`stage: ${oneLine(deal.stage, 100)}`, ...(deal.amount !== null ? [`amount: ${groupedAmount(deal.amount)} VND`] : []), ...(deal.expectedClose !== null ? [`expected close: ${deal.expectedClose}`] : [])];
     const who = facts.customer ? ` for ${oneLine(facts.customer.name, 100)}` : '';
-    lines.push({ kind: 'deal', text: `Open deal${who}: ${oneLine(deal.title, TEXT_CHARS)} (${parts.join('; ')})`, source: { type: 'deal', id: deal.id } });
+    const title = oneLine(deal.title, TEXT_CHARS);
+    lines.push({ kind: 'deal', text: `Open deal${who}: ${title} (${parts.join('; ')})`, title, source: { type: 'deal', id: deal.id } });
   }
   if (facts.supplier !== null) {
     const supplierSource: BriefSource = { type: 'supplier', id: facts.supplier.partyId };
@@ -407,9 +411,11 @@ export function briefLines(facts: BriefFacts): BriefLine[] {
         ...(contract.expiresAt !== null && contract.status !== 'completed' ? [`expires: ${vnDateOf(contract.expiresAt)}`] : []),
         ...(contract.completedAt !== null && contract.status === 'completed' ? [`completed: ${vnDateOf(contract.completedAt)}`] : []),
       ];
+      const title = oneLine(contract.title, TEXT_CHARS);
       lines.push({
         kind: 'sign_contract',
-        text: `eSign contract${who}: ${oneLine(contract.title, TEXT_CHARS)} (${parts.join('; ')})`,
+        text: `eSign contract${who}: ${title} (${parts.join('; ')})`,
+        title,
         source: { type: 'envelope', id: contract.id },
       });
     }
