@@ -390,7 +390,7 @@ suite('Analytics V1 Wave 1 Slice 1 core commands and schema (#9060)', () => {
     // Seed a party and CRM deals across open, won, and lost stages.
     const party = await rt.execute<{ partyId: string }>(
       'kernel.party.create',
-      { name: 'Khach hang mau', kind: 'customer' },
+      { name: 'Khach hang mau', kind: 'organization' },
       { actor: asUser(owner), orgId: org.orgId, idempotencyKey: randomUUID() },
     );
     const stages = await withAdmin(async (c) => {
