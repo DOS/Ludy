@@ -111,7 +111,7 @@ export function VyDrawerBody({
   const [taskFilter, setTaskFilter] = useState<'all' | 'proposal' | 'suggested' | 'scheduled'>('all');
 
   // Composer
-  const [draftText, setDraftText] = useState('');
+  const [draftText, setDraftText] = useState(prompt ?? '');
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const chatPanelRef = useRef<any>(null);
 
