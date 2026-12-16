@@ -218,6 +218,7 @@ describe('meetingsRoute.validateSearch and Home Vy SPA click-through (#9426)', (
   const domHarness = createScopedDomHarness();
 
   beforeEach(() => {
+    vi.stubGlobal('self', {});
     vi.stubGlobal('scrollTo', () => undefined);
     state.client.clear();
     state.modules = ['kernel', 'crm', 'projects', 'meetings', 'notes'];
@@ -256,6 +257,7 @@ describe('meetingsRoute.validateSearch and Home Vy SPA click-through (#9426)', (
       setItem: (k: string, v: string) => void store.set(k, v),
       removeItem: (k: string) => void store.delete(k),
     };
+    vi.stubGlobal('self', {});
     vi.stubGlobal('window', {
       location: { origin: 'http://localhost', hash: '', pathname: '/', search: '' },
       addEventListener() {},
@@ -273,15 +275,52 @@ describe('meetingsRoute.validateSearch and Home Vy SPA click-through (#9426)', (
           isServer: false,
         });
         await r.load();
+        const meetingsMatch = r.state.matches.find((m) => m.routeId === '/$slug/meetings') as
+          | { _strictSearch?: Record<string, unknown> }
+          | undefined;
         return {
           search: r.state.location.search,
           searchStr: r.state.location.searchStr,
+          strictSearch: meetingsMatch?._strictSearch,
         };
       };
 
-      expect(await loadSearch('/acme/meetings?tool=ask')).toEqual({ search: { tool: 'ask' }, searchStr: '?tool=ask' });
-      expect(await loadSearch('/acme/meetings?tool=digest')).toEqual({ search: { tool: 'digest' }, searchStr: '?tool=digest' });
-      expect(await loadSearch('/acme/meetings?tool=bogus')).toEqual({ search: {}, searchStr: '' });
+      expect(await loadSearch('/acme/meetings?tool=ask')).toEqual({
+        search: { tool: 'ask' },
+        searchStr: '?tool=ask',
+        strictSearch: { tool: 'ask' },
+      });
+      expect(await loadSearch('/acme/meetings?tool=digest')).toEqual({
+        search: { tool: 'digest' },
+        searchStr: '?tool=digest',
+        strictSearch: { tool: 'digest' },
+      });
+      expect((await loadSearch('/acme/meetings?tool=bogus')).strictSearch).toEqual({});
+
+      const navRouter = createRouter({
+        routeTree: appRouter.routeTree,
+        history: createMemoryHistory({ initialEntries: ['/acme/overview'] }),
+        isServer: false,
+      });
+      await navRouter.load();
+
+      const builtAsk = navRouter.buildLocation({
+        to: '/$slug/meetings',
+        params: { slug: 'acme' },
+        search: { tool: 'ask' },
+      });
+      expect(builtAsk.pathname).toBe('/acme/meetings');
+      expect(builtAsk.searchStr).toBe('?tool=ask');
+      expect(builtAsk.search).toEqual({ tool: 'ask' });
+
+      const builtDigest = navRouter.buildLocation({
+        to: '/$slug/meetings',
+        params: { slug: 'acme' },
+        search: { tool: 'digest' },
+      });
+      expect(builtDigest.pathname).toBe('/acme/meetings');
+      expect(builtDigest.searchStr).toBe('?tool=digest');
+      expect(builtDigest.search).toEqual({ tool: 'digest' });
     } finally {
       vi.unstubAllGlobals();
     }
