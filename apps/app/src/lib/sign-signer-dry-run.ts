@@ -861,7 +861,7 @@ export function simulateDryRunForRole(input: {
       ? []
       : input.fields.filter((f) => f.signerId === activeRole.id);
 
-  const sortedRoleFields = [...roleFieldsRaw].sort((a, b) => {
+  const sortedRoleFields = roleFieldsRaw.toSorted((a, b) => {
     const docA = resolveDocMeta(a, input.documents, input.fallbackTitle);
     const docB = resolveDocMeta(b, input.documents, input.fallbackTitle);
     if (docA.docIndex !== docB.docIndex) return docA.docIndex - docB.docIndex;

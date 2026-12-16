@@ -2,6 +2,7 @@
 // Linear/Plane-style 2-column standalone task workspace (#8819): click-to-edit title and borderless description,
 // compact provenance strip, smart + action strip hiding empty sections until needed, comments above the fold,
 // and a sticky properties rail with one canonical status control.
+import { isImeComposing } from '../../lib/ime.ts';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { countTaskChecklistSteps } from '@ludy/kernel-contract';
@@ -561,6 +562,7 @@ export function TaskDetailWorkspace({
                   onBlur={() => commitTitle('blur')}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') {
+                      if (isImeComposing(e)) return;
                       e.preventDefault();
                       commitTitle('enter');
                     } else if (e.key === 'Escape') {

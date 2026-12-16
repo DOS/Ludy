@@ -867,7 +867,7 @@ function OpenActionAcceptForm({
   const activeChartSeats = (chart.data?.positions ?? []).filter((p) => p.status !== 'archived');
   const seats =
     activeChartSeats.length > 0
-      ? [...activeChartSeats].sort((a, b) => Number(own.has(b.id)) - Number(own.has(a.id)))
+      ? activeChartSeats.toSorted((a, b) => Number(own.has(b.id)) - Number(own.has(a.id)))
       : offered;
 
   const handleSubmit = (e: FormEvent<HTMLFormElement>) => {

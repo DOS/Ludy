@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { isImeComposing } from '../lib/ime.ts';
 import { useMutation } from '@tanstack/react-query';
 import {
   TASK_CHECKLIST_STEP_MAX,
@@ -111,6 +112,7 @@ function ChecklistRows({
               onBlur={onCommitText ? () => onCommitText(index) : undefined}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && onCommitText) {
+                  if (isImeComposing(e)) return;
                   e.preventDefault();
                   e.currentTarget.blur();
                 }
@@ -215,6 +217,7 @@ function ChecklistAddRow({
         onChange={(e) => onDraftChange(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === 'Enter') {
+            if (isImeComposing(e)) return;
             e.preventDefault();
             onAdd();
           }

@@ -3,6 +3,7 @@
 // Left column holds primary content (title, description, subtasks checklist, linked notes/records, actions);
 // right column holds metadata (list/section, scheduled date/time, hard deadline, priority, tags, reminder,
 // recurrence, and timeblock trigger). Replaces the inline expanding row form without shifting table/list rows.
+import { isImeComposing } from '../lib/ime.ts';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
@@ -503,6 +504,7 @@ export function TodoDetailEditor({
                 onChange={(e) => setNewStep(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
+                    if (isImeComposing(e)) return;
                     e.preventDefault();
                     addStep();
                   }
