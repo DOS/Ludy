@@ -80,11 +80,8 @@ export function VyDrawerBody({
   gmName,
   canUseVy,
   permissionsLoaded,
-  _canViewAiBudgets,
   aiMeter,
   todayItems,
-  _todayLoading = false,
-  _todayError = null,
   role,
   modules,
   prompt = null,
@@ -97,11 +94,8 @@ export function VyDrawerBody({
   gmName: string;
   canUseVy: boolean;
   permissionsLoaded: boolean;
-  canViewAiBudgets: boolean;
   aiMeter: AiMeterData | undefined;
   todayItems: readonly TodayItem[];
-  todayLoading?: boolean | undefined;
-  todayError?: string | null | undefined;
   role: Role | undefined;
   modules: readonly string[];
   prompt?: string | null | undefined;
@@ -171,13 +165,15 @@ export function VyDrawerBody({
   return (
     <div data-slot="vy-drawer-body" className="flex h-full flex-col">
       <div className="flex-none px-5 pt-4 pb-2 border-b border-border">
-        <div focusgroup="tablist nomemory" role="tablist" aria-label="Vy Workspace" className="flex gap-2">
+        <div //@ts-expect-error custom HTML attribute
+          focusgroup="tablist nomemory" role="tablist" aria-label="Vy Workspace" className="flex gap-2">
           <Button
             role="tab"
             type="button"
             variant={activeTab === 'feed' ? 'secondary' : 'ghost'}
             size="sm"
             aria-selected={activeTab === 'feed'}
+            //@ts-expect-error custom HTML attribute
             focusgroupstart={activeTab === 'feed' ? '' : undefined}
             onClick={() => setActiveTab('feed')}
             className={cn('relative', PHONE_TARGET)}
@@ -193,6 +189,7 @@ export function VyDrawerBody({
             variant={activeTab === 'tasks' ? 'secondary' : 'ghost'}
             size="sm"
             aria-selected={activeTab === 'tasks'}
+            //@ts-expect-error custom HTML attribute
             focusgroupstart={activeTab === 'tasks' ? '' : undefined}
             onClick={() => setActiveTab('tasks')}
             className={cn('relative', PHONE_TARGET)}
@@ -250,7 +247,8 @@ export function VyDrawerBody({
           </div>
         )}
 
-        <div role="tabpanel" hidden={activeTab !== 'tasks' ? 'until-found' : undefined} aria-label={t('tasksTab')} className="space-y-4 outline-none">
+        <div role="tabpanel" //@ts-expect-error hidden=until-found is standard HTML but not in React types yet
+          hidden={activeTab !== 'tasks' ? 'until-found' : undefined} aria-label={t('tasksTab')} className="space-y-4 outline-none">
           <div className="flex flex-wrap gap-2">
             <Button size="xs" variant={taskFilter === 'all' ? 'secondary' : 'outline'} onClick={() => setTaskFilter('all')}>{t('filterAll')}</Button>
             <Button size="xs" variant={taskFilter === 'proposal' ? 'secondary' : 'outline'} onClick={() => setTaskFilter('proposal')}>{t('filterProposal')}</Button>
@@ -312,11 +310,8 @@ export function VyDrawer({
   gmName,
   canUseVy,
   permissionsLoaded,
-  canViewAiBudgets,
   aiMeter,
   todayItems,
-  todayLoading = false,
-  todayError = null,
   role,
   modules,
   prompt = null,
@@ -329,11 +324,8 @@ export function VyDrawer({
   gmName: string;
   canUseVy: boolean;
   permissionsLoaded: boolean;
-  canViewAiBudgets: boolean;
   aiMeter: AiMeterData | undefined;
   todayItems: readonly TodayItem[];
-  todayLoading?: boolean | undefined;
-  todayError?: string | null | undefined;
   role: Role | undefined;
   modules: readonly string[];
   prompt?: string | null | undefined;
@@ -473,11 +465,8 @@ export function VyDrawer({
           gmName={gmName}
           canUseVy={canUseVy}
           permissionsLoaded={permissionsLoaded}
-          canViewAiBudgets={canViewAiBudgets}
           aiMeter={aiMeter}
           todayItems={todayItems}
-          todayLoading={todayLoading}
-          todayError={todayError}
           role={role}
           modules={modules}
           prompt={prompt}

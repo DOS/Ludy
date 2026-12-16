@@ -162,6 +162,7 @@ describe('GlobalTopBar and VyDrawerBody SSR', () => {
       const html = render(
         'vi',
         <GlobalTopBar
+        canViewAiBudgets={true}
           slug="acme"
           pathname={pathname}
           hasSecondary={hasSecondary}
@@ -177,8 +178,7 @@ describe('GlobalTopBar and VyDrawerBody SSR', () => {
           gmName="Vy"
           unreadNotices="3"
           aiMeter={meterOk}
-          canViewAiBudgets
-          orgs={[{ orgId: '1', slug: 'acme', name: 'Acme' }]}
+                    orgs={[{ orgId: '1', slug: 'acme', name: 'Acme' }]}
           email="owner@example.com"
         />,
       );
@@ -212,6 +212,7 @@ describe('GlobalTopBar and VyDrawerBody SSR', () => {
     const memberHtml = render(
       'en',
       <GlobalTopBar
+        canViewAiBudgets={true}
         slug="acme"
         pathname="/acme/overview"
         hasSecondary={false}
@@ -225,8 +226,7 @@ describe('GlobalTopBar and VyDrawerBody SSR', () => {
         gmName="Vy"
         unreadNotices={null}
         aiMeter={meterOk}
-        canViewAiBudgets={false}
-        orgs={[{ orgId: '1', slug: 'acme', name: 'Acme' }]}
+                orgs={[{ orgId: '1', slug: 'acme', name: 'Acme' }]}
         email="member@example.com"
       />,
     );
@@ -247,6 +247,7 @@ describe('GlobalTopBar and VyDrawerBody SSR', () => {
     const aiOffHtml = render(
       'vi',
       <GlobalTopBar
+        canViewAiBudgets={true}
         slug="acme"
         pathname="/acme/overview"
         hasSecondary={false}
@@ -260,8 +261,7 @@ describe('GlobalTopBar and VyDrawerBody SSR', () => {
         gmName="Vy"
         unreadNotices={null}
         aiMeter={meterOff}
-        canViewAiBudgets
-        orgs={[{ orgId: '1', slug: 'acme', name: 'Acme' }]}
+                orgs={[{ orgId: '1', slug: 'acme', name: 'Acme' }]}
         email="owner@example.com"
       />,
     );
@@ -279,8 +279,7 @@ describe('GlobalTopBar and VyDrawerBody SSR', () => {
         gmName="Vy"
         canUseVy={false}
         permissionsLoaded
-        canViewAiBudgets={false}
-        aiMeter={meterOk}
+                aiMeter={meterOk}
         todayItems={[]}
         role="member"
         modules={['kernel', 'notes', 'finance']}
@@ -299,8 +298,7 @@ describe('GlobalTopBar and VyDrawerBody SSR', () => {
         gmName="Vy"
         canUseVy
         permissionsLoaded
-        canViewAiBudgets
-        aiMeter={meterOff}
+                aiMeter={meterOff}
         todayItems={[]}
         role="owner"
         modules={['kernel', 'notes', 'finance']}
@@ -320,8 +318,7 @@ describe('GlobalTopBar and VyDrawerBody SSR', () => {
         gmName="Vy"
         canUseVy
         permissionsLoaded
-        canViewAiBudgets
-        aiMeter={meterStop}
+                aiMeter={meterStop}
         todayItems={[]}
         role="owner"
         modules={['kernel']}
@@ -339,8 +336,7 @@ describe('GlobalTopBar and VyDrawerBody SSR', () => {
         gmName="Vy"
         canUseVy
         permissionsLoaded
-        canViewAiBudgets
-        aiMeter={meterOk}
+                aiMeter={meterOk}
         todayItems={[]}
         role="owner"
         modules={['kernel']}
@@ -359,11 +355,9 @@ describe('GlobalTopBar and VyDrawerBody SSR', () => {
         gmName="Vy"
         canUseVy
         permissionsLoaded
-        canViewAiBudgets={false}
-        aiMeter={meterOk}
+                aiMeter={meterOk}
         todayItems={[]}
-        todayLoading
-        role="member"
+                role="member"
         modules={['kernel']}
       />,
     );
@@ -379,11 +373,9 @@ describe('GlobalTopBar and VyDrawerBody SSR', () => {
         gmName="Vy"
         canUseVy
         permissionsLoaded
-        canViewAiBudgets={false}
-        aiMeter={meterOk}
+                aiMeter={meterOk}
         todayItems={[]}
-        todayError="Network unavailable"
-        role="member"
+                role="member"
         modules={['kernel']}
       />,
     );

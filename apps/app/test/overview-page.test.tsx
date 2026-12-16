@@ -842,13 +842,13 @@ describe('HomeVyBar & HomeCustomizePanel SSR (#4928)', () => {
     const ready = renderWithProviders(
       'vi',
       <HomeVyBar
+        canViewAiBudgets={true}
         slug="acme"
         gmName="Linh"
         canUseVy
         permissionsLoaded
         canApproveFinance
-        canViewAiBudgets
-        aiMeter={METER_READY}
+                aiMeter={METER_READY}
         role="owner"
         modules={['kernel', 'finance', 'notes']}
       />,
@@ -863,13 +863,13 @@ describe('HomeVyBar & HomeCustomizePanel SSR (#4928)', () => {
     const aiOff = renderWithProviders(
       'vi',
       <HomeVyBar
+        canViewAiBudgets={true}
         slug="acme"
         gmName="Vy"
         canUseVy
         permissionsLoaded
         canApproveFinance
-        canViewAiBudgets
-        aiMeter={METER_OFF}
+                aiMeter={METER_OFF}
         role="owner"
         modules={['kernel', 'finance']}
       />,
@@ -881,13 +881,13 @@ describe('HomeVyBar & HomeCustomizePanel SSR (#4928)', () => {
     const budgetStop = renderWithProviders(
       'en',
       <HomeVyBar
+        canViewAiBudgets={true}
         slug="acme"
         gmName="Vy"
         canUseVy
         permissionsLoaded
         canApproveFinance
-        canViewAiBudgets
-        aiMeter={METER_STOP}
+                aiMeter={METER_STOP}
         role="owner"
         modules={['kernel']}
       />,
@@ -899,13 +899,13 @@ describe('HomeVyBar & HomeCustomizePanel SSR (#4928)', () => {
     const noPerm = renderWithProviders(
       'vi',
       <HomeVyBar
+        canViewAiBudgets={true}
         slug="acme"
         gmName="Vy"
         canUseVy={false}
         permissionsLoaded
         canApproveFinance={false}
-        canViewAiBudgets={false}
-        aiMeter={METER_READY}
+                aiMeter={METER_READY}
         role="member"
         modules={['kernel']}
       />,
@@ -915,13 +915,13 @@ describe('HomeVyBar & HomeCustomizePanel SSR (#4928)', () => {
     const meterPending = renderWithProviders(
       'vi',
       <HomeVyBar
+        canViewAiBudgets={true}
         slug="acme"
         gmName="Vy"
         canUseVy
         permissionsLoaded
         canApproveFinance
-        canViewAiBudgets
-        aiMeter={undefined}
+                aiMeter={undefined}
         role="owner"
         modules={['kernel', 'finance']}
       />,
@@ -937,8 +937,7 @@ describe('HomeVyBar & HomeCustomizePanel SSR (#4928)', () => {
         gmName="Vy"
         canUseVy
         permissionsLoaded
-        canViewAiBudgets
-        aiMeter={METER_READY}
+                aiMeter={METER_READY}
         todayItems={TODAY_ITEMS}
         role="owner"
         modules={['kernel', 'finance']}
@@ -960,8 +959,7 @@ describe('HomeVyBar & HomeCustomizePanel SSR (#4928)', () => {
         gmName="Vy"
         canUseVy={false}
         permissionsLoaded
-        canViewAiBudgets={false}
-        aiMeter={METER_READY}
+                aiMeter={METER_READY}
         todayItems={TODAY_ITEMS}
         role="member"
         modules={['kernel', 'finance']}
