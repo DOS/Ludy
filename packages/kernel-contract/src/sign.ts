@@ -633,7 +633,7 @@ export interface SignPublicVerifyAnchorReceipt {
   merkleRoot: string;
   anchoredAt: string | null;
   explorerUrl: string | null;
-  anchorLines?: string[];
+  anchorLines?: string[] | undefined;
 }
 
 export const zSignPublicVerifyAnchorReceipt: z.ZodType<

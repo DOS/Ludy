@@ -17,7 +17,7 @@ RETURNS TABLE (
   org_id uuid,
   envelope_id uuid,
   sealed_sha256 text,
-  receipt_status ludy_sign.anchor_receipt_status,
+  receipt_status text,
   batch_id uuid,
   provider_id text,
   provider_kind text,
