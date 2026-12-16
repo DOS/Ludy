@@ -15,6 +15,7 @@ import {
   type Ports,
   type SummarySegment,
 } from '../src/member-vy/index.ts';
+import { selfKinOf } from '../src/member-vy/commitment-ownership.ts';
 
 const A: MemberRef = { orgId: 'org-1', memberUserId: 'alice' };
 const seg = (startSeconds: number, endSeconds: number, speakerLabel: string, text: string): SummarySegment => ({ startSeconds, endSeconds, speakerLabel, text });
@@ -415,6 +416,87 @@ describe('checkCommitments: a commitment the cited speaker did not make (#7384)'
     const said = [seg(0, 5, 'Lan', 'Nam gửi báo giá cho khách A nhé, chốt vậy.')];
     const out = checkCommitments(json({ speakers: [{ label: 'Lan', lines: [line('Nam gửi báo giá cho khách A.', 0, 'decision')] }] }), said);
     expect(texts(out, 'Lan')).toEqual(['Nam gửi báo giá cho khách A.']);
+    expect(out.dropped).toBe(0);
+  });
+});
+
+describe('checkCommitments: who "em", "anh" and "chị" are, a question that asks, a wait, a request for oneself and a refusal worded "khó" (#9320)', () => {
+  const line = (text: string, second: number, kind = 'commitment') => ({ kind, text, second });
+  const kept = (out: ReturnType<typeof checkCommitments>, label: string) => out.speakers.find((s) => s.label === label)?.lines.map((l) => l.text);
+  const run = (label: string, said: SummarySegment[], lines: Array<ReturnType<typeof line>>) => checkCommitments(json({ speakers: [{ label, lines }] }), said);
+
+  it('reads what a speaker calls themselves from their own lines, and says nothing when the lines do not tell', () => {
+    expect(selfKinOf('Chị sẽ họp lại. Chị nghĩ vậy. Em nhắn nhé.')).toBe('chị');
+    expect(selfKinOf('Em sẽ gửi. Em muốn xem lại. Anh nói đi.')).toBe('em');
+    expect(selfKinOf('Anh sẽ gọi. Anh nghĩ thế. Em gửi nhé.')).toBe('anh');
+    expect(selfKinOf('Tui nghĩ vậy. Tui muốn xem. Chị gửi nhé.')).toBe('none');
+    expect(selfKinOf('Dạ. Vâng ạ.')).toBeNull();
+    expect(selfKinOf('Em sẽ gửi. Chị sẽ gọi.')).toBeNull();
+  });
+
+  it('removes a task that a speaker who calls themselves "chị" gives to the person they call "em" or "anh", and keeps what they promise themselves', () => {
+    const said = [
+      seg(0, 5, 'Mai', 'Chị sẽ họp lại thứ sáu. Chị nghĩ vậy.'),
+      seg(10, 15, 'Mai', 'Linh này, em gửi bộ mẫu cho khách A nhé.'),
+      seg(20, 25, 'Mai', 'Anh viết thành kế hoạch cho chị xem. Anh gửi chị trước thứ sáu nhé.'),
+      seg(30, 35, 'Mai', 'Em nhắn khách B gửi riêng cho em, đừng gửi vào nhóm chung.'),
+      seg(40, 45, 'Mai', 'Bên anh phải giữ giá tới hết tháng sáu.'),
+      seg(50, 55, 'Quang', 'Vâng.'),
+      seg(60, 65, 'Linh', 'Dạ.'),
+    ];
+    const out = run('Mai', said, [line('Họp lại thứ sáu.', 0), line('Gửi bộ mẫu cho khách A.', 10), line('Viết kế hoạch.', 20), line('Nhắn khách B.', 30), line('Giữ giá tới hết tháng sáu.', 40)]);
+    expect(kept(out, 'Mai')).toEqual(['Họp lại thứ sáu.']);
+    expect(out.dropped).toBe(4);
+  });
+
+  it('keeps the same words when the speaker calls themselves "em", and removes what they ask of "anh"', () => {
+    const said = [
+      seg(0, 5, 'Nam', 'Em sẽ gửi báo giá. Em nghĩ vậy.'),
+      seg(10, 15, 'Nam', 'Lan ơi, em gửi bộ mẫu cho khách A nhé.'),
+      seg(20, 25, 'Nam', 'Anh gửi em báo giá cho khách B nhé.'),
+      seg(30, 35, 'Lan', 'Vâng.'),
+    ];
+    const out = run('Nam', said, [line('Gửi báo giá.', 0), line('Gửi bộ mẫu cho khách A.', 10), line('Gửi báo giá cho khách B.', 20)]);
+    expect(kept(out, 'Nam')).toEqual(['Gửi báo giá.', 'Gửi bộ mẫu cho khách A.']);
+    expect(out.dropped).toBe(1);
+  });
+
+  it('removes a question that asks, with "em" or not, and keeps an offer and a promise that holds a question word', () => {
+    const said = [
+      seg(0, 5, 'Lan', 'Chị ơi, cho em hỏi, khách A có được giảm giá không?'),
+      seg(10, 15, 'Lan', 'Em gửi báo giá chiều nay nhé?'),
+      seg(20, 25, 'Lan', 'Để em nói rõ chuyện gì đã xảy ra, rồi em gửi hợp đồng, được không anh?'),
+      seg(30, 35, 'Lan', 'Chị nói rõ lại giùm em số tiền em phải trả còn bao nhiêu?'),
+    ];
+    const out = run('Lan', said, [line('Giảm giá cho khách A.', 0), line('Gửi báo giá chiều nay.', 10), line('Gửi hợp đồng.', 20), line('Trả số tiền còn lại.', 30)]);
+    expect(kept(out, 'Lan')).toEqual(['Gửi báo giá chiều nay.', 'Gửi hợp đồng.']);
+    expect(out.dropped).toBe(2);
+  });
+
+  it('removes a wait, a request for oneself, a wish next to a request for leave and a refusal worded "khó" that offers another figure', () => {
+    const said = [
+      seg(0, 5, 'Bách', 'Em sẽ trả lời khách. Em nghĩ vậy.'),
+      seg(10, 15, 'Bách', 'Em chờ khách trả lời xong rồi mới gọi lại cho khách.'),
+      seg(20, 25, 'Bách', 'Anh Khoa duyệt bản nháp dùm em được hông?'),
+      seg(30, 35, 'Bách', 'Em muốn thêm kiểm thử cho luồng đặt lịch. Em có thể làm trong tuần này không?'),
+      seg(40, 45, 'Bách', 'Ba mươi ngày thì khó chị ơi. Em có thể cho hai mươi ngày thôi.'),
+      seg(50, 55, 'Bách', 'Em sẽ gửi báo giá hôm nay.'),
+      seg(60, 65, 'Cúc', 'Vâng.'),
+    ];
+    const out = run('Bách', said, [line('Gọi lại cho khách.', 10), line('Duyệt bản nháp.', 20), line('Thêm kiểm thử cho luồng đặt lịch.', 30), line('Cho thanh toán ba mươi ngày.', 40), line('Gửi báo giá hôm nay.', 50)]);
+    expect(kept(out, 'Bách')).toEqual(['Gửi báo giá hôm nay.']);
+    expect(out.dropped).toBe(4);
+  });
+
+  it('keeps what a speaker who calls themselves "em" promises with a wish or a figure of their own, and a decision (the checks are for commitments)', () => {
+    const said = [
+      seg(0, 5, 'Bách', 'Em sẽ trả lời khách. Em nghĩ vậy.'),
+      seg(10, 15, 'Bách', 'Em muốn gửi báo giá hôm nay.'),
+      seg(20, 25, 'Bách', 'Em có thể cho hai mươi ngày thôi.'),
+      seg(30, 35, 'Cúc', 'Vâng.'),
+    ];
+    const out = run('Bách', said, [line('Gửi báo giá hôm nay.', 10), line('Cho thanh toán hai mươi ngày.', 20)]);
+    expect(kept(out, 'Bách')).toEqual(['Gửi báo giá hôm nay.', 'Cho thanh toán hai mươi ngày.']);
     expect(out.dropped).toBe(0);
   });
 });

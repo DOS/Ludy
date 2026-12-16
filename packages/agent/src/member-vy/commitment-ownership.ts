@@ -5,6 +5,9 @@
 // support, and a commitment is dropped only when EVERY part of the support reads as a refusal, a question, a condition the text does not state, or another speaker's task. So "chưa gửi, mai em gửi" keeps "Gửi báo giá".
 // A refusal is a word that refuses ("không", "won't", "never"), not "chưa" or "haven't" (not yet), and not "không quên" or "won't forget" (a promise). A question with a first person word ("Em gửi chiều nay nhé?")
 // is the speaker's offer, not a question to someone. Another speaker's task is a sentence that starts with that speaker's name (not called as "Nam," or "Nam ơi") and holds no first person word.
+// What the speaker calls themselves is read from their own lines (#9320): "em" in the line of a speaker who says "chị sẽ", "chị nghĩ" is the person spoken to, so "Hà này, em gửi bộ mẫu nhé" said by such a speaker is Hà's task; a first
+// person word that only receives ("gọi tui liền"), a request for oneself ("review dùm em"), a wish ("em muốn"), a wait ("đang chờ", "chờ ... rồi mới"), a refusal worded "khó" and a figure the line counters with another ("ba mươi ngày thì khó ...
+// hai mươi ngày thôi") are not the speaker's own promise either; a question with "có ... không" or a question word is a question whoever asks it. Every one of these only adds drops.
 // Limits: a shared word is a loose match; a condition said after the promise ("Em gửi báo giá, nếu khách đồng ý.") and a spoken question with no question mark are not seen.
 import { negationFlipped } from '../translation-negation.ts';
 
@@ -54,6 +57,30 @@ const CONDITION = new RegExp(`${BEFORE}(?:nếu|giả\\s+sử|nhỡ|hễ|miễn\
 const FIRST_PERSON = new RegExp(`${BEFORE}(?:em|tôi|mình|tớ|tui|tao|chúng\\s+(?:tôi|ta|mình)|bên\\s+em|i|i'll|i'm|i've|i'd|we|we'll|we're|me|my|our|let\\s+me|myself)${AFTER}`, 'iu');
 const escapeRe = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+// The first person words without "em" (and "bên em"): where the speaker calls themselves something else, "em" in their line is the person spoken to.
+const FIRST_PERSON_NO_EM = new RegExp(`${BEFORE}(?:tôi|mình|tớ|tui|tao|chúng\\s+(?:tôi|ta|mình)|i|i'll|i'm|i've|i'd|we|we'll|we're|me|my|our|let\\s+me|myself)${AFTER}`, 'iu');
+export type SelfKin = 'em' | 'anh' | 'chị' | 'none';
+// What a speaker calls themselves, from their own lines (all of them, `spoken`): the kin word they put in front of a word only a speaker says of themselves ("chị sẽ", "em muốn", "anh nghĩ"), or "none" when they say
+// "tui", "tôi", "tớ" or "tao" and no kin word. Null when the lines do not tell (the winner needs 2 uses and 3 times the runner-up): then the old reading stays.
+const SELF_PREDICATE = '(?:sẽ|muốn|nghĩ|thấy|cần|quyết|chốt|hứa|định|cam\\s+kết|thích|biết|hiểu|đồng\\s+ý|chấp\\s+nhận|đề\\s+nghị|nhắc|xin|cho\\s+phép|tính|mong|hơi|rất)';
+const SELF_TERMS = (['em', 'anh', 'chị', 'none'] as const).map((term) => ({ term, re: new RegExp(`${BEFORE}${term === 'none' ? '(?:tui|tôi|tớ|tao)' : term}\\s+${SELF_PREDICATE}${AFTER}`, 'giu') }));
+// The last answer is kept: the lines of one speaker are judged one after the other against the same text, which can be as long as the whole transcript.
+let lastSelf: { spoken: string; kin: SelfKin | null } | null = null;
+export function selfKinOf(spoken: string): SelfKin | null {
+  if (lastSelf !== null && lastSelf.spoken === spoken) return lastSelf.kin;
+  const kin = readSelfKin(spoken);
+  lastSelf = { spoken, kin };
+  return kin;
+}
+function readSelfKin(spoken: string): SelfKin | null {
+  const text = normalize(spoken);
+  const counts = SELF_TERMS.map(({ term, re }) => ({ term, count: (text.match(re) ?? []).length })).sort((a, b) => b.count - a.count);
+  const [best, next] = counts;
+  if (best === undefined || next === undefined || best.count < 2 || best.count < 3 * next.count) return null;
+  return best.term;
+}
+const firstPersonIn = (sentence: string, self: SelfKin | null): boolean => (self === 'anh' || self === 'chị' || self === 'none' ? FIRST_PERSON_NO_EM : FIRST_PERSON).test(normalize(sentence));
+
 // A word that is also a pronoun, a title or a common word is never taken from the end of a label as a name.
 const NOT_A_NAME = new Set(['anh', 'chị', 'em', 'ông', 'bà', 'cô', 'chú', 'bác', 'con', 'mai', 'bạn']);
 // The names by which another speaker is called in a sentence: the whole label, and its last word when the label is all capitalized words ("Minh Anh" is also "Anh" unless that is a pronoun).
@@ -77,23 +104,80 @@ function conditionalBranch(branch: string, said: ReadonlySet<string>): boolean {
   return clauses.some((clause) => CONDITION.test(clause) && shares(said, clause) > 0);
 }
 
+// A question that is one whoever asks it (#9320): a question word, or the frame "có ... không?" ("khách có được hưởng ... không?", "em có thể làm ... không?"). "Em gửi chiều nay nhé?" is neither, and stays an offer.
+const QUESTION_WORD = new RegExp(`${BEFORE}(?:bao\\s+nhiêu|bao\\s+giờ|bao\\s+lâu|khi\\s+nào|lúc\\s+nào|mấy\\s+giờ|thế\\s+nào|ra\\s+sao|ở\\s+đâu|vì\\s+sao|tại\\s+sao|sao|gì|ai)${AFTER}`, 'iu');
+const POLAR_QUESTION = new RegExp(`${BEFORE}có${AFTER}[^?]*${BEFORE}(?:không|hông|hổng|ko|chưa)${AFTER}[^?]{0,12}\\?$`, 'iu');
+// The question mark ends the last clause of the sentence: "Để em nói rõ chuyện gì đã xảy ra, ..., được không anh?" holds a question word in a clause that is no question.
+const lastClauseOf = (sentence: string): string => clausesIn(sentence).slice(-1)[0] ?? sentence;
+const asksSomething = (sentence: string): boolean => {
+  const last = normalize(lastClauseOf(sentence));
+  return sentence.endsWith('?') && (QUESTION_WORD.test(last) || POLAR_QUESTION.test(last));
+};
+// The speaker waits (not "will do"): "em đang chờ review", "em chờ có câu trả lời ... rồi mới đặt" (the thing is done only after the wait: a condition without "nếu").
+const WAITING = new RegExp(`${BEFORE}(?:đang|còn)\\s+(?:chờ|đợi)${AFTER}|${BEFORE}(?:chờ|đợi)${AFTER}[^,;.!?]*${BEFORE}mới${AFTER}`, 'iu');
+// A refusal worded "khó" ("Ba mươi ngày thì khó chị ơi"), not "khó khăn" (a difficulty).
+const SOFT_REFUSAL = new RegExp(`${BEFORE}(?:thì|hơi|rất|quá|cũng|chắc)\\s+khó${AFTER}|${BEFORE}khó\\s+(?:lắm|quá|mà|rồi|đấy|đó|nha|nhé|ạ|à|chị|anh|em|bạn)${AFTER}|${BEFORE}khó\\s*[.,!?]*$`, 'iu');
+// A wish, not a promise: "em muốn thêm test" (unless the same clause says "sẽ").
+const WISH = new RegExp(`${BEFORE}(?:muốn|mong|ước|hy\\s+vọng)${AFTER}`, 'iu');
+const WILL = new RegExp(`${BEFORE}(?:sẽ|will|'ll)${AFTER}`, 'iu');
+// A request for oneself: "review dùm em", "nói rõ lại giùm tui", "giải thích hộ chị": the speaker is the one who gets it done, not the one who does it.
+const ASKS_FOR_SELF = new RegExp(`${BEFORE}(?:dùm|giùm|hộ|giúp)\\s+(?:cho\\s+)?(?:em|tôi|mình|tớ|tui|tao|chị|anh)${AFTER}`, 'iu');
+// The words that give or tell something to a person: a first person word right behind one of them is the one who receives ("gọi tui liền", "gửi riêng cho em").
+const TRANSFER_BEFORE = new RegExp(`${BEFORE}(?:gọi|báo|nhắn|nói|gửi|đưa|trả\\s+lời|hỏi|liên\\s+hệ|liên\\s+lạc|chỉ|dạy|cho)\\s+(?:(?:cho|với|lại)\\s+)?$`, 'iu');
+const FIRST_PERSON_GLOBAL = (self: SelfKin | null): RegExp => new RegExp((self === 'anh' || self === 'chị' || self === 'none' ? FIRST_PERSON_NO_EM : FIRST_PERSON).source, 'giu');
+// Every first person word of the clause only receives: no promise of the speaker's own to do what it says.
+function onlyReceives(clause: string, self: SelfKin | null): boolean {
+  const text = normalize(clause);
+  let found = 0;
+  for (const match of text.matchAll(FIRST_PERSON_GLOBAL(self))) {
+    found += 1;
+    if (!TRANSFER_BEFORE.test(text.slice(Math.max(0, match.index - 24), match.index))) return false;
+  }
+  return found > 0;
+}
+// A clause that starts with a kin word for the person spoken to ("Anh viết thành kế hoạch ...", "em nhắn bạn ấy ...", "bên chị cam kết ..."), where the speaker calls themselves something else. Not a call ("Anh ơi,").
+const STARTS_WITH_KIN = new RegExp(`^\\s*(?:(?:mà|thì|vậy|còn|và|nên|rồi)\\s+)?(?:bên\\s+)?(anh|chị|em)${AFTER}(?!\\s*(?:,|ơi))`, 'iu');
+function startsWithOtherKin(clause: string, self: SelfKin | null): boolean {
+  if (self === null) return false;
+  const found = STARTS_WITH_KIN.exec(normalize(clause));
+  return found !== null && found[1] !== self;
+}
+// The numbers a text says with their unit, in words or digits ("ba mươi ngày" is ("ba mươi", "ngày")): a line that says another number of the same unit does not say this one.
+const NUMBER_WORDS = '(?:một|hai|ba|bốn|năm|sáu|bảy|tám|chín|mười|mươi|mốt|lăm|tư|trăm|nghìn|ngàn|triệu|tỷ|rưỡi|\\d+)';
+const FIGURE_UNIT = new RegExp(`${BEFORE}(${NUMBER_WORDS}(?:\\s+${NUMBER_WORDS})*)\\s+(ngày|tuần|tháng|giờ|phút|phần\\s+trăm|đồng|ký|cái|chiếc|bộ|người|lần|bản|xe|thùng|hộp)${AFTER}`, 'giu');
+const figuresOf = (text: string): Array<[string, string]> => [...normalize(text).matchAll(FIGURE_UNIT)].map((m) => [(m[1] ?? '').replace(/\s+/g, ' '), (m[2] ?? '').replace(/\s+/g, ' ')]);
+function countersFigure(clause: string, said: ReadonlyArray<[string, string]>): boolean {
+  const clauseFigures = figuresOf(clause);
+  if (said.length === 0 || clauseFigures.length === 0) return false;
+  return clauseFigures.some(([figure, unit]) => said.some(([other, otherUnit]) => otherUnit === unit && other !== figure)) && !clauseFigures.some(([figure, unit]) => said.some(([other, otherUnit]) => otherUnit === unit && other === figure));
+}
+// The word the text promises with: the first content word behind "sẽ" (or the first behind the speaker's name): a clause that does not say it is no support for the text ("Bộ ba mùi: sả chanh, ..." shares "bộ" and promises nothing).
+function promisedWord(text: string, own: string): string | null {
+  const words = (normalize(text).match(/[\p{L}\p{N}]{2,}/gu) ?? []).filter((word) => !SMALL.has(word));
+  const labelWords = new Set(normalize(own).match(/[\p{L}\p{N}]{2,}/gu) ?? []);
+  const after = normalize(text).split(new RegExp(`${BEFORE}sẽ${AFTER}`, 'u'))[1];
+  const pool = after === undefined ? words : (after.match(/[\p{L}\p{N}]{2,}/gu) ?? []).filter((word) => !SMALL.has(word));
+  return pool.find((word) => !labelWords.has(word)) ?? null;
+}
+
 /**
  * Whether a commitment is not what its cited speaker said they will do. `cited` is what that speaker said at the cited second, `text` the proposed commitment, `own` the speaker's label and `others` the
- * labels of the other speakers of the transcript. True removes the line; false when it cannot tell.
+ * labels of the other speakers of the transcript. `spoken` is everything that speaker said in the transcript (what they call themselves is read from it, #9320). True removes the line; false when it cannot tell.
  */
-export function commitmentNotTheirs(cited: string, text: string, own: string, others: readonly string[]): boolean {
+export function commitmentNotTheirs(cited: string, text: string, own: string, others: readonly string[], spoken = ''): boolean {
   const said = contentWords(text);
   if (said.size === 0) return false;
   const line = cited.normalize('NFC');
   const proposed = text.normalize('NFC');
   const sentences = sentencesOf(line).filter((sentence) => shares(said, sentence) > 0);
   if (sentences.length === 0) return false;
+  const self = spoken === '' ? null : selfKinOf(spoken);
   // A refusal said, or the reverse (the text refuses what was promised): every clause that says it reads against the text.
   const clauses = sentences.flatMap((sentence) => branchesOf(sentence)).flatMap(clausesIn).filter((clause) => shares(said, clause) > 0);
   const textNegated = ANY_NEGATION.test(normalize(proposed));
   if (clauses.length > 0 && clauses.every((clause) => negationFlipped(clause, proposed) && (refusalIn(normalize(clause)) || textNegated))) return true;
-  // A question: every sentence that says it ends with a question mark and holds no word by which the speaker names themselves ("Em gửi chiều nay nhé?" is an offer).
-  if (sentences.every((sentence) => sentence.endsWith('?') && !FIRST_PERSON.test(normalize(sentence)))) return true;
+  // A question: every sentence that says it ends with a question mark and holds no word by which the speaker names themselves ("Em gửi chiều nay nhé?" is an offer), or is a question whoever asks it.
+  if (sentences.every((sentence) => sentence.endsWith('?') && (!firstPersonIn(sentence, self) || asksSomething(sentence)))) return true;
   // A condition the text does not state: every branch that says it is conditional.
   if (!CONDITION.test(normalize(proposed))) {
     const branches = sentences.flatMap((sentence) => branchesOf(sentence)).filter((branch) => shares(said, branch) > 0);
@@ -102,7 +186,6 @@ export function commitmentNotTheirs(cited: string, text: string, own: string, ot
   // Another speaker's task: every sentence starts with another speaker's name (not as the one spoken to) and holds no word by which the speaker names themselves.
   const mine = new Set(namesOf(own).map((name) => name.toLowerCase()));
   const theirs = others.flatMap(namesOf).filter((name) => !mine.has(name.toLowerCase()));
-  if (theirs.length === 0) return false;
   // A short one-word name ("An", "Nam") must be written with a capital: "an toàn" and "Việt Nam" are not a speaker.
   const startsWithOther = (sentence: string): boolean =>
     theirs.some((name) => {
@@ -111,5 +194,33 @@ export function commitmentNotTheirs(cited: string, text: string, own: string, ot
       const shortWord = !name.includes(' ') && name.length <= 5;
       return !shortWord || /^\p{Lu}/u.test(found[1] ?? '');
     });
-  return sentences.every((sentence) => startsWithOther(sentence) && !FIRST_PERSON.test(normalize(sentence)));
+  if (theirs.length > 0 && sentences.every((sentence) => startsWithOther(sentence) && !firstPersonIn(sentence, self))) return true;
+  // What each clause that carries the promise says (#9320): it is no promise of the speaker's own when it starts with a kin word for the person spoken to, only receives ("gọi tui liền"), asks for oneself ("review dùm em"),
+  // wishes ("em muốn"), waits ("đang chờ", "chờ ... rồi mới"), refuses with "khó" or counters the figure with another of the same unit; and a sentence that asks something is no promise whoever asks it. Every clause must read so.
+  const promised = promisedWord(proposed, own);
+  const lineAsks = sentencesOf(line).some((sentence) => sentence.endsWith('?'));
+  const all = sentences.flatMap((sentence) => {
+    const parts = branchesOf(sentence).flatMap(clausesIn);
+    return parts.map((clause, index) => ({ sentence, clause, last: index === parts.length - 1 })).filter(({ clause }) => shares(said, clause) > 0);
+  });
+  const carrying = promised === null ? all : all.filter(({ clause }) => contentWords(clause).has(promised));
+  const support = carrying.length > 0 ? carrying : all;
+  const figures = figuresOf(proposed);
+  const against = ({ sentence, clause, last }: { sentence: string; clause: string; last: boolean }): boolean => {
+    const folded = normalize(clause);
+    const mineToo = firstPersonIn(clause, self);
+    return (
+      (last && sentence.endsWith('?') && (!mineToo || asksSomething(sentence))) ||
+      SOFT_REFUSAL.test(folded) ||
+      WAITING.test(folded) ||
+      ASKS_FOR_SELF.test(folded) ||
+      // A wish next to a question for leave ("Em muốn thêm test ... Em có thể làm trong sprint này không?"); a wish alone ("em muốn gửi hôm nay") says nothing against the promise.
+      (lineAsks && WISH.test(folded) && !WILL.test(folded)) ||
+      countersFigure(clause, figures) ||
+      (startsWithOtherKin(clause, self) && !mineToo) ||
+      onlyReceives(clause, self) ||
+      (theirs.length > 0 && startsWithOther(clause) && !mineToo)
+    );
+  };
+  return support.length > 0 && support.every(against);
 }
