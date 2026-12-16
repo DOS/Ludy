@@ -83,7 +83,7 @@ jobs:
           BUILD_ONLY: ${{ inputs.build_only || 'false' }}
           FORCE: ${{ inputs.force || 'false' }}
         run: |
-          node tools/deploy/vercel-prebuilt.mjs plan --ref "$GITHUB_REF_NAME" --sha "$GITHUB_SHA" --before "$BEFORE" \
+          node tools/deploy/vercel-prebuilt.mjs plan --ref "$GITHUB_REF" --sha "$GITHUB_SHA" --before "$BEFORE" \
             --apps "$APPS" --build-only "$BUILD_ONLY" --force "$FORCE" --github-output "$GITHUB_OUTPUT"
 
   build:
@@ -128,7 +128,7 @@ jobs:
         run: |
           # Each target reads only its own variable: a missing Production one never falls back to Beta's.
           if [ "$TARGET" = production ]; then export VERCEL_PUBLIC_ENV_JSON="$PROD_ENV_JSON"; else export VERCEL_PUBLIC_ENV_JSON="$BETA_ENV_JSON"; fi
-          node tools/deploy/vercel-prebuilt.mjs prepare-build --app "$APP" --ref "$GITHUB_REF_NAME" --sha "$GITHUB_SHA" \
+          node tools/deploy/vercel-prebuilt.mjs prepare-build --app "$APP" --ref "$GITHUB_REF" --sha "$GITHUB_SHA" \
             --deploy-target "$TARGET" --deployable "$DEPLOYABLE" --github-env "$GITHUB_ENV"
 
       - name: Build .vercel/output
@@ -189,7 +189,7 @@ jobs:
           VERCEL_PREBUILT_PROJECTS_JSON: ${{ vars.VERCEL_PREBUILT_PROJECTS_JSON }}
           APP: ${{ matrix.app }}
         run: |
-          node tools/deploy/vercel-prebuilt.mjs validate-deploy --app "$APP" --ref "$GITHUB_REF_NAME" --sha "$GITHUB_SHA" \
+          node tools/deploy/vercel-prebuilt.mjs validate-deploy --app "$APP" --ref "$GITHUB_REF" --sha "$GITHUB_SHA" \
             --archive "$RUNNER_TEMP/artifact/prebuilt-$APP.tar.gz" --github-output "$GITHUB_OUTPUT"
 
       - name: Install the pinned Vercel CLI

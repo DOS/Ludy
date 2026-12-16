@@ -196,7 +196,7 @@ describe('archive', () => {
     ['a setuid file', [file('.vercel/x', 'x', 0o4755)], /setuid/],
     ['a symlink chain that climbs out', [link('.vercel/output/b', '.'), link('.vercel/output/a', 'b/../..'), link('.vercel/output/c', 'a/..')], /escapes|dangling/],
     ['an unexpected top-level entry', [file('.vercel/repo.json', '{}')], /top of \.vercel/],
-    ['a duplicate entry', [file('.vercel/x', 'a'), file('.vercel/x', 'b')], /duplicate/],
+    ['a duplicate entry', [file('.vercel/output/x', 'a'), file('.vercel/output/x', 'b')], /duplicate/],
   ])('refuses %s', (_label, entries, error) => {
     expect(() => safeExtract(gz(entries), tempRoot())).toThrow(error);
   });

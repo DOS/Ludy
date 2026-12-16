@@ -112,6 +112,7 @@ function privilegedJwt(value) {
 }
 
 export class Refusal extends Error {}
+/** @returns {never} */
 function refuse(message) {
   throw new Refusal(message);
 }
@@ -196,7 +197,8 @@ function projectOf(projects, spec) {
 }
 
 export function targetFor(spec, ref) {
-  return Object.hasOwn(spec.targets, ref) ? spec.targets[ref] : null;
+  const branch = ref.startsWith('refs/heads/') ? ref.slice(11) : null;
+  return branch && Object.hasOwn(spec.targets, branch) ? spec.targets[branch] : null;
 }
 
 export function environmentFor(target) {
@@ -243,7 +245,7 @@ export function plan({ event, ref, sha, before = '', apps = 'all', buildOnly = '
   let selected = parseApps(apps);
   // A move of `release` is a new backend release: the app is rebuilt whatever changed, so its bundle's build id
   // (VITE_BUILD) matches the API's /version.
-  if (!(event === 'workflow_dispatch' && parseBool(force)) && ref !== 'release') {
+  if (!(event === 'workflow_dispatch' && parseBool(force)) && ref !== 'refs/heads/release') {
     const changed = files === undefined ? changedFiles(before, sha) : files;
     if (changed === null) console.error('::warning::could not read the pushed diff; building every selected app');
     else selected = appsTouchedBy(changed, selected);
