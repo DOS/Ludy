@@ -775,7 +775,6 @@ export const financeQueries: FinanceQueryList = [
   financeInvoiceAdjustmentMatchQuery,
   financeDebtOffsetCandidatesQuery,
   financeDebtOffsetProposeQuery,
-  financeAdvanceSettlePrepareQuery,
   financeAiEfficiencySummaryQuery,
   financeWorkbenchSummaryQuery,
   financeRiskControlSummaryQuery,
