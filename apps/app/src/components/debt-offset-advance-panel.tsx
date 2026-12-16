@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { useState } from 'react';
+import { useState } from "react";
+import type { JournalCopy } from "../lib/journal-voucher.ts";
+import { JournalVoucherFormPanel } from "../routes/journal-voucher.tsx";
 import { useQuery, useMutation } from '@tanstack/react-query';
 import { useTranslations } from 'use-intl';
 import { Button } from '@ludy/ui/components/button';
@@ -13,6 +15,7 @@ export function DebtOffsetAdvancePanel({ slug, legalEntityId }: { slug: string; 
   const t = useTranslations('commands');
   const { toast } = useToast();
   const [selectedDebtParty, setSelectedDebtParty] = useState<string | null>(null);
+  const [voucherOpen, setVoucherOpen] = useState<{ copy: JournalCopy } | null>(null);
 
   const debtQuery = useQuery(
     orpc.financeDebtOffset.candidates.queryOptions({ input: { legalEntityId }, context: { slug } })
@@ -22,8 +25,7 @@ export function DebtOffsetAdvancePanel({ slug, legalEntityId }: { slug: string; 
     mutationFn: (amount: string) =>
       orpc.financeDebtOffset.propose.mutate({ input: { partyId: selectedDebtParty!, legalEntityId, amount }, context: { slug } }),
     onSuccess: (_data) => {
-      // Need to handle routing to journal voucher form.
-      toast({ title: 'Đã lập đề xuất bù trừ' });
+      setVoucherOpen({ copy: { description: _data.description, date: _data.date, lines: _data.lines.map(l => ({ account: l.account, partyId: l.partyId || "", debit: l.debit, credit: l.credit })) } });
       setSelectedDebtParty(null);
     },
     onError: () => {
@@ -73,6 +75,13 @@ export function DebtOffsetAdvancePanel({ slug, legalEntityId }: { slug: string; 
           </DialogFooter>
         </DialogContent>
       </Dialog>
+          {voucherOpen && (
+        <JournalVoucherFormPanel
+          slug={slug}
+          onClose={() => setVoucherOpen(null)}
+          copyFrom={voucherOpen.copy}
+        />
+      )}
     </Card>
   );
 }

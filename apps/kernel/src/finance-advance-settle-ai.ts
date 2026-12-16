@@ -67,6 +67,7 @@ export async function proposeAdvanceSettle(
       partyName: source.partyName,
       openBalance: source.openBalance,
       oldestDate: source.oldestDate,
+      isOverdue: source.isOverdue,
       language,
       candidates: source.candidates.map((c) => ({
         documentId: c.documentId,

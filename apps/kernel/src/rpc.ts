@@ -7647,10 +7647,10 @@ export function createRpcHandler(
         inFinance(context, (orgId, actor) => runtime.query('finance.advance.settle_candidates', input, { actor, orgId })),
       ),
       // Runs the read-only candidate query first so the DB transaction closes before the metered LLM call starts.
-      proposeSettle: os.financeStaffAdvances.proposeSettle.handler(({ context,
       prepareSettle: os.financeStaffAdvances.prepareSettle.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query("finance.advance.prepare_settlement", input, { actor, orgId }))
-      ), input }) =>
+      ),
+      proposeSettle: os.financeStaffAdvances.proposeSettle.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const source = await runtime.query<AdvanceSettleCandidates>(
             'finance.advance.settle_candidates',
