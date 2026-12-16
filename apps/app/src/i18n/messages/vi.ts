@@ -36106,6 +36106,7 @@ export const vi = {
         delete_draft: 'Xóa báo giá nháp',
         document: 'Đọc báo giá cùng thông tin bên bán và bên mua để làm PDF',
         get: 'Xem một báo giá',
+        sign_check: 'Kiểm tra phiên bản báo giá trước khi tạo hồ sơ ký',
         list: 'Xem danh sách báo giá',
         live_links: 'Xem các liên kết báo giá công khai còn hạn (mã và trạng thái) khi tắt CRM',
         report: 'Xem số báo giá và giá trị theo trạng thái',

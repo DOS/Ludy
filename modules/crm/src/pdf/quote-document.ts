@@ -22,6 +22,20 @@ export interface QuoteParty {
   email: string | null;
 }
 
+export type QuoteDocumentRenderQuote = Pick<
+  Quote,
+  'number' | 'revision' | 'validUntil' | 'expired' | 'status' | 'lines' | 'subtotal' | 'vatAmount' | 'total' | 'notes' | 'terms'
+>;
+
+export interface QuotePdfRenderInput {
+  quote: QuoteDocumentRenderQuote;
+  seller: QuoteParty & { bankNote: string | null };
+  buyer: QuoteParty;
+  issuedOn: string | null;
+  // The letterhead's logo, already read and checked (./image.ts); none, or one that could not be read, leaves the page as it was.
+  logo?: PdfImage | null;
+}
+
 // What the document needs besides the quote. `issuedOn` is a day (YYYY-MM-DD), the quote's own and not today's, so the file does not change when it is
 // made again; the seller and the buyer are whatever the caller resolved (the live records now, the buyer snapshot of a sent quote later).
 export interface QuoteDocument {
@@ -228,7 +242,7 @@ function partyLines(party: QuoteParty): string[] {
   ].filter((line) => line !== '');
 }
 
-function header(w: Writer, doc: QuoteDocument): void {
+function header(w: Writer, doc: QuotePdfRenderInput): void {
   const { quote, seller } = doc;
   const leftWidth = 300;
   const rightEdge = MARGIN + WIDTH;
@@ -279,7 +293,7 @@ function header(w: Writer, doc: QuoteDocument): void {
   w.y -= 14;
 }
 
-function buyer(w: Writer, doc: QuoteDocument): void {
+function buyer(w: Writer, doc: QuotePdfRenderInput): void {
   w.text(MARGIN, 'Kính gửi:', 'regular', SIZE, MUTED);
   w.y -= LEADING;
   for (const line of wrap(w.fonts, doc.buyer.name, 'bold', 11, WIDTH)) {
@@ -337,7 +351,7 @@ function row(w: Writer, layout: Layout, line: QuoteLine, number: number | null):
   w.page.line(MARGIN, w.y, MARGIN + WIDTH, w.y, { color: RULE, width: 0.3 });
 }
 
-function totals(w: Writer, quote: Quote): void {
+function totals(w: Writer, quote: QuoteDocumentRenderQuote): void {
   const rates = new Set(quote.lines.filter((l) => l.kind === 'item' && l.vatRate !== null && l.vatAmount !== '0').map((l) => writtenVatRate(l.vatRate) ?? l.vatRate));
   const vatLabel = rates.size === 1 ? `Thuế GTGT (${[...rates][0]})` : 'Thuế GTGT';
   const rows: Array<[string, string, FontWeight]> = [
@@ -370,7 +384,7 @@ function section(w: Writer, title: string, text: string | null): void {
   w.y -= 8;
 }
 
-function footers(w: Writer, doc: QuoteDocument): void {
+function footers(w: Writer, doc: QuotePdfRenderInput): void {
   const total = w.doc.pages.length;
   const label = `${doc.seller.name} · Báo giá${doc.quote.number ? ` ${doc.quote.number}` : ''}`;
   w.doc.pages.forEach((page, i) => {
@@ -383,7 +397,7 @@ function footers(w: Writer, doc: QuoteDocument): void {
 }
 
 // The document's bytes. The same input gives the same bytes.
-export function renderQuotePdf(doc: QuoteDocument, fonts: FontSet = quoteFonts()): Uint8Array {
+export function renderQuotePdf(doc: QuotePdfRenderInput, fonts: FontSet = quoteFonts()): Uint8Array {
   const w = new Writer(fonts, `Báo giá${doc.quote.number ? ` ${doc.quote.number}` : ''}`, doc.seller.name);
   header(w, doc);
   buyer(w, doc);
@@ -406,7 +420,7 @@ export function renderQuotePdf(doc: QuoteDocument, fonts: FontSet = quoteFonts()
 
 // Canonical deterministic SHA-256 hex digest of a sent quote PDF rendered without a letterhead logo (#9292).
 export function sentQuotePdfSha256(
-  doc: Pick<QuoteDocument, 'quote' | 'seller' | 'buyer' | 'issuedOn'>,
+  doc: Pick<QuotePdfRenderInput, 'quote' | 'seller' | 'buyer' | 'issuedOn'>,
   fonts: FontSet = quoteFonts(),
 ): string {
   const bytes = renderQuotePdf(

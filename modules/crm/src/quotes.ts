@@ -823,7 +823,7 @@ export const quoteSend = defineCommand({
     const logo = await logoFileOf(ctx, letterhead?.logo_file_id ?? null);
     const lockedFields = await ctx.trx
       .selectFrom('ludy_crm.quote')
-      .select(['deal_id', 'party_id', 'valid_until', 'remarks', 'terms', 'subtotal', 'vat_amount', 'total', 'revision', 'revises_id', 'created_by', 'created_at', 'actor_origin', 'tainted'])
+      .select(['valid_until', 'remarks', 'terms', 'subtotal', 'vat_amount', 'total', 'revision'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', quote.id)
       .executeTakeFirstOrThrow();
@@ -848,35 +848,17 @@ export const quoteSend = defineCommand({
     };
     const sentPdfSha256 = sentQuotePdfSha256({
       quote: {
-        id: quote.id,
-        dealId: lockedFields.deal_id,
-        dealTitle: '',
-        partyId: lockedFields.party_id,
-        partyName: party.name,
         number,
         revision: lockedFields.revision,
-        revisesId: lockedFields.revises_id,
-        status: 'sent',
-        expired: false,
         validUntil: day(lockedFields.valid_until),
+        expired: false,
+        status: 'sent',
         subtotal: money(lockedFields.subtotal).toFixed(),
         vatAmount: money(lockedFields.vat_amount).toFixed(),
         total: money(lockedFields.total).toFixed(),
-        lineCount: quoteLines.length,
-        sentAt: iso(ctx.now),
-        sentVia: input.via,
-        firstViewedAt: null,
-        version: locked.version + 1,
-        createdBy: lockedFields.created_by,
-        createdAt: iso(lockedFields.created_at),
-        updatedAt: iso(ctx.now),
-        actorOrigin: lockedFields.actor_origin as 'ui' | 'mcp',
-        tainted: lockedFields.tainted,
         notes: lockedFields.remarks,
         terms: lockedFields.terms,
-        buyer: { name: buyerName, taxCode: party.tax_code, address: party.address, email: buyerEmail },
         lines: quoteLines,
-        links: [],
       },
       seller: sellerSnapshot,
       buyer: buyerSnapshot,

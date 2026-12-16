@@ -36102,6 +36102,7 @@ export const en = {
         delete_draft: 'Delete a draft quote',
         document: 'Read a quote with the seller and buyer for its PDF',
         get: 'See a quote',
+        sign_check: 'Check quote version before creating a signing envelope',
         list: 'See the list of quotes',
         live_links: 'List live public quote links (ids and state) while CRM is off',
         report: 'See the number and value of quotes by status',
