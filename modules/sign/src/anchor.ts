@@ -33,8 +33,8 @@ function parseStrictIso8601(raw: string | undefined | null): number {
   const tz = match[7];
 
   if (tz !== 'Z') {
-    const tzHours = parseInt(tz.slice(1, 3), 10);
-    const tzMinutes = parseInt(tz.slice(4, 6), 10);
+    const tzHours = tz ? parseInt(tz.slice(1, 3), 10) : 0;
+    const tzMinutes = tz ? parseInt(tz.slice(4, 6), 10) : 0;
     if (tzHours > 23 || tzMinutes > 59) return NaN;
   }
 
