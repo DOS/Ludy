@@ -376,4 +376,132 @@ suite('Analytics V1 Wave 1 Slice 1 core commands and schema (#9060)', () => {
       ),
     ).rejects.toMatchObject({ code: 'MODULE_OFF' });
   });
+
+  it('aggregates live CRM stageKind deals and Ads account array spend in overview.get and overview.series (#9229)', async () => {
+    const db = createDb(pool);
+    const owner = await upsertIdentity(db, {
+      issuer: 'test',
+      subject: randomUUID(),
+      email: `overview-live-${randomUUID().slice(0, 8)}@analytics.test`,
+      name: null,
+    });
+    const org = await createOrg(rt, asUser(owner), `Overview Live Org ${randomUUID().slice(0, 6)}`);
+
+    // Seed a party and CRM deals across open, won, and lost stages.
+    const party = await rt.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { name: 'Khach hang mau', kind: 'customer' },
+      { actor: asUser(owner), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+    const stages = await withAdmin(async (c) => {
+      const { rows } = await c.query<{ id: string; kind: string }>(
+        `SELECT id, kind FROM ludy_crm.pipeline_stage WHERE org_id = $1 ORDER BY position ASC`,
+        [org.orgId],
+      );
+      return rows;
+    });
+    const wonStage = stages.find((s) => s.kind === 'won');
+    const lostStage = stages.find((s) => s.kind === 'lost');
+    expect(wonStage).toBeDefined();
+    expect(lostStage).toBeDefined();
+
+    // Two open deals: 15,000,000 + 25,000,000 = 40,000,000 VND pipeline.
+    await rt.execute(
+      'crm.deal.create',
+      { partyId: party.partyId, title: 'Open Deal 1', amount: '15000000', expectedClose: null },
+      { actor: asUser(owner), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+    await rt.execute(
+      'crm.deal.create',
+      { partyId: party.partyId, title: 'Open Deal 2', amount: '25000000', expectedClose: null },
+      { actor: asUser(owner), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+
+    // One won deal: 60,000,000 VND.
+    const toWin = await rt.execute<{ id: string; version: number }>(
+      'crm.deal.create',
+      { partyId: party.partyId, title: 'Won Deal 1', amount: '60000000', expectedClose: null },
+      { actor: asUser(owner), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+    await rt.execute(
+      'crm.deal.move',
+      { dealId: toWin.id, version: toWin.version, stageId: wonStage!.id },
+      { actor: asUser(owner), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+
+    // One lost deal (must not be counted in open or won totals).
+    const toLose = await rt.execute<{ id: string; version: number }>(
+      'crm.deal.create',
+      { partyId: party.partyId, title: 'Lost Deal 1', amount: '9000000', expectedClose: null },
+      { actor: asUser(owner), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+    await rt.execute(
+      'crm.deal.move',
+      { dealId: toLose.id, version: toLose.version, stageId: lostStage!.id },
+      { actor: asUser(owner), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+
+    // Seed two connected Ads accounts and December 2026 spend rows.
+    const conn1 = randomUUID();
+    const conn2 = randomUUID();
+    const adAccount1 = randomUUID();
+    const adAccount2 = randomUUID();
+    await withAdmin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by)
+         VALUES ($1, $2, 'sandbox_ads', 'ext-1', 'Meta Ads', $4),
+                ($1, $3, 'sandbox_ads', 'ext-2', 'Google Ads', $4)`,
+        [org.orgId, conn1, conn2, owner],
+      );
+      await c.query(
+        `INSERT INTO ludy_ads.ad_account (org_id, id, channel_connection_id, provider, external_account_id, name, backfill_from, currency, time_zone)
+         VALUES ($1, $2, $4, 'sandbox_ads', 'act-1', 'Meta Account', '2026-01-01', 'VND', 'Asia/Ho_Chi_Minh'),
+                ($1, $3, $5, 'sandbox_ads', 'act-2', 'Google Account', '2026-01-01', 'VND', 'Asia/Ho_Chi_Minh')`,
+        [org.orgId, adAccount1, adAccount2, conn1, conn2],
+      );
+      await c.query(
+        `INSERT INTO ludy_ads.ad_spend_day (org_id, ad_account_id, level, external_object_id, object_name, day, currency, spend, impressions, clicks, results)
+         VALUES ($1, $2, 'account', 'act-1', 'Meta Account', '2026-12-05', 'VND', '1200000', 5000, 120, '{}'::jsonb),
+                ($1, $3, 'account', 'act-2', 'Google Account', '2026-12-10', 'VND', '800000', 3000, 80, '{}'::jsonb)`,
+        [org.orgId, adAccount1, adAccount2],
+      );
+    });
+
+    const overview = await rt.execute<AnalyticsOverviewView>(
+      'analytics.overview.get',
+      { month: '2026-12' },
+      { actor: asUser(owner), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(overview.crm).toEqual({
+      available: true,
+      openDealsCount: 2,
+      wonDealsCount: 1,
+      pipelineAmount: '40000000',
+      wonAmount: '60000000',
+    });
+    expect(overview.marketing).toEqual({
+      available: true,
+      adAccountsCount: 2,
+      adSpend: '2000000',
+    });
+
+    const series = await rt.query<AnalyticsOverviewSeriesView>(
+      'analytics.overview.series',
+      { from: '2026-12-01', to: '2026-12-31' },
+      { actor: asUser(owner), orgId: org.orgId },
+    );
+    expect(series.crm).toEqual({
+      available: true,
+      openDealsCount: 2,
+      wonDealsCount: 1,
+      pipelineAmount: '40000000',
+      wonAmount: '60000000',
+    });
+    expect(series.marketing).toEqual({
+      available: true,
+      adAccountsCount: 2,
+      adSpend: '2000000',
+      blendedRoas: '0',
+    });
+  });
 });

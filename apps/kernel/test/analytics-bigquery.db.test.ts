@@ -509,4 +509,292 @@ suite('Analytics V1 Wave 1 Slice 2B BigQuery push-down and D-3 byte caps (#9128)
     ).rejects.toMatchObject({ code: 'MODULE_OFF', status: 404 });
     expect(fake.calls).toHaveLength(0);
   });
+
+  it('reserves daily byte quota atomically under concurrent bursts and reconciles actual billed bytes (#9229)', async () => {
+    const db = createDb(pool);
+    const owner = await upsertIdentity(db, {
+      issuer: 'test',
+      subject: randomUUID(),
+      email: `bq-race-${randomUUID().slice(0, 8)}@analytics.test`,
+      name: null,
+    });
+    const org = await createOrg(rt, asUser(owner), `BQ Race Org ${randomUUID().slice(0, 6)}`);
+
+    const source = await rt.execute<AnalyticsSourceView>(
+      'analytics.source.create',
+      { kind: 'bigquery', layer: 'live_query', name: 'Concurrent Caps BQ' },
+      { actor: asUser(owner), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+
+    // Configure a 3 GiB/day budget with 1 GiB/query cap so 5 concurrent 1 GiB queries contend for 3 slots.
+    await rt.execute<AnalyticsBigQueryUsageView>(
+      'analytics.bigquery.budget.set',
+      {
+        connectionId: source.id,
+        maxBytesPerQuery: GIB,
+        maxBytesPerDay: GIB * 3,
+        usageDate: '2026-12-20',
+      },
+      { actor: asUser(owner), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+
+    const actualBilledPerQuery = 100 * 1_048_576; // 100 MiB actual vs 1 GiB reserved.
+    let releaseBarrier!: () => void;
+    const barrier = new Promise<void>((resolve) => {
+      releaseBarrier = resolve;
+    });
+    let arrived = 0;
+    let allThreeArrived!: () => void;
+    const threeInFlight = new Promise<void>((resolve) => {
+      allThreeArrived = resolve;
+    });
+
+    const fake = makeFakeBigQueryClient(async (req, idx) => {
+      arrived += 1;
+      if (arrived === 3) {
+        allThreeArrived();
+      }
+      await barrier;
+      return {
+        jobId: req.jobId,
+        columns: [{ name: 'n', type: 'INT64' }],
+        rows: [{ n: idx }],
+        totalRows: 1,
+        bytesBilled: actualBilledPerQuery,
+        cacheHit: false,
+      };
+    });
+
+    const attempts = Array.from({ length: 5 }, (_, idx) =>
+      executeBigQueryLiveQuery({
+        runtime: rt,
+        client: fake.client,
+        orgId: org.orgId,
+        actor: asUser(owner),
+        input: {
+          connectionId: source.id,
+          sql: `SELECT ${idx + 1} AS n`,
+          usageDate: '2026-12-20',
+          idempotencyKey: randomUUID(),
+        },
+      }),
+    );
+
+    await threeInFlight;
+
+    // While 3 queries are still in-flight, all 3 GiB are reserved so remainingBytesToday is 0.
+    const midUsage = await rt.execute<AnalyticsBigQueryUsageView>(
+      'analytics.bigquery.usage',
+      { connectionId: source.id, usageDate: '2026-12-20' },
+      { actor: asUser(owner), orgId: org.orgId },
+    );
+    expect(midUsage.bytesBilled).toBe(GIB * 3);
+    expect(midUsage.remainingBytesToday).toBe(0);
+    expect(midUsage.queryCount).toBe(0);
+
+    releaseBarrier();
+    const settled = await Promise.allSettled(attempts);
+
+    const fulfilled = settled.filter((r) => r.status === 'fulfilled');
+    const rejected = settled.filter((r) => r.status === 'rejected');
+    expect(fulfilled).toHaveLength(3);
+    expect(rejected).toHaveLength(2);
+    for (const r of rejected) {
+      expect(r.reason).toMatchObject({ code: 'ANALYTICS_DAILY_BYTE_BUDGET_EXCEEDED', status: 429 });
+    }
+    // Only the 3 reserved queries ever invoked client.query().
+    expect(fake.calls).toHaveLength(3);
+
+    // After completion, unused reserved bytes are returned to the daily pool.
+    const finalUsage = await rt.execute<AnalyticsBigQueryUsageView>(
+      'analytics.bigquery.usage',
+      { connectionId: source.id, usageDate: '2026-12-20' },
+      { actor: asUser(owner), orgId: org.orgId },
+    );
+    expect(finalUsage.queryCount).toBe(3);
+    expect(finalUsage.bytesBilled).toBe(actualBilledPerQuery * 3);
+    expect(finalUsage.remainingBytesToday).toBe(GIB * 3 - actualBilledPerQuery * 3);
+  });
+
+  it('deduplicates idempotent BigQuery queries before billed network calls with deterministic jobId (#9229)', async () => {
+    const db = createDb(pool);
+    const owner = await upsertIdentity(db, {
+      issuer: 'test',
+      subject: randomUUID(),
+      email: `bq-idem-${randomUUID().slice(0, 8)}@analytics.test`,
+      name: null,
+    });
+    const org = await createOrg(rt, asUser(owner), `BQ Idem Org ${randomUUID().slice(0, 6)}`);
+
+    const source = await rt.execute<AnalyticsSourceView>(
+      'analytics.source.create',
+      { kind: 'bigquery', layer: 'live_query', name: 'Idem BQ' },
+      { actor: asUser(owner), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+
+    const fake = makeFakeBigQueryClient();
+    const replayKey = randomUUID();
+
+    // 1. First execution sends a deterministic jobId and records usage once.
+    const first = await executeBigQueryLiveQuery({
+      runtime: rt,
+      client: fake.client,
+      orgId: org.orgId,
+      actor: asUser(owner),
+      input: {
+        connectionId: source.id,
+        sql: 'SELECT 1 AS ok',
+        usageDate: '2026-12-21',
+        idempotencyKey: replayKey,
+      },
+    });
+    expect(fake.calls).toHaveLength(1);
+    expect(fake.calls[0]?.jobId).toMatch(/^ludy_bq_[0-9a-f]{48}$/);
+
+    // 2. Retry with the same idempotencyKey replays the stored result without calling client.query() or throwing IDEMPOTENCY_MISMATCH.
+    const replayed = await executeBigQueryLiveQuery({
+      runtime: rt,
+      client: fake.client,
+      orgId: org.orgId,
+      actor: asUser(owner),
+      input: {
+        connectionId: source.id,
+        sql: 'SELECT 1 AS ok',
+        usageDate: '2026-12-21',
+        idempotencyKey: replayKey,
+      },
+    });
+    expect(fake.calls).toHaveLength(1);
+    expect(replayed).toEqual(first);
+
+    // 3. Reusing the same idempotencyKey with a different SQL query throws IDEMPOTENCY_MISMATCH before any network call.
+    await expect(
+      executeBigQueryLiveQuery({
+        runtime: rt,
+        client: fake.client,
+        orgId: org.orgId,
+        actor: asUser(owner),
+        input: {
+          connectionId: source.id,
+          sql: 'SELECT 2 AS different',
+          usageDate: '2026-12-21',
+          idempotencyKey: replayKey,
+        },
+      }),
+    ).rejects.toMatchObject({ code: 'IDEMPOTENCY_MISMATCH', status: 422 });
+    expect(fake.calls).toHaveLength(1);
+
+    // 4. Concurrent in-flight duplicate with the same idempotencyKey returns 409 RETRY without double-executing.
+    let finishInFlight!: () => void;
+    const inFlightGate = new Promise<void>((resolve) => {
+      finishInFlight = resolve;
+    });
+    let startedInFlight!: () => void;
+    const inFlightStarted = new Promise<void>((resolve) => {
+      startedInFlight = resolve;
+    });
+    const slowFake = makeFakeBigQueryClient(async (req) => {
+      startedInFlight();
+      await inFlightGate;
+      return {
+        jobId: req.jobId,
+        columns: [{ name: 'v', type: 'INT64' }],
+        rows: [{ v: 99 }],
+        totalRows: 1,
+        bytesBilled: 2_097_152,
+        cacheHit: false,
+      };
+    });
+    const concurrentKey = randomUUID();
+    const firstInFlight = executeBigQueryLiveQuery({
+      runtime: rt,
+      client: slowFake.client,
+      orgId: org.orgId,
+      actor: asUser(owner),
+      input: {
+        connectionId: source.id,
+        sql: 'SELECT 99 AS v',
+        usageDate: '2026-12-21',
+        idempotencyKey: concurrentKey,
+      },
+    });
+    await inFlightStarted;
+
+    await expect(
+      executeBigQueryLiveQuery({
+        runtime: rt,
+        client: slowFake.client,
+        orgId: org.orgId,
+        actor: asUser(owner),
+        input: {
+          connectionId: source.id,
+          sql: 'SELECT 99 AS v',
+          usageDate: '2026-12-21',
+          idempotencyKey: concurrentKey,
+        },
+      }),
+    ).rejects.toMatchObject({ code: 'RETRY', status: 409 });
+    expect(slowFake.calls).toHaveLength(1);
+
+    finishInFlight();
+    const completedInFlight = await firstInFlight;
+    expect(completedInFlight.rows).toEqual([{ v: 99 }]);
+
+    // 5. Transient network failure releases reservation and idempotency claim; retry reuses the exact same deterministic jobId.
+    let transientCalls = 0;
+    const flakyFake = makeFakeBigQueryClient(async (req) => {
+      transientCalls += 1;
+      if (transientCalls === 1) {
+        throw new Error('transient upstream timeout');
+      }
+      return {
+        jobId: req.jobId,
+        columns: [{ name: 'ok', type: 'INT64' }],
+        rows: [{ ok: 1 }],
+        totalRows: 1,
+        bytesBilled: 1_048_576,
+        cacheHit: false,
+      };
+    });
+    const retryKey = randomUUID();
+    await expect(
+      executeBigQueryLiveQuery({
+        runtime: rt,
+        client: flakyFake.client,
+        orgId: org.orgId,
+        actor: asUser(owner),
+        input: {
+          connectionId: source.id,
+          sql: 'SELECT 1 AS ok',
+          usageDate: '2026-12-22',
+          idempotencyKey: retryKey,
+        },
+      }),
+    ).rejects.toThrow('transient upstream timeout');
+
+    const usageAfterTransient = await rt.execute<AnalyticsBigQueryUsageView>(
+      'analytics.bigquery.usage',
+      { connectionId: source.id, usageDate: '2026-12-22' },
+      { actor: asUser(owner), orgId: org.orgId },
+    );
+    expect(usageAfterTransient.bytesBilled).toBe(0);
+    expect(usageAfterTransient.queryCount).toBe(0);
+
+    const retried = await executeBigQueryLiveQuery({
+      runtime: rt,
+      client: flakyFake.client,
+      orgId: org.orgId,
+      actor: asUser(owner),
+      input: {
+        connectionId: source.id,
+        sql: 'SELECT 1 AS ok',
+        usageDate: '2026-12-22',
+        idempotencyKey: retryKey,
+      },
+    });
+    expect(flakyFake.calls).toHaveLength(2);
+    expect(flakyFake.calls[0]?.jobId).toBe(flakyFake.calls[1]?.jobId);
+    expect(retried.bytesBilled).toBe(1_048_576);
+    expect(retried.usage.queryCount).toBe(1);
+  });
 });

@@ -3,6 +3,7 @@
 // (issue #9128, docs/plan/analytics-v1.md decisions D-2 & D-3).
 // Network I/O runs strictly outside DB transactions via an injectable BigQueryClientPort;
 // all usage & budget state mutations run through Runtime.execute() with atomic row locking and ID/byte-count-only audit logs.
+import { createHash, randomUUID } from 'node:crypto';
 import type { MemberRole } from '@ludy/db';
 import {
   ANALYTICS_BIGQUERY_MAX_ROWS,
@@ -10,10 +11,13 @@ import {
   ANALYTICS_DEFAULT_MAX_BYTES_PER_QUERY,
   ANALYTICS_HARD_MAX_BYTES_PER_DAY,
   ANALYTICS_HARD_MAX_BYTES_PER_QUERY,
+  columns,
   tableWrite,
   vietnamToday,
   zAnalyticsBigQueryBudgetSetInput,
   zAnalyticsBigQueryQueryCommandInput,
+  zAnalyticsBigQueryReleaseInput,
+  zAnalyticsBigQueryReserveInput,
   zAnalyticsBigQueryUsageInput,
   type AnalyticsBigQueryColumn,
   type AnalyticsBigQueryParam,
@@ -41,6 +45,8 @@ export interface BigQueryClientQueryRequest {
   defaultDataset: string | null;
   // Sealed credential envelope UUID reference only; never raw secret material.
   credentialId: string | null;
+  // Deterministic job identifier derived from (orgId, connectionId, usageDate, idempotencyKey) when idempotencyKey is set.
+  jobId: string;
   sql: string;
   parameters: readonly AnalyticsBigQueryParam[];
   maximumBytesBilled: number;
@@ -331,6 +337,363 @@ export const analyticsBigQueryBudgetSet = defineCommand({
   },
 });
 
+const KERNEL_IDEMPOTENCY_KEY_TABLES = {
+  ludy_kernel: {
+    idempotency_key: columns(['org_id', 'actor_key', 'key', 'command', 'request_sha256', 'created_at'], {
+      response: 'pii',
+    }),
+  },
+};
+
+const IDEMPOTENCY_COMMAND_NAME = 'analytics.bigquery.query';
+
+function actorKeyOf(actor: Actor): string {
+  if (actor.type === 'agent') return `agent:${actor.agentId}:${actor.runId}`;
+  if (actor.type === 'user') return `user:${actor.userId}`;
+  return `system:${actor.component}`;
+}
+
+function buildBigQueryJobId(
+  orgId: string,
+  connectionId: string,
+  usageDate: string,
+  idempotencyKey?: string,
+): string {
+  if (idempotencyKey) {
+    const digest = createHash('sha256')
+      .update(`${orgId}\0${connectionId}\0${usageDate}\0${idempotencyKey}`)
+      .digest('hex')
+      .slice(0, 48);
+    return `ludy_bq_${digest}`;
+  }
+  return `ludy_bq_${randomUUID().replaceAll('-', '')}`;
+}
+
+function buildBigQueryRequestHash(input: {
+  connectionId: string;
+  normalizedSql: string;
+  parameters: readonly AnalyticsBigQueryParam[];
+  maxBytesBilled?: number;
+  maxResults: number;
+  usageDate: string | null;
+}): string {
+  const canonical = JSON.stringify({
+    connectionId: input.connectionId,
+    sql: input.normalizedSql,
+    parameters: input.parameters,
+    maxBytesBilled: input.maxBytesBilled ?? null,
+    maxResults: input.maxResults,
+    usageDate: input.usageDate,
+  });
+  return createHash('sha256').update(canonical).digest('hex');
+}
+
+type BigQueryReserveResult =
+  | { replayed: true; result: AnalyticsBigQueryQueryResultView }
+  | {
+      replayed: false;
+      connectionId: string;
+      projectId: string | null;
+      location: string | null;
+      defaultDataset: string | null;
+      credentialId: string | null;
+      usageDate: string;
+      jobId: string;
+      reservedBytes: number;
+      maxBytesPerQuery: number;
+      maxBytesPerDay: number;
+    };
+
+interface BigQueryReleaseResult {
+  connectionId: string;
+  usageDate: string;
+  releasedBytes: number;
+}
+
+function isStoredCompletedResult(value: unknown): value is { value: AnalyticsBigQueryQueryResultView } {
+  return value !== null && typeof value === 'object' && 'value' in value && value.value !== null && typeof value.value === 'object';
+}
+
+function isStoredReleasedState(value: unknown): value is { state: 'released' } {
+  return value !== null && typeof value === 'object' && (value as { state?: unknown }).state === 'released';
+}
+
+function isStoredOverbilledState(value: unknown): value is { state: 'overbilled'; message: string } {
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    (value as { state?: unknown }).state === 'overbilled' &&
+    typeof (value as { message?: unknown }).message === 'string'
+  );
+}
+
+export const analyticsBigQueryReserve = defineCommand({
+  name: 'analytics.bigquery.reserve',
+  input: zAnalyticsBigQueryReserveInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: ALL,
+  writes: [
+    tableWrite(analyticsManifest.tables, 'ludy_analytics', 'query_usage_daily', [
+      'connection_id',
+      'usage_date',
+      'query_count',
+      'bytes_billed',
+      'max_bytes_per_query',
+      'max_bytes_per_day',
+      'updated_at',
+    ]),
+    tableWrite(KERNEL_IDEMPOTENCY_KEY_TABLES, 'ludy_kernel', 'idempotency_key', [
+      'org_id',
+      'actor_key',
+      'key',
+      'command',
+      'request_sha256',
+      'response',
+    ]),
+  ],
+  handler: async (ctx, input): Promise<BigQueryReserveResult> => {
+    const validated = assertReadOnlyBigQuerySql(input.sql);
+    const source = await loadBigQuerySource(ctx, input.connectionId);
+    const config = extractSafeBigQueryConfig(source.config_json);
+    const usageDate = input.usageDate ?? vietnamToday(ctx.now);
+
+    // Step A: Pre-call idempotency claim/replay check before reserving daily bytes or invoking BigQuery.
+    // Lock order across reserve/query/release is always (idempotency_key -> query_usage_daily) to prevent deadlocks.
+    if (input.idempotencyKey !== undefined) {
+      const actorKey = actorKeyOf(ctx.actor);
+      const requestHash =
+        input.requestHash ??
+        buildBigQueryRequestHash({
+          connectionId: source.id,
+          normalizedSql: validated.normalizedSql,
+          parameters: [],
+          maxBytesBilled: input.maxBytesBilled,
+          maxResults: ANALYTICS_BIGQUERY_MAX_ROWS,
+          usageDate: input.usageDate ?? null,
+        });
+
+      const claimed = await ctx.trx
+        .insertInto('ludy_kernel.idempotency_key')
+        .values({
+          org_id: ctx.orgId,
+          actor_key: actorKey,
+          key: input.idempotencyKey,
+          command: IDEMPOTENCY_COMMAND_NAME,
+          request_sha256: requestHash,
+          response: null,
+        })
+        .onConflict((oc) => oc.doNothing())
+        .returning('key')
+        .executeTakeFirst();
+
+      if (!claimed) {
+        const existing = await ctx.trx
+          .selectFrom('ludy_kernel.idempotency_key')
+          .select(['command', 'request_sha256', 'response'])
+          .where('org_id', '=', ctx.orgId)
+          .where('actor_key', '=', actorKey)
+          .where('key', '=', input.idempotencyKey)
+          .forUpdate()
+          .executeTakeFirst();
+
+        if (!existing || existing.command !== IDEMPOTENCY_COMMAND_NAME || existing.request_sha256 !== requestHash) {
+          throw new DomainError(
+            'IDEMPOTENCY_MISMATCH',
+            422,
+            'Idempotency key was already used for a different BigQuery query request',
+          );
+        }
+
+        if (existing.response === null) {
+          throw new DomainError('RETRY', 409, 'BigQuery query with this idempotencyKey is already in progress');
+        }
+        if (isStoredCompletedResult(existing.response)) {
+          return { replayed: true, result: existing.response.value };
+        }
+        if (isStoredOverbilledState(existing.response)) {
+          throw new DomainError('ANALYTICS_QUERY_BYTE_CAP_EXCEEDED', 422, existing.response.message);
+        }
+        if (isStoredReleasedState(existing.response)) {
+          await ctx.trx
+            .updateTable('ludy_kernel.idempotency_key')
+            .set({ response: null })
+            .where('org_id', '=', ctx.orgId)
+            .where('actor_key', '=', actorKey)
+            .where('key', '=', input.idempotencyKey)
+            .execute();
+        } else {
+          throw new DomainError(
+            'IDEMPOTENCY_MISMATCH',
+            422,
+            'Idempotency key has an incompatible stored response state',
+          );
+        }
+      }
+    }
+
+    if (source.status !== 'active') {
+      throw new DomainError('SOURCE_INACTIVE', 422, 'BigQuery connection is not active');
+    }
+
+    // Step B: Atomically lock and reserve daily scan-byte cap before leaving the DB transaction.
+    await ctx.trx
+      .insertInto('ludy_analytics.query_usage_daily')
+      .values({
+        org_id: ctx.orgId,
+        connection_id: source.id,
+        usage_date: usageDate,
+        query_count: 0,
+        bytes_billed: '0',
+        max_bytes_per_query: String(config.maxBytesPerQuery),
+        max_bytes_per_day: String(config.maxBytesPerDay),
+        updated_at: ctx.now,
+      })
+      .onConflict((oc) => oc.columns(['org_id', 'connection_id', 'usage_date']).doNothing())
+      .execute();
+
+    const locked = (await ctx.trx
+      .selectFrom('ludy_analytics.query_usage_daily')
+      .select(['query_count', 'bytes_billed', 'max_bytes_per_query', 'max_bytes_per_day'])
+      .where('org_id', '=', ctx.orgId)
+      .where('connection_id', '=', source.id)
+      .where('usage_date', '=', usageDate)
+      .forUpdate()
+      .executeTakeFirstOrThrow()) as QueryUsageRow;
+
+    const maxBytesPerQuery = parsePgBigInt(locked.max_bytes_per_query);
+    const maxBytesPerDay = parsePgBigInt(locked.max_bytes_per_day);
+    if (input.maxBytesBilled !== undefined && input.maxBytesBilled > maxBytesPerQuery) {
+      throw new DomainError(
+        'ANALYTICS_QUERY_BYTE_CAP_EXCEEDED',
+        422,
+        `Requested maxBytesBilled (${input.maxBytesBilled}) exceeds configured per-query cap (${maxBytesPerQuery})`,
+      );
+    }
+
+    const currentBytes = BigInt(locked.bytes_billed);
+    const remainingBig = BigInt(maxBytesPerDay) - currentBytes;
+    if (remainingBig <= 0n) {
+      throw new DomainError(
+        'ANALYTICS_DAILY_BYTE_BUDGET_EXCEEDED',
+        429,
+        `Daily BigQuery scan-byte budget of ${maxBytesPerDay} bytes has been exhausted`,
+      );
+    }
+
+    const requestedCap = input.maxBytesBilled ?? maxBytesPerQuery;
+    const remainingSafe = Number(remainingBig);
+    const reservedBytes = Math.min(requestedCap, maxBytesPerQuery, remainingSafe);
+    const nextBytes = currentBytes + BigInt(reservedBytes);
+
+    await ctx.trx
+      .updateTable('ludy_analytics.query_usage_daily')
+      .set({
+        bytes_billed: nextBytes.toString(),
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('connection_id', '=', source.id)
+      .where('usage_date', '=', usageDate)
+      .execute();
+
+    const jobId = buildBigQueryJobId(ctx.orgId, source.id, usageDate, input.idempotencyKey);
+
+    ctx.audit({
+      connectionId: source.id,
+      usageDate,
+      jobId,
+      reservedBytes,
+      maxBytesPerQuery,
+      maxBytesPerDay,
+    });
+
+    return {
+      replayed: false,
+      connectionId: source.id,
+      projectId: config.projectId,
+      location: config.location,
+      defaultDataset: config.defaultDataset,
+      credentialId: source.credential_id,
+      usageDate,
+      jobId,
+      reservedBytes,
+      maxBytesPerQuery,
+      maxBytesPerDay,
+    };
+  },
+});
+
+export const analyticsBigQueryRelease = defineCommand({
+  name: 'analytics.bigquery.release',
+  input: zAnalyticsBigQueryReleaseInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: ALL,
+  writes: [
+    tableWrite(analyticsManifest.tables, 'ludy_analytics', 'query_usage_daily', [
+      'bytes_billed',
+      'updated_at',
+    ]),
+    tableWrite(KERNEL_IDEMPOTENCY_KEY_TABLES, 'ludy_kernel', 'idempotency_key', ['response']),
+  ],
+  handler: async (ctx, input): Promise<BigQueryReleaseResult> => {
+    const source = await loadBigQuerySource(ctx, input.connectionId);
+
+    if (input.idempotencyKey !== undefined) {
+      await ctx.trx
+        .updateTable('ludy_kernel.idempotency_key')
+        .set({ response: JSON.stringify({ state: 'released' }) })
+        .where('org_id', '=', ctx.orgId)
+        .where('actor_key', '=', actorKeyOf(ctx.actor))
+        .where('key', '=', input.idempotencyKey)
+        .where('command', '=', IDEMPOTENCY_COMMAND_NAME)
+        .where('response', 'is', null)
+        .execute();
+    }
+
+    if (input.reservedBytes > 0) {
+      const locked = (await ctx.trx
+        .selectFrom('ludy_analytics.query_usage_daily')
+        .select(['query_count', 'bytes_billed', 'max_bytes_per_query', 'max_bytes_per_day'])
+        .where('org_id', '=', ctx.orgId)
+        .where('connection_id', '=', source.id)
+        .where('usage_date', '=', input.usageDate)
+        .forUpdate()
+        .executeTakeFirst()) as QueryUsageRow | undefined;
+
+      if (locked) {
+        const currentBytes = BigInt(locked.bytes_billed);
+        const reserved = BigInt(input.reservedBytes);
+        const nextBytes = currentBytes > reserved ? currentBytes - reserved : 0n;
+        await ctx.trx
+          .updateTable('ludy_analytics.query_usage_daily')
+          .set({
+            bytes_billed: nextBytes.toString(),
+            updated_at: ctx.now,
+          })
+          .where('org_id', '=', ctx.orgId)
+          .where('connection_id', '=', source.id)
+          .where('usage_date', '=', input.usageDate)
+          .execute();
+      }
+    }
+
+    ctx.audit({
+      connectionId: source.id,
+      usageDate: input.usageDate,
+      jobId: input.jobId ?? null,
+      releasedBytes: input.reservedBytes,
+    });
+
+    return {
+      connectionId: source.id,
+      usageDate: input.usageDate,
+      releasedBytes: input.reservedBytes,
+    };
+  },
+});
+
 export const analyticsBigQueryQuery = defineCommand({
   name: 'analytics.bigquery.query',
   input: zAnalyticsBigQueryQueryCommandInput,
@@ -347,6 +710,7 @@ export const analyticsBigQueryQuery = defineCommand({
       'max_bytes_per_day',
       'updated_at',
     ]),
+    tableWrite(KERNEL_IDEMPOTENCY_KEY_TABLES, 'ludy_kernel', 'idempotency_key', ['response']),
   ],
   handler: async (ctx, input): Promise<AnalyticsBigQueryQueryRecordView> => {
     // Defense in depth: enforce strict read-only SQL validation even on direct Runtime.execute() calls.
@@ -359,8 +723,21 @@ export const analyticsBigQueryQuery = defineCommand({
 
     const config = extractSafeBigQueryConfig(source.config_json);
     const usageDate = input.usageDate ?? vietnamToday(ctx.now);
+    const actorKey = input.idempotencyKey !== undefined ? actorKeyOf(ctx.actor) : null;
 
-    // Ensure the daily usage row exists, then lock it FOR UPDATE to enforce D-3 caps atomically.
+    // Preserve global lock order (idempotency_key -> query_usage_daily).
+    if (input.idempotencyKey !== undefined && actorKey !== null) {
+      await ctx.trx
+        .selectFrom('ludy_kernel.idempotency_key')
+        .select(['key'])
+        .where('org_id', '=', ctx.orgId)
+        .where('actor_key', '=', actorKey)
+        .where('key', '=', input.idempotencyKey)
+        .forUpdate()
+        .executeTakeFirst();
+    }
+
+    // Ensure the daily usage row exists, then lock it FOR UPDATE to reconcile reserved vs actual billed bytes atomically.
     await ctx.trx
       .insertInto('ludy_analytics.query_usage_daily')
       .values({
@@ -386,11 +763,13 @@ export const analyticsBigQueryQuery = defineCommand({
       .executeTakeFirstOrThrow()) as QueryUsageRow;
 
     const currentBytes = BigInt(locked.bytes_billed);
+    const reserved = BigInt(input.reservedBytes ?? 0);
     const billed = BigInt(input.bytesBilled);
 
-    // Always commit actual bytes_billed unconditionally once BigQuery has executed and billed a query
-    // so concurrent bursts or upstream over-billing never roll back spend accounting.
-    const nextBytes = currentBytes + billed;
+    // Reconcile the pre-call reservation against actual billed bytes unconditionally once BigQuery executed
+    // so unused reserved bytes return to the daily pool while actual incurred spend is never lost.
+    const rawNextBytes = currentBytes - reserved + billed;
+    const nextBytes = rawNextBytes >= 0n ? rawNextBytes : 0n;
     const nextCount = locked.query_count + 1;
 
     await ctx.trx
@@ -409,6 +788,42 @@ export const analyticsBigQueryQuery = defineCommand({
     const maxBytesPerQuery = parsePgBigInt(locked.max_bytes_per_query);
     const maxBytesPerDay = parsePgBigInt(locked.max_bytes_per_day);
     const remainingBytesToday = Math.max(0, maxBytesPerDay - totalBytesBilledToday);
+
+    if (input.idempotencyKey !== undefined && actorKey !== null) {
+      let storedResponse: string | null = null;
+      if (input.overbilledMessage !== undefined) {
+        storedResponse = JSON.stringify({ state: 'overbilled', message: input.overbilledMessage });
+      } else if (input.resultPayload !== undefined && input.jobId !== undefined) {
+        const resultView: AnalyticsBigQueryQueryResultView = {
+          connectionId: source.id,
+          jobId: input.jobId,
+          usageDate,
+          columns: input.resultPayload.columns,
+          rows: input.resultPayload.rows,
+          totalRows: input.resultPayload.totalRows,
+          bytesBilled: input.bytesBilled,
+          cacheHit: input.resultPayload.cacheHit,
+          usage: {
+            queryCount: nextCount,
+            bytesBilledToday: totalBytesBilledToday,
+            maxBytesPerQuery,
+            maxBytesPerDay,
+            remainingBytesToday,
+          },
+        };
+        storedResponse = JSON.stringify({ value: resultView });
+      }
+      if (storedResponse !== null) {
+        await ctx.trx
+          .updateTable('ludy_kernel.idempotency_key')
+          .set({ response: storedResponse })
+          .where('org_id', '=', ctx.orgId)
+          .where('actor_key', '=', actorKey)
+          .where('key', '=', input.idempotencyKey)
+          .where('command', '=', IDEMPOTENCY_COMMAND_NAME)
+          .execute();
+      }
+    }
 
     // ID and byte-count-only audit log (never logs raw SQL, query parameters, row payloads, or credentials).
     ctx.audit({
@@ -448,9 +863,11 @@ export interface ExecuteBigQueryLiveQueryOptions {
 
 // Orchestrates Layer 2 BigQuery push-down with network I/O strictly outside DB transactions:
 // 1. Validate read-only SQL deterministically.
-// 2. Pre-check connection, MODULE_OFF gate, org RLS, and daily byte cap via Runtime.execute('analytics.bigquery.usage').
-// 3. Execute BigQuery query outside any DB transaction with maximumBytesBilled capped to min(per-query cap, remaining daily cap).
-// 4. Atomically record actual bytes_billed and increment query_count via Runtime.execute('analytics.bigquery.query').
+// 2. Atomically check/claim idempotencyKey and reserve daily byte cap via Runtime.execute('analytics.bigquery.reserve').
+// 3. Execute BigQuery query outside any DB transaction with a deterministic jobId and maximumBytesBilled = reservedBytes;
+//    release the reservation and idempotency claim if the network call fails.
+// 4. Atomically reconcile reserved vs actual bytes_billed, increment query_count, and finalize idempotency replay via
+//    Runtime.execute('analytics.bigquery.query').
 export async function executeBigQueryLiveQuery(
   options: ExecuteBigQueryLiveQueryOptions,
 ): Promise<AnalyticsBigQueryQueryResultView> {
@@ -458,105 +875,125 @@ export async function executeBigQueryLiveQuery(
 
   // Step 1: Deterministic read-only SQL validation before any DB or network work.
   const validated = assertReadOnlyBigQuerySql(input.sql);
+  const parameters = input.parameters ?? [];
+  const maxResults = Math.min(input.maxResults ?? ANALYTICS_BIGQUERY_MAX_ROWS, ANALYTICS_BIGQUERY_MAX_ROWS);
+  const timeoutMs = Math.min(Math.max(1_000, options.timeoutMs ?? BIGQUERY_DEFAULT_TIMEOUT_MS), BIGQUERY_MAX_TIMEOUT_MS);
+  const requestHash =
+    input.idempotencyKey !== undefined
+      ? buildBigQueryRequestHash({
+          connectionId: input.connectionId,
+          normalizedSql: validated.normalizedSql,
+          parameters,
+          maxBytesBilled: input.maxBytesBilled,
+          maxResults,
+          usageDate: input.usageDate ?? null,
+        })
+      : undefined;
 
-  // Step 2: DB transaction 1 (pre-check connection, MODULE_OFF, RLS, and D-3 daily budget).
-  const usage = await runtime.execute<AnalyticsBigQueryUsageView>(
-    'analytics.bigquery.usage',
+  // Step 2: DB transaction 1 (pre-call idempotency claim/replay + atomic D-3 byte-cap reservation).
+  const reservation = await runtime.execute<BigQueryReserveResult>(
+    'analytics.bigquery.reserve',
     {
       connectionId: input.connectionId,
-      ...(input.usageDate ? { usageDate: input.usageDate } : {}),
+      sql: validated.normalizedSql,
+      ...(input.maxBytesBilled !== undefined ? { maxBytesBilled: input.maxBytesBilled } : {}),
+      ...(input.usageDate !== undefined ? { usageDate: input.usageDate } : {}),
+      ...(input.idempotencyKey !== undefined ? { idempotencyKey: input.idempotencyKey, requestHash } : {}),
     },
     { actor, orgId },
   );
 
-  if (usage.connectionStatus !== 'active') {
-    throw new DomainError('SOURCE_INACTIVE', 422, 'BigQuery connection is not active');
+  if (reservation.replayed) {
+    return reservation.result;
   }
-
-  if (input.maxBytesBilled !== undefined && input.maxBytesBilled > usage.maxBytesPerQuery) {
-    throw new DomainError(
-      'ANALYTICS_QUERY_BYTE_CAP_EXCEEDED',
-      422,
-      `Requested maxBytesBilled (${input.maxBytesBilled}) exceeds configured per-query cap (${usage.maxBytesPerQuery})`,
-    );
-  }
-
-  if (usage.remainingBytesToday <= 0) {
-    throw new DomainError(
-      'ANALYTICS_DAILY_BYTE_BUDGET_EXCEEDED',
-      429,
-      `Daily BigQuery scan-byte budget of ${usage.maxBytesPerDay} bytes has been exhausted`,
-    );
-  }
-
-  const requestedCap = input.maxBytesBilled ?? usage.maxBytesPerQuery;
-  const effectiveMaxBytesBilled = Math.min(requestedCap, usage.maxBytesPerQuery, usage.remainingBytesToday);
-  const maxResults = Math.min(input.maxResults ?? ANALYTICS_BIGQUERY_MAX_ROWS, ANALYTICS_BIGQUERY_MAX_ROWS);
-  const timeoutMs = Math.min(Math.max(1_000, options.timeoutMs ?? BIGQUERY_DEFAULT_TIMEOUT_MS), BIGQUERY_MAX_TIMEOUT_MS);
 
   // Step 3: Network I/O strictly outside any DB transaction.
   let response: BigQueryClientQueryResponse;
   try {
     response = await client.query({
       orgId,
-      connectionId: usage.connectionId,
-      projectId: usage.projectId,
-      location: usage.location,
-      defaultDataset: usage.defaultDataset,
-      credentialId: usage.credentialId,
+      connectionId: reservation.connectionId,
+      projectId: reservation.projectId,
+      location: reservation.location,
+      defaultDataset: reservation.defaultDataset,
+      credentialId: reservation.credentialId,
+      jobId: reservation.jobId,
       sql: validated.normalizedSql,
-      parameters: input.parameters ?? [],
-      maximumBytesBilled: effectiveMaxBytesBilled,
+      parameters,
+      maximumBytesBilled: reservation.reservedBytes,
       maxResults,
       timeoutMs,
     });
+    if (!Number.isSafeInteger(response.bytesBilled) || response.bytesBilled < 0) {
+      throw new DomainError('BIGQUERY_INVALID_RESPONSE', 503, 'BigQuery client returned an invalid bytesBilled value');
+    }
   } catch (error) {
+    try {
+      await runtime.execute<BigQueryReleaseResult>(
+        'analytics.bigquery.release',
+        {
+          connectionId: reservation.connectionId,
+          usageDate: reservation.usageDate,
+          reservedBytes: reservation.reservedBytes,
+          jobId: reservation.jobId,
+          ...(input.idempotencyKey !== undefined ? { idempotencyKey: input.idempotencyKey } : {}),
+        },
+        { actor, orgId },
+      );
+    } catch {
+      // Preserve the original query error if cleanup also fails.
+    }
     if (error instanceof BigQueryByteCapExceededError) {
       throw new DomainError('ANALYTICS_QUERY_BYTE_CAP_EXCEEDED', 422, error.message);
     }
     throw error;
   }
 
-  if (!Number.isSafeInteger(response.bytesBilled) || response.bytesBilled < 0) {
-    throw new DomainError('BIGQUERY_INVALID_RESPONSE', 503, 'BigQuery client returned an invalid bytesBilled value');
-  }
-
   const rows = response.rows.slice(0, maxResults);
+  const totalRows = Math.max(rows.length, response.totalRows);
+  const overbilledMessage =
+    response.bytesBilled > reservation.reservedBytes
+      ? `Query billed ${response.bytesBilled} bytes, exceeding the enforced cap of ${reservation.reservedBytes} bytes`
+      : undefined;
 
-  // Step 4: DB transaction 2 (atomic usage recording & ID/byte-count-only audit log).
-  // Recorded before checking upstream over-billing so incurred BigQuery spend is never lost.
+  // Step 4: DB transaction 2 (atomic reservation reconciliation, usage recording, idempotency finalization & audit log).
+  // Recorded before throwing on upstream over-billing so incurred BigQuery spend is never lost.
   const recorded = await runtime.execute<AnalyticsBigQueryQueryRecordView>(
     'analytics.bigquery.query',
     {
-      connectionId: usage.connectionId,
+      connectionId: reservation.connectionId,
       sql: validated.normalizedSql,
       bytesBilled: response.bytesBilled,
+      reservedBytes: reservation.reservedBytes,
       rowCount: rows.length,
       jobId: response.jobId,
-      usageDate: usage.usageDate,
+      usageDate: reservation.usageDate,
+      ...(input.idempotencyKey !== undefined ? { idempotencyKey: input.idempotencyKey, requestHash } : {}),
+      ...(overbilledMessage !== undefined
+        ? { overbilledMessage }
+        : {
+            resultPayload: {
+              columns: response.columns,
+              rows,
+              totalRows,
+              cacheHit: response.cacheHit,
+            },
+          }),
     },
-    {
-      actor,
-      orgId,
-      ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
-    },
+    { actor, orgId },
   );
 
-  if (response.bytesBilled > effectiveMaxBytesBilled) {
-    throw new DomainError(
-      'ANALYTICS_QUERY_BYTE_CAP_EXCEEDED',
-      422,
-      `Query billed ${response.bytesBilled} bytes, exceeding the enforced cap of ${effectiveMaxBytesBilled} bytes`,
-    );
+  if (overbilledMessage !== undefined) {
+    throw new DomainError('ANALYTICS_QUERY_BYTE_CAP_EXCEEDED', 422, overbilledMessage);
   }
 
   return {
-    connectionId: usage.connectionId,
+    connectionId: reservation.connectionId,
     jobId: response.jobId,
     usageDate: recorded.usageDate,
     columns: response.columns,
     rows,
-    totalRows: Math.max(rows.length, response.totalRows),
+    totalRows,
     bytesBilled: recorded.bytesBilled,
     cacheHit: response.cacheHit,
     usage: {
@@ -569,4 +1006,10 @@ export async function executeBigQueryLiveQuery(
   };
 }
 
-export const bigqueryCommands = [analyticsBigQueryUsage, analyticsBigQueryBudgetSet, analyticsBigQueryQuery];
+export const bigqueryCommands = [
+  analyticsBigQueryUsage,
+  analyticsBigQueryBudgetSet,
+  analyticsBigQueryReserve,
+  analyticsBigQueryRelease,
+  analyticsBigQueryQuery,
+];
