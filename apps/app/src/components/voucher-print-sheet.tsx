@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { useTranslation } from 'react-i18next';
+import { useTranslations } from 'use-intl';
 import { Button } from '@ludy/ui/components/button';
 import { DocumentIcon as Print } from '@ludy/ui/components/document-icon';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
@@ -9,7 +9,7 @@ import { client } from '../lib/api.ts';
 import type { FinanceVoucherPrintPayloadResult } from '@ludy/kernel-contract';
 
 export function VoucherPrintSheet({ id, label }: { id: string; label: string }) {
-  const { t } = useTranslation();
+  const t = useTranslations('voucherPrint');
   const [data, setData] = useState<FinanceVoucherPrintPayloadResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -65,12 +65,12 @@ export function VoucherPrintSheet({ id, label }: { id: string; label: string }) 
         )}
       </div>
       {data && createPortal(
-        <div className="hidden print:block fixed inset-0 bg-white z-[9999] p-8 text-black">
+        <div className="hidden print:block fixed inset-0 bg-background z-[9999] p-8 text-foreground">
           <style dangerouslySetInnerHTML={{ __html: `@media print { #root { display: none !important; } }` }} />
           <div className="text-center mb-4">
             <h1 className="text-2xl font-bold">{data.template}</h1>
             {data.draftWatermark && (
-              <p className="text-red-600 font-bold uppercase text-lg border border-red-600 inline-block px-2 py-1 mt-2">
+              <p className="text-destructive font-bold uppercase text-lg border border-destructive inline-block px-2 py-1 mt-2">
                 {data.watermarkKind === 'reversed' ? t('voucherPrint.reversed') : (data.watermarkKind === 'voided' ? t('voucherPrint.voided') : t('voucherPrint.draft'))}
               </p>
             )}
@@ -92,24 +92,24 @@ export function VoucherPrintSheet({ id, label }: { id: string; label: string }) 
             {data.amountInWords && <p><span className="font-medium">{t('voucherPrint.inWords')}:</span> {data.amountInWords}</p>}
           </div>
           
-          <Table className="mb-8 border-collapse border border-gray-300 w-full text-sm">
+          <Table className="mb-8 border-collapse border border-border w-full text-sm">
             <TableHeader>
               <TableRow>
-                <TableHead className="text-center border border-gray-300 p-2">{t('voucherPrint.debit')}</TableHead>
-                <TableHead className="text-center border border-gray-300 p-2">{t('voucherPrint.credit')}</TableHead>
-                <TableHead className="text-right border border-gray-300 p-2">{t('voucherPrint.amount')}</TableHead>
-                <TableHead className="text-center border border-gray-300 p-2">{t('voucherPrint.currency')}</TableHead>
-                <TableHead className="border border-gray-300 p-2">{t('voucherPrint.memo')}</TableHead>
+                <TableHead className="text-center border border-border p-2">{t('voucherPrint.debit')}</TableHead>
+                <TableHead className="text-center border border-border p-2">{t('voucherPrint.credit')}</TableHead>
+                <TableHead className="text-right border border-border p-2">{t('voucherPrint.amount')}</TableHead>
+                <TableHead className="text-center border border-border p-2">{t('voucherPrint.currency')}</TableHead>
+                <TableHead className="border border-border p-2">{t('voucherPrint.memo')}</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {data.lines.map((l, i) => (
                 <TableRow key={i}>
-                  <TableCell className="text-center font-mono border border-gray-300 p-2">{l.debitAccount}</TableCell>
-                  <TableCell className="text-center font-mono border border-gray-300 p-2">{l.creditAccount}</TableCell>
-                  <TableCell className="text-right tabular-nums border border-gray-300 p-2">{formatMoney(l.amount)}</TableCell>
-                  <TableCell className="text-center border border-gray-300 p-2">{l.currency}</TableCell>
-                  <TableCell className="border border-gray-300 p-2">{l.memo}</TableCell>
+                  <TableCell className="text-center font-mono border border-border p-2">{l.debitAccount}</TableCell>
+                  <TableCell className="text-center font-mono border border-border p-2">{l.creditAccount}</TableCell>
+                  <TableCell className="text-right tabular-nums border border-border p-2">{formatMoney(l.amount)}</TableCell>
+                  <TableCell className="text-center border border-border p-2">{l.currency}</TableCell>
+                  <TableCell className="border border-border p-2">{l.memo}</TableCell>
                 </TableRow>
               ))}
             </TableBody>
@@ -119,7 +119,7 @@ export function VoucherPrintSheet({ id, label }: { id: string; label: string }) 
             {data.signatures.map((sig, i) => (
               <div key={i} className="text-center">
                 <p className="font-medium">{sig}</p>
-                <p className="italic text-gray-500">({t('voucherPrint.sign')})</p>
+                <p className="italic text-muted-foreground">({t('voucherPrint.sign')})</p>
                 <div className="h-24" aria-hidden="true"></div>
               </div>
             ))}

@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
-import { kernelCommands, kernelQueries } from '@ludy/kernel';
+import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { Runtime } from '@ludy/kernel-runtime';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { TEST_MANIFESTS } from './manifests.ts';
@@ -12,21 +13,16 @@ import { TEST_MANIFESTS } from './manifests.ts';
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
 
-const createOrg = async (pool: pg.Pool) => {
-  const orgId = `org_${Math.random().toString(36).substring(2, 7)}`;
-  await pool.query(`INSERT INTO ludy_kernel.organization (id, name, slug) VALUES ($1, $1, $1)`, [orgId]);
-  await pool.query(`INSERT INTO ludy_kernel.tenant (org_id) VALUES ($1)`, [orgId]);
-  await pool.query(`INSERT INTO ludy_kernel.legal_entity (org_id, id, name, is_default) VALUES ($1, 'e1', 'E1', true)`, [orgId]);
-  return orgId;
-};
+const suite = ADMIN ? describe : describe.skip;
 
-describe('finance.voucher.print_payload', () => {
-  
+suite('finance.voucher.print_payload', () => {
   const dbName = `ludy_test_${Math.random().toString(36).substring(2, 7)}`;
-  
   let pool: pg.Pool;
   let db: Db;
   let _runtime: Runtime;
+
+  const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
+  const person = (name: string) => upsertIdentity(db, { issuer: 'test', subject: randomUUID(), email: `${name}-${randomUUID().slice(0, 8)}@test.local`, name: null });
 
   beforeAll(async () => {
     const root = new pg.Client({ connectionString: ADMIN });
@@ -58,13 +54,20 @@ describe('finance.voucher.print_payload', () => {
     await root.end();
   });
 
+  const setupOrg = async () => {
+    const owner = await person('owner');
+    const { orgId } = await createOrg(_runtime, asUser(owner), `Org ${randomUUID().slice(0, 6)}`);
+    return { orgId, owner };
+  };
+
   it('verifies the query is registered', async () => {
     expect(_runtime.getQuery('finance.voucher.print_payload')).toBeDefined();
   });
 
   it('prints a cash voucher (02-TT)', async () => {
-    const orgId = await createOrg(pool);
-    const ctx = { orgId, userId: 'u1', memberRole: 'owner' as const };
+    const { orgId, owner } = await setupOrg();
+    await pool.query(`INSERT INTO ludy_kernel.legal_entity (org_id, id, name, is_default) VALUES ($1, 'e1', 'E1', true) ON CONFLICT (org_id, id) DO NOTHING`, [orgId]);
+    const ctx = { orgId, userId: owner, memberRole: 'owner' as const };
     
     // Prepare test data
     await pool.query(`INSERT INTO ludy_finance.cash_voucher (org_id, id, legal_entity_id, voucher_type, number, voucher_date, cash_account, amount) VALUES ($1, 'v1', 'e1', 'cash_payment', '001', '2023-01-01', '1111', 1000)`, [orgId]);
@@ -81,8 +84,9 @@ describe('finance.voucher.print_payload', () => {
   });
 
   it('prints a reversed cash voucher with watermark', async () => {
-    const orgId = await createOrg(pool);
-    const ctx = { orgId, userId: 'u1', memberRole: 'owner' as const };
+    const { orgId, owner } = await setupOrg();
+    await pool.query(`INSERT INTO ludy_kernel.legal_entity (org_id, id, name, is_default) VALUES ($1, 'e1', 'E1', true) ON CONFLICT (org_id, id) DO NOTHING`, [orgId]);
+    const ctx = { orgId, userId: owner, memberRole: 'owner' as const };
     
     await pool.query(`INSERT INTO ludy_finance.cash_voucher (org_id, id, legal_entity_id, voucher_type, number, voucher_date, cash_account, amount) VALUES ($1, 'v1', 'e1', 'cash_receipt', '002', '2023-01-01', '1111', 1000)`, [orgId]);
     await pool.query(`INSERT INTO ludy_finance.journal_entry (org_id, id, legal_entity_id, source_type, source_id, entry_date) VALUES ($1, 'j1', 'e1', 'finance.cash_voucher', 'v1', '2023-01-01')`, [orgId]);
@@ -95,8 +99,9 @@ describe('finance.voucher.print_payload', () => {
   });
 
   it('prints a voided purchase document', async () => {
-    const orgId = await createOrg(pool);
-    const ctx = { orgId, userId: 'u1', memberRole: 'owner' as const };
+    const { orgId, owner } = await setupOrg();
+    await pool.query(`INSERT INTO ludy_kernel.legal_entity (org_id, id, name, is_default) VALUES ($1, 'e1', 'E1', true) ON CONFLICT (org_id, id) DO NOTHING`, [orgId]);
+    const ctx = { orgId, userId: owner, memberRole: 'owner' as const };
     
     await pool.query(`INSERT INTO ludy_finance.purchase_document (org_id, id, legal_entity_id, direction, total, currency, invoice_date) VALUES ($1, 'pd1', 'e1', 'purchase', 2000, 'VND', '2023-01-01')`, [orgId]);
     await pool.query(`INSERT INTO ludy_finance.purchase_document_void (org_id, document_id, created_at, created_by) VALUES ($1, 'pd1', '2023-01-01', 'u1')`, [orgId]);
@@ -107,8 +112,9 @@ describe('finance.voucher.print_payload', () => {
   });
 
   it('prints pending cash voucher proposal returns draft', async () => {
-    const orgId = await createOrg(pool);
-    const ctx = { orgId, userId: 'u1', memberRole: 'owner' as const };
+    const { orgId, owner } = await setupOrg();
+    await pool.query(`INSERT INTO ludy_kernel.legal_entity (org_id, id, name, is_default) VALUES ($1, 'e1', 'E1', true) ON CONFLICT (org_id, id) DO NOTHING`, [orgId]);
+    const ctx = { orgId, userId: owner, memberRole: 'owner' as const };
     
     const payload = JSON.stringify({ type: 'cash_payment', date: '2023-01-01', cashAccount: '1111', total: '1000', description: 'test', lines: [{ account: '331', amount: '1000' }] });
     await pool.query(`INSERT INTO ludy_kernel.proposal (org_id, id, legal_entity_id, kind, status, payload) VALUES ($1, 'p1', 'e1', 'finance.cash_voucher', 'pending', $2)`, [orgId, payload]);
@@ -119,9 +125,10 @@ describe('finance.voucher.print_payload', () => {
   });
 
   it('cross org access returns 404', async () => {
-    const orgId = await createOrg(pool);
-    const org2 = await createOrg(pool);
-    const ctx = { orgId: org2, userId: 'u1', memberRole: 'owner' as const };
+    const { orgId, owner } = await setupOrg();
+    const { orgId: org2 } = await setupOrg();
+    await pool.query(`INSERT INTO ludy_kernel.legal_entity (org_id, id, name, is_default) VALUES ($1, 'e1', 'E1', true) ON CONFLICT (org_id, id) DO NOTHING`, [orgId]);
+    const ctx = { orgId: org2, userId: owner, memberRole: 'owner' as const };
     
     await pool.query(`INSERT INTO ludy_finance.cash_voucher (org_id, id, legal_entity_id, voucher_type, number, voucher_date, cash_account, amount) VALUES ($1, 'v1', 'e1', 'cash_payment', '001', '2023-01-01', '1111', 1000)`, [orgId]);
 
