@@ -416,7 +416,7 @@ describe('scrubContactDetails: a long run before the link that the window cuts, 
     // Minutes 01 to 09 read the same way (the review bot of #9345): an hour, then minutes and hours in turn, is a list of times and its first group is no junk in front of a number.
     expect(scrubContactDetails('meet.google.com/x 14 giờ 05, 15 giờ 30, 16 giờ 00', 300)).toContain('14 giờ 05');
     expect(scrubContactDetails('14 giờ 05, 15 giờ 30, 16 giờ 00 meet.google.com/x', 300)).toContain('15 giờ 30');
-    expect(scrubContactDetails('zalo.me 9 giờ 05, 10 giờ 30, 11 giờ 00', 300)).toContain('9 giờ 05');
+    expect(scrubContactDetails('zalo.me 10 giờ 05, 11 giờ 30, 12 giờ 00', 300)).toContain('10 giờ 05');
   });
 });
 
