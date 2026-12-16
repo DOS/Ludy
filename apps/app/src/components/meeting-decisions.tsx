@@ -108,7 +108,7 @@ export function MeetingDecisions({ slug }: { slug: string }) {
           <Label htmlFor="decisions-q">{t('search.label')}</Label>
           <div className="flex gap-2">
             <Input id="decisions-q" type="search" maxLength={200} placeholder={t('search.placeholder')} value={typed} onChange={(e) => setTyped(e.target.value)} className="max-md:min-h-11" />
-            <Button type="submit" className="max-md:min-h-11">
+            <Button type="submit" variant="outline" className="max-md:min-h-11">
               {t('search.submit')}
             </Button>
           </div>
