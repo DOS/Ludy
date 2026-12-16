@@ -40,7 +40,8 @@ import { withSearch } from '../lib/search.ts';
 import { useStreamLive } from '../lib/stream-hook.ts';
 import { useDebounced } from '../lib/use-debounced.ts';
 import { useDocumentVisible } from '../lib/use-document-visible.ts';
-import { ConversationListItem, ConversationThread, applyOptimisticConversationAssignee, applyOptimisticConversationStatus, conversationDetailQueryOptions, LoadOlderConversations, OfflineVerifyNotice, POLL_MS, restoreQueryCaches, SearchOlderMessages, STATUSES, useConversationPages, useOlderSearch, useMe, useVerifyOnUnpause, verifySharedRefetch, type Member } from './conversation-inbox.tsx';
+import { ConversationListItem, ConversationThread, applyOptimisticConversationAssignee, applyOptimisticConversationStatus, conversationDetailQueryOptions, LoadOlderConversations, OfflineVerifyNotice, POLL_MS, rollbackOptimisticConversationAssignee, rollbackOptimisticConversationStatus, SearchOlderMessages, STATUSES, useConversationPages, useOlderSearch, useMe, useVerifyOnUnpause, verifySharedRefetch, type Member } from './conversation-inbox.tsx';
+import { activeOrg } from './conversation-drafts.tsx';
 import { useIntentSuggestions } from './conversation-intent.tsx';
 import { ContactPanel } from './conversation-contact-panel.tsx';
 import { EmailAddressChip } from './conversation-email-address.tsx';
@@ -806,7 +807,8 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
     onSearch(withSearch(search, { c: undefined, ...next }));
   };
   const invalidateInbox = () => void queryClient.invalidateQueries({ queryKey: orpc.conversations.key() });
-  const finishBulk = (kind: BulkFeedback['kind'], res: ConversationBulkResult) => {
+  const finishBulk = (kind: BulkFeedback['kind'], res: ConversationBulkResult, expectedOrg: string | null) => {
+    if (expectedOrg !== activeOrg()) return;
     setBulkError(null);
     setBulkFeedback({ kind, done: res.done.length, skipped: res.skipped.length });
     setSelectedIds(new Set());
@@ -817,11 +819,20 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
     mutationFn: ({ conversationIds, action }: { conversationIds: string[]; action: ConversationBulkResolveAction }) =>
       client.conversations.bulkResolve({ conversationIds, action }),
     onMutate: async ({ conversationIds, action }) => ({
-      snapshots: await applyOptimisticConversationStatus(conversationIds, action),
+      optimistic: await applyOptimisticConversationStatus(conversationIds, action),
     }),
-    onSuccess: (res, vars) => finishBulk(vars.action, res),
+    onSuccess: (res, vars, context) => {
+      if (res.skipped.length > 0) {
+        rollbackOptimisticConversationStatus(
+          context?.optimistic,
+          res.skipped.map((s) => s.conversationId),
+        );
+      }
+      finishBulk(vars.action, res, context?.optimistic.org ?? activeOrg());
+    },
     onError: (err, _vars, context) => {
-      restoreQueryCaches(context?.snapshots);
+      if (context && context.optimistic.org !== activeOrg()) return;
+      rollbackOptimisticConversationStatus(context?.optimistic);
       setBulkError(err);
     },
   });
@@ -829,20 +840,30 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
     mutationFn: ({ conversationIds, assigneeUserId }: { conversationIds: string[]; assigneeUserId: string | null }) =>
       client.conversations.bulkAssign({ conversationIds, assigneeUserId }),
     onMutate: async ({ conversationIds, assigneeUserId }) => ({
-      snapshots: await applyOptimisticConversationAssignee(conversationIds, assigneeUserId, userId),
+      optimistic: await applyOptimisticConversationAssignee(conversationIds, assigneeUserId, userId),
     }),
-    onSuccess: (res) => finishBulk('assign', res),
+    onSuccess: (res, _vars, context) => {
+      if (res.skipped.length > 0) {
+        rollbackOptimisticConversationAssignee(
+          context?.optimistic,
+          res.skipped.map((s) => s.conversationId),
+        );
+      }
+      finishBulk('assign', res, context?.optimistic.org ?? activeOrg());
+    },
     onError: (err, _vars, context) => {
-      restoreQueryCaches(context?.snapshots);
+      if (context && context.optimistic.org !== activeOrg()) return;
+      rollbackOptimisticConversationAssignee(context?.optimistic);
       setBulkError(err);
     },
   });
   const shortcutResolve = useMutation({
     mutationFn: (conversationId: string) => client.conversations.resolve({ conversationId }),
     onMutate: async (conversationId) => ({
-      snapshots: await applyOptimisticConversationStatus([conversationId], 'resolve'),
+      optimistic: await applyOptimisticConversationStatus([conversationId], 'resolve'),
     }),
-    onSuccess: (_res, conversationId) => {
+    onSuccess: (_res, conversationId, context) => {
+      if (context && context.optimistic.org !== activeOrg()) return;
       setBulkError(null);
       setSelectedIds((prev) => {
         if (!prev.has(conversationId)) return prev;
@@ -853,7 +874,8 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
       invalidateInbox();
     },
     onError: (err, _conversationId, context) => {
-      restoreQueryCaches(context?.snapshots);
+      if (context && context.optimistic.org !== activeOrg()) return;
+      rollbackOptimisticConversationStatus(context?.optimistic);
       setBulkError(err);
     },
   });
@@ -1220,11 +1242,13 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
                   <ActiveFilterChips
                     chips={activeChips}
                     data-testid="inbox-active-filters"
-                    onClearAll={
-                      activeChips.length > 1
-                        ? () => change({ channel: undefined, kind: undefined, assignee: undefined, intent: undefined, order: undefined })
-                        : undefined
-                    }
+                    className="max-w-full [&_[data-slot=filter-chip]]:max-w-full [&_[data-slot=filter-chip]>span]:min-w-0 [&_[data-slot=filter-chip]>span]:truncate"
+                    {...(activeChips.length > 1
+                      ? {
+                          onClearAll: () =>
+                            change({ channel: undefined, kind: undefined, assignee: undefined, intent: undefined, order: undefined }),
+                        }
+                      : {})}
                     clearAllLabel={ti('filters.clearSecondary')}
                   />
                 ) : undefined

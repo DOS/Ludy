@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Optimistic triage updates, rollback on failure, primitive consolidation, container/CV/scroll-fade classes,
+// Optimistic triage updates, surgical/cross-org/error-safe rollback, primitive consolidation, container/CV/scroll-fade classes,
 // and Inbox mobile tap targets (#9224).
 import { act, type ReactElement, type ReactNode } from 'react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, type QueryKey } from '@tanstack/react-query';
 import { IntlProvider } from 'use-intl';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -28,8 +28,11 @@ function createDeferred<T>(): Deferred<T> {
 
 const id = (n: number) => `01900000-0000-7000-8000-${String(n).padStart(12, '0')}`;
 
+type BulkSkip = { conversationId: string; reason: 'not_allowed' | 'unchanged' | 'assignee_not_allowed' };
+
 const testState = vi.hoisted(() => ({
   qc: null as unknown as QueryClient,
+  org: 'shop-a' as string | null,
   split: true,
   items: [] as ConversationSummary[],
   details: new Map<string, ConversationDetail>(),
@@ -42,8 +45,8 @@ const testState = vi.hoisted(() => ({
   resolveHandler: null as null | ((input: { conversationId: string }) => Promise<unknown>),
   reopenHandler: null as null | ((input: { conversationId: string }) => Promise<unknown>),
   assignHandler: null as null | ((input: { conversationId: string; assigneeUserId: string | null }) => Promise<unknown>),
-  bulkResolveHandler: null as null | ((input: { conversationIds: string[]; action: 'resolve' | 'reopen' }) => Promise<{ done: string[]; skipped: never[] }>),
-  bulkAssignHandler: null as null | ((input: { conversationIds: string[]; assigneeUserId: string | null }) => Promise<{ done: string[]; skipped: never[] }>),
+  bulkResolveHandler: null as null | ((input: { conversationIds: string[]; action: 'resolve' | 'reopen' }) => Promise<{ done: string[]; skipped: BulkSkip[] }>),
+  bulkAssignHandler: null as null | ((input: { conversationIds: string[]; assigneeUserId: string | null }) => Promise<{ done: string[]; skipped: BulkSkip[] }>),
   createSavedReplyHandler: null as null | ((input: { title: string; body: string; keywords: string[] }) => Promise<{ id: string }>),
   updateSavedReplyHandler: null as null | ((input: { id: string; title: string; body: string; keywords: string[] }) => Promise<{ id: string }>),
   deleteSavedReplyHandler: null as null | ((input: { id: string }) => Promise<{ id: string }>),
@@ -53,7 +56,7 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
   const { createElement } = await import('react');
   return {
     ...(await importOriginal<object>()),
-    useParams: () => ({ slug: 'shop' }),
+    useParams: () => ({ slug: testState.org ?? 'shop-a' }),
     Link: ({ children, to, className }: { children?: ReactNode; to: string; className?: string }) =>
       createElement('a', { href: to, className }, children),
   };
@@ -257,15 +260,22 @@ vi.mock('../src/components/send-to-triage-dialog.tsx', () => ({
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
   testState.qc = new QC({ defaultOptions: { queries: { retry: false, staleTime: Infinity }, mutations: { retry: false } } });
+  const opKey = (path: string[], opts?: { input?: unknown; type?: 'query' | 'infinite' }): QueryKey => [
+    path,
+    {
+      ...(opts?.input !== undefined ? { input: opts.input } : {}),
+      ...(opts?.type !== undefined ? { type: opts.type } : {}),
+    },
+  ];
   const node = (path: string[]): unknown =>
     new Proxy(() => undefined, {
       get: (_t, prop: string) => {
+        if (prop === 'queryKey') return (opts?: { input?: unknown }) => opKey(path, { input: opts?.input, type: 'query' });
         if (prop === 'queryOptions') {
           return (opts?: { input?: unknown }) => {
-            const key = [...path, opts?.input ?? {}];
             const route = path.join('.');
             return {
-              queryKey: key,
+              queryKey: opKey(path, { input: opts?.input, type: 'query' }),
               queryFn: async () => {
                 if (route === 'org.get') {
                   return { role: 'owner', permissions: [], members: testState.members, conversationAddress: null };
@@ -301,7 +311,7 @@ vi.mock('../src/lib/api.ts', async () => {
             const resolvedInput =
               typeof opts?.input === 'function' ? (opts.input as (cursor: undefined) => Record<string, unknown>)(undefined) : ((opts?.input ?? {}) as Record<string, unknown>);
             return {
-              queryKey: [...path, resolvedInput],
+              queryKey: opKey(path, { input: resolvedInput, type: 'infinite' }),
               initialPageParam: undefined,
               getNextPageParam: opts?.getNextPageParam ?? (() => undefined),
               queryFn: async () => {
@@ -312,13 +322,14 @@ vi.mock('../src/lib/api.ts', async () => {
             };
           };
         }
-        if (prop === 'key') return () => path;
+        if (prop === 'key') return () => [path, {}];
         return node([...path, prop]);
       },
     });
   return {
     orpc: node([]),
     queryClient: testState.qc,
+    getCurrentOrg: () => testState.org,
     client: {
       conversations: {
         resolve: async (input: { conversationId: string }) =>
@@ -374,16 +385,18 @@ const bootstrapHarness = createScopedDomHarness();
 const bootstrapBody = bootstrapHarness.installScopedDom();
 const restoreBootstrap = patchDomGlobals(bootstrapBody);
 const { createRoot } = await import('react-dom/client');
+const { orpc } = await import('../src/lib/api.ts');
 const {
   ConversationListItem,
   ConversationThread,
   applyOptimisticConversationAssignee,
   applyOptimisticConversationStatus,
-  restoreQueryCaches,
+  rollbackOptimisticConversationAssignee,
+  rollbackOptimisticConversationStatus,
 } = await import('../src/components/conversation-inbox.tsx');
 const { AvailabilityControl, InboxScreen } = await import('../src/components/conversation-inbox-screen.tsx');
 const { ContactPanel } = await import('../src/components/conversation-contact-panel.tsx');
-const { DraftPanel, SavedRepliesManager } = await import('../src/components/conversation-drafts.tsx');
+const { DraftPanel, SavedRepliesManager, restoreQueryCaches, snapshotQueryCaches } = await import('../src/components/conversation-drafts.tsx');
 restoreBootstrap();
 await bootstrapHarness.teardownScopedDom();
 
@@ -465,65 +478,129 @@ async function flush(ticks = 6) {
   });
 }
 
-describe('optimistic cache helpers (#9224)', () => {
+describe('optimistic cache helpers and safety invariants (#9224)', () => {
   beforeEach(() => {
+    testState.org = 'shop-a';
     testState.qc.clear();
   });
 
-  it('updates @orpc tuple and flat query caches for resolve/reopen and rolls back cleanly', async () => {
-    const c1 = makeSummary(id(1), { status: 'new' });
-    const c2 = makeSummary(id(2), { status: 'new', kind: 'direct', channel: { connectionId: 'ch2', provider: 'sandbox', displayName: 'DM' } });
-    const c3 = makeSummary(id(3), { status: 'resolved' });
+  it('updates @orpc tuple caches cleanly across lists, post-scoped counts, and details, with surgical rollback', async () => {
+    const c1 = makeSummary(id(1), { status: 'new', postId: 'post-a' });
+    const c2 = makeSummary(id(2), { status: 'new', kind: 'direct', postId: null, channel: { connectionId: 'ch2', provider: 'sandbox', displayName: 'DM' } });
+    const c3 = makeSummary(id(3), { status: 'resolved', postId: 'post-a' });
+    const c4 = makeSummary(id(4), { status: 'resolved', postId: 'post-b' });
 
-    const newListKey = [['conversations', 'list'], { type: 'infinite', input: { status: 'new' } }];
-    const resolvedListKey = ['conversations', 'list', { status: 'resolved' }];
-    const countsCommentKey = [['conversations', 'counts'], { type: 'query', input: { kind: 'comment_thread' } }];
-    const detailKey = [['conversations', 'get'], { type: 'query', input: { conversationId: id(1) } }];
-    const c3DetailKey = ['conversations', 'get', { conversationId: id(3) }];
+    const newListKey: QueryKey = [['conversations', 'list'], { type: 'infinite', input: { status: 'new' } }];
+    const resolvedListKey: QueryKey = [['conversations', 'list'], { type: 'infinite', input: { status: 'resolved' } }];
+    const countsPostAKey: QueryKey = [
+      ['conversations', 'counts'],
+      { type: 'query', input: { kind: 'comment_thread', posts: [{ connectionId: 'ch1', externalPostId: 'post-a' }] } },
+    ];
+    const countsPostBKey: QueryKey = [
+      ['conversations', 'counts'],
+      { type: 'query', input: { kind: 'comment_thread', posts: [{ connectionId: 'ch1', externalPostId: 'post-b' }] } },
+    ];
+    const c1DetailKey = orpc.conversations.get.queryOptions({ input: { conversationId: id(1) } }).queryKey;
+    const c3DetailKey = orpc.conversations.get.queryOptions({ input: { conversationId: id(3) } }).queryKey;
 
     testState.qc.setQueryData(newListKey, { pages: [{ conversations: [c1, c2], more: false }], pageParams: [undefined] });
-    testState.qc.setQueryData(resolvedListKey, { pages: [{ conversations: [c3], more: false }], pageParams: [undefined] });
-    testState.qc.setQueryData(countsCommentKey, { new: 1, pending: 0, resolved: 1, unread: 1 });
-    testState.qc.setQueryData(detailKey, makeDetail(c1, { others: [{ ...c3, kind: 'comment_thread', lastMessageAt: null, subject: null, preview: null, unread: false } as ConversationDetail['others'][number]] }));
+    testState.qc.setQueryData(resolvedListKey, { pages: [{ conversations: [c3, c4], more: false }], pageParams: [undefined] });
+    testState.qc.setQueryData(countsPostAKey, { new: 1, pending: 0, resolved: 1, unread: 1 });
+    testState.qc.setQueryData(countsPostBKey, { new: 0, pending: 0, resolved: 1, unread: 0 });
+    testState.qc.setQueryData(
+      c1DetailKey,
+      makeDetail(c1, {
+        others: [{ ...c3, kind: 'comment_thread', lastMessageAt: null, subject: null, preview: null, unread: false } as ConversationDetail['others'][number]],
+      }),
+    );
     testState.qc.setQueryData(c3DetailKey, makeDetail(c3, { messages: [makeMessage({ direction: 'out', authorKind: 'member', authorUserId: 'u1' })] }));
 
-    const snap = await applyOptimisticConversationStatus([id(1)], 'resolve');
+    const result = await applyOptimisticConversationStatus([id(1)], 'resolve');
     expect((testState.qc.getQueryData(newListKey) as { pages: Array<{ conversations: ConversationSummary[] }> }).pages[0]!.conversations.map((c) => c.id)).toEqual([id(2)]);
-    expect(testState.qc.getQueryData(countsCommentKey)).toEqual({ new: 0, pending: 0, resolved: 2, unread: 1 });
-    expect((testState.qc.getQueryData(detailKey) as ConversationDetail).conversation.status).toBe('resolved');
+    expect(testState.qc.getQueryData(countsPostAKey)).toEqual({ new: 0, pending: 0, resolved: 2, unread: 1 });
+    // Unrelated post-b counts stay untouched.
+    expect(testState.qc.getQueryData(countsPostBKey)).toEqual({ new: 0, pending: 0, resolved: 1, unread: 0 });
+    expect((testState.qc.getQueryData(c1DetailKey) as ConversationDetail).conversation.status).toBe('resolved');
 
-    restoreQueryCaches(snap);
-    expect((testState.qc.getQueryData(newListKey) as { pages: Array<{ conversations: ConversationSummary[] }> }).pages[0]!.conversations.map((c) => c.id)).toEqual([id(1), id(2)]);
-    expect(testState.qc.getQueryData(countsCommentKey)).toEqual({ new: 1, pending: 0, resolved: 1, unread: 1 });
-    expect((testState.qc.getQueryData(detailKey) as ConversationDetail).conversation.status).toBe('new');
+    // Concurrent assignee change in between is preserved when resolve rolls back surgically.
+    const assignResult = await applyOptimisticConversationAssignee([id(1)], 'u2', 'u1');
+    expect((testState.qc.getQueryData(c1DetailKey) as ConversationDetail).conversation.assigneeUserId).toBe('u2');
 
-    // Reopen infers pending when last message is outbound.
-    const reopenSnap = await applyOptimisticConversationStatus([id(3)], 'reopen');
+    rollbackOptimisticConversationStatus(result);
+    const rolledList = (testState.qc.getQueryData(newListKey) as { pages: Array<{ conversations: ConversationSummary[] }> }).pages[0]!.conversations;
+    expect(rolledList.map((c) => c.id)).toEqual([id(1), id(2)]);
+    expect(rolledList[0]!.assigneeUserId).toBe('u2');
+    expect((testState.qc.getQueryData(c1DetailKey) as ConversationDetail).conversation.status).toBe('new');
+    expect((testState.qc.getQueryData(c1DetailKey) as ConversationDetail).conversation.assigneeUserId).toBe('u2');
+    expect(testState.qc.getQueryData(countsPostAKey)).toEqual({ new: 1, pending: 0, resolved: 1, unread: 1 });
+    void assignResult;
+
+    // Reopen with cached detail infers pending; uncached c4 leaves resolved without guessing new vs pending counts.
+    const reopenWithDetail = await applyOptimisticConversationStatus([id(3), id(4)], 'reopen');
     expect((testState.qc.getQueryData(c3DetailKey) as ConversationDetail).conversation.status).toBe('pending');
     expect((testState.qc.getQueryData(resolvedListKey) as { pages: Array<{ conversations: ConversationSummary[] }> }).pages[0]!.conversations).toHaveLength(0);
-    restoreQueryCaches(reopenSnap);
+    expect(testState.qc.getQueryData(countsPostAKey)).toEqual({ new: 1, pending: 1, resolved: 0, unread: 1 });
+    expect(testState.qc.getQueryData(countsPostBKey)).toEqual({ new: 0, pending: 0, resolved: 0, unread: 0 });
+
+    rollbackOptimisticConversationStatus(reopenWithDetail);
     expect((testState.qc.getQueryData(c3DetailKey) as ConversationDetail).conversation.status).toBe('resolved');
+    expect((testState.qc.getQueryData(resolvedListKey) as { pages: Array<{ conversations: ConversationSummary[] }> }).pages[0]!.conversations.map((c) => c.id)).toEqual([id(3), id(4)]);
+    expect(testState.qc.getQueryData(countsPostBKey)).toEqual({ new: 0, pending: 0, resolved: 1, unread: 0 });
   });
 
-  it('optimistically updates assignees with filter-aware list pruning and restores on rollback', async () => {
+  it('prevents cross-org rollback leakage and never resets errored queries (#3673)', async () => {
+    const c1 = makeSummary(id(1), { status: 'new' });
+    const listKey = orpc.conversations.list.queryOptions({ input: { status: 'new' } }).queryKey;
+    const okDetailKey = orpc.conversations.get.queryOptions({ input: { conversationId: id(1) } }).queryKey;
+    const errDetailKey = orpc.conversations.get.queryOptions({ input: { conversationId: id(2) } }).queryKey;
+
+    testState.qc.setQueryData(listKey, { pages: [{ conversations: [c1], more: false }], pageParams: [undefined] });
+    testState.qc.setQueryData(okDetailKey, makeDetail(c1));
+    // Simulate a #3673 query that retained stale data while failing into status='error'.
+    testState.qc.setQueryData(errDetailKey, makeDetail(makeSummary(id(2), { status: 'new' })));
+    const errQuery = testState.qc.getQueryCache().find({ queryKey: errDetailKey, exact: true })!;
+    errQuery.setState({ status: 'error', error: new Error('MFA_REQUIRED') });
+    expect(testState.qc.getQueryState(errDetailKey)?.status).toBe('error');
+
+    // snapshotQueryCaches must skip the errored query cleanly.
+    const snap = await snapshotQueryCaches([orpc.conversations.get.key()]);
+    expect(snap.some(([k]) => JSON.stringify(k) === JSON.stringify(errDetailKey))).toBe(false);
+
+    // Resolving c1 must NOT touch unrelated errored c2 query (preserving status='error').
+    const orgAResult = await applyOptimisticConversationStatus([id(1)], 'resolve');
+    expect(testState.qc.getQueryState(errDetailKey)?.status).toBe('error');
+
+    // Switch org to shop-b and clear cache (mirroring enterOrg): org-a rollback must be a no-op!
+    testState.qc.clear();
+    testState.org = 'shop-b';
+    const orgBC1 = makeSummary(id(1), { status: 'pending', preview: 'Org B secret' });
+    testState.qc.setQueryData(okDetailKey, makeDetail(orgBC1));
+
+    rollbackOptimisticConversationStatus(orgAResult);
+    restoreQueryCaches(snap);
+    expect((testState.qc.getQueryData(okDetailKey) as ConversationDetail).conversation.status).toBe('pending');
+    expect((testState.qc.getQueryData(okDetailKey) as ConversationDetail).conversation.preview).toBe('Org B secret');
+  });
+
+  it('optimistically updates assignees with filter-aware list pruning and surgical rollback', async () => {
     const c1 = makeSummary(id(1), { assigneeUserId: null });
-    const noneKey = [['conversations', 'list'], { type: 'infinite', input: { status: 'new', assignee: 'none' } }];
-    const meKey = [['conversations', 'list'], { type: 'infinite', input: { status: 'new', assignee: 'me' } }];
-    const allKey = ['conversations', 'list', { status: 'new' }];
-    const detailKey = ['conversations', 'get', { conversationId: id(1) }];
+    const noneKey: QueryKey = [['conversations', 'list'], { type: 'infinite', input: { status: 'new', assignee: 'none' } }];
+    const meKey: QueryKey = [['conversations', 'list'], { type: 'infinite', input: { status: 'new', assignee: 'me' } }];
+    const allKey: QueryKey = [['conversations', 'list'], { type: 'query', input: { status: 'new' } }];
+    const detailKey = orpc.conversations.get.queryOptions({ input: { conversationId: id(1) } }).queryKey;
 
     testState.qc.setQueryData(noneKey, { pages: [{ conversations: [c1], more: false }], pageParams: [undefined] });
     testState.qc.setQueryData(meKey, { pages: [{ conversations: [c1], more: false }], pageParams: [undefined] });
     testState.qc.setQueryData(allKey, { conversations: [c1] });
     testState.qc.setQueryData(detailKey, makeDetail(c1));
 
-    const snap = await applyOptimisticConversationAssignee([id(1)], 'u2', 'u1');
+    const result = await applyOptimisticConversationAssignee([id(1)], 'u2', 'u1');
     expect((testState.qc.getQueryData(noneKey) as { pages: Array<{ conversations: ConversationSummary[] }> }).pages[0]!.conversations).toHaveLength(0);
     expect((testState.qc.getQueryData(meKey) as { pages: Array<{ conversations: ConversationSummary[] }> }).pages[0]!.conversations).toHaveLength(0);
     expect((testState.qc.getQueryData(allKey) as { conversations: ConversationSummary[] }).conversations[0]!.assigneeUserId).toBe('u2');
     expect((testState.qc.getQueryData(detailKey) as ConversationDetail).conversation.assigneeUserId).toBe('u2');
 
-    restoreQueryCaches(snap);
+    rollbackOptimisticConversationAssignee(result);
     expect((testState.qc.getQueryData(noneKey) as { pages: Array<{ conversations: ConversationSummary[] }> }).pages[0]!.conversations).toHaveLength(1);
     expect((testState.qc.getQueryData(detailKey) as ConversationDetail).conversation.assigneeUserId).toBeNull();
   });
@@ -533,6 +610,7 @@ describe('mounted optimistic triage and UI primitives (#9224)', () => {
   const domHarness = createScopedDomHarness();
 
   beforeEach(() => {
+    testState.org = 'shop-a';
     testState.split = true;
     testState.items = [makeSummary(id(1)), makeSummary(id(2))];
     testState.details.clear();
@@ -555,18 +633,29 @@ describe('mounted optimistic triage and UI primitives (#9224)', () => {
   });
 
   const seedDefaults = () => {
-    testState.qc.setQueryData(['org', 'get'], { role: 'owner', permissions: [], members: testState.members, conversationAddress: null });
-    testState.qc.setQueryData(['me', 'get'], { userId: 'u1' });
-    testState.qc.setQueryData(['channels', 'list'], [{ id: 'ch1', provider: 'sandbox', displayName: 'Shop', status: 'active' }]);
+    testState.qc.setQueryData(orpc.org.get.queryOptions().queryKey, {
+      role: 'owner',
+      permissions: [],
+      members: testState.members,
+      conversationAddress: null,
+    });
+    testState.qc.setQueryData(orpc.me.get.queryOptions().queryKey, { userId: 'u1' });
+    testState.qc.setQueryData(orpc.channels.list.queryOptions({ input: { includeMessaging: true } }).queryKey, [
+      { id: 'ch1', provider: 'sandbox', displayName: 'Shop', status: 'active' },
+    ]);
   };
 
   it('optimistically resolves, reopens, and assigns ConversationThread immediately and rolls back on error', async () => {
     seedDefaults();
     const conv = makeSummary(id(1));
     testState.items = [conv];
-    testState.qc.setQueryData(['conversations', 'get', { conversationId: id(1) }], makeDetail(conv, { messages: [makeMessage({ direction: 'in' })] }));
-    testState.qc.setQueryData(['conversations', 'counts', {}], { new: 1, pending: 0, resolved: 0, unread: 0 });
-    testState.qc.setQueryData(['conversations', 'list', { status: 'new' }], { pages: [{ conversations: [conv], more: false }], pageParams: [undefined] });
+    const detailKey = orpc.conversations.get.queryOptions({ input: { conversationId: id(1) } }).queryKey;
+    testState.qc.setQueryData(detailKey, makeDetail(conv, { messages: [makeMessage({ direction: 'in' })] }));
+    testState.qc.setQueryData(orpc.conversations.counts.queryOptions({ input: {} }).queryKey, { new: 1, pending: 0, resolved: 0, unread: 0 });
+    testState.qc.setQueryData([['conversations', 'list'], { type: 'infinite', input: { status: 'new' } }], {
+      pages: [{ conversations: [conv], more: false }],
+      pageParams: [undefined],
+    });
 
     const deferredResolve = createDeferred<{ conversationId: string }>();
     testState.resolveHandler = () => deferredResolve.promise;
@@ -628,40 +717,45 @@ describe('mounted optimistic triage and UI primitives (#9224)', () => {
         selectValue(select, 'u2');
       });
       await flush();
-      expect((testState.qc.getQueryData(['conversations', 'get', { conversationId: id(1) }]) as ConversationDetail).conversation.assigneeUserId).toBe('u2');
+      expect((testState.qc.getQueryData(detailKey) as ConversationDetail).conversation.assigneeUserId).toBe('u2');
 
       await act(async () => {
         deferredAssign.reject(new Error('Assign denied'));
       });
       await flush();
-      expect((testState.qc.getQueryData(['conversations', 'get', { conversationId: id(1) }]) as ConversationDetail).conversation.assigneeUserId).toBeNull();
+      expect((testState.qc.getQueryData(detailKey) as ConversationDetail).conversation.assigneeUserId).toBeNull();
       expect(container.textContent).toContain('Assign denied');
     } finally {
       restore();
     }
   });
 
-  it('optimistically updates InboxScreen bulkResolve, bulkAssign, and shortcut E with rollback and FilterBar/ActiveFilterChips', async () => {
+  it('optimistically updates InboxScreen bulkResolve (including partial skip), bulkAssign, and shortcut E with FilterBar/ActiveFilterChips', async () => {
     seedDefaults();
-    const deferredBulk = createDeferred<{ done: string[]; skipped: never[] }>();
-    const deferredBulkAssign = createDeferred<{ done: string[]; skipped: never[] }>();
+    const deferredBulkFail = createDeferred<{ done: string[]; skipped: BulkSkip[] }>();
+    const deferredBulkPartial = createDeferred<{ done: string[]; skipped: BulkSkip[] }>();
+    const deferredBulkAssign = createDeferred<{ done: string[]; skipped: BulkSkip[] }>();
     const deferredShortcut = createDeferred<{ conversationId: string }>();
-    testState.bulkResolveHandler = () => deferredBulk.promise;
+    let bulkCall = 0;
+    testState.bulkResolveHandler = () => {
+      bulkCall += 1;
+      return bulkCall === 1 ? deferredBulkFail.promise : deferredBulkPartial.promise;
+    };
     testState.bulkAssignHandler = () => deferredBulkAssign.promise;
     testState.resolveHandler = () => deferredShortcut.promise;
 
     const body = domHarness.installScopedDom();
     const restore = patchDomGlobals(body);
     try {
-      const winKeydown = new Set<(e: unknown) => void>();
+      const winKeydown = new Set<(e: KeyboardEvent) => void>();
       const origAdd = window.addEventListener;
       const origRemove = window.removeEventListener;
       window.addEventListener = (type: string, fn: EventListenerOrEventListenerObject, opts?: boolean | AddEventListenerOptions) => {
-        if (type === 'keydown' && typeof fn === 'function') winKeydown.add(fn as (e: unknown) => void);
+        if (type === 'keydown' && typeof fn === 'function') winKeydown.add(fn as unknown as (e: KeyboardEvent) => void);
         return origAdd.call(window, type, fn, opts);
       };
       window.removeEventListener = (type: string, fn: EventListenerOrEventListenerObject, opts?: boolean | AddEventListenerOptions) => {
-        if (type === 'keydown' && typeof fn === 'function') winKeydown.delete(fn as (e: unknown) => void);
+        if (type === 'keydown' && typeof fn === 'function') winKeydown.delete(fn as unknown as (e: KeyboardEvent) => void);
         return origRemove.call(window, type, fn, opts);
       };
 
@@ -690,9 +784,10 @@ describe('mounted optimistic triage and UI primitives (#9224)', () => {
       };
       await renderScreen();
 
-      // Layout/primitive checks on InboxScreen.
+      // Verify initial rendered rows, layout classes, FilterBar, and ActiveFilterChips.
       const listPane = container.querySelector('[data-testid="inbox-list"]')!;
       expect(listPane.classList.contains('ludy-pane')).toBe(true);
+      expect(container.querySelectorAll('[data-conversation-id]')).toHaveLength(2);
       expect(container.querySelector('[data-slot="filter-bar"]')).not.toBeNull();
       const activeChips = container.querySelector('[data-testid="inbox-active-filters"]');
       expect(activeChips).not.toBeNull();
@@ -716,58 +811,68 @@ describe('mounted optimistic triage and UI primitives (#9224)', () => {
       const scrollFadeBox = listPane.querySelector('.scroll-fade-y')!;
       expect(scrollFadeBox.contains(bulkBar)).toBe(false);
 
-      // Trigger bulk resolve: items optimistically leave the list before mutation settles.
+      // 1. Bulk resolve removes items immediately, then restores on failure.
       await act(async () => {
         container.querySelector('[data-testid="inbox-bulk-resolve"]')!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
       });
       await flush();
-      expect(container.querySelectorAll('[data-testid="conversation-row"]')).toHaveLength(0);
+      expect(container.querySelectorAll('[data-conversation-id]')).toHaveLength(0);
 
-      // Reject bulk resolve -> items restore and error renders.
       await act(async () => {
-        deferredBulk.reject(new Error('Bulk outage'));
+        deferredBulkFail.reject(new Error('Bulk outage'));
       });
       await flush();
-      expect(container.querySelectorAll('[data-testid="conversation-row"]')).toHaveLength(2);
+      expect(container.querySelectorAll('[data-conversation-id]')).toHaveLength(2);
       expect(container.querySelector('[data-testid="inbox-bulk-error"]')?.textContent).toContain('Bulk outage');
 
-      // Optimistic bulk assign updates cache assignee immediately and rolls back on failure.
+      // 2. Bulk assign optimistically assigns and rolls back on failure.
       selectValue(container.querySelector('[data-testid="inbox-bulk-assign"]')!, 'u2');
       await act(async () => {
         container.querySelector('[data-testid="inbox-bulk-assign-apply"]')!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
       });
       await flush();
-      expect(
-        (testState.qc.getQueryData(['conversations', 'get', { conversationId: id(1) }]) as ConversationDetail).conversation.assigneeUserId,
-      ).toBe('u2');
+      const c1DetailKey = orpc.conversations.get.queryOptions({ input: { conversationId: id(1) } }).queryKey;
+      expect((testState.qc.getQueryData(c1DetailKey) as ConversationDetail).conversation.assigneeUserId).toBe('u2');
 
       await act(async () => {
         deferredBulkAssign.reject(new Error('Bulk assign failed'));
       });
       await flush();
-      expect(
-        (testState.qc.getQueryData(['conversations', 'get', { conversationId: id(1) }]) as ConversationDetail).conversation.assigneeUserId,
-      ).toBeNull();
+      expect((testState.qc.getQueryData(c1DetailKey) as ConversationDetail).conversation.assigneeUserId).toBeNull();
       expect(container.querySelector('[data-testid="inbox-bulk-error"]')?.textContent).toContain('Bulk assign failed');
 
-      // Keyboard shortcut E optimistically resolves active conversation and rolls back on failure.
+      // 3. Partial skip restores skipped id(2) immediately before invalidate completes.
       await act(async () => {
-        container.querySelector('[data-testid="inbox-bulk-clear"]')!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+        container.querySelector('[data-testid="inbox-bulk-resolve"]')!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
       });
+      await flush();
+      expect(container.querySelectorAll('[data-conversation-id]')).toHaveLength(0);
+
+      testState.items = [makeSummary(id(2))];
+      await act(async () => {
+        deferredBulkPartial.resolve({ done: [id(1)], skipped: [{ conversationId: id(2), reason: 'not_allowed' }] });
+      });
+      await flush();
+      const remainingIds = container.querySelectorAll('[data-conversation-id]').map((n) => n.getAttribute('data-conversation-id'));
+      expect(remainingIds).toEqual([id(2)]);
+
+      // 4. Keyboard shortcut E optimistically resolves active conversation id(2) and rolls back on failure.
+      currentSearch = { status: 'new', c: id(2) };
+      await renderScreen();
       await act(async () => {
         for (const fn of winKeydown) {
-          fn({ key: 'e', target: body, preventDefault: () => undefined });
+          fn({ key: 'e', target: body, preventDefault: () => undefined } as unknown as KeyboardEvent);
         }
       });
       await flush();
-      expect(container.querySelectorAll('[data-testid="conversation-row"]')).toHaveLength(1);
+      expect(container.querySelectorAll('[data-conversation-id]')).toHaveLength(0);
       expect(container.querySelector('[data-testid="conversation-status"]')?.textContent).toBe('Resolved');
 
       await act(async () => {
         deferredShortcut.reject(new Error('Shortcut resolve failed'));
       });
       await flush();
-      expect(container.querySelectorAll('[data-testid="conversation-row"]')).toHaveLength(2);
+      expect(container.querySelectorAll('[data-conversation-id]')).toHaveLength(1);
       expect(container.querySelector('[data-testid="conversation-status"]')?.textContent).toBe('New');
     } finally {
       restore();
@@ -777,10 +882,8 @@ describe('mounted optimistic triage and UI primitives (#9224)', () => {
   it('optimistically creates, updates, and deletes saved replies and rolls back errors without losing edits', async () => {
     seedDefaults();
     const conv = makeSummary(id(1));
-    testState.qc.setQueryData(
-      ['conversations', 'get', { conversationId: id(1) }],
-      makeDetail(conv, { suggestions: testState.savedReplies }),
-    );
+    const detailKey = orpc.conversations.get.queryOptions({ input: { conversationId: id(1) } }).queryKey;
+    testState.qc.setQueryData(detailKey, makeDetail(conv, { suggestions: testState.savedReplies }));
 
     const deferredCreate = createDeferred<{ id: string }>();
     const deferredUpdate = createDeferred<{ id: string }>();
@@ -811,10 +914,12 @@ describe('mounted optimistic triage and UI primitives (#9224)', () => {
       await act(async () => {
         container.querySelector('[data-testid="saved-reply-add"]')!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
       });
-      inputValue(container.querySelector('#saved-title')!, 'Giá sỉ');
-      inputValue(container.querySelector('#saved-body')!, 'Mua từ 10 hộp có giá sỉ ạ.');
       await act(async () => {
-        container.querySelector('[data-testid="saved-reply-save"]')!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+        inputValue(container.querySelector('#saved-title')!, 'Giá sỉ');
+        inputValue(container.querySelector('#saved-body')!, 'Mua từ 10 hộp có giá sỉ ạ.');
+      });
+      await act(async () => {
+        container.querySelector('[data-testid="saved-reply-form"]')!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
       });
       await flush();
       expect(container.querySelectorAll('[data-testid="saved-reply"]')).toHaveLength(2);
@@ -828,7 +933,7 @@ describe('mounted optimistic triage and UI primitives (#9224)', () => {
       expect(container.querySelector('[data-testid="saved-reply-form"]')).not.toBeNull();
       expect((container.querySelector('#saved-title') as FakeDomNode).value).toBe('Giá sỉ');
 
-      // Cancel form -> verify Edit updates open detail suggestions optimistically and rolls back cleanly.
+      // 2. Cancel form -> edit updates open detail suggestions optimistically and rolls back cleanly.
       const cancelBtn = container.querySelector('[data-testid="saved-reply-form"]')!.querySelectorAll('button')[1]!;
       await act(async () => {
         cancelBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
@@ -838,18 +943,20 @@ describe('mounted optimistic triage and UI primitives (#9224)', () => {
       await act(async () => {
         editBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
       });
-      inputValue(container.querySelector('#saved-title')!, 'Chào khách VIP');
       await act(async () => {
-        container.querySelector('[data-testid="saved-reply-save"]')!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+        inputValue(container.querySelector('#saved-title')!, 'Chào khách VIP');
+      });
+      await act(async () => {
+        container.querySelector('[data-testid="saved-reply-form"]')!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
       });
       await flush();
-      expect((testState.qc.getQueryData(['conversations', 'get', { conversationId: id(1) }]) as ConversationDetail).suggestions[0]!.title).toBe('Chào khách VIP');
+      expect((testState.qc.getQueryData(detailKey) as ConversationDetail).suggestions[0]!.title).toBe('Chào khách VIP');
 
       await act(async () => {
         deferredUpdate.reject(new Error('Update failed'));
       });
       await flush();
-      expect((testState.qc.getQueryData(['conversations', 'get', { conversationId: id(1) }]) as ConversationDetail).suggestions[0]!.title).toBe('Chào khách');
+      expect((testState.qc.getQueryData(detailKey) as ConversationDetail).suggestions[0]!.title).toBe('Chào khách');
 
       // 3. Delete optimistically removes row and restores on error.
       const deleteBtn = container.querySelector('[data-testid="saved-reply"]')!.querySelectorAll('button')[1]!;
@@ -858,14 +965,14 @@ describe('mounted optimistic triage and UI primitives (#9224)', () => {
       });
       await flush();
       expect(container.querySelectorAll('[data-testid="saved-reply"]')).toHaveLength(0);
-      expect((testState.qc.getQueryData(['conversations', 'get', { conversationId: id(1) }]) as ConversationDetail).suggestions).toHaveLength(0);
+      expect((testState.qc.getQueryData(detailKey) as ConversationDetail).suggestions).toHaveLength(0);
 
       await act(async () => {
         deferredDelete.reject(new Error('Delete failed'));
       });
       await flush();
       expect(container.querySelectorAll('[data-testid="saved-reply"]')).toHaveLength(1);
-      expect((testState.qc.getQueryData(['conversations', 'get', { conversationId: id(1) }]) as ConversationDetail).suggestions).toHaveLength(1);
+      expect((testState.qc.getQueryData(detailKey) as ConversationDetail).suggestions).toHaveLength(1);
     } finally {
       restore();
     }
@@ -873,7 +980,7 @@ describe('mounted optimistic triage and UI primitives (#9224)', () => {
 
   it('consolidates AvailabilityControl Switch+Tooltip, DraftPanel Tooltip, and ContactPanel DisclosureCard & touch targets with zero native titles', async () => {
     seedDefaults();
-    testState.qc.setQueryData(['conversations', 'availability'], { me: { status: 'available' } });
+    testState.qc.setQueryData(orpc.conversations.availability.queryOptions({ input: {} }).queryKey, { me: { status: 'available' } });
     const availabilityHtml = renderToStaticMarkup(
       <QueryClientProvider client={testState.qc}>
         <IntlProvider locale="en" messages={catalog('en')}>
@@ -884,12 +991,18 @@ describe('mounted optimistic triage and UI primitives (#9224)', () => {
     expect(availabilityHtml).toContain('data-testid="availability-switch"');
     expect(availabilityHtml).not.toMatch(/<button[^>]*title=/);
 
-    const conv = makeSummary(id(1));
+    const conv = makeSummary(id(1), {
+      contact: { identityId: 'ct-1', displayName: 'Chị Lan', idTail: 'ab12', partyId: 'p1', partyName: 'Công ty An Khang' },
+    });
     const detail = makeDetail(conv, { suggestions: testState.savedReplies });
-    testState.qc.setQueryData(['conversations', 'get', { conversationId: id(1) }], detail);
-    testState.qc.setQueryData(['conversations', 'tasks', { conversationId: id(1) }], { tasks: [] });
-    testState.qc.setQueryData(['email', 'topics'], { topics: [] });
-    testState.qc.setQueryData(['chart', 'get'], { positions: [] });
+    testState.qc.setQueryData(orpc.conversations.get.queryOptions({ input: { conversationId: id(1) } }).queryKey, detail);
+    testState.qc.setQueryData(orpc.conversations.tasks.queryOptions({ input: { conversationId: id(1) } }).queryKey, { tasks: [] });
+    testState.qc.setQueryData(orpc.email.topics.queryOptions().queryKey, { topics: [] });
+    testState.qc.setQueryData(orpc.chart.get.queryOptions().queryKey, { positions: [] });
+    testState.qc.setQueryData(
+      orpc.crm.deals.list.queryOptions({ input: { partyId: 'p1', status: 'open' } }).queryKey,
+      { items: [{ id: 'd1' }] },
+    );
 
     const draftHtml = renderToStaticMarkup(
       <QueryClientProvider client={testState.qc}>
@@ -909,6 +1022,7 @@ describe('mounted optimistic triage and UI primitives (#9224)', () => {
       </QueryClientProvider>,
     );
     expect(rowHtml).toContain('ludy-cv-row');
+    expect(rowHtml).toContain('pointer-coarse:after:-inset-3.5');
 
     const body = domHarness.installScopedDom();
     const restore = patchDomGlobals(body);
@@ -932,7 +1046,10 @@ describe('mounted optimistic triage and UI primitives (#9224)', () => {
       expect(aside.classList.contains('ludy-pane')).toBe(true);
       expect(aside.querySelector('.ludy-contact-dl')).not.toBeNull();
       expect(aside.querySelectorAll('[data-slot="disclosure-card"]').length).toBeGreaterThanOrEqual(2);
-      expect(aside.querySelector('[data-testid="contact-tab-info-count"]')?.getAttribute('title')).toBeNull();
+      const countBadge = aside.querySelector('[data-testid="contact-tab-info-count"]');
+      expect(countBadge).not.toBeNull();
+      expect(countBadge!.textContent).toBe('1');
+      expect(countBadge!.getAttribute('title')).toBeNull();
 
       // Search party buttons enforce 44px touch targets only on mobile/coarse pointer, and no desktop forced min-h-[44px].
       await act(async () => {

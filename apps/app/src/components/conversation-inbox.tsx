@@ -6,7 +6,7 @@
 // read is simply not in the list. A reply carries the last message its sender saw, so a newer one asks them to read it first.
 import { Fragment, useEffect, useMemo, useRef, useState, type FormEvent, type RefObject } from 'react';
 import { useInfiniteQuery, useMutation, useQueries, useQuery, type QueryKey } from '@tanstack/react-query';
-import { MoreHorizontal } from 'lucide-react';
+import { MoreHorizontalIcon } from './sign/sign-icons.tsx';
 import { useLocale, useTranslations } from 'use-intl';
 import { CONVERSATION_DIRECT_READ_PERMISSION, CONVERSATION_DIRECT_WRITE_PERMISSION, CONVERSATION_FACEBOOK_DIRECT_MAX, CONVERSATION_INSTAGRAM_COMMENT_MAX, CONVERSATION_INSTAGRAM_DIRECT_MAX, CONVERSATION_NOTE_MAX, CONVERSATION_REPLY_MAX, CONVERSATION_SEARCH_OLDER_PAGES, CONVERSATION_SEARCH_OLDER_THREADS, CONVERSATION_SEARCH_PER_THREAD, CONVERSATION_THREADS_REPLY_MAX, CONVERSATION_WHATSAPP_REPLY_MAX, conversationCanResendUnknown, conversationRules, type ConversationAttachmentView, type ConversationDetail, type ConversationIntent, type ConversationKind, type ConversationMessage, type ConversationStatus, type ConversationSummary } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -41,7 +41,7 @@ import { TOUCH_BUTTON } from '../lib/conversation-touch.ts';
 import { toast } from '../lib/toast.ts';
 import { ConversationAvatar } from './conversation-avatar.tsx';
 import { PersonalDataSection } from './conversation-erase.tsx';
-import { DraftAskTrigger, DraftPanel, replyTextFor, restoreQueryCaches, snapshotQueryCaches, type QueryCacheSnapshot } from './conversation-drafts.tsx';
+import { DraftAskTrigger, DraftPanel, activeOrg, replyTextFor, restoreQueryCaches, snapshotQueryCaches, type QueryCacheClientOps, type QueryCacheSnapshot } from './conversation-drafts.tsx';
 import { IntentBadge, IntentBar, useCustomerAiState, useSpamSuggested } from './conversation-intent.tsx';
 import { PaneError, ThreadSkeleton } from './conversation-states.tsx';
 import { REPLY_INSERT_EVENT, type ReplyInsert } from './quote-send.tsx';
@@ -124,162 +124,497 @@ function inferReopenStatus(detail: ConversationDetail | undefined): Conversation
   return last?.direction === 'out' ? 'pending' : 'new';
 }
 
-function mapConversationListRows(data: unknown, mapRows: (rows: readonly ConversationSummary[]) => ConversationSummary[]): unknown {
-  if (!data || typeof data !== 'object') return data;
-  const obj = data as { pages?: Array<{ conversations?: ConversationSummary[] }>; conversations?: ConversationSummary[] };
+type ListCacheShape = { pages?: Array<{ conversations?: ConversationSummary[] }>; conversations?: ConversationSummary[] };
+
+function collectListRows(data: unknown): ConversationSummary[] {
+  if (!data || typeof data !== 'object') return [];
+  const obj = data as ListCacheShape;
   if (Array.isArray(obj.pages)) {
-    return {
-      ...obj,
-      pages: obj.pages.map((page) => (Array.isArray(page?.conversations) ? { ...page, conversations: mapRows(page.conversations) } : page)),
-    };
+    return obj.pages.flatMap((p) => (Array.isArray(p?.conversations) ? p.conversations : []));
   }
-  if (Array.isArray(obj.conversations)) {
-    return { ...obj, conversations: mapRows(obj.conversations) };
-  }
-  return data;
+  return Array.isArray(obj.conversations) ? obj.conversations : [];
 }
 
-export async function applyOptimisticConversationStatus(conversationIds: readonly string[], action: 'resolve' | 'reopen'): Promise<QueryCacheSnapshot> {
+function transformConversationList(
+  data: unknown,
+  mapPage: (rows: readonly ConversationSummary[], pageIndex: number, pageCount: number) => { rows: ConversationSummary[]; changed: boolean },
+): { nextData: unknown; changed: boolean } {
+  if (!data || typeof data !== 'object') return { nextData: data, changed: false };
+  const obj = data as ListCacheShape;
+  if (Array.isArray(obj.pages)) {
+    const pageCount = obj.pages.length;
+    let changed = false;
+    const nextPages = obj.pages.map((page, pageIndex) => {
+      if (!Array.isArray(page?.conversations)) return page;
+      const res = mapPage(page.conversations, pageIndex, pageCount);
+      if (!res.changed) return page;
+      changed = true;
+      return { ...page, conversations: res.rows };
+    });
+    return { nextData: changed ? { ...obj, pages: nextPages } : data, changed };
+  }
+  if (Array.isArray(obj.conversations)) {
+    const res = mapPage(obj.conversations, 0, 1);
+    return { nextData: res.changed ? { ...obj, conversations: res.rows } : data, changed: res.changed };
+  }
+  return { nextData: data, changed: false };
+}
+
+function matchesCountScope(
+  info: { kind: ConversationKind; connectionId: string; postId: string | null },
+  input: Record<string, unknown> | undefined,
+): boolean {
+  const kindFilter = input?.kind as ConversationKind | undefined;
+  if (kindFilter && info.kind !== kindFilter) return false;
+  const connFilter = input?.connectionId as string | undefined;
+  if (connFilter && info.connectionId !== connFilter) return false;
+  const postsFilter = input?.posts;
+  if (Array.isArray(postsFilter)) {
+    if (!info.postId) return false;
+    return postsFilter.some(
+      (p) =>
+        Boolean(p) &&
+        typeof p === 'object' &&
+        (p as { connectionId?: unknown }).connectionId === info.connectionId &&
+        (p as { externalPostId?: unknown }).externalPostId === info.postId,
+    );
+  }
+  return true;
+}
+
+type SavedRemovedListRow = { row: ConversationSummary; pageIndex: number; rowIndex: number };
+
+export interface OptimisticStatusResult {
+  org: string | null;
+  snapshots: QueryCacheSnapshot;
+  statusMeta: Map<
+    string,
+    {
+      prevStatus: ConversationStatus;
+      nextStatus: ConversationStatus;
+      statusKnown: boolean;
+      kind: ConversationKind;
+      connectionId: string;
+      postId: string | null;
+    }
+  >;
+  removedLists: Map<string, { key: QueryKey; removedById: Map<string, SavedRemovedListRow> }>;
+}
+
+export async function applyOptimisticConversationStatus(
+  conversationIds: readonly string[],
+  action: 'resolve' | 'reopen',
+): Promise<OptimisticStatusResult> {
+  const org = activeOrg();
   const ids = new Set(conversationIds);
-  if (ids.size === 0) return [];
+  const statusMeta: OptimisticStatusResult['statusMeta'] = new Map();
+  const removedLists: OptimisticStatusResult['removedLists'] = new Map();
+  if (ids.size === 0) return { org, snapshots: [], statusMeta, removedLists };
   const snapshots = await snapshotQueryCaches([
     conversationQueryPrefix('list', ['conversations', 'list']),
     conversationQueryPrefix('counts', ['conversations', 'counts']),
     conversationQueryPrefix('get', ['conversations', 'get']),
   ]);
+  if (activeOrg() !== org) return { org, snapshots: [], statusMeta, removedLists };
 
-  const meta = new Map<string, { prevStatus: ConversationStatus; nextStatus: ConversationStatus; kind: ConversationKind; connectionId: string }>();
   for (const [, data] of snapshots) {
     if (!data || typeof data !== 'object') continue;
     if ('conversation' in data && (data as ConversationDetail).conversation) {
       const detail = data as ConversationDetail;
       const c = detail.conversation;
       if (ids.has(c.id)) {
-        meta.set(c.id, {
+        statusMeta.set(c.id, {
           prevStatus: c.status,
           nextStatus: action === 'resolve' ? 'resolved' : inferReopenStatus(detail),
+          statusKnown: true,
           kind: c.kind,
           connectionId: c.channel.connectionId,
+          postId: c.postId,
         });
       }
     }
   }
   for (const [, data] of snapshots) {
-    if (!data || typeof data !== 'object') continue;
-    const obj = data as { pages?: Array<{ conversations?: ConversationSummary[] }>; conversations?: ConversationSummary[] };
-    const rows = Array.isArray(obj.pages)
-      ? obj.pages.flatMap((p) => (Array.isArray(p?.conversations) ? p.conversations : []))
-      : Array.isArray(obj.conversations)
-        ? obj.conversations
-        : [];
-    for (const c of rows) {
-      if (ids.has(c.id) && !meta.has(c.id)) {
-        meta.set(c.id, {
+    for (const c of collectListRows(data)) {
+      if (ids.has(c.id) && !statusMeta.has(c.id)) {
+        const statusKnown = action === 'resolve';
+        statusMeta.set(c.id, {
           prevStatus: c.status,
           nextStatus: action === 'resolve' ? 'resolved' : 'new',
+          statusKnown,
           kind: c.kind,
           connectionId: c.channel.connectionId,
+          postId: c.postId,
         });
       }
     }
   }
 
-  const qc = queryClient as { setQueryData?: (key: QueryKey, updater: unknown) => void };
-  if (typeof qc.setQueryData !== 'function') return snapshots;
+  const qc = queryClient as QueryCacheClientOps;
+  if (typeof qc.setQueryData !== 'function') return { org, snapshots, statusMeta, removedLists };
 
   for (const [key, data] of snapshots) {
-    if (!data || typeof data !== 'object') continue;
+    if (!data || typeof data !== 'object' || qc.getQueryState?.(key)?.status === 'error') continue;
     const input = queryInputOf(key);
     if ('pages' in data || 'conversations' in data) {
       const listStatus = input?.status as ConversationStatus | undefined;
-      qc.setQueryData(
-        key,
-        mapConversationListRows(data, (rows) => {
-          const out: ConversationSummary[] = [];
-          for (const row of rows) {
-            if (!ids.has(row.id)) {
-              out.push(row);
-              continue;
-            }
-            const nextStatus = meta.get(row.id)?.nextStatus ?? (action === 'resolve' ? 'resolved' : 'new');
-            if (listStatus && listStatus !== nextStatus) continue;
-            out.push({ ...row, status: nextStatus });
+      const keyId = JSON.stringify(key);
+      const removedById = new Map<string, SavedRemovedListRow>();
+      const { nextData, changed } = transformConversationList(data, (rows, pageIndex) => {
+        let pageChanged = false;
+        const out: ConversationSummary[] = [];
+        rows.forEach((row, rowIndex) => {
+          if (!ids.has(row.id)) {
+            out.push(row);
+            return;
           }
-          return out;
-        }),
-      );
+          const info = statusMeta.get(row.id);
+          const nextStatus = info?.nextStatus ?? (action === 'resolve' ? 'resolved' : 'new');
+          const statusKnown = info?.statusKnown ?? action === 'resolve';
+          if (listStatus && (!statusKnown || listStatus !== nextStatus)) {
+            removedById.set(row.id, { row, pageIndex, rowIndex });
+            pageChanged = true;
+            return;
+          }
+          if (row.status !== nextStatus) {
+            out.push({ ...row, status: nextStatus });
+            pageChanged = true;
+          } else {
+            out.push(row);
+          }
+        });
+        return { rows: out, changed: pageChanged };
+      });
+      if (changed) {
+        if (removedById.size > 0) removedLists.set(keyId, { key, removedById });
+        qc.setQueryData(key, nextData);
+      }
     } else if ('conversation' in data && (data as ConversationDetail).conversation) {
       const detail = data as ConversationDetail;
       const c = detail.conversation;
-      const nextConv = ids.has(c.id)
-        ? { ...c, status: meta.get(c.id)?.nextStatus ?? (action === 'resolve' ? 'resolved' : inferReopenStatus(detail)) }
-        : c;
+      const cInfo = statusMeta.get(c.id);
+      const nextStatus = cInfo?.nextStatus ?? (action === 'resolve' ? 'resolved' : inferReopenStatus(detail));
+      const convChanged = ids.has(c.id) && c.status !== nextStatus;
+      let othersChanged = false;
       const nextOthers = Array.isArray(detail.others)
-        ? detail.others.map((o) => (ids.has(o.id) ? { ...o, status: meta.get(o.id)?.nextStatus ?? (action === 'resolve' ? 'resolved' : o.status) } : o))
+        ? detail.others.map((o) => {
+            if (!ids.has(o.id)) return o;
+            const oInfo = statusMeta.get(o.id);
+            const oNext = oInfo?.nextStatus ?? (action === 'resolve' ? 'resolved' : o.status);
+            if ((oInfo && !oInfo.statusKnown) || o.status === oNext) return o;
+            othersChanged = true;
+            return { ...o, status: oNext };
+          })
         : detail.others;
-      if (nextConv !== c || nextOthers !== detail.others) {
-        qc.setQueryData(key, { ...detail, conversation: nextConv, others: nextOthers });
+      if (convChanged || othersChanged) {
+        qc.setQueryData(key, {
+          ...detail,
+          conversation: convChanged ? { ...c, status: nextStatus } : c,
+          others: othersChanged ? nextOthers : detail.others,
+        });
       }
     } else if ('new' in data && 'pending' in data && 'resolved' in data) {
       const counts = { ...(data as Record<string, number>) };
-      const kindFilter = input?.kind as ConversationKind | undefined;
-      const connFilter = input?.connectionId as string | undefined;
-      for (const info of meta.values()) {
-        if (info.prevStatus === info.nextStatus) continue;
-        if (kindFilter && info.kind !== kindFilter) continue;
-        if (connFilter && info.connectionId !== connFilter) continue;
-        counts[info.prevStatus] = Math.max(0, (counts[info.prevStatus] ?? 0) - 1);
-        counts[info.nextStatus] = (counts[info.nextStatus] ?? 0) + 1;
+      let changed = false;
+      for (const info of statusMeta.values()) {
+        if (info.statusKnown && info.prevStatus === info.nextStatus) continue;
+        if (!matchesCountScope(info, input)) continue;
+        if ((counts[info.prevStatus] ?? 0) > 0) {
+          counts[info.prevStatus] = counts[info.prevStatus]! - 1;
+          changed = true;
+        }
+        if (info.statusKnown) {
+          counts[info.nextStatus] = (counts[info.nextStatus] ?? 0) + 1;
+          changed = true;
+        }
       }
-      qc.setQueryData(key, counts);
+      if (changed) qc.setQueryData(key, counts);
     }
   }
-  return snapshots;
+  return { org, snapshots, statusMeta, removedLists };
+}
+
+export function rollbackOptimisticConversationStatus(
+  result: OptimisticStatusResult | undefined,
+  onlyIds?: readonly string[],
+): void {
+  if (!result || result.org !== activeOrg() || result.statusMeta.size === 0) return;
+  const revertIds = new Set(onlyIds ?? result.statusMeta.keys());
+  if (revertIds.size === 0) return;
+  const qc = queryClient as QueryCacheClientOps;
+  if (typeof qc.getQueriesData !== 'function' || typeof qc.setQueryData !== 'function') {
+    if (!onlyIds) restoreQueryCaches(result.snapshots);
+    return;
+  }
+
+  const listPrefix = conversationQueryPrefix('list', ['conversations', 'list']);
+  const countsPrefix = conversationQueryPrefix('counts', ['conversations', 'counts']);
+  const detailPrefix = conversationQueryPrefix('get', ['conversations', 'get']);
+
+  const liveDetailById = new Map<string, ConversationSummary>();
+  for (const [key, data] of qc.getQueriesData({ queryKey: detailPrefix })) {
+    if (!data || typeof data !== 'object' || qc.getQueryState?.(key)?.status === 'error') continue;
+    if ('conversation' in data && (data as ConversationDetail).conversation) {
+      const detail = data as ConversationDetail;
+      const c = detail.conversation;
+      liveDetailById.set(c.id, c);
+      const info = result.statusMeta.get(c.id);
+      const convMatches = Boolean(
+        revertIds.has(c.id) &&
+          info &&
+          info.statusKnown &&
+          c.status === info.nextStatus &&
+          info.prevStatus !== info.nextStatus,
+      );
+      let othersChanged = false;
+      const nextOthers = Array.isArray(detail.others)
+        ? detail.others.map((o) => {
+            if (!revertIds.has(o.id)) return o;
+            const oInfo = result.statusMeta.get(o.id);
+            if (!oInfo || !oInfo.statusKnown || o.status !== oInfo.nextStatus || oInfo.prevStatus === oInfo.nextStatus) return o;
+            othersChanged = true;
+            return { ...o, status: oInfo.prevStatus };
+          })
+        : detail.others;
+      if (convMatches || othersChanged) {
+        const nextConv = convMatches && info ? { ...c, status: info.prevStatus } : c;
+        if (convMatches) liveDetailById.set(c.id, nextConv);
+        qc.setQueryData(key, { ...detail, conversation: nextConv, others: othersChanged ? nextOthers : detail.others });
+      }
+    }
+  }
+
+  for (const [key, data] of qc.getQueriesData({ queryKey: listPrefix })) {
+    if (!data || typeof data !== 'object' || qc.getQueryState?.(key)?.status === 'error') continue;
+    const input = queryInputOf(key);
+    const listStatus = input?.status as ConversationStatus | undefined;
+    const savedList = result.removedLists.get(JSON.stringify(key));
+    const { nextData, changed } = transformConversationList(data, (rows, pageIndex, pageCount) => {
+      let pageChanged = false;
+      const seenIds = new Set<string>();
+      const out = rows.map((row) => {
+        seenIds.add(row.id);
+        if (!revertIds.has(row.id)) return row;
+        const info = result.statusMeta.get(row.id);
+        if (!info || !info.statusKnown || row.status !== info.nextStatus || info.prevStatus === info.nextStatus) return row;
+        pageChanged = true;
+        return { ...row, status: info.prevStatus };
+      });
+      if (savedList) {
+        const toInsert = [...savedList.removedById.entries()]
+          .filter(([cid, saved]) => {
+            if (!revertIds.has(cid) || seenIds.has(cid)) return false;
+            const info = result.statusMeta.get(cid);
+            if (!info || listStatus !== info.prevStatus) return false;
+            const live = liveDetailById.get(cid);
+            // If detail was concurrently changed to another status, skip re-inserting stale row.
+            if (live && info.statusKnown && live.status !== info.prevStatus && live.status !== info.nextStatus) return false;
+            return saved.pageIndex === pageIndex || (pageIndex === 0 && saved.pageIndex >= pageCount);
+          })
+          .sort((a, b) => a[1].rowIndex - b[1].rowIndex);
+        for (const [cid, saved] of toInsert) {
+          const info = result.statusMeta.get(cid)!;
+          const live = liveDetailById.get(cid);
+          const restored: ConversationSummary = {
+            ...saved.row,
+            ...(live ? { assigneeUserId: live.assigneeUserId } : {}),
+            status: info.prevStatus,
+          };
+          out.splice(Math.min(saved.rowIndex, out.length), 0, restored);
+          pageChanged = true;
+        }
+      }
+      return { rows: out, changed: pageChanged };
+    });
+    if (changed) qc.setQueryData(key, nextData);
+  }
+
+  for (const [key, data] of qc.getQueriesData({ queryKey: countsPrefix })) {
+    if (!data || typeof data !== 'object' || qc.getQueryState?.(key)?.status === 'error') continue;
+    if (!('new' in data && 'pending' in data && 'resolved' in data)) continue;
+    const input = queryInputOf(key);
+    const counts = { ...(data as Record<string, number>) };
+    let changed = false;
+    for (const cid of revertIds) {
+      const info = result.statusMeta.get(cid);
+      if (!info || (info.statusKnown && info.prevStatus === info.nextStatus)) continue;
+      if (!matchesCountScope(info, input)) continue;
+      const live = liveDetailById.get(cid);
+      if (live && info.statusKnown && live.status !== info.nextStatus && live.status !== info.prevStatus) continue;
+      counts[info.prevStatus] = (counts[info.prevStatus] ?? 0) + 1;
+      changed = true;
+      if (info.statusKnown && (counts[info.nextStatus] ?? 0) > 0) {
+        counts[info.nextStatus] = counts[info.nextStatus]! - 1;
+      }
+    }
+    if (changed) qc.setQueryData(key, counts);
+  }
+}
+
+export interface OptimisticAssigneeResult {
+  org: string | null;
+  snapshots: QueryCacheSnapshot;
+  targetAssignee: string | null;
+  assigneeMeta: Map<string, { prevAssignee: string | null }>;
+  removedLists: Map<string, { key: QueryKey; removedById: Map<string, SavedRemovedListRow> }>;
 }
 
 export async function applyOptimisticConversationAssignee(
   conversationIds: readonly string[],
   assigneeUserId: string | null,
   currentUserId: string | null,
-): Promise<QueryCacheSnapshot> {
+): Promise<OptimisticAssigneeResult> {
+  const org = activeOrg();
   const ids = new Set(conversationIds);
-  if (ids.size === 0) return [];
+  const assigneeMeta: OptimisticAssigneeResult['assigneeMeta'] = new Map();
+  const removedLists: OptimisticAssigneeResult['removedLists'] = new Map();
+  if (ids.size === 0) return { org, snapshots: [], targetAssignee: assigneeUserId, assigneeMeta, removedLists };
   const snapshots = await snapshotQueryCaches([
     conversationQueryPrefix('list', ['conversations', 'list']),
     conversationQueryPrefix('get', ['conversations', 'get']),
   ]);
-  const qc = queryClient as { setQueryData?: (key: QueryKey, updater: unknown) => void };
-  if (typeof qc.setQueryData !== 'function') return snapshots;
+  if (activeOrg() !== org) return { org, snapshots: [], targetAssignee: assigneeUserId, assigneeMeta, removedLists };
+
+  for (const [, data] of snapshots) {
+    if (!data || typeof data !== 'object') continue;
+    if ('conversation' in data && (data as ConversationDetail).conversation) {
+      const c = (data as ConversationDetail).conversation;
+      if (ids.has(c.id)) assigneeMeta.set(c.id, { prevAssignee: c.assigneeUserId });
+    }
+  }
+  for (const [, data] of snapshots) {
+    for (const c of collectListRows(data)) {
+      if (ids.has(c.id) && !assigneeMeta.has(c.id)) assigneeMeta.set(c.id, { prevAssignee: c.assigneeUserId });
+    }
+  }
+
+  const qc = queryClient as QueryCacheClientOps;
+  if (typeof qc.setQueryData !== 'function') {
+    return { org, snapshots, targetAssignee: assigneeUserId, assigneeMeta, removedLists };
+  }
 
   for (const [key, data] of snapshots) {
-    if (!data || typeof data !== 'object') continue;
+    if (!data || typeof data !== 'object' || qc.getQueryState?.(key)?.status === 'error') continue;
     const input = queryInputOf(key);
     if ('pages' in data || 'conversations' in data) {
       const assigneeFilter = input?.assignee as 'me' | 'none' | undefined;
-      qc.setQueryData(
-        key,
-        mapConversationListRows(data, (rows) => {
-          const out: ConversationSummary[] = [];
-          for (const row of rows) {
-            if (!ids.has(row.id)) {
-              out.push(row);
-              continue;
-            }
-            if (assigneeFilter === 'none' && assigneeUserId !== null) continue;
-            if (assigneeFilter === 'me' && currentUserId && assigneeUserId !== currentUserId) continue;
-            out.push({ ...row, assigneeUserId });
+      const keyId = JSON.stringify(key);
+      const removedById = new Map<string, SavedRemovedListRow>();
+      const { nextData, changed } = transformConversationList(data, (rows, pageIndex) => {
+        let pageChanged = false;
+        const out: ConversationSummary[] = [];
+        rows.forEach((row, rowIndex) => {
+          if (!ids.has(row.id)) {
+            out.push(row);
+            return;
           }
-          return out;
-        }),
-      );
+          if ((assigneeFilter === 'none' && assigneeUserId !== null) || (assigneeFilter === 'me' && currentUserId && assigneeUserId !== currentUserId)) {
+            removedById.set(row.id, { row, pageIndex, rowIndex });
+            pageChanged = true;
+            return;
+          }
+          if (row.assigneeUserId !== assigneeUserId) {
+            out.push({ ...row, assigneeUserId });
+            pageChanged = true;
+          } else {
+            out.push(row);
+          }
+        });
+        return { rows: out, changed: pageChanged };
+      });
+      if (changed) {
+        if (removedById.size > 0) removedLists.set(keyId, { key, removedById });
+        qc.setQueryData(key, nextData);
+      }
     } else if ('conversation' in data && (data as ConversationDetail).conversation) {
       const detail = data as ConversationDetail;
-      if (ids.has(detail.conversation.id)) {
+      if (ids.has(detail.conversation.id) && detail.conversation.assigneeUserId !== assigneeUserId) {
         qc.setQueryData(key, { ...detail, conversation: { ...detail.conversation, assigneeUserId } });
       }
     }
   }
-  return snapshots;
+  return { org, snapshots, targetAssignee: assigneeUserId, assigneeMeta, removedLists };
+}
+
+export function rollbackOptimisticConversationAssignee(
+  result: OptimisticAssigneeResult | undefined,
+  onlyIds?: readonly string[],
+): void {
+  if (!result || result.org !== activeOrg() || result.assigneeMeta.size === 0) return;
+  const revertIds = new Set(onlyIds ?? result.assigneeMeta.keys());
+  if (revertIds.size === 0) return;
+  const qc = queryClient as QueryCacheClientOps;
+  if (typeof qc.getQueriesData !== 'function' || typeof qc.setQueryData !== 'function') {
+    if (!onlyIds) restoreQueryCaches(result.snapshots);
+    return;
+  }
+
+  const listPrefix = conversationQueryPrefix('list', ['conversations', 'list']);
+  const detailPrefix = conversationQueryPrefix('get', ['conversations', 'get']);
+
+  const liveDetailById = new Map<string, ConversationSummary>();
+  for (const [key, data] of qc.getQueriesData({ queryKey: detailPrefix })) {
+    if (!data || typeof data !== 'object' || qc.getQueryState?.(key)?.status === 'error') continue;
+    if ('conversation' in data && (data as ConversationDetail).conversation) {
+      const detail = data as ConversationDetail;
+      const c = detail.conversation;
+      liveDetailById.set(c.id, c);
+      if (revertIds.has(c.id)) {
+        const meta = result.assigneeMeta.get(c.id);
+        if (meta && c.assigneeUserId === result.targetAssignee && meta.prevAssignee !== result.targetAssignee) {
+          const nextConv = { ...c, assigneeUserId: meta.prevAssignee };
+          liveDetailById.set(c.id, nextConv);
+          qc.setQueryData(key, { ...detail, conversation: nextConv });
+        }
+      }
+    }
+  }
+
+  for (const [key, data] of qc.getQueriesData({ queryKey: listPrefix })) {
+    if (!data || typeof data !== 'object' || qc.getQueryState?.(key)?.status === 'error') continue;
+    const input = queryInputOf(key);
+    const listStatus = input?.status as ConversationStatus | undefined;
+    const savedList = result.removedLists.get(JSON.stringify(key));
+    const { nextData, changed } = transformConversationList(data, (rows, pageIndex, pageCount) => {
+      let pageChanged = false;
+      const seenIds = new Set<string>();
+      const out = rows.map((row) => {
+        seenIds.add(row.id);
+        if (!revertIds.has(row.id)) return row;
+        const meta = result.assigneeMeta.get(row.id);
+        if (!meta || row.assigneeUserId !== result.targetAssignee || meta.prevAssignee === result.targetAssignee) return row;
+        pageChanged = true;
+        return { ...row, assigneeUserId: meta.prevAssignee };
+      });
+      if (savedList) {
+        const toInsert = [...savedList.removedById.entries()]
+          .filter(([cid, saved]) => {
+            if (!revertIds.has(cid) || seenIds.has(cid)) return false;
+            const live = liveDetailById.get(cid);
+            // If conversation status concurrently moved away from this tab or assignee changed again, skip re-insertion.
+            if (live && listStatus && live.status !== listStatus) return false;
+            if (live && live.assigneeUserId !== result.targetAssignee && live.assigneeUserId !== result.assigneeMeta.get(cid)?.prevAssignee) {
+              return false;
+            }
+            return saved.pageIndex === pageIndex || (pageIndex === 0 && saved.pageIndex >= pageCount);
+          })
+          .sort((a, b) => a[1].rowIndex - b[1].rowIndex);
+        for (const [cid, saved] of toInsert) {
+          const meta = result.assigneeMeta.get(cid)!;
+          const live = liveDetailById.get(cid);
+          const restored: ConversationSummary = {
+            ...saved.row,
+            ...(live ? { status: live.status } : {}),
+            assigneeUserId: meta.prevAssignee,
+          };
+          out.splice(Math.min(saved.rowIndex, out.length), 0, restored);
+          pageChanged = true;
+        }
+      }
+      return { rows: out, changed: pageChanged };
+    });
+    if (changed) qc.setQueryData(key, nextData);
+  }
 }
 
 export interface Member {
@@ -1155,6 +1490,7 @@ export function ConversationListItem({
             disabled={selectionDisabled}
             aria-label={t('inbox.bulk.selectItem', { name })}
             data-testid="conversation-select"
+            className="pointer-coarse:after:-inset-3.5"
             onCheckedChange={() => {
               if (!selectionDisabled) onToggleSelect?.();
             }}
@@ -1537,7 +1873,7 @@ export function ConversationThread({
                         />
                       }
                     >
-                      <MoreHorizontal aria-hidden="true" className="size-4" />
+                      <MoreHorizontalIcon className="size-4" />
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end">
                       <DropdownMenuItem onClick={copyThreadLink}>{t('copyThreadLink')}</DropdownMenuItem>
@@ -1596,7 +1932,7 @@ export function ConversationThread({
                 </div>
               )}
               {c.kind === 'lead' && <LeadCard conversation={c} />}
-              <ol className="space-y-3" aria-label={t('messages')}>
+              <ol className="space-y-2" aria-label={t('messages')}>
                 {timeline.map((item, idx) => {
                   const prevDay = idx > 0 ? localDayKey(timeline[idx - 1]!.at) : '';
                   const day = localDayKey(item.at);
@@ -1670,10 +2006,13 @@ function AssignSelect({ conversation, members, userId = null }: { conversation: 
   const assign = useMutation({
     mutationFn: (assigneeUserId: string | null) => client.conversations.assign({ conversationId: conversation.id, assigneeUserId }),
     onMutate: async (assigneeUserId) => ({
-      snapshots: await applyOptimisticConversationAssignee([conversation.id], assigneeUserId, userId),
+      optimistic: await applyOptimisticConversationAssignee([conversation.id], assigneeUserId, userId),
     }),
-    onError: (_error, _assigneeUserId, context) => restoreQueryCaches(context?.snapshots),
-    onSuccess: refresh,
+    onError: (_error, _assigneeUserId, context) => rollbackOptimisticConversationAssignee(context?.optimistic),
+    onSuccess: (_data, _vars, context) => {
+      if (context?.optimistic.org !== activeOrg()) return;
+      refresh();
+    },
   });
   return (
     <div>
@@ -1694,15 +2033,21 @@ function ResolveButton({ conversation }: { conversation: ConversationSummary }) 
   const t = useTranslations('conversations');
   const resolve = useMutation({
     mutationFn: () => client.conversations.resolve({ conversationId: conversation.id }),
-    onMutate: async () => ({ snapshots: await applyOptimisticConversationStatus([conversation.id], 'resolve') }),
-    onError: (_error, _vars, context) => restoreQueryCaches(context?.snapshots),
-    onSuccess: refresh,
+    onMutate: async () => ({ optimistic: await applyOptimisticConversationStatus([conversation.id], 'resolve') }),
+    onError: (_error, _vars, context) => rollbackOptimisticConversationStatus(context?.optimistic),
+    onSuccess: (_data, _vars, context) => {
+      if (context?.optimistic.org !== activeOrg()) return;
+      refresh();
+    },
   });
   const reopen = useMutation({
     mutationFn: () => client.conversations.reopen({ conversationId: conversation.id }),
-    onMutate: async () => ({ snapshots: await applyOptimisticConversationStatus([conversation.id], 'reopen') }),
-    onError: (_error, _vars, context) => restoreQueryCaches(context?.snapshots),
-    onSuccess: refresh,
+    onMutate: async () => ({ optimistic: await applyOptimisticConversationStatus([conversation.id], 'reopen') }),
+    onError: (_error, _vars, context) => rollbackOptimisticConversationStatus(context?.optimistic),
+    onSuccess: (_data, _vars, context) => {
+      if (context?.optimistic.org !== activeOrg()) return;
+      refresh();
+    },
   });
   const resolved = conversation.status === 'resolved';
   const pending = resolve.isPending || reopen.isPending;
@@ -1890,7 +2235,7 @@ export function MessageRow({ message: m, detail, members, userId, canWrite, canW
     Boolean(canHide && !m.hideRequest) ||
     Boolean(supportsPrivateReply && (m.privateReplyConversationId || (canWriteDirect && withinPrivateWindow)));
   return (
-    <li className={cn('ludy-cv-row group flex items-end gap-2', mine ? 'justify-end' : 'justify-start')} data-testid="conversation-message" data-direction={m.direction}>
+    <li className={cn('ludy-cv-row group flex items-end gap-2 py-1', mine ? 'justify-end' : 'justify-start')} data-testid="conversation-message" data-direction={m.direction}>
       {!mine && <ConversationAvatar name={customer} size="xs" showChannelBadge={false} className="mb-1" />}
       <div className={cn('ludy-msg-bubble flex max-w-[82%] flex-col gap-1', mine ? 'items-end' : 'items-start')}>
         <div
