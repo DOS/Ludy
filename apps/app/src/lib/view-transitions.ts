@@ -18,6 +18,7 @@ export interface ViewTransitionWindowLike {
 }
 
 export interface RouteViewTransitionChange {
+  fromLocation?: unknown;
   pathChanged: boolean;
 }
 
@@ -61,14 +62,14 @@ export function installSafeViewTransition(
 
 /**
  * Resolves TanStack Router view transition types for a navigation.
- * Returns false on search-param-only changes or when View Transitions are unsupported / reduced-motion is active.
+ * Returns false on initial load (no fromLocation), search-param-only changes, or when View Transitions are unsupported / reduced-motion is active.
  */
 export function resolveViewTransitionTypes(
   change: RouteViewTransitionChange,
   doc: ViewTransitionDocumentLike | undefined = typeof document !== 'undefined' ? document : undefined,
   win: ViewTransitionWindowLike | undefined = typeof window !== 'undefined' ? window : undefined,
 ): string[] | false {
-  if (!change.pathChanged) return false;
+  if (!change.fromLocation || !change.pathChanged) return false;
   if (!supportsViewTransitions(doc, win)) return false;
   return ['route-change'];
 }

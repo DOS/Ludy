@@ -41,11 +41,13 @@ describe('view-transitions guards', () => {
     expect(supportsViewTransitions(undefined, normalMotionWindow)).toBe(false);
   });
 
-  it('skips View Transitions on search-param-only changes and when reduced motion is active', () => {
-    expect(resolveViewTransitionTypes({ pathChanged: true }, withStartViewTransition, normalMotionWindow)).toEqual(['route-change']);
-    expect(resolveViewTransitionTypes({ pathChanged: false }, withStartViewTransition, normalMotionWindow)).toBe(false);
-    expect(resolveViewTransitionTypes({ pathChanged: true }, withStartViewTransition, reducedMotionWindow)).toBe(false);
-    expect(resolveViewTransitionTypes({ pathChanged: true }, withoutStartViewTransition, normalMotionWindow)).toBe(false);
+  it('skips View Transitions on initial load, search-param-only changes, and when reduced motion is active', () => {
+    const prev = { pathname: '/acme/overview' };
+    expect(resolveViewTransitionTypes({ fromLocation: prev, pathChanged: true }, withStartViewTransition, normalMotionWindow)).toEqual(['route-change']);
+    expect(resolveViewTransitionTypes({ fromLocation: undefined, pathChanged: true }, withStartViewTransition, normalMotionWindow)).toBe(false);
+    expect(resolveViewTransitionTypes({ fromLocation: prev, pathChanged: false }, withStartViewTransition, normalMotionWindow)).toBe(false);
+    expect(resolveViewTransitionTypes({ fromLocation: prev, pathChanged: true }, withStartViewTransition, reducedMotionWindow)).toBe(false);
+    expect(resolveViewTransitionTypes({ fromLocation: prev, pathChanged: true }, withoutStartViewTransition, normalMotionWindow)).toBe(false);
   });
 
   it('builds a false defaultViewTransition option when unsupported or reduced motion is active', () => {
@@ -55,8 +57,9 @@ describe('view-transitions guards', () => {
     const enabled = buildDefaultViewTransitionOption(withStartViewTransition, normalMotionWindow);
     expect(enabled).not.toBe(false);
     if (enabled !== false) {
-      expect(enabled.types({ pathChanged: true })).toEqual(['route-change']);
-      expect(enabled.types({ pathChanged: false })).toBe(false);
+      expect(enabled.types({ fromLocation: { pathname: '/acme/overview' }, pathChanged: true })).toEqual(['route-change']);
+      expect(enabled.types({ fromLocation: undefined, pathChanged: true })).toBe(false);
+      expect(enabled.types({ fromLocation: { pathname: '/acme/overview' }, pathChanged: false })).toBe(false);
     }
   });
 
