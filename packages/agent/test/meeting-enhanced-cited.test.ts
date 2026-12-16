@@ -56,13 +56,17 @@ describe('enhanced notes: an added line is grounded in the lines it cites', () =
     expect(added(TALK, [{ text: 'Em sẽ gửi báo giá.', seconds: 500 }])).toEqual([]);
   });
 
+  // Not checked yet (#9406): a phrase in quotation marks, a link-like word and a scale or money word of an added line are still compared with the whole transcript; the quotation check cannot be imported into this module without a cycle.
+  it.todo('drops an added line that puts in quotation marks a phrase that only another line of the transcript holds (#9406)');
+
   it('stays linear on a long transcript with many lines added (the whole-transcript scans of the checks are read once, not for every line)', () => {
-    const segments = Array.from({ length: 4000 }, (_, i) => seg(i * 5, i * 5 + 5, `Người nói ${i % 3}`, `Em sẽ gửi báo giá ${i % 50} triệu cho anh Khôi trước thứ sáu, cần hai mươi ngày.`));
+    // 20,000 segments are far more than a real call (the feature caps the transcript at 60 KB); the whole-transcript scale and money scan used to run for every added line (7.6 s here, 0.75 s since it is read once).
+    const segments = Array.from({ length: 20_000 }, (_, i) => seg(i * 5, i * 5 + 5, `Người nói ${i % 3}`, `Em sẽ gửi báo giá ${i % 50} triệu cho anh Khôi trước thứ sáu, cần hai mươi ngày.`));
     const notes = Array.from({ length: 60 }, (_, i) => `ghi chú ${i} báo giá khách ${i}`);
-    const lines = Array.from({ length: 100 }, (_, i) => ({ text: `Gửi báo giá ${(i * 7) % 50} triệu cho anh Khôi.`, seconds: ((i * 190) % 4000) * 5 }));
+    const lines = Array.from({ length: 100 }, (_, i) => ({ text: `Gửi báo giá ${(i * 7) % 50} triệu cho anh Khôi.`, seconds: ((i * 190) % 20_000) * 5 }));
     const started = Date.now();
     const kept = added(segments, lines, notes);
-    expect(Date.now() - started).toBeLessThan(5000);
+    expect(Date.now() - started).toBeLessThan(4000);
     expect(kept.length).toBeGreaterThan(0);
-  }, 30_000);
+  }, 60_000);
 });

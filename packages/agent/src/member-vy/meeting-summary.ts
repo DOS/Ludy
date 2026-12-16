@@ -575,6 +575,15 @@ export function noteLines(notes: string): string[] {
     .filter((line) => line !== '');
 }
 
+// What an added line is judged against (#9381): the figures, number words and day words of the lines it cites and of the recorder's notes, and guards built from them.
+interface CitedScope {
+  numbers: Set<string>;
+  numberWords: Set<string>;
+  dayWords: Set<string>;
+  swapped: (text: string) => boolean;
+  names: (text: string) => boolean;
+}
+
 /**
  * The checks, in code: parse what the model answered and keep only what holds. Returns the sections in the template's order with the recorder's lines verbatim. An answer that is not an object
  * throws SUMMARY_UNPARSABLE; one with no line of Vy's left throws SUMMARY_EMPTY (an expansion that adds nothing the transcript supports is not a result).
@@ -618,17 +627,19 @@ export function checkEnhanced(
   const noteNumbers = notes.flatMap((n) => numbersIn(n));
   const noteText = notes.join('\n');
   const speakerLabels = [...new Set(segments.map((s) => s.speakerLabel))];
-  const scopes = new Map<number, { numbers: Set<string>; numberWords: Set<string>; dayWords: Set<string>; swapped: (text: string) => boolean; names: (text: string) => boolean }>();
-  const scopeAt = (second: number): { numbers: Set<string>; numberWords: Set<string>; dayWords: Set<string>; swapped: (text: string) => boolean; names: (text: string) => boolean } => {
+  const scopes = new Map<number, CitedScope>();
+  const noteNumberWords = new Set(numberWordsIn(noteText));
+  const noteDayWords = new Set(dayWordsIn(noteText));
+  const scopeAt = (second: number): CitedScope => {
     const held = scopes.get(second);
     if (held !== undefined) return held;
     const citedTexts = citedLinesAt(segments, second).map((s) => s.text);
-    const source = [...citedTexts, noteText].join('\n');
-    const scope = {
+    const citedText = citedTexts.join('\n');
+    const scope: CitedScope = {
       numbers: new Set([...citedTexts.flatMap((t) => numbersIn(t)), ...noteNumbers]),
-      numberWords: new Set(numberWordsIn(source)),
-      dayWords: new Set(dayWordsIn(source)),
-      swapped: swappedDateGuard(source),
+      numberWords: new Set([...numberWordsIn(citedText), ...noteNumberWords]),
+      dayWords: new Set([...dayWordsIn(citedText), ...noteDayWords]),
+      swapped: swappedDateGuard([citedText, noteText].join('\n')),
       names: nameGuard([...citedTexts, ...speakerLabels, ...notes, ...glossary], { prose: true, foldMarks: true }),
     };
     scopes.set(second, scope);
