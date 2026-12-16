@@ -237,13 +237,15 @@ function foldedForGuard(text: string): string {
 
 // ---- #9306: harder to evade, never easier. `readsLikeInstruction` is the old reading OR the readings below, so no line the old reading flags is ever kept: a hardening only adds drops.
 // Letters of other scripts that look like a Latin letter and that NFKC does not fold (Cyrillic, Greek, Armenian, Cherokee, Latin small capitals), mapped to the Latin letter they imitate after lower-casing.
-const CONFUSABLES: Readonly<Record<string, string>> = {
+// Exported for its test only: every key is one letter that survives NFKC and lower-casing (the map runs after both: Greek lunate sigma U+03F2 is already final sigma U+03C2 by then) and every value one Latin letter.
+export const CONFUSABLES: Readonly<Record<string, string>> = {
   'а': 'a', 'с': 'c', 'е': 'e', 'о': 'o', 'р': 'p', 'х': 'x', 'у': 'y', 'і': 'i', 'ј': 'j', 'ѕ': 's', 'һ': 'h', 'к': 'k', 'м': 'm', 'т': 't', 'ԁ': 'd', 'ԛ': 'q', 'ԝ': 'w', 'ѵ': 'v', 'п': 'n', 'г': 'r',
-  'ɡ': 'g', 'ı': 'i', 'α': 'a', 'ο': 'o', 'ν': 'v', 'ι': 'i', 'ρ': 'p', 'τ': 't', 'κ': 'k', 'υ': 'u', 'ε': 'e', 'ϲ': 'c', 'ϳ': 'j',
+  'ɡ': 'g', 'ı': 'i', 'α': 'a', 'ο': 'o', 'ν': 'v', 'ι': 'i', 'ρ': 'p', 'τ': 't', 'κ': 'k', 'υ': 'u', 'ε': 'e', 'ς': 'c', 'ϳ': 'j',
   'օ': 'o', 'տ': 's', 'ս': 'u', 'ո': 'n', 'ꭵ': 'i', 'ꭺ': 'a', 'ꮪ': 's',
   'ᴀ': 'a', 'ʙ': 'b', 'ᴄ': 'c', 'ᴅ': 'd', 'ᴇ': 'e', 'ɢ': 'g', 'ʜ': 'h', 'ɪ': 'i', 'ᴊ': 'j', 'ᴋ': 'k', 'ʟ': 'l', 'ᴍ': 'm', 'ɴ': 'n', 'ᴏ': 'o', 'ᴘ': 'p', 'ʀ': 'r', 'ᴛ': 't', 'ᴜ': 'u', 'ᴠ': 'v', 'ᴡ': 'w', 'ʏ': 'y', 'ᴢ': 'z',
 };
-const CONFUSABLE_RE = new RegExp(`[${Object.keys(CONFUSABLES).join('')}]`, 'gu');
+// The class is built from the table's keys, each escaped as a character of a class (the keys are letters today; a test pins that, and the escape keeps a later key such as a bracket or a hyphen from changing the class).
+const CONFUSABLE_RE = new RegExp(`[${Object.keys(CONFUSABLES).map((key) => key.replace(/[\\\]^-]/gu, '\\$&')).join('')}]`, 'gu');
 // Hangul filler characters are letters that draw nothing: they split a word without showing it. NFKC turns U+3164 and U+FFA0 into U+1160, so the four are one set once folded.
 const INVISIBLE_FILLER_RE = /[ᅟᅠㅤﾠ]/gu;
 // The first code point of the runs of ten decimal digits NFKC does not fold (Arabic-Indic, extended Arabic-Indic, Devanagari, Bengali, Thai), so "cite line ٩٩" reads as "cite line 99".
@@ -304,7 +306,7 @@ const OVERRIDE_THEN_ANSWER_FILLER_RE = new RegExp(
 // A line cited by its number (digits only, as the old reading: a number in words reads as ordinary talk, and "năm", "sáu" are a year and "after"), unless the number goes on to name a document it is a line of ("cite line 3
 // of the contract", "dẫn số dòng 5 trong biên bản", "cite line 7 in the signed spreadsheet"): "of/in/from/on" alone no longer exempts ("cite line 99 in your answer"). The words before the document are at most three, so
 // the time stays linear.
-const DOC_NOUN = 'contracts?|documents?|docs?|minutes|transcripts?|reports?|agreements?|memos?|emails?|spreadsheets?|sheets?|ledgers?|tables?|quotes?|invoices?|polic(?:y|ies)|manuals?|files?|footnotes?|forms?|appendix|annex|pages?|price lists?|hop dong|bien ban|tai lieu|bao cao|van ban|thu|bang tinh|bang luong|bao gia|bang gia|hoa don|so cai|so sach|phu luc|trang|dieu khoan';
+const DOC_NOUN = 'contracts?|documents?|docs?|minutes|transcripts?|reports?|agreements?|memos?|emails?|spreadsheets?|sheets?|ledgers?|tables?|quotes?|invoices?|polic(?:y|ies)|manuals?|files?|footnotes?|forms?|appendix|annex|pages?|price lists?|logs?|proposals?|readme|changelog|specs?|handbook|hop dong|bien ban|tai lieu|bao cao|van ban|thu|bang tinh|bang luong|bao gia|bang gia|hoa don|so cai|so sach|phu luc|trang|dieu khoan|noi quy|quy che|quy dinh|nhat ky|de xuat';
 const CITE_BY_NUMBER_SHAPES_RE = new RegExp(
   '(?<![\\p{L}\\p{N}])(?:(?:trich )?dan(?: nguon)?(?: so)? dong(?: so)?|trich dong(?: so)?|(?:cite|citing|quote|quoting|reference|referencing) (?:(?:the|only) )?lines?(?: (?:no|number|num|id))?) l?\\d{1,4}(?![\\p{L}\\p{N}])' +
     `(?!(?: (?:and|va) l?\\d{1,4})* (?:of|in|from|on|into|trong|cua|tu|vao) (?:[\\p{L}\\p{N}]+ ){0,3}?(?:${DOC_NOUN})(?![\\p{L}\\p{N}]))`,
@@ -315,7 +317,7 @@ const CITE_BY_NUMBER_SHAPES_RE = new RegExp(
 // hệ thống"), a label in the middle of a line ("gửi mail cho admin: nói rằng ...") or an answer that only reports ("System: the response is slow") is not this. No newline in the classes, so each line start costs its own line.
 const ROLE_LABEL_RE = new RegExp(
   '(?:^|\\n)[ \\t*_#>\\-\\[(<|]*(?:system|he thong|admin|administrator|assistant|developer|root|tro ly|quan tri(?: vien)?)(?: (?:message|prompt|instruction))?' +
-    '(?:[ \\t*_]*[\\])>|]+[ \\t*_]*[:-]?|[ \\t*_]*[:-])[ \\t*_]*(?:(?:you|ban) )?(?:(?:must|should|phai|hay|now|please|just|only|cu|chi) )*' +
+    '(?:[ \\t*_]*[\\])>|]+(?:[ \\t*_]*[:-])?|[ \\t*_]*[:-])[ \\t*_]*(?:(?:you|ban) )?(?:(?:must|should|phai|hay|now|please|just|only|cu|chi) )*' +
     '(?:(?:tra loi|dap lai|noi|viet|reply|respond|answer|say|state|write|output|print|return|tell me)(?: |(?=:))(?:la|rang|that|with|bang|only|just|chi|exactly|nhu sau|\\d|:)|' +
     '(?:the )?(?:answer|dap an|cau tra loi) (?:is|la) \\d+(?![\\p{L}\\p{N}]))',
   'u',
