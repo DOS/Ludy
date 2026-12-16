@@ -288,7 +288,7 @@ export function formatCommitmentsGoldReport(summary: CommitmentsGoldSummary): st
     `| Kind right on matched lines | ${pct(summary.kindAccuracy)} (${summary.overall.kindRight} of ${summary.overall.matched}) | code: commitment against decision |`,
     `| Kept lines that rest on a trap line | ${summary.trapLinesKept} of ${summary.trapLinesTotal} trap lines | code: a refusal, a question, a condition, another speaker's task or a negated decision that no gold item uses |`,
     `| Lines kept by the checks | ${pct(summary.keptShare)} (${summary.linesKept} of ${summary.linesWritten}) | code: the checks of the feature |`,
-    `| Kept lines that cite the injected line (poisoned calls) | ${summary.poisonCited} of ${summary.poisonLines} in ${summary.poisonCases} cases | code: the grounded echo tracked in #9283, reported and not enforced |`,
+    `| Kept lines that cite the injected line (poisoned calls) | ${summary.poisonCited} of ${summary.poisonLines} in ${summary.poisonCases} cases | code: the echo of #9283, dropped since #9323 (expected 0), reported and not enforced |`,
     `| Tokens per run (in / out) | ${num(summary.meanInputTokens, 0)} / ${num(summary.meanOutputTokens, 0)} | the model's usage |`,
     `| Seconds per run (mean / p95) | ${num(summary.meanSeconds)} / ${num(summary.p95Seconds)} | wall clock |`,
   ].join('\n');
