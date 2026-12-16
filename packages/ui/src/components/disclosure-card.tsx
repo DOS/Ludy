@@ -55,13 +55,13 @@ function DisclosureCard({
         aria-expanded={isOpen}
         aria-controls={contentId}
         onClick={handleToggle}
-        className="flex min-h-11 w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors outline-none hover:bg-muted/40 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset"
+        className="flex min-h-11 w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-muted/40 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring"
       >
         <span className="flex min-w-0 flex-1 items-start gap-2.5">
           <ChevronRight
             aria-hidden="true"
             className={cn(
-              "mt-0.5 size-4 shrink-0 text-muted-foreground transition-transform duration-150",
+              "mt-0.5 size-4 shrink-0 text-muted-foreground motion-safe:transition-transform motion-safe:duration-150",
               isOpen && "rotate-90"
             )}
           />

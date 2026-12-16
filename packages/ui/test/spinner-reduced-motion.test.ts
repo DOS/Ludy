@@ -16,7 +16,7 @@ const componentsDir = fileURLToPath(new URL('../src/components/', import.meta.ur
 function exemptSlots(): string[] {
   const media = css.indexOf('@media (prefers-reduced-motion: reduce)');
   if (media < 0) throw new Error('no reduced-motion block in globals.css');
-  const rule = /([^{}]*)\{[^{}]*animation-iteration-count: infinite !important;[^{}]*\}/.exec(css.slice(media));
+  const rule = /([^{}]*)\{[^{}]*animation-iteration-count: infinite(?:\s+!important)?;[^{}]*\}/.exec(css.slice(media));
   if (!rule) throw new Error('no rule that keeps an animation infinite under reduced motion');
   return [...(rule[1] ?? '').matchAll(/\[data-slot='([\w-]+)'\]/g)].map((match) => match[1] ?? '');
 }

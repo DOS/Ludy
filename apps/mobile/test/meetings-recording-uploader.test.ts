@@ -1311,4 +1311,71 @@ describe('clearing the uploaded entries', () => {
     expect(notFoundRes.items[0]?.lastErrorCode).toBe('NOTES_APPEND_UNAVAILABLE');
     expect(notFoundRes.items[0]?.pendingNotes).toEqual([{ elapsedSeconds: 42 }]);
   });
+
+  it('forwards summaryTemplate from queued item on meetings.create and falls back to general for legacy queued entries', async () => {
+    clearCaptureConfigCache();
+    const store = createMeetingRecordingQueueStore(memoryStore());
+    const createInputs: Array<Record<string, unknown>> = [];
+
+    const { fn: fetchFn } = scriptedFetch({
+      [`${SERVER}/api/config`]: [jsonResponse(200, { uploads: 'direct', aiEnabled: true })],
+      [`${SERVER}/api/meetings/${MEETING_ID}/media`]: [
+        jsonResponse(200, { fileId: FILE_ID }),
+        jsonResponse(200, { fileId: FILE_ID }),
+      ],
+    });
+
+    const controller = createMeetingRecordingController({
+      store,
+      crypto: nodeCrypto,
+      createClient: () =>
+        ({
+          meetings: {
+            create: async (input: Record<string, unknown>) => {
+              createInputs.push(input);
+              return { meetingId: MEETING_ID };
+            },
+          },
+        }) as unknown as LudyClient,
+      blobPort: fakeBlobPort({
+        'file:///var/mobile/meeting-1.m4a': AUDIO_BYTES,
+        'file:///var/mobile/meeting-2.m4a': AUDIO_BYTES,
+      }),
+      deleteLocalFile: async () => undefined,
+      fetchFn,
+      getAccessToken: async () => 'token-valid',
+      now: () => 1_764_700_000_000,
+    });
+
+    // Legacy item already persisted without `summaryTemplate`:
+    await store.save(SCOPE, [storedItem(1, 'queued')]);
+
+    // Newly enqueued item with explicit `one_on_one` template:
+    const enq = await controller.enqueue(
+      SCOPE,
+      {
+        title: 'Họp 1:1 quý 4',
+        language: 'vi',
+        visibility: 'attendees',
+        summaryTemplate: 'one_on_one',
+        consentMethod: 'told_at_start',
+        consentConfirmed: true,
+        consentPolicy: 'standard',
+        role: 'member',
+        asset: {
+          uri: 'file:///var/mobile/meeting-2.m4a',
+          filename: 'meeting-2.m4a',
+          mimeType: 'audio/mp4',
+          sizeBytes: AUDIO_BYTES.byteLength,
+          durationMs: 20_000,
+        },
+      },
+      { autoDrain: false },
+    );
+    expect(enq.ok).toBe(true);
+
+    const drained = await controller.drain(SCOPE);
+    expect(drained.uploadedCount).toBe(2);
+    expect(createInputs.map((c) => c['summaryTemplate'])).toEqual(['general', 'one_on_one']);
+  });
 });
