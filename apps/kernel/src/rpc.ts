@@ -9183,6 +9183,9 @@ export function createRpcHandler(
       supplierMatches: os.bank.supplierMatches.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.bank.supplier_matches', input, { actor, orgId })),
       ),
+      multiMatchCandidates: os.bank.multiMatchCandidates.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.bank.multi_match_candidates', input, { actor, orgId })),
+      ),
       signDepositMatch: os.bank.signDepositMatch.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.bank.sign_deposit_match', input, { actor, orgId })),
       ),
