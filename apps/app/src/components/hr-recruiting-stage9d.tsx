@@ -233,7 +233,7 @@ export function InterviewBookingLinksPanel({
   };
 
   const fullCreatedUrl =
-    createdPath && typeof window !== 'undefined'
+    createdPath && typeof window !== 'undefined' && window.location?.origin
       ? `${window.location.origin}${createdPath}`
       : createdPath;
 

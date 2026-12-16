@@ -231,7 +231,7 @@ export function HrPreboardingPanel({
   };
 
   const inviteUrl = createdInvite
-    ? `${typeof window !== 'undefined' ? window.location.origin : ''}${createdInvite.path}`
+    ? `${typeof window !== 'undefined' ? (window.location?.origin ?? '') : ''}${createdInvite.path}`
     : null;
 
   const copyLink = async (url: string, id: string) => {

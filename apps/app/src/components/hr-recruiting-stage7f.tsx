@@ -99,8 +99,8 @@ export function PublicCareersLinkBar({ orgSlug }: { orgSlug?: string | null | un
   if (!slug) return null;
 
   const relativePath = `${CAREERS_PAGE_PREFIX}/${slug}`;
-  const fullUrl =
-    typeof window !== 'undefined' ? `${window.location.origin}${relativePath}` : relativePath;
+  const origin = typeof window !== 'undefined' ? (window.location?.origin ?? '') : '';
+  const fullUrl = `${origin}${relativePath}`;
 
   const copyLink = async () => {
     try {
