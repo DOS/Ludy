@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Verifies progressive Same-Document View Transitions guards (#9199): browser feature detection, prefers-reduced-motion, and path-only transitions.
+import { describe, expect, it } from 'vitest';
+import {
+  buildDefaultViewTransitionOption,
+  prefersReducedMotion,
+  resolveViewTransitionTypes,
+  supportsViewTransitions,
+} from '../src/lib/view-transitions.ts';
+
+const withStartViewTransition = { startViewTransition: () => ({ updateCallbackDone: Promise.resolve() }) };
+const withoutStartViewTransition = {};
+
+const reducedMotionWindow = {
+  matchMedia: (query: string) => ({ matches: query === '(prefers-reduced-motion: reduce)' }),
+};
+const normalMotionWindow = {
+  matchMedia: () => ({ matches: false }),
+};
+
+describe('view-transitions guards', () => {
+  it('detects prefers-reduced-motion safely', () => {
+    expect(prefersReducedMotion(reducedMotionWindow)).toBe(true);
+    expect(prefersReducedMotion(normalMotionWindow)).toBe(false);
+    expect(prefersReducedMotion(undefined)).toBe(false);
+    expect(
+      prefersReducedMotion({
+        matchMedia: () => {
+          throw new Error('blocked');
+        },
+      }),
+    ).toBe(false);
+  });
+
+  it('enables View Transitions only when startViewTransition exists and reduced motion is off', () => {
+    expect(supportsViewTransitions(withStartViewTransition, normalMotionWindow)).toBe(true);
+    expect(supportsViewTransitions(withoutStartViewTransition, normalMotionWindow)).toBe(false);
+    expect(supportsViewTransitions(withStartViewTransition, reducedMotionWindow)).toBe(false);
+    expect(supportsViewTransitions(undefined, normalMotionWindow)).toBe(false);
+  });
+
+  it('skips View Transitions on search-param-only changes and when reduced motion is active', () => {
+    expect(resolveViewTransitionTypes({ pathChanged: true }, withStartViewTransition, normalMotionWindow)).toEqual(['route-change']);
+    expect(resolveViewTransitionTypes({ pathChanged: false }, withStartViewTransition, normalMotionWindow)).toBe(false);
+    expect(resolveViewTransitionTypes({ pathChanged: true }, withStartViewTransition, reducedMotionWindow)).toBe(false);
+    expect(resolveViewTransitionTypes({ pathChanged: true }, withoutStartViewTransition, normalMotionWindow)).toBe(false);
+  });
+
+  it('builds a false defaultViewTransition option when unsupported or reduced motion is active', () => {
+    expect(buildDefaultViewTransitionOption(withoutStartViewTransition, normalMotionWindow)).toBe(false);
+    expect(buildDefaultViewTransitionOption(withStartViewTransition, reducedMotionWindow)).toBe(false);
+
+    const enabled = buildDefaultViewTransitionOption(withStartViewTransition, normalMotionWindow);
+    expect(enabled).not.toBe(false);
+    if (enabled !== false) {
+      expect(enabled.types({ pathChanged: true })).toEqual(['route-change']);
+      expect(enabled.types({ pathChanged: false })).toBe(false);
+    }
+  });
+});

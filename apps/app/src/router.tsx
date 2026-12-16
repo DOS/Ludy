@@ -41,6 +41,7 @@ import { parseJournalSearch, parseTextSearch } from './lib/search.ts';
 import { OPEN_TASK_STATUSES, parseTasksSearch } from './lib/agents.ts';
 import { chooseEntity, keptEntity, type VisibleEntity } from './lib/legal-entity-choice.ts';
 import { ROUTE_PREFETCH_DELAY_MS, ROUTE_PREFETCH_MIN_STALE_TIME_MS, prefetchOrgQuery } from './lib/route-prefetch.ts';
+import { buildDefaultViewTransitionOption } from './lib/view-transitions.ts';
 import { parseNotesSearch } from './lib/notes.ts';
 import { parseAdsSearch } from './lib/ads.ts';
 import { parseEmailSearch } from './lib/email-search.ts';
@@ -1358,6 +1359,7 @@ export const router = createRouter({
   defaultPreload: 'intent',
   defaultPreloadDelay: ROUTE_PREFETCH_DELAY_MS,
   defaultPreloadStaleTime: ROUTE_PREFETCH_MIN_STALE_TIME_MS,
+  defaultViewTransition: buildDefaultViewTransitionOption(),
 });
 
 declare module '@tanstack/react-router' {

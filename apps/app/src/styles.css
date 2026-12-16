@@ -8,6 +8,80 @@ body,
   height: 100%;
 }
 
+/* Progressive Same-Document View Transitions (#9199): pin persistent app shell chrome so only main content transitions smoothly. */
+.app-shell-header {
+  view-transition-name: app-shell-header;
+}
+
+.app-shell-sidebar {
+  view-transition-name: app-shell-sidebar;
+}
+
+.app-shell-main {
+  view-transition-name: app-shell-main;
+}
+
+@keyframes ludy-vt-fade-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes ludy-vt-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+::view-transition-old(app-shell-header),
+::view-transition-new(app-shell-header),
+::view-transition-old(app-shell-sidebar),
+::view-transition-new(app-shell-sidebar) {
+  animation: none;
+}
+
+::view-transition-old(app-shell-main) {
+  animation: 150ms cubic-bezier(0.2, 0, 0, 1) both ludy-vt-fade-out;
+}
+
+::view-transition-new(app-shell-main) {
+  animation: 180ms cubic-bezier(0.2, 0, 0, 1) both ludy-vt-fade-in;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
+  }
+}
+
+/* Complex-layout containment (#9199): skip offscreen rendering for long data tables/lists while preserving sticky headers and scroll size. */
+.ludy-cv-row {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 44px;
+}
+
+.ludy-cv-item {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 72px;
+}
+
+@supports not (content-visibility: auto) {
+  .ludy-cv-row,
+  .ludy-cv-item {
+    contain: layout style paint;
+  }
+}
+
 /* The printable minutes of a meeting (Meetings A4, #3162): A4 with office margins, on a named page so no other printable page changes. The page is outside the org's frame, so only the sheet and no toolbar reach the paper. */
 @page minutes {
   size: A4;
@@ -34,6 +108,16 @@ body,
   margin: 10mm;
 }
 @media print {
+  .app-shell-header,
+  .app-shell-sidebar,
+  .app-shell-main {
+    view-transition-name: none;
+  }
+  .ludy-cv-row,
+  .ludy-cv-item {
+    content-visibility: visible;
+    contain: none;
+  }
   body:has(.balance-confirmation-sheet) #root,
   body:has(.note-print-sheet) #root {
     display: none;

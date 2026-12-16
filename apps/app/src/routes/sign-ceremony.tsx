@@ -3898,6 +3898,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
                         }
                         onKeyDown={(e) => {
                           if (e.key === 'Enter' && (e.currentTarget.value ?? '').trim()) {
+                            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                             e.preventDefault();
                             advanceActiveFieldAfter([field.id]);
                           }
@@ -3922,6 +3923,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
                         }
                         onKeyDown={(e) => {
                           if (e.key === 'Enter' && (e.currentTarget.value ?? '').trim()) {
+                            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                             e.preventDefault();
                             advanceActiveFieldAfter([field.id]);
                           }

@@ -111,6 +111,7 @@ function ChecklistRows({
               onBlur={onCommitText ? () => onCommitText(index) : undefined}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && onCommitText) {
+                  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                   e.preventDefault();
                   e.currentTarget.blur();
                 }
@@ -215,6 +216,7 @@ function ChecklistAddRow({
         onChange={(e) => onDraftChange(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === 'Enter') {
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
             e.preventDefault();
             onAdd();
           }

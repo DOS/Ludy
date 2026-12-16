@@ -119,8 +119,8 @@ export function draftsEqualForField(
       return a.boolValue === b.boolValue;
     case 'select':
     case 'multi_select': {
-      const left = [...a.optionKeys].sort();
-      const right = [...b.optionKeys].sort();
+      const left = a.optionKeys.toSorted();
+      const right = b.optionKeys.toSorted();
       return left.length === right.length && left.every((k, idx) => k === right[idx]);
     }
   }
@@ -384,6 +384,7 @@ function OptionsEditor({
           onChange={(e) => setNewLabel(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter') {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               e.preventDefault();
               addOption();
             }

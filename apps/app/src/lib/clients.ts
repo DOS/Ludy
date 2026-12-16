@@ -35,7 +35,7 @@ export function landingFor(
 // The nearest deadline first, orgs with no filing period chosen last, then by name.
 export function sortClients<T extends ClientRow>(rows: readonly T[], locale: string): T[] {
   const byName = new Intl.Collator(locale, { sensitivity: 'base', numeric: true });
-  return [...rows].sort((a, b) => {
+  return rows.toSorted((a, b) => {
     const da = a.overview?.vatDeadline ?? null;
     const db = b.overview?.vatDeadline ?? null;
     if (da && db && da.dueDate !== db.dueDate) return da.dueDate < db.dueDate ? -1 : 1;

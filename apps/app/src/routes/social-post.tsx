@@ -289,6 +289,7 @@ function PlaylistsField({ ids, onChange, disabled, connectionId }: { ids: readon
           }}
           onKeyDown={(e) => {
             if (e.key === 'Enter') {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               e.preventDefault();
               add();
             }
@@ -318,7 +319,7 @@ function YouTubeSettings({ connectionId, settings, onChange, disabled }: { conne
   // A category set through the API outside the list still shows, so it can be changed.
   const known = (YOUTUBE_CATEGORIES as readonly string[]).includes(category);
   const collator = new Intl.Collator(locale);
-  const categories = [...YOUTUBE_CATEGORIES].sort((a, b) => collator.compare(t(`ytCategoryOption.${a}`), t(`ytCategoryOption.${b}`)));
+  const categories = YOUTUBE_CATEGORIES.toSorted((a, b) => collator.compare(t(`ytCategoryOption.${a}`), t(`ytCategoryOption.${b}`)));
   const tags = Array.isArray(settings.tags) ? (settings.tags as unknown[]).filter((v): v is string => typeof v === 'string') : [];
   const listed = youtubePlaylistsOf(settings);
   const playlists = Array.isArray(listed) ? listed : [];

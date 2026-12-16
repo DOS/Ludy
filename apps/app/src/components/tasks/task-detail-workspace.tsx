@@ -561,6 +561,7 @@ export function TaskDetailWorkspace({
                   onBlur={() => commitTitle('blur')}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') {
+                      if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                       e.preventDefault();
                       commitTitle('enter');
                     } else if (e.key === 'Escape') {
