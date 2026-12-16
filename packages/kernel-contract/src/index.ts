@@ -355,4 +355,5 @@ export * from './hr-stage28b.ts';
 export * from './hr-stage28c.ts';
 export * from './hr-stage29.ts';
 export * from './org-slug.ts';
+export * from './finance-debt-offset.ts';
 export * from './finance-voucher-print.ts';
