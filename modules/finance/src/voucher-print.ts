@@ -37,7 +37,7 @@ export const printPayload = defineQuery({
       .select(['p.name as party_name', 'p.tax_code as party_tax_code', 'p.address as party_address'])
       .select(['v.person_name', 'v.description', 'v.amount'])
       .select(['e.name as company_name', 'e.is_default as is_default_entity', 't.address as tenant_address', 'e.tax_code as company_tax_code', 'j.id as entry_id'])
-      .select([ctx.trx.fn.coalesce('rev.id', ctx.trx.val(null)).as('reversed_by_id')])
+      .select(['rev.id as reversed_by_id'])
       .where('v.org_id', '=', ctx.orgId)
       .where('v.id', '=', input.id)
       .executeTakeFirst();
@@ -125,7 +125,7 @@ export const printPayload = defineQuery({
       .select(['d.direction', 'd.invoice_series', 'd.invoice_number', 'd.invoice_date'])
       .select(['d.currency', 'd.total', 'd.foreign_total', 'd.vat_amount', 'p.name as party_name', 'p.tax_code as party_tax_code', 'p.address as party_address'])
       .select(['e.name as company_name', 'e.is_default as is_default_entity', 't.address as tenant_address', 'e.tax_code as company_tax_code', 'j.id as entry_id'])
-      .select([ctx.trx.fn.coalesce('rev.id', ctx.trx.val(null)).as('reversed_by_id'), ctx.trx.fn.coalesce('v.id', ctx.trx.val(null)).as('voided_id')])
+      .select(['rev.id as reversed_by_id', 'v.id as voided_id'])
       .where('d.org_id', '=', ctx.orgId)
       .where('d.id', '=', input.id)
       .executeTakeFirst();

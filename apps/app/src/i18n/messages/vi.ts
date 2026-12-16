@@ -24127,7 +24127,8 @@ export const vi = {
       },
       finance: {
         journal: { reverse: 'Đã đảo một bút toán' },
-        journal_voucher: { record: 'Đã ghi sổ một phiếu kế toán' },
+        journal_voucher: {
+        print_payload: 'Tải dữ liệu in chứng từ', record: 'Đã ghi sổ một phiếu kế toán' },
         voucher: { record: 'Đã ghi sổ một phiếu thu hoặc chi' },
         period: { lock: 'Đã khóa sổ một kỳ kế toán', unlock: 'Đã mở khóa một kỳ kế toán' },
         payment_reminder: { send: 'Đã gửi thư nhắc thu nợ', zalo_settle: 'Đã cập nhật trạng thái gửi nhắc thu nợ qua Zalo OA' },
@@ -36593,6 +36594,7 @@ export const vi = {
         reverse: 'Đảo bút toán',
       },
       journal_voucher: {
+        print_payload: 'Tải dữ liệu in chứng từ',
         prepare: 'Chuẩn bị đề xuất phiếu kế toán',
         record: 'Ghi sổ phiếu kế toán',
       },

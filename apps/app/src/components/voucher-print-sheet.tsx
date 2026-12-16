@@ -66,7 +66,7 @@ export function VoucherPrintSheet({ id, label }: { id: string; label: string }) 
       </div>
       {data && createPortal(
         <div className="hidden print:block fixed inset-0 bg-background z-[9999] p-8 text-foreground">
-          <style dangerouslySetInnerHTML={{ __html: `@media print { #root { display: none !important; } }` }} />
+          
           <div className="text-center mb-4">
             <h1 className="text-2xl font-bold">{data.template}</h1>
             {data.draftWatermark && (
