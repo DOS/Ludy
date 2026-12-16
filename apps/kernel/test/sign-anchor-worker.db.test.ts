@@ -103,7 +103,7 @@ suite('eSign Slice 95d two-stage post-seal anchor worker E2E on PostgreSQL 17 (#
     const certSha = hex64('wk-cert');
 
     await adminPool.query(
-      `INSERT INTO ludy_kernel.file (org_id, id, source, filename, content_type, size_bytes, storage_key, generation, sha256, uploaded_by)
+      `INSERT INTO ludy_kernel.file (org_id, id, source, filename, content_type, size_bytes, storage_key, generation, sha256, created_by)
        VALUES
          ($1, $2, 'sign_document', 'doc.pdf', 'application/pdf', 100, $3, 'g1', $4, $5),
          ($1, $6, 'sign_sealed', 'sealed.pdf', 'application/pdf', 120, $7, 'g2', $8, $5),

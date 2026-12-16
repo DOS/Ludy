@@ -155,7 +155,7 @@ suite('eSign Slice 95d hash anchor receipt product flow on PostgreSQL 17 (#9230)
     const certSha = hex64(`${params.seed}-cert`);
 
     await adminPool!.query(
-      `INSERT INTO ludy_kernel.file (org_id, id, source, filename, content_type, size_bytes, storage_key, generation, sha256, uploaded_by)
+      `INSERT INTO ludy_kernel.file (org_id, id, source, filename, content_type, size_bytes, storage_key, generation, sha256, created_by)
        VALUES
          ($1, $2, 'sign_document', 'doc.pdf', 'application/pdf', 100, $3, 'gen-1', $4, $5),
          ($1, $6, 'sign_sealed', 'sealed.pdf', 'application/pdf', 120, $7, 'gen-2', $8, $5),

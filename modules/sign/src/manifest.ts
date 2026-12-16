@@ -903,6 +903,7 @@ export const signManifest = defineModule({
     { type: 'sign.clause_snippet', table: 'clause_snippet', legalEntityScoped: false, audit: 'command' },
     { type: 'sign.deposit_profile', table: 'deposit_profile', legalEntityScoped: false, audit: 'command' },
     { type: 'sign.envelope', table: 'envelope', legalEntityScoped: false, audit: 'command' },
+    { type: 'sign.envelope_anchor_receipt', table: 'envelope_anchor_receipt', legalEntityScoped: false, audit: 'command' },
     { type: 'sign.envelope_comment', table: 'envelope_comment', legalEntityScoped: false, audit: 'command' },
     { type: 'sign.envelope_deposit', table: 'envelope_deposit', legalEntityScoped: false, audit: 'command' },
     { type: 'sign.envelope_obligation', table: 'envelope_obligation', legalEntityScoped: false, audit: 'command' },

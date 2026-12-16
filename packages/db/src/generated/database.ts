@@ -8026,6 +8026,26 @@ export interface SignDepositProfileTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_sign.envelope_anchor_receipt */
+export interface SignEnvelopeAnchorReceiptTable {
+  org_id: string;
+  id: Generated<string>;
+  envelope_id: string;
+  sealed_sha256: string;
+  provider_id: string;
+  provider_kind: string;
+  status: Generated<string>;
+  tx_id: string | null;
+  block_ref: string | null;
+  merkle_root: string;
+  merkle_proof_json: ColumnType<unknown, string | undefined, string>;
+  explorer_url_template: string | null;
+  anchored_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  error_message: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_sign.envelope_approval_step */
 export interface SignEnvelopeApprovalStepTable {
   org_id: string;
@@ -8134,26 +8154,6 @@ export interface SignEnvelopeFolderTable {
   folder_id: string;
   assigned_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
-}
-
-/** ludy_sign.envelope_anchor_receipt */
-export interface SignEnvelopeAnchorReceiptTable {
-  org_id: string;
-  id: Generated<string>;
-  envelope_id: string;
-  sealed_sha256: string;
-  provider_id: string;
-  provider_kind: string;
-  status: Generated<string>;
-  tx_id: string | null;
-  block_ref: string | null;
-  merkle_root: string;
-  merkle_proof_json: Generated<unknown>;
-  explorer_url_template: string | null;
-  anchored_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
-  error_message: string | null;
-  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
-  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_sign.envelope_installment */

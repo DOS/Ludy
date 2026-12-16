@@ -250,6 +250,10 @@ export async function runSignAnchorSubmit(
     if (result.status === 'disabled') {
       return 'skipped';
     }
+    const safeExplorerTemplate =
+      result.explorerUrlTemplate && result.explorerUrlTemplate.length <= 500
+        ? result.explorerUrlTemplate
+        : null;
     for (const entry of job.entries) {
       await deps.runtime.execute(
         'sign.anchor.record',
@@ -263,7 +267,7 @@ export async function runSignAnchorSubmit(
           blockRef: result.blockRef,
           merkleRoot: result.merkleRoot,
           merkleProof: entry.merkleProof,
-          explorerUrlTemplate: result.explorerUrlTemplate,
+          explorerUrlTemplate: safeExplorerTemplate,
           anchoredAt: result.anchoredAt,
           errorMessage: null,
         },
