@@ -2,6 +2,7 @@
 import { type HandlerContext } from '@ludy/kernel';
 import { type AdInvoicePostingRequest, type JournalVoucherRequest } from '@ludy/kernel-contract';
 import { money } from '@ludy/l10n-vn';
+import { lastDayOf } from '@ludy/l10n-vn';
 
 export async function adInvoicePostingVoucherRequest(ctx: HandlerContext, req: AdInvoicePostingRequest): Promise<JournalVoucherRequest> {
   const { adInvoiceId, rate } = req.adInvoicePosting;
@@ -79,11 +80,11 @@ export async function adInvoicePostingVoucherRequest(ctx: HandlerContext, req: A
   }
 
   return {
-    date: source.issueDate ?? source.month + '-01', // Wait, issueDate can be null. Plan doesn't specify date logic. Let's use issueDate or a default.
+    date: source.issueDate ?? lastDayOf(source.month),
     legalEntityId: source.legalEntityId,
     description: `Posted Ad Invoice ${source.externalInvoiceId} (${source.month})`,
     lines,
-    attachments: source.fileId ? [source.fileId] : undefined,
+    adInvoicePosting: { adInvoiceId },
   };
 }
 

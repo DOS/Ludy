@@ -146,6 +146,7 @@ export const EXPORT_TABLES = {
   'finance.cash_voucher': { from: 'ludy_finance.cash_voucher', omit: [] },
   // General journal vouchers (#888): their journal entries name them.
   'finance.journal_voucher': { from: 'ludy_finance.journal_voucher', omit: [] },
+  'finance.ad_invoice_posting': { from: 'ludy_finance.ad_invoice_posting', omit: [] },
   // The tax portal's purchase lists and their rows (#465), kept like the ledger; the files are in kernel.file.
   'finance.portal_invoice_list': { from: 'ludy_finance.portal_invoice_list', omit: [] },
   'finance.portal_invoice_row': { from: 'ludy_finance.portal_invoice_row', omit: [] },
