@@ -27,6 +27,16 @@ import {
   type TodoQuickAddListOption,
 } from '../lib/quick-add.ts';
 import { toast } from '../lib/toast.ts';
+import {
+  applyOptimisticTodoCreate,
+  beginOptimisticTodoMutation,
+  buildOptimisticTodoFromCreate,
+  endOptimisticTodoMutation,
+  makeOptimisticTodoId,
+  reconcileOptimisticTodoId,
+  rollbackTodoCaches,
+  snapshotAndCancelTodoCaches,
+} from '../lib/my-work-optimistic.ts';
 import { ErrorText } from './ui.tsx';
 
 const refreshTodos = () => void queryClient.invalidateQueries({ queryKey: orpc.notes.todos.key() });
@@ -158,25 +168,70 @@ export function TodoQuickAddBar({
     [value, parsed, currentNow, lists, listId, sectionId, defaultDueOn],
   );
 
+  const todoCacheKeys = useMemo(
+    () => ({
+      myWorkKey: orpc.notes.todos.myWork.key(),
+      listKey: orpc.notes.todos.list.key(),
+    }),
+    [],
+  );
+
   const create = useMutation({
-    mutationFn: async (v: { payload: TodoCreateInput; sentValue: string; draftVersion: number }) => {
-      const created = await client.notes.todos.create(v.payload);
-      refreshTodos();
-      return created;
-    },
-    // Ignore stale completions after unmount (e.g. Escape + Alt+Q reopen during slow network) and preserve newer drafts or chip dismissals.
-    onSuccess: (_, sent) => {
-      if (!mountedRef.current) return;
-      const willClear = valueRef.current.trim() === sent.sentValue && draftVersionRef.current === sent.draftVersion;
-      if (willClear) {
-        draftVersionRef.current += 1;
-        valueRef.current = '';
-        setValue('');
-        setDismissed([]);
-        if (!nowOverride) setAnchorNow(new Date());
+    mutationFn: async (v: {
+      payload: TodoCreateInput;
+      sentValue: string;
+      rawInput: string;
+      dismissedSnapshot: TodoQuickAddToken[];
+      draftVersion: number;
+      optimisticId: string;
+    }) => client.notes.todos.create(v.payload),
+    onMutate: async (v) => {
+      beginOptimisticTodoMutation(queryClient);
+      let cleared = false;
+      if (mountedRef.current) {
+        const matchesCurrent =
+          valueRef.current.trim() === v.sentValue && draftVersionRef.current === v.draftVersion;
+        if (matchesCurrent) {
+          draftVersionRef.current += 1;
+          valueRef.current = '';
+          setValue('');
+          setDismissed([]);
+          if (!nowOverride) setAnchorNow(new Date());
+          cleared = true;
+        }
+        setEmptyWarning(false);
       }
-      setEmptyWarning(false);
-      onCreated?.(sent.payload.title, { cleared: willClear });
+
+      const snapshots = await snapshotAndCancelTodoCaches(queryClient, todoCacheKeys);
+      const tempTodo = buildOptimisticTodoFromCreate(v.payload, v.optimisticId, timeZone);
+      applyOptimisticTodoCreate(queryClient, todoCacheKeys, tempTodo);
+
+      return {
+        snapshots,
+        cleared,
+        rawInput: v.rawInput,
+        dismissedSnapshot: v.dismissedSnapshot,
+        optimisticId: v.optimisticId,
+      };
+    },
+    // Swap temporary optimistic id with server id and notify host callback (e.g. closing Quick Capture).
+    onSuccess: (created, sent, ctx) => {
+      reconcileOptimisticTodoId(queryClient, todoCacheKeys, sent.optimisticId, created.todoId, created.revision);
+      if (!mountedRef.current) return;
+      onCreated?.(sent.payload.title, { cleared: ctx?.cleared ?? false });
+    },
+    onError: (err, _sent, ctx) => {
+      rollbackTodoCaches(queryClient, ctx?.snapshots);
+      if (mountedRef.current && ctx && valueRef.current === '') {
+        draftVersionRef.current += 1;
+        valueRef.current = ctx.rawInput;
+        setValue(ctx.rawInput);
+        setDismissed(ctx.dismissedSnapshot);
+      }
+      toast(errorMessage(err), 'error');
+    },
+    onSettled: () => {
+      endOptimisticTodoMutation(queryClient, refreshTodos);
     },
   });
 
@@ -219,8 +274,15 @@ export function TodoQuickAddBar({
       if (value.trim() !== '') setEmptyWarning(true);
       return;
     }
-    if (!create.isPending) {
-      create.mutate({ payload, sentValue: value.trim(), draftVersion: draftVersionRef.current });
+    if (!renderFooter || !create.isPending) {
+      create.mutate({
+        payload,
+        sentValue: value.trim(),
+        rawInput: value,
+        dismissedSnapshot: [...dismissed],
+        draftVersion: draftVersionRef.current,
+        optimisticId: makeOptimisticTodoId(),
+      });
     }
   };
 
@@ -349,8 +411,8 @@ export function TodoQuickAddBar({
             <Button
               type="submit"
               variant="outline"
-              loading={create.isPending}
-              disabled={!value.trim() || create.isPending}
+              loading={Boolean(renderFooter) && create.isPending}
+              disabled={!value.trim() || (Boolean(renderFooter) && create.isPending)}
               aria-label={t('quickAddButtonAria')}
               data-testid={tid('todo-quick-add-submit')}
             >

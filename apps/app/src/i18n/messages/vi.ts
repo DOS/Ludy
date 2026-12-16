@@ -25738,6 +25738,7 @@ export const vi = {
       targetMessageMissingNotice:
         'Tin nhắn được liên kết không còn khả dụng hoặc đã bị xóa. Đang hiển thị các tin nhắn mới nhất.',
       targetMessageMissingDismiss: 'Đóng',
+      sendingLabel: 'Đang gửi...',
     },
     calendar: {
       regionLabel: 'Lịch dự án',

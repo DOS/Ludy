@@ -2,7 +2,7 @@
 // Wave 15G Slice 2 (#7718, Refs #7715; docs/plan/projects-comms-wave15g.md):
 // Async Project Comms UI: 3-pane workspace (Channels, Threads, Messages), Cross-Project Comms Inbox,
 // 1-click message-to-task conversion, and task detail linked threads section.
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query';
 import {
   PROJECT_COMMS_ATTACHMENTS_MAX,
   PROJECT_COMMS_CHANNEL_DESCRIPTION_MAX,
@@ -67,6 +67,19 @@ import { useMediaQuery } from '../../lib/media.ts';
 import { formatRelativeNotificationTime } from '../../lib/notifications.ts';
 import { notifyProjectViewSelect } from '../../lib/project-nav-prefs.ts';
 import { toast } from '../../lib/toast.ts';
+import {
+  applyOptimisticCommsCreateMessage,
+  applyOptimisticCommsMarkRead,
+  applyOptimisticCommsReactMessage,
+  applyOptimisticCommsUpdateMessage,
+  beginOptimisticCommsMutation,
+  endOptimisticCommsMutation,
+  isOptimisticCommsMessageId,
+  makeOptimisticCommsMessageId,
+  reconcileOptimisticCommsMessage,
+  rollbackCommsCaches,
+  snapshotAndCancelCommsCaches,
+} from '../../lib/comms-optimistic.ts';
 import { useFormPanelRequestClose } from '../form-panel-context.ts';
 import { notesInstalled } from '../notes-panel.tsx';
 import { memberLabel, refreshProjectQueries } from '../project-task-dialog.tsx';
@@ -632,6 +645,8 @@ export function ProjectCommsWorkspace({
 
   // Reply composer state keyed per thread so switching threads preserves unsent drafts (#7769)
   const [replyDrafts, setReplyDrafts] = useState<Record<string, CommsReplyDraft>>({});
+  const replyDraftsRef = useRef(replyDrafts);
+  replyDraftsRef.current = replyDrafts;
   const [replyMentionPickerOpen, setReplyMentionPickerOpen] = useState(false);
   const [composerPlusOpen, setComposerPlusOpen] = useState(false);
 
@@ -640,6 +655,8 @@ export function ProjectCommsWorkspace({
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [schedulePickerOpen, setSchedulePickerOpen] = useState(false);
   const [scheduledForLocal, setScheduledForLocal] = useState('');
+  const scheduledForLocalRef = useRef(scheduledForLocal);
+  scheduledForLocalRef.current = scheduledForLocal;
   const [scheduledPopoverOpen, setScheduledPopoverOpen] = useState(false);
   const [editingScheduledId, setEditingScheduledId] = useState<string | null>(null);
   const [editingScheduledBody, setEditingScheduledBody] = useState('');
@@ -660,6 +677,11 @@ export function ProjectCommsWorkspace({
   const [editingMessageBody, setEditingMessageBody] = useState('');
   const [confirmDeleteMessageId, setConfirmDeleteMessageId] = useState<string | null>(null);
   const [reactionPickerMessageId, setReactionPickerMessageId] = useState<string | null>(null);
+  const [poppedReactionKey, setPoppedReactionKey] = useState<string | null>(null);
+  const reactionPopTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (reactionPopTimerRef.current) clearTimeout(reactionPopTimerRef.current);
+  }, []);
 
   // Wave 17D Slice 2 (#8340): Personal Bookmarks, Isolated Comms Attachments & @Vy Decision Note Draft state
   const [bookmarksOnly, setBookmarksOnly] = useState(false);
@@ -752,8 +774,20 @@ export function ProjectCommsWorkspace({
   const channels = channelsQuery.data?.channels ?? [];
   const unreadTotal = channelsQuery.data?.unreadTotal ?? 0;
 
-  const threadsQuery = useQuery(
-    orpc.projects.comms.threads.list.queryOptions({
+  const commsCacheKeys = useMemo(
+    () => ({
+      commsKey: orpc.projects.comms.key(),
+      channelsListKey: orpc.projects.comms.channels.list.key(),
+      threadsListKey: orpc.projects.comms.threads.list.key(),
+      threadsGetKey: orpc.projects.comms.threads.get.key(),
+      inboxListKey: orpc.projects.comms.inbox.list.key(),
+      bookmarksListKey: orpc.projects.comms.bookmarks.list.key(),
+    }),
+    [],
+  );
+
+  const threadsQuery = useQuery({
+    ...orpc.projects.comms.threads.list.queryOptions({
       input: {
         projectId,
         ...(selectedChannelId ? { channelId: selectedChannelId } : {}),
@@ -761,7 +795,8 @@ export function ProjectCommsWorkspace({
         limit: 100,
       },
     }),
-  );
+    placeholderData: keepPreviousData,
+  });
   const allFetchedThreads = threadsQuery.data?.threads ?? [];
   const visibleThreads = useMemo(
     () => (unreadOnly ? allFetchedThreads.filter((th) => th.unreadCount > 0 && !th.muted) : allFetchedThreads),
@@ -780,7 +815,7 @@ export function ProjectCommsWorkspace({
       },
     }),
     enabled: Boolean(selectedThreadId),
-    placeholderData: (prev) => (prev?.thread.id === selectedThreadId ? prev : undefined),
+    placeholderData: keepPreviousData,
   });
 
   const searchQuery = useQuery({
@@ -824,6 +859,10 @@ export function ProjectCommsWorkspace({
   const activeThread = threadDetailQuery.data?.thread ?? null;
   const activeMessages = threadDetailQuery.data?.messages ?? [];
   const activeReadCursor = threadDetailQuery.data?.readCursor ?? null;
+  const isThreadTransitioning =
+    threadDetailQuery.isPlaceholderData ||
+    (Boolean(selectedThreadId) && activeThread !== null && activeThread.id !== selectedThreadId);
+  const replyTargetThreadId = selectedThreadId ?? activeThread?.id ?? null;
   const isTargetMessageMissing =
     Boolean(activeThread) &&
     activeThread?.id === selectedThreadId &&
@@ -837,7 +876,7 @@ export function ProjectCommsWorkspace({
     activeThread?.id === selectedThreadId &&
     !threadDetailQuery.isPlaceholderData &&
     Boolean(threadDetailQuery.data?.windowedAroundMessageId);
-  const currentReplyDraft = getCommsReplyDraft(replyDrafts, activeThread?.id ?? null);
+  const currentReplyDraft = getCommsReplyDraft(replyDrafts, replyTargetThreadId);
   const replyBody = currentReplyDraft.body;
   const replyMentions = currentReplyDraft.mentions;
   const nonDeletedMessagesCount = useMemo(
@@ -916,41 +955,112 @@ export function ProjectCommsWorkspace({
     }),
   );
 
-  const markReadMutation = useMutation(
-    orpc.projects.comms.threads.markRead.mutationOptions({
-      onSuccess: async () => {
-        await invalidateCommsQueries();
-      },
-    }),
-  );
+  const markReadMutation = useMutation({
+    ...orpc.projects.comms.threads.markRead.mutationOptions(),
+    onMutate: async (variables) => {
+      beginOptimisticCommsMutation(queryClient);
+      const snapshots = await snapshotAndCancelCommsCaches(
+        queryClient,
+        [commsCacheKeys.threadsListKey, commsCacheKeys.channelsListKey, commsCacheKeys.inboxListKey],
+        [
+          commsCacheKeys.threadsListKey,
+          commsCacheKeys.channelsListKey,
+          commsCacheKeys.threadsGetKey,
+          commsCacheKeys.inboxListKey,
+        ],
+      );
+      applyOptimisticCommsMarkRead(queryClient, commsCacheKeys, {
+        projectId: variables.projectId,
+        threadId: variables.threadId,
+        ...(variables.muted !== undefined ? { muted: variables.muted } : {}),
+      });
+      return { snapshots };
+    },
+    onError: (err, _variables, ctx) => {
+      rollbackCommsCaches(queryClient, ctx?.snapshots);
+      toast(errorMessage(err), 'error');
+    },
+    onSettled: () => {
+      endOptimisticCommsMutation(queryClient, () => void invalidateCommsQueries());
+    },
+  });
 
-  const createMessageMutation = useMutation(
-    orpc.projects.comms.messages.create.mutationOptions({
-      onSuccess: async (_res, variables) => {
-        setReplyDrafts((prev) => clearCommsReplyDraft(prev, variables.threadId));
-        setReplyMentionPickerOpen(false);
-        setSchedulePickerOpen(false);
-        setScheduledForLocal('');
-        if (!variables.scheduledFor) {
-          const hadWindow = activeWindowMessageIdRef.current !== null;
-          setActiveWindowMessageId(null);
-          setPendingScrollMessageId(null);
-          setDismissedMissingMessageId(null);
-          if (hadWindow) {
-            onSelectionChange?.({
-              channelId: selectedChannelId ?? activeThread?.channelId ?? null,
-              threadId: variables.threadId,
-              messageId: null,
-            });
-          }
+  const createMessageMutation = useMutation({
+    ...orpc.projects.comms.messages.create.mutationOptions(),
+    onMutate: async (variables) => {
+      beginOptimisticCommsMutation(queryClient);
+      const previousDraft = getCommsReplyDraft(replyDraftsRef.current, variables.threadId);
+      const previousScheduledForLocal = scheduledForLocalRef.current;
+
+      setReplyDrafts((prev) => clearCommsReplyDraft(prev, variables.threadId));
+      setReplyMentionPickerOpen(false);
+      setSchedulePickerOpen(false);
+      setScheduledForLocal('');
+
+      const snapshots = await snapshotAndCancelCommsCaches(
+        queryClient,
+        [commsCacheKeys.threadsGetKey, commsCacheKeys.threadsListKey],
+        [commsCacheKeys.threadsGetKey, commsCacheKeys.threadsListKey],
+      );
+
+      let optimisticId: string | undefined;
+      if (!variables.scheduledFor) {
+        optimisticId = makeOptimisticCommsMessageId();
+        applyOptimisticCommsCreateMessage(
+          queryClient,
+          commsCacheKeys,
+          {
+            projectId: variables.projectId,
+            threadId: variables.threadId,
+            body: variables.body,
+            ...(variables.mentions ? { mentions: variables.mentions } : {}),
+            ...(variables.linkedTaskId ? { linkedTaskId: variables.linkedTaskId } : {}),
+          },
+          optimisticId,
+          currentUserId,
+        );
+      }
+
+      return { snapshots, optimisticId, previousDraft, previousScheduledForLocal };
+    },
+    onSuccess: (res, variables, ctx) => {
+      if (!variables.scheduledFor) {
+        if (ctx?.optimisticId) {
+          reconcileOptimisticCommsMessage(queryClient, commsCacheKeys, ctx.optimisticId, res);
         }
-        await invalidateCommsQueries();
-        if (variables.scheduledFor) {
-          toast(t('comms.scheduledCreatedToast', { time: f.dateTime(variables.scheduledFor) }), 'success');
+        const hadWindow = activeWindowMessageIdRef.current !== null;
+        setActiveWindowMessageId(null);
+        setPendingScrollMessageId(null);
+        setDismissedMissingMessageId(null);
+        if (hadWindow) {
+          onSelectionChange?.({
+            channelId: selectedChannelId ?? activeThread?.channelId ?? null,
+            threadId: variables.threadId,
+            messageId: null,
+          });
         }
-      },
-    }),
-  );
+      } else {
+        toast(t('comms.scheduledCreatedToast', { time: f.dateTime(variables.scheduledFor) }), 'success');
+      }
+    },
+    onError: (err, variables, ctx) => {
+      rollbackCommsCaches(queryClient, ctx?.snapshots);
+      if (ctx) {
+        setReplyDrafts((prev) => {
+          const current = getCommsReplyDraft(prev, variables.threadId);
+          if (current.body !== '') return prev;
+          return setCommsReplyDraft(prev, variables.threadId, () => ctx.previousDraft);
+        });
+        if (ctx.previousScheduledForLocal) {
+          setScheduledForLocal((cur) => cur || ctx.previousScheduledForLocal);
+        }
+      }
+      toast(errorMessage(err), 'error');
+    },
+    onSettled: () => {
+      endOptimisticCommsMutation(queryClient, () => void invalidateCommsQueries());
+    },
+  });
 
   const updateScheduledMutation = useMutation(
     orpc.projects.comms.scheduled.update.mutationOptions({
@@ -977,38 +1087,96 @@ export function ProjectCommsWorkspace({
     }),
   );
 
-  const updateMessageMutation = useMutation(
-    orpc.projects.comms.messages.update.mutationOptions({
-      onSuccess: async (_res, variables) => {
-        setEditingMessageId(null);
-        setEditingMessageBody('');
-        setConfirmDeleteMessageId(null);
-        if (variables.delete) {
-          const deletedTargetedWindow = activeWindowMessageIdRef.current === variables.messageId;
-          setActiveWindowMessageId((prev) => (prev === variables.messageId ? null : prev));
-          setPendingScrollMessageId((prev) => (prev === variables.messageId ? null : prev));
-          if (deletedTargetedWindow) {
-            setDismissedMissingMessageId(null);
-            onSelectionChange?.({
-              channelId: selectedChannelId ?? activeThread?.channelId ?? null,
-              threadId: variables.threadId,
-              messageId: null,
-            });
-          }
-        }
-        await invalidateCommsQueries();
-      },
-    }),
-  );
+  const updateMessageMutation = useMutation({
+    ...orpc.projects.comms.messages.update.mutationOptions(),
+    onMutate: async (variables) => {
+      beginOptimisticCommsMutation(queryClient);
+      const prevEditingId = editingMessageId;
+      const prevEditingBody = editingMessageBody;
+      setEditingMessageId(null);
+      setEditingMessageBody('');
+      setConfirmDeleteMessageId(null);
 
-  const reactMessageMutation = useMutation(
-    orpc.projects.comms.messages.react.mutationOptions({
-      onSuccess: async () => {
-        setReactionPickerMessageId(null);
-        await invalidateCommsQueries();
-      },
-    }),
-  );
+      const snapshots = await snapshotAndCancelCommsCaches(
+        queryClient,
+        [commsCacheKeys.threadsGetKey, commsCacheKeys.bookmarksListKey],
+        [commsCacheKeys.threadsGetKey, commsCacheKeys.bookmarksListKey],
+      );
+      applyOptimisticCommsUpdateMessage(queryClient, commsCacheKeys, {
+        projectId: variables.projectId,
+        threadId: variables.threadId,
+        messageId: variables.messageId,
+        ...(variables.body !== undefined ? { body: variables.body } : {}),
+        ...(variables.delete !== undefined ? { delete: variables.delete } : {}),
+      });
+      return { snapshots, prevEditingId, prevEditingBody };
+    },
+    onSuccess: (_res, variables) => {
+      if (variables.delete) {
+        const deletedTargetedWindow = activeWindowMessageIdRef.current === variables.messageId;
+        setActiveWindowMessageId((prev) => (prev === variables.messageId ? null : prev));
+        setPendingScrollMessageId((prev) => (prev === variables.messageId ? null : prev));
+        if (deletedTargetedWindow) {
+          setDismissedMissingMessageId(null);
+          onSelectionChange?.({
+            channelId: selectedChannelId ?? activeThread?.channelId ?? null,
+            threadId: variables.threadId,
+            messageId: null,
+          });
+        }
+      }
+    },
+    onError: (err, variables, ctx) => {
+      rollbackCommsCaches(queryClient, ctx?.snapshots);
+      if (!variables.delete && ctx?.prevEditingId === variables.messageId) {
+        setEditingMessageId(variables.messageId);
+        setEditingMessageBody(ctx.prevEditingBody);
+      }
+      toast(errorMessage(err), 'error');
+    },
+    onSettled: () => {
+      endOptimisticCommsMutation(queryClient, () => void invalidateCommsQueries());
+    },
+  });
+
+  const reactMessageMutation = useMutation({
+    ...orpc.projects.comms.messages.react.mutationOptions(),
+    onMutate: async (variables) => {
+      beginOptimisticCommsMutation(queryClient);
+      setReactionPickerMessageId(null);
+      const popKey = `${variables.messageId}:${variables.emoji}`;
+      setPoppedReactionKey(popKey);
+      if (reactionPopTimerRef.current) clearTimeout(reactionPopTimerRef.current);
+      reactionPopTimerRef.current = setTimeout(() => {
+        setPoppedReactionKey((cur) => (cur === popKey ? null : cur));
+      }, 260);
+
+      const snapshots = await snapshotAndCancelCommsCaches(
+        queryClient,
+        [commsCacheKeys.threadsGetKey],
+        [commsCacheKeys.threadsGetKey],
+      );
+      applyOptimisticCommsReactMessage(
+        queryClient,
+        commsCacheKeys,
+        {
+          projectId: variables.projectId,
+          threadId: variables.threadId,
+          messageId: variables.messageId,
+          emoji: variables.emoji,
+        },
+        currentUserId,
+      );
+      return { snapshots };
+    },
+    onError: (err, _variables, ctx) => {
+      rollbackCommsCaches(queryClient, ctx?.snapshots);
+      toast(errorMessage(err), 'error');
+    },
+    onSettled: () => {
+      endOptimisticCommsMutation(queryClient, () => void invalidateCommsQueries());
+    },
+  });
 
   const convertToTaskMutation = useMutation(
     orpc.projects.comms.messages.convertToTask.mutationOptions({
@@ -1285,7 +1453,7 @@ export function ProjectCommsWorkspace({
 
   // Auto-mark thread read when opened with unread messages.
   useEffect(() => {
-    if (!activeThreadId || !activeThreadLastMessageAt || activeThreadUnreadCount <= 0) return;
+    if (isThreadTransitioning || !activeThreadId || !activeThreadLastMessageAt || activeThreadUnreadCount <= 0) return;
     const key = `${activeThreadId}:${activeThreadLastMessageAt}`;
     if (markedReadKeyRef.current.has(key)) return;
     markedReadKeyRef.current.add(key);
@@ -1294,7 +1462,7 @@ export function ProjectCommsWorkspace({
       threadId: activeThreadId,
       idempotencyKey: crypto.randomUUID(),
     });
-  }, [activeThreadId, activeThreadLastMessageAt, activeThreadUnreadCount, projectId, markReadMutate]);
+  }, [isThreadTransitioning, activeThreadId, activeThreadLastMessageAt, activeThreadUnreadCount, projectId, markReadMutate]);
 
   // Auto-select the first open thread on desktop (>= lg) when none is selected.
   useEffect(() => {
@@ -1387,9 +1555,9 @@ export function ProjectCommsWorkspace({
   };
 
   const handleToggleReplyMention = (member: ProjectMemberView) => {
-    if (!activeThread) return;
+    if (!replyTargetThreadId) return;
     const display = memberLabel(member);
-    const threadId = activeThread.id;
+    const threadId = replyTargetThreadId;
     setReplyDrafts((prev) =>
       setCommsReplyDraft(prev, threadId, (draft) => {
         if (draft.mentions.includes(member.userId)) {
@@ -1415,16 +1583,17 @@ export function ProjectCommsWorkspace({
   const replyScheduleValid = !replyScheduleActive || isValidFutureScheduleIso(parsedReplyScheduledIso);
 
   const handleSendReply = async () => {
-    if (!activeThread || !effectiveCanWrite || createMessageMutation.isPending || uploadingFiles) return;
+    if (!replyTargetThreadId || !effectiveCanWrite || uploadingFiles || isThreadTransitioning) return;
+    const filesToUpload = [...pendingReplyFiles];
+    if (filesToUpload.length > 0 && createMessageMutation.isPending) return;
     const trimmed = replyBody.trim();
     if (!trimmed) return;
     if (replyScheduleActive && !isValidFutureScheduleIso(parsedReplyScheduledIso)) return;
-    const filesToUpload = [...pendingReplyFiles];
     setAttachmentActionError(null);
     try {
       const created = await createMessageMutation.mutateAsync({
         projectId,
-        threadId: activeThread.id,
+        threadId: replyTargetThreadId,
         body: trimmed,
         ...(replyMentions.length > 0 ? { mentions: replyMentions } : {}),
         ...(parsedReplyScheduledIso ? { scheduledFor: parsedReplyScheduledIso } : {}),
@@ -1435,7 +1604,7 @@ export function ProjectCommsWorkspace({
         let uploadedCount = 0;
         try {
           for (const file of filesToUpload) {
-            await uploadProjectCommsAttachment(projectId, activeThread.id, created.message.id, file, slug);
+            await uploadProjectCommsAttachment(projectId, replyTargetThreadId, created.message.id, file, slug);
             uploadedCount += 1;
             setPendingReplyFiles((prev) => prev.filter((item) => item !== file));
           }
@@ -1452,7 +1621,7 @@ export function ProjectCommsWorkspace({
         }
       }
     } catch {
-      // createMessageMutation error is surfaced via activeError.
+      // createMessageMutation error is surfaced via toast and activeError below.
     }
   };
 
@@ -2387,7 +2556,7 @@ export function ProjectCommsWorkspace({
                   );
                   const relativeLast = formatRelativeNotificationTime(thread.lastMessageAt, locale);
                   return (
-                    <li key={thread.id}>
+                    <li key={thread.id} className="ludy-cv-row">
                       <button
                         type="button"
                         onClick={() => handleSelectThread(thread)}
@@ -2697,7 +2866,13 @@ export function ProjectCommsWorkspace({
               )}
 
               {/* Chronological cardless message feed */}
-              <div className="flex-1 space-y-1 overflow-y-auto px-4 pt-4 pb-3" data-testid="comms-messages-list">
+              <div
+                className={cn(
+                  'flex-1 space-y-1 overflow-y-auto px-4 pt-4 pb-3 transition-opacity motion-reduce:transition-none',
+                  isThreadTransitioning && 'opacity-70',
+                )}
+                data-testid="comms-messages-list"
+              >
                 {digestResult && digestResult.threadId === activeThread.id && (
                   <ProposalSurface
                     as="section"
@@ -2859,7 +3034,8 @@ export function ProjectCommsWorkspace({
                   const isBookmarked = msg.bookmarked === true || bookmarkedMessageIds.has(msg.id);
                   const msgTimestamp = msg.publishedAt ?? msg.createdAt;
                   const relativeMsgTime = formatRelativeNotificationTime(msgTimestamp, locale);
-                  const showActionBar = msg.deletedAt === null && !isEditing;
+                  const isOptimisticSyncing = isOptimisticCommsMessageId(msg.id);
+                  const showActionBar = msg.deletedAt === null && !isEditing && !isOptimisticSyncing;
                   const keepActionBarVisible =
                     reactionPickerMessageId === msg.id ||
                     confirmDeleteMessageId === msg.id ||
@@ -2875,12 +3051,14 @@ export function ProjectCommsWorkspace({
                       }}
                       data-testid={`comms-message-${msg.id}`}
                       data-comms-message-id={msg.id}
+                      data-optimistic={isOptimisticSyncing ? 'true' : undefined}
                       data-highlighted={isHighlighted ? 'true' : undefined}
                       className={cn(
-                        'group relative scroll-mt-20 rounded-lg px-3 py-2.5 transition-colors motion-reduce:transition-none',
+                        'ludy-cv-message group relative scroll-mt-20 rounded-lg px-3 py-2.5 transition-colors motion-reduce:transition-none',
                         isHighlighted
-                          ? 'bg-primary/10 ring-2 ring-primary ring-offset-2 ring-offset-background'
+                          ? 'bg-primary/10 ring-2 ring-primary ring-inset'
                           : 'hover:bg-muted/30',
+                        isOptimisticSyncing && 'opacity-75',
                       )}
                     >
                       <div className="flex items-start gap-2.5">
@@ -2899,6 +3077,15 @@ export function ProjectCommsWorkspace({
                               absolute={f.dateTime(msgTimestamp)}
                               className="text-muted-foreground"
                             />
+                            {isOptimisticSyncing && (
+                              <span
+                                data-testid="comms-message-syncing"
+                                aria-live="polite"
+                                className="text-xs text-muted-foreground"
+                              >
+                                {t('comms.sendingLabel')}
+                              </span>
+                            )}
                             {msg.editedAt && !msg.deletedAt && (
                               <span className="text-muted-foreground">({t('comms.editedLabel')})</span>
                             )}
@@ -3038,12 +3225,14 @@ export function ProjectCommsWorkspace({
                               <div className="flex flex-wrap items-center gap-1.5 pt-1">
                                 {reactionEntries.map(([emoji, users]) => {
                                   const reacted = currentUserId !== null && users.includes(currentUserId);
+                                  const isPopping = poppedReactionKey === `${msg.id}:${emoji}`;
                                   return (
                                     <button
                                       key={emoji}
                                       type="button"
-                                      disabled={!effectiveCanWrite || reactMessageMutation.isPending}
+                                      disabled={!effectiveCanWrite}
                                       aria-pressed={reacted}
+                                      data-popping={isPopping ? 'true' : undefined}
                                       onClick={() =>
                                         reactMessageMutation.mutate({
                                           projectId,
@@ -3055,7 +3244,8 @@ export function ProjectCommsWorkspace({
                                       }
                                       data-testid={`comms-reaction-${msg.id}-${emoji}`}
                                       className={cn(
-                                        'inline-flex min-h-11 items-center gap-1 rounded-full border px-2 text-xs tabular-nums transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7',
+                                        'inline-flex min-h-11 items-center gap-1 rounded-full border px-2 text-xs tabular-nums transition-colors motion-safe:transition-transform motion-safe:active:scale-95 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7',
+                                        isPopping && 'ludy-reaction-pop',
                                         reacted
                                           ? 'border-primary/40 bg-primary/15 font-medium text-primary'
                                           : 'border-border bg-muted/30 text-foreground hover:bg-muted',
@@ -3077,7 +3267,6 @@ export function ProjectCommsWorkspace({
                                       <button
                                         key={emoji}
                                         type="button"
-                                        disabled={reactMessageMutation.isPending}
                                         onClick={() =>
                                           reactMessageMutation.mutate({
                                             projectId,
@@ -3088,7 +3277,7 @@ export function ProjectCommsWorkspace({
                                           })
                                         }
                                         data-testid={`comms-quick-react-${msg.id}-${emoji}`}
-                                        className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full text-sm hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-7 md:min-h-0 md:min-w-0"
+                                        className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full text-sm transition-transform hover:bg-muted motion-safe:active:scale-95 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-7 md:min-h-0 md:min-w-0"
                                       >
                                         {emoji}
                                       </button>
@@ -3108,7 +3297,7 @@ export function ProjectCommsWorkspace({
                               data-testid={`comms-message-actions-${msg.id}`}
                               className={cn(
                                 'mt-1.5 flex flex-wrap items-center gap-0.5 transition-opacity motion-reduce:transition-none',
-                                'md:absolute md:-top-2.5 md:right-2 md:z-10 md:mt-0 md:rounded-lg md:border md:border-border md:bg-popover/95 md:px-1 md:py-0.5 md:shadow-sm',
+                                'md:absolute md:top-1 md:right-2 md:z-10 md:mt-0 md:rounded-lg md:border md:border-border md:bg-popover/95 md:px-1 md:py-0.5 md:shadow-sm',
                                 keepActionBarVisible
                                   ? 'md:opacity-100'
                                   : 'md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100',
@@ -3449,21 +3638,21 @@ export function ProjectCommsWorkspace({
                     )}
                     {attachmentActionError && <ErrorText>{attachmentActionError}</ErrorText>}
                     <div className="rounded-xl border border-field-border bg-background shadow-xs focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/30">
-                      <Label htmlFor={`comms-reply-input-${activeThread.id}`} className="sr-only">
+                      <Label htmlFor={`comms-reply-input-${replyTargetThreadId ?? activeThread.id}`} className="sr-only">
                         {t('comms.replyLabel')}
                       </Label>
                       <Textarea
-                        id={`comms-reply-input-${activeThread.id}`}
+                        id={`comms-reply-input-${replyTargetThreadId ?? activeThread.id}`}
                         rows={2}
                         maxLength={PROJECT_COMMS_MESSAGE_BODY_MAX}
                         placeholder={t('comms.replyPlaceholder')}
                         aria-keyshortcuts="Control+Enter Meta+Enter"
                         value={replyBody}
                         onChange={(e) => {
-                          if (!activeThread) return;
+                          if (!replyTargetThreadId) return;
                           const nextValue = e.target.value;
                           setReplyDrafts((prev) =>
-                            setCommsReplyDraft(prev, activeThread.id, (draft) => ({ ...draft, body: nextValue })),
+                            setCommsReplyDraft(prev, replyTargetThreadId, (draft) => ({ ...draft, body: nextValue })),
                           );
                         }}
                         onKeyDown={(e) => {
@@ -3596,8 +3785,8 @@ export function ProjectCommsWorkspace({
                         <Button
                           type="submit"
                           size="sm"
-                          loading={createMessageMutation.isPending || uploadingFiles}
-                          disabled={!replyBody.trim() || !replyScheduleValid || uploadingFiles}
+                          loading={uploadingFiles}
+                          disabled={!replyBody.trim() || !replyScheduleValid || uploadingFiles || isThreadTransitioning}
                           data-testid="comms-reply-submit"
                           className="min-h-11 px-4 text-xs md:min-h-7"
                         >
@@ -4085,11 +4274,22 @@ export function ProjectCommsInboxPanel({ orgSlug }: { orgSlug: string }) {
     return () => clearTimeout(handle);
   }, [searchInput]);
 
+  const inboxCacheKeys = useMemo(
+    () => ({
+      channelsListKey: orpc.projects.comms.channels.list.key(),
+      threadsListKey: orpc.projects.comms.threads.list.key(),
+      threadsGetKey: orpc.projects.comms.threads.get.key(),
+      inboxListKey: orpc.projects.comms.inbox.list.key(),
+    }),
+    [],
+  );
+
   const inboxQuery = useQuery({
     ...orpc.projects.comms.inbox.list.queryOptions({
       input: { filter: filter === 'bookmarks' ? 'all' : filter, limit: 50 },
     }),
     enabled: filter !== 'bookmarks',
+    placeholderData: keepPreviousData,
   });
 
   const bookmarksQuery = useQuery({
@@ -4097,6 +4297,7 @@ export function ProjectCommsInboxPanel({ orgSlug }: { orgSlug: string }) {
       input: { limit: 50 },
     }),
     enabled: filter === 'bookmarks',
+    placeholderData: keepPreviousData,
   });
 
   const searchQuery = useQuery({
@@ -4107,21 +4308,40 @@ export function ProjectCommsInboxPanel({ orgSlug }: { orgSlug: string }) {
     staleTime: 15_000,
   });
 
-  const inboxMarkReadMutation = useMutation(
-    orpc.projects.comms.threads.markRead.mutationOptions({
-      onSuccess: async () => {
-        await invalidateCommsQueries();
-      },
-      onSettled: (_data, _error, variables) => {
-        setMarkingReadIds((prev) => {
-          if (!prev.has(variables.threadId)) return prev;
-          const next = new Set(prev);
-          next.delete(variables.threadId);
-          return next;
-        });
-      },
-    }),
-  );
+  const inboxMarkReadMutation = useMutation({
+    ...orpc.projects.comms.threads.markRead.mutationOptions(),
+    onMutate: async (variables) => {
+      beginOptimisticCommsMutation(queryClient);
+      const snapshots = await snapshotAndCancelCommsCaches(
+        queryClient,
+        [inboxCacheKeys.inboxListKey, inboxCacheKeys.threadsListKey, inboxCacheKeys.channelsListKey],
+        [
+          inboxCacheKeys.inboxListKey,
+          inboxCacheKeys.threadsListKey,
+          inboxCacheKeys.channelsListKey,
+          inboxCacheKeys.threadsGetKey,
+        ],
+      );
+      applyOptimisticCommsMarkRead(queryClient, inboxCacheKeys, {
+        projectId: variables.projectId,
+        threadId: variables.threadId,
+      });
+      return { snapshots };
+    },
+    onError: (err, _variables, ctx) => {
+      rollbackCommsCaches(queryClient, ctx?.snapshots);
+      toast(errorMessage(err), 'error');
+    },
+    onSettled: (_data, _error, variables) => {
+      setMarkingReadIds((prev) => {
+        if (!prev.has(variables.threadId)) return prev;
+        const next = new Set(prev);
+        next.delete(variables.threadId);
+        return next;
+      });
+      endOptimisticCommsMutation(queryClient, () => void invalidateCommsQueries());
+    },
+  });
 
   const items = inboxQuery.data?.items ?? [];
   const bookmarkItems = bookmarksQuery.data?.items ?? [];
@@ -4328,7 +4548,7 @@ export function ProjectCommsInboxPanel({ orgSlug }: { orgSlug: string }) {
             return (
               <li
                 key={item.threadId}
-                className="group flex flex-col gap-1.5 px-2 py-3 transition-colors hover:bg-muted/30 sm:flex-row sm:items-center sm:justify-between sm:gap-2"
+                className="ludy-cv-row group flex flex-col gap-1.5 px-2 py-3 transition-colors hover:bg-muted/30 sm:flex-row sm:items-center sm:justify-between sm:gap-2"
               >
                 <Link
                   to="/$slug/projects/$id"

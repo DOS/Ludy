@@ -25735,6 +25735,7 @@ export const en = {
       targetMessageMissingNotice:
         'The linked message is no longer available or was deleted. Showing the latest messages.',
       targetMessageMissingDismiss: 'Dismiss',
+      sendingLabel: 'Sending...',
     },
     calendar: {
       regionLabel: 'Project calendar',

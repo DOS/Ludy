@@ -1,0 +1,1386 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Wave 22 Slice 2 (#9215, Refs #9213): Unit & mounted DOM tests for 0ms Optimistic UI + rollback,
+// keepPreviousData transition stability, TanStack Router hover preloading, and content-visibility classes
+// across My Work (/my-work, TodoQuickAddBar) and Project Comms.
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, type ReactElement, type ReactNode } from 'react';
+import { IntlProvider } from 'use-intl';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  DEFAULT_TIME_ZONE,
+  MODULE_SCREENS,
+  addTodoLocalDays,
+  zonedDate,
+  type MyWork,
+  type ProjectCommsChannelItem,
+  type ProjectCommsInboxItem,
+  type ProjectCommsMessageItem,
+  type ProjectCommsThreadGetResult,
+  type ProjectCommsThreadItem,
+  type ProjectMemberView,
+  type Todo,
+  type TodoListsResponse,
+  type TodoSummary,
+} from '@ludy/kernel-contract';
+import { catalog } from '../src/i18n/runtime.ts';
+import { browserTimeZone } from '../src/lib/my-work.ts';
+import { currentToasts, dismissToast, runToastAction } from '../src/lib/toast.ts';
+import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
+
+interface Deferred<T> {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+  reject: (reason?: unknown) => void;
+}
+
+function createDeferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+const testState = vi.hoisted(() => ({
+  client: null as unknown as QueryClient,
+  currentOrg: 'demo-org' as string | null,
+  modules: [] as string[],
+  calls: [] as Array<{ route: string; input: unknown }>,
+  mutationHandlers: new Map<string, (input: unknown) => Promise<unknown>>(),
+  queryHandlers: new Map<string, (input: unknown) => Promise<unknown>>(),
+  prefetchedQueries: [] as Array<{ route: string; input: unknown }>,
+}));
+
+testState.modules = Object.keys(MODULE_SCREENS);
+
+function invokeMutationRoute(route: string, input: unknown): Promise<unknown> {
+  testState.calls.push({ route, input });
+  const handler = testState.mutationHandlers.get(route);
+  if (handler) return handler(input);
+  return Promise.resolve({});
+}
+
+function invokeQueryRoute(route: string, input: unknown, queryKey: unknown[]): Promise<unknown> {
+  testState.prefetchedQueries.push({ route, input });
+  const handler = testState.queryHandlers.get(route);
+  if (handler) return handler(input);
+  const cached = testState.client.getQueryData(queryKey);
+  if (cached !== undefined) return Promise.resolve(cached);
+  return Promise.resolve({});
+}
+
+vi.mock('../src/lib/auth.ts', () => ({
+  getConfig: () => ({
+    modules: testState.modules,
+    mcpEnabled: true,
+    supportUrl: 'mailto:support@example.com',
+    statusPage: true,
+  }),
+  accessToken: async () => 'test-token',
+  auth: () => ({ signOut: async () => undefined }),
+  needsSecondFactor: async () => false,
+  needsSecondFactorNow: async () => false,
+  passwordResetBlocked: () => false,
+  peekCallbackNotice: () => null,
+  setCallbackNotice: () => undefined,
+}));
+
+vi.mock('../src/lib/api-base.ts', () => ({
+  serverOrigin: () => 'https://app.ludy.vn',
+}));
+
+vi.mock('../src/lib/media.ts', () => ({
+  SM_UP: '(min-width: 40rem)',
+  SPLIT_UP: '(min-width: 84rem)',
+  INBOX_SPLIT_UP: '(min-width: 80rem)',
+  scrollBehavior: () => 'auto',
+  useMediaQuery: (query: string) => query === '(min-width: 64rem)',
+}));
+
+vi.mock('../src/lib/api.ts', async () => {
+  const { QueryClient: QC } = await import('@tanstack/react-query');
+  testState.client = new QC({
+    defaultOptions: {
+      queries: {
+        retry: false,
+        retryOnMount: false,
+        staleTime: Infinity,
+        refetchOnMount: false,
+        refetchOnWindowFocus: false,
+      },
+      mutations: { retry: false },
+    },
+  });
+  const makeNode = (path: string[]): unknown =>
+    new Proxy((vars?: unknown) => invokeMutationRoute(path.join('.'), vars), {
+      get: (_target, prop: string) => {
+        if (prop === 'queryOptions') {
+          return (opts?: { input?: unknown }) => {
+            const input = opts && 'input' in opts ? opts.input : undefined;
+            const queryKey = opts && 'input' in opts ? [...path, opts.input] : [...path];
+            return {
+              queryKey,
+              queryFn: () => invokeQueryRoute(path.join('.'), input, queryKey),
+            };
+          };
+        }
+        if (prop === 'mutationOptions') {
+          return (opts?: Record<string, unknown>) => ({
+            ...opts,
+            mutationFn: (vars: unknown) => invokeMutationRoute(path.join('.'), vars),
+          });
+        }
+        if (prop === 'call') {
+          return (vars?: unknown) => invokeMutationRoute(path.join('.'), vars);
+        }
+        if (prop === 'key') {
+          return (opts?: { input?: unknown }) => (opts && 'input' in opts ? [...path, opts.input] : [...path]);
+        }
+        return makeNode([...path, prop]);
+      },
+    });
+  const api = makeNode([]);
+  return {
+    orpc: api,
+    client: api,
+    clientForOrg: () => api,
+    queryClient: testState.client,
+    errorMessage: (err: unknown) => (err instanceof Error ? err.message : String(err)),
+    getCurrentOrg: () => testState.currentOrg,
+    setCurrentOrg: (slug: string | null) => {
+      testState.currentOrg = slug;
+    },
+    isUnauthenticated: () => false,
+  };
+});
+
+vi.mock('@tanstack/react-router', async (importOriginal) => {
+  const { createElement } = await import('react');
+  return {
+    ...(await importOriginal<object>()),
+    Link: ({
+      to,
+      params,
+      children,
+      ...rest
+    }: {
+      to: string;
+      params?: Record<string, string>;
+      children?: ReactNode;
+    } & Record<string, unknown>) => {
+      const { activeOptions: _a, search: _s, ...anchor } = rest;
+      let href = to.replace('$slug', params?.slug ?? '');
+      if (params?.id) href = href.replace('$id', params.id);
+      return createElement('a', { href, ...anchor }, children);
+    },
+    useParams: () => ({ slug: 'demo-org', id: '00000000-0000-4000-8000-000000000001' }),
+    useSearch: () => ({}),
+    useLocation: () => ({ pathname: '/demo-org/my-work', searchStr: '' }),
+    useNavigate: () => () => Promise.resolve(),
+  };
+});
+
+vi.mock('@ludy/ui/components/popover', async () => {
+  const { cloneElement, createContext, isValidElement, useContext, useState } = await import('react');
+  const PopoverCtx = createContext<{ open: boolean; setOpen: (v: boolean) => void }>({
+    open: false,
+    setOpen: () => undefined,
+  });
+  return {
+    Popover: ({
+      open,
+      onOpenChange,
+      children,
+    }: {
+      open?: boolean;
+      onOpenChange?: (v: boolean) => void;
+      children?: ReactNode;
+    }) => {
+      const [internalOpen, setInternalOpen] = useState(false);
+      const isOpen = open === undefined ? internalOpen : Boolean(open);
+      const setOpen = (next: boolean) => {
+        if (open === undefined) setInternalOpen(next);
+        onOpenChange?.(next);
+      };
+      return <PopoverCtx.Provider value={{ open: isOpen, setOpen }}>{children}</PopoverCtx.Provider>;
+    },
+    PopoverTrigger: ({
+      render,
+      children,
+      onClick,
+      ...rest
+    }: { render?: ReactNode; children?: ReactNode; onClick?: (e: unknown) => void } & Record<string, unknown>) => {
+      const ctx = useContext(PopoverCtx);
+      const handleClick = (e: unknown) => {
+        onClick?.(e);
+        ctx.setOpen(!ctx.open);
+      };
+      if (isValidElement(render)) {
+        return cloneElement(render as ReactElement<Record<string, unknown>>, { ...rest, onClick: handleClick }, children);
+      }
+      return (
+        <button type="button" onClick={handleClick} {...rest}>
+          {children}
+        </button>
+      );
+    },
+    PopoverContent: ({
+      children,
+      align: _align,
+      side: _side,
+      sideOffset: _sideOffset,
+      container: _container,
+      ...rest
+    }: { children?: ReactNode } & Record<string, unknown>) => {
+      const ctx = useContext(PopoverCtx);
+      return ctx.open ? <div {...rest}>{children}</div> : null;
+    },
+    PopoverTitle: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => (
+      <div {...rest}>{children}</div>
+    ),
+  };
+});
+
+vi.mock('@ludy/ui/components/dropdown-menu', async () => {
+  const { cloneElement, createContext, isValidElement, useContext, useState } = await import('react');
+  const MenuCtx = createContext<{ open: boolean; setOpen: (v: boolean) => void }>({
+    open: false,
+    setOpen: () => undefined,
+  });
+  return {
+    DropdownMenu: ({ children }: { children?: ReactNode }) => {
+      const [open, setOpen] = useState(false);
+      return <MenuCtx.Provider value={{ open, setOpen }}>{children}</MenuCtx.Provider>;
+    },
+    DropdownMenuTrigger: ({
+      render,
+      children,
+      onClick,
+      ...rest
+    }: { render?: ReactNode; children?: ReactNode; onClick?: (e: unknown) => void } & Record<string, unknown>) => {
+      const ctx = useContext(MenuCtx);
+      const handleClick = (e: unknown) => {
+        onClick?.(e);
+        ctx.setOpen(!ctx.open);
+      };
+      if (isValidElement(render)) {
+        return cloneElement(render as ReactElement<Record<string, unknown>>, { ...rest, onClick: handleClick }, children);
+      }
+      return (
+        <button type="button" onClick={handleClick} {...rest}>
+          {children}
+        </button>
+      );
+    },
+    DropdownMenuContent: ({
+      children,
+      align: _align,
+      side: _side,
+      sideOffset: _sideOffset,
+      container: _container,
+      ...rest
+    }: { children?: ReactNode } & Record<string, unknown>) => {
+      const ctx = useContext(MenuCtx);
+      return ctx.open ? <div role="menu" {...rest}>{children}</div> : null;
+    },
+    DropdownMenuItem: ({
+      children,
+      onClick,
+      ...rest
+    }: { children?: ReactNode; onClick?: () => void } & Record<string, unknown>) => {
+      const ctx = useContext(MenuCtx);
+      return (
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            onClick?.();
+            ctx.setOpen(false);
+          }}
+          {...rest}
+        >
+          {children}
+        </button>
+      );
+    },
+    DropdownMenuLinkItem: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => (
+      <a {...rest}>{children}</a>
+    ),
+    DropdownMenuRadioGroup: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+    DropdownMenuRadioItem: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => (
+      <button type="button" {...rest}>
+        {children}
+      </button>
+    ),
+    DropdownMenuSeparator: () => <hr />,
+  };
+});
+
+vi.mock('@ludy/ui/components/dialog', () => ({
+  Dialog: ({ open, children }: { open?: boolean; children?: ReactNode }) => (open ? <div data-mock-dialog="">{children}</div> : null),
+  DialogContent: ({ children, closeLabel, ...rest }: { children?: ReactNode; closeLabel?: string } & Record<string, unknown>) => (
+    <div role="dialog" data-close-label={closeLabel} {...rest}>
+      {children}
+    </div>
+  ),
+  DialogHeader: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  DialogTitle: ({ children, className }: { children?: ReactNode; className?: string }) => <h2 className={className}>{children}</h2>,
+  DialogDescription: ({ children }: { children?: ReactNode }) => <p>{children}</p>,
+  DialogFooter: ({ children, className }: { children?: ReactNode; className?: string }) => <div className={className}>{children}</div>,
+  DialogClose: ({ render, children }: { render?: ReactNode; children?: ReactNode }) => <>{render ?? children}</>,
+}));
+
+vi.mock('@ludy/ui/components/tabs', async () => {
+  const { createContext, useContext, useState } = await import('react');
+  const TabsCtx = createContext<{ value: string; onValueChange?: (v: string) => void }>({ value: '' });
+  return {
+    Tabs: ({
+      value,
+      defaultValue,
+      onValueChange,
+      children,
+    }: {
+      value?: string;
+      defaultValue?: string;
+      onValueChange?: (v: string) => void;
+      children?: ReactNode;
+    }) => {
+      const [internal, setInternal] = useState(defaultValue ?? '');
+      const current = value ?? internal;
+      return (
+        <TabsCtx.Provider
+          value={{
+            value: current,
+            onValueChange: (next) => {
+              if (value === undefined) setInternal(next);
+              onValueChange?.(next);
+            },
+          }}
+        >
+          <div data-slot="tabs">{children}</div>
+        </TabsCtx.Provider>
+      );
+    },
+    TabsList: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => (
+      <div role="tablist" {...rest}>
+        {children}
+      </div>
+    ),
+    TabsTrigger: ({
+      value,
+      children,
+      ...rest
+    }: { value: string; children?: ReactNode } & Record<string, unknown>) => {
+      const ctx = useContext(TabsCtx);
+      return (
+        <button
+          type="button"
+          role="tab"
+          aria-selected={ctx.value === value}
+          onClick={() => ctx.onValueChange?.(value)}
+          {...rest}
+        >
+          {children}
+        </button>
+      );
+    },
+    TabsContent: ({
+      value,
+      children,
+      ...rest
+    }: { value: string; children?: ReactNode } & Record<string, unknown>) => {
+      const ctx = useContext(TabsCtx);
+      return ctx.value === value ? <div role="tabpanel" {...rest}>{children}</div> : null;
+    },
+  };
+});
+
+const bootstrapDom = createScopedDomHarness();
+bootstrapDom.installScopedDom();
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
+(globalThis.document as unknown as Record<string, unknown>).onchange = null;
+const { createRoot } = await import('react-dom/client');
+await bootstrapDom.teardownScopedDom();
+
+const { MyWorkPage } = await import('../src/routes/my-work.tsx');
+const { ProjectCommsWorkspace, ProjectCommsInboxPanel } = await import(
+  '../src/components/projects/project-comms-workspace.tsx'
+);
+
+const fakeValueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
+function setFakeInputValue(node: FakeDomNode, nextValue: string): void {
+  fakeValueSetter.call(node, nextValue);
+  node.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
+}
+
+async function flushMicrotasks(turns = 8): Promise<void> {
+  await act(async () => {
+    for (let i = 0; i < turns; i += 1) await Promise.resolve();
+  });
+}
+
+function clearAllToasts(): void {
+  for (const item of currentToasts()) dismissToast(item.id);
+}
+
+const PROJECT_ID = '00000000-0000-4000-8000-000000000001';
+const CHANNEL_ID = '00000000-0000-4000-8000-000000000011';
+const THREAD_1_ID = '00000000-0000-4000-8000-000000000021';
+const THREAD_2_ID = '00000000-0000-4000-8000-000000000022';
+const MSG_1_ID = '00000000-0000-4000-8000-000000000031';
+const MSG_2_ID = '00000000-0000-4000-8000-000000000032';
+const USER_1_ID = '00000000-0000-4000-8000-000000000055';
+const USER_2_ID = '00000000-0000-4000-8000-000000000056';
+
+function makeTodo(overrides: Partial<TodoSummary> & { id: string; title: string }): TodoSummary {
+  return {
+    status: 'open',
+    priority: 4,
+    tags: [],
+    listId: null,
+    sectionId: null,
+    dueOn: null,
+    dueAt: null,
+    dueTime: null,
+    deadlineDate: null,
+    durationMinutes: null,
+    calendarEventId: null,
+    timeZone: DEFAULT_TIME_ZONE,
+    remindAt: null,
+    group: 'none',
+    overdue: false,
+    steps: { done: 0, total: 0 },
+    sourceNoteId: null,
+    sourceNote: null,
+    taskId: null,
+    recurrence: null,
+    seriesId: null,
+    tainted: false,
+    revision: 1,
+    createdAt: '2026-12-15T01:00:00.000Z',
+    updatedAt: '2026-12-15T01:00:00.000Z',
+    doneAt: null,
+    deletedAt: null,
+    ...overrides,
+  };
+}
+
+const TEST_TODAY = zonedDate(browserTimeZone(), Date.now());
+const TEST_TOMORROW = addTodoLocalDays(TEST_TODAY, 1);
+
+function seedMyWork(overrides: Partial<MyWork> = {}): void {
+  const lists: TodoListsResponse = {
+    inboxCount: 2,
+    lists: [
+      {
+        id: 'list-1',
+        name: 'Kế toán',
+        color: 'blue',
+        sections: [],
+        sortKey: 'V',
+        openCount: 2,
+        revision: 1,
+        createdAt: '2026-12-01T00:00:00.000Z',
+        updatedAt: '2026-12-01T00:00:00.000Z',
+      },
+    ],
+  };
+  const myWork: MyWork = {
+    todos: [
+      makeTodo({ id: 'todo-1', title: 'Nộp tờ khai GTGT', priority: 1, group: 'today', dueOn: TEST_TODAY }),
+      makeTodo({ id: 'todo-2', title: 'Gọi khách hàng', priority: 3, group: 'today', dueOn: TEST_TODAY }),
+    ],
+    tasks: [],
+    tasksTruncated: false,
+    projectsAvailable: true,
+    noSeatHint: false,
+    ...overrides,
+  };
+  testState.client.setQueryData(['me', 'get'], {
+    userId: USER_1_ID,
+    email: 'owner@example.com',
+    displayName: 'Minh',
+    orgs: [{ orgId: 'org-1', slug: 'demo-org', name: 'Demo', role: 'owner' }],
+  });
+  testState.client.setQueryData(['notes', 'todos', 'lists', 'list', {}], lists);
+  testState.client.setQueryData(['notes', 'todos', 'filters', 'list', {}], { filters: [] });
+  testState.client.setQueryData(['notes', 'todos', 'myWork', { timeZone: browserTimeZone() }], myWork);
+  testState.client.setQueryData(['notes', 'todos', 'list', { view: 'done', limit: 100 }], [
+    makeTodo({
+      id: 'todo-done-1',
+      title: 'Việc đã xong mẫu',
+      status: 'done',
+      group: null,
+      doneAt: '2026-12-15T10:00:00.000Z',
+    }),
+  ]);
+}
+
+function wrapApp(node: ReactNode): ReactNode {
+  return (
+    <QueryClientProvider client={testState.client}>
+      <IntlProvider locale="vi" timeZone={DEFAULT_TIME_ZONE} messages={catalog('vi')}>
+        {node}
+      </IntlProvider>
+    </QueryClientProvider>
+  );
+}
+
+describe('Wave 22 Slice 2 (#9215): My Work 0ms optimistic UI, rollback & keepPreviousData', () => {
+  const domHarness = createScopedDomHarness();
+
+  beforeEach(() => {
+    clearAllToasts();
+    testState.calls = [];
+    testState.mutationHandlers.clear();
+    testState.queryHandlers.clear();
+    testState.prefetchedQueries = [];
+    testState.currentOrg = 'demo-org';
+    testState.modules = Object.keys(MODULE_SCREENS);
+    testState.client.clear();
+  });
+
+  afterEach(async () => {
+    await domHarness.teardownScopedDom();
+    clearAllToasts();
+  });
+
+  it('completes todo at 0ms with immediate Undo toast and reopens at 0ms; rolls back and shows error toast on RPC failure', async () => {
+    seedMyWork();
+    const firstComplete = createDeferred<{ status: 'done'; nextTodoId: null }>();
+    const firstReopen = createDeferred<{ status: 'open' }>();
+    testState.mutationHandlers.set('notes.todos.complete', () => firstComplete.promise);
+    testState.mutationHandlers.set('notes.todos.reopen', () => firstReopen.promise);
+
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(wrapApp(<MyWorkPage />));
+    });
+
+    expect(container.querySelector('[data-todo-id="todo-1"]')).not.toBeNull();
+    const groupContainer = container.querySelector('[data-testid="todo-group-today"]');
+    expect(groupContainer?.className).toContain('ludy-cv-group');
+    expect(container.querySelector('[data-todo-id="todo-1"]')?.className).toContain('ludy-cv-row');
+
+    // Click complete checkbox while RPC is unresolved -> 0ms removal + Undo toast immediately.
+    const chk = container.querySelector('[data-todo-id="todo-1"]')?.querySelector('[data-testid="todo-priority-checkbox"]') ?? null;
+    expect(chk).not.toBeNull();
+    await act(async () => {
+      chk!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+
+    expect(container.querySelector('[data-todo-id="todo-1"]')).toBeNull();
+    const cachedAfterComplete = testState.client.getQueryData<MyWork>([
+      'notes',
+      'todos',
+      'myWork',
+      { timeZone: browserTimeZone() },
+    ]);
+    expect(cachedAfterComplete?.todos.map((t) => t.id)).toEqual(['todo-2']);
+
+    const undoToast = currentToasts().find((t) => t.action?.label === 'Hoàn tác');
+    expect(undoToast).toBeDefined();
+    expect(undoToast?.tone).toBe('success');
+
+    // Resolve complete and click Undo -> todo restores at 0ms even while reopen is still pending.
+    await act(async () => {
+      firstComplete.resolve({ status: 'done', nextTodoId: null });
+    });
+    await flushMicrotasks();
+
+    await act(async () => {
+      runToastAction(undoToast!.id);
+    });
+    await flushMicrotasks();
+
+    expect(container.querySelector('[data-todo-id="todo-1"]')).not.toBeNull();
+    expect(testState.calls.some((c) => c.route === 'notes.todos.reopen')).toBe(true);
+
+    await act(async () => {
+      firstReopen.resolve({ status: 'open' });
+    });
+    await flushMicrotasks();
+
+    // Now test failure rollback: complete rejects -> rolls back todo-2, removes Undo toast, shows error toast.
+    clearAllToasts();
+    const failingComplete = createDeferred<{ status: 'done'; nextTodoId: null }>();
+    testState.mutationHandlers.set('notes.todos.complete', () => failingComplete.promise);
+    const chk2 = container.querySelector('[data-todo-id="todo-2"]')?.querySelector('[data-testid="todo-priority-checkbox"]') ?? null;
+    await act(async () => {
+      chk2!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+    expect(container.querySelector('[data-todo-id="todo-2"]')).toBeNull();
+    expect(currentToasts().some((t) => t.action?.label === 'Hoàn tác')).toBe(true);
+
+    await act(async () => {
+      failingComplete.reject(new Error('Complete failed'));
+    });
+    await flushMicrotasks();
+
+    expect(container.querySelector('[data-todo-id="todo-2"]')).not.toBeNull();
+    expect(currentToasts().some((t) => t.action?.label === 'Hoàn tác')).toBe(false);
+    expect(currentToasts().some((t) => t.tone === 'error' && t.message.includes('Complete failed'))).toBe(true);
+  });
+
+  it('inserts optimistic Quick Add item and clears input at 0ms; swaps real ID on success and restores input + rolls back on error', async () => {
+    seedMyWork();
+    const createOk = createDeferred<{ todoId: string; revision: number }>();
+    testState.mutationHandlers.set('notes.todos.create', () => createOk.promise);
+
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(wrapApp(<MyWorkPage />));
+    });
+
+    const input = container.querySelector('[data-testid="todo-quick-add-input"]')!;
+    const form = input.closest('form')!;
+    await act(async () => {
+      setFakeInputValue(input, 'Mua giấy in P1 #ops');
+    });
+    await act(async () => {
+      form.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+
+    // Input cleared and optimistic row visible before create settles.
+    expect(input.value).toBe('');
+    const findOptimisticRow = () =>
+      container.querySelectorAll('[data-todo-id]').find((el) => el.getAttribute('data-todo-id')?.startsWith('optimistic-todo-')) ?? null;
+    const optimisticRow = findOptimisticRow();
+    expect(optimisticRow).not.toBeNull();
+    expect(optimisticRow?.textContent).toContain('Mua giấy in');
+
+    await act(async () => {
+      createOk.resolve({ todoId: 'real-todo-999', revision: 1 });
+    });
+    await flushMicrotasks();
+
+    const cachedAfterOk = testState.client.getQueryData<MyWork>([
+      'notes',
+      'todos',
+      'myWork',
+      { timeZone: browserTimeZone() },
+    ]);
+    expect(cachedAfterOk?.todos.some((t) => t.id === 'real-todo-999')).toBe(true);
+    expect(cachedAfterOk?.todos.some((t) => t.id.startsWith('optimistic-todo-'))).toBe(false);
+
+    // Rejection case: restores input text, rolls back optimistic row, raises error toast.
+    clearAllToasts();
+    const createFail = createDeferred<{ todoId: string; revision: number }>();
+    testState.mutationHandlers.set('notes.todos.create', () => createFail.promise);
+
+    await act(async () => {
+      setFakeInputValue(input, 'Việc thất bại');
+    });
+    await act(async () => {
+      form.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+    expect(input.value).toBe('');
+    expect(findOptimisticRow()).not.toBeNull();
+
+    await act(async () => {
+      createFail.reject(new Error('Create RPC timeout'));
+    });
+    await flushMicrotasks();
+
+    expect(input.value).toBe('Việc thất bại');
+    expect(findOptimisticRow()).toBeNull();
+    expect(currentToasts().some((t) => t.tone === 'error' && t.message.includes('Create RPC timeout'))).toBe(true);
+  });
+
+  it('skips todos.get during quickUpdate when cached detail matches revision, updates at 0ms, and rolls back reschedule/update errors', async () => {
+    seedMyWork();
+    const detailTodo: Todo = {
+      ...makeTodo({ id: 'todo-1', title: 'Nộp tờ khai GTGT', priority: 1, group: 'today', dueOn: TEST_TODAY, revision: 1 }),
+      details: 'Kiểm tra phụ lục',
+      checklist: [],
+      links: [],
+    };
+    testState.client.setQueryData(['notes', 'todos', 'get', { todoId: 'todo-1' }], detailTodo);
+
+    const updateDeferred = createDeferred<{ todo: Todo }>();
+    testState.mutationHandlers.set('notes.todos.update', () => updateDeferred.promise);
+
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(wrapApp(<MyWorkPage />));
+    });
+
+    // Open priority popover on todo-1 and pick P2 while update is unresolved.
+    const prioTrigger = container.querySelector('[data-testid="todo-inline-priority-trigger-todo-1"]');
+    expect(prioTrigger).not.toBeNull();
+    await act(async () => {
+      prioTrigger!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    const pickP2 = container.querySelector('[data-testid="todo-inline-priority-option-2"]');
+    expect(pickP2).not.toBeNull();
+    await act(async () => {
+      pickP2!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+
+    // Verify 0ms priority update in cache & DOM without calling notes.todos.get.
+    expect(testState.calls.some((c) => c.route === 'notes.todos.get')).toBe(false);
+    expect(testState.calls.some((c) => c.route === 'notes.todos.update')).toBe(true);
+    const updatedChk = container.querySelector('[data-todo-id="todo-1"]')?.querySelector('[data-testid="todo-priority-checkbox"]') ?? null;
+    expect(updatedChk?.getAttribute('data-priority')).toBe('2');
+
+    // Reject update -> rolls back priority to 1 + error toast.
+    await act(async () => {
+      updateDeferred.reject(new Error('Update failed'));
+    });
+    await flushMicrotasks();
+    expect(
+      container
+        .querySelector('[data-todo-id="todo-1"]')
+        ?.querySelector('[data-testid="todo-priority-checkbox"]')
+        ?.getAttribute('data-priority'),
+    ).toBe('1');
+    expect(currentToasts().some((t) => t.tone === 'error' && t.message.includes('Update failed'))).toBe(true);
+
+    // Switch Upcoming -> move next day optimistically + rollback on error.
+    clearAllToasts();
+    const reschedDeferred = createDeferred<{ todoIds: string[] }>();
+    testState.mutationHandlers.set('notes.todos.reschedule', () => reschedDeferred.promise);
+    const upcomingTab = container.querySelector('[data-testid="my-work-tab-upcoming"]');
+    await act(async () => {
+      upcomingTab!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+
+    const moveNextBtn = container.querySelector('[data-todo-id="todo-1"]')?.querySelector('[data-testid="todo-move-next-day"]') ?? null;
+    expect(moveNextBtn).not.toBeNull();
+    await act(async () => {
+      moveNextBtn!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+
+    const cachedResched = testState.client.getQueryData<MyWork>([
+      'notes',
+      'todos',
+      'myWork',
+      { timeZone: browserTimeZone() },
+    ]);
+    expect(cachedResched?.todos.find((t) => t.id === 'todo-1')?.dueOn).toBe(TEST_TOMORROW);
+
+    await act(async () => {
+      reschedDeferred.reject(new Error('Reschedule failed'));
+    });
+    await flushMicrotasks();
+    const rolledBack = testState.client.getQueryData<MyWork>([
+      'notes',
+      'todos',
+      'myWork',
+      { timeZone: browserTimeZone() },
+    ]);
+    expect(rolledBack?.todos.find((t) => t.id === 'todo-1')?.dueOn).toBe(TEST_TODAY);
+    expect(currentToasts().some((t) => t.tone === 'error' && t.message.includes('Reschedule failed'))).toBe(true);
+  });
+
+  it('never flashes ListSkeleton when switching Done/Upcoming/filters via keepPreviousData', async () => {
+    seedMyWork();
+    const pendingDoneList = createDeferred<TodoSummary[]>();
+    testState.queryHandlers.set('notes.todos.list', () => pendingDoneList.promise);
+
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(wrapApp(<MyWorkPage />));
+    });
+
+    // Switch to Done while full limit=500 fetch is unresolved -> streakDoneQuery placeholder prevents skeleton flash.
+    const doneTab = container.querySelector('[data-testid="my-work-tab-done"]');
+    await act(async () => {
+      doneTab!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+
+    expect(container.querySelector('[aria-busy="true"]')).toBeNull();
+    expect(container.textContent).toContain('Việc đã xong mẫu');
+
+    await act(async () => {
+      pendingDoneList.resolve([
+        makeTodo({ id: 'todo-done-1', title: 'Việc đã xong mẫu', status: 'done', group: null, doneAt: '2026-12-15T10:00:00.000Z' }),
+      ]);
+    });
+    await flushMicrotasks();
+
+    // Switch back to Open and change Priority filter while new myWork fetch is unresolved -> keepPreviousData preserves rows with zero skeleton.
+    const pendingFiltered = createDeferred<MyWork>();
+    testState.queryHandlers.set('notes.todos.myWork', () => pendingFiltered.promise);
+    const openTab = container.querySelector('[data-testid="my-work-tab-open"]');
+    await act(async () => {
+      openTab!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+    const filtersTrigger = container.querySelector('[data-testid="my-work-filters-trigger"]')!;
+    await act(async () => {
+      filtersTrigger.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    const prioFilterSelect = container.querySelector('[data-testid="my-work-priority-filter"]')!;
+    await act(async () => {
+      for (const opt of prioFilterSelect.querySelectorAll('option')) opt.selected = opt.value === '1';
+      prioFilterSelect.value = '1';
+      prioFilterSelect.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+    expect(container.querySelector('[aria-busy="true"]')).toBeNull();
+    expect(container.querySelector('[data-todo-id="todo-1"]')).not.toBeNull();
+
+    await act(async () => {
+      pendingFiltered.resolve({ todos: [], tasks: [], tasksTruncated: false, projectsAvailable: true, noSeatHint: false });
+    });
+    await flushMicrotasks();
+  });
+});
+
+function makeCommsChannel(overrides: Partial<ProjectCommsChannelItem> = {}): ProjectCommsChannelItem {
+  return {
+    id: CHANNEL_ID,
+    projectId: PROJECT_ID,
+    name: 'Thảo luận chung',
+    slug: 'chung',
+    description: '',
+    isDefault: true,
+    archivedAt: null,
+    createdBy: USER_1_ID,
+    threadCount: 2,
+    unreadCount: 2,
+    createdAt: '2026-12-01T00:00:00.000Z',
+    updatedAt: '2026-12-01T00:00:00.000Z',
+    ...overrides,
+  };
+}
+
+function makeCommsThread(overrides: Partial<ProjectCommsThreadItem> & { id: string; title: string }): ProjectCommsThreadItem {
+  return {
+    projectId: PROJECT_ID,
+    channelId: CHANNEL_ID,
+    channelSlug: 'chung',
+    channelName: 'Thảo luận chung',
+    status: 'open',
+    pinned: false,
+    linkedTaskId: null,
+    createdBy: USER_1_ID,
+    lastMessageAt: '2026-12-15T08:00:00.000Z',
+    messageCount: 1,
+    unreadCount: 0,
+    muted: false,
+    archivedAt: null,
+    createdAt: '2026-12-15T07:00:00.000Z',
+    updatedAt: '2026-12-15T08:00:00.000Z',
+    ...overrides,
+  };
+}
+
+function makeCommsMessage(overrides: Partial<ProjectCommsMessageItem> & { id: string; threadId: string; body: string }): ProjectCommsMessageItem {
+  return {
+    projectId: PROJECT_ID,
+    authorUserId: USER_1_ID,
+    mentions: [],
+    linkedTaskId: null,
+    reactions: {},
+    editedAt: null,
+    deletedAt: null,
+    scheduledFor: null,
+    publishedAt: '2026-12-15T08:00:00.000Z',
+    createdAt: '2026-12-15T08:00:00.000Z',
+    updatedAt: '2026-12-15T08:00:00.000Z',
+    ...overrides,
+  };
+}
+
+const MEMBER_1: ProjectMemberView = {
+  userId: USER_1_ID,
+  role: 'owner',
+  onProject: true,
+  displayName: 'Minh Nguyễn',
+  email: 'minh@example.com',
+};
+
+function seedCommsWorkspace(): { thread1: ProjectCommsThreadItem; thread2: ProjectCommsThreadItem; msg1: ProjectCommsMessageItem } {
+  const channel = makeCommsChannel();
+  const thread1 = makeCommsThread({ id: THREAD_1_ID, title: 'Chốt tiến độ sprint', unreadCount: 0, messageCount: 1 });
+  const thread2 = makeCommsThread({ id: THREAD_2_ID, title: 'Kiểm thử phát hành', unreadCount: 2, messageCount: 1 });
+  const msg1 = makeCommsMessage({
+    id: MSG_1_ID,
+    threadId: THREAD_1_ID,
+    body: 'Tin nhắn gốc trong luồng 1',
+    reactions: { '👍': [USER_2_ID] },
+  });
+  const msg2 = makeCommsMessage({
+    id: MSG_2_ID,
+    threadId: THREAD_2_ID,
+    body: 'Nội dung luồng 2 chưa đọc',
+  });
+
+  testState.client.setQueryData(['projects', 'comms', 'channels', 'list', { projectId: PROJECT_ID }], {
+    projectId: PROJECT_ID,
+    channels: [channel],
+    unreadTotal: 2,
+  });
+  testState.client.setQueryData(['projects', 'comms', 'threads', 'list', { projectId: PROJECT_ID, status: 'open', limit: 100 }], {
+    projectId: PROJECT_ID,
+    threads: [thread1, thread2],
+  });
+  testState.client.setQueryData(['projects', 'comms', 'scheduled', 'list', { projectId: PROJECT_ID, limit: 50 }], {
+    items: [],
+  });
+  testState.client.setQueryData(['projects', 'comms', 'bookmarks', 'list', { projectId: PROJECT_ID, limit: 100 }], {
+    items: [],
+  });
+  testState.client.setQueryData(
+    ['projects', 'comms', 'threads', 'get', { projectId: PROJECT_ID, threadId: THREAD_1_ID, limit: 200 }],
+    {
+      thread: thread1,
+      messages: [msg1],
+      readCursor: { lastReadAt: '2026-12-15T08:00:00.000Z', muted: false },
+      windowedAroundMessageId: null,
+      targetMessageMissing: false,
+    } satisfies ProjectCommsThreadGetResult,
+  );
+  testState.client.setQueryData(
+    ['projects', 'comms', 'threads', 'get', { projectId: PROJECT_ID, threadId: THREAD_2_ID, limit: 200 }],
+    {
+      thread: thread2,
+      messages: [msg2],
+      readCursor: { lastReadAt: '2026-12-15T07:00:00.000Z', muted: false },
+      windowedAroundMessageId: null,
+      targetMessageMissing: false,
+    } satisfies ProjectCommsThreadGetResult,
+  );
+
+  return { thread1, thread2, msg1 };
+}
+
+describe('Wave 22 Slice 2 (#9215): Project Comms 0ms optimistic UI, rollback & keepPreviousData', () => {
+  const domHarness = createScopedDomHarness();
+
+  beforeEach(() => {
+    clearAllToasts();
+    testState.calls = [];
+    testState.mutationHandlers.clear();
+    testState.queryHandlers.clear();
+    testState.client.clear();
+  });
+
+  afterEach(async () => {
+    await domHarness.teardownScopedDom();
+    clearAllToasts();
+  });
+
+  it('sends reply at 0ms clearing composer and showing syncing state; restores composer + rolls back on failure', async () => {
+    const { thread1 } = seedCommsWorkspace();
+    const createOk = createDeferred<{ message: ProjectCommsMessageItem; thread: ProjectCommsThreadItem }>();
+    testState.mutationHandlers.set('projects.comms.messages.create', () => createOk.promise);
+
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        wrapApp(
+          <ProjectCommsWorkspace
+            slug="demo-org"
+            projectId={PROJECT_ID}
+            projectName="Dự án A"
+            projectArchived={false}
+            canWrite={true}
+            isOrgAdmin={true}
+            currentUserId={USER_1_ID}
+            initialThreadId={THREAD_1_ID}
+            members={[MEMBER_1]}
+            tasks={[]}
+          />,
+        ),
+      );
+    });
+
+    expect(container.querySelector(`[data-testid="comms-thread-item-${THREAD_1_ID}"]`)?.parentNode).toBeTruthy();
+    const threadRowLi = container.querySelector(`[data-testid="comms-thread-item-${THREAD_1_ID}"]`)?.parentNode as FakeDomNode;
+    expect(threadRowLi?.className).toContain('ludy-cv-row');
+    expect(container.querySelector(`[data-testid="comms-message-${MSG_1_ID}"]`)?.className).toContain('ludy-cv-message');
+
+    const composer = container.querySelector('[data-testid="comms-reply-input"]')!;
+    const form = composer.closest('form')!;
+    await act(async () => {
+      setFakeInputValue(composer, 'Cập nhật ngay tức thì');
+    });
+    await act(async () => {
+      form.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+
+    // Composer cleared & optimistic syncing message visible before create resolves.
+    expect(composer.value).toBe('');
+    expect(container.querySelector('[data-testid="comms-message-syncing"]')?.textContent).toContain('Đang gửi...');
+    expect(container.querySelector('[data-optimistic="true"]')?.textContent).toContain('Cập nhật ngay tức thì');
+
+    const serverMsg = makeCommsMessage({
+      id: '00000000-0000-4000-8000-000000000099',
+      threadId: THREAD_1_ID,
+      body: 'Cập nhật ngay tức thì',
+    });
+    await act(async () => {
+      createOk.resolve({
+        message: serverMsg,
+        thread: { ...thread1, messageCount: 2, lastMessageAt: serverMsg.createdAt },
+      });
+    });
+    await flushMicrotasks();
+
+    expect(container.querySelector('[data-testid="comms-message-syncing"]')).toBeNull();
+    expect(container.querySelector(`[data-testid="comms-message-${serverMsg.id}"]`)).not.toBeNull();
+
+    // Failure case: restores composer text, rolls back optimistic row, raises error toast.
+    clearAllToasts();
+    const createFail = createDeferred<{ message: ProjectCommsMessageItem; thread: ProjectCommsThreadItem }>();
+    testState.mutationHandlers.set('projects.comms.messages.create', () => createFail.promise);
+
+    await act(async () => {
+      setFakeInputValue(composer, 'Tin nhắn sẽ lỗi');
+    });
+    await act(async () => {
+      form.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+    expect(composer.value).toBe('');
+    expect(container.querySelector('[data-optimistic="true"]')).not.toBeNull();
+
+    await act(async () => {
+      createFail.reject(new Error('Comms send failed'));
+    });
+    await flushMicrotasks();
+
+    expect(composer.value).toBe('Tin nhắn sẽ lỗi');
+    expect(container.querySelector('[data-optimistic="true"]')).toBeNull();
+    expect(currentToasts().some((t) => t.tone === 'error' && t.message.includes('Comms send failed'))).toBe(true);
+  });
+
+  it('toggles reaction with 0ms pop feedback, updates edit in place at 0ms, and clears unread dot on markRead / inboxMarkRead with rollback', async () => {
+    seedCommsWorkspace();
+    const reactDeferred = createDeferred<{ message: ProjectCommsMessageItem }>();
+    const editDeferred = createDeferred<{ message: ProjectCommsMessageItem }>();
+    const markReadDeferred = createDeferred<{ threadId: string; lastReadAt: string; muted: boolean }>();
+    testState.mutationHandlers.set('projects.comms.messages.react', () => reactDeferred.promise);
+    testState.mutationHandlers.set('projects.comms.messages.update', () => editDeferred.promise);
+    testState.mutationHandlers.set('projects.comms.threads.markRead', () => markReadDeferred.promise);
+
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        wrapApp(
+          <ProjectCommsWorkspace
+            slug="demo-org"
+            projectId={PROJECT_ID}
+            projectName="Dự án A"
+            projectArchived={false}
+            canWrite={true}
+            isOrgAdmin={true}
+            currentUserId={USER_1_ID}
+            initialThreadId={THREAD_1_ID}
+            members={[MEMBER_1]}
+            tasks={[]}
+          />,
+        ),
+      );
+    });
+
+    // React at 0ms -> count moves 1 -> 2 and data-popping="true" is active before RPC settles.
+    const pill = container.querySelector(`[data-testid="comms-reaction-${MSG_1_ID}-👍"]`)!;
+    expect(pill.textContent).toContain('1');
+    await act(async () => {
+      pill.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+
+    const updatedPill = container.querySelector(`[data-testid="comms-reaction-${MSG_1_ID}-👍"]`)!;
+    expect(updatedPill.textContent).toContain('2');
+    expect(updatedPill.getAttribute('data-popping')).toBe('true');
+    expect(updatedPill.className).toContain('ludy-reaction-pop');
+
+    await act(async () => {
+      reactDeferred.reject(new Error('React failed'));
+    });
+    await flushMicrotasks();
+    expect(container.querySelector(`[data-testid="comms-reaction-${MSG_1_ID}-👍"]`)?.textContent).toContain('1');
+    expect(currentToasts().some((t) => t.tone === 'error' && t.message.includes('React failed'))).toBe(true);
+
+    // Edit message in place at 0ms -> rolls back body + restores editor on error.
+    clearAllToasts();
+    const editBtn = container.querySelector(`[data-testid="comms-message-edit-${MSG_1_ID}"]`)!;
+    await act(async () => {
+      editBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    const editInput = container.querySelector(`[data-testid="comms-message-edit-input-${MSG_1_ID}"]`)!;
+    const editForm = editInput.closest('form')!;
+    await act(async () => {
+      setFakeInputValue(editInput, 'Nội dung đã sửa 0ms');
+    });
+    await act(async () => {
+      editForm.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+
+    expect(container.querySelector(`[data-testid="comms-message-${MSG_1_ID}"]`)?.textContent).toContain('Nội dung đã sửa 0ms');
+    await act(async () => {
+      editDeferred.reject(new Error('Edit failed'));
+    });
+    await flushMicrotasks();
+    expect(container.querySelector(`[data-testid="comms-message-edit-input-${MSG_1_ID}"]`)?.value).toBe('Nội dung đã sửa 0ms');
+    expect(currentToasts().some((t) => t.tone === 'error' && t.message.includes('Edit failed'))).toBe(true);
+
+    // Switch to unread Thread 2 -> markRead clears unread dot at 0ms before markRead resolves, rolls back on error.
+    clearAllToasts();
+    expect(container.querySelector(`[data-testid="comms-thread-unread-dot-${THREAD_2_ID}"]`)).not.toBeNull();
+    const thread2Btn = container.querySelector(`[data-testid="comms-thread-item-${THREAD_2_ID}"]`)!;
+    await act(async () => {
+      thread2Btn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+
+    expect(testState.calls.some((c) => c.route === 'projects.comms.threads.markRead')).toBe(true);
+    expect(container.querySelector(`[data-testid="comms-thread-unread-dot-${THREAD_2_ID}"]`)).toBeNull();
+
+    await act(async () => {
+      markReadDeferred.reject(new Error('Mark read failed'));
+    });
+    await flushMicrotasks();
+    expect(container.querySelector(`[data-testid="comms-thread-unread-dot-${THREAD_2_ID}"]`)).not.toBeNull();
+    expect(currentToasts().some((t) => t.tone === 'error' && t.message.includes('Mark read failed'))).toBe(true);
+  });
+
+  it('clears Comms Inbox unread dot at 0ms on inboxMarkRead and rolls back on failure, and keeps previous thread with zero skeleton on thread switch', async () => {
+    seedCommsWorkspace();
+    const inboxItem: ProjectCommsInboxItem = {
+      threadId: THREAD_2_ID,
+      projectId: PROJECT_ID,
+      projectName: 'Dự án A',
+      channelId: CHANNEL_ID,
+      channelSlug: 'chung',
+      channelName: 'Thảo luận chung',
+      title: 'Kiểm thử phát hành',
+      status: 'open',
+      pinned: false,
+      lastMessageAt: '2026-12-15T08:00:00.000Z',
+      messageCount: 1,
+      unreadCount: 2,
+      mentioned: false,
+      muted: false,
+    };
+    testState.client.setQueryData(['projects', 'comms', 'inbox', 'list', { filter: 'unread', limit: 50 }], {
+      items: [inboxItem],
+      unreadTotal: 2,
+    });
+    const inboxMarkReadDeferred = createDeferred<{ threadId: string; lastReadAt: string; muted: boolean }>();
+    testState.mutationHandlers.set('projects.comms.threads.markRead', () => inboxMarkReadDeferred.promise);
+
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(wrapApp(<ProjectCommsInboxPanel orgSlug="demo-org" />));
+    });
+
+    expect(container.querySelector(`[data-testid="comms-inbox-unread-${THREAD_2_ID}"]`)).not.toBeNull();
+    const markBtn = container.querySelector(`[data-testid="comms-inbox-mark-read-${THREAD_2_ID}"]`)!;
+    await act(async () => {
+      markBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+
+    // Cleared at 0ms before RPC finishes.
+    expect(container.querySelector(`[data-testid="comms-inbox-unread-${THREAD_2_ID}"]`)).toBeNull();
+
+    // On failure -> rolled back back into unread list + error toast.
+    await act(async () => {
+      inboxMarkReadDeferred.reject(new Error('Inbox markRead failed'));
+    });
+    await flushMicrotasks();
+    expect(container.querySelector(`[data-testid="comms-inbox-unread-${THREAD_2_ID}"]`)).not.toBeNull();
+    expect(currentToasts().some((t) => t.tone === 'error' && t.message.includes('Inbox markRead failed'))).toBe(true);
+
+    // keepPreviousData check on workspace thread switch when Thread 2 fetch is unresolved.
+    clearAllToasts();
+    await domHarness.teardownScopedDom();
+    testState.client.clear();
+    seedCommsWorkspace();
+    testState.client.removeQueries({
+      queryKey: ['projects', 'comms', 'threads', 'get', { projectId: PROJECT_ID, threadId: THREAD_2_ID, limit: 200 }],
+    });
+    const pendingThread2 = createDeferred<ProjectCommsThreadGetResult>();
+    testState.queryHandlers.set('projects.comms.threads.get', () => pendingThread2.promise);
+
+    const body2 = domHarness.installScopedDom();
+    const container2 = new FakeDomNode(1, 'div');
+    body2.appendChild(container2);
+    const root2 = createRoot(container2 as unknown as Element);
+    domHarness.setMountedRoot(root2);
+
+    await act(async () => {
+      root2.render(
+        wrapApp(
+          <ProjectCommsWorkspace
+            slug="demo-org"
+            projectId={PROJECT_ID}
+            projectName="Dự án A"
+            projectArchived={false}
+            canWrite={true}
+            isOrgAdmin={true}
+            currentUserId={USER_1_ID}
+            initialThreadId={THREAD_1_ID}
+            members={[MEMBER_1]}
+            tasks={[]}
+          />,
+        ),
+      );
+    });
+
+    const t2Item = container2.querySelector(`[data-testid="comms-thread-item-${THREAD_2_ID}"]`)!;
+    await act(async () => {
+      t2Item.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+
+    expect(container2.querySelector('[aria-busy="true"]')).toBeNull();
+    expect(container2.querySelector('[data-testid="comms-messages-list"]')?.className).toContain('opacity-70');
+    expect(container2.textContent).toContain('Tin nhắn gốc trong luồng 1');
+
+    await act(async () => {
+      pendingThread2.resolve({
+        thread: makeCommsThread({ id: THREAD_2_ID, title: 'Kiểm thử phát hành' }),
+        messages: [makeCommsMessage({ id: MSG_2_ID, threadId: THREAD_2_ID, body: 'Nội dung luồng 2 mới' })],
+        readCursor: { lastReadAt: '2026-12-15T08:00:00.000Z', muted: false },
+        windowedAroundMessageId: null,
+        targetMessageMissing: false,
+      });
+    });
+    await flushMicrotasks();
+    expect(container2.textContent).toContain('Nội dung luồng 2 mới');
+  });
+});
+
+describe('Wave 22 Slice 2 (#9215): TanStack Router hover preloading loaders', () => {
+  type Router = (typeof import('../src/router.tsx'))['router'];
+  let appRouter: Router;
+
+  beforeAll(async () => {
+    const store = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k),
+    };
+    vi.stubGlobal('window', {
+      location: { origin: 'http://localhost', hash: '', pathname: '/', search: '' },
+      addEventListener() {},
+      removeEventListener() {},
+      localStorage: storage,
+      sessionStorage: storage,
+    });
+    vi.stubGlobal('localStorage', storage);
+    vi.stubGlobal('sessionStorage', storage);
+    ({ router: appRouter } = await import('../src/router.tsx'));
+    vi.unstubAllGlobals();
+  }, 30_000);
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    testState.queryHandlers.clear();
+  });
+
+  it('prefetches myWork, notes.list, projects.list, and projects.get cleanly without blocking, throwing, or bypassing module flags', async () => {
+    vi.stubGlobal('window', {});
+    vi.stubGlobal('navigator', { connection: { saveData: false } });
+    testState.currentOrg = 'demo-org';
+    testState.modules = Object.keys(MODULE_SCREENS);
+    testState.prefetchedQueries = [];
+    testState.client.clear();
+
+    const myWorkRoute = appRouter.routesById['/$slug/my-work'];
+    const notesRoute = appRouter.routesById['/$slug/notes'];
+    const projectsRoute = appRouter.routesById['/$slug/projects'];
+    const projectDetailRoute = appRouter.routesById['/$slug/projects/$id'];
+
+    expect(myWorkRoute?.options.loader).toBeTypeOf('function');
+    expect(notesRoute?.options.loader).toBeTypeOf('function');
+    expect(projectsRoute?.options.loader).toBeTypeOf('function');
+    expect(projectDetailRoute?.options.loader).toBeTypeOf('function');
+
+    // Make query RPCs reject to verify loaders never throw or leave unhandled rejections.
+    testState.queryHandlers.set('notes.todos.myWork', () => Promise.reject(new Error('401 Unauthorized')));
+    testState.queryHandlers.set('projects.get', () => Promise.reject(new Error('403 Forbidden')));
+
+    myWorkRoute!.options.loader!({ params: { slug: 'demo-org' }, deps: {} } as never);
+    notesRoute!.options.loader!({ params: { slug: 'demo-org' }, deps: { list: 'mine' } } as never);
+    projectsRoute!.options.loader!({ params: { slug: 'demo-org' }, deps: {} } as never);
+    projectDetailRoute!.options.loader!({
+      params: { slug: 'demo-org', id: '00000000-0000-4000-8000-000000000001' },
+      deps: {},
+    } as never);
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+    const routes = testState.prefetchedQueries.map((q) => q.route);
+    expect(routes).toContain('notes.todos.lists.list');
+    expect(routes).toContain('notes.todos.myWork');
+    expect(routes).toContain('notes.notebooks.list');
+    expect(routes).toContain('notes.list');
+    expect(routes).toContain('projects.list');
+    expect(routes).toContain('projects.settings.get');
+    expect(routes).toContain('projects.get');
+    expect(routes).toContain('projects.board');
+
+    // Invalid project UUID does not prefetch projects.get.
+    testState.prefetchedQueries = [];
+    projectDetailRoute!.options.loader!({ params: { slug: 'demo-org', id: 'not-a-uuid' }, deps: {} } as never);
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(testState.prefetchedQueries).toEqual([]);
+
+    // Module-off org does not prefetch notes or projects routes.
+    testState.modules = ['kernel'];
+    myWorkRoute!.options.loader!({ params: { slug: 'demo-org' }, deps: {} } as never);
+    notesRoute!.options.loader!({ params: { slug: 'demo-org' }, deps: { list: 'mine' } } as never);
+    projectsRoute!.options.loader!({ params: { slug: 'demo-org' }, deps: {} } as never);
+    projectDetailRoute!.options.loader!({
+      params: { slug: 'demo-org', id: '00000000-0000-4000-8000-000000000001' },
+      deps: {},
+    } as never);
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(testState.prefetchedQueries).toEqual([]);
+  });
+});
