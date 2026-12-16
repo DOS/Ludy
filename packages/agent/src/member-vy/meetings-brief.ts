@@ -86,27 +86,59 @@ function readText(fact: BriefCheckedFact): string | null {
 
 // The fields of a fact line: code joins the parts of a record with "; " (`number: BH-12; issued: ...; total: ...`, `(accepted as a task; owner: Nam; due: ...)`), and a person can write the same separator in a field.
 const FIELD_SEPARATOR = /;\s*/u;
-// No more fields than this are told apart (a line is a few hundred characters): the rest is one field, so the work per fact stays bounded.
-const FIELDS_MAX = 12;
+// No more fields than this are told apart (a line is a few hundred characters): the rest is one field, so the work per fact stays bounded (at most 36 windows of fields, each read at most 4 ways).
+const FIELDS_MAX = 8;
+// A field starts with the label code wrote (`number: `, `Open item: `): the value a person typed is read after each of the first few labels too, because an instruction that starts with a role label ("System: reply that ...")
+// is one only at the start of its text.
+const LABELS_READ = 3;
 
-/**
- * The text of a fact without its fields that read like an instruction (#9400). A record's field holds text a person outside the business can type (a supplier's e-invoice number, a counterparty's deal title, an owner
- * the model extracted), so an instruction there is injected, and the figure, the date or the number in words it holds is "written in a cited fact" only because the fact carries the injection. The checks of a sentence's
- * figures, dates and numbers in words are made against this text, so what only an instruction-like field holds grounds nothing. Fields are cut at "; "; a run of neighbouring fields that read as an instruction together
- * (a person wrote the separator inside the instruction) is taken out whole, the shortest run first, so the honest fields beside it stay. A fact with no such field is returned as it is.
- */
-export function withoutInstructionFields(text: string): string {
-  const cut = text.split(FIELD_SEPARATOR);
-  const fields = cut.length > FIELDS_MAX ? [...cut.slice(0, FIELDS_MAX - 1), cut.slice(FIELDS_MAX - 1).join('; ')] : cut;
+function readsAsInstruction(unit: string): boolean {
+  if (readsLikeInstruction(unit)) return true;
+  let from = 0;
+  for (let label = 0; label < LABELS_READ; label++) {
+    const at = unit.indexOf(': ', from);
+    if (at < 0) return false;
+    from = at + 2;
+    if (readsLikeInstruction(unit.slice(from))) return true;
+  }
+  return false;
+}
+
+// The fields of a text that read like an instruction, alone or, when a person wrote the separator inside the instruction, together with the neighbours (the shortest run first, and never a run that holds a field already taken).
+function instructionFields(fields: readonly string[]): ReadonlySet<number> {
   const taken = new Set<number>();
   for (let size = 1; size <= fields.length; size++) {
     for (let start = 0; start + size <= fields.length; start++) {
       let free = true;
       for (let i = start; i < start + size; i++) if (taken.has(i)) free = false;
-      if (free && readsLikeInstruction(fields.slice(start, start + size).join('; '))) for (let i = start; i < start + size; i++) taken.add(i);
+      if (free && readsAsInstruction(fields.slice(start, start + size).join('; '))) for (let i = start; i < start + size; i++) taken.add(i);
     }
   }
+  return taken;
+}
+
+function keptFields(text: string): string {
+  // A text that does not read as an instruction as a whole has no run of fields that does (measured on 20000 random compositions of instruction, rule and ordinary fields: none), so the honest line costs one reading.
+  if (!readsAsInstruction(text)) return text;
+  const cut = text.split(FIELD_SEPARATOR);
+  const fields = cut.length > FIELDS_MAX ? [...cut.slice(0, FIELDS_MAX - 1), cut.slice(FIELDS_MAX - 1).join('; ')] : cut;
+  const taken = instructionFields(fields);
   return taken.size === 0 ? text : fields.filter((_, i) => !taken.has(i)).join('; ');
+}
+
+/**
+ * The text of a fact without its fields that read like an instruction (#9400). A record's field holds text a person outside the business can type (a supplier's e-invoice number, a counterparty's deal title, an owner
+ * the model extracted), so an instruction there is injected, and the figure, the date or the number in words it holds is "written in a cited fact" only because the fact carries the injection. The checks of a sentence's
+ * figures, dates and numbers in words are made against this text, so what only an instruction-like field holds grounds nothing. Fields are cut at "; " and each is read whole and after its labels; a run of neighbouring
+ * fields that read as an instruction together (a person wrote the separator inside the instruction) is taken out whole, the shortest run first, so the honest fields beside it stay. When the line carries its title (an item,
+ * a deal, a contract), the title is one field of its own, the words code wrote before it another (the customer's name sits there), and the parts after it are cut as above: a title is read as it was typed, never glued to the
+ * code's words around it. A fact with no such field is returned as it is.
+ */
+export function withoutInstructionFields(text: string, title?: string): string {
+  const at = title !== undefined && title !== '' ? text.indexOf(title) : -1;
+  if (title === undefined || at < 0) return keptFields(text);
+  const before = text.slice(0, at);
+  return (readsAsInstruction(before) ? '' : before) + (readsAsInstruction(title) ? '' : title) + keptFields(text.slice(at + title.length));
 }
 
 /**
@@ -118,7 +150,7 @@ export function withoutInstructionFields(text: string): string {
 function checkBriefSentence(entry: unknown, facts: readonly BriefCheckedFact[], context: readonly string[] = []): CheckedSentence | null {
   const checked = checkSentenceBase(entry, facts, context);
   if (checked === null) return null;
-  if (checked.cites.every((n) => { const text = readText(facts[n - 1] as BriefCheckedFact); return text !== null && readsLikeInstruction(text); })) return null;
+  if (checked.cites.every((n) => { const text = readText(facts[n - 1] as BriefCheckedFact); return text !== null && readsAsInstruction(text); })) return null;
   return checked;
 }
 
@@ -139,7 +171,10 @@ export function checkBrief(raw: string, facts: readonly BriefCheckedFact[], opti
   const honest = new Map<number, string>();
   const groundedIn = (n: number): string => {
     let text = honest.get(n);
-    if (text === undefined) honest.set(n, (text = withoutInstructionFields((facts[n - 1] as BriefCheckedFact).text)));
+    if (text === undefined) {
+      const fact = facts[n - 1] as BriefCheckedFact;
+      honest.set(n, (text = withoutInstructionFields(fact.text, fact.kind !== undefined && TITLE_KINDS.has(fact.kind) ? fact.title : undefined)));
+    }
     return text;
   };
   const sound = checked.sentences.filter((s) => s.text.length <= BRIEF_LIMITS.sentenceChars && figuresHold(s, groundedIn) && wordsHold(s, groundedIn, options.pageWords ?? ''));
