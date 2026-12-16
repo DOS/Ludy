@@ -644,6 +644,7 @@ export function ContactOrderSettlementSection({
       const getCollection = client.paymentReminders.customer?.get;
       if (typeof getCollection === 'function') {
         const collection = await getCollection({ partyId });
+        // Inclusive comparison matches Finance isCollectionPaused: pausedUntil is the last paused YYYY-MM-DD day.
         if (collection.pausedUntil !== null && collection.pausedUntil >= vietnamToday()) {
           throw Object.assign(new Error('Customer collection paused'), { code: 'CUSTOMER_PAUSED', status: 409 });
         }
