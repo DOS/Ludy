@@ -19,7 +19,7 @@ import { nameGuard } from '../added-names.ts';
 import { swappedDateGuard } from '../meeting-translation-dates.ts';
 import { swappedAmountGuard } from './translation-amounts.ts';
 import { negationFlippedAgainst } from '../translation-negation.ts';
-import { commitmentNotTheirs } from './commitment-ownership.ts';
+import { commitmentNotTheirs, selfKinOf, type SelfKin } from './commitment-ownership.ts';
 import type { BoundPorts } from './ports.ts';
 import { dayWordsGrounded, digitRunsHeld, linesHeldByJoin, numberWordsGrounded, phonePiecesIn, repeatsContactDigits } from './meeting-grounding.ts';
 import { inventsLink } from './link-guard.ts';
@@ -136,6 +136,7 @@ export function checkCommitments(raw: string, segments: readonly SummarySegment[
   const phonePieces = phonePiecesIn(segments.map((segment) => segment.text));
   for (const s of segments) textAt.set(wholeSecond(s.startSeconds), `${textAt.get(wholeSecond(s.startSeconds)) ?? ''}\n${s.text}`);
   const kept = new Map<string, { lines: CommitmentLine[]; seen: Set<string> }>();
+  const selfKin = new Map<string, SelfKin | null>();
   let dropped = 0;
   const drop = () => {
     dropped += 1;
@@ -147,8 +148,9 @@ export function checkCommitments(raw: string, segments: readonly SummarySegment[
     }
     const label = labelOf(entry.label);
     const bySecond = secondsOf.get(label);
-    // Everything this speaker says in the transcript: what they call themselves is read from it (#9320).
-    const spoken = [...(wordsOf.get(label)?.values() ?? [])].join(' ');
+    // What this speaker calls themselves, read once per call from everything they say in the transcript (#9320).
+    if (!selfKin.has(label)) selfKin.set(label, selfKinOf([...(wordsOf.get(label)?.values() ?? [])].join(' ')));
+    const self = selfKin.get(label) ?? null;
     for (const line of entry.lines as unknown[]) {
       if (!bySecond || !isRecord(line) || typeof line.text !== 'string' || typeof line.second !== 'number' || typeof line.kind !== 'string') {
         drop();
@@ -181,7 +183,7 @@ export function checkCommitments(raw: string, segments: readonly SummarySegment[
         // A decision that turns around the line it rests on (#7179: "chưa chốt" written as "đã chốt"); a commitment is what someone will do and may rightly come from a negated clause, so it is not asked.
         (kind === 'decision' && negationFlippedAgainst(wordsOf.get(label)?.get(line.second as number) ?? '', text)) ||
         // A commitment the cited speaker did not make (#7384): a refusal, a question, a condition, or another speaker's task. Dropped only when every unit of the line that says it reads that way, so "chưa gửi, mai gửi" keeps.
-        (kind === 'commitment' && commitmentNotTheirs(wordsOf.get(label)?.get(line.second as number) ?? '', text, label, [...secondsOf.keys()].filter((other) => other !== label), spoken)) ||
+        (kind === 'commitment' && commitmentNotTheirs(wordsOf.get(label)?.get(line.second as number) ?? '', text, label, [...secondsOf.keys()].filter((other) => other !== label), self)) ||
         /\p{Nd}{8}/u.test(text.normalize('NFKC')) ||
         numbersIn(text).some((n) => !bySecond.get(line.second as number)?.has(n)) ||
         // What a figure comparison misses, against the very line the reader opens (#7377, #7378): a person the line does not name ("Lan nhờ anh Hùng gửi" under a line that names no Hùng), a number in words

@@ -560,13 +560,40 @@ describe('checkCommitments: who "em", "anh" and "chị" are, a question that ask
     expect(out.dropped).toBe(0);
   });
 
-  it('stays fast on a long line of waits and number words, and on a speaker who says "chị sẽ" thousands of times', () => {
-    const big = (unit: string) => unit.repeat(Math.ceil(45_000 / unit.length)).slice(0, 45_000);
-    for (const unit of ['chờ ', 'em chờ khách gọi lại rồi em gửi báo giá cho anh ', 'hai mươi ba ', 'chị sẽ em muốn ']) {
-      const said = [seg(0, 5, 'Lan', big(unit)), seg(10, 15, 'Lan', 'Em sẽ gửi báo giá trong hai mươi ngày.'), seg(20, 25, 'Nam', 'Vâng.')];
+  it('keeps a promise that the question after it repeats, "khó" inside a word or a clause that goes on, and a wish beside a question that asks no leave', () => {
+    const said = [
+      seg(0, 5, 'Lan', 'Em sẽ lo. Em nghĩ vậy. Em muốn xem.'),
+      seg(10, 15, 'Lan', 'em gọi khách, chị muốn em gọi khách lúc mấy giờ?'),
+      seg(20, 25, 'Lan', 'Khách này hơi khó tính nên em sẽ gặp trực tiếp.'),
+      seg(30, 35, 'Lan', 'Phần mềm này hơi khó dùng nên em sẽ làm video hướng dẫn cho khách.'),
+      seg(40, 45, 'Lan', 'Em muốn gửi báo giá hôm nay, chị có thể xem trước không?'),
+      seg(50, 55, 'Lan', 'Vì mẫu cũ khó lắm nên em làm mẫu mới cho khách.'),
+      seg(60, 65, 'Nam', 'Vâng.'),
+    ];
+    const lines = [line('Gọi khách.', 10), line('Gặp khách trực tiếp.', 20), line('Làm video hướng dẫn cho khách.', 30), line('Gửi báo giá hôm nay.', 40), line('Làm mẫu mới cho khách.', 50)];
+    const out = run('Lan', said, lines);
+    expect(kept(out, 'Lan')).toEqual(lines.map((l) => l.text));
+    expect(out.dropped).toBe(0);
+  });
+
+  it('stays fast on 200k characters of waits, number words, "có", repeated clauses and "chị sẽ" (every pattern is bounded)', () => {
+    const big = (unit: string) => unit.repeat(Math.ceil(200_000 / unit.length)).slice(0, 200_000);
+    const shapes = [
+      big('chờ '),
+      big('đang chờ '),
+      big('em chờ khách gọi lại rồi em gửi báo giá cho anh '),
+      big('hai mươi ba ') + ' ngày',
+      'Em gửi báo giá ' + 'có '.repeat(66_000) + 'có?',
+      big('Em gửi báo giá gì, ') + 'Em gửi báo giá gì?',
+      big('hơi khó '),
+      big('chị sẽ em muốn '),
+      big('cho em '),
+    ];
+    for (const [index, shape] of shapes.entries()) {
+      const said = [seg(0, 5, 'Lan', shape), seg(10, 15, 'Lan', 'Em sẽ gửi báo giá trong hai mươi ngày.'), seg(20, 25, 'Nam', 'Vâng.')];
       const started = Date.now();
       checkCommitments(json({ speakers: [{ label: 'Lan', lines: [line('Gửi báo giá trong hai mươi ngày.', 10), line('Gửi báo giá.', 0)] }] }), said);
-      expect(Date.now() - started, unit).toBeLessThan(3000);
+      expect(Date.now() - started, `shape ${index}`).toBeLessThan(3000);
     }
-  }, 60_000);
+  }, 120_000);
 });
