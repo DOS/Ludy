@@ -402,8 +402,6 @@ export function VyDrawer({
   const [submittedPrompt, setSubmittedPrompt] = useState<string | null>(null);
   const [chatIsReady, setChatIsReady] = useState(false);
   const [chatIsStreaming, setChatIsStreaming] = useState(false);
-  const [chatIsReady, setChatIsReady] = useState(false);
-  const [chatIsStreaming, setChatIsStreaming] = useState(false);
 
   const isDesktop = useIsDesktopLg();
   const [renderContent, setRenderContent] = useState(open);
