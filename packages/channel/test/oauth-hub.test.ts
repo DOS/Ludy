@@ -10,6 +10,7 @@ import {
   OAuthHubClient,
   OAuthHubError,
   OAuthHubRefresher,
+  OAUTH_HUB_MAX_BODY_BYTES,
   OAUTH_HUB_SOCIAL_PROVIDERS,
   OAUTH_HUB_SOCIAL_PROVIDER_SLUGS,
   SocialOAuthHubConnector,
@@ -919,5 +920,184 @@ describe('withOAuthHubPublisher & withOAuthHubConversationAdapter (#9255)', () =
     expect(new TikTokPublisher({ hubBacked: true }).provider).toBe('tiktok');
     expect(new XPublisher({ hubBacked: true }).provider).toBe('x');
     expect(new ZaloOaPublisher({ hubBacked: true }).provider).toBe('zalo_oa');
+  });
+});
+
+describe('OAuthHubClient bounded JSON response handling (#9354)', () => {
+  it('rejects responses whose declared Content-Length exceeds OAUTH_HUB_MAX_BODY_BYTES without pulling the stream', async () => {
+    for (const status of [200, 401]) {
+      let pulled = 0;
+      let cancelled = false;
+      const client = new OAuthHubClient({
+        baseUrl: HUB_URL,
+        apiKey: API_KEY,
+        fetch: async () => {
+          const stream = new ReadableStream<Uint8Array>(
+            {
+              pull(controller) {
+                pulled += 1;
+                controller.enqueue(new TextEncoder().encode(JSON.stringify({ access_token: 'RAW-SECRET-TOKEN', apiKey: API_KEY })));
+                controller.close();
+              },
+              cancel() {
+                cancelled = true;
+              },
+            },
+            new CountQueuingStrategy({ highWaterMark: 0 }),
+          );
+          return new Response(stream, {
+            status,
+            headers: {
+              'content-type': 'application/json',
+              'content-length': String(OAUTH_HUB_MAX_BODY_BYTES + 1),
+            },
+          });
+        },
+      });
+
+      const err = await client.resolveCredential('youtube', CONN_ID).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(OAuthHubError);
+      expect(err).toMatchObject({ kind: 'transient', code: 'RESPONSE_TOO_LARGE' });
+      expect((err as Error).message).not.toContain(API_KEY);
+      expect((err as Error).message).not.toContain('RAW-SECRET-TOKEN');
+      expect(cancelled).toBe(true);
+      expect(pulled).toBe(0);
+    }
+  });
+
+  it('aborts chunked or spoofed-Content-Length streams once bytes exceed OAUTH_HUB_MAX_BODY_BYTES', async () => {
+    const chunkSize = 1024 * 1024;
+    const chunksToExceed = Math.floor(OAUTH_HUB_MAX_BODY_BYTES / chunkSize) + 1;
+
+    for (const headers of [
+      { 'content-type': 'application/json' },
+      { 'content-type': 'application/json', 'content-length': '64' },
+    ]) {
+      let pulled = 0;
+      let cancelled = false;
+      const client = new OAuthHubClient({
+        baseUrl: HUB_URL,
+        apiKey: API_KEY,
+        fetch: async () => {
+          const stream = new ReadableStream<Uint8Array>(
+            {
+              pull(controller) {
+                pulled += 1;
+                if (pulled === 1) {
+                  const prefix = `{"connectionId":"${CONN_ID}","provider":"youtube","access_token":"RAW-LEAK-${API_KEY}","padding":"`;
+                  const first = new Uint8Array(chunkSize).fill(97);
+                  first.set(new TextEncoder().encode(prefix));
+                  controller.enqueue(first);
+                } else {
+                  controller.enqueue(new Uint8Array(chunkSize).fill(97));
+                }
+              },
+              cancel() {
+                cancelled = true;
+              },
+            },
+            new CountQueuingStrategy({ highWaterMark: 0 }),
+          );
+          return new Response(stream, { status: 200, headers });
+        },
+      });
+
+      const err = await client.resolveCredential('youtube', CONN_ID).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(OAuthHubError);
+      expect(err).toMatchObject({ kind: 'transient', code: 'RESPONSE_TOO_LARGE' });
+      expect((err as Error).message).not.toContain(API_KEY);
+      expect((err as Error).message).not.toContain('RAW-LEAK');
+      expect(cancelled).toBe(true);
+      expect(pulled).toBe(chunksToExceed);
+    }
+  });
+
+  it('accepts multi-chunk UTF-8 JSON payloads right at OAUTH_HUB_MAX_BODY_BYTES', async () => {
+    const prefix = JSON.stringify({
+      connectionId: CONN_ID,
+      provider: 'facebook-page',
+      access_token: 'RAW-FB-TOKEN',
+      metadata: { displayName: 'Quán Cà Phê Việt', pad: '' },
+    });
+    const baseBytes = new TextEncoder().encode(prefix).byteLength;
+    const padLen = OAUTH_HUB_MAX_BODY_BYTES - baseBytes;
+    const exactJson = prefix.replace('"pad":""', `"pad":"${'x'.repeat(padLen)}"`);
+    const bytes = new TextEncoder().encode(exactJson);
+    expect(bytes.byteLength).toBe(OAUTH_HUB_MAX_BODY_BYTES);
+
+    // Split right across a multi-byte UTF-8 character in "Quán Cà Phê Việt".
+    const split = exactJson.indexOf('Quán') + 3;
+    const client = new OAuthHubClient({
+      baseUrl: HUB_URL,
+      apiKey: API_KEY,
+      fetch: async () => {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(bytes.subarray(0, split));
+            controller.enqueue(bytes.subarray(split, 2 * 1024 * 1024));
+            controller.enqueue(bytes.subarray(2 * 1024 * 1024));
+            controller.close();
+          },
+        });
+        return new Response(stream, { status: 200, headers: { 'content-type': 'application/json' } });
+      },
+    });
+
+    const cred = await client.resolveCredential('facebook-page', CONN_ID);
+    expect(cred.access_token).toBe('RAW-FB-TOKEN');
+    expect(cred.metadata.displayName).toBe('Quán Cà Phê Việt');
+  });
+
+  it('classifies mid-stream timeouts as TIMEOUT, mid-stream errors as NETWORK without leaking secrets, and invalid JSON as BAD_RESPONSE', async () => {
+    let timedOutCancelled = false;
+    const slowBodyClient = new OAuthHubClient({
+      baseUrl: HUB_URL,
+      apiKey: API_KEY,
+      timeoutMs: 15,
+      fetch: async () => {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('{"access_token":"PARTIAL'));
+          },
+          cancel() {
+            timedOutCancelled = true;
+          },
+        });
+        return new Response(stream, { status: 200, headers: { 'content-type': 'application/json' } });
+      },
+    });
+    const timeoutErr = await slowBodyClient.resolveCredential('youtube', CONN_ID).catch((e: unknown) => e);
+    expect(timeoutErr).toBeInstanceOf(OAuthHubError);
+    expect(timeoutErr).toMatchObject({ kind: 'transient', code: 'TIMEOUT' });
+    expect(timedOutCancelled).toBe(true);
+
+    const erroredBodyClient = new OAuthHubClient({
+      baseUrl: HUB_URL,
+      apiKey: API_KEY,
+      fetch: async () => {
+        const stream = new ReadableStream<Uint8Array>(
+          {
+            pull(controller) {
+              controller.error(new Error(`stream reset with ${API_KEY}`));
+            },
+          },
+          new CountQueuingStrategy({ highWaterMark: 0 }),
+        );
+        return new Response(stream, { status: 200, headers: { 'content-type': 'application/json' } });
+      },
+    });
+    const networkErr = await erroredBodyClient.resolveCredential('youtube', CONN_ID).catch((e: unknown) => e);
+    expect(networkErr).toBeInstanceOf(OAuthHubError);
+    expect(networkErr).toMatchObject({ kind: 'transient', code: 'NETWORK' });
+    expect((networkErr as Error).message).not.toContain(API_KEY);
+
+    const badJsonClient = new OAuthHubClient({
+      baseUrl: HUB_URL,
+      apiKey: API_KEY,
+      fetch: async () => new Response('not-json', { status: 200, headers: { 'content-type': 'text/plain' } }),
+    });
+    const badJsonErr = await badJsonClient.resolveCredential('youtube', CONN_ID).catch((e: unknown) => e);
+    expect(badJsonErr).toBeInstanceOf(OAuthHubError);
+    expect(badJsonErr).toMatchObject({ kind: 'transient', code: 'BAD_RESPONSE' });
   });
 });
