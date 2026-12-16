@@ -258,9 +258,10 @@ export function HrPitFinalizationPanel({
   const updateMut = useMutation({
     mutationFn: (vars: PitFinalizationUpdateVars) => rpc.hr.declarations.pitFinalization.update(vars),
     onMutate: async (vars) => {
-      const startedOrg = getRuntimeCurrentOrg();
+      const startedOrg = getCurrentOrg();
       const startedOrgSlug = orgSlugRef.current;
-      const previousCertRef = vars.certificate03Issued === false ? certRefById[vars.itemId] : undefined;
+      const hadPreviousCertRef = Object.hasOwn(certRefById, vars.itemId);
+      const previousCertRef = certRefById[vars.itemId];
       setActionError(null);
       if (vars.certificate03Issued === false) {
         setCertRefById((prev) => ({ ...prev, [vars.itemId]: '' }));
@@ -275,6 +276,7 @@ export function HrPitFinalizationPanel({
           queryKey: listQueryOptions.queryKey,
           previousData: undefined as HrPitFinalizationListResult | undefined,
           itemId: vars.itemId,
+          hadPreviousCertRef: false,
           previousCertRef: undefined as string | undefined,
         };
       }
@@ -291,6 +293,7 @@ export function HrPitFinalizationPanel({
         queryKey: listQueryOptions.queryKey,
         previousData,
         itemId: vars.itemId,
+        hadPreviousCertRef,
         previousCertRef,
       };
     },
@@ -328,8 +331,15 @@ export function HrPitFinalizationPanel({
       ) {
         queryClient.setQueryData(context.queryKey, context.previousData);
       }
-      if (mountedRef.current && sameOrg && context?.previousCertRef !== undefined) {
-        setCertRefById((prev) => ({ ...prev, [context.itemId]: context.previousCertRef! }));
+      if (mountedRef.current && sameOrg && vars.certificate03Issued === false) {
+        setCertRefById((prev) => {
+          if (context?.hadPreviousCertRef && context.previousCertRef !== undefined) {
+            return { ...prev, [context.itemId]: context.previousCertRef };
+          }
+          const next = { ...prev };
+          delete next[vars.itemId];
+          return next;
+        });
       }
       if (sameOrg) {
         const msg = errorMessage(err);
@@ -379,7 +389,7 @@ export function HrPitFinalizationPanel({
   });
 
   const handleDownloadPdf = async (itemId: string) => {
-    const startedOrg = getRuntimeCurrentOrg();
+    const startedOrg = getCurrentOrg();
     const startedOrgSlug = orgSlugRef.current;
     setActionError(null);
     setPdfNotice(null);
@@ -405,7 +415,7 @@ export function HrPitFinalizationPanel({
   };
 
   const handleSendToSign = async (item: HrPitFinalizationItemView) => {
-    const startedOrg = getRuntimeCurrentOrg();
+    const startedOrg = getCurrentOrg();
     const startedOrgSlug = orgSlugRef.current;
     setActionError(null);
     setBusySignItemId(item.id);
@@ -654,6 +664,7 @@ export function HrPitFinalizationPanel({
       ) : (
         <ul className="divide-y divide-border overflow-hidden rounded-md bg-muted/30">
           {items.map((item) => {
+            const rowUpdating = updateMut.isPending && updateMut.variables?.itemId === item.id;
             const certRefDraft = certRefById[item.id] ?? item.certificate03Ref ?? '';
             const canSendToSign =
               signEnabled &&
@@ -731,11 +742,8 @@ export function HrPitFinalizationPanel({
                         size="sm"
                         variant={signEnabled ? 'outline' : 'default'}
                         className={PHONE_TARGET}
-                        loading={
-                          updateMut.isPending &&
-                          updateMut.variables?.itemId === item.id &&
-                          updateMut.variables?.authorizationStatus === 'authorized'
-                        }
+                        loading={rowUpdating && updateMut.variables?.authorizationStatus === 'authorized'}
+                        disabled={rowUpdating}
                         onClick={() =>
                           updateMut.mutate({
                             itemId: item.id,
@@ -755,11 +763,8 @@ export function HrPitFinalizationPanel({
                           size="sm"
                           variant="ghost"
                           className={PHONE_TARGET}
-                          loading={
-                            updateMut.isPending &&
-                            updateMut.variables?.itemId === item.id &&
-                            updateMut.variables?.authorizationStatus === 'declined'
-                          }
+                          loading={rowUpdating && updateMut.variables?.authorizationStatus === 'declined'}
+                          disabled={rowUpdating}
                           onClick={() =>
                             updateMut.mutate({
                               itemId: item.id,
@@ -797,11 +802,8 @@ export function HrPitFinalizationPanel({
                       size="sm"
                       variant="outline"
                       className={PHONE_TARGET}
-                      loading={
-                        updateMut.isPending &&
-                        updateMut.variables?.itemId === item.id &&
-                        updateMut.variables?.certificate03Issued !== undefined
-                      }
+                      loading={rowUpdating && updateMut.variables?.certificate03Issued !== undefined}
+                      disabled={rowUpdating}
                       onClick={() => {
                         const nextIssued = !item.certificate03Issued;
                         updateMut.mutate({

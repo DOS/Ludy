@@ -331,14 +331,27 @@ export function HrBhxhC12ReconcilePanel({ orgSlug }: { orgSlug: string }) {
           : { headers: filePayload.headers, rows: filePayload.rows }),
         matchByInsuranceNumber,
       }),
-    onSuccess: async (res) => {
-      setSelectedSaved(res.reconcile);
-      setPreview(null);
+    onMutate: () => ({
+      startedOrg: getCurrentOrg(),
+      startedOrgSlug: orgSlugRef.current,
+    }),
+    onSuccess: async (res, _vars, context) => {
+      const sameOrg =
+        !context ||
+        (context.startedOrg === getCurrentOrg() && context.startedOrgSlug === orgSlugRef.current);
+      if (!sameOrg) return;
+      if (mountedRef.current) {
+        setSelectedSaved(res.reconcile);
+        setPreview(null);
+      }
       toast(t('toast.saved'));
-      await historyQ.refetch();
+      if (mountedRef.current) await historyQ.refetch();
     },
-    onError: (err) => {
-      if (!isStepUpRequired(err)) toast(errorMessage(err), 'error');
+    onError: (err, _vars, context) => {
+      const sameOrg =
+        !context ||
+        (context.startedOrg === getCurrentOrg() && context.startedOrgSlug === orgSlugRef.current);
+      if (sameOrg && !isStepUpRequired(err)) toast(errorMessage(err), 'error');
     },
   });
 

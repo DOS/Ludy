@@ -330,11 +330,8 @@ const { HrDeclarationsContent } = await import('../src/routes/hr-declarations.ts
 const { HrBankTemplatesContent, HrBankTemplatesPage } = await import('../src/routes/hr-bank-templates.tsx');
 const { HrBhxhC12ReconcilePanel } = await import('../src/components/hr-bhxh-c12-panel.tsx');
 const { HrBhxhFundPackCard } = await import('../src/components/hr-bhxh-fund-pack-card.tsx');
-const { HrBhxhFundReconcilePanel } = await import('../src/components/hr-bhxh-fund-reconcile-panel.tsx');
 const { HrFilingPackCard } = await import('../src/components/hr-filing-pack-card.tsx');
-const { HrPayrollGlReconcilePanel } = await import('../src/components/hr-payroll-gl-reconcile-panel.tsx');
 const { HrPitAnnualPackCard } = await import('../src/components/hr-pit-annual-pack-card.tsx');
-const { HrPitAnnualReconcilePanel } = await import('../src/components/hr-pit-annual-reconcile-panel.tsx');
 const { HrPitFinalizationPanel, applyOptimisticPitUpdate } = await import(
   '../src/components/hr-pit-finalization-panel.tsx'
 );
@@ -570,14 +567,17 @@ function installDownloadMocks() {
   });
   (globalThis as unknown as { URL: typeof URL }).URL = fakeUrl;
   const printSpy = vi.fn();
-  const origPrint = (globalThis as unknown as { print?: () => void }).print;
-  (globalThis as unknown as { print: () => void }).print = printSpy;
+  const printGlobal = globalThis as unknown as { print?: (() => void) | undefined };
+  const hasOwnPrint = Object.hasOwn(printGlobal, 'print');
+  const origPrint = printGlobal.print;
+  printGlobal.print = printSpy;
   return {
     createdLinks,
     printSpy,
     restore: () => {
       (globalThis as unknown as { URL: typeof URL }).URL = origUrl;
-      (globalThis as unknown as { print?: () => void }).print = origPrint;
+      if (hasOwnPrint) printGlobal.print = origPrint;
+      else delete printGlobal.print;
     },
   };
 }
@@ -660,15 +660,7 @@ describe('Stage 32 S32-2 /hr/declarations and /hr/bank-templates UI/UX craft (#9
       root.render(
         <QueryClientProvider client={testState.queryClient}>
           <I18nProvider>
-            <div>
-              <HrFilingPackCard orgSlug="org-a" />
-              <HrBhxhFundPackCard orgSlug="org-a" />
-              <HrPitAnnualPackCard orgSlug="org-a" />
-              <HrPayrollGlReconcilePanel orgSlug="org-a" />
-              <HrBhxhFundReconcilePanel orgSlug="org-a" />
-              <HrPitAnnualReconcilePanel orgSlug="org-a" />
-              <HrDeclarationsContent orgSlug="org-a" />
-            </div>
+            <HrDeclarationsContent orgSlug="org-a" />
           </I18nProvider>
         </QueryClientProvider>,
       );
@@ -681,6 +673,8 @@ describe('Stage 32 S32-2 /hr/declarations and /hr/bank-templates UI/UX craft (#9
       'hr-gl-reconcile-skeleton',
       'hr-bhxh-fund-reconcile-skeleton',
       'hr-pit-annual-reconcile-skeleton',
+      'hr-c12-history-skeleton',
+      'hr-pit-finalization-skeleton',
     ];
     for (const tid of expectedSkeletonTestIds) {
       const el = container.querySelector(`[data-testid="${tid}"]`);
@@ -692,7 +686,7 @@ describe('Stage 32 S32-2 /hr/declarations and /hr/bank-templates UI/UX craft (#9
     expect(container.textContent).not.toContain(viMessages.hrDeclarations.bhxhPack.loading);
     expect(container.textContent).not.toContain(viMessages.hrDeclarations.pitAnnualPack.loading);
 
-    // Declarations viewPending & laborCheckPending skeletons
+    // Declarations viewPending, laborCheckPending & C12 previewMut skeletons
     testState.apiFetchImpl = () => new Promise<Response>(() => undefined);
     await act(async () => {
       clickNode(container.querySelector('[data-testid="hr-decl-view"]')!);
@@ -710,6 +704,22 @@ describe('Stage 32 S32-2 /hr/declarations and /hr/bank-templates UI/UX craft (#9
     const lySkel = container.querySelector('[data-testid="hr-decl-ly-skeleton"]');
     expect(lySkel).not.toBeNull();
     expect(lySkel!.getAttribute('aria-busy')).toBe('true');
+
+    const c12File = container.querySelector('[data-testid="hr-c12-file"]')! as FakeDomNode & {
+      files?: Array<{ name: string; size: number; arrayBuffer: () => Promise<ArrayBuffer> }>;
+    };
+    const csvBuf = new TextEncoder().encode('Ho ten,Muc dong\nNguyen Van A,10000000').buffer;
+    c12File.files = [{ name: 'c12.csv', size: csvBuf.byteLength, arrayBuffer: async () => csvBuf }];
+    await act(async () => {
+      c12File.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+    });
+    await waitUntil(
+      () => container.querySelector('[data-testid="hr-c12-preview-skeleton"]') !== null,
+      'C12 preview skeleton rendered',
+    );
+    const c12PreviewSkel = container.querySelector('[data-testid="hr-c12-preview-skeleton"]')!;
+    expect(c12PreviewSkel.getAttribute('aria-busy')).toBe('true');
+    expect(c12PreviewSkel.getAttribute('role')).not.toBe('status');
   });
 
   it('optimistically saves/removes bank templates with row-scoped loading, toast(), rollback, and cross-org safety', async () => {
