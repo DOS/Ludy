@@ -7716,6 +7716,7 @@ export const en = {
         singleApprovedNotice: 'Successfully approved {count} request(s).',
         singleRejectedNotice: 'Rejected {count} request(s).',
         cleanBatchApprovedNotice: 'Clean-group batch approved {count} request(s).',
+        actionFailedToast: 'Could not save decision; restored previous state: {message}',
       },
       queue: {
         title: 'Department L1 approval queue',

@@ -25,11 +25,13 @@ import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Skeleton } from '@ludy/ui/components/skeleton';
 import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { cn } from '@ludy/ui/lib/utils';
 import { HrApprovalPeekSheet } from '../components/hr-approval-peek.tsx';
+import { scrollAndHighlightTarget } from '../components/hr/hr-scroll-arrival.ts';
 import { normalizeLeaveDaysInput } from '../components/hr-leave-panel.tsx';
 import { HrSelfOnboardingCard, HrSelfOvertimeCard, type HrOvertimeCardPrefill } from '../components/hr-onboarding-ot-card.tsx';
 import { HrSelfAdvanceTripCards, type HrSelfAdvancePrefill } from '../components/hr-stage6b-cards.tsx';
@@ -283,6 +285,30 @@ export function SelfPayslipDetail({
   );
 }
 
+function HrMyOverviewSkeleton() {
+  const tCommon = useTranslations('common');
+  return (
+    <div className="space-y-6" aria-busy="true" data-testid="hr-my-loading-skeleton">
+      <span className="sr-only">{tCommon('loading')}</span>
+      <div className="flex flex-wrap gap-2 border-b border-border pb-2">
+        {[0, 1, 2, 3].map((idx) => (
+          <Skeleton key={idx} className="h-8 w-28 rounded-md" />
+        ))}
+      </div>
+      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+        {[0, 1, 2, 3].map((idx) => (
+          <Skeleton key={idx} className="h-20 w-full rounded-xl" />
+        ))}
+      </div>
+      <div className="grid min-w-0 grid-cols-1 gap-6 xl:grid-cols-12">
+        <Skeleton className="h-44 w-full rounded-xl xl:col-span-5" />
+        <Skeleton className="h-44 w-full rounded-xl xl:col-span-7" />
+      </div>
+      <Skeleton className="h-64 w-full rounded-xl" />
+    </div>
+  );
+}
+
 export type HrMyTab = 'overview' | 'attendance' | 'pay' | 'profile';
 
 export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {}) {
@@ -472,7 +498,7 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
       jumpRafRef.current = null;
       jumpTimerRef.current = null;
       const el = isSelector ? document.querySelector(selectorOrId) : document.getElementById(selectorOrId);
-      el?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+      scrollAndHighlightTarget(el);
     };
     if (typeof requestAnimationFrame === 'function') {
       jumpRafRef.current = requestAnimationFrame(run);
@@ -613,7 +639,7 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
       deepLinkedRunHandledRef.current = deepLinkedRunId;
       setOpenLineId(matched.lineId);
       if (typeof document !== 'undefined') {
-        document.getElementById('hr-my-payslips-section')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        scrollAndHighlightTarget(document.getElementById('hr-my-payslips-section'));
       }
     }
   }, [deepLinkedRunId, payslips, payslipsQ.isPending]);
@@ -636,7 +662,7 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
       <PageHeader title={t('title')} subtitle={t('subtitle')} info={t('subtitleInfo')} />
 
       {meQ.isError && <LoadError error={meQ.error} refetch={meQ.refetch} isFetching={meQ.isFetching} />}
-      {profileQ.isPending && <TableSkeleton columns={3} />}
+      {profileQ.isPending && <HrMyOverviewSkeleton />}
       {profileQ.error && <LoadError error={profileQ.error} refetch={profileQ.refetch} isFetching={profileQ.isFetching} />}
 
       {profile && !linked && (
@@ -659,7 +685,7 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
           className="space-y-6"
           data-testid="hr-my-tabs"
         >
-          <TabsList variant="line" className="w-full justify-start overflow-x-auto border-b border-border pb-1 print:hidden" aria-label={t('tabs.label')}>
+          <TabsList variant="line" className="w-full justify-start overflow-x-auto border-b border-border pb-1.5 print:hidden" aria-label={t('tabs.label')}>
             <TabsTrigger value="overview" className="flex-none px-3" data-testid="hr-my-tab-overview">
               {t('tabs.overview')}
             </TabsTrigger>
@@ -675,91 +701,131 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
           </TabsList>
 
           <TabsContent value="overview" className="space-y-6">
-            {linked && (
-              <StatStrip columns={4} data-testid="hr-my-stat-strip">
-                <StatCard
-                  label={t('leave.remaining')}
-                  value={balanceQ.data?.balance?.remainingAnnualDays ?? '-'}
-                />
-                <StatCard
-                  label={t('payslips.net')}
-                  value={latestPayslip ? f.money(latestPayslip.net, 'VND') : '-'}
-                  {...(latestPayslip ? { hint: latestPayslip.month } : {})}
-                />
-                <StatCard
-                  label={t('leave.myRequestsTitle')}
-                  value={f.number(pendingMyLeaveCount)}
-                />
-                <StatCard
-                  label={managesTeam ? t('teamQueue.title') : t('profile.department')}
-                  value={managesTeam ? f.number(pendingTeamLeaveCount) : (profile.departmentName ?? t('profile.unassigned'))}
-                />
-              </StatStrip>
-            )}
+            {/* Top Action Zone */}
+            <div className="space-y-6" data-testid="hr-my-action-hero">
+              {linked && (
+                <StatStrip columns={4} data-testid="hr-my-stat-strip">
+                  <StatCard
+                    label={t('leave.remaining')}
+                    value={balanceQ.data?.balance?.remainingAnnualDays ?? '-'}
+                  />
+                  <StatCard
+                    label={t('payslips.net')}
+                    value={latestPayslip ? f.money(latestPayslip.net, 'VND') : '-'}
+                    {...(latestPayslip ? { hint: latestPayslip.month } : {})}
+                  />
+                  <StatCard
+                    label={t('leave.myRequestsTitle')}
+                    value={f.number(pendingMyLeaveCount)}
+                  />
+                  <StatCard
+                    label={managesTeam ? t('teamQueue.title') : t('profile.department')}
+                    value={managesTeam ? f.number(pendingTeamLeaveCount) : (profile.departmentName ?? t('profile.unassigned'))}
+                  />
+                </StatStrip>
+              )}
 
-            {linked && (
-              <HrSelfServiceHubPanel linked={linked} onJumpToSection={handleJumpToSection} />
-            )}
-
-            <HrTeamManagerConsolePanel key={slug || 'default'} />
-
-            {(linked || isOrgManagerRole) && (
-              <HrSelfCoworkerCard
-                key={slug || 'default'}
-                linked={linked}
-                onApplyLeave={handleApplyLeaveDraft}
-                onApplyOvertime={handleApplyOvertimeDraft}
-                onApplyCorrection={handleApplyCorrectionDraft}
-                onApplySalaryAdvance={handleApplySalaryAdvanceDraft}
-                onApplyProfileChange={handleApplyProfileChangeDraft}
-                onApplyEmploymentLetter={handleApplyEmploymentLetterDraft}
-              />
-            )}
-
-            {linked && (
-              <Card className="block p-4" data-testid="hr-my-profile">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h2 className="text-base font-medium text-foreground">{t('profile.title')}</h2>
-                  <Badge variant={profile.status === 'active' ? 'default' : 'secondary'}>
-                    {profile.status === 'ended' ? t('profile.statusEnded') : t('profile.statusActive')}
-                  </Badge>
+              {(linked || isOrgManagerRole) && (
+                <div className="grid min-w-0 grid-cols-1 gap-6 xl:grid-cols-12">
+                  {linked && (
+                    <div className="min-w-0 xl:col-span-5 [&>[data-slot=card]]:my-0 [&>[data-slot=card]]:h-full">
+                      <HrAttendanceCheckinCard enabled={linked} onPrefillCorrection={handleRowCorrectionPrefill} />
+                    </div>
+                  )}
+                  <div
+                    className={cn(
+                      'min-w-0 [&>[data-slot=card]]:my-0 [&>[data-slot=card]]:h-full',
+                      linked ? 'xl:col-span-7' : 'xl:col-span-12',
+                    )}
+                  >
+                    <HrSelfCoworkerCard
+                      key={slug || 'default'}
+                      linked={linked}
+                      onApplyLeave={handleApplyLeaveDraft}
+                      onApplyOvertime={handleApplyOvertimeDraft}
+                      onApplyCorrection={handleApplyCorrectionDraft}
+                      onApplySalaryAdvance={handleApplySalaryAdvanceDraft}
+                      onApplyProfileChange={handleApplyProfileChangeDraft}
+                      onApplyEmploymentLetter={handleApplyEmploymentLetterDraft}
+                    />
+                  </div>
                 </div>
-                <dl className="mt-3 grid gap-2 text-sm sm:grid-cols-3">
-                  <div>
-                    <dt className="text-xs text-subtle-foreground">{t('profile.employeeName')}</dt>
-                    <dd className="font-medium text-foreground" data-testid="hr-my-name">{profile.displayName}</dd>
-                  </div>
-                  <div>
-                    <dt className="text-xs text-subtle-foreground">{t('profile.legalEntity')}</dt>
-                    <dd>{profile.legalEntityName ?? t('profile.unassigned')}</dd>
-                  </div>
-                  <div>
-                    <dt className="text-xs text-subtle-foreground">{t('profile.department')}</dt>
-                    <dd>{profile.departmentName ?? t('profile.unassigned')}</dd>
-                  </div>
-                  <div>
-                    <dt className="text-xs text-subtle-foreground">{t('profile.manager')}</dt>
-                    <dd>{profile.departmentManagerName ?? t('profile.unassigned')}</dd>
-                  </div>
-                  <div>
-                    <dt className="text-xs text-subtle-foreground">{t('profile.jobTitle')}</dt>
-                    <dd>{profile.jobTitle ?? t('profile.unassigned')}</dd>
-                  </div>
-                  <div>
-                    <dt className="text-xs text-subtle-foreground">{t('profile.hireDate')}</dt>
-                    <dd>{profile.hireDate ? f.date(profile.hireDate) : t('profile.unassigned')}</dd>
-                  </div>
-                </dl>
-              </Card>
-            )}
+              )}
 
-            {linked && <HrAttendanceCheckinCard enabled={linked} onPrefillCorrection={handleRowCorrectionPrefill} />}
-            {linked && <HrSelfPulseCard />}
-            {linked && <HrSelfRecognitionDisciplineCard />}
-            {(linked || managesTeam) && <HrSelfAppraisalCard linked={linked} managesTeam={managesTeam} />}
-            {(linked || managesTeam) && <HrOkrPanel mode="self" />}
-            {(linked || managesTeam) && <HrOneOnOnePanel mode="self" />}
-            {(linked || managesTeam) && <HrTeamDirectoryWorkspace mode="self" canViewCoverage={managesTeam} />}
+              <HrTeamManagerConsolePanel key={slug || 'default'} expectManagerConsole={managesTeam} />
+
+              {linked && (
+                <HrSelfServiceHubPanel linked={linked} onJumpToSection={handleJumpToSection} />
+              )}
+            </div>
+
+            {/* Responsive 2-Column Workspace Bento */}
+            {(linked || managesTeam) && (
+              <div
+                className="grid min-w-0 grid-cols-1 gap-6 xl:grid-cols-2"
+                data-testid="hr-my-workspace-bento"
+              >
+                {linked && (
+                  <Card className="block min-w-0 p-4" data-testid="hr-my-profile">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h2 className="text-base font-medium text-balance text-foreground">{t('profile.title')}</h2>
+                      <Badge variant={profile.status === 'active' ? 'default' : 'secondary'}>
+                        {profile.status === 'ended' ? t('profile.statusEnded') : t('profile.statusActive')}
+                      </Badge>
+                    </div>
+                    <dl className="mt-3 grid gap-3 border-t border-border/60 pt-3 text-sm sm:grid-cols-3">
+                      <div>
+                        <dt className="text-xs text-subtle-foreground">{t('profile.employeeName')}</dt>
+                        <dd className="font-medium text-foreground" data-testid="hr-my-name">{profile.displayName}</dd>
+                      </div>
+                      <div>
+                        <dt className="text-xs text-subtle-foreground">{t('profile.legalEntity')}</dt>
+                        <dd>{profile.legalEntityName ?? t('profile.unassigned')}</dd>
+                      </div>
+                      <div>
+                        <dt className="text-xs text-subtle-foreground">{t('profile.department')}</dt>
+                        <dd>{profile.departmentName ?? t('profile.unassigned')}</dd>
+                      </div>
+                      <div>
+                        <dt className="text-xs text-subtle-foreground">{t('profile.manager')}</dt>
+                        <dd>{profile.departmentManagerName ?? t('profile.unassigned')}</dd>
+                      </div>
+                      <div>
+                        <dt className="text-xs text-subtle-foreground">{t('profile.jobTitle')}</dt>
+                        <dd>{profile.jobTitle ?? t('profile.unassigned')}</dd>
+                      </div>
+                      <div>
+                        <dt className="text-xs text-subtle-foreground">{t('profile.hireDate')}</dt>
+                        <dd>{profile.hireDate ? f.date(profile.hireDate) : t('profile.unassigned')}</dd>
+                      </div>
+                    </dl>
+                  </Card>
+                )}
+
+                {linked && (
+                  <div className="min-w-0 [content-visibility:auto] [contain-intrinsic-size:auto_320px] [&>[data-slot=card]]:my-0 [&>[data-slot=card]]:h-full">
+                    <HrSelfPulseCard />
+                  </div>
+                )}
+                {linked && (
+                  <div className="min-w-0 [content-visibility:auto] [contain-intrinsic-size:auto_340px] [&>[data-slot=card]]:my-0 [&>[data-slot=card]]:h-full">
+                    <HrSelfRecognitionDisciplineCard />
+                  </div>
+                )}
+                <div className="min-w-0 [content-visibility:auto] [contain-intrinsic-size:auto_340px] [&>[data-slot=card]]:my-0 [&>[data-slot=card]]:h-full">
+                  <HrSelfAppraisalCard linked={linked} managesTeam={managesTeam} />
+                </div>
+                <div className="min-w-0 [content-visibility:auto] [contain-intrinsic-size:auto_360px] [&>[data-slot=card]]:my-0 [&>[data-slot=card]]:h-full">
+                  <HrOkrPanel mode="self" />
+                </div>
+                <div className="min-w-0 [content-visibility:auto] [contain-intrinsic-size:auto_360px] [&>[data-slot=card]]:my-0 [&>[data-slot=card]]:h-full">
+                  <HrOneOnOnePanel mode="self" />
+                </div>
+                <div className="min-w-0 xl:col-span-2 [content-visibility:auto] [contain-intrinsic-size:auto_420px] [&>[data-slot=card]]:my-0">
+                  <HrTeamDirectoryWorkspace mode="self" canViewCoverage={managesTeam} />
+                </div>
+              </div>
+            )}
           </TabsContent>
 
           <TabsContent value="attendance" className="space-y-6">
@@ -1258,7 +1324,7 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
 
           <TabsContent value="pay" className="space-y-6">
             {linked && (
-              <div id="hr-my-payslips">
+              <div id="hr-my-payslips" className="rounded-xl">
               <Card id="hr-my-payslips-section" className="block space-y-3 p-4" data-testid="hr-my-payslips">
           <div>
             <h2 className="text-base font-medium text-foreground">{t('payslips.title')}</h2>
@@ -1314,7 +1380,7 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
 
             {linked && <HrSelfCompensationCard />}
             {linked && (
-              <div id="hr-my-pit">
+              <div id="hr-my-pit" className="rounded-xl">
                 <HrSelfPitAuthorizationCard />
               </div>
             )}
@@ -1324,12 +1390,12 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
 
           <TabsContent value="profile" className="space-y-6">
             {linked && (
-              <div id="hr-my-onboarding">
+              <div id="hr-my-onboarding" className="rounded-xl">
                 <HrSelfOnboardingCard />
               </div>
             )}
             {linked && (
-              <div id="hr-my-profile-letters">
+              <div id="hr-my-profile-letters" className="rounded-xl">
                 <HrSelfProfileLettersCard
                   linked={linked}
                   prefillProfileChange={profileChangePrefill}
@@ -1338,14 +1404,14 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
               </div>
             )}
             {linked && (
-              <div id="hr-my-documents">
+              <div id="hr-my-documents" className="rounded-xl">
                 <HrSelfEmployeeDocumentsCard />
               </div>
             )}
             {linked && <HrSelfCertificatesCard />}
             {linked && <HrSelfAssetsCard />}
             {linked && (
-              <div id="hr-my-policies">
+              <div id="hr-my-policies" className="rounded-xl">
                 <HrSelfPoliciesCard />
               </div>
             )}
