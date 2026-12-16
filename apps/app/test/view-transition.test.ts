@@ -21,9 +21,9 @@ describe('startSafeViewTransition', () => {
   });
 
   it('bypasses transition under prefers-reduced-motion: reduce', () => {
-    vi.stubGlobal('matchMedia', (query: string) => ({
-      matches: query === '(prefers-reduced-motion: reduce)',
-    }));
+    vi.stubGlobal('window', {
+      matchMedia: (query: string) => ({ matches: query === '(prefers-reduced-motion: reduce)' })
+    });
     
     const startSpy = vi.fn();
     vi.stubGlobal('document', { startViewTransition: startSpy });
@@ -38,9 +38,9 @@ describe('startSafeViewTransition', () => {
   });
 
   it('catches AbortError on ready and finished promises without unhandled rejection', () => {
-    vi.stubGlobal('matchMedia', () => ({
-      matches: false,
-    }));
+    vi.stubGlobal('window', {
+      matchMedia: () => ({ matches: false })
+    });
     
     let _updateCalled = false;
     const update = () => { _updateCalled = true; };
