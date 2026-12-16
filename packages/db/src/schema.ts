@@ -1186,15 +1186,13 @@ export type FixedAssetTable = Refine<
 
 // General journal vouchers (#888): phiếu kế toán khác, NVK. The insert trigger numbers each one per org (any number
 // given is replaced), and rows never change.
-export type AdInvoicePostingTable = {
-  org_id: string;
-  id: Generated<string>;
-  legal_entity_id: LegalEntityColumn;
-  ad_invoice_id: string;
-  journal_voucher_id: string;
-  proposal_id: string;
-  created_at: Generated<string>;
-};
+export type AdInvoicePostingTable = Refine<
+  G.FinanceAdInvoicePostingTable,
+  {
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
 
 export type JournalVoucherTable = Refine<
   G.FinanceJournalVoucherTable,
@@ -3982,6 +3980,7 @@ type Refined = Tables<{
   'ludy_finance.legal_entity_books': LegalEntityBooksTable;
   'ludy_finance.input_vat_check': InputVatCheckTable;
   'ludy_finance.entry_review_mark': EntryReviewMarkTable;
+  'ludy_finance.ad_invoice_posting': AdInvoicePostingTable;
   'ludy_finance.export_template': ExportTemplateTable;
   'ludy_finance.fct_assessment': FctAssessmentTable;
   'ludy_finance.tax_filing_receipt': TaxFilingReceiptTable;
@@ -4026,6 +4025,4 @@ type Refined = Tables<{
 type BaseDatabase = { [K in keyof G.Database]: K extends keyof Refined ? Refined[K] : G.Database[K] };
 
 // Every table ludy_tenant may read: the generated table type, or its refinement above.
-export interface Database extends BaseDatabase {
-  'ludy_finance.ad_invoice_posting': AdInvoicePostingTable;
-}
+export interface Database extends BaseDatabase {}

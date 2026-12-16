@@ -88,6 +88,7 @@ export interface LudyEmailSchema {
 
 export interface LudyFinanceSchema {
   'ludy_finance.account': FinanceAccountTable;
+  'ludy_finance.ad_invoice_posting': FinanceAdInvoicePostingTable;
   'ludy_finance.bank_account_number': FinanceBankAccountNumberTable;
   'ludy_finance.bank_account_rule': FinanceBankAccountRuleTable;
   'ludy_finance.bank_feed_account': FinanceBankFeedAccountTable;
@@ -1794,6 +1795,17 @@ export interface FinanceAccountTable {
   name: ColumnType<string, NotGranted, NotGranted>;
   parent_code: ColumnType<string | null, NotGranted, NotGranted>;
   standard: ColumnType<string, NotGranted, NotGranted>;
+}
+
+/** ludy_finance.ad_invoice_posting */
+export interface FinanceAdInvoicePostingTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  ad_invoice_id: ColumnType<string, string, NotGranted>;
+  journal_voucher_id: ColumnType<string, string, NotGranted>;
+  proposal_id: ColumnType<string, string, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
 }
 
 /** ludy_finance.bank_account_number */
