@@ -49,7 +49,7 @@ const STACKED_TABLE_CLASS =
   'max-md:[&_tr]:block max-md:[&_tr]:rounded-lg max-md:[&_tr]:border max-md:[&_tr]:border-border max-md:[&_tr]:bg-card max-md:[&_tr]:p-3 ' +
   'max-md:[&_tbody_tr:last-child]:border-b ' +
   'max-md:[&_td]:block max-md:[&_td]:px-0 max-md:[&_td]:py-1 max-md:[&_td]:text-left ' +
-  'max-md:[&_td[data-label]:not(:empty)]:before:mb-0.5 max-md:[&_td[data-label]:not(:empty)]:before:block max-md:[&_td[data-label]:not(:empty)]:before:text-xs max-md:[&_td[data-label]:not(:empty)]:before:font-medium max-md:[&_td[data-label]:not(:empty)]:before:text-subtle-foreground max-md:[&_td[data-label]:not(:empty)]:before:content-[attr(data-label)]';
+  'max-md:[&_td[data-label]:not(:empty)]:before:mb-0.5 max-md:[&_td[data-label]:not(:empty)]:before:block max-md:[&_td[data-label]:not(:empty)]:before:text-xs max-md:[&_td[data-label]:not(:empty)]:before:font-medium max-md:[&_td[data-label]:not(:empty)]:before:text-muted-foreground max-md:[&_td[data-label]:not(:empty)]:before:content-[attr(data-label)]';
 
 export type TeamQueueCategoryFilter = 'all' | HrTeamManagerQueueKind;
 export type TeamQueueReadinessFilter = 'all' | 'clean' | 'review';
@@ -158,16 +158,24 @@ function coverageDaySurfaceClass(
   riskLevel: HrTeamManagerCoverageRiskLevel,
   selected: boolean,
 ): string {
+  // Keep every day tile on solid bg-card with semantic left border accents so warning/destructive
+  // badges and secondary metrics never stack translucent tints below WCAG 2.2 AA contrast (#9078).
+  const riskAccent =
+    riskLevel === 'risk'
+      ? 'border-l-4 border-l-destructive dark:border-l-destructive'
+      : riskLevel === 'watch'
+        ? 'border-l-4 border-l-warning dark:border-l-warning'
+        : '';
   if (selected) {
-    return 'border-primary bg-primary/10 ring-2 ring-primary/40';
+    return `border-primary bg-card ring-2 ring-primary/40 hover:bg-muted/30 dark:border-primary dark:bg-card dark:hover:bg-muted/40 ${riskAccent}`.trim();
   }
   if (riskLevel === 'risk') {
-    return 'border-destructive/40 bg-destructive/10 hover:bg-destructive/15';
+    return `border-destructive/50 bg-card hover:bg-muted/30 dark:border-destructive/50 dark:bg-card dark:hover:bg-muted/40 ${riskAccent}`;
   }
   if (riskLevel === 'watch') {
-    return 'border-warning/40 bg-warning/10 hover:bg-warning/15';
+    return `border-warning/50 bg-card hover:bg-muted/30 dark:border-warning/50 dark:bg-card dark:hover:bg-muted/40 ${riskAccent}`;
   }
-  return 'border-border bg-card hover:bg-muted/40';
+  return 'border-border bg-card hover:bg-muted/40 dark:border-border dark:bg-card dark:hover:bg-muted/40';
 }
 
 function attentionFlagBadgeVariant(flag: string): 'destructive' | 'warning' | 'outline' {
@@ -752,12 +760,12 @@ export function HrTeamManagerConsolePanel({
                 <div className="text-sm font-semibold text-foreground tabular-nums">
                   {t('coverage.ratioLabel', { pct: f.number(day.coveragePct) })}
                   {day.projectedCoveragePct < day.coveragePct && (
-                    <span className="ml-1.5 text-xs font-normal text-subtle-foreground">
+                    <span className="ml-1.5 text-xs font-normal text-muted-foreground">
                       ({t('coverage.projectedLabel', { pct: f.number(day.projectedCoveragePct) })})
                     </span>
                   )}
                 </div>
-                <div className="text-xs text-subtle-foreground tabular-nums">
+                <div className="text-xs text-muted-foreground tabular-nums">
                   {t('coverage.countsLabel', {
                     approved: f.number(day.approvedAbsenceCount),
                     pending: f.number(day.pendingLeaveCount),
@@ -904,7 +912,7 @@ export function HrTeamManagerConsolePanel({
                 })}
               </p>
               {cleanBatch.excludedCount > 0 && (
-                <p className="text-xs text-subtle-foreground">
+                <p className="text-xs text-muted-foreground">
                   {t('batch.confirmExclusions', { excluded: f.number(cleanBatch.excludedCount) })}
                 </p>
               )}
@@ -980,7 +988,7 @@ export function HrTeamManagerConsolePanel({
 
         {filteredQueue.length === 0 ? (
           <p
-            className="rounded-md border border-border bg-muted/20 p-3 text-sm text-subtle-foreground"
+            className="rounded-md border border-border bg-muted/20 p-3 text-sm text-muted-foreground"
             data-testid="hr-team-manager-console-queue-empty"
           >
             {t('queue.empty')}
@@ -1033,7 +1041,7 @@ export function HrTeamManagerConsolePanel({
                     <TableCell data-label={t('queue.cols.employee')}>
                       <div className="space-y-1">
                         <div className="font-medium text-foreground">{item.employeeName}</div>
-                        <div className="text-xs text-subtle-foreground tabular-nums">
+                        <div className="text-xs text-muted-foreground tabular-nums">
                           {item.employeeCode} · {item.departmentName}
                         </div>
                         {item.viaDelegation && (
@@ -1055,7 +1063,7 @@ export function HrTeamManagerConsolePanel({
                           </span>
                         </div>
                         <p className="text-xs text-muted-foreground">{item.summary}</p>
-                        <p className="text-xs text-subtle-foreground tabular-nums">
+                        <p className="text-xs text-muted-foreground tabular-nums">
                           {f.dateTime(item.submittedAt)}
                         </p>
                       </div>
@@ -1097,7 +1105,7 @@ export function HrTeamManagerConsolePanel({
                     <TableCell data-label={t('queue.cols.actions')}>
                       {item.isSelfBlocked ? (
                         <span
-                          className="text-xs text-subtle-foreground"
+                          className="text-xs text-muted-foreground"
                           data-testid={`hr-team-manager-console-no-action-${item.id}`}
                         >
                           {t('queue.selfBlockedHint')}
@@ -1238,7 +1246,7 @@ export function HrTeamManagerConsolePanel({
 
         {data.otCapWatch.length === 0 ? (
           <p
-            className="rounded-md border border-border bg-muted/20 p-3 text-sm text-subtle-foreground"
+            className="rounded-md border border-border bg-muted/20 p-3 text-sm text-muted-foreground"
             data-testid="hr-team-manager-console-ot-watch-empty"
           >
             {t('otWatch.empty')}
@@ -1275,7 +1283,7 @@ export function HrTeamManagerConsolePanel({
                 >
                   <TableCell data-label={t('otWatch.cols.employee')}>
                     <div className="font-medium text-foreground">{watch.employeeName}</div>
-                    <div className="text-xs text-subtle-foreground tabular-nums">
+                    <div className="text-xs text-muted-foreground tabular-nums">
                       {watch.employeeCode} · {watch.departmentName}
                     </div>
                   </TableCell>
@@ -1330,7 +1338,7 @@ export function HrTeamManagerConsolePanel({
               </Badge>
             </div>
             <p
-              className="text-xs text-subtle-foreground"
+              className="text-xs text-muted-foreground"
               data-testid="hr-team-manager-console-human-notice"
             >
               {t('ly.humanNotice')}
