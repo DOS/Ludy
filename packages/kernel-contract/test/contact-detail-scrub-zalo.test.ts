@@ -247,11 +247,48 @@ describe('scrubContactDetails: the same short word, or a single letter, between 
   });
 
   it('stays linear on 200k characters of figures joined by short words', () => {
-    for (const unit of ['zalo.me 1 em 2 em 3 em ', '1 a 2 b 3 c zalo.me ', 'zalo.me 12 x 34 x 56 x 78 x ', 'a 1 a 2 a 3 a 4 zalo.me ']) {
+    for (const unit of ['zalo.me 1 em 2 em 3 em ', '1 a 2 b 3 c zalo.me ', 'zalo.me 12 x 34 x 56 x 78 x ', 'a 1 a 2 a 3 a 4 zalo.me ', 'zalo.me xem m\u1eabu t\u1ee7 g\u1ed7 cao 800 x 600 x 180 mm ', 'zalo.me 0912 x 345 x 678 kg ', 'zalo.me 1 - - - 2 x 3 x 4 - - - kg ']) {
       const text = unit.repeat(Math.ceil(200_000 / unit.length)).slice(0, 200_000);
       const started = Date.now();
       scrubContactDetails(`${text}x`, 200);
       expect(Date.now() - started, unit).toBeLessThan(3000);
     }
   }, 60_000);
+});
+
+describe('scrubContactDetails: a unit next to the groups, the window that ends before it, counting words (#9192)', () => {
+  it('holds a number with its 0 whatever unit or counting word stands next to it', () => {
+    for (const text of [
+      'zalo.me 0912 x 345 x 678 kg',
+      'zalo.me kg 0912 x 345 x 678',
+      'zalo.me 0912 m 345 m 678',
+      'zalo.me 0912 con 345 con 678',
+      'zalo.me 0912 h 345 h 678',
+      'zalo.me 0912 em 345 em 678 c\u00e1i',
+      'zalo.me 0912 x 345 x 678 th\u00f9ng',
+      '0912 c\u00e2y 345 c\u00e2y 678 zalo.me',
+    ]) {
+      expect(scrubContactDetails(text, 300), text).toBe('');
+    }
+  });
+
+  it('keeps sizes with their unit whatever number of words stands in front of them', () => {
+    const words = ['xem', 'm\u1eabu', 't\u1ee7', 'g\u1ed7', 'cao', 'gi\u00e1', 'r\u1ebb', 'b\u00e0n', 'gh\u1ebf'];
+    for (let count = 0; count <= words.length; count += 1) {
+      const text = `https://shop.vn ${words.slice(0, count).join(' ')} 800 x 600 x 180 mm`;
+      expect(scrubContactDetails(text, 300), text).toContain('800 x 600 x 180 mm');
+    }
+    expect(scrubContactDetails('t\u1ee7 g\u1ed7 cao 800 x 600 x 180 mm, xem m\u1eabu gi\u00e1 r\u1ebb https://shop.vn', 300)).toContain('800 x 600 x 180 mm');
+  });
+
+  it('keeps lists of figures counted with a short word that the unit list had missed', () => {
+    for (const text of [
+      'www.acme.vn 92 c\u00e2y 85 c\u00e2y 51 c\u00e2y 5 c\u00e2y 32 c\u00e2y',
+      'https://shop.vn 12 t\u1ea5m 40 t\u1ea5m 7 t\u1ea5m 150 t\u1ea5m',
+      'zalo.me 88 qu\u1ea3 12 qu\u1ea3 305 qu\u1ea3 7 qu\u1ea3',
+      'zalo.me 15 t\u1edd 90 t\u1edd 245 t\u1edd 33 t\u1edd',
+    ]) {
+      expect(scrubContactDetails(text, 300), text).not.toBe('');
+    }
+  });
 });

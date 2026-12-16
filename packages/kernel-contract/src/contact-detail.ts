@@ -1050,9 +1050,12 @@ function windowKind(token: string): WindowKind {
 const DIGIT_GROUP = /[0-9\uff10-\uff19]+/gu;
 const WORDY_DIGITS_MAX = 12;
 const WORDY_PHONE_SHAPE = /^(?:0\d{9,10}|[35789]\d{8}|84\d{9,10})$/u;
+// A number that starts with its 0 is a phone number whatever words stand next to it (#9192); the 9 digits of a mobile number without its 0 can be a size or a count ("800 x 600 x 180 mm"), and so can 84 and 9 or 10 digits
+// ("84 kg 3304 kg 56 kg 1982 kg"), which a number written with +84 shares: that one stays excused by a unit, as the 9 digits.
+const WORDY_PHONE_PREFIXED = /^0\d{9,10}$/u;
 const WORDY_CONNECTORS: ReadonlySet<string> = new Set(['và', 'va', 'với', 'voi', 'hay', 'đến', 'den', 'tới', 'toi', 'and', 'or', 'to']);
 // Words that count or measure what the figure before them is ("2083 cái", "15 kg", "1200 x 600 mm"): a list of figures joined by one of them is a list of quantities.
-const WORDY_UNITS: ReadonlySet<string> = new Set(['cái', 'cai', 'chiếc', 'chiec', 'hộp', 'hop', 'gói', 'goi', 'bộ', 'bo', 'con', 'ly', 'đôi', 'doi', 'ml', 'l', 'k', 'tr', 'tỷ', 'ty', 'đ', 'd', 'm', 'kg', 'g', 'cm', 'mm', 'km', 'h', 'hz', 'gb', 'mb', 'tb', 'thùng', 'thung', 'xe', 'ca', 'lô', 'lo', 'sp', 'mét', 'met']);
+const WORDY_UNITS: ReadonlySet<string> = new Set(['cái', 'cai', 'chiếc', 'chiec', 'hộp', 'hop', 'gói', 'goi', 'bộ', 'bo', 'con', 'ly', 'đôi', 'doi', 'ml', 'l', 'k', 'tr', 'tỷ', 'ty', 'đ', 'd', 'm', 'kg', 'g', 'cm', 'mm', 'km', 'h', 'hz', 'gb', 'mb', 'tb', 'thùng', 'thung', 'xe', 'ca', 'lô', 'lo', 'sp', 'mét', 'met', 'cây', 'cay', 'tấm', 'tam', 'quả', 'qua', 'tờ', 'bao', 'lon', 'túi', 'tui', 'cặp', 'cap', 'lọ', 'hũ', 'hu', 'bài', 'cục']);
 // The letters of a short word, in lower case (the signs inside it left out).
 const shortWordKey = (token: string): string => trimEdges(token, '(["\'\u201c', ')]"\'\u201d:;,.').replace(/[^\p{L}]/gu, '').toLowerCase();
 const PURE_PHONE_TOKEN = /^[0-9\uff10-\uff19+()\-.\uff0b\uff08\uff09\uff0d\uff0e]+$/u;
@@ -1066,7 +1069,7 @@ function windowNumber(
   at: number,
   step: 1 | -1,
   wordy = false,
-): { first: number; last: number; digits: number; groups: number; letters: boolean } | null {
+): { first: number; last: number; digits: number; groups: number; letters: boolean; unit: boolean } | null {
   const items: { index: number; kind: WindowKind; digits: number; groups: number }[] = [];
   let ownTokens = 0;
   let letters = false;
@@ -1077,7 +1080,10 @@ function windowNumber(
   let gapWords: string[] = [];
   // The short word right in front of the first token of digits (the unit of sizes that are written before a link: "1200 x 600 x 1800 mm, xem https://...").
   let leadWord = '';
-  for (let i = at + step; i >= 0 && i < tokens.length && read < TOKENS_IN_WINDOW && scanned < 4 * TOKENS_IN_WINDOW; i += step) {
+  // The word right behind the last token of digits when a word of 4 letters or more ends the number, or the next one after the window when the window ends first (#9192: "800 x 600 x 180 mm" with five words in front).
+  let trailing = '';
+  let i = at + step;
+  for (; i >= 0 && i < tokens.length && read < TOKENS_IN_WINDOW && scanned < 4 * TOKENS_IN_WINDOW; i += step) {
     if (removed[i]) break;
     const token = tokens[i] as string;
     if (token === '') continue;
@@ -1096,7 +1102,10 @@ function windowNumber(
         if (gapWords.length > 2) break;
         continue;
       }
-      if (ownTokens > 0) break;
+      if (ownTokens > 0) {
+        if (gapWords.length === 0) trailing = shortWordKey(token);
+        break;
+      }
       items.length = 0;
       leadWord = kind === 'short' ? shortWordKey(token) : '';
       continue;
@@ -1114,15 +1123,32 @@ function windowNumber(
     }
   }
   if (ownTokens === 0) return null;
+  let unit = false;
   if (wordy) {
     // Only a number with words among its groups is read here (the others are the window's), of three tokens of digits at least, and the words are the same in every gap or single letters.
     if (ownTokens < 3 || gapKeys.length === 0) return null;
     const key = gapKeys[0] as string;
-    // A list of figures joined by a conjunction ("12 và 34 và 56") is no number; nor is a list of quantities with their unit ("15 kg 20 kg 30 kg"), or sizes with a unit behind them ("1200 x 600 x 1800 mm").
-    if (gapKeys.some((other) => other.split(' ').some((word) => WORDY_CONNECTORS.has(word) || WORDY_UNITS.has(word)))) return null;
-    if (gapWords.length > 0 && WORDY_UNITS.has(gapWords[0] as string)) return null;
-    if (WORDY_UNITS.has(leadWord)) return null;
+    // A list of figures joined by a conjunction ("12 và 34 và 56") is no number.
+    if (gapKeys.some((other) => other.split(' ').some((word) => WORDY_CONNECTORS.has(word)))) return null;
     if (!gapKeys.every((other) => other === key) && !gapKeys.every((other) => other.length === 1)) return null;
+    // The window ended right behind the last group: the next word is the unit of the figures ("tủ gỗ cao 800 x 600 x 180 mm" with five words in front of the sizes, #9192).
+    if (gapWords.length === 0 && trailing === '' && i >= 0 && i < tokens.length && (read >= TOKENS_IN_WINDOW || scanned >= 4 * TOKENS_IN_WINDOW)) {
+      let next = i;
+      let hops = 0;
+      while (next >= 0 && next < tokens.length && !removed[next] && hops < 4 * TOKENS_IN_WINDOW && (tokens[next] === '' || windowKind(tokens[next] as string) === 'filler')) {
+        next += step;
+        hops += 1;
+      }
+      if (hops < 4 * TOKENS_IN_WINDOW && next >= 0 && next < tokens.length && !removed[next]) {
+        const nextKind = windowKind(tokens[next] as string);
+        if (nextKind === 'short' || nextKind === 'long') trailing = shortWordKey(tokens[next] as string);
+      }
+    }
+    // A list of quantities with their unit ("15 kg 20 kg 30 kg"), or sizes with a unit behind them or in front of them ("1200 x 600 x 1800 mm") is no number: the caller drops it when its digits are the 9 of a mobile number without its 0.
+    unit =
+      gapKeys.some((other) => other.split(' ').some((word) => WORDY_UNITS.has(word))) ||
+      WORDY_UNITS.has(gapWords.length > 0 ? (gapWords[0] as string) : trailing) ||
+      WORDY_UNITS.has(leadWord);
   }
   // At the ends of the number such a figure is what it looks like ("A1 L2026 12/12", "ab12cd34ef56 500k"); among the tokens of digits it is a group of the number.
   while (items.length > 0 && (items[0] as { kind: WindowKind }).kind !== 'digits') items.shift();
@@ -1135,7 +1161,8 @@ function windowNumber(
   }
   const near = (items[0] as { index: number }).index;
   const far = (items[items.length - 1] as { index: number }).index;
-  return step === 1 ? { first: near, last: far, digits, groups, letters } : { first: far, last: near, digits, groups, letters };
+  const found = { digits, groups, letters, unit };
+  return step === 1 ? { first: near, last: far, ...found } : { first: far, last: near, ...found };
 }
 
 // The digits a run needs to be a phone number for the scrub: the same 7 as `stripPhoneRuns` (a number of 7 or 8 digits is a landline or a service number, a mobile number without its 0 has 9).
@@ -1194,7 +1221,7 @@ export function scrubContactDetails(raw: string, maxCodePoints: number): string 
           const found = windowNumber(tokens, kinds, removedAt, at, step, placed === 'wordy');
           // One group of digits is stripped by the phone runs on its own: only a number cut into groups needs the window.
           // A number with letters among its digits needs 9, a mobile number without its 0: codes of two or three small figures next to a link are no phone number.
-          if (found === null || found.groups < 2 || found.digits < (found.letters || placed === 'wordy' ? WINDOW_DIGITS_MIN + 1 : WINDOW_DIGITS_MIN)) continue;
+          if (found === null || found.groups < 2 || found.digits < (found.letters && placed !== 'wordy' ? WINDOW_DIGITS_MIN + 1 : WINDOW_DIGITS_MIN)) continue;
           // The wordy reading reads the size of a phone number only (9 to 12 digits): a list of quantities joined by the same unit ("2083 cái 13 cái 99 cái") is longer or shorter.
           if (placed === 'wordy' && found.digits > WORDY_DIGITS_MAX) continue;
           // And the shape of one: a 0 and 9 or 10 digits, a mobile number without its 0 (3, 5, 7, 8 or 9 and 8 more) or 84 and 9 or 10 digits: "1200 x 600 x 1800" (12006001800) is a size, no phone number.
@@ -1202,6 +1229,8 @@ export function scrubContactDetails(raw: string, maxCodePoints: number): string 
             let joined = '';
             for (let i = found.first; i <= found.last; i += 1) if (!removedAt[i]) joined += ((tokens[i] as string).match(DIGIT_GROUP) ?? []).join('');
             if (!WORDY_PHONE_SHAPE.test(joined)) continue;
+            // A unit next to the figures excuses the 9 digits of a mobile number without its 0 (or 84 and 9 or 10 digits) only: a number with its 0 is a phone number next to "kg" as well (#9192).
+            if (found.unit && !WORDY_PHONE_PREFIXED.test(joined)) continue;
           }
           // Tokens of digits with only spaces and signs between them ("1903 4567 8901") are one run that the phone runs strip whole: nothing to read.
           let plainRun = true;
