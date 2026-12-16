@@ -232,15 +232,7 @@ function validateRefMetadata(raw: unknown): Readonly<Record<string, string>> | u
   return Object.keys(clean).length > 0 ? Object.freeze({ ...clean }) : undefined;
 }
 
-// Returns null for non-hub secrets (100% passthrough for direct OAuth credentials).
-// Throws OAuthHubError('unknown', 'BAD_SECRET') only when kind === 'oauth_hub_ref' is malformed.
-export function parseOAuthHubRef(secret: string): OAuthHubRef | null {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(secret);
-  } catch {
-    return null;
-  }
+function validateOAuthHubRef(parsed: unknown): OAuthHubRef | null {
   if (!isRecord(parsed) || parsed.kind !== 'oauth_hub_ref') return null;
   if (parsed.version !== 1) throw new OAuthHubError('unknown', 'BAD_SECRET');
   if (typeof parsed.hubSlug !== 'string' || !isOAuthHubSlug(parsed.hubSlug)) {
@@ -263,8 +255,21 @@ export function parseOAuthHubRef(secret: string): OAuthHubRef | null {
   });
 }
 
+// Returns null for non-hub secrets (100% passthrough for direct OAuth credentials).
+// Throws OAuthHubError('unknown', 'BAD_SECRET') only when kind === 'oauth_hub_ref' is malformed.
+export function parseOAuthHubRef(raw: string): OAuthHubRef | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  return validateOAuthHubRef(parsed);
+}
+
 export function serializeOAuthHubRef(ref: OAuthHubRef): string {
-  const checked = parseOAuthHubRef(JSON.stringify(ref));
+  const snapshot = JSON.parse(JSON.stringify(ref)) as unknown;
+  const checked = validateOAuthHubRef(snapshot);
   if (!checked) throw new OAuthHubError('unknown', 'BAD_SECRET');
   return JSON.stringify(checked);
 }

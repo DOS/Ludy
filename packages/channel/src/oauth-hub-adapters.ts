@@ -33,6 +33,7 @@ import {
   parseOAuthHubRef,
   readOAuthHubError,
   type OAuthHubClient,
+  type OAuthHubCredential,
   type OAuthHubErrorKind,
   type OAuthHubSocialProviderId,
 } from './oauth-hub.ts';
@@ -50,10 +51,14 @@ export interface OAuthHubAdapterOptions {
 }
 
 type SecretResolution =
-  | { readonly ok: true; readonly isHub: boolean; readonly secret: string }
+  | { readonly ok: true; readonly isHub: true; readonly secret: string }
+  | { readonly ok: true; readonly isHub: false }
   | { readonly ok: false; readonly kind: OAuthHubErrorKind; readonly code: string; readonly retryAt?: Date | undefined };
 
-function classifyFailure(error: unknown): { ok: false; kind: OAuthHubErrorKind; code: string; retryAt?: Date | undefined } {
+type SecretFailure = Extract<SecretResolution, { ok: false }>;
+type SecretResolver = (secret: string, signal?: AbortSignal) => Promise<SecretResolution>;
+
+function classifyFailure(error: unknown): SecretFailure {
   const parsed = readOAuthHubError(error);
   if (parsed) {
     const code = parsed.code && SAFE_CODE.test(parsed.code) ? parsed.code : parsed.kind.toUpperCase();
@@ -82,78 +87,162 @@ function findInstagramPageMeta(accounts: unknown, externalAccountId: string): { 
   return {};
 }
 
-async function resolveSocialSecret(
+type HubCredentialFetch =
+  | { readonly done: true; readonly resolution: SecretResolution }
+  | { readonly done: false; readonly externalAccountId: string; readonly credential: OAuthHubCredential };
+
+async function fetchHubCredentialForRef(
   provider: OAuthHubSocialProviderId,
-  secret: string,
+  rawSecret: string,
+  client: OAuthHubClient,
+  allowDirect: boolean,
+  signal?: AbortSignal,
+): Promise<HubCredentialFetch> {
+  let ref: ReturnType<typeof parseOAuthHubRef>;
+  try {
+    ref = parseOAuthHubRef(rawSecret);
+  } catch (error) {
+    return { done: true, resolution: classifyFailure(error) };
+  }
+  if (ref === null) {
+    return {
+      done: true,
+      resolution: allowDirect ? { ok: true, isHub: false } : { ok: false, kind: 'token_expired', code: 'NO_HUB_REF' },
+    };
+  }
+  if (ref.hubSlug !== oauthHubSlugOf(provider)) {
+    return { done: true, resolution: { ok: false, kind: 'permission', code: 'PROVIDER_MISMATCH' } };
+  }
+  try {
+    const credential = await client.resolveCredential(ref.hubSlug, ref.hubConnectionId, signal);
+    return { done: false, externalAccountId: ref.externalAccountId, credential };
+  } catch (error) {
+    return { done: true, resolution: classifyFailure(error) };
+  }
+}
+
+// Resolves a hub pointer into an access-token-only transient secret (never copies any field from the parsed ref).
+async function resolveBearerTokenSecret(
+  provider: OAuthHubSocialProviderId,
+  rawSecret: string,
+  client: OAuthHubClient,
+  allowDirect: boolean,
+  signal?: AbortSignal,
+): Promise<SecretResolution> {
+  const fetched = await fetchHubCredentialForRef(provider, rawSecret, client, allowDirect, signal);
+  if (fetched.done) return fetched.resolution;
+  return { ok: true, isHub: true, secret: JSON.stringify({ accessToken: fetched.credential.access_token }) };
+}
+
+async function resolveFacebookPageSecret(
+  rawSecret: string,
   client: OAuthHubClient,
   graph: Graph,
   allowDirect: boolean,
   signal?: AbortSignal,
 ): Promise<SecretResolution> {
-  let ref: ReturnType<typeof parseOAuthHubRef>;
+  const fetched = await fetchHubCredentialForRef('facebook_page', rawSecret, client, allowDirect, signal);
+  if (fetched.done) return fetched.resolution;
   try {
-    ref = parseOAuthHubRef(secret);
-  } catch (error) {
-    return classifyFailure(error);
-  }
-  if (ref === null) {
-    if (!allowDirect) return { ok: false, kind: 'token_expired', code: 'NO_HUB_REF' };
-    return { ok: true, isHub: false, secret };
-  }
-  if (ref.hubSlug !== oauthHubSlugOf(provider)) {
-    return { ok: false, kind: 'permission', code: 'PROVIDER_MISMATCH' };
-  }
-  try {
-    const cred = await client.resolveCredential(ref.hubSlug, ref.hubConnectionId, signal);
-    if (provider === 'facebook_page') {
-      const pageToken = await resolveMetaPageAccessToken(graph, ref.externalAccountId, cred.access_token, cred.metadata);
-      return { ok: true, isHub: true, secret: JSON.stringify({ accessToken: pageToken }) };
-    }
-    if (provider === 'instagram') {
-      let pageId = ref.metadata?.pageId && NUMERIC_ID.test(ref.metadata.pageId) ? ref.metadata.pageId : undefined;
-      let pageAccessToken: string | undefined;
-      const metaMatch = findInstagramPageMeta(cred.metadata.accounts, ref.externalAccountId);
-      if (!pageId && metaMatch.pageId) pageId = metaMatch.pageId;
-      if (metaMatch.pageAccessToken) pageAccessToken = metaMatch.pageAccessToken;
-      const isPageToken = cred.metadata.token_type === 'page' || cred.metadata.is_page_token === true;
-      if (!pageId && !isPageToken) {
-        try {
-          const discovered = await discoverInstagramAccounts(graph, cred.access_token);
-          const matched = discovered.find((d) => d.id === ref.externalAccountId);
-          if (matched) {
-            pageId = matched.pageId;
-            pageAccessToken = matched.pageAccessToken;
-          }
-        } catch (error) {
-          if (error instanceof ConnectorError) {
-            const code = error.code;
-            if (code && ['401', '102', '190', '463', '467'].includes(code)) {
-              throw new OAuthHubError('token_expired', code);
-            }
-            if (error.kind === 'denied') throw new OAuthHubError('permission', code ?? '403');
-          }
-          throw new OAuthHubError('transient', 'META_DISCOVER_FAILED');
-        }
-      }
-      let token: string;
-      if (pageAccessToken) {
-        token = pageAccessToken;
-      } else if (isPageToken) {
-        token = cred.access_token;
-      } else if (pageId) {
-        token = await resolveMetaPageAccessToken(graph, pageId, cred.access_token, cred.metadata);
-      } else {
-        throw new OAuthHubError('permission', 'NO_PAGE_TOKEN');
-      }
-      return { ok: true, isHub: true, secret: JSON.stringify({ accessToken: token, pageId: pageId ?? '' }) };
-    }
-    return { ok: true, isHub: true, secret: JSON.stringify({ accessToken: cred.access_token }) };
+    const pageToken = await resolveMetaPageAccessToken(
+      graph,
+      fetched.externalAccountId,
+      fetched.credential.access_token,
+      fetched.credential.metadata,
+    );
+    return { ok: true, isHub: true, secret: JSON.stringify({ accessToken: pageToken }) };
   } catch (error) {
     return classifyFailure(error);
   }
 }
 
-type SecretFailure = Extract<SecretResolution, { ok: false }>;
+// Resolves Instagram's transient `{ accessToken, pageId }` purely from hub metadata and live Graph discovery (never copies ref fields).
+async function resolveInstagramSecret(
+  rawSecret: string,
+  client: OAuthHubClient,
+  graph: Graph,
+  allowDirect: boolean,
+  signal?: AbortSignal,
+): Promise<SecretResolution> {
+  const fetched = await fetchHubCredentialForRef('instagram', rawSecret, client, allowDirect, signal);
+  if (fetched.done) return fetched.resolution;
+  const { credential: cred, externalAccountId } = fetched;
+  try {
+    const metaMatch = findInstagramPageMeta(cred.metadata.accounts, externalAccountId);
+    const credPageRaw =
+      typeof cred.metadata.pageId === 'string'
+        ? cred.metadata.pageId
+        : typeof cred.metadata.page_id === 'string'
+          ? cred.metadata.page_id
+          : undefined;
+    const credPageId = credPageRaw && NUMERIC_ID.test(credPageRaw.trim()) ? credPageRaw.trim() : undefined;
+    let pageId: string | undefined = metaMatch.pageId ?? credPageId;
+    let pageAccessToken: string | undefined = metaMatch.pageAccessToken;
+    const isPageToken = cred.metadata.token_type === 'page' || cred.metadata.is_page_token === true;
+    if (!pageId && !isPageToken) {
+      try {
+        const discovered = await discoverInstagramAccounts(graph, cred.access_token);
+        const matched = discovered.find((d) => d.id === externalAccountId);
+        if (matched) {
+          pageId = matched.pageId;
+          pageAccessToken = matched.pageAccessToken;
+        }
+      } catch (error) {
+        if (error instanceof ConnectorError) {
+          const code = error.code;
+          if (code && ['401', '102', '190', '463', '467'].includes(code)) {
+            throw new OAuthHubError('token_expired', code);
+          }
+          if (error.kind === 'denied') throw new OAuthHubError('permission', code ?? '403');
+        }
+        throw new OAuthHubError('transient', 'META_DISCOVER_FAILED');
+      }
+    }
+    let token: string;
+    if (pageAccessToken) {
+      token = pageAccessToken;
+    } else if (isPageToken) {
+      token = cred.access_token;
+    } else if (pageId) {
+      token = await resolveMetaPageAccessToken(graph, pageId, cred.access_token, cred.metadata);
+    } else {
+      throw new OAuthHubError('permission', 'NO_PAGE_TOKEN');
+    }
+    return { ok: true, isHub: true, secret: JSON.stringify({ accessToken: token, pageId: pageId ?? '' }) };
+  } catch (error) {
+    return classifyFailure(error);
+  }
+}
+
+function makeSecretResolver(
+  provider: OAuthHubSocialProviderId,
+  client: OAuthHubClient,
+  graph: Graph,
+  allowDirect: boolean,
+): SecretResolver {
+  if (provider === 'facebook_page') {
+    return (rawSecret, signal) => resolveFacebookPageSecret(rawSecret, client, graph, allowDirect, signal);
+  }
+  if (provider === 'instagram') {
+    return (rawSecret, signal) => resolveInstagramSecret(rawSecret, client, graph, allowDirect, signal);
+  }
+  return (rawSecret, signal) => resolveBearerTokenSecret(provider, rawSecret, client, allowDirect, signal);
+}
+
+async function dispatchSecret<TInput extends { secret: string }, TResult>(
+  resolve: SecretResolver,
+  input: TInput,
+  signal: AbortSignal | undefined,
+  onFailure: (failure: SecretFailure) => TResult,
+  directMethod: ((input: TInput) => Promise<TResult>) | undefined,
+  hubMethod: ((input: TInput) => Promise<TResult>) | undefined,
+  onUnsupported: () => TResult,
+): Promise<TResult> {
+  const res = await resolve(input.secret, signal);
+  if (!res.ok) return onFailure(res);
+  if (!res.isHub) return directMethod ? directMethod(input) : onUnsupported();
+  return hubMethod ? hubMethod({ ...input, secret: res.secret }) : onUnsupported();
+}
 
 function rejectedPublishKind(kind: OAuthHubErrorKind): Exclude<PublishErrorKind, 'unknown'> {
   return kind === 'unknown' ? 'transient' : kind;
@@ -207,8 +296,7 @@ function wrapConversationWithGraph(
   provider: OAuthHubSocialProviderId,
   graph: Graph,
 ): ConversationAdapter {
-  const resolve = (secret: string) => resolveSocialSecret(provider, secret, client, graph, direct !== null && direct !== undefined);
-  const pick = (isHub: boolean): ConversationAdapter => (isHub ? hubTarget : (direct as ConversationAdapter));
+  const resolve = makeSecretResolver(provider, client, graph, direct !== null && direct !== undefined);
 
   const hasHide = typeof direct?.hide === 'function' || typeof hubTarget.hide === 'function';
   const hasProfile = typeof direct?.profile === 'function' || typeof hubTarget.profile === 'function';
@@ -216,80 +304,93 @@ function wrapConversationWithGraph(
   const hasMedia = typeof direct?.media === 'function' || typeof hubTarget.media === 'function';
   const hasFetchLead = typeof direct?.fetchLead === 'function' || typeof hubTarget.fetchLead === 'function';
 
+  const conversationFailure = (res: SecretFailure): ConversationCallResult => ({
+    kind: 'rejected',
+    error: conversationErrorKind(res.kind),
+    code: res.code,
+    ...(res.retryAt ? { retryAt: res.retryAt } : {}),
+  });
+
   return {
     provider: (direct ?? hubTarget).provider,
-    reply: async (input): Promise<ConversationCallResult> => {
-      const res = await resolve(input.secret);
-      if (!res.ok) {
-        return {
-          kind: 'rejected',
-          error: conversationErrorKind(res.kind),
-          code: res.code,
-          ...(res.retryAt ? { retryAt: res.retryAt } : {}),
-        };
-      }
-      return pick(res.isHub).reply({ ...input, secret: res.secret });
-    },
+    reply: (input): Promise<ConversationCallResult> =>
+      dispatchSecret(
+        resolve,
+        input,
+        undefined,
+        conversationFailure,
+        direct ? (i) => direct.reply(i) : undefined,
+        (i) => hubTarget.reply(i),
+        () => ({ kind: 'rejected', error: 'bad_request', code: 'REPLY_UNSUPPORTED' }),
+      ),
     ...(hasHide
       ? {
-          hide: async (input): Promise<ConversationHideResult> => {
-            const res = await resolve(input.secret);
-            if (!res.ok) {
-              return {
-                kind: 'rejected',
-                error: conversationErrorKind(res.kind),
-                code: res.code,
-                ...(res.retryAt ? { retryAt: res.retryAt } : {}),
-              };
-            }
-            const target = pick(res.isHub);
-            if (!target.hide) return { kind: 'rejected', error: 'bad_request', code: 'HIDE_UNSUPPORTED' };
-            return target.hide({ ...input, secret: res.secret });
-          },
+          hide: (input): Promise<ConversationHideResult> =>
+            dispatchSecret(
+              resolve,
+              input,
+              undefined,
+              conversationFailure,
+              direct?.hide ? (i) => direct.hide!(i) : undefined,
+              hubTarget.hide ? (i) => hubTarget.hide!(i) : undefined,
+              () => ({ kind: 'rejected', error: 'bad_request', code: 'HIDE_UNSUPPORTED' }),
+            ),
         }
       : {}),
     ...(hasProfile
       ? {
-          profile: async (input): Promise<ConversationProfileResult> => {
-            const res = await resolve(input.secret);
-            if (!res.ok) return { kind: 'failed', retry: isRetryableFailure(res.kind), code: res.code };
-            const target = pick(res.isHub);
-            if (!target.profile) return { kind: 'ok', displayName: null };
-            return target.profile({ ...input, secret: res.secret });
-          },
+          profile: (input): Promise<ConversationProfileResult> =>
+            dispatchSecret(
+              resolve,
+              input,
+              undefined,
+              (res) => ({ kind: 'failed', retry: isRetryableFailure(res.kind), code: res.code }),
+              direct?.profile ? (i) => direct.profile!(i) : undefined,
+              hubTarget.profile ? (i) => hubTarget.profile!(i) : undefined,
+              () => ({ kind: 'ok', displayName: null }),
+            ),
         }
       : {}),
     ...(hasHistory
       ? {
-          history: async (input): Promise<ConversationHistoryResult> => {
-            const res = await resolve(input.secret);
-            if (!res.ok) return { kind: 'failed', retry: isRetryableFailure(res.kind), code: res.code };
-            const target = pick(res.isHub);
-            if (!target.history) return { kind: 'failed', retry: false, code: 'HISTORY_UNSUPPORTED' };
-            return target.history({ ...input, secret: res.secret });
-          },
+          history: (input): Promise<ConversationHistoryResult> =>
+            dispatchSecret(
+              resolve,
+              input,
+              undefined,
+              (res) => ({ kind: 'failed', retry: isRetryableFailure(res.kind), code: res.code }),
+              direct?.history ? (i) => direct.history!(i) : undefined,
+              hubTarget.history ? (i) => hubTarget.history!(i) : undefined,
+              () => ({ kind: 'failed', retry: false, code: 'HISTORY_UNSUPPORTED' }),
+            ),
         }
       : {}),
     ...(hasMedia
       ? {
-          media: async (input): Promise<ConversationMediaResult> => {
-            const res = await resolve(input.secret);
-            if (!res.ok) return { kind: 'failed', retry: isRetryableFailure(res.kind), code: res.code };
-            const target = pick(res.isHub);
-            if (!target.media) return { kind: 'failed', retry: false, code: 'MEDIA_UNSUPPORTED' };
-            return target.media({ ...input, secret: res.secret });
-          },
+          media: (input): Promise<ConversationMediaResult> =>
+            dispatchSecret(
+              resolve,
+              input,
+              undefined,
+              (res) => ({ kind: 'failed', retry: isRetryableFailure(res.kind), code: res.code }),
+              direct?.media ? (i) => direct.media!(i) : undefined,
+              hubTarget.media ? (i) => hubTarget.media!(i) : undefined,
+              () => ({ kind: 'failed', retry: false, code: 'MEDIA_UNSUPPORTED' }),
+            ),
         }
       : {}),
     ...(hasFetchLead
       ? {
-          fetchLead: async (input): Promise<ConversationLeadResult> => {
-            const res = await resolve(input.secret);
-            if (!res.ok) return { kind: 'failed', retry: isRetryableFailure(res.kind), code: res.code };
-            const target = pick(res.isHub);
-            if (!target.fetchLead) return { kind: 'failed', retry: false, code: 'LEADS_UNSUPPORTED' };
-            return target.fetchLead({ ...input, secret: res.secret });
-          },
+          fetchLead: (input): Promise<ConversationLeadResult> =>
+            dispatchSecret(
+              resolve,
+              input,
+              undefined,
+              (res) => ({ kind: 'failed', retry: isRetryableFailure(res.kind), code: res.code }),
+              direct?.fetchLead ? (i) => direct.fetchLead!(i) : undefined,
+              hubTarget.fetchLead ? (i) => hubTarget.fetchLead!(i) : undefined,
+              () => ({ kind: 'failed', retry: false, code: 'LEADS_UNSUPPORTED' }),
+            ),
         }
       : {}),
   };
@@ -316,9 +417,7 @@ export function withOAuthHubPublisher(
   options: OAuthHubAdapterOptions = {},
 ): Publisher {
   const graph = new Graph('', options.graphVersion ?? META_DEFAULT_GRAPH_VERSION, options.fetch);
-  const allowDirect = direct !== null;
-  const resolve = (secret: string, signal?: AbortSignal) => resolveSocialSecret(provider, secret, client, graph, allowDirect, signal);
-  const pick = (isHub: boolean): Publisher => (isHub ? hubTarget : (direct as Publisher));
+  const resolve = makeSecretResolver(provider, client, graph, direct !== null);
   const fallback = direct ?? hubTarget;
 
   const hasStatus = typeof direct?.status === 'function' || typeof hubTarget.status === 'function';
@@ -349,214 +448,261 @@ export function withOAuthHubPublisher(
     publishSafety: fallback.publishSafety,
     ...(fallback.callTimeoutMs !== undefined ? { callTimeoutMs: fallback.callTimeoutMs } : {}),
     ...(typeof fallback.refusal === 'function' ? { refusal: (settings: Readonly<Record<string, unknown>>) => fallback.refusal!(settings) } : {}),
-    publish: async (input) => {
-      const res = await resolve(input.secret);
-      if (!res.ok) return rejectedPublishResult(res);
-      return pick(res.isHub).publish({ ...input, secret: res.secret });
-    },
+    publish: (input) =>
+      dispatchSecret(
+        resolve,
+        input,
+        undefined,
+        rejectedPublishResult,
+        direct ? (i) => direct.publish(i) : undefined,
+        (i) => hubTarget.publish(i),
+        () => ({ kind: 'rejected', error: 'bad_request', code: 'PUBLISH_UNSUPPORTED' }),
+      ),
     ...(hasStatus
       ? {
-          status: async (input): Promise<PublishResult> => {
-            const res = await resolve(input.secret);
-            if (!res.ok) {
-              if (res.kind === 'rate_limited' || res.kind === 'transient' || res.kind === 'unknown') {
-                return { kind: 'pending', externalRef: input.externalRef, checkAfterSeconds: 60 };
-              }
-              if (res.kind === 'token_expired') {
-                return rejectedPublishResult(res);
-              }
-              return { kind: 'unknown', code: res.code };
-            }
-            const target = pick(res.isHub);
-            if (!target.status) return { kind: 'unknown', code: 'STATUS_UNSUPPORTED' };
-            return target.status({ ...input, secret: res.secret });
-          },
+          status: (input): Promise<PublishResult> =>
+            dispatchSecret(
+              resolve,
+              input,
+              undefined,
+              (res) => {
+                if (res.kind === 'rate_limited' || res.kind === 'transient' || res.kind === 'unknown') {
+                  return { kind: 'pending', externalRef: input.externalRef, checkAfterSeconds: 60 };
+                }
+                if (res.kind === 'token_expired') {
+                  return rejectedPublishResult(res);
+                }
+                return { kind: 'unknown', code: res.code };
+              },
+              direct?.status ? (i) => direct.status!(i) : undefined,
+              hubTarget.status ? (i) => hubTarget.status!(i) : undefined,
+              () => ({ kind: 'unknown', code: 'STATUS_UNSUPPORTED' }),
+            ),
         }
       : {}),
     ...(hasReconcile
       ? {
-          reconcile: async (input): Promise<ReconcileResult> => {
-            const res = await resolve(input.secret);
-            if (!res.ok) return { found: 'unknown' };
-            const target = pick(res.isHub);
-            if (!target.reconcile) return { found: 'unknown' };
-            return target.reconcile({ ...input, secret: res.secret });
-          },
+          reconcile: (input): Promise<ReconcileResult> =>
+            dispatchSecret(
+              resolve,
+              input,
+              undefined,
+              () => ({ found: 'unknown' }),
+              direct?.reconcile ? (i) => direct.reconcile!(i) : undefined,
+              hubTarget.reconcile ? (i) => hubTarget.reconcile!(i) : undefined,
+              () => ({ found: 'unknown' }),
+            ),
         }
       : {}),
     ...(hasMetrics
       ? {
-          metrics: async (input): Promise<MetricsResult> => {
-            const res = await resolve(input.secret);
-            if (!res.ok) return res.kind === 'token_expired' ? { refused: 'token_expired' } : null;
-            const target = pick(res.isHub);
-            if (!target.metrics) return null;
-            return target.metrics({ ...input, secret: res.secret });
-          },
+          metrics: (input): Promise<MetricsResult> =>
+            dispatchSecret(
+              resolve,
+              input,
+              undefined,
+              (res) => (res.kind === 'token_expired' ? { refused: 'token_expired' } : null),
+              direct?.metrics ? (i) => direct.metrics!(i) : undefined,
+              hubTarget.metrics ? (i) => hubTarget.metrics!(i) : undefined,
+              () => null,
+            ),
         }
       : {}),
     ...(hasLateId
       ? {
-          lateId: async (input): Promise<LateIdResult> => {
-            const res = await resolve(input.secret);
-            if (!res.ok) return res.kind === 'token_expired' || res.kind === 'permission' ? { kind: 'refused' } : null;
-            const target = pick(res.isHub);
-            if (!target.lateId) return null;
-            return target.lateId({ ...input, secret: res.secret });
-          },
+          lateId: (input): Promise<LateIdResult> =>
+            dispatchSecret(
+              resolve,
+              input,
+              undefined,
+              (res) => (res.kind === 'token_expired' || res.kind === 'permission' ? { kind: 'refused' } : null),
+              direct?.lateId ? (i) => direct.lateId!(i) : undefined,
+              hubTarget.lateId ? (i) => hubTarget.lateId!(i) : undefined,
+              () => null,
+            ),
         }
       : {}),
     ...(hasAccountMetrics
       ? {
-          accountMetrics: async (input): Promise<AccountMetricsResult> => {
-            const res = await resolve(input.secret);
-            if (!res.ok) {
-              if (res.kind === 'token_expired' || res.kind === 'permission') return { refused: res.kind };
-              return null;
-            }
-            const target = pick(res.isHub);
-            if (!target.accountMetrics) return null;
-            return target.accountMetrics({ ...input, secret: res.secret });
-          },
+          accountMetrics: (input): Promise<AccountMetricsResult> =>
+            dispatchSecret(
+              resolve,
+              input,
+              undefined,
+              (res) => (res.kind === 'token_expired' || res.kind === 'permission' ? { refused: res.kind } : null),
+              direct?.accountMetrics ? (i) => direct.accountMetrics!(i) : undefined,
+              hubTarget.accountMetrics ? (i) => hubTarget.accountMetrics!(i) : undefined,
+              () => null,
+            ),
         }
       : {}),
     ...(hasListRecentPosts
       ? {
-          listRecentPosts: async (input): Promise<RecentPostsResult> => {
-            const res = await resolve(input.secret);
-            if (!res.ok) {
-              if (res.kind === 'token_expired' || res.kind === 'permission') return { refused: res.kind };
-              return null;
-            }
-            const target = pick(res.isHub);
-            if (!target.listRecentPosts) return null;
-            return target.listRecentPosts({ ...input, secret: res.secret });
-          },
+          listRecentPosts: (input): Promise<RecentPostsResult> =>
+            dispatchSecret(
+              resolve,
+              input,
+              undefined,
+              (res) => (res.kind === 'token_expired' || res.kind === 'permission' ? { refused: res.kind } : null),
+              direct?.listRecentPosts ? (i) => direct.listRecentPosts!(i) : undefined,
+              hubTarget.listRecentPosts ? (i) => hubTarget.listRecentPosts!(i) : undefined,
+              () => null,
+            ),
         }
       : {}),
     ...(wrappedConversations ? { conversations: wrappedConversations } : {}),
     ...(hasComment
       ? {
-          comment: async (input): Promise<CommentResult> => {
-            const res = await resolve(input.secret);
-            if (!res.ok) return rejectedCommentResult(res);
-            const target = pick(res.isHub);
-            if (!target.comment) return { kind: 'rejected', error: 'bad_request', code: 'COMMENT_UNSUPPORTED' };
-            return target.comment({ ...input, secret: res.secret });
-          },
+          comment: (input): Promise<CommentResult> =>
+            dispatchSecret(
+              resolve,
+              input,
+              undefined,
+              rejectedCommentResult,
+              direct?.comment ? (i) => direct.comment!(i) : undefined,
+              hubTarget.comment ? (i) => hubTarget.comment!(i) : undefined,
+              () => ({ kind: 'rejected', error: 'bad_request', code: 'COMMENT_UNSUPPORTED' }),
+            ),
         }
       : {}),
     ...(hasRepost
       ? {
-          repost: async (input): Promise<CommentResult> => {
-            const res = await resolve(input.secret);
-            if (!res.ok) return rejectedCommentResult(res);
-            const target = pick(res.isHub);
-            if (!target.repost) return { kind: 'rejected', error: 'bad_request', code: 'REPOST_UNSUPPORTED' };
-            return target.repost({ ...input, secret: res.secret });
-          },
+          repost: (input): Promise<CommentResult> =>
+            dispatchSecret(
+              resolve,
+              input,
+              undefined,
+              rejectedCommentResult,
+              direct?.repost ? (i) => direct.repost!(i) : undefined,
+              hubTarget.repost ? (i) => hubTarget.repost!(i) : undefined,
+              () => ({ kind: 'rejected', error: 'bad_request', code: 'REPOST_UNSUPPORTED' }),
+            ),
         }
       : {}),
     ...(hasPin
       ? {
-          pin: async (input): Promise<CommentResult> => {
-            const res = await resolve(input.secret);
-            if (!res.ok) return rejectedCommentResult(res);
-            const target = pick(res.isHub);
-            if (!target.pin) return { kind: 'rejected', error: 'bad_request', code: 'PIN_UNSUPPORTED' };
-            return target.pin({ ...input, secret: res.secret });
-          },
+          pin: (input): Promise<CommentResult> =>
+            dispatchSecret(
+              resolve,
+              input,
+              undefined,
+              rejectedCommentResult,
+              direct?.pin ? (i) => direct.pin!(i) : undefined,
+              hubTarget.pin ? (i) => hubTarget.pin!(i) : undefined,
+              () => ({ kind: 'rejected', error: 'bad_request', code: 'PIN_UNSUPPORTED' }),
+            ),
         }
       : {}),
     ...(hasSendZnsTemplate
       ? {
-          sendZnsTemplate: async (input): Promise<ZaloZnsSendResult> => {
-            const res = await resolve(input.secret);
-            if (!res.ok) return { kind: 'failed', code: res.code };
-            const target = pick(res.isHub);
-            if (!target.sendZnsTemplate) return { kind: 'failed', code: 'ZNS_UNSUPPORTED' };
-            return target.sendZnsTemplate({ ...input, secret: res.secret });
-          },
+          sendZnsTemplate: (input): Promise<ZaloZnsSendResult> =>
+            dispatchSecret(
+              resolve,
+              input,
+              undefined,
+              (res) => ({ kind: 'failed', code: res.code }),
+              direct?.sendZnsTemplate ? (i) => direct.sendZnsTemplate!(i) : undefined,
+              hubTarget.sendZnsTemplate ? (i) => hubTarget.sendZnsTemplate!(i) : undefined,
+              () => ({ kind: 'failed', code: 'ZNS_UNSUPPORTED' }),
+            ),
         }
       : {}),
     ...(hasSendBroadcast
       ? {
-          sendBroadcast: async (input): Promise<ZaloBroadcastSendResult> => {
-            const res = await resolve(input.secret);
-            if (!res.ok) return { kind: 'failed', code: res.code, sentCount: 0, failedCount: 0 };
-            const target = pick(res.isHub);
-            if (!target.sendBroadcast) return { kind: 'failed', code: 'BROADCAST_UNSUPPORTED', sentCount: 0, failedCount: 0 };
-            return target.sendBroadcast({ ...input, secret: res.secret });
-          },
+          sendBroadcast: (input): Promise<ZaloBroadcastSendResult> =>
+            dispatchSecret(
+              resolve,
+              input,
+              undefined,
+              (res) => ({ kind: 'failed', code: res.code, sentCount: 0, failedCount: 0 }),
+              direct?.sendBroadcast ? (i) => direct.sendBroadcast!(i) : undefined,
+              hubTarget.sendBroadcast ? (i) => hubTarget.sendBroadcast!(i) : undefined,
+              () => ({ kind: 'failed', code: 'BROADCAST_UNSUPPORTED', sentCount: 0, failedCount: 0 }),
+            ),
         }
       : {}),
     ...(hasGate
       ? {
-          gate: async (input): Promise<CommentResult> => {
-            const res = await resolve(input.secret);
-            if (!res.ok) return rejectedCommentResult(res);
-            const target = pick(res.isHub);
-            if (!target.gate) return { kind: 'rejected', error: 'bad_request', code: 'GATE_UNSUPPORTED' };
-            return target.gate({ ...input, secret: res.secret });
-          },
+          gate: (input): Promise<CommentResult> =>
+            dispatchSecret(
+              resolve,
+              input,
+              undefined,
+              rejectedCommentResult,
+              direct?.gate ? (i) => direct.gate!(i) : undefined,
+              hubTarget.gate ? (i) => hubTarget.gate!(i) : undefined,
+              () => ({ kind: 'rejected', error: 'bad_request', code: 'GATE_UNSUPPORTED' }),
+            ),
         }
       : {}),
     ...(hasPlaylist
       ? {
-          playlist: async (input): Promise<CommentResult> => {
-            const res = await resolve(input.secret);
-            if (!res.ok) return rejectedCommentResult(res);
-            const target = pick(res.isHub);
-            if (!target.playlist) return { kind: 'rejected', error: 'bad_request', code: 'PLAYLIST_UNSUPPORTED' };
-            return target.playlist({ ...input, secret: res.secret });
-          },
+          playlist: (input): Promise<CommentResult> =>
+            dispatchSecret(
+              resolve,
+              input,
+              undefined,
+              rejectedCommentResult,
+              direct?.playlist ? (i) => direct.playlist!(i) : undefined,
+              hubTarget.playlist ? (i) => hubTarget.playlist!(i) : undefined,
+              () => ({ kind: 'rejected', error: 'bad_request', code: 'PLAYLIST_UNSUPPORTED' }),
+            ),
         }
       : {}),
     ...(hasRemove
       ? {
-          remove: async (input): Promise<RemoveResult> => {
-            const res = await resolve(input.secret);
-            if (!res.ok) return rejectedRemoveResult(res);
-            const target = pick(res.isHub);
-            if (!target.remove) return { kind: 'rejected', error: 'bad_request', code: 'REMOVE_UNSUPPORTED' };
-            return target.remove({ ...input, secret: res.secret });
-          },
+          remove: (input): Promise<RemoveResult> =>
+            dispatchSecret(
+              resolve,
+              input,
+              undefined,
+              rejectedRemoveResult,
+              direct?.remove ? (i) => direct.remove!(i) : undefined,
+              hubTarget.remove ? (i) => hubTarget.remove!(i) : undefined,
+              () => ({ kind: 'rejected', error: 'bad_request', code: 'REMOVE_UNSUPPORTED' }),
+            ),
         }
       : {}),
     ...(hasEdit
       ? {
-          edit: async (input): Promise<EditResult> => {
-            const res = await resolve(input.secret);
-            if (!res.ok) return rejectedEditResult(res);
-            const target = pick(res.isHub);
-            if (!target.edit) return { kind: 'rejected', error: 'bad_request', code: 'EDIT_UNSUPPORTED' };
-            return target.edit({ ...input, secret: res.secret });
-          },
+          edit: (input): Promise<EditResult> =>
+            dispatchSecret(
+              resolve,
+              input,
+              undefined,
+              rejectedEditResult,
+              direct?.edit ? (i) => direct.edit!(i) : undefined,
+              hubTarget.edit ? (i) => hubTarget.edit!(i) : undefined,
+              () => ({ kind: 'rejected', error: 'bad_request', code: 'EDIT_UNSUPPORTED' }),
+            ),
         }
       : {}),
     ...(hasOptions
       ? {
-          options: async (input): Promise<ChannelOptionsResult> => {
-            const res = await resolve(input.secret, input.signal);
-            if (!res.ok) {
-              if (res.kind === 'token_expired' || res.kind === 'permission') return { refused: res.kind };
-              return null;
-            }
-            const target = pick(res.isHub);
-            if (!target.options) return null;
-            return target.options({ ...input, secret: res.secret });
-          },
+          options: (input): Promise<ChannelOptionsResult> =>
+            dispatchSecret(
+              resolve,
+              input,
+              input.signal,
+              (res) => (res.kind === 'token_expired' || res.kind === 'permission' ? { refused: res.kind } : null),
+              direct?.options ? (i) => direct.options!(i) : undefined,
+              hubTarget.options ? (i) => hubTarget.options!(i) : undefined,
+              () => null,
+            ),
         }
       : {}),
     ...(hasAvatarUrl
       ? {
-          avatarUrl: async (input): Promise<string | null> => {
-            const res = await resolve(input.secret);
-            if (!res.ok) return null;
-            const target = pick(res.isHub);
-            if (!target.avatarUrl) return null;
-            return target.avatarUrl({ ...input, secret: res.secret });
-          },
+          avatarUrl: (input): Promise<string | null> =>
+            dispatchSecret(
+              resolve,
+              input,
+              undefined,
+              () => null,
+              direct?.avatarUrl ? (i) => direct.avatarUrl!(i) : undefined,
+              hubTarget.avatarUrl ? (i) => hubTarget.avatarUrl!(i) : undefined,
+              () => null,
+            ),
         }
       : {}),
   };

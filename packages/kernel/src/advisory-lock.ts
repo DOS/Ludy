@@ -82,11 +82,12 @@ export async function acquireHubGrantLock(
   await acquireAdvisoryXactLock(trx, hubGrantLockKey(hubSlug, hubConnectionId));
 }
 
-// Global lock hierarchy for cross-org exclusive channel accounts (WhatsApp phone numbers #3152, GitHub App installations #5158):
-//   1. ludy.whatsapp_handover:<externalAccountId> or ludy.github_app_handover:<externalAccountId> (cross-org advisory lock)
-//   2. ludy.org_channel_hub:<orgId> (per-org OAuth hub serialization lock, non-Ads/non-handover only)
-//   3. crove.channel:<orgId>:<provider>:<externalAccountId> (per-org advisory lock)
-//   4. SELECT ... FOR UPDATE (row lock acquired by the caller after this helper returns)
+// Global lock hierarchy for channel transitions (hub grants, cross-org handovers, per-org channel serialization):
+//   1. ludy.hub_grant:<hubSlug>:<hubConnectionId> (cross-org external OAuth hub grant serialization lock, #9255)
+//   2. ludy.whatsapp_handover:<externalAccountId> or ludy.github_app_handover:<externalAccountId> (cross-org advisory lock)
+//   3. ludy.org_channel_hub:<orgId> (per-org OAuth hub serialization lock, non-Ads/non-handover only)
+//   4. crove.channel:<orgId>:<provider>:<externalAccountId> (per-org advisory lock)
+//   5. SELECT ... FOR UPDATE (row lock acquired by the caller after this helper returns)
 function handoverLockKey(provider: string, externalAccountId: string | null): string | null {
   const clean = provider.trim();
   const prefix =

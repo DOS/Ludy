@@ -688,7 +688,7 @@ describe('withOAuthHubPublisher & withOAuthHubConversationAdapter (#9255)', () =
     );
 
     const wrapped = withOAuthHubPublisher(directPublisher, hubClient, 'facebook_page', hubPublisher, adapterOpts);
-    const hubSecret = serializeOAuthHubRef({
+    const fbHubRef = serializeOAuthHubRef({
       kind: 'oauth_hub_ref',
       version: 1,
       hubSlug: 'facebook-page',
@@ -696,7 +696,7 @@ describe('withOAuthHubPublisher & withOAuthHubConversationAdapter (#9255)', () =
       externalAccountId: '111',
     });
 
-    const hubRes = await wrapped.publish(makePublishInput(hubSecret, '111'));
+    const hubRes = await wrapped.publish(makePublishInput(fbHubRef, '111'));
     expect(hubRes).toMatchObject({ kind: 'accepted', externalId: '111_post_hub' });
     expect(hubCalls[0]).not.toContain('appsecret_proof');
 
@@ -813,7 +813,7 @@ describe('withOAuthHubPublisher & withOAuthHubConversationAdapter (#9255)', () =
     };
 
     const wrapped = withOAuthHubPublisher(null, client, 'zalo_oa', target);
-    const refSecret = serializeOAuthHubRef({
+    const zaloHubRef = serializeOAuthHubRef({
       kind: 'oauth_hub_ref',
       version: 1,
       hubSlug: 'zalo-oa',
@@ -830,25 +830,25 @@ describe('withOAuthHubPublisher & withOAuthHubConversationAdapter (#9255)', () =
     expect(receivedSecrets).toHaveLength(0);
 
     // 503 transient maps to pending on status(), rejected/transient on publish/ZNS/broadcast, unknown on reconcile.
-    expect(await wrapped.publish(makePublishInput(refSecret))).toMatchObject({ kind: 'rejected', error: 'transient', code: 'HUB_ERR' });
-    expect(await wrapped.status?.({ externalAccountId: '1', secret: refSecret, externalRef: 'ref1' })).toMatchObject({ kind: 'pending', externalRef: 'ref1' });
-    expect(await wrapped.reconcile?.({ externalAccountId: '1', secret: refSecret, callKey: 'k', contentHash: 'h', content: { body: '', title: null, linkUrl: null, media: [] }, after: NOW, before: NOW })).toEqual({ found: 'unknown' });
-    expect(await wrapped.sendZnsTemplate?.({ secret: refSecret, phone: '84901234567', templateId: 't1', templateData: { customer_name: 'A', booking_title: 'B', booking_time: 'C', business_name: 'D' }, trackingId: 'tr1' })).toMatchObject({ kind: 'failed', code: 'HUB_ERR' });
-    expect(await wrapped.sendBroadcast?.({ secret: refSecret, recipientUserIds: ['u1'], body: 'Hello' })).toMatchObject({ kind: 'failed', code: 'HUB_ERR', sentCount: 0, failedCount: 0 });
+    expect(await wrapped.publish(makePublishInput(zaloHubRef))).toMatchObject({ kind: 'rejected', error: 'transient', code: 'HUB_ERR' });
+    expect(await wrapped.status?.({ externalAccountId: '1', secret: zaloHubRef, externalRef: 'ref1' })).toMatchObject({ kind: 'pending', externalRef: 'ref1' });
+    expect(await wrapped.reconcile?.({ externalAccountId: '1', secret: zaloHubRef, callKey: 'k', contentHash: 'h', content: { body: '', title: null, linkUrl: null, media: [] }, after: NOW, before: NOW })).toEqual({ found: 'unknown' });
+    expect(await wrapped.sendZnsTemplate?.({ secret: zaloHubRef, phone: '84901234567', templateId: 't1', templateData: { customer_name: 'A', booking_title: 'B', booking_time: 'C', business_name: 'D' }, trackingId: 'tr1' })).toMatchObject({ kind: 'failed', code: 'HUB_ERR' });
+    expect(await wrapped.sendBroadcast?.({ secret: zaloHubRef, recipientUserIds: ['u1'], body: 'Hello' })).toMatchObject({ kind: 'failed', code: 'HUB_ERR', sentCount: 0, failedCount: 0 });
 
     // 401 token_expired maps to refused on metrics/lateId/accountMetrics/listRecentPosts/options.
     statusToReturn = 401;
-    expect(await wrapped.metrics?.({ externalAccountId: '1', secret: refSecret, externalId: 'e1' })).toEqual({ refused: 'token_expired' });
-    expect(await wrapped.lateId?.({ externalAccountId: '1', secret: refSecret, externalRef: 'ref1', scopes: [] })).toEqual({ kind: 'refused' });
-    expect(await wrapped.accountMetrics?.({ externalAccountId: '1', secret: refSecret })).toEqual({ refused: 'token_expired' });
-    expect(await wrapped.listRecentPosts?.({ externalAccountId: '1', secret: refSecret, since: NOW })).toEqual({ refused: 'token_expired' });
-    expect(await wrapped.options?.({ externalAccountId: '1', secret: refSecret, kind: 'youtube_playlist' })).toEqual({ refused: 'token_expired' });
+    expect(await wrapped.metrics?.({ externalAccountId: '1', secret: zaloHubRef, externalId: 'e1' })).toEqual({ refused: 'token_expired' });
+    expect(await wrapped.lateId?.({ externalAccountId: '1', secret: zaloHubRef, externalRef: 'ref1', scopes: [] })).toEqual({ kind: 'refused' });
+    expect(await wrapped.accountMetrics?.({ externalAccountId: '1', secret: zaloHubRef })).toEqual({ refused: 'token_expired' });
+    expect(await wrapped.listRecentPosts?.({ externalAccountId: '1', secret: zaloHubRef, since: NOW })).toEqual({ refused: 'token_expired' });
+    expect(await wrapped.options?.({ externalAccountId: '1', secret: zaloHubRef, kind: 'youtube_playlist' })).toEqual({ refused: 'token_expired' });
 
     // During status(), permission/bad_request resolution errors return unknown (never permanently failing an already-published post).
     statusToReturn = 403;
-    expect(await wrapped.status?.({ externalAccountId: '1', secret: refSecret, externalRef: 'ref1' })).toMatchObject({ kind: 'unknown', code: 'HUB_ERR' });
+    expect(await wrapped.status?.({ externalAccountId: '1', secret: zaloHubRef, externalRef: 'ref1' })).toMatchObject({ kind: 'unknown', code: 'HUB_ERR' });
     statusToReturn = 401;
-    expect(await wrapped.status?.({ externalAccountId: '1', secret: refSecret, externalRef: 'ref1' })).toMatchObject({
+    expect(await wrapped.status?.({ externalAccountId: '1', secret: zaloHubRef, externalRef: 'ref1' })).toMatchObject({
       kind: 'rejected',
       error: 'token_expired',
       code: 'HUB_ERR',
