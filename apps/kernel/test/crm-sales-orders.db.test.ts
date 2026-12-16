@@ -527,18 +527,22 @@ suite('crm sales orders on PostgreSQL (#2696)', () => {
       o.accept(o.member, quote, { acceptedVia: 'esign', acceptedEnvelopeId: goodEnvId }),
     ).resolves.toMatchObject({ quoteId: quote.id, status: 'accepted' });
 
-    // Legacy backward compatibility: a sent quote without sent_pdf_sha256 still refuses mismatches and accepts the canonical PDF.
+    // Legacy backward compatibility: a pre-migration sent quote with sent_pdf_sha256 IS NULL still refuses
+    // stale envelopes (createdAt < sent_at) while allowing pre-existing completed envelopes (e.g. pre-freeze logo or older renderer) to record.
     const legacy = await o.sentQuote(await o.party('Công ty Legacy'));
     await admin((c) => c.query('UPDATE ludy_crm.quote SET sent_pdf_sha256 = NULL WHERE org_id = $1 AND id = $2', [o.orgId, legacy.quote.id]));
     const legacyLoaded = await o.query<Quote>(o.viewer, 'crm.quote.get', { quoteId: legacy.quote.id });
     expect(legacyLoaded.sentPdfSha256).toBeNull();
-    const legacyBadEnv = await o.seedQuoteEnvelope(legacy.quote.id, { status: 'completed', sha256: 'f'.repeat(64) });
+    const legacyStaleEnv = await o.seedQuoteEnvelope(legacy.quote.id, {
+      status: 'completed',
+      createdAt: '2020-01-01T00:00:00.000Z',
+    });
     await expect(
-      o.accept(o.member, legacyLoaded, { acceptedVia: 'esign', acceptedEnvelopeId: legacyBadEnv }),
-    ).rejects.toMatchObject({ code: 'ACCEPT_ENVELOPE_PDF_MISMATCH', status: 422 });
-    const legacyGoodEnv = await o.seedQuoteEnvelope(legacy.quote.id, { status: 'completed' });
+      o.accept(o.member, legacyLoaded, { acceptedVia: 'esign', acceptedEnvelopeId: legacyStaleEnv }),
+    ).rejects.toMatchObject({ code: 'ACCEPT_ENVELOPE_STALE', status: 409 });
+    const legacySignedEnv = await o.seedQuoteEnvelope(legacy.quote.id, { status: 'completed', sha256: 'f'.repeat(64) });
     await expect(
-      o.accept(o.member, legacyLoaded, { acceptedVia: 'esign', acceptedEnvelopeId: legacyGoodEnv }),
+      o.accept(o.member, legacyLoaded, { acceptedVia: 'esign', acceptedEnvelopeId: legacySignedEnv }),
     ).resolves.toMatchObject({ quoteId: legacy.quote.id, status: 'accepted' });
 
     // sign.envelope.create rejects expectedQuoteVersion when draft is edited or sent concurrently, and rejects non-crm_quote callers.

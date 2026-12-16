@@ -461,5 +461,18 @@ suite('quote eSign acceptance and quote_guard invariants on PostgreSQL (#9222)',
         c.query('UPDATE ludy_crm.quote SET sent_pdf_sha256 = $1 WHERE org_id = $2 AND id = $3', ['c'.repeat(64), o.orgId, draftQuote.id]),
       ),
     ).rejects.toMatchObject({ code: '42501' });
+    await expect(
+      asTenant(o.orgId, o.member, (c) =>
+        c.query('UPDATE ludy_crm.quote SET sent_pdf_sha256 = NULL WHERE org_id = $1 AND id = $2', [o.orgId, sent.id]),
+      ),
+    ).rejects.toMatchObject({ code: '42501' });
+    await expect(
+      asTenant(o.orgId, o.member, (c) =>
+        c.query(
+          "UPDATE ludy_crm.quote SET status = 'sent', number = 'BG-2026-9999', sent_at = now(), sent_via = 'link', issuer_entity_id = $1, buyer_name = 'x', seller_name = 'y', sent_pdf_sha256 = NULL WHERE org_id = $2 AND id = $3",
+          [o.partyId, o.orgId, draftQuote.id],
+        ),
+      ),
+    ).rejects.toMatchObject({ code: '42501' });
   });
 });

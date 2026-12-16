@@ -100,9 +100,7 @@ export const quoteMailDocument = defineCommand({
 
 export const quotePdfCommands = [quoteMailDocument];
 
-const LOGO_PDF_ATTESTATION_TTL_MS = 60_000;
-const LOGO_PDF_ATTESTATION_MAX = 2048;
-const attestedLogoPdfs = new Map<string, { pdfSha256: string; expiresAt: number }>();
+const attestedLogoPdfs = new Map<string, { pdfSha256: string; count: number }>();
 
 function logoAttestationKey(params: {
   orgId: string;
@@ -114,26 +112,31 @@ function logoAttestationKey(params: {
 }
 
 // Records the server-computed SHA-256 of a sent quote PDF rendered with its DB-verified letterhead logo
-// outside the DB transaction (e.g., RPC handler reading BlobStore before Runtime.execute('crm.quote.accept')).
+// outside the DB transaction for the duration of the caller's synchronous in-process Runtime.execute call.
+// Ref-counted release avoids TTL expiration under lock waits/retries and prevents overlapping calls from
+// clearing each other; no cross-process store is needed because os.crm.quotes.accept runs in-process and
+// crm.quote.accept_approved rejects 'esign'.
 export function attestSentQuoteLogoPdf(params: {
   orgId: string;
   quoteId: string;
   logoFileId: string;
   logoFileSha256: string;
   pdfSha256: string;
-}): void {
-  const now = Date.now();
-  for (const [k, v] of attestedLogoPdfs) {
-    if (v.expiresAt <= now) attestedLogoPdfs.delete(k);
-  }
-  if (attestedLogoPdfs.size >= LOGO_PDF_ATTESTATION_MAX) {
-    const oldestKey = attestedLogoPdfs.keys().next().value;
-    if (oldestKey !== undefined) attestedLogoPdfs.delete(oldestKey);
-  }
-  attestedLogoPdfs.set(logoAttestationKey(params), {
-    pdfSha256: params.pdfSha256.toLowerCase(),
-    expiresAt: now + LOGO_PDF_ATTESTATION_TTL_MS,
-  });
+}): () => void {
+  const key = logoAttestationKey(params);
+  const existing = attestedLogoPdfs.get(key);
+  const pdfSha256 = params.pdfSha256.toLowerCase();
+  const next = existing ? { pdfSha256, count: existing.count + 1 } : { pdfSha256, count: 1 };
+  attestedLogoPdfs.set(key, next);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const cur = attestedLogoPdfs.get(key);
+    if (!cur) return;
+    if (cur.count <= 1) attestedLogoPdfs.delete(key);
+    else cur.count -= 1;
+  };
 }
 
 export function getAttestedSentQuoteLogoPdf(params: {
@@ -142,12 +145,5 @@ export function getAttestedSentQuoteLogoPdf(params: {
   logoFileId: string;
   logoFileSha256: string;
 }): string | null {
-  const key = logoAttestationKey(params);
-  const entry = attestedLogoPdfs.get(key);
-  if (!entry) return null;
-  if (entry.expiresAt <= Date.now()) {
-    attestedLogoPdfs.delete(key);
-    return null;
-  }
-  return entry.pdfSha256;
+  return attestedLogoPdfs.get(logoAttestationKey(params))?.pdfSha256 ?? null;
 }

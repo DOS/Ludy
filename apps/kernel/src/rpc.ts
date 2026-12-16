@@ -4974,8 +4974,9 @@ export function createRpcHandler(
         revise: os.crm.quotes.revise.handler(crmCommand('crm.quote.revise')),
         accept: os.crm.quotes.accept.handler(({ context, input }) =>
           inCrm(context, async (orgId, actor) => {
-            // Attest server-rendered with-logo PDF SHA-256 outside the DB transaction so crm.quote.accept
-            // can verify envelopes created from letterhead-logo PDFs without performing blob I/O inside SQL (#9292).
+            // Attest server-rendered with-logo PDF SHA-256 outside the DB transaction for the duration of
+            // this in-process Runtime.execute call (crm.quote.accept_approved rejects 'esign', so no out-of-process worker runs this).
+            let releaseLogoAttestation: (() => void) | null = null;
             if (input.acceptedVia === 'esign' && input.acceptedEnvelopeId && store) {
               let document: QuoteDocumentData | null = null;
               let logoFile: QuoteDocumentData['logoFile'] = null;
@@ -4993,7 +4994,13 @@ export function createRpcHandler(
                 }
                 // Let runtime.execute('crm.quote.accept') return its authoritative domain/access refusal.
               }
-              if (document && document.quote.status === 'sent' && !document.quote.expired && logoFile) {
+              if (
+                document &&
+                document.quote.status === 'sent' &&
+                !document.quote.expired &&
+                document.quote.sentPdfSha256 &&
+                logoFile
+              ) {
                 let file: { bytes: Uint8Array; contentType: string } | null;
                 try {
                   file = await readLogoFile(store, logoFile);
@@ -5020,7 +5027,7 @@ export function createRpcHandler(
                 const logo = file ? readLogoImage(file.bytes, file.contentType) : null;
                 if (logo) {
                   const bytes = renderQuotePdf({ ...document, logo });
-                  attestSentQuoteLogoPdf({
+                  releaseLogoAttestation = attestSentQuoteLogoPdf({
                     orgId,
                     quoteId: document.quote.id,
                     logoFileId: logoFile.id,
@@ -5030,7 +5037,11 @@ export function createRpcHandler(
                 }
               }
             }
-            return runtime.execute<QuoteDecided>('crm.quote.accept', input, { actor, orgId });
+            try {
+              return await runtime.execute<QuoteDecided>('crm.quote.accept', input, { actor, orgId });
+            } finally {
+              releaseLogoAttestation?.();
+            }
           }),
         ),
         decline: os.crm.quotes.decline.handler(crmCommand('crm.quote.decline')),
