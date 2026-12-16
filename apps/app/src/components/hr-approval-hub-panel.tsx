@@ -2,13 +2,14 @@
 // Stage 12B (S12-2, #6671): Unified HR Approval Hub, Clean Operational Batch Approve,
 // Ly AI Triage card, and Out-of-Office Approval Delegation panel inside /hr/attendance.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { startTransition, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   HR_APPROVAL_HUB_KINDS,
   vietnamToday,
   type HrApprovalHubKind,
   type HrApprovalInboxItem,
+  type HrApprovalsInboxResult,
   type HrApprovalTriageResult,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -18,10 +19,13 @@ import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Skeleton } from '@ludy/ui/components/skeleton';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
-import { DataTable, ErrorText, LoadError, TableSkeleton } from './ui.tsx';
+import { DataTable, ErrorText, LoadError } from './ui.tsx';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { getCurrentOrg } from '../lib/http-fetch.ts';
+import { toast } from '../lib/toast.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 const ONCE = { refetchOnWindowFocus: false, refetchOnReconnect: false, retry: false } as const;
@@ -49,6 +53,110 @@ function itemKey(item: Pick<HrApprovalInboxItem, 'kind' | 'id'>): string {
   return `${item.kind}:${item.id}`;
 }
 
+export function applyOptimisticApprovalHubDecision(
+  current: HrApprovalsInboxResult,
+  decidedKeys: ReadonlySet<string>,
+): HrApprovalsInboxResult {
+  if (decidedKeys.size === 0 || current.items.length === 0) return current;
+  const removedItems = current.items.filter((item) => decidedKeys.has(itemKey(item)));
+  if (removedItems.length === 0) return current;
+  const nextItems = current.items.filter((item) => !decidedKeys.has(itemKey(item)));
+  const removedClean = removedItems.filter((item) => item.isBatchEligible).length;
+  const removedReview = removedItems.filter((item) => !item.isBatchEligible).length;
+  const removedMfa = removedItems.filter((item) =>
+    item.attentionFlags.includes('mfa_bank_excluded'),
+  ).length;
+  const removedDelegated = removedItems.filter((item) => item.viaDelegation).length;
+  return {
+    ...current,
+    items: nextItems,
+    counts: {
+      total: Math.max(0, current.counts.total - removedItems.length),
+      batchEligible: Math.max(0, current.counts.batchEligible - removedClean),
+      needsReview: Math.max(0, current.counts.needsReview - removedReview),
+      mfaExcluded: Math.max(0, current.counts.mfaExcluded - removedMfa),
+      delegated: Math.max(0, current.counts.delegated - removedDelegated),
+    },
+  };
+}
+
+function HrApprovalHubInboxSkeleton() {
+  const tCommon = useTranslations('common');
+  return (
+    <div
+      aria-busy="true"
+      className="divide-y divide-border overflow-hidden rounded-xl border bg-card"
+      data-testid="hr-hub-inbox-skeleton"
+    >
+      <span className="sr-only">{tCommon('loading')}</span>
+      <div className="flex h-9 items-center gap-4 bg-muted px-3">
+        <Skeleton className="h-3.5 w-5" />
+        <Skeleton className="h-3.5 w-32" />
+        <Skeleton className="h-3.5 w-20" />
+        <Skeleton className="h-3.5 flex-1" />
+        <Skeleton className="h-3.5 w-24" />
+        <Skeleton className="h-3.5 w-28" />
+      </div>
+      {[0, 1, 2, 3].map((row) => (
+        <div key={row} className="flex items-center gap-4 px-3 py-3">
+          <Skeleton className="size-4 rounded" />
+          <div className="w-32 space-y-1.5">
+            <Skeleton className="h-3.5 w-24" />
+            <Skeleton className="h-3 w-16" />
+          </div>
+          <Skeleton className="h-5 w-20 rounded-full" />
+          <div className="flex-1 space-y-1.5">
+            <Skeleton className="h-3.5 w-3/4" />
+            <Skeleton className="h-3 w-24" />
+          </div>
+          <Skeleton className="h-5 w-24 rounded-full" />
+          <div className="flex gap-2">
+            <Skeleton className="h-8 w-16 rounded-md" />
+            <Skeleton className="h-8 w-16 rounded-md" />
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function HrApprovalDelegationsSkeleton() {
+  const tCommon = useTranslations('common');
+  return (
+    <div
+      aria-busy="true"
+      className="divide-y divide-border overflow-hidden rounded-xl border bg-card"
+      data-testid="hr-hub-delegations-skeleton"
+    >
+      <span className="sr-only">{tCommon('loading')}</span>
+      <div className="flex h-9 items-center gap-4 bg-muted px-3">
+        <Skeleton className="h-3.5 w-28" />
+        <Skeleton className="h-3.5 w-28" />
+        <Skeleton className="h-3.5 flex-1" />
+        <Skeleton className="h-3.5 w-24" />
+        <Skeleton className="h-3.5 w-20" />
+      </div>
+      {[0, 1, 2].map((row) => (
+        <div key={row} className="flex items-center gap-4 px-3 py-3">
+          <Skeleton className="h-3.5 w-28" />
+          <Skeleton className="h-3.5 w-28" />
+          <Skeleton className="h-3.5 flex-1" />
+          <Skeleton className="h-5 w-24 rounded-full" />
+          <Skeleton className="h-8 w-20 rounded-md" />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+type HubBatchVars = {
+  items: Array<{ kind: HrApprovalHubKind; id: string }>;
+  decision: 'approve' | 'reject';
+  note?: string;
+  mode: 'single' | 'batch';
+  rowKey?: string;
+};
+
 export function HrApprovalHubPanel({
   legalEntityId,
   canManage,
@@ -61,6 +169,14 @@ export function HrApprovalHubPanel({
   const t = useTranslations('hrAttendance.approvalHub');
   const f = useFormat();
   const { locale } = useLocaleSetting();
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const [kindFilter, setKindFilter] = useState<HrApprovalHubKind | ''>('');
   const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
@@ -74,14 +190,16 @@ export function HrApprovalHubPanel({
   const [endsOn, setEndsOn] = useState(() => vietnamToday(new Date()));
   const [delegationNote, setDelegationNote] = useState('');
 
+  const inboxInput = {
+    ...(legalEntityId ? { legalEntityId } : {}),
+    ...(kindFilter ? { kind: kindFilter } : {}),
+    limit: 100,
+  };
+  const inboxQueryOptions = orpc.hr.approvals.inbox.queryOptions({ input: inboxInput });
+  const inboxQueryKey = inboxQueryOptions.queryKey;
+
   const inboxQ = useQuery({
-    ...orpc.hr.approvals.inbox.queryOptions({
-      input: {
-        ...(legalEntityId ? { legalEntityId } : {}),
-        ...(kindFilter ? { kind: kindFilter } : {}),
-        limit: 100,
-      },
-    }),
+    ...inboxQueryOptions,
     ...ONCE,
   });
 
@@ -103,17 +221,88 @@ export function HrApprovalHubPanel({
   };
 
   const batchMut = useMutation({
-    mutationFn: (payload: { items: Array<{ kind: HrApprovalHubKind; id: string }>; decision: 'approve' | 'reject'; note?: string }) =>
-      client.hr.approvals.batchDecide(payload),
-    onSuccess: async (res) => {
-      setSelectedKeys([]);
-      setBatchNote('');
-      setBatchSummary(
+    mutationFn: (payload: HubBatchVars) =>
+      client.hr.approvals.batchDecide({
+        items: payload.items,
+        decision: payload.decision,
+        ...(payload.note ? { note: payload.note } : {}),
+      }),
+    onMutate: async (vars) => {
+      const startedOrg = getCurrentOrg();
+      const previousSelectedKeys = selectedKeys;
+      const previousBatchNote = batchNote;
+      const decidedKeys = new Set(vars.items.map((item) => `${item.kind}:${item.id}`));
+
+      if (vars.mode === 'batch') {
+        setSelectedKeys([]);
+        setBatchNote('');
+      } else {
+        setSelectedKeys((prev) => prev.filter((k) => !decidedKeys.has(k)));
+      }
+
+      await queryClient.cancelQueries({ queryKey: orpc.hr.approvals.inbox.key() });
+      if (getCurrentOrg() !== startedOrg) {
+        return {
+          previousInbox: undefined as HrApprovalsInboxResult | undefined,
+          targetQueryKey: null as typeof inboxQueryKey | null,
+          startedOrg,
+          previousSelectedKeys,
+          previousBatchNote,
+        };
+      }
+
+      const previousInbox = queryClient.getQueryData<HrApprovalsInboxResult>(inboxQueryKey);
+      if (previousInbox) {
+        queryClient.setQueryData(
+          inboxQueryKey,
+          applyOptimisticApprovalHubDecision(previousInbox, decidedKeys),
+        );
+      }
+
+      return {
+        previousInbox,
+        targetQueryKey: inboxQueryKey,
+        startedOrg,
+        previousSelectedKeys,
+        previousBatchNote,
+      };
+    },
+    onError: (err, _vars, context) => {
+      const sameOrg = !context || context.startedOrg === getCurrentOrg();
+      if (
+        mountedRef.current &&
+        sameOrg &&
+        context?.previousInbox !== undefined &&
+        context.targetQueryKey
+      ) {
+        queryClient.setQueryData(context.targetQueryKey, context.previousInbox);
+      }
+      if (mountedRef.current && sameOrg && context) {
+        setSelectedKeys(context.previousSelectedKeys);
+        setBatchNote(context.previousBatchNote);
+      }
+      if (sameOrg) {
+        toast(t('toastActionFailed', { message: errorMessage(err) }), 'error');
+      }
+    },
+    onSuccess: (res, vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      const summaryMessage =
         res.decision === 'approve'
           ? t('batchApprovedResult', { count: res.processedCount })
-          : t('batchRejectedResult', { count: res.processedCount }),
-      );
-      setTriageResult(null);
+          : t('batchRejectedResult', { count: res.processedCount });
+      if (mountedRef.current) {
+        if (vars.mode === 'batch') {
+          setSelectedKeys([]);
+          setBatchNote('');
+        }
+        setBatchSummary(summaryMessage);
+        setTriageResult(null);
+      }
+      toast(summaryMessage, 'success');
+    },
+    onSettled: async (_res, _err, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
       await invalidateAll();
     },
   });
@@ -124,8 +313,16 @@ export function HrApprovalHubPanel({
         ...(legalEntityId ? { legalEntityId } : {}),
         language: locale === 'en' ? 'en' : 'vi',
       }),
-    onSuccess: (res) => {
-      setTriageResult(res);
+    onMutate: () => ({ startedOrg: getCurrentOrg() }),
+    onSuccess: (res, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      if (mountedRef.current) {
+        setTriageResult(res);
+      }
+    },
+    onError: (err, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      toast(t('toastActionFailed', { message: errorMessage(err) }), 'error');
     },
   });
 
@@ -138,16 +335,34 @@ export function HrApprovalHubPanel({
         endsOn,
         ...(delegationNote.trim() ? { note: delegationNote.trim() } : {}),
       }),
-    onSuccess: async () => {
-      setDelegationNote('');
+    onMutate: () => ({ startedOrg: getCurrentOrg() }),
+    onSuccess: async (_res, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      if (mountedRef.current) {
+        setDelegationNote('');
+      }
+      toast(t('toastDelegationCreated'), 'success');
       await invalidateAll();
+    },
+    onError: (err, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      toast(t('toastActionFailed', { message: errorMessage(err) }), 'error');
     },
   });
 
   const revokeDelegationMut = useMutation({
     mutationFn: (delegationId: string) =>
       client.hr.approvals.delegation.revoke({ delegationId }),
-    onSuccess: invalidateAll,
+    onMutate: () => ({ startedOrg: getCurrentOrg() }),
+    onSuccess: async (_res, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      toast(t('toastDelegationRevoked'), 'success');
+      await invalidateAll();
+    },
+    onError: (err, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      toast(t('toastActionFailed', { message: errorMessage(err) }), 'error');
+    },
   });
 
   const items = inboxQ.data?.items ?? [];
@@ -201,6 +416,7 @@ export function HrApprovalHubPanel({
     batchMut.mutate({
       items: selectedItems.map((i) => ({ kind: i.kind, id: i.id })),
       decision,
+      mode: 'batch',
       ...(trimmed ? { note: trimmed } : {}),
     });
   };
@@ -258,7 +474,10 @@ export function HrApprovalHubPanel({
               <NativeSelect
                 id="hr-hub-kind-filter"
                 value={kindFilter}
-                onChange={(e) => setKindFilter(e.target.value as HrApprovalHubKind | '')}
+                onChange={(e) => {
+                  const next = e.target.value as HrApprovalHubKind | '';
+                  startTransition(() => setKindFilter(next));
+                }}
                 className={PHONE_SELECT_TARGET}
                 data-testid="hr-hub-kind-filter"
               >
@@ -312,7 +531,7 @@ export function HrApprovalHubPanel({
               variant="default"
               size="sm"
               className={PHONE_TARGET}
-              loading={batchMut.isPending}
+              loading={batchMut.isPending && batchMut.variables?.mode === 'batch' && batchMut.variables?.decision === 'approve'}
               disabled={selectedItems.length === 0 || batchMut.isPending}
               onClick={() => handleBatch('approve')}
               data-testid="hr-hub-batch-approve"
@@ -324,7 +543,7 @@ export function HrApprovalHubPanel({
               variant="outline"
               size="sm"
               className={PHONE_TARGET}
-              loading={batchMut.isPending}
+              loading={batchMut.isPending && batchMut.variables?.mode === 'batch' && batchMut.variables?.decision === 'reject'}
               disabled={selectedItems.length === 0 || batchMut.isPending}
               onClick={() => handleBatch('reject')}
               data-testid="hr-hub-batch-reject"
@@ -343,7 +562,7 @@ export function HrApprovalHubPanel({
         {inboxHasError && <LoadError error={inboxQ.error} refetch={inboxQ.refetch} isFetching={inboxQ.isFetching} />}
 
         {inboxHasError ? null : inboxQ.isLoading ? (
-          <TableSkeleton rows={4} columns={6} />
+          <HrApprovalHubInboxSkeleton />
         ) : items.length === 0 ? (
           <p className="text-sm text-muted-foreground" data-testid="hr-hub-empty">
             {t('emptyInbox')}
@@ -422,11 +641,19 @@ export function HrApprovalHubPanel({
                           size="sm"
                           variant="outline"
                           className={PHONE_TARGET}
+                          loading={
+                            batchMut.isPending &&
+                            batchMut.variables?.mode === 'single' &&
+                            batchMut.variables?.rowKey === key &&
+                            batchMut.variables?.decision === 'approve'
+                          }
                           disabled={batchMut.isPending}
                           onClick={() =>
                             batchMut.mutate({
                               items: [{ kind: item.kind, id: item.id }],
                               decision: 'approve',
+                              mode: 'single',
+                              rowKey: key,
                             })
                           }
                           data-testid={`hr-hub-approve-${item.id}`}
@@ -438,11 +665,19 @@ export function HrApprovalHubPanel({
                           size="sm"
                           variant="ghost"
                           className={PHONE_TARGET}
+                          loading={
+                            batchMut.isPending &&
+                            batchMut.variables?.mode === 'single' &&
+                            batchMut.variables?.rowKey === key &&
+                            batchMut.variables?.decision === 'reject'
+                          }
                           disabled={batchMut.isPending}
                           onClick={() =>
                             batchMut.mutate({
                               items: [{ kind: item.kind, id: item.id }],
                               decision: 'reject',
+                              mode: 'single',
+                              rowKey: key,
                             })
                           }
                           data-testid={`hr-hub-reject-${item.id}`}
@@ -484,7 +719,7 @@ export function HrApprovalHubPanel({
         {triageMut.error && <ErrorText>{errorMessage(triageMut.error)}</ErrorText>}
 
         {triageResult && (
-          <div className="space-y-2 rounded-md border border-border bg-muted/40 p-3 text-sm">
+          <div className="space-y-2 rounded-md bg-muted/30 p-3 text-sm">
             <div className="flex flex-wrap items-center gap-2">
               <Badge variant="secondary">{t('lyTaintedBadge')}</Badge>
               <Badge variant="brand">
@@ -629,7 +864,7 @@ export function HrApprovalHubPanel({
         {delegationHasError && <LoadError error={delegationQ.error} refetch={delegationQ.refetch} isFetching={delegationQ.isFetching} />}
 
         {delegationHasError ? null : delegationQ.isLoading ? (
-          <TableSkeleton rows={3} columns={5} />
+          <HrApprovalDelegationsSkeleton />
         ) : delegations.length === 0 ? (
           <p className="text-sm text-muted-foreground" data-testid="hr-del-empty">
             {t('emptyDelegations')}
@@ -671,7 +906,8 @@ export function HrApprovalHubPanel({
                       size="sm"
                       variant="outline"
                       className={PHONE_TARGET}
-                      loading={revokeDelegationMut.isPending}
+                      loading={revokeDelegationMut.isPending && revokeDelegationMut.variables === del.id}
+                      disabled={revokeDelegationMut.isPending}
                       onClick={() => revokeDelegationMut.mutate(del.id)}
                       data-testid={`hr-del-revoke-${del.id}`}
                     >
