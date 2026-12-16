@@ -8,7 +8,7 @@ import { act, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { HrEmployee, HrEmployeeSummary, LegalEntity } from '@ludy/kernel-contract';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
-import { FakeDomNode, clickNode, createScopedDomHarness } from './fake-dom.ts';
+import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
 const apiSpies = vi.hoisted(() => ({
   addEmployee: vi.fn(),
@@ -50,6 +50,7 @@ vi.mock('../src/lib/api.ts', async () => {
                 const cached = cache.current.getQueryData(queryKey);
                 if (cached !== undefined) return cached;
                 if (path.join('.') === 'org.apps') return { apps: [] };
+                if (path.join('.') === 'hr.probation.preview') return null;
                 return [];
               },
             };
@@ -201,6 +202,11 @@ vi.mock('@ludy/ui/components/tabs', async () => {
 vi.mock('../src/components/hr-action-feed-panel.tsx', async () => {
   const { createElement: h } = await import('react');
   return { HrActionFeedPanel: () => h('section', { 'data-testid': 'hr-action-feed-panel' }) };
+});
+
+vi.mock('../src/components/hr-probation-panel.tsx', async () => {
+  const { createElement: h } = await import('react');
+  return { HrProbationPanel: () => h('section', { 'data-testid': 'hr-probation-panel' }) };
 });
 
 vi.mock('../src/components/hr-probation-queue-panel.tsx', async () => {
@@ -443,6 +449,10 @@ async function typeInto(node: FakeDomNode | null, value: string): Promise<void> 
 
 function activeEl(): FakeDomNode | null {
   return (globalThis.document as unknown as { activeElement: FakeDomNode | null }).activeElement;
+}
+
+function clickNode(node: FakeDomNode): void {
+  node.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
 }
 
 describe('HR /hr/employees Add Employee Sheet & directory-first layout (#9271)', () => {
