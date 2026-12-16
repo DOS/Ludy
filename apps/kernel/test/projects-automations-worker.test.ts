@@ -108,7 +108,7 @@ describe('sweepProjectsAutomationDueSoon & bulk custom_field.changed dispatch (#
 
     const r1 = await sweepProjectsAutomationDueSoon({
       runtime,
-      workerDb: fakeDueSoonDb([baseRow]),
+      workerDb: fakeDueSoonDb([baseRow, { ...baseRow, task_id: '44444444-4444-4444-8444-444444444444' }]),
       now: () => new Date('2027-06-03T08:00:00.000Z'),
     });
     const r2 = await sweepProjectsAutomationDueSoon({
@@ -122,18 +122,20 @@ describe('sweepProjectsAutomationDueSoon & bulk custom_field.changed dispatch (#
       now: () => new Date('2027-06-06T08:00:00.000Z'),
     });
 
-    expect(r1).toEqual({ checked: 1, applied: 1, deferredLocked: 0 });
+    // Each sweep call only invokes appOn ONCE per org even when multiple rows share the same org_id.
+    expect((runtime.appOn as ReturnType<typeof vi.fn>).mock.calls).toHaveLength(3);
+    expect(r1).toEqual({ checked: 2, applied: 2, deferredLocked: 0 });
     expect(r2).toEqual({ checked: 1, applied: 1, deferredLocked: 0 });
     expect(r3).toEqual({ checked: 1, applied: 1, deferredLocked: 0 });
-    expect(calls).toHaveLength(3);
+    expect(calls).toHaveLength(4);
     expect(calls[0]?.triggerEvent).toBe('task.due_soon');
     expect(calls[0]?.dueOn).toBe('2027-06-05');
-    expect(calls[0]?.triggerEventId).toBe(calls[1]?.triggerEventId);
-    expect(calls[2]?.dueOn).toBe('2027-06-08');
-    expect(calls[2]?.triggerEventId).not.toBe(calls[0]?.triggerEventId);
+    expect(calls[0]?.triggerEventId).toBe(calls[2]?.triggerEventId);
+    expect(calls[3]?.dueOn).toBe('2027-06-08');
+    expect(calls[3]?.triggerEventId).not.toBe(calls[0]?.triggerEventId);
   });
 
-  it('fans out bulk customFieldUpdates only for customFieldTaskIds and dispatches distinct fieldId events', async () => {
+  it('fans out bulk customFieldUpdates using exact per-field taskIds pairs without Cartesian cross-product', async () => {
     const dispatches: Array<{ triggerEvent: string; taskId?: string; fieldId?: string }> = [];
     const runtime = {
       appOn: vi.fn(async () => true),
@@ -162,18 +164,22 @@ describe('sweepProjectsAutomationDueSoon & bulk custom_field.changed dispatch (#
         orgId: '11111111-1111-4111-8111-111111111111',
         eventId: '22222222-2222-4222-8222-222222222222',
         projectId: '33333333-3333-4333-8333-333333333333',
-        triggerEvent: 'task.priority_changed',
+        triggerEvent: 'custom_field.changed',
         taskIds: [taskA, taskB],
         changedFields: ['customFieldUpdates'],
         customFieldIds: [field1, field2],
-        customFieldTaskIds: [taskB],
+        customFieldTaskIds: [taskA, taskB],
+        customFieldUpdates: [
+          { fieldId: field1, taskIds: [taskB] },
+          { fieldId: field2, taskIds: [taskA] },
+        ],
       },
     );
 
     expect(res).toEqual({ applied: 2, deferredLocked: 0 });
     expect(dispatches).toEqual([
       expect.objectContaining({ triggerEvent: 'custom_field.changed', taskId: taskB, fieldId: field1 }),
-      expect.objectContaining({ triggerEvent: 'custom_field.changed', taskId: taskB, fieldId: field2 }),
+      expect.objectContaining({ triggerEvent: 'custom_field.changed', taskId: taskA, fieldId: field2 }),
     ]);
   });
 });

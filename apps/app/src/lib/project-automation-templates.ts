@@ -972,12 +972,12 @@ export function formatAutomationRuleSentence(
     const days = rule.triggerConfig.daysBefore;
     whenText =
       locale === 'en'
-        ? `a task is due within ${String(days)} ${days === 1 ? 'day' : 'days'}`
-        : `công việc sắp đến hạn (trong ${String(days)} ngày)`;
+        ? `a task is due soon (within ${String(days)} ${days === 1 ? 'day' : 'days'})`
+        : `công việc sắp đến hạn (trước hạn ${String(days)} ngày)`;
   } else if (rule.triggerEvent === 'custom_field.changed' && rule.triggerConfig?.fieldId) {
     const fieldName = lookupCustomFieldName(rule.triggerConfig.fieldId, lookup, locale);
     whenText =
-      locale === 'en' ? `custom field "${fieldName}" changes` : `trường "${fieldName}" thay đổi`;
+      locale === 'en' ? `field "${fieldName}" changes` : `trường "${fieldName}" thay đổi`;
   }
 
   const conditions = rule.conditions ?? [];
@@ -1199,11 +1199,14 @@ export function actionRowsForTrigger(
 ): ActionDraftRow[] {
   const meeting = isProjectAutomationMeetingTrigger(trigger);
   const projectLevel = isProjectAutomationProjectLevelTrigger(trigger);
+  const disallowWake = trigger === 'task.due_soon' || trigger === 'custom_field.changed';
   const kept = meeting
     ? rows.filter((row) => MEETING_ACTION_TYPE_OPTIONS.includes(row.type))
     : projectLevel
       ? rows.filter((row) => PROJECT_LEVEL_ACTION_TYPE_OPTIONS.includes(row.type))
-      : [...rows];
+      : disallowWake
+        ? rows.filter((row) => row.type !== 'wake_mcp_agent')
+        : [...rows];
   return kept.length > 0 ? kept : [makeDefault()];
 }
 

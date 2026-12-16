@@ -764,9 +764,15 @@ async function upsertOrDeleteTaskFieldValue(
     .execute();
 }
 
+export interface BulkCustomFieldChangedPair {
+  fieldId: string;
+  taskIds: string[];
+}
+
 export interface BulkCustomFieldUpdateResult {
   changedFieldIds: string[];
   changedTaskIds: string[];
+  changedPairs: BulkCustomFieldChangedPair[];
 }
 
 export async function applyBulkCustomFieldUpdates(
@@ -826,6 +832,7 @@ export async function applyBulkCustomFieldUpdates(
   const byId = new Map(lockedFields.map((r) => [r.id, toFieldView(r)]));
   const changedFieldIds = new Set<string>();
   const changedTaskIds = new Set<string>();
+  const changedTasksByField = new Map<string, Set<string>>();
 
   for (const item of updates) {
     const field = byId.get(item.fieldId);
@@ -840,6 +847,12 @@ export async function applyBulkCustomFieldUpdates(
         affectedTaskIds.push(taskId);
         changedFieldIds.add(field.id);
         changedTaskIds.add(taskId);
+        let fieldTasks = changedTasksByField.get(field.id);
+        if (!fieldTasks) {
+          fieldTasks = new Set<string>();
+          changedTasksByField.set(field.id, fieldTasks);
+        }
+        fieldTasks.add(taskId);
         if (normalized === null) {
           existingByPair.delete(pairKey);
         } else {
@@ -864,6 +877,10 @@ export async function applyBulkCustomFieldUpdates(
   return {
     changedFieldIds: [...changedFieldIds],
     changedTaskIds: [...changedTaskIds],
+    changedPairs: [...changedTasksByField.entries()].map(([fieldId, ids]) => ({
+      fieldId,
+      taskIds: [...ids].sort(),
+    })),
   };
 }
 

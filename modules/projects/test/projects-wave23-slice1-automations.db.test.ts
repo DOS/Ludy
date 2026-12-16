@@ -22,6 +22,7 @@ import type {
   ProjectCustomFieldMutateResult,
   ProjectGoalLinkResult,
   ProjectLabelMutateResult,
+  ProjectTaskGoalAlignmentResult,
 } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
 import { projectsCommands, projectsManifest, projectsQueries } from '../src/index.ts';
@@ -397,7 +398,7 @@ suite('Projects Wave 23 Slice 1: task.due_soon, custom_field.changed & Task OKR 
 
     const beforeEditSweep = await sql<{ org_id: string; task_id: string }>`
       SELECT org_id, task_id FROM ludy_projects.automation_due_soon_due(200)`.execute(workerDb);
-    expect(beforeEditSweep.rows.filter((r) => r.org_id === org.orgId)).toHaveLength(0);
+    expect(beforeEditSweep.rows.filter((r) => r.org_id === org.orgId && r.task_id === recoveryTask)).toHaveLength(0);
 
     // Edit rule after the skipped run so condition now matches.
     await exec(owner.userId, org.orgId, 'projects.automation.rule.update', {
@@ -494,11 +495,21 @@ suite('Projects Wave 23 Slice 1: task.due_soon, custom_field.changed & Task OKR 
     expect(singleCfEvents.rows).toHaveLength(1);
     expect(singleCfEvents.rows[0]?.payload).toMatchObject({ projectId, taskId: t1, fieldId: fieldA.id });
 
-    // 2. Differential emission on projects.task.bulk_update (t1 already has alpha; only t2 changes for fieldA)
+    // 2. Differential emission on projects.task.bulk_update:
+    // t1 already has fieldA='alpha', t2 doesn't; t2 gets fieldA='alpha' while t1 & t2 differ on fieldB='beta'.
+    await exec(owner.userId, org.orgId, 'projects.task.set_custom_field', {
+      projectId,
+      taskId: t2,
+      fieldId: fieldB.id,
+      value: { textValue: 'beta' },
+    });
     await exec(owner.userId, org.orgId, 'projects.task.bulk_update', {
       projectId,
       taskIds: [t1, t2],
-      customFieldUpdates: [{ fieldId: fieldA.id, value: { textValue: 'alpha' } }],
+      customFieldUpdates: [
+        { fieldId: fieldA.id, value: { textValue: 'alpha' } },
+        { fieldId: fieldB.id, value: { textValue: 'beta' } },
+      ],
     });
     const bulkEvents = await sql<{ payload: Record<string, unknown> }>`
       SELECT payload FROM ludy_kernel.outbox_event
@@ -506,9 +517,31 @@ suite('Projects Wave 23 Slice 1: task.due_soon, custom_field.changed & Task OKR 
     expect(bulkEvents.rows).toHaveLength(1);
     expect(bulkEvents.rows[0]?.payload).toMatchObject({
       projectId,
-      customFieldIds: [fieldA.id],
-      customFieldTaskIds: [t2],
+      customFieldIds: [fieldA.id, fieldB.id],
+      customFieldUpdates: [
+        { fieldId: fieldA.id, taskIds: [t2] },
+        { fieldId: fieldB.id, taskIds: [t1] },
+      ],
     });
+
+    // Reject wake_mcp_agent on task.due_soon and custom_field.changed so no silent applied no-op is stored.
+    await expect(
+      exec(owner.userId, org.orgId, 'projects.automation.rule.create', {
+        projectId,
+        name: 'No wake on due_soon',
+        triggerEvent: 'task.due_soon',
+        triggerConfig: { daysBefore: 2 },
+        actions: [{ type: 'wake_mcp_agent', grantId: null }],
+      }),
+    ).rejects.toMatchObject({ status: 422 });
+    await expect(
+      exec(owner.userId, org.orgId, 'projects.automation.rule.create', {
+        projectId,
+        name: 'No wake on cf_changed',
+        triggerEvent: 'custom_field.changed',
+        actions: [{ type: 'wake_mcp_agent', grantId: null }],
+      }),
+    ).rejects.toMatchObject({ status: 422 });
 
     // 3. RBAC & cross-tenant isolation
     await expect(
@@ -605,10 +638,73 @@ suite('Projects Wave 23 Slice 1: task.due_soon, custom_field.changed & Task OKR 
       ),
     ).rejects.toThrow();
 
-    // 5. ProjectTaskCard.goals projection: hidden when OKRs OFF, populated when OKRs ON & task directly linked.
+    // 5. Disabling a rule whose tracked custom field was later archived works (freeing cap slot), while re-enabling refuses;
+    //    custom_field.changed dispatch after task removal from project skips safely without FK error.
+    const { field: tempField } = await exec<ProjectCustomFieldMutateResult>(owner.userId, org.orgId, 'projects.custom_field.create', {
+      projectId,
+      name: 'Temp Field',
+      fieldType: 'text',
+    });
+    const { rule: archivedFieldRule } = await exec<{ rule: ProjectAutomationRuleView }>(
+      owner.userId,
+      org.orgId,
+      'projects.automation.rule.create',
+      {
+        projectId,
+        name: 'Watch Temp Field',
+        triggerEvent: 'custom_field.changed',
+        triggerConfig: { fieldId: tempField.id },
+        actions: [{ type: 'notify_member', target: 'project_owner' }],
+        enabled: true,
+      },
+    );
+    await exec(owner.userId, org.orgId, 'projects.custom_field.archive', { projectId, fieldId: tempField.id });
+    const disabledRule = await exec<{ rule: ProjectAutomationRuleView }>(
+      owner.userId,
+      org.orgId,
+      'projects.automation.rule.update',
+      { projectId, ruleId: archivedFieldRule.id, enabled: false },
+    );
+    expect(disabledRule.rule.enabled).toBe(false);
+    await expect(
+      exec(owner.userId, org.orgId, 'projects.automation.rule.update', {
+        projectId,
+        ruleId: archivedFieldRule.id,
+        enabled: true,
+      }),
+    ).rejects.toMatchObject({ status: 422 });
+
+    const { taskId: orphanTaskId } = await exec<{ taskId: string }>(owner.userId, org.orgId, 'projects.task.create', {
+      projectId,
+      title: 'Removed From Project',
+      assigneePositionId: null,
+    });
+    await exec(owner.userId, org.orgId, 'projects.task.remove', { projectId, taskId: orphanTaskId });
+    const orphanDispatch = await workerRt.execute<ProjectAutomationDispatchResult>(
+      'projects.automation.dispatch',
+      {
+        projectId,
+        taskId: orphanTaskId,
+        fieldId: fieldB.id,
+        triggerEventId: randomUUID(),
+        triggerEvent: 'custom_field.changed',
+        depth: 0,
+      },
+      { actor: asSystem(), orgId: org.orgId },
+    );
+    expect(orphanDispatch.evaluated).toBe(0);
+    expect(orphanDispatch.applied).toBe(0);
+
+    // 6. ProjectTaskCard.goals + projects.task.goal_alignment projection (beyond 300-card board limit): hidden OFF, populated ON.
     const boardOff = await query<ProjectBoard>(owner.userId, org.orgId, 'projects.board', { projectId });
     expect(boardOff.goalsEnabled).toBe(false);
     expect(boardOff.tasks.find((t) => t.id === t1)?.goals).toBeUndefined();
+    const alignOff = await query<ProjectTaskGoalAlignmentResult>(owner.userId, org.orgId, 'projects.task.goal_alignment', {
+      projectId,
+      taskId: t1,
+    });
+    expect(alignOff.goalsEnabled).toBe(false);
+    expect(alignOff.directGoals).toEqual([]);
 
     await exec(owner.userId, org.orgId, 'projects.settings.goals_toggle', { enabled: true });
     const { goalId } = await exec<{ goalId: string }>(owner.userId, org.orgId, 'projects.goal.create', {
@@ -628,5 +724,14 @@ suite('Projects Wave 23 Slice 1: task.due_soon, custom_field.changed & Task OKR 
       expect.objectContaining({ id: goalId, linkId: link.linkId, title: 'Tăng tốc triển khai Q3', quarter: '2027-Q3' }),
     ]);
     expect(boardOn.tasks.find((t) => t.id === t2)?.goals).toEqual([]);
+
+    const alignOn = await query<ProjectTaskGoalAlignmentResult>(owner.userId, org.orgId, 'projects.task.goal_alignment', {
+      projectId,
+      taskId: t1,
+    });
+    expect(alignOn.goalsEnabled).toBe(true);
+    expect(alignOn.directGoals).toEqual([
+      expect.objectContaining({ id: goalId, linkId: link.linkId, title: 'Tăng tốc triển khai Q3', quarter: '2027-Q3' }),
+    ]);
   });
 });

@@ -10,7 +10,7 @@ import { act, cloneElement, createContext, isValidElement, useContext, useState,
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ProjectBoard, ProjectGoalAlignmentBadge, ProjectGoalView } from '@ludy/kernel-contract';
+import type { ProjectBoard, ProjectGoalAlignmentBadge, ProjectGoalView, ProjectTaskGoalAlignmentResult } from '@ludy/kernel-contract';
 import { catalog } from '../src/i18n/runtime.ts';
 import { bumpCacheEpoch } from '../src/lib/cache-epoch.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
@@ -268,6 +268,7 @@ function seedQueries(opts: {
   canWrite?: boolean;
   projectStatus?: 'active' | 'archived';
   availableGoals?: ProjectGoalView[];
+  omitTaskFromBoard?: boolean;
 } = {}) {
   const qc = state.client;
   const boardKey = ['projects', 'board', { projectId: PROJECT_ID, includeCancelled: true }];
@@ -298,18 +299,28 @@ function seedQueries(opts: {
         goals: opts.milestoneGoals ?? [],
       },
     ],
-    tasks: [
-      {
-        id: TASK_ID,
-        title: 'Triển khai liên kết OKR',
-        taskKey: 'OKR-1',
-        issueType: 'task',
-        milestoneId: MILESTONE_ID,
-        goals: opts.directGoals ?? [],
-      },
-    ],
+    tasks: opts.omitTaskFromBoard
+      ? []
+      : [
+          {
+            id: TASK_ID,
+            title: 'Triển khai liên kết OKR',
+            taskKey: 'OKR-1',
+            issueType: 'task',
+            milestoneId: MILESTONE_ID,
+            goals: opts.directGoals ?? [],
+          },
+        ],
     customFields: [],
   } as unknown as ProjectBoard);
+  if (opts.omitTaskFromBoard) {
+    qc.setQueryData(['projects', 'task', 'goalAlignment', { projectId: PROJECT_ID, taskId: TASK_ID }], {
+      goalsEnabled: opts.goalsEnabled ?? true,
+      directGoals: opts.directGoals ?? [],
+      milestoneGoals: opts.milestoneGoals ?? [],
+      projectGoals: opts.projectGoals ?? [],
+    } satisfies ProjectTaskGoalAlignmentResult);
+  }
 
   qc.setQueryData(['projects', 'listDependencies', { projectId: PROJECT_ID, taskId: TASK_ID }], { edges: [] });
   qc.setQueryData(['projects', 'customFields', 'list', { projectId: PROJECT_ID }], { fields: [] });
@@ -611,5 +622,33 @@ describe('Wave 23 Slice 1: TaskDetailWorkspace OKR Goal Alignment (#9408)', () =
     });
     expect(container.querySelector(`[data-testid="task-detail-goal-card-${GOAL_MS_ID}"]`)).toBeNull();
     expect(state.toasts).toHaveLength(0);
+  });
+
+  it('falls back cleanly to projects.task.goalAlignment when board omits task (>300 tasks) and updates optimistically', async () => {
+    const msGoal = makeBadge({ id: GOAL_MS_ID, linkId: LINK_MS_ID, title: 'Mục tiêu Cột mốc M1', computedProgressPct: '50' });
+    const projGoal = makeBadge({ id: GOAL_PROJ_ID, linkId: LINK_PROJ_ID, title: 'Mục tiêu Dự án', computedProgressPct: '20' });
+    seedQueries({
+      goalsEnabled: true,
+      omitTaskFromBoard: true,
+      directGoals: [],
+      milestoneGoals: [msGoal],
+      projectGoals: [projGoal],
+    });
+    const deferredLink = createDeferred<{ linkId: string; goalId: string; projectId: string; milestoneId: null; taskId: string }>();
+    state.mutationHandlers.set('projects.goal.link', () => deferredLink.promise);
+
+    const { container } = await mountWorkspace({ slug: 'org-a' });
+    expect(container.querySelector(`[data-testid="task-detail-goal-badge-inherited-${GOAL_MS_ID}"]`)).not.toBeNull();
+    expect(container.querySelector(`[data-testid="task-detail-goal-badge-inherited-${GOAL_PROJ_ID}"]`)).not.toBeNull();
+
+    await click(container.querySelector('[data-testid="task-detail-goals-manage-btn"]'));
+    await click(container.querySelector(`[data-testid="task-detail-goal-option-${GOAL_KR_ID}"]`));
+    expect(container.querySelector(`[data-testid="task-detail-goal-badge-direct-${GOAL_KR_ID}"]`)).not.toBeNull();
+
+    await act(async () => {
+      deferredLink.reject(new Error('Lỗi tạm thời'));
+    });
+    expect(container.querySelector(`[data-testid="task-detail-goal-badge-direct-${GOAL_KR_ID}"]`)).toBeNull();
+    expect(container.querySelector(`[data-testid="task-detail-goal-badge-inherited-${GOAL_MS_ID}"]`)).not.toBeNull();
   });
 });

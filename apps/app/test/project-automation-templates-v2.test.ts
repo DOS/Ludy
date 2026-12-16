@@ -178,13 +178,10 @@ describe('Wave 18C Slice 2 categorized SME recipe library (#8595)', () => {
     });
     expect(dueSoonRemind.triggerEvent).toBe('task.due_soon');
     expect(dueSoonRemind.triggerConfig).toEqual({ daysBefore: 2 });
-    expect(dueSoonRemind.conditions).toEqual([{ field: 'priority', op: 'in', value: ['high', 'urgent'] }]);
+    expect(dueSoonRemind.conditions).toEqual([{ field: 'priority', op: 'in', value: ['urgent', 'high'] }]);
     expect(dueSoonRemind.actions).toEqual([
       { type: 'notify_member', target: 'assignee' },
-      {
-        type: 'post_comms_message',
-        messageTemplate: 'Nhắc việc sắp đến hạn: {{task.title}} tại {{project.name}}.',
-      },
+      { type: 'notify_member', target: 'project_owner' },
     ]);
 
     const cfChangedNotify = buildStarterRuleInput('custom_field_changed_notify', {

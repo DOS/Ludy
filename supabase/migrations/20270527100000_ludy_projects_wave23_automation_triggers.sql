@@ -131,9 +131,13 @@ BEGIN
       FROM ludy_projects.project_task pt
       JOIN ludy_projects.project p
         ON p.org_id = pt.org_id AND p.id = pt.project_id
+      JOIN ludy_kernel.tenant tn
+        ON tn.org_id = pt.org_id
       JOIN ludy_kernel.task kt
         ON kt.org_id = pt.org_id AND kt.id = pt.task_id
-     WHERE p.status = 'active'
+     WHERE tn.status = 'active'
+       AND ludy_kernel.org_app_on(pt.org_id, 'projects')
+       AND p.status = 'active'
        AND p.is_template IS FALSE
        AND kt.due IS NOT NULL
        AND kt.status IN ('todo', 'in_progress', 'waiting', 'in_review')

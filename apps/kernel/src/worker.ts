@@ -5800,8 +5800,8 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   Array.isArray(row.payload.changedFields) &&
                   (row.payload.changedFields.includes('priority') ||
                     (row.payload.changedFields.includes('customFieldUpdates') &&
-                      Array.isArray(row.payload.customFieldIds) &&
-                      row.payload.customFieldIds.length > 0))
+                      ((Array.isArray(row.payload.customFieldUpdates) && row.payload.customFieldUpdates.length > 0) ||
+                        (Array.isArray(row.payload.customFieldIds) && row.payload.customFieldIds.length > 0))))
                 ) {
                   const changedFields = row.payload.changedFields.filter((f): f is string => typeof f === 'string');
                   const customFieldIds = Array.isArray(row.payload.customFieldIds)
@@ -5809,6 +5809,21 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                     : [];
                   const customFieldTaskIds = Array.isArray(row.payload.customFieldTaskIds)
                     ? row.payload.customFieldTaskIds.filter((id): id is string => typeof id === 'string')
+                    : undefined;
+                  const customFieldUpdates = Array.isArray(row.payload.customFieldUpdates)
+                    ? row.payload.customFieldUpdates
+                        .filter(
+                          (item): item is { fieldId: string; taskIds: string[] } =>
+                            typeof item === 'object' &&
+                            item !== null &&
+                            typeof (item as { fieldId?: unknown }).fieldId === 'string' &&
+                            Array.isArray((item as { taskIds?: unknown }).taskIds),
+                        )
+                        .map((item) => ({
+                          fieldId: item.fieldId,
+                          taskIds: item.taskIds.filter((id): id is string => typeof id === 'string'),
+                        }))
+                        .filter((item) => item.taskIds.length > 0)
                     : undefined;
                   dispatchJob = {
                     orgId: row.org_id,
@@ -5819,6 +5834,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                     changedFields,
                     ...(customFieldIds.length > 0 ? { customFieldIds } : {}),
                     ...(customFieldTaskIds ? { customFieldTaskIds } : {}),
+                    ...(customFieldUpdates && customFieldUpdates.length > 0 ? { customFieldUpdates } : {}),
                   };
                 } else if (
                   row.type === 'projects.triage.created' &&

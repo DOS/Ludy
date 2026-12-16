@@ -22,6 +22,7 @@ import {
   zProjectGoalUpdateInput,
   zProjectGoalsToggleInput,
   zProjectSettingsGetInput,
+  zProjectTaskGoalAlignmentInput,
   type HrOkrAlignmentKeyResult,
   type HrOkrAlignmentObjective,
   type HrOkrAlignmentOptionsAsk,
@@ -42,6 +43,7 @@ import {
   type ProjectGoalUnlinkResult,
   type ProjectGoalView,
   type ProjectSettingsResult,
+  type ProjectTaskGoalAlignmentResult,
 } from '@ludy/kernel-contract';
 import { money } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
@@ -59,6 +61,7 @@ import {
   loadProject,
   memberProfilesMap,
   ownerDisplayName,
+  taskNotFound,
   userOf,
 } from './shared.ts';
 
@@ -1824,9 +1827,47 @@ export const projectGoalAiCheckinSource = defineQuery({
   },
 });
 
+export const projectTaskGoalAlignment = defineQuery({
+  name: 'projects.task.goal_alignment',
+  input: zProjectTaskGoalAlignmentInput,
+  access: READERS,
+  handler: async (ctx, input): Promise<ProjectTaskGoalAlignmentResult> => {
+    userOf(ctx.actor);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
+    const { rows: taskRows } = await sql<{ milestone_id: string | null }>`
+      SELECT pt.milestone_id
+        FROM ludy_projects.project_task pt
+        JOIN ludy_kernel.task t
+          ON t.org_id = pt.org_id AND t.id = pt.task_id
+       WHERE pt.org_id = ${ctx.orgId}::uuid
+         AND pt.project_id = ${project.id}::uuid
+         AND pt.task_id = ${input.taskId}::uuid`.execute(ctx.trx);
+    const ptRow = taskRows[0];
+    if (!ptRow) throw taskNotFound();
+
+    const summary = await loadProjectAlignedGoalsSummary(ctx, project.id);
+    if (!summary.goalsEnabled) {
+      return {
+        goalsEnabled: false,
+        directGoals: [],
+        milestoneGoals: [],
+        projectGoals: [],
+      };
+    }
+
+    return {
+      goalsEnabled: true,
+      directGoals: summary.taskGoals.get(input.taskId) ?? [],
+      milestoneGoals: ptRow.milestone_id ? (summary.milestoneGoals.get(ptRow.milestone_id) ?? []) : [],
+      projectGoals: summary.projectGoals,
+    };
+  },
+});
+
 export const projectGoalQueries = [
   projectsSettingsGet,
   projectGoalList,
   projectGoalCheckins,
   projectGoalAiCheckinSource,
+  projectTaskGoalAlignment,
 ];

@@ -239,7 +239,7 @@ export const projectTaskBulkUpdate = defineCommand({
     const customFieldChanges =
       customFieldUpdates.length > 0
         ? await applyBulkCustomFieldUpdates(ctx, project.id, sortedTaskIds, customFieldUpdates)
-        : { changedFieldIds: [] as string[], changedTaskIds: [] as string[] };
+        : { changedFieldIds: [] as string[], changedTaskIds: [] as string[], changedPairs: [] };
 
     for (const task of lockedTasks) {
       if (targetColumn !== null && task.status !== targetColumn.task_status) {
@@ -276,7 +276,7 @@ export const projectTaskBulkUpdate = defineCommand({
       ...(input.assigneePositionId !== undefined ? ['assigneePositionId'] : []),
       ...(addLabelIds.length > 0 ? ['addLabelIds'] : []),
       ...(removeLabelIds.length > 0 ? ['removeLabelIds'] : []),
-      ...(customFieldUpdates.length > 0 ? ['customFieldUpdates'] : []),
+      ...(customFieldChanges.changedPairs.length > 0 ? ['customFieldUpdates'] : []),
     ];
 
     ctx.audit({
@@ -289,10 +289,11 @@ export const projectTaskBulkUpdate = defineCommand({
       projectId: project.id,
       taskIds: sortedTaskIds,
       changedFields,
-      ...(customFieldChanges.changedFieldIds.length > 0
+      ...(customFieldChanges.changedPairs.length > 0
         ? {
             customFieldIds: customFieldChanges.changedFieldIds,
             customFieldTaskIds: customFieldChanges.changedTaskIds,
+            customFieldUpdates: customFieldChanges.changedPairs,
           }
         : {}),
     });

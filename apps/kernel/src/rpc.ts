@@ -10778,6 +10778,7 @@ export function createRpcHandler(
         listSubIssues: os.projects.task.listSubIssues.handler(projectsQuery('projects.task.list_sub_issues')),
         createSubIssue: os.projects.task.createSubIssue.handler(projectsCommand('projects.task.create_sub_issue')),
         setParent: os.projects.task.setParent.handler(projectsCommand('projects.task.set_parent')),
+        goalAlignment: os.projects.task.goalAlignment.handler(projectsQuery('projects.task.goal_alignment')),
         attachmentsList: os.projects.task.attachmentsList.handler(projectsQuery('projects.task.attachment.list')),
         attachmentsDelete: os.projects.task.attachmentsDelete.handler(projectsCommand('projects.task.attachment.delete')),
         attachmentsSetPortalCurated: os.projects.task.attachmentsSetPortalCurated.handler(

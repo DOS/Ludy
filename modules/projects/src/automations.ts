@@ -564,6 +564,18 @@ function isTaskCheckedOut(checkoutRunId: string | null, lockExpiresAt: Date | st
   return new Date(lockExpiresAt).getTime() > now.getTime();
 }
 
+function assertTriggerSupportedActions(
+  triggerEvent: ProjectAutomationTriggerEvent,
+  actions: ReadonlyArray<ProjectAutomationAction>,
+): void {
+  if (
+    (triggerEvent === 'task.due_soon' || triggerEvent === 'custom_field.changed') &&
+    actions.some((a) => a.type === 'wake_mcp_agent')
+  ) {
+    throw invalidRule('Sự kiện này chưa hỗ trợ hành động đánh thức agent kết nối ngoài');
+  }
+}
+
 async function validateRuleReferences(
   ctx: CommandContext,
   project: ProjectRow,
@@ -572,6 +584,7 @@ async function validateRuleReferences(
   // Assignees the stored rule already names (an update): kept as they are, so a rule whose assignee lost their position since it was saved can still be renamed or switched off (#7150).
   keptAssignees: ReadonlySet<string> = new Set(),
   triggerConfigFieldId?: string,
+  keptArchivedCustomFieldIds: ReadonlySet<string> = new Set(),
 ): Promise<ProjectAutomationAction[]> {
   const columnIds = new Set<string>();
   const labelIds = new Set<string>();
@@ -700,10 +713,11 @@ async function validateRuleReferences(
 
   let customFieldsById = new Map<string, ProjectCustomField>();
   if (customFieldIds.size > 0) {
-    const fields = await loadProjectCustomFields(ctx.trx, ctx.orgId, project.id, false);
+    const fields = await loadProjectCustomFields(ctx.trx, ctx.orgId, project.id, keptArchivedCustomFieldIds.size > 0);
     customFieldsById = new Map(fields.map((f) => [f.id, f]));
     for (const fieldId of customFieldIds) {
-      if (!customFieldsById.has(fieldId)) {
+      const field = customFieldsById.get(fieldId);
+      if (!field || (field.archivedAt !== null && !keptArchivedCustomFieldIds.has(fieldId))) {
         throw invalidRule('Trường tùy chỉnh không tồn tại hoặc đã lưu trữ trong dự án');
       }
     }
@@ -1460,6 +1474,7 @@ export const projectAutomationRuleCreate = defineCommand({
       );
     }
 
+    assertTriggerSupportedActions(input.triggerEvent, input.actions);
     const triggerConfig = normalizeRuleTriggerConfig(input.triggerEvent, input.triggerConfig);
     const normalizedActions = await validateRuleReferences(
       ctx,
@@ -1615,12 +1630,13 @@ export const projectAutomationRuleUpdate = defineCommand({
     if (!existing) throw ruleNotFound();
 
     const nextTriggerEvent = (input.triggerEvent ?? existing.trigger_event) as ProjectAutomationTriggerEvent;
+    const storedConfig = parseStoredTriggerConfig(existing.trigger_event, existing.trigger_config);
     const rawTriggerConfig =
       input.triggerConfig !== undefined
         ? input.triggerConfig
         : nextTriggerEvent !== existing.trigger_event
           ? undefined
-          : parseStoredTriggerConfig(nextTriggerEvent, existing.trigger_config);
+          : storedConfig;
     const nextTriggerConfig = normalizeRuleTriggerConfig(nextTriggerEvent, rawTriggerConfig);
     const nextConditions = input.conditions ?? asArray<ProjectAutomationCondition>(existing.conditions);
     const nextActionsRaw = input.actions ?? asArray<ProjectAutomationAction>(existing.actions);
@@ -1636,6 +1652,18 @@ export const projectAutomationRuleUpdate = defineCommand({
         'Quy tắc cấp dự án (mục tiêu, chu kỳ, cột mốc) chỉ chạy hành động cấp dự án (tạo việc, thông báo, webhook hoặc đánh thức agent) và chỉ hỗ trợ điều kiện trạng thái mục tiêu trên sự kiện mục tiêu',
       );
     }
+    assertTriggerSupportedActions(nextTriggerEvent, nextActionsRaw);
+    const nextEnabled = input.enabled !== undefined ? input.enabled : Boolean(existing.enabled);
+    const isReEnabling = nextEnabled && !existing.enabled;
+    const keptArchivedCustomFieldIds = new Set<string>();
+    if (
+      storedConfig?.fieldId &&
+      nextTriggerEvent === existing.trigger_event &&
+      nextTriggerConfig.fieldId === storedConfig.fieldId &&
+      (!nextEnabled || (!isReEnabling && input.triggerConfig?.fieldId === undefined))
+    ) {
+      keptArchivedCustomFieldIds.add(storedConfig.fieldId);
+    }
     const keptAssignees = new Set(
       asArray<ProjectAutomationAction>(existing.actions).flatMap((a) => (a.type === 'create_task' && a.assignUserId ? [a.assignUserId] : [])),
     );
@@ -1646,8 +1674,8 @@ export const projectAutomationRuleUpdate = defineCommand({
       nextActionsRaw,
       keptAssignees,
       nextTriggerConfig.fieldId,
+      keptArchivedCustomFieldIds,
     );
-    const nextEnabled = input.enabled !== undefined ? input.enabled : Boolean(existing.enabled);
 
     if (nextEnabled && !existing.enabled) {
       const countRow = await ctx.trx
@@ -3430,8 +3458,13 @@ async function executeProjectAutomationDispatch(
 
     for (const rule of rules) {
       const ruleConfig = parseStoredTriggerConfig(triggerEvent, rule.trigger_config);
-      if (triggerEvent === 'custom_field.changed' && ruleConfig?.fieldId && ruleConfig.fieldId !== eventFieldId) {
-        continue;
+      if (triggerEvent === 'custom_field.changed') {
+        if (!taskState) {
+          continue;
+        }
+        if (ruleConfig?.fieldId && ruleConfig.fieldId !== eventFieldId) {
+          continue;
+        }
       }
       if (triggerEvent === 'task.due_soon') {
         if (
@@ -3978,6 +4011,26 @@ async function executeProjectAutomationDispatch(
         if (rulePriorityChanged) priorityChangedByRule = true;
         for (const changedFieldId of ruleChangedCustomFieldIds) {
           changedCustomFieldIdsByRule.add(changedFieldId);
+        }
+
+        if (
+          executedActions.length === 0 &&
+          ruleVyActions.length === 0 &&
+          (triggerEvent === 'task.due_soon' || triggerEvent === 'custom_field.changed')
+        ) {
+          skippedRuns += 1;
+          await recordAutomationRun(ctx, {
+            projectId: projectRow.id,
+            ruleId: rule.id,
+            taskId: taskState?.taskId ?? targetTaskId,
+            triggerEventId: currentTriggerEventId,
+            triggerEvent,
+            depth,
+            status: 'skipped',
+            detail: runDetailContext({ reason: 'wake_mcp_agent_unsupported' }),
+            ...(replaceRunId ? { replaceRunId } : {}),
+          });
+          continue;
         }
 
         const runId = await recordAutomationRun(ctx, {

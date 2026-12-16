@@ -51,6 +51,7 @@ export interface ProjectsAutomationRuleDispatchJob {
   fieldId?: string;
   customFieldIds?: string[];
   customFieldTaskIds?: string[];
+  customFieldUpdates?: Array<{ fieldId: string; taskIds: string[] }>;
   triggeredAt?: string;
   overdueDays?: number;
 }
@@ -327,20 +328,38 @@ export async function runProjectsAutomationDispatchJob(
         deferredLocked += res.deferredLocked;
       }
     }
-    if (changed.has('customFieldUpdates') && Array.isArray(job.customFieldIds) && job.customFieldIds.length > 0) {
-      const cfTaskIds = Array.isArray(job.customFieldTaskIds) && job.customFieldTaskIds.length > 0 ? job.customFieldTaskIds : job.taskIds;
-      for (const fieldId of job.customFieldIds) {
-        for (const taskId of cfTaskIds) {
-          const res = await runSingleDispatch(deps.runtime, job.orgId, {
-            projectId: job.projectId,
-            taskId,
-            fieldId,
-            triggerEventId: derivedUuid(`${job.eventId}:custom_field.changed:${taskId}:${fieldId}`),
-            triggerEvent: 'custom_field.changed',
-            ...(job.triggeredAt ? { triggeredAt: job.triggeredAt } : {}),
-          });
-          applied += res.applied;
-          deferredLocked += res.deferredLocked;
+    if (changed.has('customFieldUpdates')) {
+      if (Array.isArray(job.customFieldUpdates) && job.customFieldUpdates.length > 0) {
+        for (const entry of job.customFieldUpdates) {
+          for (const taskId of entry.taskIds) {
+            const res = await runSingleDispatch(deps.runtime, job.orgId, {
+              projectId: job.projectId,
+              taskId,
+              fieldId: entry.fieldId,
+              triggerEventId: derivedUuid(`${job.eventId}:custom_field.changed:${taskId}:${entry.fieldId}`),
+              triggerEvent: 'custom_field.changed',
+              ...(job.triggeredAt ? { triggeredAt: job.triggeredAt } : {}),
+            });
+            applied += res.applied;
+            deferredLocked += res.deferredLocked;
+          }
+        }
+      } else if (Array.isArray(job.customFieldIds) && job.customFieldIds.length > 0) {
+        const cfTaskIds =
+          Array.isArray(job.customFieldTaskIds) && job.customFieldTaskIds.length > 0 ? job.customFieldTaskIds : job.taskIds;
+        for (const fieldId of job.customFieldIds) {
+          for (const taskId of cfTaskIds) {
+            const res = await runSingleDispatch(deps.runtime, job.orgId, {
+              projectId: job.projectId,
+              taskId,
+              fieldId,
+              triggerEventId: derivedUuid(`${job.eventId}:custom_field.changed:${taskId}:${fieldId}`),
+              triggerEvent: 'custom_field.changed',
+              ...(job.triggeredAt ? { triggeredAt: job.triggeredAt } : {}),
+            });
+            applied += res.applied;
+            deferredLocked += res.deferredLocked;
+          }
         }
       }
     }
@@ -475,8 +494,14 @@ export async function sweepProjectsAutomationDueSoon(
 
   let applied = 0;
   let deferredLocked = 0;
+  const orgProjectsOn = new Map<string, boolean>();
   for (const row of rows) {
-    if (!(await deps.runtime.appOn(row.org_id, 'projects', { fresh: true }))) continue;
+    let projectsOn = orgProjectsOn.get(row.org_id);
+    if (projectsOn === undefined) {
+      projectsOn = await deps.runtime.appOn(row.org_id, 'projects', { fresh: true });
+      orgProjectsOn.set(row.org_id, projectsOn);
+    }
+    if (!projectsOn) continue;
     const res = await runSingleDispatch(deps.runtime, row.org_id, {
       projectId: row.project_id,
       taskId: row.task_id,

@@ -5,7 +5,13 @@
 import { isImeComposing } from '../../lib/ime.ts';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { countTaskChecklistSteps, type ProjectBoard, type ProjectGoalAlignmentBadge, type ProjectGoalView } from '@ludy/kernel-contract';
+import {
+  countTaskChecklistSteps,
+  type ProjectBoard,
+  type ProjectGoalAlignmentBadge,
+  type ProjectGoalView,
+  type ProjectTaskGoalAlignmentResult,
+} from '@ludy/kernel-contract';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
@@ -268,6 +274,21 @@ export function TaskDetailWorkspace({
       }).queryKey,
     [resolvedProjectId],
   );
+  const taskGoalAlignmentKey = useMemo(
+    () =>
+      orpc.projects.task.goalAlignment.queryOptions({
+        input: { projectId: resolvedProjectId ?? '', taskId: task.id },
+      }).queryKey,
+    [resolvedProjectId, task.id],
+  );
+  const needsTaskGoalFallback = goalsEnabled && Boolean(resolvedProjectId) && boardData !== undefined && !boardTask;
+  const taskGoalAlignmentQuery = useQuery({
+    ...orpc.projects.task.goalAlignment.queryOptions({
+      input: { projectId: resolvedProjectId ?? '', taskId: task.id },
+    }),
+    enabled: needsTaskGoalFallback,
+    retry: false,
+  });
 
   const goalsListQuery = useQuery({
     ...orpc.projects.goal.list.queryOptions({
@@ -277,42 +298,83 @@ export function TaskDetailWorkspace({
     retry: false,
   });
 
-  const directGoals: readonly ProjectGoalAlignmentBadge[] = useMemo(
-    () => (goalsEnabled ? (boardTask?.goals ?? []) : []),
-    [goalsEnabled, boardTask?.goals],
-  );
+  const directGoals: readonly ProjectGoalAlignmentBadge[] = useMemo(() => {
+    if (!goalsEnabled) return [];
+    if (boardTask) return boardTask.goals ?? [];
+    return taskGoalAlignmentQuery.data?.directGoals ?? [];
+  }, [goalsEnabled, boardTask, taskGoalAlignmentQuery.data?.directGoals]);
+
   const inheritedGoals = useMemo(() => {
     if (!goalsEnabled || !boardData) return [] as Array<{ badge: ProjectGoalAlignmentBadge; source: 'milestone' | 'project' }>;
     const directIds = new Set(directGoals.map((g) => g.id));
     const seen = new Set<string>();
     const out: Array<{ badge: ProjectGoalAlignmentBadge; source: 'milestone' | 'project' }> = [];
-    const milestone = boardTask?.milestoneId
-      ? boardData.milestones?.find((m) => m.id === boardTask.milestoneId)
-      : undefined;
-    for (const g of milestone?.goals ?? []) {
+    const milestoneGoals = boardTask
+      ? (boardTask.milestoneId ? (boardData.milestones?.find((m) => m.id === boardTask.milestoneId)?.goals ?? []) : [])
+      : (taskGoalAlignmentQuery.data?.milestoneGoals ?? []);
+    const projectGoals = boardTask
+      ? (boardData.project.goals ?? [])
+      : (taskGoalAlignmentQuery.data?.projectGoals ?? boardData.project.goals ?? []);
+    for (const g of milestoneGoals) {
       if (!directIds.has(g.id) && !seen.has(g.id)) {
         seen.add(g.id);
         out.push({ badge: g, source: 'milestone' });
       }
     }
-    for (const g of boardData.project.goals ?? []) {
+    for (const g of projectGoals) {
       if (!directIds.has(g.id) && !seen.has(g.id)) {
         seen.add(g.id);
         out.push({ badge: g, source: 'project' });
       }
     }
     return out;
-  }, [goalsEnabled, boardData, boardTask?.milestoneId, directGoals]);
+  }, [
+    goalsEnabled,
+    boardData,
+    boardTask,
+    taskGoalAlignmentQuery.data?.milestoneGoals,
+    taskGoalAlignmentQuery.data?.projectGoals,
+    directGoals,
+  ]);
 
   interface OptimisticGoalContext {
     originOrg: string;
     originEpoch: number;
     boardKey: readonly unknown[];
-    observedEntry: unknown;
+    observedBoardEntry: unknown;
+    alignmentKey: readonly unknown[];
+    observedAlignmentEntry: unknown;
     goalId: string;
     optimisticLinkId?: string | undefined;
     removedBadge?: ProjectGoalAlignmentBadge | undefined;
   }
+
+  const updateDirectGoalCaches = (
+    bKey: readonly unknown[],
+    aKey: readonly unknown[],
+    transform: (goals: readonly ProjectGoalAlignmentBadge[]) => ProjectGoalAlignmentBadge[],
+    guards?: { observedBoardEntry?: unknown; observedAlignmentEntry?: unknown },
+  ) => {
+    const canTouchBoard = guards?.observedBoardEntry === undefined || isSameQueryCacheEntry(queryClient, bKey, guards.observedBoardEntry);
+    if (canTouchBoard) {
+      queryClient.setQueryData<ProjectBoard>(bKey, (old) => {
+        if (!old) return old;
+        return {
+          ...old,
+          tasks: old.tasks.map((t) => (t.id === task.id ? { ...t, goals: transform(t.goals ?? []) } : t)),
+        };
+      });
+    }
+    const canTouchAlign =
+      guards?.observedAlignmentEntry === undefined
+        ? Boolean(findQueryCacheEntry(queryClient, aKey))
+        : Boolean(guards.observedAlignmentEntry) && isSameQueryCacheEntry(queryClient, aKey, guards.observedAlignmentEntry);
+    if (canTouchAlign) {
+      queryClient.setQueryData<ProjectTaskGoalAlignmentResult>(aKey, (old) =>
+        old ? { ...old, directGoals: transform(old.directGoals) } : old,
+      );
+    }
+  };
 
   const pendingLinkBadgesRef = useRef<Map<string, ProjectGoalAlignmentBadge>>(new Map());
   const pendingUnlinkBadgesRef = useRef<Map<string, ProjectGoalAlignmentBadge>>(new Map());
@@ -371,81 +433,74 @@ export function TaskDetailWorkspace({
         if (!badge) return undefined;
 
         void queryClient.cancelQueries({ queryKey: boardQueryKey });
-        queryClient.setQueryData<ProjectBoard>(boardQueryKey, (old) => {
-          if (!old) return old;
-          return {
-            ...old,
-            tasks: old.tasks.map((t) => {
-              if (t.id !== task.id) return t;
-              const existing = t.goals ?? [];
-              if (existing.some((g) => g.id === badge.id)) return t;
-              return { ...t, goals: [...existing, badge] };
-            }),
-          };
-        });
-        const observedEntry = findQueryCacheEntry(queryClient, boardQueryKey);
+        void queryClient.cancelQueries({ queryKey: taskGoalAlignmentKey });
+        updateDirectGoalCaches(boardQueryKey, taskGoalAlignmentKey, (existing) =>
+          existing.some((g) => g.id === badge.id) ? [...existing] : [...existing, badge],
+        );
+        const observedBoardEntry = findQueryCacheEntry(queryClient, boardQueryKey);
+        const observedAlignmentEntry = findQueryCacheEntry(queryClient, taskGoalAlignmentKey);
         return {
           originOrg,
           originEpoch,
           boardKey: boardQueryKey,
-          observedEntry,
+          observedBoardEntry,
+          alignmentKey: taskGoalAlignmentKey,
+          observedAlignmentEntry,
           goalId: variables.goalId,
           optimisticLinkId: badge.linkId,
         };
       },
       onSuccess: (result, _variables, context) => {
         if (!context) return;
+        const observed = [
+          ...(context.observedBoardEntry ? [{ key: context.boardKey, entry: context.observedBoardEntry }] : []),
+          ...(context.observedAlignmentEntry ? [{ key: context.alignmentKey, entry: context.observedAlignmentEntry }] : []),
+        ];
         if (
           !isSameOrgContext(context.originOrg, activeOrgSlugRef) ||
           getCacheEpoch(queryClient) !== context.originEpoch ||
-          wasObservedCacheCleared(queryClient, [{ key: context.boardKey, entry: context.observedEntry }])
+          wasObservedCacheCleared(queryClient, observed)
         ) {
           return;
         }
-        if (result?.linkId && context.optimisticLinkId && isSameQueryCacheEntry(queryClient, context.boardKey, context.observedEntry)) {
-          queryClient.setQueryData<ProjectBoard>(context.boardKey, (old) => {
-            if (!old) return old;
-            return {
-              ...old,
-              tasks: old.tasks.map((t) =>
-                t.id === task.id
-                  ? {
-                      ...t,
-                      goals: (t.goals ?? []).map((g) =>
-                        g.linkId === context.optimisticLinkId ? { ...g, linkId: result.linkId } : g,
-                      ),
-                    }
-                  : t,
-              ),
-            };
-          });
+        if (result?.linkId && context.optimisticLinkId) {
+          updateDirectGoalCaches(
+            context.boardKey,
+            context.alignmentKey,
+            (existing) =>
+              existing.map((g) => (g.linkId === context.optimisticLinkId ? { ...g, linkId: result.linkId } : g)),
+            {
+              observedBoardEntry: context.observedBoardEntry ?? null,
+              observedAlignmentEntry: context.observedAlignmentEntry ?? null,
+            },
+          );
         }
         void queryClient.invalidateQueries({ queryKey: orpc.projects.board.key() });
+        void queryClient.invalidateQueries({ queryKey: orpc.projects.task.goalAlignment.key() });
         void queryClient.invalidateQueries({ queryKey: orpc.projects.goal.list.key() });
       },
       onError: (err, _variables, context) => {
         if (!context) return;
+        const observed = [
+          ...(context.observedBoardEntry ? [{ key: context.boardKey, entry: context.observedBoardEntry }] : []),
+          ...(context.observedAlignmentEntry ? [{ key: context.alignmentKey, entry: context.observedAlignmentEntry }] : []),
+        ];
         if (
           !isSameOrgContext(context.originOrg, activeOrgSlugRef) ||
           getCacheEpoch(queryClient) !== context.originEpoch ||
-          !isSameQueryCacheEntry(queryClient, context.boardKey, context.observedEntry)
+          wasObservedCacheCleared(queryClient, observed)
         ) {
           return;
         }
-        queryClient.setQueryData<ProjectBoard>(context.boardKey, (old) => {
-          if (!old) return old;
-          return {
-            ...old,
-            tasks: old.tasks.map((t) =>
-              t.id === task.id
-                ? {
-                    ...t,
-                    goals: (t.goals ?? []).filter((g) => g.linkId !== context.optimisticLinkId),
-                  }
-                : t,
-            ),
-          };
-        });
+        updateDirectGoalCaches(
+          context.boardKey,
+          context.alignmentKey,
+          (existing) => existing.filter((g) => g.linkId !== context.optimisticLinkId),
+          {
+            observedBoardEntry: context.observedBoardEntry ?? null,
+            observedAlignmentEntry: context.observedAlignmentEntry ?? null,
+          },
+        );
         toast(errorMessage(err), 'error');
       },
       onSettled: (_data, _err, variables) => {
@@ -465,64 +520,63 @@ export function TaskDetailWorkspace({
         if (!removedBadge) return undefined;
 
         void queryClient.cancelQueries({ queryKey: boardQueryKey });
-        queryClient.setQueryData<ProjectBoard>(boardQueryKey, (old) => {
-          if (!old) return old;
-          return {
-            ...old,
-            tasks: old.tasks.map((t) =>
-              t.id === task.id
-                ? {
-                    ...t,
-                    goals: (t.goals ?? []).filter((g) => g.id !== removedBadge.id),
-                  }
-                : t,
-            ),
-          };
-        });
-        const observedEntry = findQueryCacheEntry(queryClient, boardQueryKey);
+        void queryClient.cancelQueries({ queryKey: taskGoalAlignmentKey });
+        updateDirectGoalCaches(boardQueryKey, taskGoalAlignmentKey, (existing) =>
+          existing.filter((g) => g.id !== removedBadge.id),
+        );
+        const observedBoardEntry = findQueryCacheEntry(queryClient, boardQueryKey);
+        const observedAlignmentEntry = findQueryCacheEntry(queryClient, taskGoalAlignmentKey);
         return {
           originOrg,
           originEpoch,
           boardKey: boardQueryKey,
-          observedEntry,
+          observedBoardEntry,
+          alignmentKey: taskGoalAlignmentKey,
+          observedAlignmentEntry,
           goalId: removedBadge.id,
           removedBadge,
         };
       },
       onSuccess: (_result, _variables, context) => {
         if (!context) return;
+        const observed = [
+          ...(context.observedBoardEntry ? [{ key: context.boardKey, entry: context.observedBoardEntry }] : []),
+          ...(context.observedAlignmentEntry ? [{ key: context.alignmentKey, entry: context.observedAlignmentEntry }] : []),
+        ];
         if (
           !isSameOrgContext(context.originOrg, activeOrgSlugRef) ||
           getCacheEpoch(queryClient) !== context.originEpoch ||
-          wasObservedCacheCleared(queryClient, [{ key: context.boardKey, entry: context.observedEntry }])
+          wasObservedCacheCleared(queryClient, observed)
         ) {
           return;
         }
         void queryClient.invalidateQueries({ queryKey: orpc.projects.board.key() });
+        void queryClient.invalidateQueries({ queryKey: orpc.projects.task.goalAlignment.key() });
         void queryClient.invalidateQueries({ queryKey: orpc.projects.goal.list.key() });
       },
       onError: (err, _variables, context) => {
         if (!context || !context.removedBadge) return;
+        const observed = [
+          ...(context.observedBoardEntry ? [{ key: context.boardKey, entry: context.observedBoardEntry }] : []),
+          ...(context.observedAlignmentEntry ? [{ key: context.alignmentKey, entry: context.observedAlignmentEntry }] : []),
+        ];
         if (
           !isSameOrgContext(context.originOrg, activeOrgSlugRef) ||
           getCacheEpoch(queryClient) !== context.originEpoch ||
-          !isSameQueryCacheEntry(queryClient, context.boardKey, context.observedEntry)
+          wasObservedCacheCleared(queryClient, observed)
         ) {
           return;
         }
         const restored = context.removedBadge;
-        queryClient.setQueryData<ProjectBoard>(context.boardKey, (old) => {
-          if (!old) return old;
-          return {
-            ...old,
-            tasks: old.tasks.map((t) => {
-              if (t.id !== task.id) return t;
-              const existing = t.goals ?? [];
-              if (existing.some((g) => g.id === restored.id)) return t;
-              return { ...t, goals: [...existing, restored] };
-            }),
-          };
-        });
+        updateDirectGoalCaches(
+          context.boardKey,
+          context.alignmentKey,
+          (existing) => (existing.some((g) => g.id === restored.id) ? [...existing] : [...existing, restored]),
+          {
+            observedBoardEntry: context.observedBoardEntry ?? null,
+            observedAlignmentEntry: context.observedAlignmentEntry ?? null,
+          },
+        );
         toast(errorMessage(err), 'error');
       },
       onSettled: (_data, _err, _variables, context) => {

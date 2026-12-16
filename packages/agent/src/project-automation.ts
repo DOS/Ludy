@@ -730,6 +730,12 @@ export function checkProjectAutomationRuleDraft(
 
   const triggerDaysBefore = output.triggerDaysBefore ?? null;
   const triggerFieldId = output.triggerFieldId ?? null;
+  if (
+    (output.triggerEvent === 'task.due_soon' || output.triggerEvent === 'custom_field.changed') &&
+    actions.some((a) => a.type === 'wake_mcp_agent')
+  ) {
+    return { kind: 'none', code: 'FORMAT' };
+  }
   let triggerConfig: ProjectAutomationRuleDraft['triggerConfig'];
   if (output.triggerEvent === 'task.due_soon') {
     if (triggerFieldId !== null) return { kind: 'none', code: 'FORMAT' };
@@ -1941,6 +1947,10 @@ export function draftAutomationRuleDeterministic(
       'bao cho nguoi phu trach',
       'nhac nguoi phu trach',
       'thong bao nguoi phu trach',
+      'bao nguoi thuc hien',
+      'bao cho nguoi thuc hien',
+      'nhac nguoi thuc hien',
+      'thong bao nguoi thuc hien',
       'bao nguoi nhan viec',
       'nhac nguoi nhan',
       'notify assignee',

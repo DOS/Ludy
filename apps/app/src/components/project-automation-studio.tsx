@@ -637,11 +637,14 @@ export function ProjectAutomationStudio({
   const conditionFieldOptions: readonly ProjectAutomationConditionField[] = isGoalHealthRule
     ? ['goal_health']
     : CONDITION_FIELD_OPTIONS;
+  const disallowWakeForTrigger = triggerEvent === 'task.due_soon' || triggerEvent === 'custom_field.changed';
   const actionTypeOptions = isMeetingRule
     ? MEETING_ACTION_TYPE_OPTIONS
     : isProjectLevelRule
       ? PROJECT_LEVEL_ACTION_TYPE_OPTIONS
-      : ACTION_TYPE_OPTIONS;
+      : disallowWakeForTrigger
+        ? ACTION_TYPE_OPTIONS.filter((opt) => opt !== 'wake_mcp_agent')
+        : ACTION_TYPE_OPTIONS;
 
   const clearStaleNlPreview = () => {
     if (vyDraft !== null) {
@@ -677,7 +680,9 @@ export function ProjectAutomationStudio({
     } else if (isMeetingRule || isProjectLevelRule) {
       setConditionRows([createEmptyConditionDraftRow(nextRowId('cond'), customFields[0]?.id ?? '')]);
     }
-    if (toMeeting !== isMeetingRule || toProjectLevel !== isProjectLevelRule) {
+    const toNoWakeTask = next === 'task.due_soon' || next === 'custom_field.changed';
+    const wasNoWakeTask = triggerEvent === 'task.due_soon' || triggerEvent === 'custom_field.changed';
+    if (toMeeting !== isMeetingRule || toProjectLevel !== isProjectLevelRule || toNoWakeTask !== wasNoWakeTask) {
       setActionRows((prev) =>
         actionRowsForTrigger(next, prev, () => createDefaultActionDraftRowFor(next, nextRowId('act'), actionDefaults)),
       );

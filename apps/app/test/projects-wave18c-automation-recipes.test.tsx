@@ -506,29 +506,45 @@ describe('Wave 18C Slice 2 Automation Studio UX v2 DOM interactions (#8595)', ()
     await selectOption(daysSelect, '4');
     expect(byTestId(container, 'automation-builder-live-preview-sentence')?.textContent).toContain('trước hạn 4 ngày');
 
+    const form = container.querySelector('form');
+    expect(form).not.toBeNull();
+    const submitForm = async () => {
+      await act(async () => {
+        form?.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+      });
+    };
+
+    const actionSelect = byTestId(container, 'automations-rule-action-select');
+    expect(actionSelect?.options.map((o) => o.value)).not.toContain('wake_mcp_agent');
+
     await typeInto(nameInput, 'Nhắc trước hạn 4 ngày');
-    const submitBtn = byTestId(container, 'automations-rule-create-btn');
-    await clickNode(submitBtn);
-    expect(apiState.ruleCreateMock).toHaveBeenCalled();
+    await submitForm();
+    expect(apiState.ruleCreateMock).toHaveBeenCalledTimes(1);
     const dueSoonPayload = apiState.ruleCreateMock.mock.calls.at(-1)?.[0] as Record<string, unknown>;
     expect(dueSoonPayload.triggerEvent).toBe('task.due_soon');
     expect(dueSoonPayload.triggerConfig).toEqual({ daysBefore: 4 });
 
-    // Select custom_field.changed -> fieldId select appears with active custom fields
+    // Select custom_field.changed -> fieldId select appears with active custom fields (and wake_mcp_agent stays disallowed)
     await selectOption(triggerSelect, 'custom_field.changed');
     expect(byTestId(container, 'automations-rule-days-before-select')).toBeNull();
+    expect(byTestId(container, 'automations-rule-action-select')?.options.map((o) => o.value)).not.toContain(
+      'wake_mcp_agent',
+    );
     const cfSelect = byTestId(container, 'automations-rule-custom-field-select');
     expect(cfSelect).not.toBeNull();
     await selectOption(cfSelect, CUSTOM_FIELD_ID);
     expect(byTestId(container, 'automation-builder-live-preview-sentence')?.textContent).toContain('Mã hợp đồng');
 
-    await clickNode(submitBtn);
+    await typeInto(nameInput, 'Báo khi đổi Mã hợp đồng');
+    await submitForm();
+    expect(apiState.ruleCreateMock).toHaveBeenCalledTimes(2);
     const cfPayload = apiState.ruleCreateMock.mock.calls.at(-1)?.[0] as Record<string, unknown>;
     expect(cfPayload.triggerEvent).toBe('custom_field.changed');
     expect(cfPayload.triggerConfig).toEqual({ fieldId: CUSTOM_FIELD_ID });
 
     // 1-click install of due_soon_2d_high_priority_remind forwards triggerConfig: { daysBefore: 2 }
     await clickNode(byTestId(container, 'automation-template-install-due_soon_2d_high_priority_remind'));
+    expect(apiState.ruleCreateMock).toHaveBeenCalledTimes(3);
     const installPayload = apiState.ruleCreateMock.mock.calls.at(-1)?.[0] as Record<string, unknown>;
     expect(installPayload.triggerEvent).toBe('task.due_soon');
     expect(installPayload.triggerConfig).toEqual({ daysBefore: 2 });
