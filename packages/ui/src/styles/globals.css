@@ -915,3 +915,55 @@
     contain: none;
   }
 }
+
+/* Sliding indicator spring timing (placed after @layer components so it wins over Tailwind utility timing defaults
+   while still relying on motion-safe:transition-[translate,width,height] for property gating; #9227). */
+@media (prefers-reduced-motion: no-preference) {
+  [data-slot='tabs-indicator']:not([data-activation-direction='none']),
+  [data-slot='segmented-control-indicator'][data-animate] {
+    transition-duration: var(--dur-spring), var(--dur-med), var(--dur-med);
+    transition-timing-function: ease-out;
+    transition-timing-function:
+      linear(0, 0.45 15%, 1.03 40%, 0.995 68%, 1),
+      var(--ease-out-expo),
+      var(--ease-out-expo);
+  }
+}
+
+/* Cross-browser DisclosureCard expansion fallback via grid-template-rows: 0fr -> 1fr for browsers without
+   interpolate-size: allow-keywords (Safari / Firefox), keeping [hidden] panels completely hidden (#9227). */
+@supports not (interpolate-size: allow-keywords) {
+  .ludy-disclosure-content:not([hidden]) {
+    display: grid;
+    grid-template-rows: 1fr;
+    height: auto;
+
+    &:is([data-starting-style], [data-ending-style], [data-closed]) {
+      grid-template-rows: 0fr;
+      height: auto;
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      transition-property: grid-template-rows, opacity;
+      transition-duration: var(--dur-med);
+      transition-timing-function: var(--ease-out-expo);
+    }
+  }
+}
+
+/* Override scroll-fade-y's ScrollTimeline keyframe animation on SheetBody so el.getAnimations({ subtree: true })
+   never returns perpetual scroll-timeline animations that hang Promise.allSettled(anims.map(a => a.finished)),
+   while keeping the exact same --scroll-fade-t/--scroll-fade-b mask across all browsers (#9227). */
+[data-slot='sheet-body'].scroll-fade-y {
+  animation: none;
+  --scroll-fade-t: 0px;
+  --scroll-fade-b: 0px;
+
+  &[data-scroll-top] {
+    --scroll-fade-t: var(--scroll-fade-t-size, var(--scroll-fade-size, min(12%, 2.5rem)));
+  }
+
+  &[data-scroll-bottom] {
+    --scroll-fade-b: var(--scroll-fade-b-size, var(--scroll-fade-size, min(12%, 2.5rem)));
+  }
+}

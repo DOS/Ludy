@@ -183,13 +183,14 @@ function SegmentedControl<Value extends string = string>({
           <span
             aria-hidden="true"
             data-slot="segmented-control-indicator"
+            data-animate={indicator.animate ? "" : undefined}
             style={{
               width: indicator.width,
               height: indicator.height,
               translate: `${indicator.x}px ${indicator.y}px`,
             }}
             className={cn(
-              "pointer-events-none absolute top-0 left-0 z-0 rounded-md bg-background shadow-xs",
+              "pointer-events-none absolute top-0 left-0 z-0 rounded-md bg-background shadow-xs forced-colors:border forced-colors:border-[Highlight]",
               indicator.animate && "motion-safe:transition-[translate,width,height] motion-safe:duration-(--dur-med) motion-safe:ease-(--ease-out-expo)"
             )}
           />
@@ -230,7 +231,7 @@ function SegmentedControlItem({ className, value, disabled: itemDisabled = false
       className={cn(
         "ludy-tactile relative z-[1] inline-flex items-center justify-center gap-1 rounded-md border border-transparent font-medium whitespace-nowrap select-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring motion-safe:active:scale-[0.97] disabled:pointer-events-none disabled:opacity-50 max-md:min-h-11 max-md:min-w-11 [&_svg]:pointer-events-none [&_svg]:shrink-0",
         ctx.size === "sm" ? "h-6 min-w-7 px-2 text-xs [&_svg:not([class*='size-'])]:size-3.5" : "h-7 min-w-8 px-2.5 text-sm [&_svg:not([class*='size-'])]:size-4",
-        checked ? (ctx.hasIndicator ? "text-foreground" : "bg-background text-foreground shadow-xs") : "text-muted-foreground hover:text-foreground",
+        checked ? (ctx.hasIndicator ? "text-foreground" : "bg-background text-foreground shadow-xs forced-colors:border-[Highlight]") : "text-muted-foreground hover:text-foreground",
         className
       )}
       {...props}
