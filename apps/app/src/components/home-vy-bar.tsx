@@ -105,6 +105,7 @@ export function HomeVyBar({
                 <Link
                   to={chip.to}
                   params={{ slug }}
+                  {...(chip.search ? { search: chip.search as never } : {})}
                   data-testid={`home-vy-chip-${chip.id}`}
                   className={cn(
                     'inline-flex items-center rounded-md border bg-muted/40 px-2 py-0.5 text-xs text-foreground transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
