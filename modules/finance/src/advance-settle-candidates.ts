@@ -261,7 +261,7 @@ export async function advanceSettlePrepare(ctx: QueryContext, input: AdvanceSett
     .selectFrom('ludy_kernel.party as p')
     .leftJoin('ludy_kernel.party as k', (join) => join.onRef('k.org_id', '=', 'p.org_id').onRef('k.id', '=', 'p.duplicate_of'))
     .select([
-      sql<string>\`coalesce(p.duplicate_of, p.id)\`.as('kept_id'),
+      sql<string>`coalesce(p.duplicate_of, p.id)`.as('kept_id'),
     ])
     .where('p.org_id', '=', ctx.orgId)
     .where('p.id', '=', input.partyId)
@@ -279,7 +279,7 @@ export async function advanceSettlePrepare(ctx: QueryContext, input: AdvanceSett
       .select([
         'd.id',
         'd.total',
-        sql<string>\`coalesce(p.duplicate_of, p.id)\`.as('supplier_party_id'),
+        sql<string>`coalesce(p.duplicate_of, p.id)`.as('supplier_party_id'),
       ])
       .where('d.org_id', '=', ctx.orgId)
       .where('d.legal_entity_id', '=', entity)
