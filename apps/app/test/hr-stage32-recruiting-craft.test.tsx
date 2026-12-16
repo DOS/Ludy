@@ -49,8 +49,11 @@ const testState = vi.hoisted(() => ({
   preboardingRevokeImpl: null as null | ((input: { inviteId: string }) => Promise<HrPreboardingInviteActionResult>),
 }));
 
-vi.mock('../src/lib/auth.ts', () => ({
+vi.mock('../src/lib/auth.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/lib/auth.ts')>()),
   getConfig: () => ({ modules: ['hr', 'finance', 'sign', 'meetings'], aiEnabled: false }),
+  oauthSignInConfig: () => null,
+  auth: () => ({ mfa: { listFactors: () => new Promise(() => undefined) } }) as never,
 }));
 
 vi.mock('../src/lib/org-modules.ts', () => ({

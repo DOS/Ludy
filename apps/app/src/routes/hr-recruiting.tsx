@@ -2117,7 +2117,7 @@ export function CandidateDetailPanel({
           <InterviewScorecardsPanel candidate={activeCandidate} interviewers={interviewersQuery.data ?? []} />
           <JobOffersPanel candidate={activeCandidate} opening={opening} />
           <CandidateEmailPanel
-            key={activeCandidate.id}
+            key={`email:${activeCandidate.id}`}
             candidate={activeCandidate}
             opening={opening}
             latestBookingPath={latestBookingPath}
@@ -2125,7 +2125,7 @@ export function CandidateDetailPanel({
           {activeCandidate.stage !== 'hired' && activeCandidate.stage !== 'rejected' && (
             <EngageInvitePanel candidate={activeCandidate} />
           )}
-          <HireCandidatePanel key={activeCandidate.id} candidate={activeCandidate} opening={opening} departments={departments} />
+          <HireCandidatePanel key={`hire:${activeCandidate.id}`} candidate={activeCandidate} opening={opening} departments={departments} />
         </>
       )}
 
