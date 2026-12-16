@@ -10,7 +10,7 @@
 // A voucher is corrected by reversing its entry (finance.journal.reverse); it keeps its number.
 import { adInvoicePostingVoucherRequest } from './ad-invoice-posting.ts';
 import { z } from 'zod';
-import { dbErrorCode } from '@ludy/db';
+import { dbErrorCode } from '@ludy/kernel-runtime';
 import {
   JOURNAL_VOUCHER_COMMAND,
   JOURNAL_VOUCHER_KIND,
