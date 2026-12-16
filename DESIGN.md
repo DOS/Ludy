@@ -296,7 +296,7 @@ layout:
 motion:
   # The ambient loop of the hero chart (site) and what prefers-reduced-motion: reduce does (both files).
   site-travel-up: "3.6s ease-in-out infinite"
-  app-reduced-animation-duration: "0.01ms"
+  app-reduced-transition-duration: "80ms"
   site-reduced-animation-duration: "1ms"
 parity:
   # Each marketing token and the app token it equals, in both themes (DESIGN.md 3.1). The exceptions are listed.
