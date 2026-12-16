@@ -25,7 +25,7 @@ describe('the SPA policy with Google Picker', () => {
     expect(on.get('script-src')).toBe(`'self' https://www.googletagmanager.com ${GOOGLE_PICKER_SCRIPT_SRC.join(' ')}`);
     expect(on.get('style-src')).toBe(`'self' ${GOOGLE_PICKER_STYLE_SRC.join(' ')}`);
     expect(on.get('frame-src')).toBe(GOOGLE_PICKER_FRAME_SRC.join(' '));
-    expect(on.get('connect-src')).toBe(`'self' http://localhost ${GOOGLE_PICKER_CONNECT_SRC.join(' ')}`);
+    expect(on.get('connect-src')).toBe(`'self' https://www.googletagmanager.com https://analytics.google.com https://google.com http://localhost ${GOOGLE_PICKER_CONNECT_SRC.join(' ')}`);
     expect(on.get('trusted-types')).toBe(`ludy-sw ${GOOGLE_PICKER_TRUSTED_TYPES.join(' ')}`);
     // The rest is unchanged, and Trusted Types are still required for scripts.
     expect(on.get('default-src')).toBe("'self'");
