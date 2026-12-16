@@ -8,6 +8,7 @@
 //   posts its journal entry through the posting path, linked by source_type 'finance.journal_voucher'. The database
 //   checks at commit (a deferred constraint trigger, 20261023150000) that the voucher has that entry, on its date.
 // A voucher is corrected by reversing its entry (finance.journal.reverse); it keeps its number.
+import { adInvoicePostingVoucherRequest } from './ad-invoice-posting.ts';
 import { z } from 'zod';
 import { dbErrorCode } from '@ludy/db';
 import {
@@ -127,6 +128,9 @@ export const prepareJournalVoucher = defineCommand({
       input = await vatOffsetVoucherRequest(ctx, raw);
     } else if ('fct' in raw) {
       input = await fctVoucherRequest(ctx, raw);
+    } else if ('adInvoicePosting' in raw) {
+      input = await adInvoicePostingVoucherRequest(ctx, raw);
+      adInvoicePostingId = raw.adInvoicePosting.adInvoiceId;
     } else {
       // The offset's tag is the proposal's own (#6838): a voucher typed by hand with it is refused now, not only at approval, so it cannot wait in the Inbox and block the real request.
       if (raw.description.includes(VAT_OFFSET_KEY_PREFIX)) throw vatOffsetKeyReserved();

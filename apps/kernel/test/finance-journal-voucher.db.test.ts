@@ -7,6 +7,8 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { z } from 'zod';
+import { sql } from 'kysely';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
@@ -29,6 +31,18 @@ suite('general journal vouchers (#888)', () => {
   let vendor = '';
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
   const asMfa = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) });
+
+  let adInvoiceSourceMock: any = null;
+  const mockAdsInvoicePostingSource = {
+    name: 'ads.invoice.posting_source',
+    input: z.any(),
+    access: 'staff',
+    risk: 'R0',
+    handler: async () => {
+      if (!adInvoiceSourceMock) throw new Error('Not found');
+      return adInvoiceSourceMock;
+    }
+  } as any;
 
   async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
     const client = new pg.Client({ connectionString: adminUrl });
@@ -78,7 +92,7 @@ suite('general journal vouchers (#888)', () => {
     app.password = 'test-app-pw';
     pool = createPool({ connectionString: app.toString(), max: 4 });
     db = createDb(pool);
-    rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: [...kernelCommands, ...financeCommands], queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries] });
+    rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: [...kernelCommands, ...financeCommands], queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries, mockAdsInvoicePostingSource] });
 
     const owner = await person('owner');
     const { orgId } = await createOrg(rt, asUser(owner), `Org ${randomUUID().slice(0, 6)}`);
@@ -209,3 +223,26 @@ suite('general journal vouchers (#888)', () => {
     ).rejects.toThrow(/must be posted as a journal entry dated 2026-10-31/);
   });
 });
+
+  it('posts ad invoice and refuses duplicate (Refs #9174)', async () => {
+    const adInvoiceId = randomUUID();
+    adInvoiceSourceMock = {
+      currency: 'VND',
+      amount: '500000',
+      legalEntityId: null,
+      adAccount: { partyId: vendor, expenseAccountCode: '6421' },
+      externalInvoiceId: 'INV-9174',
+      month: '2026-10',
+      issueDate: '2026-10-31',
+      invoiceType: 'invoice'
+    };
+    const req = await request({ adInvoicePosting: { adInvoiceId } } as any);
+    const approved = await approve(req.proposalId);
+    expect(approved.code).toMatch(/^NVK00\d+$/);
+
+    const link = await db.query(sql`SELECT journal_voucher_id FROM ludy_finance.ad_invoice_posting WHERE org_id = ${o.orgId} AND ad_invoice_id = ${adInvoiceId}`);
+    expect(link.rows[0].journal_voucher_id).toBe(approved.voucherId);
+
+    // Duplicate proposal
+    await expect(request({ adInvoicePosting: { adInvoiceId } } as any)).rejects.toThrow('AD_INVOICE_ALREADY_POSTED');
+  });
