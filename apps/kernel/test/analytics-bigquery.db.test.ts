@@ -580,6 +580,8 @@ suite('Analytics V1 Wave 1 Slice 2B BigQuery push-down and D-3 byte caps (#9128)
       }),
     );
 
+    const settledPromise = Promise.allSettled(attempts);
+
     await threeInFlight;
 
     // While 3 queries are still in-flight, all 3 GiB are reserved so remainingBytesToday is 0.
@@ -593,7 +595,7 @@ suite('Analytics V1 Wave 1 Slice 2B BigQuery push-down and D-3 byte caps (#9128)
     expect(midUsage.queryCount).toBe(0);
 
     releaseBarrier();
-    const settled = await Promise.allSettled(attempts);
+    const settled = await settledPromise;
 
     const fulfilled = settled.filter((r) => r.status === 'fulfilled');
     const rejected = settled.filter((r) => r.status === 'rejected');
