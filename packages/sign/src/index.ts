@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Entry point for @ludy/sign: exports the CA signing port, SSRF-safe URL helpers,
-// offline sandbox adapter, VNPT SmartCA / Viettel MySign / MISA WeSign adapters, and getCaAdapter factory.
+// Entry point for @ludy/sign: exports the CA signing port, open HashAnchorProvider port and Merkle engine,
+// SSRF-safe URL helpers, offline sandbox adapter, VNPT SmartCA / Viettel MySign / MISA WeSign adapters, and getCaAdapter factory.
 import { createMisaWeSignAdapter } from './misa-wesign.ts';
 import {
   CaProviderError,
@@ -13,6 +13,7 @@ import { createSandboxCaAdapter } from './sandbox.ts';
 import { createViettelMySignAdapter } from './viettel-mysign.ts';
 import { createVnptSmartCaAdapter } from './vnpt-smartca.ts';
 
+export * from './anchor-port.ts';
 export * from './port.ts';
 export * from './sandbox.ts';
 export * from './vnpt-smartca.ts';
