@@ -8,9 +8,12 @@ import { IntlProvider } from 'use-intl';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_TIME_ZONE,
+  DEFAULT_WORKING_HOURS,
   MODULE_SCREENS,
   addTodoLocalDays,
+  todoDueInstant,
   zonedDate,
+  type MyCalendar,
   type MyWork,
   type ProjectCommsChannelItem,
   type ProjectCommsInboxItem,
@@ -2095,6 +2098,193 @@ describe('Wave 22 Slice 2 (#9215): My Work 0ms optimistic UI, rollback & keepPre
     await flushMicrotasks();
     expect(serverTodo1Done).toBe(true);
     expect(container.querySelector('[data-todo-id="todo-1"]')).toBeNull();
+  });
+
+  it('removes linked kind=todo calendar.get events on optimistic untimeblock (zero ghost blocks) and rolls back both on error (#9215)', async () => {
+    const tSched = makeTodo({
+      id: 'todo-cal-untime',
+      title: 'Việc đã xếp giờ đồng bộ',
+      priority: 1,
+      group: 'today',
+      dueOn: TEST_TODAY,
+      dueTime: '09:00',
+      durationMinutes: 30,
+      calendarEventId: 'cal-evt-untime',
+    });
+    seedMyWork({ todos: [tSched] });
+
+    const startInst = todoDueInstant(TEST_TODAY, '09:00', browserTimeZone())!;
+    const calData: MyCalendar = {
+      hours: DEFAULT_WORKING_HOURS,
+      saved: true,
+      events: [
+        {
+          id: 'cal-evt-untime',
+          startsAt: startInst.toISOString(),
+          endsAt: new Date(startInst.getTime() + 30 * 60_000).toISOString(),
+          timeZone: browserTimeZone(),
+          title: null,
+          kind: 'todo',
+        },
+      ],
+    };
+    testState.queryHandlers.set('calendar.get', () => Promise.resolve(calData));
+    testState.queryHandlers.set('calendar.connections', () => Promise.resolve([]));
+    testState.queryHandlers.set('notes.todos.feed.get', () => Promise.resolve(null));
+    testState.queryHandlers.set('meetings.agenda.list', () => Promise.resolve({ events: [] }));
+
+    const untimeDefer = createDeferred<{ todoId: string; revision: number }>();
+    testState.mutationHandlers.set('notes.todos.untimeblock', () => untimeDefer.promise);
+
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(wrapApp(<MyWorkPage />));
+    });
+    await act(async () => {
+      container.querySelector('[data-testid="my-work-tab-calendar"]')!.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    await flushMicrotasks();
+
+    // Before untimeblock: linked event is deduped by mergeMyWorkCalendarItems -> 1 todo block, 0 generic calendar blocks.
+    expect(container.querySelectorAll('[data-testid="calendar-item-todo"]')).toHaveLength(1);
+    expect(container.querySelectorAll('[data-testid="calendar-item-calendar"]')).toHaveLength(0);
+
+    // Trigger untimeblock (pending RPC): BOTH todo block AND its calendar.get event vanish immediately (no ghost block).
+    await act(async () => {
+      container.querySelector('[data-testid="calendar-untimeblock-todo-cal-untime"]')!.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    await flushMicrotasks();
+
+    expect(container.querySelectorAll('[data-testid="calendar-item-todo"]')).toHaveLength(0);
+    expect(container.querySelectorAll('[data-testid="calendar-item-calendar"]')).toHaveLength(0);
+    expect(container.querySelector('[data-testid="calendar-unscheduled-todo-cal-untime"]')).not.toBeNull();
+
+    // Reject untimeblock -> rolls back BOTH todo schedule and calendar.get event cleanly.
+    await act(async () => {
+      untimeDefer.reject(new Error('Untimeblock calendar error'));
+    });
+    await flushMicrotasks();
+
+    expect(container.querySelectorAll('[data-testid="calendar-item-todo"]')).toHaveLength(1);
+    expect(container.querySelectorAll('[data-testid="calendar-item-calendar"]')).toHaveLength(0);
+    expect(container.querySelector('[data-testid="calendar-unscheduled-todo-cal-untime"]')).toBeNull();
+    expect(currentToasts().some((t) => t.tone === 'error' && t.message.includes('Untimeblock calendar error'))).toBe(true);
+  });
+
+  it('keeps day inline TodoQuickAddBar mounted when empty Upcoming day moves 0 -> 1 and restores failed draft (#9215)', async () => {
+    seedMyWork({ todos: [] });
+    const createFail = createDeferred<{ todoId: string; revision: number }>();
+    testState.mutationHandlers.set('notes.todos.create', () => createFail.promise);
+
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(wrapApp(<MyWorkPage />));
+    });
+    await act(async () => {
+      container.querySelector('[data-testid="my-work-tab-upcoming"]')!.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    await flushMicrotasks();
+
+    // Verify in default Table layout first: opening empty-day add bar, inserting optimistic item (0 -> 1) keeps exact same input node mounted and restores draft on error.
+    await act(async () => {
+      container.querySelector(`[data-testid="day-bucket-quick-add-trigger-${TEST_TODAY}"]`)!.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    const tableDayInput = container.querySelector(`[data-testid="day-${TEST_TODAY}-todo-quick-add-input"]`)!;
+    expect(tableDayInput).not.toBeNull();
+    await act(async () => {
+      setFakeInputValue(tableDayInput, 'Việc ngày trống table');
+    });
+    await act(async () => {
+      tableDayInput.closest('form')!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+
+    // Optimistic item rendered (count 0 -> 1) AND exact same TodoQuickAddBar DOM node remained mounted!
+    expect(container.querySelector('[data-optimistic="true"]')?.textContent).toContain('Việc ngày trống table');
+    expect(container.querySelector(`[data-testid="day-${TEST_TODAY}-todo-quick-add-input"]`)).toBe(tableDayInput);
+    expect(tableDayInput.value).toBe('');
+
+    await act(async () => {
+      createFail.reject(new Error('Empty day table failed'));
+    });
+    await flushMicrotasks();
+
+    expect(container.querySelector('[data-optimistic="true"]')).toBeNull();
+    expect(container.querySelector(`[data-testid="day-${TEST_TODAY}-todo-quick-add-input"]`)).toBe(tableDayInput);
+    expect(tableDayInput.value).toBe('Việc ngày trống table');
+    expect(currentToasts().some((t) => t.tone === 'error' && t.message.includes('Empty day table failed'))).toBe(true);
+
+    // Switch to List layout and repeat on empty Upcoming day -> also stays mounted across 0 -> 1 and restores draft on error.
+    clearAllToasts();
+    const createListFail = createDeferred<{ todoId: string; revision: number }>();
+    testState.mutationHandlers.set('notes.todos.create', () => createListFail.promise);
+    const displayTrigger = container.querySelector('[data-testid="my-work-display-trigger"]')!;
+    await act(async () => {
+      displayTrigger.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await act(async () => {
+      container.querySelector('[data-testid="my-work-display-layout-list"]')!.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    await flushMicrotasks();
+
+    const listDayInput = container.querySelector(`[data-testid="day-${TEST_TODAY}-todo-quick-add-input"]`)!;
+    expect(listDayInput).not.toBeNull();
+    await act(async () => {
+      setFakeInputValue(listDayInput, 'Việc ngày trống list');
+    });
+    await act(async () => {
+      listDayInput.closest('form')!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+
+    expect(container.querySelector('[data-optimistic="true"]')?.textContent).toContain('Việc ngày trống list');
+    expect(container.querySelector(`[data-testid="day-${TEST_TODAY}-todo-quick-add-input"]`)).toBe(listDayInput);
+    expect(listDayInput.value).toBe('');
+
+    await act(async () => {
+      createListFail.reject(new Error('Empty day list failed'));
+    });
+    await flushMicrotasks();
+
+    expect(container.querySelector('[data-optimistic="true"]')).toBeNull();
+    expect(container.querySelector(`[data-testid="day-${TEST_TODAY}-todo-quick-add-input"]`)).toBe(listDayInput);
+    expect(listDayInput.value).toBe('Việc ngày trống list');
+    expect(currentToasts().some((t) => t.tone === 'error' && t.message.includes('Empty day list failed'))).toBe(true);
   });
 });
 

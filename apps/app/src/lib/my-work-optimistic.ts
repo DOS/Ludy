@@ -12,6 +12,7 @@ import {
   shiftTodoSchedule,
   todoDueInstant,
   todoStanding,
+  type MyCalendar,
   type MyWork,
   type Todo,
   type TodoCreateInput,
@@ -25,6 +26,7 @@ export type TodoTxHandle = OptimisticTxHandle;
 interface TodoCacheKeys {
   myWorkKey: QueryKey;
   listKey: QueryKey;
+  calendarGetKey?: QueryKey | undefined;
   getKey?: ((todoId: string) => QueryKey) | undefined;
 }
 
@@ -47,9 +49,10 @@ export function enqueueTodoTx(
     keys.getKey && options.detailTodoIds && options.detailTodoIds.length > 0
       ? options.detailTodoIds.map((todoId) => keys.getKey!(todoId))
       : undefined;
+  const extraRoots = keys.calendarGetKey ? [keys.calendarGetKey] : [];
   return todoTxStore.snapshotAndEnqueue(queryClient, {
-    cancelKeys: [keys.myWorkKey, keys.listKey, ...(exactKeys ?? [])],
-    rootKeys: [keys.myWorkKey, keys.listKey],
+    cancelKeys: [keys.myWorkKey, keys.listKey, ...extraRoots, ...(exactKeys ?? [])],
+    rootKeys: [keys.myWorkKey, keys.listKey, ...extraRoots],
     exactKeys,
     dirtyKeys: options.dirtyTodoIds,
     apply: options.apply,
@@ -100,6 +103,51 @@ function matchesTodoFilterInput(todo: TodoSummary, input: Record<string, unknown
     if (todo.priority !== input.priority) return false;
   }
   return true;
+}
+
+export function collectTodoCalendarEventIds(
+  queryClient: QueryClient,
+  keys: TodoCacheKeys,
+  todoId: string,
+): string[] {
+  const ids = new Set<string>();
+  if (typeof queryClient.getQueriesData === 'function') {
+    for (const [, data] of queryClient.getQueriesData<MyWork>({ queryKey: keys.myWorkKey })) {
+      const match = data?.todos.find((item) => item.id === todoId);
+      if (match?.calendarEventId) ids.add(match.calendarEventId);
+    }
+    for (const [, data] of queryClient.getQueriesData<readonly TodoSummary[]>({ queryKey: keys.listKey })) {
+      const match = Array.isArray(data) ? data.find((item) => item.id === todoId) : undefined;
+      if (match?.calendarEventId) ids.add(match.calendarEventId);
+    }
+  }
+  if (keys.getKey && typeof queryClient.getQueryData === 'function') {
+    const detail = queryClient.getQueryData<Todo>(keys.getKey(todoId));
+    if (detail?.calendarEventId) ids.add(detail.calendarEventId);
+  }
+  return [...ids];
+}
+
+function mergeCalendarEventIds(primary: readonly string[], extra?: readonly string[]): string[] {
+  if (!extra || extra.length === 0) return [...primary];
+  return [...new Set([...primary, ...extra])];
+}
+
+function removeCalendarTodoEventsByIds(
+  queryClient: QueryClient,
+  keys: TodoCacheKeys,
+  eventIds: readonly string[],
+): void {
+  if (!keys.calendarGetKey || eventIds.length === 0) return;
+  if (typeof queryClient.getQueriesData !== 'function' || typeof queryClient.setQueryData !== 'function') return;
+  const idSet = new Set(eventIds);
+  for (const [queryKey, data] of queryClient.getQueriesData<MyCalendar>({ queryKey: keys.calendarGetKey })) {
+    if (!data || !Array.isArray(data.events) || !isQueryWritable(queryClient, queryKey)) continue;
+    const nextEvents = data.events.filter((event) => !(event.kind === 'todo' && idSet.has(event.id)));
+    if (nextEvents.length !== data.events.length) {
+      queryClient.setQueryData<MyCalendar>(queryKey, { ...data, events: nextEvents });
+    }
+  }
 }
 
 export function findTodoInCaches(
@@ -282,8 +330,14 @@ export function applyOptimisticTodoComplete(
   keys: TodoCacheKeys,
   todoId: string,
   now = new Date(),
+  knownCalendarEventIds?: readonly string[],
 ): void {
   const existing = findTodoInCaches(queryClient, keys, todoId);
+  const eventIds = mergeCalendarEventIds(
+    collectTodoCalendarEventIds(queryClient, keys, todoId),
+    knownCalendarEventIds,
+  );
+  removeCalendarTodoEventsByIds(queryClient, keys, eventIds);
   const nowIso = now.toISOString();
 
   updateAllMyWorkCaches(queryClient, keys, (data) => ({
@@ -562,7 +616,13 @@ export function applyOptimisticTodoUntimeblock(
   keys: TodoCacheKeys,
   todoId: string,
   now = new Date(),
+  knownCalendarEventIds?: readonly string[],
 ): void {
+  const eventIds = mergeCalendarEventIds(
+    collectTodoCalendarEventIds(queryClient, keys, todoId),
+    knownCalendarEventIds,
+  );
+  removeCalendarTodoEventsByIds(queryClient, keys, eventIds);
   const nowIso = now.toISOString();
   const patch = <T extends TodoSummary>(item: T): T => {
     const standing = item.status === 'open'
@@ -602,12 +662,22 @@ export function applyOptimisticTodoQuickUpdate(
     viewerTz: string;
   },
   now = new Date(),
+  knownCalendarEventIds?: readonly string[],
 ): void {
+  if (input.dueOn === null) {
+    const eventIds = mergeCalendarEventIds(
+      collectTodoCalendarEventIds(queryClient, keys, input.todoId),
+      knownCalendarEventIds,
+    );
+    removeCalendarTodoEventsByIds(queryClient, keys, eventIds);
+  }
   const nowIso = now.toISOString();
   const patch = <T extends TodoSummary>(item: T): T => {
     const nextDueOn = input.dueOn !== undefined ? input.dueOn : item.dueOn;
     const nextTimeZone = input.dueOn !== undefined && nextDueOn !== item.dueOn ? input.viewerTz : item.timeZone;
     const nextDueTime = nextDueOn ? item.dueTime : null;
+    const nextDuration = nextDueOn ? item.durationMinutes : null;
+    const nextCalendarEventId = nextDueOn ? item.calendarEventId : null;
     const nextDueAtDate = nextDueOn && nextDueTime ? todoDueInstant(nextDueOn, nextDueTime, nextTimeZone) : null;
     const nextListId = input.listId !== undefined ? input.listId : item.listId;
     const standing = item.status === 'open'
@@ -620,6 +690,8 @@ export function applyOptimisticTodoQuickUpdate(
       sectionId: nextListId !== item.listId ? null : item.sectionId,
       dueOn: nextDueOn,
       dueTime: nextDueTime,
+      durationMinutes: nextDuration,
+      calendarEventId: nextCalendarEventId,
       dueAt: nextDueAtDate?.toISOString() ?? null,
       deadlineDate: input.deadlineDate !== undefined ? input.deadlineDate : item.deadlineDate,
       timeZone: nextTimeZone,

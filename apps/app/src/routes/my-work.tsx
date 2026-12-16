@@ -92,6 +92,7 @@ import {
   applyOptimisticTodoRestore,
   applyOptimisticTodoTimeblock,
   applyOptimisticTodoUntimeblock,
+  collectTodoCalendarEventIds,
   enqueueTodoTx,
   findTodoInCaches,
   isOptimisticTodoId,
@@ -1697,6 +1698,7 @@ export function MyWorkPage() {
     () => ({
       myWorkKey: orpc.notes.todos.myWork.key(),
       listKey: orpc.notes.todos.list.key(),
+      calendarGetKey: orpc.calendar.get.key(),
       getKey: (todoId: string) => orpc.notes.todos.get.queryOptions({ input: { todoId } }).queryKey,
     }),
     [],
@@ -1742,13 +1744,15 @@ export function MyWorkPage() {
       const dirtyIds = v.what === 'reorder' ? [v.todoId, v.anchorId] : [v.todoId];
       const now = new Date();
       let capturedTodo: TodoSummary | null = null;
+      let capturedCalendarEventIds: string[] | null = null;
       const handle = await enqueueTodoTx(queryClient, todoCacheKeys, {
         detailTodoIds: dirtyIds,
         dirtyTodoIds: dirtyIds,
         apply: () => {
           if (v.what === 'complete') {
             capturedTodo ??= findTodoInCaches(queryClient, todoCacheKeys, v.todoId);
-            applyOptimisticTodoComplete(queryClient, todoCacheKeys, v.todoId, now);
+            capturedCalendarEventIds ??= collectTodoCalendarEventIds(queryClient, todoCacheKeys, v.todoId);
+            applyOptimisticTodoComplete(queryClient, todoCacheKeys, v.todoId, now, capturedCalendarEventIds);
           } else if (v.what === 'reopen') {
             applyOptimisticTodoReopen(queryClient, todoCacheKeys, v.todoId, now);
           } else if (v.what === 'restore') {
@@ -1982,10 +1986,14 @@ export function MyWorkPage() {
       const originEpoch = getCacheEpoch(queryClient);
       setTimeblockPrompt(null);
       const now = new Date();
+      let capturedCalendarEventIds: string[] | null = null;
       const handle = await enqueueTodoTx(queryClient, todoCacheKeys, {
         detailTodoIds: [v.todoId],
         dirtyTodoIds: [v.todoId],
-        apply: () => applyOptimisticTodoUntimeblock(queryClient, todoCacheKeys, v.todoId, now),
+        apply: () => {
+          capturedCalendarEventIds ??= collectTodoCalendarEventIds(queryClient, todoCacheKeys, v.todoId);
+          applyOptimisticTodoUntimeblock(queryClient, todoCacheKeys, v.todoId, now, capturedCalendarEventIds);
+        },
       });
       return { originEpoch, originSlug, handle };
     },
@@ -2104,10 +2112,22 @@ export function MyWorkPage() {
       if (cachedFull) quickUpdatePreFullRef.current.set(v, cachedFull);
 
       const now = new Date();
+      let capturedCalendarEventIds: string[] | null = null;
       const handle = await enqueueTodoTx(queryClient, todoCacheKeys, {
         detailTodoIds: [v.todoId],
         dirtyTodoIds: [v.todoId],
-        apply: () => applyOptimisticTodoQuickUpdate(queryClient, todoCacheKeys, { ...v, viewerTz }, now),
+        apply: () => {
+          if (v.dueOn === null) {
+            capturedCalendarEventIds ??= collectTodoCalendarEventIds(queryClient, todoCacheKeys, v.todoId);
+          }
+          applyOptimisticTodoQuickUpdate(
+            queryClient,
+            todoCacheKeys,
+            { ...v, viewerTz },
+            now,
+            capturedCalendarEventIds ?? undefined,
+          );
+        },
       });
       return { originEpoch, originSlug, handle };
     },
@@ -3610,11 +3630,14 @@ export function MyWorkPage() {
     </div>
   );
 
-  const renderInlineDayQuickAdd = (bucketDay: string) => {
+  const renderInlineDayQuickAdd = (bucketDay: string, hasItems = true) => {
     if (!writer) return null;
     if (inlineAddDay === bucketDay) {
       return (
-        <div className="border-t border-border/60 p-3" data-testid={`day-bucket-quick-add-form-${bucketDay}`}>
+        <div
+          className={cn(hasItems && 'border-t border-border/60', 'p-3')}
+          data-testid={`day-bucket-quick-add-form-${bucketDay}`}
+        >
           <TodoQuickAddBar
             listId={activeList ? activeList.id : null}
             defaultDueOn={bucketDay}
@@ -3630,6 +3653,7 @@ export function MyWorkPage() {
         </div>
       );
     }
+    if (!hasItems) return null;
     return (
       <div className="border-t border-border/60 px-2 py-1">
         <Button
@@ -4123,24 +4147,9 @@ export function MyWorkPage() {
                             )}
                           </div>
                           {count === 0 ? (
-                            <div role="row">
-                              <div role="cell" className="col-span-full">
-                                {inlineAddDay === bucket.date && writer ? (
-                                  <div className="p-3" data-testid={`day-bucket-quick-add-form-${bucket.date}`}>
-                                    <TodoQuickAddBar
-                                      listId={activeList ? activeList.id : null}
-                                      defaultDueOn={bucket.date}
-                                      lists={personalLists}
-                                      ariaLabel={t('inlineAdd.placeholderForDay', { day: f.date(bucket.date) })}
-                                      placeholder={t('inlineAdd.placeholderForDay', { day: f.date(bucket.date) })}
-                                      autoFocus
-                                      showInlineSubmit={false}
-                                      showHint={false}
-                                      testIdPrefix={`day-${bucket.date}`}
-                                      onCreated={() => setInlineAddDay(null)}
-                                    />
-                                  </div>
-                                ) : (
+                            inlineAddDay !== bucket.date && (
+                              <div role="row">
+                                <div role="cell" className="col-span-full">
                                   <div className="flex items-center justify-between gap-2 px-3 py-1">
                                     <p className="text-xs text-subtle-foreground">{t('upcoming.emptyDay')}</p>
                                     {writer && (
@@ -4157,21 +4166,21 @@ export function MyWorkPage() {
                                       </Button>
                                     )}
                                   </div>
-                                )}
+                                </div>
                               </div>
-                            </div>
+                            )
                           ) : (
                             <>
                               {bucket.todos.flatMap((todo) => tableRowsForTodo(todo, bucket.todos))}
                               {bucket.tasks.map(renderTaskTableRow)}
-                              {writer && (
-                                <div role="row">
-                                  <div role="cell" className="col-span-full">
-                                    {renderInlineDayQuickAdd(bucket.date)}
-                                  </div>
-                                </div>
-                              )}
                             </>
+                          )}
+                          {writer && (count > 0 || inlineAddDay === bucket.date) && (
+                            <div role="row">
+                              <div role="cell" className="col-span-full">
+                                {renderInlineDayQuickAdd(bucket.date, count > 0)}
+                              </div>
+                            </div>
                           )}
                         </div>
                       );
@@ -4253,22 +4262,7 @@ export function MyWorkPage() {
                           )}
                         </div>
                         {count === 0 ? (
-                          inlineAddDay === bucket.date && writer ? (
-                            <div className="p-3" data-testid={`day-bucket-quick-add-form-${bucket.date}`}>
-                              <TodoQuickAddBar
-                                listId={activeList ? activeList.id : null}
-                                defaultDueOn={bucket.date}
-                                lists={personalLists}
-                                ariaLabel={t('inlineAdd.placeholderForDay', { day: f.date(bucket.date) })}
-                                placeholder={t('inlineAdd.placeholderForDay', { day: f.date(bucket.date) })}
-                                autoFocus
-                                showInlineSubmit={false}
-                                showHint={false}
-                                testIdPrefix={`day-${bucket.date}`}
-                                onCreated={() => setInlineAddDay(null)}
-                              />
-                            </div>
-                          ) : (
+                          inlineAddDay !== bucket.date && (
                             <div className="flex items-center justify-between gap-2 px-3 py-1">
                               <p className="text-xs text-subtle-foreground">{t('upcoming.emptyDay')}</p>
                               {writer && (
@@ -4287,11 +4281,9 @@ export function MyWorkPage() {
                             </div>
                           )
                         ) : (
-                          <>
-                            {renderListItems(bucket.todos, bucket.tasks)}
-                            {renderInlineDayQuickAdd(bucket.date)}
-                          </>
+                          renderListItems(bucket.todos, bucket.tasks)
                         )}
+                        {(count > 0 || inlineAddDay === bucket.date) && renderInlineDayQuickAdd(bucket.date, count > 0)}
                       </section>
                     );
                   })}
