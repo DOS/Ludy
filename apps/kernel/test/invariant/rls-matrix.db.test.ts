@@ -1599,9 +1599,11 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     make: (o) => {
       const invoiceId = randomUUID();
       const accountId = randomUUID();
+      const connectionId = randomUUID();
       const row = (seeded: { voucher: string }) => ({ org_id: o.id, id: randomUUID(), ad_invoice_id: invoiceId, journal_voucher_id: seeded.voucher });
       const setupInvoice = [
-        { table: 'ludy_ads.ad_account', values: { org_id: o.id, id: accountId, name: 'Ad Account', provider: 'google', external_account_id: accountId } },
+        { table: 'ludy_kernel.channel_connection', values: { org_id: o.id, id: connectionId, provider: 'sandbox_ads', external_account_id: accountId, name: 'RLS matrix ads' } },
+        { table: 'ludy_ads.ad_account', values: { org_id: o.id, id: accountId, channel_connection_id: connectionId, provider: 'sandbox_ads', external_account_id: accountId, name: 'Ad Account', backfill_from: '2025-10-01' } },
         { table: 'ludy_ads.ad_invoice', values: { org_id: o.id, id: invoiceId, ad_account_id: accountId, external_invoice_id: invoiceId, month: '2026-10', amount: 100, currency: 'VND' } }
       ];
       const cached = adInvoicePostingProbeRefs.get(o.id);
