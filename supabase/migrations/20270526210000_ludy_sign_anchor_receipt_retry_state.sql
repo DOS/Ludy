@@ -8,10 +8,12 @@ ALTER TABLE ludy_sign.envelope_anchor_receipt
 
 -- ludy:contract adr=0069
 DROP FUNCTION IF EXISTS ludy_sign.anchor_sweep_candidates_v2(integer, uuid[]);
+DROP FUNCTION IF EXISTS ludy_sign.anchor_sweep_candidates_v2(integer, uuid[], boolean);
 
 CREATE FUNCTION ludy_sign.anchor_sweep_candidates_v2(
   p_limit integer,
-  p_skip_orgs uuid[] DEFAULT '{}'::uuid[]
+  p_skip_orgs uuid[] DEFAULT '{}'::uuid[],
+  p_include_sandbox_reanchor boolean DEFAULT false
 )
 RETURNS TABLE (
   org_id uuid,
@@ -63,7 +65,7 @@ AS $$
       OR (
         (
           (r.status IN ('failed', 'pending') AND r.updated_at <= now_ts.ts - interval '15 minutes' AND r.attempt_count < 8)
-          OR (r.status = 'anchored' AND (r.provider_id = 'sandbox' OR r.tx_id LIKE 'sbx-anchor-%'))
+          OR (COALESCE(p_include_sandbox_reanchor, false) AND r.status = 'anchored' AND (r.provider_id = 'sandbox' OR r.tx_id LIKE 'sbx-anchor-%') AND COALESCE(r.attempt_count, 0) < 8 AND r.updated_at <= now_ts.ts - interval '15 minutes')
         )
       )
     )
@@ -71,15 +73,15 @@ AS $$
   LIMIT GREATEST(1, LEAST(COALESCE(p_limit, 100), 500))
 $$;
 
-REVOKE ALL ON FUNCTION ludy_sign.anchor_sweep_candidates_v2(integer, uuid[]) FROM PUBLIC;
+REVOKE ALL ON FUNCTION ludy_sign.anchor_sweep_candidates_v2(integer, uuid[], boolean) FROM PUBLIC;
 DO $$
 DECLARE
   v_role name;
 BEGIN
   FOR v_role IN SELECT rolname FROM pg_catalog.pg_roles WHERE rolname IN ('anon', 'authenticated') LOOP
-    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_sign.anchor_sweep_candidates_v2(integer, uuid[]) FROM %I', v_role);
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_sign.anchor_sweep_candidates_v2(integer, uuid[], boolean) FROM %I', v_role);
   END LOOP;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION ludy_sign.anchor_sweep_candidates_v2(integer, uuid[]) TO ludy_worker;
+GRANT EXECUTE ON FUNCTION ludy_sign.anchor_sweep_candidates_v2(integer, uuid[], boolean) TO ludy_worker;
 

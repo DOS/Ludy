@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 // SPDX-License-Identifier: AGPL-3.0-only
 // Two-stage SSRF-safe async post-seal hash anchoring worker for eSign Slice 95d / ADR-0069 (#9230):
 //   - Stage 1 (sign-anchor-sweep, QUEUE_EGRESS: 'none'): reads eligible sealed envelopes via the worker-only
@@ -165,7 +166,7 @@ export async function runSignAnchorSweep(
       attempt_count: number | null;
     }>`
       SELECT org_id, envelope_id, sealed_sha256, receipt_status, batch_id, provider_id, provider_kind, merkle_root, merkle_proof_json, attempt_count
-      FROM ludy_sign.anchor_sweep_candidates_v2(${PER_PASS}::int, ${skippedOrgs}::uuid[])
+      FROM ludy_sign.anchor_sweep_candidates_v2(${PER_PASS}::int, ${skippedOrgs}::uuid[], ${provider.id !== 'sandbox'}::boolean)
     `.execute(deps.workerDb);
 
     if (candidates.rows.length === 0) {
