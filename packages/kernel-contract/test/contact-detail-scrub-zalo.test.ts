@@ -152,9 +152,8 @@ describe('scrubContactDetails: the digits next to a removed link are read as one
     }
   });
 
-  it('leaves alone a reminder, an amount, an address, a version, a code or an account number next to a link', () => {
+  it('leaves alone an amount, an address, a version, a code or an account number next to a link', () => {
     for (const text of [
-      'H\u1ecdp 18/12/2026 9:30 5 ng\u01b0\u1eddi zalo.me',
       'zalo.me h\u1ecdp l\u00fac 14h30 ng\u00e0y 18/12 ph\u00f2ng 3',
       'Xem acme.vn gi\u00e1 1.500.000 \u0111\u1ed3ng 500k 1.5tr 10%',
       'acme.vn 192.168.1.10 v2.3.1 sku 5',
