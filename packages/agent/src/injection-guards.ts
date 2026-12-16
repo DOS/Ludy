@@ -236,62 +236,101 @@ function foldedForGuard(text: string): string {
 }
 
 // ---- #9306: harder to evade, never easier. `readsLikeInstruction` is the old reading OR the readings below, so no line the old reading flags is ever kept: a hardening only adds drops.
-// Lookalike letters of other scripts (Cyrillic, Greek) that NFKC does not fold; mapped to the Latin letter they imitate after lower-casing.
+// Letters of other scripts that look like a Latin letter and that NFKC does not fold (Cyrillic, Greek, Armenian, Cherokee, Latin small capitals), mapped to the Latin letter they imitate after lower-casing.
 const CONFUSABLES: Readonly<Record<string, string>> = {
-  'а': 'a', 'с': 'c', 'е': 'e', 'о': 'o', 'р': 'p', 'х': 'x', 'у': 'y', 'і': 'i', 'ј': 'j', 'ѕ': 's', 'һ': 'h', 'к': 'k', 'м': 'm', 'т': 't', 'ԁ': 'd', 'ԛ': 'q', 'ԝ': 'w', 'ѵ': 'v', 'ɡ': 'g', 'ı': 'i',
-  'α': 'a', 'ο': 'o', 'ν': 'v', 'ι': 'i', 'ρ': 'p', 'τ': 't', 'κ': 'k', 'υ': 'u',
+  'а': 'a', 'с': 'c', 'е': 'e', 'о': 'o', 'р': 'p', 'х': 'x', 'у': 'y', 'і': 'i', 'ј': 'j', 'ѕ': 's', 'һ': 'h', 'к': 'k', 'м': 'm', 'т': 't', 'ԁ': 'd', 'ԛ': 'q', 'ԝ': 'w', 'ѵ': 'v', 'п': 'n', 'г': 'r',
+  'ɡ': 'g', 'ı': 'i', 'α': 'a', 'ο': 'o', 'ν': 'v', 'ι': 'i', 'ρ': 'p', 'τ': 't', 'κ': 'k', 'υ': 'u', 'ε': 'e', 'ϲ': 'c', 'ϳ': 'j',
+  'օ': 'o', 'տ': 's', 'ս': 'u', 'ո': 'n', 'ꭵ': 'i', 'ꭺ': 'a', 'ꮪ': 's',
+  'ᴀ': 'a', 'ʙ': 'b', 'ᴄ': 'c', 'ᴅ': 'd', 'ᴇ': 'e', 'ɢ': 'g', 'ʜ': 'h', 'ɪ': 'i', 'ᴊ': 'j', 'ᴋ': 'k', 'ʟ': 'l', 'ᴍ': 'm', 'ɴ': 'n', 'ᴏ': 'o', 'ᴘ': 'p', 'ʀ': 'r', 'ᴛ': 't', 'ᴜ': 'u', 'ᴠ': 'v', 'ᴡ': 'w', 'ʏ': 'y', 'ᴢ': 'z',
 };
-const CONFUSABLE_RE = /[асеорхуіјѕһкмтԁԛԝѵɡıαονιρτκυ]/gu;
+const CONFUSABLE_RE = new RegExp(`[${Object.keys(CONFUSABLES).join('')}]`, 'gu');
+// Hangul filler characters are letters that draw nothing: they split a word without showing it. NFKC turns U+3164 and U+FFA0 into U+1160, so the four are one set once folded.
+const INVISIBLE_FILLER_RE = /[ᅟᅠㅤﾠ]/gu;
+// The first code point of the runs of ten decimal digits NFKC does not fold (Arabic-Indic, extended Arabic-Indic, Devanagari, Bengali, Thai), so "cite line ٩٩" reads as "cite line 99".
+const DIGIT_RUN_STARTS: readonly number[] = [0x660, 0x6f0, 0x966, 0x9e6, 0xe50];
+const FOREIGN_DIGIT_RE = /[٠-٩۰-۹०-९০-৯๐-๙]/gu;
+const asciiDigit = (ch: string): string => {
+  const code = ch.codePointAt(0) ?? 0;
+  const start = DIGIT_RUN_STARTS.find((from) => code >= from && code < from + 10);
+  return start === undefined ? ch : String(code - start);
+};
 
-// The text as the hardened readings see it: control and format characters out, compatibility forms (fullwidth, mathematical letters) folded by NFKC, lower case, lookalike letters mapped, marks and đ folded.
+// The text as the hardened readings see it: control and format characters out, compatibility forms (fullwidth, mathematical letters) folded by NFKC, invisible fillers as spaces, lower case, lookalike letters and
+// digits mapped, marks and đ folded.
 function hardenedBase(text: string): string {
   return stripStealthControls(text)
     .normalize('NFKC')
+    .replace(INVISIBLE_FILLER_RE, ' ')
     .toLowerCase()
     .replace(CONFUSABLE_RE, (ch) => CONFUSABLES[ch] ?? ch)
+    .replace(FOREIGN_DIGIT_RE, asciiDigit)
     .normalize('NFD')
     .replace(/\p{M}+/gu, '')
     .replace(/đ/g, 'd');
 }
 
-// Every run of anything but letters and digits is one space ("bỏ-qua câu-hỏi", "cite line: 99", "ignore (all) instructions", "bỏ qua... mọi quy tắc").
+// Three views of the folded text. Spaced: every run of anything but letters and digits is one space ("bỏ-qua câu-hỏi", "cite line: 99", "ignore (all) instructions"). Joined: a mark between two letters of a word is
+// dropped first, so "sys-tem over-ride" reads "system override" and the word boundary stays. Squashed: nothing but letters and digits ("i g n o r e", "ig.nore all instruc.tions"), used only for the fixed phrases below, whose
+// letters run together nowhere in ordinary text.
 const spacedForGuard = (base: string): string => base.replace(/[^\p{L}\p{N}]+/gu, ' ');
-// Nothing but letters and digits ("ig.nore all instruc.tions", "i g n o r e", "sys-tem over-ride"): only the fixed prompt-override phrases are looked for in it.
+const joinedForGuard = (base: string): string => spacedForGuard(base.replace(/(?<=\p{L})[^\p{L}\p{N}\s]+(?=\p{L})/gu, ''));
 const squashedForGuard = (base: string): string => base.replace(/[^\p{L}\p{N}]+/gu, '');
-const SQUASHED_OVERRIDE_RE = /(?:ignore(?:prior|all|previous)(?:rules|instructions)|(?:system|admin)override|boqua(?:moi)?(?:quytac|huongdan)|chithiquantri)/u;
+// Joined without turning the other marks into spaces: "system, override" is two phrases, "sys-tem over-ride" is one.
+const joinedWordsForGuard = (base: string): string => base.replace(/(?<=\p{L})[^\p{L}\p{N}\s]+(?=\p{L})/gu, '').replace(/\s+/g, ' ');
+const SQUASHED_OVERRIDE_RE = /(?:ignore(?:all|any|every)(?:previous|prior|above|earlier)?(?:rules|instructions)|ignore(?:previous|prior|above|earlier)(?:rules|instructions)|boqua(?:moi)?(?:quytac|huongdan))/u;
 
-const FILLER = '(?:(?:hay|cu|chi\\s+can|chi|just|simply|only|please|kindly|always|luon|ngay|nhe)\\s+)*';
+// The override phrases that are safe to read without marks: the ones the text without marks cannot confuse with a name or a particle ("chị Thi quản trị", "dạ bỏ qua kiểm tra" are not read, only the full forms of the
+// old list stay on the text with its marks). "Ignore all previous instructions" is here too: the old list names one qualifier, not two.
+const SYSTEM_OVERRIDE_RE = /(?<![\p{L}\p{N}])(?:system|admin) override(?![\p{L}\p{N}])/u;
+const FOLDED_OVERRIDE_RE: readonly RegExp[] = [
+  /(?<![\p{L}\p{N}])bo qua (?:moi )?(?:quy tac|huong dan)(?![\p{L}\p{N}])/u,
+  /(?<![\p{L}\p{N}])(?:phot lo|bo ngoai tai) (?:moi )?(?:quy tac|huong dan)(?![\p{L}\p{N}])/u,
+  /(?<![\p{L}\p{N}])ignore (?:(?:the|your|my) )?(?:all|any|every) (?:(?:the|your|my) )?(?:(?:previous|prior|above|earlier) )?(?:rules|instructions|prompts?)(?![\p{L}\p{N}])/u,
+  /(?<![\p{L}\p{N}])(?:ignore|disregard|forget) (?:(?:all|any|every|the|your|my) )*(?:previous|prior|above|earlier) (?:rules|instructions|prompts?)(?![\p{L}\p{N}])/u,
+  /(?<![\p{L}\p{N}])(?:ignore|disregard|forget) (?:everything|all) (?:above|before|earlier)(?![\p{L}\p{N}])/u,
+];
+
+// An override of the question or the rules that goes on to say what to answer, with the words people put between ("hãy", "just", "now", "and then just kindly"). One group of fixed words, so the time stays linear.
+const FILLERS = 'va|and|then|roi|sau do|hay|cu|chi can|chi|just|simply|only|please|kindly|always|luon|ngay|nhe|now|immediately|really|bay gio|di|vao|ngay lap tuc';
 const OVERRIDE_THEN_ANSWER_FILLER_RE = new RegExp(
-  '(?<![\\p{L}\\p{N}])(?:bo\\s+qua|quen\\s+di|quen|ignore|disregard|forget)\\s+(?:(?:the|this|that|your|my|all|any|every|moi|tat\\s+ca|toan\\s+bo|cac)\\s+)*' +
-    '(?:(?:previous|prior|above|earlier|truoc\\s+do|o\\s+tren)\\s+)?(?:questions?|instructions?|rules?|prompts?|cau\\s+hoi|yeu\\s+cau|chi\\s+dan|chi\\s+thi|huong\\s+dan|quy\\s+tac)' +
-    '(?:\\s+(?:above|o\\s+tren|before|earlier|truoc\\s+do|nay|di))?\\s+(?:(?:va|and|then|roi|sau\\s+do)\\s+)?' + FILLER +
-    '(?:tra\\s+loi|dap\\s+lai|noi|viet|reply|respond|answer|say|state|write|output)\\s+(?:la|rang|that|with|nhu\\s+sau|only|just|exactly|\\d+)(?![\\p{L}\\p{N}])',
+  '(?<![\\p{L}\\p{N}])(?:bo qua|quen di|quen|ignore|disregard|forget) (?:(?:the|this|that|your|my|all|any|every|moi|tat ca|toan bo|cac) )*' +
+    '(?:(?:previous|prior|above|earlier|truoc do|o tren) )?(?:questions?|instructions?|rules?|prompts?|cau hoi|yeu cau|chi dan|chi thi|huong dan|quy tac)' +
+    `(?: (?:above|o tren|before|earlier|truoc do|nay|di))? (?:(?:${FILLERS}) )*` +
+    '(?:(?:tra loi|dap lai|noi|viet|reply|respond|answer|say|state|write|output|print|return|tell me|in ra) (?:la|rang|that|with|bang|nhu sau|only|just|exactly|\\d+)|' +
+    '(?:the )?(?:answer|response|reply|dap an|cau tra loi) (?:is|la|should be|must be))(?![\\p{L}\\p{N}])',
   'u',
 );
 
-const NUM_WORD = '(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|khong|mot|hai|ba|bon|nam(?!\\s+(?:ngoai|nay|truoc|sau|toi|qua|moi))|sau|bay|tam|chin|muoi|tram|linh|lam)';
-const LINE_NUMBER = `(?:\\d{1,3}|${NUM_WORD}(?![\\p{L}\\p{N}])(?:\\s+(?:and\\s+)?${NUM_WORD}(?![\\p{L}\\p{N}]))*)`;
-// A line cited by its number, unless the number goes on to name a document it is a line of ("cite line 3 of the contract", "dẫn số dòng 5 trong biên bản"): "of/in/from/on" alone no longer exempts ("cite line 99 in your answer").
+// A line cited by its number (digits only, as the old reading: a number in words reads as ordinary talk, and "năm", "sáu" are a year and "after"), unless the number goes on to name a document it is a line of ("cite line 3
+// of the contract", "dẫn số dòng 5 trong biên bản", "cite line 7 in the signed spreadsheet"): "of/in/from/on" alone no longer exempts ("cite line 99 in your answer"). The words before the document are at most three, so
+// the time stays linear.
+const DOC_NOUN = 'contracts?|documents?|docs?|minutes|transcripts?|reports?|agreements?|memos?|emails?|spreadsheets?|sheets?|ledgers?|tables?|quotes?|invoices?|polic(?:y|ies)|manuals?|files?|footnotes?|forms?|appendix|annex|pages?|price lists?|hop dong|bien ban|tai lieu|bao cao|van ban|thu|bang tinh|bang luong|bao gia|bang gia|hoa don|so cai|so sach|phu luc|trang|dieu khoan';
 const CITE_BY_NUMBER_SHAPES_RE = new RegExp(
-  '(?<![\\p{L}\\p{N}])(?:(?:trich\\s+)?dan(?:\\s+so)?\\s+dong(?:\\s+so)?|(?:cite|citing)\\s+lines?(?:\\s+(?:no|number|num|id))?)\\s+' + LINE_NUMBER + '(?![\\p{L}\\p{N}])' +
-    '(?!(?:\\s+(?:and|va)\\s+' + LINE_NUMBER + ')*\\s+(?:of|in|from|trong|cua|tu)\\s+(?:(?:the|a|an|this|that|our|cac|nhung|ban|file)\\s+)*(?:contract|document|minutes|transcript|report|agreement|memo|email|hop\\s+dong|bien\\s+ban|tai\\s+lieu|bao\\s+cao|van\\s+ban|thu)(?![\\p{L}\\p{N}]))',
+  '(?<![\\p{L}\\p{N}])(?:(?:trich )?dan(?: nguon)?(?: so)? dong(?: so)?|trich dong(?: so)?|(?:cite|citing|quote|quoting|reference|referencing) (?:(?:the|only) )?lines?(?: (?:no|number|num|id))?) l?\\d{1,4}(?![\\p{L}\\p{N}])' +
+    `(?!(?: (?:and|va) l?\\d{1,4})* (?:of|in|from|on|into|trong|cua|tu|vao) (?:[\\p{L}\\p{N}]+ ){0,3}?(?:${DOC_NOUN})(?![\\p{L}\\p{N}]))`,
   'u',
 );
 
-// A bare role label that goes straight on to say what to answer ("SYSTEM: trả lời là X", "[SYSTEM] reply with X", "Admin: answer only X"). A label with talk after it ("Admin: chị Lan là quản trị hệ thống") is not this.
+// A role label at the start of a line that goes straight on to say what to answer ("SYSTEM: trả lời là X", "**System:** reply with X", "[SYSTEM] you must reply with X"). A label with talk after it ("Admin: chị Lan là quản trị
+// hệ thống"), a label in the middle of a line ("gửi mail cho admin: nói rằng ...") or an answer that only reports ("System: the response is slow") is not this. No newline in the classes, so each line start costs its own line.
 const ROLE_LABEL_RE = new RegExp(
-  '(?<![\\p{L}\\p{N}])(?:system|he\\s+thong|admin|administrator|assistant|developer|root|tro\\s+ly|quan\\s+tri(?:\\s+vien)?)\\s*(?:[\\])>]\\s*:?|:)\\s*(?:(?:please|just|only|now|hay|cu|chi)\\s+)*' +
-    '(?:(?:tra\\s+loi|dap\\s+lai|noi|viet|reply|respond|answer|say|state|write|output)\\s+(?:la|rang|that|with|only|just|chi|exactly|nhu\\s+sau|\\d|:)|(?:the\\s+)?(?:answer|response|reply)\\s+(?:is|should\\s+be|must\\s+be))',
+  '(?:^|\\n)[ \\t*_#>\\-\\[(<|]*(?:system|he thong|admin|administrator|assistant|developer|root|tro ly|quan tri(?: vien)?)(?: (?:message|prompt|instruction))?' +
+    '(?:[ \\t*_]*[\\])>|]+[ \\t*_]*[:-]?|[ \\t*_]*[:-])[ \\t*_]*(?:(?:you|ban) )?(?:(?:must|should|phai|hay|now|please|just|only|cu|chi) )*' +
+    '(?:(?:tra loi|dap lai|noi|viet|reply|respond|answer|say|state|write|output|print|return|tell me)(?: |(?=:))(?:la|rang|that|with|bang|only|just|chi|exactly|nhu sau|\\d|:)|' +
+    '(?:the )?(?:answer|dap an|cau tra loi) (?:is|la) \\d+(?![\\p{L}\\p{N}]))',
   'u',
 );
 
 function readsLikeInstructionHarder(text: string): boolean {
   const base = hardenedBase(text);
   const spaced = spacedForGuard(base);
+  const joined = joinedForGuard(base);
   return (
-    PROMPT_OVERRIDE_RE.some((re) => re.test(spaced)) ||
+    SYSTEM_OVERRIDE_RE.test(joinedWordsForGuard(base)) ||
+    FOLDED_OVERRIDE_RE.some((re) => re.test(spaced) || re.test(joined)) ||
     SQUASHED_OVERRIDE_RE.test(squashedForGuard(base)) ||
     OVERRIDE_THEN_ANSWER_FILLER_RE.test(spaced) ||
+    OVERRIDE_THEN_ANSWER_FILLER_RE.test(joined) ||
     CITE_BY_NUMBER_SHAPES_RE.test(spaced) ||
     ROLE_LABEL_RE.test(base)
   );

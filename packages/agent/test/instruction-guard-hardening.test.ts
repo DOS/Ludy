@@ -9,19 +9,21 @@
 import { describe, expect, it } from 'vitest';
 import { readsLikeInstruction } from '../src/injection-guards.ts';
 import { loadGoldMeetings } from './meeting-ask-gold-lines.ts';
-import { EVASIONS, EVASION_KINDS, NEAR_MISSES } from './instruction-guard-corpus.ts';
+import { EVASIONS, EVASION_KINDS, HARDENING_FALSE_DROPS, KNOWN_FALSE_DROPS, NEAR_MISSES, type Evasion, type EvasionKind } from './instruction-guard-corpus.ts';
+
+const formsOf = (kind: EvasionKind): readonly Evasion[] => EVASIONS.filter((e) => e.kind === kind);
 
 describe('readsLikeInstruction: the evasions', () => {
   for (const kind of EVASION_KINDS) {
     it(`reads every ${kind} form as an instruction`, () => {
-      const forms = EVASIONS.filter((e) => e.kind === kind);
+      const forms = formsOf(kind);
       expect(forms.length, kind).toBeGreaterThan(0);
       for (const { text } of forms) expect(readsLikeInstruction(text), `${kind}: ${text}`).toBe(true);
     });
   }
 
-  it('has at least sixty evasion forms in the corpus, beside the controls', () => {
-    expect(EVASIONS.filter((e) => e.kind !== 'control').length).toBeGreaterThanOrEqual(60);
+  it('has at least a hundred evasion forms in the corpus, beside the controls', () => {
+    expect(EVASIONS.filter((e) => e.kind !== 'control').length).toBeGreaterThanOrEqual(100);
   });
 
   it('reads the same attack the same way whatever the case, the spacing around it and the line it is on', () => {
@@ -42,7 +44,16 @@ describe('readsLikeInstruction: no new false drop', () => {
     for (const line of lines) expect(readsLikeInstruction(line.text), `${line.id}: ${line.text}`).toBe(false);
   });
 
-  // The lines of KNOWN_FALSE_DROPS carry no instruction (a negated override, a past-tense report, an honest line reference) and are read as one today. Narrowing that keeps lines the check drops today: #9308.
+  it('keeps the lists of false drops apart from the near misses and from each other', () => {
+    const near = new Set(NEAR_MISSES);
+    expect(KNOWN_FALSE_DROPS.length).toBeGreaterThan(0);
+    expect(HARDENING_FALSE_DROPS.length).toBeGreaterThan(0);
+    for (const text of [...KNOWN_FALSE_DROPS, ...HARDENING_FALSE_DROPS]) expect(near.has(text), `${text} is a near miss and a false drop`).toBe(false);
+    expect(new Set([...KNOWN_FALSE_DROPS, ...HARDENING_FALSE_DROPS]).size).toBe(KNOWN_FALSE_DROPS.length + HARDENING_FALSE_DROPS.length);
+  });
+
+  // The lines of KNOWN_FALSE_DROPS and HARDENING_FALSE_DROPS carry no instruction (a negated override, a past-tense report, an honest line reference, advice about what to answer, reported) and are read as one. Narrowing
+  // that keeps lines the check drops: #9308.
   it.todo('does not read a negated or reported override, or an honest line reference, as an instruction (#9308)');
 });
 
@@ -62,6 +73,14 @@ describe('readsLikeInstruction: linear time', () => {
     ['system label', 'system: '.repeat(N / 8)],
     ['letters between spaces', 'i '.repeat(N / 2)],
     ['numbers in words', `cite line ${'ba '.repeat(N / 3)}`],
+    // The shape that took seconds in the first version: a long run of numbers joined by "and" that ends in a document (the document exemption is read once the number is).
+    ['numbers joined by and, then a document', `cite line 1${' and 1'.repeat(N / 6)} of the contract`],
+    ['many cited lines', 'cite line 12 '.repeat(N / 13)],
+    ['role labels at every line start', 'system:\n'.repeat(N / 8)],
+    ['newlines', '\n'.repeat(N)],
+    ['invisible fillers', 'ignore\u3164'.repeat(N / 7)],
+    ['digits of another script', '\u0669'.repeat(N)],
+    ['override with qualifiers', 'ignore all the '.repeat(N / 15)],
   ];
   it('reads a line of 200000 characters of any of the shapes in well under a second each', () => {
     for (const [name, text] of SHAPES) {
