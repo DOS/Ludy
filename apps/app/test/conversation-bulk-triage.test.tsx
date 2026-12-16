@@ -85,10 +85,19 @@ vi.mock('@ludy/ui/components/tabs', async () => {
         {children}
       </div>
     ),
-    TabsTrigger: ({ value, children, ...rest }: { value: string; children?: ReactNode } & Record<string, unknown>) => {
+    TabsTrigger: ({ value, children, onClick, ...rest }: { value: string; children?: ReactNode; onClick?: (e: unknown) => void } & Record<string, unknown>) => {
       const ctx = useContext(TabsCtx);
       return (
-        <button type="button" role="tab" aria-selected={ctx.value === value} onClick={() => ctx.onValueChange?.(value)} {...rest}>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={ctx.value === value}
+          {...rest}
+          onClick={(e) => {
+            onClick?.(e);
+            ctx.onValueChange?.(value);
+          }}
+        >
           {children}
         </button>
       );
@@ -174,6 +183,17 @@ vi.mock('@ludy/ui/components/dropdown-menu', async () => {
         </button>
       );
     },
+  };
+});
+
+vi.mock('@ludy/ui/components/tooltip', async () => {
+  const { cloneElement, isValidElement } = await import('react');
+  return {
+    TooltipProvider: ({ children }: { children?: ReactNode }) => children ?? null,
+    Tooltip: ({ children }: { children?: ReactNode }) => children ?? null,
+    TooltipTrigger: ({ render, children, ...rest }: { render?: ReactNode; children?: ReactNode } & Record<string, unknown>) =>
+      isValidElement(render) ? cloneElement(render as ReactElement<Record<string, unknown>>, rest, children) : <span {...rest}>{children}</span>,
+    TooltipContent: () => null,
   };
 });
 
@@ -386,7 +406,7 @@ describe('bulk selection helpers and saved-reply merge fields (#9086)', () => {
     expect(parseBulkAssignTarget('u2')).toBe('u2');
   });
 
-  it('interpolates contact, company, next booking time, and open deal title in replyTextFor and shows hints in both languages', () => {
+  it('interpolates contact, company, next booking time, and open deal title in replyTextFor and reveals hints via InfoPopover in both languages', async () => {
     const bookingIso = '2026-12-20T07:30:00.000Z';
     const detail = {
       conversation: {
@@ -437,20 +457,47 @@ describe('bulk selection helpers and saved-reply merge fields (#9086)', () => {
         </IntlProvider>
       </QueryClientProvider>,
     );
-    const enHtml = renderToStaticMarkup(
-      <QueryClientProvider client={testState.qc}>
-        <IntlProvider locale="en" messages={catalog('en')}>
-          <SavedRepliesManager canWrite />
-        </IntlProvider>
-      </QueryClientProvider>,
-    );
-    expect(viHtml).toContain('data-testid="saved-reply-name-hint"');
-    expect(viHtml).toContain('{công_ty}');
-    expect(viHtml).toContain('{lịch_hẹn}');
-    expect(viHtml).toContain('{cơ_hội}');
-    expect(enHtml).toContain('{công_ty}');
-    expect(enHtml).toContain('{lịch_hẹn}');
-    expect(enHtml).toContain('{cơ_hội}');
+    expect(viHtml).toContain('data-slot="info-popover-trigger"');
+    expect(viHtml).not.toContain('data-testid="saved-reply-name-hint"');
+
+    const localHarness = createScopedDomHarness();
+    for (const locale of ['vi', 'en'] as const) {
+      const body = localHarness.installScopedDom();
+      const restore = patchDomGlobals(body);
+      try {
+        const container = new FakeDomNode(1, 'div');
+        body.appendChild(container);
+        const root = createRoot(container as unknown as Element);
+        localHarness.setMountedRoot(root);
+        await act(async () => {
+          root.render(
+            <QueryClientProvider client={testState.qc}>
+              <IntlProvider locale={locale} messages={catalog(locale)}>
+                <SavedRepliesManager canWrite />
+              </IntlProvider>
+            </QueryClientProvider>,
+          );
+        });
+        await act(async () => {
+          for (let i = 0; i < 4; i += 1) await Promise.resolve();
+        });
+        const trigger = container.querySelector('[data-slot="info-popover-trigger"]');
+        expect(trigger).not.toBeNull();
+        expect(container.querySelector('[data-testid="saved-reply-name-hint"]')).toBeNull();
+        await act(async () => {
+          trigger!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+        });
+        const openedHtml = container.textContent;
+        expect(container.querySelector('[data-testid="saved-reply-name-hint"]')).not.toBeNull();
+        expect(container.querySelector('[data-testid="saved-reply-merge-hint"]')).not.toBeNull();
+        expect(openedHtml).toContain('{công_ty}');
+        expect(openedHtml).toContain('{lịch_hẹn}');
+        expect(openedHtml).toContain('{cơ_hội}');
+      } finally {
+        restore();
+        await localHarness.teardownScopedDom();
+      }
+    }
   });
 
   it('guards J/K/E shortcuts across input, textarea, select, contenteditable, modifiers, IME, covered state, and overlays', () => {

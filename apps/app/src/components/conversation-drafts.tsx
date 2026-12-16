@@ -4,7 +4,7 @@
 // edits it and sends it. Nothing is sent by the coworker. Without a model, or when it gave none, the reply box works as it always did and says nothing
 // alarming. The saved replies are the org's own text, matched to the customer's words and offered next to the draft.
 import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, type QueryKey } from '@tanstack/react-query';
 import { useTranslations } from 'use-intl';
 import {
   contactNameOf,
@@ -28,6 +28,7 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { Textarea } from '@ludy/ui/components/textarea';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/tooltip';
 import { cn } from '@ludy/ui/lib/utils';
 import { CoworkerAttribution, ProposalSurface } from './proposal-surface.tsx';
 import { ErrorText, Spinner } from './ui.tsx';
@@ -217,9 +218,23 @@ export function DraftPanel({
         <div className="flex flex-wrap items-center gap-1.5" aria-label={t('draft.suggestions')} data-testid="conversation-suggestions">
           <span className="text-xs text-muted-foreground">{t('draft.suggestions')}</span>
           {detail.suggestions.map((s) => (
-            <Button key={s.id} type="button" size="sm" className={cn('h-7 rounded-full px-2.5 text-xs', TOUCH_BUTTON)} variant="outline" title={s.body} data-testid="conversation-suggestion" onClick={() => onUseSaved(s)}>
-              {s.title}
-            </Button>
+            <Tooltip key={s.id}>
+              <TooltipTrigger
+                render={
+                  <Button
+                    type="button"
+                    size="sm"
+                    className={cn('h-7 rounded-full px-2.5 text-xs', TOUCH_BUTTON)}
+                    variant="outline"
+                    data-testid="conversation-suggestion"
+                    onClick={() => onUseSaved(s)}
+                  />
+                }
+              >
+                {s.title}
+              </TooltipTrigger>
+              <TooltipContent className="max-w-xs whitespace-pre-wrap break-words">{s.body}</TooltipContent>
+            </Tooltip>
           ))}
         </div>
       )}
@@ -229,6 +244,58 @@ export function DraftPanel({
 
 export type SavedReplyDraft = { id: string | null; title: string; body: string; keywords: string };
 
+export type QueryCacheSnapshot = Array<[QueryKey, unknown]>;
+type QueryCacheClientOps = {
+  cancelQueries?: (filters: { queryKey: QueryKey }) => Promise<void>;
+  getQueriesData?: (filters: { queryKey: QueryKey }) => QueryCacheSnapshot;
+  setQueryData?: (key: QueryKey, updater: unknown) => void;
+};
+
+export async function snapshotQueryCaches(prefixes: readonly QueryKey[]): Promise<QueryCacheSnapshot> {
+  const qc = queryClient as QueryCacheClientOps;
+  if (typeof qc.cancelQueries === 'function') {
+    await Promise.all(prefixes.map((queryKey) => qc.cancelQueries!({ queryKey })));
+  }
+  if (typeof qc.getQueriesData !== 'function') return [];
+  const seen = new Set<string>();
+  const out: QueryCacheSnapshot = [];
+  for (const queryKey of prefixes) {
+    for (const [key, data] of qc.getQueriesData({ queryKey })) {
+      const id = JSON.stringify(key);
+      if (seen.has(id)) continue;
+      seen.add(id);
+      out.push([key, data]);
+    }
+  }
+  return out;
+}
+
+export function restoreQueryCaches(snapshots: QueryCacheSnapshot | undefined): void {
+  if (!snapshots) return;
+  const qc = queryClient as QueryCacheClientOps;
+  if (typeof qc.setQueryData !== 'function') return;
+  for (const [key, data] of snapshots) qc.setQueryData(key, data);
+}
+
+function updateSavedRepliesCaches(
+  snapshots: QueryCacheSnapshot,
+  mapReplies: (replies: readonly SavedReplyView[]) => SavedReplyView[],
+  mapSuggestions?: (suggestions: readonly SavedReplyView[]) => SavedReplyView[],
+): void {
+  const qc = queryClient as QueryCacheClientOps;
+  if (typeof qc.setQueryData !== 'function') return;
+  for (const [key, data] of snapshots) {
+    if (!data || typeof data !== 'object') continue;
+    if ('replies' in data && Array.isArray((data as { replies?: unknown }).replies)) {
+      const prev = data as { replies: SavedReplyView[] };
+      qc.setQueryData(key, { ...prev, replies: mapReplies(prev.replies) });
+    } else if (mapSuggestions && 'suggestions' in data && Array.isArray((data as { suggestions?: unknown }).suggestions)) {
+      const prev = data as ConversationDetail;
+      qc.setQueryData(key, { ...prev, suggestions: mapSuggestions(prev.suggestions) });
+    }
+  }
+}
+
 // Holds the saved-reply draft and save/delete mutations so the Inbox page can keep them alive across settings drawer close/reopen.
 export function useSavedRepliesState() {
   const [editing, setEditing] = useState<SavedReplyDraft | null>(null);
@@ -237,25 +304,71 @@ export function useSavedRepliesState() {
   editingIdRef.current = editing?.id ?? null;
   const editingKindRef = useRef<'add' | 'edit' | null>(null);
   const returnReplyIdRef = useRef<string | null>(null);
+  const savedRepliesKey = (): QueryKey =>
+    (orpc.conversations as { savedReplies?: { key?: () => QueryKey } } | undefined)?.savedReplies?.key?.() ?? [
+      'conversations',
+      'savedReplies',
+    ];
+  const detailKey = (): QueryKey =>
+    (orpc.conversations as { get?: { key?: () => QueryKey } } | undefined)?.get?.key?.() ?? ['conversations', 'get'];
   const reload = () => {
-    void queryClient.invalidateQueries({ queryKey: orpc.conversations.savedReplies.key() });
+    void queryClient.invalidateQueries({ queryKey: savedRepliesKey() });
     // Refresh open conversation details so DraftPanel suggestions reflect updated or deleted replies at once.
-    void queryClient.invalidateQueries({ queryKey: orpc.conversations.get.key() });
+    void queryClient.invalidateQueries({ queryKey: detailKey() });
   };
   type SaveArgs = { session: number; id: string | null; title: string; body: string; keywords: string[] };
   const save = useMutation({
     mutationFn: async ({ id, title, body, keywords }: SaveArgs) => {
       const input = { title, body, keywords };
-      if (id) await client.conversations.updateSavedReply({ id, ...input });
-      else await client.conversations.createSavedReply(input);
+      if (id) {
+        await client.conversations.updateSavedReply({ id, ...input });
+        return { id };
+      }
+      const created = (await client.conversations.createSavedReply(input)) as { id?: string } | undefined;
+      return { id: created?.id ?? null };
     },
-    onSuccess: (_data, { session }) => {
+    onMutate: async ({ session, id, title, body, keywords }) => {
+      const optimisticId = id ? null : `optimistic-${session}-${Date.now()}`;
+      const snapshots = await snapshotQueryCaches([savedRepliesKey(), detailKey()]);
+      updateSavedRepliesCaches(
+        snapshots,
+        (replies) =>
+          id
+            ? replies.map((r) => (r.id === id ? { ...r, title, body, keywords } : r))
+            : [...replies, { id: optimisticId!, title, body, keywords, useCount: 0 }],
+        id ? (suggestions) => suggestions.map((s) => (s.id === id ? { ...s, title, body, keywords } : s)) : undefined,
+      );
+      return { snapshots, optimisticId };
+    },
+    onError: (_error, _vars, context) => {
+      restoreQueryCaches(context?.snapshots);
+    },
+    onSuccess: (done, { session }, context) => {
+      if (context?.optimisticId && done?.id) {
+        const qc = queryClient as QueryCacheClientOps;
+        const current = qc.getQueriesData?.({ queryKey: savedRepliesKey() }) ?? [];
+        updateSavedRepliesCaches(current, (replies) =>
+          replies.map((r) => (r.id === context.optimisticId ? { ...r, id: done.id! } : r)),
+        );
+      }
       if (editSessionRef.current === session) setEditing(null);
       reload();
     },
   });
   const remove = useMutation({
     mutationFn: (id: string) => client.conversations.deleteSavedReply({ id }),
+    onMutate: async (id) => {
+      const snapshots = await snapshotQueryCaches([savedRepliesKey(), detailKey()]);
+      updateSavedRepliesCaches(
+        snapshots,
+        (replies) => replies.filter((r) => r.id !== id),
+        (suggestions) => suggestions.filter((s) => s.id !== id),
+      );
+      return { snapshots };
+    },
+    onError: (_error, _id, context) => {
+      restoreQueryCaches(context?.snapshots);
+    },
     onSuccess: (_data, id) => {
       if (editingIdRef.current === id) {
         // The deleted row's Edit button is about to leave the DOM, so direct post-close focus straight to the Add button instead.
@@ -350,19 +463,23 @@ export function SavedRepliesPanel({ canWrite, state }: { canWrite: boolean; stat
   };
   return (
     <section className="space-y-3" aria-label={t('saved.title')} data-testid="saved-replies">
-      <div>
+      <div className="flex items-center gap-1.5">
         <p className="text-sm font-medium text-foreground">{t('saved.title')}</p>
-        <p className="text-xs text-subtle-foreground">{t('saved.hint')}</p>
-        <p className="text-xs text-subtle-foreground" data-testid="saved-reply-name-hint">
-          {t('saved.nameHint', { placeholder: SAVED_REPLY_NAME_PLACEHOLDER })}
-        </p>
-        <p className="text-xs text-subtle-foreground" data-testid="saved-reply-merge-hint">
-          {t('saved.mergeHint', {
-            company: SAVED_REPLY_COMPANY_PLACEHOLDER,
-            booking: SAVED_REPLY_BOOKING_PLACEHOLDER,
-            deal: SAVED_REPLY_DEAL_PLACEHOLDER,
-          })}
-        </p>
+        <InfoPopover label={t('saved.title')} title={t('saved.title')} side="bottom" align="start">
+          <div className="space-y-1.5 text-xs">
+            <p>{t('saved.hint')}</p>
+            <p data-testid="saved-reply-name-hint">
+              {t('saved.nameHint', { placeholder: SAVED_REPLY_NAME_PLACEHOLDER })}
+            </p>
+            <p data-testid="saved-reply-merge-hint">
+              {t('saved.mergeHint', {
+                company: SAVED_REPLY_COMPANY_PLACEHOLDER,
+                booking: SAVED_REPLY_BOOKING_PLACEHOLDER,
+                deal: SAVED_REPLY_DEAL_PLACEHOLDER,
+              })}
+            </p>
+          </div>
+        </InfoPopover>
       </div>
       {list.isError && <ErrorText>{errorMessage(list.error)}</ErrorText>}
       {list.data && list.data.replies.length === 0 && !editing && <p className="text-sm text-muted-foreground">{t('saved.empty')}</p>}
@@ -386,9 +503,9 @@ export function SavedRepliesPanel({ canWrite, state }: { canWrite: boolean; stat
                   size="sm"
                   className={TOUCH_BUTTON}
                   variant="ghost"
-                  disabled={save.isPending || (remove.isPending && remove.variables === r.id)}
+                  disabled={r.id.startsWith('optimistic-') || save.isPending || (remove.isPending && remove.variables === r.id)}
                   onClick={() => {
-                    if (save.isPending || (remove.isPending && remove.variables === r.id)) return;
+                    if (r.id.startsWith('optimistic-') || save.isPending || (remove.isPending && remove.variables === r.id)) return;
                     save.reset();
                     editSessionRef.current += 1;
                     editingKindRef.current = 'edit';
@@ -403,10 +520,10 @@ export function SavedRepliesPanel({ canWrite, state }: { canWrite: boolean; stat
                   size="sm"
                   className={TOUCH_BUTTON}
                   variant="ghost"
-                  disabled={save.isPending || remove.isPending}
+                  disabled={r.id.startsWith('optimistic-') || save.isPending || remove.isPending}
                   loading={remove.isPending && remove.variables === r.id}
                   onClick={() => {
-                    if (!save.isPending && !remove.isPending) remove.mutate(r.id);
+                    if (!r.id.startsWith('optimistic-') && !save.isPending && !remove.isPending) remove.mutate(r.id);
                   }}
                 >
                   {t('saved.delete')}

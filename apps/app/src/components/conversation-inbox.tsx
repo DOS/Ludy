@@ -5,13 +5,16 @@
 // pass the direct kind. What a viewer may read is the database's decision, not this screen's: a thread the reader may not
 // read is simply not in the list. A reply carries the last message its sender saw, so a newer one asks them to read it first.
 import { Fragment, useEffect, useMemo, useRef, useState, type FormEvent, type RefObject } from 'react';
-import { useInfiniteQuery, useMutation, useQueries, useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQueries, useQuery, type QueryKey } from '@tanstack/react-query';
+import { MoreHorizontal } from 'lucide-react';
 import { useLocale, useTranslations } from 'use-intl';
 import { CONVERSATION_DIRECT_READ_PERMISSION, CONVERSATION_DIRECT_WRITE_PERMISSION, CONVERSATION_FACEBOOK_DIRECT_MAX, CONVERSATION_INSTAGRAM_COMMENT_MAX, CONVERSATION_INSTAGRAM_DIRECT_MAX, CONVERSATION_NOTE_MAX, CONVERSATION_REPLY_MAX, CONVERSATION_SEARCH_OLDER_PAGES, CONVERSATION_SEARCH_OLDER_THREADS, CONVERSATION_SEARCH_PER_THREAD, CONVERSATION_THREADS_REPLY_MAX, CONVERSATION_WHATSAPP_REPLY_MAX, conversationCanResendUnknown, conversationRules, type ConversationAttachmentView, type ConversationDetail, type ConversationIntent, type ConversationKind, type ConversationMessage, type ConversationStatus, type ConversationSummary } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@ludy/ui/components/dropdown-menu';
 import { NativeSelect } from '@ludy/ui/components/native-select';
+import { SegmentedControl, SegmentedControlItem } from '@ludy/ui/components/segmented-control';
 import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { cn } from '@ludy/ui/lib/utils';
@@ -38,7 +41,7 @@ import { TOUCH_BUTTON } from '../lib/conversation-touch.ts';
 import { toast } from '../lib/toast.ts';
 import { ConversationAvatar } from './conversation-avatar.tsx';
 import { PersonalDataSection } from './conversation-erase.tsx';
-import { DraftAskTrigger, DraftPanel, replyTextFor } from './conversation-drafts.tsx';
+import { DraftAskTrigger, DraftPanel, replyTextFor, restoreQueryCaches, snapshotQueryCaches, type QueryCacheSnapshot } from './conversation-drafts.tsx';
 import { IntentBadge, IntentBar, useCustomerAiState, useSpamSuggested } from './conversation-intent.tsx';
 import { PaneError, ThreadSkeleton } from './conversation-states.tsx';
 import { REPLY_INSERT_EVENT, type ReplyInsert } from './quote-send.tsx';
@@ -95,6 +98,189 @@ const SEND_ERRORS = ['ZALO_TOKEN', 'ZALO_NO_TOKEN', 'ZALO_QUOTA', 'ZALO_RATE_LIM
 const isKnownSendError = (code: string): code is (typeof SEND_ERRORS)[number] => (SEND_ERRORS as readonly string[]).includes(code);
 
 const refresh = () => void queryClient.invalidateQueries({ queryKey: orpc.conversations.key() });
+
+export { restoreQueryCaches };
+
+const conversationQueryPrefix = (endpoint: 'list' | 'counts' | 'get', fallback: readonly string[]): QueryKey => {
+  const node = (orpc.conversations as Record<string, { key?: () => QueryKey } | undefined> | undefined)?.[endpoint];
+  return typeof node?.key === 'function' ? node.key() : fallback;
+};
+
+function queryInputOf(queryKey: readonly unknown[]): Record<string, unknown> | undefined {
+  for (let i = queryKey.length - 1; i >= 0; i -= 1) {
+    const part = queryKey[i];
+    if (!part || typeof part !== 'object' || Array.isArray(part)) continue;
+    const rec = part as Record<string, unknown>;
+    if ('input' in rec && rec.input && typeof rec.input === 'object') {
+      return rec.input as Record<string, unknown>;
+    }
+    return rec;
+  }
+  return undefined;
+}
+
+function inferReopenStatus(detail: ConversationDetail | undefined): ConversationStatus {
+  const last = detail?.messages?.at(-1);
+  return last?.direction === 'out' ? 'pending' : 'new';
+}
+
+function mapConversationListRows(data: unknown, mapRows: (rows: readonly ConversationSummary[]) => ConversationSummary[]): unknown {
+  if (!data || typeof data !== 'object') return data;
+  const obj = data as { pages?: Array<{ conversations?: ConversationSummary[] }>; conversations?: ConversationSummary[] };
+  if (Array.isArray(obj.pages)) {
+    return {
+      ...obj,
+      pages: obj.pages.map((page) => (Array.isArray(page?.conversations) ? { ...page, conversations: mapRows(page.conversations) } : page)),
+    };
+  }
+  if (Array.isArray(obj.conversations)) {
+    return { ...obj, conversations: mapRows(obj.conversations) };
+  }
+  return data;
+}
+
+export async function applyOptimisticConversationStatus(conversationIds: readonly string[], action: 'resolve' | 'reopen'): Promise<QueryCacheSnapshot> {
+  const ids = new Set(conversationIds);
+  if (ids.size === 0) return [];
+  const snapshots = await snapshotQueryCaches([
+    conversationQueryPrefix('list', ['conversations', 'list']),
+    conversationQueryPrefix('counts', ['conversations', 'counts']),
+    conversationQueryPrefix('get', ['conversations', 'get']),
+  ]);
+
+  const meta = new Map<string, { prevStatus: ConversationStatus; nextStatus: ConversationStatus; kind: ConversationKind; connectionId: string }>();
+  for (const [, data] of snapshots) {
+    if (!data || typeof data !== 'object') continue;
+    if ('conversation' in data && (data as ConversationDetail).conversation) {
+      const detail = data as ConversationDetail;
+      const c = detail.conversation;
+      if (ids.has(c.id)) {
+        meta.set(c.id, {
+          prevStatus: c.status,
+          nextStatus: action === 'resolve' ? 'resolved' : inferReopenStatus(detail),
+          kind: c.kind,
+          connectionId: c.channel.connectionId,
+        });
+      }
+    }
+  }
+  for (const [, data] of snapshots) {
+    if (!data || typeof data !== 'object') continue;
+    const obj = data as { pages?: Array<{ conversations?: ConversationSummary[] }>; conversations?: ConversationSummary[] };
+    const rows = Array.isArray(obj.pages)
+      ? obj.pages.flatMap((p) => (Array.isArray(p?.conversations) ? p.conversations : []))
+      : Array.isArray(obj.conversations)
+        ? obj.conversations
+        : [];
+    for (const c of rows) {
+      if (ids.has(c.id) && !meta.has(c.id)) {
+        meta.set(c.id, {
+          prevStatus: c.status,
+          nextStatus: action === 'resolve' ? 'resolved' : 'new',
+          kind: c.kind,
+          connectionId: c.channel.connectionId,
+        });
+      }
+    }
+  }
+
+  const qc = queryClient as { setQueryData?: (key: QueryKey, updater: unknown) => void };
+  if (typeof qc.setQueryData !== 'function') return snapshots;
+
+  for (const [key, data] of snapshots) {
+    if (!data || typeof data !== 'object') continue;
+    const input = queryInputOf(key);
+    if ('pages' in data || 'conversations' in data) {
+      const listStatus = input?.status as ConversationStatus | undefined;
+      qc.setQueryData(
+        key,
+        mapConversationListRows(data, (rows) => {
+          const out: ConversationSummary[] = [];
+          for (const row of rows) {
+            if (!ids.has(row.id)) {
+              out.push(row);
+              continue;
+            }
+            const nextStatus = meta.get(row.id)?.nextStatus ?? (action === 'resolve' ? 'resolved' : 'new');
+            if (listStatus && listStatus !== nextStatus) continue;
+            out.push({ ...row, status: nextStatus });
+          }
+          return out;
+        }),
+      );
+    } else if ('conversation' in data && (data as ConversationDetail).conversation) {
+      const detail = data as ConversationDetail;
+      const c = detail.conversation;
+      const nextConv = ids.has(c.id)
+        ? { ...c, status: meta.get(c.id)?.nextStatus ?? (action === 'resolve' ? 'resolved' : inferReopenStatus(detail)) }
+        : c;
+      const nextOthers = Array.isArray(detail.others)
+        ? detail.others.map((o) => (ids.has(o.id) ? { ...o, status: meta.get(o.id)?.nextStatus ?? (action === 'resolve' ? 'resolved' : o.status) } : o))
+        : detail.others;
+      if (nextConv !== c || nextOthers !== detail.others) {
+        qc.setQueryData(key, { ...detail, conversation: nextConv, others: nextOthers });
+      }
+    } else if ('new' in data && 'pending' in data && 'resolved' in data) {
+      const counts = { ...(data as Record<string, number>) };
+      const kindFilter = input?.kind as ConversationKind | undefined;
+      const connFilter = input?.connectionId as string | undefined;
+      for (const info of meta.values()) {
+        if (info.prevStatus === info.nextStatus) continue;
+        if (kindFilter && info.kind !== kindFilter) continue;
+        if (connFilter && info.connectionId !== connFilter) continue;
+        counts[info.prevStatus] = Math.max(0, (counts[info.prevStatus] ?? 0) - 1);
+        counts[info.nextStatus] = (counts[info.nextStatus] ?? 0) + 1;
+      }
+      qc.setQueryData(key, counts);
+    }
+  }
+  return snapshots;
+}
+
+export async function applyOptimisticConversationAssignee(
+  conversationIds: readonly string[],
+  assigneeUserId: string | null,
+  currentUserId: string | null,
+): Promise<QueryCacheSnapshot> {
+  const ids = new Set(conversationIds);
+  if (ids.size === 0) return [];
+  const snapshots = await snapshotQueryCaches([
+    conversationQueryPrefix('list', ['conversations', 'list']),
+    conversationQueryPrefix('get', ['conversations', 'get']),
+  ]);
+  const qc = queryClient as { setQueryData?: (key: QueryKey, updater: unknown) => void };
+  if (typeof qc.setQueryData !== 'function') return snapshots;
+
+  for (const [key, data] of snapshots) {
+    if (!data || typeof data !== 'object') continue;
+    const input = queryInputOf(key);
+    if ('pages' in data || 'conversations' in data) {
+      const assigneeFilter = input?.assignee as 'me' | 'none' | undefined;
+      qc.setQueryData(
+        key,
+        mapConversationListRows(data, (rows) => {
+          const out: ConversationSummary[] = [];
+          for (const row of rows) {
+            if (!ids.has(row.id)) {
+              out.push(row);
+              continue;
+            }
+            if (assigneeFilter === 'none' && assigneeUserId !== null) continue;
+            if (assigneeFilter === 'me' && currentUserId && assigneeUserId !== currentUserId) continue;
+            out.push({ ...row, assigneeUserId });
+          }
+          return out;
+        }),
+      );
+    } else if ('conversation' in data && (data as ConversationDetail).conversation) {
+      const detail = data as ConversationDetail;
+      if (ids.has(detail.conversation.id)) {
+        qc.setQueryData(key, { ...detail, conversation: { ...detail.conversation, assigneeUserId } });
+      }
+    }
+  }
+  return snapshots;
+}
 
 export interface Member {
   userId: string;
@@ -958,49 +1144,21 @@ export function ConversationListItem({
     <li
       data-conversation-id={c.id}
       className={cn(
-        'ludy-cv-item relative flex items-stretch rounded-xl transition-colors',
+        'ludy-cv-row ludy-cv-item relative flex items-stretch rounded-xl transition-colors',
         open ? 'bg-primary/8 ring-1 ring-inset ring-primary/20' : selected ? 'bg-muted/50' : 'hover:bg-muted/60',
       )}
     >
       {selectable && (
-        <div className="flex shrink-0 items-center pl-1">
-          <button
-            type="button"
-            role="checkbox"
-            aria-checked={selected}
+        <div className="flex size-11 shrink-0 items-center justify-center pl-1 md:size-7 pointer-coarse:size-11">
+          <Checkbox
+            checked={selected}
             disabled={selectionDisabled}
             aria-label={t('inbox.bulk.selectItem', { name })}
             data-testid="conversation-select"
-            onClick={() => onToggleSelect?.()}
-            className={cn(
-              'grid size-11 shrink-0 place-items-center rounded-lg transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50 md:size-7 pointer-coarse:size-11',
-              !selectionDisabled && 'hover:bg-muted/80',
-            )}
-          >
-            <span
-              aria-hidden="true"
-              className={cn(
-                'grid size-4 place-items-center rounded-[4px] border transition-colors',
-                selected
-                  ? 'border-primary bg-primary text-primary-foreground dark:bg-primary'
-                  : 'border-field-border bg-background dark:bg-input/30',
-              )}
-            >
-              {selected && (
-                <svg
-                  viewBox="0 0 12 12"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  className="size-3"
-                >
-                  <path d="M2.5 6.2 5 8.7 9.5 3.5" />
-                </svg>
-              )}
-            </span>
-          </button>
+            onCheckedChange={() => {
+              if (!selectionDisabled) onToggleSelect?.();
+            }}
+          />
         </div>
       )}
       <button
@@ -1337,7 +1495,7 @@ export function ConversationThread({
         {showPrivateThread && (
           <>
             <header className="shrink-0 space-y-2 border-b border-border/60 bg-card px-4 py-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="ludy-thread-header-row flex flex-wrap items-center justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-2.5">
                   <ConversationAvatar name={name} provider={c.channel.provider} size="sm" />
                   <div className="min-w-0">
@@ -1358,10 +1516,10 @@ export function ConversationThread({
                     </p>
                   </div>
                 </div>
-                <div className="flex flex-wrap items-center gap-1.5">
+                <div className="ludy-thread-actions flex flex-wrap items-center gap-1.5">
                   {canWriteThread ? <IntentBar conversation={c} paused={paused || hideThreadContent || aiState === 'pending'} aiOff={aiOff} /> : c.intent ? <IntentBadge intent={c.intent} applied /> : null}
                   {/* A one-person org has no one else to hand a thread to (#3637), so the control appears with two members or more, or when the thread already has someone in charge (who can then be changed or cleared). */}
-                  {canWriteThread && (members.length >= 2 || c.assigneeUserId !== null) && <AssignSelect conversation={c} members={members} />}
+                  {canWriteThread && (members.length >= 2 || c.assigneeUserId !== null) && <AssignSelect conversation={c} members={members} userId={userId} />}
                   {canWriteThread && <ResolveButton conversation={c} />}
                   <DropdownMenu>
                     <DropdownMenuTrigger
@@ -1379,9 +1537,7 @@ export function ConversationThread({
                         />
                       }
                     >
-                      <span aria-hidden="true" className="text-base leading-none">
-                        ···
-                      </span>
+                      <MoreHorizontal aria-hidden="true" className="size-4" />
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end">
                       <DropdownMenuItem onClick={copyThreadLink}>{t('copyThreadLink')}</DropdownMenuItem>
@@ -1415,7 +1571,7 @@ export function ConversationThread({
                 </div>
               )}
             </header>
-            <div ref={timelineScrollRef} className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain bg-muted/20 px-4 py-4">
+            <div ref={timelineScrollRef} className="scroll-fade-y scroll-fade-6 scroll-py-6 min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain bg-muted/20 px-4 py-4">
               {data.parentId && (
                 <div className="flex items-center justify-between gap-2 rounded-xl border border-border/70 bg-card px-3 py-2 text-xs text-muted-foreground" data-testid="conversation-parent-link">
                   <span>{t('fromComment')}</span>
@@ -1449,7 +1605,7 @@ export function ConversationThread({
                   return (
                     <Fragment key={item.kind === 'message' ? `m:${item.message.id}` : `n:${item.note.id}`}>
                       {showDivider && dividerLabel && (
-                        <li className="flex items-center justify-center py-1">
+                        <li className="ludy-cv-row flex items-center justify-center py-1">
                           <span className="rounded-full border border-border/60 bg-card px-3 py-0.5 text-xs font-medium text-muted-foreground shadow-2xs">
                             {dividerLabel}
                           </span>
@@ -1469,7 +1625,7 @@ export function ConversationThread({
                           onOpenConversation={onOpenConversation}
                         />
                       ) : (
-                        <li className="flex justify-center" data-testid="conversation-note">
+                        <li className="ludy-cv-row flex justify-center" data-testid="conversation-note">
                           <div className="w-full max-w-xl rounded-xl border border-warning/35 bg-warning/10 px-3.5 py-2.5 text-sm">
                             <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-xs">
                               <span className="font-medium text-warning">{t('noteLabel')}</span>
@@ -1509,9 +1665,16 @@ export function ConversationThread({
   );
 }
 
-function AssignSelect({ conversation, members }: { conversation: ConversationSummary; members: readonly Member[] }) {
+function AssignSelect({ conversation, members, userId = null }: { conversation: ConversationSummary; members: readonly Member[]; userId?: string | null | undefined }) {
   const t = useTranslations('conversations');
-  const assign = useMutation({ mutationFn: (assigneeUserId: string | null) => client.conversations.assign({ conversationId: conversation.id, assigneeUserId }), onSuccess: refresh });
+  const assign = useMutation({
+    mutationFn: (assigneeUserId: string | null) => client.conversations.assign({ conversationId: conversation.id, assigneeUserId }),
+    onMutate: async (assigneeUserId) => ({
+      snapshots: await applyOptimisticConversationAssignee([conversation.id], assigneeUserId, userId),
+    }),
+    onError: (_error, _assigneeUserId, context) => restoreQueryCaches(context?.snapshots),
+    onSuccess: refresh,
+  });
   return (
     <div>
       <NativeSelect size="sm" className="h-7 rounded-md text-xs" aria-label={t('assignee')} value={conversation.assigneeUserId ?? ''} disabled={assign.isPending} onChange={(e) => assign.mutate(e.target.value || null)}>
@@ -1529,8 +1692,18 @@ function AssignSelect({ conversation, members }: { conversation: ConversationSum
 
 function ResolveButton({ conversation }: { conversation: ConversationSummary }) {
   const t = useTranslations('conversations');
-  const resolve = useMutation({ mutationFn: () => client.conversations.resolve({ conversationId: conversation.id }), onSuccess: refresh });
-  const reopen = useMutation({ mutationFn: () => client.conversations.reopen({ conversationId: conversation.id }), onSuccess: refresh });
+  const resolve = useMutation({
+    mutationFn: () => client.conversations.resolve({ conversationId: conversation.id }),
+    onMutate: async () => ({ snapshots: await applyOptimisticConversationStatus([conversation.id], 'resolve') }),
+    onError: (_error, _vars, context) => restoreQueryCaches(context?.snapshots),
+    onSuccess: refresh,
+  });
+  const reopen = useMutation({
+    mutationFn: () => client.conversations.reopen({ conversationId: conversation.id }),
+    onMutate: async () => ({ snapshots: await applyOptimisticConversationStatus([conversation.id], 'reopen') }),
+    onError: (_error, _vars, context) => restoreQueryCaches(context?.snapshots),
+    onSuccess: refresh,
+  });
   const resolved = conversation.status === 'resolved';
   const pending = resolve.isPending || reopen.isPending;
   const failure = resolved ? reopen.error : resolve.error;
@@ -1543,7 +1716,11 @@ function ResolveButton({ conversation }: { conversation: ConversationSummary }) 
         variant={resolved ? 'outline' : 'default'}
         loading={pending}
         data-testid={resolved ? 'conversation-reopen' : 'conversation-resolve'}
-        onClick={() => (resolved ? reopen.mutate() : resolve.mutate())}
+        onClick={() => {
+          if (pending) return;
+          if (resolved) reopen.mutate();
+          else resolve.mutate();
+        }}
       >
         {resolved ? t('reopen') : t('resolve')}
       </Button>
@@ -1713,9 +1890,9 @@ export function MessageRow({ message: m, detail, members, userId, canWrite, canW
     Boolean(canHide && !m.hideRequest) ||
     Boolean(supportsPrivateReply && (m.privateReplyConversationId || (canWriteDirect && withinPrivateWindow)));
   return (
-    <li className={cn('group flex items-end gap-2', mine ? 'justify-end' : 'justify-start')} data-testid="conversation-message" data-direction={m.direction}>
+    <li className={cn('ludy-cv-row group flex items-end gap-2', mine ? 'justify-end' : 'justify-start')} data-testid="conversation-message" data-direction={m.direction}>
       {!mine && <ConversationAvatar name={customer} size="xs" showChannelBadge={false} className="mb-1" />}
-      <div className={cn('flex max-w-[82%] flex-col gap-1', mine ? 'items-end' : 'items-start')}>
+      <div className={cn('ludy-msg-bubble flex max-w-[82%] flex-col gap-1', mine ? 'items-end' : 'items-start')}>
         <div
           className={cn(
             'space-y-1.5 rounded-2xl border px-3.5 py-2.5 text-sm shadow-2xs',
@@ -1805,7 +1982,11 @@ export function MessageRow({ message: m, detail, members, userId, canWrite, canW
                 <Button
                   type="button"
                   size="sm"
-                  className={cn('h-6 px-2 text-xs text-muted-foreground hover:text-foreground', TOUCH_BUTTON)}
+                  className={cn(
+                    'h-6 px-2 text-xs text-muted-foreground hover:text-foreground',
+                    !hide.isPending && !m.hideErrorCode && !m.hideUncertain && !spamSuggested && 'hover-reveal',
+                    TOUCH_BUTTON,
+                  )}
                   variant="ghost"
                   loading={hide.isPending}
                   data-testid="conversation-hide"
@@ -1841,7 +2022,11 @@ export function MessageRow({ message: m, detail, members, userId, canWrite, canW
                   ref={privateTriggerRef}
                   type="button"
                   size="sm"
-                  className={cn('h-6 px-2 text-xs text-muted-foreground hover:text-foreground', TOUCH_BUTTON)}
+                  className={cn(
+                    'h-6 px-2 text-xs text-muted-foreground hover:text-foreground',
+                    !privateOpen && 'hover-reveal',
+                    TOUCH_BUTTON,
+                  )}
                   variant="ghost"
                   aria-expanded={privateOpen}
                   data-testid="conversation-private-reply-button"
@@ -2074,36 +2259,29 @@ export function ReplyBox({
         >
           <div className="flex min-w-0 flex-wrap items-center gap-1.5">
             {enableNotes && (
-              <div role="group" aria-label={t('composerModeLabel')} className="inline-flex items-center gap-0.5 rounded-lg bg-muted/70 p-0.5">
+              <SegmentedControl
+                size="sm"
+                value={activeMode}
+                onValueChange={(next) => setComposerMode(next as 'reply' | 'note')}
+                aria-label={t('composerModeLabel')}
+              >
                 {kind !== 'lead' && (
-                  <button
-                    type="button"
-                    aria-pressed={activeMode === 'reply'}
+                  <SegmentedControlItem
+                    value="reply"
                     data-testid="conversation-composer-tab-reply"
-                    onClick={() => setComposerMode('reply')}
-                    className={cn(
-                      'inline-flex h-7 items-center rounded-md px-2.5 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
-                      TOUCH_BUTTON,
-                      activeMode === 'reply' ? 'bg-card text-foreground shadow-2xs' : 'text-muted-foreground hover:text-foreground',
-                    )}
+                    className={TOUCH_BUTTON}
                   >
                     {t('composerTabReply')}
-                  </button>
+                  </SegmentedControlItem>
                 )}
-                <button
-                  type="button"
-                  aria-pressed={activeMode === 'note'}
+                <SegmentedControlItem
+                  value="note"
                   data-testid="conversation-composer-tab-note"
-                  onClick={() => setComposerMode('note')}
-                  className={cn(
-                    'inline-flex h-7 items-center rounded-md px-2.5 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
-                    TOUCH_BUTTON,
-                    activeMode === 'note' ? 'bg-card text-warning shadow-2xs' : 'text-muted-foreground hover:text-foreground',
-                  )}
+                  className={cn(TOUCH_BUTTON, activeMode === 'note' && 'text-warning')}
                 >
                   {t('composerTabNote')}
-                </button>
-              </div>
+                </SegmentedControlItem>
+              </SegmentedControl>
             )}
             {activeMode === 'reply' && detail.reply.allowed && (
               <p className="truncate text-xs text-muted-foreground">

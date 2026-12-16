@@ -7,7 +7,7 @@
 // Layout (#3582, #7335, DESIGN.md 3.4 and 5.3): full-bleed edge-to-edge split pane from xl with search and filters integrated at the top of the left triage column
 // and the reading pane (thread, then the contact panel, or beside it from 2xl) filling the height. Below xl it is a list and then the conversation full screen with a back control.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useEffect, useId, useMemo, useRef, useState, type RefObject } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { CONVERSATION_BULK_MAX, CONVERSATION_INTENTS, CONVERSATION_SEARCH_DAYS, type ConversationBulkResolveAction, type ConversationBulkResult, type ConversationDetail, type ConversationStatus } from '@ludy/kernel-contract';
 import { Link, useParams } from '@tanstack/react-router';
@@ -15,9 +15,12 @@ import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from '@ludy/ui/components/empty';
+import { ActiveFilterChips, FilterBar, type FilterChip } from '@ludy/ui/components/filter-bar';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '@ludy/ui/components/popover';
 import { StickyActionBar } from '@ludy/ui/components/sticky-action-bar';
+import { Switch } from '@ludy/ui/components/switch';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/tooltip';
 import { cn } from '@ludy/ui/lib/utils';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect } from '@ludy/ui/components/native-select';
@@ -37,7 +40,7 @@ import { withSearch } from '../lib/search.ts';
 import { useStreamLive } from '../lib/stream-hook.ts';
 import { useDebounced } from '../lib/use-debounced.ts';
 import { useDocumentVisible } from '../lib/use-document-visible.ts';
-import { ConversationListItem, ConversationThread, conversationDetailQueryOptions, LoadOlderConversations, OfflineVerifyNotice, POLL_MS, SearchOlderMessages, STATUSES, useConversationPages, useOlderSearch, useMe, useVerifyOnUnpause, verifySharedRefetch, type Member } from './conversation-inbox.tsx';
+import { ConversationListItem, ConversationThread, applyOptimisticConversationAssignee, applyOptimisticConversationStatus, conversationDetailQueryOptions, LoadOlderConversations, OfflineVerifyNotice, POLL_MS, restoreQueryCaches, SearchOlderMessages, STATUSES, useConversationPages, useOlderSearch, useMe, useVerifyOnUnpause, verifySharedRefetch, type Member } from './conversation-inbox.tsx';
 import { useIntentSuggestions } from './conversation-intent.tsx';
 import { ContactPanel } from './conversation-contact-panel.tsx';
 import { EmailAddressChip } from './conversation-email-address.tsx';
@@ -60,6 +63,7 @@ export function AvailabilityControl({ paused = false }: { paused?: boolean } = {
   });
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<unknown>(null);
+  const switchId = useId();
   const hintId = useId();
   if (!canWrite || !current.data) return null;
   const available = current.data.me.status === 'available';
@@ -80,36 +84,28 @@ export function AvailabilityControl({ paused = false }: { paused?: boolean } = {
   return (
     <div className="flex flex-wrap items-center gap-2" data-testid="availability">
       <div className="inline-flex items-center rounded-lg border border-border bg-muted/40">
-        <button
-          type="button"
-          role="switch"
-          aria-checked={available}
-          aria-busy={busy}
-          aria-describedby={hintId}
-          title={hint}
-          data-testid="availability-switch"
-          onClick={() => void change(!available)}
-          className={cn(
-            'inline-flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1 text-xs font-medium whitespace-nowrap text-foreground transition-colors hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
-            TOUCH_BUTTON,
-          )}
-        >
-          <span
-            aria-hidden="true"
-            className={cn(
-              'relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors',
-              available ? 'bg-primary' : 'bg-muted-foreground/30',
-            )}
-          >
-            <span
-              className={cn(
-                'block size-3 rounded-full bg-background shadow-xs transition-transform',
-                available ? 'translate-x-3.5' : 'translate-x-0.5',
-              )}
+        <div className="inline-flex items-center gap-2 px-2.5 py-1">
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Switch
+                  id={switchId}
+                  checked={available}
+                  disabled={busy}
+                  aria-busy={busy}
+                  aria-describedby={hintId}
+                  data-testid="availability-switch"
+                  className="pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+                  onCheckedChange={(next) => void change(next)}
+                />
+              }
             />
-          </span>
-          <span>{t('switchLabel')}</span>
-        </button>
+            <TooltipContent>{hint}</TooltipContent>
+          </Tooltip>
+          <label htmlFor={switchId} className="cursor-pointer text-xs font-medium whitespace-nowrap text-foreground select-none">
+            {t('switchLabel')}
+          </label>
+        </div>
         <span
           data-testid="availability-status"
           role="status"
@@ -432,7 +428,6 @@ function InboxBulkActionBar({
   onReopen,
   onAssign,
   onClear,
-  scrollContainerRef,
 }: {
   status: ConversationStatus;
   selectedCount: number;
@@ -445,16 +440,15 @@ function InboxBulkActionBar({
   onReopen: () => void;
   onAssign: () => void;
   onClear: () => void;
-  scrollContainerRef?: RefObject<HTMLDivElement | null> | undefined;
 }) {
   const ti = useTranslations('conversations.inbox');
   const barRef = useRef<HTMLDivElement>(null);
-  useScrollRoom(barRef, 'bottom', scrollContainerRef);
+  useScrollRoom(barRef, 'bottom');
   return (
     <StickyActionBar
       ref={barRef}
       placement="sticky"
-      className="gap-2 border-border/70 px-3 py-2"
+      className="ludy-bar-enter gap-2 border-border/70 px-3 py-2"
       data-testid="inbox-bulk-bar"
       status={
         <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
@@ -579,7 +573,7 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
     undefined,
     counts.data !== undefined,
   );
-  const { members, canWrite, canWriteDirect } = useMe();
+  const { userId, members, canWrite, canWriteDirect } = useMe();
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [assignTarget, setAssignTarget] = useState('');
   const [bulkFeedback, setBulkFeedback] = useState<BulkFeedback | null>(null);
@@ -822,17 +816,32 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
   const bulkResolve = useMutation({
     mutationFn: ({ conversationIds, action }: { conversationIds: string[]; action: ConversationBulkResolveAction }) =>
       client.conversations.bulkResolve({ conversationIds, action }),
+    onMutate: async ({ conversationIds, action }) => ({
+      snapshots: await applyOptimisticConversationStatus(conversationIds, action),
+    }),
     onSuccess: (res, vars) => finishBulk(vars.action, res),
-    onError: (err) => setBulkError(err),
+    onError: (err, _vars, context) => {
+      restoreQueryCaches(context?.snapshots);
+      setBulkError(err);
+    },
   });
   const bulkAssign = useMutation({
     mutationFn: ({ conversationIds, assigneeUserId }: { conversationIds: string[]; assigneeUserId: string | null }) =>
       client.conversations.bulkAssign({ conversationIds, assigneeUserId }),
+    onMutate: async ({ conversationIds, assigneeUserId }) => ({
+      snapshots: await applyOptimisticConversationAssignee(conversationIds, assigneeUserId, userId),
+    }),
     onSuccess: (res) => finishBulk('assign', res),
-    onError: (err) => setBulkError(err),
+    onError: (err, _vars, context) => {
+      restoreQueryCaches(context?.snapshots);
+      setBulkError(err);
+    },
   });
   const shortcutResolve = useMutation({
     mutationFn: (conversationId: string) => client.conversations.resolve({ conversationId }),
+    onMutate: async (conversationId) => ({
+      snapshots: await applyOptimisticConversationStatus([conversationId], 'resolve'),
+    }),
     onSuccess: (_res, conversationId) => {
       setBulkError(null);
       setSelectedIds((prev) => {
@@ -843,7 +852,10 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
       });
       invalidateInbox();
     },
-    onError: (err) => setBulkError(err),
+    onError: (err, _conversationId, context) => {
+      restoreQueryCaches(context?.snapshots);
+      setBulkError(err);
+    },
   });
   const bulkBusy = bulkResolve.isPending || bulkAssign.isPending;
   const pendingBulkAction: 'resolve' | 'reopen' | 'assign' | null = bulkResolve.isPending
@@ -956,6 +968,54 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
     (search.intent ? 1 : 0) +
     (canWrite && status === 'new' && search.order === 'intent' ? 1 : 0);
   const selectedChannelName = search.channel ? channelList.find((c) => c.id === search.channel)?.displayName ?? search.channel : null;
+  const activeChips: FilterChip[] = [];
+  if (selectedChannelName) {
+    activeChips.push({
+      id: 'channel',
+      label: ti('filters.channel'),
+      value: selectedChannelName,
+      onRemove: () => change({ channel: undefined }),
+      removeLabel: ti('filters.removeChip', { label: selectedChannelName }),
+    });
+  }
+  if (search.kind) {
+    const kindLabel = t(`kind.${search.kind}`);
+    activeChips.push({
+      id: 'kind',
+      label: ti('filters.kind'),
+      value: kindLabel,
+      onRemove: () => change({ kind: undefined }),
+      removeLabel: ti('filters.removeChip', { label: kindLabel }),
+    });
+  }
+  if (search.assignee) {
+    const assigneeLabel = ti(search.assignee === 'me' ? 'filters.assigneeMe' : 'filters.assigneeNone');
+    activeChips.push({
+      id: 'assignee',
+      label: ti('filters.assignee'),
+      value: assigneeLabel,
+      onRemove: () => change({ assignee: undefined }),
+      removeLabel: ti('filters.removeChip', { label: assigneeLabel }),
+    });
+  }
+  if (search.intent) {
+    const intentLabel = search.intent === 'none' ? ti('filters.intentNone') : tn(`label.${search.intent}`);
+    activeChips.push({
+      id: 'intent',
+      label: ti('filters.intent'),
+      value: intentLabel,
+      onRemove: () => change({ intent: undefined }),
+      removeLabel: ti('filters.removeChip', { label: intentLabel }),
+    });
+  }
+  if (canWrite && status === 'new' && search.order === 'intent') {
+    activeChips.push({
+      id: 'order',
+      label: tn('order'),
+      onRemove: () => change({ order: undefined }),
+      removeLabel: ti('filters.removeChip', { label: tn('order') }),
+    });
+  }
   const showNoChannels = !hideList && emptyReady && items.length === 0 && noChannels && !search.q && status === 'new';
   const paneClass = 'min-h-0 min-w-0';
   return (
@@ -966,7 +1026,7 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
         <section
           ref={listRef}
           aria-label={t('listLabel')}
-          className={cn(paneClass, 'flex flex-col overflow-x-clip bg-card xl:overflow-hidden xl:rounded-2xl xl:border xl:border-border/70 xl:shadow-xs')}
+          className={cn(paneClass, 'ludy-pane flex flex-col overflow-x-clip bg-card xl:overflow-hidden xl:rounded-2xl xl:border xl:border-border/70 xl:shadow-xs')}
           data-testid="inbox-list"
           onBlur={(e) => {
             if (!e.currentTarget.contains(e.relatedTarget)) captureAnchorNow();
@@ -985,8 +1045,11 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
                 ))}
               </TabsList>
             </Tabs>
-            <div className="space-y-1.5" role="search" aria-label={ti('filters.label')}>
-              <div className="flex items-center gap-1.5">
+            <FilterBar
+              role="search"
+              aria-label={ti('filters.label')}
+              className="gap-1.5 [&>div:first-child]:min-h-0"
+              search={
                 <div className="relative min-w-0 flex-1">
                   <label htmlFor="inbox-search" className="sr-only">
                     {ti('searchLabel')}
@@ -1025,6 +1088,8 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
                     </button>
                   )}
                 </div>
+              }
+              actions={
                 <Popover>
                   <PopoverTrigger
                     data-testid="inbox-more-filters-trigger"
@@ -1149,82 +1214,22 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
                     )}
                   </PopoverContent>
                 </Popover>
-              </div>
-              {activeFilterCount > 0 && (
-                <div className="flex flex-wrap items-center gap-1" data-testid="inbox-active-filters">
-                  {selectedChannelName && (
-                    <button
-                      type="button"
-                      aria-label={ti('filters.removeChip', { label: selectedChannelName })}
-                      onClick={() => change({ channel: undefined })}
-                      className={cn(
-                        'inline-flex min-h-6 max-w-full items-center gap-1 rounded-full border border-border bg-muted/60 px-2.5 py-0.5 text-xs text-foreground hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
-                        TOUCH_BUTTON,
-                      )}
-                    >
-                      <span className="truncate">{selectedChannelName}</span>
-                      <NavIcon name="close" className="size-3 shrink-0 text-muted-foreground" />
-                    </button>
-                  )}
-                  {search.kind && (
-                    <button
-                      type="button"
-                      aria-label={ti('filters.removeChip', { label: t(`kind.${search.kind}`) })}
-                      onClick={() => change({ kind: undefined })}
-                      className={cn(
-                        'inline-flex min-h-6 items-center gap-1 rounded-full border border-border bg-muted/60 px-2.5 py-0.5 text-xs text-foreground hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
-                        TOUCH_BUTTON,
-                      )}
-                    >
-                      <span>{t(`kind.${search.kind}`)}</span>
-                      <NavIcon name="close" className="size-3 shrink-0 text-muted-foreground" />
-                    </button>
-                  )}
-                  {search.assignee && (
-                    <button
-                      type="button"
-                      aria-label={ti('filters.removeChip', { label: ti(search.assignee === 'me' ? 'filters.assigneeMe' : 'filters.assigneeNone') })}
-                      onClick={() => change({ assignee: undefined })}
-                      className={cn(
-                        'inline-flex min-h-6 items-center gap-1 rounded-full border border-border bg-muted/60 px-2.5 py-0.5 text-xs text-foreground hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
-                        TOUCH_BUTTON,
-                      )}
-                    >
-                      <span>{ti(search.assignee === 'me' ? 'filters.assigneeMe' : 'filters.assigneeNone')}</span>
-                      <NavIcon name="close" className="size-3 shrink-0 text-muted-foreground" />
-                    </button>
-                  )}
-                  {search.intent && (
-                    <button
-                      type="button"
-                      aria-label={ti('filters.removeChip', { label: search.intent === 'none' ? ti('filters.intentNone') : tn(`label.${search.intent}`) })}
-                      onClick={() => change({ intent: undefined })}
-                      className={cn(
-                        'inline-flex min-h-6 items-center gap-1 rounded-full border border-border bg-muted/60 px-2.5 py-0.5 text-xs text-foreground hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
-                        TOUCH_BUTTON,
-                      )}
-                    >
-                      <span>{search.intent === 'none' ? ti('filters.intentNone') : tn(`label.${search.intent}`)}</span>
-                      <NavIcon name="close" className="size-3 shrink-0 text-muted-foreground" />
-                    </button>
-                  )}
-                  {canWrite && status === 'new' && search.order === 'intent' && (
-                    <button
-                      type="button"
-                      aria-label={ti('filters.removeChip', { label: tn('order') })}
-                      onClick={() => change({ order: undefined })}
-                      className={cn(
-                        'inline-flex min-h-6 items-center gap-1 rounded-full border border-border bg-muted/60 px-2.5 py-0.5 text-xs text-foreground hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
-                        TOUCH_BUTTON,
-                      )}
-                    >
-                      <span>{tn('order')}</span>
-                      <NavIcon name="close" className="size-3 shrink-0 text-muted-foreground" />
-                    </button>
-                  )}
-                </div>
-              )}
-            </div>
+              }
+              activeChips={
+                activeChips.length > 0 ? (
+                  <ActiveFilterChips
+                    chips={activeChips}
+                    data-testid="inbox-active-filters"
+                    onClearAll={
+                      activeChips.length > 1
+                        ? () => change({ channel: undefined, kind: undefined, assignee: undefined, intent: undefined, order: undefined })
+                        : undefined
+                    }
+                    clearAllLabel={ti('filters.clearSecondary')}
+                  />
+                ) : undefined
+              }
+            />
             {!hideList && ai === 'budget' && status === 'new' && (
               <p className="text-xs text-muted-foreground" role="status">
                 {tn('budget')}
@@ -1327,7 +1332,7 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
           <div
             ref={listScrollRef}
             onScroll={(e) => scheduleScrollCapture(e.currentTarget.scrollTop)}
-            className="flex min-h-0 flex-1 flex-col overscroll-contain xl:overflow-y-auto"
+            className="scroll-fade-y scroll-fade-6 scroll-py-6 flex min-h-0 flex-1 flex-col overscroll-contain xl:overflow-y-auto"
           >
             {(list.isPending || hideList) && (
               <div className={!covered && list.verifyingOffline ? 'p-3' : 'px-3 py-2'}>
@@ -1383,43 +1388,42 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
               </div>
             )}
             {activated && !hideList && !listRefetchFailed && search.q && list.searchPartial && <SearchOlderMessages older={older} days={CONVERSATION_SEARCH_DAYS} />}
-            {canWrite && !hideList && selectedIds.size > 0 && (
-              <InboxBulkActionBar
-                status={status}
-                selectedCount={selectedIds.size}
-                members={members}
-                assignTarget={assignTarget}
-                onAssignTargetChange={setAssignTarget}
-                busy={bulkBusy}
-                pendingAction={pendingBulkAction}
-                scrollContainerRef={split ? listScrollRef : undefined}
-                onResolve={() => {
-                  if (bulkBusy || selectedIds.size === 0) return;
-                  bulkResolve.reset?.();
-                  setBulkError(null);
-                  bulkResolve.mutate({ conversationIds: [...selectedIds], action: 'resolve' });
-                }}
-                onReopen={() => {
-                  if (bulkBusy || selectedIds.size === 0) return;
-                  bulkResolve.reset?.();
-                  setBulkError(null);
-                  bulkResolve.mutate({ conversationIds: [...selectedIds], action: 'reopen' });
-                }}
-                onAssign={() => {
-                  if (bulkBusy || selectedIds.size === 0) return;
-                  const target = parseBulkAssignTarget(assignTarget);
-                  if (target === undefined) return;
-                  bulkAssign.reset?.();
-                  setBulkError(null);
-                  bulkAssign.mutate({ conversationIds: [...selectedIds], assigneeUserId: target });
-                }}
-                onClear={() => {
-                  setSelectedIds(new Set());
-                  setAssignTarget('');
-                }}
-              />
-            )}
           </div>
+          {canWrite && !hideList && selectedIds.size > 0 && (
+            <InboxBulkActionBar
+              status={status}
+              selectedCount={selectedIds.size}
+              members={members}
+              assignTarget={assignTarget}
+              onAssignTargetChange={setAssignTarget}
+              busy={bulkBusy}
+              pendingAction={pendingBulkAction}
+              onResolve={() => {
+                if (bulkBusy || selectedIds.size === 0) return;
+                bulkResolve.reset?.();
+                setBulkError(null);
+                bulkResolve.mutate({ conversationIds: [...selectedIds], action: 'resolve' });
+              }}
+              onReopen={() => {
+                if (bulkBusy || selectedIds.size === 0) return;
+                bulkResolve.reset?.();
+                setBulkError(null);
+                bulkResolve.mutate({ conversationIds: [...selectedIds], action: 'reopen' });
+              }}
+              onAssign={() => {
+                if (bulkBusy || selectedIds.size === 0) return;
+                const target = parseBulkAssignTarget(assignTarget);
+                if (target === undefined) return;
+                bulkAssign.reset?.();
+                setBulkError(null);
+                bulkAssign.mutate({ conversationIds: [...selectedIds], assigneeUserId: target });
+              }}
+              onClear={() => {
+                setSelectedIds(new Set());
+                setAssignTarget('');
+              }}
+            />
+          )}
         </section>
         )}
         {showReading && (
@@ -1438,7 +1442,7 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
         >
           {openId ? (
             <>
-              <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-card xl:rounded-2xl xl:border xl:border-border/70 xl:shadow-xs">
+              <div className="ludy-pane flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-card xl:rounded-2xl xl:border xl:border-border/70 xl:shadow-xs">
                 <div className="shrink-0 border-b border-border/60 px-3 py-1.5 xl:hidden">
                   <Button ref={backRef} type="button" variant="ghost" size="sm" className="-ml-1" data-testid="inbox-back" onClick={closeReading}>
                     <NavIcon name="expand" className="rotate-90" />
