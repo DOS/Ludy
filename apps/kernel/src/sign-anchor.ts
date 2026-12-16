@@ -32,6 +32,7 @@ export const SIGN_ANCHOR_RETRY_DELAY_SECONDS = 60;
 export const SIGN_ANCHOR_JOB_EXPIRE_SECONDS = 120;
 
 const PER_PASS = 100;
+const MAX_SWEEP_PAGES = 5;
 const ACTOR = { type: 'system' as const, component: 'sign.anchor' };
 const HTTP_ANCHOR_TIMEOUT_MS = 10_000;
 const HTTP_ANCHOR_MAX_BYTES = 64 * 1024;
@@ -58,6 +59,7 @@ function createAnchorEgressFetch(): typeof fetch {
   const guarded = egressFetch({
     timeoutMs: HTTP_ANCHOR_TIMEOUT_MS,
     maxBytes: HTTP_ANCHOR_MAX_BYTES,
+    overLimit: 'fail',
     maxRedirects: 0,
     httpsOnly: true,
   });
@@ -140,67 +142,82 @@ export async function runSignAnchorSweep(
     return done;
   }
 
-  const candidates = await sql<{ org_id: string; envelope_id: string; sealed_sha256: string }>`
-    SELECT org_id, envelope_id, sealed_sha256 FROM ludy_sign.anchor_sweep_candidates(${PER_PASS}::int)
-  `.execute(deps.workerDb);
+  const skippedOrgs: string[] = [];
 
-  if (candidates.rows.length === 0) {
-    return done;
-  }
+  for (let page = 0; page < MAX_SWEEP_PAGES; page += 1) {
+    const candidates = await sql<{ org_id: string; envelope_id: string; sealed_sha256: string }>`
+      SELECT org_id, envelope_id, sealed_sha256
+      FROM ludy_sign.anchor_sweep_candidates(${PER_PASS}::int, ${skippedOrgs}::uuid[])
+    `.execute(deps.workerDb);
 
-  const byOrg = new Map<string, Array<{ envelopeId: string; sealedSha256: string }>>();
-  for (const row of candidates.rows) {
-    const list = byOrg.get(row.org_id) ?? [];
-    list.push({ envelopeId: row.envelope_id, sealedSha256: row.sealed_sha256 });
-    byOrg.set(row.org_id, list);
-  }
+    if (candidates.rows.length === 0) {
+      break;
+    }
 
-  for (const [orgId, items] of byOrg.entries()) {
-    try {
-      if (!(await deps.runtime.appOn(orgId, 'sign'))) continue;
-      const digests = items.map((item) => item.sealedSha256);
-      // ADR-0069 section 4.3: single-envelope batch includes a random 32-byte blinding leaf
-      // so the published merkle_root never directly equals a raw sealed_sha256.
-      const treeLeaves = digests.length === 1 ? [digests[0]!, createBlindingDigest()] : digests;
-      const tree = buildMerkleTree(treeLeaves);
-      const batchId = randomUUID();
-      const entries: SignAnchorBatchEntry[] = items.map((item, idx) => ({
-        envelopeId: item.envelopeId,
-        sealedSha256: item.sealedSha256,
-        merkleProof: tree.getProof(idx),
-      }));
+    const byOrg = new Map<string, Array<{ envelopeId: string; sealedSha256: string }>>();
+    for (const row of candidates.rows) {
+      const list = byOrg.get(row.org_id) ?? [];
+      list.push({ envelopeId: row.envelope_id, sealedSha256: row.sealed_sha256 });
+      byOrg.set(row.org_id, list);
+    }
 
-      const ctx = { actor: ACTOR, orgId };
-      for (const entry of entries) {
-        await deps.runtime.execute(
-          'sign.anchor.record',
-          {
-            envelopeId: entry.envelopeId,
-            sealedSha256: entry.sealedSha256,
-            providerId: provider.id,
-            providerKind: provider.kind,
-            status: 'pending',
-            merkleRoot: tree.root,
-            merkleProof: entry.merkleProof,
-          },
-          ctx,
-        );
+    let skippedThisPage = 0;
+    for (const [orgId, items] of byOrg.entries()) {
+      try {
+        if (!(await deps.runtime.appOn(orgId, 'sign'))) {
+          skippedOrgs.push(orgId);
+          skippedThisPage += 1;
+          continue;
+        }
+        const digests = items.map((item) => item.sealedSha256);
+        // ADR-0069 section 4.3: single-envelope batch includes a random 32-byte blinding leaf
+        // so the published merkle_root never directly equals a raw sealed_sha256.
+        const treeLeaves = digests.length === 1 ? [digests[0]!, createBlindingDigest()] : digests;
+        const tree = buildMerkleTree(treeLeaves);
+        const batchId = randomUUID();
+        const entries: SignAnchorBatchEntry[] = items.map((item, idx) => ({
+          envelopeId: item.envelopeId,
+          sealedSha256: item.sealedSha256,
+          merkleProof: tree.getProof(idx),
+        }));
+
+        const ctx = { actor: ACTOR, orgId };
+        for (const entry of entries) {
+          await deps.runtime.execute(
+            'sign.anchor.record',
+            {
+              envelopeId: entry.envelopeId,
+              sealedSha256: entry.sealedSha256,
+              providerId: provider.id,
+              providerKind: provider.kind,
+              status: 'pending',
+              merkleRoot: tree.root,
+              merkleProof: entry.merkleProof,
+            },
+            ctx,
+          );
+        }
+
+        await deps.send({
+          batchId,
+          orgId,
+          providerId: provider.id,
+          providerKind: provider.kind,
+          merkleRoot: tree.root,
+          entries,
+        });
+
+        done.batches += 1;
+        done.envelopes += entries.length;
+      } catch (error) {
+        done.failures += 1;
+        console.warn(`[sign-anchor-sweep] org ${orgId.slice(0, 8)}`, codeOf(error));
       }
+    }
 
-      await deps.send({
-        batchId,
-        orgId,
-        providerId: provider.id,
-        providerKind: provider.kind,
-        merkleRoot: tree.root,
-        entries,
-      });
-
-      done.batches += 1;
-      done.envelopes += entries.length;
-    } catch (error) {
-      done.failures += 1;
-      console.warn(`[sign-anchor-sweep] org ${orgId.slice(0, 8)}`, codeOf(error));
+    // Stop once we processed entitled orgs or did not fill a full page.
+    if (skippedThisPage === 0 || candidates.rows.length < PER_PASS) {
+      break;
     }
   }
 

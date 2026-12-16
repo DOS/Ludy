@@ -2,6 +2,7 @@
 // Runtime.execute() command handler for eSign Slice 95d / ADR-0069 Phase 1d (#9230):
 // records non-PII post-seal hash anchor receipts in ludy_sign.envelope_anchor_receipt.
 // Confidential hr_contract and meeting_minutes envelopes are refused as defense in depth.
+import { createHash, timingSafeEqual } from 'node:crypto';
 import {
   mcpWakeUrlProblem,
   tableWrite,
@@ -13,6 +14,50 @@ import { signManifest } from './manifest.ts';
 import type { SignCommandList } from './shared.ts';
 
 const EXCLUDED_SOURCE_KINDS = new Set(['hr_contract', 'meeting_minutes']);
+const SHA256_LOWER_HEX_RE = /^[0-9a-f]{64}$/;
+const MERKLE_LEAF_PREFIX = Buffer.from([0x00]);
+const MERKLE_NODE_PREFIX = Buffer.from([0x01]);
+const MAX_MERKLE_PROOF_DEPTH = 64;
+
+// Constant-time verification of a domain-separated SHA-256 Merkle inclusion proof (ADR-0069 section 4.3).
+export function verifyAnchorMerkleProof(
+  digestHex: string,
+  proof: unknown,
+  expectedRoot: string,
+): boolean {
+  if (!SHA256_LOWER_HEX_RE.test(digestHex) || !SHA256_LOWER_HEX_RE.test(expectedRoot)) {
+    return false;
+  }
+  if (!Array.isArray(proof) || proof.length > MAX_MERKLE_PROOF_DEPTH) {
+    return false;
+  }
+  let current = createHash('sha256')
+    .update(MERKLE_LEAF_PREFIX)
+    .update(Buffer.from(digestHex, 'hex'))
+    .digest('hex');
+
+  for (let i = 0; i < proof.length; i += 1) {
+    const step = proof[i] as { position?: unknown; siblingSha256?: unknown } | null;
+    if (
+      step === null ||
+      typeof step !== 'object' ||
+      (step.position !== 'left' && step.position !== 'right') ||
+      typeof step.siblingSha256 !== 'string' ||
+      !SHA256_LOWER_HEX_RE.test(step.siblingSha256)
+    ) {
+      return false;
+    }
+    const left = step.position === 'left' ? step.siblingSha256 : current;
+    const right = step.position === 'left' ? current : step.siblingSha256;
+    current = createHash('sha256')
+      .update(MERKLE_NODE_PREFIX)
+      .update(Buffer.from(left, 'hex'))
+      .update(Buffer.from(right, 'hex'))
+      .digest('hex');
+  }
+
+  return timingSafeEqual(Buffer.from(current, 'hex'), Buffer.from(expectedRoot, 'hex'));
+}
 
 function hasControlChar(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {
@@ -89,6 +134,13 @@ const signAnchorRecord = defineCommand({
   ],
   handler: async (ctx, input): Promise<SignAnchorRecordResult> => {
     assertAnchorSystem(ctx);
+
+    if (
+      (input.status === 'pending' || input.status === 'anchored') &&
+      !verifyAnchorMerkleProof(input.sealedSha256, input.merkleProof, input.merkleRoot)
+    ) {
+      throw new DomainError('SIGN_ANCHOR_INVALID_PROOF', 422, 'Merkle inclusion proof does not match sealedSha256 and merkleRoot');
+    }
 
     const explorerTemplate = input.explorerUrlTemplate ?? null;
     if (explorerTemplate !== null) {

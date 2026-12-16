@@ -25,7 +25,7 @@ CREATE TABLE IF NOT EXISTS ludy_sign.envelope_anchor_receipt (
   provider_kind text NOT NULL CHECK (provider_kind IN ('none', 'opentimestamps', 'rfc3161_tsa', 'evm_json_rpc', 'custom')),
   status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'anchored', 'failed', 'skipped')),
   tx_id text CHECK (tx_id IS NULL OR pg_catalog.char_length(tx_id) BETWEEN 1 AND 256),
-  block_ref text CHECK (block_ref IS NULL OR pg_catalog.char_length(block_ref) BETWEEN 1 AND 128),
+  block_ref text CHECK (block_ref IS NULL OR pg_catalog.char_length(block_ref) BETWEEN 1 AND 256),
   merkle_root text NOT NULL CHECK (merkle_root ~ '^[0-9a-f]{64}$'),
   merkle_proof_json jsonb NOT NULL DEFAULT '[]'::jsonb CHECK (pg_catalog.jsonb_typeof(merkle_proof_json) = 'array'),
   explorer_url_template text CHECK (
@@ -132,7 +132,10 @@ CREATE POLICY hr_contract_envelope_access ON ludy_sign.envelope_anchor_receipt A
 -- 2. Worker-only candidate sweep definer (excludes hr_contract and meeting_minutes)
 -- ---------------------------------------------------------------------------
 
-CREATE OR REPLACE FUNCTION ludy_sign.anchor_sweep_candidates(p_limit integer)
+CREATE OR REPLACE FUNCTION ludy_sign.anchor_sweep_candidates(
+  p_limit integer,
+  p_skip_orgs uuid[] DEFAULT '{}'::uuid[]
+)
 RETURNS TABLE (org_id uuid, envelope_id uuid, sealed_sha256 text)
 LANGUAGE sql
 STABLE
@@ -156,6 +159,7 @@ AS $$
     AND e.seal_status = 'sealed'
     AND e.sealed_sha256 IS NOT NULL
     AND e.source_kind NOT IN ('hr_contract', 'meeting_minutes')
+    AND NOT (e.org_id = ANY (COALESCE(p_skip_orgs, '{}'::uuid[])))
     AND (
       r.id IS NULL
       OR (r.status = 'failed' AND r.updated_at <= now_ts.ts - interval '15 minutes')
@@ -165,7 +169,7 @@ AS $$
   LIMIT GREATEST(1, LEAST(COALESCE(p_limit, 100), 500))
 $$;
 
-REVOKE ALL ON FUNCTION ludy_sign.anchor_sweep_candidates(integer) FROM PUBLIC;
+REVOKE ALL ON FUNCTION ludy_sign.anchor_sweep_candidates(integer, uuid[]) FROM PUBLIC;
 DO $$
 DECLARE
   v_role name;
@@ -174,10 +178,10 @@ BEGIN
     SELECT rolname FROM pg_catalog.pg_roles
     WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user
   LOOP
-    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_sign.anchor_sweep_candidates(integer) FROM %I', v_role);
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_sign.anchor_sweep_candidates(integer, uuid[]) FROM %I', v_role);
   END LOOP;
 END $$;
-GRANT EXECUTE ON FUNCTION ludy_sign.anchor_sweep_candidates(integer) TO ludy_worker;
+GRANT EXECUTE ON FUNCTION ludy_sign.anchor_sweep_candidates(integer, uuid[]) TO ludy_worker;
 
 -- ---------------------------------------------------------------------------
 -- 3. Restate ludy_sign.public_verify_certificate(text, text) with optional anchorReceipt
@@ -255,6 +259,7 @@ BEGIN
     r.tx_id,
     r.block_ref,
     r.merkle_root,
+    r.merkle_proof_json,
     r.anchored_at,
     r.explorer_url_template
   INTO v_anchor
@@ -276,6 +281,7 @@ BEGIN
         'txId', v_anchor.tx_id,
         'blockRef', v_anchor.block_ref,
         'merkleRoot', v_anchor.merkle_root,
+        'merkleProof', v_anchor.merkle_proof_json,
         'anchoredAt', v_anchor.anchored_at,
         'explorerUrlTemplate', v_anchor.explorer_url_template
       )

@@ -64,7 +64,7 @@ import { signEnvelopeDocumentQueries } from './envelope-documents.ts';
 import { signMcpQueries } from './mcp.ts';
 import type { SigningEventChainRow } from './events.ts';
 import { parseEventPayload, verifyEventChain } from './events.ts';
-import { formatSafeAnchorExplorerUrl } from './anchor.ts';
+import { formatSafeAnchorExplorerUrl, verifyAnchorMerkleProof } from './anchor.ts';
 import {
   applyEnvelopeVisibilityFilter,
   assertCanAccessEnvelopeRow,
@@ -1155,6 +1155,7 @@ export const envelopeVerify = defineQuery({
               'tx_id',
               'block_ref',
               'merkle_root',
+              'merkle_proof_json',
               'anchored_at',
               'explorer_url_template',
             ])
@@ -1166,18 +1167,25 @@ export const envelopeVerify = defineQuery({
             .executeTakeFirst()
         : undefined;
 
-    const anchorReceipt = anchorRow
-      ? {
-          providerId: anchorRow.provider_id,
-          providerKind: anchorRow.provider_kind,
-          status: anchorRow.status,
-          txId: anchorRow.tx_id,
-          blockRef: anchorRow.block_ref,
-          merkleRoot: anchorRow.merkle_root,
-          anchoredAt: anchorRow.anchored_at ? new Date(anchorRow.anchored_at).toISOString() : null,
-          explorerUrl: formatSafeAnchorExplorerUrl(anchorRow.explorer_url_template, anchorRow.tx_id),
-        }
-      : undefined;
+    const anchorProofOk =
+      anchorRow !== undefined &&
+      env.sealed_sha256 !== null &&
+      (anchorRow.status !== 'anchored' ||
+        verifyAnchorMerkleProof(env.sealed_sha256, anchorRow.merkle_proof_json, anchorRow.merkle_root));
+
+    const anchorReceipt =
+      anchorRow && anchorProofOk
+        ? {
+            providerId: anchorRow.provider_id,
+            providerKind: anchorRow.provider_kind,
+            status: anchorRow.status,
+            txId: anchorRow.tx_id,
+            blockRef: anchorRow.block_ref,
+            merkleRoot: anchorRow.merkle_root,
+            anchoredAt: anchorRow.anchored_at ? new Date(anchorRow.anchored_at).toISOString() : null,
+            explorerUrl: formatSafeAnchorExplorerUrl(anchorRow.explorer_url_template, anchorRow.tx_id),
+          }
+        : undefined;
 
     return {
       envelopeId: env.id,

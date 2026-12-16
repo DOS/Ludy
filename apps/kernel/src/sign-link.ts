@@ -8,7 +8,7 @@ import { sql } from 'kysely';
 import { EXTRACT_LIMITS } from '@ludy/extract-contract';
 import { DEFAULT_MESSAGE_ID_DOMAIN } from '@ludy/kernel';
 import { Decimal, bankByCode, vietQrBinOf } from '@ludy/l10n-vn';
-import { formatSafeExplorerUrl } from '@ludy/sign';
+import { formatSafeExplorerUrl, verifyMerkleProof, type MerkleProofStep } from '@ludy/sign';
 import {
   SIGN_DEPOSIT_DUE_DAYS_MAX,
   SIGN_DEPOSIT_MEMO_TOKEN_PATTERN,
@@ -1355,6 +1355,7 @@ export async function runSignVerify(
           txId: string | null;
           blockRef: string | null;
           merkleRoot: string;
+          merkleProof?: MerkleProofStep[] | null;
           anchoredAt: string | null;
           explorerUrlTemplate: string | null;
         } | null;
@@ -1367,8 +1368,15 @@ export async function runSignVerify(
   if (!verified) return null;
   if (!(await isEntitled(billing, verified.orgId))) return null;
   const rawAnchor = verified.anchorReceipt;
+  const proofValid =
+    rawAnchor !== null &&
+    rawAnchor !== undefined &&
+    rawAnchor.providerKind !== 'none' &&
+    rawAnchor.status !== 'skipped' &&
+    (rawAnchor.status !== 'anchored' ||
+      verifyMerkleProof(verified.sealedSha256, rawAnchor.merkleProof ?? [], rawAnchor.merkleRoot));
   const anchorReceipt =
-    rawAnchor && rawAnchor.providerKind !== 'none' && rawAnchor.status !== 'skipped'
+    rawAnchor && proofValid
       ? {
           providerId: rawAnchor.providerId,
           providerKind: rawAnchor.providerKind,

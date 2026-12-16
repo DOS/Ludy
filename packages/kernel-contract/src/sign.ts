@@ -635,6 +635,20 @@ export interface SignPublicVerifyAnchorReceipt {
   explorerUrl: string | null;
 }
 
+export const zSignPublicVerifyAnchorReceipt: z.ZodType<
+  SignPublicVerifyAnchorReceipt,
+  SignPublicVerifyAnchorReceipt
+> = z.strictObject({
+  providerId: z.string(),
+  providerKind: z.enum(['none', 'opentimestamps', 'rfc3161_tsa', 'evm_json_rpc', 'custom']),
+  status: z.enum(['pending', 'anchored', 'failed', 'skipped']),
+  txId: z.string().nullable(),
+  blockRef: z.string().nullable(),
+  merkleRoot: z.string(),
+  anchoredAt: z.string().nullable(),
+  explorerUrl: z.string().nullable(),
+});
+
 export interface SignPublicVerifyResult {
   matched: true;
   envelopeStatus: 'completed';
@@ -2127,6 +2141,7 @@ export type ZSignEnvelopeVerifyResultShape = {
       certificateCode: string | null;
       pointersConsistent: boolean;
     };
+    anchorReceipt?: SignPublicVerifyAnchorReceipt | undefined;
   };
 export const zSignEnvelopeVerifyResult: z.ZodType<ZSignEnvelopeVerifyResultShape, ZSignEnvelopeVerifyResultShape> = z.strictObject({
   envelopeId: zId,
@@ -2147,6 +2162,7 @@ export const zSignEnvelopeVerifyResult: z.ZodType<ZSignEnvelopeVerifyResultShape
     certificateCode: z.string().nullable(),
     pointersConsistent: z.boolean(),
   }),
+  anchorReceipt: zSignPublicVerifyAnchorReceipt.optional(),
 });
 
 export const zSignEnvelopeCreateInput = z.strictObject({
@@ -5422,7 +5438,7 @@ export const zSignAnchorRecordInput: z.ZodType<ZSignAnchorRecordInputShape, ZSig
     merkleRoot: z.string().regex(/^[0-9a-f]{64}$/),
     merkleProof: z.array(zSignAnchorMerkleProofStep).max(64),
     txId: z.string().trim().min(1).max(256).nullable().optional(),
-    blockRef: z.string().trim().min(1).max(128).nullable().optional(),
+    blockRef: z.string().trim().min(1).max(256).nullable().optional(),
     explorerUrlTemplate: z.string().trim().min(1).max(500).nullable().optional(),
     anchoredAt: z.string().trim().min(1).max(64).nullable().optional(),
     errorMessage: z.string().trim().min(1).max(500).nullable().optional(),

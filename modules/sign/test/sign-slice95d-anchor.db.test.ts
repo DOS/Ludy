@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// PostgreSQL 17 integration tests for eSign Slice 95d / ADR-0069 Phase 1d (#9230):
-//   - ludy_sign.envelope_anchor_receipt table, constraints, tenant RLS, and cross-org isolation
-//   - ludy_sign.anchor_sweep_candidates default exclusion of hr_contract and meeting_minutes
-//   - sign.anchor.record via Runtime.execute() (system-only, runsWhenOff, audit_event, no-downgrade)
-//   - sign.envelope.verify and ludy_sign.public_verify_certificate optional non-PII anchorReceipt
+// PostgreSQL 17 product-flow integration tests for eSign Slice 95d / ADR-0069 Phase 1d (#9230):
+//   - sign.anchor.record pending -> anchored lifecycle via Runtime.execute() + audit_event + no-downgrade
+//   - sign.envelope.verify (validated through zSignEnvelopeVerifyResult) and ludy_sign.public_verify_certificate
 //   - buildCanonicalCertificateArtifact & buildAuditCertificateAnchorLines non-PII summary
-//   - PERSONAL_DATA_COLUMNS registration and ludy_kernel.org_purge cleanup
+//   - PERSONAL_DATA_COLUMNS registration
+// Authorization, confidentiality, forged Merkle proof, and cross-org isolation live in test/invariant/sign-anchor-security.db.test.ts.
 import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -19,6 +18,7 @@ import {
   kernelQueries,
   upsertIdentity,
 } from '@ludy/kernel';
+import { zSignEnvelopeVerifyResult } from '@ludy/kernel-contract';
 import { Runtime, sha256Hex } from '@ludy/kernel-runtime';
 import {
   buildAuditCertificateAnchorLines,
@@ -38,6 +38,23 @@ const SYSTEM = { type: 'system' as const, component: 'sign.anchor.test' };
 
 function hex64(seed: string): string {
   return createHash('sha256').update(seed, 'utf8').digest('hex');
+}
+
+function buildSingleLeafBlindedMerkle(digestHex: string, blindingHex: string): {
+  merkleRoot: string;
+  merkleProof: Array<{ position: 'left' | 'right'; siblingSha256: string }>;
+} {
+  const leaf = createHash('sha256').update(Buffer.from([0x00])).update(Buffer.from(digestHex, 'hex')).digest('hex');
+  const sibling = createHash('sha256').update(Buffer.from([0x00])).update(Buffer.from(blindingHex, 'hex')).digest('hex');
+  const merkleRoot = createHash('sha256')
+    .update(Buffer.from([0x01]))
+    .update(Buffer.from(leaf, 'hex'))
+    .update(Buffer.from(sibling, 'hex'))
+    .digest('hex');
+  return {
+    merkleRoot,
+    merkleProof: [{ position: 'right', siblingSha256: sibling }],
+  };
 }
 
 describe('eSign Slice 95d hash anchor privacy registry & certificate helpers (#9230)', () => {
@@ -104,7 +121,7 @@ describe('eSign Slice 95d hash anchor privacy registry & certificate helpers (#9
   });
 });
 
-suite('eSign Slice 95d hash anchor receipt migration & commands on PostgreSQL 17 (#9230)', () => {
+suite('eSign Slice 95d hash anchor receipt product flow on PostgreSQL 17 (#9230)', () => {
   const dbName = `ludy_test_sign_anchor_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let adminPool: Pool | undefined;
@@ -113,23 +130,18 @@ suite('eSign Slice 95d hash anchor receipt migration & commands on PostgreSQL 17
   let runtime: Runtime;
 
   let orgA = '';
-  let orgB = '';
   let ownerA = '';
-  let ownerB = '';
-
   let sealedEnvA = '';
   let sealedShaA = '';
-  let certCodeA = 'CS-95DA-0001-AAAA';
-  let hrEnvA = '';
-  let minutesEnvA = '';
-  let sealedEnvB = '';
+  let unanchoredEnvA = '';
+  const certCodeA = 'CS-95DA-0001-AAAA';
+  const certCodeUnanchored = 'CS-95DA-0002-BBBB';
 
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
 
   async function seedSealedEnvelope(params: {
     orgId: string;
     ownerId: string;
-    sourceKind: 'upload' | 'hr_contract' | 'meeting_minutes';
     certCode: string;
     seed: string;
   }): Promise<{ envelopeId: string; sealedSha256: string }> {
@@ -172,18 +184,17 @@ suite('eSign Slice 95d hash anchor receipt migration & commands on PostgreSQL 17
          completed_at, created_by
        )
        VALUES (
-         $1, $2, $3, 'completed', 'sequential', $4,
-         $5, $6, 'gen-1', $7,
+         $1, $2, $3, 'completed', 'sequential', 'upload',
+         $4, $5, 'gen-1', $6,
          'ready', 1,
-         $8, $9, 'gen-2', $10, 'sealed',
-         $11, $12, 'gen-3', $13, $14,
-         now(), $15
+         $7, $8, 'gen-2', $9, 'sealed',
+         $10, $11, 'gen-3', $12, $13,
+         now(), $14
        )`,
       [
         params.orgId,
         envelopeId,
         `Test Envelope ${params.seed}`,
-        params.sourceKind,
         fileId,
         `org/${params.orgId}/sign/${fileId}.pdf`,
         srcSha,
@@ -244,52 +255,24 @@ suite('eSign Slice 95d hash anchor receipt migration & commands on PostgreSQL 17
       email: `owner-a-${randomUUID()}@example.com`,
       name: 'Owner A',
     });
-    ownerB = await upsertIdentity(db, {
-      issuer: 's95d',
-      subject: `owner-b-${randomUUID()}`,
-      email: `owner-b-${randomUUID()}@example.com`,
-      name: 'Owner B',
-    });
-
     orgA = (await createOrg(runtime, asUser(ownerA), 'Anchor Test Org A')).orgId;
-    orgB = (await createOrg(runtime, asUser(ownerB), 'Anchor Test Org B')).orgId;
 
     const envA = await seedSealedEnvelope({
       orgId: orgA,
       ownerId: ownerA,
-      sourceKind: 'upload',
       certCode: certCodeA,
       seed: 'env-a',
     });
     sealedEnvA = envA.envelopeId;
     sealedShaA = envA.sealedSha256;
 
-    const hrA = await seedSealedEnvelope({
+    const envUnanchored = await seedSealedEnvelope({
       orgId: orgA,
       ownerId: ownerA,
-      sourceKind: 'hr_contract',
-      certCode: 'CS-95DA-0002-HRCT',
-      seed: 'hr-a',
+      certCode: certCodeUnanchored,
+      seed: 'env-unanchored',
     });
-    hrEnvA = hrA.envelopeId;
-
-    const minA = await seedSealedEnvelope({
-      orgId: orgA,
-      ownerId: ownerA,
-      sourceKind: 'meeting_minutes',
-      certCode: 'CS-95DA-0003-MINS',
-      seed: 'min-a',
-    });
-    minutesEnvA = minA.envelopeId;
-
-    const envB = await seedSealedEnvelope({
-      orgId: orgB,
-      ownerId: ownerB,
-      sourceKind: 'upload',
-      certCode: 'CS-95DB-0001-BBBB',
-      seed: 'env-b',
-    });
-    sealedEnvB = envB.envelopeId;
+    unanchoredEnvA = envUnanchored.envelopeId;
   }, 60_000);
 
   afterAll(async () => {
@@ -303,54 +286,8 @@ suite('eSign Slice 95d hash anchor receipt migration & commands on PostgreSQL 17
     }
   });
 
-  it('excludes hr_contract and meeting_minutes from anchor_sweep_candidates by default', async () => {
-    const res = await workerPool!.query<{ org_id: string; envelope_id: string; sealed_sha256: string }>(
-      'SELECT org_id, envelope_id, sealed_sha256 FROM ludy_sign.anchor_sweep_candidates(100)',
-    );
-    const ids = res.rows.map((r) => r.envelope_id);
-    expect(ids).toContain(sealedEnvA);
-    expect(ids).toContain(sealedEnvB);
-    expect(ids).not.toContain(hrEnvA);
-    expect(ids).not.toContain(minutesEnvA);
-  });
-
-  it('records pending -> anchored receipts via sign.anchor.record, refuses non-system and confidential envelopes, and exposes anchorReceipt on verify', async () => {
-    const merkleRoot = hex64('batch-root-a');
-    const sibling = hex64('blinding-leaf-a');
-
-    // Non-system user is refused.
-    await expect(
-      runtime.execute(
-        'sign.anchor.record',
-        {
-          envelopeId: sealedEnvA,
-          sealedSha256: sealedShaA,
-          providerId: 'sandbox',
-          providerKind: 'custom',
-          status: 'pending',
-          merkleRoot,
-          merkleProof: [{ position: 'right', siblingSha256: sibling }],
-        },
-        { actor: asUser(ownerA), orgId: orgA },
-      ),
-    ).rejects.toThrow();
-
-    // Confidential hr_contract envelope is skipped as defense in depth.
-    const hrRes = await runtime.execute<{ recorded: boolean; status: string }>(
-      'sign.anchor.record',
-      {
-        envelopeId: hrEnvA,
-        sealedSha256: hex64('hr-a-sealed'),
-        providerId: 'sandbox',
-        providerKind: 'custom',
-        status: 'pending',
-        merkleRoot,
-        merkleProof: [],
-      },
-      { actor: SYSTEM, orgId: orgA },
-    );
-    expect(hrRes.recorded).toBe(false);
-    expect(hrRes.status).toBe('skipped');
+  it('records pending -> anchored receipts, prevents downgrade, and validates sign.envelope.verify + public_verify_certificate contracts', async () => {
+    const { merkleRoot, merkleProof } = buildSingleLeafBlindedMerkle(sealedShaA, hex64('blinding-leaf-a'));
 
     // Record pending receipt for eligible envelope.
     const pendingRes = await runtime.execute<{ recorded: boolean; status: string }>(
@@ -362,13 +299,14 @@ suite('eSign Slice 95d hash anchor receipt migration & commands on PostgreSQL 17
         providerKind: 'custom',
         status: 'pending',
         merkleRoot,
-        merkleProof: [{ position: 'right', siblingSha256: sibling }],
+        merkleProof,
       },
       { actor: SYSTEM, orgId: orgA },
     );
     expect(pendingRes).toMatchObject({ recorded: true, status: 'pending' });
 
-    // Record anchored receipt.
+    // Record anchored receipt (including 200-char blockRef aligned with HttpHashAnchorProvider).
+    const longBlockRef = `block:${'9'.repeat(180)}`;
     const anchoredRes = await runtime.execute<{ recorded: boolean; status: string }>(
       'sign.anchor.record',
       {
@@ -378,9 +316,9 @@ suite('eSign Slice 95d hash anchor receipt migration & commands on PostgreSQL 17
         providerKind: 'custom',
         status: 'anchored',
         txId: 'sbx-anchor-abcd1234',
-        blockRef: 'block:123456',
+        blockRef: longBlockRef,
         merkleRoot,
-        merkleProof: [{ position: 'right', siblingSha256: sibling }],
+        merkleProof,
         explorerUrlTemplate: 'https://explorer.example.com/tx/{txId}',
         anchoredAt: '2026-12-16T01:02:03.000Z',
       },
@@ -409,9 +347,11 @@ suite('eSign Slice 95d hash anchor receipt migration & commands on PostgreSQL 17
     const afterSweep = await workerPool!.query<{ envelope_id: string }>(
       'SELECT envelope_id FROM ludy_sign.anchor_sweep_candidates(100)',
     );
-    expect(afterSweep.rows.map((r) => r.envelope_id)).not.toContain(sealedEnvA);
+    const sweepIds = afterSweep.rows.map((r) => r.envelope_id);
+    expect(sweepIds).not.toContain(sealedEnvA);
+    expect(sweepIds).toContain(unanchoredEnvA);
 
-    // Public verify definer returns optional non-PII anchorReceipt.
+    // Public verify definer returns optional non-PII anchorReceipt with merkleProof.
     const pubVerify = await appPool!.query<{ verified: Record<string, unknown> | null }>(
       'SELECT ludy_sign.public_verify_certificate($1, $2) AS verified',
       [certCodeA, sealedShaA],
@@ -424,39 +364,37 @@ suite('eSign Slice 95d hash anchor receipt migration & commands on PostgreSQL 17
         providerKind: 'custom',
         status: 'anchored',
         txId: 'sbx-anchor-abcd1234',
-        blockRef: 'block:123456',
+        blockRef: longBlockRef,
         merkleRoot,
+        merkleProof,
         explorerUrlTemplate: 'https://explorer.example.com/tx/{txId}',
       },
     });
 
-    // Unanchored envelope in orgB omits anchorReceipt cleanly.
-    const pubVerifyB = await appPool!.query<{ verified: Record<string, unknown> | null }>(
+    // Unanchored envelope omits anchorReceipt cleanly.
+    const pubVerifyUnanchored = await appPool!.query<{ verified: Record<string, unknown> | null }>(
       'SELECT ludy_sign.public_verify_certificate($1, $2) AS verified',
-      ['CS-95DB-0001-BBBB', hex64('env-b-sealed')],
+      [certCodeUnanchored, hex64('env-unanchored-sealed')],
     );
-    expect(pubVerifyB.rows[0]?.verified).toMatchObject({ matched: true });
-    expect(pubVerifyB.rows[0]?.verified?.anchorReceipt).toBeUndefined();
+    expect(pubVerifyUnanchored.rows[0]?.verified).toMatchObject({ matched: true });
+    expect(pubVerifyUnanchored.rows[0]?.verified?.anchorReceipt).toBeUndefined();
 
-    // Workspace sign.envelope.verify returns anchorReceipt for orgA and enforces cross-org isolation.
-    const wsVerify = await runtime.query<{ anchorReceipt?: Record<string, unknown> }>(
+    // Workspace sign.envelope.verify output strictly passes zSignEnvelopeVerifyResult oRPC contract.
+    const wsVerify = await runtime.query(
       'sign.envelope.verify',
       { envelopeId: sealedEnvA },
       { actor: asUser(ownerA), orgId: orgA },
     );
-    expect(wsVerify.anchorReceipt).toMatchObject({
+    const parsedWs = zSignEnvelopeVerifyResult.parse(wsVerify);
+    expect(parsedWs.anchorReceipt).toMatchObject({
       providerId: 'sandbox',
       providerKind: 'custom',
       status: 'anchored',
       txId: 'sbx-anchor-abcd1234',
-      blockRef: 'block:123456',
+      blockRef: longBlockRef,
       merkleRoot,
       explorerUrl: 'https://explorer.example.com/tx/sbx-anchor-abcd1234',
     });
-
-    await expect(
-      runtime.query('sign.envelope.verify', { envelopeId: sealedEnvA }, { actor: asUser(ownerB), orgId: orgB }),
-    ).rejects.toThrow();
 
     // Verify audit_event was emitted for sign.anchor.record.
     const auditRes = await adminPool!.query<{ count: string }>(
