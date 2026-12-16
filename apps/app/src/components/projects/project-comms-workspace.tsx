@@ -1405,6 +1405,9 @@ export function ProjectCommsWorkspace({
   }
 
   useEffect(() => {
+    setEditingMessageId(null);
+    setConfirmDeleteMessageId(null);
+    setReactionPickerMessageId(null);
     setDigestResult(null);
     setDigestTaskTitles({});
     setDigestCreatedTaskIds({});
@@ -1423,7 +1426,7 @@ export function ProjectCommsWorkspace({
   }, [selectedThreadId]);
 
   const handleApproveDigestTask = async (idx: number, suggestion: ProjectCommsDigestSuggestedTask) => {
-    if (!activeThread || !effectiveCanWrite || creatingDigestTaskIdx !== null) return;
+    if (isThreadTransitioning || !activeThread || !effectiveCanWrite || creatingDigestTaskIdx !== null) return;
     if (digestCreatedTaskIds[idx]) return;
     const rawTitle = (digestTaskTitles[idx] ?? suggestion.title).trim();
     if (!rawTitle) return;
@@ -1698,7 +1701,7 @@ export function ProjectCommsWorkspace({
   };
 
   const handleAttachToExistingMessage = async (messageId: string, files: FileList | null) => {
-    if (!activeThread || !effectiveCanWrite || !files || files.length === 0) return;
+    if (isThreadTransitioning || !activeThread || !effectiveCanWrite || !files || files.length === 0) return;
     setUploadingMessageId(messageId);
     setAttachmentActionError(null);
     let uploadedCount = 0;
@@ -2060,8 +2063,9 @@ export function ProjectCommsWorkspace({
                 type="button"
                 variant="outline"
                 size="sm"
+                disabled={commsSection === 'discussions' && isThreadTransitioning}
                 onClick={() => {
-                  setPollInitialTarget(activeThread ? 'thread' : 'new_thread');
+                  setPollInitialTarget(activeThread && !isThreadTransitioning ? 'thread' : 'new_thread');
                   setPollDialogOpen(true);
                 }}
                 data-testid="comms-new-poll-button"
@@ -2776,15 +2780,16 @@ export function ProjectCommsWorkspace({
                         type="button"
                         variant="outline"
                         size="sm"
-                        disabled={updateThreadMutation.isPending}
-                        onClick={() =>
+                        disabled={isThreadTransitioning || updateThreadMutation.isPending}
+                        onClick={() => {
+                          if (isThreadTransitioning || updateThreadMutation.isPending) return;
                           updateThreadMutation.mutate({
                             projectId,
                             threadId: activeThread.id,
                             status: activeThread.status === 'resolved' ? 'open' : 'resolved',
                             idempotencyKey: crypto.randomUUID(),
-                          })
-                        }
+                          });
+                        }}
                         data-testid="comms-thread-toggle-status"
                         className="min-h-11 text-xs md:min-h-7"
                       >
@@ -2795,6 +2800,7 @@ export function ProjectCommsWorkspace({
                     {effectiveCanWrite && nonDeletedMessagesCount >= 1 && (
                       <DropdownMenu>
                         <DropdownMenuTrigger
+                          disabled={isThreadTransitioning}
                           aria-label={t('comms.vyMenuAriaLabel')}
                           data-testid="comms-vy-menu-trigger"
                           className={cn(
@@ -2808,27 +2814,29 @@ export function ProjectCommsWorkspace({
                         </DropdownMenuTrigger>
                         <DropdownMenuContent align="end" className="min-w-52" data-testid="comms-vy-menu-content">
                           <DropdownMenuItem
-                            disabled={digestThreadMutation.isPending}
-                            onClick={() =>
+                            disabled={isThreadTransitioning || digestThreadMutation.isPending}
+                            onClick={() => {
+                              if (isThreadTransitioning || digestThreadMutation.isPending) return;
                               digestThreadMutation.mutate({
                                 projectId,
                                 threadId: activeThread.id,
                                 locale: locale === 'en' ? 'en' : 'vi',
-                              })
-                            }
+                              });
+                            }}
                             data-testid="comms-thread-digest-button"
                           >
                             {digestThreadMutation.isPending ? t('comms.digestLoading') : t('comms.digestButton')}
                           </DropdownMenuItem>
                           <DropdownMenuItem
-                            disabled={decisionNoteDraftMutation.isPending}
-                            onClick={() =>
+                            disabled={isThreadTransitioning || decisionNoteDraftMutation.isPending}
+                            onClick={() => {
+                              if (isThreadTransitioning || decisionNoteDraftMutation.isPending) return;
                               decisionNoteDraftMutation.mutate({
                                 projectId,
                                 threadId: activeThread.id,
                                 locale: locale === 'en' ? 'en' : 'vi',
-                              })
-                            }
+                              });
+                            }}
                             data-testid="comms-decision-note-button"
                           >
                             {decisionNoteDraftMutation.isPending
@@ -2841,6 +2849,7 @@ export function ProjectCommsWorkspace({
 
                     <DropdownMenu>
                       <DropdownMenuTrigger
+                        disabled={isThreadTransitioning}
                         aria-label={t('comms.threadActionsMenuLabel')}
                         data-testid="comms-thread-more-trigger"
                         className={cn(
@@ -2853,23 +2862,25 @@ export function ProjectCommsWorkspace({
                       <DropdownMenuContent align="end" data-testid="comms-thread-more-content">
                         {effectiveCanWrite && (
                           <DropdownMenuItem
-                            disabled={updateThreadMutation.isPending}
-                            onClick={() =>
+                            disabled={isThreadTransitioning || updateThreadMutation.isPending}
+                            onClick={() => {
+                              if (isThreadTransitioning || updateThreadMutation.isPending) return;
                               updateThreadMutation.mutate({
                                 projectId,
                                 threadId: activeThread.id,
                                 pinned: !activeThread.pinned,
                                 idempotencyKey: crypto.randomUUID(),
-                              })
-                            }
+                              });
+                            }}
                             data-testid="comms-thread-toggle-pin"
                           >
                             {activeThread.pinned ? t('comms.unpinThread') : t('comms.pinThread')}
                           </DropdownMenuItem>
                         )}
                         <DropdownMenuItem
-                          disabled={markReadMutation.isPending}
+                          disabled={isThreadTransitioning || markReadMutation.isPending}
                           onClick={() => {
+                            if (isThreadTransitioning || markReadMutation.isPending) return;
                             const currentlyMuted = activeReadCursor?.muted ?? activeThread.muted;
                             markReadMutation.mutate({
                               projectId,
@@ -3060,7 +3071,12 @@ export function ProjectCommsWorkspace({
                                     <Button
                                       type="button"
                                       size="sm"
-                                      disabled={!effectiveCanWrite || !editedTitle.trim() || creatingDigestTaskIdx !== null}
+                                      disabled={
+                                        isThreadTransitioning ||
+                                        !effectiveCanWrite ||
+                                        !editedTitle.trim() ||
+                                        creatingDigestTaskIdx !== null
+                                      }
                                       loading={isCreating}
                                       onClick={() => void handleApproveDigestTask(idx, item)}
                                       data-testid={`comms-digest-create-task-${idx}`}
@@ -3107,7 +3123,8 @@ export function ProjectCommsWorkspace({
                   const msgTimestamp = msg.publishedAt ?? msg.createdAt;
                   const relativeMsgTime = formatRelativeNotificationTime(msgTimestamp, locale);
                   const isOptimisticSyncing = isOptimisticCommsMessageId(msg.id);
-                  const showActionBar = msg.deletedAt === null && !isEditing && !isOptimisticSyncing;
+                  const showActionBar =
+                    msg.deletedAt === null && !isEditing && !isOptimisticSyncing && !isThreadTransitioning;
                   const keepActionBarVisible =
                     reactionPickerMessageId === msg.id ||
                     confirmDeleteMessageId === msg.id ||
@@ -3176,7 +3193,7 @@ export function ProjectCommsWorkspace({
                               onSubmit={(event) => {
                                 event.preventDefault();
                                 const trimmed = editingMessageBody.trim();
-                                if (!trimmed || updateMessageMutation.isPending) return;
+                                if (isThreadTransitioning || !trimmed || updateMessageMutation.isPending) return;
                                 updateMessageMutation.mutate({
                                   projectId,
                                   threadId: activeThread.id,
@@ -3202,7 +3219,7 @@ export function ProjectCommsWorkspace({
                                   type="submit"
                                   size="sm"
                                   loading={updateMessageMutation.isPending}
-                                  disabled={!editingMessageBody.trim()}
+                                  disabled={isThreadTransitioning || !editingMessageBody.trim()}
                                   data-testid={`comms-message-edit-save-${msg.id}`}
                                   className="min-h-11 md:min-h-7"
                                 >
@@ -3230,8 +3247,8 @@ export function ProjectCommsWorkspace({
                               authorUserId={msg.authorUserId}
                               poll={msg.poll}
                               currentUserId={currentUserId}
-                              canWrite={effectiveCanWrite}
-                              canManageProject={effectiveCanManageProject}
+                              canWrite={effectiveCanWrite && !isThreadTransitioning}
+                              canManageProject={effectiveCanManageProject && !isThreadTransitioning}
                             />
                           ) : msg.checkin ? (
                             <ProjectCommsCheckinMessageCard
@@ -3271,7 +3288,7 @@ export function ProjectCommsWorkspace({
                                     key={att.id}
                                     attachment={att}
                                     slug={slug}
-                                    canDelete={canDeleteAtt}
+                                    canDelete={canDeleteAtt && !isThreadTransitioning}
                                     deleting={deleteAttachmentMutation.isPending}
                                     onDelete={() =>
                                       deleteAttachmentMutation.mutate({
@@ -3302,18 +3319,19 @@ export function ProjectCommsWorkspace({
                                     <button
                                       key={emoji}
                                       type="button"
-                                      disabled={!effectiveCanWrite}
+                                      disabled={!effectiveCanWrite || isThreadTransitioning}
                                       aria-pressed={reacted}
                                       data-popping={isPopping ? 'true' : undefined}
-                                      onClick={() =>
+                                      onClick={() => {
+                                        if (!effectiveCanWrite || isThreadTransitioning) return;
                                         reactMessageMutation.mutate({
                                           projectId,
                                           threadId: activeThread.id,
                                           messageId: msg.id,
                                           emoji,
                                           idempotencyKey: crypto.randomUUID(),
-                                        })
-                                      }
+                                        });
+                                      }}
                                       data-testid={`comms-reaction-${msg.id}-${emoji}`}
                                       className={cn(
                                         'inline-flex min-h-11 items-center gap-1 rounded-full border px-2 text-xs tabular-nums transition-colors motion-safe:transition-transform motion-safe:active:scale-95 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7',
@@ -3339,15 +3357,17 @@ export function ProjectCommsWorkspace({
                                       <button
                                         key={emoji}
                                         type="button"
-                                        onClick={() =>
+                                        disabled={!effectiveCanWrite || isThreadTransitioning}
+                                        onClick={() => {
+                                          if (!effectiveCanWrite || isThreadTransitioning) return;
                                           reactMessageMutation.mutate({
                                             projectId,
                                             threadId: activeThread.id,
                                             messageId: msg.id,
                                             emoji,
                                             idempotencyKey: crypto.randomUUID(),
-                                          })
-                                        }
+                                          });
+                                        }}
                                         data-testid={`comms-quick-react-${msg.id}-${emoji}`}
                                         className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full text-sm transition-transform hover:bg-muted motion-safe:active:scale-95 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-7 md:min-h-0 md:min-w-0"
                                       >
@@ -3403,8 +3423,9 @@ export function ProjectCommsWorkspace({
                                   variant="ghost"
                                   size="sm"
                                   loading={convertingMessageId === msg.id}
-                                  disabled={convertToTaskMutation.isPending}
+                                  disabled={isThreadTransitioning || convertToTaskMutation.isPending}
                                   onClick={() => {
+                                    if (isThreadTransitioning || convertToTaskMutation.isPending) return;
                                     setConvertingMessageId(msg.id);
                                     convertToTaskMutation.mutate({
                                       projectId,
@@ -3429,8 +3450,13 @@ export function ProjectCommsWorkspace({
                                       type="button"
                                       aria-pressed={isBookmarked}
                                       aria-label={isBookmarked ? t('comms.bookmarkRemove') : t('comms.bookmarkAdd')}
-                                      disabled={addBookmarkMutation.isPending || removeBookmarkMutation.isPending}
+                                      disabled={
+                                        isThreadTransitioning ||
+                                        addBookmarkMutation.isPending ||
+                                        removeBookmarkMutation.isPending
+                                      }
                                       onClick={() => {
+                                        if (isThreadTransitioning) return;
                                         if (isBookmarked) {
                                           removeBookmarkMutation.mutate({
                                             projectId,
@@ -3476,7 +3502,7 @@ export function ProjectCommsWorkspace({
                                           type="file"
                                           multiple
                                           aria-label={t('comms.attachToMessageButton')}
-                                          disabled={uploadingMessageId === msg.id}
+                                          disabled={isThreadTransitioning || uploadingMessageId === msg.id}
                                           onChange={(e) => {
                                             void handleAttachToExistingMessage(msg.id, e.target.files);
                                             e.target.value = '';
@@ -3521,16 +3547,17 @@ export function ProjectCommsWorkspace({
                                       type="button"
                                       variant="destructive"
                                       size="sm"
-                                      disabled={updateMessageMutation.isPending}
-                                      onClick={() =>
+                                      disabled={isThreadTransitioning || updateMessageMutation.isPending}
+                                      onClick={() => {
+                                        if (isThreadTransitioning || updateMessageMutation.isPending) return;
                                         updateMessageMutation.mutate({
                                           projectId,
                                           threadId: activeThread.id,
                                           messageId: msg.id,
                                           delete: true,
                                           idempotencyKey: crypto.randomUUID(),
-                                        })
-                                      }
+                                        });
+                                      }}
                                       data-testid={`comms-message-confirm-delete-${msg.id}`}
                                       className="min-h-11 px-2 text-xs md:min-h-7"
                                     >
@@ -3657,11 +3684,14 @@ export function ProjectCommsWorkspace({
                           )}
                         </div>
                         <div className="flex flex-wrap items-center gap-2">
-                          <Label htmlFor={`comms-schedule-input-${activeThread.id}`} className="text-xs text-muted-foreground">
+                          <Label
+                            htmlFor={`comms-schedule-input-${replyTargetThreadId ?? activeThread.id}`}
+                            className="text-xs text-muted-foreground"
+                          >
                             {t('comms.scheduleCustomLabel')}
                           </Label>
                           <Input
-                            id={`comms-schedule-input-${activeThread.id}`}
+                            id={`comms-schedule-input-${replyTargetThreadId ?? activeThread.id}`}
                             type="datetime-local"
                             aria-invalid={replyScheduleActive && !replyScheduleValid}
                             value={scheduledForLocal}
@@ -3779,7 +3809,9 @@ export function ProjectCommsWorkspace({
                                   type="button"
                                   variant="ghost"
                                   size="sm"
+                                  disabled={isThreadTransitioning}
                                   onClick={() => {
+                                    if (isThreadTransitioning) return;
                                     setComposerPlusOpen(false);
                                     setPollInitialTarget('thread');
                                     setPollDialogOpen(true);
@@ -3887,8 +3919,8 @@ export function ProjectCommsWorkspace({
         projectId={projectId}
         channels={channels}
         defaultChannelId={selectedChannelId}
-        activeThreadId={activeThread?.id ?? null}
-        activeThreadTitle={activeThread?.title ?? null}
+        activeThreadId={isThreadTransitioning ? null : activeThread?.id ?? null}
+        activeThreadTitle={isThreadTransitioning ? null : activeThread?.title ?? null}
         initialPostTarget={pollInitialTarget}
         onCreated={(res) => {
           setCommsSection('discussions');
@@ -3914,8 +3946,8 @@ export function ProjectCommsWorkspace({
         projectId={projectId}
         channels={channels}
         defaultChannelId={selectedChannelId}
-        activeThreadId={activeThread?.id ?? null}
-        activeThreadTitle={activeThread?.title ?? null}
+        activeThreadId={isThreadTransitioning ? null : activeThread?.id ?? null}
+        activeThreadTitle={isThreadTransitioning ? null : activeThread?.title ?? null}
         onCreated={(res) => {
           if (commsSection !== 'checkins') {
             setSelectedChannelId(res.channelId);
@@ -4291,13 +4323,15 @@ export function ProjectCommsWorkspace({
                 type="button"
                 variant="outline"
                 loading={decisionNoteDraftMutation.isPending}
-                onClick={() =>
+                disabled={isThreadTransitioning}
+                onClick={() => {
+                  if (isThreadTransitioning || decisionNoteDraftMutation.isPending) return;
                   decisionNoteDraftMutation.mutate({
                     projectId,
                     threadId: activeThread.id,
                     locale: locale === 'en' ? 'en' : 'vi',
-                  })
-                }
+                  });
+                }}
                 data-testid="comms-decision-note-regenerate"
                 className="max-md:min-h-11"
               >

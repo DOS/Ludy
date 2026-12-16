@@ -263,6 +263,7 @@ vi.mock('@ludy/ui/components/dropdown-menu', async () => {
     }: { render?: ReactNode; children?: ReactNode; onClick?: (e: unknown) => void } & Record<string, unknown>) => {
       const ctx = useContext(MenuCtx);
       const handleClick = (e: unknown) => {
+        if (rest.disabled) return;
         onClick?.(e);
         ctx.setOpen(!ctx.open);
       };
@@ -1912,6 +1913,7 @@ describe('Wave 22 Slice 2 (#9215): Project Comms 0ms optimistic UI, rollback & k
       );
     });
 
+    testState.calls = [];
     const t2Item = container2.querySelector(`[data-testid="comms-thread-item-${THREAD_2_ID}"]`)!;
     await act(async () => {
       t2Item.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
@@ -1921,6 +1923,25 @@ describe('Wave 22 Slice 2 (#9215): Project Comms 0ms optimistic UI, rollback & k
     expect(container2.querySelector('[aria-busy="true"]')).toBeNull();
     expect(container2.querySelector('[data-testid="comms-messages-list"]')?.className).toContain('opacity-70');
     expect(container2.textContent).toContain('Tin nhắn gốc trong luồng 1');
+
+    // Placeholder Thread 1 actions MUST stay disabled/locked while Thread 2 is loading!
+    const toggleStatusBtn = container2.querySelector('[data-testid="comms-thread-toggle-status"]');
+    const vyTriggerBtn = container2.querySelector('[data-testid="comms-vy-menu-trigger"]');
+    const moreTriggerBtn = container2.querySelector('[data-testid="comms-thread-more-trigger"]');
+    const placeholderReactionBtn = container2.querySelector(`[data-testid="comms-reaction-${MSG_1_ID}-👍"]`);
+    expect(toggleStatusBtn?.disabled).toBe(true);
+    expect(vyTriggerBtn?.disabled).toBe(true);
+    expect(moreTriggerBtn?.disabled).toBe(true);
+    expect(placeholderReactionBtn?.disabled).toBe(true);
+    expect(container2.querySelector(`[data-testid="comms-message-actions-${MSG_1_ID}"]`)).toBeNull();
+
+    await act(async () => {
+      toggleStatusBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      placeholderReactionBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+    expect(testState.calls.some((c) => c.route === 'projects.comms.threads.update')).toBe(false);
+    expect(testState.calls.some((c) => c.route === 'projects.comms.messages.react')).toBe(false);
 
     await act(async () => {
       pendingThread2.resolve({
@@ -1933,6 +1954,10 @@ describe('Wave 22 Slice 2 (#9215): Project Comms 0ms optimistic UI, rollback & k
     });
     await flushMicrotasks();
     expect(container2.textContent).toContain('Nội dung luồng 2 mới');
+    expect(container2.querySelector('[data-testid="comms-thread-toggle-status"]')?.disabled).toBeFalsy();
+    expect(container2.querySelector('[data-testid="comms-vy-menu-trigger"]')?.disabled).toBeFalsy();
+    expect(container2.querySelector('[data-testid="comms-thread-more-trigger"]')?.disabled).toBeFalsy();
+    expect(container2.querySelector(`[data-testid="comms-message-actions-${MSG_2_ID}"]`)).not.toBeNull();
   });
 
   it('skips auto-selecting stale placeholder threads across channel switches and blocks cross-org Comms rollbacks', async () => {
