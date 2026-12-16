@@ -70,10 +70,16 @@ const PIECE_DIGITS_MIN = 3;
 // A toll-free or service number has eight to ten digits and a prefix `contactsIn` does not take ("1900 6600", "1800 1234"): 1800 or 1900, then four to six digits. A plain amount looks the same ("19000000"), so a rest
 // that is all zeros or ends in three zeros is a service number only where the text says what it is ("tổng đài 1900 1000"), or it would make the piece "000" and drop every line with ".000" in it.
 const SERVICE_NUMBER_RE = /(?<![0-9])1[89]00[ .-]?[0-9]{4,6}(?![0-9])/g;
-const SERVICE_CONTEXT_RE = /t[oổ]ng\s*đ[aà]i|hotline|cskh|đư[oờ]ng\s*dây\s*n[oó]ng|miễn\s*phí|ch[aă]m\s*sóc\s*kh[aá]ch/iu;
-function isServiceNumber(match: string, text: string): boolean {
+// The words that say what a number is, and where they must stand: just before it or just after it, with no digit between ("tổng đài 1900 1000", "1900 1000 (hotline)"), not anywhere in the source ("Giao hàng miễn phí,
+// doanh thu 19000000 đồng" does not make the amount a service number: the Codex review of #9163).
+const SERVICE_CONTEXT = '(?:t[oổ]ng\\s*đ[aà]i|hotline|cskh|đư[oờ]ng\\s*dây\\s*n[oó]ng|miễn\\s*phí|ch[aă]m\\s*sóc\\s*kh[aá]ch)';
+// Between the word and the number there is only a sign or a space (and "số"): a word of the sentence in between is another thing the word may be about.
+const SERVICE_CONTEXT_BEFORE_RE = new RegExp(`${SERVICE_CONTEXT}(?:\\s*s[oố])?[^\\p{L}\\p{N}]{0,6}$`, 'iu');
+const SERVICE_CONTEXT_AFTER_RE = new RegExp(`^[^\\p{L}\\p{N}]{0,6}${SERVICE_CONTEXT}`, 'iu');
+function isServiceNumber(match: string, reading: string, at: number): boolean {
   const rest = match.replace(/[^0-9]/g, '').slice(4);
-  return (!/^0+$/.test(rest) && !rest.endsWith('000')) || SERVICE_CONTEXT_RE.test(text.normalize('NFKC'));
+  if (!/^0+$/.test(rest) && !rest.endsWith('000')) return true;
+  return SERVICE_CONTEXT_BEFORE_RE.test(reading.slice(Math.max(0, at - 40), at)) || SERVICE_CONTEXT_AFTER_RE.test(reading.slice(at + match.length, at + match.length + 40));
 }
 
 // What the answer checks read before #9155, kept as readings of their own: a text in ASCII digits with a grouped amount and its currency left out (and, for a source, a date). The new reading below is added to these,
@@ -117,18 +123,28 @@ function sourceReadings(text: string): string[] {
 // A figure written right after a number with a sign between ("0912/345/678/12", "0912:345:678/12") joins it in the reading above: the digits of the groups are taken from the start of a run of groups that make a phone-shaped
 // number, however many groups come after it (at most six groups are put together, and a phone has at most twelve digits).
 const AMOUNT_RUN_RE = /^[1-9]\d{0,2}(?: \d{3}){2,}$/;
-// The amounts written with spaces and a currency word right after them, read in the text before any amount is blanked (the blanking of a later amount leaves its currency word behind, which must not count for this run).
-const CURRENCY_RUN_RE = /(?<![0-9])[1-9]\d{0,2}(?: \d{3}){2,}(?=[ \t]{0,4}(?:đồng|vnđ|vnd|usd|eur|đ|₫)(?![\p{L}\p{N}]))/giu;
-function currencyRunsIn(text: string): ReadonlySet<string> {
-  return new Set(stripInvisibleFormat(asciiDigitsAndMinus(text).replace(/[\p{Zs}\p{Zl}\p{Zp}]/gu, ' ')).match(CURRENCY_RUN_RE) ?? []);
+// The runs of digit groups that are amount-shaped, in the order they stand in the text before any amount is blanked, each with whether a currency word comes right after it (the blanking of a later amount leaves its currency
+// word behind, which must not count for this run; and the same run written twice is two runs, only one of which may have the currency: the Codex review of #9163). The reading is walked in the same order.
+const CURRENCY_AFTER_RE = /^[ \t]{0,4}(?:đồng|vnđ|vnd|usd|eur|đ|₫)(?![\p{L}\p{N}])/iu;
+function amountRunsIn(text: string): ReadonlyMap<string, readonly boolean[]> {
+  const flat = stripInvisibleFormat(asciiDigitsAndMinus(text).replace(/[\p{Zs}\p{Zl}\p{Zp}]/gu, ' '));
+  const runs = new Map<string, boolean[]>();
+  for (const match of flat.matchAll(/[0-9]+(?: [0-9]+)*/g)) {
+    if (!AMOUNT_RUN_RE.test(match[0])) continue;
+    const flags = runs.get(match[0]) ?? [];
+    flags.push(CURRENCY_AFTER_RE.test(flat.slice(match.index + match[0].length, match.index + match[0].length + 8)));
+    runs.set(match[0], flags);
+  }
+  return runs;
 }
-function phoneShapedRuns(reading: string, currencyRuns: ReadonlySet<string>): string[] {
+function phoneShapedRuns(reading: string, amountRuns: ReadonlyMap<string, readonly boolean[]>): string[] {
   const phones: string[] = [];
+  const queues = new Map([...amountRuns].map(([run, flags]) => [run, flags.slice()] as const));
   for (const match of reading.matchAll(/[0-9]+(?: [0-9]+)*/g)) {
     const run = match[0];
     // A run that is an amount written with its currency ("1 050 123 456 đồng": one to three digits, then groups of three, then a currency word right after it) has no number inside it: only the run as a whole is looked at
     // (the Codex review of #9158). Any other run is scanned from every group, since a number may follow a small figure ("Phòng 12 0901 234 567") and a number may look like an amount ("84 912 345 678", "3 090 123 456").
-    const amount = AMOUNT_RUN_RE.test(run) && currencyRuns.has(run);
+    const amount = AMOUNT_RUN_RE.test(run) && queues.get(run)?.shift() === true;
     const groups = run.split(' ');
     for (let from = 0; from < (amount ? 1 : groups.length); from += 1) {
       if (!/^(?:0|84)/.test(groups[from] as string)) continue;
@@ -166,15 +182,15 @@ export function phonePiecesIn(texts: readonly string[]): ReadonlySet<string> {
     }
   };
   for (const text of texts) {
-    const currencyRuns = currencyRunsIn(text);
+    const amountRuns = amountRunsIn(text);
     for (const reading of sourceReadings(text)) {
       for (const contact of contactsIn(reading)) {
         if (!contact.startsWith('tel:')) continue;
         const phone = contact.slice(4);
         if (PHONE_SHAPE_RE.test(phone)) addPieces(phone);
       }
-      for (const match of reading.match(SERVICE_NUMBER_RE) ?? []) if (isServiceNumber(match, text)) addPieces(match.replace(/[^0-9]/g, ''));
-      for (const phone of phoneShapedRuns(reading, currencyRuns)) addPieces(phone);
+      for (const match of reading.matchAll(SERVICE_NUMBER_RE)) if (isServiceNumber(match[0], reading, match.index)) addPieces(match[0].replace(/[^0-9]/g, ''));
+      for (const phone of phoneShapedRuns(reading, amountRuns)) addPieces(phone);
     }
   }
   return pieces;
