@@ -123,13 +123,23 @@ function normalizeFallbackReasonKey(
   }
 }
 
-function draftToEditableState(draft: ProjectKickoffDraft, seqStart: { current: number }): {
+interface KickoffDraftFormState {
   name: string;
   description: string;
   targetOn: string;
   milestones: EditableKickoffMilestone[];
   tasks: EditableKickoffTask[];
-} {
+}
+
+const EMPTY_FORM_DRAFT: KickoffDraftFormState = {
+  name: '',
+  description: '',
+  targetOn: '',
+  milestones: [],
+  tasks: [],
+};
+
+function draftToEditableState(draft: ProjectKickoffDraft, seqStart: { current: number }): KickoffDraftFormState {
   const milestones: EditableKickoffMilestone[] = draft.milestones.map((ms) => ({
     tempId: ms.tempId,
     name: ms.name,
@@ -193,27 +203,19 @@ export function NoteProjectKickoffDialog({
   const confirmKeyRef = useRef<KickoffIdempotencyState | null>(null);
   const submittingRef = useRef(false);
   const nameInputRef = useRef<HTMLInputElement>(null);
-  const wasOpenRef = useRef(false);
+  const wasOpenRef = useRef(open);
   const latestNoteSnapshotRef = useRef({ body: note.body, revision: note.revision });
   latestNoteSnapshotRef.current = { body: note.body, revision: note.revision };
 
-  const initialDraft = useMemo(
-    () => buildClientNoteKickoffPreview(note.title, note.body, { language }),
-    [note.title, note.body, language],
-  );
-
   const [source, setSource] = useState<'deterministic' | 'ai'>('deterministic');
   const [fallbackReason, setFallbackReason] = useState<string | null>(null);
-  const [name, setName] = useState(initialDraft.name);
-  const [description, setDescription] = useState(initialDraft.description ?? '');
+  const [draftForm, setDraftForm] = useState<KickoffDraftFormState>(() =>
+    open
+      ? draftToEditableState(buildClientNoteKickoffPreview(note.title, note.body, { language }), seqRef)
+      : EMPTY_FORM_DRAFT,
+  );
+  const { name, description, targetOn, milestones, tasks } = draftForm;
   const [visibility, setVisibility] = useState<ProjectVisibility>(note.visibility === 'private' ? 'private' : 'org');
-  const [targetOn, setTargetOn] = useState(initialDraft.targetOn ?? '');
-  const [milestones, setMilestones] = useState<EditableKickoffMilestone[]>(() =>
-    draftToEditableState(initialDraft, seqRef).milestones,
-  );
-  const [tasks, setTasks] = useState<EditableKickoffTask[]>(() =>
-    draftToEditableState(initialDraft, seqRef).tasks,
-  );
   const [linkSourceNote, setLinkSourceNote] = useState(canLinkSourceNote);
   const [embedInNote, setEmbedInNote] = useState(editable);
   const [settlingRefine, setSettlingRefine] = useState(false);
@@ -244,16 +246,16 @@ export function NoteProjectKickoffDialog({
       draftVersion: number;
     }) => {
       if (sessionId !== activeSessionRef.current || draftVersion !== draftVersionRef.current) return;
-      const mapped = draftToEditableState(res.proposal, seqRef);
-      setName(mapped.name);
-      setDescription(mapped.description);
-      setTargetOn(mapped.targetOn);
-      setMilestones(mapped.milestones);
-      setTasks(mapped.tasks);
-      setSource(res.source);
-      setFallbackReason(res.source === 'deterministic' ? (res.fallbackReason ?? 'unavailable') : null);
       setRefineError(null);
       setValidationError(null);
+      if (res.source === 'deterministic') {
+        // Preserve existing user edits and current source/taint provenance when no AI proposal is returned.
+        setFallbackReason(res.fallbackReason ?? 'unavailable');
+        return;
+      }
+      setDraftForm(draftToEditableState(res.proposal, seqRef));
+      setSource(res.source);
+      setFallbackReason(null);
       confirmKeyRef.current = null;
     },
     onError: (err: unknown, vars) => {
@@ -337,15 +339,10 @@ export function NoteProjectKickoffDialog({
       activeSessionRef.current += 1;
       draftVersionRef.current = 0;
       const preview = buildClientNoteKickoffPreview(note.title, note.body, { language });
-      const mapped = draftToEditableState(preview, seqRef);
+      setDraftForm(draftToEditableState(preview, seqRef));
       setSource('deterministic');
       setFallbackReason(null);
-      setName(mapped.name);
-      setDescription(mapped.description);
       setVisibility(note.visibility === 'private' ? 'private' : 'org');
-      setTargetOn(mapped.targetOn);
-      setMilestones(mapped.milestones);
-      setTasks(mapped.tasks);
       setLinkSourceNote(note.mine && note.deletedAt === null);
       setEmbedInNote(editable);
       setSettlingRefine(false);
@@ -391,7 +388,7 @@ export function NoteProjectKickoffDialog({
 
   const fallbackBannerMessage = useMemo(() => {
     if (blockedText !== null) return blockedText;
-    if (source === 'deterministic' && fallbackReason !== null) {
+    if (fallbackReason !== null) {
       const key = normalizeFallbackReasonKey(fallbackReason);
       if (key === 'budget' && resetOnLabel) {
         return t('fallback.budgetDate', { resetOn: resetOnLabel });
@@ -399,7 +396,7 @@ export function NoteProjectKickoffDialog({
       return t(`fallback.${key}`);
     }
     return null;
-  }, [blockedText, source, fallbackReason, resetOnLabel, t]);
+  }, [blockedText, fallbackReason, resetOnLabel, t]);
 
   const duplicateMilestoneIds = useMemo(() => findDuplicateMilestoneIds(milestones), [milestones]);
   const selectedTasks = useMemo(() => tasks.filter((task) => task.selected), [tasks]);
@@ -443,27 +440,31 @@ export function NoteProjectKickoffDialog({
     const seq = seqRef.current;
     seqRef.current += 1;
     setValidationError(null);
-    setMilestones((prev) => [
+    setDraftForm((prev) => ({
       ...prev,
-      { tempId: `custom-m-${seq}`, name: '', targetOn: '' },
-    ]);
+      milestones: [...prev.milestones, { tempId: `custom-m-${seq}`, name: '', targetOn: '' }],
+    }));
   };
 
   const updateMilestone = (tempId: string, patch: Partial<EditableKickoffMilestone>) => {
     if (isBusy) return;
     draftVersionRef.current += 1;
     setValidationError(null);
-    setMilestones((prev) => prev.map((ms) => (ms.tempId === tempId ? { ...ms, ...patch } : ms)));
+    setDraftForm((prev) => ({
+      ...prev,
+      milestones: prev.milestones.map((ms) => (ms.tempId === tempId ? { ...ms, ...patch } : ms)),
+    }));
   };
 
   const removeMilestone = (tempId: string) => {
     if (isBusy) return;
     draftVersionRef.current += 1;
     setValidationError(null);
-    setMilestones((prev) => prev.filter((ms) => ms.tempId !== tempId));
-    setTasks((prev) =>
-      prev.map((task) => (task.milestoneTempId === tempId ? { ...task, milestoneTempId: null } : task)),
-    );
+    setDraftForm((prev) => ({
+      ...prev,
+      milestones: prev.milestones.filter((ms) => ms.tempId !== tempId),
+      tasks: prev.tasks.map((task) => (task.milestoneTempId === tempId ? { ...task, milestoneTempId: null } : task)),
+    }));
   };
 
   const addTask = () => {
@@ -472,24 +473,30 @@ export function NoteProjectKickoffDialog({
     const seq = seqRef.current;
     seqRef.current += 1;
     setValidationError(null);
-    setTasks((prev) => [
+    setDraftForm((prev) => ({
       ...prev,
-      {
-        localId: `custom-task-${seq}`,
-        selected: true,
-        title: '',
-        milestoneTempId: milestones.length > 0 ? milestones[0]!.tempId : null,
-        priority: null,
-        dueOn: null,
-      },
-    ]);
+      tasks: [
+        ...prev.tasks,
+        {
+          localId: `custom-task-${seq}`,
+          selected: true,
+          title: '',
+          milestoneTempId: prev.milestones.length > 0 ? prev.milestones[0]!.tempId : null,
+          priority: null,
+          dueOn: null,
+        },
+      ],
+    }));
   };
 
   const updateTask = (localId: string, patch: Partial<EditableKickoffTask>) => {
     if (isBusy) return;
     draftVersionRef.current += 1;
     setValidationError(null);
-    setTasks((prev) => prev.map((task) => (task.localId === localId ? { ...task, ...patch } : task)));
+    setDraftForm((prev) => ({
+      ...prev,
+      tasks: prev.tasks.map((task) => (task.localId === localId ? { ...task, ...patch } : task)),
+    }));
   };
 
   const handleSubmit = (e: FormEvent<HTMLFormElement>) => {
@@ -664,7 +671,7 @@ export function NoteProjectKickoffDialog({
                   aria-invalid={(submitAttempted && name.trim().length === 0) || undefined}
                   onChange={(e) => {
                     draftVersionRef.current += 1;
-                    setName(e.target.value);
+                    setDraftForm((prev) => ({ ...prev, name: e.target.value }));
                     setValidationError(null);
                   }}
                   className="max-md:min-h-11"
@@ -685,7 +692,7 @@ export function NoteProjectKickoffDialog({
                   placeholder={t('descriptionPlaceholder')}
                   onChange={(e) => {
                     draftVersionRef.current += 1;
-                    setDescription(e.target.value);
+                    setDraftForm((prev) => ({ ...prev, description: e.target.value }));
                     setValidationError(null);
                   }}
                   data-testid="note-kickoff-description-input"
@@ -724,7 +731,7 @@ export function NoteProjectKickoffDialog({
                     disabled={isBusy}
                     onChange={(next) => {
                       draftVersionRef.current += 1;
-                      setTargetOn(next);
+                      setDraftForm((prev) => ({ ...prev, targetOn: next }));
                       setValidationError(null);
                     }}
                     inputClassName="max-md:min-h-11"

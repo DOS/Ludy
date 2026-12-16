@@ -16,6 +16,7 @@ import {
   KickoffFromNoteError,
   bindPorts,
   checkProposedKickoff,
+  collectExplicitDatesFromNote,
   noKnowledge,
   parseNoteToProjectKickoffDeterministic,
   proposeKickoffFromNote,
@@ -196,7 +197,7 @@ describe('proposeKickoffFromNote & checkProposedKickoff (#9089)', () => {
     const res = await proposeKickoffFromNote(
       {
         noteTitle: 'Website Launch Q4',
-        noteBody: 'Launch company landing page.\n## Design (2026-12-01)\n- Finalize homepage wireframe',
+        noteBody: 'Launch company landing page by 2026-12-20.\n## Design (2026-12-01)\n- Finalize homepage wireframe (2026-11-28, copy 2026-11-29)',
         language: 'en',
       },
       ports,
@@ -303,6 +304,100 @@ describe('proposeKickoffFromNote & checkProposedKickoff (#9089)', () => {
     });
     expect(droppedChildren.droppedMilestones).toBe(1);
     expect(droppedChildren.droppedTasks).toBe(1);
+  });
+
+  it('enforces explicit date provenance on project targetOn, milestone targetOn, and task dueOn (#9089, #9293)', () => {
+    const hallucinated = checkProposedKickoff(
+      JSON.stringify({
+        name: 'Kế hoạch Q4',
+        description: null,
+        targetOn: '2026-12-31',
+        milestones: [
+          { tempId: 'm-1', name: 'Mốc 1', targetOn: '2026-11-30' },
+          { tempId: 'm-2', name: 'Mốc 2', targetOn: '2026-12-05' },
+        ],
+        tasks: [
+          { title: 'Việc A', milestoneTempId: 'm-1', priority: 'high', dueOn: '2026-11-25' },
+          { title: 'Việc B', milestoneTempId: 'm-2', priority: 'medium', dueOn: '2026-12-03' },
+        ],
+      }),
+      {
+        noteTitle: 'Kế hoạch Q4',
+        noteBody: 'Mục tiêu mốc 2 vào 05/12/2026, hoàn thành Việc B ngày 3-12-2026.',
+      },
+    );
+    expect(hallucinated.proposal.targetOn).toBeNull();
+    expect(hallucinated.proposal.milestones).toEqual([
+      { tempId: 'm-1', name: 'Mốc 1', targetOn: null },
+      { tempId: 'm-2', name: 'Mốc 2', targetOn: '2026-12-05' },
+    ]);
+    expect(hallucinated.proposal.tasks).toEqual([
+      { title: 'Việc A', milestoneTempId: 'm-1', priority: 'high', dueOn: null },
+      { title: 'Việc B', milestoneTempId: 'm-2', priority: 'medium', dueOn: '2026-12-03' },
+    ]);
+
+    // Rejects swapped ISO month/day, yearless dates, URL path dates, hyphenated code suffixes, and invalid calendar dates.
+    const ungrounded = checkProposedKickoff(
+      JSON.stringify({
+        name: 'Edge dates',
+        description: null,
+        targetOn: '2026-05-11',
+        milestones: [
+          { tempId: 'm-1', name: 'Yearless', targetOn: '2026-12-20' },
+          { tempId: 'm-2', name: 'Invalid', targetOn: '2026-02-31' },
+        ],
+        tasks: [
+          { title: 'From URL', milestoneTempId: null, priority: null, dueOn: '2026-12-22' },
+          { title: 'From code suffix', milestoneTempId: null, priority: null, dueOn: '2026-12-24' },
+        ],
+      }),
+      {
+        noteTitle: 'Edge dates',
+        noteBody: [
+          'Chốt trước 2026-11-05.',
+          'Ghi chú 20/12 không ghi năm.',
+          'Link https://example.com/2026/12/22 và mã 2026-12-24-1.',
+          'Ngày sai 2026-02-31 và 31/02/2026.',
+        ].join('\n'),
+      },
+    );
+    expect(ungrounded.proposal.targetOn).toBeNull();
+    expect(ungrounded.proposal.milestones.map((m) => m.targetOn)).toEqual([null, null]);
+    expect(ungrounded.proposal.tasks.map((t) => t.dueOn)).toEqual([null, null]);
+
+    // Accepts ISO, VN (DD/MM/YYYY, D/M/YYYY, DD-MM-YYYY, DD.MM.YYYY, DD/MM/YY, tháng/năm), EN dates, and dates in noteTitle.
+    const fromTitle = checkProposedKickoff(
+      JSON.stringify({ name: 'Title Date', targetOn: '2026-12-28', milestones: [], tasks: [] }),
+      { noteTitle: 'Kế hoạch ra mắt 28/12/2026', noteBody: '- Chốt danh sách' },
+    );
+    expect(fromTitle.proposal.targetOn).toBe('2026-12-28');
+
+    const extracted = collectExplicitDatesFromNote(
+      [
+        'ISO 2026-12-20 và 2026/12/21.',
+        'VN 5/1/2027, 08-12-2026, 15.12.2026, 22/12/26, ngày 7 tháng 2 năm 2027.',
+        'EN Dec 25, 2026 and 18 November 2027.',
+      ].join('\n'),
+    );
+    expect([...extracted].sort()).toEqual([
+      '2026-12-08',
+      '2026-12-15',
+      '2026-12-20',
+      '2026-12-21',
+      '2026-12-22',
+      '2026-12-25',
+      '2027-01-05',
+      '2027-02-07',
+      '2027-05-01',
+      '2027-08-12',
+      '2027-11-18',
+    ].sort());
+
+    const vnTarget = checkProposedKickoff(
+      JSON.stringify({ name: 'VN Launch', targetOn: '2027-01-05', milestones: [], tasks: [] }),
+      { noteTitle: 'VN Launch', noteBody: 'Hạn bàn giao: 5/1/2027.' },
+    );
+    expect(vnTarget.proposal.targetOn).toBe('2027-01-05');
   });
 });
 
