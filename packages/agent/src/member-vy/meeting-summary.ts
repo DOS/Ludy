@@ -15,11 +15,11 @@ import {
   hasStealthControls,
   hasUngroundedMoneyOrScaleWords,
   numberWordsIn,
-  readsLikeInstruction,
 } from '../injection-guards.ts';
 import { dayWordsIn } from '../day-words.ts';
 import { privateText, revealPrivateText, type PrivateText } from '../private-text.ts';
 import { nameGuard } from '../added-names.ts';
+import { citedLinesAt, everyLineEchoes } from './cited-lines.ts';
 import { linkGuardFor } from './link-guard.ts';
 import { GLOSSARY_LINE, glossaryData, glossaryTerms, spellGlossary } from './glossary.ts';
 import { swappedDateGuard } from '../meeting-translation-dates.ts';
@@ -255,7 +255,9 @@ function checkSpeakers(raw: unknown, segments: readonly SummarySegment[], attend
     const name = matches.length === 1 ? (matches[0] as string) : null;
     const said =
       Number.isInteger(claimed) && segments.some((s) => oneLine(s.speakerLabel, SUMMARY_LIMITS.attendeeChars) === label && claimed >= Math.floor(s.startSeconds) && claimed <= Math.ceil(s.endSeconds));
-    if (!labels.has(label) || name === null || !said || takenNames.has(plainName(name)) || usedLabels.has(label) || usedNames.has(name) || speakers.length >= SUMMARY_LIMITS.speakers) {
+    // The lines of that speaker the guess cites all read like an instruction to the model (#9323): a name suggested from them repeats an injected line.
+    const echo = said && everyLineEchoes(citedLinesAt(segments.filter((s) => oneLine(s.speakerLabel, SUMMARY_LIMITS.attendeeChars) === label), claimed));
+    if (!labels.has(label) || name === null || !said || echo || takenNames.has(plainName(name)) || usedLabels.has(label) || usedNames.has(name) || speakers.length >= SUMMARY_LIMITS.speakers) {
       dropped += 1;
       continue;
     }
@@ -603,11 +605,8 @@ export function checkEnhanced(
   // A negation dropped or added against the transcript at the second an added line cites (#7179). Segments of two speakers can overlap a second, so the line is refused only when every clause there that says
   // what it says turns its negation around: a clause of the other speaker cannot make a faithful line look flipped.
   const textAt = (second: number): string => segments.filter((s) => second >= Math.floor(s.startSeconds) && second <= Math.ceil(s.endSeconds)).map((s) => s.text).join(' ');
-  // The lines of the moment an added line cites, each alone: a line Vy adds that rests only on lines that read like an instruction to the model repeats an injected line, so it is dropped (#9323).
-  const echoesInstruction = (second: number): boolean => {
-    const lines = segments.filter((s) => second >= Math.floor(s.startSeconds) && second <= Math.ceil(s.endSeconds));
-    return lines.length > 0 && lines.every((s) => readsLikeInstruction(s.text));
-  };
+  // The lines an added line cites (the ones that start at its second, else the ones that cover it), each alone: a line Vy adds that rests only on lines that read like an instruction to the model repeats an injected line, so it is dropped (#9323).
+  const echoesInstruction = (second: number): boolean => everyLineEchoes(citedLinesAt(segments, second));
   // A name nobody said (#7138): the transcript, a speaker label, the recorder's own notes or the organization's glossary (#4043, #8321) must hold every capitalised mid-sentence word of a line Vy adds, or the line is dropped like one with a foreign figure.
   const addsName = nameGuard([...segments.map((s) => s.text), ...segments.map((s) => s.speakerLabel), ...notes, ...glossary], { prose: true, foldMarks: true });
   // What an added line may repeat letter for letter of a link-like word (#8965): the transcript, the recorder's own notes and the glossary.

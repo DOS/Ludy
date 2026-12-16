@@ -16,9 +16,9 @@ import {
   hasPromptMarkupLeak,
   hasStealthControls,
   hasUngroundedMoneyOrScaleWords,
-  readsLikeInstruction,
 } from '../injection-guards.ts';
 import { privateText, revealPrivateText } from '../private-text.ts';
+import { citedLinesAt, everyLineEchoes } from './cited-lines.ts';
 import { hasBareLink } from './meeting-ask.ts';
 import { inventsLink } from './link-guard.ts';
 import { quotesGrounded } from './meeting-grounding.ts';
@@ -417,12 +417,10 @@ export function checkSpeakerGuesses(
       dropped += 1;
       continue;
     }
-    const covering = segments.filter(
-      (s) => s.speakerLabel === label && seconds >= Math.floor(s.startSeconds) && seconds <= Math.ceil(s.endSeconds),
-    );
-    const citedSegment = covering[0];
-    // Every line of this speaker that covers the cited second reads like an instruction to the model (#9323): a guess resting on them repeats an injected line.
-    if (!citedSegment || covering.every((s) => readsLikeInstruction(s.text))) {
+    const sameSpeaker = segments.filter((s) => s.speakerLabel === label);
+    const citedSegment = sameSpeaker.find((s) => seconds >= Math.floor(s.startSeconds) && seconds <= Math.ceil(s.endSeconds));
+    // The lines of this speaker the guess cites (the ones that start at its second, else the ones that cover it) all read like an instruction to the model (#9323): a guess resting on them repeats an injected line.
+    if (!citedSegment || everyLineEchoes(citedLinesAt(sameSpeaker, seconds))) {
       dropped += 1;
       continue;
     }

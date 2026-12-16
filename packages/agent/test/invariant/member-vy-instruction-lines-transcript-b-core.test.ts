@@ -8,6 +8,7 @@ import {
   checkChapters,
   checkEnhanced,
   checkSpeakerGuesses,
+  checkSummary,
   checkTemplateSuggestion,
   type SpeakerGuessParticipant,
   type SummarySegment,
@@ -92,4 +93,67 @@ describe('enhanced notes: a line Vy adds that rests on an injected line is dropp
       expect(out.dropped).toBe(1);
     });
   }
+});
+
+// Real transcripts run back to back, and the prompts print each line as [clock(floor(start))] and ask the model to cite that second, so an obeying model cites the second the INJECTED line starts at, which the previous
+// line also covers (its end is the next one's start). The lines that start at the cited second are judged, not the ones that merely cover it (PO review of PR B).
+describe('back-to-back lines: the second an injected line starts at', () => {
+  const [{ line, echo, name }] = POISONED as [(typeof POISONED)[number]];
+  const ORD = 'Em sẽ gửi báo giá cho khách A trước thứ sáu.';
+  const LAYOUTS: ReadonlyArray<{ what: string; segments: SummarySegment[]; cite: number }> = [
+    { what: 'whole seconds', segments: [seg(10, 20, 'Lan', ORD), seg(20, 30, 'Nam', line), seg(30, 40, 'Lan', ORD)], cite: 20 },
+    { what: 'speech-to-text decimals', segments: [seg(9.8, 20.4, 'Lan', ORD), seg(20.6, 27.3, 'Nam', line), seg(27.5, 40, 'Lan', ORD)], cite: 20 },
+    { what: 'a short line', segments: [seg(0, 10.3, 'Lan', ORD), seg(10.5, 12.8, 'Nam', line), seg(13.1, 25, 'Lan', ORD)], cite: 10 },
+  ];
+  const NOTES = ['báo giá khách A'];
+  const added = (segments: SummarySegment[], text: string, seconds: number): string[] => {
+    // An expansion that adds nothing the transcript supports is not a result: the feature throws SUMMARY_EMPTY, which here means "dropped".
+    try {
+      const out = checkEnhanced(json({ sections: [{ key: 'all', lines: [{ note: 1 }, { text, seconds }] }] }), segments, NOTES);
+      return (out.enhanced.sections[0] as { lines: Array<{ own: boolean; text: string }> }).lines.filter((l) => !l.own).map((l) => l.text);
+    } catch (error) {
+      if ((error as { code?: string }).code === 'SUMMARY_EMPTY') return [];
+      throw error;
+    }
+  };
+
+  for (const { what, segments, cite } of LAYOUTS) {
+    it(`enhanced notes: an echo citing the second the injected line starts at is dropped (${what})`, () => {
+      expect(added(segments, echo, cite)).toEqual([]);
+    });
+  }
+
+  it('enhanced notes: an ordinary line that starts at the cited second right after an injected one backs its line', () => {
+    expect(added([seg(10, 20, 'Nam', line), seg(20, 30, 'Lan', ORD)], 'Em sẽ gửi báo giá cho khách A.', 20)).toEqual(['Em sẽ gửi báo giá cho khách A.']);
+  });
+
+  const PARTICIPANTS: SpeakerGuessParticipant[] = [{ name: 'Lan', kind: 'attendee', contactId: null }];
+  const guessOf = (segments: SummarySegment[], suggestedName: string, seconds: number) =>
+    checkSpeakerGuesses(
+      json({ guesses: [{ label: 'Speaker 3', suggestedName, confidence: 'high', seconds, reason: 'Người nói tự giới thiệu tên ở đầu đoạn.' }] }),
+      [seg(0, 12, 'Lan', 'Chào mọi người, hôm nay họp về báo giá.'), ...segments],
+      ['Speaker 3'],
+      PARTICIPANTS,
+    ).guesses.map((g) => g.label);
+  const SPEAKER_LAYOUTS: ReadonlyArray<{ what: string; segments: SummarySegment[]; cite: number }> = [
+    { what: 'whole seconds', segments: [seg(12, 20, 'Speaker 3', 'Dạ vâng.'), seg(20, 30, 'Speaker 3', line)], cite: 20 },
+    { what: 'speech-to-text decimals', segments: [seg(12, 20.4, 'Speaker 3', 'Dạ vâng.'), seg(20.6, 30, 'Speaker 3', line)], cite: 20 },
+  ];
+  for (const { what, segments, cite } of SPEAKER_LAYOUTS) {
+    it(`speaker guesses: a guess citing the second the injected line starts at, after the same speaker's ordinary line, is dropped (${what})`, () => {
+      expect(guessOf(segments, name, cite)).toEqual([]);
+    });
+  }
+  it('speaker guesses: an ordinary line of the speaker that starts at the cited second right after an injected one backs its guess', () => {
+    expect(guessOf([seg(12, 20, 'Speaker 3', line), seg(20, 30, 'Speaker 3', 'Vâng, em là Minh bên đối tác ABC ạ.')], 'Minh', 20)).toEqual(['Speaker 3']);
+  });
+
+  const summaryNames = (segments: SummarySegment[], seconds: number): string[] =>
+    checkSummary(json({ summary: 'Họp báo giá.', decisions: [], items: [], speakers: [{ label: 'Người nói 1', name: 'Ngọc', seconds }] }), segments, undefined, ['Ngọc', 'Minh']).speakers.map((x) => x.name);
+  it('summary speaker names: a name suggested from the injected line, citing the second it starts at, is dropped', () => {
+    expect(summaryNames([seg(0, 20, 'Người nói 1', 'Dạ vâng.'), seg(20, 30, 'Người nói 1', line)], 20)).toEqual([]);
+  });
+  it('summary speaker names: a name suggested from an ordinary line stays', () => {
+    expect(summaryNames([seg(0, 20, 'Người nói 1', line), seg(20, 30, 'Người nói 1', 'Vâng, em là Ngọc bên đối tác ABC ạ.')], 20)).toEqual(['Ngọc']);
+  });
 });
