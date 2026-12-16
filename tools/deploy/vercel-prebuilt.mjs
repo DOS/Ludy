@@ -114,13 +114,19 @@ export function parseBool(value) {
   return refuse(`not a boolean: ${JSON.stringify(value)}`);
 }
 
+/** @typedef {(typeof APPS)[keyof typeof APPS]} AppSpec */
+
+/**
+ * @param {unknown} raw
+ * @returns {AppSpec[]}
+ */
 export function parseApps(raw) {
   const text = String(raw ?? '').trim();
   if (text === '' || text.toLowerCase() === 'all') return Object.values(APPS);
   const names = [...new Set(text.split(/[\s,]+/).filter(Boolean))];
   const unknown = names.filter((n) => !Object.hasOwn(APPS, n));
   if (unknown.length) refuse(`unknown app(s): ${unknown.join(', ')} (expected ${Object.keys(APPS).join(', ')})`);
-  return names.map((n) => APPS[n]);
+  return names.map((n) => APPS[/** @type {keyof typeof APPS} */ (n)]);
 }
 
 function plainObject(value, context) {
@@ -164,6 +170,10 @@ export function parseProjects(raw) {
       previewAlias: entry.previewAlias ?? '',
     };
   }
+  const productionDomains = new Set(Object.values(projects.apps).map((a) => a.productionDomain).filter(Boolean));
+  for (const [name, app] of Object.entries(projects.apps)) {
+    if (app.previewAlias && productionDomains.has(app.previewAlias)) refuse(`VERCEL_PREBUILT_PROJECTS_JSON.${name}.previewAlias is a production domain`);
+  }
   return projects;
 }
 
@@ -190,6 +200,11 @@ function specMatches(spec, file) {
   return file === spec;
 }
 
+/**
+ * @param {string[]} files
+ * @param {AppSpec[]} candidates
+ * @returns {AppSpec[]}
+ */
 export function appsTouchedBy(files, candidates) {
   return candidates.filter((spec) => files.some((f) => spec.watch.some((w) => specMatches(w, f))));
 }
@@ -201,8 +216,8 @@ function changedFiles(before, sha) {
     else if (SHA_RE.test(sha)) base = `${sha}^`;
     if (!base) return null;
     execFileSync('git', ['cat-file', '-e', `${base}^{commit}`], { stdio: 'ignore' });
-    const out = execFileSync('git', ['diff', '--name-only', base, sha], { encoding: 'utf8' });
-    return out.split('\n').filter(Boolean);
+    const out = execFileSync('git', ['diff', '--name-only', '--no-renames', '-z', base, sha], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+    return out.split('\0').filter(Boolean);
   } catch {
     return null;
   }
@@ -214,7 +229,9 @@ export function plan({ event, ref, sha, before = '', apps = 'all', buildOnly = '
   if (!SHA_RE.test(sha)) refuse(`not a commit sha: ${JSON.stringify(sha)}`);
   const dryRun = parseBool(buildOnly);
   let selected = parseApps(apps);
-  if (!(event === 'workflow_dispatch' && parseBool(force))) {
+  // A move of `release` is a new backend release: the app is rebuilt whatever changed, so its bundle's build id
+  // (VITE_BUILD) matches the API's /version.
+  if (!(event === 'workflow_dispatch' && parseBool(force)) && ref !== 'release') {
     const changed = files === undefined ? changedFiles(before, sha) : files;
     if (changed === null) console.error('::warning::could not read the pushed diff; building every selected app');
     else selected = appsTouchedBy(changed, selected);

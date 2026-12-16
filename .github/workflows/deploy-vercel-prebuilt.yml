@@ -38,7 +38,8 @@ permissions: {}
 
 concurrency:
   group: vercel-prebuilt-${{ github.ref_name }}-${{ inputs.build_only || 'push' }}
-  cancel-in-progress: ${{ github.ref_name == 'dev' && github.event_name == 'push' }}
+  # Queued, never cancelled: a push builds only the apps it changed, so cancelling it could leave an app undeployed.
+  cancel-in-progress: false
 
 jobs:
   plan:
@@ -119,11 +120,14 @@ jobs:
       - name: Prepare the build (synthetic project, public variables only)
         env:
           VERCEL_PREBUILT_PROJECTS_JSON: ${{ vars.VERCEL_PREBUILT_PROJECTS_JSON }}
-          VERCEL_PUBLIC_ENV_JSON: ${{ matrix.deploy_target == 'production' && vars.VERCEL_PUBLIC_ENV_PROD_JSON || vars.VERCEL_PUBLIC_ENV_BETA_JSON }}
+          PROD_ENV_JSON: ${{ vars.VERCEL_PUBLIC_ENV_PROD_JSON }}
+          BETA_ENV_JSON: ${{ vars.VERCEL_PUBLIC_ENV_BETA_JSON }}
           APP: ${{ matrix.app }}
           TARGET: ${{ matrix.deploy_target }}
           DEPLOYABLE: ${{ matrix.deployable }}
         run: |
+          # Each target reads only its own variable: a missing Production one never falls back to Beta's.
+          if [ "$TARGET" = production ]; then export VERCEL_PUBLIC_ENV_JSON="$PROD_ENV_JSON"; else export VERCEL_PUBLIC_ENV_JSON="$BETA_ENV_JSON"; fi
           node tools/deploy/vercel-prebuilt.mjs prepare-build --app "$APP" --ref "$GITHUB_REF_NAME" --sha "$GITHUB_SHA" \
             --deploy-target "$TARGET" --deployable "$DEPLOYABLE" --github-env "$GITHUB_ENV"
 
@@ -165,7 +169,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: tools/deploy
+          # The project's root directory (and its vercel.json) must exist for `vercel deploy --prebuilt`.
+          sparse-checkout: |
+            tools/deploy
+            apps/${{ matrix.app }}
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:

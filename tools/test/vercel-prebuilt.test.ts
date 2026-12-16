@@ -60,6 +60,11 @@ describe('projects variable', () => {
     expect(() => parseProjects('{"orgId":"team_TESTORG0001","web":{"projectId":"prj_TESTWEB0001","extra":1}}')).toThrow(/unknown key/);
     expect(() => parseProjects('{"orgId":"team_TESTORG0001","web":{"projectId":"prj_TESTWEB0001","previewAlias":"https://x.com"}}')).toThrow(/host name/);
     expect(() => parseProjects('{"orgId":"team_TESTORG0001","api":{}}')).toThrow(/unknown key/);
+    expect(() =>
+      parseProjects(
+        '{"orgId":"team_TESTORG0001","web":{"projectId":"prj_TESTWEB0001","productionDomain":"landing.example.com"},"app":{"projectId":"prj_TESTAPP0001","previewAlias":"landing.example.com"}}',
+      ),
+    ).toThrow(/production domain/);
   });
 });
 
@@ -75,6 +80,11 @@ describe('plan', () => {
   it('deploys the app to Production only from release', () => {
     const out = plan({ ...base, event: 'push', ref: 'release', prodEnabled: 'true' });
     expect(deploys(out)).toEqual([expect.objectContaining({ app: 'app', deploy_target: 'production' })]);
+  });
+
+  it('rebuilds the app on every move of release, even when only the backend changed', () => {
+    const out = plan({ ...base, files: ['apps/kernel/src/a.ts'], event: 'push', ref: 'release', prodEnabled: 'true' });
+    expect(deploys(out).map((e) => e.app)).toEqual(['app']);
   });
 
   it('deploys both apps to preview from dev when the beta switch is on, and nothing when it is off', () => {
