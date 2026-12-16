@@ -51,26 +51,7 @@ export const en = {
       system: 'Match the system',
       light: 'Light',
       dark: 'Dark',
-      voucherPrint: {
-    retry: 'Retry',
-    reversed: 'REVERSED',
-    voided: 'VOIDED',
-    draft: 'DRAFT',
-    company: 'Company',
-    taxCode: 'Tax Code',
-    address: 'Address',
-    voucherNo: 'Voucher No.',
-    date: 'Date',
-    party: 'Party',
-    reason: 'Reason',
-    amount: 'Amount',
-    inWords: 'In words',
-    debit: 'Debit',
-    credit: 'Credit',
-    currency: 'Currency',
-    memo: 'Memo',
-    sign: 'Sign & name',
-  },
+
   },
     orgLeft: 'The owner of {org} revoked this session in that organization, so you have left it. Your other organizations still work.',
     peek: {
@@ -36590,8 +36571,7 @@ export const en = {
         reverse: 'Reverse a journal entry',
       },
       journal_voucher: {
-        print_payload: 'Load voucher print payload',
-        prepare: 'Prepare a general journal voucher proposal',
+                prepare: 'Prepare a general journal voucher proposal',
         record: 'Post a general journal voucher',
       },
       ledger: {
@@ -36788,6 +36768,7 @@ export const en = {
         page: 'List vendors a page at a time',
       },
       voucher: {
+        print_payload: 'Load voucher print payload',
         prepare: 'Prepare a cash or bank voucher proposal',
         record: 'Post a cash or bank voucher',
         get: 'Read one cash or bank voucher for its print view',
