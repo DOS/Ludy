@@ -393,51 +393,50 @@ suite('Analytics V1 Wave 1 Slice 1 core commands and schema (#9060)', () => {
       { name: 'Khach hang mau', kind: 'organization' },
       { actor: asUser(owner), orgId: org.orgId, idempotencyKey: randomUUID() },
     );
-    const stages = await withAdmin(async (c) => {
-      const { rows } = await c.query<{ id: string; kind: string }>(
-        `SELECT id, kind FROM ludy_crm.pipeline_stage WHERE org_id = $1 ORDER BY position ASC`,
-        [org.orgId],
-      );
-      return rows;
-    });
-    const wonStage = stages.find((s) => s.kind === 'won');
-    const lostStage = stages.find((s) => s.kind === 'lost');
-    expect(wonStage).toBeDefined();
-    expect(lostStage).toBeDefined();
+    const openStageId = randomUUID();
+    const wonStageId = randomUUID();
+    const lostStageId = randomUUID();
+    await withAdmin((c) =>
+      c.query(
+        `INSERT INTO ludy_crm.pipeline_stage (org_id, id, name, kind, position)
+         VALUES ($1, $2, 'Moi', 'open', 1), ($1, $3, 'Thang', 'won', 2), ($1, $4, 'Thua', 'lost', 3)`,
+        [org.orgId, openStageId, wonStageId, lostStageId],
+      ),
+    );
 
     // Two open deals: 15,000,000 + 25,000,000 = 40,000,000 VND pipeline.
     await rt.execute(
       'crm.deal.create',
-      { partyId: party.partyId, title: 'Open Deal 1', amount: '15000000', expectedClose: null },
+      { partyId: party.partyId, title: 'Open Deal 1', amount: '15000000', expectedClose: null, stageId: openStageId },
       { actor: asUser(owner), orgId: org.orgId, idempotencyKey: randomUUID() },
     );
     await rt.execute(
       'crm.deal.create',
-      { partyId: party.partyId, title: 'Open Deal 2', amount: '25000000', expectedClose: null },
+      { partyId: party.partyId, title: 'Open Deal 2', amount: '25000000', expectedClose: null, stageId: openStageId },
       { actor: asUser(owner), orgId: org.orgId, idempotencyKey: randomUUID() },
     );
 
     // One won deal: 60,000,000 VND.
     const toWin = await rt.execute<{ id: string; version: number }>(
       'crm.deal.create',
-      { partyId: party.partyId, title: 'Won Deal 1', amount: '60000000', expectedClose: null },
+      { partyId: party.partyId, title: 'Won Deal 1', amount: '60000000', expectedClose: null, stageId: openStageId },
       { actor: asUser(owner), orgId: org.orgId, idempotencyKey: randomUUID() },
     );
     await rt.execute(
       'crm.deal.move',
-      { dealId: toWin.id, version: toWin.version, stageId: wonStage!.id },
+      { dealId: toWin.id, version: toWin.version, stageId: wonStageId },
       { actor: asUser(owner), orgId: org.orgId, idempotencyKey: randomUUID() },
     );
 
     // One lost deal (must not be counted in open or won totals).
     const toLose = await rt.execute<{ id: string; version: number }>(
       'crm.deal.create',
-      { partyId: party.partyId, title: 'Lost Deal 1', amount: '9000000', expectedClose: null },
+      { partyId: party.partyId, title: 'Lost Deal 1', amount: '9000000', expectedClose: null, stageId: openStageId },
       { actor: asUser(owner), orgId: org.orgId, idempotencyKey: randomUUID() },
     );
     await rt.execute(
       'crm.deal.move',
-      { dealId: toLose.id, version: toLose.version, stageId: lostStage!.id },
+      { dealId: toLose.id, version: toLose.version, stageId: lostStageId },
       { actor: asUser(owner), orgId: org.orgId, idempotencyKey: randomUUID() },
     );
 
