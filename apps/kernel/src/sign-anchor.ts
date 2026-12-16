@@ -251,7 +251,9 @@ export async function runSignAnchorSubmit(
       return 'skipped';
     }
     const safeExplorerTemplate =
-      result.explorerUrlTemplate && result.explorerUrlTemplate.length <= 500
+      result.explorerUrlTemplate &&
+      result.explorerUrlTemplate.length <= 500 &&
+      !result.explorerUrlTemplate.includes('#')
         ? result.explorerUrlTemplate
         : null;
     for (const entry of job.entries) {

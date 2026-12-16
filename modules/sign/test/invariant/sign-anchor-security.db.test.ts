@@ -10,7 +10,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelManifest, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import { Runtime, contentGeneration } from '@ludy/kernel-runtime';
+import { Runtime, contentGeneration, fileKey } from '@ludy/kernel-runtime';
 import { signCommands, signManifest, signQueries } from '../../src/index.ts';
 
 type Pool = ReturnType<typeof createPool>;
@@ -78,6 +78,10 @@ suite('eSign hash anchor security invariants (ADR-0069, #9230)', () => {
     const sealedGen = contentGeneration(sealedSha);
     const certGen = contentGeneration(certSha);
 
+    const srcKey = fileKey(params.orgId, srcSha);
+    const sealedKey = fileKey(params.orgId, sealedSha);
+    const certKey = fileKey(params.orgId, certSha);
+
     await adminPool!.query(
       `INSERT INTO ludy_kernel.file (org_id, id, source, filename, content_type, size_bytes, storage_key, generation, sha256, created_by)
        VALUES
@@ -87,16 +91,16 @@ suite('eSign hash anchor security invariants (ADR-0069, #9230)', () => {
       [
         params.orgId,
         fileId,
-        `org/${params.orgId}/sign/${fileId}.pdf`,
+        srcKey,
         srcGen,
         srcSha,
         params.ownerId,
         sealedFileId,
-        `org/${params.orgId}/sign/${sealedFileId}.pdf`,
+        sealedKey,
         sealedGen,
         sealedSha,
         certFileId,
-        `org/${params.orgId}/sign/${certFileId}.json`,
+        certKey,
         certGen,
         certSha,
       ],
@@ -125,15 +129,15 @@ suite('eSign hash anchor security invariants (ADR-0069, #9230)', () => {
         `Invariant Envelope ${params.seed}`,
         params.sourceKind,
         fileId,
-        `org/${params.orgId}/sign/${fileId}.pdf`,
+        srcKey,
         srcGen,
         srcSha,
         sealedFileId,
-        `org/${params.orgId}/sign/${sealedFileId}.pdf`,
+        sealedKey,
         sealedGen,
         sealedSha,
         certFileId,
-        `org/${params.orgId}/sign/${certFileId}.json`,
+        certKey,
         certGen,
         certSha,
         params.certCode,

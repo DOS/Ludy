@@ -10,7 +10,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelManifest, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import { Runtime, contentGeneration } from '@ludy/kernel-runtime';
+import { Runtime, contentGeneration, fileKey } from '@ludy/kernel-runtime';
 import {
   DEFAULT_HASH_ANCHOR_PROVIDER,
   SandboxHashAnchorProvider,
@@ -105,6 +105,10 @@ suite('eSign Slice 95d two-stage post-seal anchor worker E2E on PostgreSQL 17 (#
     const sealedGen = contentGeneration(sealedSha);
     const certGen = contentGeneration(certSha);
 
+    const srcKey = fileKey(orgA, srcSha);
+    const sealedKey = fileKey(orgA, sealedSha);
+    const certKey = fileKey(orgA, certSha);
+
     await adminPool.query(
       `INSERT INTO ludy_kernel.file (org_id, id, source, filename, content_type, size_bytes, storage_key, generation, sha256, created_by)
        VALUES
@@ -114,16 +118,16 @@ suite('eSign Slice 95d two-stage post-seal anchor worker E2E on PostgreSQL 17 (#
       [
         orgA,
         fileId,
-        `org/${orgA}/sign/${fileId}.pdf`,
+        srcKey,
         srcGen,
         srcSha,
         ownerA,
         sealedFileId,
-        `org/${orgA}/sign/${sealedFileId}.pdf`,
+        sealedKey,
         sealedGen,
         sealedSha,
         certFileId,
-        `org/${orgA}/sign/${certFileId}.json`,
+        certKey,
         certGen,
         certSha,
       ],
@@ -150,15 +154,15 @@ suite('eSign Slice 95d two-stage post-seal anchor worker E2E on PostgreSQL 17 (#
         orgA,
         sealedEnvId,
         fileId,
-        `org/${orgA}/sign/${fileId}.pdf`,
+        srcKey,
         srcGen,
         srcSha,
         sealedFileId,
-        `org/${orgA}/sign/${sealedFileId}.pdf`,
+        sealedKey,
         sealedGen,
         sealedSha,
         certFileId,
-        `org/${orgA}/sign/${certFileId}.json`,
+        certKey,
         certGen,
         certSha,
         certCode,

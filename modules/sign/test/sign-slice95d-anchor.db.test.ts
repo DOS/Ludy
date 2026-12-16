@@ -19,7 +19,7 @@ import {
   upsertIdentity,
 } from '@ludy/kernel';
 import { zSignEnvelopeVerifyResult } from '@ludy/kernel-contract';
-import { Runtime, contentGeneration, sha256Hex } from '@ludy/kernel-runtime';
+import { Runtime, contentGeneration, fileKey, sha256Hex } from '@ludy/kernel-runtime';
 import {
   buildAuditCertificateAnchorLines,
   buildCanonicalCertificateArtifact,
@@ -157,6 +157,10 @@ suite('eSign Slice 95d hash anchor receipt product flow on PostgreSQL 17 (#9230)
     const sealedGen = contentGeneration(sealedSha);
     const certGen = contentGeneration(certSha);
 
+    const srcKey = fileKey(params.orgId, srcSha);
+    const sealedKey = fileKey(params.orgId, sealedSha);
+    const certKey = fileKey(params.orgId, certSha);
+
     await adminPool!.query(
       `INSERT INTO ludy_kernel.file (org_id, id, source, filename, content_type, size_bytes, storage_key, generation, sha256, created_by)
        VALUES
@@ -166,16 +170,16 @@ suite('eSign Slice 95d hash anchor receipt product flow on PostgreSQL 17 (#9230)
       [
         params.orgId,
         fileId,
-        `org/${params.orgId}/sign/${fileId}.pdf`,
+        srcKey,
         srcGen,
         srcSha,
         params.ownerId,
         sealedFileId,
-        `org/${params.orgId}/sign/${sealedFileId}.pdf`,
+        sealedKey,
         sealedGen,
         sealedSha,
         certFileId,
-        `org/${params.orgId}/sign/${certFileId}.json`,
+        certKey,
         certGen,
         certSha,
       ],
@@ -203,15 +207,15 @@ suite('eSign Slice 95d hash anchor receipt product flow on PostgreSQL 17 (#9230)
         envelopeId,
         `Test Envelope ${params.seed}`,
         fileId,
-        `org/${params.orgId}/sign/${fileId}.pdf`,
+        srcKey,
         srcGen,
         srcSha,
         sealedFileId,
-        `org/${params.orgId}/sign/${sealedFileId}.pdf`,
+        sealedKey,
         sealedGen,
         sealedSha,
         certFileId,
-        `org/${params.orgId}/sign/${certFileId}.json`,
+        certKey,
         certGen,
         certSha,
         params.certCode,
