@@ -290,9 +290,7 @@ function splitCueVoiceSegmentsLinear(rawLine: string): CueVoiceSegment[] {
     const cleanText = scrubSegmentPlainText(buf);
     buf = '';
     if (!cleanText && !closedVoice && currentVoice === null) return;
-    if (cleanText || (closedVoice && currentVoice !== null)) {
-      segments.push({ voiceSpeaker: currentVoice, text: cleanText, closedVoice });
-    }
+    segments.push({ voiceSpeaker: currentVoice, text: cleanText, closedVoice });
   };
 
   while (i < safeInput.length) {
@@ -765,20 +763,36 @@ export function parseTranscriptLinearClient(
           activeSpeaker = seg.voiceSpeaker;
           activeSpeakerOpen = !seg.closedVoice;
           if (seg.text) currentCueParts.push(seg.text);
-        } else if (seg.text) {
-          if (!activeSpeakerOpen) {
-            const textExtracted = extractSpeakerPrefix(seg.text);
-            if (textExtracted.speaker !== null) {
-              if (currentCueParts.length > 0) {
-                flushCueSegment();
-              }
-              activeSpeaker = textExtracted.speaker;
-              currentCueParts.push(textExtracted.text);
-              continue;
-            }
+          if (seg.closedVoice) {
+            if (currentCueParts.length > 0) flushCueSegment();
+            activeSpeaker = null;
+            activeSpeakerOpen = false;
           }
-          currentCueParts.push(seg.text);
-          if (seg.closedVoice) activeSpeakerOpen = false;
+        } else {
+          if (seg.text) {
+            if (!activeSpeakerOpen) {
+              const textExtracted = extractSpeakerPrefix(seg.text);
+              if (textExtracted.speaker !== null) {
+                if (currentCueParts.length > 0) {
+                  flushCueSegment();
+                }
+                activeSpeaker = textExtracted.speaker;
+                currentCueParts.push(textExtracted.text);
+                if (seg.closedVoice) {
+                  flushCueSegment();
+                  activeSpeaker = null;
+                  activeSpeakerOpen = false;
+                }
+                continue;
+              }
+            }
+            currentCueParts.push(seg.text);
+          }
+          if (seg.closedVoice) {
+            if (currentCueParts.length > 0) flushCueSegment();
+            activeSpeaker = null;
+            activeSpeakerOpen = false;
+          }
         }
       }
     } else {
@@ -788,17 +802,29 @@ export function parseTranscriptLinearClient(
       }
       const segs = splitCueVoiceSegmentsLinear(trimmed);
       if (segs.length === 0) continue;
-      if (segs.some((s) => s.voiceSpeaker !== null)) {
-        pendingHeaderSpeaker = null;
+      if (segs.some((s) => s.voiceSpeaker !== null || s.closedVoice)) {
+        let openVoiceSpeaker = pendingHeaderSpeaker;
         for (const seg of segs) {
-          if (!seg.text) continue;
-          if (seg.voiceSpeaker) {
-            pushParsedUtterance(seg.voiceSpeaker, seg.text);
+          if (seg.voiceSpeaker !== null) {
+            if (seg.text) {
+              pushParsedUtterance(seg.voiceSpeaker, seg.text);
+            }
+            openVoiceSpeaker = seg.closedVoice ? null : seg.voiceSpeaker;
           } else {
-            const extracted = extractSpeakerPrefix(seg.text);
-            pushParsedUtterance(extracted.speaker, extracted.text);
+            if (seg.text) {
+              if (openVoiceSpeaker) {
+                pushParsedUtterance(openVoiceSpeaker, seg.text);
+              } else {
+                const extracted = extractSpeakerPrefix(seg.text);
+                pushParsedUtterance(extracted.speaker, extracted.text);
+              }
+            }
+            if (seg.closedVoice) {
+              openVoiceSpeaker = null;
+            }
           }
         }
+        pendingHeaderSpeaker = openVoiceSpeaker;
         continue;
       }
       const lineText = segs.map((s) => s.text).filter(Boolean).join(' ');

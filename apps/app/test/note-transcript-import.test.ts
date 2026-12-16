@@ -186,6 +186,41 @@ describe('note-transcript-import client utilities (#9410)', () => {
       { title: 'Cần kiểm tra tồn kho.', speaker: 'Minh', dueOn: null },
       { title: 'Nhóm kỹ thuật sẽ hoàn tất hợp đồng ngày mai.', speaker: 'Hà', dueOn: '2026-12-16' },
     ]);
+
+    // Preserves voice speaker state when <v Speaker> and </v> tags sit on their own cue lines.
+    const standaloneVoiceVtt = buildClientTranscriptProposalPreview({
+      transcript: [
+        'WEBVTT',
+        '',
+        '00:00:01.000 --> 00:00:05.000',
+        '<v Lan>',
+        'Cần gửi báo cáo.',
+        '</v>',
+        '<v Minh>',
+        'Cần kiểm tra tồn kho.',
+        '</v>',
+        'Ghi chú chung cần rà soát lại.',
+      ].join('\n'),
+      today: '2026-12-16',
+      language: 'vi',
+    });
+    expect(standaloneVoiceVtt.speakers).toEqual(['Lan', 'Minh']);
+    expect(standaloneVoiceVtt.actionItems).toEqual([
+      { title: 'Cần gửi báo cáo.', speaker: 'Lan', dueOn: null },
+      { title: 'Cần kiểm tra tồn kho.', speaker: 'Minh', dueOn: null },
+      { title: 'Ghi chú chung cần rà soát lại.', speaker: null, dueOn: null },
+    ]);
+
+    // Also preserves standalone <v Speaker> / </v> state when forced to raw txt mode.
+    const standaloneVoiceTxt = parseTranscriptLinearClient(
+      ['<v Lan>', 'Cần gửi báo cáo.', '</v>', '<v Minh>', 'Cần kiểm tra tồn kho.', '</v>'].join('\n'),
+      'txt',
+    );
+    expect(standaloneVoiceTxt.speakers).toEqual(['Lan', 'Minh']);
+    expect(standaloneVoiceTxt.utterances).toEqual([
+      { speaker: 'Lan', text: 'Cần gửi báo cáo.' },
+      { speaker: 'Minh', text: 'Cần kiểm tra tồn kho.' },
+    ]);
   });
 
   it('extracts grounded due dates accurately and builds bounded Markdown without em dashes', () => {
