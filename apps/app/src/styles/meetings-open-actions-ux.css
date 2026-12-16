@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* AI Meeting Notes Open Actions UI/UX polish (#9220): progressive View Transition list reflow,
+/* AI Meeting Notes Open Actions UI/UX polish: progressive View Transition list reflow,
    smooth inline disclosure animations, and content-visibility containment with graceful fallbacks. */
 
 ::view-transition {

@@ -707,7 +707,12 @@ describe('MeetingOpenActions UX Overhaul M2a (#9220)', () => {
     state.queryClient.setQueryData(tabBadgeKey, initial);
 
     const container = await mountOpenActions('vi');
-    await waitUntil(() => container.querySelectorAll('[data-testid="open-action-card"]').length === 2, '2 initial cards');
+    await waitUntil(
+      () =>
+        container.querySelectorAll('[data-testid="open-action-card"]').length === 2 &&
+        container.querySelector('[data-testid="open-action-quick-accept"]') !== null,
+      '2 initial cards',
+    );
 
     // Verify per-row CSS class & viewTransitionName style.
     const cards = container.querySelectorAll('[data-testid="open-action-card"]');
@@ -793,7 +798,8 @@ describe('MeetingOpenActions UX Overhaul M2a (#9220)', () => {
     expect(container.querySelectorAll('[data-testid="open-action-card"]')).toHaveLength(2);
     expect(container.querySelector(`#open-action-accept-form-${idForm}`)).not.toBeNull();
     expect(container.querySelector(`#open-action-title-${idForm}`)?.value).toBe('Tiêu đề đã chỉnh tay');
-    expect(container.querySelector('[data-testid="open-action-accept-error"]')?.textContent).toContain('ACCEPT_FAILED');
+    const secondCard = container.querySelectorAll('[data-testid="open-action-card"]')[1];
+    expect(secondCard?.querySelector('[data-testid="open-action-accept-error"]')?.textContent).toContain('ACCEPT_FAILED');
     expect(currentToasts().at(-1)).toMatchObject({ tone: 'error', message: 'ACCEPT_FAILED' });
   });
 
@@ -822,7 +828,7 @@ describe('MeetingOpenActions UX Overhaul M2a (#9220)', () => {
       });
 
     const container = await mountOpenActions('vi');
-    await waitUntil(() => container.querySelectorAll('[data-testid="open-action-card"]').length === 3, '3 initial cards');
+    await waitUntil(() => container.querySelectorAll('[data-testid="open-action-quick-accept"]').length === 3, '3 initial cards');
 
     const btnA = container.querySelectorAll('[data-testid="open-action-card"]')[0]?.querySelector('[data-testid="open-action-quick-accept"]');
     const btnB = container.querySelectorAll('[data-testid="open-action-card"]')[1]?.querySelector('[data-testid="open-action-quick-accept"]');
@@ -888,8 +894,9 @@ describe('MeetingOpenActions UX Overhaul M2a (#9220)', () => {
 
     // Mount #1: accept A (0ms removal), then unmount while A is still in flight.
     const mount1 = await mountOpenActions('vi');
-    await waitUntil(() => mount1.querySelectorAll('[data-testid="open-action-card"]').length === 3, 'mount1 initial');
-    const btnA = mount1.querySelector(`[data-open-action-id="${idA}"] [data-testid="open-action-quick-accept"]`);
+    await waitUntil(() => mount1.querySelectorAll('[data-testid="open-action-quick-accept"]').length === 3, 'mount1 initial');
+    const btnA = mount1.querySelector(`[data-open-action-id="${idA}"]`)?.querySelector('[data-testid="open-action-quick-accept"]');
+    expect(btnA).not.toBeNull();
     await act(async () => {
       if (btnA) clickNode(btnA);
       await flushAsync();
@@ -900,8 +907,8 @@ describe('MeetingOpenActions UX Overhaul M2a (#9220)', () => {
 
     // Mount #2 (same org, same QueryClient without clear): reads cached [B, C], accepts B before A settles.
     const mount2 = await mountOpenActions('vi');
-    await waitUntil(() => mount2.querySelectorAll('[data-testid="open-action-card"]').length === 2, 'mount2 cached');
-    const btnB = mount2.querySelector(`[data-open-action-id="${idB}"] [data-testid="open-action-quick-accept"]`);
+    await waitUntil(() => mount2.querySelectorAll('[data-testid="open-action-quick-accept"]').length === 2, 'mount2 cached');
+    const btnB = mount2.querySelector(`[data-open-action-id="${idB}"]`)?.querySelector('[data-testid="open-action-quick-accept"]');
     expect(btnB).not.toBeNull();
     await act(async () => {
       if (btnB) clickNode(btnB);
@@ -946,9 +953,10 @@ describe('MeetingOpenActions UX Overhaul M2a (#9220)', () => {
       });
 
     const container = await mountOpenActions('vi');
-    await waitUntil(() => container.querySelectorAll('[data-testid="open-action-card"]').length === 1, 'org A card');
+    await waitUntil(() => container.querySelector('[data-testid="open-action-quick-accept"]') !== null, 'org A card');
 
     const quickBtn = container.querySelector('[data-testid="open-action-quick-accept"]');
+    expect(quickBtn).not.toBeNull();
     await act(async () => {
       if (quickBtn) clickNode(quickBtn);
       await flushAsync();
@@ -985,8 +993,9 @@ describe('MeetingOpenActions UX Overhaul M2a (#9220)', () => {
 
     const liveSession = await mountOpenActionsSession('vi');
     const liveContainer = liveSession.container;
-    await waitUntil(() => liveContainer.querySelectorAll('[data-testid="open-action-card"]').length === 1, 'old cache card');
+    await waitUntil(() => liveContainer.querySelector('[data-testid="open-action-quick-accept"]') !== null, 'old cache card');
     const oldBtn = liveContainer.querySelector('[data-testid="open-action-quick-accept"]');
+    expect(oldBtn).not.toBeNull();
     await act(async () => {
       if (oldBtn) clickNode(oldBtn);
       await flushAsync();
@@ -1000,13 +1009,14 @@ describe('MeetingOpenActions UX Overhaul M2a (#9220)', () => {
       await flushAsync();
     });
     await waitUntil(
-      () =>
-        liveContainer.querySelector(
-          `[data-open-action-id="${freshId}"] [data-testid="open-action-quick-accept"]`,
-        ) !== null,
+      () => {
+        const freshCard = liveContainer.querySelector(`[data-open-action-id="${freshId}"]`);
+        return Boolean(freshCard?.querySelector('[data-testid="open-action-quick-accept"]'));
+      },
       'fresh cache card',
     );
-    const freshBtn = liveContainer.querySelector('[data-testid="open-action-quick-accept"]');
+    const freshBtn = liveContainer.querySelector(`[data-open-action-id="${freshId}"]`)?.querySelector('[data-testid="open-action-quick-accept"]');
+    expect(freshBtn).not.toBeNull();
     await act(async () => {
       if (freshBtn) clickNode(freshBtn);
       await flushAsync();
@@ -1046,7 +1056,7 @@ describe('MeetingOpenActions UX Overhaul M2a (#9220)', () => {
     state.acceptHandler = () => new Promise(() => undefined);
 
     const deferredContainer = await mountOpenActions('vi');
-    await waitUntil(() => deferredContainer.querySelectorAll('[data-testid="open-action-card"]').length === 1, 'deferred org A');
+    await waitUntil(() => deferredContainer.querySelector('[data-testid="open-action-quick-accept"]') !== null, 'deferred org A');
 
     const doc = globalThis.document as unknown as {
       startViewTransition?: ((cb: () => void) => { ready: Promise<void> }) | undefined;
@@ -1060,6 +1070,7 @@ describe('MeetingOpenActions UX Overhaul M2a (#9220)', () => {
         return { ready: Promise.resolve() };
       };
       const deferredBtn = deferredContainer.querySelector('[data-testid="open-action-quick-accept"]');
+      expect(deferredBtn).not.toBeNull();
       await act(async () => {
         if (deferredBtn) clickNode(deferredBtn);
         await flushAsync();
@@ -1099,7 +1110,7 @@ describe('MeetingOpenActions UX Overhaul M2a (#9220)', () => {
       });
 
     const container = await mountOpenActions('vi');
-    await waitUntil(() => container.querySelectorAll('[data-testid="open-action-card"]').length === 1, 'async card');
+    await waitUntil(() => container.querySelector('[data-testid="open-action-quick-accept"]') !== null, 'async card');
 
     const doc = globalThis.document as unknown as {
       startViewTransition?: ((cb: () => void) => { ready: Promise<void> }) | undefined;
@@ -1114,6 +1125,7 @@ describe('MeetingOpenActions UX Overhaul M2a (#9220)', () => {
       };
 
       const btn = container.querySelector('[data-testid="open-action-quick-accept"]');
+      expect(btn).not.toBeNull();
       await act(async () => {
         if (btn) clickNode(btn);
         await flushAsync();
@@ -1384,7 +1396,8 @@ describe('MeetingOpenActions UX Overhaul M2a (#9220)', () => {
     expect(css).toContain('contain: layout style paint');
     expect(css).toContain('@media (prefers-reduced-motion: no-preference)');
     expect(css).toContain('@media (prefers-reduced-motion: reduce)');
-    expect(css).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
-    expect(css).not.toMatch(/\b(?:rgb|rgba|hsl|hsla|oklch|oklab)\(/);
+    const cssWithoutComments = css.replace(/\/\*[\s\S]*?\*\//g, '');
+    expect(cssWithoutComments).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
+    expect(cssWithoutComments).not.toMatch(/\b(?:rgb|rgba|hsl|hsla|oklch|oklab)\(/);
   });
 });
