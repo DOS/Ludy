@@ -1097,7 +1097,18 @@ function wordyStart(chain: readonly string[], complete: boolean): boolean {
   const whole = chain.join('');
   if (phoneStart(whole)) return true;
   const lead = (chain[0] as string).length;
-  return chain.length >= 3 && lead <= 3 && phoneStart(whole.slice(lead));
+  return chain.length >= 3 && lead <= 3 && !scheduleShaped(chain) && phoneStart(whole.slice(lead));
+}
+// (#9319) A list of times read as groups: an hour, then pairs of minutes and hours, ending on minutes ("14 giờ 05, 15 giờ 30, 16 giờ 00" is 14 | 05 15 30 16 00). Its first group is no junk in front of a number: dropping it would leave
+// the minutes and hours to read as the digits of a 0 number. Only this exact shape (an hour of 1 or 2 digits, then 2-digit minutes up to 59 and hours up to 23, in turn) is taken out; it only removes a hold the junk rule adds.
+function scheduleShaped(chain: readonly string[]): boolean {
+  const lead = chain[0] as string;
+  if (lead.length > 2 || Number(lead) > 23 || chain.length < 4 || chain.length % 2 !== 0) return false;
+  for (let i = 1; i < chain.length; i += 1) {
+    const group = chain[i] as string;
+    if (group.length !== 2 || Number(group) > (i % 2 === 1 ? 59 : 23)) return false;
+  }
+  return true;
 }
 const PURE_PHONE_TOKEN = /^[0-9\uff10-\uff19+()\-.\uff0b\uff08\uff09\uff0d\uff0e]+$/u;
 // The tokens that make up the number next to the token at `at`, on one side (step 1: after it, -1: before it): their indexes and how many digits they hold. Small figures that are no number of their own ("4.204", "01-68",
