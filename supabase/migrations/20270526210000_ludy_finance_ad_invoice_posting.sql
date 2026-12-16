@@ -554,6 +554,7 @@ BEGIN
 END $$;
 
 
+
 -- migration-lint: cross-module restated org_purge EXECUTE matrix: revoke from PUBLIC
 REVOKE ALL ON FUNCTION ludy_kernel.org_purge(integer) FROM PUBLIC;
 DO $$
