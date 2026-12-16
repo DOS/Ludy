@@ -69,10 +69,10 @@ suite('finance.debt_offset', () => {
         description: 'Setup',
         legalEntityId: le1,
         lines: [
-          { account: '1311', partyId: p1, debit: '1000000', credit: '0' },
-          { account: '3311', partyId: p1, debit: '0', credit: '400000' },
-          { account: '1111', partyId: null, debit: '0', credit: '1000000' },
-          { account: '1111', partyId: null, debit: '400000', credit: '0' }
+          { account: '131', partyId: p1, debit: '1000000', credit: '0' },
+          { account: '331', partyId: p1, debit: '0', credit: '400000' },
+          { account: '111', partyId: null, debit: '0', credit: '1000000' },
+          { account: '111', partyId: null, debit: '400000', credit: '0' }
         ]
       }
     }, { actor: asUser(u1), orgId: org1, idempotencyKey: randomUUID() });
