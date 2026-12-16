@@ -1428,7 +1428,7 @@ function TaskBoardCard({
       onDragEnd={onDragEnd}
       onDragOver={onDragOverCard}
       onDrop={onDropOnCard}
-      className={`vt-card group rounded-lg border border-border bg-card p-3 transition-all duration-150 hover:border-foreground/25 ${
+      className={`vt-card group rounded-lg border border-border bg-card p-3 transition-[transform,opacity,border-color,box-shadow] duration-150 hover:border-foreground/25 ${
         draggable ? 'cursor-grab active:cursor-grabbing' : ''
       } ${dragging ? 'opacity-60 shadow-sm border-primary/60 motion-safe:rotate-1 motion-safe:scale-[1.01]' : ''} ${
         selected ? 'border-primary/60 bg-primary/5 ring-1 ring-primary' : ''

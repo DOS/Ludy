@@ -1059,6 +1059,83 @@ describe('Wave 22 Slice 3 (#9216): 0ms Optimistic UI & Rollback for Inline Edito
 
     expect(rpcControls.tasksUpdateCalls[1]?.expectedRevision).toBe(2);
     expect(rpcControls.queryClient.getQueryData<ProjectBoard>(boardKey)?.tasks[0]?.revision).toBe(3);
+
+    // 3) Same-field concurrent edits: Priority 'high' succeeds while 'urgent' fails -> rolls back to 'high' (never flashes 'none').
+    const priHighDef = createDeferred<unknown>();
+    const priUrgentDef = createDeferred<unknown>();
+    rpcControls.setMetadataQueue.push(
+      () => priHighDef.promise,
+      () => priUrgentDef.promise,
+    );
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="task-priority-badge"]')!);
+    });
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="inline-priority-option-high"]')!);
+    });
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="task-priority-badge"]')!);
+    });
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="inline-priority-option-urgent"]')!);
+    });
+    expect(rpcControls.queryClient.getQueryData<ProjectBoard>(boardKey)?.tasks[0]?.priority).toBe('urgent');
+    await act(async () => {
+      priHighDef.resolve({
+        projectId: PROJECT_ID,
+        taskId: task.id,
+        priority: 'high',
+        issueType: 'task',
+        milestoneId: MILESTONE_V2.id,
+        labels: [],
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      priUrgentDef.reject(new Error('urgent denied'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(rpcControls.queryClient.getQueryData<ProjectBoard>(boardKey)?.tasks[0]?.priority).toBe('high');
+
+    // 4) Direct consecutive tasks.update edits (Due Date right after Assignee with revision=5) propagate revision=5 synchronously before next queued RPC.
+    const directDue1 = createDeferred<unknown>();
+    const directDue2 = createDeferred<unknown>();
+    const prevTasksUpdateCount = rpcControls.tasksUpdateCalls.length;
+    rpcControls.tasksUpdateQueue.push(
+      () => directDue1.promise,
+      () => directDue2.promise,
+    );
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="task-assignee-chip"]')!);
+    });
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="inline-assignee-option-unassigned"]')!);
+    });
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="task-due-badge"]')!);
+    });
+    const dueInputNext = container.querySelector('[data-testid="inline-due-input"]')!;
+    await act(async () => {
+      setInputValue(dueInputNext, '2027-08-01');
+    });
+    await act(async () => {
+      submitForm(dueInputNext.closest('form')!);
+    });
+    await act(async () => {
+      directDue1.resolve({ taskId: task.id, revision: 5 });
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      directDue2.resolve({ taskId: task.id, revision: 6 });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(rpcControls.tasksUpdateCalls[prevTasksUpdateCount + 1]?.expectedRevision).toBe(5);
+    expect(rpcControls.queryClient.getQueryData<ProjectBoard>(boardKey)?.tasks[0]?.revision).toBe(6);
   });
 
   it('optimistically creates & removes tasks at 0ms in ProjectDetailView, reconciles IDs, rolls back errors, and invokes View Transitions on view switches', async () => {
@@ -1187,6 +1264,55 @@ describe('Wave 22 Slice 3 (#9216): 0ms Optimistic UI & Rollback for Inline Edito
       // Restored cleanly on rollback + error toast!
       expect(container.querySelectorAll('[data-testid="project-task-card"]')).toHaveLength(2);
       expect(rpcControls.toastCalls.some((c) => c.kind === 'error' && String(c.message).includes('remove denied'))).toBe(true);
+
+      // Verify async startViewTransition settling before updateCallback does NOT leak waveDepth.
+      let pendingFrameCb: (() => void) | null = null;
+      (globalThis.document as unknown as { startViewTransition?: unknown }).startViewTransition = (cb: () => void) => {
+        pendingFrameCb = cb;
+        return {
+          ready: Promise.resolve(),
+          updateCallbackDone: Promise.resolve(),
+          finished: Promise.resolve(),
+          skipTransition: () => undefined,
+        };
+      };
+      const invalidateSpy = vi.spyOn(rpcControls.queryClient, 'invalidateQueries');
+      invalidateSpy.mockClear();
+
+      await act(async () => {
+        clickNode(container.querySelector('[data-testid="project-header-add-task-button"]')!);
+      });
+      const asyncDialog = container.querySelector('[data-testid="project-header-add-task-dialog"]')!;
+      await act(async () => {
+        setInputValue(asyncDialog.querySelector('[data-testid="project-header-add-task-title"]')!, 'Async VT fast settle');
+      });
+      await act(async () => {
+        submitForm(asyncDialog.querySelector('form')!);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      // Mutation settled BEFORE animation frame invoked pendingFrameCb: invalidateQueries fired cleanly & delayed frame skips duplicate apply!
+      expect(invalidateSpy).toHaveBeenCalled();
+      invalidateSpy.mockClear();
+      await act(async () => {
+        pendingFrameCb?.();
+      });
+      // Run one more task create synchronously after -> waveDepth must NOT be stuck > 0, so invalidateQueries still fires!
+      (globalThis.document as unknown as { startViewTransition?: unknown }).startViewTransition = startTransitionSpy;
+      await act(async () => {
+        clickNode(container.querySelector('[data-testid="project-header-add-task-button"]')!);
+      });
+      const afterDialog = container.querySelector('[data-testid="project-header-add-task-dialog"]')!;
+      await act(async () => {
+        setInputValue(afterDialog.querySelector('[data-testid="project-header-add-task-title"]')!, 'After async VT wave');
+      });
+      await act(async () => {
+        submitForm(afterDialog.querySelector('form')!);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(invalidateSpy).toHaveBeenCalled();
+      invalidateSpy.mockRestore();
     } finally {
       if (savedMatchMedia !== undefined) {
         (globalThis as Record<string, unknown>).matchMedia = savedMatchMedia;
@@ -1291,6 +1417,18 @@ describe('Wave 22 Slice 3 (#9216): Popover pickers, Drag-lift & Column isolation
     expect(container.querySelector('[data-testid="quick-add-priority-popover"]')).toBeNull();
     expect(container.querySelector('[data-testid="quick-add-form-todo"]')).not.toBeNull();
     expect((globalThis.document as unknown as { activeElement: unknown }).activeElement).toBe(priorityTrigger);
+
+    // Trigger-focused Escape while open also closes Popover without dismissing QuickAdd form.
+    await act(async () => {
+      clickNode(priorityTrigger);
+    });
+    expect(container.querySelector('[data-testid="quick-add-priority-popover"]')).not.toBeNull();
+    await act(async () => {
+      priorityTrigger.dispatchEvent({ type: 'keydown', key: 'Escape', bubbles: true, cancelable: true });
+      await new Promise((r) => setTimeout(r, 15));
+    });
+    expect(container.querySelector('[data-testid="quick-add-priority-popover"]')).toBeNull();
+    expect(container.querySelector('[data-testid="quick-add-form-todo"]')).not.toBeNull();
 
     // Select Priority via Popover option & verify List mode also has zero <select>.
     await act(async () => {

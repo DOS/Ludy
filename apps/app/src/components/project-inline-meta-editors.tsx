@@ -22,6 +22,7 @@ import { errorMessage, orpc } from '../lib/api.ts';
 import { browserTimeZone } from '../lib/my-work.ts';
 import {
   applyOptimisticTaskFieldPatch,
+  commitOptimisticTaskFieldBaseline,
   finishOptimisticTaskFieldPatch,
   invalidateClientProjectQueries,
   readLatestTaskRevision,
@@ -147,6 +148,13 @@ export function InlinePopoverSelect<T extends string>({
         aria-expanded={open}
         disabled={disabled}
         onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => {
+          if (open && e.key === 'Escape') {
+            e.preventDefault();
+            e.stopPropagation();
+            closeAndReturnFocus();
+          }
+        }}
         render={
           <button
             ref={triggerRef}
@@ -301,6 +309,9 @@ export function InlinePriorityEditor({
         field: 'priority',
         patch: { priority: vars.priority },
       }),
+    onSuccess: (_data, vars, ctx) => {
+      commitOptimisticTaskFieldBaseline(activeQueryClient, ctx, { priority: vars.priority });
+    },
     onError: (err, _vars, ctx) => {
       rollbackOptimisticTaskFieldPatch(activeQueryClient, ctx);
       toast(errorMessage(err), 'error');
@@ -357,6 +368,13 @@ export function InlinePriorityEditor({
         data-empty={priority === 'none' ? 'true' : undefined}
         aria-label={t('inlineMeta.editPriorityAria', { value: priorityLabel })}
         onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => {
+          if (open && e.key === 'Escape') {
+            e.preventDefault();
+            e.stopPropagation();
+            closeAndFocusTrigger();
+          }
+        }}
         render={
           <button
             ref={triggerRef}
@@ -464,12 +482,16 @@ export function InlineAssigneeEditor({
       serializeTaskMutation(activeQueryClient, vars.id, async () => {
         const latestRev = readLatestTaskRevision(activeQueryClient, vars.id, vars.expectedRevision, projectId);
         const payload = latestRev !== undefined ? { ...vars, expectedRevision: latestRev } : vars;
-        if (typeof baseUpdateTask.mutationFn === 'function') {
-          return (baseUpdateTask.mutationFn as (v: AssigneeUpdateVars) => Promise<TaskUpdateResult | undefined>)(
-            payload,
-          );
+        const res =
+          typeof baseUpdateTask.mutationFn === 'function'
+            ? await (baseUpdateTask.mutationFn as (v: AssigneeUpdateVars) => Promise<TaskUpdateResult | undefined>)(
+                payload,
+              )
+            : await orpc.tasks.update.call(payload);
+        if (res && typeof res.revision === 'number') {
+          updateOptimisticTaskRevision(activeQueryClient, vars.id, res.revision, projectId);
         }
-        return orpc.tasks.update.call(payload);
+        return res;
       }),
     onMutate: (vars) =>
       applyOptimisticTaskFieldPatch(activeQueryClient, {
@@ -478,10 +500,13 @@ export function InlineAssigneeEditor({
         field: 'assigneePositionId',
         patch: { assigneePositionId: vars.assigneePositionId },
       }),
-    onSuccess: (res, vars) => {
+    onSuccess: (res, vars, ctx) => {
       if (res && typeof res.revision === 'number') {
         updateOptimisticTaskRevision(activeQueryClient, vars.id, res.revision, projectId);
       }
+      commitOptimisticTaskFieldBaseline(activeQueryClient, ctx, {
+        assigneePositionId: vars.assigneePositionId,
+      });
     },
     onError: (err, _vars, ctx) => {
       rollbackOptimisticTaskFieldPatch(activeQueryClient, ctx);
@@ -551,6 +576,13 @@ export function InlineAssigneeEditor({
         data-testid="task-assignee-chip"
         aria-label={t('inlineMeta.editAssigneeAria', { value: seat.label })}
         onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => {
+          if (open && e.key === 'Escape') {
+            e.preventDefault();
+            e.stopPropagation();
+            closeAndFocusTrigger();
+          }
+        }}
         render={
           <button
             ref={triggerRef}
@@ -694,6 +726,16 @@ export function InlineMilestoneEditor({
         },
       });
     },
+    onSuccess: (_data, vars, ctx) => {
+      const nextMilestoneName =
+        vars.milestoneId !== null
+          ? (milestones.find((m) => m.id === vars.milestoneId)?.name ?? null)
+          : null;
+      commitOptimisticTaskFieldBaseline(activeQueryClient, ctx, {
+        milestoneId: vars.milestoneId,
+        milestoneName: nextMilestoneName,
+      });
+    },
     onError: (err, _vars, ctx) => {
       rollbackOptimisticTaskFieldPatch(activeQueryClient, ctx);
       toast(errorMessage(err), 'error');
@@ -758,6 +800,13 @@ export function InlineMilestoneEditor({
         data-empty={!task.milestoneName ? 'true' : undefined}
         aria-label={t('inlineMeta.editMilestoneAria', { value: currentLabel })}
         onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => {
+          if (open && e.key === 'Escape') {
+            e.preventDefault();
+            e.stopPropagation();
+            closeAndFocusTrigger();
+          }
+        }}
         render={
           <button
             ref={triggerRef}
@@ -877,12 +926,16 @@ export function InlineDueDateEditor({
       serializeTaskMutation(activeQueryClient, vars.id, async () => {
         const latestRev = readLatestTaskRevision(activeQueryClient, vars.id, vars.expectedRevision, projectId);
         const payload = latestRev !== undefined ? { ...vars, expectedRevision: latestRev } : vars;
-        if (typeof baseUpdateTask.mutationFn === 'function') {
-          return (baseUpdateTask.mutationFn as (v: DueUpdateVars) => Promise<TaskUpdateResult | undefined>)(
-            payload,
-          );
+        const res =
+          typeof baseUpdateTask.mutationFn === 'function'
+            ? await (baseUpdateTask.mutationFn as (v: DueUpdateVars) => Promise<TaskUpdateResult | undefined>)(
+                payload,
+              )
+            : await orpc.tasks.update.call(payload);
+        if (res && typeof res.revision === 'number') {
+          updateOptimisticTaskRevision(activeQueryClient, vars.id, res.revision, projectId);
         }
-        return orpc.tasks.update.call(payload);
+        return res;
       }),
     onMutate: (vars) =>
       applyOptimisticTaskFieldPatch(activeQueryClient, {
@@ -891,10 +944,11 @@ export function InlineDueDateEditor({
         field: 'due',
         patch: { due: vars.due },
       }),
-    onSuccess: (res, vars) => {
+    onSuccess: (res, vars, ctx) => {
       if (res && typeof res.revision === 'number') {
         updateOptimisticTaskRevision(activeQueryClient, vars.id, res.revision, projectId);
       }
+      commitOptimisticTaskFieldBaseline(activeQueryClient, ctx, { due: vars.due });
     },
     onError: (err, _vars, ctx) => {
       rollbackOptimisticTaskFieldPatch(activeQueryClient, ctx);
@@ -987,6 +1041,13 @@ export function InlineDueDateEditor({
         data-empty={!task.due ? 'true' : undefined}
         aria-label={t('inlineMeta.editDueAria', { value: dueDisplayText })}
         onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => {
+          if (open && e.key === 'Escape') {
+            e.preventDefault();
+            e.stopPropagation();
+            closeAndFocusTrigger();
+          }
+        }}
         render={
           <button
             ref={triggerRef}

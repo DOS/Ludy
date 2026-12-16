@@ -212,6 +212,8 @@ import { runViewTransition } from '../lib/view-transition.ts';
 import {
   applyOptimisticTaskCreate,
   applyOptimisticTaskRemove,
+  beginProjectBoardWave,
+  cancelProjectBoardQueries,
   endProjectBoardWave,
   invalidateClientProjectQueries,
   reconcileOptimisticTaskCreate,
@@ -1567,15 +1569,18 @@ export function ProjectDetailView({
     value: OptimisticCreateTaskContext | undefined;
     serverTaskId?: string | undefined;
     cancelled: boolean;
+    settled: boolean;
   };
   const baseCreateTask = orpc.projects.createTask.mutationOptions<CreateTaskMutateHolder>();
   const createTask = useMutation({
     ...baseCreateTask,
     onMutate: (vars) => {
-      const holder: CreateTaskMutateHolder = { value: undefined, cancelled: false };
+      cancelProjectBoardQueries(activeQueryClient);
+      beginProjectBoardWave(activeQueryClient);
+      const holder: CreateTaskMutateHolder = { value: undefined, cancelled: false, settled: false };
       runViewTransition(
         () => {
-          if (holder.cancelled) return;
+          if (holder.cancelled || holder.settled) return;
           const created = applyOptimisticTaskCreate(activeQueryClient, {
             projectId: vars.projectId,
             title: vars.title,
@@ -1590,6 +1595,7 @@ export function ProjectDetailView({
             issueType: vars.issueType,
             milestoneId: vars.milestoneId,
             labelIds: vars.labelIds,
+            beginWave: false,
           });
           if (holder.serverTaskId) {
             reconcileOptimisticTaskCreate(activeQueryClient, created, holder.serverTaskId);
@@ -1616,7 +1622,8 @@ export function ProjectDetailView({
       }
       toast(errorMessage(err), 'error');
     },
-    onSettled: () => {
+    onSettled: (_data, _err, _vars, holder) => {
+      if (holder) holder.settled = true;
       endProjectBoardWave(activeQueryClient, () => {
         invalidateClientProjectQueries(activeQueryClient, refreshProjectQueries);
       });
@@ -1626,18 +1633,22 @@ export function ProjectDetailView({
   type RemoveTaskMutateHolder = {
     value: OptimisticRemoveTaskContext | undefined;
     cancelled: boolean;
+    settled: boolean;
   };
   const baseRemoveTask = orpc.projects.removeTask.mutationOptions<RemoveTaskMutateHolder>();
   const removeTask = useMutation({
     ...baseRemoveTask,
     onMutate: (vars) => {
-      const holder: RemoveTaskMutateHolder = { value: undefined, cancelled: false };
+      cancelProjectBoardQueries(activeQueryClient);
+      beginProjectBoardWave(activeQueryClient);
+      const holder: RemoveTaskMutateHolder = { value: undefined, cancelled: false, settled: false };
       runViewTransition(
         () => {
-          if (holder.cancelled) return;
+          if (holder.cancelled || holder.settled) return;
           holder.value = applyOptimisticTaskRemove(activeQueryClient, {
             projectId: vars.projectId,
             taskId: vars.taskId,
+            beginWave: false,
           });
         },
         { cardMorph: view === 'board' || view === 'list' },
@@ -1651,7 +1662,8 @@ export function ProjectDetailView({
       }
       toast(errorMessage(err), 'error');
     },
-    onSettled: () => {
+    onSettled: (_data, _err, _vars, holder) => {
+      if (holder) holder.settled = true;
       endProjectBoardWave(activeQueryClient, () => {
         invalidateClientProjectQueries(activeQueryClient, refreshProjectQueries);
       });

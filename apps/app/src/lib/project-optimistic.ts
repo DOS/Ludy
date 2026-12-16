@@ -251,6 +251,21 @@ export function rollbackOptimisticTaskFieldPatch(
   }
 }
 
+/** Advances pre-wave field baseline after an earlier in-flight edit commits so later sibling rollbacks keep committed state. */
+export function commitOptimisticTaskFieldBaseline(
+  client: QueryClient,
+  ctx: OptimisticFieldContext | undefined,
+  committedPatch: Partial<ProjectTaskCard>,
+): void {
+  if (!ctx) return;
+  const state = trackerFor(client);
+  const baseline = state.fields.get(fieldKey(ctx.taskId, ctx.field));
+  if (!baseline || baseline.pendingCount <= 1) return;
+  for (const [kHash, saved] of baseline.snapshots) {
+    baseline.snapshots.set(kHash, { ...saved, ...committedPatch });
+  }
+}
+
 export function finishOptimisticTaskFieldPatch(
   client: QueryClient,
   ctx: OptimisticFieldContext | undefined,
@@ -349,10 +364,13 @@ export function applyOptimisticTaskCreate(
     issueType?: ProjectTaskIssueType | undefined;
     milestoneId?: string | null | undefined;
     labelIds?: readonly string[] | undefined;
+    beginWave?: boolean | undefined;
   },
 ): OptimisticCreateTaskContext {
-  cancelProjectBoardQueries(client);
-  beginProjectBoardWave(client);
+  if (input.beginWave !== false) {
+    cancelProjectBoardQueries(client);
+    beginProjectBoardWave(client);
+  }
 
   const tempId = crypto.randomUUID();
   const nowIso = new Date().toISOString();
@@ -465,10 +483,12 @@ export interface OptimisticRemoveTaskContext {
 
 export function applyOptimisticTaskRemove(
   client: QueryClient,
-  opts: { projectId: string; taskId: string },
+  opts: { projectId: string; taskId: string; beginWave?: boolean | undefined },
 ): OptimisticRemoveTaskContext {
-  cancelProjectBoardQueries(client);
-  beginProjectBoardWave(client);
+  if (opts.beginWave !== false) {
+    cancelProjectBoardQueries(client);
+    beginProjectBoardWave(client);
+  }
 
   const snapshots: OptimisticRemoveTaskContext['snapshots'] = [];
   const entries = matchingBoardEntries(client, { projectId: opts.projectId });
