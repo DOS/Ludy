@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The scrub no longer returns the number behind a link, an address or a scheme word that it removes (#9140, part 1; the independent review of #9119): the groups of such a number are joined by a character the phone runs
 // do not strip ("912/345/678"), so once the token in front of it was gone the number alone was neither stripped nor held. A phone word now stands in the judged text where the token was, and the scrub fails closed.
+// Moved here from the ordinary tests (review of #9142) so that the invariant suite runs it from the base branch and a pull request cannot loosen the scrub and these cases together. Self-contained: it imports only the code under test.
 import { describe, expect, it } from 'vitest';
-import { holdsContactDetail, scrubContactDetails } from '../src/contact-detail.ts';
+import { holdsContactDetail, scrubContactDetails } from '../../src/contact-detail.ts';
 
 // No run of three digits of the number is left in a scrub result.
 const keepsNoDigitsOf = (result: string): boolean => !/912|345|678|584/u.test(result);
