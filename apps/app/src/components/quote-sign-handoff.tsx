@@ -500,7 +500,11 @@ export function isCompletedSignQuoteBannerVisible(
   signEnabled: boolean,
 ): envelope is SignEnvelopeBySourceItem {
   return Boolean(
-    signEnabled && envelope && envelope.status === 'completed' && !isDraftSignEnvelopeStale(quote, envelope),
+    signEnabled &&
+      (quote.status === 'sent' || quote.status === 'accepted') &&
+      envelope &&
+      envelope.status === 'completed' &&
+      !isDraftSignEnvelopeStale(quote, envelope),
   );
 }
 
@@ -540,8 +544,14 @@ export function useOrderInvoiceDraft(
     ...orpc.crm.salesOrders.handoff.queryOptions({ input: { orderId: orderId ?? '' } }),
     enabled: Boolean(orderId) && enabled,
   });
+  const prevOrderId = useRef(orderId);
   const attempt = useRef<KeyHolder | null>(null);
   const sent = useRef<{ handoff: SalesOrderHandoff; lineNos?: number[] } | null>(null);
+  if (prevOrderId.current !== orderId) {
+    prevOrderId.current = orderId;
+    attempt.current = null;
+    sent.current = null;
+  }
   const plan = invoicePlan(read.data?.lines ?? [], new Set(held?.keys()));
   const skipped = plan.skipped;
   const allSkipped = allDiscounted(plan);
@@ -649,10 +659,11 @@ export function QuoteSignHandoff(props: QuoteSignHandoffProps) {
 export interface QuoteSignedBannerProps {
   quote: QuoteSignSource & Pick<QuoteSummary, 'version'>;
   canEdit: boolean;
-  signEnabled?: boolean;
-  envelope?: SignEnvelopeBySourceItem | null;
+  signEnabled?: boolean | undefined;
+  envelope?: SignEnvelopeBySourceItem | null | undefined;
   confirmedOrder?: Pick<SalesOrderSummary, 'id' | 'number'> | null | undefined;
-  onAccepted?: (decided: QuoteDecided) => void;
+  heldLines?: ReadonlyMap<number, 'draft' | 'issued'> | null | undefined;
+  onAccepted?: ((decided: QuoteDecided) => void) | undefined;
 }
 
 function QuoteSignedBannerView({
@@ -660,12 +671,14 @@ function QuoteSignedBannerView({
   canEdit,
   envelope,
   confirmedOrder,
+  heldLines,
   onAccepted,
 }: {
   quote: QuoteSignSource & Pick<QuoteSummary, 'version'>;
   canEdit: boolean;
   envelope: SignEnvelopeBySourceItem;
   confirmedOrder?: Pick<SalesOrderSummary, 'id' | 'number'> | null | undefined;
+  heldLines?: ReadonlyMap<number, 'draft' | 'issued'> | null | undefined;
   onAccepted?: ((decided: QuoteDecided) => void) | undefined;
 }) {
   const t = useTranslations('quotes.sign');
@@ -713,20 +726,23 @@ function QuoteSignedBannerView({
   const withFinance = financeModuleInstalled();
   const orderId = activeOrder?.id;
   const invoiceReadEnabled = Boolean(canEdit && withFinance && isAccepted && orderId);
+  const needsOwnInvoiceStates = invoiceReadEnabled && heldLines === undefined;
   const invoiceStates = useQuery({
     ...orpc.einvoice.drafts.orderLines.queryOptions({ input: { orderIds: orderId ? [orderId] : [] } }),
-    enabled: invoiceReadEnabled,
+    enabled: needsOwnInvoiceStates,
     retry: false,
   });
-  const heldMap =
-    orderId && invoiceStates.data
-      ? new Map(
-          (invoiceStates.data.orders.find((x) => x.orderId === orderId)?.lines ?? []).map(
-            (l) => [l.lineNo, l.state] as const,
-          ),
-        )
-      : undefined;
-  const draft = useOrderInvoiceDraft(orderId, invoiceReadEnabled, heldMap);
+  const resolvedHeldMap =
+    heldLines !== undefined
+      ? (heldLines ?? undefined)
+      : orderId && invoiceStates.data
+        ? new Map(
+            (invoiceStates.data.orders.find((x) => x.orderId === orderId)?.lines ?? []).map(
+              (l) => [l.lineNo, l.state] as const,
+            ),
+          )
+        : undefined;
+  const draft = useOrderInvoiceDraft(orderId, invoiceReadEnabled, resolvedHeldMap);
   const completedDay = envelope.completedAt ? formatDate(vietnamDate(envelope.completedAt), locale) : null;
 
   return (
@@ -802,8 +818,19 @@ function QuoteSignedBannerView({
           {canEdit && withFinance && !draft.hidden && !draft.allSkipped && !draft.invoice.isSuccess && (
             <p className="text-xs text-muted-foreground">{t('signedInvoiceHint')}</p>
           )}
-          {canEdit && withFinance && draft.allSkipped && (
-            <p className="text-xs text-muted-foreground">{t('signedInvoiceAllDiscounted')}</p>
+          {canEdit && withFinance && draft.partial && draft.open.length > 0 && !draft.invoice.isSuccess && (
+            <p className="text-xs text-muted-foreground" data-testid="quote-signed-invoice-open-lines">
+              {t('signedInvoiceOpenLines', { lines: draft.open.join(', ') })}
+            </p>
+          )}
+          {canEdit && withFinance && !draft.invoice.isSuccess && (
+            draft.allSkipped ? (
+              <p className="text-xs text-muted-foreground">{t('signedInvoiceAllDiscounted')}</p>
+            ) : draft.skipped.length > 0 ? (
+              <p className="text-xs text-muted-foreground" data-testid="quote-signed-invoice-discounted">
+                {t('signedInvoiceDiscounted', { lines: draft.skipped.join(', ') })}
+              </p>
+            ) : null
           )}
           {canEdit && withFinance && draft.hidden && !draft.invoice.isSuccess && (
             <p className="text-xs text-muted-foreground" data-testid="quote-signed-invoice-already">
@@ -811,7 +838,7 @@ function QuoteSignedBannerView({
               <Link
                 to="/$slug/sales-invoices"
                 params={{ slug }}
-                className="inline-flex min-h-11 md:min-h-0 items-center text-link hover:underline"
+                className="inline-flex min-h-11 md:min-h-0 items-center text-link hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
               >
                 {t('signedInvoiceOpen')}
               </Link>
@@ -826,7 +853,7 @@ function QuoteSignedBannerView({
               <Link
                 to="/$slug/sales-invoices"
                 params={{ slug }}
-                className="inline-flex min-h-11 md:min-h-0 items-center text-link hover:underline"
+                className="inline-flex min-h-11 md:min-h-0 items-center text-link hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
               >
                 {t('signedInvoiceOpen')}
               </Link>
@@ -849,6 +876,7 @@ function QuoteSignedBannerOwn(props: Omit<QuoteSignedBannerProps, 'envelope' | '
       canEdit={props.canEdit}
       envelope={envelope}
       confirmedOrder={props.confirmedOrder}
+      heldLines={props.heldLines}
       onAccepted={props.onAccepted}
     />
   );
@@ -868,6 +896,7 @@ export function QuoteSignedBanner(props: QuoteSignedBannerProps) {
         canEdit={props.canEdit}
         envelope={props.envelope}
         confirmedOrder={props.confirmedOrder}
+        heldLines={props.heldLines}
         onAccepted={props.onAccepted}
       />
     );
@@ -877,6 +906,7 @@ export function QuoteSignedBanner(props: QuoteSignedBannerProps) {
       quote={props.quote}
       canEdit={props.canEdit}
       confirmedOrder={props.confirmedOrder}
+      heldLines={props.heldLines}
       onAccepted={props.onAccepted}
     />
   );

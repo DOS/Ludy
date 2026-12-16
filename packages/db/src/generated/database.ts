@@ -5433,7 +5433,6 @@ export interface KernelConversationNoteTable {
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   actor_origin: ColumnType<string, string | undefined, NotGranted>;
   tainted: ColumnType<boolean, boolean | undefined, NotGranted>;
-  accepted_envelope_id: string | null;
 }
 
 /** ludy_kernel.conversation_read */

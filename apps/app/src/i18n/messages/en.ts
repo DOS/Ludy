@@ -16435,6 +16435,7 @@ export const en = {
       signedAcceptedOrder: 'Order {number} created.',
       signedInvoiceButton: 'Create invoice',
       signedInvoiceHint: 'Create an invoice draft right from this confirmed order.',
+      signedInvoiceOpenLines: '"Create invoice" will invoice line {lines}.',
       signedInvoiceDone: 'The invoice draft was created.',
       signedInvoiceDiscounted: 'Line {lines} has a discount, so it is not on the invoice yet.',
       signedInvoiceAllDiscounted: 'Every goods line has a discount, so no invoice can be made yet.',

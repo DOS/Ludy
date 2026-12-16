@@ -16436,6 +16436,7 @@ export const vi = {
       signedAcceptedOrder: 'Đã tạo đơn hàng {number}.',
       signedInvoiceButton: 'Lập hóa đơn',
       signedInvoiceHint: 'Tạo ngay bản nháp hóa đơn từ đơn hàng vừa xác nhận.',
+      signedInvoiceOpenLines: 'Bấm "Lập hóa đơn" sẽ lập cho dòng {lines}.',
       signedInvoiceDone: 'Đã tạo bản nháp hóa đơn.',
       signedInvoiceDiscounted: 'Dòng {lines} có chiết khấu nên chưa vào hóa đơn.',
       signedInvoiceAllDiscounted: 'Mọi dòng hàng đều có chiết khấu nên chưa lập hóa đơn được.',

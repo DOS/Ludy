@@ -4,7 +4,7 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { SIGN_BY_SOURCE_MAX, type Quote, type SalesOrderSummary, type SignEnvelopeBySourceItem } from '@ludy/kernel-contract';
+import { SIGN_BY_SOURCE_MAX, type Deal, type Quote, type SalesOrderSummary, type SignEnvelopeBySourceItem } from '@ludy/kernel-contract';
 import { I18nProvider } from '../src/i18n/provider.tsx';
 import { setActiveLocale } from '../src/i18n/runtime.ts';
 
@@ -182,11 +182,13 @@ const {
   signEnvelopePollMs,
 } = await import('../src/components/quote-sign-handoff.tsx');
 
+const DEAL_ID = '00000000-0000-4000-8000-000000000010';
+const PARTY_ID = '00000000-0000-4000-8000-000000000011';
 const DEAL = {
-  id: '00000000-0000-4000-8000-000000000010',
+  id: DEAL_ID,
   title: 'Hop dong dich vu nam',
-  partyId: '00000000-0000-4000-8000-000000000011',
-} as never;
+  partyId: PARTY_ID,
+} as unknown as Deal;
 
 const quoteSummary = (n: number, over: Record<string, unknown> = {}) => ({
   id: `00000000-0000-4000-8000-${String(100 + n).padStart(12, '0')}`,
@@ -723,9 +725,9 @@ describe('Wave 1B-1 signed quote banner, viewer gating, order eSign badge, and P
     number: 'DH-2026-0001',
     quoteId,
     quoteNumber: 'BG-2026-0001',
-    dealId: DEAL.id,
+    dealId: DEAL_ID,
     dealTitle: 'Hop dong dich vu nam',
-    partyId: DEAL.partyId,
+    partyId: PARTY_ID,
     buyerName: 'Cong ty ABC',
     orderDate: '2026-12-16',
     status: 'confirmed',
@@ -835,8 +837,10 @@ describe('Wave 1B-1 signed quote banner, viewer gating, order eSign badge, and P
     expect(viewerHtml).not.toContain('data-testid="quote-signed-accept"');
     expect(viewerHtml).not.toContain('data-testid="quote-signed-invoice"');
 
-    // Non-completed or stale envelopes never show the signed banner.
+    // Non-completed, declined, superseded, or stale envelopes never show the signed banner.
     expect(isCompletedSignQuoteBannerVisible(q, envItem(q.id, { status: 'in_progress' }), true)).toBe(false);
+    expect(isCompletedSignQuoteBannerVisible(quoteSummary(2, { status: 'declined' }), completedEnv, true)).toBe(false);
+    expect(isCompletedSignQuoteBannerVisible(quoteSummary(2, { status: 'superseded' }), completedEnv, true)).toBe(false);
     expect(
       isCompletedSignQuoteBannerVisible(
         quoteSummary(2, { status: 'sent', sentAt: '2026-11-17T01:00:00.000Z' }),
@@ -911,12 +915,49 @@ describe('Wave 1B-1 signed quote banner, viewer gating, order eSign badge, and P
     const suggestHtml = renderToStaticMarkup(
       <QueryClientProvider client={state.client}>
         <I18nProvider>
-          <QuoteSuggestions dealId={DEAL.id} room={10} vat="10%" onApply={() => undefined} />
+          <QuoteSuggestions dealId={DEAL_ID} room={10} vat="10%" onApply={() => undefined} />
         </I18nProvider>
       </QueryClientProvider>,
     );
     expect(suggestHtml).toContain('data-testid="quote-suggest"');
     expect(suggestHtml).toContain('border-dashed');
     expect(suggestHtml).toContain('border-proposal/60');
+
+    // Coalesced orderLines in DealQuotes surfaces open and discounted line hints on QuoteSignedBanner before & after reload.
+    state.modules = ['crm', 'sign', 'finance'];
+    state.client.clear();
+    state.client.setQueryData(['crm', 'quotes', 'byDeal'], [q]);
+    state.client.setQueryData(['crm', 'salesOrders', 'byDeal'], [order]);
+    state.client.setQueryData(['crm', 'salesOrders', 'handoff'], {
+      orderId: order.id,
+      lines: [
+        { lineNo: 1, kind: 'item', stockItemId: null, description: 'Dịch vụ A', unit: 'gói', quantity: '1', unitPrice: '1000000', discountPercent: '0', discountAmount: '0', amount: '1000000', vatRate: '10%', vatAmount: '100000' },
+        { lineNo: 2, kind: 'item', stockItemId: null, description: 'Dịch vụ B', unit: 'gói', quantity: '1', unitPrice: '1000000', discountPercent: '10', discountAmount: '100000', amount: '900000', vatRate: '10%', vatAmount: '90000' },
+      ],
+    });
+    state.client.setQueryData(['einvoice', 'drafts', 'orderLines'], {
+      orders: [{ orderId: order.id, lines: [{ lineNo: 1, state: 'draft' }] }],
+    });
+    state.client.setQueryData(['org', 'apps'], {
+      apps: [
+        { id: 'sign', deployment: true, entitled: true, enabled: true, effective: true },
+        { id: 'finance', deployment: true, entitled: true, enabled: true, effective: true },
+      ],
+      version: 1,
+      canChange: true,
+    });
+    state.client.setQueryData(['sign', 'envelope', 'by_source', { sourceKind: 'crm_quote', sourceIds: [q.id] }], {
+      items: [completedEnv],
+    });
+    const discountedDoneHtml = renderToStaticMarkup(
+      <QueryClientProvider client={state.client}>
+        <I18nProvider>
+          <DealQuotes deal={DEAL} canEdit={true} />
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+    expect(discountedDoneHtml).toContain('data-testid="quote-signed-invoice-already"');
+    expect(discountedDoneHtml).toContain('data-testid="quote-signed-invoice-discounted"');
+    expect(discountedDoneHtml).toContain('Dòng 2 có chiết khấu nên chưa vào hóa đơn.');
   });
 });

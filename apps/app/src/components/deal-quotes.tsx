@@ -9,6 +9,7 @@ import { Link, useParams } from '@tanstack/react-router';
 import { useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
+  ORDER_LINE_INVOICE_ORDERS_MAX,
   QUOTE_DESCRIPTION_MAX,
   QUOTE_LINES_MAX,
   QUOTE_TEXT_MAX,
@@ -42,7 +43,7 @@ import { QuoteDealOffers } from './quote-deal-offers.tsx';
 import { QUOTE_SETTINGS_ID } from './quote-settings-card.tsx';
 import { NewLink, QuoteLinks, QuoteSendPanel, quoteLabel, refreshQuoteQueries } from './quote-send.tsx';
 import { QuoteMinutesCheck } from './quote-minutes-check.tsx';
-import { QuoteSignHandoff, QuoteSignedBanner, signEnvelopePollMs, useSignAppEnabled } from './quote-sign-handoff.tsx';
+import { QuoteSignHandoff, QuoteSignedBanner, financeModuleInstalled, signEnvelopePollMs, useSignAppEnabled } from './quote-sign-handoff.tsx';
 import { meetingsInstalled } from './linked-meetings.tsx';
 import { QuotePresetPicker, QuotePresetsDialog } from './quote-presets-dialog.tsx';
 import { ErrorText, Field } from './ui.tsx';
@@ -199,6 +200,7 @@ export function QuoteEditor({
   signEnabled,
   signEnvelope,
   confirmedOrder,
+  heldLines,
   onAccepted,
 }: {
   quote: Quote;
@@ -206,10 +208,11 @@ export function QuoteEditor({
   sent: SentState | null;
   onSent: (done: SentState) => void;
   onClose: () => void;
-  signEnabled?: boolean;
-  signEnvelope?: SignEnvelopeBySourceItem | null;
-  confirmedOrder?: Pick<SalesOrderSummary, 'id' | 'number'> | null;
-  onAccepted?: (decided: QuoteDecided) => void;
+  signEnabled?: boolean | undefined;
+  signEnvelope?: SignEnvelopeBySourceItem | null | undefined;
+  confirmedOrder?: Pick<SalesOrderSummary, 'id' | 'number'> | null | undefined;
+  heldLines?: ReadonlyMap<number, 'draft' | 'issued'> | null | undefined;
+  onAccepted?: ((decided: QuoteDecided) => void) | undefined;
 }) {
   useModulesVersion();
   const t = useTranslations('quotes');
@@ -302,6 +305,7 @@ export function QuoteEditor({
         {...(signEnabled !== undefined ? { signEnabled } : {})}
         {...(signEnvelope !== undefined ? { envelope: signEnvelope } : {})}
         {...(confirmedOrder !== undefined ? { confirmedOrder } : {})}
+        {...(heldLines !== undefined ? { heldLines } : {})}
         {...(onAccepted ? { onAccepted } : {})}
       />
       <div className="grid gap-3 sm:grid-cols-2">
@@ -487,6 +491,7 @@ function QuoteRow({
   signEnvelope,
   signLoading,
   confirmedOrder,
+  heldLines,
   onAccepted,
   onOpen,
 }: {
@@ -496,6 +501,7 @@ function QuoteRow({
   signEnvelope: SignEnvelopeBySourceItem | null;
   signLoading: boolean;
   confirmedOrder?: Pick<SalesOrderSummary, 'id' | 'number'> | null | undefined;
+  heldLines?: ReadonlyMap<number, 'draft' | 'issued'> | null | undefined;
   onAccepted: (decided: QuoteDecided) => void;
   onOpen: () => void;
 }) {
@@ -589,6 +595,7 @@ function QuoteRow({
           signEnabled={signEnabled}
           envelope={signEnvelope}
           confirmedOrder={confirmedOrder}
+          heldLines={heldLines}
           onAccepted={onAccepted}
         />
       )}
@@ -635,6 +642,31 @@ export function DealQuotes({ deal, canEdit, onClose }: { deal: Deal; canEdit: bo
       signEnvelopeByQuote.set(item.sourceId, item);
     }
   }
+  const withFinance = financeModuleInstalled();
+  const confirmedOrderIds = (orders.data ?? [])
+    .filter((o) => o.status === 'confirmed')
+    .map((o) => o.id)
+    .slice(0, ORDER_LINE_INVOICE_ORDERS_MAX);
+  const invoiceStates = useQuery({
+    ...orpc.einvoice.drafts.orderLines.queryOptions({ input: { orderIds: confirmedOrderIds } }),
+    enabled: confirmedOrderIds.length > 0 && withFinance,
+    retry: false,
+  });
+  const askedInvoiceOrderIds = new Set(confirmedOrderIds);
+  const heldLinesForOrder = (
+    order: Pick<SalesOrderSummary, 'id'> | null | undefined,
+  ): ReadonlyMap<number, 'draft' | 'issued'> | null | undefined => {
+    if (!order) return null;
+    if (!askedInvoiceOrderIds.has(order.id)) {
+      return new Map();
+    }
+    if (!invoiceStates.data) return null;
+    return new Map(
+      (invoiceStates.data.orders.find((x) => x.orderId === order.id)?.lines ?? []).map(
+        (l) => [l.lineNo, l.state] as const,
+      ),
+    );
+  };
   const handleQuoteAccepted = (decided: QuoteDecided) => {
     if (!decided.orderId) return;
     const orderId = decided.orderId;
@@ -699,40 +731,48 @@ export function DealQuotes({ deal, canEdit, onClose }: { deal: Deal; canEdit: bo
         <p className="text-sm text-muted-foreground">{canEdit ? t('emptyHint') : t('empty')}</p>
       ) : (
         <ul className="space-y-2">
-          {quotes.data?.map((q) => (
-            <QuoteRow
-              key={q.id}
-              quote={q}
-              canEdit={canEdit}
-              signEnabled={signEnabled}
-              signEnvelope={signEnvelopesPending ? null : (signEnvelopeByQuote.get(q.id) ?? null)}
-              signLoading={signEnvelopesPending || signEnvelopesError}
-              confirmedOrder={confirmedOrderFor(q.id)}
-              onAccepted={handleQuoteAccepted}
-              onOpen={() => setOpenId(q.id)}
-            />
-          ))}
+          {quotes.data?.map((q) => {
+            const confirmedOrder = confirmedOrderFor(q.id);
+            return (
+              <QuoteRow
+                key={q.id}
+                quote={q}
+                canEdit={canEdit}
+                signEnabled={signEnabled}
+                signEnvelope={signEnvelopesPending ? null : (signEnvelopeByQuote.get(q.id) ?? null)}
+                signLoading={signEnvelopesPending || signEnvelopesError}
+                confirmedOrder={confirmedOrder}
+                heldLines={heldLinesForOrder(confirmedOrder)}
+                onAccepted={handleQuoteAccepted}
+                onOpen={() => setOpenId(q.id)}
+              />
+            );
+          })}
         </ul>
       )}
       <DealOrders dealId={deal.id} canEdit={canEdit} quoteEnvelopesByQuoteId={signEnabled ? signEnvelopeByQuote : undefined} />
       {openId !== null && opened.error && <ErrorText>{errorMessage(opened.error)}</ErrorText>}
-      {openId !== null && opened.data && (
-        <QuoteEditor
-          key={`${opened.data.id}:${opened.data.version}`}
-          quote={opened.data}
-          canEdit={canEdit}
-          sent={sentFor?.quoteId === opened.data.id ? sentFor : null}
-          signEnabled={signEnabled}
-          signEnvelope={quotes.data ? (signEnvelopesPending ? null : (signEnvelopeByQuote.get(opened.data.id) ?? null)) : undefined}
-          confirmedOrder={confirmedOrderFor(opened.data.id)}
-          onAccepted={handleQuoteAccepted}
-          onSent={(done) => setSentFor({ quoteId: opened.data.id, ...done })}
-          onClose={() => {
-            setOpenId(null);
-            setSentFor(null);
-          }}
-        />
-      )}
+      {openId !== null && opened.data && (() => {
+        const openedOrder = confirmedOrderFor(opened.data.id);
+        return (
+          <QuoteEditor
+            key={`${opened.data.id}:${opened.data.version}`}
+            quote={opened.data}
+            canEdit={canEdit}
+            sent={sentFor?.quoteId === opened.data.id ? sentFor : null}
+            signEnabled={signEnabled}
+            signEnvelope={quotes.data ? (signEnvelopesPending ? null : (signEnvelopeByQuote.get(opened.data.id) ?? null)) : undefined}
+            confirmedOrder={openedOrder}
+            heldLines={heldLinesForOrder(openedOrder)}
+            onAccepted={handleQuoteAccepted}
+            onSent={(done) => setSentFor({ quoteId: opened.data.id, ...done })}
+            onClose={() => {
+              setOpenId(null);
+              setSentFor(null);
+            }}
+          />
+        );
+      })()}
     </section>
   );
 }
