@@ -52,6 +52,7 @@ const testState = vi.hoisted(() => ({
   >(),
   confirmSpy: vi.fn<(input: Record<string, unknown>) => Promise<ProjectKickoffConfirmResult>>(),
   noteUpdateSpy: vi.fn<(input: Record<string, unknown>) => Promise<{ noteId: string; revision: number }>>(),
+  buildPreviewSpy: vi.fn(),
 }));
 
 vi.mock('../src/lib/auth.ts', () => ({
@@ -98,6 +99,17 @@ vi.mock('../src/lib/notes-nav-prefs.ts', async (importOriginal) => {
     useNotesSidebarExpanded: () => {
       const [val, setVal] = useState(true);
       return [val, setVal] as const;
+    },
+  };
+});
+
+vi.mock('../src/lib/note-project-kickoff.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/lib/note-project-kickoff.ts')>();
+  return {
+    ...actual,
+    buildClientNoteKickoffPreview: (...args: Parameters<typeof actual.buildClientNoteKickoffPreview>) => {
+      testState.buildPreviewSpy(...args);
+      return actual.buildClientNoteKickoffPreview(...args);
     },
   };
 });
@@ -529,6 +541,7 @@ describe('Wave 21A Slice 4 (#9091): 1-Click Project Kickoff from Notes', () => {
     testState.proposeSpy.mockReset();
     testState.confirmSpy.mockReset();
     testState.noteUpdateSpy.mockReset();
+    testState.buildPreviewSpy.mockClear();
     clearPendingNotesNav();
   });
 
@@ -799,7 +812,7 @@ describe('Wave 21A Slice 4 (#9091): 1-Click Project Kickoff from Notes', () => {
       tasks: [{ title: 'Hoàn thiện bảng giá gói SME', due: null }],
     });
 
-    // If server gracefully falls back to deterministic (e.g. kill switch paused mid-call), returns to deterministic surface + banner.
+    // If server gracefully falls back to deterministic (e.g. kill switch paused mid-call), preserve current edits & AI provenance while surfacing fallback banner.
     testState.proposeSpy.mockResolvedValueOnce({
       source: 'deterministic',
       fallbackReason: 'paused',
@@ -809,10 +822,165 @@ describe('Wave 21A Slice 4 (#9091): 1-Click Project Kickoff from Notes', () => {
       clickNode(container.querySelector('[data-testid="note-kickoff-refine-btn"]'));
       await flushMicrotasks();
     });
-    expect(surface.getAttribute('data-source')).toBe('deterministic');
-    expect(container.querySelector('[data-testid="note-kickoff-fallback-banner"]')?.textContent).toContain(
-      viMessages.notes.projectKickoff.fallback.paused,
+    expect(surface.getAttribute('data-source')).toBe('ai');
+    expect((container.querySelector('[data-testid="note-kickoff-name-input"]') as FakeDomNode).value).toBe(
+      'Dự án Ra mắt Gói SME Q4 (Vy)',
     );
+    expect(container.querySelector('[data-testid="note-kickoff-fallback-banner"]')?.textContent).toContain(
+      viMessages.notes.projectKickoff.fallback.aiReasons.paused,
+    );
+    expect(container.querySelector('[data-testid="note-kickoff-fallback-banner"]')?.textContent).not.toContain(
+      'cấu trúc ghi chú',
+    );
+  });
+
+  it('preserves user form edits when proposeMutation returns source: deterministic (#9091, #9293)', async () => {
+    seedDialogQueries({
+      status: { available: true, reason: null, resetOn: '2027-01-01' },
+      aiOn: true,
+    });
+    const note = makeNote();
+    const container = await mountNode(
+      'vi',
+      <NoteProjectKickoffDialog
+        open
+        onOpenChange={() => undefined}
+        slug="demo"
+        note={note}
+        editable
+      />,
+    );
+
+    await act(async () => {
+      setInputValue(container.querySelector('[data-testid="note-kickoff-name-input"]')!, 'Tên dự án người dùng đã sửa');
+      setInputValue(container.querySelector('[data-testid="note-kickoff-description-input"]')!, 'Mô tả riêng do người dùng viết');
+      setInputValue(container.querySelector('[data-testid="note-kickoff-target-on-input"]')!, '30/12/2026');
+      setInputValue(container.querySelector('[data-testid="note-kickoff-milestone-name-0"]')!, 'Cột mốc tự sửa');
+      setInputValue(container.querySelector('[data-testid="note-kickoff-milestone-date-0"]')!, '19/11/2026');
+      setInputValue(container.querySelector('[data-testid="note-kickoff-task-title-0"]')!, 'Đầu việc đã chỉnh tay');
+      setSelectValue(container.querySelector('[data-testid="note-kickoff-task-priority-0"]')!, 'high');
+      setInputValue(container.querySelector('[data-testid="note-kickoff-task-due-0"]')!, '17/11/2026');
+    });
+
+    testState.proposeSpy.mockResolvedValueOnce({
+      source: 'deterministic',
+      fallbackReason: 'budget',
+      proposal: buildClientNoteKickoffPreview(note.title, note.body, { language: 'vi' }),
+    });
+
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="note-kickoff-refine-btn"]'));
+      await flushMicrotasks();
+    });
+
+    expect(container.querySelector('[data-testid="note-kickoff-proposal-surface"]')?.getAttribute('data-source')).toBe(
+      'deterministic',
+    );
+    expect((container.querySelector('[data-testid="note-kickoff-name-input"]') as FakeDomNode).value).toBe(
+      'Tên dự án người dùng đã sửa',
+    );
+    expect((container.querySelector('[data-testid="note-kickoff-description-input"]') as FakeDomNode).value).toBe(
+      'Mô tả riêng do người dùng viết',
+    );
+    expect((container.querySelector('[data-testid="note-kickoff-target-on-input"]') as FakeDomNode).value).toBe('30/12/2026');
+    expect((container.querySelector('[data-testid="note-kickoff-milestone-name-0"]') as FakeDomNode).value).toBe(
+      'Cột mốc tự sửa',
+    );
+    expect((container.querySelector('[data-testid="note-kickoff-milestone-date-0"]') as FakeDomNode).value).toBe('19/11/2026');
+    expect((container.querySelector('[data-testid="note-kickoff-task-title-0"]') as FakeDomNode).value).toBe(
+      'Đầu việc đã chỉnh tay',
+    );
+    expect((container.querySelector('[data-testid="note-kickoff-task-priority-0"]') as FakeDomNode).value).toBe('high');
+    expect((container.querySelector('[data-testid="note-kickoff-task-due-0"]') as FakeDomNode).value).toBe('17/11/2026');
+    expect(container.querySelector('[data-testid="note-kickoff-fallback-banner"]')?.textContent).toContain('date:2027-01-01');
+
+    // Stale fallback keeps user edits and surfaces an honest notice without claiming newer note text was loaded.
+    testState.proposeSpy.mockResolvedValueOnce({
+      source: 'deterministic',
+      fallbackReason: 'stale',
+      proposal: buildClientNoteKickoffPreview('Tiêu đề mới', '## Mốc mới', { language: 'vi' }),
+    });
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="note-kickoff-refine-btn"]'));
+      await flushMicrotasks();
+    });
+    expect((container.querySelector('[data-testid="note-kickoff-name-input"]') as FakeDomNode).value).toBe(
+      'Tên dự án người dùng đã sửa',
+    );
+    expect(container.querySelector('[data-testid="note-kickoff-fallback-banner"]')?.textContent).toBe(
+      viMessages.notes.projectKickoff.fallback.stale,
+    );
+  });
+
+  it('defers buildClientNoteKickoffPreview while closed across liveBody updates until open is true (#9091, #9293)', async () => {
+    seedDialogQueries();
+    const note = makeNote();
+    const body = domHarness.installScopedDom();
+    const docRecord = globalThis.document as unknown as Record<string, unknown>;
+    docRecord.oninput = null;
+    docRecord.onchange = null;
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    const renderDialog = async (isOpen: boolean, nextNote: Note) => {
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={testState.client}>
+            <IntlProvider locale="vi" timeZone="Asia/Ho_Chi_Minh" messages={catalog('vi')}>
+              <NoteProjectKickoffDialog
+                open={isOpen}
+                onOpenChange={() => undefined}
+                slug="demo"
+                note={nextNote}
+                editable
+              />
+            </IntlProvider>
+          </QueryClientProvider>,
+        );
+      });
+    };
+
+    testState.buildPreviewSpy.mockClear();
+    await renderDialog(false, note);
+    expect(testState.buildPreviewSpy).not.toHaveBeenCalled();
+
+    // Simulate keystrokes updating liveBody & liveTitle while dialog remains mounted and closed.
+    await renderDialog(false, { ...note, title: 'Gõ nháp 1', body: '## Mốc mới\n- [ ] Việc gõ 1' });
+    await renderDialog(false, { ...note, title: 'Gõ nháp 2', body: '## Mốc mới 2\n- [ ] Việc gõ 2' });
+    expect(testState.buildPreviewSpy).not.toHaveBeenCalled();
+
+    // Opening the dialog parses once from the latest note content.
+    const latestNote = { ...note, title: 'Gõ nháp cuối', body: '## Mốc cuối 2026-12-10\n- [ ] Việc cuối' };
+    await renderDialog(true, latestNote);
+    expect(testState.buildPreviewSpy).toHaveBeenCalledTimes(1);
+    expect(testState.buildPreviewSpy).toHaveBeenCalledWith('Gõ nháp cuối', '## Mốc cuối 2026-12-10\n- [ ] Việc cuối', {
+      language: 'vi',
+    });
+    expect((container.querySelector('[data-testid="note-kickoff-name-input"]') as FakeDomNode).value).toBe('Gõ nháp cuối');
+
+    // Closing, editing liveBody while closed, and reopening parses only on reopen.
+    testState.buildPreviewSpy.mockClear();
+    await renderDialog(false, latestNote);
+    await renderDialog(false, { ...note, title: 'Sau khi đóng 1', body: '## Mốc 1' });
+    await renderDialog(false, { ...note, title: 'Sau khi đóng 2', body: '## Mốc 2' });
+    expect(testState.buildPreviewSpy).not.toHaveBeenCalled();
+
+    const reopenedNote = { ...note, title: 'Mở lại', body: '## Mốc mở lại\n- [ ] Việc mở lại' };
+    await renderDialog(true, reopenedNote);
+    expect(testState.buildPreviewSpy).toHaveBeenCalledTimes(1);
+    expect(testState.buildPreviewSpy).toHaveBeenCalledWith('Mở lại', '## Mốc mở lại\n- [ ] Việc mở lại', { language: 'vi' });
+    expect((container.querySelector('[data-testid="note-kickoff-name-input"]') as FakeDomNode).value).toBe('Mở lại');
+
+    // Mounting directly with open={true} parses once without redundant useEffect re-parsing.
+    await domHarness.teardownScopedDom();
+    testState.buildPreviewSpy.mockClear();
+    await mountNode(
+      'vi',
+      <NoteProjectKickoffDialog open onOpenChange={() => undefined} slug="demo" note={note} editable />,
+    );
+    expect(testState.buildPreviewSpy).toHaveBeenCalledTimes(1);
   });
 
   it('enforces ADR-0037 private-note-to-org warning, validates milestones/tasks, confirms with idempotency key, and prepends embed', async () => {
