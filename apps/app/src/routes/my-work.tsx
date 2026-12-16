@@ -1405,7 +1405,6 @@ export function MyWorkPage() {
     return collectTodosForImportPreview(openItems, doneItems);
   }, [hasTodoFilters, needsWork, work.data?.todos, importOpenTodos.data, view, closed.data, importDoneTodos.data]);
   const list = needsWork ? work : closed;
-  const isListTransitioning = view === 'calendar' ? calendarQuery.isPlaceholderData : list.isPlaceholderData;
   const chart = useQuery({ ...orpc.chart.get.queryOptions(), enabled: (work.data?.tasks.length ?? 0) > 0 });
   const todos = useMemo(() => (needsWork ? (work.data?.todos ?? []) : (closed.data ?? [])), [needsWork, work.data, closed.data]);
   const tasks = useMemo(() => (needsWork && effectiveListFilter === 'all' ? (work.data?.tasks ?? []) : []), [needsWork, effectiveListFilter, work.data]);
@@ -1500,6 +1499,7 @@ export function MyWorkPage() {
     refetchInterval,
     placeholderData: keepPreviousData,
   });
+  const isListTransitioning = view === 'calendar' ? calendarQuery.isPlaceholderData : list.isPlaceholderData;
   const calendarConnectionsQuery = useQuery({
     ...orpc.calendar.connections.queryOptions(),
     enabled: needsCalendarData,

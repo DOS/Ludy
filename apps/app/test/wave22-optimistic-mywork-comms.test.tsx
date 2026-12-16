@@ -439,6 +439,7 @@ const {
 
 const fakeValueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
 function setFakeInputValue(node: FakeDomNode, nextValue: string): void {
+  if (node.tagName === 'INPUT' && node.type === '') node.type = 'text';
   fakeValueSetter.call(node, nextValue);
   node.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
 }

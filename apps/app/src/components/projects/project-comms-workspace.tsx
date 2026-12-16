@@ -3218,7 +3218,8 @@ export function ProjectCommsWorkspace({
                         else messageElementRefs.current.delete(msg.id);
                       }}
                       data-testid={`comms-message-${msg.id}`}
-                      data-comms-message-id={msg.id}
+                      data-comms-message-id={isOptimisticSyncing ? undefined : msg.id}
+                      data-optimistic-message-id={isOptimisticSyncing ? msg.id : undefined}
                       data-optimistic={isOptimisticSyncing ? 'true' : undefined}
                       data-highlighted={isHighlighted ? 'true' : undefined}
                       className={cn(

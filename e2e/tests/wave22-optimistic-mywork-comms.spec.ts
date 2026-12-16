@@ -7,7 +7,7 @@
 //   5) 0ms Project Comms reply send, reaction toggle, failure composer restore, and zero skeleton thread switching
 //   6) WCAG 2.2 AA Axe & 0 horizontal overflow on 1440px desktop & 375px mobile (light & dark)
 import AxeBuilder from '@axe-core/playwright';
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page, type Route } from '@playwright/test';
 import { openApp } from '../lib/app-nav.ts';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
 
@@ -170,15 +170,22 @@ test('Wave 22 Slice 2: 0ms Optimistic UI, keepPreviousData, hover preload & WCAG
     await expect(rowToFinish).toHaveCount(0);
 
     let listEntered = false;
+    let listContinued = false;
     let releaseList: (() => void) | undefined;
     const listGate = new Promise<void>((resolve) => {
       releaseList = resolve;
     });
-    await page.route('**/api/rpc/notes/todos/list**', async (route) => {
-      listEntered = true;
-      await listGate;
+    const listHandler = async (route: Route) => {
+      if (!listEntered) {
+        listEntered = true;
+        await listGate;
+        await route.continue();
+        listContinued = true;
+        return;
+      }
       await route.continue();
-    });
+    };
+    await page.route('**/api/rpc/notes/todos/list**', listHandler);
 
     await page.getByTestId('my-work-tab-upcoming').click();
     await expect(page.locator('[data-slot="skeleton"]')).toHaveCount(0);
@@ -188,7 +195,8 @@ test('Wave 22 Slice 2: 0ms Optimistic UI, keepPreviousData, hover preload & WCAG
     await expect(page.locator('[data-slot="skeleton"]')).toHaveCount(0);
 
     releaseList?.();
-    await page.unroute('**/api/rpc/notes/todos/list**');
+    await expect.poll(() => listContinued).toBe(true);
+    await page.unroute('**/api/rpc/notes/todos/list**', listHandler);
     await expect(page.getByTestId('todo-row').filter({ hasText: 'Việc Quick Add 0ms' })).toBeVisible();
 
     await page.getByTestId('my-work-tab-open').click();
@@ -325,6 +333,7 @@ test('Wave 22 Slice 2: 0ms Optimistic UI, keepPreviousData, hover preload & WCAG
     await page.getByTestId('comms-reply-submit').click();
     await expect(composer).toHaveValue('Tin nhắn bị lỗi cần giữ nguyên');
     await expect(page.locator('[data-optimistic="true"]')).toHaveCount(0);
+    await expect(page.getByRole('status').locator('[data-toast]').last()).toBeVisible();
     await page.unroute('**/api/rpc/projects/comms/messages/create**');
     allowSimulatedHttpError = false;
     await composer.fill('');
@@ -335,15 +344,22 @@ test('Wave 22 Slice 2: 0ms Optimistic UI, keepPreviousData, hover preload & WCAG
 
     // 4. Switching threads never flashes ListSkeleton even with delayed threads/get fetch.
     let getEntered = false;
+    let getContinued = false;
     let releaseGet: (() => void) | undefined;
     const getGate = new Promise<void>((resolve) => {
       releaseGet = resolve;
     });
-    await page.route('**/api/rpc/projects/comms/threads/get**', async (route) => {
-      getEntered = true;
-      await getGate;
+    const getHandler = async (route: Route) => {
+      if (!getEntered) {
+        getEntered = true;
+        await getGate;
+        await route.continue();
+        getContinued = true;
+        return;
+      }
       await route.continue();
-    });
+    };
+    await page.route('**/api/rpc/projects/comms/threads/get**', getHandler);
 
     const otherThreadBtn = page.locator('[data-testid^="comms-thread-item-"]').filter({ hasText: 'Chủ đề một 0ms' });
     await otherThreadBtn.click();
@@ -351,7 +367,8 @@ test('Wave 22 Slice 2: 0ms Optimistic UI, keepPreviousData, hover preload & WCAG
     await expect(page.locator('[data-slot="skeleton"]')).toHaveCount(0);
 
     releaseGet?.();
-    await page.unroute('**/api/rpc/projects/comms/threads/get**');
+    await expect.poll(() => getContinued).toBe(true);
+    await page.unroute('**/api/rpc/projects/comms/threads/get**', getHandler);
     await expect(page.getByTestId('comms-thread-title')).toHaveText('Chủ đề một 0ms');
     await expect(firstMsg).toBeVisible();
 
