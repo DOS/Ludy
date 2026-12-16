@@ -1389,6 +1389,7 @@ describe('Slice 3e transcript search, segment jump, and shareable minutes link h
     expect(detailSource).toContain('onSeekTo');
     expect(detailSource).toContain('isSameTenantEpoch');
     expect(detailSource).toContain('setAutoFollow(false)');
+    expect(detailSource).toContain('delete current[id]');
     expect(miniPlayerSource).toContain('minHeight: 48');
     expect(miniPlayerSource).toContain('tabular-nums');
     expect(miniPlayerSource).toContain('accessibilityActions');

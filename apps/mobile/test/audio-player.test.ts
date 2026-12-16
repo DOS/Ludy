@@ -531,6 +531,86 @@ describe('createMeetingAudioPlayerPort behavior, streaming auth, errors, and cle
     expect(deletedTemps).toContain('file:///private/cache/temp-stale.m4a');
   });
 
+  it('never fires onKernelError when a preflight 401 body is interrupted by dispose or org switch', async () => {
+    const fake = createFakeExpoPlayback({ initiallyLoaded: true, duration: 90 });
+    const kernelErrors: unknown[] = [];
+    let releaseJson!: () => void;
+    const jsonGate = new Promise<void>((resolve) => {
+      releaseJson = resolve;
+    });
+
+    const port = createMeetingAudioPlayerPort({
+      loadModule: async () => fake.mod,
+      getAccessToken: async () => 'tok-old',
+      onKernelError: (err) => kernelErrors.push(err),
+      fetchFn: (async () =>
+        ({
+          ok: false,
+          status: 401,
+          headers: new Headers(),
+          async json() {
+            await jsonGate;
+            return { code: 'UNAUTHORIZED' };
+          },
+        }) as unknown as Response) as typeof fetch,
+    });
+
+    const target = { serverUrl: SERVER, orgSlug: ORG_A, meetingId: MEETING_1, durationHintSeconds: 90 };
+    const loadPromise = port.load(target);
+    // Let preflight fetch resolve and wait inside response.json().
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    await port.dispose();
+    releaseJson();
+    expect(await loadPromise).toEqual({ ok: false, reason: 'unavailable' });
+    expect(kernelErrors).toEqual([]);
+  });
+
+  it('reloads with a fresh rotated access token on seek and recovers from native 401 playback status errors', async () => {
+    const fake = createFakeExpoPlayback({ initiallyLoaded: true, duration: 180 });
+    let token = 'tok-1';
+    const seenAuthHeaders: string[] = [];
+
+    const port = createMeetingAudioPlayerPort({
+      loadModule: async () => fake.mod,
+      getAccessToken: async () => token,
+      fetchFn: (async (_url, init) => {
+        const hdrs = (init?.headers ?? {}) as Record<string, string>;
+        seenAuthHeaders.push(hdrs['authorization'] ?? '');
+        return new Response(null, { status: 206 });
+      }) as typeof fetch,
+    });
+
+    const target = { serverUrl: SERVER, orgSlug: ORG_A, meetingId: MEETING_1, durationHintSeconds: 180 };
+    await port.play({ target });
+    port.cycleRate();
+    expect(seenAuthHeaders).toEqual(['Bearer tok-1']);
+    expect(fake.players).toHaveLength(1);
+
+    // Simulate long-lived session token expiry & rotation before user seeks to unbuffered range.
+    token = 'tok-2';
+    const seekResult = await port.seekTo(75, target);
+    expect(seekResult).toEqual({ ok: true });
+    expect(seenAuthHeaders).toEqual(['Bearer tok-1', 'Bearer tok-2']);
+    expect(fake.players).toHaveLength(2);
+    expect(fake.players[0]?.removed).toBe(true);
+    expect(fake.players[1]?.seekCalls).toEqual([75]);
+    expect(fake.players[1]?.playCalls).toBe(1);
+    expect(fake.players[1]?.rateCalls).toContain(1.25);
+    expect(port.snapshot().currentSeconds).toBe(75);
+    expect(port.snapshot().status).toBe('playing');
+
+    // Simulate native 401 error mid-playback when token rotated again.
+    token = 'tok-3';
+    fake.players[1]!.emitStatus({ error: 'Response code: 401 Unauthorized' });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(seenAuthHeaders).toEqual(['Bearer tok-1', 'Bearer tok-2', 'Bearer tok-3']);
+    expect(fake.players).toHaveLength(3);
+    expect(fake.players[2]?.seekCalls).toEqual([75]);
+    expect(fake.players[2]?.playCalls).toBe(1);
+    expect(port.snapshot().status).toBe('playing');
+  });
+
   it('keeps audio-player and mini-player free of token logging, file-system leaks, and @ludy/kernel-contract', () => {
     const mobileRoot = join(import.meta.dirname, '..');
     const audioPlayerSrc = readFileSync(join(mobileRoot, 'src', 'platform', 'audio-player.ts'), 'utf8');

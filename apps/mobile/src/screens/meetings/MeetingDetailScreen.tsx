@@ -746,8 +746,14 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   );
 
   useEffect(() => {
-    segmentYMapRef.current = {};
-  }, [transcriptSegments, windowAnchorSegmentId, extraBefore]);
+    const visibleIds = new Set(transcriptWindow.items.map((seg) => seg.id));
+    const current = segmentYMapRef.current;
+    for (const id of Object.keys(current)) {
+      if (!visibleIds.has(id)) {
+        delete current[id];
+      }
+    }
+  }, [transcriptWindow.items]);
 
   useEffect(() => {
     if (!canPlayAudio) {
