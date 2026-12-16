@@ -21,6 +21,8 @@
 // are dropped. The plan stays valid if the times are stale, only less even, and `--check` says when to refresh.
 import { globSync, readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { serialDbFiles } from '../test-db/serial-files.mjs';
+import { CI_UNIT_MAX_WORKERS } from './unit-workers.mjs';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 // The same patterns as the `db` project of vitest.config.ts (a test checks they still match).
@@ -59,10 +61,12 @@ const median = (values) => {
 const mean = (values) => (values.length === 0 ? 1 : values.reduce((a, b) => a + b, 0) / values.length);
 
 // Longest-processing-time-first: the classic greedy for balancing, within 4/3 of the best possible split.
-// `fallback` is the weight of a file with no time (default: the median of the times); `overhead` is added to every file.
-export function assignShards(files, times, count, { fallback = median(Object.values(times)), overhead = 0 } = {}) {
+// `fallback` is the weight of a file with no time (default: the median of the times); `overhead` is added to every file;
+// `share(f)` is the part of the file's time its shard pays (default 1): a file of the `db` project runs beside another one
+// (#9386), so its shard pays about half its time, while a `db-serial` file runs alone.
+export function assignShards(files, times, count, { fallback = median(Object.values(times)), overhead = 0, share = () => 1 } = {}) {
   if (!Number.isInteger(count) || count < 1) throw new Error(`bad shard count ${count}`);
-  const weight = (f) => (times[f] ?? fallback) + overhead;
+  const weight = (f) => ((times[f] ?? fallback) + overhead) * share(f);
   const shards = Array.from({ length: count }, () => ({ files: [], seconds: 0 }));
   for (const f of [...files].sort((a, b) => weight(b) - weight(a) || (a < b ? -1 : 1))) {
     const lightest = shards.reduce((best, s) => (s.seconds < best.seconds ? s : best));
@@ -78,9 +82,15 @@ function shardFiles(root = ROOT) {
   return dbTestFiles(root).filter((f) => !heavy.has(f));
 }
 
+// The files of the `db` project run CI_UNIT_MAX_WORKERS at a time on CI (vitest.config.ts); the `db-serial` ones alone.
+export const DB_PARALLEL_WORKERS = CI_UNIT_MAX_WORKERS;
+
 export function plan(count = DB_SHARD_COUNT, root = ROOT) {
   const times = loadTimes(root);
-  return assignShards(shardFiles(root), times, count, { fallback: mean(Object.values(times)), overhead: PER_FILE_OVERHEAD_S });
+  const files = shardFiles(root);
+  const serial = new Set(serialDbFiles(files, root));
+  const share = (f) => (serial.has(f) ? 1 : 1 / DB_PARALLEL_WORKERS);
+  return assignShards(files, times, count, { fallback: mean(Object.values(times)), overhead: PER_FILE_OVERHEAD_S, share });
 }
 
 // What is stale about the times: the shard files with no entry, and the busiest shard's planned seconds against the budget.
@@ -95,7 +105,7 @@ export function staleness(count = DB_SHARD_COUNT, root = ROOT) {
 
 const ANSI = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*[A-Za-z]`, 'g');
 
-// The per-file times in the text of vitest's output: `✓  db  <file> (N tests) NNNms`, with any log prefix or ANSI colours
+// The per-file times in the text of vitest's output: `✓  db  <file> (N tests) NNNms` (or `db-serial`), with any log prefix or ANSI colours
 // around it. A skipped file (`↓`) and a line with no time are not timed. A file listed twice keeps its last time. A line of
 // `gh run view --log` starts with its job name and a tab: only the lines of the "Database tests" jobs count, because other jobs
 // run the same files filtered (shared-mode-invariants) or in another setting (supabase-stack), so their times are not a full run.
@@ -104,7 +114,7 @@ export function parseVitestTimes(text) {
   for (const line of text.replace(ANSI, '').split('\n')) {
     const job = line.includes('\t') ? line.slice(0, line.indexOf('\t')) : '';
     if (job !== '' && !job.startsWith('Database tests')) continue;
-    const m = /\s✓\s+db\s+(\S+\.db\.test\.ts)\b.*?\s(\d+)ms\s*$/.exec(line);
+    const m = /\s✓\s+db(?:-serial)?\s+(\S+\.db\.test\.ts)\b.*?\s(\d+)ms\s*$/.exec(line);
     if (m) times[m[1]] = Math.round(Number(m[2]) / 100) / 10;
   }
   return times;

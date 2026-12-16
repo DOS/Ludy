@@ -282,3 +282,39 @@ export function wrapMigrate(mod: MigrateModule, opts: WrapOptions): typeof realM
     return (await mod.readMigrations(options.dir)).map((f) => f.name);
   };
 }
+
+// The cluster-wide lock of the database tests (#9386): the `db` project runs two files at once, and the writes they share
+// the cluster for (a migration, which creates and grants roles, builds the template and clones it, and a role password)
+// run under one session-level advisory lock taken on the maintenance database, so two of them never update the same role
+// at once ("tuple concurrently updated") or build the template twice. Closing the lock's session releases it, whatever
+// happens in `fn`. Without a server to lock on, `fn` runs as is.
+export const CLUSTER_LOCK = 'ludy_test_cluster';
+
+export async function withClusterLock<T>(rootUrl: string | undefined, fn: () => Promise<T>): Promise<T> {
+  if (rootUrl === undefined) return fn();
+  const lock = new pg.Client({ connectionString: rootUrl, application_name: 'ludy-test-cluster-lock' });
+  await lock.connect();
+  try {
+    await lock.query('SELECT pg_catalog.pg_advisory_lock(pg_catalog.hashtext($1))', [CLUSTER_LOCK]);
+    return await fn();
+  } finally {
+    await lock.end().catch(() => {});
+  }
+}
+
+// The password a parallel file may set for a role, or a reason it may not (serial-files.mjs keeps the files that set other
+// passwords in the `db-serial` project; this is the run-time check of that list).
+export function parallelPasswordRefusal(
+  passwords: Record<string, string | undefined>,
+  standard: Readonly<Record<string, string>>,
+  roleName: (role: string) => string = (r) => r,
+): string | null {
+  for (const [raw, value] of Object.entries(passwords)) {
+    if (!value) continue;
+    const role = roleName(raw);
+    if (standard[role] !== value) {
+      return `a database test running beside another file set the password of ${role} to a value other than the shared test password; other files' connections as ${role} would fail. Use ${standard[role] === undefined ? 'no password for that role' : `'${standard[role]}'`} or let tools/test-db/serial-files.mjs run the file in the db-serial project (#9386)`;
+    }
+  }
+  return null;
+}
