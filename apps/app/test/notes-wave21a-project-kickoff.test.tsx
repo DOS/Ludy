@@ -954,6 +954,7 @@ describe('Wave 21A Slice 4 (#9091): 1-Click Project Kickoff from Notes', () => {
     expect((container.querySelector('[data-testid="note-kickoff-name-input"]') as FakeDomNode).value).toBe('Mở lại');
 
     // Mounting directly with open={true} parses once without redundant useEffect re-parsing.
+    await domHarness.teardownScopedDom();
     testState.buildPreviewSpy.mockClear();
     await mountNode(
       'vi',
