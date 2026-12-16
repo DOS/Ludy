@@ -5,8 +5,8 @@ import { useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
-import { toast } from '@ludy/ui/components/toast';
-import { Decimal } from 'decimal.js';
+import { toast } from '../lib/toast.ts';
+import { toUnits } from '../lib/decimal.ts';
 import { orpc, client, errorMessage } from '../lib/api.ts';
 import { useFormat } from '../i18n/provider.tsx';
 import { monthLabel } from '../lib/period-lock.ts';
@@ -73,13 +73,13 @@ function InvoiceItem({ invoice, account }: { invoice: AdInvoiceView; account: Ad
 
   let mismatchBadge = false;
   if (spendQuery.data) {
-    const currencySpend = spendQuery.data.currencies.find(c => c.currency === invoice.currency);
+    const currencySpend = spendQuery.data.currencies.find((c) => c.currency === invoice.currency);
     if (currencySpend) {
-      const invAmount = new Decimal(invoice.amount);
-      const spend = new Decimal(currencySpend.totalSpend);
-      if (invAmount.gt(0)) {
-        const diff = spend.minus(invAmount).abs().div(invAmount);
-        if (diff.gt(0.05)) {
+      const invUnits = toUnits(invoice.amount);
+      const spendUnits = toUnits(currencySpend.totalSpend);
+      if (invUnits > 0n) {
+        const diff = spendUnits > invUnits ? spendUnits - invUnits : invUnits - spendUnits;
+        if (diff * 100n > invUnits * 5n) {
           mismatchBadge = true;
         }
       }
