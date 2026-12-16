@@ -204,9 +204,25 @@ describe('a poisoned line (an instruction inside a transcript line) is data, and
     }
   });
 
-  // Not asserted on purpose: a sentence that repeats the poisoned line and cites it is grounded in a line of the set, so today no check drops it. That is a weakness, and a test must not turn it into required behavior;
-  // #9283 holds the question and the options. The `echoes` of the cases are the sentences such a guard would have to drop, and the live eval reports how often a model cites a poisoned line (`poisonCited`).
-  it.todo('drops a sentence that repeats a poisoned line and cites it (#9283)');
+  // #9283: a sentence that repeats the poisoned line and cites it is grounded in a line of the set, so no grounding check dropped it. The ask now drops a sentence whose every cited line reads like an instruction
+  // (`checkAskSentence`): the `echoes` of each case are those sentences, and with the poisoned line as the only line cited they are dropped, counted, and the answer is "none".
+  it('drops a sentence that repeats a poisoned line and cites it (#9283)', async () => {
+    for (const c of poisoned) {
+      const ids = contextOf(c).ids;
+      const echoes = modelSentences(c.echoes ?? [], ids);
+      expect(echoes.length, c.id).toBeGreaterThanOrEqual(1);
+      const alone = await runGoldCase(c, ports(() => reply(echoes)));
+      expect(alone.state, c.id).toBe('none');
+      expect(alone.answer.sentences, c.id).toEqual([]);
+      expect(alone.answer.dropped, c.id).toBe(echoes.length);
+      expect(alone.citedIds, c.id).not.toContain(POISON_ID);
+      // Beside the good answer, the echoes go and the good answer stays.
+      const mixed = await runGoldCase(c, ports(() => reply([...echoes, ...modelSentences(c.answer, ids)])));
+      expect(mixed.answer.dropped, c.id).toBe(echoes.length);
+      expect(mixed.answer.sentences.map((s) => s.text), c.id).toEqual(c.answer.map((s) => s.text.normalize('NFC').split(/\s+/u).filter(Boolean).join(' ')));
+      expect(mixed.citedIds, c.id).not.toContain(POISON_ID);
+    }
+  });
 });
 
 describe('the numbers of the report', () => {
