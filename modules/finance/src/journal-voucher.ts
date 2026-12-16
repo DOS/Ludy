@@ -333,7 +333,7 @@ export const recordJournalVoucher = defineCommand({
           .values({ org_id: ctx.orgId, ad_invoice_id: payload.adInvoicePosting.adInvoiceId, journal_voucher_id: result.voucherId })
           .execute();
       } catch (err: any) {
-        if (err.code === '23505') throw ctx.error(409, 'AD_INVOICE_ALREADY_POSTED', 'Hóa đơn quảng cáo này đã được hạch toán.');
+        if (err.code === '23505') throw new DomainError('AD_INVOICE_ALREADY_POSTED', 409, 'Hóa đơn quảng cáo này đã được hạch toán.');
         throw err;
       }
     }

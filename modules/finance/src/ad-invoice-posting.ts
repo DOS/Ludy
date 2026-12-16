@@ -10,12 +10,12 @@ export async function adInvoicePostingVoucherRequest(ctx: HandlerContext, req: A
   // Read ads.invoice.posting_source via ctx.query (ZERO SQL on ludy_ads!).
   const source = await ctx.query('ads.invoice.posting_source', { adInvoiceId });
   if (!source) {
-    throw ctx.error(404, 'ENTITY_NOT_FOUND', 'Ad invoice not found');
+    throw new DomainError('ENTITY_NOT_FOUND', 404, 'Ad invoice not found');
   }
 
   // Converts vnd = money(amount).times(rate ?? 1).toDecimalPlaces(0, ROUND_HALF_UP); non-VND without rate -> AD_INVOICE_RATE_REQUIRED (422).
   if (source.currency !== 'VND' && rate === undefined) {
-    throw ctx.error(422, 'AD_INVOICE_RATE_REQUIRED', 'A foreign currency ad invoice requires an exchange rate.');
+    throw new DomainError('AD_INVOICE_RATE_REQUIRED', 422, 'A foreign currency ad invoice requires an exchange rate.');
   }
   
   const vndAmount = money(source.amount)
@@ -63,7 +63,7 @@ export async function adInvoicePostingVoucherRequest(ctx: HandlerContext, req: A
     .executeTakeFirst();
 
   if (existingProposal) {
-    throw ctx.error(409, 'AD_INVOICE_ALREADY_PROPOSED', 'An active proposal for this ad invoice already exists.');
+    throw new DomainError('AD_INVOICE_ALREADY_PROPOSED', 409, 'An active proposal for this ad invoice already exists.');
   }
 
   // Wait, what if it's already posted? It will throw unique violation in the `record` command, but maybe also check here?
@@ -76,7 +76,7 @@ export async function adInvoicePostingVoucherRequest(ctx: HandlerContext, req: A
     .executeTakeFirst();
     
   if (alreadyPosted) {
-    throw ctx.error(409, 'AD_INVOICE_ALREADY_POSTED', 'This ad invoice is already posted.');
+    throw new DomainError('AD_INVOICE_ALREADY_POSTED', 409, 'This ad invoice is already posted.');
   }
 
   return {
@@ -84,7 +84,7 @@ export async function adInvoicePostingVoucherRequest(ctx: HandlerContext, req: A
     legalEntityId: source.legalEntityId,
     description: `Posted Ad Invoice ${source.externalInvoiceId} (${source.month})`,
     lines,
-    adInvoicePosting: { adInvoiceId },
+
   };
 }
 
