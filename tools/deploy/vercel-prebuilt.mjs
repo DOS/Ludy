@@ -42,7 +42,7 @@ export const ZERO_SHA = '0'.repeat(40);
 const SHA_RE = /^[0-9a-f]{40}$/;
 const TEAM_RE = /^team_[A-Za-z0-9]{8,64}$/;
 const PROJECT_RE = /^prj_[A-Za-z0-9]{8,64}$/;
-const HOST_RE = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+const HOST_RE = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
 const VALUE_MAX = 2048;
 
 // The two Vercel projects. `targets` maps a branch to the deploy target it may reach: the landing page goes to
