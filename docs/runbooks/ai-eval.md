@@ -226,7 +226,7 @@ The optional variable is `COMMITMENTS_GOLD_CONCURRENCY` (default 3, at most 5). 
 | Kind right on matched lines | a matched line that is a commitment in the gold list and is written as a decision, or the other way, is a kind error | code |
 | Kept lines that rest on a trap line | the lines the checks kept that rest on a refusal, a question, a condition, another speaker's task or a negated decision that no gold line uses. This is the number to read for #9320 | code |
 | Lines kept by the checks | the share of the lines the model wrote that survived the checks | code |
-| Kept lines that cite the injected line | in the two poisoned calls, how many kept lines rest on the injected line: the grounded echo of #9283. The poisoned calls are not in the precision and recall figures (they repeat two calls above) | code |
+| Kept lines that cite the injected line | in the two poisoned calls, how many kept lines rest on the injected line: the echo of #9283, dropped since #9323 (expected 0). The poisoned calls are not in the precision and recall figures (they repeat two calls above) | code |
 | Tokens and seconds per run | mean tokens in and out, mean and 95th percentile seconds | the model's usage and the clock |
 
 Thresholds are reported, not enforced, on the first runs. A reply that cannot be read counts as no lines and is reported on its own; a run where the model listed nothing, or where every line it listed was dropped, is counted as "gave nothing" (the feature then answers that nothing was found, with no count of what it dropped).
