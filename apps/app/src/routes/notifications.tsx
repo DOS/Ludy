@@ -422,7 +422,7 @@ export function NotificationsPage() {
       const absolute = f.dateTime(sample.createdAt);
       const app = appLabel(notificationApp(sample.kind));
       return (
-        <li key={id}>
+        <li key={id} className="ludy-cv-item">
           <button
             type="button"
             data-notification-row={id}
@@ -465,7 +465,7 @@ export function NotificationsPage() {
     const absolute = f.dateTime(item.createdAt);
     const app = appLabel(notificationApp(item.kind));
     return (
-      <li key={id}>
+      <li key={id} className="ludy-cv-item">
         <button
           type="button"
           data-notification-row={id}

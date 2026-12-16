@@ -814,7 +814,7 @@ export function ContactPanel({
                       sourceId: conversationId,
                       accountLabel: c.contact.partyName ?? c.contact.displayName ?? null,
                       quoteExcerpt:
-                        [...detail.data.messages].reverse().find((m) => m.direction === 'in' && m.body.trim().length > 0)?.body.slice(0, 1000) ?? null,
+                        detail.data.messages.findLast((m) => m.direction === 'in' && m.body.trim().length > 0)?.body.slice(0, 1000) ?? null,
                     }}
                   />
                 )}

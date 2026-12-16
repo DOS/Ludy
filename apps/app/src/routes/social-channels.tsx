@@ -192,7 +192,7 @@ function QueueEditor({ channel, canEdit, copyTargets }: { channel: Channel; canE
     },
   });
   if (queue.isLoading || !current) return <Spinner />;
-  const sorted = [...current.slots].sort((a, b) => a.weekday - b.weekday || a.minute - b.minute);
+  const sorted = current.slots.toSorted((a, b) => a.weekday - b.weekday || a.minute - b.minute);
   const followsSet = queue.data?.followsSet ?? null;
   // The server's limit (#1172): the helpers add only as many slots as the queue has room for, and say why at the limit.
   const full = queueRoom(current.slots.length) === 0;

@@ -184,8 +184,8 @@ export function SignStarterGallery({
     staleTime: 5 * 60_000,
   });
 
-  const sortedItems = [...(catalogQuery.data && catalogQuery.data.length > 0 ? catalogQuery.data : FALLBACK_SIGN_STARTER_CATALOG)]
-    .sort((a, b) => a.featuredOrder - b.featuredOrder);
+  const sortedItems = (catalogQuery.data && catalogQuery.data.length > 0 ? catalogQuery.data : FALLBACK_SIGN_STARTER_CATALOG)
+    .toSorted((a, b) => a.featuredOrder - b.featuredOrder);
   const items = typeof limit === 'number' && limit > 0 ? sortedItems.slice(0, limit) : sortedItems;
 
   const installMutation = useMutation({
