@@ -316,6 +316,7 @@ describe('the numbers of the report', () => {
     expect(unread.failed).toBe(0);
     expect(unread.overall.recall).toBe(0);
     expect(unread.meanInputTokens).toBe(USAGE.inputTokens);
+    expect(unread.meanOutputTokens).toBe(USAGE.outputTokens);
   });
 
   it('score the same two lines on one gold line alike whatever the order, and count the line of the other kind as a kind error', () => {
