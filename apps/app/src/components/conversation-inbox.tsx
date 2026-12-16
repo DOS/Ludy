@@ -288,6 +288,7 @@ export interface OptimisticStatusResult {
   modifiedCounts: Map<string, Record<string, number>>;
   staleAtApply: Map<string, StaleApplyStamp>;
   appliedDetailStatuses: Map<string, { prevStatus: ConversationStatus; nextStatus: ConversationStatus }>;
+  appliedListStatuses: Map<string, Map<string, { prevStatus: ConversationStatus; nextStatus: ConversationStatus }>>;
 }
 
 export async function applyOptimisticConversationStatus(
@@ -302,7 +303,8 @@ export async function applyOptimisticConversationStatus(
   const modifiedCounts: OptimisticStatusResult['modifiedCounts'] = new Map();
   const staleAtApply: OptimisticStatusResult['staleAtApply'] = new Map();
   const appliedDetailStatuses: OptimisticStatusResult['appliedDetailStatuses'] = new Map();
-  if (ids.size === 0) return { org, currentUserId, snapshots: [], statusMeta, removedLists, modifiedCounts, staleAtApply, appliedDetailStatuses };
+  const appliedListStatuses: OptimisticStatusResult['appliedListStatuses'] = new Map();
+  if (ids.size === 0) return { org, currentUserId, snapshots: [], statusMeta, removedLists, modifiedCounts, staleAtApply, appliedDetailStatuses, appliedListStatuses };
   const snapshots = await snapshotQueryCaches(
     [
       conversationQueryPrefix('list', ['conversations', 'list']),
@@ -317,7 +319,7 @@ export async function applyOptimisticConversationStatus(
       return true;
     },
   );
-  if (activeOrg() !== org) return { org, currentUserId, snapshots: [], statusMeta, removedLists, modifiedCounts, staleAtApply, appliedDetailStatuses };
+  if (activeOrg() !== org) return { org, currentUserId, snapshots: [], statusMeta, removedLists, modifiedCounts, staleAtApply, appliedDetailStatuses, appliedListStatuses };
 
   const qc = queryClient as QueryCacheClientOps;
   const statusRank = new Map<string, SnapshotRank>();
@@ -362,7 +364,7 @@ export async function applyOptimisticConversationStatus(
   }
 
   if (typeof qc.setQueryData !== 'function') {
-    return { org, currentUserId, snapshots, statusMeta, removedLists, modifiedCounts, staleAtApply, appliedDetailStatuses };
+    return { org, currentUserId, snapshots, statusMeta, removedLists, modifiedCounts, staleAtApply, appliedDetailStatuses, appliedListStatuses };
   }
 
   for (const [key, data] of snapshots) {
@@ -373,6 +375,7 @@ export async function applyOptimisticConversationStatus(
       const keyId = JSON.stringify(key);
       const entryUpdatedAt = qc.getQueryState?.(key)?.dataUpdatedAt ?? 0;
       const removedById = new Map<string, SavedRemovedListRow>();
+      const appliedByRow = new Map<string, { prevStatus: ConversationStatus; nextStatus: ConversationStatus }>();
       const { nextData, changed } = transformConversationList(data, (rows, pageIndex) => {
         let pageChanged = false;
         const out: ConversationSummary[] = [];
@@ -390,6 +393,7 @@ export async function applyOptimisticConversationStatus(
             return;
           }
           if (row.status !== nextStatus) {
+            appliedByRow.set(`${pageIndex}:${row.id}`, { prevStatus: row.status, nextStatus });
             out.push({ ...row, status: nextStatus });
             pageChanged = true;
           } else {
@@ -400,6 +404,7 @@ export async function applyOptimisticConversationStatus(
       });
       if (changed) {
         if (removedById.size > 0) removedLists.set(keyId, { key, removedById });
+        if (appliedByRow.size > 0) appliedListStatuses.set(keyId, appliedByRow);
         writeOptimisticCacheData(qc, key, nextData, entryUpdatedAt);
       }
     } else if ('conversation' in data && (data as ConversationDetail).conversation) {
@@ -459,7 +464,7 @@ export async function applyOptimisticConversationStatus(
       }
     }
   }
-  return { org, currentUserId, snapshots, statusMeta, removedLists, modifiedCounts, staleAtApply, appliedDetailStatuses };
+  return { org, currentUserId, snapshots, statusMeta, removedLists, modifiedCounts, staleAtApply, appliedDetailStatuses, appliedListStatuses };
 }
 
 function snapshotLiveListRows(
@@ -550,16 +555,27 @@ export function rollbackOptimisticConversationStatus(
     const assigneeFilter = input?.assignee as 'me' | 'none' | undefined;
     const intentFilter = input?.intent;
     const savedList = result.removedLists.get(JSON.stringify(key));
+    const appliedList = result.appliedListStatuses.get(JSON.stringify(key));
     const { nextData, changed } = transformConversationList(data, (rows, pageIndex, pageCount) => {
       let pageChanged = false;
       const seenIds = new Set<string>();
       const out = rows.map((row) => {
         seenIds.add(row.id);
         if (!revertIds.has(row.id)) return row;
+        const applied = appliedList?.get(`${pageIndex}:${row.id}`);
         const info = result.statusMeta.get(row.id);
-        if (!info || !info.statusKnown || row.status !== info.nextStatus || info.prevStatus === info.nextStatus) return row;
+        const targetPrevStatus = applied?.prevStatus ?? (info?.statusKnown ? info.prevStatus : undefined);
+        const expectedNextStatus = applied?.nextStatus ?? (info?.statusKnown ? info.nextStatus : undefined);
+        if (
+          targetPrevStatus === undefined ||
+          expectedNextStatus === undefined ||
+          row.status !== expectedNextStatus ||
+          targetPrevStatus === expectedNextStatus
+        ) {
+          return row;
+        }
         pageChanged = true;
-        return { ...row, status: info.prevStatus };
+        return { ...row, status: targetPrevStatus };
       });
       if (savedList) {
         const toInsert = [...savedList.removedById.entries()]

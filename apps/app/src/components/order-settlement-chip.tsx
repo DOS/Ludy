@@ -6,7 +6,7 @@
 // - Reuses `finance.payment_reminder.draft` (and optional `wording` polish) in CS Inbox for unpaid/overdue orders, keeping sending a person click.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   SALES_ORDER_SETTLEMENT_ORDERS_MAX,
@@ -15,6 +15,7 @@ import {
   type ConversationKind,
   type PaymentReminderDraft,
   type PaymentReminderWording,
+  type ReminderChannel,
   type SalesOrderSettlementItem,
   type SalesOrderSummary,
 } from '@ludy/kernel-contract';
@@ -40,6 +41,8 @@ import { SAFETY_POLL_MS, pollEvery, useStreamLive } from '../lib/stream-hook.ts'
 const DAY_MS = 86_400_000;
 const ISO_DAY = /^(\d{4})-(\d{2})-(\d{2})$/;
 const ZERO_DECIMAL = new Decimal(0);
+const FALLBACK_DISPLAY_ORDERS_MAX = 10;
+const FALLBACK_FETCH_MAX_PAGES = 5;
 const WORDING_KEYS = {
   off: 'wording.off',
   busy: 'wording.busy',
@@ -490,14 +493,21 @@ export function formatChipFallbackReminderText(
     orders: readonly SalesOrderSummary[];
     settlementsByOrderId: ReadonlyMap<string, SalesOrderSettlementItem>;
     totalOpenAmount: string;
+    truncated?: boolean | undefined;
+    listedOrderCount?: number | undefined;
   },
   locale: Locale,
   t: SettlementTranslator,
 ): string {
   const lines: string[] = [t('fallbackGreeting', { name: params.partyName }), '', t('fallbackLead'), ''];
+  const openOrders: Array<{ order: SalesOrderSummary; settlement: SalesOrderSettlementItem }> = [];
   for (const order of params.orders) {
     const settlement = params.settlementsByOrderId.get(order.id);
     if (!settlement || settlement.state === 'not_invoiced' || settlement.state === 'paid') continue;
+    openOrders.push({ order, settlement });
+  }
+  const shown = openOrders.slice(0, FALLBACK_DISPLAY_ORDERS_MAX);
+  for (const { order, settlement } of shown) {
     const amount = formatMoney(settlement.openAmount, locale, 'VND');
     if (settlement.dueDate) {
       lines.push(t('fallbackOrderLineWithDue', { number: order.number, amount, date: formatDate(settlement.dueDate, locale) }));
@@ -505,9 +515,42 @@ export function formatChipFallbackReminderText(
       lines.push(t('fallbackOrderLine', { number: order.number, amount }));
     }
   }
-  lines.push('', t('fallbackTotalLine', { amount: formatMoney(params.totalOpenAmount, locale, 'VND') }));
+  if (openOrders.length > shown.length) {
+    lines.push(t('fallbackMoreOrders', { count: String(openOrders.length - shown.length) }));
+  }
+  if (params.truncated) {
+    const listedCount = String(params.listedOrderCount ?? params.orders.length);
+    lines.push(
+      '',
+      t('fallbackTruncatedNote', { count: listedCount }),
+      t('fallbackPartialTotalLine', {
+        count: listedCount,
+        amount: formatMoney(params.totalOpenAmount, locale, 'VND'),
+      }),
+    );
+  } else {
+    lines.push('', t('fallbackTotalLine', { amount: formatMoney(params.totalOpenAmount, locale, 'VND') }));
+  }
   lines.push('', t('fallbackClosing'));
   return lines.join('\n').trim();
+}
+
+export function reminderWordingChannelForKind(conversationKind: ConversationKind): ReminderChannel {
+  return conversationKind === 'direct' ? 'zalo_oa' : 'email';
+}
+
+function isOpenDebtState(aggregated: AggregatedSettlement | null): boolean {
+  return (
+    aggregated !== null &&
+    (aggregated.item.state === 'unpaid' ||
+      aggregated.item.state === 'partly_paid' ||
+      aggregated.item.state === 'overdue')
+  );
+}
+
+function settlementSnapshotSignature(aggregated: AggregatedSettlement | null): string | null {
+  if (!aggregated) return null;
+  return `${aggregated.item.state}|${aggregated.item.openAmount}|${aggregated.item.issuedTotal}|${aggregated.item.dueDate ?? ''}`;
 }
 
 interface ReminderDraftBoxState {
@@ -517,6 +560,11 @@ interface ReminderDraftBoxState {
   originalText: string;
   aiState: 'deterministic' | 'used';
   wordingNotice: PaymentReminderWording['ai'] | null;
+  truncated?: boolean | undefined;
+  listedOrderCount?: number | undefined;
+  snapshotHasOpenDebt: boolean;
+  snapshotOpenAmount: string | null;
+  snapshotSignature: string | null;
 }
 
 export function canShowVerifiedSettlement(params: {
@@ -548,7 +596,15 @@ interface ContactOrderSettlementSectionProps {
 
 type DraftMutationOutcome =
   | { kind: 'finance_draft'; draft: PaymentReminderDraft }
-  | { kind: 'chip_fallback'; text: string }
+  | {
+      kind: 'chip_fallback';
+      text: string;
+      truncated: boolean;
+      listedOrderCount: number;
+      page1HasOpenDebt: boolean;
+      page1OpenAmount: string | null;
+      page1Signature: string | null;
+    }
   | { kind: 'no_overdue' };
 
 async function resolveNothingOverdueFallback(params: {
@@ -565,38 +621,89 @@ async function resolveNothingOverdueFallback(params: {
     await queryClient.cancelQueries({ queryKey: listOpts.queryKey, exact: true });
     await queryClient.invalidateQueries({ queryKey: listOpts.queryKey, exact: true, refetchType: 'none' });
     const freshOrdersPage = await queryClient.fetchQuery({ ...listOpts, staleTime: 0, retry: false });
-    const { deduped: freshOrderIds } = dedupeCappedOrderIds(freshOrdersPage.items.map((o) => o.id));
-    if (freshOrderIds.length === 0) {
+    const { deduped: page1OrderIds } = dedupeCappedOrderIds(freshOrdersPage.items.map((o) => o.id));
+    if (page1OrderIds.length === 0) {
       return { kind: 'no_overdue' };
     }
-    const settlementOpts = orpc.financeSalesOrders.settlement.queryOptions({ input: { orderIds: freshOrderIds } });
+    const settlementOpts = orpc.financeSalesOrders.settlement.queryOptions({ input: { orderIds: page1OrderIds } });
     await queryClient.cancelQueries({ queryKey: settlementOpts.queryKey, exact: true });
     await queryClient.invalidateQueries({ queryKey: settlementOpts.queryKey, exact: true, refetchType: 'none' });
-    const freshSettlements = await queryClient.fetchQuery({ ...settlementOpts, staleTime: 0, retry: false });
-    const freshAggregated = aggregateOrderSettlements(freshSettlements.items, {
+    const page1Settlements = await queryClient.fetchQuery({ ...settlementOpts, staleTime: 0, retry: false });
+    const page1Aggregated = aggregateOrderSettlements(page1Settlements.items, {
       totalOrdersCount: freshOrdersPage.items.length,
       hasMoreOrders: Boolean(freshOrdersPage.next),
     });
-    const openDebt =
-      freshAggregated !== null &&
-      (freshAggregated.item.state === 'unpaid' ||
-        freshAggregated.item.state === 'partly_paid' ||
-        freshAggregated.item.state === 'overdue');
-    if (!openDebt) {
+    const page1HasOpenDebt = isOpenDebtState(page1Aggregated);
+    const page1OpenAmount = page1Aggregated?.item.openAmount ?? null;
+    const page1Signature = settlementSnapshotSignature(page1Aggregated);
+
+    const allOrders: SalesOrderSummary[] = [...freshOrdersPage.items];
+    const seenOrderIds = new Set<string>(allOrders.map((o) => o.id));
+    const allSettlementItems: SalesOrderSettlementItem[] = [...page1Settlements.items];
+    let nextCursor = freshOrdersPage.next;
+    let pagesFetched = 1;
+
+    while (nextCursor && pagesFetched < FALLBACK_FETCH_MAX_PAGES) {
+      const nextListOpts = orpc.crm.salesOrders.list.queryOptions({
+        input: {
+          partyId: params.partyId,
+          status: 'confirmed',
+          limit: SALES_ORDER_SETTLEMENT_ORDERS_MAX,
+          cursor: nextCursor,
+        },
+      });
+      const nextPage = await queryClient.fetchQuery({ ...nextListOpts, staleTime: 0, retry: false });
+      const newOrders = nextPage.items.filter((o) => !seenOrderIds.has(o.id));
+      if (newOrders.length === 0) {
+        break;
+      }
+      for (const order of newOrders) {
+        seenOrderIds.add(order.id);
+        allOrders.push(order);
+      }
+      const { deduped: chunkIds } = dedupeCappedOrderIds(newOrders.map((o) => o.id));
+      if (chunkIds.length > 0) {
+        const nextSettlementOpts = orpc.financeSalesOrders.settlement.queryOptions({ input: { orderIds: chunkIds } });
+        const nextSettlements = await queryClient.fetchQuery({ ...nextSettlementOpts, staleTime: 0, retry: false });
+        allSettlementItems.push(...nextSettlements.items);
+      }
+      pagesFetched += 1;
+      if (!nextPage.next) {
+        nextCursor = null;
+        break;
+      }
+      if (nextPage.next.createdAt === nextCursor.createdAt && nextPage.next.id === nextCursor.id) {
+        break;
+      }
+      nextCursor = nextPage.next;
+    }
+
+    const freshAggregated = aggregateOrderSettlements(allSettlementItems, {
+      totalOrdersCount: allOrders.length,
+      hasMoreOrders: Boolean(nextCursor),
+    });
+    if (!isOpenDebtState(freshAggregated) || !freshAggregated) {
       return { kind: 'no_overdue' };
     }
     const freshByOrderId = new Map<string, SalesOrderSettlementItem>();
-    for (const item of freshSettlements.items) {
+    for (const item of allSettlementItems) {
       freshByOrderId.set(item.orderId, item);
     }
     return {
       kind: 'chip_fallback',
+      truncated: freshAggregated.truncated,
+      listedOrderCount: allOrders.length,
+      page1HasOpenDebt,
+      page1OpenAmount,
+      page1Signature,
       text: formatChipFallbackReminderText(
         {
           partyName: params.partyName,
-          orders: freshOrdersPage.items,
+          orders: allOrders,
           settlementsByOrderId: freshByOrderId,
           totalOpenAmount: freshAggregated.item.openAmount,
+          truncated: freshAggregated.truncated,
+          listedOrderCount: allOrders.length,
         },
         params.locale,
         params.t,
@@ -655,6 +762,19 @@ export function ContactOrderSettlementSection({
     totalOrdersCount: orders.length,
     hasMoreOrders,
   });
+  const hasOpenDebt = isOpenDebtState(aggregated);
+  const currentOpenAmount = aggregated?.item.openAmount ?? null;
+  const currentSignature = settlementSnapshotSignature(aggregated);
+  const latestSnapshotRef = useRef({
+    hasOpenDebt,
+    openAmount: currentOpenAmount,
+    signature: currentSignature,
+  });
+  latestSnapshotRef.current = {
+    hasOpenDebt,
+    openAmount: currentOpenAmount,
+    signature: currentSignature,
+  };
 
   const draftMutation = useMutation({
     mutationFn: async (): Promise<DraftMutationOutcome> => {
@@ -705,10 +825,16 @@ export function ContactOrderSettlementSection({
           originalText: outcome.text,
           aiState: 'deterministic',
           wordingNotice: null,
+          truncated: outcome.truncated,
+          listedOrderCount: outcome.listedOrderCount,
+          snapshotHasOpenDebt: outcome.page1HasOpenDebt,
+          snapshotOpenAmount: outcome.page1OpenAmount,
+          snapshotSignature: outcome.page1Signature,
         });
         return;
       }
       const text = formatPaymentReminderDraftText(outcome.draft, locale, t);
+      const snap = latestSnapshotRef.current;
       setDraftState({
         mode: 'finance_draft',
         draft: outcome.draft,
@@ -716,6 +842,9 @@ export function ContactOrderSettlementSection({
         originalText: text,
         aiState: 'deterministic',
         wordingNotice: null,
+        snapshotHasOpenDebt: snap.hasOpenDebt,
+        snapshotOpenAmount: snap.openAmount,
+        snapshotSignature: snap.signature,
       });
     },
     onError: (error) => {
@@ -732,12 +861,13 @@ export function ContactOrderSettlementSection({
   });
 
   const canInsertReply = canWrite && canWriteThread && canReply && canInsertQuoteLink(conversationKind);
+  const wordingChannel = reminderWordingChannelForKind(conversationKind);
   const wordingMutation = useMutation({
     mutationFn: async (draft: PaymentReminderDraft) =>
       client.paymentReminders.wording({
         partyId,
         ...(draft.stage ? { stage: draft.stage } : {}),
-        channel: canInsertReply ? 'zalo_oa' : 'email',
+        channel: wordingChannel,
       }),
     onSuccess: (answer, draft) => {
       if (answer.ai === 'used' && answer.words) {
@@ -788,14 +918,30 @@ export function ContactOrderSettlementSection({
     return null;
   }
 
-  const hasOpenDebt =
-    aggregated !== null &&
-    (aggregated.item.state === 'unpaid' || aggregated.item.state === 'partly_paid' || aggregated.item.state === 'overdue');
   const canDraftReminder = canWrite && (hasOpenDebt || hasMoreOrders || (transientUnavailable && (ordersQuery.isError || orders.length > 0)));
   const publicThread = !canInsertQuoteLink(conversationKind);
+  const queriesReady = !transientUnavailable && !ordersQuery.isPending && !settlements.isPending;
+  const caughtUpToDraft =
+    draftState !== null &&
+    draftState.mode === 'finance_draft' &&
+    draftState.draft !== null &&
+    currentOpenAmount === draftState.draft.total &&
+    draftState.snapshotOpenAmount !== draftState.draft.total;
+  const draftStaleReason: 'settled' | 'changed' | null =
+    draftState && queriesReady
+      ? !hasOpenDebt && (!hasMoreOrders || draftState.snapshotHasOpenDebt)
+        ? 'settled'
+        : !caughtUpToDraft &&
+            draftState.snapshotSignature !== null &&
+            currentSignature !== null &&
+            currentSignature !== draftState.snapshotSignature
+          ? 'changed'
+          : null
+      : null;
+  const isDraftStale = draftStaleReason !== null;
 
   const copyDraft = async () => {
-    if (!draftState || draftState.text.trim() === '') return;
+    if (!draftState || isDraftStale || draftState.text.trim() === '') return;
     try {
       await navigator.clipboard.writeText(draftState.text);
       setCopied(true);
@@ -805,7 +951,7 @@ export function ContactOrderSettlementSection({
   };
 
   const insertDraftIntoReply = () => {
-    if (!draftState || draftState.text.trim() === '' || !canInsertReply) return;
+    if (!draftState || isDraftStale || draftState.text.trim() === '' || !canInsertReply) return;
     window.dispatchEvent(new CustomEvent<ReplyInsert>(REPLY_INSERT_EVENT, { detail: { conversationId, text: draftState.text } }));
     setInserted(true);
   };
@@ -879,7 +1025,14 @@ export function ContactOrderSettlementSection({
           />
           {draftState.mode === 'chip_fallback' && (
             <p className="text-xs text-muted-foreground" role="status" data-testid="contact-payment-reminder-fallback-note">
-              {t('notOverdueFallbackHint')}
+              {draftState.truncated
+                ? t('notOverdueFallbackPartialHint', { count: String(draftState.listedOrderCount ?? 0) })
+                : t('notOverdueFallbackHint')}
+            </p>
+          )}
+          {draftStaleReason && (
+            <p className="text-xs font-medium text-warning" role="status" data-testid="contact-payment-reminder-stale">
+              {t(draftStaleReason === 'settled' ? 'draftStaleSettledHint' : 'draftStaleChangedHint')}
             </p>
           )}
           <label className="block space-y-1 text-xs font-medium text-foreground">
@@ -888,7 +1041,7 @@ export function ContactOrderSettlementSection({
               rows={6}
               maxLength={4000}
               value={draftState.text}
-              readOnly={wordingMutation.isPending}
+              readOnly={wordingMutation.isPending || isDraftStale}
               onChange={(e) => {
                 const value = e.target.value;
                 setDraftState((current) => (current ? { ...current, text: value } : current));
@@ -907,7 +1060,7 @@ export function ContactOrderSettlementSection({
                 variant="outline"
                 className={TOUCH_BUTTON}
                 loading={wordingMutation.isPending}
-                disabled={wordingMutation.isPending}
+                disabled={wordingMutation.isPending || isDraftStale}
                 onClick={() => {
                   if (draftState.draft) wordingMutation.mutate(draftState.draft);
                 }}
@@ -921,7 +1074,7 @@ export function ContactOrderSettlementSection({
                   size="sm"
                   variant="ghost"
                   className={TOUCH_BUTTON}
-                  disabled={wordingMutation.isPending}
+                  disabled={wordingMutation.isPending || isDraftStale}
                   onClick={() => {
                     wordingMutation.reset();
                     setDraftState((current) =>
@@ -948,7 +1101,7 @@ export function ContactOrderSettlementSection({
           {publicThread && <p className="text-xs text-muted-foreground">{t('replyPublicBlocked')}</p>}
           {!publicThread && !canWriteThread && <p className="text-xs text-muted-foreground">{t('replyNoDirectPermission')}</p>}
           {!publicThread && canWriteThread && !canReply && <p className="text-xs text-muted-foreground">{t('replyWindowClosed')}</p>}
-          {inserted && (
+          {inserted && !isDraftStale && (
             <p className="text-xs text-foreground" role="status" data-testid="contact-payment-reminder-inserted">
               {t('inserted')}
             </p>
@@ -959,7 +1112,7 @@ export function ContactOrderSettlementSection({
                 type="button"
                 size="sm"
                 className={TOUCH_BUTTON}
-                disabled={!canInsertReply || draftState.text.trim() === '' || wordingMutation.isPending}
+                disabled={!canInsertReply || isDraftStale || draftState.text.trim() === '' || wordingMutation.isPending}
                 onClick={insertDraftIntoReply}
                 data-testid="contact-payment-reminder-insert"
               >
@@ -971,11 +1124,11 @@ export function ContactOrderSettlementSection({
               size="sm"
               variant="outline"
               className={TOUCH_BUTTON}
-              disabled={draftState.text.trim() === '' || wordingMutation.isPending}
+              disabled={isDraftStale || draftState.text.trim() === '' || wordingMutation.isPending}
               onClick={() => void copyDraft()}
               data-testid="contact-payment-reminder-copy"
             >
-              {copied ? t('copied') : t('copy')}
+              {!isDraftStale && copied ? t('copied') : t('copy')}
             </Button>
             {slug && (
               <Link
