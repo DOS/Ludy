@@ -8,12 +8,13 @@ body,
   height: 100%;
 }
 
-/* Progressive Same-Document View Transitions (#9199): pin persistent app shell chrome so only the main content (:root remainder) transitions smoothly without trapping non-portaled fixed overlays inside <main>. */
-.app-shell-header {
+/* Progressive Same-Document View Transitions (#9199): pin persistent app shell chrome ONLY during an active route-change
+   transition so idle pages keep zero extra stacking contexts (preserving z-50 skip links and non-portaled fixed overlays). */
+:root:active-view-transition-type(route-change) .app-shell-header {
   view-transition-name: app-shell-header;
 }
 
-.app-shell-sidebar {
+:root:active-view-transition-type(route-change) .app-shell-sidebar {
   view-transition-name: app-shell-sidebar;
 }
 

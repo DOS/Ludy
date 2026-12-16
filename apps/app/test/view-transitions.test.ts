@@ -3,9 +3,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildDefaultViewTransitionOption,
+  installSafeViewTransition,
   prefersReducedMotion,
   resolveViewTransitionTypes,
   supportsViewTransitions,
+  type ViewTransitionDocumentLike,
 } from '../src/lib/view-transitions.ts';
 
 const withStartViewTransition = { startViewTransition: () => ({ updateCallbackDone: Promise.resolve() }) };
@@ -56,5 +58,26 @@ describe('view-transitions guards', () => {
       expect(enabled.types({ pathChanged: true })).toEqual(['route-change']);
       expect(enabled.types({ pathChanged: false })).toBe(false);
     }
+  });
+
+  it('installSafeViewTransition attaches rejection handlers to ready/finished and installs idempotently', async () => {
+    let calls = 0;
+    const doc: ViewTransitionDocumentLike = {
+      startViewTransition: () => {
+        calls += 1;
+        return {
+          ready: Promise.reject(new DOMException('Transition was skipped. New ViewTransition started', 'AbortError')),
+          finished: Promise.reject(new DOMException('Transition was skipped. New ViewTransition started', 'AbortError')),
+          updateCallbackDone: Promise.resolve(),
+        };
+      },
+    };
+
+    installSafeViewTransition(doc);
+    installSafeViewTransition(doc);
+    const fn = doc.startViewTransition as (arg: unknown) => { updateCallbackDone?: Promise<unknown> };
+    const result = fn(() => {});
+    await expect(result.updateCallbackDone).resolves.toBeUndefined();
+    expect(calls).toBe(1);
   });
 });
