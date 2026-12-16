@@ -18,6 +18,18 @@ describe('a bracket between the digit groups of a phone number (#9254)', () => {
     expect(phonePiecesIn(['(090) (123) 4567. 70']).has('0901234567')).toBe(true);
   });
 
+  it('reads a list of codes in brackets as it reads the same list without them (#9254, item 2: by design, the brackets change nothing)', () => {
+    const same = (bracketed: string, plain: string): void => {
+      const a = [...phonePiecesIn([bracketed])].sort();
+      const b = [...phonePiecesIn([plain])].sort();
+      expect(a, bracketed).toEqual(b);
+    };
+    same('Mã (9487) 058 799, [77] 034 3479', 'Mã 9487 058 799, 77 034 3479');
+    same('Mã (9487) 058 799; [77] 034 3479', 'Mã 9487 058 799; 77 034 3479');
+    same('Mã [9487] 058 799 (77) 034 3479', 'Mã 9487 058 799 77 034 3479');
+    same('Đơn (4102) 058 799, (12) 034 3479', 'Đơn 4102 058 799, 12 034 3479');
+  });
+
   it('reads no number in a figure or a date in brackets', () => {
     for (const source of ['Giao 12 bộ (15 phút)', 'Họp (09) 30 (12) 05 2026', 'Doanh thu (1 050 123 456 đồng) 70']) {
       expect(phonePiecesIn([source]).size, source).toBe(0);
