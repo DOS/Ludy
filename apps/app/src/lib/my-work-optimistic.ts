@@ -201,6 +201,29 @@ function updateAllTodoListCaches(
 }
 
 const OPTIMISTIC_TODO_PREFIX = 'optimistic-todo-';
+const MAX_RECONCILED_TODO_ENTRIES = 200;
+const reconciledTodoIds = new WeakMap<QueryClient, { epoch: number; map: Map<string, string> }>();
+
+function recordReconciledTodoId(queryClient: QueryClient, tempId: string, realTodoId: string): void {
+  const epoch = getCacheEpoch(queryClient);
+  let entry = reconciledTodoIds.get(queryClient);
+  if (!entry || entry.epoch !== epoch) {
+    entry = { epoch, map: new Map() };
+    reconciledTodoIds.set(queryClient, entry);
+  }
+  if (entry.map.size >= MAX_RECONCILED_TODO_ENTRIES) {
+    const firstKey = entry.map.keys().next().value;
+    if (firstKey !== undefined) entry.map.delete(firstKey);
+  }
+  entry.map.set(tempId, realTodoId);
+}
+
+/** Returns the reconciled server todoId for an optimistic temp ID in the current cache epoch, if settled. */
+export function getReconciledTodoId(queryClient: QueryClient, tempId: string): string | null {
+  const entry = reconciledTodoIds.get(queryClient);
+  if (!entry || entry.epoch !== getCacheEpoch(queryClient)) return null;
+  return entry.map.get(tempId) ?? null;
+}
 
 export function isOptimisticTodoId(id: string): boolean {
   return id.startsWith(OPTIMISTIC_TODO_PREFIX);
@@ -294,6 +317,7 @@ export function reconcileOptimisticTodoId(
   expectedEpoch?: number,
 ): void {
   if (expectedEpoch !== undefined && getCacheEpoch(queryClient) !== expectedEpoch) return;
+  recordReconciledTodoId(queryClient, tempId, realTodoId);
   const replace = (item: TodoSummary): TodoSummary =>
     item.id === tempId ? { ...item, id: realTodoId, revision } : item;
   updateAllMyWorkCaches(queryClient, keys, (data) => {

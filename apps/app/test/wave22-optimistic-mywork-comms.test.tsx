@@ -139,7 +139,7 @@ vi.mock('../src/lib/api.ts', async () => {
         if (prop === 'call') {
           return (vars?: unknown) => invokeMutationRoute(path.join('.'), vars, orgSlug);
         }
-        if (prop === 'key') {
+        if (prop === 'key' || prop === 'queryKey') {
           return (opts?: { input?: unknown }) => (opts && 'input' in opts ? [...path, opts.input] : [...path]);
         }
         return makeNode([...path, prop], orgSlug);
@@ -2581,6 +2581,138 @@ describe('Wave 22 Slice 2 (#9215): My Work 0ms optimistic UI, rollback & keepPre
       priority: 1,
     });
   });
+
+  it('queues clicking optimistic Quick Add todo-title and opens TodoDetailModal once create reconciles (#9215)', async () => {
+    seedMyWork();
+    testState.queryHandlers.set('chart.get', () => Promise.resolve({ positions: [] }));
+    const realDetail: Todo = {
+      ...makeTodo({
+        id: 'todo-reconciled-open',
+        title: 'Mở ngay lúc đang lưu',
+        priority: 4,
+        group: 'today',
+        dueOn: TEST_TODAY,
+        revision: 1,
+      }),
+      details: '',
+      checklist: [],
+      links: [],
+    };
+    const requestedGetIds: string[] = [];
+    testState.queryHandlers.set('notes.todos.get', (input) => {
+      const id = (input as { todoId?: string } | undefined)?.todoId ?? '';
+      requestedGetIds.push(id);
+      if (id === 'todo-reconciled-open') return Promise.resolve(realDetail);
+      return Promise.reject(new Error(`Unexpected todos.get for ${id}`));
+    });
+
+    const createDefer = createDeferred<{ todoId: string; revision: number }>();
+    const failDefer = createDeferred<{ todoId: string; revision: number }>();
+    let createCallCount = 0;
+    testState.mutationHandlers.set('notes.todos.create', () => {
+      createCallCount += 1;
+      return createCallCount === 1 ? createDefer.promise : failDefer.promise;
+    });
+
+    const body = domHarness.installScopedDom();
+    (globalThis.document as unknown as { querySelector: (selector: string) => FakeDomNode | null }).querySelector = (
+      selector: string,
+    ) => {
+      const hit = body.querySelector(selector);
+      if (hit && typeof (hit as unknown as { scrollIntoView?: unknown }).scrollIntoView !== 'function') {
+        Object.assign(hit, { scrollIntoView: () => undefined });
+      }
+      return hit;
+    };
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(wrapApp(<MyWorkPage />));
+    });
+
+    const addInput = container.querySelector('[data-testid="todo-quick-add-input"]')!;
+    const addForm = addInput.closest('form')!;
+    await act(async () => {
+      setFakeInputValue(addInput, 'Mở ngay lúc đang lưu');
+    });
+    await act(async () => {
+      addForm.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+
+    const optRow = container
+      .querySelectorAll('[data-testid="todo-row"]')
+      .find((node) => (node.getAttribute('data-todo-id') ?? '').startsWith('optimistic-todo-'));
+    expect(optRow).toBeDefined();
+
+    // Click title while create RPC is still pending: does NOT fetch todos.get for the temp ID.
+    await act(async () => {
+      optRow!.querySelector('[data-testid="todo-title"]')!.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    await flushMicrotasks();
+    expect(requestedGetIds).toEqual([]);
+    expect(container.querySelector('[data-testid="todo-editor"]')).toBeNull();
+
+    // Once create settles and reconciles the ID, TodoDetailModal opens automatically for the real todo.
+    await act(async () => {
+      createDefer.resolve({ todoId: 'todo-reconciled-open', revision: 1 });
+    });
+    await flushMicrotasks();
+    await flushMicrotasks();
+    expect(requestedGetIds).toEqual(['todo-reconciled-open']);
+    const openedEditor = container.querySelector('[data-testid="todo-editor"]');
+    expect(openedEditor).not.toBeNull();
+
+    // Close modal, then click a second optimistic row whose create rejects -> modal stays closed.
+    const cancelBtn = openedEditor!
+      .querySelectorAll('button')
+      .find((node) => node.textContent === catalog('vi').myWork.cancel);
+    expect(cancelBtn).toBeDefined();
+    await act(async () => {
+      cancelBtn!.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    await flushMicrotasks();
+    expect(container.querySelector('[data-testid="todo-editor"]')).toBeNull();
+
+    await act(async () => {
+      setFakeInputValue(addInput, 'Việc lỗi khi click sớm');
+    });
+    await act(async () => {
+      addForm.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+    const failRow = container
+      .querySelectorAll('[data-testid="todo-row"]')
+      .find((node) => (node.getAttribute('data-todo-id') ?? '').startsWith('optimistic-todo-'));
+    expect(failRow).toBeDefined();
+    await act(async () => {
+      failRow!.querySelector('[data-testid="todo-title"]')!.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    await act(async () => {
+      failDefer.reject(new Error('Early click create failed'));
+    });
+    await flushMicrotasks();
+    expect(container.querySelector('[data-testid="todo-editor"]')).toBeNull();
+    expect(requestedGetIds).toEqual(['todo-reconciled-open']);
+  });
 });
 
 function makeCommsChannel(overrides: Partial<ProjectCommsChannelItem> = {}): ProjectCommsChannelItem {
@@ -3754,6 +3886,8 @@ describe('Wave 22 Slice 2 (#9215): TanStack Router hover preloading loaders', ()
       return (route!.options.loader as (arg: typeof context) => unknown)(context);
     };
 
+    // Without me.get cached (cold page load to /$slug/notes?note=...), notesRoute skips notes.list
+    // so summary placeholder data cannot mount Notes <Editor> with role === undefined.
     callRouteLoader(myWorkRoute, { params: { slug: 'demo-org' }, deps: {} });
     callRouteLoader(notesRoute, { params: { slug: 'demo-org' }, deps: { list: 'mine' } });
     callRouteLoader(projectsRoute, { params: { slug: 'demo-org' }, deps: {} });
@@ -3763,15 +3897,28 @@ describe('Wave 22 Slice 2 (#9215): TanStack Router hover preloading loaders', ()
     });
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
 
-    const routes = testState.prefetchedQueries.map((q) => q.route);
-    expect(routes).toContain('notes.todos.lists.list');
-    expect(routes).toContain('notes.todos.myWork');
-    expect(routes).toContain('notes.notebooks.list');
-    expect(routes).toContain('notes.list');
-    expect(routes).toContain('projects.list');
-    expect(routes).toContain('projects.settings.get');
-    expect(routes).toContain('projects.get');
-    expect(routes).toContain('projects.board');
+    const coldRoutes = testState.prefetchedQueries.map((q) => q.route);
+    expect(coldRoutes).toContain('notes.todos.lists.list');
+    expect(coldRoutes).toContain('notes.todos.myWork');
+    expect(coldRoutes).toContain('notes.notebooks.list');
+    expect(coldRoutes).not.toContain('notes.list');
+    expect(coldRoutes).toContain('projects.list');
+    expect(coldRoutes).toContain('projects.settings.get');
+    expect(coldRoutes).toContain('projects.get');
+    expect(coldRoutes).toContain('projects.board');
+
+    // Once me.get is cached (in-app hover preload), notesRoute warms notes.list cleanly too.
+    testState.prefetchedQueries = [];
+    testState.client.setQueryData(['me', 'get'], {
+      userId: 'user-1',
+      email: 'owner@example.com',
+      orgs: [{ slug: 'demo-org', name: 'Demo Org', role: 'owner' }],
+      activeOrgId: null,
+    });
+    callRouteLoader(notesRoute, { params: { slug: 'demo-org' }, deps: { list: 'mine' } });
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    const warmRoutes = testState.prefetchedQueries.map((q) => q.route);
+    expect(warmRoutes).toContain('notes.list');
 
     // Invalid project UUID does not prefetch projects.get.
     testState.prefetchedQueries = [];

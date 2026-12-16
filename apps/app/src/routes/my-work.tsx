@@ -95,6 +95,7 @@ import {
   collectTodoCalendarEventIds,
   enqueueTodoTx,
   findTodoInCaches,
+  getReconciledTodoId,
   isOptimisticTodoId,
   isTodoOptimisticDirty,
   readFreshCachedTodoForQuickUpdate,
@@ -1266,6 +1267,7 @@ export function MyWorkPage() {
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [selected, setSelected] = useState<string | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
+  const [pendingOpenOptimisticId, setPendingOpenOptimisticId] = useState<string | null>(null);
   const [listDialog, setListDialog] = useState<{ mode: 'create'; list: null } | { mode: 'edit'; list: TodoListSummary } | null>(null);
   const [importOpen, setImportOpen] = useState(false);
   const [feedDialogOpen, setFeedDialogOpen] = useState(false);
@@ -1284,6 +1286,9 @@ export function MyWorkPage() {
   const focusSlugRef = useRef(slug);
   if (slug !== prevFocusSlug) {
     setPrevFocusSlug(slug);
+    setSelected(null);
+    setEditing(null);
+    setPendingOpenOptimisticId(null);
     setFocusSession(null);
     setFocusOverlayOpen(false);
     setFocusSyncPending(false);
@@ -1501,6 +1506,31 @@ export function MyWorkPage() {
     placeholderData: keepPreviousData,
   });
   const isListTransitioning = list.isPlaceholderData || (needsCalendarData && calendarQuery.isPlaceholderData);
+  const openTodoEditor = (todoId: string) => {
+    setSelected(todoId);
+    if (view === 'trash' || isListTransitioning) return;
+    if (isOptimisticTodoId(todoId)) {
+      setPendingOpenOptimisticId(todoId);
+      return;
+    }
+    setPendingOpenOptimisticId(null);
+    setEditing(todoId);
+  };
+  useEffect(() => {
+    if (!pendingOpenOptimisticId) return;
+    const realId = getReconciledTodoId(queryClient, pendingOpenOptimisticId);
+    if (realId) {
+      setPendingOpenOptimisticId(null);
+      setSelected((cur) => (cur === pendingOpenOptimisticId ? realId : cur));
+      if (view !== 'trash' && !isListTransitioning) {
+        setEditing(realId);
+      }
+      return;
+    }
+    if (!todos.some((item) => item.id === pendingOpenOptimisticId)) {
+      setPendingOpenOptimisticId(null);
+    }
+  }, [pendingOpenOptimisticId, todos, view, isListTransitioning]);
   const calendarConnectionsQuery = useQuery({
     ...orpc.calendar.connections.queryOptions(),
     enabled: needsCalendarData,
@@ -2574,6 +2604,7 @@ export function MyWorkPage() {
       if (!sel) return;
       setSelected(null);
       setEditing(null);
+      setPendingOpenOptimisticId(null);
       if (sel.bucket === 'upcoming') {
         setView('upcoming');
         setListFilter('all');
@@ -2672,9 +2703,9 @@ export function MyWorkPage() {
             },
           }
         : {}),
-      ...(selectedTodo && !isListTransitioning && !isOptimisticTodoId(selectedTodo.id) && view !== 'trash'
+      ...(selectedTodo && !isListTransitioning && view !== 'trash'
         ? {
-            open: () => setEditing(selectedTodo.id),
+            open: () => openTodoEditor(selectedTodo.id),
           }
         : selectedTask
           ? {
@@ -2996,10 +3027,7 @@ export function MyWorkPage() {
           type="button"
           data-testid="todo-title"
           className={cn('min-h-6 min-w-40 flex-1 truncate text-left text-sm text-foreground hover:underline focus-visible:underline focus-visible:outline-none', todo.status === 'done' && 'text-subtle-foreground line-through')}
-          onClick={() => {
-            setSelected(todo.id);
-            if (view !== 'trash' && !isRowLocked) setEditing(todo.id);
-          }}
+          onClick={() => openTodoEditor(todo.id)}
         >
           {todo.title}
         </button>
@@ -3285,10 +3313,7 @@ export function MyWorkPage() {
                 'min-h-6 min-w-32 flex-1 truncate text-left text-sm text-foreground hover:underline focus-visible:underline focus-visible:outline-none md:min-w-0',
                 todo.status === 'done' && 'text-subtle-foreground line-through',
               )}
-              onClick={() => {
-                setSelected(todo.id);
-                if (view !== 'trash' && !isRowLocked) setEditing(todo.id);
-              }}
+              onClick={() => openTodoEditor(todo.id)}
             >
               {todo.title}
             </button>
@@ -3800,6 +3825,7 @@ export function MyWorkPage() {
           setView(next);
           setSelected(null);
           setEditing(null);
+          setPendingOpenOptimisticId(null);
         }}
         layoutMode={layoutMode}
         onLayoutModeChange={setLayoutMode}
@@ -3828,6 +3854,7 @@ export function MyWorkPage() {
           setListFilter(nextList);
           setSelected(null);
           setEditing(null);
+          setPendingOpenOptimisticId(null);
         }}
         personalLists={personalLists}
         inboxCount={listsQuery.data?.inboxCount}
@@ -3857,6 +3884,7 @@ export function MyWorkPage() {
           setProjectFilter(next);
           setSelected(null);
           setEditing(null);
+          setPendingOpenOptimisticId(null);
         }}
         hasFilters={hasFilters}
         onClearFilters={clearFilters}
@@ -4671,10 +4699,7 @@ export function MyWorkPage() {
               setCalendarAnchor(splitRailDay);
               setView('calendar');
             }}
-            onOpenTodo={(todoId) => {
-              if (isOptimisticTodoId(todoId)) return;
-              setEditing(todoId);
-            }}
+            onOpenTodo={(todoId) => openTodoEditor(todoId)}
             onOpenTimeblock={(todo) => {
               if (isListTransitioning || isOptimisticTodoId(todo.id)) return;
               timeblockMutation.reset();
@@ -4736,7 +4761,10 @@ export function MyWorkPage() {
         todoId={editing}
         lists={personalLists}
         writer={writer}
-        onClose={() => setEditing(null)}
+        onClose={() => {
+          setPendingOpenOptimisticId(null);
+          setEditing(null);
+        }}
         onOpenTimeblock={(todo) => {
           timeblockMutation.reset();
           untimeblockMutation.reset();

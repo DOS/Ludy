@@ -32,7 +32,7 @@ import { useFormat } from '../i18n/provider.tsx';
 import { client, clientForOrg, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { isModuleOff } from '../lib/errors.ts';
 import { browserTimeZone, handOverDescription, todoRecurrenceEqual } from '../lib/my-work.ts';
-import { isTodoOptimisticDirty, subscribeTodoOptimisticState } from '../lib/my-work-optimistic.ts';
+import { isOptimisticTodoId, isTodoOptimisticDirty, subscribeTodoOptimisticState } from '../lib/my-work-optimistic.ts';
 import { parseTags } from '../lib/notes.ts';
 import { projectsInstalled } from '../lib/projects.ts';
 import { toast } from '../lib/toast.ts';
@@ -811,7 +811,7 @@ export function TodoDetailModal({
   const common = useTranslations('common');
   const todo = useQuery({
     ...orpc.notes.todos.get.queryOptions({ input: { todoId: todoId ?? '' } }),
-    enabled: todoId !== null,
+    enabled: todoId !== null && !isOptimisticTodoId(todoId),
   });
   const subscribeOptimistic = useCallback(
     (onStoreChange: () => void) => subscribeTodoOptimisticState(queryClient, onStoreChange),
