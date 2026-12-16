@@ -4,7 +4,7 @@
 // filterable unified L1 queue with clean-group batch approve + single approve/reject,
 // OT cap watch >= 80%, and inline zero-PII metered Ly coverage advisor).
 import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query';
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { startTransition, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   HR_TEAM_MANAGER_QUEUE_KINDS,
@@ -26,6 +26,8 @@ import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { SegmentedControl, SegmentedControlItem } from '@ludy/ui/components/segmented-control';
+import { Skeleton } from '@ludy/ui/components/skeleton';
 import {
   Table,
   TableBody,
@@ -34,9 +36,11 @@ import {
   TableHeader,
   TableRow,
 } from '@ludy/ui/components/table';
+import { cn } from '@ludy/ui/lib/utils';
 import { ErrorText, LoadError, Notice } from '../ui.tsx';
 import { useFormat } from '../../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../../lib/api.ts';
+import { toast } from '../../lib/toast.ts';
 import { PHONE_TARGET } from '../../lib/touch-target.ts';
 
 const ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
@@ -192,6 +196,70 @@ function attentionFlagBadgeVariant(flag: string): 'destructive' | 'warning' | 'o
   return 'outline';
 }
 
+export function applyOptimisticTeamConsoleDecision(
+  current: HrTeamManagerConsoleResult,
+  decidedKeys: ReadonlySet<string>,
+): HrTeamManagerConsoleResult {
+  if (decidedKeys.size === 0 || current.pendingQueue.length === 0) return current;
+  const removedItems = current.pendingQueue.filter((item) => decidedKeys.has(queueItemKey(item)));
+  if (removedItems.length === 0) return current;
+
+  const nextQueue = current.pendingQueue.filter((item) => !decidedKeys.has(queueItemKey(item)));
+  const removedCleanCount = removedItems.filter(isCleanBatchItem).length;
+  const removedByDept = new Map<string, number>();
+  for (const item of removedItems) {
+    removedByDept.set(item.departmentId, (removedByDept.get(item.departmentId) ?? 0) + 1);
+  }
+
+  return {
+    ...current,
+    kpis: {
+      ...current.kpis,
+      pendingCount: Math.max(0, current.kpis.pendingCount - removedItems.length),
+      cleanBatchEligibleCount: Math.max(
+        0,
+        current.kpis.cleanBatchEligibleCount - removedCleanCount,
+      ),
+    },
+    departments: current.departments.map((dept) => {
+      const dec = removedByDept.get(dept.id) ?? 0;
+      return dec > 0 ? { ...dept, pendingCount: Math.max(0, dept.pendingCount - dec) } : dept;
+    }),
+    pendingQueue: nextQueue,
+  };
+}
+
+function HrTeamManagerConsoleSkeleton() {
+  const tCommon = useTranslations('common');
+  return (
+    <Card
+      className="block min-w-0 space-y-5 p-4 print:hidden"
+      aria-busy="true"
+      data-testid="hr-team-manager-console-skeleton"
+    >
+      <span className="sr-only">{tCommon('loading')}</span>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="space-y-2">
+          <Skeleton className="h-5 w-56" />
+          <Skeleton className="h-3.5 w-72 max-w-full" />
+        </div>
+        <Skeleton className="h-11 w-24 rounded-md" />
+      </div>
+      <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        {[0, 1, 2, 3].map((idx) => (
+          <Skeleton key={idx} className="h-20 w-full rounded-md" />
+        ))}
+      </div>
+      <div className="flex min-w-0 gap-2 overflow-hidden">
+        {[0, 1, 2, 3, 4, 5].map((idx) => (
+          <Skeleton key={idx} className="h-24 w-36 shrink-0 rounded-lg" />
+        ))}
+      </div>
+      <Skeleton className="h-44 w-full rounded-md" />
+    </Card>
+  );
+}
+
 type DecisionFeedback = {
   mode: 'single_approve' | 'single_reject' | 'clean_batch';
   count: number;
@@ -203,6 +271,7 @@ export interface HrTeamManagerConsolePanelProps {
   errorOverride?: unknown;
   initialAdviseOverride?: HrTeamManagerCoverageAdviseResult | null | undefined;
   enabled?: boolean | undefined;
+  expectManagerConsole?: boolean | undefined;
 }
 
 export function HrTeamManagerConsolePanel({
@@ -211,6 +280,7 @@ export function HrTeamManagerConsolePanel({
   errorOverride,
   initialAdviseOverride,
   enabled = true,
+  expectManagerConsole = false,
 }: HrTeamManagerConsolePanelProps) {
   const uid = useId();
   const t = useTranslations('hrMy.teamManagerConsole');
@@ -234,9 +304,11 @@ export function HrTeamManagerConsolePanel({
 
   const scopeKey = `${selectedDepartmentId}:${lang}`;
   const scopeKeyRef = useRef(scopeKey);
+  const scopeEpochRef = useRef(0);
   const adviseReqRef = useRef(0);
   useEffect(() => {
     scopeKeyRef.current = scopeKey;
+    scopeEpochRef.current += 1;
     adviseReqRef.current += 1;
   }, [scopeKey]);
 
@@ -246,6 +318,20 @@ export function HrTeamManagerConsolePanel({
   } | null>(initialAdviseOverride ? { scopeKey, data: initialAdviseOverride } : null);
 
   const consoleInput = selectedDepartmentId ? { departmentId: selectedDepartmentId } : {};
+  const consoleQueryKey = orpc.hr.team.managerConsole.read.queryOptions({
+    input: consoleInput,
+  }).queryKey;
+
+  const formatFeedbackMessage = (mode: DecisionFeedback['mode'], processedCount: number): string => {
+    const count = f.number(processedCount);
+    if (mode === 'clean_batch') {
+      return t('batch.cleanBatchApprovedNotice', { count });
+    }
+    if (mode === 'single_reject') {
+      return t('batch.singleRejectedNotice', { count });
+    }
+    return t('batch.singleApprovedNotice', { count });
+  };
 
   const consoleQ = useQuery({
     ...orpc.hr.team.managerConsole.read.queryOptions({ input: consoleInput }),
@@ -308,14 +394,69 @@ export function HrTeamManagerConsolePanel({
         decision: vars.decision,
         ...(vars.note ? { note: vars.note } : {}),
       }),
-    onSuccess: async (res, vars) => {
+    onMutate: async (vars) => {
+      const scopeEpoch = scopeEpochRef.current;
+      const wasCleanConfirmOpen = cleanConfirmOpen;
+      const previousRejectingItemKey = rejectingItemKey;
       setCleanConfirmOpen(false);
-      setBatchNote('');
       setRejectingItemKey(null);
-      setRejectReason('');
-      adviseReqRef.current += 1;
-      setAdviseState(null);
-      setDecisionFeedback({ mode: vars.mode, count: res.processedCount });
+
+      if (isSwitchingScope || dataOverride !== undefined) {
+        return {
+          previousConsole: undefined as HrTeamManagerConsoleResult | undefined,
+          targetQueryKey: null as typeof consoleQueryKey | null,
+          scopeEpoch,
+          wasCleanConfirmOpen,
+          previousRejectingItemKey,
+        };
+      }
+
+      await queryClient.cancelQueries({ queryKey: orpc.hr.team.managerConsole.read.key() });
+      const previousConsole =
+        queryClient.getQueryData<HrTeamManagerConsoleResult>(consoleQueryKey);
+      if (previousConsole) {
+        const decidedKeys = new Set(vars.items.map((item) => `${item.kind}:${item.id}`));
+        queryClient.setQueryData(
+          consoleQueryKey,
+          applyOptimisticTeamConsoleDecision(previousConsole, decidedKeys),
+        );
+      }
+
+      return {
+        previousConsole,
+        targetQueryKey: consoleQueryKey,
+        scopeEpoch,
+        wasCleanConfirmOpen,
+        previousRejectingItemKey,
+      };
+    },
+    onError: (err, _vars, context) => {
+      if (context?.previousConsole !== undefined && context.targetQueryKey) {
+        queryClient.setQueryData(context.targetQueryKey, context.previousConsole);
+      }
+      if (context && context.scopeEpoch === scopeEpochRef.current) {
+        if (context.wasCleanConfirmOpen) {
+          setCleanConfirmOpen(true);
+        }
+        if (context.previousRejectingItemKey) {
+          setRejectingItemKey(context.previousRejectingItemKey);
+        }
+      }
+      toast(t('batch.actionFailedToast', { message: errorMessage(err) }), 'error');
+    },
+    onSuccess: (res, vars, context) => {
+      if (context && context.scopeEpoch === scopeEpochRef.current) {
+        setCleanConfirmOpen(false);
+        setBatchNote('');
+        setRejectingItemKey(null);
+        setRejectReason('');
+        adviseReqRef.current += 1;
+        setAdviseState(null);
+        setDecisionFeedback({ mode: vars.mode, count: res.processedCount });
+      }
+      toast(formatFeedbackMessage(vars.mode, res.processedCount), 'success');
+    },
+    onSettled: async () => {
       await invalidateRelatedQueries();
     },
   });
@@ -411,6 +552,7 @@ export function HrTeamManagerConsolePanel({
                 <NativeSelect
                   id={`${uid}-dept`}
                   value={selectedDepartmentId}
+                  disabled={batchDecideMut.isPending}
                   className={`max-w-full ${PHONE_SELECT}`}
                   onChange={(ev) => handleDepartmentChange(ev.target.value)}
                   data-testid="hr-team-manager-console-dept-select"
@@ -439,6 +581,7 @@ export function HrTeamManagerConsolePanel({
                 type="button"
                 size="sm"
                 variant="outline"
+                disabled={batchDecideMut.isPending}
                 className={`${PHONE_TARGET} min-h-11 min-w-11`}
                 onClick={() => handleDepartmentChange('')}
                 data-testid="hr-team-manager-console-reset-dept"
@@ -457,6 +600,12 @@ export function HrTeamManagerConsolePanel({
         </div>
       </Card>
     );
+  }
+
+  // Managers expecting the console get a zero-CLS skeleton while the initial read settles;
+  // ordinary non-managers still receive zero manager console markup or placeholder.
+  if (!data && !queryError && expectManagerConsole && enabled && dataOverride === undefined && consoleQ.isPending) {
+    return <HrTeamManagerConsoleSkeleton />;
   }
 
   // Ordinary non-managers and initial loading see zero manager console markup or noise.
@@ -494,17 +643,22 @@ export function HrTeamManagerConsolePanel({
     return flag;
   };
 
-  const feedbackMessage = (() => {
-    if (!decisionFeedback) return null;
-    const count = f.number(decisionFeedback.count);
-    if (decisionFeedback.mode === 'clean_batch') {
-      return t('batch.cleanBatchApprovedNotice', { count });
+  const feedbackMessage = decisionFeedback
+    ? formatFeedbackMessage(decisionFeedback.mode, decisionFeedback.count)
+    : null;
+
+  const focusSectionByTestId = (testId: string) => {
+    if (typeof document === 'undefined') return;
+    const el = document.querySelector(`[data-testid="${testId}"]`);
+    el?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+    if (el && typeof (el as HTMLElement).focus === 'function') {
+      (el as HTMLElement).focus({ preventScroll: true });
     }
-    if (decisionFeedback.mode === 'single_reject') {
-      return t('batch.singleRejectedNotice', { count });
-    }
-    return t('batch.singleApprovedNotice', { count });
-  })();
+  };
+
+  const isPendingKpiActive =
+    categoryFilter === 'all' && readinessFilter === 'all' && selectedCoverageDate === null;
+  const isCleanKpiActive = readinessFilter === 'clean';
 
   return (
     <Card
@@ -516,7 +670,7 @@ export function HrTeamManagerConsolePanel({
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 flex-1 space-y-1.5">
           <div className="flex flex-wrap items-center gap-2">
-            <h2 id={`${uid}-title`} className="text-base font-semibold text-foreground">
+            <h2 id={`${uid}-title`} className="text-base font-semibold text-balance text-foreground">
               {t('title')}
             </h2>
             {activeDept ? (
@@ -565,7 +719,7 @@ export function HrTeamManagerConsolePanel({
               </Badge>
             )}
           </div>
-          <p className="text-xs text-subtle-foreground">{t('subtitle')}</p>
+          <p className="text-xs text-muted-foreground">{t('subtitle')}</p>
         </div>
 
         <div className="flex flex-wrap items-end gap-2.5">
@@ -575,6 +729,7 @@ export function HrTeamManagerConsolePanel({
               <NativeSelect
                 id={`${uid}-dept`}
                 value={selectedDepartmentId}
+                disabled={batchDecideMut.isPending}
                 className={`max-w-full ${PHONE_SELECT}`}
                 onChange={(ev) => handleDepartmentChange(ev.target.value)}
                 data-testid="hr-team-manager-console-dept-select"
@@ -623,46 +778,100 @@ export function HrTeamManagerConsolePanel({
         </div>
       )}
 
-      {/* 4 KPI Summary Cards */}
+      {/* 4 KPI Summary Cards (flattened surface tiles with tactile press, <p> semantics preserved, & quick-filter actions) */}
       <div
         className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4"
         data-testid="hr-team-manager-console-kpis"
       >
         <div
-          className="min-w-0 rounded-lg border border-border bg-card p-3"
+          className={cn(
+            'relative min-w-0 rounded-md p-3.5 motion-safe:transition-[transform,background-color] motion-safe:duration-150 motion-safe:has-[>button:active]:scale-[0.98] has-[>button:focus-visible]:ring-2 has-[>button:focus-visible]:ring-ring',
+            isPendingKpiActive
+              ? 'bg-muted/40 hover:bg-muted/55'
+              : 'bg-muted/25 hover:bg-muted/45',
+          )}
           data-testid="hr-team-manager-console-kpi-pending"
         >
-          <p className="text-xs text-subtle-foreground">{t('kpis.pending')}</p>
-          <p className="mt-1 text-lg font-semibold text-foreground tabular-nums">
+          <button
+            type="button"
+            aria-pressed={isPendingKpiActive}
+            aria-labelledby={`${uid}-kpi-pending-label ${uid}-kpi-pending-val`}
+            onClick={() => {
+              startTransition(() => {
+                setCategoryFilter('all');
+                setReadinessFilter('all');
+                setSelectedCoverageDate(null);
+              });
+              focusSectionByTestId('hr-team-manager-console-queue-section');
+            }}
+            className="absolute inset-0 z-10 min-h-11 min-w-11 cursor-pointer rounded-md outline-none"
+          />
+          <p id={`${uid}-kpi-pending-label`} className="pointer-events-none text-xs text-muted-foreground">
+            {t('kpis.pending')}
+          </p>
+          <p
+            id={`${uid}-kpi-pending-val`}
+            className="pointer-events-none mt-1 text-lg font-semibold text-foreground tabular-nums"
+          >
             {f.number(data.kpis.pendingCount)}
           </p>
-          <p className="mt-1 text-xs text-subtle-foreground tabular-nums">
+          <p className="pointer-events-none mt-1 text-xs text-muted-foreground tabular-nums">
             {t('kpis.pendingMeta', { count: f.number(activeDept ? 1 : data.departments.length) })}
           </p>
         </div>
 
         <div
-          className="min-w-0 rounded-lg border border-border bg-card p-3"
+          className={cn(
+            'relative min-w-0 rounded-md p-3.5 motion-safe:transition-[transform,background-color,box-shadow] motion-safe:duration-150 motion-safe:has-[>button:active]:scale-[0.98] has-[>button:focus-visible]:ring-2 has-[>button:focus-visible]:ring-ring',
+            isCleanKpiActive
+              ? 'bg-primary/5 ring-2 ring-primary/40'
+              : 'bg-muted/25 hover:bg-muted/45',
+          )}
           data-testid="hr-team-manager-console-kpi-clean"
         >
-          <p className="text-xs text-subtle-foreground">{t('kpis.cleanBatch')}</p>
+          <button
+            type="button"
+            aria-pressed={isCleanKpiActive}
+            aria-labelledby={`${uid}-kpi-clean-label ${uid}-kpi-clean-val`}
+            onClick={() =>
+              startTransition(() =>
+                setReadinessFilter((cur) => (cur === 'clean' ? 'all' : 'clean')),
+              )
+            }
+            className="absolute inset-0 z-10 min-h-11 min-w-11 cursor-pointer rounded-md outline-none"
+          />
+          <p id={`${uid}-kpi-clean-label`} className="pointer-events-none text-xs text-muted-foreground">
+            {t('kpis.cleanBatch')}
+          </p>
           <p
-            className={`mt-1 text-lg font-semibold tabular-nums ${
+            id={`${uid}-kpi-clean-val`}
+            className={`pointer-events-none mt-1 text-lg font-semibold tabular-nums ${
               data.kpis.cleanBatchEligibleCount > 0 ? 'text-success' : 'text-foreground'
             }`}
           >
             {f.number(data.kpis.cleanBatchEligibleCount)}
           </p>
-          <p className="mt-1 text-xs text-subtle-foreground">{t('kpis.cleanBatchMeta')}</p>
+          <p className="pointer-events-none mt-1 text-xs text-muted-foreground">
+            {t('kpis.cleanBatchMeta')}
+          </p>
         </div>
 
         <div
-          className="min-w-0 rounded-lg border border-border bg-card p-3"
+          className="relative min-w-0 rounded-md bg-muted/25 p-3.5 hover:bg-muted/45 motion-safe:transition-[transform,background-color] motion-safe:duration-150 motion-safe:has-[>button:active]:scale-[0.98] has-[>button:focus-visible]:ring-2 has-[>button:focus-visible]:ring-ring"
           data-testid="hr-team-manager-console-kpi-risk-days"
         >
-          <p className="text-xs text-subtle-foreground">{t('kpis.riskDays')}</p>
+          <button
+            type="button"
+            aria-labelledby={`${uid}-kpi-risk-label ${uid}-kpi-risk-val`}
+            onClick={() => focusSectionByTestId('hr-team-manager-console-coverage-strip')}
+            className="absolute inset-0 z-10 min-h-11 min-w-11 cursor-pointer rounded-md outline-none"
+          />
+          <p id={`${uid}-kpi-risk-label`} className="pointer-events-none text-xs text-muted-foreground">
+            {t('kpis.riskDays')}
+          </p>
           <p
-            className={`mt-1 text-lg font-semibold tabular-nums ${
+            id={`${uid}-kpi-risk-val`}
+            className={`pointer-events-none mt-1 text-lg font-semibold tabular-nums ${
               data.kpis.highRiskDaysCount > 0
                 ? 'text-destructive'
                 : data.kpis.watchDaysCount > 0
@@ -672,18 +881,27 @@ export function HrTeamManagerConsolePanel({
           >
             {f.number(data.kpis.highRiskDaysCount)}
           </p>
-          <p className="mt-1 text-xs text-subtle-foreground tabular-nums">
+          <p className="pointer-events-none mt-1 text-xs text-muted-foreground tabular-nums">
             {t('kpis.watchDaysMeta', { count: f.number(data.kpis.watchDaysCount) })}
           </p>
         </div>
 
         <div
-          className="min-w-0 rounded-lg border border-border bg-card p-3"
+          className="relative min-w-0 rounded-md bg-muted/25 p-3.5 hover:bg-muted/45 motion-safe:transition-[transform,background-color] motion-safe:duration-150 motion-safe:has-[>button:active]:scale-[0.98] has-[>button:focus-visible]:ring-2 has-[>button:focus-visible]:ring-ring"
           data-testid="hr-team-manager-console-kpi-ot-watch"
         >
-          <p className="text-xs text-subtle-foreground">{t('kpis.otWatch')}</p>
+          <button
+            type="button"
+            aria-labelledby={`${uid}-kpi-ot-label ${uid}-kpi-ot-val`}
+            onClick={() => focusSectionByTestId('hr-team-manager-console-ot-watch')}
+            className="absolute inset-0 z-10 min-h-11 min-w-11 cursor-pointer rounded-md outline-none"
+          />
+          <p id={`${uid}-kpi-ot-label`} className="pointer-events-none text-xs text-muted-foreground">
+            {t('kpis.otWatch')}
+          </p>
           <p
-            className={`mt-1 text-lg font-semibold tabular-nums ${
+            id={`${uid}-kpi-ot-val`}
+            className={`pointer-events-none mt-1 text-lg font-semibold tabular-nums ${
               exceededOtCount > 0
                 ? 'text-destructive'
                 : data.kpis.otCapWatchCount > 0
@@ -693,7 +911,7 @@ export function HrTeamManagerConsolePanel({
           >
             {f.number(data.kpis.otCapWatchCount)}
           </p>
-          <p className="mt-1 text-xs text-subtle-foreground tabular-nums">
+          <p className="pointer-events-none mt-1 text-xs text-muted-foreground tabular-nums">
             {t('kpis.otWatchMeta', { exceeded: f.number(exceededOtCount) })}
           </p>
         </div>
@@ -706,7 +924,7 @@ export function HrTeamManagerConsolePanel({
         data-testid="hr-team-manager-console-coverage-section"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 id={`${uid}-coverage-heading`} className="text-sm font-semibold text-foreground">
+          <h3 id={`${uid}-coverage-heading`} className="text-sm font-semibold text-balance text-foreground">
             {t('coverage.title')}
           </h3>
           {selectedCoverageDate !== null && (
@@ -715,7 +933,7 @@ export function HrTeamManagerConsolePanel({
               size="sm"
               variant="outline"
               className={`${PHONE_TARGET} min-h-11`}
-              onClick={() => setSelectedCoverageDate(null)}
+              onClick={() => startTransition(() => setSelectedCoverageDate(null))}
               data-testid="hr-team-manager-console-coverage-clear"
             >
               {t('coverage.clearDateFilter', { date: f.date(selectedCoverageDate) })}
@@ -723,32 +941,36 @@ export function HrTeamManagerConsolePanel({
           )}
         </div>
 
-        <div
-          role="group"
-          tabIndex={0}
-          aria-label={t('coverage.regionAria')}
-          className="flex min-w-0 gap-2 overflow-x-auto rounded-sm pb-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          data-testid="hr-team-manager-console-coverage-strip"
-        >
-          {data.coverageStrip.map((day) => {
-            const isSelected = selectedCoverageDate === day.date;
-            return (
-              <Button
-                key={day.date}
-                type="button"
-                variant="outline"
-                aria-pressed={isSelected}
-                onClick={() =>
-                  setSelectedCoverageDate((cur) => (cur === day.date ? null : day.date))
-                }
-                className={`h-auto min-h-11 min-w-[9rem] shrink-0 flex-col items-start justify-between gap-1.5 rounded-lg p-2.5 text-left whitespace-normal ${coverageDaySurfaceClass(
-                  day.riskLevel,
-                  isSelected,
-                )}`}
-                data-testid={`hr-team-manager-console-day-${day.date}`}
-                data-day-alias={day.dayAlias}
-                data-risk-level={day.riskLevel}
-              >
+        {/* Parent draws keyboard focus ring cleanly so scroll-fade-x CSS mask never clips focus edges */}
+        <div className="rounded-md has-[>[data-testid='hr-team-manager-console-coverage-strip']:focus-visible]:ring-2 has-[>[data-testid='hr-team-manager-console-coverage-strip']:focus-visible]:ring-ring">
+          <div
+            role="group"
+            tabIndex={0}
+            aria-label={t('coverage.regionAria')}
+            className="scroll-fade-x snap-x snap-proximity scroll-px-4 flex min-w-0 gap-2 overflow-x-auto rounded-sm pb-2 focus-visible:outline-none"
+            data-testid="hr-team-manager-console-coverage-strip"
+          >
+            {data.coverageStrip.map((day) => {
+              const isSelected = selectedCoverageDate === day.date;
+              return (
+                <Button
+                  key={day.date}
+                  type="button"
+                  variant="outline"
+                  aria-pressed={isSelected}
+                  onClick={() =>
+                    startTransition(() =>
+                      setSelectedCoverageDate((cur) => (cur === day.date ? null : day.date)),
+                    )
+                  }
+                  className={`snap-start h-auto min-h-11 min-w-[9rem] shrink-0 flex-col items-start justify-between gap-1.5 rounded-lg p-2.5 text-left whitespace-normal motion-safe:transition-[transform,background-color,border-color] motion-safe:duration-150 motion-safe:active:scale-[0.98] motion-reduce:transition-none ${coverageDaySurfaceClass(
+                    day.riskLevel,
+                    isSelected,
+                  )}`}
+                  data-testid={`hr-team-manager-console-day-${day.date}`}
+                  data-day-alias={day.dayAlias}
+                  data-risk-level={day.riskLevel}
+                >
                 <div className="flex w-full items-center justify-between gap-1.5">
                   <span className="text-xs font-semibold text-foreground tabular-nums">
                     {day.dayAlias} · {f.date(day.date)}
@@ -774,17 +996,19 @@ export function HrTeamManagerConsolePanel({
               </Button>
             );
           })}
+          </div>
         </div>
       </section>
 
       {/* Filterable Unified L1 Approval Queue + Clean-Group Batch Approve */}
       <section
-        className="min-w-0 space-y-3"
+        tabIndex={-1}
+        className="min-w-0 space-y-3 outline-none"
         aria-labelledby={`${uid}-queue-heading`}
         data-testid="hr-team-manager-console-queue-section"
       >
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <h3 id={`${uid}-queue-heading`} className="text-sm font-semibold text-foreground">
+          <h3 id={`${uid}-queue-heading`} className="text-sm font-semibold text-balance text-foreground">
             {t('queue.title')}
           </h3>
 
@@ -823,7 +1047,7 @@ export function HrTeamManagerConsolePanel({
                   variant={selected ? 'default' : 'outline'}
                   aria-pressed={selected}
                   className={`${PHONE_TARGET} h-auto min-h-11 whitespace-normal`}
-                  onClick={() => setCategoryFilter(cat)}
+                  onClick={() => startTransition(() => setCategoryFilter(cat))}
                   data-testid={`hr-team-manager-console-filter-kind-${cat}`}
                 >
                   {t(`filters.${cat}`, { count: f.number(categoryCounts[cat]) })}
@@ -832,13 +1056,14 @@ export function HrTeamManagerConsolePanel({
             })}
           </div>
 
-          <div
-            role="group"
+          <SegmentedControl
+            value={readinessFilter}
+            onValueChange={(next) => startTransition(() => setReadinessFilter(next))}
             aria-label={t('filters.readinessAria')}
-            className="flex min-w-0 flex-wrap gap-2"
+            className="flex h-auto max-w-full flex-wrap"
+            data-testid="hr-team-manager-console-readiness-segmented"
           >
             {READINESS_FILTER_OPTIONS.map((opt) => {
-              const selected = readinessFilter === opt;
               const count =
                 opt === 'all'
                   ? data.pendingQueue.length
@@ -852,21 +1077,17 @@ export function HrTeamManagerConsolePanel({
                     ? 'filters.readinessClean'
                     : 'filters.readinessReview';
               return (
-                <Button
+                <SegmentedControlItem
                   key={opt}
-                  type="button"
-                  size="sm"
-                  variant={selected ? 'secondary' : 'outline'}
-                  aria-pressed={selected}
-                  className={`${PHONE_TARGET} h-auto min-h-11 whitespace-normal`}
-                  onClick={() => setReadinessFilter(opt)}
+                  value={opt}
+                  className="h-auto min-h-8 max-md:min-h-11 whitespace-normal py-1 text-left sm:text-center"
                   data-testid={`hr-team-manager-console-filter-readiness-${opt}`}
                 >
                   {t(labelKey, { count: f.number(count) })}
-                </Button>
+                </SegmentedControlItem>
               );
             })}
-          </div>
+          </SegmentedControl>
         </div>
 
         {selectedCoverageDate !== null && (
@@ -885,7 +1106,7 @@ export function HrTeamManagerConsolePanel({
               size="sm"
               variant="outline"
               className={`${PHONE_TARGET} min-h-11`}
-              onClick={() => setSelectedCoverageDate(null)}
+              onClick={() => startTransition(() => setSelectedCoverageDate(null))}
               data-testid="hr-team-manager-console-show-all-dates"
             >
               {t('filters.showAllDatesBtn')}
@@ -1231,12 +1452,13 @@ export function HrTeamManagerConsolePanel({
 
       {/* OT Cap Watch List (>= 80% Annual OT Cap) */}
       <section
-        className="min-w-0 space-y-2.5"
+        tabIndex={-1}
+        className="min-w-0 space-y-2.5 border-t border-border pt-4 outline-none [content-visibility:auto] [contain-intrinsic-size:auto_220px]"
         aria-labelledby={`${uid}-ot-heading`}
         data-testid="hr-team-manager-console-ot-watch"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 id={`${uid}-ot-heading`} className="text-sm font-semibold text-foreground">
+          <h3 id={`${uid}-ot-heading`} className="text-sm font-semibold text-balance text-foreground">
             {t('otWatch.title')}
           </h3>
           <Badge variant={data.otCapWatch.length > 0 ? 'warning' : 'outline'} className="tabular-nums">
@@ -1246,7 +1468,7 @@ export function HrTeamManagerConsolePanel({
 
         {data.otCapWatch.length === 0 ? (
           <p
-            className="rounded-md border border-border bg-muted/20 p-3 text-sm text-muted-foreground"
+            className="rounded-md bg-muted/30 p-3 text-sm text-muted-foreground"
             data-testid="hr-team-manager-console-ot-watch-empty"
           >
             {t('otWatch.empty')}
@@ -1319,13 +1541,13 @@ export function HrTeamManagerConsolePanel({
 
       {/* Inline Zero-PII Ly Coverage Advisor */}
       <section
-        className="min-w-0 space-y-3 rounded-lg border border-border bg-muted/20 p-4"
+        className="min-w-0 space-y-3 border-t border-border pt-4 [content-visibility:auto] [contain-intrinsic-size:auto_200px]"
         aria-labelledby={`${uid}-ly-heading`}
         data-testid="hr-team-manager-console-ly"
       >
-        <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex flex-wrap items-start justify-between gap-3 rounded-md bg-muted/30 p-3.5">
           <div className="min-w-0 flex-1 space-y-1.5">
-            <h3 id={`${uid}-ly-heading`} className="text-sm font-semibold text-foreground">
+            <h3 id={`${uid}-ly-heading`} className="text-sm font-semibold text-balance text-foreground">
               {t('ly.title')}
             </h3>
             <div className="flex flex-wrap items-center gap-1.5">
@@ -1384,7 +1606,7 @@ export function HrTeamManagerConsolePanel({
 
         {adviseResult && (
           <div
-            className="space-y-2.5 rounded-md border border-border bg-card p-3 text-sm"
+            className="space-y-2.5 rounded-md bg-muted/30 p-3.5 text-sm"
             data-testid="hr-team-manager-console-ly-result"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1432,7 +1654,7 @@ export function HrTeamManagerConsolePanel({
               </div>
             )}
 
-            <p className="text-xs text-subtle-foreground">{t('ly.lyDisclaimer')}</p>
+            <p className="text-xs text-muted-foreground">{t('ly.lyDisclaimer')}</p>
           </div>
         )}
       </section>

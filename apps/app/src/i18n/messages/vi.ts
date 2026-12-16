@@ -7717,6 +7717,7 @@ export const vi = {
         singleApprovedNotice: 'Đã duyệt thành công {count} đơn.',
         singleRejectedNotice: 'Đã từ chối {count} đơn.',
         cleanBatchApprovedNotice: 'Đã duyệt nhóm sạch thành công {count} đơn.',
+        actionFailedToast: 'Chưa thể lưu quyết định duyệt, đã khôi phục trạng thái cũ: {message}',
       },
       queue: {
         title: 'Hàng chờ duyệt cấp 1 theo phòng ban',

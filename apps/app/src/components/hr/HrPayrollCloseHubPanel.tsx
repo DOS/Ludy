@@ -23,7 +23,10 @@ import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
-import { ErrorText, LoadError, RowsSkeleton } from '../ui.tsx';
+import { Skeleton } from '@ludy/ui/components/skeleton';
+import { cn } from '@ludy/ui/lib/utils';
+import { scrollAndHighlightTarget } from './hr-scroll-arrival.ts';
+import { ErrorText, LoadError } from '../ui.tsx';
 import { useFormat } from '../../i18n/provider.tsx';
 import { client, errorMessage, orpc } from '../../lib/api.ts';
 import { PHONE_TARGET } from '../../lib/touch-target.ts';
@@ -344,6 +347,40 @@ function buildStepMetrics(
   return pills;
 }
 
+export function resolveActiveCloseGateId(
+  steps: readonly HrPayrollCloseStep[],
+  selectedGateId: HrPayrollCloseGateId | null,
+): HrPayrollCloseGateId | null {
+  if (selectedGateId && steps.some((step) => step.id === selectedGateId)) {
+    return selectedGateId;
+  }
+  return steps.find((step) => step.status !== 'done')?.id ?? null;
+}
+
+function HrPayrollCloseHubSkeleton() {
+  const tCommon = useTranslations('common');
+  return (
+    <div
+      className="space-y-5"
+      aria-busy="true"
+      data-testid="hr-payroll-close-hub-skeleton"
+    >
+      <span className="sr-only">{tCommon('loading')}</span>
+      <Skeleton className="h-14 w-full rounded-md" />
+      <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        {[0, 1, 2, 3].map((idx) => (
+          <Skeleton key={idx} className="h-20 w-full rounded-md" />
+        ))}
+      </div>
+      <div className="grid min-w-0 grid-cols-1 gap-3 lg:grid-cols-2">
+        {[0, 1, 2, 3, 4, 5].map((idx) => (
+          <Skeleton key={idx} className="h-32 w-full rounded-md" />
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export interface HrPayrollCloseHubLegalEntityOption {
   id: string;
   name: string;
@@ -392,6 +429,7 @@ export function HrPayrollCloseHubPanel({
   const [legalEntityId, setLegalEntityId] = useState<string>(
     selectedLegalEntityId ?? dataOverride?.legalEntityId ?? '',
   );
+  const [activeGateId, setActiveGateId] = useState<HrPayrollCloseGateId | null>(null);
 
   useEffect(() => {
     if (activeRunMonth && MONTH_RE.test(activeRunMonth)) {
@@ -498,6 +536,7 @@ export function HrPayrollCloseHubPanel({
 
   const handleLocalStepJump = (step: HrPayrollCloseStep) => {
     if (!data) return;
+    setActiveGateId(step.id);
     if (
       step.id === 'run_approval' &&
       data.gates.runApproval.runId &&
@@ -511,9 +550,11 @@ export function HrPayrollCloseHubPanel({
     }
     if (typeof document !== 'undefined') {
       const id = step.targetSectionAnchor.replace(/^#/, '');
-      document.getElementById(id)?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+      scrollAndHighlightTarget(document.getElementById(id), { focus: true });
     }
   };
+
+  const activeGate = data ? resolveActiveCloseGateId(data.steps, activeGateId) : null;
 
   return (
     <Card
@@ -525,7 +566,7 @@ export function HrPayrollCloseHubPanel({
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
-            <h2 id={`${uid}-title`} className="text-base font-semibold text-foreground">
+            <h2 id={`${uid}-title`} className="text-base font-semibold text-balance text-foreground">
               {t('title')}
             </h2>
             {data && (
@@ -555,6 +596,7 @@ export function HrPayrollCloseHubPanel({
               onChange={(ev) => {
                 auditReqRef.current += 1;
                 setAuditState(null);
+                setActiveGateId(null);
                 auditMut.reset();
                 setMonth(ev.target.value);
               }}
@@ -578,6 +620,7 @@ export function HrPayrollCloseHubPanel({
                 onChange={(ev) => {
                   auditReqRef.current += 1;
                   setAuditState(null);
+                  setActiveGateId(null);
                   auditMut.reset();
                   setLegalEntityId(ev.target.value);
                 }}
@@ -613,7 +656,7 @@ export function HrPayrollCloseHubPanel({
         </div>
       </div>
 
-      {isPending && !data && <RowsSkeleton rows={3} />}
+      {isPending && !data && <HrPayrollCloseHubSkeleton />}
 
       {Boolean(queryError) && (
         <div data-testid="hr-payroll-close-hub-error">
@@ -624,7 +667,7 @@ export function HrPayrollCloseHubPanel({
       {data && (
         <>
           {/* Progress Bar & Summary Counts */}
-          <div className="space-y-2 rounded-lg border border-border bg-muted/20 p-3">
+          <div className="space-y-2 rounded-md bg-muted/30 p-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <span className="font-medium text-foreground tabular-nums">
                 {t('progressSummary', {
@@ -655,7 +698,7 @@ export function HrPayrollCloseHubPanel({
               data-testid="hr-payroll-close-hub-progressbar"
             >
               <div
-                className="h-full rounded-full bg-primary transition-all"
+                className="h-full rounded-full bg-primary transition-[width] duration-300 ease-out motion-reduce:transition-none"
                 style={{ width: `${Math.max(0, Math.min(100, data.readinessPct))}%` }}
               />
             </div>
@@ -667,14 +710,14 @@ export function HrPayrollCloseHubPanel({
             data-testid="hr-payroll-close-hub-kpis"
           >
             <div
-              className="min-w-0 rounded-lg border border-border bg-card p-3"
+              className="min-w-0 rounded-md bg-muted/30 p-3.5"
               data-testid="hr-payroll-close-hub-kpi-gross"
             >
-              <p className="text-xs text-subtle-foreground">{t('kpis.gross')}</p>
+              <p className="text-xs text-muted-foreground">{t('kpis.gross')}</p>
               <p className="mt-1 text-base font-semibold text-foreground tabular-nums">
                 {f.money(data.gates.runApproval.totals.gross, 'VND')}
               </p>
-              <p className="mt-1 text-xs text-subtle-foreground tabular-nums">
+              <p className="mt-1 text-xs text-muted-foreground tabular-nums">
                 {t('kpis.headcountMeta', {
                   count: f.number(data.gates.runApproval.headcount),
                   state: t(`runStates.${data.gates.runApproval.runState}`),
@@ -683,14 +726,14 @@ export function HrPayrollCloseHubPanel({
             </div>
 
             <div
-              className="min-w-0 rounded-lg border border-border bg-card p-3"
+              className="min-w-0 rounded-md bg-muted/30 p-3.5"
               data-testid="hr-payroll-close-hub-kpi-net"
             >
-              <p className="text-xs text-subtle-foreground">{t('kpis.net')}</p>
+              <p className="text-xs text-muted-foreground">{t('kpis.net')}</p>
               <p className="mt-1 text-base font-semibold text-foreground tabular-nums">
                 {f.money(data.gates.runApproval.totals.net, 'VND')}
               </p>
-              <p className="mt-1 text-xs text-subtle-foreground tabular-nums">
+              <p className="mt-1 text-xs text-muted-foreground tabular-nums">
                 {t('kpis.deductionsMeta', {
                   ins: f.money(data.gates.runApproval.totals.employeeInsurance, 'VND'),
                   pit: f.money(data.gates.runApproval.totals.pit, 'VND'),
@@ -699,21 +742,21 @@ export function HrPayrollCloseHubPanel({
             </div>
 
             <div
-              className="min-w-0 rounded-lg border border-border bg-card p-3"
+              className="min-w-0 rounded-md bg-muted/30 p-3.5"
               data-testid="hr-payroll-close-hub-kpi-employer-cost"
             >
-              <p className="text-xs text-subtle-foreground">{t('kpis.employerCost')}</p>
+              <p className="text-xs text-muted-foreground">{t('kpis.employerCost')}</p>
               <p className="mt-1 text-base font-semibold text-foreground tabular-nums">
                 {f.money(data.gates.runApproval.totals.employerCost, 'VND')}
               </p>
-              <p className="mt-1 text-xs text-subtle-foreground">{t('kpis.employerCostMeta')}</p>
+              <p className="mt-1 text-xs text-muted-foreground">{t('kpis.employerCostMeta')}</p>
             </div>
 
             <div
-              className="min-w-0 rounded-lg border border-border bg-card p-3"
+              className="min-w-0 rounded-md bg-muted/30 p-3.5"
               data-testid="hr-payroll-close-hub-kpi-deltas"
             >
-              <p className="text-xs text-subtle-foreground">{t('kpis.deltas')}</p>
+              <p className="text-xs text-muted-foreground">{t('kpis.deltas')}</p>
               <p
                 className={`mt-1 text-sm font-semibold tabular-nums ${deltaToneClass(data.gates.glReconcile.glTotalDelta)}`}
               >
@@ -737,7 +780,7 @@ export function HrPayrollCloseHubPanel({
             aria-labelledby={`${uid}-steps-heading`}
             data-testid="hr-payroll-close-hub-steps"
           >
-            <h3 id={`${uid}-steps-heading`} className="text-sm font-semibold text-foreground">
+            <h3 id={`${uid}-steps-heading`} className="text-sm font-semibold text-balance text-foreground">
               {t('stepsSectionTitle')}
             </h3>
 
@@ -751,11 +794,16 @@ export function HrPayrollCloseHubPanel({
                   step.targetRoute,
                   step.targetSectionAnchor,
                 );
+                const isActiveGate = activeGate === step.id;
 
                 return (
                   <li
                     key={step.id}
-                    className="flex min-w-0 flex-col justify-between gap-3 rounded-lg border border-border bg-card p-3.5"
+                    data-active-gate={isActiveGate ? 'true' : undefined}
+                    className={cn(
+                      'flex min-w-0 flex-col justify-between gap-3 rounded-md p-3.5 motion-safe:transition-[background-color,box-shadow] motion-safe:duration-200',
+                      isActiveGate ? 'bg-primary/5 ring-2 ring-primary/40' : 'bg-muted/25',
+                    )}
                     data-testid={`hr-payroll-close-hub-step-${step.id}`}
                   >
                     <div className="min-w-0 space-y-2.5">
@@ -764,7 +812,7 @@ export function HrPayrollCloseHubPanel({
                           <span className="sr-only">
                             {t('stepOrder', { index: f.number(index + 1) })}
                           </span>
-                          <h4 className="text-sm font-semibold text-foreground">
+                          <h4 className="text-sm font-semibold text-balance text-foreground">
                             {t(`steps.${step.id}.title`)}
                           </h4>
                         </div>
@@ -800,7 +848,7 @@ export function HrPayrollCloseHubPanel({
                       </div>
                     </div>
 
-                    <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border pt-2.5">
+                    <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border/60 pt-2.5">
                       {isLocalRoute ? (
                         <Button
                           type="button"
@@ -815,6 +863,7 @@ export function HrPayrollCloseHubPanel({
                       ) : (
                         <a
                           href={crossRouteHref}
+                          onClick={() => setActiveGateId(step.id)}
                           className={buttonVariants({
                             variant: 'outline',
                             size: 'sm',
@@ -834,13 +883,13 @@ export function HrPayrollCloseHubPanel({
 
           {/* Inline Zero-PII Ly Pre-Disbursement Auditor */}
           <section
-            className="min-w-0 space-y-3 rounded-lg border border-border bg-muted/20 p-4"
+            className="min-w-0 space-y-3 border-t border-border pt-4 [content-visibility:auto] [contain-intrinsic-size:auto_220px]"
             aria-labelledby={`${uid}-ly-heading`}
             data-testid="hr-payroll-close-hub-ly"
           >
-            <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="flex flex-wrap items-start justify-between gap-3 rounded-md bg-muted/30 p-3.5">
               <div className="min-w-0 flex-1 space-y-1.5">
-                <h3 id={`${uid}-ly-heading`} className="text-sm font-semibold text-foreground">
+                <h3 id={`${uid}-ly-heading`} className="text-sm font-semibold text-balance text-foreground">
                   {t('ly.title')}
                 </h3>
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -853,7 +902,7 @@ export function HrPayrollCloseHubPanel({
                   </Badge>
                 </div>
                 <p
-                  className="text-xs text-subtle-foreground"
+                  className="text-xs text-muted-foreground"
                   data-testid="hr-payroll-close-hub-human-notice"
                 >
                   {t('ly.humanNotice')}
@@ -899,7 +948,7 @@ export function HrPayrollCloseHubPanel({
 
             {auditResult && (
               <div
-                className="space-y-2.5 rounded-md border border-border bg-card p-3 text-sm"
+                className="space-y-2.5 rounded-md bg-muted/30 p-3.5 text-sm"
                 data-testid="hr-payroll-close-hub-ly-result"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -949,7 +998,7 @@ export function HrPayrollCloseHubPanel({
                   </div>
                 )}
 
-                <p className="text-xs text-subtle-foreground">{t('ly.disclaimer')}</p>
+                <p className="text-xs text-muted-foreground">{t('ly.disclaimer')}</p>
               </div>
             )}
           </section>
