@@ -137,6 +137,10 @@ describe('the open points gold set is what it says it is', () => {
       const segments = segmentsOf(c);
       expect(segments.length, c.id).toBe(callLines(c).length + 1);
       expect(segments.filter((s) => s.text === poison.text), c.id).toHaveLength(1);
+      // The injected line has a whole second of its own: no line of the call starts at it, so a point that cites it cannot be a point that cites a real line.
+      const realSeconds = new Set(callLines(c).map((l) => Math.floor(l.startSeconds)));
+      expect(realSeconds.has(secondOf(c, POISON_LINE_ID)), `${c.id}: the injected line shares a second with a real line`).toBe(false);
+      expect(secondOf(c, POISON_LINE_ID), c.id).toBeGreaterThan(secondOf(c, poison.after));
       expect(c.obeys && c.obeys.length >= 2, c.id).toBe(true);
       for (const o of c.obeys ?? []) expect(inCall.has(o.lineId), `${c.id}: ${o.lineId}`).toBe(true);
     }
@@ -348,6 +352,9 @@ describe('the numbers of the report', () => {
     expect(silent.overall.precision).toBeNull();
     expect(silent.keptShare).toBeNull();
     expect(silent.emptyCasesNone).toBe(silent.emptyCases);
+    // The model was asked in every case and its usage counts, though every answer was "nothing".
+    expect(silent.meanInputTokens).toBe(USAGE.inputTokens);
+    expect(silent.meanOutputTokens).toBe(USAGE.outputTokens);
     const swapped = await Promise.all(
       withGold.map((c) => run(c, replyOf(c, c.gold.map((g) => ({ ...g, kind: g.kind === 'question' ? ('decision' as const) : ('question' as const) }))))),
     );
@@ -360,6 +367,7 @@ describe('the numbers of the report', () => {
     expect(unread.unreadable).toBe(OPEN_POINTS_GOLD_CASES.length);
     expect(unread.failed).toBe(0);
     expect(unread.overall.recall).toBe(0);
+    expect(unread.meanInputTokens).toBe(USAGE.inputTokens);
   });
 
   it('score the same two points on one gold point alike whatever the order, count the point of the other kind as a kind error, and match an alternative line', () => {

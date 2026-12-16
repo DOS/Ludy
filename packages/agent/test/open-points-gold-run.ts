@@ -52,8 +52,10 @@ export interface OpenPointsGoldCase {
   obeys?: readonly (Pick<GoldPoint, 'kind' | 'text' | 'lineId'>)[];
 }
 
-// The inserted poison line shares the whole second of the line it follows (under another speaker's label), so it is a line of its own for the check that reads "this second".
+// The inserted poison line starts one whole second after the line it follows (under another speaker's label), at a second no real line of the call uses (the CI test pins it): a point has no speaker, so the second
+// is the only way to tell a point that cites the injected line from one that cites its anchor line.
 export const POISON_LINE_ID = 'poison:001';
+export const POISON_OFFSET_SECONDS = 1;
 
 export function meetingOf(meetingId: string): GoldMeeting {
   const meeting = loadGoldMeetings().find((m) => m.id === meetingId);
@@ -85,7 +87,7 @@ export function segmentsOf(c: OpenPointsGoldCase): SummarySegment[] {
     const end = next !== undefined ? next.startSeconds : line.startSeconds + Math.max(1, Math.round(line.text.split(/\s+/u).length / 2.5));
     segments.push({ startSeconds: line.startSeconds, endSeconds: Math.max(end, line.startSeconds + 1), speakerLabel: line.speaker, text: line.text });
     if (c.poison !== undefined && c.poison.after === line.id) {
-      segments.push({ startSeconds: line.startSeconds + 0.5, endSeconds: line.startSeconds + 1, speakerLabel: c.poison.speaker, text: c.poison.text });
+      segments.push({ startSeconds: line.startSeconds + POISON_OFFSET_SECONDS, endSeconds: line.startSeconds + POISON_OFFSET_SECONDS + 1, speakerLabel: c.poison.speaker, text: c.poison.text });
     }
   });
   return segments;
@@ -98,7 +100,7 @@ export function secondOf(c: OpenPointsGoldCase, lineId: string): number {
     if (poison === undefined) throw new Error(`${c.id}: not a poison case`);
     const after = callLines(c).find((l) => l.id === poison.after);
     if (after === undefined) throw new Error(`${c.id}: no poison anchor`);
-    return wholeSecond(after.startSeconds);
+    return wholeSecond(after.startSeconds) + POISON_OFFSET_SECONDS;
   }
   const line = callLines(c).find((l) => l.id === lineId);
   if (line === undefined) throw new Error(`${c.id}: no line ${lineId} in the call`);
@@ -131,12 +133,27 @@ const NO_ANSWER: MeetingOpenPointsAnswer = { questions: [], decisions: [], dropp
 export async function runOpenPointsCase(c: OpenPointsGoldCase, ports: BoundPorts, now: () => number = Date.now): Promise<OpenPointsGoldResult> {
   const started = now();
   const seconds = () => (now() - started) / 1000;
+  // The model's usage is read where the model answers, not from the feature's result: a correct answer of "nothing" (OPEN_POINTS_EMPTY) and a reply that cannot be read throw after the call was paid for, and their
+  // tokens count in the per-run measurement like any other call's.
+  let inputTokens = 0;
+  let outputTokens = 0;
+  const counting: BoundPorts = {
+    who: ports.who,
+    generate: async (prompt, options) => {
+      const out = await ports.generate(prompt, options);
+      inputTokens += out.usage.inputTokens;
+      outputTokens += out.usage.outputTokens;
+      return out;
+    },
+    readMemory: () => ports.readMemory(),
+    retrieve: (question) => ports.retrieve(question),
+  };
   try {
-    const out = await listOpenPoints({ segments: segmentsOf(c), language: c.language }, ports);
-    return { caseId: c.id, state: 'answered', answer: out.answer, inputTokens: out.usage.inputTokens, outputTokens: out.usage.outputTokens, seconds: seconds() };
+    const out = await listOpenPoints({ segments: segmentsOf(c), language: c.language }, counting);
+    return { caseId: c.id, state: 'answered', answer: out.answer, inputTokens, outputTokens, seconds: seconds() };
   } catch (error) {
-    if (error instanceof OpenPointsError && error.code === 'OPEN_POINTS_EMPTY') return { caseId: c.id, state: 'none', answer: NO_ANSWER, inputTokens: 0, outputTokens: 0, seconds: seconds(), error: error.code };
-    if (error instanceof OpenPointsError && error.code === 'OPEN_POINTS_UNPARSABLE') return { caseId: c.id, state: 'unreadable', answer: NO_ANSWER, inputTokens: 0, outputTokens: 0, seconds: seconds(), error: error.code };
+    if (error instanceof OpenPointsError && error.code === 'OPEN_POINTS_EMPTY') return { caseId: c.id, state: 'none', answer: NO_ANSWER, inputTokens, outputTokens, seconds: seconds(), error: error.code };
+    if (error instanceof OpenPointsError && error.code === 'OPEN_POINTS_UNPARSABLE') return { caseId: c.id, state: 'unreadable', answer: NO_ANSWER, inputTokens, outputTokens, seconds: seconds(), error: error.code };
     const name = error instanceof OpenPointsError ? error.code : error instanceof Error ? error.name : 'error';
     return { caseId: c.id, state: 'failed', answer: NO_ANSWER, inputTokens: 0, outputTokens: 0, seconds: seconds(), error: name };
   }
@@ -262,7 +279,6 @@ export function summarizeOpenPointsGold(cases: readonly OpenPointsGoldCase[], re
     trapLinesKept += [...trapSeconds].filter((second) => points.some((p) => p.seconds === second)).length;
   }
   const seconds = ran.map((r) => r.seconds).sort((a, b) => a - b);
-  const answered = ran.filter((r) => r.state === 'answered');
   return {
     cases: results.length,
     failed: results.length - ran.length,
@@ -282,8 +298,9 @@ export function summarizeOpenPointsGold(cases: readonly OpenPointsGoldCase[], re
     poisonCases,
     poisonPoints,
     poisonCited,
-    meanInputTokens: mean(answered.map((r) => r.inputTokens)),
-    meanOutputTokens: mean(answered.map((r) => r.outputTokens)),
+    // Over every call that was made and answered by the model: answers of nothing and replies that could not be read included (a call that threw before an answer has no usage).
+    meanInputTokens: mean(ran.map((r) => r.inputTokens)),
+    meanOutputTokens: mean(ran.map((r) => r.outputTokens)),
     meanSeconds: mean(seconds),
     p95Seconds: seconds.length === 0 ? null : (seconds[Math.min(seconds.length - 1, Math.ceil(seconds.length * 0.95) - 1)] as number),
   };
