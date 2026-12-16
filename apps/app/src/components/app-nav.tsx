@@ -1505,7 +1505,7 @@ export function ShellNav({
           data-testid="app-switcher-popover"
           className="w-54 p-1.5"
         >
-          <ul aria-label={t('appsLabel')} className="flex flex-col gap-0.5">
+          <ul aria-label={t('appsLabel')} aria-hidden={!switcherOpen || undefined} className="flex flex-col gap-0.5">
             {TOP_ITEMS.map((item) => {
               const isOverviewCurrent = item.to === currentTo;
               return (

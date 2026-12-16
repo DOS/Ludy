@@ -3,6 +3,7 @@ import * as React from "react"
 import { Menu as MenuPrimitive } from "@base-ui/react/menu"
 import { cn } from "cn"
 import { ChevronDownIcon } from "lucide-react"
+import { renderInertWhenClosed } from "./popup-motion.ts"
 
 // A menu of actions opened from a button (#3601): the exports and the less used actions of a screen, so the header keeps one
 // primary action. Arrow keys move between items, Enter or Space runs one, Escape closes it and focus returns to the trigger.
@@ -18,11 +19,11 @@ function MenuTrigger({ ...props }: MenuPrimitive.Trigger.Props) {
 function MenuContent({ className, align = "end", sideOffset = 6, children, ...props }: MenuPrimitive.Popup.Props & Pick<MenuPrimitive.Positioner.Props, "align" | "sideOffset">) {
   return (
     <MenuPrimitive.Portal>
-      <MenuPrimitive.Positioner align={align} sideOffset={sideOffset} className="isolate z-50 outline-none">
+      <MenuPrimitive.Positioner align={align} sideOffset={sideOffset} className="isolate z-50 outline-none" render={renderInertWhenClosed}>
         <MenuPrimitive.Popup
           data-slot="menu-content"
           className={cn(
-            "min-w-48 max-w-[calc(100vw-2rem)] origin-(--transform-origin) rounded-lg bg-popover p-1 text-sm text-popover-foreground ring-1 ring-foreground/10 outline-none",
+            "min-w-48 max-w-[calc(100vw-2rem)] origin-(--transform-origin) rounded-lg bg-popover p-1 text-sm text-popover-foreground shadow-sm [--tw-inset-shadow:var(--specular-top)] ring-1 ring-foreground/10 outline-none data-closed:pointer-events-none",
             className
           )}
           {...props}
