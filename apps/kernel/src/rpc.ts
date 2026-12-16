@@ -443,7 +443,7 @@ import {
   type SignAi,
 } from './sign-ai.ts';
 import { draftProjectAcceptanceSummary, signAcceptanceAi } from './sign-acceptance-ai.ts';
-import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeetingAdherence, assigneeStatusOf, runMeetingAssignee, briefStatusOf, digestStatusOf, followupNoteStatusOf, followupReplyStatusOf, labelSuggestStatusOf, meetingVyStatusOf, procedureStatusOf, runMeetingBrief, runMeetingFollowupNote, runMeetingFollowupReply, runMeetingTitle, runMeetingDigest, askStatusOf, plainAskLines, notesVyStatusOf, readNotesVyResults, runLiveNotes, runMeetingAsk, runMeetingDecisionsAsk, runMeetingChapters, runMeetingSummary, runMeetingTranslation, runNotesEnhance, runNotesKnowledgeQa, runNotesOrganize, runNotesStandardizeSop, runNotesAuditWiki, runNotesSuggestTodos, runNotesSummarize, runNotesTodoPlan, runNotesDailyReview, runNotesTransformSelection, runProjectsTasksFromNote, runProjectsTasksFromSource, runTranscriptTranslation, tasksFromNoteStatusOf, tasksFromSourceStatusOf, kickoffFromNoteStatusOf, runProjectsKickoffFromNote, titleStatusOf, transcriptTranslationStatusOf, translationStatusOf, type ModelPort, runMeetingCommitments, runMeetingLabelSuggest, wordLookalikesStatusOf, runMeetingWordLookalikes, speakerGuessStatusOf, runMeetingSpeakerGuess, runMeetingOpenPoints, runMeetingDecisionConflict, runMeetingPayPromise, runMeetingProcedure, catchUpStatusOf, runMeetingCatchUp, chatRecapStatusOf, runMeetingChatRecap, shareCheckStatusOf, runMeetingShareCheck, notesMinutesStatusOf, runMeetingNotesMinutes, runMeetingSalesInsight, salesInsightStatusOf, runMeetingTemplateSuggest, quoteCheckStatusOf, runMeetingQuoteCheck, runMeetingOpenFocus, runMeetingCustomerVoice, customerVoiceStatusOf, runMeetingProjectStatus, projectStatusStatusOf } from './member-vy-ports.ts';
+import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeetingAdherence, assigneeStatusOf, runMeetingAssignee, briefStatusOf, digestStatusOf, followupNoteStatusOf, followupReplyStatusOf, labelSuggestStatusOf, meetingVyStatusOf, procedureStatusOf, runMeetingBrief, runMeetingFollowupNote, runMeetingFollowupReply, runMeetingTitle, runMeetingDigest, askStatusOf, plainAskLines, notesVyStatusOf, readNotesVyResults, runLiveNotes, runMeetingAsk, runMeetingDecisionsAsk, runMeetingChapters, runMeetingSummary, runMeetingTranslation, runNotesEnhance, runNotesKnowledgeQa, runNotesOrganize, runNotesProposeFromTranscript, runNotesStandardizeSop, runNotesAuditWiki, runNotesSuggestTodos, runNotesSummarize, runNotesTodoPlan, runNotesDailyReview, runNotesTransformSelection, runProjectsTasksFromNote, runProjectsTasksFromSource, runTranscriptTranslation, tasksFromNoteStatusOf, tasksFromSourceStatusOf, kickoffFromNoteStatusOf, runProjectsKickoffFromNote, titleStatusOf, transcriptTranslationStatusOf, translationStatusOf, type ModelPort, runMeetingCommitments, runMeetingLabelSuggest, wordLookalikesStatusOf, runMeetingWordLookalikes, speakerGuessStatusOf, runMeetingSpeakerGuess, runMeetingOpenPoints, runMeetingDecisionConflict, runMeetingPayPromise, runMeetingProcedure, catchUpStatusOf, runMeetingCatchUp, chatRecapStatusOf, runMeetingChatRecap, shareCheckStatusOf, runMeetingShareCheck, notesMinutesStatusOf, runMeetingNotesMinutes, runMeetingSalesInsight, salesInsightStatusOf, runMeetingTemplateSuggest, quoteCheckStatusOf, runMeetingQuoteCheck, runMeetingOpenFocus, runMeetingCustomerVoice, customerVoiceStatusOf, runMeetingProjectStatus, projectStatusStatusOf } from './member-vy-ports.ts';
 import { draftReorder, stockAi, suggestItems, suggestMarketplaceItems } from './stock-ai.ts';
 import { authorizeReturnText } from './marketplace-authorize-return.ts';
 import { partnerConnectSecret } from './marketplace-partner-app.ts';
@@ -1151,6 +1151,7 @@ export function createRpcHandler(
   const noteTodoPlanBudget = draftBucket(6, 30);
   const noteOrganizeBudget = draftBucket(6, 30);
   const noteKnowledgeQaBudget = draftBucket(10, 40);
+  const noteTranscriptBudget = draftBucket(6, 30);
   const emailDrafts = draftBucket();
   const suggestionBudget = () => draftBucket(12, 60);
   const conversationAi: ConversationAi = { reader: conversationReader ?? null, intentBudget: suggestionBudget(), contactBudget: suggestionBudget(), cache: new IntentCache() };
@@ -1954,6 +1955,14 @@ export function createRpcHandler(
     (name: string) =>
     <I, O>({ context, input }: { context: RpcContext; input: I }): Promise<O> =>
       inNotes(context, (orgId, actor) => runtime.execute<O>(name, input, { actor, orgId }));
+  // Notes commands whose callers may send an optional caller-generated idempotencyKey for retry deduplication (#9410).
+  const notesOptionalKeyCommand =
+    (name: string) =>
+    <O, I extends { idempotencyKey?: string | undefined } = { idempotencyKey?: string | undefined }>({ context, input }: { context: RpcContext; input: I }): Promise<O> =>
+      inNotes(context, (orgId, actor) => {
+        const { idempotencyKey, ...rest } = input;
+        return runtime.execute<O>(name, rest, { actor, orgId, ...(idempotencyKey ? { idempotencyKey } : {}) });
+      });
   const notesQuery =
     (name: string) =>
     <I, O>({ context, input }: { context: RpcContext; input: I }): Promise<O> =>
@@ -4097,7 +4106,7 @@ export function createRpcHandler(
       outgoingLinks: os.notes.outgoingLinks.handler(notesQuery('notes.note.outgoing_links')),
       search: os.notes.search.handler(notesQuery('notes.note.search')),
       panel: os.notes.panel.handler(notesQuery('notes.record.panel')),
-      create: os.notes.create.handler(notesCommand('notes.note.create')),
+      create: os.notes.create.handler(notesOptionalKeyCommand('notes.note.create')),
       clip: os.notes.clip.handler(notesCommand('notes.note.clip')),
       fromMeetingSummary: os.notes.fromMeetingSummary.handler(({ context, input }) =>
         inNotes(context, (orgId, actor) => saveMeetingSummaryAsNote(runtime, orgId, actor, input)),
@@ -4195,6 +4204,14 @@ export function createRpcHandler(
           runNotesDailyReview({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: noteTodoPlanBudget }, orgId, actor, input),
         ),
       ),
+      proposeFromTranscriptStatus: os.notes.proposeFromTranscriptStatus.handler(({ context }) =>
+        inNotes(context, (orgId, actor) => notesVyStatusOf({ runtime, model: summaryModel, meter: aiMeter ?? (() => null) }, orgId, actor)),
+      ),
+      proposeFromTranscript: os.notes.proposeFromTranscript.handler(({ context, input }) =>
+        inNotes(context, (orgId, actor) =>
+          runNotesProposeFromTranscript({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: noteTranscriptBudget }, orgId, actor, input),
+        ),
+      ),
       vyResults: os.notes.vyResults.handler(({ context, input }) =>
         inNotes(context, (orgId, actor) => readNotesVyResults({ runtime }, orgId, actor, input.noteId)),
       ),
@@ -4210,9 +4227,9 @@ export function createRpcHandler(
       todos: {
         list: os.notes.todos.list.handler(notesQuery('notes.todo.list')),
         get: os.notes.todos.get.handler(notesQuery('notes.todo.get')),
-        create: os.notes.todos.create.handler(notesCommand('notes.todo.create')),
+        create: os.notes.todos.create.handler(notesOptionalKeyCommand('notes.todo.create')),
         quickCapture: os.notes.todos.quickCapture.handler(notesCommand('notes.todo.quick_capture')),
-        acceptSuggestions: os.notes.todos.acceptSuggestions.handler(notesCommand('notes.todo.accept_suggestions')),
+        acceptSuggestions: os.notes.todos.acceptSuggestions.handler(notesOptionalKeyCommand('notes.todo.accept_suggestions')),
         fromMeetingActionItem: os.notes.todos.fromMeetingActionItem.handler(({ context, input }) =>
           inNotes(context, (orgId, actor) => saveMeetingActionItemsAsTodos(runtime, orgId, actor, input)),
         ),
@@ -7159,6 +7176,11 @@ export function createRpcHandler(
     search: {
       query: os.search.query.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.search', input, { actor, orgId })),
+      ),
+    },
+    adInvoicePosting: {
+      postingStatus: os.adInvoicePosting.postingStatus.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.ad_invoice.posting_status', input, { actor, orgId })),
       ),
     },
     journal: {

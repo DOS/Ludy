@@ -20,7 +20,7 @@ import {
   zTodoAcceptSuggestions,
   zTodoSummary,
 } from '@ludy/kernel-contract';
-import type { CommandContext } from '@ludy/kernel-runtime';
+import { DomainError, type CommandContext } from '@ludy/kernel-runtime';
 import { todoAcceptSuggestions } from '../src/vy.ts';
 
 const ORG_ID = '0198a0b4-3c5d-7e6f-8a9b-0c1d2e3f4a50';
@@ -76,6 +76,12 @@ function createTodoAcceptTrx(opts: {
         }
         return { rows: [] } as QueryResult<R>;
       }
+      if (sqlText.includes('from "ludy_notes"."link"')) {
+        return { rows: [{ n: '0' }] } as QueryResult<R>;
+      }
+      if (sqlText.startsWith('insert into "ludy_notes"."link"')) {
+        return { rows: [{ id: '0198a0b4-3c5d-7e6f-8a9b-0c1d2e3f4d01' }] } as QueryResult<R>;
+      }
       return { rows: [] } as QueryResult<R>;
     },
     streamQuery: (() => {
@@ -113,6 +119,7 @@ function makeTodoCtx(trx: Transaction<Database>) {
     role: 'member',
     actor: { type: 'user', userId: USER_ID, sessionId: '0198a0b4-3c5d-7e6f-8a9b-0c1d2e3f4a99' },
     trx,
+    query: async () => ({ status: 'ok' as const, data: {} }),
     audit: (fact: Record<string, unknown>) => {
       audits.push(fact);
     },
@@ -334,6 +341,50 @@ describe('todoAcceptSuggestions handler (#3522)', () => {
     expect(lockParams.some((p) => String(p).includes('todo_accept_run'))).toBe(false);
     expect(lockParams).toContain(`ludy_notes.todo_sort_order:${ORG_ID}:${USER_ID}`);
     expect(lockParams).toContain(`notes.note:${ORG_ID}:${NOTE_ID}`);
+  });
+
+  it('links each accepted to-do atomically to the supplied target when link is passed (#9410)', async () => {
+    const projectId = '0198a0b4-3c5d-7e6f-8a9b-0c1d2e3f4e10';
+    const { trx, queries } = createTodoAcceptTrx({
+      note: { id: NOTE_ID, revision: 2, deleted_at: null },
+    });
+    const { ctx, audits } = makeTodoCtx(trx);
+    const linkedInput = zTodoAcceptSuggestions.parse({
+      noteId: NOTE_ID,
+      noteRevision: 2,
+      link: { targetType: 'projects.project', targetId: projectId },
+      items: [{ title: 'Linked AI task' }],
+    });
+
+    const out = await todoAcceptSuggestions.handler(ctx, linkedInput);
+    expect(out.created).toBe(1);
+    const linkInserts = queries.filter((q) => q.sql.toLowerCase().includes('insert into "ludy_notes"."link"'));
+    expect(linkInserts).toHaveLength(1);
+    expect(linkInserts[0]?.parameters).toContain(projectId);
+    expect(audits[0]).toMatchObject({ noteId: NOTE_ID, target: 'private' });
+  });
+
+  it('rejects link target with 404 NOTE_LINK_TARGET_NOT_FOUND before inserting todos when actor lacks target access (#9410)', async () => {
+    const foreignProjectId = '0198a0b4-3c5d-7e6f-8a9b-0c1d2e3f4e99';
+    const { trx, insertedSeqs } = createTodoAcceptTrx({
+      note: { id: NOTE_ID, revision: 2, deleted_at: null },
+    });
+    const { ctx } = makeTodoCtx(trx);
+    (ctx as unknown as { query: CommandContext['query'] }).query = async () => {
+      throw new DomainError('PROJECT_NOT_FOUND', 404, 'Not found');
+    };
+    const blockedInput = zTodoAcceptSuggestions.parse({
+      noteId: NOTE_ID,
+      noteRevision: 2,
+      link: { targetType: 'projects.project', targetId: foreignProjectId },
+      items: [{ title: 'Should not be created' }],
+    });
+
+    await expect(todoAcceptSuggestions.handler(ctx, blockedInput)).rejects.toMatchObject({
+      code: 'NOTE_LINK_TARGET_NOT_FOUND',
+      status: 404,
+    });
+    expect(insertedSeqs).toEqual([]);
   });
 
   it('rejects replay when any prior row exists or todo_source_run_once_uq conflicts', async () => {

@@ -946,6 +946,8 @@ export const zCashVoucherProposal = z.object({
   // The legal entity whose books the voucher is posted in (#1280), resolved when it was asked for. Absent on proposals
   // made before #1280: the entity resolved for the approver.
   legalEntityId: zId.optional(),
+  // The posted ad invoice (#9174): written by prepare, checked at approval.
+  adInvoicePosting: z.strictObject({ adInvoiceId: zId }).optional(),
   // The books the voucher was prepared under (#1403), set only when they are not TT133 2026.1, as on a purchase: the regime and the chart version of the entity on the voucher's date. It is posted only while the
   // books are still those; one with none was prepared under TT133 and is refused under other books only if a line is on a code the two circulars use for different things (211, 3386, 6421, 6422).
   regime: z.string().max(20).optional(),
@@ -998,6 +1000,8 @@ export const zJournalVoucherProposal = z.object({
   // Deferred fixed-asset end finalized atomically when this disposal voucher is approved (#8506):
   // written only via finance.fixed_asset.end's internal grant, never accepted from manual requests.
   fixedAssetEnd: zFixedAssetEndTag.optional(),
+  // The posted ad invoice (#9174): written by prepare, checked at approval.
+  adInvoicePosting: z.strictObject({ adInvoiceId: zId }).optional(),
   // The books the voucher was prepared under (#1403), set only when they are not TT133 2026.1, as on a purchase: the regime and the chart version of the entity on the voucher's date. It is posted only while the
   // books are still those; one with none was prepared under TT133 and is refused under other books only if a line is on a code the two circulars use for different things (211, 3386, 6421, 6422).
   regime: z.string().max(20).optional(),
