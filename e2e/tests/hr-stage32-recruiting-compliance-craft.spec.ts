@@ -698,7 +698,7 @@ test('Stage 32 (#9452): /hr/recruiting, /hr/declarations and /hr/bank-templates 
     await expectSingleToastAndDismiss(page, 'Đã đóng vị trí tuyển dụng.');
 
     await page.reload();
-    await page.getByLabel('Hiện vị trí đã đóng').click();
+    await page.getByRole('checkbox', { name: 'Hiện vị trí đã đóng' }).click();
     const closedRow = page.getByTestId('hr-opening-row').filter({ hasText: openingToggleTitle });
     await expect(closedRow).toBeVisible();
     await expect(closedRow).toContainText('Đã đóng');
@@ -772,6 +772,7 @@ test('Stage 32 (#9452): /hr/recruiting, /hr/declarations and /hr/bank-templates 
     await expect(preboardPanel.getByTestId('hr-preboarding-ai-status')).toContainText(
       'AI đang tắt (bản chuẩn xác)',
     );
+    await expectSingleToastAndDismiss(page, 'Đã hoàn tất tóm tắt sẵn sàng tiếp nhận.');
     await assertCoworkerBoundaries(page, '/hr/recruiting');
 
     await preboardPanel.getByTestId('hr-preboarding-status-filter').selectOption('submitted');
