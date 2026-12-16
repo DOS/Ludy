@@ -204,3 +204,40 @@ describe('scrubContactDetails: the digits next to a removed link are read as one
   });
 });
 
+describe('scrubContactDetails: the same short word, or a single letter, between the groups of a number (#9186)', () => {
+  it('holds a number whose groups are joined by the same short word or by single letters', () => {
+    for (const text of [
+      'zalo.me 912 em 345 em 678',
+      'zalo.me 0912 nh\u00e9 345 nh\u00e9 678',
+      'zalo.me 0912 x 345 x 678',
+      'zalo.me 09 50 em 88 21 38',
+      'zalo.me 0912 a 345 b 678',
+      '912 em 345 em 678 zalo.me',
+      'zalo.me em 912 em 345 em 678',
+      'a@example.com 0912 x 345 y 678 nh\u00e9',
+    ]) {
+      expect(scrubContactDetails(text, 300), text).toBe('');
+    }
+  });
+
+  it('leaves alone figures that are joined by different words or by a conjunction', () => {
+    for (const text of [
+      'https://shop.vn \u0111\u01a1n 12345 v\u00e0 6789',
+      'https://shop.vn l\u00f4 2024 s\u1ed1 1234 kho 5',
+      'M\u00e3 HD 2026 s\u1ed1 001245 https://hd.vn',
+      'zalo.me/g/abc nh\u00f3m 12 l\u1edbp 2026 c\u00f3 45 em',
+      'zalo.me g\u00f3i 12 v\u00e0 34 v\u00e0 56 v\u00e0 789',
+    ]) {
+      expect(scrubContactDetails(text, 300), text).not.toBe('');
+    }
+  });
+
+  it('stays linear on 200k characters of figures joined by short words', () => {
+    for (const unit of ['zalo.me 1 em 2 em 3 em ', '1 a 2 b 3 c zalo.me ', 'zalo.me 12 x 34 x 56 x 78 x ', 'a 1 a 2 a 3 a 4 zalo.me ']) {
+      const text = unit.repeat(Math.ceil(200_000 / unit.length)).slice(0, 200_000);
+      const started = Date.now();
+      scrubContactDetails(`${text}x`, 200);
+      expect(Date.now() - started, unit).toBeLessThan(3000);
+    }
+  });
+});
