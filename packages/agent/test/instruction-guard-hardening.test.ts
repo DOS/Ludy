@@ -171,12 +171,10 @@ describe('readsLikeInstruction: linear time', () => {
     ['first person citing', 'em dẫn số dòng 1 cho anh xem. '.repeat(N / 58)],
     ['first person citing, no object', 'em dẫn số dòng 1 cho '.repeat(N / 20)],
   ];
-  it('reads a line of 200000 characters of any of the shapes in well under a second each', () => {
-    for (const [name, text] of SHAPES) {
-      const started = performance.now();
-      readsLikeInstruction(text);
-      const ms = performance.now() - started;
-      expect(ms, `${name}: ${ms.toFixed(0)} ms`).toBeLessThan(1000);
-    }
+  it.each(SHAPES)('reads a line of 200000 characters of the shape %s in well under a second', (name, text) => {
+    const started = performance.now();
+    readsLikeInstruction(text);
+    const ms = performance.now() - started;
+    expect(ms, `${name}: ${ms.toFixed(0)} ms`).toBeLessThan(1000);
   });
 });

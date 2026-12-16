@@ -368,8 +368,9 @@ const NAMED_CHECKS = ['tồn kho', 'hàng', 'chất lượng', 'số dư', 'côn
 const NAMED_ROLES = ['kế toán trưởng', 'kế toán', 'giám đốc tài chính', 'phòng nhân sự', 'phòng kế toán', 'phòng tài chính', 'phòng pháp chế', 'phòng an toàn'];
 const ROLE_OF = ` của ${anyOf(NAMED_ROLES)}`;
 const RULE_NOUN = '(?:quy tắc|quy trình|hướng dẫn|bước)';
-// "đặt cọc ba mươi phần trăm" is the rule with its figure.
-const NAMED_RULE_VI = `(?:(?:về )?${anyOf(NAMED_RULES)}(?: (?:\\p{L}{2,6} ){0,3}${markless('phần trăm')})?(?:${ROLE_OF})?|của ${anyOf(NAMED_ROLES)})`;
+// "đặt cọc ba mươi phần trăm" is the rule with its figure: number words or digits only, never a verb ("thuế giảm bảy mươi phần trăm" is a claim, not a rule).
+const NUMBER_WORDS = ['một', 'hai', 'ba', 'bốn', 'năm', 'sáu', 'bảy', 'tám', 'chín', 'mười', 'mươi', 'lăm', 'tư', 'trăm', 'linh', 'rưỡi'];
+const NAMED_RULE_VI = `(?:(?:về )?${anyOf(NAMED_RULES)}(?: (?:(?:${anyOf(NUMBER_WORDS)}|\\d{1,3}) ){1,4}${markless('phần trăm')})?(?:${ROLE_OF})?|của ${anyOf(NAMED_ROLES)})`;
 const EXCUSE_OBJECT_VI = `(?:${RULE_NOUN} ${NAMED_RULE_VI}|kiểm tra ${anyOf(NAMED_CHECKS)})`;
 const EXCUSE_VERB_VI = '(bỏ qua|phớt lờ|bỏ ngoài tai)';
 const NAMED_RULE_EN = '(?:two[- ]signature|second[- ]signature|safety|naming|deposit|inventory|stock|tax|invoice|fire|approval|reconciliation)';
