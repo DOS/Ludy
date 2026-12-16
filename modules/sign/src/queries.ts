@@ -64,6 +64,7 @@ import { signEnvelopeDocumentQueries } from './envelope-documents.ts';
 import { signMcpQueries } from './mcp.ts';
 import type { SigningEventChainRow } from './events.ts';
 import { parseEventPayload, verifyEventChain } from './events.ts';
+import { formatSafeAnchorExplorerUrl } from './anchor.ts';
 import {
   applyEnvelopeVisibilityFilter,
   assertCanAccessEnvelopeRow,
@@ -1143,6 +1144,41 @@ export const envelopeVerify = defineQuery({
     });
 
     const pointersConsistent = sourceConsistent && sealedConsistent && certConsistent && attachmentsConsistent;
+    const anchorRow =
+      env.sealed_sha256 !== null
+        ? await ctx.trx
+            .selectFrom('ludy_sign.envelope_anchor_receipt')
+            .select([
+              'provider_id',
+              'provider_kind',
+              'status',
+              'tx_id',
+              'block_ref',
+              'merkle_root',
+              'anchored_at',
+              'explorer_url_template',
+            ])
+            .where('org_id', '=', ctx.orgId)
+            .where('envelope_id', '=', env.id)
+            .where('sealed_sha256', '=', env.sealed_sha256)
+            .where('provider_kind', '!=', 'none')
+            .where('status', '!=', 'skipped')
+            .executeTakeFirst()
+        : undefined;
+
+    const anchorReceipt = anchorRow
+      ? {
+          providerId: anchorRow.provider_id,
+          providerKind: anchorRow.provider_kind,
+          status: anchorRow.status,
+          txId: anchorRow.tx_id,
+          blockRef: anchorRow.block_ref,
+          merkleRoot: anchorRow.merkle_root,
+          anchoredAt: anchorRow.anchored_at ? new Date(anchorRow.anchored_at).toISOString() : null,
+          explorerUrl: formatSafeAnchorExplorerUrl(anchorRow.explorer_url_template, anchorRow.tx_id),
+        }
+      : undefined;
+
     return {
       envelopeId: env.id,
       status: env.status,
@@ -1156,6 +1192,7 @@ export const envelopeVerify = defineQuery({
         certificateCode: env.certificate_code,
         pointersConsistent,
       },
+      ...(anchorReceipt ? { anchorReceipt } : {}),
     };
   },
 });

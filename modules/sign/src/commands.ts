@@ -130,6 +130,7 @@ import { signScheduledSendCommands } from './scheduled-send.ts';
 import { signTemplateCommands } from './templates.ts';
 import { envelopeCadenceRemindSweep, envelopePreExpiryRemindSweep } from './today-and-reminders.ts';
 import { enqueueSignWebhookEvent, signWebhookCommands } from './webhooks.ts';
+import { signAnchorCommands } from './anchor.ts';
 
 export type { IssuedSigningLink };
 
@@ -3585,6 +3586,7 @@ export const signCommands: SignCommandList = [
   ...signObligationCommands,
   ...signProfileCommands,
   ...signWebhookCommands,
+  ...signAnchorCommands,
   ...signPlaybookCommands,
   ...signApiKeyCommands,
   ...signDocxConvertCommands,

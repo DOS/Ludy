@@ -1762,6 +1762,61 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'not_personal',
     reason: 'Internal org member user_account UUID foreign key owning a per-user starred eSign envelope bookmark (#7353); ON DELETE CASCADE',
   },
+  'ludy_sign.envelope_anchor_receipt.sealed_sha256': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'One-way SHA-256 digest of a sealed PDF for independent hash anchoring (ADR-0069, #9230); contains no personal data',
+  },
+  'ludy_sign.envelope_anchor_receipt.provider_id': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Hash anchor provider identifier (ADR-0069, #9230); contains no personal data',
+  },
+  'ludy_sign.envelope_anchor_receipt.provider_kind': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Hash anchor provider kind enum (ADR-0069, #9230); contains no personal data',
+  },
+  'ludy_sign.envelope_anchor_receipt.status': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Hash anchor receipt lifecycle status (ADR-0069, #9230); contains no personal data',
+  },
+  'ludy_sign.envelope_anchor_receipt.tx_id': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'External ledger or TSA transaction reference ID for a Merkle root batch (ADR-0069, #9230); contains no personal data',
+  },
+  'ludy_sign.envelope_anchor_receipt.block_ref': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Optional external block or timestamp reference for a Merkle root batch (ADR-0069, #9230); contains no personal data',
+  },
+  'ludy_sign.envelope_anchor_receipt.merkle_root': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Domain-separated SHA-256 Merkle root of a batch of sealed PDF digests (ADR-0069, #9230); contains no personal data',
+  },
+  'ludy_sign.envelope_anchor_receipt.merkle_proof_json': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Domain-separated SHA-256 Merkle inclusion proof steps (ADR-0069, #9230); contains no personal data',
+  },
+  'ludy_sign.envelope_anchor_receipt.explorer_url_template': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Validated public HTTPS explorer URL template containing {txId} (ADR-0069, #9230); contains no personal data',
+  },
+  'ludy_sign.envelope_anchor_receipt.anchored_at': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'UTC timestamp when the external hash anchor settled (ADR-0069, #9230); contains no personal data',
+  },
+  'ludy_sign.envelope_anchor_receipt.error_message': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Sanitized static failure category code from a failed anchor attempt (ADR-0069, #9230); contains no personal data',
+  },
   'ludy_sign.envelope_installment.seq': {
     kind: 'other',
     handling: 'not_personal',
