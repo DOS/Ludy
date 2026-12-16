@@ -129,7 +129,7 @@ jobs:
           esac
 
   # Unit tests split across three parallel shards (#5169, #9059) so they stay well under the 25-minute runner limit
-  # without competing with typecheck and the web app build. No PostgreSQL service is needed here; only S3 tests use MinIO.
+  # without competing with the web app build or the typecheck parts. No PostgreSQL service is needed here; only S3 tests use MinIO.
   unit:
     name: Unit tests (shard ${{ matrix.shard }} of 3)
     runs-on: ubuntu-latest
