@@ -2,14 +2,16 @@
 // A note's Markdown (issue #1671, #3559, notes plan §3.6, notes-v2.md V2-4): headings, paragraphs, fenced code blocks,
 // lists, interactive checklists, [[Note]] wiki-links, bold, italics, inline code and safe external links, rendered as
 // React elements. Nothing is parsed as HTML, so raw HTML in a note shows as its text (trusted-types.test.ts).
-import { useRef, type ReactNode } from 'react';
+import { Fragment, useRef, type ReactNode } from 'react';
 import { Button } from '@ludy/ui/components/button';
 import {
   INLINE_MARKDOWN,
   cleanNoteLineText,
   fenceMarkerOfLine,
   isClosingFenceLine,
+  parseNoteEmbedLine,
   parseWikiLinkToken,
+  type NoteEmbedType,
 } from './notes.ts';
 
 const SAFE_URL = /^(https?:\/\/|mailto:)/i;
@@ -146,11 +148,17 @@ export function renderInline(text: string, keyPrefix = 'i', resolveWikiLink?: Wi
 
 export type CalloutVariant = 'note' | 'tip' | 'important' | 'warning';
 
+export interface MarkdownEmbedBlock {
+  embedType: NoteEmbedType;
+  id: string;
+}
+
 export type Block =
   | { kind: 'heading'; level: 1 | 2 | 3; text: string }
   | { kind: 'paragraph'; lines: string[] }
   | { kind: 'code'; code: string; lang: string }
   | { kind: 'callout'; variant: CalloutVariant; lines: string[] }
+  | { kind: 'embed'; embedType: NoteEmbedType; id: string }
   | { kind: 'list'; ordered: boolean; items: Array<{ text: string; checked: boolean | null; lineIndex: number }> };
 
 const HEADING = /^(#{1,3})\s+(.*)$/;
@@ -243,6 +251,11 @@ export function parseBlocks(text: string): Block[] {
       blocks.push({ kind: 'callout', variant, lines: calloutLines });
       continue;
     }
+    const embed = parseNoteEmbedLine(line);
+    if (embed !== null) {
+      blocks.push({ kind: 'embed', embedType: embed.embedType, id: embed.id });
+      continue;
+    }
     const heading = HEADING.exec(line);
     const bullet = BULLET.exec(line);
     const numbered = bullet ? null : NUMBERED.exec(line);
@@ -298,6 +311,8 @@ interface MarkdownProps {
   isTaskSynced?: ((rawLine: string) => boolean) | undefined;
   syncedTaskLabel?: string | undefined;
   headingIdPrefix?: string | undefined;
+  renderEmbed?: ((embed: MarkdownEmbedBlock) => ReactNode) | undefined;
+  embedFallbackLabel?: string | undefined;
 }
 
 function MakeTodoButton({
@@ -408,11 +423,28 @@ export function Markdown({
   isTaskSynced,
   syncedTaskLabel,
   headingIdPrefix,
+  renderEmbed,
+  embedFallbackLabel,
 }: MarkdownProps) {
   let headingCounter = 0;
   return (
     <div className="space-y-3 text-sm leading-relaxed break-words text-foreground">
       {parseBlocks(text).map((block, i) => {
+        if (block.kind === 'embed') {
+          if (renderEmbed) {
+            return <Fragment key={i}>{renderEmbed({ embedType: block.embedType, id: block.id })}</Fragment>;
+          }
+          return (
+            <div
+              key={i}
+              role="note"
+              data-testid="note-embed-fallback"
+              className="rounded-lg border border-border bg-muted/30 px-3.5 py-2.5 text-xs text-muted-foreground"
+            >
+              {embedFallbackLabel ?? 'Mục nội bộ (ẩn trên liên kết công khai)'}
+            </div>
+          );
+        }
         if (block.kind === 'callout') {
           const title = calloutLabels?.[block.variant] ?? DEFAULT_CALLOUT_LABELS[block.variant];
           return (

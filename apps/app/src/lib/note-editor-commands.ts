@@ -27,6 +27,8 @@ export type NoteSlashCommandId =
   | 'code'
   | 'divider'
   | 'wikilink'
+  | 'embedTask'
+  | 'embedProject'
   | 'italic'
   | 'codeInline'
   | 'date'
@@ -58,6 +60,8 @@ export const NOTE_SLASH_COMMANDS: readonly NoteSlashCommandSpec[] = [
   { id: 'code', category: 'blocks', shortcut: '```', keywords: ['code', 'snippet', 'ma', 'khoi ma', 'pre', 'fenced'] },
   { id: 'divider', category: 'blocks', shortcut: '---', keywords: ['divider', 'hr', 'line', 'rule', 'duong ke', 'ngan cach'] },
   { id: 'wikilink', category: 'blocks', shortcut: '[[', keywords: ['link', 'wiki', 'wikilink', 'lien ket', 'lien ket ghi chu', 'note'] },
+  { id: 'embedTask', category: 'blocks', shortcut: '{{task:...}}', keywords: ['task', 'viec', 'cong viec', 'nhung viec', 'embed'] },
+  { id: 'embedProject', category: 'blocks', shortcut: '{{project:...}}', keywords: ['project', 'du an', 'nhung du an', 'board'] },
   { id: 'italic', category: 'format', shortcut: '*text*', keywords: ['italic', 'em', 'in nghieng', 'chu nghieng'] },
   { id: 'codeInline', category: 'format', shortcut: '`code`', keywords: ['inline', 'codeinline', 'backtick', 'ma noi dong', 'lenh ngan'] },
   { id: 'date', category: 'format', shortcut: 'DD/MM', keywords: ['date', 'today', 'ngay', 'hom nay', 'ngay thang'] },
@@ -231,6 +235,11 @@ export function applySlashCommand(
       snippet = '[[';
       caretOffset = snippet.length;
       break;
+    case 'embedTask':
+    case 'embedProject':
+      snippet = '';
+      caretOffset = 0;
+      break;
     case 'italic':
       snippet = '**';
       // Place caret between the single-star italic markers (`*|*`).
@@ -279,6 +288,22 @@ export function applySlashCommand(
 
   const nextValue = `${body.slice(0, from)}${snippet}${body.slice(cursor)}`;
   return { value: nextValue, caret: from + caretOffset };
+}
+
+/** Inserts a standalone `{{task:<id>}}` or `{{project:<id>}}` embed block at the active selection or cursor. */
+export function insertNoteEmbedToken(
+  body: string,
+  start: number,
+  end: number,
+  embedType: 'task' | 'project',
+  id: string,
+): { value: string; caret: number } {
+  const len = body.length;
+  const from = Math.max(0, Math.min(start, end, len));
+  const to = Math.max(from, Math.min(Math.max(start, end), len));
+  const token = `\n{{${embedType}:${id.toLowerCase()}}}\n`;
+  const nextValue = `${body.slice(0, from)}${token}${body.slice(to)}`;
+  return { value: nextValue, caret: from + token.length };
 }
 
 /** Filters candidate notes for the live `[[` wikilink picker with Vietnamese diacritic folding. */
