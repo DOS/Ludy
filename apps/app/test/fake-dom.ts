@@ -542,7 +542,19 @@ export function createScopedDomHarness(onTeardown?: () => void) {
     setGlobal('SVGElement', FakeDomNode);
     setGlobal('Element', FakeDomNode);
     setGlobal('Node', FakeDomNode);
-    setGlobal('getComputedStyle', () => ({ overflowY: 'visible', direction: 'ltr', getPropertyValue: () => '' }));
+    setGlobal('getComputedStyle', () => ({
+      overflowY: 'visible',
+      direction: 'ltr',
+      animationName: 'none',
+      animationDuration: '0s',
+      transitionDuration: '0s',
+      getPropertyValue: (prop: string) =>
+        prop === 'animation-name'
+          ? 'none'
+          : prop === 'animation-duration' || prop === 'transition-duration'
+            ? '0s'
+            : '',
+    }));
     setGlobal('requestAnimationFrame', (cb: (t: number) => void) => {
       const id = setTimeout(() => cb(0), 0);
       scheduledTimers.push(id);

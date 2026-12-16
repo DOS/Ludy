@@ -9,7 +9,9 @@ import {
   NOTE_TITLE_MAX,
   NOTEBOOK_STACK_MAX,
   TODO_TITLE_MAX,
+  type Note,
   type NoteListView,
+  type NoteSummary,
 } from '@ludy/kernel-contract';
 
 // Tags as typed, separated by commas: trimmed, lower case, each once, as many as a note keeps.
@@ -608,4 +610,49 @@ export function getNoteSubtreeHeight<T extends { id: string; parentNoteId?: stri
   };
 
   return walk(noteId, new Set([noteId]), 0);
+}
+
+/** Builds an immediate placeholder Note from an already-loaded NoteSummary while the full body loads. */
+export function buildNotePlaceholderFromSummary(summary: NoteSummary): Note {
+  return {
+    ...summary,
+    body: '',
+    links: [],
+    attachments: [],
+  };
+}
+
+/** Applies an optimistic pin/unpin update to a cached Notes list view. */
+export function applyOptimisticPinToNoteList(
+  items: readonly NoteSummary[],
+  noteSummary: NoteSummary,
+  pinned: boolean,
+  view?: NoteListView,
+): NoteSummary[] {
+  const updatedItem = { ...noteSummary, pinned };
+  if (view === 'pinned') {
+    if (!pinned) return items.filter((item) => item.id !== noteSummary.id);
+    if (items.some((item) => item.id === noteSummary.id)) {
+      return items.map((item) => (item.id === noteSummary.id ? { ...item, pinned: true } : item));
+    }
+    return [updatedItem, ...items];
+  }
+  return items.map((item) => (item.id === noteSummary.id ? { ...item, pinned } : item));
+}
+
+/** Applies an optimistic archive update to a cached Notes list view. */
+export function applyOptimisticArchiveToNoteList(
+  items: readonly NoteSummary[],
+  noteSummary: NoteSummary,
+  archivedAt: string,
+  view?: NoteListView,
+): NoteSummary[] {
+  const archivedItem = { ...noteSummary, archivedAt, pinned: false };
+  if (view === 'archived') {
+    if (items.some((item) => item.id === noteSummary.id)) {
+      return items.map((item) => (item.id === noteSummary.id ? { ...item, archivedAt, pinned: false } : item));
+    }
+    return [archivedItem, ...items];
+  }
+  return items.filter((item) => item.id !== noteSummary.id);
 }

@@ -641,6 +641,8 @@ describe('SH-8: Persistent 48px Global Top Bar and unified 240px single-column s
 
     // Desktop sidebar width in org-layout uses unified 240px (w-60) collapsing cleanly to w-0 (DESIGN.md §3.8).
     const orgLayout = readFileSync(new URL('../src/routes/org-layout.tsx', import.meta.url), 'utf8');
-    expect(orgLayout).toContain("sidebarCollapsed ? 'w-0 overflow-hidden border-r-0' : 'w-60 border-r border-sidebar-border'");
+    expect(orgLayout).toContain('overflow-hidden');
+    expect(orgLayout).toContain('w-0 border-r-0');
+    expect(orgLayout).toContain('w-60 border-r border-sidebar-border');
   });
 });

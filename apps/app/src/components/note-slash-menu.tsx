@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Keyboard-navigable slash (/) block insert menu and live [[ wikilink picker
-// for the Notes editor (Wave 14D Slice 2, #6954).
-import { useMemo } from 'react';
+// for the Notes editor (Wave 14D Slice 2, #6954; caret-anchored floating popovers Wave 22 Slice 4, #9219).
+import { useEffect, useMemo, type CSSProperties, type Ref } from 'react';
 import { useTranslations } from 'use-intl';
 import type { NoteSummary } from '@ludy/kernel-contract';
+import { cn } from '@ludy/ui/lib/utils';
+import type { FloatingCaretPopoverPosition } from '../lib/caret-coordinates.ts';
 import {
   NOTE_SLASH_CATEGORIES,
   filterWikilinkNotes,
@@ -14,18 +16,51 @@ import {
 import { normalizeWikiTitle } from '../lib/notes.ts';
 import { VisibilityBadge } from './notes-panel.tsx';
 
+function buildAnchorStyle(anchorPosition: FloatingCaretPopoverPosition | null | undefined): CSSProperties | undefined {
+  if (!anchorPosition) return undefined;
+  return {
+    left: `${anchorPosition.left}px`,
+    width: `${anchorPosition.maxWidth}px`,
+    maxWidth: `${anchorPosition.maxWidth}px`,
+    ...(anchorPosition.placement === 'top' && anchorPosition.bottomOffset !== undefined
+      ? { bottom: `${anchorPosition.bottomOffset}px` }
+      : anchorPosition.top !== undefined
+        ? { top: `${anchorPosition.top}px` }
+        : {}),
+  };
+}
+
+function buildListMaxHeightStyle(
+  anchorPosition: FloatingCaretPopoverPosition | null | undefined,
+): CSSProperties | undefined {
+  if (!anchorPosition) return undefined;
+  return { maxHeight: `${Math.max(96, anchorPosition.maxHeight - 36)}px` };
+}
+
 export function NoteSlashMenu({
   listboxId,
   commands,
   activeIndex,
   onPick,
+  anchorPosition,
+  menuRef,
 }: {
   listboxId: string;
   commands: readonly NoteSlashCommandItem[];
   activeIndex: number;
   onPick: (commandId: NoteSlashCommandId) => void;
+  anchorPosition?: FloatingCaretPopoverPosition | null | undefined;
+  menuRef?: Ref<HTMLDivElement> | undefined;
 }) {
   const t = useTranslations('notes');
+
+  useEffect(() => {
+    if (typeof document === 'undefined' || commands.length === 0) return;
+    const option = document.getElementById(`${listboxId}-opt-${activeIndex}`);
+    if (option && typeof option.scrollIntoView === 'function') {
+      option.scrollIntoView({ block: 'nearest' });
+    }
+  }, [listboxId, activeIndex, commands.length]);
 
   const grouped = useMemo(() => {
     const byCategory = new Map<NoteSlashCommandCategory, Array<{ cmd: NoteSlashCommandItem; idx: number }>>();
@@ -50,8 +85,16 @@ export function NoteSlashMenu({
 
   return (
     <div
+      ref={menuRef}
       data-testid="note-slash-menu-container"
-      className="rounded-md border border-border bg-popover p-1.5 text-xs text-popover-foreground shadow-sm"
+      data-caret-anchored={anchorPosition ? 'true' : undefined}
+      data-placement={anchorPosition?.placement}
+      style={buildAnchorStyle(anchorPosition)}
+      className={cn(
+        'rounded-md border border-border bg-popover p-1.5 text-xs text-popover-foreground shadow-sm [--tw-inset-shadow:var(--specular-top)]',
+        'motion-safe:transition-opacity motion-safe:duration-(--dur-fast) motion-safe:ease-out',
+        anchorPosition && 'fixed z-50 max-w-[calc(100vw-1.5rem)]',
+      )}
     >
       <p className="px-2 py-0.5 text-xs text-subtle-foreground">{t('slashMenu.hint')}</p>
       {commands.length === 0 ? (
@@ -64,6 +107,7 @@ export function NoteSlashMenu({
           role="listbox"
           aria-label={t('slashMenu.label')}
           data-testid="note-slash-menu"
+          style={buildListMaxHeightStyle(anchorPosition)}
           className="mt-1 max-h-72 space-y-2 overflow-y-auto"
         >
           {grouped.map(({ category, items }) => {
@@ -123,12 +167,16 @@ export function NoteWikilinkMenu({
   candidates,
   activeIndex,
   onPick,
+  anchorPosition,
+  menuRef,
 }: {
   listboxId?: string;
   query: string;
   candidates: readonly NoteSummary[];
   activeIndex: number;
   onPick: (target: NoteSummary, duplicateTitle: boolean) => void;
+  anchorPosition?: FloatingCaretPopoverPosition | null | undefined;
+  menuRef?: Ref<HTMLDivElement> | undefined;
 }) {
   const t = useTranslations('notes');
 
@@ -143,11 +191,29 @@ export function NoteWikilinkMenu({
 
   const filtered = useMemo(() => filterWikilinkNotes(candidates, query, 8), [candidates, query]);
 
+  useEffect(() => {
+    if (typeof document === 'undefined' || !listboxId || filtered.length === 0) return;
+    const option = document.getElementById(`${listboxId}-opt-${activeIndex}`);
+    if (option && typeof option.scrollIntoView === 'function') {
+      option.scrollIntoView({ block: 'nearest' });
+    }
+  }, [listboxId, activeIndex, filtered.length]);
+
   return (
-    <div data-testid="note-wikilink-menu">
+    <div
+      ref={menuRef}
+      data-testid="note-wikilink-menu"
+      data-caret-anchored={anchorPosition ? 'true' : undefined}
+      data-placement={anchorPosition?.placement}
+      style={buildAnchorStyle(anchorPosition)}
+      className={cn(
+        'motion-safe:transition-opacity motion-safe:duration-(--dur-fast) motion-safe:ease-out',
+        anchorPosition && 'fixed z-50 max-w-[calc(100vw-1.5rem)]',
+      )}
+    >
       <div
         data-testid="note-wiki-autocomplete"
-        className="rounded-md border border-border bg-popover p-1.5 text-xs text-popover-foreground shadow-sm"
+        className="rounded-md border border-border bg-popover p-1.5 text-xs text-popover-foreground shadow-sm [--tw-inset-shadow:var(--specular-top)]"
       >
         <p className="px-2 py-0.5 text-xs text-subtle-foreground">{t('wikiLinks.hint')}</p>
         {filtered.length === 0 ? (
@@ -155,7 +221,13 @@ export function NoteWikilinkMenu({
             {t('wikiLinks.noMatches')}
           </p>
         ) : (
-          <div id={listboxId} role="listbox" aria-label={t('wikiLinks.suggestionsLabel')}>
+          <div
+            id={listboxId}
+            role="listbox"
+            aria-label={t('wikiLinks.suggestionsLabel')}
+            style={buildListMaxHeightStyle(anchorPosition)}
+            className="mt-1 max-h-72 overflow-y-auto"
+          >
             <ul role="none" className="mt-1 space-y-0.5">
               {filtered.map((item, idx) => {
                 const selected = idx === activeIndex;

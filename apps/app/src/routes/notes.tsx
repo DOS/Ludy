@@ -8,7 +8,7 @@
 // hides what can never succeed.
 import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   NOTE_BODY_MAX,
@@ -19,6 +19,7 @@ import {
   formatMeetingSummaryNote,
   type EnexImportResult,
   type Note,
+  type NoteLink,
   type NoteLinkTargetInput,
   type NoteListView,
   type NoteSelectionTransformMode,
@@ -90,7 +91,13 @@ import { NotesVyOrganizerPanel } from '../components/notes-vy-organizer.tsx';
 import { VisibilityBadge, refreshNotes } from '../components/notes-panel.tsx';
 import { Empty, ErrorText, ListSkeleton, LoadError, Spinner } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
+import { useAnimatedPresence } from '../lib/animated-presence.ts';
 import { client, clientForOrg, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import {
+  computeCaretPopoverPosition,
+  getTextareaCaretViewportCoords,
+  type FloatingCaretPopoverPosition,
+} from '../lib/caret-coordinates.ts';
 import {
   Markdown,
   toggleMarkdownTaskLine,
@@ -138,7 +145,10 @@ import { useScreenTitle } from '../lib/screen-title.ts';
 import { toast } from '../lib/toast.ts';
 import { useDebounced } from '../lib/use-debounced.ts';
 import {
+  applyOptimisticArchiveToNoteList,
+  applyOptimisticPinToNoteList,
   buildNoteBreadcrumbs,
+  buildNotePlaceholderFromSummary,
   cleanNoteLineText,
   extractNoteEmbedIds,
   extractNoteTodoTitle,
@@ -157,6 +167,13 @@ import {
 const SAVE_AFTER_MS = 800;
 const isConflict = (error: unknown) => (error as { code?: string } | null)?.code === 'NOTE_REVISION_CONFLICT';
 const valuesOf = (note: Note): NoteValues => ({ title: note.title, body: note.body, tags: note.tags.join(', ') });
+
+function extractNoteListViewFromKey(queryKey: readonly unknown[]): NoteListView | undefined {
+  const last = queryKey[queryKey.length - 1] as
+    | { view?: NoteListView | undefined; input?: { view?: NoteListView | undefined } | undefined }
+    | undefined;
+  return last?.input?.view ?? last?.view;
+}
 
 // Each format's key, and its shortcut as aria-keyshortcuts names it (Ctrl, or Cmd on a Mac).
 const FORMATS: ReadonlyArray<{ format: MarkdownFormat; key?: string | undefined; aria?: string | undefined }> = [
@@ -187,6 +204,7 @@ function searchForNotesNavSelection(selection: NotesNavSelection, currentList: N
 
 function Editor({
   note,
+  loadingBody = false,
   slug,
   role,
   currentUserId,
@@ -205,6 +223,7 @@ function Editor({
   linkableNotes = [],
 }: {
   note: Note;
+  loadingBody?: boolean | undefined;
   slug: string;
   role: string | undefined;
   currentUserId?: string | undefined;
@@ -274,13 +293,19 @@ function Editor({
   const [wikiIndex, setWikiIndex] = useState(0);
   const [slashDismissedAt, setSlashDismissedAt] = useState<number | null>(null);
   const [slashIndex, setSlashIndex] = useState(0);
+  const [composing, setComposing] = useState(false);
+  const [popoverAnchor, setPopoverAnchor] = useState<FloatingCaretPopoverPosition | null>(null);
   const [embedPicker, setEmbedPicker] = useState<{
     open: boolean;
     tab: NoteEmbedPickerTab;
     range: { start: number; end: number } | null;
   }>({ open: false, tab: 'task', range: null });
-  const locked = applyingSummary || summarySyncError;
+  const locked = applyingSummary || summarySyncError || loadingBody;
   const bodyRef = useRef<HTMLTextAreaElement>(null);
+  const slashMenuRef = useRef<HTMLDivElement>(null);
+  const wikiMenuRef = useRef<HTMLDivElement>(null);
+  const inspectorElRef = useRef<HTMLElement>(null);
+  const inspectorPresence = useAnimatedPresence(!focusMode && inspectorOpen, inspectorElRef);
   const wikiListboxId = `note-wiki-listbox-${note.id}`;
   const slashListboxId = `note-slash-listbox-${note.id}`;
   // Bound to the note's org: a save that runs as the editor closes, after the user switched org, still goes to its own.
@@ -443,7 +468,7 @@ function Editor({
 
   // Focus body immediately when opening a newly created Daily Note.
   useEffect(() => {
-    if (!focusBody || !editable || isPreviewOnly) return;
+    if (!focusBody || loadingBody || !editable || isPreviewOnly) return;
     const el = bodyRef.current;
     if (!el) return;
     el.focus();
@@ -451,17 +476,21 @@ function Editor({
     el.setSelectionRange(end, end);
     setCursorPos(end);
     setSelection({ start: end, end });
-  }, [focusBody, editable, isPreviewOnly]);
+  }, [focusBody, loadingBody, editable, isPreviewOnly]);
 
-  // A change made elsewhere (another tab, the stream's refetch) replaces the text while nothing waits to save.
+  const wasLoadingBodyRef = useRef(loadingBody);
+  // A change made elsewhere (another tab, the stream's refetch) or placeholder resolution replaces the text while nothing waits to save.
   useEffect(() => {
-    if (saver.dirty() || saver.busy() || note.revision === saver.revision()) return;
+    const justResolvedPlaceholder = wasLoadingBodyRef.current && !loadingBody;
+    wasLoadingBodyRef.current = loadingBody;
+    if (saver.dirty() || saver.busy()) return;
+    if (!justResolvedPlaceholder && note.revision === saver.revision()) return;
     const nextValues = valuesOf(note);
     saver.reset(note.revision);
     latestBodyRef.current = nextValues.body;
     setValues(nextValues);
     setSummarySyncError(false);
-  }, [note, saver]);
+  }, [note, saver, loadingBody]);
   // Leaving the note (another note, the list, another screen) or the page saves what waits.
   useEffect(() => {
     const away = () => {
@@ -548,6 +577,72 @@ function Editor({
         return api.notes.setVisibility({ ...ref, visibility: action === 'share' ? 'org' : 'private' });
       }
       return api.notes[action](ref);
+    },
+    onMutate: (action) => {
+      if (action !== 'pin' && action !== 'unpin' && action !== 'archive') {
+        return undefined;
+      }
+      const noteQueryKey = orpc.notes.get.queryOptions({ input: { noteId: note.id } }).queryKey;
+      const listKey = orpc.notes.list.key();
+      const searchKey = orpc.notes.search.key();
+      void queryClient.cancelQueries({ queryKey: noteQueryKey, exact: true });
+      void queryClient.cancelQueries({ queryKey: listKey });
+      void queryClient.cancelQueries({ queryKey: searchKey });
+
+      const snapshots: Array<readonly [readonly unknown[], unknown]> = [];
+      const prevNote = queryClient.getQueryData<Note>(noteQueryKey);
+      if (prevNote !== undefined) {
+        snapshots.push([noteQueryKey, prevNote]);
+      }
+      for (const [key, data] of queryClient.getQueriesData({ queryKey: listKey })) {
+        if (data !== undefined) snapshots.push([key, data]);
+      }
+      for (const [key, data] of queryClient.getQueriesData({ queryKey: searchKey })) {
+        if (data !== undefined) snapshots.push([key, data]);
+      }
+
+      if (action === 'pin' || action === 'unpin') {
+        const nextPinned = action === 'pin';
+        const summaryPatch: NoteSummary = { ...note, pinned: nextPinned };
+        if (prevNote && prevNote.id === note.id) {
+          queryClient.setQueryData<Note>(noteQueryKey, { ...prevNote, pinned: nextPinned });
+        }
+        for (const [key, old] of queryClient.getQueriesData<NoteSummary[]>({ queryKey: listKey })) {
+          if (!old) continue;
+          const viewArg = extractNoteListViewFromKey(key);
+          queryClient.setQueryData<NoteSummary[]>(key, applyOptimisticPinToNoteList(old, summaryPatch, nextPinned, viewArg));
+        }
+        for (const [key, old] of queryClient.getQueriesData<NoteSummary[]>({ queryKey: searchKey })) {
+          if (!old) continue;
+          queryClient.setQueryData<NoteSummary[]>(key, applyOptimisticPinToNoteList(old, summaryPatch, nextPinned));
+        }
+      } else {
+        const archivedAt = new Date().toISOString();
+        const summaryPatch: NoteSummary = { ...note, archivedAt, pinned: false };
+        if (prevNote && prevNote.id === note.id) {
+          queryClient.setQueryData<Note>(noteQueryKey, { ...prevNote, archivedAt, pinned: false });
+        }
+        for (const [key, old] of queryClient.getQueriesData<NoteSummary[]>({ queryKey: listKey })) {
+          if (!old) continue;
+          const viewArg = extractNoteListViewFromKey(key);
+          queryClient.setQueryData<NoteSummary[]>(
+            key,
+            applyOptimisticArchiveToNoteList(old, summaryPatch, archivedAt, viewArg),
+          );
+        }
+        for (const [key, old] of queryClient.getQueriesData<NoteSummary[]>({ queryKey: searchKey })) {
+          if (!old) continue;
+          queryClient.setQueryData<NoteSummary[]>(key, old.filter((item) => item.id !== note.id));
+        }
+      }
+
+      return { snapshots };
+    },
+    onError: (err, _action, context) => {
+      for (const [key, snapshot] of context?.snapshots ?? []) {
+        queryClient.setQueryData(key, snapshot);
+      }
+      toast(errorMessage(err), 'error');
     },
     onSuccess: (done, action) => {
       setConfirmShare(false);
@@ -860,7 +955,7 @@ function Editor({
       })),
     [t, hasProjects],
   );
-  const slashMatch = editable && showEditor && !locked ? findActiveSlashCommand(values.body, cursorPos) : null;
+  const slashMatch = editable && showEditor && !locked && !composing ? findActiveSlashCommand(values.body, cursorPos) : null;
   const slashOpen = slashMatch !== null && slashDismissedAt !== slashMatch.from ? slashMatch : null;
   const slashFiltered = useMemo(
     () => (slashOpen ? filterSlashCommands(slashOpen.query, slashCommands) : []),
@@ -917,13 +1012,79 @@ function Editor({
     }
     return counts;
   }, [autocompletePool, note]);
-  const wikiMatch = editable && showEditor && !locked ? findActiveWikiAutocomplete(values.body, cursorPos) : null;
+  const wikiMatch = editable && showEditor && !locked && !composing ? findActiveWikiAutocomplete(values.body, cursorPos) : null;
   const wikiOpen = wikiMatch !== null && wikiDismissedAt !== wikiMatch.from ? wikiMatch : null;
   const wikiFiltered = useMemo(() => {
     if (!wikiOpen) return [];
     return filterWikilinkNotes(autocompletePool, wikiOpen.query, 8);
   }, [autocompletePool, wikiOpen]);
   const safeWikiIndex = wikiFiltered.length === 0 ? 0 : Math.min(wikiIndex, wikiFiltered.length - 1);
+
+  const activeAnchorKind: 'slash' | 'wiki' | null =
+    wikiOpen !== null ? 'wiki' : slashOpen !== null ? 'slash' : null;
+  const activeAnchorFrom = wikiOpen?.from ?? slashOpen?.from ?? null;
+
+  const updatePopoverPosition = useCallback(() => {
+    if (composing || locked || !showEditor || activeAnchorKind === null || activeAnchorFrom === null) {
+      setPopoverAnchor(null);
+      return;
+    }
+    const textarea = bodyRef.current;
+    if (!textarea) {
+      setPopoverAnchor(null);
+      return;
+    }
+    const caret = getTextareaCaretViewportCoords(textarea, activeAnchorFrom);
+    if (!caret) {
+      setPopoverAnchor(null);
+      return;
+    }
+    const viewportWidth = typeof window !== 'undefined' && window.innerWidth > 0 ? window.innerWidth : 1024;
+    const viewportHeight = typeof window !== 'undefined' && window.innerHeight > 0 ? window.innerHeight : 768;
+    setPopoverAnchor(
+      computeCaretPopoverPosition({
+        caret,
+        viewportWidth,
+        viewportHeight,
+        preferredWidth: activeAnchorKind === 'slash' ? 320 : 300,
+        estimatedHeight: activeAnchorKind === 'slash' ? 300 : 240,
+      }),
+    );
+  }, [composing, locked, showEditor, activeAnchorKind, activeAnchorFrom]);
+
+  useLayoutEffect(() => {
+    updatePopoverPosition();
+  }, [updatePopoverPosition, values.body, cursorPos]);
+
+  useEffect(() => {
+    if (activeAnchorKind === null || composing) return;
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    const textarea = bodyRef.current;
+    const reposition = () => updatePopoverPosition();
+    const onPointerDown = (event: Event) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (
+        textarea?.contains(target) ||
+        slashMenuRef.current?.contains(target) ||
+        wikiMenuRef.current?.contains(target)
+      ) {
+        return;
+      }
+      if (wikiOpen) setWikiDismissedAt(wikiOpen.from);
+      if (slashOpen) setSlashDismissedAt(slashOpen.from);
+    };
+    window.addEventListener('resize', reposition);
+    window.addEventListener('scroll', reposition, { capture: true, passive: true });
+    textarea?.addEventListener('scroll', reposition, { passive: true });
+    document.addEventListener('pointerdown', onPointerDown, true);
+    return () => {
+      window.removeEventListener('resize', reposition);
+      window.removeEventListener('scroll', reposition, true);
+      textarea?.removeEventListener('scroll', reposition);
+      document.removeEventListener('pointerdown', onPointerDown, true);
+    };
+  }, [activeAnchorKind, composing, slashOpen, wikiOpen, updatePopoverPosition]);
 
   const pickWikiNote = (target: NoteSummary, duplicateTitle: boolean) => {
     if (!wikiOpen || locked) return;
@@ -981,11 +1142,71 @@ function Editor({
 
   const linkAdd = useMutation({
     mutationFn: (target: NoteLinkTargetInput) => api.notes.linkAdd({ noteId: note.id, ...target }),
-    onSuccess: () => void refreshNotes(),
+    onMutate: (target) => {
+      const noteQueryKey = orpc.notes.get.queryOptions({ input: { noteId: note.id } }).queryKey;
+      void queryClient.cancelQueries({ queryKey: noteQueryKey, exact: true });
+      const previousNote = queryClient.getQueryData<Note>(noteQueryKey);
+      const tempLinkId = `optimistic-${crypto.randomUUID()}`;
+      const optimisticLink: NoteLink = {
+        id: tempLinkId,
+        targetType: target.targetType,
+        targetId: target.targetId,
+        createdAt: new Date().toISOString(),
+        available: true,
+      };
+      if (previousNote && previousNote.id === note.id) {
+        const already = previousNote.links.some(
+          (l) => l.targetType === target.targetType && l.targetId === target.targetId,
+        );
+        if (!already) {
+          queryClient.setQueryData<Note>(noteQueryKey, {
+            ...previousNote,
+            links: [...previousNote.links, optimisticLink],
+          });
+        }
+      }
+      return { noteQueryKey, previousNote, tempLinkId };
+    },
+    onSuccess: (done, _target, context) => {
+      if (context?.noteQueryKey && context.tempLinkId) {
+        queryClient.setQueryData<Note>(context.noteQueryKey, (old) => {
+          if (!old || old.id !== note.id) return old;
+          return {
+            ...old,
+            links: old.links.map((l) => (l.id === context.tempLinkId ? { ...l, id: done.linkId } : l)),
+          };
+        });
+      }
+      void refreshNotes();
+    },
+    onError: (err, _target, context) => {
+      if (context?.noteQueryKey && context.previousNote !== undefined) {
+        queryClient.setQueryData(context.noteQueryKey, context.previousNote);
+      }
+      toast(errorMessage(err), 'error');
+    },
   });
   const linkRemove = useMutation({
     mutationFn: (linkId: string) => api.notes.linkRemove({ linkId }),
+    onMutate: (linkId) => {
+      const noteQueryKey = orpc.notes.get.queryOptions({ input: { noteId: note.id } }).queryKey;
+      void queryClient.cancelQueries({ queryKey: noteQueryKey, exact: true });
+      const previousNote = queryClient.getQueryData<Note>(noteQueryKey);
+      if (previousNote && previousNote.id === note.id) {
+        queryClient.setQueryData<Note>(noteQueryKey, {
+          ...previousNote,
+          links: previousNote.links.filter((item) => item.id !== linkId),
+        });
+      }
+      return { noteQueryKey, previousNote };
+    },
     onSuccess: () => void refreshNotes(),
+    onError: (err, _linkId, context) => {
+      if (context?.noteQueryKey && context.previousNote !== undefined) {
+        queryClient.setQueryData(context.noteQueryKey, context.previousNote);
+      }
+      toast(errorMessage(err), 'error');
+    },
   });
   // Converts a note line or selection into a private personal to-do (notes plan step N7, #1676).
   const makeTodo = useMutation({
@@ -1753,7 +1974,9 @@ function Editor({
                 )}
               </div>
             )}
-            {act.isPending && <Spinner />}
+            {act.isPending && act.variables !== 'pin' && act.variables !== 'unpin' && act.variables !== 'archive' && (
+              <Spinner />
+            )}
             {act.error && <ErrorText>{errorMessage(act.error)}</ErrorText>}
 
             {note.tainted && (
@@ -1968,7 +2191,11 @@ function Editor({
                     )}
                   </div>
                 )}
-                {isPreviewOnly ? (
+                {loadingBody ? (
+                  <p role="status" data-testid="note-body-loading" className="min-h-[60vh] py-2 text-sm text-subtle-foreground">
+                    {t('loadingBody')}
+                  </p>
+                ) : isPreviewOnly ? (
                   <div className="min-h-[60vh] py-1">{renderMarkdownPreview()}</div>
                 ) : (
                   <>
@@ -2054,6 +2281,11 @@ function Editor({
                                 },
                           )}
                           onPaste={attachmentUploader.onEditorPaste}
+                          onCompositionStart={() => setComposing(true)}
+                          onCompositionEnd={(e) => {
+                            setComposing(false);
+                            syncSelection(e.currentTarget);
+                          }}
                           onChange={(e) => {
                             const nextPos = e.target.selectionStart ?? e.target.value.length;
                             setCursorPos(nextPos);
@@ -2065,13 +2297,15 @@ function Editor({
                             setSlashIndex(0);
                             edit({ body: e.target.value });
                           }}
+                          onScroll={() => updatePopoverPosition()}
                           onSelect={(e) => syncSelection(e.currentTarget)}
                           onClick={(e) => syncSelection(e.currentTarget)}
                           onKeyUp={(e) => syncSelection(e.currentTarget)}
                           onMouseUp={(e) => syncSelection(e.currentTarget)}
                           onKeyDown={(e) => {
                             if (locked) return;
-                            if (wikiOpen !== null && !e.nativeEvent.isComposing) {
+                            const isIme = composing || e.nativeEvent.isComposing;
+                            if (wikiOpen !== null && !isIme) {
                               if (e.key === 'Escape') {
                                 e.preventDefault();
                                 e.stopPropagation();
@@ -2096,7 +2330,7 @@ function Editor({
                                 return;
                               }
                             }
-                            if (slashOpen !== null && !e.nativeEvent.isComposing) {
+                            if (slashOpen !== null && !isIme) {
                               if (e.key === 'Escape') {
                                 e.preventDefault();
                                 e.stopPropagation();
@@ -2120,7 +2354,7 @@ function Editor({
                                 return;
                               }
                             }
-                            const kind = shortcutFormat({ ...e, code: e.code, isComposing: e.nativeEvent.isComposing });
+                            const kind = shortcutFormat({ ...e, code: e.code, isComposing: isIme });
                             if (!kind) return;
                             e.preventDefault();
                             // Ctrl+K also opens the command palette from the window; here it is the editor's.
@@ -2136,6 +2370,8 @@ function Editor({
                             commands={slashFiltered}
                             activeIndex={safeSlashIndex}
                             onPick={pickSlashCommand}
+                            anchorPosition={popoverAnchor}
+                            menuRef={slashMenuRef}
                           />
                         )}
                         {wikiOpen !== null && (
@@ -2145,6 +2381,8 @@ function Editor({
                             candidates={autocompletePool}
                             activeIndex={safeWikiIndex}
                             onPick={pickWikiNote}
+                            anchorPosition={popoverAnchor}
+                            menuRef={wikiMenuRef}
                           />
                         )}
                       </div>
@@ -2171,7 +2409,11 @@ function Editor({
                 <h2 id="note-title" className="text-2xl font-bold tracking-tight text-foreground">
                   {note.title}
                 </h2>
-                {note.body.trim() === '' ? (
+                {loadingBody ? (
+                  <p role="status" data-testid="note-body-loading" className="py-2 text-sm text-subtle-foreground">
+                    {t('loadingBody')}
+                  </p>
+                ) : note.body.trim() === '' ? (
                   <p className="text-sm text-subtle-foreground">{t('emptyBody')}</p>
                 ) : (
                   <Markdown
@@ -2370,7 +2612,7 @@ function Editor({
           />
         )}
       </section>
-      {!focusMode && inspectorOpen && (
+      {inspectorPresence.mounted && (
         <NoteInspectorPane
           note={note}
           slug={slug}
@@ -2398,7 +2640,9 @@ function Editor({
           linkAddPending={linkAdd.isPending}
           linkAddError={linkAdd.error}
           onClearLinkAddError={() => linkAdd.reset()}
-          onRemoveLink={(linkId) => linkRemove.mutate(linkId)}
+          onRemoveLink={(linkId) => {
+            if (!linkId.startsWith('optimistic-')) linkRemove.mutate(linkId);
+          }}
           removingLinkId={linkRemove.isPending ? linkRemove.variables : undefined}
           linkRemoveError={linkRemove.error}
           currentRevision={currentRevision}
@@ -2429,6 +2673,9 @@ function Editor({
           onOpenSaveTemplate={() => void openSaveTemplate()}
           onOpenStandardizeSop={() => setSopVyOpen(true)}
           onOpenProjectKickoff={() => setKickoffDialogOpen(true)}
+          panelRef={inspectorElRef}
+          entering={inspectorPresence.entering}
+          closing={inspectorPresence.closing}
         />
       )}
     </div>
@@ -2578,7 +2825,6 @@ export function NotesPage() {
     if (!bucket) return rows;
     return rows.filter((n) => matchesNotesBucket(n, bucket));
   }, [notes.data, bucket]);
-  const open = useQuery({ ...orpc.notes.get.queryOptions({ input: { noteId: search.note ?? '' } }), enabled: !isGovernanceView && Boolean(search.note) });
   const mineLinkable = useQuery({
     ...orpc.notes.list.queryOptions({ input: { view: 'mine' } }),
     enabled: !isGovernanceView && (Boolean(search.note) || bucket === 'meetings') && role !== undefined,
@@ -2613,6 +2859,25 @@ export function NotesPage() {
     for (const item of sharedLinkable.data ?? []) if (!byId.has(item.id)) byId.set(item.id, item);
     return [...byId.values()];
   }, [mineLinkable.data, sharedLinkable.data]);
+  const summaryForOpenNote = useMemo(() => {
+    const noteId = search.note;
+    if (!noteId) return undefined;
+    for (const pool of [visibleNotes, all.data ?? [], linkableNotes]) {
+      const match = pool.find((item) => item.id === noteId);
+      if (match) return match;
+    }
+    return undefined;
+  }, [search.note, visibleNotes, all.data, linkableNotes]);
+  const open = useQuery({
+    ...orpc.notes.get.queryOptions({ input: { noteId: search.note ?? '' } }),
+    enabled: !isGovernanceView && Boolean(search.note),
+    placeholderData: () => (summaryForOpenNote ? buildNotePlaceholderFromSummary(summaryForOpenNote) : undefined),
+  });
+  const emptyInspectorElRef = useRef<HTMLElement>(null);
+  const emptyInspectorPresence = useAnimatedPresence(
+    !focusMode && inspectorOpen && !(search.note && open.data),
+    emptyInspectorElRef,
+  );
   const hubExistingNotes = useMemo(() => {
     const byId = new Map<string, NoteSummary>();
     for (const item of all.data ?? []) byId.set(item.id, item);
@@ -3351,6 +3616,7 @@ export function NotesPage() {
           <Editor
             key={open.data.id}
             note={open.data}
+            loadingBody={open.isPlaceholderData}
             slug={slug}
             role={role}
             currentUserId={me.data?.userId}
@@ -3413,8 +3679,14 @@ export function NotesPage() {
                 )}
               </div>
             </section>
-            {!focusMode && inspectorOpen && (
-              <NoteInspectorPaneEmpty onClose={handleCloseInspector} hiddenBelowLg={!search.note} />
+            {emptyInspectorPresence.mounted && (
+              <NoteInspectorPaneEmpty
+                onClose={handleCloseInspector}
+                hiddenBelowLg={!search.note}
+                panelRef={emptyInspectorElRef}
+                entering={emptyInspectorPresence.entering}
+                closing={emptyInspectorPresence.closing}
+              />
             )}
           </div>
         )}

@@ -1,0 +1,1042 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Wave 22 Slice 4 (#9219, Refs #9213): unit, SSR, and DOM tests for:
+//   1) Trusted-Types-safe caret-anchored / & [[ popovers (clamping, bottom-edge flip, scroll offsets, IME, Escape, outside click)
+//   2) Smooth @ludy/ui Collapsible trees & useAnimatedPresence inspector/sidebar transitions (+ reduced-motion bypass)
+//   3) Zero-skeleton note switching via summary placeholderData + autosave protection + equal-revision sync
+//   4) 0ms optimistic NoteTaskEmbedCard Popover status picker & Notes pin/archive/link mutations + failure rollback
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { createRef, act, type ReactElement, type ReactNode } from 'react';
+import { IntlProvider } from 'use-intl';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  DEFAULT_TIME_ZONE,
+  MODULE_SCREENS,
+  type Note,
+  type NoteEmbeddedTask,
+  type NoteEmbedsResolveOutput,
+  type NoteSummary,
+  type NotebooksResponse,
+} from '@ludy/kernel-contract';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@ludy/ui/components/collapsible';
+import { catalog } from '../src/i18n/runtime.ts';
+import { useAnimatedPresence } from '../src/lib/animated-presence.ts';
+import {
+  computeCaretPopoverPosition,
+  getTextareaCaretViewportCoords,
+} from '../src/lib/caret-coordinates.ts';
+import { buildNotePlaceholderFromSummary, type NotesSearch } from '../src/lib/notes.ts';
+import { clearPendingNotesNav } from '../src/lib/notes-nav-prefs.ts';
+import { currentToasts, dismissToast } from '../src/lib/toast.ts';
+import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
+
+const NOTE_A_ID = '11111111-1111-4111-8111-111111111111';
+const NOTE_B_ID = '22222222-2222-4222-8222-222222222222';
+const TASK_ID = '33333333-3333-4333-8333-333333333333';
+const PROJECT_ID = '44444444-4444-4444-8444-444444444444';
+const LINK_ID = '55555555-5555-4555-8555-555555555555';
+
+interface Deferred<T> {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+  reject: (reason?: unknown) => void;
+}
+
+function createDeferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+const testState = vi.hoisted(() => ({
+  client: null as unknown as QueryClient,
+  search: {} as NotesSearch,
+  pathname: '/demo/notes',
+  searchStr: '',
+  notesGetImpl: vi.fn<(input: { noteId: string }) => Promise<Note>>(),
+  notesUpdateImpl: vi.fn<(input: Record<string, unknown>) => Promise<{ noteId: string; revision: number }>>(),
+  notesPinImpl: vi.fn<(input: { noteId: string }) => Promise<{ noteId: string; revision: number }>>(),
+  notesUnpinImpl: vi.fn<(input: { noteId: string }) => Promise<{ noteId: string; revision: number }>>(),
+  notesArchiveImpl: vi.fn<(input: { noteId: string }) => Promise<{ noteId: string; revision: number }>>(),
+  notesLinkAddImpl: vi.fn<(input: Record<string, unknown>) => Promise<{ noteId: string; linkId: string }>>(),
+  notesLinkRemoveImpl: vi.fn<(input: { linkId: string }) => Promise<{ noteId: string; linkId: string }>>(),
+  tasksSetStatusImpl: vi.fn<(input: { id: string; status: string; idempotencyKey: string }) => Promise<unknown>>(),
+}));
+
+vi.mock('../src/lib/auth.ts', () => ({
+  getConfig: () => ({
+    modules: Object.keys(MODULE_SCREENS),
+    mcpEnabled: true,
+    supportUrl: 'mailto:support@example.com',
+    statusPage: true,
+  }),
+}));
+
+vi.mock('../src/lib/api-base.ts', () => ({
+  serverOrigin: () => 'https://app.ludy.vn',
+}));
+
+vi.mock('../src/i18n/provider.tsx', () => ({
+  useFormat: () => ({
+    date: (v: string) => `date:${v.slice(0, 10)}`,
+    dateTime: (v: string) => v,
+    number: (v: number | bigint | string) => String(v),
+  }),
+  useLocaleSetting: () => ({ locale: 'vi', setLocale: () => undefined }),
+}));
+
+vi.mock('../src/lib/notes-nav-prefs.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/lib/notes-nav-prefs.ts')>();
+  const { useState } = await import('react');
+  return {
+    ...actual,
+    useNotesFocusMode: () => {
+      const [val, setVal] = useState(false);
+      return [val, setVal] as const;
+    },
+    useNotesInspectorOpen: () => {
+      const [val, setVal] = useState(false);
+      return [val, setVal] as const;
+    },
+    useNotesSidebarExpanded: () => {
+      const [val, setVal] = useState(true);
+      return [val, setVal] as const;
+    },
+  };
+});
+
+vi.mock('../src/lib/api.ts', async () => {
+  const { QueryClient: QC } = await import('@tanstack/react-query');
+  testState.client = new QC({
+    defaultOptions: {
+      queries: { retry: false, retryOnMount: false, staleTime: Number.POSITIVE_INFINITY },
+    },
+  });
+  const node = (path: string[]): unknown =>
+    new Proxy(() => undefined, {
+      get: (_t, prop: string) => {
+        if (prop === 'queryOptions') {
+          return (opts?: { input?: unknown }) => ({
+            queryKey: opts && 'input' in opts ? [...path, opts.input] : [...path, {}],
+            queryFn: () => {
+              if (path.join('.') === 'notes.get') {
+                return testState.notesGetImpl(opts?.input as { noteId: string });
+              }
+              return Promise.reject(new Error(`not mocked: ${path.join('.')}`));
+            },
+          });
+        }
+        if (prop === 'key') {
+          return (opts?: { input?: unknown }) => (opts && 'input' in opts ? [...path, opts.input] : path);
+        }
+        const full = [...path, prop].join('.');
+        if (full === 'notes.update') return (input: Record<string, unknown>) => testState.notesUpdateImpl(input);
+        if (full === 'notes.pin') return (input: { noteId: string }) => testState.notesPinImpl(input);
+        if (full === 'notes.unpin') return (input: { noteId: string }) => testState.notesUnpinImpl(input);
+        if (full === 'notes.archive') return (input: { noteId: string }) => testState.notesArchiveImpl(input);
+        if (full === 'notes.linkAdd') return (input: Record<string, unknown>) => testState.notesLinkAddImpl(input);
+        if (full === 'notes.linkRemove') return (input: { linkId: string }) => testState.notesLinkRemoveImpl(input);
+        if (full === 'tasks.setStatus') {
+          return (input: { id: string; status: string; idempotencyKey: string }) =>
+            testState.tasksSetStatusImpl(input);
+        }
+        return node([...path, prop]);
+      },
+    });
+  return {
+    orpc: node([]),
+    client: node([]),
+    clientForOrg: () => node([]),
+    queryClient: testState.client,
+    errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e ?? '')),
+  };
+});
+
+vi.mock('@tanstack/react-router', async (importOriginal) => {
+  const { createElement } = await import('react');
+  return {
+    ...(await importOriginal<object>()),
+    Link: ({
+      to,
+      params,
+      search,
+      children,
+      ...rest
+    }: {
+      to: string;
+      params?: Record<string, string>;
+      search?: Record<string, string>;
+      children?: ReactNode;
+    } & Record<string, unknown>) => {
+      const qs = search ? `?${new URLSearchParams(search).toString()}` : '';
+      const href = `${to.replace('$slug', params?.slug ?? '').replace('$id', params?.id ?? '')}${qs}`;
+      return createElement('a', { href, ...rest }, children);
+    },
+    useParams: () => ({ slug: 'demo' }),
+    useSearch: () => testState.search,
+    useLocation: () => ({ pathname: testState.pathname, searchStr: testState.searchStr }),
+    useNavigate: () => () => Promise.resolve(),
+  };
+});
+
+vi.mock('@ludy/ui/components/popover', async () => {
+  const { cloneElement, createContext, isValidElement, useContext, useState } = await import('react');
+  const PopoverCtx = createContext<{ open: boolean; setOpen: (v: boolean) => void }>({
+    open: false,
+    setOpen: () => undefined,
+  });
+  return {
+    Popover: ({
+      open: controlledOpen,
+      onOpenChange,
+      defaultOpen = false,
+      children,
+    }: {
+      open?: boolean;
+      onOpenChange?: (next: boolean) => void;
+      defaultOpen?: boolean;
+      children?: ReactNode;
+    }) => {
+      const [internalOpen, setInternalOpen] = useState(defaultOpen);
+      const open = controlledOpen ?? internalOpen;
+      const setOpen = (next: boolean) => {
+        if (controlledOpen === undefined) setInternalOpen(next);
+        onOpenChange?.(next);
+      };
+      return <PopoverCtx.Provider value={{ open, setOpen }}>{children}</PopoverCtx.Provider>;
+    },
+    PopoverTrigger: ({
+      render,
+      children,
+      ...rest
+    }: { render?: ReactNode; children?: ReactNode } & Record<string, unknown>) => {
+      const ctx = useContext(PopoverCtx);
+      const onClick = () => {
+        if (!rest.disabled) ctx.setOpen(!ctx.open);
+      };
+      if (isValidElement(render)) {
+        const rProps = render.props as Record<string, unknown>;
+        return cloneElement(
+          render as ReactElement<Record<string, unknown>>,
+          { ...rest, onClick },
+          children ?? (rProps.children as ReactNode),
+        );
+      }
+      return (
+        <button type="button" onClick={onClick} {...rest}>
+          {children}
+        </button>
+      );
+    },
+    PopoverContent: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => {
+      const ctx = useContext(PopoverCtx);
+      return ctx.open ? <div {...rest}>{children}</div> : null;
+    },
+    PopoverTitle: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => (
+      <div {...rest}>{children}</div>
+    ),
+  };
+});
+
+vi.mock('@ludy/ui/components/dropdown-menu', async () => {
+  const { cloneElement, createContext, isValidElement, useContext, useState } = await import('react');
+  const MenuCtx = createContext<{ open: boolean; setOpen: (v: boolean) => void }>({
+    open: false,
+    setOpen: () => undefined,
+  });
+  return {
+    DropdownMenu: ({ children }: { children?: ReactNode }) => {
+      const [open, setOpen] = useState(false);
+      return <MenuCtx.Provider value={{ open, setOpen }}>{children}</MenuCtx.Provider>;
+    },
+    DropdownMenuTrigger: ({
+      render,
+      children,
+      ...rest
+    }: { render?: ReactNode; children?: ReactNode } & Record<string, unknown>) => {
+      const ctx = useContext(MenuCtx);
+      const onClick = () => ctx.setOpen(!ctx.open);
+      if (isValidElement(render)) {
+        const rProps = render.props as Record<string, unknown>;
+        return cloneElement(
+          render as ReactElement<Record<string, unknown>>,
+          { ...rest, onClick },
+          children ?? (rProps.children as ReactNode),
+        );
+      }
+      return (
+        <button type="button" onClick={onClick} {...rest}>
+          {children}
+        </button>
+      );
+    },
+    DropdownMenuContent: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => {
+      const ctx = useContext(MenuCtx);
+      return ctx.open ? <div role="menu" {...rest}>{children}</div> : null;
+    },
+    DropdownMenuItem: ({
+      children,
+      onClick,
+      ...rest
+    }: { children?: ReactNode; onClick?: () => void } & Record<string, unknown>) => {
+      const ctx = useContext(MenuCtx);
+      return (
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            onClick?.();
+            ctx.setOpen(false);
+          }}
+          {...rest}
+        >
+          {children}
+        </button>
+      );
+    },
+    DropdownMenuRadioGroup: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => (
+      <div role="radiogroup" {...rest}>{children}</div>
+    ),
+    DropdownMenuRadioItem: ({
+      children,
+      value,
+      onClick,
+      ...rest
+    }: { children?: ReactNode; value: string; onClick?: () => void } & Record<string, unknown>) => {
+      const ctx = useContext(MenuCtx);
+      return (
+        <button
+          type="button"
+          role="menuitemradio"
+          data-value={value}
+          onClick={() => {
+            onClick?.();
+            ctx.setOpen(false);
+          }}
+          {...rest}
+        >
+          {children}
+        </button>
+      );
+    },
+    DropdownMenuSeparator: () => <hr />,
+  };
+});
+
+vi.mock('@ludy/ui/components/tabs', async () => {
+  const { createContext, useContext, useState } = await import('react');
+  const TabsCtx = createContext<{ value: string; onValueChange?: (v: string) => void }>({ value: '' });
+  return {
+    Tabs: ({
+      value,
+      defaultValue,
+      onValueChange,
+      children,
+    }: {
+      value?: string;
+      defaultValue?: string;
+      onValueChange?: (v: string) => void;
+      children?: ReactNode;
+    }) => {
+      const [internal, setInternal] = useState(defaultValue ?? '');
+      const current = value ?? internal;
+      return (
+        <TabsCtx.Provider
+          value={{
+            value: current,
+            onValueChange: (next) => {
+              if (value === undefined) setInternal(next);
+              onValueChange?.(next);
+            },
+          }}
+        >
+          <div data-slot="tabs">{children}</div>
+        </TabsCtx.Provider>
+      );
+    },
+    TabsList: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => (
+      <div role="tablist" {...rest}>{children}</div>
+    ),
+    TabsTrigger: ({
+      value,
+      children,
+      ...rest
+    }: { value: string; children?: ReactNode } & Record<string, unknown>) => {
+      const ctx = useContext(TabsCtx);
+      return (
+        <button
+          type="button"
+          role="tab"
+          aria-selected={ctx.value === value}
+          onClick={() => ctx.onValueChange?.(value)}
+          {...rest}
+        >
+          {children}
+        </button>
+      );
+    },
+    TabsContent: ({
+      value,
+      children,
+      ...rest
+    }: { value: string; children?: ReactNode } & Record<string, unknown>) => {
+      const ctx = useContext(TabsCtx);
+      return ctx.value === value ? <div role="tabpanel" {...rest}>{children}</div> : null;
+    },
+  };
+});
+
+const bootstrapDom = createScopedDomHarness();
+bootstrapDom.installScopedDom();
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
+(globalThis.document as unknown as Record<string, unknown>).onchange = null;
+const { createRoot } = await import('react-dom/client');
+await bootstrapDom.teardownScopedDom();
+
+const { NotesPage } = await import('../src/routes/notes.tsx');
+const { NoteTaskEmbedCard, applyOptimisticEmbedTaskStatus } = await import(
+  '../src/components/notes/note-embed-cards.tsx'
+);
+
+const domHarness = createScopedDomHarness(() => {
+  testState.client.clear();
+  clearPendingNotesNav();
+  testState.search = {};
+  testState.notesGetImpl.mockReset();
+  testState.notesUpdateImpl.mockReset();
+  testState.notesPinImpl.mockReset();
+  testState.notesUnpinImpl.mockReset();
+  testState.notesArchiveImpl.mockReset();
+  testState.notesLinkAddImpl.mockReset();
+  testState.notesLinkRemoveImpl.mockReset();
+  testState.tasksSetStatusImpl.mockReset();
+  for (const item of currentToasts()) dismissToast(item.id);
+});
+
+afterEach(async () => {
+  await domHarness.teardownScopedDom();
+});
+
+function makeSummary(overrides: Partial<NoteSummary> & { id: string; title: string }): NoteSummary {
+  return {
+    authorUserId: 'u-1',
+    mine: true,
+    notebookId: null,
+    sourceMeetingId: null,
+    sourceKind: null,
+    visibility: 'private',
+    editableByOrg: false,
+    parentNoteId: null,
+    lastEditedBy: null,
+    lastEditedByName: null,
+    docKind: 'note',
+    sopStatus: null,
+    reviewDueOn: null,
+    verifiedBy: null,
+    verifiedByName: null,
+    verifiedAt: null,
+    reviewOverdue: false,
+    tags: [],
+    pinned: false,
+    tainted: false,
+    revision: 1,
+    createdAt: '2026-12-10T01:00:00.000Z',
+    updatedAt: '2026-12-10T02:00:00.000Z',
+    archivedAt: null,
+    deletedAt: null,
+    ...overrides,
+  };
+}
+
+function makeNote(overrides: Partial<Note> & { id: string; title: string }): Note {
+  return {
+    ...makeSummary(overrides),
+    body: 'Nội dung chi tiết',
+    links: [],
+    attachments: [],
+    ...overrides,
+  };
+}
+
+function makeEmbeddedTask(overrides: Partial<NoteEmbeddedTask> = {}): NoteEmbeddedTask {
+  return {
+    id: TASK_ID,
+    title: 'Chốt hợp đồng Wave 22',
+    status: 'todo',
+    due: null,
+    priority: 'high',
+    taskKey: 'LUDY-99',
+    assigneeName: 'An',
+    projectId: PROJECT_ID,
+    projectName: 'Dự án Pilot',
+    canEditStatus: true,
+    ...overrides,
+  };
+}
+
+function seedNotesWorkspace(noteList: NoteSummary[], cachedNotes: Note[]): void {
+  testState.client.clear();
+  testState.client.setQueryData(['me', 'get', {}], {
+    userId: 'u-1',
+    email: 'owner@example.com',
+    orgs: [{ orgId: 'org-1', slug: 'demo', name: 'Demo', role: 'owner' }],
+  });
+  const notebooks: NotebooksResponse = { notebooks: [], allCount: noteList.length, unfiledCount: noteList.length };
+  testState.client.setQueryData(['notes', 'notebooks', 'list', {}], notebooks);
+  testState.client.setQueryData(['notes', 'list', { view: 'mine' }], noteList);
+  testState.client.setQueryData(['notes', 'list', { view: 'shared' }], []);
+  testState.client.setQueryData(['notes', 'list', { view: 'pinned' }], noteList.filter((n) => n.pinned));
+  testState.client.setQueryData(['notes', 'list', { view: 'archived' }], []);
+  for (const n of cachedNotes) {
+    testState.client.setQueryData(['notes', 'get', { noteId: n.id }], n);
+    testState.client.setQueryData(['notes', 'backlinks', { noteId: n.id }], []);
+    testState.client.setQueryData(['notes', 'outgoingLinks', { noteId: n.id }], []);
+  }
+}
+
+async function flushAsyncMutation() {
+  for (let i = 0; i < 6; i += 1) await Promise.resolve();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+}
+
+async function mountWithIntl(element: ReactNode): Promise<{ container: FakeDomNode; renderNext: (next: ReactNode) => Promise<void> }> {
+  const body = domHarness.installScopedDom();
+  const container = new FakeDomNode(1, 'div');
+  body.appendChild(container);
+  const root = createRoot(container as unknown as Element);
+  domHarness.setMountedRoot(root);
+  const renderNext = async (node: ReactNode) => {
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={testState.client}>
+          <IntlProvider locale="vi" timeZone={DEFAULT_TIME_ZONE} messages={catalog('vi')}>
+            {node}
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+    });
+  };
+  await renderNext(element);
+  return { container, renderNext };
+}
+
+describe('Wave 22 Slice 4 (#9219): caret coordinates, transitions, zero-skeleton switching & 0ms optimistic mutations', () => {
+  it('computes Trusted-Types-safe caret viewport coordinates with scroll offset, clamping, and bottom-edge flip', () => {
+    const body = domHarness.installScopedDom();
+    const doc = globalThis.document as unknown as { createElement: (tag: string) => FakeDomNode };
+    const origCreate = doc.createElement;
+    let htmlSinkCalled = false;
+    let markerNode: FakeDomNode | null = null;
+    let mirrorNode: FakeDomNode | null = null;
+
+    doc.createElement = (tag: string) => {
+      const el = origCreate(tag);
+      if (tag === 'div') mirrorNode = el;
+      if (tag === 'span') {
+        markerNode = el;
+        el.offsetLeft = 180;
+        el.offsetTop = 260;
+      }
+      Object.defineProperty(el, 'innerHTML', {
+        set: () => {
+          htmlSinkCalled = true;
+          throw new Error('innerHTML forbidden');
+        },
+        configurable: true,
+      });
+      return el;
+    };
+
+    const ta = new FakeDomNode(1, 'textarea');
+    body.appendChild(ta);
+    ta.value = 'Dòng 1\nDòng 2 /';
+    ta.scrollTop = 100;
+    ta.scrollLeft = 20;
+    ta.offsetWidth = 360;
+    ta.clientWidth = 345;
+    ta.getBoundingClientRect = () => ({
+      top: 80,
+      bottom: 480,
+      left: 30,
+      right: 390,
+      width: 360,
+      height: 400,
+      x: 30,
+      y: 80,
+    });
+    (globalThis as unknown as { getComputedStyle: () => Record<string, unknown> }).getComputedStyle = () => ({
+      lineHeight: '22px',
+      fontSize: '14px',
+      borderLeftWidth: '0px',
+      borderRightWidth: '0px',
+      getPropertyValue: (prop: string) => (prop === 'line-height' ? '22px' : prop === 'font-size' ? '14px' : ''),
+    });
+
+    const coords = getTextareaCaretViewportCoords(ta as unknown as HTMLTextAreaElement, ta.value.length);
+    expect(htmlSinkCalled).toBe(false);
+    expect(coords).toEqual({
+      left: 30 + 180 - 20,
+      top: 80 + 260 - 100,
+      bottom: 80 + 260 - 100 + 22,
+      lineHeight: 22,
+    });
+    expect(markerNode).not.toBeNull();
+    // Mirror removed cleanly from document.body via parentNode.removeChild
+    expect(mirrorNode!.parentNode).toBeNull();
+
+    // Desktop right-edge clamp places cleanly within 1440px viewport
+    const desktopRightClamped = computeCaretPopoverPosition({
+      caret: { top: 200, left: 1380, bottom: 222, lineHeight: 22 },
+      viewportWidth: 1440,
+      viewportHeight: 900,
+      preferredWidth: 320,
+      estimatedHeight: 280,
+    });
+    expect(desktopRightClamped.placement).toBe('bottom');
+    expect(desktopRightClamped.left).toBe(1440 - 320 - 12);
+
+    // Mobile 375px clamp + bottom-edge flip above caret
+    const mobileBottomFlipped = computeCaretPopoverPosition({
+      caret: { top: 730, left: 340, bottom: 752, lineHeight: 22 },
+      viewportWidth: 375,
+      viewportHeight: 812,
+      preferredWidth: 320,
+      estimatedHeight: 260,
+    });
+    expect(mobileBottomFlipped.placement).toBe('top');
+    expect(mobileBottomFlipped.left).toBe(375 - 320 - 12);
+    expect(mobileBottomFlipped.left + mobileBottomFlipped.maxWidth).toBeLessThanOrEqual(375 - 12);
+    expect(mobileBottomFlipped.bottomOffset).toBe(812 - (730 - 6));
+  });
+
+  it('anchors / & [[ popovers beside caret, respects IME composition, and dismisses cleanly on Escape or outside pointerdown', async () => {
+    const noteA = makeNote({ id: NOTE_A_ID, title: 'Ghi chú Alpha', body: 'Mở đầu ' });
+    const noteB = makeSummary({ id: NOTE_B_ID, title: 'Ghi chú Beta' });
+    testState.search = { list: 'mine', note: NOTE_A_ID };
+    testState.notesUpdateImpl.mockResolvedValue({ noteId: NOTE_A_ID, revision: 2 });
+    seedNotesWorkspace([noteA, noteB], [noteA]);
+    const valueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
+
+    const g = globalThis as unknown as { innerWidth: number; innerHeight: number };
+    const savedW = g.innerWidth;
+    const savedH = g.innerHeight;
+    g.innerWidth = 375;
+    g.innerHeight = 812;
+    try {
+      const { container } = await mountWithIntl(<NotesPage />);
+      const textarea = container.querySelector('#note-body')!;
+      textarea.getBoundingClientRect = () => ({
+        top: 120,
+        bottom: 600,
+        left: 16,
+        right: 359,
+        width: 343,
+        height: 480,
+        x: 16,
+        y: 120,
+      });
+
+      // Trigger slash menu via onChange + selectionStart
+      await act(async () => {
+        valueSetter.call(textarea, '/');
+        (textarea as unknown as { selectionStart: number }).selectionStart = 1;
+        textarea.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
+      });
+
+      const slashContainer = container.querySelector('[data-testid="note-slash-menu-container"]');
+      expect(slashContainer).not.toBeNull();
+      expect(slashContainer?.getAttribute('data-caret-anchored')).toBe('true');
+      expect(slashContainer?.getAttribute('data-placement')).toBe('bottom');
+      const slashCls = slashContainer?.getAttribute('class') ?? '';
+      expect(slashCls).toContain('fixed');
+      expect(slashCls).toContain('shadow-sm');
+      expect(slashCls).not.toContain('shadow-md');
+      expect(slashCls).not.toContain('shadow-lg');
+
+      // IME composition suppresses premature popup updates & key handlers
+      await act(async () => {
+        textarea.dispatchEvent({ type: 'compositionstart', bubbles: true });
+      });
+      expect(container.querySelector('[data-testid="note-slash-menu-container"]')).toBeNull();
+
+      await act(async () => {
+        textarea.dispatchEvent({ type: 'compositionend', bubbles: true });
+      });
+      expect(container.querySelector('[data-testid="note-slash-menu-container"]')).not.toBeNull();
+
+      // Escape dismisses without mutating note text
+      await act(async () => {
+        textarea.dispatchEvent({ type: 'keydown', key: 'Escape', bubbles: true, cancelable: true });
+      });
+      expect(container.querySelector('[data-testid="note-slash-menu-container"]')).toBeNull();
+      expect(textarea.value).toBe('/');
+
+      // Typing [[ opens caret-anchored wikilink menu and outside pointerdown dismisses it
+      await act(async () => {
+        valueSetter.call(textarea, 'Liên kết [[Beta');
+        (textarea as unknown as { selectionStart: number }).selectionStart = 15;
+        textarea.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
+      });
+      const wikiMenu = container.querySelector('[data-testid="note-wikilink-menu"]');
+      expect(wikiMenu).not.toBeNull();
+      expect(wikiMenu?.getAttribute('data-caret-anchored')).toBe('true');
+
+      const outsideTarget = container.querySelector('[data-testid="note-doc-bar"]')!;
+      await act(async () => {
+        outsideTarget.dispatchEvent({ type: 'pointerdown', bubbles: true, cancelable: true });
+      });
+      expect(container.querySelector('[data-testid="note-wikilink-menu"]')).toBeNull();
+    } finally {
+      g.innerWidth = savedW;
+      g.innerHeight = savedH;
+    }
+  });
+
+  it('retains exit state during CSS transition in useAnimatedPresence and bypasses immediately under prefers-reduced-motion', async () => {
+    const body = domHarness.installScopedDom();
+    const g = globalThis as unknown as {
+      matchMedia: (q: string) => { matches: boolean; media: string; addListener: () => void; removeListener: () => void; addEventListener: () => void; removeEventListener: () => void; dispatchEvent: () => boolean };
+      getComputedStyle: () => Record<string, unknown>;
+    };
+    let reducedMotion = false;
+    g.matchMedia = () => ({
+      matches: reducedMotion,
+      media: '(prefers-reduced-motion: reduce)',
+      addListener: () => undefined,
+      removeListener: () => undefined,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      dispatchEvent: () => false,
+    });
+    g.getComputedStyle = () => ({
+      animationName: 'none',
+      animationDuration: '0s',
+      transitionDuration: '200ms',
+      getPropertyValue: (p: string) =>
+        p === 'animation-name'
+          ? 'none'
+          : p === 'animation-duration'
+            ? '0s'
+            : p === 'transition-duration'
+              ? '200ms'
+              : '',
+    });
+
+    const states: Array<{ mounted: boolean; closing: boolean }> = [];
+    const hostRef = createRef<HTMLElement>();
+    function Harness({ open }: { open: boolean }) {
+      const presence = useAnimatedPresence(open, hostRef, 200);
+      states.push({ mounted: presence.mounted, closing: presence.closing });
+      return presence.mounted ? (
+        <aside ref={hostRef} data-testid="animated-box" data-closing={presence.closing ? 'true' : 'false'}>
+          Panel
+        </aside>
+      ) : null;
+    }
+
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(<Harness open />);
+    });
+    expect(container.querySelector('[data-testid="animated-box"]')?.getAttribute('data-closing')).toBe('false');
+
+    // Closing with active 200ms CSS transition retains closing state until transitionend fires
+    await act(async () => {
+      root.render(<Harness open={false} />);
+    });
+    const closingBox = container.querySelector('[data-testid="animated-box"]');
+    expect(closingBox).not.toBeNull();
+    expect(closingBox?.getAttribute('data-closing')).toBe('true');
+
+    await act(async () => {
+      closingBox!.dispatchEvent({ type: 'transitionend', bubbles: true });
+    });
+    expect(container.querySelector('[data-testid="animated-box"]')).toBeNull();
+
+    // Under prefers-reduced-motion: reduce, close unmounts synchronously with no waiting
+    reducedMotion = true;
+    await act(async () => {
+      root.render(<Harness open />);
+    });
+    expect(container.querySelector('[data-testid="animated-box"]')).not.toBeNull();
+    await act(async () => {
+      root.render(<Harness open={false} />);
+    });
+    expect(container.querySelector('[data-testid="animated-box"]')).toBeNull();
+
+    // Verify Collapsible smooth motion primitives wire inert when closed & kept mounted
+    await act(async () => {
+      root.render(
+        <Collapsible open={false}>
+          <CollapsibleTrigger data-testid="c-trigger">Toggle</CollapsibleTrigger>
+          <CollapsibleContent keepMounted data-testid="c-panel">
+            <span>Hidden</span>
+          </CollapsibleContent>
+        </Collapsible>,
+      );
+    });
+    expect(container.querySelector('[data-testid="c-panel"]')?.hasAttribute('inert')).toBe(true);
+    expect(container.querySelector('[data-testid="c-panel"]')?.className).toContain('motion-safe:transition-[height,opacity]');
+  });
+
+  it('eliminates <ListSkeleton /> flash on note switching via placeholderData, protects autosave, and hydrates same-revision body', async () => {
+    const noteA = makeNote({ id: NOTE_A_ID, title: 'Ghi chú Alpha', body: 'Thân bài Alpha', revision: 3 });
+    const summaryB = makeSummary({ id: NOTE_B_ID, title: 'Ghi chú Beta', revision: 7, pinned: true });
+    const fullB = makeNote({ ...summaryB, body: 'Thân bài Beta từ máy chủ' });
+
+    const placeholder = buildNotePlaceholderFromSummary(summaryB);
+    expect(placeholder).toMatchObject({ id: NOTE_B_ID, title: 'Ghi chú Beta', body: '', revision: 7, pinned: true });
+
+    const deferredB = createDeferred<Note>();
+    testState.notesGetImpl.mockImplementation(async ({ noteId }) => {
+      if (noteId === NOTE_B_ID) return deferredB.promise;
+      return noteA;
+    });
+
+    testState.search = { list: 'mine', note: NOTE_A_ID };
+    seedNotesWorkspace([noteA, summaryB], [noteA]);
+
+    const { container, renderNext } = await mountWithIntl(<NotesPage />);
+    expect(container.querySelector('#note-title')?.value).toBe('Ghi chú Alpha');
+
+    // Switch to Note B before notes.get resolves: ZERO skeletons, Note B title/metadata visible immediately, body locked cleanly
+    testState.search = { list: 'mine', note: NOTE_B_ID };
+    await renderNext(<NotesPage />);
+
+    const editorPane = container.querySelector('[data-testid="notes-editor-pane"]')!;
+    expect(editorPane.querySelectorAll('[data-slot="skeleton"]')).toHaveLength(0);
+    expect(editorPane.querySelector('#note-title')?.value).toBe('Ghi chú Beta');
+    expect(editorPane.querySelector('[data-testid="note-body-loading"]')).not.toBeNull();
+    expect(editorPane.querySelector('#note-body')).toBeNull();
+    expect(testState.notesUpdateImpl).not.toHaveBeenCalled();
+
+    // Resolve Note B with the SAME revision as summary (revision 7): real server body MUST hydrate cleanly
+    await act(async () => {
+      deferredB.resolve(fullB);
+      await flushAsyncMutation();
+    });
+    expect(editorPane.querySelector('[data-testid="note-body-loading"]')).toBeNull();
+    expect(editorPane.querySelector('#note-body')?.value).toBe('Thân bài Beta từ máy chủ');
+    expect(testState.notesUpdateImpl).not.toHaveBeenCalled();
+  });
+
+  it('applies 0ms optimistic Popover task status update and rolls back task & project caches on error', async () => {
+    const task = makeEmbeddedTask({ status: 'todo' });
+    const seedEmbedCache = (status: NoteEmbeddedTask['status'], openCount: number, doneCount: number) => {
+      testState.client.setQueryData<NoteEmbedsResolveOutput>(
+        ['notes', 'resolveEmbeds', { taskIds: [TASK_ID], projectIds: [PROJECT_ID] }],
+        {
+          tasks: { [TASK_ID]: { ...task, status } },
+          projects: {
+            [PROJECT_ID]: {
+              id: PROJECT_ID,
+              name: 'Dự án Pilot',
+              status: 'active',
+              healthStatus: 'on_track',
+              targetOn: null,
+              openTaskCount: openCount,
+              doneTaskCount: doneCount,
+              totalTaskCount: openCount + doneCount,
+              previewTasks: [{ id: TASK_ID, title: task.title, status, priority: 'high', due: null }],
+            },
+          },
+        },
+      );
+    };
+
+    const pureNext = applyOptimisticEmbedTaskStatus(
+      {
+        tasks: { [TASK_ID]: task },
+        projects: {
+          [PROJECT_ID]: {
+            id: PROJECT_ID,
+            name: 'Dự án Pilot',
+            status: 'active',
+            healthStatus: 'on_track',
+            targetOn: null,
+            openTaskCount: 4,
+            doneTaskCount: 1,
+            totalTaskCount: 5,
+            previewTasks: [{ id: TASK_ID, title: task.title, status: 'todo', priority: 'high', due: null }],
+          },
+        },
+      },
+      TASK_ID,
+      'todo',
+      'done',
+    );
+    expect(pureNext?.tasks[TASK_ID]?.status).toBe('done');
+    expect(pureNext?.projects[PROJECT_ID]?.openTaskCount).toBe(3);
+    expect(pureNext?.projects[PROJECT_ID]?.doneTaskCount).toBe(2);
+
+    seedEmbedCache('todo', 4, 1);
+    const deferredStatus = createDeferred<{ taskId: string; status: string }>();
+    testState.tasksSetStatusImpl.mockReturnValue(deferredStatus.promise);
+
+    const { container } = await mountWithIntl(<NoteTaskEmbedCard slug="demo" task={task} />);
+    const trigger = container.querySelector(`[data-testid="note-embed-task-status-select-${TASK_ID}"]`)!;
+    expect(trigger.getAttribute('class') ?? '').toContain('max-md:min-h-11');
+    expect(trigger.getAttribute('aria-label')).toContain('Cần làm');
+    expect(trigger.getAttribute('data-status')).toBe('todo');
+
+    // Open Popover picker and choose 'done' while server call is still pending
+    await act(async () => {
+      trigger.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    const doneOption = container.querySelector('[data-testid="note-embed-task-status-option-done"]')!;
+    expect(doneOption).not.toBeNull();
+
+    await act(async () => {
+      doneOption.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      await flushAsyncMutation();
+    });
+
+    // 0ms optimistic state updated BOTH component attribute & QueryClient task/project cache before resolution
+    expect(trigger.getAttribute('data-status')).toBe('done');
+    const midCache = testState.client.getQueryData<NoteEmbedsResolveOutput>([
+      'notes',
+      'resolveEmbeds',
+      { taskIds: [TASK_ID], projectIds: [PROJECT_ID] },
+    ]);
+    expect(midCache?.tasks[TASK_ID]?.status).toBe('done');
+    expect(midCache?.projects[PROJECT_ID]?.doneTaskCount).toBe(2);
+
+    // Reject API call -> restores cache snapshot + pending state + shows error toast
+    await act(async () => {
+      deferredStatus.reject(new Error('Network failure'));
+      await flushAsyncMutation();
+    });
+    expect(trigger.getAttribute('data-status')).toBe('todo');
+    const rolledBack = testState.client.getQueryData<NoteEmbedsResolveOutput>([
+      'notes',
+      'resolveEmbeds',
+      { taskIds: [TASK_ID], projectIds: [PROJECT_ID] },
+    ]);
+    expect(rolledBack?.tasks[TASK_ID]?.status).toBe('todo');
+    expect(rolledBack?.projects[PROJECT_ID]?.doneTaskCount).toBe(1);
+    expect(currentToasts().some((item) => item.tone === 'error' && item.message.includes('Network failure'))).toBe(true);
+  });
+
+  it('applies 0ms optimistic pin, archive, and linkRemove updates in NotesPage with snapshot rollback on failure', async () => {
+    const noteA = makeNote({
+      id: NOTE_A_ID,
+      title: 'Ghi chú chính',
+      pinned: false,
+      links: [
+        {
+          id: LINK_ID,
+          targetType: 'kernel.task',
+          targetId: TASK_ID,
+          createdAt: '2026-12-10T01:00:00.000Z',
+          available: true,
+        },
+      ],
+    });
+    testState.search = { list: 'mine', note: NOTE_A_ID };
+    seedNotesWorkspace([noteA], [noteA]);
+
+    const pinDeferred = createDeferred<{ noteId: string; revision: number }>();
+    const archiveDeferred = createDeferred<{ noteId: string; revision: number }>();
+    const unlinkDeferred = createDeferred<{ noteId: string; linkId: string }>();
+    testState.notesPinImpl.mockReturnValue(pinDeferred.promise);
+    testState.notesArchiveImpl.mockReturnValue(archiveDeferred.promise);
+    testState.notesLinkRemoveImpl.mockReturnValue(unlinkDeferred.promise);
+
+    const { container } = await mountWithIntl(<NotesPage />);
+
+    // 1. Optimistic linkRemove inside Inspector Details tab -> immediately removes link, rolls back on error
+    await act(async () => {
+      container.querySelector('[data-testid="note-doc-details-btn"]')!.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    expect(container.querySelectorAll('[data-testid="note-link"]')).toHaveLength(1);
+    await act(async () => {
+      container.querySelector('[data-testid="unlink-record"]')!.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+      await flushAsyncMutation();
+    });
+    expect(testState.client.getQueryData<Note>(['notes', 'get', { noteId: NOTE_A_ID }])?.links).toHaveLength(0);
+
+    await act(async () => {
+      unlinkDeferred.reject(new Error('Unlink failed'));
+      await flushAsyncMutation();
+    });
+    expect(testState.client.getQueryData<Note>(['notes', 'get', { noteId: NOTE_A_ID }])?.links).toHaveLength(1);
+    expect(currentToasts().some((t) => t.tone === 'error' && t.message.includes('Unlink failed'))).toBe(true);
+
+    // 2. Optimistic Pin -> updates note & pinned list immediately, rolls back on error
+    await act(async () => {
+      container.querySelector('[data-testid="note-doc-more-btn"]')!.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    await act(async () => {
+      container.querySelector('[data-testid="note-pin-btn"]')!.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+      await flushAsyncMutation();
+    });
+    expect(testState.client.getQueryData<Note>(['notes', 'get', { noteId: NOTE_A_ID }])?.pinned).toBe(true);
+    expect(testState.client.getQueryData<NoteSummary[]>(['notes', 'list', { view: 'pinned' }])).toHaveLength(1);
+
+    await act(async () => {
+      pinDeferred.reject(new Error('Pin failed'));
+      await flushAsyncMutation();
+    });
+    expect(testState.client.getQueryData<Note>(['notes', 'get', { noteId: NOTE_A_ID }])?.pinned).toBe(false);
+    expect(testState.client.getQueryData<NoteSummary[]>(['notes', 'list', { view: 'pinned' }])).toHaveLength(0);
+    expect(currentToasts().some((t) => t.tone === 'error' && t.message.includes('Pin failed'))).toBe(true);
+
+    // 3. Optimistic Archive -> updates note & mine/archived lists immediately, rolls back on error
+    await act(async () => {
+      container.querySelector('[data-testid="note-doc-more-btn"]')!.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    await act(async () => {
+      container.querySelector('[data-testid="note-archive-btn"]')!.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+      await flushAsyncMutation();
+    });
+    expect(testState.client.getQueryData<Note>(['notes', 'get', { noteId: NOTE_A_ID }])?.archivedAt).not.toBeNull();
+    expect(testState.client.getQueryData<NoteSummary[]>(['notes', 'list', { view: 'mine' }])).toHaveLength(0);
+    expect(testState.client.getQueryData<NoteSummary[]>(['notes', 'list', { view: 'archived' }])).toHaveLength(1);
+
+    await act(async () => {
+      archiveDeferred.reject(new Error('Archive failed'));
+      await flushAsyncMutation();
+    });
+    expect(testState.client.getQueryData<Note>(['notes', 'get', { noteId: NOTE_A_ID }])?.archivedAt).toBeNull();
+    expect(testState.client.getQueryData<NoteSummary[]>(['notes', 'list', { view: 'mine' }])).toHaveLength(1);
+    expect(testState.client.getQueryData<NoteSummary[]>(['notes', 'list', { view: 'archived' }])).toHaveLength(0);
+    expect(currentToasts().some((t) => t.tone === 'error' && t.message.includes('Archive failed'))).toBe(true);
+  });
+});
