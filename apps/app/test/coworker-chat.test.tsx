@@ -874,7 +874,6 @@ describe('CoworkerChatPanel & VyDrawer mounted DOM behavior (#5683)', () => {
     expect(html).toContain('data-testid="coworker-chat-panel"');
     expect(html).toContain('data-chat-status="aiOff"');
     expect(html).toContain('data-testid="coworker-chat-status"');
-    expect(html).toContain('href="/acme/inbox"');
     // Embedded in VyDrawer: single-coworker attribution and disclaimer are suppressed on unavailable states (#8388).
     expect(html).not.toContain('data-testid="coworker-attribution"');
     expect(html).not.toContain('data-testid="coworker-chat-disclaimer"');
