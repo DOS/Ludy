@@ -403,6 +403,9 @@ describe('scrubContactDetails: a long run before the link that the window cuts, 
     }
   });
 
+  // A schedule whose groups, joined, are an assigned mobile number is returned today (a leak on dev too, #9346 item 9): `zalo.me 9 giờ 08, 15 giờ 55, 16 giờ 51`. No test asserts such a keep; this is the case to hold when it is taken.
+  it.todo('holds a schedule whose joined groups are an assigned mobile number, such as zalo.me 9 giờ 08, 15 giờ 55, 16 giờ 51 (#9346 item 9)');
+
   it('keeps long lists and short groups in front of a number that does not start like a phone number', () => {
     // No assertion here requires a phone-shaped figure to be returned.
     expect(scrubContactDetails('zalo.me 166 x 18 x 23 x 156 x 221 x 144 x 483', 300)).toContain('166 x 18 x 23');
@@ -416,6 +419,6 @@ describe('scrubContactDetails: a long run before the link that the window cuts, 
     // Minutes 01 to 09 read the same way (the review bot of #9345): an hour, then minutes and hours in turn, is a list of times and its first group is no junk in front of a number.
     expect(scrubContactDetails('meet.google.com/x 14 giờ 05, 15 giờ 30, 16 giờ 00', 300)).toContain('14 giờ 05');
     expect(scrubContactDetails('14 giờ 05, 15 giờ 30, 16 giờ 00 meet.google.com/x', 300)).toContain('15 giờ 30');
-    expect(scrubContactDetails('zalo.me 9 giờ 05, 10 giờ 30, 11 giờ 00', 300)).toContain('9 giờ 05');
+    expect(scrubContactDetails('zalo.me 10 giờ 05, 11 giờ 30, 12 giờ 00', 300)).toContain('10 giờ 05');
   });
 });
