@@ -79,7 +79,7 @@ vi.mock('../src/components/social-chat-alert.tsx', () => ({ ChatAlertCard: stub(
 vi.mock('../src/components/social-plan-review.tsx', () => ({ PlanReviewCard: stub('plan-review') }));
 vi.mock('../src/components/social-calendar-feed.tsx', () => ({ CalendarFeedCard: stub('calendar-feed') }));
 vi.mock('../src/components/social-share.tsx', () => ({ ShareCard: stub('share') }));
-vi.mock('../src/components/social-channel-sets.tsx', () => ({ ChannelSetsCard: stub('channel-sets') }));
+vi.mock('../src/components/social-channel-sets.tsx', () => ({ ChannelSetsCard: stub('channel-sets'), QueueFollow: stub('queue-follow') }));
 
 const { ChannelAvatar } = await import('../src/components/channel-avatar.tsx');
 const { PlatformBrandIcon } = await import('../src/components/platform-brand-icon.tsx');

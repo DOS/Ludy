@@ -1368,7 +1368,7 @@ export const queueSet = defineCommand({
   },
 });
 
-const slotKey = (s: { weekday: number; minute: number; labelId?: string | null | undefined }) => `${s.weekday}:${s.minute}:${s.labelId ?? ''}`;
+const slotKey = (s: { weekday: number; minute: number; labelId?: string | null | undefined }) => `${s.weekday}:${s.minute}:${s.labelId?.toLowerCase() ?? ''}`;
 
 // The write behind social.queue.set, shared with a channel set's shared queue (#9256, channel-sets.ts). The caller has
 // checked the caller's role and channel scope. follow: the channel set the queue follows after this write (null: none),
