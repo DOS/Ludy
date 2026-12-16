@@ -207,18 +207,23 @@ function isTodoRevisionConflict(error: unknown): boolean {
   return (error as { code?: unknown } | null)?.code === 'TODO_REVISION_CONFLICT';
 }
 
-async function runSerializedTodoRpc<T>(
+async function runSerializedTodoBatchRpc<T>(
   chains: Map<string, Promise<unknown>>,
-  todoId: string,
+  orgSlug: string,
+  todoIds: readonly string[],
   fn: () => Promise<T>,
 ): Promise<T> {
-  const prev = chains.get(todoId) ?? Promise.resolve();
-  const next = prev.catch(() => undefined).then(fn);
-  chains.set(todoId, next);
+  const keys = [...new Set(todoIds)].map((id) => `${orgSlug}:${id}`);
+  if (keys.length === 0) return fn();
+  const prev = Promise.all(keys.map((key) => (chains.get(key) ?? Promise.resolve()).catch(() => undefined)));
+  const next = prev.then(fn);
+  for (const key of keys) chains.set(key, next);
   try {
     return await next;
   } finally {
-    if (chains.get(todoId) === next) chains.delete(todoId);
+    for (const key of keys) {
+      if (chains.get(key) === next) chains.delete(key);
+    }
   }
 }
 type Chart = Awaited<ReturnType<typeof orpc.chart.get.call>>;
@@ -1675,8 +1680,8 @@ export function MyWorkPage() {
   const activeSlugRef = useRef(slug);
   activeSlugRef.current = slug;
   const quickUpdatePreFullRef = useRef<WeakMap<object, Todo>>(new WeakMap());
-  const quickUpdateChainRef = useRef<Map<string, Promise<unknown>>>(new Map());
-  const actChainRef = useRef<Map<string, Promise<unknown>>>(new Map());
+  const originSlugByCallRef = useRef<WeakMap<object, string>>(new WeakMap());
+  const todoRpcChainRef = useRef<Map<string, Promise<unknown>>>(new Map());
   const todoCacheKeys = useMemo(
     () => ({
       myWorkKey: orpc.notes.todos.myWork.key(),
@@ -1694,22 +1699,26 @@ export function MyWorkPage() {
         | { what: 'reopen' | 'restore'; todoId: string }
         | { what: 'reorder'; todoId: string; place: 'before' | 'after'; anchorId: string },
     ) => {
+      const originSlug = originSlugByCallRef.current.get(v) ?? slug;
+      originSlugByCallRef.current.delete(v);
+      const originClient = clientForOrg(originSlug);
       if (v.what === 'reorder') {
-        return client.notes.todos.reorder({ todoId: v.todoId, place: v.place, anchorId: v.anchorId });
+        return originClient.notes.todos.reorder({ todoId: v.todoId, place: v.place, anchorId: v.anchorId });
       }
-      return runSerializedTodoRpc(actChainRef.current, v.todoId, () => {
+      return runSerializedTodoBatchRpc(todoRpcChainRef.current, originSlug, [v.todoId], () => {
         switch (v.what) {
           case 'complete':
-            return client.notes.todos.complete({ todoId: v.todoId });
+            return originClient.notes.todos.complete({ todoId: v.todoId });
           case 'reopen':
-            return client.notes.todos.reopen({ todoId: v.todoId });
+            return originClient.notes.todos.reopen({ todoId: v.todoId });
           case 'restore':
-            return client.notes.todos.restore({ todoId: v.todoId });
+            return originClient.notes.todos.restore({ todoId: v.todoId });
         }
       });
     },
     onMutate: async (v) => {
       const originSlug = slug;
+      originSlugByCallRef.current.set(v, originSlug);
       const originEpoch = getCacheEpoch(queryClient);
       const dirtyIds = v.what === 'reorder' ? [v.todoId, v.anchorId] : [v.todoId];
       const now = new Date();
@@ -1764,16 +1773,12 @@ export function MyWorkPage() {
                 if (activeSlugRef.current === undoSlug) rollbackTodoTx(queryClient, undoHandle);
                 return false;
               }
-              const runUndoReopen = () =>
+              await runSerializedTodoBatchRpc(todoRpcChainRef.current, undoSlug, [v.todoId], () =>
                 clientForOrg(undoSlug).notes.todos.reopen({
                   todoId: v.todoId,
                   ...(completed.nextTodoId ? { undoNextTodoId: completed.nextTodoId } : {}),
-                });
-              if (activeSlugRef.current === undoSlug) {
-                await runSerializedTodoRpc(actChainRef.current, v.todoId, runUndoReopen);
-              } else {
-                await runUndoReopen();
-              }
+                }),
+              );
               return true;
             } catch (undoError) {
               if (activeSlugRef.current === undoSlug) rollbackTodoTx(queryClient, undoHandle);
@@ -1810,20 +1815,29 @@ export function MyWorkPage() {
   });
 
   const reschedule = useMutation({
-    mutationFn: async (v: { todoIds: string[]; dueOn: string; bulk?: boolean }) => {
+    mutationFn: (v: { todoIds: string[]; dueOn: string; bulk?: boolean }) => {
       const persistedIds = v.todoIds.filter((id) => !isOptimisticTodoId(id));
-      if (persistedIds.length === 0) return [];
-      const updatedIds: string[] = [];
-      for (const batch of chunkTodoIds(persistedIds)) {
-        const res = await client.notes.todos.reschedule({ todoIds: batch, dueOn: v.dueOn });
-        updatedIds.push(...res.todoIds);
+      if (persistedIds.length === 0) {
+        originSlugByCallRef.current.delete(v);
+        return Promise.resolve<string[]>([]);
       }
-      return updatedIds;
+      const originSlug = originSlugByCallRef.current.get(v) ?? slug;
+      originSlugByCallRef.current.delete(v);
+      const originClient = clientForOrg(originSlug);
+      return runSerializedTodoBatchRpc(todoRpcChainRef.current, originSlug, persistedIds, async () => {
+        const updatedIds: string[] = [];
+        for (const batch of chunkTodoIds(persistedIds)) {
+          const res = await originClient.notes.todos.reschedule({ todoIds: batch, dueOn: v.dueOn });
+          updatedIds.push(...res.todoIds);
+        }
+        return updatedIds;
+      });
     },
     onMutate: async (v) => {
       const persistedIds = v.todoIds.filter((id) => !isOptimisticTodoId(id));
       if (persistedIds.length === 0) return undefined;
       const originSlug = slug;
+      originSlugByCallRef.current.set(v, originSlug);
       const originEpoch = getCacheEpoch(queryClient);
       setReschedulePrompt(null);
       const now = new Date();
@@ -1851,17 +1865,24 @@ export function MyWorkPage() {
   });
 
   const timeblockMutation = useMutation({
-    mutationFn: (v: { todoId: string; revision: number; dueOn: string; dueTime: string; durationMinutes: number }) =>
-      client.notes.todos.timeblock({
-        todoId: v.todoId,
-        revision: v.revision,
-        dueOn: v.dueOn,
-        dueTime: v.dueTime,
-        durationMinutes: v.durationMinutes,
-        timeZone: viewerTz,
-      }),
+    mutationFn: (v: { todoId: string; revision: number; dueOn: string; dueTime: string; durationMinutes: number }) => {
+      const originSlug = originSlugByCallRef.current.get(v) ?? slug;
+      originSlugByCallRef.current.delete(v);
+      const originClient = clientForOrg(originSlug);
+      return runSerializedTodoBatchRpc(todoRpcChainRef.current, originSlug, [v.todoId], () =>
+        originClient.notes.todos.timeblock({
+          todoId: v.todoId,
+          revision: v.revision,
+          dueOn: v.dueOn,
+          dueTime: v.dueTime,
+          durationMinutes: v.durationMinutes,
+          timeZone: viewerTz,
+        }),
+      );
+    },
     onMutate: async (v) => {
       const originSlug = slug;
+      originSlugByCallRef.current.set(v, originSlug);
       const originEpoch = getCacheEpoch(queryClient);
       setTimeblockPrompt(null);
       const now = new Date();
@@ -1888,10 +1909,17 @@ export function MyWorkPage() {
   });
 
   const untimeblockMutation = useMutation({
-    mutationFn: (v: { todoId: string; revision: number; title: string }) =>
-      client.notes.todos.untimeblock({ todoId: v.todoId, revision: v.revision, clearDueTime: true }),
+    mutationFn: (v: { todoId: string; revision: number; title: string }) => {
+      const originSlug = originSlugByCallRef.current.get(v) ?? slug;
+      originSlugByCallRef.current.delete(v);
+      const originClient = clientForOrg(originSlug);
+      return runSerializedTodoBatchRpc(todoRpcChainRef.current, originSlug, [v.todoId], () =>
+        originClient.notes.todos.untimeblock({ todoId: v.todoId, revision: v.revision, clearDueTime: true }),
+      );
+    },
     onMutate: async (v) => {
       const originSlug = slug;
+      originSlugByCallRef.current.set(v, originSlug);
       const originEpoch = getCacheEpoch(queryClient);
       setTimeblockPrompt(null);
       const now = new Date();
@@ -1966,11 +1994,14 @@ export function MyWorkPage() {
       deadlineDate?: string | null;
       listId?: string | null;
     }) => {
+      const originSlug = originSlugByCallRef.current.get(v) ?? slug;
+      originSlugByCallRef.current.delete(v);
+      const originClient = clientForOrg(originSlug);
       const sendUpdate = (full: Todo) => {
         const nextDueOn = v.dueOn !== undefined ? v.dueOn : full.dueOn;
         const nextDueTime = nextDueOn ? full.dueTime : null;
         const nextListId = v.listId !== undefined ? v.listId : full.listId;
-        return client.notes.todos.update({
+        return originClient.notes.todos.update({
           todoId: full.id,
           revision: full.revision,
           title: full.title,
@@ -1987,7 +2018,7 @@ export function MyWorkPage() {
         });
       };
 
-      return runSerializedTodoRpc(quickUpdateChainRef.current, v.todoId, async () => {
+      return runSerializedTodoBatchRpc(todoRpcChainRef.current, originSlug, [v.todoId], async () => {
         const preCached = quickUpdatePreFullRef.current.get(v);
         quickUpdatePreFullRef.current.delete(v);
         if (preCached) {
@@ -1998,12 +2029,13 @@ export function MyWorkPage() {
           }
         }
 
-        const fresh = await client.notes.todos.get({ todoId: v.todoId });
+        const fresh = await originClient.notes.todos.get({ todoId: v.todoId });
         return sendUpdate(fresh);
       });
     },
     onMutate: async (v) => {
       const originSlug = slug;
+      originSlugByCallRef.current.set(v, originSlug);
       const originEpoch = getCacheEpoch(queryClient);
       setInlineDeadlineId(null);
       // Read before marking dirty in enqueueTodoTx so clean single-flight cache hits skip todos.get safely,

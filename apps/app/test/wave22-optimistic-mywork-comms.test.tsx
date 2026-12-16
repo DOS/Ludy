@@ -48,7 +48,7 @@ const testState = vi.hoisted(() => ({
   client: null as unknown as QueryClient,
   currentOrg: 'demo-org' as string | null,
   modules: [] as string[],
-  calls: [] as Array<{ route: string; input: unknown }>,
+  calls: [] as Array<{ route: string; input: unknown; orgSlug: string | null }>,
   mutationHandlers: new Map<string, (input: unknown) => Promise<unknown>>(),
   queryHandlers: new Map<string, (input: unknown) => Promise<unknown>>(),
   prefetchedQueries: [] as Array<{ route: string; input: unknown }>,
@@ -56,8 +56,8 @@ const testState = vi.hoisted(() => ({
 
 testState.modules = Object.keys(MODULE_SCREENS);
 
-function invokeMutationRoute(route: string, input: unknown): Promise<unknown> {
-  testState.calls.push({ route, input });
+function invokeMutationRoute(route: string, input: unknown, orgSlug?: string | null): Promise<unknown> {
+  testState.calls.push({ route, input, orgSlug: orgSlug ?? testState.currentOrg });
   const handler = testState.mutationHandlers.get(route);
   if (handler) return handler(input);
   return Promise.resolve({});
@@ -114,8 +114,8 @@ vi.mock('../src/lib/api.ts', async () => {
       mutations: { retry: false },
     },
   });
-  const makeNode = (path: string[]): unknown =>
-    new Proxy((vars?: unknown) => invokeMutationRoute(path.join('.'), vars), {
+  const makeNode = (path: string[], orgSlug?: string): unknown =>
+    new Proxy((vars?: unknown) => invokeMutationRoute(path.join('.'), vars, orgSlug), {
       get: (_target, prop: string) => {
         if (prop === 'queryOptions') {
           return (opts?: { input?: unknown }) => {
@@ -130,23 +130,23 @@ vi.mock('../src/lib/api.ts', async () => {
         if (prop === 'mutationOptions') {
           return (opts?: Record<string, unknown>) => ({
             ...opts,
-            mutationFn: (vars: unknown) => invokeMutationRoute(path.join('.'), vars),
+            mutationFn: (vars: unknown) => invokeMutationRoute(path.join('.'), vars, orgSlug),
           });
         }
         if (prop === 'call') {
-          return (vars?: unknown) => invokeMutationRoute(path.join('.'), vars);
+          return (vars?: unknown) => invokeMutationRoute(path.join('.'), vars, orgSlug);
         }
         if (prop === 'key') {
           return (opts?: { input?: unknown }) => (opts && 'input' in opts ? [...path, opts.input] : [...path]);
         }
-        return makeNode([...path, prop]);
+        return makeNode([...path, prop], orgSlug);
       },
     });
   const api = makeNode([]);
   return {
     orpc: api,
     client: api,
-    clientForOrg: () => api,
+    clientForOrg: (slug: string) => makeNode([], slug),
     queryClient: testState.client,
     errorMessage: (err: unknown) => (err instanceof Error ? err.message : String(err)),
     getCurrentOrg: () => testState.currentOrg,
@@ -1331,14 +1331,74 @@ describe('Wave 22 Slice 2 (#9215): My Work 0ms optimistic UI, rollback & keepPre
 
     expect(testState.calls.some((c) => c.route === 'notes.todos.reopen')).toBe(false);
 
+    // Switching active org mid-queue MUST still send the queued reopen to origin org 'demo-org', NOT 'org-b'!
+    testState.currentOrg = 'org-b';
     await act(async () => {
       slowComplete.resolve({ status: 'done', nextTodoId: null });
     });
     await flushMicrotasks();
 
-    expect(testState.calls.some((c) => c.route === 'notes.todos.reopen')).toBe(true);
+    const reopenCall = testState.calls.find((c) => c.route === 'notes.todos.reopen');
+    expect(reopenCall).toBeDefined();
+    expect(reopenCall?.orgSlug).toBe('demo-org');
     await act(async () => {
       fastReopen.resolve({ status: 'open' });
+    });
+    await flushMicrotasks();
+
+    // Part 8: Rapid consecutive Next-Day reschedule clicks on same todoId serialize D+1 then D+2 in order.
+    testState.currentOrg = 'demo-org';
+    testState.calls = [];
+    testState.client.clear();
+    seedMyWork();
+    const resched1 = createDeferred<{ todoIds: string[] }>();
+    const resched2 = createDeferred<{ todoIds: string[] }>();
+    testState.mutationHandlers.set('notes.todos.reschedule', (raw) => {
+      const inp = raw as { dueOn: string };
+      return inp.dueOn === TEST_TOMORROW ? resched1.promise : resched2.promise;
+    });
+    const upcomingBtn = container3.querySelector('[data-testid="my-work-tab-upcoming"]')!;
+    await act(async () => {
+      upcomingBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+
+    const moveNextBtn1 = container3.querySelector('[data-todo-id="todo-1"]')?.querySelector('[data-testid="todo-move-next-day"]');
+    expect(moveNextBtn1).not.toBeNull();
+    await act(async () => {
+      moveNextBtn1!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+
+    const moveNextBtn2 = container3.querySelector('[data-todo-id="todo-1"]')?.querySelector('[data-testid="todo-move-next-day"]');
+    expect(moveNextBtn2).not.toBeNull();
+    await act(async () => {
+      moveNextBtn2!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+
+    // While first reschedule (D+1) is in flight, second reschedule (D+2) must stay queued locally!
+    const dayAfterTomorrow = addTodoLocalDays(TEST_TODAY, 2);
+    expect(testState.calls.filter((c) => c.route === 'notes.todos.reschedule')).toHaveLength(1);
+    const optimisticWork = testState.client.getQueryData<MyWork>([
+      'notes',
+      'todos',
+      'myWork',
+      { timeZone: browserTimeZone() },
+    ]);
+    expect(optimisticWork?.todos.find((t) => t.id === 'todo-1')?.dueOn).toBe(dayAfterTomorrow);
+
+    await act(async () => {
+      resched1.resolve({ todoIds: ['todo-1'] });
+    });
+    await flushMicrotasks();
+
+    const reschedCalls = testState.calls.filter((c) => c.route === 'notes.todos.reschedule');
+    expect(reschedCalls).toHaveLength(2);
+    expect((reschedCalls[1]?.input as { dueOn?: string } | undefined)?.dueOn).toBe(dayAfterTomorrow);
+
+    await act(async () => {
+      resched2.resolve({ todoIds: ['todo-1'] });
     });
     await flushMicrotasks();
   });
