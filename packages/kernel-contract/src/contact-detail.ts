@@ -1092,7 +1092,8 @@ function plusPrefix(tokens: readonly string[], first: number): boolean {
 // must be known (`complete`). One short group of junk in front of the number ("zalo.me 1 x 0815 x 555 x 651") does not hide its 0: the run is also read without its first group when that has 3 digits or fewer and 2 groups or more are left.
 function wordyStart(chain: readonly string[], complete: boolean): boolean {
   if (!complete || chain.length === 0) return false;
-  const phoneStart = (digits: string): boolean => (digits.length >= WORDY_DIGITS_MAX ? /^0\d{9}/u : WORDY_PHONE_PREFIXED).test(digits);
+  // No number starts with 00: the minutes of a time ('14 giờ 00, 15 giờ 30') are no 0 that starts a number, read from the start of a run or after one junk group.
+  const phoneStart = (digits: string): boolean => /^0[1-9]/u.test(digits) && (digits.length >= WORDY_DIGITS_MAX ? /^0\d{9}/u : WORDY_PHONE_PREFIXED).test(digits);
   const whole = chain.join('');
   if (phoneStart(whole)) return true;
   const lead = (chain[0] as string).length;

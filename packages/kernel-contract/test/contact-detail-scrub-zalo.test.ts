@@ -409,5 +409,9 @@ describe('scrubContactDetails: a long run before the link that the window cuts, 
     expect(scrubContactDetails('zalo.me 215 x 155 x 651 x 216 x 505 x 832 x 7 x 755', 300)).not.toBe('');
     expect(scrubContactDetails('215 x 155 x 651 x 216 x 505 x 832 x 7 x 755 zalo.me', 300)).not.toBe('');
     expect(scrubContactDetails('zalo.me 1 x 215 x 155 x 651', 300)).not.toBe('');
+    // Schedules next to a link are no phone number: the minutes "00" after an hour are no 0 that starts a number (the security review of #9345).
+    expect(scrubContactDetails('meet.google.com/x 14 giờ 00, 15 giờ 30, 16 giờ 00', 300)).not.toBe('');
+    expect(scrubContactDetails('zalo.me 17 h 00 , 13 h 30 , 15 h 00', 300)).not.toBe('');
+    expect(scrubContactDetails('Họp các buổi 14 giờ 00, 15 giờ 30, 16 giờ 00 meet.google.com/x', 300)).not.toBe('');
   });
 });
