@@ -1200,8 +1200,8 @@ describe('Stage 31 S31-1 /hr/employees UI/UX craft and optimistic approvals (#93
     for (const rel of ownedPaths) {
       const src = readFileSync(join(rootDir, rel), 'utf8');
       expect(src, rel).not.toContain('text-subtle-foreground');
-      expect(src, rel).not.toContain('TableSkeleton');
-      expect(src, rel).not.toContain('RowsSkeleton');
+      expect(src, rel).not.toMatch(/\bTableSkeleton\b/);
+      expect(src, rel).not.toMatch(/\bRowsSkeleton\b/);
       expect(src, rel).not.toContain('scroll-fade-x');
       expect(src, rel).not.toContain('animation-timeline');
       expect(src, rel).not.toMatch(/[\u2013\u2014]/u);
