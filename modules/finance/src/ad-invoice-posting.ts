@@ -10,11 +10,11 @@ export async function adInvoicePostingVoucherRequest(ctx: QueryContext, req: AdI
   // Read ads.invoice.posting_source via ctx.query (ZERO SQL on ludy_ads!).
   const lookup = await ctx.query<AdInvoicePostingSource>('ads.invoice.posting_source', { adInvoiceId });
   if (lookup.status !== 'ok') {
-    throw new DomainError('ENTITY_NOT_FOUND', 404, 'Ads module is not installed.');
+    throw new DomainError('ADS_INVOICE_NOT_FOUND', 404, 'Ads module is not installed.');
   }
   const source = lookup.value;
   if (!source) {
-    throw new DomainError('ENTITY_NOT_FOUND', 404, 'Ad invoice not found');
+    throw new DomainError('ADS_INVOICE_NOT_FOUND', 404, 'Ad invoice not found');
   }
 
   // Converts vnd = money(amount).times(rate ?? 1).toDecimalPlaces(0, ROUND_HALF_UP); non-VND without rate -> AD_INVOICE_RATE_REQUIRED (422).
