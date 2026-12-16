@@ -42,6 +42,7 @@ suite('eSign Slice 95d two-stage post-seal anchor worker E2E on PostgreSQL 17 (#
   let appPool: Pool | undefined;
   let workerPool: Pool | undefined;
   let runtime: Runtime;
+  let workerRuntime: Runtime;
 
   let orgA = '';
   let ownerA = '';
@@ -79,6 +80,9 @@ suite('eSign Slice 95d two-stage post-seal anchor worker E2E on PostgreSQL 17 (#
     const manifests = [kernelManifest.tables, signManifest.tables];
     const db = createDb(appPool);
     runtime = new Runtime(db, { manifests })
+      .register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) })
+      .register({ commands: signCommands, queries: signQueries });
+    workerRuntime = new Runtime(createDb(workerPool), { manifests })
       .register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) })
       .register({ commands: signCommands, queries: signQueries });
 
@@ -174,7 +178,7 @@ suite('eSign Slice 95d two-stage post-seal anchor worker E2E on PostgreSQL 17 (#
   it('performs zero DB writes and zero queued jobs with default NoopHashAnchorProvider (none)', async () => {
     const queued: SignAnchorSubmitJob[] = [];
     const done = await runSignAnchorSweep({
-      runtime,
+      runtime: workerRuntime,
       workerDb: createDb(workerPool!),
       provider: DEFAULT_HASH_ANCHOR_PROVIDER,
       send: async (job) => {
@@ -208,7 +212,7 @@ suite('eSign Slice 95d two-stage post-seal anchor worker E2E on PostgreSQL 17 (#
     const queued: SignAnchorSubmitJob[] = [];
 
     const sweepRes = await runSignAnchorSweep({
-      runtime,
+      runtime: workerRuntime,
       workerDb: createDb(workerPool!),
       provider,
       send: async (job) => {
@@ -225,7 +229,7 @@ suite('eSign Slice 95d two-stage post-seal anchor worker E2E on PostgreSQL 17 (#
     expect(verifyMerkleProof(sealedSha, job.entries[0]!.merkleProof, job.merkleRoot)).toBe(true);
 
     const submitOutcome = await runSignAnchorSubmit(
-      { runtime, provider },
+      { runtime: workerRuntime, provider },
       job,
       { retryCount: 0, retryLimit: 4 },
     );

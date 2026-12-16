@@ -128,6 +128,7 @@ suite('eSign Slice 95d hash anchor receipt product flow on PostgreSQL 17 (#9230)
   let appPool: Pool | undefined;
   let workerPool: Pool | undefined;
   let runtime: Runtime;
+  let workerRuntime: Runtime;
 
   let orgA = '';
   let ownerA = '';
@@ -248,6 +249,9 @@ suite('eSign Slice 95d hash anchor receipt product flow on PostgreSQL 17 (#9230)
     runtime = new Runtime(db, { manifests })
       .register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) })
       .register({ commands: signCommands, queries: signQueries });
+    workerRuntime = new Runtime(createDb(workerPool), { manifests })
+      .register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) })
+      .register({ commands: signCommands, queries: signQueries });
 
     ownerA = await upsertIdentity(db, {
       issuer: 's95d',
@@ -290,7 +294,7 @@ suite('eSign Slice 95d hash anchor receipt product flow on PostgreSQL 17 (#9230)
     const { merkleRoot, merkleProof } = buildSingleLeafBlindedMerkle(sealedShaA, hex64('blinding-leaf-a'));
 
     // Record pending receipt for eligible envelope.
-    const pendingRes = await runtime.execute<{ recorded: boolean; status: string }>(
+    const pendingRes = await workerRuntime.execute<{ recorded: boolean; status: string }>(
       'sign.anchor.record',
       {
         envelopeId: sealedEnvA,
@@ -307,7 +311,7 @@ suite('eSign Slice 95d hash anchor receipt product flow on PostgreSQL 17 (#9230)
 
     // Record anchored receipt (including 200-char blockRef aligned with HttpHashAnchorProvider).
     const longBlockRef = `block:${'9'.repeat(180)}`;
-    const anchoredRes = await runtime.execute<{ recorded: boolean; status: string }>(
+    const anchoredRes = await workerRuntime.execute<{ recorded: boolean; status: string }>(
       'sign.anchor.record',
       {
         envelopeId: sealedEnvA,
@@ -327,7 +331,7 @@ suite('eSign Slice 95d hash anchor receipt product flow on PostgreSQL 17 (#9230)
     expect(anchoredRes).toMatchObject({ recorded: true, status: 'anchored' });
 
     // Cannot downgrade an already anchored receipt to failed.
-    const downgradeRes = await runtime.execute<{ recorded: boolean; status: string }>(
+    const downgradeRes = await workerRuntime.execute<{ recorded: boolean; status: string }>(
       'sign.anchor.record',
       {
         envelopeId: sealedEnvA,

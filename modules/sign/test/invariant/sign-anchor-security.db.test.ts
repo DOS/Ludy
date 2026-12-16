@@ -46,6 +46,7 @@ suite('eSign hash anchor security invariants (ADR-0069, #9230)', () => {
   let appPool: Pool | undefined;
   let workerPool: Pool | undefined;
   let runtime: Runtime;
+  let workerRuntime: Runtime;
 
   let orgA = '';
   let orgB = '';
@@ -164,6 +165,9 @@ suite('eSign hash anchor security invariants (ADR-0069, #9230)', () => {
     runtime = new Runtime(db, { manifests })
       .register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) })
       .register({ commands: signCommands, queries: signQueries });
+    workerRuntime = new Runtime(createDb(workerPool), { manifests })
+      .register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) })
+      .register({ commands: signCommands, queries: signQueries });
 
     ownerA = await upsertIdentity(db, {
       issuer: 'inv-anchor',
@@ -255,7 +259,7 @@ suite('eSign hash anchor security invariants (ADR-0069, #9230)', () => {
     expect(ids).not.toContain(minutesEnvA);
 
     const hrProof = buildValidProof(hrShaA, hex64('blind-hr'));
-    const hrRes = await runtime.execute<{ recorded: boolean; status: string }>(
+    const hrRes = await workerRuntime.execute<{ recorded: boolean; status: string }>(
       'sign.anchor.record',
       {
         envelopeId: hrEnvA,
@@ -273,7 +277,7 @@ suite('eSign hash anchor security invariants (ADR-0069, #9230)', () => {
 
   it('rejects forged Merkle proofs in sign.anchor.record and omits tampered receipts from sign.envelope.verify', async () => {
     await expect(
-      runtime.execute(
+      workerRuntime.execute(
         'sign.anchor.record',
         {
           envelopeId: envA,

@@ -184,6 +184,7 @@ const signAnchorRecord = defineCommand({
       .select(['id', 'status'])
       .where('org_id', '=', ctx.orgId)
       .where('envelope_id', '=', input.envelopeId)
+      .forUpdate()
       .executeTakeFirst();
 
     // Never downgrade an already settled anchored receipt to pending or failed.
@@ -195,7 +196,7 @@ const signAnchorRecord = defineCommand({
     const proofJson = JSON.stringify(input.merkleProof);
 
     if (existing) {
-      await ctx.trx
+      let updateQuery = ctx.trx
         .updateTable('ludy_sign.envelope_anchor_receipt')
         .set({
           sealed_sha256: input.sealedSha256,
@@ -212,8 +213,14 @@ const signAnchorRecord = defineCommand({
           updated_at: now,
         })
         .where('org_id', '=', ctx.orgId)
-        .where('envelope_id', '=', input.envelopeId)
-        .execute();
+        .where('envelope_id', '=', input.envelopeId);
+      if (input.status !== 'anchored') {
+        updateQuery = updateQuery.where('status', '!=', 'anchored');
+      }
+      const updated = await updateQuery.returning('id').executeTakeFirst();
+      if (!updated) {
+        return { envelopeId: input.envelopeId, status: 'anchored', recorded: false };
+      }
     } else {
       await ctx.trx
         .insertInto('ludy_sign.envelope_anchor_receipt')
