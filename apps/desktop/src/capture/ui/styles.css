@@ -711,6 +711,77 @@ h1[tabindex='-1']:focus-visible {
   font-weight: 600;
 }
 
+.visually-hidden {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}
+
+.consent-options-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+  gap: 8px 10px;
+}
+
+.option-fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+
+.segmented-radios {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--secondary);
+}
+
+.segmented-radios label {
+  margin: 0;
+  min-height: 32px;
+  padding: 4px 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted-fg);
+  cursor: pointer;
+  user-select: none;
+  transition-property: background-color, border-color, color;
+  transition-duration: var(--motion-duration-press);
+  transition-timing-function: ease-out;
+}
+
+.segmented-radios label:hover {
+  color: var(--fg);
+}
+
+.segmented-radios input:checked + label {
+  background: var(--surface);
+  border-color: var(--border);
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.segmented-radios input:focus-visible + label {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
 .sub-main {
   padding: 16px;
   gap: 12px;
@@ -1018,10 +1089,15 @@ h1[tabindex='-1']:focus-visible {
   border-radius: 6px;
 }
 
-.home-inline-btn:hover:not(:disabled) {
+.home-inline-btn:hover:not(:disabled):not([aria-disabled='true']) {
   background: var(--secondary);
   color: var(--fg);
   border-color: var(--border-strong);
+}
+
+.home-inline-btn[aria-disabled='true'] {
+  opacity: 0.48;
+  cursor: wait;
 }
 
 .home-upcoming-list,
@@ -1100,6 +1176,36 @@ h1[tabindex='-1']:focus-visible {
   font-size: 12px;
   color: var(--subtle-fg);
   font-variant-numeric: tabular-nums;
+}
+
+.home-recent-sub {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.home-recent-detail {
+  font-variant-numeric: tabular-nums;
+}
+
+.home-recent-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transition-property: background-color, color, border-color;
+  transition-duration: var(--motion-duration-fast);
+  transition-timing-function: ease-out;
+}
+
+.home-recent-badge[data-status='processing']::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: currentColor;
+  flex-shrink: 0;
 }
 
 .home-upcoming-btn,
@@ -1281,6 +1387,18 @@ h1[tabindex='-1']:focus-visible {
   border-color: var(--border);
 }
 
+.home-perm-badge[data-tone='info'] {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: transparent;
+}
+
+.home-perm-badge[data-tone='danger'] {
+  color: var(--danger);
+  background: var(--danger-bg);
+  border-color: transparent;
+}
+
 .home-perm-hint {
   margin: 0;
   flex: 1 0 100%;
@@ -1410,8 +1528,21 @@ h1[tabindex='-1']:focus-visible {
   }
 }
 
+@keyframes ludy-processing-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.4;
+  }
+}
+
 /* Opt in to tactile scaling and spatial motion only when reduced motion is not requested. */
 @media (prefers-reduced-motion: no-preference) {
+  .home-recent-badge[data-status='processing']::before {
+    animation: ludy-processing-pulse 1.8s ease-in-out infinite;
+  }
   button,
   .disclosure-summary,
   .home-prep-toggle {
@@ -1428,7 +1559,7 @@ h1[tabindex='-1']:focus-visible {
       linear(0, 0.45 15%, 1.05 38%, 0.99 62%, 1.005 82%, 1);
   }
 
-  button:active:not(:disabled),
+  button:active:not(:disabled):not([aria-disabled='true']),
   .disclosure-summary:active,
   .home-prep-toggle:active:not(:disabled) {
     scale: 0.97;
@@ -1532,6 +1663,8 @@ h1[tabindex='-1']:focus-visible {
   .suggest-box,
   .pill-note-status,
   .home-card,
+  .home-recent-badge,
+  .segmented-radios label,
   .pill-note-bar,
   .pill-event,
   .pill-warning,

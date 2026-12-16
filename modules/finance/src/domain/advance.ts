@@ -26,7 +26,7 @@ export interface PersonAdvance {
 export function buildStaffAdvances(people: readonly PersonAdvance[], asOf: string): { persons: StaffAdvance[]; total: string } {
   const rows = people
     .filter((p) => new Decimal(p.balance).greaterThan(0))
-    .map((p) => ({ partyId: p.partyId, name: p.name.slice(0, 300), balance: canonical(new Decimal(p.balance)), oldestDate: p.oldestDate, daysOpen: p.oldestDate === null ? null : daysBetween(p.oldestDate, asOf) }));
+    .map((p) => ({ partyId: p.partyId, name: p.name.slice(0, 300), balance: canonical(new Decimal(p.balance)), oldestDate: p.oldestDate, isOverdue: p.oldestDate === null ? false : daysBetween(p.oldestDate, asOf) > 30, daysOpen: p.oldestDate === null ? null : daysBetween(p.oldestDate, asOf) }));
   rows.sort((a, b) => (a.oldestDate ?? '9999-12-31').localeCompare(b.oldestDate ?? '9999-12-31') || new Decimal(b.balance).comparedTo(a.balance) || a.name.localeCompare(b.name) || a.partyId.localeCompare(b.partyId));
   return { persons: rows, total: canonical(rows.reduce((sum, r) => sum.plus(r.balance), new Decimal(0))) };
 }

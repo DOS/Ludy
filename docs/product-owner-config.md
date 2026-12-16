@@ -348,15 +348,19 @@ The DOS organization ids are the same in every DOS repository.
   CI/deploy/release config, mandatory rules, plus money/ledger/authorization
   changes outside those paths) and design specs/plans/ADRs/runbooks
   covering production, security, billing, or release behavior, run a **single
-  pre-PR pass** of `codex review -c model_reasoning_effort=xhigh --base origin/dev`
-  (`gpt-6.3-astra`) **concurrently in parallel** with a fresh-context
+  pre-PR pass** of `codex review -c model_reasoning_effort=high --base origin/dev`
+  (`gpt-6.3-astra`, updated 2026-12-16; reserve `xhigh` for Production `origin/main`
+  promotions and ultra-sensitive core auth/RLS/money/ledger migrations) +
+  `claude-review --critical --base origin/dev` (Opus, when installed)
+  **concurrently in parallel** with a fresh-context
   subagent given the diff and the issue (deduplicate and fix verified findings
   in one batch before opening the PR; do NOT re-run full-branch `codex review`
   on post-PR fix commits unless high-risk scope changes materially - review
   fix deltas via fresh-context subagent + GitHub PR bots; on OpenAI Pro weekly
   quota exhaustion or CLI unavailability, disclose once and fall back
   immediately without loop-retrying). Normal non-protected (`standard`) PRs
-  skip local `codex review` and rely on the fresh-context subagent review +
+  skip local `codex review` and run `claude-review --base origin/dev` (Sonnet,
+  when installed) concurrently in parallel with the fresh-context subagent review +
   GitHub PR bots; docs-only PRs skip both and need `pnpm docs:check`. A
   protected-path PR also gets an independent security review before merge, run
   by its line's PO with a fresh-context flagship-model reviewer that did not

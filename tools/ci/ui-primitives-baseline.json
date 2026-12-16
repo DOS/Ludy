@@ -1,7 +1,7 @@
 {
   "_comment": "Ratchet baseline for tools/ci/ui-primitives-ratchet.mjs (#7771). Shrink via --update-baseline as screens migrate to @ludy/ui primitives; never increase.",
   "totals": {
-    "native-title": 150,
+    "native-title": 146,
     "raw-checkbox": 7,
     "raw-details": 10,
     "raw-select": 1,
@@ -45,16 +45,7 @@
     "apps/app/src/components/contact-profile-suggestions.tsx": {
       "native-title": 1
     },
-    "apps/app/src/components/conversation-contact-panel.tsx": {
-      "native-title": 2
-    },
-    "apps/app/src/components/conversation-drafts.tsx": {
-      "native-title": 1
-    },
     "apps/app/src/components/conversation-email-address.tsx": {
-      "native-title": 1
-    },
-    "apps/app/src/components/conversation-inbox-screen.tsx": {
       "native-title": 1
     },
     "apps/app/src/components/conversation-tasks.tsx": {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Stage 27 (S27-1, #8650): 1-Click Offboarding Settlement Hub & Inline Metered Ly Blocker Explainer.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useEffect, useRef, useState } from 'react';
+import { startTransition, useDeferredValue, useEffect, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   vietnamToday,
@@ -23,10 +23,12 @@ import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
-import { DataTable, Empty, ErrorText, MoneyText, Notice, TableSkeleton } from '../ui.tsx';
+import { DataTable, Empty, ErrorText, MoneyText, Notice } from '../ui.tsx';
+import { HrHubSkeleton } from './hr-skeletons.tsx';
 import { useFormat } from '../../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../../lib/api.ts';
 import { getCurrentOrg } from '../../lib/http-fetch.ts';
+import { toast } from '../../lib/toast.ts';
 import { PHONE_TARGET } from '../../lib/touch-target.ts';
 import { todayPath } from '../../lib/today.ts';
 
@@ -120,6 +122,8 @@ export function HrOffboardingHubPanel({
   const [actionNotice, setActionNotice] = useState<string | null>(null);
 
   const validMonth = MONTH_RE.test(month);
+  const deferredMonth = useDeferredValue(month);
+  const validDeferredMonth = MONTH_RE.test(deferredMonth);
   const scopeKey = `${activeSlug}:${month}:${legalEntityId}`;
   const scopeKeyRef = useRef(scopeKey);
   const explainReqRef = useRef(0);
@@ -142,11 +146,11 @@ export function HrOffboardingHubPanel({
   const hubQuery = useQuery({
     ...orpc.hr.offboarding.settlementHub.queryOptions({
       input: {
-        month: validMonth ? month : defaultMonth,
+        month: validDeferredMonth ? deferredMonth : defaultMonth,
         ...(legalEntityId ? { legalEntityId } : {}),
       },
     }),
-    enabled: dataOverride === undefined && errorOverride === undefined && validMonth,
+    enabled: dataOverride === undefined && errorOverride === undefined && validDeferredMonth,
     ...ONCE,
   });
 
@@ -167,6 +171,11 @@ export function HrOffboardingHubPanel({
     onSuccess: (res, vars) => {
       if (vars.requestId !== explainReqRef.current || vars.scopeKey !== scopeKeyRef.current) return;
       setExplainState({ scopeKey: vars.scopeKey, data: res });
+      toast(t('explainReadyToast'));
+    },
+    onError: (err, vars) => {
+      if (vars.scopeKey !== scopeKeyRef.current) return;
+      toast(errorMessage(err), 'error');
     },
   });
 
@@ -175,14 +184,18 @@ export function HrOffboardingHubPanel({
     mutationFn: (employeeId: string) =>
       client.hr.offboarding.clearanceRemind({ employeeId, targets: 'both' }),
     onSuccess: async (res) => {
-      setActionNotice(
-        t('remindNotice', {
-          queued: f.number(res.queuedCount),
-          deduplicated: f.number(res.deduplicatedCount),
-          skipped: f.number(res.skippedNoOptInCount),
-        }),
-      );
-      await queryClient.invalidateQueries({ queryKey: orpc.hr.offboarding.key() });
+      const msg = t('remindNotice', {
+        queued: f.number(res.queuedCount),
+        deduplicated: f.number(res.deduplicatedCount),
+        skipped: f.number(res.skippedNoOptInCount),
+      });
+      setActionNotice(msg);
+      const invalidation = queryClient.invalidateQueries({ queryKey: orpc.hr.offboarding.key() });
+      toast(msg, 'success', { holdUntil: invalidation });
+      await invalidation;
+    },
+    onError: (err) => {
+      toast(errorMessage(err), 'error');
     },
   });
 
@@ -197,13 +210,17 @@ export function HrOffboardingHubPanel({
         includeSeverance: true,
       }),
     onSuccess: async (res) => {
-      setActionNotice(
-        t('syncNotice', {
-          month: res.month,
-          amount: f.money(res.syncedTotalAmount, 'VND'),
-        }),
-      );
-      await queryClient.invalidateQueries({ queryKey: orpc.hr.key() });
+      const msg = t('syncNotice', {
+        month: res.month,
+        amount: f.money(res.syncedTotalAmount, 'VND'),
+      });
+      setActionNotice(msg);
+      const invalidation = queryClient.invalidateQueries({ queryKey: orpc.hr.key() });
+      toast(msg, 'success', { holdUntil: invalidation });
+      await invalidation;
+    },
+    onError: (err) => {
+      toast(errorMessage(err), 'error');
     },
   });
 
@@ -282,9 +299,12 @@ export function HrOffboardingHubPanel({
               id="hr-offboarding-hub-entity"
               value={legalEntityId}
               onChange={(e) => {
-                setLegalEntityId(e.target.value);
-                setExplainState(null);
-                setActionNotice(null);
+                const nextEntity = e.target.value;
+                startTransition(() => {
+                  setLegalEntityId(nextEntity);
+                  setExplainState(null);
+                  setActionNotice(null);
+                });
               }}
               className={`max-w-full ${PHONE_SELECT}`}
               data-testid="hr-offboarding-hub-entity"
@@ -364,12 +384,20 @@ export function HrOffboardingHubPanel({
         </div>
       )}
 
-      {isPending && !data && <TableSkeleton columns={7} rows={3} />}
+      {isPending && !data && (
+        <HrHubSkeleton
+          columns={7}
+          rows={3}
+          hasReadinessBanner
+          hasToolbar={false}
+          testId="hr-offboarding-hub-skeleton"
+        />
+      )}
 
       {data && (
         <div className="space-y-4">
           <div
-            className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-muted/20 p-3 text-xs"
+            className="flex flex-wrap items-center gap-2 rounded-lg bg-muted/30 p-3 text-xs"
             data-testid="hr-offboarding-hub-readiness-banner"
           >
             <Badge variant="secondary" data-testid="hr-offboarding-hub-cert03-badge">
@@ -572,7 +600,7 @@ export function HrOffboardingHubPanel({
 
           {explainResult && (
             <div
-              className="space-y-3 rounded-lg border border-border bg-muted/20 p-4"
+              className="space-y-3 rounded-lg bg-muted/30 p-4"
               data-testid="hr-offboarding-hub-explain-box"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">

@@ -8,10 +8,10 @@ import { isBankFeedProviderId, MINUTES_PUBLISHED_EVENT, PROJECT_AUTOMATION_GOAL_
 import { DomainError, inboundKey, moduleOffOf, type AgentProgram, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
 import { KERNEL_NOTIFYING_EVENTS, PUSH_EVENTS, MCP_ENGAGE_READS_NOTICE_SWEEP_MS, MCP_PROPOSAL_NOTICE_SWEEP_MS, PROPOSAL_NUDGE_SWEEP_MS, TODAY_MAIL_SWEEP_MS, runAgentWake, sweepMcpEngageReadsNotices, sweepMcpProposalNotices, sweepProposalNudges, sweepTodayMail, type SealedChannelCredential, type UsageLimits, type ZaloBroadcastBeginResult } from '@ludy/kernel';
 import { NOOP_AGENT_PROVISIONING_PORT, aiDocumentFailure, type AdsCampaignWriter, type AgentProvisioningPort, type ConversationWriter, type InboxReader, type InvoiceReader } from '@ludy/agent';
-import type { CalendarAdapter, ConversationAdapter, MeetingPlatformAdapter, Publisher, Refresher, ShippingCarrierAdapter } from '@ludy/channel';
+import type { CalendarAdapter, ConversationAdapter, MeetingPlatformAdapter, OAuthHubSlug, Publisher, Refresher, ShippingCarrierAdapter } from '@ludy/channel';
 import type { OrderShipmentWorkerPayload } from '@ludy/mod-crm';
 import { postMessage, type WebhookTarget } from './alert.ts';
-import { REFRESH_SWEEP_MS, refreshChannels } from './channel-refresh.ts';
+import { HUB_REVOKE_SWEEP_MS, REFRESH_SWEEP_MS, refreshChannels, sweepChannelHubRevokes } from './channel-refresh.ts';
 import { RESEAL_SWEEP_MS, resealCredentials, unopenableKeysLog } from './credential-reseal.ts';
 import { runHrChatRemindersSweep, runHrChatSweep } from './hr-chat-sweep.ts';
 import { resealSubjectKeys, unopenableSubjectKeysLog } from './subject-key-reseal.ts';
@@ -41,6 +41,7 @@ import {
   runProjectsAutomationDispatchJob,
   runProjectsAutomationWebhookJob,
   sweepMeetingActionItemOverdue,
+  sweepProjectsAutomationDueSoon,
   sweepProjectsAutomationOverdue,
   type ProjectsAutomationDispatchJob,
   type ProjectsAutomationWebhookJob,
@@ -998,6 +999,8 @@ export interface WorkerDeps {
     conversationAdapters?: Readonly<Record<string, ConversationAdapter>>;
     publishers: Readonly<Record<string, Publisher>>;
     refreshers?: Readonly<Record<string, Refresher>>;
+    // Narrowed external OAuth hub revoker for Social channels drained after disconnect or erase_channel (#9255).
+    oauthHubRevoker?: { revokeConnection(hubSlug: OAuthHubSlug, connectionId: string): Promise<{ how: 'revoked' | 'gone' }> };
     bankFeeds?: Readonly<Record<string, BankFeedProvider>>;
     // The real bank feed adapters this deployment offers (ADR-0039, #2045), by provider id: each reaches its own provider's hosts through a host-bound fetch. Apart from `bankFeeds` (the offline sandbox,
     // which reaches nothing) so that what a worker reaches is classified field by field (DEPS_REACH). The worker alone uses them, with the credentials it opens.
@@ -2891,6 +2894,12 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
           `[projects-automation-overdue] checked=${done.checked} applied=${done.applied} deferredLocked=${done.deferredLocked}`,
         );
       }
+      const dueSoonDone = await sweepProjectsAutomationDueSoon({ runtime: deps.runtime, workerDb: deps.workerDb });
+      if (dueSoonDone.applied + dueSoonDone.deferredLocked > 0) {
+        console.log(
+          `[projects-automation-due-soon] checked=${dueSoonDone.checked} applied=${dueSoonDone.applied} deferredLocked=${dueSoonDone.deferredLocked}`,
+        );
+      }
       // The overdue action items of published minutes (#7090, step 2b-sweep) ride the same 15-minute job: no queue or schedule of their own. Only where Meetings is installed too.
       if (deps.runtime.installed('meetings')) {
         const meetingsDone = await sweepMeetingActionItemOverdue({ runtime: deps.runtime, workerDb: deps.workerDb });
@@ -4351,6 +4360,27 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   const refreshTimer = Object.keys(refreshers).length > 0 ? setInterval(() => void refreshSweep(), REFRESH_SWEEP_MS) : null;
   void refreshSweep();
 
+  // Pending external OAuth hub revocations for closed Social channels (#9255), checked cross-org before calling the hub.
+  const hubRevoker = channels?.oauthHubRevoker;
+  let hubRevoking = false;
+  const hubRevokeSweep = async () => {
+    if (hubRevoking || stopped || !hubRevoker) return;
+    hubRevoking = true;
+    try {
+      const done = await sweepChannelHubRevokes({ runtime: deps.runtime, workerDb: deps.workerDb, revoker: hubRevoker });
+      if (done.revoked + done.gone + done.shared + done.retried > 0) {
+        console.log(`[channel-hub-revoke] revoked ${done.revoked}, gone ${done.gone}, shared ${done.shared}, retried ${done.retried}`);
+      }
+    } catch (error) {
+      console.error('[channel-hub-revoke] sweep', error instanceof Error ? error.name : typeof error);
+    } finally {
+      hubRevoking = false;
+    }
+  };
+  const hubRevokeTimer = hubRevoker ? setInterval(() => void hubRevokeSweep(), HUB_REVOKE_SWEEP_MS) : null;
+  hubRevokeTimer?.unref();
+  void hubRevokeSweep();
+
   // Outside calendars (#2123, #1374): the busy times of every active connection are read every 15 minutes, a sweep at a
   // time across worker processes. The adapters are the deployment's; with none on, nothing runs.
   const calendars = channels?.calendars ?? {};
@@ -5750,19 +5780,61 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                     taskId: row.payload.taskId,
                   };
                 } else if (
-                  row.type === 'projects.task.bulk_updated' &&
+                  row.type === 'projects.task.custom_field_updated' &&
                   typeof row.payload.projectId === 'string' &&
-                  Array.isArray(row.payload.taskIds) &&
-                  Array.isArray(row.payload.changedFields) &&
-                  row.payload.changedFields.includes('priority')
+                  typeof row.payload.taskId === 'string' &&
+                  typeof row.payload.fieldId === 'string'
                 ) {
                   dispatchJob = {
                     orgId: row.org_id,
                     eventId: row.event_id,
-                    triggerEvent: 'task.priority_changed',
+                    triggerEvent: 'custom_field.changed',
+                    projectId: row.payload.projectId,
+                    taskId: row.payload.taskId,
+                    fieldId: row.payload.fieldId,
+                  };
+                } else if (
+                  row.type === 'projects.task.bulk_updated' &&
+                  typeof row.payload.projectId === 'string' &&
+                  Array.isArray(row.payload.taskIds) &&
+                  Array.isArray(row.payload.changedFields) &&
+                  (row.payload.changedFields.includes('priority') ||
+                    (row.payload.changedFields.includes('customFieldUpdates') &&
+                      ((Array.isArray(row.payload.customFieldUpdates) && row.payload.customFieldUpdates.length > 0) ||
+                        (Array.isArray(row.payload.customFieldIds) && row.payload.customFieldIds.length > 0))))
+                ) {
+                  const changedFields = row.payload.changedFields.filter((f): f is string => typeof f === 'string');
+                  const customFieldIds = Array.isArray(row.payload.customFieldIds)
+                    ? row.payload.customFieldIds.filter((id): id is string => typeof id === 'string')
+                    : [];
+                  const customFieldTaskIds = Array.isArray(row.payload.customFieldTaskIds)
+                    ? row.payload.customFieldTaskIds.filter((id): id is string => typeof id === 'string')
+                    : undefined;
+                  const customFieldUpdates = Array.isArray(row.payload.customFieldUpdates)
+                    ? row.payload.customFieldUpdates
+                        .filter(
+                          (item): item is { fieldId: string; taskIds: string[] } =>
+                            typeof item === 'object' &&
+                            item !== null &&
+                            typeof (item as { fieldId?: unknown }).fieldId === 'string' &&
+                            Array.isArray((item as { taskIds?: unknown }).taskIds),
+                        )
+                        .map((item) => ({
+                          fieldId: item.fieldId,
+                          taskIds: item.taskIds.filter((id): id is string => typeof id === 'string'),
+                        }))
+                        .filter((item) => item.taskIds.length > 0)
+                    : undefined;
+                  dispatchJob = {
+                    orgId: row.org_id,
+                    eventId: row.event_id,
+                    triggerEvent: changedFields.includes('priority') ? 'task.priority_changed' : 'custom_field.changed',
                     projectId: row.payload.projectId,
                     taskIds: row.payload.taskIds.filter((id): id is string => typeof id === 'string'),
-                    changedFields: row.payload.changedFields.filter((f): f is string => typeof f === 'string'),
+                    changedFields,
+                    ...(customFieldIds.length > 0 ? { customFieldIds } : {}),
+                    ...(customFieldTaskIds ? { customFieldTaskIds } : {}),
+                    ...(customFieldUpdates && customFieldUpdates.length > 0 ? { customFieldUpdates } : {}),
                   };
                 } else if (
                   row.type === 'projects.triage.created' &&
@@ -6215,6 +6287,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     if (reportTimer) clearInterval(reportTimer);
     if (feedTimer) clearInterval(feedTimer);
     if (refreshTimer) clearInterval(refreshTimer);
+    if (hubRevokeTimer) clearInterval(hubRevokeTimer);
     if (calendarTimer) clearInterval(calendarTimer);
     if (resealTimer) clearInterval(resealTimer);
     if (hrChatTimer) clearInterval(hrChatTimer);

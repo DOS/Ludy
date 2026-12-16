@@ -9,7 +9,7 @@ import { nameGuard } from '../added-names.ts';
 import { hasAutonomousActionDirective, hasObfuscatedContactOrLink, hasPromptMarkupLeak, hasUngroundedMoneyOrScaleWords } from '../injection-guards.ts';
 import { privateText, revealPrivateText } from '../private-text.ts';
 import { foldTitleText } from './meeting-chapters.ts';
-import { dayWordsGrounded, numberWordsGrounded } from './meeting-grounding.ts';
+import { dayWordsGrounded, everyLineReadsLikeInstruction, numberWordsGrounded } from './meeting-grounding.ts';
 import { inventsLink } from './link-guard.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
@@ -88,7 +88,8 @@ export function checkTemplateSuggestion(raw: string, segments: readonly SummaryS
   const second = typeof root.second === 'number' && Number.isInteger(root.second) ? root.second : null;
   const figures = second === null ? undefined : figuresAt.get(second);
   // The words the cited line says: the reader opens that line, so a name, a number in words or a day word of the reason must be one it holds, not one said anywhere in the meeting.
-  const citedText = second === null ? '' : segments.filter((s) => Math.max(0, Math.floor(s.startSeconds)) === second).map((s) => s.text).join('\n');
+  const citedLines = second === null ? [] : segments.filter((s) => Math.max(0, Math.floor(s.startSeconds)) === second).map((s) => s.text);
+  const citedText = citedLines.join('\n');
   // A scale word (million, billion...) in the reason is allowed only when the CITED line has one, not any line of the transcript.
   const citedHasScaleWords = second === null ? false : hasUngroundedMoneyOrScaleWords(citedText);
   if (
@@ -105,6 +106,8 @@ export function checkTemplateSuggestion(raw: string, segments: readonly SummaryS
     hasPromptMarkupLeak(String(root.reason)) ||
     hasPromptMarkupLeak(text) ||
     hasAutonomousActionDirective(text) ||
+    // The cited lines all read like an instruction to the model (#9323): the reason would repeat an injected line.
+    everyLineReadsLikeInstruction(citedLines) ||
     (!citedHasScaleWords && hasUngroundedMoneyOrScaleWords(text)) ||
     text.includes('@') ||
     /\p{Nd}{8}/u.test(text.normalize('NFKC')) ||

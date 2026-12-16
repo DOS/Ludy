@@ -8,6 +8,7 @@ import {
   ACTION_ITEM_TITLE_MAX,
   buildMeetingListInput,
   buildOpenActionsInput,
+  buildSaveSummaryPayload,
   buildTranscriptSearchInput,
   buildUpcomingPrepCards,
   canManageMeetingMinutesLinks,
@@ -24,17 +25,26 @@ import {
   type MeetingActionItem,
   type MeetingActionItemAccepted,
   type MeetingDetail,
+  type MeetingDraftReviewed,
+  type MeetingFailureReasonKey,
   type MeetingLinkTargetOption,
   type MeetingLinkTargets,
   type MeetingListItem,
+  type MeetingResultPublished,
   type MeetingResults,
+  type MeetingResultSaved,
   type MeetingSearchResult,
   type MeetingSeatOption,
+  type MeetingSummarized,
+  type MeetingSummaryCopied,
+  type MeetingSummaryStatus,
+  type MeetingSummaryTemplate,
   type MeetingTranscript,
   type MinutesLinkCreated,
   type MinutesLinkItems,
   type MinutesLinkRevoked,
   type MinutesLinkSwitch,
+  type MinutesTemplateCopy,
   type OpenActionItemDismissed,
   type OpenActionItemRow,
   type OpenActionItemsResult,
@@ -42,24 +52,7 @@ import {
   type UpcomingPrepCard,
 } from './model.ts';
 
-export type MeetingActionFailureReason =
-  | 'offline'
-  | 'viewer'
-  | 'module-disabled'
-  | 'not-found'
-  | 'already-accepted'
-  | 'already-dismissed'
-  | 'no-clean-items'
-  | 'minutes-link-off'
-  | 'minutes-not-published'
-  | 'minutes-link-limit'
-  | 'minutes-link-not-found'
-  | 'invalid-input'
-  | 'stale'
-  | 'rate-limited'
-  | 'kernel-step-up'
-  | 'auth'
-  | 'refused';
+export type MeetingActionFailureReason = MeetingFailureReasonKey;
 
 export type MeetingActionOutcome<T> =
   | { ok: true; value: T }
@@ -117,6 +110,71 @@ function mapMeetingError<T>(
   }
   if (code === 'MINUTES_LINK_NOT_FOUND') {
     return { ok: false, reason: 'minutes-link-not-found', code };
+  }
+  if (code === 'VY_NOT_ALLOWED') {
+    return { ok: false, reason: 'vy-not-allowed', code };
+  }
+  if (code === 'AI_BUDGET_EXHAUSTED' || code === 'BUDGET_EXHAUSTED') {
+    return { ok: false, reason: 'ai-budget', code };
+  }
+  if (code === 'AI_STOPPED' || code === 'KILL_SWITCH_ON' || code === 'KILL_SWITCH') {
+    return { ok: false, reason: 'ai-stopped', code };
+  }
+  if (code === 'SUMMARY_OFF') {
+    return { ok: false, reason: 'summary-off', code };
+  }
+  if (code === 'SUMMARY_BUSY' || code === 'VY_RUN_BUSY') {
+    const rate = isRateLimitedError(error);
+    return {
+      ok: false,
+      reason: 'summary-busy',
+      code,
+      retryAfterSeconds: rate.retryAfterSeconds,
+    };
+  }
+  if (code === 'TRANSCRIBE_RUNNING') {
+    return { ok: false, reason: 'transcribe-running', code };
+  }
+  if (code === 'TRANSCRIPT_EMPTY') {
+    return { ok: false, reason: 'transcript-empty', code };
+  }
+  if (code === 'DRAFT_SUMMARY_EXISTS') {
+    return { ok: false, reason: 'draft-exists', code };
+  }
+  if (code === 'SUMMARY_ALREADY_COPIED') {
+    return { ok: false, reason: 'already-copied', code };
+  }
+  if (code === 'SUMMARY_SOURCE_CHANGED') {
+    return { ok: false, reason: 'summary-source-changed', code };
+  }
+  if (code === 'SUMMARY_TEMPLATE_CHANGED') {
+    return { ok: false, reason: 'summary-template-changed', code };
+  }
+  if (
+    code === 'SUMMARY_RESULT_NOT_FOUND' ||
+    code === 'SUMMARY_RESULT_NOT_READY' ||
+    code === 'SUMMARY_RESULT_INVALID' ||
+    code === 'VY_RUN_NOT_LIVE'
+  ) {
+    return { ok: false, reason: 'summary-result-unavailable', code };
+  }
+  if (code === 'DRAFT_NOT_REVIEWED') {
+    return { ok: false, reason: 'draft-not-reviewed', code };
+  }
+  if (code === 'STALE_TRANSCRIPT_REVIEW') {
+    return { ok: false, reason: 'stale-transcript-review', code };
+  }
+  if (code === 'NOTHING_TO_PUBLISH') {
+    return { ok: false, reason: 'nothing-to-publish', code };
+  }
+  if (code === 'CHAPTER_ANCHOR_LOST') {
+    return { ok: false, reason: 'chapter-anchor-lost', code };
+  }
+  if (code === 'TEMPLATE_MISMATCH') {
+    return { ok: false, reason: 'template-mismatch', code };
+  }
+  if (code === 'SUMMARY_REQUIRED') {
+    return { ok: false, reason: 'invalid-input', code };
   }
   if (isMeetingNotFoundError(error)) {
     return { ok: false, reason: 'not-found', code };
@@ -763,6 +821,189 @@ export async function revokeMeetingMinutesLink(
       linkId: input.linkId,
     });
     return { ok: true, value: revoked };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+export interface SaveMeetingDraftSummaryInput {
+  meetingId: string;
+  isRecorder: boolean;
+  role: OrgRole;
+  template: MeetingSummaryTemplate;
+  copy?: MinutesTemplateCopy | null;
+  summaryText: string;
+  sectionValues: Readonly<Record<string, string>>;
+  decisions: readonly string[];
+  basedOn?: string | null;
+}
+
+/**
+ * Saves the recorder's inline-edited draft summary (or template sections) and decisions via
+ * `meetings.results.saveSummary`, carrying the `basedOn` optimistic concurrency lock.
+ */
+export async function saveMeetingDraftSummary(
+  deps: MeetingActionDeps,
+  input: SaveMeetingDraftSummaryInput,
+): Promise<MeetingActionOutcome<MeetingResultSaved>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+
+  const built = buildSaveSummaryPayload({
+    meetingId: input.meetingId,
+    template: input.template,
+    copy: input.copy ?? null,
+    summaryText: input.summaryText,
+    sectionValues: input.sectionValues,
+    decisions: input.decisions,
+    basedOn: input.basedOn,
+  });
+  if (!built.ok) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+
+  try {
+    const saved = await deps.client.meetings.results.saveSummary(built.payload);
+    return { ok: true, value: saved };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Reads Vy summary availability for the meeting recorder (`meetings.results.summaryStatus`).
+ * Fails closed to `enabled: false, reason: 'off'` when AI is disabled on the deployment.
+ */
+export async function loadMeetingSummaryStatus(
+  deps: MeetingActionDeps,
+  input: { meetingId: string; isRecorder: boolean; role: OrgRole; aiEnabled: boolean },
+): Promise<MeetingActionOutcome<MeetingSummaryStatus>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+  if (!isValidUuid(input.meetingId)) return { ok: false, reason: 'invalid-input' };
+  if (!input.aiEnabled) {
+    return { ok: true, value: { meetingId: input.meetingId, enabled: false, reason: 'off' } };
+  }
+
+  try {
+    const status = await deps.client.meetings.results.summaryStatus({ meetingId: input.meetingId });
+    return { ok: true, value: status };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Triggers the recorder's Vy summary run (`meetings.results.summarize`).
+ * Works only for the recorder when AI is enabled; manual draft editing never depends on this.
+ */
+export async function summarizeMeetingWithVy(
+  deps: MeetingActionDeps,
+  input: { meetingId: string; isRecorder: boolean; role: OrgRole; aiEnabled: boolean },
+): Promise<MeetingActionOutcome<MeetingSummarized>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+  if (!input.aiEnabled) return { ok: false, reason: 'summary-off' };
+  if (!isValidUuid(input.meetingId)) return { ok: false, reason: 'invalid-input' };
+
+  try {
+    const summarized = await deps.client.meetings.results.summarize({ meetingId: input.meetingId });
+    return { ok: true, value: summarized };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Copies a finished Vy summary run into the recorder's private tainted draft (`meetings.results.copySummary`).
+ */
+export async function copyMeetingVySummaryToDraft(
+  deps: MeetingActionDeps,
+  input: { meetingId: string; runId: string; isRecorder: boolean; role: OrgRole; aiEnabled: boolean },
+): Promise<MeetingActionOutcome<MeetingSummaryCopied>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+  if (!input.aiEnabled) return { ok: false, reason: 'summary-off' };
+  if (!isValidUuid(input.meetingId) || !isValidUuid(input.runId)) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+
+  try {
+    const copied = await deps.client.meetings.results.copySummary({
+      meetingId: input.meetingId,
+      runId: input.runId,
+    });
+    return { ok: true, value: copied };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Marks AI-tainted draft rows and/or unread machine transcript lines as reviewed by the recorder (`meetings.results.review`).
+ */
+export async function reviewMeetingDraft(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    isRecorder: boolean;
+    role: OrgRole;
+    confirmed: boolean;
+    ids: readonly string[];
+    transcriptKey?: string;
+  },
+): Promise<MeetingActionOutcome<MeetingDraftReviewed>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+  if (!input.confirmed || !isValidUuid(input.meetingId)) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+
+  const ids = [...new Set(input.ids.filter((id) => isValidUuid(id)))];
+  const transcript = input.transcriptKey?.trim();
+  if (ids.length === 0 && !transcript) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+
+  try {
+    const reviewed = await deps.client.meetings.results.review({
+      meetingId: input.meetingId,
+      confirmed: true,
+      ids,
+      ...(transcript ? { transcript } : {}),
+    });
+    return { ok: true, value: reviewed };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Publishes the recorder's draft minutes, action items, and draft transcript to meeting readers (`meetings.results.publish`).
+ * Always requires explicit human confirmation (`confirmed === true`).
+ */
+export async function publishMeetingMinutes(
+  deps: MeetingActionDeps,
+  input: { meetingId: string; isRecorder: boolean; role: OrgRole; confirmed: boolean },
+): Promise<MeetingActionOutcome<MeetingResultPublished>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+  if (!input.confirmed || !isValidUuid(input.meetingId)) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+
+  try {
+    const published = await deps.client.meetings.results.publish({
+      meetingId: input.meetingId,
+      confirmed: true,
+    });
+    return { ok: true, value: published };
   } catch (error) {
     return mapMeetingError(error, deps.onKernelError);
   }

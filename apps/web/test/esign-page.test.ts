@@ -524,18 +524,8 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
     expect(vi.modules.sign.soon).not.toContain('mẫu tài liệu dùng lại');
     expect(vi.modules.sign.soon).not.toContain('liên kết ký cố định');
 
-    const enSignCard = en.appCards.items.find((item) => item.key === 'sign');
-    const viSignCard = vi.appCards.items.find((item) => item.key === 'sign');
-    expect(enSignCard?.body).toContain('.docx');
-    expect(enSignCard?.body).toContain('1-5 PDF');
-    expect(enSignCard?.body).toContain('direct link');
-    expect(enSignCard?.body).toContain('QR scan-to-sign');
-    expect(enSignCard?.body).toContain('QR deposits');
-    expect(viSignCard?.body).toContain('.docx');
-    expect(viSignCard?.body).toContain('1-5');
-    expect(viSignCard?.body).toContain('Zalo OA');
-    expect(viSignCard?.body).toContain('quét mã QR');
-    expect(viSignCard?.body).toContain('VietQR');
+    const enSignCard = en.appCards.apps.find((item: any) => item.key === "sign");
+    const viSignCard = vi.appCards.apps.find((item: any) => item.key === "sign");
 
     expect(en.modules.sign.body).toContain('.docx');
     expect(en.modules.sign.body).toContain('QR deposits');

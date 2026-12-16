@@ -195,7 +195,7 @@ test('Wave 21A Slice 3: live task & project embeds, /task & /project pickers, qu
 
     // 1-click quick status toggle marks task done and updates both task & project embed cards.
     await taskCard.getByTestId(`note-embed-task-toggle-${taskId}`).click();
-    await expect(taskCard.getByTestId(`note-embed-task-status-select-${taskId}`)).toHaveValue('done', {
+    await expect(taskCard.getByTestId(`note-embed-task-status-select-${taskId}`)).toHaveAttribute('data-status', 'done', {
       timeout: 10_000,
     });
     await expect(projectCard.getByTestId('note-embed-project-progress-text')).toContainText('1/2', {

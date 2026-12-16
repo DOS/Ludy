@@ -1062,6 +1062,18 @@ const WORDY_CONNECTORS: ReadonlySet<string> = new Set(['và', 'va', 'với', 'vo
 const WORDY_UNITS: ReadonlySet<string> = new Set(['cái', 'cai', 'chiếc', 'chiec', 'hộp', 'hop', 'gói', 'goi', 'bộ', 'bo', 'con', 'ly', 'đôi', 'doi', 'ml', 'l', 'k', 'tr', 'tỷ', 'ty', 'đ', 'd', 'm', 'kg', 'g', 'cm', 'mm', 'km', 'h', 'hz', 'gb', 'mb', 'tb', 'thùng', 'thung', 'xe', 'ca', 'lô', 'lo', 'sp', 'mét', 'met']);
 // The letters of a short word, in lower case (the signs inside it left out).
 const shortWordKey = (token: string): string => trimEdges(token, '(["\'\u201c', ')]"\'\u201d:;,.').replace(/[^\p{L}]/gu, '').toLowerCase();
+// A group of just 84 followed right away by another group of digits ("84 886 x 3610 x 31 kg"): the country code of a number, where a quantity list has a word after its 84 ("84 kg 3304 kg ...") (#9305).
+function bareCountryCode(tokens: readonly string[], kinds: readonly (WindowKind | undefined)[], first: number): boolean {
+  if (trimEdges(tokens[first] as string, '(["\'\u201c', ')]"\'\u201d:;,.') !== '84') return false;
+  for (let next = first + 1; next < tokens.length && next <= first + 3; next += 1) {
+    const token = tokens[next] as string;
+    if (token === '') continue;
+    const kind = kinds[next] ?? windowKind(token);
+    if (kind === 'digits') return true;
+    if (kind !== 'filler') return false;
+  }
+  return false;
+}
 // A + in front of the first group of a number, attached ("+84") or alone ("+ 84"): not when it follows a figure or a unit, where it is an addition ("8 kg + 518 x 822 x 340 mm").
 function plusPrefix(tokens: readonly string[], first: number): boolean {
   let at = first;
@@ -1076,6 +1088,32 @@ function plusPrefix(tokens: readonly string[], first: number): boolean {
   const word = tokens[before] as string;
   return !/[0-9\uff10-\uff19]/u.test(word) && !WORDY_UNITS.has(shortWordKey(word));
 }
+// The 0 and the two digits after it of a Vietnamese mobile number that is assigned today: 032 to 039, 052, 055, 056, 058, 059, 070, 076 to 079, 081 to 089 and 090 to 099. A list of times whose groups after the first one join to such a start
+// is no schedule to leave alone (#9346): the minutes and hours of "9 giờ 08, 15 giờ 55, 16 giờ 51" read, joined, as a 0 and 9 digits.
+const ASSIGNED_MOBILE = /^0(?:3[2-9]|5[25689]|7[06-9]|8[1-9]|9\d)/u;
+// (#9319) The start of a run of groups, read from its digits in order (the groups the window cut come first): a 0 and the size of a phone number, as `WORDY_PHONE_PREFIXED` for 10 and 11 digits and its first 10 for a longer run. The start
+// must be known (`complete`). One short group of junk in front of the number ("zalo.me 1 x 0815 x 555 x 651") does not hide its 0: the run is also read without its first group when that has 3 digits or fewer and 2 groups or more are left.
+function wordyStart(chain: readonly string[], complete: boolean): boolean {
+  if (!complete || chain.length === 0) return false;
+  // No number starts with 00: the minutes of a time ('14 giờ 00, 15 giờ 30') are no 0 that starts a number, read from the start of a run or after one junk group.
+  const phoneStart = (digits: string): boolean => /^0[1-9]/u.test(digits) && (digits.length >= WORDY_DIGITS_MAX ? /^0\d{9}/u : WORDY_PHONE_PREFIXED).test(digits);
+  const whole = chain.join('');
+  if (phoneStart(whole)) return true;
+  const lead = (chain[0] as string).length;
+  const rest = whole.slice(lead);
+  return chain.length >= 3 && lead <= 3 && !(scheduleShaped(chain) && !ASSIGNED_MOBILE.test(rest)) && phoneStart(rest);
+}
+// (#9319) A list of times read as groups: an hour, then pairs of minutes and hours, ending on minutes ("14 giờ 05, 15 giờ 30, 16 giờ 00" is 14 | 05 15 30 16 00). Its first group is no junk in front of a number: dropping it would leave
+// the minutes and hours to read as the digits of a 0 number. Only this exact shape (an hour of 1 or 2 digits, then 2-digit minutes up to 59 and hours up to 23, in turn) is taken out, and not when the rest starts like an assigned mobile number (#9346); it only removes a hold the junk rule adds.
+function scheduleShaped(chain: readonly string[]): boolean {
+  const lead = chain[0] as string;
+  if (lead.length > 2 || Number(lead) > 23 || chain.length < 4 || chain.length % 2 !== 0) return false;
+  for (let i = 1; i < chain.length; i += 1) {
+    const group = chain[i] as string;
+    if (group.length !== 2 || Number(group) > (i % 2 === 1 ? 59 : 23)) return false;
+  }
+  return true;
+}
 const PURE_PHONE_TOKEN = /^[0-9\uff10-\uff19+()\-.\uff0b\uff08\uff09\uff0d\uff0e]+$/u;
 // The tokens that make up the number next to the token at `at`, on one side (step 1: after it, -1: before it): their indexes and how many digits they hold. Small figures that are no number of their own ("4.204", "01-68",
 // "9:30", "3/4") and stand among the tokens of digits are a group of the number: a number is not cut short by a group that happens to look like a date, an amount or a figure with a unit. At the ends they are left out.
@@ -1087,7 +1125,7 @@ function windowNumber(
   at: number,
   step: 1 | -1,
   wordy = false,
-): { first: number; last: number; digits: number; groups: number; letters: boolean; unit: boolean; unitBeyond: boolean; cutDigits: string } | null {
+): { first: number; last: number; digits: number; groups: number; letters: boolean; unit: boolean; unitBeyond: boolean; cutDigits: string; cutRun: string[]; cutFirst: number; cutComplete: boolean } | null {
   const items: { index: number; kind: WindowKind; digits: number; groups: number }[] = [];
   let ownTokens = 0;
   let letters = false;
@@ -1143,6 +1181,11 @@ function windowNumber(
   // The number stands before the link and the window ended on its cap with more digits past the start of the number ("sdt 0 x 912 x 345 x 678 kg nhe anh chi oi zalo.me": the 0 is just out of the window): the digits of that token,
   // which the caller puts in front of the ones in view to see whether the whole is a phone number, so that a unit does not excuse it (#9269). A number after the link starts at the link: more digits at its end only make it longer.
   let cutDigits = '';
+  // (#9319) The groups past the window's end, nearest first, as far as the same words join them (a bounded walk, like the look-ahead): before the link the start of a run that the window cuts is read from them, after it they add
+  // to the size of the number. `cutComplete` says the start is known: after the link always, before it when the walk ended on something that ends a number (a word, a link, the start of the text) and not on its hop limit.
+  const cutRun: string[] = [];
+  let cutFirst = -1;
+  let cutComplete = false;
   if (wordy) {
     // Only a number with words among its groups is read here (the others are the window's), of three tokens of digits at least, and the words are the same in every gap or single letters.
     if (ownTokens < 3 || gapKeys.length === 0) return null;
@@ -1164,7 +1207,7 @@ function windowNumber(
       }
     }
     // A unit ends the number, so a unit word at the cap or past it is no sign that the digits go on ("593 x 390 x 182 mm 36").
-    if (step === -1 && i >= 0 && i < tokens.length && (read >= TOKENS_IN_WINDOW || scanned >= 4 * TOKENS_IN_WINDOW) && !(gapWords.length > 0 && WORDY_UNITS.has(gapWords[0] as string))) {
+    if (i >= 0 && i < tokens.length && (read >= TOKENS_IN_WINDOW || scanned >= 4 * TOKENS_IN_WINDOW) && !(gapWords.length > 0 && WORDY_UNITS.has(gapWords[0] as string))) {
       let words = gapWords.length;
       let next = i;
       let hops = 0;
@@ -1173,17 +1216,22 @@ function windowNumber(
         if (nextToken !== '') {
           const nextKind = kinds[next] ?? windowKind(nextToken);
           if (nextKind === 'digits') {
-            cutDigits = (nextToken.match(DIGIT_GROUP) ?? []).join('');
-            break;
-          }
-          if (nextKind === 'short') {
+            cutRun.push((nextToken.match(DIGIT_GROUP) ?? []).join(''));
+            cutFirst = next;
+            words = 0;
+          } else if (nextKind === 'short') {
+            const word = shortWordKey(nextToken);
             words += 1;
-            if (words > 2 || WORDY_UNITS.has(shortWordKey(nextToken))) break;
+            // Before the first group a word or two are skipped; between the further groups only the words of the gaps in view join them (the same word, or single letters).
+            if (words > 2 || WORDY_UNITS.has(word) || (cutRun.length > 0 && word !== key && !(key.length === 1 && word.length === 1))) break;
           } else if (nextKind !== 'filler') break;
         }
         next += step;
         hops += 1;
       }
+      // `cutDigits` is the one group of #9269 and stays a number before the link; after the link the groups past the window only make the number longer (their digits count for its size, #9319).
+      if (step === -1) cutDigits = cutRun[0] ?? '';
+      cutComplete = step === 1 || (cutRun.length > 0 && hops < 4 * TOKENS_IN_WINDOW);
     }
     // A list of quantities with their unit ("15 kg 20 kg 30 kg"), or sizes with a unit behind them or in front of them ("1200 x 600 x 1800 mm") is no number: the caller drops it when its digits are the 9 of a mobile number without its 0
     // (or 84 and 9 or 10 digits, for a unit inside the window); a unit past the window counts for the 9 digits only.
@@ -1202,7 +1250,7 @@ function windowNumber(
   }
   const near = (items[0] as { index: number }).index;
   const far = (items[items.length - 1] as { index: number }).index;
-  const found = { digits, groups, letters, unit, unitBeyond, cutDigits };
+  const found = { digits, groups, letters, unit, unitBeyond, cutDigits, cutRun, cutFirst, cutComplete };
   return step === 1 ? { first: near, last: far, ...found } : { first: far, last: near, ...found };
 }
 
@@ -1262,17 +1310,40 @@ export function scrubContactDetails(raw: string, maxCodePoints: number): string 
           const found = windowNumber(tokens, kinds, removedAt, at, step, placed === 'wordy');
           // One group of digits is stripped by the phone runs on its own: only a number cut into groups needs the window.
           // A number with letters among its digits needs 9, a mobile number without its 0: codes of two or three small figures next to a link are no phone number.
-          if (found === null || found.groups < 2 || found.digits < (found.letters && placed !== 'wordy' ? WINDOW_DIGITS_MIN + 1 : WINDOW_DIGITS_MIN)) continue;
-          // The wordy reading reads the size of a phone number only (9 to 12 digits): a list of quantities joined by the same unit ("2083 cái 13 cái 99 cái") is longer or shorter.
-          if (placed === 'wordy' && found.digits > WORDY_DIGITS_MAX) continue;
+          if (found === null || found.groups < 2 || (found.digits < (found.letters && placed !== 'wordy' ? WINDOW_DIGITS_MIN + 1 : WINDOW_DIGITS_MIN) && found.cutRun.length === 0)) continue;
           // And the shape of one: a 0 and 9 or 10 digits, a mobile number without its 0 (3, 5, 7, 8 or 9 and 8 more) or 84 and 9 or 10 digits: "1200 x 600 x 1800" (12006001800) is a size, no phone number.
           if (placed === 'wordy') {
             let joined = '';
             for (let i = found.first; i <= found.last; i += 1) if (!removedAt[i]) joined += ((tokens[i] as string).match(DIGIT_GROUP) ?? []).join('');
-            if (!WORDY_PHONE_SHAPE.test(joined)) continue;
+            // The wordy reading reads the size of a phone number (9 to 12 digits): a list of quantities joined by the same unit ("2083 cái 13 cái 99 cái") is longer or shorter. A longer run is read for its start only,
+            // when the start is known (a number after the link, or one before it whose start the window did not cut: no digits go on past it) and marks a phone number: its 0, or 84 and 9 digits behind a + ("0815 x 555 x 651 x 216 x 505 x 832 x 7", #9305):
+            // a list of figures that goes on after a phone number does not hide it.
+            const long = found.digits > WORDY_DIGITS_MAX || (found.digits === WORDY_DIGITS_MAX && !WORDY_PHONE_SHAPE.test(joined));
+            const plus = plusPrefix(tokens, found.first);
+            const marked = plus || (/^84\d{9,10}$/u.test(joined) && bareCountryCode(tokens, kinds, found.first));
+            const skipped = long ? !((step === 1 || found.cutDigits === '') && (/^0\d{9}/u.test(joined) || (/^84\d{9}/u.test(joined) && plus))) : !WORDY_PHONE_SHAPE.test(joined);
+            // What dev skipped is read once more for its real start (#9319): the groups past the window's cut (a long run before the link), and one junk group in front of the 0. It only adds holds.
+            let started = false;
+            if (skipped) {
+              const inView: string[] = [];
+              for (let i = found.first; i <= found.last; i += 1) {
+                const part = removedAt[i] ? '' : ((tokens[i] as string).match(DIGIT_GROUP) ?? []).join('');
+                if (part !== '') inView.push(part);
+              }
+              const cut = step === -1 && found.cutRun.length > 0;
+              const chain = cut ? [...found.cutRun].reverse().concat(inView) : step === 1 ? inView.concat(found.cutRun) : inView;
+              started = wordyStart(chain, !cut || found.cutComplete);
+              if (!started && cut && found.cutComplete && plusPrefix(tokens, found.cutFirst)) started = /^84\d{9}/u.test(chain.join(''));
+              if (!started) continue;
+              // The groups past the window's end are part of the number that is held: their digits are in the judged text, after the phone sign, so the rule sees all of them.
+              if (found.cutRun.length > 0) {
+                if (step === -1) found.first = found.cutFirst;
+                else found.last = found.cutFirst;
+              }
+            }
             // A unit next to the figures excuses the 9 digits of a mobile number without its 0 (or 84 and 9 or 10 digits) only: a number with its 0 is a phone number next to "kg" as well (#9192).
-            // A number that starts with its 0 or with a + is a phone number next to any word; so is one whose start is out of the window when that start makes it one (#9269).
-            const prefixed = WORDY_PHONE_PREFIXED.test(joined) || (found.cutDigits !== '' && WORDY_PHONE_SHAPE.test(found.cutDigits + joined)) || plusPrefix(tokens, found.first);
+            // A number that starts with its 0, with a + or with a bare 84 group is a phone number next to any word; so is one whose start is out of the window when that start makes it one (#9269).
+            const prefixed = started || long || WORDY_PHONE_PREFIXED.test(joined) || (found.cutDigits !== '' && WORDY_PHONE_SHAPE.test(found.cutDigits + joined)) || marked;
             if (found.unit && !prefixed) continue;
             if (found.unitBeyond && WORDY_PHONE_NINE.test(joined) && !prefixed) continue;
           }

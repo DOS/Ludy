@@ -16,8 +16,8 @@ import { createDb, type Db } from '@ludy/db';
 import { migrate } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type { Deal, PipelineStage, Quote, QuoteDecided, QuoteSent } from '@ludy/kernel-contract';
-import { Runtime } from '@ludy/kernel-runtime';
-import { crmCommands, crmQueries } from '@ludy/mod-crm';
+import { Runtime, sha256Hex } from '@ludy/kernel-runtime';
+import { crmCommands, crmQueries, renderQuotePdf, type QuoteDocumentData } from '@ludy/mod-crm';
 import { signQueries } from '@ludy/mod-sign';
 import { enterUser } from './fixtures/context-token.ts';
 import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswords, type DbIdentifiers } from './fixtures/db-identifiers.ts';
@@ -89,19 +89,27 @@ suite('quote eSign acceptance and quote_guard invariants on PostgreSQL (#9222)',
       const sent = await exec<QuoteSent>(member, 'crm.quote.send', { quoteId: ready.id, version: ready.version, via: 'link' });
       return { deal, quote: sent.quote };
     };
-    const seedEnvelope = (
+    const seedEnvelope = async (
       quoteId: string,
       opts: { status?: string; sourceKind?: string; createdAt?: string } = {},
-    ) =>
-      admin(async (c) => {
+    ) => {
+      const doc = await rt.query<QuoteDocumentData>('crm.quote.document', { quoteId }, { actor: asUser(owner), orgId });
+      const pdfBytes = renderQuotePdf({
+        quote: doc.quote,
+        seller: doc.seller,
+        buyer: doc.buyer,
+        issuedOn: doc.issuedOn,
+        logo: null,
+      });
+      const sha = sha256Hex(pdfBytes);
+      return admin(async (c) => {
         const fileId = randomUUID();
         const envId = randomUUID();
-        const sha = `${envId.replace(/-/g, '')}${fileId.replace(/-/g, '')}`;
         const storageKey = `org/${orgId}/${sha}`;
         const generation = `content:${sha}`;
         await c.query(
-          "INSERT INTO ludy_kernel.file (org_id, id, sha256, storage_key, filename, content_type, size_bytes, source, generation) VALUES ($1, $2, $3, $4, 'quote.pdf', 'application/pdf', '100', 'upload', $5)",
-          [orgId, fileId, sha, storageKey, generation],
+          "INSERT INTO ludy_kernel.file (org_id, id, sha256, storage_key, filename, content_type, size_bytes, source, generation) VALUES ($1, $2, $3, $4, 'quote.pdf', 'application/pdf', $5, 'upload', $6)",
+          [orgId, fileId, sha, storageKey, String(pdfBytes.byteLength), generation],
         );
         await c.query(
           "INSERT INTO ludy_sign.envelope (org_id, id, title, status, source_kind, source_id, source_file_id, source_storage_key, source_generation, source_sha256, certificate_code, completed_at, created_by, created_at) VALUES ($1, $2, 'Hồ sơ báo giá', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, COALESCE($13::timestamptz, pg_catalog.now()))",
@@ -123,6 +131,7 @@ suite('quote eSign acceptance and quote_guard invariants on PostgreSQL (#9222)',
         );
         return envId;
       });
+    };
     return { orgId, owner, member, viewer, partyId, exec, sentQuote, seedEnvelope };
   }
 

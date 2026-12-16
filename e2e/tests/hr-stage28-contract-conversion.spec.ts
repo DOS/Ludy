@@ -263,18 +263,18 @@ test('Stage 28A Probation Extension & Contract Conversion Hub, Ly Art. 20/25 Aud
 
     const hub = page.getByTestId('hr-contract-conversion-hub-panel');
     await expect(hub).toBeVisible();
-    await expect(hub.getByTestId('hr-contract-conversion-filter-probation')).toHaveAttribute('aria-selected', 'true');
+    await expect(hub.getByTestId('hr-contract-conversion-filter-probation')).toHaveAttribute('aria-checked', 'true');
     await expect(hub.getByTestId(`hr-contract-conversion-row-${empProbId}`)).toBeVisible();
     await expect(hub.getByTestId(`hr-contract-conversion-row-${empPast30Id}`)).toHaveCount(0);
 
     await page.goto(`/${slug}/hr/employees?focus=expiring`);
-    await expect(hub.getByTestId('hr-contract-conversion-filter-expiring')).toHaveAttribute('aria-selected', 'true');
+    await expect(hub.getByTestId('hr-contract-conversion-filter-expiring')).toHaveAttribute('aria-checked', 'true');
     await expect(hub.getByTestId(`hr-contract-conversion-row-${empExpiringId}`)).toBeVisible();
     await expect(hub.getByTestId(`hr-contract-conversion-row-${empFinalId}`)).toBeVisible();
     await expect(hub.getByTestId(`hr-contract-conversion-row-${empProbId}`)).toHaveCount(0);
 
     await hub.getByTestId('hr-contract-conversion-filter-all').click();
-    await expect(hub.getByTestId('hr-contract-conversion-filter-all')).toHaveAttribute('aria-selected', 'true');
+    await expect(hub.getByTestId('hr-contract-conversion-filter-all')).toHaveAttribute('aria-checked', 'true');
 
     await expect(hub.getByTestId('hr-contract-conversion-kpi-past30').locator('span.font-semibold')).toHaveText('1');
     await expect(

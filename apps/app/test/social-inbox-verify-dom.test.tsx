@@ -17,7 +17,18 @@ class FakeNode {
   childNodes: FakeNode[] = [];
   parentNode: FakeNode | null = null;
   attrs = new Map<string, string>();
-  style: Record<string, string> = {};
+  offsetLeft = 0;
+  offsetTop = 0;
+  offsetWidth = 0;
+  offsetHeight = 0;
+  clientLeft = 0;
+  clientTop = 0;
+  style = Object.assign(Object.create(null) as Record<string, unknown>, {
+    setProperty: (_name: string, _val: string) => undefined,
+    removeProperty: (_name: string) => '',
+    getPropertyValue: (_name: string) => '',
+    getPropertyPriority: (_name: string) => '',
+  });
   nodeValue = '';
   private _textContent = '';
   className = '';
@@ -26,6 +37,7 @@ class FakeNode {
   checked = false;
   selected = false;
   scrollTop = 0;
+  scrollWidth = 0;
   scrollHeight = 0;
   clientHeight = 0;
 
@@ -167,7 +179,19 @@ function installMinimalDom(): void {
   g.Node = FakeNode;
   if (typeof g.addEventListener !== 'function') g.addEventListener = () => {};
   if (typeof g.removeEventListener !== 'function') g.removeEventListener = () => {};
-  g.getComputedStyle = () => ({ overflowY: 'visible' });
+  g.getComputedStyle = () => ({
+    overflowY: 'visible',
+    direction: 'ltr',
+    animationName: 'none',
+    animationDuration: '0s',
+    transitionDuration: '0s',
+    getPropertyValue: (prop: string) =>
+      prop === 'animation-name'
+        ? 'none'
+        : prop === 'animation-duration' || prop === 'transition-duration'
+          ? '0s'
+          : '',
+  });
   g.requestAnimationFrame = (cb: (t: number) => void) => setTimeout(() => cb(0), 0);
   g.cancelAnimationFrame = (id: ReturnType<typeof setTimeout>) => clearTimeout(id);
   g.scrollTo = () => {};

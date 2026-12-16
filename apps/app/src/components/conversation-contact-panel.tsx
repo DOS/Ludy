@@ -4,16 +4,17 @@
 // threads that the reader may read, and the way to link the thread to a contact or to create one. Linking is for those who may reply. What the reader may
 // read of other threads is the database's decision: a thread they may not read is simply not listed.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useEffect, useId, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import type { ConversationShareConsentView } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
+import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
 import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
-import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/tooltip';
 import { ErrorText } from './ui.tsx';
 import { PaneError, PanelSkeleton } from './conversation-states.tsx';
 import { ChannelCornerBadge, ConversationAvatar } from './conversation-avatar.tsx';
@@ -274,7 +275,12 @@ function LinkContact({ conversationId, defaultName, hasParty, paused = false, ma
         <ul className="divide-y divide-border rounded-md border border-border" aria-label={t('results')}>
           {parties.slice(0, 5).map((p) => (
             <li key={p.id}>
-              <button type="button" className="w-full px-2 py-1.5 text-left text-sm hover:bg-muted" disabled={link.isPending} onClick={() => link.mutate(p.id)}>
+              <button
+                type="button"
+                className="w-full px-2 py-1.5 text-left text-sm hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:min-h-11 pointer-coarse:min-h-11"
+                disabled={link.isPending}
+                onClick={() => link.mutate(p.id)}
+              >
                 {p.name}
                 {p.taxCode ? <span className="ml-1 text-xs text-muted-foreground">{p.taxCode}</span> : null}
               </button>
@@ -471,7 +477,8 @@ function ContactEmailConsent({
               <NativeSelect
                 ref={inviteSelectRef}
                 id={topicSelectId}
-                className="w-full min-h-[44px]"
+                size="sm"
+                className="w-full"
                 value={selectedTopicId}
                 disabled={paused || topicsQuery.isPending || invite.isPending}
                 data-testid="contact-email-invite-topic"
@@ -519,46 +526,45 @@ function ContactEmailConsent({
   );
 }
 
-// Collapsible sidebar section using accessible button disclosure (aria-expanded / aria-controls, #8796).
-function SidebarSection({
-  title,
+function ContactTabTrigger({
+  value,
+  testId,
+  label,
   count,
-  defaultOpen = true,
-  children,
+  countTestId,
+  tooltip,
 }: {
-  title: string;
-  count?: number;
-  defaultOpen?: boolean;
-  children: ReactNode;
+  value: string;
+  testId: string;
+  label: string;
+  count: number;
+  countTestId: string;
+  tooltip?: string | undefined;
 }) {
-  const [open, setOpen] = useState(defaultOpen);
-  const contentId = useId();
-  return (
-    <div className="border-b border-border/60 py-2.5 last:border-b-0">
-      <button
-        type="button"
-        aria-expanded={open}
-        aria-controls={open ? contentId : undefined}
-        onClick={() => setOpen((v) => !v)}
-        className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-sm py-0.5 text-left text-xs font-semibold text-foreground select-none hover:text-foreground/80 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:min-h-11 pointer-coarse:min-h-11"
-      >
-        <span className="flex min-w-0 items-center gap-1.5">
-          <span className="truncate">{title}</span>
-          {count !== undefined && count > 0 && (
-            <span className="text-xs font-normal text-muted-foreground tabular-nums">{count}</span>
-          )}
+  const content = (
+    <>
+      {label}
+      {count > 0 && (
+        <span className="ml-1 text-xs text-muted-foreground tabular-nums" data-testid={countTestId}>
+          {count}
         </span>
-        <NavIcon
-          name="chevronRight"
-          className={`size-3.5 shrink-0 text-muted-foreground transition-transform ${open ? 'rotate-90' : ''}`}
-        />
-      </button>
-      {open && (
-        <div id={contentId} className="mt-2.5 space-y-2.5">
-          {children}
-        </div>
       )}
-    </div>
+    </>
+  );
+  if (!tooltip) {
+    return (
+      <TabsTrigger value={value} className="flex-none px-1 text-xs" data-testid={testId}>
+        {content}
+      </TabsTrigger>
+    );
+  }
+  return (
+    <Tooltip>
+      <TooltipTrigger render={<TabsTrigger value={value} className="flex-none px-1 text-xs" data-testid={testId} />}>
+        {content}
+      </TooltipTrigger>
+      <TooltipContent>{tooltip}</TooltipContent>
+    </Tooltip>
   );
 }
 
@@ -676,7 +682,7 @@ export function ContactPanel({
           <PaneError message={errorMessage(effectiveError)} onRetry={() => void detail.refetch()} testId="panel-error" />
         </div>
       )}
-      <aside ref={panelRef} aria-label={t('title')} className={hidePanelContent ? 'hidden' : 'flex flex-col text-sm'} data-testid="contact-panel">
+      <aside ref={panelRef} aria-label={t('title')} className={hidePanelContent ? 'hidden' : 'ludy-pane flex flex-col text-sm'} data-testid="contact-panel">
         {showPrivatePanel && (
           <div className="flex items-start gap-2.5 border-b border-border/60 p-4 pb-3">
             <ConversationAvatar name={name} provider={c.channel.provider} size="lg" />
@@ -702,36 +708,28 @@ export function ContactPanel({
         <Tabs defaultValue="info" className="gap-0">
           <div className="border-b border-border/60 px-4">
             <TabsList variant="line" aria-label={t('tabs.label')} className="h-9 w-full justify-start gap-3 p-0">
-              <TabsTrigger value="info" className="flex-none px-1 text-xs" data-testid="contact-tab-info">
-                {t('tabs.info')}
-                {openDealsCount > 0 && (
-                  <span
-                    className="ml-1 text-xs text-muted-foreground tabular-nums"
-                    title={t('tabs.dealsCount', { count: String(openDealsCount) })}
-                    data-testid="contact-tab-info-count"
-                  >
-                    {openDealsCount}
-                  </span>
-                )}
-              </TabsTrigger>
-              <TabsTrigger value="work" className="flex-none px-1 text-xs" data-testid="contact-tab-work">
-                {t('tabs.work')}
-                {workCount > 0 && (
-                  <span
-                    className="ml-1 text-xs text-muted-foreground tabular-nums"
-                    title={others.length === 0 && tasksCount > 0 ? t('tabs.tasksCount', { count: String(tasksCount) }) : undefined}
-                    data-testid="contact-tab-work-count"
-                  >
-                    {workCount}
-                  </span>
-                )}
-              </TabsTrigger>
+              <ContactTabTrigger
+                value="info"
+                testId="contact-tab-info"
+                label={t('tabs.info')}
+                count={openDealsCount}
+                countTestId="contact-tab-info-count"
+                tooltip={openDealsCount > 0 ? t('tabs.dealsCount', { count: String(openDealsCount) }) : undefined}
+              />
+              <ContactTabTrigger
+                value="work"
+                testId="contact-tab-work"
+                label={t('tabs.work')}
+                count={workCount}
+                countTestId="contact-tab-work-count"
+                tooltip={others.length === 0 && tasksCount > 0 ? t('tabs.tasksCount', { count: String(tasksCount) }) : undefined}
+              />
             </TabsList>
           </div>
-          <TabsContent value="info" keepMounted className="px-4 py-2">
+          <TabsContent value="info" keepMounted className="space-y-2.5 p-3">
             {showPrivatePanel && (
-              <SidebarSection title={t('sections.mainInfo')} defaultOpen>
-                <dl className="grid grid-cols-[4.75rem_minmax(0,1fr)] items-baseline gap-x-2 gap-y-1.5 text-xs">
+              <DisclosureCard title={t('sections.mainInfo')} defaultOpen>
+                <dl className="ludy-contact-dl grid grid-cols-[4.75rem_minmax(0,1fr)] items-baseline gap-x-2 gap-y-1.5 text-xs">
                   <dt className="text-muted-foreground">{t('sections.channel')}</dt>
                   <dd className="flex min-w-0 items-center gap-1.5 text-foreground">
                     <ChannelCornerBadge provider={c.channel.provider} className="size-3.5" />
@@ -750,7 +748,7 @@ export function ContactPanel({
                     </>
                   )}
                 </dl>
-              </SidebarSection>
+              </DisclosureCard>
             )}
             {showPrivatePanel && !hidePanelContent && detail.data.shareConsent && (
               <div className="border-b border-border/60 py-2.5">
@@ -758,11 +756,13 @@ export function ContactPanel({
               </div>
             )}
             {canWriteThread && (
-              <SidebarSection title={t('sections.crmLink')} defaultOpen>
-                {showPrivatePanel && c.contact.partyId === null && <ContactSuggestions conversationId={conversationId} lastSeq={c.lastSeq} enabled={!paused && !hidePanelContent} />}
-                {!hidePanelContent && !effectiveError && c.contact.partyId !== null && c.contact.partyLinkedBy === 'grant' && <ConfirmAppLink conversationId={conversationId} partyId={c.contact.partyId} />}
-                <LinkContact key={`${conversationId}:${c.contact.partyId ?? ''}`} conversationId={conversationId} defaultName={c.contact.displayName ?? ''} hasParty={c.contact.partyId !== null} paused={hidePanelContent} masked={Boolean(effectiveError)} />
-              </SidebarSection>
+              <DisclosureCard title={t('sections.crmLink')} defaultOpen>
+                <div className="space-y-2.5">
+                  {showPrivatePanel && c.contact.partyId === null && <ContactSuggestions conversationId={conversationId} lastSeq={c.lastSeq} enabled={!paused && !hidePanelContent} />}
+                  {!hidePanelContent && !effectiveError && c.contact.partyId !== null && c.contact.partyLinkedBy === 'grant' && <ConfirmAppLink conversationId={conversationId} partyId={c.contact.partyId} />}
+                  <LinkContact key={`${conversationId}:${c.contact.partyId ?? ''}`} conversationId={conversationId} defaultName={c.contact.displayName ?? ''} hasParty={c.contact.partyId !== null} paused={hidePanelContent} masked={Boolean(effectiveError)} />
+                </div>
+              </DisclosureCard>
             )}
             {/* The customer's open deals and "Thêm cơ hội" (#3648): where the chat turns into a sale. Everyone who can read the thread reads the deals; only those who may write add one. */}
             {showPrivatePanel && !hidePanelContent && c.contact.partyId !== null && crmInstalled && (
@@ -811,7 +811,7 @@ export function ContactPanel({
             )}
             {showPrivatePanel && isAdmin && !hidePanelContent && <PersonalDataSection detail={detail.data} contactName={name} onErased={onErased} />}
           </TabsContent>
-          <TabsContent value="work" keepMounted className="space-y-3 px-4 py-3">
+          <TabsContent value="work" keepMounted className="space-y-3 p-3">
             <ConversationTasks key={`tasks:${conversationId}`} conversationId={conversationId} channelName={c.channel.displayName} canWrite={canWriteThread} paused={paused || hidePanelContent} />
             {/* Vy about this customer's meetings (#5980 step 2, #8164): a thread with a linked contact and a verified sender (never unverified email, bio inquiry, or lead); the server decides again from the thread. */}
             {showPrivatePanel && !hidePanelContent && c.contact.partyId !== null && meetingsInstalled() && c.kind !== 'lead' && c.senderUnverified !== true && (c.kind !== 'email' || c.senderUnverified === false) && (
@@ -847,7 +847,11 @@ export function ContactPanel({
               </div>
             )}
             {showPrivatePanel && (
-              <SidebarSection title={t('others')} count={others.length} defaultOpen={others.length > 0}>
+              <DisclosureCard
+                title={t('others')}
+                badge={others.length > 0 ? <Badge variant="outline" className="tabular-nums">{others.length}</Badge> : undefined}
+                defaultOpen={others.length > 0}
+              >
                 {others.length === 0 ? (
                   <p className="text-xs text-muted-foreground">{t('noOthers')}</p>
                 ) : (
@@ -857,7 +861,7 @@ export function ContactPanel({
                     ))}
                   </ul>
                 )}
-              </SidebarSection>
+              </DisclosureCard>
             )}
           </TabsContent>
         </Tabs>

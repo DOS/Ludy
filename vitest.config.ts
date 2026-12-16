@@ -43,6 +43,11 @@ export default defineConfig({
           testTimeout: 30_000,
           // A suite's beforeAll builds a database from every migration, about 10 s on CI by November 2026; 60 s leaves room.
           hookTimeout: 60_000,
+          // One migrated template database per run, cloned for each test database instead of replaying every migration
+          // (#9386); the files in tools/test-db/direct-migrate.ts and any call that is not a plain fresh migration still
+          // migrate for real.
+          globalSetup: ['tools/test-db/global-setup.ts'],
+          setupFiles: ['tools/test-db/setup.ts'],
         },
       },
     ],

@@ -2,7 +2,7 @@
 // Stage 23 (S23-1, #8478): Contract expiry & Labor Code Art. 20 lifecycle queue
 // with 1-click PDPL-safe Zalo OA / Telegram / Slack reminders.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useState } from 'react';
+import { startTransition, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   HR_CONTRACT_LIFECYCLE_MILESTONES,
@@ -18,9 +18,11 @@ import { Card } from '@ludy/ui/components/card';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
-import { DataTable, Empty, ErrorText, Notice, TableSkeleton } from './ui.tsx';
+import { HrDataTableSkeleton } from './hr/hr-skeletons.tsx';
+import { DataTable, Empty, ErrorText, Notice } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { toast } from '../lib/toast.ts';
 
 const ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
 const PHONE_TARGET = 'min-h-11';
@@ -67,6 +69,7 @@ export function HrContractLifecyclePanel({
   onHandleEmployee?: ((employeeId: string, item: HrContractLifecycleQueueItem) => void) | undefined;
 }) {
   const t = useTranslations('hrEmployees.contractLifecycle');
+  const tt = useTranslations('hrEmployees.toast');
   const f = useFormat();
   const [legalEntityId, setLegalEntityId] = useState(selectedEntityOverride ?? '');
   const [milestoneFilter, setMilestoneFilter] = useState<HrContractLifecycleMilestone | ''>('');
@@ -100,7 +103,18 @@ export function HrContractLifecyclePanel({
       }),
     onSuccess: async (res) => {
       setLastDispatch(res);
+      toast(
+        t('dispatchSummary', {
+          queued: f.number(res.queuedCount),
+          deduplicated: f.number(res.deduplicatedCount),
+          skipped: f.number(res.skippedNoChannelCount),
+        }),
+        'success',
+      );
       await queryClient.invalidateQueries({ queryKey: orpc.hr.contract.key() });
+    },
+    onError: (err) => {
+      toast(tt('actionFailed', { message: errorMessage(err) }), 'error');
     },
   });
 
@@ -148,13 +162,13 @@ export function HrContractLifecyclePanel({
               </Badge>
             )}
           </div>
-          <p className="text-xs text-subtle-foreground">{t('subtitle')}</p>
+          <p className="text-xs text-muted-foreground">{t('subtitle')}</p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           {entityOptions.length > 1 && (
             <div className="flex items-center gap-2">
-              <Label htmlFor="hr-contract-lifecycle-entity" className="text-xs text-subtle-foreground">
+              <Label htmlFor="hr-contract-lifecycle-entity" className="text-xs text-muted-foreground">
                 {t('legalEntityLabel')}
               </Label>
               <NativeSelect
@@ -162,8 +176,11 @@ export function HrContractLifecyclePanel({
                 className={PHONE_SELECT}
                 value={activeLegalEntityId}
                 onChange={(e) => {
-                  setLegalEntityId(e.target.value);
-                  setLastDispatch(null);
+                  const nextEntity = e.target.value;
+                  startTransition(() => {
+                    setLegalEntityId(nextEntity);
+                    setLastDispatch(null);
+                  });
                 }}
                 data-testid="hr-contract-lifecycle-entity"
               >
@@ -217,7 +234,7 @@ export function HrContractLifecyclePanel({
       )}
 
       {queueOverride === undefined && errorOverride === undefined && queueQuery.isPending ? (
-        <TableSkeleton columns={6} rows={2} />
+        <HrDataTableSkeleton columns={6} rows={3} showFilterBar testId="hr-contract-lifecycle-skeleton" />
       ) : queryError ? (
         <div role="alert" data-testid="hr-contract-lifecycle-error">
           <ErrorText>{errorMessage(queryError)}</ErrorText>
@@ -229,8 +246,9 @@ export function HrContractLifecyclePanel({
               type="button"
               size="sm"
               variant={milestoneFilter === '' ? 'default' : 'outline'}
+              aria-pressed={milestoneFilter === ''}
               className={PHONE_TARGET}
-              onClick={() => setMilestoneFilter('')}
+              onClick={() => startTransition(() => setMilestoneFilter(''))}
               data-testid="hr-contract-lifecycle-filter-all"
             >
               {t('filterAll', { count: f.number(filterButtonCount('')) })}
@@ -241,8 +259,9 @@ export function HrContractLifecyclePanel({
                 type="button"
                 size="sm"
                 variant={milestoneFilter === m ? 'default' : 'outline'}
+                aria-pressed={milestoneFilter === m}
                 className={PHONE_TARGET}
-                onClick={() => setMilestoneFilter(m)}
+                onClick={() => startTransition(() => setMilestoneFilter(m))}
                 data-testid={`hr-contract-lifecycle-filter-${m}`}
               >
                 {t(`filterMilestone.${m}`, { count: f.number(filterButtonCount(m)) })}
@@ -272,7 +291,7 @@ export function HrContractLifecyclePanel({
                   <TableCell data-label={t('colEmployee')}>
                     <div className="space-y-0.5">
                       <span className="font-medium text-foreground">{item.displayName}</span>
-                      <p className="text-xs text-subtle-foreground">{item.employeeCode}</p>
+                      <p className="text-xs text-muted-foreground">{item.employeeCode}</p>
                     </div>
                   </TableCell>
                   <TableCell data-label={t('colDepartment')}>{item.departmentName ?? '-'}</TableCell>
@@ -303,7 +322,7 @@ export function HrContractLifecyclePanel({
                             ? f.date(item.contractEndOn)
                             : '-'}
                       </span>
-                      <p className="text-xs text-subtle-foreground">
+                      <p className="text-xs text-muted-foreground">
                         {contractLifecycleDaysHint(item.daysDelta, t, f)}
                         {item.consecutiveFixedTermCount > 0
                           ? ` | ${t('fixedTermSeq', { count: f.number(item.consecutiveFixedTermCount) })}`

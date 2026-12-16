@@ -668,7 +668,7 @@ export class HttpHashAnchorProvider implements HashAnchorProvider {
     }
 
     const anchoredAtRaw = normalizeOptionalRef(data.anchoredAt, 'anchoredAt', true);
-    const parsedTime = Date.parse(anchoredAtRaw);
+    const parsedTime = parseStrictIso8601(anchoredAtRaw);
     if (Number.isNaN(parsedTime)) {
       throw new HashAnchorError('invalid_response', 'anchoredAt must be a valid ISO-8601 timestamp');
     }
@@ -746,4 +746,46 @@ export class HttpHashAnchorProvider implements HashAnchorProvider {
       ...(reason !== undefined ? { reason } : {}),
     };
   }
+}
+
+export function parseStrictIso8601(raw: string | undefined | null): number {
+  if (!raw) return NaN;
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(Z|[+-]\d{2}:\d{2})$/.exec(raw);
+  if (!match) return NaN;
+
+  const year = parseInt(match[1] || '', 10);
+  const month = parseInt(match[2] || '', 10);
+  const day = parseInt(match[3] || '', 10);
+  const hour = parseInt(match[4] || '', 10);
+  const minute = parseInt(match[5] || '', 10);
+  const second = parseInt(match[6] || '', 10);
+  const tz = match[7] || '';
+
+  if (tz !== 'Z') {
+    const tzHours = parseInt(tz.slice(1, 3), 10);
+    const tzMinutes = parseInt(tz.slice(4, 6), 10);
+    if (tzHours > 23 || tzMinutes > 59) return NaN;
+  }
+
+  const checkDate = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
+  if (year >= 0 && year < 100) {
+    checkDate.setUTCFullYear(year);
+  }
+  if (
+    checkDate.getUTCFullYear() !== year ||
+    checkDate.getUTCMonth() + 1 !== month ||
+    checkDate.getUTCDate() !== day ||
+    checkDate.getUTCHours() !== hour ||
+    checkDate.getUTCMinutes() !== minute ||
+    checkDate.getUTCSeconds() !== second
+  ) {
+    return NaN;
+  }
+
+  return Date.parse(raw);
+}
+
+
+export function isSimulatedSandboxAnchorReceipt(receipt: { providerId?: string | null; txId?: string | null }): boolean {
+  return receipt.providerId === 'sandbox' || (typeof receipt.txId === 'string' && receipt.txId.startsWith('sbx-anchor-'));
 }

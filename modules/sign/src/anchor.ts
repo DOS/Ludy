@@ -10,6 +10,9 @@ import {
   type SignAnchorRecordResult,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, type CommandContext } from '@ludy/kernel-runtime';
+export function isSimulatedSandboxAnchorReceipt(receipt: { providerId?: string | null; txId?: string | null }): boolean {
+  return receipt.providerId === 'sandbox' || (typeof receipt.txId === 'string' && receipt.txId.startsWith('sbx-anchor-'));
+}
 import { signManifest } from './manifest.ts';
 import type { SignCommandList } from './shared.ts';
 
@@ -18,6 +21,44 @@ const SHA256_LOWER_HEX_RE = /^[0-9a-f]{64}$/;
 const MERKLE_LEAF_PREFIX = Buffer.from([0x00]);
 const MERKLE_NODE_PREFIX = Buffer.from([0x01]);
 const MAX_MERKLE_PROOF_DEPTH = 64;
+
+function parseStrictIso8601(raw: string | undefined | null): number {
+  if (!raw) return NaN;
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(Z|[+-]\d{2}:\d{2})$/.exec(raw);
+  if (!match) return NaN;
+
+  const year = parseInt(match[1] || '', 10);
+  const month = parseInt(match[2] || '', 10);
+  const day = parseInt(match[3] || '', 10);
+  const hour = parseInt(match[4] || '', 10);
+  const minute = parseInt(match[5] || '', 10);
+  const second = parseInt(match[6] || '', 10);
+  const tz = match[7] || '';
+
+  if (tz !== 'Z') {
+    const tzHours = parseInt(tz.slice(1, 3), 10);
+    const tzMinutes = parseInt(tz.slice(4, 6), 10);
+    if (tzHours > 23 || tzMinutes > 59) return NaN;
+  }
+
+  const checkDate = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
+  if (year >= 0 && year < 100) {
+    checkDate.setUTCFullYear(year);
+  }
+  if (
+    checkDate.getUTCFullYear() !== year ||
+    checkDate.getUTCMonth() + 1 !== month ||
+    checkDate.getUTCDate() !== day ||
+    checkDate.getUTCHours() !== hour ||
+    checkDate.getUTCMinutes() !== minute ||
+    checkDate.getUTCSeconds() !== second
+  ) {
+    return NaN;
+  }
+
+  return Date.parse(raw);
+}
+
 
 // Constant-time verification of a domain-separated SHA-256 Merkle inclusion proof (ADR-0069 section 4.3).
 export function verifyAnchorMerkleProof(
@@ -129,6 +170,8 @@ const signAnchorRecord = defineCommand({
       'explorer_url_template',
       'anchored_at',
       'error_message',
+      'batch_id',
+      'attempt_count',
       'updated_at',
     ]),
   ],
@@ -158,7 +201,7 @@ const signAnchorRecord = defineCommand({
 
     let anchoredAtDate: Date | null = null;
     if (input.anchoredAt !== undefined && input.anchoredAt !== null) {
-      const parsed = Date.parse(input.anchoredAt);
+      const parsed = parseStrictIso8601(input.anchoredAt);
       if (Number.isNaN(parsed)) {
         throw new DomainError('SIGN_ANCHOR_INVALID_TIMESTAMP', 422, 'anchoredAt must be a valid ISO-8601 timestamp');
       }
@@ -187,22 +230,33 @@ const signAnchorRecord = defineCommand({
 
     const existing = await ctx.trx
       .selectFrom('ludy_sign.envelope_anchor_receipt')
-      .select(['id', 'status'])
+      .select(['id', 'status', 'provider_id', 'tx_id', 'attempt_count', 'batch_id'])
       .where('org_id', '=', ctx.orgId)
       .where('envelope_id', '=', input.envelopeId)
       .forUpdate()
       .executeTakeFirst();
 
-    // Once settled as 'anchored', the receipt is immutable: never downgrade or overwrite it.
+    const existingIsSandbox = existing ? isSimulatedSandboxAnchorReceipt({ providerId: existing.provider_id, txId: existing.tx_id ?? null }) : false;
+    const newIsSandbox = isSimulatedSandboxAnchorReceipt({ providerId: input.providerId, txId: input.txId ?? null });
+
+    // Once settled as 'anchored', the receipt is immutable: never downgrade or overwrite it,
+    // unless the existing receipt is a simulated sandbox one and the new one is real (not sandbox).
     if (existing?.status === 'anchored') {
-      return { envelopeId: input.envelopeId, status: 'anchored', recorded: false };
+      if (!existingIsSandbox || newIsSandbox) {
+        return { envelopeId: input.envelopeId, status: 'anchored', recorded: false };
+      }
     }
 
     const now = new Date();
     const proofJson = JSON.stringify(input.merkleProof);
 
     if (existing) {
-      const updated = await ctx.trx
+      let nextAttemptCount = existing.attempt_count ?? 0;
+      if (input.incrementAttempt === true) {
+        nextAttemptCount = Math.min(nextAttemptCount + 1, 100);
+      }
+
+      const baseQuery = ctx.trx
         .updateTable('ludy_sign.envelope_anchor_receipt')
         .set({
           sealed_sha256: input.sealedSha256,
@@ -216,13 +270,18 @@ const signAnchorRecord = defineCommand({
           explorer_url_template: explorerTemplate,
           anchored_at: anchoredAtDate,
           error_message: input.errorMessage ?? null,
+          batch_id: input.batchId !== undefined ? input.batchId : existing.batch_id,
+          attempt_count: nextAttemptCount,
           updated_at: now,
         })
         .where('org_id', '=', ctx.orgId)
-        .where('envelope_id', '=', input.envelopeId)
-        .where('status', '!=', 'anchored')
-        .returning('id')
-        .executeTakeFirst();
+        .where('envelope_id', '=', input.envelopeId);
+
+      const query = (existing.status === 'anchored' && existingIsSandbox && !newIsSandbox)
+        ? baseQuery
+        : baseQuery.where('status', '!=', 'anchored');
+
+      const updated = await query.returning('id').executeTakeFirst();
       if (!updated) {
         return { envelopeId: input.envelopeId, status: 'anchored', recorded: false };
       }
@@ -243,6 +302,8 @@ const signAnchorRecord = defineCommand({
           explorer_url_template: explorerTemplate,
           anchored_at: anchoredAtDate,
           error_message: input.errorMessage ?? null,
+          batch_id: input.batchId ?? null,
+          attempt_count: input.incrementAttempt ? 1 : 0,
         })
         .execute();
     }

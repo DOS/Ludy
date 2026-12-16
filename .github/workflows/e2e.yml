@@ -15,23 +15,22 @@ concurrency:
 
 jobs:
   # The suite ran as one job: 130 tests one after another took 22 to 24 minutes against a 25-minute timeout (#2788). It runs in
-  # five shards now (four until #3756: the measured time of the suite had grown to about 2500 s of tests, a 20-minute job with the stack
-  # build and the browser install no longer had room for a slow runner), each its own job with its own docker compose stack (fresh volumes), balanced by measured file time
+  # ten shards now (four until #3756, five until #9387: five shards ran about 22 minutes of wall time with the suite past 3900 s of planned
+  # tests), each its own job with its own docker compose stack (fresh volumes), balanced by measured file time
   # (tools/ci/e2e-shards.mjs, times in tools/ci/e2e-test-times.json). A spec file is never split and never skipped:
   # tools/test/e2e-shards.test.ts checks that every file is in exactly one shard. The required check "Playwright on docker
   # compose" is the gate job below, which passes only when every shard passed.
   shard:
-    name: Playwright shard ${{ matrix.shard }} of 5
+    name: Playwright shard ${{ matrix.shard }} of 10
     runs-on: ubuntu-latest
-    # Measured on dev (2026-12-02, #3756): about 2 to 3 minutes of setup (Chromium with its system packages, the stack build) and,
-    # with four shards, 7 to 13 minutes of tests. Five shards plan about 505 s of tests each (about 9 minutes with the runner's
-    # overhead), 12 minutes in all. The browser install alone took 6 minutes once, so 25 minutes leaves twice the measured time
-    # and still cancels a hung job.
+    # Measured on dev (2026-12-02, #3756): about 2 to 3 minutes of setup (Chromium with its system packages, the stack build). Ten
+    # shards plan about 400 s of tests each (#9387: about 7 minutes of tests, 9 to 10 with the setup). The browser install alone
+    # took 6 minutes once, so 25 minutes leaves twice the measured time and still cancels a hung job.
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        shard: ['1', '2', '3', '4', '5']
+        shard: ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -126,7 +125,7 @@ jobs:
           SHARD: ${{ matrix.shard }}
         run: |
           echo "E2E_SHARD_STARTED=$(date +%s)" >> "$GITHUB_ENV"
-          mapfile -t files < <(node tools/ci/e2e-shards.mjs "$SHARD" 5)
+          mapfile -t files < <(node tools/ci/e2e-shards.mjs "$SHARD" 10)
           echo "Running ${#files[@]} spec files"
           pnpm --filter @ludy/e2e exec playwright test "${files[@]}"
 
@@ -139,8 +138,8 @@ jobs:
           started="${E2E_SHARD_STARTED:-}"
           [ -n "$started" ] || exit 0
           elapsed=$(( $(date +%s) - started ))
-          planned=$(node tools/ci/e2e-shards.mjs --plan 5 | awk -F'|' -v n="$SHARD" '$2 ~ "^ "n" of" { gsub(/ /, "", $4); print $4 "s" }')
-          printf 'Playwright shard %s of 5: tests ran %dm%02ds (planned test time %s, job timeout 25m)\n' "$SHARD" $((elapsed / 60)) $((elapsed % 60)) "$planned" >> "$GITHUB_STEP_SUMMARY"
+          planned=$(node tools/ci/e2e-shards.mjs --plan 10 | awk -F'|' -v n="$SHARD" '$2 ~ "^ "n" of" { gsub(/ /, "", $4); print $4 "s" }')
+          printf 'Playwright shard %s of 10: tests ran %dm%02ds (planned test time %s, job timeout 25m)\n' "$SHARD" $((elapsed / 60)) $((elapsed % 60)) "$planned" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Stack logs
         if: failure()

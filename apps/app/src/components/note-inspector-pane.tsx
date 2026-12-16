@@ -2,7 +2,7 @@
 // Collapsible Right Inspector slide-over pane for Notes (Wave 14D Slice 1, #6953; Wave 20 Slice 3, Refs #9020):
 // Organizes TOC (Outline), Discussion Comments, Details (Notebook, Tags, Links, Backlinks, History, Templates),
 // and @Vy tools into 4 clean tabs while preserving all existing test selectors and RLS guards.
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode, type Ref } from 'react';
 import { useTranslations } from 'use-intl';
 import type { Note, NoteLinkTargetInput, NoteListView, NotebookSummary } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
@@ -39,7 +39,95 @@ export function resolveEffectiveInspectorTab(
 }
 
 const INSPECTOR_SHELL_CLASS =
-  'fixed inset-y-0 right-0 z-40 flex w-full max-w-sm flex-col overflow-y-auto border-l border-border bg-background p-4 shadow-sm lg:static lg:z-auto lg:w-80 lg:max-w-none lg:shrink-0 lg:bg-muted/20 lg:shadow-none';
+  'relative z-10 flex h-full w-full max-w-sm flex-col overflow-hidden border-l border-border bg-background shadow-sm motion-safe:transition-[margin-right,translate,transform,opacity] motion-safe:duration-(--dur-med) motion-safe:ease-(--ease-out-expo) lg:static lg:z-auto lg:h-auto lg:w-80 lg:max-w-none lg:shrink-0 lg:bg-muted/20 lg:shadow-none';
+
+function InspectorShellFrame({
+  panelRef,
+  entering = false,
+  closing = false,
+  hiddenBelowLg = false,
+  onClose,
+  children,
+}: {
+  panelRef?: Ref<HTMLElement> | undefined;
+  entering?: boolean | undefined;
+  closing?: boolean | undefined;
+  hiddenBelowLg?: boolean | undefined;
+  onClose?: (() => void) | undefined;
+  children: ReactNode;
+}) {
+  const t = useTranslations('notes');
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const hasOnClose = Boolean(onClose);
+
+  useEffect(() => {
+    if (!hasOnClose || typeof window === 'undefined') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.key !== 'Escape') return;
+      onCloseRef.current?.();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [hasOnClose]);
+
+  const hiddenVisual = entering || closing;
+
+  return (
+    <div
+      className={cn(
+        'pointer-events-none fixed inset-0 z-40 flex justify-end overflow-hidden lg:contents',
+        hiddenBelowLg && 'hidden lg:contents',
+      )}
+    >
+      {onClose && !hiddenBelowLg && (
+        <div
+          aria-hidden="true"
+          onClick={closing ? undefined : onClose}
+          className={cn(
+            'fixed inset-0 bg-foreground/20 motion-safe:transition-opacity motion-safe:duration-(--dur-med) motion-safe:ease-out lg:hidden',
+            hiddenVisual ? 'pointer-events-none opacity-0' : 'pointer-events-auto opacity-100',
+          )}
+        />
+      )}
+      <aside
+        ref={panelRef}
+        data-testid="notes-right-inspector"
+        data-state={closing ? 'closing' : entering ? 'opening' : 'open'}
+        inert={closing ? true : undefined}
+        aria-label={t('inspector.label')}
+        className={cn(
+          INSPECTOR_SHELL_CLASS,
+          hiddenVisual
+            ? 'opacity-0 max-lg:translate-x-6 lg:-mr-80 lg:translate-x-4'
+            : 'opacity-100 max-lg:translate-x-0 lg:mr-0 lg:translate-x-0',
+          closing ? 'pointer-events-none' : 'pointer-events-auto',
+          hiddenBelowLg && 'hidden lg:flex',
+        )}
+      >
+        <div className="flex min-h-0 w-full flex-1 flex-col overflow-y-auto p-4">
+          <div className="flex items-center justify-between gap-2 border-b border-border pb-2.5">
+            <h2 className="text-xs font-semibold tracking-wide text-foreground uppercase">{t('inspector.title')}</h2>
+            {onClose && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={onClose}
+                aria-label={t('inspector.close')}
+                data-testid="note-inspector-close-btn"
+                className="size-7 p-0 max-md:min-h-11 max-md:min-w-11"
+              >
+                <ProjectIcon name="remove" className="size-3.5" />
+              </Button>
+            )}
+          </div>
+          {children}
+        </div>
+      </aside>
+    </div>
+  );
+}
 
 export interface NoteInspectorPaneProps {
   note: Note;
@@ -88,64 +176,36 @@ export interface NoteInspectorPaneProps {
   onOpenSaveTemplate?: (() => void) | undefined;
   onOpenStandardizeSop?: (() => void) | undefined;
   onOpenProjectKickoff?: (() => void) | undefined;
+  panelRef?: Ref<HTMLElement> | undefined;
+  entering?: boolean | undefined;
+  closing?: boolean | undefined;
 }
 
 export function NoteInspectorPaneEmpty({
   onClose,
   hiddenBelowLg = false,
+  panelRef,
+  entering = false,
+  closing = false,
 }: {
   onClose?: (() => void) | undefined;
   hiddenBelowLg?: boolean | undefined;
+  panelRef?: Ref<HTMLElement> | undefined;
+  entering?: boolean | undefined;
+  closing?: boolean | undefined;
 }) {
   const t = useTranslations('notes');
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
-
-  const hasOnClose = Boolean(onClose);
-
-  useEffect(() => {
-    if (!hasOnClose || typeof window === 'undefined') return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.key !== 'Escape') return;
-      onCloseRef.current?.();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [hasOnClose]);
 
   return (
-    <>
-      {onClose && !hiddenBelowLg && (
-        <div
-          aria-hidden="true"
-          onClick={onClose}
-          className="fixed inset-0 z-30 bg-foreground/20 lg:hidden"
-        />
-      )}
-      <aside
-        data-testid="notes-right-inspector"
-        aria-label={t('inspector.label')}
-        className={cn(INSPECTOR_SHELL_CLASS, hiddenBelowLg && 'hidden lg:flex')}
-      >
-        <div className="flex items-center justify-between gap-2 border-b border-border pb-2.5">
-          <h2 className="text-xs font-semibold tracking-wide text-foreground uppercase">{t('inspector.title')}</h2>
-          {onClose && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={onClose}
-              aria-label={t('inspector.close')}
-              data-testid="note-inspector-close-btn"
-              className="size-7 p-0 max-md:min-h-11 max-md:min-w-11"
-            >
-              <ProjectIcon name="remove" className="size-3.5" />
-            </Button>
-          )}
-        </div>
-        <p className="mt-3 text-xs text-muted-foreground">{t('inspector.emptyHint')}</p>
-      </aside>
-    </>
+    <InspectorShellFrame
+      panelRef={panelRef}
+      entering={entering}
+      closing={closing}
+      hiddenBelowLg={hiddenBelowLg}
+      onClose={onClose}
+    >
+      <p className="mt-3 text-xs text-muted-foreground">{t('inspector.emptyHint')}</p>
+    </InspectorShellFrame>
   );
 }
 
@@ -196,6 +256,9 @@ export function NoteInspectorPane({
   onOpenSaveTemplate,
   onOpenStandardizeSop,
   onOpenProjectKickoff,
+  panelRef,
+  entering = false,
+  closing = false,
 }: NoteInspectorPaneProps) {
   const t = useTranslations('notes');
   const f = useFormat();
@@ -205,21 +268,6 @@ export function NoteInspectorPane({
     if (controlledTab === undefined) setInternalTab(next);
     onTabChange?.(next);
   };
-
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
-
-  const hasOnClose = Boolean(onClose);
-
-  useEffect(() => {
-    if (!hasOnClose || typeof window === 'undefined') return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.key !== 'Escape') return;
-      onCloseRef.current?.();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [hasOnClose]);
 
   const canShowOutline = !inTrash;
   const canShowComments = !inTrash && note.visibility === 'org' && writer;
@@ -237,36 +285,7 @@ export function NoteInspectorPane({
   const saveBlocked = editable && (saveConflictOrError || summarySyncError);
 
   return (
-    <>
-      {onClose && (
-        <div
-          aria-hidden="true"
-          onClick={onClose}
-          className="fixed inset-0 z-30 bg-foreground/20 lg:hidden"
-        />
-      )}
-      <aside
-        data-testid="notes-right-inspector"
-        aria-label={t('inspector.label')}
-        className={INSPECTOR_SHELL_CLASS}
-      >
-        <div className="flex items-center justify-between gap-2 border-b border-border pb-2.5">
-          <h2 className="text-xs font-semibold tracking-wide text-foreground uppercase">{t('inspector.title')}</h2>
-          {onClose && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={onClose}
-              aria-label={t('inspector.close')}
-              data-testid="note-inspector-close-btn"
-              className="size-7 p-0 max-md:min-h-11 max-md:min-w-11"
-            >
-              <ProjectIcon name="remove" className="size-3.5" />
-            </Button>
-          )}
-        </div>
-
+    <InspectorShellFrame panelRef={panelRef} entering={entering} closing={closing} onClose={onClose}>
         <Tabs
           value={effectiveTab}
           onValueChange={(next) => setTab(next as NoteInspectorTab)}
@@ -565,7 +584,6 @@ export function NoteInspectorPane({
             </TabsContent>
           )}
         </Tabs>
-      </aside>
-    </>
+    </InspectorShellFrame>
   );
 }
