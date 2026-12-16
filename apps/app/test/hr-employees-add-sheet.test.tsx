@@ -442,9 +442,20 @@ async function typeInto(node: FakeDomNode | null, value: string): Promise<void> 
   expect(node).not.toBeNull();
   await act(async () => {
     if (!node) return;
+    if (node.tagName === 'INPUT' && node.type === '') node.type = 'text';
     valueSetter.call(node, value);
     node.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
   });
+}
+
+async function waitUntil(predicate: () => boolean, label: string, maxAttempts = 60): Promise<void> {
+  for (let i = 0; i < maxAttempts; i += 1) {
+    if (predicate()) return;
+    await act(async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 2));
+    });
+  }
+  throw new Error(`Timed out waiting for: ${label}`);
 }
 
 function activeEl(): FakeDomNode | null {
@@ -589,10 +600,18 @@ describe('HR /hr/employees Add Employee Sheet & directory-first layout (#9271)',
     await typeInto(sheetForm.querySelector('#hr-add-name'), 'Trần Văn Mới');
     await typeInto(sheetForm.querySelector('#hr-add-wage'), '18000000');
 
+    expect(sheetForm.querySelector('[data-testid="hr-employee-save"]')?.disabled).toBe(false);
+
     const formEl = sheetForm.querySelector('#hr-add-employee-form')!;
     await act(async () => {
       formEl.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
     });
+    await waitUntil(
+      () =>
+        apiSpies.addEmployee.mock.calls.length === 1 &&
+        container.querySelector('[data-testid="hr-employee-form"]') === null,
+      'employee add mutation and Sheet close',
+    );
 
     expect(apiSpies.addEmployee).toHaveBeenCalledTimes(1);
     expect(apiSpies.addEmployee).toHaveBeenCalledWith(
