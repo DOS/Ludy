@@ -86,7 +86,16 @@ interface PendingNoIdempotency {
   // yyyy-mm-dd; the test fails on any later day.
   expires: string;
 }
-const PENDING_NO_IDEMPOTENCY_COMMANDS: Readonly<Record<string, PendingNoIdempotency>> = {};
+const PENDING_NO_IDEMPOTENCY_COMMANDS: Readonly<Record<string, PendingNoIdempotency>> = {
+  'projects.calendar_feed.rotate': {
+    reason: 'returns one-time project calendar ICS feed token (#9409)',
+    expires: '2027-02-28',
+  },
+  'projects.calendar_feed.upsert': {
+    reason: 'returns one-time project calendar ICS feed token when creating a feed (#9409)',
+    expires: '2027-02-28',
+  },
+};
 
 // What is wrong between the commands that declare noIdempotency and the two lists, one line each.
 function noIdempotencyListProblems(
