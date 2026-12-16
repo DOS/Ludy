@@ -799,24 +799,99 @@ describe('optimistic cache helpers and safety invariants (#9224)', () => {
     expect(restoredAfterAssign[0]).toMatchObject({ assigneeUserId: null, intent: 'order_or_price', preview: 'Refetched list' });
   });
 
-  it('reverts detail status on failed reopen even when newer list forced statusKnown=false, and isolates or restarts cancelled fetches (#9224)', async () => {
+  it('reverts detail status and unfiltered lists on failed reopen even when newer list forced statusKnown=false, and isolates or restarts cancelled fetches (#9224, #9334)', async () => {
     const resolvedConv = makeSummary(id(12), { status: 'resolved', lastSeq: 4 });
     const d12Key = orpc.conversations.get.queryOptions({ input: { conversationId: id(12) } }).queryKey;
     const resolvedListKey: QueryKey = [['conversations', 'list'], { type: 'infinite', input: { status: 'resolved' } }];
+    const unfilteredInfiniteKey: QueryKey = [['conversations', 'list'], { type: 'infinite', input: {} }];
+    const unfilteredSearchKey: QueryKey = [['conversations', 'list'], { type: 'query', input: { q: 'Khách' } }];
     const countsKey = orpc.conversations.counts.queryOptions({ input: {} }).queryKey;
 
     testState.qc.setQueryData(d12Key, makeDetail(resolvedConv), { updatedAt: 1000 });
     testState.qc.setQueryData(resolvedListKey, { pages: [{ conversations: [resolvedConv], more: false }], pageParams: [undefined] }, { updatedAt: 2000 });
+    testState.qc.setQueryData(unfilteredInfiniteKey, { pages: [{ conversations: [resolvedConv], more: false }], pageParams: [undefined] }, { updatedAt: 2000 });
+    testState.qc.setQueryData(unfilteredSearchKey, { conversations: [resolvedConv] }, { updatedAt: 2000 });
     testState.qc.setQueryData(countsKey, { new: 0, pending: 0, resolved: 1, unread: 0 });
 
     const reopenRes = await applyOptimisticConversationStatus([id(12)], 'reopen', 'u1');
     expect(reopenRes.statusMeta.get(id(12))?.statusKnown).toBe(false);
     expect((testState.qc.getQueryData(d12Key) as ConversationDetail).conversation.status).toBe('new');
     expect((testState.qc.getQueryData(resolvedListKey) as { pages: Array<{ conversations: ConversationSummary[] }> }).pages[0]!.conversations).toHaveLength(0);
+    expect((testState.qc.getQueryData(unfilteredInfiniteKey) as { pages: Array<{ conversations: ConversationSummary[] }> }).pages[0]!.conversations[0]!.status).toBe('new');
+    expect((testState.qc.getQueryData(unfilteredSearchKey) as { conversations: ConversationSummary[] }).conversations[0]!.status).toBe('new');
 
     rollbackOptimisticConversationStatus(reopenRes);
     expect((testState.qc.getQueryData(d12Key) as ConversationDetail).conversation.status).toBe('resolved');
     expect((testState.qc.getQueryData(resolvedListKey) as { pages: Array<{ conversations: ConversationSummary[] }> }).pages[0]!.conversations).toHaveLength(1);
+    expect((testState.qc.getQueryData(unfilteredInfiniteKey) as { pages: Array<{ conversations: ConversationSummary[] }> }).pages[0]!.conversations[0]!.status).toBe('resolved');
+    expect((testState.qc.getQueryData(unfilteredSearchKey) as { conversations: ConversationSummary[] }).conversations[0]!.status).toBe('resolved');
+
+    // Unfiltered reopen with NO detail cache at all, partial onlyIds rollback, and concurrent status preservation.
+    const c13 = makeSummary(id(13), { status: 'resolved', lastSeq: 5 });
+    const c14 = makeSummary(id(14), { status: 'resolved', lastSeq: 6 });
+    const bulkUnfilteredKey: QueryKey = [['conversations', 'list'], { type: 'infinite', input: { assignee: 'me' } }];
+    testState.qc.setQueryData(bulkUnfilteredKey, { pages: [{ conversations: [c13, c14], more: false }], pageParams: [undefined] }, { updatedAt: 2000 });
+    const noDetailReopen = await applyOptimisticConversationStatus([id(13), id(14)], 'reopen', 'u1');
+    expect(noDetailReopen.statusMeta.get(id(13))?.statusKnown).toBe(false);
+    expect((testState.qc.getQueryData(bulkUnfilteredKey) as { pages: Array<{ conversations: ConversationSummary[] }> }).pages[0]!.conversations.map((c) => c.status)).toEqual(['new', 'new']);
+
+    // Partial rollback skips id(13) (stays 'new') and reverts id(14) back to 'resolved'.
+    rollbackOptimisticConversationStatus(noDetailReopen, [id(14)]);
+    expect((testState.qc.getQueryData(bulkUnfilteredKey) as { pages: Array<{ conversations: ConversationSummary[] }> }).pages[0]!.conversations.map((c) => c.status)).toEqual(['new', 'resolved']);
+
+    // Concurrent server update to 'pending' on id(13) is not overwritten when id(13) later rolls back.
+    testState.qc.setQueryData(bulkUnfilteredKey, { pages: [{ conversations: [{ ...c13, status: 'pending' }, c14], more: false }], pageParams: [undefined] }, { updatedAt: 3000 });
+    rollbackOptimisticConversationStatus(noDetailReopen, [id(13)]);
+    expect((testState.qc.getQueryData(bulkUnfilteredKey) as { pages: Array<{ conversations: ConversationSummary[] }> }).pages[0]!.conversations[0]!.status).toBe('pending');
+
+    // Fresh server push with status='new' (even deeply equal at same lastSeq and updatedAt) must NOT revert back to 'resolved',
+    // while concurrent optimistic assignee apply/rollback on another list still reverts status cleanly (including entryUpdatedAt === 0).
+    const c15 = makeSummary(id(15), { status: 'resolved', lastSeq: 5 });
+    const c16 = makeSummary(id(16), { status: 'resolved', assigneeUserId: null, lastSeq: 5 });
+    const allListKey: QueryKey = [['conversations', 'list'], { type: 'infinite', input: {} }];
+    const directListKey: QueryKey = [['conversations', 'list'], { type: 'infinite', input: { kind: 'comment_thread' } }];
+    const resolvedOnlyKey: QueryKey = [['conversations', 'list'], { type: 'infinite', input: { status: 'resolved' } }];
+    const c15DetailKey = orpc.conversations.get.queryOptions({ input: { conversationId: id(15) } }).queryKey;
+    testState.qc.setQueryData(allListKey, { pages: [{ conversations: [c15], more: false }], pageParams: [undefined] }, { updatedAt: 2000 });
+    testState.qc.setQueryData(resolvedOnlyKey, { pages: [{ conversations: [c15, c16], more: false }], pageParams: [undefined] }, { updatedAt: 2000 });
+    testState.qc.setQueryData(directListKey, { pages: [{ conversations: [c16], more: false }], pageParams: [undefined] }, { updatedAt: 0 });
+
+    const concurrentReopen = await applyOptimisticConversationStatus([id(15), id(16)], 'reopen', 'u1');
+    const assignC16 = await applyOptimisticConversationAssignee([id(16)], 'u2', 'u1');
+    // Server replaces allListKey with deeply equal status='new' (same lastSeq=5 and updatedAt=2000, bumping dataUpdateCount) AND pushes detail='new'.
+    const curAll = testState.qc.getQueryData(allListKey) as { pages: Array<{ conversations: ConversationSummary[] }>; pageParams: unknown[] };
+    testState.qc.setQueryData(
+      allListKey,
+      { ...curAll, pages: [{ conversations: [{ ...c15, status: 'new' }], more: false }] },
+      { updatedAt: 2000 },
+    );
+    testState.qc.setQueryData(c15DetailKey, makeDetail({ ...c15, status: 'new' }), { updatedAt: 2000 });
+    // Roll back assignee BEFORE rolling back status (directListKey stays in our epoch even from entryUpdatedAt=0).
+    rollbackOptimisticConversationAssignee(assignC16);
+
+    rollbackOptimisticConversationStatus(concurrentReopen);
+    const rolledAll = (testState.qc.getQueryData(allListKey) as { pages: Array<{ conversations: ConversationSummary[] }> }).pages[0]!.conversations;
+    const rolledDirect = (testState.qc.getQueryData(directListKey) as { pages: Array<{ conversations: ConversationSummary[] }> }).pages[0]!.conversations;
+    const rolledResolved = (testState.qc.getQueryData(resolvedOnlyKey) as { pages: Array<{ conversations: ConversationSummary[] }> }).pages[0]!.conversations;
+    expect(rolledAll[0]!.status).toBe('new');
+    expect((testState.qc.getQueryData(c15DetailKey) as ConversationDetail).conversation.status).toBe('new');
+    expect(rolledDirect[0]).toMatchObject({ id: id(16), status: 'resolved', assigneeUserId: null });
+    // Server confirmed c15 is 'new', so resolvedOnlyKey must NOT resurrect c15 as 'resolved', while c16 returns to resolvedOnlyKey.
+    expect(rolledResolved.map((c) => c.id)).toEqual([id(16)]);
+
+    // Reopen with cached fresh detail (statusKnown === true) also avoids resurrecting removed resolved rows or counts on external push.
+    const c17 = makeSummary(id(17), { status: 'resolved', lastSeq: 5 });
+    const c17DetailKey = orpc.conversations.get.queryOptions({ input: { conversationId: id(17) } }).queryKey;
+    testState.qc.setQueryData(c17DetailKey, makeDetail(c17), { updatedAt: 2000 });
+    testState.qc.setQueryData(resolvedOnlyKey, { pages: [{ conversations: [c17], more: false }], pageParams: [undefined] }, { updatedAt: 2000 });
+    testState.qc.setQueryData(countsKey, { new: 0, pending: 0, resolved: 1, unread: 0 });
+    const knownReopen = await applyOptimisticConversationStatus([id(17)], 'reopen', 'u1');
+    expect(knownReopen.statusMeta.get(id(17))?.statusKnown).toBe(true);
+    testState.qc.setQueryData(c17DetailKey, makeDetail({ ...c17, status: 'new' }), { updatedAt: 2000 });
+    rollbackOptimisticConversationStatus(knownReopen);
+    expect((testState.qc.getQueryData(c17DetailKey) as ConversationDetail).conversation.status).toBe('new');
+    expect((testState.qc.getQueryData(resolvedOnlyKey) as { pages: Array<{ conversations: ConversationSummary[] }> }).pages[0]!.conversations).toHaveLength(0);
+    expect(testState.qc.getQueryData(countsKey)).toEqual({ new: 1, pending: 0, resolved: 0, unread: 0 });
 
     // Completing A must NOT cancel unrelated conversation B's in-flight conversations.get fetch, while restarting A's own cancelled fetch on error.
     const convA = makeSummary(id(20), { status: 'new' });
