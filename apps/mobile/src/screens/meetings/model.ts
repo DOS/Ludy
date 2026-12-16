@@ -45,6 +45,18 @@ export type MinutesLinkItem = MinutesLinkItems['items'][number];
 export type MinutesLinkCreated = Awaited<ReturnType<LudyClient['meetings']['minutesLink']['create']>>;
 export type MinutesLinkRevoked = Awaited<ReturnType<LudyClient['meetings']['minutesLink']['revoke']>>;
 export type MinutesLinkSwitch = Awaited<ReturnType<LudyClient['meetings']['minutesLink']['switch']['get']>>;
+export type MeetingResultSaveInput = Parameters<LudyClient['meetings']['results']['saveSummary']>[0];
+export type MeetingResultSaved = Awaited<ReturnType<LudyClient['meetings']['results']['saveSummary']>>;
+export type MeetingSummaryStatus = Awaited<ReturnType<LudyClient['meetings']['results']['summaryStatus']>>;
+export type MeetingSummarized = Awaited<ReturnType<LudyClient['meetings']['results']['summarize']>>;
+export type MeetingSummaryCopied = Awaited<ReturnType<LudyClient['meetings']['results']['copySummary']>>;
+export type MeetingDraftReviewInput = Parameters<LudyClient['meetings']['results']['review']>[0];
+export type MeetingDraftReviewed = Awaited<ReturnType<LudyClient['meetings']['results']['review']>>;
+export type MeetingResultPublishInput = Parameters<LudyClient['meetings']['results']['publish']>[0];
+export type MeetingResultPublished = Awaited<ReturnType<LudyClient['meetings']['results']['publish']>>;
+export type MeetingSummaryTemplate = MeetingDetail['summaryTemplate'];
+export type MinutesTemplateCopy = NonNullable<MeetingDetail['minutesTemplate']>;
+export type TemplateSectionDef = MinutesTemplateCopy['sections'][number];
 export type ChartResult = Awaited<ReturnType<LudyClient['chart']['get']>>;
 export type ChartPosition = ChartResult['positions'][number];
 export type MeetingVisibility = MeetingListItem['visibility'];
@@ -72,6 +84,41 @@ export const AGENDA_PREP_ACTIONS_MAX = 3;
 export const AGENDA_PREP_LINE_MAX = 140;
 export const OPEN_ACTIONS_PAGE_LIMIT = 30;
 export const OPEN_ACTIONS_OFFSET_MAX = 1000;
+export const RESULT_SUMMARY_MAX = 8000;
+export const RESULT_DECISION_MAX = 500;
+export const RESULT_DECISIONS_MAX = 50;
+export const SECTION_TEXT_MAX = 1200;
+export const SECTIONS_MAX = 8;
+
+type BuiltInSummaryTemplate = Exclude<MeetingSummaryTemplate, 'custom'>;
+
+export const SUMMARY_TEMPLATE_SECTIONS: Readonly<Record<BuiltInSummaryTemplate, readonly TemplateSectionDef[]>> = {
+  general: [],
+  briefing: [
+    { key: 'progress', title: 'Kết quả công việc kỳ trước', hint: 'What was reported as done or moved forward since the last meeting.' },
+    { key: 'issues', title: 'Vướng mắc, tồn tại', hint: 'Problems, delays and blockers that were raised.' },
+    { key: 'plan', title: 'Kế hoạch kỳ tới', hint: 'What each person or team said they plan to do next.' },
+    { key: 'requests', title: 'Đề xuất, kiến nghị', hint: 'Requests and proposals made to the manager or to other teams.' },
+  ],
+  customer: [
+    { key: 'needs', title: 'Nhu cầu của khách hàng', hint: 'What the customer said they need or want.' },
+    { key: 'discussed', title: 'Nội dung trao đổi', hint: 'What was offered, explained or shown to the customer. Prices, quantities and dates only as said.' },
+    { key: 'feedback', title: 'Ý kiến, băn khoăn của khách hàng', hint: 'Concerns, objections and feedback the customer gave.' },
+    { key: 'next_steps', title: 'Bước tiếp theo đã thống nhất', hint: 'What both sides agreed to do next, without inventing owners or dates.' },
+  ],
+  supplier: [
+    { key: 'supply', title: 'Tình hình cung ứng', hint: 'Goods or services, quantities, delivery progress and dates, only as said.' },
+    { key: 'terms', title: 'Giá và điều khoản', hint: 'Prices, payment terms and conditions that were discussed, only as said.' },
+    { key: 'issues', title: 'Vấn đề, khiếu nại', hint: 'Quality problems, delays and complaints that were raised.' },
+    { key: 'commitments', title: 'Cam kết của nhà cung cấp', hint: 'What the supplier promised to do or to change.' },
+  ],
+  one_on_one: [
+    { key: 'updates', title: 'Cập nhật công việc', hint: 'What the person reported about their work.' },
+    { key: 'feedback', title: 'Trao đổi, góp ý', hint: 'Feedback given in either direction.' },
+    { key: 'support', title: 'Khó khăn và hỗ trợ cần thiết', hint: 'Difficulties and the help the person asked for.' },
+    { key: 'goals', title: 'Mục tiêu tiếp theo', hint: 'Goals or priorities agreed for the coming period.' },
+  ],
+};
 
 function sliceUtf16Safe(value: string, maxLength: number): string {
   if (value.length <= maxLength) return value;
@@ -977,28 +1024,47 @@ export function selectCleanActionItems(items: readonly MeetingActionItem[]): Mee
   return items.filter((item) => item.status === 'suggested' && item.clean === true && isValidUuid(item.id));
 }
 
+export type MeetingFailureReasonKey =
+  | 'offline'
+  | 'viewer'
+  | 'module-disabled'
+  | 'not-found'
+  | 'already-accepted'
+  | 'already-dismissed'
+  | 'no-clean-items'
+  | 'minutes-link-off'
+  | 'minutes-not-published'
+  | 'minutes-link-limit'
+  | 'minutes-link-not-found'
+  | 'vy-not-allowed'
+  | 'ai-budget'
+  | 'ai-stopped'
+  | 'summary-off'
+  | 'summary-busy'
+  | 'transcribe-running'
+  | 'transcript-empty'
+  | 'draft-exists'
+  | 'already-copied'
+  | 'summary-source-changed'
+  | 'summary-template-changed'
+  | 'summary-result-unavailable'
+  | 'draft-not-reviewed'
+  | 'stale-transcript-review'
+  | 'nothing-to-publish'
+  | 'chapter-anchor-lost'
+  | 'template-mismatch'
+  | 'invalid-input'
+  | 'stale'
+  | 'rate-limited'
+  | 'kernel-step-up'
+  | 'auth'
+  | 'refused';
+
 /**
  * Maps unknown errors to safe localized user feedback without echoing raw server text, tokens, or PII.
  */
 export function safeMeetingErrorKey(
-  reason:
-    | 'offline'
-    | 'viewer'
-    | 'module-disabled'
-    | 'not-found'
-    | 'already-accepted'
-    | 'already-dismissed'
-    | 'no-clean-items'
-    | 'minutes-link-off'
-    | 'minutes-not-published'
-    | 'minutes-link-limit'
-    | 'minutes-link-not-found'
-    | 'invalid-input'
-    | 'stale'
-    | 'rate-limited'
-    | 'kernel-step-up'
-    | 'auth'
-    | 'refused',
+  reason: MeetingFailureReasonKey,
 ):
   | 'meetings.detail.offlineReadOnly'
   | 'meetings.detail.viewerReadOnly'
@@ -1011,6 +1077,23 @@ export function safeMeetingErrorKey(
   | 'meetings.minutesLink.error.notPublished'
   | 'meetings.minutesLink.error.limitReached'
   | 'meetings.minutesLink.error.notFound'
+  | 'meetings.detail.vy.error.notAllowed'
+  | 'meetings.detail.vy.codes.AI_BUDGET_EXHAUSTED'
+  | 'meetings.detail.vy.codes.AI_STOPPED'
+  | 'meetings.detail.vy.error.off'
+  | 'meetings.detail.vy.error.busy'
+  | 'meetings.detail.vy.error.transcribeRunning'
+  | 'meetings.detail.vy.codes.SUMMARY_NO_TRANSCRIPT'
+  | 'meetings.detail.vy.error.draftExists'
+  | 'meetings.detail.vy.error.alreadyCopied'
+  | 'meetings.detail.vy.error.sourceChanged'
+  | 'meetings.detail.vy.error.templateChanged'
+  | 'meetings.detail.vy.error.resultUnavailable'
+  | 'meetings.detail.publish.error.notReviewed'
+  | 'meetings.detail.publish.error.staleTranscriptReview'
+  | 'meetings.detail.publish.error.nothingToPublish'
+  | 'meetings.detail.publish.error.chapterAnchorLost'
+  | 'meetings.detail.draft.error.templateMismatch'
   | 'meetings.detail.error.invalidInput'
   | 'meetings.detail.error.stale'
   | 'meetings.detail.error.rateLimited'
@@ -1040,6 +1123,40 @@ export function safeMeetingErrorKey(
       return 'meetings.minutesLink.error.limitReached';
     case 'minutes-link-not-found':
       return 'meetings.minutesLink.error.notFound';
+    case 'vy-not-allowed':
+      return 'meetings.detail.vy.error.notAllowed';
+    case 'ai-budget':
+      return 'meetings.detail.vy.codes.AI_BUDGET_EXHAUSTED';
+    case 'ai-stopped':
+      return 'meetings.detail.vy.codes.AI_STOPPED';
+    case 'summary-off':
+      return 'meetings.detail.vy.error.off';
+    case 'summary-busy':
+      return 'meetings.detail.vy.error.busy';
+    case 'transcribe-running':
+      return 'meetings.detail.vy.error.transcribeRunning';
+    case 'transcript-empty':
+      return 'meetings.detail.vy.codes.SUMMARY_NO_TRANSCRIPT';
+    case 'draft-exists':
+      return 'meetings.detail.vy.error.draftExists';
+    case 'already-copied':
+      return 'meetings.detail.vy.error.alreadyCopied';
+    case 'summary-source-changed':
+      return 'meetings.detail.vy.error.sourceChanged';
+    case 'summary-template-changed':
+      return 'meetings.detail.vy.error.templateChanged';
+    case 'summary-result-unavailable':
+      return 'meetings.detail.vy.error.resultUnavailable';
+    case 'draft-not-reviewed':
+      return 'meetings.detail.publish.error.notReviewed';
+    case 'stale-transcript-review':
+      return 'meetings.detail.publish.error.staleTranscriptReview';
+    case 'nothing-to-publish':
+      return 'meetings.detail.publish.error.nothingToPublish';
+    case 'chapter-anchor-lost':
+      return 'meetings.detail.publish.error.chapterAnchorLost';
+    case 'template-mismatch':
+      return 'meetings.detail.draft.error.templateMismatch';
     case 'invalid-input':
       return 'meetings.detail.error.invalidInput';
     case 'stale':
@@ -1138,6 +1255,7 @@ const NOT_FOUND_MEETING_QUERY_PREFIXES: ReadonlySet<string> = new Set([
   'detail',
   'transcript',
   'minutes-link',
+  'summary-status',
 ]);
 
 /**
@@ -1197,6 +1315,318 @@ export function clearRevokedMeetingsQueries(
       return preserveHash === null || hashKey(key) !== preserveHash;
     },
   });
+}
+
+export function resolveMeetingTemplateSections(
+  template: MeetingSummaryTemplate,
+  copy?: MinutesTemplateCopy | null,
+): readonly TemplateSectionDef[] {
+  if (template === 'custom') {
+    return copy?.sections ?? [];
+  }
+  return SUMMARY_TEMPLATE_SECTIONS[template] ?? [];
+}
+
+const SECTION_HEADING_ESCAPE = '· ';
+
+/**
+ * Parses a saved template summary back into ordered sections matching `packages/kernel-contract` (`textToSections`).
+ * Returns null when the text does not match the template's headings (for example after changing templates).
+ */
+export function parseSummaryTextToSections(
+  template: MeetingSummaryTemplate,
+  text: string,
+  copy?: MinutesTemplateCopy | null,
+): Array<{ key: string; text: string }> | null {
+  const defs = resolveMeetingTemplateSections(template, copy);
+  if (defs.length === 0) return null;
+  const lines = text.split('\n');
+  const found = new Map<string, string[]>();
+  let current: string[] | null = null;
+  let next = 0;
+  for (const line of lines) {
+    const at = defs.findIndex((d, i) => i >= next && d.title === line.trim());
+    const after = current === null || current.length === 0 || current[current.length - 1] === '';
+    if (at >= 0 && after) {
+      current = [];
+      const matched = defs[at];
+      if (matched) found.set(matched.key, current);
+      next = at + 1;
+      continue;
+    }
+    if (current === null) {
+      if (line.trim() !== '') return null;
+      continue;
+    }
+    const unescaped =
+      line.startsWith(SECTION_HEADING_ESCAPE) &&
+      defs.some((d) => d.title === line.slice(SECTION_HEADING_ESCAPE.length).trim())
+        ? line.slice(SECTION_HEADING_ESCAPE.length)
+        : line;
+    current.push(unescaped);
+  }
+  if (found.size === 0) return null;
+  return defs.map((d) => ({ key: d.key, text: (found.get(d.key) ?? []).join('\n').trim() }));
+}
+
+export function buildSectionDraftValues(
+  defs: readonly Pick<TemplateSectionDef, 'key'>[],
+  summary: string,
+  template: MeetingSummaryTemplate,
+  copy?: MinutesTemplateCopy | null,
+): { values: Record<string, string>; reflowed: boolean } {
+  if (defs.length === 0) {
+    return { values: {}, reflowed: false };
+  }
+  const parsed = parseSummaryTextToSections(template, summary, copy);
+  const values: Record<string, string> = {};
+  for (let i = 0; i < defs.length; i++) {
+    const def = defs[i];
+    if (!def) continue;
+    values[def.key] = parsed ? (parsed.find((p) => p.key === def.key)?.text ?? '') : i === 0 ? summary : '';
+  }
+  return {
+    values,
+    reflowed: parsed === null && summary.trim().length > 0,
+  };
+}
+
+export function normalizeDraftDecisions(
+  decisions: readonly string[],
+):
+  | { ok: true; decisions: string[] }
+  | { ok: false; reason: 'decisions-too-many' | 'decision-too-long' } {
+  const cleaned: string[] = [];
+  for (const raw of decisions) {
+    const item = raw.replaceAll('\u0000', '').trim();
+    if (!item) continue;
+    if (item.length > RESULT_DECISION_MAX) {
+      return { ok: false, reason: 'decision-too-long' };
+    }
+    cleaned.push(item);
+    if (cleaned.length > RESULT_DECISIONS_MAX) {
+      return { ok: false, reason: 'decisions-too-many' };
+    }
+  }
+  return { ok: true, decisions: cleaned };
+}
+
+export type DraftSaveBuildError =
+  | 'invalid-meeting'
+  | 'summary-required'
+  | 'summary-too-long'
+  | 'section-too-long'
+  | 'decisions-too-many'
+  | 'decision-too-long';
+
+/**
+ * Validates and builds the `meetings.results.saveSummary` payload for both general and templated meetings,
+ * preserving the optimistic concurrency lock stamp (`basedOn`).
+ */
+export function buildSaveSummaryPayload(input: {
+  meetingId: string;
+  template: MeetingSummaryTemplate;
+  copy?: MinutesTemplateCopy | null;
+  summaryText: string;
+  sectionValues: Readonly<Record<string, string>>;
+  decisions: readonly string[];
+  basedOn?: string | null;
+}): { ok: true; payload: MeetingResultSaveInput } | { ok: false; reason: DraftSaveBuildError } {
+  if (!isValidUuid(input.meetingId)) {
+    return { ok: false, reason: 'invalid-meeting' };
+  }
+  const normalizedDecisions = normalizeDraftDecisions(input.decisions);
+  if (!normalizedDecisions.ok) {
+    return normalizedDecisions;
+  }
+
+  const defs = resolveMeetingTemplateSections(input.template, input.copy);
+  const lockPart = input.basedOn === undefined ? {} : { basedOn: input.basedOn };
+
+  if (defs.length === 0) {
+    const trimmed = input.summaryText.replaceAll('\u0000', '').trim();
+    if (trimmed.length === 0) {
+      return { ok: false, reason: 'summary-required' };
+    }
+    if (trimmed.length > RESULT_SUMMARY_MAX) {
+      return { ok: false, reason: 'summary-too-long' };
+    }
+    return {
+      ok: true,
+      payload: {
+        meetingId: input.meetingId,
+        summary: trimmed,
+        decisions: normalizedDecisions.decisions,
+        ...lockPart,
+      },
+    };
+  }
+
+  const sections: Array<{ key: string; text: string }> = [];
+  for (const def of defs) {
+    const text = (input.sectionValues[def.key] ?? '').replaceAll('\u0000', '').trim();
+    if (text.length > SECTION_TEXT_MAX) {
+      return { ok: false, reason: 'section-too-long' };
+    }
+    if (text.length > 0) {
+      sections.push({ key: def.key, text });
+    }
+  }
+  if (sections.length === 0) {
+    return { ok: false, reason: 'summary-required' };
+  }
+  return {
+    ok: true,
+    payload: {
+      meetingId: input.meetingId,
+      sections,
+      decisions: normalizedDecisions.decisions,
+      ...lockPart,
+    },
+  };
+}
+
+export interface UnreadDraftReviewTargets {
+  unreadIds: string[];
+  unreadTranscriptCount: number;
+  transcriptUnreadKey: string;
+  needsReview: boolean;
+}
+
+/**
+ * Collects all AI-tainted draft rows (summary result, draft action items, and unread machine transcript lines)
+ * that the recorder must mark as reviewed before `meetings.results.publish` is allowed.
+ */
+export function collectUnreadDraftReviewTargets(
+  results: MeetingResults | null | undefined,
+): UnreadDraftReviewTargets {
+  if (!results || !results.isRecorder) {
+    return {
+      unreadIds: [],
+      unreadTranscriptCount: 0,
+      transcriptUnreadKey: '',
+      needsReview: false,
+    };
+  }
+  const unreadIds: string[] = [];
+  if (results.draft?.tainted && isValidUuid(results.draft.id)) {
+    unreadIds.push(results.draft.id);
+  }
+  for (const item of results.items) {
+    if (item.stage === 'draft' && item.tainted && isValidUuid(item.id)) {
+      unreadIds.push(item.id);
+    }
+  }
+  const unreadTranscriptCount = Math.max(0, results.transcriptUnread);
+  const transcriptUnreadKey = unreadTranscriptCount > 0 ? results.transcriptUnreadKey.trim() : '';
+  return {
+    unreadIds,
+    unreadTranscriptCount,
+    transcriptUnreadKey,
+    needsReview: unreadIds.length > 0 || (unreadTranscriptCount > 0 && transcriptUnreadKey.length > 0),
+  };
+}
+
+export function canPublishMeetingDraft(
+  results: MeetingResults | null | undefined,
+  options: { isRecorder: boolean; role: OrgRole },
+): boolean {
+  if (!options.isRecorder || options.role === 'viewer' || !results) {
+    return false;
+  }
+  const hasDraftResult = results.draft !== null;
+  const hasDraftItems = results.items.some((item) => item.stage === 'draft');
+  const hasDraftTranscript = results.transcriptDraft > 0;
+  return hasDraftResult || hasDraftItems || hasDraftTranscript;
+}
+
+export function canEditMeetingDraft(options: {
+  isRecorder: boolean;
+  role: OrgRole;
+  isReadOnly: boolean;
+  resultsRestricted: boolean;
+  results: MeetingResults | null | undefined;
+}): boolean {
+  return Boolean(
+    !options.isReadOnly &&
+      !options.resultsRestricted &&
+      options.results &&
+      options.isRecorder &&
+      options.role !== 'viewer',
+  );
+}
+
+/**
+ * Auto-copies a finished Vy summary run into the recorder's draft only when the recorder has no
+ * manual (non-tainted) saved draft and is not actively editing inline.
+ */
+export function shouldAutoCopyVySummary(
+  results: MeetingResults | null | undefined,
+  options: { isEditingDraft: boolean },
+): boolean {
+  if (options.isEditingDraft || !results || !results.isRecorder) {
+    return false;
+  }
+  return results.draft === null || results.draft.tainted === true;
+}
+
+export type VySummaryCodeKey =
+  | 'meetings.detail.vy.codes.AI_BUDGET_EXHAUSTED'
+  | 'meetings.detail.vy.codes.AI_STOPPED'
+  | 'meetings.detail.vy.codes.SUMMARY_TIMEOUT'
+  | 'meetings.detail.vy.codes.SUMMARY_FAILED'
+  | 'meetings.detail.vy.codes.SUMMARY_UNPARSABLE'
+  | 'meetings.detail.vy.codes.SUMMARY_EMPTY'
+  | 'meetings.detail.vy.codes.SUMMARY_TOO_LONG'
+  | 'meetings.detail.vy.codes.SUMMARY_NO_TRANSCRIPT'
+  | 'meetings.detail.vy.codes.NOTES_TOO_LONG'
+  | 'meetings.detail.vy.codes.default';
+
+export function mapVySummaryErrorCode(errorCode: string | null | undefined): VySummaryCodeKey {
+  switch (errorCode) {
+    case 'AI_BUDGET_EXHAUSTED':
+      return 'meetings.detail.vy.codes.AI_BUDGET_EXHAUSTED';
+    case 'AI_STOPPED':
+      return 'meetings.detail.vy.codes.AI_STOPPED';
+    case 'SUMMARY_TIMEOUT':
+      return 'meetings.detail.vy.codes.SUMMARY_TIMEOUT';
+    case 'SUMMARY_FAILED':
+      return 'meetings.detail.vy.codes.SUMMARY_FAILED';
+    case 'SUMMARY_UNPARSABLE':
+      return 'meetings.detail.vy.codes.SUMMARY_UNPARSABLE';
+    case 'SUMMARY_EMPTY':
+      return 'meetings.detail.vy.codes.SUMMARY_EMPTY';
+    case 'SUMMARY_TOO_LONG':
+      return 'meetings.detail.vy.codes.SUMMARY_TOO_LONG';
+    case 'SUMMARY_NO_TRANSCRIPT':
+      return 'meetings.detail.vy.codes.SUMMARY_NO_TRANSCRIPT';
+    case 'NOTES_TOO_LONG':
+      return 'meetings.detail.vy.codes.NOTES_TOO_LONG';
+    default:
+      return 'meetings.detail.vy.codes.default';
+  }
+}
+
+export function mapVySummaryStatusReasonKey(
+  reason: MeetingSummaryStatus['reason'],
+):
+  | 'meetings.detail.vy.status.budget'
+  | 'meetings.detail.vy.status.paused'
+  | 'meetings.detail.vy.status.forbidden'
+  | 'meetings.detail.vy.status.off' {
+  switch (reason) {
+    case 'budget':
+      return 'meetings.detail.vy.status.budget';
+    case 'paused':
+      return 'meetings.detail.vy.status.paused';
+    case 'forbidden':
+      return 'meetings.detail.vy.status.forbidden';
+    case 'off':
+    case 'not_recorder':
+    case null:
+    default:
+      return 'meetings.detail.vy.status.off';
+  }
 }
 
 export { isLikelyNetworkError };

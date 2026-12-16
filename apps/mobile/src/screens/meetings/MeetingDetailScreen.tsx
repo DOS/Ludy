@@ -40,6 +40,7 @@ import {
   type MeetingActionFailureReason,
 } from './actions.ts';
 import type { CachedMeetingDetail } from './cache.ts';
+import { DraftMinutesCard, type RefreshedMeetingDraftState } from './DraftMinutesCard.tsx';
 import { MinutesLinkCard } from './MinutesLinkCard.tsx';
 import {
   buildMeetingWebPath,
@@ -711,6 +712,54 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     }
   }
 
+  function handleScopeRevokedFromDraft() {
+    const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+    void meetingsCache.clearScope({ serverUrl, orgSlug, userId });
+    clearRevokedMeetingsQueries(qc, {
+      serverUrl,
+      orgSlug,
+      preserveQueryKey: detailQueryKey,
+    });
+    if (mountedRef.current && scopeRef.current === activeScope) {
+      setCachedDetail(null);
+    }
+    void detailQuery.refetch();
+  }
+
+  function handleMeetingNotFoundFromDraft() {
+    const startEpoch = meetingsCache.epoch();
+    const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+    handleMeetingNotFoundFromQuery(detailQueryKey, startEpoch, activeScope);
+    void detailQuery.refetch();
+  }
+
+  async function handleRefreshMeetingResults(): Promise<RefreshedMeetingDraftState | null> {
+    const refreshed = await detailQuery.refetch();
+    const data = refreshed.data;
+    if (!data?.results) return null;
+    return {
+      results: data.results,
+      summaryTemplate: data.meeting.summaryTemplate,
+      minutesTemplate: data.meeting.minutesTemplate,
+    };
+  }
+
+  async function handleAfterPublish() {
+    await detailQuery.refetch();
+    if (shouldLoadTranscript) {
+      void transcriptQuery.refetch();
+    }
+    await Promise.all([
+      qc.invalidateQueries({ queryKey: ['meetings', 'list', serverUrl, orgSlug] }),
+      qc.invalidateQueries({ queryKey: ['meetings', 'open-actions', serverUrl, orgSlug] }),
+      qc.invalidateQueries({ queryKey: ['meetings', 'prep', serverUrl, orgSlug] }),
+      qc.invalidateQueries({
+        queryKey: ['meetings', 'minutes-link', serverUrl, orgSlug, userId ?? '', meetingId],
+        exact: true,
+      }),
+    ]);
+  }
+
   function handleRefreshAll() {
     void detailQuery.refetch();
     if (shouldLoadTranscript) {
@@ -718,6 +767,10 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     }
     void qc.invalidateQueries({
       queryKey: ['meetings', 'minutes-link', serverUrl, orgSlug, userId ?? '', meetingId],
+      exact: true,
+    });
+    void qc.invalidateQueries({
+      queryKey: ['meetings', 'summary-status', serverUrl, orgSlug, userId ?? '', meetingId],
       exact: true,
     });
   }
@@ -1083,7 +1136,34 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                 />
               ) : null}
 
-              {minutesView.hasDraft ? (
+              {isRecorder && role !== 'viewer' ? (
+                <DraftMinutesCard
+                  meetingId={meetingId}
+                  serverUrl={serverUrl}
+                  orgSlug={orgSlug}
+                  userId={userId}
+                  visibility={meeting.visibility}
+                  summaryTemplate={meeting.summaryTemplate}
+                  minutesTemplate={
+                    liveData?.meeting.minutesTemplate ??
+                    (cachedOrInitialMeeting && 'minutesTemplate' in cachedOrInitialMeeting
+                      ? cachedOrInitialMeeting.minutesTemplate
+                      : null)
+                  }
+                  hasTranscript={Boolean(meeting.hasTranscript || transcriptSegments.length > 0)}
+                  results={results}
+                  isRecorder={isRecorder}
+                  role={role}
+                  aiEnabled={aiEnabled}
+                  isReadOnly={effectiveReadOnly}
+                  isDetailPending={detailQuery.isPending && !isReadOnly}
+                  hasLiveResults={Boolean(liveData?.results)}
+                  onRefreshMeeting={handleRefreshMeetingResults}
+                  onAfterPublish={handleAfterPublish}
+                  onScopeRevoked={handleScopeRevokedFromDraft}
+                  onMeetingNotFound={handleMeetingNotFoundFromDraft}
+                />
+              ) : minutesView.hasDraft ? (
                 <View style={[styles.card, { borderColor: palette.border, backgroundColor: palette.surface }]}>
                   <View style={styles.row}>
                     <SectionHeading>{t('meetings.detail.draftTitle')}</SectionHeading>
