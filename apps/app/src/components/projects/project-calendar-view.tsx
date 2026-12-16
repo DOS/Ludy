@@ -622,7 +622,7 @@ export function ProjectCalendarView({
   };
 
   const handleExportSnapshotIcs = () => {
-    const appOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+    const appOrigin = typeof window !== 'undefined' ? (window.location?.origin ?? '') : '';
     const result = downloadProjectCalendarIcs({
       projectId,
       projectName,
@@ -637,7 +637,7 @@ export function ProjectCalendarView({
       locale,
     });
     if (!result.exported) {
-      toast(tasksTruncated ? t('detail.truncated', { count: String(tasks.length) }) : t('calendar.exportIcsEmpty'), 'info');
+      toast(tasksTruncated ? t('detail.truncated', { count: String(tasks.length) }) : t('calendar.exportIcsEmpty'), 'success');
       return;
     }
     toast(
@@ -826,7 +826,7 @@ export function ProjectCalendarView({
             variant="outline"
             size="sm"
             onClick={handleExportSnapshotIcs}
-            aria-label={t('calendar.exportIcsAria')}
+            title={t('calendar.exportIcsAria')}
             data-testid="calendar-export-ics-btn"
             className="min-h-11 gap-1.5 px-2.5 text-xs md:min-h-8"
           >

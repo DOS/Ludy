@@ -3,7 +3,7 @@
 // Lets project members configure a private-by-default read-only .ics / webcal:// subscription link,
 // toggle milestone & task inclusion, copy webcal:// or https:// links, and rotate or revoke with confirmation.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
@@ -39,7 +39,17 @@ export function ProjectCalendarSyncPopover({ projectId }: ProjectCalendarSyncPop
   const [open, setOpen] = useState(false);
   const [madeToken, setMadeToken] = useState<string | null>(null);
   const [copiedMode, setCopiedMode] = useState<'webcal' | 'https' | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [confirmAction, setConfirmAction] = useState<'rotate' | 'revoke' | null>(null);
+
+  const clearCopyTimer = () => {
+    if (copyTimerRef.current !== null) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => clearCopyTimer, []);
   const [draftPrivacyMasked, setDraftPrivacyMasked] = useState(true);
   const [draftIncludeMilestones, setDraftIncludeMilestones] = useState(true);
   const [draftIncludeTasks, setDraftIncludeTasks] = useState(true);
@@ -74,6 +84,7 @@ export function ProjectCalendarSyncPopover({ projectId }: ProjectCalendarSyncPop
       if (res.token) {
         setMadeToken(res.token);
       }
+      clearCopyTimer();
       setCopiedMode(null);
       setConfirmAction(null);
       setDraftPrivacyMasked(res.feed.privacyMasked);
@@ -98,6 +109,7 @@ export function ProjectCalendarSyncPopover({ projectId }: ProjectCalendarSyncPop
       }),
     onSuccess: (res) => {
       setMadeToken(res.token);
+      clearCopyTimer();
       setCopiedMode(null);
       setConfirmAction(null);
       queryClient.setQueryData(feedQueryOptions.queryKey, res.feed);
@@ -114,6 +126,7 @@ export function ProjectCalendarSyncPopover({ projectId }: ProjectCalendarSyncPop
       }),
     onSuccess: () => {
       setMadeToken(null);
+      clearCopyTimer();
       setCopiedMode(null);
       setConfirmAction(null);
       setDraftPrivacyMasked(true);
@@ -128,6 +141,7 @@ export function ProjectCalendarSyncPopover({ projectId }: ProjectCalendarSyncPop
   const handleOpenChange = (nextOpen: boolean) => {
     setOpen(nextOpen);
     if (!nextOpen) {
+      clearCopyTimer();
       setMadeToken(null);
       setCopiedMode(null);
       setConfirmAction(null);
@@ -173,8 +187,15 @@ export function ProjectCalendarSyncPopover({ projectId }: ProjectCalendarSyncPop
   };
 
   const handleCopy = async (value: string, mode: 'webcal' | 'https') => {
+    clearCopyTimer();
     const ok = await copyTextWithFallback(value);
     setCopiedMode(ok ? mode : null);
+    if (ok && typeof setTimeout === 'function') {
+      copyTimerRef.current = setTimeout(() => {
+        setCopiedMode((prev) => (prev === mode ? null : prev));
+        copyTimerRef.current = null;
+      }, 2000);
+    }
   };
 
   const mutationError = upsertMutation.error ?? rotateMutation.error ?? revokeMutation.error;
@@ -294,7 +315,7 @@ export function ProjectCalendarSyncPopover({ projectId }: ProjectCalendarSyncPop
           <Button
             type="button"
             size="sm"
-            disabled={controlsDisabled}
+            disabled={controlsDisabled || (!includeMilestones && !includeTasks)}
             data-testid="calendar-sync-create-btn"
             onClick={() =>
               upsertMutation.mutate({

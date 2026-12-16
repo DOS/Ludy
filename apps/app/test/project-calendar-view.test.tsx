@@ -968,8 +968,16 @@ describe('ProjectCalendarView mounted DOM interactions & @Vy schedule assist', (
       expect(milestonesSwitch?.attrs.get('aria-checked')).toBe('true');
       expect(tasksSwitch?.attrs.get('aria-checked')).toBe('true');
 
-      // Toggle draft preferences -> Create webcal:// link -> verify Create button vanishes immediately & links display.
+      // Disabling both Milestones and Tasks disables Create Link until at least one is enabled again.
       await clickNode(milestonesSwitch);
+      await clickNode(tasksSwitch);
+      const disabledCreateBtn = container.querySelector('[data-testid="calendar-sync-create-btn"]');
+      expect(disabledCreateBtn?.disabled).toBe(true);
+      expect(container.querySelector('[data-testid="calendar-sync-empty-filter-hint"]')).not.toBeNull();
+      await clickNode(tasksSwitch);
+      expect(container.querySelector('[data-testid="calendar-sync-create-btn"]')?.disabled).toBe(false);
+
+      // Toggle draft preferences -> Create webcal:// link -> verify Create button vanishes immediately & links display.
       await clickNode(container.querySelector('[data-testid="calendar-sync-create-btn"]'));
       await act(async () => {
         await new Promise<void>((resolve) => setTimeout(resolve, 10));

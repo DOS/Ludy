@@ -73,8 +73,10 @@ async function checkMobileTouchTargets(page: Page, selector: string, label: stri
     const root = document.querySelector(rootSelector);
     if (!root) return [`${rootSelector} missing`];
     const bad: string[] = [];
-    const controls = root.querySelectorAll<HTMLElement>('button, a, input, select');
+    const controls = root.querySelectorAll<HTMLElement>('button, a, input, select, [role="switch"]');
     for (const el of controls) {
+      if (el.getAttribute('aria-hidden') === 'true' || el.tabIndex < 0) continue;
+      if (el.tagName === 'INPUT' && Boolean(el.closest('[data-slot="switch"]'))) continue;
       const style = getComputedStyle(el);
       if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') continue;
       const rect = el.getBoundingClientRect();

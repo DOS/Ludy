@@ -39437,6 +39437,12 @@ export const vi = {
         health_inputs: 'Đọc số liệu ngân sách, giờ công và tiến độ dự án để Vy đánh giá rủi ro',
         retainer_rollover: 'Xem bảng tổng hợp và chuyển tiếp giờ gói định kỳ tháng của dự án',
       },
+      calendar_feed: {
+        get: 'Xem cài đặt liên kết đồng bộ lịch dự án',
+        revoke: 'Thu hồi liên kết đồng bộ lịch dự án',
+        rotate: 'Đổi mới liên kết đồng bộ lịch dự án',
+        upsert: 'Tạo hoặc cập nhật liên kết đồng bộ lịch dự án',
+      },
       comms: {
         ai_digest_source: 'Đọc nội dung chủ đề thảo luận dự án để Vy tóm tắt và đề xuất công việc',
         attachment: {

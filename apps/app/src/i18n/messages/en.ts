@@ -39433,6 +39433,12 @@ export const en = {
         health_inputs: 'Read project budget, time, and progress telemetry for Vy risk brief',
         retainer_rollover: 'Read monthly retainer hours and fee rollover periods for a project',
       },
+      calendar_feed: {
+        get: 'Read project calendar sync link settings',
+        revoke: 'Revoke project calendar sync subscription link',
+        rotate: 'Rotate project calendar sync subscription link',
+        upsert: 'Create or update project calendar sync subscription link',
+      },
       comms: {
         ai_digest_source: 'Read project discussion thread messages for Vy digest and task extraction',
         attachment: {
