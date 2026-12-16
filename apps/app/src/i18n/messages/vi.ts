@@ -35467,6 +35467,8 @@ export const vi = {
       },
       bigquery: {
         query: 'Chạy truy vấn BigQuery chỉ đọc',
+        reserve: 'Giữ trước hạn mức dung lượng quét BigQuery trong ngày',
+        release: 'Hoàn trả hạn mức dung lượng quét BigQuery khi truy vấn lỗi',
         usage: 'Xem dung lượng quét BigQuery và hạn mức trong ngày',
         budget: {
           set: 'Cập nhật hạn mức dung lượng quét BigQuery theo truy vấn và theo ngày',
@@ -39596,6 +39598,9 @@ export const vi = {
         delete: 'Xóa thư mục hồ sơ ký mà không xóa hồ sơ bên trong',
         list: 'Xem danh sách thư mục hồ sơ ký và số lượng hồ sơ được phép xem',
         rename: 'Đổi tên hoặc đổi màu thư mục hồ sơ ký',
+      },
+      anchor: {
+        record: 'Ghi nhận kết quả neo mã băm độc lập sau khi niêm phong PDF (hệ thống)',
       },
       hook: {
         delivery: 'Đọc thông tin bản ghi gửi webhook ký kết đang chờ (hệ thống)',

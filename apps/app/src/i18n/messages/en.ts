@@ -35460,6 +35460,8 @@ export const en = {
       },
       bigquery: {
         query: 'Run a read-only BigQuery analytics query',
+        reserve: 'Reserve daily BigQuery scan-byte quota before a live query',
+        release: 'Release unused BigQuery scan-byte quota after a failed query',
         usage: 'View daily BigQuery scan usage and caps',
         budget: {
           set: 'Update BigQuery per-query and daily scan-byte caps',
@@ -39589,6 +39591,9 @@ export const en = {
         delete: 'Delete a custom eSign folder without deleting its envelopes',
         list: 'List eSign folders and visible envelope counts',
         rename: 'Rename or recolor a custom eSign folder',
+      },
+      anchor: {
+        record: 'Record the outcome of a post-seal hash anchor attempt (system)',
       },
       hook: {
         delivery: 'Read a queued signing webhook delivery (system)',

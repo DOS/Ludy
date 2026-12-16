@@ -22,6 +22,7 @@ import { LocaleSwitcher, useFormat, useLocaleSetting } from '../i18n/provider.ts
 import { errorMessage } from '../lib/api.ts';
 import { publicErrorMessage } from '../lib/public-errors.ts';
 import { publicSignApi, signApi } from '../lib/sign-api.ts';
+import type { SignHashAnchorReceipt } from '../lib/sign-anchor-display.ts';
 import {
   SIGN_CERTIFICATE_CODE_PATTERN,
   buildPublicVerifyUrl,
@@ -49,6 +50,7 @@ export interface VerifyVerdict {
   expectedSha256?: string;
   completedAt?: string;
   signerCount?: number;
+  anchorReceipt?: SignHashAnchorReceipt | undefined;
 }
 
 export function extractCertificateJsonFields(rawText: string): ParsedCertificateJson | null {
@@ -284,6 +286,7 @@ function SignVerifyWorkspaceBody({
         ...(res.sealedSha256 ? { expectedSha256: res.sealedSha256 } : {}),
         ...(res.completedAt ? { completedAt: res.completedAt } : {}),
         ...(typeof res.signerCount === 'number' ? { signerCount: res.signerCount } : {}),
+        ...(res.anchorReceipt ? { anchorReceipt: res.anchorReceipt } : {}),
       });
     } catch (err) {
       if (pickGenerationRef.current !== gen) return;
@@ -555,6 +558,7 @@ function SignVerifyWorkspaceBody({
         certificateCode={certificateCode}
         verdict={verdict}
         verifiedAt={verifiedAt}
+        anchorReceipt={verdict?.anchorReceipt ?? null}
         onReset={handleReset}
       />
     </div>

@@ -213,8 +213,7 @@ const PENDING_TABLES = new Set<string>([
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
-  // #9180 (eSign Slice 95b, ADR-0069, step 0): non-PII post-seal hash anchor receipt per sealed envelope (org_id, apply_tenant_rls). Lands before its table.
-  'ludy_sign.envelope_anchor_receipt',
+  // #9180 Step 0 -> #9230 (eSign Slice 95d, ADR-0069): ludy_sign.envelope_anchor_receipt graduated to active RLS checks.
   // #7721 Step 0 -> #7731 (eSign Slice 20; Refs #3318): ludy_sign.clause_snippet graduated to active RLS checks.
   // #7358 Step 0 -> #7353 (eSign Slice 15a; Refs #3318): ludy_sign.envelope_folder, ludy_sign.envelope_star, and ludy_sign.folder graduated to active RLS checks.
   // #7835 Step 0 -> #7840 (eSign Wave 4B Slice 30; Refs #3318): ludy_sign.envelope_installment graduated to active RLS checks.

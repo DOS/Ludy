@@ -3516,6 +3516,19 @@ export type SignCaSigningRequestTable = Refine<
     sub_filter: SignCaSubFilter | null;
   }
 >;
+export const SIGN_ANCHOR_PROVIDER_KINDS = ['none', 'opentimestamps', 'rfc3161_tsa', 'evm_json_rpc', 'custom'] as const;
+export type SignAnchorProviderKind = (typeof SIGN_ANCHOR_PROVIDER_KINDS)[number];
+export const SIGN_ANCHOR_STATUSES = ['pending', 'anchored', 'failed', 'skipped'] as const;
+export type SignAnchorStatus = (typeof SIGN_ANCHOR_STATUSES)[number];
+
+export type SignEnvelopeAnchorReceiptTable = Refine<
+  G.SignEnvelopeAnchorReceiptTable,
+  {
+    provider_kind: SignAnchorProviderKind;
+    status: Generated<SignAnchorStatus>;
+  }
+>;
+
 export const SIGN_INSTALLMENT_STATUSES = ['pending', 'paid', 'waived'] as const;
 export type SignInstallmentStatus = (typeof SIGN_INSTALLMENT_STATUSES)[number];
 
@@ -3810,6 +3823,7 @@ type Refined = Tables<{
   'ludy_sign.clause_snippet': SignClauseSnippetTable;
   'ludy_sign.deposit_profile': G.SignDepositProfileTable;
   'ludy_sign.envelope': SignEnvelopeTable;
+  'ludy_sign.envelope_anchor_receipt': SignEnvelopeAnchorReceiptTable;
   'ludy_sign.envelope_approval_step': SignEnvelopeApprovalStepTable;
   'ludy_sign.envelope_comment': SignEnvelopeCommentTable;
   'ludy_sign.envelope_deposit': SignEnvelopeDepositTable;
