@@ -4,7 +4,7 @@
 // only: the server, the database's policies and the menu all say so. Every read of this data is a sensitive query that leaves an audit row first, so the screen asks once and
 // never refetches by itself (no refetch on focus, no polling).
 import { useMutation, useQueries, useQuery } from '@tanstack/react-query';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type Ref } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   HR_CONTRACT_FORMS,
@@ -49,6 +49,7 @@ import { FilterBar } from '@ludy/ui/components/filter-bar';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Sheet, SheetBody, SheetContent, SheetFooter, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
 import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
@@ -99,6 +100,8 @@ import { DataTable, Empty, ErrorText, fieldControl, FieldError, focusFirstInvali
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
 import { useListPeekNav } from '../lib/list-peek-nav.ts';
+import { scrollBehavior } from '../lib/media.ts';
+import { toast } from '../lib/toast.ts';
 
 const refresh = () => queryClient.invalidateQueries({ queryKey: orpc.hr.key() });
 // A sensitive read leaves an audit row each time: the screen reads once and again only after its own change.
@@ -1563,12 +1566,18 @@ export function EditForm({
 
 export function AddForm({
   onClose,
+  onSaved,
   departments,
   entities,
+  inSheet = false,
+  nameInputRef,
 }: {
   onClose: () => void;
-  departments?: readonly HrDepartmentView[];
-  entities?: readonly LegalEntity[];
+  onSaved?: (() => void) | undefined;
+  departments?: readonly HrDepartmentView[] | undefined;
+  entities?: readonly LegalEntity[] | undefined;
+  inSheet?: boolean | undefined;
+  nameInputRef?: Ref<HTMLInputElement> | undefined;
 }) {
   const t = useTranslations('hrEmployees');
   const deptQuery = useQuery({
@@ -1629,8 +1638,11 @@ export function AddForm({
         employment: buildEmploymentPayload(terms),
       }),
     onSuccess: async () => {
+      const createdName = name.trim();
       await refresh();
-      onClose();
+      toast(t('createdToast', { name: createdName }));
+      if (onSaved) onSaved();
+      else onClose();
     },
   });
   const id = 'hr-add';
@@ -1643,210 +1655,245 @@ export function AddForm({
     }
     save.mutate();
   };
-  return (
-    <Card className="mb-6 block p-4" aria-label={t('newTitle')} data-testid="hr-employee-form">
-      <h2 className="text-base font-medium text-foreground">{t('newTitle')}</h2>
-      {entities === undefined && entitiesQuery.isError && (
-        <LoadError error={entitiesQuery.error} refetch={entitiesQuery.refetch} isFetching={entitiesQuery.isFetching} />
-      )}
-      <form noValidate onSubmit={submit}>
-        <div className="mt-3">
-          <HrIdOcrAutofill
-            mode="admin"
-            onApplyDraft={(draft) => {
-              if (draft.displayName) setName(draft.displayName);
-              if (draft.address) setAddress(draft.address);
-              if (draft.idNumber) setIdentity(draft.idNumber);
-              if (draft.birthDate) setBirth(draft.birthDate);
-              if (draft.socialInsuranceNo) setInsurance(draft.socialInsuranceNo);
-            }}
+  const saveDisabled = name.trim() === '' || !termsValid(terms) || contractErrors.length > 0;
+  const entitiesLoadError =
+    entities === undefined && entitiesQuery.isError ? (
+      <LoadError error={entitiesQuery.error} refetch={entitiesQuery.refetch} isFetching={entitiesQuery.isFetching} />
+    ) : null;
+  const formFields = (
+    <>
+      <div className={inSheet ? undefined : 'mt-3'}>
+        <HrIdOcrAutofill
+          mode="admin"
+          onApplyDraft={(draft) => {
+            if (draft.displayName) setName(draft.displayName);
+            if (draft.address) setAddress(draft.address);
+            if (draft.idNumber) setIdentity(draft.idNumber);
+            if (draft.birthDate) setBirth(draft.birthDate);
+            if (draft.socialInsuranceNo) setInsurance(draft.socialInsuranceNo);
+          }}
+        />
+      </div>
+      <div className={inSheet ? 'grid gap-3 sm:grid-cols-2' : 'mt-3 grid gap-3 sm:grid-cols-2'}>
+        <div className="space-y-1">
+          <Label htmlFor={`${id}-name`}>{t('name')}</Label>
+          <Input
+            {...(nameInputRef ? { ref: nameInputRef } : {})}
+            id={`${id}-name`}
+            autoFocus={inSheet}
+            value={name}
+            maxLength={200}
+            onChange={(e) => setName(e.target.value)}
           />
         </div>
-        <div className="mt-3 grid gap-3 sm:grid-cols-2">
+        {entityList.length > 1 && (
           <div className="space-y-1">
-            <Label htmlFor={`${id}-name`}>{t('name')}</Label>
-            <Input id={`${id}-name`} value={name} maxLength={200} onChange={(e) => setName(e.target.value)} />
-          </div>
-          {entityList.length > 1 && (
-            <div className="space-y-1">
-              <Label htmlFor={`${id}-legal-entity`}>{t('legalEntity')}</Label>
-              <NativeSelect
-                id={`${id}-legal-entity`}
-                value={targetEntityId}
-                onChange={(e) => {
-                  setLegalEntityId(e.target.value);
-                  setDepartmentId('');
-                  setTerms((prev) => applyDepartmentDefaultPayFunction(prev, '', [], payFunctionManual));
-                }}
-                data-testid="hr-add-legal-entity"
-              >
-                {entityList.map((entity) => (
-                  <NativeSelectOption key={entity.id} value={entity.id}>
-                    {entity.name}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
-            </div>
-          )}
-          <div className="space-y-1">
-            <Label htmlFor={`${id}-department`}>{t('departments.field')}</Label>
+            <Label htmlFor={`${id}-legal-entity`}>{t('legalEntity')}</Label>
             <NativeSelect
-              id={`${id}-department`}
-              value={departmentId}
+              id={`${id}-legal-entity`}
+              value={targetEntityId}
               onChange={(e) => {
-                const nextId = e.target.value;
-                setDepartmentId(nextId);
-                setTerms((prev) => applyDepartmentDefaultPayFunction(prev, nextId, entityDepartments, payFunctionManual));
+                setLegalEntityId(e.target.value);
+                setDepartmentId('');
+                setTerms((prev) => applyDepartmentDefaultPayFunction(prev, '', [], payFunctionManual));
               }}
-              data-testid="hr-add-department"
+              data-testid="hr-add-legal-entity"
             >
-              <NativeSelectOption value="">{t('departments.unassigned')}</NativeSelectOption>
-              {entityDepartments.map((d) => (
-                <NativeSelectOption key={d.id} value={d.id}>
-                  {d.code ? `${d.name} (${d.code})` : d.name}
+              {entityList.map((entity) => (
+                <NativeSelectOption key={entity.id} value={entity.id}>
+                  {entity.name}
                 </NativeSelectOption>
               ))}
             </NativeSelect>
           </div>
-          <div className="space-y-1">
-            <Label htmlFor={`${id}-job-title`}>{t('jobTitle')}</Label>
-            <Input
-              id={`${id}-job-title`}
-              value={jobTitle}
-              maxLength={HR_JOB_TITLE_MAX}
-              onChange={(e) => setJobTitle(e.target.value)}
-              data-testid="hr-add-job-title"
-            />
-          </div>
-          <div className="space-y-1">
-            <Label htmlFor={`${id}-address`}>{t('address')}</Label>
-            <Input id={`${id}-address`} value={address} maxLength={500} onChange={(e) => setAddress(e.target.value)} />
-          </div>
-          <div className="space-y-1">
-            <Label htmlFor={`${id}-identity`}>{t('identityNumber')}</Label>
-            <Input id={`${id}-identity`} value={identity} maxLength={30} autoComplete="off" onChange={(e) => setIdentity(e.target.value)} />
-          </div>
-          <div className="space-y-1">
-            <Label htmlFor={`${id}-account`}>{t('accountNumber')}</Label>
-            <Input id={`${id}-account`} value={account} maxLength={34} autoComplete="off" onChange={(e) => setAccount(e.target.value)} />
-          </div>
-          <div className="space-y-1">
-            <Label htmlFor={`${id}-bank`}>{t('bankName')}</Label>
-            <BankSelect id={`${id}-bank`} value={bank} onChange={setBank} />
-          </div>
-          <div className="space-y-1">
-            <Label htmlFor={`${id}-birth`}>{t('birthDate')}</Label>
-            <DateInput id={`${id}-birth`} min="1900-01-01" max={vietnamToday()} value={birth} onChange={(v) => setBirth(v)} />
-          </div>
-          <div className="space-y-1">
-            <Label htmlFor={`${id}-tax`}>{t('taxCode')}</Label>
-            <Input
-              {...fieldControl(`${id}-tax`, { error: Boolean(fields.of('taxCode')) })}
-              value={tax}
-              inputMode="numeric"
-              maxLength={20}
-              autoComplete="off"
-              onChange={(e) => {
-                setTax(e.target.value);
-                fields.edit('taxCode');
-              }}
-              onBlur={(e) => fields.blur('taxCode', e.target.value)}
-            />
-            <FieldError id={`${id}-tax`}>{fields.of('taxCode')}</FieldError>
-          </div>
-          <div className="space-y-1">
-            <Label htmlFor={`${id}-insurance`}>{t('insuranceNumber')}</Label>
-            <Input
-              {...fieldControl(`${id}-insurance`, { error: Boolean(fields.of('insuranceNumber')) })}
-              value={insurance}
-              inputMode="numeric"
-              maxLength={20}
-              autoComplete="off"
-              onChange={(e) => {
-                setInsurance(e.target.value);
-                fields.edit('insuranceNumber');
-              }}
-              onBlur={(e) => fields.blur('insuranceNumber', e.target.value)}
-            />
-            <FieldError id={`${id}-insurance`}>{fields.of('insuranceNumber')}</FieldError>
-          </div>
-          <label className="flex min-h-11 cursor-pointer items-center gap-2 text-sm sm:col-span-2">
-            <Checkbox
-              checked={isForeign}
-              onCheckedChange={(checked) => {
-                const next = Boolean(checked);
-                setIsForeign(next);
-                if (!next) fields.edit('workPermitNumber');
-              }}
-              data-testid="hr-add-is-foreign"
-            />
-            {t('isForeignWorker')}
-          </label>
-          {isForeign && (
-            <div className="grid gap-3 rounded-md border p-3 sm:col-span-2 sm:grid-cols-2" data-testid="hr-add-foreign-section">
-              <label className="flex min-h-11 cursor-pointer items-center gap-2 text-sm sm:col-span-2">
-                <Checkbox
-                  checked={workPermitExempt}
-                  onCheckedChange={(checked) => {
-                    setWorkPermitExempt(Boolean(checked));
-                    fields.edit('workPermitNumber');
-                  }}
-                  data-testid="hr-add-work-permit-exempt"
-                />
-                {t('workPermitExempt')}
-              </label>
-              {!workPermitExempt && (
-                <>
-                  <div className="space-y-1">
-                    <Label htmlFor={`${id}-work-permit-number`}>{t('workPermitNumber')}</Label>
-                    <Input
-                      {...fieldControl(`${id}-work-permit-number`, { error: Boolean(fields.of('workPermitNumber')) })}
-                      value={workPermitNumber}
-                      maxLength={30}
-                      autoComplete="off"
-                      onChange={(e) => {
-                        setWorkPermitNumber(e.target.value);
-                        fields.edit('workPermitNumber');
-                      }}
-                      onBlur={(e) => fields.blur('workPermitNumber', e.target.value)}
-                      data-testid="hr-add-work-permit-number"
-                    />
-                    <FieldError id={`${id}-work-permit-number`}>{fields.of('workPermitNumber')}</FieldError>
-                  </div>
-                  <div className="space-y-1">
-                    <Label htmlFor={`${id}-work-permit-expires`}>{t('workPermitExpiresOn')}</Label>
-                    <DateInput
-                      id={`${id}-work-permit-expires`}
-                      value={workPermitExpiresOn}
-                      onChange={(v) => setWorkPermitExpiresOn(v)}
-                      data-testid="hr-add-work-permit-expires"
-                    />
-                  </div>
-                </>
-              )}
-            </div>
-          )}
-          <TermsFields
-            id={id}
-            value={terms}
-            onChange={(patch) => {
-              if (patch.payFunction !== undefined) setPayFunctionManual(true);
-              setTerms((s) => ({ ...s, ...patch }));
+        )}
+        <div className="space-y-1">
+          <Label htmlFor={`${id}-department`}>{t('departments.field')}</Label>
+          <NativeSelect
+            id={`${id}-department`}
+            value={departmentId}
+            onChange={(e) => {
+              const nextId = e.target.value;
+              setDepartmentId(nextId);
+              setTerms((prev) => applyDepartmentDefaultPayFunction(prev, nextId, entityDepartments, payFunctionManual));
             }}
+            data-testid="hr-add-department"
+          >
+            <NativeSelectOption value="">{t('departments.unassigned')}</NativeSelectOption>
+            {entityDepartments.map((d) => (
+              <NativeSelectOption key={d.id} value={d.id}>
+                {d.code ? `${d.name} (${d.code})` : d.name}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor={`${id}-job-title`}>{t('jobTitle')}</Label>
+          <Input
+            id={`${id}-job-title`}
+            value={jobTitle}
+            maxLength={HR_JOB_TITLE_MAX}
+            onChange={(e) => setJobTitle(e.target.value)}
+            data-testid="hr-add-job-title"
           />
         </div>
-        <p className="mt-2 text-xs text-subtle-foreground">{t('sealedHint')}</p>
-        {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
+        <div className="space-y-1">
+          <Label htmlFor={`${id}-address`}>{t('address')}</Label>
+          <Input id={`${id}-address`} value={address} maxLength={500} onChange={(e) => setAddress(e.target.value)} />
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor={`${id}-identity`}>{t('identityNumber')}</Label>
+          <Input id={`${id}-identity`} value={identity} maxLength={30} autoComplete="off" onChange={(e) => setIdentity(e.target.value)} />
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor={`${id}-account`}>{t('accountNumber')}</Label>
+          <Input id={`${id}-account`} value={account} maxLength={34} autoComplete="off" onChange={(e) => setAccount(e.target.value)} />
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor={`${id}-bank`}>{t('bankName')}</Label>
+          <BankSelect id={`${id}-bank`} value={bank} onChange={setBank} />
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor={`${id}-birth`}>{t('birthDate')}</Label>
+          <DateInput id={`${id}-birth`} min="1900-01-01" max={vietnamToday()} value={birth} onChange={(v) => setBirth(v)} />
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor={`${id}-tax`}>{t('taxCode')}</Label>
+          <Input
+            {...fieldControl(`${id}-tax`, { error: Boolean(fields.of('taxCode')) })}
+            value={tax}
+            inputMode="numeric"
+            maxLength={20}
+            autoComplete="off"
+            onChange={(e) => {
+              setTax(e.target.value);
+              fields.edit('taxCode');
+            }}
+            onBlur={(e) => fields.blur('taxCode', e.target.value)}
+          />
+          <FieldError id={`${id}-tax`}>{fields.of('taxCode')}</FieldError>
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor={`${id}-insurance`}>{t('insuranceNumber')}</Label>
+          <Input
+            {...fieldControl(`${id}-insurance`, { error: Boolean(fields.of('insuranceNumber')) })}
+            value={insurance}
+            inputMode="numeric"
+            maxLength={20}
+            autoComplete="off"
+            onChange={(e) => {
+              setInsurance(e.target.value);
+              fields.edit('insuranceNumber');
+            }}
+            onBlur={(e) => fields.blur('insuranceNumber', e.target.value)}
+          />
+          <FieldError id={`${id}-insurance`}>{fields.of('insuranceNumber')}</FieldError>
+        </div>
+        <label className="flex min-h-11 cursor-pointer items-center gap-2 text-sm sm:col-span-2">
+          <Checkbox
+            checked={isForeign}
+            onCheckedChange={(checked) => {
+              const next = Boolean(checked);
+              setIsForeign(next);
+              if (!next) fields.edit('workPermitNumber');
+            }}
+            data-testid="hr-add-is-foreign"
+          />
+          {t('isForeignWorker')}
+        </label>
+        {isForeign && (
+          <div className="grid gap-3 rounded-md border p-3 sm:col-span-2 sm:grid-cols-2" data-testid="hr-add-foreign-section">
+            <label className="flex min-h-11 cursor-pointer items-center gap-2 text-sm sm:col-span-2">
+              <Checkbox
+                checked={workPermitExempt}
+                onCheckedChange={(checked) => {
+                  setWorkPermitExempt(Boolean(checked));
+                  fields.edit('workPermitNumber');
+                }}
+                data-testid="hr-add-work-permit-exempt"
+              />
+              {t('workPermitExempt')}
+            </label>
+            {!workPermitExempt && (
+              <>
+                <div className="space-y-1">
+                  <Label htmlFor={`${id}-work-permit-number`}>{t('workPermitNumber')}</Label>
+                  <Input
+                    {...fieldControl(`${id}-work-permit-number`, { error: Boolean(fields.of('workPermitNumber')) })}
+                    value={workPermitNumber}
+                    maxLength={30}
+                    autoComplete="off"
+                    onChange={(e) => {
+                      setWorkPermitNumber(e.target.value);
+                      fields.edit('workPermitNumber');
+                    }}
+                    onBlur={(e) => fields.blur('workPermitNumber', e.target.value)}
+                    data-testid="hr-add-work-permit-number"
+                  />
+                  <FieldError id={`${id}-work-permit-number`}>{fields.of('workPermitNumber')}</FieldError>
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor={`${id}-work-permit-expires`}>{t('workPermitExpiresOn')}</Label>
+                  <DateInput
+                    id={`${id}-work-permit-expires`}
+                    value={workPermitExpiresOn}
+                    onChange={(v) => setWorkPermitExpiresOn(v)}
+                    data-testid="hr-add-work-permit-expires"
+                  />
+                </div>
+              </>
+            )}
+          </div>
+        )}
+        <TermsFields
+          id={id}
+          value={terms}
+          onChange={(patch) => {
+            if (patch.payFunction !== undefined) setPayFunctionManual(true);
+            setTerms((s) => ({ ...s, ...patch }));
+          }}
+        />
+      </div>
+      <p className={inSheet ? 'text-xs text-subtle-foreground' : 'mt-2 text-xs text-subtle-foreground'}>{t('sealedHint')}</p>
+      {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
+    </>
+  );
+
+  if (inSheet) {
+    return (
+      <>
+        <SheetHeader>
+          <SheetTitle>{t('newTitle')}</SheetTitle>
+        </SheetHeader>
+        <form id="hr-add-employee-form" noValidate onSubmit={submit} className="flex min-h-0 flex-1 flex-col">
+          <SheetBody className="space-y-4">
+            {entitiesLoadError}
+            {formFields}
+          </SheetBody>
+          <SheetFooter>
+            <Button type="button" variant="ghost" onClick={onClose} data-testid="hr-employee-cancel">
+              {t('cancel')}
+            </Button>
+            <Button type="submit" loading={save.isPending} disabled={saveDisabled} data-testid="hr-employee-save">
+              {t('save')}
+            </Button>
+          </SheetFooter>
+        </form>
+      </>
+    );
+  }
+
+  return (
+    <Card className="mb-6 block p-4" aria-label={t('newTitle')} data-testid="hr-employee-form">
+      <h2 className="text-base font-medium text-foreground">{t('newTitle')}</h2>
+      {entitiesLoadError}
+      <form noValidate onSubmit={submit}>
+        {formFields}
         <div className="mt-4 flex flex-wrap gap-2">
-          <Button
-            type="submit"
-            loading={save.isPending}
-            disabled={name.trim() === '' || !termsValid(terms) || contractErrors.length > 0}
-            data-testid="hr-employee-save"
-          >
+          <Button type="submit" loading={save.isPending} disabled={saveDisabled} data-testid="hr-employee-save">
             {t('save')}
           </Button>
-          <Button type="button" variant="ghost" onClick={onClose}>
+          <Button type="button" variant="ghost" onClick={onClose} data-testid="hr-employee-cancel">
             {t('cancel')}
           </Button>
         </div>
@@ -1869,6 +1916,7 @@ export function Detail({
   initialProbationOpen = false,
   initialOffboardingOpen = false,
   initialContractsOpen = false,
+  focusHeadingTick = 0,
 }: {
   employeeId: string;
   owner: boolean;
@@ -1883,12 +1931,19 @@ export function Detail({
   initialProbationOpen?: boolean;
   initialOffboardingOpen?: boolean;
   initialContractsOpen?: boolean;
+  focusHeadingTick?: number;
 }) {
   const t = useTranslations('hrEmployees');
   const f = useFormat();
   const signEnabled = useSignAppEnabled();
   // The opened numbers are not kept in the cache once the card closes (gcTime 0).
   const q = useQuery({ ...orpc.hr.payroll.employees.get.queryOptions({ input: { employeeId } }), ...ONCE, gcTime: 0 });
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const loadedEmployeeId = q.data?.id ?? null;
+  useEffect(() => {
+    if (focusHeadingTick === 0 || loadedEmployeeId !== employeeId) return;
+    headingRef.current?.focus?.({ preventScroll: true });
+  }, [focusHeadingTick, loadedEmployeeId, employeeId]);
   const employmentSourceIdChunks: string[][] = [];
   if (signEnabled && q.data && !q.data.erased) {
     const ids = q.data.employments.map((row) => row.id);
@@ -2029,7 +2084,9 @@ export function Detail({
   return (
     <Card className="mb-6 block p-4" data-testid="hr-employee-detail">
       <div className="flex items-center justify-between gap-2">
-        <h2 className="text-base font-medium text-foreground">{t('detailTitle', { name: e.displayName })}</h2>
+        <h2 ref={headingRef} tabIndex={-1} className="text-base font-medium text-foreground outline-none">
+          {t('detailTitle', { name: e.displayName })}
+        </h2>
         <Button variant="ghost" size="sm" onClick={onClose}>
           {t('close')}
         </Button>
@@ -2980,6 +3037,7 @@ export type HrEmployeesTab = 'directory' | 'records' | 'approvals' | 'settings';
 
 export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrEmployeesTab } = {}) {
   const t = useTranslations('hrEmployees');
+  const tc = useTranslations('common');
   const f = useFormat();
   const signEnabled = useSignAppEnabled();
   const [activeTab, setActiveTab] = useState<HrEmployeesTab>(initialTab);
@@ -3014,7 +3072,25 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
   });
   const [adding, setAdding] = useState(false);
   const [bulkOpen, setBulkOpen] = useState(false);
+  const addNameRef = useRef<HTMLInputElement>(null);
+  const detailContainerRef = useRef<HTMLDivElement>(null);
+  const [detailFocusTick, setDetailFocusTick] = useState(0);
   const [open, setOpen] = useState<string | null>(() => readInitialEmployeeTarget().employeeId);
+  const openEmployeeDetail = (empId: string) => {
+    setOpen(empId);
+    setDetailFocusTick((n) => n + 1);
+  };
+  useEffect(() => {
+    if (!open || detailFocusTick === 0) return;
+    const scroll = () => {
+      detailContainerRef.current?.scrollIntoView?.({ behavior: scrollBehavior(), block: 'start' });
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      const raf = requestAnimationFrame(scroll);
+      return () => cancelAnimationFrame(raf);
+    }
+    scroll();
+  }, [open, detailFocusTick]);
   const [probationOpenEmployeeId, setProbationOpenEmployeeId] = useState<string | null>(() => {
     const init = readInitialEmployeeTarget();
     return init.openProbation ? init.employeeId : null;
@@ -3045,9 +3121,7 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
           <div className="flex flex-wrap gap-2">
             <Button
               variant="outline"
-              disabled={bulkOpen}
               onClick={() => {
-                setActiveTab('directory');
                 setBulkOpen(true);
               }}
               data-testid="hr-employee-bulk"
@@ -3055,9 +3129,7 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
               {t('bulkButton')}
             </Button>
             <Button
-              disabled={adding}
               onClick={() => {
-                setActiveTab('directory');
                 setAdding(true);
               }}
               data-testid="hr-employee-new"
@@ -3132,85 +3204,31 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
         </TabsList>
 
         <TabsContent value="directory" className="space-y-6">
-          {bulkOpen && (
-            <HrEmployeeBulkModal
-              entities={entities}
-              onClose={() => setBulkOpen(false)}
-              onImported={() => refresh()}
-            />
-          )}
-          {manager && (
-            <HrActionFeedPanel
-              entities={entities}
-              onFocusSelect={(focus) => setFocusFilter(focus)}
-            />
-          )}
-          {manager && (
-            <HrProbationQueuePanel
-              entities={entities}
-              onReviewEmployee={(empId) => {
-                setOpen(empId);
-                setProbationOpenEmployeeId(empId);
-              }}
-            />
-          )}
-          {manager && (
-            <HrContractLifecyclePanel
-              entities={entities}
-              onHandleEmployee={(empId) => {
-                setOpen(empId);
-                setContractsOpenEmployeeId(empId);
-              }}
-            />
-          )}
-          {manager && (
-            <HrContractConversionHubPanel
-              entities={entities}
-              focus={focusFilter}
-              onInspectEmployee={(empId) => {
-                setOpen(empId);
-                setContractsOpenEmployeeId(empId);
-              }}
-            />
-          )}
-          {manager && (
-            <HrOffboardingPackCard
-              orgSlug={org.data?.slug ?? ''}
-              onSettled={() => refresh()}
-            />
-          )}
-          {manager && (
-            <HrOffboardingHubPanel
-              entities={entities}
-              onInspectEmployee={(empId) => {
-                setOpen(empId);
-                setOffboardingOpenEmployeeId(empId);
-              }}
-            />
-          )}
-          {adding && <AddForm departments={activeDepartments} entities={entities} onClose={() => setAdding(false)} />}
           {open && (
-            <Detail
-              key={open}
-              employeeId={open}
-              owner={owner}
-              departments={activeDepartments}
-              entities={entities}
-              members={members}
-              orgName={org.data?.name ?? null}
-              orgTaxCode={org.data?.taxCode ?? null}
-              orgAddress={org.data?.address ?? null}
-              onOpenRenewal={openRenewal}
-              initialProbationOpen={probationOpenEmployeeId === open}
-              initialOffboardingOpen={offboardingOpenEmployeeId === open}
-              initialContractsOpen={contractsOpenEmployeeId === open}
-              onClose={() => {
-                setOpen(null);
-                setProbationOpenEmployeeId(null);
-                setOffboardingOpenEmployeeId(null);
-                setContractsOpenEmployeeId(null);
-              }}
-            />
+            <div ref={detailContainerRef} className="scroll-mt-4" data-testid="hr-employee-detail-anchor">
+              <Detail
+                key={open}
+                employeeId={open}
+                owner={owner}
+                departments={activeDepartments}
+                entities={entities}
+                members={members}
+                orgName={org.data?.name ?? null}
+                orgTaxCode={org.data?.taxCode ?? null}
+                orgAddress={org.data?.address ?? null}
+                onOpenRenewal={openRenewal}
+                initialProbationOpen={probationOpenEmployeeId === open}
+                initialOffboardingOpen={offboardingOpenEmployeeId === open}
+                initialContractsOpen={contractsOpenEmployeeId === open}
+                focusHeadingTick={detailFocusTick}
+                onClose={() => {
+                  setOpen(null);
+                  setProbationOpenEmployeeId(null);
+                  setOffboardingOpenEmployeeId(null);
+                  setContractsOpenEmployeeId(null);
+                }}
+              />
+            </div>
           )}
           {(focusFilter !== '' || lifecycleCount > 0) && (
             <div
@@ -3308,7 +3326,16 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
               </div>
             ) : rows.length === 0 ? (
               <div className="p-4">
-                <Empty title={t('empty')} hint={t('emptyHint')} compact />
+                <Empty
+                  title={t('empty')}
+                  hint={t('emptyHint')}
+                  action={
+                    <Button type="button" onClick={() => setAdding(true)} data-testid="hr-employee-empty-new">
+                      {t('new')}
+                    </Button>
+                  }
+                  compact
+                />
               </div>
             ) : (
               <DataTable stacked head={[t('name'), t('departmentAndTitle'), t('contractType'), t('region'), t('baseWage'), '']} numeric={[4]}>
@@ -3351,7 +3378,7 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
                               {t('renewal.quickBtn')}
                             </Button>
                           )}
-                          <Button variant="ghost" size="sm" onClick={() => setOpen(r.id)} data-testid="hr-employee-open">
+                          <Button variant="ghost" size="sm" onClick={() => openEmployeeDetail(r.id)} data-testid="hr-employee-open">
                             {t('open')}
                           </Button>
                         </div>
@@ -3362,6 +3389,55 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
               </DataTable>
             )}
           </Card>
+          {manager && (
+            <HrActionFeedPanel
+              entities={entities}
+              onFocusSelect={(focus) => setFocusFilter(focus)}
+            />
+          )}
+          {manager && (
+            <HrProbationQueuePanel
+              entities={entities}
+              onReviewEmployee={(empId) => {
+                openEmployeeDetail(empId);
+                setProbationOpenEmployeeId(empId);
+              }}
+            />
+          )}
+          {manager && (
+            <HrContractLifecyclePanel
+              entities={entities}
+              onHandleEmployee={(empId) => {
+                openEmployeeDetail(empId);
+                setContractsOpenEmployeeId(empId);
+              }}
+            />
+          )}
+          {manager && (
+            <HrContractConversionHubPanel
+              entities={entities}
+              focus={focusFilter}
+              onInspectEmployee={(empId) => {
+                openEmployeeDetail(empId);
+                setContractsOpenEmployeeId(empId);
+              }}
+            />
+          )}
+          {manager && (
+            <HrOffboardingPackCard
+              orgSlug={org.data?.slug ?? ''}
+              onSettled={() => refresh()}
+            />
+          )}
+          {manager && (
+            <HrOffboardingHubPanel
+              entities={entities}
+              onInspectEmployee={(empId) => {
+                openEmployeeDetail(empId);
+                setOffboardingOpenEmployeeId(empId);
+              }}
+            />
+          )}
           {manager && <HrTeamDirectoryWorkspace mode="manager" entities={entities} />}
         </TabsContent>
 
@@ -3371,7 +3447,7 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
             <HrCertificatesWorkspace employees={allRows} entities={entities} />
             <HrAssetsLedgerPanel
               onOpenEmployee={(id) => {
-                setOpen(id);
+                openEmployeeDetail(id);
                 setActiveTab('directory');
               }}
             />
@@ -3412,6 +3488,53 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
           {manager && <HrChatSettingsPanel canManage={true} />}
         </TabsContent>
       </Tabs>
+
+      <Sheet open={adding} onOpenChange={setAdding}>
+        <SheetContent
+          side="right"
+          className="sm:max-w-2xl"
+          closeLabel={tc('close')}
+          initialFocus={addNameRef}
+          data-testid="hr-employee-form"
+          aria-label={t('newTitle')}
+        >
+          {adding && (
+            <AddForm
+              inSheet
+              nameInputRef={addNameRef}
+              departments={activeDepartments}
+              entities={entities}
+              onClose={() => setAdding(false)}
+              onSaved={() => {
+                setAdding(false);
+                setActiveTab('directory');
+              }}
+            />
+          )}
+        </SheetContent>
+      </Sheet>
+
+      <Sheet open={bulkOpen} onOpenChange={setBulkOpen}>
+        <SheetContent
+          side="right"
+          className="sm:max-w-3xl"
+          closeLabel={tc('close')}
+          data-testid="hr-employee-bulk-modal"
+          aria-label={t('bulk.title')}
+        >
+          {bulkOpen && (
+            <HrEmployeeBulkModal
+              inSheet
+              entities={entities}
+              onClose={() => setBulkOpen(false)}
+              onImported={async () => {
+                await refresh();
+                setActiveTab('directory');
+              }}
+            />
+          )}
+        </SheetContent>
+      </Sheet>
 
       {renewalTarget !== null && (
         <HrContractRenewalDrawer

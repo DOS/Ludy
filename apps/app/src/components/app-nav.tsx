@@ -311,17 +311,21 @@ export function ShellNav({
   // The router's own fuzzy match would also mark Engage's Posts (`social`) on the Inbox (`social/inbox`), so it is turned off below.
   const { pathname, searchStr } = useLocation();
   const [pendingPath, setPendingPath] = useState<string | null>(null);
+  const [pendingSearch, setPendingSearch] = useState<string | null>(null);
   useEffect(() => {
     setPendingPath(null);
-  }, [pathname]);
+    setPendingSearch(null);
+  }, [pathname, searchStr]);
   useEffect(() => {
-    if (pendingPath === null) return;
+    if (pendingPath === null && pendingSearch === null) return;
     const timer = setTimeout(() => {
       setPendingPath(null);
+      setPendingSearch(null);
     }, PENDING_NAV_RESET_MS);
     return () => clearTimeout(timer);
-  }, [pendingPath]);
+  }, [pendingPath, pendingSearch]);
   const effectivePathname = resolveOptimisticPath(pathname, pendingPath);
+  const effectiveSearchStr = pendingSearch ?? searchStr;
   useEffect(() => {
     setTreeOverrides({});
   }, [effectivePathname]);
@@ -335,9 +339,14 @@ export function ShellNav({
     [visibleNav],
   );
   const isPathVisible = (to: string) => visibleNavPaths.has(to);
-  const markPendingPath = (targetPath: string, event: ClickModifierEvent) => {
-    if (isPlainLeftClick(event) && targetPath !== pathname) {
+  const markPendingPath = (targetPath: string, event: ClickModifierEvent, targetSearch?: string) => {
+    if (!isPlainLeftClick(event)) return;
+    if (targetPath !== pathname) {
       setPendingPath(targetPath);
+      setPendingSearch(targetSearch ?? null);
+    } else {
+      setPendingPath(null);
+      setPendingSearch(targetSearch !== undefined && targetSearch !== searchStr ? targetSearch : null);
     }
   };
   const encodedSlug = encodeURIComponent(slug);
@@ -366,11 +375,11 @@ export function ShellNav({
   const activeMyWorkNav = useActiveMyWorkNavSelection(effectivePathname, searchStr);
   const onNotesRoute = isNotesPath(effectivePathname);
   const activeNotesNav = useActiveNotesNavSelection(effectivePathname, searchStr);
-  const activeEngageInbox = activeEngageInboxBucket(effectivePathname, searchStr);
+  const activeEngageInbox = activeEngageInboxBucket(effectivePathname, effectiveSearchStr);
   const activeEngageContacts = activeEngageContactsItem(effectivePathname);
   const activeEngageSocial = activeEngageSocialItem(effectivePathname);
   const activeEngageAds = activeEngageAdsItem(effectivePathname);
-  const activeEngageEmail = activeEngageEmailItem(effectivePathname, searchStr);
+  const activeEngageEmail = activeEngageEmailItem(effectivePathname, effectiveSearchStr);
   const activeFinanceDocuments = activeFinanceDocumentsItem(effectivePathname);
   const activeFinanceSales = activeFinanceSalesItem(effectivePathname);
   const activeFinanceTax = activeFinanceTaxItem(effectivePathname);
@@ -1084,8 +1093,8 @@ export function ShellNav({
                         if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.altKey || event.ctrlKey || event.shiftKey) {
                           return;
                         }
+                        markPendingPath(resolveRoutePath('/$slug/email'), event, `?tab=${entry.key}`);
                         event.preventDefault();
-                        markPendingPath(resolveRoutePath('/$slug/email'), event);
                         void navigate({ to: '/$slug/email', params: { slug }, search: entry.search });
                         onNavigate?.();
                       }}

@@ -12,11 +12,28 @@ import { Checkbox } from '@ludy/ui/components/checkbox';
 import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { SegmentedControl, SegmentedControlItem } from '@ludy/ui/components/segmented-control';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { ErrorText, Field } from './ui.tsx';
 import { isTrustedEmailPreviewUrl } from '../lib/api.ts';
 import { TOUCH_BUTTON } from '../lib/touch.ts';
+
+const STABLE_ITEM_IDS = new WeakMap<object, string>();
+let stableItemSeq = 0;
+
+function getStableId(item: object): string {
+  const existing = STABLE_ITEM_IDS.get(item);
+  if (existing) return existing;
+  stableItemSeq += 1;
+  const id = `eblk-${stableItemSeq}`;
+  STABLE_ITEM_IDS.set(item, id);
+  return id;
+}
+
+function preserveStableId(prev: object, next: object): void {
+  STABLE_ITEM_IDS.set(next, getStableId(prev));
+}
 
 export type EmailBlockType = EmailBlock['type'];
 
@@ -268,14 +285,15 @@ export function EmailSafeBlockPreview({
           {blocks.length === 0 ? (
             <p className="text-sm text-muted-foreground">{t('previewEmpty')}</p>
           ) : (
-            blocks.map((block, index) => {
+            blocks.map((block) => {
+              const pvKey = getStableId(block);
               switch (block.type) {
                 case 'heading': {
                   const text = resolvePreviewCopy(block.text, locale);
                   const sizeClass =
                     block.level === 1 ? 'text-xl font-bold' : block.level === 2 ? 'text-lg font-semibold' : 'text-base font-semibold';
                   return (
-                    <p key={`pv-${index}`} className={`${sizeClass} text-balance leading-snug text-foreground`}>
+                    <p key={pvKey} className={`${sizeClass} text-balance leading-snug text-foreground`}>
                       {text}
                     </p>
                   );
@@ -284,7 +302,7 @@ export function EmailSafeBlockPreview({
                   const text = resolvePreviewCopy(block.text, locale);
                   const toneClass = block.tone === 'muted' ? 'text-xs text-muted-foreground' : 'text-sm text-foreground';
                   return (
-                    <div key={`pv-${index}`} className={`space-y-2 whitespace-pre-line break-words text-pretty leading-relaxed ${toneClass}`}>
+                    <div key={pvKey} className={`space-y-2 whitespace-pre-line break-words text-pretty leading-relaxed ${toneClass}`}>
                       {text}
                     </div>
                   );
@@ -292,7 +310,7 @@ export function EmailSafeBlockPreview({
                 case 'button': {
                   const label = resolvePreviewCopy(block.label, locale);
                   return (
-                    <div key={`pv-${index}`} className="py-1">
+                    <div key={pvKey} className="py-1">
                       <span className="inline-flex min-h-10 items-center rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground">
                         {label}
                       </span>
@@ -305,7 +323,7 @@ export function EmailSafeBlockPreview({
                   if (aiDrafted || !isSafePreviewHttpsUrl(resolvedUrl)) {
                     return (
                       <div
-                        key={`pv-${index}`}
+                        key={pvKey}
                         className="rounded-md border border-dashed border-border bg-muted/40 px-3 py-4 text-center text-xs text-muted-foreground"
                       >
                         {t('previewImageBlocked', { alt })}
@@ -313,14 +331,14 @@ export function EmailSafeBlockPreview({
                     );
                   }
                   return (
-                    <div key={`pv-${index}`} className="rounded-md border border-border bg-muted/20 p-2 text-center">
+                    <div key={pvKey} className="rounded-md border border-border bg-muted/20 p-2 text-center">
                       <p className="text-xs font-medium text-foreground">{alt}</p>
                       <p className="truncate text-xs text-muted-foreground">{resolvedUrl}</p>
                     </div>
                   );
                 }
                 case 'divider':
-                  return <hr key={`pv-${index}`} className="border-t border-border" />;
+                  return <hr key={pvKey} className="border-t border-border" />;
                 case 'columns': {
                   const gridClass =
                     viewport === 'mobile'
@@ -329,9 +347,9 @@ export function EmailSafeBlockPreview({
                         ? 'grid-cols-3'
                         : 'grid-cols-2';
                   return (
-                    <div key={`pv-${index}`} className={`grid gap-3 rounded-md border border-border bg-muted/30 p-3 ${gridClass}`}>
-                      {block.columns.map((col, colIdx) => (
-                        <div key={`pv-col-${colIdx}`} className="space-y-1">
+                    <div key={pvKey} className={`grid gap-3 rounded-md border border-border bg-muted/30 p-3 ${gridClass}`}>
+                      {block.columns.map((col) => (
+                        <div key={getStableId(col)} className="space-y-1">
                           {col.heading && (
                             <p className="text-xs font-semibold text-foreground">{resolvePreviewCopy(col.heading, locale)}</p>
                           )}
@@ -349,7 +367,7 @@ export function EmailSafeBlockPreview({
                   const body = resolvePreviewCopy(block.body, locale);
                   const btnLabel = block.buttonLabel ? resolvePreviewCopy(block.buttonLabel, locale) : '';
                   return (
-                    <div key={`pv-${index}`} className="space-y-2 rounded-lg border border-border bg-muted/40 p-4">
+                    <div key={pvKey} className="space-y-2 rounded-lg border border-border bg-muted/40 p-4">
                       {badge && <Badge variant="secondary">{badge}</Badge>}
                       <p className="text-base font-semibold text-foreground">{title}</p>
                       <p className="whitespace-pre-line break-words text-sm leading-relaxed text-muted-foreground">{body}</p>
@@ -365,7 +383,7 @@ export function EmailSafeBlockPreview({
                 }
                 case 'footer':
                   return (
-                    <p key={`pv-${index}`} className="border-t border-border pt-3 text-xs leading-relaxed text-muted-foreground">
+                    <p key={pvKey} className="border-t border-border pt-3 text-xs leading-relaxed text-muted-foreground">
                       {resolvePreviewCopy(block.text, locale)}
                     </p>
                   );
@@ -506,16 +524,19 @@ export function EmailBlockComposer({
           ...block,
           columns: block.columns.map((c, idx) => {
             if (idx !== target.colIndex) return c;
-            if (target.field === 'colHeading') {
-              return { ...c, heading: insertMergeToken(c.heading ?? '', field, start, end) };
-            }
-            return { ...c, text: insertMergeToken(c.text, field, start, end) };
+            const nextCol =
+              target.field === 'colHeading'
+                ? { ...c, heading: insertMergeToken(c.heading ?? '', field, start, end) }
+                : { ...c, text: insertMergeToken(c.text, field, start, end) };
+            preserveStableId(c, nextCol);
+            return nextCol;
           }),
         };
       }
     }
 
     if (updated) {
+      preserveStableId(block, updated);
       onBlocksChange(blocks.map((b, idx) => (idx === target.index ? updated : b)));
       activeSelectionRef.current = { start: null, end: null };
       return;
@@ -571,6 +592,8 @@ export function EmailBlockComposer({
   };
 
   const updateBlock = (index: number, next: EmailBlock) => {
+    const prev = blocks[index];
+    if (prev) preserveStableId(prev, next);
     onBlocksChange(blocks.map((b, i) => (i === index ? next : b)));
   };
 
@@ -670,11 +693,12 @@ export function EmailBlockComposer({
 
         <div className="space-y-3" data-testid="email-block-list">
           {blocks.map((block, index) => {
-            const idPrefix = `email-block-${index}`;
+            const blockId = getStableId(block);
+            const idPrefix = `email-block-${blockId}`;
             const isDropTarget = dropIndex === index && dragIndex !== null && dragIndex !== index;
             return (
               <div
-                key={`block-row-${index}`}
+                key={blockId}
                 className={`space-y-3 rounded-lg border p-3.5 transition-colors has-[button[data-drag-handle]:focus-visible]:ring-2 has-[button[data-drag-handle]:focus-visible]:ring-ring/50 ${
                   isDropTarget ? 'border-primary bg-primary/5' : 'border-border bg-card'
                 }`}
@@ -700,7 +724,7 @@ export function EmailBlockComposer({
                       onDragEnd={handleDragEnd}
                       onKeyDown={(e) => handleDragHandleKeyDown(index, e)}
                     >
-                      <span aria-hidden="true">::</span>
+                      <ProjectIcon name="grip" />
                     </Button>
                     <Badge variant="outline">{t(`blockTypes.${block.type}`)}</Badge>
                   </div>
@@ -1024,7 +1048,7 @@ export function EmailBlockComposer({
                     </div>
                     <div className={`grid gap-3 ${block.columns.length === 3 ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
                       {block.columns.map((col, colIdx) => (
-                        <div key={`col-${colIdx}`} className="space-y-2 rounded border border-border p-2">
+                        <div key={getStableId(col)} className="space-y-2 rounded border border-border p-2">
                           <Field label={t('blockColumnHeading', { index: String(colIdx + 1) })} id={`${idPrefix}-col-${colIdx}-heading`}>
                             {(control) => (
                               <Input
@@ -1037,7 +1061,12 @@ export function EmailBlockComposer({
                                   trackFocus({ kind: 'block', index, field: 'colHeading', colIndex: colIdx }, e.currentTarget);
                                   updateBlock(index, {
                                     ...block,
-                                    columns: block.columns.map((c, j) => (j === colIdx ? { ...c, heading: e.target.value || undefined } : c)),
+                                    columns: block.columns.map((c, j) => {
+                                      if (j !== colIdx) return c;
+                                      const nextCol = { ...c, heading: e.target.value || undefined };
+                                      preserveStableId(c, nextCol);
+                                      return nextCol;
+                                    }),
                                   });
                                 }}
                               />
@@ -1055,7 +1084,12 @@ export function EmailBlockComposer({
                                   trackFocus({ kind: 'block', index, field: 'colText', colIndex: colIdx }, e.currentTarget);
                                   updateBlock(index, {
                                     ...block,
-                                    columns: block.columns.map((c, j) => (j === colIdx ? { ...c, text: e.target.value } : c)),
+                                    columns: block.columns.map((c, j) => {
+                                      if (j !== colIdx) return c;
+                                      const nextCol = { ...c, text: e.target.value };
+                                      preserveStableId(c, nextCol);
+                                      return nextCol;
+                                    }),
                                   });
                                 }}
                               />

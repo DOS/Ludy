@@ -8,7 +8,9 @@ import {
   ACTION_ITEM_TITLE_MAX,
   buildMeetingListInput,
   buildOpenActionsInput,
+  buildTranscriptSearchInput,
   buildUpcomingPrepCards,
+  canManageMeetingMinutesLinks,
   isLikelyNetworkError,
   isMeetingForbiddenError,
   isMeetingNotFoundError,
@@ -26,7 +28,13 @@ import {
   type MeetingLinkTargets,
   type MeetingListItem,
   type MeetingResults,
+  type MeetingSearchResult,
   type MeetingSeatOption,
+  type MeetingTranscript,
+  type MinutesLinkCreated,
+  type MinutesLinkItems,
+  type MinutesLinkRevoked,
+  type MinutesLinkSwitch,
   type OpenActionItemDismissed,
   type OpenActionItemRow,
   type OpenActionItemsResult,
@@ -42,6 +50,10 @@ export type MeetingActionFailureReason =
   | 'already-accepted'
   | 'already-dismissed'
   | 'no-clean-items'
+  | 'minutes-link-off'
+  | 'minutes-not-published'
+  | 'minutes-link-limit'
+  | 'minutes-link-not-found'
   | 'invalid-input'
   | 'stale'
   | 'rate-limited'
@@ -93,6 +105,18 @@ function mapMeetingError<T>(
   // The item changed on the server since this phone loaded it (a redaction took a name out of its title, an edit, or unpublished): nothing was made, and the list is read again (#5941).
   if (code === 'DRAFT_STALE' || code === 'ACTION_ITEM_NOT_PUBLISHED') {
     return { ok: false, reason: 'stale', code };
+  }
+  if (code === 'MINUTES_LINK_OFF') {
+    return { ok: false, reason: 'minutes-link-off', code };
+  }
+  if (code === 'MINUTES_NOT_PUBLISHED') {
+    return { ok: false, reason: 'minutes-not-published', code };
+  }
+  if (code === 'MINUTES_LINK_LIMIT') {
+    return { ok: false, reason: 'minutes-link-limit', code };
+  }
+  if (code === 'MINUTES_LINK_NOT_FOUND') {
+    return { ok: false, reason: 'minutes-link-not-found', code };
   }
   if (isMeetingNotFoundError(error)) {
     return { ok: false, reason: 'not-found', code };
@@ -606,4 +630,140 @@ export async function acceptCleanMeetingActionItems(
       usedFallback: true,
     },
   };
+}
+
+/**
+ * Searches across readable meeting transcript lines via `meetings.search` (no AI call, works with AI off).
+ */
+export async function searchMeetingTranscripts(
+  deps: MeetingActionDeps,
+  input: {
+    q: string;
+    role: OrgRole;
+    limit?: number;
+    offset?: number;
+  },
+): Promise<MeetingActionOutcome<MeetingSearchResult>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+
+  const requestInput = buildTranscriptSearchInput({
+    q: input.q,
+    ...(input.limit !== undefined ? { limit: input.limit } : {}),
+    ...(input.offset !== undefined ? { offset: input.offset } : {}),
+  });
+  if (!requestInput) return { ok: false, reason: 'invalid-input' };
+
+  try {
+    const result = await deps.client.meetings.search(requestInput);
+    return { ok: true, value: result };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Loads the caller's readable transcript segments for a meeting via `meetings.transcript.get`.
+ */
+export async function loadMeetingTranscript(
+  deps: MeetingActionDeps,
+  input: { meetingId: string; role: OrgRole },
+): Promise<MeetingActionOutcome<MeetingTranscript>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!isValidUuid(input.meetingId)) return { ok: false, reason: 'invalid-input' };
+
+  try {
+    const transcript = await deps.client.meetings.transcript.get({ meetingId: input.meetingId });
+    return { ok: true, value: transcript };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Loads the org-wide public minutes-link switch and this meeting's existing links via
+ * `meetings.minutesLink.switch.get` and `meetings.minutesLink.list`.
+ */
+export async function loadMeetingMinutesLinks(
+  deps: MeetingActionDeps,
+  input: { meetingId: string; isRecorder: boolean; role: OrgRole },
+): Promise<MeetingActionOutcome<MinutesLinkItems>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!canManageMeetingMinutesLinks({ isRecorder: input.isRecorder, role: input.role })) {
+    return { ok: false, reason: 'auth' };
+  }
+  if (!isValidUuid(input.meetingId)) return { ok: false, reason: 'invalid-input' };
+
+  const switchGetFn = (
+    deps.client.meetings.minutesLink as {
+      switch?: { get?: (arg: Record<string, never>) => Promise<MinutesLinkSwitch> };
+    }
+  ).switch?.get;
+
+  try {
+    const [switchState, listResult] = await Promise.all([
+      typeof switchGetFn === 'function' ? switchGetFn({}) : Promise.resolve(null),
+      deps.client.meetings.minutesLink.list({ meetingId: input.meetingId }),
+    ]);
+    return {
+      ok: true,
+      value: {
+        // Fail closed when switch.get is unavailable so external link creation is never advertised unconfirmed.
+        enabled: Boolean(switchState?.enabled) && listResult.enabled,
+        items: Array.isArray(listResult.items) ? listResult.items : [],
+      },
+    };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Creates a one-time shareable read-only published minutes link (recorder-only).
+ */
+export async function createMeetingMinutesLink(
+  deps: MeetingActionDeps,
+  input: { meetingId: string; isRecorder: boolean; role: OrgRole },
+): Promise<MeetingActionOutcome<MinutesLinkCreated>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+  if (!isValidUuid(input.meetingId)) return { ok: false, reason: 'invalid-input' };
+
+  try {
+    const created = await deps.client.meetings.minutesLink.create({ meetingId: input.meetingId });
+    return { ok: true, value: created };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Revokes an active published minutes link after explicit human confirmation.
+ */
+export async function revokeMeetingMinutesLink(
+  deps: MeetingActionDeps,
+  input: { meetingId: string; linkId: string; isRecorder: boolean; role: OrgRole; confirmed: boolean },
+): Promise<MeetingActionOutcome<MinutesLinkRevoked>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!canManageMeetingMinutesLinks({ isRecorder: input.isRecorder, role: input.role })) {
+    return { ok: false, reason: 'auth' };
+  }
+  if (!input.confirmed) return { ok: false, reason: 'invalid-input' };
+  if (!isValidUuid(input.meetingId) || !isValidUuid(input.linkId)) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+
+  try {
+    const revoked = await deps.client.meetings.minutesLink.revoke({
+      meetingId: input.meetingId,
+      linkId: input.linkId,
+    });
+    return { ok: true, value: revoked };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
 }

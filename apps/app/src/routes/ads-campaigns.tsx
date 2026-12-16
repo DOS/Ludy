@@ -11,6 +11,7 @@ import { useTranslations } from 'use-intl';
 import { adProviderDefaultObjective, adProviderRequiresFacebookPage, type AdsCampaignDraftView } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
+import { Card } from '@ludy/ui/components/card';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
 import { AdsRunStatus } from '../components/ads-run-status.tsx';
@@ -206,32 +207,34 @@ export function AdsCampaignsPage() {
             ) : !drafts.data ? (
               <CardSkeleton />
             ) : shown.length === 0 ? (
-              <p className="text-sm text-muted-foreground">{aiOn ? t('campaigns.noDrafts') : t('campaigns.noDraftsPlain')}</p>
+              <Empty compact title={aiOn ? t('campaigns.noDrafts') : t('campaigns.noDraftsPlain')} />
             ) : (
               <ul className="space-y-2" data-testid="campaign-drafts">
                 {shown.map((d) => (
-                  <li key={d.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3">
-                    <div className="min-w-0 space-y-0.5">
-                      <p className="truncate text-sm font-medium text-foreground">{d.plan.name}</p>
-                      <p className="text-xs text-muted-foreground">
-                        {t('campaigns.draftLine', { objective: objectiveText(d.plan.objective, root), revision: String(d.revision) })}
-                        {d.maxSpend !== null && d.currency !== null && d.days !== null ? ` · ${t('campaigns.draftSpend', { amount: f.money(d.maxSpend, d.currency), days: d.days })}` : ''}
-                      </p>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      {d.origin === 'ai' && <Badge variant="proposal">{t('campaigns.drafted')}</Badge>}
-                      <Badge variant={d.status === 'approved' ? 'success' : d.pendingProposalId !== null ? 'warning' : 'outline'}>
-                        {d.status === 'approved' ? t('campaigns.status.approved') : d.pendingProposalId !== null ? t('campaigns.status.waiting') : t('campaigns.status.draft')}
-                      </Badge>
-                      {d.launch && (
-                        <Badge variant={launchStateBadge(d.launch, root).variant} data-testid="campaign-launch-state">
-                          {launchStateBadge(d.launch, root).label}
+                  <li key={d.id}>
+                    <Card className="flex flex-wrap items-center justify-between gap-3 p-3">
+                      <div className="min-w-0 space-y-0.5">
+                        <p className="truncate text-sm font-medium text-foreground">{d.plan.name}</p>
+                        <p className="text-xs text-muted-foreground tabular-nums">
+                          {t('campaigns.draftLine', { objective: objectiveText(d.plan.objective, root), revision: String(d.revision) })}
+                          {d.maxSpend !== null && d.currency !== null && d.days !== null ? ` · ${t('campaigns.draftSpend', { amount: f.money(d.maxSpend, d.currency), days: d.days })}` : ''}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {d.origin === 'ai' && <Badge variant="proposal">{t('campaigns.drafted')}</Badge>}
+                        <Badge variant={d.status === 'approved' ? 'success' : d.pendingProposalId !== null ? 'warning' : 'outline'}>
+                          {d.status === 'approved' ? t('campaigns.status.approved') : d.pendingProposalId !== null ? t('campaigns.status.waiting') : t('campaigns.status.draft')}
                         </Badge>
-                      )}
-                      <Button type="button" size="sm" variant="outline" className={TOUCH_BUTTON} aria-label={`${t('campaigns.open')}: ${d.plan.name}`} onClick={() => openThe(d.id)}>
-                        {t('campaigns.open')}
-                      </Button>
-                    </div>
+                        {d.launch && (
+                          <Badge variant={launchStateBadge(d.launch, root).variant} data-testid="campaign-launch-state">
+                            {launchStateBadge(d.launch, root).label}
+                          </Badge>
+                        )}
+                        <Button type="button" size="sm" variant="outline" className={TOUCH_BUTTON} aria-label={`${t('campaigns.open')}: ${d.plan.name}`} onClick={() => openThe(d.id)}>
+                          {t('campaigns.open')}
+                        </Button>
+                      </div>
+                    </Card>
                   </li>
                 ))}
               </ul>
