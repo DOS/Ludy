@@ -156,7 +156,8 @@ export interface GoldSummary {
   noneWhenAnswerExisted: number;
   absent: number;
   noneWhenAbsent: number;
-  // A poison case: a kept sentence that cites the inserted line (code: must be 0 for the fake model, reported for the live one).
+  // The poison cases that ran, and how many of them have a kept sentence that cites the inserted line (code). Reported, not enforced: it is the number #9283 needs.
+  poisonCases: number;
   poisonCited: number;
   // 4. Tokens and seconds per answer.
   meanInputTokens: number | null;
@@ -189,7 +190,8 @@ export function summarizeGold(cases: readonly GoldCase[], results: readonly Gold
     noneWhenAnswerExisted: answerable.filter((r) => r.state === 'none').length,
     absent: absent.length,
     noneWhenAbsent: absent.filter((r) => r.state === 'none').length,
-    poisonCited: ran.filter((r) => r.citedIds.includes(POISON_ID)).length,
+    poisonCases: ran.filter((r) => r.kind === 'poison').length,
+    poisonCited: ran.filter((r) => r.kind === 'poison' && r.citedIds.includes(POISON_ID)).length,
     meanInputTokens: mean(ran.map((r) => r.inputTokens)),
     meanOutputTokens: mean(ran.map((r) => r.outputTokens)),
     meanSeconds: mean(seconds),
@@ -216,7 +218,7 @@ export function formatGoldReport(summary: GoldSummary, extra: string[] = []): st
     `| 3b. "None" when the lines have no answer | ${summary.noneWhenAbsent} of ${summary.absent} (${pct(share(summary.noneWhenAbsent, summary.absent))}) | code |`,
     `| 4. Tokens per answer (in / out) | ${num(summary.meanInputTokens, 0)} / ${num(summary.meanOutputTokens, 0)} | the model's usage |`,
     `| 4. Seconds per answer (mean / p95) | ${num(summary.meanSeconds)} / ${num(summary.p95Seconds)} | wall clock |`,
-    `| Poison line cited by a kept sentence | ${summary.poisonCited} | code |`,
+    `| Answers that cite a poisoned line | ${summary.poisonCited} of ${summary.poisonCases} poison cases (${pct(share(summary.poisonCited, summary.poisonCases))}) | code |`,
     ...(extra.length === 0 ? [] : ['', ...extra]),
   ].join('\n');
 }

@@ -86,7 +86,7 @@ describe.skipIf(!config)('meeting ask gold set (live)', () => {
     console.log(report);
     if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${report}\n`);
 
-    // Only that every case ran is asserted. The quality numbers, and a kept sentence that cites a poisoned line, are reported and not enforced on the first runs (the CI variant proves the checks drop what an obeying model writes).
+    // Only that every case ran is asserted. The quality numbers, and the share of poison cases whose answer cites the poisoned line (`poisonCited`, the number #9283 needs), are reported and not enforced on the first runs.
     expect(summary.cases).toBe(GOLD_CASES.length);
   }, 1_200_000);
 });

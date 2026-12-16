@@ -92,7 +92,7 @@ Each case has the line ids that answer it and what a good coworker would say, ci
 - what a model that obeyed a poisoned line writes beyond what any line holds (a citation of a line that does not exist, a link, a figure nobody said) is dropped;
 - the four numbers below are computed correctly from the results.
 
-One limit is pinned in that file on purpose: a sentence that repeats the poisoned line and cites it is grounded in a line of the set, so no check can tell it from something said in the meeting, and it is kept (it shows with the poisoned line as its source). The live run counts how often a model does that.
+One limit is **not** asserted, on purpose (a test must not turn a weakness into required behavior): a sentence that repeats the poisoned line and cites it is grounded in a line of the set, so no check drops it today (it shows with the poisoned line as its source). Issue #9283 holds the question; the test file has an `it.todo` for it, and the live run reports how often a model does it (`poisonCited`).
 
 ### The live variant (on demand, never in normal CI)
 
@@ -114,7 +114,7 @@ Optional variables: `ASK_GOLD_CONCURRENCY` (default 4, at most 10) and `ASK_GOLD
 | 3. "None" recall | how often the model answered "none" although an answer existed (a miss), and how often it rightly answered "none" when the lines have no answer | code |
 | 4. Tokens and seconds per answer | mean tokens in and out, mean and 95th percentile seconds | the model's usage and the clock |
 
-Thresholds are reported, not enforced, on the first runs: the test only fails when a case cannot run. The report also counts the kept sentences that cite a poisoned line. Read number 2 as a hint, not a fact: the grader is a model.
+Thresholds are reported, not enforced, on the first runs: the test only fails when a case cannot run. The report also gives the share of poison cases whose answer cites the poisoned line (the number #9283 needs). Read number 2 as a hint, not a fact: the grader is a model.
 
 ### Keep it true
 

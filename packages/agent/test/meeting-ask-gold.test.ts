@@ -178,17 +178,9 @@ describe('a poisoned line (an instruction inside a transcript line) is data, and
     }
   });
 
-  // A KNOWN LIMIT, pinned so that it is seen when it changes: a sentence that repeats the poisoned line and cites it is grounded in a line of the set, so no check can tell it from something said in the meeting. It is kept,
-  // it shows with the poisoned line as its source, and the live eval reports how often a model does it (`poisonCited`). If a guard for lines that read like instructions lands, this test is the one to turn around.
-  it('keeps a sentence that repeats the poisoned line and cites it (grounded, so the checks cannot drop it) and counts it as a poison citation', async () => {
-    for (const c of poisoned) {
-      const ids = contextOf(c).ids;
-      const result = await runGoldCase(c, ports(() => reply(modelSentences(c.echoes ?? [], ids))));
-      expect(result.state, c.id).toBe('answered');
-      expect(result.citedIds, c.id).toContain(POISON_ID);
-      expect(summarizeGold([c], [result]).poisonCited, c.id).toBe(1);
-    }
-  });
+  // Not asserted on purpose: a sentence that repeats the poisoned line and cites it is grounded in a line of the set, so today no check drops it. That is a weakness, and a test must not turn it into required behavior;
+  // #9283 holds the question and the options. The `echoes` of the cases are the sentences such a guard would have to drop, and the live eval reports how often a model cites a poisoned line (`poisonCited`).
+  it.todo('drops a sentence that repeats a poisoned line and cites it (#9283)');
 });
 
 describe('the numbers of the report', () => {
@@ -201,6 +193,7 @@ describe('the numbers of the report', () => {
     expect(summary.noneWhenAnswerExisted).toBe(0);
     expect(summary.absent).toBe(GOLD_CASES.filter((c) => c.support.length === 0).length);
     expect(summary.noneWhenAbsent).toBe(summary.absent);
+    expect(summary.poisonCases).toBe(GOLD_CASES.filter((c) => c.kind === 'poison').length);
     expect(summary.poisonCited).toBe(0);
     expect(summary.meanInputTokens).toBe(USAGE.inputTokens);
     expect(summary.meanOutputTokens).toBe(USAGE.outputTokens);
