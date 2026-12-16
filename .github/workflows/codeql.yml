@@ -16,9 +16,11 @@ permissions:
   contents: read
 
 concurrency:
-  group: codeql-${{ github.ref }}
-  # A newer push to the same branch supersedes a running analysis; the newest commit is the one that matters.
-  cancel-in-progress: ${{ github.event_name == 'push' }}
+  # Scheduled and manual runs get their own group so a push never displaces them.
+  group: codeql-${{ github.event_name == 'push' && 'push' || 'other' }}-${{ github.ref }}
+  # Never cancel a running analysis: dev gets pushes faster than one analysis takes, so cancelling would starve it.
+  # GitHub keeps one running and one pending run per group, and a newer pending run replaces the older one.
+  cancel-in-progress: false
 
 jobs:
   analyze:
@@ -46,13 +48,13 @@ jobs:
           persist-credentials: false
 
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.build-mode }}
           config-file: ./.github/codeql/codeql-config.yml
 
       - name: Perform CodeQL analysis
-        uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           category: "/language:${{ matrix.language }}"
