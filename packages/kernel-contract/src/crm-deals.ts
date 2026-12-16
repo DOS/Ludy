@@ -348,3 +348,64 @@ export type NextStepChanged = z.infer<typeof zNextStepChanged>;
 export const zDealSetting = z.object({ staleDays: z.number().int().min(DEAL_STALE_DAYS_MIN).max(DEAL_STALE_DAYS_MAX), isDefault: z.boolean() });
 export type DealSetting = z.infer<typeof zDealSetting>;
 export const zDealSettingSet = z.strictObject({ staleDays: z.number().int().min(DEAL_STALE_DAYS_MIN).max(DEAL_STALE_DAYS_MAX) });
+
+// Pipeline conversion funnel and lost-reason analytics (#9084, plan docs/plan/crm.md section 6):
+// All counts/conversion rates/cycle days and decimal-string VND amounts are computed in SQL/decimal.js; the app never adds numbers.
+export const DEAL_ANALYTICS_DAYS = [30, 90, 365] as const;
+export type DealAnalyticsDays = (typeof DEAL_ANALYTICS_DAYS)[number];
+export const DEAL_LOST_REASON_CATEGORIES = ['price', 'competitor', 'timing', 'budget', 'no_response', 'fit', 'unspecified', 'other'] as const;
+export type DealLostReasonCategory = (typeof DEAL_LOST_REASON_CATEGORIES)[number];
+export const PIPELINE_INSIGHTS_AI_STATES = ['ok', 'off', 'paused', 'budget', 'busy', 'empty', 'failed', 'refused'] as const;
+export type PipelineInsightsAiState = (typeof PIPELINE_INSIGHTS_AI_STATES)[number];
+
+export const zDealAnalyticsQuery = z.strictObject({ days: z.union([z.literal(30), z.literal(90), z.literal(365), z.null()]).optional() });
+export type DealAnalyticsQuery = z.infer<typeof zDealAnalyticsQuery>;
+
+export const zDealFunnelStage = z.strictObject({
+  stageId: zId,
+  name: z.string(),
+  kind: z.enum(DEAL_STAGE_KINDS),
+  position: z.number().int(),
+  currentCount: z.number().int(),
+  currentAmount: zDealAmount,
+  reachedCount: z.number().int(),
+  reachedAmount: zDealAmount,
+  conversionFromPrevPct: z.number().nullable(),
+  conversionFromTopPct: z.number().nullable(),
+});
+export type DealFunnelStage = z.infer<typeof zDealFunnelStage>;
+
+export const zDealLostReasonSummary = z.strictObject({
+  reason: z.string().nullable(),
+  category: z.enum(DEAL_LOST_REASON_CATEGORIES),
+  count: z.number().int(),
+  amount: zDealAmount,
+  sharePct: z.number(),
+});
+export type DealLostReasonSummary = z.infer<typeof zDealLostReasonSummary>;
+
+export const zDealAnalytics = z.strictObject({
+  days: z.number().int().nullable(),
+  totalDeals: z.number().int(),
+  totalAmount: zDealAmount,
+  openCount: z.number().int(),
+  openAmount: zDealAmount,
+  wonCount: z.number().int(),
+  wonAmount: zDealAmount,
+  lostCount: z.number().int(),
+  lostAmount: zDealAmount,
+  winRatePct: z.number().nullable(),
+  avgCycleDays: z.number().nullable(),
+  funnel: z.array(zDealFunnelStage),
+  lostReasons: z.array(zDealLostReasonSummary),
+});
+export type DealAnalytics = z.infer<typeof zDealAnalytics>;
+
+export const zPipelineInsightsResult = z.strictObject({
+  ai: z.enum(PIPELINE_INSIGHTS_AI_STATES),
+  days: z.number().int().nullable(),
+  summary: z.string().nullable(),
+  takeaways: z.array(z.string()),
+  tainted: z.literal(true),
+});
+export type PipelineInsightsResult = z.infer<typeof zPipelineInsightsResult>;

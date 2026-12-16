@@ -386,6 +386,16 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    pipelineInsights: async () => ({
+      output: {
+        summary: 'Nhieu co hoi dang dung o buoc Bao gia voi ly do thua chu yeu la gia.',
+        takeaways: [
+          'Chuan hoa mau bao gia de rut ngan thoi gian phan hoi.',
+          'Theo sat cac co hoi o buoc Thuong luong truoc khi chot.',
+        ],
+      },
+      usage: zeroUsage,
+    }),
     taskTitle: async () => ({
       output: { title: 'Gửi báo giá gói dịch vụ tháng cho khách' },
       usage: zeroUsage,
@@ -1140,6 +1150,19 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    hrTeamManagerCoverageAdvise: async () => ({
+      output: {
+        summary:
+          'Tính từ 2026-10-05 (1 bộ phận): còn 3 đơn chờ duyệt cấp 1, gồm 1 đơn đủ điều kiện duyệt nhanh và 2 đơn trùng rủi ro độ phủ.',
+        highlights: [
+          'Ngày D2 rủi ro cao (độ phủ hiện tại 50%, dự kiến 25%); nhân sự M1 đạt 85% trần OT.',
+        ],
+        nextActions: [
+          'Duyệt nhanh 1 đơn sạch và kiểm tra lịch thay thế cho 2 đơn trùng ngày D2, D3.',
+        ],
+      },
+      usage: zeroUsage,
+    }),
   });
 
   return createCoworkerEvalRuntime(STUB_CONFIG, {
@@ -1208,6 +1231,18 @@ function createStubRuntime() {
             },
           ],
           subjectVariants: ['Banh mi cuoi tuan tu {{brand_name}}'],
+        },
+        usage: zeroUsage,
+      }),
+      undefined,
+      undefined,
+      undefined,
+      async () => ({
+        output: {
+          overview: 'Chiến dịch đã gửi 100 thư và giao thành công 95 thư tới hộp thư.',
+          takeaways: [
+            'Tỷ lệ trả lại ở mức 5% với 2 lỗi vĩnh viễn; nên lọc lại danh sách trước lần gửi tiếp theo.',
+          ],
         },
         usage: zeroUsage,
       }),

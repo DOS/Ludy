@@ -733,6 +733,26 @@
       "outputSchemaSha256": "a7048adb1cafcad29837540142d071235c20dc88fb82d47b7c9a29135857aef6"
     },
     {
+      "name": "ludy_quote_presets",
+      "module": "crm",
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "cursor",
+        "includeArchived",
+        "limit",
+        "q"
+      ],
+      "required": [],
+      "inputSchemaSha256": "16cd2957e8b4759eceb8f22abd54af478bc61ef06ac69afe543d3e5e32567055",
+      "outputSchemaSha256": "62247e9339cf8535c1a6a01c25efc92336e0b037693f1499cb0ca4cb51193d00"
+    },
+    {
       "name": "ludy_quotes_list",
       "module": "crm",
       "writeScope": null,
@@ -2930,6 +2950,26 @@
       "outputSchemaSha256": "6a2710beeaa48f59a51090fd0cef183c79a1cdfb81024d63db444a755920ade3"
     },
     {
+      "name": "ludy_quote_presets",
+      "module": "crm",
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "cursor",
+        "includeArchived",
+        "limit",
+        "q"
+      ],
+      "required": [],
+      "inputSchemaSha256": "16cd2957e8b4759eceb8f22abd54af478bc61ef06ac69afe543d3e5e32567055",
+      "outputSchemaSha256": "62247e9339cf8535c1a6a01c25efc92336e0b037693f1499cb0ca4cb51193d00"
+    },
+    {
       "name": "ludy_quote_revise",
       "module": "crm",
       "writeScope": "ludy.engage.write",
@@ -3764,6 +3804,26 @@
       "outputSchemaSha256": "a7048adb1cafcad29837540142d071235c20dc88fb82d47b7c9a29135857aef6"
     },
     {
+      "name": "ludy_quote_presets",
+      "module": "crm",
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "cursor",
+        "includeArchived",
+        "limit",
+        "q"
+      ],
+      "required": [],
+      "inputSchemaSha256": "16cd2957e8b4759eceb8f22abd54af478bc61ef06ac69afe543d3e5e32567055",
+      "outputSchemaSha256": "62247e9339cf8535c1a6a01c25efc92336e0b037693f1499cb0ca4cb51193d00"
+    },
+    {
       "name": "ludy_quotes_list",
       "module": "crm",
       "writeScope": null,
@@ -4122,6 +4182,26 @@
       ],
       "inputSchemaSha256": "f21ff351883f84827ca1fe85f61626069e524c2357ffdfc00d2e0064b9ea6da6",
       "outputSchemaSha256": "a7048adb1cafcad29837540142d071235c20dc88fb82d47b7c9a29135857aef6"
+    },
+    {
+      "name": "ludy_quote_presets",
+      "module": "crm",
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "cursor",
+        "includeArchived",
+        "limit",
+        "q"
+      ],
+      "required": [],
+      "inputSchemaSha256": "16cd2957e8b4759eceb8f22abd54af478bc61ef06ac69afe543d3e5e32567055",
+      "outputSchemaSha256": "62247e9339cf8535c1a6a01c25efc92336e0b037693f1499cb0ca4cb51193d00"
     },
     {
       "name": "ludy_quotes_list",

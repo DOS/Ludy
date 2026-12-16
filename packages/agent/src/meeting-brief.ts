@@ -17,6 +17,7 @@
 // fenced as untrusted data. Nothing is stored or sent here; the brief is computed when it is read.
 import { draftFiguresOutside, draftLinksOutside } from './conversation.ts';
 import { crmFollowupDong } from './crm-followup.ts';
+import { NAME_GLUE } from './name-glue.ts';
 import {
   hasAutonomousActionDirective,
   hasObfuscatedContactOrLink,
@@ -180,10 +181,13 @@ const CAPITAL_OK = new Set(['VAT', 'Zalo', 'Ludy', 'Dy']);
 function inventsName(text: string, known: ReadonlySet<string>): boolean {
   for (const sentence of text.split(/(?<=[.!?:;])\s+|\n+/u)) {
     for (const raw of sentence.trim().split(/\s+/u).slice(1)) {
-      const word = raw.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
-      if (!/^\p{Lu}/u.test(word) || CAPITAL_OK.has(word)) continue;
-      const parts = wordsOf(word);
-      if (parts.length > 0 && !parts.every((p) => known.has(p))) return true;
+      const stripped = raw.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
+      // A name behind a letter with no case, or a digit ("ʼHùng", "中Hùng", "2Hùng"), is a word of its own (#9114).
+      for (const word of stripped.split(NAME_GLUE)) {
+        if (!/^\p{Lu}/u.test(word) || CAPITAL_OK.has(word)) continue;
+        const parts = wordsOf(word);
+        if (parts.length > 0 && !parts.every((p) => known.has(p))) return true;
+      }
     }
   }
   return false;
@@ -213,7 +217,8 @@ export function checkMeetingBrief(facts: MeetingBriefFacts, output: { summary?: 
   if (texts.some((t) => draftFiguresOutside(t, trusted, facts.messages).length > 0 || hasNumberWords(rest(t)) || dayKeys(t).some((k) => !days.has(k)) || amountKeys(t).some((k) => !amounts.has(k)) || timeKeys(t).some((k) => !times.has(k)))) return { kind: 'none', code: 'FIGURES' };
   // Any address, on any domain (an email, "pay.example.cn", "name (at) host"), and any link or handle the facts do not hold.
   if (texts.some((t) => hasAddress(rest(t)) || draftLinksOutside(t, trusted).length > 0 || hasObfuscatedContactOrLink(rest(t), trusted) || hasAutonomousActionDirective(t))) return { kind: 'none', code: 'LINK' };
-  const known = new Set([...trusted, ...nameTexts(facts), ...facts.messages].flatMap(wordsOf));
+  // A name of the facts is known whole ("VietJet") and in the parts the name check reads it in ("Viet", "Jet", split at NAME_GLUE as the output is), so that a name the facts hold is not refused for being written the same way (#9114).
+  const known = new Set([...trusted, ...nameTexts(facts), ...facts.messages].flatMap((text) => [...wordsOf(text), ...text.split(NAME_GLUE).flatMap(wordsOf)]));
   if (texts.some((t) => inventsName(t, known))) return { kind: 'none', code: 'NAME' };
   return { kind: 'brief', brief: { summary, points } };
 }

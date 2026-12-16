@@ -24,4 +24,9 @@ describe('hasObfuscatedContactOrLink: a combining mark in a bare domain (#9056)'
       expect(Date.now() - started).toBeLessThan(2000);
     }
   });
+
+  it('finds a mark in or after the ending of a bare domain, and a port after it (#9066)', () => {
+    for (const text of ['Xem evil.c\u0338om', 'Xem evil.co\u0338m', 'Xem evil.com\u0338', 'Xem evil\u0338.c\u0338o\u0338m', 'Xem evil.com:8080', 'Xem evil.vn:443/x']) expect(hasObfuscatedContactOrLink(text), text).toBe(true);
+    for (const text of ['Giờ họp: 9.30', 'Xin chào anh Nam', 'Tỷ lệ 9.5: 1']) expect(hasObfuscatedContactOrLink(text), text).toBe(false);
+  });
 });

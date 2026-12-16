@@ -2,7 +2,7 @@
 // Sending a quote (#2694, docs/plan/crm-quotes.md Q2): the panel that sends a saved draft by a link the person copies or by an email the system queues, the links of a
 // sent quote with how often each was opened, the org's quote defaults and letterhead, and the button of the conversation panel that puts a link into the reply box. Every
 // send is a person's click; nothing leaves by itself. The core works with AI off: no model is involved.
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query';
 import { useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import { QUOTE_BANK_NOTE_MAX, QUOTE_PHONE_MAX, QUOTE_TEXT_MAX, QUOTE_VALID_DAYS_MAX, QUOTE_VALID_DAYS_MIN, type Quote, type QuoteLinkCreated, type QuoteSummary } from '@ludy/kernel-contract';
@@ -11,10 +11,12 @@ import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect } from '@ludy/ui/components/native-select';
 import { Textarea } from '@ludy/ui/components/textarea';
+import { HygieneRiskBanner, isCrmAiEnabled, readPartyHygieneResult } from './crm-hygiene-badge.tsx';
 import { QuoteLogoField } from './quote-logo.tsx';
-import { ErrorText, Field } from './ui.tsx';
+import { ErrorText, Field, isEmailAddress } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { useDebounced } from '../lib/use-debounced.ts';
 
 export const refreshQuoteQueries = () => {
   void queryClient.invalidateQueries({ queryKey: orpc.crm.quotes.key() });
@@ -64,6 +66,24 @@ export function QuoteSendPanel({ quote, dirty, onSent }: { quote: Quote; dirty: 
   const t = useTranslations('quotes.send');
   const [via, setVia] = useState<'link' | 'email'>('link');
   const [to, setTo] = useState('');
+  const hasPartyId = typeof quote.partyId === 'string' && quote.partyId.length > 0;
+  const trimmedTo = to.trim();
+  const validCustomTo = via === 'email' && trimmedTo.length > 0 && isEmailAddress(trimmedTo) && trimmedTo.includes('.');
+  const debouncedTo = useDebounced(validCustomTo ? trimmedTo : '', 350);
+  const customEmailReady = via === 'email' && (trimmedTo === '' || (validCustomTo && debouncedTo === trimmedTo));
+  const hygiene = useQuery({
+    ...orpc.crm.contacts.hygiene.queryOptions({
+      input: {
+        partyId: hasPartyId ? quote.partyId : '00000000-0000-0000-0000-000000000000',
+        ...(via === 'email' && debouncedTo ? { email: debouncedTo } : {}),
+        checkMx: customEmailReady,
+      },
+    }),
+    enabled: hasPartyId,
+    placeholderData: keepPreviousData,
+    retry: false,
+  });
+  const hygieneData = readPartyHygieneResult(hygiene.data);
   const send = useMutation({
     mutationFn: async () => {
       const sent = await client.crm.quotes.send({ quoteId: quote.id, version: quote.version, via, ...(via === 'email' && to.trim() ? { to: to.trim() } : {}) });
@@ -112,6 +132,19 @@ export function QuoteSendPanel({ quote, dirty, onSent }: { quote: Quote; dirty: 
             />
           )}
         </Field>
+      )}
+      {hygieneData && hasPartyId && (
+        <HygieneRiskBanner
+          emailRisk={hygieneData.emailRisk}
+          mstRisk={hygieneData.mstRisk}
+          mxStatus={hygieneData.mxStatus}
+          checkedEmail={hygieneData.checkedEmail}
+          partyId={quote.partyId}
+          dealId={quote.dealId ?? null}
+          canEdit={false}
+          aiEnabled={isCrmAiEnabled()}
+          compact
+        />
       )}
       {dirty && <p className="text-xs text-muted-foreground">{t('saveFirst')}</p>}
       {send.error && <ErrorText>{errorMessage(send.error)}</ErrorText>}

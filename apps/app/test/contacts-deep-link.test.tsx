@@ -121,7 +121,7 @@ async function renderContacts(opts: { mode?: 'people' | 'companies'; target?: Co
   qc.setQueryData(['org', 'get', {}], { role: 'member' });
   const askedKind = opts.mode === 'companies' ? 'organization' : 'person';
   qc.setQueryData(
-    ['crm', 'contacts', 'list', 'infinite', { filters: { v: 1, all: [{ field: 'kind', op: 'is', value: askedKind }] } }],
+    ['crm', 'contacts', 'list', 'infinite', { filters: { v: 1, all: [{ field: 'kind', op: 'is', value: askedKind }] } }, 'acme'],
     { pages: [{ items: opts.listItems ?? [], next: null }], pageParams: [undefined] },
   );
   if (opts.target) {

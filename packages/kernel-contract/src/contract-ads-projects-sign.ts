@@ -510,7 +510,9 @@ import {
   zAdsFlagSettingCall,
   zAdsFlagSettings,
   zAdsProposalView,
+  zAdInvoicePostingSource,
   zAdInvoiceView,
+  zAdsInvoicePostingSourceInput,
   zAdsInvoicesListInput,
   zAdsSummary,
   zAdsSummaryInput,
@@ -571,6 +573,9 @@ import {
   zEmailCampaignAiDraftResult,
   zEmailCampaignAiRewriteCall,
   zEmailCampaignAiRewriteResult,
+  zEmailCampaignAiSummaryCall,
+  zEmailCampaignAiSummaryResult,
+  zEmailCampaignCloneCall,
   zEmailCampaignCreateCall,
   zEmailCampaignDecideCall,
   zEmailCampaignDetail,
@@ -695,6 +700,7 @@ export const emailContract = {
   campaignAnalytics: oc.input(zEmailCampaignGetInput).output(zEmailCampaignAnalytics),
   createCampaign: oc.input(zEmailCampaignCreateCall).output(zEmailCampaign),
   updateCampaign: oc.input(zEmailCampaignUpdateCall).output(zEmailCampaign),
+  cloneCampaign: oc.input(zEmailCampaignCloneCall).output(zEmailCampaign),
   submitCampaign: oc.input(zEmailCampaignRefCall).output(zEmailCampaign),
   decideCampaign: oc.input(zEmailCampaignDecideCall).output(zEmailCampaignDetail),
   scheduleCampaign: oc.input(zEmailCampaignScheduleCall).output(zEmailCampaign),
@@ -709,6 +715,7 @@ export const emailContract = {
   lint: oc.input(zEmailLintInput).output(zEmailLintResult),
   draftCampaignWithAi: oc.input(zEmailCampaignAiDraftCall).output(zEmailCampaignAiDraftResult),
   rewriteCampaignWithAi: oc.input(zEmailCampaignAiRewriteCall).output(zEmailCampaignAiRewriteResult),
+  summarizeCampaignWithAi: oc.input(zEmailCampaignAiSummaryCall).output(zEmailCampaignAiSummaryResult),
   sequences: oc.input(zEmailSequenceListInput).output(zEmailSequenceList),
   sequence: oc.input(zEmailSequenceGetInput).output(zEmailSequenceDetail),
   createSequence: oc.input(zEmailSequenceCreateCall).output(zEmailSequenceDetail),
@@ -803,6 +810,8 @@ export const adsContract = {
   managedSpend: oc.input(zAdsManagedSpendInput).output(zAdsManagedSpendSummary),
   syncRuns: oc.input(z.object({ adAccountId: zId })).output(z.array(zAdsSyncRunView)),
   invoices: oc.input(zAdsInvoicesListInput).output(z.array(zAdInvoiceView)),
+  // What Accounting reads to propose one stored platform invoice's expense voucher (owners, admins and members; #9129).
+  invoicePostingSource: oc.input(zAdsInvoicePostingSourceInput).output(zAdInvoicePostingSource),
 };
 
   // Projects and a task board on kernel tasks (#2591, ADR-0048). Off-switchable via LUDY_MODULES.

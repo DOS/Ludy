@@ -50,6 +50,13 @@ describe('suggestQuoteLines', () => {
     expect(answer).toEqual({ ai: 'used', lines: [{ description: 'Bánh A', unit: 'hộp', quantity: '10', unitPrice: '120000', priceFrom: 'message', vatRate: null }] });
   });
 
+  it('forwards active quote presets to the model only when present (#9084)', async () => {
+    const { ai, asked } = setup();
+    const presets = [{ name: 'Gói A', description: 'Tư vấn A', unit: 'gói', unitPrice: '500000', vatRate: '10%' }];
+    await suggestQuoteLines(ai, ORG, USER, { ...SOURCE, presets });
+    expect(asked[0]?.presets).toEqual(presets);
+  });
+
   it('sends nothing to the model while the org\'s switch for AI on customers\' words is off', async () => {
     const { ai, asked } = setup();
     expect(await suggestQuoteLines(ai, ORG, USER, { ...SOURCE, wordsAllowed: false, messages: [] })).toEqual({ ai: 'words_off', lines: [] });

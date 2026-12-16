@@ -38,7 +38,7 @@ import {
   downloadPortfolioCsv,
   resolveEffectiveProjectSpan,
 } from '../../lib/project-portfolio.ts';
-import { projectStatusVariant } from '../../lib/projects.ts';
+import { projectHealthVariant, projectStatusVariant } from '../../lib/projects.ts';
 import { formatDecimalHours, formatDecimalMoney } from '../../lib/projects-time.ts';
 import { toast } from '../../lib/toast.ts';
 import { refreshProjectQueries } from '../project-task-dialog.tsx';
@@ -47,14 +47,7 @@ import { ProjectPortfolioBriefDialog } from './project-portfolio-brief-dialog.ts
 
 export type PortfolioHealthFilter = 'all' | ProjectHealthStatus | 'unset';
 
-export function healthBadgeVariant(
-  health: ProjectHealthStatus | null,
-): 'success' | 'warning' | 'destructive' | 'outline' {
-  if (health === 'on_track') return 'success';
-  if (health === 'at_risk') return 'warning';
-  if (health === 'off_track') return 'destructive';
-  return 'outline';
-}
+export const healthBadgeVariant = projectHealthVariant;
 
 export function healthSelectToneClass(health: ProjectHealthStatus | null): string {
   if (health === 'on_track') return '[&>select]:border-success/40 [&>select]:bg-success/10 [&>select]:text-success';

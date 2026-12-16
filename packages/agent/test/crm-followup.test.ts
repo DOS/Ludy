@@ -105,6 +105,16 @@ describe('the words of the model', () => {
     expect(inventsName('Dạ, bên mình nhắn để hỏi xem anh/chị cần gì thêm không.')).toBe(false);
   });
 
+  it('refuses a name written behind a letter with no case or a digit (#9114)', () => {
+    for (const prefix of [0x2bc, 0x2bb, 0x640, 0x4e2d].map((code) => String.fromCodePoint(code))) {
+      expect(inventsName(`Chào chị ${prefix}Lan, bên mình nhắn.`), prefix).toBe(true);
+      expect(inventsName(`Chào chị ${prefix}Anh/chị, bên mình nhắn.`), prefix).toBe(false);
+    }
+    expect(inventsName('Chào chị 2Lan, bên mình nhắn.')).toBe(true);
+    expect(inventsName('Chào chịLan, bên mình nhắn.')).toBe(true);
+    expect(inventsName('Bên mình nhắn để hỏi. Anh/chị cứ trả lời nhé. Cảm ơn anh/chị.')).toBe(false);
+  });
+
   it('goes through the reader: one metered-shaped call, the tokens reported, and the words checked', async () => {
     const { reader, asked } = readerSaying(WORDS);
     const used: number[] = [];
@@ -120,7 +130,16 @@ describe('the words of the model', () => {
 });
 
 describe('the fixed words', () => {
-  it.each(['no_activity', 'past_close', 'quote_unanswered', 'quote_expiring', 'quote_viewed', 'customer_replied'] as CrmFollowupReason[])('%s holds no figure, link or name, so they pass the same check', (reason) => {
+  it.each([
+    'no_activity',
+    'past_close',
+    'quote_unanswered',
+    'quote_expiring',
+    'quote_viewed',
+    'customer_replied',
+    'customer_bounced',
+    'mst_status_changed',
+  ] as CrmFollowupReason[])('%s holds no figure, link or name, so they pass the same check', (reason) => {
     expect(checkCrmFollowupWords(NAMES, CRM_FOLLOWUP_TEMPLATE[reason])).toEqual({ kind: 'words', words: CRM_FOLLOWUP_TEMPLATE[reason] });
   });
 });
@@ -191,6 +210,20 @@ describe('the draft', () => {
     expect(replied.subject).toBe('Tiếp nối trao đổi của anh/chị');
     expect(crmFollowupPrompt({ reason: 'quote_viewed' })).toContain('opened');
     expect(crmFollowupPrompt({ reason: 'customer_replied' })).toContain('quiet stretch');
+
+    const bounced = buildCrmFollowupDraft(facts({ reason: 'customer_bounced', days: 2, quote: null }), null);
+    expect(bounced.aiWords).toBe(false);
+    expect(bounced.text).toContain('2 ngày');
+    expect(bounced.text).toContain(CRM_FOLLOWUP_TEMPLATE.customer_bounced.lead);
+    expect(bounced.subject).toBe('Xác nhận lại địa chỉ email nhận thông tin');
+    expect(checkCrmFollowupDraft(facts({ reason: 'customer_bounced', days: 2, quote: null }), CRM_FOLLOWUP_TEMPLATE.customer_bounced, bounced.text)).toBeNull();
+
+    const mstChanged = buildCrmFollowupDraft(facts({ reason: 'mst_status_changed', days: 0, quote: null }), null);
+    expect(mstChanged.aiWords).toBe(false);
+    expect(mstChanged.text).toContain(CRM_FOLLOWUP_TEMPLATE.mst_status_changed.lead);
+    expect(mstChanged.subject).toBe('Xác nhận lại thông tin mã số thuế và địa chỉ');
+    expect(crmFollowupPrompt({ reason: 'customer_bounced' })).toContain('bounced');
+    expect(crmFollowupPrompt({ reason: 'mst_status_changed' })).toContain('tax code');
   });
 
   it('uses the fixed words when the model gave none, and the facts stay the same', () => {

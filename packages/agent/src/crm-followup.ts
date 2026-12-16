@@ -13,9 +13,18 @@
 // So even a model that tried to state a price or to point at another address cannot put a figure or a link in front of a customer that the books do not hold. Nothing is sent here.
 import { money } from '@ludy/l10n-vn';
 import { draftFiguresOutside, draftLinksOutside } from './conversation.ts';
+import { NAME_GLUE } from './name-glue.ts';
 import { reminderTextProblem } from './reminder.ts';
 
-export type CrmFollowupReason = 'no_activity' | 'past_close' | 'quote_unanswered' | 'quote_expiring' | 'quote_viewed' | 'customer_replied';
+export type CrmFollowupReason =
+  | 'no_activity'
+  | 'past_close'
+  | 'quote_unanswered'
+  | 'quote_expiring'
+  | 'quote_viewed'
+  | 'customer_replied'
+  | 'customer_bounced'
+  | 'mst_status_changed';
 
 export interface CrmFollowupWordsRequest {
   reason: CrmFollowupReason;
@@ -70,6 +79,8 @@ const REASON_TEXT = {
   quote_expiring: 'a quote that is about to expire: the person wants to remind the customer kindly and ask whether anything needs adjusting before it does',
   quote_viewed: 'a sent quote whose link the customer recently opened while it is still unanswered: the person wants to ask kindly if anything needs clarifying',
   customer_replied: 'a customer who just replied after a quiet stretch of a week or more: the person wants to acknowledge the message warmly and keep the talk moving',
+  customer_bounced: 'an email sent to the customer bounced or is blocked, so the person wants to ask kindly over chat or messaging for a working email address',
+  mst_status_changed: 'a company customer tax code operating status or registered tax address differs from records, so the person wants to ask kindly to confirm current billing tax details',
 } as const;
 
 export function crmFollowupInstructions(): string {
@@ -114,6 +125,14 @@ export const CRM_FOLLOWUP_TEMPLATE: Readonly<Record<CrmFollowupReason, CrmFollow
     lead: 'Cảm ơn anh/chị đã nhắn lại cho bên mình.',
     closing: 'Anh/chị cho bên mình biết thêm nhu cầu hiện tại để bên mình hỗ trợ anh/chị kịp thời nhé.',
   },
+  customer_bounced: {
+    lead: 'Bên mình nhắn qua đây vì thư điện tử gửi tới địa chỉ cũ chưa tới được, nhờ anh/chị cho xin lại địa chỉ email đang dùng để bên mình gửi báo giá và chứng từ.',
+    closing: 'Anh/chị nhắn giúp bên mình địa chỉ email mới khi tiện nhé. Cảm ơn anh/chị.',
+  },
+  mst_status_changed: {
+    lead: 'Trước khi gửi báo giá và chứng từ, bên mình nhờ anh/chị kiểm tra lại giúp thông tin mã số thuế và địa chỉ xuất hóa đơn hiện tại của công ty.',
+    closing: 'Anh/chị xác nhận lại giúp bên mình để cập nhật đúng trên hồ sơ nhé. Cảm ơn anh/chị.',
+  },
 };
 
 // Dong with dots between the thousands, from the decimal string as stored: "1980000.00" -> "1.980.000 đồng". Never a JS number.
@@ -146,6 +165,12 @@ function reasonLine(facts: CrmFollowupFacts): string {
       return facts.days > 0 ? `Khách vừa xem báo giá cách đây ${days} ngày và báo giá chưa có trả lời.` : 'Khách vừa xem báo giá hôm nay và báo giá chưa có trả lời.';
     case 'customer_replied':
       return `Khách vừa nhắn lại sau ${days} ngày hai bên chưa trao đổi.`;
+    case 'customer_bounced':
+      return facts.days > 0
+        ? `Địa chỉ email trước đó trên hồ sơ đang bị chặn hoặc trả lại cách đây ${days} ngày.`
+        : 'Địa chỉ email hiện có trên hồ sơ đang gặp lỗi gửi hoặc bị chặn nhận thư.';
+    case 'mst_status_changed':
+      return 'Thông tin mã số thuế hoặc địa chỉ đăng ký thuế của công ty cần được xác nhận lại trước khi giao dịch.';
   }
 }
 
@@ -163,6 +188,8 @@ export function composeCrmFollowup(facts: CrmFollowupFacts, words: CrmFollowupWo
 /** The subject of an email draft. Holds no figure but the quote's own label. */
 export function crmFollowupSubject(facts: CrmFollowupFacts): string {
   if (facts.quote) return `Về báo giá số ${facts.quote.label}`;
+  if (facts.reason === 'customer_bounced') return 'Xác nhận lại địa chỉ email nhận thông tin';
+  if (facts.reason === 'mst_status_changed') return 'Xác nhận lại thông tin mã số thuế và địa chỉ';
   return facts.reason === 'customer_replied' ? 'Tiếp nối trao đổi của anh/chị' : 'Hỏi thăm và theo dõi trao đổi';
 }
 
@@ -206,8 +233,9 @@ export function inventsName(text: string): boolean {
   for (const sentence of text.split(/(?<=[.!?:])\s+|\n+/u)) {
     const words = sentence.trim().split(/\s+/u);
     for (const raw of words.slice(1)) {
-      const word = raw.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
-      if (/^\p{Lu}/u.test(word) && !CAPITAL_OK.has(word.split('/')[0] ?? word)) return true;
+      const stripped = raw.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
+      // A name behind a letter with no case, or a digit ("ʼHùng", "中Hùng", "2Hùng"), is a word of its own (#9114).
+      for (const word of stripped.split(NAME_GLUE)) if (/^\p{Lu}/u.test(word) && !CAPITAL_OK.has(word.split('/')[0] ?? word)) return true;
     }
   }
   return false;

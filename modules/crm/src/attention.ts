@@ -8,6 +8,7 @@ import {
   CRM_ATTENTION_SIGNALS_READ,
   PARTY_ATTENTION_DAYS,
   PARTY_ATTENTION_MAX,
+  PARTY_ATTENTION_SEEN_KINDS,
   SIGNALS_MAX_CRM,
   zCrmAttentionSignals,
   zPartyAttentionMarkSeen,
@@ -17,8 +18,10 @@ import {
   type PartyAttentionKind,
   type PartyAttentionList,
   type PartyAttentionSeen,
+  type PartyAttentionSeenKind,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import { loadEmailSuppressionHits, loadMstStatusRisks } from './hygiene.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -608,6 +611,41 @@ export async function findCustomerReplyForFollowup(ctx: Reader, partyId: string,
   };
 }
 
+async function loadHygieneAttention(ctx: Reader, partyId: string): Promise<RawAttentionRow[]> {
+  const [suppressedHits, mstResult] = await Promise.all([
+    loadEmailSuppressionHits(ctx, { partyIds: [partyId], limit: PARTY_ATTENTION_MAX }),
+    loadMstStatusRisks(ctx, { partyIds: [partyId], includePersonCompany: false, limit: PARTY_ATTENTION_MAX }),
+  ]);
+
+  const out: RawAttentionRow[] = [];
+  for (const hit of suppressedHits) {
+    if (!hit.warning.suppressedAt) continue;
+    out.push({
+      party_id: partyId,
+      kind: 'customer_bounced',
+      target_id: hit.suppressionId,
+      event_at: hit.warning.suppressedAt,
+      deal_id: hit.warning.latestDealId,
+      quote_id: null,
+      next_step_id: null,
+      conversation_id: null,
+    });
+  }
+  for (const mst of mstResult.hits) {
+    out.push({
+      party_id: partyId,
+      kind: 'mst_status_changed',
+      target_id: mst.cacheId,
+      event_at: mst.warning.fetchedAt,
+      deal_id: mst.warning.latestDealId,
+      quote_id: mst.latestQuoteId,
+      next_step_id: null,
+      conversation_id: null,
+    });
+  }
+  return out;
+}
+
 export const partyAttention = defineQuery({
   name: 'crm.party.attention',
   input: zPartyAttentionQuery,
@@ -616,12 +654,13 @@ export const partyAttention = defineQuery({
     const userId = userOf(ctx.actor);
     const party = await requireParty(ctx, input.partyId);
     const keepId = party.duplicateOf ?? party.id;
-    const [viewed, steps, replies] = await Promise.all([
+    const [viewed, steps, replies, hygiene] = await Promise.all([
       loadQuoteViewed(ctx, { userId, partyId: party.id, keepId, skipSeenFilter: false, onlyQuoteId: null }),
       loadQuoteSteps(ctx, { userId, partyId: party.id, keepId, skipSeenFilter: false }),
       loadCustomerReplied(ctx, { userId, partyId: party.id, keepId, skipSeenFilter: false, onlyConversationId: null }),
+      loadHygieneAttention(ctx, party.id),
     ]);
-    const combined = [...viewed, ...steps, ...replies]
+    const combined = [...viewed, ...steps, ...replies, ...hygiene]
       .sort((a, b) => {
         const diff = toDate(b.event_at).getTime() - toDate(a.event_at).getTime();
         if (diff !== 0) return diff;
@@ -632,6 +671,8 @@ export const partyAttention = defineQuery({
     return { items: combined };
   },
 });
+
+type SeenSignalRow = Omit<RawAttentionRow, 'kind'> & { kind: PartyAttentionSeenKind };
 
 export const crmAttentionSignals = defineQuery({
   name: CRM_ATTENTION_SIGNALS_READ,
@@ -661,17 +702,19 @@ export const crmAttentionSignals = defineQuery({
           }),
     ]);
 
-    const newestByParty = new Map<string, RawAttentionRow>();
+    const newestByParty = new Map<string, SeenSignalRow>();
     for (const row of [...viewed, ...steps, ...replies]) {
-      const prev = newestByParty.get(row.party_id);
+      if (!(PARTY_ATTENTION_SEEN_KINDS as readonly string[]).includes(row.kind)) continue;
+      const typed = row as SeenSignalRow;
+      const prev = newestByParty.get(typed.party_id);
       if (!prev) {
-        newestByParty.set(row.party_id, row);
+        newestByParty.set(typed.party_id, typed);
         continue;
       }
       const prevMs = toDate(prev.event_at).getTime();
-      const curMs = toDate(row.event_at).getTime();
-      if (curMs > prevMs || (curMs === prevMs && row.target_id < prev.target_id)) {
-        newestByParty.set(row.party_id, row);
+      const curMs = toDate(typed.event_at).getTime();
+      if (curMs > prevMs || (curMs === prevMs && typed.target_id < prev.target_id)) {
+        newestByParty.set(typed.party_id, typed);
       }
     }
 

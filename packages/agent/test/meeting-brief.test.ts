@@ -103,6 +103,30 @@ describe('the checks on what the model wrote', () => {
     expect(checkMeetingBrief(FACTS, { ...GOOD, summary: 'Khách là Công ty Ánh Dương. Báo giá BG-2026-0042 vẫn còn hiệu lực.' }).kind).toBe('brief');
   });
 
+  it('refuses a name written behind a letter with no case or a digit, and lets the facts\' own names be (#9114)', () => {
+    // A modifier apostrophe, a modifier turned comma, a tatweel and a Chinese character in front of the name.
+    for (const prefix of [0x2bc, 0x2bb, 0x640, 0x4e2d].map((code) => String.fromCodePoint(code))) {
+      const refused = checkMeetingBrief(FACTS, { ...GOOD, points: [`Nhắc anh ${prefix}Hùng bên kỹ thuật cùng tham gia.`, GOOD.points[1]] });
+      // A Chinese character is refused by the language check first; every other prefix reaches the name check.
+      expect(refused.kind, prefix).toBe('none');
+      expect(['NAME', 'LANGUAGE'], prefix).toContain((refused as { code: string }).code);
+      if (prefix !== String.fromCodePoint(0x4e2d)) expect(refused, prefix).toEqual({ kind: 'none', code: 'NAME' });
+      if (prefix !== String.fromCodePoint(0x4e2d)) expect(checkMeetingBrief(FACTS, { ...GOOD, points: [`Hỏi xem ${prefix}Công ty Ánh Dương đã xem báo giá BG-2026-0042 chưa.`, GOOD.points[1]] }).kind, prefix).toBe('brief');
+    }
+    expect(checkMeetingBrief(FACTS, { ...GOOD, points: ['Nhắc anh 2Hùng bên kỹ thuật cùng tham gia.', GOOD.points[1]] })).toEqual({ kind: 'none', code: 'NAME' });
+    expect(checkMeetingBrief(FACTS, { ...GOOD, points: ['Nhắc anhHùng bên kỹ thuật cùng tham gia.', GOOD.points[1]] })).toEqual({ kind: 'none', code: 'NAME' });
+  });
+
+  it('lets a name of the facts that has a capital inside it be written as the facts write it (#9114, review of #9123)', () => {
+    const facts = { ...FACTS, deal: { ...FACTS.deal, contactName: 'VietJet' } };
+    const points = ['Hỏi xem VietJet đã xem báo giá BG-2026-0042 chưa.', GOOD.points[1]];
+    expect(checkMeetingBrief(facts, { summary: 'Khách là VietJet. Cơ hội đang ở giai đoạn Đàm phán, dự kiến chốt ngày 31/12/2026.', points }).kind).toBe('brief');
+    expect(checkMeetingBrief(facts, { ...GOOD, points }).kind).toBe('brief');
+    // A name the facts do not hold stays refused, with or without a capital inside it.
+    expect(checkMeetingBrief(facts, { ...GOOD, points: ['Hỏi xem VietLao đã xem báo giá BG-2026-0042 chưa.', GOOD.points[1]] })).toEqual({ kind: 'none', code: 'NAME' });
+    expect(checkMeetingBrief(FACTS, { ...GOOD, points: ['Hỏi xem VietJet đã xem báo giá BG-2026-0042 chưa.', GOOD.points[1]] })).toEqual({ kind: 'none', code: 'NAME' });
+  });
+
   it('takes the figures of a message as the customer\'s: a quantity passes, a price does not', () => {
     expect(checkMeetingBrief(FACTS, { ...GOOD, points: ['Xác nhận khách cần thêm 3 tài khoản.', GOOD.points[1]] }).kind).toBe('brief');
     expect(checkMeetingBrief({ ...FACTS, messages: ['Bên em chỉ có 90000000 thôi'] }, { ...GOOD, points: ['Khách nói chỉ có 90000000 đồng.', GOOD.points[1]] })).toEqual({ kind: 'none', code: 'FIGURES' });

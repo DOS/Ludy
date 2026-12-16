@@ -166,6 +166,8 @@ export const AI_FEATURES = {
   'crm.contact_profile_extract': 'crm',
   // Dy's optional CRM data enrichment prioritization draft (#8943): reads strictly non-PII aggregate coverage counts; returns a tainted hint only and never writes.
   'crm.enrichment_prioritize': 'crm',
+  // Dy's optional CRM pipeline funnel & lost-reason insights (#9084): reads strictly non-PII aggregate counts/rates/categories; returns a tainted summary only and never writes.
+  'crm.pipeline_insights': 'crm',
   // Speech to text for the meetings module (#2578, M4a): one call per audio chunk of a meeting, through the deployment's OpenAI-compatible transcription endpoint.
   'meetings.transcribe': 'meetings',
   // The recorder's Vy summarizing one meeting (#2580, M6 part B2): one call over the transcript, the member waiting for it, through their own meter.
@@ -363,6 +365,8 @@ export const AI_FEATURES = {
   'hr.self_payslip_variance_explain': 'hr',
   // Ly's zero-PII Monthly Payroll Close Hub pre-disbursement readiness audit (#9005 Stage 28C S28C-1): reads month, overallStatus, 6 gate statuses, integer counts, and boolean tie-out flags only (0 names, 0 IDs, 0 bank accounts, 0 CCCD/MST/BHXH, 0 individual wages, 0 raw VND amounts).
   'hr.payroll_close_audit': 'hr',
+  // Ly's zero-PII L1 Team Manager Console coverage advisor (#9076 Stage 29 S29-1): reads anonymized D1..D14 coverage buckets, M1..Mk OT cap percentages, and aggregate L1 queue counts only (0 names, 0 employee codes, 0 UUIDs, 0 salaries, 0 PII).
+  'hr.team_manager_coverage_advise': 'hr',
   // Vy (the general manager) proposing signing field placements on a draft eSign PDF (#3351): one call over page sizes, declared signer role keys and bounded page text per ask, the member waiting for it. A key of its own, so field proposals never cut off risky clause summaries or other AI features.
   'sign.field_propose': 'sign',
   // Vy (the general manager) summarizing risky clauses with exact verbatim quotes from a draft eSign PDF (#3351): one call over bounded page text per ask, the member waiting for it.
@@ -429,6 +433,8 @@ export const AI_FEATURES = {
   // Email E9 (#546, email plan section 3.10): AI campaign drafting and rewrites, tainted and always landing as drafts for human approval.
   'email.draft': 'email',
   'email.rewrite': 'email',
+  // Uy post-send aggregate campaign performance summary (#9082): reads aggregate non-PII metrics only, grounded by summaryNumbersOutside.
+  'email.campaign_summary': 'email',
 } as const satisfies Record<string, string>;
 export type AiFeature = keyof typeof AI_FEATURES;
 export const AI_FEATURE_KEYS = Object.keys(AI_FEATURES) as AiFeature[];

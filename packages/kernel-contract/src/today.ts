@@ -118,7 +118,7 @@ export function sortTodayItems(items: readonly TodayItem[]): TodayItem[] {
 
 // The AI coworker that raised an item (Vy plan C1a, issue #3265): the coworker of the item's app in COWORKER_BY_MODULE (finance Ly,
 // crm and conversations Dy, social and ads Uy), and Vy, the general manager, for an app with none of its own (Notes, Projects, Meetings). Deterministic: no model.
-export type TodayCoworkerKey = Exclude<CoworkerKey, 'system'>;
+export type TodayCoworkerKey = Exclude<CoworkerKey, 'system' | 'analytics'>;
 export function todayCoworkerKey(app: TodayApp): TodayCoworkerKey {
   return Object.hasOwn(COWORKER_BY_MODULE, app) ? (COWORKER_BY_MODULE[app] as TodayCoworkerKey) : 'gm';
 }

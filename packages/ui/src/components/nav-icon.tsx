@@ -15,6 +15,7 @@ import {
   CalendarClockIcon,
   CalendarCogIcon,
   ChartColumnIcon,
+  ChartLineIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   ClipboardListIcon,
@@ -84,6 +85,7 @@ const ICONS = {
   appHr: BriefcaseBusinessIcon,
   appCrm: ContactRoundIcon,
   appTeamwork: UsersRoundIcon,
+  appAnalytics: ChartLineIcon,
   appAi: SparklesIcon,
   overview: LayoutDashboardIcon,
   inbox: InboxIcon,
@@ -142,6 +144,7 @@ const ICONS = {
   signTemplates: LayoutTemplateIcon,
   signVerify: ShieldCheckIcon,
   signSettings: KeyRoundIcon,
+  analytics: ChartLineIcon,
   aiUsage: CoinsIcon,
   aiConnections: PlugIcon,
   // Settings sub-pages (#4499): one icon per entry so no two Settings items share a picture.

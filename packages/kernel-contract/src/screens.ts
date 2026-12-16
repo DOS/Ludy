@@ -296,6 +296,12 @@ export const SIGN_SCREENS = {
   ],
 } as const satisfies ModuleScreens;
 
+// Analytics V1 Wave 1 Slice 1 (#9060, D-1): per-org toggleable Analytics app (OFF by default).
+const ANALYTICS_SCREENS = {
+  routes: [{ path: 'analytics', app: 'analytics' }],
+  nav: [{ app: 'analytics', group: 'analytics', path: 'analytics', label: 'analytics' }],
+} as const satisfies ModuleScreens;
+
 export const MODULE_SCREENS = {
   kernel: KERNEL_SCREENS,
   finance: FINANCE_SCREENS,
@@ -308,4 +314,5 @@ export const MODULE_SCREENS = {
   meetings: MEETINGS_SCREENS,
   projects: PROJECTS_SCREENS,
   sign: SIGN_SCREENS,
+  analytics: ANALYTICS_SCREENS,
 } as const satisfies Record<ModuleId, ModuleScreens>;

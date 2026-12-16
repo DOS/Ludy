@@ -8,18 +8,22 @@ import { describe, expect, it } from 'vitest';
 import { extractCampaignOutboundLinks, renderEmailTemplate } from '@ludy/mod-email';
 import { loadConfig } from '../src/config.ts';
 import { rewriteCampaignClickHtmlLinks, rewriteCampaignClickTextLinks } from '../src/email-click.ts';
+import { appendCampaignOpenPixelHtml } from '../src/email-open.ts';
 import {
   assertUnsubscribeKeySeparation,
   campaignClickUrl,
+  campaignOpenUrl,
   EMAIL_UNSUBSCRIBE_TOKEN_TTL_SECONDS,
   parseUnsubscribeKeyRing,
   signCampaignClickToken,
+  signCampaignOpenToken,
   signUnsubscribeMailtoToken,
   signUnsubscribeToken,
   unsubscribeMailtoAddress,
   unsubscribeTokenSha256,
   unsubscribeUrl,
   verifyCampaignClickToken,
+  verifyCampaignOpenToken,
   verifyUnsubscribeMailtoToken,
   verifyUnsubscribeToken,
 } from '../src/email-unsubscribe-tokens.ts';
@@ -240,5 +244,62 @@ describe('email unsubscribe key ring and token codec (#543)', () => {
     expect(rendered.html).toContain(`href="${links[0]!.targetUrl.replaceAll('&', '&amp;')}"`);
     expect(rendered.text).toContain(links[0]!.targetUrl);
     expect(rendered.html).toContain('e=an@example.com');
+  });
+
+  it('signs and verifies purpose-separated opt-in campaign open pixel tokens with zero PII and appends safe 1x1 img (#9082)', () => {
+    const oldKey = randomBytes(32).toString('base64');
+    const newKey = randomBytes(32).toString('hex');
+    const payload = {
+      orgId: randomUUID(),
+      campaignId: randomUUID(),
+      revision: 3,
+    };
+    const t0 = Date.parse('2026-03-01T00:00:00Z');
+    const oldRing = parseUnsubscribeKeyRing(loadConfig({ ...BASE_ENV, EMAIL_UNSUBSCRIBE_KEY: oldKey }));
+    const openTok = signCampaignOpenToken(payload, oldRing, t0)!;
+
+    // 77-byte fixed binary layout: version (4) + kid + exp + orgId + campaignId + revision (uint32) + 32-byte HMAC.
+    expect(openTok).toMatch(/^[A-Za-z0-9_-]{103}$/);
+    const rawBytes = Buffer.from(openTok, 'base64url');
+    expect(rawBytes.byteLength).toBe(77);
+    expect(rawBytes[0]).toBe(4);
+
+    // Cross-purpose isolation: open tokens fail unsubscribe and click verification, and vice versa.
+    const unsubTok = signUnsubscribeToken(
+      { orgId: payload.orgId, contactPointId: randomUUID(), topicId: randomUUID(), mailId: randomUUID() },
+      oldRing,
+      t0,
+    )!;
+    const clickTok = signCampaignClickToken(
+      {
+        orgId: payload.orgId,
+        campaignId: payload.campaignId,
+        linkId: randomUUID(),
+        urlHash: createHash('sha256').update('https://shop.example.com', 'utf8').digest('hex'),
+      },
+      oldRing,
+      t0,
+    )!;
+    expect(verifyCampaignOpenToken(unsubTok, oldRing, t0)).toBeNull();
+    expect(verifyCampaignOpenToken(clickTok, oldRing, t0)).toBeNull();
+    expect(verifyUnsubscribeToken(openTok, oldRing, t0)).toBeNull();
+    expect(verifyCampaignClickToken(openTok, oldRing, t0)).toBeNull();
+
+    // Rotated key overlap and expiry boundary checks.
+    const rotatedRing = parseUnsubscribeKeyRing(
+      loadConfig({ ...BASE_ENV, EMAIL_UNSUBSCRIBE_KEY: newKey, EMAIL_UNSUBSCRIBE_KEY_PREVIOUS: oldKey }),
+    );
+    const verifiedOpen = verifyCampaignOpenToken(openTok, rotatedRing, t0 + 365 * 86_400_000);
+    expect(verifiedOpen).toMatchObject(payload);
+    expect(typeof verifiedOpen?.exp).toBe('number');
+    expect(verifyCampaignOpenToken(openTok, rotatedRing, t0 + (EMAIL_UNSUBSCRIBE_TOKEN_TTL_SECONDS + 10) * 1000)).toBeNull();
+    const tampered = `${openTok.slice(0, -1)}${openTok.endsWith('A') ? 'B' : 'A'}`;
+    expect(verifyCampaignOpenToken(tampered, rotatedRing, t0)).toBeNull();
+
+    const pixelUrl = campaignOpenUrl(openTok, 'https://api.example.com/');
+    expect(pixelUrl).toBe(`https://api.example.com/-/o/${openTok}`);
+    const htmlOut = appendCampaignOpenPixelHtml('<html><body><p>Hello</p></body></html>', pixelUrl);
+    expect(htmlOut).toContain(`<img src="${pixelUrl}" width="1" height="1" alt=""`);
+    expect(htmlOut.indexOf('<img ')).toBeLessThan(htmlOut.indexOf('</body>'));
   });
 });

@@ -7,7 +7,7 @@ import { keepPreviousData, useInfiniteQuery, useMutation, useQuery } from '@tans
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import { DEAL_LOST_REASON_MAX, type Deal, type DealCursor, type FilterAst, type PipelineStage, type SavedViewSort } from '@ludy/kernel-contract';
+import { DEAL_LOST_REASON_MAX, type CrmHygieneBatchItem, type Deal, type DealCursor, type FilterAst, type PipelineStage, type SavedViewSort } from '@ludy/kernel-contract';
 import { Decimal } from '@ludy/l10n-vn';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
@@ -18,6 +18,7 @@ import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { CompanyAvatar } from '../components/company-avatar.tsx';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
+import { ContactHygieneBadges, indexHygieneBatch } from '../components/crm-hygiene-badge.tsx';
 import { DealBoard, DealsEmpty } from '../components/deal-board.tsx';
 import { DealFilterBar } from '../components/deal-filter-bar.tsx';
 import { DealPartyDuplicate, refreshDeals, type Member } from '../components/deal-form.tsx';
@@ -41,7 +42,7 @@ const SCOPE = 'crm.deal';
 // The search waits for a pause in typing, so one request goes out per word and not per key.
 const SEARCH_PAUSE_MS = 300;
 
-function DealRow({ deal, stages, members, canEdit, canDelete, columns, onOpen }: { deal: Deal; stages: readonly PipelineStage[]; members: readonly Member[]; canEdit: boolean; canDelete: boolean; columns: number; onOpen: () => void }) {
+function DealRow({ deal, hygiene, stages, members, canEdit, canDelete, columns, onOpen }: { deal: Deal; hygiene?: CrmHygieneBatchItem | null; stages: readonly PipelineStage[]; members: readonly Member[]; canEdit: boolean; canDelete: boolean; columns: number; onOpen: () => void }) {
   const t = useTranslations('deals');
   const { locale } = useLocaleSetting();
   // A move into a lost stage asks for an optional reason first.
@@ -89,6 +90,7 @@ function DealRow({ deal, stages, members, canEdit, canDelete, columns, onOpen }:
             <CompanyAvatar name={deal.partyName} size="xs" />
             <span>{deal.partyName}</span>
           </span>
+          {hygiene && <ContactHygieneBadges emailRisk={hygiene.emailRisk} mstRisk={hygiene.mstRisk} className="mt-1" />}
           <DealPartyDuplicate deal={deal} canEdit={canEdit} />
         </TableCell>
         <TableCell className="text-sm">
@@ -304,6 +306,14 @@ export function DealsPage() {
     }),
   });
   const rows = deals.data?.pages.flatMap((p) => p.items) ?? [];
+  const dealPartyIds = useMemo(() => [...new Set(rows.map((d) => d.partyId))].slice(0, 100), [rows]);
+  const hygieneBatch = useQuery({
+    ...orpc.crm.contacts.hygieneBatch.queryOptions({ input: { partyIds: dealPartyIds } }),
+    enabled: view === 'list' && dealPartyIds.length > 0,
+    retry: false,
+    staleTime: 60_000,
+  });
+  const hygieneByParty = useMemo(() => indexHygieneBatch(hygieneBatch.data), [hygieneBatch.data]);
   // An org with no deal sees one action, the empty state's: the header's "Thêm cơ hội" waits until there is a deal (#3647). The board's answer is the one DealBoard reads.
   const plainBoard = useQuery({ ...orpc.crm.deals.board.queryOptions({ input: {} }), enabled: view === 'board' });
   const noDeals = view === 'board' ? !filtered && !plainBoard.error && isEmptyBoard(plainBoard.data) : view === 'list' && !filtered && !deals.isPending && !stages.isPending && !deals.error && !stages.error && rows.length === 0;
@@ -506,7 +516,7 @@ export function DealsPage() {
         <>
           <DataTable head={head} numeric={[3]} stacked>
             {rows.map((d) => (
-              <DealRow key={d.id} deal={d} stages={stageList} members={members} canEdit={canEdit} canDelete={d.canDelete} columns={head.length} onOpen={() => setSheet({ kind: 'deal', deal: d })} />
+              <DealRow key={d.id} deal={d} hygiene={hygieneByParty.get(d.partyId) ?? null} stages={stageList} members={members} canEdit={canEdit} canDelete={d.canDelete} columns={head.length} onOpen={() => setSheet({ kind: 'deal', deal: d })} />
             ))}
           </DataTable>
           {deals.hasNextPage && (

@@ -6,7 +6,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useId, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import type { FollowupDraftInput, PartyAttentionItem, PartyAttentionMarkSeen } from '@ludy/kernel-contract';
+import type { FollowupDraftInput, PartyAttentionItem, PartyAttentionMarkSeen, PartyAttentionSeenKind } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { FollowupDraftAction } from './followup-draft.tsx';
@@ -22,6 +22,20 @@ function followupInputFor(item: PartyAttentionItem): FollowupDraftInput | null {
   }
   if ((item.kind === 'quote_expiring' || item.kind === 'quote_unanswered') && item.nextStepId) {
     return { nextStepId: item.nextStepId };
+  }
+  if (item.kind === 'customer_bounced') {
+    return {
+      reason: 'customer_bounced',
+      partyId: item.partyId,
+      ...(item.dealId ? { dealId: item.dealId } : {}),
+    };
+  }
+  if (item.kind === 'mst_status_changed') {
+    return {
+      reason: 'mst_status_changed',
+      partyId: item.partyId,
+      ...(item.dealId ? { dealId: item.dealId } : {}),
+    };
   }
   return null;
 }
@@ -50,6 +64,7 @@ export function ContactAttentionView({
   onMarkSeen,
 }: ContactAttentionViewProps) {
   const t = useTranslations('contacts.attention');
+  const tShield = useTranslations('contacts.enrichment.shield');
   const f = useFormat();
   const headingId = useId();
   const linkClass =
@@ -90,6 +105,9 @@ export function ContactAttentionView({
             const kindLabel = t(`kind.${item.kind}`);
             const formattedDate = f.dateTime(item.eventAt);
             const draftInput = followupInputFor(item);
+            const markSeenKind: PartyAttentionSeenKind | null =
+              item.kind === 'mst_status_changed' || item.kind === 'customer_bounced' ? null : item.kind;
+            const isHygieneShield = markSeenKind === null;
             return (
               <li
                 key={key}
@@ -98,7 +116,7 @@ export function ContactAttentionView({
                 data-kind={item.kind}
               >
                 <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5">
-                  <span className="size-2 shrink-0 rounded-full bg-warning" aria-hidden="true" />
+                  <span className={`size-2 shrink-0 rounded-full ${isHygieneShield ? 'bg-destructive' : 'bg-warning'}`} aria-hidden="true" />
                   <span className="font-medium text-foreground">{kindLabel}</span>
                   <time dateTime={item.eventAt} className="text-xs text-muted-foreground tabular-nums">
                     {formattedDate}
@@ -136,7 +154,7 @@ export function ContactAttentionView({
                       {t('linkDeal')}
                     </Link>
                   ) : null}
-                  {canEdit && (
+                  {canEdit && markSeenKind !== null && (
                     <Button
                       type="button"
                       size="sm"
@@ -148,7 +166,7 @@ export function ContactAttentionView({
                       onClick={() =>
                         onMarkSeen({
                           partyId: item.partyId,
-                          kind: item.kind,
+                          kind: markSeenKind,
                           targetId: item.targetId,
                           eventAt: item.eventAt,
                         })
@@ -162,8 +180,12 @@ export function ContactAttentionView({
                     <FollowupDraftAction
                       input={draftInput}
                       label={kindLabel}
-                      buttonLabel={t('suggestNextStep')}
-                      buttonAriaLabel={t('suggestNextStepOf', { kind: kindLabel })}
+                      buttonLabel={isHygieneShield ? tShield('askMessage') : t('suggestNextStep')}
+                      buttonAriaLabel={
+                        isHygieneShield
+                          ? tShield('askMessageOf', { name: kindLabel })
+                          : t('suggestNextStepOf', { kind: kindLabel })
+                      }
                     />
                   )}
                 </div>

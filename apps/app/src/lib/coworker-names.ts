@@ -18,6 +18,7 @@ export const DEFAULT_COWORKER_NAMES: CoworkerNames = {
   finance: COWORKER_ROSTER.finance,
   sales: COWORKER_ROSTER.sales,
   marketing: COWORKER_ROSTER.marketing,
+  analytics: COWORKER_ROSTER.analytics,
 };
 
 // agents: the chart's agents, oldest first (as `chart.get` answers); templateModules: template key to module.

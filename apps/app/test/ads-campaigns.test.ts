@@ -8,6 +8,7 @@ import { translatorFor } from '../src/i18n/runtime.ts';
 import {
   badLocationIndex,
   cutAt,
+  defaultCallToAction,
   draftedFields,
   emptyForm,
   flightDays,
@@ -30,6 +31,7 @@ import {
   reviewReasonText,
   statesReadNote,
   startFromPost,
+  variantCounters,
 } from '../src/lib/ads-campaigns.ts';
 
 const ID = '3f2b8c1e-4d5a-4e6f-8a9b-0c1d2e3f4a5b';
@@ -446,5 +448,93 @@ describe('when Ludy last asked the platform (#3419)', () => {
       expect(note?.text).toBe('Asked the ad platform at <2026-11-15T03:04:00.000Z>');
       expect(statesReadNote(launchOf({ provider, statesReadAt: '2026-11-15T03:04:00.000Z', statesReadOk: true }), vi, at)?.text).toContain('nền tảng quảng cáo');
     }
+  });
+});
+
+describe('multi-platform campaign builder helpers and copy (W6d, #9085)', () => {
+  it('adapts default CTA, formToPlan, formProblems and startFromPost per provider', () => {
+    expect(defaultCallToAction('traffic', 'google_ads')).toBe('no_button');
+    expect(defaultCallToAction('traffic', 'x_ads')).toBe('no_button');
+    expect(defaultCallToAction('traffic', 'tiktok_ads')).toBe('learn_more');
+    expect(emptyForm(undefined, 'google_ads').variants[0]?.callToAction).toBe('no_button');
+    expect(planToForm({ ...plan(), variants: [] }, 'google_ads').variants[0]?.callToAction).toBe('no_button');
+    expect(planToForm({ ...plan(), variants: [] }, 'x_ads').variants[0]?.callToAction).toBe('no_button');
+
+    // Non-Meta formToPlan clears any leftover pageConnectionId and keeps linkUrl even if objective changed.
+    const raw = { ...planToForm(plan({ pageConnectionId: ID })), linkUrl: 'https://example.com/offer' };
+    expect(formToPlan(raw, 'google_ads').pageConnectionId).toBeNull();
+    expect(formToPlan(raw, 'tiktok_ads').pageConnectionId).toBeNull();
+    expect(formToPlan({ ...raw, objective: 'messenger' }, 'x_ads').linkUrl).toBe('https://example.com/offer');
+
+    // Credential-bearing or non-https links fail formProblems.
+    expect(formProblems({ ...raw, linkUrl: 'https://user:pass@example.com/offer' }, 'google_ads').linkUrl).toBe('linkFormat');
+
+    // Post pre-fill honors Google (30/90) and TikTok (100/100) limits.
+    const longPost = { id: ID, title: 'T'.repeat(80), body: 'B'.repeat(200), linkUrl: 'https://example.com/p' };
+    const googleStart = startFromPost(longPost, 'google_ads');
+    expect(googleStart.headline.length).toBeLessThanOrEqual(30);
+    expect(googleStart.primaryText.length).toBeLessThanOrEqual(90);
+    const tiktokStart = startFromPost(longPost, 'tiktok_ads');
+    expect(tiktokStart.headline.length).toBeLessThanOrEqual(100);
+    expect(tiktokStart.primaryText.length).toBeLessThanOrEqual(100);
+  });
+
+  it('computes live per-variant and X combined tweet counters', () => {
+    expect(variantCounters({ headline: 'H'.repeat(31), primaryText: 'P'.repeat(91) }, 'google_ads')).toEqual({
+      headline: { count: 31, max: 30, hard: false, over: true },
+      primaryText: { count: 91, max: 90, hard: false, over: true },
+      combined: null,
+    });
+    expect(variantCounters({ headline: 'H'.repeat(101), primaryText: 'P'.repeat(100) }, 'tiktok_ads')).toEqual({
+      headline: { count: 101, max: 100, hard: true, over: true },
+      primaryText: { count: 100, max: 100, hard: true, over: false },
+      combined: null,
+    });
+    expect(variantCounters({ headline: 'H'.repeat(56), primaryText: 'P'.repeat(200) }, 'x_ads')).toMatchObject({
+      combined: { count: 281, max: 280, hard: true, over: true },
+    });
+  });
+
+  it('translates every multi-platform validation issue, launch reason and synced platform status in EN and VI', () => {
+    const newIssues: AdsPlanIssue[] = [
+      { code: 'objective_unsupported', severity: 'error', field: 'objective', params: { objective: 'messenger', provider: 'google_ads' } },
+      { code: 'media_unsupported', severity: 'error', field: 'mediaFileId', params: { provider: 'x_ads' } },
+      { code: 'link_unsafe', severity: 'error', field: 'linkUrl', params: {} },
+      { code: 'age_bucket_unsupported', severity: 'error', field: 'targeting', params: { ageMin: 26, ageMax: 34 } },
+      { code: 'headline_too_long', severity: 'error', field: 'variants', params: { variant: 1, max: 100 } },
+      { code: 'primary_text_too_long', severity: 'error', field: 'variants', params: { variant: 2, max: 100 } },
+      { code: 'x_post_too_long', severity: 'error', field: 'variants', params: { variant: 1, count: 290, max: 280 } },
+      { code: 'call_to_action_unsupported', severity: 'error', field: 'variants', params: { variant: 1, provider: 'tiktok_ads' } },
+      { code: 'currency_unsupported', severity: 'error', field: null, params: { currency: 'CLP', provider: 'google_ads' } },
+      { code: 'budget_too_high', severity: 'error', field: 'dailyBudget', params: { currency: 'USD', max: '9223372036854.77' } },
+      { code: 'missing_field', severity: 'error', field: 'objective', params: {} },
+      { code: 'missing_field', severity: 'error', field: 'mediaFileId', params: {} },
+    ];
+    for (const locale of ['en', 'vi'] as const) {
+      const t = translatorFor(locale);
+      for (const item of newIssues) {
+        const text = issueText(item, t);
+        expect(text, `${locale}:${item.code}`).not.toBe(item.code);
+        expect(text, `${locale}:${item.code}`).not.toMatch(/[{}]/);
+        expect(text, `${locale}:${item.code}`).not.toContain('google_ads');
+        expect(text, `${locale}:${item.code}`).not.toContain('tiktok_ads');
+        expect(text, `${locale}:${item.code}`).not.toContain('x_ads');
+      }
+      expect(launchReasonText('link_url_required', t)).not.toBe('link_url_required');
+      const live = { state: 'live' } as AdsLaunchView;
+      for (const s of ['ENABLED', 'ELIGIBLE', 'LIMITED', 'NOT_ELIGIBLE', 'MISCONFIGURED', 'PENDING', 'DRAFT', 'ENDED', 'REMOVED', 'CAMPAIGN_STATUS_DELIVERY_OK', 'ADGROUP_STATUS_NOT_START', 'AD_STATUS_DELETE']) {
+        const obj: AdsLaunchObjectView = { slot: 'ad_1', level: 'ad', externalId: '1', name: 'x', effectiveStatus: s, reviewReason: null };
+        expect(launchObjectStatusText(obj, live, t), `${locale}:${s}`).not.toBe(s);
+      }
+      for (const reason of ['disapproved', 'area_of_interest_only', 'not_servable', 'campaign_paused', 'ad_group_paused', 'x_campaign_paused']) {
+        const rendered = reviewReasonText(reason, t);
+        expect(rendered, `${locale}:${reason}`).not.toBe(reason);
+        expect(rendered, `${locale}:${reason}`).not.toMatch(/[{}]/);
+      }
+    }
+    const live = { state: 'live' } as AdsLaunchView;
+    expect(launchObjectStatusVariant({ slot: 'ad_1', level: 'ad', externalId: '1', name: 'x', effectiveStatus: 'ELIGIBLE', reviewReason: null }, live)).toBe('success');
+    expect(launchObjectStatusVariant({ slot: 'ad_1', level: 'ad', externalId: '1', name: 'x', effectiveStatus: 'NOT_ELIGIBLE', reviewReason: null }, live)).toBe('destructive');
+    expect(launchObjectStatusVariant({ slot: 'ad_1', level: 'ad', externalId: '1', name: 'x', effectiveStatus: 'LIMITED', reviewReason: null }, live)).toBe('warning');
   });
 });
