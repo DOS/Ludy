@@ -18,8 +18,16 @@ export interface ViewTransitionWindowLike {
 }
 
 export interface RouteViewTransitionChange {
-  fromLocation?: unknown;
+  fromLocation?: { pathname?: string } | undefined;
+  toLocation?: { pathname?: string } | undefined;
   pathChanged: boolean;
+}
+
+function topLevelSection(pathname: string | undefined): string {
+  if (!pathname) return '';
+  const parts = pathname.split('/').filter(Boolean);
+  if (parts.length >= 2) return `/${parts[0]}/${parts[1]}`;
+  return `/${parts[0] ?? ''}`;
 }
 
 const patchedDocuments = new WeakSet<object>();
@@ -62,7 +70,9 @@ export function installSafeViewTransition(
 
 /**
  * Resolves TanStack Router view transition types for a navigation.
- * Returns false on initial load (no fromLocation), search-param-only changes, or when View Transitions are unsupported / reduced-motion is active.
+ * Returns false on initial load (no fromLocation), search-param-only changes, same-section master/detail stepping
+ * (e.g. /<slug>/inbox <-> /<slug>/inbox/$id or J/K proposal triage), or when View Transitions are unsupported /
+ * reduced-motion is active.
  */
 export function resolveViewTransitionTypes(
   change: RouteViewTransitionChange,
@@ -70,6 +80,13 @@ export function resolveViewTransitionTypes(
   win: ViewTransitionWindowLike | undefined = typeof window !== 'undefined' ? window : undefined,
 ): string[] | false {
   if (!change.fromLocation || !change.pathChanged) return false;
+  if (
+    change.fromLocation.pathname &&
+    change.toLocation?.pathname &&
+    topLevelSection(change.fromLocation.pathname) === topLevelSection(change.toLocation.pathname)
+  ) {
+    return false;
+  }
   if (!supportsViewTransitions(doc, win)) return false;
   return ['route-change'];
 }
