@@ -286,8 +286,8 @@ export function VyDrawerBody({
                    <CoworkerAttribution coworker={todayCoworkerKey(item.app)} />
                    <div className="flex gap-1.5 items-center">
                      {item.kind === 'proposal' && <Badge variant="proposal">{t('filterProposal')}</Badge>}
-                     {item._warns > 0 && <Badge variant="destructive" className="bg-destructive/10 text-destructive hover:bg-destructive/20">{tv('warning', { count: item._warns })}</Badge>}
-                     {item._blocks > 0 && <Badge variant="destructive">{tv('block', { count: item._blocks })}</Badge>}
+                     {item._warns && item._warns > 0 ? <Badge variant="destructive" className="bg-destructive/10 text-destructive hover:bg-destructive/20">{`${item._warns} Cảnh báo`}</Badge> : null}
+                     {item._blocks && item._blocks > 0 ? <Badge variant="destructive">{`${item._blocks} Chặn`}</Badge> : null}
                    </div>
                  </div>
                  <p className="text-sm font-medium text-foreground">{title(item)}</p>
