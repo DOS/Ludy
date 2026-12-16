@@ -124,7 +124,7 @@ function SegmentedControlItem({ className, value, disabled: itemDisabled = false
         if (!event.defaultPrevented && !isDisabled && !checked) ctx.onValueChange(value)
       }}
       className={cn(
-        "inline-flex items-center justify-center gap-1 rounded-md border border-transparent font-medium whitespace-nowrap outline-none select-none motion-safe:transition-[color,background-color,box-shadow] focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-1 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50 max-md:min-h-11 max-md:min-w-11 [&_svg]:pointer-events-none [&_svg]:shrink-0",
+        "ludy-tactile inline-flex items-center justify-center gap-1 rounded-md border border-transparent font-medium whitespace-nowrap select-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring motion-safe:active:scale-[0.97] disabled:pointer-events-none disabled:opacity-50 max-md:min-h-11 max-md:min-w-11 [&_svg]:pointer-events-none [&_svg]:shrink-0",
         ctx.size === "sm" ? "h-6 min-w-7 px-2 text-xs [&_svg:not([class*='size-'])]:size-3.5" : "h-7 min-w-8 px-2.5 text-sm [&_svg:not([class*='size-'])]:size-4",
         checked ? "bg-background text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground",
         className
