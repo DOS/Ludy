@@ -71,6 +71,13 @@ const testState = vi.hoisted(() => ({
   searchStr: '',
   navigateImpl: vi.fn<() => Promise<void>>(() => Promise.resolve()),
   notesGetImpl: vi.fn<(input: { noteId: string }) => Promise<Note>>(),
+  meGetImpl: undefined as
+    | (() => Promise<{
+        userId: string;
+        email: string;
+        orgs: Array<{ orgId: string; slug: string; name: string; role: string }>;
+      }>)
+    | undefined,
   notesUpdateImpl: vi.fn<(input: Record<string, unknown>) => Promise<{ noteId: string; revision: number }>>(),
   notesPinImpl: vi.fn<(input: { noteId: string }) => Promise<{ noteId: string; revision: number }>>(),
   notesUnpinImpl: vi.fn<(input: { noteId: string }) => Promise<{ noteId: string; revision: number }>>(),
@@ -136,6 +143,9 @@ vi.mock('../src/lib/api.ts', async () => {
           return (opts?: { input?: unknown }) => ({
             queryKey: opts && 'input' in opts ? [...path, opts.input] : [...path, {}],
             queryFn: () => {
+              if (path.join('.') === 'me.get' && testState.meGetImpl) {
+                return testState.meGetImpl();
+              }
               if (path.join('.') === 'notes.get') {
                 return testState.notesGetImpl(opts?.input as { noteId: string });
               }
@@ -428,6 +438,7 @@ const domHarness = createScopedDomHarness(() => {
   testState.search = {};
   testState.navigateImpl.mockReset();
   testState.navigateImpl.mockImplementation(() => Promise.resolve());
+  testState.meGetImpl = undefined;
   testState.notesGetImpl.mockReset();
   testState.notesUpdateImpl.mockReset();
   testState.notesPinImpl.mockReset();
@@ -1889,5 +1900,218 @@ describe('Wave 22 Slice 4 (#9219): caret coordinates, transitions, zero-skeleton
     });
     expect(testState.client.getQueryData<NoteSummary[]>(kArchivedAll)).toEqual([]);
     expect(testState.client.getQueryData<NoteSummary[]>(kArchivedMatching)).toEqual([]);
+  });
+
+  it('unlocks Editor from cold-load preview into write mode when me.get resolves while preserving manual Preview toggle and viewer lock (#9364)', async () => {
+    const noteA = makeNote({
+      id: NOTE_A_ID,
+      title: 'Ghi chú cold-load',
+      body: 'Nội dung cần sửa ngay',
+      revision: 2,
+    });
+    testState.search = { list: 'mine', note: NOTE_A_ID };
+    testState.notesUpdateImpl.mockResolvedValue({ noteId: NOTE_A_ID, revision: 3 });
+
+    // 1. Cold load where notes.get is cached/resolved BEFORE me.get resolves (role === undefined on initial mount).
+    const meDeferred = createDeferred<{
+      userId: string;
+      email: string;
+      orgs: Array<{ orgId: string; slug: string; name: string; role: string }>;
+    }>();
+    testState.client.clear();
+    testState.meGetImpl = () => meDeferred.promise;
+    testState.client.setQueryData(['notes', 'notebooks', 'list', {}], {
+      notebooks: [],
+      allCount: 1,
+      unfiledCount: 1,
+    } satisfies NotebooksResponse);
+    testState.client.setQueryData(['notes', 'list', { view: 'mine' }], [noteA]);
+    testState.client.setQueryData(['notes', 'list', { view: 'shared' }], []);
+    testState.client.setQueryData(['notes', 'list', { view: 'pinned' }], []);
+    testState.client.setQueryData(['notes', 'list', { view: 'archived' }], []);
+    testState.client.setQueryData(['notes', 'get', { noteId: NOTE_A_ID }], noteA);
+    testState.client.setQueryData(['notes', 'backlinks', { noteId: NOTE_A_ID }], []);
+    testState.client.setQueryData(['notes', 'outgoingLinks', { noteId: NOTE_A_ID }], []);
+
+    const { container, renderNext } = await mountWithIntl(<NotesPage />);
+
+    // While role === undefined, Editor stays safely read-only.
+    expect(container.querySelector('input#note-title')).toBeNull();
+    expect(container.querySelector('#note-body')).toBeNull();
+    expect(container.querySelector('h2#note-title')?.textContent).toContain('Ghi chú cold-load');
+
+    // Once me.get resolves with a writer role ('member'), Editor MUST automatically unlock into 'write' mode!
+    await act(async () => {
+      meDeferred.resolve({
+        userId: 'u-1',
+        email: 'member@example.com',
+        orgs: [{ orgId: 'org-demo', slug: 'demo', name: 'demo', role: 'member' }],
+      });
+      await flushAsyncMutation();
+    });
+
+    // In FakeDomNode, React 19 initTextarea writes initial controlled <textarea> text to defaultValue
+    // and writes subsequent updates to value.
+    const readTextareaValue = (node: FakeDomNode | null): string =>
+      node ? node.value || ((node as unknown as { defaultValue?: string }).defaultValue ?? '') : '';
+
+    const titleInput = container.querySelector('#note-title');
+    const bodyTextarea = container.querySelector('#note-body');
+    expect(titleInput?.value).toBe('Ghi chú cold-load');
+    expect(readTextareaValue(bodyTextarea)).toBe('Nội dung cần sửa ngay');
+
+    // Manual Preview toggle MUST stick across subsequent renders/refetches until user switches back to Write!
+    await act(async () => {
+      container.querySelector('[data-testid="note-format-toggle"]')!.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    await act(async () => {
+      container.querySelector('[data-testid="note-mode-preview"]')!.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    expect(container.querySelector('#note-body')).toBeNull();
+    expect(container.querySelector('[data-testid="note-mode-preview"]')?.getAttribute('aria-pressed')).toBe('true');
+
+    // Simulate background refetch updating me.get / notes.get -> manual Preview stays preserved!
+    await act(async () => {
+      testState.client.setQueryData(['notes', 'get', { noteId: NOTE_A_ID }], {
+        ...noteA,
+        body: 'Nội dung cập nhật nhẹ',
+        revision: 3,
+      });
+      await flushAsyncMutation();
+    });
+    await renderNext(<NotesPage />);
+    expect(container.querySelector('#note-body')).toBeNull();
+    expect(container.textContent).toContain('Nội dung cập nhật nhẹ');
+
+    // Clicking Write returns to editable textarea.
+    await act(async () => {
+      container.querySelector('[data-testid="note-mode-write"]')!.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    expect(readTextareaValue(container.querySelector('#note-body'))).toBe('Nội dung cập nhật nhẹ');
+
+    // 2. Cold load via notes.list placeholder (loadingBody: true) while me.get is pending, then me.get resolves, then notes.get resolves.
+    await domHarness.teardownScopedDom();
+    const summaryB = makeSummary({ id: NOTE_B_ID, title: 'Ghi chú placeholder cold-load', revision: 4 });
+    const fullB = makeNote({ ...summaryB, body: 'Thân bài B tải xong' });
+    const meDeferred2 = createDeferred<{
+      userId: string;
+      email: string;
+      orgs: Array<{ orgId: string; slug: string; name: string; role: string }>;
+    }>();
+    const noteBDeferred = createDeferred<Note>();
+    testState.client.clear();
+    testState.search = { list: 'mine', note: NOTE_B_ID };
+    testState.meGetImpl = () => meDeferred2.promise;
+    testState.notesGetImpl.mockReturnValue(noteBDeferred.promise);
+    testState.client.setQueryData(['notes', 'notebooks', 'list', {}], {
+      notebooks: [],
+      allCount: 1,
+      unfiledCount: 1,
+    } satisfies NotebooksResponse);
+    testState.client.setQueryData(['notes', 'list', { view: 'mine' }], [summaryB]);
+    testState.client.setQueryData(['notes', 'list', { view: 'shared' }], []);
+    testState.client.setQueryData(['notes', 'list', { view: 'pinned' }], []);
+    testState.client.setQueryData(['notes', 'list', { view: 'archived' }], []);
+    testState.client.setQueryData(['notes', 'backlinks', { noteId: NOTE_B_ID }], []);
+    testState.client.setQueryData(['notes', 'outgoingLinks', { noteId: NOTE_B_ID }], []);
+
+    const mount2 = await mountWithIntl(<NotesPage />);
+    expect(mount2.container.querySelector('[data-testid="note-body-loading"]')).not.toBeNull();
+    expect(mount2.container.querySelector('input#note-title')).toBeNull();
+    expect(mount2.container.querySelector('h2#note-title')?.textContent).toContain('Ghi chú placeholder cold-load');
+
+    await act(async () => {
+      meDeferred2.resolve({
+        userId: 'u-1',
+        email: 'owner@example.com',
+        orgs: [{ orgId: 'org-demo', slug: 'demo', name: 'demo', role: 'owner' }],
+      });
+      await flushAsyncMutation();
+    });
+    expect(mount2.container.querySelector('#note-title')?.value).toBe('Ghi chú placeholder cold-load');
+    expect(mount2.container.querySelector('[data-testid="note-body-loading"]')).not.toBeNull();
+
+    await act(async () => {
+      noteBDeferred.resolve(fullB);
+      await flushAsyncMutation();
+    });
+    expect(mount2.container.querySelector('[data-testid="note-body-loading"]')).toBeNull();
+    expect(readTextareaValue(mount2.container.querySelector('#note-body'))).toBe('Thân bài B tải xong');
+
+    // 3. Viewer role and trashed notes stay locked in read-only preview even after me.get resolves.
+    await domHarness.teardownScopedDom();
+    const meViewerDeferred = createDeferred<{
+      userId: string;
+      email: string;
+      orgs: Array<{ orgId: string; slug: string; name: string; role: string }>;
+    }>();
+    const collabWiki = makeNote({
+      id: NOTE_A_ID,
+      title: 'Wiki chỉ xem với viewer',
+      body: 'Chỉ đọc cho viewer',
+      mine: false,
+      visibility: 'org',
+      editableByOrg: true,
+    });
+    testState.client.clear();
+    testState.search = { list: 'shared', note: NOTE_A_ID };
+    testState.meGetImpl = () => meViewerDeferred.promise;
+    testState.client.setQueryData(['notes', 'notebooks', 'list', {}], {
+      notebooks: [],
+      allCount: 1,
+      unfiledCount: 1,
+    } satisfies NotebooksResponse);
+    testState.client.setQueryData(['notes', 'list', { view: 'mine' }], []);
+    testState.client.setQueryData(['notes', 'list', { view: 'shared' }], [collabWiki]);
+    testState.client.setQueryData(['notes', 'list', { view: 'pinned' }], []);
+    testState.client.setQueryData(['notes', 'list', { view: 'archived' }], []);
+    testState.client.setQueryData(['notes', 'get', { noteId: NOTE_A_ID }], collabWiki);
+    testState.client.setQueryData(['notes', 'backlinks', { noteId: NOTE_A_ID }], []);
+    testState.client.setQueryData(['notes', 'outgoingLinks', { noteId: NOTE_A_ID }], []);
+
+    const mountViewer = await mountWithIntl(<NotesPage />);
+    await act(async () => {
+      meViewerDeferred.resolve({
+        userId: 'u-viewer',
+        email: 'viewer@example.com',
+        orgs: [{ orgId: 'org-demo', slug: 'demo', name: 'demo', role: 'viewer' }],
+      });
+      await flushAsyncMutation();
+    });
+    expect(mountViewer.container.querySelector('#note-body')).toBeNull();
+    expect(mountViewer.container.querySelector('input#note-title')).toBeNull();
+    expect(mountViewer.container.querySelector('h2#note-title')?.textContent).toContain('Wiki chỉ xem với viewer');
+    expect(mountViewer.container.textContent).toContain('Chỉ đọc cho viewer');
+
+    // Trashed note stays locked in preview even for owner.
+    await domHarness.teardownScopedDom();
+    const trashedNote = makeNote({
+      id: NOTE_A_ID,
+      title: 'Ghi chú trong thùng rác',
+      body: 'Không được phép sửa',
+      deletedAt: '2026-12-15T01:00:00.000Z',
+    });
+    testState.search = { list: 'trash', note: NOTE_A_ID };
+    seedNotesWorkspace([], [trashedNote]);
+    testState.client.setQueryData(['notes', 'list', { view: 'trash' }], [trashedNote]);
+    const mountTrash = await mountWithIntl(<NotesPage />);
+    expect(mountTrash.container.querySelector('#note-body')).toBeNull();
+    expect(mountTrash.container.querySelector('input#note-title')).toBeNull();
+    expect(mountTrash.container.querySelector('h2#note-title')?.textContent).toContain('Ghi chú trong thùng rác');
   });
 });
