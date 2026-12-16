@@ -3,5 +3,5 @@
   "compilerOptions": {
     "allowJs": true
   },
-  "include": ["test"]
+  "include": ["test", "test-db"]
 }
