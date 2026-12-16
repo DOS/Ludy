@@ -125,7 +125,7 @@ export const printPayload = defineQuery({
       .select(['d.direction', 'd.invoice_series', 'd.invoice_number', 'd.invoice_date'])
       .select(['d.currency', 'd.total', 'd.foreign_total', 'd.vat_amount', 'p.name as party_name', 'p.tax_code as party_tax_code', 'p.address as party_address'])
       .select(['e.name as company_name', 'e.is_default as is_default_entity', 't.address as tenant_address', 'e.tax_code as company_tax_code', 'j.id as entry_id'])
-      .select(['rev.id as reversed_by_id', 'v.id as voided_id'])
+      .select(['rev.id as reversed_by_id', 'v.document_id as voided_id'])
       .where('d.org_id', '=', ctx.orgId)
       .where('d.id', '=', input.id)
       .executeTakeFirst();
