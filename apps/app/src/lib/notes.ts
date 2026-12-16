@@ -9,6 +9,7 @@ import {
   NOTE_TITLE_MAX,
   NOTEBOOK_STACK_MAX,
   TODO_TITLE_MAX,
+  isSopReviewOverdue,
   type Note,
   type NoteDocKind,
   type NoteLink,
@@ -741,14 +742,11 @@ export function matchesNoteListFilter(
     if ((noteSummary.docKind ?? 'note') !== 'sop') return false;
     if (filter.sopStatus === 'review_due') {
       if (noteSummary.sopStatus !== 'active') return false;
-      if (noteSummary.reviewOverdue !== undefined) {
-        if (!noteSummary.reviewOverdue) return false;
-      } else if (
-        typeof noteSummary.reviewDueOn !== 'string' ||
-        noteSummary.reviewDueOn === '' ||
-        typeof context?.todayIso !== 'string' ||
-        noteSummary.reviewDueOn >= context.todayIso
-      ) {
+      const overdueByDate =
+        typeof context?.todayIso === 'string' &&
+        context.todayIso !== '' &&
+        isSopReviewOverdue(noteSummary.docKind, noteSummary.sopStatus, noteSummary.reviewDueOn, context.todayIso);
+      if (noteSummary.reviewOverdue !== true && !overdueByDate) {
         return false;
       }
     } else if ((noteSummary.sopStatus ?? null) !== filter.sopStatus) {

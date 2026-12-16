@@ -1735,6 +1735,20 @@ describe('Wave 22 Slice 4 (#9219): caret coordinates, transitions, zero-skeleton
     ).toBe(true);
     expect(
       matchesNoteListFilter(
+        { ...otherNote, pinned: true, docKind: 'sop', sopStatus: 'active', reviewOverdue: true },
+        { view: 'pinned', sopStatus: 'review_due' },
+        { notebooks },
+      ),
+    ).toBe(true);
+    expect(
+      matchesNoteListFilter(
+        { ...otherNote, pinned: true, docKind: 'sop', sopStatus: 'active', reviewOverdue: true },
+        { view: 'pinned', sopStatus: 'review_due' },
+        { notebooks, todayIso: '2026-12-16' },
+      ),
+    ).toBe(true);
+    expect(
+      matchesNoteListFilter(
         { ...otherNote, pinned: true, docKind: 'sop', sopStatus: 'active', reviewDueOn: '2026-12-20' },
         { view: 'pinned', sopStatus: 'review_due' },
         { notebooks, todayIso: '2026-12-16' },
