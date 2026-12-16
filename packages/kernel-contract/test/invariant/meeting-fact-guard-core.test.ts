@@ -137,35 +137,37 @@ describe('factsHeldBack: size', () => {
     expect(Date.now() - startedLong).toBeLessThan(10_000);
   }, 60_000);
 
-  // Shared by the three ratio tests (#9165, #9170): `small` and `large` are timed one after the other, three times, so a slow stretch of the runner touches both, and the median of each is compared. Linear growth gives a
-  // ratio equal to the size ratio; quadratic growth gives the square of it, whatever the speed of the runner.
-  const medians = (small: () => void, large: () => void): { small: number; large: number } => {
+  // Shared by the three ratio tests (#9165, #9170): `small` and `large` are timed one after the other, five times, so a slow stretch of the runner touches both, and the FASTEST run of each is compared. Load on a shared
+  // runner only adds time, so the fastest run tracks the true cost best (a median of three left 2 to 11 percent of room under a burst of load). Linear growth gives a ratio equal to the size ratio; quadratic growth
+  // gives the square of it, whatever the speed of the runner.
+  const fastest = (small: () => void, large: () => void): { small: number; large: number } => {
     const time = (run: () => void): number => {
       const started = performance.now();
       run();
       return performance.now() - started;
     };
-    const smalls: number[] = [];
-    const larges: number[] = [];
-    for (let round = 0; round < 3; round += 1) {
-      smalls.push(time(small));
-      larges.push(time(large));
+    let smallest = Infinity;
+    let largest = Infinity;
+    for (let round = 0; round < 5; round += 1) {
+      smallest = Math.min(smallest, time(small));
+      largest = Math.min(largest, time(large));
     }
-    const median = (values: number[]): number => [...values].sort((a, b) => a - b)[1] as number;
-    return { small: median(smalls), large: median(larges) };
+    return { small: smallest, large: largest };
   };
   const ratioOf = (times: { small: number; large: number }): number => times.large / Math.max(times.small, 1);
 
   it('grows linearly with the number of facts: eight times the facts take less than eleven times as long (#9165, #9170)', () => {
-    // The same shape of fact at n and at 8n: linear growth gives a ratio near 8, quadratic growth near 64. The threshold of 11 leaves room for the noise of a shared runner (7.4 to 8.6 in local runs).
+    // The same shape of fact at n and at 8n: linear growth gives a ratio near 8, quadratic growth near 64. The threshold of 11 leaves room for the noise of a shared runner (7.4 to 8.6 locally with the median of three; the fastest of five is steadier).
     const facts = (count: number): string[] => Array.from({ length: count }, (_, i) => `Khách ${i} chê giá và cần giao nhanh hơn ${'x'.repeat(180)}`);
     const small = facts(60);
     const large = facts(480);
-    const times = medians(
+    const times = fastest(
       () => factsHeldBack(small, { holdsLink: bare }),
       () => factsHeldBack(large, { holdsLink: bare }),
     );
     expect(ratioOf(times), `${times.small.toFixed(0)} ms for 60 facts, ${times.large.toFixed(0)} ms for 480`).toBeLessThan(11);
+    // A guard that gives up on a list that is too costly to read holds every fact and stays linear: the list must come back with nothing held.
+    expect(factsHeldBack(large, { holdsLink: bare }).some(Boolean)).toBe(false);
   }, 60_000);
 
   it('grows linearly on natural sentences that end in a full stop, which can join their neighbours (#9170)', () => {
@@ -175,11 +177,13 @@ describe('factsHeldBack: size', () => {
       Array.from({ length: count }, (_, i) => `Khách ${i} chê giá cao hơn đối thủ và muốn giao hàng nhanh hơn trước tết, nhóm bán hàng sẽ gửi lại báo giá mới cho khách trong tuần này và chốt lịch giao.`);
     const small = sentences(40);
     const large = sentences(320);
-    const times = medians(
+    const times = fastest(
       () => factsHeldBack(small, { holdsLink: bare }),
       () => factsHeldBack(large, { holdsLink: bare }),
     );
     expect(ratioOf(times), `${times.small.toFixed(0)} ms for 40 sentences, ${times.large.toFixed(0)} ms for 320`).toBeLessThan(11);
+    // As above: a phase that runs out of its work budget holds every fact, and its time stays linear, so the ratio alone would pass it.
+    expect(factsHeldBack(large, { holdsLink: bare }).some(Boolean)).toBe(false);
   }, 60_000);
 
   it('grows linearly within one long fact of mixed text: four times the characters take less than six times as long (#9170)', () => {
@@ -187,7 +191,7 @@ describe('factsHeldBack: size', () => {
     const mixed = (length: number): string[] => ['Gọi 0901 234 abc@ x.y 12/3 - giá 1.200.000 đ, '.repeat(Math.ceil(length / 45)).slice(0, length)];
     const small = mixed(75_000);
     const large = mixed(300_000);
-    const times = medians(
+    const times = fastest(
       () => factsHeldBack(small, { holdsLink: bare }),
       () => factsHeldBack(large, { holdsLink: bare }),
     );
