@@ -860,6 +860,7 @@ describe('Projects 2-Tier Automation Vy helpers (#6621)', () => {
     const customFieldId = '01900000-0000-7000-8000-000000000088';
     const richWithCustomFields: ProjectAutomationRuleDraftFacts = {
       ...baseRuleFacts,
+      promptText: 'Nhắc người thực hiện trước hạn 3 ngày hoặc báo khi đổi trường Hợp đồng khách hàng',
       customFields: [
         {
           id: customFieldId,

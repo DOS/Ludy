@@ -1591,7 +1591,7 @@ export function ProjectAutomationStudio({
                       >
                         {DUE_SOON_DAYS_OPTIONS.map((days) => (
                           <NativeSelectOption key={days} value={String(days)}>
-                            {t('automations.form.triggerDaysBeforeOption', { days: String(days) })}
+                            {t('automations.form.triggerDaysBeforeOption', { days })}
                           </NativeSelectOption>
                         ))}
                       </NativeSelect>

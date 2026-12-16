@@ -28623,7 +28623,7 @@ export const vi = {
         descriptionPlaceholder: 'Ghi chú ngắn về mục đích quy tắc',
         triggerLabel: 'Khi sự kiện xảy ra (Trigger)',
         triggerDaysBeforeLabel: 'Nhắc trước hạn (ngày)',
-        triggerDaysBeforeOption: '{days} ngày trước hạn',
+        triggerDaysBeforeOption: '{days, plural, other {# ngày trước hạn}}',
         triggerDueSoonHelp: 'Chạy 1 lần cho mỗi công việc còn mở khi ngày hạn nằm trong khung ngày đã chọn (giờ Việt Nam), không lặp lại nếu ngày hạn chưa đổi.',
         triggerCustomFieldLabel: 'Theo dõi trường tùy chỉnh (tùy chọn)',
         triggerCustomFieldAll: 'Bất kỳ trường tùy chỉnh nào',
