@@ -1045,13 +1045,15 @@ describe('mounted optimistic triage and UI primitives (#9224)', () => {
       expect((testState.qc.getQueryData(detailKey) as ConversationDetail).messages.map((m) => m.id)).toEqual(['m1', 'm-sse']);
 
       // 4. Failed delete of reply A only re-inserts A, preserving concurrent edits to reply B.
-      const savedKey = orpc.conversations.savedReplies.queryOptions().queryKey;
+      const savedKey = orpc.conversations.savedReplies.queryOptions({ input: {} }).queryKey;
       const replyB: SavedReplyView = { id: id(51), title: 'Giờ mở cửa', body: '8h đến 21h ạ.', keywords: ['giờ'], useCount: 1 };
       testState.savedReplies = [...testState.savedReplies, replyB];
-      testState.qc.setQueryData(savedKey, { replies: testState.savedReplies });
-      testState.qc.setQueryData(detailKey, (cur: ConversationDetail | undefined) =>
-        cur ? { ...cur, suggestions: testState.savedReplies } : cur,
-      );
+      await act(async () => {
+        testState.qc.setQueryData(savedKey, { replies: testState.savedReplies });
+        testState.qc.setQueryData(detailKey, (cur: ConversationDetail | undefined) =>
+          cur ? { ...cur, suggestions: testState.savedReplies } : cur,
+        );
+      });
       await flush();
       expect(container.querySelectorAll('[data-testid="saved-reply"]')).toHaveLength(2);
 
