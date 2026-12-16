@@ -175,6 +175,8 @@ describe('checkBrief', () => {
     expect(kept('Còn nợ 12.000.000 VND trên 2 hóa đơn, 1 quá hạn.', [2])).toBe(1);
   });
 
+  it.todo('drops a figure that belongs to another label of the same fact in another clause ("2 hóa đơn mở, 2 quá hạn" for "2 open invoices; 1 overdue") #9403');
+
   it('refuses an answer that is not the expected object, and says nothing of an empty one', () => {
     expect(() => checkBrief('not json', facts)).toThrow(BriefError);
     expect(() => checkBrief('{"other": []}', facts)).toThrow(BriefError);
