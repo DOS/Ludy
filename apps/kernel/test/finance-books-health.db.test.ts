@@ -8,6 +8,7 @@ import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { Runtime } from '@ludy/kernel-runtime';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
+import type { FinanceBooksHealthResult } from '@ludy/kernel-contract';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -25,7 +26,7 @@ suite('finance.books_health.summary', () => {
 
   async function person(role: string): Promise<string> {
     const userId = randomUUID();
-    await upsertIdentity(db, { id: userId, email: `${role}@example.com`, name: role, phone: null, type: 'google' });
+    await upsertIdentity(db, { userId: userId, email: `${role}@example.com`, name: role, phone: null, type: 'google' });
     return userId;
   }
 
@@ -62,9 +63,9 @@ suite('finance.books_health.summary', () => {
   });
 
   it('returns healthy summary for new org', async () => {
-    const result = await rt.query('finance.books_health.summary', {
+    const result = (await rt.query('finance.books_health.summary', {
       month: '2026-10',
-    }, { orgId: o.orgId, actor: asUser(o.owner) });
+    }, { orgId: o.orgId, actor: asUser(o.owner) })) as FinanceBooksHealthResult;
 
     expect(result.score).toBe(100);
     expect(result.band).toBe('healthy');
