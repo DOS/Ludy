@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* AI Meeting Notes Web UI/UX Overhaul M1: containment, active playback sync, balanced headings, and scroll-driven tab fades. */
+/* AI Meeting Notes Web UI/UX Overhaul M1/M4: containment, active playback sync, balanced headings, overflow-aware tab fades, and responsive polish. */
 
 @property --meetings-fade-start {
   syntax: "<length>";
@@ -71,7 +71,34 @@
   }
 }
 
+/* Keep the Meetings page header actions on a single row at laptop/desktop widths (>= 1024px). */
+@media (width >= 64rem) {
+  .meetings-page-header > div > div.flex {
+    flex-wrap: nowrap;
+  }
+
+  .meetings-page-header > div > div.flex > div:first-child {
+    flex: 1 1 0%;
+    min-width: 0;
+  }
+
+  .meetings-page-header > div > div.flex > div:not(:first-child) {
+    flex-shrink: 0;
+  }
+}
+
+/* On narrow mobile (< 640px), let search take full row width with Filter and Sort aligned underneath. */
+@media (width < 40rem) {
+  .meetings-filter-bar > div:first-child > div:first-child {
+    display: contents;
+  }
+}
+
 .meetings-tablist-scroll {
+  --meetings-fade-size: 2rem;
+  --meetings-fade-dir: right;
+  --meetings-fade-start-pos: 0;
+  --meetings-fade-end-pos: 100%;
   display: flex;
   flex-wrap: nowrap;
   justify-content: flex-start;
@@ -86,40 +113,31 @@
   display: none;
 }
 
-@supports ((animation-timeline: scroll()) and (animation-range: 0% 100%)) {
+.meetings-tablist-scroll:dir(rtl) {
+  --meetings-fade-dir: left;
+  --meetings-fade-start-pos: 100%;
+  --meetings-fade-end-pos: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
   .meetings-tablist-scroll {
-    --meetings-fade-size: 2rem;
-    --meetings-fade-dir: right;
-    --meetings-fade-start-pos: 0;
-    --meetings-fade-end-pos: 100%;
-    mask:
-      linear-gradient(var(--foreground), var(--foreground)) no-clip subtract,
-      linear-gradient(to var(--meetings-fade-dir), var(--foreground), transparent) var(--meetings-fade-start-pos) 0 / var(--meetings-fade-start) 100% no-repeat no-clip,
-      linear-gradient(to var(--meetings-fade-dir), transparent, var(--foreground)) var(--meetings-fade-end-pos) 0 / var(--meetings-fade-end) 100% no-repeat no-clip;
-    animation:
-      meetings-reveal-fade-start linear both,
-      meetings-hide-fade-end linear both;
-    animation-timeline: scroll(self inline);
-    animation-range:
-      0 var(--meetings-fade-size),
-      calc(100% - var(--meetings-fade-size)) 100%;
-  }
-
-  .meetings-tablist-scroll:dir(rtl) {
-    --meetings-fade-dir: left;
-    --meetings-fade-start-pos: 100%;
-    --meetings-fade-end-pos: 0;
+    transition:
+      --meetings-fade-start 160ms ease-out,
+      --meetings-fade-end 160ms ease-out;
   }
 }
 
-@keyframes meetings-reveal-fade-start {
-  to {
-    --meetings-fade-start: var(--meetings-fade-size);
-  }
+.meetings-tablist-scroll[data-fade-start="true"] {
+  --meetings-fade-start: var(--meetings-fade-size);
 }
 
-@keyframes meetings-hide-fade-end {
-  from {
-    --meetings-fade-end: var(--meetings-fade-size);
-  }
+.meetings-tablist-scroll[data-fade-end="true"] {
+  --meetings-fade-end: var(--meetings-fade-size);
+}
+
+.meetings-tablist-scroll:is([data-fade-start="true"], [data-fade-end="true"]) {
+  mask:
+    linear-gradient(var(--foreground), var(--foreground)) no-clip subtract,
+    linear-gradient(to var(--meetings-fade-dir), var(--foreground), transparent) var(--meetings-fade-start-pos) 0 / var(--meetings-fade-start) 100% no-repeat no-clip,
+    linear-gradient(to var(--meetings-fade-dir), transparent, var(--foreground)) var(--meetings-fade-end-pos) 0 / var(--meetings-fade-end) 100% no-repeat no-clip;
 }

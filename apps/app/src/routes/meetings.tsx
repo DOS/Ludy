@@ -101,9 +101,28 @@ const STATUS_VARIANTS: Record<string, 'success' | 'secondary' | 'outline' | 'des
 
 type UtilityTool = 'digest' | 'customerVoice' | 'ask' | 'search' | 'load' | 'trackers';
 
+/** Updates overflow-aware start/end edge fade attributes on the horizontal Meetings tablist. */
+export function updateTabListFade(list: HTMLElement | null): void {
+  if (!list) return;
+  const maxScroll = Math.max(0, list.scrollWidth - list.clientWidth);
+  let fadeStart = false;
+  let fadeEnd = false;
+  if (maxScroll > 1) {
+    const computed = typeof getComputedStyle === 'function' ? getComputedStyle(list) : null;
+    const isRtl = computed?.direction === 'rtl';
+    const offset = isRtl ? Math.max(0, -list.scrollLeft) : Math.max(0, list.scrollLeft);
+    fadeStart = offset > 1;
+    fadeEnd = maxScroll - offset > 1;
+  }
+  const startVal = fadeStart ? 'true' : 'false';
+  const endVal = fadeEnd ? 'true' : 'false';
+  if (list.getAttribute('data-fade-start') !== startVal) list.setAttribute('data-fade-start', startVal);
+  if (list.getAttribute('data-fade-end') !== endVal) list.setAttribute('data-fade-end', endVal);
+}
+
 // The org's three retention periods (ADR-0047 point 7, plan section 9). Everyone who reads meetings sees them; an owner or admin changes them. A change
 // applies to meetings recorded afterwards. The AI coworker has no part here: the periods are the org's own, and the core works with AI off.
-function RetentionSettingsCard() {
+export function RetentionSettingsCard() {
   const t = useTranslations('meetings.settings');
   const settingsQuery = useQuery(orpc.meetings.settings.get.queryOptions({ input: {} }));
   const orgQuery = useQuery(orpc.org.get.queryOptions());
@@ -149,9 +168,9 @@ function RetentionSettingsCard() {
       </CardHeader>
       <CardContent className="space-y-3">
         <div className="grid gap-3 sm:grid-cols-3">
-          <div className="space-y-1">
+          <div className="flex min-w-0 flex-col justify-between gap-1.5">
             <Label htmlFor="retention-audio">{t('audio')}</Label>
-            <NativeSelect id="retention-audio" disabled={!canEdit} value={String(current.audioRetentionDays)} onChange={(e) => change({ audioRetentionDays: Number(e.target.value) as MeetingSettings['audioRetentionDays'] })}>
+            <NativeSelect id="retention-audio" className="w-full" disabled={!canEdit} value={String(current.audioRetentionDays)} onChange={(e) => change({ audioRetentionDays: Number(e.target.value) as MeetingSettings['audioRetentionDays'] })}>
               {MEETING_AUDIO_RETENTION_CHOICES.map((n) => (
                 <NativeSelectOption key={n} value={String(n)}>
                   {audioLabel(n)}
@@ -159,9 +178,9 @@ function RetentionSettingsCard() {
               ))}
             </NativeSelect>
           </div>
-          <div className="space-y-1">
+          <div className="flex min-w-0 flex-col justify-between gap-1.5">
             <Label htmlFor="retention-video">{t('video')}</Label>
-            <NativeSelect id="retention-video" disabled={!canEdit} value={String(current.videoRetentionDays)} onChange={(e) => change({ videoRetentionDays: Number(e.target.value) as MeetingSettings['videoRetentionDays'] })}>
+            <NativeSelect id="retention-video" className="w-full" disabled={!canEdit} value={String(current.videoRetentionDays)} onChange={(e) => change({ videoRetentionDays: Number(e.target.value) as MeetingSettings['videoRetentionDays'] })}>
               {MEETING_VIDEO_RETENTION_CHOICES.filter((n) => n <= Math.max(current.audioRetentionDays, 7)).map((n) => (
                 <NativeSelectOption key={n} value={String(n)}>
                   {videoLabel(n)}
@@ -169,9 +188,9 @@ function RetentionSettingsCard() {
               ))}
             </NativeSelect>
           </div>
-          <div className="space-y-1">
+          <div className="flex min-w-0 flex-col justify-between gap-1.5">
             <Label htmlFor="retention-text">{t('text')}</Label>
-            <NativeSelect id="retention-text" disabled={!canEdit} value={String(current.textRetentionDays)} onChange={(e) => change({ textRetentionDays: Number(e.target.value) as MeetingSettings['textRetentionDays'] })}>
+            <NativeSelect id="retention-text" className="w-full" disabled={!canEdit} value={String(current.textRetentionDays)} onChange={(e) => change({ textRetentionDays: Number(e.target.value) as MeetingSettings['textRetentionDays'] })}>
               {MEETING_TEXT_RETENTION_CHOICES.map((n) => (
                 <NativeSelectOption key={n} value={String(n)}>
                   {textLabel(n)}
@@ -636,9 +655,42 @@ export function MeetingsPage() {
   }, []);
   useEffect(() => {
     const list = tabsListRef.current;
+    if (!list) return;
+    const onUpdate = () => updateTabListFade(list);
+    onUpdate();
+    list.addEventListener?.('scroll', onUpdate, { passive: true });
+    let resizeObserver: ResizeObserver | null = null;
+    if (typeof ResizeObserver === 'function') {
+      resizeObserver = new ResizeObserver(onUpdate);
+      resizeObserver.observe(list);
+      for (const tab of list.querySelectorAll?.('[role="tab"]') ?? []) {
+        resizeObserver.observe(tab);
+      }
+    }
+    const hasWindowResize = typeof window !== 'undefined' && typeof window.addEventListener === 'function';
+    if (hasWindowResize) window.addEventListener('resize', onUpdate);
+    return () => {
+      list.removeEventListener?.('scroll', onUpdate);
+      resizeObserver?.disconnect();
+      if (hasWindowResize) window.removeEventListener('resize', onUpdate);
+    };
+  }, []);
+  useEffect(() => {
+    const list = tabsListRef.current;
     if (!list || typeof list.querySelector !== 'function') return;
-    const selected = list.querySelector<HTMLElement>('[role="tab"][aria-selected="true"], [data-active]');
-    selected?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    const scrollSelected = () => {
+      const selected = list.querySelector<HTMLElement>('[role="tab"][aria-selected="true"], [data-active]');
+      selected?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+      updateTabListFade(list);
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      const rafId = requestAnimationFrame(scrollSelected);
+      return () => {
+        if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId);
+      };
+    }
+    scrollSelected();
+    return undefined;
   }, [activeTab]);
   const handleTabChange = (value: string) => {
     if (!isMeetingsTab(value)) return;
@@ -859,29 +911,31 @@ export function MeetingsPage() {
 
   return (
     <div className="meetings-page-root space-y-6">
-      <PageHeader
-        title={t('title')}
-        subtitle={t('subtitle')}
-        actions={
-          <div className="flex flex-wrap gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => setSettingsOpen(true)}
-              data-testid="meetings-settings-trigger"
-              className="max-md:min-h-11"
-            >
-              {t('settingsTrigger')}
-            </Button>
-            <Link to="/$slug/meetings/record" params={{ slug }} className={buttonVariants({ variant: 'outline', className: 'max-md:min-h-11' })}>
-              {t('record.open')}
-            </Link>
-            <Button type="button" onClick={() => setModalOpen(true)} className="max-md:min-h-11">
-              {t('new')}
-            </Button>
-          </div>
-        }
-      />
+      <div className="meetings-page-header">
+        <PageHeader
+          title={t('title')}
+          subtitle={t('subtitle')}
+          actions={
+            <div className="flex flex-wrap items-center gap-2 lg:shrink-0 lg:flex-nowrap">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setSettingsOpen(true)}
+                data-testid="meetings-settings-trigger"
+                className="max-md:min-h-11"
+              >
+                {t('settingsTrigger')}
+              </Button>
+              <Link to="/$slug/meetings/record" params={{ slug }} className={buttonVariants({ variant: 'outline', className: 'max-md:min-h-11' })}>
+                {t('record.open')}
+              </Link>
+              <Button type="button" onClick={() => setModalOpen(true)} className="max-md:min-h-11">
+                {t('new')}
+              </Button>
+            </div>
+          }
+        />
+      </div>
 
       {/* Recordings a meeting platform finished (C1, #3173): the member's own, imported with a click; the copied audio is claimed on the next visit to any Meetings page. */}
       <ImportAutoClaim />
@@ -1032,9 +1086,9 @@ export function MeetingsPage() {
             <FilterBar
               variant="embedded"
               data-testid="meetings-toolbar"
-              className="rounded-lg border border-border"
+              className="meetings-filter-bar rounded-lg border border-border"
               search={
-                <div className="min-w-0 flex-1 basis-40 sm:max-w-sm">
+                <div className="min-w-0 w-full basis-full sm:w-auto sm:flex-1 sm:basis-40 sm:max-w-sm">
                   <Label htmlFor="meeting-search" className="sr-only">
                     {t('searchLabel')}
                   </Label>
@@ -1333,7 +1387,7 @@ export function MeetingsPage() {
                       <Link
                         to="/$slug/meetings/sample"
                         params={{ slug }}
-                        className={buttonVariants({ variant: 'default', className: 'max-md:min-h-11' })}
+                        className={buttonVariants({ variant: 'outline', className: 'max-md:min-h-11' })}
                         data-testid="sample-meeting-open"
                       >
                         {t('sample.open')}
@@ -1356,7 +1410,7 @@ export function MeetingsPage() {
                 title={t('empty')}
                 hint={t('emptyHint')}
                 action={
-                  <Button type="button" onClick={() => setModalOpen(true)} className="max-md:min-h-11">
+                  <Button type="button" variant="outline" onClick={() => setModalOpen(true)} className="max-md:min-h-11">
                     {t('new')}
                   </Button>
                 }
