@@ -803,7 +803,7 @@ export function parseTranscriptLinearClient(
       const segs = splitCueVoiceSegmentsLinear(trimmed);
       if (segs.length === 0) continue;
       if (segs.some((s) => s.voiceSpeaker !== null || s.closedVoice)) {
-        let openVoiceSpeaker = pendingHeaderSpeaker;
+        let openVoiceSpeaker: string | null = pendingHeaderSpeaker;
         for (const seg of segs) {
           if (seg.voiceSpeaker !== null) {
             if (seg.text) {
