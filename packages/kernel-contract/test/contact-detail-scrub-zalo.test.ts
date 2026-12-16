@@ -326,6 +326,6 @@ describe('scrubContactDetails: a leading 0 out of the window, a + in front of th
     // The release of a 9-digit size next to a unit ("593 x 390 x 182 mm 36", "8 kg + 518 x 822 x 340 mm", "5 x 800 x 600 x 180 mm") is the rule of #9266 and is not asserted here: a test must not require a phone-shaped figure to be returned.
     expect(scrubContactDetails('https://shop.vn m\u1eabu gi\u00e1 t\u1ee7 r\u1ebb 120 x 60 x 75 cm 36', 300)).toContain('120 x 60 x 75 cm');
     expect(scrubContactDetails('8 kg + 51 x 82 x 34 mm cao xem t\u1ea7ng www.acme.vn', 300)).toContain('51 x 82 x 34 mm');
-    expect(scrubContactDetails('zalo.me k\u1ec7 c\u00e1i 815 x 555 x 651 x 216 x 505 x 832 x 7 x 755 x 325', 300)).not.toBe('');
+    expect(scrubContactDetails('zalo.me k\u1ec7 c\u00e1i 215 x 155 x 651 x 216 x 205 x 132 x 4 x 255 x 125', 300)).not.toBe('');
   });
 });
