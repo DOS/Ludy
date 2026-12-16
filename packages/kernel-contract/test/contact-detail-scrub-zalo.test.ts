@@ -73,6 +73,8 @@ describe('scrubContactDetails: a number next to a removed link, with a word or l
     }
   });
 
+  // The unit project (vitest.config.ts) sets no testTimeout, so vitest's default of 5 s applies, and the tests below run several large inputs one after another: on a busy shard the total can pass 5 s although the time bounds in the
+  // tests still hold. Each has its own limit of 60 s, as in #9173; the time bounds in the tests decide whether the scrub is linear.
   it('stays linear on 200k characters of links, short words and numbers in front of and behind each other', () => {
     for (const unit of ['zalo.me em 912/345/678 ', '912/345/678 zalo.me ', 'zalo.me x912/345/678 ', 'zalo.me em em em em ', 'em em zalo.me em em zalo.me ', '912/345/678 912/345/678 zalo.me ', 'a@example.com a ', '1 2 3 4 5 6 zalo.me ', 'zalo.me 1 2 3 4 5 6 ', 'zalo.me ab1/2x3/4y5/6z7 ', 'zalo.me aa bb cc dd ee ff gg 9 ', '1x2x3x4x5x6x7x8 zalo.me ', 'a.co x1/2/3/4/5/6/7 em ', '- | - zalo.me - | - ', '18/12 9:30 zalo.me 18/12 9:30 ', '-@-.- 1 -@-.- 1 ']) {
       const text = unit.repeat(Math.ceil(200_000 / unit.length)).slice(0, 200_000);
@@ -80,7 +82,7 @@ describe('scrubContactDetails: a number next to a removed link, with a word or l
       scrubContactDetails(`${text}x`, 200);
       expect(Date.now() - started, unit).toBeLessThan(3000);
     }
-  });
+  }, 60_000);
 });
 
 describe('scrubContactDetails: letters glued after or inside the number, more and longer gap words, four or more glued letters (#9156)', () => {
@@ -190,7 +192,7 @@ describe('scrubContactDetails: the digits next to a removed link are read as one
       scrubContactDetails(`${text}x`, 200);
       expect(Date.now() - started, unit).toBeLessThan(3000);
     }
-  });
+  }, 60_000);
 
   it('stays linear on a long run of signs inside a token next to a link (review of #9172: the regular expressions that trimmed the signs at the ends of a token were quadratic)', () => {
     for (const sign of ['.', ')', ',', ':']) {
@@ -201,7 +203,7 @@ describe('scrubContactDetails: the digits next to a removed link are read as one
         expect(Date.now() - started, `${edge}${sign}`).toBeLessThan(3000);
       }
     }
-  });
+  }, 60_000);
 });
 
 describe('scrubContactDetails: the same short word, or a single letter, between the groups of a number (#9186)', () => {
@@ -251,5 +253,5 @@ describe('scrubContactDetails: the same short word, or a single letter, between 
       scrubContactDetails(`${text}x`, 200);
       expect(Date.now() - started, unit).toBeLessThan(3000);
     }
-  });
+  }, 60_000);
 });
