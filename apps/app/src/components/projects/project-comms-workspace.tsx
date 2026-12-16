@@ -696,10 +696,36 @@ export function ProjectCommsWorkspace({
   const [confirmDeleteMessageId, setConfirmDeleteMessageId] = useState<string | null>(null);
   const [reactionPickerMessageId, setReactionPickerMessageId] = useState<string | null>(null);
   const [poppedReactionKey, setPoppedReactionKey] = useState<string | null>(null);
+  const [pendingReactionKeys, setPendingReactionKeys] = useState<Record<string, true>>({});
+  const pendingReactionKeysRef = useRef<Set<string>>(new Set());
+  const [submittingSyncThreads, setSubmittingSyncThreads] = useState<Record<string, true>>({});
+  const submittingSyncThreadsRef = useRef<Set<string>>(new Set());
   const reactionPopTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => () => {
     if (reactionPopTimerRef.current) clearTimeout(reactionPopTimerRef.current);
   }, []);
+  useEffect(() => {
+    if (submittingSyncThreadsRef.current.size === 0) return;
+    const toClear: string[] = [];
+    for (const threadId of submittingSyncThreadsRef.current) {
+      if (getCommsReplyDraft(replyDrafts, threadId).body === '') {
+        toClear.push(threadId);
+      }
+    }
+    if (toClear.length === 0) return;
+    for (const threadId of toClear) submittingSyncThreadsRef.current.delete(threadId);
+    setSubmittingSyncThreads((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const threadId of toClear) {
+        if (threadId in next) {
+          delete next[threadId];
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [replyDrafts]);
 
   // Wave 17D Slice 2 (#8340): Personal Bookmarks, Isolated Comms Attachments & @Vy Decision Note Draft state
   const [bookmarksOnly, setBookmarksOnly] = useState(false);
@@ -1337,10 +1363,33 @@ export function ProjectCommsWorkspace({
         toast(errorMessage(err), 'error');
       }
     },
-    onSettled: (_data, _err, _vars, ctx) => {
+    onSettled: (_data, _err, variables, ctx) => {
+      const reactionKey = `${variables.messageId}:${variables.emoji}`;
+      pendingReactionKeysRef.current.delete(reactionKey);
+      setPendingReactionKeys((prev) => {
+        if (!(reactionKey in prev)) return prev;
+        const next = { ...prev };
+        delete next[reactionKey];
+        return next;
+      });
       settleCommsTx(queryClient, ctx?.handle, () => void invalidateCommsQueries());
     },
   });
+
+  const handleReactMessage = (threadId: string, messageId: string, emoji: string) => {
+    if (!effectiveCanWrite || isThreadTransitioning) return;
+    const reactionKey = `${messageId}:${emoji}`;
+    if (pendingReactionKeysRef.current.has(reactionKey)) return;
+    pendingReactionKeysRef.current.add(reactionKey);
+    setPendingReactionKeys((prev) => ({ ...prev, [reactionKey]: true }));
+    reactMessageMutation.mutate({
+      projectId,
+      threadId,
+      messageId,
+      emoji,
+      idempotencyKey: crypto.randomUUID(),
+    });
+  };
 
   const convertToTaskMutation = useMutation(
     orpc.projects.comms.messages.convertToTask.mutationOptions({
@@ -1751,20 +1800,27 @@ export function ProjectCommsWorkspace({
   const replyScheduleValid = !replyScheduleActive || isValidFutureScheduleIso(parsedReplyScheduledIso);
 
   const handleSendReply = async () => {
-    if (!replyTargetThreadId || !effectiveCanWrite || uploadingFiles || isThreadTransitioning) return;
+    const targetThreadId = replyTargetThreadId;
+    if (!targetThreadId || !effectiveCanWrite || uploadingFiles || isThreadTransitioning) return;
+    if (submittingSyncThreadsRef.current.has(targetThreadId)) return;
     const filesToUpload = [...pendingReplyFiles];
     if (filesToUpload.length > 0 && createMessageMutation.isPending) return;
-    const trimmed = replyBody.trim();
+    const liveDraft = getCommsReplyDraft(replyDraftsRef.current, targetThreadId);
+    const trimmed = liveDraft.body.trim();
     if (!trimmed) return;
-    if (replyScheduleActive && !isValidFutureScheduleIso(parsedReplyScheduledIso)) return;
+    const liveScheduled = replyScheduledByThreadRef.current[targetThreadId] ?? '';
+    const liveParsedScheduledIso = liveScheduled ? parseLocalDateTimeInputValue(liveScheduled) : null;
+    if (liveScheduled && !isValidFutureScheduleIso(liveParsedScheduledIso)) return;
+    submittingSyncThreadsRef.current.add(targetThreadId);
+    setSubmittingSyncThreads((prev) => (prev[targetThreadId] ? prev : { ...prev, [targetThreadId]: true }));
     setAttachmentActionError(null);
     try {
       const created = await createMessageMutation.mutateAsync({
         projectId,
-        threadId: replyTargetThreadId,
+        threadId: targetThreadId,
         body: trimmed,
-        ...(replyMentions.length > 0 ? { mentions: replyMentions } : {}),
-        ...(parsedReplyScheduledIso ? { scheduledFor: parsedReplyScheduledIso } : {}),
+        ...(liveDraft.mentions.length > 0 ? { mentions: liveDraft.mentions } : {}),
+        ...(liveParsedScheduledIso ? { scheduledFor: liveParsedScheduledIso } : {}),
         idempotencyKey: crypto.randomUUID(),
       });
       if (filesToUpload.length > 0) {
@@ -1772,7 +1828,7 @@ export function ProjectCommsWorkspace({
         let uploadedCount = 0;
         try {
           for (const file of filesToUpload) {
-            await uploadProjectCommsAttachment(projectId, replyTargetThreadId, created.message.id, file, slug);
+            await uploadProjectCommsAttachment(projectId, targetThreadId, created.message.id, file, slug);
             uploadedCount += 1;
             setPendingReplyFiles((prev) => prev.filter((item) => item !== file));
           }
@@ -1790,6 +1846,14 @@ export function ProjectCommsWorkspace({
       }
     } catch {
       // createMessageMutation error is surfaced via toast and activeError below.
+    } finally {
+      submittingSyncThreadsRef.current.delete(targetThreadId);
+      setSubmittingSyncThreads((prev) => {
+        if (!(targetThreadId in prev)) return prev;
+        const next = { ...prev };
+        delete next[targetThreadId];
+        return next;
+      });
     }
   };
 
@@ -3409,26 +3473,18 @@ export function ProjectCommsWorkspace({
                                 {reactionEntries.map(([emoji, users]) => {
                                   const reacted = currentUserId !== null && users.includes(currentUserId);
                                   const isPopping = poppedReactionKey === `${msg.id}:${emoji}`;
+                                  const isReactionPending = Boolean(pendingReactionKeys[`${msg.id}:${emoji}`]);
                                   return (
                                     <button
                                       key={emoji}
                                       type="button"
-                                      disabled={!effectiveCanWrite || isThreadTransitioning}
+                                      disabled={!effectiveCanWrite || isThreadTransitioning || isReactionPending}
                                       aria-pressed={reacted}
                                       data-popping={isPopping ? 'true' : undefined}
-                                      onClick={() => {
-                                        if (!effectiveCanWrite || isThreadTransitioning) return;
-                                        reactMessageMutation.mutate({
-                                          projectId,
-                                          threadId: activeThread.id,
-                                          messageId: msg.id,
-                                          emoji,
-                                          idempotencyKey: crypto.randomUUID(),
-                                        });
-                                      }}
+                                      onClick={() => handleReactMessage(activeThread.id, msg.id, emoji)}
                                       data-testid={`comms-reaction-${msg.id}-${emoji}`}
                                       className={cn(
-                                        'inline-flex min-h-11 items-center gap-1 rounded-full border px-2 text-xs tabular-nums transition-colors motion-safe:transition-transform motion-safe:active:scale-95 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7',
+                                        'inline-flex min-h-11 items-center gap-1 rounded-full border px-2 text-xs tabular-nums transition-colors motion-safe:transition-transform motion-safe:active:scale-95 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-60 md:min-h-7',
                                         isPopping && 'ludy-reaction-pop',
                                         reacted
                                           ? 'border-primary/40 bg-primary/15 font-medium text-primary'
@@ -3447,27 +3503,21 @@ export function ProjectCommsWorkspace({
                                     aria-label={t('comms.quickReactionsLabel')}
                                     className="inline-flex items-center gap-0.5 rounded-full border border-border bg-background px-1"
                                   >
-                                    {COMMS_QUICK_REACTIONS.map((emoji) => (
-                                      <button
-                                        key={emoji}
-                                        type="button"
-                                        disabled={!effectiveCanWrite || isThreadTransitioning}
-                                        onClick={() => {
-                                          if (!effectiveCanWrite || isThreadTransitioning) return;
-                                          reactMessageMutation.mutate({
-                                            projectId,
-                                            threadId: activeThread.id,
-                                            messageId: msg.id,
-                                            emoji,
-                                            idempotencyKey: crypto.randomUUID(),
-                                          });
-                                        }}
-                                        data-testid={`comms-quick-react-${msg.id}-${emoji}`}
-                                        className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full text-sm transition-transform hover:bg-muted motion-safe:active:scale-95 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-7 md:min-h-0 md:min-w-0"
-                                      >
-                                        {emoji}
-                                      </button>
-                                    ))}
+                                    {COMMS_QUICK_REACTIONS.map((emoji) => {
+                                      const isReactionPending = Boolean(pendingReactionKeys[`${msg.id}:${emoji}`]);
+                                      return (
+                                        <button
+                                          key={emoji}
+                                          type="button"
+                                          disabled={!effectiveCanWrite || isThreadTransitioning || isReactionPending}
+                                          onClick={() => handleReactMessage(activeThread.id, msg.id, emoji)}
+                                          data-testid={`comms-quick-react-${msg.id}-${emoji}`}
+                                          className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full text-sm transition-transform hover:bg-muted motion-safe:active:scale-95 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-60 md:size-7 md:min-h-0 md:min-w-0"
+                                        >
+                                          {emoji}
+                                        </button>
+                                      );
+                                    })}
                                   </div>
                                 )}
 
@@ -3989,8 +4039,19 @@ export function ProjectCommsWorkspace({
                         <Button
                           type="submit"
                           size="sm"
-                          loading={uploadingFiles}
-                          disabled={!replyBody.trim() || !replyScheduleValid || uploadingFiles || isThreadTransitioning}
+                          loading={
+                            uploadingFiles ||
+                            Boolean(replyTargetThreadId && submittingSyncThreads[replyTargetThreadId]) ||
+                            (pendingReplyFiles.length > 0 && createMessageMutation.isPending)
+                          }
+                          disabled={
+                            !replyBody.trim() ||
+                            !replyScheduleValid ||
+                            uploadingFiles ||
+                            isThreadTransitioning ||
+                            Boolean(replyTargetThreadId && submittingSyncThreads[replyTargetThreadId]) ||
+                            (pendingReplyFiles.length > 0 && createMessageMutation.isPending)
+                          }
                           data-testid="comms-reply-submit"
                           className="min-h-11 px-4 text-xs md:min-h-7"
                         >

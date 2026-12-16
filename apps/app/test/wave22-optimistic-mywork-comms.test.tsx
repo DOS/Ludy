@@ -3083,6 +3083,131 @@ describe('Wave 22 Slice 2 (#9215): Project Comms 0ms optimistic UI, rollback & k
     });
     expect(container4.querySelector('[data-testid="comms-schedule-datetime-input"]')?.value).toBe(schedValueBeforeSend);
   });
+
+  it('locks only the pending (messageId, emoji) pair during reaction toggles and blocks synchronous double-submits (#9215)', async () => {
+    const { thread1 } = seedCommsWorkspace();
+    const msgWithTwoReactions = makeCommsMessage({
+      id: MSG_1_ID,
+      threadId: THREAD_1_ID,
+      body: 'Tin nhắn gốc trong luồng 1',
+      reactions: { '👍': [USER_2_ID], '❤️': [USER_2_ID] },
+    });
+    testState.client.setQueryData(['projects', 'comms', 'threads', 'get', { projectId: PROJECT_ID, threadId: THREAD_1_ID, limit: 200 }], {
+      thread: thread1,
+      messages: [msgWithTwoReactions],
+      readCursor: { lastReadAt: '2026-12-15T08:00:00.000Z', muted: false },
+      windowedAroundMessageId: null,
+      targetMessageMissing: false,
+    });
+
+    const thumbDefer = createDeferred<{ message: ProjectCommsMessageItem }>();
+    const heartDefer = createDeferred<{ message: ProjectCommsMessageItem }>();
+    testState.mutationHandlers.set('projects.comms.messages.react', (raw) => {
+      const inp = raw as { emoji: string };
+      return inp.emoji === '👍' ? thumbDefer.promise : heartDefer.promise;
+    });
+    const send1Defer = createDeferred<{ message: ProjectCommsMessageItem; thread: ProjectCommsThreadItem }>();
+    const send2Defer = createDeferred<{ message: ProjectCommsMessageItem; thread: ProjectCommsThreadItem }>();
+    let createCount = 0;
+    testState.mutationHandlers.set('projects.comms.messages.create', () =>
+      ++createCount === 1 ? send1Defer.promise : send2Defer.promise,
+    );
+
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        wrapApp(
+          <ProjectCommsWorkspace
+            slug="demo-org"
+            projectId={PROJECT_ID}
+            projectName="Dự án A"
+            projectArchived={false}
+            canWrite={true}
+            isOrgAdmin={true}
+            currentUserId={USER_1_ID}
+            initialThreadId={THREAD_1_ID}
+            members={[MEMBER_1]}
+            tasks={[]}
+          />,
+        ),
+      );
+    });
+
+    // 1) Click 👍 once -> locks 👍 only (pill + quick react), keeps ❤️ interactive for parallel 0ms toggle.
+    const thumbPill = container.querySelector(`[data-testid="comms-reaction-${MSG_1_ID}-👍"]`)!;
+    await act(async () => {
+      thumbPill.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+
+    const thumbLockedPill = container.querySelector(`[data-testid="comms-reaction-${MSG_1_ID}-👍"]`)!;
+    const heartUnlockedPill = container.querySelector(`[data-testid="comms-reaction-${MSG_1_ID}-❤️"]`)!;
+    expect(thumbLockedPill.disabled).toBe(true);
+    expect(heartUnlockedPill.disabled).toBe(false);
+
+    // Clicking 👍 again while pending must NOT fire a 2nd inverted toggle RPC; ❤️ DOES toggle at 0ms.
+    await act(async () => {
+      thumbLockedPill.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      heartUnlockedPill.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+    const reactCalls = testState.calls.filter((c) => c.route === 'projects.comms.messages.react');
+    expect(reactCalls.map((c) => (c.input as { emoji: string }).emoji)).toEqual(['👍', '❤️']);
+
+    await act(async () => {
+      thumbDefer.resolve({
+        message: { ...msgWithTwoReactions, reactions: { '👍': [USER_2_ID, USER_1_ID], '❤️': [USER_2_ID] } },
+      });
+      heartDefer.resolve({
+        message: { ...msgWithTwoReactions, reactions: { '👍': [USER_2_ID, USER_1_ID], '❤️': [USER_2_ID, USER_1_ID] } },
+      });
+    });
+    await flushMicrotasks();
+    expect(container.querySelector(`[data-testid="comms-reaction-${MSG_1_ID}-👍"]`)?.disabled).toBe(false);
+    expect(container.querySelector(`[data-testid="comms-reaction-${MSG_1_ID}-❤️"]`)?.disabled).toBe(false);
+
+    // 2) Rapid synchronous double-submit of the exact same reply dispatches only 1 create RPC; a deliberate second reply after 0ms clear still sends at 0ms.
+    testState.calls = [];
+    const composer = container.querySelector('[data-testid="comms-reply-input"]')!;
+    const form = composer.closest('form')!;
+    await act(async () => {
+      setFakeInputValue(composer, 'Tin nhắn chống gửi trùng');
+    });
+    await act(async () => {
+      form.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+      form.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+    expect(testState.calls.filter((c) => c.route === 'projects.comms.messages.create')).toHaveLength(1);
+    expect(composer.value).toBe('');
+
+    // Deliberately typing a second message while message 1 is still pending still succeeds.
+    await act(async () => {
+      setFakeInputValue(composer, 'Tin nhắn kế tiếp');
+    });
+    await act(async () => {
+      form.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+    expect(testState.calls.filter((c) => c.route === 'projects.comms.messages.create')).toHaveLength(2);
+
+    await act(async () => {
+      send1Defer.resolve({
+        message: makeCommsMessage({ id: '00000000-0000-4000-8000-000000000195', threadId: THREAD_1_ID, body: 'Tin nhắn chống gửi trùng' }),
+        thread: makeCommsThread({ id: THREAD_1_ID, title: 'Chốt tiến độ sprint', messageCount: 2 }),
+      });
+      send2Defer.resolve({
+        message: makeCommsMessage({ id: '00000000-0000-4000-8000-000000000196', threadId: THREAD_1_ID, body: 'Tin nhắn kế tiếp' }),
+        thread: makeCommsThread({ id: THREAD_1_ID, title: 'Chốt tiến độ sprint', messageCount: 3 }),
+      });
+    });
+    await flushMicrotasks();
+  });
 });
 
 describe('Wave 22 Slice 2 (#9215): TanStack Router hover preloading loaders', () => {
