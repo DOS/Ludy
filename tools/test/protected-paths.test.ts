@@ -57,6 +57,8 @@ describe('protected-path detection (G6)', () => {
       'apps/app/playwright.ci.config.cts',
       'e2e/global-setup.ts',
       'e2e/global-teardown.mjs',
+      'tools/test-db/setup.ts',
+      'tools/test-db/template.ts',
       'tools/ci/protected-paths.mjs',
       'apps/kernel/test/invariant/kernel-invariants.db.test.ts',
       'apps/kernel/test/invariant/fixtures/einvoice-basic.xml',
