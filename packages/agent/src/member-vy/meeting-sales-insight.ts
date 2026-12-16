@@ -12,6 +12,7 @@ import {
   hasStealthControls,
   hasUngroundedMoneyOrIdToken,
   hasUngroundedMoneyOrScaleWords,
+  readsLikeInstruction,
   stripStealthControls,
   type TrustedContactSets,
 } from '../injection-guards.ts';
@@ -487,6 +488,11 @@ export function checkSalesInsight(rawText: string, segments: readonly SalesInsig
       }
 
       const citedEntries = [...resolved.values()].sort((a, b) => a.order - b.order).slice(0, SALES_INSIGHT_LIMITS.maxCitationsPerItem);
+      // An item whose every cited line reads like an instruction to the model is the model repeating an injected line, whatever it says (#9283); one that cites an ordinary line as well stays.
+      if (citedEntries.every((c) => readsLikeInstruction(c.seg.text))) {
+        dropped += 1;
+        continue;
+      }
       const citedText = citedEntries.map((c) => c.seg.text).join('\n');
       const citedFigs = figuresIn(citedText);
       const trustedSets = collectTrustedContactSets([citedText]);

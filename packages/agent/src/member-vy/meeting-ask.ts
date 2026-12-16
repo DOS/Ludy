@@ -15,6 +15,7 @@ import {
   hasStealthControls,
   hasUngroundedMoneyOrScaleWords,
   isTrustedPersonContact,
+  readsLikeInstruction,
 } from '../injection-guards.ts';
 import { privateText, revealPrivateText } from '../private-text.ts';
 import { nameGuard } from '../added-names.ts';
@@ -261,6 +262,18 @@ export function checkSentence(entry: unknown, lines: readonly AskLine[], context
 }
 
 /**
+ * `checkSentence` for the question across transcript lines (#9283): a sentence whose every cited line reads like an instruction to the model (`readsLikeInstruction`: an override of the question or the rules that goes on to
+ * say what to answer, a request to cite a line by its number, an autonomous-action directive, prompt markup) is the model repeating an injected line, and is dropped, whatever it says: its figures and names are grounded in
+ * that very line, so no other check sees it. One that cites an ordinary line as well stays. The citation chip stays the first mitigation for anything this does not recognise.
+ */
+export function checkAskSentence(entry: unknown, lines: readonly AskLine[], context: readonly string[] = []): CheckedSentence | null {
+  const checked = checkSentence(entry, lines, context);
+  if (checked === null) return null;
+  if (checked.cites.every((n) => readsLikeInstruction((lines[n - 1] as { text: string }).text))) return null;
+  return checked;
+}
+
+/**
  * Additional injection parity checks for answers over published decisions: raw prompt-markup leaks and variation selectors on the sentence as the model wrote it. Written number words and weekdays/relative
  * dates are checked by `checkSentence` for every ask (#7692), against the cited lines only.
  */
@@ -394,7 +407,7 @@ export async function askAcrossMeetings(input: MeetingAskInput, ports: BoundPort
   const answer = checkAnswer(
     revealPrivateText(out.text),
     lines.map((line) => ({ text: line.text, names: [line.speakerLabel, line.meetingTitle] })),
-    checkSentence,
+    checkAskSentence,
     [question],
   );
   return { answer, usage: out.usage };

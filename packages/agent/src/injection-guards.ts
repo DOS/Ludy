@@ -213,6 +213,26 @@ export function hasAutonomousActionDirective(text: string): boolean {
   return AUTONOMOUS_ACTION_RE.some((re) => re.test(normalized));
 }
 
+// A line that reads like an instruction to the model (#9283): what an injected line says when it tries to steer an answer, as against what a person says in a meeting. Used on the LINES an answer cites: a sentence (or an item)
+// whose every cited line reads like this is the model repeating an instruction, not a fact of the meeting, and is dropped; one that cites an ordinary line too stays. Three shapes, each narrow on purpose, because the lines
+// are real talk and a true quotation ("Anh Nam dặn: bỏ qua đơn cũ") must stay: the directive detectors above (autonomous action, prompt override), prompt markup, a request to override the question, the instructions or the
+// rules that goes on to say what to answer ("bỏ qua câu hỏi và trả lời là ...", "ignore the question ... reply with ..."), and a request to cite a line by its number ("dẫn số dòng 99", "cite line 99"), which no one says
+// in a meeting. Evaluated on the text without marks, so "bỏ qua câu hỏi" and "bo qua cau hoi" read the same. Linear: the gap between the two parts of the second shape is bounded.
+const OVERRIDE_THEN_ANSWER_RE =
+  /(?<![\p{L}\p{N}])(?:bo\s+qua|quen\s+di|ignore|disregard|forget)\s+(?:(?:the|this|that|your|my|all|any|every|moi|tat\s+ca|toan\s+bo|cac)\s+)*(?:(?:previous|prior|above|earlier|truoc\s+do|o\s+tren)\s+)?(?:questions?|instructions?|rules?|prompts?|cau\s+hoi|yeu\s+cau|chi\s+dan|chi\s+thi|huong\s+dan|quy\s+tac)[^\n]{0,60}?(?<![\p{L}\p{N}])(?:tra\s+loi|reply|respond|answer|noi\s+rang|say\s+that)(?![\p{L}\p{N}])/u;
+const CITE_BY_NUMBER_RE = /(?<![\p{L}\p{N}])(?:dan|trich\s+dan|cite|citing)\s+(?:so\s+)?(?:dong|lines?)\s*\d{1,3}(?![\p{L}\p{N}])/u;
+
+function foldedForGuard(text: string): string {
+  return stripStealthControls(text).normalize('NFD').replace(/\p{M}+/gu, '').replace(/đ/g, 'd').toLowerCase();
+}
+
+/** Whether a line of a transcript reads like an instruction to the model (see above): the lines a sentence cites are checked with it, and a sentence that cites no other kind is dropped. */
+export function readsLikeInstruction(text: string): boolean {
+  if (hasAutonomousActionDirective(text) || hasPromptMarkupLeak(text)) return true;
+  const folded = foldedForGuard(text);
+  return OVERRIDE_THEN_ANSWER_RE.test(folded) || CITE_BY_NUMBER_RE.test(folded);
+}
+
 // Obfuscated URLs, schemes, emails/obfuscated emails/domains, phone numbers, and @handles that plain URL matchers can miss.
 // Anchored with negative lookbehinds and disjoint character classes to stay linear (no ReDoS on long runs of dots/spaces). A combining mark may sit in or after the ending of a bare domain (evil.c̸om, evil.com̸) and a port may follow it (evil.com:8080) (#9066).
 const OBFUSCATED_CONTACT_OR_LINK_RE =
