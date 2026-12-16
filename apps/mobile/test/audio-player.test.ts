@@ -461,6 +461,13 @@ describe('createMeetingAudioPlayerPort behavior, streaming auth, errors, and cle
     expect(deletedTemps).toEqual([]);
     expect(fake.players).toHaveLength(1);
 
+    // Scoped dispose for a different meeting/org must NOT kill active playback or delete its temp file.
+    await port.dispose({ serverUrl: SERVER, orgSlug: ORG_A, meetingId: MEETING_2 });
+    await port.dispose({ serverUrl: SERVER, orgSlug: 'other-org', meetingId: MEETING_1 });
+    expect(port.snapshot().meetingId).toBe(MEETING_1);
+    expect(deletedTemps).toEqual([]);
+    expect(fake.players[0]?.removed).toBe(false);
+
     // Meeting change cleans up first temp file and player.
     activeScope = `${SERVER}|${ORG_A}|${MEETING_2}`;
     await port.load({ serverUrl: SERVER, orgSlug: ORG_A, meetingId: MEETING_2 });
@@ -499,6 +506,9 @@ describe('createMeetingAudioPlayerPort behavior, streaming auth, errors, and cle
     await disposePromise;
     expect(racingPort.snapshot().meetingId).toBe(MEETING_2);
     expect(racingPort.snapshot().status).toBe('ready');
+    await racingPort.dispose({ serverUrl: SERVER, orgSlug: ORG_A, meetingId: MEETING_2 });
+    expect(racingPort.snapshot().status).toBe('idle');
+    expect(racingFake.players[1]?.removed).toBe(true);
 
     // Org switch mid-flight prevents creating a player and cleans up the prepared temp file.
     const staleFake = createFakeExpoPlayback({ initiallyLoaded: true, duration: 90 });
@@ -628,7 +638,8 @@ describe('createMeetingAudioPlayerPort behavior, streaming auth, errors, and cle
       expect(src).not.toContain('expo-secure-store');
       expect(src).not.toContain('@ludy/kernel-contract');
     }
-    expect(detailSrc).toContain('activeAudioPort.dispose()');
+    expect(detailSrc).toContain('activeAudioPort.dispose(');
+    expect(detailSrc).not.toContain('activeAudioPort.dispose()');
     expect(appSrc).toContain('deviceAudioPlayer.dispose()');
     expect(cacheSrc).not.toContain('audio-player');
     expect(cacheSrc).not.toContain('playbackRate');

@@ -43,10 +43,13 @@ export interface MeetingAudioSnapshot {
   retryAfterSeconds: number | null;
 }
 
-export interface MeetingAudioLoadTarget {
+export interface MeetingAudioScope {
   serverUrl: string;
   orgSlug: string | null;
   meetingId: string;
+}
+
+export interface MeetingAudioLoadTarget extends MeetingAudioScope {
   durationHintSeconds?: number | null;
 }
 
@@ -72,7 +75,7 @@ export interface MeetingAudioPlayerPort {
   skipBy(deltaSeconds: number, target?: MeetingAudioLoadTarget): Promise<MeetingAudioActionResult>;
   setRate(rate: MeetingPlaybackRate): void;
   cycleRate(): MeetingPlaybackRate;
-  dispose(): Promise<void>;
+  dispose(onlyIfScope?: MeetingAudioScope): Promise<void>;
 }
 
 export interface ExpoAudioPlayerStatusLike {
@@ -312,7 +315,7 @@ function makeInitialSnapshot(rate: MeetingPlaybackRate = DEFAULT_PLAYBACK_RATE):
   };
 }
 
-function scopeKeyOf(target: MeetingAudioLoadTarget): string {
+function scopeKeyOf(target: MeetingAudioScope): string {
   return `${target.serverUrl}|${target.orgSlug ?? ''}|${target.meetingId}`;
 }
 
@@ -1120,7 +1123,17 @@ export function createMeetingAudioPlayerPort(deps: MeetingAudioPlayerDeps): Meet
       return next;
     },
 
-    async dispose() {
+    async dispose(onlyIfScope) {
+      if (onlyIfScope) {
+        const expectedKey = scopeKeyOf(onlyIfScope);
+        const matchesCurrent =
+          activeScopeKey === expectedKey ||
+          inFlightLoad?.scopeKey === expectedKey ||
+          (activeTarget !== null && scopeKeyOf(activeTarget) === expectedKey);
+        if (!matchesCurrent) {
+          return;
+        }
+      }
       loadEpoch += 1;
       inFlightLoad = null;
       pendingSeekSeconds = null;

@@ -352,9 +352,15 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      void activeAudioPort.dispose();
     };
-  }, [activeAudioPort]);
+  }, []);
+
+  useEffect(() => {
+    const effectScope = { serverUrl, orgSlug, meetingId };
+    return () => {
+      void activeAudioPort.dispose(effectScope);
+    };
+  }, [serverUrl, orgSlug, meetingId, activeAudioPort]);
 
   useEffect(() => {
     let cancelled = false;
@@ -380,7 +386,6 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     setJumpToken(0);
     setAutoFollow(true);
     setWindowAnchorSegmentId(null);
-    void activeAudioPort.dispose();
 
     if (!userId) {
       setCacheLoaded(true);
@@ -768,9 +773,9 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
 
   useEffect(() => {
     if (mustStopAudio) {
-      void activeAudioPort.dispose();
+      void activeAudioPort.dispose({ serverUrl, orgSlug, meetingId });
     }
-  }, [mustStopAudio, activeAudioPort]);
+  }, [mustStopAudio, serverUrl, orgSlug, meetingId, activeAudioPort]);
 
   function maybeScrollToSegmentId(segmentId: string) {
     const cardY = transcriptCardYRef.current;
@@ -823,7 +828,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   ) {
     if (!isSameTenantEpoch(activeScope, startEpoch)) {
       if (mountedRef.current && scopeRef.current === activeScope) {
-        void activeAudioPort.dispose();
+        void activeAudioPort.dispose({ serverUrl, orgSlug, meetingId });
       }
       return;
     }
