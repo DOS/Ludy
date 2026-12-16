@@ -91,14 +91,13 @@ import {
   applyOptimisticTodoRestore,
   applyOptimisticTodoTimeblock,
   applyOptimisticTodoUntimeblock,
-  beginOptimisticTodoMutation,
-  endOptimisticTodoMutation,
+  enqueueTodoTx,
   findTodoInCaches,
   isOptimisticTodoId,
   readFreshCachedTodoForQuickUpdate,
-  rollbackTodoCaches,
-  snapshotAndCancelTodoCaches,
-  type TodoCacheSnapshot,
+  rollbackTodoTx,
+  settleTodoTx,
+  type TodoTxHandle,
 } from '../lib/my-work-optimistic.ts';
 import {
   browserTimeZone,
@@ -1693,80 +1692,79 @@ export function MyWorkPage() {
     },
     onMutate: async (v) => {
       const originSlug = slug;
+      const originEpoch = getCacheEpoch(queryClient);
       const dirtyIds = v.what === 'reorder' ? [v.todoId, v.anchorId] : [v.todoId];
-      const epoch = beginOptimisticTodoMutation(queryClient, dirtyIds);
-      const snapshots = await snapshotAndCancelTodoCaches(queryClient, todoCacheKeys, dirtyIds);
+      const now = new Date();
+      let capturedTodo: TodoSummary | null = null;
+      const handle = await enqueueTodoTx(queryClient, todoCacheKeys, {
+        detailTodoIds: dirtyIds,
+        dirtyTodoIds: dirtyIds,
+        apply: () => {
+          if (v.what === 'complete') {
+            capturedTodo ??= findTodoInCaches(queryClient, todoCacheKeys, v.todoId);
+            applyOptimisticTodoComplete(queryClient, todoCacheKeys, v.todoId, now);
+          } else if (v.what === 'reopen') {
+            applyOptimisticTodoReopen(queryClient, todoCacheKeys, v.todoId, now);
+          } else if (v.what === 'restore') {
+            applyOptimisticTodoRestore(queryClient, todoCacheKeys, v.todoId, now);
+          } else if (v.what === 'reorder') {
+            applyOptimisticTodoReorder(queryClient, todoCacheKeys, v);
+          }
+        },
+      });
 
       let toastId: number | undefined;
       let resolveComplete: ((res: TodoCompleteResult | null) => void) | undefined;
 
-      if (snapshots.epoch === epoch) {
-        if (v.what === 'complete') {
-          const capturedTodo = findTodoInCaches(queryClient, todoCacheKeys, v.todoId);
-          applyOptimisticTodoComplete(queryClient, todoCacheKeys, v.todoId);
-          const completeOutcome = new Promise<TodoCompleteResult | null>((resolve) => {
-            resolveComplete = resolve;
-          });
-          const nextDue = v.recurrence
-            ? nextTodoOccurrenceDate(v.recurrence, v.dueOn ?? zonedDate(v.timeZone, Date.now()))
-            : null;
-          const doneLabel = nextDue
-            ? t('recurrence.completedNextToast', { title: v.title, due: f.date(nextDue) })
-            : t('completedToast', { title: v.title });
-          const undoSlug = originSlug;
-          toastId = toastWithUndo(
-            doneLabel,
-            t('undoneToast', { title: v.title }),
-            async () => {
-              const sameOrgAtStart = activeSlugRef.current === undoSlug;
-              let undoSnapshots: TodoCacheSnapshot | undefined;
-              let undoEpoch: number | undefined;
-              if (sameOrgAtStart) {
-                undoEpoch = beginOptimisticTodoMutation(queryClient, [v.todoId]);
-                undoSnapshots = await snapshotAndCancelTodoCaches(queryClient, todoCacheKeys, [v.todoId]);
-                if (undoSnapshots.epoch === undoEpoch) {
-                  applyOptimisticTodoReopen(queryClient, todoCacheKeys, v.todoId, new Date(), capturedTodo);
-                }
+      if (handle && v.what === 'complete') {
+        const completeOutcome = new Promise<TodoCompleteResult | null>((resolve) => {
+          resolveComplete = resolve;
+        });
+        const nextDue = v.recurrence
+          ? nextTodoOccurrenceDate(v.recurrence, v.dueOn ?? zonedDate(v.timeZone, Date.now()))
+          : null;
+        const doneLabel = nextDue
+          ? t('recurrence.completedNextToast', { title: v.title, due: f.date(nextDue) })
+          : t('completedToast', { title: v.title });
+        const undoSlug = originSlug;
+        toastId = toastWithUndo(
+          doneLabel,
+          t('undoneToast', { title: v.title }),
+          async () => {
+            let undoHandle: TodoTxHandle | null | undefined;
+            if (activeSlugRef.current === undoSlug) {
+              const undoNow = new Date();
+              undoHandle = await enqueueTodoTx(queryClient, todoCacheKeys, {
+                detailTodoIds: [v.todoId],
+                dirtyTodoIds: [v.todoId],
+                apply: () => applyOptimisticTodoReopen(queryClient, todoCacheKeys, v.todoId, undoNow, capturedTodo),
+              });
+            }
+            try {
+              const completed = await completeOutcome;
+              if (!completed) {
+                if (activeSlugRef.current === undoSlug) rollbackTodoTx(queryClient, undoHandle);
+                return false;
               }
-              try {
-                const completed = await completeOutcome;
-                if (!completed) {
-                  // complete.onError already rolled back caches to the pre-complete snapshot.
-                  return false;
-                }
-                await clientForOrg(undoSlug).notes.todos.reopen({
-                  todoId: v.todoId,
-                  ...(completed.nextTodoId ? { undoNextTodoId: completed.nextTodoId } : {}),
-                });
-                return true;
-              } catch (undoError) {
-                if (activeSlugRef.current === undoSlug) rollbackTodoCaches(queryClient, undoSnapshots);
-                throw undoError;
-              } finally {
-                if (undoEpoch !== undefined) {
-                  endOptimisticTodoMutation(
-                    queryClient,
-                    () => {
-                      if (activeSlugRef.current === undoSlug) refresh();
-                    },
-                    undoEpoch,
-                    [v.todoId],
-                  );
-                }
-              }
-            },
-            { undo: common('undo'), failed: (reason) => common('undoFailed', { reason }) },
-          );
-        } else if (v.what === 'reopen') {
-          applyOptimisticTodoReopen(queryClient, todoCacheKeys, v.todoId);
-        } else if (v.what === 'restore') {
-          applyOptimisticTodoRestore(queryClient, todoCacheKeys, v.todoId);
-        } else if (v.what === 'reorder') {
-          applyOptimisticTodoReorder(queryClient, todoCacheKeys, v);
-        }
+              await clientForOrg(undoSlug).notes.todos.reopen({
+                todoId: v.todoId,
+                ...(completed.nextTodoId ? { undoNextTodoId: completed.nextTodoId } : {}),
+              });
+              return true;
+            } catch (undoError) {
+              if (activeSlugRef.current === undoSlug) rollbackTodoTx(queryClient, undoHandle);
+              throw undoError;
+            } finally {
+              settleTodoTx(queryClient, undoHandle, () => {
+                if (activeSlugRef.current === undoSlug) refresh();
+              });
+            }
+          },
+          { undo: common('undo'), failed: (reason) => common('undoFailed', { reason }) },
+        );
       }
 
-      return { epoch, originSlug, dirtyIds, snapshots, toastId, resolveComplete };
+      return { originEpoch, originSlug, handle, toastId, resolveComplete };
     },
     // Completing (the box or the X key) moves the to-do to Done and spawns the next occurrence when recurring.
     onSuccess: (result, v, ctx) => {
@@ -1777,13 +1775,13 @@ export function MyWorkPage() {
     onError: (err, _v, ctx) => {
       ctx?.resolveComplete?.(null);
       if (ctx?.toastId !== undefined) dismissToast(ctx.toastId);
-      rollbackTodoCaches(queryClient, ctx?.snapshots);
-      if (!ctx || (getCacheEpoch(queryClient) === ctx.epoch && activeSlugRef.current === ctx.originSlug)) {
+      rollbackTodoTx(queryClient, ctx?.handle);
+      if (!ctx || (getCacheEpoch(queryClient) === ctx.originEpoch && activeSlugRef.current === ctx.originSlug)) {
         toast(errorMessage(err), 'error');
       }
     },
     onSettled: (_data, _err, _v, ctx) => {
-      endOptimisticTodoMutation(queryClient, refresh, ctx?.epoch, ctx?.dirtyIds);
+      settleTodoTx(queryClient, ctx?.handle, refresh);
     },
   });
 
@@ -1798,27 +1796,29 @@ export function MyWorkPage() {
     },
     onMutate: async (v) => {
       const originSlug = slug;
-      const epoch = beginOptimisticTodoMutation(queryClient, v.todoIds);
+      const originEpoch = getCacheEpoch(queryClient);
       setReschedulePrompt(null);
-      const snapshots = await snapshotAndCancelTodoCaches(queryClient, todoCacheKeys, v.todoIds);
-      if (snapshots.epoch === epoch) {
-        applyOptimisticTodoReschedule(queryClient, todoCacheKeys, v.todoIds, v.dueOn);
-      }
-      return { epoch, originSlug, todoIds: v.todoIds, snapshots };
+      const now = new Date();
+      const handle = await enqueueTodoTx(queryClient, todoCacheKeys, {
+        detailTodoIds: v.todoIds,
+        dirtyTodoIds: v.todoIds,
+        apply: () => applyOptimisticTodoReschedule(queryClient, todoCacheKeys, v.todoIds, v.dueOn, now),
+      });
+      return { originEpoch, originSlug, handle };
     },
     onSuccess: (updatedIds, v, ctx) => {
-      if (ctx && (getCacheEpoch(queryClient) !== ctx.epoch || activeSlugRef.current !== ctx.originSlug)) return;
+      if (ctx && (getCacheEpoch(queryClient) !== ctx.originEpoch || activeSlugRef.current !== ctx.originSlug)) return;
       const due = f.date(v.dueOn);
       toast(v.bulk ? t('reschedule.bulkMovedToast', { count: updatedIds.length, due }) : t('reschedule.movedToast', { due }), 'success');
     },
     onError: (err, _v, ctx) => {
-      rollbackTodoCaches(queryClient, ctx?.snapshots);
-      if (!ctx || (getCacheEpoch(queryClient) === ctx.epoch && activeSlugRef.current === ctx.originSlug)) {
+      rollbackTodoTx(queryClient, ctx?.handle);
+      if (!ctx || (getCacheEpoch(queryClient) === ctx.originEpoch && activeSlugRef.current === ctx.originSlug)) {
         toast(errorMessage(err), 'error');
       }
     },
     onSettled: (_data, _err, _v, ctx) => {
-      endOptimisticTodoMutation(queryClient, refresh, ctx?.epoch, ctx?.todoIds);
+      settleTodoTx(queryClient, ctx?.handle, refresh);
     },
   });
 
@@ -1834,26 +1834,28 @@ export function MyWorkPage() {
       }),
     onMutate: async (v) => {
       const originSlug = slug;
-      const epoch = beginOptimisticTodoMutation(queryClient, [v.todoId]);
+      const originEpoch = getCacheEpoch(queryClient);
       setTimeblockPrompt(null);
-      const snapshots = await snapshotAndCancelTodoCaches(queryClient, todoCacheKeys, [v.todoId]);
-      if (snapshots.epoch === epoch) {
-        applyOptimisticTodoTimeblock(queryClient, todoCacheKeys, { ...v, viewerTz });
-      }
-      return { epoch, originSlug, todoId: v.todoId, snapshots };
+      const now = new Date();
+      const handle = await enqueueTodoTx(queryClient, todoCacheKeys, {
+        detailTodoIds: [v.todoId],
+        dirtyTodoIds: [v.todoId],
+        apply: () => applyOptimisticTodoTimeblock(queryClient, todoCacheKeys, { ...v, viewerTz }, now),
+      });
+      return { originEpoch, originSlug, handle };
     },
     onSuccess: (_res, v, ctx) => {
-      if (ctx && (getCacheEpoch(queryClient) !== ctx.epoch || activeSlugRef.current !== ctx.originSlug)) return;
+      if (ctx && (getCacheEpoch(queryClient) !== ctx.originEpoch || activeSlugRef.current !== ctx.originSlug)) return;
       toast(t('timeblock.savedToast', { time: v.dueTime, minutes: v.durationMinutes }), 'success');
     },
     onError: (err, _v, ctx) => {
-      rollbackTodoCaches(queryClient, ctx?.snapshots);
-      if (!ctx || (getCacheEpoch(queryClient) === ctx.epoch && activeSlugRef.current === ctx.originSlug)) {
+      rollbackTodoTx(queryClient, ctx?.handle);
+      if (!ctx || (getCacheEpoch(queryClient) === ctx.originEpoch && activeSlugRef.current === ctx.originSlug)) {
         toast(errorMessage(err), 'error');
       }
     },
     onSettled: (_data, _err, _v, ctx) => {
-      endOptimisticTodoMutation(queryClient, refresh, ctx?.epoch, ctx ? [ctx.todoId] : []);
+      settleTodoTx(queryClient, ctx?.handle, refresh);
     },
   });
 
@@ -1862,26 +1864,28 @@ export function MyWorkPage() {
       client.notes.todos.untimeblock({ todoId: v.todoId, revision: v.revision, clearDueTime: true }),
     onMutate: async (v) => {
       const originSlug = slug;
-      const epoch = beginOptimisticTodoMutation(queryClient, [v.todoId]);
+      const originEpoch = getCacheEpoch(queryClient);
       setTimeblockPrompt(null);
-      const snapshots = await snapshotAndCancelTodoCaches(queryClient, todoCacheKeys, [v.todoId]);
-      if (snapshots.epoch === epoch) {
-        applyOptimisticTodoUntimeblock(queryClient, todoCacheKeys, v.todoId);
-      }
-      return { epoch, originSlug, todoId: v.todoId, snapshots };
+      const now = new Date();
+      const handle = await enqueueTodoTx(queryClient, todoCacheKeys, {
+        detailTodoIds: [v.todoId],
+        dirtyTodoIds: [v.todoId],
+        apply: () => applyOptimisticTodoUntimeblock(queryClient, todoCacheKeys, v.todoId, now),
+      });
+      return { originEpoch, originSlug, handle };
     },
     onSuccess: (_res, v, ctx) => {
-      if (ctx && (getCacheEpoch(queryClient) !== ctx.epoch || activeSlugRef.current !== ctx.originSlug)) return;
+      if (ctx && (getCacheEpoch(queryClient) !== ctx.originEpoch || activeSlugRef.current !== ctx.originSlug)) return;
       toast(t('timeblock.clearedToast', { title: v.title }), 'success');
     },
     onError: (err, _v, ctx) => {
-      rollbackTodoCaches(queryClient, ctx?.snapshots);
-      if (!ctx || (getCacheEpoch(queryClient) === ctx.epoch && activeSlugRef.current === ctx.originSlug)) {
+      rollbackTodoTx(queryClient, ctx?.handle);
+      if (!ctx || (getCacheEpoch(queryClient) === ctx.originEpoch && activeSlugRef.current === ctx.originSlug)) {
         toast(errorMessage(err), 'error');
       }
     },
     onSettled: (_data, _err, _v, ctx) => {
-      endOptimisticTodoMutation(queryClient, refresh, ctx?.epoch, ctx ? [ctx.todoId] : []);
+      settleTodoTx(queryClient, ctx?.handle, refresh);
     },
   });
 
@@ -1970,29 +1974,30 @@ export function MyWorkPage() {
     },
     onMutate: async (v) => {
       const originSlug = slug;
+      const originEpoch = getCacheEpoch(queryClient);
       setInlineDeadlineId(null);
-      // Read before incrementing dirty count so clean single-flight cache hits skip todos.get safely,
+      // Read before marking dirty in enqueueTodoTx so clean single-flight cache hits skip todos.get safely,
       // while overlapping edits on the same todo fall back to server-confirmed todos.get.
       const cachedFull = readFreshCachedTodoForQuickUpdate(queryClient, todoCacheKeys, v.todoId);
       if (cachedFull) quickUpdatePreFullRef.current.set(v.todoId, cachedFull);
-      else quickUpdatePreFullRef.current.delete(v.todoId);
 
-      const epoch = beginOptimisticTodoMutation(queryClient, [v.todoId]);
-      const snapshots = await snapshotAndCancelTodoCaches(queryClient, todoCacheKeys, [v.todoId]);
-      if (snapshots.epoch === epoch) {
-        applyOptimisticTodoQuickUpdate(queryClient, todoCacheKeys, { ...v, viewerTz });
-      }
-      return { epoch, originSlug, todoId: v.todoId, snapshots };
+      const now = new Date();
+      const handle = await enqueueTodoTx(queryClient, todoCacheKeys, {
+        detailTodoIds: [v.todoId],
+        dirtyTodoIds: [v.todoId],
+        apply: () => applyOptimisticTodoQuickUpdate(queryClient, todoCacheKeys, { ...v, viewerTz }, now),
+      });
+      return { originEpoch, originSlug, handle };
     },
     onError: (err, v, ctx) => {
       quickUpdatePreFullRef.current.delete(v.todoId);
-      rollbackTodoCaches(queryClient, ctx?.snapshots);
-      if (!ctx || (getCacheEpoch(queryClient) === ctx.epoch && activeSlugRef.current === ctx.originSlug)) {
+      rollbackTodoTx(queryClient, ctx?.handle);
+      if (!ctx || (getCacheEpoch(queryClient) === ctx.originEpoch && activeSlugRef.current === ctx.originSlug)) {
         toast(errorMessage(err), 'error');
       }
     },
     onSettled: (_data, _err, _v, ctx) => {
-      endOptimisticTodoMutation(queryClient, refresh, ctx?.epoch, ctx ? [ctx.todoId] : []);
+      settleTodoTx(queryClient, ctx?.handle, refresh);
     },
   });
 

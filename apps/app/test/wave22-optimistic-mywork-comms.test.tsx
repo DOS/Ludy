@@ -410,16 +410,16 @@ const { ProjectCommsWorkspace, ProjectCommsInboxPanel } = await import(
   '../src/components/projects/project-comms-workspace.tsx'
 );
 const {
+  applyOptimisticTodoComplete,
   applyOptimisticTodoQuickUpdate,
-  beginOptimisticTodoMutation,
-  endOptimisticTodoMutation,
+  enqueueTodoTx,
   readFreshCachedTodoForQuickUpdate,
-  rollbackTodoCaches,
-  snapshotAndCancelTodoCaches,
+  rollbackTodoTx,
+  settleTodoTx,
 } = await import('../src/lib/my-work-optimistic.ts');
 const {
-  rollbackCommsCaches,
-  snapshotAndCancelCommsCaches,
+  enqueueCommsTx,
+  rollbackCommsTx,
 } = await import('../src/lib/comms-optimistic.ts');
 
 const fakeValueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
@@ -887,18 +887,26 @@ describe('Wave 22 Slice 2 (#9215): My Work 0ms optimistic UI, rollback & keepPre
     testState.client.setQueryData(cacheKeys.getKey('todo-1'), detailTodo);
 
     expect(readFreshCachedTodoForQuickUpdate(testState.client, cacheKeys, 'todo-1')?.priority).toBe(1);
-    const epoch1 = beginOptimisticTodoMutation(testState.client, ['todo-1']);
-    applyOptimisticTodoQuickUpdate(testState.client, cacheKeys, {
-      todoId: 'todo-1',
-      priority: 2,
-      viewerTz: browserTimeZone(),
+    const tx1 = await enqueueTodoTx(testState.client, cacheKeys, {
+      detailTodoIds: ['todo-1'],
+      dirtyTodoIds: ['todo-1'],
+      apply: () =>
+        applyOptimisticTodoQuickUpdate(testState.client, cacheKeys, {
+          todoId: 'todo-1',
+          priority: 2,
+          viewerTz: browserTimeZone(),
+        }),
     });
     // In-flight dirty flag blocks reading uncommitted priority: 2 as server-confirmed base.
     expect(readFreshCachedTodoForQuickUpdate(testState.client, cacheKeys, 'todo-1')).toBeNull();
-    endOptimisticTodoMutation(testState.client, () => undefined, epoch1, ['todo-1']);
+    settleTodoTx(testState.client, tx1, () => undefined);
 
     // 2. Cross-org queryClient.clear() invalidates prior snapshot epochs so delayed rollback cannot poison Org B.
-    const snapA = await snapshotAndCancelTodoCaches(testState.client, cacheKeys, ['todo-1']);
+    const snapA = await enqueueTodoTx(testState.client, cacheKeys, {
+      detailTodoIds: ['todo-1'],
+      dirtyTodoIds: ['todo-1'],
+      apply: () => applyOptimisticTodoComplete(testState.client, cacheKeys, 'todo-1'),
+    });
     testState.client.clear();
     const orgBData: MyWork = {
       todos: [makeTodo({ id: 'org-b-1', title: 'Việc của tổ chức B', priority: 4, group: 'today', dueOn: TEST_TODAY })],
@@ -908,7 +916,7 @@ describe('Wave 22 Slice 2 (#9215): My Work 0ms optimistic UI, rollback & keepPre
       noSeatHint: false,
     };
     testState.client.setQueryData(['notes', 'todos', 'myWork', { timeZone: browserTimeZone() }], orgBData);
-    rollbackTodoCaches(testState.client, snapA);
+    expect(rollbackTodoTx(testState.client, snapA)).toBe(false);
     const currentAfterClear = testState.client.getQueryData<MyWork>([
       'notes',
       'todos',
@@ -964,6 +972,150 @@ describe('Wave 22 Slice 2 (#9215): My Work 0ms optimistic UI, rollback & keepPre
 
     expect(onCreatedCalls).toEqual([{ title: 'Việc thứ nhất', cleared: false }]);
     expect(input.value).toBe('Đang gõ việc thứ hai');
+  });
+
+  it('rolls back only the failed concurrent todo mutation without reverting sibling in-flight or succeeded operations', async () => {
+    // Part 1: Complete todo-1 and todo-2 concurrently; todo-1 fails while todo-2 is still pending -> todo-2 stays completed!
+    seedMyWork();
+    const pendingComplete1 = createDeferred<{ status: 'done'; nextTodoId: null }>();
+    const pendingComplete2 = createDeferred<{ status: 'done'; nextTodoId: null }>();
+    testState.mutationHandlers.set('notes.todos.complete', (raw) => {
+      const inp = raw as { todoId: string };
+      if (inp.todoId === 'todo-1') return pendingComplete1.promise;
+      if (inp.todoId === 'todo-2') return pendingComplete2.promise;
+      return Promise.resolve({ status: 'done', nextTodoId: null });
+    });
+
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(wrapApp(<MyWorkPage />));
+    });
+
+    const chk1 = container.querySelector('[data-todo-id="todo-1"]')?.querySelector('[data-testid="todo-priority-checkbox"]');
+    const chk2 = container.querySelector('[data-todo-id="todo-2"]')?.querySelector('[data-testid="todo-priority-checkbox"]');
+    expect(chk1).not.toBeNull();
+    expect(chk2).not.toBeNull();
+
+    await act(async () => {
+      chk1!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await act(async () => {
+      chk2!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+
+    expect(container.querySelector('[data-todo-id="todo-1"]')).toBeNull();
+    expect(container.querySelector('[data-todo-id="todo-2"]')).toBeNull();
+
+    // todo-1 fails while todo-2 is still pending: only todo-1 rolls back; todo-2 remains completed.
+    await act(async () => {
+      pendingComplete1.reject(new Error('Complete A failed'));
+    });
+    await flushMicrotasks();
+
+    expect(container.querySelector('[data-todo-id="todo-1"]')).not.toBeNull();
+    expect(container.querySelector('[data-todo-id="todo-2"]')).toBeNull();
+    expect(currentToasts().some((t) => t.tone === 'error' && t.message.includes('Complete A failed'))).toBe(true);
+
+    await act(async () => {
+      pendingComplete2.resolve({ status: 'done', nextTodoId: null });
+    });
+    await flushMicrotasks();
+
+    // Part 2: Complete todo-1 and todo-2 concurrently; todo-2 SUCCEEDS first, then todo-1 fails -> todo-2 still stays completed!
+    await domHarness.teardownScopedDom();
+    clearAllToasts();
+    testState.client.clear();
+    seedMyWork();
+    const pendingComplete1b = createDeferred<{ status: 'done'; nextTodoId: null }>();
+    const pendingComplete2b = createDeferred<{ status: 'done'; nextTodoId: null }>();
+    testState.mutationHandlers.set('notes.todos.complete', (raw) => {
+      const inp = raw as { todoId: string };
+      if (inp.todoId === 'todo-1') return pendingComplete1b.promise;
+      return pendingComplete2b.promise;
+    });
+
+    const body2 = domHarness.installScopedDom();
+    const container2 = new FakeDomNode(1, 'div');
+    body2.appendChild(container2);
+    const root2 = createRoot(container2 as unknown as Element);
+    domHarness.setMountedRoot(root2);
+
+    await act(async () => {
+      root2.render(wrapApp(<MyWorkPage />));
+    });
+
+    const chk1b = container2.querySelector('[data-todo-id="todo-1"]')?.querySelector('[data-testid="todo-priority-checkbox"]');
+    const chk2b = container2.querySelector('[data-todo-id="todo-2"]')?.querySelector('[data-testid="todo-priority-checkbox"]');
+    await act(async () => {
+      chk1b!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await act(async () => {
+      chk2b!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+
+    await act(async () => {
+      pendingComplete2b.resolve({ status: 'done', nextTodoId: null });
+    });
+    await flushMicrotasks();
+    await act(async () => {
+      pendingComplete1b.reject(new Error('Complete A delayed failure'));
+    });
+    await flushMicrotasks();
+
+    expect(container2.querySelector('[data-todo-id="todo-1"]')).not.toBeNull();
+    expect(container2.querySelector('[data-todo-id="todo-2"]')).toBeNull();
+
+    // Part 3: Concurrent Quick Add: item 1 succeeds + reconciles real ID, then item 2 fails -> item 1 stays with real ID and item 2 restores draft.
+    const create1 = createDeferred<{ todoId: string; revision: number }>();
+    const create2 = createDeferred<{ todoId: string; revision: number }>();
+    testState.mutationHandlers.set('notes.todos.create', (raw) => {
+      const inp = raw as { title: string };
+      return inp.title === 'Việc thành công' ? create1.promise : create2.promise;
+    });
+    const input = container2.querySelector('[data-testid="todo-quick-add-input"]')!;
+    const form = input.closest('form')!;
+
+    await act(async () => {
+      setFakeInputValue(input, 'Việc thành công');
+    });
+    await act(async () => {
+      form.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+
+    await act(async () => {
+      setFakeInputValue(input, 'Việc bị lỗi');
+    });
+    await act(async () => {
+      form.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+
+    await act(async () => {
+      create1.resolve({ todoId: 'real-todo-keep-1', revision: 1 });
+    });
+    await flushMicrotasks();
+    await act(async () => {
+      create2.reject(new Error('Create B failed'));
+    });
+    await flushMicrotasks();
+
+    const finalWork = testState.client.getQueryData<MyWork>([
+      'notes',
+      'todos',
+      'myWork',
+      { timeZone: browserTimeZone() },
+    ]);
+    expect(finalWork?.todos.some((t) => t.id === 'real-todo-keep-1' && t.title === 'Việc thành công')).toBe(true);
+    expect(finalWork?.todos.some((t) => t.title === 'Việc bị lỗi')).toBe(false);
+    expect(input.value).toBe('Việc bị lỗi');
   });
 });
 
@@ -1477,20 +1629,119 @@ describe('Wave 22 Slice 2 (#9215): Project Comms 0ms optimistic UI, rollback & k
     expect(selections.at(-1)).toEqual({ channelId: channel2.id, threadId: chan2Thread.id });
 
     // Cross-org queryClient.clear() prevents delayed Comms rollback from overwriting Org B cache.
-    const snapCommsA = await snapshotAndCancelCommsCaches(
-      testState.client,
-      [['projects', 'comms', 'threads', 'list']],
-      [['projects', 'comms', 'threads', 'list']],
-    );
+    const snapCommsA = await enqueueCommsTx(testState.client, {
+      cancelKeys: [['projects', 'comms', 'threads', 'list']],
+      snapshotKeys: [['projects', 'comms', 'threads', 'list']],
+      apply: () => undefined,
+    });
     testState.client.clear();
     const orgBThreadsKey = ['projects', 'comms', 'threads', 'list', { projectId: 'org-b-proj', status: 'open', limit: 100 }];
     const orgBThreadsData = { projectId: 'org-b-proj', threads: [] };
     testState.client.setQueryData(orgBThreadsKey, orgBThreadsData);
-    rollbackCommsCaches(testState.client, snapCommsA);
+    expect(rollbackCommsTx(testState.client, snapCommsA)).toBe(false);
     expect(testState.client.getQueryData(orgBThreadsKey)).toEqual(orgBThreadsData);
     expect(
       testState.client.getQueryData(['projects', 'comms', 'threads', 'list', { projectId: PROJECT_ID, status: 'open', limit: 100 }]),
     ).toBeUndefined();
+  });
+
+  it('rolls back only the failed concurrent Comms mutation while preserving independent in-flight or reconciled messages', async () => {
+    seedCommsWorkspace();
+    const reactDeferred = createDeferred<{ message: ProjectCommsMessageItem }>();
+    const send1Deferred = createDeferred<{ message: ProjectCommsMessageItem; thread: ProjectCommsThreadItem }>();
+    const send2Deferred = createDeferred<{ message: ProjectCommsMessageItem; thread: ProjectCommsThreadItem }>();
+    testState.mutationHandlers.set('projects.comms.messages.react', () => reactDeferred.promise);
+    testState.mutationHandlers.set('projects.comms.messages.create', (raw) => {
+      const inp = raw as { body: string };
+      return inp.body === 'Tin nhắn giữ lại' ? send1Deferred.promise : send2Deferred.promise;
+    });
+
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        wrapApp(
+          <ProjectCommsWorkspace
+            slug="demo-org"
+            projectId={PROJECT_ID}
+            projectName="Dự án A"
+            projectArchived={false}
+            canWrite={true}
+            isOrgAdmin={true}
+            currentUserId={USER_1_ID}
+            initialThreadId={THREAD_1_ID}
+            members={[MEMBER_1]}
+            tasks={[]}
+          />,
+        ),
+      );
+    });
+
+    const pill = container.querySelector(`[data-testid="comms-reaction-${MSG_1_ID}-👍"]`)!;
+    const composer = container.querySelector('[data-testid="comms-reply-input"]')!;
+    const form = composer.closest('form')!;
+
+    // Trigger concurrent react 👍 (pending) + send message 1 (pending).
+    await act(async () => {
+      pill.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await act(async () => {
+      setFakeInputValue(composer, 'Tin nhắn giữ lại');
+    });
+    await act(async () => {
+      form.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+
+    expect(container.querySelector(`[data-testid="comms-reaction-${MSG_1_ID}-👍"]`)?.textContent).toContain('2');
+    expect(container.textContent).toContain('Tin nhắn giữ lại');
+
+    // React fails while message 1 is still pending: react reverts 2 -> 1, message 1 stays in feed!
+    await act(async () => {
+      reactDeferred.reject(new Error('Concurrent react failed'));
+    });
+    await flushMicrotasks();
+
+    expect(container.querySelector(`[data-testid="comms-reaction-${MSG_1_ID}-👍"]`)?.textContent).toContain('1');
+    expect(container.textContent).toContain('Tin nhắn giữ lại');
+
+    // Also queue message 2 (will fail) BEFORE resolving message 1 (will succeed + reconcile):
+    await act(async () => {
+      setFakeInputValue(composer, 'Tin nhắn sẽ lỗi B');
+    });
+    await act(async () => {
+      form.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+
+    const serverMsg1 = makeCommsMessage({
+      id: '00000000-0000-4000-8000-000000000188',
+      threadId: THREAD_1_ID,
+      body: 'Tin nhắn giữ lại',
+    });
+    const baseThread = makeCommsThread({ id: THREAD_1_ID, title: 'Kế hoạch triển khai' });
+    await act(async () => {
+      send1Deferred.resolve({
+        message: serverMsg1,
+        thread: { ...baseThread, messageCount: 2, lastMessageAt: serverMsg1.createdAt },
+      });
+    });
+    await flushMicrotasks();
+
+    // Reject message 2 -> only message 2 rolls back and restores composer; reconciled serverMsg1 stays in DOM!
+    await act(async () => {
+      send2Deferred.reject(new Error('Send B failed'));
+    });
+    await flushMicrotasks();
+
+    expect(container.querySelector(`[data-testid="comms-message-${serverMsg1.id}"]`)).not.toBeNull();
+    expect(container.textContent).toContain('Tin nhắn giữ lại');
+    expect(container.textContent).not.toContain('Tin nhắn sẽ lỗi B');
+    expect(composer.value).toBe('Tin nhắn sẽ lỗi B');
   });
 });
 

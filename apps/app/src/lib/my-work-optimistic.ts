@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Optimistic React Query cache helpers for My Work & Quick Add (#9215, Refs #9213).
 import type { QueryClient, QueryKey } from '@tanstack/react-query';
-import { getCacheEpoch } from './cache-epoch.ts';
+import {
+  createOptimisticTxStore,
+  extractOrpcQueryInput,
+  getCacheEpoch,
+  isQueryWritable,
+  type OptimisticTxHandle,
+} from './cache-epoch.ts';
 import {
   shiftTodoSchedule,
   todoDueInstant,
@@ -14,87 +20,69 @@ import {
   type TodoSummary,
 } from '@ludy/kernel-contract';
 
-export interface TodoCacheSnapshotEntry {
-  queryKey: QueryKey;
-  data: unknown;
-}
+export type TodoTxHandle = OptimisticTxHandle;
 
-export interface TodoCacheSnapshot {
-  epoch: number;
-  entries: readonly TodoCacheSnapshotEntry[];
-}
-
-export interface TodoCacheKeys {
+interface TodoCacheKeys {
   myWorkKey: QueryKey;
   listKey: QueryKey;
   getKey?: ((todoId: string) => QueryKey) | undefined;
 }
 
-const pendingTodoMutations = new WeakMap<object, { epoch: number; pending: number }>();
-const optimisticDirtyTodoIds = new WeakMap<object, { epoch: number; counts: Map<string, number> }>();
+const todoTxStore = createOptimisticTxStore();
 
-export function beginOptimisticTodoMutation(queryClient: QueryClient, dirtyTodoIds: readonly string[] = []): number {
-  const epoch = getCacheEpoch(queryClient);
-  const state = pendingTodoMutations.get(queryClient);
-  const nextCount = state && state.epoch === epoch ? state.pending + 1 : 1;
-  pendingTodoMutations.set(queryClient, { epoch, pending: nextCount });
-  if (dirtyTodoIds.length > 0) {
-    let dirty = optimisticDirtyTodoIds.get(queryClient);
-    if (!dirty || dirty.epoch !== epoch) {
-      dirty = { epoch, counts: new Map() };
-      optimisticDirtyTodoIds.set(queryClient, dirty);
-    }
-    for (const id of dirtyTodoIds) {
-      dirty.counts.set(id, (dirty.counts.get(id) ?? 0) + 1);
-    }
-  }
-  return epoch;
-}
-
-export function endOptimisticTodoMutation(
+export function enqueueTodoTx(
   queryClient: QueryClient,
-  onAllSettled: () => void,
-  expectedEpoch?: number,
-  dirtyTodoIds: readonly string[] = [],
-): void {
-  const epoch = getCacheEpoch(queryClient);
-  if (expectedEpoch !== undefined && expectedEpoch !== epoch) return;
-  const dirty = optimisticDirtyTodoIds.get(queryClient);
-  if (dirty && dirty.epoch === epoch) {
-    for (const id of dirtyTodoIds) {
-      const next = (dirty.counts.get(id) ?? 0) - 1;
-      if (next <= 0) dirty.counts.delete(id);
-      else dirty.counts.set(id, next);
-    }
-  }
-  const state = pendingTodoMutations.get(queryClient);
-  if (!state || state.epoch !== epoch) return;
-  const next = Math.max(0, state.pending - 1);
-  pendingTodoMutations.set(queryClient, { epoch, pending: next });
-  if (next === 0) onAllSettled();
+  keys: TodoCacheKeys,
+  options: {
+    detailTodoIds?: readonly string[] | undefined;
+    dirtyTodoIds?: readonly string[] | undefined;
+    apply: () => void;
+  },
+): Promise<TodoTxHandle | null> {
+  const exactKeys =
+    keys.getKey && options.detailTodoIds && options.detailTodoIds.length > 0
+      ? options.detailTodoIds.map((todoId) => keys.getKey!(todoId))
+      : undefined;
+  return todoTxStore.snapshotAndEnqueue(queryClient, {
+    cancelKeys: [keys.myWorkKey, keys.listKey, ...(exactKeys ?? [])],
+    rootKeys: [keys.myWorkKey, keys.listKey],
+    exactKeys,
+    dirtyKeys: options.dirtyTodoIds,
+    apply: options.apply,
+  });
 }
 
-export function extractTodoQueryInput(queryKey: QueryKey): Record<string, unknown> | null {
-  for (let i = queryKey.length - 1; i >= 0; i -= 1) {
-    const part = queryKey[i];
-    if (!part || typeof part !== 'object' || Array.isArray(part)) continue;
-    const obj = part as Record<string, unknown>;
-    if (obj.input && typeof obj.input === 'object' && !Array.isArray(obj.input)) {
-      return obj.input as Record<string, unknown>;
-    }
-    return obj;
-  }
-  return null;
+export function updateTodoTx(
+  queryClient: QueryClient,
+  handle: TodoTxHandle | null | undefined,
+  reconcile: () => void,
+): void {
+  todoTxStore.updateOp(queryClient, handle, reconcile);
+}
+
+export function rollbackTodoTx(
+  queryClient: QueryClient,
+  handle: TodoTxHandle | null | undefined,
+): boolean {
+  return todoTxStore.rollback(queryClient, handle);
+}
+
+export function settleTodoTx(
+  queryClient: QueryClient,
+  handle: TodoTxHandle | null | undefined,
+  onAllSettled: () => void,
+): void {
+  todoTxStore.settle(queryClient, handle, onAllSettled);
 }
 
 function queryViewOfListKey(queryKey: QueryKey): TodoListView | null {
-  const input = extractTodoQueryInput(queryKey);
+  const input = extractOrpcQueryInput(queryKey);
   const view = input?.view;
   if (view === 'open' || view === 'done' || view === 'trash') return view;
   return null;
 }
 
-export function matchesTodoFilterInput(todo: TodoSummary, input: Record<string, unknown> | null): boolean {
+function matchesTodoFilterInput(todo: TodoSummary, input: Record<string, unknown> | null): boolean {
   if (!input) return true;
   if (input.listId === 'inbox') {
     if (todo.listId !== null) return false;
@@ -108,66 +96,6 @@ export function matchesTodoFilterInput(todo: TodoSummary, input: Record<string, 
     if (todo.priority !== input.priority) return false;
   }
   return true;
-}
-
-function isQueryWritable(queryClient: QueryClient, queryKey: QueryKey): boolean {
-  if (typeof queryClient.getQueryState !== 'function') return true;
-  return queryClient.getQueryState(queryKey)?.status !== 'error';
-}
-
-export async function snapshotAndCancelTodoCaches(
-  queryClient: QueryClient,
-  keys: TodoCacheKeys,
-  detailTodoIds: readonly string[] = [],
-): Promise<TodoCacheSnapshot> {
-  if (typeof queryClient.cancelQueries === 'function') {
-    const cancels: Array<Promise<void>> = [
-      queryClient.cancelQueries({ queryKey: keys.myWorkKey }),
-      queryClient.cancelQueries({ queryKey: keys.listKey }),
-    ];
-    if (keys.getKey) {
-      for (const todoId of detailTodoIds) {
-        cancels.push(queryClient.cancelQueries({ queryKey: keys.getKey(todoId) }));
-      }
-    }
-    await Promise.all(cancels);
-  }
-
-  const epoch = getCacheEpoch(queryClient);
-  const entries: TodoCacheSnapshotEntry[] = [];
-  if (typeof queryClient.getQueriesData === 'function') {
-    for (const [queryKey, data] of queryClient.getQueriesData({ queryKey: keys.myWorkKey })) {
-      if (data !== undefined && isQueryWritable(queryClient, queryKey)) {
-        entries.push({ queryKey, data });
-      }
-    }
-    for (const [queryKey, data] of queryClient.getQueriesData({ queryKey: keys.listKey })) {
-      if (data !== undefined && isQueryWritable(queryClient, queryKey)) {
-        entries.push({ queryKey, data });
-      }
-    }
-  }
-  if (keys.getKey && typeof queryClient.getQueryData === 'function') {
-    for (const todoId of detailTodoIds) {
-      const detailKey = keys.getKey(todoId);
-      const data = queryClient.getQueryData(detailKey);
-      if (data !== undefined && isQueryWritable(queryClient, detailKey)) {
-        entries.push({ queryKey: detailKey, data });
-      }
-    }
-  }
-  return { epoch, entries };
-}
-
-export function rollbackTodoCaches(
-  queryClient: QueryClient,
-  snapshot: TodoCacheSnapshot | undefined,
-): void {
-  if (!snapshot || typeof queryClient.setQueryData !== 'function') return;
-  if (getCacheEpoch(queryClient) !== snapshot.epoch) return;
-  for (const snap of snapshot.entries) {
-    queryClient.setQueryData(snap.queryKey, snap.data);
-  }
 }
 
 export function findTodoInCaches(
@@ -232,7 +160,7 @@ function updateTodoDetailCache(
   }
 }
 
-export const OPTIMISTIC_TODO_PREFIX = 'optimistic-todo-';
+const OPTIMISTIC_TODO_PREFIX = 'optimistic-todo-';
 
 export function isOptimisticTodoId(id: string): boolean {
   return id.startsWith(OPTIMISTIC_TODO_PREFIX);
@@ -305,13 +233,13 @@ export function applyOptimisticTodoCreate(
   tempTodo: TodoSummary,
 ): void {
   updateAllMyWorkCaches(queryClient, keys, (data, queryKey) => {
-    if (!matchesTodoFilterInput(tempTodo, extractTodoQueryInput(queryKey))) return data;
+    if (!matchesTodoFilterInput(tempTodo, extractOrpcQueryInput(queryKey))) return data;
     if (data.todos.some((item) => item.id === tempTodo.id)) return data;
     return { ...data, todos: [tempTodo, ...data.todos] };
   });
   updateAllTodoListCaches(queryClient, keys, (items, view, queryKey) => {
     if (view !== 'open') return [...items];
-    if (!matchesTodoFilterInput(tempTodo, extractTodoQueryInput(queryKey))) return [...items];
+    if (!matchesTodoFilterInput(tempTodo, extractOrpcQueryInput(queryKey))) return [...items];
     if (items.some((item) => item.id === tempTodo.id)) return [...items];
     return [tempTodo, ...items];
   });
@@ -365,7 +293,7 @@ export function applyOptimisticTodoComplete(
         doneAt: nowIso,
         updatedAt: nowIso,
       };
-      if (!matchesTodoFilterInput(doneTodo, extractTodoQueryInput(queryKey))) {
+      if (!matchesTodoFilterInput(doneTodo, extractOrpcQueryInput(queryKey))) {
         return items.filter((item) => item.id !== todoId);
       }
       return [doneTodo, ...items.filter((item) => item.id !== todoId)];
@@ -414,7 +342,7 @@ export function applyOptimisticTodoReopen(
     : null;
 
   updateAllMyWorkCaches(queryClient, keys, (data, queryKey) => {
-    if (!reopened || !matchesTodoFilterInput(reopened, extractTodoQueryInput(queryKey))) {
+    if (!reopened || !matchesTodoFilterInput(reopened, extractOrpcQueryInput(queryKey))) {
       return data;
     }
     if (data.todos.some((item) => item.id === todoId)) {
@@ -427,7 +355,7 @@ export function applyOptimisticTodoReopen(
     if (view === 'done') {
       return items.filter((item) => item.id !== todoId);
     }
-    if (view === 'open' && reopened && matchesTodoFilterInput(reopened, extractTodoQueryInput(queryKey))) {
+    if (view === 'open' && reopened && matchesTodoFilterInput(reopened, extractOrpcQueryInput(queryKey))) {
       return [reopened, ...items.filter((item) => item.id !== todoId)];
     }
     return [...items];
@@ -475,7 +403,7 @@ export function applyOptimisticTodoRestore(
     : null;
 
   updateAllMyWorkCaches(queryClient, keys, (data, queryKey) => {
-    if (!restored || isDone || !matchesTodoFilterInput(restored, extractTodoQueryInput(queryKey))) {
+    if (!restored || isDone || !matchesTodoFilterInput(restored, extractOrpcQueryInput(queryKey))) {
       return data;
     }
     if (data.todos.some((item) => item.id === todoId)) return data;
@@ -489,7 +417,7 @@ export function applyOptimisticTodoRestore(
     if (
       restored &&
       ((isDone && view === 'done') || (!isDone && view === 'open')) &&
-      matchesTodoFilterInput(restored, extractTodoQueryInput(queryKey))
+      matchesTodoFilterInput(restored, extractOrpcQueryInput(queryKey))
     ) {
       return [restored, ...items.filter((item) => item.id !== todoId)];
     }
@@ -691,7 +619,7 @@ export function applyOptimisticTodoQuickUpdate(
   };
 
   updateAllMyWorkCaches(queryClient, keys, (data, queryKey) => {
-    const filterInput = extractTodoQueryInput(queryKey);
+    const filterInput = extractOrpcQueryInput(queryKey);
     return {
       ...data,
       todos: data.todos.flatMap((item) => {
@@ -702,7 +630,7 @@ export function applyOptimisticTodoQuickUpdate(
     };
   });
   updateAllTodoListCaches(queryClient, keys, (items, _view, queryKey) => {
-    const filterInput = extractTodoQueryInput(queryKey);
+    const filterInput = extractOrpcQueryInput(queryKey);
     return items.flatMap((item) => {
       if (item.id !== input.todoId) return [item];
       const next = patch(item);
@@ -722,9 +650,7 @@ export function readFreshCachedTodoForQuickUpdate(
   todoId: string,
 ): Todo | null {
   if (!keys.getKey || typeof queryClient.getQueryData !== 'function') return null;
-  const epoch = getCacheEpoch(queryClient);
-  const dirty = optimisticDirtyTodoIds.get(queryClient);
-  if (dirty && dirty.epoch === epoch && (dirty.counts.get(todoId) ?? 0) > 0) {
+  if (todoTxStore.isDirty(queryClient, todoId)) {
     return null;
   }
   const detailKey = keys.getKey(todoId);

@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Optimistic React Query cache helpers for Project Comms & Inbox (#9215, Refs #9213).
 import type { QueryClient, QueryKey } from '@tanstack/react-query';
-import { getCacheEpoch } from './cache-epoch.ts';
+import {
+  createOptimisticTxStore,
+  extractOrpcQueryInput,
+  getCacheEpoch,
+  isQueryWritable,
+  type OptimisticTxHandle,
+} from './cache-epoch.ts';
 import type {
   ProjectCommsBookmarkItem,
   ProjectCommsChannelItem,
@@ -14,7 +20,7 @@ import type {
   ProjectCommsThreadListResult,
 } from '@ludy/kernel-contract';
 
-export const OPTIMISTIC_COMMS_MSG_PREFIX = 'optimistic-msg-';
+const OPTIMISTIC_COMMS_MSG_PREFIX = 'optimistic-msg-';
 
 export function isOptimisticCommsMessageId(id: string): boolean {
   return id.startsWith(OPTIMISTIC_COMMS_MSG_PREFIX);
@@ -27,17 +33,7 @@ export function makeOptimisticCommsMessageId(): string {
   return `${OPTIMISTIC_COMMS_MSG_PREFIX}${suffix}`;
 }
 
-export interface CommsCacheSnapshotEntry {
-  queryKey: QueryKey;
-  data: unknown;
-}
-
-export interface CommsCacheSnapshot {
-  epoch: number;
-  entries: readonly CommsCacheSnapshotEntry[];
-}
-
-export interface CommsCacheKeys {
+interface CommsCacheKeys {
   commsKey: QueryKey;
   channelsListKey: QueryKey;
   threadsListKey: QueryKey;
@@ -46,82 +42,44 @@ export interface CommsCacheKeys {
   bookmarksListKey?: QueryKey | undefined;
 }
 
-const pendingCommsMutations = new WeakMap<object, { epoch: number; pending: number }>();
+const commsTxStore = createOptimisticTxStore();
 
-export function beginOptimisticCommsMutation(queryClient: QueryClient): number {
-  const epoch = getCacheEpoch(queryClient);
-  const state = pendingCommsMutations.get(queryClient);
-  const nextCount = state && state.epoch === epoch ? state.pending + 1 : 1;
-  pendingCommsMutations.set(queryClient, { epoch, pending: nextCount });
-  return epoch;
+export function enqueueCommsTx(
+  queryClient: QueryClient,
+  options: {
+    cancelKeys: readonly QueryKey[];
+    snapshotKeys: readonly QueryKey[];
+    apply: () => void;
+  },
+): Promise<OptimisticTxHandle | null> {
+  return commsTxStore.snapshotAndEnqueue(queryClient, {
+    cancelKeys: options.cancelKeys,
+    rootKeys: options.snapshotKeys,
+    apply: options.apply,
+  });
 }
 
-export function endOptimisticCommsMutation(
+export function updateCommsTx(
   queryClient: QueryClient,
+  handle: OptimisticTxHandle | null | undefined,
+  reconcile: () => void,
+): void {
+  commsTxStore.updateOp(queryClient, handle, reconcile);
+}
+
+export function rollbackCommsTx(
+  queryClient: QueryClient,
+  handle: OptimisticTxHandle | null | undefined,
+): boolean {
+  return commsTxStore.rollback(queryClient, handle);
+}
+
+export function settleCommsTx(
+  queryClient: QueryClient,
+  handle: OptimisticTxHandle | null | undefined,
   onAllSettled: () => void,
-  expectedEpoch?: number,
 ): void {
-  const epoch = getCacheEpoch(queryClient);
-  if (expectedEpoch !== undefined && expectedEpoch !== epoch) return;
-  const state = pendingCommsMutations.get(queryClient);
-  if (!state || state.epoch !== epoch) return;
-  const next = Math.max(0, state.pending - 1);
-  pendingCommsMutations.set(queryClient, { epoch, pending: next });
-  if (next === 0) onAllSettled();
-}
-
-function extractCommsQueryInput(queryKey: QueryKey): Record<string, unknown> | null {
-  for (let i = queryKey.length - 1; i >= 0; i -= 1) {
-    const part = queryKey[i];
-    if (!part || typeof part !== 'object' || Array.isArray(part)) continue;
-    const obj = part as Record<string, unknown>;
-    if (obj.input && typeof obj.input === 'object' && !Array.isArray(obj.input)) {
-      return obj.input as Record<string, unknown>;
-    }
-    return obj;
-  }
-  return null;
-}
-
-function isQueryWritable(queryClient: QueryClient, queryKey: QueryKey): boolean {
-  if (typeof queryClient.getQueryState !== 'function') return true;
-  return queryClient.getQueryState(queryKey)?.status !== 'error';
-}
-
-export async function snapshotAndCancelCommsCaches(
-  queryClient: QueryClient,
-  cancelKeys: readonly QueryKey[],
-  snapshotKeys: readonly QueryKey[],
-): Promise<CommsCacheSnapshot> {
-  if (typeof queryClient.cancelQueries === 'function') {
-    await Promise.all(cancelKeys.map((queryKey) => queryClient.cancelQueries({ queryKey })));
-  }
-  const epoch = getCacheEpoch(queryClient);
-  const entries: CommsCacheSnapshotEntry[] = [];
-  const seen = new Set<string>();
-  if (typeof queryClient.getQueriesData !== 'function') return { epoch, entries };
-
-  for (const rootKey of snapshotKeys) {
-    for (const [queryKey, data] of queryClient.getQueriesData({ queryKey: rootKey })) {
-      if (data === undefined || !isQueryWritable(queryClient, queryKey)) continue;
-      const sig = JSON.stringify(queryKey);
-      if (seen.has(sig)) continue;
-      seen.add(sig);
-      entries.push({ queryKey, data });
-    }
-  }
-  return { epoch, entries };
-}
-
-export function rollbackCommsCaches(
-  queryClient: QueryClient,
-  snapshot: CommsCacheSnapshot | undefined,
-): void {
-  if (!snapshot || typeof queryClient.setQueryData !== 'function') return;
-  if (getCacheEpoch(queryClient) !== snapshot.epoch) return;
-  for (const snap of snapshot.entries) {
-    queryClient.setQueryData(snap.queryKey, snap.data);
-  }
+  commsTxStore.settle(queryClient, handle, onAllSettled);
 }
 
 function updateMatchingQueries<TData>(
@@ -354,7 +312,7 @@ export function applyOptimisticCommsMarkRead(
   }
 
   updateMatchingQueries<ProjectCommsInboxListResult>(queryClient, keys.inboxListKey, (data, queryKey) => {
-    const filter = extractCommsQueryInput(queryKey)?.filter;
+    const filter = extractOrpcQueryInput(queryKey)?.filter;
     const hasThread = data.items.some((item: ProjectCommsInboxItem) => item.threadId === input.threadId);
     if (!hasThread) return data;
     if (input.muted !== undefined) {

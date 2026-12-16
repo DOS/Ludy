@@ -67,19 +67,19 @@ import { useMediaQuery } from '../../lib/media.ts';
 import { formatRelativeNotificationTime } from '../../lib/notifications.ts';
 import { notifyProjectViewSelect } from '../../lib/project-nav-prefs.ts';
 import { toast } from '../../lib/toast.ts';
-import { getCacheEpoch } from '../../lib/cache-epoch.ts';
+import { getCacheEpoch, type OptimisticTxHandle } from '../../lib/cache-epoch.ts';
 import {
   applyOptimisticCommsCreateMessage,
   applyOptimisticCommsMarkRead,
   applyOptimisticCommsReactMessage,
   applyOptimisticCommsUpdateMessage,
-  beginOptimisticCommsMutation,
-  endOptimisticCommsMutation,
+  enqueueCommsTx,
   isOptimisticCommsMessageId,
   makeOptimisticCommsMessageId,
   reconcileOptimisticCommsMessage,
-  rollbackCommsCaches,
-  snapshotAndCancelCommsCaches,
+  rollbackCommsTx,
+  settleCommsTx,
+  updateCommsTx,
 } from '../../lib/comms-optimistic.ts';
 import { useFormPanelRequestClose } from '../form-panel-context.ts';
 import { notesInstalled } from '../notes-panel.tsx';
@@ -960,34 +960,38 @@ export function ProjectCommsWorkspace({
     ...orpc.projects.comms.threads.markRead.mutationOptions(),
     onMutate: async (variables) => {
       const originSlug = slugRef.current;
-      const epoch = beginOptimisticCommsMutation(queryClient);
-      const snapshots = await snapshotAndCancelCommsCaches(
-        queryClient,
-        [commsCacheKeys.threadsListKey, commsCacheKeys.channelsListKey, commsCacheKeys.inboxListKey],
-        [
+      const originEpoch = getCacheEpoch(queryClient);
+      const now = new Date();
+      const handle = await enqueueCommsTx(queryClient, {
+        cancelKeys: [commsCacheKeys.threadsListKey, commsCacheKeys.channelsListKey, commsCacheKeys.inboxListKey],
+        snapshotKeys: [
           commsCacheKeys.threadsListKey,
           commsCacheKeys.channelsListKey,
           commsCacheKeys.threadsGetKey,
           commsCacheKeys.inboxListKey,
         ],
-      );
-      if (snapshots.epoch === epoch) {
-        applyOptimisticCommsMarkRead(queryClient, commsCacheKeys, {
-          projectId: variables.projectId,
-          threadId: variables.threadId,
-          ...(variables.muted !== undefined ? { muted: variables.muted } : {}),
-        });
-      }
-      return { epoch, originSlug, snapshots };
+        apply: () =>
+          applyOptimisticCommsMarkRead(
+            queryClient,
+            commsCacheKeys,
+            {
+              projectId: variables.projectId,
+              threadId: variables.threadId,
+              ...(variables.muted !== undefined ? { muted: variables.muted } : {}),
+            },
+            now,
+          ),
+      });
+      return { originEpoch, originSlug, handle };
     },
     onError: (err, _variables, ctx) => {
-      rollbackCommsCaches(queryClient, ctx?.snapshots);
-      if (!ctx || (getCacheEpoch(queryClient) === ctx.epoch && slugRef.current === ctx.originSlug)) {
+      rollbackCommsTx(queryClient, ctx?.handle);
+      if (!ctx || (getCacheEpoch(queryClient) === ctx.originEpoch && slugRef.current === ctx.originSlug)) {
         toast(errorMessage(err), 'error');
       }
     },
     onSettled: (_data, _err, _vars, ctx) => {
-      endOptimisticCommsMutation(queryClient, () => void invalidateCommsQueries(), ctx?.epoch);
+      settleCommsTx(queryClient, ctx?.handle, () => void invalidateCommsQueries());
     },
   });
 
@@ -995,7 +999,7 @@ export function ProjectCommsWorkspace({
     ...orpc.projects.comms.messages.create.mutationOptions(),
     onMutate: async (variables) => {
       const originSlug = slugRef.current;
-      const epoch = beginOptimisticCommsMutation(queryClient);
+      const originEpoch = getCacheEpoch(queryClient);
       const previousDraft = getCommsReplyDraft(replyDraftsRef.current, variables.threadId);
       const previousScheduledForLocal = scheduledForLocalRef.current;
 
@@ -1004,38 +1008,44 @@ export function ProjectCommsWorkspace({
       setSchedulePickerOpen(false);
       setScheduledForLocal('');
 
-      const snapshots = await snapshotAndCancelCommsCaches(
-        queryClient,
-        [commsCacheKeys.threadsGetKey, commsCacheKeys.threadsListKey],
-        [commsCacheKeys.threadsGetKey, commsCacheKeys.threadsListKey],
-      );
-
       let optimisticId: string | undefined;
-      if (!variables.scheduledFor && snapshots.epoch === epoch) {
-        optimisticId = makeOptimisticCommsMessageId();
-        applyOptimisticCommsCreateMessage(
-          queryClient,
-          commsCacheKeys,
-          {
-            projectId: variables.projectId,
-            threadId: variables.threadId,
-            body: variables.body,
-            ...(variables.mentions ? { mentions: variables.mentions } : {}),
-            ...(variables.linkedTaskId ? { linkedTaskId: variables.linkedTaskId } : {}),
-          },
-          optimisticId,
-          currentUserId,
-        );
+      let handle: OptimisticTxHandle | null = null;
+      if (!variables.scheduledFor) {
+        const nextOptimisticId = makeOptimisticCommsMessageId();
+        optimisticId = nextOptimisticId;
+        const now = new Date();
+        handle = await enqueueCommsTx(queryClient, {
+          cancelKeys: [commsCacheKeys.threadsGetKey, commsCacheKeys.threadsListKey],
+          snapshotKeys: [commsCacheKeys.threadsGetKey, commsCacheKeys.threadsListKey],
+          apply: () =>
+            applyOptimisticCommsCreateMessage(
+              queryClient,
+              commsCacheKeys,
+              {
+                projectId: variables.projectId,
+                threadId: variables.threadId,
+                body: variables.body,
+                ...(variables.mentions ? { mentions: variables.mentions } : {}),
+                ...(variables.linkedTaskId ? { linkedTaskId: variables.linkedTaskId } : {}),
+              },
+              nextOptimisticId,
+              currentUserId,
+              now,
+            ),
+        });
       }
 
-      return { epoch, originSlug, snapshots, optimisticId, previousDraft, previousScheduledForLocal };
+      return { originEpoch, originSlug, handle, optimisticId, previousDraft, previousScheduledForLocal };
     },
     onSuccess: (res, variables, ctx) => {
       if (!variables.scheduledFor) {
-        if (ctx?.optimisticId) {
-          reconcileOptimisticCommsMessage(queryClient, commsCacheKeys, ctx.optimisticId, res, ctx.epoch);
+        const optimisticId = ctx?.optimisticId;
+        if (optimisticId) {
+          updateCommsTx(queryClient, ctx?.handle, () =>
+            reconcileOptimisticCommsMessage(queryClient, commsCacheKeys, optimisticId, res, ctx?.originEpoch),
+          );
         }
-        if (ctx && (getCacheEpoch(queryClient) !== ctx.epoch || slugRef.current !== ctx.originSlug)) return;
+        if (ctx && (getCacheEpoch(queryClient) !== ctx.originEpoch || slugRef.current !== ctx.originSlug)) return;
         const hadWindow = activeWindowMessageIdRef.current !== null;
         setActiveWindowMessageId(null);
         setPendingScrollMessageId(null);
@@ -1047,13 +1057,14 @@ export function ProjectCommsWorkspace({
             messageId: null,
           });
         }
-      } else if (!ctx || (getCacheEpoch(queryClient) === ctx.epoch && slugRef.current === ctx.originSlug)) {
+      } else if (!ctx || (getCacheEpoch(queryClient) === ctx.originEpoch && slugRef.current === ctx.originSlug)) {
+        void invalidateCommsQueries();
         toast(t('comms.scheduledCreatedToast', { time: f.dateTime(variables.scheduledFor) }), 'success');
       }
     },
     onError: (err, variables, ctx) => {
-      rollbackCommsCaches(queryClient, ctx?.snapshots);
-      if (ctx && (getCacheEpoch(queryClient) !== ctx.epoch || slugRef.current !== ctx.originSlug)) return;
+      rollbackCommsTx(queryClient, ctx?.handle);
+      if (ctx && (getCacheEpoch(queryClient) !== ctx.originEpoch || slugRef.current !== ctx.originSlug)) return;
       if (ctx) {
         setReplyDrafts((prev) => {
           const current = getCommsReplyDraft(prev, variables.threadId);
@@ -1067,7 +1078,7 @@ export function ProjectCommsWorkspace({
       toast(errorMessage(err), 'error');
     },
     onSettled: (_data, _err, _vars, ctx) => {
-      endOptimisticCommsMutation(queryClient, () => void invalidateCommsQueries(), ctx?.epoch);
+      settleCommsTx(queryClient, ctx?.handle, () => void invalidateCommsQueries());
     },
   });
 
@@ -1100,31 +1111,35 @@ export function ProjectCommsWorkspace({
     ...orpc.projects.comms.messages.update.mutationOptions(),
     onMutate: async (variables) => {
       const originSlug = slugRef.current;
-      const epoch = beginOptimisticCommsMutation(queryClient);
+      const originEpoch = getCacheEpoch(queryClient);
       const prevEditingId = editingMessageId;
       const prevEditingBody = editingMessageBody;
       setEditingMessageId(null);
       setEditingMessageBody('');
       setConfirmDeleteMessageId(null);
 
-      const snapshots = await snapshotAndCancelCommsCaches(
-        queryClient,
-        [commsCacheKeys.threadsGetKey, commsCacheKeys.bookmarksListKey],
-        [commsCacheKeys.threadsGetKey, commsCacheKeys.bookmarksListKey],
-      );
-      if (snapshots.epoch === epoch) {
-        applyOptimisticCommsUpdateMessage(queryClient, commsCacheKeys, {
-          projectId: variables.projectId,
-          threadId: variables.threadId,
-          messageId: variables.messageId,
-          ...(variables.body !== undefined ? { body: variables.body } : {}),
-          ...(variables.delete !== undefined ? { delete: variables.delete } : {}),
-        });
-      }
-      return { epoch, originSlug, snapshots, prevEditingId, prevEditingBody };
+      const now = new Date();
+      const handle = await enqueueCommsTx(queryClient, {
+        cancelKeys: [commsCacheKeys.threadsGetKey, commsCacheKeys.bookmarksListKey],
+        snapshotKeys: [commsCacheKeys.threadsGetKey, commsCacheKeys.bookmarksListKey],
+        apply: () =>
+          applyOptimisticCommsUpdateMessage(
+            queryClient,
+            commsCacheKeys,
+            {
+              projectId: variables.projectId,
+              threadId: variables.threadId,
+              messageId: variables.messageId,
+              ...(variables.body !== undefined ? { body: variables.body } : {}),
+              ...(variables.delete !== undefined ? { delete: variables.delete } : {}),
+            },
+            now,
+          ),
+      });
+      return { originEpoch, originSlug, handle, prevEditingId, prevEditingBody };
     },
     onSuccess: (_res, variables, ctx) => {
-      if (ctx && (getCacheEpoch(queryClient) !== ctx.epoch || slugRef.current !== ctx.originSlug)) return;
+      if (ctx && (getCacheEpoch(queryClient) !== ctx.originEpoch || slugRef.current !== ctx.originSlug)) return;
       if (variables.delete) {
         const deletedTargetedWindow = activeWindowMessageIdRef.current === variables.messageId;
         setActiveWindowMessageId((prev) => (prev === variables.messageId ? null : prev));
@@ -1140,8 +1155,8 @@ export function ProjectCommsWorkspace({
       }
     },
     onError: (err, variables, ctx) => {
-      rollbackCommsCaches(queryClient, ctx?.snapshots);
-      if (ctx && (getCacheEpoch(queryClient) !== ctx.epoch || slugRef.current !== ctx.originSlug)) return;
+      rollbackCommsTx(queryClient, ctx?.handle);
+      if (ctx && (getCacheEpoch(queryClient) !== ctx.originEpoch || slugRef.current !== ctx.originSlug)) return;
       if (!variables.delete && ctx?.prevEditingId === variables.messageId) {
         setEditingMessageId(variables.messageId);
         setEditingMessageBody(ctx.prevEditingBody);
@@ -1149,7 +1164,7 @@ export function ProjectCommsWorkspace({
       toast(errorMessage(err), 'error');
     },
     onSettled: (_data, _err, _vars, ctx) => {
-      endOptimisticCommsMutation(queryClient, () => void invalidateCommsQueries(), ctx?.epoch);
+      settleCommsTx(queryClient, ctx?.handle, () => void invalidateCommsQueries());
     },
   });
 
@@ -1157,7 +1172,7 @@ export function ProjectCommsWorkspace({
     ...orpc.projects.comms.messages.react.mutationOptions(),
     onMutate: async (variables) => {
       const originSlug = slugRef.current;
-      const epoch = beginOptimisticCommsMutation(queryClient);
+      const originEpoch = getCacheEpoch(queryClient);
       setReactionPickerMessageId(null);
       const popKey = `${variables.messageId}:${variables.emoji}`;
       setPoppedReactionKey(popKey);
@@ -1166,34 +1181,32 @@ export function ProjectCommsWorkspace({
         setPoppedReactionKey((cur) => (cur === popKey ? null : cur));
       }, 260);
 
-      const snapshots = await snapshotAndCancelCommsCaches(
-        queryClient,
-        [commsCacheKeys.threadsGetKey],
-        [commsCacheKeys.threadsGetKey],
-      );
-      if (snapshots.epoch === epoch) {
-        applyOptimisticCommsReactMessage(
-          queryClient,
-          commsCacheKeys,
-          {
-            projectId: variables.projectId,
-            threadId: variables.threadId,
-            messageId: variables.messageId,
-            emoji: variables.emoji,
-          },
-          currentUserId,
-        );
-      }
-      return { epoch, originSlug, snapshots };
+      const handle = await enqueueCommsTx(queryClient, {
+        cancelKeys: [commsCacheKeys.threadsGetKey],
+        snapshotKeys: [commsCacheKeys.threadsGetKey],
+        apply: () =>
+          applyOptimisticCommsReactMessage(
+            queryClient,
+            commsCacheKeys,
+            {
+              projectId: variables.projectId,
+              threadId: variables.threadId,
+              messageId: variables.messageId,
+              emoji: variables.emoji,
+            },
+            currentUserId,
+          ),
+      });
+      return { originEpoch, originSlug, handle };
     },
     onError: (err, _variables, ctx) => {
-      rollbackCommsCaches(queryClient, ctx?.snapshots);
-      if (!ctx || (getCacheEpoch(queryClient) === ctx.epoch && slugRef.current === ctx.originSlug)) {
+      rollbackCommsTx(queryClient, ctx?.handle);
+      if (!ctx || (getCacheEpoch(queryClient) === ctx.originEpoch && slugRef.current === ctx.originSlug)) {
         toast(errorMessage(err), 'error');
       }
     },
     onSettled: (_data, _err, _vars, ctx) => {
-      endOptimisticCommsMutation(queryClient, () => void invalidateCommsQueries(), ctx?.epoch);
+      settleCommsTx(queryClient, ctx?.handle, () => void invalidateCommsQueries());
     },
   });
 
@@ -4335,33 +4348,37 @@ export function ProjectCommsInboxPanel({ orgSlug }: { orgSlug: string }) {
     ...orpc.projects.comms.threads.markRead.mutationOptions(),
     onMutate: async (variables) => {
       const originSlug = orgSlugRef.current;
-      const epoch = beginOptimisticCommsMutation(queryClient);
-      const snapshots = await snapshotAndCancelCommsCaches(
-        queryClient,
-        [inboxCacheKeys.inboxListKey, inboxCacheKeys.threadsListKey, inboxCacheKeys.channelsListKey],
-        [
+      const originEpoch = getCacheEpoch(queryClient);
+      const now = new Date();
+      const handle = await enqueueCommsTx(queryClient, {
+        cancelKeys: [inboxCacheKeys.inboxListKey, inboxCacheKeys.threadsListKey, inboxCacheKeys.channelsListKey],
+        snapshotKeys: [
           inboxCacheKeys.inboxListKey,
           inboxCacheKeys.threadsListKey,
           inboxCacheKeys.channelsListKey,
           inboxCacheKeys.threadsGetKey,
         ],
-      );
-      if (snapshots.epoch === epoch) {
-        applyOptimisticCommsMarkRead(queryClient, inboxCacheKeys, {
-          projectId: variables.projectId,
-          threadId: variables.threadId,
-        });
-      }
-      return { epoch, originSlug, snapshots };
+        apply: () =>
+          applyOptimisticCommsMarkRead(
+            queryClient,
+            inboxCacheKeys,
+            {
+              projectId: variables.projectId,
+              threadId: variables.threadId,
+            },
+            now,
+          ),
+      });
+      return { originEpoch, originSlug, handle };
     },
     onError: (err, _variables, ctx) => {
-      rollbackCommsCaches(queryClient, ctx?.snapshots);
-      if (!ctx || (getCacheEpoch(queryClient) === ctx.epoch && orgSlugRef.current === ctx.originSlug)) {
+      rollbackCommsTx(queryClient, ctx?.handle);
+      if (!ctx || (getCacheEpoch(queryClient) === ctx.originEpoch && orgSlugRef.current === ctx.originSlug)) {
         toast(errorMessage(err), 'error');
       }
     },
     onSettled: (_data, _error, variables, ctx) => {
-      if (!ctx || (getCacheEpoch(queryClient) === ctx.epoch && orgSlugRef.current === ctx.originSlug)) {
+      if (!ctx || (getCacheEpoch(queryClient) === ctx.originEpoch && orgSlugRef.current === ctx.originSlug)) {
         setMarkingReadIds((prev) => {
           if (!prev.has(variables.threadId)) return prev;
           const next = new Set(prev);
@@ -4369,7 +4386,7 @@ export function ProjectCommsInboxPanel({ orgSlug }: { orgSlug: string }) {
           return next;
         });
       }
-      endOptimisticCommsMutation(queryClient, () => void invalidateCommsQueries(), ctx?.epoch);
+      settleCommsTx(queryClient, ctx?.handle, () => void invalidateCommsQueries());
     },
   });
 
