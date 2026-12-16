@@ -247,7 +247,7 @@ describe('scrubContactDetails: the same short word, or a single letter, between 
   });
 
   it('stays linear on 200k characters of figures joined by short words', () => {
-    for (const unit of ['zalo.me 1 em 2 em 3 em ', '1 a 2 b 3 c zalo.me ', 'zalo.me 12 x 34 x 56 x 78 x ', 'a 1 a 2 a 3 a 4 zalo.me ', 'zalo.me xem m\u1eabu t\u1ee7 g\u1ed7 cao 800 x 600 x 180 mm ', 'zalo.me 0912 x 345 x 678 kg ', 'zalo.me 1 - - - 2 x 3 x 4 - - - kg ']) {
+    for (const unit of ['zalo.me 1 em 2 em 3 em ', '1 a 2 b 3 c zalo.me ', 'zalo.me 12 x 34 x 56 x 78 x ', 'a 1 a 2 a 3 a 4 zalo.me ', 'zalo.me xem m\u1eabu t\u1ee7 g\u1ed7 cao 800 x 600 x 180 mm ', 'zalo.me 0912 x 345 x 678 kg ', 'zalo.me 1 - - - 2 x 3 x 4 - - - kg ', 'zalo.me +84 912 x 345 x 678 kg ', 'nh\u00e9 anh ch\u1ecb \u01a1i xem 0 x 912 x 345 x 678 kg zalo.me ']) {
       const text = unit.repeat(Math.ceil(200_000 / unit.length)).slice(0, 200_000);
       const started = Date.now();
       scrubContactDetails(`${text}x`, 200);
@@ -294,5 +294,35 @@ describe('scrubContactDetails: a unit next to the groups, the window that ends b
       expect(scrubContactDetails(text, 300), text).toContain('800 x 600 x 180 mm');
     }
     expect(scrubContactDetails('t\u1ee7 g\u1ed7 cao 800 x 600 x 180 mm, xem m\u1eabu gi\u00e1 r\u1ebb https://shop.vn', 300)).toContain('800 x 600 x 180 mm');
+  });
+});
+
+describe('scrubContactDetails: a leading 0 out of the window, a + in front of the number (#9269)', () => {
+  it('holds a number whose 0 or whose first group is just out of the window when a unit stands next to it', () => {
+    for (const text of [
+      'sdt 0 x 912 x 345 x 678 kg nh\u00e9 anh ch\u1ecb \u01a1i zalo.me',
+      'sdt 0 912 x 345 x 678 kg nh\u00e9 anh ch\u1ecb \u01a1i zalo.me',
+      'g\u1ecdi 0 912 x 345 x 678 mm nh\u00e9 anh ch\u1ecb \u01a1i a@example.com',
+      's\u1ed1 0 x 912 x 345 x 678 h nh\u00e9 anh ch\u1ecb \u01a1i zalo.me',
+    ]) {
+      expect(scrubContactDetails(text, 300), text).toBe('');
+    }
+  });
+
+  it('holds a number with a + in front of it whatever unit stands next to it', () => {
+    for (const text of [
+      'zalo.me +84 912 x 345 x 678 kg',
+      'zalo.me +84 912 c\u00e1i 345 c\u00e1i 678',
+      'zalo.me + 84 912 x 345 x 678 kg',
+      'zalo.me (+84) 912 x 345 x 678 mm',
+      '+84 912 m 345 m 678 zalo.me',
+    ]) {
+      expect(scrubContactDetails(text, 300), text).toBe('');
+    }
+  });
+
+  it('keeps sizes whose unit is followed by another figure, or that have a figure in front of them', () => {
+    expect(scrubContactDetails('https://shop.vn m\u1eabu gi\u00e1 t\u1ee7 r\u1ebb 593 x 390 x 182 mm 36', 300)).toContain('593 x 390 x 182 mm');
+    expect(scrubContactDetails('https://shop.vn xem m\u1eabu t\u1ee7 g\u1ed7 cao 5 x 800 x 600 x 180 mm', 300)).toContain('800 x 600 x 180 mm');
   });
 });
