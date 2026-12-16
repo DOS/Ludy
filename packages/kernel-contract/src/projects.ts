@@ -1088,6 +1088,92 @@ export const zProjectTasksFromNoteConfirmResult = z.strictObject({
 });
 export type ProjectTasksFromNoteConfirmResult = z.infer<typeof zProjectTasksFromNoteConfirmResult>;
 
+// Atomic project kickoff from note (Wave 21A Slice 2, #9089, Refs #9087, ADR-0049).
+export const PROJECT_KICKOFF_MILESTONES_DRAFT_MAX = 15;
+export const PROJECT_KICKOFF_MILESTONES_CONFIRM_MAX = 20;
+export const PROJECT_KICKOFF_TASKS_MAX = 30;
+export const PROJECT_KICKOFF_DESCRIPTION_DRAFT_MAX = 500;
+
+export const PROJECT_KICKOFF_TASK_PRIORITIES = ['urgent', 'high', 'medium', 'low'] as const;
+export type ProjectKickoffTaskPriority = (typeof PROJECT_KICKOFF_TASK_PRIORITIES)[number];
+export const zProjectKickoffTaskPriority = z.enum(PROJECT_KICKOFF_TASK_PRIORITIES);
+
+export type ProjectKickoffFromNoteStatus = ProjectTasksFromNoteStatus;
+
+export const zProjectKickoffDraftMilestone = z.strictObject({
+  tempId: z.string().min(1).max(64),
+  name: z.string().trim().min(1).max(PROJECT_MILESTONE_NAME_MAX),
+  targetOn: zLocalDate.refine(isRealCalendarDate, 'Invalid calendar date').nullable(),
+});
+export type ProjectKickoffDraftMilestone = z.infer<typeof zProjectKickoffDraftMilestone>;
+
+export const zProjectKickoffDraftTask = z.strictObject({
+  title: z.string().trim().min(1).max(PROJECT_TASK_TITLE_MAX),
+  milestoneTempId: z.string().min(1).max(64).nullable(),
+  priority: zProjectKickoffTaskPriority.nullable(),
+  dueOn: zLocalDate.refine(isRealCalendarDate, 'Invalid calendar date').nullable(),
+});
+export type ProjectKickoffDraftTask = z.infer<typeof zProjectKickoffDraftTask>;
+
+export const zProjectKickoffDraft = z.strictObject({
+  name: zProjectName,
+  description: z.string().trim().max(PROJECT_KICKOFF_DESCRIPTION_DRAFT_MAX).nullable(),
+  targetOn: zLocalDate.refine(isRealCalendarDate, 'Invalid calendar date').nullable(),
+  milestones: z.array(zProjectKickoffDraftMilestone).max(PROJECT_KICKOFF_MILESTONES_DRAFT_MAX),
+  tasks: z.array(zProjectKickoffDraftTask).max(PROJECT_KICKOFF_TASKS_MAX),
+});
+export type ProjectKickoffDraft = z.infer<typeof zProjectKickoffDraft>;
+
+export const zProjectKickoffProposeInput = z.strictObject({
+  noteId: zId,
+  language: z.enum(['vi', 'en']).optional(),
+});
+export type ProjectKickoffProposeInput = z.input<typeof zProjectKickoffProposeInput>;
+
+export const zProjectKickoffProposeResult = z.strictObject({
+  source: z.enum(['ai', 'deterministic']),
+  fallbackReason: z.string().nullable(),
+  proposal: zProjectKickoffDraft,
+});
+export type ProjectKickoffProposeResult = z.infer<typeof zProjectKickoffProposeResult>;
+
+export const zProjectKickoffConfirmMilestone = z.strictObject({
+  tempId: z.string().trim().min(1).max(64),
+  name: z.string().trim().min(1).max(PROJECT_MILESTONE_NAME_MAX),
+  targetOn: zLocalDate.refine(isRealCalendarDate, 'Invalid calendar date').nullable().optional(),
+});
+export type ProjectKickoffConfirmMilestone = z.infer<typeof zProjectKickoffConfirmMilestone>;
+
+export const zProjectKickoffConfirmTask = z.strictObject({
+  title: z.string().trim().min(1).max(PROJECT_TASK_TITLE_MAX),
+  milestoneTempId: z.string().trim().min(1).max(64).nullable().optional(),
+  priority: zProjectKickoffTaskPriority.nullable().optional(),
+  due: z.iso.datetime().nullable().optional(),
+});
+export type ProjectKickoffConfirmTask = z.infer<typeof zProjectKickoffConfirmTask>;
+
+export const zProjectKickoffConfirmInput = z.strictObject({
+  noteId: zId,
+  source: z.enum(['ai', 'deterministic']),
+  name: zProjectName,
+  description: zProjectDescription.nullable().optional(),
+  visibility: zProjectVisibility.default('org'),
+  targetOn: zLocalDate.refine(isRealCalendarDate, 'Invalid calendar date').nullable().optional(),
+  milestones: z.array(zProjectKickoffConfirmMilestone).max(PROJECT_KICKOFF_MILESTONES_CONFIRM_MAX).default([]),
+  tasks: z.array(zProjectKickoffConfirmTask).max(PROJECT_KICKOFF_TASKS_MAX).default([]),
+  linkSourceNote: z.boolean().default(true),
+});
+export type ProjectKickoffConfirmInput = z.input<typeof zProjectKickoffConfirmInput>;
+
+export const zProjectKickoffConfirmResult = z.strictObject({
+  projectId: zId,
+  projectName: z.string(),
+  milestoneCount: z.number().int().nonnegative(),
+  taskCount: z.number().int().nonnegative(),
+  linkedNote: z.boolean(),
+});
+export type ProjectKickoffConfirmResult = z.infer<typeof zProjectKickoffConfirmResult>;
+
 // Multi-source task proposals (#2608): notes, meetings, and conversations on one project board.
 export const PROJECT_TASK_SOURCE_TYPES = ['notes.note', 'meetings.meeting', 'kernel.conversation'] as const;
 export type ProjectTaskSourceType = (typeof PROJECT_TASK_SOURCE_TYPES)[number];

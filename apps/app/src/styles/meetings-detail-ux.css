@@ -1,0 +1,173 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* AI Meeting Notes Web UI/UX Overhaul M2b: 2-column workspace, sticky synced mini-player slider, smooth disclosures, and Vietnamese typography. */
+
+.meetings-detail-root,
+.meetings-agenda-root {
+  interpolate-size: allow-keywords;
+}
+
+.meetings-detail-root :is(h1, h2, h3, [role="heading"]),
+.meetings-agenda-root :is(h2, h3, [role="heading"]) {
+  text-wrap: balance;
+}
+
+.meetings-detail-root [data-testid="meeting-detail-panel-summary"] p,
+.meetings-detail-root [data-testid="meeting-results"] li,
+.meetings-agenda-root [data-testid="meeting-agenda-brief"] p,
+.meetings-pretty-copy {
+  text-wrap: pretty;
+}
+
+.meetings-disclosure-grid {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  visibility: hidden;
+}
+
+.meetings-disclosure[data-open="true"] > .meetings-disclosure-grid {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  visibility: visible;
+}
+
+.meetings-disclosure-inner {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.meetings-detail-side-pane[data-has-mini-player="true"]
+  > :not([data-testid="meeting-mini-player"]):not([data-testid="meeting-mini-player-loading"])
+  :is(a, button, input, select, textarea, summary, [tabindex], audio, video, [data-testid="transcript-line"]) {
+  scroll-margin-top: var(--meetings-mini-player-scroll-margin, 0px);
+}
+
+.meetings-disclosure[data-open="true"] .meetings-disclosure-chevron {
+  transform: rotate(90deg);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .meetings-disclosure-grid {
+    transition:
+      grid-template-rows 200ms ease-out,
+      opacity 160ms ease-out,
+      visibility 200ms;
+    transition-behavior: allow-discrete;
+  }
+
+  .meetings-disclosure-chevron {
+    transition: transform 150ms ease-out;
+  }
+
+  .meetings-detail-root [data-testid="template-suggest"],
+  .meetings-detail-root [data-testid="title-candidates"],
+  .meetings-detail-root [data-testid="label-suggest-chips"],
+  .meetings-detail-root [data-testid="ask-this-answer"],
+  .meetings-detail-root [data-testid="commitments-answer"],
+  .meetings-detail-root [data-testid="open-points-answer"],
+  .meetings-detail-root [data-testid="brief-answer"],
+  .meetings-agenda-root [data-testid="contact-meeting-facts"],
+  .meetings-agenda-root [data-testid="agenda-brief"] [data-testid="meeting-brief"] {
+    transition:
+      opacity 180ms ease-out,
+      transform 180ms ease-out;
+  }
+
+  @starting-style {
+    .meetings-detail-root [data-testid="template-suggest"],
+    .meetings-detail-root [data-testid="title-candidates"],
+    .meetings-detail-root [data-testid="label-suggest-chips"],
+    .meetings-detail-root [data-testid="ask-this-answer"],
+    .meetings-detail-root [data-testid="commitments-answer"],
+    .meetings-detail-root [data-testid="open-points-answer"],
+    .meetings-detail-root [data-testid="brief-answer"],
+    .meetings-agenda-root [data-testid="contact-meeting-facts"],
+    .meetings-agenda-root [data-testid="agenda-brief"] [data-testid="meeting-brief"] {
+      opacity: 0;
+      transform: translateY(4px);
+    }
+  }
+}
+
+.meetings-mini-player-slider {
+  --slider-track-size: 0.375rem;
+  --slider-thumb-size: 1rem;
+  --slider-track-radius: 9999px;
+  --slider-thumb-radius: 9999px;
+  --slider-direction: to right;
+  --slider-progress: 0%;
+  appearance: none;
+  inline-size: 100%;
+  block-size: 1.75rem;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+@media (width < 48rem) {
+  .meetings-mini-player-slider {
+    --slider-thumb-size: 1.25rem;
+    block-size: 2.75rem;
+  }
+}
+
+.meetings-mini-player-slider:dir(rtl) {
+  --slider-direction: to left;
+}
+
+.meetings-mini-player-slider:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.meetings-mini-player-slider:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+  border-radius: var(--radius-sm);
+}
+
+.meetings-mini-player-slider::-webkit-slider-runnable-track {
+  block-size: var(--slider-track-size);
+  border: 0;
+  border-radius: var(--slider-track-radius);
+  background: linear-gradient(
+    var(--slider-direction),
+    var(--primary) var(--slider-progress),
+    var(--field-border) var(--slider-progress)
+  );
+}
+
+.meetings-mini-player-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  inline-size: var(--slider-thumb-size);
+  block-size: var(--slider-thumb-size);
+  margin-block-start: calc((var(--slider-track-size) - var(--slider-thumb-size)) / 2);
+  border: 2px solid var(--card);
+  border-radius: var(--slider-thumb-radius);
+  background: var(--primary);
+}
+
+.meetings-mini-player-slider::-moz-range-track {
+  block-size: var(--slider-track-size);
+  border: 0;
+  border-radius: var(--slider-track-radius);
+  background: var(--field-border);
+}
+
+.meetings-mini-player-slider::-moz-range-progress {
+  block-size: var(--slider-track-size);
+  border-radius: var(--slider-track-radius);
+  background: var(--primary);
+}
+
+.meetings-mini-player-slider::-moz-range-thumb {
+  inline-size: var(--slider-thumb-size);
+  block-size: var(--slider-thumb-size);
+  border: 2px solid var(--card);
+  border-radius: var(--slider-thumb-radius);
+  background: var(--primary);
+}

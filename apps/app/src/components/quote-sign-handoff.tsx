@@ -7,14 +7,30 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
 import { z } from 'zod';
-import type { Quote, QuoteStatus, SignEnvelopeBySourceItem } from '@ludy/kernel-contract';
+import {
+  vietnamDate,
+  vietnamToday,
+  type Quote,
+  type QuoteDecided,
+  type QuoteStatus,
+  type QuoteSummary,
+  type SalesOrderHandoff,
+  type SalesOrderSummary,
+  type SignEnvelopeBySourceItem,
+} from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { quoteLabel } from './quote-send.tsx';
 import { ErrorText } from './ui.tsx';
+import { useLocaleSetting } from '../i18n/provider.tsx';
+import { keyFor, type KeyHolder } from '../lib/ads.ts';
 import { apiFetch, client, clientForOrg, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
 import { getConfig } from '../lib/auth.ts';
+import { ApiError } from '../lib/errors.ts';
+import { formatDate } from '../lib/format.ts';
+import { allDiscounted, invoiceInput, invoicePlan, nothingLeft } from '../lib/order-handoff.ts';
+import { installedModules } from '../lib/org-modules.ts';
 import { uploadSignPdf, type SignInstallmentPreset } from '../lib/sign-api.ts';
 import type { SignEnvelopeStatus } from '../lib/sign-fields.ts';
 import { buildInstallmentHandoffSearch, isSignInstallmentPreset } from '../lib/sign-installment-invoice.ts';
@@ -467,6 +483,125 @@ function QuoteSignHandoffView({
   );
 }
 
+export const canDecideQuote = (quote: Pick<QuoteSummary, 'status' | 'expired'>, canEdit: boolean): boolean =>
+  canEdit && quote.status === 'sent' && !quote.expired;
+
+export function financeModuleInstalled(): boolean {
+  try {
+    return installedModules().includes('finance');
+  } catch {
+    return false;
+  }
+}
+
+export function isCompletedSignQuoteBannerVisible(
+  quote: Pick<QuoteSignSource, 'status' | 'updatedAt' | 'sentAt'>,
+  envelope: Pick<SignEnvelopeBySourceItem, 'status' | 'createdAt'> | null | undefined,
+  signEnabled: boolean,
+): envelope is SignEnvelopeBySourceItem {
+  return Boolean(
+    signEnabled &&
+      (quote.status === 'sent' || quote.status === 'accepted') &&
+      envelope &&
+      envelope.status === 'completed' &&
+      !isDraftSignEnvelopeStale(quote, envelope),
+  );
+}
+
+// Defaults acceptedOn to the envelope's completion date in Vietnam's calendar, safely clamped to [quote.sentAt, today].
+export function defaultSignedAcceptDate(
+  quote: Pick<QuoteSignSource, 'sentAt'>,
+  envelope: Pick<SignEnvelopeBySourceItem, 'completedAt' | 'updatedAt'>,
+  today: string = vietnamToday(),
+): string {
+  const rawInstant = envelope.completedAt ?? envelope.updatedAt;
+  let candidate = today;
+  if (rawInstant) {
+    const parsed = new Date(rawInstant);
+    if (!Number.isNaN(parsed.getTime())) {
+      candidate = vietnamDate(parsed);
+    }
+  }
+  if (candidate > today) candidate = today;
+  if (quote.sentAt) {
+    const sentParsed = new Date(quote.sentAt);
+    if (!Number.isNaN(sentParsed.getTime())) {
+      const sentDay = vietnamDate(sentParsed);
+      if (candidate < sentDay) candidate = sentDay;
+    }
+  }
+  return candidate;
+}
+
+// Shared invoice-draft handoff hook (#2818, #3477, Wave 1B-1 #9222): Kế toán creates a draft from confirmed order lines
+// without discounts; the client keeps an idempotency key per payload across connection retries.
+export function useOrderInvoiceDraft(
+  orderId: string | undefined,
+  enabled: boolean,
+  held: ReadonlyMap<number, 'draft' | 'issued'> | undefined,
+) {
+  const read = useQuery({
+    ...orpc.crm.salesOrders.handoff.queryOptions({ input: { orderId: orderId ?? '' } }),
+    enabled: Boolean(orderId) && enabled,
+  });
+  const prevOrderId = useRef(orderId);
+  const attempt = useRef<KeyHolder | null>(null);
+  const sent = useRef<{ handoff: SalesOrderHandoff; lineNos?: number[] } | null>(null);
+  if (prevOrderId.current !== orderId) {
+    prevOrderId.current = orderId;
+    attempt.current = null;
+    sent.current = null;
+  }
+  const plan = invoicePlan(read.data?.lines ?? [], new Set(held?.keys()));
+  const skipped = plan.skipped;
+  const allSkipped = allDiscounted(plan);
+  const hidden = nothingLeft(plan);
+  const invoice = useMutation({
+    mutationFn: async () => {
+      if (!orderId) throw new Error('Order ID is required');
+      if (sent.current !== null && attempt.current !== null) {
+        const again = sent.current;
+        const draft = await client.einvoice.drafts.fromOrder({ ...again, idempotencyKey: attempt.current.key });
+        return { draft, skipped: invoicePlan(again.handoff.lines).skipped };
+      }
+      const handoff = await client.crm.salesOrders.handoff({ orderId });
+      const fresh = await client.einvoice.drafts.orderLines({ orderIds: [orderId] }).catch(() => null);
+      const heldNow = new Set((fresh?.orders.find((o) => o.orderId === orderId)?.lines ?? []).map((l) => l.lineNo));
+      const input = invoiceInput(handoff, heldNow);
+      if (input === null) throw new ApiError(heldNow.size > 0 ? 'ORDER_NOTHING_TO_INVOICE' : 'ORDER_LINE_DISCOUNTED', 409, null);
+      attempt.current = keyFor(attempt.current, JSON.stringify(input));
+      sent.current = input;
+      const draft = await client.einvoice.drafts.fromOrder({ ...input, idempotencyKey: attempt.current.key });
+      return { draft, skipped: invoicePlan(handoff.lines, heldNow).skipped };
+    },
+    onSuccess: () => {
+      attempt.current = null;
+      sent.current = null;
+      void queryClient.invalidateQueries({ queryKey: orpc.einvoice.drafts.key() });
+    },
+    onError: (error) => {
+      if (error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429) {
+        attempt.current = null;
+        sent.current = null;
+      }
+      void queryClient.invalidateQueries({ queryKey: orpc.crm.salesOrders.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.einvoice.drafts.key() });
+    },
+  });
+  return { invoice, skipped, allSkipped, hidden, open: plan.open, partial: plan.claimed.length > 0 || plan.skipped.length > 0 };
+}
+
+function useQuoteEnvelopeQuery(quoteId: string, enabled: boolean) {
+  return useQuery({
+    ...orpc.sign.envelope.by_source.queryOptions({
+      input: { sourceKind: 'crm_quote', sourceIds: [quoteId] },
+    }),
+    enabled,
+    retry: false,
+    refetchInterval: (query) => (enabled ? signEnvelopePollMs(query.state.data?.items) : false),
+  });
+}
+
 function QuoteSignHandoffOwn({
   quote,
   canEdit,
@@ -480,13 +615,7 @@ function QuoteSignHandoffOwn({
   unfinishedEnvelopeId?: string | null;
   onCreated?: (envelopeId: string) => void;
 }) {
-  const ownQuery = useQuery({
-    ...orpc.sign.envelope.by_source.queryOptions({
-      input: { sourceKind: 'crm_quote', sourceIds: [quote.id] },
-    }),
-    retry: false,
-    refetchInterval: (query) => signEnvelopePollMs(query.state.data?.items),
-  });
+  const ownQuery = useQuoteEnvelopeQuery(quote.id, true);
   const envelope = ownQuery.data?.items.find((item) => item.sourceId === quote.id) ?? null;
   return (
     <QuoteSignHandoffView
@@ -523,6 +652,262 @@ export function QuoteSignHandoff(props: QuoteSignHandoffProps) {
       {...(props.envelopeLoading !== undefined ? { envelopeLoading: props.envelopeLoading } : {})}
       {...(props.unfinishedEnvelopeId !== undefined ? { unfinishedEnvelopeId: props.unfinishedEnvelopeId } : {})}
       {...(props.onCreated ? { onCreated: props.onCreated } : {})}
+    />
+  );
+}
+
+export interface QuoteSignedBannerProps {
+  quote: QuoteSignSource & Pick<QuoteSummary, 'version'>;
+  canEdit: boolean;
+  signEnabled?: boolean | undefined;
+  envelope?: SignEnvelopeBySourceItem | null | undefined;
+  confirmedOrder?: Pick<SalesOrderSummary, 'id' | 'number'> | null | undefined;
+  heldLines?: ReadonlyMap<number, 'draft' | 'issued'> | null | undefined;
+  onAccepted?: ((decided: QuoteDecided) => void) | undefined;
+}
+
+function QuoteSignedBannerView({
+  quote,
+  canEdit,
+  envelope,
+  confirmedOrder,
+  heldLines,
+  onAccepted,
+}: {
+  quote: QuoteSignSource & Pick<QuoteSummary, 'version'>;
+  canEdit: boolean;
+  envelope: SignEnvelopeBySourceItem;
+  confirmedOrder?: Pick<SalesOrderSummary, 'id' | 'number'> | null | undefined;
+  heldLines?: ReadonlyMap<number, 'draft' | 'issued'> | null | undefined;
+  onAccepted?: ((decided: QuoteDecided) => void) | undefined;
+}) {
+  const t = useTranslations('quotes.sign');
+  const { locale } = useLocaleSetting();
+  const { slug = '' } = useParams({ strict: false }) as { slug?: string };
+  const [justAccepted, setJustAccepted] = useState<{
+    quoteId: string;
+    orderId: string | null;
+    orderNumber: string | null;
+  } | null>(null);
+
+  const defaultDate = defaultSignedAcceptDate(quote, envelope);
+  const accept = useMutation({
+    mutationFn: () =>
+      client.crm.quotes.accept({
+        quoteId: quote.id,
+        version: quote.version,
+        acceptedOn: defaultDate,
+        acceptedVia: 'esign',
+        acceptedEnvelopeId: envelope.envelopeId,
+      }),
+    onSuccess: (decided) => {
+      setJustAccepted({
+        quoteId: decided.quoteId,
+        orderId: decided.orderId,
+        orderNumber: decided.orderNumber,
+      });
+      onAccepted?.(decided);
+      void queryClient.invalidateQueries({ queryKey: orpc.crm.salesOrders.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.crm.quotes.key() });
+    },
+    onError: () => {
+      void queryClient.invalidateQueries({ queryKey: orpc.crm.salesOrders.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.crm.quotes.key() });
+    },
+  });
+
+  const justAcceptedForQuote = justAccepted?.quoteId === quote.id ? justAccepted : null;
+  const fallbackOrder = justAcceptedForQuote?.orderId
+    ? { id: justAcceptedForQuote.orderId, number: justAcceptedForQuote.orderNumber ?? '' }
+    : null;
+  const activeOrder = confirmedOrder === undefined ? fallbackOrder : confirmedOrder;
+  const isAccepted = quote.status === 'accepted' || Boolean(justAcceptedForQuote);
+  const showAccept = canDecideQuote(quote, canEdit) && !isAccepted;
+  const withFinance = financeModuleInstalled();
+  const orderId = activeOrder?.id;
+  const invoiceReadEnabled = Boolean(canEdit && withFinance && isAccepted && orderId);
+  const needsOwnInvoiceStates = invoiceReadEnabled && heldLines === undefined;
+  const invoiceStates = useQuery({
+    ...orpc.einvoice.drafts.orderLines.queryOptions({ input: { orderIds: orderId ? [orderId] : [] } }),
+    enabled: needsOwnInvoiceStates,
+    retry: false,
+  });
+  const resolvedHeldMap =
+    heldLines !== undefined
+      ? (heldLines ?? undefined)
+      : orderId && invoiceStates.data
+        ? new Map(
+            (invoiceStates.data.orders.find((x) => x.orderId === orderId)?.lines ?? []).map(
+              (l) => [l.lineNo, l.state] as const,
+            ),
+          )
+        : undefined;
+  const draft = useOrderInvoiceDraft(orderId, invoiceReadEnabled, resolvedHeldMap);
+  const completedDay = envelope.completedAt ? formatDate(vietnamDate(envelope.completedAt), locale) : null;
+
+  return (
+    <section
+      className="w-full space-y-2 rounded-md border border-success/40 bg-success/10 p-3 text-sm"
+      aria-label={t('signedBannerTitle')}
+      data-testid="quote-signed-banner"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Badge variant="success">{t('signedBannerTitle')}</Badge>
+          {envelope.certificateCode && (
+            <span className="text-xs font-medium text-foreground tabular-nums" data-testid="quote-signed-certificate">
+              {t('signedCertificate', { code: envelope.certificateCode })}
+            </span>
+          )}
+          {completedDay && (
+            <span className="text-xs text-muted-foreground">{t('signedCompletedOn', { date: completedDay })}</span>
+          )}
+        </div>
+        <Link
+          to="/$slug/sign/envelopes/$id"
+          params={{ slug, id: envelope.envelopeId }}
+          className="inline-flex min-h-11 md:min-h-8 items-center text-xs font-medium text-link underline underline-offset-2 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+          data-testid="quote-signed-envelope-link"
+        >
+          {t('viewSignedEnvelope')}
+        </Link>
+      </div>
+
+      {showAccept && (
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            size="sm"
+            className="min-h-11 md:min-h-8"
+            loading={accept.isPending}
+            onClick={() => accept.mutate()}
+            data-testid="quote-signed-accept"
+          >
+            {t('signedAcceptButton')}
+          </Button>
+          <span className="text-xs text-muted-foreground">
+            {t('signedAcceptHint', { date: formatDate(defaultDate, locale) })}
+          </span>
+        </div>
+      )}
+      {accept.error && <ErrorText>{errorMessage(accept.error)}</ErrorText>}
+
+      {isAccepted && activeOrder && (
+        <div className="space-y-1.5 border-t border-success/25 pt-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {activeOrder.number && (
+              <span className="text-xs font-medium text-foreground" data-testid="quote-signed-order-number">
+                {t('signedAcceptedOrder', { number: activeOrder.number })}
+              </span>
+            )}
+            {canEdit && withFinance && !draft.hidden && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="min-h-11 md:min-h-8"
+                loading={draft.invoice.isPending}
+                disabled={draft.allSkipped}
+                onClick={() => draft.invoice.mutate()}
+                data-testid="quote-signed-invoice"
+              >
+                {t('signedInvoiceButton')}
+              </Button>
+            )}
+          </div>
+          {canEdit && withFinance && !draft.hidden && !draft.allSkipped && !draft.invoice.isSuccess && (
+            <p className="text-xs text-muted-foreground">{t('signedInvoiceHint')}</p>
+          )}
+          {canEdit && withFinance && draft.partial && draft.open.length > 0 && !draft.invoice.isSuccess && (
+            <p className="text-xs text-muted-foreground" data-testid="quote-signed-invoice-open-lines">
+              {t('signedInvoiceOpenLines', { lines: draft.open.join(', ') })}
+            </p>
+          )}
+          {canEdit && withFinance && !draft.invoice.isSuccess && (
+            draft.allSkipped ? (
+              <p className="text-xs text-muted-foreground">{t('signedInvoiceAllDiscounted')}</p>
+            ) : draft.skipped.length > 0 ? (
+              <p className="text-xs text-muted-foreground" data-testid="quote-signed-invoice-discounted">
+                {t('signedInvoiceDiscounted', { lines: draft.skipped.join(', ') })}
+              </p>
+            ) : null
+          )}
+          {canEdit && withFinance && draft.hidden && !draft.invoice.isSuccess && (
+            <p className="text-xs text-muted-foreground" data-testid="quote-signed-invoice-already">
+              {t('signedInvoiceAlreadyMade')}{' '}
+              <Link
+                to="/$slug/sales-invoices"
+                params={{ slug }}
+                className="inline-flex min-h-11 md:min-h-0 items-center text-link hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+              >
+                {t('signedInvoiceOpen')}
+              </Link>
+            </p>
+          )}
+          {draft.invoice.isSuccess && (
+            <p className="text-xs text-foreground" data-testid="quote-signed-invoice-done">
+              {t('signedInvoiceDone')}{' '}
+              {draft.invoice.data.skipped.length > 0
+                ? `${t('signedInvoiceDiscounted', { lines: draft.invoice.data.skipped.join(', ') })} `
+                : ''}
+              <Link
+                to="/$slug/sales-invoices"
+                params={{ slug }}
+                className="inline-flex min-h-11 md:min-h-0 items-center text-link hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+              >
+                {t('signedInvoiceOpen')}
+              </Link>
+            </p>
+          )}
+          {draft.invoice.error && <ErrorText>{errorMessage(draft.invoice.error)}</ErrorText>}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function QuoteSignedBannerOwn(props: Omit<QuoteSignedBannerProps, 'envelope' | 'signEnabled'>) {
+  const ownQuery = useQuoteEnvelopeQuery(props.quote.id, true);
+  const envelope = ownQuery.data?.items.find((item) => item.sourceId === props.quote.id) ?? null;
+  if (!isCompletedSignQuoteBannerVisible(props.quote, envelope, true)) return null;
+  return (
+    <QuoteSignedBannerView
+      quote={props.quote}
+      canEdit={props.canEdit}
+      envelope={envelope}
+      confirmedOrder={props.confirmedOrder}
+      heldLines={props.heldLines}
+      onAccepted={props.onAccepted}
+    />
+  );
+}
+
+export function QuoteSignedBanner(props: QuoteSignedBannerProps) {
+  const orgSignEnabled = useSignAppEnabled(props.signEnabled === undefined);
+  const signEnabled = props.signEnabled ?? orgSignEnabled;
+  if (!signEnabled) return null;
+  if (props.envelope !== undefined) {
+    if (!isCompletedSignQuoteBannerVisible(props.quote, props.envelope, signEnabled)) {
+      return null;
+    }
+    return (
+      <QuoteSignedBannerView
+        quote={props.quote}
+        canEdit={props.canEdit}
+        envelope={props.envelope}
+        confirmedOrder={props.confirmedOrder}
+        heldLines={props.heldLines}
+        onAccepted={props.onAccepted}
+      />
+    );
+  }
+  return (
+    <QuoteSignedBannerOwn
+      quote={props.quote}
+      canEdit={props.canEdit}
+      confirmedOrder={props.confirmedOrder}
+      heldLines={props.heldLines}
+      onAccepted={props.onAccepted}
     />
   );
 }

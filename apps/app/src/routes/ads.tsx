@@ -510,7 +510,7 @@ export function Breakdowns({
             head={[t('columns.day'), t('columns.spend'), ...results, t('columns.impressions'), t('columns.clicks'), t('columns.reach')]}
             numeric={[1, 2, 3, 4, ...(withResults ? [5, 6] : [])]}
           >
-            {[...summary.days].reverse().map((d) => (
+            {summary.days.toReversed().map((d) => (
               <TableRow key={d.day}>
                 <TableCell className="text-foreground tabular-nums">
                   {f.date(d.day)}
@@ -536,7 +536,7 @@ export function Breakdowns({
             {t('monthsTitle')}
           </h2>
           <DataTable head={[t('columns.month'), t('columns.spend'), ...results, t('columns.impressions'), t('columns.clicks')]} numeric={numeric}>
-            {[...summary.months].reverse().map((m) => (
+            {summary.months.toReversed().map((m) => (
               <TableRow key={m.month}>
                 <MetricRow cells={monthLabel(m.month)} metric={m} currency={currency} withResults={withResults} />
               </TableRow>

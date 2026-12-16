@@ -262,8 +262,7 @@ export function buildCompletionSignerRows(
 ): CompletionSignerRow[] {
   return signers
     .filter((s) => s.signerRole !== 'cc')
-    .slice()
-    .sort((a, b) => a.routingOrder - b.routingOrder || a.name.localeCompare(b.name))
+    .toSorted((a, b) => a.routingOrder - b.routingOrder || a.name.localeCompare(b.name))
     .map((s) => ({
       id: s.id,
       name: cleanCompletionLine(s.name, NAME_MAX_LENGTH),

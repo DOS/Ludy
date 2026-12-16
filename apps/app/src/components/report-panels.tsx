@@ -10,7 +10,10 @@ import type { AdAccountView, DealAnalytics, PipelineInsightsResult } from '@ludy
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { NativeSelect } from '@ludy/ui/components/native-select';
+import { Skeleton } from '@ludy/ui/components/skeleton';
+import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { useFormat } from '../i18n/provider.tsx';
 import { adsRange, hasFigures } from '../lib/ads.ts';
@@ -24,23 +27,20 @@ import { TeamReport } from './social-team-report.tsx';
 import { ReportLinks } from './social-report-links.tsx';
 import { ReportSchedules } from './social-report-schedules.tsx';
 import { useLabels } from './social-labels.tsx';
-import { CardSkeleton, DataTable, Empty, ErrorText, TableSkeleton } from './ui.tsx';
+import { CardSkeleton, DataTable, Empty, ErrorText, MoneyText, TableSkeleton } from './ui.tsx';
 
-function Stat({ label, note, children }: { label: string; note?: string | undefined; children: ReactNode }) {
-  return (
-    <div className="min-w-0">
-      <dt className="text-xs text-subtle-foreground">{label}</dt>
-      <dd className="mt-1 text-xl font-semibold tracking-tight text-foreground tabular-nums [overflow-wrap:anywhere]">{children}</dd>
-      {note && <dd className="mt-0.5 text-xs text-subtle-foreground">{note}</dd>}
-    </div>
-  );
-}
-
-function Heading({ title, hint, link }: { title: string; hint: string; link: ReactNode }) {
+function ReportSectionHeader({ title, hint, info, link }: { title: string; hint: string; info?: string | undefined; link: ReactNode }) {
   return (
     <div className="mb-3 flex flex-wrap items-end justify-between gap-x-4 gap-y-1">
       <div>
-        <h2 className="text-base font-semibold text-foreground">{title}</h2>
+        <div className="flex items-center gap-1">
+          <h2 className="text-base font-semibold text-foreground">{title}</h2>
+          {info && (
+            <InfoPopover label={title} title={title} side="bottom" align="start">
+              {info}
+            </InfoPopover>
+          )}
+        </div>
         <p className="text-xs text-subtle-foreground">{hint}</p>
       </div>
       <div className="text-sm">{link}</div>
@@ -58,7 +58,7 @@ export function ConversationsPanel({ slug }: { slug: string }) {
   return (
     <div className="space-y-6">
       <section aria-label={t('title')}>
-        <Heading
+        <ReportSectionHeader
           title={t('title')}
           hint={t('hint')}
           link={
@@ -72,14 +72,12 @@ export function ConversationsPanel({ slug }: { slug: string }) {
         ) : !counts.data ? (
           <CardSkeleton />
         ) : (
-          <Card className="block p-4">
-            <dl className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-              <Stat label={t('new')}>{f.number(counts.data.new)}</Stat>
-              <Stat label={t('pending')}>{f.number(counts.data.pending)}</Stat>
-              <Stat label={t('resolved')}>{f.number(counts.data.resolved)}</Stat>
-              <Stat label={t('unread')}>{f.number(counts.data.unread)}</Stat>
-            </dl>
-          </Card>
+          <StatStrip columns={4}>
+            <StatCard label={t('new')} value={f.number(counts.data.new)} />
+            <StatCard label={t('pending')} value={f.number(counts.data.pending)} />
+            <StatCard label={t('resolved')} value={f.number(counts.data.resolved)} />
+            <StatCard label={t('unread')} value={f.number(counts.data.unread)} />
+          </StatStrip>
         )}
       </section>
       <ConversationDraftOutcomesPanel />
@@ -122,12 +120,18 @@ function SalesAnalyticsSection({
   const insightsResult = insightsByDays[days] ?? null;
   const insightsError = errorByDays[days];
   const pct = (value: number | null) => (value === null ? t('dash') : t('pct', { value: f.number(value) }));
+  const maxReached = Math.max(1, ...analytics.funnel.map((r) => r.reachedCount));
 
   return (
     <div className="space-y-4 pt-2" data-testid="sales-funnel-analytics">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h3 className="text-sm font-semibold text-foreground">{t('analyticsTitle')}</h3>
+          <div className="flex items-center gap-1">
+            <h3 className="text-sm font-semibold text-foreground">{t('analyticsTitle')}</h3>
+            <InfoPopover label={t('analyticsTitle')} title={t('analyticsTitle')} side="bottom" align="start">
+              {t('cohortNote')}
+            </InfoPopover>
+          </div>
           <p className="text-xs text-subtle-foreground">{t('analyticsHint')}</p>
         </div>
         <NativeSelect
@@ -151,34 +155,48 @@ function SalesAnalyticsSection({
         <Empty title={t('empty')} hint={t('emptyHint')} />
       ) : (
         <>
-          <Card className="block p-4">
-            <dl className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-              <Stat label={t('funnelDeals')} note={t('dealCount', { count: analytics.totalDeals })}>
-                {f.money(analytics.totalAmount)}
-              </Stat>
-              <Stat label={t('winRate')} note={t('wonLostRatio', { won: f.number(analytics.wonCount), lost: f.number(analytics.lostCount) })}>
-                {pct(analytics.winRatePct)}
-              </Stat>
-              <Stat label={t('avgCycle')}>
-                {analytics.avgCycleDays === null ? t('dash') : t('cycleDays', { days: f.number(analytics.avgCycleDays) })}
-              </Stat>
-            </dl>
-          </Card>
+          <StatStrip columns={3} className="grid-cols-1 sm:grid-cols-3">
+            <StatCard
+              label={t('funnelDeals')}
+              value={<MoneyText>{f.money(analytics.totalAmount)}</MoneyText>}
+              hint={t('dealCount', { count: analytics.totalDeals })}
+            />
+            <StatCard
+              label={t('winRate')}
+              value={pct(analytics.winRatePct)}
+              hint={t('wonLostRatio', { won: f.number(analytics.wonCount), lost: f.number(analytics.lostCount) })}
+            />
+            <StatCard
+              label={t('avgCycle')}
+              value={analytics.avgCycleDays === null ? t('dash') : t('cycleDays', { days: f.number(analytics.avgCycleDays) })}
+            />
+          </StatStrip>
 
           {analytics.funnel.length > 0 && (
             <div className="space-y-2">
               <h4 className="text-xs font-semibold text-subtle-foreground">{t('funnelHeading')}</h4>
               <DataTable head={[t('stage'), t('reached'), t('currentInStage'), t('amount'), t('stepConv'), t('topConv')]} numeric={[1, 2, 3, 4, 5]}>
-                {analytics.funnel.map((row) => (
-                  <TableRow key={row.stageId} data-testid="sales-funnel-row">
-                    <TableCell className="text-sm">{row.name}</TableCell>
-                    <TableCell className="text-right text-sm tabular-nums">{f.number(row.reachedCount)}</TableCell>
-                    <TableCell className="text-right text-sm tabular-nums">{f.number(row.currentCount)}</TableCell>
-                    <TableCell className="text-right text-sm tabular-nums">{f.money(row.reachedAmount)}</TableCell>
-                    <TableCell className="text-right text-sm tabular-nums">{pct(row.conversionFromPrevPct)}</TableCell>
-                    <TableCell className="text-right text-sm tabular-nums">{pct(row.conversionFromTopPct)}</TableCell>
-                  </TableRow>
-                ))}
+                {analytics.funnel.map((row) => {
+                  const barPct = Math.min(100, Math.max(0, row.conversionFromTopPct ?? Math.round((row.reachedCount / maxReached) * 100)));
+                  return (
+                    <TableRow key={row.stageId} data-testid="sales-funnel-row">
+                      <TableCell className="text-sm">
+                        <span>{row.name}</span>
+                        <div aria-hidden="true" className="mt-1 h-1.5 w-full max-w-36 overflow-hidden rounded-full bg-muted">
+                          <div
+                            className="h-full origin-left rounded-full bg-primary motion-safe:transition-transform motion-safe:duration-300 motion-safe:ease-out motion-safe:starting:scale-x-0"
+                            style={{ width: `${barPct}%` }}
+                          />
+                        </div>
+                      </TableCell>
+                      <TableCell className="text-right text-sm tabular-nums">{f.number(row.reachedCount)}</TableCell>
+                      <TableCell className="text-right text-sm tabular-nums">{f.number(row.currentCount)}</TableCell>
+                      <TableCell className="text-right text-sm tabular-nums">{f.money(row.reachedAmount)}</TableCell>
+                      <TableCell className="text-right text-sm tabular-nums">{pct(row.conversionFromPrevPct)}</TableCell>
+                      <TableCell className="text-right text-sm tabular-nums">{pct(row.conversionFromTopPct)}</TableCell>
+                    </TableRow>
+                  );
+                })}
               </DataTable>
             </div>
           )}
@@ -186,7 +204,9 @@ function SalesAnalyticsSection({
           <div className="space-y-2">
             <h4 className="text-xs font-semibold text-subtle-foreground">{t('lostReasonsHeading')}</h4>
             {analytics.lostReasons.length === 0 ? (
-              <p className="text-xs text-subtle-foreground" data-testid="sales-lost-reasons-empty">{t('lostReasonsEmpty')}</p>
+              <div data-testid="sales-lost-reasons-empty">
+                <Empty compact title={t('lostReasonsEmpty')} />
+              </div>
             ) : (
               <DataTable head={[t('lostReasonCol'), t('lostCategoryCol'), t('deals'), t('amount'), t('lostShareCol')]} numeric={[2, 3, 4]}>
                 {analytics.lostReasons.map((item, idx) => (
@@ -240,8 +260,6 @@ function SalesAnalyticsSection({
               </div>
             )}
           </Card>
-
-          <p className="text-xs text-subtle-foreground">{t('cohortNote')}</p>
         </>
       )}
     </div>
@@ -268,7 +286,7 @@ export function SalesPanel({ slug }: { slug: string }) {
 
   return (
     <section aria-label={t('title')}>
-      <Heading title={t('title')} hint={t('hint')} link={link} />
+      <ReportSectionHeader title={t('title')} hint={t('hint')} info={t('closedNote')} link={link} />
       {board.error && !analytics.data ? (
         <ErrorText>{errorMessage(board.error)}</ErrorText>
       ) : !board.data && !analytics.data ? (
@@ -282,19 +300,23 @@ export function SalesPanel({ slug }: { slug: string }) {
         <div className="space-y-4">
           {board.data && dealCount > 0 && (
             <>
-              <Card className="block p-4">
-                <dl className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-                  <Stat label={t('openDeals')} note={t('dealCount', { count: totals.open.deals })}>
-                    {f.money(totals.open.amount)}
-                  </Stat>
-                  <Stat label={t('won')} note={t('dealCount', { count: totals.won.deals })}>
-                    {f.money(totals.won.amount)}
-                  </Stat>
-                  <Stat label={t('lost')} note={t('dealCount', { count: totals.lost.deals })}>
-                    {f.money(totals.lost.amount)}
-                  </Stat>
-                </dl>
-              </Card>
+              <StatStrip columns={3} className="grid-cols-1 sm:grid-cols-3">
+                <StatCard
+                  label={t('openDeals')}
+                  value={<MoneyText>{f.money(totals.open.amount)}</MoneyText>}
+                  hint={t('dealCount', { count: totals.open.deals })}
+                />
+                <StatCard
+                  label={t('won')}
+                  value={<MoneyText>{f.money(totals.won.amount)}</MoneyText>}
+                  hint={t('dealCount', { count: totals.won.deals })}
+                />
+                <StatCard
+                  label={t('lost')}
+                  value={<MoneyText>{f.money(totals.lost.amount)}</MoneyText>}
+                  hint={t('dealCount', { count: totals.lost.deals })}
+                />
+              </StatStrip>
               <DataTable head={[t('stage'), t('deals'), t('amount')]} numeric={[1, 2]}>
                 {columns.map((column) => (
                   <TableRow key={column.stage.id}>
@@ -304,7 +326,6 @@ export function SalesPanel({ slug }: { slug: string }) {
                   </TableRow>
                 ))}
               </DataTable>
-              <p className="text-xs text-subtle-foreground">{t('closedNote')}</p>
             </>
           )}
           {analytics.error ? (
@@ -336,7 +357,7 @@ export function QuotesPanel({ slug }: { slug: string }) {
   const total = report.data ? report.data.byStatus.reduce((n, s) => n + s.count, 0) : 0;
   return (
     <section aria-label={t('title')}>
-      <Heading title={t('title')} hint={t('hint')} link={link} />
+      <ReportSectionHeader title={t('title')} hint={t('hint')} info={t('note')} link={link} />
       <div className="mb-3 max-w-xs">
         <label htmlFor="quote-report-period" className="mb-1 block text-xs text-subtle-foreground">
           {t('period')}
@@ -360,22 +381,32 @@ export function QuotesPanel({ slug }: { slug: string }) {
         <Empty title={t('empty')} hint={t('emptyHint')} />
       ) : (
         <div className="space-y-4">
-          <Card className="block p-4">
-            <dl className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-              <Stat label={t('sent')} note={t('count', { count: report.data.sent.count })}>
-                {f.money(report.data.sent.total)}
-              </Stat>
-              <Stat label={t('waiting')} note={t('count', { count: of('sent')?.count ?? 0 })}>
-                {f.money(of('sent')?.total ?? '0')}
-              </Stat>
-              <Stat label={t('accepted')} note={t('count', { count: of('accepted')?.count ?? 0 })}>
-                {f.money(of('accepted')?.total ?? '0')}
-              </Stat>
-              <Stat label={t('declined')} note={t('count', { count: of('declined')?.count ?? 0 })}>
-                {f.money(of('declined')?.total ?? '0')}
-              </Stat>
-            </dl>
-          </Card>
+          <StatStrip columns={4}>
+            <StatCard
+              density="compact"
+              label={t('sent')}
+              value={<MoneyText>{f.money(report.data.sent.total)}</MoneyText>}
+              hint={t('count', { count: report.data.sent.count })}
+            />
+            <StatCard
+              density="compact"
+              label={t('waiting')}
+              value={<MoneyText>{f.money(of('sent')?.total ?? '0')}</MoneyText>}
+              hint={t('count', { count: of('sent')?.count ?? 0 })}
+            />
+            <StatCard
+              density="compact"
+              label={t('accepted')}
+              value={<MoneyText>{f.money(of('accepted')?.total ?? '0')}</MoneyText>}
+              hint={t('count', { count: of('accepted')?.count ?? 0 })}
+            />
+            <StatCard
+              density="compact"
+              label={t('declined')}
+              value={<MoneyText>{f.money(of('declined')?.total ?? '0')}</MoneyText>}
+              hint={t('count', { count: of('declined')?.count ?? 0 })}
+            />
+          </StatStrip>
           <DataTable head={[t('status'), t('quotes'), t('amount')]} numeric={[1, 2]}>
             {report.data.byStatus.map((s) => (
               <TableRow key={s.status}>
@@ -385,7 +416,6 @@ export function QuotesPanel({ slug }: { slug: string }) {
               </TableRow>
             ))}
           </DataTable>
-          <p className="text-xs text-subtle-foreground">{t('note')}</p>
         </div>
       )}
     </section>
@@ -423,7 +453,7 @@ export function PostsPanel({ slug, labelId = '', onLabel = () => undefined }: { 
   );
   return (
     <section aria-label={title} data-testid="reports-posts" className="space-y-4">
-      <Heading
+      <ReportSectionHeader
         title={title}
         hint={t('hint')}
         link={
@@ -457,6 +487,7 @@ export function PostsPanel({ slug, labelId = '', onLabel = () => undefined }: { 
 // One ad account's figures for this month, in the account's own currency: no figure is converted between accounts.
 function AdsRow({ account }: { account: AdAccountView }) {
   const t = useTranslations('reports.ads');
+  const common = useTranslations('common');
   const f = useFormat();
   const ready = hasFigures(account);
   const days = adsRange('thisMonth', account.timeZone, new Date());
@@ -465,7 +496,7 @@ function AdsRow({ account }: { account: AdAccountView }) {
   const total = summary.data?.total;
   const cell = (value: ReactNode) => <TableCell className="text-right text-sm tabular-nums">{value}</TableCell>;
   return (
-    <TableRow>
+    <TableRow aria-busy={ready && !summary.error && !total ? true : undefined}>
       <TableCell className="text-sm font-medium text-foreground">{account.name}</TableCell>
       {!ready ? (
         <TableCell colSpan={4} className="text-sm text-muted-foreground">
@@ -476,9 +507,14 @@ function AdsRow({ account }: { account: AdAccountView }) {
           {errorMessage(summary.error)}
         </TableCell>
       ) : !total ? (
-        <TableCell colSpan={4} className="text-sm text-muted-foreground">
-          …
-        </TableCell>
+        <>
+          {[0, 1, 2, 3].map((i) => (
+            <TableCell key={i} className="text-right">
+              {i === 0 && <span className="sr-only">{common('loading')}</span>}
+              <Skeleton className="ml-auto h-3.5 w-16" />
+            </TableCell>
+          ))}
+        </>
       ) : (
         <>
           {cell(f.money(total.spend, currency))}
@@ -498,7 +534,7 @@ export function AdsPanel({ slug }: { slug: string }) {
   const accounts = useQuery(orpc.ads.accounts.queryOptions());
   return (
     <section aria-label={t('title')}>
-      <Heading
+      <ReportSectionHeader
         title={t('title')}
         hint={t('hint')}
         link={

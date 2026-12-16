@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type RefObject } from 'react';
 import { useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect } from '@ludy/ui/components/native-select';
+import { Skeleton } from '@ludy/ui/components/skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
+import { cn } from '@ludy/ui/lib/utils';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { EntityHeaderBar } from '../components/entity-header-bar.tsx';
 import { AgendaAttach } from '../components/meeting-agenda.tsx';
@@ -50,20 +52,26 @@ import { MeetingSpeakingStyle } from '../components/meeting-speaking-style.tsx';
 import { MeetingTalkTime } from '../components/meeting-talk-time.tsx';
 import { MeetingTrackerHits } from '../components/meeting-trackers.tsx';
 import { MeetingTranscript, clock } from '../components/meeting-transcript.tsx';
-import { PlaybackSpeed } from '../components/playback-speed.tsx';
-import type { TranscriptRedacted } from '@ludy/kernel-contract';
+import { MeetingMiniPlayer } from '../components/meeting-mini-player.tsx';
+import { SmoothDisclosure } from '../components/smooth-disclosure.tsx';
+import type { MeetingDetail, TranscriptRedacted } from '@ludy/kernel-contract';
 import { RecordNotesPanel, notesInstalled } from '../components/notes-panel.tsx';
 import { RoadmapSignalModal } from '../components/roadmap-signal-modal.tsx';
 import { StepUpPrompt } from '../components/two-factor.tsx';
 import { RecordingStoppedNote } from '../components/recording-stopped.tsx';
-import { Empty, ErrorText, ListSkeleton, PageCanvas, ScreenTitle } from '../components/ui.tsx';
+import { Empty, ErrorText, PageCanvas, ScreenTitle } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { apiFetch, errorMessage, fetchVideoTicket, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
+import { isMeetingDetailTab, parseMeetingDetailTab, syncMeetingDetailTabUrl, type MeetingDetailTab } from '../lib/meeting-detail-tab.ts';
+import { useMediaQuery } from '../lib/media.ts';
 import { installedModules } from '../lib/org-modules.ts';
 import { applyRate, readStoredRate, seekPlayers, storeRate, type PlaybackRate } from '../lib/playback.ts';
 import { toast } from '../lib/toast.ts';
 import type { TranscriptFocus } from '../lib/transcript-focus.ts';
 import { createVideoTicketPlayer, videoStreamUrl, type VideoTicketPlayer } from '../lib/video-ticket.ts';
+import '../styles/meetings-detail-ux.css';
+
+const LG_DESKTOP_QUERY = '(min-width: 64rem)';
 
 const CONSENT_KEYS = { told_at_start: 'toldAtStart', in_invite: 'inInvite', in_writing: 'inWriting', in_call_chat: 'inCallChat', platform_notice: 'platformNotice' } as const;
 
@@ -74,10 +82,311 @@ const STATUS_VARIANTS: Record<string, 'default' | 'secondary' | 'outline' | 'des
   error: 'destructive',
 };
 
-type MeetingDetailTab = 'summary' | 'transcript' | 'followup' | 'settings';
+export function MeetingDetailSkeleton({ label }: { label: string }) {
+  return (
+    <PageCanvas variant="wide" className="min-w-0 space-y-0">
+      <div data-testid="meeting-detail-skeleton" aria-busy="true" className="meetings-detail-root min-w-0 space-y-6">
+        <span className="sr-only">{label}</span>
+        <div className="mb-3">
+          <Skeleton className="h-5 w-32" />
+        </div>
+        <div className="flex min-h-14 flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-2.5 md:px-6">
+          <Skeleton className="h-5 w-48 max-w-full" />
+          <div className="flex flex-wrap items-center gap-2">
+            <Skeleton className="h-7 w-24" />
+            <Skeleton className="h-7 w-24" />
+            <Skeleton className="h-7 w-24" />
+            <Skeleton className="h-7 w-24" />
+          </div>
+          <div className="flex items-center gap-2">
+            <Skeleton className="h-8 w-24" />
+            <Skeleton className="h-8 w-24" />
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Skeleton className="h-5 w-20 rounded-full" />
+          <Skeleton className="h-5 w-24 rounded-full" />
+          <Skeleton className="h-4 w-44" />
+        </div>
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1.05fr)_minmax(0,1fr)] lg:items-start">
+          <div className="min-w-0 space-y-6">
+            <div className="space-y-3 rounded-xl border border-border bg-card p-4">
+              <Skeleton className="h-5 w-40" />
+              <Skeleton className="h-3.5 w-64 max-w-full" />
+              <Skeleton className="h-3.5 w-full" />
+              <Skeleton className="h-3.5 w-11/12" />
+              <Skeleton className="h-3.5 w-4/5" />
+            </div>
+            <div className="space-y-2.5 rounded-xl border border-border bg-card p-4">
+              <Skeleton className="h-4 w-36" />
+              <Skeleton className="h-3.5 w-full" />
+              <Skeleton className="h-3.5 w-3/4" />
+            </div>
+          </div>
+          <div className="min-w-0 space-y-6">
+            <div className="space-y-2.5 rounded-xl border border-border bg-card p-3">
+              <div className="flex items-center gap-2">
+                <Skeleton className="h-8 w-9" />
+                <Skeleton className="h-8 w-14" />
+                <Skeleton className="h-8 w-14" />
+                <Skeleton className="ml-auto h-4 w-20" />
+              </div>
+              <Skeleton className="h-2.5 w-full rounded-full" />
+              <div className="flex items-center justify-between gap-2">
+                <Skeleton className="h-7 w-44" />
+                <Skeleton className="h-7 w-28" />
+              </div>
+            </div>
+            <div className="space-y-3 rounded-xl border border-border bg-card p-4">
+              <Skeleton className="h-5 w-32" />
+              <Skeleton className="h-3.5 w-56 max-w-full" />
+              <div className="space-y-2 pt-1">
+                <Skeleton className="h-12 w-full" />
+                <Skeleton className="h-12 w-full" />
+                <Skeleton className="h-12 w-full" />
+                <Skeleton className="h-12 w-full" />
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </PageCanvas>
+  );
+}
+
+interface MeetingSyncedMediaColumnProps {
+  id: string;
+  meeting: MeetingDetail;
+  seg: string | undefined;
+  jump: TranscriptFocus | undefined;
+  externalSeek: { second: number; token: number } | undefined;
+  showMediaAndTranscript: boolean;
+  isTwoColumnDesktop: boolean;
+  audioRef: RefObject<HTMLAudioElement | null>;
+  videoRef: RefObject<HTMLVideoElement | null>;
+  videoPlayer: RefObject<VideoTicketPlayer | null>;
+  audioUrl: string | null;
+  videoUrl: string | null;
+  audioLoading: boolean;
+  videoLoading: boolean;
+  audioError: string | null;
+  videoError: string | null;
+  rate: PlaybackRate;
+  onRateChange: (rate: PlaybackRate) => void;
+  onTranscriptSeek: (second: number) => void;
+  canHaveDraftRedactions: boolean;
+  onOpenRedaction: () => void;
+  lastRedacted: TranscriptRedacted | null;
+  showDone: boolean;
+  doneRef: RefObject<HTMLDivElement | null>;
+  redactedEpoch: number;
+}
+
+// Localizes 4Hz playback state updates inside the synced media column so primary summary/follow-up tabs do not re-render on timeupdate ticks (#9221).
+function MeetingSyncedMediaColumn({
+  id,
+  meeting,
+  seg,
+  jump,
+  externalSeek,
+  showMediaAndTranscript,
+  isTwoColumnDesktop,
+  audioRef,
+  videoRef,
+  videoPlayer,
+  audioUrl,
+  videoUrl,
+  audioLoading,
+  videoLoading,
+  audioError,
+  videoError,
+  rate,
+  onRateChange,
+  onTranscriptSeek,
+  canHaveDraftRedactions,
+  onOpenRedaction,
+  lastRedacted,
+  showDone,
+  doneRef,
+  redactedEpoch,
+}: MeetingSyncedMediaColumnProps) {
+  const t = useTranslations('meetings');
+  const [currentTimeSeconds, setCurrentTimeSeconds] = useState<number | null>(null);
+  const [isMediaPlaying, setIsMediaPlaying] = useState(false);
+  const [autoFollowEnabled, setAutoFollowEnabled] = useState(true);
+  const sidePaneRef = useRef<HTMLDivElement | null>(null);
+  const miniPlayerRef = useRef<HTMLElement | null>(null);
+  const isLgDesktop = useMediaQuery(LG_DESKTOP_QUERY);
+  const usesSplitScrollContainer = isTwoColumnDesktop && isLgDesktop;
+
+  useEffect(() => {
+    setCurrentTimeSeconds(null);
+    setIsMediaPlaying(false);
+  }, [id]);
+
+  useEffect(() => {
+    if (externalSeek) {
+      setCurrentTimeSeconds(externalSeek.second);
+    }
+  }, [externalSeek]);
+
+  const isMediaLoading = audioLoading || videoLoading;
+  const hasMiniPlayerVisible = Boolean(audioUrl || videoUrl || isMediaLoading);
+
+  useLayoutEffect(() => {
+    const sidePane = sidePaneRef.current;
+    if (!sidePane) return;
+    if (!showMediaAndTranscript || !hasMiniPlayerVisible) {
+      sidePane.style.removeProperty('scroll-padding-top');
+      sidePane.style.removeProperty('--meetings-mini-player-scroll-margin');
+      return;
+    }
+
+    const measure = () => {
+      const player = miniPlayerRef.current;
+      const height = player ? Math.ceil(player.getBoundingClientRect().height) : 0;
+      if (usesSplitScrollContainer) {
+        sidePane.style.setProperty('scroll-padding-top', `${Math.max(height, 1) + 8}px`);
+        sidePane.style.setProperty('--meetings-mini-player-scroll-margin', '0px');
+      } else {
+        sidePane.style.removeProperty('scroll-padding-top');
+        // Clear org-layout's 48px root scroll-padding-top plus top-14 (56px) sticky offset (+16px beyond player height).
+        sidePane.style.setProperty('--meetings-mini-player-scroll-margin', height > 0 ? `${height + 16}px` : '8.5rem');
+      }
+    };
+
+    measure();
+    const player = miniPlayerRef.current;
+    const observer = typeof ResizeObserver !== 'undefined' && player ? new ResizeObserver(measure) : null;
+    if (observer && player) observer.observe(player);
+    return () => {
+      observer?.disconnect();
+      sidePane.style.removeProperty('scroll-padding-top');
+      sidePane.style.removeProperty('--meetings-mini-player-scroll-margin');
+    };
+  }, [hasMiniPlayerVisible, usesSplitScrollContainer, showMediaAndTranscript, audioUrl, videoUrl, audioLoading, videoLoading]);
+
+  const seekFromMiniPlayer = (second: number) => {
+    if (seekPlayers([audioRef.current, videoRef.current], second)) {
+      setCurrentTimeSeconds(second);
+    }
+  };
+
+  return (
+    <div
+      ref={sidePaneRef}
+      className={cn(
+        'meetings-detail-side-pane min-w-0 space-y-6',
+        isTwoColumnDesktop && 'lg:sticky lg:top-16 lg:max-h-[calc(100dvh-5rem)] lg:overflow-y-auto lg:pr-1',
+      )}
+      data-has-mini-player={hasMiniPlayerVisible ? 'true' : undefined}
+      hidden={!showMediaAndTranscript}
+      data-testid="meeting-detail-media-pane"
+    >
+      <MeetingMiniPlayer
+        key={`mini-player-${id}`}
+        containerRef={miniPlayerRef}
+        audioRef={audioRef}
+        videoRef={videoRef}
+        hasAudioSource={Boolean(audioUrl)}
+        hasVideoSource={Boolean(videoUrl)}
+        isMediaLoading={isMediaLoading}
+        currentTimeSeconds={currentTimeSeconds}
+        autoFollow={autoFollowEnabled}
+        isPlaying={isMediaPlaying}
+        rate={rate}
+        {...(isTwoColumnDesktop ? { stickyClassName: 'lg:top-0' } : {})}
+        onTimeChange={setCurrentTimeSeconds}
+        onPlayingChange={setIsMediaPlaying}
+        onSeekSeconds={seekFromMiniPlayer}
+        onAutoFollowChange={setAutoFollowEnabled}
+        onRateChange={onRateChange}
+      />
+
+      {/* Persistent media player: stays mounted across tabs so playback position and seekPlayers() never reset */}
+      {(meeting.hasAudio || meeting.hasVideo) && (
+        <SmoothDisclosure
+          defaultOpen
+          openLabel={t('detail.mediaPlayerToggleHide')}
+          closedLabel={t('detail.mediaPlayerToggleShow')}
+          toggleTestId="meeting-media-disclosure-toggle"
+          contentTestId="meeting-media-disclosure-panel"
+        >
+          <div className="space-y-6 px-1 pt-2 pb-1">
+            {meeting.hasAudio && (
+              <Card>
+                <CardHeader>
+                  <CardTitle role="heading" aria-level={2} className="text-base font-medium">{t('detail.audioPlayerTitle')}</CardTitle>
+                </CardHeader>
+                <CardContent>
+                  {audioLoading && <div role="status" className="text-xs text-muted-foreground">{t('detail.loadingMedia')}</div>}
+                  {audioError && <ErrorText>{audioError}</ErrorText>}
+                  {audioUrl && (
+                    <audio ref={audioRef} controls aria-label={t('detail.audioPlayerTitle')} className="w-full" src={audioUrl} onLoadedMetadata={() => applyRate(rate, [audioRef.current])} />
+                  )}
+                </CardContent>
+              </Card>
+            )}
+
+            {meeting.hasVideo && (
+              <Card>
+                <CardHeader>
+                  <CardTitle role="heading" aria-level={2} className="text-base font-medium">{t('detail.videoPlayerTitle')}</CardTitle>
+                </CardHeader>
+                <CardContent>
+                  {videoLoading && <div role="status" className="text-xs text-muted-foreground">{t('detail.loadingMedia')}</div>}
+                  {videoError && <ErrorText>{videoError}</ErrorText>}
+                  {videoUrl && (
+                    <video
+                      ref={videoRef}
+                      controls
+                      aria-label={t('detail.videoPlayerTitle')}
+                      preload="metadata"
+                      className="w-full max-h-96 rounded-lg bg-muted"
+                      src={videoUrl}
+                      onLoadedMetadata={() => {
+                        applyRate(rate, [videoRef.current]);
+                        videoPlayer.current?.mediaLoaded();
+                      }}
+                      onError={() => videoPlayer.current?.mediaError()}
+                    />
+                  )}
+                </CardContent>
+              </Card>
+            )}
+          </div>
+        </SmoothDisclosure>
+      )}
+
+      {/* The transcript: the recorder's draft, or what was shared with the meeting */}
+      <MeetingTranscript
+        key={`transcript-${id}`}
+        meetingId={id}
+        {...(seg ? { focusSegmentId: seg } : {})}
+        focusSecond={jump}
+        currentTimeSeconds={currentTimeSeconds}
+        autoFollow={showMediaAndTranscript && autoFollowEnabled && isMediaPlaying}
+        {...(audioUrl || videoUrl ? { onSeek: onTranscriptSeek } : {})}
+        platformCut={meeting.platformTranscriptCut}
+        redaction={{
+          queryEnabled: canHaveDraftRedactions,
+          onOpen: onOpenRedaction,
+          lastRedacted,
+          showDone,
+          doneRef,
+          redactedEpoch,
+        }}
+      />
+
+      {/* Who did the talking (#4765): talk time, turns and longest stretch per speaker, worked out in code from the lines above, no AI */}
+      <MeetingTalkTime key={`talk-time-${id}`} meetingId={id} />
+    </div>
+  );
+}
 
 export function MeetingDetailPage() {
   const t = useTranslations('meetings');
+  const tc = useTranslations('common');
   const tn = useTranslations('notes');
   const f = useFormat();
   const navigate = useNavigate();
@@ -85,7 +394,26 @@ export function MeetingDetailPage() {
   // A search hit names the transcript line to open at (L2, #2589).
   const { seg } = useSearch({ strict: false }) as { seg?: string };
 
-  const [activeTab, setActiveTab] = useState<MeetingDetailTab>(() => (seg ? 'transcript' : 'summary'));
+  const [activeTab, setActiveTab] = useState<MeetingDetailTab>(() => {
+    try {
+      return parseMeetingDetailTab(typeof window !== 'undefined' ? window.location.search : '', seg);
+    } catch {
+      return seg ? 'transcript' : 'summary';
+    }
+  });
+  const selectTab = (next: string) => {
+    if (!isMeetingDetailTab(next)) return;
+    setActiveTab(next);
+    syncMeetingDetailTabUrl(next);
+  };
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+    const onPopState = () => {
+      setActiveTab(parseMeetingDetailTab(window.location.search));
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
 
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [redactionOpen, setRedactionOpen] = useState(false);
@@ -110,13 +438,16 @@ export function MeetingDetailPage() {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   // A chapter was clicked (#3844): the transcript goes to its line, and a recording that is already loaded is set to that second (it is never started by the click).
   const [jump, setJump] = useState<TranscriptFocus | undefined>(undefined);
+  const [externalSeek, setExternalSeek] = useState<{ second: number; token: number } | undefined>(undefined);
   const [roadmapSignalOpen, setRoadmapSignalOpen] = useState(false);
   const tRoadmap = useTranslations('projects.roadmap.admin');
   // The page links to another meeting in place: a jump to a line of one meeting never carries over to the next.
   useEffect(() => {
     setJump(undefined);
+    setExternalSeek(undefined);
     setRoadmapSignalOpen(false);
-    setActiveTab(seg ? 'transcript' : 'summary');
+    const search = typeof window !== 'undefined' ? window.location.search : '';
+    setActiveTab(parseMeetingDetailTab(search, seg));
   }, [id, seg]);
   // The speed of the recording player (#4816), remembered in this browser; a browser resets it when a source loads, so it is applied again then.
   const [rate, setRate] = useState<PlaybackRate>(() => readStoredRate());
@@ -128,14 +459,19 @@ export function MeetingDetailPage() {
     applyRate(rate, [audioRef.current, videoRef.current]);
   }, [rate, audioUrl, videoUrl]);
   const jumpTo = (second: number, speaker?: string) => {
-    setActiveTab('transcript');
+    selectTab('transcript');
     setJump((j) => ({ second, speaker, token: (j?.token ?? 0) + 1 }));
-    seekPlayers([audioRef.current, videoRef.current], second);
+    if (seekPlayers([audioRef.current, videoRef.current], second)) {
+      setExternalSeek((s) => ({ second, token: (s?.token ?? 0) + 1 }));
+    }
   };
   // A click on the time of a transcript line (#4816): the players that are loaded go to its start; nothing is marked or started.
   // The players sit above the transcript, so a short notice says that the click did something.
   const seekTo = (second: number) => {
-    if (seekPlayers([audioRef.current, videoRef.current], second)) toast(t('detail.seekedTo', { time: clock(second) }), 'success');
+    if (seekPlayers([audioRef.current, videoRef.current], second)) {
+      setExternalSeek((s) => ({ second, token: (s?.token ?? 0) + 1 }));
+      toast(t('detail.seekedTo', { time: clock(second) }), 'success');
+    }
   };
   const videoPlayer = useRef<VideoTicketPlayer | null>(null);
 
@@ -332,7 +668,7 @@ export function MeetingDetailPage() {
   });
 
   if (meetingQuery.isPending && !meetingQuery.error) {
-    return <ListSkeleton />;
+    return <MeetingDetailSkeleton label={tc('loading')} />;
   }
 
   if (meetingQuery.error || !meeting) {
@@ -354,6 +690,8 @@ export function MeetingDetailPage() {
 
   const showMediaAndTranscript = activeTab === 'summary' || activeTab === 'transcript';
   const showLinks = activeTab === 'summary' || activeTab === 'settings';
+  const hasSideWorkspace = Boolean(meeting.hasAudio || meeting.hasVideo || hasTranscript || meeting.isRecorder);
+  const isTwoColumnDesktop = activeTab === 'summary' && hasSideWorkspace;
 
   return (
     <PageCanvas variant="wide" className="min-w-0 space-y-0">
@@ -363,7 +701,7 @@ export function MeetingDetailPage() {
           <span aria-hidden="true">&larr;</span> {t('detail.back')}
         </Link>
       </div>
-      <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as MeetingDetailTab)} className="min-w-0 gap-0">
+      <Tabs value={activeTab} onValueChange={selectTab} className="meetings-detail-root min-w-0 gap-0">
         <EntityHeaderBar
           className="static z-auto mb-6 max-w-full rounded-xl border border-border px-4 py-2.5 md:px-6"
           title={meeting.title}
@@ -467,59 +805,20 @@ export function MeetingDetailPage() {
           {/* An import the member started (C1, #3173): its copied audio is claimed here too */}
           <ImportAutoClaim />
 
-          {/* Persistent media player: stays mounted across tabs so playback position and seekPlayers() never reset */}
-          {(meeting.hasAudio || meeting.hasVideo) && (
-            <div className="space-y-6" hidden={!showMediaAndTranscript}>
-              {meeting.hasAudio && (
-                <Card>
-                  <CardHeader>
-                    <CardTitle role="heading" aria-level={2} className="text-base font-medium">{t('detail.audioPlayerTitle')}</CardTitle>
-                  </CardHeader>
-                  <CardContent>
-                    {audioLoading && <div role="status" className="text-xs text-muted-foreground">{t('detail.loadingMedia')}</div>}
-                    {audioError && <ErrorText>{audioError}</ErrorText>}
-                    {audioUrl && (
-                      <div className="space-y-2">
-                        <audio ref={audioRef} controls aria-label={t('detail.audioPlayerTitle')} className="w-full" src={audioUrl} onLoadedMetadata={() => applyRate(rate, [audioRef.current])} />
-                        <PlaybackSpeed rate={rate} onChange={pickRate} />
-                      </div>
-                    )}
-                  </CardContent>
-                </Card>
-              )}
-
-              {meeting.hasVideo && (
-                <Card>
-                  <CardHeader>
-                    <CardTitle role="heading" aria-level={2} className="text-base font-medium">{t('detail.videoPlayerTitle')}</CardTitle>
-                  </CardHeader>
-                  <CardContent>
-                    {videoLoading && <div role="status" className="text-xs text-muted-foreground">{t('detail.loadingMedia')}</div>}
-                    {videoError && <ErrorText>{videoError}</ErrorText>}
-                    {videoUrl && (
-                      <video
-                        ref={videoRef}
-                        controls
-                        aria-label={t('detail.videoPlayerTitle')}
-                        preload="metadata"
-                        className="w-full max-h-96 rounded-lg bg-muted"
-                        src={videoUrl}
-                        onLoadedMetadata={() => {
-                          applyRate(rate, [videoRef.current]);
-                          videoPlayer.current?.mediaLoaded();
-                        }}
-                        onError={() => videoPlayer.current?.mediaError()}
-                      />
-                    )}
-                    {videoUrl && <PlaybackSpeed rate={rate} onChange={pickRate} />}
-                  </CardContent>
-                </Card>
-              )}
-            </div>
-          )}
-
-          {/* Summary & Notes tab */}
-          <TabsContent value="summary" keepMounted className="min-w-0 space-y-6" data-testid="meeting-detail-panel-summary">
+          <div
+            className={cn(
+              'min-w-0',
+              isTwoColumnDesktop
+                ? 'grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1.05fr)_minmax(0,1fr)] lg:items-start'
+                : 'space-y-6',
+            )}
+            data-testid="meeting-detail-workspace"
+            data-layout={isTwoColumnDesktop ? 'split' : 'single'}
+          >
+            {/* Primary column: tab panels and linked records */}
+            <div className="min-w-0 space-y-6">
+              {/* Summary & Notes tab */}
+              <TabsContent value="summary" keepMounted className="min-w-0 space-y-6" data-testid="meeting-detail-panel-summary">
             {/* A recording that ended without the recorder's click leaves a visible line (A1, #3159): when it stopped and why, in plain words. */}
             <RecordingStoppedNote meeting={meeting} />
             {/* The minutes template suggested from the meeting itself (#4772): code first, Vy on a click only when code cannot tell; one click takes it, nothing changes before it */}
@@ -623,33 +922,6 @@ export function MeetingDetailPage() {
             {/* How each speaker spoke (#4919): pace, filler words and longest stretch without a pause, counted by code on the server from the lines the caller reads, no AI */}
             <MeetingSpeakingStyle key={`speaking-style-${id}`} meetingId={id} />
           </TabsContent>
-
-          {/* Shared Transcript & Talk Time: mounted once and visible on both Summary and Transcript tabs */}
-          <div className="min-w-0 space-y-6" hidden={!showMediaAndTranscript}>
-            {/* The transcript: the recorder's draft, or what was shared with the meeting */}
-            <MeetingTranscript
-              key={`transcript-${id}`}
-              meetingId={id}
-              {...(seg ? { focusSegmentId: seg } : {})}
-              focusSecond={jump}
-              {...(audioUrl || videoUrl ? { onSeek: seekTo } : {})}
-              platformCut={meeting.platformTranscriptCut}
-              redaction={{
-                queryEnabled: canHaveDraftRedactions,
-                onOpen: () => {
-                  setNudgeOrigin('transcript');
-                  setRedactionOpen(true);
-                },
-                lastRedacted,
-                showDone: doneOrigin === 'transcript',
-                doneRef,
-                redactedEpoch,
-              }}
-            />
-
-            {/* Who did the talking (#4765): talk time, turns and longest stretch per speaker, worked out in code from the lines above, no AI */}
-            <MeetingTalkTime key={`talk-time-${id}`} meetingId={id} />
-          </div>
 
           {/* Action Items & Follow-up tab */}
           <TabsContent value="followup" keepMounted className="min-w-0 space-y-6" data-testid="meeting-detail-panel-followup">
@@ -795,7 +1067,51 @@ export function MeetingDetailPage() {
 
           {/* Linked projects/records: mounted once and visible on Summary and Settings tabs */}
           <div hidden={!showLinks}>
-            <MeetingLinks meetingId={meeting.id} isRecorder={meeting.isRecorder} />
+            <SmoothDisclosure
+              defaultOpen
+              openLabel={t('detail.linksToggleHide')}
+              closedLabel={t('detail.linksToggleShow')}
+              toggleTestId="meeting-links-disclosure-toggle"
+              contentTestId="meeting-links-disclosure-panel"
+            >
+              <div className="px-1 pt-2 pb-1">
+                <MeetingLinks meetingId={meeting.id} isRecorder={meeting.isRecorder} />
+              </div>
+            </SmoothDisclosure>
+          </div>
+          </div>
+
+          {/* Secondary column: sticky synced mini-player, native media players, transcript, and talk time */}
+          <MeetingSyncedMediaColumn
+            id={id}
+            meeting={meeting}
+            seg={seg}
+            jump={jump}
+            externalSeek={externalSeek}
+            showMediaAndTranscript={showMediaAndTranscript}
+            isTwoColumnDesktop={isTwoColumnDesktop}
+            audioRef={audioRef}
+            videoRef={videoRef}
+            videoPlayer={videoPlayer}
+            audioUrl={audioUrl}
+            videoUrl={videoUrl}
+            audioLoading={audioLoading}
+            videoLoading={videoLoading}
+            audioError={audioError}
+            videoError={videoError}
+            rate={rate}
+            onRateChange={pickRate}
+            onTranscriptSeek={seekTo}
+            canHaveDraftRedactions={canHaveDraftRedactions}
+            onOpenRedaction={() => {
+              setNudgeOrigin('transcript');
+              setRedactionOpen(true);
+            }}
+            lastRedacted={lastRedacted}
+            showDone={doneOrigin === 'transcript'}
+            doneRef={doneRef}
+            redactedEpoch={redactedEpoch}
+          />
           </div>
 
           {meeting.isRecorder && (

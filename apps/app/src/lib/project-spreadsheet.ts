@@ -418,7 +418,7 @@ export function sortSpreadsheetTasks(
   const customField = fieldId ? ctx.customFields?.find((f) => f.id === fieldId) : undefined;
   const optionLabelByKey = new Map((customField?.options ?? []).map((o) => [o.key, o.label]));
 
-  return [...tasks].sort((a, b) => {
+  return tasks.toSorted((a, b) => {
     let diff = 0;
 
     if (fieldId && customField) {

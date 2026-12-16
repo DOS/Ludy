@@ -90,7 +90,7 @@ export function labelChoicesOf(meetings: readonly MeetingListItem[]): Array<{ la
       else counts.set(key, { label, count: 1 });
     }
   }
-  return [...counts.values()].sort((a, b) => b.count - a.count || a.label.localeCompare(b.label)).slice(0, LABEL_CHOICES_MAX);
+  return [...counts.values()].toSorted((a, b) => b.count - a.count || a.label.localeCompare(b.label)).slice(0, LABEL_CHOICES_MAX);
 }
 
 export interface MeetingEntityChoice {
@@ -126,7 +126,7 @@ export function entityChoicesOf(meetings: readonly MeetingListItem[]): MeetingEn
     }
   }
   const sortChoices = (map: Map<string, MeetingEntityChoice>) =>
-    [...map.values()].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)).slice(0, LABEL_CHOICES_MAX);
+    [...map.values()].toSorted((a, b) => b.count - a.count || a.name.localeCompare(b.name)).slice(0, LABEL_CHOICES_MAX);
   return {
     parties: sortChoices(parties),
     deals: sortChoices(deals),
@@ -171,7 +171,7 @@ export function filterAndSortMeetings<T extends MeetingSummary & { links?: reado
     return true;
   });
 
-  return [...filtered].sort((a, b) => {
+  return filtered.toSorted((a, b) => {
     if (sort === 'started_asc') {
       return meetingTimeMs(a) - meetingTimeMs(b) || a.id.localeCompare(b.id);
     }
@@ -203,4 +203,75 @@ export function formatMeetingDuration(seconds: number | null, labels: MeetingDur
   const hours = Math.floor(totalMinutes / 60);
   const restMinutes = totalMinutes % 60;
   return restMinutes === 0 ? labels.hours(hours) : labels.hoursMinutes(hours, restMinutes);
+}
+
+const MEETINGS_TABS = ['recorded', 'today', 'upcoming', 'decisions', 'actions'] as const;
+export type MeetingsTab = (typeof MEETINGS_TABS)[number];
+
+/** True when `value` is a valid tab key on the Meetings hub page. */
+export function isMeetingsTab(value: string | null | undefined): value is MeetingsTab {
+  return typeof value === 'string' && (MEETINGS_TABS as readonly string[]).includes(value);
+}
+
+/** Resolves the active Meetings tab from a URL query string (`?meetingsTab=` or legacy `?tab=`). */
+export function parseMeetingsTab(search: string | null | undefined): MeetingsTab {
+  if (!search) return 'recorded';
+  const params = new URLSearchParams(search);
+  const tab = params.get('meetingsTab') ?? params.get('tab');
+  return isMeetingsTab(tab) ? tab : 'recorded';
+}
+
+/** Builds a relative URL preserving unrelated query parameters and hash while updating `?meetingsTab=`. */
+export function buildMeetingsTabUrl(
+  location: { pathname: string; search?: string | undefined; hash?: string | undefined },
+  tab: MeetingsTab,
+): string {
+  const params = new URLSearchParams(location.search ?? '');
+  params.delete('tab');
+  if (tab === 'recorded') {
+    params.delete('meetingsTab');
+  } else {
+    params.set('meetingsTab', tab);
+  }
+  const query = params.toString();
+  const hash = location.hash ?? '';
+  return `${location.pathname}${query ? `?${query}` : ''}${hash}`;
+}
+
+/** Persists the selected Meetings tab in the address bar without creating extra browser history entries. */
+export function syncMeetingsTabUrl(tab: MeetingsTab): void {
+  if (typeof window === 'undefined' || !window.location || typeof window.history?.replaceState !== 'function') return;
+  try {
+    const current = `${window.location.pathname}${window.location.search ?? ''}${window.location.hash ?? ''}`;
+    const next = buildMeetingsTabUrl(window.location, tab);
+    if (next !== current) {
+      window.history.replaceState(window.history.state ?? null, '', next);
+    }
+  } catch {
+    // Ignore history API restrictions in sandboxed environments.
+  }
+}
+
+const MEETING_ROW_INLINE_BADGES_MAX = 2;
+
+interface BadgeOverflowSlice<T> {
+  visible: readonly T[];
+  overflow: readonly T[];
+  overflowCount: number;
+}
+
+/** Keeps at most `maxVisible` inline badges per group and collects remaining items for a `+N` disclosure popover. */
+export function sliceMeetingRowBadges<T>(
+  items: readonly T[],
+  maxVisible = MEETING_ROW_INLINE_BADGES_MAX,
+): BadgeOverflowSlice<T> {
+  const cap = Math.max(0, Math.floor(maxVisible));
+  if (items.length <= cap) {
+    return { visible: items, overflow: [], overflowCount: 0 };
+  }
+  return {
+    visible: items.slice(0, cap),
+    overflow: items.slice(cap),
+    overflowCount: items.length - cap,
+  };
 }

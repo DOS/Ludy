@@ -2,7 +2,7 @@
 // The sales order inputs and the hand-off schema (#2696, ADR-0050): an accept names a quote and the version the caller read, a date is a day, how the yes arrived is one of
 // five, a cancellation needs a reason, a delivery names a line (and a day, if given) and nothing else, and the hand-off carries decimal strings only.
 import { describe, expect, it } from 'vitest';
-import { QUOTE_ACCEPTED_VIA, SALES_ORDER_REASON_MAX, zQuoteAccept, zQuoteDecline, zSalesOrderCancel, zSalesOrderDeliver, zSalesOrderHandoff, zSalesOrderListQuery, zSalesOrderUndeliver } from '../src/crm-sales-orders.ts';
+import { QUOTE_ACCEPTED_VIA, SALES_ORDER_REASON_MAX, zQuoteAccept, zQuoteAcceptProposal, zQuoteDecline, zSalesOrder, zSalesOrderCancel, zSalesOrderDeliver, zSalesOrderHandoff, zSalesOrderListQuery, zSalesOrderSummary, zSalesOrderUndeliver } from '../src/crm-sales-orders.ts';
 
 const id = () => crypto.randomUUID();
 
@@ -14,12 +14,60 @@ describe('quote acceptance inputs', () => {
     expect(zQuoteDecline.safeParse({ quoteId: id() }).success).toBe(false);
   });
 
-  it('takes a day and one of five ways the yes arrived, nothing else', () => {
+  it('takes a day and one of six ways the yes arrived (with envelope id only for esign), nothing else', () => {
+    const envelopeId = id();
     expect(zQuoteAccept.safeParse({ quoteId: id(), version: 1, acceptedOn: '2026-11-08', acceptedVia: 'phone' }).success).toBe(true);
+    expect(zQuoteAccept.safeParse({ quoteId: id(), version: 1, acceptedOn: '2026-12-16', acceptedVia: 'esign', acceptedEnvelopeId: envelopeId }).success).toBe(true);
+    expect(zQuoteAccept.safeParse({ quoteId: id(), version: 1, acceptedOn: '2026-12-16', acceptedVia: 'esign' }).success).toBe(true);
+    expect(zQuoteAccept.safeParse({ quoteId: id(), version: 1, acceptedEnvelopeId: envelopeId }).success).toBe(false);
+    expect(zQuoteAccept.safeParse({ quoteId: id(), version: 1, acceptedVia: 'chat', acceptedEnvelopeId: envelopeId }).success).toBe(false);
     expect(zQuoteAccept.safeParse({ quoteId: id(), version: 1, acceptedOn: '08/11/2026' }).success).toBe(false);
     expect(zQuoteAccept.safeParse({ quoteId: id(), version: 1, acceptedVia: 'carrier pigeon' }).success).toBe(false);
     expect(zQuoteAccept.safeParse({ quoteId: id(), version: 1, total: '1' }).success).toBe(false);
-    expect(QUOTE_ACCEPTED_VIA).toEqual(['chat', 'email', 'phone', 'in_person', 'other']);
+    expect(QUOTE_ACCEPTED_VIA).toEqual(['chat', 'email', 'phone', 'in_person', 'other', 'esign']);
+  });
+
+  it('excludes esign and acceptedEnvelopeId from AI proposal acceptance inputs', () => {
+    expect(zQuoteAcceptProposal.safeParse({ quoteId: id(), version: 1, messageId: id(), acceptedVia: 'chat' }).success).toBe(true);
+    expect(zQuoteAcceptProposal.safeParse({ quoteId: id(), version: 1, messageId: id(), acceptedVia: 'esign' }).success).toBe(false);
+    expect(zQuoteAcceptProposal.safeParse({ quoteId: id(), version: 1, messageId: id(), acceptedEnvelopeId: id() }).success).toBe(false);
+  });
+
+  it('accepts optional acceptedVia and acceptedEnvelopeId on SalesOrderSummary and SalesOrder', () => {
+    const summaryBase = {
+      id: id(),
+      number: 'DH-2026-0001',
+      quoteId: id(),
+      quoteNumber: 'BG-2026-0001',
+      dealId: id(),
+      dealTitle: 'Gói năm',
+      partyId: id(),
+      buyerName: 'Công ty ABC',
+      orderDate: '2026-12-16',
+      status: 'confirmed' as const,
+      subtotal: '3000000',
+      vatAmount: '300000',
+      total: '3300000',
+      lineCount: 1,
+      version: 1,
+      confirmedAt: '2026-12-16T02:00:00.000Z',
+      cancelledAt: null,
+    };
+    const envId = id();
+    expect(zSalesOrderSummary.safeParse({ ...summaryBase, acceptedVia: 'esign', acceptedEnvelopeId: envId }).success).toBe(true);
+    expect(
+      zSalesOrder.safeParse({
+        ...summaryBase,
+        acceptedVia: 'esign',
+        acceptedEnvelopeId: envId,
+        issuerEntityId: id(),
+        currency: 'VND',
+        buyer: { kind: 'business', name: 'Công ty ABC', taxCode: '0312345678', address: null, email: null },
+        cancelReason: null,
+        lines: [],
+        deliveries: [],
+      }).success,
+    ).toBe(true);
   });
 
   it('keeps a decline reason and a cancel reason within their column', () => {

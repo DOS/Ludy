@@ -30,6 +30,21 @@ export const CONSENT_NOTICE_VERSION = '2026-11-v1';
 export type MeetingLanguage = 'vi' | 'en';
 export type MeetingConsentPolicy = 'standard' | 'strict';
 
+/** Built-in Vietnamese minutes templates (matches MEETING_SUMMARY_TEMPLATES in packages/kernel-contract/src/meeting-templates.ts). */
+export const MEETING_SUMMARY_TEMPLATES = ['general', 'briefing', 'customer', 'supplier', 'one_on_one'] as const;
+export type BuiltInSummaryTemplate = (typeof MEETING_SUMMARY_TEMPLATES)[number];
+export const DEFAULT_SUMMARY_TEMPLATE: BuiltInSummaryTemplate = 'general';
+
+const SUMMARY_TEMPLATE_SET = new Set<string>(MEETING_SUMMARY_TEMPLATES);
+
+export function isBuiltInSummaryTemplate(value: unknown): value is BuiltInSummaryTemplate {
+  return typeof value === 'string' && SUMMARY_TEMPLATE_SET.has(value);
+}
+
+export function normalizeSummaryTemplate(value: unknown): BuiltInSummaryTemplate {
+  return isBuiltInSummaryTemplate(value) ? value : DEFAULT_SUMMARY_TEMPLATE;
+}
+
 export const LIVE_CONSENT_METHODS = ['told_at_start', 'in_invite', 'in_writing', 'in_call_chat'] as const;
 export type LiveConsentMethod = (typeof LIVE_CONSENT_METHODS)[number];
 
@@ -358,4 +373,10 @@ export function consentMethodLabelKey(method: LiveConsentMethod): MessageKey {
     case 'in_call_chat':
       return 'meetings.record.consentMethod.inCallChat';
   }
+}
+
+export function summaryTemplateLabelKey(
+  template: BuiltInSummaryTemplate,
+): `meetings.record.template.${BuiltInSummaryTemplate}` {
+  return `meetings.record.template.${template}`;
 }

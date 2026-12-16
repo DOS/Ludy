@@ -109,7 +109,7 @@ export function CampaignAsk({
     attempt.current = keyFor(attempt.current, JSON.stringify(input));
     ask.mutate({ ...input, idempotencyKey: attempt.current.key });
   };
-  const newest = [...requests].sort((a, b) => b.requestedAt.localeCompare(a.requestedAt)).slice(0, SHOWN_REQUESTS);
+  const newest = requests.toSorted((a, b) => b.requestedAt.localeCompare(a.requestedAt)).slice(0, SHOWN_REQUESTS);
   return (
     <Card className="block space-y-3 p-4" data-testid="campaign-ask">
       <form className="space-y-3" onSubmit={send} noValidate>

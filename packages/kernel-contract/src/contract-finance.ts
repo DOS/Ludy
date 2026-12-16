@@ -38,6 +38,7 @@ import {
   zVoucherType,
 } from './schemas.ts';
 import { zMonth } from './journal-voucher.ts';
+import { zBankMultiMatch, zBankMultiMatchInput } from './bank-multi-match.ts';
 import { zMarketplaceVatRateSet, zMarketplaceVatRates, zMarketplaceVatRatesGet } from './marketplace-vat-rate.ts';
 import { zFinanceWorkbenchSummary, zFinanceWorkbenchSummaryInput } from './finance-workbench.ts';
 import { zForm01TndnInput, zForm01TndnReport } from './finance-form-01-tndn.ts';
@@ -1526,6 +1527,10 @@ export const financeContractParts = {
     supplierMatch: oc.input(z.object({ bankLineId: zId })).output(zBankSupplierMatch),
     // Batched lookup of approved supplier payments across up to 100 open money-out bank lines (#8170); owners and admins.
     supplierMatches: oc.input(zBankSupplierMatchesInput).output(zBankSupplierMatches),
+    // Multi-invoice reconciliation (#9176): one line over several open invoices of a party (1-N) or several lines over one (N-1).
+    // Read only; owners, admins and members. Returns one voucher request per line, asked for with inbox.request
+    // (finance.voucher.record); BANK_MULTI_MATCH_INVALID (422) for an allocation over a line or an invoice.
+    multiMatchCandidates: oc.input(zBankMultiMatchInput).output(zBankMultiMatch),
     // Completed non-confidential eSign envelopes whose frozen deposit amount and CK-<CODE> memo match an open money-in bank line (#4723). Read-only prefill hint, zero auto-posting.
     signDepositMatch: oc.input(z.object({ bankLineId: zId })).output(zBankSignDepositMatch),
     // Batched lookup of post-sign VietQR deposit matches across up to 50 open money-in bank lines (#4837).

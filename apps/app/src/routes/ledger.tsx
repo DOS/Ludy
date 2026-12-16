@@ -562,7 +562,7 @@ function B09PartyTable({
   const t = useTranslations('ledger');
   const f = useFormat();
   return (
-    <div className="space-y-2">
+    <div className="ludy-cv-section space-y-2">
       <h3 className="text-sm font-medium text-foreground">{heading}</h3>
       {rows.length === 0 ? (
         <p className="text-xs text-subtle-foreground">{t('partiesEmpty')}</p>
