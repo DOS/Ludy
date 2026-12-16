@@ -15,17 +15,17 @@ describe('the SPA policy with Google Picker', () => {
       expect(contentSecurityPolicy('/auth/v1', null, turnstile, null, null, null, false)).toBe(contentSecurityPolicy('/auth/v1', null, turnstile));
     }
     const off = contentSecurityPolicy('/auth/v1', null);
-    
+    expect(off).not.toMatch(/google/u);
     expect(off).not.toContain('frame-src');
     expect(directives(off).get('trusted-types')).toBe('ludy-sw');
   });
 
   it('adds only the named Google hosts and policy names when Picker is on', () => {
     const on = directives(contentSecurityPolicy('/auth/v1', null, false, null, null, null, true));
-    expect(on.get('script-src')).toBe(`'self' https://www.googletagmanager.com ${GOOGLE_PICKER_SCRIPT_SRC.join(' ')}`);
+    expect(on.get('script-src')).toBe(`'self' ${GOOGLE_PICKER_SCRIPT_SRC.join(' ')}`);
     expect(on.get('style-src')).toBe(`'self' ${GOOGLE_PICKER_STYLE_SRC.join(' ')}`);
     expect(on.get('frame-src')).toBe(GOOGLE_PICKER_FRAME_SRC.join(' '));
-    expect(on.get('connect-src')).toBe(`'self' https://www.googletagmanager.com https://analytics.google.com https://google.com http://localhost ${GOOGLE_PICKER_CONNECT_SRC.join(' ')}`);
+    expect(on.get('connect-src')).toBe(`'self' http://localhost ${GOOGLE_PICKER_CONNECT_SRC.join(' ')}`);
     expect(on.get('trusted-types')).toBe(`ludy-sw ${GOOGLE_PICKER_TRUSTED_TYPES.join(' ')}`);
     // The rest is unchanged, and Trusted Types are still required for scripts.
     expect(on.get('default-src')).toBe("'self'");
@@ -38,7 +38,7 @@ describe('the SPA policy with Google Picker', () => {
   it('adds nothing wide: no wildcard, no scheme-only source, no unsafe keyword, no google origin broader than the lists', () => {
     const csp = contentSecurityPolicy('/auth/v1', null, true, null, null, null, true);
     expect(csp).not.toMatch(/\*|unsafe-/u);
-    
+    expect(csp).not.toMatch(/(^|[\s;])https:(\s|;|$)/u);
     for (const source of [...GOOGLE_PICKER_SCRIPT_SRC, ...GOOGLE_PICKER_FRAME_SRC, ...GOOGLE_PICKER_CONNECT_SRC, ...GOOGLE_PICKER_STYLE_SRC]) expect(source).toMatch(/^https:\/\/(apis|accounts|docs)\.google\.com(\/gsi\/(client|style)?)?$/u);
     // With Turnstile too: both frames, both policy names, one trusted-types directive.
     const both = directives(csp);
@@ -47,7 +47,7 @@ describe('the SPA policy with Google Picker', () => {
   });
 
   it('keeps the Sign page and the other policies without Google (the picker flag is the SPA\'s only)', () => {
-    
+    expect(contentSecurityPolicy('/auth/v1', null, false, null, null, null, false)).not.toMatch(/google/u);
   });
 
   // Hono's secureHeaders sends `Cross-Origin-Opener-Policy: same-origin` by default, which cuts the window.opener Google Identity Services reads its token answer through. Only a deployment with the Picker's keys relaxes it.

@@ -72,7 +72,7 @@ describe('AUTH_HOSTED_LOGIN_*', () => {
 
   it('adds only the token endpoint origin to the policy of the app the kernel serves', () => {
     expect(contentSecurityPolicy('/auth/v1', null)).not.toContain('login.example.test');
-    expect(contentSecurityPolicy('/auth/v1', null, false, null, 'https://login.example.test')).toContain("connect-src 'self' https://www.googletagmanager.com https://analytics.google.com https://google.com http://localhost https://login.example.test");
+    expect(contentSecurityPolicy('/auth/v1', null, false, null, 'https://login.example.test')).toContain("connect-src 'self' http://localhost https://login.example.test;");
   });
 
   it('sends the served app that policy, and the callback path gets the app like any other deep link', async () => {
