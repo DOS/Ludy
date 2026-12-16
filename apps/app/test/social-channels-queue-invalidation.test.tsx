@@ -8,14 +8,19 @@ import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { catalog } from '../src/i18n/runtime.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
-const C1 = '10000000-0000-4000-8000-000000000001';
-const SET_A = '20000000-0000-4000-8000-000000000001';
-
-const state = vi.hoisted(() => ({
-  qc: null as unknown as QueryClient,
-  queueSetCalls: [] as Array<Record<string, unknown>>,
-  following: [C1] as string[],
-}));
+const { C1, SET_A, state } = vi.hoisted(() => {
+  const c1 = '10000000-0000-4000-8000-000000000001';
+  const setA = '20000000-0000-4000-8000-000000000001';
+  return {
+    C1: c1,
+    SET_A: setA,
+    state: {
+      qc: null as unknown as QueryClient,
+      queueSetCalls: [] as Array<Record<string, unknown>>,
+      following: [c1] as string[],
+    },
+  };
+});
 
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');

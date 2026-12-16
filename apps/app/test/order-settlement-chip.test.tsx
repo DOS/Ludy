@@ -1117,7 +1117,7 @@ describe('OrderSettlementChip mounted DOM: finance gating, partial scope, InfoPo
       ),
     );
     expect(truncatedVi).toContain('...và 2 đơn còn nợ khác.');
-    expect(truncatedVi).toContain('Mới kiểm tra 100 đơn xác nhận gần nhất');
+    expect(truncatedVi).toContain('mới kiểm tra 100 đơn xác nhận gần nhất');
     expect(truncatedVi).toContain('Tổng tạm tính (100 đơn gần nhất): 12.000.000 ₫');
     expect(truncatedVi).not.toContain('Tổng còn phải thu:');
 
