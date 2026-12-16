@@ -633,6 +633,7 @@ export interface SignPublicVerifyAnchorReceipt {
   merkleRoot: string;
   anchoredAt: string | null;
   explorerUrl: string | null;
+  anchorLines?: string[];
 }
 
 export const zSignPublicVerifyAnchorReceipt: z.ZodType<
@@ -647,6 +648,7 @@ export const zSignPublicVerifyAnchorReceipt: z.ZodType<
   merkleRoot: z.string(),
   anchoredAt: z.string().nullable(),
   explorerUrl: z.string().nullable(),
+  anchorLines: z.array(z.string()).optional(),
 });
 
 export interface SignPublicVerifyResult {
@@ -5427,6 +5429,8 @@ export type ZSignAnchorRecordInputShape = {
   explorerUrlTemplate?: string | null | undefined;
   anchoredAt?: string | null | undefined;
   errorMessage?: string | null | undefined;
+  batchId?: string | null | undefined;
+  incrementAttempt?: boolean | null | undefined;
 };
 export const zSignAnchorRecordInput: z.ZodType<ZSignAnchorRecordInputShape, ZSignAnchorRecordInputShape> =
   z.strictObject({
@@ -5442,6 +5446,8 @@ export const zSignAnchorRecordInput: z.ZodType<ZSignAnchorRecordInputShape, ZSig
     explorerUrlTemplate: z.string().trim().min(1).max(500).nullable().optional(),
     anchoredAt: z.string().trim().min(1).max(64).nullable().optional(),
     errorMessage: z.string().trim().min(1).max(500).nullable().optional(),
+    batchId: zId.nullable().optional(),
+    incrementAttempt: z.boolean().nullable().optional(),
   });
 export type SignAnchorRecordInput = z.infer<typeof zSignAnchorRecordInput>;
 

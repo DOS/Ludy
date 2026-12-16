@@ -1,3 +1,5 @@
+import { isSimulatedSandboxAnchorReceipt } from '@ludy/sign';
+import { buildAuditCertificateAnchorLines } from './sealing.ts';
 // SPDX-License-Identifier: AGPL-3.0-only
 // Read queries and cryptographic envelope verification for eSign Slice 1a (#3323).
 // All reads execute inside QueryContext with org_id isolation and never expose signing_token or signing_otp secrets.
@@ -1170,11 +1172,12 @@ export const envelopeVerify = defineQuery({
     const anchorProofOk =
       anchorRow !== undefined &&
       env.sealed_sha256 !== null &&
-      (anchorRow.status !== 'anchored' ||
-        verifyAnchorMerkleProof(env.sealed_sha256, anchorRow.merkle_proof_json, anchorRow.merkle_root));
+      verifyAnchorMerkleProof(env.sealed_sha256, anchorRow.merkle_proof_json, anchorRow.merkle_root);
+
+    const isSimulated = anchorRow ? isSimulatedSandboxAnchorReceipt({ providerId: anchorRow.provider_id, txId: anchorRow.tx_id }) : false;
 
     const anchorReceipt =
-      anchorRow && anchorProofOk
+      anchorRow && anchorProofOk && !isSimulated
         ? {
             providerId: anchorRow.provider_id,
             providerKind: anchorRow.provider_kind,
@@ -1184,6 +1187,16 @@ export const envelopeVerify = defineQuery({
             merkleRoot: anchorRow.merkle_root,
             anchoredAt: anchorRow.anchored_at ? new Date(anchorRow.anchored_at).toISOString() : null,
             explorerUrl: formatSafeAnchorExplorerUrl(anchorRow.explorer_url_template, anchorRow.tx_id),
+            anchorLines: buildAuditCertificateAnchorLines({
+              status: anchorRow.status as 'anchored' | 'failed' | 'skipped',
+              providerId: anchorRow.provider_id,
+              providerKind: anchorRow.provider_kind,
+              txId: anchorRow.tx_id,
+              blockRef: anchorRow.block_ref,
+              merkleRoot: anchorRow.merkle_root,
+              anchoredAtIso: anchorRow.anchored_at ? new Date(anchorRow.anchored_at).toISOString() : null,
+              explorerUrl: formatSafeAnchorExplorerUrl(anchorRow.explorer_url_template, anchorRow.tx_id)
+            }),
           }
         : undefined;
 

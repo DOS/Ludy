@@ -552,3 +552,12 @@ describe('HttpHashAnchorProvider', () => {
     expect(fetchCount).toBe(1);
   });
 });
+
+describe('isSimulatedSandboxAnchorReceipt', () => {
+  it('identifies sandbox receipts correctly', async () => {
+    const { isSimulatedSandboxAnchorReceipt } = await import('../src/index.ts');
+    expect(isSimulatedSandboxAnchorReceipt({ providerId: 'sandbox' })).toBe(true);
+    expect(isSimulatedSandboxAnchorReceipt({ txId: 'sbx-anchor-123' })).toBe(true);
+    expect(isSimulatedSandboxAnchorReceipt({ providerId: 'custom', txId: '0xabc' })).toBe(false);
+  });
+});

@@ -571,7 +571,7 @@ export function buildCanonicalCertificateArtifact(input: CanonicalCertificateArt
     eventChainTipHash: input.eventChainTipHash,
     ...(input.documents && input.documents.length > 0 ? { documents: input.documents } : {}),
     ...(input.anchorReceipt && input.anchorReceipt.status === 'anchored'
-      ? { anchorReceipt: input.anchorReceipt }
+      ? { anchorReceipt: { ...input.anchorReceipt, anchorLines: buildAuditCertificateAnchorLines(input.anchorReceipt) } }
       : {}),
     signers: input.signers,
     events: input.events,

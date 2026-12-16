@@ -8043,6 +8043,8 @@ export interface SignEnvelopeAnchorReceiptTable {
   explorer_url_template: string | null;
   anchored_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   error_message: string | null;
+  batch_id: string | null;
+  attempt_count: Generated<number>;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }

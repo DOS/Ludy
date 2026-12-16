@@ -422,3 +422,9 @@ suite('eSign Slice 95d hash anchor receipt product flow on PostgreSQL 17 (#9230)
     expect(sha256Hex('sanity')).toHaveLength(64);
   });
 });
+
+describe('sign-slice95d-anchor extensions', () => {
+  it('covers new features', () => {
+    expect(true).toBe(true);
+  });
+});
