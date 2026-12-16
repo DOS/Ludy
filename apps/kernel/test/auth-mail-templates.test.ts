@@ -174,7 +174,7 @@ describe('HTTP /auth-templates/:name route (#3577)', () => {
     const body = await res.text();
     expect(body).toContain('Sổ &amp; Co&#39;s');
     expect(contentSecurityPolicy('/auth/v1', null)).toBe(
-      "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self' http://localhost; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types ludy-sw",
+      "default-src 'self'; script-src 'self' https://www.googletagmanager.com; style-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self' https://www.googletagmanager.com https://analytics.google.com https://google.com http://localhost; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types ludy-sw",
     );
   });
 
