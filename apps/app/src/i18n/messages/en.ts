@@ -22116,6 +22116,7 @@ export const en = {
       AMOUNT_NEGATIVE: 'Negative balance: enter it in the other column',
       AMOUNT_FRACTION: 'Fractional amount: VND has no decimals',
       AMOUNT_TOO_LARGE: 'Amount too large',
+      AMOUNT_TOO_SMALL: 'Amount too small',
     },
     entryErrors: {
       NO_BALANCES: 'No row has a balance.',
@@ -35905,7 +35906,7 @@ export const en = {
       },
     },
     finance: {
-    debt_offset: { candidates: "Debt offset candidates", propose: "Propose debt offset" },
+      debt_offset: { candidates: 'Debt offset candidates', propose: 'Propose debt offset' },
 
       sales_order: {
         settlement: 'Read sales order details, payment documents, and remaining amount',

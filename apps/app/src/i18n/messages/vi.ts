@@ -22116,6 +22116,7 @@ export const vi = {
       AMOUNT_NEGATIVE: 'Số dư âm: hãy ghi vào cột bên kia',
       AMOUNT_FRACTION: 'Số tiền có phần lẻ: VND không có số thập phân',
       AMOUNT_TOO_LARGE: 'Số tiền quá lớn',
+      AMOUNT_TOO_SMALL: 'Số tiền quá nhỏ',
     },
     entryErrors: {
       NO_BALANCES: 'Không có dòng nào có số dư.',
@@ -35909,7 +35910,7 @@ export const vi = {
       },
     },
     finance: {
-    debt_offset: { candidates: "Danh sách ứng viên bù trừ công nợ", propose: "Lập đề xuất bù trừ công nợ" },
+      debt_offset: { candidates: 'Danh sách ứng viên bù trừ công nợ', propose: 'Lập đề xuất bù trừ công nợ' },
 
       sales_order: {
         settlement: 'Xem chi tiết đơn hàng bán, các chứng từ thanh toán và số tiền còn thiếu',

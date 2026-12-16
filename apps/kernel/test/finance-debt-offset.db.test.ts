@@ -23,7 +23,7 @@ suite('finance.debt_offset', () => {
   let db: Db;
   let rt: Runtime;
 
-  const asUser = (userId: string) => ({ type: user as const, userId, aal: aal2 as const, mfaAt: Math.floor(Date.now() / 1000) });
+  const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal2' as const, mfaAt: Math.floor(Date.now() / 1000) });
 
   beforeAll(async () => {
     const root = new pg.Client({ connectionString: ADMIN });
@@ -57,11 +57,11 @@ suite('finance.debt_offset', () => {
 
   it('covers balanced Dr 331 / Cr 131 offset, cap enforcement, and cross-org/entity RLS isolation', async () => {
     const u1 = randomUUID();
-    await upsertIdentity(db, { issuer: test, subject: u1, email: `u1-${randomUUID().slice(0, 8)}@example.com`, name: null });
+    await upsertIdentity(db, { issuer: 'test', subject: u1, email: `u1-${randomUUID().slice(0, 8)}@example.com`, name: null });
     const { orgId: org1 } = await createOrg(db, { name: 'Org 1', ownerId: u1, ownerEmail: 'u1@example.com' });
     
-    const { legalEntityId: le1 } = await rt.execute('finance.legal_entity.create', { name: 'LE1', taxCode: '1' }, { actor: asUser(u1), orgId: org1 });
-    const { partyId: p1 } = await rt.execute('kernel.party.create', { name: 'Party 1', type: 'person' }, { actor: asUser(u1), orgId: org1 });
+    const { id: le1 } = await rt.execute<{ id: string }>('kernel.legal_entity.create', { name: 'LE1', kind: 'company', taxCode: null, parentId: null }, { actor: asUser(u1), orgId: org1 });
+    const { partyId: p1 } = await rt.execute<{ partyId: string }>('kernel.party.create', { name: 'Party 1', kind: 'person' }, { actor: asUser(u1), orgId: org1 });
 
     await rt.execute('finance.journal_voucher.record', {
       date: TODAY,
@@ -74,16 +74,16 @@ suite('finance.debt_offset', () => {
       ]
     }, { actor: asUser(u1), orgId: org1 });
 
-    const cands = await rt.query<DebtOffsetCandidates>(finance.debt_offset.candidates, { legalEntityId: le1 }, { actor: asUser(u1), orgId: org1 });
+    const cands = await rt.query<DebtOffsetCandidates>('finance.debt_offset.candidates', { legalEntityId: le1 }, { actor: asUser(u1), orgId: org1 });
     expect(cands.candidates).toHaveLength(1);
     expect(cands.candidates[0]!.open131).toBe('1000000');
     expect(cands.candidates[0]!.open331).toBe('400000');
     expect(cands.candidates[0]!.offsetable).toBe('400000');
 
-    await expect(rt.query<JournalVoucherRequest>(finance.debt_offset.propose, { partyId: p1, legalEntityId: le1, amount: 500000 }, { actor: asUser(u1), orgId: org1 }))
+    await expect(rt.query<JournalVoucherRequest>('finance.debt_offset.propose', { partyId: p1, legalEntityId: le1, amount: 500000 }, { actor: asUser(u1), orgId: org1 }))
       .rejects.toThrow(/Số tiền bù trừ không được vượt quá số dư tối đa có thể bù trừ/);
 
-    const prop = await rt.query<JournalVoucherRequest>(finance.debt_offset.propose, { partyId: p1, legalEntityId: le1, amount: 400000 }, { actor: asUser(u1), orgId: org1 });
+    const prop = await rt.query<JournalVoucherRequest>('finance.debt_offset.propose', { partyId: p1, legalEntityId: le1, amount: 400000 }, { actor: asUser(u1), orgId: org1 });
     expect(prop.lines).toHaveLength(2);
     expect(prop.lines[0]!.account).toBe('331');
     expect(prop.lines[0]!.debit).toBe('400000');
@@ -92,9 +92,9 @@ suite('finance.debt_offset', () => {
 
     // Cross-org
     const u2 = randomUUID();
-    await upsertIdentity(db, { issuer: test, subject: u2, email: `u2-${randomUUID().slice(0, 8)}@example.com`, name: null });
+    await upsertIdentity(db, { issuer: 'test', subject: u2, email: `u2-${randomUUID().slice(0, 8)}@example.com`, name: null });
     const { orgId: org2 } = await createOrg(db, { name: 'Org 2', ownerId: u2, ownerEmail: 'u2@example.com' });
-    await expect(rt.query<DebtOffsetCandidates>(finance.debt_offset.candidates, { legalEntityId: le1 }, { actor: asUser(u2), orgId: org2 }))
+    await expect(rt.query<DebtOffsetCandidates>('finance.debt_offset.candidates', { legalEntityId: le1 }, { actor: asUser(u2), orgId: org2 }))
       .rejects.toThrow();
   });
 });
