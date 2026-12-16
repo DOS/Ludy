@@ -173,7 +173,7 @@ describe('note-transcript-import client utilities (#9410)', () => {
         '',
         '2',
         '00:00:06,000 --> 00:00:10,000',
-        'Hà: Hôm nay nhóm sẽ',
+        'Hà: Nhóm kỹ thuật sẽ',
         'hoàn tất hợp đồng ngày mai.',
       ].join('\n'),
       today: '2026-12-15',
@@ -184,7 +184,7 @@ describe('note-transcript-import client utilities (#9410)', () => {
     expect(multiSpeakerSrt.actionItems).toEqual([
       { title: 'Cần gửi báo cáo.', speaker: 'Lan', dueOn: null },
       { title: 'Cần kiểm tra tồn kho.', speaker: 'Minh', dueOn: null },
-      { title: 'Hôm nay nhóm sẽ hoàn tất hợp đồng ngày mai.', speaker: 'Hà', dueOn: '2026-12-16' },
+      { title: 'Nhóm kỹ thuật sẽ hoàn tất hợp đồng ngày mai.', speaker: 'Hà', dueOn: '2026-12-16' },
     ]);
   });
 
@@ -206,6 +206,9 @@ describe('note-transcript-import client utilities (#9410)', () => {
     // Unrelated "next" (e.g. "Next step:") MUST NOT push Friday to next week.
     expect(extractGroundedDueDate('Next step: send the report Friday.', '2026-12-16')).toBe('2026-12-18');
     expect(extractGroundedDueDate('Send the report Friday next week.', '2026-12-16')).toBe('2026-12-25');
+    // Full YYYY/MM/DD and single-digit YYYY-M-D match completely without DMY tail capture.
+    expect(extractGroundedDueDate('Cần gửi báo cáo trước 2027/05/01.', '2026-12-16')).toBe('2027-05-01');
+    expect(extractGroundedDueDate('Submit before 2027-5-1.', '2026-12-16')).toBe('2027-05-01');
     expect(extractGroundedDueDate('Deadline 30/02/2026', '2026-12-15')).toBeNull();
 
     const md = formatTranscriptNoteMarkdown({

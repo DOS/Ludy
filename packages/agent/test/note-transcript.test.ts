@@ -160,7 +160,7 @@ describe('parseTranscriptLinear & parseTranscriptToNoteDeterministic (#9410)', (
         '',
         '2',
         '00:00:05,000 --> 00:00:09,000',
-        'Hà: Hôm nay nhóm sẽ',
+        'Hà: Nhóm kỹ thuật sẽ',
         'hoàn tất hợp đồng ngày mai.',
       ].join('\n'),
       today: '2026-12-15',
@@ -170,7 +170,7 @@ describe('parseTranscriptLinear & parseTranscriptToNoteDeterministic (#9410)', (
     expect(multiSrtCue.actionItems).toEqual([
       { title: 'Cần gửi báo cáo.', speaker: 'Lan', dueOn: null },
       { title: 'Cần kiểm tra tồn kho.', speaker: 'Minh', dueOn: null },
-      { title: 'Hôm nay nhóm sẽ hoàn tất hợp đồng ngày mai.', speaker: 'Hà', dueOn: '2026-12-16' },
+      { title: 'Nhóm kỹ thuật sẽ hoàn tất hợp đồng ngày mai.', speaker: 'Hà', dueOn: '2026-12-16' },
     ]);
   });
 
@@ -225,6 +225,8 @@ describe('parseTranscriptLinear & parseTranscriptToNoteDeterministic (#9410)', (
     expect(extractGroundedDueDate('Next step: send the report Friday.', '2026-12-16')).toBe('2026-12-18');
     expect(extractGroundedDueDate('Send the report next Friday.', '2026-12-16')).toBe('2026-12-25');
     expect(extractGroundedDueDate('Gửi báo cáo 05 tháng 01', '2026-12-16')).toBe('2027-01-05');
+    expect(extractGroundedDueDate('Cần gửi báo cáo trước 2027/05/01.', '2026-12-16')).toBe('2027-05-01');
+    expect(extractGroundedDueDate('Submit before 2027-5-1.', '2026-12-16')).toBe('2027-05-01');
   });
 });
 

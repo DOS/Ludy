@@ -89,8 +89,8 @@ const WEEKDAY_DETECTOR: ReadonlyArray<{ weekday: number; re: RegExp }> = [
   { weekday: 6, re: /(?:^|[^a-z0-9])(thu 7|thu bay|t7|saturday)(?=[^a-z0-9]|$)/g },
 ];
 
-const ISO_DATE_RE = /\b(\d{4}-\d{2}-\d{2})\b/g;
-const DMY_DATE_RE = /\b(\d{1,2})[/-](\d{1,2})(?:[/-](\d{2,4}))?\b/g;
+const ISO_DATE_RE = /(?:^|[^\d/-])(\d{4})[/-](\d{1,2})[/-](\d{1,2})(?!\d)/g;
+const DMY_DATE_RE = /(?:^|[^\d/-])(\d{1,2})[/-](\d{1,2})(?:[/-](\d{2,4}))?(?!\d)/g;
 const VI_DATE_RE = /(?:^|[^\d])(\d{1,2})\s+thang\s+(\d{1,2})(?:\s+nam\s+(\d{4}))?(?!\d)/;
 
 function foldAscii(text: string): string {
@@ -858,9 +858,10 @@ function addLocalDays(isoDate: string, deltaDays: number): string | null {
 /** Extracts an explicit YYYY-MM-DD / DD-MM(-YYYY) or relative weekday date grounded in `text`. */
 export function extractGroundedDueDate(text: string, today: string): string | null {
   ISO_DATE_RE.lastIndex = 0;
-  const isoMatch = ISO_DATE_RE.exec(text);
-  if (isoMatch?.[1] && isRealCalendarDate(isoMatch[1])) {
-    return isoMatch[1];
+  let isoMatch: RegExpExecArray | null;
+  while ((isoMatch = ISO_DATE_RE.exec(text)) !== null) {
+    const candidate = `${isoMatch[1]}-${isoMatch[2]!.padStart(2, '0')}-${isoMatch[3]!.padStart(2, '0')}`;
+    if (isRealCalendarDate(candidate)) return candidate;
   }
 
   const todayYear = Number(today.slice(0, 4));
