@@ -237,7 +237,7 @@ export function SpeakerRenameModal(props: SpeakerRenameModalProps) {
         } else if (outcome.reason === 'not-found') {
           onMeetingNotFound();
         }
-        return [];
+        throw Object.assign(new Error(outcome.reason), { reason: outcome.reason });
       }
 
       return outcome.value.suggestions;
