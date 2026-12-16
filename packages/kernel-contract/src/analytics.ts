@@ -247,8 +247,9 @@ export type AnalyticsBigQueryReserveInput = z.infer<typeof zAnalyticsBigQueryRes
 export const zAnalyticsBigQueryReleaseInput = z.strictObject({
   connectionId: zId,
   usageDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-  reservedBytes: z.number().int().min(0),
+  reservedBytes: z.number().int().min(0).optional(),
   jobId: z.string().trim().min(1).max(200).optional(),
+  reservationKey: z.string().trim().min(1).max(128).optional(),
   idempotencyKey: z.string().trim().min(1).max(128).optional(),
 });
 export type AnalyticsBigQueryReleaseInput = z.infer<typeof zAnalyticsBigQueryReleaseInput>;
@@ -261,6 +262,7 @@ export const zAnalyticsBigQueryQueryCommandInput = z.strictObject({
   rowCount: z.number().int().min(0).max(ANALYTICS_BIGQUERY_MAX_ROWS).optional(),
   jobId: z.string().trim().min(1).max(200).optional(),
   usageDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  reservationKey: z.string().trim().min(1).max(128).optional(),
   idempotencyKey: z.string().trim().min(1).max(128).optional(),
   requestHash: z.string().regex(/^[0-9a-f]{64}$/).optional(),
   resultPayload: z

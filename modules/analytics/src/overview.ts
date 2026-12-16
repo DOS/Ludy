@@ -184,6 +184,9 @@ async function loadCrossAppKpis(
   const adAccounts = allAdAccounts.slice(0, MAX_ADS_ACCOUNTS_SAMPLE);
   const adSpendParts: string[] = [];
   for (const account of adAccounts) {
+    // Overview reports totals in DEFAULT_CURRENCY (VND); skip non-VND accounts rather than mixing raw currencies.
+    const accountCurrency = (account.currency ?? DEFAULT_CURRENCY).trim().toUpperCase();
+    if (accountCurrency !== DEFAULT_CURRENCY) continue;
     const spendRes = await safeQuery<AdsSpendSummaryShape>(ctx, 'ads.spend.summary', {
       adAccountId: account.id,
       from: range.from,

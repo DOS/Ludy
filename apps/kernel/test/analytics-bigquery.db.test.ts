@@ -796,5 +796,68 @@ suite('Analytics V1 Wave 1 Slice 2B BigQuery push-down and D-3 byte caps (#9128)
     expect(flakyFake.calls[0]?.jobId).toBe(flakyFake.calls[1]?.jobId);
     expect(retried.bytesBilled).toBe(1_048_576);
     expect(retried.usage.queryCount).toBe(1);
+
+    // 6. Repeated or forged release calls cannot drain bytes_billed below actual billed spend.
+    const dupRelease = await rt.execute<{ releasedBytes: number }>(
+      'analytics.bigquery.release',
+      {
+        connectionId: source.id,
+        usageDate: '2026-12-22',
+        reservationKey: retryKey,
+        reservedBytes: GIB,
+      },
+      { actor: asUser(owner), orgId: org.orgId },
+    );
+    expect(dupRelease.releasedBytes).toBe(0);
+
+    const forgedRelease = await rt.execute<{ releasedBytes: number }>(
+      'analytics.bigquery.release',
+      {
+        connectionId: source.id,
+        usageDate: '2026-12-22',
+        reservedBytes: GIB,
+      },
+      { actor: asUser(owner), orgId: org.orgId },
+    );
+    expect(forgedRelease.releasedBytes).toBe(0);
+
+    const usageAfterForgedRelease = await rt.execute<AnalyticsBigQueryUsageView>(
+      'analytics.bigquery.usage',
+      { connectionId: source.id, usageDate: '2026-12-22' },
+      { actor: asUser(owner), orgId: org.orgId },
+    );
+    expect(usageAfterForgedRelease.bytesBilled).toBe(1_048_576);
+
+    // 7. Distinct actors using the same idempotencyKey produce distinct deterministic jobIds.
+    const member = await upsertIdentity(db, {
+      issuer: 'test',
+      subject: randomUUID(),
+      email: `bq-idem-member-${randomUUID().slice(0, 8)}@analytics.test`,
+      name: null,
+    });
+    await withAdmin((c) =>
+      c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [
+        org.orgId,
+        member,
+      ]),
+    );
+    const sharedKey = randomUUID();
+    const actorFake = makeFakeBigQueryClient();
+    await executeBigQueryLiveQuery({
+      runtime: rt,
+      client: actorFake.client,
+      orgId: org.orgId,
+      actor: asUser(owner),
+      input: { connectionId: source.id, sql: 'SELECT 1 AS a', usageDate: '2026-12-23', idempotencyKey: sharedKey },
+    });
+    await executeBigQueryLiveQuery({
+      runtime: rt,
+      client: actorFake.client,
+      orgId: org.orgId,
+      actor: asUser(member),
+      input: { connectionId: source.id, sql: 'SELECT 2 AS b', usageDate: '2026-12-23', idempotencyKey: sharedKey },
+    });
+    expect(actorFake.calls).toHaveLength(2);
+    expect(actorFake.calls[0]?.jobId).not.toBe(actorFake.calls[1]?.jobId);
   });
 });

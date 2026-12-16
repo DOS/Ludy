@@ -346,6 +346,10 @@ const KERNEL_IDEMPOTENCY_KEY_TABLES = {
 };
 
 const IDEMPOTENCY_COMMAND_NAME = 'analytics.bigquery.query';
+// Longer than BIGQUERY_MAX_TIMEOUT_MS (30s) so an in-flight query is never preempted, while a reservation
+// orphaned by a transient DB failure during post-query finalization can be recovered on retry.
+const STALE_RESERVATION_TTL_MS = BIGQUERY_MAX_TIMEOUT_MS + 15_000;
+const FINALIZE_MAX_ATTEMPTS = 3;
 
 function actorKeyOf(actor: Actor): string {
   if (actor.type === 'agent') return `agent:${actor.agentId}:${actor.runId}`;
@@ -355,13 +359,14 @@ function actorKeyOf(actor: Actor): string {
 
 function buildBigQueryJobId(
   orgId: string,
+  actorKey: string,
   connectionId: string,
   usageDate: string,
   idempotencyKey?: string,
 ): string {
   if (idempotencyKey) {
     const digest = createHash('sha256')
-      .update(`${orgId}\0${connectionId}\0${usageDate}\0${idempotencyKey}`)
+      .update(`${orgId}\0${actorKey}\0${connectionId}\0${usageDate}\0${idempotencyKey}`)
       .digest('hex')
       .slice(0, 48);
     return `ludy_bq_${digest}`;
@@ -392,6 +397,7 @@ type BigQueryReserveResult =
   | { replayed: true; result: AnalyticsBigQueryQueryResultView }
   | {
       replayed: false;
+      reservationKey: string;
       connectionId: string;
       projectId: string | null;
       location: string | null;
@@ -410,8 +416,32 @@ interface BigQueryReleaseResult {
   releasedBytes: number;
 }
 
+interface StoredReservedState {
+  state: 'reserved';
+  reservedBytes: number;
+  connectionId: string;
+  usageDate: string;
+  jobId: string;
+  reservedAt: string;
+}
+
 function isStoredCompletedResult(value: unknown): value is { value: AnalyticsBigQueryQueryResultView } {
   return value !== null && typeof value === 'object' && 'value' in value && value.value !== null && typeof value.value === 'object';
+}
+
+function isStoredReservedState(value: unknown): value is StoredReservedState {
+  if (value === null || typeof value !== 'object') return false;
+  const record = value as Record<string, unknown>;
+  return (
+    record.state === 'reserved' &&
+    typeof record.reservedBytes === 'number' &&
+    Number.isSafeInteger(record.reservedBytes) &&
+    record.reservedBytes >= 0 &&
+    typeof record.connectionId === 'string' &&
+    typeof record.usageDate === 'string' &&
+    typeof record.jobId === 'string' &&
+    typeof record.reservedAt === 'string'
+  );
 }
 
 function isStoredReleasedState(value: unknown): value is { state: 'released' } {
@@ -457,83 +487,111 @@ export const analyticsBigQueryReserve = defineCommand({
     const source = await loadBigQuerySource(ctx, input.connectionId);
     const config = extractSafeBigQueryConfig(source.config_json);
     const usageDate = input.usageDate ?? vietnamToday(ctx.now);
+    const actorKey = actorKeyOf(ctx.actor);
+    const reservationKey = input.idempotencyKey ?? randomUUID();
+    const requestHash =
+      input.requestHash ??
+      buildBigQueryRequestHash({
+        connectionId: source.id,
+        normalizedSql: validated.normalizedSql,
+        parameters: [],
+        maxBytesBilled: input.maxBytesBilled,
+        maxResults: ANALYTICS_BIGQUERY_MAX_ROWS,
+        usageDate: input.usageDate ?? null,
+      });
 
     // Step A: Pre-call idempotency claim/replay check before reserving daily bytes or invoking BigQuery.
+    // Every reservation (idempotent or anonymous) owns a server-authoritative ledger row in idempotency_key.
     // Lock order across reserve/query/release is always (idempotency_key -> query_usage_daily) to prevent deadlocks.
-    if (input.idempotencyKey !== undefined) {
-      const actorKey = actorKeyOf(ctx.actor);
-      const requestHash =
-        input.requestHash ??
-        buildBigQueryRequestHash({
-          connectionId: source.id,
-          normalizedSql: validated.normalizedSql,
-          parameters: [],
-          maxBytesBilled: input.maxBytesBilled,
-          maxResults: ANALYTICS_BIGQUERY_MAX_ROWS,
-          usageDate: input.usageDate ?? null,
-        });
+    let staleRelease: { connectionId: string; usageDate: string; reservedBytes: number } | null = null;
+    const claimed = await ctx.trx
+      .insertInto('ludy_kernel.idempotency_key')
+      .values({
+        org_id: ctx.orgId,
+        actor_key: actorKey,
+        key: reservationKey,
+        command: IDEMPOTENCY_COMMAND_NAME,
+        request_sha256: requestHash,
+        response: null,
+      })
+      .onConflict((oc) => oc.doNothing())
+      .returning('key')
+      .executeTakeFirst();
 
-      const claimed = await ctx.trx
-        .insertInto('ludy_kernel.idempotency_key')
-        .values({
-          org_id: ctx.orgId,
-          actor_key: actorKey,
-          key: input.idempotencyKey,
-          command: IDEMPOTENCY_COMMAND_NAME,
-          request_sha256: requestHash,
-          response: null,
-        })
-        .onConflict((oc) => oc.doNothing())
-        .returning('key')
+    if (!claimed) {
+      const existing = await ctx.trx
+        .selectFrom('ludy_kernel.idempotency_key')
+        .select(['command', 'request_sha256', 'response'])
+        .where('org_id', '=', ctx.orgId)
+        .where('actor_key', '=', actorKey)
+        .where('key', '=', reservationKey)
+        .forUpdate()
         .executeTakeFirst();
 
-      if (!claimed) {
-        const existing = await ctx.trx
-          .selectFrom('ludy_kernel.idempotency_key')
-          .select(['command', 'request_sha256', 'response'])
-          .where('org_id', '=', ctx.orgId)
-          .where('actor_key', '=', actorKey)
-          .where('key', '=', input.idempotencyKey)
-          .forUpdate()
-          .executeTakeFirst();
+      if (!existing || existing.command !== IDEMPOTENCY_COMMAND_NAME || existing.request_sha256 !== requestHash) {
+        throw new DomainError(
+          'IDEMPOTENCY_MISMATCH',
+          422,
+          'Idempotency key was already used for a different BigQuery query request',
+        );
+      }
 
-        if (!existing || existing.command !== IDEMPOTENCY_COMMAND_NAME || existing.request_sha256 !== requestHash) {
-          throw new DomainError(
-            'IDEMPOTENCY_MISMATCH',
-            422,
-            'Idempotency key was already used for a different BigQuery query request',
-          );
-        }
-
-        if (existing.response === null) {
+      if (existing.response === null) {
+        throw new DomainError('RETRY', 409, 'BigQuery query with this idempotencyKey is already in progress');
+      }
+      if (isStoredCompletedResult(existing.response)) {
+        return { replayed: true, result: existing.response.value };
+      }
+      if (isStoredOverbilledState(existing.response)) {
+        throw new DomainError('ANALYTICS_QUERY_BYTE_CAP_EXCEEDED', 422, existing.response.message);
+      }
+      if (isStoredReservedState(existing.response)) {
+        const reservedAtMs = Date.parse(existing.response.reservedAt);
+        const isStale = Number.isFinite(reservedAtMs) && ctx.now.getTime() - reservedAtMs >= STALE_RESERVATION_TTL_MS;
+        if (!isStale) {
           throw new DomainError('RETRY', 409, 'BigQuery query with this idempotencyKey is already in progress');
         }
-        if (isStoredCompletedResult(existing.response)) {
-          return { replayed: true, result: existing.response.value };
-        }
-        if (isStoredOverbilledState(existing.response)) {
-          throw new DomainError('ANALYTICS_QUERY_BYTE_CAP_EXCEEDED', 422, existing.response.message);
-        }
-        if (isStoredReleasedState(existing.response)) {
-          await ctx.trx
-            .updateTable('ludy_kernel.idempotency_key')
-            .set({ response: null })
-            .where('org_id', '=', ctx.orgId)
-            .where('actor_key', '=', actorKey)
-            .where('key', '=', input.idempotencyKey)
-            .execute();
-        } else {
-          throw new DomainError(
-            'IDEMPOTENCY_MISMATCH',
-            422,
-            'Idempotency key has an incompatible stored response state',
-          );
-        }
+        staleRelease = {
+          connectionId: existing.response.connectionId,
+          usageDate: existing.response.usageDate,
+          reservedBytes: existing.response.reservedBytes,
+        };
+      } else if (!isStoredReleasedState(existing.response)) {
+        throw new DomainError(
+          'IDEMPOTENCY_MISMATCH',
+          422,
+          'Idempotency key has an incompatible stored response state',
+        );
       }
     }
 
     if (source.status !== 'active') {
       throw new DomainError('SOURCE_INACTIVE', 422, 'BigQuery connection is not active');
+    }
+
+    // Release any stale reservation from an orphaned prior attempt (e.g., transient DB failure during finalization).
+    if (staleRelease !== null && staleRelease.reservedBytes > 0) {
+      const staleRow = (await ctx.trx
+        .selectFrom('ludy_analytics.query_usage_daily')
+        .select(['query_count', 'bytes_billed', 'max_bytes_per_query', 'max_bytes_per_day'])
+        .where('org_id', '=', ctx.orgId)
+        .where('connection_id', '=', staleRelease.connectionId)
+        .where('usage_date', '=', staleRelease.usageDate)
+        .forUpdate()
+        .executeTakeFirst()) as QueryUsageRow | undefined;
+
+      if (staleRow) {
+        const cur = BigInt(staleRow.bytes_billed);
+        const rel = BigInt(staleRelease.reservedBytes);
+        const freed = cur > rel ? cur - rel : 0n;
+        await ctx.trx
+          .updateTable('ludy_analytics.query_usage_daily')
+          .set({ bytes_billed: freed.toString(), updated_at: ctx.now })
+          .where('org_id', '=', ctx.orgId)
+          .where('connection_id', '=', staleRelease.connectionId)
+          .where('usage_date', '=', staleRelease.usageDate)
+          .execute();
+      }
     }
 
     // Step B: Atomically lock and reserve daily scan-byte cap before leaving the DB transaction.
@@ -581,10 +639,13 @@ export const analyticsBigQueryReserve = defineCommand({
       );
     }
 
-    const requestedCap = input.maxBytesBilled ?? maxBytesPerQuery;
-    const remainingSafe = Number(remainingBig);
-    const reservedBytes = Math.min(requestedCap, maxBytesPerQuery, remainingSafe);
-    const nextBytes = currentBytes + BigInt(reservedBytes);
+    // Compute the reservation purely in BigInt so large daily budgets never lose precision before capping to per-query limit.
+    const requestedCapBig = BigInt(input.maxBytesBilled ?? maxBytesPerQuery);
+    const perQueryBig = BigInt(maxBytesPerQuery);
+    const minCapBig = requestedCapBig < perQueryBig ? requestedCapBig : perQueryBig;
+    const reservedBig = minCapBig < remainingBig ? minCapBig : remainingBig;
+    const reservedBytes = Number(reservedBig);
+    const nextBytes = currentBytes + reservedBig;
 
     await ctx.trx
       .updateTable('ludy_analytics.query_usage_daily')
@@ -597,7 +658,24 @@ export const analyticsBigQueryReserve = defineCommand({
       .where('usage_date', '=', usageDate)
       .execute();
 
-    const jobId = buildBigQueryJobId(ctx.orgId, source.id, usageDate, input.idempotencyKey);
+    const jobId = buildBigQueryJobId(ctx.orgId, actorKey, source.id, usageDate, input.idempotencyKey);
+    const reservedState: StoredReservedState = {
+      state: 'reserved',
+      reservedBytes,
+      connectionId: source.id,
+      usageDate,
+      jobId,
+      reservedAt: ctx.now.toISOString(),
+    };
+
+    await ctx.trx
+      .updateTable('ludy_kernel.idempotency_key')
+      .set({ response: JSON.stringify(reservedState) })
+      .where('org_id', '=', ctx.orgId)
+      .where('actor_key', '=', actorKey)
+      .where('key', '=', reservationKey)
+      .where('command', '=', IDEMPOTENCY_COMMAND_NAME)
+      .execute();
 
     ctx.audit({
       connectionId: source.id,
@@ -610,6 +688,7 @@ export const analyticsBigQueryReserve = defineCommand({
 
     return {
       replayed: false,
+      reservationKey,
       connectionId: source.id,
       projectId: config.projectId,
       location: config.location,
@@ -639,20 +718,54 @@ export const analyticsBigQueryRelease = defineCommand({
   ],
   handler: async (ctx, input): Promise<BigQueryReleaseResult> => {
     const source = await loadBigQuerySource(ctx, input.connectionId);
-
-    if (input.idempotencyKey !== undefined) {
-      await ctx.trx
-        .updateTable('ludy_kernel.idempotency_key')
-        .set({ response: JSON.stringify({ state: 'released' }) })
-        .where('org_id', '=', ctx.orgId)
-        .where('actor_key', '=', actorKeyOf(ctx.actor))
-        .where('key', '=', input.idempotencyKey)
-        .where('command', '=', IDEMPOTENCY_COMMAND_NAME)
-        .where('response', 'is', null)
-        .execute();
+    const key = input.reservationKey ?? input.idempotencyKey;
+    if (key === undefined) {
+      return {
+        connectionId: source.id,
+        usageDate: input.usageDate,
+        releasedBytes: 0,
+      };
     }
 
-    if (input.reservedBytes > 0) {
+    const actorKey = actorKeyOf(ctx.actor);
+    const existing = await ctx.trx
+      .selectFrom('ludy_kernel.idempotency_key')
+      .select(['command', 'response'])
+      .where('org_id', '=', ctx.orgId)
+      .where('actor_key', '=', actorKey)
+      .where('key', '=', key)
+      .forUpdate()
+      .executeTakeFirst();
+
+    // Only release the server-authoritative reservedBytes if this reservation is still actively 'reserved'.
+    // Repeated or forged release calls are strictly no-ops and can never drain bytes_billed.
+    if (
+      !existing ||
+      existing.command !== IDEMPOTENCY_COMMAND_NAME ||
+      !isStoredReservedState(existing.response) ||
+      existing.response.connectionId !== source.id ||
+      existing.response.usageDate !== input.usageDate
+    ) {
+      return {
+        connectionId: source.id,
+        usageDate: input.usageDate,
+        releasedBytes: 0,
+      };
+    }
+
+    const authoritativeReservedBytes = existing.response.reservedBytes;
+    const jobId = existing.response.jobId;
+
+    await ctx.trx
+      .updateTable('ludy_kernel.idempotency_key')
+      .set({ response: JSON.stringify({ state: 'released' }) })
+      .where('org_id', '=', ctx.orgId)
+      .where('actor_key', '=', actorKey)
+      .where('key', '=', key)
+      .where('command', '=', IDEMPOTENCY_COMMAND_NAME)
+      .execute();
+
+    if (authoritativeReservedBytes > 0) {
       const locked = (await ctx.trx
         .selectFrom('ludy_analytics.query_usage_daily')
         .select(['query_count', 'bytes_billed', 'max_bytes_per_query', 'max_bytes_per_day'])
@@ -664,7 +777,7 @@ export const analyticsBigQueryRelease = defineCommand({
 
       if (locked) {
         const currentBytes = BigInt(locked.bytes_billed);
-        const reserved = BigInt(input.reservedBytes);
+        const reserved = BigInt(authoritativeReservedBytes);
         const nextBytes = currentBytes > reserved ? currentBytes - reserved : 0n;
         await ctx.trx
           .updateTable('ludy_analytics.query_usage_daily')
@@ -682,14 +795,14 @@ export const analyticsBigQueryRelease = defineCommand({
     ctx.audit({
       connectionId: source.id,
       usageDate: input.usageDate,
-      jobId: input.jobId ?? null,
-      releasedBytes: input.reservedBytes,
+      jobId,
+      releasedBytes: authoritativeReservedBytes,
     });
 
     return {
       connectionId: source.id,
       usageDate: input.usageDate,
-      releasedBytes: input.reservedBytes,
+      releasedBytes: authoritativeReservedBytes,
     };
   },
 });
@@ -723,18 +836,33 @@ export const analyticsBigQueryQuery = defineCommand({
 
     const config = extractSafeBigQueryConfig(source.config_json);
     const usageDate = input.usageDate ?? vietnamToday(ctx.now);
-    const actorKey = input.idempotencyKey !== undefined ? actorKeyOf(ctx.actor) : null;
+    const ledgerKey = input.reservationKey ?? input.idempotencyKey;
+    const actorKey = ledgerKey !== undefined ? actorKeyOf(ctx.actor) : null;
 
-    // Preserve global lock order (idempotency_key -> query_usage_daily).
-    if (input.idempotencyKey !== undefined && actorKey !== null) {
-      await ctx.trx
+    // Preserve global lock order (idempotency_key -> query_usage_daily) and read server-authoritative reservation bytes.
+    // If a reservation was already released (or never existed), authoritativeReserved is 0 so actual billed bytes are never dropped.
+    let authoritativeReserved = 0n;
+    let hasLedgerRow = false;
+    if (ledgerKey !== undefined && actorKey !== null) {
+      const existing = await ctx.trx
         .selectFrom('ludy_kernel.idempotency_key')
-        .select(['key'])
+        .select(['command', 'response'])
         .where('org_id', '=', ctx.orgId)
         .where('actor_key', '=', actorKey)
-        .where('key', '=', input.idempotencyKey)
+        .where('key', '=', ledgerKey)
         .forUpdate()
         .executeTakeFirst();
+
+      if (existing && existing.command === IDEMPOTENCY_COMMAND_NAME) {
+        hasLedgerRow = true;
+        if (
+          isStoredReservedState(existing.response) &&
+          existing.response.connectionId === source.id &&
+          existing.response.usageDate === usageDate
+        ) {
+          authoritativeReserved = BigInt(existing.response.reservedBytes);
+        }
+      }
     }
 
     // Ensure the daily usage row exists, then lock it FOR UPDATE to reconcile reserved vs actual billed bytes atomically.
@@ -763,13 +891,12 @@ export const analyticsBigQueryQuery = defineCommand({
       .executeTakeFirstOrThrow()) as QueryUsageRow;
 
     const currentBytes = BigInt(locked.bytes_billed);
-    const reserved = BigInt(input.reservedBytes ?? 0);
     const billed = BigInt(input.bytesBilled);
 
-    // Reconcile the pre-call reservation against actual billed bytes unconditionally once BigQuery executed
-    // so unused reserved bytes return to the daily pool while actual incurred spend is never lost.
-    const rawNextBytes = currentBytes - reserved + billed;
-    const nextBytes = rawNextBytes >= 0n ? rawNextBytes : 0n;
+    // Subtract only the active server-authoritative reservation (bounded by currentBytes) and add actual billed bytes unconditionally
+    // so incurred BigQuery spend is never under-counted even if a prior release already ran.
+    const releasable = currentBytes >= authoritativeReserved ? authoritativeReserved : currentBytes;
+    const nextBytes = currentBytes - releasable + billed;
     const nextCount = locked.query_count + 1;
 
     await ctx.trx
@@ -789,7 +916,7 @@ export const analyticsBigQueryQuery = defineCommand({
     const maxBytesPerDay = parsePgBigInt(locked.max_bytes_per_day);
     const remainingBytesToday = Math.max(0, maxBytesPerDay - totalBytesBilledToday);
 
-    if (input.idempotencyKey !== undefined && actorKey !== null) {
+    if (hasLedgerRow && ledgerKey !== undefined && actorKey !== null) {
       let storedResponse: string | null = null;
       if (input.overbilledMessage !== undefined) {
         storedResponse = JSON.stringify({ state: 'overbilled', message: input.overbilledMessage });
@@ -812,17 +939,17 @@ export const analyticsBigQueryQuery = defineCommand({
           },
         };
         storedResponse = JSON.stringify({ value: resultView });
+      } else {
+        storedResponse = JSON.stringify({ state: 'released' });
       }
-      if (storedResponse !== null) {
-        await ctx.trx
-          .updateTable('ludy_kernel.idempotency_key')
-          .set({ response: storedResponse })
-          .where('org_id', '=', ctx.orgId)
-          .where('actor_key', '=', actorKey)
-          .where('key', '=', input.idempotencyKey)
-          .where('command', '=', IDEMPOTENCY_COMMAND_NAME)
-          .execute();
-      }
+      await ctx.trx
+        .updateTable('ludy_kernel.idempotency_key')
+        .set({ response: storedResponse })
+        .where('org_id', '=', ctx.orgId)
+        .where('actor_key', '=', actorKey)
+        .where('key', '=', ledgerKey)
+        .where('command', '=', IDEMPOTENCY_COMMAND_NAME)
+        .execute();
     }
 
     // ID and byte-count-only audit log (never logs raw SQL, query parameters, row payloads, or credentials).
@@ -867,7 +994,7 @@ export interface ExecuteBigQueryLiveQueryOptions {
 // 3. Execute BigQuery query outside any DB transaction with a deterministic jobId and maximumBytesBilled = reservedBytes;
 //    release the reservation and idempotency claim if the network call fails.
 // 4. Atomically reconcile reserved vs actual bytes_billed, increment query_count, and finalize idempotency replay via
-//    Runtime.execute('analytics.bigquery.query').
+//    Runtime.execute('analytics.bigquery.query') (retrying transient DB errors).
 export async function executeBigQueryLiveQuery(
   options: ExecuteBigQueryLiveQueryOptions,
 ): Promise<AnalyticsBigQueryQueryResultView> {
@@ -936,7 +1063,7 @@ export async function executeBigQueryLiveQuery(
         {
           connectionId: reservation.connectionId,
           usageDate: reservation.usageDate,
-          reservedBytes: reservation.reservedBytes,
+          reservationKey: reservation.reservationKey,
           jobId: reservation.jobId,
           ...(input.idempotencyKey !== undefined ? { idempotencyKey: input.idempotencyKey } : {}),
         },
@@ -959,33 +1086,50 @@ export async function executeBigQueryLiveQuery(
       : undefined;
 
   // Step 4: DB transaction 2 (atomic reservation reconciliation, usage recording, idempotency finalization & audit log).
-  // Recorded before throwing on upstream over-billing so incurred BigQuery spend is never lost.
-  const recorded = await runtime.execute<AnalyticsBigQueryQueryRecordView>(
-    'analytics.bigquery.query',
-    {
-      connectionId: reservation.connectionId,
-      sql: validated.normalizedSql,
-      bytesBilled: response.bytesBilled,
-      reservedBytes: reservation.reservedBytes,
-      rowCount: rows.length,
-      jobId: response.jobId,
-      usageDate: reservation.usageDate,
-      ...(input.idempotencyKey !== undefined && requestHash !== undefined
-        ? { idempotencyKey: input.idempotencyKey, requestHash }
-        : {}),
-      ...(overbilledMessage !== undefined
-        ? { overbilledMessage }
-        : {
-            resultPayload: {
-              columns: response.columns,
-              rows,
-              totalRows,
-              cacheHit: response.cacheHit,
-            },
-          }),
-    },
-    { actor, orgId },
-  );
+  // Retry transient non-DomainError DB failures so an executed BigQuery job is durably reconciled.
+  const finalizeInput = {
+    connectionId: reservation.connectionId,
+    sql: validated.normalizedSql,
+    bytesBilled: response.bytesBilled,
+    reservationKey: reservation.reservationKey,
+    rowCount: rows.length,
+    jobId: response.jobId,
+    usageDate: reservation.usageDate,
+    ...(input.idempotencyKey !== undefined && requestHash !== undefined
+      ? { idempotencyKey: input.idempotencyKey, requestHash }
+      : {}),
+    ...(overbilledMessage !== undefined
+      ? { overbilledMessage }
+      : {
+          resultPayload: {
+            columns: response.columns,
+            rows,
+            totalRows,
+            cacheHit: response.cacheHit,
+          },
+        }),
+  };
+
+  let recorded: AnalyticsBigQueryQueryRecordView | undefined;
+  let lastFinalizeError: unknown;
+  for (let attempt = 1; attempt <= FINALIZE_MAX_ATTEMPTS; attempt += 1) {
+    try {
+      recorded = await runtime.execute<AnalyticsBigQueryQueryRecordView>(
+        'analytics.bigquery.query',
+        finalizeInput,
+        { actor, orgId },
+      );
+      break;
+    } catch (error) {
+      if (error instanceof DomainError || attempt === FINALIZE_MAX_ATTEMPTS) {
+        throw error;
+      }
+      lastFinalizeError = error;
+    }
+  }
+  if (recorded === undefined) {
+    throw lastFinalizeError;
+  }
 
   if (overbilledMessage !== undefined) {
     throw new DomainError('ANALYTICS_QUERY_BYTE_CAP_EXCEEDED', 422, overbilledMessage);
