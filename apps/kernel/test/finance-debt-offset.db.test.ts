@@ -45,13 +45,13 @@ suite('finance.debt_offset', () => {
     });
 
     parsed.pathname = `/${dbName}`;
-    pool = createPool(parsed.toString());
+    parsed.username = "ludy_app";
+    parsed.password = "test-app-pw";
+    pool = createPool({ connectionString: parsed.toString(), max: 4 });
     db = createDb(pool);
-    rt = new Runtime(db, {
-      kernelUrl: 'http://localhost:3000',
-      manifests: TEST_MANIFESTS,
-      queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
+    rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
       commands: [...kernelCommands, ...financeCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
     });
 
     await admin(async (c) => {
@@ -71,8 +71,8 @@ suite('finance.debt_offset', () => {
 
   it('covers balanced Dr 331 / Cr 131 offset, cap enforcement, and cross-org/entity RLS isolation', async () => {
     const u1 = randomUUID();
-    await upsertIdentity(db, { id: u1, email: 'u1@example.com' });
-    const { orgId: org1 } = await createOrg(db, { name: 'Org 1', ownerId: u1, email: 'u1@example.com' });
+    await upsertIdentity(db, { userId: u1, email: 'u1@example.com' });
+    const { orgId: org1 } = await createOrg(db, { name: 'Org 1', ownerId: u1, ownerEmail: 'u1@example.com' });
     
     const { legalEntityId: le1 } = await rt.execute('finance.legal_entity.create', { name: 'LE1', taxCode: '1' }, { actor: asUser(u1), orgId: org1 });
     const { partyId: p1 } = await rt.execute('kernel.party.create', { name: 'Party 1', type: 'person' }, { actor: asUser(u1), orgId: org1 });
@@ -106,8 +106,8 @@ suite('finance.debt_offset', () => {
 
     // Cross-org
     const u2 = randomUUID();
-    await upsertIdentity(db, { id: u2, email: 'u2@example.com' });
-    const { orgId: org2 } = await createOrg(db, { name: 'Org 2', ownerId: u2, email: 'u2@example.com' });
+    await upsertIdentity(db, { userId: u2, email: 'u2@example.com' });
+    const { orgId: org2 } = await createOrg(db, { name: 'Org 2', ownerId: u2, ownerEmail: 'u2@example.com' });
     await expect(rt.query('finance.debt_offset.candidates', { legalEntityId: le1 }, { actor: asUser(u2), orgId: org2 }))
       .rejects.toThrow();
   });
