@@ -9,6 +9,7 @@ const activeReplayCheck = new WeakMap<object, (queryKey: QueryKey) => boolean>()
 interface ActiveStoreRegistration {
   epoch: number;
   matchesQuery: (queryKey: QueryKey) => boolean;
+  watchedRoots: () => readonly QueryKey[];
   addDeferred: (fn: () => void) => void;
   deactivate: () => void;
 }
@@ -21,6 +22,10 @@ function matchesQueryKeyPrefix(prefix: QueryKey, queryKey: QueryKey): boolean {
     if (JSON.stringify(prefix[i]) !== JSON.stringify(queryKey[i])) return false;
   }
   return true;
+}
+
+function queryKeysOverlap(a: QueryKey, b: QueryKey): boolean {
+  return matchesQueryKeyPrefix(a, b) || matchesQueryKeyPrefix(b, a);
 }
 
 export function bumpCacheEpoch(queryClient: QueryClient): number {
@@ -60,10 +65,13 @@ export function invalidateQueriesWithOptimisticGuard(
   if (typeof queryClient.invalidateQueries !== 'function') return Promise.resolve();
   const currentEpoch = getCacheEpoch(queryClient);
   const stores = activeClientStores.get(queryClient);
-  const activeStoresSnapshot = stores ? [...stores].filter((store) => store.epoch === currentEpoch) : [];
+  const activeStoresSnapshot = stores ? Array.from(stores).filter((store) => store.epoch === currentEpoch) : [];
   if (activeStoresSnapshot.length === 0) {
     return queryClient.invalidateQueries(filters);
   }
+  const prePassRoots = new Map<ActiveStoreRegistration, readonly QueryKey[]>(
+    activeStoresSnapshot.map((store) => [store, store.watchedRoots()]),
+  );
   const originalPredicate = filters.predicate;
   const blockedQuerySigs = new Set<string>();
   const blockingStores = new Set<ActiveStoreRegistration>();
@@ -82,7 +90,18 @@ export function invalidateQueriesWithOptimisticGuard(
       return !blocked;
     },
   });
+  if (filters.exact !== true) {
+    const filterKey = filters.queryKey;
+    for (const store of activeStoresSnapshot) {
+      if (blockingStores.has(store)) continue;
+      const roots = prePassRoots.get(store) ?? [];
+      if (roots.length > 0 && (filterKey === undefined || roots.some((root) => queryKeysOverlap(filterKey, root)))) {
+        blockingStores.add(store);
+      }
+    }
+  }
   if (blockingStores.size > 0) {
+    const blockedRootPrefixes = Array.from(blockingStores).flatMap((store) => prePassRoots.get(store) ?? []);
     const remaining = new Set(blockingStores);
     for (const store of blockingStores) {
       store.addDeferred(() => {
@@ -91,7 +110,10 @@ export function invalidateQueriesWithOptimisticGuard(
           void queryClient.invalidateQueries({
             ...filters,
             predicate: (query: Query) => {
-              if (!blockedQuerySigs.has(JSON.stringify(query.queryKey))) return false;
+              const matchesBlocked =
+                blockedQuerySigs.has(JSON.stringify(query.queryKey)) ||
+                blockedRootPrefixes.some((root) => matchesQueryKeyPrefix(root, query.queryKey));
+              if (!matchesBlocked) return false;
               return originalPredicate ? originalPredicate(query) : true;
             },
           });
@@ -211,6 +233,7 @@ export function createOptimisticTxStore() {
           state.epoch === getCacheEpoch(queryClient) &&
           state.inFlightIds.size > 0 &&
           matchesStateQueries(state, queryKey),
+        watchedRoots: () => Array.from(state.watchedRootKeys.values()),
         addDeferred: (fn) => {
           state.deferredInvalidations.add(fn);
         },

@@ -1709,8 +1709,13 @@ describe('Wave 22 Slice 2 (#9215): My Work 0ms optimistic UI, rollback & keepPre
     expect(streamQc.getQueryState(orpcPanelKey)?.isInvalidated).toBe(true);
     expect(streamQc.getQueryState(orpcMyWorkKey)?.isInvalidated).toBe(false);
     expect(streamQc.getQueryData<MyWork>(orpcMyWorkKey)?.todos[0]?.dueOn).toBe(dayPlus2);
+    // Watched query mounted after first invalidateHint pass but before store drains also gets invalidated on drain.
+    const lateListKey = [['notes', 'todos', 'list'], { input: { view: 'done', limit: 100 } }];
+    streamQc.setQueryData<TodoSummary[]>(lateListKey, []);
+    expect(streamQc.getQueryState(lateListKey)?.isInvalidated).toBe(false);
     settleTodoTx(streamQc, streamTx2, () => undefined);
     expect(streamQc.getQueryState(orpcMyWorkKey)?.isInvalidated).toBe(true);
+    expect(streamQc.getQueryState(lateListKey)?.isInvalidated).toBe(true);
 
     // Switching org / clearing cache while an optimistic tx is still in flight drops the stale stream guard immediately.
     const txOrgA = await enqueueTodoTx(streamQc, streamKeys, {
@@ -2380,6 +2385,15 @@ describe('Wave 22 Slice 2 (#9215): My Work 0ms optimistic UI, rollback & keepPre
     });
 
     const body = domHarness.installScopedDom();
+    (globalThis.document as unknown as { querySelector: (selector: string) => FakeDomNode | null }).querySelector = (
+      selector: string,
+    ) => {
+      const hit = body.querySelector(selector);
+      if (hit && typeof (hit as unknown as { scrollIntoView?: unknown }).scrollIntoView !== 'function') {
+        Object.assign(hit, { scrollIntoView: () => undefined });
+      }
+      return hit;
+    };
     const container = new FakeDomNode(1, 'div');
     body.appendChild(container);
     const root = createRoot(container as unknown as Element);
