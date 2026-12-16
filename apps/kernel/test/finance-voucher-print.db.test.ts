@@ -66,10 +66,9 @@ suite('finance.voucher.print_payload', () => {
 
   it('prints a cash voucher (02-TT)', async () => {
     const { orgId, owner } = await setupOrg();
-    const e1 = randomUUID();
-    const v1 = randomUUID();
+        const v1 = randomUUID();
     const j1 = randomUUID();
-    await pool.query(`INSERT INTO ludy_kernel.legal_entity (org_id, id, name, is_default) VALUES ($1, $2, 'E1', true) ON CONFLICT (org_id, id) DO NOTHING`, [orgId, e1]);
+    const { rows: [{ id: e1 }] } = await pool.query<{ id: string }>(`SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 LIMIT 1`, [orgId]);
     const ctx = { orgId, userId: owner, memberRole: 'owner' as const };
     
     // Prepare test data
@@ -88,10 +87,9 @@ suite('finance.voucher.print_payload', () => {
 
   it('prints a reversed cash voucher with watermark', async () => {
     const { orgId, owner } = await setupOrg();
-    const e1 = randomUUID();
-    const v1 = randomUUID();
+        const v1 = randomUUID();
     const j1 = randomUUID();
-    await pool.query(`INSERT INTO ludy_kernel.legal_entity (org_id, id, name, is_default) VALUES ($1, $2, 'E1', true) ON CONFLICT (org_id, id) DO NOTHING`, [orgId, e1]);
+    const { rows: [{ id: e1 }] } = await pool.query<{ id: string }>(`SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 LIMIT 1`, [orgId]);
     const ctx = { orgId, userId: owner, memberRole: 'owner' as const };
     
     await pool.query(`INSERT INTO ludy_finance.cash_voucher (org_id, id, legal_entity_id, voucher_type, number, voucher_date, cash_account, amount) VALUES ($1, $2, $3, 'cash_receipt', '002', '2023-01-01', '1111', 1000)`, [orgId, v1, e1]);
@@ -106,9 +104,8 @@ suite('finance.voucher.print_payload', () => {
 
   it('prints a voided purchase document', async () => {
     const { orgId, owner } = await setupOrg();
-    const e1 = randomUUID();
     const pd1 = randomUUID();
-    await pool.query(`INSERT INTO ludy_kernel.legal_entity (org_id, id, name, is_default) VALUES ($1, $2, 'E1', true) ON CONFLICT (org_id, id) DO NOTHING`, [orgId, e1]);
+    const { rows: [{ id: e1 }] } = await pool.query<{ id: string }>(`SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 LIMIT 1`, [orgId]);
     const ctx = { orgId, userId: owner, memberRole: 'owner' as const };
     
     await pool.query(`INSERT INTO ludy_finance.purchase_document (org_id, id, legal_entity_id, direction, total, currency, invoice_date) VALUES ($1, $2, $3, 'purchase', 2000, 'VND', '2023-01-01')`, [orgId, pd1, e1]);
@@ -121,9 +118,8 @@ suite('finance.voucher.print_payload', () => {
 
   it('prints pending cash voucher proposal returns draft', async () => {
     const { orgId, owner } = await setupOrg();
-    const e1 = randomUUID();
     const p1 = randomUUID();
-    await pool.query(`INSERT INTO ludy_kernel.legal_entity (org_id, id, name, is_default) VALUES ($1, $2, 'E1', true) ON CONFLICT (org_id, id) DO NOTHING`, [orgId, e1]);
+    const { rows: [{ id: e1 }] } = await pool.query<{ id: string }>(`SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 LIMIT 1`, [orgId]);
     const ctx = { orgId, userId: owner, memberRole: 'owner' as const };
     
     const payload = JSON.stringify({ type: 'cash_payment', date: '2023-01-01', cashAccount: '1111', total: '1000', description: 'test', lines: [{ account: '331', amount: '1000' }] });
@@ -137,9 +133,8 @@ suite('finance.voucher.print_payload', () => {
   it('cross org access returns 404', async () => {
     const { orgId, owner } = await setupOrg();
     const { orgId: org2 } = await setupOrg();
-    const e1 = randomUUID();
     const v1 = randomUUID();
-    await pool.query(`INSERT INTO ludy_kernel.legal_entity (org_id, id, name, is_default) VALUES ($1, $2, 'E1', true) ON CONFLICT (org_id, id) DO NOTHING`, [orgId, e1]);
+    const { rows: [{ id: e1 }] } = await pool.query<{ id: string }>(`SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 LIMIT 1`, [orgId]);
     const ctx = { orgId: org2, userId: owner, memberRole: 'owner' as const };
     
     await pool.query(`INSERT INTO ludy_finance.cash_voucher (org_id, id, legal_entity_id, voucher_type, number, voucher_date, cash_account, amount) VALUES ($1, $2, $3, 'cash_payment', '001', '2023-01-01', '1111', 1000)`, [orgId, v1, e1]);
