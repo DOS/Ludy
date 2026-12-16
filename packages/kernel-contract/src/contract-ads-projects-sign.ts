@@ -164,6 +164,10 @@ import {
   validTemplateCreateSource,
   TEMPLATE_CREATE_FROM_SOURCE_ISSUE,
   TEMPLATE_CREATE_SOURCE_ISSUE,
+  zProjectKickoffConfirmInput,
+  zProjectKickoffConfirmResult,
+  zProjectKickoffProposeInput,
+  zProjectKickoffProposeResult,
   zProjectTasksFromNoteConfirmInput,
   zProjectTasksFromNoteConfirmResult,
   zProjectTasksFromNoteInput,
@@ -850,6 +854,11 @@ export const projectsContract = {
   confirmTasksFromSource: oc
     .input(zProjectTasksFromSourceConfirmInput.extend({ idempotencyKey: zId }))
     .output(zProjectTasksFromSourceConfirmResult),
+  kickoffFromNoteStatus: oc.input(z.strictObject({})).output(zProjectTasksFromNoteStatus),
+  proposeKickoffFromNote: oc.input(zProjectKickoffProposeInput).output(zProjectKickoffProposeResult),
+  confirmKickoffFromNote: oc
+    .input(zProjectKickoffConfirmInput.extend({ idempotencyKey: z.string().min(1).max(128) }))
+    .output(zProjectKickoffConfirmResult),
   listTemplates: oc.input(zProjectTemplateListInput).output(zProjectTemplateListResult),
   createTemplate: oc
     .input(zProjectTemplateCreateFields.extend({ idempotencyKey: zId }).refine(validTemplateCreateSource, TEMPLATE_CREATE_SOURCE_ISSUE))

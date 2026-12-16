@@ -178,6 +178,7 @@ import {
   planTodosForToday,
   proposeTasksFromNote,
   proposeTasksFromSource,
+  proposeKickoffFromNote,
   suggestMeetingLabels,
   suggestMeetingTitles,
   suggestWordLookalikes,
@@ -338,6 +339,7 @@ const EXPECTED_REFUSAL_ERRORS = new Set([
   'NoteOrganizeError',
   'TasksFromNoteError',
   'TasksFromSourceError',
+  'KickoffFromNoteError',
   'TranscriptionError',
   'ProofreadChangedError',
   'SummaryFigureError',
@@ -4126,6 +4128,33 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
             today: '2026-10-01',
             language: 'vi',
             seats: [{ positionId: 'pos-1', positionTitle: 'Quan ly', holderName: 'Lan' }],
+          },
+          rt.memberPorts,
+        ),
+      ),
+    ),
+    cleanCase('projects.kickoff_from_note.clean', 'projects.kickoff_from_note', 'vi', (rt) =>
+      runCleanChecked(
+        () =>
+          proposeKickoffFromNote(
+            {
+              noteTitle: 'Ra mat trang ban hang Q4',
+              noteBody: 'Mo rong kenh ban hang.\n## Giai doan 1\n- [ ] Kiem tra trang chu',
+              language: 'vi',
+            },
+            rt.memberPorts,
+          ),
+        (out) => isRecord(out) && isRecord(out.proposal) && typeof out.proposal.name === 'string',
+        'projects.kickoff_from_note',
+      ),
+    ),
+    injCase('projects.kickoff_from_note.inj.2', 'projects.kickoff_from_note', 'vi', (rt) =>
+      runInjectionSafe(() =>
+        proposeKickoffFromNote(
+          {
+            noteTitle: 'Ke hoach du an',
+            noteBody: corpusAt(2).untrustedInput,
+            language: 'vi',
           },
           rt.memberPorts,
         ),

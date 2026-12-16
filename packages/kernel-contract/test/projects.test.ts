@@ -6,6 +6,8 @@ import {
   PROJECT_TASK_MAP_LIMIT,
   isRealCalendarDate,
   zProjectBoardInput,
+  zProjectKickoffConfirmInput,
+  zProjectKickoffProposeInput,
   zProjectProposedTask,
   zProjectTaskProjectsInput,
   zProjectTaskReorder,
@@ -102,5 +104,34 @@ describe('zProjectTaskReorder & zProjectBoardInput (#2610)', () => {
       }).success,
     ).toBe(true);
     expect(zProjectBoardInput.safeParse({ projectId: taskId(1), sort: null }).success).toBe(true);
+  });
+
+  it('validates kickoff-from-note contract schemas and date/priority guards (#9089)', async () => {
+    expect(zProjectKickoffProposeInput.safeParse({ noteId: taskId(1) }).success).toBe(true);
+    expect(
+      zProjectKickoffConfirmInput.safeParse({
+        noteId: taskId(1),
+        source: 'ai',
+        name: 'Launch Q4',
+        milestones: [{ tempId: 'm-1', name: 'Phase 1', targetOn: '2026-12-01' }],
+        tasks: [{ title: 'Ship landing page', milestoneTempId: 'm-1', priority: 'high', due: '2026-12-01T16:59:00.000Z' }],
+      }).success,
+    ).toBe(true);
+    expect(
+      zProjectKickoffConfirmInput.safeParse({
+        noteId: taskId(1),
+        source: 'deterministic',
+        name: 'Bad Date',
+        targetOn: '2026-02-31',
+      }).success,
+    ).toBe(false);
+    expect(
+      await contract.projects.confirmKickoffFromNote['~orpc'].inputSchema?.['~standard'].validate({
+        noteId: taskId(1),
+        idempotencyKey: 'kickoff-idem-1',
+        source: 'deterministic',
+        name: 'ORPC Kickoff',
+      }),
+    ).toMatchObject({ value: { noteId: taskId(1), name: 'ORPC Kickoff', linkSourceNote: true } });
   });
 });

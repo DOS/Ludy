@@ -235,6 +235,14 @@ function createStubRuntime() {
             },
           ],
         });
+      } else if (feature === 'projects.kickoff_from_note') {
+        text = JSON.stringify({
+          name: 'Ra mat trang ban hang Q4',
+          description: 'Mo rong kenh ban hang.',
+          targetOn: '2026-11-30',
+          milestones: [{ tempId: 'm-1', name: 'Giai doan 1', targetOn: '2026-11-15' }],
+          tasks: [{ title: 'Kiem tra trang chu', milestoneTempId: 'm-1', priority: 'high', dueOn: '2026-11-10' }],
+        });
       }
       return { text, usage: zeroUsage };
     },

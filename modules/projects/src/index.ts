@@ -24,6 +24,7 @@ export {
   type ProjectPortfolioExecutiveBriefInputs,
 };
 import { tasksFromNoteSeats, tasksFromNoteStatus } from './tasks-from-note.ts';
+import { kickoffFromNoteConfirm, kickoffFromNoteStatus } from './kickoff-from-note.ts';
 import {
   tasksFromSourceConfirm,
   tasksFromSourceSeats,
@@ -336,6 +337,10 @@ export {
   tasksFromNoteStart,
   tasksFromNoteStatus,
 } from './tasks-from-note.ts';
+export {
+  kickoffFromNoteConfirm,
+  kickoffFromNoteStatus,
+} from './kickoff-from-note.ts';
 export {
   formatConversationTaskSource,
   formatMeetingTaskSource,
@@ -686,6 +691,7 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   projectWeeklyStatusSendMail,
   tasksFromSourceStart,
   tasksFromSourceConfirm,
+  kickoffFromNoteConfirm,
   projectTemplateCreate,
   projectTemplateArchive,
   projectCreateFromTemplate,
@@ -742,6 +748,7 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   tasksFromNoteSeats,
   tasksFromSourceStatus,
   tasksFromSourceSeats,
+  kickoffFromNoteStatus,
   projectTemplateList,
   projectTaskRecurrenceGet,
   projectDependencyList,
