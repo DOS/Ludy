@@ -311,7 +311,7 @@ test('Stage 19 Timesheet Freeze & Sign-off: publish, confirm/dispute, L1 resolve
         .getByTestId('hr-my-timesheet-dispute-reason')
         .fill('Thiếu 2 giờ OT ngày kiểm kê');
       const corrSelect = memberCard.getByTestId('hr-my-timesheet-dispute-correction');
-      await expect(corrSelect.locator('option').nth(1)).toBeAttached();
+      await expect(corrSelect.locator('option').nth(1)).toBeVisible();
       const firstCorrValue = await corrSelect.locator('option').nth(1).getAttribute('value');
       expect(firstCorrValue).toBeTruthy();
       correctionRequestId = firstCorrValue!;

@@ -451,7 +451,7 @@ test.describe('eSign Slice 7a E2E', () => {
     // 4. Verify direct-link / Public Hub toggle IS available on active single-role .docx templates (#6092).
     const directLinkCard = page.getByTestId('sign-tpl-direct-link-card');
     await expect(directLinkCard).toBeVisible();
-    await expect(page.locator('#sign-tpl-direct-enabled')).toBeAttached();
+    await expect(page.locator('#sign-tpl-direct-enabled')).toBeVisible();
     await expect(page.locator('#sign-tpl-direct-enabled')).toBeEnabled();
     const session = await storedSession(page);
 
