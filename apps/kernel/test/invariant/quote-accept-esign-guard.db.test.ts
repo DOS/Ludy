@@ -98,12 +98,13 @@ suite('quote eSign acceptance and quote_guard invariants on PostgreSQL (#9222)',
         const envId = randomUUID();
         const sha = `${envId.replace(/-/g, '')}${fileId.replace(/-/g, '')}`;
         const storageKey = `org/${orgId}/${sha}`;
+        const generation = `content:${sha}`;
         await c.query(
-          "INSERT INTO ludy_kernel.file (org_id, id, sha256, storage_key, filename, content_type, size_bytes, source, generation) VALUES ($1, $2, $3, $4, 'quote.pdf', 'application/pdf', '100', 'upload', 'g1')",
-          [orgId, fileId, sha, storageKey],
+          "INSERT INTO ludy_kernel.file (org_id, id, sha256, storage_key, filename, content_type, size_bytes, source, generation) VALUES ($1, $2, $3, $4, 'quote.pdf', 'application/pdf', '100', 'upload', $5)",
+          [orgId, fileId, sha, storageKey, generation],
         );
         await c.query(
-          "INSERT INTO ludy_sign.envelope (org_id, id, title, status, source_kind, source_id, source_file_id, source_storage_key, source_generation, source_sha256, certificate_code, completed_at, created_by, created_at) VALUES ($1, $2, 'Hồ sơ báo giá', $3, $4, $5, $6, $7, 'g1', $8, $9, $10, $11, COALESCE($12::timestamptz, pg_catalog.now()))",
+          "INSERT INTO ludy_sign.envelope (org_id, id, title, status, source_kind, source_id, source_file_id, source_storage_key, source_generation, source_sha256, certificate_code, completed_at, created_by, created_at) VALUES ($1, $2, 'Hồ sơ báo giá', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, COALESCE($13::timestamptz, pg_catalog.now()))",
           [
             orgId,
             envId,
@@ -112,6 +113,7 @@ suite('quote eSign acceptance and quote_guard invariants on PostgreSQL (#9222)',
             quoteId,
             fileId,
             storageKey,
+            generation,
             sha,
             opts.status === 'draft' ? null : `CERT-${envId.slice(0, 8)}`,
             opts.status === 'draft' ? null : new Date().toISOString(),
@@ -262,7 +264,7 @@ suite('quote eSign acceptance and quote_guard invariants on PostgreSQL (#9222)',
     await expect(
       asTenant(o.orgId, o.member, async (c) => {
         await c.query(
-          "INSERT INTO ludy_crm.sales_order (org_id, quote_id, deal_id, party_id, issuer_entity_id, number, order_date, buyer_name, accepted_via, created_by) VALUES ($1, $2, $3, $4, $5, $6, '2026-12-16', 'x', 'chat', $7)",
+          "INSERT INTO ludy_crm.sales_order (org_id, quote_id, deal_id, party_id, issuer_entity_id, number, order_date, buyer_name, accepted_via, created_by) VALUES ($1, $2, $3, $4, $5, $6, (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, 'x', 'chat', $7)",
           [o.orgId, quote.id, quoteMeta.deal_id, quoteMeta.party_id, quoteMeta.issuer_entity_id, `DH-SQL-${randomUUID().slice(0, 6)}`, o.member],
         );
         await c.query("UPDATE ludy_crm.quote SET status = 'accepted', decided_at = now(), accepted_envelope_id = $1 WHERE org_id = $2 AND id = $3", [

@@ -92,12 +92,13 @@ suite('crm sales orders on PostgreSQL (#2696)', () => {
         const envId = randomUUID();
         const sha = `${envId.replace(/-/g, '')}${fileId.replace(/-/g, '')}`;
         const storageKey = `org/${orgId}/${sha}`;
+        const generation = `content:${sha}`;
         await c.query(
-          "INSERT INTO ludy_kernel.file (org_id, id, sha256, storage_key, filename, content_type, size_bytes, source, generation) VALUES ($1, $2, $3, $4, 'quote.pdf', 'application/pdf', '100', 'upload', 'g1')",
-          [orgId, fileId, sha, storageKey],
+          "INSERT INTO ludy_kernel.file (org_id, id, sha256, storage_key, filename, content_type, size_bytes, source, generation) VALUES ($1, $2, $3, $4, 'quote.pdf', 'application/pdf', '100', 'upload', $5)",
+          [orgId, fileId, sha, storageKey, generation],
         );
         await c.query(
-          "INSERT INTO ludy_sign.envelope (org_id, id, title, status, source_kind, source_id, source_file_id, source_storage_key, source_generation, source_sha256, certificate_code, completed_at, created_by, created_at) VALUES ($1, $2, 'Báo giá ký', $3, 'crm_quote', $4, $5, $6, 'g1', $7, $8, $9, $10, COALESCE($11::timestamptz, pg_catalog.now()))",
+          "INSERT INTO ludy_sign.envelope (org_id, id, title, status, source_kind, source_id, source_file_id, source_storage_key, source_generation, source_sha256, certificate_code, completed_at, created_by, created_at) VALUES ($1, $2, 'Báo giá ký', $3, 'crm_quote', $4, $5, $6, $7, $8, $9, $10, $11, COALESCE($12::timestamptz, pg_catalog.now()))",
           [
             orgId,
             envId,
@@ -105,6 +106,7 @@ suite('crm sales orders on PostgreSQL (#2696)', () => {
             quoteId,
             fileId,
             storageKey,
+            generation,
             sha,
             opts.certificateCode ?? (opts.status === 'draft' ? null : `CERT-${envId.slice(0, 8)}`),
             opts.completedAt !== undefined ? opts.completedAt : opts.status === 'draft' ? null : new Date().toISOString(),
