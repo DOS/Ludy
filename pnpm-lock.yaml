@@ -1065,9 +1065,6 @@ importers:
       '@ludy/l10n-vn':
         specifier: workspace:*
         version: link:../../packages/l10n-vn
-      '@ludy/sign':
-        specifier: workspace:*
-        version: link:../../packages/sign
       kysely:
         specifier: 'catalog:'
         version: 0.29.6

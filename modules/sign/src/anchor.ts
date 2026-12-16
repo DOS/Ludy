@@ -10,7 +10,9 @@ import {
   type SignAnchorRecordResult,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, type CommandContext } from '@ludy/kernel-runtime';
-import { isSimulatedSandboxAnchorReceipt } from '@ludy/sign';
+export function isSimulatedSandboxAnchorReceipt(receipt: { providerId?: string | null; txId?: string | null }): boolean {
+  return receipt.providerId === 'sandbox' || (typeof receipt.txId === 'string' && receipt.txId.startsWith('sbx-anchor-'));
+}
 import { signManifest } from './manifest.ts';
 import type { SignCommandList } from './shared.ts';
 
@@ -228,7 +230,7 @@ const signAnchorRecord = defineCommand({
 
     const existing = await ctx.trx
       .selectFrom('ludy_sign.envelope_anchor_receipt')
-      .select(['id', 'status', 'provider_id', 'tx_id', 'attempt_count'])
+      .select(['id', 'status', 'provider_id', 'tx_id', 'attempt_count', 'batch_id'])
       .where('org_id', '=', ctx.orgId)
       .where('envelope_id', '=', input.envelopeId)
       .forUpdate()

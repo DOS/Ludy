@@ -1,4 +1,4 @@
-import { isSimulatedSandboxAnchorReceipt } from '@ludy/sign';
+import { isSimulatedSandboxAnchorReceipt } from './anchor.ts';
 import { buildAuditCertificateAnchorLines } from './sealing.ts';
 // SPDX-License-Identifier: AGPL-3.0-only
 // Read queries and cryptographic envelope verification for eSign Slice 1a (#3323).

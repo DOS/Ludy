@@ -7,10 +7,9 @@ ALTER TABLE ludy_sign.envelope_anchor_receipt
   ADD COLUMN IF NOT EXISTS attempt_count integer NOT NULL DEFAULT 0 CHECK (attempt_count >= 0 AND attempt_count <= 100);
 
 -- ludy:contract adr=0069
-DROP FUNCTION IF EXISTS ludy_sign.anchor_sweep_candidates_v2(integer, uuid[]);
-DROP FUNCTION IF EXISTS ludy_sign.anchor_sweep_candidates_v2(integer, uuid[], boolean);
 
-CREATE FUNCTION ludy_sign.anchor_sweep_candidates_v2(
+
+CREATE OR REPLACE FUNCTION ludy_sign.anchor_sweep_candidates_v2(
   p_limit integer,
   p_skip_orgs uuid[] DEFAULT '{}'::uuid[],
   p_include_sandbox_reanchor boolean DEFAULT false

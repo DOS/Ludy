@@ -17,7 +17,6 @@
     "@ludy/kernel": "workspace:*",
     "@ludy/kernel-contract": "workspace:*",
     "@ludy/kernel-runtime": "workspace:*",
-    "@ludy/sign": "workspace:*",
     "@ludy/l10n-vn": "workspace:*",
     "kysely": "catalog:",
     "zod": "catalog:"
