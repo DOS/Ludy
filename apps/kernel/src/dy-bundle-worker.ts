@@ -102,6 +102,7 @@ export async function runDyBundleEval(
 
   let evalInput: Record<string, unknown>;
   let expectedSourceVersion: string | null = null;
+  let minutesVersion: string | null = null;
   if (job.sourceKind === 'meeting_published') {
     if (!(await deps.runtime.appOn(job.orgId, 'meetings', { fresh: true }))) {
       return { outcome: 'skip_meetings_off', staged: 0, queued: 0, woken: 0 };
@@ -112,7 +113,13 @@ export async function runDyBundleEval(
       ctx,
     );
     if (!source) return { outcome: 'skip_meeting_ineligible', staged: 0, queued: 0, woken: 0 };
+    await deps.runtime.execute(
+      'crm.dy_bundle.invalidate_republished',
+      { meetingId: source.meetingId, currentVersion: source.minutesVersion },
+      ctx,
+    );
     expectedSourceVersion = source.sourceVersion;
+    minutesVersion = source.minutesVersion;
     evalInput = {
       sourceKind: 'meeting_published',
       meetingId: source.meetingId,
@@ -123,6 +130,7 @@ export async function runDyBundleEval(
       summary: source.summary,
       decisions: source.decisions,
       actionItems: source.actionItems,
+      minutesVersion: source.minutesVersion,
     };
   } else {
     const payload = zConversationInboundRecordedEvent.parse(job.payload);
@@ -228,6 +236,7 @@ export async function runDyBundleEval(
           partyId: c.partyId,
           conversationId: c.conversationId,
           sourceOccurredAt: c.sourceOccurredAt,
+          ...(c.sourceKind === 'meeting_published' && minutesVersion ? { minutesVersion } : {}),
         },
         ctx,
       );
@@ -235,6 +244,7 @@ export async function runDyBundleEval(
     } else {
       // Zero LLM calls when AI is off, over budget, or no writer configured: deterministic template fallback.
       const fallback = buildFallbackDyBundle(c.facts);
+      const candidateVersion = c.sourceVersion ?? expectedSourceVersion;
       const stagedRes = await deps.runtime.execute<{ created: boolean }>(
         'crm.dy_bundle.stage',
         {
@@ -245,7 +255,7 @@ export async function runDyBundleEval(
           sourceId: c.sourceId,
           sourceOccurredAt: c.sourceOccurredAt,
           idempotencyKey: c.bundleKey,
-          ...(expectedSourceVersion ? { expectedSourceVersion } : {}),
+          ...(candidateVersion ? { expectedSourceVersion: candidateVersion } : {}),
           ...(c.contextMessageIds.length > 0 ? { contextMessageIds: c.contextMessageIds } : {}),
           items: fallback,
         },
@@ -277,6 +287,7 @@ export async function runDyBundleGenerate(
     partyId: job.partyId,
     conversationId: job.conversationId,
     sourceOccurredAt: job.sourceOccurredAt,
+    ...(job.minutesVersion !== undefined ? { minutesVersion: job.minutesVersion } : {}),
   });
   const ctx = { actor: GEN_ACTOR, orgId: job.orgId };
 
@@ -291,7 +302,7 @@ export async function runDyBundleGenerate(
     decisions: string[];
     actionItems: string[];
   } | null = null;
-  let expectedSourceVersion: string | null = null;
+  let meetingExpectedSourceVersion: string | null = null;
 
   if (parsed.sourceKind === 'meeting_published') {
     if (!(await deps.runtime.appOn(job.orgId, 'meetings', { fresh: true }))) {
@@ -305,7 +316,7 @@ export async function runDyBundleGenerate(
     if (!source || !source.dealIds.includes(parsed.dealId)) {
       return { outcome: 'skip_meeting_ineligible', created: false };
     }
-    expectedSourceVersion = source.sourceVersion;
+    meetingExpectedSourceVersion = source.sourceVersion;
     meetingPayload = {
       title: source.title,
       heldOn: source.heldOn,
@@ -321,6 +332,7 @@ export async function runDyBundleGenerate(
     aiAllowed: boolean;
     partyId: string | null;
     contextMessageIds: string[];
+    sourceVersion: string | null;
     facts: DyBundleFacts | null;
   }>(
     'crm.dy_bundle.generate_source',
@@ -332,6 +344,7 @@ export async function runDyBundleGenerate(
       partyId: parsed.partyId,
       conversationId: parsed.conversationId,
       sourceOccurredAt: parsed.sourceOccurredAt,
+      ...(parsed.minutesVersion !== undefined ? { minutesVersion: parsed.minutesVersion } : {}),
       meeting: meetingPayload,
     },
     ctx,
@@ -358,6 +371,7 @@ export async function runDyBundleGenerate(
     }
   }
 
+  const expectedSourceVersion = fresh.sourceVersion ?? meetingExpectedSourceVersion;
   try {
     const res = await deps.runtime.execute<{ created: boolean }>(
       'crm.dy_bundle.stage',

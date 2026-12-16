@@ -687,12 +687,22 @@ export const createTask = defineCommand({
 function stripSourceRefKeys(sourceRef: unknown, keys: ReadonlySet<string>): Record<string, unknown> | null {
   if (typeof sourceRef !== 'object' || sourceRef === null || Array.isArray(sourceRef)) return null;
   const obj = sourceRef as Record<string, unknown>;
+  let stripped = false;
+  for (const k of keys) {
+    if (k in obj) {
+      stripped = true;
+      break;
+    }
+  }
+  if (!stripped) return obj;
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(obj)) {
     if (!keys.has(k)) out[k] = v;
   }
   return out;
 }
+
+const SOURCE_COPY_FLAG_KEYS: ReadonlySet<string> = new Set(['noteFromSource', 'titleFromSource']);
 
 async function insertHumanTask(
   ctx: CommandContext,
@@ -1531,7 +1541,7 @@ export const escalateTask = defineCommand({
         assignee_position_id: target,
         parent_task_id: parent.id,
         source: parent.source,
-        source_ref: parent.source_ref === null ? null : JSON.stringify(stripNoteFromSource(parent.source_ref) ?? parent.source_ref),
+        source_ref: parent.source_ref === null ? null : JSON.stringify(stripSourceRefKeys(parent.source_ref, SOURCE_COPY_FLAG_KEYS) ?? parent.source_ref),
         created_by_type: 'agent',
       })
       .returning(['id', 'tainted', 'request_depth'])
@@ -1589,7 +1599,7 @@ export const delegateTask = defineCommand({
         assignee_position_id: input.assigneePositionId,
         parent_task_id: parent.id,
         source: parent.source,
-        source_ref: parent.source_ref === null ? null : JSON.stringify(stripNoteFromSource(parent.source_ref) ?? parent.source_ref),
+        source_ref: parent.source_ref === null ? null : JSON.stringify(stripSourceRefKeys(parent.source_ref, SOURCE_COPY_FLAG_KEYS) ?? parent.source_ref),
         created_by_type: 'agent',
       })
       .returning(['id', 'tainted', 'request_depth'])

@@ -15,13 +15,14 @@ const SCRUBBED_DY_BUNDLE_ITEMS = JSON.stringify({
   proposedTask: null,
 });
 
-// Scrubs derived deal_inbound Dy action bundles whenever any source or context message in the thread is removed or purged (#9313).
+// Scrubs derived deal_inbound Dy action bundles whenever any source or context message in the thread is removed, purged, or (when pendingOnly) edited (#9313).
 export async function scrubRemovedInboundBundles(
   ctx: CommandContext,
-  targets: { messageIds: readonly string[]; conversationIds?: readonly string[] },
+  targets: { messageIds: readonly string[]; conversationIds?: readonly string[]; pendingOnly?: boolean },
 ): Promise<number> {
   const msgIds = [...new Set(targets.messageIds)];
   const convIds = [...new Set(targets.conversationIds ?? [])];
+  const pendingOnly = targets.pendingOnly === true;
   if (msgIds.length === 0 && convIds.length === 0) return 0;
   const { rows: targetsRows } = await sql<{ id: string }>`
     SELECT id
@@ -29,12 +30,18 @@ export async function scrubRemovedInboundBundles(
     WHERE org_id = ${ctx.orgId}::uuid
       AND source_kind = 'deal_inbound'
       AND (
-        (${msgIds.length > 0} AND source_id = ANY(${msgIds}::uuid[]))
-        OR (${convIds.length > 0} AND conversation_id = ANY(${convIds}::uuid[]))
+        (${msgIds.length > 0} AND (
+          source_id = ANY(${msgIds}::uuid[])
+          OR context_message_ids && ${msgIds}::uuid[]
+        ))
+        OR (${convIds.length > 0} AND conversation_id = ANY(${convIds}::uuid[]) AND (
+          ${!pendingOnly}
+          OR origin = 'mcp'
+        ))
       )
       AND (
         status = 'pending'
-        OR items IS DISTINCT FROM ${SCRUBBED_DY_BUNDLE_ITEMS}::jsonb
+        OR (${!pendingOnly} AND items IS DISTINCT FROM ${SCRUBBED_DY_BUNDLE_ITEMS}::jsonb)
       )
     ORDER BY id
     FOR UPDATE`.execute(ctx.trx);

@@ -24,7 +24,7 @@ import type { Deal, DyBundleApproveOutput, DyBundleListOutput, DyBundleMeetingSo
 import { Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
-import { runDyBundleGenerate } from '../../src/dy-bundle-worker.ts';
+import { runDyBundleEval, runDyBundleGenerate } from '../../src/dy-bundle-worker.ts';
 import { enterUser } from './fixtures/context-token.ts';
 import {
   createDbClient,
@@ -38,11 +38,12 @@ import { TEST_MANIFESTS } from './fixtures/manifests.ts';
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
 const suite = ADMIN ? describe : describe.skip;
-const SENTINEL_ITEMS = JSON.stringify({
+const SENTINEL_ITEMS_OBJ = {
   dealNote: { summary: '[đã xóa]', nextStep: null, dueOn: null },
   replyDraft: null,
   proposedTask: null,
-});
+};
+const SENTINEL_ITEMS = JSON.stringify(SENTINEL_ITEMS_OBJ);
 
 suite('CRM Dy action bundle security invariants (#9313)', () => {
   const dbName = `ludy_test_dy_bundle_inv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
@@ -547,9 +548,9 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
     const delPendingAfter = afterDelRows.find((r) => r.id === delPending.id)!;
     const delAppliedAfter = afterDelRows.find((r) => r.id === delApplied.id)!;
     expect(delPendingAfter.status).toBe('dismissed');
-    expect(JSON.stringify(delPendingAfter.items)).toBe(SENTINEL_ITEMS);
+    expect(delPendingAfter.items).toEqual(SENTINEL_ITEMS_OBJ);
     expect(delAppliedAfter.status).toBe('applied');
-    expect(JSON.stringify(delAppliedAfter.items)).toBe(SENTINEL_ITEMS);
+    expect(delAppliedAfter.items).toEqual(SENTINEL_ITEMS_OBJ);
 
     // Meeting-derived task titles (including proposed_task with description: null) are scrubbed to '[đã xóa]', while human-edited titles survive.
     const delTaskRows = await rows<{ id: string; title: string; description: string | null; source_ref: Record<string, unknown> }>(
@@ -584,7 +585,7 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
       )
     )[0]!;
     expect(shredAfter.status).toBe('dismissed');
-    expect(JSON.stringify(shredAfter.items)).toBe(SENTINEL_ITEMS);
+    expect(shredAfter.items).toEqual(SENTINEL_ITEMS_OBJ);
     expect((await o.query<DyBundleListOutput>(o.owner, 'crm.dy_bundle.list', { dealId: deal.id })).bundles).toEqual([]);
 
     // Concurrent meeting redaction during AI generation blocks stale staging (CONTENT_CHANGED / skip_source_changed)
@@ -593,10 +594,10 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
     const mRedact = randomUUID();
     await rows(
       `INSERT INTO ludy_meetings.meeting (
-         org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id,
+         org_id, id, title, place, language, started_at, ended_at, length_seconds, recorder_user_id,
          visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at,
          consent_notice_version, audio_retention_date, text_retention_date
-       ) VALUES ($1, $2, 'Cuộc họp sắp che PII', 'vi', now() - interval '2 hours', now() - interval '1 hour', 600, $3,
+       ) VALUES ($1, $2, 'Cuộc họp sắp che PII', 'Văn phòng 0987 654 321', 'vi', now() - interval '2 hours', now() - interval '1 hour', 600, $3,
                  'org', 'ready', 'told_at_start', $3, now(), '1.0', current_date + 20, current_date + 365)`,
       [o.orgId, mRedact, o.owner],
     );
@@ -915,7 +916,7 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
       [o.orgId, [erasePendingBundle.id, pass2Bundle.id]],
     );
     expect(eraseBundlesAfter.find((r) => r.id === erasePendingBundle.id)?.status).toBe('dismissed');
-    expect(JSON.stringify(eraseBundlesAfter.find((r) => r.id === erasePendingBundle.id)?.items)).toBe(SENTINEL_ITEMS);
+    expect(eraseBundlesAfter.find((r) => r.id === erasePendingBundle.id)?.items).toEqual(SENTINEL_ITEMS_OBJ);
     expect(eraseBundlesAfter.find((r) => r.id === pass2Bundle.id)?.status).toBe('pending');
     expect(JSON.stringify(eraseBundlesAfter.find((r) => r.id === pass2Bundle.id)?.items)).toContain('[đã xóa]');
   });
@@ -1015,9 +1016,9 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
       [o.orgId, [stagedPending.id, stagedApplied.id]],
     );
     expect(afterRemove.find((r) => r.id === stagedPending.id)?.status).toBe('dismissed');
-    expect(JSON.stringify(afterRemove.find((r) => r.id === stagedPending.id)?.items)).toBe(SENTINEL_ITEMS);
+    expect(afterRemove.find((r) => r.id === stagedPending.id)?.items).toEqual(SENTINEL_ITEMS_OBJ);
     expect(afterRemove.find((r) => r.id === stagedApplied.id)?.status).toBe('applied');
-    expect(JSON.stringify(afterRemove.find((r) => r.id === stagedApplied.id)?.items)).toBe(SENTINEL_ITEMS);
+    expect(afterRemove.find((r) => r.id === stagedApplied.id)?.items).toEqual(SENTINEL_ITEMS_OBJ);
     await expect(o.exec(o.owner, 'crm.dy_bundle.approve', { bundleId: stagedPending.id })).rejects.toMatchObject({
       code: 'BUNDLE_NOT_PENDING',
     });
@@ -1138,7 +1139,7 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
     );
     for (const row of ttBundlesAfter) {
       expect(row.status).toBe('dismissed');
-      expect(JSON.stringify(row.items)).toBe(SENTINEL_ITEMS);
+      expect(row.items).toEqual(SENTINEL_ITEMS_OBJ);
     }
 
     // Late builtin staging anchored on surviving ttMsgFresh but referencing purged context ttMsgOld fails closed.
@@ -1269,5 +1270,335 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
       { actor: { type: 'system', component: 'crm.dy_bundle.generate' }, orgId: o.orgId },
     );
     expect(unverifiedDirectGen).toMatchObject({ ready: false, skipReason: 'message_or_contact_changed' });
+  });
+
+  it('invalidates stale bundles on customer message edit and meeting minutes republish without breaking action item acceptance', async () => {
+    const o = await setupOrg();
+    const partyId = await o.party('Chị Lan Sửa Nội Dung', 'lan-edit@khach.test');
+    const identId = randomUUID();
+    await rows(
+      `INSERT INTO ludy_kernel.conversation_identity (org_id, id, provider, external_user_id, display_name, party_id)
+       VALUES ($1, $2, 'email', 'lan-edit@khach.test', 'Chị Lan', $3)`,
+      [o.orgId, identId, partyId],
+    );
+    await worker.execute(
+      'kernel.conversation.ingest',
+      {
+        connectionId: o.emailConn,
+        events: [
+          {
+            kind: 'email',
+            threadId: 'th-edit-9313',
+            messageId: 'ext-edit-m1',
+            direction: 'in',
+            contact: { id: 'lan-edit@khach.test', name: 'Chị Lan' },
+            text: 'OLD_M1_PRICE báo giá gói cơ bản giúp em.',
+            at: new Date(Date.now() - 120_000).toISOString(),
+            verified: true,
+          },
+          {
+            kind: 'email',
+            threadId: 'th-edit-9313',
+            messageId: 'ext-edit-m2',
+            direction: 'in',
+            contact: { id: 'lan-edit@khach.test', name: 'Chị Lan' },
+            text: 'Cập nhật giúp em sớm trong hôm nay nhé.',
+            at: new Date(Date.now() - 60_000).toISOString(),
+            verified: true,
+          },
+        ],
+      },
+      { actor: { type: 'system', component: 'inv-edit-ingest' }, orgId: o.orgId },
+    );
+    const msgs = await rows<{ id: string; conversation_id: string; external_message_id: string }>(
+      `SELECT id, conversation_id, external_message_id
+         FROM ludy_kernel.conversation_message
+        WHERE org_id = $1 AND external_message_id = ANY($2::text[])`,
+      [o.orgId, ['ext-edit-m1', 'ext-edit-m2']],
+    );
+    const m1 = msgs.find((r) => r.external_message_id === 'ext-edit-m1')!;
+    const m2 = msgs.find((r) => r.external_message_id === 'ext-edit-m2')!;
+    await rows(
+      `UPDATE ludy_kernel.conversation
+          SET id = id, party_id = $2, party_linked_by = 'person', sender_unverified = false
+        WHERE org_id = $1 AND id = $3`,
+      [o.orgId, partyId, m1.conversation_id],
+    );
+    const dealEdit = await o.deal(partyId, 'Deal Edit Race', m1.conversation_id);
+
+    // Stage 1 applied bundle (must survive edit), 1 pending builtin anchored at m2 with context [m1, m2], and 1 pending MCP bundle.
+    const appliedInbound = await rt.execute<{ id: string }>(
+      'crm.mcp.dy_bundle_stage',
+      {
+        dealId: dealEdit.id,
+        conversationId: m1.conversation_id,
+        sourceKind: 'deal_inbound',
+        sourceId: m1.id,
+        idempotencyKey: 'inv-edit-applied-m1',
+        dealNote: { summary: 'Đã chốt ghi chú hợp lệ', nextStep: null, dueOn: null },
+      },
+      { actor: o.engageActor, orgId: o.orgId },
+    );
+    await o.exec(o.owner, 'crm.dy_bundle.approve', { bundleId: appliedInbound.id, applyItems: ['deal_note'] });
+
+    const pendingContextBuiltin = await worker.execute<{ created: boolean; bundle: { id: string } }>(
+      'crm.dy_bundle.stage',
+      {
+        dealId: dealEdit.id,
+        partyId,
+        conversationId: m1.conversation_id,
+        sourceKind: 'deal_inbound',
+        sourceId: m2.id,
+        sourceOccurredAt: new Date().toISOString(),
+        idempotencyKey: 'inv-edit-ctx-pending',
+        contextMessageIds: [m1.id, m2.id],
+        items: { dealNote: { summary: 'OLD_M1_PRICE cần gửi báo giá', nextStep: null, dueOn: null }, replyDraft: null, proposedTask: null },
+      },
+      { actor: { type: 'system', component: 'crm.dy_bundle.generate' }, orgId: o.orgId },
+    );
+    const pendingMcp = await rt.execute<{ id: string }>(
+      'crm.mcp.dy_bundle_stage',
+      {
+        dealId: dealEdit.id,
+        conversationId: m1.conversation_id,
+        sourceKind: 'deal_inbound',
+        sourceId: m1.conversation_id,
+        idempotencyKey: 'inv-edit-mcp-pending',
+        replyDraft: { subject: 'Re', body: 'OLD_M1_PRICE phản hồi', conversationId: m1.conversation_id },
+      },
+      { actor: o.engageActor, orgId: o.orgId },
+    );
+
+    // Concurrent edit of m1 mid-AI generation rejects late stage with CONTENT_CHANGED (skip_source_changed)
+    // AND dismisses/scrubs both pending bundles while preserving the already-applied bundle.
+    const editMeter: AiMeter = { admit: async () => undefined, record: async () => undefined };
+    const dealGenEdit = await o.deal(partyId, 'Deal Edit Mid-AI', m1.conversation_id);
+    const editGenRes = await runDyBundleGenerate(
+      {
+        runtime: worker,
+        meter: editMeter,
+        dyBundleWriter: {
+          generate: async (facts) => {
+            await worker.execute(
+              'kernel.conversation.ingest',
+              {
+                connectionId: o.emailConn,
+                events: [
+                  {
+                    kind: 'email',
+                    threadId: 'th-edit-9313',
+                    messageId: 'ext-edit-m1',
+                    direction: 'in',
+                    contact: { id: 'lan-edit@khach.test', name: 'Chị Lan' },
+                    text: 'EDITED_M1_ENTERPRISE đổi sang gói doanh nghiệp nhé.',
+                    at: new Date().toISOString(),
+                    edited: true,
+                    verified: true,
+                  },
+                ],
+              },
+              { actor: { type: 'system', component: 'inv-edit-ingest-mid-ai' }, orgId: o.orgId },
+            );
+            return { kind: 'bundle', draft: buildFallbackDyBundle(facts) };
+          },
+        },
+      },
+      {
+        orgId: o.orgId,
+        bundleKey: `builtin:deal_inbound:${m2.id}:${dealGenEdit.id}:race`,
+        sourceKind: 'deal_inbound',
+        sourceId: m2.id,
+        dealId: dealGenEdit.id,
+        partyId,
+        conversationId: m1.conversation_id,
+        sourceOccurredAt: new Date().toISOString(),
+      },
+    );
+    expect(editGenRes).toEqual({ outcome: 'skip_source_changed', created: false });
+    expect(
+      (await rows<{ n: number }>(`SELECT count(*)::int AS n FROM ludy_crm.dy_action_bundle WHERE org_id = $1 AND deal_id = $2`, [o.orgId, dealGenEdit.id]))[0]?.n,
+    ).toBe(0);
+
+    const editBundleRows = await rows<{ id: string; status: string; items: unknown }>(
+      `SELECT id, status, items FROM ludy_crm.dy_action_bundle WHERE org_id = $1 AND id = ANY($2::uuid[])`,
+      [o.orgId, [appliedInbound.id, pendingContextBuiltin.bundle.id, pendingMcp.id]],
+    );
+    expect(editBundleRows.find((r) => r.id === appliedInbound.id)?.status).toBe('applied');
+    expect(JSON.stringify(editBundleRows.find((r) => r.id === appliedInbound.id)?.items)).toContain('Đã chốt ghi chú hợp lệ');
+    expect(editBundleRows.find((r) => r.id === pendingContextBuiltin.bundle.id)?.status).toBe('dismissed');
+    expect(editBundleRows.find((r) => r.id === pendingContextBuiltin.bundle.id)?.items).toEqual(SENTINEL_ITEMS_OBJ);
+    expect(editBundleRows.find((r) => r.id === pendingMcp.id)?.status).toBe('dismissed');
+    expect(editBundleRows.find((r) => r.id === pendingMcp.id)?.items).toEqual(SENTINEL_ITEMS_OBJ);
+
+    // Republishing meeting minutes immediately hides & rejects stale pending bundles and refreshes within debounce window,
+    // while accepting an action item preserves valid pending bundles.
+    const dealPub = await o.deal(partyId, 'Deal Republish Invalid');
+    const mRepub = randomUUID();
+    await rows(
+      `INSERT INTO ludy_meetings.meeting (
+         org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id,
+         visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at,
+         consent_notice_version, audio_retention_date, text_retention_date
+       ) VALUES ($1, $2, 'Cuộc họp công bố lại', 'vi', now() - interval '2 hours', now() - interval '1 hour', 900, $3,
+                 'org', 'ready', 'told_at_start', $3, now(), '1.0', current_date + 20, current_date + 365)`,
+      [o.orgId, mRepub, o.owner],
+    );
+    await rows(
+      `INSERT INTO ludy_meetings.meeting_link (org_id, meeting_id, deal_id, created_by) VALUES ($1, $2, $3, $4)`,
+      [o.orgId, mRepub, dealPub.id, o.owner],
+    );
+    const posCreated = await rt.execute<{ positionId: string }>(
+      'kernel.position.create',
+      { title: 'Sales Rep', module: 'kernel', roleKey: 'staff' },
+      { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    await rt.execute(
+      'kernel.position.assign',
+      { id: posCreated.positionId, holder: { type: 'user', userId: o.member } },
+      { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    const posId = posCreated.positionId;
+    await o.exec(o.owner, 'meetings.summary.save', {
+      meetingId: mRepub,
+      summary: 'Bản đầu: tạm tính chiết khấu 20%.',
+      decisions: ['Tạm giữ ưu đãi'],
+    });
+    const aiItem = await o.exec<{ itemId: string }>(o.owner, 'meetings.action_item.create', {
+      meetingId: mRepub,
+      title: 'Gửi hợp đồng bản thảo',
+      who: 'Minh',
+      whoUserId: o.member,
+      when: 'Thứ Hai',
+      whenDate: null,
+      transcriptSeconds: 45,
+    });
+    await o.exec(o.owner, 'meetings.result.publish', { meetingId: mRepub, confirmed: true });
+
+    const pubEvents = await rows<{ id: string }>(
+      `SELECT id FROM ludy_kernel.outbox_event
+        WHERE org_id = $1 AND type = 'meetings.minutes.published' AND payload ->> 'meetingId' = $2
+        ORDER BY occurred_at DESC, id DESC`,
+      [o.orgId, mRepub],
+    );
+    const evalV1 = await runDyBundleEval(
+      { runtime: worker, hasAiWriter: true, wakeEnabled: false },
+      { orgId: o.orgId, eventId: pubEvents[0]!.id, sourceKind: 'meeting_published' },
+    );
+    expect(evalV1).toEqual({ outcome: 'queued_ai', staged: 0, queued: 1, woken: 0 });
+    const genJobRows1 = await rows<{ payload: Record<string, unknown> }>(
+      `SELECT payload FROM ludy_kernel.outbox_event
+        WHERE org_id = $1 AND type = 'crm.dy_bundle.generate_requested' AND payload ->> 'dealId' = $2
+        ORDER BY created_at DESC LIMIT 1`,
+      [o.orgId, dealPub.id],
+    );
+    await runDyBundleGenerate(
+      {
+        runtime: worker,
+        meter: editMeter,
+        dyBundleWriter: {
+          generate: async () => ({
+            kind: 'bundle',
+            draft: {
+              dealNote: { summary: 'Bản đầu: chiết khấu 20%', nextStep: 'Xác nhận chiết khấu', dueOn: null },
+              replyDraft: null,
+              proposedTask: null,
+            },
+          }),
+        },
+      },
+      { orgId: o.orgId, ...(genJobRows1[0]!.payload as Record<string, unknown>) } as Parameters<typeof runDyBundleGenerate>[1],
+    );
+    const mcpPubV1 = await rt.execute<{ id: string }>(
+      'crm.mcp.dy_bundle_stage',
+      {
+        dealId: dealPub.id,
+        sourceKind: 'meeting_published',
+        sourceId: mRepub,
+        idempotencyKey: 'inv-repub-mcp-v1',
+        dealNote: { summary: 'MCP bản đầu 20%', nextStep: null, dueOn: null },
+      },
+      { actor: o.engageActor, orgId: o.orgId },
+    );
+
+    // Accepting a published action item does NOT invalidate valid pending bundles.
+    await o.exec(o.member, 'meetings.action_item.accept', {
+      itemId: aiItem.itemId,
+      confirmed: true,
+      title: 'Gửi hợp đồng bản thảo',
+      due: null,
+      positionId: posId,
+    });
+    const preRepubList = await o.query<DyBundleListOutput>(o.member, 'crm.dy_bundle.list', { dealId: dealPub.id });
+    expect(preRepubList.bundles).toHaveLength(2);
+    const v1BuiltinId = preRepubList.bundles.find((b) => b.origin === 'builtin')!.id;
+
+    // Recorder republishes corrected minutes -> list hides stale pending bundles at 0ms and approve throws CONTENT_CHANGED.
+    await o.exec(o.owner, 'meetings.summary.save', {
+      meetingId: mRepub,
+      summary: 'Bản sửa chính thức: giữ nguyên giá niêm yết.',
+      decisions: ['Không áp dụng chiết khấu 20%'],
+    });
+    await o.exec(o.owner, 'meetings.result.publish', { meetingId: mRepub, confirmed: true });
+
+    expect((await o.query<DyBundleListOutput>(o.member, 'crm.dy_bundle.list', { dealId: dealPub.id })).bundles).toEqual([]);
+    await expect(o.exec(o.member, 'crm.dy_bundle.approve', { bundleId: v1BuiltinId })).rejects.toMatchObject({
+      status: 409,
+      code: 'CONTENT_CHANGED',
+    });
+    await expect(o.exec(o.owner, 'crm.dy_bundle.approve', { bundleId: mcpPubV1.id })).rejects.toMatchObject({
+      status: 409,
+      code: 'CONTENT_CHANGED',
+    });
+
+    // Running eval on the new publish event dismisses & scrubs old pending bundles and queues fresh generation inside debounce window.
+    const pubEvents2 = await rows<{ id: string }>(
+      `SELECT id FROM ludy_kernel.outbox_event
+        WHERE org_id = $1 AND type = 'meetings.minutes.published' AND payload ->> 'meetingId' = $2
+        ORDER BY occurred_at DESC, id DESC LIMIT 1`,
+      [o.orgId, mRepub],
+    );
+    const evalV2 = await runDyBundleEval(
+      { runtime: worker, hasAiWriter: true, wakeEnabled: false },
+      { orgId: o.orgId, eventId: pubEvents2[0]!.id, sourceKind: 'meeting_published' },
+    );
+    expect(evalV2).toEqual({ outcome: 'queued_ai', staged: 0, queued: 1, woken: 0 });
+
+    const oldV1Rows = await rows<{ id: string; status: string; items: unknown }>(
+      `SELECT id, status, items FROM ludy_crm.dy_action_bundle WHERE org_id = $1 AND id = ANY($2::uuid[])`,
+      [o.orgId, [v1BuiltinId, mcpPubV1.id]],
+    );
+    for (const r of oldV1Rows) {
+      expect(r.status).toBe('dismissed');
+      expect(r.items).toEqual(SENTINEL_ITEMS_OBJ);
+    }
+
+    const genJobRows2 = await rows<{ payload: Record<string, unknown> }>(
+      `SELECT payload FROM ludy_kernel.outbox_event
+        WHERE org_id = $1 AND type = 'crm.dy_bundle.generate_requested' AND payload ->> 'dealId' = $2
+        ORDER BY created_at DESC LIMIT 1`,
+      [o.orgId, dealPub.id],
+    );
+    const genV2 = await runDyBundleGenerate(
+      {
+        runtime: worker,
+        meter: editMeter,
+        dyBundleWriter: {
+          generate: async () => ({
+            kind: 'bundle',
+            draft: {
+              dealNote: { summary: 'Bản sửa chính thức: giữ giá niêm yết.', nextStep: 'Chốt giá niêm yết', dueOn: null },
+              replyDraft: null,
+              proposedTask: null,
+            },
+          }),
+        },
+      },
+      { orgId: o.orgId, ...(genJobRows2[0]!.payload as Record<string, unknown>) } as Parameters<typeof runDyBundleGenerate>[1],
+    );
+    expect(genV2).toEqual({ outcome: 'staged_ai', created: true });
+    const postRepubList = await o.query<DyBundleListOutput>(o.member, 'crm.dy_bundle.list', { dealId: dealPub.id });
+    expect(postRepubList.bundles).toHaveLength(1);
+    const approvedV2 = await o.exec<DyBundleApproveOutput>(o.member, 'crm.dy_bundle.approve', { bundleId: postRepubList.bundles[0]!.id });
+    expect(approvedV2.bundle.status).toBe('applied');
   });
 });

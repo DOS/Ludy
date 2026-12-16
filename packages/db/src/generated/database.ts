@@ -1153,6 +1153,8 @@ export interface CrmDyActionBundleTable {
   source_kind: ColumnType<string, string, NotGranted>;
   source_id: ColumnType<string, string, NotGranted>;
   source_occurred_at: ColumnType<Date, Date | string, NotGranted>;
+  source_version: ColumnType<string | null, string | null, NotGranted>;
+  context_message_ids: ColumnType<string[], string[] | undefined, NotGranted>;
   idempotency_key: ColumnType<string | null, string | null, NotGranted>;
   origin: ColumnType<string, string, NotGranted>;
   coworker: ColumnType<string, string | undefined, NotGranted>;

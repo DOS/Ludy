@@ -15,6 +15,7 @@ import {
   type DyBundleSourceKind,
 } from '@ludy/kernel-contract';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { computeInboundSourceVersion } from './dy-bundle-hash.ts';
 import { ERASED_PARTY_NAME } from './hygiene.ts';
 
 const DY_GATE_MESSAGES_MAX = 5;
@@ -69,6 +70,7 @@ const zMeetingInput = z.strictObject({
   summary: z.string().max(4000),
   decisions: z.array(z.string().max(1000)).max(20),
   actionItems: z.array(z.string().max(1000)).max(20),
+  minutesVersion: z.string().min(1).max(128).optional(),
 });
 
 const zInboundInput = z.strictObject({
@@ -97,6 +99,7 @@ export interface DyBundleEvalCandidate {
   partyId: string;
   conversationId: string | null;
   contextMessageIds: string[];
+  sourceVersion: string | null;
   facts: DyBundleFacts;
 }
 
@@ -124,6 +127,7 @@ export const zDyBundleGenerateSourceInput = z.strictObject({
   partyId: zId,
   conversationId: zId.nullable(),
   sourceOccurredAt: z.iso.datetime({ offset: true }),
+  minutesVersion: z.string().min(1).max(128).optional(),
   meeting: z
     .strictObject({
       title: z.string().max(400),
@@ -142,6 +146,7 @@ export interface DyBundleGenerateSourceResult {
   aiAllowed: boolean;
   partyId: string | null;
   contextMessageIds: string[];
+  sourceVersion: string | null;
   facts: DyBundleFacts | null;
 }
 
@@ -183,6 +188,7 @@ async function isDebounced(
     dealId: string;
     sourceKind: DyBundleSourceKind;
     conversationId: string | null;
+    minutesVersion?: string | null;
   },
 ): Promise<boolean> {
   const { rows } = await sql<{ hit: boolean }>`
@@ -197,6 +203,7 @@ async function isDebounced(
               b.origin = 'builtin'
               AND b.deal_id = ${params.dealId}::uuid
               AND b.source_kind = ${params.sourceKind}
+              AND NOT (b.source_kind = 'meeting_published' AND b.status = 'dismissed' AND b.decided_by IS NULL)
               AND b.created_at >= pg_catalog.now() - pg_catalog.make_interval(mins => ${DY_BUNDLE_DEBOUNCE_MINUTES}::int)
             )
             ${
@@ -222,6 +229,11 @@ async function isDebounced(
             OR (
               e.payload ->> 'dealId' = ${params.dealId}
               AND e.payload ->> 'sourceKind' = ${params.sourceKind}
+              ${
+                params.sourceKind === 'meeting_published' && params.minutesVersion
+                  ? sql`AND (e.payload ->> 'minutesVersion') IS NOT DISTINCT FROM ${params.minutesVersion}`
+                  : sql``
+              }
             )
             ${
               params.conversationId
@@ -311,11 +323,13 @@ async function latestConversationForParty(ctx: QueryContext, partyId: string): P
 async function loadConversationInbound(
   ctx: QueryContext,
   conversationId: string,
+  opts?: { anchorMessageId?: string },
 ): Promise<{
   channel: string;
   subject: string | null;
   messages: string[];
   messageIds: string[];
+  sourceVersion: string;
 } | null> {
   const convRes = await sql<{ provider: string; subject: string | null }>`
     SELECT ch.provider, c.subject
@@ -342,15 +356,31 @@ async function loadConversationInbound(
 
   const kept = msgs.rows
     .reverse()
-    .map((r) => ({ id: r.id, text: plainLine(r.body, DY_GATE_MESSAGE_CHARS) }))
+    .map((r) => ({ id: r.id, body: r.body, text: plainLine(r.body, DY_GATE_MESSAGE_CHARS) }))
     .filter((r) => r.text !== '');
   if (kept.length === 0) return null;
+
+  const versionRows = new Map(kept.map((r) => [r.id, { id: r.id, body: r.body }]));
+  if (opts?.anchorMessageId && !versionRows.has(opts.anchorMessageId)) {
+    const anchor = await sql<{ id: string; body: string }>`
+      SELECT id, body
+      FROM ludy_kernel.conversation_message
+      WHERE org_id = ${ctx.orgId}::uuid
+        AND conversation_id = ${conversationId}::uuid
+        AND id = ${opts.anchorMessageId}::uuid
+        AND direction = 'in'
+        AND platform_removed_at IS NULL
+        AND hidden_at IS NULL
+      LIMIT 1`.execute(ctx.trx);
+    if (anchor.rows[0]) versionRows.set(anchor.rows[0].id, anchor.rows[0]);
+  }
 
   return {
     channel: conv.provider,
     subject: conv.subject ? plainLine(conv.subject, 200) || null : null,
     messages: kept.map((r) => r.text),
     messageIds: kept.map((r) => r.id),
+    sourceVersion: computeInboundSourceVersion([...versionRows.values()]),
   };
 }
 
@@ -411,6 +441,7 @@ export const dyBundleEvaluate = defineQuery({
             dealId: deal.id,
             sourceKind: 'meeting_published',
             conversationId: null,
+            minutesVersion: input.minutesVersion ?? null,
           })
         ) {
           continue;
@@ -448,6 +479,7 @@ export const dyBundleEvaluate = defineQuery({
           partyId: deal.canonical_party_id,
           conversationId,
           contextMessageIds: [],
+          sourceVersion: null,
           facts,
         });
       }
@@ -621,7 +653,7 @@ export const dyBundleEvaluate = defineQuery({
       return { outcome: 'skip', skipReason: 'debounced', aiAllowed, candidates: [], externalWakeCandidate: null };
     }
 
-    const inbound = await loadConversationInbound(ctx, thread.id);
+    const inbound = await loadConversationInbound(ctx, thread.id, { anchorMessageId: input.messageId });
     if (!inbound) {
       return { outcome: 'skip', skipReason: 'empty_inbound', aiAllowed, candidates: [], externalWakeCandidate: null };
     }
@@ -659,6 +691,7 @@ export const dyBundleEvaluate = defineQuery({
           partyId: deal.canonical_party_id,
           conversationId: thread.id,
           contextMessageIds: inbound.messageIds,
+          sourceVersion: inbound.sourceVersion,
           facts,
         },
       ],
@@ -686,7 +719,7 @@ export const dyBundleGenerateSource = defineQuery({
     }
     const crmOn = ctx.installed('crm') && (ctx.appEnabled ? await ctx.appEnabled('crm') : true);
     if (!crmOn) {
-      return { ready: false, skipReason: 'module_off', aiAllowed: false, partyId: null, contextMessageIds: [], facts: null };
+      return { ready: false, skipReason: 'module_off', aiAllowed: false, partyId: null, contextMessageIds: [], sourceVersion: null, facts: null };
     }
 
     const { rows: dupRows } = await sql<{ reason: string }>`
@@ -698,6 +731,7 @@ export const dyBundleGenerateSource = defineQuery({
       FROM ludy_crm.dy_action_bundle b
       WHERE b.org_id = ${ctx.orgId}::uuid
         AND b.origin = 'builtin'
+        AND NOT (b.source_kind = 'meeting_published' AND b.status = 'dismissed' AND b.decided_by IS NULL)
         AND b.created_at >= pg_catalog.now() - pg_catalog.make_interval(mins => ${DY_BUNDLE_DEBOUNCE_MINUTES}::int)
         AND (
           (b.deal_id = ${input.dealId}::uuid AND b.source_kind = ${input.sourceKind})
@@ -722,7 +756,15 @@ export const dyBundleGenerateSource = defineQuery({
             AND other_e.payload ->> 'bundleKey' <> ${input.bundleKey}
             AND (other_e.created_at, other_e.id) < (self_e.created_at, self_e.id)
             AND (
-              (other_e.payload ->> 'dealId' = ${input.dealId} AND other_e.payload ->> 'sourceKind' = ${input.sourceKind})
+              (
+                other_e.payload ->> 'dealId' = ${input.dealId}
+                AND other_e.payload ->> 'sourceKind' = ${input.sourceKind}
+                ${
+                  input.sourceKind === 'meeting_published' && input.minutesVersion
+                    ? sql`AND (other_e.payload ->> 'minutesVersion') IS NOT DISTINCT FROM ${input.minutesVersion}`
+                    : sql``
+                }
+              )
               ${
                 input.sourceKind === 'deal_inbound' && input.conversationId
                   ? sql`OR (other_e.payload ->> 'sourceKind' = 'deal_inbound' AND other_e.payload ->> 'conversationId' = ${input.conversationId})`
@@ -732,7 +774,7 @@ export const dyBundleGenerateSource = defineQuery({
         )
       LIMIT 1`.execute(ctx.trx);
     if (dupRows[0]) {
-      return { ready: false, skipReason: dupRows[0].reason, aiAllowed: false, partyId: null, contextMessageIds: [], facts: null };
+      return { ready: false, skipReason: dupRows[0].reason, aiAllowed: false, partyId: null, contextMessageIds: [], sourceVersion: null, facts: null };
     }
 
     const dealRes = await sql<DealRow>`
@@ -760,7 +802,7 @@ export const dyBundleGenerateSource = defineQuery({
 
     const deal = dealRes.rows[0];
     if (!deal) {
-      return { ready: false, skipReason: 'no_open_deal', aiAllowed: false, partyId: null, contextMessageIds: [], facts: null };
+      return { ready: false, skipReason: 'no_open_deal', aiAllowed: false, partyId: null, contextMessageIds: [], sourceVersion: null, facts: null };
     }
 
     const expectedParty = await sql<{ canonical_id: string; erased: boolean }>`
@@ -771,7 +813,7 @@ export const dyBundleGenerateSource = defineQuery({
       LIMIT 1`.execute(ctx.trx);
     const exp = expectedParty.rows[0];
     if (!exp || exp.erased || exp.canonical_id !== deal.canonical_party_id) {
-      return { ready: false, skipReason: 'party_changed', aiAllowed: false, partyId: null, contextMessageIds: [], facts: null };
+      return { ready: false, skipReason: 'party_changed', aiAllowed: false, partyId: null, contextMessageIds: [], sourceVersion: null, facts: null };
     }
 
     const aiAllowed = await isAiGateOpen(ctx, input.sourceKind);
@@ -779,7 +821,7 @@ export const dyBundleGenerateSource = defineQuery({
 
     if (input.sourceKind === 'meeting_published') {
       if (!input.meeting) {
-        return { ready: false, skipReason: 'meeting_unavailable', aiAllowed, partyId: null, contextMessageIds: [], facts: null };
+        return { ready: false, skipReason: 'meeting_unavailable', aiAllowed, partyId: null, contextMessageIds: [], sourceVersion: null, facts: null };
       }
       const conversationId =
         (await verifiedDealSourceConversation(ctx, deal.canonical_party_id, input.conversationId)) ??
@@ -791,6 +833,7 @@ export const dyBundleGenerateSource = defineQuery({
         aiAllowed,
         partyId: deal.canonical_party_id,
         contextMessageIds: [],
+        sourceVersion: null,
         facts: zDyBundleFacts.parse({
           sourceKind: 'meeting_published',
           deal: {
@@ -809,7 +852,7 @@ export const dyBundleGenerateSource = defineQuery({
     }
 
     if (!input.conversationId) {
-      return { ready: false, skipReason: 'missing_conversation', aiAllowed, partyId: null, contextMessageIds: [], facts: null };
+      return { ready: false, skipReason: 'missing_conversation', aiAllowed, partyId: null, contextMessageIds: [], sourceVersion: null, facts: null };
     }
 
     const threadVerify = await sql<{
@@ -867,12 +910,12 @@ export const dyBundleGenerateSource = defineQuery({
         ? verified.msg_verified !== true || dyInboundAutoFilter({ senderAddress: verified.sender_external_id })
         : verified.msg_verified === false)
     ) {
-      return { ready: false, skipReason: 'message_or_contact_changed', aiAllowed: false, partyId: null, contextMessageIds: [], facts: null };
+      return { ready: false, skipReason: 'message_or_contact_changed', aiAllowed: false, partyId: null, contextMessageIds: [], sourceVersion: null, facts: null };
     }
 
-    const inbound = await loadConversationInbound(ctx, input.conversationId);
+    const inbound = await loadConversationInbound(ctx, input.conversationId, { anchorMessageId: input.sourceId });
     if (!inbound) {
-      return { ready: false, skipReason: 'empty_inbound', aiAllowed, partyId: null, contextMessageIds: [], facts: null };
+      return { ready: false, skipReason: 'empty_inbound', aiAllowed, partyId: null, contextMessageIds: [], sourceVersion: null, facts: null };
     }
     return {
       ready: true,
@@ -880,6 +923,7 @@ export const dyBundleGenerateSource = defineQuery({
       aiAllowed,
       partyId: deal.canonical_party_id,
       contextMessageIds: inbound.messageIds,
+      sourceVersion: inbound.sourceVersion,
       facts: zDyBundleFacts.parse({
         sourceKind: 'deal_inbound',
         deal: {

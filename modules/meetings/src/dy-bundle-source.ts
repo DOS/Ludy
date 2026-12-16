@@ -21,6 +21,29 @@ import { vnDay } from './retention.ts';
 const ALL_ROLES: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const cut = (value: string, max: number): string => Array.from(value.replace(/\s+/gu, ' ').trim()).slice(0, max).join('');
 
+/** Canonical digest of a meeting's currently published result + unflagged action item titles (invariant across action accept/dismiss). */
+export function computeMeetingMinutesVersion(params: {
+  meetingId: string;
+  resultId: string;
+  resultUpdatedAt: string;
+  publishedActionItems: ReadonlyArray<{ id: string; title: string }>;
+}): string {
+  const items = [...params.publishedActionItems]
+    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+    .map((a) => ({ id: a.id, title: cut(a.title, 200) }))
+    .filter((a) => a.title !== '' && !holdsContactDetail(a.title));
+  return createHash('sha256')
+    .update(
+      JSON.stringify({
+        meetingId: params.meetingId,
+        resultId: params.resultId,
+        resultUpdatedAt: params.resultUpdatedAt,
+        items,
+      }),
+    )
+    .digest('hex');
+}
+
 export const dyBundleMeetingSourceQuery = defineQuery({
   name: 'meetings.dy_bundle.source',
   input: zDyBundleMeetingSourceInput,
@@ -53,10 +76,13 @@ export const dyBundleMeetingSourceQuery = defineQuery({
         title: string;
         startedAt: string | null;
         createdAt: string;
+        resultId?: unknown;
+        resultUpdatedAt?: unknown;
         summary: string;
         decisions: unknown;
         dealIds: unknown;
         actionItemTitles: unknown;
+        publishedActionKeys?: unknown;
         snapshotStamp?: unknown;
       };
     }>`
@@ -84,13 +110,26 @@ export const dyBundleMeetingSourceQuery = defineQuery({
       .filter((t) => t !== '' && !holdsContactDetail(t))
       .slice(0, 5);
 
+    const publishedActionItems = Array.isArray(row.publishedActionKeys)
+      ? row.publishedActionKeys
+          .filter((entry): entry is [string, string] => Array.isArray(entry) && typeof entry[0] === 'string' && typeof entry[1] === 'string')
+          .map(([id, itemTitle]) => ({ id, title: itemTitle }))
+      : [];
+
     const heldDate = new Date(row.startedAt ?? row.createdAt);
     const title = cut(row.title, 160);
     const heldOn = vnDay(heldDate);
     const summary = cut(row.summary, 600);
+    const minutesVersion = computeMeetingMinutesVersion({
+      meetingId: row.meetingId,
+      resultId: typeof row.resultId === 'string' ? row.resultId : '',
+      resultUpdatedAt: typeof row.resultUpdatedAt === 'string' ? row.resultUpdatedAt : '',
+      publishedActionItems,
+    });
     const sourceVersion = createHash('sha256')
       .update(
         JSON.stringify({
+          minutesVersion,
           meetingId: row.meetingId,
           title,
           heldOn,
@@ -111,25 +150,74 @@ export const dyBundleMeetingSourceQuery = defineQuery({
       summary,
       decisions,
       actionItems,
+      minutesVersion,
       sourceVersion,
     };
   },
 });
 
+/** Reads canonical published minutes versions for a batch of visible meetings under caller RLS (#9313). */
+export async function readPublishedMeetingVersions(
+  trx: QueryContext['trx'],
+  orgId: string,
+  meetingIds: readonly string[],
+): Promise<Map<string, string>> {
+  const uniqueIds = [...new Set(meetingIds)].sort();
+  if (uniqueIds.length === 0) return new Map();
+  const [resRows, itemRows] = await Promise.all([
+    sql<{ meeting_id: string; result_id: string; result_updated_at: string }>`
+      SELECT r.meeting_id,
+             r.id AS result_id,
+             pg_catalog.to_char(r.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS result_updated_at
+      FROM ludy_meetings.meeting_result r
+      WHERE r.org_id = ${orgId}::uuid
+        AND r.meeting_id = ANY(${uniqueIds}::uuid[])
+        AND r.stage = 'published'`.execute(trx),
+    sql<{ meeting_id: string; id: string; title: string }>`
+      SELECT a.meeting_id, a.id, a.title
+      FROM ludy_meetings.action_item a
+      WHERE a.org_id = ${orgId}::uuid
+        AND a.meeting_id = ANY(${uniqueIds}::uuid[])
+        AND a.stage = 'published'
+        AND NOT pg_catalog.jsonb_exists(a.flags, 'contact_in_title')
+      ORDER BY a.meeting_id, a.id`.execute(trx),
+  ]);
+  const itemsByMeeting = new Map<string, Array<{ id: string; title: string }>>();
+  for (const item of itemRows.rows) {
+    const existing = itemsByMeeting.get(item.meeting_id);
+    if (existing) existing.push({ id: item.id, title: item.title });
+    else itemsByMeeting.set(item.meeting_id, [{ id: item.id, title: item.title }]);
+  }
+  const versions = new Map<string, string>();
+  for (const r of resRows.rows) {
+    versions.set(
+      r.meeting_id,
+      computeMeetingMinutesVersion({
+        meetingId: r.meeting_id,
+        resultId: r.result_id,
+        resultUpdatedAt: r.result_updated_at,
+        publishedActionItems: itemsByMeeting.get(r.meeting_id) ?? [],
+      }),
+    );
+  }
+  return versions;
+}
+
 /**
  * Caller-RLS check used by CRM dy_bundle commands/queries: returns `${meetingId}:${dealId}` keys
  * for meetings the caller can currently read, that have published minutes within text retention,
- * and (when required) remain linked to that deal, plus `restrictedKeys` when visibility is not 'org'.
+ * and (when required) remain linked to that deal, `restrictedKeys` when visibility is not 'org',
+ * plus `versionsByKey` carrying canonical published minutes digests for stale-bundle detection.
  */
 export const dyBundleMeetingsVisibleForUserQuery = defineQuery({
   name: 'meetings.dy_bundle.visible_for_user',
   input: zDyBundleMeetingVisibleForUserInput,
   access: ALL_ROLES,
-  handler: async (ctx, input): Promise<{ visibleKeys: string[]; restrictedKeys: string[] }> => {
+  handler: async (ctx, input): Promise<{ visibleKeys: string[]; restrictedKeys: string[]; versionsByKey: Record<string, string> }> => {
     if (ctx.actor.type !== 'user' || ctx.actor.mcp !== undefined) {
       throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới kiểm tra quyền xem cuộc họp');
     }
-    if (input.checks.length === 0) return { visibleKeys: [], restrictedKeys: [] };
+    if (input.checks.length === 0) return { visibleKeys: [], restrictedKeys: [], versionsByKey: {} };
     const meetingIds = [...new Set(input.checks.map((c) => c.meetingId))];
     const sortedMeetingIds = [...meetingIds].sort();
     const dealIds = [...new Set(input.checks.map((c) => c.dealId))];
@@ -156,8 +244,11 @@ export const dyBundleMeetingsVisibleForUserQuery = defineQuery({
       }
     }
 
-    const { rows } = await sql<{ meeting_id: string; visibility: string }>`
-      SELECT m.id AS meeting_id, m.visibility
+    const { rows } = await sql<{ meeting_id: string; visibility: string; result_id: string; result_updated_at: string }>`
+      SELECT m.id AS meeting_id,
+             m.visibility,
+             r.id AS result_id,
+             pg_catalog.to_char(r.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS result_updated_at
       FROM ludy_meetings.meeting m
       JOIN ludy_meetings.meeting_result r
         ON r.org_id = m.org_id AND r.meeting_id = m.id AND r.stage = 'published'
@@ -167,6 +258,36 @@ export const dyBundleMeetingsVisibleForUserQuery = defineQuery({
       ORDER BY m.id`.execute(ctx.trx);
 
     const visibilityByMeeting = new Map(rows.map((r) => [r.meeting_id, r.visibility]));
+    const visibleMeetingIds = rows.map((r) => r.meeting_id);
+    const itemsByMeeting = new Map<string, Array<{ id: string; title: string }>>();
+    if (visibleMeetingIds.length > 0) {
+      const itemRows = await sql<{ meeting_id: string; id: string; title: string }>`
+        SELECT a.meeting_id, a.id, a.title
+        FROM ludy_meetings.action_item a
+        WHERE a.org_id = ${ctx.orgId}::uuid
+          AND a.meeting_id = ANY(${visibleMeetingIds}::uuid[])
+          AND a.stage = 'published'
+          AND NOT pg_catalog.jsonb_exists(a.flags, 'contact_in_title')
+        ORDER BY a.meeting_id, a.id`.execute(ctx.trx);
+      for (const item of itemRows.rows) {
+        const list = itemsByMeeting.get(item.meeting_id);
+        if (list) list.push({ id: item.id, title: item.title });
+        else itemsByMeeting.set(item.meeting_id, [{ id: item.id, title: item.title }]);
+      }
+    }
+    const versionByMeeting = new Map<string, string>();
+    for (const r of rows) {
+      versionByMeeting.set(
+        r.meeting_id,
+        computeMeetingMinutesVersion({
+          meetingId: r.meeting_id,
+          resultId: r.result_id,
+          resultUpdatedAt: r.result_updated_at,
+          publishedActionItems: itemsByMeeting.get(r.meeting_id) ?? [],
+        }),
+      );
+    }
+
     const needsLink = input.checks.filter((c) => c.requireDealLink !== false && visibilityByMeeting.has(c.meetingId));
     const linkedSet = new Set<string>();
     if (needsLink.length > 0) {
@@ -181,6 +302,7 @@ export const dyBundleMeetingsVisibleForUserQuery = defineQuery({
 
     const visibleKeys: string[] = [];
     const restrictedKeys: string[] = [];
+    const versionsByKey: Record<string, string> = {};
     for (const check of input.checks) {
       const vis = visibilityByMeeting.get(check.meetingId);
       if (!vis) continue;
@@ -188,10 +310,13 @@ export const dyBundleMeetingsVisibleForUserQuery = defineQuery({
       if (check.requireDealLink !== false && !linkedSet.has(key)) continue;
       visibleKeys.push(key);
       if (vis !== 'org') restrictedKeys.push(key);
+      const version = versionByMeeting.get(check.meetingId);
+      if (version) versionsByKey[key] = version;
     }
     return {
       visibleKeys: [...new Set(visibleKeys)],
       restrictedKeys: [...new Set(restrictedKeys)],
+      versionsByKey,
     };
   },
 });

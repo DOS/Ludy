@@ -2510,6 +2510,11 @@ async function ingestEvent(
           .where('id', '=', existing.id)
           .execute();
         await staleDrafts(ctx, existing.conversation_id);
+        await scrubRemovedInboundBundles(ctx, {
+          messageIds: [existing.id],
+          conversationIds: [existing.conversation_id],
+          pendingOnly: true,
+        });
       }
       if (willSyncHide && event.hidden !== undefined) {
         await syncObservedHideState(ctx, existing, event.hidden, observedTs, receivedTs, observedInBatch);

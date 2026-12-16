@@ -42,6 +42,7 @@ import {
   type DyReplyDraftItem,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
+import { computeInboundSourceVersion } from './dy-bundle-hash.ts';
 import { ERASED_PARTY_NAME } from './hygiene.ts';
 import { closeNextSteps } from './next-steps.ts';
 
@@ -64,6 +65,7 @@ interface BundleQueryRow {
   source_kind: DyBundleSourceKind;
   source_id: string;
   source_occurred_at: Date;
+  source_version: string | null;
   origin: DyBundleOrigin;
   coworker: DyBundleCoworker;
   tainted: boolean;
@@ -210,23 +212,30 @@ async function visibleMeetingPairs(
   ctx: Pick<CommandContext, 'trx' | 'orgId' | 'query' | 'installed' | 'appEnabled'>,
   checks: ReadonlyArray<{ meetingId: string; dealId: string; requireDealLink: boolean }>,
   opts?: { lockShare?: boolean },
-): Promise<{ visibleKeys: Set<string>; restrictedKeys: Set<string> }> {
+): Promise<{ visibleKeys: Set<string>; restrictedKeys: Set<string>; versionsByKey: Map<string, string> }> {
   if (checks.length === 0 || !ctx.installed('meetings')) {
-    return { visibleKeys: new Set(), restrictedKeys: new Set() };
+    return { visibleKeys: new Set(), restrictedKeys: new Set(), versionsByKey: new Map() };
   }
   if (ctx.appEnabled && !(await ctx.appEnabled('meetings'))) {
-    return { visibleKeys: new Set(), restrictedKeys: new Set() };
+    return { visibleKeys: new Set(), restrictedKeys: new Set(), versionsByKey: new Map() };
   }
   try {
-    const res = await ctx.query<{ visibleKeys: string[]; restrictedKeys: string[] }>('meetings.dy_bundle.visible_for_user', {
-      checks,
-      ...(opts?.lockShare ? { lockShare: true } : {}),
-    });
-    if (res.status !== 'ok') return { visibleKeys: new Set(), restrictedKeys: new Set() };
-    return { visibleKeys: new Set(res.value.visibleKeys), restrictedKeys: new Set(res.value.restrictedKeys) };
+    const res = await ctx.query<{ visibleKeys: string[]; restrictedKeys: string[]; versionsByKey?: Record<string, string> }>(
+      'meetings.dy_bundle.visible_for_user',
+      {
+        checks,
+        ...(opts?.lockShare ? { lockShare: true } : {}),
+      },
+    );
+    if (res.status !== 'ok') return { visibleKeys: new Set(), restrictedKeys: new Set(), versionsByKey: new Map() };
+    return {
+      visibleKeys: new Set(res.value.visibleKeys),
+      restrictedKeys: new Set(res.value.restrictedKeys),
+      versionsByKey: new Map(Object.entries(res.value.versionsByKey ?? {})),
+    };
   } catch (error) {
     if (error instanceof DomainError && (error.status === 403 || error.status === 404)) {
-      return { visibleKeys: new Set(), restrictedKeys: new Set() };
+      return { visibleKeys: new Set(), restrictedKeys: new Set(), versionsByKey: new Map() };
     }
     throw error;
   }
@@ -284,18 +293,21 @@ export async function stageDyBundleRow(
   }
 
   const parsedItems = zDyBundleItems.parse(params.items);
+  let resolvedSourceVersion: string | null = null;
+  let storedContextMessageIds: string[] = [];
 
   if (params.origin === 'mcp' && params.sourceKind === 'meeting_published') {
     if (!ctx.installed('meetings') || (ctx.appEnabled && !(await ctx.appEnabled('meetings')))) {
       throw new DomainError('MEETING_NOT_FOUND', 404, 'Cuộc họp chưa công bố hoặc không chia sẻ với công ty');
     }
     try {
-      const res = await ctx.query<{ visibleIds: string[] }>('meetings.mcp.visible_ids', {
+      const res = await ctx.query<{ visibleIds: string[]; versionsById?: Record<string, string> }>('meetings.mcp.visible_ids', {
         meetingIds: [params.sourceId],
       });
       if (res.status !== 'ok' || !res.value.visibleIds.includes(params.sourceId)) {
         throw new DomainError('MEETING_NOT_FOUND', 404, 'Cuộc họp chưa công bố hoặc không chia sẻ với công ty');
       }
+      resolvedSourceVersion = res.value.versionsById?.[params.sourceId] ?? null;
     } catch (error) {
       if (error instanceof DomainError && error.code === 'MEETING_NOT_FOUND') throw error;
       if (error instanceof DomainError && (error.status === 403 || error.status === 404)) {
@@ -331,18 +343,20 @@ export async function stageDyBundleRow(
   const effectiveConversationId = params.conversationId ?? replyConvId;
 
   if (params.sourceKind === 'deal_inbound' && effectiveConversationId) {
+    const contextIds = [...new Set(params.contextMessageIds ?? [])];
     const requiredIds = new Set<string>([
       ...(params.origin === 'builtin' ? [params.sourceId] : []),
-      ...(params.contextMessageIds ?? []),
+      ...contextIds,
     ]);
     const checkIds = [...new Set([params.sourceId, ...requiredIds])].sort();
     const { rows: srcMsgs } = await sql<{
       id: string;
       direction: string;
+      body: string;
       platform_removed_at: Date | null;
       hidden_at: Date | null;
     }>`
-      SELECT id, direction, platform_removed_at, hidden_at
+      SELECT id, direction, body, platform_removed_at, hidden_at
       FROM ludy_kernel.conversation_message
       WHERE org_id = ${ctx.orgId}::uuid
         AND conversation_id = ${effectiveConversationId}::uuid
@@ -359,6 +373,17 @@ export async function stageDyBundleRow(
       if (msgRow.direction !== 'in' || msgRow.platform_removed_at !== null || msgRow.hidden_at !== null) {
         throw new DomainError('MESSAGE_NOT_FOUND', 404, 'Tin nhắn nguồn hoặc ngữ cảnh đã bị xóa hoặc không còn hợp lệ');
       }
+    }
+    if (params.origin === 'builtin') {
+      const freshInboundVersion = computeInboundSourceVersion(srcMsgs);
+      if (params.expectedSourceVersion && freshInboundVersion !== params.expectedSourceVersion) {
+        throw new DomainError('CONTENT_CHANGED', 409, 'Tin nhắn khách hàng đã thay đổi trước khi lưu gợi ý');
+      }
+      resolvedSourceVersion = freshInboundVersion;
+      storedContextMessageIds = [...new Set([params.sourceId, ...contextIds])];
+    } else if (srcMsgs.length > 0) {
+      resolvedSourceVersion = computeInboundSourceVersion(srcMsgs);
+      storedContextMessageIds = srcMsgs.map((m) => m.id);
     }
   }
 
@@ -386,6 +411,7 @@ export async function stageDyBundleRow(
     if (params.expectedSourceVersion && freshSource.sourceVersion !== params.expectedSourceVersion) {
       throw new DomainError('CONTENT_CHANGED', 409, 'Nội dung cuộc họp đã thay đổi hoặc bị che bớt trước khi lưu gợi ý');
     }
+    resolvedSourceVersion = freshSource.minutesVersion;
   }
 
   if (params.origin === 'builtin') {
@@ -407,6 +433,7 @@ export async function stageDyBundleRow(
       SELECT id FROM ludy_crm.dy_action_bundle
       WHERE org_id = ${ctx.orgId}::uuid
         AND origin = 'builtin'
+        AND NOT (source_kind = 'meeting_published' AND status = 'dismissed' AND decided_by IS NULL)
         AND (
           (deal_id = ${deal.id}::uuid AND source_kind = ${params.sourceKind})
           ${
@@ -437,6 +464,8 @@ export async function stageDyBundleRow(
       source_kind,
       source_id,
       source_occurred_at,
+      source_version,
+      context_message_ids,
       idempotency_key,
       origin,
       coworker,
@@ -460,6 +489,8 @@ export async function stageDyBundleRow(
       ${params.sourceKind},
       ${params.sourceId}::uuid,
       ${params.sourceOccurredAt}::timestamptz,
+      ${resolvedSourceVersion},
+      ${storedContextMessageIds}::uuid[],
       ${params.idempotencyKey},
       ${params.origin},
       ${params.coworker},
@@ -569,6 +600,7 @@ export const dyBundleQueueGenerate = defineCommand({
                 b.origin = 'builtin'
                 AND b.deal_id = ${input.dealId}::uuid
                 AND b.source_kind = ${input.sourceKind}
+                AND NOT (b.source_kind = 'meeting_published' AND b.status = 'dismissed' AND b.decided_by IS NULL)
                 AND b.created_at >= pg_catalog.now() - pg_catalog.make_interval(mins => ${DY_BUNDLE_DEBOUNCE_MINUTES}::int)
               )
               ${
@@ -590,7 +622,15 @@ export const dyBundleQueueGenerate = defineCommand({
             AND e.created_at >= pg_catalog.now() - pg_catalog.make_interval(mins => ${DY_BUNDLE_DEBOUNCE_MINUTES}::int)
             AND (
               e.payload ->> 'bundleKey' = ${input.bundleKey}
-              OR (e.payload ->> 'dealId' = ${input.dealId} AND e.payload ->> 'sourceKind' = ${input.sourceKind})
+              OR (
+                e.payload ->> 'dealId' = ${input.dealId}
+                AND e.payload ->> 'sourceKind' = ${input.sourceKind}
+                ${
+                  input.sourceKind === 'meeting_published' && input.minutesVersion
+                    ? sql`AND (e.payload ->> 'minutesVersion') IS NOT DISTINCT FROM ${input.minutesVersion}`
+                    : sql``
+                }
+              )
               ${
                 input.sourceKind === 'deal_inbound' && input.conversationId
                   ? sql`OR (e.payload ->> 'sourceKind' = 'deal_inbound' AND e.payload ->> 'conversationId' = ${input.conversationId})`
@@ -630,6 +670,7 @@ export const dyBundleList = defineQuery({
                b.source_kind,
                b.source_id,
                b.source_occurred_at,
+               b.source_version,
                b.origin,
                b.coworker,
                b.tainted,
@@ -673,13 +714,18 @@ export const dyBundleList = defineQuery({
       const meetingChecks = rows
         .filter((r: BundleQueryRow) => r.source_kind === 'meeting_published')
         .map((r: BundleQueryRow) => ({ meetingId: r.source_id, dealId: r.deal_id, requireDealLink: r.origin !== 'mcp' }));
-      const { visibleKeys } = await visibleMeetingPairs(ctx, meetingChecks);
+      const { visibleKeys, versionsByKey } = await visibleMeetingPairs(ctx, meetingChecks);
 
       for (const row of rows) {
-        if (row.source_kind !== 'meeting_published' || visibleKeys.has(`${row.source_id}:${row.deal_id}`)) {
-          visibleRows.push(row);
-          if (visibleRows.length >= input.limit) break;
+        if (row.source_kind === 'meeting_published') {
+          const pairKey = `${row.source_id}:${row.deal_id}`;
+          if (!visibleKeys.has(pairKey)) continue;
+          if (row.status === 'pending' && row.source_version !== null && versionsByKey.get(pairKey) !== row.source_version) {
+            continue;
+          }
         }
+        visibleRows.push(row);
+        if (visibleRows.length >= input.limit) break;
       }
 
       if (rows.length < pageSize) break;
@@ -700,6 +746,7 @@ interface BundleApproveRow {
   conversation_id: string | null;
   source_kind: DyBundleSourceKind;
   source_id: string;
+  source_version: string | null;
   origin: DyBundleOrigin;
   status: DyBundleStatus;
   items: unknown;
@@ -769,7 +816,7 @@ export const dyBundleApprove = defineCommand({
     // Unlocked pre-read to fail fast and discover target FK IDs before locking in canonical order:
     // deal -> conversation -> conversation_message -> meetings.dy_bundle (SHARED) -> dy_action_bundle -> task.
     const preRowRes = await sql<BundleApproveRow>`
-      SELECT id, deal_id, party_id, conversation_id, source_kind, source_id, origin, status, items, expires_at
+      SELECT id, deal_id, party_id, conversation_id, source_kind, source_id, source_version, origin, status, items, expires_at
       FROM ludy_crm.dy_action_bundle
       WHERE org_id = ${ctx.orgId}::uuid AND id = ${input.bundleId}::uuid`.execute(ctx.trx);
     const preRow = preRowRes.rows[0];
@@ -779,11 +826,15 @@ export const dyBundleApprove = defineCommand({
       throw new DomainError('CONVERSATION_NOT_FOUND', 404, 'Không tìm thấy hội thoại gốc của gói hành động này');
     }
     if (preRow.source_kind === 'meeting_published') {
-      const { visibleKeys } = await visibleMeetingPairs(ctx, [
+      const pairKey = `${preRow.source_id}:${preRow.deal_id}`;
+      const { visibleKeys, versionsByKey } = await visibleMeetingPairs(ctx, [
         { meetingId: preRow.source_id, dealId: preRow.deal_id, requireDealLink: preRow.origin !== 'mcp' },
       ]);
-      if (!visibleKeys.has(`${preRow.source_id}:${preRow.deal_id}`)) {
+      if (!visibleKeys.has(pairKey)) {
         throw new DomainError('MEETING_NOT_FOUND', 404, 'Không tìm thấy cuộc họp hoặc bạn không có quyền xem cuộc họp này');
+      }
+      if (preRow.source_version !== null && versionsByKey.get(pairKey) !== preRow.source_version) {
+        throw new DomainError('CONTENT_CHANGED', 409, 'Biên bản cuộc họp đã được công bố lại hoặc thay đổi; vui lòng dùng gợi ý mới');
       }
     }
     if (preRow.status !== 'pending') {
@@ -869,10 +920,11 @@ export const dyBundleApprove = defineCommand({
     }
 
     let meetingRestricted = false;
+    let meetingLiveVersion: string | null = null;
     if (preRow.source_kind === 'meeting_published') {
       // Acquire SHARED advisory lock on the meeting before dy_action_bundle FOR UPDATE so approval serializes
       // cleanly against concurrent redact/delete/shred/publish/erase and matches canonical lock order.
-      const { visibleKeys, restrictedKeys } = await visibleMeetingPairs(
+      const { visibleKeys, restrictedKeys, versionsByKey } = await visibleMeetingPairs(
         ctx,
         [{ meetingId: preRow.source_id, dealId: preRow.deal_id, requireDealLink: preRow.origin !== 'mcp' }],
         { lockShare: true },
@@ -882,11 +934,12 @@ export const dyBundleApprove = defineCommand({
         throw new DomainError('MEETING_NOT_FOUND', 404, 'Không tìm thấy cuộc họp hoặc bạn không có quyền xem cuộc họp này');
       }
       meetingRestricted = restrictedKeys.has(pairKey);
+      meetingLiveVersion = versionsByKey.get(pairKey) ?? null;
     }
 
     // Lock dy_action_bundle LAST so we match conversation_erase / purge / message removal / deal_delete / meeting_copies_clear order.
     const rowRes = await sql<BundleApproveRow>`
-      SELECT id, deal_id, party_id, conversation_id, source_kind, source_id, origin, status, items, expires_at
+      SELECT id, deal_id, party_id, conversation_id, source_kind, source_id, source_version, origin, status, items, expires_at
       FROM ludy_crm.dy_action_bundle
       WHERE org_id = ${ctx.orgId}::uuid AND id = ${input.bundleId}::uuid
       FOR UPDATE`.execute(ctx.trx);
@@ -903,6 +956,9 @@ export const dyBundleApprove = defineCommand({
       row.source_id !== preRow.source_id
     ) {
       throw new DomainError('CONVERSATION_NOT_FOUND', 404, 'Hội thoại gốc của gói hành động đã thay đổi');
+    }
+    if (row.source_kind === 'meeting_published' && row.source_version !== null && meetingLiveVersion !== row.source_version) {
+      throw new DomainError('CONTENT_CHANGED', 409, 'Biên bản cuộc họp đã được công bố lại hoặc thay đổi; vui lòng dùng gợi ý mới');
     }
     if (row.status !== 'pending') {
       throw new DomainError('BUNDLE_NOT_PENDING', 409, 'Gợi ý hành động này đã được xử lý trước đó');
@@ -1099,6 +1155,50 @@ export const dyBundleDismiss = defineCommand({
   },
 });
 
+const SCRUBBED_DY_BUNDLE_ITEMS = JSON.stringify({
+  dealNote: { summary: '[đã xóa]', nextStep: null, dueOn: null },
+  replyDraft: null,
+  proposedTask: null,
+});
+
+export const dyBundleInvalidateRepublished = defineCommand({
+  name: 'crm.dy_bundle.invalidate_republished',
+  input: z.strictObject({
+    meetingId: zId,
+    currentVersion: z.string().trim().min(1).max(128),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  handler: async (ctx, input): Promise<{ invalidated: number }> => {
+    if (ctx.actor.type !== 'system') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ hệ thống mới thu hồi gói hành động cũ của cuộc họp');
+    }
+    const { rows: targetRows } = await sql<{ id: string }>`
+      SELECT id
+      FROM ludy_crm.dy_action_bundle
+      WHERE org_id = ${ctx.orgId}::uuid
+        AND source_kind = 'meeting_published'
+        AND source_id = ${input.meetingId}::uuid
+        AND status = 'pending'
+        AND source_version IS DISTINCT FROM ${input.currentVersion}
+      ORDER BY id
+      FOR UPDATE`.execute(ctx.trx);
+    if (targetRows.length === 0) return { invalidated: 0 };
+    const targetIds = targetRows.map((r) => r.id);
+    await sql`
+      UPDATE ludy_crm.dy_action_bundle
+         SET items = ${SCRUBBED_DY_BUNDLE_ITEMS}::jsonb,
+             status = 'dismissed',
+             decided_at = ${ctx.now},
+             updated_at = ${ctx.now}
+       WHERE org_id = ${ctx.orgId}::uuid
+         AND id = ANY(${targetIds}::uuid[])`.execute(ctx.trx);
+    ctx.audit({ meetingId: input.meetingId, invalidated: targetIds.length });
+    return { invalidated: targetIds.length };
+  },
+});
+
 export const dyBundleExpire = defineCommand({
   name: 'crm.dy_bundle.expire',
   input: z.strictObject({}),
@@ -1122,5 +1222,5 @@ export const dyBundleExpire = defineCommand({
   },
 });
 
-export const dyBundleCommands = [dyBundleStage, dyBundleQueueGenerate, dyBundleApprove, dyBundleDismiss, dyBundleExpire];
+export const dyBundleCommands = [dyBundleStage, dyBundleQueueGenerate, dyBundleApprove, dyBundleDismiss, dyBundleInvalidateRepublished, dyBundleExpire];
 export const dyBundleQueries = [dyBundleList];

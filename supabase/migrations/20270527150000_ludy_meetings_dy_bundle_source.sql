@@ -13,22 +13,35 @@ RETURNS TABLE (minutes jsonb)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   v_org uuid := ludy_kernel.ctx_org_id();
+  v_can_lock boolean := pg_catalog.current_setting('transaction_read_only', true) IS DISTINCT FROM 'on';
 BEGIN
   IF v_org IS NULL
      OR ludy_kernel.ctx_actor_type() IS DISTINCT FROM 'system'
      OR p_org_id IS DISTINCT FROM v_org THEN
     RAISE EXCEPTION 'NO_CONTEXT' USING ERRCODE = '42501';
   END IF;
-  -- Acquire FOR SHARE on meeting before meeting_result so staging matches redact/delete/shred lock order (m -> r -> dy_action_bundle).
-  PERFORM 1
-  FROM ludy_meetings.meeting m
-  WHERE m.org_id = v_org
-    AND m.id = p_meeting_id
-    AND m.visibility = 'org'
-    AND (m.text_retention_date IS NULL OR m.text_retention_date > ((pg_catalog.now() AT TIME ZONE 'UTC') + interval '7 hours')::date)
-  FOR SHARE;
-  IF NOT FOUND THEN
-    RETURN;
+  -- Acquire FOR SHARE on meeting before meeting_result when writable so staging serializes with redact/delete/shred
+  -- in lock order (m -> r -> dy_action_bundle), while read-only query transactions (dy_bundle.eval) skip locking cleanly.
+  IF v_can_lock THEN
+    PERFORM 1
+    FROM ludy_meetings.meeting m
+    WHERE m.org_id = v_org
+      AND m.id = p_meeting_id
+      AND m.visibility = 'org'
+      AND (m.text_retention_date IS NULL OR m.text_retention_date > ((pg_catalog.now() AT TIME ZONE 'UTC') + interval '7 hours')::date)
+    FOR SHARE;
+    IF NOT FOUND THEN
+      RETURN;
+    END IF;
+    PERFORM 1
+    FROM ludy_meetings.meeting_result r
+    WHERE r.org_id = v_org
+      AND r.meeting_id = p_meeting_id
+      AND r.stage = 'published'
+    FOR SHARE;
+    IF NOT FOUND THEN
+      RETURN;
+    END IF;
   END IF;
   RETURN QUERY
   SELECT pg_catalog.jsonb_build_object(
@@ -36,6 +49,8 @@ BEGIN
     'title', m.title,
     'startedAt', m.started_at,
     'createdAt', m.created_at,
+    'resultId', r.id,
+    'resultUpdatedAt', pg_catalog.to_char(r.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
     'summary', r.summary,
     'decisions', r.decisions,
     'dealIds', COALESCE((
@@ -61,6 +76,14 @@ BEGIN
         LIMIT 12
       ) sub
     ), '[]'::jsonb),
+    'publishedActionKeys', COALESCE((
+      SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(a.id, a.title) ORDER BY a.id)
+      FROM ludy_meetings.action_item a
+      WHERE a.org_id = m.org_id
+        AND a.meeting_id = m.id
+        AND a.stage = 'published'
+        AND NOT pg_catalog.jsonb_exists(a.flags, 'contact_in_title')
+    ), '[]'::jsonb),
     'snapshotStamp', pg_catalog.jsonb_build_object(
       'meetingUpdatedAt', m.updated_at,
       'resultUpdatedAt', r.updated_at,
@@ -76,7 +99,7 @@ BEGIN
         FROM ludy_kernel.audit_event ae
         WHERE ae.org_id = m.org_id
           AND ae.target_type = 'meetings.meeting'
-          AND ae.target_id = m.id::text
+          AND ae.target_id = m.id
           AND ae.command IN ('meetings.transcript.redact', 'meetings.result.publish')
           AND ae.outcome = 'ok'
         ORDER BY ae.occurred_at DESC, ae.id DESC
@@ -98,8 +121,7 @@ BEGIN
         AND ml.meeting_id = m.id
         AND ml.deal_id IS NOT NULL
     )
-  LIMIT 1
-  FOR SHARE OF m, r;
+  LIMIT 1;
 END $$;
 
 REVOKE ALL ON FUNCTION ludy_meetings.dy_bundle_meeting_source(uuid, uuid) FROM PUBLIC;

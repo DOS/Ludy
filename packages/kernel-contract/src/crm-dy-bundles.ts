@@ -61,6 +61,7 @@ export interface DyBundleMeetingSource {
   summary: string;
   decisions: string[];
   actionItems: string[];
+  minutesVersion: string;
   sourceVersion: string;
 }
 
@@ -88,6 +89,7 @@ export const zDyBundleGenerateRequestedEvent = z.strictObject({
   partyId: zId,
   conversationId: zId.nullable(),
   sourceOccurredAt: z.iso.datetime({ offset: true }),
+  minutesVersion: z.string().min(1).max(128).optional(),
 });
 export type DyBundleGenerateRequestedEvent = z.infer<typeof zDyBundleGenerateRequestedEvent>;
 

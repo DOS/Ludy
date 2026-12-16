@@ -19,7 +19,7 @@ import { MCP_ACTIONS_MAX, MCP_DECISIONS_MAX, MCP_LINE_MAX, MCP_MEMBER_READ_SCOPE
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { foldQuery, matchLine, snippetAround } from './mcp-search.ts';
-import { filterOrgPublishedMeetingIds } from './dy-bundle-source.ts';
+import { filterOrgPublishedMeetingIds, readPublishedMeetingVersions } from './dy-bundle-source.ts';
 import { vnDay } from './retention.ts';
 
 const GRANTORS: readonly MemberRole[] = ['owner', 'admin'];
@@ -446,9 +446,11 @@ export const mcpMeetingVisibleIds = defineQuery({
   input: zMeetingVisibleIdsInput,
   access: GRANTORS,
   mcp: { scope: 'ludy.read' },
-  handler: async (ctx, input): Promise<{ visibleIds: string[] }> => {
+  handler: async (ctx, input): Promise<{ visibleIds: string[]; versionsById: Record<string, string> }> => {
     requireCompanyGrant(ctx);
-    return { visibleIds: await filterOrgPublishedMeetingIds(ctx.trx, ctx.orgId, input.meetingIds) };
+    const visibleIds = await filterOrgPublishedMeetingIds(ctx.trx, ctx.orgId, input.meetingIds);
+    const versions = await readPublishedMeetingVersions(ctx.trx, ctx.orgId, visibleIds);
+    return { visibleIds, versionsById: Object.fromEntries(versions) };
   },
 });
 

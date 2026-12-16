@@ -21,6 +21,8 @@ CREATE TABLE IF NOT EXISTS ludy_crm.dy_action_bundle (
   source_kind text NOT NULL CHECK (source_kind IN ('meeting_published', 'deal_inbound')),
   source_id uuid NOT NULL,
   source_occurred_at timestamptz NOT NULL,
+  source_version text CHECK (source_version IS NULL OR pg_catalog.length(source_version) BETWEEN 1 AND 128),
+  context_message_ids uuid[] NOT NULL DEFAULT '{}'::uuid[],
   idempotency_key text CHECK (idempotency_key IS NULL OR pg_catalog.length(idempotency_key) BETWEEN 1 AND 256),
   origin text NOT NULL CHECK (origin IN ('builtin', 'mcp')),
   coworker text NOT NULL DEFAULT 'sales' CHECK (coworker IN ('sales')),
@@ -43,6 +45,10 @@ CREATE TABLE IF NOT EXISTS ludy_crm.dy_action_bundle (
   CONSTRAINT dy_action_bundle_conversation_fk FOREIGN KEY (org_id, conversation_id) REFERENCES ludy_kernel.conversation (org_id, id) ON DELETE SET NULL (conversation_id),
   CONSTRAINT dy_action_bundle_decider_fk FOREIGN KEY (org_id, decided_by) REFERENCES ludy_kernel.tenant_member (org_id, user_id) ON DELETE SET NULL (decided_by),
   CONSTRAINT dy_action_bundle_applied_items_ck CHECK (applied_items <@ ARRAY['deal_note', 'reply_draft', 'proposed_task']::text[]),
+  CONSTRAINT dy_action_bundle_context_msgs_ck CHECK (
+    pg_catalog.cardinality(context_message_ids) <= 20
+    AND (source_kind = 'deal_inbound' OR pg_catalog.cardinality(context_message_ids) = 0)
+  ),
   CONSTRAINT dy_action_bundle_origin_ck CHECK (origin <> 'mcp' OR (tainted IS TRUE AND coworker = 'sales')),
   CONSTRAINT dy_action_bundle_state_ck CHECK (
     (status IN ('applied', 'partially_applied') = (pg_catalog.cardinality(applied_items) > 0))
@@ -242,13 +248,13 @@ BEGIN
   END IF;
 
   IF (NEW.org_id, NEW.id, NEW.deal_id, NEW.party_id, NEW.source_kind, NEW.source_id,
-      NEW.source_occurred_at, NEW.idempotency_key, NEW.origin, NEW.coworker,
-      NEW.tainted, NEW.ai_grant_id, NEW.agent_run_ref, NEW.wake_event_id,
+      NEW.source_occurred_at, NEW.source_version, NEW.context_message_ids, NEW.idempotency_key,
+      NEW.origin, NEW.coworker, NEW.tainted, NEW.ai_grant_id, NEW.agent_run_ref, NEW.wake_event_id,
       NEW.expires_at, NEW.created_at)
      IS DISTINCT FROM
      (OLD.org_id, OLD.id, OLD.deal_id, OLD.party_id, OLD.source_kind, OLD.source_id,
-      OLD.source_occurred_at, OLD.idempotency_key, OLD.origin, OLD.coworker,
-      OLD.tainted, OLD.ai_grant_id, OLD.agent_run_ref, OLD.wake_event_id,
+      OLD.source_occurred_at, OLD.source_version, OLD.context_message_ids, OLD.idempotency_key,
+      OLD.origin, OLD.coworker, OLD.tainted, OLD.ai_grant_id, OLD.agent_run_ref, OLD.wake_event_id,
       OLD.expires_at, OLD.created_at) THEN
     RAISE EXCEPTION 'DY_BUNDLE_IMMUTABLE' USING ERRCODE = '42501';
   END IF;
