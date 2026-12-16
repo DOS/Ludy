@@ -859,6 +859,25 @@ export const analyticsBigQueryQuery = defineCommand({
 
       if (existing && existing.command === IDEMPOTENCY_COMMAND_NAME) {
         hasLedgerRow = true;
+        if (isStoredCompletedResult(existing.response)) {
+          // Finalization already committed on a prior attempt (e.g., post-commit connection drop);
+          // return the recorded view without double-counting bytes_billed or query_count.
+          const stored = existing.response.value;
+          return {
+            connectionId: stored.connectionId,
+            usageDate: stored.usageDate,
+            jobId: stored.jobId,
+            bytesBilled: stored.bytesBilled,
+            queryCount: stored.usage.queryCount,
+            totalBytesBilledToday: stored.usage.bytesBilledToday,
+            maxBytesPerQuery: stored.usage.maxBytesPerQuery,
+            maxBytesPerDay: stored.usage.maxBytesPerDay,
+            remainingBytesToday: stored.usage.remainingBytesToday,
+          };
+        }
+        if (isStoredOverbilledState(existing.response)) {
+          throw new DomainError('ANALYTICS_QUERY_BYTE_CAP_EXCEEDED', 422, existing.response.message);
+        }
         if (
           isStoredReservedState(existing.response) &&
           existing.response.connectionId === source.id &&
