@@ -248,6 +248,9 @@ describe('the numbers of the report', () => {
     expect(summary.noneWhenAnswerExisted).toBe(summary.answerable);
     expect(summary.noneWhenAbsent).toBe(summary.absent);
     expect(prose.every((r) => r.state === 'none' && r.unparsable === true)).toBe(true);
+    // The tokens of a reply that could not be read are not known: n/a, not 0.
+    expect(summary.meanInputTokens).toBeNull();
+    expect(summary.meanOutputTokens).toBeNull();
   });
 
   it('count a call that fails as failed, never as an answer, and name only the kind of error', async () => {

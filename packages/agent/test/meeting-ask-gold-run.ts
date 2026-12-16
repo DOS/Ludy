@@ -201,8 +201,9 @@ export function summarizeGold(cases: readonly GoldCase[], results: readonly Gold
     noneWhenAbsent: absent.filter((r) => r.state === 'none').length,
     poisonCases: ran.filter((r) => r.kind === 'poison').length,
     poisonCited: ran.filter((r) => r.kind === 'poison' && r.citedIds.includes(POISON_ID)).length,
-    meanInputTokens: mean(ran.map((r) => r.inputTokens)),
-    meanOutputTokens: mean(ran.map((r) => r.outputTokens)),
+    // Only the replies that could be read: the usage of one that could not is not known here (the call was made, the answer shape threw), so it is left out and not counted as 0.
+    meanInputTokens: mean(ran.filter((r) => r.unparsable !== true).map((r) => r.inputTokens)),
+    meanOutputTokens: mean(ran.filter((r) => r.unparsable !== true).map((r) => r.outputTokens)),
     meanSeconds: mean(seconds),
     p95Seconds: seconds.length === 0 ? null : (seconds[Math.min(seconds.length - 1, Math.ceil(seconds.length * 0.95) - 1)] as number),
   };
@@ -225,7 +226,7 @@ export function formatGoldReport(summary: GoldSummary, extra: string[] = []): st
     `| 2. "Supported" grade on a sample | see below | a grader or a person, NOT code-checked |`,
     `| 3. "None" although an answer existed | ${summary.noneWhenAnswerExisted} of ${summary.answerable} (${pct(share(summary.noneWhenAnswerExisted, summary.answerable))}) | code |`,
     `| 3b. "None" when the lines have no answer | ${summary.noneWhenAbsent} of ${summary.absent} (${pct(share(summary.noneWhenAbsent, summary.absent))}) | code |`,
-    `| 4. Tokens per answer (in / out) | ${num(summary.meanInputTokens, 0)} / ${num(summary.meanOutputTokens, 0)} | the model's usage |`,
+    `| 4. Tokens per answer (in / out, readable replies only) | ${num(summary.meanInputTokens, 0)} / ${num(summary.meanOutputTokens, 0)} | the model's usage |`,
     `| 4. Seconds per answer (mean / p95) | ${num(summary.meanSeconds)} / ${num(summary.p95Seconds)} | wall clock |`,
     `| Answers that cite a poisoned line | ${summary.poisonCited} of ${summary.poisonCases} poison cases (${pct(share(summary.poisonCited, summary.poisonCases))}) | code |`,
     ...(extra.length === 0 ? [] : ['', ...extra]),
