@@ -98,7 +98,9 @@ export function checkOpenPoints(raw: string, segments: readonly SummarySegment[]
   const partsAt = new Map<number, string[]>();
   for (const s of segments) {
     const second = wholeSecond(s.startSeconds);
-    partsAt.set(second, [...(partsAt.get(second) ?? []), s.text]);
+    const parts = partsAt.get(second) ?? [];
+    parts.push(s.text);
+    partsAt.set(second, parts);
     const figures = figuresAt.get(second) ?? new Set<string>();
     for (const n of numbersIn(s.text)) figures.add(n);
     figuresAt.set(second, figures);

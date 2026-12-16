@@ -129,7 +129,9 @@ export function checkCommitments(raw: string, segments: readonly SummarySegment[
     said.set(second, [said.get(second), s.text].filter((part) => part !== undefined).join(' '));
     wordsOf.set(label, said);
     const parts = partsOf.get(label) ?? new Map<number, string[]>();
-    parts.set(second, [...(parts.get(second) ?? []), s.text]);
+    const atSecond = parts.get(second) ?? [];
+    atSecond.push(s.text);
+    parts.set(second, atSecond);
     partsOf.set(label, parts);
   }
   const transcriptHasMoneyScaleWords = hasUngroundedMoneyOrScaleWords(segments.map((s) => s.text).join('\n'));
