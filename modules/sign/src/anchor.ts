@@ -234,8 +234,8 @@ const signAnchorRecord = defineCommand({
       .forUpdate()
       .executeTakeFirst();
 
-    const existingIsSandbox = existing ? isSimulatedSandboxAnchorReceipt({ providerId: existing.provider_id, txId: existing.tx_id }) : false;
-    const newIsSandbox = isSimulatedSandboxAnchorReceipt({ providerId: input.providerId, txId: input.txId });
+    const existingIsSandbox = existing ? isSimulatedSandboxAnchorReceipt({ providerId: existing.provider_id, txId: existing.tx_id ?? null }) : false;
+    const newIsSandbox = isSimulatedSandboxAnchorReceipt({ providerId: input.providerId, txId: input.txId ?? null });
 
     // Once settled as 'anchored', the receipt is immutable: never downgrade or overwrite it,
     // unless the existing receipt is a simulated sandbox one and the new one is real (not sandbox).
@@ -249,7 +249,7 @@ const signAnchorRecord = defineCommand({
     const proofJson = JSON.stringify(input.merkleProof);
 
     if (existing) {
-      let nextAttemptCount = existing.attempt_count;
+      let nextAttemptCount = existing.attempt_count ?? 0;
       if (input.incrementAttempt === true) {
         nextAttemptCount = Math.min(nextAttemptCount + 1, 100);
       }
@@ -268,7 +268,7 @@ const signAnchorRecord = defineCommand({
           explorer_url_template: explorerTemplate,
           anchored_at: anchoredAtDate,
           error_message: input.errorMessage ?? null,
-          batch_id: input.batchId ?? null,
+          batch_id: input.batchId !== undefined ? input.batchId : existing.batch_id,
           attempt_count: nextAttemptCount,
           updated_at: now,
         })

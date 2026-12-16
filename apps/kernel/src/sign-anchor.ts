@@ -229,7 +229,7 @@ export async function runSignAnchorSweep(
         const digests = items.map((item) => item.sealedSha256);
         const treeLeaves = digests.length === 1 ? [digests[0]!, createBlindingDigest()] : digests;
         const tree = buildMerkleTree(treeLeaves);
-        const batchId = crypto.randomUUID();
+        const batchId = randomUUID();
         const entries: SignAnchorBatchEntry[] = items.map((item, idx) => ({
           envelopeId: item.envelopeId,
           sealedSha256: item.sealedSha256,
@@ -250,7 +250,7 @@ export async function runSignAnchorSweep(
             batchId,
             incrementAttempt: true,
           };
-          const res = await deps.runtime.execute(ctx, 'sign.anchor.record', recordInput);
+          const res = await deps.runtime.execute('sign.anchor.record', recordInput, ctx);
           if (res.recorded || res.status === 'pending') {
             recordedEntries.push(entry);
           }
@@ -299,7 +299,7 @@ export async function runSignAnchorSweep(
             batchId,
             incrementAttempt: true,
           };
-          const res = await deps.runtime.execute(ctx, 'sign.anchor.record', recordInput);
+          const res = await deps.runtime.execute('sign.anchor.record', recordInput, ctx);
           if (res.recorded || res.status === 'pending') {
             recordedEntries.push({
               envelopeId: item.envelopeId,
@@ -343,7 +343,23 @@ export async function runSignAnchorSubmit(
   }
   if (provider.id !== job.providerId || provider.kind !== job.providerKind) {
     deps.log.warn(`Anchor provider mismatch in submit job ${job.batchId}: active ${provider.id} (${provider.kind}) vs job ${job.providerId} (${job.providerKind})`);
-    return 'skipped';
+    
+    // Mark as failed so the next sweep can cleanly re-batch under the new provider
+    const ctx = { actor: ACTOR, orgId: job.orgId };
+    for (const entry of job.entries) {
+      await deps.runtime.execute('sign.anchor.record', {
+        envelopeId: entry.envelopeId,
+        sealedSha256: entry.sealedSha256,
+        providerId: job.providerId,
+        providerKind: job.providerKind,
+        status: 'failed',
+        merkleRoot: job.merkleRoot,
+        merkleProof: entry.merkleProof,
+        batchId: null,
+        errorMessage: 'provider_mismatch'
+      }, ctx);
+    }
+    return 'failed';
   }
   // Keep egressFetch referenced on the submit handler path so static egress verification tracks tenant_url.
   void createAnchorEgressFetch;

@@ -1172,7 +1172,10 @@ export const envelopeVerify = defineQuery({
     const anchorProofOk =
       anchorRow !== undefined &&
       env.sealed_sha256 !== null &&
-      verifyAnchorMerkleProof(env.sealed_sha256, anchorRow.merkle_proof_json, anchorRow.merkle_root);
+      (
+        (anchorRow.status !== 'anchored' && anchorRow.status !== 'pending') ||
+        verifyAnchorMerkleProof(env.sealed_sha256, anchorRow.merkle_proof_json, anchorRow.merkle_root)
+      );
 
     const isSimulated = anchorRow ? isSimulatedSandboxAnchorReceipt({ providerId: anchorRow.provider_id, txId: anchorRow.tx_id }) : false;
 
@@ -1180,7 +1183,7 @@ export const envelopeVerify = defineQuery({
       anchorRow && anchorProofOk && !isSimulated
         ? {
             providerId: anchorRow.provider_id,
-            providerKind: anchorRow.provider_kind,
+            providerKind: anchorRow.provider_kind as any,
             status: anchorRow.status,
             txId: anchorRow.tx_id,
             blockRef: anchorRow.block_ref,

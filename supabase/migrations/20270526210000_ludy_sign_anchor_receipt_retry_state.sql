@@ -61,9 +61,10 @@ AS $$
     AND (
       r.id IS NULL
       OR (
-        r.status IN ('failed', 'pending')
-        AND r.updated_at <= now_ts.ts - interval '15 minutes'
-        AND r.attempt_count < 8
+        (
+          (r.status IN ('failed', 'pending') AND r.updated_at <= now_ts.ts - interval '15 minutes' AND r.attempt_count < 8)
+          OR (r.status = 'anchored' AND (r.provider_id = 'sandbox' OR r.tx_id LIKE 'sbx-anchor-%'))
+        )
       )
     )
   ORDER BY e.completed_at NULLS LAST, e.id
