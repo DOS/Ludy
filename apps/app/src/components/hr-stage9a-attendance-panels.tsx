@@ -6,6 +6,7 @@ import { useTranslations } from 'use-intl';
 import {
   HR_ATTENDANCE_CORRECTION_STATUSES,
   vietnamToday,
+  type HrAttendanceCorrectionActionResult,
   type HrAttendanceCorrectionStatus,
   type HrAttendanceCorrectionView,
   type HrEmployeeSummary,
@@ -223,7 +224,7 @@ export function HrAttendanceCorrectionsQueuePanel({
       };
     },
     onError: (
-      err: unknown,
+      err: Error,
       _vars: CorrectionMutVars,
       context?: {
         startedOrg: string | null;
@@ -252,7 +253,7 @@ export function HrAttendanceCorrectionsQueuePanel({
       }
     },
     onSuccess: (
-      _res: unknown,
+      _res: HrAttendanceCorrectionActionResult,
       _vars: CorrectionMutVars,
       context?: { startedOrg: string | null },
     ) => {
@@ -260,8 +261,8 @@ export function HrAttendanceCorrectionsQueuePanel({
       toast(successMessage, 'success');
     },
     onSettled: async (
-      _res: unknown,
-      _err: unknown,
+      _res: HrAttendanceCorrectionActionResult | undefined,
+      _err: Error | null,
       _vars: CorrectionMutVars,
       context?: { startedOrg: string | null },
     ) => {
@@ -319,7 +320,7 @@ export function HrAttendanceCorrectionsQueuePanel({
       </div>
 
       {listQ.error && <ErrorText>{errorMessage(listQ.error)}</ErrorText>}
-      {mutError && <ErrorText>{errorMessage(mutError)}</ErrorText>}
+      {mutError ? <ErrorText>{errorMessage(mutError)}</ErrorText> : null}
 
       {listQ.isLoading ? (
         <HrCorrectionsCardSkeleton />

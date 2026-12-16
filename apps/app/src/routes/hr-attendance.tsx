@@ -1196,7 +1196,8 @@ export function HrAttendancePage() {
         legalEntityId={activeEntityId}
         onChanged={refreshAttendance}
       />
-      <div className="ludy-cv-section ludy-cv-auto min-w-0 [content-visibility:auto] [contain-intrinsic-size:auto_360px] not-supports-[content-visibility:auto]:[contain:layout_style_paint] print:[content-visibility:visible]">
+      {/* Keep layout/paint containment without content-visibility size locking so expanded forms/tables never overflow siblings at 360px (#9372). */}
+      <div className="min-w-0 [contain:layout_style_paint] print:[contain:none]">
         <HrCompOffLedgerPanel
           legalEntityId={activeEntityId}
           employees={scopedEmployees}
@@ -1204,7 +1205,7 @@ export function HrAttendancePage() {
       </div>
 
       {/* Stage 11A: Org Holiday & Compensatory Calendar + Annual 200h/300h Overtime Cap Tracker */}
-      <div className="ludy-cv-section ludy-cv-auto min-w-0 [content-visibility:auto] [contain-intrinsic-size:auto_360px] not-supports-[content-visibility:auto]:[contain:layout_style_paint] print:[content-visibility:visible]">
+      <div className="min-w-0 [contain:layout_style_paint] print:[contain:none]">
         <HrHolidayCalendarPanel
           key={`holiday:${activeEntityId || 'default'}`}
           legalEntityId={activeEntityId}
@@ -1212,7 +1213,7 @@ export function HrAttendancePage() {
           onChanged={refreshAttendance}
         />
       </div>
-      <div className="ludy-cv-section ludy-cv-auto min-w-0 [content-visibility:auto] [contain-intrinsic-size:auto_360px] not-supports-[content-visibility:auto]:[contain:layout_style_paint] print:[content-visibility:visible]">
+      <div className="min-w-0 [contain:layout_style_paint] print:[contain:none]">
         <HrAnnualOvertimeCapPanel
           key={`otcap:${activeEntityId || 'default'}`}
           legalEntityId={activeEntityId}
@@ -1222,12 +1223,12 @@ export function HrAttendancePage() {
       </div>
 
       {/* Year-End Leave Carry-Over, Q1 Expiry & Payout Settlement (Stage 11B) */}
-      <div className="ludy-cv-section ludy-cv-auto min-w-0 [content-visibility:auto] [contain-intrinsic-size:auto_360px] not-supports-[content-visibility:auto]:[contain:layout_style_paint] print:[content-visibility:visible]">
+      <div className="min-w-0 [contain:layout_style_paint] print:[contain:none]">
         <HrLeaveCarryoverPanel legalEntityId={activeEntityId || undefined} />
       </div>
 
       {/* Monthly Rollup to Draft Payroll */}
-      <div className="ludy-cv-section ludy-cv-auto min-w-0 [content-visibility:auto] [contain-intrinsic-size:auto_360px] not-supports-[content-visibility:auto]:[contain:layout_style_paint] print:[content-visibility:visible]">
+      <div className="min-w-0 [contain:layout_style_paint] print:[contain:none]">
       <Card className="block space-y-4 p-4 print:hidden" data-testid="hr-attendance-rollup-card">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
@@ -1713,8 +1714,7 @@ export function HrAttendancePage() {
                           }
                           disabled={
                             decideExceptionMut.isPending &&
-                            decideExceptionMut.variables?.logId === row.id &&
-                            decideExceptionMut.variables?.decision !== 'approved'
+                            decideExceptionMut.variables?.logId === row.id
                           }
                           className={PHONE_TARGET}
                           aria-label={t('approveExceptionAria', { name: row.employeeName, date: row.workDate })}
@@ -1734,8 +1734,7 @@ export function HrAttendancePage() {
                           }
                           disabled={
                             decideExceptionMut.isPending &&
-                            decideExceptionMut.variables?.logId === row.id &&
-                            decideExceptionMut.variables?.decision !== 'rejected'
+                            decideExceptionMut.variables?.logId === row.id
                           }
                           className={PHONE_TARGET}
                           aria-label={t('rejectExceptionAria', { name: row.employeeName, date: row.workDate })}

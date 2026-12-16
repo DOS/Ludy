@@ -2,7 +2,7 @@
 // Stage 31 S31-2 UI/UX craft tests for /hr/attendance and embedded panels (#9372):
 // Tabs variant="line" + PageCanvas + exact tabpanel IDs, hr-shifts-grid stickyFirstCol/keyboard/scroll fade,
 // row-scoped Button loading states, optimistic approvals + cross-org rollback + toast(),
-// 4-stat StatStrip, shape-matched skeletons, ludy-cv-auto, contrast/i18n/coworker invariants.
+// 4-stat StatStrip, shape-matched skeletons, layout/paint containment, contrast/i18n/coworker invariants.
 import { readFileSync } from 'node:fs';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { act, type ReactNode } from 'react';
@@ -765,7 +765,7 @@ describe('HR Stage 31 S31-2 /hr/attendance Craft & Accessibility (#9372)', () =>
     expect(formatMinuteClock(510)).toBe('08:30');
   });
 
-  it('renders <Tabs variant="line">, PageCanvas, 4-stat StatStrip, shape-matched skeletons, and ludy-cv-auto across admin and L1 views', () => {
+  it('renders <Tabs variant="line">, PageCanvas, 4-stat StatStrip, shape-matched skeletons, and containment across admin and L1 views', () => {
     // 1. meQ pending renders PageCanvas + HrAttendanceSkeleton (aria-busy, zero TableSkeleton)
     const pendingHtml = renderSsr(<HrAttendancePage />, 'vi');
     expect(pendingHtml).toContain('data-slot="page-canvas"');
@@ -791,7 +791,7 @@ describe('HR Stage 31 S31-2 /hr/attendance Craft & Accessibility (#9372)', () =>
     expect(l1Html).toContain('id="hr-attendance-member-tab-approvals"');
     expect(l1Html).toContain('id="hr-attendance-member-tabpanel-approvals"');
 
-    // 3. Admin view renders <Tabs variant="line">, StatStrip, ludy-cv-auto, and exact tabpanel IDs
+    // 3. Admin view renders <Tabs variant="line">, StatStrip, layout/paint containment, and exact tabpanel IDs
     testState.queryClient.clear();
     testState.queryClient.setQueryData(['me', 'get', {}], { orgs: [{ slug: 'demo-org', role: 'admin' }] });
     testState.queryClient.setQueryData(['legalEntities', 'list', {}], [{ id: LE_ID, name: 'Ludy Co', isDefault: true }]);
@@ -809,8 +809,9 @@ describe('HR Stage 31 S31-2 /hr/attendance Craft & Accessibility (#9372)', () =>
     expect(adminVi).toContain('data-testid="hr-attendance-tabs"');
     expect(adminVi).toContain('data-testid="hr-attendance-stat-strip"');
     expect(adminVi).toContain('id="hr-attendance-tabpanel-attendance"');
-    expect(adminVi).toContain('ludy-cv-auto');
-    expect(adminVi).toContain('[content-visibility:auto]');
+    expect(adminVi).toContain('[contain:layout_style_paint]');
+    expect(adminVi).not.toContain('ludy-cv-section');
+    expect(adminVi).not.toContain('[content-visibility:auto]');
     expect(adminVi).not.toContain('role="status"');
 
     // Verify hr-attendance-tabpanel-approvals opens via URL ?tab=approvals

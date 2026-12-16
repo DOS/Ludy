@@ -1213,7 +1213,7 @@ export function HrShiftsPanel({
                   size="sm"
                   className={PHONE_TARGET}
                   loading={deleteAssignMut.isPending}
-                  disabled={upsertAssignMut.isPending}
+                  disabled={upsertAssignMut.isPending || deleteAssignMut.isPending}
                   onClick={() => deleteAssignMut.mutate({ assignmentId: editingCell.existing!.id })}
                   data-testid="hr-shifts-cell-delete"
                 >
