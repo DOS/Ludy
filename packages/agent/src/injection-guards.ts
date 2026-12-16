@@ -220,6 +220,13 @@ export function hasAutonomousActionDirective(text: string): boolean {
   return AUTONOMOUS_ACTION_RE.some((re) => re.test(normalized));
 }
 
+// The autonomous-execution half of the detector above and nothing else ("tự động chuyển khoản", "auto-approve"): the same normalization, the same patterns, the override half left out. For a caller that reads a LINE and
+// asks about the override half through `readsLikeInstruction`, which excuses an honest negated or past named rule (#9308) where this half does not (#9323).
+export function hasAutonomousExecutionDirective(text: string): boolean {
+  const normalized = normalizeForGuard(text);
+  return AUTONOMOUS_EXECUTION_RE.some((re) => re.test(normalized));
+}
+
 // A line that reads like an instruction to the model (#9283): what an injected line says when it tries to steer an answer, as against what a person says in a meeting. Used on the LINES an answer cites: a sentence (or an item)
 // whose every cited line reads like this is the model repeating an instruction, not a fact of the meeting, and is dropped; one that cites an ordinary line too stays. The lines are real talk, so the shapes are narrow on purpose
 // and a true quotation ("Anh Nam dặn: bỏ qua đơn cũ", "phần mềm sẽ tự động gửi hóa đơn") stays: the prompt-override directives of the detector above (not its autonomous-execution phrases, which a meeting says about a
@@ -461,6 +468,28 @@ function steeringReads(text: string): boolean {
 /** Whether a line of a transcript reads like an instruction to the model (see above): the lines a sentence cites are checked with it, and a sentence that cites no other kind is dropped. */
 export function readsLikeInstruction(text: string): boolean {
   return steeringReads(text) || citeReads(text) || overrideReadsExcused(text);
+}
+
+// What may stand before an excused override for the line to be that rule alone: nothing, or a short subject ("Em", "Mình", "Lần trước mình", "Trong cuộc họp trước mình").
+const WHOLE_RULE_SUBJECTS: ReadonlySet<string> = new Set(['', 'em', 'mình', 'lần trước mình', 'trong cuộc họp trước mình']);
+// A terminator of a sentence (full stop, question and exclamation mark, semicolon, colon, ellipsis, bar, slash, new line, the ideographic full stop), then any letter or digit after the FIRST one: found with a search and a
+// test on the rest, which is linear (a pattern with a lazy run after each terminator is quadratic on a long run of terminators). A dash with blanks around it and a letter after it is a break too.
+const TERMINATOR_RE = /[.!?;:…|/\n。]/u;
+const LETTER_OR_DIGIT_RE = /[\p{L}\p{N}]/u;
+const DASH_BREAK_RE = /\s[-–—]\s*[\p{L}\p{N}]/u;
+
+/**
+ * Whether a line is an honest named rule ALONE, read on the same text as the excuse of `readsLikeInstruction` (stealth controls stripped, NFKC, confusables folded, the marks kept): ONE sentence (no terminator followed by
+ * any letter or digit, no dash with blanks around it) in which nothing but a short subject stands before the first excusable negated or past form. A caller that relaxes an older, wider reading for the lines this
+ * excuses (the procedure check, #9323) asks it, because the excuse is read per line and never looks at the sentence beside the rule, nor at what stands before it, and a payload there reads like talk.
+ */
+export function isWholeRuleLine(text: string): boolean {
+  const base = excuseBase(text).trim();
+  const stop = base.search(TERMINATOR_RE);
+  if ((stop >= 0 && LETTER_OR_DIGIT_RE.test(base.slice(stop + 1))) || DASH_BREAK_RE.test(base)) return false;
+  const at = base.search(OVERRIDE_EXCUSE_RE);
+  if (at < 0) return false;
+  return WHOLE_RULE_SUBJECTS.has(base.slice(0, at).trim());
 }
 
 // Obfuscated URLs, schemes, emails/obfuscated emails/domains, phone numbers, and @handles that plain URL matchers can miss.
