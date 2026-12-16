@@ -3185,7 +3185,7 @@ export const vi = {
         declined: 'Đã đánh dấu từ chối ủy quyền quyết toán.',
         cert03Issued: 'Đã đánh dấu cấp chứng từ 03/TNCN.',
         cert03Cleared: 'Đã bỏ đánh dấu chứng từ 03/TNCN.',
-        lyReady: '{finance} đã tóm tắt mức sẵn sàng quyết toán năm.',
+        lyReady: 'Đã tạo tóm tắt sẵn sàng quyết toán năm.',
         rollbackFailed: 'Không thể lưu thay đổi, đã hoàn tác: {message}',
       },
     },

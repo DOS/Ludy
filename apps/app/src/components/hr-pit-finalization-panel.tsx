@@ -95,6 +95,27 @@ export interface PitFinalizationUpdateVars {
   certificate03Ref?: string | null;
 }
 
+function adjustPitAuthCounts(
+  counts: HrPitFinalizationListResult['counts'],
+  fromStatus: HrPitAuthorizationStatus,
+  toStatus: HrPitAuthorizationStatus,
+): HrPitFinalizationListResult['counts'] {
+  if (fromStatus === toStatus) return counts;
+  const next = { ...counts };
+  if (fromStatus === 'authorized') next.authorized = Math.max(0, next.authorized - 1);
+  else if (fromStatus === 'pending_employee') next.pendingEmployee = Math.max(0, next.pendingEmployee - 1);
+  else if (fromStatus === 'pending_sign') next.pendingSign = Math.max(0, next.pendingSign - 1);
+  else if (fromStatus === 'not_requested') next.notRequested = Math.max(0, next.notRequested - 1);
+  else next.declinedOrNotApplicable = Math.max(0, next.declinedOrNotApplicable - 1);
+
+  if (toStatus === 'authorized') next.authorized += 1;
+  else if (toStatus === 'pending_employee') next.pendingEmployee += 1;
+  else if (toStatus === 'pending_sign') next.pendingSign += 1;
+  else if (toStatus === 'not_requested') next.notRequested += 1;
+  else next.declinedOrNotApplicable += 1;
+  return next;
+}
+
 /** Applies an optimistic authorization or 03/TNCN certificate update to the cached checklist & counts. */
 export function applyOptimisticPitUpdate(
   data: HrPitFinalizationListResult,
@@ -105,23 +126,11 @@ export function applyOptimisticPitUpdate(
   if (!prevItem) return data;
 
   let nextItems = data.items;
-  const nextCounts = { ...data.counts };
+  let nextCounts = { ...data.counts };
 
   if (vars.authorizationStatus !== undefined) {
     const nextAuth = vars.authorizationStatus;
-    if (prevItem.authorizationStatus !== nextAuth) {
-      if (prevItem.authorizationStatus === 'authorized') nextCounts.authorized = Math.max(0, nextCounts.authorized - 1);
-      else if (prevItem.authorizationStatus === 'pending_employee') nextCounts.pendingEmployee = Math.max(0, nextCounts.pendingEmployee - 1);
-      else if (prevItem.authorizationStatus === 'pending_sign') nextCounts.pendingSign = Math.max(0, nextCounts.pendingSign - 1);
-      else if (prevItem.authorizationStatus === 'not_requested') nextCounts.notRequested = Math.max(0, nextCounts.notRequested - 1);
-      else nextCounts.declinedOrNotApplicable = Math.max(0, nextCounts.declinedOrNotApplicable - 1);
-
-      if (nextAuth === 'authorized') nextCounts.authorized += 1;
-      else if (nextAuth === 'pending_employee') nextCounts.pendingEmployee += 1;
-      else if (nextAuth === 'pending_sign') nextCounts.pendingSign += 1;
-      else if (nextAuth === 'not_requested') nextCounts.notRequested += 1;
-      else nextCounts.declinedOrNotApplicable += 1;
-    }
+    nextCounts = adjustPitAuthCounts(nextCounts, prevItem.authorizationStatus, nextAuth);
     nextItems = applyOptimisticQueueRow(
       nextItems,
       vars.itemId,
@@ -152,6 +161,43 @@ export function applyOptimisticPitUpdate(
   return { ...data, items: nextItems, counts: nextCounts };
 }
 
+/** Rolls back only the failed PIT row update & count delta, preserving concurrent updates to sibling rows. */
+export function rollbackOptimisticPitUpdate(
+  data: HrPitFinalizationListResult,
+  previousItem: HrPitFinalizationItemView,
+  previousIndex: number,
+  statusFilter: HrPitAuthorizationStatus | '',
+  vars: PitFinalizationUpdateVars,
+): HrPitFinalizationListResult {
+  let nextCounts = { ...data.counts };
+  if (vars.authorizationStatus !== undefined) {
+    nextCounts = adjustPitAuthCounts(nextCounts, vars.authorizationStatus, previousItem.authorizationStatus);
+  }
+  if (vars.certificate03Issued !== undefined && previousItem.certificate03Issued !== vars.certificate03Issued) {
+    nextCounts.certificate03Issued = Math.max(
+      0,
+      nextCounts.certificate03Issued + (previousItem.certificate03Issued ? 1 : -1),
+    );
+  }
+
+  const present = data.items.some((row) => row.id === previousItem.id);
+  const shouldKeepVisible = statusFilter === '' || statusFilter === previousItem.authorizationStatus;
+  let nextItems = data.items;
+  if (present) {
+    nextItems = applyOptimisticQueueRow(
+      data.items,
+      previousItem.id,
+      statusFilter,
+      previousItem.authorizationStatus,
+      () => previousItem,
+    );
+  } else if (shouldKeepVisible) {
+    const insertAt = Math.min(Math.max(0, previousIndex), data.items.length);
+    nextItems = [...data.items.slice(0, insertAt), previousItem, ...data.items.slice(insertAt)];
+  }
+  return { ...data, items: nextItems, counts: nextCounts };
+}
+
 export function HrPitFinalizationPanel({
   orgSlug,
   initialYear,
@@ -165,6 +211,7 @@ export function HrPitFinalizationPanel({
   const mountedRef = useMountedRef();
   const orgSlugRef = useRef(orgSlug);
   orgSlugRef.current = orgSlug;
+  const inFlightUpdateRef = useRef(0);
   const currentYear = Number(vietnamToday().slice(0, 4));
   const [taxYear, setTaxYear] = useState<number>(initialYear && initialYear >= 2020 ? initialYear : currentYear);
   const [statusFilter, setStatusFilter] = useState<HrPitAuthorizationStatus | ''>('');
@@ -258,8 +305,10 @@ export function HrPitFinalizationPanel({
   const updateMut = useMutation({
     mutationFn: (vars: PitFinalizationUpdateVars) => rpc.hr.declarations.pitFinalization.update(vars),
     onMutate: async (vars) => {
+      inFlightUpdateRef.current += 1;
       const startedOrg = getCurrentOrg();
       const startedOrgSlug = orgSlugRef.current;
+      const statusFilterSnapshot = statusFilter;
       const hadPreviousCertRef = Object.hasOwn(certRefById, vars.itemId);
       const previousCertRef = certRefById[vars.itemId];
       setActionError(null);
@@ -273,25 +322,30 @@ export function HrPitFinalizationPanel({
         return {
           startedOrg,
           startedOrgSlug,
+          statusFilterSnapshot,
           queryKey: listQueryOptions.queryKey,
-          previousData: undefined as HrPitFinalizationListResult | undefined,
+          previousItem: undefined as HrPitFinalizationItemView | undefined,
+          previousIndex: -1,
           itemId: vars.itemId,
           hadPreviousCertRef: false,
           previousCertRef: undefined as string | undefined,
         };
       }
-      const previousData = queryClient?.getQueryData?.<HrPitFinalizationListResult>(listQueryOptions.queryKey);
-      if (previousData && typeof queryClient?.setQueryData === 'function') {
-        queryClient.setQueryData(
-          listQueryOptions.queryKey,
-          applyOptimisticPitUpdate(previousData, vars, statusFilter),
+      const snapshot = queryClient?.getQueryData?.<HrPitFinalizationListResult>(listQueryOptions.queryKey);
+      const previousIndex = snapshot ? snapshot.items.findIndex((row) => row.id === vars.itemId) : -1;
+      const previousItem = previousIndex >= 0 ? snapshot?.items[previousIndex] : undefined;
+      if (snapshot && typeof queryClient?.setQueryData === 'function') {
+        queryClient.setQueryData<HrPitFinalizationListResult>(listQueryOptions.queryKey, (current) =>
+          current ? applyOptimisticPitUpdate(current, vars, statusFilterSnapshot) : current,
         );
       }
       return {
         startedOrg,
         startedOrgSlug,
+        statusFilterSnapshot,
         queryKey: listQueryOptions.queryKey,
-        previousData,
+        previousItem,
+        previousIndex,
         itemId: vars.itemId,
         hadPreviousCertRef,
         previousCertRef,
@@ -323,13 +377,19 @@ export function HrPitFinalizationPanel({
       const sameOrg =
         !context ||
         (context.startedOrg === getCurrentOrg() && context.startedOrgSlug === orgSlugRef.current);
-      if (
-        mountedRef.current &&
-        sameOrg &&
-        context?.previousData !== undefined &&
-        typeof queryClient?.setQueryData === 'function'
-      ) {
-        queryClient.setQueryData(context.queryKey, context.previousData);
+      if (sameOrg && context?.previousItem && typeof queryClient?.setQueryData === 'function') {
+        const prevItem = context.previousItem;
+        queryClient.setQueryData<HrPitFinalizationListResult>(context.queryKey, (current) =>
+          current
+            ? rollbackOptimisticPitUpdate(
+                current,
+                prevItem,
+                context.previousIndex,
+                context.statusFilterSnapshot,
+                vars,
+              )
+            : current,
+        );
       }
       if (mountedRef.current && sameOrg && vars.certificate03Issued === false) {
         setCertRefById((prev) => {
@@ -348,10 +408,11 @@ export function HrPitFinalizationPanel({
       }
     },
     onSettled: (_data, _err, _vars, context) => {
+      inFlightUpdateRef.current = Math.max(0, inFlightUpdateRef.current - 1);
       const sameOrg =
         !context ||
         (context.startedOrg === getCurrentOrg() && context.startedOrgSlug === orgSlugRef.current);
-      if (!sameOrg) return;
+      if (!sameOrg || inFlightUpdateRef.current > 0) return;
       invalidatePitQueries();
     },
   });

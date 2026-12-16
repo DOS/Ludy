@@ -193,6 +193,7 @@ export function HrBhxhC12ReconcilePanel({ orgSlug }: { orgSlug: string }) {
   orgSlugRef.current = orgSlug;
   const selectedSavedRef = useRef(selectedSaved);
   selectedSavedRef.current = selectedSaved;
+  const inFlightC12CountRef = useRef(0);
 
   const onParamChange = () => {
     previewReqRef.current += 1;
@@ -228,10 +229,12 @@ export function HrBhxhC12ReconcilePanel({ orgSlug }: { orgSlug: string }) {
     reconcileId: string,
     nextStatus: HrC12ReconcileStatus,
   ) => {
+    inFlightC12CountRef.current += 1;
     const startedOrg = getCurrentOrg();
     const startedOrgSlug = orgSlugRef.current;
-    const previousSelectedSaved = selectedSavedRef.current;
-    if (previousSelectedSaved?.id === reconcileId) {
+    const previousSelectedSaved =
+      selectedSavedRef.current?.id === reconcileId ? selectedSavedRef.current : undefined;
+    if (previousSelectedSaved) {
       setSelectedSaved({ ...previousSelectedSaved, status: nextStatus });
     }
     if (typeof queryClient?.cancelQueries === 'function') {
@@ -239,33 +242,99 @@ export function HrBhxhC12ReconcilePanel({ orgSlug }: { orgSlug: string }) {
     }
     if (getCurrentOrg() !== startedOrg || orgSlugRef.current !== startedOrgSlug) {
       return {
+        reconcileId,
         startedOrg,
         startedOrgSlug,
         queryKey: historyQueryKey,
-        previousData: undefined as HrC12ListResult | undefined,
-        previousSelectedSaved: undefined as HrC12ReconcileView | null | undefined,
+        previousRow: undefined as HrC12ReconcileView | undefined,
+        previousSelectedSaved: undefined as HrC12ReconcileView | undefined,
       };
     }
     const previousData = queryClient?.getQueryData?.<HrC12ListResult>(historyQueryKey);
+    const previousRow = previousData?.records.find((row) => row.id === reconcileId);
     if (previousData && typeof queryClient?.setQueryData === 'function') {
-      queryClient.setQueryData<HrC12ListResult>(historyQueryKey, {
-        ...previousData,
-        records: applyOptimisticQueueRow(
-          previousData.records,
-          reconcileId,
-          '',
-          nextStatus,
-          (row) => ({ ...row, status: nextStatus }),
-        ),
-      });
+      queryClient.setQueryData<HrC12ListResult>(historyQueryKey, (current) =>
+        current
+          ? {
+              ...current,
+              records: applyOptimisticQueueRow(
+                current.records,
+                reconcileId,
+                '',
+                nextStatus,
+                (row) => ({ ...row, status: nextStatus }),
+              ),
+            }
+          : current,
+      );
     }
     return {
+      reconcileId,
       startedOrg,
       startedOrgSlug,
       queryKey: historyQueryKey,
-      previousData,
+      previousRow,
       previousSelectedSaved,
     };
+  };
+
+  const rollbackC12StatusOptimistic = (
+    err: unknown,
+    context: Awaited<ReturnType<typeof prepareC12StatusOptimistic>> | undefined,
+  ) => {
+    inFlightC12CountRef.current = Math.max(0, inFlightC12CountRef.current - 1);
+    const sameOrg =
+      !context ||
+      (context.startedOrg === getCurrentOrg() && context.startedOrgSlug === orgSlugRef.current);
+    if (!sameOrg) return;
+    if (context?.previousRow && typeof queryClient?.setQueryData === 'function') {
+      const prevRow = context.previousRow;
+      queryClient.setQueryData<HrC12ListResult>(context.queryKey, (current) =>
+        current
+          ? {
+              ...current,
+              records: current.records.map((row) => (row.id === prevRow.id ? prevRow : row)),
+            }
+          : current,
+      );
+    }
+    if (mountedRef.current && context?.previousSelectedSaved) {
+      const prevSaved = context.previousSelectedSaved;
+      setSelectedSaved((cur) => (cur?.id === prevSaved.id ? prevSaved : cur));
+    }
+    toast(t('toast.rollbackFailed', { message: errorMessage(err) }), 'error');
+  };
+
+  const completeC12StatusOptimistic = async (
+    res: HrC12ReconcileView,
+    toastMessage: string,
+    selectOnSuccess: boolean,
+    context: Awaited<ReturnType<typeof prepareC12StatusOptimistic>> | undefined,
+  ) => {
+    inFlightC12CountRef.current = Math.max(0, inFlightC12CountRef.current - 1);
+    const sameOrg =
+      !context ||
+      (context.startedOrg === getCurrentOrg() && context.startedOrgSlug === orgSlugRef.current);
+    if (!sameOrg) return;
+    if (typeof queryClient?.setQueryData === 'function' && context) {
+      queryClient.setQueryData<HrC12ListResult>(context.queryKey, (current) =>
+        current
+          ? {
+              ...current,
+              records: current.records.map((row) => (row.id === res.id ? res : row)),
+            }
+          : current,
+      );
+    }
+    if (mountedRef.current) {
+      if (selectOnSuccess) {
+        setSelectedSaved(res);
+      } else {
+        setSelectedSaved((cur) => (cur?.id === res.id ? res : cur));
+      }
+    }
+    toast(toastMessage);
+    if (mountedRef.current && inFlightC12CountRef.current === 0) await historyQ.refetch();
   };
 
   const runPreview = (filePayload: PendingC12File) => {
@@ -358,67 +427,17 @@ export function HrBhxhC12ReconcilePanel({ orgSlug }: { orgSlug: string }) {
   const confirmMut = useMutation({
     mutationFn: (reconcileId: string) => api.hr.payroll.c12.confirm({ reconcileId }),
     onMutate: (reconcileId) => prepareC12StatusOptimistic(reconcileId, 'confirmed'),
-    onError: (err, _reconcileId, context) => {
-      const sameOrg =
-        !context ||
-        (context.startedOrg === getCurrentOrg() && context.startedOrgSlug === orgSlugRef.current);
-      if (
-        mountedRef.current &&
-        sameOrg &&
-        context?.previousData !== undefined &&
-        typeof queryClient?.setQueryData === 'function'
-      ) {
-        queryClient.setQueryData(context.queryKey, context.previousData);
-      }
-      if (mountedRef.current && sameOrg && context?.previousSelectedSaved !== undefined) {
-        setSelectedSaved(context.previousSelectedSaved);
-      }
-      if (sameOrg) {
-        toast(t('toast.rollbackFailed', { message: errorMessage(err) }), 'error');
-      }
-    },
-    onSuccess: async (res, _reconcileId, context) => {
-      const sameOrg =
-        !context ||
-        (context.startedOrg === getCurrentOrg() && context.startedOrgSlug === orgSlugRef.current);
-      if (!sameOrg) return;
-      if (mountedRef.current) setSelectedSaved(res);
-      toast(t('toast.confirmed'));
-      if (mountedRef.current) await historyQ.refetch();
-    },
+    onError: (err, _reconcileId, context) => rollbackC12StatusOptimistic(err, context),
+    onSuccess: (res, _reconcileId, context) =>
+      completeC12StatusOptimistic(res, t('toast.confirmed'), true, context),
   });
 
   const archiveMut = useMutation({
     mutationFn: (reconcileId: string) => api.hr.payroll.c12.archive({ reconcileId }),
     onMutate: (reconcileId) => prepareC12StatusOptimistic(reconcileId, 'archived'),
-    onError: (err, _reconcileId, context) => {
-      const sameOrg =
-        !context ||
-        (context.startedOrg === getCurrentOrg() && context.startedOrgSlug === orgSlugRef.current);
-      if (
-        mountedRef.current &&
-        sameOrg &&
-        context?.previousData !== undefined &&
-        typeof queryClient?.setQueryData === 'function'
-      ) {
-        queryClient.setQueryData(context.queryKey, context.previousData);
-      }
-      if (mountedRef.current && sameOrg && context?.previousSelectedSaved !== undefined) {
-        setSelectedSaved(context.previousSelectedSaved);
-      }
-      if (sameOrg) {
-        toast(t('toast.rollbackFailed', { message: errorMessage(err) }), 'error');
-      }
-    },
-    onSuccess: async (res, _reconcileId, context) => {
-      const sameOrg =
-        !context ||
-        (context.startedOrg === getCurrentOrg() && context.startedOrgSlug === orgSlugRef.current);
-      if (!sameOrg) return;
-      if (mountedRef.current && selectedSavedRef.current?.id === res.id) setSelectedSaved(res);
-      toast(t('toast.archived'));
-      if (mountedRef.current) await historyQ.refetch();
-    },
+    onError: (err, _reconcileId, context) => rollbackC12StatusOptimistic(err, context),
+    onSuccess: (res, _reconcileId, context) =>
+      completeC12StatusOptimistic(res, t('toast.archived'), false, context),
   });
 
   const lyMut = useMutation({

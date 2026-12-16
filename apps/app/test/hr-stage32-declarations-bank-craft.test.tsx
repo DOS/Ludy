@@ -332,9 +332,11 @@ const { HrBhxhC12ReconcilePanel } = await import('../src/components/hr-bhxh-c12-
 const { HrBhxhFundPackCard } = await import('../src/components/hr-bhxh-fund-pack-card.tsx');
 const { HrFilingPackCard } = await import('../src/components/hr-filing-pack-card.tsx');
 const { HrPitAnnualPackCard } = await import('../src/components/hr-pit-annual-pack-card.tsx');
-const { HrPitFinalizationPanel, applyOptimisticPitUpdate } = await import(
-  '../src/components/hr-pit-finalization-panel.tsx'
-);
+const {
+  HrPitFinalizationPanel,
+  applyOptimisticPitUpdate,
+  rollbackOptimisticPitUpdate,
+} = await import('../src/components/hr-pit-finalization-panel.tsx');
 const { I18nProvider } = await import('../src/i18n/provider.tsx');
 const { setActiveLocale } = await import('../src/i18n/runtime.ts');
 const { currentToasts, dismissToast } = await import('../src/lib/toast.ts');
@@ -378,11 +380,14 @@ const TPL_2_ID = '00000000-0000-7000-8000-000000009412';
 const TPL_NEW_ID = '00000000-0000-7000-8000-000000009413';
 const PIT_1_ID = '00000000-0000-7000-8000-000000009421';
 const PIT_2_ID = '00000000-0000-7000-8000-000000009422';
+const PIT_3_ID = '00000000-0000-7000-8000-000000009423';
 const EMP_1_ID = '00000000-0000-7000-8000-000000009431';
 const EMP_2_ID = '00000000-0000-7000-8000-000000009432';
+const EMP_3_ID = '00000000-0000-7000-8000-000000009433';
 const ENVELOPE_ID = '00000000-0000-7000-8000-000000009441';
 const C12_1_ID = '00000000-0000-7000-8000-000000009451';
 const C12_2_ID = '00000000-0000-7000-8000-000000009452';
+const C12_3_ID = '00000000-0000-7000-8000-000000009453';
 
 function makeBankTemplate(over: Partial<HrBankTemplate> = {}): HrBankTemplate {
   return {
@@ -897,8 +902,16 @@ describe('Stage 32 S32-2 /hr/declarations and /hr/bank-templates UI/UX craft (#9
       authorizationStatus: 'pending_sign',
       signEnvelopeId: ENVELOPE_ID,
     });
+    const item3 = makePitItem({
+      id: PIT_3_ID,
+      employeeId: EMP_3_ID,
+      employeeName: 'Lê Thị Cúc',
+      authorizationStatus: 'pending_employee',
+      certificate03Issued: true,
+      certificate03Ref: 'CT-2026-001',
+    });
 
-    // Pure helper verification (counts & filter removal)
+    // Pure helper verification (counts, filter removal & per-row concurrent rollback preservation)
     const initialList = makePitListResult([item1, item2]);
     const filteredOptimistic = applyOptimisticPitUpdate(
       initialList,
@@ -909,6 +922,17 @@ describe('Stage 32 S32-2 /hr/declarations and /hr/bank-templates UI/UX craft (#9
     expect(filteredOptimistic.counts.authorized).toBe(1);
     expect(filteredOptimistic.counts.pendingEmployee).toBe(0);
 
+    const step1 = applyOptimisticPitUpdate(initialList, { itemId: PIT_1_ID, authorizationStatus: 'authorized' }, '');
+    const step2 = applyOptimisticPitUpdate(step1, { itemId: PIT_2_ID, authorizationStatus: 'declined' }, '');
+    const rolledBackRow1 = rollbackOptimisticPitUpdate(step2, item1, 0, '', {
+      itemId: PIT_1_ID,
+      authorizationStatus: 'authorized',
+    });
+    expect(rolledBackRow1.items[0]!.authorizationStatus).toBe('pending_employee');
+    expect(rolledBackRow1.items[1]!.authorizationStatus).toBe('declined');
+    expect(rolledBackRow1.counts.pendingEmployee).toBe(1);
+    expect(rolledBackRow1.counts.declinedOrNotApplicable).toBe(1);
+
     const body = domHarness.installScopedDom();
     const mocks = installDownloadMocks();
     restoreUrls = mocks.restore;
@@ -918,7 +942,7 @@ describe('Stage 32 S32-2 /hr/declarations and /hr/bank-templates UI/UX craft (#9
     domHarness.setMountedRoot(root);
 
     setCurrentOrg('org-a');
-    let pitData = makePitListResult([item1, item2]);
+    let pitData = makePitListResult([item1, item2, item3]);
     testState.pitListImpl = async () => pitData;
 
     let resolveConfirm!: (res: HrPitFinalizationActionResult) => void;
@@ -941,7 +965,7 @@ describe('Stage 32 S32-2 /hr/declarations and /hr/bank-templates UI/UX craft (#9
         rejectClearCert = reject;
       });
     };
-    testState.pitSyncImpl = async () => ({ taxYear: 2026, createdCount: 1, updatedCount: 0, totalCount: 2 });
+    testState.pitSyncImpl = async () => ({ taxYear: 2026, createdCount: 1, updatedCount: 0, totalCount: 3 });
     testState.pitSyncSignImpl = async () => ({ checkedCount: 1, authorizedCount: 1, declinedCount: 0 });
     testState.pitPdfImpl = async () => ({
       filename: '08-uq-qtt-tncn-2026.pdf',
@@ -972,7 +996,7 @@ describe('Stage 32 S32-2 /hr/declarations and /hr/bank-templates UI/UX craft (#9
       );
     });
     await waitUntil(
-      () => container.querySelectorAll('[data-testid="hr-pit-finalization-row"]').length === 2,
+      () => container.querySelectorAll('[data-testid="hr-pit-finalization-row"]').length === 3,
       'PIT finalization rows loaded',
     );
 
@@ -1016,7 +1040,7 @@ describe('Stage 32 S32-2 /hr/declarations and /hr/bank-templates UI/UX craft (#9
     );
     expect(container.querySelector('[data-testid="hr-pit-counts"]')!.textContent).toContain('Đã ủy quyền: 1');
 
-    pitData = makePitListResult([{ ...item1, authorizationStatus: 'authorized' }, item2]);
+    pitData = makePitListResult([{ ...item1, authorizationStatus: 'authorized' }, item2, item3]);
     await act(async () => {
       resolveConfirm({
         itemId: PIT_1_ID,
@@ -1064,30 +1088,17 @@ describe('Stage 32 S32-2 /hr/declarations and /hr/bank-templates UI/UX craft (#9
       'error',
     );
 
-    // Clear cert03 fails -> rolls back badge, error text, rollback toast, and restored cert ref input
-    const listKeyA = ['hr', 'declarations', 'pitFinalization', 'list', { taxYear: 2026, limit: 200 }];
-    const issuedItem2 = { ...item2, certificate03Issued: true, certificate03Ref: 'CT-2026-001' };
-    pitData = makePitListResult([{ ...item1, authorizationStatus: 'authorized' }, issuedItem2]);
-    await act(async () => {
-      testState.queryClient.setQueryData(listKeyA, pitData);
-    });
-    await waitUntil(
-      () =>
-        container
-          .querySelectorAll('[data-testid="hr-pit-finalization-row"]')[1]!
-          .querySelector('[data-testid="hr-pit-row-cert03-badge"]') !== null,
-      'issued cert03 state ready for clear rollback check',
-    );
+    // Clear cert03 fails on pristine item3 (hadPreviousCertRef === false) -> rolls back badge, error text, rollback toast, and restored cert ref input
     await act(async () => {
       clickNode(
         container
-          .querySelectorAll('[data-testid="hr-pit-finalization-row"]')[1]!
+          .querySelectorAll('[data-testid="hr-pit-finalization-row"]')[2]!
           .querySelector('[data-testid="hr-pit-toggle-cert03"]')!,
       );
     });
     expect(
       container
-        .querySelectorAll('[data-testid="hr-pit-finalization-row"]')[1]!
+        .querySelectorAll('[data-testid="hr-pit-finalization-row"]')[2]!
         .querySelector('[data-testid="hr-pit-row-cert03-badge"]'),
     ).toBeNull();
     await act(async () => {
@@ -1096,14 +1107,14 @@ describe('Stage 32 S32-2 /hr/declarations and /hr/bank-templates UI/UX craft (#9
     await waitUntil(
       () =>
         container
-          .querySelectorAll('[data-testid="hr-pit-finalization-row"]')[1]!
+          .querySelectorAll('[data-testid="hr-pit-finalization-row"]')[2]!
           .querySelector('[data-testid="hr-pit-row-cert03-badge"]') !== null,
       'cert03 badge restored on clear failure',
     );
     expect(
       (
         container
-          .querySelectorAll('[data-testid="hr-pit-finalization-row"]')[1]!
+          .querySelectorAll('[data-testid="hr-pit-finalization-row"]')[2]!
           .querySelector('[data-testid="hr-pit-cert03-ref-input"]') as FakeDomNode
       ).value,
     ).toBe('CT-2026-001');
@@ -1164,7 +1175,8 @@ describe('Stage 32 S32-2 /hr/declarations and /hr/bank-templates UI/UX craft (#9
     setCurrentOrg('org-a');
     const rec1 = makeC12Record({ id: C12_1_ID, sourceFilename: 'c12-row-1.csv', status: 'previewed' });
     const rec2 = makeC12Record({ id: C12_2_ID, sourceFilename: 'c12-row-2.csv', status: 'previewed' });
-    let c12List: HrC12ListResult = { legalEntityId: LE_ID, records: [rec1, rec2] };
+    const rec3 = makeC12Record({ id: C12_3_ID, sourceFilename: 'c12-row-3.csv', status: 'previewed' });
+    let c12List: HrC12ListResult = { legalEntityId: LE_ID, records: [rec1, rec2, rec3] };
     testState.c12ListImpl = async () => c12List;
 
     let resolveConfirm!: (res: HrC12ReconcileView) => void;
@@ -1204,7 +1216,7 @@ describe('Stage 32 S32-2 /hr/declarations and /hr/bank-templates UI/UX craft (#9
     expect(rec2ConfirmBtn.disabled).toBe(false);
 
     const confirmed1 = { ...rec1, status: 'confirmed' as const };
-    c12List = { legalEntityId: LE_ID, records: [confirmed1, rec2] };
+    c12List = { legalEntityId: LE_ID, records: [confirmed1, rec2, rec3] };
     await act(async () => {
       resolveConfirm(confirmed1);
     });
@@ -1213,13 +1225,24 @@ describe('Stage 32 S32-2 /hr/declarations and /hr/bank-templates UI/UX craft (#9
       'c12 confirmed toast',
     );
 
-    // 2. Archive rec2 -> optimistic archived status -> rollback on error -> error toast
+    // 2. Concurrent confirm on rec3 succeeds while archive on rec2 rejects -> only rec2 rolls back; rec3 stays confirmed!
+    const confirmed3 = { ...rec3, status: 'confirmed' as const };
+    let resolveConfirm3!: (res: HrC12ReconcileView) => void;
+    testState.c12ConfirmImpl = () =>
+      new Promise<HrC12ReconcileView>((resolve) => {
+        resolveConfirm3 = resolve;
+      });
     await act(async () => {
       clickNode(container.querySelector(`[data-testid="hr-c12-archive-${C12_2_ID}"]`)!);
+      clickNode(container.querySelector(`[data-testid="hr-c12-confirm-${C12_3_ID}"]`)!);
     });
     expect(container.querySelector(`[data-testid="hr-c12-record-${C12_2_ID}"]`)!.textContent).toContain(
       viMessages.hrDeclarations.c12.recordStatuses.archived,
     );
+    expect(container.querySelector(`[data-testid="hr-c12-record-${C12_3_ID}"]`)!.textContent).toContain(
+      viMessages.hrDeclarations.c12.recordStatuses.confirmed,
+    );
+    c12List = { legalEntityId: LE_ID, records: [confirmed1, rec2, confirmed3] };
     await act(async () => {
       rejectArchive(new Error('Lỗi lưu trữ C12'));
     });
@@ -1230,10 +1253,16 @@ describe('Stage 32 S32-2 /hr/declarations and /hr/bank-templates UI/UX craft (#9
           .textContent.includes(viMessages.hrDeclarations.c12.recordStatuses.previewed),
       'C12 archive rolled back',
     );
+    expect(container.querySelector(`[data-testid="hr-c12-record-${C12_3_ID}"]`)!.textContent).toContain(
+      viMessages.hrDeclarations.c12.recordStatuses.confirmed,
+    );
     expect(testState.toastSpy).toHaveBeenLastCalledWith(
       viMessages.hrDeclarations.c12.toast.rollbackFailed.replace('{message}', 'Lỗi lưu trữ C12'),
       'error',
     );
+    await act(async () => {
+      resolveConfirm3(confirmed3);
+    });
 
     // 3. Cross-org guard
     let rejectCrossOrg!: (err: Error) => void;
@@ -1392,12 +1421,7 @@ describe('Stage 32 S32-2 /hr/declarations and /hr/bank-templates UI/UX craft (#9
       root.render(
         <QueryClientProvider client={testState.queryClient}>
           <I18nProvider>
-            <div>
-              <HrDeclarationsContent orgSlug="org-a" />
-              <HrFilingPackCard orgSlug="org-a" summaryOverride={filingSummary} />
-              <HrBhxhFundPackCard orgSlug="org-a" summaryOverride={bhxhSummary} />
-              <HrPitAnnualPackCard orgSlug="org-a" summaryOverride={pitAnnualSummary} />
-            </div>
+            <HrDeclarationsContent orgSlug="org-a" />
           </I18nProvider>
         </QueryClientProvider>,
       );
@@ -1423,6 +1447,21 @@ describe('Stage 32 S32-2 /hr/declarations and /hr/bank-templates UI/UX craft (#9
     expect(container.querySelector('[data-testid="hr-decl-action-notice"]')!.textContent).toBe(
       viMessages.hrDeclarations.printSuccess,
     );
+
+    // Mount the 3 pack cards directly (avoiding duplicate HrFilingPackCard testids from HrDeclarationsContent)
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={testState.queryClient}>
+          <I18nProvider>
+            <div>
+              <HrFilingPackCard orgSlug="org-a" summaryOverride={filingSummary} />
+              <HrBhxhFundPackCard orgSlug="org-a" summaryOverride={bhxhSummary} />
+              <HrPitAnnualPackCard orgSlug="org-a" summaryOverride={pitAnnualSummary} />
+            </div>
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
 
     // Filing pack export
     await act(async () => {

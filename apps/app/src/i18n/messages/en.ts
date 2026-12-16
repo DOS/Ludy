@@ -3184,7 +3184,7 @@ export const en = {
         declined: 'Marked employee as declined / self-finalizing.',
         cert03Issued: 'Marked 03/TNCN certificate as issued.',
         cert03Cleared: 'Cleared 03/TNCN certificate mark.',
-        lyReady: '{finance} summarized annual PIT readiness.',
+        lyReady: 'Generated annual PIT readiness summary.',
         rollbackFailed: 'Could not save change, rolled back: {message}',
       },
     },
