@@ -3027,18 +3027,24 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       ];
       const cached = adInvoicePostingProbeRefs.get(o.id);
       if (cached) return { setup: setupInvoice, row: row(cached) };
-      const seeded = { voucher: randomUUID() };
-      const entry = randomUUID();
-      adInvoicePostingProbeRefs.set(o.id, seeded);
+      const seedVoucher = randomUUID();
+      const seedEntry = randomUUID();
+      const probeVoucher = randomUUID();
+      const probeEntry = randomUUID();
+      adInvoicePostingProbeRefs.set(o.id, { voucher: probeVoucher });
       return {
         setup: [
           ...setupInvoice,
-          { table: 'ludy_finance.journal_voucher', values: { org_id: o.id, id: seeded.voucher, voucher_date: '2026-10-01', description: 'RLS matrix ad invoice' } },
-          { table: 'ludy_finance.journal_entry', values: { ...journalEntry(o.id, entry).values, source_type: 'finance.journal_voucher', source_id: seeded.voucher } },
-          balancingLine(o.id, entry, 1, 'debit'),
-          balancingLine(o.id, entry, 2, 'credit'),
+          { table: 'ludy_finance.journal_voucher', values: { org_id: o.id, id: seedVoucher, voucher_date: '2026-10-01', description: 'RLS matrix ad invoice seed' } },
+          { table: 'ludy_finance.journal_entry', values: { ...journalEntry(o.id, seedEntry).values, source_type: 'finance.journal_voucher', source_id: seedVoucher } },
+          balancingLine(o.id, seedEntry, 1, 'debit'),
+          balancingLine(o.id, seedEntry, 2, 'credit'),
+          { table: 'ludy_finance.journal_voucher', values: { org_id: o.id, id: probeVoucher, voucher_date: '2026-10-01', description: 'RLS matrix ad invoice probe' } },
+          { table: 'ludy_finance.journal_entry', values: { ...journalEntry(o.id, probeEntry).values, source_type: 'finance.journal_voucher', source_id: probeVoucher } },
+          balancingLine(o.id, probeEntry, 1, 'debit'),
+          balancingLine(o.id, probeEntry, 2, 'credit'),
         ],
-        row: row(seeded),
+        row: row({ voucher: seedVoucher }),
       };
     },
   },
