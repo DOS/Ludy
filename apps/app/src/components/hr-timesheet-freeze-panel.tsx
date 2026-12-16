@@ -101,7 +101,7 @@ export function timesheetConfirmationBadgeVariant(
   return 'warning';
 }
 
-function HrTimesheetTableSkeleton() {
+function HrTimesheetPeriodSkeleton() {
   const tCommon = useTranslations('common');
   return (
     <div
@@ -753,7 +753,7 @@ export function HrTimesheetFreezePanel({
 
       <Card className="block space-y-3 p-4">
         {periodQ.isPending ? (
-          <HrTimesheetTableSkeleton />
+          <HrTimesheetPeriodSkeleton />
         ) : periodQ.error ? (
           <LoadError error={periodQ.error} refetch={periodQ.refetch} isFetching={periodQ.isFetching} />
         ) : !period ? (
