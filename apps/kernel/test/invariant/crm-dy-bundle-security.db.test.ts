@@ -1552,7 +1552,7 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
     const pubEvents = await rows<{ id: string }>(
       `SELECT id FROM ludy_kernel.outbox_event
         WHERE org_id = $1 AND type = 'meetings.minutes.published' AND payload ->> 'meetingId' = $2
-        ORDER BY occurred_at DESC, id DESC`,
+        ORDER BY created_at DESC, id DESC`,
       [o.orgId, mRepub],
     );
     const evalV1 = await runDyBundleEval(
@@ -1563,7 +1563,7 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
     const genJobRows1 = await rows<{ payload: Record<string, unknown> }>(
       `SELECT payload FROM ludy_kernel.outbox_event
         WHERE org_id = $1 AND type = 'crm.dy_bundle.generate_requested' AND payload ->> 'dealId' = $2
-        ORDER BY created_at DESC LIMIT 1`,
+        ORDER BY created_at DESC, id DESC LIMIT 1`,
       [o.orgId, dealPub.id],
     );
     await runDyBundleGenerate(
@@ -1659,7 +1659,7 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
     const pubEvents2 = await rows<{ id: string }>(
       `SELECT id FROM ludy_kernel.outbox_event
         WHERE org_id = $1 AND type = 'meetings.minutes.published' AND payload ->> 'meetingId' = $2
-        ORDER BY occurred_at DESC, id DESC LIMIT 1`,
+        ORDER BY created_at DESC, id DESC LIMIT 1`,
       [o.orgId, mRepub],
     );
     const evalV2 = await runDyBundleEval(
@@ -1680,7 +1680,7 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
     const genJobRows2 = await rows<{ payload: Record<string, unknown> }>(
       `SELECT payload FROM ludy_kernel.outbox_event
         WHERE org_id = $1 AND type = 'crm.dy_bundle.generate_requested' AND payload ->> 'dealId' = $2
-        ORDER BY created_at DESC LIMIT 1`,
+        ORDER BY created_at DESC, id DESC LIMIT 1`,
       [o.orgId, dealPub.id],
     );
     const genV2 = await runDyBundleGenerate(
