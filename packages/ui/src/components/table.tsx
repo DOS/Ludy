@@ -26,12 +26,12 @@ function Table({
     <div
       data-slot="table-container"
       {...container}
-      className={cn("relative w-full overflow-x-auto ludy-scroll-shadow", container?.className)}
+      className={cn("relative w-full overflow-x-auto", container?.className)}
     >
       <table
         data-slot="table"
         data-sticky-first-col={stickyFirstCol ? "" : undefined}
-        className={cn("w-full caption-bottom text-sm tabular-nums", stickyFirstCol && STICKY_FIRST_COL, className)}
+        className={cn("w-full caption-bottom text-sm", stickyFirstCol && STICKY_FIRST_COL, className)}
         {...props}
       />
     </div>
