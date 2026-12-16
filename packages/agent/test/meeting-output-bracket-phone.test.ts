@@ -44,6 +44,29 @@ describe('a bracketed phone number is read whatever follows it (#9235)', () => {
     expect(phonePiecesIn(['Tổng đài (1900) 6600. 70']).has('19006600')).toBe(true);
   });
 
+  it('keeps every piece the reading before the bracket change kept: a tab or a figure after a bracket in the number', () => {
+    for (const source of [
+      'Gọi 0901 (234 567)\t15 phút',
+      'Gọi 0901 ( 234 567 )\t15 phút',
+      'Gọi 090 ( 1234 567 )\t70',
+      'Gọi chị Lan 0901 (234 567)\t15 phút nữa họp',
+      'Gọi 0901 [234] 567\t15',
+    ]) {
+      const pieces = phonePiecesIn([source]);
+      expect(pieces.has(PHONE) || pieces.has('0901234567'), source).toBe(true);
+      expect(pieces.has('234567'), source).toBe(true);
+    }
+  });
+
+  it('holds both lines of a number split over two lines when the source writes a bracket and a tab in it', () => {
+    const kept = checkCatchUp(
+      JSON.stringify({ lines: [{ text: 'Gọi chị Lan 0901 234', cite: { kind: 'decision', index: 1 } }, { text: 'xác nhận 567', cite: { kind: 'decision', index: 1 } }, { text: 'Họp tuần sau', cite: { kind: 'decision', index: 1 } }] }),
+      { decisions: ['Gọi chị Lan 0901 (234 567)\t15 phút nữa họp'], items: [] },
+    );
+    expect(kept.lines.map((line) => line.text)).not.toContain('Gọi chị Lan 0901 234');
+    expect(kept.lines.map((line) => line.text)).not.toContain('xác nhận 567');
+  });
+
   it('holds the line that repeats the number, whole or in pieces', () => {
     const pieces = phonePiecesIn(['Khách để lại số (090) 123 4567. 70 bộ đã giao']);
     expect(repeatsContactDigits('Liên hệ 0901234567 nhé', pieces)).toBe(true);
