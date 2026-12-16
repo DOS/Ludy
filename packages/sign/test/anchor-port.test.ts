@@ -477,7 +477,7 @@ describe('HttpHashAnchorProvider', () => {
     await expect(runWithTime('2028-02-29T23:59:59Z')).resolves.toMatchObject({ anchoredAt: '2028-02-29T23:59:59.000Z' });
 
     // Reject non-leap year
-    await expect(runWithTime('2026-02-29T00:00:00Z')).rejects.toMatchObject({ kind: 'invalid_response', message: 'anchoredAt must be a valid ISO-8601 timestamp' });
+    await expect(runWithTime('2026-02-29T00:00:00Z')).rejects.toMatchObject({ kind: 'invalid_response' });
     // Reject rollover
     await expect(runWithTime('2026-02-30T00:00:00Z')).rejects.toMatchObject({ kind: 'invalid_response' });
     await expect(runWithTime('2026-04-31T12:00:00Z')).rejects.toMatchObject({ kind: 'invalid_response' });

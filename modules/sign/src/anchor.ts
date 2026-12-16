@@ -19,7 +19,8 @@ const MERKLE_LEAF_PREFIX = Buffer.from([0x00]);
 const MERKLE_NODE_PREFIX = Buffer.from([0x01]);
 const MAX_MERKLE_PROOF_DEPTH = 64;
 
-function parseStrictIso8601(raw: string): number {
+function parseStrictIso8601(raw: string | undefined | null): number {
+  if (!raw) return NaN;
   const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(Z|[+-]\d{2}:\d{2})$/.exec(raw);
   if (!match) return NaN;
 
