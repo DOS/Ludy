@@ -258,8 +258,8 @@ export type QueryCacheClientOps = {
   cancelQueries?: (filters: { queryKey: QueryKey; exact?: boolean }) => Promise<void>;
   getQueriesData?: (filters: { queryKey: QueryKey }) => QueryCacheSnapshot;
   getQueryData?: (key: QueryKey) => unknown;
-  getQueryState?: (key: QueryKey) => { status?: string; fetchStatus?: string } | undefined;
-  setQueryData?: (key: QueryKey, updater: unknown) => void;
+  getQueryState?: (key: QueryKey) => { status?: string; fetchStatus?: string; dataUpdatedAt?: number } | undefined;
+  setQueryData?: (key: QueryKey, updater: unknown, options?: { updatedAt?: number }) => void;
   invalidateQueries?: (filters: { queryKey: QueryKey; exact?: boolean }) => Promise<void>;
 };
 

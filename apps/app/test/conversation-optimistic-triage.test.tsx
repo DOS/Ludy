@@ -751,6 +751,53 @@ describe('optimistic cache helpers and safety invariants (#9224)', () => {
       preview: 'Concurrent update',
     });
   });
+
+  it('prefers fresher list snapshots over stale inactive detail caches on status/assignee apply and rollback', async () => {
+    const staleDetailConv = makeSummary(id(10), { status: 'pending', assigneeUserId: 'u1', lastSeq: 4, intent: null, preview: 'Stale pending' });
+    const freshListRow = makeSummary(id(10), { status: 'new', assigneeUserId: null, lastSeq: 5, intent: 'question', preview: 'Fresh new msg' });
+    const detailKey = orpc.conversations.get.queryOptions({ input: { conversationId: id(10) } }).queryKey;
+    const newListKey: QueryKey = [['conversations', 'list'], { type: 'infinite', input: { status: 'new' } }];
+    const countsKey = orpc.conversations.counts.queryOptions({ input: {} }).queryKey;
+
+    testState.qc.setQueryData(detailKey, makeDetail(staleDetailConv), { updatedAt: 1000 });
+    testState.qc.setQueryData(newListKey, { pages: [{ conversations: [freshListRow], more: false }], pageParams: [undefined] }, { updatedAt: 2000 });
+    testState.qc.setQueryData(countsKey, { new: 1, pending: 0, resolved: 0, unread: 1 });
+
+    // Bulk resolve must take prevStatus='new' from the fresher list row (even though inactive detail holds 'pending').
+    const resolveRes = await applyOptimisticConversationStatus([id(10)], 'resolve', 'u1');
+    expect(testState.qc.getQueryData(countsKey)).toEqual({ new: 0, pending: 0, resolved: 1, unread: 1 });
+    expect((testState.qc.getQueryData(newListKey) as { pages: Array<{ conversations: ConversationSummary[] }> }).pages[0]!.conversations).toHaveLength(0);
+
+    rollbackOptimisticConversationStatus(resolveRes);
+    expect(testState.qc.getQueryData(countsKey)).toEqual({ new: 1, pending: 0, resolved: 0, unread: 1 });
+    const restoredNew = (testState.qc.getQueryData(newListKey) as { pages: Array<{ conversations: ConversationSummary[] }> }).pages[0]!.conversations;
+    expect(restoredNew).toHaveLength(1);
+    expect(restoredNew[0]).toMatchObject({ id: id(10), status: 'new', lastSeq: 5, intent: 'question', preview: 'Fresh new msg' });
+
+    // Even with equal lastSeq, fresher dataUpdatedAt on list wins over older inactive detail cache for status and assignee.
+    const sameSeqStale = makeSummary(id(11), { status: 'pending', assigneeUserId: 'u1', lastSeq: 7, intent: null, preview: 'Old detail' });
+    const sameSeqFresh = makeSummary(id(11), { status: 'new', assigneeUserId: null, lastSeq: 7, intent: 'order_or_price', preview: 'Refetched list' });
+    const d11Key = orpc.conversations.get.queryOptions({ input: { conversationId: id(11) } }).queryKey;
+    const none11Key: QueryKey = [['conversations', 'list'], { type: 'infinite', input: { status: 'new', assignee: 'none' } }];
+
+    testState.qc.setQueryData(d11Key, makeDetail(sameSeqStale), { updatedAt: 1000 });
+    testState.qc.setQueryData(none11Key, { pages: [{ conversations: [sameSeqFresh], more: false }], pageParams: [undefined] }, { updatedAt: 2000 });
+    testState.qc.setQueryData(countsKey, { new: 1, pending: 2, resolved: 0, unread: 0 });
+
+    const statusSameSeqRes = await applyOptimisticConversationStatus([id(11)], 'resolve', 'u1');
+    expect(testState.qc.getQueryData(countsKey)).toEqual({ new: 0, pending: 2, resolved: 1, unread: 0 });
+    rollbackOptimisticConversationStatus(statusSameSeqRes);
+    expect(testState.qc.getQueryData(countsKey)).toEqual({ new: 1, pending: 2, resolved: 0, unread: 0 });
+    const restoredSameSeq = (testState.qc.getQueryData(none11Key) as { pages: Array<{ conversations: ConversationSummary[] }> }).pages[0]!.conversations;
+    expect(restoredSameSeq[0]).toMatchObject({ status: 'new', intent: 'order_or_price', preview: 'Refetched list' });
+
+    const assignSameSeqRes = await applyOptimisticConversationAssignee([id(11)], 'u2', 'u1');
+    expect((testState.qc.getQueryData(none11Key) as { pages: Array<{ conversations: ConversationSummary[] }> }).pages[0]!.conversations).toHaveLength(0);
+    rollbackOptimisticConversationAssignee(assignSameSeqRes);
+    const restoredAfterAssign = (testState.qc.getQueryData(none11Key) as { pages: Array<{ conversations: ConversationSummary[] }> }).pages[0]!.conversations;
+    expect(restoredAfterAssign).toHaveLength(1);
+    expect(restoredAfterAssign[0]).toMatchObject({ assigneeUserId: null, intent: 'order_or_price', preview: 'Refetched list' });
+  });
 });
 
 describe('mounted optimistic triage and UI primitives (#9224)', () => {
