@@ -49,7 +49,7 @@ export const PASSWORD_HELPERS = Object.freeze([
 ]);
 
 // A computed key naming a role (`[ids.role('app')]`, `[roleName]`); other computed keys are left to the run-time check.
-const COMPUTED_KEY_ENTRY = /\[[^\[\]\n]*role[^\[\]\n]*\]\s*:\s*[^,}\n]+/i;
+const COMPUTED_KEY_ENTRY = /\[[^[\]\n]*role[^[\]\n]*\]\s*:\s*[^,}\n]+/i;
 const PASSWORD_ENTRY = /\b((?:ludy|crove)_[a-z_]+)['"]?\s*:\s*([^,}\n]+)/g;
 
 // Why this source cannot share the cluster with another file at the same time, or [] when it can.
