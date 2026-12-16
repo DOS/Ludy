@@ -28624,6 +28624,7 @@ export const en = {
         triggerDueSoonHelp: 'Fires once per open task when its due date enters the chosen window (Vietnam time), without repeating unless the due date changes.',
         triggerCustomFieldLabel: 'Filter custom field (optional)',
         triggerCustomFieldAll: 'Any custom field',
+        triggerCustomFieldArchived: 'Archived field (preserved)',
         meetingMinutesPublishedHelp: 'Fires only for org-visible meetings when a draft result is published. Attendees-only meetings do not trigger this rule.',
         meetingOverdueHelp: 'A meeting action item counts as overdue for up to 14 days after its due date, and each item starts this rule once.',
         conditionFieldLabel: 'Condition field (optional)',
@@ -39442,6 +39443,7 @@ export const en = {
         bulk_update: 'Bulk update tasks in a project',
         create: 'Create a task in a project',
         create_sub_issue: 'Create a sub-issue under a project task',
+        goal_alignment: 'Read direct and inherited OKR goal alignment of a project task',
         list_sub_issues: 'List sub-issues and parent reference of a project task',
         move_column: 'Move a project task to a custom column',
         recurrence: {

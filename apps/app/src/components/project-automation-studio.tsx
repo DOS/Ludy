@@ -1614,12 +1614,17 @@ export function ProjectAutomationStudio({
                       >
                         <NativeSelectOption value="">{t('automations.form.triggerCustomFieldAll')}</NativeSelectOption>
                         {customFields
-                          .filter((cf) => cf.archivedAt === null)
+                          .filter((cf) => cf.archivedAt === null || cf.id === triggerConfigFieldId)
                           .map((cf) => (
                             <NativeSelectOption key={cf.id} value={cf.id}>
-                              {cf.name}
+                              {cf.archivedAt ? `${cf.name} (${t('automations.form.triggerCustomFieldArchived')})` : cf.name}
                             </NativeSelectOption>
                           ))}
+                        {triggerConfigFieldId && !customFields.some((cf) => cf.id === triggerConfigFieldId) && (
+                          <NativeSelectOption value={triggerConfigFieldId}>
+                            {t('automations.form.triggerCustomFieldArchived')}
+                          </NativeSelectOption>
+                        )}
                       </NativeSelect>
                     </div>
                   )}

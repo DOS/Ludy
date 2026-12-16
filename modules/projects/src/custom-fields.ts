@@ -782,7 +782,7 @@ export async function applyBulkCustomFieldUpdates(
   updates: readonly ProjectBulkCustomFieldUpdateItem[],
 ): Promise<BulkCustomFieldUpdateResult> {
   if (updates.length === 0 || taskIds.length === 0) {
-    return { changedFieldIds: [], changedTaskIds: [] };
+    return { changedFieldIds: [], changedTaskIds: [], changedPairs: [] };
   }
   const fieldIds = updates.map((u) => u.fieldId);
   const [{ rows: lockedFields }, existingRows] = await Promise.all([

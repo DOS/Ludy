@@ -1660,7 +1660,7 @@ export const projectAutomationRuleUpdate = defineCommand({
       storedConfig?.fieldId &&
       nextTriggerEvent === existing.trigger_event &&
       nextTriggerConfig.fieldId === storedConfig.fieldId &&
-      (!nextEnabled || (!isReEnabling && input.triggerConfig?.fieldId === undefined))
+      (!nextEnabled || !isReEnabling)
     ) {
       keptArchivedCustomFieldIds.add(storedConfig.fieldId);
     }

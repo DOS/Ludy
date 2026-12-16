@@ -28627,6 +28627,7 @@ export const vi = {
         triggerDueSoonHelp: 'Chạy 1 lần cho mỗi công việc còn mở khi ngày hạn nằm trong khung ngày đã chọn (giờ Việt Nam), không lặp lại nếu ngày hạn chưa đổi.',
         triggerCustomFieldLabel: 'Theo dõi trường tùy chỉnh (tùy chọn)',
         triggerCustomFieldAll: 'Bất kỳ trường tùy chỉnh nào',
+        triggerCustomFieldArchived: 'Trường đã lưu trữ (giữ nguyên)',
         meetingMinutesPublishedHelp: 'Chỉ kích hoạt với cuộc họp hiển thị toàn công ty khi bản nháp kết quả được công bố; họp riêng người tham dự không kích hoạt.',
         meetingOverdueHelp: 'Việc từ biên bản họp được tính là quá hạn trong tối đa 14 ngày sau ngày đến hạn, và mỗi việc chỉ kích hoạt quy tắc này một lần.',
         conditionFieldLabel: 'Điều kiện lọc (không bắt buộc)',
@@ -39446,6 +39447,7 @@ export const vi = {
         bulk_update: 'Cập nhật hàng loạt các công việc trong dự án',
         create: 'Tạo việc mới trong dự án',
         create_sub_issue: 'Tạo việc con dưới một công việc dự án',
+        goal_alignment: 'Xem mục tiêu OKR liên kết trực tiếp và kế thừa của công việc dự án',
         list_sub_issues: 'Xem danh sách việc con và việc cha của công việc dự án',
         move_column: 'Chuyển công việc dự án sang cột tùy chỉnh',
         recurrence: {

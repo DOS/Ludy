@@ -659,6 +659,20 @@ suite('Projects Wave 23 Slice 1: task.due_soon, custom_field.changed & Task OKR 
       },
     );
     await exec(owner.userId, org.orgId, 'projects.custom_field.archive', { projectId, fieldId: tempField.id });
+    const renamedEnabledRule = await exec<{ rule: ProjectAutomationRuleView }>(
+      owner.userId,
+      org.orgId,
+      'projects.automation.rule.update',
+      {
+        projectId,
+        ruleId: archivedFieldRule.id,
+        name: 'Watch Temp Field (Renamed)',
+        triggerEvent: 'custom_field.changed',
+        triggerConfig: { fieldId: tempField.id },
+      },
+    );
+    expect(renamedEnabledRule.rule.name).toBe('Watch Temp Field (Renamed)');
+    expect(renamedEnabledRule.rule.triggerConfig).toEqual({ fieldId: tempField.id });
     const disabledRule = await exec<{ rule: ProjectAutomationRuleView }>(
       owner.userId,
       org.orgId,
