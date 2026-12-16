@@ -11,7 +11,7 @@ import type { ModelPort } from '@ludy/agent/member-vy';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import { ASK_LINES_MAX, askWindowStartDay, type AskLines, type AskWindow } from '@ludy/kernel-contract';
+import { ASK_LINES_MAX, ASK_MEETINGS_MAX, askWindowStartDay, type AskLines, type AskWindow } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
 import { meetingsCommands, meetingsQueries, setSummaryEnabled } from '@ludy/mod-meetings';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
@@ -185,6 +185,22 @@ suite('the window of the question across all meetings (A3e, #9236)', () => {
     const read = await readLines(question, 'days30');
     expect(read.cut).toBeUndefined();
     expect(titlesOf(read)).toEqual(['Unscoped near recent']);
+  });
+
+  // A3d regression asked for by the security review of #9200: a meeting the member does not read is not a row of the customer's list, so it never counts toward the cap and never sets the note.
+  it('the customer window says nothing about a cut when the 9th linked meeting is one the member does not read', async () => {
+    const party = (await sqlAdmin<{ id: string }>("INSERT INTO ludy_kernel.party (org_id, name, kind) VALUES ($1, 'Khách chín họp', 'organization') RETURNING id", [orgId])).rows[0]?.id as string;
+    for (let i = 1; i <= ASK_MEETINGS_MAX; i += 1) {
+      const id = await meeting(`Nine ${String(i).padStart(2, '0')}`, daysAgo(i), `Pinecone harrier chốt ${i} triệu`);
+      await sqlAdmin('INSERT INTO ludy_meetings.meeting_link (org_id, meeting_id, party_id, created_by) VALUES ($1, $2, $3, $4)', [orgId, id, party, users.recorder]);
+    }
+    const hidden = await meeting('Nine hidden', daysAgo(9), 'Pinecone harrier chốt 99 triệu riêng', { readers: [] });
+    await sqlAdmin('INSERT INTO ludy_meetings.meeting_link (org_id, meeting_id, party_id, created_by) VALUES ($1, $2, $3, $4)', [orgId, hidden, party, users.recorder]);
+    const read = await runtime.query<AskLines>('meetings.ask.lines', { question: 'Pinecone harrier chốt bao nhiêu?', target: { kind: 'party', targetId: party }, window: 'days30' }, { actor: asUser('attendee'), orgId });
+    expect(read.cut).toBeUndefined();
+    expect(titlesOf(read)).toEqual(Array.from({ length: ASK_MEETINGS_MAX }, (_, i) => `Nine ${String(i + 1).padStart(2, '0')}`));
+    const answer = await runMeetingAsk(deps(), orgId, asUser('attendee'), 'Pinecone harrier chốt bao nhiêu?', undefined, { kind: 'party', targetId: party }, 'days30');
+    expect(answer.meetingsCut).toBeUndefined();
   });
 
   it('a window with one meeting is still refused', async () => {
