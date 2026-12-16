@@ -18,7 +18,7 @@ describe('finance.voucher.print_payload', () => {
   
   let pool: pg.Pool;
   let db: Db;
-  
+  let _runtime: Runtime;
 
   beforeAll(async () => {
     const root = new pg.Client({ connectionString: ADMIN });
@@ -35,7 +35,7 @@ describe('finance.voucher.print_payload', () => {
     appUrl.password = 'test-app-pw';
     pool = createPool({ connectionString: appUrl.toString(), max: 2 });
     db = createDb(pool);
-    runtime = new Runtime(db, { manifests: TEST_MANIFESTS, stepUp: 'required' }).register({
+    _runtime = new Runtime(db, { manifests: TEST_MANIFESTS, stepUp: 'required' }).register({
       commands: [...kernelCommands, ...financeCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries]
     });

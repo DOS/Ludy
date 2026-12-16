@@ -719,7 +719,7 @@ export function DocumentsPage() {
                   </Button>
                 </>
               ) : null}
-              <VoucherPrintSheet id={activeDoc.id} label={t('peek.printVoucher', { defaultValue: 'In phiếu kho' })} />
+              <VoucherPrintSheet id={activeDoc.id} label={t('peek.printVoucher')} />
               {fileMeta?.proposalId ? (
                 <Link
                   to="/$slug/inbox/$id"
