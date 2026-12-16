@@ -47,6 +47,7 @@ import { isPrintableVoucherType } from '../lib/voucher-print.ts';
 import { withSearch } from '../lib/search.ts';
 import { voucherAdvancePartyIds } from '../lib/staff-advances.ts';
 import { useDebounced } from '../lib/use-debounced.ts';
+import { VoucherPrintSheet } from '../components/voucher-print-sheet.tsx';
 import {
   addExactAmounts,
   canEnterVoucher,
@@ -1174,9 +1175,9 @@ export function VouchersPage() {
                   )}
                   {/* A paper for the cash vouchers (#6814): the print view opens in its own tab, so the list keeps its filters. */}
                   {isPrintableVoucherType(v.type) && v.journalEntryId && (
-                    <Link to="/$slug/vouchers/$id/print" params={{ slug, id: v.id }} target="_blank" rel="noreferrer" className="mt-1 block text-xs text-link hover:underline max-sm:flex max-sm:w-fit">
-                      {t('print.open')}
-                    </Link>
+                    <div className="mt-1">
+                      <VoucherPrintSheet id={v.id} label={t('print.open')} />
+                    </div>
                   )}
                 </TableCell>
               </TableRow>
