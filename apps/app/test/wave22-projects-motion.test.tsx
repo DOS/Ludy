@@ -1856,6 +1856,7 @@ describe('Wave 22 Slice 3 (#9216): Popover pickers, Drag-lift & Column isolation
             canEdit
             includeCancelled={false}
             creatingTask={false}
+            onToggleTaskSelect={() => undefined}
             onMoveStatus={() => undefined}
             onReorderTask={() => undefined}
             onCreateTask={() => undefined}
@@ -2013,17 +2014,23 @@ describe('Wave 22 Slice 3 (#9216): Popover pickers, Drag-lift & Column isolation
 
     rpcControls.currentOrg = 'org-a';
     const orgATask = makeTask({ id: 'shared-task-id', title: 'Task Org A', priority: 'none' });
+    const orgATask2 = makeTask({ id: 'shared-task-id-2', title: 'Task Org A 2', priority: 'none' });
     const boardKey = ['projects', 'board', { projectId: PROJECT_ID }];
-    rpcControls.queryClient.setQueryData(boardKey, makeBoard([orgATask]));
+    rpcControls.queryClient.setQueryData(boardKey, makeBoard([orgATask, orgATask2]));
 
     function EditorHarness() {
       const board = rpcControls.queryClient.getQueryData<ProjectBoard>(boardKey);
-      const currentTask = board?.tasks[0] ?? orgATask;
+      const task1 = board?.tasks[0] ?? orgATask;
+      const task2 = board?.tasks[1] ?? orgATask2;
       return (
         <div>
-          <InlinePriorityEditor task={currentTask} projectId={PROJECT_ID} canEdit />
-          <InlineAssigneeEditor task={currentTask} projectId={PROJECT_ID} seats={[SEAT_MINH, SEAT_ALT]} canEdit />
-          <InlineDueDateEditor task={currentTask} projectId={PROJECT_ID} canEdit />
+          <div data-testid="org-a-task-1">
+            <InlinePriorityEditor task={task1} projectId={PROJECT_ID} canEdit />
+          </div>
+          <div data-testid="org-a-task-2">
+            <InlineAssigneeEditor task={task2} projectId={PROJECT_ID} seats={[SEAT_MINH, SEAT_ALT]} canEdit />
+            <InlineDueDateEditor task={task2} projectId={PROJECT_ID} canEdit />
+          </div>
         </div>
       );
     }
@@ -2038,23 +2045,25 @@ describe('Wave 22 Slice 3 (#9216): Popover pickers, Drag-lift & Column isolation
     rpcControls.setMetadataQueue.push(() => priorityDeferred.promise);
     rpcControls.tasksUpdateQueue.push(() => assigneeDeferred.promise, () => dueQueuedDeferred.promise);
 
-    // 1) Start optimistic Priority edit + serialized Assignee -> DueDate edits in org-a.
+    // 1) Start optimistic Priority edit on task1 + serialized Assignee -> DueDate edits on task2 in org-a.
+    const task1Scope = container.querySelector('[data-testid="org-a-task-1"]')!;
+    const task2Scope = container.querySelector('[data-testid="org-a-task-2"]')!;
     await act(async () => {
-      clickNode(container.querySelector('[data-testid="task-priority-badge"]')!);
+      clickNode(task1Scope.querySelector('[data-testid="task-priority-badge"]')!);
     });
     await act(async () => {
-      clickNode(container.querySelector('[data-testid="inline-priority-option-urgent"]')!);
+      clickNode(task1Scope.querySelector('[data-testid="inline-priority-option-urgent"]')!);
     });
     await act(async () => {
-      clickNode(container.querySelector('[data-testid="task-assignee-chip"]')!);
+      clickNode(task2Scope.querySelector('[data-testid="task-assignee-chip"]')!);
     });
     await act(async () => {
-      clickNode(container.querySelector(`[data-testid="inline-assignee-option-${SEAT_ALT.id}"]`)!);
+      clickNode(task2Scope.querySelector(`[data-testid="inline-assignee-option-${SEAT_ALT.id}"]`)!);
     });
     await act(async () => {
-      clickNode(container.querySelector('[data-testid="task-due-badge"]')!);
+      clickNode(task2Scope.querySelector('[data-testid="task-due-badge"]')!);
     });
-    const dueInput = container.querySelector('[data-testid="inline-due-input"]')!;
+    const dueInput = task2Scope.querySelector('[data-testid="inline-due-input"]')!;
     await act(async () => {
       setInputValue(dueInput, '2027-09-01');
     });
@@ -2063,6 +2072,7 @@ describe('Wave 22 Slice 3 (#9216): Popover pickers, Drag-lift & Column isolation
     });
     expect(rpcControls.tasksUpdateCalls).toHaveLength(1);
     expect(rpcControls.queryClient.getQueryData<ProjectBoard>(boardKey)?.tasks[0]?.priority).toBe('urgent');
+    expect(rpcControls.queryClient.getQueryData<ProjectBoard>(boardKey)?.tasks[1]?.assigneePositionId).toBe(SEAT_ALT.id);
 
     // 2) Simulate enterOrg('org-b'): clear shared QueryClient cache and switch active org mid-flight.
     const invalidateSpy = vi.spyOn(rpcControls.queryClient, 'invalidateQueries');
@@ -2080,7 +2090,7 @@ describe('Wave 22 Slice 3 (#9216): Popover pickers, Drag-lift & Column isolation
     // - zero error toasts and zero invalidations leak into org-b
     await act(async () => {
       priorityDeferred.reject(new Error('org-a priority failure'));
-      assigneeDeferred.resolve({ taskId: orgATask.id, revision: 9 });
+      assigneeDeferred.resolve({ taskId: orgATask2.id, revision: 9 });
       await flushAsync();
     });
     expect(rpcControls.queryClient.getQueryData(boardKey)).toBeUndefined();
