@@ -5490,6 +5490,36 @@ export const en = {
     jobTitle: 'Job title',
     departmentAndTitle: 'Department / Job title',
     bulkButton: 'Bulk import / export',
+    toast: {
+      termsAdded: 'Added contract and wage terms.',
+      contractPdfDownloaded: 'Downloaded labor contract PDF.',
+      dependentAdded: 'Added dependent.',
+      dependentEnded: 'Ended dependent relief.',
+      employeeEnded: 'Marked employment as ended.',
+      employeeUpdated: 'Updated employee details.',
+      authorizationUpdated: 'Updated tax finalization authorization.',
+      memberLinkUpdated: 'Updated linked member account.',
+      employeeErased: 'Erased employee personal record.',
+      departmentAdded: 'Created department.',
+      departmentUpdated: 'Updated department details.',
+      departmentArchived: 'Archived department.',
+      departmentManagerUpdated: 'Updated department L1 manager.',
+      leaveL1Approved: 'Approved leave request at L1.',
+      leaveApproved: 'Final-approved leave request.',
+      leaveRejected: 'Rejected leave request.',
+      onboardingApproved: 'Approved and applied onboarding profile.',
+      onboardingRejected: 'Rejected onboarding submission.',
+      overtimeL1Approved: 'Approved overtime request at L1.',
+      overtimeApproved: 'Final-approved overtime request.',
+      overtimeRejected: 'Rejected overtime request.',
+      overtimeRuleUpdated: 'Updated overtime L1 approval setting.',
+      compOffCredited: 'Credited overtime to comp-off balance.',
+      probationDecided: 'Recorded probation review decision.',
+      leaveEntrySaved: 'Saved annual leave entry.',
+      leaveEntryDeleted: 'Deleted annual leave entry.',
+      rollbackFailed: 'Could not save change; restored previous state: {message}',
+      actionFailed: 'Action failed: {message}',
+    },
     bulk: {
       title: 'Bulk employee import and export',
       subtitle: 'Import from Excel (.xlsx) or CSV up to 5 MB and 500 rows in 2 steps (validate preview then commit), or export selected columns.',
@@ -5503,6 +5533,9 @@ export const en = {
       fileLabel: 'Choose Excel (.xlsx) or CSV (.csv) file',
       fileHint: 'Maximum 5 MB and 500 employee rows. Nothing is saved until you confirm commit.',
       previewLoading: 'Validating rows...',
+      previewTableAria: 'Bulk employee import preview table',
+      templateDownloadedToast: 'Downloaded employee import template.',
+      previewReadyToast: 'Validated {count} preview row(s).',
       summaryTotal: 'Total rows: {count}',
       summaryValid: 'Valid: {count}',
       summaryErrors: 'Rows with errors: {count}',
@@ -6204,6 +6237,7 @@ export const en = {
         nextActions: 'Priority actions',
         advisoryInfo: '{finance} AI reads aggregate counts only (zero PII); humans review and confirm every contract conversion.',
       },
+      auditReadyToast: 'Updated Art. 20/25 compliance review.',
     },
     offboardingHub: {
       title: '1-Click Offboarding Settlement Hub',
@@ -6280,6 +6314,7 @@ export const en = {
         nextActions: 'Actions before closing',
         advisoryInfo: '{finance} AI reads aggregate counts only (zero PII); humans review and approve every payout, checklist completion, and filing.',
       },
+      explainReadyToast: 'Updated offboarding blocker explanation.',
     },
     probationQueue: {
       title: 'Probation 30/60-day milestone queue',
@@ -20565,7 +20600,6 @@ export const en = {
   memberRoles: {
     roles: {
       finance: {
-      books_health: { summary: "View books health" },
       debt_offset: { candidates: 'List debt offset candidates', propose: 'Propose debt offset' }, chief_accountant: 'Chief accountant', accountant: 'Accountant', viewer: 'Accounting viewer', entity_chief_accountant: 'Entity chief accountant' },
       social: { marketer: 'Marketing' },
       crm: { sales: 'Sales' },
@@ -36039,6 +36073,7 @@ export const en = {
       },
     },
     finance: {
+      books_health: { summary: "View books health" },
       debt_offset: { candidates: 'List debt offset candidates', propose: 'Propose debt offset' },
       sales_order: {
         settlement: 'Read sales order details, payment documents, and remaining amount',

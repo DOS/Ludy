@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { z } from 'zod';
-import { type QueryContext, defineQuery } from '@ludy/kernel-runtime';
+import { defineQuery } from '@ludy/kernel-runtime';
 import { type FinanceBooksHealthResult, zFinanceBooksHealthInput } from '@ludy/kernel-contract';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { reconcilePeriod } from './portal-list.ts';
@@ -12,7 +11,6 @@ import type { MemberRole } from '@ludy/db';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 import { vietnamMonth } from '@ludy/kernel-contract';
-import { vietnamToday } from '@ludy/kernel-contract';
 
 export interface BooksHealthSignals {
   unmatchedBankLines: number;
