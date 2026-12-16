@@ -104,6 +104,9 @@ import { QuickCreateMenu } from './quick-create-menu.tsx';
 import { ThemeSwitcher } from './theme-switcher.tsx';
 import { Logo } from './ui.tsx';
 
+const SIDEBAR_SUBITEM_CLASS = 'flex min-h-11 min-w-0 items-center gap-2 rounded-md px-2 py-1 text-[13px] leading-5 transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-8 md:py-1';
+
+
 // Clearer names inside the menu: Engage's posts item says what it holds, since the app itself is named "Engage" in the
 // switcher; Tài chính names its jobs (lean nav F2, #4792): the sales invoices open Bán hàng (with the customers and the reminders as tabs), the vendors are Mua hàng, the journal opens Sổ sách (with the ledger and the
 // assets as tabs). Ctrl K and the tabs keep the screens' own names. None may contain another item's name: a link is found by its name (e2e), and a name inside another matches both.
@@ -713,7 +716,7 @@ export function ShellNav({
                     data-testid={entry.testId}
                     data-active={entry.active ? 'true' : undefined}
                     className={cn(
-                      'flex min-h-11 min-w-0 items-center gap-2 rounded-md px-2 py-1 text-xs transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-7 md:py-0.5',
+                      SIDEBAR_SUBITEM_CLASS,
                       entry.active ? 'bg-sidebar-accent font-medium text-foreground' : 'text-muted-foreground',
                     )}
                     activeOptions={{ exact: true }}
@@ -833,7 +836,7 @@ export function ShellNav({
                       data-testid={entry.testId}
                       data-active={isEntryActive ? 'true' : undefined}
                       className={cn(
-                        'flex min-h-11 min-w-0 items-center gap-2 rounded-md px-2 py-1 text-xs transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-7 md:py-0.5',
+                        SIDEBAR_SUBITEM_CLASS,
                         isEntryActive ? 'bg-sidebar-accent font-medium text-foreground' : 'text-muted-foreground',
                       )}
                       activeOptions={{ exact: true }}
@@ -882,7 +885,7 @@ export function ShellNav({
                       data-testid={`sidebar-engage-inbox-${bucket.key}`}
                       data-active={isBucketActive ? 'true' : undefined}
                       className={cn(
-                        'flex min-h-11 min-w-0 items-center gap-2 rounded-md px-2 py-1 text-xs transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-7 md:py-0.5',
+                        SIDEBAR_SUBITEM_CLASS,
                         isBucketActive ? 'bg-sidebar-accent font-medium text-foreground' : 'text-muted-foreground',
                       )}
                       {...(isBucketActive ? { 'aria-current': 'location' as const } : {})}
@@ -937,7 +940,7 @@ export function ShellNav({
                       data-testid={entry.testId}
                       data-active={isEntryActive ? 'true' : undefined}
                       className={cn(
-                        'flex min-h-11 min-w-0 items-center gap-2 rounded-md px-2 py-1 text-xs transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-7 md:py-0.5',
+                        SIDEBAR_SUBITEM_CLASS,
                         isEntryActive ? 'bg-sidebar-accent font-medium text-foreground' : 'text-muted-foreground',
                       )}
                       {...(isEntryActive ? { 'aria-current': 'location' as const } : {})}
@@ -989,7 +992,7 @@ export function ShellNav({
                       data-testid={`sidebar-engage-social-${entry.key}`}
                       data-active={isEntryActive ? 'true' : undefined}
                       className={cn(
-                        'flex min-h-11 min-w-0 items-center gap-2 rounded-md px-2 py-1 text-xs transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-7 md:py-0.5',
+                        SIDEBAR_SUBITEM_CLASS,
                         isEntryActive ? 'bg-sidebar-accent font-medium text-foreground' : 'text-muted-foreground',
                       )}
                       {...(isEntryActive ? { 'aria-current': 'location' as const } : {})}
@@ -1039,7 +1042,7 @@ export function ShellNav({
                       data-testid={entry.testId}
                       data-active={isEntryActive ? 'true' : undefined}
                       className={cn(
-                        'flex min-h-11 min-w-0 items-center gap-2 rounded-md px-2 py-1 text-xs transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-7 md:py-0.5',
+                        SIDEBAR_SUBITEM_CLASS,
                         isEntryActive ? 'bg-sidebar-accent font-medium text-foreground' : 'text-muted-foreground',
                       )}
                       activeOptions={{ exact: true }}
@@ -1089,7 +1092,7 @@ export function ShellNav({
                       data-testid={entry.testId}
                       data-active={isEntryActive ? 'true' : undefined}
                       className={cn(
-                        'flex min-h-11 min-w-0 items-center gap-2 rounded-md px-2 py-1 text-xs transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-7 md:py-0.5',
+                        SIDEBAR_SUBITEM_CLASS,
                         isEntryActive ? 'bg-sidebar-accent font-medium text-foreground' : 'text-muted-foreground',
                       )}
                       {...(isEntryActive ? { 'aria-current': 'location' as const } : {})}
@@ -1129,7 +1132,7 @@ export function ShellNav({
                   data-testid="sidebar-tasks-team"
                   data-active={onTasksRoute ? 'true' : undefined}
                   className={cn(
-                    'flex min-h-11 min-w-0 items-center gap-2 rounded-md px-2 py-1 text-xs transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-7 md:py-0.5',
+                    SIDEBAR_SUBITEM_CLASS,
                     onTasksRoute ? 'bg-sidebar-accent font-medium text-foreground' : 'text-muted-foreground',
                   )}
                   activeOptions={{ exact: true }}
@@ -1151,7 +1154,7 @@ export function ShellNav({
                   data-testid="sidebar-tasks-my-work"
                   data-active={onMyWorkRoute && activeMyWorkNav === null ? 'true' : undefined}
                   className={cn(
-                    'flex min-h-11 min-w-0 items-center gap-2 rounded-md px-2 py-1 text-xs transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-7 md:py-0.5',
+                    SIDEBAR_SUBITEM_CLASS,
                     onMyWorkRoute && activeMyWorkNav === null ? 'bg-sidebar-accent font-medium text-foreground' : 'text-muted-foreground',
                   )}
                   activeOptions={{ exact: true }}
@@ -1178,7 +1181,7 @@ export function ShellNav({
                         navigateMyWorkBucket(selection);
                       }}
                       className={cn(
-                        'flex min-h-11 min-w-0 items-center gap-2 rounded-md px-2 py-1 text-xs transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-7 md:py-0.5',
+                        SIDEBAR_SUBITEM_CLASS,
                         isBucketActive ? 'bg-sidebar-accent font-medium text-foreground' : 'text-muted-foreground',
                       )}
                       {...(isBucketActive ? { 'aria-current': 'page' as const } : {})}
@@ -1214,7 +1217,7 @@ export function ShellNav({
                             navigateMyWorkBucket(selection);
                           }}
                           className={cn(
-                            'flex min-h-11 min-w-0 items-center gap-2 rounded-md px-2 py-1 text-xs hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-7 md:py-0.5',
+                            SIDEBAR_SUBITEM_CLASS,
                             isListActive ? 'bg-primary/15 font-medium text-foreground' : 'text-muted-foreground',
                           )}
                           {...(isListActive ? { 'aria-current': 'page' as const } : {})}
@@ -1270,7 +1273,7 @@ export function ShellNav({
                         navigateNotesView(selection);
                       }}
                       className={cn(
-                        'flex min-h-11 min-w-0 items-center gap-2 rounded-md px-2 py-1 text-xs hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-7 md:py-0.5',
+                        SIDEBAR_SUBITEM_CLASS,
                         isBucketActive ? 'bg-primary/15 font-medium text-foreground' : 'text-muted-foreground',
                       )}
                       {...(isBucketActive ? { 'aria-current': 'page' as const } : {})}
@@ -1307,7 +1310,7 @@ export function ShellNav({
                             navigateNotesView(selection);
                           }}
                           className={cn(
-                            'flex min-h-11 min-w-0 items-center gap-2 rounded-md px-2 py-1 text-xs hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-7 md:py-0.5',
+                            SIDEBAR_SUBITEM_CLASS,
                             isNotebookActive ? 'bg-primary/15 font-medium text-foreground' : 'text-muted-foreground',
                           )}
                           {...(isNotebookActive ? { 'aria-current': 'page' as const } : {})}
@@ -1357,7 +1360,7 @@ export function ShellNav({
                     }}
                     data-testid={`sidebar-project-item-${proj.id}`}
                     className={cn(
-                      'flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1 text-xs hover:bg-sidebar-accent hover:text-foreground md:min-h-7 md:py-0.5',
+                      cn(SIDEBAR_SUBITEM_CLASS, 'flex-1'),
                       isProjActive ? 'bg-primary/15 font-medium text-foreground' : 'text-muted-foreground',
                     )}
                     {...(isProjActive ? { 'aria-current': 'page' as const } : {})}
@@ -1422,7 +1425,7 @@ export function ShellNav({
                               }}
                               data-testid={`sidebar-project-tab-${proj.id}-${tab.key}`}
                               className={cn(
-                                'flex min-h-11 items-center gap-2 rounded-md px-2 py-1 text-xs hover:bg-sidebar-accent hover:text-foreground md:min-h-6 md:py-0.5',
+                                SIDEBAR_SUBITEM_CLASS,
                                 tabActive ? 'bg-primary/10 font-medium text-primary' : 'text-muted-foreground',
                               )}
                             >
@@ -1754,7 +1757,7 @@ export function ShellNav({
                             data-testid={`sidebar-sign-shortcut-${entry.key}`}
                             {...(entry.active ? { 'aria-current': 'page' as const } : {})}
                             className={cn(
-                              'flex min-h-11 min-w-0 items-center gap-2 rounded-lg px-2.5 py-1 text-xs transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none',
+                              cn(SIDEBAR_SUBITEM_CLASS, 'rounded-lg px-2.5'),
                               entry.active ? 'bg-sidebar-accent font-medium text-foreground' : 'text-muted-foreground',
                             )}
                           >
@@ -1791,7 +1794,7 @@ export function ShellNav({
                                 data-testid={`sidebar-sign-folder-${folder.id}`}
                                 {...(isFolderActive ? { 'aria-current': 'page' as const } : {})}
                                 className={cn(
-                                  'flex min-h-11 min-w-0 items-center gap-2 rounded-lg px-2.5 py-1 text-xs transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none',
+                                  cn(SIDEBAR_SUBITEM_CLASS, 'rounded-lg px-2.5'),
                                   isFolderActive ? 'bg-sidebar-accent font-medium text-foreground' : 'text-muted-foreground',
                                 )}
                               >
@@ -1864,7 +1867,7 @@ export function ShellNav({
               type="button"
               onClick={() => setCustomizeNavOpen(true)}
               data-testid="project-nav-customize-trigger"
-              className="flex min-h-11 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-muted-foreground hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-7 md:py-1"
+              className="flex min-h-11 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] leading-5 font-medium text-muted-foreground hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-8 md:py-1"
             >
               <ProjectIcon name="filters" className="size-3.5 shrink-0" />
               <span className="truncate">{t('projectNavCustomize.trigger')}</span>
