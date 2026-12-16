@@ -12,6 +12,7 @@ import {
   vietnamToday,
   type HrC12DiscrepancyRow,
   type HrC12DiscrepancyStatus,
+  type HrC12ListResult,
   type HrC12PreviewResult,
   type HrC12ReconcileStatus,
   type HrC12ReconcileView,
@@ -27,10 +28,14 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
+import { applyOptimisticQueueRow, useMountedRef } from './hr/hr-optimistic-queue.ts';
+import { HrDataTableSkeleton, HrHubSkeleton } from './hr/hr-skeletons.tsx';
 import { StepUpPrompt } from './two-factor.tsx';
 import { DataTable, ErrorText, LoadError } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
-import { client, clientForOrg, errorMessage, isStepUpRequired } from '../lib/api.ts';
+import { client, clientForOrg, errorMessage, isStepUpRequired, queryClient } from '../lib/api.ts';
+import { getCurrentOrg } from '../lib/http-fetch.ts';
+import { toast } from '../lib/toast.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { readFirstSheet } from '../lib/xlsx.ts';
 
@@ -183,6 +188,11 @@ export function HrBhxhC12ReconcilePanel({ orgSlug }: { orgSlug: string }) {
   const [stalePreviewNotice, setStalePreviewNotice] = useState(false);
 
   const previewReqRef = useRef(0);
+  const mountedRef = useMountedRef();
+  const orgSlugRef = useRef(orgSlug);
+  orgSlugRef.current = orgSlug;
+  const selectedSavedRef = useRef(selectedSaved);
+  selectedSavedRef.current = selectedSaved;
 
   const onParamChange = () => {
     previewReqRef.current += 1;
@@ -202,8 +212,10 @@ export function HrBhxhC12ReconcilePanel({ orgSlug }: { orgSlug: string }) {
     staleTime: 30_000,
   });
 
+  const historyQueryKey = ['hr', 'c12', 'list', orgSlug, legalEntityId] as const;
+
   const historyQ = useQuery({
-    queryKey: ['hr', 'c12', 'list', orgSlug, legalEntityId],
+    queryKey: historyQueryKey,
     queryFn: () =>
       api.hr.payroll.c12.list({
         ...(legalEntityId ? { legalEntityId } : {}),
@@ -211,6 +223,50 @@ export function HrBhxhC12ReconcilePanel({ orgSlug }: { orgSlug: string }) {
       }),
     retry: false,
   });
+
+  const prepareC12StatusOptimistic = async (
+    reconcileId: string,
+    nextStatus: HrC12ReconcileStatus,
+  ) => {
+    const startedOrg = getCurrentOrg();
+    const startedOrgSlug = orgSlugRef.current;
+    const previousSelectedSaved = selectedSavedRef.current;
+    if (previousSelectedSaved?.id === reconcileId) {
+      setSelectedSaved({ ...previousSelectedSaved, status: nextStatus });
+    }
+    if (typeof queryClient?.cancelQueries === 'function') {
+      await queryClient.cancelQueries({ queryKey: ['hr', 'c12', 'list', startedOrgSlug] });
+    }
+    if (getCurrentOrg() !== startedOrg || orgSlugRef.current !== startedOrgSlug) {
+      return {
+        startedOrg,
+        startedOrgSlug,
+        queryKey: historyQueryKey,
+        previousData: undefined as HrC12ListResult | undefined,
+        previousSelectedSaved: undefined as HrC12ReconcileView | null | undefined,
+      };
+    }
+    const previousData = queryClient?.getQueryData?.<HrC12ListResult>(historyQueryKey);
+    if (previousData && typeof queryClient?.setQueryData === 'function') {
+      queryClient.setQueryData<HrC12ListResult>(historyQueryKey, {
+        ...previousData,
+        records: applyOptimisticQueueRow(
+          previousData.records,
+          reconcileId,
+          '',
+          nextStatus,
+          (row) => ({ ...row, status: nextStatus }),
+        ),
+      });
+    }
+    return {
+      startedOrg,
+      startedOrgSlug,
+      queryKey: historyQueryKey,
+      previousData,
+      previousSelectedSaved,
+    };
+  };
 
   const runPreview = (filePayload: PendingC12File) => {
     const requestId = (previewReqRef.current += 1);
@@ -278,23 +334,77 @@ export function HrBhxhC12ReconcilePanel({ orgSlug }: { orgSlug: string }) {
     onSuccess: async (res) => {
       setSelectedSaved(res.reconcile);
       setPreview(null);
+      toast(t('toast.saved'));
       await historyQ.refetch();
+    },
+    onError: (err) => {
+      if (!isStepUpRequired(err)) toast(errorMessage(err), 'error');
     },
   });
 
   const confirmMut = useMutation({
     mutationFn: (reconcileId: string) => api.hr.payroll.c12.confirm({ reconcileId }),
-    onSuccess: async (res) => {
-      setSelectedSaved(res);
-      await historyQ.refetch();
+    onMutate: (reconcileId) => prepareC12StatusOptimistic(reconcileId, 'confirmed'),
+    onError: (err, _reconcileId, context) => {
+      const sameOrg =
+        !context ||
+        (context.startedOrg === getCurrentOrg() && context.startedOrgSlug === orgSlugRef.current);
+      if (
+        mountedRef.current &&
+        sameOrg &&
+        context?.previousData !== undefined &&
+        typeof queryClient?.setQueryData === 'function'
+      ) {
+        queryClient.setQueryData(context.queryKey, context.previousData);
+      }
+      if (mountedRef.current && sameOrg && context?.previousSelectedSaved !== undefined) {
+        setSelectedSaved(context.previousSelectedSaved);
+      }
+      if (sameOrg) {
+        toast(t('toast.rollbackFailed', { message: errorMessage(err) }), 'error');
+      }
+    },
+    onSuccess: async (res, _reconcileId, context) => {
+      const sameOrg =
+        !context ||
+        (context.startedOrg === getCurrentOrg() && context.startedOrgSlug === orgSlugRef.current);
+      if (!sameOrg) return;
+      if (mountedRef.current) setSelectedSaved(res);
+      toast(t('toast.confirmed'));
+      if (mountedRef.current) await historyQ.refetch();
     },
   });
 
   const archiveMut = useMutation({
     mutationFn: (reconcileId: string) => api.hr.payroll.c12.archive({ reconcileId }),
-    onSuccess: async (res) => {
-      if (selectedSaved?.id === res.id) setSelectedSaved(res);
-      await historyQ.refetch();
+    onMutate: (reconcileId) => prepareC12StatusOptimistic(reconcileId, 'archived'),
+    onError: (err, _reconcileId, context) => {
+      const sameOrg =
+        !context ||
+        (context.startedOrg === getCurrentOrg() && context.startedOrgSlug === orgSlugRef.current);
+      if (
+        mountedRef.current &&
+        sameOrg &&
+        context?.previousData !== undefined &&
+        typeof queryClient?.setQueryData === 'function'
+      ) {
+        queryClient.setQueryData(context.queryKey, context.previousData);
+      }
+      if (mountedRef.current && sameOrg && context?.previousSelectedSaved !== undefined) {
+        setSelectedSaved(context.previousSelectedSaved);
+      }
+      if (sameOrg) {
+        toast(t('toast.rollbackFailed', { message: errorMessage(err) }), 'error');
+      }
+    },
+    onSuccess: async (res, _reconcileId, context) => {
+      const sameOrg =
+        !context ||
+        (context.startedOrg === getCurrentOrg() && context.startedOrgSlug === orgSlugRef.current);
+      if (!sameOrg) return;
+      if (mountedRef.current && selectedSavedRef.current?.id === res.id) setSelectedSaved(res);
+      toast(t('toast.archived'));
+      if (mountedRef.current) await historyQ.refetch();
     },
   });
 
@@ -399,7 +509,7 @@ export function HrBhxhC12ReconcilePanel({ orgSlug }: { orgSlug: string }) {
       <div>
         <h2 className="text-base font-semibold text-foreground">{t('title')}</h2>
         <p className="text-sm text-muted-foreground">{t('subtitle')}</p>
-        <p className="mt-1 text-xs text-subtle-foreground">{t('readOnlyNote')}</p>
+        <p className="mt-1 text-xs text-muted-foreground">{t('readOnlyNote')}</p>
       </div>
 
       <div className="grid gap-3 sm:grid-cols-3">
@@ -521,9 +631,20 @@ export function HrBhxhC12ReconcilePanel({ orgSlug }: { orgSlug: string }) {
       {archiveMut.error && <ErrorText>{errorMessage(archiveMut.error)}</ErrorText>}
       {lyMut.error && <ErrorText>{errorMessage(lyMut.error)}</ErrorText>}
 
+      {previewMut.isPending && !activeCounts && (
+        <HrHubSkeleton
+          columns={7}
+          rows={3}
+          hasReadinessBanner
+          hasStatStrip={false}
+          hasToolbar={false}
+          testId="hr-c12-preview-skeleton"
+        />
+      )}
+
       {activeCounts && activeTotals && (
         <div
-          className="space-y-3 rounded-lg border border-border bg-muted/10 p-3"
+          className="space-y-3 rounded-lg bg-muted/30 p-3"
           data-testid="hr-c12-result"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -585,7 +706,7 @@ export function HrBhxhC12ReconcilePanel({ orgSlug }: { orgSlug: string }) {
                 <Button
                   type="button"
                   size="sm"
-                  loading={confirmMut.isPending}
+                  loading={confirmMut.isPending && confirmMut.variables === selectedSaved.id}
                   className={PHONE_TARGET}
                   onClick={() => confirmMut.mutate(selectedSaved.id)}
                   data-testid="hr-c12-confirm-btn"
@@ -607,8 +728,8 @@ export function HrBhxhC12ReconcilePanel({ orgSlug }: { orgSlug: string }) {
           )}
 
           <dl className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-3">
-            <div className="rounded-md border border-border p-2">
-              <dt className="text-subtle-foreground">{t('totals.wageBase')}</dt>
+            <div className="rounded-md bg-background/80 p-2">
+              <dt className="text-muted-foreground">{t('totals.wageBase')}</dt>
               <dd className="mt-0.5 font-medium tabular-nums">
                 C12: {f.money(activeTotals.c12TotalWage, 'VND')} | Ludy:{' '}
                 {f.money(activeTotals.ludyTotalWage, 'VND')}
@@ -617,8 +738,8 @@ export function HrBhxhC12ReconcilePanel({ orgSlug }: { orgSlug: string }) {
                 {t('totals.diff')}: {f.money(activeTotals.wageDiff, 'VND')}
               </dd>
             </div>
-            <div className="rounded-md border border-border p-2">
-              <dt className="text-subtle-foreground">{t('totals.employeeContrib')}</dt>
+            <div className="rounded-md bg-background/80 p-2">
+              <dt className="text-muted-foreground">{t('totals.employeeContrib')}</dt>
               <dd className="mt-0.5 font-medium tabular-nums">
                 C12: {f.money(activeTotals.c12TotalEmployeeContrib, 'VND')} | Ludy:{' '}
                 {f.money(activeTotals.ludyTotalEmployeeContrib, 'VND')}
@@ -627,8 +748,8 @@ export function HrBhxhC12ReconcilePanel({ orgSlug }: { orgSlug: string }) {
                 {t('totals.diff')}: {f.money(activeTotals.employeeContribDiff, 'VND')}
               </dd>
             </div>
-            <div className="rounded-md border border-border p-2">
-              <dt className="text-subtle-foreground">{t('totals.employerContrib')}</dt>
+            <div className="rounded-md bg-background/80 p-2">
+              <dt className="text-muted-foreground">{t('totals.employerContrib')}</dt>
               <dd className="mt-0.5 font-medium tabular-nums">
                 C12: {f.money(activeTotals.c12TotalEmployerContrib, 'VND')} | Ludy:{' '}
                 {f.money(activeTotals.ludyTotalEmployerContrib, 'VND')}
@@ -641,7 +762,7 @@ export function HrBhxhC12ReconcilePanel({ orgSlug }: { orgSlug: string }) {
 
           {lySummary && (
             <div
-              className="space-y-1 rounded-md border border-border bg-muted/20 p-3 text-sm"
+              className="space-y-1 rounded-md bg-background/80 p-3 text-sm"
               data-testid="hr-c12-ly-summary"
             >
               <div className="flex items-center gap-2">
@@ -665,6 +786,7 @@ export function HrBhxhC12ReconcilePanel({ orgSlug }: { orgSlug: string }) {
 
           {activeRows.length > 0 && (
             <DataTable
+              scrollFade
               stickyFirstCol
               numeric={[3, 4, 5, 6, 7]}
               head={[
@@ -719,10 +841,15 @@ export function HrBhxhC12ReconcilePanel({ orgSlug }: { orgSlug: string }) {
             refetch={historyQ.refetch}
             isFetching={historyQ.isFetching}
           />
+        ) : historyQ.isPending ? (
+          <HrDataTableSkeleton columns={6} rows={3} testId="hr-c12-history-skeleton" />
         ) : records.length === 0 ? (
           <p className="text-xs text-muted-foreground">{t('historyEmpty')}</p>
         ) : (
           <DataTable
+            stacked
+            scrollFade
+            numeric={[4]}
             head={[
               t('historyCols.period'),
               t('historyCols.file'),
@@ -734,24 +861,28 @@ export function HrBhxhC12ReconcilePanel({ orgSlug }: { orgSlug: string }) {
           >
             {records.map((rec) => (
               <TableRow key={rec.id} data-testid={`hr-c12-record-${rec.id}`}>
-                <TableCell className="tabular-nums font-medium">{rec.periodMonth}</TableCell>
-                <TableCell>{rec.sourceFilename}</TableCell>
-                <TableCell>
+                <TableCell data-label={t('historyCols.period')} className="tabular-nums font-medium">
+                  {rec.periodMonth}
+                </TableCell>
+                <TableCell data-label={t('historyCols.file')}>{rec.sourceFilename}</TableCell>
+                <TableCell data-label={t('historyCols.status')}>
                   <Badge variant={recordStatusBadgeVariant(rec.status)}>
                     {t(`recordStatuses.${rec.status}`)}
                   </Badge>
                 </TableCell>
-                <TableCell className="tabular-nums text-xs">
+                <TableCell data-label={t('historyCols.counts')} className="tabular-nums text-xs">
                   {rec.counts.matchedCount}/{rec.counts.totalC12Rows}
                 </TableCell>
-                <TableCell className={NUM}>{f.money(rec.totals.wageDiff, 'VND')}</TableCell>
-                <TableCell>
+                <TableCell data-label={t('historyCols.wageDiff')} className={NUM}>
+                  {f.money(rec.totals.wageDiff, 'VND')}
+                </TableCell>
+                <TableCell className="text-right">
                   <div className="flex flex-wrap gap-2">
                     <Button
                       type="button"
                       size="sm"
                       variant="outline"
-                      className={PHONE_TARGET}
+                      className={`${PHONE_TARGET} max-md:min-w-11`}
                       onClick={() => {
                         setStalePreviewNotice(false);
                         setPreview(null);
@@ -766,8 +897,12 @@ export function HrBhxhC12ReconcilePanel({ orgSlug }: { orgSlug: string }) {
                       <Button
                         type="button"
                         size="sm"
-                        loading={confirmMut.isPending}
-                        className={PHONE_TARGET}
+                        loading={confirmMut.isPending && confirmMut.variables === rec.id}
+                        disabled={
+                          (confirmMut.isPending && confirmMut.variables === rec.id) ||
+                          (archiveMut.isPending && archiveMut.variables === rec.id)
+                        }
+                        className={`${PHONE_TARGET} max-md:min-w-11`}
                         onClick={() => confirmMut.mutate(rec.id)}
                         data-testid={`hr-c12-confirm-${rec.id}`}
                       >
@@ -779,8 +914,12 @@ export function HrBhxhC12ReconcilePanel({ orgSlug }: { orgSlug: string }) {
                         type="button"
                         size="sm"
                         variant="ghost"
-                        loading={archiveMut.isPending}
-                        className={PHONE_TARGET}
+                        loading={archiveMut.isPending && archiveMut.variables === rec.id}
+                        disabled={
+                          (confirmMut.isPending && confirmMut.variables === rec.id) ||
+                          (archiveMut.isPending && archiveMut.variables === rec.id)
+                        }
+                        className={`${PHONE_TARGET} max-md:min-w-11`}
                         onClick={() => archiveMut.mutate(rec.id)}
                         data-testid={`hr-c12-archive-${rec.id}`}
                       >

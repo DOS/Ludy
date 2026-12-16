@@ -3177,6 +3177,17 @@ export const vi = {
       employeeSignerRoleLabel: 'Người ủy quyền',
       employerSignerRoleLabel: 'Đơn vị nhận ủy quyền',
       employerSignerDefaultName: 'Đại diện đơn vị trả thu nhập',
+      toast: {
+        synced: 'Đã đồng bộ danh sách năm ({created} hồ sơ mới, tổng {total}).',
+        signSynced: 'Đã đồng bộ trạng thái ký số ({checked} hồ sơ kiểm tra, {authorized} đã ủy quyền).',
+        sentToSign: 'Đã gửi hồ sơ 08/UQ-QTT-TNCN sang Ludy Ký kết.',
+        authorized: 'Đã xác nhận ủy quyền quyết toán 08/UQ.',
+        declined: 'Đã đánh dấu từ chối ủy quyền quyết toán.',
+        cert03Issued: 'Đã đánh dấu cấp chứng từ 03/TNCN.',
+        cert03Cleared: 'Đã bỏ đánh dấu chứng từ 03/TNCN.',
+        lyReady: '{finance} đã tóm tắt mức sẵn sàng quyết toán năm.',
+        rollbackFailed: 'Không thể lưu thay đổi, đã hoàn tác: {message}',
+      },
     },
     c12: {
       title: 'Đối chiếu thông báo BHXH C12 hàng tháng',
@@ -3259,6 +3270,12 @@ export const vi = {
         counts: 'Khớp / Tổng',
         wageDiff: 'Chênh lệch lương',
         actions: 'Thao tác',
+      },
+      toast: {
+        saved: 'Đã lưu bản đối chiếu C12.',
+        confirmed: 'Đã xác nhận đối chiếu C12.',
+        archived: 'Đã lưu trữ bản đối chiếu C12.',
+        rollbackFailed: 'Không thể cập nhật đối chiếu C12, đã hoàn tác: {message}',
       },
     },
     glReconcile: {
@@ -4671,6 +4688,12 @@ export const vi = {
     presetsTitle: 'Mẫu có sẵn theo ngân hàng Việt Nam',
     presetsHint: 'Chọn nhanh cấu trúc cột chuẩn của ngân hàng rồi chỉnh sửa hoặc lưu ngay với 1 lần bấm.',
     presetButton: 'Dùng mẫu {code}',
+    toast: {
+      created: 'Đã tạo mẫu file lương.',
+      updated: 'Đã cập nhật mẫu file lương.',
+      deleted: 'Đã xóa mẫu file lương.',
+      rollbackFailed: 'Không thể lưu mẫu file lương, đã hoàn tác: {message}',
+    },
   },
   hrMinutesCopy: {
     title: 'Biên bản họp đã gắn',
