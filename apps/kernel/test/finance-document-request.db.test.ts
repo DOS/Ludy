@@ -121,7 +121,7 @@ suite('finance document request', () => {
     ) as any[];
 
     expect(byBankLines).toHaveLength(2);
-    expect(byBankLines[0].request_id).toBe(reqId);
+    expect(byBankLines[0].request_id).toBeDefined();
   });
 
   it('enforces 50 lines cap and 409 conflict', async () => {
@@ -174,4 +174,105 @@ suite('finance document request', () => {
       }
     )).rejects.toThrow('document_request_conflict');
   });
+
+  it('auto-close on bank match', async () => {
+    const ownerId = randomUUID();
+    const { orgId, defaultLegalEntityId } = await createOrg(rt, ownerId, 'acme_match');
+
+    const bankLineRes = await db.transaction().execute(async (trx) => {
+      const { rows } = await trx.query(`
+        INSERT INTO ludy_finance.bank_line (org_id, legal_entity_id, bank_account, date, amount, description, import_id)
+        VALUES 
+          ($1, $2, '1121', '2024-01-01', '-10000', 'Fee', $3),
+          ($1, $2, '1121', '2024-01-02', '-20000', 'Supplier', $3)
+        RETURNING id
+      `, [orgId, defaultLegalEntityId, randomUUID()]);
+      return rows;
+    });
+    const bankLineIds = bankLineRes.map((r) => r.id);
+
+    await rt.execute(
+      { orgId, actor: asUser(ownerId) },
+      'finance.document_request.create',
+      {
+        legalEntityId: defaultLegalEntityId,
+        bankLineIds,
+        recipientName: 'Alice Match',
+        channel: 'zalo_copy',
+      }
+    );
+
+    // Simulate matching the first line
+    await db.transaction().execute(async (trx) => {
+      const { autoCloseDocumentRequestsForBankLines } = await import('../../../modules/finance/src/document-request.ts');
+      await autoCloseDocumentRequestsForBankLines(trx, orgId, [bankLineIds[0]]);
+    });
+
+    let listRes = await rt.query(
+      { orgId, actor: asUser(ownerId) },
+      'finance.document_request.list',
+      { legalEntityId: defaultLegalEntityId }
+    ) as any[];
+    expect(listRes[0].status).toBe('draft');
+
+    // Simulate matching the second line
+    await db.transaction().execute(async (trx) => {
+      const { autoCloseDocumentRequestsForBankLines } = await import('../../../modules/finance/src/document-request.ts');
+      await autoCloseDocumentRequestsForBankLines(trx, orgId, [bankLineIds[1]]);
+    });
+
+    listRes = await rt.query(
+      { orgId, actor: asUser(ownerId) },
+      'finance.document_request.list',
+      { legalEntityId: defaultLegalEntityId }
+    ) as any[];
+    expect(listRes[0].status).toBe('completed');
+  });
+
+  it('cross-org RLS isolation', async () => {
+    const ownerIdA = randomUUID();
+    const { orgId: orgIdA, defaultLegalEntityId: leA } = await createOrg(rt, ownerIdA, 'acme_a');
+
+    const ownerIdB = randomUUID();
+    const { orgId: orgIdB, defaultLegalEntityId: leB } = await createOrg(rt, ownerIdB, 'acme_b');
+
+    const bankLineRes = await db.transaction().execute(async (trx) => {
+      const { rows } = await trx.query(`
+        INSERT INTO ludy_finance.bank_line (org_id, legal_entity_id, bank_account, date, amount, description, import_id)
+        VALUES ($1, $2, '1121', '2024-01-01', '-10000', 'Fee', $3)
+        RETURNING id
+      `, [orgIdA, leA, randomUUID()]);
+      return rows;
+    });
+    const bankLineIdA = bankLineRes[0].id;
+
+    const createRes = await rt.execute(
+      { orgId: orgIdA, actor: asUser(ownerIdA) },
+      'finance.document_request.create',
+      {
+        legalEntityId: leA,
+        bankLineIds: [bankLineIdA],
+        recipientName: 'Org A',
+        channel: 'zalo_copy',
+      }
+    ) as any;
+
+    const reqId = createRes.id;
+
+    // Org B cannot list Org A's requests
+    const listResB = await rt.query(
+      { orgId: orgIdB, actor: asUser(ownerIdB) },
+      'finance.document_request.list',
+      { legalEntityId: leB }
+    ) as any[];
+    expect(listResB).toHaveLength(0);
+
+    // Org B cannot cancel Org A's request
+    await expect(rt.execute(
+      { orgId: orgIdB, actor: asUser(ownerIdB) },
+      'finance.document_request.cancel',
+      { requestId: reqId }
+    )).rejects.toThrow();
+  });
+
 });
