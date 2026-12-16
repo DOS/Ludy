@@ -18,7 +18,6 @@ CREATE TABLE IF NOT EXISTS ludy_finance.ad_invoice_posting (
   CONSTRAINT ad_invoice_posting_jv_uq UNIQUE (org_id, journal_voucher_id)
 );
 
-CREATE INDEX IF NOT EXISTS ad_invoice_posting_jv_idx ON ludy_finance.ad_invoice_posting (org_id, journal_voucher_id);
 
 SELECT ludy_kernel.apply_tenant_rls('ludy_finance.ad_invoice_posting');
 REVOKE UPDATE ON ludy_finance.ad_invoice_posting FROM ludy_tenant;
