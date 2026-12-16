@@ -11,6 +11,7 @@
 import { privateText, revealPrivateText } from '../private-text.ts';
 import { briefFiguresPaired } from './brief-figure-pairing.ts';
 import { AskError, ASK_LIMITS, checkAnswer, checkSentenceBase, type AskLine, type CheckedAnswer, type CheckedSentence } from './meeting-ask.ts';
+import { readsLikeInstruction } from '../injection-guards.ts';
 import { dayWordsGrounded, numberWordsGrounded } from './meeting-grounding.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
@@ -67,15 +68,35 @@ function wordsHold(sentence: CheckedSentence, facts: readonly { text: string }[]
   return numberWordsGrounded(sentence.text, cited) && dayWordsGrounded(sentence.text, cited);
 }
 
+// A fact the member can see, as the checks read it: the text, and its kind when the caller knows it (the digest holds only decisions and open items and gives none).
+type BriefCheckedFact = AskLine & { kind?: BriefFactInput['kind'] | undefined };
+
+// A fact whose text a person typed as a whole (a published decision, the title of an open item): an instruction there is an injected line. The other kinds are records of the page (a deal, a payable, an invoice, a contract)
+// whose fields a person typed (an invoice number, a contract name), so an instruction-like word in one field is data inside a record the sentence may rightly restate ("keeps prompt injection inside invoice numbers as data").
+const isFreeTextFact = (fact: BriefCheckedFact): boolean => fact.kind === undefined || fact.kind === 'decision' || fact.kind === 'item';
+
+/**
+ * `checkSentenceBase` and, on top of it (#9388, the pattern of #9283), the cited facts read as instructions: a sentence whose every cited fact is a free-text fact (a decision, an open item) that reads like an instruction to
+ * the model (`readsLikeInstruction`: an override of the question or the rules that goes on to say what to answer, a prompt-override directive, prompt markup) is the model restating an injected fact, and is dropped, whatever
+ * it says: its figures and names are grounded in that very fact, so no other check sees it. One that cites any other fact as well stays (a known gap). An honest fact such as "Đừng bỏ qua quy tắc hai người ký" is not an
+ * instruction (the allow list of #9308).
+ */
+function checkBriefSentence(entry: unknown, facts: readonly BriefCheckedFact[], context: readonly string[] = []): CheckedSentence | null {
+  const checked = checkSentenceBase(entry, facts, context);
+  if (checked === null) return null;
+  if (checked.cites.every((n) => isFreeTextFact(facts[n - 1] as BriefCheckedFact) && readsLikeInstruction((facts[n - 1] as BriefCheckedFact).text))) return null;
+  return checked;
+}
+
 /**
  * The model's answer ({"sentences":[{"text":"...","cites":[1,2]}]}), checked sentence by sentence by the rules of asking across meetings, and kept to BRIEF_LIMITS.sentences. An answer that is not such an
  * object throws BRIEF_UNPARSABLE. The sentences past the third are dropped and counted. An answer with no sentence left is valid and empty: the model said the facts say nothing, or none of it held up.
  */
-export function checkBrief(raw: string, facts: readonly AskLine[], options: { sharedNames?: boolean; pageWords?: string } = {}): CheckedAnswer {
+export function checkBrief(raw: string, facts: readonly BriefCheckedFact[], options: { sharedNames?: boolean; pageWords?: string } = {}): CheckedAnswer {
   let checked: CheckedAnswer;
   try {
     // All the facts of one brief are about one meeting and one customer, so a sentence may name whom any fact names (the customer sits in a deal line, the decision in another); the digest keeps to the cited facts.
-    checked = checkAnswer(raw, facts, checkSentenceBase, options.sharedNames === false ? [] : facts.map((fact) => fact.text));
+    checked = checkAnswer(raw, facts, checkBriefSentence, options.sharedNames === false ? [] : facts.map((fact) => fact.text));
   } catch (error: unknown) {
     if (error instanceof AskError) throw new BriefError('BRIEF_UNPARSABLE');
     throw error;
