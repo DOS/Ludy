@@ -541,9 +541,9 @@ describe('Wave 21A Slice 4 (#9091): 1-Click Project Kickoff from Notes', () => {
     const docRecord = globalThis.document as unknown as Record<string, unknown>;
     docRecord.oninput = null;
     docRecord.onchange = null;
-    const container = document.createElement('div');
+    const container = new FakeDomNode(1, 'div');
     body.appendChild(container);
-    const root = createRoot(container);
+    const root = createRoot(container as unknown as Element);
     domHarness.setMountedRoot(root);
     await act(async () => {
       root.render(
@@ -554,7 +554,7 @@ describe('Wave 21A Slice 4 (#9091): 1-Click Project Kickoff from Notes', () => {
         </QueryClientProvider>,
       );
     });
-    return container as unknown as FakeDomNode;
+    return container;
   }
 
   it('parses markdown outlines deterministically in linear O(n) time without AI', () => {
