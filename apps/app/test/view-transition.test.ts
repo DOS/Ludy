@@ -46,12 +46,12 @@ describe('startSafeViewTransition', () => {
     const update = () => { _updateCalled = true; };
 
     // Simulate an aborted transition that rejects ready/finished promises
-    const mockTransition = {
-      ready: Promise.reject(new Error('AbortError')),
-      finished: Promise.reject(new Error('AbortError')),
-    };
-
-    const startSpy = vi.fn().mockReturnValue(mockTransition);
+    const startSpy = vi.fn().mockImplementation(() => {
+      return {
+        ready: Promise.reject(new Error('AbortError')),
+        finished: Promise.reject(new Error('AbortError')),
+      };
+    });
     vi.stubGlobal('document', { startViewTransition: startSpy });
 
     // This should execute without throwing synchronously or leaving unhandled rejections

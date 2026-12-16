@@ -4,7 +4,7 @@ export function startSafeViewTransition(update: () => void | Promise<void>): voi
   if (
     typeof document === 'undefined' ||
     typeof document.startViewTransition !== 'function' ||
-    window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    (typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches)
   ) {
     void update();
     return;
