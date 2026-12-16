@@ -44,7 +44,7 @@ import { UnansweredComments, UnansweredProvider } from './social-unanswered.tsx'
 import { ErrorText, Spinner } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
-import { isSameOrgForCache } from '../lib/optimistic-session.ts';
+import { isSameOrgForCache, isStageOrArchivedPostsKey } from '../lib/optimistic-session.ts';
 import { providerName, VARIANT_TONE, variantStatusKey, variantTone } from '../lib/social.ts';
 import { BEST_TIME_DAYS, bestSlotSearch, channelBestTimes, knownZone, listedPosts, takenTimes, weekBestSlots, type BestTimeSuggestion } from '../lib/social-best-time.ts';
 import {
@@ -178,6 +178,7 @@ function capturePostSnapshots(postId: string): { snapshots: PostSnapshot[]; foun
   const snapshots: PostSnapshot[] = [];
   let foundPost: Post | undefined;
   for (const [key, data] of queryClient.getQueriesData({ queryKey: orpc.social.posts.key() })) {
+    if (isStageOrArchivedPostsKey(key)) continue;
     const post = extractPost(data, postId);
     if (post && !foundPost) foundPost = post;
     snapshots.push({ key, undated: isUndatedQueryKey(key), post });

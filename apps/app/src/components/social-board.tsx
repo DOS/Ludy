@@ -21,7 +21,7 @@ import { PostLabels, type SocialLabel } from './social-labels.tsx';
 import { ErrorText } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
-import { isSameOrgForCache } from '../lib/optimistic-session.ts';
+import { isSameOrgForCache, isStageOrArchivedPostsKey } from '../lib/optimistic-session.ts';
 import { providerName, variantStatusKey, variantTone } from '../lib/social.ts';
 import { isOverdue } from '../lib/social-assign.ts';
 import { approveVerbFor } from '../lib/social-review-verb.ts';
@@ -346,6 +346,7 @@ export function SocialBoard({
       await queryClient.cancelQueries({ queryKey: orpc.social.posts.key() });
       const prevByQuery = new Map<QueryKey, Post>();
       for (const [key, data] of queryClient.getQueriesData({ queryKey: orpc.social.posts.key() })) {
+        if (isStageOrArchivedPostsKey(key)) continue;
         const hit = findPostInCacheEntry(data, args.postId);
         if (hit) prevByQuery.set(key, hit);
       }

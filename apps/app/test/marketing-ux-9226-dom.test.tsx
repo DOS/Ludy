@@ -375,8 +375,10 @@ describe('Marketing Studio UX overhaul DOM & optimistic regressions (#9226)', ()
     const postC = makeBoardPost(3, 'Bài viết C', 'in_review');
     const initial = [postA, postB, postC];
 
+    const draftsKey = ['social', 'posts', 'list', { input: { stage: 'drafts' } }];
     harness.queryClient.setQueryData(['org', 'get'], { role: 'admin', members: [] });
     harness.queryClient.setQueryData(['social', 'posts', 'list'], initial);
+    harness.queryClient.setQueryData(draftsKey, [makeBoardPost(1, 'Bài viết A', 'draft')]);
 
     const reqA = deferred<unknown>();
     const reqB = deferred<unknown>();
@@ -409,6 +411,8 @@ describe('Marketing Studio UX overhaul DOM & optimistic regressions (#9226)', ()
 
     const cachedDuring = harness.queryClient.getQueryData(['social', 'posts', 'list']) as typeof initial;
     expect(cachedDuring.find((p) => p.id === postA.id)?.variants[0]?.status).toBe('in_review');
+    const stageFiltered = harness.queryClient.getQueryData(draftsKey) as typeof initial;
+    expect(stageFiltered[0]?.variants[0]?.status).toBe('draft');
 
     const submitB = container.querySelectorAll('button').find((b) => b.getAttribute('aria-label')?.includes('Bài viết B') && b.textContent.includes('Gửi duyệt'))!;
     expect(submitB).toBeDefined();
