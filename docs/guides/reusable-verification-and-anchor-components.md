@@ -88,13 +88,11 @@ const steps = resolveVerifyStepStatus({
 - **100% Web2 invisible UX:** never ask users to connect wallets, sign transactions, or read crypto jargon.
 - **Always validate external links:** never render an anchor explorer `href` without passing it through `sanitizeAnchorExplorerUrl`.
 
-## 3. Open Hash Anchor Provider Port & Merkle Engine (ADR-0069, planned / landing in `#9179`)
+## 3. Open Hash Anchor Provider Port & Merkle Engine (ADR-0069)
 
-> **Status note:** `packages/sign/src/anchor-port.ts` and its `@ludy/sign` re-exports are **planned** and currently landing in `#9179` (ADR-0069 Phase 1a). Do not import these backend symbols until `#9179` merges to `dev`; the frontend components in sections 1, 2, and 4 are already merged and ready to import today.
+Any backend module storing SHA-256 evidence under [ADR-0013](../adr/0013-evidence-storage-and-integrity.md) can batch digests and anchor Merkle roots through the vendor-neutral `@ludy/sign` port (`packages/sign/src/anchor-port.ts`, re-exported from `packages/sign/src/index.ts`).
 
-Once `#9179` merges, any backend module storing SHA-256 evidence under [ADR-0013](../adr/0013-evidence-storage-and-integrity.md) can batch digests and anchor Merkle roots through the vendor-neutral `@ludy/sign` port (`packages/sign/src/anchor-port.ts`, re-exported from `packages/sign/src/index.ts`).
-
-### Planned exports (`@ludy/sign`, tracked in `#9179`)
+### Key exports (`@ludy/sign`)
 
 - **Types & port interface:**
   - `HashAnchorKind` (`'none' | 'opentimestamps' | 'rfc3161_tsa' | 'evm_json_rpc' | 'custom'`)
@@ -167,9 +165,9 @@ Every reused or new verification and workspace component must preserve these thr
 
 | Ludy App | What to verify or anchor | Reusable components & helpers | Privacy / policy notes |
 | :--- | :--- | :--- | :--- |
-| **Accounting** (`Ludy Tài chính`) | Sealed e-invoices, payment vouchers, tax/audit handover packs | `SignVerifyProofCard`, `SignVerifyAnchorBlock`, `hashFileSha256`, `buildMerkleTree` (landing in `#9179`), `SignSettingsReadinessBar` | Anchor only the pack's `sha256` digest; keep XML/PDF contents and monetary amounts strictly inside tenant storage (`ADR-0013`). |
+| **Accounting** (`Ludy Tài chính`) | Sealed e-invoices, payment vouchers, tax/audit handover packs | `SignVerifyProofCard`, `SignVerifyAnchorBlock`, `hashFileSha256`, `buildMerkleTree`, `SignSettingsReadinessBar` | Anchor only the pack's `sha256` digest; keep XML/PDF contents and monetary amounts strictly inside tenant storage (`ADR-0013`). |
 | **HRM** (`Ludy Nhân sự`) | Electronic labor contracts, signed payslips, onboarding packets | `SignVerifyProofCard`, `SignVerifyStepsStrip`, `foldVietnameseText`, `SignBulkProgressStrip` | `hr_contract` defaults to hash-anchor **opt-out**; preserve strict HR visibility (`owner`, `admin`, creator) and Vietnam Decree `337/2025/ND-CP` CA/TSA wording. |
-| **Projects** (`Ludy Cộng tác`) | Client deliverable sign-offs, acceptance protocols (`biên bản nghiệm thu`) | `SignVerifyProofCard`, `SignVerifyAnchorBlock`, `SignSentProgressHero`, `HashAnchorProvider` (landing in `#9179`) | Reuse `SignSentProgressHero` for multi-stakeholder sign-off progress and `SignVerifyProofCard` for client-side PDF verification. |
+| **Projects** (`Ludy Cộng tác`) | Client deliverable sign-offs, acceptance protocols (`biên bản nghiệm thu`) | `SignVerifyProofCard`, `SignVerifyAnchorBlock`, `SignSentProgressHero`, `HashAnchorProvider` | Reuse `SignSentProgressHero` for multi-stakeholder sign-off progress and `SignVerifyProofCard` for client-side PDF verification. |
 | **Notes / Meetings** (`Ludy Cộng tác`) | Signed meeting minutes, board/shareholder resolutions | `SignVerifyProofCard`, `foldVietnameseText`, `SignVerifyAnchorBlock` | `meeting_minutes` defaults to hash-anchor **opt-out**; enable only under explicit org policy with zero titles or attendee names leaving the org. |
 | **CRM / Marketing** (`Ludy Engage`) | Accepted quotes, sales order confirmations, partner agreements | `SignVerifyProofCard`, `SignVerifyAnchorBlock`, `foldVietnameseText`, `SignPrepareStudio` | Reuse `foldVietnameseText` for instant Vietnamese quote/template filtering and `SignVerifyProofCard` on customer-facing verification links. |
 | **eSign** (`Ludy eSign`) | Sealed envelopes, audit certificates, bulk send batches, templates | All components and `@ludy/sign` anchor port primitives | Canonical reference implementation (`docs/plan/esign.md`, `ADR-0069`). |
