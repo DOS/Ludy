@@ -24,7 +24,7 @@ jobs:
     timeout-minutes: 20
     services:
       postgres:
-        image: postgres:17@sha256:2d2b8998d31037bf721cfdf764d76ba74171b4fab3431b7f72c27c56ddbdf9e3
+        image: mirror.gcr.io/library/postgres:17@sha256:2d2b8998d31037bf721cfdf764d76ba74171b4fab3431b7f72c27c56ddbdf9e3
         env:
           POSTGRES_PASSWORD: ci-postgres
         ports: ['5432:5432']
@@ -159,7 +159,7 @@ jobs:
       - name: Start MinIO
         run: |
           docker run -d --name minio -p 127.0.0.1:9000:9000 -e MINIO_ROOT_USER=ludy-ci -e MINIO_ROOT_PASSWORD=ludy-ci-minio \
-            pgsty/minio:RELEASE.2026-08-04T00-00-00Z@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372 server /data
+            mirror.gcr.io/pgsty/minio:RELEASE.2026-08-04T00-00-00Z@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372 server /data
           curl --silent --fail --retry 30 --retry-all-errors --retry-delay 1 http://127.0.0.1:9000/minio/health/live
 
       # Cap workers at 2 on the 4-vCPU runner (#4072) so Vite transforms, MinIO and child-process-spawning suites
@@ -248,7 +248,7 @@ jobs:
             exclude: apps/kernel/test/finance-search.db.test.ts,apps/kernel/test/archive.db.test.ts
     services:
       postgres:
-        image: postgres:17@sha256:2d2b8998d31037bf721cfdf764d76ba74171b4fab3431b7f72c27c56ddbdf9e3
+        image: mirror.gcr.io/library/postgres:17@sha256:2d2b8998d31037bf721cfdf764d76ba74171b4fab3431b7f72c27c56ddbdf9e3
         env:
           POSTGRES_PASSWORD: ci-postgres
         ports: ['5432:5432']
@@ -274,7 +274,7 @@ jobs:
       - name: Start MinIO
         run: |
           docker run -d --name minio -p 127.0.0.1:9000:9000 -e MINIO_ROOT_USER=ludy-ci -e MINIO_ROOT_PASSWORD=ludy-ci-minio \
-            pgsty/minio:RELEASE.2026-08-04T00-00-00Z@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372 server /data
+            mirror.gcr.io/pgsty/minio:RELEASE.2026-08-04T00-00-00Z@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372 server /data
           curl --silent --fail --retry 30 --retry-all-errors --retry-delay 1 http://127.0.0.1:9000/minio/health/live
 
       # One shard warns when the timing file is stale or the shards are too full (#5833). It runs before the tests, so the warning
@@ -331,7 +331,7 @@ jobs:
       contents: read
     services:
       postgres:
-        image: postgres:17@sha256:2d2b8998d31037bf721cfdf764d76ba74171b4fab3431b7f72c27c56ddbdf9e3
+        image: mirror.gcr.io/library/postgres:17@sha256:2d2b8998d31037bf721cfdf764d76ba74171b4fab3431b7f72c27c56ddbdf9e3
         env:
           POSTGRES_PASSWORD: ci-postgres
         ports: ['5432:5432']
@@ -421,6 +421,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # Docker Hub refuses anonymous pulls from shared runner addresses (429, #9467): pull through a mirror.
+      - name: Pull Docker Hub images through a mirror
+        run: bash tools/ci/docker-hub-mirror.sh
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -687,7 +691,7 @@ jobs:
       contents: read
     services:
       supabase-db:
-        image: supabase/postgres:17.11.0.002@sha256:0450166354dc9c1d25f0322ac8b580774d4fb0184d2b087f6e4fe9499c66cf53
+        image: mirror.gcr.io/supabase/postgres:17.11.0.002@sha256:0450166354dc9c1d25f0322ac8b580774d4fb0184d2b087f6e4fe9499c66cf53
         env:
           POSTGRES_PASSWORD: ci-supabase
         ports: ['5432:5432']
@@ -750,6 +754,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # Docker Hub refuses anonymous pulls from shared runner addresses (429, #9467): pull through a mirror.
+      - name: Pull Docker Hub images through a mirror
+        run: bash tools/ci/docker-hub-mirror.sh
 
       - name: Build the kernel image
         run: |
@@ -845,6 +853,10 @@ jobs:
         with:
           persist-credentials: false
 
+      # Docker Hub refuses anonymous pulls from shared runner addresses (429, #9467): pull through a mirror.
+      - name: Pull Docker Hub images through a mirror
+        run: bash tools/ci/docker-hub-mirror.sh
+
       - name: Build the ludy-extract image
         run: docker build -f apps/extract/Dockerfile -t "$IMAGE" .
 
@@ -907,6 +919,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # Docker Hub refuses anonymous pulls from shared runner addresses (429, #9467): pull through a mirror.
+      - name: Pull Docker Hub images through a mirror
+        run: bash tools/ci/docker-hub-mirror.sh
 
       - name: Build the ludy-media image
         run: docker build -f apps/media/Dockerfile -t "$IMAGE" .
@@ -971,6 +987,10 @@ jobs:
         with:
           persist-credentials: false
 
+      # Docker Hub refuses anonymous pulls from shared runner addresses (429, #9467): pull through a mirror.
+      - name: Pull Docker Hub images through a mirror
+        run: bash tools/ci/docker-hub-mirror.sh
+
       - name: Build the crove-bot image
         run: docker build -f apps/bot/Dockerfile -t "$IMAGE" .
 
@@ -994,6 +1014,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # Docker Hub refuses anonymous pulls from shared runner addresses (429, #9467): pull through a mirror.
+      - name: Pull Docker Hub images through a mirror
+        run: bash tools/ci/docker-hub-mirror.sh
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -1057,6 +1081,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # Docker Hub refuses anonymous pulls from shared runner addresses (429, #9467): pull through a mirror.
+      - name: Pull Docker Hub images through a mirror
+        run: bash tools/ci/docker-hub-mirror.sh
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
