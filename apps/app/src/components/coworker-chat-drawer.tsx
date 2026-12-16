@@ -63,7 +63,7 @@ const VY_COWORKER_KEY: ChatCoworkerKey = 'gm';
 
 export interface CoworkerChatPanelHandle {
   submitMessage: (text: string) => void;
-  isStreaming: boolean;
+  interrupt: () => void;
 }
 
 export interface CoworkerChatPanelProps {
@@ -78,6 +78,8 @@ export interface CoworkerChatPanelProps {
   onClose?: (() => void) | undefined;
   composerRef?: RefObject<HTMLTextAreaElement | null> | undefined;
   embedded?: boolean | undefined;
+  onReadyChange?: ((isReady: boolean) => void) | undefined;
+  onStreamingChange?: ((isStreaming: boolean) => void) | undefined;
 }
 
 export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerChatPanelProps>(function CoworkerChatPanel({
@@ -91,7 +93,9 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
   onClose,
   composerRef,
   embedded = false,
-  hideComposer = false
+  hideComposer = false,
+  onReadyChange,
+  onStreamingChange,
 }, ref) {
   const t = useTranslations('coworkerChat');
   const queryClient = useQueryClient();
@@ -453,7 +457,20 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     void submitMessage();
   };
 
-  useImperativeHandle(ref, () => ({ submitMessage, get isStreaming() { return isStreaming; } }), [submitMessage, isStreaming]);
+  const isReady = status === 'ready' && coworkersQuery.data?.enabled === true;
+
+  useEffect(() => {
+    onReadyChange?.(isReady);
+  }, [isReady, onReadyChange]);
+
+  useEffect(() => {
+    onStreamingChange?.(isStreaming);
+  }, [isStreaming, onStreamingChange]);
+
+  useImperativeHandle(ref, () => ({
+    submitMessage,
+    interrupt: () => void handleInterrupt(),
+  }), [submitMessage, handleInterrupt]);
 
   const handleComposerKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === 'Enter' && !event.shiftKey && !isImeComposing(event)) {

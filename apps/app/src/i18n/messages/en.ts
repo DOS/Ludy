@@ -442,6 +442,25 @@ export const en = {
       sales: 'Customer & Sales coworker',
       marketing: 'Marketing & Ads coworker',
     },
+    financePromptsHeading: 'Quick finance prompts',
+    financePrompts: {
+      apAr: {
+        label: 'AP/AR 131/331',
+        prompt: 'Summarize currently overdue 131 receivables and 331 payables.',
+      },
+      cashflow30d: {
+        label: '30-day cashflow',
+        prompt: 'Forecast cashflow for the next 30 days and highlight items needing attention.',
+      },
+      monthClose: {
+        label: 'Month-end close',
+        prompt: 'Check the month-end closing checklist and any pending items.',
+      },
+      marginRisk: {
+        label: 'Margin & Tax Risk',
+        prompt: 'Analyze gross margin and any tax risk alerts that need handling.',
+      },
+    },
     threadsLabel: 'Conversations',
     newThread: 'New conversation',
     untitledThread: 'Conversation {index}',

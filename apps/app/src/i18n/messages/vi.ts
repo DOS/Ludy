@@ -444,6 +444,25 @@ export const vi = {
       sales: 'Đồng nghiệp Khách hàng & Bán hàng',
       marketing: 'Đồng nghiệp Nội dung & Quảng cáo',
     },
+    financePromptsHeading: 'Hỏi nhanh tài chính',
+    financePrompts: {
+      apAr: {
+        label: 'Công nợ 131/331',
+        prompt: 'Tóm tắt công nợ phải thu 131 và phải trả 331 quá hạn hiện tại.',
+      },
+      cashflow30d: {
+        label: 'Dòng tiền 30 ngày',
+        prompt: 'Dự báo dòng tiền thu chi trong 30 ngày tới và các khoản cần chú ý.',
+      },
+      monthClose: {
+        label: 'Khóa sổ cuối tháng',
+        prompt: 'Kiểm tra danh mục khóa sổ cuối tháng và các mục còn vướng.',
+      },
+      marginRisk: {
+        label: 'Biên lãi & rủi ro thuế',
+        prompt: 'Phân tích biên lãi gộp và các cảnh báo rủi ro thuế cần xử lý trước.',
+      },
+    },
     threadsLabel: 'Cuộc trò chuyện',
     newThread: 'Cuộc trò chuyện mới',
     untitledThread: 'Cuộc trò chuyện {index}',

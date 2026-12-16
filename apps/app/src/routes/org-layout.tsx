@@ -834,6 +834,7 @@ export function OrgLayout() {
           {canQuickCapture && <QuickCaptureDialog slug={slug} open={quickCaptureOpen} onOpenChange={setQuickCaptureOpen} />}
         </div>
         <VyDrawer
+          key={org?.orgId}
           orgId={org?.orgId}
           slug={slug}
           open={vyDrawerOpen}
