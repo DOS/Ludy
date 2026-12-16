@@ -422,7 +422,7 @@ describe('scrubContactDetails: a long run before the link that the window cuts, 
 
 describe('scrubContactDetails: a list of times whose groups join to an assigned mobile number is held (#9346)', () => {
   // The minutes and hours of a list of times read as the digits of a number without its first group ("9 giờ 08, 15 giờ 55, 16 giờ 51" is the hour 9 and then a 0 with 9 digits). The list of times is left alone only when what follows its first group does not start
-  // like an assigned mobile number (032 to 039, 052, 056, 058, 059, 070, 076 to 079, 081 to 089, 090 to 099).
+  // like an assigned mobile number (032 to 039, 052, 055, 056, 058, 059, 070, 076 to 079, 081 to 089, 090 to 099).
   it('holds a list of times whose minutes and hours, after the first hour, join to an assigned mobile number', () => {
     for (const text of [
       'zalo.me 9 giờ 08, 15 giờ 55, 16 giờ 51',

@@ -1088,6 +1088,9 @@ function plusPrefix(tokens: readonly string[], first: number): boolean {
   const word = tokens[before] as string;
   return !/[0-9\uff10-\uff19]/u.test(word) && !WORDY_UNITS.has(shortWordKey(word));
 }
+// The 0 and the two digits after it of a Vietnamese mobile number that is assigned today: 032 to 039, 052, 055, 056, 058, 059, 070, 076 to 079, 081 to 089 and 090 to 099. A list of times whose groups after the first one join to such a start
+// is no schedule to leave alone (#9346): the minutes and hours of "9 giờ 08, 15 giờ 55, 16 giờ 51" read, joined, as a 0 and 9 digits.
+const ASSIGNED_MOBILE = /^0(?:3[2-9]|5[25689]|7[06-9]|8[1-9]|9\d)/u;
 // (#9319) The start of a run of groups, read from its digits in order (the groups the window cut come first): a 0 and the size of a phone number, as `WORDY_PHONE_PREFIXED` for 10 and 11 digits and its first 10 for a longer run. The start
 // must be known (`complete`). One short group of junk in front of the number ("zalo.me 1 x 0815 x 555 x 651") does not hide its 0: the run is also read without its first group when that has 3 digits or fewer and 2 groups or more are left.
 function wordyStart(chain: readonly string[], complete: boolean): boolean {
@@ -1100,9 +1103,6 @@ function wordyStart(chain: readonly string[], complete: boolean): boolean {
   const rest = whole.slice(lead);
   return chain.length >= 3 && lead <= 3 && !(scheduleShaped(chain) && !ASSIGNED_MOBILE.test(rest)) && phoneStart(rest);
 }
-// The 0 and the two digits after it of a Vietnamese mobile number that is assigned today: 032 to 039, 052, 056, 058, 059, 070, 076 to 079, 081 to 089 and 090 to 099. A list of times whose groups after the first one join to such a start
-// is no schedule to leave alone (#9346): the minutes and hours of "9 giờ 08, 15 giờ 55, 16 giờ 51" read, joined, as a 0 and 9 digits.
-const ASSIGNED_MOBILE = /^0(?:3[2-9]|5[2689]|7[06-9]|8[1-9]|9\d)/u;
 // (#9319) A list of times read as groups: an hour, then pairs of minutes and hours, ending on minutes ("14 giờ 05, 15 giờ 30, 16 giờ 00" is 14 | 05 15 30 16 00). Its first group is no junk in front of a number: dropping it would leave
 // the minutes and hours to read as the digits of a 0 number. Only this exact shape (an hour of 1 or 2 digits, then 2-digit minutes up to 59 and hours up to 23, in turn) is taken out, and not when the rest starts like an assigned mobile number (#9346); it only removes a hold the junk rule adds.
 function scheduleShaped(chain: readonly string[]): boolean {
