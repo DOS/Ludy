@@ -512,6 +512,10 @@ describe('createMeetingAudioPlayerPort behavior, streaming auth, errors, and cle
 
     // Org switch mid-flight prevents creating a player and cleans up the prepared temp file.
     const staleFake = createFakeExpoPlayback({ initiallyLoaded: true, duration: 90 });
+    let markPrepareEntered!: () => void;
+    const prepareEntered = new Promise<void>((resolve) => {
+      markPrepareEntered = resolve;
+    });
     let releasePrepare!: () => void;
     const blockingGate = new Promise<void>((resolve) => {
       releasePrepare = resolve;
@@ -522,6 +526,7 @@ describe('createMeetingAudioPlayerPort behavior, streaming auth, errors, and cle
       getAccessToken: async () => 'tok',
       isActive: (scope) => `${scope.serverUrl}|${scope.orgSlug ?? ''}|${scope.meetingId}` === activeScope,
       prepareSource: async () => {
+        markPrepareEntered();
         await blockingGate;
         return {
           source: { uri: 'file:///private/cache/temp-stale.m4a' },
@@ -535,6 +540,7 @@ describe('createMeetingAudioPlayerPort behavior, streaming auth, errors, and cle
 
     activeScope = `${SERVER}|${ORG_A}|${MEETING_1}`;
     const pendingLoad = stalePort.load({ serverUrl: SERVER, orgSlug: ORG_A, meetingId: MEETING_1 });
+    await prepareEntered;
     activeScope = `${SERVER}|other-org|${MEETING_1}`;
     releasePrepare();
 
@@ -547,6 +553,10 @@ describe('createMeetingAudioPlayerPort behavior, streaming auth, errors, and cle
   it('never fires onKernelError when a preflight 401 body is interrupted by dispose or org switch', async () => {
     const fake = createFakeExpoPlayback({ initiallyLoaded: true, duration: 90 });
     const kernelErrors: unknown[] = [];
+    let markJsonEntered!: () => void;
+    const jsonEntered = new Promise<void>((resolve) => {
+      markJsonEntered = resolve;
+    });
     let releaseJson!: () => void;
     const jsonGate = new Promise<void>((resolve) => {
       releaseJson = resolve;
@@ -562,6 +572,7 @@ describe('createMeetingAudioPlayerPort behavior, streaming auth, errors, and cle
           status: 401,
           headers: new Headers(),
           async json() {
+            markJsonEntered();
             await jsonGate;
             return { code: 'UNAUTHORIZED' };
           },
@@ -570,8 +581,7 @@ describe('createMeetingAudioPlayerPort behavior, streaming auth, errors, and cle
 
     const target = { serverUrl: SERVER, orgSlug: ORG_A, meetingId: MEETING_1, durationHintSeconds: 90 };
     const loadPromise = port.load(target);
-    // Let preflight fetch resolve and wait inside response.json().
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await jsonEntered;
 
     await port.dispose();
     releaseJson();
