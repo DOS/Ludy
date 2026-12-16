@@ -1,0 +1,1273 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Security invariants for event-driven Dy pre-staged action bundles (#9313):
+//   1. Direct SQL RLS (dy_action_bundle_read) hides deal_inbound bundles for conversations the caller cannot read
+//      and permits unlinked conversation_id IS NULL rows ONLY as dismissed/non-pending [đã xóa] tombstones;
+//   2. Offboarding snapshot export (kernel.org.export.snapshot) enforces meeting_export_rows() isolation and
+//      strips internal provenance/idempotency columns;
+//   3. crm.dy_bundle.approve never leaks restricted deal_inbound or attendees-only meeting text into org-wide kernel.task;
+//   4. Meeting deletion (including by member recorder via meeting_discard_transcribe) and text retention shred
+//      scrub meeting_published dy_action_bundle items AND source-derived task titles via meeting_copies_clear(),
+//      reject direct member forgery, and reject stale expectedSourceVersion staging after concurrent redaction;
+//   5. Provider message removal (event.removed) and TikTok Shop 90-day partial message purge scrub all deal_inbound
+//      bundles in the affected conversation (even when anchored on another messageId) and block stale contextMessageIds staging;
+//   6. Gate & staging paths fail closed on spam-marked threads (intent = 'spam') and unverified direct senders.
+// Part of the invariant suite: imports only package/app code under test and test/invariant/fixtures.
+import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createDb, type Db } from '@ludy/db';
+import { migrate } from '@ludy/db/migrate';
+import { buildFallbackDyBundle, type AiMeter } from '@ludy/agent';
+import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import type { Deal, DyBundleApproveOutput, DyBundleListOutput, DyBundleMeetingSource, PipelineStage } from '@ludy/kernel-contract';
+import { Runtime, type UserActor } from '@ludy/kernel-runtime';
+import { crmCommands, crmQueries } from '@ludy/mod-crm';
+import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
+import { runDyBundleGenerate } from '../../src/dy-bundle-worker.ts';
+import { enterUser } from './fixtures/context-token.ts';
+import {
+  createDbClient,
+  createDbPool,
+  resolveDbIdentifiers,
+  setActiveRolePasswords,
+  type DbIdentifiers,
+} from './fixtures/db-identifiers.ts';
+import { TEST_MANIFESTS } from './fixtures/manifests.ts';
+
+const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
+const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
+const suite = ADMIN ? describe : describe.skip;
+const SENTINEL_ITEMS = JSON.stringify({
+  dealNote: { summary: '[đã xóa]', nextStep: null, dueOn: null },
+  replyDraft: null,
+  proposedTask: null,
+});
+
+suite('CRM Dy action bundle security invariants (#9313)', () => {
+  const dbName = `ludy_test_dy_bundle_inv_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  let adminUrl = '';
+  let appUrl = '';
+  let dbIds: DbIdentifiers | undefined;
+  const pools: pg.Pool[] = [];
+  let appDb: Db;
+  let workerDb: Db;
+  let rt: Runtime;
+  let worker: Runtime;
+
+  const asUser = (userId: string): UserActor => ({ type: 'user', userId, aal: 'aal1' });
+  const asMfa = (userId: string): UserActor => ({
+    type: 'user',
+    userId,
+    aal: 'aal2',
+    mfaAt: Math.floor(Date.now() / 1000),
+    sessionId: randomUUID(),
+  });
+
+  async function waitForLockQuery(pattern: string): Promise<void> {
+    await withAdmin(async (admin) => {
+      for (let i = 0; i < 150; i += 1) {
+        const waiting = await admin.query<{ n: string }>(
+          `SELECT count(*)::text AS n
+           FROM pg_catalog.pg_stat_activity
+           WHERE datname = pg_catalog.current_database()
+             AND wait_event_type = 'Lock'
+             AND state = 'active'
+             AND query LIKE $1`,
+          [pattern],
+        );
+        if (Number(waiting.rows[0]?.n ?? 0) > 0) return;
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      throw new Error(`Expected concurrent query matching ${pattern} to wait on lock`);
+    });
+  }
+
+  async function withAdmin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
+    const client = createDbClient({ connectionString: adminUrl }, dbIds);
+    await client.connect();
+    try {
+      return await fn(client);
+    } finally {
+      await client.end();
+    }
+  }
+
+  const rows = <T extends pg.QueryResultRow>(text: string, params: unknown[] = []) =>
+    withAdmin(async (c) => (await c.query<T>(text, params)).rows);
+
+  async function inUserSql<T>(userId: string, orgId: string, fn: (client: pg.Client) => Promise<T>): Promise<T> {
+    const client = createDbClient({ connectionString: appUrl }, dbIds);
+    await client.connect();
+    try {
+      await client.query('BEGIN');
+      await enterUser(client, userId, orgId);
+      try {
+        const res = await fn(client);
+        await client.query('COMMIT');
+        return res;
+      } catch (err) {
+        await client.query('ROLLBACK');
+        throw err;
+      }
+    } finally {
+      await client.end();
+    }
+  }
+
+  const identity = (tag: string) =>
+    upsertIdentity(appDb, {
+      issuer: 'test-inv',
+      subject: randomUUID(),
+      email: `${tag}-${randomUUID().slice(0, 8)}@dybundle-inv.test`,
+      name: null,
+    }) as Promise<string>;
+
+  async function setupOrg() {
+    const owner = await identity('owner');
+    const { orgId } = await createOrg(rt, asUser(owner), `Org Dy Inv ${randomUUID().slice(0, 6)}`);
+    const adminUser = await identity('admin');
+    const member = await identity('member');
+    await rows(
+      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+       VALUES ($1, $2, 'admin'), ($1, $3, 'member')`,
+      [orgId, adminUser, member],
+    );
+    const exec = <T>(userId: string, command: string, input: unknown) =>
+      rt.execute<T>(command, input, { actor: asUser(userId), orgId });
+    const query = <T>(userId: string, name: string, input: unknown) =>
+      rt.query<T>(name, input, { actor: asUser(userId), orgId });
+
+    await exec<PipelineStage[]>(owner, 'crm.pipeline.setup', {});
+    const emailConn = randomUUID();
+    const directConn = randomUUID();
+    await rows(
+      `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by)
+       VALUES ($1, $2, 'email', $3, 'Email Channel', $4),
+              ($1, $5, 'facebook_page', $6, 'Direct Page', $4)`,
+      [orgId, emailConn, `email-${orgId.slice(0, 8)}@company.test`, owner, directConn, `fb-${orgId.slice(0, 8)}`],
+    );
+
+    const party = async (name: string, email: string) =>
+      rows<{ id: string }>(
+        `INSERT INTO ludy_kernel.party (org_id, name, kind, email) VALUES ($1, $2, 'person', $3) RETURNING id`,
+        [orgId, name, email],
+      ).then((r) => r[0]!.id);
+
+    const deal = async (partyId: string, title: string, sourceConvId: string | null = null) => {
+      const created = await exec<Deal>(owner, 'crm.deal.create', {
+        partyId,
+        title,
+        amount: '15000000',
+        expectedClose: null,
+      });
+      if (sourceConvId) {
+        await rows(`UPDATE ludy_crm.deal SET source_conversation_id = $3 WHERE org_id = $1 AND id = $2`, [
+          orgId,
+          created.id,
+          sourceConvId,
+        ]);
+      }
+      return created;
+    };
+
+    const grantId = randomUUID();
+    await rows(
+      `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, coworker)
+       VALUES ($1, $2, $3, $4, 'External Dy', 'ext.example.test', ARRAY['ludy.read', 'ludy.engage.write']::text[], $5, now(), now() + interval '30 days', $3, 'company', 'sales')`,
+      [orgId, grantId, owner, `client-${grantId}`, `oauth-${grantId}`],
+    );
+    const engageActor: UserActor = {
+      type: 'user',
+      userId: owner,
+      aal: 'aal1',
+      mcp: {
+        grantId,
+        clientId: `client-${grantId}`,
+        clientName: 'External Dy',
+        scopes: ['ludy.read', 'ludy.engage.write'],
+        kind: 'company',
+      },
+    };
+
+    return { orgId, owner, admin: adminUser, member, emailConn, directConn, engageActor, exec, query, party, deal };
+  }
+
+  beforeAll(async () => {
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`CREATE DATABASE ${dbName}`);
+    await root.end();
+    const base = new URL(ADMIN as string);
+    base.pathname = `/${dbName}`;
+    adminUrl = base.toString();
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    dbIds = await resolveDbIdentifiers(adminUrl);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
+
+    const login = (role: string, password: string) => {
+      const u = new URL(adminUrl);
+      u.username = dbIds ? dbIds.roleName(role) : role;
+      u.password = password;
+      return u.toString();
+    };
+    appUrl = login('ludy_app', 'test-app-pw');
+    const appPool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds);
+    const workerPool = createDbPool({ connectionString: login('ludy_worker', 'test-worker-pw'), max: 4 }, dbIds);
+    pools.push(appPool, workerPool);
+    appDb = createDb(appPool);
+    workerDb = createDb(workerPool);
+
+    rt = new Runtime(appDb, { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...crmCommands, ...meetingsCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries, ...meetingsQueries],
+    });
+    worker = new Runtime(workerDb, { manifests: TEST_MANIFESTS, mcpEntry: 'worker' }).register({
+      commands: [...kernelCommands, ...crmCommands, ...meetingsCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries, ...meetingsQueries],
+    });
+  }, 120_000);
+
+  afterAll(async () => {
+    await Promise.all(pools.map((p) => p.end()));
+    if (!ADMIN) return;
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+    await root.end();
+  });
+
+  it('enforces dy_action_bundle_read RLS, meeting_export_rows() snapshot ACL, and restricted task text withholding', async () => {
+    const o = await setupOrg();
+    const other = await setupOrg();
+    const partyId = await o.party('Chị Mai RLS', 'mai-rls@khach.test');
+    const identId = randomUUID();
+    const convVisible = randomUUID();
+    const convHidden = randomUUID();
+
+    await rows(
+      `INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, granted_by)
+       VALUES ($1, $2, 'desk.agent', $3)`,
+      [o.orgId, o.member, o.owner],
+    );
+    await rows(
+      `INSERT INTO ludy_kernel.channel_access (org_id, channel_connection_id, user_id, created_by)
+       VALUES ($1, $2, $3, $4)`,
+      [o.orgId, o.emailConn, o.member, o.owner],
+    );
+    await rows(
+      `INSERT INTO ludy_kernel.conversation_identity (org_id, id, provider, external_user_id, display_name, party_id)
+       VALUES ($1, $2, 'email', 'mai-rls@khach.test', 'Chị Mai RLS', $3)`,
+      [o.orgId, identId, partyId],
+    );
+    await rows(
+      `INSERT INTO ludy_kernel.conversation (org_id, id, channel_connection_id, kind, external_thread_id, identity_id, party_id, sender_unverified, status, last_seq, last_message_at, last_inbound_at)
+       VALUES ($1, $2, $3, 'email', 'th-inv-vis', $4, $5, false, 'pending', 1, now(), now()),
+              ($1, $6, $7, 'direct', 'th-inv-hid', $4, $5, false, 'pending', 1, now(), now())`,
+      [o.orgId, convVisible, o.emailConn, identId, partyId, convHidden, o.directConn],
+    );
+    const deal = await o.deal(partyId, 'Deal Invariant ACL', convVisible);
+
+    const visibleBundle = await rt.execute<{ id: string }>(
+      'crm.mcp.dy_bundle_stage',
+      {
+        dealId: deal.id,
+        conversationId: convVisible,
+        sourceKind: 'deal_inbound',
+        sourceId: randomUUID(),
+        idempotencyKey: 'inv-vis-bundle',
+        agent_run_ref: 'run-inv-1',
+        wake_event_id: 'wake-inv-1',
+        dealNote: { summary: 'SECRET_CONV_VISIBLE_9313', nextStep: 'SECRET_NEXT_9313', dueOn: null },
+        proposedTask: { title: 'SECRET_TASK_9313', description: 'SECRET_TASK_DESC_9313', dueOn: null },
+      },
+      { actor: o.engageActor, orgId: o.orgId },
+    );
+    const hiddenBundle = await rt.execute<{ id: string }>(
+      'crm.mcp.dy_bundle_stage',
+      {
+        dealId: deal.id,
+        conversationId: convHidden,
+        sourceKind: 'deal_inbound',
+        sourceId: randomUUID(),
+        idempotencyKey: 'inv-hid-bundle',
+        proposedTask: { title: 'SECRET_HIDDEN_DIRECT_9313', description: 'SECRET_HIDDEN_DESC_9313', dueOn: null },
+      },
+      { actor: o.engageActor, orgId: o.orgId },
+    );
+
+    const orgMeetingId = randomUUID();
+    const privMeetingId = randomUUID();
+    await rows(
+      `INSERT INTO ludy_meetings.meeting (
+         org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id,
+         visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at,
+         consent_notice_version, audio_retention_date, text_retention_date
+       ) VALUES ($1, $2, 'Org Meeting Inv', 'vi', now() - interval '3 hours', now() - interval '2 hours', 900, $3,
+                 'org', 'ready', 'told_at_start', $3, now(), '1.0', current_date + 20, current_date + 365),
+                ($1, $4, 'Private Meeting Inv', 'vi', now() - interval '2 hours', now() - interval '1 hour', 900, $3,
+                 'attendees', 'ready', 'told_at_start', $3, now(), '1.0', current_date + 20, current_date + 365)`,
+      [o.orgId, orgMeetingId, o.owner, privMeetingId],
+    );
+    await rows(
+      `INSERT INTO ludy_meetings.meeting_link (org_id, meeting_id, deal_id, created_by)
+       VALUES ($1, $2, $3, $4), ($1, $5, $3, $4)`,
+      [o.orgId, orgMeetingId, deal.id, o.owner, privMeetingId],
+    );
+    await o.exec(o.owner, 'meetings.summary.save', { meetingId: orgMeetingId, summary: 'Public org summary', decisions: [] });
+    await o.exec(o.owner, 'meetings.result.publish', { meetingId: orgMeetingId, confirmed: true });
+    await o.exec(o.owner, 'meetings.summary.save', { meetingId: privMeetingId, summary: 'Private attendees secret', decisions: [] });
+    await o.exec(o.owner, 'meetings.result.publish', { meetingId: privMeetingId, confirmed: true });
+
+    const orgMeetingBundle = await rt.execute<{ id: string }>(
+      'crm.mcp.dy_bundle_stage',
+      {
+        dealId: deal.id,
+        sourceKind: 'meeting_published',
+        sourceId: orgMeetingId,
+        idempotencyKey: 'inv-org-meeting',
+        dealNote: { summary: 'Ghi chú họp công ty công khai', nextStep: 'Gửi đề xuất', dueOn: null },
+        proposedTask: { title: 'Chuẩn bị tài liệu họp công khai', description: 'Nội dung công khai', dueOn: null },
+      },
+      { actor: o.engageActor, orgId: o.orgId },
+    );
+    const privMeetingBundleId = randomUUID();
+    await rows(
+      `INSERT INTO ludy_crm.dy_action_bundle (
+         org_id, id, deal_id, party_id, conversation_id, source_kind, source_id, source_occurred_at,
+         idempotency_key, origin, coworker, tainted, status, items, expires_at
+       ) VALUES ($1, $2, $3, $4, NULL, 'meeting_published', $5, now(), 'inv-priv-meeting', 'builtin', 'sales', true, 'pending', $6::jsonb, now() + interval '7 days')`,
+      [
+        o.orgId,
+        privMeetingBundleId,
+        deal.id,
+        partyId,
+        privMeetingId,
+        JSON.stringify({
+          dealNote: { summary: 'SECRET_ATTENDEES_NOTE_9313', nextStep: 'SECRET_ATTENDEES_NEXT_9313', dueOn: null },
+          replyDraft: null,
+          proposedTask: { title: 'SECRET_ATTENDEES_TASK_9313', description: 'SECRET_ATTENDEES_DESC_9313', dueOn: null },
+        }),
+      ],
+    );
+
+    // 1. Direct PostgreSQL RLS under ludy_app hides convHidden bundle from member lacking direct channel_access and isolates across orgs.
+    const memberSqlIds = await inUserSql(o.member, o.orgId, async (c) => {
+      const r = await c.query<{ id: string }>(
+        `SELECT id FROM ludy_crm.dy_action_bundle WHERE org_id = $1 AND source_kind = 'deal_inbound' ORDER BY id`,
+        [o.orgId],
+      );
+      return r.rows.map((row) => row.id);
+    });
+    expect(memberSqlIds).toEqual([visibleBundle.id]);
+
+    const crossOrgIds = await inUserSql(other.owner, other.orgId, async (c) => {
+      const r = await c.query<{ id: string }>(`SELECT id FROM ludy_crm.dy_action_bundle ORDER BY id`);
+      return r.rows.map((row) => row.id);
+    });
+    expect(crossOrgIds).toEqual([]);
+
+    // 2. Unlinked pending deal_inbound rows forged with replica trigger off remain unreadable under dy_action_bundle_read,
+    //    whereas dismissed sentinel tombstones stay readable.
+    const pendingUnlinkedId = randomUUID();
+    await withAdmin(async (c) => {
+      await c.query('BEGIN');
+      await c.query("SET LOCAL session_replication_role = 'replica'");
+      await c.query(
+        `INSERT INTO ludy_crm.dy_action_bundle (
+           org_id, id, deal_id, party_id, conversation_id, source_kind, source_id, source_occurred_at,
+           origin, coworker, tainted, status, items, expires_at
+         ) VALUES ($1, $2, $3, $4, NULL, 'deal_inbound', $5, now(), 'builtin', 'sales', true, 'pending', $6::jsonb, now() + interval '7 days')`,
+        [o.orgId, pendingUnlinkedId, deal.id, partyId, randomUUID(), SENTINEL_ITEMS],
+      );
+      await c.query('COMMIT');
+    });
+    const unlinkedCheck = await inUserSql(o.owner, o.orgId, async (c) => {
+      const r = await c.query<{ id: string }>(
+        `SELECT id FROM ludy_crm.dy_action_bundle WHERE org_id = $1 AND id = $2`,
+        [o.orgId, pendingUnlinkedId],
+      );
+      return r.rows;
+    });
+    expect(unlinkedCheck).toEqual([]);
+    await rows(`DELETE FROM ludy_crm.dy_action_bundle WHERE org_id = $1 AND id = $2`, [o.orgId, pendingUnlinkedId]);
+
+    // 3. Offboarding export snapshot includes visible rows without internal refs and excludes attendees-only meeting bundles.
+    const exportedRows: Array<Record<string, unknown>> = [];
+    await worker.stream(
+      'kernel.org.export.snapshot',
+      { table: 'crm.dy_action_bundle' },
+      { actor: { type: 'system', component: 'export.inv.test' }, orgId: o.orgId },
+      async (batch) => {
+        const b = batch as { table: string; lines: string[] };
+        for (const line of b.lines) exportedRows.push(JSON.parse(line) as Record<string, unknown>);
+      },
+    );
+    expect(exportedRows.map((r) => r.id).sort()).toEqual([visibleBundle.id, hiddenBundle.id, orgMeetingBundle.id].sort());
+    for (const r of exportedRows) {
+      expect(r.idempotency_key).toBeUndefined();
+      expect(r.agent_run_ref).toBeUndefined();
+      expect(r.wake_event_id).toBeUndefined();
+      expect(r.ai_grant_id).toBeUndefined();
+    }
+
+    // 4. Restricted deal_inbound & attendees-only meeting bundles withhold source text when approved into org-wide tasks.
+    const appInbound = await o.exec<DyBundleApproveOutput>(o.owner, 'crm.dy_bundle.approve', {
+      bundleId: visibleBundle.id,
+      applyItems: ['deal_note', 'proposed_task'],
+    });
+    const appPriv = await o.exec<DyBundleApproveOutput>(o.owner, 'crm.dy_bundle.approve', {
+      bundleId: privMeetingBundleId,
+      applyItems: ['deal_note', 'proposed_task'],
+    });
+    const appOrg = await o.exec<DyBundleApproveOutput>(o.owner, 'crm.dy_bundle.approve', {
+      bundleId: orgMeetingBundle.id,
+      applyItems: ['deal_note'],
+    });
+    for (const tid of [appInbound.dealNoteTaskId!, appInbound.proposedTaskId!, appPriv.dealNoteTaskId!, appPriv.proposedTaskId!]) {
+      const { task: t } = await o.query<{ task: { title: string; description: string | null } }>(o.member, 'kernel.task.get', {
+        id: tid,
+      });
+      expect(t.title).not.toContain('SECRET_');
+      expect(t.description).toBeNull();
+    }
+    const { task: orgTask } = await o.query<{ task: { title: string; description: string | null } }>(o.member, 'kernel.task.get', {
+      id: appOrg.dealNoteTaskId!,
+    });
+    expect(orgTask.title).toBe('Gửi đề xuất');
+    expect(orgTask.description).toBe('Ghi chú họp công ty công khai');
+  });
+
+  it('scrubs meeting_published bundles via meeting_copies_clear() on member delete and retention shred while blocking direct member forgery', async () => {
+    const o = await setupOrg();
+    const partyId = await o.party('Chị Hoa Meeting Scrub', 'hoa-meet@khach.test');
+    const deal = await o.deal(partyId, 'Deal Meeting Scrub');
+
+    const mDel = randomUUID();
+    const mShred = randomUUID();
+    await rows(
+      `INSERT INTO ludy_meetings.meeting (
+         org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id,
+         visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at,
+         consent_notice_version, audio_retention_date, text_retention_date
+       ) VALUES ($1, $2, 'Member Recorder Meeting', 'vi', now() - interval '3 hours', now() - interval '2 hours', 600, $3,
+                 'org', 'ready', 'told_at_start', $3, now(), '1.0', current_date + 20, current_date + 365),
+                ($1, $4, 'Text Shred Meeting', 'vi', now() - interval '2 hours', now() - interval '1 hour', 600, $5,
+                 'org', 'ready', 'told_at_start', $5, now(), '1.0', current_date + 20, current_date + 365)`,
+      [o.orgId, mDel, o.member, mShred, o.owner],
+    );
+    await rows(
+      `INSERT INTO ludy_meetings.meeting_link (org_id, meeting_id, deal_id, created_by)
+       VALUES ($1, $2, $3, $4), ($1, $5, $3, $6)`,
+      [o.orgId, mDel, deal.id, o.member, mShred, o.owner],
+    );
+    await o.exec(o.member, 'meetings.summary.save', { meetingId: mDel, summary: 'SECRET_MDEL_CANARY_9313', decisions: [] });
+    await o.exec(o.member, 'meetings.result.publish', { meetingId: mDel, confirmed: true });
+    await o.exec(o.owner, 'meetings.summary.save', { meetingId: mShred, summary: 'SECRET_MSHRED_CANARY_9313', decisions: [] });
+    await o.exec(o.owner, 'meetings.result.publish', { meetingId: mShred, confirmed: true });
+
+    const delPending = await rt.execute<{ id: string }>(
+      'crm.mcp.dy_bundle_stage',
+      {
+        dealId: deal.id,
+        sourceKind: 'meeting_published',
+        sourceId: mDel,
+        idempotencyKey: 'inv-mdel-pending',
+        dealNote: { summary: 'SECRET_MDEL_PENDING hoa-meet@khach.test', nextStep: 'Bước bí mật', dueOn: null },
+        proposedTask: { title: 'Task từ cuộc họp sẽ xóa', description: 'Chi tiết SECRET_MDEL', dueOn: null },
+      },
+      { actor: o.engageActor, orgId: o.orgId },
+    );
+    const delApplied = await rt.execute<{ id: string }>(
+      'crm.mcp.dy_bundle_stage',
+      {
+        dealId: deal.id,
+        sourceKind: 'meeting_published',
+        sourceId: mDel,
+        idempotencyKey: 'inv-mdel-applied',
+        dealNote: { summary: 'SECRET_MDEL_APPLIED hoa-meet@khach.test', nextStep: 'Bước đã duyệt từ họp', dueOn: null },
+        proposedTask: { title: 'Task họp không mô tả sẽ xóa', description: null, dueOn: null },
+      },
+      { actor: o.engageActor, orgId: o.orgId },
+    );
+    const appDel = await o.exec<DyBundleApproveOutput>(o.owner, 'crm.dy_bundle.approve', {
+      bundleId: delApplied.id,
+      applyItems: ['deal_note', 'proposed_task'],
+    });
+    const delEditedBundle = await rt.execute<{ id: string }>(
+      'crm.mcp.dy_bundle_stage',
+      {
+        dealId: deal.id,
+        sourceKind: 'meeting_published',
+        sourceId: mDel,
+        idempotencyKey: 'inv-mdel-edited-task',
+        proposedTask: { title: 'Tiêu đề gốc trước khi sửa tay', description: null, dueOn: null },
+      },
+      { actor: o.engageActor, orgId: o.orgId },
+    );
+    const appDelEdited = await o.exec<DyBundleApproveOutput>(o.owner, 'crm.dy_bundle.approve', {
+      bundleId: delEditedBundle.id,
+      applyItems: ['proposed_task'],
+    });
+    await o.exec(o.owner, 'kernel.task.update', {
+      id: appDelEdited.proposedTaskId!,
+      title: 'Tiêu đề do người dùng sửa tay',
+    });
+
+    const shredPending = await rt.execute<{ id: string }>(
+      'crm.mcp.dy_bundle_stage',
+      {
+        dealId: deal.id,
+        sourceKind: 'meeting_published',
+        sourceId: mShred,
+        idempotencyKey: 'inv-mshred-pending',
+        dealNote: { summary: 'SECRET_MSHRED_PENDING 0912345678', nextStep: null, dueOn: null },
+      },
+      { actor: o.engageActor, orgId: o.orgId },
+    );
+
+    // Direct member SQL spoofing of sentinel erasure outside meeting_copies_clear() MUST be refused by dy_action_bundle_guard().
+    await expect(
+      inUserSql(o.member, o.orgId, async (c) => {
+        await c.query(
+          `UPDATE ludy_crm.dy_action_bundle
+              SET items = $3::jsonb, status = 'dismissed', decided_at = now(), updated_at = now()
+            WHERE org_id = $1 AND id = $2`,
+          [o.orgId, delPending.id, SENTINEL_ITEMS],
+        );
+      }),
+    ).rejects.toThrow(/DY_BUNDLE_FORBIDDEN/);
+
+    // Member recorder deleting mDel triggers meeting_discard_transcribe -> meeting_copies_clear(OLD.id) and scrubs both pending & applied rows.
+    await o.exec(o.member, 'meetings.meeting.delete', { meetingId: mDel });
+    const afterDelRows = await rows<{ id: string; status: string; items: unknown }>(
+      `SELECT id, status, items FROM ludy_crm.dy_action_bundle WHERE org_id = $1 AND id = ANY($2::uuid[]) ORDER BY id`,
+      [o.orgId, [delPending.id, delApplied.id]],
+    );
+    const delPendingAfter = afterDelRows.find((r) => r.id === delPending.id)!;
+    const delAppliedAfter = afterDelRows.find((r) => r.id === delApplied.id)!;
+    expect(delPendingAfter.status).toBe('dismissed');
+    expect(JSON.stringify(delPendingAfter.items)).toBe(SENTINEL_ITEMS);
+    expect(delAppliedAfter.status).toBe('applied');
+    expect(JSON.stringify(delAppliedAfter.items)).toBe(SENTINEL_ITEMS);
+
+    // Meeting-derived task titles (including proposed_task with description: null) are scrubbed to '[đã xóa]', while human-edited titles survive.
+    const delTaskRows = await rows<{ id: string; title: string; description: string | null; source_ref: Record<string, unknown> }>(
+      `SELECT id, title, description, source_ref FROM ludy_kernel.task WHERE org_id = $1 AND id = ANY($2::uuid[])`,
+      [o.orgId, [appDel.dealNoteTaskId!, appDel.proposedTaskId!, appDelEdited.proposedTaskId!]],
+    );
+    const scrubbedNoteTask = delTaskRows.find((t) => t.id === appDel.dealNoteTaskId)!;
+    const scrubbedNullDescTask = delTaskRows.find((t) => t.id === appDel.proposedTaskId)!;
+    const preservedEditedTask = delTaskRows.find((t) => t.id === appDelEdited.proposedTaskId)!;
+    expect(scrubbedNoteTask.title).toBe('[đã xóa]');
+    expect(scrubbedNoteTask.description).toBeNull();
+    expect(scrubbedNoteTask.source_ref).not.toHaveProperty('titleFromSource');
+    expect(scrubbedNullDescTask.title).toBe('[đã xóa]');
+    expect(scrubbedNullDescTask.description).toBeNull();
+    expect(preservedEditedTask.title).toBe('Tiêu đề do người dùng sửa tay');
+
+    // System text retention shred invokes clearCopies -> meeting_copies_clear() and scrubs mShred's bundle.
+    await rows(`UPDATE ludy_meetings.meeting SET text_retention_date = current_date - 1 WHERE org_id = $1 AND id = $2`, [
+      o.orgId,
+      mShred,
+    ]);
+    const shredRes = await worker.execute<{ applied: boolean }>(
+      'meetings.retention.shred',
+      { meetingId: mShred, kind: 'text' },
+      { actor: { type: 'system', component: 'inv-retention' }, orgId: o.orgId },
+    );
+    expect(shredRes.applied).toBe(true);
+    const shredAfter = (
+      await rows<{ status: string; items: unknown }>(
+        `SELECT status, items FROM ludy_crm.dy_action_bundle WHERE org_id = $1 AND id = $2`,
+        [o.orgId, shredPending.id],
+      )
+    )[0]!;
+    expect(shredAfter.status).toBe('dismissed');
+    expect(JSON.stringify(shredAfter.items)).toBe(SENTINEL_ITEMS);
+    expect((await o.query<DyBundleListOutput>(o.owner, 'crm.dy_bundle.list', { dealId: deal.id })).bundles).toEqual([]);
+
+    // Concurrent meeting redaction during AI generation blocks stale staging (CONTENT_CHANGED / skip_source_changed)
+    // and scrubs approved task titles whose description was null.
+    const dealRedact = await o.deal(partyId, 'Deal Redact Race');
+    const mRedact = randomUUID();
+    await rows(
+      `INSERT INTO ludy_meetings.meeting (
+         org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id,
+         visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at,
+         consent_notice_version, audio_retention_date, text_retention_date
+       ) VALUES ($1, $2, 'Cuộc họp sắp che PII', 'vi', now() - interval '2 hours', now() - interval '1 hour', 600, $3,
+                 'org', 'ready', 'told_at_start', $3, now(), '1.0', current_date + 20, current_date + 365)`,
+      [o.orgId, mRedact, o.owner],
+    );
+    await rows(
+      `INSERT INTO ludy_meetings.meeting_link (org_id, meeting_id, deal_id, created_by) VALUES ($1, $2, $3, $4)`,
+      [o.orgId, mRedact, dealRedact.id, o.owner],
+    );
+    await o.exec(o.owner, 'meetings.summary.save', { meetingId: mRedact, summary: 'Gọi 0987 654 321 để chốt lại.', decisions: ['Giữ giá cũ'] });
+    await o.exec(o.owner, 'meetings.result.publish', { meetingId: mRedact, confirmed: true });
+
+    const preRedactSource = await worker.query<DyBundleMeetingSource | null>(
+      'meetings.dy_bundle.source',
+      { meetingId: mRedact },
+      { actor: { type: 'system', component: 'inv-redact-race' }, orgId: o.orgId },
+    );
+    expect(preRedactSource?.sourceVersion).toBeTruthy();
+
+    const approvedRedactBundle = await rt.execute<{ id: string }>(
+      'crm.mcp.dy_bundle_stage',
+      {
+        dealId: dealRedact.id,
+        sourceKind: 'meeting_published',
+        sourceId: mRedact,
+        idempotencyKey: 'inv-redact-approved-task',
+        proposedTask: { title: 'Gọi 0987 654 321 chốt đơn', description: null, dueOn: null },
+      },
+      { actor: o.engageActor, orgId: o.orgId },
+    );
+    const appRedact = await o.exec<DyBundleApproveOutput>(o.owner, 'crm.dy_bundle.approve', {
+      bundleId: approvedRedactBundle.id,
+      applyItems: ['proposed_task'],
+    });
+
+    const scanRedact = await o.query<{
+      candidates: Array<{
+        surface: string;
+        targetId: string;
+        decisionIndex: number | null;
+        kind: string;
+        startPos: number;
+        version: string;
+      }>;
+    }>(o.owner, 'meetings.transcript.redact_candidates', { meetingId: mRedact });
+    expect(scanRedact.candidates.length).toBeGreaterThanOrEqual(1);
+
+    const dealGenRace = await o.deal(partyId, 'Deal Gen Race Clean');
+    await rows(
+      `INSERT INTO ludy_meetings.meeting_link (org_id, meeting_id, deal_id, created_by) VALUES ($1, $2, $3, $4)`,
+      [o.orgId, mRedact, dealGenRace.id, o.owner],
+    );
+    const noopMeter: AiMeter = { admit: async () => undefined, record: async () => undefined };
+    const genRaceResult = await runDyBundleGenerate(
+      {
+        runtime: worker,
+        meter: noopMeter,
+        dyBundleWriter: {
+          generate: async (facts) => {
+            await o.exec(o.owner, 'meetings.transcript.redact', {
+              meetingId: mRedact,
+              confirmed: true,
+              items: scanRedact.candidates.map((c) => ({
+                surface: c.surface,
+                targetId: c.targetId,
+                decisionIndex: c.decisionIndex,
+                kind: c.kind,
+                startPos: c.startPos,
+                version: c.version,
+              })),
+            });
+            return { kind: 'bundle', draft: buildFallbackDyBundle(facts) };
+          },
+        },
+      },
+      {
+        orgId: o.orgId,
+        bundleKey: `builtin:meeting_published:${mRedact}:${dealGenRace.id}`,
+        sourceKind: 'meeting_published',
+        sourceId: mRedact,
+        dealId: dealGenRace.id,
+        partyId,
+        conversationId: null,
+        sourceOccurredAt: new Date().toISOString(),
+      },
+    );
+    expect(genRaceResult).toEqual({ outcome: 'skip_source_changed', created: false });
+    expect(
+      (
+        await rows<{ id: string }>(
+          `SELECT id FROM ludy_crm.dy_action_bundle WHERE org_id = $1 AND deal_id = $2`,
+          [o.orgId, dealGenRace.id],
+        )
+      ).length,
+    ).toBe(0);
+
+    // Approved task created from the redacted meeting has its title scrubbed too (even when description is null),
+    // and direct stage with pre-redaction expectedSourceVersion fails closed with CONTENT_CHANGED (409).
+    const redactTaskAfter = (
+      await rows<{ title: string }>(
+        `SELECT title FROM ludy_kernel.task WHERE org_id = $1 AND id = $2`,
+        [o.orgId, appRedact.proposedTaskId!],
+      )
+    )[0]!;
+    expect(redactTaskAfter.title).toBe('[đã xóa]');
+    await expect(
+      worker.execute(
+        'crm.dy_bundle.stage',
+        {
+          dealId: dealGenRace.id,
+          partyId,
+          conversationId: null,
+          sourceKind: 'meeting_published',
+          sourceId: mRedact,
+          sourceOccurredAt: new Date().toISOString(),
+          idempotencyKey: 'inv-stale-version-check',
+          expectedSourceVersion: preRedactSource!.sourceVersion,
+          items: { dealNote: { summary: 'Stale pre-redaction text', nextStep: null, dueOn: null }, replyDraft: null, proposedTask: null },
+        },
+        { actor: { type: 'system', component: 'crm.dy_bundle.generate' }, orgId: o.orgId },
+      ),
+    ).rejects.toMatchObject({ status: 409, code: 'CONTENT_CHANGED' });
+
+    // BLOCK-2 regression: meetings.dy_bundle.visible_for_user tolerates lockShare: true inside read-only queries,
+    // allows non-recorder org members to approve org-visible meetings without triggering UPDATE RLS rejection on FOR SHARE,
+    // and serializes crm.dy_bundle.approve (pg_advisory_xact_lock_shared) BEFORE dy_action_bundle FOR UPDATE against
+    // concurrent redaction/clearing without deadlocking or leaking an unredacted task.
+    const mLockRace = randomUUID();
+    await rows(
+      `INSERT INTO ludy_meetings.meeting (
+         org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id,
+         visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at,
+         consent_notice_version, audio_retention_date, text_retention_date
+       ) VALUES ($1, $2, 'Cuộc họp kiểm tra khóa advisory shared', 'vi', now() - interval '2 hours', now() - interval '1 hour', 600, $3,
+                 'org', 'ready', 'told_at_start', $3, now(), '1.0', current_date + 20, current_date + 365)`,
+      [o.orgId, mLockRace, o.owner],
+    );
+    await rows(
+      `INSERT INTO ludy_meetings.meeting_link (org_id, meeting_id, deal_id, created_by) VALUES ($1, $2, $3, $4)`,
+      [o.orgId, mLockRace, dealGenRace.id, o.owner],
+    );
+    await o.exec(o.owner, 'meetings.summary.save', { meetingId: mLockRace, summary: 'Xác nhận tiến độ hợp đồng race-9313.', decisions: [] });
+    await o.exec(o.owner, 'meetings.result.publish', { meetingId: mLockRace, confirmed: true });
+
+    const roVis = await o.query<{ visibleKeys: string[]; restrictedKeys: string[] }>(
+      'meetings.dy_bundle.visible_for_user',
+      { checks: [{ meetingId: mLockRace, dealId: dealGenRace.id }], lockShare: true },
+    );
+    expect(roVis.visibleKeys).toEqual([`${mLockRace}:${dealGenRace.id}`]);
+
+    // Non-recorder o.member successfully approves an org-visible meeting_published bundle (proving lockShare does not trip UPDATE RLS).
+    const memberApproveBundle = await rt.execute<{ id: string }>(
+      'crm.mcp.dy_bundle_stage',
+      {
+        dealId: dealGenRace.id,
+        sourceKind: 'meeting_published',
+        sourceId: mLockRace,
+        idempotencyKey: 'inv-non-recorder-org-approve',
+        proposedTask: { title: 'Việc cho thành viên không ghi âm duyệt', description: 'Chi tiết công khai', dueOn: null },
+      },
+      { actor: o.engageActor, orgId: o.orgId },
+    );
+    const memberApproved = await o.exec<DyBundleApproveOutput>(o.member, 'crm.dy_bundle.approve', {
+      bundleId: memberApproveBundle.id,
+      applyItems: ['proposed_task'],
+    });
+    expect(memberApproved.proposedTaskId).toBeTruthy();
+
+    const racePending = await rt.execute<{ id: string }>(
+      'crm.mcp.dy_bundle_stage',
+      {
+        dealId: dealGenRace.id,
+        sourceKind: 'meeting_published',
+        sourceId: mLockRace,
+        idempotencyKey: 'inv-lock-share-approve-race',
+        proposedTask: { title: 'Gửi xác nhận hợp đồng race-9313', description: null, dueOn: null },
+      },
+      { actor: o.engageActor, orgId: o.orgId },
+    );
+
+    const dyBundleLockKey = `meetings.dy_bundle:${o.orgId.toLowerCase()}:${mLockRace.toLowerCase()}`;
+    let approveOutcome: Promise<{ ok: true } | { ok: false; error: unknown }> | null = null;
+    await inUserSql(o.owner, o.orgId, async (c) => {
+      await c.query('SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1, 0))', [dyBundleLockKey]);
+      approveOutcome = o
+        .exec<DyBundleApproveOutput>(o.member, 'crm.dy_bundle.approve', {
+          bundleId: racePending.id,
+          applyItems: ['proposed_task'],
+        })
+        .then(
+          () => ({ ok: true as const }),
+          (error: unknown) => ({ ok: false as const, error }),
+        );
+      await waitForLockQuery('%pg_advisory_xact_lock_shared%');
+      await c.query('SELECT ludy_meetings.meeting_copies_clear($1::uuid)', [mLockRace]);
+    });
+    const resolvedRace = await approveOutcome!;
+    expect(resolvedRace.ok).toBe(false);
+    if (!resolvedRace.ok) expect(resolvedRace.error).toMatchObject({ status: 409, code: 'BUNDLE_NOT_PENDING' });
+    expect(
+      (
+        await rows<{ id: string }>(
+          `SELECT id FROM ludy_kernel.task WHERE org_id = $1 AND id <> $2 AND pg_catalog.lower(source_ref ->> 'id') = $3`,
+          [o.orgId, memberApproved.proposedTaskId!, mLockRace],
+        )
+      ).length,
+    ).toBe(0);
+
+    // BLOCK-1 regression: kernel.personal_data.erase locks dy_action_bundle AFTER ludy_kernel.task (matching
+    // meeting_copies_clear: meeting -> project_triage_item -> task -> dy_action_bundle), avoiding 40P01 AB-BA deadlocks.
+    const partyEraseLock = await o.party('Chị An Lock', 'an-lock@khach.test');
+    const dealEraseLock = await o.deal(partyEraseLock, 'Deal Erase Lock Race');
+    const otherEraseParty = await o.party('Anh Minh Lock', 'minh-lock@khach.test');
+    const otherEraseDeal = await o.deal(otherEraseParty, 'Deal Other Pass 2');
+    const mEraseLock = randomUUID();
+    await rows(
+      `INSERT INTO ludy_meetings.meeting (
+         org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id,
+         visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at,
+         consent_notice_version, audio_retention_date, text_retention_date
+       ) VALUES ($1, $2, 'Cuộc họp kiểm tra thứ tự khóa erase', 'vi', now() - interval '2 hours', now() - interval '1 hour', 600, $3,
+                 'org', 'ready', 'told_at_start', $3, now(), '1.0', current_date + 20, current_date + 365)`,
+      [o.orgId, mEraseLock, o.owner],
+    );
+    await rows(`INSERT INTO ludy_meetings.meeting_link (org_id, meeting_id, deal_id, created_by) VALUES ($1, $2, $3, $4)`, [
+      o.orgId,
+      mEraseLock,
+      dealEraseLock.id,
+      o.owner,
+    ]);
+    const mOtherErase = randomUUID();
+    await rows(
+      `INSERT INTO ludy_meetings.meeting (
+         org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id,
+         visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at,
+         consent_notice_version, audio_retention_date, text_retention_date
+       ) VALUES ($1, $2, 'Cuộc họp phụ Pass 2', 'vi', now() - interval '2 hours', now() - interval '1 hour', 600, $3,
+                 'org', 'ready', 'told_at_start', $3, now(), '1.0', current_date + 20, current_date + 365)`,
+      [o.orgId, mOtherErase, o.owner],
+    );
+    await rows(`INSERT INTO ludy_meetings.meeting_link (org_id, meeting_id, deal_id, created_by) VALUES ($1, $2, $3, $4)`, [
+      o.orgId,
+      mOtherErase,
+      otherEraseDeal.id,
+      o.owner,
+    ]);
+    await o.exec(o.owner, 'meetings.summary.save', { meetingId: mEraseLock, summary: 'Chốt lịch họp tuần tới', decisions: [] });
+    await o.exec(o.owner, 'meetings.result.publish', { meetingId: mEraseLock, confirmed: true });
+    await o.exec(o.owner, 'meetings.summary.save', { meetingId: mOtherErase, summary: 'Trao đổi nội bộ tiếp theo', decisions: [] });
+    await o.exec(o.owner, 'meetings.result.publish', { meetingId: mOtherErase, confirmed: true });
+
+    const eraseTaskBundle = await rt.execute<{ id: string }>(
+      'crm.mcp.dy_bundle_stage',
+      {
+        dealId: dealEraseLock.id,
+        sourceKind: 'meeting_published',
+        sourceId: mEraseLock,
+        idempotencyKey: 'inv-erase-lock-task-bundle',
+        proposedTask: { title: 'Gọi an-lock@khach.test gửi báo giá', description: null, dueOn: null },
+      },
+      { actor: o.engageActor, orgId: o.orgId },
+    );
+    const appEraseTask = await o.exec<DyBundleApproveOutput>(o.owner, 'crm.dy_bundle.approve', {
+      bundleId: eraseTaskBundle.id,
+      applyItems: ['proposed_task'],
+    });
+    const erasePendingBundle = await rt.execute<{ id: string }>(
+      'crm.mcp.dy_bundle_stage',
+      {
+        dealId: dealEraseLock.id,
+        sourceKind: 'meeting_published',
+        sourceId: mEraseLock,
+        idempotencyKey: 'inv-erase-lock-pending-bundle',
+        dealNote: { summary: 'Pending cần giữ đồng bộ khóa', nextStep: null, dueOn: null },
+      },
+      { actor: o.engageActor, orgId: o.orgId },
+    );
+    const pass2Bundle = await rt.execute<{ id: string }>(
+      'crm.mcp.dy_bundle_stage',
+      {
+        dealId: otherEraseDeal.id,
+        sourceKind: 'meeting_published',
+        sourceId: mOtherErase,
+        idempotencyKey: 'inv-erase-lock-pass2-bundle',
+        dealNote: { summary: 'Trao đổi cùng an-lock@khach.test về tiến độ', nextStep: null, dueOn: null },
+      },
+      { actor: o.engageActor, orgId: o.orgId },
+    );
+
+    let eraseRaceOutcome: Promise<
+      { ok: true; value: { erased: Array<{ column: string; rows: number }> } } | { ok: false; error: unknown }
+    > | null = null;
+    await inUserSql(o.owner, o.orgId, async (c) => {
+      await c.query('SELECT id FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2 FOR NO KEY UPDATE', [o.orgId, mEraseLock]);
+      await c.query('SELECT id FROM ludy_kernel.task WHERE org_id = $1 AND id = $2 FOR UPDATE', [
+        o.orgId,
+        appEraseTask.proposedTaskId!,
+      ]);
+      eraseRaceOutcome = rt
+        .execute<{ erased: Array<{ column: string; rows: number }> }>(
+          'kernel.personal_data.erase',
+          { value: 'an-lock@khach.test' },
+          { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+        )
+        .then(
+          (value) => ({ ok: true as const, value }),
+          (error: unknown) => ({ ok: false as const, error }),
+        );
+      await waitForLockQuery('%UPDATE ludy_kernel.task%');
+      await c.query('SELECT ludy_meetings.meeting_copies_clear($1::uuid)', [mEraseLock]);
+    });
+    const eraseRaceResult = await eraseRaceOutcome!;
+    expect(eraseRaceResult.ok).toBe(true);
+    if (!eraseRaceResult.ok) throw eraseRaceResult.error;
+    expect(eraseRaceResult.value.erased.some((e) => e.column === 'ludy_crm.dy_action_bundle.items' && e.rows >= 1)).toBe(true);
+    const eraseBundlesAfter = await rows<{ id: string; status: string; items: unknown }>(
+      `SELECT id, status, items FROM ludy_crm.dy_action_bundle WHERE org_id = $1 AND id = ANY($2::uuid[])`,
+      [o.orgId, [erasePendingBundle.id, pass2Bundle.id]],
+    );
+    expect(eraseBundlesAfter.find((r) => r.id === erasePendingBundle.id)?.status).toBe('dismissed');
+    expect(JSON.stringify(eraseBundlesAfter.find((r) => r.id === erasePendingBundle.id)?.items)).toBe(SENTINEL_ITEMS);
+    expect(eraseBundlesAfter.find((r) => r.id === pass2Bundle.id)?.status).toBe('pending');
+    expect(JSON.stringify(eraseBundlesAfter.find((r) => r.id === pass2Bundle.id)?.items)).toContain('[đã xóa]');
+  });
+
+  it('scrubs deal_inbound bundles on provider removal and TikTok partial message purge, and blocks spam/unverified direct events', async () => {
+    const o = await setupOrg();
+    const partyId = await o.party('Anh Nam Scrub', 'nam-scrub@khach.test');
+    const identEmail = randomUUID();
+    const dealEmail = await o.deal(partyId, 'Deal Removed Msg');
+
+    const extEmailMsgId = 'ext-msg-remove-1';
+    const extDirectMsgId = 'ext-msg-direct-unv';
+    await rows(
+      `INSERT INTO ludy_kernel.conversation_identity (org_id, id, provider, external_user_id, display_name, party_id)
+       VALUES ($1, $2, 'email', 'nam-scrub@khach.test', 'Anh Nam Scrub', $3)`,
+      [o.orgId, identEmail, partyId],
+    );
+    await worker.execute(
+      'kernel.conversation.ingest',
+      {
+        connectionId: o.emailConn,
+        events: [
+          {
+            kind: 'email',
+            threadId: 'th-remove-email',
+            messageId: extEmailMsgId,
+            direction: 'in',
+            contact: { id: 'nam-scrub@khach.test', name: 'Anh Nam Scrub' },
+            text: 'SECRET_REMOVED_BODY_9313 cần xóa ngay khi gỡ',
+            at: new Date().toISOString(),
+            verified: true,
+          },
+        ],
+      },
+      { actor: { type: 'system', component: 'inv-ingest' }, orgId: o.orgId },
+    );
+    const emailRow = (
+      await rows<{ id: string; conversation_id: string }>(
+        `SELECT id, conversation_id FROM ludy_kernel.conversation_message WHERE org_id = $1 AND external_message_id = $2`,
+        [o.orgId, extEmailMsgId],
+      )
+    )[0]!;
+    await rows(
+      `UPDATE ludy_kernel.conversation SET id = id, party_id = $2, party_linked_by = 'person', sender_unverified = false WHERE org_id = $1 AND id = $3`,
+      [o.orgId, partyId, emailRow.conversation_id],
+    );
+
+    const stagedPending = await rt.execute<{ id: string }>(
+      'crm.mcp.dy_bundle_stage',
+      {
+        dealId: dealEmail.id,
+        conversationId: emailRow.conversation_id,
+        sourceKind: 'deal_inbound',
+        sourceId: emailRow.id,
+        idempotencyKey: 'inv-msg-rem-pending',
+        dealNote: { summary: 'SECRET_REMOVED_BODY_9313 tóm tắt', nextStep: 'Gọi lại', dueOn: null },
+        replyDraft: { subject: 'Re', body: 'SECRET_REMOVED_BODY_9313 reply', conversationId: emailRow.conversation_id },
+      },
+      { actor: o.engageActor, orgId: o.orgId },
+    );
+    const stagedApplied = await rt.execute<{ id: string }>(
+      'crm.mcp.dy_bundle_stage',
+      {
+        dealId: dealEmail.id,
+        conversationId: emailRow.conversation_id,
+        sourceKind: 'deal_inbound',
+        sourceId: emailRow.id,
+        idempotencyKey: 'inv-msg-rem-applied',
+        dealNote: { summary: 'SECRET_REMOVED_BODY_9313 applied', nextStep: null, dueOn: null },
+      },
+      { actor: o.engageActor, orgId: o.orgId },
+    );
+    await o.exec(o.owner, 'crm.dy_bundle.approve', { bundleId: stagedApplied.id, applyItems: ['deal_note'] });
+
+    // Provider reports message removed -> ingest blanks message and scrubs pending + applied bundles without killing thread.
+    await worker.execute(
+      'kernel.conversation.ingest',
+      {
+        connectionId: o.emailConn,
+        events: [
+          {
+            kind: 'email',
+            threadId: 'th-remove-email',
+            messageId: extEmailMsgId,
+            direction: 'in',
+            contact: { id: 'nam-scrub@khach.test' },
+            text: '',
+            at: new Date().toISOString(),
+            removed: true,
+          },
+        ],
+      },
+      { actor: { type: 'system', component: 'inv-ingest-remove' }, orgId: o.orgId },
+    );
+    const afterRemove = await rows<{ id: string; status: string; items: unknown }>(
+      `SELECT id, status, items FROM ludy_crm.dy_action_bundle WHERE org_id = $1 AND id = ANY($2::uuid[])`,
+      [o.orgId, [stagedPending.id, stagedApplied.id]],
+    );
+    expect(afterRemove.find((r) => r.id === stagedPending.id)?.status).toBe('dismissed');
+    expect(JSON.stringify(afterRemove.find((r) => r.id === stagedPending.id)?.items)).toBe(SENTINEL_ITEMS);
+    expect(afterRemove.find((r) => r.id === stagedApplied.id)?.status).toBe('applied');
+    expect(JSON.stringify(afterRemove.find((r) => r.id === stagedApplied.id)?.items)).toBe(SENTINEL_ITEMS);
+    await expect(o.exec(o.owner, 'crm.dy_bundle.approve', { bundleId: stagedPending.id })).rejects.toMatchObject({
+      code: 'BUNDLE_NOT_PENDING',
+    });
+
+    // Attempting to stage against a platform-removed message is also rejected (both builtin worker and MCP agent).
+    await expect(
+      worker.execute(
+        'crm.dy_bundle.stage',
+        {
+          dealId: dealEmail.id,
+          partyId,
+          conversationId: emailRow.conversation_id,
+          sourceKind: 'deal_inbound',
+          sourceId: emailRow.id,
+          sourceOccurredAt: new Date().toISOString(),
+          idempotencyKey: 'inv-msg-rem-late-stage',
+          items: { dealNote: { summary: 'Late text', nextStep: null, dueOn: null }, replyDraft: null, proposedTask: null },
+        },
+        { actor: { type: 'system', component: 'crm.dy_bundle.generate' }, orgId: o.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'MESSAGE_NOT_FOUND' });
+    await expect(
+      rt.execute(
+        'crm.mcp.dy_bundle_stage',
+        {
+          dealId: dealEmail.id,
+          conversationId: emailRow.conversation_id,
+          sourceKind: 'deal_inbound',
+          sourceId: emailRow.id,
+          idempotencyKey: 'inv-msg-rem-late-mcp',
+          dealNote: { summary: 'Late MCP text', nextStep: null, dueOn: null },
+        },
+        { actor: o.engageActor, orgId: o.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'MESSAGE_NOT_FOUND' });
+
+    // TikTok Shop partial 90-day message purge removes msgOld while leaving thread + msgFresh intact and scrubs msgOld's bundle.
+    const ttConn = randomUUID();
+    const ttIdent = randomUUID();
+    const ttConv = randomUUID();
+    const ttMsgOld = randomUUID();
+    const ttMsgFresh = randomUUID();
+    await rows(
+      `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by)
+       VALUES ($1, $2, 'tiktok_shop', $3, 'TT Shop Inv', $4)`,
+      [o.orgId, ttConn, `tt-${o.orgId.slice(0, 8)}`, o.owner],
+    );
+    await rows(
+      `INSERT INTO ludy_kernel.conversation_identity (org_id, id, provider, external_user_id, display_name, party_id)
+       VALUES ($1, $2, 'tiktok_shop', 'tt-buyer-9313', 'Buyer TT', $3)`,
+      [o.orgId, ttIdent, partyId],
+    );
+    await rows(
+      `INSERT INTO ludy_kernel.conversation (org_id, id, channel_connection_id, kind, external_thread_id, identity_id, party_id, party_linked_by, sender_unverified, status, last_seq, last_message_at, last_inbound_at)
+       VALUES ($1, $2, $3, 'direct', 'th-tt-partial', $4, $5, 'person', false, 'pending', 2, now(), now())`,
+      [o.orgId, ttConv, ttConn, ttIdent, partyId],
+    );
+    await rows(
+      `INSERT INTO ludy_kernel.conversation_message (
+         org_id, id, conversation_id, channel_connection_id, kind, seq, direction, external_message_id, sent_at, received_at, author_kind, body, sender_verified, tainted
+       ) VALUES ($1, $2, $3, $4, 'direct', 1, 'in', 'tt-old-1', now() - interval '95 days', now() - interval '95 days', 'contact', 'SECRET_TIKTOK_OLD_9313', NULL, true),
+                ($1, $5, $3, $4, 'direct', 2, 'in', 'tt-fresh-2', now() - interval '1 day', now() - interval '1 day', 'contact', 'Fresh TikTok message', NULL, true)`,
+      [o.orgId, ttMsgOld, ttConv, ttConn, ttMsgFresh],
+    );
+    const ttBundle = await rt.execute<{ id: string }>(
+      'crm.mcp.dy_bundle_stage',
+      {
+        dealId: dealEmail.id,
+        conversationId: ttConv,
+        sourceKind: 'deal_inbound',
+        sourceId: ttMsgOld,
+        idempotencyKey: 'inv-tt-old-bundle',
+        dealNote: { summary: 'SECRET_TIKTOK_OLD_9313 summary', nextStep: null, dueOn: null },
+        replyDraft: { subject: null, body: 'SECRET_TIKTOK_OLD_9313 reply', conversationId: ttConv },
+      },
+      { actor: o.engageActor, orgId: o.orgId },
+    );
+    // Builtin bundle anchored at ttMsgFresh whose 5-message context window included ttMsgOld MUST also be scrubbed when ttMsgOld purges.
+    const ttFreshBundle = await worker.execute<{ created: boolean; bundle: { id: string } }>(
+      'crm.dy_bundle.stage',
+      {
+        dealId: dealEmail.id,
+        partyId,
+        conversationId: ttConv,
+        sourceKind: 'deal_inbound',
+        sourceId: ttMsgFresh,
+        sourceOccurredAt: new Date(Date.now() - 86_400_000).toISOString(),
+        idempotencyKey: 'inv-tt-fresh-context-bundle',
+        contextMessageIds: [ttMsgOld, ttMsgFresh],
+        items: {
+          dealNote: { summary: 'Derived from SECRET_TIKTOK_OLD_9313 + fresh', nextStep: null, dueOn: null },
+          replyDraft: null,
+          proposedTask: null,
+        },
+      },
+      { actor: { type: 'system', component: 'crm.dy_bundle.generate' }, orgId: o.orgId },
+    );
+    expect(ttFreshBundle.created).toBe(true);
+    expect(ttFreshBundle.bundle.id).not.toBe(ttBundle.id);
+
+    await worker.execute(
+      'kernel.conversation.purge_expired',
+      { limit: 100 },
+      { actor: { type: 'system', component: 'inv-conv-purge' }, orgId: o.orgId },
+    );
+    expect(
+      (await rows<{ id: string }>(`SELECT id FROM ludy_kernel.conversation WHERE org_id = $1 AND id = $2`, [o.orgId, ttConv])).length,
+    ).toBe(1);
+    expect(
+      (await rows<{ id: string }>(`SELECT id FROM ludy_kernel.conversation_message WHERE org_id = $1 AND id = $2`, [o.orgId, ttMsgFresh])).length,
+    ).toBe(1);
+    expect(
+      (await rows<{ id: string }>(`SELECT id FROM ludy_kernel.conversation_message WHERE org_id = $1 AND id = $2`, [o.orgId, ttMsgOld])).length,
+    ).toBe(0);
+    const ttBundlesAfter = await rows<{ id: string; status: string; items: unknown }>(
+      `SELECT id, status, items FROM ludy_crm.dy_action_bundle WHERE org_id = $1 AND id = ANY($2::uuid[])`,
+      [o.orgId, [ttBundle.id, ttFreshBundle.bundle.id]],
+    );
+    for (const row of ttBundlesAfter) {
+      expect(row.status).toBe('dismissed');
+      expect(JSON.stringify(row.items)).toBe(SENTINEL_ITEMS);
+    }
+
+    // Late builtin staging anchored on surviving ttMsgFresh but referencing purged context ttMsgOld fails closed.
+    await expect(
+      worker.execute(
+        'crm.dy_bundle.stage',
+        {
+          dealId: dealEmail.id,
+          partyId,
+          conversationId: ttConv,
+          sourceKind: 'deal_inbound',
+          sourceId: ttMsgFresh,
+          sourceOccurredAt: new Date(Date.now() - 86_400_000).toISOString(),
+          idempotencyKey: 'inv-tt-stale-context-stage',
+          contextMessageIds: [ttMsgOld, ttMsgFresh],
+          items: { dealNote: { summary: 'Stale context text', nextStep: null, dueOn: null }, replyDraft: null, proposedTask: null },
+        },
+        { actor: { type: 'system', component: 'crm.dy_bundle.generate' }, orgId: o.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'MESSAGE_NOT_FOUND' });
+
+    // Gate fails closed on direct unverified senderVerified=false, direct msg_verified=false, and intent='spam'.
+    const directIdent = randomUUID();
+    const directConv = randomUUID();
+    const directMsg = randomUUID();
+    await rows(
+      `INSERT INTO ludy_kernel.conversation_identity (org_id, id, provider, external_user_id, display_name, party_id)
+       VALUES ($1, $2, 'facebook', $3, 'Khach Direct', $4)`,
+      [o.orgId, directIdent, extDirectMsgId, partyId],
+    );
+    await rows(
+      `INSERT INTO ludy_kernel.conversation (org_id, id, channel_connection_id, kind, external_thread_id, identity_id, party_id, party_linked_by, sender_unverified, status, last_seq, last_message_at, last_inbound_at)
+       VALUES ($1, $2, $3, 'direct', 'th-direct-gate', $4, $5, 'person', false, 'new', 1, now(), now())`,
+      [o.orgId, directConv, o.directConn, directIdent, partyId],
+    );
+    await rows(
+      `INSERT INTO ludy_kernel.conversation_message (org_id, id, conversation_id, channel_connection_id, kind, seq, direction, sent_at, received_at, author_kind, body, sender_verified, tainted)
+       VALUES ($1, $2, $3, $4, 'direct', 1, 'in', now(), now(), 'contact', 'Nhắn tin trực tiếp', NULL, true)`,
+      [o.orgId, directMsg, directConv, o.directConn],
+    );
+
+    const directEventUnverified = await worker.query<{ outcome: string; skipReason: string | null }>(
+      'crm.dy_bundle.evaluate',
+      {
+        sourceKind: 'deal_inbound',
+        conversationId: directConv,
+        messageId: directMsg,
+        kind: 'direct',
+        provider: 'facebook_page',
+        partyId,
+        occurredAt: new Date().toISOString(),
+        isAutoReply: false,
+        fromBot: false,
+        senderVerified: false,
+        isHistorySync: false,
+      },
+      { actor: { type: 'system', component: 'crm.dy_bundle.eval' }, orgId: o.orgId },
+    );
+    expect(directEventUnverified).toMatchObject({ outcome: 'skip', skipReason: 'unverified_sender' });
+
+    await o.exec(o.owner, 'kernel.conversation.set_intent', { conversationId: directConv, intent: 'spam' });
+    const spamEval = await worker.query<{ outcome: string; skipReason: string | null }>(
+      'crm.dy_bundle.evaluate',
+      {
+        sourceKind: 'deal_inbound',
+        conversationId: directConv,
+        messageId: directMsg,
+        kind: 'direct',
+        provider: 'facebook_page',
+        partyId,
+        occurredAt: new Date().toISOString(),
+        isAutoReply: false,
+        fromBot: false,
+        senderVerified: true,
+        isHistorySync: false,
+      },
+      { actor: { type: 'system', component: 'crm.dy_bundle.eval' }, orgId: o.orgId },
+    );
+    expect(spamEval).toMatchObject({ outcome: 'skip', skipReason: 'filtered_spam' });
+
+    const spamGenSource = await worker.query<{ ready: boolean; skipReason: string | null }>(
+      'crm.dy_bundle.generate_source',
+      {
+        bundleKey: `builtin:deal_inbound:${directMsg}:${dealEmail.id}`,
+        sourceKind: 'deal_inbound',
+        sourceId: directMsg,
+        dealId: dealEmail.id,
+        partyId,
+        conversationId: directConv,
+        sourceOccurredAt: new Date().toISOString(),
+      },
+      { actor: { type: 'system', component: 'crm.dy_bundle.generate' }, orgId: o.orgId },
+    );
+    expect(spamGenSource).toMatchObject({ ready: false, skipReason: 'message_or_contact_changed' });
+
+    await expect(
+      rt.execute(
+        'crm.mcp.dy_bundle_stage',
+        {
+          dealId: dealEmail.id,
+          conversationId: directConv,
+          sourceKind: 'deal_inbound',
+          sourceId: directMsg,
+          idempotencyKey: 'inv-spam-stage-refuse',
+          dealNote: { summary: 'Spam thread should fail', nextStep: null, dueOn: null },
+        },
+        { actor: o.engageActor, orgId: o.orgId },
+      ),
+    ).rejects.toMatchObject({ status: 422, code: 'CONVERSATION_KIND_INVALID' });
+
+    // Even before intent='spam', unverified direct message row (sender_verified=false) fails generate_source.
+    await o.exec(o.owner, 'kernel.conversation.set_intent', { conversationId: directConv, intent: null });
+    await rows(`UPDATE ludy_kernel.conversation_message SET sender_verified = false WHERE org_id = $1 AND id = $2`, [
+      o.orgId,
+      directMsg,
+    ]);
+    const unverifiedDirectGen = await worker.query<{ ready: boolean; skipReason: string | null }>(
+      'crm.dy_bundle.generate_source',
+      {
+        bundleKey: `builtin:deal_inbound:${directMsg}:${dealEmail.id}`,
+        sourceKind: 'deal_inbound',
+        sourceId: directMsg,
+        dealId: dealEmail.id,
+        partyId,
+        conversationId: directConv,
+        sourceOccurredAt: new Date().toISOString(),
+      },
+      { actor: { type: 'system', component: 'crm.dy_bundle.generate' }, orgId: o.orgId },
+    );
+    expect(unverifiedDirectGen).toMatchObject({ ready: false, skipReason: 'message_or_contact_changed' });
+  });
+});

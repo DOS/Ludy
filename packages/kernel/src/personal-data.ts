@@ -203,6 +203,11 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_crm.activity_log.attendees': { kind: 'free_text', handling: 'erase', reason: 'Attendee names and roles on a CRM activity log entry, which may name a person; cleared for an erased person contact and redacted in place on free-text match' },
   'ludy_crm.activity_log.summary': { kind: 'free_text', handling: 'erase', reason: 'Summary text on a CRM activity log entry, which may quote a person; cleared for an erased person contact and redacted in place on free-text match' },
   'ludy_crm.activity_log.next_step_text': { kind: 'free_text', handling: 'erase', reason: 'Follow-up next step text on a CRM activity log entry, which may quote a person; cleared for an erased person contact and redacted in place on free-text match' },
+  'ludy_crm.dy_action_bundle.items': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: "Pre-staged Dy action bundle items (deal note, reply draft, proposed task), which may name a person or carry personal details: cleared on contact erasure or redacted on text match (#9313)",
+  },
   // Per-phone monthly Zalo ZNS ceiling (#8197): org-scoped keyed hash only, never raw phone numbers.
   'ludy_crm.booking_zns_send.phone_hash': {
     kind: 'other',
@@ -2974,6 +2979,44 @@ const projectSavedViewFiltersMatch = (probe: Probe, column: RawBuilder<unknown>)
      WHERE ${freeTextMatch(probe, sql`(s.val #>> '{}')`)}
   )`;
 
+const dyBundleItemsMatch = (probe: Probe, column: RawBuilder<unknown>): RawBuilder<boolean> => sql<boolean>`
+  (
+    (pg_catalog.jsonb_typeof(${column} -> 'dealNote' -> 'summary') = 'string'
+      AND ${freeTextMatch(probe, sql`(${column} -> 'dealNote' ->> 'summary')`)})
+    OR (pg_catalog.jsonb_typeof(${column} -> 'dealNote' -> 'nextStep') = 'string'
+      AND ${freeTextMatch(probe, sql`(${column} -> 'dealNote' ->> 'nextStep')`)})
+    OR (pg_catalog.jsonb_typeof(${column} -> 'replyDraft' -> 'subject') = 'string'
+      AND ${freeTextMatch(probe, sql`(${column} -> 'replyDraft' ->> 'subject')`)})
+    OR (pg_catalog.jsonb_typeof(${column} -> 'replyDraft' -> 'body') = 'string'
+      AND ${freeTextMatch(probe, sql`(${column} -> 'replyDraft' ->> 'body')`)})
+    OR (pg_catalog.jsonb_typeof(${column} -> 'proposedTask' -> 'title') = 'string'
+      AND ${freeTextMatch(probe, sql`(${column} -> 'proposedTask' ->> 'title')`)})
+    OR (pg_catalog.jsonb_typeof(${column} -> 'proposedTask' -> 'description') = 'string'
+      AND ${freeTextMatch(probe, sql`(${column} -> 'proposedTask' ->> 'description')`)})
+  )`;
+
+const DY_BUNDLE_SENTINEL_ITEMS_JSON =
+  '{"dealNote":{"summary":"[đã xóa]","nextStep":null,"dueOn":null},"replyDraft":null,"proposedTask":null}';
+
+function buildDyBundleErasePredicate(
+  probe: Probe,
+  prepPartyIds: readonly string[],
+  shortNumber: boolean,
+): { active: boolean; pass1Cond: RawBuilder<boolean>; pass2Cond: RawBuilder<boolean> } {
+  const active = prepPartyIds.length > 0 || !shortNumber;
+  const partyScopeCond =
+    prepPartyIds.length > 0 ? sql<boolean>`dab.party_id = ANY(${prepPartyIds}::uuid[])` : sql<boolean>`false`;
+  const pass1Cond =
+    prepPartyIds.length > 0
+      ? sql<boolean>`(${partyScopeCond} AND (dab.status = 'pending' OR dab.conversation_id IS NOT NULL OR dab.items <> ${DY_BUNDLE_SENTINEL_ITEMS_JSON}::jsonb))`
+      : sql<boolean>`false`;
+  const bundleItemsMatch = !shortNumber ? dyBundleItemsMatch(probe, sql.ref('dab.items')) : null;
+  const pass2Cond = bundleItemsMatch
+    ? sql<boolean>`(NOT (${partyScopeCond}) AND coalesce(${bundleItemsMatch}, false))`
+    : sql<boolean>`false`;
+  return { active, pass1Cond, pass2Cond };
+}
+
 const projectAutomationProposalPayloadRedact = (probe: Probe, column: RawBuilder<unknown>, mark: string): RawBuilder<unknown> => sql`
   (
     WITH transformed AS (
@@ -3482,9 +3525,11 @@ async function findPersonalData(
         ? cpMatchExpr
         : key === 'ludy_projects.project.template_tasks'
           ? templateTasksMatch(probe, ref)
-          : key === 'ludy_projects.project_saved_view.filters' || key === 'ludy_projects.project_automation_proposal.payload'
-            ? projectSavedViewFiltersMatch(probe, ref)
-            : key === 'ludy_projects.project_custom_field.options' || key === 'ludy_projects.project_meta_field.options_json'
+          : key === 'ludy_crm.dy_action_bundle.items'
+            ? dyBundleItemsMatch(probe, ref)
+            : key === 'ludy_projects.project_saved_view.filters' || key === 'ludy_projects.project_automation_proposal.payload'
+              ? projectSavedViewFiltersMatch(probe, ref)
+              : key === 'ludy_projects.project_custom_field.options' || key === 'ludy_projects.project_meta_field.options_json'
               ? projectCustomFieldOptionsMatch(probe, ref)
               : key === 'ludy_projects.project_intake_form.custom_questions'
                 ? projectIntakeCustomQuestionsMatch(probe, ref)
@@ -3941,6 +3986,7 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_kernel.task.title',
   'ludy_kernel.task.description',
   'ludy_kernel.task.checklist',
+  'ludy_crm.dy_action_bundle.items',
   'ludy_projects.project.name',
   'ludy_projects.project.description',
   'ludy_projects.project.template_tasks',
@@ -5398,6 +5444,28 @@ export const personalDataErase = defineCommand({
           ).rows,
         );
     const changedMeetings = [...new Set((redaction ?? []).filter((r) => Number(r.lines) + Number(r.results) + Number(r.items) + Number(r.titles) > 0).map((r) => r.meeting_id))];
+    const dyBundlePred = buildDyBundleErasePredicate(probe, prepPartyIds, shortNumber);
+    const pendingBundleMeetings = dyBundlePred.active
+      ? (
+          await sql<{ source_id: string }>`
+            SELECT DISTINCT dab.source_id
+              FROM ludy_crm.dy_action_bundle dab
+             WHERE dab.org_id = ${ctx.orgId}::uuid
+               AND dab.source_kind = 'meeting_published'
+               AND dab.status = 'pending'
+               AND (${dyBundlePred.pass1Cond} OR ${dyBundlePred.pass2Cond})`.execute(ctx.trx)
+        ).rows.map((r) => r.source_id)
+      : [];
+    const dyBundleLockMeetings = [...new Set([...changedMeetings, ...pendingBundleMeetings])].sort();
+    for (const meetingId of dyBundleLockMeetings) {
+      // Non-blocking try-lock matching meetings.dy_bundle.visible_for_user(lockShare: true) before task/bundle passes:
+      // serializes against concurrent crm.dy_bundle.approve without blocking or inverting meeting -> task -> dy_action_bundle order.
+      const { rows: dyLock } = await sql<{ ok: boolean }>`
+        SELECT pg_catalog.pg_try_advisory_xact_lock(pg_catalog.hashtextextended(${`meetings.dy_bundle:${ctx.orgId.toLowerCase()}:${meetingId.toLowerCase()}`}, 0)) AS ok`.execute(ctx.trx);
+      if (dyLock[0]?.ok !== true) {
+        throw new DomainError('PERSONAL_DATA_BUSY', 409, 'Một cuộc họp đang được sửa hoặc đang gửi thư cùng lúc; hãy thử lại sau ít phút');
+      }
+    }
     if (changedMeetings.length > 0) {
       const changedMeetingSql = sql`${changedMeetings}::uuid[]`;
       const meetingBriefLinesErased = await meetingScan(ctx.trx, async () =>
@@ -7309,6 +7377,94 @@ export const personalDataErase = defineCommand({
       add('ludy_hr.record_minutes.summary', recordMinuteRows.filter((r) => r.summary).length);
       add('ludy_hr.record_minutes.decisions', recordMinuteRows.filter((r) => r.decisions).length);
       add('ludy_hr.record_minutes.action_items', recordMinuteRows.filter((r) => r.action_items).length);
+    }
+
+    // Dy pre-staged action bundles (#9313): scrub AFTER ludy_meetings.personal_erase, project_triage_item,
+    // and ludy_kernel.task erasure so global lock order matches ludy_meetings.meeting_copies_clear()
+    // (meeting -> project_triage_item -> task -> dy_action_bundle) and avoids AB-BA deadlocks (40P01).
+    // Lock Pass 1 (matched contacts, regardless of shortNumber) and Pass 2 (free-text mentions when !shortNumber)
+    // together in primary-key order (ORDER BY dab.id FOR UPDATE) and run UPDATE without RETURNING so unlinking
+    // conversation_id on deal_inbound rows never trips SELECT RLS (dy_action_bundle_read).
+    if (dyBundlePred.active) {
+      const { rows: bundleLocks } = await sql<{ id: string; is_party_match: boolean }>`
+        SELECT dab.id,
+               (${dyBundlePred.pass1Cond}) AS is_party_match
+          FROM ludy_crm.dy_action_bundle dab
+         WHERE dab.org_id = ${ctx.orgId}::uuid
+           AND (${dyBundlePred.pass1Cond} OR ${dyBundlePred.pass2Cond})
+         ORDER BY dab.id
+         FOR UPDATE`.execute(ctx.trx);
+      const wipeIds = bundleLocks.filter((b) => b.is_party_match).map((b) => b.id);
+      const redactIds = bundleLocks.filter((b) => !b.is_party_match).map((b) => b.id);
+      if (wipeIds.length > 0) {
+        await sql`
+          UPDATE ludy_crm.dy_action_bundle
+             SET items = ${DY_BUNDLE_SENTINEL_ITEMS_JSON}::jsonb,
+                 conversation_id = NULL,
+                 status = CASE WHEN status = 'pending' THEN 'dismissed' ELSE status END,
+                 decided_at = CASE WHEN status = 'pending' THEN ${ctx.now} ELSE decided_at END,
+                 updated_at = ${ctx.now}
+           WHERE org_id = ${ctx.orgId}::uuid
+             AND id = ANY(${wipeIds}::uuid[])`.execute(ctx.trx);
+      }
+      if (redactIds.length > 0) {
+        const bundleRedactStr = (expr: RawBuilder<unknown>, max: number) => {
+          const replaced = freeTextRedact(probe, sql`(${expr} #>> '{}')`, REDACTED_MARK);
+          const clipped = sql`pg_catalog.btrim(pg_catalog.left(${replaced}, ${max}::int))`;
+          return sql`
+          CASE
+            WHEN pg_catalog.jsonb_typeof(${expr}) = 'string' AND ${freeTextMatch(probe, sql`(${expr} #>> '{}')`)}
+              THEN pg_catalog.to_jsonb(
+                CASE
+                  WHEN pg_catalog.strpos(${clipped}, ${REDACTED_MARK}) > 0 THEN ${clipped}
+                  ELSE ${REDACTED_MARK}
+                END
+              )
+            ELSE ${expr}
+          END`;
+        };
+        const nextDealNote = sql`
+          CASE
+            WHEN pg_catalog.jsonb_typeof(dab.items -> 'dealNote') = 'object'
+              THEN pg_catalog.jsonb_build_object(
+                'summary', ${bundleRedactStr(sql`(dab.items -> 'dealNote' -> 'summary')`, 1000)},
+                'nextStep', ${bundleRedactStr(sql`(dab.items -> 'dealNote' -> 'nextStep')`, 300)},
+                'dueOn', dab.items -> 'dealNote' -> 'dueOn'
+              )
+            ELSE COALESCE(dab.items -> 'dealNote', 'null'::jsonb)
+          END`;
+        const nextReplyDraft = sql`
+          CASE
+            WHEN pg_catalog.jsonb_typeof(dab.items -> 'replyDraft') = 'object'
+              THEN pg_catalog.jsonb_build_object(
+                'subject', ${bundleRedactStr(sql`(dab.items -> 'replyDraft' -> 'subject')`, 300)},
+                'body', ${bundleRedactStr(sql`(dab.items -> 'replyDraft' -> 'body')`, 4000)},
+                'conversationId', dab.items -> 'replyDraft' -> 'conversationId'
+              )
+            ELSE COALESCE(dab.items -> 'replyDraft', 'null'::jsonb)
+          END`;
+        const nextProposedTask = sql`
+          CASE
+            WHEN pg_catalog.jsonb_typeof(dab.items -> 'proposedTask') = 'object'
+              THEN pg_catalog.jsonb_build_object(
+                'title', ${bundleRedactStr(sql`(dab.items -> 'proposedTask' -> 'title')`, 300)},
+                'description', ${bundleRedactStr(sql`(dab.items -> 'proposedTask' -> 'description')`, 1000)},
+                'dueOn', dab.items -> 'proposedTask' -> 'dueOn'
+              )
+            ELSE COALESCE(dab.items -> 'proposedTask', 'null'::jsonb)
+          END`;
+        await sql`
+          UPDATE ludy_crm.dy_action_bundle dab
+             SET items = pg_catalog.jsonb_build_object(
+                   'dealNote', ${nextDealNote},
+                   'replyDraft', ${nextReplyDraft},
+                   'proposedTask', ${nextProposedTask}
+                 ),
+                 updated_at = ${ctx.now}
+           WHERE dab.org_id = ${ctx.orgId}::uuid
+             AND dab.id = ANY(${redactIds}::uuid[])`.execute(ctx.trx);
+      }
+      add('ludy_crm.dy_action_bundle.items', bundleLocks.length);
     }
 
     // What stays, with its reason: the finder's answer after the erasure (the cleared values no longer match);

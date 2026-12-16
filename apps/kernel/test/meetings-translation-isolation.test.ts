@@ -378,6 +378,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_finance_document_request.sql',
       // #9550 (CRM manual activity log & unified deal timeline): org_purge restates the full table list adding ludy_crm.activity_log ahead of ludy_crm.deal.
       'ludy_crm_activity_log.sql',
+      // #9313 (Event-driven Dy action bundles): org_purge restates the full table list adding ludy_crm.dy_action_bundle ahead of ludy_crm.deal, preserving the meetings translation policy intact.
+      'ludy_kernel_dy_bundle_wake_and_queues.sql',
     ]);
   });
 });

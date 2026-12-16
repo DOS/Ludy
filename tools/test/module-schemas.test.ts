@@ -87,6 +87,10 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
     modules: ['notes'],
     why: "when a member opts a connection into real-title to-do write-back, the worker calls ludy_notes.todo_writeback_titles (ludy_worker-only definer) inside calendarWriteBackPlan, writtenCopyCuts, and calendarBusyAdd only when notes is installed and active (org_app_on) (#6753)",
   },
+  'packages/kernel/src/conversation-erase.ts': {
+    modules: ['crm'],
+    why: "scrubRemovedInboundBundles (#9313) scrubs and dismisses derived deal_inbound rows in ludy_crm.dy_action_bundle whenever an inbound message is removed on platform, erased, or purged (ADR-0031, migrations create the table; zero CRM rows is a fast no-op when CRM is off)",
+  },
   'packages/kernel/src/conversations.ts': {
     modules: ['crm'],
     why: "kernel.conversation.get checks ctx.installed('crm') and ctx.appEnabled('crm') before reading open deal title and earliest verified upcoming booking from ludy_crm.deal, ludy_crm.pipeline_stage, ludy_crm.booking, and ludy_crm.event_type for savedReplyContext merge fields (#9086), returning nulls when CRM is absent or disabled",
@@ -106,6 +110,10 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
   'packages/kernel/src/mail.ts': {
     modules: ['email'],
     why: 'kernel.mail.queue.begin checks ludy_email.subscription when ctx.installed(\'email\') is true and the queued marketing mail carries contactPointId and topicId, suppressing pre-queued Batch 2 messages immediately after one-click or preference topic opt-out (#543)',
+  },
+  'packages/kernel/src/mcp-conversations.ts': {
+    modules: ['crm'],
+    why: "kernel.mcp.conversation_context checks ctx.installed('crm') and ctx.appEnabled('crm') before reading up to 5 open deals in ludy_crm.deal and ludy_crm.pipeline_stage for the thread's party (#9313), returning empty openDeals when CRM is absent or disabled",
   },
   'packages/kernel/src/mcp-wake.ts': {
     modules: ['meetings'],

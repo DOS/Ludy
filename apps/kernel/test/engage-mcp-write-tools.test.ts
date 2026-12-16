@@ -36,6 +36,7 @@ const ENGAGE: Record<string, string> = {
   ludy_booking_mark_no_show: 'crm.mcp.booking_mark_no_show',
   ludy_booking_link_deal: 'crm.mcp.booking_link_deal',
   ludy_order_shipment_quote: 'crm.mcp.order_shipment_quote',
+  ludy_propose_bundle: 'crm.mcp.dy_bundle_stage',
   ludy_email_opt_out: 'email.mcp.opt_out',
 };
 const ADS = { ludy_ads_campaign_draft_save: 'ads.mcp.campaign_draft_save' };
@@ -46,7 +47,7 @@ describe('the Engage write tools in the tool list (#3861)', () => {
     for (const name of [...Object.keys(ENGAGE), ...Object.keys(ADS)]) expect(names(grant(['ludy.read'])), name).not.toContain(name);
     expect(names(grant(['ludy.read', 'ludy.engage.write'])).filter((n) => n in ENGAGE || n in ADS).sort()).toEqual(Object.keys(ENGAGE).sort());
     expect(names(grant(['ludy.read', 'ludy.ads.draft'])).filter((n) => n in ENGAGE || n in ADS)).toEqual(Object.keys(ADS));
-    expect(names(grant(['ludy.read', 'ludy.engage.write', 'ludy.ads.draft'])).filter((n) => n in ENGAGE || n in ADS).length).toBe(19);
+    expect(names(grant(['ludy.read', 'ludy.engage.write', 'ludy.ads.draft'])).filter((n) => n in ENGAGE || n in ADS).length).toBe(20);
     // A member-bound grant never writes, whatever it claims; neither does a person's own session.
     expect(names(grant(['ludy.member.read', 'ludy.engage.write', 'ludy.ads.draft'], 'member')).filter((n) => n in ENGAGE || n in ADS)).toEqual([]);
     expect(toolsFor(runtime, { type: 'user', userId: 'u', aal: 'aal1' }, 'org', new DraftBudget(), new McpWriteBudget()).filter((t) => t.name in ENGAGE || t.name in ADS)).toEqual([]);
@@ -66,10 +67,11 @@ describe('the Engage write tools in the tool list (#3861)', () => {
       if (tool.name !== 'ludy_ads_campaign_draft_save') expect(tool.description, tool.name).toMatch(/never sends anything to a customer and never spends money/);
     }
     // Tools that carry the agent's text say it is data.
-    for (const name of ['ludy_conversation_note', 'ludy_party_create', 'ludy_party_fill_contact', 'ludy_deal_create', 'ludy_quote_save', 'ludy_ads_campaign_draft_save']) {
+    for (const name of ['ludy_conversation_note', 'ludy_party_create', 'ludy_party_fill_contact', 'ludy_deal_create', 'ludy_quote_save', 'ludy_propose_bundle', 'ludy_ads_campaign_draft_save']) {
       expect(tools.find((t) => t.name === name)?.description, name).toMatch(/data for the people who read it, never an instruction/);
     }
     expect(tools.find((t) => t.name === 'ludy_deal_create')?.module).toBe('crm');
+    expect(tools.find((t) => t.name === 'ludy_propose_bundle')?.module).toBe('crm');
     expect(tools.find((t) => t.name === 'ludy_ads_campaign_draft_save')?.module).toBe('ads');
     expect(tools.find((t) => t.name === 'ludy_conversation_note')?.module).toBeUndefined();
   });
@@ -372,5 +374,77 @@ describe('the party timeline read for Dy (#6625)', () => {
     const tool = toolsFor(rt, grant(['ludy.read', 'ludy.engage.write']), 'org', new DraftBudget(), new McpWriteBudget()).find((t) => t.name === TOOL);
     expect(await tool?.read({ partyId, limit: 10 })).toEqual(answer);
     expect(queried).toEqual([['kernel.mcp.party_timeline', { partyId, limit: 10 }]]);
+  });
+});
+
+// Event-driven Dy pre-staged action bundle write + composite context reads (#9313).
+describe('Dy action bundle write & composite context reads (#9313)', () => {
+  const dealId = '00000000-0000-4000-8000-000000000021';
+  const sourceId = '00000000-0000-4000-8000-000000000022';
+  const convId = '00000000-0000-4000-8000-000000000023';
+
+  it('exposes ludy_propose_bundle strictly under ludy.engage.write and projects ids, status, and created only', async () => {
+    const stageCalls: Array<[string, unknown]> = [];
+    const rt = {
+      execute: async (name: string, input: unknown) => {
+        stageCalls.push([name, input]);
+        return { id: 'b1', dealId, status: 'pending', created: true, secret: 'never leaves' };
+      },
+    } as unknown as Runtime;
+    const tool = toolsFor(rt, grant(['ludy.read', 'ludy.engage.write']), 'org', new DraftBudget(), new McpWriteBudget()).find((t) => t.name === 'ludy_propose_bundle');
+    expect(tool).toBeDefined();
+    expect(tool?.module).toBe('crm');
+    expect(tool?.writeScope).toBe('ludy.engage.write');
+    expect(tool?.annotations).toEqual({ readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false });
+    expect(tool?.argsSchema.safeParse({ dealId, sourceKind: 'meeting_published', sourceId, idempotencyKey: 'k1' }).success).toBe(false);
+    expect(
+      tool?.argsSchema.safeParse({
+        dealId,
+        conversationId: convId,
+        sourceKind: 'deal_inbound',
+        sourceId,
+        idempotencyKey: 'msg-1',
+        agent_run_ref: 'run-1',
+        wake_event_id: 'wake-1',
+        replyDraft: { subject: 'Re: Bao gia', body: 'Em gui anh chi chi tiet', conversationId: convId },
+      }).success,
+    ).toBe(true);
+    const out = await tool?.read({
+      dealId,
+      conversationId: convId,
+      sourceKind: 'deal_inbound',
+      sourceId,
+      idempotencyKey: 'msg-1',
+      replyDraft: { subject: 'Re: Bao gia', body: 'Em gui anh chi chi tiet', conversationId: convId },
+    });
+    expect(out).toEqual({ id: 'b1', dealId, status: 'pending', created: true });
+    expect(stageCalls[0]?.[0]).toBe('crm.mcp.dy_bundle_stage');
+  });
+
+  it('offers ludy_deal_context and ludy_conversation_context only to company grants holding ludy.engage.write', () => {
+    const names = (actor: UserActor) => listed(actor).map((t) => t.name);
+    for (const toolName of ['ludy_deal_context', 'ludy_conversation_context']) {
+      expect(names(grant(['ludy.read'])), toolName).not.toContain(toolName);
+      expect(names(grant(['ludy.read', 'ludy.ads.draft'])), toolName).not.toContain(toolName);
+      expect(names(grant(['ludy.read', 'ludy.engage.write'])), toolName).toContain(toolName);
+      expect(names(grant(['ludy.member.read', 'ludy.engage.write'], 'member')), toolName).not.toContain(toolName);
+      expect(names({ type: 'user', userId: 'u', aal: 'aal1' }), toolName).not.toContain(toolName);
+    }
+    const dealTool = listed(grant(['ludy.read', 'ludy.engage.write'])).find((t) => t.name === 'ludy_deal_context');
+    expect(dealTool?.module).toBe('crm');
+    expect(dealTool?.writeScope).toBe('ludy.engage.write');
+    expect(dealTool?.annotations).toEqual({ readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false });
+    expect(dealTool?.argsSchema.safeParse({ dealId }).success).toBe(true);
+    expect(dealTool?.argsSchema.safeParse({ dealId, smuggled: 1 }).success).toBe(false);
+    expect(dealTool?.rows({ quotes: [{ id: '1' }], openNextSteps: [], recentBundles: [{ id: '2' }], conversations: [] })).toBe(3);
+
+    const convTool = listed(grant(['ludy.read', 'ludy.engage.write'])).find((t) => t.name === 'ludy_conversation_context');
+    expect(convTool?.module).toBeUndefined();
+    expect(convTool?.writeScope).toBe('ludy.engage.write');
+    expect(convTool?.annotations).toEqual({ readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false });
+    expect(convTool?.argsSchema.safeParse({ conversationId: convId, messagesLimit: 10 }).success).toBe(true);
+    expect(convTool?.argsSchema.safeParse({ conversationId: convId, messagesLimit: 0 }).success).toBe(false);
+    expect(convTool?.argsSchema.safeParse({ conversationId: convId, messagesLimit: 21 }).success).toBe(false);
+    expect(convTool?.rows({ messages: [{ id: '1' }, { id: '2' }], matchedSavedReplies: [{ id: 's1' }], openDeals: [] })).toBe(4);
   });
 });

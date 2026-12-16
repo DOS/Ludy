@@ -196,7 +196,7 @@ import { DomainError, conversationKey, defineCommand, defineQuery, newConversati
 import { acquireAdvisoryXactLock, acquireChannelLocksForStoredRow, advisoryLockKey } from './advisory-lock.ts';
 import { parseBusinessAccounts } from './channels.ts';
 import { conversationDraftOutcomes } from './conversation-draft-outcomes.ts';
-import { deleteOrphanIdentities, deleteThreads, EMAIL_REPLY_SOURCE, eraseConnectionConversations, eraseGoneProposals } from './conversation-erase.ts';
+import { deleteOrphanIdentities, deleteThreads, EMAIL_REPLY_SOURCE, eraseConnectionConversations, eraseGoneProposals, scrubRemovedInboundBundles } from './conversation-erase.ts';
 import { evaluateAwayReplyGate, formatAwayReplySetting, type AwayReplySettingRow } from './conversations-away-reply.ts';
 import { createMailMessage, unsubscribedEmailPartyIds } from './mail.ts';
 import { notifyMembers, ownersAndAdmins } from './notifications.ts';
@@ -2453,6 +2453,10 @@ async function ingestEvent(
       await ctx.trx.deleteFrom('ludy_kernel.conversation_attachment').where('org_id', '=', ctx.orgId).where('message_id', '=', existing.id).execute();
       // A draft Vy wrote from what the person has now removed goes stale with its text.
       await staleDrafts(ctx, existing.conversation_id);
+      await scrubRemovedInboundBundles(ctx, {
+        messageIds: [existing.id],
+        conversationIds: [existing.conversation_id],
+      });
     } else if (!event.removed && !existing.platform_removed_at) {
       const willEdit = Boolean(event.edited && existing.direction === 'in' && event.text !== '' && event.text !== existing.body);
       const willSyncHide = Boolean(event.hidden !== undefined && existing.direction === 'in');
@@ -2986,6 +2990,27 @@ async function ingestEvent(
   // them would be a notice for each reader.
   if (inbound && status === 'new' && (conversation.status !== 'new' || conversation.last_seq === 0) && (event.kind === 'email' || sentAt.getTime() > ctx.now.getTime() - NEW_NOTICE_AGE_MS)) {
     await routeNewConversation(ctx, conversation.id, conversation.assignee_user_id, seq);
+  }
+  if (
+    inbound &&
+    !event.removed &&
+    !event.edited &&
+    !predatesResolution &&
+    (event.kind === 'email' || event.kind === 'direct')
+  ) {
+    const resolvedPartyId = (event.kind === 'email' ? event.verified !== true : unverifiedSender) ? null : (conversation.party_id ?? linked?.party_id ?? null);
+    await ctx.emit('kernel.conversation.inbound_recorded', {
+      conversationId: conversation.id,
+      messageId: stored.id,
+      kind: event.kind,
+      provider,
+      partyId: resolvedPartyId,
+      occurredAt: activityAt.toISOString(),
+      isAutoReply: false,
+      fromBot: event.fromBot === true,
+      senderVerified: event.kind === 'email' ? event.verified === true : !unverifiedSender && resolvedPartyId !== null,
+      isHistorySync: observedTs !== null,
+    });
   }
   return 'stored';
 }
@@ -6222,11 +6247,11 @@ export const conversationRetentionSet = defineCommand({
 // Callers must lock affected conversation rows FOR UPDATE before calling so openDraft cannot race with the DELETE/UPDATE snapshot.
 async function deleteAuthoredMessages(ctx: CommandContext, authorIdentityIds: readonly string[]): Promise<number> {
   if (authorIdentityIds.length === 0) return 0;
-  const { rows } = await sql<{ count: string }>`
+  const { rows } = await sql<{ id: string; conversation_id: string }>`
     WITH gone AS (
       DELETE FROM ludy_kernel.conversation_message m
       WHERE m.org_id = ${ctx.orgId}::uuid AND m.author_identity_id = ANY(${authorIdentityIds}::uuid[])
-      RETURNING m.conversation_id
+      RETURNING m.id, m.conversation_id
     ),
     staled AS (
       UPDATE ludy_kernel.conversation_draft d
@@ -6235,8 +6260,14 @@ async function deleteAuthoredMessages(ctx: CommandContext, authorIdentityIds: re
         AND d.conversation_id IN (SELECT DISTINCT conversation_id FROM gone)
         AND d.state IN ('requested', 'live')
     )
-    SELECT pg_catalog.count(*)::text AS count FROM gone`.execute(ctx.trx);
-  return Number(rows[0]?.count ?? 0);
+    SELECT id, conversation_id FROM gone`.execute(ctx.trx);
+  if (rows.length > 0) {
+    await scrubRemovedInboundBundles(ctx, {
+      messageIds: rows.map((r) => r.id),
+      conversationIds: rows.map((r) => r.conversation_id),
+    });
+  }
+  return rows.length;
 }
 
 // Erases one customer at the org's request (a data subject asking, or the org's own decision): every thread of the person whose
@@ -6865,14 +6896,14 @@ export const conversationPurgeExpired = defineCommand({
     if (expiredTtMsgs.rows.length > 0) {
       const msgIds = expiredTtMsgs.rows.map((r) => r.id);
       const affectedConvIds = [...new Set(expiredTtMsgs.rows.map((r) => r.conversation_id))];
-      const { rows: goneRows } = await sql<{ n: string }>`
+      const { rows: goneRows } = await sql<{ id: string; conversation_id: string }>`
         WITH gone AS (
           DELETE FROM ludy_kernel.conversation_message m
           WHERE m.org_id = ${ctx.orgId}::uuid AND m.id = ANY (${msgIds}::uuid[])
-          RETURNING m.id
+          RETURNING m.id, m.conversation_id
         )
-        SELECT count(*)::text AS n FROM gone`.execute(ctx.trx);
-      purgedTtMessages = Number(goneRows[0]?.n ?? 0);
+        SELECT id, conversation_id FROM gone`.execute(ctx.trx);
+      purgedTtMessages = goneRows.length;
       if (purgedTtMessages > 0) {
         // If trimming expired messages left any TikTok Shop thread with zero messages remaining, delete that empty thread shell too.
         const emptyRemoved = await deleteThreads(
@@ -6880,6 +6911,10 @@ export const conversationPurgeExpired = defineCommand({
           sql`c.id = ANY (${affectedConvIds}::uuid[]) AND NOT EXISTS (SELECT 1 FROM ludy_kernel.conversation_message m WHERE m.org_id = c.org_id AND m.conversation_id = c.id)`,
         );
         emptiedTtThreads = emptyRemoved.threads;
+        await scrubRemovedInboundBundles(ctx, {
+          messageIds: goneRows.map((r) => r.id),
+          conversationIds: goneRows.map((r) => r.conversation_id),
+        });
         await eraseGoneProposals(ctx);
       }
     }

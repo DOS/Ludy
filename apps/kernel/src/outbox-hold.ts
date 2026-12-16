@@ -45,6 +45,7 @@ export const SELF_RECOVERING_EVENTS: ReadonlySet<string> = new Set([
 
 // The kernel events whose consumer is an app's job: file extraction is Finance's, and agent task GitHub sync is Projects's (#5159).
 const KERNEL_EVENT_APPS: Readonly<Record<string, string>> = {
+  'kernel.conversation.inbound_recorded': 'crm',
   'kernel.file.ingested': 'finance',
   'kernel.file.reextract_requested': 'finance',
   'kernel.task.github_transitioned': 'projects',

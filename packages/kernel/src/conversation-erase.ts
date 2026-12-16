@@ -9,6 +9,48 @@ import { DomainError, type CommandContext } from '@ludy/kernel-runtime';
 
 export const EMAIL_REPLY_SOURCE = 'kernel.conversation.reply';
 
+const SCRUBBED_DY_BUNDLE_ITEMS = JSON.stringify({
+  dealNote: { summary: '[đã xóa]', nextStep: null, dueOn: null },
+  replyDraft: null,
+  proposedTask: null,
+});
+
+// Scrubs derived deal_inbound Dy action bundles whenever any source or context message in the thread is removed or purged (#9313).
+export async function scrubRemovedInboundBundles(
+  ctx: CommandContext,
+  targets: { messageIds: readonly string[]; conversationIds?: readonly string[] },
+): Promise<number> {
+  const msgIds = [...new Set(targets.messageIds)];
+  const convIds = [...new Set(targets.conversationIds ?? [])];
+  if (msgIds.length === 0 && convIds.length === 0) return 0;
+  const { rows: targetsRows } = await sql<{ id: string }>`
+    SELECT id
+    FROM ludy_crm.dy_action_bundle
+    WHERE org_id = ${ctx.orgId}::uuid
+      AND source_kind = 'deal_inbound'
+      AND (
+        (${msgIds.length > 0} AND source_id = ANY(${msgIds}::uuid[]))
+        OR (${convIds.length > 0} AND conversation_id = ANY(${convIds}::uuid[]))
+      )
+      AND (
+        status = 'pending'
+        OR items IS DISTINCT FROM ${SCRUBBED_DY_BUNDLE_ITEMS}::jsonb
+      )
+    ORDER BY id
+    FOR UPDATE`.execute(ctx.trx);
+  if (targetsRows.length === 0) return 0;
+  const targetIds = targetsRows.map((r) => r.id);
+  await sql`
+    UPDATE ludy_crm.dy_action_bundle
+    SET items = ${SCRUBBED_DY_BUNDLE_ITEMS}::jsonb,
+        status = CASE WHEN status = 'pending' THEN 'dismissed' ELSE status END,
+        decided_at = CASE WHEN status = 'pending' THEN ${ctx.now} ELSE decided_at END,
+        updated_at = ${ctx.now}
+    WHERE org_id = ${ctx.orgId}::uuid
+      AND id = ANY(${targetIds}::uuid[])`.execute(ctx.trx);
+  return targetIds.length;
+}
+
 // Blanks, rejects (a pending one) and audits the Engage proposals that name a conversation or a message the org no longer has; run after the deletes. Answers how many.
 export async function eraseGoneProposals(ctx: CommandContext): Promise<number> {
   const { rows } = await sql<{ n: number }>`SELECT ludy_kernel.engage_proposal_erase_gone() AS n`.execute(ctx.trx);

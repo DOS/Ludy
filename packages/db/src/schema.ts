@@ -1487,6 +1487,20 @@ export type CrmActivityLogTable = Refine<
     outcome: (typeof CRM_ACTIVITY_OUTCOMES)[number] | null;
   }
 >;
+// Event-driven Dy pre-staged action bundles on deal-linked meetings and inbound emails (#9313).
+export const DY_BUNDLE_STATUSES = ['pending', 'applied', 'partially_applied', 'dismissed', 'expired'] as const;
+export const DY_BUNDLE_SOURCE_KINDS = ['meeting_published', 'deal_inbound'] as const;
+export const DY_BUNDLE_ORIGINS = ['builtin', 'mcp'] as const;
+export const DY_BUNDLE_COWORKERS = ['sales'] as const;
+export type CrmDyActionBundleTable = Refine<
+  G.CrmDyActionBundleTable,
+  {
+    source_kind: (typeof DY_BUNDLE_SOURCE_KINDS)[number];
+    origin: (typeof DY_BUNDLE_ORIGINS)[number];
+    coworker: Generated<(typeof DY_BUNDLE_COWORKERS)[number]>;
+    status: Generated<(typeof DY_BUNDLE_STATUSES)[number]>;
+  }
+>;
 // Contact import staging (#2229): a batch is staged until it is committed, cancelled or expired; a row is classified as
 // new, a duplicate of a party or of an earlier row, a conflict between two parties, or invalid.
 export const IMPORT_BATCH_STATUSES = ['staged', 'committed', 'cancelled', 'expired'] as const;
@@ -3739,6 +3753,7 @@ type Refined = Tables<{
   'ludy_crm.booking_zns_send': CrmBookingZnsSendTable;
   'ludy_crm.deal': CrmDealTable;
   'ludy_crm.deal_next_step': CrmDealNextStepTable;
+  'ludy_crm.dy_action_bundle': CrmDyActionBundleTable;
   'ludy_crm.event_type': CrmEventTypeTable;
   'ludy_crm.import_batch': CrmImportBatchTable;
   'ludy_crm.import_row': CrmImportRowTable;

@@ -1600,6 +1600,26 @@
       "outputSchemaSha256": "4e47ffa1ccb43fdb2c0ef0d284f679e602c457c20fbe9b01575ba7a7b8683e5a"
     },
     {
+      "name": "ludy_conversation_context",
+      "module": null,
+      "writeScope": "ludy.engage.write",
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "conversationId",
+        "messagesLimit"
+      ],
+      "required": [
+        "conversationId"
+      ],
+      "inputSchemaSha256": "d058cbd2fa0062349a82e4696f6cfda634805387c48b554edf3155a874b8d111",
+      "outputSchemaSha256": "26d750732adc645ecc620549002fa6603f85ee6bcf2767220c6ce841cf074f9b"
+    },
+    {
       "name": "ludy_conversation_follow_up",
       "module": null,
       "writeScope": "ludy.engage.write",
@@ -1853,6 +1873,25 @@
       ],
       "inputSchemaSha256": "6e8e6a13ab284a95ae3d0fe883d90efc6d76c45e6ba481749ab6588f8407f5cd",
       "outputSchemaSha256": "58eec024fe5bf4cbd11ad75ff6de442150053d0e1c3fd2e73f6db302605d497e"
+    },
+    {
+      "name": "ludy_deal_context",
+      "module": "crm",
+      "writeScope": "ludy.engage.write",
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "dealId"
+      ],
+      "required": [
+        "dealId"
+      ],
+      "inputSchemaSha256": "9f45d56ea61f2cbf3787e075d4a5502f15ff038edf82d204168851b020bdc18f",
+      "outputSchemaSha256": "5995dbb1c1eac9d88104e4fb2816c1b945dc2be206581dcf357fe96922b0f826"
     },
     {
       "name": "ludy_deal_create",
@@ -2904,6 +2943,38 @@
       "required": [],
       "inputSchemaSha256": "b116fdea5b63b6b5658cf92aff9e20783c689ee6302cd45f14e299746dacb857",
       "outputSchemaSha256": "e58dedbdbc0ac5e1d794c11d11fa2e368f41ca80c1a2cc16244cfc0da2a4c5b9"
+    },
+    {
+      "name": "ludy_propose_bundle",
+      "module": "crm",
+      "writeScope": "ludy.engage.write",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "agent_run_ref",
+        "conversationId",
+        "dealId",
+        "dealNote",
+        "idempotencyKey",
+        "proposedTask",
+        "replyDraft",
+        "sourceId",
+        "sourceKind",
+        "sourceOccurredAt",
+        "wake_event_id"
+      ],
+      "required": [
+        "dealId",
+        "idempotencyKey",
+        "sourceId",
+        "sourceKind"
+      ],
+      "inputSchemaSha256": "726aa8b6c678f025f8006e8256286232c1b298de9376f0bd0e4a82e190dca5ac",
+      "outputSchemaSha256": "2547706595bb6fb7f96d35df0b9663c401deb26097942e02087e205297f3dcc4"
     },
     {
       "name": "ludy_quote",

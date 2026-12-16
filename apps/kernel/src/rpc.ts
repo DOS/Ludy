@@ -4997,6 +4997,11 @@ export function createRpcHandler(
         get: os.crm.dealSetting.get.handler(({ context }) => inCrm(context, (orgId, actor) => runtime.query('crm.deal_setting.get', {}, { actor, orgId }))),
         set: os.crm.dealSetting.set.handler(crmCommand('crm.deal_setting.set')),
       },
+      dyBundles: {
+        list: os.crm.dyBundles.list.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.dy_bundle.list', input, { actor, orgId }))),
+        approve: os.crm.dyBundles.approve.handler(crmCommand('crm.dy_bundle.approve')),
+        dismiss: os.crm.dyBundles.dismiss.handler(crmCommand('crm.dy_bundle.dismiss')),
+      },
       // Quotes of a deal (#2693): reads for every role, writes for the roles that write deals; no command sends anything.
       quotes: {
         list: os.crm.quotes.list.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.quote.list', input, { actor, orgId }))),

@@ -684,12 +684,14 @@ export const createTask = defineCommand({
 
 // A task a person gives, from kernel.task.create or from a module's helper below. source_ref is never the caller's
 // input: kernel.task.get attaches the proposal a `kernel.proposal` reference names, so only kernel code chooses it.
-function stripNoteFromSource(sourceRef: unknown): Record<string, unknown> | null {
+function stripSourceRefKeys(sourceRef: unknown, keys: ReadonlySet<string>): Record<string, unknown> | null {
   if (typeof sourceRef !== 'object' || sourceRef === null || Array.isArray(sourceRef)) return null;
   const obj = sourceRef as Record<string, unknown>;
-  if (!('noteFromSource' in obj)) return obj;
-  const { noteFromSource: _omitted, ...rest } = obj;
-  return rest;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (!keys.has(k)) out[k] = v;
+  }
+  return out;
 }
 
 async function insertHumanTask(
@@ -877,6 +879,7 @@ export const createTaskFromSource = defineCommand({
     title: zTaskTitle,
     // Optional text for the task's description (the CRM deal update keeps its meeting note here, #6037); absent or null leaves it empty.
     description: z.string().max(10000).nullable().optional(),
+    titleFromSource: z.boolean().optional(),
     positionId: zId.nullable(),
     due: z.iso.datetime({ offset: true }).nullable(),
   }),
@@ -896,12 +899,18 @@ export const createTaskFromSource = defineCommand({
       if (!thread) throw new DomainError('CONVERSATION_NOT_FOUND', 404, 'Không tìm thấy hội thoại này');
     }
     const hasSourceNote = typeof input.description === 'string' && input.description.length > 0;
+    const hasSourceTitle = input.titleFromSource === true;
     const created = await insertHumanTask(ctx, {
       title: input.title,
       description: input.description ?? null,
       assigneePositionId: input.positionId,
       due: input.due,
-      sourceRef: { type: input.sourceType, id: input.sourceId, ...(hasSourceNote ? { noteFromSource: true } : {}) },
+      sourceRef: {
+        type: input.sourceType,
+        id: input.sourceId,
+        ...(hasSourceNote ? { noteFromSource: true } : {}),
+        ...(hasSourceTitle ? { titleFromSource: true } : {}),
+      },
       tainted: true,
     });
     ctx.audit({ taskId: created.taskId, sourceType: input.sourceType, sourceId: input.sourceId, positionId: input.positionId });
@@ -1135,15 +1144,19 @@ export const updateTask = defineCommand({
       }
     }
     const nextTitle = input.title !== undefined ? input.title : before.title;
+    const titleChanged = nextTitle !== before.title;
     const nextDescription = input.description !== undefined ? input.description : before.description;
     const descriptionChanged = nextDescription !== before.description;
     const beforeSourceRef =
       typeof before.source_ref === 'object' && before.source_ref !== null && !Array.isArray(before.source_ref)
         ? (before.source_ref as Record<string, unknown>)
         : null;
-    // Once a person edits a task's description, it becomes their own text rather than a raw meeting note (#6245).
-    const clearNoteFromSource = descriptionChanged && beforeSourceRef?.noteFromSource === true;
-    const nextSourceRef = clearNoteFromSource ? stripNoteFromSource(beforeSourceRef) : null;
+    // Once a person edits a task's description or title, the edited field becomes their own text rather than raw meeting copy (#6245, #9313).
+    const keysToStrip = new Set<string>();
+    if (descriptionChanged && beforeSourceRef?.noteFromSource === true) keysToStrip.add('noteFromSource');
+    if (titleChanged && beforeSourceRef?.titleFromSource === true) keysToStrip.add('titleFromSource');
+    const clearSourceFlags = keysToStrip.size > 0;
+    const nextSourceRef = clearSourceFlags ? stripSourceRefKeys(beforeSourceRef, keysToStrip) : null;
     const nextDue = input.due !== undefined ? input.due : before.due?.toISOString() ?? null;
     const beforeDue = before.due?.toISOString() ?? null;
     const beforeChecklist = parseTaskChecklist(before.checklist);
@@ -1167,7 +1180,7 @@ export const updateTask = defineCommand({
           assignee_position_id: nextPositionId,
           due: nextDue,
           checklist: nextChecklistJson,
-          ...(clearNoteFromSource ? { source_ref: JSON.stringify(nextSourceRef) } : {}),
+          ...(clearSourceFlags ? { source_ref: JSON.stringify(nextSourceRef) } : {}),
           // A stale lease left after its run expired is cleared when the seat moves.
           ...(seatChanged ? { checkout_run_id: null, lock_expires_at: null } : {}),
         })

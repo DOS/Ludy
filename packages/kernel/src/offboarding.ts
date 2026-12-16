@@ -256,6 +256,10 @@ export const EXPORT_TABLES = {
   'crm.deal': { from: 'ludy_crm.deal', omit: [] },
   'crm.deal_next_step': { from: 'ludy_crm.deal_next_step', omit: [] },
   'crm.deal_setting': { from: 'ludy_crm.deal_setting', omit: [] },
+  'crm.dy_action_bundle': {
+    from: "(SELECT dab.* FROM ludy_crm.dy_action_bundle dab WHERE dab.source_kind <> 'meeting_published' OR EXISTS (SELECT 1 FROM ludy_kernel.meeting_export_rows() m WHERE m.org_id = dab.org_id AND m.id = dab.source_id))",
+    omit: ['idempotency_key', 'agent_run_ref', 'wake_event_id', 'ai_grant_id'],
+  },
   'crm.quote': { from: 'ludy_crm.quote', omit: [] },
   'crm.quote_line': { from: 'ludy_crm.quote_line', omit: [] },
   'crm.quote_link': { from: 'ludy_crm.quote_link', omit: ['token_sha256'] },

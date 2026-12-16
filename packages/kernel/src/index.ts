@@ -57,7 +57,7 @@ export { captureCallKey, setMeetingPlatformVideoImport, zMeetingPlatformConnect,
 export * from './numbering.ts';
 export * from './manifest.ts';
 export { zMcpPartiesInput } from './mcp.ts';
-export { zMcpConversationsInput, zMcpConversationInput } from './mcp-conversations.ts';
+export { zMcpConversationsInput, zMcpConversationInput, type McpConversationContext } from './mcp-conversations.ts';
 export { zMcpSavedRepliesInput } from './mcp-saved-replies.ts';
 export { zMcpMyProposalsInput } from './mcp-my-proposals.ts';
 export type { McpMyTasks } from './mcp-my-tasks.ts';

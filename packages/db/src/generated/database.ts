@@ -48,6 +48,7 @@ export interface LudyCrmSchema {
   'ludy_crm.deal': CrmDealTable;
   'ludy_crm.deal_next_step': CrmDealNextStepTable;
   'ludy_crm.deal_setting': CrmDealSettingTable;
+  'ludy_crm.dy_action_bundle': CrmDyActionBundleTable;
   'ludy_crm.event_type': CrmEventTypeTable;
   'ludy_crm.import_batch': CrmImportBatchTable;
   'ludy_crm.import_row': CrmImportRowTable;
@@ -1140,6 +1141,34 @@ export interface CrmDealTable {
   referred_by_party_id: string | null;
   referred_by_origin: ColumnType<string, string | undefined, NotGranted>;
   referral_won_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+}
+
+/** ludy_crm.dy_action_bundle */
+export interface CrmDyActionBundleTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  deal_id: ColumnType<string, string, NotGranted>;
+  party_id: ColumnType<string, string, NotGranted>;
+  conversation_id: string | null;
+  source_kind: ColumnType<string, string, NotGranted>;
+  source_id: ColumnType<string, string, NotGranted>;
+  source_occurred_at: ColumnType<Date, Date | string, NotGranted>;
+  idempotency_key: ColumnType<string | null, string | null, NotGranted>;
+  origin: ColumnType<string, string, NotGranted>;
+  coworker: ColumnType<string, string | undefined, NotGranted>;
+  tainted: ColumnType<boolean, boolean | undefined, NotGranted>;
+  ai_grant_id: ColumnType<string | null, string | null, NotGranted>;
+  agent_run_ref: ColumnType<string | null, string | null, NotGranted>;
+  wake_event_id: ColumnType<string | null, string | null, NotGranted>;
+  status: Generated<string>;
+  applied_items: Generated<string[]>;
+  edited_before_approve: Generated<boolean>;
+  items: ColumnType<unknown, string, string>;
+  decided_by: string | null;
+  decided_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  expires_at: ColumnType<Date, Date | string, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_crm.event_type */

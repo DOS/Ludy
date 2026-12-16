@@ -19,7 +19,7 @@ import { mcpConversationAssign, mcpConversationLinkContact, mcpConversationNote,
 import { CONVERSATION_INTENTS, type McpWriteScopeId } from '@ludy/kernel-contract';
 import { mcpAdsCampaignDraftSave } from '@ludy/mod-ads';
 import { mcpEmailCampaignDraftSave, mcpEmailCampaignRevise, mcpEmailOptOut, mcpEmailTemplateDraftSave } from '@ludy/mod-email';
-import { mcpBookingLinkDeal, mcpBookingMarkNoShow, mcpDealCreate, mcpDealMove, mcpDealUpdate, mcpNextStepDone, mcpNextStepSnooze, mcpOrderShipmentQuote, mcpQuoteRevise, mcpQuoteSave } from '@ludy/mod-crm';
+import { mcpBookingLinkDeal, mcpBookingMarkNoShow, mcpDealCreate, mcpDealMove, mcpDealUpdate, mcpDyBundleStage, mcpNextStepDone, mcpNextStepSnooze, mcpOrderShipmentQuote, mcpQuoteRevise, mcpQuoteSave } from '@ludy/mod-crm';
 import type { McpWriteBudget } from './mcp-write-limit.ts';
 import type { ToolDescriptor } from './mcp-protocol.ts';
 
@@ -327,6 +327,25 @@ export function engageWriteTools(runtime: Runtime, actor: UserActor, orgId: stri
         required: ['shipmentId', 'status'],
       },
       project: (v) => pick(v, ['shipmentId', 'status']),
+    }),
+    tool({
+      name: 'ludy_propose_bundle',
+      module: 'crm',
+      scope: ENGAGE,
+      title: 'Stage a pending Dy action bundle on an open deal',
+      description: `Stages ONE pending Dy Action Bundle (dealNote, replyDraft, and/or proposedTask) linked to an open sales deal for explicit human 1-click approval in Ludy. Requires a client \`idempotencyKey\` so retries never create duplicate cards; optional opaque \`agent_run_ref\` and \`wake_event_id\` are stored strictly as tainted provenance. NEVER writes CRM notes/tasks directly and NEVER sends customer messages or emails until a human explicitly approves the bundle in Ludy. ${TAINT}${LIMIT}${NEVER}`,
+      command: mcpDyBundleStage,
+      outputSchema: {
+        type: 'object',
+        properties: {
+          id: ID,
+          dealId: ID,
+          status: { enum: ['pending', 'applied', 'partially_applied', 'dismissed', 'expired'] },
+          created: { type: 'boolean' },
+        },
+        required: ['id', 'dealId', 'status', 'created'],
+      },
+      project: (v) => pick(v, ['id', 'dealId', 'status', 'created']),
     }),
     tool({
       name: 'ludy_ads_campaign_draft_save',

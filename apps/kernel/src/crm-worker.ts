@@ -414,3 +414,30 @@ export async function sweepShipmentTracking(deps: ShipmentTrackDeps): Promise<{ 
   }
   return { orgs, polled, changed };
 }
+
+const DY_BUNDLE_EXPIRE_ACTOR = { type: 'system' as const, component: 'crm.dy_bundle' };
+
+/** Daily TTL expiry pass marking stale pending Dy action bundles as 'expired' across CRM orgs (#9313). */
+export async function sweepExpiredDyBundles(deps: { runtime: Runtime; workerDb: Db }): Promise<{ orgs: number; expired: number }> {
+  let after: string | null = null;
+  let orgs = 0;
+  let expired = 0;
+  for (;;) {
+    const { rows } = await sql<{ org_id: string }>`SELECT org_id FROM ludy_crm.dy_bundle_expired_orgs(${after}::uuid, ${SWEEP_ORGS}::int)`.execute(deps.workerDb);
+    if (rows.length === 0) break;
+    for (const row of rows) {
+      try {
+        if (!(await deps.runtime.appOn(row.org_id, 'crm'))) continue;
+        const done = await deps.runtime.execute<{ expired: number }>('crm.dy_bundle.expire', {}, { actor: DY_BUNDLE_EXPIRE_ACTOR, orgId: row.org_id });
+        expired += done.expired;
+        orgs += 1;
+      } catch (error) {
+        console.warn(`[crm-dy-bundle-expire] org ${row.org_id.slice(0, 8)}`, error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error');
+      }
+    }
+    const last = rows.at(-1);
+    if (rows.length < SWEEP_ORGS || !last) break;
+    after = last.org_id;
+  }
+  return { orgs, expired };
+}

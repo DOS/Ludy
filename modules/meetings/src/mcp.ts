@@ -19,6 +19,7 @@ import { MCP_ACTIONS_MAX, MCP_DECISIONS_MAX, MCP_LINE_MAX, MCP_MEMBER_READ_SCOPE
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { foldQuery, matchLine, snippetAround } from './mcp-search.ts';
+import { filterOrgPublishedMeetingIds } from './dy-bundle-source.ts';
 import { vnDay } from './retention.ts';
 
 const GRANTORS: readonly MemberRole[] = ['owner', 'admin'];
@@ -435,7 +436,11 @@ export const mcpSearch = defineQuery({
   },
 });
 
-/** Internal company-grant batch visibility check called by projects.mcp.triage_summary via ctx.query; never exposed as a public MCP tool (#4493). */
+/**
+ * Internal company-grant batch visibility check called by projects.mcp.triage_summary and crm.mcp.dy_bundle_stage via ctx.query;
+ * never exposed as a public MCP tool (#4493, #9313). Works in both read and staged-write company grant contexts for org-visible
+ * published in-retention meetings without expanding modules/meetings/src/mcp.ts table references.
+ */
 export const mcpMeetingVisibleIds = defineQuery({
   name: 'meetings.mcp.visible_ids',
   input: zMeetingVisibleIdsInput,
@@ -443,12 +448,7 @@ export const mcpMeetingVisibleIds = defineQuery({
   mcp: { scope: 'ludy.read' },
   handler: async (ctx, input): Promise<{ visibleIds: string[] }> => {
     requireCompanyGrant(ctx);
-    if (input.meetingIds.length === 0) return { visibleIds: [] };
-    const rows = await visibleMeetings(ctx)
-      .select('m.id')
-      .where('m.id', 'in', [...new Set(input.meetingIds)])
-      .execute();
-    return { visibleIds: rows.map((r) => r.id) };
+    return { visibleIds: await filterOrgPublishedMeetingIds(ctx.trx, ctx.orgId, input.meetingIds) };
   },
 });
 

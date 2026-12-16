@@ -4,10 +4,10 @@ import { CompiledQuery, sql, type Transaction } from 'kysely';
 import pg from 'pg';
 import { PgBoss, type Db as BossDb, type SendOptions } from 'pg-boss';
 import type { Database, Db } from '@ludy/db';
-import { isBankFeedProviderId, MINUTES_PUBLISHED_EVENT, PROJECT_AUTOMATION_GOAL_FANOUT_MAX, PROJECT_AUTOMATION_WAKE_EVENT, PROPOSAL_DECIDED_EVENT, SUMMARY_READY_EVENT, TRACKER_ALERT_EVENT, vietnamToday } from '@ludy/kernel-contract';
+import { isBankFeedProviderId, MINUTES_PUBLISHED_EVENT, PROJECT_AUTOMATION_GOAL_FANOUT_MAX, PROJECT_AUTOMATION_WAKE_EVENT, PROPOSAL_DECIDED_EVENT, SUMMARY_READY_EVENT, TRACKER_ALERT_EVENT, vietnamToday, zConversationInboundRecordedEvent, zDyBundleGenerateRequestedEvent } from '@ludy/kernel-contract';
 import { DomainError, inboundKey, moduleOffOf, type AgentProgram, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
 import { KERNEL_NOTIFYING_EVENTS, PUSH_EVENTS, MCP_ENGAGE_READS_NOTICE_SWEEP_MS, MCP_PROPOSAL_NOTICE_SWEEP_MS, PROPOSAL_NUDGE_SWEEP_MS, TODAY_MAIL_SWEEP_MS, runAgentWake, sweepMcpEngageReadsNotices, sweepMcpProposalNotices, sweepProposalNudges, sweepTodayMail, type SealedChannelCredential, type UsageLimits, type ZaloBroadcastBeginResult } from '@ludy/kernel';
-import { NOOP_AGENT_PROVISIONING_PORT, aiDocumentFailure, type AdsCampaignWriter, type AgentProvisioningPort, type ConversationWriter, type InboxReader, type InvoiceReader } from '@ludy/agent';
+import { NOOP_AGENT_PROVISIONING_PORT, aiDocumentFailure, type AdsCampaignWriter, type AgentProvisioningPort, type ConversationWriter, type DyBundleWriter, type InboxReader, type InvoiceReader } from '@ludy/agent';
 import type { CalendarAdapter, ConversationAdapter, MeetingPlatformAdapter, OAuthHubSlug, Publisher, Refresher, ShippingCarrierAdapter } from '@ludy/channel';
 import type { OrderShipmentWorkerPayload } from '@ludy/mod-crm';
 import { postMessage, type WebhookTarget } from './alert.ts';
@@ -89,7 +89,8 @@ import { runBankStatementRetention } from './bank-statement-retention.ts';
 import { runMeetingsTranscribe, type MeetingsTranscribeDeps, type MeetingsTranscribeJob } from './meetings-transcribe.ts';
 import { runMeetingsLiveNotes, type MeetingsLiveNotesDeps, type MeetingsLiveNotesJob } from './meetings-live-notes.ts';
 import { createShredRefSync, pruneStaleBriefDrafts, pruneStaleCalendarAgenda, replayShreds, runMeetingsRetention, sweepMeetingMedia } from './meetings-retention.ts';
-import { CRM_BOOKING_PREP_CRON, CRM_DEAL_STALE_CRON, CRM_IMPORT_EXPIRE_CRON, CRM_SHIPMENT_STALE_CRON, CRM_SHIPMENT_TRACK_CRON, CRM_ZNS_STALE_CRON, listPendingShipmentQuotes, raiseCrmNextSteps, sweepBookingPrep, sweepBookingPrepEnded, sweepCrmImports, sweepCrmShipmentPii, sweepShipmentTracking, sweepStaleOrderShipments, sweepStaleZnsQueued } from './crm-worker.ts';
+import { CRM_BOOKING_PREP_CRON, CRM_DEAL_STALE_CRON, CRM_IMPORT_EXPIRE_CRON, CRM_SHIPMENT_STALE_CRON, CRM_SHIPMENT_TRACK_CRON, CRM_ZNS_STALE_CRON, listPendingShipmentQuotes, raiseCrmNextSteps, sweepBookingPrep, sweepBookingPrepEnded, sweepCrmImports, sweepCrmShipmentPii, sweepExpiredDyBundles, sweepShipmentTracking, sweepStaleOrderShipments, sweepStaleZnsQueued } from './crm-worker.ts';
+import { runDyBundleEval, runDyBundleGenerate, type DyBundleEvalJob, type DyBundleGenerateJob } from './dy-bundle-worker.ts';
 import { MEMBER_VY_SWEEP_CRON, MEMBER_VY_SWEEP_EXPIRE_SECONDS, MEMBER_VY_SWEEP_TZ, sweepMemberVyFormerMembers, sweepMemberVyResults } from './member-vy-worker.ts';
 import { MEMBER_VY_RUNS_SWEEP_CRON, runMemberVyRunsSweep } from './member-vy-runs-sweep.ts';
 import { COWORKER_PROVISION_SWEEP_CRON, COWORKER_PROVISION_SWEEP_EXPIRE_SECONDS, createCoworkerProvisionBackoff, sweepCoworkerProvisioning } from './coworker-provision-worker.ts';
@@ -949,6 +950,8 @@ export interface WorkerDeps {
   // The AI coworker's campaign drafts (ads W1b, #2295): the model that reads a member's brief and writes the creative part of a campaign; null runs without
   // AI (a request is settled as none with the code AI_OFF).
   adsCampaignWriter?: Pick<AdsCampaignWriter, 'draft'> | null;
+  // Event-driven Dy pre-staged action bundle writer (#9313); null stages deterministic fallback templates.
+  dyBundleWriter?: Pick<DyBundleWriter, 'generate'> | null;
   // Dy's words before a customer booking (#6512): the model that writes a short summary and points from a contact's deal facts; null prepares every booking as facts alone.
   bookingBriefReader?: Pick<InboxReader, 'meetingBrief'> | null;
   // Daily morning briefing Vy prep lines writer (#5073): wraps writeBrief({ feature: 'meetings.brief_daily' }) behind member-vy-ports.ts;
@@ -2138,6 +2141,8 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     await boss.work(QUEUES.crmDealStale, { batchSize: 1 }, async () => {
       const { orgs, raised } = await raiseCrmNextSteps({ runtime: deps.runtime, workerDb: deps.workerDb });
       if (raised > 0) console.log(`[crm-deal-stale] raised ${raised} next steps in ${orgs} orgs`);
+      const expired = await sweepExpiredDyBundles({ runtime: deps.runtime, workerDb: deps.workerDb });
+      if (expired.expired > 0) console.log(`[crm-dy-bundle-expire] expired ${expired.expired} bundles in ${expired.orgs} orgs`);
     });
     await boss.schedule(QUEUES.crmDealStale, CRM_DEAL_STALE_CRON, null, { tz: RETENTION_TZ, missed: 'once' });
     // Dy's brief before a customer booking (#6512): every 15 minutes, the confirmed bookings with a known contact that start within 18 hours, in the orgs that turned it on. A missed tick needs
@@ -2604,6 +2609,31 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       expireInSeconds: PUSH_JOB_EXPIRE_SECONDS,
     });
   };
+  // Event-driven Dy pre-staged action bundles (#9313): registered after wakeBroker/sendWake initialization.
+  await boss.work<DyBundleEvalJob>(QUEUES.crmDyBundleEval, { batchSize: 1 }, async ([job]) => {
+    if (!job) return;
+    const wakeActive = Boolean(wakeBroker && wakeBroker.id !== 'none');
+    await runDyBundleEval(
+      {
+        runtime: deps.runtime,
+        hasAiWriter: deps.dyBundleWriter !== null && deps.dyBundleWriter !== undefined,
+        wakeEnabled: wakeActive,
+        ...(wakeActive ? { sendWake } : {}),
+      },
+      job.data,
+    );
+  });
+  await boss.work<DyBundleGenerateJob>(QUEUES.crmDyBundleGenerate, { batchSize: 1 }, async ([job]) => {
+    if (!job) return;
+    await runDyBundleGenerate(
+      {
+        runtime: deps.runtime,
+        dyBundleWriter: deps.dyBundleWriter ?? null,
+        meter: deps.dyBundleWriter ? aiMeter : null,
+      },
+      job.data,
+    );
+  });
   if (wakeBroker && wakeBroker.id !== 'none') {
     await boss.work<WakeJob>(QUEUES.mcpWake, { batchSize: 1, includeMetadata: true }, async ([job]) => {
       if (!job) return;
@@ -5489,6 +5519,47 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   singletonKey: jobKey(row.org_id, QUEUES.crmOrderShipmentCreate, shipmentId),
                   retryLimit: 0,
                 });
+              }
+              if (crm && row.type === 'crm.dy_bundle.generate_requested') {
+                const genParsed = zDyBundleGenerateRequestedEvent.safeParse(row.payload);
+                if (!genParsed.success) return null;
+                return boss.send(
+                  QUEUES.crmDyBundleGenerate,
+                  { orgId: row.org_id, ...genParsed.data } satisfies DyBundleGenerateJob,
+                  {
+                    singletonKey: jobKey(row.org_id, QUEUES.crmDyBundleGenerate, genParsed.data.bundleKey),
+                    retryLimit: 2,
+                    retryDelay: 15,
+                    retryBackoff: true,
+                  },
+                );
+              }
+              if (crm && row.type === 'kernel.conversation.inbound_recorded') {
+                const evParsed = zConversationInboundRecordedEvent.safeParse(row.payload);
+                if (evParsed.success) {
+                  await boss.send(
+                    QUEUES.crmDyBundleEval,
+                    { orgId: row.org_id, eventId: row.event_id, sourceKind: 'deal_inbound', payload: evParsed.data } satisfies DyBundleEvalJob,
+                    {
+                      singletonKey: jobKey(row.org_id, QUEUES.crmDyBundleEval, row.event_id),
+                      retryLimit: 2,
+                      retryDelay: 10,
+                      retryBackoff: true,
+                    },
+                  );
+                }
+              }
+              if (crm && deps.runtime.installed('meetings') && row.type === MINUTES_PUBLISHED_EVENT) {
+                await boss.send(
+                  QUEUES.crmDyBundleEval,
+                  { orgId: row.org_id, eventId: row.event_id, sourceKind: 'meeting_published' } satisfies DyBundleEvalJob,
+                  {
+                    singletonKey: jobKey(row.org_id, QUEUES.crmDyBundleEval, row.event_id),
+                    retryLimit: 2,
+                    retryDelay: 10,
+                    retryBackoff: true,
+                  },
+                );
               }
               if (social && row.type === 'social.link_preview.requested') {
                 const previewId = String(row.payload.preview_id);
