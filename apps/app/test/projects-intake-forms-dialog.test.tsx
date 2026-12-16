@@ -42,6 +42,7 @@ const PROJECT_1 = '10000000-0000-4000-8000-000000000001';
 const PROJECT_2 = '10000000-0000-4000-8000-000000000002';
 const FORM_A_ID = '20000000-0000-4000-8000-000000000001';
 const FORM_B_ID = '20000000-0000-4000-8000-000000000002';
+const USER_1 = '30000000-0000-4000-8000-000000000001';
 
 function makeForm(overrides: Partial<ProjectIntakeFormItem> = {}): ProjectIntakeFormItem {
   return {
@@ -59,10 +60,24 @@ function makeForm(overrides: Partial<ProjectIntakeFormItem> = {}): ProjectIntake
     expiresAt: null,
     revokedAt: null,
     state: 'live',
+    createdBy: USER_1,
+    createdByName: 'Test User',
     canManage: true,
     createdAt: '2026-12-01T00:00:00.000Z',
     updatedAt: '2026-12-01T00:00:00.000Z',
     ...overrides,
+  };
+}
+
+function makeListResult(
+  projectId: string,
+  forms: ProjectIntakeFormItem[],
+): ProjectIntakeFormListResult {
+  return {
+    projectId,
+    canWrite: true,
+    canManage: true,
+    forms,
   };
 }
 
@@ -107,7 +122,7 @@ vi.mock('../src/lib/api.ts', async () => {
   const dispatchQuery = async (fullPath: string, input: Record<string, unknown>) => {
     if (fullPath === 'projects.intakeForms.list') {
       const pid = String(input.projectId ?? '');
-      return rpcControls.listByProject.get(pid) ?? { forms: [], canWrite: true };
+      return rpcControls.listByProject.get(pid) ?? makeListResult(pid, []);
     }
     return {};
   };
@@ -391,7 +406,7 @@ describe('ProjectIntakeFormsDialog & PublicIntakeFormCard regressions (#8816)', 
 
     const formA = makeForm({ id: FORM_A_ID, title: 'Form A' });
     const formB = makeForm({ id: FORM_B_ID, title: 'Form B' });
-    rpcControls.listByProject.set(PROJECT_1, { forms: [formA, formB], canWrite: true });
+    rpcControls.listByProject.set(PROJECT_1, makeListResult(PROJECT_1, [formA, formB]));
 
     const container = new FakeDomNode(1, 'div');
     body.appendChild(container);
@@ -649,7 +664,7 @@ describe('ProjectIntakeFormsDialog & PublicIntakeFormCard regressions (#8816)', 
 
     const deferredProjectCreate = createDeferred<{ form: ProjectIntakeFormItem; intakePath: string }>();
     rpcControls.createQueue.push(() => deferredProjectCreate.promise);
-    rpcControls.listByProject.set(PROJECT_2, { forms: [], canWrite: true });
+    rpcControls.listByProject.set(PROJECT_2, makeListResult(PROJECT_2, []));
 
     await act(async () => {
       root.render(
@@ -763,7 +778,7 @@ describe('ProjectIntakeFormsDialog & PublicIntakeFormCard regressions (#8816)', 
 
     const formA = makeForm({ id: FORM_A_ID, title: 'Form A' });
     const formB = makeForm({ id: FORM_B_ID, title: 'Form B' });
-    rpcControls.listByProject.set(PROJECT_1, { forms: [formA, formB], canWrite: true });
+    rpcControls.listByProject.set(PROJECT_1, makeListResult(PROJECT_1, [formA, formB]));
 
     const tokenA = 'a'.repeat(43);
     const tokenB = 'b'.repeat(43);
