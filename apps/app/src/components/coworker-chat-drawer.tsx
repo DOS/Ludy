@@ -5,15 +5,7 @@
 import { isImeComposing } from '../lib/ime.ts';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import {
-  useEffect,
-  useId,
-  useRef,
-  useState,
-  type FormEvent,
-  type KeyboardEvent,
-  type RefObject,
-} from 'react';
+import { useEffect, useId, useRef, useState, forwardRef, useImperativeHandle, type FormEvent, type KeyboardEvent, type RefObject } from 'react';
 import { useTranslations } from 'use-intl';
 import { COWORKER_ROSTER, type AiMeter as AiMeterData } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -100,14 +92,14 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
   onClose,
   composerRef,
   embedded = false,
-, hideComposer = false}, ref) {
+  hideComposer = false
+}, ref) {
   const t = useTranslations('coworkerChat');
   const queryClient = useQueryClient();
   const coworkerNames = useCoworkerNames();
   const internalComposerRef = useRef<HTMLTextAreaElement>(null);
   const textareaRef = composerRef ?? internalComposerRef;
   const inputId = useId();
-  useImperativeHandle(ref, () => ({ submitMessage, isStreaming }));
   const statusId = useId();
 
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
@@ -169,8 +161,9 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     hydratedThreadRef.current = null;
     setIsStreaming(false);
     setActiveThreadId(null);
+    setDraftText('');
     setDraftNewThread(false);
-        setChatState(createInitialChatState());
+    setChatState(createInitialChatState());
     setTurnErrorCode(null);
     setActionError(null);
     setInterruptedNotice(false);
@@ -378,8 +371,9 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
 
   const submitMessage = async (overrideText?: string) => {
     const trimmed = (overrideText ?? draftText).trim();
-    if (!overrideText)     if (!trimmed || isStreaming || status !== 'ready' || coworkersQuery.data?.enabled !== true) return;
-        setActionError(null);
+    if (!trimmed || isStreaming || status !== 'ready' || coworkersQuery.data?.enabled !== true) return;
+    if (!overrideText) setDraftText('');
+    setActionError(null);
     setTurnErrorCode(null);
     setInterruptedNotice(false);
     setIsStreaming(true);
@@ -459,6 +453,8 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     event.preventDefault();
     void submitMessage();
   };
+
+  useImperativeHandle(ref, () => ({ submitMessage, isStreaming }));
 
   const handleComposerKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === 'Enter' && !event.shiftKey && !isImeComposing(event)) {

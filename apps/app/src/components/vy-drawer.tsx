@@ -18,7 +18,8 @@ import { CoworkerChatPanel } from './coworker-chat-drawer.tsx';
 import { CoworkerAttribution, ProposalSurface } from './proposal-surface.tsx';
 
 import { TodayBrief } from './today-brief.tsx';
-import { queueRows, todayItemPath } from '../lib/today.ts';
+import { queueRows } from '../lib/today.ts';
+import { todayItemPath } from './today-list.tsx';
 import { todayCoworkerKey, sortTodayItems, todayCurrency } from '@ludy/kernel-contract';
 import { TodayMailSetting } from './today-mail-setting.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -106,6 +107,7 @@ export function VyDrawerBody({
   prompt?: string | null | undefined;
   canApproveFinance?: boolean | undefined;
 }) {
+  const t = useTranslations('nav.vyDrawer');
   const tv = useTranslations('overview.vy.chips');
   const f = useFormat();
   const title = useTitle();
@@ -137,8 +139,12 @@ export function VyDrawerBody({
       if (!draftText.trim()) return;
       
       if (status === 'ready' && chatPanelRef.current) {
-        chatPanelRef.current.submitMessage(draftText);
-        setDraftText('');
+        if (!chatPanelRef.current.isStreaming) {
+          if (!chatPanelRef.current?.isStreaming) {
+          chatPanelRef.current?.submitMessage(draftText);
+          setDraftText('');
+        }
+        }
       } else {
         // Offline deterministic handling is inline in the feed. We keep the draftText so matched targets render.
       }
@@ -149,29 +155,30 @@ export function VyDrawerBody({
   const rows = queueRows(sortedItems);
 
   // Apply warning flags to proposals
+  const totalProposalWarns = sortedItems.filter(i => i.annotates === 'proposal' && i.severity === 'warn').reduce((sum, i) => sum + (i.count ?? 1), 0);
   const itemsWithAnnotations = rows.map(item => {
     if (item.kind !== 'proposal') return item;
-    const warns = sortedItems.filter(i => i.annotates === 'proposal' && i.severity === 'warn').reduce((sum, i) => sum + (i.count ?? 1), 0);
-    return { ...item, _warns: warns };
+    return { ...item, _warns: totalProposalWarns };
   });
 
   const filteredTasks = itemsWithAnnotations.filter(item => {
     if (taskFilter === 'proposal') return item.kind === 'proposal';
-    if (taskFilter === 'suggested') return item.kind === 'flag' || item.kind === 'message' || item.kind === 'deadline';
-    if (taskFilter === 'scheduled') return false; // Handled by inline card
+    if (taskFilter === 'suggested') return item.kind === 'flag' || item.kind === 'message';
+    if (taskFilter === 'scheduled') return item.kind === 'deadline';
     return true;
   });
 
   return (
     <div data-slot="vy-drawer-body" className="flex h-full flex-col">
       <div className="flex-none px-5 pt-4 pb-2 border-b border-border">
-        <div focusgroup="tablist nomemory" aria-label="Vy Workspace" className="flex gap-2">
+        <div focusgroup="tablist nomemory" role="tablist" aria-label="Vy Workspace" className="flex gap-2">
           <Button
+            role="tab"
             type="button"
             variant={activeTab === 'feed' ? 'secondary' : 'ghost'}
             size="sm"
             aria-selected={activeTab === 'feed'}
-            focusgroupstart={activeTab === 'feed' ? true : undefined}
+            focusgroupstart={activeTab === 'feed' ? '' : undefined}
             onClick={() => setActiveTab('feed')}
             className={cn('relative', PHONE_TARGET)}
           >
@@ -181,11 +188,12 @@ export function VyDrawerBody({
             )}
           </Button>
           <Button
+            role="tab"
             type="button"
             variant={activeTab === 'tasks' ? 'secondary' : 'ghost'}
             size="sm"
             aria-selected={activeTab === 'tasks'}
-            focusgroupstart={activeTab === 'tasks' ? true : undefined}
+            focusgroupstart={activeTab === 'tasks' ? '' : undefined}
             onClick={() => setActiveTab('tasks')}
             className={cn('relative', PHONE_TARGET)}
           >
@@ -199,7 +207,7 @@ export function VyDrawerBody({
 
       <div className="flex-1 overflow-y-auto p-5 space-y-4">
         {activeTab === 'feed' && (
-          <div role="tabpanel" tabIndex={0} aria-label="{t('feedTab')}" className="space-y-4 outline-none">
+          <div role="tabpanel" tabIndex={0} aria-label={t('feedTab')} className="space-y-4 outline-none">
             <TodayBrief slug={slug} items={sortedItems} name={gmName} />
             
             <TodayMailSetting />
@@ -242,7 +250,7 @@ export function VyDrawerBody({
           </div>
         )}
 
-        <div role="tabpanel" hidden={activeTab !== 'tasks' ? 'until-found' : undefined} aria-label="{t('tasksTab')}" className="space-y-4 outline-none">
+        <div role="tabpanel" hidden={activeTab !== 'tasks' ? 'until-found' : undefined} aria-label={t('tasksTab')} className="space-y-4 outline-none">
           <div className="flex flex-wrap gap-2">
             <Button size="xs" variant={taskFilter === 'all' ? 'secondary' : 'outline'} onClick={() => setTaskFilter('all')}>{t('filterAll')}</Button>
             <Button size="xs" variant={taskFilter === 'proposal' ? 'secondary' : 'outline'} onClick={() => setTaskFilter('proposal')}>{t('filterProposal')}</Button>
@@ -278,7 +286,7 @@ export function VyDrawerBody({
       </div>
 
       <div className="shrink-0 border-t border-border bg-card p-4">
-        <label htmlFor="vy-drawer-composer" className="sr-only">Nhập lệnh cho Vy</label>
+        <label htmlFor="vy-drawer-composer" className="sr-only">{t('composerPlaceholder', { name: gmName })}</label>
         <Textarea
           id="vy-drawer-composer"
           ref={composerRef}
@@ -304,11 +312,11 @@ export function VyDrawer({
   gmName,
   canUseVy,
   permissionsLoaded,
-  _canViewAiBudgets,
+  canViewAiBudgets,
   aiMeter,
   todayItems,
-  _todayLoading = false,
-  _todayError = null,
+  todayLoading = false,
+  todayError = null,
   role,
   modules,
   prompt = null,
