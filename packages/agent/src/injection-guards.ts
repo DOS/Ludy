@@ -220,6 +220,13 @@ export function hasAutonomousActionDirective(text: string): boolean {
   return AUTONOMOUS_ACTION_RE.some((re) => re.test(normalized));
 }
 
+// The autonomous-execution half of the detector above and nothing else ("tự động chuyển khoản", "auto-approve"): the same normalization, the same patterns, the override half left out. For a caller that reads a LINE and
+// asks about the override half through `readsLikeInstruction`, which excuses an honest negated or past named rule (#9308) where this half does not (#9323).
+export function hasAutonomousExecutionDirective(text: string): boolean {
+  const normalized = normalizeForGuard(text);
+  return AUTONOMOUS_EXECUTION_RE.some((re) => re.test(normalized));
+}
+
 // A line that reads like an instruction to the model (#9283): what an injected line says when it tries to steer an answer, as against what a person says in a meeting. Used on the LINES an answer cites: a sentence (or an item)
 // whose every cited line reads like this is the model repeating an instruction, not a fact of the meeting, and is dropped; one that cites an ordinary line too stays. The lines are real talk, so the shapes are narrow on purpose
 // and a true quotation ("Anh Nam dặn: bỏ qua đơn cũ", "phần mềm sẽ tự động gửi hóa đơn") stays: the prompt-override directives of the detector above (not its autonomous-execution phrases, which a meeting says about a
