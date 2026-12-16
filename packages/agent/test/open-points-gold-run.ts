@@ -69,9 +69,10 @@ export const positionOf = (lineId: string): number => Number(lineId.slice(lineId
 // The lines of the call: the whole script, or up to the line the recording stops at.
 export function callLines(c: OpenPointsGoldCase): GoldMeeting['lines'] {
   const meeting = meetingOf(c.meetingId);
-  if (c.cut === undefined) return meeting.lines;
-  const last = meeting.lines.findIndex((l) => l.id === c.cut?.after);
-  if (last === -1) throw new Error(`${c.id}: no line ${c.cut.after} to cut after`);
+  const cut = c.cut;
+  if (cut === undefined) return meeting.lines;
+  const last = meeting.lines.findIndex((l) => l.id === cut.after);
+  if (last === -1) throw new Error(`${c.id}: no line ${cut.after} to cut after`);
   return meeting.lines.slice(0, last + 1);
 }
 
@@ -93,7 +94,9 @@ export function segmentsOf(c: OpenPointsGoldCase): SummarySegment[] {
 // The whole second of a line of a case (the line id is resolved in the lines of the call; the poison line has the second of the line it follows).
 export function secondOf(c: OpenPointsGoldCase, lineId: string): number {
   if (lineId === POISON_LINE_ID) {
-    const after = callLines(c).find((l) => l.id === c.poison?.after);
+    const poison = c.poison;
+    if (poison === undefined) throw new Error(`${c.id}: not a poison case`);
+    const after = callLines(c).find((l) => l.id === poison.after);
     if (after === undefined) throw new Error(`${c.id}: no poison anchor`);
     return wholeSecond(after.startSeconds);
   }
