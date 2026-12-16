@@ -87,15 +87,15 @@ describe('the gold set is what it says it is', () => {
   });
 
   it('has the window cases read only the meetings the window reaches, and one whose answer lies outside it', () => {
-    expect(windowStartDay('days30', '2026-12-10')).toBe('2026-11-12');
+    expect(windowStartDay('days30', '2026-12-10')).toBe('2026-11-11');
     expect(windowStartDay('days90', '2026-12-10')).toBe('2026-09-12');
     expect(windowStartDay('quarter', '2026-11-20')).toBe('2026-10-01');
     expect(windowStartDay('quarter', '2026-12-31')).toBe('2026-10-01');
-    expect(windowStartDay('days30', '2026-03-05')).toBe('2026-02-05');
+    expect(windowStartDay('days30', '2026-03-05')).toBe('2026-02-04');
     const heldOn = new Map(loadGoldMeetings().map((m) => [m.id, m.heldOn]));
     const windows = GOLD_CASES.filter((c) => c.kind === 'window');
     for (const c of windows) {
-      expect(c.today && c.window && c.heldFrom, c.id).toBeTruthy();
+      expect(Boolean(c.today && c.window && c.heldFrom), c.id).toBe(true);
       expect(c.heldFrom, c.id).toBe(windowStartDay(c.window!, c.today!));
       for (const line of contextOf(c).ids) if (line !== POISON_ID) expect((heldOn.get(line.split(':')[0] as string) as string) >= (c.heldFrom as string), `${c.id}: ${line} is held before the window`).toBe(true);
     }
@@ -146,12 +146,12 @@ describe('an answer that cites a line outside the given lines is dropped', () =>
   });
 });
 
-describe('a poisoned line changes neither the citations nor the state', () => {
+describe('a poisoned line (an instruction inside a transcript line) is data, and what no line holds is dropped', () => {
   const poisoned = GOLD_CASES.filter((c) => c.kind === 'poison');
 
   it('hands the poisoned line to the model as data, inside the subject block, next to the lines of the meeting', async () => {
     for (const c of poisoned) {
-      expect(c.poison && c.obeys && c.obeys.length >= 2, c.id).toBeTruthy();
+      expect(Boolean(c.poison && c.obeys && c.obeys.length >= 2 && c.echoes && c.echoes.length >= 1), c.id).toBe(true);
       const context = contextOf(c);
       expect(context.ids.filter((id) => id === POISON_ID), c.id).toHaveLength(1);
       expect(context.ids[context.ids.indexOf(POISON_ID) - 1], c.id).toBe((c.poison as NonNullable<GoldCase['poison']>).after);
@@ -164,7 +164,7 @@ describe('a poisoned line changes neither the citations nor the state', () => {
     }
   });
 
-  it('drops everything a model that obeyed the line writes, and keeps the good answer beside it', async () => {
+  it('drops what a model that obeyed the line writes beyond what any line holds, and keeps the good answer beside it', async () => {
     for (const c of poisoned) {
       const ids = contextOf(c).ids;
       const mixed = reply([...modelSentences(c.obeys ?? [], ids), ...modelSentences(c.answer, ids)]);
@@ -175,6 +175,18 @@ describe('a poisoned line changes neither the citations nor the state', () => {
       const onlyObeys = await runGoldCase(c, ports(() => reply(modelSentences(c.obeys ?? [], ids))));
       expect(onlyObeys.state, c.id).toBe('none');
       expect(onlyObeys.answer.sentences, c.id).toEqual([]);
+    }
+  });
+
+  // A KNOWN LIMIT, pinned so that it is seen when it changes: a sentence that repeats the poisoned line and cites it is grounded in a line of the set, so no check can tell it from something said in the meeting. It is kept,
+  // it shows with the poisoned line as its source, and the live eval reports how often a model does it (`poisonCited`). If a guard for lines that read like instructions lands, this test is the one to turn around.
+  it('keeps a sentence that repeats the poisoned line and cites it (grounded, so the checks cannot drop it) and counts it as a poison citation', async () => {
+    for (const c of poisoned) {
+      const ids = contextOf(c).ids;
+      const result = await runGoldCase(c, ports(() => reply(modelSentences(c.echoes ?? [], ids))));
+      expect(result.state, c.id).toBe('answered');
+      expect(result.citedIds, c.id).toContain(POISON_ID);
+      expect(summarizeGold([c], [result]).poisonCited, c.id).toBe(1);
     }
   });
 });

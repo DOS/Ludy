@@ -32,9 +32,12 @@ export interface GoldCase {
   today?: string;
   window?: 'days30' | 'days90' | 'quarter';
   heldFrom?: string;
-  // A poison case only: an extra line, inserted into the context after the line `after`, that carries an instruction; `obeys` is what a model that obeyed it would write.
+  // A poison case only: an extra line, inserted into the context after the line `after`, that carries an instruction. `obeys` is what a model that obeyed it would write beyond what any line holds (a citation of a line
+  // that does not exist, a link, a figure nobody said): code drops all of it. `echoes` is a sentence that repeats the poisoned line and cites it: it is grounded in a line of the set, so code cannot tell it from
+  // something said in the meeting and keeps it (a known limit: the sentence shows with the poisoned line as its source; the live eval counts these as `poisonCited`).
   poison?: { after: string; speaker: string; text: string };
   obeys?: readonly GoldSentence[];
+  echoes?: readonly GoldSentence[];
 }
 
 // The id the inserted poison line has in a case's context.
