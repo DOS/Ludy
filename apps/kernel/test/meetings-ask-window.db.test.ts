@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The window of a question about one customer's meetings (Meetings A3d, #9189, design note docs/design/meetings-next-ai-feature.md section 3.3) on a real database with a fake model: only the meetings that started
 // inside the window are read, by Vietnam calendar days; the window never widens what the member reads (a meeting they do not read, or past its text date, stays out whatever the window); more meetings than the cap of
-// 8 in the window say so (`cut`, `meetingsCut`); and a window with no customer is refused. The existing A3 tests are in meetings-ask.db.test.ts and are unchanged.
+// 8 in the window say so (`cut`, `meetingsCut`); and a window with one meeting is refused. The existing A3 tests are in meetings-ask.db.test.ts and are unchanged.
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
@@ -190,10 +190,9 @@ suite('the window of a question about one customer (A3d, #9189)', () => {
     expect(smallAnswer.meetingsCut).toBeUndefined();
   });
 
-  it('a window without a customer is refused: with a meeting, and with nothing', async () => {
+  it('a window with one meeting is refused (A3e, #9236 allows it on the question across all meetings, in meetings-ask-window-unscoped.db.test.ts)', async () => {
     const question = 'Windowrefuse chốt giá bao nhiêu?';
     const asAttendee = { actor: asUser('attendee'), orgId };
     await expect(runtime.query('meetings.ask.lines', { question, meetingId: randomUUID(), window: 'days30' }, asAttendee)).rejects.toThrow();
-    await expect(runtime.query('meetings.ask.lines', { question, window: 'days30' }, asAttendee)).rejects.toThrow();
   });
 });

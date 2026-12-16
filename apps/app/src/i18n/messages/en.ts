@@ -12320,6 +12320,9 @@ export const en = {
         default: 'Something went wrong. Try again.',
       },
       chip: '{title}, {date}, {time}',
+      window: 'Ask within',
+      windows: { days30: 'The last 30 days', days90: 'The last 90 days', quarter: 'This quarter', all: 'All time' },
+      cutNote: 'Only the 200 newest matching lines were searched, so older lines in this period may be left out. Pick a shorter period to be sure.',
     },
     // The box on a contact's and a deal's page (#5980): the same Vy as "ask about your meetings", limited to the meetings linked to this customer that the member reads.
     askCustomer: {
