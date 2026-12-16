@@ -37,7 +37,7 @@ const state = vi.hoisted(() => ({
   modules: ['kernel', 'projects', 'notes', 'meetings', 'social'] as string[],
   calls: [] as Array<{ route: string; input: unknown }>,
   mutationHandlers: new Map<string, (input: unknown) => Promise<unknown>>(),
-  toasts: [] as Array<{ message: string; kind?: string }>,
+  toasts: [] as Array<{ message: string; kind?: string | undefined }>,
 }));
 
 vi.mock('../src/lib/api.ts', async () => {
@@ -99,8 +99,8 @@ vi.mock('../src/lib/api.ts', async () => {
 vi.mock('../src/lib/auth.ts', () => ({ getConfig: () => ({ modules: state.modules }) }));
 
 vi.mock('../src/lib/toast.ts', () => ({
-  toast: (message: string, kind?: string) => {
-    state.toasts.push({ message, kind });
+  toast: (message: string, kind?: string | undefined) => {
+    state.toasts.push(kind !== undefined ? { message, kind } : { message });
   },
 }));
 
