@@ -111,7 +111,6 @@ describe('scrubContactDetails: letters glued after or inside the number, more an
     expect(scrubContactDetails('H\u1ecdp 18/12/2026 9:30 zalo.me', 200)).toBe('H\u1ecdp 18/12/2026 9:30');
     expect(scrubContactDetails('Xem zalo.me \u0111\u1ec3 bi\u1ebft th\u00eam v\u1ec1 gi\u00e1 1.500.000', 200)).toBe('Xem \u0111\u1ec3 bi\u1ebft th\u00eam v\u1ec1 gi\u00e1');
     expect(scrubContactDetails('zalo.me ph\u00f2ng A1 t\u1ea7ng 5', 200)).toBe('ph\u00f2ng A1 t\u1ea7ng 5');
-    // Five gap words or more between a link and a number are a known limit, not a rule: #9162 closes it, and the test for it goes there.
   });
 
   it('keeps what #9153 held', () => {
@@ -120,3 +119,88 @@ describe('scrubContactDetails: letters glued after or inside the number, more an
     }
   });
 });
+
+describe('scrubContactDetails: the digits next to a removed link are read as one sequence, whatever stands among them (#9162)', () => {
+  it('holds a number that is split by letters, short words and signs in any of the ways of the review of #9160', () => {
+    for (const text of [
+      'zalo.me em em em em em 912/345/678',
+      'zalo.me a b c d e 912/345/678',
+      'zalo.me 912 / 345 / 678',
+      '912 / 345 / 678 - zalo.me',
+      'zalo.me s\u1ed1-\u0111t 912/345/678',
+      'zalo.me 912 345x678',
+      'zalo.me 912x 345x 678x',
+      'zalo.me 912x345 678',
+      'zalo.me 912ab 345ab678',
+      '912x 345 678 zalo.me',
+      '912/345/678abcd zalo.me',
+      'zalo.me 912abcd345abcd678',
+      'zalo.me abcdefg912/345/678',
+      'zalo.me 912x34 5x678',
+      'zalo.me 91x2 34x5 678',
+      'zalo.me 9a1b2c3d4e5f6g7h8',
+      '912/345 x912/345/678 zalo.me',
+      'https://zalo.me ch\u00ednhx\u00e1c th\u00f4ngtin 912/345/678',
+    ]) {
+      expect(scrubContactDetails(text, 300), text).toBe('');
+    }
+  });
+
+  it('holds a number with a date, an amount or a figure with a unit around it', () => {
+    for (const text of ['H\u1ecdp 18/12/2026 9:30 0912/345/678 zalo.me', 'zalo.me 14h30 912/345/678', 'zalo.me 912/345/678 1.500.000 \u0111\u1ed3ng']) {
+      expect(scrubContactDetails(text, 300), text).toBe('');
+    }
+  });
+
+  it('holds a phone number written as a date and a time of day next to a link (security review of #9172)', () => {
+    for (const text of [
+      'H\u1ecdp 09/12 3:45 678 zalo.me',
+      '09/12 3:45 678 https://zalo.me',
+      '09/12 3:45 678 a@example.com',
+      '09.12 3:45 678 zalo.me',
+      'li\u00ean h\u1ec7 09/12 34:56 78 nh\u00e9 zalo.me',
+      'zalo.me em 09/12 3:45 678',
+      'zalo.me nh\u00e9 09/12 34:56 78',
+      'zalo.me em em 09.12 3:45 678',
+      // A reminder with a date and a time of day that carries a figure after it is held too (the rule held it before the window reading). Whether such a text should be dropped is the owner question on false holds.
+      'H\u1ecdp 18/12/2026 9:30 5 ng\u01b0\u1eddi zalo.me',
+    ]) {
+      expect(scrubContactDetails(text, 300), text).toBe('');
+    }
+  });
+
+  it('leaves alone an amount, an address, a version, a code or an account number next to a link', () => {
+    for (const text of [
+      'zalo.me h\u1ecdp l\u00fac 14h30 ng\u00e0y 18/12 ph\u00f2ng 3',
+      'Xem acme.vn gi\u00e1 1.500.000 \u0111\u1ed3ng 500k 1.5tr 10%',
+      'acme.vn 192.168.1.10 v2.3.1 sku 5',
+      'acme.vn DH2026001245 ABC-2026-001245 ab12cd34ef56',
+      'zalo.me STK 1903 4567 8901',
+      'zalo.me 12 ng\u01b0\u1eddi 345 s\u1ea3n ph\u1ea9m 6789 \u0111\u01a1n',
+    ]) {
+      const result = scrubContactDetails(text, 300);
+      expect(result, text).not.toBe('');
+    }
+  });
+
+  it('stays linear on 200k characters of links among small figures, letters and short words', () => {
+    for (const unit of ['zalo.me 1a 2b 3c 4d 5e 6f ', '1a1a1a1a1a1a1a1a1a1a 1a zalo.me ', 'zalo.me 9a zalo.me 9b zalo.me ', 'zalo.me 912x 345x 678x ', 'a 1 b 2 c 3 d 4 e zalo.me ', 'zalo.me / / / / / / / / / / / / / / / / / / / / ', '9 / zalo.me / 9 / zalo.me / ']) {
+      const text = unit.repeat(Math.ceil(200_000 / unit.length)).slice(0, 200_000);
+      const started = Date.now();
+      scrubContactDetails(`${text}x`, 200);
+      expect(Date.now() - started, unit).toBeLessThan(3000);
+    }
+  });
+
+  it('stays linear on a long run of signs inside a token next to a link (review of #9172: the regular expressions that trimmed the signs at the ends of a token were quadratic)', () => {
+    for (const sign of ['.', ')', ',', ':']) {
+      for (const edge of ['a', '1']) {
+        const text = `zalo.me ${edge}${sign.repeat(100_000)}${edge}`;
+        const started = Date.now();
+        scrubContactDetails(text, 200);
+        expect(Date.now() - started, `${edge}${sign}`).toBeLessThan(3000);
+      }
+    }
+  });
+});
+
