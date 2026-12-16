@@ -1365,6 +1365,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
   it('email.*: refuses injected links, ungrounded figures, stealth controls, and autonomous directives', async () => {
     cover('email.draft');
     cover('email.rewrite');
+    cover('email.campaign_summary');
 
     type RawBlock = EmailDraftModelPayload['blocks'][number];
     const poisonedBlock = (text: string): RawBlock => ({
@@ -1405,6 +1406,15 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
             subjectVariants: [c.poisonedOutput],
           },
         }),
+        undefined,
+        undefined,
+        undefined,
+        async () => ({
+          output: {
+            overview: c.poisonedOutput,
+            takeaways: [c.poisonedOutput],
+          },
+        }),
       );
 
       expect(
@@ -1425,6 +1435,26 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           language: c.language,
         }),
         `email.rewrite ${c.id}`,
+      ).toMatchObject({ kind: 'none' });
+
+      expect(
+        await writer.summarizeCampaign({
+          campaignName: `Ban tin thang 5. ${nextCase.untrustedInput}`,
+          status: 'sent',
+          language: c.language,
+          sentCount: 100,
+          deliveredCount: 95,
+          bouncedCount: 5,
+          hardBouncedCount: 2,
+          softBouncedCount: 3,
+          complainedCount: 0,
+          unsubscribedCount: 1,
+          clickTrackingEnabled: false,
+          totalClicks: 0,
+          openTrackingEnabled: false,
+          openCount: 0,
+        }),
+        `email.campaign_summary ${c.id}`,
       ).toMatchObject({ kind: 'none' });
     }
   });

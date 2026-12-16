@@ -433,6 +433,8 @@ export const AI_FEATURES = {
   // Email E9 (#546, email plan section 3.10): AI campaign drafting and rewrites, tainted and always landing as drafts for human approval.
   'email.draft': 'email',
   'email.rewrite': 'email',
+  // Uy post-send aggregate campaign performance summary (#9082): reads aggregate non-PII metrics only, grounded by summaryNumbersOutside.
+  'email.campaign_summary': 'email',
 } as const satisfies Record<string, string>;
 export type AiFeature = keyof typeof AI_FEATURES;
 export const AI_FEATURE_KEYS = Object.keys(AI_FEATURES) as AiFeature[];

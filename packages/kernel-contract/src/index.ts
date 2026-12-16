@@ -277,6 +277,7 @@ export * from './meeting-project-status.ts';
 export * from './meeting-procedure.ts';
 export * from './meeting-catch-up.ts';
 export * from './meeting-chat-recap.ts';
+export * from './meeting-fact-guard.ts';
 export * from './meeting-share-check.ts';
 export * from './meeting-notes-minutes.ts';
 export * from './meeting-sales-insight.ts';

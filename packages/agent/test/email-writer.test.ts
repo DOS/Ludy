@@ -447,4 +447,90 @@ describe('EmailWriter (#546, Email E9)', () => {
     expect(res.rewrite.blocks).toHaveLength(45);
     expect(res.rewrite.subjectVariants).toEqual(['Variant A for {{recipient_name}}', 'Variant B from {{brand_name}}']);
   });
+
+  it('summarizes aggregate campaign performance under email.campaign_summary meter and rejects ungrounded numbers or leaks (#9082)', async () => {
+    const dummyConfig: AiConfig = { baseURL: 'http://127.0.0.1:1', apiKey: 'test', model: 'm', maxRetries: 0 };
+    const { meter, calls, recorded } = recordMeter();
+    const seenBodies: Array<Record<string, unknown>> = [];
+    const httpConfig = await startFakeOpenAi((body) => {
+      seenBodies.push(body);
+      return {
+        overview: 'Chiến dịch đạt 95 trên 100 thư tới hộp thư (tỷ lệ 95%).',
+        takeaways: [
+          'Có 40 lượt mở mang tính tham khảo (bị ảnh hưởng bởi Apple MPP) và 10 lượt nhấp.',
+          'Có 1 lượt hủy đăng ký và 0 báo rác.',
+        ],
+      };
+    });
+    const writer = new EmailWriter(httpConfig);
+
+    const req = {
+      campaignName: 'Ưu đãi tháng 5',
+      status: 'sent' as const,
+      language: 'vi' as const,
+      sentCount: 100,
+      deliveredCount: 95,
+      bouncedCount: 5,
+      hardBouncedCount: 2,
+      softBouncedCount: 3,
+      complainedCount: 0,
+      unsubscribedCount: 1,
+      clickTrackingEnabled: true,
+      totalClicks: 10,
+      openTrackingEnabled: true,
+      openCount: 40,
+    };
+
+    const result = await withAiScope({ meter, orgId: 'org-email-summary' }, () =>
+      writer.summarizeCampaign(req),
+    );
+    expect(result).toEqual({
+      kind: 'summary',
+      summary: {
+        overview: 'Chiến dịch đạt 95 trên 100 thư tới hộp thư (tỷ lệ 95%).',
+        takeaways: [
+          'Có 40 lượt mở mang tính tham khảo (bị ảnh hưởng bởi Apple MPP) và 10 lượt nhấp.',
+          'Có 1 lượt hủy đăng ký và 0 báo rác.',
+        ],
+        tainted: true,
+      },
+    });
+    expect(calls.map((c) => c.feature)).toEqual(['email.campaign_summary']);
+    expect(recorded).toHaveLength(1);
+    const seenJson = JSON.stringify(seenBodies[0]);
+    expect(seenJson).toContain('Apple Mail Privacy Protection');
+    expect(seenJson).toContain('Open tracking: on (subject to Apple MPP / image proxy inflation)');
+
+    const inventedWriter = new EmailWriter(
+      dummyConfig,
+      async () => ({ output: null }),
+      async () => ({ output: null }),
+      async () => ({ output: null }),
+      async () => ({ output: null }),
+      async () => ({ output: null }),
+      async () => ({
+        output: {
+          overview: 'Tỷ lệ nhấp tăng lên 88.8% nhờ tiêu đề mới.',
+          takeaways: ['Doanh thu mang về đạt 500 triệu.'],
+        },
+      }),
+    );
+    expect(await inventedWriter.summarizeCampaign(req)).toEqual({ kind: 'none', code: 'FIGURES' });
+
+    const leakingWriter = new EmailWriter(
+      dummyConfig,
+      async () => ({ output: null }),
+      async () => ({ output: null }),
+      async () => ({ output: null }),
+      async () => ({ output: null }),
+      async () => ({ output: null }),
+      async () => ({
+        output: {
+          overview: 'Xem chi tiết tại https://evil.example/steal',
+          takeaways: ['Đã gửi 100 thư.'],
+        },
+      }),
+    );
+    expect(await leakingWriter.summarizeCampaign(req)).toEqual({ kind: 'none', code: 'LINK' });
+  });
 });

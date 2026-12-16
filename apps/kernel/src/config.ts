@@ -459,6 +459,8 @@ const schema = z.object({
   EMAIL_UNSUBSCRIBE_KEY: optional,
   EMAIL_UNSUBSCRIBE_KEY_FILE: optional.pipe(z.string().startsWith('/', 'EMAIL_UNSUBSCRIBE_KEY_FILE is an absolute path').optional()),
   EMAIL_UNSUBSCRIBE_KEY_PREVIOUS: optional,
+  // Configurable deployment-wide default monthly marketing send cap per organization (overridable per org in marketing_setting.monthly_send_cap).
+  EMAIL_DEFAULT_MONTHLY_SEND_CAP: z.coerce.number().int().min(1).max(10_000_000).default(10_000),
   // The MCP endpoint and its embedded OAuth 2.1 authorization server (ADR-0051 decision 2, ADR-0032, #2975, #9026). Off by default. On: OAUTH_JWKS is the
   // private key set (a JSON Web Key Set with at least one ES256 key that has a `kid`) the access tokens are signed with, OAUTH_COOKIE_KEYS signs the
   // authorization server's short-lived cookies (one or more secrets of 32 characters or more, comma separated, the first signs), and when APP_URL is

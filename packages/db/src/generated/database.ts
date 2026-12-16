@@ -1577,6 +1577,7 @@ export interface EmailCampaignTable {
   utm_medium: string | null;
   utm_campaign: string | null;
   utm_content: string | null;
+  open_count: ColumnType<number, number | undefined, NotGranted>;
 }
 
 /** ludy_email.consent_event */
@@ -1613,6 +1614,8 @@ export interface EmailMarketingSettingTable {
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   click_tracking_enabled: Generated<boolean>;
+  open_tracking_enabled: Generated<boolean>;
+  monthly_send_cap: number | null;
 }
 
 /** ludy_email.sender_domain */

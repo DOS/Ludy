@@ -46,6 +46,7 @@ import {
 } from './capture/macos.ts';
 import { createMeetingReminderPoller } from './capture/meeting-reminder.ts';
 import { createRecentMeetingsStore, recentMeetingsKeyFor, type RecentMeetingItem } from './capture/recent-meetings.ts';
+import { createRecordingHotkeysManager, formatRecordingHotkeysError } from './capture/recording-hotkeys.ts';
 import { createRecordingSweeper, sameAccount } from './capture/recording-sweep.ts';
 import { installCaptureSessionHandlers, requestMacMicrophoneAccess } from './capture/session-handlers.ts';
 import {
@@ -72,7 +73,11 @@ import {
   createDesktopPrefsController,
   createPrefsStore,
   DEFAULT_QUICK_ADD_ACCELERATOR,
+  DEFAULT_RECORDING_BOOKMARK_ACCELERATOR,
+  DEFAULT_RECORDING_NOTE_ACCELERATOR,
+  DEFAULT_RECORDING_PAUSE_ACCELERATOR,
   formatAcceleratorLabel,
+  resolveRecordingHotkeysPrefs,
 } from './prefs.ts';
 import { submitQuickAdd, type QuickAddInput } from './quick-add.ts';
 import { fetchAgendaPrep, uploadDesktopMedia, type AgendaPrepItem } from './server-api.ts';
@@ -533,6 +538,7 @@ async function main(): Promise<void> {
   }) => void) | null = null;
   let getConsentSummaryTemplate: ((session: CaptureSessionInfo | null) => Promise<BuiltInSummaryTemplate>) | null = null;
   let saveConsentSummaryTemplate: ((template: BuiltInSummaryTemplate, session: CaptureSessionInfo) => Promise<void>) | null = null;
+  let syncRecordingHotkeysHook: ((retryFailed?: boolean) => void) | null = null;
   const controller = createCaptureController({
     capture: captureModule,
     recordingStore,
@@ -545,6 +551,9 @@ async function main(): Promise<void> {
     onTrayState: (patch) => {
       if (patch.phase === 'recording') desktop.setNotice(null);
       desktop.setCaptureState(patch);
+      if (patch.phase !== undefined) {
+        syncRecordingHotkeysHook?.();
+      }
     },
     onUploadComplete: (info) => {
       onMeetingUploadComplete?.(info);
@@ -653,6 +662,8 @@ async function main(): Promise<void> {
   const prefsStore = createPrefsStore({ file: join(userData, 'prefs.json'), io });
   let registeredAccelerator: string | null = null;
   let shortcutError: string | null = null;
+  let recordingHotkeyError: string | null = null;
+  let retryingRecordingHotkeys = false;
   let quickAddWindow: BrowserWindow | null = null;
   let settingsWindow: BrowserWindow | null = null;
   let homeWindow: BrowserWindow | null = null;
@@ -660,6 +671,52 @@ async function main(): Promise<void> {
   let openingSettings: Promise<void> | null = null;
   let openingHome: Promise<void> | null = null;
   let lastDesktopTrayJson = '';
+  let lastQuickAddStateJson = '';
+  let lastSettingsStateJson = '';
+
+  const focusPillQuickNote = (): void => {
+    if (!pillWindow || pillWindow.isDestroyed()) return;
+    if (pillWindow.isMinimized()) pillWindow.restore();
+    pillWindow.show();
+    pillWindow.focus();
+    if (pillWindow.webContents.isLoading()) {
+      pillWindow.webContents.once('did-finish-load', () => {
+        if (pillWindow && !pillWindow.isDestroyed() && (controller.phase() === 'recording' || controller.phase() === 'paused')) {
+          pillWindow.webContents.send('desktop-capture:pill-focus-note');
+        }
+      });
+      return;
+    }
+    pillWindow.webContents.send('desktop-capture:pill-focus-note');
+  };
+
+  const recordingHotkeys = createRecordingHotkeysManager({
+    shortcut: globalShortcut,
+    platform: process.platform,
+    log,
+    handlers: {
+      async onBookmark() {
+        const activePhase = controller.phase();
+        if (activePhase !== 'recording' && activePhase !== 'paused') return;
+        await controller.appendBookmark();
+      },
+      onQuickNoteFocus() {
+        const activePhase = controller.phase();
+        if (activePhase !== 'recording' && activePhase !== 'paused') return;
+        const expanded = controller.setPillNotesExpanded(true);
+        if (!expanded.ok) return;
+        focusPillQuickNote();
+      },
+      async onTogglePause() {
+        const activePhase = controller.phase();
+        if (activePhase === 'recording') {
+          await controller.pauseCapture();
+        } else if (activePhase === 'paused') {
+          await controller.resumeCapture();
+        }
+      },
+    },
+  });
 
   const prefsController = createDesktopPrefsController<SettingsViewState>({
     store: prefsStore,
@@ -668,6 +725,7 @@ async function main(): Promise<void> {
     onSignedOut: () => {
       controller.cancelConsent();
       if (quickAddWindow && !quickAddWindow.isDestroyed()) quickAddWindow.close();
+      recordingHotkeys.unregisterAll();
     },
   });
   getConsentSummaryTemplate = (sess) => prefsController.getSummaryTemplate(sess);
@@ -696,6 +754,8 @@ async function main(): Promise<void> {
   const buildSettingsViewState = (): SettingsViewState => {
     const sess = desktop.currentSession();
     const prefs = prefsController.current();
+    const resolvedHotkeys = resolveRecordingHotkeysPrefs(prefs);
+    const activePhase = controller.phase();
     const serverHost = (() => {
       const rawUrl = sess?.ludyUrl ?? config.ludyUrl;
       if (!rawUrl) return null;
@@ -715,18 +775,41 @@ async function main(): Promise<void> {
       quickAddEnabled: prefs.quickAddEnabled,
       quickAddAccelerator: prefs.quickAddAccelerator,
       defaultAccelerator: DEFAULT_QUICK_ADD_ACCELERATOR,
+      recordingHotkeysEnabled: resolvedHotkeys.enabled,
+      recordingBookmarkAccelerator: resolvedHotkeys.accelerators.bookmark,
+      recordingNoteAccelerator: resolvedHotkeys.accelerators.note,
+      recordingPauseAccelerator: resolvedHotkeys.accelerators.pause,
+      defaultRecordingBookmarkAccelerator: DEFAULT_RECORDING_BOOKMARK_ACCELERATOR,
+      defaultRecordingNoteAccelerator: DEFAULT_RECORDING_NOTE_ACCELERATOR,
+      defaultRecordingPauseAccelerator: DEFAULT_RECORDING_PAUSE_ACCELERATOR,
+      recordingHotkeyError,
+      recordingCaptureActive: activePhase === 'recording' || activePhase === 'paused',
       platform: process.platform,
       shortcutError,
     };
   };
 
+  const pushQuickAddWindowState = (force = false): void => {
+    if (!quickAddWindow || quickAddWindow.isDestroyed()) return;
+    const view = buildQuickAddViewState();
+    const json = JSON.stringify(view);
+    if (!force && json === lastQuickAddStateJson) return;
+    lastQuickAddStateJson = json;
+    quickAddWindow.webContents.send('desktop:quick-add-state', view);
+  };
+
+  const pushSettingsWindowState = (force = false): void => {
+    if (!settingsWindow || settingsWindow.isDestroyed()) return;
+    const view = buildSettingsViewState();
+    const json = JSON.stringify(view);
+    if (!force && json === lastSettingsStateJson) return;
+    lastSettingsStateJson = json;
+    settingsWindow.webContents.send('desktop:settings-state', view);
+  };
+
   const pushD3WindowStates = (): void => {
-    if (quickAddWindow && !quickAddWindow.isDestroyed()) {
-      quickAddWindow.webContents.send('desktop:quick-add-state', buildQuickAddViewState());
-    }
-    if (settingsWindow && !settingsWindow.isDestroyed()) {
-      settingsWindow.webContents.send('desktop:settings-state', buildSettingsViewState());
-    }
+    pushQuickAddWindowState();
+    pushSettingsWindowState();
   };
 
   const ensureQuickAddWindow = (): Promise<void> => {
@@ -735,7 +818,7 @@ async function main(): Promise<void> {
       if (quickAddWindow && !quickAddWindow.isDestroyed()) {
         quickAddWindow.show();
         quickAddWindow.focus();
-        quickAddWindow.webContents.send('desktop:quick-add-state', buildQuickAddViewState());
+        pushQuickAddWindowState(true);
         return;
       }
       const win = new BrowserWindow({
@@ -750,8 +833,12 @@ async function main(): Promise<void> {
         webPreferences: { preload: preloadPath, contextIsolation: true, nodeIntegration: false, sandbox: true },
       });
       quickAddWindow = win;
+      lastQuickAddStateJson = '';
       win.on('closed', () => {
-        if (quickAddWindow === win) quickAddWindow = null;
+        if (quickAddWindow === win) {
+          quickAddWindow = null;
+          lastQuickAddStateJson = '';
+        }
       });
       await win.loadURL(`${CAPTURE_UI_SPECS.origin}/quick-add.html`);
     })();
@@ -768,7 +855,7 @@ async function main(): Promise<void> {
       if (settingsWindow && !settingsWindow.isDestroyed()) {
         settingsWindow.show();
         settingsWindow.focus();
-        settingsWindow.webContents.send('desktop:settings-state', buildSettingsViewState());
+        pushSettingsWindowState(true);
         return;
       }
       const win = new BrowserWindow({
@@ -783,8 +870,12 @@ async function main(): Promise<void> {
         webPreferences: { preload: preloadPath, contextIsolation: true, nodeIntegration: false, sandbox: true },
       });
       settingsWindow = win;
+      lastSettingsStateJson = '';
       win.on('closed', () => {
-        if (settingsWindow === win) settingsWindow = null;
+        if (settingsWindow === win) {
+          settingsWindow = null;
+          lastSettingsStateJson = '';
+        }
       });
       await win.loadURL(`${CAPTURE_UI_SPECS.origin}/settings.html`);
     })();
@@ -825,15 +916,48 @@ async function main(): Promise<void> {
     log,
   });
 
+  const syncRecordingHotkeys = (retryFailed = false): void => {
+    const sess = desktop.currentSession();
+    const prefs = prefsController.current();
+    const resolvedHotkeys = resolveRecordingHotkeysPrefs(prefs);
+    const status = recordingHotkeys.sync({
+      signedIn: sess !== null,
+      phase: controller.phase(),
+      config: {
+        enabled: resolvedHotkeys.enabled,
+        bookmark: resolvedHotkeys.accelerators.bookmark,
+        note: resolvedHotkeys.accelerators.note,
+        pause: resolvedHotkeys.accelerators.pause,
+      },
+      quickAddAccelerator: prefs.quickAddAccelerator,
+      retryFailed,
+    });
+    const nextError = formatRecordingHotkeysError(status.failures, process.platform);
+    if (nextError !== recordingHotkeyError) {
+      recordingHotkeyError = nextError;
+      pushSettingsWindowState();
+    }
+  };
+  syncRecordingHotkeysHook = syncRecordingHotkeys;
+
   const syncDesktopCapabilities = (): { shortcutError: string | null } => {
     const sess = desktop.currentSession();
     const prefs = prefsController.current();
     const wantShortcut = Boolean(sess && sess.notesEnabled && prefs.quickAddEnabled);
+
+    // Release disabled or changed Quick Add shortcut before syncing recording hotkeys so swaps never self-collide.
     if (!wantShortcut) {
       unregisterQuickAddShortcut();
       shortcutError = null;
     } else if (registeredAccelerator !== prefs.quickAddAccelerator) {
       unregisterQuickAddShortcut();
+    }
+
+    const shouldRetryHotkeys = retryingRecordingHotkeys;
+    retryingRecordingHotkeys = false;
+    syncRecordingHotkeys(shouldRetryHotkeys);
+
+    if (wantShortcut && registeredAccelerator !== prefs.quickAddAccelerator) {
       let ok = false;
       try {
         ok = globalShortcut.register(prefs.quickAddAccelerator, () => {
@@ -1136,7 +1260,12 @@ async function main(): Promise<void> {
   ipcMain.handle('desktop:settings-init', (ev) => (isSettingsSender(ev) ? buildSettingsViewState() : null));
   ipcMain.handle('desktop:settings-save', async (ev, patch: unknown) => {
     if (!isSettingsSender(ev)) return { ok: false, error: 'INVALID_SENDER' };
-    return prefsController.saveSettings(patch, desktop.currentSession());
+    retryingRecordingHotkeys = true;
+    try {
+      return await prefsController.saveSettings(patch, desktop.currentSession());
+    } finally {
+      retryingRecordingHotkeys = false;
+    }
   });
   ipcMain.handle('desktop:settings-open-web-notifications', (ev) => {
     if (!isSettingsSender(ev)) return;
@@ -1444,6 +1573,7 @@ async function main(): Promise<void> {
   let quittingCleanly = false;
   let quitCleanupPromise: Promise<void> | null = null;
   app.on('before-quit', (event) => {
+    recordingHotkeys.unregisterAll();
     const activePhase = controller.phase();
     if (
       !quittingCleanly &&
@@ -1475,6 +1605,7 @@ async function main(): Promise<void> {
     notificationPoller.stop();
     meetingReminderPoller.stop();
     unregisterQuickAddShortcut();
+    recordingHotkeys.unregisterAll();
     globalShortcut.unregisterAll();
     smoke?.stop();
     desktop.stop();

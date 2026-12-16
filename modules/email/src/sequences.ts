@@ -1528,6 +1528,16 @@ export const emailSequenceDispatchEnrollment = defineCommand({
       ctx.audit({ enrollmentId: enrollment.id, sequenceId: sequence.id, outcome: 'deferred', deferCode: 'daily_cap' });
       return { action: 'deferred', reason: 'daily_cap' };
     }
+    if (guard.status.metrics.sentThisMonth >= guard.status.metrics.effectiveMonthlyCap) {
+      await ctx.trx
+        .updateTable('ludy_email.sequence_enrollment')
+        .set({ next_send_at: new Date(ctx.now.getTime() + DEFER_CAP_MS), updated_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', enrollment.id)
+        .execute();
+      ctx.audit({ enrollmentId: enrollment.id, sequenceId: sequence.id, outcome: 'deferred', deferCode: 'monthly_cap' });
+      return { action: 'deferred', reason: 'monthly_cap' };
+    }
 
     // 6. 3-in-24h marketing frequency cap per address.
     const since24h = new Date(ctx.now.getTime() - 86_400_000);

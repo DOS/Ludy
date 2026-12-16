@@ -49,6 +49,7 @@ import { HrSelfCoworkerCard,
   type HrSelfSalaryAdvancePrefill,
 } from '../components/hr-self-coworker-card.tsx';
 import { HrSelfServiceHubPanel } from '../components/hr/HrSelfServiceHubPanel.tsx';
+import { HrTeamManagerConsolePanel } from '../components/hr/HrTeamManagerConsolePanel.tsx';
 import { HrSelfAssetsCard } from '../components/hr-stage6c-panels.tsx';
 import { HrSelfCertificatesCard } from '../components/hr-certificates-panels.tsx';
 import { HrSelfEmployeeDocumentsCard } from '../components/hr-employee-documents-panels.tsx';
@@ -332,6 +333,14 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
   const profile = profileQ.data;
   const linked = profile?.linked === true;
   const managesTeam = (profile?.managesDepartmentCount ?? 0) > 0;
+  const managerConsoleProbeQ = useQuery({
+    ...orpc.hr.team.managerConsole.read.queryOptions({ input: {} }),
+    ...ONCE,
+    gcTime: 0,
+    enabled: Boolean(profile),
+  });
+  const managesTeamConsole = managerConsoleProbeQ.data?.managesTeam === true;
+  const effectiveManagesTeam = managesTeam || managesTeamConsole;
 
   const balanceQ = useQuery({
     ...orpc.hr.self.leave.balance.queryOptions({ input: { year } }),
@@ -370,6 +379,7 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
   const refreshSelf = () =>
     Promise.all([
       queryClient.invalidateQueries({ queryKey: orpc.hr.self.key() }),
+      queryClient.invalidateQueries({ queryKey: orpc.hr.team.managerConsole.key() }),
       queryClient.invalidateQueries({ queryKey: orpc.hr.leaveRequests.key() }),
       queryClient.invalidateQueries({ queryKey: orpc.hr.payroll.leave.key() }),
     ]);
@@ -636,7 +646,7 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
         </Card>
       )}
 
-      {profile && (linked || managesTeam || isOrgManagerRole) && (
+      {profile && (linked || effectiveManagesTeam || isOrgManagerRole) && (
         <Tabs
           value={effectiveTab}
           onValueChange={(next) => {
@@ -690,6 +700,8 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
             {linked && (
               <HrSelfServiceHubPanel linked={linked} onJumpToSection={handleJumpToSection} />
             )}
+
+            <HrTeamManagerConsolePanel key={slug || 'default'} />
 
             {(linked || isOrgManagerRole) && (
               <HrSelfCoworkerCard

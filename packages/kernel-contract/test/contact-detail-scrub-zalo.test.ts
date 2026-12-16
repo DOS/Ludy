@@ -1,0 +1,122 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The scrub no longer returns the number next to a link, an address or a scheme word that it removes when the link stands AFTER the number, or a short word or letters stuck to the number stand between them (#9140, the cases left
+// after parts 1 to 3): "912/345/678 zalo.me", "zalo.me em 912/345/678", "zalo.me: số 912/345/678", "zalo.me x912/345/678". A phone sign stands in the judged text where the number begins, so the scrub fails closed. It only
+// adds holds: nothing that was returned before for a text without such a number changes.
+import { describe, expect, it } from 'vitest';
+import { scrubContactDetails } from '../src/contact-detail.ts';
+
+// No run of three digits of the number is left in a scrub result.
+const keepsNoDigitsOf = (result: string): boolean => !/912|345|678|584/u.test(result);
+
+describe('scrubContactDetails: a number next to a removed link, with a word or letters between them (#9140)', () => {
+  it('holds the number when the link stands after it', () => {
+    for (const text of ['912/345/678 zalo.me', '912/345/678 https://zalo.me', 'Liên hệ 912/345/678 zalo.me nhé', 'em 912/345/678 (zalo.me)', '912/345/678 acme.com', '912/345/678 số zalo.me', 'x912/345/678 zalo.me', '912 345 678 zalo.me', '912-345-678 a@example.com']) {
+      const result = scrubContactDetails(text, 200);
+      expect(result, text).toBe('');
+      expect(keepsNoDigitsOf(result), text).toBe(true);
+    }
+  });
+
+  it('holds the number when a short word or two stand between the link and it, or letters are stuck to it', () => {
+    for (const text of ['zalo.me em 912/345/678', 'zalo.me: số 912/345/678', 'zalo.me x912/345/678', 'HTTPS://ZALO.ME x912/345/678', 'zalo.me ab912/345/678', 'zalo.me liên hệ 912/345/678', 'a@example.com em 912/345/678', 'zalo.me em x912/345/678']) {
+      const result = scrubContactDetails(text, 200);
+      expect(result, text).toBe('');
+      expect(keepsNoDigitsOf(result), text).toBe(true);
+    }
+  });
+
+  it('holds the number when a short number, or a dash or bracket around the word, stands next to it (review of this change)', () => {
+    for (const text of ['Đơn 2 x912/345/678 zalo.me', 'Mã 7 x912/345/678 zalo.me', '912/345 x912/345/678 zalo.me', 'zalo.me 2 x912/345/678', 'zalo.me 18/12 x912/345/678', '5 x912/345/678 https://zalo.me', 'zalo.me - em 912/345/678', 'zalo.me | số 912/345/678', '912/345/678 em | zalo.me', 'zalo.me (em 912/345/678)', 'zalo.me "em" 912/345/678', 'zalo.me (em) 912/345/678']) {
+      const result = scrubContactDetails(text, 200);
+      expect(result, text).toBe('');
+      expect(keepsNoDigitsOf(result), text).toBe(true);
+    }
+  });
+
+  it('keeps what dev scrubbed to nothing: several removed tokens and numbers on both sides, letterless addresses, glued letters on later tokens (PO security review)', () => {
+    for (const text of ['https://zalo.me 12/12/2026 zalo.me 5 x912/345/678', 'acme.com 912 1@2.3 91/23/45 x912/345/678', 'a@example.com \u0661\u0662\u0663 1.500.000 912/345/678 Tel:Zalo:', 'Tel:Zalo: 0912345678 12:30 www.x 91/23/45 x912/345/678']) {
+      expect(scrubContactDetails(text, 300), text).toBe('');
+    }
+  });
+
+  it('holds the numbers cut into more groups, and with digits of another script', () => {
+    const fullWidth = (digits: string): string => Array.from(digits, (ch) => (ch >= '0' && ch <= '9' ? String.fromCodePoint(ch.charCodeAt(0) + 0xfee0) : ch)).join('');
+    for (const text of ['zalo.me 912/345/678/000', 'zalo.me 91/23/45/67/8', '91/23/45/67/8 zalo.me', `zalo.me em ${fullWidth('912/345/678')}`, `${fullWidth('912/345/678')} zalo.me`]) {
+      expect(scrubContactDetails(text, 200), text).toBe('');
+    }
+  });
+
+  it('leaves alone what is no mobile-sized number next to a link: a date, an amount, a short number, a time', () => {
+    expect(scrubContactDetails('Xem 12/12/2026 zalo.me', 200)).toBe('Xem 12/12/2026');
+    expect(scrubContactDetails('Xem https://acme.com 12/12/2026 họp', 200)).toBe('Xem 12/12/2026 họp');
+    expect(scrubContactDetails('5 cái acme.vn', 200)).toBe('5 cái');
+    expect(scrubContactDetails('Xem 12/12 và 3/4 acme.vn', 200)).toBe('Xem 12/12 và 3/4');
+    expect(scrubContactDetails('acme.vn x12/12/2026', 200)).toBe('x12/12/2026');
+    expect(scrubContactDetails('12/12/2026 em acme.vn', 200)).toBe('12/12/2026 em');
+    expect(scrubContactDetails('Họp lúc 9:30 ngày 18/12 zalo.me', 200)).toBe('Họp lúc 9:30 ngày 18/12');
+    expect(scrubContactDetails('zalo.me số 91 23 45', 200)).toBe('số 91 23 45');
+    expect(scrubContactDetails('91/23/45 zalo.me', 200)).toBe('91/23/45');
+    // A reminder with a date and a time of day next to a link is no phone number (review of this change); dev holds the link-first form and still does.
+    for (const text of ['Họp 18/12/2026 9:30 zalo.me', 'Họp lúc 9:30 18/12/2026 zalo.me', 'acme.vn họp 18/12/2026 14:00', '12/12/2026 09:30 acme.vn', 'acme.vn ngày 12/12/2026 09:30']) {
+      expect(scrubContactDetails(text, 200), text).toBe(text.replace(/ ?(zalo\.me|acme\.vn) ?/u, ' ').trim());
+    }
+    // Punctuation around the date or the time does not make it a number (Codex review of #9153).
+    for (const text of ['H\u1ecdp 18/12/2026 9:30, zalo.me', 'H\u1ecdp 18/12/2026, 9:30 zalo.me', 'H\u1ecdp (18/12/2026 9:30) zalo.me', 'H\u1ecdp 18/12/2026 9:30. zalo.me', 'H\u1ecdp 18/12/2026; 9:30; zalo.me']) {
+      expect(scrubContactDetails(text, 200), text).toBe(text.replace(' zalo.me', '').trim());
+    }
+    expect(scrubContactDetails('acme.vn 12/12/2026 09:30', 200)).toBe('');
+  });
+
+  it('keeps what an earlier part held: a link in front of a number, with nothing between them', () => {
+    for (const text of ['https://zalo.me 912/345/678', 'zalo.me 912 345 678', 'Tel:Zalo: 912/345/678', 'tel:viber 584/912/345/678', 'zalo.me 912/345/678 x']) {
+      expect(scrubContactDetails(text, 200), text).toBe('');
+    }
+  });
+
+  it('stays linear on 200k characters of links, short words and numbers in front of and behind each other', () => {
+    for (const unit of ['zalo.me em 912/345/678 ', '912/345/678 zalo.me ', 'zalo.me x912/345/678 ', 'zalo.me em em em em ', 'em em zalo.me em em zalo.me ', '912/345/678 912/345/678 zalo.me ', 'a@example.com a ', '1 2 3 4 5 6 zalo.me ', 'zalo.me 1 2 3 4 5 6 ', 'zalo.me ab1/2x3/4y5/6z7 ', 'zalo.me aa bb cc dd ee ff gg 9 ', '1x2x3x4x5x6x7x8 zalo.me ', 'a.co x1/2/3/4/5/6/7 em ', '- | - zalo.me - | - ', '18/12 9:30 zalo.me 18/12 9:30 ', '-@-.- 1 -@-.- 1 ']) {
+      const text = unit.repeat(Math.ceil(200_000 / unit.length)).slice(0, 200_000);
+      const started = Date.now();
+      scrubContactDetails(`${text}x`, 200);
+      expect(Date.now() - started, unit).toBeLessThan(3000);
+    }
+  });
+});
+
+describe('scrubContactDetails: letters glued after or inside the number, more and longer gap words, four or more glued letters (#9156)', () => {
+  it('holds each case of the issue, and keeps no run of three digits of the number', () => {
+    for (const text of [
+      'zalo.me 912/345/678x',
+      '912/345/678x zalo.me',
+      'zalo.me em 912/345/678em',
+      'zalo.me em em em 912/345/678',
+      'zalo.me ngay b\u00e2y gi\u1edd 912/345/678',
+      'zalo.me ch\u00ednhx\u00e1c 912/345/678',
+      'zalo.me abcd912/345/678',
+      'zalo.me abcdef912/345/678',
+      'zalo.me 912/345x678',
+      'zalo.me 912abc345abc678',
+      '912/345/678 em em em zalo.me',
+      'zalo.me 912/345/678 x',
+    ]) {
+      const result = scrubContactDetails(text, 200);
+      expect(result, text).toBe('');
+      expect(keepsNoDigitsOf(result), text).toBe(true);
+    }
+  });
+
+  it('leaves alone ordinary text next to a link: a code, a reference, a date, an amount, a short number', () => {
+    expect(scrubContactDetails('acme.vn DH2026001245', 200)).toBe('DH');
+    expect(scrubContactDetails('acme.vn m\u00e3 ABC-2026-001245', 200)).toBe('m\u00e3 ABC-');
+    expect(scrubContactDetails('H\u1ecdp 18/12/2026 9:30 zalo.me', 200)).toBe('H\u1ecdp 18/12/2026 9:30');
+    expect(scrubContactDetails('Xem zalo.me \u0111\u1ec3 bi\u1ebft th\u00eam v\u1ec1 gi\u00e1 1.500.000', 200)).toBe('Xem \u0111\u1ec3 bi\u1ebft th\u00eam v\u1ec1 gi\u00e1');
+    expect(scrubContactDetails('zalo.me ph\u00f2ng A1 t\u1ea7ng 5', 200)).toBe('ph\u00f2ng A1 t\u1ea7ng 5');
+    // Five gap words or more between a link and a number are a known limit, not a rule: #9162 closes it, and the test for it goes there.
+  });
+
+  it('keeps what #9153 held', () => {
+    for (const text of ['912/345/678 zalo.me', 'zalo.me em 912/345/678', 'zalo.me x912/345/678', '\u0110\u01a1n 2 x912/345/678 zalo.me', 'zalo.me (em) 912/345/678']) {
+      expect(scrubContactDetails(text, 200), text).toBe('');
+    }
+  });
+});
