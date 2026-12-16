@@ -405,9 +405,22 @@ const { createRoot } = await import('react-dom/client');
 await bootstrapDom.teardownScopedDom();
 
 const { MyWorkPage } = await import('../src/routes/my-work.tsx');
+const { TodoQuickAddBar } = await import('../src/components/todo-quick-add.tsx');
 const { ProjectCommsWorkspace, ProjectCommsInboxPanel } = await import(
   '../src/components/projects/project-comms-workspace.tsx'
 );
+const {
+  applyOptimisticTodoQuickUpdate,
+  beginOptimisticTodoMutation,
+  endOptimisticTodoMutation,
+  readFreshCachedTodoForQuickUpdate,
+  rollbackTodoCaches,
+  snapshotAndCancelTodoCaches,
+} = await import('../src/lib/my-work-optimistic.ts');
+const {
+  rollbackCommsCaches,
+  snapshotAndCancelCommsCaches,
+} = await import('../src/lib/comms-optimistic.ts');
 
 const fakeValueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
 function setFakeInputValue(node: FakeDomNode, nextValue: string): void {
@@ -856,6 +869,102 @@ describe('Wave 22 Slice 2 (#9215): My Work 0ms optimistic UI, rollback & keepPre
     });
     await flushMicrotasks();
   });
+
+  it('guards cross-org rollback epochs, overlapping quickUpdate dirty details, and mid-flight Quick Capture drafts', async () => {
+    // 1. Overlapping quickUpdate keeps second call from reusing uncommitted optimistic detail fields.
+    seedMyWork();
+    const cacheKeys = {
+      myWorkKey: ['notes', 'todos', 'myWork'],
+      listKey: ['notes', 'todos', 'list'],
+      getKey: (todoId: string) => ['notes', 'todos', 'get', { todoId }],
+    };
+    const detailTodo: Todo = {
+      ...makeTodo({ id: 'todo-1', title: 'Nộp tờ khai GTGT', priority: 1, group: 'today', dueOn: TEST_TODAY, revision: 1 }),
+      details: '',
+      checklist: [],
+      links: [],
+    };
+    testState.client.setQueryData(cacheKeys.getKey('todo-1'), detailTodo);
+
+    expect(readFreshCachedTodoForQuickUpdate(testState.client, cacheKeys, 'todo-1')?.priority).toBe(1);
+    const epoch1 = beginOptimisticTodoMutation(testState.client, ['todo-1']);
+    applyOptimisticTodoQuickUpdate(testState.client, cacheKeys, {
+      todoId: 'todo-1',
+      priority: 2,
+      viewerTz: browserTimeZone(),
+    });
+    // In-flight dirty flag blocks reading uncommitted priority: 2 as server-confirmed base.
+    expect(readFreshCachedTodoForQuickUpdate(testState.client, cacheKeys, 'todo-1')).toBeNull();
+    endOptimisticTodoMutation(testState.client, () => undefined, epoch1, ['todo-1']);
+
+    // 2. Cross-org queryClient.clear() invalidates prior snapshot epochs so delayed rollback cannot poison Org B.
+    const snapA = await snapshotAndCancelTodoCaches(testState.client, cacheKeys, ['todo-1']);
+    testState.client.clear();
+    const orgBData: MyWork = {
+      todos: [makeTodo({ id: 'org-b-1', title: 'Việc của tổ chức B', priority: 4, group: 'today', dueOn: TEST_TODAY })],
+      tasks: [],
+      tasksTruncated: false,
+      projectsAvailable: true,
+      noSeatHint: false,
+    };
+    testState.client.setQueryData(['notes', 'todos', 'myWork', { timeZone: browserTimeZone() }], orgBData);
+    rollbackTodoCaches(testState.client, snapA);
+    const currentAfterClear = testState.client.getQueryData<MyWork>([
+      'notes',
+      'todos',
+      'myWork',
+      { timeZone: browserTimeZone() },
+    ]);
+    expect(currentAfterClear?.todos.map((t) => t.id)).toEqual(['org-b-1']);
+
+    // 3. TodoQuickAddBar reports cleared: false if user starts typing a new draft while create is pending.
+    testState.client.clear();
+    seedMyWork();
+    const pendingCreate = createDeferred<{ todoId: string; revision: number }>();
+    testState.mutationHandlers.set('notes.todos.create', () => pendingCreate.promise);
+    const onCreatedCalls: Array<{ title: string; cleared: boolean }> = [];
+
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        wrapApp(
+          <TodoQuickAddBar
+            onCreated={(title, meta) => {
+              onCreatedCalls.push({ title, cleared: meta.cleared });
+            }}
+          />,
+        ),
+      );
+    });
+
+    const input = container.querySelector('[data-testid="todo-quick-add-input"]')!;
+    const form = input.closest('form')!;
+    await act(async () => {
+      setFakeInputValue(input, 'Việc thứ nhất');
+    });
+    await act(async () => {
+      form.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+    expect(input.value).toBe('');
+
+    // User immediately types next item before first create settles.
+    await act(async () => {
+      setFakeInputValue(input, 'Đang gõ việc thứ hai');
+    });
+    await act(async () => {
+      pendingCreate.resolve({ todoId: 'todo-new-1', revision: 1 });
+    });
+    await flushMicrotasks();
+
+    expect(onCreatedCalls).toEqual([{ title: 'Việc thứ nhất', cleared: false }]);
+    expect(input.value).toBe('Đang gõ việc thứ hai');
+  });
 });
 
 function makeCommsChannel(overrides: Partial<ProjectCommsChannelItem> = {}): ProjectCommsChannelItem {
@@ -1292,6 +1401,96 @@ describe('Wave 22 Slice 2 (#9215): Project Comms 0ms optimistic UI, rollback & k
     });
     await flushMicrotasks();
     expect(container2.textContent).toContain('Nội dung luồng 2 mới');
+  });
+
+  it('skips auto-selecting stale placeholder threads across channel switches and blocks cross-org Comms rollbacks', async () => {
+    seedCommsWorkspace();
+    const channel2 = makeCommsChannel({
+      id: '00000000-0000-4000-8000-000000000012',
+      name: 'Kỹ thuật',
+      slug: 'ky-thuat',
+      isDefault: false,
+    });
+    testState.client.setQueryData(['projects', 'comms', 'channels', 'list', { projectId: PROJECT_ID }], {
+      projectId: PROJECT_ID,
+      channels: [makeCommsChannel(), channel2],
+      unreadTotal: 2,
+    });
+
+    const pendingChan2Threads = createDeferred<{ projectId: string; threads: ProjectCommsThreadItem[] }>();
+    testState.queryHandlers.set('projects.comms.threads.list', (raw) => {
+      const inp = raw as { channelId?: string } | undefined;
+      if (inp?.channelId === channel2.id) return pendingChan2Threads.promise;
+      return Promise.resolve(
+        testState.client.getQueryData(['projects', 'comms', 'threads', 'list', { projectId: PROJECT_ID, status: 'open', limit: 100 }]),
+      );
+    });
+
+    const selections: Array<{ channelId: string | null; threadId: string | null }> = [];
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        wrapApp(
+          <ProjectCommsWorkspace
+            slug="demo-org"
+            projectId={PROJECT_ID}
+            projectName="Dự án A"
+            projectArchived={false}
+            canWrite={true}
+            isOrgAdmin={true}
+            currentUserId={USER_1_ID}
+            initialThreadId={THREAD_1_ID}
+            members={[MEMBER_1]}
+            tasks={[]}
+            onSelectionChange={(sel) => selections.push({ channelId: sel.channelId, threadId: sel.threadId })}
+          />,
+        ),
+      );
+    });
+
+    selections.length = 0;
+    const chan2Btn = container.querySelector(`[data-testid="comms-channel-${channel2.id}"]`)!;
+    await act(async () => {
+      chan2Btn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+
+    // While channel 2 threads query is pending (isPlaceholderData === true), must NOT auto-select channel 1's thread!
+    expect(selections).toEqual([{ channelId: channel2.id, threadId: null }]);
+
+    const chan2Thread = makeCommsThread({
+      id: '00000000-0000-4000-8000-000000000029',
+      channelId: channel2.id,
+      channelSlug: channel2.slug,
+      channelName: channel2.name,
+      title: 'Luồng kênh Kỹ thuật',
+    });
+    await act(async () => {
+      pendingChan2Threads.resolve({ projectId: PROJECT_ID, threads: [chan2Thread] });
+    });
+    await flushMicrotasks();
+    expect(selections.at(-1)).toEqual({ channelId: channel2.id, threadId: chan2Thread.id });
+
+    // Cross-org queryClient.clear() prevents delayed Comms rollback from overwriting Org B cache.
+    const snapCommsA = await snapshotAndCancelCommsCaches(
+      testState.client,
+      [['projects', 'comms', 'threads', 'list']],
+      [['projects', 'comms', 'threads', 'list']],
+    );
+    testState.client.clear();
+    const orgBThreadsKey = ['projects', 'comms', 'threads', 'list', { projectId: 'org-b-proj', status: 'open', limit: 100 }];
+    const orgBThreadsData = { projectId: 'org-b-proj', threads: [] };
+    testState.client.setQueryData(orgBThreadsKey, orgBThreadsData);
+    rollbackCommsCaches(testState.client, snapCommsA);
+    expect(testState.client.getQueryData(orgBThreadsKey)).toEqual(orgBThreadsData);
+    expect(
+      testState.client.getQueryData(['projects', 'comms', 'threads', 'list', { projectId: PROJECT_ID, status: 'open', limit: 100 }]),
+    ).toBeUndefined();
   });
 });
 

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Optimistic React Query cache helpers for Project Comms & Inbox (#9215, Refs #9213).
 import type { QueryClient, QueryKey } from '@tanstack/react-query';
+import { getCacheEpoch } from './cache-epoch.ts';
 import type {
   ProjectCommsBookmarkItem,
   ProjectCommsChannelItem,
@@ -26,9 +27,14 @@ export function makeOptimisticCommsMessageId(): string {
   return `${OPTIMISTIC_COMMS_MSG_PREFIX}${suffix}`;
 }
 
-export interface CommsCacheSnapshot {
+export interface CommsCacheSnapshotEntry {
   queryKey: QueryKey;
   data: unknown;
+}
+
+export interface CommsCacheSnapshot {
+  epoch: number;
+  entries: readonly CommsCacheSnapshotEntry[];
 }
 
 export interface CommsCacheKeys {
@@ -40,17 +46,27 @@ export interface CommsCacheKeys {
   bookmarksListKey?: QueryKey | undefined;
 }
 
-const pendingCommsMutations = new WeakMap<object, number>();
+const pendingCommsMutations = new WeakMap<object, { epoch: number; pending: number }>();
 
-export function beginOptimisticCommsMutation(queryClient: QueryClient): void {
-  const cur = pendingCommsMutations.get(queryClient) ?? 0;
-  pendingCommsMutations.set(queryClient, cur + 1);
+export function beginOptimisticCommsMutation(queryClient: QueryClient): number {
+  const epoch = getCacheEpoch(queryClient);
+  const state = pendingCommsMutations.get(queryClient);
+  const nextCount = state && state.epoch === epoch ? state.pending + 1 : 1;
+  pendingCommsMutations.set(queryClient, { epoch, pending: nextCount });
+  return epoch;
 }
 
-export function endOptimisticCommsMutation(queryClient: QueryClient, onAllSettled: () => void): void {
-  const cur = pendingCommsMutations.get(queryClient) ?? 0;
-  const next = Math.max(0, cur - 1);
-  pendingCommsMutations.set(queryClient, next);
+export function endOptimisticCommsMutation(
+  queryClient: QueryClient,
+  onAllSettled: () => void,
+  expectedEpoch?: number,
+): void {
+  const epoch = getCacheEpoch(queryClient);
+  if (expectedEpoch !== undefined && expectedEpoch !== epoch) return;
+  const state = pendingCommsMutations.get(queryClient);
+  if (!state || state.epoch !== epoch) return;
+  const next = Math.max(0, state.pending - 1);
+  pendingCommsMutations.set(queryClient, { epoch, pending: next });
   if (next === 0) onAllSettled();
 }
 
@@ -76,13 +92,14 @@ export async function snapshotAndCancelCommsCaches(
   queryClient: QueryClient,
   cancelKeys: readonly QueryKey[],
   snapshotKeys: readonly QueryKey[],
-): Promise<CommsCacheSnapshot[]> {
+): Promise<CommsCacheSnapshot> {
   if (typeof queryClient.cancelQueries === 'function') {
     await Promise.all(cancelKeys.map((queryKey) => queryClient.cancelQueries({ queryKey })));
   }
-  const snapshots: CommsCacheSnapshot[] = [];
+  const epoch = getCacheEpoch(queryClient);
+  const entries: CommsCacheSnapshotEntry[] = [];
   const seen = new Set<string>();
-  if (typeof queryClient.getQueriesData !== 'function') return snapshots;
+  if (typeof queryClient.getQueriesData !== 'function') return { epoch, entries };
 
   for (const rootKey of snapshotKeys) {
     for (const [queryKey, data] of queryClient.getQueriesData({ queryKey: rootKey })) {
@@ -90,18 +107,19 @@ export async function snapshotAndCancelCommsCaches(
       const sig = JSON.stringify(queryKey);
       if (seen.has(sig)) continue;
       seen.add(sig);
-      snapshots.push({ queryKey, data });
+      entries.push({ queryKey, data });
     }
   }
-  return snapshots;
+  return { epoch, entries };
 }
 
 export function rollbackCommsCaches(
   queryClient: QueryClient,
-  snapshots: readonly CommsCacheSnapshot[] | undefined,
+  snapshot: CommsCacheSnapshot | undefined,
 ): void {
-  if (!snapshots || typeof queryClient.setQueryData !== 'function') return;
-  for (const snap of snapshots) {
+  if (!snapshot || typeof queryClient.setQueryData !== 'function') return;
+  if (getCacheEpoch(queryClient) !== snapshot.epoch) return;
+  for (const snap of snapshot.entries) {
     queryClient.setQueryData(snap.queryKey, snap.data);
   }
 }
@@ -188,7 +206,9 @@ export function reconcileOptimisticCommsMessage(
   keys: Pick<CommsCacheKeys, 'threadsGetKey' | 'threadsListKey'>,
   tempId: string,
   result: { message: ProjectCommsMessageItem; thread: ProjectCommsThreadItem },
+  expectedEpoch?: number,
 ): void {
+  if (expectedEpoch !== undefined && getCacheEpoch(queryClient) !== expectedEpoch) return;
   updateMatchingQueries<ProjectCommsThreadGetResult>(queryClient, keys.threadsGetKey, (data) => {
     if (data.thread.id !== result.thread.id) return data;
     const hasTemp = data.messages.some((m) => m.id === tempId);

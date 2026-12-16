@@ -42,6 +42,7 @@ import { OPEN_TASK_STATUSES, parseTasksSearch } from './lib/agents.ts';
 import { chooseEntity, keptEntity, type VisibleEntity } from './lib/legal-entity-choice.ts';
 import { ROUTE_PREFETCH_DELAY_MS, ROUTE_PREFETCH_MIN_STALE_TIME_MS, prefetchOrgQuery } from './lib/route-prefetch.ts';
 import { buildDefaultViewTransitionOption } from './lib/view-transitions.ts';
+import { bumpCacheEpoch } from './lib/cache-epoch.ts';
 import { browserTimeZone } from './lib/my-work.ts';
 import { readMyWorkDisplayPrefs } from './lib/my-work-display-prefs.ts';
 import { projectsInstalled } from './lib/projects.ts';
@@ -701,7 +702,8 @@ const onboardingRoute = createRoute({
 async function enterOrg(slug: string) {
   await requireAuth();
   if (getCurrentOrg() !== slug) {
-    // Cached data belongs to one org; cancel in-flight prefetches and clear before switching orgs.
+    // Cached data belongs to one org; bump cache epoch, cancel in-flight prefetches and clear before switching orgs.
+    bumpCacheEpoch(queryClient);
     await queryClient.cancelQueries();
     queryClient.clear();
     setCurrentOrg(slug);

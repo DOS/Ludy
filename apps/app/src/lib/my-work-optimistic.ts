@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Optimistic React Query cache helpers for My Work & Quick Add (#9215, Refs #9213).
 import type { QueryClient, QueryKey } from '@tanstack/react-query';
+import { getCacheEpoch } from './cache-epoch.ts';
 import {
   shiftTodoSchedule,
   todoDueInstant,
@@ -13,9 +14,14 @@ import {
   type TodoSummary,
 } from '@ludy/kernel-contract';
 
-export interface TodoCacheSnapshot {
+export interface TodoCacheSnapshotEntry {
   queryKey: QueryKey;
   data: unknown;
+}
+
+export interface TodoCacheSnapshot {
+  epoch: number;
+  entries: readonly TodoCacheSnapshotEntry[];
 }
 
 export interface TodoCacheKeys {
@@ -24,17 +30,47 @@ export interface TodoCacheKeys {
   getKey?: ((todoId: string) => QueryKey) | undefined;
 }
 
-const pendingTodoMutations = new WeakMap<object, number>();
+const pendingTodoMutations = new WeakMap<object, { epoch: number; pending: number }>();
+const optimisticDirtyTodoIds = new WeakMap<object, { epoch: number; counts: Map<string, number> }>();
 
-export function beginOptimisticTodoMutation(queryClient: QueryClient): void {
-  const cur = pendingTodoMutations.get(queryClient) ?? 0;
-  pendingTodoMutations.set(queryClient, cur + 1);
+export function beginOptimisticTodoMutation(queryClient: QueryClient, dirtyTodoIds: readonly string[] = []): number {
+  const epoch = getCacheEpoch(queryClient);
+  const state = pendingTodoMutations.get(queryClient);
+  const nextCount = state && state.epoch === epoch ? state.pending + 1 : 1;
+  pendingTodoMutations.set(queryClient, { epoch, pending: nextCount });
+  if (dirtyTodoIds.length > 0) {
+    let dirty = optimisticDirtyTodoIds.get(queryClient);
+    if (!dirty || dirty.epoch !== epoch) {
+      dirty = { epoch, counts: new Map() };
+      optimisticDirtyTodoIds.set(queryClient, dirty);
+    }
+    for (const id of dirtyTodoIds) {
+      dirty.counts.set(id, (dirty.counts.get(id) ?? 0) + 1);
+    }
+  }
+  return epoch;
 }
 
-export function endOptimisticTodoMutation(queryClient: QueryClient, onAllSettled: () => void): void {
-  const cur = pendingTodoMutations.get(queryClient) ?? 0;
-  const next = Math.max(0, cur - 1);
-  pendingTodoMutations.set(queryClient, next);
+export function endOptimisticTodoMutation(
+  queryClient: QueryClient,
+  onAllSettled: () => void,
+  expectedEpoch?: number,
+  dirtyTodoIds: readonly string[] = [],
+): void {
+  const epoch = getCacheEpoch(queryClient);
+  if (expectedEpoch !== undefined && expectedEpoch !== epoch) return;
+  const dirty = optimisticDirtyTodoIds.get(queryClient);
+  if (dirty && dirty.epoch === epoch) {
+    for (const id of dirtyTodoIds) {
+      const next = (dirty.counts.get(id) ?? 0) - 1;
+      if (next <= 0) dirty.counts.delete(id);
+      else dirty.counts.set(id, next);
+    }
+  }
+  const state = pendingTodoMutations.get(queryClient);
+  if (!state || state.epoch !== epoch) return;
+  const next = Math.max(0, state.pending - 1);
+  pendingTodoMutations.set(queryClient, { epoch, pending: next });
   if (next === 0) onAllSettled();
 }
 
@@ -83,7 +119,7 @@ export async function snapshotAndCancelTodoCaches(
   queryClient: QueryClient,
   keys: TodoCacheKeys,
   detailTodoIds: readonly string[] = [],
-): Promise<TodoCacheSnapshot[]> {
+): Promise<TodoCacheSnapshot> {
   if (typeof queryClient.cancelQueries === 'function') {
     const cancels: Array<Promise<void>> = [
       queryClient.cancelQueries({ queryKey: keys.myWorkKey }),
@@ -97,16 +133,17 @@ export async function snapshotAndCancelTodoCaches(
     await Promise.all(cancels);
   }
 
-  const snapshots: TodoCacheSnapshot[] = [];
+  const epoch = getCacheEpoch(queryClient);
+  const entries: TodoCacheSnapshotEntry[] = [];
   if (typeof queryClient.getQueriesData === 'function') {
     for (const [queryKey, data] of queryClient.getQueriesData({ queryKey: keys.myWorkKey })) {
       if (data !== undefined && isQueryWritable(queryClient, queryKey)) {
-        snapshots.push({ queryKey, data });
+        entries.push({ queryKey, data });
       }
     }
     for (const [queryKey, data] of queryClient.getQueriesData({ queryKey: keys.listKey })) {
       if (data !== undefined && isQueryWritable(queryClient, queryKey)) {
-        snapshots.push({ queryKey, data });
+        entries.push({ queryKey, data });
       }
     }
   }
@@ -115,19 +152,20 @@ export async function snapshotAndCancelTodoCaches(
       const detailKey = keys.getKey(todoId);
       const data = queryClient.getQueryData(detailKey);
       if (data !== undefined && isQueryWritable(queryClient, detailKey)) {
-        snapshots.push({ queryKey: detailKey, data });
+        entries.push({ queryKey: detailKey, data });
       }
     }
   }
-  return snapshots;
+  return { epoch, entries };
 }
 
 export function rollbackTodoCaches(
   queryClient: QueryClient,
-  snapshots: readonly TodoCacheSnapshot[] | undefined,
+  snapshot: TodoCacheSnapshot | undefined,
 ): void {
-  if (!snapshots || typeof queryClient.setQueryData !== 'function') return;
-  for (const snap of snapshots) {
+  if (!snapshot || typeof queryClient.setQueryData !== 'function') return;
+  if (getCacheEpoch(queryClient) !== snapshot.epoch) return;
+  for (const snap of snapshot.entries) {
     queryClient.setQueryData(snap.queryKey, snap.data);
   }
 }
@@ -285,7 +323,9 @@ export function reconcileOptimisticTodoId(
   tempId: string,
   realTodoId: string,
   revision: number,
+  expectedEpoch?: number,
 ): void {
+  if (expectedEpoch !== undefined && getCacheEpoch(queryClient) !== expectedEpoch) return;
   const replace = (item: TodoSummary): TodoSummary =>
     item.id === tempId ? { ...item, id: realTodoId, revision } : item;
   updateAllMyWorkCaches(queryClient, keys, (data) =>
@@ -682,7 +722,16 @@ export function readFreshCachedTodoForQuickUpdate(
   todoId: string,
 ): Todo | null {
   if (!keys.getKey || typeof queryClient.getQueryData !== 'function') return null;
-  const cachedDetail = queryClient.getQueryData<Todo>(keys.getKey(todoId));
+  const epoch = getCacheEpoch(queryClient);
+  const dirty = optimisticDirtyTodoIds.get(queryClient);
+  if (dirty && dirty.epoch === epoch && (dirty.counts.get(todoId) ?? 0) > 0) {
+    return null;
+  }
+  const detailKey = keys.getKey(todoId);
+  if (typeof queryClient.getQueryState === 'function' && queryClient.getQueryState(detailKey)?.isInvalidated) {
+    return null;
+  }
+  const cachedDetail = queryClient.getQueryData<Todo>(detailKey);
   if (!cachedDetail) return null;
   if (typeof queryClient.getQueriesData === 'function') {
     for (const [, data] of queryClient.getQueriesData<MyWork>({ queryKey: keys.myWorkKey })) {

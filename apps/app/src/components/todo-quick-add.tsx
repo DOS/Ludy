@@ -27,6 +27,7 @@ import {
   type TodoQuickAddListOption,
 } from '../lib/quick-add.ts';
 import { toast } from '../lib/toast.ts';
+import { getCacheEpoch } from '../lib/cache-epoch.ts';
 import {
   applyOptimisticTodoCreate,
   beginOptimisticTodoMutation,
@@ -186,13 +187,15 @@ export function TodoQuickAddBar({
       optimisticId: string;
     }) => client.notes.todos.create(v.payload),
     onMutate: async (v) => {
-      beginOptimisticTodoMutation(queryClient);
+      const epoch = beginOptimisticTodoMutation(queryClient);
       let cleared = false;
+      let clearedDraftVersion = v.draftVersion;
       if (mountedRef.current) {
         const matchesCurrent =
           valueRef.current.trim() === v.sentValue && draftVersionRef.current === v.draftVersion;
         if (matchesCurrent) {
           draftVersionRef.current += 1;
+          clearedDraftVersion = draftVersionRef.current;
           valueRef.current = '';
           setValue('');
           setDismissed([]);
@@ -203,25 +206,34 @@ export function TodoQuickAddBar({
       }
 
       const snapshots = await snapshotAndCancelTodoCaches(queryClient, todoCacheKeys);
-      const tempTodo = buildOptimisticTodoFromCreate(v.payload, v.optimisticId, timeZone);
-      applyOptimisticTodoCreate(queryClient, todoCacheKeys, tempTodo);
+      if (snapshots.epoch === epoch) {
+        const tempTodo = buildOptimisticTodoFromCreate(v.payload, v.optimisticId, timeZone);
+        applyOptimisticTodoCreate(queryClient, todoCacheKeys, tempTodo);
+      }
 
       return {
+        epoch,
         snapshots,
         cleared,
+        clearedDraftVersion,
         rawInput: v.rawInput,
         dismissedSnapshot: v.dismissedSnapshot,
         optimisticId: v.optimisticId,
       };
     },
-    // Swap temporary optimistic id with server id and notify host callback (e.g. closing Quick Capture).
+    // Swap temporary optimistic id with server id and notify host callback (e.g. closing Quick Capture only if draft stayed untouched).
     onSuccess: (created, sent, ctx) => {
-      reconcileOptimisticTodoId(queryClient, todoCacheKeys, sent.optimisticId, created.todoId, created.revision);
+      reconcileOptimisticTodoId(queryClient, todoCacheKeys, sent.optimisticId, created.todoId, created.revision, ctx?.epoch);
       if (!mountedRef.current) return;
-      onCreated?.(sent.payload.title, { cleared: ctx?.cleared ?? false });
+      const stillEmptySinceClear =
+        Boolean(ctx?.cleared) &&
+        valueRef.current.trim() === '' &&
+        draftVersionRef.current === ctx?.clearedDraftVersion;
+      onCreated?.(sent.payload.title, { cleared: stillEmptySinceClear });
     },
     onError: (err, _sent, ctx) => {
       rollbackTodoCaches(queryClient, ctx?.snapshots);
+      if (ctx && getCacheEpoch(queryClient) !== ctx.epoch) return;
       if (mountedRef.current && ctx && valueRef.current === '') {
         draftVersionRef.current += 1;
         valueRef.current = ctx.rawInput;
@@ -230,8 +242,8 @@ export function TodoQuickAddBar({
       }
       toast(errorMessage(err), 'error');
     },
-    onSettled: () => {
-      endOptimisticTodoMutation(queryClient, refreshTodos);
+    onSettled: (_data, _err, _sent, ctx) => {
+      endOptimisticTodoMutation(queryClient, refreshTodos, ctx?.epoch);
     },
   });
 
