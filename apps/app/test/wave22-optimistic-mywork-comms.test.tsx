@@ -1730,6 +1730,7 @@ describe('Wave 22 Slice 2 (#9215): My Work 0ms optimistic UI, rollback & keepPre
     // Part 10b: Mid-flight server QueryCache update returning D+1 while tx2 (D+2) is pending keeps D+2 and updates rollback baseline to D+1.
     clearAllToasts();
     testState.calls = [];
+    testState.queryHandlers.clear();
     testState.client.clear();
     seedMyWork();
     const myWorkRootKey = ['notes', 'todos', 'myWork', { timeZone: browserTimeZone() }];
@@ -1757,13 +1758,16 @@ describe('Wave 22 Slice 2 (#9215): My Work 0ms optimistic UI, rollback & keepPre
       });
     });
     await flushMicrotasks();
-    const mvBtn = container5.querySelector('[data-todo-id="todo-1"]')?.querySelector('[data-testid="todo-move-next-day"]');
+    const mvBtn1 = container5.querySelector('[data-todo-id="todo-1"]')?.querySelector('[data-testid="todo-move-next-day"]');
+    expect(mvBtn1).not.toBeNull();
     await act(async () => {
-      mvBtn!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      mvBtn1!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
     });
     await flushMicrotasks();
+    const mvBtn2 = container5.querySelector('[data-todo-id="todo-1"]')?.querySelector('[data-testid="todo-move-next-day"]');
+    expect(mvBtn2).not.toBeNull();
     await act(async () => {
-      mvBtn!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      mvBtn2!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
     });
     await flushMicrotasks();
     await act(async () => {
