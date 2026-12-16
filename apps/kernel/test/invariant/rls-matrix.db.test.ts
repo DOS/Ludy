@@ -1145,9 +1145,9 @@ let calendarHour = 0;
 // A bank account number is unique per org (#2183): every factory row takes the next one.
 let bankAccountNumber = 0;
 // A pipeline stage's place is unique per org (#2225): every factory row takes the next one.
-let stagePosition = 1;
+let _stagePosition = 1;
 // A staged import row's number is unique per batch (#2229): each factory row takes the next one.
-let importRowNo = 1;
+let _importRowNo = 1;
 // An org's weekly digest is marked sent once per ISO week (#1104): each row its own year.
 let digestWeekYear = 2000;
 // #2878: a media file row of a meeting the way the upload command writes it: the matching meeting source, created by the member who links it. The segment and video
