@@ -7,7 +7,7 @@
 // approves each in the Inbox. Code decides everything here: the panel works the same with AI off.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useId, useMemo, useState } from 'react';
+import { useId, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import type { BankLine, BankMultiMatch, BankMultiMatchAllocation } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
@@ -86,21 +86,41 @@ function AllocationEditor({ slug, match, onDone }: { slug: string; match: BankMu
   const allocations = allocationsFromAmounts({ ...match, invoices: shown }, amounts);
   const preview = previewAllocation({ ...match, invoices: shown }, allocations);
   const pending = match.lines.filter((l) => !asked.some((a) => a.bankLineId === l.id));
+  const draftsRef = useRef<Record<string, any>>({});
 
   const send = useMutation({
     // Only the lines not asked yet are checked and sent, so a retry after a partial failure picks up where it stopped.
     mutationFn: async () => {
-      const ids = new Set(pending.map((l) => l.id));
+      const remaining = [...pending];
+      // Khôi phục kết quả của yêu cầu chưa rõ trạng thái bằng khóa cũ
+      for (let i = 0; i < remaining.length; i++) {
+        const line = remaining[i];
+        const draft = draftsRef.current[line.id];
+        if (!draft) continue;
+        const key = keys[line.id] ?? crypto.randomUUID();
+        const result = await client.inbox.request({ command: 'finance.voucher.record', idempotencyKey: key, input: draft });
+        setAsked((prev) => [...prev, { bankLineId: line.id, proposalId: result.proposalId }]);
+        setKeys((prev) => ({ ...prev, [line.id]: crypto.randomUUID() }));
+        delete draftsRef.current[line.id];
+        remaining.splice(i, 1);
+        i--;
+      }
+
+      if (remaining.length === 0) return;
+
+      const ids = new Set(remaining.map((l) => l.id));
       const checked = await client.bank.multiMatchCandidates({
-        bankLineIds: pending.map((l) => l.id),
+        bankLineIds: remaining.map((l) => l.id),
         partyId: match.partyId,
         allocations: allocations.filter((a) => ids.has(a.bankLineId)),
       });
       for (const draft of checked.drafts) {
+        draftsRef.current[draft.bankLineId] = draft.request;
         const key = keys[draft.bankLineId] ?? crypto.randomUUID();
         const result = await client.inbox.request({ command: 'finance.voucher.record', idempotencyKey: key, input: draft.request });
         setAsked((prev) => [...prev, { bankLineId: draft.bankLineId, proposalId: result.proposalId }]);
         setKeys((prev) => ({ ...prev, [draft.bankLineId]: crypto.randomUUID() }));
+        delete draftsRef.current[draft.bankLineId];
       }
     },
     // A lost response may have created a proposal, so that case reconciles; a refusal changed nothing. After success the

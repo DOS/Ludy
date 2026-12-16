@@ -34542,6 +34542,8 @@ export const en = {
       BANK_LINE_MISMATCH: "The voucher must follow its statement line: the same bank account, date, direction and amount.",
       BANK_LINE_PROPOSED: 'This statement line already has a voucher waiting for approval.',
       BANK_LINE_MATCHED: 'This statement line already has a voucher.',
+      BANK_MULTI_MATCH_INVALID: 'The allocated amounts do not match the statement lines or exceed the open amount of an invoice.',
+      BANK_MULTI_MATCH_LINES: 'You can select at most 9 other statement lines for a single match.',
       BANK_LINK_NOT_FOUND: 'Active bank-voucher link not found.',
       VOUCHER_NOT_FOUND: 'Voucher not found in this entity. Reload the page.',
       VOUCHER_ALREADY_ATTACHED: 'This voucher is already attached to another statement line.',

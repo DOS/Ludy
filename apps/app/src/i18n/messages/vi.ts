@@ -34546,6 +34546,8 @@ export const vi = {
       BANK_LINE_MISMATCH: 'Chứng từ phải theo dòng sao kê: cùng tài khoản ngân hàng, cùng ngày, cùng chiều tiền và đúng số tiền của dòng',
       BANK_LINE_PROPOSED: 'Dòng sao kê này đã có chứng từ đang chờ duyệt',
       BANK_LINE_MATCHED: 'Dòng sao kê này đã có chứng từ',
+      BANK_MULTI_MATCH_INVALID: 'Số tiền phân bổ không khớp với dòng sao kê hoặc vượt quá số còn lại của hóa đơn.',
+      BANK_MULTI_MATCH_LINES: 'Chỉ được chọn thêm tối đa 9 dòng sao kê khác cho một lần đối chiếu.',
       BANK_LINK_NOT_FOUND: 'Không tìm thấy liên kết đang hiệu lực để gỡ.',
       VOUCHER_NOT_FOUND: 'Không tìm thấy chứng từ trong cùng đơn vị; hãy tải lại trang.',
       VOUCHER_ALREADY_ATTACHED: 'Chứng từ này đã gắn với một dòng sao kê khác.',
