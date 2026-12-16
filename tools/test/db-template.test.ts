@@ -4,8 +4,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { DIRECT_MIGRATE_FILES, migratesDirectly } from '../test-db/direct-migrate.ts';
-import { sharedModeRequested, TEMPLATE_PREFIX } from '../test-db/template.ts';
+import { DIRECT_MIGRATE_FILES, migratesDirectly, sharedModeRequested } from '../test-db/direct-migrate.ts';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 
@@ -32,6 +31,5 @@ describe('db template', () => {
     expect(config).toContain("globalSetup: ['tools/test-db/global-setup.ts']");
     expect(config).toContain("setupFiles: ['tools/test-db/setup.ts']");
     expect(config.match(/tools\/test-db\/setup\.ts/g)).toHaveLength(1);
-    expect(TEMPLATE_PREFIX).toBe('ludy_test_tpl_');
   });
 });

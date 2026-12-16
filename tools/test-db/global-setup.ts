@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// globalSetup of the `db` test project (#9386): builds the migrated template database once per run (template.ts) and hands
-// its name to the test workers, whose setup file (setup.ts) clones it instead of migrating every test database from
-// scratch. Nothing is built without LUDY_TEST_ADMIN_URL (the database tests skip themselves then), in shared-database mode,
-// or with LUDY_DB_TEMPLATE=off; a failed build is reported and the tests migrate for real, as before.
+// globalSetup of the `db` test project (#9386): names the migrated template database of this run (template.ts, a hash of
+// what a fresh migration builds) and hands the name to the test workers, whose setup file (setup.ts) builds it on the first
+// clone and clones it instead of migrating every test database from scratch. No template without LUDY_TEST_ADMIN_URL (the
+// database tests skip themselves then), in shared-database mode, or with LUDY_DB_TEMPLATE=off.
 import { fileURLToPath } from 'node:url';
 import type { TestProject } from 'vitest/node';
 import * as migrateModule from '../../packages/db/src/migrate.ts';
-import { buildTemplate, sharedModeRequested, templateName } from './template.ts';
+import { sharedModeRequested, templateName } from './template.ts';
 
 declare module 'vitest' {
   export interface ProvidedContext {
@@ -26,9 +26,8 @@ export default async function setup(project: TestProject): Promise<void> {
   const contextTokenKey = env['LUDY_CONTEXT_TOKEN_KEY'] ?? process.env['LUDY_CONTEXT_TOKEN_KEY'];
   try {
     const name = await templateName({ dir: MIGRATIONS, variantsDir: VARIANTS, runnerFile: RUNNER, contextTokenKey, readMigrations: migrateModule.readMigrations });
-    const built = await buildTemplate({ rootUrl, name, dir: MIGRATIONS, contextTokenKey, mod: migrateModule, log: (m) => console.log(`[db template] ${m}`) });
-    project.provide('ludyDbTemplate', built);
+    project.provide('ludyDbTemplate', name);
   } catch (error) {
-    console.warn(`[db template] not built, every test database migrates for real: ${(error as Error).message}`);
+    console.warn(`[db template] off, every test database migrates for real: ${(error as Error).message}`);
   }
 }

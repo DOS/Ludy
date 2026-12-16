@@ -28,3 +28,9 @@ export function migratesDirectly(testPath: string | undefined): boolean {
   const path = rel.split('\\').join('/');
   return DIRECT_MIGRATE_PREFIXES.some((p) => path.startsWith(p)) || DIRECT_MIGRATE_FILES.includes(path);
 }
+
+// True when a value of LUDY_SHARED_DATABASE asks for shared-database mode: no template then (it is always built unshared).
+export function sharedModeRequested(env: Record<string, string | undefined> = process.env): boolean {
+  const v = env['LUDY_SHARED_DATABASE']?.trim().toLowerCase();
+  return v !== undefined && v !== '' && v !== 'false' && v !== '0';
+}

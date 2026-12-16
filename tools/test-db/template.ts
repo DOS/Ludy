@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // A migrated template database for the `db` test project (#9386). Every ordinary database test file creates an empty
 // database and runs `migrate()` over all of supabase/migrations in its beforeAll, about 10 s per file on CI and most of a
-// shard's run. The project's globalSetup (global-setup.ts) builds one migrated database per run instead, and the setup
-// file (setup.ts) wraps `migrate()` so that a fresh, empty database asked to take the repository's migrations is replaced
+// shard's run. The project's globalSetup (global-setup.ts) names one migrated database per run, built on its first use,
+// and the setup file (setup.ts) wraps `migrate()` so that a fresh, empty database asked to take the repository's migrations is replaced
 // by a clone of that template (CREATE DATABASE ... TEMPLATE, well under a second), after which the real `migrate()` runs on
 // the clone: it finds every file in the ledger, applies nothing, and still runs its closing steps (ledger grants, the
 // PUBLIC EXECUTE revoke, the T17 hardening check, the context token key) against the clone, so a clone that differs from a
@@ -17,7 +17,10 @@ import { createHash } from 'node:crypto';
 import { readdir, readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import pg from 'pg';
+import { sharedModeRequested } from './direct-migrate.ts';
 import type { migrate as realMigrate, MigrateOptions, readMigrations as realReadMigrations } from '../../packages/db/src/migrate.ts';
+
+export { sharedModeRequested };
 
 export const TEMPLATE_PREFIX = 'ludy_test_tpl_';
 
@@ -29,11 +32,6 @@ export interface MigrateModule {
   readMigrations: typeof realReadMigrations;
 }
 
-// True when a value of LUDY_SHARED_DATABASE asks for shared-database mode (the template is always built unshared).
-export function sharedModeRequested(env: NodeJS.ProcessEnv = process.env): boolean {
-  const v = env['LUDY_SHARED_DATABASE']?.trim().toLowerCase();
-  return v !== undefined && v !== '' && v !== 'false' && v !== '0';
-}
 
 // The template database's name: a hash of everything that decides what a fresh migration builds (the migration files,
 // the shared variants, the runner itself and the context token key), so a changed input never reuses an old template.
@@ -62,9 +60,12 @@ function databaseOf(url: string): string {
   return decodeURIComponent(new URL(url).pathname.replace(/^\//, ''));
 }
 
+// Same host and port, and neither URL names another server in its parameters (pg reads `host` and `port` there too).
 function sameServer(a: string, b: string): boolean {
   const x = new URL(a);
   const y = new URL(b);
+  const overrides = (u: URL): boolean => ['host', 'hostaddr', 'port', 'service'].some((k) => u.searchParams.has(k));
+  if (overrides(x) || overrides(y)) return false;
   return x.hostname === y.hostname && (x.port || '5432') === (y.port || '5432');
 }
 
@@ -86,17 +87,23 @@ export async function buildTemplate(input: { rootUrl: string; name: string; dir:
     await root.query(`DROP DATABASE IF EXISTS ${ident(building)}`);
     await root.query(`CREATE DATABASE ${ident(building)}`);
     const started = Date.now();
-    await input.mod.migrate({ adminUrl: withDatabase(input.rootUrl, building), dir: input.dir, contextTokenKey: input.contextTokenKey ?? null });
-    await root.query(`ALTER DATABASE ${ident(building)} WITH ALLOW_CONNECTIONS false`);
+    let renamed = false;
     try {
-      await root.query(`ALTER DATABASE ${ident(building)} RENAME TO ${ident(input.name)}`);
-    } catch (error) {
-      // Another run built the same template meanwhile: use theirs.
-      await root.query(`DROP DATABASE IF EXISTS ${ident(building)}`);
-      const { rows: again } = await root.query<{ n: number }>('SELECT count(*)::int AS n FROM pg_catalog.pg_database WHERE datname = $1', [input.name]);
-      if ((again[0]?.n ?? 0) === 0) throw error;
+      await input.mod.migrate({ adminUrl: withDatabase(input.rootUrl, building), dir: input.dir, contextTokenKey: input.contextTokenKey ?? null });
+      await root.query(`ALTER DATABASE ${ident(building)} WITH ALLOW_CONNECTIONS false`);
+      try {
+        await root.query(`ALTER DATABASE ${ident(building)} RENAME TO ${ident(input.name)}`);
+        renamed = true;
+      } catch (error) {
+        // Another run built the same template meanwhile: use theirs.
+        const { rows: again } = await root.query<{ n: number }>('SELECT count(*)::int AS n FROM pg_catalog.pg_database WHERE datname = $1', [input.name]);
+        if ((again[0]?.n ?? 0) === 0) throw error;
+      }
+    } finally {
+      // A half-built or unneeded database is never left behind.
+      if (!renamed) await root.query(`DROP DATABASE IF EXISTS ${ident(building)}`).catch(() => {});
     }
-    log(`template database ${input.name} built in ${Math.round((Date.now() - started) / 100) / 10}s`);
+    log(`template database ${input.name} ready after ${Math.round((Date.now() - started) / 100) / 10}s`);
     return input.name;
   } finally {
     await root.end();
@@ -132,10 +139,14 @@ const aclKey = (items: readonly AclItem[]): string =>
   items.map((i) => `${i.grantee ?? 'PUBLIC'}:${i.privilege}:${i.grantable}`).sort().join(',');
 
 // Why the target database cannot take the template, or null when it can: it must be empty, on the template's server, with
-// the template's owner, the default grants, no settings of its own and no session but ours.
+// the template's owner, encoding and locale, the default grants, no settings of its own and no session but ours.
 async function cloneBlocker(root: pg.ClientBase, adminUrl: string, target: string, template: string): Promise<string | null> {
-  const { rows } = await root.query<{ owner_match: boolean; has_acl: boolean; sessions: number; settings: number }>(
-    `SELECT t.datdba = s.datdba AS owner_match, t.datacl IS NOT NULL AS has_acl,
+  const { rows } = await root.query<{ owner_match: boolean; locale_match: boolean; has_acl: boolean; sessions: number; settings: number }>(
+    `SELECT t.datdba = s.datdba AS owner_match,
+            (t.encoding = s.encoding AND t.datcollate = s.datcollate AND t.datctype = s.datctype
+             AND t.datlocprovider = s.datlocprovider AND t.datlocale IS NOT DISTINCT FROM s.datlocale
+             AND t.daticurules IS NOT DISTINCT FROM s.daticurules) AS locale_match,
+            t.datacl IS NOT NULL AS has_acl,
             (SELECT count(*)::int FROM pg_catalog.pg_stat_activity a WHERE a.datname = t.datname) AS sessions,
             (SELECT count(*)::int FROM pg_catalog.pg_db_role_setting r WHERE r.setdatabase = t.oid) AS settings
        FROM pg_catalog.pg_database t, pg_catalog.pg_database s
@@ -145,6 +156,7 @@ async function cloneBlocker(root: pg.ClientBase, adminUrl: string, target: strin
   const row = rows[0];
   if (!row) return 'database or template missing';
   if (!row.owner_match) return 'owner differs from the template';
+  if (!row.locale_match) return 'encoding or locale differs from the template';
   if (row.has_acl) return 'database has grants of its own';
   if (row.settings > 0) return 'database has settings of its own';
   if (row.sessions > 0) return 'database has open sessions';
@@ -169,9 +181,10 @@ async function cloneBlocker(root: pg.ClientBase, adminUrl: string, target: strin
 
 // Replaces the empty `target` with a clone of `template` and gives it the template's database grants (CREATE DATABASE
 // copies the contents, not pg_database.datacl, and the migrations revoke TEMPORARY from PUBLIC there).
-async function cloneInto(root: pg.ClientBase, target: string, template: string): Promise<void> {
+async function cloneInto(root: pg.ClientBase, target: string, template: string, onDropped: () => void): Promise<void> {
   const { owner, acl } = await databaseAcl(root, template);
   await root.query(`DROP DATABASE ${ident(target)}`);
+  onDropped();
   await root.query(`CREATE DATABASE ${ident(target)} TEMPLATE ${ident(template)} OWNER ${ident(owner)}`);
   if (acl === null) return;
   await root.query(`REVOKE ALL ON DATABASE ${ident(target)} FROM PUBLIC`);
@@ -189,14 +202,18 @@ async function cloneInto(root: pg.ClientBase, target: string, template: string):
 export interface WrapOptions {
   // The repository's migrations directory: only a call for it can take the template.
   dir: string;
-  // The template's name, or undefined when the globalSetup built none.
+  // The template's name, or undefined when the globalSetup turned the template off. It is built on the first clone, so
+  // a file that migrates for real before any clone still starts from a cluster no migration has touched (#9386 review).
   template: string | undefined;
+  contextTokenKey: string | undefined;
   // LUDY_TEST_ADMIN_URL: the server and the maintenance database the clone is made from.
   rootUrl: string | undefined;
   // True when the running test file migrates for real (setup.ts lists them).
   optedOut: () => boolean;
   log?: (m: string) => void;
 }
+
+const templateReady = new Set<string>();
 
 export function wrapMigrate(mod: MigrateModule, opts: WrapOptions): typeof realMigrate {
   const log = opts.log ?? (() => {});
@@ -212,6 +229,15 @@ export function wrapMigrate(mod: MigrateModule, opts: WrapOptions): typeof realM
     const target = databaseOf(options.adminUrl);
     if (target === '' || target === databaseOf(rootUrl) || target.startsWith(TEMPLATE_PREFIX)) return passThrough();
 
+    if (!templateReady.has(template)) {
+      try {
+        await buildTemplate({ rootUrl, name: template, dir: opts.dir, contextTokenKey: opts.contextTokenKey, mod, log });
+        templateReady.add(template);
+      } catch (error) {
+        log(`template ${template} not built (${(error as Error).message}); migrating for real`);
+        return passThrough();
+      }
+    }
     const root = new pg.Client({ connectionString: rootUrl, application_name: 'ludy-test-template-clone' });
     await root.connect();
     try {
@@ -220,13 +246,19 @@ export function wrapMigrate(mod: MigrateModule, opts: WrapOptions): typeof realM
         log(`migrating ${target} for real: ${blocker}`);
         return await passThrough();
       }
+      let dropped = false;
       try {
-        await cloneInto(root, target, template);
+        await cloneInto(root, target, template, () => {
+          dropped = true;
+        });
       } catch (error) {
-        // Put back an empty database and migrate it for real, so the test still gets what it asked for.
+        // Before the drop the database is untouched; after it, put back an empty one. Either way migrate for real, so the
+        // test still gets what it asked for.
         log(`clone of ${template} into ${target} failed (${(error as Error).message}); migrating for real`);
-        await root.query(`DROP DATABASE IF EXISTS ${ident(target)}`);
-        await root.query(`CREATE DATABASE ${ident(target)}`);
+        if (dropped) {
+          await root.query(`DROP DATABASE IF EXISTS ${ident(target)}`);
+          await root.query(`CREATE DATABASE ${ident(target)}`);
+        }
         return await passThrough();
       }
     } finally {
