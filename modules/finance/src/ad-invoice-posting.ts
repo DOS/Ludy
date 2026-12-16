@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import { type HandlerContext } from '@ludy/kernel';
 import { type AdInvoicePostingRequest, type JournalVoucherRequest } from '@ludy/kernel-contract';
 import { money } from '@ludy/l10n-vn';

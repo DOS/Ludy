@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import { describe, test, expect, vi, beforeEach } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { setupDbTest } from './setup.ts';
