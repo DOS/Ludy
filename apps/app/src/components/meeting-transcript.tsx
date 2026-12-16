@@ -269,14 +269,14 @@ export const TranscriptLine = memo(function Line({
       ref={ref}
       className={
         focused
-          ? `meetings-transcript-line space-y-1 rounded-md border-l-2 ${active ? 'border-primary' : 'border-transparent'} bg-warning/15 px-2 py-2 text-sm`
+          ? `meetings-transcript-line space-y-1 rounded-md border-s-2 ${active ? 'border-primary' : 'border-transparent'} bg-warning/15 px-2 py-2 text-sm`
           : active
-            ? 'meetings-transcript-line space-y-1 rounded-md border-l-2 border-primary bg-primary/10 px-2 py-2 text-sm'
+            ? 'meetings-transcript-line space-y-1 rounded-md border-s-2 border-primary bg-primary/10 px-2 py-2 text-sm'
             : markCovered
-              ? 'meetings-transcript-line space-y-1 rounded-md border-l-2 border-transparent bg-primary/10 px-2 py-2 text-sm'
+              ? 'meetings-transcript-line space-y-1 rounded-md border-s-2 border-transparent bg-primary/10 px-2 py-2 text-sm'
               : onShow
-                ? 'meetings-transcript-line space-y-1 rounded-md border-l-2 border-transparent bg-accent/50 px-2 py-2 text-sm'
-                : 'meetings-transcript-line space-y-1 border-l-2 border-transparent px-2 py-2 text-sm'
+                ? 'meetings-transcript-line space-y-1 rounded-md border-s-2 border-transparent bg-accent/50 px-2 py-2 text-sm'
+                : 'meetings-transcript-line space-y-1 border-s-2 border-transparent px-2 py-2 text-sm'
       }
       data-testid="transcript-line"
       {...(focused ? { 'aria-current': 'location' as const, 'data-focused': 'true' } : {})}

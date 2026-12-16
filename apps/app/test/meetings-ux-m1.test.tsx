@@ -33,8 +33,9 @@ vi.mock('../src/lib/api.ts', async () => {
             queryKey: opts?.input && Object.keys(opts.input as object).length > 0 ? [...path, opts.input] : path,
             queryFn: async () => {
               const route = path.join('.');
-              if (route === 'meetings.transcript.get' && client.keepTranscriptPending) {
-                return new Promise(() => undefined);
+              if (route === 'meetings.transcript.get') {
+                if (client.keepTranscriptPending) return new Promise(() => undefined);
+                return { meetingId: 'm1', isRecorder: false, stage: 'none', segments: [] };
               }
               if (route === 'org.get') return { role: 'member', members: [] };
               if (route === 'meetings.list') return [];
@@ -218,7 +219,7 @@ describe('MeetingTranscript skeleton, active segment highlight, and autoFollow (
 
   it('marks the active segment and scrolls with reduced-motion awareness when autoFollow is enabled', async () => {
     client.current.clear();
-    client.current.setQueryData(['meetings', 'transcript', 'get'], {
+    client.current.setQueryData(['meetings', 'transcript', 'get', { meetingId: 'm1' }], {
       meetingId: 'm1',
       isRecorder: false,
       stage: 'published',
@@ -227,13 +228,16 @@ describe('MeetingTranscript skeleton, active segment highlight, and autoFollow (
         makeSegment('s2', 5, 10, 'Câu hai'),
       ],
     });
-    client.current.setQueryData(['meetings', 'highlight', 'list'], { meetingId: 'm1', highlights: [] });
-    client.current.setQueryData(['meetings', 'translation', 'transcriptStatus'], { enabled: false, state: 'none', to: 'en', done: 0, total: 0, remaining: 0, errorCode: null });
-    client.current.setQueryData(['meetings', 'translation', 'transcriptGet'], { meetingId: 'm1', to: 'en', parts: [] });
+    client.current.setQueryData(['meetings', 'transcript', 'status', { meetingId: 'm1' }], { meetingId: 'm1', enabled: false, state: 'none', runId: null, errorCode: null });
+    client.current.setQueryData(['meetings', 'transcript', 'redactCandidates', { meetingId: 'm1' }], { candidates: [], truncated: false });
+    client.current.setQueryData(['meetings', 'highlight', 'list', { meetingId: 'm1' }], { meetingId: 'm1', highlights: [] });
+    client.current.setQueryData(['meetings', 'translation', 'transcriptStatus', { meetingId: 'm1' }], { enabled: false, state: 'none', to: 'en', done: 0, total: 0, remaining: 0, errorCode: null });
+    client.current.setQueryData(['meetings', 'translation', 'transcriptGet', { meetingId: 'm1' }], { meetingId: 'm1', to: 'en', parts: [] });
 
     const scrollCalls: Array<{ text: string; options: ScrollIntoViewOptions | undefined }> = [];
     let reducedMotion = false;
     const savedMatchMedia = (globalThis as { matchMedia?: unknown }).matchMedia;
+    const savedLocation = (globalThis as { location?: unknown }).location;
     const proto = FakeDomNode.prototype as unknown as { scrollIntoView?: (options?: ScrollIntoViewOptions) => void };
     const savedScrollIntoView = proto.scrollIntoView;
     proto.scrollIntoView = function (this: FakeDomNode, options?: ScrollIntoViewOptions) {
@@ -284,6 +288,8 @@ describe('MeetingTranscript skeleton, active segment highlight, and autoFollow (
       else delete proto.scrollIntoView;
       if (savedMatchMedia !== undefined) (globalThis as { matchMedia?: unknown }).matchMedia = savedMatchMedia;
       else delete (globalThis as { matchMedia?: unknown }).matchMedia;
+      if (savedLocation !== undefined) (globalThis as { location?: unknown }).location = savedLocation;
+      else delete (globalThis as { location?: unknown }).location;
     }
   });
 });
@@ -403,6 +409,7 @@ describe('Meetings URL tab sync helpers and popstate (#9218)', () => {
       if (savedHistory !== undefined) (globalThis as { history?: unknown }).history = savedHistory;
       else delete (globalThis as { history?: unknown }).history;
       if (savedLocation !== undefined) (globalThis as { location?: unknown }).location = savedLocation;
+      else delete (globalThis as { location?: unknown }).location;
     }
   });
 });
@@ -426,6 +433,9 @@ describe('Meetings badge overflow slicing, decluttered rows, and non-mutating so
     const busyMeeting = makeMeeting({
       id: '00000000-0000-4000-8000-000000000099',
       title: 'Cuộc họp nhiều nhãn',
+      startedAt: '2026-12-10T02:00:00.000Z',
+      endedAt: '2026-12-10T02:30:00.000Z',
+      createdAt: '2026-12-10T02:00:00.000Z',
       labels: ['Nhãn 1', 'Nhãn 2', 'Nhãn 3', 'Nhãn 4'],
       links: [
         { kind: 'party', id: 'p1', name: 'Khách A' },

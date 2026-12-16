@@ -18,10 +18,12 @@
   text-wrap: balance;
 }
 
-.meetings-transcript-list > .meetings-transcript-line {
-  transition:
-    background-color 180ms ease-out,
-    border-color 180ms ease-out;
+@media (prefers-reduced-motion: no-preference) {
+  .meetings-transcript-list > .meetings-transcript-line {
+    transition:
+      background-color 180ms ease-out,
+      border-color 180ms ease-out;
+  }
 }
 
 .meetings-transcript-list > .meetings-transcript-line:nth-child(n + 13) {

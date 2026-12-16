@@ -1430,7 +1430,7 @@ export function MeetingsPage() {
                               <PopoverTrigger
                                 data-testid="meeting-row-more-badges"
                                 aria-label={t('table.moreBadgesAria', { count: String(totalOverflow), title: m.title })}
-                                render={<Button type="button" variant="outline" size="xs" className="max-md:min-h-11 tabular-nums" />}
+                                render={<Button type="button" variant="outline" size="xs" className="max-md:min-h-11 max-md:min-w-11 tabular-nums" />}
                               >
                                 {`+${totalOverflow}`}
                               </PopoverTrigger>
