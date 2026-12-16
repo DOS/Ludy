@@ -41655,7 +41655,7 @@ export const en = {
     },
     hashAnchor: {
       title: 'Independent Hash Anchor',
-      subtitle: 'External mathematical proof that this sealed PDF digest existed at the recorded time without alteration.',
+      subtitle: 'External proof that this sealed PDF digest has not been altered.',
       statusAnchored: 'Anchored',
       pendingNotice: 'Recording independent hash anchor in the background...',
       providerLabel: 'Anchor provider',
@@ -41669,7 +41669,7 @@ export const en = {
       copyTxSuccess: 'Anchor reference ID copied to clipboard.',
       copyTxFailed: 'Could not copy anchor reference ID. Please try again.',
       explorerLinkLabel: 'Open independent verification record',
-      legalNote: 'Legal note: Independent hash anchoring provides complementary tamper-evident proof and never replaces licensed public CA digital signatures or statutory TSA timestamps under Vietnam law.',
+      legalNote: 'Legal note: Hash anchoring adds tamper-evident proof and never replaces licensed CA digital signatures or TSA timestamps.',
     },
     dossier: {
       openButton: 'Export audit dossier (ZIP)',

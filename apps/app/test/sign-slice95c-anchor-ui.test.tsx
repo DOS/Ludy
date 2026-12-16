@@ -242,7 +242,7 @@ describe('eSign Slice 95c SSR rendering and i18n parity (#9181)', () => {
     expect(html).toContain('rel="noopener noreferrer"');
     expect(html).toContain('target="_blank"');
     expect(html).toContain('data-testid="verify-anchor-legal-note"');
-    expect(html).toContain('không thay thế chữ ký số CA công cộng');
+    expect(html).toContain('không thay thế chữ ký số CA');
   });
 
   it('omits explorer link when explorerUrl fails strict https public-host sanitization and handles invalid anchoredAt without crashing', () => {

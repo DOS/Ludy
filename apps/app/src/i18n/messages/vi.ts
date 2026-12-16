@@ -41659,7 +41659,7 @@ export const vi = {
     },
     hashAnchor: {
       title: 'Neo mã băm độc lập',
-      subtitle: 'Dấu vết toán học bên ngoài chứng minh bản PDF đã tồn tại tại thời điểm niêm phong và chưa bị chỉnh sửa.',
+      subtitle: 'Dấu vết toán học bên ngoài xác nhận tệp PDF chưa bị chỉnh sửa.',
       statusAnchored: 'Đã neo độc lập',
       pendingNotice: 'Đang ghi nhận neo mã băm độc lập ở chế độ nền...',
       providerLabel: 'Nhà cung cấp neo',
@@ -41673,7 +41673,7 @@ export const vi = {
       copyTxSuccess: 'Đã sao chép mã tham chiếu neo vào bộ nhớ tạm.',
       copyTxFailed: 'Không thể sao chép mã tham chiếu neo. Vui lòng thử lại.',
       explorerLinkLabel: 'Xem bản ghi tra cứu độc lập',
-      legalNote: 'Lưu ý pháp lý: Neo mã băm độc lập cung cấp bằng chứng toàn vẹn chống sửa đổi bổ sung, không thay thế chữ ký số CA công cộng hoặc dấu thời gian TSA theo quy định pháp luật Việt Nam.',
+      legalNote: 'Lưu ý pháp lý: Neo mã băm chỉ bổ sung chứng cứ toàn vẹn, không thay thế chữ ký số CA hoặc dấu thời gian TSA.',
     },
     dossier: {
       openButton: 'Xuất hồ sơ kiểm toán (ZIP)',
