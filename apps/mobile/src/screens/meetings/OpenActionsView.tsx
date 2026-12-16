@@ -165,7 +165,13 @@ function OpenActionCard(props: {
         accessibilityRole="button"
         accessibilityLabel={t('meetings.openActions.openMeeting', { title: row.meetingTitle })}
         onPress={() => onOpenMeeting(row.meetingId)}
-        style={{ minHeight: 48, justifyContent: 'center', alignSelf: 'flex-start', paddingVertical: 4 }}
+        style={{
+          minHeight: 48,
+          minWidth: 48,
+          justifyContent: 'center',
+          alignSelf: 'flex-start',
+          paddingVertical: 4,
+        }}
       >
         <Text style={[styles.meta, { color: palette.primary, fontWeight: '600' }]}>
           {row.heldAt
@@ -352,7 +358,10 @@ export function OpenActionsView(props: OpenActionsViewProps) {
   const chartPositions = actionsQuery.data?.pages[0]?.chartPositions ?? [];
 
   useEffect(() => {
-    if (ownerScope !== 'all') return;
+    if (role === 'viewer') {
+      onAllCountChange?.(null);
+      return;
+    }
     if (actionsQuery.isError) {
       const reason = actionsQuery.error.reason;
       if (reason === 'module-disabled' || reason === 'auth' || reason === 'viewer') {
@@ -360,10 +369,11 @@ export function OpenActionsView(props: OpenActionsViewProps) {
       }
       return;
     }
+    if (ownerScope !== 'all') return;
     if (firstPageResult) {
       onAllCountChange?.(firstPageResult.totalOpen);
     }
-  }, [ownerScope, actionsQuery.isError, actionsQuery.error, firstPageResult, onAllCountChange]);
+  }, [role, ownerScope, actionsQuery.isError, actionsQuery.error, firstPageResult, onAllCountChange]);
 
   function formatOutcomeError(outcome: { reason: MeetingActionFailureReason; retryAfterSeconds?: number | null }): string {
     return outcome.reason === 'rate-limited' && outcome.retryAfterSeconds
@@ -372,7 +382,7 @@ export function OpenActionsView(props: OpenActionsViewProps) {
   }
 
   async function handleAcceptRow(row: OpenActionItemRow, positionId: string | null) {
-    if (actingItemRef.current !== null || isReadOnly || role === 'viewer') return;
+    if (!mountedRef.current || actingItemRef.current !== null || isReadOnly || role === 'viewer') return;
     const startEpoch = meetingsCache.epoch();
     const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}`;
     actingItemRef.current = row.id;
@@ -458,7 +468,9 @@ export function OpenActionsView(props: OpenActionsViewProps) {
   }
 
   async function handleExecuteDismiss(row: OpenActionItemRow) {
-    if (actingItemRef.current !== null || isReadOnly || !canDismissOpenAction(row, role)) return;
+    if (!mountedRef.current || actingItemRef.current !== null || isReadOnly || !canDismissOpenAction(row, role)) {
+      return;
+    }
     const startEpoch = meetingsCache.epoch();
     const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}`;
     actingItemRef.current = row.id;
@@ -525,13 +537,23 @@ export function OpenActionsView(props: OpenActionsViewProps) {
   }
 
   function handleConfirmDismiss(row: OpenActionItemRow) {
-    if (isReadOnly || !canDismissOpenAction(row, role) || actingItemRef.current !== null) return;
+    if (!mountedRef.current || isReadOnly || !canDismissOpenAction(row, role) || actingItemRef.current !== null) return;
+    const targetScope = scopeRef.current;
+    const startEpoch = meetingsCache.epoch();
     Alert.alert(
       t('meetings.openActions.dismissConfirmTitle'),
       t('meetings.openActions.dismissConfirmBody', { title: row.title }),
       [
         { text: t('meetings.openActions.dismissCancel'), style: 'cancel' },
-        { text: t('meetings.openActions.dismissConfirmAction'), onPress: () => void handleExecuteDismiss(row) },
+        {
+          text: t('meetings.openActions.dismissConfirmAction'),
+          onPress: () => {
+            if (!mountedRef.current || scopeRef.current !== targetScope || meetingsCache.epoch() !== startEpoch) {
+              return;
+            }
+            void handleExecuteDismiss(row);
+          },
+        },
       ],
     );
   }
