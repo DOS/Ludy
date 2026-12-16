@@ -14,6 +14,7 @@ import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Skeleton } from '@ludy/ui/components/skeleton';
 import { Stepper } from '@ludy/ui/components/stepper';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { StepUpPrompt } from '../components/two-factor.tsx';
@@ -28,6 +29,7 @@ import { HrPitFinalizationPanel } from '../components/hr-pit-finalization-panel.
 import { DataTable, ErrorText, MoneyText, Notice, PageCanvas, PageHeader } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { apiFetch, client, clientForOrg, errorMessage, getCurrentOrg, isStepUpRequired } from '../lib/api.ts';
+import { toast } from '../lib/toast.ts';
 
 export interface DeclarationSelection {
   orgSlug: string;
@@ -114,7 +116,7 @@ function SheetTable({ sheet, noRows }: { sheet: Sheet; noRows: string }) {
       {sheet.rows.length === 0 && !sheet.totals ? (
         <p className="text-sm text-muted-foreground">{noRows}</p>
       ) : (
-        <DataTable stickyFirstCol head={sheet.columns.map((c) => c.header)} numeric={numeric}>
+        <DataTable scrollFade stickyFirstCol head={sheet.columns.map((c) => c.header)} numeric={numeric}>
           {sheet.rows.map((row, i) => (
             <TableRow key={i}>
               {sheet.columns.map((c) => (
@@ -149,6 +151,7 @@ export function HrDeclarationsContent({
   initialMonth?: string | undefined;
 }) {
   const t = useTranslations('hrDeclarations');
+  const tCommon = useTranslations('common');
   const lang = useLocale() === 'en' ? 'en' : 'vi';
   const today = vietnamToday();
   const [kind, setKind] = useState<HrDeclarationKind>('kk');
@@ -217,12 +220,19 @@ export function HrDeclarationsContent({
       a.download = filename;
       a.click();
       URL.revokeObjectURL(url);
+      const message = t('downloadSuccess', { filename });
       setActionNotice({
         orgSlug: vars.orgSlug,
         period: vars.period,
         kind: vars.kind,
-        message: t('downloadSuccess', { filename }),
+        message,
       });
+      toast(message);
+    },
+    onError: (err, vars) => {
+      if (!isStepUpRequired(err) && isCurrentDeclarationRequest(vars, selectionRef.current, downloadReqRef.current)) {
+        toast(errorMessage(err), 'error');
+      }
     },
   });
   const laborCheck = useMutation({
@@ -312,9 +322,9 @@ export function HrDeclarationsContent({
       <HrFilingPackCard orgSlug={orgSlug} />
       <Card className="mb-6 block p-4 print:hidden" aria-label={t('kind')}>
         <div className="flex flex-wrap items-end gap-3">
-          <div className="space-y-1">
+          <div className="min-w-0 max-w-full space-y-1">
             <Label htmlFor="hr-decl-kind">{t('kind')}</Label>
-            <NativeSelect id="hr-decl-kind" value={kind} onChange={(e) => setKind(e.target.value as HrDeclarationKind)} data-testid="hr-decl-kind">
+            <NativeSelect id="hr-decl-kind" className="max-w-full" value={kind} onChange={(e) => setKind(e.target.value as HrDeclarationKind)} data-testid="hr-decl-kind">
               {HR_DECLARATION_KINDS.map((k) => (
                 <NativeSelectOption key={k} value={k}>
                   {t(`kinds.${k}`)}
@@ -335,9 +345,9 @@ export function HrDeclarationsContent({
             </div>
           )}
           {kind === 'kk' && (
-            <div className="space-y-1">
+            <div className="min-w-0 max-w-full space-y-1">
               <Label htmlFor="hr-decl-quarter">{t('quarter')}</Label>
-              <NativeSelect id="hr-decl-quarter" value={quarter} onChange={(e) => setQuarter(e.target.value)}>
+              <NativeSelect id="hr-decl-quarter" className="max-w-full" value={quarter} onChange={(e) => setQuarter(e.target.value)}>
                 {['1', '2', '3', '4'].map((q) => (
                   <NativeSelectOption key={q} value={q}>
                     {t('quarterOption', { q })}
@@ -347,9 +357,9 @@ export function HrDeclarationsContent({
             </div>
           )}
           {kind === '01pli' && (
-            <div className="space-y-1">
+            <div className="min-w-0 max-w-full space-y-1">
               <Label htmlFor="hr-decl-half">{t('reportPeriod')}</Label>
-              <NativeSelect id="hr-decl-half" value={reportHalf} onChange={(e) => setReportHalf(e.target.value as 'H1' | 'H2' | 'annual')} data-testid="hr-decl-half">
+              <NativeSelect id="hr-decl-half" className="max-w-full" value={reportHalf} onChange={(e) => setReportHalf(e.target.value as 'H1' | 'H2' | 'annual')} data-testid="hr-decl-half">
                 {(['H1', 'H2', 'annual'] as const).map((h) => (
                   <NativeSelectOption key={h} value={h}>
                     {t(`reportPeriods.${h}`)}
@@ -359,9 +369,9 @@ export function HrDeclarationsContent({
             </div>
           )}
           {kind === '20dkthtct' && (
-            <div className="space-y-1">
+            <div className="min-w-0 max-w-full space-y-1">
               <Label htmlFor="hr-decl-dep-month">{t('depMonthLabel')}</Label>
-              <NativeSelect id="hr-decl-dep-month" value={depMonth} onChange={(e) => setDepMonth(e.target.value)} data-testid="hr-decl-dep-month">
+              <NativeSelect id="hr-decl-dep-month" className="max-w-full" value={depMonth} onChange={(e) => setDepMonth(e.target.value)} data-testid="hr-decl-dep-month">
                 <NativeSelectOption value="">{t('depMonthAllYear')}</NativeSelectOption>
                 {Array.from({ length: 12 }, (_, idx) => String(idx + 1).padStart(2, '0')).map((m) => (
                   <NativeSelectOption key={m} value={m}>
@@ -398,7 +408,9 @@ export function HrDeclarationsContent({
             <Button
               variant="outline"
               onClick={() => {
-                setActionNotice({ orgSlug, period, kind, message: t('printSuccess') });
+                const message = t('printSuccess');
+                setActionNotice({ orgSlug, period, kind, message });
+                toast(message);
                 window.print();
               }}
               data-testid="hr-decl-print"
@@ -407,7 +419,7 @@ export function HrDeclarationsContent({
             </Button>
           )}
         </div>
-        <p className="mt-2 text-xs text-subtle-foreground">{t('hint')}</p>
+        <p className="mt-2 text-xs text-muted-foreground">{t('hint')}</p>
         {stepUp && (
           <StepUpPrompt
             action={t('stepUp')}
@@ -427,55 +439,70 @@ export function HrDeclarationsContent({
           </div>
         )}
       </Card>
+      {laborCheckPending && !shownCheck && (
+        <Card className="mb-6 block space-y-3 p-4 print:hidden" aria-busy="true" data-testid="hr-decl-ly-skeleton">
+          <span className="sr-only">{tCommon('loading')}</span>
+          <Skeleton className="h-5 w-64 max-w-full" />
+          <div className="grid grid-cols-2 gap-x-6 gap-y-2 sm:grid-cols-3">
+            {Array.from({ length: 6 }, (_, idx) => (
+              <div key={idx} className="space-y-1">
+                <Skeleton className="h-3.5 w-28" />
+                <Skeleton className="h-4 w-12" />
+              </div>
+            ))}
+          </div>
+          <Skeleton className="h-4 w-full" />
+        </Card>
+      )}
       {shownCheck && (
         <Card className="mb-6 block p-4 print:hidden" data-testid="hr-decl-ly-result">
           <h2 className="mb-2 text-base font-medium text-foreground">{t('lyCheckTitle', { period })}</h2>
           <dl className="mb-3 grid grid-cols-2 gap-x-6 gap-y-2 text-sm sm:grid-cols-3">
             <div>
-              <dt className="text-subtle-foreground">{t('lyCounts.checked')}</dt>
+              <dt className="text-muted-foreground">{t('lyCounts.checked')}</dt>
               <dd className="font-medium tabular-nums">{shownCheck.counts.checked}</dd>
             </div>
             <div>
-              <dt className="text-subtle-foreground">{t('lyCounts.missingIdentity')}</dt>
+              <dt className="text-muted-foreground">{t('lyCounts.missingIdentity')}</dt>
               <dd className="font-medium tabular-nums">{shownCheck.counts.employeesMissingIdentity}</dd>
             </div>
             <div>
-              <dt className="text-subtle-foreground">{t('lyCounts.missingInsurance')}</dt>
+              <dt className="text-muted-foreground">{t('lyCounts.missingInsurance')}</dt>
               <dd className="font-medium tabular-nums">{shownCheck.counts.employeesMissingInsuranceNumber}</dd>
             </div>
             <div>
-              <dt className="text-subtle-foreground">{t('lyCounts.missingBirthDateOrAddress')}</dt>
+              <dt className="text-muted-foreground">{t('lyCounts.missingBirthDateOrAddress')}</dt>
               <dd className="font-medium tabular-nums">{shownCheck.counts.employeesMissingBirthDateOrAddress}</dd>
             </div>
             <div>
-              <dt className="text-subtle-foreground">{t('lyCounts.unwrittenNoneContracts')}</dt>
+              <dt className="text-muted-foreground">{t('lyCounts.unwrittenNoneContracts')}</dt>
               <dd className="font-medium tabular-nums">{shownCheck.counts.unwrittenNoneContracts}</dd>
             </div>
             <div>
-              <dt className="text-subtle-foreground">{t('lyCounts.contractAlerts')}</dt>
+              <dt className="text-muted-foreground">{t('lyCounts.contractAlerts')}</dt>
               <dd className="font-medium tabular-nums">{shownCheck.counts.contractAlerts}</dd>
             </div>
             {shownCheck.counts.missingHospitalDischargeDates !== undefined && (
               <div>
-                <dt className="text-subtle-foreground">{t('lyCounts.missingHospitalDischargeDates')}</dt>
+                <dt className="text-muted-foreground">{t('lyCounts.missingHospitalDischargeDates')}</dt>
                 <dd className="font-medium tabular-nums">{shownCheck.counts.missingHospitalDischargeDates}</dd>
               </div>
             )}
             {shownCheck.counts.dependentsMissingTaxCode !== undefined && (
               <div>
-                <dt className="text-subtle-foreground">{t('lyCounts.dependentsMissingTaxCode')}</dt>
+                <dt className="text-muted-foreground">{t('lyCounts.dependentsMissingTaxCode')}</dt>
                 <dd className="font-medium tabular-nums">{shownCheck.counts.dependentsMissingTaxCode}</dd>
               </div>
             )}
             {shownCheck.counts.dependentsMissingBirthDate !== undefined && (
               <div>
-                <dt className="text-subtle-foreground">{t('lyCounts.dependentsMissingBirthDate')}</dt>
+                <dt className="text-muted-foreground">{t('lyCounts.dependentsMissingBirthDate')}</dt>
                 <dd className="font-medium tabular-nums">{shownCheck.counts.dependentsMissingBirthDate}</dd>
               </div>
             )}
             {shownCheck.counts.pendingDependentRequests !== undefined && (
               <div>
-                <dt className="text-subtle-foreground">{t('lyCounts.pendingDependentRequests')}</dt>
+                <dt className="text-muted-foreground">{t('lyCounts.pendingDependentRequests')}</dt>
                 <dd className="font-medium tabular-nums">{shownCheck.counts.pendingDependentRequests}</dd>
               </div>
             )}
@@ -513,6 +540,27 @@ export function HrDeclarationsContent({
           )}
         </Card>
       )}
+      {viewPending && !shown && (
+        <div className="mb-6 space-y-4 print:hidden" aria-busy="true" data-testid="hr-decl-skeleton">
+          <span className="sr-only">{tCommon('loading')}</span>
+          <div className="space-y-2">
+            <Skeleton className="h-6 w-56" />
+            <Skeleton className="h-5 w-72 max-w-full" />
+            <Skeleton className="h-4 w-80 max-w-full" />
+          </div>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            {Array.from({ length: 4 }, (_, idx) => (
+              <Skeleton key={idx} className="h-4 w-56 max-w-full" />
+            ))}
+          </div>
+          <div className="space-y-2">
+            <Skeleton className="h-9 w-full rounded-md" />
+            <Skeleton className="h-9 w-full rounded-md" />
+            <Skeleton className="h-9 w-full rounded-md" />
+            <Skeleton className="h-9 w-full rounded-md" />
+          </div>
+        </div>
+      )}
       {shown && (
         <article className="declaration-sheet" data-testid="hr-declaration" aria-label={shown.title}>
           <h2 className="mb-1 text-lg font-semibold text-foreground" data-testid="hr-declaration-notice">
@@ -531,7 +579,7 @@ export function HrDeclarationsContent({
           <dl className="mb-6 grid grid-cols-1 gap-x-4 gap-y-1 text-sm sm:grid-cols-[max-content_1fr] print:grid-cols-[max-content_1fr]">
             {shown.header.map((h) => (
               <div key={h.label} className="contents">
-                <dt className="min-w-0 text-subtle-foreground">{h.label}</dt>
+                <dt className="min-w-0 text-muted-foreground">{h.label}</dt>
                 <dd className="min-w-0 break-words">{h.value}</dd>
               </div>
             ))}
@@ -549,24 +597,32 @@ export function HrDeclarationsContent({
           </section>
         </article>
       )}
-      <HrPayrollGlReconcilePanel
-        key={`gl-${orgSlug}`}
-        orgSlug={orgSlug}
-        initialMonth={initialMonth}
-        autoFocus={initialTab === 'gl'}
-      />
-      <div id="hr-declarations-bhxh" tabIndex={-1} className="outline-none">
+      <div className="min-w-0 [contain:layout_style_paint] print:[contain:none]">
+        <HrPayrollGlReconcilePanel
+          key={`gl-${orgSlug}`}
+          orgSlug={orgSlug}
+          initialMonth={initialMonth}
+          autoFocus={initialTab === 'gl'}
+        />
+      </div>
+      <div id="hr-declarations-bhxh" tabIndex={-1} className="min-w-0 outline-none [contain:layout_style_paint] print:[contain:none]">
         <HrBhxhC12ReconcilePanel key={orgSlug} orgSlug={orgSlug} />
         <HrBhxhFundReconcilePanel key={`bhxh-reconcile-${orgSlug}`} orgSlug={orgSlug} initialMonth={initialMonth} />
         <HrBhxhFundPackCard key={`bhxh-pack-${orgSlug}`} orgSlug={orgSlug} />
       </div>
-      <HrPitAnnualReconcilePanel
-        key={`pit-annual-reconcile-${orgSlug}`}
-        orgSlug={orgSlug}
-        {...(Number(year) ? { initialYear: Number(year) } : {})}
-      />
-      <HrPitAnnualPackCard key={`pit-annual-${orgSlug}`} orgSlug={orgSlug} />
-      <HrPitFinalizationPanel orgSlug={orgSlug} {...(Number(year) ? { initialYear: Number(year) } : {})} />
+      <div className="min-w-0 [contain:layout_style_paint] print:[contain:none]">
+        <HrPitAnnualReconcilePanel
+          key={`pit-annual-reconcile-${orgSlug}`}
+          orgSlug={orgSlug}
+          {...(Number(year) ? { initialYear: Number(year) } : {})}
+        />
+      </div>
+      <div className="min-w-0 [contain:layout_style_paint] print:[contain:none]">
+        <HrPitAnnualPackCard key={`pit-annual-${orgSlug}`} orgSlug={orgSlug} />
+      </div>
+      <div className="min-w-0 [contain:layout_style_paint] print:[contain:none]">
+        <HrPitFinalizationPanel orgSlug={orgSlug} {...(Number(year) ? { initialYear: Number(year) } : {})} />
+      </div>
     </PageCanvas>
   );
 }

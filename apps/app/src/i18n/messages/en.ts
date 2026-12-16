@@ -3176,6 +3176,17 @@ export const en = {
       employeeSignerRoleLabel: 'Authorizing employee',
       employerSignerRoleLabel: 'Authorized employer',
       employerSignerDefaultName: 'Employer representative',
+      toast: {
+        synced: 'Synced yearly checklist ({created} new, {total} total).',
+        signSynced: 'Synced eSign status ({checked} checked, {authorized} authorized).',
+        sentToSign: 'Sent 08/UQ-QTT-TNCN envelope to Ludy Sign.',
+        authorized: 'Confirmed 08/UQ finalization authorization.',
+        declined: 'Marked employee as declined / self-finalizing.',
+        cert03Issued: 'Marked 03/TNCN certificate as issued.',
+        cert03Cleared: 'Cleared 03/TNCN certificate mark.',
+        lyReady: 'Generated annual PIT readiness summary.',
+        rollbackFailed: 'Could not save change, rolled back: {message}',
+      },
     },
     c12: {
       title: 'Monthly BHXH C12 reconciliation',
@@ -3258,6 +3269,12 @@ export const en = {
         counts: 'Matched / Total',
         wageDiff: 'Wage diff',
         actions: 'Actions',
+      },
+      toast: {
+        saved: 'Saved C12 reconciliation.',
+        confirmed: 'Confirmed C12 reconciliation.',
+        archived: 'Archived C12 reconciliation.',
+        rollbackFailed: 'Could not update C12 reconciliation, rolled back: {message}',
       },
     },
     glReconcile: {
@@ -4670,6 +4687,12 @@ export const en = {
     presetsTitle: 'Built-in Vietnam bank presets',
     presetsHint: 'Load a canonical Vietnam bank layout with 1 click, then customize or save immediately.',
     presetButton: 'Use {code} preset',
+    toast: {
+      created: 'Created salary file template.',
+      updated: 'Updated salary file template.',
+      deleted: 'Deleted salary file template.',
+      rollbackFailed: 'Could not save template change, rolled back: {message}',
+    },
   },
   hrMinutesCopy: {
     title: 'Attached meeting minutes',
