@@ -33,7 +33,16 @@ import {
   type IpcMainInvokeEvent,
   type MenuItemConstructorOptions,
 } from 'electron';
-import { DEFAULT_SUMMARY_TEMPLATE, noticeToCopy, type BuiltInSummaryTemplate, type RecordingNoticeLanguage } from './capture/consent.ts';
+import {
+  DEFAULT_SUMMARY_TEMPLATE,
+  isMeetingLanguage,
+  isMeetingVisibility,
+  normalizeMeetingLanguage,
+  normalizeMeetingVisibility,
+  noticeToCopy,
+  type BuiltInSummaryTemplate,
+  type RecordingNoticeLanguage,
+} from './capture/consent.ts';
 import { createCaptureController, pillWindowBounds, type CaptureDraft, type CaptureSessionInfo, type ConsentWindowViewState, type PillViewState } from './capture/controller.ts';
 import { createDesktopCaptureModule, CAPTURE_UI_SPECS, type ElectronWorkerBridge } from './capture/desktop-capture.ts';
 import { createDiskRecordingStore } from './capture/live-sender.ts';
@@ -45,7 +54,7 @@ import {
   resolveMacHelperPath,
 } from './capture/macos.ts';
 import { createMeetingReminderPoller } from './capture/meeting-reminder.ts';
-import { createRecentMeetingsStore, recentMeetingsKeyFor, type RecentMeetingItem } from './capture/recent-meetings.ts';
+import { createRecentMeetingsRefresher, createRecentMeetingsStore, recentMeetingsKeyFor, type RecentMeetingItem } from './capture/recent-meetings.ts';
 import { createRecordingHotkeysManager, formatRecordingHotkeysError } from './capture/recording-hotkeys.ts';
 import { createRecordingSweeper, sameAccount } from './capture/recording-sweep.ts';
 import { installCaptureSessionHandlers, requestMacMicrophoneAccess } from './capture/session-handlers.ts';
@@ -80,12 +89,12 @@ import {
   resolveRecordingHotkeysPrefs,
 } from './prefs.ts';
 import { submitQuickAdd, type QuickAddInput } from './quick-add.ts';
-import { fetchAgendaPrep, uploadDesktopMedia, type AgendaPrepItem } from './server-api.ts';
+import { fetchAgendaPrep, fetchDesktopMeetingStatus, uploadDesktopMedia, type AgendaPrepItem } from './server-api.ts';
 import { createLogger } from './redact.ts';
 import { createShell } from './shell.ts';
 import { createSmoke, smokeDirFor, type SmokeCommand } from './smoke.ts';
 import { handleSquirrelStartup } from './squirrel.ts';
-import { createSessionStore, type FileIO, type SecretBox } from './token-store.ts';
+import { createSessionStore, type FileIO, type SecretBox, type SessionStore, type StoredSession } from './token-store.ts';
 import { describeTray, type TrayIcon, type TrayItem } from './tray-model.ts';
 import { extractEmbeddedPkcs7Der, verifyWindowsAuthenticodeFiles, verifyWindowsSignedManifest, verifyWindowsSignedPackage } from './authenticode.ts';
 import { resolveMacAppBundlePath, verifyMacAppBundle, verifyMacSignedPackage } from './codesign.ts';
@@ -309,9 +318,39 @@ async function main(): Promise<void> {
     await shell.openExternal(target.toString());
   };
 
+  const rawSessionStore = createSessionStore({ file: sessionFile, box, io });
+  const tokenIdsByToken = new Map<string, string>();
+  const rememberSessionTokenId = (stored: StoredSession): void => {
+    if (stored.token.length > 0 && stored.tokenId.length > 0) {
+      tokenIdsByToken.set(stored.token, stored.tokenId);
+      while (tokenIdsByToken.size > 5) {
+        const oldest = tokenIdsByToken.keys().next().value;
+        if (oldest === undefined) break;
+        tokenIdsByToken.delete(oldest);
+      }
+    }
+  };
+  const tokenIdForToken = (token: string | undefined): string | null =>
+    typeof token === 'string' && token.length > 0 ? (tokenIdsByToken.get(token) ?? null) : null;
+  const sessionStore: SessionStore = {
+    async load(ludyUrl, ludyApiUrl) {
+      const loaded = await rawSessionStore.load(ludyUrl, ludyApiUrl);
+      if (loaded) rememberSessionTokenId(loaded);
+      return loaded;
+    },
+    save(session) {
+      rememberSessionTokenId(session);
+      return rawSessionStore.save(session);
+    },
+    clear() {
+      tokenIdsByToken.clear();
+      return rawSessionStore.clear();
+    },
+  };
+
   const desktop = createShell({
     config,
-    store: createSessionStore({ file: sessionFile, box, io }),
+    store: sessionStore,
     updater,
     fetch: globalThis.fetch,
     openExternal: openExternalChecked,
@@ -534,7 +573,7 @@ async function main(): Promise<void> {
     title: string;
     recordedAtMs: number;
     lengthSeconds: number;
-    session: { ludyUrl: string; apiUrl?: string | undefined; orgId?: string | null; userId?: string | null };
+    session: { ludyUrl: string; apiUrl?: string | undefined; token?: string | undefined; orgId?: string | null; userId?: string | null };
   }) => void) | null = null;
   let getConsentSummaryTemplate: ((session: CaptureSessionInfo | null) => Promise<BuiltInSummaryTemplate>) | null = null;
   let saveConsentSummaryTemplate: ((template: BuiltInSummaryTemplate, session: CaptureSessionInfo) => Promise<void>) | null = null;
@@ -626,10 +665,23 @@ async function main(): Promise<void> {
   });
   ipcMain.handle('desktop-capture:start', (ev, draft: CaptureDraft) => {
     if (!isConsentSender(ev)) return { ok: false, error: 'INVALID_SENDER' };
+    if (draft === null || typeof draft !== 'object' || Array.isArray(draft)) {
+      return controller.reportConsentError('Dữ liệu bắt đầu ghi âm không hợp lệ.');
+    }
     if (draft.targetPid !== undefined && (!Number.isInteger(draft.targetPid) || draft.targetPid < 1 || draft.targetPid > 0x7fffffff)) {
       return controller.reportConsentError('Mã tiến trình ứng dụng không hợp lệ.');
     }
-    return controller.startCapture(draft);
+    if (draft.language !== undefined && !isMeetingLanguage(draft.language)) {
+      return controller.reportConsentError('Ngôn ngữ cuộc họp không hợp lệ.');
+    }
+    if (draft.visibility !== undefined && !isMeetingVisibility(draft.visibility)) {
+      return controller.reportConsentError('Quyền xem cuộc họp không hợp lệ.');
+    }
+    return controller.startCapture({
+      ...draft,
+      language: normalizeMeetingLanguage(draft.language),
+      visibility: normalizeMeetingVisibility(draft.visibility),
+    });
   });
   ipcMain.handle('desktop-capture:cancel', (ev) => {
     if (!isConsentSender(ev)) return;
@@ -1010,6 +1062,7 @@ async function main(): Promise<void> {
   let homeRecentMeetings: RecentMeetingItem[] = [];
   let homeRecentSessionKey: string | null = null;
   let homeRecentLoadSeq = 0;
+  let homeRecentRefreshing = false;
   let cachedMacPermissions: HomeMacPermissions | null = null;
 
   const homeSessionKeyOf = (): string | null => {
@@ -1047,12 +1100,15 @@ async function main(): Promise<void> {
   const buildCurrentHomeViewState = (spec = lastSpec) => {
     const agendaEnabled = homeSessionKeyOf() !== null;
     const macPermissions = isDarwin ? (cachedMacPermissions ?? refreshHomeMacPermissions()) : null;
-    const recentMeetings = recentSessionKeyOf() !== null ? homeRecentMeetings : [];
+    const hasRecentSession = recentSessionKeyOf() !== null;
+    const recentMeetings = hasRecentSession ? homeRecentMeetings : [];
+    const recentRefreshing = hasRecentSession ? homeRecentRefreshing : false;
     return buildHomeViewState(spec, {
       agendaEnabled,
       upcomingEvents: agendaEnabled ? homeUpcomingEvents : [],
       agendaPrep: agendaEnabled ? homeAgendaPrep : [],
       recentMeetings,
+      recentRefreshing,
       macPermissions,
       ...(agendaEnabled && homeUpcomingEvents.length > 0 ? { nowMs: Date.now() } : {}),
     });
@@ -1064,24 +1120,71 @@ async function main(): Promise<void> {
     }
   };
 
+  const isHomeWindowVisible = (): boolean =>
+    Boolean(homeWindow && !homeWindow.isDestroyed() && homeWindow.isVisible() && !homeWindow.isMinimized());
+
+  const recentMeetingsRefresher = createRecentMeetingsRefresher({
+    store: recentMeetingsStore,
+    getSession: () => {
+      const sess = desktop.currentSession();
+      const key = sess ? recentMeetingsKeyFor(sess) : null;
+      if (!sess || !key) return null;
+      return {
+        key,
+        apiUrl: sess.apiUrl ?? sess.ludyUrl,
+        token: sess.token,
+        tokenId: tokenIdForToken(sess.token),
+        meetingsEnabled: sess.meetingsEnabled,
+      };
+    },
+    isHomeVisible: isHomeWindowVisible,
+    fetchStatus: (apiUrl, token, meetingId, signal) =>
+      fetchDesktopMeetingStatus(globalThis.fetch, apiUrl, token, meetingId, { signal }),
+    onUpdate: (key, items, refreshing) => {
+      if (recentSessionKeyOf() !== key) return;
+      homeRecentSessionKey = key;
+      homeRecentMeetings = items;
+      homeRecentRefreshing = refreshing;
+      pushHomeState();
+    },
+    onUnauthorized: () => {
+      void desktop.checkSessionNow();
+    },
+    log,
+  });
+
   const syncHomeRecentMeetings = (): void => {
     const key = recentSessionKeyOf();
     if (key === null) {
       if (homeRecentSessionKey !== null || homeRecentMeetings.length > 0) homeRecentLoadSeq += 1;
       homeRecentMeetings = [];
       homeRecentSessionKey = null;
+      homeRecentRefreshing = false;
+      recentMeetingsRefresher.syncSession();
       return;
     }
-    if (key === homeRecentSessionKey) return;
+    if (key === homeRecentSessionKey) {
+      const { becameActive } = recentMeetingsRefresher.syncSession();
+      homeRecentRefreshing = recentMeetingsRefresher.isRefreshing();
+      if (becameActive && homeRecentMeetings.length > 0 && isHomeWindowVisible()) {
+        void recentMeetingsRefresher.onHomeOpened();
+      }
+      return;
+    }
     const seq = ++homeRecentLoadSeq;
     homeRecentMeetings = [];
     homeRecentSessionKey = key;
+    homeRecentRefreshing = false;
+    recentMeetingsRefresher.syncSession();
     void recentMeetingsStore
       .list(key)
       .then((items) => {
         if (seq !== homeRecentLoadSeq || recentSessionKeyOf() !== key) return;
         homeRecentMeetings = items;
         pushHomeState();
+        if (items.length > 0 && isHomeWindowVisible()) {
+          void recentMeetingsRefresher.onHomeOpened();
+        }
       })
       .catch(() => undefined);
   };
@@ -1089,18 +1192,22 @@ async function main(): Promise<void> {
   onMeetingUploadComplete = (info) => {
     const key = recentMeetingsKeyFor(info.session);
     if (!key) return;
+    const tokenId = tokenIdForToken(info.session.token);
     void recentMeetingsStore
       .record(key, {
         meetingId: info.meetingId,
         title: info.title,
         recordedAtMs: info.recordedAtMs,
         lengthSeconds: info.lengthSeconds,
+        status: 'uploaded',
+        ...(tokenId ? { tokenId } : {}),
       })
       .then((items) => {
         if (recentSessionKeyOf() !== key) return;
         homeRecentSessionKey = key;
         homeRecentMeetings = items;
         pushHomeState();
+        recentMeetingsRefresher.onMeetingRecorded(key, info.meetingId);
       })
       .catch((error: unknown) => log(`recent meetings record failed: ${error instanceof Error ? error.message : String(error)}`));
   };
@@ -1184,6 +1291,7 @@ async function main(): Promise<void> {
         if (isDarwin) refreshHomeMacPermissions();
         pushHomeState();
         if (homeSessionKeyOf() !== null) void refreshHomeAgenda();
+        if (recentSessionKeyOf() !== null && homeRecentMeetings.length > 0) void recentMeetingsRefresher.onHomeOpened();
         return;
       }
       const win = new BrowserWindow({
@@ -1204,8 +1312,24 @@ async function main(): Promise<void> {
           pushHomeState();
         }
       });
+      win.on('minimize', () => {
+        recentMeetingsRefresher.onHomeHidden();
+      });
+      win.on('hide', () => {
+        recentMeetingsRefresher.onHomeHidden();
+      });
+      win.on('restore', () => {
+        void recentMeetingsRefresher.onHomeVisible();
+      });
+      win.on('show', () => {
+        void recentMeetingsRefresher.onHomeVisible();
+      });
       win.on('closed', () => {
-        if (homeWindow === win) homeWindow = null;
+        if (homeWindow === win) {
+          homeWindow = null;
+          homeRecentRefreshing = false;
+          recentMeetingsRefresher.onHomeClosed();
+        }
       });
       try {
         await win.loadURL(`${CAPTURE_UI_SPECS.origin}/home.html`);
@@ -1286,10 +1410,16 @@ async function main(): Promise<void> {
   powerMonitor.on('suspend', () => {
     notificationPoller.suspend();
     meetingReminderPoller.suspend();
+    recentMeetingsRefresher.suspend();
+    if (homeRecentRefreshing) {
+      homeRecentRefreshing = false;
+      pushHomeState();
+    }
   });
   powerMonitor.on('resume', () => {
     notificationPoller.resume();
     meetingReminderPoller.resume();
+    recentMeetingsRefresher.resume();
   });
 
   const icons = new Map<TrayIcon, Electron.NativeImage>();
@@ -1412,6 +1542,9 @@ async function main(): Promise<void> {
     if (!isHomeSender(ev)) return null;
     if (isDarwin) refreshHomeMacPermissions();
     syncHomeRecentMeetings();
+    if (recentSessionKeyOf() !== null && homeRecentMeetings.length > 0) {
+      void recentMeetingsRefresher.onHomeOpened();
+    }
     return buildCurrentHomeViewState();
   });
   ipcMain.handle('desktop:home-action', (ev, id: unknown) => {
@@ -1425,6 +1558,10 @@ async function main(): Promise<void> {
   ipcMain.handle('desktop:home-refresh-agenda', async (ev) => {
     if (!isHomeSender(ev)) return [];
     return await refreshHomeAgenda();
+  });
+  ipcMain.handle('desktop:home-refresh-recent', async (ev) => {
+    if (!isHomeSender(ev)) return [];
+    return await recentMeetingsRefresher.refreshNow(true);
   });
   ipcMain.handle('desktop:home-record-event', (ev, eventId: unknown) => {
     if (!isHomeSender(ev) || typeof eventId !== 'string' || eventId.length === 0) return false;
@@ -1604,6 +1741,7 @@ async function main(): Promise<void> {
     clearInterval(windowPoll);
     notificationPoller.stop();
     meetingReminderPoller.stop();
+    recentMeetingsRefresher.stop();
     unregisterQuickAddShortcut();
     recordingHotkeys.unregisterAll();
     globalShortcut.unregisterAll();
