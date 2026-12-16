@@ -99,10 +99,11 @@ const isKnownSendError = (code: string): code is (typeof SEND_ERRORS)[number] =>
 
 const refresh = () => void queryClient.invalidateQueries({ queryKey: orpc.conversations.key() });
 
-export { restoreQueryCaches };
-
 const conversationQueryPrefix = (endpoint: 'list' | 'counts' | 'get', fallback: readonly string[]): QueryKey => {
-  const node = (orpc.conversations as Record<string, { key?: () => QueryKey } | undefined> | undefined)?.[endpoint];
+  const convApi = orpc.conversations as
+    | { list?: { key?: () => QueryKey }; counts?: { key?: () => QueryKey }; get?: { key?: () => QueryKey } }
+    | undefined;
+  const node = convApi?.[endpoint];
   return typeof node?.key === 'function' ? node.key() : fallback;
 };
 
@@ -186,6 +187,7 @@ type SavedRemovedListRow = { row: ConversationSummary; pageIndex: number; rowInd
 
 export interface OptimisticStatusResult {
   org: string | null;
+  currentUserId: string | null;
   snapshots: QueryCacheSnapshot;
   statusMeta: Map<
     string,
@@ -199,23 +201,26 @@ export interface OptimisticStatusResult {
     }
   >;
   removedLists: Map<string, { key: QueryKey; removedById: Map<string, SavedRemovedListRow> }>;
+  modifiedCounts: Map<string, Record<string, number>>;
 }
 
 export async function applyOptimisticConversationStatus(
   conversationIds: readonly string[],
   action: 'resolve' | 'reopen',
+  currentUserId: string | null = null,
 ): Promise<OptimisticStatusResult> {
   const org = activeOrg();
   const ids = new Set(conversationIds);
   const statusMeta: OptimisticStatusResult['statusMeta'] = new Map();
   const removedLists: OptimisticStatusResult['removedLists'] = new Map();
-  if (ids.size === 0) return { org, snapshots: [], statusMeta, removedLists };
+  const modifiedCounts: OptimisticStatusResult['modifiedCounts'] = new Map();
+  if (ids.size === 0) return { org, currentUserId, snapshots: [], statusMeta, removedLists, modifiedCounts };
   const snapshots = await snapshotQueryCaches([
     conversationQueryPrefix('list', ['conversations', 'list']),
     conversationQueryPrefix('counts', ['conversations', 'counts']),
     conversationQueryPrefix('get', ['conversations', 'get']),
   ]);
-  if (activeOrg() !== org) return { org, snapshots: [], statusMeta, removedLists };
+  if (activeOrg() !== org) return { org, currentUserId, snapshots: [], statusMeta, removedLists, modifiedCounts };
 
   for (const [, data] of snapshots) {
     if (!data || typeof data !== 'object') continue;
@@ -251,7 +256,9 @@ export async function applyOptimisticConversationStatus(
   }
 
   const qc = queryClient as QueryCacheClientOps;
-  if (typeof qc.setQueryData !== 'function') return { org, snapshots, statusMeta, removedLists };
+  if (typeof qc.setQueryData !== 'function') {
+    return { org, currentUserId, snapshots, statusMeta, removedLists, modifiedCounts };
+  }
 
   for (const [key, data] of snapshots) {
     if (!data || typeof data !== 'object' || qc.getQueryState?.(key)?.status === 'error') continue;
@@ -328,10 +335,25 @@ export async function applyOptimisticConversationStatus(
           changed = true;
         }
       }
-      if (changed) qc.setQueryData(key, counts);
+      if (changed) {
+        modifiedCounts.set(JSON.stringify(key), counts);
+        qc.setQueryData(key, counts);
+      }
     }
   }
-  return { org, snapshots, statusMeta, removedLists };
+  return { org, currentUserId, snapshots, statusMeta, removedLists, modifiedCounts };
+}
+
+function snapshotLiveListRows(
+  qc: QueryCacheClientOps,
+  listEntries: ReadonlyArray<readonly [QueryKey, unknown]>,
+): Map<string, ConversationSummary> {
+  const liveById = new Map<string, ConversationSummary>();
+  for (const [key, data] of listEntries) {
+    if (!data || typeof data !== 'object' || qc.getQueryState?.(key)?.status === 'error') continue;
+    for (const row of collectListRows(data)) liveById.set(row.id, row);
+  }
+  return liveById;
 }
 
 export function rollbackOptimisticConversationStatus(
@@ -350,14 +372,16 @@ export function rollbackOptimisticConversationStatus(
   const listPrefix = conversationQueryPrefix('list', ['conversations', 'list']);
   const countsPrefix = conversationQueryPrefix('counts', ['conversations', 'counts']);
   const detailPrefix = conversationQueryPrefix('get', ['conversations', 'get']);
+  const listEntries = qc.getQueriesData({ queryKey: listPrefix });
 
-  const liveDetailById = new Map<string, ConversationSummary>();
+  // Detail cache overrides list rows so concurrent triage updates are visible even without an open detail cache.
+  const liveById = snapshotLiveListRows(qc, listEntries);
   for (const [key, data] of qc.getQueriesData({ queryKey: detailPrefix })) {
     if (!data || typeof data !== 'object' || qc.getQueryState?.(key)?.status === 'error') continue;
     if ('conversation' in data && (data as ConversationDetail).conversation) {
       const detail = data as ConversationDetail;
       const c = detail.conversation;
-      liveDetailById.set(c.id, c);
+      liveById.set(c.id, c);
       const info = result.statusMeta.get(c.id);
       const convMatches = Boolean(
         revertIds.has(c.id) &&
@@ -378,16 +402,17 @@ export function rollbackOptimisticConversationStatus(
         : detail.others;
       if (convMatches || othersChanged) {
         const nextConv = convMatches && info ? { ...c, status: info.prevStatus } : c;
-        if (convMatches) liveDetailById.set(c.id, nextConv);
+        if (convMatches) liveById.set(c.id, nextConv);
         qc.setQueryData(key, { ...detail, conversation: nextConv, others: othersChanged ? nextOthers : detail.others });
       }
     }
   }
 
-  for (const [key, data] of qc.getQueriesData({ queryKey: listPrefix })) {
+  for (const [key, data] of listEntries) {
     if (!data || typeof data !== 'object' || qc.getQueryState?.(key)?.status === 'error') continue;
     const input = queryInputOf(key);
     const listStatus = input?.status as ConversationStatus | undefined;
+    const assigneeFilter = input?.assignee as 'me' | 'none' | undefined;
     const savedList = result.removedLists.get(JSON.stringify(key));
     const { nextData, changed } = transformConversationList(data, (rows, pageIndex, pageCount) => {
       let pageChanged = false;
@@ -406,15 +431,25 @@ export function rollbackOptimisticConversationStatus(
             if (!revertIds.has(cid) || seenIds.has(cid)) return false;
             const info = result.statusMeta.get(cid);
             if (!info || listStatus !== info.prevStatus) return false;
-            const live = liveDetailById.get(cid);
+            const live = liveById.get(cid);
             // If detail was concurrently changed to another status, skip re-inserting stale row.
             if (live && info.statusKnown && live.status !== info.prevStatus && live.status !== info.nextStatus) return false;
+            const targetAssignee = live ? live.assigneeUserId : saved.row.assigneeUserId;
+            if (assigneeFilter === 'none' && targetAssignee !== null) return false;
+            if (
+              assigneeFilter === 'me' &&
+              (result.currentUserId
+                ? targetAssignee !== result.currentUserId
+                : live !== undefined && live.assigneeUserId !== saved.row.assigneeUserId)
+            ) {
+              return false;
+            }
             return saved.pageIndex === pageIndex || (pageIndex === 0 && saved.pageIndex >= pageCount);
           })
           .sort((a, b) => a[1].rowIndex - b[1].rowIndex);
         for (const [cid, saved] of toInsert) {
           const info = result.statusMeta.get(cid)!;
-          const live = liveDetailById.get(cid);
+          const live = liveById.get(cid);
           const restored: ConversationSummary = {
             ...saved.row,
             ...(live ? { assigneeUserId: live.assigneeUserId } : {}),
@@ -432,6 +467,12 @@ export function rollbackOptimisticConversationStatus(
   for (const [key, data] of qc.getQueriesData({ queryKey: countsPrefix })) {
     if (!data || typeof data !== 'object' || qc.getQueryState?.(key)?.status === 'error') continue;
     if (!('new' in data && 'pending' in data && 'resolved' in data)) continue;
+    const written = result.modifiedCounts.get(JSON.stringify(key));
+    if (!written) continue;
+    if (data !== written) {
+      void qc.invalidateQueries?.({ queryKey: key, exact: true });
+      continue;
+    }
     const input = queryInputOf(key);
     const counts = { ...(data as Record<string, number>) };
     let changed = false;
@@ -439,7 +480,7 @@ export function rollbackOptimisticConversationStatus(
       const info = result.statusMeta.get(cid);
       if (!info || (info.statusKnown && info.prevStatus === info.nextStatus)) continue;
       if (!matchesCountScope(info, input)) continue;
-      const live = liveDetailById.get(cid);
+      const live = liveById.get(cid);
       if (live && info.statusKnown && live.status !== info.nextStatus && live.status !== info.prevStatus) continue;
       counts[info.prevStatus] = (counts[info.prevStatus] ?? 0) + 1;
       changed = true;
@@ -551,26 +592,27 @@ export function rollbackOptimisticConversationAssignee(
 
   const listPrefix = conversationQueryPrefix('list', ['conversations', 'list']);
   const detailPrefix = conversationQueryPrefix('get', ['conversations', 'get']);
+  const listEntries = qc.getQueriesData({ queryKey: listPrefix });
 
-  const liveDetailById = new Map<string, ConversationSummary>();
+  const liveById = snapshotLiveListRows(qc, listEntries);
   for (const [key, data] of qc.getQueriesData({ queryKey: detailPrefix })) {
     if (!data || typeof data !== 'object' || qc.getQueryState?.(key)?.status === 'error') continue;
     if ('conversation' in data && (data as ConversationDetail).conversation) {
       const detail = data as ConversationDetail;
       const c = detail.conversation;
-      liveDetailById.set(c.id, c);
+      liveById.set(c.id, c);
       if (revertIds.has(c.id)) {
         const meta = result.assigneeMeta.get(c.id);
         if (meta && c.assigneeUserId === result.targetAssignee && meta.prevAssignee !== result.targetAssignee) {
           const nextConv = { ...c, assigneeUserId: meta.prevAssignee };
-          liveDetailById.set(c.id, nextConv);
+          liveById.set(c.id, nextConv);
           qc.setQueryData(key, { ...detail, conversation: nextConv });
         }
       }
     }
   }
 
-  for (const [key, data] of qc.getQueriesData({ queryKey: listPrefix })) {
+  for (const [key, data] of listEntries) {
     if (!data || typeof data !== 'object' || qc.getQueryState?.(key)?.status === 'error') continue;
     const input = queryInputOf(key);
     const listStatus = input?.status as ConversationStatus | undefined;
@@ -590,7 +632,7 @@ export function rollbackOptimisticConversationAssignee(
         const toInsert = [...savedList.removedById.entries()]
           .filter(([cid, saved]) => {
             if (!revertIds.has(cid) || seenIds.has(cid)) return false;
-            const live = liveDetailById.get(cid);
+            const live = liveById.get(cid);
             // If conversation status concurrently moved away from this tab or assignee changed again, skip re-insertion.
             if (live && listStatus && live.status !== listStatus) return false;
             if (live && live.assigneeUserId !== result.targetAssignee && live.assigneeUserId !== result.assigneeMeta.get(cid)?.prevAssignee) {
@@ -601,7 +643,7 @@ export function rollbackOptimisticConversationAssignee(
           .sort((a, b) => a[1].rowIndex - b[1].rowIndex);
         for (const [cid, saved] of toInsert) {
           const meta = result.assigneeMeta.get(cid)!;
-          const live = liveDetailById.get(cid);
+          const live = liveById.get(cid);
           const restored: ConversationSummary = {
             ...saved.row,
             ...(live ? { status: live.status } : {}),
@@ -1856,7 +1898,7 @@ export function ConversationThread({
                   {canWriteThread ? <IntentBar conversation={c} paused={paused || hideThreadContent || aiState === 'pending'} aiOff={aiOff} /> : c.intent ? <IntentBadge intent={c.intent} applied /> : null}
                   {/* A one-person org has no one else to hand a thread to (#3637), so the control appears with two members or more, or when the thread already has someone in charge (who can then be changed or cleared). */}
                   {canWriteThread && (members.length >= 2 || c.assigneeUserId !== null) && <AssignSelect conversation={c} members={members} userId={userId} />}
-                  {canWriteThread && <ResolveButton conversation={c} />}
+                  {canWriteThread && <ResolveButton conversation={c} userId={userId} />}
                   <DropdownMenu>
                     <DropdownMenuTrigger
                       render={
@@ -2029,11 +2071,11 @@ function AssignSelect({ conversation, members, userId = null }: { conversation: 
   );
 }
 
-function ResolveButton({ conversation }: { conversation: ConversationSummary }) {
+function ResolveButton({ conversation, userId = null }: { conversation: ConversationSummary; userId?: string | null | undefined }) {
   const t = useTranslations('conversations');
   const resolve = useMutation({
     mutationFn: () => client.conversations.resolve({ conversationId: conversation.id }),
-    onMutate: async () => ({ optimistic: await applyOptimisticConversationStatus([conversation.id], 'resolve') }),
+    onMutate: async () => ({ optimistic: await applyOptimisticConversationStatus([conversation.id], 'resolve', userId) }),
     onError: (_error, _vars, context) => rollbackOptimisticConversationStatus(context?.optimistic),
     onSuccess: (_data, _vars, context) => {
       if (context?.optimistic.org !== activeOrg()) return;
@@ -2042,7 +2084,7 @@ function ResolveButton({ conversation }: { conversation: ConversationSummary }) 
   });
   const reopen = useMutation({
     mutationFn: () => client.conversations.reopen({ conversationId: conversation.id }),
-    onMutate: async () => ({ optimistic: await applyOptimisticConversationStatus([conversation.id], 'reopen') }),
+    onMutate: async () => ({ optimistic: await applyOptimisticConversationStatus([conversation.id], 'reopen', userId) }),
     onError: (_error, _vars, context) => rollbackOptimisticConversationStatus(context?.optimistic),
     onSuccess: (_data, _vars, context) => {
       if (context?.optimistic.org !== activeOrg()) return;

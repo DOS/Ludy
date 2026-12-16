@@ -39,7 +39,16 @@ import { TOUCH_BUTTON } from '../lib/conversation-touch.ts';
 import { formatDateTime } from '../lib/format.ts';
 import type { Locale } from '../i18n/locale.ts';
 
-export const activeOrg = () => (apiModule as { getCurrentOrg?: () => string | null }).getCurrentOrg?.() ?? null;
+export const activeOrg = (): string | null => {
+  let fn: (() => string | null) | undefined;
+  try {
+    // Partial vi.mock namespace proxies throw when reading omitted optional exports such as getCurrentOrg.
+    fn = (apiModule as { getCurrentOrg?: () => string | null }).getCurrentOrg;
+  } catch {
+    return null;
+  }
+  return typeof fn === 'function' ? fn() : null;
+};
 
 export { contactNameOf };
 
@@ -251,13 +260,10 @@ export type QueryCacheClientOps = {
   getQueryData?: (key: QueryKey) => unknown;
   getQueryState?: (key: QueryKey) => { status?: string; fetchStatus?: string } | undefined;
   setQueryData?: (key: QueryKey, updater: unknown) => void;
+  invalidateQueries?: (filters: { queryKey: QueryKey; exact?: boolean }) => Promise<void>;
 };
 
 const snapshotOrgs = new WeakMap<QueryCacheSnapshot, string | null>();
-
-export function snapshotOrgOf(snapshots: QueryCacheSnapshot | undefined): string | null | undefined {
-  return snapshots ? snapshotOrgs.get(snapshots) : undefined;
-}
 
 export async function snapshotQueryCaches(prefixes: readonly QueryKey[]): Promise<QueryCacheSnapshot> {
   const org = activeOrg();
@@ -348,6 +354,42 @@ function updateSavedRepliesCaches(
   }
 }
 
+function restoreSavedRepliesFields(snapshots: QueryCacheSnapshot | undefined, expectedOrg: string | null | undefined): void {
+  if (!snapshots || snapshots.length === 0) return;
+  if (expectedOrg !== activeOrg()) return;
+  if (snapshotOrgs.has(snapshots) && snapshotOrgs.get(snapshots) !== activeOrg()) return;
+  const qc = queryClient as QueryCacheClientOps;
+  if (typeof qc.setQueryData !== 'function') return;
+  for (const [key, data] of snapshots) {
+    if (!data || typeof data !== 'object' || qc.getQueryState?.(key)?.status === 'error') continue;
+    const current = typeof qc.getQueryData === 'function' ? qc.getQueryData(key) : data;
+    if (!current || typeof current !== 'object') continue;
+    if (
+      'replies' in data &&
+      Array.isArray((data as { replies?: unknown }).replies) &&
+      'replies' in current &&
+      Array.isArray((current as { replies?: unknown }).replies)
+    ) {
+      const prevReplies = (data as { replies: SavedReplyView[] }).replies;
+      const curObj = current as { replies: SavedReplyView[] };
+      if (!sameSavedReplyArrays(curObj.replies, prevReplies)) {
+        qc.setQueryData(key, { ...curObj, replies: prevReplies });
+      }
+    } else if (
+      'suggestions' in data &&
+      Array.isArray((data as { suggestions?: unknown }).suggestions) &&
+      'suggestions' in current &&
+      Array.isArray((current as { suggestions?: unknown }).suggestions)
+    ) {
+      const prevSuggestions = (data as ConversationDetail).suggestions;
+      const curDetail = current as ConversationDetail;
+      if (!sameSavedReplyArrays(curDetail.suggestions, prevSuggestions)) {
+        qc.setQueryData(key, { ...curDetail, suggestions: prevSuggestions });
+      }
+    }
+  }
+}
+
 // Holds the saved-reply draft and save/delete mutations so the Inbox page can keep them alive across settings drawer close/reopen.
 export function useSavedRepliesState() {
   const [editing, setEditing] = useState<SavedReplyDraft | null>(null);
@@ -382,7 +424,7 @@ export function useSavedRepliesState() {
     onMutate: async ({ session, id, title, body, keywords }) => {
       const org = activeOrg();
       const optimisticId = id ? null : `optimistic-${session}-${Date.now()}`;
-      const snapshots = await snapshotQueryCaches([savedRepliesKey(), detailKey()]);
+      const snapshots = await snapshotQueryCaches(id ? [savedRepliesKey(), detailKey()] : [savedRepliesKey()]);
       if (activeOrg() === org) {
         updateSavedRepliesCaches(
           snapshots,
@@ -396,8 +438,7 @@ export function useSavedRepliesState() {
       return { org, snapshots, optimisticId };
     },
     onError: (_error, _vars, context) => {
-      if (context && context.org !== activeOrg()) return;
-      restoreQueryCaches(context?.snapshots);
+      restoreSavedRepliesFields(context?.snapshots, context?.org);
     },
     onSuccess: (done, { session }, context) => {
       if (context && context.org !== activeOrg()) return;
@@ -427,8 +468,7 @@ export function useSavedRepliesState() {
       return { org, snapshots };
     },
     onError: (_error, _id, context) => {
-      if (context && context.org !== activeOrg()) return;
-      restoreQueryCaches(context?.snapshots);
+      restoreSavedRepliesFields(context?.snapshots, context?.org);
     },
     onSuccess: (_data, id, context) => {
       if (context && context.org !== activeOrg()) return;

@@ -548,6 +548,45 @@ describe('optimistic cache helpers and safety invariants (#9224)', () => {
     expect(testState.qc.getQueryData(countsPostBKey)).toEqual({ new: 0, pending: 0, resolved: 1, unread: 0 });
   });
 
+  it('respects assignee=none/me filters on status rollback and avoids inverting refreshed or new counts', async () => {
+    const c1 = makeSummary(id(1), { status: 'new', assigneeUserId: null });
+    const c2 = makeSummary(id(2), { status: 'new', assigneeUserId: 'u1' });
+    const noneListKey: QueryKey = [['conversations', 'list'], { type: 'infinite', input: { status: 'new', assignee: 'none' } }];
+    const meListKey: QueryKey = [['conversations', 'list'], { type: 'infinite', input: { status: 'new', assignee: 'me' } }];
+    const c1DetailKey = orpc.conversations.get.queryOptions({ input: { conversationId: id(1) } }).queryKey;
+    const c2DetailKey = orpc.conversations.get.queryOptions({ input: { conversationId: id(2) } }).queryKey;
+    const existingCountsKey: QueryKey = [['conversations', 'counts'], { type: 'query', input: {} }];
+    const newCountsKey: QueryKey = [['conversations', 'counts'], { type: 'query', input: { unread: true } }];
+
+    testState.qc.setQueryData(noneListKey, { pages: [{ conversations: [c1], more: false }], pageParams: [undefined] });
+    testState.qc.setQueryData(meListKey, { pages: [{ conversations: [c2], more: false }], pageParams: [undefined] });
+    testState.qc.setQueryData(c1DetailKey, makeDetail(c1));
+    testState.qc.setQueryData(c2DetailKey, makeDetail(c2));
+    testState.qc.setQueryData(existingCountsKey, { new: 2, pending: 0, resolved: 0, unread: 0 });
+
+    const statusResult = await applyOptimisticConversationStatus([id(1), id(2)], 'resolve', 'u1');
+    expect(testState.qc.getQueryData(existingCountsKey)).toEqual({ new: 0, pending: 0, resolved: 2, unread: 0 });
+
+    // Concurrent assignee changes move c1 off unassigned and c2 off 'me', plus server refreshes counts and a new filter mounts.
+    await applyOptimisticConversationAssignee([id(1)], 'u2', 'u1');
+    await applyOptimisticConversationAssignee([id(2)], null, 'u1');
+    testState.qc.setQueryData(existingCountsKey, { new: 10, pending: 1, resolved: 5, unread: 2 });
+    testState.qc.setQueryData(newCountsKey, { new: 3, pending: 0, resolved: 1, unread: 3 });
+
+    const invalidateSpy = vi.spyOn(testState.qc, 'invalidateQueries').mockResolvedValue();
+    try {
+      rollbackOptimisticConversationStatus(statusResult);
+      expect((testState.qc.getQueryData(noneListKey) as { pages: Array<{ conversations: ConversationSummary[] }> }).pages[0]!.conversations).toHaveLength(0);
+      expect((testState.qc.getQueryData(meListKey) as { pages: Array<{ conversations: ConversationSummary[] }> }).pages[0]!.conversations).toHaveLength(0);
+      expect(testState.qc.getQueryData(existingCountsKey)).toEqual({ new: 10, pending: 1, resolved: 5, unread: 2 });
+      expect(testState.qc.getQueryData(newCountsKey)).toEqual({ new: 3, pending: 0, resolved: 1, unread: 3 });
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: existingCountsKey, exact: true });
+      expect(invalidateSpy).not.toHaveBeenCalledWith({ queryKey: newCountsKey, exact: true });
+    } finally {
+      invalidateSpy.mockRestore();
+    }
+  });
+
   it('prevents cross-org rollback leakage and never resets errored queries (#3673)', async () => {
     const c1 = makeSummary(id(1), { status: 'new' });
     const listKey = orpc.conversations.list.queryOptions({ input: { status: 'new' } }).queryKey;
@@ -958,11 +997,20 @@ describe('mounted optimistic triage and UI primitives (#9224)', () => {
       await flush();
       expect((testState.qc.getQueryData(detailKey) as ConversationDetail).suggestions[0]!.title).toBe('Chào khách VIP');
 
+      // Live SSE message arrives on the open conversation while saved-reply update fails; surgical rollback must preserve it.
+      await act(async () => {
+        testState.qc.setQueryData(detailKey, (cur: ConversationDetail | undefined) =>
+          cur ? { ...cur, messages: [...cur.messages, makeMessage({ id: 'm-sse', seq: 2, body: 'Tin nhắn SSE mới' })] } : cur,
+        );
+      });
+
       await act(async () => {
         deferredUpdate.reject(new Error('Update failed'));
       });
       await flush();
-      expect((testState.qc.getQueryData(detailKey) as ConversationDetail).suggestions[0]!.title).toBe('Chào khách');
+      const updatedDetailAfterErr = testState.qc.getQueryData(detailKey) as ConversationDetail;
+      expect(updatedDetailAfterErr.suggestions[0]!.title).toBe('Chào khách');
+      expect(updatedDetailAfterErr.messages.map((m) => m.id)).toEqual(['m1', 'm-sse']);
 
       // 3. Delete optimistically removes row and restores on error.
       const deleteBtn = container.querySelector('[data-testid="saved-reply"]')!.querySelectorAll('button')[1]!;
@@ -979,6 +1027,7 @@ describe('mounted optimistic triage and UI primitives (#9224)', () => {
       await flush();
       expect(container.querySelectorAll('[data-testid="saved-reply"]')).toHaveLength(1);
       expect((testState.qc.getQueryData(detailKey) as ConversationDetail).suggestions).toHaveLength(1);
+      expect((testState.qc.getQueryData(detailKey) as ConversationDetail).messages.map((m) => m.id)).toEqual(['m1', 'm-sse']);
     } finally {
       restore();
     }

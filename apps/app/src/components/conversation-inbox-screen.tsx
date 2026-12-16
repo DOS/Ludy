@@ -819,7 +819,7 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
     mutationFn: ({ conversationIds, action }: { conversationIds: string[]; action: ConversationBulkResolveAction }) =>
       client.conversations.bulkResolve({ conversationIds, action }),
     onMutate: async ({ conversationIds, action }) => ({
-      optimistic: await applyOptimisticConversationStatus(conversationIds, action),
+      optimistic: await applyOptimisticConversationStatus(conversationIds, action, userId),
     }),
     onSuccess: (res, vars, context) => {
       if (res.skipped.length > 0) {
@@ -860,7 +860,7 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
   const shortcutResolve = useMutation({
     mutationFn: (conversationId: string) => client.conversations.resolve({ conversationId }),
     onMutate: async (conversationId) => ({
-      optimistic: await applyOptimisticConversationStatus([conversationId], 'resolve'),
+      optimistic: await applyOptimisticConversationStatus([conversationId], 'resolve', userId),
     }),
     onSuccess: (_res, conversationId, context) => {
       if (context && context.optimistic.org !== activeOrg()) return;
