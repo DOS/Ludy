@@ -2,15 +2,23 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { CLOUD_API_ORIGIN, CLOUD_APP_ORIGIN, serverPolicy } from '../src/config.ts';
 import { createSharePort } from '../src/platform/share.ts';
 import {
   agendaJoinHostLabel,
   buildMeetingListInput,
   buildMeetingsListWebPath,
   buildMeetingWebPath,
+  buildMinutesShareUrl,
   buildOpenActionsInput,
+  buildTranscriptSearchInput,
+  buildTranscriptWindow,
   buildUpcomingPrepCards,
   canDismissOpenAction,
+  canManageMeetingMinutesLinks,
+  canRunTranscriptSearch,
+  createMeetingSearchDebouncer,
+  foldSearchWord,
   formatActionItemDue,
   formatMeetingDuration,
   formatPublishedMinutesForShare,
@@ -18,23 +26,41 @@ import {
   isMeetingForbiddenError,
   isMeetingNotFoundError,
   isMeetingsModuleUnavailableError,
+  MEETING_SEARCH_HITS_MAX,
+  MEETING_SEARCH_MAX,
+  MEETING_SEARCH_MIN,
+  MEETING_SEARCH_PAGE_MAX,
   mergeMeetingPages,
   mergeOpenActionPages,
+  mergeSearchHitPages,
+  MINUTES_LINK_DAYS,
+  MINUTES_LINK_STATES,
+  MINUTES_LINKS_MAX,
+  MINUTES_PAGE_PATH,
+  MINUTES_TOKEN_PATTERN,
+  minutesLinkStateLabelKey,
   nextMeetingCursor,
   nextOpenActionsOffset,
+  nextTranscriptSearchOffset,
   normalizeMeetingSearchQuery,
   openActionTaskStatusLabelKey,
   resolveActionItemAcceptState,
+  resolveFocusedSegmentId,
   resolveMeetingMinutesView,
+  resolveMinutesLinkPermissions,
   resolveOpenActionAcceptState,
   safeMeetingErrorKey,
   sanitizeAgendaNext,
   sanitizeAgendaPrep,
   selectCleanActionItems,
+  splitMatchedSnippetParts,
   type ChartPosition,
   type MeetingActionItem,
   type MeetingListItem,
   type MeetingResults,
+  type MeetingSearchHit,
+  type MeetingTranscriptSegment,
+  type MinutesLinkItem,
   type OpenActionItemRow,
 } from '../src/screens/meetings/model.ts';
 
@@ -663,5 +689,294 @@ describe('Pre-Meeting Prep and Open Actions pure helpers (Slice 3d)', () => {
     expect(openActionTaskStatusLabelKey('in_progress')).toBe('meetings.openActions.taskStatus.in_progress');
     expect(openActionTaskStatusLabelKey('waiting')).toBe('meetings.openActions.taskStatus.waiting');
     expect(openActionTaskStatusLabelKey('in_review')).toBe('meetings.openActions.taskStatus.in_review');
+  });
+});
+
+describe('Slice 3e transcript search, segment jump, and shareable minutes link helpers', () => {
+  const SEG_1 = '00000000-0000-4000-8000-000000000701';
+  const SEG_2 = '00000000-0000-4000-8000-000000000702';
+  const LINK_1 = '00000000-0000-4000-8000-000000000801';
+  const VALID_TOKEN = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef0123456789_';
+
+  function makeSegment(id: string, index: number): MeetingTranscriptSegment {
+    return {
+      id,
+      startSeconds: index * 15,
+      endSeconds: index * 15 + 12,
+      speakerLabel: `Speaker ${index + 1}`,
+      text: `Nội dung đoạn ${index + 1}`,
+      stage: 'published',
+      corrected: false,
+      source: 'ludy',
+    };
+  }
+
+  function makeSearchHit(overrides: Partial<MeetingSearchHit> = {}): MeetingSearchHit {
+    return {
+      meetingId: MEETING_1,
+      meetingTitle: 'Họp khách hàng A',
+      heldAt: '2026-12-10T09:00:00.000Z',
+      segmentId: SEG_1,
+      startSeconds: 125,
+      speakerLabel: 'Lan',
+      text: 'Thống nhất chiết khấu 5% cho đơn quý 1.',
+      stage: 'published',
+      ...overrides,
+    };
+  }
+
+  function makeMinutesLink(overrides: Partial<MinutesLinkItem> = {}): MinutesLinkItem {
+    return {
+      id: LINK_1,
+      state: 'live',
+      createdAt: '2026-12-10T09:00:00.000Z',
+      expiresAt: '2027-01-09T09:00:00.000Z',
+      revokedAt: null,
+      views: 2,
+      firstViewedAt: '2026-12-10T10:00:00.000Z',
+      ...overrides,
+    };
+  }
+
+  it('normalizes transcript search queries without splitting surrogate pairs and clamps pagination safely', () => {
+    expect(MEETING_SEARCH_MIN).toBe(2);
+    expect(canRunTranscriptSearch('')).toBe(false);
+    expect(canRunTranscriptSearch(' a \u0000 ')).toBe(false);
+    expect(canRunTranscriptSearch('  ab ')).toBe(true);
+
+    expect(buildTranscriptSearchInput({ q: '  a  ' })).toBeNull();
+    expect(buildTranscriptSearchInput({ q: '  \u0000chiết khấu\u0000  ', limit: 99, offset: -5 })).toEqual({
+      q: 'chiết khấu',
+      limit: MEETING_SEARCH_PAGE_MAX,
+      offset: 0,
+    });
+
+    const overMaxWithEmoji = `${'a'.repeat(MEETING_SEARCH_MAX - 1)}😀tail`;
+    const normalizedEmoji = normalizeMeetingSearchQuery(overMaxWithEmoji);
+    expect(normalizedEmoji.length).toBe(MEETING_SEARCH_MAX - 1);
+    expect(normalizedEmoji).not.toMatch(/[\uD800-\uDFFF]/);
+
+    // Debouncer preserves full 200 chars (unlike 100-char contact search), cancels superseded timers, and supports flush().
+    let nextTimerId = 0;
+    const timers = new Map<number, () => void>();
+    const cleared: number[] = [];
+    const debouncer = createMeetingSearchDebouncer(300, {
+      setTimeout: (fn) => {
+        nextTimerId += 1;
+        timers.set(nextTimerId, fn);
+        return nextTimerId as unknown as ReturnType<typeof setTimeout>;
+      },
+      clearTimeout: (id) => {
+        const key = id as unknown as number;
+        cleared.push(key);
+        timers.delete(key);
+      },
+    });
+    const fired: string[] = [];
+    const long200 = 'x'.repeat(200);
+    debouncer.schedule('abc', (q) => fired.push(q));
+    expect(debouncer.pending()).toBe(true);
+    debouncer.schedule(`  ${long200}ignored  `, (q) => fired.push(q));
+    expect(cleared).toEqual([1]);
+    debouncer.flush();
+    expect(debouncer.pending()).toBe(false);
+    expect(fired).toEqual([long200]);
+    debouncer.schedule('cancel me', (q) => fired.push(q));
+    debouncer.cancel();
+    expect(debouncer.pending()).toBe(false);
+    expect(fired).toEqual([long200]);
+
+    const hit1 = makeSearchHit({ segmentId: SEG_1 });
+    const hit2 = makeSearchHit({ segmentId: SEG_2, meetingId: MEETING_2 });
+    expect(mergeSearchHitPages([[hit1], [hit1, hit2]]).map((h) => h.segmentId)).toEqual([SEG_1, SEG_2]);
+
+    expect(nextTranscriptSearchOffset(0, { hits: [hit1], hasMore: true, capped: false })).toBe(1);
+    expect(nextTranscriptSearchOffset(0, { hits: [hit1], hasMore: false, capped: false })).toBeUndefined();
+    expect(nextTranscriptSearchOffset(0, { hits: [hit1], hasMore: true, capped: true })).toBeUndefined();
+    expect(nextTranscriptSearchOffset(0, { hits: [], hasMore: true, capped: false })).toBeUndefined();
+    expect(
+      nextTranscriptSearchOffset(MEETING_SEARCH_HITS_MAX - 1, { hits: [hit1], hasMore: true, capped: false }),
+    ).toBeUndefined();
+  });
+
+  it('highlights Vietnamese accent-insensitive matched words in snippets', () => {
+    expect(foldSearchWord('Chiết')).toBe('chiet');
+    expect(foldSearchWord('Đơn')).toBe('don');
+
+    const parts = splitMatchedSnippetParts('Chốt chiết khấu đơn hàng mới', 'chiet don');
+    expect(parts.filter((p) => p.mark).map((p) => p.text)).toEqual(['chiết', 'đơn']);
+    expect(parts.map((p) => p.text).join('')).toBe('Chốt chiết khấu đơn hàng mới');
+    expect(splitMatchedSnippetParts('Không có từ khóa', '   ')).toEqual([
+      { text: 'Không có từ khóa', mark: false },
+    ]);
+  });
+
+  it('resolves jumped transcript segment IDs and centers large transcript windows on the match', () => {
+    const segments: MeetingTranscriptSegment[] = Array.from({ length: 150 }, (_, idx) =>
+      makeSegment(
+        idx === 120 ? SEG_1 : `00000000-0000-4000-8000-${String(idx + 1000).padStart(12, '0')}`,
+        idx,
+      ),
+    );
+
+    expect(resolveFocusedSegmentId(segments, SEG_1.toUpperCase())).toBe(SEG_1);
+    expect(resolveFocusedSegmentId(segments, 'not-a-uuid')).toBeNull();
+    expect(resolveFocusedSegmentId(segments, SEG_2)).toBeNull();
+
+    const small = buildTranscriptWindow(segments.slice(0, 25), { focusedSegmentId: SEG_1 });
+    expect(small.items).toHaveLength(25);
+    expect(small.hiddenBefore).toBe(0);
+    expect(small.hiddenAfter).toBe(0);
+
+    const centered = buildTranscriptWindow(segments, { focusedSegmentId: SEG_1, windowSize: 40 });
+    expect(centered.focusedIndex).toBe(120);
+    expect(centered.items.some((s) => s.id === SEG_1)).toBe(true);
+    expect(centered.hiddenBefore).toBeGreaterThan(0);
+    expect(centered.hiddenAfter).toBeGreaterThan(0);
+
+    const expanded = buildTranscriptWindow(segments, {
+      focusedSegmentId: SEG_1,
+      windowSize: 40,
+      extraBefore: 20,
+      extraAfter: 20,
+    });
+    expect(expanded.startIndex).toBe(Math.max(0, centered.startIndex - 20));
+    expect(expanded.endIndex).toBe(Math.min(150, centered.endIndex + 20));
+  });
+
+  it('builds validated public minutes share URLs against web SPA origin and rejects unsafe tokens/origins', () => {
+    expect(MINUTES_PAGE_PATH).toBe('/-/minutes');
+    expect(MINUTES_LINK_DAYS).toBe(30);
+    expect(MINUTES_LINKS_MAX).toBe(10);
+    expect(MINUTES_LINK_STATES).toEqual(['live', 'expired', 'revoked']);
+    expect(MINUTES_TOKEN_PATTERN.test(VALID_TOKEN)).toBe(true);
+
+    expect(
+      buildMinutesShareUrl(
+        CLOUD_API_ORIGIN,
+        { path: `${MINUTES_PAGE_PATH}#${VALID_TOKEN}`, token: VALID_TOKEN },
+        { policy: serverPolicy(CLOUD_API_ORIGIN, undefined), explicitAppUrl: null },
+      ),
+    ).toBe(`${CLOUD_APP_ORIGIN}${MINUTES_PAGE_PATH}#${VALID_TOKEN}`);
+
+    expect(
+      buildMinutesShareUrl(
+        'https://ludy.congty.vn/',
+        { path: `${MINUTES_PAGE_PATH}#${VALID_TOKEN}` },
+        { policy: serverPolicy(undefined, '1'), explicitAppUrl: null },
+      ),
+    ).toBe(`https://ludy.congty.vn${MINUTES_PAGE_PATH}#${VALID_TOKEN}`);
+
+    expect(
+      buildMinutesShareUrl(
+        'http://localhost:8080',
+        { token: VALID_TOKEN },
+        { policy: serverPolicy(undefined, '1'), explicitAppUrl: null },
+      ),
+    ).toBe(`http://localhost:8080${MINUTES_PAGE_PATH}#${VALID_TOKEN}`);
+
+    // Rejects mismatched token/path, short token, wrong path, disallowed origin, and query injection.
+    expect(
+      buildMinutesShareUrl(CLOUD_API_ORIGIN, {
+        path: `${MINUTES_PAGE_PATH}#${VALID_TOKEN}`,
+        token: `${VALID_TOKEN.slice(0, -1)}Z`,
+      }),
+    ).toBeNull();
+    expect(buildMinutesShareUrl(CLOUD_API_ORIGIN, { token: 'too-short' })).toBeNull();
+    expect(buildMinutesShareUrl(CLOUD_API_ORIGIN, { path: `/other#${VALID_TOKEN}` })).toBeNull();
+    expect(buildMinutesShareUrl(CLOUD_API_ORIGIN, { path: `${MINUTES_PAGE_PATH}?x=1#${VALID_TOKEN}` })).toBeNull();
+    expect(
+      buildMinutesShareUrl(
+        'https://evil.example',
+        { path: `${MINUTES_PAGE_PATH}#${VALID_TOKEN}` },
+        { policy: serverPolicy(CLOUD_API_ORIGIN, undefined) },
+      ),
+    ).toBeNull();
+  });
+
+  it('computes minutes-link permissions, state keys, and error keys safely', () => {
+    expect(canManageMeetingMinutesLinks({ isRecorder: true, role: 'member' })).toBe(true);
+    expect(canManageMeetingMinutesLinks({ isRecorder: false, role: 'member' })).toBe(false);
+    expect(canManageMeetingMinutesLinks({ isRecorder: false, role: 'admin' })).toBe(true);
+    expect(canManageMeetingMinutesLinks({ isRecorder: true, role: 'viewer' })).toBe(false);
+
+    const disabledOrg = resolveMinutesLinkPermissions({
+      isRecorder: true,
+      role: 'member',
+      hasPublishedMinutes: true,
+      orgSwitchEnabled: false,
+      items: [makeMinutesLink()],
+    });
+    expect(disabledOrg.canViewCard).toBe(true);
+    expect(disabledOrg.disabledByOrg).toBe(true);
+    expect(disabledOrg.canCreate).toBe(false);
+    expect(disabledOrg.canRevoke).toBe(true);
+
+    const maxLive = Array.from({ length: MINUTES_LINKS_MAX }, (_, idx) =>
+      makeMinutesLink({ id: `00000000-0000-4000-8000-${String(idx + 1).padStart(12, '0')}` }),
+    );
+    const limitReached = resolveMinutesLinkPermissions({
+      isRecorder: true,
+      role: 'owner',
+      hasPublishedMinutes: true,
+      orgSwitchEnabled: true,
+      items: maxLive,
+    });
+    expect(limitReached.limitReached).toBe(true);
+    expect(limitReached.canCreate).toBe(false);
+
+    const managerEmpty = resolveMinutesLinkPermissions({
+      isRecorder: false,
+      role: 'admin',
+      hasPublishedMinutes: true,
+      orgSwitchEnabled: true,
+      items: [],
+    });
+    expect(managerEmpty.canViewCard).toBe(false);
+    expect(managerEmpty.canCreate).toBe(false);
+
+    expect(minutesLinkStateLabelKey('live')).toBe('meetings.minutesLink.state.live');
+    expect(minutesLinkStateLabelKey('expired')).toBe('meetings.minutesLink.state.expired');
+    expect(minutesLinkStateLabelKey('revoked')).toBe('meetings.minutesLink.state.revoked');
+
+    expect(safeMeetingErrorKey('minutes-link-off')).toBe('meetings.minutesLink.error.disabledByOrg');
+    expect(safeMeetingErrorKey('minutes-not-published')).toBe('meetings.minutesLink.error.notPublished');
+    expect(safeMeetingErrorKey('minutes-link-limit')).toBe('meetings.minutesLink.error.limitReached');
+    expect(safeMeetingErrorKey('minutes-link-not-found')).toBe('meetings.minutesLink.error.notFound');
+  });
+
+  it('wires stale-epoch guards, initialSegmentId jump, Share.share, Alert.alert revoke, and no token persistence in UI sources', () => {
+    const meetingsDir = join(import.meta.dirname, '..', 'src', 'screens', 'meetings');
+    const listSource = readFileSync(join(meetingsDir, 'MeetingsListScreen.tsx'), 'utf8');
+    const detailSource = readFileSync(join(meetingsDir, 'MeetingDetailScreen.tsx'), 'utf8');
+    const cardSource = readFileSync(join(meetingsDir, 'MinutesLinkCard.tsx'), 'utf8');
+    const cacheSource = readFileSync(join(meetingsDir, 'cache.ts'), 'utf8');
+
+    expect(listSource).toContain('searchMeetingTranscripts');
+    expect(listSource).toContain('isSameTenantEpoch');
+    expect(listSource).toContain('createMeetingSearchDebouncer');
+    expect(listSource).toContain('allPages');
+    expect(listSource).toContain('.slice(0, -1)');
+    expect(listSource).toContain('onSubmitEditing');
+    expect(listSource).toContain('initialSegmentId={selectedSegmentId}');
+
+    expect(detailSource).toContain('initialSegmentId');
+    expect(detailSource).toContain('loadMeetingTranscript');
+    expect(detailSource).toContain('cachedOrInitialMeeting?.hasTranscript');
+    expect(detailSource).toContain('ScrollViewInstance');
+    expect(detailSource).toContain('resolveFocusedSegmentId');
+    expect(detailSource).toContain('accessible={isFocused}');
+    expect(detailSource).toContain('scrollTo(');
+    expect(detailSource).toContain('MinutesLinkCard');
+    expect(detailSource).toContain('Share.share');
+
+    expect(cardSource).toContain('loadMeetingMinutesLinks');
+    expect(cardSource).toContain('createMeetingMinutesLink');
+    expect(cardSource).toContain('revokeMeetingMinutesLink');
+    expect(cardSource).toContain('Alert.alert');
+    expect(cardSource).toContain('isSameTenantEpoch');
+    expect(cardSource).toContain('sharePort.shareText');
+    expect(cardSource).not.toContain('meetingsCache.upsert');
+    expect(cacheSource).not.toContain('minutesLink');
   });
 });
