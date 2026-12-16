@@ -85,10 +85,10 @@ suite('finance.debt_offset', () => {
     expect(cands.candidates[0]!.open331).toBe('400000');
     expect(cands.candidates[0]!.offsetable).toBe('400000');
 
-    await expect(rt.query<JournalVoucherRequest>('finance.debt_offset.propose', { partyId: p1, legalEntityId: le1, amount: 500000 }, { actor: asUser(u1), orgId: org1 }))
+    await expect(rt.query<JournalVoucherRequest>('finance.debt_offset.propose', { partyId: p1, legalEntityId: le1, amount: '500000' }, { actor: asUser(u1), orgId: org1 }))
       .rejects.toThrow(/Số tiền bù trừ không được vượt quá số dư tối đa có thể bù trừ/);
 
-    const prop = await rt.query<JournalVoucherRequest>('finance.debt_offset.propose', { partyId: p1, legalEntityId: le1, amount: 400000 }, { actor: asUser(u1), orgId: org1 });
+    const prop = await rt.query<JournalVoucherRequest>('finance.debt_offset.propose', { partyId: p1, legalEntityId: le1, amount: '400000' }, { actor: asUser(u1), orgId: org1 });
     expect(prop.lines).toHaveLength(2);
     expect(prop.lines[0]!.account).toBe('331');
     expect(prop.lines[0]!.debit).toBe('400000');
