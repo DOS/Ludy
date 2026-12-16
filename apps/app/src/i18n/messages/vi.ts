@@ -20563,7 +20563,8 @@ export const vi = {
   },
   memberRoles: {
     roles: {
-      finance: { chief_accountant: 'Kế toán trưởng', accountant: 'Kế toán viên', viewer: 'Xem số liệu kế toán', entity_chief_accountant: 'Kế toán trưởng của pháp nhân' },
+      finance: {
+      debt_offset: { candidates: 'Danh sách ứng viên bù trừ công nợ', propose: 'Lập đề xuất bù trừ công nợ' }, chief_accountant: 'Kế toán trưởng', accountant: 'Kế toán viên', viewer: 'Xem số liệu kế toán', entity_chief_accountant: 'Kế toán trưởng của pháp nhân' },
       social: { marketer: 'Marketing' },
       crm: { sales: 'Nhân viên kinh doanh' },
       desk: { agent: 'Chăm sóc khách hàng' },
@@ -20572,6 +20573,7 @@ export const vi = {
     },
     hints: {
       finance: {
+      debt_offset: { candidates: 'Danh sách ứng viên bù trừ công nợ', propose: 'Lập đề xuất bù trừ công nợ' },
         chief_accountant: 'Duyệt các đề xuất ghi sổ, mở khóa tháng đã khóa sổ và đánh dấu đã nộp tờ khai GTGT, như chủ sở hữu.',
         accountant: 'Cho biết thành viên làm kế toán. Chưa thêm quyền nào ngoài quyền của vai trò cơ bản, trừ quyền làm việc với Vy nếu chủ sở hữu không từ chối.',
         viewer: 'Cho biết thành viên chỉ theo dõi số liệu kế toán. Chưa thêm quyền nào ngoài quyền của vai trò cơ bản.',
@@ -24106,6 +24108,7 @@ export const vi = {
         session: { revoke: 'Đã đăng xuất một phiên đăng nhập' },
       },
       finance: {
+      debt_offset: { candidates: 'Danh sách ứng viên bù trừ công nợ', propose: 'Lập đề xuất bù trừ công nợ' },
         journal: { reverse: 'Đã đảo một bút toán' },
         journal_voucher: { record: 'Đã ghi sổ một phiếu kế toán' },
         voucher: { record: 'Đã ghi sổ một phiếu thu hoặc chi' },
@@ -24158,6 +24161,7 @@ export const vi = {
         calendar_connection: 'Kết nối lịch',
       },
       finance: {
+      debt_offset: { candidates: 'Danh sách ứng viên bù trừ công nợ', propose: 'Lập đề xuất bù trừ công nợ' },
         document: 'Chứng từ',
         purchase_document: 'Hóa đơn mua vào',
         journal_entry: 'Bút toán',
@@ -34341,6 +34345,8 @@ export const vi = {
       SEQUENCE_NOT_DRAFT: 'Chỉ có thể gửi duyệt chuỗi email đang ở trạng thái nháp',
       SEQUENCE_NOT_FOUND: 'Không tìm thấy chuỗi email tự động này',
       SEQUENCE_NOT_PAUSED: 'Chuỗi email hiện không ở trạng thái tạm dừng',
+      'AMOUNT_TOO_SMALL': 'Số tiền quá nhỏ',
+      'AMOUNT_TOO_LARGE': 'Số tiền quá lớn',
       SEQUENCE_NOT_PENDING: 'Chuỗi email hiện không ở trạng thái chờ duyệt',
       SEQUENCE_STEP_ORDER_INVALID: 'Các bước trong chuỗi email phải đánh số liên tiếp từ 1',
       CONTACT_NOT_FOUND: 'Một hoặc nhiều liên hệ email được chọn không tồn tại hoặc đã bị xóa',
@@ -36036,15 +36042,33 @@ export const vi = {
       },
     },
     finance: {
+      debt_offset: { candidates: 'Danh sách ứng viên bù trừ công nợ', propose: 'Lập đề xuất bù trừ công nợ' },
       sales_order: {
+
         settlement: 'Xem chi tiết đơn hàng bán, các chứng từ thanh toán và số tiền còn thiếu',
       },
       customer: {
         brief_summary: 'Đọc công nợ phải thu và 3 hóa đơn bán ra gần nhất của khách hàng',
       },
+
+
+
+
+
+
+
+
+
       party: {
+
+
+
+
         balance_confirmation: 'Tạo biên bản đối chiếu công nợ với một khách hàng hoặc nhà cung cấp',
+
+
         invoice_summary: 'Đọc số hóa đơn mở, số tiền quá hạn và ngày hóa đơn, thanh toán gần nhất của khách hàng',
+
       },
       supplier: {
         brief_summary: 'Đọc công nợ phải trả và 3 hóa đơn mua vào gần nhất của nhà cung cấp',
@@ -36058,6 +36082,7 @@ export const vi = {
       advance: {
         list: 'Xem các khoản tạm ứng nhân viên (tài khoản 141) còn mở theo từng người, kèm khoản tạm ứng cũ nhất chưa hoàn',
         settle_candidates: 'Tìm các chứng từ mua hàng phù hợp để quyết toán khoản tạm ứng nhân viên (tài khoản 141)',
+        prepare_settlement: 'Lập đề xuất hoàn ứng nhân viên',
       },
       intake: {
         batch_create: 'Tạo đợt tải chứng từ tổng hợp mới',
@@ -37791,6 +37816,8 @@ export const vi = {
         oauth_consume: 'Hoàn tất đăng nhập để kết nối kênh',
         refresh: 'Làm mới thông tin đăng nhập của kênh',
         refresh_fail: 'Ghi nhận lỗi và lịch thử lại làm mới thông tin đăng nhập kênh',
+        hub_revoke_settle: 'Hoàn tất xử lý thu hồi kết nối trên máy chủ OAuth',
+        hub_revoke_fail: 'Ghi nhận lỗi và lịch thử lại thu hồi kết nối trên máy chủ OAuth',
         sync_marketplace_chat: 'Đồng bộ kênh tin nhắn khách hàng từ kết nối sàn thương mại điện tử',
         reseal: 'Mã hóa lại thông tin đăng nhập của kênh',
         telegram_business_allow: 'Cho phép hoặc ngừng nhận tin của một tài khoản Telegram Business',

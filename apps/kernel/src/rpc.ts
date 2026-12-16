@@ -58,7 +58,7 @@ import {
 import type { BankAccountSuggestRead, BankLineVoucher, MarketplaceColumnsStatus, AdAccountView, AdsChange, AdsChangeRequest, ConversationDetail, ConversationListed, BankPayrollMatch, BankSignDepositMatch, ConversationEvent, EInvoiceConnection, EInvoiceCorrectionRate, MisaAmisConnection, EInvoiceReasonSource, StockSurplusSource, StockCostingView, StockTransferSuggestSource, StockLotExpiringResult, EInvoiceSeriesTemplate, ChatPreview, CashForecast, FinanceExpenseVariance, FinanceExpenseBudgets, FinanceExpenseBudgetSaved, FinanceExpenseBudgetResetDefaultsResult, FinanceRecurringExpenseTemplatesList, FinanceRecurringExpenseTemplateSaved, FinanceRecurringExpenseTemplateRemoved, FinanceRecurringExpenseGenerateDraftsResult, FinanceUnusualEntries, FinanceHomeMoney, FinanceOverview, FinancePeriodicChecklist, FinanceRecoveryVoidedListResult, FinanceRiskControlSummary, CostingProfitabilityReportOut, FinanceWorkbenchSummary, HouseholdQtt, MonthClose, YearEnd, FxRevaluation, HrPayslip, HrRunSheet, HrRunSummary, MarketplaceBalance, MarketplaceConnection, MarketplaceStockListing, MarketplaceStockListingSaveResult, MarketplaceStockPreview, MarketplaceStockPushBatchDetailResult, MarketplaceStockPushBatchSummaryResult, MarketplaceStockPushQueuedResult, MarketplaceStockWritebackSetResult, MarketplaceFacts, SupplierPayableList, PaymentReminderDraft, PaymentReminderSent, TodayList, VatLateSource, VatWorkingSource, WeeklyFigures } from '@ludy/kernel-contract';
 import { briefAnswer } from './today-brief.ts';
 import { weeklyAnswer } from './today-weekly.ts';
-import { CalDavAdapter, calDavSecretOf, type CalendarAdapter, type ConnectedAccount, type ConnectorProviderId, type MeetingPlatformAdapter, BlueskyError, ConnectorError, MeetingPlatformConsentError, MeetingPlatformError, hasOAuth, blueskyLogin, connectBluesky, connectDiscord, connectMastodon, connectTelegram, connectWhatsApp, connectWordPress, discordLogin, mastodonLogin, telegramLogin, whatsappLogin, wordpressLogin, newOAuthAttempt, oauthStateComments, oauthStateHash, sandbox, sandboxNoticeBody, type OAuthConnector } from '@ludy/channel';
+import { CalDavAdapter, calDavSecretOf, type CalendarAdapter, type ConnectedAccount, type ConnectorProviderId, type MeetingPlatformAdapter, BlueskyError, ConnectorError, MeetingPlatformConsentError, MeetingPlatformError, hasOAuth, blueskyLogin, connectBluesky, connectDiscord, connectMastodon, connectTelegram, connectWhatsApp, connectWordPress, discordLogin, mastodonLogin, telegramLogin, whatsappLogin, wordpressLogin, newOAuthAttempt, oauthStateComments, oauthStateHash, parseOAuthHubRef, sandbox, sandboxNoticeBody, type OAuthConnector, type OAuthHubClient } from '@ludy/channel';
 import {
   ALT_TEXT_IMAGE_MAX_BYTES,
   ALT_TEXT_IMAGE_TYPES,
@@ -811,6 +811,8 @@ export interface RpcChannels {
   whatsapp?: { appSecret: string; graphVersion?: string | undefined } | null;
   // Providers connected through an OAuth dialog that this deployment configured (Social plan S6), by provider id.
   connectors?: Readonly<Partial<Record<string, OAuthConnector>>>;
+  // External OAuth hub HTTP client for disconnect revocation of hub-backed non-Ads channels (#9255) and Zalo payment reminders.
+  oauthHub?: OAuthHubClient | undefined;
   // Outside calendars members connect (#2123) through an OAuth dialog this deployment configured, by OAuth provider id.
   calendars?: Readonly<Partial<Record<string, CalendarAdapter>>>;
   // The meeting platforms this deployment has an adapter for (Zoom: C3, only with its own OAuth app), by provider; one with a connect dialog is offered to members.
@@ -909,6 +911,13 @@ function connectorFailure(error: unknown): DomainError {
 
 function sealPendingAccount(broker: CredentialBroker, orgId: string, account: ConnectedAccount): SealedPendingAccount {
   const sealed = broker.seal(account.secret, { orgId, provider: account.provider, externalAccountId: account.externalAccountId });
+  let hubRef: ReturnType<typeof parseOAuthHubRef> = null;
+  try {
+    hubRef = !isAdProviderId(account.provider) ? parseOAuthHubRef(account.secret) : null;
+  } catch {
+    hubRef = null;
+  }
+  const oauthHub = hubRef ? { slug: hubRef.hubSlug, connectionId: hubRef.hubConnectionId } : undefined;
   return {
     provider: account.provider,
     externalAccountId: account.externalAccountId,
@@ -919,6 +928,7 @@ function sealPendingAccount(broker: CredentialBroker, orgId: string, account: Co
     ...(account.grantedByHash ? { grantedByHash: account.grantedByHash } : {}),
     ...(account.placeId ? { placeId: account.placeId } : {}),
     ...(account.avatarUrl ? { avatarUrl: account.avatarUrl } : {}),
+    ...(oauthHub ? { oauthHub } : {}),
   };
 }
 
@@ -932,6 +942,7 @@ function pendingChannelConnectInput(pending: SealedPendingAccount): ChannelConne
     credential: pending.credential,
     ...(pending.grantedByHash ? { grantedByHash: pending.grantedByHash } : {}),
     ...(pending.placeId ? { placeId: pending.placeId } : {}),
+    ...(pending.oauthHub ? { oauthHub: pending.oauthHub } : {}),
   };
 }
 
@@ -945,13 +956,14 @@ async function connectSocialEntries(
 ): Promise<{ connections: { connectionId: string; displayName: string; reconnected: boolean }[]; failed: { displayName: string; code: string }[] }> {
   const connections: { connectionId: string; displayName: string; reconnected: boolean }[] = [];
   const failed: { displayName: string; code: string }[] = [];
+  const subscribe = connector.subscribeSession?.() ?? (connector.subscribe ? (account: ConnectedAccount) => connector.subscribe!(account) : null);
   let firstError: DomainError | null = null;
   for (const entry of entries) {
     try {
       const done = await runtime.execute<{ connectionId: string; reconnected: boolean }>('kernel.channel.connect', entry.command, { actor, orgId });
-      if (connector.subscribe) {
+      if (subscribe) {
         try {
-          await connector.subscribe(entry.accountForSubscribe());
+          await subscribe(entry.accountForSubscribe());
         } catch (err) {
           console.warn('[channels] OAuth webhook subscribe failed', err instanceof Error ? err.name : typeof err);
         }
@@ -7652,6 +7664,9 @@ export function createRpcHandler(
         inFinance(context, (orgId, actor) => runtime.query('finance.advance.settle_candidates', input, { actor, orgId })),
       ),
       // Runs the read-only candidate query first so the DB transaction closes before the metered LLM call starts.
+      prepareSettle: os.financeStaffAdvances.prepareSettle.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query("finance.advance.prepare_settlement", input, { actor, orgId }))
+      ),
       proposeSettle: os.financeStaffAdvances.proposeSettle.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const source = await runtime.query<AdvanceSettleCandidates>(
@@ -7667,6 +7682,10 @@ export function createRpcHandler(
           return proposeAdvanceSettle(advanceSettle, orgId, actor.userId, source, input.language);
         }),
       ),
+    },
+    financeDebtOffset: {
+      candidates: os.financeDebtOffset.candidates.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query("finance.debt_offset.candidates", input, { actor, orgId }))),
+      propose: os.financeDebtOffset.propose.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query("finance.debt_offset.propose", input, { actor, orgId }))),
     },
     financeIntake: {
       batchCreate: os.financeIntake.batchCreate.handler(({ context, input }) =>
@@ -7946,7 +7965,7 @@ export function createRpcHandler(
                 payToId: input.payToId,
               });
               const delivered = await deliverZaloPaymentReminder(
-                { runtime, broker: channels.broker },
+                { runtime, broker: channels.broker, ...(channels.oauthHub ? { oauthHub: channels.oauthHub } : {}) },
                 { orgId, logId: sent.logId, connectionId: target.connectionId, recipientId: target.recipientId, text },
               );
               return { ...sent, status: delivered.status, externalMessageId: delivered.externalMessageId };
