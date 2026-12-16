@@ -34382,6 +34382,9 @@ export const en = {
       PARTY_MERGE_KIND: 'A company people work at can be merged only into another company, not into a person.',
       PROPOSAL_POLICY_ORDER: 'Telling the owners must come after reminding the approvers.',
       PROPOSAL_EXPIRY_ORDER: 'Expiry needs the owners to be told first, and must be longer than that.',
+      AD_INVOICE_RATE_REQUIRED: 'A foreign currency ad invoice requires an exchange rate.',
+      AD_INVOICE_ALREADY_PROPOSED: 'An active proposal for this ad invoice already exists.',
+      AD_INVOICE_ALREADY_POSTED: 'This ad invoice is already posted.',
       ALREADY_REVERSED: 'This journal entry was already reversed.',
       ENTRY_IS_REVERSAL: 'This is a reversal, so it cannot be reversed. Post a new entry instead.',
       ENTRY_NOT_FOUND: 'Journal entry not found.',
@@ -36313,6 +36316,9 @@ export const en = {
       },
     },
     finance: {
+      ad_invoice: {
+        posting_status: 'Read the posting status of ad invoices',
+      },
       debt_offset: { candidates: 'List debt offset candidates', propose: 'Propose debt offset' },
       sales_order: {
         settlement: 'Read sales order details, payment documents, and remaining amount',

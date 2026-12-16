@@ -34386,6 +34386,9 @@ export const vi = {
       PARTY_MERGE_KIND: 'Công ty có người liên hệ làm việc chỉ gộp được vào một công ty khác, không gộp vào một người',
       PROPOSAL_POLICY_ORDER: 'Số ngày báo chủ sở hữu phải lớn hơn số ngày nhắc người duyệt',
       PROPOSAL_EXPIRY_ORDER: 'Chỉ đặt được hạn chờ duyệt khi đã bật báo chủ sở hữu, và hạn này phải dài hơn số ngày báo chủ sở hữu',
+      AD_INVOICE_RATE_REQUIRED: 'Hóa đơn ngoại tệ cần có tỷ giá.',
+      AD_INVOICE_ALREADY_PROPOSED: 'Hóa đơn quảng cáo này đã có đề xuất hạch toán đang chờ duyệt.',
+      AD_INVOICE_ALREADY_POSTED: 'Hóa đơn quảng cáo này đã được hạch toán.',
       ALREADY_REVERSED: 'Bút toán này đã được đảo',
       ENTRY_IS_REVERSAL: 'Đây là bút toán đảo nên không đảo lại được; hãy ghi một bút toán mới',
       ENTRY_NOT_FOUND: 'Không tìm thấy bút toán',
@@ -36317,6 +36320,9 @@ export const vi = {
       },
     },
     finance: {
+      ad_invoice: {
+        posting_status: 'Xem trạng thái hạch toán của các hóa đơn quảng cáo',
+      },
       debt_offset: { candidates: 'Danh sách ứng viên bù trừ công nợ', propose: 'Lập đề xuất bù trừ công nợ' },
       sales_order: {
 

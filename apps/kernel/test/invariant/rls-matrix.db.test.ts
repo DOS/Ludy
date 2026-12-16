@@ -168,8 +168,7 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.template_version',
   // #542 (Email E5, step 1): subscription topics.
   'ludy_email.topic',
-  // #9174 (Cross-App Deep Linking Wave 1A-2, step 0; Refs #9093): the link of a posted ad invoice to its journal voucher (unique per invoice, freed on reversal). Lands before its table.
-  'ludy_finance.ad_invoice_posting',
+  // #9174 -> Step 1: ludy_finance.ad_invoice_posting graduated to active RLS checks.
   // #9414 / #9415 (Wave 4B Step 0): Document requests and items.
   'ludy_finance.document_request',
   'ludy_finance.document_request_item',
