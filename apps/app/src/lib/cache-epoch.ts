@@ -1,10 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Tracks per-QueryClient cache-clear epochs and a replayable concurrent optimistic transaction log (#9215, Refs #9213).
-import type { InvalidateQueryFilters, Query, QueryCacheNotifyEvent, QueryClient, QueryKey } from '@tanstack/react-query';
+import {
+  hashKey,
+  partialMatchKey,
+  type DefaultError,
+  type InvalidateQueryFilters,
+  type Query,
+  type QueryCacheNotifyEvent,
+  type QueryClient,
+  type QueryKey,
+} from '@tanstack/react-query';
 
 const epochs = new WeakMap<object, number>();
 const patched = new WeakSet<object>();
 const activeReplayCheck = new WeakMap<object, (queryKey: QueryKey) => boolean>();
+const preBumpQueryUpdateCounts = new WeakMap<object, number>();
 
 interface ActiveStoreRegistration {
   epoch: number;
@@ -16,12 +26,9 @@ interface ActiveStoreRegistration {
 
 const activeClientStores = new WeakMap<object, Set<ActiveStoreRegistration>>();
 
-function matchesQueryKeyPrefix(prefix: QueryKey, queryKey: QueryKey): boolean {
+export function matchesQueryKeyPrefix(prefix: QueryKey, queryKey: QueryKey): boolean {
   if (prefix.length === 0 || queryKey.length < prefix.length) return false;
-  for (let i = 0; i < prefix.length; i += 1) {
-    if (JSON.stringify(prefix[i]) !== JSON.stringify(queryKey[i])) return false;
-  }
-  return true;
+  return partialMatchKey(queryKey, prefix);
 }
 
 function queryKeysOverlap(a: QueryKey, b: QueryKey): boolean {
@@ -31,6 +38,11 @@ function queryKeysOverlap(a: QueryKey, b: QueryKey): boolean {
 export function bumpCacheEpoch(queryClient: QueryClient): number {
   const next = (epochs.get(queryClient) ?? 0) + 1;
   epochs.set(queryClient, next);
+  if (typeof queryClient.getQueryCache === 'function') {
+    for (const query of queryClient.getQueryCache().getAll()) {
+      preBumpQueryUpdateCounts.set(query, query.state.dataUpdateCount);
+    }
+  }
   const stores = activeClientStores.get(queryClient);
   if (stores) {
     activeClientStores.delete(queryClient);
@@ -56,6 +68,57 @@ function ensureCacheEpochTracked(queryClient: QueryClient): void {
 export function getCacheEpoch(queryClient: QueryClient): number {
   ensureCacheEpochTracked(queryClient);
   return epochs.get(queryClient) ?? 0;
+}
+
+export type OrgScopedKeepPreviousDataFn = <
+  TData = unknown,
+  TQueryFnData = unknown,
+  TError = DefaultError,
+  TQueryData = unknown,
+  TQueryKey extends QueryKey = QueryKey,
+>(
+  previousData: TData | undefined,
+  previousQuery: Query<TQueryFnData, TError, TQueryData, TQueryKey> | undefined,
+) => TData | undefined;
+
+/**
+ * Org- and epoch-scoped replacement for TanStack Query's `keepPreviousData`.
+ * Prevents cross-org placeholder leaks if a QueryObserver survives `queryClient.clear()` or `bumpCacheEpoch()`.
+ */
+export function createOrgScopedKeepPreviousData(
+  queryClient: QueryClient,
+  slug: string,
+  getLiveOrg?: () => string | null | undefined,
+): OrgScopedKeepPreviousDataFn {
+  const originEpoch = getCacheEpoch(queryClient);
+  return (previousData, previousQuery) => {
+    if (previousData === undefined || !previousQuery) return undefined;
+    if (typeof slug !== 'string' || slug.length === 0) return undefined;
+    if (getCacheEpoch(queryClient) !== originEpoch) return undefined;
+    const liveOrg = getLiveOrg?.();
+    if (liveOrg !== undefined && liveOrg !== slug) return undefined;
+    const dataUpdatedAt = previousQuery.state?.dataUpdatedAt;
+    if (typeof dataUpdatedAt === 'number' && dataUpdatedAt <= 0 && previousQuery.state?.data === undefined) {
+      return undefined;
+    }
+    const bumpedUpdateCount = preBumpQueryUpdateCounts.get(previousQuery);
+    if (bumpedUpdateCount !== undefined && bumpedUpdateCount === previousQuery.state.dataUpdateCount) {
+      return undefined;
+    }
+    if (typeof queryClient.getQueryCache === 'function') {
+      const cache = queryClient.getQueryCache();
+      const cachedQuery =
+        typeof previousQuery.queryHash === 'string' && typeof cache.get === 'function'
+          ? cache.get(previousQuery.queryHash)
+          : typeof cache.find === 'function'
+            ? cache.find({ queryKey: previousQuery.queryKey, exact: true })
+            : undefined;
+      const previousQueryRef: object = previousQuery;
+      const cachedQueryRef: object | undefined = cachedQuery;
+      if (cachedQueryRef !== previousQueryRef) return undefined;
+    }
+    return previousData;
+  };
 }
 
 export function invalidateQueriesWithOptimisticGuard(
@@ -86,7 +149,7 @@ export function invalidateQueriesWithOptimisticGuard(
           blocked = true;
         }
       }
-      if (blocked) blockedQuerySigs.add(JSON.stringify(query.queryKey));
+      if (blocked) blockedQuerySigs.add(hashKey(query.queryKey));
       return !blocked;
     },
   });
@@ -95,7 +158,10 @@ export function invalidateQueriesWithOptimisticGuard(
     for (const store of activeStoresSnapshot) {
       if (blockingStores.has(store)) continue;
       const roots = prePassRoots.get(store) ?? [];
-      if (roots.length > 0 && (filterKey === undefined || roots.some((root) => queryKeysOverlap(filterKey, root)))) {
+      if (
+        roots.length > 0 &&
+        (filterKey === undefined || filterKey.length === 0 || roots.some((root) => queryKeysOverlap(filterKey, root)))
+      ) {
         blockingStores.add(store);
       }
     }
@@ -111,7 +177,7 @@ export function invalidateQueriesWithOptimisticGuard(
             ...filters,
             predicate: (query: Query) => {
               const matchesBlocked =
-                blockedQuerySigs.has(JSON.stringify(query.queryKey)) ||
+                blockedQuerySigs.has(hashKey(query.queryKey)) ||
                 blockedRootPrefixes.some((root) => matchesQueryKeyPrefix(root, query.queryKey));
               if (!matchesBlocked) return false;
               return originalPredicate ? originalPredicate(query) : true;
@@ -273,7 +339,7 @@ export function createOptimisticTxStore() {
         if (query.state.status !== 'success' || query.state.data === undefined) return;
         if (!matchesStateQueries(state, query.queryKey)) return;
 
-        const sig = JSON.stringify(query.queryKey);
+        const sig = hashKey(query.queryKey);
         state.baseEntries.set(sig, {
           queryKey: query.queryKey,
           data: query.state.data,
@@ -281,7 +347,7 @@ export function createOptimisticTxStore() {
           replayTxIdsAtCapture: new Set(state.inFlightIds),
         });
         withMutationGuard(state, () => {
-          activeReplayCheck.set(queryClient, (candidateKey) => JSON.stringify(candidateKey) === sig);
+          activeReplayCheck.set(queryClient, (candidateKey) => hashKey(candidateKey) === sig);
           try {
             for (const op of state.ops) {
               if (state.inFlightIds.has(op.id)) {
@@ -400,11 +466,11 @@ export function createOptimisticTxStore() {
       const state = ensureState(queryClient);
       const txId = ++state.nextTxId;
       for (const rootKey of options.rootKeys) {
-        state.watchedRootKeys.set(JSON.stringify(rootKey), rootKey);
+        state.watchedRootKeys.set(hashKey(rootKey), rootKey);
       }
       if (options.exactKeys) {
         for (const exactKey of options.exactKeys) {
-          state.watchedRootKeys.set(JSON.stringify(exactKey), exactKey);
+          state.watchedRootKeys.set(hashKey(exactKey), exactKey);
         }
       }
       const dirtyKeys = options.dirtyKeys ?? [];
@@ -441,7 +507,7 @@ export function createOptimisticTxStore() {
         for (const rootKey of options.rootKeys) {
           for (const [queryKey, data] of queryClient.getQueriesData({ queryKey: rootKey })) {
             if (data === undefined || !isQueryWritable(queryClient, queryKey)) continue;
-            const sig = JSON.stringify(queryKey);
+            const sig = hashKey(queryKey);
             if (!state.baseEntries.has(sig)) {
               state.baseEntries.set(sig, { queryKey, data, capturedAtTxId: txId });
             }
@@ -452,7 +518,7 @@ export function createOptimisticTxStore() {
         for (const queryKey of options.exactKeys) {
           const data = queryClient.getQueryData(queryKey);
           if (data === undefined || !isQueryWritable(queryClient, queryKey)) continue;
-          const sig = JSON.stringify(queryKey);
+          const sig = hashKey(queryKey);
           if (!state.baseEntries.has(sig)) {
             state.baseEntries.set(sig, { queryKey, data, capturedAtTxId: txId });
           }
@@ -510,7 +576,7 @@ export function createOptimisticTxStore() {
         }
 
         activeReplayCheck.set(queryClient, (queryKey) => {
-          const entry = state.baseEntries.get(JSON.stringify(queryKey));
+          const entry = state.baseEntries.get(hashKey(queryKey));
           // Replay ops only onto queries whose baseline was restored and that predate (or were still in flight for) this op.
           return Boolean(entry && (activeReplayTxId === null || canReplayOnEntry(entry, activeReplayTxId)));
         });
