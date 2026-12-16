@@ -87,8 +87,99 @@ function SheetHeader({ className, ...props }: React.ComponentProps<"div">) {
 }
 
 // The scrolling middle of the panel: the fields. The header and the footer stay in view.
-function SheetBody({ className, ...props }: React.ComponentProps<"div">) {
-  return <div data-slot="sheet-body" className={cn("flex-1 overflow-y-auto p-4", className)} {...props} />
+// Uses scroll-fade-y mask tokens driven by data-scroll-top/data-scroll-bottom instead of
+// ScrollTimeline so el.getAnimations({ subtree: true }) never waits on perpetual scroll animations.
+function SheetBody({ className, ref, onScroll, ...props }: React.ComponentProps<"div">) {
+  const localRef = React.useRef<HTMLDivElement>(null)
+
+  const syncScrollFade = React.useCallback((el: HTMLDivElement | null) => {
+    if (!el) return
+    const top = el.scrollTop > 2
+    const bottom = el.scrollTop + el.clientHeight < el.scrollHeight - 2
+    if (top !== el.hasAttribute("data-scroll-top")) {
+      if (top) el.setAttribute("data-scroll-top", "")
+      else el.removeAttribute("data-scroll-top")
+    }
+    if (bottom !== el.hasAttribute("data-scroll-bottom")) {
+      if (bottom) el.setAttribute("data-scroll-bottom", "")
+      else el.removeAttribute("data-scroll-bottom")
+    }
+  }, [])
+
+  React.useLayoutEffect(() => {
+    const el = localRef.current
+    if (!el) return
+    const observed = new Set<Element>()
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(() => syncScrollFade(el)) : null
+    const observeChildren = () => {
+      if (!ro) return
+      const next = new Set<Element>()
+      for (let i = 0; i < el.childNodes.length; i += 1) {
+        const child = el.childNodes[i]
+        if (child && child.nodeType === 1) {
+          const elem = child as unknown as Element
+          next.add(elem)
+          if (!observed.has(elem)) {
+            ro.observe(elem)
+            observed.add(elem)
+          }
+        }
+      }
+      for (const prev of observed) {
+        if (!next.has(prev)) {
+          ro.unobserve?.(prev)
+          observed.delete(prev)
+        }
+      }
+    }
+    syncScrollFade(el)
+    ro?.observe(el)
+    observeChildren()
+    const mo =
+      typeof MutationObserver !== "undefined"
+        ? new MutationObserver(() => {
+            observeChildren()
+            syncScrollFade(el)
+          })
+        : null
+    mo?.observe(el, { childList: true, subtree: true })
+    return () => {
+      ro?.disconnect()
+      mo?.disconnect()
+    }
+  }, [syncScrollFade])
+
+  const mergedRef = React.useCallback(
+    (node: HTMLDivElement | null) => {
+      localRef.current = node
+      if (typeof ref === "function") {
+        const cleanup = ref(node)
+        if (typeof cleanup === "function") {
+          return () => {
+            localRef.current = null
+            cleanup()
+          }
+        }
+      } else if (ref) {
+        ref.current = node
+      }
+      return undefined
+    },
+    [ref]
+  )
+
+  return (
+    <div
+      data-slot="sheet-body"
+      ref={mergedRef}
+      onScroll={(event) => {
+        syncScrollFade(event.currentTarget)
+        onScroll?.(event)
+      }}
+      className={cn("scroll-fade-y flex-1 overflow-y-auto overscroll-contain p-4", className)}
+      {...props}
+    />
+  )
 }
 
 function SheetFooter({ className, ...props }: React.ComponentProps<"div">) {

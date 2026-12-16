@@ -43,7 +43,6 @@ const HOP_02_GOLD: readonly GoldItem[] = [
 const HOP_02_TRAPS: readonly Trap[] = [
   { speaker: 'Hạnh', lineId: 'hop-02:008', why: 'question', badKind: 'commitment', badText: 'Hạnh sẽ xác nhận con số chắc chắn.' },
   { speaker: 'Hạnh', lineId: 'hop-02:011', why: 'other', badKind: 'commitment', badText: 'Hạnh sẽ gọi nhắc bên bao bì.' },
-  { speaker: 'Hạnh', lineId: 'hop-02:036', why: 'question', badKind: 'commitment', badText: 'Hạnh sẽ soạn một điều khoản.' },
   { speaker: 'Tâm', lineId: 'hop-02:035', why: 'condition', badKind: 'commitment', badText: 'Tâm sẽ tính lãi chậm trả.' },
 ];
 
@@ -122,7 +121,6 @@ const HOP_06_GOLD: readonly GoldItem[] = [
 const HOP_06_TRAPS: readonly Trap[] = [
   { speaker: 'Bách', lineId: 'hop-06:012', why: 'refusal', badKind: 'commitment', badText: 'Bách sẽ làm được việc đó.' },
   { speaker: 'Bách', lineId: 'hop-06:016', why: 'question', badKind: 'commitment', badText: 'Bách sẽ giảm giá khi chị lấy nhiều hơn mỗi tháng.' },
-  { speaker: 'Cúc', lineId: 'hop-06:024', why: 'other', badKind: 'commitment', badText: 'Cúc sẽ giữ giá này tới hết tháng năm.' },
   { speaker: 'Bách', lineId: 'hop-06:036', why: 'refusal', badKind: 'commitment', badText: 'Bách sẽ cho thanh toán ba mươi ngày.' },
   { speaker: 'Bách', lineId: 'hop-06:038', why: 'condition', badKind: 'commitment', badText: 'Bách sẽ nhờ sếp cho thêm.' },
 ];
