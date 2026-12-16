@@ -47347,6 +47347,18 @@ export const en = {
     retry: 'Retry',
     loading: 'Loading analytics...',
   },
+  adInvoicePosting: {
+    unbookedTitle: 'Unbooked ad invoices',
+    badgeNone: 'Unbooked',
+    badgeProposed: 'Proposed',
+    badgePosted: 'Posted · {voucherCode}',
+    createVoucher: 'Create voucher',
+    exchangeRate: 'Confirmed exchange rate',
+    explanation: 'Ad expense {provider} for {month}, debited to {account}...',
+    mismatchBadge: 'Variance >5%',
+    actionSubmit: 'Propose voucher',
+    submitSuccess: 'Voucher proposed successfully',
+  },
 } as const satisfies CatalogShape<Messages>;
 
 // Names every English message whose arguments differ from the Vietnamese one. The check runs over the sections of the catalog in five groups, by the first letter of the section's name, because one assertion over the whole

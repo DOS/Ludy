@@ -47351,6 +47351,18 @@ export const vi = {
     retry: 'Thử lại',
     loading: 'Đang tải số liệu phân tích...',
   },
+  adInvoicePosting: {
+    unbookedTitle: 'Hóa đơn quảng cáo chưa hạch toán',
+    badgeNone: 'Chưa hạch toán',
+    badgeProposed: 'Đã đề xuất',
+    badgePosted: 'Đã hạch toán · {voucherCode}',
+    createVoucher: 'Tạo phiếu hạch toán',
+    exchangeRate: 'Tỷ giá xác nhận',
+    explanation: 'Chi phí quảng cáo {provider} tháng {month}, ghi vào TK {account}...',
+    mismatchBadge: 'Chênh lệch >5%',
+    actionSubmit: 'Đề xuất phiếu',
+    submitSuccess: 'Đã đề xuất phiếu hạch toán',
+  },
 } as const;
 
 export type Messages = typeof vi;

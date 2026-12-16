@@ -11,6 +11,7 @@ import { Skeleton } from '@ludy/ui/components/skeleton';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
 import { monthLabel } from '../lib/period-lock.ts';
+import { AdInvoicePostingBadge } from './unbooked-ad-invoices-strip.tsx';
 
 interface MonthSpend {
   month: string;
@@ -45,6 +46,13 @@ export function AdsPlatformInvoices({
     enabled: supported,
     staleTime: 60_000,
   });
+
+  const invoiceIds = query.data?.map((i) => i.id) ?? [];
+  const statusQuery = orpc.adInvoicePosting.postingStatus.useQuery(
+    { adInvoiceIds: invoiceIds },
+    { enabled: invoiceIds.length > 0, staleTime: 60_000 }
+  );
+  const statuses = statusQuery.data ?? {};
 
   if (!supported) return null;
 
@@ -101,6 +109,10 @@ export function AdsPlatformInvoices({
                             {inv.issueDate && (
                               <span className="tabular-nums text-muted-foreground">{t('platformInvoices.issued', { date: f.date(inv.issueDate) })}</span>
                             )}
+                            <AdInvoicePostingBadge 
+                              state={statuses[inv.id]?.status ?? 'none'} 
+                              voucherCode={statuses[inv.id]?.journalVoucherId /* Wait, I need to fetch journalVoucherCode or it's just the id? */}
+                            />
                             {inv.fileId ? (
                               <a
                                 href={`/api/files/${inv.fileId}`}

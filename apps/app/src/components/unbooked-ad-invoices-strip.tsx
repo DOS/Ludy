@@ -1,0 +1,194 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { useState } from 'react';
+import { useQueries } from '@tanstack/react-query';
+import { useTranslations } from 'use-intl';
+import { Badge } from '@ludy/ui/components/badge';
+import { Button } from '@ludy/ui/components/button';
+import { Input } from '@ludy/ui/components/input';
+import { toast } from '@ludy/ui/components/toast';
+import { Decimal } from 'decimal.js';
+import { orpc, client, errorMessage } from '../lib/api.ts';
+import { useFormat } from '../i18n/provider.tsx';
+import { monthLabel } from '../lib/period-lock.ts';
+import type { AdAccountView, AdInvoiceView, JournalVoucherRequest } from '@ludy/kernel-contract';
+
+export function AdInvoicePostingBadge({
+  state,
+  voucherCode,
+}: {
+  state: 'none' | 'unposted' | 'proposing' | 'posted';
+  voucherCode?: string;
+}) {
+  const t = useTranslations('adInvoicePosting');
+  if (state === 'posted') {
+    return <Badge variant="secondary">{t('badgePosted', { voucherCode: voucherCode ?? 'NVK...' })}</Badge>;
+  }
+  if (state === 'proposing') {
+    return <Badge variant="secondary">{t('badgeProposed')}</Badge>;
+  }
+  return <Badge variant="outline">{t('badgeNone')}</Badge>;
+}
+
+function InvoiceItem({ invoice, account }: { invoice: AdInvoiceView; account: AdAccountView }) {
+  const t = useTranslations('adInvoicePosting');
+  const f = useFormat();
+  
+  const [preparing, setPreparing] = useState(false);
+  const [prepared, setPrepared] = useState<JournalVoucherRequest | null>(null);
+  const [rate, setRate] = useState<string>('');
+  
+  const prepareMut = orpc.journalVoucher.prepare.useMutation();
+  const spendQuery = orpc.ads.managedSpend.useQuery({ adAccountId: account.id, month: invoice.month }, { enabled: !!prepared });
+  
+  const isForeign = invoice.currency !== 'VND';
+  
+  const handlePrepare = async () => {
+    try {
+      setPreparing(true);
+      const req = await prepareMut.mutateAsync({ adInvoicePosting: { adInvoiceId: invoice.id, rate: isForeign && rate ? Number(rate) : undefined } });
+      setPrepared(req);
+    } catch (err) {
+      toast.error(errorMessage(err));
+    } finally {
+      setPreparing(false);
+    }
+  };
+
+  const handleSubmit = async () => {
+    if (!prepared) return;
+    try {
+      setPreparing(true);
+      await client.inbox.request({
+        command: 'finance.journal_voucher.record',
+        idempotencyKey: crypto.randomUUID(),
+        input: prepared,
+      });
+      toast.success(t('submitSuccess'));
+    } catch (err) {
+      toast.error(errorMessage(err));
+    } finally {
+      setPreparing(false);
+    }
+  };
+
+  let mismatchBadge = false;
+  if (spendQuery.data) {
+    const currencySpend = spendQuery.data.currencies.find(c => c.currency === invoice.currency);
+    if (currencySpend) {
+      const invAmount = new Decimal(invoice.amount);
+      const spend = new Decimal(currencySpend.totalSpend);
+      if (invAmount.gt(0)) {
+        const diff = spend.minus(invAmount).abs().div(invAmount);
+        if (diff.gt(0.05)) {
+          mismatchBadge = true;
+        }
+      }
+    }
+  }
+
+  return (
+    <div className="rounded-md border border-border p-3 text-sm space-y-2">
+      <div className="flex items-center justify-between">
+        <span className="font-medium text-foreground">
+          {account.name} - {monthLabel(invoice.month)} ({f.money(invoice.amount)} {invoice.currency})
+        </span>
+        {!prepared && (
+          <Button variant="outline" size="sm" className="pointer-coarse:min-h-11" onClick={handlePrepare} disabled={preparing}>
+            {t('createVoucher')}
+          </Button>
+        )}
+      </div>
+      
+      {!prepared && isForeign && (
+        <div className="flex items-center gap-2 mt-2">
+          <label className="text-muted-foreground text-xs">{t('exchangeRate')}</label>
+          <Input 
+            value={rate} 
+            onChange={(e) => setRate(e.target.value)} 
+            placeholder="25400" 
+            className="w-32 h-8 pointer-coarse:min-h-11 text-xs" 
+          />
+        </div>
+      )}
+
+      {prepared && (
+        <div className="mt-3 space-y-3 border-t border-border pt-3">
+          <div className="space-y-1 text-xs">
+            {prepared.lines.map((line, i) => (
+              <div key={i} className="flex justify-between">
+                <span>{line.account}</span>
+                <span>{f.money(line.debit !== '0' ? line.debit : line.credit)}</span>
+              </div>
+            ))}
+          </div>
+          
+          <div className="flex flex-wrap items-center gap-2 mt-2 text-xs text-muted-foreground bg-muted p-2 rounded-md">
+            <span>
+              {t('explanation', {
+                provider: account.provider,
+                month: monthLabel(invoice.month),
+                account: prepared.lines[0]?.account || account.expenseAccountCode || '6418'
+              })}
+            </span>
+            {mismatchBadge && (
+              <Badge variant="destructive">{t('mismatchBadge')}</Badge>
+            )}
+          </div>
+
+          <div className="flex justify-end">
+            <Button size="sm" className="pointer-coarse:min-h-11" onClick={handleSubmit} disabled={preparing}>
+              {t('actionSubmit')}
+            </Button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function UnbookedAdInvoicesStrip({ slug: _slug }: { slug: string }) {
+  const t = useTranslations('adInvoicePosting');
+  
+  const accountsQuery = orpc.ads.accounts.useQuery(undefined, { retry: false, throwOnError: false });
+  const accounts = accountsQuery.data ?? [];
+  
+  const invoicesQuery = useQueries({
+    queries: accounts.map((acc) => ({
+      queryKey: ['orpc', 'ads', 'invoices', { adAccountId: acc.id }],
+      queryFn: () => orpc.ads.invoices({ adAccountId: acc.id }),
+      retry: false,
+    }))
+  });
+
+  const allInvoices = invoicesQuery.flatMap((q, i) => {
+    if (!q.data) return [];
+    return q.data.map(inv => ({ invoice: inv, account: accounts[i] }));
+  });
+
+  const invoiceIds = allInvoices.map(x => x.invoice.id);
+  
+  const statusQuery = orpc.adInvoicePosting.postingStatus.useQuery(
+    { adInvoiceIds: invoiceIds },
+    { enabled: invoiceIds.length > 0, retry: false, throwOnError: false }
+  );
+
+  const statuses = statusQuery.data ?? {};
+  
+  const unbooked = allInvoices.filter(x => {
+    const s = statuses[x.invoice.id]?.status ?? 'unposted';
+    return s === 'unposted';
+  });
+
+  if (unbooked.length === 0) return null;
+
+  return (
+    <div className="rounded-lg border border-border p-4 space-y-4">
+      <h3 className="font-semibold text-foreground">{t('unbookedTitle')} ({unbooked.length})</h3>
+      <div className="space-y-3">
+        {unbooked.map(({ invoice, account }) => (
+          <InvoiceItem key={invoice.id} invoice={invoice} account={account} />
+        ))}
+      </div>
+    </div>
+  );
+}
