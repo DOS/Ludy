@@ -657,9 +657,22 @@ export function ProjectCommsWorkspace({
   const [searchInput, setSearchInput] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [schedulePickerOpen, setSchedulePickerOpen] = useState(false);
-  const [scheduledForLocal, setScheduledForLocal] = useState('');
-  const scheduledForLocalRef = useRef(scheduledForLocal);
-  scheduledForLocalRef.current = scheduledForLocal;
+  const [replyScheduledByThread, setReplyScheduledByThread] = useState<Record<string, string>>({});
+  const replyScheduledByThreadRef = useRef(replyScheduledByThread);
+  replyScheduledByThreadRef.current = replyScheduledByThread;
+  const setThreadScheduledForLocal = (threadId: string | null, value: string) => {
+    if (!threadId) return;
+    setReplyScheduledByThread((prev) => {
+      if (!value) {
+        if (!(threadId in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[threadId];
+        return copy;
+      }
+      if (prev[threadId] === value) return prev;
+      return { ...prev, [threadId]: value };
+    });
+  };
   const [scheduledPopoverOpen, setScheduledPopoverOpen] = useState(false);
   const [editingScheduledId, setEditingScheduledId] = useState<string | null>(null);
   const [editingScheduledBody, setEditingScheduledBody] = useState('');
@@ -884,6 +897,7 @@ export function ProjectCommsWorkspace({
   const currentReplyDraft = getCommsReplyDraft(replyDrafts, replyTargetThreadId);
   const replyBody = currentReplyDraft.body;
   const replyMentions = currentReplyDraft.mentions;
+  const scheduledForLocal = replyTargetThreadId ? (replyScheduledByThread[replyTargetThreadId] ?? '') : '';
   const nonDeletedMessagesCount = useMemo(
     () => activeMessages.filter((m) => m.deletedAt === null).length,
     [activeMessages],
@@ -1011,12 +1025,12 @@ export function ProjectCommsWorkspace({
       const originSlug = slugRef.current;
       const originEpoch = getCacheEpoch(queryClient);
       const previousDraft = getCommsReplyDraft(replyDraftsRef.current, variables.threadId);
-      const previousScheduledForLocal = scheduledForLocalRef.current;
+      const previousScheduledForLocal = replyScheduledByThreadRef.current[variables.threadId] ?? '';
 
       setReplyDrafts((prev) => clearCommsReplyDraft(prev, variables.threadId));
+      setThreadScheduledForLocal(variables.threadId, '');
       setReplyMentionPickerOpen(false);
       setSchedulePickerOpen(false);
-      setScheduledForLocal('');
 
       let optimisticId: string | undefined;
       let handle: OptimisticTxHandle | null = null;
@@ -1104,10 +1118,11 @@ export function ProjectCommsWorkspace({
       let needsManualRestore = false;
       if (ctx) {
         const current = getCommsReplyDraft(replyDraftsRef.current, variables.threadId);
-        if (current.body === '' && scheduledForLocalRef.current === '') {
+        const currentScheduled = replyScheduledByThreadRef.current[variables.threadId] ?? '';
+        if (current.body === '' && current.mentions.length === 0 && currentScheduled === '') {
           setReplyDrafts((prev) => setCommsReplyDraft(prev, variables.threadId, () => ctx.previousDraft));
           if (ctx.previousScheduledForLocal) {
-            setScheduledForLocal(ctx.previousScheduledForLocal);
+            setThreadScheduledForLocal(variables.threadId, ctx.previousScheduledForLocal);
           }
         } else {
           needsManualRestore = true;
@@ -1131,7 +1146,7 @@ export function ProjectCommsWorkspace({
                 return;
               }
               setReplyDrafts((prev) => setCommsReplyDraft(prev, variables.threadId, () => savedDraft));
-              setScheduledForLocal(savedScheduled);
+              setThreadScheduledForLocal(variables.threadId, savedScheduled);
             },
           },
         });
@@ -3731,7 +3746,10 @@ export function ProjectCommsWorkspace({
                             variant="outline"
                             size="sm"
                             onClick={() =>
-                              setScheduledForLocal(buildLocalDateTimeInputValue(computeTomorrowMorningAt830()))
+                              setThreadScheduledForLocal(
+                                replyTargetThreadId,
+                                buildLocalDateTimeInputValue(computeTomorrowMorningAt830()),
+                              )
                             }
                             data-testid="comms-schedule-preset-tomorrow"
                             className="min-h-11 px-2.5 text-xs md:min-h-7"
@@ -3743,7 +3761,10 @@ export function ProjectCommsWorkspace({
                             variant="outline"
                             size="sm"
                             onClick={() =>
-                              setScheduledForLocal(buildLocalDateTimeInputValue(computeNextMondayMorningAt830()))
+                              setThreadScheduledForLocal(
+                                replyTargetThreadId,
+                                buildLocalDateTimeInputValue(computeNextMondayMorningAt830()),
+                              )
                             }
                             data-testid="comms-schedule-preset-monday"
                             className="min-h-11 px-2.5 text-xs md:min-h-7"
@@ -3755,7 +3776,7 @@ export function ProjectCommsWorkspace({
                               type="button"
                               variant="ghost"
                               size="sm"
-                              onClick={() => setScheduledForLocal('')}
+                              onClick={() => setThreadScheduledForLocal(replyTargetThreadId, '')}
                               data-testid="comms-schedule-clear"
                               className="min-h-11 px-2 text-xs text-muted-foreground md:min-h-7"
                             >
@@ -3775,7 +3796,7 @@ export function ProjectCommsWorkspace({
                             type="datetime-local"
                             aria-invalid={replyScheduleActive && !replyScheduleValid}
                             value={scheduledForLocal}
-                            onChange={(e) => setScheduledForLocal(e.target.value)}
+                            onChange={(e) => setThreadScheduledForLocal(replyTargetThreadId, e.target.value)}
                             data-testid="comms-schedule-datetime-input"
                             className="w-auto max-w-full text-xs max-md:min-h-11"
                           />

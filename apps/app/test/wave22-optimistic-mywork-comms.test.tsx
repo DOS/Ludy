@@ -2762,6 +2762,103 @@ describe('Wave 22 Slice 2 (#9215): Project Comms 0ms optimistic UI, rollback & k
       });
     });
     expect(container4.querySelector('[data-testid="comms-schedule-datetime-input"]')?.value).toBe(schedValueBeforeSend);
+
+    // Cross-thread scheduled send failure on thread 1 after switching to thread 2 restores ONLY thread 1's schedule without leaking onto thread 2!
+    clearAllToasts();
+    const crossThreadSchedFail = createDeferred<{ message: ProjectCommsMessageItem; thread: ProjectCommsThreadItem }>();
+    const thread2ImmediateOk = createDeferred<{ message: ProjectCommsMessageItem; thread: ProjectCommsThreadItem }>();
+    testState.calls = [];
+    testState.mutationHandlers.set('projects.comms.messages.create', (raw) => {
+      const inp = raw as { threadId?: string };
+      return inp.threadId === THREAD_1_ID ? crossThreadSchedFail.promise : thread2ImmediateOk.promise;
+    });
+    await act(async () => {
+      form4.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+
+    // Switch to thread 2 and start typing an unscheduled draft while thread 1's scheduled send is still in flight.
+    await act(async () => {
+      container4.querySelector(`[data-testid="comms-thread-item-${THREAD_2_ID}"]`)!.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    await flushMicrotasks();
+    const composerThread2 = container4.querySelector('[data-testid="comms-reply-input"]')!;
+    await act(async () => {
+      setFakeInputValue(composerThread2, 'Tin nháp luồng 2');
+    });
+
+    // Fail thread 1's scheduled send -> thread 2 MUST stay clean with no schedule leaked from thread 1!
+    await act(async () => {
+      crossThreadSchedFail.reject(new Error('Thread 1 schedule failed'));
+    });
+    await flushMicrotasks();
+    expect(container4.querySelector('[data-testid="comms-reply-input"]')?.value).toBe('Tin nháp luồng 2');
+    await act(async () => {
+      container4.querySelector('[data-testid="comms-composer-plus-trigger"]')!.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    await act(async () => {
+      container4.querySelector('[data-testid="comms-schedule-toggle"]')!.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    expect(container4.querySelector('[data-testid="comms-schedule-datetime-input"]')?.value).toBe('');
+    await act(async () => {
+      composerThread2.closest('form')!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+    const sentThread2Call = testState.calls.find(
+      (c) => c.route === 'projects.comms.messages.create' && (c.input as { threadId?: string } | undefined)?.threadId === THREAD_2_ID,
+    );
+    expect((sentThread2Call?.input as { scheduledFor?: string } | undefined)?.scheduledFor).toBeUndefined();
+    await act(async () => {
+      thread2ImmediateOk.resolve({
+        message: makeCommsMessage({ id: '00000000-0000-4000-8000-000000000098', threadId: THREAD_2_ID, body: 'Tin nháp luồng 2' }),
+        thread: makeCommsThread({ id: THREAD_2_ID, title: 'Kiểm thử phát hành', messageCount: 2 }),
+      });
+    });
+    await flushMicrotasks();
+
+    // Switching back to thread 1 confirms both its failed draft body and schedule stayed attached strictly to thread 1.
+    await act(async () => {
+      container4.querySelector(`[data-testid="comms-thread-item-${THREAD_1_ID}"]`)!.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    await flushMicrotasks();
+    expect(container4.querySelector('[data-testid="comms-reply-input"]')?.value).toBe('Tin hẹn giờ A');
+    await act(async () => {
+      container4.querySelector('[data-testid="comms-composer-plus-trigger"]')!.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    await act(async () => {
+      container4.querySelector('[data-testid="comms-schedule-toggle"]')!.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    expect(container4.querySelector('[data-testid="comms-schedule-datetime-input"]')?.value).toBe(schedValueBeforeSend);
   });
 });
 
