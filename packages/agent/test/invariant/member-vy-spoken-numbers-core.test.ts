@@ -32,6 +32,21 @@ const CHANGED: ReadonlyArray<readonly [sentence: string, cited: string]> = [
   ['Giá là hai\u3000mươi triệu.', 'Giá là ba mươi triệu.'],
   ['Giá là hai\u200bmươi triệu.', 'Giá là ba mươi triệu.'],
   ['Giá là ｈａｉ mươi triệu.', 'Giá là ba mươi triệu.'],
+  // "tư" (Wednesday, April, a quarter, private, invest) and "tỉ mỉ" are no number, and "lăm" is not "năm"
+  ['Việc này mất bốn ngày.', 'Họp thứ tư ngày 5 tháng 12.'],
+  ['Dự án kéo dài bốn tuần.', 'Họp lại vào thứ tư tuần sau.'],
+  ['Hợp đồng kéo dài bốn năm.', 'Ký vào tháng tư năm nay.'],
+  ['Đã làm bốn năm.', 'Kết quả quý tư năm ngoái tốt.'],
+  ['Dự án kéo dài bốn năm.', 'Khoản đầu tư năm ngoái đã xong.'],
+  ['Mất bốn ngày.', 'Trường tư ngày mai mở cửa.'],
+  ['Mất bốn giờ.', 'Gặp nhau thứ tư giờ nào cũng được.'],
+  ['Cần năm tỷ.', 'Làm năm tỉ mỉ.'],
+  ['Giá hai mươi lăm triệu.', 'Sau hai mươi năm triệu người biết.'],
+  // a long row of invisible fillers, or a braille blank, between a digit word and its unit
+  [`Giảm sáu${'\u3164'.repeat(40)}phần trăm.`, 'Giảm bảy phần trăm.'],
+  [`Giảm sáu${'\uffa0'.repeat(40)}phần trăm.`, 'Giảm bảy phần trăm.'],
+  [`Giảm sáu${'\u115f'.repeat(40)}phần trăm.`, 'Giảm bảy phần trăm.'],
+  ['Giảm sáu\u2800phần trăm.', 'Giảm bảy phần trăm.'],
   // a number the text does not write at all
   ['Giảm bảy phần trăm cho cả đơn.', 'Khách xin giảm thêm cho cả đơn.'],
   ['Ba mươi triệu đồng.', 'Khách chưa nói số tiền.'],
@@ -72,6 +87,10 @@ describe('numberWordsGrounded: a number written in Vietnamese words', () => {
     '"hai" '.repeat(N / 6),
     'ba mươi triệu, '.repeat(N / 15),
     'sáu '.repeat(N / 4),
+    `hai${' '.repeat(N)}tỉ`,
+    'hai tỉ '.repeat(N / 7),
+    'tỉ '.repeat(N / 3),
+    `sáu${'\u3164'.repeat(N)}phần trăm`,
   ];
   it.each(SHAPES.map((text, i) => [`${i} ${JSON.stringify(text.slice(0, 16))}`, text] as const))('stays linear: a text of 400000 characters of the shape %s takes well under a second', (name, text) => {
     const started = performance.now();

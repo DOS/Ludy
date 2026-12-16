@@ -390,35 +390,56 @@ const COUNT_UNIT =
 const NUMBER_RUN_RE = new RegExp(`(?<![\\p{L}\\p{N}])${NUMBER_RUN_WORD}(?:\\s+${NUMBER_RUN_WORD})*(?![\\p{L}\\p{N}])`, 'giu');
 const UNIT_AFTER_RE = new RegExp(`^\\s+${COUNT_UNIT}(?![\\p{L}\\p{N}])`, 'iu');
 const STRONG_RE = new RegExp(`^(?:${NUMBER_RUN_STRONG})$`, 'iu');
-// One spelling for the words people write two ways ("mốt" and "một" after a ten, "tư" and "bốn", "lăm" and "năm", "linh" and "lẻ", "tỉ" and "tỷ", "ngàn" and "nghìn"), on both sides of the comparison.
-const SPELLING: Readonly<Record<string, string>> = { mốt: 'một', tư: 'bốn', lăm: 'năm', lẻ: 'linh', tỉ: 'tỷ', ngàn: 'nghìn' };
-const spelled = (word: string): string => SPELLING[word] ?? word;
-// The scan of `numberWordsIn` reads "tỷ" and "ngàn" but not "tỉ", so the text is given one spelling of those two before it is scanned.
-const oneSpellingText = (text: string): string => text.replace(/(?<![\p{L}])tỉ(?![\p{L}])/giu, 'tỷ').replace(/(?<![\p{L}])ngàn(?![\p{L}])/giu, 'nghìn');
+// One spelling for the words people write two ways, on both sides of the comparison, and only where the word is a number: "mốt" and "một", "tư" and "bốn" only right after "mươi" ("hai mươi tư"; a lone "thứ tư", "tháng tư",
+// "đầu tư" or "trường tư" is no number, so a lone "tư" or "mốt" counts like a lone "một": not compared), "tỉ" and "tỷ" only after a number word or a digit ("tỉ lệ" and "tỉ mỉ" are no number), "linh" and "lẻ", "ngàn" and "nghìn".
+// "lăm" and "năm" are NOT unified: "hai mươi năm" is twenty years, so "năm" for 25 would tie 25 to 20 ("hai mươi lăm triệu" is not "hai mươi năm triệu"). The non-standard "năm" for 25 is dropped.
+const AFTER_TEN: Readonly<Record<string, string>> = { mốt: 'một', tư: 'bốn' };
+const ALWAYS_SPELLED: Readonly<Record<string, string>> = { lẻ: 'linh', ngàn: 'nghìn' };
+const LONE_NOT_COUNTED: ReadonlySet<string> = new Set(['một', 'mốt', 'tư']);
+const NUMBER_WORD_BEFORE = `(?:${NUMBER_RUN_STRONG}|${NUMBER_RUN_DIGITS}|\\d+)`;
+// Scanned forward from the number word (a lookbehind over a long row of blanks would be quadratic).
+const TI_AFTER_NUMBER_RE = new RegExp(`(?<![\\p{L}\\p{N}])(${NUMBER_WORD_BEFORE}\\s+)tỉ(?![\\p{L}\\p{N}])(?!\\s+mỉ)`, 'giu');
+const TI_MI_RE = /(?<![\p{L}\p{N}])tỉ\s+mỉ(?![\p{L}\p{N}])/giu;
+// The scan of `numberWordsIn` reads "tỷ" and "ngàn" but not "tỉ", so the text is given one spelling of those two before it is scanned ("tỉ" only right after a number).
+const oneSpellingText = (text: string): string => text.replace(TI_AFTER_NUMBER_RE, '$1tỷ').replace(/(?<![\p{L}])ngàn(?![\p{L}])/giu, 'nghìn');
 // What a unit may be followed by is looked at in a window, never in the rest of the text (a long text with many numbers would be quadratic).
 const UNIT_WINDOW = 40;
 const HIDDEN_RE = /(?![\t\n\r])\p{Cc}|\p{Cf}|[\u{E0000}-\u{E007F}]/gu;
+// U+2800 (a braille blank) draws nothing either.
+const BLANK_RE = /\u2800/gu;
 
 /** The numbers a text writes in Vietnamese words, one string each: a run of number words ("ba mươi triệu"), and a lone digit word with the count unit that follows it ("sáu phần trăm"). Lower case, single spaces, one spelling per word. */
 export function spokenNumbersIn(text: string): string[] {
-  // An invisible filler or a zero-width or format character between two words ("hai mươi" + U+3164 or U+200B + "triệu") is a blank, so that it cannot hide a number from the comparison.
-  const read = text.replace(HIDDEN_RE, ' ').replace(INVISIBLE_FILLER_RE, ' ').normalize('NFKC').toLowerCase();
+  // An invisible filler or a zero-width or format character between two words ("hai mươi" + U+3164 or U+200B + "triệu") is a blank, so that it cannot hide a number from the comparison; blanks are then one space, so that a
+  // long row of them cannot push a unit out of its window. "tỉ mỉ" (meticulous) is one word, no number.
+  const read = text
+    .replace(HIDDEN_RE, ' ')
+    .replace(INVISIBLE_FILLER_RE, ' ')
+    .replace(BLANK_RE, ' ')
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/\s+/gu, ' ')
+    .replace(TI_MI_RE, 'tỉmỉ');
   const out: string[] = [];
   for (const m of read.matchAll(NUMBER_RUN_RE)) {
-    // "linh" and "lẻ" only continue a number: a run that starts or ends with one is a number and a name ("Linh ba người").
+    // "linh" and "lẻ" only continue a number, and so does "tỉ": a run that starts or ends with one is a number and a name or a word ("Linh ba người", "tỉ lệ").
     const raw = m[0].split(/\s+/u);
     let from = 0;
-    while (from < raw.length && (raw[from] === 'linh' || raw[from] === 'lẻ')) from += 1;
+    while (from < raw.length && (raw[from] === 'linh' || raw[from] === 'lẻ' || raw[from] === 'tỉ')) from += 1;
     let to = raw.length;
     while (to > from && (raw[to - 1] === 'linh' || raw[to - 1] === 'lẻ')) to -= 1;
     if (to <= from) continue;
-    const words = raw.slice(from, to).map(spelled);
+    const words = raw.slice(from, to).map((word, i, all) => {
+      if (word === 'tỉ') return 'tỷ';
+      const afterTen = i > 0 && all[i - 1] === 'mươi' ? AFTER_TEN[word] : undefined;
+      return afterTen ?? ALWAYS_SPELLED[word] ?? word;
+    });
     const end = (m.index ?? 0) + m[0].length;
     const unit = to < raw.length ? null : UNIT_AFTER_RE.exec(read.slice(end, end + UNIT_WINDOW));
     if (words.length > 1 || STRONG_RE.test(words[0] as string)) {
       out.push(words.join(' '));
-    } else if (unit !== null && words[0] !== 'một') {
-      out.push(`${words[0]} ${unit[0].trim().split(/\s+/u).map(spelled).join(' ')}`);
+    } else if (unit !== null && !LONE_NOT_COUNTED.has(words[0] as string)) {
+      out.push(`${words[0]} ${unit[0].trim().split(/\s+/u).map((word) => (word === 'tỉ' ? 'tỷ' : (ALWAYS_SPELLED[word] ?? word))).join(' ')}`);
     }
   }
   return out;
