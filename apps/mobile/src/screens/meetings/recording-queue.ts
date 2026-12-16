@@ -12,8 +12,10 @@ import {
   isLiveConsentMethod,
   MAX_MEETING_AUDIO_BYTES,
   MEETING_TITLE_MAX,
+  normalizeSummaryTemplate,
   sanitizePendingRecordingNotes,
   type AcceptedMeetingAudioMimeType,
+  type BuiltInSummaryTemplate,
   type LiveConsentMethod,
   type MeetingLanguage,
   type PendingRecordingNote,
@@ -69,6 +71,7 @@ export interface QueuedMeetingRecording {
   title: string;
   language: MeetingLanguage;
   visibility: MeetingVisibility;
+  summaryTemplate?: BuiltInSummaryTemplate;
   consentMethod: LiveConsentMethod;
   consentNoticeVersion: string;
   consentConfirmed: true;
@@ -445,6 +448,7 @@ function sanitizeStoredItem(raw: unknown): QueuedMeetingRecording | null {
     title: obj.title.trim().slice(0, MEETING_TITLE_MAX),
     language: obj.language === 'en' ? 'en' : 'vi',
     visibility: obj.visibility === 'org' ? 'org' : 'attendees',
+    summaryTemplate: normalizeSummaryTemplate(obj.summaryTemplate),
     consentMethod: obj.consentMethod,
     consentNoticeVersion:
       typeof obj.consentNoticeVersion === 'string' && obj.consentNoticeVersion.trim()

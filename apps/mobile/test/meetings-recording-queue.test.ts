@@ -796,5 +796,30 @@ describe('a manifest rebuilt after it went invalid keeps every slot that is stil
     expect(reloaded[1]?.partyId).toBeUndefined();
     expect(reloaded[1]?.pendingNotes).toEqual([{ elapsedSeconds: 10, text: 'hợp lệ' }]);
   });
+
+  it('persists summaryTemplate across cold starts and defaults legacy or invalid templates to general', async () => {
+    const kv = memoryStore();
+    const store1 = createMeetingRecordingQueueStore(kv);
+
+    await store1.save(SCOPE_A, [
+      makeRecording(1, { summaryTemplate: 'briefing' }),
+      makeRecording(2, { summaryTemplate: 'customer' }),
+      makeRecording(3, { summaryTemplate: 'supplier' }),
+      makeRecording(4, { summaryTemplate: 'one_on_one' }),
+      makeRecording(5),
+      makeRecording(6, { summaryTemplate: 'invalid' as unknown as QueuedMeetingRecording['summaryTemplate'] }),
+    ]);
+
+    const store2 = createMeetingRecordingQueueStore(kv);
+    const reloaded = await store2.load(SCOPE_A);
+    expect(reloaded.map((item) => item.summaryTemplate)).toEqual([
+      'briefing',
+      'customer',
+      'supplier',
+      'one_on_one',
+      'general',
+      'general',
+    ]);
+  });
 });
 
