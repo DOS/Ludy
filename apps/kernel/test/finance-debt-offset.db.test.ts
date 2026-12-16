@@ -56,8 +56,7 @@ suite('finance.debt_offset', () => {
   });
 
   it('covers balanced Dr 331 / Cr 131 offset, cap enforcement, and cross-org/entity RLS isolation', async () => {
-    const u1 = randomUUID();
-    await upsertIdentity(db, { issuer: 'test', subject: u1, email: `u1-${randomUUID().slice(0, 8)}@example.com`, name: null });
+    const u1 = await upsertIdentity(db, { issuer: 'test', subject: randomUUID(), email: `u1-${randomUUID().slice(0, 8)}@example.com`, name: null });
     const { orgId: org1 } = await createOrg(rt, asUser(u1), 'Org 1');
     
     const { id: le1 } = await rt.execute<{ id: string }>('kernel.legal_entity.create', { name: 'LE1', kind: 'company', taxCode: null, parentId: null }, { actor: asUser(u1), orgId: org1 });
@@ -91,8 +90,7 @@ suite('finance.debt_offset', () => {
     expect(prop.lines[1]!.credit).toBe('400000');
 
     // Cross-org
-    const u2 = randomUUID();
-    await upsertIdentity(db, { issuer: 'test', subject: u2, email: `u2-${randomUUID().slice(0, 8)}@example.com`, name: null });
+    const u2 = await upsertIdentity(db, { issuer: 'test', subject: randomUUID(), email: `u2-${randomUUID().slice(0, 8)}@example.com`, name: null });
     const { orgId: org2 } = await createOrg(rt, asUser(u2), 'Org 2');
     await expect(rt.query<DebtOffsetCandidates>('finance.debt_offset.candidates', { legalEntityId: le1 }, { actor: asUser(u2), orgId: org2 }))
       .rejects.toThrow();
