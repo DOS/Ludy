@@ -19,6 +19,7 @@ import {
   zSalesOrderListQuery,
   zSalesOrderRef,
   zSalesOrderUndeliver,
+  type QuoteAcceptedVia,
   type QuoteDecided,
   type SalesOrder,
   type SalesOrderBuyer,
@@ -197,13 +198,22 @@ export const quoteAccept = defineCommand({
         )
         .execute();
     }
+    const acceptedEnvelopeId = input.acceptedVia === 'esign' ? (input.acceptedEnvelopeId ?? null) : null;
     await ctx.trx
       .updateTable('ludy_crm.quote')
-      .set({ status: 'accepted', decided_at: ctx.now, version: quote.version + 1, updated_by: userId, updated_at: ctx.now })
+      .set({ status: 'accepted', decided_at: ctx.now, accepted_envelope_id: acceptedEnvelopeId, version: quote.version + 1, updated_by: userId, updated_at: ctx.now })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', quote.id)
       .execute();
-    ctx.audit({ quoteId: quote.id, orderId, dealId: quote.deal_id, partyId: quote.party_id, lines: lines.length });
+    ctx.audit({
+      quoteId: quote.id,
+      orderId,
+      dealId: quote.deal_id,
+      partyId: quote.party_id,
+      lines: lines.length,
+      ...(input.acceptedVia ? { acceptedVia: input.acceptedVia } : {}),
+      ...(acceptedEnvelopeId ? { acceptedEnvelopeId } : {}),
+    });
     await ctx.activity('kernel.party', quote.party_id, 'quote.accepted', 'Ghi nhận khách chấp nhận báo giá');
     // Internal zero-egress trigger for optional automatic Zalo ZNS order confirmation (#8178); feeds crm-order-zns-auto (egress: 'none').
     await ctx.emit(ORDER_ZNS_AUTO_TRIGGER_EVENT, { orderId, noticeType: 'order_confirmed' });
@@ -256,6 +266,8 @@ interface OrderRow {
   cancelled_at: Date | string | null;
   deal_title: string;
   quote_number: string | null;
+  accepted_via: string | null;
+  accepted_envelope_id: string | null;
   line_count: number;
 }
 
@@ -276,11 +288,13 @@ function base(ctx: Reader) {
       'o.subtotal',
       'o.vat_amount',
       'o.total',
+      'o.accepted_via',
       'o.version',
       'o.confirmed_at',
       'o.cancelled_at',
       'd.title as deal_title',
       'q.number as quote_number',
+      'q.accepted_envelope_id',
       sql<number>`(SELECT pg_catalog.count(*)::int FROM ludy_crm.sales_order_line l WHERE l.org_id = o.org_id AND l.order_id = o.id)`.as('line_count'),
     ])
     .where('o.org_id', '=', ctx.orgId);
@@ -305,6 +319,8 @@ function summary(r: OrderRow): SalesOrderSummary {
     version: r.version,
     confirmedAt: iso(r.confirmed_at),
     cancelledAt: r.cancelled_at === null ? null : iso(r.cancelled_at),
+    acceptedVia: r.accepted_via as QuoteAcceptedVia | null,
+    acceptedEnvelopeId: r.accepted_envelope_id,
   };
 }
 

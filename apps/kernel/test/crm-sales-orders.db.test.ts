@@ -364,4 +364,78 @@ suite('crm sales orders on PostgreSQL (#2696)', () => {
     const text = JSON.stringify(audit.rows);
     for (const needle of ['Bí Mật', 'Công ty Khác', 'Khách đổi ý', '0312345678', 'Lê Lợi', 'Gói kế toán']) expect(text, needle).not.toContain(needle);
   });
+
+  it('records acceptedVia = esign and acceptedEnvelopeId on acceptance and enforces quote_guard rules in SQL (#9222)', async () => {
+    const o = await org();
+    const party = await o.party('Công ty Ký Điện Tử');
+    const { deal, quote } = await o.sentQuote(party);
+    const envelopeId = randomUUID();
+
+    // Passing acceptedEnvelopeId without acceptedVia = 'esign' is refused cleanly.
+    await expect(o.accept(o.member, quote, { acceptedEnvelopeId: envelopeId })).rejects.toBeDefined();
+    await expect(o.accept(o.member, quote, { acceptedVia: 'chat', acceptedEnvelopeId: envelopeId })).rejects.toBeDefined();
+
+    // Viewer is refused.
+    await expect(o.accept(o.viewer, quote, { acceptedVia: 'esign', acceptedEnvelopeId: envelopeId })).rejects.toMatchObject({ status: 403 });
+
+    // Member accepts via eSign with envelope id: both order.accepted_via and quote.accepted_envelope_id are persisted and read back.
+    const decided = await o.accept(o.member, quote, { acceptedVia: 'esign', acceptedEnvelopeId: envelopeId });
+    const order = await o.query<SalesOrder>(o.viewer, 'crm.sales_order.get', { orderId: decided.orderId });
+    expect(order).toMatchObject({ id: decided.orderId, acceptedVia: 'esign', acceptedEnvelopeId: envelopeId });
+    const byDeal = await o.query<SalesOrderSummary[]>(o.viewer, 'crm.deal.sales_orders', { dealId: deal.id });
+    expect(byDeal).toHaveLength(1);
+    expect(byDeal[0]).toMatchObject({ id: decided.orderId, acceptedVia: 'esign', acceptedEnvelopeId: envelopeId });
+    const listed = await o.query<SalesOrderPage>(o.viewer, 'crm.sales_order.list', { dealId: deal.id });
+    expect(listed.items[0]).toMatchObject({ id: decided.orderId, acceptedVia: 'esign', acceptedEnvelopeId: envelopeId });
+
+    // Accepted quote freezes accepted_envelope_id against direct SQL tampering.
+    await expect(
+      as(o.orgId, o.member, (c) => c.query('UPDATE ludy_crm.quote SET accepted_envelope_id = $1 WHERE org_id = $2 AND id = $3', [randomUUID(), o.orgId, quote.id])),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    // Manual eSign choice without envelope id stores acceptedVia = 'esign' and acceptedEnvelopeId = null.
+    const second = await o.sentQuote(await o.party('Công ty Thủ Công'));
+    const secondDecided = await o.accept(o.member, second.quote, { acceptedVia: 'esign' });
+    const secondOrder = await o.query<SalesOrder>(o.viewer, 'crm.sales_order.get', { orderId: secondDecided.orderId });
+    expect(secondOrder).toMatchObject({ acceptedVia: 'esign', acceptedEnvelopeId: null });
+
+    // SQL quote_guard refuses forging accepted_envelope_id on draft insert, draft edit, decline, or against a non-esign order.
+    const third = await o.sentQuote(await o.party('Công ty Kiểm Tra SQL'));
+    await expect(
+      as(o.orgId, o.member, (c) =>
+        c.query(
+          "INSERT INTO ludy_crm.quote (org_id, deal_id, party_id, valid_until, created_by, accepted_envelope_id) VALUES ($1, $2, $3, '2031-01-31', $4, $5)",
+          [o.orgId, third.deal.id, third.quote.partyId, o.member, randomUUID()],
+        ),
+      ),
+    ).rejects.toMatchObject({ code: '42501' });
+    const draftQuote = await o.exec<Quote>(o.member, 'crm.quote.save', { dealId: third.deal.id, lines: [] });
+    await expect(
+      as(o.orgId, o.member, (c) => c.query('UPDATE ludy_crm.quote SET accepted_envelope_id = $1 WHERE org_id = $2 AND id = $3', [randomUUID(), o.orgId, draftQuote.id])),
+    ).rejects.toMatchObject({ code: '42501' });
+    await expect(
+      as(o.orgId, o.member, (c) =>
+        c.query("UPDATE ludy_crm.quote SET status = 'declined', decided_at = now(), accepted_envelope_id = $1 WHERE org_id = $2 AND id = $3", [randomUUID(), o.orgId, third.quote.id]),
+      ),
+    ).rejects.toMatchObject({ code: '42501' });
+    await expect(
+      as(o.orgId, o.member, async (c) => {
+        const meta = await admin((a) =>
+          a.query<{ issuer_entity_id: string; party_id: string; deal_id: string }>('SELECT issuer_entity_id, party_id, deal_id FROM ludy_crm.quote WHERE org_id = $1 AND id = $2', [
+            o.orgId,
+            third.quote.id,
+          ]),
+        ).then((r) => r.rows[0]!);
+        await c.query(
+          "INSERT INTO ludy_crm.sales_order (org_id, quote_id, deal_id, party_id, issuer_entity_id, number, order_date, buyer_name, accepted_via, created_by) VALUES ($1, $2, $3, $4, $5, $6, '2026-12-16', 'x', 'chat', $7)",
+          [o.orgId, third.quote.id, meta.deal_id, meta.party_id, meta.issuer_entity_id, `DH-SQL-${randomUUID().slice(0, 6)}`, o.member],
+        );
+        await c.query("UPDATE ludy_crm.quote SET status = 'accepted', decided_at = now(), accepted_envelope_id = $1 WHERE org_id = $2 AND id = $3", [
+          randomUUID(),
+          o.orgId,
+          third.quote.id,
+        ]);
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+  });
 });
