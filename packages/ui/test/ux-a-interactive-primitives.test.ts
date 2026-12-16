@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // UX-A (#9227): Shared @ludy/ui interactive primitives polish:
 //   - Tabs: native Indicator across default/line variants, forced-colors system tokens, motion-safe spring timing
-//   - Popover: origin-aware directional spring reveal without scaling 44px mobile targets + instant close
-//   - Sheet & Dialog: spring entrance curves + SheetBody scroll-fade-y & overscroll-contain
+//   - Popover: crisp @starting-style opacity reveal preserving exact 44px mobile touch targets without subpixel shift
+//   - Sheet & Dialog: spring entrance curves + SheetBody data-attribute scroll-fade-y & overscroll-contain
 //   - DisclosureCard: interpolate-size + cross-browser grid-template-rows: 0fr -> 1fr fallback guarded on :not([hidden])
 //   - SegmentedControl: data-animate spring pill transition + forced-colors visibility
 /// <reference types="node" />
@@ -117,26 +117,23 @@ describe('UX-A (#9227): Tabs, SegmentedControl, DisclosureCard, Sheet/Dialog, an
     expect(segSrc).toContain('forced-colors:border forced-colors:border-[Highlight]');
   });
 
-  it('configures origin-aware Popover spring translate, sliding indicator springs, and grid disclosure fallback in globals.css', () => {
+  it('keeps Popover free of subpixel transforms while configuring sliding indicator springs and grid disclosure fallback', () => {
     const css = read('../src/styles/globals.css');
 
-    // Origin-aware directional Popover reveal without scaling 44px mobile touch targets.
-    const popoverBlockStart = css.indexOf("[data-slot='popover-content'] {");
-    expect(popoverBlockStart).toBeGreaterThan(-1);
-    const popoverBlock = css.slice(popoverBlockStart, popoverBlockStart + 1100);
-    expect(popoverBlock).toContain("transition-property: opacity, translate;");
-    expect(popoverBlock).toContain("linear(");
-    expect(popoverBlock).toContain("transition-timing-function: ease-out;");
-    expect(popoverBlock).toContain("&[data-side='bottom'][data-starting-style]");
-    expect(popoverBlock).toContain("&[data-side='top'][data-starting-style]");
-    expect(popoverBlock).toContain("&[data-side='left'][data-starting-style]");
-    expect(popoverBlock).toContain("&[data-side='right'][data-starting-style]");
-    expect(popoverBlock).toContain("&[data-closed]");
-    expect(popoverBlock).not.toContain('scale:');
+    // Popover keeps crisp @starting-style opacity reveal without scale/translate so 44px mobile touch targets
+    // inside never dip to 43.9999px during transition frames (#9198, #9227).
+    const popoverSectionStart = css.indexOf("[data-slot='popover-content'],");
+    expect(popoverSectionStart).toBeGreaterThan(-1);
+    const popoverSection = css.slice(popoverSectionStart, css.indexOf('/* Tooltip popups'));
+    expect(popoverSection).toContain('transition-property: opacity;');
+    expect(popoverSection).toContain('transition-duration: 0s;');
+    expect(popoverSection).not.toContain('scale:');
+    expect(popoverSection).not.toContain('translate:');
 
     // Sliding Tabs & SegmentedControl indicator spring timing under prefers-reduced-motion: no-preference.
     expect(css).toContain("[data-slot='tabs-indicator']:not([data-activation-direction='none'])");
     expect(css).toContain("[data-slot='segmented-control-indicator'][data-animate]");
+    expect(css).toContain('linear(0, 0.45 15%, 1.03 40%, 0.995 68%, 1)');
 
     // Cross-browser DisclosureCard grid-template-rows: 0fr -> 1fr fallback guarded on :not([hidden]).
     expect(css).toContain('@supports not (interpolate-size: allow-keywords)');
