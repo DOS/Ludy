@@ -679,44 +679,60 @@ describe('optimistic cache helpers and safety invariants (#9224)', () => {
   });
 
   it('skips re-inserting stale rows when concurrent IntentBar changes intent away from filtered caches and preserves fresher fields', async () => {
-    const c1 = makeSummary(id(1), { status: 'new', assigneeUserId: null, intent: 'buy', unread: true, preview: 'Initial' });
-    const noneIntentBuyKey: QueryKey = [['conversations', 'list'], { type: 'infinite', input: { status: 'new', assignee: 'none', intent: 'buy' } }];
+    const c1 = makeSummary(id(1), { status: 'new', assigneeUserId: null, intent: 'order_or_price', unread: true, preview: 'Initial' });
+    const noneIntentOrderKey: QueryKey = [['conversations', 'list'], { type: 'infinite', input: { status: 'new', assignee: 'none', intent: 'order_or_price' } }];
     const noneAllKey: QueryKey = [['conversations', 'list'], { type: 'infinite', input: { status: 'new', assignee: 'none' } }];
-    const newIntentBuyKey: QueryKey = [['conversations', 'list'], { type: 'infinite', input: { status: 'new', intent: 'buy' } }];
+    const newIntentOrderKey: QueryKey = [['conversations', 'list'], { type: 'infinite', input: { status: 'new', intent: 'order_or_price' } }];
     const detailKey = orpc.conversations.get.queryOptions({ input: { conversationId: id(1) } }).queryKey;
 
-    testState.qc.setQueryData(noneIntentBuyKey, { pages: [{ conversations: [c1], more: false }], pageParams: [undefined] });
+    testState.qc.setQueryData(noneIntentOrderKey, { pages: [{ conversations: [c1], more: false }], pageParams: [undefined] });
     testState.qc.setQueryData(noneAllKey, { pages: [{ conversations: [c1], more: false }], pageParams: [undefined] });
     testState.qc.setQueryData(detailKey, makeDetail(c1));
 
     // Assign fails after IntentBar concurrently changed intent -> intent-filtered list must NOT re-insert stale row, unfiltered list keeps fresher intent/unread/preview.
     const assignResult = await applyOptimisticConversationAssignee([id(1)], 'u2', 'u1');
-    expect((testState.qc.getQueryData(noneIntentBuyKey) as { pages: Array<{ conversations: ConversationSummary[] }> }).pages[0]!.conversations).toHaveLength(0);
+    expect((testState.qc.getQueryData(noneIntentOrderKey) as { pages: Array<{ conversations: ConversationSummary[] }> }).pages[0]!.conversations).toHaveLength(0);
     expect((testState.qc.getQueryData(noneAllKey) as { pages: Array<{ conversations: ConversationSummary[] }> }).pages[0]!.conversations).toHaveLength(0);
 
     const curDetail = testState.qc.getQueryData(detailKey) as ConversationDetail;
     testState.qc.setQueryData(detailKey, {
       ...curDetail,
-      conversation: { ...curDetail.conversation, intent: 'support', unread: false, preview: 'Updated via IntentBar' },
+      conversation: { ...curDetail.conversation, intent: 'question', unread: false, preview: 'Updated via IntentBar' },
     });
 
     rollbackOptimisticConversationAssignee(assignResult);
-    expect((testState.qc.getQueryData(noneIntentBuyKey) as { pages: Array<{ conversations: ConversationSummary[] }> }).pages[0]!.conversations).toHaveLength(0);
+    expect((testState.qc.getQueryData(noneIntentOrderKey) as { pages: Array<{ conversations: ConversationSummary[] }> }).pages[0]!.conversations).toHaveLength(0);
     const restoredAll = (testState.qc.getQueryData(noneAllKey) as { pages: Array<{ conversations: ConversationSummary[] }> }).pages[0]!.conversations;
     expect(restoredAll).toHaveLength(1);
     expect(restoredAll[0]).toMatchObject({
       id: id(1),
       assigneeUserId: null,
-      intent: 'support',
+      intent: 'question',
       unread: false,
       preview: 'Updated via IntentBar',
     });
 
+    // Also cover intent='none': assigning out while IntentBar sets a concrete intent must skip re-insertion into intent='none'.
+    const c2 = makeSummary(id(2), { status: 'new', assigneeUserId: null, intent: null });
+    const noneIntentNoneKey: QueryKey = [['conversations', 'list'], { type: 'infinite', input: { status: 'new', assignee: 'none', intent: 'none' } }];
+    const c2DetailKey = orpc.conversations.get.queryOptions({ input: { conversationId: id(2) } }).queryKey;
+    testState.qc.setQueryData(noneIntentNoneKey, { pages: [{ conversations: [c2], more: false }], pageParams: [undefined] });
+    testState.qc.setQueryData(c2DetailKey, makeDetail(c2));
+    const assignNoneResult = await applyOptimisticConversationAssignee([id(2)], 'u2', 'u1');
+    expect((testState.qc.getQueryData(noneIntentNoneKey) as { pages: Array<{ conversations: ConversationSummary[] }> }).pages[0]!.conversations).toHaveLength(0);
+    const c2CurDetail = testState.qc.getQueryData(c2DetailKey) as ConversationDetail;
+    testState.qc.setQueryData(c2DetailKey, {
+      ...c2CurDetail,
+      conversation: { ...c2CurDetail.conversation, intent: 'complaint' },
+    });
+    rollbackOptimisticConversationAssignee(assignNoneResult);
+    expect((testState.qc.getQueryData(noneIntentNoneKey) as { pages: Array<{ conversations: ConversationSummary[] }> }).pages[0]!.conversations).toHaveLength(0);
+
     // Resolve rollback also respects intent filter changes and preserves fresher non-status fields.
-    testState.qc.setQueryData(newIntentBuyKey, { pages: [{ conversations: [c1], more: false }], pageParams: [undefined] });
+    testState.qc.setQueryData(newIntentOrderKey, { pages: [{ conversations: [c1], more: false }], pageParams: [undefined] });
     testState.qc.setQueryData(detailKey, makeDetail(c1));
     const resolveResult = await applyOptimisticConversationStatus([id(1)], 'resolve', 'u1');
-    expect((testState.qc.getQueryData(newIntentBuyKey) as { pages: Array<{ conversations: ConversationSummary[] }> }).pages[0]!.conversations).toHaveLength(0);
+    expect((testState.qc.getQueryData(newIntentOrderKey) as { pages: Array<{ conversations: ConversationSummary[] }> }).pages[0]!.conversations).toHaveLength(0);
 
     const afterResolveDetail = testState.qc.getQueryData(detailKey) as ConversationDetail;
     testState.qc.setQueryData(detailKey, {
@@ -725,7 +741,7 @@ describe('optimistic cache helpers and safety invariants (#9224)', () => {
     });
 
     rollbackOptimisticConversationStatus(resolveResult);
-    expect((testState.qc.getQueryData(newIntentBuyKey) as { pages: Array<{ conversations: ConversationSummary[] }> }).pages[0]!.conversations).toHaveLength(0);
+    expect((testState.qc.getQueryData(newIntentOrderKey) as { pages: Array<{ conversations: ConversationSummary[] }> }).pages[0]!.conversations).toHaveLength(0);
     const restoredAfterResolve = (testState.qc.getQueryData(noneAllKey) as { pages: Array<{ conversations: ConversationSummary[] }> }).pages[0]!.conversations[0]!;
     expect(restoredAfterResolve).toMatchObject({
       id: id(1),
