@@ -18,6 +18,7 @@ import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { meetingsCommands, meetingsQueries, setSummaryEnabled } from '@ludy/mod-meetings';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
 import { customerVoiceStatusOf, runMeetingCustomerVoice, type MeetingBriefDeps } from '../src/member-vy-ports.ts';
+import { withoutFenceIds } from './meetings-prompt-text.ts';
 import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -229,7 +230,7 @@ suite('Vy rolling up what customers said this month (#9050)', () => {
     const facts = sent[0] as SentFact[];
     expect(facts.map((f) => f.text)).toEqual(['Giảm giá cho khách', 'Khách chê giá cao.']);
     for (const fact of facts) expect(fact.meeting).toBe(1);
-    const given = (lastPrompt as unknown as { user: string }).user;
+    const given = withoutFenceIds((lastPrompt as unknown as { user: string }).user);
     for (const secret of ['0901', '234', '0912', '345', '028', '38221234', '0987', '654321', '0977', '123456', 'khach@example.com', 'lan@', 'congty', 'bit.ly', 'example.test', 'Gọi khách', 'Nhắn số', 'Liên hệ', 'SĐT', 'Họp khách']) expect(given, secret).not.toContain(secret);
   });
 

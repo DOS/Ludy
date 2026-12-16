@@ -19,6 +19,7 @@ import { Runtime } from '@ludy/kernel-runtime';
 import { meetingsCommands, meetingsQueries, setSummaryEnabled } from '@ludy/mod-meetings';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
 import { shareCheckStatusOf, runMeetingShareCheck, type MeetingBriefDeps } from '../src/member-vy-ports.ts';
+import { withoutFenceIds } from './meetings-prompt-text.ts';
 import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -334,7 +335,7 @@ suite('share check of published minutes (#9049)', () => {
     modelReply = JSON.stringify({ flags: [] });
     const answer = await runMeetingShareCheck(deps(), orgId, asUser('recorder'), { meetingId });
     expect(answer).toMatchObject({ state: 'checked', flags: [] });
-    const sent = lastPrompt?.user ?? '';
+    const sent = withoutFenceIds(lastPrompt?.user ?? '');
     for (const secret of ['090. 1234567', '1234567', '0902', '345678', 'SĐT anh Nam', 'Liên hệ']) expect(sent, secret).not.toContain(secret);
     // The summary paragraphs that hold a contact were kept out whole (the split phone, and the pair of lines): only "Họp về giá." of the summary was read, then the 2 decisions and 2 items.
     expect(answer.checked).toBe(5);
