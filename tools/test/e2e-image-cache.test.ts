@@ -73,7 +73,7 @@ describe('the layer cache of the E2E shard images (#9387)', () => {
     for (const t of TARGETS) {
       expect(readOnly).toContain(`\n            ${t}.cache-from=type=gha,scope=e2e-${t}\n`);
       expect(readWrite).toContain(`\n            ${t}.cache-from=type=gha,scope=e2e-${t}\n`);
-      expect(readWrite).toContain(`\n            ${t}.cache-to=type=gha,scope=e2e-${t},mode=max\n`);
+      expect(readWrite).toContain(`\n            ${t}.cache-to=type=gha,scope=e2e-${t},mode=max,ignore-error=true\n`);
     }
     for (const s of [readOnly, readWrite]) {
       expect(s).toContain('source: .\n');
@@ -89,7 +89,7 @@ describe('the layer cache of the E2E shard images (#9387)', () => {
     expect(shard).not.toContain('restore-keys');
   });
 
-  it('starts the stack from the built images without building or pulling them, after the build', () => {
+  it('starts the stack from the built images without building them again, after the build', () => {
     const start = step(shard, 'Start the stack');
     expect(start).toContain('run: docker compose -p ludy-e2e -f docker-compose.yml -f e2e/compose.e2e.yml up -d --no-build\n');
     expect(shard).not.toContain('stack:up\n');
@@ -118,7 +118,7 @@ describe('the layer cache of the E2E shard images (#9387)', () => {
   it('fetches the dependencies from the lockfile before the source in each image, so a source change keeps that layer', () => {
     for (const file of ['Dockerfile', 'apps/extract/Dockerfile', 'apps/media/Dockerfile']) {
       const text = withoutComments(read(file));
-      const order = ['COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./\n', 'COPY patches ./patches\n', 'RUN pnpm fetch\n', 'COPY . .\n'].map((n) => text.indexOf(n));
+      const order = ['COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./\n', 'COPY patches ./patches\n', 'RUN pnpm fetch && rm -rf node_modules\n', 'COPY . .\n'].map((n) => text.indexOf(n));
       expect(order.every((at) => at > -1), file).toBe(true);
       expect(order, file).toEqual([...order].sort((a, b) => a - b));
       expect(text.match(/COPY \. \.\n/g), file).toHaveLength(1);

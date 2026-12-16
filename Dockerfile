@@ -8,11 +8,12 @@ ENV CI=true
 # pnpm 10 is plain JavaScript; it downloads the pnpm version pinned in package.json (packageManager).
 RUN npm install -g pnpm@10.34.7 --no-fund --no-audit
 # Every dependency of the lockfile into pnpm's store first, from the files that pin them only, so a source change
-# reuses this layer (and the layer cache of the E2E shards, #9387) and only the install below runs again. The store
-# stays outside /app: no image copies it.
+# reuses this layer (and the layer cache of the E2E shards, #9387) and only the install below runs again. pnpm fetch
+# also links every lockfile package (dev ones included) into node_modules/.pnpm; that is removed in the same layer, so
+# the filtered install below builds node_modules from the store as before and no image gets a package it never had.
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY patches ./patches
-RUN pnpm fetch
+RUN pnpm fetch && rm -rf node_modules
 COPY . .
 
 # The web app is built with its development dependencies; only its static output reaches the image.
