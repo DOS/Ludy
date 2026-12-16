@@ -29,7 +29,7 @@ const NON_MOTION_PROPERTIES = new Set([
   'caret-color',
 ]);
 
-function recordMotion(frameMs: number, nonMotionProps: string[]): void {
+function recordMotion({ frameMs, nonMotionProps }: { frameMs: number; nonMotionProps: string[] }): void {
   const seen = new Set<string>();
   const allowedProps = new Set(nonMotionProps);
   (window as unknown as { __motion: Set<string> }).__motion = seen;
@@ -92,9 +92,7 @@ async function openPaletteAndClose(page: Page): Promise<void> {
 
 test('nothing on the sidebar screens slides, zooms, fades or pulses when the system asks for reduced motion (#1605)', async ({ page }) => {
   test.setTimeout(300_000);
-  await page.addInitScript(({ frameMs, nonMotionProps }) => {
-    recordMotion(frameMs, nonMotionProps);
-  }, { frameMs: FRAME_MS, nonMotionProps: [...NON_MOTION_PROPERTIES] });
+  await page.addInitScript(recordMotion, { frameMs: FRAME_MS, nonMotionProps: [...NON_MOTION_PROPERTIES] });
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await signInNewUser(page, newEmail('reduced-motion'));
   await createOrg(page, 'Công ty Giảm chuyển động');

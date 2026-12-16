@@ -38,10 +38,11 @@ describe('Package 1 motion tokens and reduced-motion hygiene (#9198)', () => {
   });
 
   it('writes linear() spring curves inline preceded by an ease-out fallback declaration', () => {
-    const linearLines = css
-      .split('\n')
+    const strippedCss = css.replace(/\/\*[\s\S]*?\*\//g, '');
+    const lines = strippedCss.split('\n');
+    const linearLines = lines
       .map((line, index) => ({ line, index }))
-      .filter(({ line }) => line.includes('linear(') && !line.trim().startsWith('/*') && !line.trim().startsWith('*'));
+      .filter(({ line }) => line.includes('linear('));
 
     expect(linearLines.length).toBeGreaterThanOrEqual(5);
 
@@ -51,7 +52,6 @@ describe('Package 1 motion tokens and reduced-motion hygiene (#9198)', () => {
     }
 
     // Every block containing linear() must precede it with a transition-timing-function: ease-out fallback.
-    const lines = css.split('\n');
     for (const { index } of linearLines) {
       const lookback = lines.slice(Math.max(0, index - 8), index + 1).join('\n');
       expect(lookback).toContain('transition-timing-function: ease-out;');

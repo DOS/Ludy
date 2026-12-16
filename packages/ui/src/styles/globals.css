@@ -167,15 +167,6 @@
   --label-blue: oklch(0.52 0.15 255);
   --label-purple: oklch(0.5 0.18 300);
   --label-pink: oklch(0.55 0.18 350);
-  /* GPU-compositor motion duration and easing tokens (#9198).
-     Physics spring linear() curves are written inline after an ease-out fallback on each rule so older browsers
-     keep the fallback instead of discarding both declarations. */
-  --motion-duration-press: 120ms;
-  --motion-duration-fast: 150ms;
-  --motion-duration-overlay: 220ms;
-  --motion-duration-sheet: 260ms;
-  --motion-duration-reduced: 100ms;
-  --motion-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .dark {
@@ -293,6 +284,18 @@
   --platform-wordpress: oklch(0.6 0.1 232);
   --platform-discord: oklch(0.63 0.19 272);
   --platform-meta: oklch(0.64 0.19 258);
+}
+
+/* GPU-compositor motion duration and easing tokens (#9198), kept in a separate :root block below the primary
+   DESIGN.md color palette so design-tokens.test.ts continues to read the exact color token set. Physics spring
+   linear() curves are written inline after an ease-out fallback on each rule so older browsers keep the fallback. */
+:root {
+  --motion-duration-press: 120ms;
+  --motion-duration-fast: 100ms;
+  --motion-duration-overlay: 120ms;
+  --motion-duration-sheet: 140ms;
+  --motion-duration-reduced: 80ms;
+  --motion-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 @layer base {
@@ -497,7 +500,11 @@
     @media (prefers-reduced-motion: no-preference) {
       translate: 0 0;
       transition-property: opacity, translate, display, overlay;
-      transition-duration: var(--motion-duration-sheet);
+      transition-duration:
+        var(--motion-duration-fast),
+        var(--motion-duration-sheet),
+        var(--motion-duration-sheet),
+        var(--motion-duration-sheet);
       transition-timing-function: ease-out;
       transition-timing-function:
         ease-out,
@@ -571,10 +578,64 @@
     }
   }
 
-  /* Popover, DropdownMenu, Menu, and Tooltip popups (trigger-aligned origin-(--transform-origin)) */
+  /* Popover, DropdownMenu, and Menu popups: slide smoothly from trigger side using GPU-compositor translate so
+     44px mobile touch targets inside never shrink below 44px during entry/exit (#9198). */
   [data-slot='popover-content'],
   [data-slot='dropdown-menu-content'],
-  [data-slot='menu-content'],
+  [data-slot='menu-content'] {
+    opacity: 1;
+    transition-property: opacity, display, overlay;
+    transition-duration: var(--motion-duration-fast);
+    transition-timing-function: ease-out;
+    transition-behavior: allow-discrete;
+
+    &[data-starting-style],
+    &[data-ending-style],
+    &[data-closed] {
+      opacity: 0;
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      translate: 0 0;
+      transition-property: opacity, translate, display, overlay;
+      transition-duration:
+        var(--motion-duration-fast),
+        var(--motion-duration-overlay),
+        var(--motion-duration-overlay),
+        var(--motion-duration-overlay);
+      transition-timing-function: ease-out;
+      transition-timing-function:
+        ease-out,
+        linear(0, 0.45 15%, 1.05 38%, 0.99 62%, 1.005 82%, 1),
+        ease-out,
+        ease-out;
+      transition-behavior: allow-discrete;
+
+      &[data-starting-style],
+      &[data-ending-style],
+      &[data-closed] {
+        translate: 0 -4px;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      transition-duration: var(--motion-duration-reduced);
+    }
+  }
+
+  @starting-style {
+    [data-slot='popover-content'],
+    [data-slot='dropdown-menu-content'],
+    [data-slot='menu-content'] {
+      opacity: 0;
+
+      @media (prefers-reduced-motion: no-preference) {
+        translate: 0 -4px;
+      }
+    }
+  }
+
+  /* Tooltip popups (trigger-aligned origin-(--transform-origin) spring scale) */
   [data-slot='tooltip-content'] {
     opacity: 1;
     transition-property: opacity, display, overlay;
@@ -591,7 +652,7 @@
     @media (prefers-reduced-motion: no-preference) {
       scale: 1;
       transition-property: opacity, scale, display, overlay;
-      transition-duration: var(--motion-duration-overlay);
+      transition-duration: var(--motion-duration-fast);
       transition-timing-function: ease-out;
       transition-timing-function:
         ease-out,
@@ -612,16 +673,7 @@
     }
   }
 
-  [data-slot='tooltip-content'] {
-    @media (prefers-reduced-motion: no-preference) {
-      transition-duration: var(--motion-duration-fast);
-    }
-  }
-
   @starting-style {
-    [data-slot='popover-content'],
-    [data-slot='dropdown-menu-content'],
-    [data-slot='menu-content'],
     [data-slot='tooltip-content'] {
       opacity: 0;
 
