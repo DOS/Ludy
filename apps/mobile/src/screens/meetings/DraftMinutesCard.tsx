@@ -68,6 +68,7 @@ export interface DraftMinutesCardProps {
   hasLiveResults: boolean;
   onRefreshMeeting: () => Promise<RefreshedMeetingDraftState | null>;
   onAfterPublish: () => Promise<void>;
+  onSummaryRunReady?: (runId: string) => void;
   onScopeRevoked: () => void;
   onMeetingNotFound: () => void;
 }
@@ -113,6 +114,7 @@ export function DraftMinutesCard(props: DraftMinutesCardProps) {
     hasLiveResults,
     onRefreshMeeting,
     onAfterPublish,
+    onSummaryRunReady,
     onScopeRevoked,
     onMeetingNotFound,
   } = props;
@@ -619,6 +621,8 @@ export function DraftMinutesCard(props: DraftMinutesCardProps) {
         });
         return;
       }
+
+      onSummaryRunReady?.(outcome.value.runId);
 
       if (shouldAutoCopyVySummary(latestResultsRef.current, { isEditingDraft: isEditingDraftRef.current })) {
         await copyRunIntoDraft(outcome.value.runId, activeScope, startEpoch);
