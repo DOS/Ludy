@@ -21,6 +21,7 @@ describe('definitions that run while their app is off for an org (ADR-0053)', ()
   const RECORDS = [
     'finance.einvoice.notice_mail_settle',
     'meetings.hook.record',
+    'sign.anchor.record',
     'sign.hook.record',
     'social.auto_reply.record',
     'social.comment.record',
@@ -93,13 +94,10 @@ describe('definitions that run while their app is off for an org (ADR-0053)', ()
       'social.report_link.revoke',
       'social.review_link.revoke',
     ].sort();
-    // Step 1 of 2 (Refs #5914, ADR-0063 section 7): hr.minutes_copy.delete and meetings.minutes.detach_hr remove an attached HR copy of meeting minutes while HR or Teamwork is off. notes.share_link.revoke (#8344) and projects.intake_form.revoke (#8342) graduated into current.
-    // Step 0 pre-registration (Refs #9180, ADR-0069): sign.anchor.record records the outcome of an external hash-anchor call already made, mirroring sign.hook.record in RECORDS.
-    // Accepted present or absent here so follow-up slices can declare runsWhenOff on them, pass this file from the base branch, and move them into current or RECORDS.
+    // Step 1 of 2 (Refs #5914, ADR-0063 section 7): hr.minutes_copy.delete and meetings.minutes.detach_hr remove an attached HR copy of meeting minutes while HR or Teamwork is off. notes.share_link.revoke (#8344), projects.intake_form.revoke (#8342), and sign.anchor.record (#9180 -> #9230) graduated.
     const pending = new Set([
       'hr.minutes_copy.delete',
       'meetings.minutes.detach_hr',
-      'sign.anchor.record',
     ]);
     expect(named(commands).filter((name) => !pending.has(name))).toEqual([...current, ...RECORDS, ...SIGN_KEEPING, ...TAKEDOWN, ...TAKEDOWN_NOTICE].sort());
   });

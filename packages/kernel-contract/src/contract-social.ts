@@ -28,6 +28,7 @@ import {
   zSocialPostCreate,
   zSocialPostUpdate,
   zSocialQueue,
+  zSocialSharedQueue,
   zSocialQueueOpenSlots,
   zSocialQueueOpenSlotsInput,
   zSocialMetricsRow,
@@ -479,9 +480,27 @@ export const socialContract = {
   },
   // Saved sets of channels for the composer (#774): owners and admins save and remove them; everyone reads.
   channelSets: {
-    list: oc.input(z.object({})).output(z.array(z.object({ id: zId, name: z.string(), connectionIds: z.array(zId), updatedAt: z.string() }))),
+    list: oc
+      .input(z.object({}))
+      .output(
+        z.array(
+          z.object({
+            id: zId,
+            name: z.string(),
+            connectionIds: z.array(zId),
+            updatedAt: z.string(),
+            // The set's shared posting queue (#9256), and its channels whose queue follows it.
+            queue: zSocialSharedQueue.nullable().optional(),
+            following: z.array(zId).optional(),
+          }),
+        ),
+      ),
     save: oc.input(z.strictObject({ setId: zId.optional(), name: z.string().trim().min(1).max(80), connectionIds: z.array(zId).min(1).max(20) })).output(z.object({ setId: zId })),
     remove: oc.input(z.strictObject({ setId: zId })).output(z.object({ setId: zId, removed: z.boolean() })),
+    // Sets (or, with null, clears) the shared queue (#9256), owners and admins: members without slots of their own follow it.
+    setQueue: oc
+      .input(z.strictObject({ setId: zId, queue: zSocialSharedQueue.extend({ slots: zSocialSharedQueue.shape.slots.min(1) }).nullable() }))
+      .output(z.object({ setId: zId, following: z.array(zId), own: z.array(zId) })),
   },
   // The posting calendar feed (#862): owners and admins make (replacing the live one) and revoke it; the token is in
   // the create answer only. Everyone sees whether there is one.
@@ -765,5 +784,10 @@ export const socialContract = {
     // Reordering (#1020), owners and admins: only queued posts that may move trade their slot times.
     shuffle: oc.input(zSocialQueueShuffle).output(zSocialQueueReorder),
     moveToFront: oc.input(zSocialQueueMoveToFront).output(zSocialQueueReorder),
+    // "Dùng lịch theo nhóm" (#9256), owners and admins: the channel follows the shared queue of a set holding it, or
+    // (setId null) keeps its slots as its own.
+    followSet: oc
+      .input(z.strictObject({ connectionId: zId, setId: zId.nullable() }))
+      .output(z.object({ setId: zId.nullable(), queueId: zId, moved: z.array(z.object({ variantId: zId, at: z.string().nullable() })) })),
   },
 };

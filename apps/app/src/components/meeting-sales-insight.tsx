@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Sales call insights for a meeting linked to an open deal (#4920, L26): shown only to the recorder when the meeting is linked to an open deal and has a transcript.
-// One click runs the recorder's own Vy once to extract customer concerns, buying signals, and agreed next steps with owners, each backed by clickable line citations
+// One click runs the recorder's own Vy once to extract what the customer needs, customer concerns, buying signals, and agreed next steps with owners, each backed by clickable line citations
 // jumping to the transcript line, plus code-computed customer talk-time share from mapped speakers. Nothing is saved or written back to the deal.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useTranslations } from 'use-intl';
@@ -66,7 +66,7 @@ export function MeetingSalesInsight({ meetingId, isRecorder, hasTranscript, onJu
           {run.isPending && <p className="text-xs">{t('running')}</p>}
           {answer?.state === 'ready' && !run.isPending && (
             <p className="sr-only">
-              {t('found', { concerns: answer.concerns.length, signals: answer.buyingSignals.length, steps: answer.nextSteps.length })}
+              {t('foundNeeds', { needs: (answer.needs ?? []).length })}, {t('found', { concerns: answer.concerns.length, signals: answer.buyingSignals.length, steps: answer.nextSteps.length })}
             </p>
           )}
           {answer?.state === 'none' && !run.isPending && <p className="sr-only">{t('none')}</p>}
@@ -119,6 +119,7 @@ export function SalesInsightResult({ answer, onJump }: { answer: SalesInsightAns
         </p>
       ) : (
         <div className="space-y-3">
+          <InsightSection sectionKey="needs" items={answer.needs ?? []} onJump={onJump} />
           <InsightSection sectionKey="concerns" items={answer.concerns} onJump={onJump} />
           <InsightSection sectionKey="buyingSignals" items={answer.buyingSignals} onJump={onJump} />
           <NextStepsSection items={answer.nextSteps} onJump={onJump} />
@@ -171,7 +172,7 @@ function CitationChips({ citations, onJump }: { citations: readonly SalesInsight
   );
 }
 
-function InsightSection({ sectionKey, items, onJump }: { sectionKey: 'concerns' | 'buyingSignals'; items: readonly SalesInsightItem[]; onJump: (seconds: number) => void }) {
+function InsightSection({ sectionKey, items, onJump }: { sectionKey: 'needs' | 'concerns' | 'buyingSignals'; items: readonly SalesInsightItem[]; onJump: (seconds: number) => void }) {
   const t = useTranslations('meetings.salesInsight');
   if (items.length === 0) return null;
   return (

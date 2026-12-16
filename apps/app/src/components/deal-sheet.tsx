@@ -24,11 +24,14 @@ import { formatDate, formatMoney } from '../lib/format.ts';
 import { installedModules } from '../lib/org-modules.ts';
 import { AiWrittenBadge } from './ai-written-badge.tsx';
 import { DealProjectKickoffModal } from './deal-project-kickoff-modal.tsx';
+import { DealSettlementSummary } from './order-settlement-chip.tsx';
 import { RoadmapSignalModal } from './roadmap-signal-modal.tsx';
-import { MoneyText } from './ui.tsx';
+import { Empty, MoneyText } from './ui.tsx';
 
 // What the sheet shows: a new deal (for a customer already chosen, from a contact's panel, or not), or a deal that exists.
 export type DealSheetTarget = { kind: 'new'; presetParty?: PartyChoice | null } | { kind: 'deal'; deal: Deal; focusQuotes?: boolean };
+
+export type DealSheetTab = 'details' | 'quotes' | 'activity';
 
 function Section({ id, title, children }: { id: string; title: string; children: React.ReactNode }) {
   return (
@@ -59,7 +62,7 @@ export function DealSheet({ target, members, canEdit, onClose }: { target: DealS
   const stageName = stage?.name;
   const isWonDeal = deal !== null && (deal.stageKind === 'won' || stage?.kind === 'won');
   const focusQuotes = target.kind === 'deal' && target.focusQuotes === true;
-  const [tab, setTab] = useState<'details' | 'quotes' | 'activity'>(() => (focusQuotes ? 'quotes' : 'details'));
+  const [tab, setTab] = useState<DealSheetTab>(() => (focusQuotes ? 'quotes' : 'details'));
   useEffect(() => {
     setTab(focusQuotes ? 'quotes' : 'details');
     setKickoffOpen(false);
@@ -89,13 +92,14 @@ export function DealSheet({ target, members, canEdit, onClose }: { target: DealS
           <SheetDescription>
             {deal ? [deal.partyName, stageName, formatMoney(deal.amount, locale, deal.currency)].filter(Boolean).join(' · ') : t('sheet.newHint')}
           </SheetDescription>
+          {deal && <DealSettlementSummary dealId={deal.id} />}
         </SheetHeader>
         <SheetBody className="space-y-4">
           {deal === null ? (
             <DealForm plain deal={null} members={members} presetParty={target.kind === 'new' ? (target.presetParty ?? null) : null} onDone={onClose} />
           ) : (
-            <Tabs value={tab} onValueChange={(v) => setTab(v as 'details' | 'quotes' | 'activity')}>
-              <TabsList aria-label={t('sheet.tabsLabel')} className="w-full justify-start overflow-x-auto">
+            <Tabs value={tab} onValueChange={(v) => setTab(v as DealSheetTab)}>
+              <TabsList aria-label={t('sheet.tabsLabel')} className="scroll-fade-x w-full justify-start overflow-x-auto">
                 <TabsTrigger value="details" data-testid="deal-tab-details">
                   {t('sheet.tabDetails')}
                 </TabsTrigger>
@@ -107,7 +111,7 @@ export function DealSheet({ target, members, canEdit, onClose }: { target: DealS
                 </TabsTrigger>
               </TabsList>
 
-              <TabsContent value="details" className="space-y-6 pt-3">
+              <TabsContent value="details" keepMounted className="space-y-6 pt-3">
                 {hygieneData && (
                   <HygieneRiskBanner
                     emailRisk={hygieneData.emailRisk}
@@ -202,7 +206,7 @@ export function DealSheet({ target, members, canEdit, onClose }: { target: DealS
                 )}
               </TabsContent>
 
-              <TabsContent value="quotes" className="space-y-4 pt-3">
+              <TabsContent value="quotes" keepMounted className="space-y-4 pt-3">
                 {hygieneData && (
                   <HygieneRiskBanner
                     emailRisk={hygieneData.emailRisk}
@@ -221,7 +225,7 @@ export function DealSheet({ target, members, canEdit, onClose }: { target: DealS
                 </div>
               </TabsContent>
 
-              <TabsContent value="activity" className="space-y-6 pt-3">
+              <TabsContent value="activity" keepMounted className="space-y-6 pt-3">
                 {canEdit && (
                   <Section id="deal-sheet-bookings" title={t('bookings')}>
                     <DealBookings key={deal.id} deal={deal} canEdit={canEdit} />
@@ -240,7 +244,7 @@ export function DealSheet({ target, members, canEdit, onClose }: { target: DealS
                     label={tn('panel.toggleOf', { name: deal.partyName })}
                   />
                 )}
-                {!hasActivityContent && <p className="text-sm text-muted-foreground">{t('sheet.activityEmpty')}</p>}
+                {!hasActivityContent && <Empty compact title={t('sheet.activityEmpty')} />}
               </TabsContent>
             </Tabs>
           )}

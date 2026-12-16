@@ -36,7 +36,7 @@ function InfoPopover({
         aria-label={label}
         data-slot="info-popover-trigger"
         className={cn(
-          "inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors outline-none hover:bg-muted hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 md:min-h-7 md:min-w-7",
+          "ludy-tactile inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring motion-safe:active:scale-95 md:min-h-7 md:min-w-7",
           className
         )}
       >

@@ -2,7 +2,7 @@
 // Card, Badge, ...) from @ludy/ui directly and these composites from here.
 import { Alert } from '@ludy/ui/components/alert';
 import { Button } from '@ludy/ui/components/button';
-import { Empty as EmptyRoot, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from '@ludy/ui/components/empty';
+import { Empty as EmptyRoot, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@ludy/ui/components/empty';
 import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { Label } from '@ludy/ui/components/label';
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
@@ -94,10 +94,25 @@ export function ScreenTitle({ name }: { name: string }) {
   return null;
 }
 
-export function Empty({ title, hint, action, compact = false }: { title: string; hint?: string | undefined; action?: ReactNode; compact?: boolean }) {
+export function Empty({
+  title,
+  hint,
+  action,
+  icon,
+  compact = false,
+  className,
+}: {
+  title: string;
+  hint?: string | undefined;
+  action?: ReactNode;
+  icon?: ReactNode;
+  compact?: boolean;
+  className?: string | undefined;
+}) {
   return (
-    <EmptyRoot className={cn('border border-dashed', compact ? 'px-4 py-6' : 'px-6 py-12')}>
+    <EmptyRoot className={cn('border border-border/60 bg-muted/25', compact ? 'px-4 py-6' : 'px-6 py-12', className)}>
       <EmptyHeader>
+        {icon ? <EmptyMedia variant="icon">{icon}</EmptyMedia> : null}
         <EmptyTitle className="text-foreground">{title}</EmptyTitle>
         {hint && <EmptyDescription className="text-subtle-foreground">{hint}</EmptyDescription>}
       </EmptyHeader>
@@ -415,7 +430,7 @@ export function RowsSkeleton({ rows = 3 }: { rows?: number }) {
 export function CardSkeleton({ className }: { className?: string }) {
   const t = useTranslations('common');
   return (
-    <div aria-busy="true" className={cn('space-y-2.5 rounded-xl border bg-card p-4', className)}>
+    <div aria-busy="true" className={cn('space-y-2.5 rounded-xl border bg-card p-4 accounting-shimmer', className)}>
       <span className="sr-only">{t('loading')}</span>
       <Skeleton className="h-4 w-1/3" />
       <Skeleton className="h-3 w-2/3" />
@@ -489,28 +504,36 @@ const STACKED =
   'max-sm:[&_td[data-label]:not(:empty)]:before:mr-1 max-sm:[&_td[data-label]:not(:empty)]:before:text-xs max-sm:[&_td[data-label]:not(:empty)]:before:text-subtle-foreground max-sm:[&_td[data-label]:not(:empty)]:before:content-[attr(data-label)] ' +
   'max-sm:[&_td:not([colspan])_button]:min-h-11 max-sm:[&_td:not([colspan])_select]:min-h-11 max-sm:[&_td:not([colspan])>a]:inline-flex max-sm:[&_td:not([colspan])>a]:min-h-11 max-sm:[&_td:not([colspan])>a]:items-center';
 
-export function DataTable({ head, numeric = [], foot, stacked = false, stickyFirstCol = false, fit = false, children }: { head: string[]; numeric?: number[]; foot?: ReactNode; stacked?: boolean; stickyFirstCol?: boolean; fit?: boolean; children: ReactNode }) {
+export function DataTable({ head, numeric = [], foot, stacked = false, stickyFirstCol = false, fit = false, scrollFade = false, children }: { head: string[]; numeric?: number[]; foot?: ReactNode; stacked?: boolean; stickyFirstCol?: boolean; fit?: boolean; scrollFade?: boolean; children: ReactNode }) {
   const scroller = useRef<HTMLDivElement>(null);
   // The header row is pinned inside the scroll box: a row the keyboard focuses stops below it (#1575).
   const header = useRef<HTMLTableSectionElement>(null);
   useScrollRoom(header, 'top', scroller);
   const [scrolls, setScrolls] = useState(false);
+  const [scrolledToEnd, setScrolledToEnd] = useState(true);
   useLayoutEffect(() => {
     const el = scroller.current;
     if (!el) return;
-    const measure = () => setScrolls(el.scrollHeight > el.clientHeight + 1 || el.scrollWidth > el.clientWidth + 1);
+    const measure = () => {
+      setScrolls(el.scrollHeight > el.clientHeight + 1 || el.scrollWidth > el.clientWidth + 1);
+      setScrolledToEnd(el.scrollWidth <= el.clientWidth + 1 || el.scrollLeft + el.clientWidth >= el.scrollWidth - 1);
+    };
     measure();
+    el.addEventListener('scroll', measure);
     const observer = new ResizeObserver(measure);
     observer.observe(el);
     if (el.firstElementChild) observer.observe(el.firstElementChild);
-    return () => observer.disconnect();
+    return () => {
+      el.removeEventListener('scroll', measure);
+      observer.disconnect();
+    };
   }, []);
   return (
     <div className={cn('overflow-hidden rounded-xl border bg-card print:overflow-visible', stacked && 'max-sm:border-0 max-sm:bg-transparent')}>
       <Table
         stickyFirstCol={stickyFirstCol}
         className={cn(fit ? 'min-w-0' : 'min-w-[640px]', '[&_td]:whitespace-normal print:min-w-0', stacked && STACKED)}
-        container={{ ref: scroller, className: cn('max-h-[max(24rem,calc(100dvh-10rem))] overflow-y-auto print:max-h-none print:overflow-visible', stacked && 'max-sm:max-h-none max-sm:overflow-visible'), tabIndex: scrolls ? 0 : undefined }}
+        container={{ ref: scroller, className: cn('max-h-[max(24rem,calc(100dvh-10rem))] overflow-y-auto print:max-h-none print:overflow-visible', stacked && 'max-sm:max-h-none max-sm:overflow-visible', scrollFade && !scrolledToEnd && 'accounting-table-scroll-fade'), tabIndex: scrolls ? 0 : undefined }}
       >
         {/* The rule under the header is a shadow: a collapsed border does not move with a sticky row. */}
         <TableHeader ref={header} className="sticky top-0 z-10 bg-muted [&_th]:bg-muted [&_th]:shadow-[inset_0_-1px_0_var(--color-border)] [&_tr]:border-b-0">
@@ -667,12 +690,11 @@ export function PeekSheet({
   const t = useTranslations('common');
   const wide = useMediaQuery(SM_UP);
   const bodyRef = useRef<HTMLDivElement>(null);
-  if (!open) return null;
   const resolvedClose = closeLabel ?? t('close');
   const resolvedPrevious = previousLabel ?? t('peek.previous');
   const resolvedNext = nextLabel ?? t('peek.next');
   return (
-    <Sheet open onOpenChange={(next) => !next && onClose()}>
+    <Sheet open={open} onOpenChange={(next) => !next && onClose()}>
       <SheetContent
         closeLabel={resolvedClose}
         data-peek-sheet={peekId}

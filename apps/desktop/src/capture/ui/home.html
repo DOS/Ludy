@@ -33,25 +33,46 @@
       <section id="home-upcoming" class="home-card hidden" aria-label="Cuộc họp sắp tới trong 30 phút">
         <div class="home-card-header">
           <h2 class="home-card-title">Cuộc họp sắp tới (30 phút)</h2>
-          <button id="home-upcoming-refresh" type="button" class="home-inline-btn">Làm mới</button>
+          <div class="home-card-actions">
+            <button id="home-upcoming-refresh" type="button" class="home-inline-btn">Làm mới</button>
+            <button id="home-upcoming-toggle" type="button" class="home-inline-btn" aria-expanded="true" aria-controls="home-upcoming-body" aria-label="Thu gọn Cuộc họp sắp tới">Thu gọn</button>
+          </div>
         </div>
-        <ul id="home-upcoming-list" class="home-upcoming-list"></ul>
-        <p id="home-upcoming-empty" class="hint hidden">Không có cuộc họp nào trong 30 phút tới.</p>
+        <div id="home-upcoming-body" class="home-disclosure-grid" data-open="true">
+          <div class="home-disclosure-inner">
+            <ul id="home-upcoming-list" class="home-upcoming-list"></ul>
+            <p id="home-upcoming-empty" class="hint hidden">Không có cuộc họp nào trong 30 phút tới.</p>
+          </div>
+        </div>
       </section>
 
       <section id="home-recent" class="home-card hidden" aria-label="Cuộc họp vừa ghi gần đây">
         <div class="home-card-header">
           <h2 class="home-card-title">Cuộc họp vừa ghi gần đây</h2>
+          <div class="home-card-actions">
+            <button id="home-recent-toggle" type="button" class="home-inline-btn" aria-expanded="true" aria-controls="home-recent-body" aria-label="Thu gọn Cuộc họp vừa ghi gần đây">Thu gọn</button>
+          </div>
         </div>
-        <ul id="home-recent-list" class="home-recent-list"></ul>
+        <div id="home-recent-body" class="home-disclosure-grid" data-open="true">
+          <div class="home-disclosure-inner">
+            <ul id="home-recent-list" class="home-recent-list"></ul>
+          </div>
+        </div>
       </section>
 
       <section id="home-mac-perms" class="home-card hidden" aria-label="Quyền ghi âm trên macOS">
         <div class="home-card-header">
           <h2 class="home-card-title">Quyền ghi âm macOS</h2>
-          <button id="home-perms-refresh" type="button" class="home-inline-btn">Kiểm tra lại</button>
+          <div class="home-card-actions">
+            <button id="home-perms-refresh" type="button" class="home-inline-btn">Kiểm tra lại</button>
+            <button id="home-perms-toggle" type="button" class="home-inline-btn" aria-expanded="true" aria-controls="home-mac-perms-body" aria-label="Thu gọn Quyền ghi âm macOS">Thu gọn</button>
+          </div>
         </div>
-        <ul id="home-mac-perms-list" class="home-perms-list"></ul>
+        <div id="home-mac-perms-body" class="home-disclosure-grid" data-open="true">
+          <div class="home-disclosure-inner">
+            <ul id="home-mac-perms-list" class="home-perms-list"></ul>
+          </div>
+        </div>
       </section>
 
       <section id="home-secondary-actions" class="home-secondary" aria-label="Thao tác khác"></section>

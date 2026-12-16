@@ -50,8 +50,8 @@ export interface EntryLines {
 }
 
 export function printedLines(entry: EntryLines): PrintedLine[] {
-  return [...entry.lines]
-    .sort((a, b) => a.lineNo - b.lineNo)
+  return entry.lines
+    .toSorted((a, b) => a.lineNo - b.lineNo)
     .map((l) => ({
       lineNo: l.lineNo,
       account: l.accountName ? `${l.accountCode} · ${l.accountName}` : l.accountCode,

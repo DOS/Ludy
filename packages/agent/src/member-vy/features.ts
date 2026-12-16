@@ -88,4 +88,5 @@ export const MEMBER_VY_FEATURE_TABLE = {
   'meetings.quote_check': { module: 'meetings', expiryMinutes: 30 },
   'projects.tasks_from_note': { module: 'projects', expiryMinutes: 30 },
   'projects.tasks_from_source': { module: 'projects', expiryMinutes: 30 },
+  'projects.kickoff_from_note': { module: 'projects', expiryMinutes: 30 },
 } as const;

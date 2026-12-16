@@ -65,8 +65,8 @@ export function TemplateApproversCard({
 
   const [mode, setMode] = useState<SignApprovalMode>(initialMode);
   const [approvers, setApprovers] = useState<Array<{ userId: string; label: string }>>(() =>
-    [...initialApprovers]
-      .sort((a, b) => a.stepOrder - b.stepOrder)
+    initialApprovers
+      .toSorted((a, b) => a.stepOrder - b.stepOrder)
       .map((a) => ({ userId: a.approverUserId, label: a.approverName })),
   );
   const [selectedUserId, setSelectedUserId] = useState('');
@@ -81,8 +81,8 @@ export function TemplateApproversCard({
     if (dirty) return;
     setMode(initialMode);
     setApprovers(
-      [...initialApprovers]
-        .sort((a, b) => a.stepOrder - b.stepOrder)
+      initialApprovers
+        .toSorted((a, b) => a.stepOrder - b.stepOrder)
         .map((a) => ({ userId: a.approverUserId, label: a.approverName })),
     );
   }, [templateId, initialMode, initialApprovers, dirty]);

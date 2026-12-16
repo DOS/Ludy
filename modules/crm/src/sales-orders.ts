@@ -19,6 +19,7 @@ import {
   zSalesOrderListQuery,
   zSalesOrderRef,
   zSalesOrderUndeliver,
+  type QuoteAcceptedVia,
   type QuoteDecided,
   type SalesOrder,
   type SalesOrderBuyer,
@@ -28,6 +29,7 @@ import {
   type SalesOrderPage,
   type SalesOrderStatus,
   type SalesOrderSummary,
+  type SignEnvelopeBySourceItem,
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { Decimal, money, sumLineTotals } from '@ludy/l10n-vn';
@@ -141,6 +143,36 @@ export const quoteAccept = defineCommand({
     if (!money(quote.subtotal).equals(sums.subtotal) || !money(quote.vat_amount).equals(sums.vatAmount) || !money(quote.total).equals(sums.total) || !money(quote.total).greaterThan(0)) {
       throw new DomainError('QUOTE_TOTALS_MISMATCH', 409, 'Tổng tiền của báo giá không khớp các dòng; hãy mở lại báo giá');
     }
+    const acceptedEnvelopeId = input.acceptedVia === 'esign' ? (input.acceptedEnvelopeId ?? null) : null;
+    if (acceptedEnvelopeId) {
+      let lookup;
+      try {
+        lookup = await ctx.query<{ items: SignEnvelopeBySourceItem[] }>('sign.envelope.by_source', {
+          sourceKind: 'crm_quote',
+          sourceIds: [quote.id],
+        });
+      } catch (error) {
+        if (error instanceof DomainError && error.code === 'MODULE_OFF') {
+          throw new DomainError('ACCEPT_ENVELOPE_UNAVAILABLE', 409, 'Ứng dụng ký điện tử chưa bật cho doanh nghiệp nên không gắn mã hồ sơ ký được');
+        }
+        throw error;
+      }
+      if (lookup.status !== 'ok') {
+        throw new DomainError('ACCEPT_ENVELOPE_UNAVAILABLE', 409, 'Ứng dụng ký điện tử chưa sẵn sàng nên không gắn mã hồ sơ ký được');
+      }
+      const matched = lookup.value.items.find(
+        (item) => item.envelopeId === acceptedEnvelopeId && item.sourceId === quote.id,
+      );
+      if (!matched || matched.status !== 'completed') {
+        throw new DomainError('ACCEPT_ENVELOPE_INVALID', 422, 'Hồ sơ ký điện tử không hợp lệ hoặc chưa hoàn tất ký cho báo giá này');
+      }
+      if (quote.sent_at) {
+        const createdMs = Date.parse(matched.createdAt);
+        if (!Number.isFinite(createdMs) || createdMs < quote.sent_at.getTime()) {
+          throw new DomainError('ACCEPT_ENVELOPE_STALE', 409, 'Hồ sơ ký điện tử này được tạo trước khi báo giá được gửi');
+        }
+      }
+    }
     // The kernel's gapless yearly series of the issuing entity; the number is given back if anything below fails (the last step before the order's insert).
     const orderId = randomUUID();
     const allocated = await ctx.numbering.allocate({ legalEntityId: quote.issuer_entity_id, docType: 'crm.sales_order', documentDate: acceptedOn, targetType: 'crm.sales_order', targetId: orderId });
@@ -199,11 +231,19 @@ export const quoteAccept = defineCommand({
     }
     await ctx.trx
       .updateTable('ludy_crm.quote')
-      .set({ status: 'accepted', decided_at: ctx.now, version: quote.version + 1, updated_by: userId, updated_at: ctx.now })
+      .set({ status: 'accepted', decided_at: ctx.now, accepted_envelope_id: acceptedEnvelopeId, version: quote.version + 1, updated_by: userId, updated_at: ctx.now })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', quote.id)
       .execute();
-    ctx.audit({ quoteId: quote.id, orderId, dealId: quote.deal_id, partyId: quote.party_id, lines: lines.length });
+    ctx.audit({
+      quoteId: quote.id,
+      orderId,
+      dealId: quote.deal_id,
+      partyId: quote.party_id,
+      lines: lines.length,
+      ...(input.acceptedVia ? { acceptedVia: input.acceptedVia } : {}),
+      ...(acceptedEnvelopeId ? { acceptedEnvelopeId } : {}),
+    });
     await ctx.activity('kernel.party', quote.party_id, 'quote.accepted', 'Ghi nhận khách chấp nhận báo giá');
     // Internal zero-egress trigger for optional automatic Zalo ZNS order confirmation (#8178); feeds crm-order-zns-auto (egress: 'none').
     await ctx.emit(ORDER_ZNS_AUTO_TRIGGER_EVENT, { orderId, noticeType: 'order_confirmed' });
@@ -256,6 +296,8 @@ interface OrderRow {
   cancelled_at: Date | string | null;
   deal_title: string;
   quote_number: string | null;
+  accepted_via: string | null;
+  accepted_envelope_id: string | null;
   line_count: number;
 }
 
@@ -276,11 +318,13 @@ function base(ctx: Reader) {
       'o.subtotal',
       'o.vat_amount',
       'o.total',
+      'o.accepted_via',
       'o.version',
       'o.confirmed_at',
       'o.cancelled_at',
       'd.title as deal_title',
       'q.number as quote_number',
+      'q.accepted_envelope_id',
       sql<number>`(SELECT pg_catalog.count(*)::int FROM ludy_crm.sales_order_line l WHERE l.org_id = o.org_id AND l.order_id = o.id)`.as('line_count'),
     ])
     .where('o.org_id', '=', ctx.orgId);
@@ -305,6 +349,8 @@ function summary(r: OrderRow): SalesOrderSummary {
     version: r.version,
     confirmedAt: iso(r.confirmed_at),
     cancelledAt: r.cancelled_at === null ? null : iso(r.cancelled_at),
+    acceptedVia: r.accepted_via as QuoteAcceptedVia | null,
+    acceptedEnvelopeId: r.accepted_envelope_id,
   };
 }
 
@@ -359,7 +405,7 @@ async function loadOrder(ctx: Reader, orderId: string): Promise<SalesOrder> {
   if (!row) throw orderNotFound();
   const extra = await ctx.trx
     .selectFrom('ludy_crm.sales_order')
-    .select(['issuer_entity_id', 'buyer_tax_code', 'buyer_address', 'buyer_email', 'accepted_via', 'cancel_reason'])
+    .select(['issuer_entity_id', 'buyer_tax_code', 'buyer_address', 'buyer_email', 'cancel_reason'])
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', orderId)
     .executeTakeFirstOrThrow();
@@ -368,7 +414,7 @@ async function loadOrder(ctx: Reader, orderId: string): Promise<SalesOrder> {
     issuerEntityId: extra.issuer_entity_id,
     currency: 'VND',
     buyer: buyerOf({ buyer_name: row.buyer_name, buyer_tax_code: extra.buyer_tax_code, buyer_address: extra.buyer_address, buyer_email: extra.buyer_email }),
-    acceptedVia: extra.accepted_via,
+    acceptedVia: (row.accepted_via as QuoteAcceptedVia | null) ?? null,
     cancelReason: extra.cancel_reason,
     lines: await loadLines(ctx, orderId),
     deliveries: await loadDeliveries(ctx, orderId),

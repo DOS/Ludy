@@ -15,7 +15,7 @@ const listeners = new Set<() => void>();
 // Replaces what the store knows: the org's effective modules, or none (the deployment's stand). The version moves only when the answer changes,
 // so a refetch that finds the same apps remounts nothing.
 export function setOrgModules(modules: readonly string[] | null): void {
-  const key = () => [...installedModules()].sort().join(',');
+  const key = () => installedModules().toSorted().join(',');
   const before = key();
   state = modules !== null ? { modules: [...modules] } : null;
   if (key() === before) return;

@@ -18,7 +18,9 @@ import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { AgendaBrief, BriefBody } from './meeting-brief.tsx';
 import { ContactMeetingFacts } from './contact-meeting-facts.tsx';
+import { SmoothDisclosure } from './smooth-disclosure.tsx';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
+import '../styles/meetings-detail-ux.css';
 
 // Where a join address leads, by its host: the badge names the service, never the address.
 export function joinService(url: string | null): 'meet' | 'zoom' | 'teams' | null {
@@ -107,6 +109,7 @@ function AgendaDisabledNotice({
 
 export function TodayAgenda({ slug, showUnconfiguredHint = false }: { slug: string; showUnconfiguredHint?: boolean }) {
   const t = useTranslations('meetings.agenda');
+  const tBrief = useTranslations('meetings.brief');
   const on = meetingsInstalled();
   // The Today view (#3955): today's events with the facts of each one's brief, read as the member in one call (no model runs; Vy's sentences stay the brief's own click).
   const agenda = useQuery({ ...orpc.meetings.today.facts.queryOptions({ input: {} }), enabled: on, staleTime: 60_000, refetchOnWindowFocus: false });
@@ -133,7 +136,7 @@ export function TodayAgenda({ slug, showUnconfiguredHint = false }: { slug: stri
   const rest = agenda.data.totalMinutes % 60;
   const span = hours === 0 ? t('durationM', { minutes: String(rest) }) : rest === 0 ? t('durationH', { hours: String(hours) }) : t('durationHM', { hours: String(hours), minutes: String(rest) });
   return (
-    <section className="space-y-2" aria-labelledby="meeting-agenda-title" data-testid="meeting-agenda">
+    <section className="meetings-agenda-root space-y-2" aria-labelledby="meeting-agenda-title" data-testid="meeting-agenda">
       <h2 id="meeting-agenda-title" className="text-sm font-semibold">
         {t('title')}
       </h2>
@@ -178,7 +181,18 @@ export function TodayAgenda({ slug, showUnconfiguredHint = false }: { slug: stri
               {/* What was decided last time, what is still open and the customer's open deals (#3543), read by code and shown with the event; Vy's sentences are the click under them. Nothing for an event with nothing to say. */}
               {!brief.empty && (
                 <div className="basis-full space-y-3 border-t border-border pt-3" data-testid="meeting-agenda-brief">
-                  <BriefBody slug={slug} showSource facts={brief} target={event.meetingId ? { meetingId: event.meetingId, agendaId: null } : { meetingId: null, agendaId: event.id }} />
+                  <SmoothDisclosure
+                    defaultOpen
+                    openLabel={tBrief('hide')}
+                    closedLabel={tBrief('show')}
+                    describedBy={`agenda-event-${event.id}`}
+                    toggleTestId="meeting-agenda-brief-toggle"
+                    contentTestId="meeting-agenda-brief-panel"
+                  >
+                    <div className="space-y-3 px-1 pt-2 pb-1">
+                      <BriefBody slug={slug} showSource facts={brief} target={event.meetingId ? { meetingId: event.meetingId, agendaId: null } : { meetingId: null, agendaId: event.id }} />
+                    </div>
+                  </SmoothDisclosure>
                 </div>
               )}
               <ContactMeetingFacts
@@ -235,7 +249,7 @@ export function UpcomingAgenda({ slug, showUnconfiguredHint = false }: { slug: s
   }
   const events = agenda.data.events;
   return (
-    <section className="space-y-3" aria-labelledby="meeting-upcoming-title" data-testid="meeting-upcoming">
+    <section className="meetings-agenda-root space-y-3" aria-labelledby="meeting-upcoming-title" data-testid="meeting-upcoming">
       <h2 id="meeting-upcoming-title" className="text-sm font-semibold">
         {t('upcoming.title')}
       </h2>
@@ -341,7 +355,7 @@ export function AgendaAttach({ meetingId }: { meetingId: string }) {
   if (!on || !data) return null;
   if (data.linked) {
     return (
-      <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border p-3 text-sm" data-testid="meeting-agenda-linked">
+      <div className="meetings-agenda-root flex flex-wrap items-center gap-2 rounded-lg border border-border p-3 text-sm" data-testid="meeting-agenda-linked">
         <span className="text-xs text-muted-foreground">{t('linkedFrom')}</span>
         <EventLine event={data.linked} />
         <Button type="button" variant="ghost" size="sm" className="ml-auto" disabled={link.isPending} onClick={() => link.mutate({ agendaId: (data.linked as AgendaEvent).id, meetingId: null })}>
@@ -354,7 +368,7 @@ export function AgendaAttach({ meetingId }: { meetingId: string }) {
   if (!data.suggestion || dismissed) return null;
   const event = data.suggestion;
   return (
-    <div className="space-y-2 rounded-lg border border-border p-3 text-sm" data-testid="meeting-agenda-suggestion">
+    <div className="meetings-agenda-root space-y-2 rounded-lg border border-border p-3 text-sm" data-testid="meeting-agenda-suggestion">
       <p className="font-medium">{t('attachAsk')}</p>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <EventLine event={event} />

@@ -1,10 +1,10 @@
-// Nothing slides, zooms, fades or pulses for a user whose system asks for reduced motion (#1605; DESIGN.md §7). A
-// recorder in every page looks at the running animations and transitions every few milliseconds and notes the ones
-// that last longer than a frame, the spinners aside, the standalone one and the one of a loading Button (they are the only sign that work is running) and so are scroll-linked
-// fades, which follow the user's own scroll. The walk loads every sidebar screen and hovers its controls, and opens the
-// command palette and the account menu once. A probe, an element given a one-second transition, shows the recorder
-// works: with the setting the stylesheet cuts it short and nothing is noted, without it the recorder notes it. Its own
-// user, created confirmed without the sign-up form.
+// Nothing slides, zooms or pulses for a user whose system asks for reduced motion (#1605, #9198; DESIGN.md §7). A
+// recorder in every page looks at the running animations and spatial transitions every few milliseconds and notes the
+// ones that last longer than a frame, the spinners aside (standalone and loading Button, WCAG 2.3.3 essential motion)
+// and scroll-linked fades. Per Modern Web Guidance (#9198), non-motion color/background/border/box-shadow transitions
+// and gentle <= 120ms opacity fades remain allowed under reduce instead of a global 0.01ms !important hammer. A probe
+// using our shared spatial motion class (.ludy-spring-transform) shows the recorder works: with reduce it stays static
+// and nothing is noted; without reduce it animates and the recorder notes it.
 import { expect, test, type Page } from '@playwright/test';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
 
@@ -12,9 +12,26 @@ test.use({ viewport: { width: 1280, height: 800 } });
 
 // A frame and a bit: what ends sooner is not seen as motion.
 const FRAME_MS = 20;
+// Non-motion property transitions that stay enabled under prefers-reduced-motion: reduce (Modern Web Guidance, #9198).
+const NON_MOTION_PROPERTIES = new Set([
+  'color',
+  'background-color',
+  'border-color',
+  'border-top-color',
+  'border-right-color',
+  'border-bottom-color',
+  'border-left-color',
+  'outline-color',
+  'box-shadow',
+  'fill',
+  'stroke',
+  'text-decoration-color',
+  'caret-color',
+]);
 
-function recordMotion(frameMs: number): void {
+function recordMotion({ frameMs, nonMotionProps }: { frameMs: number; nonMotionProps: string[] }): void {
   const seen = new Set<string>();
+  const allowedProps = new Set(nonMotionProps);
   (window as unknown as { __motion: Set<string> }).__motion = seen;
   const look = () => {
     for (const animation of document.getAnimations()) {
@@ -24,6 +41,11 @@ function recordMotion(frameMs: number): void {
       if (duration <= frameMs && timing?.iterations !== Infinity) continue;
       const target = (animation.effect as KeyframeEffect | null)?.target;
       if (target?.closest('[data-slot="spinner"], [data-slot="button-spinner"]')) continue;
+      if (animation instanceof CSSTransition) {
+        if (allowedProps.has(animation.transitionProperty)) continue;
+        // Short <= 120ms opacity cross-fades are allowed under reduce when spatial movement is disabled.
+        if (animation.transitionProperty === 'opacity' && duration <= 120) continue;
+      }
       const what = animation instanceof CSSAnimation ? animation.animationName : animation instanceof CSSTransition ? animation.transitionProperty : 'script';
       seen.add(`${what} (${Math.round(duration)} ms) on ${target?.tagName.toLowerCase()} "${(target?.getAttribute('class') ?? '').slice(0, 60)}"`);
     }
@@ -34,16 +56,16 @@ function recordMotion(frameMs: number): void {
 
 const PROBE = 'motion-probe';
 
-// Adds an element with a one-second opacity transition and starts it; whether the recorder then noted it.
+// Adds an element using the shared spatial spring utility and translates it; whether the recorder then noted it.
 async function probeSeen(page: Page): Promise<boolean> {
   await page.evaluate((name) => {
     const el = document.createElement('div');
-    el.className = name;
-    el.style.transition = 'opacity 1s linear';
+    el.className = `${name} ludy-spring-transform`;
+    el.style.translate = '0px 0px';
     document.body.append(el);
-    // Laid out at full opacity first, so the change below transitions.
+    // Laid out at rest first, so the change below transitions when reduced motion is not requested.
     el.getBoundingClientRect();
-    el.style.opacity = '0';
+    el.style.translate = '40px 0px';
   }, PROBE);
   await page.waitForTimeout(300);
   return (await motion(page)).some((m) => m.includes(PROBE));
@@ -70,7 +92,7 @@ async function openPaletteAndClose(page: Page): Promise<void> {
 
 test('nothing on the sidebar screens slides, zooms, fades or pulses when the system asks for reduced motion (#1605)', async ({ page }) => {
   test.setTimeout(300_000);
-  await page.addInitScript(recordMotion, FRAME_MS);
+  await page.addInitScript(recordMotion, { frameMs: FRAME_MS, nonMotionProps: [...NON_MOTION_PROPERTIES] });
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await signInNewUser(page, newEmail('reduced-motion'));
   await createOrg(page, 'Công ty Giảm chuyển động');

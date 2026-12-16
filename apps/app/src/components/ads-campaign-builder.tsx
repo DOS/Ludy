@@ -19,7 +19,7 @@ import {
   type AdsLaunchView,
   type AdsObjective,
 } from '@ludy/kernel-contract';
-import { Alert } from '@ludy/ui/components/alert';
+import { Alert, AlertDescription, AlertTitle } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
@@ -96,6 +96,24 @@ interface Loaded {
   aiFields: readonly string[];
 }
 const loadedOf = (draft: AdsCampaignDraftView): Loaded => ({ revision: draft.revision, plan: draft.plan, aiFields: draft.aiFields });
+
+const stableObjectIds = new WeakMap<object, string>();
+let nextStableObjectSeq = 0;
+
+function getStableId(item: object): string {
+  const existing = stableObjectIds.get(item);
+  if (existing) return existing;
+  nextStableObjectSeq += 1;
+  const created = `row-${nextStableObjectSeq}`;
+  stableObjectIds.set(item, created);
+  return created;
+}
+
+function preserveStableId<T extends object>(prev: T, next: T): T {
+  const id = getStableId(prev);
+  stableObjectIds.set(next, id);
+  return next;
+}
 
 // The label of a field, with a chip when the AI coworker drafted it and nobody has changed it since.
 function Labelled({ text, ai }: { text: string; ai: boolean }) {
@@ -233,7 +251,9 @@ export function CampaignBuilder({
       objective: next,
       // A text still on the button its objective starts with follows the new objective.
       variants: form.variants.map((v) =>
-        v.callToAction === defaultCallToAction(form.objective, account.provider) ? { ...v, callToAction: defaultCallToAction(next, account.provider) } : v,
+        v.callToAction === defaultCallToAction(form.objective, account.provider)
+          ? preserveStableId(v, { ...v, callToAction: defaultCallToAction(next, account.provider) })
+          : v,
       ),
     });
   const objectiveChoices = rules.objectives.includes(form.objective) ? rules.objectives : [...rules.objectives, form.objective];
@@ -245,8 +265,10 @@ export function CampaignBuilder({
         : rules.platform === 'x_ads'
           ? t('campaigns.objectiveHintX')
           : t('campaigns.objectiveHint');
-  const setVariant = (index: number, patch: Partial<CampaignForm['variants'][number]>) => set({ variants: form.variants.map((v, i) => (i === index ? { ...v, ...patch } : v)) });
-  const setLocation = (index: number, patch: Partial<CampaignForm['locations'][number]>) => set({ locations: form.locations.map((l, i) => (i === index ? { ...l, ...patch } : l)) });
+  const setVariant = (index: number, patch: Partial<CampaignForm['variants'][number]>) =>
+    set({ variants: form.variants.map((v, i) => (i === index ? preserveStableId(v, { ...v, ...patch }) : v)) });
+  const setLocation = (index: number, patch: Partial<CampaignForm['locations'][number]>) =>
+    set({ locations: form.locations.map((l, i) => (i === index ? preserveStableId(l, { ...l, ...patch }) : l)) });
 
   const section = (title: string, children: ReactNode) => (
     <div className="space-y-3">
@@ -350,7 +372,7 @@ export function CampaignBuilder({
             {ai('targeting') && <Badge variant="proposal">{t('campaigns.drafted')}</Badge>}
             <div className="space-y-2" role="group" aria-label={t('campaigns.locations')}>
               {form.locations.map((location, index) => (
-                <div key={index} className="flex flex-wrap items-start gap-3">
+                <div key={getStableId(location)} className="flex flex-wrap items-start gap-3">
                   <Field label={index === 0 ? t('campaigns.country') : undefined} error={index === badLocation && problems.locations ? problemText(problems.locations, root) : undefined} className="w-28">
                     {(control) => (
                       <Input {...control} maxLength={2} aria-label={t('campaigns.country')} value={location.country} onChange={(e) => setLocation(index, { country: e.target.value.toUpperCase() })} />
@@ -446,7 +468,7 @@ export function CampaignBuilder({
               const counters = variantCounters(variant, account.provider);
               const ctaChoices = rules.callsToAction.includes(variant.callToAction) ? rules.callsToAction : [...rules.callsToAction, variant.callToAction];
               return (
-                <Card key={index} className="block space-y-3 p-4">
+                <Card key={getStableId(variant)} className="block space-y-3 p-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <p className="text-sm font-medium text-foreground">{t('campaigns.variant', { number: String(index + 1) })}</p>
                     {form.variants.length > 1 && (
@@ -458,7 +480,7 @@ export function CampaignBuilder({
                   <Field
                     label={t('campaigns.headline')}
                     hint={
-                      <span className={counterClass(counters.headline)} data-testid={`variant-${index}-headline-count`}>
+                      <span className={cn('tabular-nums', counterClass(counters.headline))} data-testid={`variant-${index}-headline-count`}>
                         {t('campaigns.textCount', { count: String(counters.headline.count), max: String(counters.headline.max) })}
                       </span>
                     }
@@ -469,7 +491,7 @@ export function CampaignBuilder({
                   <Field
                     label={t('campaigns.primaryText')}
                     hint={
-                      <span className={counterClass(counters.primaryText)} data-testid={`variant-${index}-primary-count`}>
+                      <span className={cn('tabular-nums', counterClass(counters.primaryText))} data-testid={`variant-${index}-primary-count`}>
                         {t('campaigns.textCount', { count: String(counters.primaryText.count), max: String(counters.primaryText.max) })}
                       </span>
                     }
@@ -478,7 +500,7 @@ export function CampaignBuilder({
                     {(control) => <Textarea {...control} rows={3} maxLength={ADS_PLAN_LIMITS.primaryTextMax} value={variant.primaryText} onChange={(e) => setVariant(index, { primaryText: e.target.value })} />}
                   </Field>
                   {counters.combined !== null && (
-                    <p className={cn('text-xs', counterClass(counters.combined) || 'text-muted-foreground')} data-testid={`variant-${index}-combined-count`}>
+                    <p className={cn('text-xs tabular-nums', counterClass(counters.combined) || 'text-muted-foreground')} data-testid={`variant-${index}-combined-count`}>
                       {t('campaigns.xPostCount', { count: String(counters.combined.count), max: String(counters.combined.max) })}
                     </p>
                   )}
@@ -511,7 +533,7 @@ export function CampaignBuilder({
         )}
       </fieldset>
 
-      <p className="text-sm font-medium text-foreground" data-testid="campaign-max-spend">
+      <p className="text-sm font-medium text-foreground tabular-nums" data-testid="campaign-max-spend">
         {spend !== null && currency !== null
           ? t('campaigns.maxSpend', { amount: f.money(spend.amount, currency), days: spend.days, daily: f.money(budgetTextOf(form.dailyBudget), currency) })
           : maxSpendHint(form) === 'dates'
@@ -527,22 +549,26 @@ export function CampaignBuilder({
         <div className="space-y-3">
           {errors.length > 0 && (
             <Alert variant="destructive" className="border-destructive/30 bg-destructive/10" data-testid="campaign-issues">
-              <p className="font-medium">{t('campaigns.issuesTitle')}</p>
-              <ul className="mt-1 list-disc space-y-0.5 pl-5 text-sm">
-                {errors.map((issue, i) => (
-                  <li key={`${issue.code}:${i}`}>{issueText(issue, root, f.date)}</li>
-                ))}
-              </ul>
+              <AlertTitle>{t('campaigns.issuesTitle')}</AlertTitle>
+              <AlertDescription>
+                <ul className="mt-1 list-disc space-y-0.5 pl-5 text-sm">
+                  {errors.map((issue) => (
+                    <li key={`${issue.code}:${issue.field ?? ''}:${JSON.stringify(issue.params)}`}>{issueText(issue, root, f.date)}</li>
+                  ))}
+                </ul>
+              </AlertDescription>
             </Alert>
           )}
           {warnings.length > 0 && (
             <Alert data-testid="campaign-warnings">
-              <p className="font-medium">{t('campaigns.warningsTitle')}</p>
-              <ul className="mt-1 list-disc space-y-0.5 pl-5 text-sm">
-                {warnings.map((issue, i) => (
-                  <li key={`${issue.code}:${i}`}>{issueText(issue, root, f.date)}</li>
-                ))}
-              </ul>
+              <AlertTitle>{t('campaigns.warningsTitle')}</AlertTitle>
+              <AlertDescription className="text-foreground">
+                <ul className="mt-1 list-disc space-y-0.5 pl-5 text-sm">
+                  {warnings.map((issue) => (
+                    <li key={`${issue.code}:${issue.field ?? ''}:${JSON.stringify(issue.params)}`}>{issueText(issue, root, f.date)}</li>
+                  ))}
+                </ul>
+              </AlertDescription>
             </Alert>
           )}
         </div>
@@ -561,11 +587,11 @@ export function CampaignBuilder({
             )}
             {draft && (
               <ConfirmDialog
-                render={<Button loading={discard.isPending} type="button" variant="ghost" size="lg" className={TOUCH_BUTTON} />}
                 destructive
                 title={t('campaigns.discardTitle')}
                 description={t('campaigns.discardBody', { name: draft.plan.name })}
                 confirm={t('campaigns.discard')}
+                render={<Button loading={discard.isPending} type="button" variant="ghost" size="lg" className={TOUCH_BUTTON} />}
                 onConfirm={() => {
                   discardAttempt.current = keyFor(discardAttempt.current, draft.id);
                   discard.mutate({ draftId: draft.id, idempotencyKey: discardAttempt.current.key });
@@ -669,11 +695,11 @@ function LaunchNote({ draft, canManage, slug }: { draft: AdsCampaignDraftView; c
               </Button>
             )}
             <ConfirmDialog
-              render={<Button loading={stop.isPending} type="button" variant="destructive" className={TOUCH_BUTTON} />}
               destructive
               title={t('campaigns.launchStopTitle')}
               description={t('campaigns.launchStopBody', { name: draft.plan.name })}
               confirm={t('campaigns.launchStop')}
+              render={<Button loading={stop.isPending} type="button" variant="destructive" className={TOUCH_BUTTON} />}
               onConfirm={() => {
                 attempt.current = keyFor(attempt.current, `stop:${launch.id}`);
                 stop.mutate({ launchId: launch.id, idempotencyKey: attempt.current.key });
@@ -702,11 +728,11 @@ function LaunchNote({ draft, canManage, slug }: { draft: AdsCampaignDraftView; c
       <p>{t('campaigns.launchQueued', { amount: f.money(launch.amount, launch.currency), from: f.date(launch.startOn), until: f.date(launch.commitUntil ?? launch.endOn) })}</p>
       {canManage && (
         <ConfirmDialog
-          render={<Button loading={cancel.isPending} type="button" variant="outline" className={cn('mt-2', TOUCH_BUTTON)} />}
           destructive
           title={t('campaigns.launchCancelTitle')}
           description={t('campaigns.launchCancelBody', { name: draft.plan.name })}
           confirm={t('campaigns.launchCancel')}
+          render={<Button loading={cancel.isPending} type="button" variant="outline" className={cn('mt-2', TOUCH_BUTTON)} />}
           onConfirm={() => {
             attempt.current = keyFor(attempt.current, `cancel:${launch.id}`);
             cancel.mutate({ launchId: launch.id, idempotencyKey: attempt.current.key });

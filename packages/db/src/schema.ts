@@ -1416,7 +1416,7 @@ export type CrmQuoteTable = Refine<
 export type CrmQuoteLineTable = Refine<G.CrmQuoteLineTable, { kind: (typeof QUOTE_LINE_KINDS)[number]; actor_origin: Generated<ActorOrigin> }>;
 // The sales order of an accepted quote (#2696, ADR-0050): confirmed until a person cancels it; a person records how the customer's yes arrived.
 export const SALES_ORDER_STATUSES = ['confirmed', 'cancelled'] as const;
-export const QUOTE_ACCEPTED_VIA = ['chat', 'email', 'phone', 'in_person', 'other'] as const;
+export const QUOTE_ACCEPTED_VIA = ['chat', 'email', 'phone', 'in_person', 'other', 'esign'] as const;
 export type CrmSalesOrderTable = Refine<
   G.CrmSalesOrderTable,
   { status: Generated<(typeof SALES_ORDER_STATUSES)[number]>; accepted_via: (typeof QUOTE_ACCEPTED_VIA)[number] | null }
@@ -3507,6 +3507,19 @@ export type SignCaSigningRequestTable = Refine<
     sub_filter: SignCaSubFilter | null;
   }
 >;
+export const SIGN_ANCHOR_PROVIDER_KINDS = ['none', 'opentimestamps', 'rfc3161_tsa', 'evm_json_rpc', 'custom'] as const;
+export type SignAnchorProviderKind = (typeof SIGN_ANCHOR_PROVIDER_KINDS)[number];
+export const SIGN_ANCHOR_STATUSES = ['pending', 'anchored', 'failed', 'skipped'] as const;
+export type SignAnchorStatus = (typeof SIGN_ANCHOR_STATUSES)[number];
+
+export type SignEnvelopeAnchorReceiptTable = Refine<
+  G.SignEnvelopeAnchorReceiptTable,
+  {
+    provider_kind: SignAnchorProviderKind;
+    status: Generated<SignAnchorStatus>;
+  }
+>;
+
 export const SIGN_INSTALLMENT_STATUSES = ['pending', 'paid', 'waived'] as const;
 export type SignInstallmentStatus = (typeof SIGN_INSTALLMENT_STATUSES)[number];
 
@@ -3801,6 +3814,7 @@ type Refined = Tables<{
   'ludy_sign.clause_snippet': SignClauseSnippetTable;
   'ludy_sign.deposit_profile': G.SignDepositProfileTable;
   'ludy_sign.envelope': SignEnvelopeTable;
+  'ludy_sign.envelope_anchor_receipt': SignEnvelopeAnchorReceiptTable;
   'ludy_sign.envelope_approval_step': SignEnvelopeApprovalStepTable;
   'ludy_sign.envelope_comment': SignEnvelopeCommentTable;
   'ludy_sign.envelope_deposit': SignEnvelopeDepositTable;

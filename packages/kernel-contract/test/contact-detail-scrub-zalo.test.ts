@@ -73,6 +73,8 @@ describe('scrubContactDetails: a number next to a removed link, with a word or l
     }
   });
 
+  // The unit project (vitest.config.ts) sets no testTimeout, so vitest's default of 5 s applies, and the tests below run several large inputs one after another: on a busy shard the total can pass 5 s although the time bounds in the
+  // tests still hold. Each has its own limit of 60 s, as in #9173; the time bounds in the tests decide whether the scrub is linear.
   it('stays linear on 200k characters of links, short words and numbers in front of and behind each other', () => {
     for (const unit of ['zalo.me em 912/345/678 ', '912/345/678 zalo.me ', 'zalo.me x912/345/678 ', 'zalo.me em em em em ', 'em em zalo.me em em zalo.me ', '912/345/678 912/345/678 zalo.me ', 'a@example.com a ', '1 2 3 4 5 6 zalo.me ', 'zalo.me 1 2 3 4 5 6 ', 'zalo.me ab1/2x3/4y5/6z7 ', 'zalo.me aa bb cc dd ee ff gg 9 ', '1x2x3x4x5x6x7x8 zalo.me ', 'a.co x1/2/3/4/5/6/7 em ', '- | - zalo.me - | - ', '18/12 9:30 zalo.me 18/12 9:30 ', '-@-.- 1 -@-.- 1 ']) {
       const text = unit.repeat(Math.ceil(200_000 / unit.length)).slice(0, 200_000);
@@ -80,7 +82,7 @@ describe('scrubContactDetails: a number next to a removed link, with a word or l
       scrubContactDetails(`${text}x`, 200);
       expect(Date.now() - started, unit).toBeLessThan(3000);
     }
-  });
+  }, 60_000);
 });
 
 describe('scrubContactDetails: letters glued after or inside the number, more and longer gap words, four or more glued letters (#9156)', () => {
@@ -190,7 +192,7 @@ describe('scrubContactDetails: the digits next to a removed link are read as one
       scrubContactDetails(`${text}x`, 200);
       expect(Date.now() - started, unit).toBeLessThan(3000);
     }
-  });
+  }, 60_000);
 
   it('stays linear on a long run of signs inside a token next to a link (review of #9172: the regular expressions that trimmed the signs at the ends of a token were quadratic)', () => {
     for (const sign of ['.', ')', ',', ':']) {
@@ -201,6 +203,129 @@ describe('scrubContactDetails: the digits next to a removed link are read as one
         expect(Date.now() - started, `${edge}${sign}`).toBeLessThan(3000);
       }
     }
+  }, 60_000);
+});
+
+describe('scrubContactDetails: the same short word, or a single letter, between the groups of a number (#9186)', () => {
+  it('holds a number whose groups are joined by the same short word or by single letters', () => {
+    for (const text of [
+      'zalo.me 912 em 345 em 678',
+      'zalo.me 0912 nh\u00e9 345 nh\u00e9 678',
+      'zalo.me 0912 x 345 x 678',
+      'zalo.me 09 50 em 88 21 38',
+      'zalo.me 0912 a 345 b 678',
+      '912 em 345 em 678 zalo.me',
+      'zalo.me em 912 em 345 em 678',
+      'a@example.com 0912 x 345 y 678 nh\u00e9',
+    ]) {
+      expect(scrubContactDetails(text, 300), text).toBe('');
+    }
+  });
+
+  it('leaves alone figures that are joined by different words, by a conjunction or by a unit', () => {
+    for (const text of [
+      'https://shop.vn \u0111\u01a1n 12345 v\u00e0 6789',
+      'https://shop.vn l\u00f4 2024 s\u1ed1 1234 kho 5',
+      'M\u00e3 HD 2026 s\u1ed1 001245 https://hd.vn',
+      'zalo.me/g/abc nh\u00f3m 12 l\u1edbp 2026 c\u00f3 45 em',
+      'zalo.me g\u00f3i 12 v\u00e0 34 v\u00e0 56 v\u00e0 789',
+      // Quantities with their unit and sizes with their unit (review of #9191).
+      'xem zalo.me 2083 c\u00e1i 13 c\u00e1i 99 c\u00e1i 9 c\u00e1i',
+      'https://shop.vn 15 kg 20 kg 30 kg 100 kg',
+      'https://shop.vn 12 tr 150 tr 2500 tr',
+      'https://shop.vn 5 g\u00f3i 10 g\u00f3i 20 g\u00f3i 100 g\u00f3i 500 g\u00f3i',
+      'https://shop.vn t\u1ee7 1200 x 600 x 1800 mm',
+      'T\u1ee7 1200 x 600 x 1800 mm, xem https://shop.vn',
+      'm\u00e0n 1920 x 1080 x 144 Hz zalo.me',
+      // Sizes and rooms that do not have the shape of a phone number (the shape gate of the PO review of #9191).
+      'khung 2000 x 1000 x 50 zalo.me',
+      'zalo.me ph\u00f2ng 101 a 102 b 103 c',
+      'https://shop.vn 8917 b\u1ed9 69 b\u1ed9 67 b\u1ed9 848 b\u1ed9',
+    ]) {
+      expect(scrubContactDetails(text, 300), text).not.toBe('');
+    }
+  });
+
+  it('stays linear on 200k characters of figures joined by short words', () => {
+    for (const unit of ['zalo.me 1 em 2 em 3 em ', '1 a 2 b 3 c zalo.me ', 'zalo.me 12 x 34 x 56 x 78 x ', 'a 1 a 2 a 3 a 4 zalo.me ', 'zalo.me xem m\u1eabu t\u1ee7 g\u1ed7 cao 800 x 600 x 180 mm ', 'zalo.me 0912 x 345 x 678 kg ', 'zalo.me 1 - - - 2 x 3 x 4 - - - kg ', 'zalo.me +84 912 x 345 x 678 kg ', 'nh\u00e9 anh ch\u1ecb \u01a1i xem 0 x 912 x 345 x 678 kg zalo.me ']) {
+      const text = unit.repeat(Math.ceil(200_000 / unit.length)).slice(0, 200_000);
+      const started = Date.now();
+      scrubContactDetails(`${text}x`, 200);
+      expect(Date.now() - started, unit).toBeLessThan(3000);
+    }
+  }, 60_000);
+});
+
+describe('scrubContactDetails: a unit next to the groups, the window that ends before it (#9192)', () => {
+  it('holds a number with its 0 whatever unit or counting word stands next to it', () => {
+    for (const text of [
+      'zalo.me 0912 x 345 x 678 kg',
+      'zalo.me kg 0912 x 345 x 678',
+      'zalo.me 0912 m 345 m 678',
+      'zalo.me 0912 con 345 con 678',
+      'zalo.me 0912 h 345 h 678',
+      'zalo.me 0912 em 345 em 678 c\u00e1i',
+      'zalo.me 0912 x 345 x 678 th\u00f9ng',
+      '0912 c\u00e2y 345 c\u00e2y 678 zalo.me',
+    ]) {
+      expect(scrubContactDetails(text, 300), text).toBe('');
+    }
+  });
+
+  it('still holds a number with its 0 or its 84 when the unit stands past the window, and any number when the word behind it is a long one', () => {
+    for (const text of [
+      'zalo.me xem m\u1eabu t\u1ee7 g\u1ed7 cao 0912 x 345 x 678 mm',
+      'zalo.me xem m\u1eabu t\u1ee7 g\u1ed7 cao 84912 x 345 x 678 mm',
+      'zalo.me xem m\u1eabu t\u1ee7 g\u1ed7 cao 912 x 345 x 678 th\u00f9ng',
+      'zalo.me 912 x 345 x 678 th\u00f9ng',
+      // Past the window only an x between the groups counts (the independent review of #9266): other letters and the same word stay held.
+      'https://shop.vn w w w w w 886 y 3610 y 31 kg',
+      'https://shop.vn w w w w w 886 em 3610 em 31 kg',
+      'https://shop.vn xem m\u1eabu t\u1ee7 g\u1ed7 cao 989 y 186 y 113 mm',
+    ]) {
+      expect(scrubContactDetails(text, 300), text).toBe('');
+    }
+  });
+
+  it('keeps sizes with their unit whatever number of words stands in front of them', () => {
+    const words = ['xem', 'm\u1eabu', 't\u1ee7', 'g\u1ed7', 'cao', 'gi\u00e1', 'r\u1ebb', 'b\u00e0n', 'gh\u1ebf'];
+    for (let count = 0; count <= words.length; count += 1) {
+      const text = `https://shop.vn ${words.slice(0, count).join(' ')} 800 x 600 x 180 mm`;
+      expect(scrubContactDetails(text, 300), text).toContain('800 x 600 x 180 mm');
+    }
+    expect(scrubContactDetails('t\u1ee7 g\u1ed7 cao 800 x 600 x 180 mm, xem m\u1eabu gi\u00e1 r\u1ebb https://shop.vn', 300)).toContain('800 x 600 x 180 mm');
   });
 });
 
+describe('scrubContactDetails: a leading 0 out of the window, a + in front of the number (#9269)', () => {
+  it('holds a number whose 0 or whose first group is just out of the window when a unit stands next to it', () => {
+    for (const text of [
+      'sdt 0 x 912 x 345 x 678 kg nh\u00e9 anh ch\u1ecb \u01a1i zalo.me',
+      'sdt 0 912 x 345 x 678 kg nh\u00e9 anh ch\u1ecb \u01a1i zalo.me',
+      'sdt 84 x 912 x 345 x 678 kg nh\u00e9 anh ch\u1ecb \u01a1i zalo.me',
+      'g\u1ecdi 0 912 x 345 x 678 mm nh\u00e9 anh ch\u1ecb \u01a1i a@example.com',
+      's\u1ed1 0 x 912 x 345 x 678 h nh\u00e9 anh ch\u1ecb \u01a1i zalo.me',
+    ]) {
+      expect(scrubContactDetails(text, 300), text).toBe('');
+    }
+  });
+
+  it('holds a number with a + in front of it whatever unit stands next to it', () => {
+    for (const text of [
+      'zalo.me +84 912 x 345 x 678 kg',
+      'zalo.me +84 912 c\u00e1i 345 c\u00e1i 678',
+      'zalo.me + 84 912 x 345 x 678 kg',
+      'zalo.me (+84) 912 x 345 x 678 mm',
+      '+84 912 m 345 m 678 zalo.me',
+    ]) {
+      expect(scrubContactDetails(text, 300), text).toBe('');
+    }
+  });
+
+  it('keeps sizes that are no phone number whatever stands next to them or past the window', () => {
+    // The release of a 9-digit size next to a unit ("593 x 390 x 182 mm 36", "8 kg + 518 x 822 x 340 mm", "5 x 800 x 600 x 180 mm") is the rule of #9266 and is not asserted here: a test must not require a phone-shaped figure to be returned.
+    expect(scrubContactDetails('https://shop.vn m\u1eabu gi\u00e1 t\u1ee7 r\u1ebb 120 x 60 x 75 cm 36', 300)).toContain('120 x 60 x 75 cm');
+    expect(scrubContactDetails('8 kg + 51 x 82 x 34 mm cao xem t\u1ea7ng www.acme.vn', 300)).toContain('51 x 82 x 34 mm');
+    expect(scrubContactDetails('zalo.me k\u1ec7 c\u00e1i 215 x 155 x 651 x 216 x 205 x 132 x 4 x 255 x 125', 300)).not.toBe('');
+  });
+});

@@ -19,9 +19,9 @@
 // more chips than it shows has a "+N" button opening a dialog with every post and channel of the day, their times and
 // statuses, each with its link, its "Đặt ngày" or slot, and a tick for the bulk bar. A drop while a move is still
 // running is refused and said so (#1044). The Social home keeps the month or week and its day in the address (#1300).
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, type InfiniteData, type QueryKey } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
-import { useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react';
 import { occasionsBetween, type Occasion } from '@ludy/mod-social/contract';
 import { useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
@@ -29,16 +29,22 @@ import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Dialog, DialogContent, DialogTitle } from '@ludy/ui/components/dialog';
+import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { RepeatIcon } from '@ludy/ui/components/repeat-icon';
+import { SegmentedControl, SegmentedControlItem } from '@ludy/ui/components/segmented-control';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/tooltip';
 import { cn } from '@ludy/ui/lib/utils';
+import { MoreHorizontalIcon } from './sign/sign-icons.tsx';
 import { DateInput } from './date-input.tsx';
 import { TimeInput } from './time-input.tsx';
 import { UnansweredComments, UnansweredProvider } from './social-unanswered.tsx';
 import { ErrorText, Spinner } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { isSameOrgForCache, isStageOrArchivedPostsKey } from '../lib/optimistic-session.ts';
 import { providerName, VARIANT_TONE, variantStatusKey, variantTone } from '../lib/social.ts';
 import { BEST_TIME_DAYS, bestSlotSearch, channelBestTimes, knownZone, listedPosts, takenTimes, weekBestSlots, type BestTimeSuggestion } from '../lib/social-best-time.ts';
 import {
@@ -117,6 +123,152 @@ const NO_POSTS: Post[] = [];
 
 const groupText = (group: CalendarGroup, empty: string) => excerpt((group.items[0] as CalendarItem).v.effective.body) || empty;
 
+function isUndatedQueryKey(key: QueryKey): boolean {
+  if (key.includes('undated')) return true;
+  return key.some((part) => {
+    if (typeof part !== 'object' || part === null) return false;
+    const obj = part as { undated?: unknown; input?: { undated?: unknown } };
+    return obj.undated === true || obj.input?.undated === true;
+  });
+}
+
+function isInfinitePostData(data: unknown): data is InfiniteData<Post[]> {
+  return typeof data === 'object' && data !== null && 'pages' in data && Array.isArray((data as InfiniteData<Post[]>).pages);
+}
+
+function mapPostListData(data: unknown, fn: (post: Post) => Post | null): unknown {
+  if (Array.isArray(data)) {
+    const next: Post[] = [];
+    for (const p of data as Post[]) {
+      const res = fn(p);
+      if (res) next.push(res);
+    }
+    return next;
+  }
+  if (isInfinitePostData(data)) {
+    return {
+      ...data,
+      pages: data.pages.map((page) => {
+        const next: Post[] = [];
+        for (const p of page) {
+          const res = fn(p);
+          if (res) next.push(res);
+        }
+        return next;
+      }),
+    };
+  }
+  return data;
+}
+
+function extractPost(data: unknown, postId: string): Post | undefined {
+  if (Array.isArray(data)) return (data as Post[]).find((p) => p.id === postId);
+  if (isInfinitePostData(data)) {
+    for (const page of data.pages) {
+      const hit = page.find((p) => p.id === postId);
+      if (hit) return hit;
+    }
+  }
+  return undefined;
+}
+
+type PostSnapshot = { key: QueryKey; undated: boolean; post: Post | undefined };
+
+function capturePostSnapshots(postId: string): { snapshots: PostSnapshot[]; foundPost: Post | undefined } {
+  const snapshots: PostSnapshot[] = [];
+  let foundPost: Post | undefined;
+  for (const [key, data] of queryClient.getQueriesData({ queryKey: orpc.social.posts.key() })) {
+    if (isStageOrArchivedPostsKey(key)) continue;
+    const post = extractPost(data, postId);
+    if (post && !foundPost) foundPost = post;
+    snapshots.push({ key, undated: isUndatedQueryKey(key), post });
+  }
+  return { snapshots, foundPost };
+}
+
+const PLANNED_STATUSES: ReadonlySet<string> = new Set(['draft', 'in_review', 'changes_requested', 'approved']);
+
+function keyHasConnectionId(key: QueryKey, connId: string): boolean {
+  return key.some((part) => {
+    if (!part || typeof part !== 'object') return false;
+    const obj = part as { connectionId?: unknown; input?: unknown };
+    if (obj.connectionId === connId) return true;
+    return Boolean(
+      obj.input &&
+        typeof obj.input === 'object' &&
+        'connectionId' in obj.input &&
+        (obj.input as { connectionId?: unknown }).connectionId === connId,
+    );
+  });
+}
+
+function rollbackPostSnapshots(snapshots: readonly PostSnapshot[] | undefined, postId: string) {
+  if (!snapshots) return;
+  for (const snap of snapshots) {
+    queryClient.setQueryData(snap.key, (current: unknown) => {
+      if (!current) return current;
+      if (snap.post === undefined) {
+        return mapPostListData(current, (p) => (p.id === postId ? null : p));
+      }
+      if (Array.isArray(current)) {
+        const list = current as Post[];
+        return list.some((p) => p.id === postId) ? list.map((p) => (p.id === postId ? snap.post! : p)) : [...list, snap.post];
+      }
+      return mapPostListData(current, (p) => (p.id === postId ? snap.post! : p));
+    });
+  }
+}
+
+function applyPostPlan(post: Post, scheduledAt: string, plannedVariantIds?: ReadonlySet<string>): Post {
+  const oldMs = post.scheduledAt ? Date.parse(post.scheduledAt) : null;
+  return {
+    ...post,
+    scheduledAt,
+    variants: post.variants.map((v) => {
+      if (!PLANNED_STATUSES.has(v.status)) return v;
+      if (plannedVariantIds) {
+        return plannedVariantIds.has(v.id) ? { ...v, effectiveAt: scheduledAt } : v;
+      }
+      const vMs = v.effectiveAt ? Date.parse(v.effectiveAt) : null;
+      const followsOld = oldMs !== null && vMs !== null && vMs === oldMs;
+      return v.effectiveAt === null || followsOld ? { ...v, effectiveAt: scheduledAt } : v;
+    }),
+  };
+}
+
+function applySlotToPost(post: Post, variantId: string, slotAt: string): Post {
+  return {
+    ...post,
+    variants: post.variants.map((v) =>
+      v.id === variantId ? { ...v, status: 'scheduled' as const, effectiveAt: slotAt, queueSlotAt: slotAt } : v,
+    ),
+  };
+}
+
+function applyCalendarOptimisticPost(
+  snapshots: readonly PostSnapshot[],
+  calendarKey: QueryKey,
+  postId: string,
+  updater: (post: Post) => Post,
+  promoteFromUndated: boolean,
+  sourcePost: Post | undefined,
+) {
+  for (const snap of snapshots) {
+    queryClient.setQueryData(snap.key, (current: unknown) => {
+      if (snap.undated && promoteFromUndated) {
+        return mapPostListData(current, (p) => (p.id === postId ? null : p));
+      }
+      if (promoteFromUndated && sourcePost && JSON.stringify(snap.key) === JSON.stringify(calendarKey) && Array.isArray(current)) {
+        const list = current as Post[];
+        return list.some((p) => p.id === postId)
+          ? list.map((p) => (p.id === postId ? updater(p) : p))
+          : [...list, updater(sourcePost)];
+      }
+      return mapPostListData(current, (p) => (p.id === postId ? updater(p) : p));
+    });
+  }
+}
+
 // One chip per post and minute (#1220): the time, the channel (or how many), the statuses in words and the text.
 // picked: null shows a link to the post (dragged when a channel of it may move: scheduled ones by owners and admins,
 // planned drafts by members too); true or false, picking (#1057), where a click ticks or unticks the chip's post for
@@ -148,6 +300,7 @@ export function Chip({
 }) {
   const t = useTranslations('social');
   const f = useFormat();
+  const descId = useId();
   const start = (e: DragEvent) => {
     e.dataTransfer.setData('text/plain', `group:${group.key}`);
     e.dataTransfer.effectAllowed = 'move';
@@ -162,7 +315,7 @@ export function Chip({
   const statuses = groupStatuses(group)
     .map((s) => t(`status.${s.key}`))
     .join(', ');
-  const title = [
+  const detailText = [
     time,
     group.items.map((i) => `${channelLabel(i, names)}: ${t(`status.${variantStatusKey(i.v)}`)}`).join('; '),
     group.planned ? t('calendar.planned') : null,
@@ -200,46 +353,83 @@ export function Chip({
   );
   if (picked !== null) {
     return (
-      <button
-        type="button"
-        aria-pressed={picked}
-        title={title}
-        onClick={onToggle}
-        data-testid="calendar-chip"
-        className={cn(look, 'w-full text-left focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none', picked && 'border-primary ring-2 ring-primary/60')}
-      >
-        {content}
-      </button>
+      <>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <button
+                type="button"
+                aria-pressed={picked}
+                aria-describedby={descId}
+                onClick={onToggle}
+                data-testid="calendar-chip"
+                className={cn(look, 'w-full text-left focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none', picked && 'border-primary ring-2 ring-primary/60')}
+              />
+            }
+          >
+            {content}
+          </TooltipTrigger>
+          <TooltipContent>{detailText}</TooltipContent>
+        </Tooltip>
+        <span id={descId} className="sr-only">
+          {detailText}
+        </span>
+      </>
     );
   }
   const link = (
-    <Link
-      to="/$slug/social/$id"
-      params={{ slug, id: group.post.id }}
-      draggable={draggable}
-      onDragStart={draggable ? start : undefined}
-      onDragEnd={draggable ? onDragEnd : undefined}
-      title={title}
-      data-testid="calendar-chip"
-      data-channels={group.items.length}
-      className={cn(look, 'focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none', onPlan && 'min-w-0 flex-1', draggable && 'cursor-grab active:cursor-grabbing')}
-    >
-      {content}
-    </Link>
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Link
+            to="/$slug/social/$id"
+            params={{ slug, id: group.post.id }}
+            draggable={draggable}
+            onDragStart={draggable ? start : undefined}
+            onDragEnd={draggable ? onDragEnd : undefined}
+            aria-describedby={descId}
+            data-testid="calendar-chip"
+            data-channels={group.items.length}
+            className={cn(look, 'focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none', onPlan && 'min-w-0 flex-1', draggable && 'cursor-grab active:cursor-grabbing')}
+          />
+        }
+      >
+        {content}
+      </TooltipTrigger>
+      <TooltipContent>{detailText}</TooltipContent>
+    </Tooltip>
   );
-  if (!onPlan) return link;
+  if (!onPlan) {
+    return (
+      <>
+        {link}
+        <span id={descId} className="sr-only">
+          {detailText}
+        </span>
+      </>
+    );
+  }
   return (
     <div className="group/chip flex items-center gap-0.5">
       {link}
-      <button
-        type="button"
-        onClick={onPlan}
-        aria-label={t(`calendar.${menu}Of`, { text })}
-        title={t(`calendar.${menu}`)}
-        className="inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center rounded px-1 text-xs text-subtle-foreground opacity-0 group-hover/chip:opacity-100 hover:text-foreground focus-visible:opacity-100 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:opacity-100 max-md:min-h-11 max-md:min-w-11"
-      >
-        ⋯
-      </button>
+      <span id={descId} className="sr-only">
+        {detailText}
+      </span>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <button
+              type="button"
+              onClick={onPlan}
+              aria-label={t(`calendar.${menu}Of`, { text })}
+              className="inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center rounded px-1 text-xs text-subtle-foreground opacity-0 group-hover/chip:opacity-100 hover:text-foreground focus-visible:opacity-100 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:opacity-100 max-md:min-h-11 max-md:min-w-11"
+            />
+          }
+        >
+          <MoreHorizontalIcon className="size-3.5" />
+        </TooltipTrigger>
+        <TooltipContent>{t(`calendar.${menu}`)}</TooltipContent>
+      </Tooltip>
     </div>
   );
 }
@@ -249,21 +439,38 @@ function OccasionChip({ occasion, onStart }: { occasion: Occasion; onStart: (o: 
   const t = useTranslations('social.occasions');
   const open = occasionStart(occasion.date) !== null;
   const name = t(`names.${occasion.id as 'tet'}`);
+  const tooltipText = open ? t('draftFor', { name }) : name;
+  const labelNode = <span className="truncate">{name}</span>;
+  const buttonProps = {
+    type: 'button' as const,
+    disabled: !open,
+    onClick: () => onStart(occasion),
+    'data-testid': 'occasion-chip',
+    'aria-label': open ? tooltipText : undefined,
+    className: cn(
+      'flex w-full items-center rounded-md px-1.5 py-0.5 text-left text-xs font-medium pointer-coarse:min-h-11 max-md:min-h-11 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none',
+      occasion.kind === 'shopping' ? 'bg-warning/15 text-foreground' : 'bg-primary/10 text-foreground',
+      open ? 'hover:ring-1 hover:ring-ring/60' : 'cursor-default opacity-70',
+    ),
+  };
   return (
-    <button
-      type="button"
-      disabled={!open}
-      onClick={() => onStart(occasion)}
-      data-testid="occasion-chip"
-      title={open ? t('draftFor', { name }) : name}
-      className={cn(
-        'flex w-full items-center rounded-md px-1.5 py-0.5 text-left text-xs font-medium pointer-coarse:min-h-11 max-md:min-h-11 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none',
-        occasion.kind === 'shopping' ? 'bg-warning/15 text-foreground' : 'bg-primary/10 text-foreground',
-        open ? 'hover:ring-1 hover:ring-ring/60' : 'cursor-default opacity-70',
+    <Tooltip>
+      {open ? (
+        <TooltipTrigger render={<button {...buttonProps} />}>{labelNode}</TooltipTrigger>
+      ) : (
+        <TooltipTrigger
+          render={
+            <span
+              tabIndex={0}
+              className="block w-full rounded-md focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+            />
+          }
+        >
+          <button {...buttonProps}>{labelNode}</button>
+        </TooltipTrigger>
       )}
-    >
-      <span className="truncate">{name}</span>
-    </button>
+      <TooltipContent>{tooltipText}</TooltipContent>
+    </Tooltip>
   );
 }
 
@@ -272,25 +479,32 @@ function OccasionChip({ occasion, onStart }: { occasion: Occasion; onStart: (o: 
 function SlotChip({ slot, paused, over, onDragOver, onDragLeave, onDrop }: { slot: OpenSlot; paused: boolean; over: boolean; onDragOver: ((e: DragEvent) => void) | undefined; onDragLeave: () => void; onDrop: ((e: DragEvent) => void) | undefined }) {
   const t = useTranslations('social.calendar');
   const f = useFormat();
-  const title = [`${f.time(slot.at)} · ${t('slotOpen')}`, slot.label ? t('slotKept', { label: slot.label }) : null, paused ? t('slotPaused') : null].filter(Boolean).join(' · ');
+  const detailText = [`${f.time(slot.at)} · ${t('slotOpen')}`, slot.label ? t('slotKept', { label: slot.label }) : null, paused ? t('slotPaused') : null].filter(Boolean).join(' · ');
   return (
-    <div
-      data-testid="open-slot"
-      data-slot={slot.at}
-      title={title}
-      onDragOver={onDragOver}
-      onDragLeave={onDragLeave}
-      onDrop={onDrop}
-      className={cn(
-        'block truncate rounded-md border border-dashed bg-muted/40 px-1.5 py-0.5 text-xs text-subtle-foreground',
-        paused && 'opacity-50',
-        over && 'border-primary bg-primary/10 text-foreground',
-      )}
-    >
-      <span className="font-mono tabular-nums">{f.time(slot.at)}</span> {t('slotOpen')}
-      {slot.label && <span> · {slot.label}</span>}
-      {paused && <span className="sr-only"> · {t('slotPaused')}</span>}
-    </div>
+    <Tooltip>
+      <TooltipTrigger
+        data-slot={slot.at}
+        render={
+          <div
+            data-testid="open-slot"
+            data-slot={slot.at}
+            onDragOver={onDragOver}
+            onDragLeave={onDragLeave}
+            onDrop={onDrop}
+            className={cn(
+              'block truncate rounded-md border border-dashed bg-muted/40 px-1.5 py-0.5 text-xs text-subtle-foreground',
+              paused && 'opacity-50',
+              over && 'border-primary bg-primary/10 text-foreground',
+            )}
+          />
+        }
+      >
+        <span className="font-mono tabular-nums">{f.time(slot.at)}</span> {t('slotOpen')}
+        {slot.label && <span> · {slot.label}</span>}
+        {paused && <span className="sr-only"> · {t('slotPaused')}</span>}
+      </TooltipTrigger>
+      <TooltipContent>{detailText}</TooltipContent>
+    </Tooltip>
   );
 }
 
@@ -299,21 +513,36 @@ function SlotChip({ slot, paused, over, onDragOver, onDragLeave, onDrop }: { slo
 function BestSlotChip({ slot, onStart }: { slot: BestTimeSuggestion; onStart: (slot: BestTimeSuggestion) => void }) {
   const t = useTranslations('social.calendar');
   const f = useFormat();
+  const hintId = useId();
   const iso = new Date(slot.at).toISOString();
+  const hint = t('bestSlotHint', { engagement: f.number(Math.round(slot.engagement)), posts: String(slot.posts) });
   return (
-    <button
-      type="button"
-      data-testid="best-slot"
-      data-slot={iso}
-      title={t('bestSlotHint', { engagement: f.number(Math.round(slot.engagement)), posts: String(slot.posts) })}
-      aria-label={t('bestSlotStart', { time: f.time(iso) })}
-      onClick={() => onStart(slot)}
-      className="flex w-full items-center rounded-md border border-dashed border-primary/50 bg-primary/5 px-1.5 py-0.5 text-left text-xs text-primary hover:bg-primary/10 pointer-coarse:min-h-11 max-md:min-h-11 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
-    >
-      <span className="truncate">
-        <span className="font-mono tabular-nums">{f.time(iso)}</span> {t('bestSlot')}
+    <>
+      <Tooltip>
+        <TooltipTrigger
+          data-slot={iso}
+          render={
+            <button
+              type="button"
+              data-testid="best-slot"
+              data-slot={iso}
+              aria-describedby={hintId}
+              aria-label={t('bestSlotStart', { time: f.time(iso) })}
+              onClick={() => onStart(slot)}
+              className="flex w-full items-center rounded-md border border-dashed border-primary/50 bg-primary/5 px-1.5 py-0.5 text-left text-xs text-primary hover:bg-primary/10 pointer-coarse:min-h-11 max-md:min-h-11 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+            />
+          }
+        >
+          <span className="truncate">
+            <span className="font-mono tabular-nums">{f.time(iso)}</span> {t('bestSlot')}
+          </span>
+        </TooltipTrigger>
+        <TooltipContent>{hint}</TooltipContent>
+      </Tooltip>
+      <span id={hintId} className="sr-only">
+        {hint}
       </span>
-    </button>
+    </>
   );
 }
 
@@ -367,7 +596,7 @@ function UndatedList({
                 </Link>
                 {channels && <span className="block truncate text-xs text-subtle-foreground">{channels}</span>}
               </span>
-              <Button size="sm" variant="outline" aria-label={t('calendar.setDateOf', { text })} onClick={() => onPlan(p, text)}>
+              <Button size="sm" variant="outline" className="max-md:min-h-11" aria-label={t('calendar.setDateOf', { text })} onClick={() => onPlan(p, text)}>
                 {t('calendar.setDate')}
               </Button>
             </li>
@@ -453,11 +682,11 @@ function PlanEditor({
             </NativeSelect>
           </div>
           <div className="flex gap-2">
-            <Button type="submit" size="sm" disabled={busy}>
+            <Button type="submit" size="sm" className="max-md:min-h-11" disabled={busy}>
               {t(schedules ? 'slotSchedule' : 'slotPlan')}
             </Button>
             {!target.dates && (
-              <Button type="button" size="sm" variant="ghost" onClick={onClose}>
+              <Button type="button" size="sm" variant="ghost" className="max-md:min-h-11" onClick={onClose}>
                 {t('planCancel')}
               </Button>
             )}
@@ -496,10 +725,10 @@ function PlanEditor({
             <TimeInput id="plan-time" required value={time} onChange={setTime} className="w-28" />
           </div>
           <div className="flex gap-2">
-            <Button type="submit" size="sm" disabled={busy}>
+            <Button type="submit" size="sm" className="max-md:min-h-11" disabled={busy}>
               {t('setDate')}
             </Button>
-            <Button type="button" size="sm" variant="ghost" onClick={onClose}>
+            <Button type="button" size="sm" variant="ghost" className="max-md:min-h-11" onClick={onClose}>
               {t('planCancel')}
             </Button>
           </div>
@@ -598,7 +827,7 @@ export function DayDialog({
           <DialogTitle ref={heading} tabIndex={-1} className="text-sm font-medium text-foreground outline-none first-letter:uppercase">
             {title}
           </DialogTitle>
-          <Button size="sm" variant="ghost" onClick={onClose}>
+          <Button size="sm" variant="ghost" className="max-md:min-h-11" onClick={onClose}>
             {t('calendar.dayClose')}
           </Button>
         </div>
@@ -688,7 +917,9 @@ export function SocialCalendar({
   const setAnchor = (day: Date) => setPeriod({ view: shownPeriod.view, date: dayId(day) === dayId(new Date()) ? undefined : dayId(day) });
   const days = useMemo(() => viewDays(view, anchor), [view, anchor]);
   const range = useMemo(() => ({ from: (days[0] as Date).toISOString(), to: addDays(days.at(-1) as Date, 1).toISOString() }), [days]);
-  const posts = useQuery(orpc.social.posts.list.queryOptions({ input: { ...range, ...filters, limit: 200 } }));
+  const postsQueryOpts = orpc.social.posts.list.queryOptions({ input: { ...range, ...filters, limit: 200 } });
+  const posts = useQuery(postsQueryOpts);
+  const calendarKey = postsQueryOpts.queryKey;
   const connectionId = filters.connectionId;
   // Under a channel filter, only that channel's chips (#1044); a post's channels at one time are one chip (#1220).
   const groups = useMemo(() => calendarGroups(calendarItems(posts.data ?? [], connectionId)), [posts.data, connectionId]);
@@ -779,6 +1010,21 @@ export function SocialCalendar({
   const [moved, setMoved] = useState<GroupMoveResult | null>(null);
   // A drop while a move is still running, said rather than dropped silently (#1044).
   const [blocked, setBlocked] = useState(false);
+  const pendingPostsRef = useRef<Set<string>>(new Set());
+  const [pendingPosts, setPendingPosts] = useState<ReadonlySet<string>>(() => new Set());
+  const activeSessionRef = useRef({ slug, mounted: true });
+  activeSessionRef.current.slug = slug;
+  useEffect(() => {
+    activeSessionRef.current.mounted = true;
+    return () => {
+      activeSessionRef.current.mounted = false;
+    };
+  }, []);
+  const markPending = (postId: string, active: boolean) => {
+    if (active) pendingPostsRef.current.add(postId);
+    else pendingPostsRef.current.delete(postId);
+    if (activeSessionRef.current.mounted) setPendingPosts(new Set(pendingPostsRef.current));
+  };
   // Picking posts for the bulk bar (#1057): a post leaves the selection when it leaves the month or week shown.
   const [picking, setPicking] = useState(false);
   const [picked, setPicked] = useState<Set<string>>(new Set());
@@ -790,50 +1036,236 @@ export function SocialCalendar({
       else next.add(postId);
       return next;
     });
-  // A chip's channels moved by a drag (#1220): each scheduled one with the time it was shown at (#956), then the drafts'
-  // planned time; runGroupMove keeps each refusal for the result.
+  // A chip's channels moved by a drag (#1220): optimistic reschedule/plan across cache queries, rolling back only failed items.
   const move = useMutation({
-    mutationFn: (m: GroupMove) =>
-      runGroupMove(m, {
+    mutationFn: async (m: GroupMove) => {
+      let planRevision: number | undefined;
+      const result = await runGroupMove(m, {
         reschedule: (request) => client.social.variants.reschedule(request),
-        plan: (request) => client.social.posts.update(request),
-      }),
-    onSuccess: (result) => setMoved(result),
-    onSettled: () => {
-      setBlocked(false);
-      void queryClient.invalidateQueries();
+        plan: async (request) => {
+          const res = await client.social.posts.update(request);
+          planRevision = res.revision;
+          return res;
+        },
+      });
+      return { result, planRevision };
+    },
+    onMutate: async (m) => {
+      const sessionSlug = activeSessionRef.current.slug;
+      const postId = m.plan?.request.postId ?? m.reschedules[0]?.item.post.id ?? '';
+      if (postId) markPending(postId, true);
+      await queryClient.cancelQueries({ queryKey: orpc.social.posts.key() });
+      const { snapshots } = postId ? capturePostSnapshots(postId) : { snapshots: [] };
+      const resMap = new Map(m.reschedules.map((r) => [r.request.variantId, r.request.at]));
+      const plannedIds = m.plan ? new Set([...m.plan.items, ...m.plan.outside].map((i) => i.v.id)) : undefined;
+      if (postId) {
+        applyCalendarOptimisticPost(
+          snapshots,
+          calendarKey,
+          postId,
+          (post) => {
+            const base = m.plan ? applyPostPlan(post, m.plan.request.scheduledAt, plannedIds) : post;
+            if (resMap.size === 0) return base;
+            return {
+              ...base,
+              variants: base.variants.map((v) => {
+                const nextAt = resMap.get(v.id);
+                return nextAt ? { ...v, effectiveAt: nextAt } : v;
+              }),
+            };
+          },
+          false,
+          undefined,
+        );
+      }
+      return { sessionSlug, postId, snapshots, resMap, plannedIds };
+    },
+    onSuccess: ({ result, planRevision }, m, ctx) => {
+      if (!isSameOrgForCache(activeSessionRef.current, ctx?.sessionSlug)) return;
+      if (ctx?.postId && (result.refused.length > 0 || planRevision !== undefined)) {
+        if (result.refused.length > 0) rollbackPostSnapshots(ctx.snapshots, ctx.postId);
+        const movedIds = new Set(result.moved.map((item) => item.v.id));
+        const movedPlan = Boolean(m.plan && !result.refused.some((r) => m.plan?.items.some((i) => i.v.id === r.item.v.id)));
+        if (result.refused.length > 0 && (movedIds.size > 0 || movedPlan)) {
+          applyCalendarOptimisticPost(
+            ctx.snapshots,
+            calendarKey,
+            ctx.postId,
+            (post) => {
+              const base = movedPlan && m.plan ? applyPostPlan(post, m.plan.request.scheduledAt, ctx.plannedIds) : post;
+              const nextRev = planRevision ?? base.revision;
+              return {
+                ...base,
+                revision: nextRev,
+                variants: base.variants.map((v) => {
+                  const nextAt = movedIds.has(v.id) ? ctx.resMap.get(v.id) : undefined;
+                  return nextAt ? { ...v, effectiveAt: nextAt } : v;
+                }),
+              };
+            },
+            false,
+            undefined,
+          );
+        } else if (planRevision !== undefined) {
+          for (const snap of ctx.snapshots) {
+            queryClient.setQueryData(snap.key, (current: unknown) =>
+              mapPostListData(current, (p) => (p.id === ctx.postId ? { ...p, revision: planRevision } : p)),
+            );
+          }
+        }
+      }
+      if (activeSessionRef.current.mounted && activeSessionRef.current.slug === ctx?.sessionSlug) {
+        setMoved(result);
+      }
+    },
+    onError: (_error, _m, ctx) => {
+      if (!isSameOrgForCache(activeSessionRef.current, ctx?.sessionSlug)) return;
+      if (ctx?.postId) rollbackPostSnapshots(ctx.snapshots, ctx.postId);
+    },
+    onSettled: (_data, _err, _m, ctx) => {
+      if (ctx?.postId) markPending(ctx.postId, false);
+      if (activeSessionRef.current.mounted) setBlocked(false);
+      if (
+        isSameOrgForCache(activeSessionRef.current, ctx?.sessionSlug) &&
+        pendingPostsRef.current.size === 0
+      ) {
+        void queryClient.invalidateQueries({ queryKey: orpc.social.posts.key() });
+        void queryClient.invalidateQueries({ queryKey: orpc.social.queues.openSlots.key() });
+      }
     },
   });
-  // A draft's planned time (#1145), on the revision the viewer saw: a post changed meanwhile is refused as stale, said
-  // with the server's message, and everything reloads either way.
+  // A draft's planned time (#1145): optimistically moves/promotes into the calendar and rolls back on error or stale revision.
   const plan = useMutation({
     mutationFn: (request: PlanRequest) => client.social.posts.update(request),
-    onSuccess: (_, request) => {
+    onMutate: async (request) => {
+      const sessionSlug = activeSessionRef.current.slug;
+      markPending(request.postId, true);
+      await queryClient.cancelQueries({ queryKey: orpc.social.posts.key() });
+      const { snapshots, foundPost } = capturePostSnapshots(request.postId);
+      const fromUndated = snapshots.some((s) => s.undated && s.post !== undefined);
+      applyCalendarOptimisticPost(
+        snapshots,
+        calendarKey,
+        request.postId,
+        (post) => applyPostPlan(post, request.scheduledAt),
+        fromUndated,
+        foundPost,
+      );
+      return { sessionSlug, snapshots };
+    },
+    onSuccess: (res, request, ctx) => {
+      if (!isSameOrgForCache(activeSessionRef.current, ctx?.sessionSlug)) return;
+      if (res && typeof res.revision === 'number' && ctx?.snapshots) {
+        for (const snap of ctx.snapshots) {
+          queryClient.setQueryData(snap.key, (current: unknown) =>
+            mapPostListData(current, (p) => (p.id === request.postId ? { ...p, revision: res.revision } : p)),
+          );
+        }
+      }
+      if (!activeSessionRef.current.mounted || activeSessionRef.current.slug !== ctx?.sessionSlug) return;
       // An editor opened meanwhile for another post stays open.
       setPlanning((open) => (open && open.post.id !== request.postId ? open : null));
       setDone(t('calendar.planDone', { when: f.dateTime(request.scheduledAt) }));
     },
-    onError: (error) => {
-      if ((error as { code?: unknown }).code === 'STALE_REVISION') setPlanning(null);
+    onError: (error, request, ctx) => {
+      if (!isSameOrgForCache(activeSessionRef.current, ctx?.sessionSlug)) return;
+      rollbackPostSnapshots(ctx?.snapshots, request.postId);
+      if (
+        activeSessionRef.current.mounted &&
+        activeSessionRef.current.slug === ctx?.sessionSlug &&
+        (error as { code?: unknown }).code === 'STALE_REVISION'
+      ) {
+        setPlanning(null);
+      }
     },
-    onSettled: () => {
-      setBlocked(false);
-      void queryClient.invalidateQueries();
+    onSettled: (_data, _err, request, ctx) => {
+      markPending(request.postId, false);
+      if (activeSessionRef.current.mounted) setBlocked(false);
+      if (
+        isSameOrgForCache(activeSessionRef.current, ctx?.sessionSlug) &&
+        pendingPostsRef.current.size === 0
+      ) {
+        void queryClient.invalidateQueries({ queryKey: orpc.social.posts.key() });
+        void queryClient.invalidateQueries({ queryKey: orpc.social.queues.openSlots.key() });
+      }
     },
   });
-  // A channel put in exactly an open slot (#1158); the server checks the slot again under the queue's lock.
+  // A channel put in an open slot (#1158): optimistically updates variant & consumes slot, rolling back both on error.
   const slotting = useMutation({
     mutationFn: (r: Scheduling) => client.social.variants.schedule({ postId: r.postId, variantIds: [r.variantId], queue: true, slotAt: r.slotAt }),
-    onSuccess: (_, r) => {
+    onMutate: async (r) => {
+      const sessionSlug = activeSessionRef.current.slug;
+      const targetConnectionId = connectionId ?? '';
+      markPending(r.postId, true);
+      await Promise.all([
+        queryClient.cancelQueries({ queryKey: orpc.social.posts.key() }),
+        queryClient.cancelQueries({ queryKey: orpc.social.queues.openSlots.key() }),
+      ]);
+      const { snapshots, foundPost } = capturePostSnapshots(r.postId);
+      const fromUndated = snapshots.some((s) => s.undated && s.post !== undefined);
+      applyCalendarOptimisticPost(
+        snapshots,
+        calendarKey,
+        r.postId,
+        (post) => applySlotToPost(post, r.variantId, r.slotAt),
+        fromUndated,
+        foundPost,
+      );
+      const removedByKey = new Map<QueryKey, OpenSlot>();
+      if (targetConnectionId) {
+        for (const [key, data] of queryClient.getQueriesData({ queryKey: orpc.social.queues.openSlots.key() })) {
+          if (!keyHasConnectionId(key, targetConnectionId)) continue;
+          if (!data || typeof data !== 'object' || !('slots' in data)) continue;
+          const slotList = (data as { slots?: readonly OpenSlot[] }).slots;
+          if (!Array.isArray(slotList)) continue;
+          const hit = slotList.find((s) => s.at === r.slotAt);
+          if (hit) {
+            removedByKey.set(key, hit);
+            queryClient.setQueryData(key, (current: unknown) => {
+              if (!current || typeof current !== 'object' || !('slots' in current)) return current;
+              const cur = current as { slots?: readonly OpenSlot[] };
+              if (!Array.isArray(cur.slots)) return current;
+              return { ...cur, slots: cur.slots.filter((s) => s.at !== r.slotAt) };
+            });
+          }
+        }
+      }
+      return { sessionSlug, snapshots, removedByKey };
+    },
+    onSuccess: (_, r, ctx) => {
+      if (!activeSessionRef.current.mounted || activeSessionRef.current.slug !== ctx?.sessionSlug) return;
       setPlanning((open) => (open && open.post.id !== r.postId ? open : null));
       setDone(t('calendar.slotDone', { when: f.dateTime(r.slotAt) }));
     },
-    onSettled: () => {
-      setBlocked(false);
-      void queryClient.invalidateQueries();
+    onError: (_error, r, ctx) => {
+      if (!isSameOrgForCache(activeSessionRef.current, ctx?.sessionSlug)) return;
+      rollbackPostSnapshots(ctx?.snapshots, r.postId);
+      if (ctx?.removedByKey) {
+        for (const [key, removedSlot] of ctx.removedByKey) {
+          queryClient.setQueryData(key, (current: unknown) => {
+            if (!current || typeof current !== 'object' || !('slots' in current)) return current;
+            const cur = current as { slots?: readonly OpenSlot[] };
+            if (!Array.isArray(cur.slots) || cur.slots.some((s) => s.at === removedSlot.at)) return current;
+            return {
+              ...cur,
+              slots: [...cur.slots, removedSlot].sort((a, b) => a.at.localeCompare(b.at)),
+            };
+          });
+        }
+      }
+    },
+    onSettled: (_data, _err, r, ctx) => {
+      markPending(r.postId, false);
+      if (activeSessionRef.current.mounted) setBlocked(false);
+      if (
+        isSameOrgForCache(activeSessionRef.current, ctx?.sessionSlug) &&
+        pendingPostsRef.current.size === 0
+      ) {
+        void queryClient.invalidateQueries({ queryKey: orpc.social.posts.key() });
+        void queryClient.invalidateQueries({ queryKey: orpc.social.queues.openSlots.key() });
+      }
     },
   });
-  const pending = move.isPending || plan.isPending || slotting.isPending;
   const clearNotices = () => {
     move.reset();
     plan.reset();
@@ -844,21 +1276,32 @@ export function SocialCalendar({
     setBlocked(false);
   };
   const sendPlan = (request: PlanRequest | 'past' | null) => {
-    if (request === null || plan.isPending) return;
+    if (request === null) return;
     if (request === 'past') {
       setRefusal('planPast');
+      return;
+    }
+    if (pendingPostsRef.current.size > 0) {
+      setBlocked(true);
       return;
     }
     plan.mutate(request);
   };
   const sendSlot = (request: SlotRequest | 'past' | 'label' | null) => {
-    if (request === null || slotting.isPending) return;
+    if (request === null) return;
     if (request === 'past' || request === 'label') {
       setRefusal(request === 'past' ? 'planPast' : 'slotLabel');
       return;
     }
-    if (request.kind === 'plan') sendPlan(request.request);
-    else slotting.mutate(request);
+    if (request.kind === 'plan') {
+      sendPlan(request.request);
+      return;
+    }
+    if (pendingPostsRef.current.size > 0) {
+      setBlocked(true);
+      return;
+    }
+    slotting.mutate(request);
   };
   // What a slot drop or pick acts on: an undated draft of the list, or a chip (under the channel filter, its channel).
   const slotTargetOf = (what: Dragged) => {
@@ -886,7 +1329,7 @@ export function SocialCalendar({
     setDragged(null);
     const target = what ? slotTargetOf(what) : null;
     if (!target || !connectionId) return;
-    if (pending) {
+    if (pendingPostsRef.current.size > 0) {
       setBlocked(true);
       return;
     }
@@ -901,7 +1344,7 @@ export function SocialCalendar({
     const what = draggedOf(e);
     setDragged(null);
     if (!what) return;
-    if (pending) {
+    if (pendingPostsRef.current.size > 0) {
       setBlocked(true);
       return;
     }
@@ -969,11 +1412,19 @@ export function SocialCalendar({
   const undatedPosts = canWrite ? (undated.data ?? []) : [];
   // The date editor and the notices stand above the calendar, or in the day's list while it is open (the page behind a
   // modal dialog cannot be reached).
+  const calendarHints =
+    !picking && canWrite
+      ? [
+          t(canDecide ? 'calendar.dragHint' : 'calendar.dragHintMember'),
+          ...(connectionId !== undefined ? [t('calendar.filteredDragHint')] : []),
+          ...(openSlots.length > 0 ? [t(canDecide ? 'calendar.slotHint' : 'calendar.slotHintMember')] : []),
+        ]
+      : [];
   const editor = planning && (
     <PlanEditor
       key={planKey(planning)}
       target={planning}
-      busy={plan.isPending || slotting.isPending}
+      busy={pendingPosts.has(planning.post.id)}
       slots={openSlots}
       schedules={canDecide && connectionId !== undefined && slotVariant(planning, connectionId) !== null}
       draft={planDraft?.key === planKey(planning) ? planDraft : null}
@@ -1002,20 +1453,20 @@ export function SocialCalendar({
     <UnansweredProvider posts={posts.data ?? NO_POSTS}>
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-2">
-        <Button variant="outline" size="sm" onClick={() => shift(-1)} aria-label={t('calendar.previous')}>
-          ‹
+        <Button variant="outline" size="sm" className="max-md:min-h-11 max-md:min-w-11" onClick={() => shift(-1)} aria-label={t('calendar.previous')}>
+          <NavIcon name="chevronRight" className="rotate-180" />
         </Button>
-        <Button variant="outline" size="sm" onClick={() => setAnchor(startOfDay(new Date()))}>
+        <Button variant="outline" size="sm" className="max-md:min-h-11" onClick={() => setAnchor(startOfDay(new Date()))}>
           {t('calendar.today')}
         </Button>
-        <Button variant="outline" size="sm" onClick={() => shift(1)} aria-label={t('calendar.next')}>
-          ›
+        <Button variant="outline" size="sm" className="max-md:min-h-11 max-md:min-w-11" onClick={() => shift(1)} aria-label={t('calendar.next')}>
+          <NavIcon name="chevronRight" />
         </Button>
         <h3 className="text-sm font-medium text-foreground first-letter:uppercase">{title}</h3>
         <Button
           variant="ghost"
           size="sm"
-          className="ml-auto"
+          className="ml-auto max-md:min-h-11"
           aria-pressed={showOccasions}
           onClick={() => {
             setOccasionsShown(slug, !showOccasions);
@@ -1025,12 +1476,12 @@ export function SocialCalendar({
           {t(showOccasions ? 'occasions.hide' : 'occasions.show')}
         </Button>
         {canWrite && (
-          <Button variant="ghost" size="sm" onClick={() => setNoteDraft({ day: dayId(new Date()) })}>
+          <Button variant="ghost" size="sm" className="max-md:min-h-11" onClick={() => setNoteDraft({ day: dayId(new Date()) })}>
             {t('calendarNotes.add')}
           </Button>
         )}
         {canWrite && (
-          <Button ref={exportButton} variant="ghost" size="sm" aria-haspopup="dialog" onClick={() => setExporting(true)}>
+          <Button ref={exportButton} variant="ghost" size="sm" className="max-md:min-h-11" aria-haspopup="dialog" onClick={() => setExporting(true)}>
             {t('planExport.open')}
           </Button>
         )}
@@ -1038,6 +1489,7 @@ export function SocialCalendar({
           <Button
             variant={picking ? 'secondary' : 'ghost'}
             size="sm"
+            className="max-md:min-h-11"
             aria-pressed={picking}
             onClick={() => {
               setPicking(!picking);
@@ -1047,25 +1499,29 @@ export function SocialCalendar({
             {t('calendar.pick')}
           </Button>
         )}
-        <div className="flex gap-1" role="group" aria-label={t('calendar.view')}>
+        {calendarHints.length > 0 && (
+          <InfoPopover label={t('hintTrigger')} title={t('calendar.view')} side="bottom" align="end">
+            <div className="space-y-2 text-xs leading-relaxed">
+              {calendarHints.map((hint) => (
+                <p key={hint}>{hint}</p>
+              ))}
+            </div>
+          </InfoPopover>
+        )}
+        <SegmentedControl value={view} onValueChange={(next) => setView(next as View)} size="sm" aria-label={t('calendar.view')}>
           {(['month', 'week'] as const).map((v) => (
-            <Button key={v} variant={view === v ? 'secondary' : 'ghost'} size="sm" aria-pressed={view === v} onClick={() => setView(v)}>
+            <SegmentedControlItem key={v} value={v}>
               {t(`calendar.${v}`)}
-            </Button>
+            </SegmentedControlItem>
           ))}
-        </div>
+        </SegmentedControl>
       </div>
-      {picking && bulk ? (
+      {picking && bulk && (
         <>
           <p className="text-xs text-subtle-foreground">{t('calendar.pickHint')}</p>
           {bulk(selected, () => setPicked(new Set()))}
         </>
-      ) : (
-        canWrite && <p className="text-xs text-subtle-foreground">{t(canDecide ? 'calendar.dragHint' : 'calendar.dragHintMember')}</p>
       )}
-      {/* Under a channel filter a chip is that channel alone, but a draft's planned time is the post's (#1233). */}
-      {!picking && canWrite && connectionId !== undefined && <p className="text-xs text-subtle-foreground">{t('calendar.filteredDragHint')}</p>}
-      {!picking && canWrite && openSlots.length > 0 &&<p className="text-xs text-subtle-foreground">{t(canDecide ? 'calendar.slotHint' : 'calendar.slotHintMember')}</p>}
       {noteDraft && <NoteEditor key={'note' in noteDraft ? noteDraft.note.id : noteDraft.day} draft={noteDraft} onClose={() => setNoteDraft(null)} />}
       {exporting && canWrite && <PlanExportPanel slug={slug} month={anchor} onClose={() => setExporting(false)} returnTo={() => exportButton.current} />}
       {!dayOpen && editor}
@@ -1106,13 +1562,14 @@ export function SocialCalendar({
                   })}
                 </p>
               )}
-              <div className={cn('grid gap-px overflow-hidden rounded-xl border bg-border', view === 'month' ? 'grid-cols-7' : 'grid-cols-1 sm:grid-cols-7')}>
+              <div className="scroll-fade-x overflow-x-auto [scroll-padding-inline:1rem]">
+              <div className={cn('grid gap-px overflow-hidden rounded-xl border bg-border', view === 'month' ? 'grid-cols-7 sm:min-w-[42rem]' : 'grid-cols-1 sm:min-w-[42rem] sm:grid-cols-7')}>
                 {days.slice(0, 7).map((d) => (
                   <div key={`h-${dayId(d)}`} className={cn('bg-muted px-2 py-1 text-xs font-medium text-muted-foreground', view === 'week' && 'hidden sm:block')}>
                     {f.weekdayShort(d.toISOString())}
                   </div>
                 ))}
-                {days.map((d) => {
+                {days.map((d, dayIdx) => {
                   const id = dayId(d);
                   const list = byDay.get(id) ?? [];
                   const outside = view === 'month' && d.getMonth() !== anchor.getMonth();
@@ -1122,6 +1579,13 @@ export function SocialCalendar({
                   const target = canWrite && !past;
                   // While something is dragged in week view, the hours still ahead on this day are drop targets too.
                   const hours = view === 'week' && dragged && target ? DROP_HOURS.filter((h) => new Date(d.getFullYear(), d.getMonth(), d.getDate(), h).getTime() > Date.now()) : [];
+                  const dayLabel = (
+                    <span className={cn('text-xs tabular-nums', id === today ? 'rounded-full bg-primary px-1.5 font-semibold text-primary-foreground' : outside ? 'text-subtle-foreground' : 'text-muted-foreground')}>
+                      {view === 'week' ? <span className="sm:hidden">{f.weekdayShort(d.toISOString())} </span> : null}
+                      {d.getDate()}
+                      {off && <span className="sr-only"> ({t('calendar.outsideCampaign')})</span>}
+                    </span>
+                  );
                   return (
                     <div
                       key={id}
@@ -1132,7 +1596,6 @@ export function SocialCalendar({
                       onDragOver={target ? (e) => (e.preventDefault(), setOver(id)) : undefined}
                       onDragLeave={() => setOver((o) => (o === id ? null : o))}
                       onDrop={target ? drop(d) : undefined}
-                      title={off ? t('calendar.outsideCampaign') : undefined}
                       data-off-campaign={off || undefined}
                       className={cn(
                         'group flex min-h-24 min-w-0 flex-col gap-1 bg-background p-1.5 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset',
@@ -1140,14 +1603,27 @@ export function SocialCalendar({
                         off && 'bg-muted/80',
                         over === id && 'ring-2 ring-primary ring-inset',
                         view === 'week' && 'sm:min-h-64',
+                        dayIdx >= 7 && '[content-visibility:auto] [contain-intrinsic-size:auto_6rem]',
                       )}
                     >
                       <div className="flex items-center justify-between">
-                        <span className={cn('text-xs tabular-nums', id === today ? 'rounded-full bg-primary px-1.5 font-semibold text-primary-foreground' : outside ? 'text-subtle-foreground' : 'text-muted-foreground')}>
-                          {view === 'week' ? <span className="sm:hidden">{f.weekdayShort(d.toISOString())} </span> : null}
-                          {d.getDate()}
-                          {off && <span className="sr-only"> ({t('calendar.outsideCampaign')})</span>}
-                        </span>
+                        {off ? (
+                          <Tooltip>
+                            <TooltipTrigger
+                              render={
+                                <span
+                                  tabIndex={0}
+                                  className="inline-flex items-center rounded focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+                                />
+                              }
+                            >
+                              {dayLabel}
+                            </TooltipTrigger>
+                            <TooltipContent>{t('calendar.outsideCampaign')}</TooltipContent>
+                          </Tooltip>
+                        ) : (
+                          dayLabel
+                        )}
                         {!past && (
                           <button
                             type="button"
@@ -1297,6 +1773,7 @@ export function SocialCalendar({
                   );
                 })}
               </div>
+              </div>
               <div className="flex flex-wrap gap-2 text-xs text-subtle-foreground">
                 <Badge variant={VARIANT_TONE.scheduled}>{t('status.scheduled')}</Badge>
                 <Badge variant={VARIANT_TONE.published}>{t('status.published')}</Badge>
@@ -1317,7 +1794,7 @@ export function SocialCalendar({
                         <span className="flex flex-wrap items-start justify-end gap-2">
                           {canWrite && packOpenFor(o, new Date()) && <OccasionPackButton occasion={o} />}
                           {occasionStart(o.date) && (
-                            <Button size="sm" variant="outline" onClick={() => startFor(o)}>
+                            <Button size="sm" variant="outline" className="max-md:min-h-11" onClick={() => startFor(o)}>
                               {t('occasions.draft')}
                             </Button>
                           )}
@@ -1349,7 +1826,7 @@ export function SocialCalendar({
             return (
               <div className="flex flex-wrap items-center gap-3">
                 {target && (
-                  <Button size="sm" variant="outline" aria-label={t(target.dates ? 'calendar.setDateOf' : 'calendar.toSlotOf', { text })} onClick={() => openPlan(target)}>
+                  <Button size="sm" variant="outline" className="max-md:min-h-11" aria-label={t(target.dates ? 'calendar.setDateOf' : 'calendar.toSlotOf', { text })} onClick={() => openPlan(target)}>
                     {t(target.dates ? 'calendar.setDate' : 'calendar.toSlot')}
                   </Button>
                 )}

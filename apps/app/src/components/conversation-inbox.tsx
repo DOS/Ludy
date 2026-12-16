@@ -5,13 +5,16 @@
 // pass the direct kind. What a viewer may read is the database's decision, not this screen's: a thread the reader may not
 // read is simply not in the list. A reply carries the last message its sender saw, so a newer one asks them to read it first.
 import { Fragment, useEffect, useMemo, useRef, useState, type FormEvent, type RefObject } from 'react';
-import { useInfiniteQuery, useMutation, useQueries, useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQueries, useQuery, type QueryKey } from '@tanstack/react-query';
+import { MoreHorizontalIcon } from './sign/sign-icons.tsx';
 import { useLocale, useTranslations } from 'use-intl';
 import { CONVERSATION_DIRECT_READ_PERMISSION, CONVERSATION_DIRECT_WRITE_PERMISSION, CONVERSATION_FACEBOOK_DIRECT_MAX, CONVERSATION_INSTAGRAM_COMMENT_MAX, CONVERSATION_INSTAGRAM_DIRECT_MAX, CONVERSATION_NOTE_MAX, CONVERSATION_REPLY_MAX, CONVERSATION_SEARCH_OLDER_PAGES, CONVERSATION_SEARCH_OLDER_THREADS, CONVERSATION_SEARCH_PER_THREAD, CONVERSATION_THREADS_REPLY_MAX, CONVERSATION_WHATSAPP_REPLY_MAX, conversationCanResendUnknown, conversationRules, type ConversationAttachmentView, type ConversationDetail, type ConversationIntent, type ConversationKind, type ConversationMessage, type ConversationStatus, type ConversationSummary } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@ludy/ui/components/dropdown-menu';
 import { NativeSelect } from '@ludy/ui/components/native-select';
+import { SegmentedControl, SegmentedControlItem } from '@ludy/ui/components/segmented-control';
 import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { cn } from '@ludy/ui/lib/utils';
@@ -38,7 +41,7 @@ import { TOUCH_BUTTON } from '../lib/conversation-touch.ts';
 import { toast } from '../lib/toast.ts';
 import { ConversationAvatar } from './conversation-avatar.tsx';
 import { PersonalDataSection } from './conversation-erase.tsx';
-import { DraftAskTrigger, DraftPanel, replyTextFor } from './conversation-drafts.tsx';
+import { DraftAskTrigger, DraftPanel, activeOrg, refetchCancelledSnapshots, replyTextFor, restoreQueryCaches, snapshotQueryCaches, type QueryCacheClientOps, type QueryCacheSnapshot } from './conversation-drafts.tsx';
 import { IntentBadge, IntentBar, useCustomerAiState, useSpamSuggested } from './conversation-intent.tsx';
 import { PaneError, ThreadSkeleton } from './conversation-states.tsx';
 import { REPLY_INSERT_EVENT, type ReplyInsert } from './quote-send.tsx';
@@ -95,6 +98,743 @@ const SEND_ERRORS = ['ZALO_TOKEN', 'ZALO_NO_TOKEN', 'ZALO_QUOTA', 'ZALO_RATE_LIM
 const isKnownSendError = (code: string): code is (typeof SEND_ERRORS)[number] => (SEND_ERRORS as readonly string[]).includes(code);
 
 const refresh = () => void queryClient.invalidateQueries({ queryKey: orpc.conversations.key() });
+
+const conversationQueryPrefix = (endpoint: 'list' | 'counts' | 'get', fallback: readonly string[]): QueryKey => {
+  const convApi = orpc.conversations as
+    | { list?: { key?: () => QueryKey }; counts?: { key?: () => QueryKey }; get?: { key?: () => QueryKey } }
+    | undefined;
+  const node = convApi?.[endpoint];
+  return typeof node?.key === 'function' ? node.key() : fallback;
+};
+
+function queryInputOf(queryKey: readonly unknown[]): Record<string, unknown> | undefined {
+  for (let i = queryKey.length - 1; i >= 0; i -= 1) {
+    const part = queryKey[i];
+    if (!part || typeof part !== 'object' || Array.isArray(part)) continue;
+    const rec = part as Record<string, unknown>;
+    if ('input' in rec && rec.input && typeof rec.input === 'object') {
+      return rec.input as Record<string, unknown>;
+    }
+    return rec;
+  }
+  return undefined;
+}
+
+function inferReopenStatus(detail: ConversationDetail | undefined): ConversationStatus {
+  const last = detail?.messages?.at(-1);
+  return last?.direction === 'out' ? 'pending' : 'new';
+}
+
+type ListCacheShape = { pages?: Array<{ conversations?: ConversationSummary[] }>; conversations?: ConversationSummary[] };
+
+function collectListRows(data: unknown): ConversationSummary[] {
+  if (!data || typeof data !== 'object') return [];
+  const obj = data as ListCacheShape;
+  if (Array.isArray(obj.pages)) {
+    return obj.pages.flatMap((p) => (Array.isArray(p?.conversations) ? p.conversations : []));
+  }
+  return Array.isArray(obj.conversations) ? obj.conversations : [];
+}
+
+function transformConversationList(
+  data: unknown,
+  mapPage: (rows: readonly ConversationSummary[], pageIndex: number, pageCount: number) => { rows: ConversationSummary[]; changed: boolean },
+): { nextData: unknown; changed: boolean } {
+  if (!data || typeof data !== 'object') return { nextData: data, changed: false };
+  const obj = data as ListCacheShape;
+  if (Array.isArray(obj.pages)) {
+    const pageCount = obj.pages.length;
+    let changed = false;
+    const nextPages = obj.pages.map((page, pageIndex) => {
+      if (!Array.isArray(page?.conversations)) return page;
+      const res = mapPage(page.conversations, pageIndex, pageCount);
+      if (!res.changed) return page;
+      changed = true;
+      return { ...page, conversations: res.rows };
+    });
+    return { nextData: changed ? { ...obj, pages: nextPages } : data, changed };
+  }
+  if (Array.isArray(obj.conversations)) {
+    const res = mapPage(obj.conversations, 0, 1);
+    return { nextData: res.changed ? { ...obj, conversations: res.rows } : data, changed: res.changed };
+  }
+  return { nextData: data, changed: false };
+}
+
+function matchesCountScope(
+  info: { kind: ConversationKind; connectionId: string; postId: string | null },
+  input: Record<string, unknown> | undefined,
+): boolean {
+  const kindFilter = input?.kind as ConversationKind | undefined;
+  if (kindFilter && info.kind !== kindFilter) return false;
+  const connFilter = input?.connectionId as string | undefined;
+  if (connFilter && info.connectionId !== connFilter) return false;
+  const postsFilter = input?.posts;
+  if (Array.isArray(postsFilter)) {
+    if (!info.postId) return false;
+    return postsFilter.some(
+      (p) =>
+        Boolean(p) &&
+        typeof p === 'object' &&
+        (p as { connectionId?: unknown }).connectionId === info.connectionId &&
+        (p as { externalPostId?: unknown }).externalPostId === info.postId,
+    );
+  }
+  return true;
+}
+
+function matchesIntentFilter(intent: ConversationIntent | null, filter: unknown): boolean {
+  if (typeof filter !== 'string' || filter === '') return true;
+  if (filter === 'none') return intent === null;
+  return intent === filter;
+}
+
+type SnapshotRank = {
+  lastSeq: number;
+  updatedAt: number;
+  isDetail: boolean;
+};
+
+type StaleApplyStamp = {
+  origUpdatedAt: number;
+  stampedUpdatedAt: number;
+};
+
+type LiveRowEntry = {
+  row: ConversationSummary;
+  rank: SnapshotRank;
+};
+
+function isFresherRank(next: SnapshotRank, prev: SnapshotRank | undefined): boolean {
+  if (!prev) return true;
+  if (next.lastSeq !== prev.lastSeq) return next.lastSeq > prev.lastSeq;
+  if (next.updatedAt !== prev.updatedAt) return next.updatedAt > prev.updatedAt;
+  return next.isDetail && !prev.isDetail;
+}
+
+function effectiveUpdatedAt(
+  qc: QueryCacheClientOps,
+  key: QueryKey,
+  staleAtApply?: ReadonlyMap<string, StaleApplyStamp>,
+): number {
+  const curUpdatedAt = qc.getQueryState?.(key)?.dataUpdatedAt ?? 0;
+  if (!staleAtApply) return curUpdatedAt;
+  const stamp = staleAtApply.get(JSON.stringify(key));
+  if (stamp && curUpdatedAt === stamp.stampedUpdatedAt && stamp.stampedUpdatedAt > stamp.origUpdatedAt) {
+    return stamp.origUpdatedAt;
+  }
+  return curUpdatedAt;
+}
+
+function recordStaleApplyStamp(
+  qc: QueryCacheClientOps,
+  key: QueryKey,
+  origRank: SnapshotRank | undefined,
+  bestRank: SnapshotRank | undefined,
+  staleAtApply: Map<string, StaleApplyStamp>,
+): void {
+  if (!origRank || !bestRank || !isFresherRank(bestRank, origRank)) return;
+  const stampedUpdatedAt = qc.getQueryState?.(key)?.dataUpdatedAt ?? 0;
+  if (stampedUpdatedAt > origRank.updatedAt) {
+    staleAtApply.set(JSON.stringify(key), { origUpdatedAt: origRank.updatedAt, stampedUpdatedAt });
+  }
+}
+
+function writeOptimisticCacheData(
+  qc: QueryCacheClientOps,
+  key: QueryKey,
+  nextData: unknown,
+  origUpdatedAt: number,
+): void {
+  if (origUpdatedAt > 0) qc.setQueryData?.(key, nextData, { updatedAt: origUpdatedAt });
+  else qc.setQueryData?.(key, nextData);
+}
+
+function resolveFresherLive(
+  liveById: ReadonlyMap<string, LiveRowEntry>,
+  cid: string,
+  saved: SavedRemovedListRow,
+): ConversationSummary | undefined {
+  const liveEntry = liveById.get(cid);
+  if (!liveEntry) return undefined;
+  const savedRank: SnapshotRank = { lastSeq: saved.row.lastSeq, updatedAt: saved.updatedAt, isDetail: false };
+  return isFresherRank(liveEntry.rank, savedRank) ? liveEntry.row : undefined;
+}
+
+function upsertLiveRow(liveById: Map<string, LiveRowEntry>, row: ConversationSummary, rank: SnapshotRank): void {
+  if (isFresherRank(rank, liveById.get(row.id)?.rank)) {
+    liveById.set(row.id, { row, rank });
+  }
+}
+
+type SavedRemovedListRow = { row: ConversationSummary; pageIndex: number; rowIndex: number; updatedAt: number };
+
+export interface OptimisticStatusResult {
+  org: string | null;
+  currentUserId: string | null;
+  snapshots: QueryCacheSnapshot;
+  statusMeta: Map<
+    string,
+    {
+      prevStatus: ConversationStatus;
+      nextStatus: ConversationStatus;
+      statusKnown: boolean;
+      kind: ConversationKind;
+      connectionId: string;
+      postId: string | null;
+    }
+  >;
+  removedLists: Map<string, { key: QueryKey; removedById: Map<string, SavedRemovedListRow> }>;
+  modifiedCounts: Map<string, Record<string, number>>;
+  staleAtApply: Map<string, StaleApplyStamp>;
+  appliedDetailStatuses: Map<string, { prevStatus: ConversationStatus; nextStatus: ConversationStatus }>;
+}
+
+export async function applyOptimisticConversationStatus(
+  conversationIds: readonly string[],
+  action: 'resolve' | 'reopen',
+  currentUserId: string | null = null,
+): Promise<OptimisticStatusResult> {
+  const org = activeOrg();
+  const ids = new Set(conversationIds);
+  const statusMeta: OptimisticStatusResult['statusMeta'] = new Map();
+  const removedLists: OptimisticStatusResult['removedLists'] = new Map();
+  const modifiedCounts: OptimisticStatusResult['modifiedCounts'] = new Map();
+  const staleAtApply: OptimisticStatusResult['staleAtApply'] = new Map();
+  const appliedDetailStatuses: OptimisticStatusResult['appliedDetailStatuses'] = new Map();
+  if (ids.size === 0) return { org, currentUserId, snapshots: [], statusMeta, removedLists, modifiedCounts, staleAtApply, appliedDetailStatuses };
+  const snapshots = await snapshotQueryCaches(
+    [
+      conversationQueryPrefix('list', ['conversations', 'list']),
+      conversationQueryPrefix('counts', ['conversations', 'counts']),
+      conversationQueryPrefix('get', ['conversations', 'get']),
+    ],
+    (_key, data) => {
+      if (data && typeof data === 'object' && 'conversation' in data && (data as ConversationDetail).conversation) {
+        const d = data as ConversationDetail;
+        return ids.has(d.conversation.id) || (Array.isArray(d.others) && d.others.some((o) => ids.has(o.id)));
+      }
+      return true;
+    },
+  );
+  if (activeOrg() !== org) return { org, currentUserId, snapshots: [], statusMeta, removedLists, modifiedCounts, staleAtApply, appliedDetailStatuses };
+
+  const qc = queryClient as QueryCacheClientOps;
+  const statusRank = new Map<string, SnapshotRank>();
+  const preApplyDetailRanks = new Map<string, SnapshotRank>();
+  for (const [key, data] of snapshots) {
+    if (!data || typeof data !== 'object' || qc.getQueryState?.(key)?.status === 'error') continue;
+    const updatedAt = qc.getQueryState?.(key)?.dataUpdatedAt ?? 0;
+    if ('conversation' in data && (data as ConversationDetail).conversation) {
+      const detail = data as ConversationDetail;
+      const c = detail.conversation;
+      if (!ids.has(c.id)) continue;
+      const rank: SnapshotRank = { lastSeq: c.lastSeq, updatedAt, isDetail: true };
+      preApplyDetailRanks.set(JSON.stringify(key), rank);
+      if (isFresherRank(rank, statusRank.get(c.id))) {
+        statusRank.set(c.id, rank);
+        statusMeta.set(c.id, {
+          prevStatus: c.status,
+          nextStatus: action === 'resolve' ? 'resolved' : inferReopenStatus(detail),
+          statusKnown: true,
+          kind: c.kind,
+          connectionId: c.channel.connectionId,
+          postId: c.postId,
+        });
+      }
+    } else {
+      for (const c of collectListRows(data)) {
+        if (!ids.has(c.id)) continue;
+        const rank: SnapshotRank = { lastSeq: c.lastSeq, updatedAt, isDetail: false };
+        if (isFresherRank(rank, statusRank.get(c.id))) {
+          statusRank.set(c.id, rank);
+          statusMeta.set(c.id, {
+            prevStatus: c.status,
+            nextStatus: action === 'resolve' ? 'resolved' : 'new',
+            statusKnown: action === 'resolve',
+            kind: c.kind,
+            connectionId: c.channel.connectionId,
+            postId: c.postId,
+          });
+        }
+      }
+    }
+  }
+
+  if (typeof qc.setQueryData !== 'function') {
+    return { org, currentUserId, snapshots, statusMeta, removedLists, modifiedCounts, staleAtApply, appliedDetailStatuses };
+  }
+
+  for (const [key, data] of snapshots) {
+    if (!data || typeof data !== 'object' || qc.getQueryState?.(key)?.status === 'error') continue;
+    const input = queryInputOf(key);
+    if ('pages' in data || 'conversations' in data) {
+      const listStatus = input?.status as ConversationStatus | undefined;
+      const keyId = JSON.stringify(key);
+      const entryUpdatedAt = qc.getQueryState?.(key)?.dataUpdatedAt ?? 0;
+      const removedById = new Map<string, SavedRemovedListRow>();
+      const { nextData, changed } = transformConversationList(data, (rows, pageIndex) => {
+        let pageChanged = false;
+        const out: ConversationSummary[] = [];
+        rows.forEach((row, rowIndex) => {
+          if (!ids.has(row.id)) {
+            out.push(row);
+            return;
+          }
+          const info = statusMeta.get(row.id);
+          const nextStatus = info?.nextStatus ?? (action === 'resolve' ? 'resolved' : 'new');
+          const statusKnown = info?.statusKnown ?? action === 'resolve';
+          if (listStatus && (!statusKnown || listStatus !== nextStatus)) {
+            removedById.set(row.id, { row, pageIndex, rowIndex, updatedAt: entryUpdatedAt });
+            pageChanged = true;
+            return;
+          }
+          if (row.status !== nextStatus) {
+            out.push({ ...row, status: nextStatus });
+            pageChanged = true;
+          } else {
+            out.push(row);
+          }
+        });
+        return { rows: out, changed: pageChanged };
+      });
+      if (changed) {
+        if (removedById.size > 0) removedLists.set(keyId, { key, removedById });
+        writeOptimisticCacheData(qc, key, nextData, entryUpdatedAt);
+      }
+    } else if ('conversation' in data && (data as ConversationDetail).conversation) {
+      const detail = data as ConversationDetail;
+      const c = detail.conversation;
+      const entryUpdatedAt = qc.getQueryState?.(key)?.dataUpdatedAt ?? 0;
+      const cInfo = statusMeta.get(c.id);
+      const nextStatus = cInfo?.nextStatus ?? (action === 'resolve' ? 'resolved' : inferReopenStatus(detail));
+      const convChanged = ids.has(c.id) && c.status !== nextStatus;
+      let othersChanged = false;
+      const nextOthers = Array.isArray(detail.others)
+        ? detail.others.map((o) => {
+            if (!ids.has(o.id)) return o;
+            const oInfo = statusMeta.get(o.id);
+            const oNext = oInfo?.nextStatus ?? (action === 'resolve' ? 'resolved' : o.status);
+            if ((oInfo && !oInfo.statusKnown) || o.status === oNext) return o;
+            othersChanged = true;
+            return { ...o, status: oNext };
+          })
+        : detail.others;
+      if (convChanged || othersChanged) {
+        if (convChanged) {
+          appliedDetailStatuses.set(JSON.stringify(key), { prevStatus: c.status, nextStatus });
+        }
+        writeOptimisticCacheData(
+          qc,
+          key,
+          {
+            ...detail,
+            conversation: convChanged ? { ...c, status: nextStatus } : c,
+            others: othersChanged ? nextOthers : detail.others,
+          },
+          entryUpdatedAt,
+        );
+        recordStaleApplyStamp(qc, key, preApplyDetailRanks.get(JSON.stringify(key)), statusRank.get(c.id), staleAtApply);
+      }
+    } else if ('new' in data && 'pending' in data && 'resolved' in data) {
+      const counts = { ...(data as Record<string, number>) };
+      let changed = false;
+      for (const info of statusMeta.values()) {
+        if (info.statusKnown && info.prevStatus === info.nextStatus) continue;
+        if (!matchesCountScope(info, input)) continue;
+        if ((counts[info.prevStatus] ?? 0) > 0) {
+          counts[info.prevStatus] = counts[info.prevStatus]! - 1;
+          changed = true;
+        }
+        if (info.statusKnown) {
+          counts[info.nextStatus] = (counts[info.nextStatus] ?? 0) + 1;
+          changed = true;
+        }
+      }
+      if (changed) {
+        qc.setQueryData(key, counts);
+        const stored =
+          typeof qc.getQueryData === 'function' ? (qc.getQueryData(key) as Record<string, number> | undefined) : undefined;
+        modifiedCounts.set(JSON.stringify(key), stored ?? counts);
+      }
+    }
+  }
+  return { org, currentUserId, snapshots, statusMeta, removedLists, modifiedCounts, staleAtApply, appliedDetailStatuses };
+}
+
+function snapshotLiveListRows(
+  qc: QueryCacheClientOps,
+  listEntries: ReadonlyArray<readonly [QueryKey, unknown]>,
+  staleAtApply?: ReadonlyMap<string, StaleApplyStamp>,
+): Map<string, LiveRowEntry> {
+  const liveById = new Map<string, LiveRowEntry>();
+  for (const [key, data] of listEntries) {
+    if (!data || typeof data !== 'object' || qc.getQueryState?.(key)?.status === 'error') continue;
+    const updatedAt = effectiveUpdatedAt(qc, key, staleAtApply);
+    for (const row of collectListRows(data)) {
+      upsertLiveRow(liveById, row, { lastSeq: row.lastSeq, updatedAt, isDetail: false });
+    }
+  }
+  return liveById;
+}
+
+export function rollbackOptimisticConversationStatus(
+  result: OptimisticStatusResult | undefined,
+  onlyIds?: readonly string[],
+): void {
+  if (!result || result.org !== activeOrg() || result.statusMeta.size === 0) return;
+  const revertIds = new Set(onlyIds ?? result.statusMeta.keys());
+  if (revertIds.size === 0) return;
+  const qc = queryClient as QueryCacheClientOps;
+  if (typeof qc.getQueriesData !== 'function' || typeof qc.setQueryData !== 'function') {
+    if (!onlyIds) restoreQueryCaches(result.snapshots);
+    return;
+  }
+
+  const listPrefix = conversationQueryPrefix('list', ['conversations', 'list']);
+  const countsPrefix = conversationQueryPrefix('counts', ['conversations', 'counts']);
+  const detailPrefix = conversationQueryPrefix('get', ['conversations', 'get']);
+  const listEntries = qc.getQueriesData({ queryKey: listPrefix });
+
+  // Merge active list rows and cached detail rows by freshness so inactive stale details never shadow newer list snapshots.
+  const liveById = snapshotLiveListRows(qc, listEntries, result.staleAtApply);
+  for (const [key, data] of qc.getQueriesData({ queryKey: detailPrefix })) {
+    if (!data || typeof data !== 'object' || qc.getQueryState?.(key)?.status === 'error') continue;
+    if ('conversation' in data && (data as ConversationDetail).conversation) {
+      const detail = data as ConversationDetail;
+      const c = detail.conversation;
+      const detailRank: SnapshotRank = {
+        lastSeq: c.lastSeq,
+        updatedAt: effectiveUpdatedAt(qc, key, result.staleAtApply),
+        isDetail: true,
+      };
+      const applied = result.appliedDetailStatuses.get(JSON.stringify(key));
+      const info = result.statusMeta.get(c.id);
+      const targetPrevStatus = info?.statusKnown ? info.prevStatus : applied?.prevStatus;
+      const expectedNextStatus = info?.statusKnown ? info.nextStatus : applied?.nextStatus;
+      const convMatches = Boolean(
+        revertIds.has(c.id) &&
+          targetPrevStatus !== undefined &&
+          expectedNextStatus !== undefined &&
+          c.status === expectedNextStatus &&
+          targetPrevStatus !== expectedNextStatus,
+      );
+      let othersChanged = false;
+      const nextOthers = Array.isArray(detail.others)
+        ? detail.others.map((o) => {
+            if (!revertIds.has(o.id)) return o;
+            const oInfo = result.statusMeta.get(o.id);
+            if (!oInfo || !oInfo.statusKnown || o.status !== oInfo.nextStatus || oInfo.prevStatus === oInfo.nextStatus) return o;
+            othersChanged = true;
+            return { ...o, status: oInfo.prevStatus };
+          })
+        : detail.others;
+      const nextConv = convMatches && targetPrevStatus ? { ...c, status: targetPrevStatus } : c;
+      upsertLiveRow(liveById, nextConv, detailRank);
+      if (convMatches || othersChanged) {
+        writeOptimisticCacheData(
+          qc,
+          key,
+          { ...detail, conversation: nextConv, others: othersChanged ? nextOthers : detail.others },
+          detailRank.updatedAt,
+        );
+      }
+    }
+  }
+
+  for (const [key, data] of listEntries) {
+    if (!data || typeof data !== 'object' || qc.getQueryState?.(key)?.status === 'error') continue;
+    const entryUpdatedAt = effectiveUpdatedAt(qc, key, result.staleAtApply);
+    const input = queryInputOf(key);
+    const listStatus = input?.status as ConversationStatus | undefined;
+    const assigneeFilter = input?.assignee as 'me' | 'none' | undefined;
+    const intentFilter = input?.intent;
+    const savedList = result.removedLists.get(JSON.stringify(key));
+    const { nextData, changed } = transformConversationList(data, (rows, pageIndex, pageCount) => {
+      let pageChanged = false;
+      const seenIds = new Set<string>();
+      const out = rows.map((row) => {
+        seenIds.add(row.id);
+        if (!revertIds.has(row.id)) return row;
+        const info = result.statusMeta.get(row.id);
+        if (!info || !info.statusKnown || row.status !== info.nextStatus || info.prevStatus === info.nextStatus) return row;
+        pageChanged = true;
+        return { ...row, status: info.prevStatus };
+      });
+      if (savedList) {
+        const toInsert = [...savedList.removedById.entries()]
+          .filter(([cid, saved]) => {
+            if (!revertIds.has(cid) || seenIds.has(cid)) return false;
+            const info = result.statusMeta.get(cid);
+            if (!info || listStatus !== info.prevStatus) return false;
+            const live = resolveFresherLive(liveById, cid, saved);
+            // If detail/list was concurrently changed to another status or intent, skip re-inserting stale row.
+            if (live && info.statusKnown && live.status !== info.prevStatus && live.status !== info.nextStatus) return false;
+            if (live && !matchesIntentFilter(live.intent, intentFilter)) return false;
+            const targetAssignee = live ? live.assigneeUserId : saved.row.assigneeUserId;
+            if (assigneeFilter === 'none' && targetAssignee !== null) return false;
+            if (
+              assigneeFilter === 'me' &&
+              (result.currentUserId
+                ? targetAssignee !== result.currentUserId
+                : targetAssignee === null || (live !== undefined && live.assigneeUserId !== saved.row.assigneeUserId))
+            ) {
+              return false;
+            }
+            return saved.pageIndex === pageIndex || (pageIndex === 0 && saved.pageIndex >= pageCount);
+          })
+          .sort((a, b) => a[1].rowIndex - b[1].rowIndex);
+        for (const [cid, saved] of toInsert) {
+          const info = result.statusMeta.get(cid)!;
+          const live = resolveFresherLive(liveById, cid, saved);
+          const restored: ConversationSummary = live
+            ? { ...saved.row, ...live, status: info.prevStatus }
+            : { ...saved.row, status: info.prevStatus };
+          out.splice(Math.min(saved.rowIndex, out.length), 0, restored);
+          pageChanged = true;
+        }
+      }
+      return { rows: out, changed: pageChanged };
+    });
+    if (changed) writeOptimisticCacheData(qc, key, nextData, entryUpdatedAt);
+  }
+
+  for (const [key, data] of qc.getQueriesData({ queryKey: countsPrefix })) {
+    if (!data || typeof data !== 'object' || qc.getQueryState?.(key)?.status === 'error') continue;
+    if (!('new' in data && 'pending' in data && 'resolved' in data)) continue;
+    const written = result.modifiedCounts.get(JSON.stringify(key));
+    if (!written) continue;
+    if (data !== written) {
+      void qc.invalidateQueries?.({ queryKey: key, exact: true });
+      continue;
+    }
+    const input = queryInputOf(key);
+    const counts = { ...(data as Record<string, number>) };
+    let changed = false;
+    for (const cid of revertIds) {
+      const info = result.statusMeta.get(cid);
+      if (!info || (info.statusKnown && info.prevStatus === info.nextStatus)) continue;
+      if (!matchesCountScope(info, input)) continue;
+      const live = liveById.get(cid)?.row;
+      if (live && info.statusKnown && live.status !== info.nextStatus && live.status !== info.prevStatus) continue;
+      counts[info.prevStatus] = (counts[info.prevStatus] ?? 0) + 1;
+      changed = true;
+      if (info.statusKnown && (counts[info.nextStatus] ?? 0) > 0) {
+        counts[info.nextStatus] = counts[info.nextStatus]! - 1;
+      }
+    }
+    if (changed) qc.setQueryData(key, counts);
+  }
+  if (!onlyIds) refetchCancelledSnapshots(result.snapshots);
+}
+
+export interface OptimisticAssigneeResult {
+  org: string | null;
+  snapshots: QueryCacheSnapshot;
+  targetAssignee: string | null;
+  assigneeMeta: Map<string, { prevAssignee: string | null }>;
+  removedLists: Map<string, { key: QueryKey; removedById: Map<string, SavedRemovedListRow> }>;
+  staleAtApply: Map<string, StaleApplyStamp>;
+}
+
+export async function applyOptimisticConversationAssignee(
+  conversationIds: readonly string[],
+  assigneeUserId: string | null,
+  currentUserId: string | null,
+): Promise<OptimisticAssigneeResult> {
+  const org = activeOrg();
+  const ids = new Set(conversationIds);
+  const assigneeMeta: OptimisticAssigneeResult['assigneeMeta'] = new Map();
+  const removedLists: OptimisticAssigneeResult['removedLists'] = new Map();
+  const staleAtApply: OptimisticAssigneeResult['staleAtApply'] = new Map();
+  if (ids.size === 0) return { org, snapshots: [], targetAssignee: assigneeUserId, assigneeMeta, removedLists, staleAtApply };
+  const snapshots = await snapshotQueryCaches(
+    [
+      conversationQueryPrefix('list', ['conversations', 'list']),
+      conversationQueryPrefix('get', ['conversations', 'get']),
+    ],
+    (_key, data) => {
+      if (data && typeof data === 'object' && 'conversation' in data && (data as ConversationDetail).conversation) {
+        return ids.has((data as ConversationDetail).conversation.id);
+      }
+      return true;
+    },
+  );
+  if (activeOrg() !== org) return { org, snapshots: [], targetAssignee: assigneeUserId, assigneeMeta, removedLists, staleAtApply };
+
+  const qc = queryClient as QueryCacheClientOps;
+  const assigneeRank = new Map<string, SnapshotRank>();
+  const preApplyDetailRanks = new Map<string, SnapshotRank>();
+  for (const [key, data] of snapshots) {
+    if (!data || typeof data !== 'object' || qc.getQueryState?.(key)?.status === 'error') continue;
+    const updatedAt = qc.getQueryState?.(key)?.dataUpdatedAt ?? 0;
+    if ('conversation' in data && (data as ConversationDetail).conversation) {
+      const c = (data as ConversationDetail).conversation;
+      if (!ids.has(c.id)) continue;
+      const rank: SnapshotRank = { lastSeq: c.lastSeq, updatedAt, isDetail: true };
+      preApplyDetailRanks.set(JSON.stringify(key), rank);
+      if (isFresherRank(rank, assigneeRank.get(c.id))) {
+        assigneeRank.set(c.id, rank);
+        assigneeMeta.set(c.id, { prevAssignee: c.assigneeUserId });
+      }
+    } else {
+      for (const c of collectListRows(data)) {
+        if (!ids.has(c.id)) continue;
+        const rank: SnapshotRank = { lastSeq: c.lastSeq, updatedAt, isDetail: false };
+        if (isFresherRank(rank, assigneeRank.get(c.id))) {
+          assigneeRank.set(c.id, rank);
+          assigneeMeta.set(c.id, { prevAssignee: c.assigneeUserId });
+        }
+      }
+    }
+  }
+
+  if (typeof qc.setQueryData !== 'function') {
+    return { org, snapshots, targetAssignee: assigneeUserId, assigneeMeta, removedLists, staleAtApply };
+  }
+
+  for (const [key, data] of snapshots) {
+    if (!data || typeof data !== 'object' || qc.getQueryState?.(key)?.status === 'error') continue;
+    const input = queryInputOf(key);
+    if ('pages' in data || 'conversations' in data) {
+      const assigneeFilter = input?.assignee as 'me' | 'none' | undefined;
+      const keyId = JSON.stringify(key);
+      const entryUpdatedAt = qc.getQueryState?.(key)?.dataUpdatedAt ?? 0;
+      const removedById = new Map<string, SavedRemovedListRow>();
+      const { nextData, changed } = transformConversationList(data, (rows, pageIndex) => {
+        let pageChanged = false;
+        const out: ConversationSummary[] = [];
+        rows.forEach((row, rowIndex) => {
+          if (!ids.has(row.id)) {
+            out.push(row);
+            return;
+          }
+          const outsideMeFilter =
+            assigneeFilter === 'me' &&
+            (currentUserId ? assigneeUserId !== currentUserId : assigneeUserId === null || assigneeUserId !== row.assigneeUserId);
+          if ((assigneeFilter === 'none' && assigneeUserId !== null) || outsideMeFilter) {
+            removedById.set(row.id, { row, pageIndex, rowIndex, updatedAt: entryUpdatedAt });
+            pageChanged = true;
+            return;
+          }
+          if (row.assigneeUserId !== assigneeUserId) {
+            out.push({ ...row, assigneeUserId });
+            pageChanged = true;
+          } else {
+            out.push(row);
+          }
+        });
+        return { rows: out, changed: pageChanged };
+      });
+      if (changed) {
+        if (removedById.size > 0) removedLists.set(keyId, { key, removedById });
+        writeOptimisticCacheData(qc, key, nextData, entryUpdatedAt);
+      }
+    } else if ('conversation' in data && (data as ConversationDetail).conversation) {
+      const detail = data as ConversationDetail;
+      const entryUpdatedAt = qc.getQueryState?.(key)?.dataUpdatedAt ?? 0;
+      if (ids.has(detail.conversation.id) && detail.conversation.assigneeUserId !== assigneeUserId) {
+        writeOptimisticCacheData(
+          qc,
+          key,
+          { ...detail, conversation: { ...detail.conversation, assigneeUserId } },
+          entryUpdatedAt,
+        );
+        recordStaleApplyStamp(qc, key, preApplyDetailRanks.get(JSON.stringify(key)), assigneeRank.get(detail.conversation.id), staleAtApply);
+      }
+    }
+  }
+  return { org, snapshots, targetAssignee: assigneeUserId, assigneeMeta, removedLists, staleAtApply };
+}
+
+export function rollbackOptimisticConversationAssignee(
+  result: OptimisticAssigneeResult | undefined,
+  onlyIds?: readonly string[],
+): void {
+  if (!result || result.org !== activeOrg() || result.assigneeMeta.size === 0) return;
+  const revertIds = new Set(onlyIds ?? result.assigneeMeta.keys());
+  if (revertIds.size === 0) return;
+  const qc = queryClient as QueryCacheClientOps;
+  if (typeof qc.getQueriesData !== 'function' || typeof qc.setQueryData !== 'function') {
+    if (!onlyIds) restoreQueryCaches(result.snapshots);
+    return;
+  }
+
+  const listPrefix = conversationQueryPrefix('list', ['conversations', 'list']);
+  const detailPrefix = conversationQueryPrefix('get', ['conversations', 'get']);
+  const listEntries = qc.getQueriesData({ queryKey: listPrefix });
+
+  const liveById = snapshotLiveListRows(qc, listEntries, result.staleAtApply);
+  for (const [key, data] of qc.getQueriesData({ queryKey: detailPrefix })) {
+    if (!data || typeof data !== 'object' || qc.getQueryState?.(key)?.status === 'error') continue;
+    if ('conversation' in data && (data as ConversationDetail).conversation) {
+      const detail = data as ConversationDetail;
+      const c = detail.conversation;
+      const detailRank: SnapshotRank = {
+        lastSeq: c.lastSeq,
+        updatedAt: effectiveUpdatedAt(qc, key, result.staleAtApply),
+        isDetail: true,
+      };
+      const meta = result.assigneeMeta.get(c.id);
+      const shouldRevert = Boolean(
+        revertIds.has(c.id) && meta && c.assigneeUserId === result.targetAssignee && meta.prevAssignee !== result.targetAssignee,
+      );
+      const nextConv = shouldRevert && meta ? { ...c, assigneeUserId: meta.prevAssignee } : c;
+      upsertLiveRow(liveById, nextConv, detailRank);
+      if (shouldRevert) {
+        writeOptimisticCacheData(qc, key, { ...detail, conversation: nextConv }, detailRank.updatedAt);
+      }
+    }
+  }
+
+  for (const [key, data] of listEntries) {
+    if (!data || typeof data !== 'object' || qc.getQueryState?.(key)?.status === 'error') continue;
+    const entryUpdatedAt = effectiveUpdatedAt(qc, key, result.staleAtApply);
+    const input = queryInputOf(key);
+    const listStatus = input?.status as ConversationStatus | undefined;
+    const intentFilter = input?.intent;
+    const savedList = result.removedLists.get(JSON.stringify(key));
+    const { nextData, changed } = transformConversationList(data, (rows, pageIndex, pageCount) => {
+      let pageChanged = false;
+      const seenIds = new Set<string>();
+      const out = rows.map((row) => {
+        seenIds.add(row.id);
+        if (!revertIds.has(row.id)) return row;
+        const meta = result.assigneeMeta.get(row.id);
+        if (!meta || row.assigneeUserId !== result.targetAssignee || meta.prevAssignee === result.targetAssignee) return row;
+        pageChanged = true;
+        return { ...row, assigneeUserId: meta.prevAssignee };
+      });
+      if (savedList) {
+        const toInsert = [...savedList.removedById.entries()]
+          .filter(([cid, saved]) => {
+            if (!revertIds.has(cid) || seenIds.has(cid)) return false;
+            const live = resolveFresherLive(liveById, cid, saved);
+            // If conversation status or intent concurrently moved away from this view, or assignee changed again, skip re-insertion.
+            if (live && listStatus && live.status !== listStatus) return false;
+            if (live && !matchesIntentFilter(live.intent, intentFilter)) return false;
+            if (live && live.assigneeUserId !== result.targetAssignee && live.assigneeUserId !== result.assigneeMeta.get(cid)?.prevAssignee) {
+              return false;
+            }
+            return saved.pageIndex === pageIndex || (pageIndex === 0 && saved.pageIndex >= pageCount);
+          })
+          .sort((a, b) => a[1].rowIndex - b[1].rowIndex);
+        for (const [cid, saved] of toInsert) {
+          const meta = result.assigneeMeta.get(cid)!;
+          const live = resolveFresherLive(liveById, cid, saved);
+          const restored: ConversationSummary = live
+            ? { ...saved.row, ...live, assigneeUserId: meta.prevAssignee }
+            : { ...saved.row, assigneeUserId: meta.prevAssignee };
+          out.splice(Math.min(saved.rowIndex, out.length), 0, restored);
+          pageChanged = true;
+        }
+      }
+      return { rows: out, changed: pageChanged };
+    });
+    if (changed) writeOptimisticCacheData(qc, key, nextData, entryUpdatedAt);
+  }
+  if (!onlyIds) refetchCancelledSnapshots(result.snapshots);
+}
 
 export interface Member {
   userId: string;
@@ -958,49 +1698,22 @@ export function ConversationListItem({
     <li
       data-conversation-id={c.id}
       className={cn(
-        'relative flex items-stretch rounded-xl transition-colors',
+        'ludy-cv-row ludy-cv-item relative flex items-stretch rounded-xl transition-colors',
         open ? 'bg-primary/8 ring-1 ring-inset ring-primary/20' : selected ? 'bg-muted/50' : 'hover:bg-muted/60',
       )}
     >
       {selectable && (
-        <div className="flex shrink-0 items-center pl-1">
-          <button
-            type="button"
-            role="checkbox"
-            aria-checked={selected}
+        <div className="flex size-11 shrink-0 items-center justify-center pl-1 md:size-7 pointer-coarse:size-11">
+          <Checkbox
+            checked={selected}
             disabled={selectionDisabled}
             aria-label={t('inbox.bulk.selectItem', { name })}
             data-testid="conversation-select"
-            onClick={() => onToggleSelect?.()}
-            className={cn(
-              'grid size-11 shrink-0 place-items-center rounded-lg transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50 md:size-7 pointer-coarse:size-11',
-              !selectionDisabled && 'hover:bg-muted/80',
-            )}
-          >
-            <span
-              aria-hidden="true"
-              className={cn(
-                'grid size-4 place-items-center rounded-[4px] border transition-colors',
-                selected
-                  ? 'border-primary bg-primary text-primary-foreground dark:bg-primary'
-                  : 'border-field-border bg-background dark:bg-input/30',
-              )}
-            >
-              {selected && (
-                <svg
-                  viewBox="0 0 12 12"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  className="size-3"
-                >
-                  <path d="M2.5 6.2 5 8.7 9.5 3.5" />
-                </svg>
-              )}
-            </span>
-          </button>
+            className="pointer-coarse:after:-inset-3.5"
+            onCheckedChange={() => {
+              if (!selectionDisabled) onToggleSelect?.();
+            }}
+          />
         </div>
       )}
       <button
@@ -1337,7 +2050,7 @@ export function ConversationThread({
         {showPrivateThread && (
           <>
             <header className="shrink-0 space-y-2 border-b border-border/60 bg-card px-4 py-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="ludy-thread-header-row flex flex-wrap items-center justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-2.5">
                   <ConversationAvatar name={name} provider={c.channel.provider} size="sm" />
                   <div className="min-w-0">
@@ -1358,11 +2071,11 @@ export function ConversationThread({
                     </p>
                   </div>
                 </div>
-                <div className="flex flex-wrap items-center gap-1.5">
+                <div className="ludy-thread-actions flex flex-wrap items-center gap-1.5">
                   {canWriteThread ? <IntentBar conversation={c} paused={paused || hideThreadContent || aiState === 'pending'} aiOff={aiOff} /> : c.intent ? <IntentBadge intent={c.intent} applied /> : null}
                   {/* A one-person org has no one else to hand a thread to (#3637), so the control appears with two members or more, or when the thread already has someone in charge (who can then be changed or cleared). */}
-                  {canWriteThread && (members.length >= 2 || c.assigneeUserId !== null) && <AssignSelect conversation={c} members={members} />}
-                  {canWriteThread && <ResolveButton conversation={c} />}
+                  {canWriteThread && (members.length >= 2 || c.assigneeUserId !== null) && <AssignSelect conversation={c} members={members} userId={userId} />}
+                  {canWriteThread && <ResolveButton conversation={c} userId={userId} />}
                   <DropdownMenu>
                     <DropdownMenuTrigger
                       render={
@@ -1379,9 +2092,7 @@ export function ConversationThread({
                         />
                       }
                     >
-                      <span aria-hidden="true" className="text-base leading-none">
-                        ···
-                      </span>
+                      <MoreHorizontalIcon className="size-4" />
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end">
                       <DropdownMenuItem onClick={copyThreadLink}>{t('copyThreadLink')}</DropdownMenuItem>
@@ -1415,7 +2126,7 @@ export function ConversationThread({
                 </div>
               )}
             </header>
-            <div ref={timelineScrollRef} className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain bg-muted/20 px-4 py-4">
+            <div ref={timelineScrollRef} className="scroll-fade-y scroll-fade-6 scroll-py-6 min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain bg-muted/20 px-4 py-4">
               {data.parentId && (
                 <div className="flex items-center justify-between gap-2 rounded-xl border border-border/70 bg-card px-3 py-2 text-xs text-muted-foreground" data-testid="conversation-parent-link">
                   <span>{t('fromComment')}</span>
@@ -1440,7 +2151,7 @@ export function ConversationThread({
                 </div>
               )}
               {c.kind === 'lead' && <LeadCard conversation={c} />}
-              <ol className="space-y-3" aria-label={t('messages')}>
+              <ol className="space-y-2" aria-label={t('messages')}>
                 {timeline.map((item, idx) => {
                   const prevDay = idx > 0 ? localDayKey(timeline[idx - 1]!.at) : '';
                   const day = localDayKey(item.at);
@@ -1449,7 +2160,7 @@ export function ConversationThread({
                   return (
                     <Fragment key={item.kind === 'message' ? `m:${item.message.id}` : `n:${item.note.id}`}>
                       {showDivider && dividerLabel && (
-                        <li className="flex items-center justify-center py-1">
+                        <li className="ludy-cv-row flex items-center justify-center py-1">
                           <span className="rounded-full border border-border/60 bg-card px-3 py-0.5 text-xs font-medium text-muted-foreground shadow-2xs">
                             {dividerLabel}
                           </span>
@@ -1469,7 +2180,7 @@ export function ConversationThread({
                           onOpenConversation={onOpenConversation}
                         />
                       ) : (
-                        <li className="flex justify-center" data-testid="conversation-note">
+                        <li className="ludy-cv-row flex justify-center" data-testid="conversation-note">
                           <div className="w-full max-w-xl rounded-xl border border-warning/35 bg-warning/10 px-3.5 py-2.5 text-sm">
                             <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-xs">
                               <span className="font-medium text-warning">{t('noteLabel')}</span>
@@ -1509,9 +2220,19 @@ export function ConversationThread({
   );
 }
 
-function AssignSelect({ conversation, members }: { conversation: ConversationSummary; members: readonly Member[] }) {
+function AssignSelect({ conversation, members, userId = null }: { conversation: ConversationSummary; members: readonly Member[]; userId?: string | null | undefined }) {
   const t = useTranslations('conversations');
-  const assign = useMutation({ mutationFn: (assigneeUserId: string | null) => client.conversations.assign({ conversationId: conversation.id, assigneeUserId }), onSuccess: refresh });
+  const assign = useMutation({
+    mutationFn: (assigneeUserId: string | null) => client.conversations.assign({ conversationId: conversation.id, assigneeUserId }),
+    onMutate: async (assigneeUserId) => ({
+      optimistic: await applyOptimisticConversationAssignee([conversation.id], assigneeUserId, userId),
+    }),
+    onError: (_error, _assigneeUserId, context) => rollbackOptimisticConversationAssignee(context?.optimistic),
+    onSuccess: (_data, _vars, context) => {
+      if (context?.optimistic.org !== activeOrg()) return;
+      refresh();
+    },
+  });
   return (
     <div>
       <NativeSelect size="sm" className="h-7 rounded-md text-xs" aria-label={t('assignee')} value={conversation.assigneeUserId ?? ''} disabled={assign.isPending} onChange={(e) => assign.mutate(e.target.value || null)}>
@@ -1527,10 +2248,26 @@ function AssignSelect({ conversation, members }: { conversation: ConversationSum
   );
 }
 
-function ResolveButton({ conversation }: { conversation: ConversationSummary }) {
+function ResolveButton({ conversation, userId = null }: { conversation: ConversationSummary; userId?: string | null | undefined }) {
   const t = useTranslations('conversations');
-  const resolve = useMutation({ mutationFn: () => client.conversations.resolve({ conversationId: conversation.id }), onSuccess: refresh });
-  const reopen = useMutation({ mutationFn: () => client.conversations.reopen({ conversationId: conversation.id }), onSuccess: refresh });
+  const resolve = useMutation({
+    mutationFn: () => client.conversations.resolve({ conversationId: conversation.id }),
+    onMutate: async () => ({ optimistic: await applyOptimisticConversationStatus([conversation.id], 'resolve', userId) }),
+    onError: (_error, _vars, context) => rollbackOptimisticConversationStatus(context?.optimistic),
+    onSuccess: (_data, _vars, context) => {
+      if (context?.optimistic.org !== activeOrg()) return;
+      refresh();
+    },
+  });
+  const reopen = useMutation({
+    mutationFn: () => client.conversations.reopen({ conversationId: conversation.id }),
+    onMutate: async () => ({ optimistic: await applyOptimisticConversationStatus([conversation.id], 'reopen', userId) }),
+    onError: (_error, _vars, context) => rollbackOptimisticConversationStatus(context?.optimistic),
+    onSuccess: (_data, _vars, context) => {
+      if (context?.optimistic.org !== activeOrg()) return;
+      refresh();
+    },
+  });
   const resolved = conversation.status === 'resolved';
   const pending = resolve.isPending || reopen.isPending;
   const failure = resolved ? reopen.error : resolve.error;
@@ -1543,7 +2280,11 @@ function ResolveButton({ conversation }: { conversation: ConversationSummary }) 
         variant={resolved ? 'outline' : 'default'}
         loading={pending}
         data-testid={resolved ? 'conversation-reopen' : 'conversation-resolve'}
-        onClick={() => (resolved ? reopen.mutate() : resolve.mutate())}
+        onClick={() => {
+          if (pending) return;
+          if (resolved) reopen.mutate();
+          else resolve.mutate();
+        }}
       >
         {resolved ? t('reopen') : t('resolve')}
       </Button>
@@ -1683,7 +2424,7 @@ export function MessageRow({ message: m, detail, members, userId, canWrite, canW
   const canHide = canWrite && detail.conversation.kind === 'comment_thread' && !mine && !m.removed && Boolean(conversationRules(detail.conversation.channel.provider)?.canHide) && detail.hideAllowed !== false;
   // Dy's suggestion that this thread is spam (read from the header's cache, no new model call): only a hint beside the button, a person clicks.
   // The suggestion is read for the thread's last customer message, so only that comment carries the hint.
-  const lastCustomer = [...detail.messages].reverse().find((x) => x.direction === 'in' && !x.removed);
+  const lastCustomer = detail.messages.findLast((x) => x.direction === 'in' && !x.removed);
   const cachedSpam = useSpamSuggested(detail.conversation);
   const spamSuggested = !aiOff && cachedSpam && (lastCustomer?.id ?? m.id) === m.id;
   const supportsPrivateReply =
@@ -1713,9 +2454,9 @@ export function MessageRow({ message: m, detail, members, userId, canWrite, canW
     Boolean(canHide && !m.hideRequest) ||
     Boolean(supportsPrivateReply && (m.privateReplyConversationId || (canWriteDirect && withinPrivateWindow)));
   return (
-    <li className={cn('group flex items-end gap-2', mine ? 'justify-end' : 'justify-start')} data-testid="conversation-message" data-direction={m.direction}>
+    <li className={cn('ludy-cv-row group flex items-end gap-2 py-1', mine ? 'justify-end' : 'justify-start')} data-testid="conversation-message" data-direction={m.direction}>
       {!mine && <ConversationAvatar name={customer} size="xs" showChannelBadge={false} className="mb-1" />}
-      <div className={cn('flex max-w-[82%] flex-col gap-1', mine ? 'items-end' : 'items-start')}>
+      <div className={cn('ludy-msg-bubble flex max-w-[82%] flex-col gap-1', mine ? 'items-end' : 'items-start')}>
         <div
           className={cn(
             'space-y-1.5 rounded-2xl border px-3.5 py-2.5 text-sm shadow-2xs',
@@ -1805,7 +2546,11 @@ export function MessageRow({ message: m, detail, members, userId, canWrite, canW
                 <Button
                   type="button"
                   size="sm"
-                  className={cn('h-6 px-2 text-xs text-muted-foreground hover:text-foreground', TOUCH_BUTTON)}
+                  className={cn(
+                    'h-6 px-2 text-xs text-muted-foreground hover:text-foreground',
+                    !hide.isPending && !m.hideErrorCode && !m.hideUncertain && !spamSuggested && 'hover-reveal',
+                    TOUCH_BUTTON,
+                  )}
                   variant="ghost"
                   loading={hide.isPending}
                   data-testid="conversation-hide"
@@ -1841,7 +2586,11 @@ export function MessageRow({ message: m, detail, members, userId, canWrite, canW
                   ref={privateTriggerRef}
                   type="button"
                   size="sm"
-                  className={cn('h-6 px-2 text-xs text-muted-foreground hover:text-foreground', TOUCH_BUTTON)}
+                  className={cn(
+                    'h-6 px-2 text-xs text-muted-foreground hover:text-foreground',
+                    !privateOpen && 'hover-reveal',
+                    TOUCH_BUTTON,
+                  )}
                   variant="ghost"
                   aria-expanded={privateOpen}
                   data-testid="conversation-private-reply-button"
@@ -2074,36 +2823,29 @@ export function ReplyBox({
         >
           <div className="flex min-w-0 flex-wrap items-center gap-1.5">
             {enableNotes && (
-              <div role="group" aria-label={t('composerModeLabel')} className="inline-flex items-center gap-0.5 rounded-lg bg-muted/70 p-0.5">
+              <SegmentedControl
+                size="sm"
+                value={activeMode}
+                onValueChange={(next) => setComposerMode(next as 'reply' | 'note')}
+                aria-label={t('composerModeLabel')}
+              >
                 {kind !== 'lead' && (
-                  <button
-                    type="button"
-                    aria-pressed={activeMode === 'reply'}
+                  <SegmentedControlItem
+                    value="reply"
                     data-testid="conversation-composer-tab-reply"
-                    onClick={() => setComposerMode('reply')}
-                    className={cn(
-                      'inline-flex h-7 items-center rounded-md px-2.5 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
-                      TOUCH_BUTTON,
-                      activeMode === 'reply' ? 'bg-card text-foreground shadow-2xs' : 'text-muted-foreground hover:text-foreground',
-                    )}
+                    className={TOUCH_BUTTON}
                   >
                     {t('composerTabReply')}
-                  </button>
+                  </SegmentedControlItem>
                 )}
-                <button
-                  type="button"
-                  aria-pressed={activeMode === 'note'}
+                <SegmentedControlItem
+                  value="note"
                   data-testid="conversation-composer-tab-note"
-                  onClick={() => setComposerMode('note')}
-                  className={cn(
-                    'inline-flex h-7 items-center rounded-md px-2.5 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
-                    TOUCH_BUTTON,
-                    activeMode === 'note' ? 'bg-card text-warning shadow-2xs' : 'text-muted-foreground hover:text-foreground',
-                  )}
+                  className={cn(TOUCH_BUTTON, activeMode === 'note' && 'text-warning')}
                 >
                   {t('composerTabNote')}
-                </button>
-              </div>
+                </SegmentedControlItem>
+              </SegmentedControl>
             )}
             {activeMode === 'reply' && detail.reply.allowed && (
               <p className="truncate text-xs text-muted-foreground">

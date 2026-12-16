@@ -175,16 +175,16 @@
   --foreground: oklch(1 0 0);
   --card: oklch(0.19 0.01 285);
   --card-foreground: oklch(1 0 0);
-  --popover: oklch(0.19 0.01 285);
+  --popover: oklch(0.228 0.013 285);
   --popover-foreground: oklch(1 0 0);
   --primary: oklch(0.75 0.13 293);
   --primary-foreground: oklch(0.17 0.03 290);
   --secondary: oklch(0.225 0.012 285);
   --secondary-foreground: oklch(1 0 0);
-  --muted: oklch(0.225 0.012 285);
+  --muted: oklch(0.218 0.011 285);
   --muted-foreground: oklch(0.75 0.012 285);
   --subtle-foreground: oklch(0.66 0.012 285);
-  --accent: oklch(0.225 0.012 285);
+  --accent: oklch(0.252 0.015 285);
   --accent-foreground: oklch(1 0 0);
   --destructive: oklch(0.73 0.16 20);
   --success: oklch(0.8 0.1 172);
@@ -286,6 +286,63 @@
   --platform-meta: oklch(0.64 0.19 258);
 }
 
+/* GPU-compositor motion duration and easing tokens (#9198, #9214), kept in a separate :root block below the primary
+   DESIGN.md color palette so design-tokens.test.ts continues to read the exact color token set. Physics spring
+   linear() curves are written inline after an ease-out fallback on each rule (never inside custom properties). */
+:root {
+  interpolate-size: allow-keywords;
+  --motion-duration-press: 120ms;
+  --motion-duration-fast: 100ms;
+  --motion-duration-overlay: 120ms;
+  --motion-duration-sheet: 140ms;
+  --motion-duration-reduced: 80ms;
+  --motion-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+  --dur-fast: 130ms;
+  --dur-med: 200ms;
+  --dur-spring: 260ms;
+  --specular-top: inset 0 1px 0 oklch(1 0 0 / 0.72);
+}
+
+.dark {
+  --specular-top: inset 0 1px 0 oklch(1 0 0 / 0.08);
+}
+
+@keyframes ludy-check-draw {
+  from {
+    stroke-dashoffset: 24;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes ludy-check-pop {
+  0% {
+    transform: scale(0.82);
+  }
+  55% {
+    transform: scale(1.06);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+::view-transition {
+  pointer-events: none;
+}
+
+::view-transition-group(.vt-card) {
+  animation-duration: 240ms;
+  animation-timing-function: var(--ease-out-expo);
+}
+
+::view-transition-old(.vt-card),
+::view-transition-new(.vt-card) {
+  height: 100%;
+}
+
 @layer base {
   * {
     @apply border-border outline-ring/50;
@@ -297,6 +354,14 @@
   html {
     @apply font-sans;
   }
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
+  }
+  p {
+    text-wrap: pretty;
+  }
   /* Reserve a stable scrollbar gutter on desktop viewports while letting mobile viewports and overlay sheets/dialogs use the full viewport width. */
   @media (min-width: 768px) {
     html {
@@ -307,27 +372,29 @@
       scrollbar-gutter: auto;
     }
   }
-  /* When the system asks for reduced motion (DESIGN.md §7, #1605), nothing slides, zooms, fades or pulses: every
-     animation and transition ends at once, with no delay before it. A near-zero duration rather than none, so the
-     animationend and transitionend events that overlays wait for before unmounting still fire. Important declarations in
-     this base layer win over the utilities layer. The spinners (the standalone one and the one of a loading Button) keep
-     turning, being the only sign that work is running (WCAG 2.3.3 counts that as essential); scroll-linked fades follow
-     the user's own scroll and keep working. Every `animate-spin` element names its slot here (spinner-reduced-motion.test.ts). */
+  /* High-contrast keyboard focus ring (>= 3:1 against light and dark backgrounds, WCAG 1.4.11) on native interactive
+     controls. Individual components may refine offset or add a subtle glow ring, never removing the focus indicator. */
+  :where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+  /* Reduced motion (DESIGN.md §7, #1605, #9198): never use a global 0.01ms !important reset. Spatial motion is opted
+     into per-rule inside @media (prefers-reduced-motion: no-preference) below, while non-motion color/background
+     hover transitions stay enabled. Smooth scrolling disables under reduce, and essential spinners keep turning
+     (WCAG 2.3.3; spinner-reduced-motion.test.ts checks every animate-spin slot is listed here). */
   @media (prefers-reduced-motion: reduce) {
-    *,
-    ::before,
-    ::after {
-      animation-duration: 0.01ms !important;
-      animation-delay: 0s !important;
-      animation-iteration-count: 1 !important;
-      transition-duration: 0.01ms !important;
-      transition-delay: 0s !important;
-      scroll-behavior: auto !important;
+    html {
+      scroll-behavior: auto;
     }
     [data-slot='spinner'],
     [data-slot='button-spinner'] {
-      animation-duration: 1s !important;
-      animation-iteration-count: infinite !important;
+      animation-duration: 1s;
+      animation-iteration-count: infinite;
+    }
+    ::view-transition-group(*),
+    ::view-transition-old(*),
+    ::view-transition-new(*) {
+      animation: none !important;
     }
   }
   /* Every scroll area (page, sidebar, overlays, wide tables) gets a thin scrollbar in the theme's colors, without the
@@ -356,6 +423,436 @@
     }
     ::-webkit-scrollbar-button {
       display: none;
+    }
+  }
+}
+
+/* Zero-bloat GPU-compositor physics motion and @starting-style overlay transitions (#9198).
+   All spatial movement (scale, translate) is opted in per-rule inside @media (prefers-reduced-motion: no-preference).
+   Every linear() spring curve is written inline after an ease-out fallback, and opacity always uses ease-out so it
+   never flickers from overshoot. Separate transition-behavior: allow-discrete prevents older browsers from dropping
+   the transition declaration. */
+@layer components {
+  .ludy-tactile {
+    transition-property: color, background-color, border-color, box-shadow;
+    transition-duration: var(--motion-duration-fast);
+    transition-timing-function: ease-out;
+
+    @media (prefers-reduced-motion: no-preference) {
+      transition-property: color, background-color, border-color, box-shadow, scale;
+      transition-duration:
+        var(--motion-duration-fast),
+        var(--motion-duration-fast),
+        var(--motion-duration-fast),
+        var(--motion-duration-fast),
+        var(--motion-duration-press);
+      transition-timing-function: ease-out;
+      transition-timing-function:
+        ease-out,
+        ease-out,
+        ease-out,
+        ease-out,
+        linear(0, 0.48 16%, 1.04 40%, 0.99 66%, 1);
+    }
+  }
+
+  .ludy-spring-transform {
+    @media (prefers-reduced-motion: no-preference) {
+      transition-property: transform, translate, scale;
+      transition-duration: var(--motion-duration-fast);
+      transition-timing-function: ease-out;
+      transition-timing-function: linear(0, 0.48 16%, 1.04 40%, 0.99 66%, 1);
+    }
+  }
+
+  /* Backdrops for Dialog and Sheet */
+  [data-slot='dialog-overlay'],
+  [data-slot='sheet-overlay'] {
+    opacity: 1;
+    transition-property: opacity;
+    transition-duration: var(--motion-duration-fast);
+    transition-timing-function: ease-out;
+    transition-behavior: allow-discrete;
+
+    &[data-starting-style] {
+      opacity: 0;
+    }
+
+    &[data-ending-style],
+    &[data-closed] {
+      opacity: 0;
+      transition-duration: 75ms;
+      transition-timing-function: ease-out;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      transition-duration: var(--motion-duration-reduced);
+    }
+  }
+
+  @starting-style {
+    [data-slot='dialog-overlay'],
+    [data-slot='sheet-overlay'] {
+      opacity: 0;
+    }
+  }
+
+  /* Modal Dialog content (preserves Tailwind -translate-x-1/2 -translate-y-1/2 by animating independent scale) */
+  [data-slot='dialog-content'] {
+    opacity: 1;
+    transform-origin: center;
+    transition-property: opacity;
+    transition-duration: var(--motion-duration-overlay);
+    transition-timing-function: ease-out;
+    transition-behavior: allow-discrete;
+
+    &[data-starting-style] {
+      opacity: 0;
+    }
+
+    &[data-ending-style],
+    &[data-closed] {
+      opacity: 0;
+      transition-duration: 75ms;
+      transition-timing-function: ease-out;
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      scale: 1;
+      transition-property: opacity, scale;
+      transition-duration: var(--motion-duration-fast), var(--motion-duration-overlay);
+      transition-timing-function: ease-out;
+      transition-timing-function:
+        ease-out,
+        linear(0, 0.45 15%, 1.05 38%, 0.99 62%, 1.005 82%, 1);
+      transition-behavior: allow-discrete;
+
+      &[data-starting-style] {
+        scale: 0.96;
+      }
+
+      &[data-ending-style],
+      &[data-closed] {
+        scale: 0.96;
+        transition-duration: 75ms;
+        transition-timing-function: ease-out;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      transition-duration: var(--motion-duration-reduced);
+    }
+  }
+
+  @starting-style {
+    [data-slot='dialog-content'] {
+      opacity: 0;
+
+      @media (prefers-reduced-motion: no-preference) {
+        scale: 0.96;
+      }
+    }
+  }
+
+  /* Sheet / Drawer content (including mobile Vy drawer) */
+  [data-slot='sheet-content'] {
+    opacity: 1;
+    transition-property: opacity;
+    transition-duration: var(--motion-duration-fast);
+    transition-timing-function: ease-out;
+    transition-behavior: allow-discrete;
+
+    &[data-starting-style] {
+      opacity: 0;
+    }
+
+    &[data-ending-style],
+    &[data-closed] {
+      opacity: 0;
+      transition-duration: 75ms;
+      transition-timing-function: ease-out;
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      translate: 0 0;
+      transition-property: opacity, translate;
+      transition-duration: var(--motion-duration-fast), var(--motion-duration-sheet);
+      transition-timing-function: ease-out;
+      transition-timing-function:
+        ease-out,
+        linear(0, 0.42 14%, 0.88 34%, 1.02 58%, 0.995 80%, 1);
+      transition-behavior: allow-discrete;
+
+      &[data-side='right'][data-starting-style] {
+        translate: 1.5rem 0;
+      }
+
+      &[data-side='right'][data-ending-style],
+      &[data-side='right'][data-closed] {
+        translate: 1.5rem 0;
+        transition-duration: 75ms;
+        transition-timing-function: ease-out;
+      }
+
+      &[data-side='left'][data-starting-style] {
+        translate: -1.5rem 0;
+      }
+
+      &[data-side='left'][data-ending-style],
+      &[data-side='left'][data-closed] {
+        translate: -1.5rem 0;
+        transition-duration: 75ms;
+        transition-timing-function: ease-out;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      transition-duration: var(--motion-duration-reduced);
+    }
+  }
+
+  @starting-style {
+    [data-slot='sheet-content'] {
+      opacity: 0;
+
+      @media (prefers-reduced-motion: no-preference) {
+        &[data-side='right'] {
+          translate: 1.5rem 0;
+        }
+        &[data-side='left'] {
+          translate: -1.5rem 0;
+        }
+      }
+    }
+  }
+
+  /* Docked desktop Vy drawer inner panel */
+  [data-slot='vy-drawer-panel'] {
+    opacity: 1;
+    transition-property: opacity;
+    transition-duration: var(--motion-duration-overlay);
+    transition-timing-function: ease-out;
+
+    @media (prefers-reduced-motion: no-preference) {
+      translate: 0 0;
+      transition-property: opacity, translate;
+      transition-duration: var(--motion-duration-overlay);
+      transition-timing-function: ease-out;
+      transition-timing-function:
+        ease-out,
+        linear(0, 0.42 14%, 0.88 34%, 1.02 58%, 0.995 80%, 1);
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      transition-duration: var(--motion-duration-reduced);
+    }
+  }
+
+  @starting-style {
+    [data-slot='vy-drawer-panel'] {
+      opacity: 0;
+
+      @media (prefers-reduced-motion: no-preference) {
+        translate: 0.75rem 0;
+      }
+    }
+  }
+
+  /* Popover, DropdownMenu, and Menu popups: crisp @starting-style opacity fade without vertical subpixel shift so
+     44px mobile touch targets inside always measure exact 44px on every frame (#9198). */
+  [data-slot='popover-content'],
+  [data-slot='dropdown-menu-content'],
+  [data-slot='menu-content'] {
+    opacity: 1;
+    transition-property: opacity;
+    transition-duration: var(--motion-duration-fast);
+    transition-timing-function: ease-out;
+    transition-behavior: allow-discrete;
+
+    &[data-starting-style] {
+      opacity: 0;
+    }
+
+    &[data-ending-style] {
+      opacity: 0;
+      transition-duration: 50ms;
+      transition-timing-function: ease-out;
+    }
+
+    &[data-closed] {
+      opacity: 0;
+      transition-duration: 0s;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      transition-duration: var(--motion-duration-reduced);
+    }
+  }
+
+  @starting-style {
+    [data-slot='popover-content'],
+    [data-slot='dropdown-menu-content'],
+    [data-slot='menu-content'] {
+      opacity: 0;
+    }
+  }
+
+  /* Tooltip popups (trigger-aligned origin-(--transform-origin) spring scale) */
+  [data-slot='tooltip-content'] {
+    opacity: 1;
+    transition-property: opacity;
+    transition-duration: var(--motion-duration-fast);
+    transition-timing-function: ease-out;
+    transition-behavior: allow-discrete;
+
+    &[data-starting-style] {
+      opacity: 0;
+    }
+
+    &[data-ending-style],
+    &[data-closed] {
+      opacity: 0;
+      transition-duration: 75ms;
+      transition-timing-function: ease-out;
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      scale: 1;
+      transition-property: opacity, scale;
+      transition-duration: var(--motion-duration-fast);
+      transition-timing-function: ease-out;
+      transition-timing-function:
+        ease-out,
+        linear(0, 0.45 15%, 1.05 38%, 0.99 62%, 1.005 82%, 1);
+      transition-behavior: allow-discrete;
+
+      &[data-starting-style] {
+        scale: 0.95;
+      }
+
+      &[data-ending-style],
+      &[data-closed] {
+        scale: 0.95;
+        transition-duration: 75ms;
+        transition-timing-function: ease-out;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      transition-duration: var(--motion-duration-reduced);
+    }
+  }
+
+  @starting-style {
+    [data-slot='tooltip-content'] {
+      opacity: 0;
+
+      @media (prefers-reduced-motion: no-preference) {
+        scale: 0.95;
+      }
+    }
+  }
+
+  /* Toast notifications */
+  [data-toast] {
+    opacity: 1;
+    transition-property: opacity, display;
+    transition-duration: var(--motion-duration-overlay);
+    transition-timing-function: ease-out;
+    transition-behavior: allow-discrete;
+
+    @media (prefers-reduced-motion: no-preference) {
+      translate: 0 0;
+      scale: 1;
+      transition-property: opacity, translate, scale, display;
+      transition-duration: var(--motion-duration-overlay);
+      transition-timing-function: ease-out;
+      transition-timing-function:
+        ease-out,
+        linear(0, 0.45 15%, 1.05 38%, 0.99 62%, 1.005 82%, 1),
+        linear(0, 0.45 15%, 1.05 38%, 0.99 62%, 1.005 82%, 1),
+        ease-out;
+      transition-behavior: allow-discrete;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      transition-duration: var(--motion-duration-reduced);
+    }
+  }
+
+  @starting-style {
+    [data-toast] {
+      opacity: 0;
+
+      @media (prefers-reduced-motion: no-preference) {
+        translate: 0 0.75rem;
+        scale: 0.97;
+      }
+    }
+  }
+
+  /* Native top-layer <dialog> and [popover] surfaces opted in via .ludy-top-layer */
+  dialog.ludy-top-layer,
+  [popover].ludy-top-layer {
+    opacity: 0;
+    transition-property: opacity, display, overlay;
+    transition-duration: var(--motion-duration-overlay);
+    transition-timing-function: ease-out;
+    transition-behavior: allow-discrete;
+
+    @media (prefers-reduced-motion: no-preference) {
+      scale: 0.96;
+      transition-property: opacity, scale, display, overlay;
+      transition-duration: var(--motion-duration-overlay);
+      transition-timing-function: ease-out;
+      transition-timing-function:
+        ease-out,
+        linear(0, 0.45 15%, 1.05 38%, 0.99 62%, 1.005 82%, 1),
+        ease-out,
+        ease-out;
+      transition-behavior: allow-discrete;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      transition-duration: var(--motion-duration-reduced);
+    }
+
+    &::backdrop {
+      background-color: transparent;
+      transition-property: background-color, display, overlay;
+      transition-duration: var(--motion-duration-fast);
+      transition-timing-function: ease-out;
+      transition-behavior: allow-discrete;
+
+      @media (prefers-reduced-motion: reduce) {
+        transition-duration: var(--motion-duration-reduced);
+      }
+    }
+  }
+
+  :is(dialog.ludy-top-layer[open], [popover].ludy-top-layer:is(:popover-open, .\:popover-open)):where(:not([data-closing])) {
+    opacity: 1;
+
+    @media (prefers-reduced-motion: no-preference) {
+      scale: 1;
+    }
+
+    &::backdrop {
+      background-color: color-mix(in oklch, var(--foreground) 30%, transparent);
+    }
+  }
+
+  @starting-style {
+    :is(dialog.ludy-top-layer[open], [popover].ludy-top-layer:is(:popover-open, .\:popover-open)):where(:not([data-closing])) {
+      opacity: 0;
+
+      @media (prefers-reduced-motion: no-preference) {
+        scale: 0.96;
+      }
+
+      &::backdrop {
+        background-color: transparent;
+      }
     }
   }
 }

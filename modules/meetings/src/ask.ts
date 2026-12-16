@@ -15,6 +15,7 @@ import {
   askKeywords,
   askQueries,
   askRank,
+  askWindowStartDay,
   zAskEmpty,
   zAskInput,
   zAskLines,
@@ -23,12 +24,14 @@ import {
   type AskLines,
   type AskStatus,
   type AskTarget,
+  type AskWindow,
   type MeetingSearchHit,
   type TranscriptStage,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { pageWithinWindow, WINDOW_PAGE } from './ask-window.ts';
 import { findSearchHits } from './search.ts';
-import { vnDay } from './retention.ts';
+import { vnDay, vnDayStart } from './retention.ts';
 import { isSummaryEnabled } from './summary-run.ts';
 import { readingStage } from './reading-stage.ts';
 import { ROLES, userOf } from './transcript.ts';
@@ -138,35 +141,43 @@ async function customerOf(trx: QueryContext['trx'], orgId: string, target: AskTa
  * meetings is, so the target opens no door a member does not already have. With words only the lines holding one of them go on, the ones holding most first, at most ASK_LINES_MAX in all; a question with
  * no usable word gets lines spread evenly over each meeting, the same number from each. The lines are handed over meeting by meeting (newest first), each in the order of its transcript. A party or a
  * deal with no readable meeting, or one that does not exist, is "no lines".
+ * A window (#9189, A3d) keeps only the meetings that started on or after its first Vietnam calendar day (`askWindowStartDay`): a condition next to the retention one on the same join, so it only reads less, never
+ * a meeting the policies would not show. `cut` is true when more meetings than ASK_MEETINGS_MAX matched in the window, so the oldest were left out (one row more than the cap is read to know).
  */
-export async function linesOfTarget(trx: QueryContext['trx'], orgId: string, target: AskTarget, words: readonly string[]): Promise<MeetingSearchHit[]> {
+export async function linesOfTarget(trx: QueryContext['trx'], orgId: string, target: AskTarget, words: readonly string[], window?: AskWindow): Promise<{ lines: MeetingSearchHit[]; cut: boolean }> {
   const customer = await customerOf(trx, orgId, target);
-  if (customer === null) return [];
+  if (customer === null) return { lines: [], cut: false };
   const column = customer.kind === 'party' ? 'l.party_id' : 'l.deal_id';
-  const linked = await trx
+  const firstDay = askWindowStartDay(window, vnDay(new Date()));
+  let query = trx
     .selectFrom('ludy_meetings.meeting_link as l')
     .innerJoin('ludy_meetings.meeting as m', (join) => join.onRef('m.org_id', '=', 'l.org_id').onRef('m.id', '=', 'l.meeting_id'))
     .select('m.id as meeting_id')
     .where('l.org_id', '=', orgId)
     .where(column, '=', customer.id)
-    .where((eb) => eb.or([eb('m.text_retention_date', 'is', null), eb('m.text_retention_date', '>', vnDay(new Date()))]))
+    .where((eb) => eb.or([eb('m.text_retention_date', 'is', null), eb('m.text_retention_date', '>', vnDay(new Date()))]));
+  // The window: only the meetings that started on or after its first Vietnam day (the start of the meeting, or its creation when it has none: the order's own key).
+  if (firstDay !== null) query = query.where(sql<boolean>`coalesce(m.started_at, m.created_at) >= ${vnDayStart(firstDay)}::timestamptz`);
+  const linked = await query
     .orderBy(sql`coalesce(m.started_at, m.created_at)`, 'desc')
     .orderBy('m.id', 'desc')
-    .limit(ASK_MEETINGS_MAX)
+    .limit(ASK_MEETINGS_MAX + 1)
     .execute();
-  const meetingIds = [...new Set(linked.map((r) => r.meeting_id))];
-  if (meetingIds.length === 0) return [];
+  const distinct = [...new Set(linked.map((r) => r.meeting_id))];
+  const cut = distinct.length > ASK_MEETINGS_MAX;
+  const meetingIds = distinct.slice(0, ASK_MEETINGS_MAX);
+  if (meetingIds.length === 0) return { lines: [], cut: false };
   const perMeeting: MeetingSearchHit[][] = [];
   for (const id of meetingIds) perMeeting.push(await linesOfMeeting(trx, orgId, id, words));
   if (words.length === 0) {
     // A general question: the same number of lines from each meeting, spread over it, so the newest meeting does not take them all.
     const share = Math.max(1, Math.floor(ASK_LINES_MAX / meetingIds.length));
-    return perMeeting.flatMap((hits) => (hits.length <= share ? hits : Array.from({ length: share }, (_, i) => hits[Math.floor((i * hits.length) / share)] as MeetingSearchHit)));
+    return { lines: perMeeting.flatMap((hits) => (hits.length <= share ? hits : Array.from({ length: share }, (_, i) => hits[Math.floor((i * hits.length) / share)] as MeetingSearchHit))), cut };
   }
   // With words: the lines holding most of them first across the meetings (a tie goes to the newer meeting, then the earlier line), then handed over meeting by meeting.
   const order = new Map(meetingIds.map((id, index) => [id, index] as const));
   const picked = pickLines(perMeeting.flat(), words);
-  return picked.sort((a, b) => (order.get(a.meetingId) ?? 0) - (order.get(b.meetingId) ?? 0) || a.startSeconds - b.startSeconds);
+  return { lines: picked.sort((a, b) => (order.get(a.meetingId) ?? 0) - (order.get(b.meetingId) ?? 0) || a.startSeconds - b.startSeconds), cut };
 }
 
 // The lines a question's search finds, as the member reads them: a sensitive read (the question is hashed into its audit row, never kept), run when the member asks.
@@ -184,16 +195,33 @@ export const askLines = defineQuery({
     // One meeting asked about (#4815): the same lines rules, limited to that meeting.
     if (input.meetingId) return zAskLines.parse({ lines: await linesOfMeeting(ctx.trx, ctx.orgId, input.meetingId, words) });
     // One customer asked about (#5980): the meetings linked to that party or deal that the caller reads, under the same reader rule.
-    if (input.target) return zAskLines.parse({ lines: await linesOfTarget(ctx.trx, ctx.orgId, input.target, words) });
+    if (input.target) {
+      const read = await linesOfTarget(ctx.trx, ctx.orgId, input.target, words, input.window);
+      return zAskLines.parse({ lines: read.lines, ...(read.cut ? { cut: true } : {}) });
+    }
     const queries = askQueries(words);
+    // A window (#9236, A3e) keeps only the lines of meetings that started on or after its first Vietnam day. The first pass (all the words) pages deeper into the same search (newest first, up to its reach of 200
+    // hits) until a hit older than the window shows or the reach is used up, and only the hits inside the window go on. A later pass (a few words, only a few lines of each) reads the same first page as before and
+    // keeps its hits inside the window, so it stays as small as it was. No window (or `all`) reads the first page of each pass, as before.
+    const firstDay = askWindowStartDay(input.window, vnDay(new Date()));
+    const startMs = firstDay === null ? null : Date.parse(vnDayStart(firstDay));
+    let cut = false;
     const found = new Map<string, MeetingSearchHit>();
     for (const [index, q] of queries.entries()) {
       // The first pass takes up to the most lines; a later pass only adds while there is room, and only a few lines of a common word.
       if (index > 0 && found.size >= ASK_LINES_MAX) break;
-      const { hits } = await findSearchHits(ctx.trx, ctx.orgId, q, index === 0 ? ASK_LINES_MAX : SINGLE_PASS_LINES, 0);
+      let hits: ReadonlyArray<MeetingSearchHit>;
+      if (startMs !== null && index === 0) {
+        const paged = await pageWithinWindow((offset) => findSearchHits(ctx.trx, ctx.orgId, q, WINDOW_PAGE, offset), startMs);
+        hits = paged.hits;
+        cut = paged.cut;
+      } else {
+        hits = (await findSearchHits(ctx.trx, ctx.orgId, q, index === 0 ? ASK_LINES_MAX : SINGLE_PASS_LINES, 0)).hits;
+        if (startMs !== null) hits = hits.filter((hit) => Date.parse(hit.heldAt) >= startMs);
+      }
       for (const hit of hits) if (!found.has(hit.segmentId)) found.set(hit.segmentId, hit);
     }
-    return zAskLines.parse({ lines: pickLines([...found.values()], words) });
+    return zAskLines.parse({ lines: pickLines([...found.values()], words), ...(cut ? { cut: true } : {}) });
   },
 });
 

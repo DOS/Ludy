@@ -369,4 +369,50 @@ suite('sales call insights for a meeting linked to an open deal (#4920)', () => 
     expect(logged.join('\n')).not.toContain('Hoàng Minh');
     expect(logged.join('\n')).not.toContain('120 triệu');
   });
+
+  // The fourth list (#9278): the same checks as the other three, counted in the counts row only when the model answered it, and the other lists as they were. The tests above are unchanged.
+  it('the needs list passes the same checks on real segment ids (leaked phone, missing citation), is counted only when the model answered it, and is an empty list otherwise', async () => {
+    const companyId = await createCompanyAndContact('Công ty Nhu Cầu', 'Hoàng Minh');
+    const deal = await makeDeal(companyId, 'Gói Phần Mềm Nhu Cầu');
+    const { meetingId, segIds } = await seedMeeting();
+    await linkDeal(meetingId, deal.id);
+    const countsRows = () =>
+      sqlAdmin<{ body: string | null }>(
+        `SELECT r.body FROM ludy_kernel.member_vy_result r JOIN ludy_kernel.ai_run a ON a.org_id = r.org_id AND a.id = r.run_id WHERE r.org_id = $1 AND a.feature = 'meetings.sales_insight' AND r.status = 'ready'`,
+        [orgId],
+      ).then((r) => r.rows.map((x) => x.body));
+
+    modelReply = JSON.stringify({
+      needs: [
+        { text: 'Khách muốn thử nghiệm vào tháng 12.', lineIds: [segIds[1]] },
+        // A phone number the cited line does not hold (it is in another line) -> dropped.
+        { text: 'Cần gọi lại số 0912345678 để thương lượng.', lineIds: [segIds[1]] },
+        // A line that is not in this meeting -> dropped.
+        { text: 'Cần ký ngay trong tuần này.', lineIds: ['missing-line-id'] },
+      ],
+      concerns: [],
+      buyingSignals: [],
+      nextSteps: [],
+    });
+    const answered = await runMeetingSalesInsight(deps(), orgId, asUser('recorder'), meetingId);
+    expect(answered.state).toBe('ready');
+    expect(answered.needs).toEqual([{ text: 'Khách muốn thử nghiệm vào tháng 12.', citations: [{ lineId: segIds[1], seconds: 20, speakerLabel: 'Hoàng Minh' }] }]);
+    expect(answered.concerns).toEqual([]);
+    expect(answered.dropped).toBe(2);
+    expect(await countsRows()).toContain(JSON.stringify({ v: 1, concerns: 0, buyingSignals: 0, nextSteps: 0, needs: 1, dropped: 2 }));
+
+    // A reply with no needs list: the answer carries an empty list and the counts row has no needs count, as before the list existed.
+    modelReply = JSON.stringify({ concerns: [{ text: 'Khách lo ngại phí triển khai 120 triệu hơi cao.', lineIds: [segIds[1]] }], buyingSignals: [], nextSteps: [] });
+    const without = await runMeetingSalesInsight(deps(), orgId, asUser('recorder'), meetingId);
+    expect(without.needs).toEqual([]);
+    expect(without.concerns).toHaveLength(1);
+    expect(await countsRows()).toContain(JSON.stringify({ v: 1, concerns: 1, buyingSignals: 0, nextSteps: 0, dropped: 0 }));
+
+    // Needs alone make a ready answer; a reply with every list empty is "none".
+    modelReply = JSON.stringify({ needs: [], concerns: [], buyingSignals: [], nextSteps: [] });
+    expect(await runMeetingSalesInsight(deps(), orgId, asUser('recorder'), meetingId)).toMatchObject({ state: 'none', needs: [], concerns: [] });
+
+    // Only the recorder runs it, as before: an attendee reader gets the same refusal as for the other lists.
+    expect(await refuses(runMeetingSalesInsight(deps(), orgId, asUser('attendee'), meetingId))).toMatchObject({ code: 'MEETING_NOT_FOUND', status: 404 });
+  });
 });

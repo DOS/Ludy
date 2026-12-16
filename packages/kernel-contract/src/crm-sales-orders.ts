@@ -9,26 +9,42 @@ import { zId } from './schemas.ts';
 // The sets are the product's: the CHECK constraints of ludy_crm.sales_order say the same (packages/db/test/check-unions.db.test.ts compares them).
 export const SALES_ORDER_STATUSES = ['confirmed', 'cancelled'] as const;
 export type SalesOrderStatus = (typeof SALES_ORDER_STATUSES)[number];
-// How the customer's yes arrived: a record of it, not a proof (ADR-0050 point 1).
-export const QUOTE_ACCEPTED_VIA = ['chat', 'email', 'phone', 'in_person', 'other'] as const;
+// How the customer's yes arrived: a record of it, not a proof (ADR-0050 point 1; Wave 1B-1 #9222 adds 'esign').
+export const QUOTE_ACCEPTED_VIA = ['chat', 'email', 'phone', 'in_person', 'other', 'esign'] as const;
 export type QuoteAcceptedVia = (typeof QUOTE_ACCEPTED_VIA)[number];
+const QUOTE_ACCEPTED_VIA_PROPOSAL = ['chat', 'email', 'phone', 'in_person', 'other'] as const;
 export const SALES_ORDER_PAGE_SIZE = 50;
 export const SALES_ORDER_REASON_MAX = 200;
 
 const zDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'YYYY-MM-DD');
 
 // A person records the acceptance of a sent quote: the version the caller read (a second person's change in between is refused), the day the customer said yes (today in
-// Vietnam's calendar by default, never in the future) and how it arrived. The client's idempotency key replays the same order after a lost answer.
-export const zQuoteAccept = z.strictObject({
+// Vietnam's calendar by default, never in the future) and how it arrived (optionally citing the completed eSign envelope when acceptedVia = 'esign'). The client's idempotency
+// key replays the same order after a lost answer.
+export const zQuoteAccept = z
+  .strictObject({
+    quoteId: zId,
+    version: z.number().int().min(1),
+    acceptedOn: zDate.optional(),
+    acceptedVia: z.enum(QUOTE_ACCEPTED_VIA).optional(),
+    acceptedEnvelopeId: zId.optional(),
+  })
+  .superRefine((v, ctx) => {
+    if (v.acceptedEnvelopeId !== undefined && v.acceptedVia !== 'esign') {
+      ctx.addIssue({ code: 'custom', message: 'acceptedEnvelopeId requires acceptedVia = esign', path: ['acceptedEnvelopeId'] });
+    }
+  });
+export type QuoteAccept = z.infer<typeof zQuoteAccept>;
+// What an AI coworker proposes when a customer wrote that they accept a sent quote (#6820, owner decision 2026-12-06): the original's own input plus the id of the customer's message it
+// cites (keeping only messaging/manual channels; eSign acceptance stays a person's direct action in UI). The twin checks the citation, drops it, and runs `crm.quote.accept` with the
+// rest as the approver, so every check of the original still runs then.
+export const zQuoteAcceptProposal = z.strictObject({
   quoteId: zId,
   version: z.number().int().min(1),
   acceptedOn: zDate.optional(),
-  acceptedVia: z.enum(QUOTE_ACCEPTED_VIA).optional(),
+  acceptedVia: z.enum(QUOTE_ACCEPTED_VIA_PROPOSAL).optional(),
+  messageId: zId,
 });
-export type QuoteAccept = z.infer<typeof zQuoteAccept>;
-// What an AI coworker proposes when a customer wrote that they accept a sent quote (#6820, owner decision 2026-12-06): the original's own input plus the id of the customer's message it
-// cites. The twin checks the citation, drops it, and runs `crm.quote.accept` with the rest as the approver, so every check of the original still runs then.
-export const zQuoteAcceptProposal = zQuoteAccept.extend({ messageId: zId });
 export type QuoteAcceptProposal = z.infer<typeof zQuoteAcceptProposal>;
 export const zQuoteDecline = z.strictObject({
   quoteId: zId,
@@ -79,6 +95,8 @@ export const zSalesOrderSummary = z.strictObject({
   version: z.number().int(),
   confirmedAt: z.string(),
   cancelledAt: z.string().nullable(),
+  acceptedVia: z.enum(QUOTE_ACCEPTED_VIA).nullable().optional(),
+  acceptedEnvelopeId: z.string().nullable().optional(),
 });
 export type SalesOrderSummary = z.infer<typeof zSalesOrderSummary>;
 

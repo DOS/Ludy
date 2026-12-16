@@ -9,14 +9,14 @@ import { useMutation, useQueries, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
-import { ENGAGE_WAKE_ROWS_MAX, ORDER_LINE_INVOICE_ORDERS_MAX, QUOTE_ACCEPTED_VIA, SALES_ORDER_REASON_MAX, vietnamToday, type QuoteAcceptedVia, type QuoteSummary, type ReviewAskCandidate, type ReviewLinkItem, type SalesOrder, type SalesOrderHandoff, type SalesOrderSummary, type SignEnvelopeBySourceItem } from '@ludy/kernel-contract';
+import { ENGAGE_WAKE_ROWS_MAX, ORDER_LINE_INVOICE_ORDERS_MAX, QUOTE_ACCEPTED_VIA, SALES_ORDER_REASON_MAX, SIGN_BY_SOURCE_MAX, vietnamToday, type QuoteAcceptedVia, type QuoteSummary, type ReviewAskCandidate, type ReviewLinkItem, type SalesOrder, type SalesOrderSettlementItem, type SalesOrderSummary, type SignEnvelopeBySourceItem } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
 import { DateInput } from './date-input.tsx';
 import { NativeSelect } from '@ludy/ui/components/native-select';
 import { refreshQuoteQueries } from './quote-send.tsx';
-import { signEnvelopePollMs, useSignAppEnabled } from './quote-sign-handoff.tsx';
+import { canDecideQuote, financeModuleInstalled, signEnvelopePollMs, useOrderInvoiceDraft, useSignAppEnabled } from './quote-sign-handoff.tsx';
 import { OrderSignHandoff } from './order-sign-handoff.tsx';
 import { OrderShippingPanel } from './order-shipping-card.tsx';
 import { OrderZnsPanel } from './order-zns-card.tsx';
@@ -24,14 +24,14 @@ import { ErrorText, Field } from './ui.tsx';
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { keyFor, type KeyHolder } from '../lib/ads.ts';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
-import { ApiError } from '../lib/errors.ts';
-import { allDiscounted, invoiceInput, invoicePlan, lineStateOf, nothingLeft } from '../lib/order-handoff.ts';
+import { lineStateOf } from '../lib/order-handoff.ts';
 import { formatDate, formatMoney } from '../lib/format.ts';
-import { installedModules } from '../lib/org-modules.ts';
+import { OrderSettlementChip, useOrderSettlements } from './order-settlement-chip.tsx';
 import { ReviewAskButton } from './review-ask-button.tsx';
 
 // Kế toán's commands exist only where its module runs; a business without it sees the order screen as before, with no invoice or stock button.
-const financeInstalled = () => installedModules().includes('finance');
+const financeInstalled = financeModuleInstalled;
+export { canDecideQuote };
 const errorCode = (e: unknown): string | null => (typeof e === 'object' && e !== null && 'code' in e && typeof e.code === 'string' ? e.code : null);
 
 const refreshOrderQueries = () => {
@@ -124,7 +124,6 @@ function DeclinePanel({ quote, onDone }: { quote: QuoteSummary; onDone: () => vo
 
 // The panel a sent quote's "Ghi nhận khách đồng ý" or "Ghi nhận khách từ chối" opens (#3645: the buttons are in the quote row, the second in its menu). Owners, admins and members only (the server says the same).
 export type QuoteDecisionMode = 'accept' | 'decline';
-export const canDecideQuote = (quote: Pick<QuoteSummary, 'status' | 'expired'>, canEdit: boolean): boolean => canEdit && quote.status === 'sent' && !quote.expired;
 
 export function QuoteDecisionPanel({ quote, mode, onDone }: { quote: QuoteSummary; mode: QuoteDecisionMode; onDone: () => void }) {
   return mode === 'accept' ? <AcceptPanel quote={quote} onDone={onDone} /> : <DeclinePanel quote={quote} onDone={onDone} />;
@@ -443,51 +442,7 @@ export function DeliveryPanel({ orderId, canEdit }: { orderId: string; canEdit: 
 // lines are left out and named; the click sends the rest, read fresh from the order, and a retry of the same call keeps its key. The draft is Kế toán's: a link opens its list.
 // `held` is what Kế toán says each line is on (#3477): a hint that names the lines still open and hides the button when none is; the server still refuses a line twice.
 function useInvoiceDraft(order: SalesOrderSummary, enabled: boolean, held: ReadonlyMap<number, 'draft' | 'issued'> | undefined) {
-  const read = useQuery({ ...orpc.crm.salesOrders.handoff.queryOptions({ input: { orderId: order.id } }), enabled });
-  const attempt = useRef<KeyHolder | null>(null);
-  // What the last call sent while its answer is unknown (the connection dropped): a click again sends exactly that with the same key, so the server replays the draft it made instead of
-  // the screen counting the lines that draft now holds as taken and refusing. A definite refusal from the server drops it, and the next click reads everything fresh.
-  const sent = useRef<{ handoff: SalesOrderHandoff; lineNos?: number[] } | null>(null);
-  const plan = invoicePlan(read.data?.lines ?? [], new Set(held?.keys()));
-  const skipped = plan.skipped;
-  const allSkipped = allDiscounted(plan);
-  const hidden = nothingLeft(plan);
-  const invoice = useMutation({
-    mutationFn: async () => {
-      if (sent.current !== null && attempt.current !== null) {
-        const again = sent.current;
-        const draft = await client.einvoice.drafts.fromOrder({ ...again, idempotencyKey: attempt.current.key });
-        return { draft, skipped: invoicePlan(again.handoff.lines).skipped };
-      }
-      const handoff = await client.crm.salesOrders.handoff({ orderId: order.id });
-      // The lines a draft holds, read fresh at the click; if the read fails the click goes on and the server decides.
-      const fresh = await client.einvoice.drafts.orderLines({ orderIds: [order.id] }).catch(() => null);
-      const heldNow = new Set((fresh?.orders.find((o) => o.orderId === order.id)?.lines ?? []).map((l) => l.lineNo));
-      const input = invoiceInput(handoff, heldNow);
-      if (input === null) throw new ApiError(heldNow.size > 0 ? 'ORDER_NOTHING_TO_INVOICE' : 'ORDER_LINE_DISCOUNTED', 409, null);
-      attempt.current = keyFor(attempt.current, JSON.stringify(input));
-      sent.current = input;
-      const draft = await client.einvoice.drafts.fromOrder({ ...input, idempotencyKey: attempt.current.key });
-      // The lines left out are those of this handoff, not of the preview, which may be old or not loaded.
-      return { draft, skipped: invoicePlan(handoff.lines, heldNow).skipped };
-    },
-    onSuccess: () => {
-      attempt.current = null;
-      sent.current = null;
-      void queryClient.invalidateQueries({ queryKey: orpc.einvoice.drafts.key() });
-    },
-    // A refusal (the order changed, a line was already invoiced) leaves both readings stale: read the order and what Kế toán holds on it again. Only a refusal from the server ends the
-    // attempt; a dropped connection keeps it, so the next click replays it.
-    onError: (error) => {
-      if (error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429) {
-        attempt.current = null;
-        sent.current = null;
-      }
-      void queryClient.invalidateQueries({ queryKey: orpc.crm.salesOrders.key() });
-      void queryClient.invalidateQueries({ queryKey: orpc.einvoice.drafts.key() });
-    },
-  });
-  return { invoice, skipped, allSkipped, hidden, open: plan.open, partial: plan.claimed.length > 0 || plan.skipped.length > 0 };
+  return useOrderInvoiceDraft(order.id, enabled, held);
 }
 
 function InvoiceNote({ orderId, draft }: { orderId: string; draft: ReturnType<typeof useInvoiceDraft> }) {
@@ -542,18 +497,24 @@ function OrderRow({
   order,
   canEdit,
   held,
+  settlement,
   signEnabled,
+  canHandOffOrderSign,
   signEnvelope,
   signEnvelopeLoading,
+  acceptedQuoteEnvelope,
   reviewAsk,
   reviewLinks,
 }: {
   order: SalesOrderSummary;
   canEdit: boolean;
   held: ReadonlyMap<number, 'draft' | 'issued'> | undefined;
+  settlement: SalesOrderSettlementItem | null;
   signEnabled: boolean;
+  canHandOffOrderSign: boolean;
   signEnvelope: SignEnvelopeBySourceItem | null;
   signEnvelopeLoading: boolean;
+  acceptedQuoteEnvelope: SignEnvelopeBySourceItem | null;
   reviewAsk: ReviewAskCandidate | null;
   reviewLinks: readonly ReviewLinkItem[];
 }) {
@@ -569,14 +530,41 @@ function OrderRow({
   const draft = useInvoiceDraft(order, confirmed && withFinance && canEdit, held);
   // A hint, not the rule: an order with a line on a draft or issued invoice does not offer to cancel from here (A7 of ADR-0050 stays open: the server does not refuse it).
   const cancelBlocked = withFinance && held !== undefined && held.size > 0;
+  const acceptedViaEsign = order.acceptedVia === 'esign' || Boolean(order.acceptedEnvelopeId);
+  const matchingQuoteCert =
+    acceptedQuoteEnvelope && order.acceptedEnvelopeId && acceptedQuoteEnvelope.envelopeId === order.acceptedEnvelopeId
+      ? acceptedQuoteEnvelope.certificateCode
+      : null;
   return (
     <li className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border px-3 py-2 text-sm" data-testid="order-row">
       <div className="min-w-0 space-y-0.5">
-        <p className="font-medium text-foreground">
-          {order.number} <Badge variant={confirmed ? 'success' : 'destructive'}>{t(`status.${order.status}`)}</Badge>
-        </p>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <p className="font-medium text-foreground">
+            {order.number} <Badge variant={confirmed ? 'success' : 'destructive'}>{t(`status.${order.status}`)}</Badge>
+          </p>
+          {confirmed && settlement && <OrderSettlementChip settlement={settlement} />}
+        </div>
         <p className="text-xs text-muted-foreground">{t('meta', { date: formatDate(order.orderDate, locale), count: String(order.lineCount), total: formatMoney(order.total, locale, 'VND') })}</p>
         {order.quoteNumber && <p className="text-xs text-muted-foreground">{t('fromQuote', { quote: order.quoteNumber })}</p>}
+        {acceptedViaEsign && (
+          <p className="text-xs text-muted-foreground" data-testid="order-accepted-esign">
+            {signEnabled && order.acceptedEnvelopeId ? (
+              <>
+                {t('acceptedViaEsign')}{' '}
+                <Link
+                  to="/$slug/sign/envelopes/$id"
+                  params={{ slug, id: order.acceptedEnvelopeId }}
+                  className="inline-flex min-h-11 md:min-h-0 items-center text-link underline underline-offset-2 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+                  data-testid="order-accepted-esign-link"
+                >
+                  {matchingQuoteCert ? t('acceptedViaEsignCert', { code: matchingQuoteCert }) : t('acceptedViaEsignEnvelope')}
+                </Link>
+              </>
+            ) : (
+              t('acceptedViaEsign')
+            )}
+          </p>
+        )}
       </div>
       <div className="flex flex-wrap items-center gap-1">
         {confirmed && withFinance && canEdit && !draft.hidden && (
@@ -616,7 +604,7 @@ function OrderRow({
           <OrderSignHandoff
             order={order}
             canEdit={canEdit}
-            signEnabled={signEnabled}
+            signEnabled={canHandOffOrderSign}
             envelope={signEnvelope}
             envelopeLoading={signEnvelopeLoading}
           />
@@ -652,12 +640,22 @@ function OrderRow({
 }
 
 // The deal's sales orders, newest first, under its quotes.
-export function DealOrders({ dealId, canEdit }: { dealId: string; canEdit: boolean }) {
+export function DealOrders({
+  dealId,
+  canEdit,
+  quoteEnvelopesByQuoteId,
+}: {
+  dealId: string;
+  canEdit: boolean;
+  quoteEnvelopesByQuoteId?: ReadonlyMap<string, SignEnvelopeBySourceItem> | undefined;
+}) {
   const t = useTranslations('quotes.orders');
   const signEnabled = useSignAppEnabled(true);
   const orders = useQuery(orpc.crm.salesOrders.byDeal.queryOptions({ input: { dealId } }));
   // What Kế toán holds on the lines of the deal's confirmed orders: one read for all of them, only where its module runs. A failed read leaves the screen as it was.
   const confirmedIds = (orders.data ?? []).filter((o) => o.status === 'confirmed').map((o) => o.id).slice(0, ORDER_LINE_INVOICE_ORDERS_MAX);
+  const settlementOrderIds = (orders.data ?? []).filter((o) => o.status === 'confirmed').map((o) => o.id);
+  const settlements = useOrderSettlements(settlementOrderIds);
   const states = useQuery({
     ...orpc.einvoice.drafts.orderLines.queryOptions({ input: { orderIds: confirmedIds } }),
     enabled: confirmedIds.length > 0 && financeInstalled(),
@@ -676,6 +674,28 @@ export function DealOrders({ dealId, canEdit }: { dealId: string; canEdit: boole
   });
   const signEnvelopes = signEnvelopeQueries[0];
   const signByOrderId = new Map((signEnvelopes?.data?.items ?? []).map((item) => [item.sourceId, item] as const));
+  const acceptedQuoteIds =
+    quoteEnvelopesByQuoteId === undefined && signEnabled
+      ? [...new Set((orders.data ?? []).filter((o) => Boolean(o.acceptedEnvelopeId) && Boolean(o.quoteId)).map((o) => o.quoteId))]
+      : [];
+  const acceptedQuoteChunks: string[][] = [];
+  for (let i = 0; i < acceptedQuoteIds.length; i += SIGN_BY_SOURCE_MAX) {
+    acceptedQuoteChunks.push(acceptedQuoteIds.slice(i, i + SIGN_BY_SOURCE_MAX));
+  }
+  const acceptedQuoteEnvelopeQueries = useQueries({
+    queries: acceptedQuoteChunks.map((sourceIds) => ({
+      ...orpc.sign.envelope.by_source.queryOptions({
+        input: { sourceKind: 'crm_quote', sourceIds },
+      }),
+      retry: false,
+    })),
+  });
+  const resolvedQuoteEnvelopeMap = new Map<string, SignEnvelopeBySourceItem>(quoteEnvelopesByQuoteId ?? []);
+  for (const q of acceptedQuoteEnvelopeQueries) {
+    for (const item of q.data?.items ?? []) {
+      resolvedQuoteEnvelopeMap.set(item.sourceId, item);
+    }
+  }
   const asked = new Set(confirmedIds);
   const heldOf = (orderId: string): ReadonlyMap<number, 'draft' | 'issued'> | undefined => {
     // An order that was not asked (beyond the read's 50) is unknown, never "no draft".
@@ -706,9 +726,12 @@ export function DealOrders({ dealId, canEdit }: { dealId: string; canEdit: boole
               order={o}
               canEdit={canEdit}
               held={heldOf(o.id)}
-              signEnabled={signEnabled && asked.has(o.id)}
+              settlement={settlements.itemsByOrderId.get(o.id) ?? null}
+              signEnabled={signEnabled}
+              canHandOffOrderSign={signEnabled && asked.has(o.id)}
               signEnvelope={asked.has(o.id) ? (signByOrderId.get(o.id) ?? null) : null}
               signEnvelopeLoading={asked.has(o.id) ? signLoading : true}
+              acceptedQuoteEnvelope={o.quoteId ? (resolvedQuoteEnvelopeMap.get(o.quoteId) ?? null) : null}
               reviewAsk={reviewAskByOrderId.get(o.id) ?? null}
               reviewLinks={reviewLinks}
             />

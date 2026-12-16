@@ -168,6 +168,14 @@ describe('Contacts & Companies ?c=<partyId> deep-link (#4994 SG2)', () => {
     expect(html).toContain('Ghi chú &amp; Lịch sử');
     expect(html).toContain(`data-testid="contact-attention-stub" data-party="${PERSON_ID}"`);
     expect(html).toContain('max-md:min-h-11');
+    // ContactsPage keeps enrichment panel unmounted until opened and ContactSheet keeps tab panels mounted with horizontal scroll fade (#9225).
+    expect(html).toContain('data-testid="contacts-view-list"');
+    expect(html).toContain('data-testid="contacts-view-enrichment"');
+    expect(html).not.toContain('data-testid="crm-enrichment-panel"');
+    expect(html).toContain('scroll-fade-x');
+    expect(html).toContain('data-testid="contact-conversations"');
+    expect(html).toContain('data-testid="contact-timeline"');
+    expect(html).toContain('data-slot="skeleton"');
   });
 
   it('opens an organization linked from Home onto /contacts?c=<orgId> and supports /companies?c=<orgId>', async () => {

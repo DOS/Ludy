@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Tooltip as TooltipPrimitive } from "@base-ui/react/tooltip"
 import { cn } from "cn"
+import { renderInertWhenClosed } from "./popup-motion.ts"
 
 function TooltipProvider({
   delay = 300,
@@ -31,6 +32,7 @@ function TooltipContent({
     <TooltipPrimitive.Portal container={container}>
       <TooltipPrimitive.Positioner
         className="isolate z-50 outline-none"
+        render={renderInertWhenClosed}
         positionMethod="fixed"
         align={align}
         side={side}
@@ -40,7 +42,7 @@ function TooltipContent({
         <TooltipPrimitive.Popup
           data-slot="tooltip-content"
           className={cn(
-            "max-w-xs origin-(--transform-origin) rounded-md bg-foreground px-2.5 py-1.5 text-xs leading-snug text-balance text-background shadow-sm outline-none data-ending-style:opacity-0 data-starting-style:opacity-0 motion-safe:transition-opacity motion-safe:duration-100",
+            "max-w-xs origin-(--transform-origin) rounded-md bg-foreground px-2.5 py-1.5 text-xs leading-snug text-balance text-background shadow-sm outline-none data-closed:pointer-events-none",
             className
           )}
           {...props}
