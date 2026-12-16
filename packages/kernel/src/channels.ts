@@ -28,7 +28,7 @@ import {
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
-import { acquireChannelLocks, acquireChannelLocksForStoredRow } from './advisory-lock.ts';
+import { acquireChannelLocks, acquireChannelLocksForStoredRow, acquireOrgChannelHubLock } from './advisory-lock.ts';
 import { eraseConnectionConversations } from './conversation-erase.ts';
 import { notifyMembers, ownersAndAdmins, TELEGRAM_CHAT_DISPLACED } from './notifications.ts';
 
@@ -91,10 +91,16 @@ export const zChannelConnect = z
     grantedByHash: z.string().regex(/^[0-9a-f]{64}$/).nullable().optional(),
     // Public Google Maps Place ID returned by Google Business Profile location metadata (#8180).
     placeId: z.string().regex(GOOGLE_PLACE_ID_RE).nullable().optional(),
+    // External OAuth hub reference for disconnect revocation of non-Ads channels (#9255).
+    oauthHub: z.strictObject({ slug: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/), connectionId: zId }).nullable().optional(),
   })
   .refine((v) => v.placeId === undefined || v.placeId === null || v.provider === 'google_business', {
     path: ['placeId'],
     message: 'placeId is only allowed for google_business connections',
+  })
+  .refine((v) => v.oauthHub === undefined || v.oauthHub === null || !isAdProviderId(v.provider), {
+    path: ['oauthHub'],
+    message: 'oauthHub is only tracked on non-Ads connections',
   });
 export type ChannelConnectInput = z.infer<typeof zChannelConnect>;
 
@@ -165,6 +171,11 @@ export const channelConnect = defineCommand({
       // (CV6, #2305) does not reach this connection's conversations through them. The connector that knows the new grantor sets it again
       // (Ads connections keep their hash on the ad account table instead).
       granted_by_hash: isAdProviderId(input.provider) ? null : (input.grantedByHash ?? null),
+      oauth_hub_slug: isAdProviderId(input.provider) ? null : (input.oauthHub?.slug ?? null),
+      oauth_hub_connection_id: isAdProviderId(input.provider) ? null : (input.oauthHub?.connectionId ?? null),
+      oauth_hub_revoke_pending: false,
+      oauth_hub_revoke_attempts: 0,
+      oauth_hub_revoke_next_at: null,
       // A reconnect is read again at once for what the webhook missed (CV5b, #2329).
       history_synced_at: null,
       // ... also a YouTube channel, whose due time is its own interval (#3134): a reconnect after a refused token must not wait out the hold.
@@ -242,11 +253,70 @@ export const channelConnect = defineCommand({
     await sql`SELECT ludy_kernel.credential_put(${id}::uuid, ${input.credential.keyId}, decode(${input.credential.envelope}, 'base64'))`
       .execute(ctx.trx)
       .catch(credentialError);
+    if (!isAdProviderId(input.provider) && input.oauthHub) {
+      await ctx.trx
+        .updateTable('ludy_kernel.channel_connection')
+        .set({
+          oauth_hub_slug: null,
+          oauth_hub_connection_id: null,
+          oauth_hub_revoke_pending: false,
+          oauth_hub_revoke_attempts: 0,
+          oauth_hub_revoke_next_at: null,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('status', '=', 'revoked')
+        .where('oauth_hub_revoke_pending', '=', true)
+        .where('oauth_hub_slug', '=', input.oauthHub.slug)
+        .where('oauth_hub_connection_id', '=', input.oauthHub.connectionId)
+        .execute();
+    }
     ctx.audit({ connection_id: id, provider: input.provider, reconnected: Boolean(existing) });
     await ctx.emit('kernel.channel.connected', { connection_id: id, provider: input.provider, reconnected: Boolean(existing) });
     return { connectionId: id, reconnected: Boolean(existing) };
   },
 });
+
+async function hubRevokePatchOnClose(
+  trx: CommandContext['trx'],
+  orgId: string,
+  connectionId: string,
+  provider: string,
+  hubSlug: string | null,
+  hubConnectionId: string | null,
+): Promise<{
+  oauth_hub_slug: string | null;
+  oauth_hub_connection_id: string | null;
+  oauth_hub_revoke_pending: boolean;
+  oauth_hub_revoke_attempts: number;
+  oauth_hub_revoke_next_at: Date | null;
+}> {
+  const cleared = {
+    oauth_hub_slug: null,
+    oauth_hub_connection_id: null,
+    oauth_hub_revoke_pending: false,
+    oauth_hub_revoke_attempts: 0,
+    oauth_hub_revoke_next_at: null,
+  };
+  if (isAdProviderId(provider) || !hubSlug || !hubConnectionId) return cleared;
+  const sibling = await trx
+    .selectFrom('ludy_kernel.channel_connection')
+    .select('id')
+    .where('org_id', '=', orgId)
+    .where('id', '<>', connectionId)
+    .where('status', '<>', 'revoked')
+    .where('oauth_hub_slug', '=', hubSlug)
+    .where('oauth_hub_connection_id', '=', hubConnectionId)
+    .limit(1)
+    .executeTakeFirst();
+  if (sibling) return cleared;
+  return {
+    oauth_hub_slug: hubSlug,
+    oauth_hub_connection_id: hubConnectionId,
+    oauth_hub_revoke_pending: true,
+    oauth_hub_revoke_attempts: 0,
+    oauth_hub_revoke_next_at: null,
+  };
+}
 
 export const channelDisconnect = defineCommand({
   name: 'kernel.channel.disconnect',
@@ -283,7 +353,7 @@ export const channelDisconnect = defineCommand({
     }
     const row = await ctx.trx
       .selectFrom('ludy_kernel.channel_connection')
-      .select(['status', 'provider', 'chat_state'])
+      .select(['status', 'provider', 'chat_state', 'oauth_hub_slug', 'oauth_hub_connection_id'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.connectionId)
       .forUpdate()
@@ -297,11 +367,12 @@ export const channelDisconnect = defineCommand({
     }
     if (row.status !== 'revoked') {
       const updatedAt = row.provider === 'whatsapp' ? await readPostLockTimestamp(ctx.trx) : ctx.now;
+      const hubPatch = await hubRevokePatchOnClose(ctx.trx, ctx.orgId, input.connectionId, row.provider, row.oauth_hub_slug, row.oauth_hub_connection_id);
       await ctx.trx
         .updateTable('ludy_kernel.channel_connection')
         // A Telegram connection that answered chats gives its hook up too (#3132): the webhook at Telegram is left to be removed in BotFather, and a
         // notice that still comes in on it finds no connection and is dropped.
-        .set({ status: 'revoked', status_reason: input.reason ?? 'disconnected', refresh_next_at: null, updated_at: updatedAt, status_changed_at: updatedAt, chat_state: 'off', chat_hook: null, chat_hook_next: null, chat_bot_id: null, chat_hook_key_id: null, chat_displace_pending: false, chat_hook_rekey_after: null, chat_business: '[]', chat_business_order: '{}' })
+        .set({ status: 'revoked', status_reason: input.reason ?? 'disconnected', refresh_next_at: null, updated_at: updatedAt, status_changed_at: updatedAt, ...hubPatch, chat_state: 'off', chat_hook: null, chat_hook_next: null, chat_bot_id: null, chat_hook_key_id: null, chat_displace_pending: false, chat_hook_rekey_after: null, chat_business: '[]', chat_business_order: '{}' })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', input.connectionId)
         .execute();
@@ -381,7 +452,7 @@ export const channelRevokeByPlatform = defineCommand({
     }
     const row = await ctx.trx
       .selectFrom('ludy_kernel.channel_connection')
-      .select(['status', 'provider'])
+      .select(['status', 'provider', 'oauth_hub_slug', 'oauth_hub_connection_id'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.connectionId)
       .forUpdate()
@@ -389,11 +460,12 @@ export const channelRevokeByPlatform = defineCommand({
     if (!row) throw new DomainError('CHANNEL_NOT_FOUND', 404, 'Không tìm thấy kênh đã kết nối này');
     if (row.status !== 'revoked') {
       const updatedAt = row.provider === 'whatsapp' ? await readPostLockTimestamp(ctx.trx) : ctx.now;
+      const hubPatch = await hubRevokePatchOnClose(ctx.trx, ctx.orgId, input.connectionId, row.provider, row.oauth_hub_slug, row.oauth_hub_connection_id);
       await ctx.trx
         .updateTable('ludy_kernel.channel_connection')
         // The ad account's name and the permissions its token held go with the token: what a revoked connection keeps is its
         // platform id and the time it closed.
-        .set({ status: 'revoked', status_reason: input.reason ?? 'platform_deletion', display_name: 'Deleted', scopes: [], refresh_next_at: null, updated_at: updatedAt, status_changed_at: updatedAt })
+        .set({ status: 'revoked', status_reason: input.reason ?? 'platform_deletion', display_name: 'Deleted', scopes: [], refresh_next_at: null, updated_at: updatedAt, status_changed_at: updatedAt, ...hubPatch })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', input.connectionId)
         .execute();
@@ -1633,5 +1705,111 @@ const channelSyncMarketplaceChat = defineCommand({
   },
 });
 
-export const channelCommands = [channelConnect, channelDisconnect, channelMarkExpired, channelRevokeByPlatform, channelCloseOrphan, channelOAuthBegin, channelOAuthConsume, channelRefresh, channelRefreshFail, channelReseal, channelSyncMarketplaceChat, channelTelegramChatSet, channelTelegramChatRecord, channelTelegramChatRekeyRecord, channelTelegramChatRekeyRetry, channelTelegramChatDisplaced, channelTelegramChatDisplacedAck, channelTelegramBusinessRecord, channelTelegramBusinessAllow];
+const HUB_REVOKE_MAX_ATTEMPTS = 20;
+const HUB_REVOKE_MAX_AGE_MS = 7 * 24 * 3600 * 1000;
+const HUB_REVOKE_MAX_BACKOFF_SECONDS = 6 * 3600;
+
+export const channelHubRevokeSettle = defineCommand({
+  name: 'kernel.channel.hub_revoke_settle',
+  input: z.strictObject({
+    connectionId: zId,
+    outcome: z.enum(['revoked', 'gone', 'shared', 'abandoned']),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  target: (input) => ({ type: 'kernel.channel_connection', id: input.connectionId }),
+  handler: async (ctx, input): Promise<{ settled: boolean }> => {
+    if (ctx.actor.type !== 'system') throw new DomainError('FORBIDDEN', 403, 'Chỉ tiến trình hệ thống mới thực hiện được việc này');
+    await acquireOrgChannelHubLock(ctx.trx, ctx.orgId);
+    const row = await ctx.trx
+      .selectFrom('ludy_kernel.channel_connection')
+      .select(['status', 'provider', 'oauth_hub_slug', 'oauth_hub_revoke_pending'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.connectionId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!row || row.status !== 'revoked' || !row.oauth_hub_revoke_pending) {
+      return { settled: false };
+    }
+    await ctx.trx
+      .updateTable('ludy_kernel.channel_connection')
+      .set({
+        oauth_hub_slug: null,
+        oauth_hub_connection_id: null,
+        oauth_hub_revoke_pending: false,
+        oauth_hub_revoke_attempts: 0,
+        oauth_hub_revoke_next_at: null,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.connectionId)
+      .execute();
+    ctx.audit({ connection_id: input.connectionId, provider: row.provider, hub_slug: row.oauth_hub_slug, outcome: input.outcome });
+    return { settled: true };
+  },
+});
+
+export const channelHubRevokeFail = defineCommand({
+  name: 'kernel.channel.hub_revoke_fail',
+  input: z.strictObject({
+    connectionId: zId,
+    errorCode: z.string().regex(/^[A-Za-z0-9_.-]{1,64}$/),
+    retryAt: z.iso.datetime({ offset: true }).optional(),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  target: (input) => ({ type: 'kernel.channel_connection', id: input.connectionId }),
+  handler: async (ctx, input): Promise<{ exhausted: boolean; nextAt: string | null }> => {
+    if (ctx.actor.type !== 'system') throw new DomainError('FORBIDDEN', 403, 'Chỉ tiến trình hệ thống mới thực hiện được việc này');
+    await acquireOrgChannelHubLock(ctx.trx, ctx.orgId);
+    const row = await ctx.trx
+      .selectFrom('ludy_kernel.channel_connection')
+      .select(['status', 'provider', 'oauth_hub_slug', 'oauth_hub_revoke_pending', 'oauth_hub_revoke_attempts', 'status_changed_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.connectionId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!row || row.status !== 'revoked' || !row.oauth_hub_revoke_pending) {
+      return { exhausted: false, nextAt: null };
+    }
+    const attempts = row.oauth_hub_revoke_attempts + 1;
+    const ageMs = ctx.now.getTime() - new Date(row.status_changed_at).getTime();
+    if (attempts >= HUB_REVOKE_MAX_ATTEMPTS || ageMs >= HUB_REVOKE_MAX_AGE_MS) {
+      await ctx.trx
+        .updateTable('ludy_kernel.channel_connection')
+        .set({
+          oauth_hub_slug: null,
+          oauth_hub_connection_id: null,
+          oauth_hub_revoke_pending: false,
+          oauth_hub_revoke_attempts: 0,
+          oauth_hub_revoke_next_at: null,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.connectionId)
+        .execute();
+      ctx.audit({ connection_id: input.connectionId, provider: row.provider, hub_slug: row.oauth_hub_slug, outcome: 'abandoned', error_code: input.errorCode, attempts });
+      return { exhausted: true, nextAt: null };
+    }
+    const expSeconds = Math.min(60 * 2 ** Math.min(attempts - 1, 10), HUB_REVOKE_MAX_BACKOFF_SECONDS);
+    let nextMs = ctx.now.getTime() + expSeconds * 1000;
+    if (input.retryAt) {
+      const requested = Date.parse(input.retryAt);
+      if (Number.isFinite(requested) && requested > nextMs) {
+        nextMs = Math.min(requested, ctx.now.getTime() + 24 * 3600 * 1000);
+      }
+    }
+    const nextAt = new Date(nextMs).toISOString();
+    await ctx.trx
+      .updateTable('ludy_kernel.channel_connection')
+      .set({ oauth_hub_revoke_attempts: attempts, oauth_hub_revoke_next_at: nextAt })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.connectionId)
+      .execute();
+    ctx.audit({ connection_id: input.connectionId, provider: row.provider, hub_slug: row.oauth_hub_slug, outcome: 'retry', error_code: input.errorCode, attempts });
+    return { exhausted: false, nextAt };
+  },
+});
+
+export const channelCommands = [channelConnect, channelDisconnect, channelMarkExpired, channelRevokeByPlatform, channelCloseOrphan, channelOAuthBegin, channelOAuthConsume, channelRefresh, channelRefreshFail, channelReseal, channelSyncMarketplaceChat, channelTelegramChatSet, channelTelegramChatRecord, channelTelegramChatRekeyRecord, channelTelegramChatRekeyRetry, channelTelegramChatDisplaced, channelTelegramChatDisplacedAck, channelTelegramBusinessRecord, channelTelegramBusinessAllow, channelHubRevokeSettle, channelHubRevokeFail];
 export const channelQueries = [channelsList, channelCredential, channelTelegramChatWork, channelTelegramBusinessKnown, mcpReviewLinks];

@@ -58,10 +58,21 @@ export async function acquireNoteVyLock(trx: CommandContext['trx'], orgId: strin
   await acquireAdvisoryXactLockShared(trx, noteVyLockKey(orgId));
 }
 
+export function isHandoverChannelProvider(provider: string): boolean {
+  const clean = provider.trim();
+  return clean === 'whatsapp' || clean === 'github_app';
+}
+
+// Per-org lock serializing non-handover channel connect / disconnect / revoke transitions that reference external OAuth hub grants (#9255).
+export async function acquireOrgChannelHubLock(trx: CommandContext['trx'], orgId: string): Promise<void> {
+  await acquireAdvisoryXactLock(trx, advisoryLockKey('ludy.org_channel_hub', orgId));
+}
+
 // Global lock hierarchy for cross-org exclusive channel accounts (WhatsApp phone numbers #3152, GitHub App installations #5158):
 //   1. ludy.whatsapp_handover:<externalAccountId> or ludy.github_app_handover:<externalAccountId> (cross-org advisory lock)
-//   2. crove.channel:<orgId>:<provider>:<externalAccountId> (per-org advisory lock)
-//   3. SELECT ... FOR UPDATE (row lock acquired by the caller after this helper returns)
+//   2. ludy.org_channel_hub:<orgId> (per-org OAuth hub serialization lock, non-Ads/non-handover only)
+//   3. crove.channel:<orgId>:<provider>:<externalAccountId> (per-org advisory lock)
+//   4. SELECT ... FOR UPDATE (row lock acquired by the caller after this helper returns)
 function handoverLockKey(provider: string, externalAccountId: string | null): string | null {
   const clean = provider.trim();
   const prefix =
@@ -74,6 +85,12 @@ function handoverLockKey(provider: string, externalAccountId: string | null): st
   return externalAccountId === null ? `${prefix}:` : advisoryLockKey(prefix, externalAccountId);
 }
 
+// Check without importing @ludy/kernel-contract to keep advisory-lock dependencies leaf-minimal.
+function isHubLockableChannel(provider: string): boolean {
+  const clean = provider.trim();
+  return !clean.endsWith('_ads') && !isHandoverChannelProvider(clean);
+}
+
 export async function acquireChannelLocks(
   trx: CommandContext['trx'],
   orgId: string,
@@ -84,6 +101,9 @@ export async function acquireChannelLocks(
   const handoverKey = handoverLockKey(provider, externalAccountId);
   if (handoverKey !== null) {
     await acquireAdvisoryXactLock(trx, handoverKey);
+  }
+  if (isHubLockableChannel(provider)) {
+    await acquireOrgChannelHubLock(trx, orgId);
   }
   await acquireAdvisoryXactLock(trx, channelKey);
 }
@@ -104,6 +124,9 @@ export async function acquireChannelLocksForStoredRow(
   const handoverEmptyKey = handoverLockKey(provider, null);
   if (handoverEmptyKey !== null) {
     await acquireAdvisoryXactLock(trx, handoverEmptyKey);
+  }
+  if (isHubLockableChannel(provider)) {
+    await acquireOrgChannelHubLock(trx, orgId);
   }
   await acquireAdvisoryXactLock(trx, `${channelPrefix}:`);
 }

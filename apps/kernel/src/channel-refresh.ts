@@ -10,18 +10,22 @@
 //   is posted with a token nobody has.
 import { createHash } from 'node:crypto';
 import { sql } from 'kysely';
-import type { Refresher } from '@ludy/channel';
+import { isOAuthHubSlug, readOAuthHubError, type OAuthHubSlug, type Refresher } from '@ludy/channel';
 import type { Db } from '@ludy/db';
 import { DomainError, type CredentialBroker, type Runtime, type SystemActor } from '@ludy/kernel-runtime';
 import { sanitizeChannelRefreshError, type SealedChannelCredential } from '@ludy/kernel';
 
 const ACTOR: SystemActor = { type: 'system', component: 'kernel.channel.refresh' };
+const REVOKE_ACTOR: SystemActor = { type: 'system', component: 'kernel.channel.hub_revoke' };
 // Refresh tokens that expire within this window: Zalo's access tokens last 25 hours, so a sweep every 10 minutes
 // renews each one about 6 hours ahead, with room for a worker that was down for a while.
 export const REFRESH_HORIZON_SECONDS = 6 * 3600;
 export const REFRESH_SWEEP_MS = 10 * 60_000;
+export const HUB_REVOKE_SWEEP_MS = 60_000;
 const REFRESH_LIMIT = 200;
+const HUB_REVOKE_LIMIT = 100;
 const LOCK_KEY = 'crove.channel-refresh';
+const HUB_REVOKE_LOCK_KEY = 'ludy.channel-hub-revoke';
 
 export interface RefreshDeps {
   runtime: Runtime;
@@ -175,4 +179,94 @@ async function refreshOne(
       await new Promise((resolve) => setTimeout(resolve, 500 * attempt));
     }
   }
+}
+
+export interface ChannelHubRevoker {
+  revokeConnection(hubSlug: OAuthHubSlug, connectionId: string): Promise<{ how: 'revoked' | 'gone' }>;
+}
+
+export interface ChannelHubRevokeDeps {
+  runtime: Runtime;
+  workerDb: Db;
+  revoker: ChannelHubRevoker;
+}
+
+export interface ChannelHubRevokeOutcome {
+  revoked: number;
+  gone: number;
+  shared: number;
+  retried: number;
+  skipped: boolean;
+}
+
+interface DueHubRevoke {
+  org_id: string;
+  connection_id: string;
+  hub_slug: string;
+  hub_connection_id: string;
+  attempts: number;
+  shared: boolean;
+}
+
+function sanitizeHubRevokeErrorCode(raw: string): string {
+  const cleaned = raw.trim().replace(/[^A-Za-z0-9_.-]/g, '_').slice(0, 64);
+  return cleaned.length > 0 ? cleaned : 'HUB_REVOKE_FAILED';
+}
+
+export async function sweepChannelHubRevokes(deps: ChannelHubRevokeDeps): Promise<ChannelHubRevokeOutcome> {
+  const outcome: ChannelHubRevokeOutcome = { revoked: 0, gone: 0, shared: 0, retried: 0, skipped: false };
+  return deps.workerDb.connection().execute(async (db) => {
+    const { rows } = await sql<{ locked: boolean }>`SELECT pg_catalog.pg_try_advisory_lock(pg_catalog.hashtextextended(${HUB_REVOKE_LOCK_KEY}, 0)) AS locked`.execute(db);
+    if (!rows[0]?.locked) return { ...outcome, skipped: true };
+    try {
+      const { rows: due } = await sql<DueHubRevoke>`
+        SELECT org_id, connection_id, hub_slug, hub_connection_id, attempts, shared
+          FROM ludy_kernel.channel_hub_revoke_due(${HUB_REVOKE_LIMIT}::int)`.execute(db);
+      for (const row of due) {
+        const options = { actor: REVOKE_ACTOR, orgId: row.org_id };
+        try {
+          if (row.shared) {
+            await deps.runtime.execute('kernel.channel.hub_revoke_settle', { connectionId: row.connection_id, outcome: 'shared' }, options);
+            outcome.shared += 1;
+            continue;
+          }
+          if (!isOAuthHubSlug(row.hub_slug)) {
+            await deps.runtime.execute('kernel.channel.hub_revoke_settle', { connectionId: row.connection_id, outcome: 'abandoned' }, options);
+            outcome.retried += 1;
+            continue;
+          }
+          // Re-verify cross-org usage immediately before hitting the external hub so another org connecting concurrently keeps its grant.
+          const { rows: recheck } = await sql<{ shared: boolean }>`
+            SELECT ludy_kernel.channel_hub_revoke_shared(${row.hub_slug}, ${row.hub_connection_id}::uuid) AS shared`.execute(db);
+          if (recheck[0]?.shared === true) {
+            await deps.runtime.execute('kernel.channel.hub_revoke_settle', { connectionId: row.connection_id, outcome: 'shared' }, options);
+            outcome.shared += 1;
+            continue;
+          }
+          const result = await deps.revoker.revokeConnection(row.hub_slug, row.hub_connection_id);
+          await deps.runtime.execute('kernel.channel.hub_revoke_settle', { connectionId: row.connection_id, outcome: result.how }, options);
+          outcome[result.how] += 1;
+        } catch (error) {
+          const parsed = readOAuthHubError(error);
+          const code = sanitizeHubRevokeErrorCode(parsed?.code ?? parsed?.kind ?? (error instanceof DomainError ? error.code : 'HUB_REVOKE_ERROR'));
+          console.warn(`[channel-hub-revoke] connection=${row.connection_id} org=${row.org_id} code=${code}`);
+          await deps.runtime
+            .execute(
+              'kernel.channel.hub_revoke_fail',
+              {
+                connectionId: row.connection_id,
+                errorCode: code,
+                ...(parsed?.retryAt ? { retryAt: parsed.retryAt.toISOString() } : {}),
+              },
+              options,
+            )
+            .catch(() => undefined);
+          outcome.retried += 1;
+        }
+      }
+      return outcome;
+    } finally {
+      await sql`SELECT pg_catalog.pg_advisory_unlock(pg_catalog.hashtextextended(${HUB_REVOKE_LOCK_KEY}, 0))`.execute(db);
+    }
+  });
 }

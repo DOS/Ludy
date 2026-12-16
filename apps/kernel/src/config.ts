@@ -11,7 +11,7 @@ import {
   isValidOAuthHubAppHeader,
   normalizeOAuthHubBaseUrl,
   type OAuthHubProviderId,
-} from '@ludy/ad-platform';
+} from '@ludy/channel';
 import { EXTRACT_TIMING } from '@ludy/extract-contract';
 import { misaBlockers } from '@ludy/einvoice';
 import { SES_CONFIGURATION_SET_PATTERN, SES_REGION_PATTERN, SES_SNS_TOPIC_ARN_PATTERN } from '@ludy/mail';
@@ -739,9 +739,9 @@ const schema = z.object({
   // CHANNEL_X_ADS_* (read-only) and CHANNEL_X_* (Social posting), with callback URI APP_URL/channels/oauth/xwrite_ads/callback.
   CHANNEL_X_ADS_WRITE_CLIENT_ID: optional,
   CHANNEL_X_ADS_WRITE_CLIENT_SECRET: optional,
-  // Optional external OAuth hub adapter for hosted Ads connections (ADR-0025, #8077): unset by default so self-hosted
-  // deployments keep direct OAuth with zero behavior change. When set, listed providers delegate OAuth and token
-  // lifecycle to the pinned hub origin while Ludy stores only sealed hub pointer references in its credential vault.
+  // Optional external OAuth hub adapter for hosted Ads and Social connections (ADR-0025, #8077, #9255): unset by default
+  // so self-hosted deployments keep direct OAuth with zero behavior change. When set, listed providers delegate OAuth
+  // and token lifecycle to the pinned hub origin while Ludy stores only sealed hub pointers in its credential vault.
   CHANNEL_OAUTH_HUB_URL: optional.transform((value, ctx): string | undefined => {
     if (value === undefined) return undefined;
     try {
@@ -1604,7 +1604,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (config.CHANNEL_LINKEDIN_CLIENT_ID && !/^[A-Za-z0-9]{8,64}$/.test(config.CHANNEL_LINKEDIN_CLIENT_ID)) throw new Error('CHANNEL_LINKEDIN_CLIENT_ID is the client id of the LinkedIn app');
   if (Boolean(config.CHANNEL_LINKEDIN_PAGE_CLIENT_ID) !== Boolean(config.CHANNEL_LINKEDIN_PAGE_CLIENT_SECRET)) throw new Error('set both CHANNEL_LINKEDIN_PAGE_CLIENT_ID and CHANNEL_LINKEDIN_PAGE_CLIENT_SECRET, or neither');
   if (config.CHANNEL_LINKEDIN_PAGE_CLIENT_ID && !/^[A-Za-z0-9]{8,64}$/.test(config.CHANNEL_LINKEDIN_PAGE_CLIENT_ID)) throw new Error('CHANNEL_LINKEDIN_PAGE_CLIENT_ID is the client id of the LinkedIn Company Pages app');
-  if (config.CHANNEL_LINKEDIN_ORGANIZATIONS === 'true' && !config.CHANNEL_LINKEDIN_PAGE_CLIENT_ID && !config.CHANNEL_LINKEDIN_CLIENT_ID) throw new Error('CHANNEL_LINKEDIN_ORGANIZATIONS needs CHANNEL_LINKEDIN_PAGE_CLIENT_ID and CHANNEL_LINKEDIN_PAGE_CLIENT_SECRET, or CHANNEL_LINKEDIN_CLIENT_ID and CHANNEL_LINKEDIN_CLIENT_SECRET');
+  const linkedinPageViaHub = config.CHANNEL_OAUTH_HUB_URL !== undefined && config.CHANNEL_OAUTH_HUB_PROVIDERS.includes('linkedin_page');
+  if (config.CHANNEL_LINKEDIN_ORGANIZATIONS === 'true' && !config.CHANNEL_LINKEDIN_PAGE_CLIENT_ID && !config.CHANNEL_LINKEDIN_CLIENT_ID && !linkedinPageViaHub) throw new Error('CHANNEL_LINKEDIN_ORGANIZATIONS needs CHANNEL_LINKEDIN_PAGE_CLIENT_ID and CHANNEL_LINKEDIN_PAGE_CLIENT_SECRET, or CHANNEL_LINKEDIN_CLIENT_ID and CHANNEL_LINKEDIN_CLIENT_SECRET');
   if (Boolean(config.CHANNEL_TIKTOK_CLIENT_KEY) !== Boolean(config.CHANNEL_TIKTOK_CLIENT_SECRET)) throw new Error('set both CHANNEL_TIKTOK_CLIENT_KEY and CHANNEL_TIKTOK_CLIENT_SECRET, or neither');
   if (config.CHANNEL_TIKTOK_CLIENT_KEY && !/^[A-Za-z0-9]{8,64}$/.test(config.CHANNEL_TIKTOK_CLIENT_KEY)) throw new Error('CHANNEL_TIKTOK_CLIENT_KEY is the client key of the TikTok app');
   if (Boolean(config.CHANNEL_GOOGLE_CLIENT_ID) !== Boolean(config.CHANNEL_GOOGLE_CLIENT_SECRET)) throw new Error('set both CHANNEL_GOOGLE_CLIENT_ID and CHANNEL_GOOGLE_CLIENT_SECRET, or neither');

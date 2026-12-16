@@ -80,6 +80,7 @@ describe('shared PostgreSQL transaction advisory lock helper (#3447)', () => {
     await acquireChannelLocks(trx, ' org-1 ', ' whatsapp ', ' 10400000001000 ');
     await acquireChannelLocks(trx, ' org-1 ', ' github_app ', ' 777123 ');
     await acquireChannelLocks(trx, 'org-2', 'facebook_page', 'page-99');
+    await acquireChannelLocks(trx, 'org-2', 'meta_ads', 'act_123');
     await db.destroy();
 
     expect(executed.map((q) => q.parameters)).toEqual([
@@ -87,7 +88,9 @@ describe('shared PostgreSQL transaction advisory lock helper (#3447)', () => {
       ['crove.channel:org-1:whatsapp:10400000001000'],
       ['ludy.github_app_handover:777123'],
       ['crove.channel:org-1:github_app:777123'],
+      ['ludy.org_channel_hub:org-2'],
       ['crove.channel:org-2:facebook_page:page-99'],
+      ['crove.channel:org-2:meta_ads:act_123'],
     ]);
   });
 
@@ -111,6 +114,7 @@ describe('shared PostgreSQL transaction advisory lock helper (#3447)', () => {
       ['crove.channel:org-1:whatsapp:'],
       ['ludy.github_app_handover:'],
       ['crove.channel:org-1:github_app:'],
+      ['ludy.org_channel_hub:org-2'],
       ['crove.channel:org-2:facebook_page:'],
       ['ludy.whatsapp_handover:10400000009999'],
       ['crove.channel:org-3:whatsapp:10400000009999'],
