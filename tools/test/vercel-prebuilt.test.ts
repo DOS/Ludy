@@ -132,6 +132,9 @@ describe('public build variables', () => {
   it('refuses values that look like credentials or carry a newline', () => {
     expect(() => publicEnv(APPS.app, '{"app":{"VITE_X":"sk_live_abc"}}', 'preview', false)).toThrow(/credential/);
     expect(() => publicEnv(APPS.app, '{"app":{"VITE_X":"a\\nB=1"}}', 'preview', false)).toThrow(/newline/);
+    const jwt = (role: string): string => `eyJhbGciOiJIUzI1NiJ9.${Buffer.from(JSON.stringify({ role })).toString('base64url')}.sig`;
+    expect(() => publicEnv(APPS.app, JSON.stringify({ app: { VITE_X: jwt('service_role') } }), 'preview', false)).toThrow(/credential/);
+    expect(publicEnv(APPS.app, JSON.stringify({ app: { VITE_X: jwt('anon') } }), 'preview', false)).toEqual({ VITE_X: jwt('anon') });
   });
 
   it('needs the API address for a Production build of the app', () => {
@@ -184,20 +187,22 @@ describe('archive', () => {
     ['a parent segment', [file('.vercel/../evil', 'x')], /unsafe tar path/],
     ['an absolute path', [file('/etc/evil', 'x')], /unsafe tar path/],
     ['a path outside .vercel', [file('src/evil', 'x')], /outside \.vercel/],
-    ['a symlink out of .vercel', [link('.vercel/out', '../../etc')], /escapes/],
-    ['an absolute symlink', [link('.vercel/out', '/etc/passwd')], /unsafe symlink/],
-    ['an entry under a symlink', [dir('.vercel/real'), link('.vercel/l', 'real'), file('.vercel/l/x', 'x')], /under a symlink/],
+    ['a symlink out of .vercel', [link('.vercel/output/out', '../../../etc')], /escapes/],
+    ['an absolute symlink', [link('.vercel/output/out', '/etc/passwd')], /unsafe symlink/],
+    ['an entry under a symlink', [dir('.vercel/output/real'), link('.vercel/output/l', 'real'), file('.vercel/output/l/x', 'x')], /under a symlink/],
     ['a dotenv file', [file('.vercel/output/.env', 'SECRET=1')], /dotenv/],
-    ['a dotenv template outside output', [file('.vercel/.env.example', 'A=')], /dotenv/],
+    ['a dotenv template outside output', [file('.vercel/.env.example', 'A=')], /dotenv|top of/],
     ['a dotenv symlink', [file('.vercel/output/a', 'x'), link('.vercel/output/.env.example', 'a')], /dotenv/],
     ['a setuid file', [file('.vercel/x', 'x', 0o4755)], /setuid/],
+    ['a symlink chain that climbs out', [link('.vercel/output/b', '.'), link('.vercel/output/a', 'b/../..'), link('.vercel/output/c', 'a/..')], /escapes|dangling/],
+    ['an unexpected top-level entry', [file('.vercel/repo.json', '{}')], /top of \.vercel/],
     ['a duplicate entry', [file('.vercel/x', 'a'), file('.vercel/x', 'b')], /duplicate/],
   ])('refuses %s', (_label, entries, error) => {
     expect(() => safeExtract(gz(entries), tempRoot())).toThrow(error);
   });
 
   it('refuses hard links and other entry types', () => {
-    const tar = tarBuffer([file('.vercel/x', 'x')]);
+    const tar = tarBuffer([file('.vercel/output/x', 'x')]);
     tar[156] = '1'.charCodeAt(0);
     let sum = 0;
     for (let i = 0; i < 512; i += 1) sum += i >= 148 && i < 156 ? 0x20 : (tar[i] ?? 0);

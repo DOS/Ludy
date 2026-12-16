@@ -99,6 +99,18 @@ const SECRET_PREFIXES = [
 // Dotenv templates a traced Next.js function may carry; any other `.env*` entry refuses the artifact.
 const DOTENV_TEMPLATES = new Set(['.env.example', '.env.sample', '.env.template']);
 
+// A JWT whose role is not `anon` (a Supabase service_role key, say) never belongs in a public build variable.
+function privilegedJwt(value) {
+  const parts = value.split('.');
+  if (parts.length !== 3 || !value.startsWith('eyJ')) return false;
+  try {
+    const claims = JSON.parse(Buffer.from(parts[1] ?? '', 'base64url').toString('utf8'));
+    return !(claims && typeof claims === 'object' && claims.role === 'anon');
+  } catch {
+    return true;
+  }
+}
+
 export class Refusal extends Error {}
 function refuse(message) {
   throw new Refusal(message);
@@ -275,7 +287,7 @@ export function publicEnv(spec, raw, target, deployable) {
         if (!spec.envKey.test(key)) refuse(`${spec.name}: ${key} is not a public build variable of this app`);
         if (typeof value !== 'string') refuse(`${spec.name}: ${key} must be a string`);
         if (/[\r\n\0]/.test(value) || value.length > VALUE_MAX) refuse(`${spec.name}: ${key} has a newline, a NUL or is too long`);
-        if (SECRET_PREFIXES.some((p) => value.trim().startsWith(p))) refuse(`${spec.name}: ${key} looks like a credential and is refused`);
+        if (SECRET_PREFIXES.some((p) => value.trim().startsWith(p)) || privilegedJwt(value.trim())) refuse(`${spec.name}: ${key} looks like a credential and is refused`);
         result[key] = value;
       }
     }
@@ -440,6 +452,8 @@ function collect(root) {
 }
 
 const REQUIRED = ['project.json', 'prebuilt-metadata.json', 'output/config.json'];
+// What the archive may hold at the top of .vercel/ (the CLI may also leave a README.txt).
+const TOP_LEVEL = new Set(['project.json', 'prebuilt-metadata.json', 'output', 'README.txt']);
 
 export async function pack({ root, app, archive }) {
   const spec = parseApps(app)[0];
@@ -544,7 +558,7 @@ export function safeExtract(gz, root) {
   const dir = path.join(root, '.vercel');
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir);
-  const base = realpathSync(dir);
+  const base = realpathSync.native(dir);
   const seen = new Set();
   const symlinks = new Set();
   for (const entry of entries) {
@@ -559,6 +573,7 @@ export function safeExtract(gz, root) {
       if (entry.type !== '5') refuse('.vercel is not a directory in the archive');
       continue;
     }
+    if (!TOP_LEVEL.has(rel[0] ?? '')) refuse(`unexpected entry at the top of .vercel/: ${raw}`);
     const key = rel.join('/');
     if (seen.has(key)) refuse(`duplicate tar entry ${raw}`);
     seen.add(key);
@@ -598,7 +613,7 @@ function verifyTree(base) {
       if (st.isSymbolicLink()) {
         let target;
         try {
-          target = realpathSync(child);
+          target = realpathSync.native(child);
         } catch {
           refuse(`dangling symlink in the artifact: ${path.relative(base, child)}`);
         }

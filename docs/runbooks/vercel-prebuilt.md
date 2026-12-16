@@ -32,11 +32,16 @@ A manual run defaults to `build_only` (a dry run on any branch). It deploys only
 
 These are production and credential steps: a worker never runs them ([contributing](../contributing.md#production-secret-and-credential-steps)).
 
-1. Runner: allow this repository on the `dos-ci` runner group for push and manual runs only, and set the repository variable `DOS_CI_RUNNER` to its label. Without it the build runs GitHub-hosted.
+1. Runner: GitHub cannot limit a runner group by event, so once this public repository is on the `dos-ci` group, any workflow that names its label could use it. Before setting `DOS_CI_RUNNER` (without it the build runs GitHub-hosted):
+   - set the group to "Selected workflows" and pin it to `DOS/Ludy/.github/workflows/deploy-vercel-prebuilt.yml@refs/heads/dev`, `@refs/heads/main` and `@refs/heads/release`, so no pull request or other workflow reaches it;
+   - use ephemeral runners, so one job cannot leave a poisoned toolcache or global npm package for the next;
+   - require approval for workflows from all outside collaborators;
+   - keep no Vercel CLI login or other credential on the runner host.
+   Then set the repository variable `DOS_CI_RUNNER` to the group's label.
 2. Repository variable `VERCEL_PREBUILT_PROJECTS_JSON` (ids are not secrets, but they stay out of the repository):
    `{"orgId":"team_…","web":{"projectId":"prj_…","productionDomain":"<landing domain>","previewAlias":"<optional beta host>"},"app":{"projectId":"prj_…","productionDomain":"<app domain>"}}`
 3. Repository variables `VERCEL_PUBLIC_ENV_BETA_JSON` and `VERCEL_PUBLIC_ENV_PROD_JSON`: `{"web":{"NEXT_PUBLIC_…":"…"},"app":{"VITE_API_URL":"…", …}}`, copied from the Vercel projects' public build variables. Only `NEXT_PUBLIC_*` for `web` and `VITE_*` (not `VITE_BUILD`, which the workflow sets to the commit on an app Production build) for `app` are accepted. A Production app build needs `VITE_API_URL`.
-4. GitHub environments `vercel-beta` (branch `dev`) and `vercel-production` (branches `main` and `release`, with required reviewers), each with the secret `VERCEL_TOKEN`.
+4. GitHub environments `vercel-beta` (branch `dev`) and `vercel-production` (branches `main` and `release`, with required reviewers), each with the secret `VERCEL_TOKEN`. The `release` branch must be protected against direct pushes. The team and project ids in `VERCEL_PREBUILT_PROJECTS_JSON` show in the public run logs; they are not secrets.
 5. Dry run: run the workflow by hand on `dev` with `build_only` on and both apps; both builds must pass.
 6. Beta: set `VERCEL_PREBUILT_BETA_ENABLED=true`, push to `dev`, check the deploy summary and the preview.
 7. Production (owner's approval in the coordinator's chat): set `VERCEL_PREBUILT_PROD_ENABLED=true`, check the landing page after the next push to `main` and the app (its `/version` reload check included) after the next release.
