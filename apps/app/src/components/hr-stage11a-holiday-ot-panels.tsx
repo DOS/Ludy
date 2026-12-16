@@ -241,7 +241,7 @@ export function HrHolidayCalendarPanel({ legalEntityId, year, onChanged }: HrHol
               type="submit"
               disabled={!canSave}
               loading={upsertMut.isPending}
-              className={PHONE_TARGET}
+              className={`${PHONE_TARGET} max-md:min-w-11`}
               data-testid="hr-holiday-save"
             >
               {t('saveBtn')}
@@ -280,7 +280,7 @@ export function HrHolidayCalendarPanel({ legalEntityId, year, onChanged }: HrHol
                       type="button"
                       size="sm"
                       variant="ghost"
-                      className={PHONE_TARGET}
+                      className={`${PHONE_TARGET} max-md:min-w-11`}
                       loading={deleteMut.isPending && deleteMut.variables === item.overrideId}
                       onClick={() => deleteMut.mutate(item.overrideId!)}
                       data-testid={`hr-holiday-delete-${item.overrideId}`}
