@@ -1147,6 +1147,11 @@ function timeListNumber(tokens: readonly string[], removed: readonly boolean[], 
     if (step === -1) pieces.reverse();
     let stop = false;
     for (const piece of pieces) {
+      // A token of many times glued by commas ('10h00,10h00,...') is read as far as the cap only: the pieces are bounded like the tokens.
+      if (parts.length >= 3 * TOKENS_IN_WINDOW) {
+        stop = true;
+        break;
+      }
       const stamp = TIME_STAMP.exec(piece);
       if (stamp !== null) {
         if (Number(stamp[1]) > 23 || Number(stamp[2]) > 59) stop = true;
@@ -1177,14 +1182,16 @@ function timeListNumber(tokens: readonly string[], removed: readonly boolean[], 
   }
   // A run made only of time stamps ("7:09", "9h08") is read from any time to any later one: a time in front or behind does not hide the number. A run with words of time ("giờ", "phút") is read whole, or without its first part (one
   // junk hour in front, as in #9319): a pad of words costs ordinary schedules too much (#9346, item 12). The end of the number is the end of the slice, as in the wordy reading of dev.
-  const slices: [number, number][] = [];
-  if (glued) {
-    for (let from = 0; from + 3 <= parts.length; from += 1) for (let to = from + 3; to <= parts.length; to += 1) slices.push([from, to]);
-  } else {
-    slices.push([0, parts.length], [1, parts.length]);
-  }
-  for (const [from, to] of slices) {
-    if (to - from >= 3 && assignedMobileShape(parts.slice(from, to).join(''))) return { first: spans[from] as number, last: spans[to - 1] as number };
+  // Slices are checked as they are made: a number has 12 digits at most, so a slice is not extended past that.
+  const starts = glued ? parts.length : Math.min(2, parts.length);
+  for (let from = 0; from < starts; from += 1) {
+    let digits = 0;
+    for (let to = from + 1; to <= parts.length; to += 1) {
+      digits += (parts[to - 1] as string).length;
+      if (digits > WORDY_DIGITS_MAX) break;
+      if ((!glued && to !== parts.length) || to - from < 3 || digits < 9) continue;
+      if (assignedMobileShape(parts.slice(from, to).join(''))) return { first: spans[from] as number, last: spans[to - 1] as number };
+    }
   }
   return null;
 }

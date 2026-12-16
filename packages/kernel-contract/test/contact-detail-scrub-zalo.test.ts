@@ -479,6 +479,16 @@ describe('scrubContactDetails: times of day in a row that join to an assigned mo
     }
   });
 
+  it('stays linear on one token of 200k characters of times glued by commas, with a non-ASCII digit in the text', () => {
+    // The review of #9382: one token of stamps that never join to a number, and a full-width or Arabic-Indic digit so that the wordy view is built, read every pair of times in the token (cubic).
+    for (const digit of ['\uff13', '\u0663']) {
+      const text = `số ${digit} zalo.me ${'10h00,'.repeat(33_333)}`;
+      const started = Date.now();
+      scrubContactDetails(text, 200);
+      expect(Date.now() - started, digit).toBeLessThan(3000);
+    }
+  }, 30_000);
+
   it('keeps schedules that do not join to an assigned mobile number', () => {
     // No assertion here requires a phone-shaped figure to be returned: these runs start with 1.
     expect(scrubContactDetails('zalo.me họp 14:00, 15:30', 300)).not.toBe('');
