@@ -1100,4 +1100,66 @@ describe('OAuthHubClient bounded JSON response handling (#9354)', () => {
     expect(badJsonErr).toBeInstanceOf(OAuthHubError);
     expect(badJsonErr).toMatchObject({ kind: 'transient', code: 'BAD_RESPONSE' });
   });
+
+  it('preserves HTTP 429 Retry-After when body read fails and strips leading UTF-8 BOM on JSON responses', async () => {
+    const oversizedChunk = new Uint8Array(1024 * 1024);
+    for (const mode of ['stream_error', 'oversized_header', 'oversized_stream'] as const) {
+      let cancelled = false;
+      const client429 = new OAuthHubClient({
+        baseUrl: HUB_URL,
+        apiKey: API_KEY,
+        now: () => NOW,
+        fetch: async () => {
+          const stream = new ReadableStream<Uint8Array>(
+            {
+              pull(controller) {
+                if (mode === 'stream_error') {
+                  controller.error(new Error('429 body aborted'));
+                } else {
+                  controller.enqueue(oversizedChunk);
+                }
+              },
+              cancel() {
+                cancelled = true;
+              },
+            },
+            new CountQueuingStrategy({ highWaterMark: 0 }),
+          );
+          return new Response(stream, {
+            status: 429,
+            headers: {
+              'content-type': 'application/json',
+              'retry-after': '120',
+              ...(mode === 'oversized_header' ? { 'content-length': String(OAUTH_HUB_MAX_BODY_BYTES + 1) } : {}),
+            },
+          });
+        },
+      });
+      const rateErr = await client429.resolveCredential('youtube', CONN_ID).catch((e: unknown) => e);
+      expect(rateErr).toBeInstanceOf(OAuthHubError);
+      expect(rateErr).toMatchObject({ kind: 'rate_limited', code: '429' });
+      expect((rateErr as OAuthHubError).retryAt?.toISOString()).toBe(new Date(NOW.getTime() + 120_000).toISOString());
+      if (mode !== 'stream_error') {
+        expect(cancelled).toBe(true);
+      }
+    }
+
+    const jsonBytes = new TextEncoder().encode(
+      JSON.stringify({
+        connectionId: CONN_ID,
+        provider: 'youtube',
+        access_token: 'RAW-BOM-TOKEN',
+      }),
+    );
+    const bomBytes = new Uint8Array(3 + jsonBytes.byteLength);
+    bomBytes.set([0xef, 0xbb, 0xbf], 0);
+    bomBytes.set(jsonBytes, 3);
+    const bomClient = new OAuthHubClient({
+      baseUrl: HUB_URL,
+      apiKey: API_KEY,
+      fetch: async () => new Response(bomBytes, { status: 200, headers: { 'content-type': 'application/json' } }),
+    });
+    const cred = await bomClient.resolveCredential('youtube', CONN_ID);
+    expect(cred.access_token).toBe('RAW-BOM-TOKEN');
+  });
 });
