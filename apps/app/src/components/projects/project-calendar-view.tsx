@@ -2,6 +2,7 @@
 // Project Calendar View (Month & Week) with HTML5 drag-and-drop & keyboard/mobile due-date rescheduling,
 // milestones, collapsible Unscheduled tasks panel, quick date task creation, and @Vy schedule risk panel
 // (Wave 19C Slice 3, Refs #8920, #8915).
+import { useQueryClient } from '@tanstack/react-query';
 import { useId, useMemo, useState, type DragEvent, type FormEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
@@ -25,6 +26,7 @@ import { taskDueDay, taskDueFromDay } from '../../lib/agents.ts';
 import { errorMessage } from '../../lib/api.ts';
 import { browserTimeZone } from '../../lib/my-work.ts';
 import { todayLocalDate } from '../../lib/note-editor-commands.ts';
+import { isOptimisticTaskPending } from '../../lib/project-optimistic.ts';
 import {
   addCalendarDays,
   bucketCalendarItems,
@@ -438,6 +440,8 @@ export function ProjectCalendarView({
 }: ProjectCalendarViewProps) {
   const t = useTranslations('projects');
   const tt = useTranslations('tasks');
+  const activeQueryClient = useQueryClient();
+  const isPendingCreateTask = (taskId: string) => isOptimisticTaskPending(activeQueryClient, taskId);
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const timeZone = useMemo(() => timeZoneOverride ?? browserTimeZone(), [timeZoneOverride]);
   const today = useMemo(() => todayOverride ?? todayLocalDate(timeZone), [todayOverride, timeZone]);
@@ -497,7 +501,7 @@ export function ProjectCalendarView({
     nextDueDay: string | null,
     onDone?: () => void,
   ) => {
-    if (!canWrite || task.checkedOut) return;
+    if (!canWrite || task.checkedOut || isPendingCreateTask(task.id)) return;
     const currentDueDay = taskDueDay(task.due, timeZone) || null;
     const currentStart = task.startOn && isCalendarDate(task.startOn) ? task.startOn : null;
     const payload = buildReschedulePayload(task, nextDueDay, timeZone);
@@ -525,7 +529,7 @@ export function ProjectCalendarView({
   };
 
   const handleDragStart = (event: DragEvent<HTMLElement>, task: ProjectTaskCard) => {
-    if (!canWrite || task.checkedOut) {
+    if (!canWrite || task.checkedOut || isPendingCreateTask(task.id)) {
       event.preventDefault();
       return;
     }
@@ -565,14 +569,14 @@ export function ProjectCalendarView({
     setDraggingTaskId(null);
     if (!droppedId) return;
     const task = tasksById.get(droppedId);
-    if (!task || task.checkedOut) return;
+    if (!task || task.checkedOut || isPendingCreateTask(task.id)) return;
     performReschedule(task, targetDate);
   };
 
   const handleApplySuggestion = (suggestion: ProjectScheduleAssistSuggestion) => {
     if (!canWrite) return;
     const existing = tasksById.get(suggestion.taskId);
-    if (existing?.checkedOut) return;
+    if (existing?.checkedOut || isPendingCreateTask(suggestion.taskId)) return;
     const due = taskDueFromDay(suggestion.suggestedDue, timeZone);
     if (!due) return;
     const payload =
@@ -641,26 +645,33 @@ export function ProjectCalendarView({
         <ul className="space-y-1.5">
           {bucketed.unscheduled.map((task) => {
             const safeTitle = taskTitleText(task);
-            const draggable = canWrite && !task.checkedOut;
+            const pendingCreate = isPendingCreateTask(task.id);
+            const draggable = canWrite && !task.checkedOut && !pendingCreate;
             const priority = task.priority ?? 'none';
             const assigneeName = task.assigneePositionId ? seatNameById.get(task.assigneePositionId) : null;
             return (
               <li
                 key={task.id}
                 data-testid={`${itemPrefix}-${task.id}`}
+                data-pending-create={pendingCreate ? 'true' : undefined}
+                aria-busy={pendingCreate ? 'true' : undefined}
                 draggable={draggable}
                 onDragStart={(e) => handleDragStart(e, task)}
                 onDragEnd={handleDragEnd}
                 className={cn(
                   'flex items-center justify-between gap-1.5 rounded-md border border-border bg-background p-2 text-xs transition-colors',
                   draggable && 'cursor-grab active:cursor-grabbing hover:border-primary/40',
+                  pendingCreate && 'opacity-85',
                   draggingTaskId === task.id && 'opacity-50',
                 )}
               >
                 <button
                   type="button"
-                  onClick={() => onEditTask(task)}
-                  className="flex min-h-11 min-w-0 flex-1 flex-col items-start justify-center gap-0.5 rounded text-left focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7"
+                  disabled={pendingCreate}
+                  onClick={() => {
+                    if (!pendingCreate) onEditTask(task);
+                  }}
+                  className="flex min-h-11 min-w-0 flex-1 flex-col items-start justify-center gap-0.5 rounded text-left focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-default md:min-h-7"
                 >
                   <div className="flex w-full items-center gap-1.5">
                     {displayPrefs.properties.priority && priority !== 'none' && (
@@ -686,7 +697,7 @@ export function ProjectCalendarView({
                     today={today}
                     timeZone={timeZone}
                     locale={locale}
-                    disabled={!canWrite || task.checkedOut}
+                    disabled={!canWrite || task.checkedOut || pendingCreate}
                     busy={savingTaskId === task.id}
                     triggerTestId={
                       itemPrefix === 'calendar-unscheduled-task'
@@ -943,7 +954,8 @@ export function ProjectCalendarView({
                   {/* Task chips (Month) or richer cards (Week) */}
                   {visibleTasks.map((task) => {
                     const safeTitle = taskTitleText(task);
-                    const draggable = canWrite && !task.checkedOut;
+                    const pendingCreate = isPendingCreateTask(task.id);
+                    const draggable = canWrite && !task.checkedOut && !pendingCreate;
                     const priority = task.priority ?? 'none';
                     const overdue = isTaskOverdue(task);
                     const assigneeName = task.assigneePositionId
@@ -955,6 +967,8 @@ export function ProjectCalendarView({
                         <div
                           key={task.id}
                           data-testid={`calendar-task-${task.id}`}
+                          data-pending-create={pendingCreate ? 'true' : undefined}
+                          aria-busy={pendingCreate ? 'true' : undefined}
                           data-task-date={cell.date}
                           draggable={draggable}
                           onDragStart={(e) => handleDragStart(e, task)}
@@ -963,14 +977,18 @@ export function ProjectCalendarView({
                             'rounded-md border bg-background p-2 text-xs shadow-2xs transition-colors',
                             overdue ? 'border-destructive/45' : 'border-border',
                             draggable && 'cursor-grab active:cursor-grabbing hover:border-primary/45',
+                            pendingCreate && 'opacity-85',
                             draggingTaskId === task.id && 'opacity-50',
                           )}
                         >
                           <div className="flex items-start justify-between gap-1">
                             <button
                               type="button"
-                              onClick={() => onEditTask(task)}
-                              className="min-w-0 flex-1 space-y-1 rounded text-left focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                              disabled={pendingCreate}
+                              onClick={() => {
+                                if (!pendingCreate) onEditTask(task);
+                              }}
+                              className="min-w-0 flex-1 space-y-1 rounded text-left focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-default"
                             >
                               <div className="flex flex-wrap items-center gap-1">
                                 <span
@@ -1014,7 +1032,7 @@ export function ProjectCalendarView({
                                 today={today}
                                 timeZone={timeZone}
                                 locale={locale}
-                                disabled={!canWrite || task.checkedOut}
+                                disabled={!canWrite || task.checkedOut || pendingCreate}
                                 busy={savingTaskId === task.id}
                                 triggerTestId={`calendar-reschedule-trigger-${task.id}`}
                                 compact
@@ -1030,6 +1048,8 @@ export function ProjectCalendarView({
                       <div
                         key={task.id}
                         data-testid={`calendar-task-${task.id}`}
+                        data-pending-create={pendingCreate ? 'true' : undefined}
+                        aria-busy={pendingCreate ? 'true' : undefined}
                         data-task-date={cell.date}
                         draggable={draggable}
                         onDragStart={(e) => handleDragStart(e, task)}
@@ -1038,13 +1058,17 @@ export function ProjectCalendarView({
                           'flex items-center justify-between gap-0.5 rounded border bg-background px-1.5 py-0.5 text-xs transition-colors',
                           overdue ? 'border-destructive/45' : 'border-border',
                           draggable && 'cursor-grab active:cursor-grabbing hover:border-primary/45',
+                          pendingCreate && 'opacity-85',
                           draggingTaskId === task.id && 'opacity-50',
                         )}
                       >
                         <button
                           type="button"
-                          onClick={() => onEditTask(task)}
-                          className="flex min-w-0 flex-1 items-center gap-1 rounded py-0.5 text-left focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                          disabled={pendingCreate}
+                          onClick={() => {
+                            if (!pendingCreate) onEditTask(task);
+                          }}
+                          className="flex min-w-0 flex-1 items-center gap-1 rounded py-0.5 text-left focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-default"
                         >
                           <span
                             aria-hidden="true"
@@ -1077,7 +1101,7 @@ export function ProjectCalendarView({
                             today={today}
                             timeZone={timeZone}
                             locale={locale}
-                            disabled={!canWrite || task.checkedOut}
+                            disabled={!canWrite || task.checkedOut || pendingCreate}
                             busy={savingTaskId === task.id}
                             triggerTestId={`calendar-reschedule-trigger-${task.id}`}
                             compact
@@ -1199,6 +1223,7 @@ export function ProjectCalendarView({
                   <ul className="space-y-1.5">
                     {dayTasks.map((task) => {
                       const safeTitle = taskTitleText(task);
+                      const pendingCreate = isPendingCreateTask(task.id);
                       const priority = task.priority ?? 'none';
                       const overdue = isTaskOverdue(task);
                       const assigneeName = task.assigneePositionId
@@ -1208,15 +1233,21 @@ export function ProjectCalendarView({
                         <li
                           key={task.id}
                           data-testid={`calendar-mobile-task-${task.id}`}
+                          data-pending-create={pendingCreate ? 'true' : undefined}
+                          aria-busy={pendingCreate ? 'true' : undefined}
                           className={cn(
                             'flex items-center justify-between gap-1.5 rounded-md border bg-background px-2.5 py-1.5',
                             overdue ? 'border-destructive/45' : 'border-border',
+                            pendingCreate && 'opacity-85',
                           )}
                         >
                           <button
                             type="button"
-                            onClick={() => onEditTask(task)}
-                            className="flex min-h-11 min-w-0 flex-1 flex-col items-start justify-center gap-0.5 rounded text-left focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                            disabled={pendingCreate}
+                            onClick={() => {
+                              if (!pendingCreate) onEditTask(task);
+                            }}
+                            className="flex min-h-11 min-w-0 flex-1 flex-col items-start justify-center gap-0.5 rounded text-left focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-default"
                           >
                             <div className="flex w-full items-center gap-1.5">
                               <span
@@ -1255,7 +1286,7 @@ export function ProjectCalendarView({
                               today={today}
                               timeZone={timeZone}
                               locale={locale}
-                              disabled={!canWrite || task.checkedOut}
+                              disabled={!canWrite || task.checkedOut || pendingCreate}
                               busy={savingTaskId === task.id}
                               triggerTestId={`calendar-mobile-reschedule-trigger-${task.id}`}
                               compact

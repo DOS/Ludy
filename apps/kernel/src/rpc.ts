@@ -7652,6 +7652,9 @@ export function createRpcHandler(
         inFinance(context, (orgId, actor) => runtime.query('finance.advance.settle_candidates', input, { actor, orgId })),
       ),
       // Runs the read-only candidate query first so the DB transaction closes before the metered LLM call starts.
+      prepareSettle: os.financeStaffAdvances.prepareSettle.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query("finance.advance.prepare_settlement", input, { actor, orgId }))
+      ),
       proposeSettle: os.financeStaffAdvances.proposeSettle.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const source = await runtime.query<AdvanceSettleCandidates>(
@@ -7667,6 +7670,10 @@ export function createRpcHandler(
           return proposeAdvanceSettle(advanceSettle, orgId, actor.userId, source, input.language);
         }),
       ),
+    },
+    financeDebtOffset: {
+      candidates: os.financeDebtOffset.candidates.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query("finance.debt_offset.candidates", input, { actor, orgId }))),
+      propose: os.financeDebtOffset.propose.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query("finance.debt_offset.propose", input, { actor, orgId }))),
     },
     financeIntake: {
       batchCreate: os.financeIntake.batchCreate.handler(({ context, input }) =>
