@@ -36,7 +36,7 @@ vi.mock('../src/components/social-team-report.tsx', () => ({ TeamReport: () => '
 vi.mock('../src/components/social-report-links.tsx', () => ({ ReportLinks: () => 'stub:links' }));
 vi.mock('../src/components/social-report-schedules.tsx', () => ({ ReportSchedules: () => 'stub:schedules' }));
 
-const { AdsPanel, ConversationsPanel, PostsPanel, SalesPanel } = await import('../src/components/report-panels.tsx');
+const { AdsPanel, ConversationsPanel, PostsPanel, QuotesPanel, SalesPanel } = await import('../src/components/report-panels.tsx');
 
 function render(ui: import('react').ReactElement): string {
   return renderToStaticMarkup(
@@ -59,6 +59,9 @@ describe('the report panels', () => {
     const html = render(<ConversationsPanel slug="acme" />);
     for (const label of [T.conversations.new, T.conversations.pending, T.conversations.resolved, T.conversations.unread]) expect(html, label).toContain(label);
     for (const n of ['3', '2', '10', '1']) expect(html, n).toContain(`>${n}<`);
+    expect(html).toContain('data-slot="stat-strip"');
+    expect(html).toContain('data-slot="stat-card"');
+    expect(html).not.toContain('<dl');
     expect(html).toContain('href="/$slug/social/inbox"');
   });
 
@@ -120,7 +123,32 @@ describe('the report panels', () => {
     expect(html).toContain('Giá cao quá');
     expect(html).toContain(T.sales.lostCategories.price);
     expect(html).toContain('data-testid="sales-insights-ask"');
+    expect(html).toContain('data-slot="stat-strip"');
+    expect(html).toContain('data-slot="info-popover-trigger"');
+    expect(html).toContain(`aria-label="${T.sales.title}"`);
+    expect(html).toContain(`aria-label="${T.sales.analyticsTitle}"`);
+    expect(html).toContain('motion-safe:starting:scale-x-0');
     expect(html).not.toContain('{sales}');
+
+    // Empty lost-reasons state uses <Empty> inside sales-lost-reasons-empty (#9225).
+    client.current.setQueryData(['crm', 'deals', 'analytics', { days: 90 }], {
+      days: 90,
+      totalDeals: 2,
+      totalAmount: '1000000',
+      openCount: 2,
+      openAmount: '1000000',
+      wonCount: 0,
+      wonAmount: '0',
+      lostCount: 0,
+      lostAmount: '0',
+      winRatePct: null,
+      avgCycleDays: null,
+      funnel: [],
+      lostReasons: [],
+    });
+    const noLostHtml = render(<SalesPanel slug="acme" />);
+    expect(noLostHtml).toContain('data-testid="sales-lost-reasons-empty"');
+    expect(noLostHtml).toContain('data-slot="empty"');
 
     // When board and default 90d window have 0 deals (e.g. only 91-365d historical deals exist), period selector remains accessible.
     client.current.clear();
@@ -163,6 +191,7 @@ describe('the report panels', () => {
     client.current.setQueryData(['ads', 'accounts', null], [
       { ...base, id: 'a1', name: 'Tài khoản mới', currency: null, timeZone: null },
       { ...base, id: 'a2', name: 'Tài khoản chạy', currency: 'VND', timeZone: 'Asia/Ho_Chi_Minh' },
+      { ...base, id: 'a3', name: 'Tài khoản đang tải', currency: 'VND', timeZone: 'Asia/Ho_Chi_Minh' },
     ]);
     client.current.setQueryData(['ads', 'summary', { adAccountId: 'a2', from: range.from, to: range.to }], {
       total: { spend: '120000', impressions: 5000, clicks: 40, results: null, costPerResult: null },
@@ -172,9 +201,29 @@ describe('the report panels', () => {
     expect(html).toContain('Tài khoản mới');
     expect(html).toContain(T.ads.noFigures);
     expect(html).toContain('Tài khoản chạy');
+    expect(html).toContain('Tài khoản đang tải');
+    expect(html).toContain('data-slot="skeleton"');
+    expect(html).toContain('aria-busy="true"');
+    expect(html).not.toContain('>…<');
     expect(html).toContain(formatMoney('120000', activeLocale(), 'VND'));
     expect(html).toContain(formatNumber(5000, activeLocale()));
     expect(html).toContain('href="/$slug/ads"');
+  });
+
+  it('renders QuotesPanel using StatStrip, StatCard, and InfoPopover note (#9225)', () => {
+    client.current.setQueryData(['crm', 'quotes', 'report', { days: 90 }], {
+      sent: { count: 2, total: '5000000' },
+      byStatus: [
+        { status: 'sent', count: 1, total: '2000000' },
+        { status: 'accepted', count: 1, total: '3000000' },
+      ],
+    });
+    const html = render(<QuotesPanel slug="acme" />);
+    expect(html).toContain('data-slot="stat-strip"');
+    expect(html).toContain('data-slot="stat-card"');
+    expect(html).toContain('data-slot="info-popover-trigger"');
+    expect(html).toContain(`aria-label="${T.quotes.title}"`);
+    expect(html).not.toContain('<dl');
   });
 
   it('says no ad account is connected yet', () => {

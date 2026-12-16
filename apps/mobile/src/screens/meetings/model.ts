@@ -18,6 +18,16 @@ export type MeetingActionItem = MeetingResults['items'][number];
 export type MeetingActionItemAccepted = Awaited<ReturnType<LudyClient['meetings']['actionItems']['accept']>>;
 export type MeetingLinkTargets = Awaited<ReturnType<LudyClient['meetings']['linkTargets']>>;
 export type MeetingLinkTargetOption = MeetingLinkTargets['projects'][number];
+export type AgendaPrepResult = Awaited<ReturnType<LudyClient['meetings']['agenda']['prep']>>;
+export type AgendaPrepItem = AgendaPrepResult['items'][number];
+export type AgendaPrepActionItem = AgendaPrepItem['openActions'][number];
+export type AgendaNextResult = Awaited<ReturnType<LudyClient['meetings']['agenda']['next']>>;
+export type AgendaNextEvent = AgendaNextResult['events'][number];
+export type OpenActionItemsInput = Parameters<LudyClient['meetings']['actionItems']['openList']>[0];
+export type OpenActionItemsResult = Awaited<ReturnType<LudyClient['meetings']['actionItems']['openList']>>;
+export type OpenActionItemRow = OpenActionItemsResult['rows'][number];
+export type OpenActionOwnerScope = NonNullable<OpenActionItemsInput['ownerScope']>;
+export type OpenActionItemDismissed = Awaited<ReturnType<LudyClient['meetings']['actionItems']['dismiss']>>;
 export type ChartResult = Awaited<ReturnType<LudyClient['chart']['get']>>;
 export type ChartPosition = ChartResult['positions'][number];
 export type MeetingVisibility = MeetingListItem['visibility'];
@@ -28,6 +38,12 @@ export const MEETINGS_PAGE_LIMIT = 20;
 export const MEETING_SEARCH_MAX = 200;
 export const ACTION_ITEM_TITLE_MAX = 300;
 export const MAX_BULK_ACCEPT_ITEMS = 100;
+export const AGENDA_PREP_MAX_ITEMS = 5;
+export const AGENDA_PREP_DECISIONS_MAX = 3;
+export const AGENDA_PREP_ACTIONS_MAX = 3;
+export const AGENDA_PREP_LINE_MAX = 140;
+export const OPEN_ACTIONS_PAGE_LIMIT = 30;
+export const OPEN_ACTIONS_OFFSET_MAX = 1000;
 
 export function normalizeMeetingSearchQuery(raw: string): string {
   return raw.replaceAll('\u0000', '').trim().slice(0, MEETING_SEARCH_MAX).trim();
@@ -256,19 +272,17 @@ export interface ActionItemAcceptState {
   needsTaintReview: boolean;
 }
 
-/**
- * Computes safe acceptance state for a single action item.
- * Pre-selects a seat ONLY when the matched person holds exactly one active seat; otherwise requires explicit human seat selection.
- */
-export function resolveActionItemAcceptState(
-  item: MeetingActionItem,
-  options: { role: OrgRole; chartPositions?: readonly ChartPosition[] },
-): ActionItemAcceptState {
-  const canAcceptRole = options.role !== 'viewer';
-  const isAccepted = item.status === 'accepted';
-  const offeredSeats = offeredPositionsForItem(item);
+function buildActionAcceptState(input: {
+  isAccepted: boolean;
+  offeredSeats: MeetingSeatOption[];
+  needsTaintReview: boolean;
+  role: OrgRole;
+  chartPositions?: readonly ChartPosition[];
+}): ActionItemAcceptState {
+  const canAcceptRole = input.role !== 'viewer';
+  const offeredSeats = input.offeredSeats;
   const preselectedSeatId = offeredSeats.length === 1 && offeredSeats[0] ? offeredSeats[0].id : null;
-  const chartSeats = options.chartPositions ? activeChartSeats(options.chartPositions) : [];
+  const chartSeats = input.chartPositions ? activeChartSeats(input.chartPositions) : [];
 
   const ownIds = new Set(offeredSeats.map((s) => s.id));
   const selectableSeats: MeetingSeatOption[] =
@@ -289,13 +303,253 @@ export function resolveActionItemAcceptState(
 
   return {
     canAcceptRole,
-    isAccepted,
+    isAccepted: input.isAccepted,
     offeredSeats,
     selectableSeats: mergedSeats,
     preselectedSeatId,
     requiresSeatChoice: preselectedSeatId === null,
-    needsTaintReview: item.tainted || item.flags.length > 0,
+    needsTaintReview: input.needsTaintReview,
   };
+}
+
+/**
+ * Computes safe acceptance state for a single action item.
+ * Pre-selects a seat ONLY when the matched person holds exactly one active seat; otherwise requires explicit human seat selection.
+ */
+export function resolveActionItemAcceptState(
+  item: MeetingActionItem,
+  options: { role: OrgRole; chartPositions?: readonly ChartPosition[] },
+): ActionItemAcceptState {
+  return buildActionAcceptState({
+    isAccepted: item.status === 'accepted',
+    offeredSeats: offeredPositionsForItem(item),
+    needsTaintReview: item.tainted || item.flags.length > 0,
+    role: options.role,
+    chartPositions: options.chartPositions,
+  });
+}
+
+/**
+ * Computes safe acceptance state for a row in the Open Actions tab.
+ * Pre-selects a seat ONLY when the matched person holds exactly one active seat; otherwise requires explicit seat choice.
+ */
+export function resolveOpenActionAcceptState(
+  row: Pick<OpenActionItemRow, 'assigned' | 'positions' | 'flags'>,
+  options: { role: OrgRole; chartPositions?: readonly ChartPosition[] },
+): ActionItemAcceptState {
+  return buildActionAcceptState({
+    isAccepted: row.assigned,
+    offeredSeats: row.positions ? [...row.positions] : [],
+    needsTaintReview: row.flags.length > 0,
+    role: options.role,
+    chartPositions: options.chartPositions,
+  });
+}
+
+// oxlint-disable-next-line no-control-regex
+const PREP_CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/g;
+
+function cleanPrepText(raw: unknown, maxCodePoints: number): string {
+  if (typeof raw !== 'string') return '';
+  const stripped = raw.replace(PREP_CONTROL_CHAR_RE, ' ').replace(/\s+/g, ' ').trim();
+  if (!stripped) return '';
+  return Array.from(stripped).slice(0, maxCodePoints).join('').trim();
+}
+
+export function agendaJoinHostLabel(joinHost: string | null | undefined): string | null {
+  if (typeof joinHost !== 'string') return null;
+  const host = joinHost.trim().toLowerCase();
+  if (host === 'meet.google.com') return 'Google Meet';
+  if (host === 'zoom.us' || host.endsWith('.zoom.us')) return 'Zoom';
+  if (host === 'teams.microsoft.com' || host === 'teams.live.com') return 'Microsoft Teams';
+  return null;
+}
+
+/**
+ * Strictly parses and bounds `meetings.agenda.prep` payloads, stripping control characters
+ * and omitting malformed or empty items.
+ */
+export function sanitizeAgendaPrep(raw: unknown): AgendaPrepResult | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj['enabled'] !== 'boolean' || !Array.isArray(obj['items'])) return null;
+  const items: AgendaPrepItem[] = [];
+  const seenAgendaIds = new Set<string>();
+  for (const entry of obj['items']) {
+    if (items.length >= AGENDA_PREP_MAX_ITEMS) break;
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const rec = entry as Record<string, unknown>;
+    if (typeof rec['agendaId'] !== 'string' || !isValidUuid(rec['agendaId'])) continue;
+    if (typeof rec['previousMeetingId'] !== 'string' || !isValidUuid(rec['previousMeetingId'])) continue;
+    const agendaId = rec['agendaId'].toLowerCase();
+    if (seenAgendaIds.has(agendaId)) continue;
+    const previousMeetingId = rec['previousMeetingId'].toLowerCase();
+    const previousMeetingTitle = cleanPrepText(rec['previousMeetingTitle'], AGENDA_PREP_LINE_MAX);
+    if (!previousMeetingTitle) continue;
+    if (typeof rec['previousMeetingDate'] !== 'string' || Number.isNaN(Date.parse(rec['previousMeetingDate']))) {
+      continue;
+    }
+    if (!Array.isArray(rec['decisions']) || !Array.isArray(rec['openActions'])) continue;
+
+    const decisions: string[] = [];
+    for (const d of rec['decisions']) {
+      if (decisions.length >= AGENDA_PREP_DECISIONS_MAX) break;
+      const clean = cleanPrepText(d, AGENDA_PREP_LINE_MAX);
+      if (clean) decisions.push(clean);
+    }
+
+    const openActions: AgendaPrepActionItem[] = [];
+    for (const a of rec['openActions']) {
+      if (openActions.length >= AGENDA_PREP_ACTIONS_MAX) break;
+      if (!a || typeof a !== 'object' || Array.isArray(a)) continue;
+      const aRec = a as Record<string, unknown>;
+      const title = cleanPrepText(aRec['title'], AGENDA_PREP_LINE_MAX);
+      if (!title) continue;
+      const dueDate =
+        typeof aRec['dueDate'] === 'string' && aRec['dueDate'].trim().length > 0
+          ? aRec['dueDate'].replace(PREP_CONTROL_CHAR_RE, '').trim().slice(0, 10)
+          : null;
+      openActions.push({ title, dueDate });
+    }
+
+    if (decisions.length === 0 && openActions.length === 0) continue;
+    seenAgendaIds.add(agendaId);
+    items.push({
+      agendaId,
+      previousMeetingId,
+      previousMeetingTitle,
+      previousMeetingDate: rec['previousMeetingDate'],
+      decisions,
+      openActions,
+    });
+  }
+  return { enabled: obj['enabled'], items };
+}
+
+export function sanitizeAgendaNext(raw: unknown): AgendaNextResult | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj['enabled'] !== 'boolean' || !Array.isArray(obj['events'])) return null;
+  const events: AgendaNextEvent[] = [];
+  for (const entry of obj['events']) {
+    if (events.length >= AGENDA_PREP_MAX_ITEMS) break;
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const rec = entry as Record<string, unknown>;
+    const id = typeof rec['id'] === 'string' && isValidUuid(rec['id']) ? rec['id'].toLowerCase() : undefined;
+    if (typeof rec['title'] !== 'string') continue;
+    if (typeof rec['startsAt'] !== 'string' || Number.isNaN(Date.parse(rec['startsAt']))) continue;
+    if (typeof rec['endsAt'] !== 'string' || Number.isNaN(Date.parse(rec['endsAt']))) continue;
+    const title = cleanPrepText(rec['title'], MEETING_SEARCH_MAX);
+    const joinHost =
+      typeof rec['joinHost'] === 'string' && rec['joinHost'].trim().length > 0
+        ? rec['joinHost'].replace(PREP_CONTROL_CHAR_RE, '').trim().slice(0, 100)
+        : null;
+    events.push({
+      ...(id ? { id } : {}),
+      title,
+      startsAt: rec['startsAt'],
+      endsAt: rec['endsAt'],
+      joinHost,
+    });
+  }
+  return { enabled: obj['enabled'], events };
+}
+
+export interface UpcomingPrepCard {
+  agendaId: string;
+  upcomingTitle: string | null;
+  upcomingStartsAt: string | null;
+  upcomingEndsAt: string | null;
+  upcomingPlatform: string | null;
+  previousMeetingId: string;
+  previousMeetingTitle: string;
+  previousMeetingDate: string;
+  decisions: string[];
+  openActions: AgendaPrepActionItem[];
+}
+
+export function buildUpcomingPrepCards(
+  prep: AgendaPrepResult,
+  next?: AgendaNextResult | null,
+): UpcomingPrepCard[] {
+  if (!prep.enabled) return [];
+  const eventsById = new Map<string, AgendaNextEvent>();
+  if (next?.enabled) {
+    for (const ev of next.events) {
+      if (ev.id && !eventsById.has(ev.id.toLowerCase())) {
+        eventsById.set(ev.id.toLowerCase(), ev);
+      }
+    }
+  }
+  return prep.items.map((item) => {
+    const matched = eventsById.get(item.agendaId.toLowerCase());
+    return {
+      agendaId: item.agendaId,
+      upcomingTitle: matched?.title ? matched.title : null,
+      upcomingStartsAt: matched?.startsAt ?? null,
+      upcomingEndsAt: matched?.endsAt ?? null,
+      upcomingPlatform: agendaJoinHostLabel(matched?.joinHost),
+      previousMeetingId: item.previousMeetingId,
+      previousMeetingTitle: item.previousMeetingTitle,
+      previousMeetingDate: item.previousMeetingDate,
+      decisions: item.decisions,
+      openActions: item.openActions,
+    };
+  });
+}
+
+export function buildOpenActionsInput(options?: {
+  ownerScope?: 'all' | 'mine';
+  limit?: number;
+  offset?: number;
+}): OpenActionItemsInput {
+  const ownerScope = options?.ownerScope ?? 'all';
+  const limit = Math.min(Math.max(1, Math.trunc(options?.limit ?? OPEN_ACTIONS_PAGE_LIMIT)), 100);
+  const rawOffset = Math.trunc(options?.offset ?? 0);
+  const offset = Math.min(Math.max(0, rawOffset), OPEN_ACTIONS_OFFSET_MAX);
+  return {
+    ...(ownerScope !== 'all' ? { ownerScope } : {}),
+    limit,
+    ...(offset > 0 ? { offset } : {}),
+  };
+}
+
+export function mergeOpenActionPages(
+  pages: readonly (readonly OpenActionItemRow[])[],
+): OpenActionItemRow[] {
+  const seen = new Set<string>();
+  const merged: OpenActionItemRow[] = [];
+  for (const page of pages) {
+    for (const row of page) {
+      if (seen.has(row.id)) continue;
+      seen.add(row.id);
+      merged.push(row);
+    }
+  }
+  return merged;
+}
+
+export function nextOpenActionsOffset(
+  currentOffset: number,
+  lastPage: Pick<OpenActionItemsResult, 'rows' | 'hasMore'>,
+): number | undefined {
+  if (!lastPage.hasMore || lastPage.rows.length === 0) return undefined;
+  const next = currentOffset + lastPage.rows.length;
+  if (next > OPEN_ACTIONS_OFFSET_MAX) return undefined;
+  return next;
+}
+
+export function canDismissOpenAction(
+  row: Pick<OpenActionItemRow, 'assigned' | 'isRecorder'>,
+  role: OrgRole,
+): boolean {
+  return role !== 'viewer' && row.isRecorder && !row.assigned;
+}
+
+export function openActionTaskStatusLabelKey(
+  status: NonNullable<OpenActionItemRow['taskStatus']>,
+): `meetings.openActions.taskStatus.${NonNullable<OpenActionItemRow['taskStatus']>}` {
+  return `meetings.openActions.taskStatus.${status}`;
 }
 
 const CONTACT_VALUE_RE = /(?:\S+@\S+\.\S+|\+?\d[\d\s().-]{6,}\d)/;
@@ -377,6 +631,7 @@ export function safeMeetingErrorKey(
     | 'module-disabled'
     | 'not-found'
     | 'already-accepted'
+    | 'already-dismissed'
     | 'no-clean-items'
     | 'invalid-input'
     | 'stale'
@@ -390,6 +645,7 @@ export function safeMeetingErrorKey(
   | 'meetings.moduleDisabled'
   | 'meetings.detail.error.notFound'
   | 'meetings.detail.alreadyAccepted'
+  | 'meetings.openActions.alreadyDismissed'
   | 'meetings.detail.bulkAcceptNoneLeft'
   | 'meetings.detail.error.invalidInput'
   | 'meetings.detail.error.stale'
@@ -408,6 +664,8 @@ export function safeMeetingErrorKey(
       return 'meetings.detail.error.notFound';
     case 'already-accepted':
       return 'meetings.detail.alreadyAccepted';
+    case 'already-dismissed':
+      return 'meetings.openActions.alreadyDismissed';
     case 'no-clean-items':
       return 'meetings.detail.bulkAcceptNoneLeft';
     case 'invalid-input':

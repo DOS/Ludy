@@ -32,12 +32,44 @@ export const zAskEmpty = z.strictObject({});
 export const ASK_TARGET_KINDS = ['party', 'deal', 'thread'] as const;
 export const zAskTarget = z.strictObject({ kind: z.enum(ASK_TARGET_KINDS), targetId: zId });
 export type AskTarget = z.infer<typeof zAskTarget>;
-const askBase = z.strictObject({ question: z.string().trim().min(ASK_QUESTION_MIN).max(ASK_QUESTION_MAX), meetingId: zId.optional(), target: zAskTarget.optional() });
-export const zAskInput = askBase.refine((v) => v.meetingId === undefined || v.target === undefined, { message: 'Ask about one meeting or one customer, not both' });
+// The window of a question (#9189, A3d, and #9236, A3e): which meetings are read by when they started, in Vietnam calendar days. `days30` and `days90` are the last 30 or 90 days, today included (as the
+// customer voice card counts its month, #9050); `quarter` is this calendar quarter from its first day; `all` (or no window) is every meeting, as before. A window only narrows what is read: the
+// meetings are still the ones the member's own row security shows, newest first. On one customer's meetings (A3d) at most ASK_MEETINGS_MAX of them are read; on the question across all the member's meetings (A3e)
+// the member's search is paged newest first up to its reach of 200 hits.
+export const ASK_WINDOWS = ['days30', 'days90', 'quarter', 'all'] as const;
+export const zAskWindow = z.enum(ASK_WINDOWS);
+export type AskWindow = z.infer<typeof zAskWindow>;
+
+/**
+ * The first Vietnam calendar day (YYYY-MM-DD) a window reads, or null when it has no start (`all`, or no window). `today` is the Vietnam calendar day now (YYYY-MM-DD). Pure: the days are counted on the calendar
+ * date, so no time zone or clock enters here.
+ */
+export function askWindowStartDay(window: AskWindow | undefined, today: string): string | null {
+  if (window === undefined || window === 'all') return null;
+  const [year, month, day] = today.split('-').map(Number) as [number, number, number];
+  if (window === 'quarter') return `${String(year).padStart(4, '0')}-${String(Math.floor((month - 1) / 3) * 3 + 1).padStart(2, '0')}-01`;
+  const back = window === 'days30' ? 29 : 89;
+  return new Date(Date.UTC(year, month - 1, day - back)).toISOString().slice(0, 10);
+}
+
+const askBase = z.strictObject({
+  question: z.string().trim().min(ASK_QUESTION_MIN).max(ASK_QUESTION_MAX),
+  meetingId: zId.optional(),
+  target: zAskTarget.optional(),
+  // With `target` (#9189) or with neither it nor `meetingId` (#9236): the window is a way to read less, never a new door. One meeting has no window.
+  window: zAskWindow.optional(),
+});
+const windowWithTarget = (v: { window?: AskWindow | undefined; target?: unknown }): boolean => v.window === undefined || v.target !== undefined;
+const windowNotWithMeeting = (v: { window?: AskWindow | undefined; meetingId?: string | undefined }): boolean => v.window === undefined || v.meetingId === undefined;
+export const zAskInput = askBase
+  .refine((v) => v.meetingId === undefined || v.target === undefined, { message: 'Ask about one meeting or one customer, not both' })
+  .refine(windowNotWithMeeting, { message: 'A window does not go with one meeting' });
 export type AskInput = z.infer<typeof zAskInput>;
 // The plain list of the lines of one meeting or one customer's meetings (no model): one of `meetingId` and `target` is required, so the route is one bounded read of meetings the caller reads, never the cross-meeting search
 // without the question box's budget.
-export const zAskMeetingLinesInput = askBase.refine((v) => (v.meetingId === undefined) !== (v.target === undefined), { message: 'Name one meeting or one customer' });
+export const zAskMeetingLinesInput = askBase
+  .refine((v) => (v.meetingId === undefined) !== (v.target === undefined), { message: 'Name one meeting or one customer' })
+  .refine(windowWithTarget, { message: 'A window needs a customer' });
 
 // Whether Vy may be asked now, and why not: the deployment's switch is off (`off`), the member may not work with Vy (`forbidden`), a kill switch of the org, the module or the operator holds AI (`paused`), or this month's budget of the org or
 // the meetings module is spent (`budget`). `estimate` is the cost of one question; null cost when the deployment sets no price. The amount left is not here: only an owner or an admin reads the
@@ -67,11 +99,15 @@ export const zAskAnswer = z.strictObject({
   hits: z.array(zMeetingSearchHit).max(ASK_HITS_MAX),
   // How many sentences code removed for want of a valid citation, a quoted phrase or a figure the cited lines hold.
   dropped: z.number().int().min(0).max(100),
+  // True when the oldest meetings may have been left out of the window: a customer's meetings in it were more than ASK_MEETINGS_MAX (#9189), or the member's search used its whole reach of 200 hits before it came to the
+  // window's first day (#9236); absent otherwise.
+  meetingsCut: z.boolean().optional(),
 });
 export type AskAnswer = z.infer<typeof zAskAnswer>;
 
 // What the module reads for a question: the lines the member's own search found, in the order they are given to the model (at most ASK_LINES_MAX from at most ASK_MEETINGS_MAX meetings).
-export const zAskLines = z.strictObject({ lines: z.array(zMeetingSearchHit).max(ASK_LINES_MAX) });
+// `cut` says the same as the answer's `meetingsCut` (#9189, #9236); absent otherwise.
+export const zAskLines = z.strictObject({ lines: z.array(zMeetingSearchHit).max(ASK_LINES_MAX), cut: z.boolean().optional() });
 export type AskLines = z.infer<typeof zAskLines>;
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------

@@ -73,6 +73,8 @@ describe('scrubContactDetails: a number next to a removed link, with a word or l
     }
   });
 
+  // The unit project (vitest.config.ts) sets no testTimeout, so vitest's default of 5 s applies, and the tests below run several large inputs one after another: on a busy shard the total can pass 5 s although the time bounds in the
+  // tests still hold. Each has its own limit of 60 s, as in #9173; the time bounds in the tests decide whether the scrub is linear.
   it('stays linear on 200k characters of links, short words and numbers in front of and behind each other', () => {
     for (const unit of ['zalo.me em 912/345/678 ', '912/345/678 zalo.me ', 'zalo.me x912/345/678 ', 'zalo.me em em em em ', 'em em zalo.me em em zalo.me ', '912/345/678 912/345/678 zalo.me ', 'a@example.com a ', '1 2 3 4 5 6 zalo.me ', 'zalo.me 1 2 3 4 5 6 ', 'zalo.me ab1/2x3/4y5/6z7 ', 'zalo.me aa bb cc dd ee ff gg 9 ', '1x2x3x4x5x6x7x8 zalo.me ', 'a.co x1/2/3/4/5/6/7 em ', '- | - zalo.me - | - ', '18/12 9:30 zalo.me 18/12 9:30 ', '-@-.- 1 -@-.- 1 ']) {
       const text = unit.repeat(Math.ceil(200_000 / unit.length)).slice(0, 200_000);
@@ -80,7 +82,7 @@ describe('scrubContactDetails: a number next to a removed link, with a word or l
       scrubContactDetails(`${text}x`, 200);
       expect(Date.now() - started, unit).toBeLessThan(3000);
     }
-  });
+  }, 60_000);
 });
 
 describe('scrubContactDetails: letters glued after or inside the number, more and longer gap words, four or more glued letters (#9156)', () => {
@@ -190,7 +192,7 @@ describe('scrubContactDetails: the digits next to a removed link are read as one
       scrubContactDetails(`${text}x`, 200);
       expect(Date.now() - started, unit).toBeLessThan(3000);
     }
-  });
+  }, 60_000);
 
   it('stays linear on a long run of signs inside a token next to a link (review of #9172: the regular expressions that trimmed the signs at the ends of a token were quadratic)', () => {
     for (const sign of ['.', ')', ',', ':']) {
@@ -201,6 +203,55 @@ describe('scrubContactDetails: the digits next to a removed link are read as one
         expect(Date.now() - started, `${edge}${sign}`).toBeLessThan(3000);
       }
     }
-  });
+  }, 60_000);
 });
 
+describe('scrubContactDetails: the same short word, or a single letter, between the groups of a number (#9186)', () => {
+  it('holds a number whose groups are joined by the same short word or by single letters', () => {
+    for (const text of [
+      'zalo.me 912 em 345 em 678',
+      'zalo.me 0912 nh\u00e9 345 nh\u00e9 678',
+      'zalo.me 0912 x 345 x 678',
+      'zalo.me 09 50 em 88 21 38',
+      'zalo.me 0912 a 345 b 678',
+      '912 em 345 em 678 zalo.me',
+      'zalo.me em 912 em 345 em 678',
+      'a@example.com 0912 x 345 y 678 nh\u00e9',
+    ]) {
+      expect(scrubContactDetails(text, 300), text).toBe('');
+    }
+  });
+
+  it('leaves alone figures that are joined by different words, by a conjunction or by a unit', () => {
+    for (const text of [
+      'https://shop.vn \u0111\u01a1n 12345 v\u00e0 6789',
+      'https://shop.vn l\u00f4 2024 s\u1ed1 1234 kho 5',
+      'M\u00e3 HD 2026 s\u1ed1 001245 https://hd.vn',
+      'zalo.me/g/abc nh\u00f3m 12 l\u1edbp 2026 c\u00f3 45 em',
+      'zalo.me g\u00f3i 12 v\u00e0 34 v\u00e0 56 v\u00e0 789',
+      // Quantities with their unit and sizes with their unit (review of #9191).
+      'xem zalo.me 2083 c\u00e1i 13 c\u00e1i 99 c\u00e1i 9 c\u00e1i',
+      'https://shop.vn 15 kg 20 kg 30 kg 100 kg',
+      'https://shop.vn 12 tr 150 tr 2500 tr',
+      'https://shop.vn 5 g\u00f3i 10 g\u00f3i 20 g\u00f3i 100 g\u00f3i 500 g\u00f3i',
+      'https://shop.vn t\u1ee7 1200 x 600 x 1800 mm',
+      'T\u1ee7 1200 x 600 x 1800 mm, xem https://shop.vn',
+      'm\u00e0n 1920 x 1080 x 144 Hz zalo.me',
+      // Sizes and rooms that do not have the shape of a phone number (the shape gate of the PO review of #9191).
+      'khung 2000 x 1000 x 50 zalo.me',
+      'zalo.me ph\u00f2ng 101 a 102 b 103 c',
+      'https://shop.vn 8917 b\u1ed9 69 b\u1ed9 67 b\u1ed9 848 b\u1ed9',
+    ]) {
+      expect(scrubContactDetails(text, 300), text).not.toBe('');
+    }
+  });
+
+  it('stays linear on 200k characters of figures joined by short words', () => {
+    for (const unit of ['zalo.me 1 em 2 em 3 em ', '1 a 2 b 3 c zalo.me ', 'zalo.me 12 x 34 x 56 x 78 x ', 'a 1 a 2 a 3 a 4 zalo.me ']) {
+      const text = unit.repeat(Math.ceil(200_000 / unit.length)).slice(0, 200_000);
+      const started = Date.now();
+      scrubContactDetails(`${text}x`, 200);
+      expect(Date.now() - started, unit).toBeLessThan(3000);
+    }
+  }, 60_000);
+});

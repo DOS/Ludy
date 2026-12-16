@@ -39,6 +39,7 @@ import {
   Banner,
   Body,
   CheckboxRow,
+  ChoiceChip,
   PrimaryButton,
   SecondaryButton,
   SectionHeading,
@@ -60,15 +61,20 @@ import {
   appendPendingRecordingNote,
   consentMethodLabelKey,
   countNotesBodyPoints,
+  DEFAULT_SUMMARY_TEMPLATE,
   elapsedSecondsFromDurationMs,
   formatNoteTimestamp,
   formatQuickNoteLine,
   formatRecordingClock,
+  MEETING_SUMMARY_TEMPLATES,
   MEETING_TITLE_MAX,
+  normalizeSummaryTemplate,
   NOTES_APPEND_TEXT_MAX,
   NOTES_BODY_MAX,
   RECORDING_NOTICE_TEXT,
+  summaryTemplateLabelKey,
   validatePreRecordingConsent,
+  type BuiltInSummaryTemplate,
   type LiveConsentMethod,
   type MeetingConsentPolicy,
   type MeetingLanguage,
@@ -248,6 +254,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
   const [title, setTitle] = useState('');
   const [language, setLanguage] = useState<MeetingLanguage>(locale === 'en' ? 'en' : 'vi');
   const [visibility, setVisibility] = useState<MeetingVisibility>('attendees');
+  const [summaryTemplate, setSummaryTemplate] = useState<BuiltInSummaryTemplate>(DEFAULT_SUMMARY_TEMPLATE);
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
   const [selectedPartyId, setSelectedPartyId] = useState<string | null>(null);
   const [consentMethod, setConsentMethod] = useState<LiveConsentMethod | null>(null);
@@ -383,6 +390,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     selectedPartyId && partyTargets.some((p) => p.id === selectedPartyId) ? selectedPartyId : null;
 
   useEffect(() => {
+    setSummaryTemplate(DEFAULT_SUMMARY_TEMPLATE);
     setSelectedProjectId(null);
     setSelectedPartyId(null);
     setNoteDraft('');
@@ -540,6 +548,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
         title: consentCheck.value.title,
         language: consentCheck.value.language,
         visibility: consentCheck.value.visibility,
+        summaryTemplate,
         consentMethod: consentCheck.value.consentMethod,
         consentPolicy,
         projectId: effectiveProjectId,
@@ -626,6 +635,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
       }
 
       setTitle('');
+      setSummaryTemplate(DEFAULT_SUMMARY_TEMPLATE);
       setSelectedProjectId(null);
       setSelectedPartyId(null);
       setConsentConfirmed(false);
@@ -696,6 +706,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
           title: meta.title,
           language: meta.language,
           visibility: meta.visibility,
+          summaryTemplate: meta.summaryTemplate ?? DEFAULT_SUMMARY_TEMPLATE,
           consentMethod: meta.consentMethod,
           consentConfirmed: true,
           consentPolicy: meta.consentPolicy,
@@ -1032,6 +1043,26 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
             </View>
           </View>
 
+          <View style={{ gap: 6 }}>
+            <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
+              {t('meetings.record.templateLabel')}
+            </Text>
+            <View style={styles.actionsRow}>
+              {MEETING_SUMMARY_TEMPLATES.map((tpl) => {
+                const label = t(summaryTemplateLabelKey(tpl));
+                return (
+                  <ChoiceChip
+                    key={tpl}
+                    label={label}
+                    accessibilityLabel={`${t('meetings.record.templateLabel')}: ${label}`}
+                    selected={summaryTemplate === tpl}
+                    onPress={() => setSummaryTemplate(tpl)}
+                  />
+                );
+              })}
+            </View>
+          </View>
+
           <LinkTargetPicker
             label={t('meetings.record.projectPickerLabel')}
             options={projectTargets}
@@ -1139,7 +1170,9 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
             const errText = queueErrorText(item);
             const daysLeft = expiryEpoch === null ? null : failedRecordingDaysLeft(item, Date.now(), expiryEpoch);
             const pendingNotesCount = item.pendingNotes?.length ?? 0;
+            const templateLabel = t(summaryTemplateLabelKey(normalizeSummaryTemplate(item.summaryTemplate)));
             const metaLine = [
+              templateLabel,
               formatFileSize(item.sizeBytes),
               item.lengthSeconds ? formatRecordingClock(item.lengthSeconds * 1000) : null,
               pendingNotesCount > 0 ? t('meetings.record.queuedNotesCount', { count: String(pendingNotesCount) }) : null,
