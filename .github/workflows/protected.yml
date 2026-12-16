@@ -376,11 +376,11 @@ jobs:
             echo "::$tok::"
             exit 1
           fi
-          # No node_modules (directory or link) under a test directory or tools/test-db/, where it would shadow a dependency
-          # (#1644, #9386).
-          shims=$(find . -path ./node_modules -prune -o -path ./.git -prune -o -name node_modules \( -path '*/test/*' -o -path './tools/test-db/*' \) -print)
+          # No node_modules (directory or link) under a test directory, under tools/test-db/ or at tools/node_modules (which
+          # tools/test-db/ resolves its imports through), where it would shadow a dependency (#1644, #9386).
+          shims=$(find . -path ./node_modules -prune -o -path ./.git -prune -o -name node_modules \( -path '*/test/*' -o -path './tools/test-db/*' -o -path './tools/node_modules' \) -print)
           if [ -n "$shims" ]; then
-            echo "::error::A node_modules path sits under a test directory, where it could shadow a dependency of the invariant suite (#1644):"
+            echo "::error::A node_modules path sits under a test directory, tools/test-db/ or at tools/node_modules, where it could shadow a dependency of the invariant suite (#1644, #9386):"
             echo "::stop-commands::$tok"
             printf '%s\n' "$shims" | sed 's/^/  /'
             echo "::$tok::"
@@ -474,11 +474,11 @@ jobs:
             echo "::$tok::"
             exit 1
           fi
-          # No node_modules (directory or link) under a test directory or tools/test-db/, where it would shadow a dependency
-          # (#1644, #9386).
-          shims=$(find . -path ./node_modules -prune -o -path ./.git -prune -o -name node_modules \( -path '*/test/*' -o -path './tools/test-db/*' \) -print)
+          # No node_modules (directory or link) under a test directory, under tools/test-db/ or at tools/node_modules (which
+          # tools/test-db/ resolves its imports through), where it would shadow a dependency (#1644, #9386).
+          shims=$(find . -path ./node_modules -prune -o -path ./.git -prune -o -name node_modules \( -path '*/test/*' -o -path './tools/test-db/*' -o -path './tools/node_modules' \) -print)
           if [ -n "$shims" ]; then
-            echo "::error::A node_modules path sits under a test directory, where it could shadow a dependency of the invariant suite (#1644):"
+            echo "::error::A node_modules path sits under a test directory, tools/test-db/ or at tools/node_modules, where it could shadow a dependency of the invariant suite (#1644, #9386):"
             echo "::stop-commands::$tok"
             printf '%s\n' "$shims" | sed 's/^/  /'
             echo "::$tok::"

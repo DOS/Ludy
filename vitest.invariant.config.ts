@@ -23,8 +23,9 @@ export default defineConfig({
     // As in the `db` project of vitest.config.ts (#9386): one migrated template database per run, cloned for each test
     // database instead of replaying every migration; the files in tools/test-db/direct-migrate.ts and any call that is
     // not a plain fresh migration still migrate for real, and the real migrate() still runs its closing checks on a clone.
-    globalSetup: ['tools/test-db/global-setup.ts'],
-    setupFiles: ['tools/test-db/setup.ts'],
+    // Absolute paths, so vitest cannot resolve them as a package's subpath ahead of the base files the workflow checked.
+    globalSetup: [fileURLToPath(new URL('./tools/test-db/global-setup.ts', import.meta.url))],
+    setupFiles: [fileURLToPath(new URL('./tools/test-db/setup.ts', import.meta.url))],
     // An empty suite must fail the gate; the workflow also fails when any invariant test is skipped.
     passWithNoTests: false,
   },
