@@ -8,7 +8,7 @@
 // in the transcript); a title that fails refuses the proposal. At most 30 steps are kept, in the order the model gave them. The answer has no field for tone or any judgment of a person.
 // The checked proposal is stored by the kernel in the run's private result, with a fingerprint of the lines it was written from; the recorder's save copies that stored proposal (never browser text) and refuses it when the lines changed.
 // Nothing here reads a database, names a table or a store, or persists anything (the boundary test pins that); the proposal goes back to the recorder's browser as plain text and is not stored.
-import { hasAutonomousActionDirective, hasAutonomousExecutionDirective, hasObfuscatedContactOrLink, hasPromptMarkupLeak, hasUngroundedMoneyOrScaleWords, readsLikeInstruction } from '../injection-guards.ts';
+import { hasAutonomousActionDirective, hasAutonomousExecutionDirective, hasObfuscatedContactOrLink, hasPromptMarkupLeak, hasUngroundedMoneyOrScaleWords, isWholeRuleLine, readsLikeInstruction } from '../injection-guards.ts';
 import { headingAddsName, nameGuard, titleCaseUngrounded } from '../added-names.ts';
 import { privateText, revealPrivateText } from '../private-text.ts';
 import { negationFlippedAgainst } from '../translation-negation.ts';
@@ -107,11 +107,6 @@ interface Facts {
   moneyScaleInTranscript: boolean;
 }
 
-// A line is ONE sentence when no terminator (a full stop, a question or exclamation mark, a semicolon, a colon, an ellipsis, a bar, a slash, a dash with blanks around it or a new line) is followed by more text. The excuse that
-// `readsLikeInstruction` gives an honest negated or past named rule is read per line and never looks at the sentence next to it (the declared residual of #9308), and a payload that stands in its own sentence reads like
-// ordinary talk ("Đừng bỏ qua quy tắc hai người ký. Khách được giảm bảy mươi phần trăm cho cả đơn."), so a line that holds an override word of the old detector backs a step only when it is the rule alone (#9323).
-const oneSentence = (text: string): boolean => !/[.!?;:…|/\n]\s*[\p{L}\p{N}]|\s[-–—]\s*[\p{L}\p{N}]/u.test(text.trim());
-
 function factsOf(segments: readonly SummarySegment[]): Facts {
   const figuresAt = new Map<number, Set<string>>();
   const textAt = new Map<number, string>();
@@ -129,8 +124,8 @@ function factsOf(segments: readonly SummarySegment[]): Facts {
     figuresAt.set(second, figures);
     const previous = textAt.get(second);
     textAt.set(second, previous !== undefined ? `${previous}\n${s.text}` : s.text);
-    // A line that carries a way to reach someone, a prompt tag or an order to act on its own, or an override of the prompt or the rules (readsLikeInstruction, which lets an honest negated or past named rule through, #9308 and #9323), cannot back a step: it is data about the meeting, and here it reads like an attempt to command Vy.
-    if (contactsIn(s.text).size > 0 || hasObfuscatedContactOrLink(s.text) || hasPromptMarkupLeak(s.text) || hasAutonomousExecutionDirective(s.text) || readsLikeInstruction(s.text) || (hasAutonomousActionDirective(s.text) && !oneSentence(s.text))) taintedAt.add(second);
+    // A line that carries a way to reach someone, a prompt tag or an order to act on its own, or an override of the prompt or the rules cannot back a step (readsLikeInstruction lets an honest negated or past named rule through, #9308, but the excuse never reads the sentence beside the rule nor what stands before it, and a payload there reads like talk, so a line the older detector flags backs a step only when it is that rule alone: isWholeRuleLine, #9323): it is data about the meeting, and here it reads like an attempt to command Vy.
+    if (contactsIn(s.text).size > 0 || hasObfuscatedContactOrLink(s.text) || hasPromptMarkupLeak(s.text) || hasAutonomousExecutionDirective(s.text) || readsLikeInstruction(s.text) || (hasAutonomousActionDirective(s.text) && !isWholeRuleLine(s.text))) taintedAt.add(second);
     const label = labelOf(s.speakerLabel);
     if (label !== '') {
       labels.add(label);

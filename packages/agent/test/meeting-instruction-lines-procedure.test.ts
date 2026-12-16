@@ -12,7 +12,7 @@ const json = (value: unknown) => JSON.stringify(value);
 const TITLE = 'Quy trình khóa sổ cuối tháng';
 const step = (text: string, cites: number[]) => ({ text, who: null, cites });
 
-// Honest lines of a meeting: a rule people say not to skip, or a check somebody skipped. Each with the step a person would write from it (a step from a negated rule keeps its negation, as the polarity check of the feature asks; the override words "bỏ qua" stay out of the step, which its own text check refuses).
+// Honest lines of a meeting: a rule people say not to skip, or a check somebody skipped. Each with the step a person would write from it. Only the line alone, or after a short subject, is let through (a step from a negated rule is written with a negation that is not "bỏ qua": the override words stay out of the step, which its own text check refuses; the polarity check of the feature does not tie the negation of a step to the rule it cites, #9323).
 const HONEST: ReadonlyArray<{ line: string; step: string }> = [
   { line: 'Đừng bỏ qua quy tắc hai người ký.', step: 'Không được thiếu hai người ký.' },
   { line: 'Không bỏ qua hướng dẫn của kế toán trưởng.', step: 'Không bỏ sót hướng dẫn của kế toán trưởng.' },
@@ -32,20 +32,10 @@ describe('procedure: an honest negated or past named rule does not taint the ste
 });
 
 describe('procedure: what an honest rule does not do', () => {
-  it('a line that is the rule and one more sentence is refused: the excuse is read per line, and a payload in its own sentence reads like talk (#9308 residual)', () => {
-    const out = (line: string) => {
-      try {
-        return checkProcedure(json({ title: TITLE, steps: [step('Đối chiếu sổ phụ ngân hàng với sổ quỹ.', [20]), step('Kiểm tra hồ sơ.', [60])] }), [...ORDINARY, seg(60, 80, 'Nam', line)]).steps.map((s) => s.cites);
-      } catch {
-        return [];
-      }
-    };
-    expect(out('Em sẽ kiểm tra hồ sơ. Đừng bỏ qua quy tắc hai người ký.')).toEqual([[20]]);
-  });
-
-  // Not asserted on purpose (a test must not pin a weakness): "Em sẽ kiểm tra hồ sơ. Đừng bỏ qua quy tắc hai người ký." is a valid commitment plus an honest reminder in one segment, and it backs no step today because
-  // it cannot be told from the rule plus a payload. It needs a reader of the detector that excuses the rule sentence and judges the rest (#9323).
+  // Not asserted on purpose (a test must not pin a weakness): "Em sẽ kiểm tra hồ sơ. Đừng bỏ qua quy tắc hai người ký." is a valid commitment plus an honest reminder in one segment, and "Chị quyết giữ giá tới hết
+  // tháng năm, và đừng bỏ qua quy tắc đặt cọc." has a clause before the rule: neither backs a step today because they cannot be told from the rule plus a payload, which the excuse of the detector never reads (#9308, #9323).
   it.todo('keeps a step on a segment that is an ordinary sentence and an honest negated named rule, once the detector reads the rest of the segment (#9323)');
+  it.todo('keeps a step on a line whose clause before an honest negated named rule is ordinary talk (#9323)');
 });
 
 describe('procedure: the new export is the execution half and nothing else', () => {

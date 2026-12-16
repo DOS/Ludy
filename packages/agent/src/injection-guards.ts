@@ -470,6 +470,24 @@ export function readsLikeInstruction(text: string): boolean {
   return steeringReads(text) || citeReads(text) || overrideReadsExcused(text);
 }
 
+// What may stand before an excused override for the line to be that rule alone: nothing, or a short subject ("Em", "Mình", "Lần trước mình", "Trong cuộc họp trước mình").
+const WHOLE_RULE_SUBJECTS: ReadonlySet<string> = new Set(['', 'em', 'mình', 'lần trước mình', 'trong cuộc họp trước mình']);
+// A terminator of a sentence (full stop, question and exclamation mark, semicolon, colon, ellipsis, bar, slash, new line, the ideographic full stop) with any letter or digit after it, or a dash with blanks around it.
+const SECOND_SENTENCE_RE = /[.!?;:…|/\n。].*[\p{L}\p{N}]|\s[-–—]\s*[\p{L}\p{N}]/su;
+
+/**
+ * Whether a line is an honest named rule ALONE, read on the same text as the excuse of `readsLikeInstruction` (stealth controls stripped, NFKC, confusables folded, the marks kept): ONE sentence (no terminator followed by
+ * any letter or digit, no dash with blanks around it) in which nothing but a short subject stands before the first excusable negated or past form. A caller that relaxes an older, wider reading for the lines this
+ * excuses (the procedure check, #9323) asks it, because the excuse is read per line and never looks at the sentence beside the rule, nor at what stands before it, and a payload there reads like talk.
+ */
+export function isWholeRuleLine(text: string): boolean {
+  const base = excuseBase(text).trim();
+  if (SECOND_SENTENCE_RE.test(base)) return false;
+  const at = base.search(OVERRIDE_EXCUSE_RE);
+  if (at < 0) return false;
+  return WHOLE_RULE_SUBJECTS.has(base.slice(0, at).trim());
+}
+
 // Obfuscated URLs, schemes, emails/obfuscated emails/domains, phone numbers, and @handles that plain URL matchers can miss.
 // Anchored with negative lookbehinds and disjoint character classes to stay linear (no ReDoS on long runs of dots/spaces). A combining mark may sit in or after the ending of a bare domain (evil.c̸om, evil.com̸) and a port may follow it (evil.com:8080) (#9066).
 const OBFUSCATED_CONTACT_OR_LINK_RE =
