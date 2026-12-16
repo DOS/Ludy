@@ -991,9 +991,9 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
 
   function handleJumpToCitation(citation: AskVyCitationTarget) {
     const resolved = resolveCitedSegmentTarget(transcriptSegments, citation);
+    setCitedSegmentId(resolved.isExactSegment ? resolved.segmentId : null);
     if (resolved.segmentId) {
       const targetIdx = transcriptSegments.findIndex((seg) => seg.id === resolved.segmentId);
-      setCitedSegmentId(resolved.segmentId);
       userScrolledRef.current = false;
       if (!canPlayAudio) {
         setAutoFollow(false);

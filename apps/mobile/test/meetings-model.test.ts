@@ -1544,14 +1544,17 @@ describe('Slice 3e transcript search, segment jump, and shareable minutes link h
     ];
     expect(resolveCitedSegmentTarget(segments, { segmentId: segB.toUpperCase(), startSeconds: 32 })).toEqual({
       segmentId: segB,
+      isExactSegment: true,
       seekSeconds: 32,
     });
     expect(resolveCitedSegmentTarget(segments, { segmentId: 'missing-id', startSeconds: 28 })).toEqual({
       segmentId: segB,
+      isExactSegment: false,
       seekSeconds: 28,
     });
     expect(resolveCitedSegmentTarget([], { segmentId: segA, startSeconds: -5 })).toEqual({
       segmentId: null,
+      isExactSegment: false,
       seekSeconds: 0,
     });
   });

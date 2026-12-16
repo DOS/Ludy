@@ -2018,19 +2018,20 @@ export function formatAskEstimateCost(
 export function resolveCitedSegmentTarget(
   segments: readonly Pick<MeetingTranscriptSegment, 'id' | 'startSeconds' | 'endSeconds'>[],
   citation: { segmentId?: string | null; startSeconds: number },
-): { segmentId: string | null; seekSeconds: number } {
+): { segmentId: string | null; isExactSegment: boolean; seekSeconds: number } {
   const seekSeconds =
     typeof citation.startSeconds === 'number' && Number.isFinite(citation.startSeconds) && citation.startSeconds >= 0
       ? citation.startSeconds
       : 0;
   const exactId = resolveFocusedSegmentId(segments, citation.segmentId);
   if (exactId) {
-    return { segmentId: exactId, seekSeconds };
+    return { segmentId: exactId, isExactSegment: true, seekSeconds };
   }
   const nearestIdx = findNearestTranscriptSegmentIndex(segments, seekSeconds);
   const nearestSeg = nearestIdx >= 0 ? segments[nearestIdx] : undefined;
   return {
     segmentId: nearestSeg?.id ?? null,
+    isExactSegment: false,
     seekSeconds,
   };
 }
