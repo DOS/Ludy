@@ -2,7 +2,7 @@
 
 import { z } from 'zod';
 import { declareCommand, declareQuery } from './contract.ts';
-import { zId } from './schema/common.ts';
+import { zId } from './schemas.ts';
 
 export const financeDocumentRequestCreateCommand = declareCommand({
   id: 'finance.document_request.create',
