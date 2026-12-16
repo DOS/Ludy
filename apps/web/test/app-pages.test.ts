@@ -159,8 +159,8 @@ describe('app pages', () => {
     // every page has a card in each language, and the card component links it through the registry.
     expect(footer).toContain('Object.keys(APP_PAGES)');
     const cards = readFileSync(join(import.meta.dirname, '..', 'src', 'components', 'landing', 'app-cards.tsx'), 'utf8');
-    expect(cards).toContain('appPagePath(item.page');
-    for (const dict of [vi, en]) for (const key of KEYS) expect(dict.appCards.items.some((item) => item.page === key), `${dict.lang} ${key}`).toBe(true);
+    expect(cards).toContain('appPagePath(app.key');
+    for (const dict of [vi, en]) for (const key of KEYS) expect(dict.appCards.apps.some((item: any) => item.key === key), `${dict.lang} ${key}`).toBe(true);
   });
 });
 
