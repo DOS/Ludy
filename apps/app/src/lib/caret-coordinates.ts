@@ -195,7 +195,8 @@ export function computeCaretPopoverPosition({
 
   if (spaceBelow < estimatedHeight && spaceAbove > spaceBelow) {
     const bottomOffset = Math.round(Math.max(margin, safeVh - (caret.top - gap)));
-    const maxHeight = Math.round(Math.max(140, Math.min(340, safeVh - bottomOffset - margin)));
+    const availableAbove = Math.max(0, safeVh - bottomOffset - margin);
+    const maxHeight = Math.round(Math.min(340, availableAbove));
     return {
       placement: 'top',
       left,
@@ -205,9 +206,10 @@ export function computeCaretPopoverPosition({
     };
   }
 
-  const maxTop = Math.max(margin, safeVh - margin - 140);
+  const maxTop = Math.max(margin, safeVh - margin - 48);
   const top = Math.round(Math.max(margin, Math.min(caret.bottom + gap, maxTop)));
-  const maxHeight = Math.round(Math.max(140, Math.min(340, safeVh - top - margin)));
+  const availableBelow = Math.max(0, safeVh - top - margin);
+  const maxHeight = Math.round(Math.min(340, availableBelow));
   return {
     placement: 'bottom',
     left,

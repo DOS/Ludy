@@ -32,6 +32,7 @@ import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 const NOTE_A_ID = '11111111-1111-4111-8111-111111111111';
 const NOTE_B_ID = '22222222-2222-4222-8222-222222222222';
 const TASK_ID = '33333333-3333-4333-8333-333333333333';
+const TASK_B_ID = '66666666-6666-4666-8666-666666666666';
 const PROJECT_ID = '44444444-4444-4444-8444-444444444444';
 const LINK_ID = '55555555-5555-4555-8555-555555555555';
 
@@ -397,6 +398,7 @@ const { createRoot } = await import('react-dom/client');
 await bootstrapDom.teardownScopedDom();
 
 const { NotesPage } = await import('../src/routes/notes.tsx');
+const { NoteSlashMenu } = await import('../src/components/note-slash-menu.tsx');
 const { NoteTaskEmbedCard, applyOptimisticEmbedTaskStatus } = await import(
   '../src/components/notes/note-embed-cards.tsx'
 );
@@ -610,6 +612,42 @@ describe('Wave 22 Slice 4 (#9219): caret coordinates, transitions, zero-skeleton
     expect(mobileBottomFlipped.left).toBe(375 - 320 - 12);
     expect(mobileBottomFlipped.left + mobileBottomFlipped.maxWidth).toBeLessThanOrEqual(375 - 12);
     expect(mobileBottomFlipped.bottomOffset).toBe(812 - (730 - 6));
+
+    // Short landscape viewport clamps top-placed popover maxHeight strictly inside remaining vertical space
+    const shortViewportTop = computeCaretPopoverPosition({
+      caret: { top: 120, left: 40, bottom: 142, lineHeight: 22 },
+      viewportWidth: 640,
+      viewportHeight: 240,
+      preferredWidth: 320,
+      estimatedHeight: 260,
+    });
+    expect(shortViewportTop.placement).toBe('top');
+    expect(shortViewportTop.bottomOffset).toBe(240 - (120 - 6));
+    expect(shortViewportTop.maxHeight).toBe(102);
+    expect(shortViewportTop.bottomOffset! + shortViewportTop.maxHeight).toBeLessThanOrEqual(240 - 12);
+  });
+
+  it('caps NoteSlashMenu listbox height below 96px floor when viewport space is cramped', async () => {
+    const anchor = computeCaretPopoverPosition({
+      caret: { top: 120, left: 40, bottom: 142, lineHeight: 22 },
+      viewportWidth: 640,
+      viewportHeight: 240,
+      preferredWidth: 320,
+      estimatedHeight: 260,
+    });
+    const { container } = await mountWithIntl(
+      <NoteSlashMenu
+        listboxId="tight-slash"
+        commands={[{ id: 'h1', label: 'H1', description: 'Heading', shortcut: '# ', category: 'blocks', keywords: ['h1'] }]}
+        activeIndex={0}
+        onPick={() => undefined}
+        anchorPosition={anchor}
+      />,
+    );
+    const outer = container.querySelector('[data-testid="note-slash-menu-container"]')!;
+    const listbox = container.querySelector('[data-testid="note-slash-menu"]')!;
+    expect(outer.style.maxHeight).toBe('102px');
+    expect(listbox.style.maxHeight).toBe('62px');
   });
 
   it('anchors / & [[ popovers beside caret, respects IME composition, and dismisses cleanly on Escape or outside pointerdown', async () => {
@@ -817,6 +855,18 @@ describe('Wave 22 Slice 4 (#9219): caret coordinates, transitions, zero-skeleton
     expect(editorPane.querySelector('#note-body')).toBeNull();
     expect(testState.notesUpdateImpl).not.toHaveBeenCalled();
 
+    // Markdown export and print preview stay disabled while body is still placeholderData
+    await act(async () => {
+      editorPane.querySelector('[data-testid="note-doc-more-btn"]')!.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    expect(editorPane.querySelector('[data-testid="note-export-md"]')?.disabled).toBe(true);
+    expect(editorPane.querySelector('[data-testid="note-print-pdf"]')?.disabled).toBe(true);
+
     // Resolve Note B with the SAME revision as summary (revision 7): real server body MUST hydrate cleanly
     await act(async () => {
       deferredB.resolve(fullB);
@@ -824,31 +874,38 @@ describe('Wave 22 Slice 4 (#9219): caret coordinates, transitions, zero-skeleton
     });
     expect(editorPane.querySelector('[data-testid="note-body-loading"]')).toBeNull();
     expect(editorPane.querySelector('#note-body')?.value).toBe('Thân bài Beta từ máy chủ');
+    expect(editorPane.querySelector('[data-testid="note-export-md"]')?.disabled).toBe(false);
+    expect(editorPane.querySelector('[data-testid="note-print-pdf"]')?.disabled).toBe(false);
     expect(testState.notesUpdateImpl).not.toHaveBeenCalled();
   });
 
-  it('applies 0ms optimistic Popover task status update and rolls back task & project caches on error', async () => {
+  it('applies 0ms optimistic Popover task status update and scopes rollback without clobbering concurrent tasks', async () => {
     const task = makeEmbeddedTask({ status: 'todo' });
+    const taskB = makeEmbeddedTask({ id: TASK_B_ID, title: 'Công việc B', taskKey: 'LUDY-100', status: 'todo' });
+    const cacheKey = ['notes', 'resolveEmbeds', { taskIds: [TASK_ID, TASK_B_ID], projectIds: [PROJECT_ID] }] as const;
     const seedEmbedCache = (status: NoteEmbeddedTask['status'], openCount: number, doneCount: number) => {
-      testState.client.setQueryData<NoteEmbedsResolveOutput>(
-        ['notes', 'resolveEmbeds', { taskIds: [TASK_ID], projectIds: [PROJECT_ID] }],
-        {
-          tasks: { [TASK_ID]: { ...task, status } },
-          projects: {
-            [PROJECT_ID]: {
-              id: PROJECT_ID,
-              name: 'Dự án Pilot',
-              status: 'active',
-              healthStatus: 'on_track',
-              targetOn: null,
-              openTaskCount: openCount,
-              doneTaskCount: doneCount,
-              totalTaskCount: openCount + doneCount,
-              previewTasks: [{ id: TASK_ID, title: task.title, status, priority: 'high', due: null }],
-            },
+      testState.client.setQueryData<NoteEmbedsResolveOutput>(cacheKey, {
+        tasks: {
+          [TASK_ID]: { ...task, status },
+          [TASK_B_ID]: { ...taskB, status: 'todo' },
+        },
+        projects: {
+          [PROJECT_ID]: {
+            id: PROJECT_ID,
+            name: 'Dự án Pilot',
+            status: 'active',
+            healthStatus: 'on_track',
+            targetOn: null,
+            openTaskCount: openCount,
+            doneTaskCount: doneCount,
+            totalTaskCount: openCount + doneCount,
+            previewTasks: [
+              { id: TASK_ID, title: task.title, status, priority: 'high', due: null },
+              { id: TASK_B_ID, title: taskB.title, status: 'todo', priority: 'high', due: null },
+            ],
           },
         },
-      );
+      });
     };
 
     const pureNext = applyOptimisticEmbedTaskStatus(
@@ -900,27 +957,27 @@ describe('Wave 22 Slice 4 (#9219): caret coordinates, transitions, zero-skeleton
 
     // 0ms optimistic state updated BOTH component attribute & QueryClient task/project cache before resolution
     expect(trigger.getAttribute('data-status')).toBe('done');
-    const midCache = testState.client.getQueryData<NoteEmbedsResolveOutput>([
-      'notes',
-      'resolveEmbeds',
-      { taskIds: [TASK_ID], projectIds: [PROJECT_ID] },
-    ]);
+    const midCache = testState.client.getQueryData<NoteEmbedsResolveOutput>(cacheKey);
     expect(midCache?.tasks[TASK_ID]?.status).toBe('done');
     expect(midCache?.projects[PROJECT_ID]?.doneTaskCount).toBe(2);
 
-    // Reject API call -> restores cache snapshot + pending state + shows error toast
+    // Concurrent task B completes & moves to 'done' while task A is still pending
+    testState.client.setQueryData<NoteEmbedsResolveOutput>(cacheKey, (old) =>
+      applyOptimisticEmbedTaskStatus(old, TASK_B_ID, 'todo', 'done'),
+    );
+    expect(testState.client.getQueryData<NoteEmbedsResolveOutput>(cacheKey)?.projects[PROJECT_ID]?.doneTaskCount).toBe(3);
+
+    // Reject task A -> rolls back ONLY task A without overwriting task B's saved 'done' state
     await act(async () => {
       deferredStatus.reject(new Error('Network failure'));
       await flushAsyncMutation();
     });
     expect(trigger.getAttribute('data-status')).toBe('todo');
-    const rolledBack = testState.client.getQueryData<NoteEmbedsResolveOutput>([
-      'notes',
-      'resolveEmbeds',
-      { taskIds: [TASK_ID], projectIds: [PROJECT_ID] },
-    ]);
+    const rolledBack = testState.client.getQueryData<NoteEmbedsResolveOutput>(cacheKey);
     expect(rolledBack?.tasks[TASK_ID]?.status).toBe('todo');
-    expect(rolledBack?.projects[PROJECT_ID]?.doneTaskCount).toBe(1);
+    expect(rolledBack?.tasks[TASK_B_ID]?.status).toBe('done');
+    expect(rolledBack?.projects[PROJECT_ID]?.openTaskCount).toBe(3);
+    expect(rolledBack?.projects[PROJECT_ID]?.doneTaskCount).toBe(2);
     expect(currentToasts().some((item) => item.tone === 'error' && item.message.includes('Network failure'))).toBe(true);
   });
 

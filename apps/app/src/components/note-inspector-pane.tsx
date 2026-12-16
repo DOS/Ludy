@@ -39,7 +39,7 @@ export function resolveEffectiveInspectorTab(
 }
 
 const INSPECTOR_SHELL_CLASS =
-  'relative z-10 flex h-full w-full max-w-sm flex-col overflow-hidden border-l border-border bg-background shadow-sm motion-safe:transition-[width,transform,opacity] motion-safe:duration-(--dur-med) motion-safe:ease-(--ease-out-expo) lg:static lg:z-auto lg:h-auto lg:max-w-none lg:shrink-0 lg:bg-muted/20 lg:shadow-none';
+  'relative z-10 flex h-full w-full max-w-sm flex-col overflow-hidden border-l border-border bg-background shadow-sm motion-safe:transition-[margin-right,translate,transform,opacity] motion-safe:duration-(--dur-med) motion-safe:ease-(--ease-out-expo) lg:static lg:z-auto lg:h-auto lg:w-80 lg:max-w-none lg:shrink-0 lg:bg-muted/20 lg:shadow-none';
 
 function InspectorShellFrame({
   panelRef,
@@ -99,13 +99,13 @@ function InspectorShellFrame({
         className={cn(
           INSPECTOR_SHELL_CLASS,
           hiddenVisual
-            ? 'opacity-0 max-lg:translate-x-6 lg:w-0 lg:border-l-0'
-            : 'opacity-100 max-lg:translate-x-0 lg:w-80',
+            ? 'opacity-0 max-lg:translate-x-6 lg:-mr-80 lg:translate-x-4'
+            : 'opacity-100 max-lg:translate-x-0 lg:mr-0 lg:translate-x-0',
           closing ? 'pointer-events-none' : 'pointer-events-auto',
           hiddenBelowLg && 'hidden lg:flex',
         )}
       >
-        <div className="flex min-h-0 w-full flex-1 flex-col overflow-y-auto p-4 lg:w-80">
+        <div className="flex min-h-0 w-full flex-1 flex-col overflow-y-auto p-4">
           <div className="flex items-center justify-between gap-2 border-b border-border pb-2.5">
             <h2 className="text-xs font-semibold tracking-wide text-foreground uppercase">{t('inspector.title')}</h2>
             {onClose && (

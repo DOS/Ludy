@@ -423,7 +423,7 @@ function Editor({
   };
 
   const exportSingleMd = async () => {
-    if (exportingSingle) return;
+    if (loadingBody || exportingSingle) return;
     setExportingSingle(true);
     try {
       if (editable) {
@@ -455,6 +455,7 @@ function Editor({
   };
 
   const openPrintPreview = () => {
+    if (loadingBody) return;
     if (editable) {
       void saver.flush();
     }
@@ -462,6 +463,7 @@ function Editor({
   };
 
   const openShareComms = (excerpt: string, fromSelection: boolean) => {
+    if (loadingBody) return;
     setShareCommsState({ open: true, excerpt, fromSelection });
   };
   const attachmentUploader = useNoteAttachmentUploader({ noteId: note.id, slug, enabled: canEditAuthorOnly && !locked });
@@ -679,6 +681,8 @@ function Editor({
     },
   });
   const blocked = act.isPending || state === 'saving' || locked;
+  const showActionSpinner =
+    act.isPending && act.variables !== 'pin' && act.variables !== 'unpin' && act.variables !== 'archive';
   const wikiToggle = useMutation({
     mutationFn: async (nextEditableByOrg: boolean) => {
       if (editable) await saver.settle();
@@ -1420,7 +1424,7 @@ function Editor({
     );
 
   return (
-    <div className="flex min-w-0 flex-1 flex-col lg:flex-row">
+    <div className="flex min-w-0 flex-1 flex-col overflow-x-clip lg:flex-row">
       <section
         data-testid="notes-editor-pane"
         aria-label={t('noteLabel')}
@@ -1552,6 +1556,7 @@ function Editor({
                           type="button"
                           size="sm"
                           variant="outline"
+                          disabled={loadingBody}
                           onClick={() => {
                             setSharePopoverOpen(false);
                             openShareComms(liveBody, false);
@@ -1771,7 +1776,7 @@ function Editor({
                           size="sm"
                           variant="ghost"
                           loading={exportingSingle}
-                          disabled={exportingSingle}
+                          disabled={loadingBody || exportingSingle}
                           onClick={() => {
                             setDocMoreOpen(false);
                             void exportSingleMd();
@@ -1786,6 +1791,7 @@ function Editor({
                           type="button"
                           size="sm"
                           variant="ghost"
+                          disabled={loadingBody}
                           onClick={() => {
                             setDocMoreOpen(false);
                             openPrintPreview();
@@ -1974,9 +1980,7 @@ function Editor({
                 )}
               </div>
             )}
-            {act.isPending && act.variables !== 'pin' && act.variables !== 'unpin' && act.variables !== 'archive' && (
-              <Spinner />
-            )}
+            {showActionSpinner && <Spinner />}
             {act.error && <ErrorText>{errorMessage(act.error)}</ErrorText>}
 
             {note.tainted && (
@@ -3262,7 +3266,7 @@ export function NotesPage() {
           onSwitchToDocuments={() => go({ list: view })}
         />
       ) : (
-      <div className="flex min-h-[calc(100dvh-6.5rem)] min-w-0 flex-col lg:flex-row">
+      <div className="flex min-h-[calc(100dvh-6.5rem)] min-w-0 flex-col overflow-x-clip lg:flex-row">
         {!focusMode && (
           <section
             data-testid="notes-note-list"
@@ -3639,7 +3643,7 @@ export function NotesPage() {
             linkableNotes={linkableNotes}
           />
         ) : (
-          <div className="flex min-w-0 flex-1 flex-col lg:flex-row">
+          <div className="flex min-w-0 flex-1 flex-col overflow-x-clip lg:flex-row">
             <section
               data-testid="notes-editor-pane"
               aria-label={t('noteLabel')}

@@ -54,7 +54,7 @@ export function applyOptimisticEmbedTaskStatus(
 
   const nextTasks: Record<string, NoteEmbeddedTask | null> = { ...current.tasks };
   let resolvedProjectId: string | null = null;
-  let baselineStatus: NoteEmbedTaskStatus = prevStatus;
+  let baselineStatus: NoteEmbedTaskStatus | null = null;
 
   for (const [key, entry] of Object.entries(current.tasks)) {
     if (!entry) continue;
@@ -68,9 +68,24 @@ export function applyOptimisticEmbedTaskStatus(
     }
   }
 
-  const wasOpen = baselineStatus !== 'done' && baselineStatus !== 'cancelled';
+  if (baselineStatus === null) {
+    for (const proj of Object.values(current.projects)) {
+      const preview = proj?.previewTasks.find((item) => item.id.toLowerCase() === targetIdLower);
+      if (preview) {
+        baselineStatus = preview.status;
+        break;
+      }
+    }
+  }
+
+  const effectiveBaseline = baselineStatus ?? prevStatus;
+  if (effectiveBaseline === nextStatus) {
+    return current;
+  }
+
+  const wasOpen = effectiveBaseline !== 'done' && effectiveBaseline !== 'cancelled';
   const isOpen = nextStatus !== 'done' && nextStatus !== 'cancelled';
-  const wasDone = baselineStatus === 'done';
+  const wasDone = effectiveBaseline === 'done';
   const isDone = nextStatus === 'done';
   const openDelta = (isOpen ? 1 : 0) - (wasOpen ? 1 : 0);
   const doneDelta = (isDone ? 1 : 0) - (wasDone ? 1 : 0);
@@ -123,6 +138,15 @@ export function NoteTaskEmbedCard({
   const [pendingStatus, setPendingStatus] = useState<NoteEmbedTaskStatus | null>(null);
   const [mutationError, setMutationError] = useState<unknown>(null);
 
+  const invalidateRelatedEmbedQueries = () =>
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: orpc.notes.resolveEmbeds.key() }),
+      queryClient.invalidateQueries({ queryKey: orpc.tasks.key() }),
+      queryClient.invalidateQueries({ queryKey: orpc.projects.key() }),
+      queryClient.invalidateQueries({ queryKey: PROJECT_WEEKLY_STATUS_QUERY_PREFIX }),
+      queryClient.invalidateQueries({ queryKey: PROJECT_CYCLE_SUMMARY_QUERY_PREFIX }),
+    ]);
+
   const statusMutation = useMutation({
     mutationFn: async (nextStatus: NoteEmbedTaskStatus) => {
       if (onStatusChange) {
@@ -139,23 +163,29 @@ export function NoteTaskEmbedCard({
     onMutate: (nextStatus) => {
       setMutationError(null);
       setPendingStatus(nextStatus);
-      const previousEmbeds = onStatusChange
-        ? []
-        : queryClient.getQueriesData<NoteEmbedsResolveOutput>({
-            queryKey: orpc.notes.resolveEmbeds.key(),
-          });
+      const previousStatus = task.status;
       if (!onStatusChange) {
         void queryClient.cancelQueries({ queryKey: orpc.notes.resolveEmbeds.key() });
         queryClient.setQueriesData<NoteEmbedsResolveOutput>(
           { queryKey: orpc.notes.resolveEmbeds.key() },
-          (old) => applyOptimisticEmbedTaskStatus(old, task.id, task.status, nextStatus),
+          (old) => applyOptimisticEmbedTaskStatus(old, task.id, previousStatus, nextStatus),
         );
       }
-      return { previousEmbeds };
+      return { previousStatus, attemptedStatus: nextStatus };
     },
     onError: (err, _nextStatus, context) => {
-      for (const [queryKey, snapshot] of context?.previousEmbeds ?? []) {
-        queryClient.setQueryData(queryKey, snapshot);
+      if (!onStatusChange && context) {
+        queryClient.setQueriesData<NoteEmbedsResolveOutput>(
+          { queryKey: orpc.notes.resolveEmbeds.key() },
+          (old) =>
+            applyOptimisticEmbedTaskStatus(
+              old,
+              task.id,
+              context.attemptedStatus,
+              context.previousStatus,
+            ),
+        );
+        void invalidateRelatedEmbedQueries();
       }
       setPendingStatus(null);
       setMutationError(err);
@@ -163,13 +193,7 @@ export function NoteTaskEmbedCard({
     },
     onSuccess: async () => {
       if (onStatusChange) return;
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: orpc.notes.resolveEmbeds.key() }),
-        queryClient.invalidateQueries({ queryKey: orpc.tasks.key() }),
-        queryClient.invalidateQueries({ queryKey: orpc.projects.key() }),
-        queryClient.invalidateQueries({ queryKey: PROJECT_WEEKLY_STATUS_QUERY_PREFIX }),
-        queryClient.invalidateQueries({ queryKey: PROJECT_CYCLE_SUMMARY_QUERY_PREFIX }),
-      ]);
+      await invalidateRelatedEmbedQueries();
     },
     onSettled: () => {
       setPendingStatus(null);

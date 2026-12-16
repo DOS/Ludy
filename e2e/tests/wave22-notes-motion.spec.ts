@@ -20,6 +20,14 @@ async function waitOpacitySettled(locator: Locator): Promise<void> {
   await expect.poll(() => locator.evaluate((el) => getComputedStyle(el).opacity)).toBe('1');
 }
 
+function createGate(): { promise: Promise<void>; release: () => void } {
+  let release!: () => void;
+  const promise = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { promise, release };
+}
+
 async function checkHorizontalOverflow(page: Page, label: string): Promise<string[]> {
   const problems: string[] = [];
   const docWidths = await page.evaluate(() => ({
@@ -215,7 +223,7 @@ test('Wave 22 Slice 4 (#9219): caret popovers, smooth transitions, zero-skeleton
     const inspector = page.getByTestId('notes-right-inspector');
     await waitOpacitySettled(inspector);
     const inspectorTransition = await inspector.evaluate((el) => getComputedStyle(el).transitionProperty);
-    expect(inspectorTransition).toContain('width');
+    expect(inspectorTransition).toContain('margin-right');
     await page.getByTestId('note-inspector-close-btn').click();
     await expect(inspector).toBeHidden();
 
@@ -235,16 +243,13 @@ test('Wave 22 Slice 4 (#9219): caret popovers, smooth transitions, zero-skeleton
     await page.goto(`/${slug}/notes?list=mine&note=${noteAId}`);
     await page.waitForLoadState('networkidle');
 
-    let releaseBetaGet: (() => void) | null = null;
-    const betaGate = new Promise<void>((resolve) => {
-      releaseBetaGet = resolve;
-    });
+    const betaGateState = createGate();
     let interceptedBeta = false;
     await page.route('**/api/rpc/notes/get**', async (route) => {
       const postData = route.request().postData() ?? '';
       if (!interceptedBeta && postData.includes(noteBId)) {
         interceptedBeta = true;
-        await betaGate;
+        await betaGateState.promise;
       }
       await route.continue();
     });
@@ -257,7 +262,7 @@ test('Wave 22 Slice 4 (#9219): caret popovers, smooth transitions, zero-skeleton
     await expect(editorPane.getByRole('textbox', { name: 'Tiêu đề' })).toHaveValue(noteBTitle);
     await expect(page.getByTestId('note-body-loading')).toBeVisible();
 
-    releaseBetaGet?.();
+    betaGateState.release();
     await expect(page.getByTestId('note-body-loading')).toBeHidden({ timeout: 10_000 });
     await expect(editorPane.getByRole('textbox', { name: 'Nội dung' })).toHaveValue('Nội dung chi tiết của Beta.');
     await page.unroute('**/api/rpc/notes/get**');
@@ -274,17 +279,14 @@ test('Wave 22 Slice 4 (#9219): caret popovers, smooth transitions, zero-skeleton
     await expect(statusTrigger).toBeVisible({ timeout: 10_000 });
     await expect(statusTrigger).toHaveAttribute('data-status', 'todo');
 
-    let releaseStatusRpc: (() => void) | null = null;
-    const statusGate = new Promise<void>((resolve) => {
-      releaseStatusRpc = resolve;
-    });
+    const statusGateState = createGate();
     let delayedOnce = false;
     let shouldFailNext = false;
 
     await page.route('**/api/rpc/tasks/setStatus**', async (route) => {
       if (!delayedOnce) {
         delayedOnce = true;
-        await statusGate;
+        await statusGateState.promise;
         await route.continue();
         return;
       }
@@ -308,7 +310,7 @@ test('Wave 22 Slice 4 (#9219): caret popovers, smooth transitions, zero-skeleton
 
     // Status reflects 0ms optimistically BEFORE server response resolves
     await expect(statusTrigger).toHaveAttribute('data-status', 'in_progress');
-    releaseStatusRpc?.();
+    statusGateState.release();
     await expect.poll(() => delayedOnce).toBe(true);
     await expect(statusTrigger).toHaveAttribute('data-status', 'in_progress');
 

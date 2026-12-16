@@ -16,12 +16,16 @@ import {
 import { normalizeWikiTitle } from '../lib/notes.ts';
 import { VisibilityBadge } from './notes-panel.tsx';
 
-function buildAnchorStyle(anchorPosition: FloatingCaretPopoverPosition | null | undefined): CSSProperties | undefined {
+function buildAnchorStyle(
+  anchorPosition: FloatingCaretPopoverPosition | null | undefined,
+  constrainHeight = true,
+): CSSProperties | undefined {
   if (!anchorPosition) return undefined;
   return {
     left: `${anchorPosition.left}px`,
     width: `${anchorPosition.maxWidth}px`,
     maxWidth: `${anchorPosition.maxWidth}px`,
+    ...(constrainHeight ? { maxHeight: `${anchorPosition.maxHeight}px` } : {}),
     ...(anchorPosition.placement === 'top' && anchorPosition.bottomOffset !== undefined
       ? { bottom: `${anchorPosition.bottomOffset}px` }
       : anchorPosition.top !== undefined
@@ -34,7 +38,7 @@ function buildListMaxHeightStyle(
   anchorPosition: FloatingCaretPopoverPosition | null | undefined,
 ): CSSProperties | undefined {
   if (!anchorPosition) return undefined;
-  return { maxHeight: `${Math.max(96, anchorPosition.maxHeight - 36)}px` };
+  return { maxHeight: `${Math.max(0, anchorPosition.maxHeight - 40)}px` };
 }
 
 export function NoteSlashMenu({
@@ -91,12 +95,12 @@ export function NoteSlashMenu({
       data-placement={anchorPosition?.placement}
       style={buildAnchorStyle(anchorPosition)}
       className={cn(
-        'rounded-md border border-border bg-popover p-1.5 text-xs text-popover-foreground shadow-sm [--tw-inset-shadow:var(--specular-top)]',
+        'flex flex-col overflow-hidden rounded-md border border-border bg-popover p-1.5 text-xs text-popover-foreground shadow-sm [--tw-inset-shadow:var(--specular-top)]',
         'motion-safe:transition-opacity motion-safe:duration-(--dur-fast) motion-safe:ease-out',
         anchorPosition && 'fixed z-50 max-w-[calc(100vw-1.5rem)]',
       )}
     >
-      <p className="px-2 py-0.5 text-xs text-subtle-foreground">{t('slashMenu.hint')}</p>
+      <p className="shrink-0 px-2 py-0.5 text-xs text-subtle-foreground">{t('slashMenu.hint')}</p>
       {commands.length === 0 ? (
         <p role="status" className="px-2 py-1 text-subtle-foreground">
           {t('slashMenu.noMatches')}
@@ -108,7 +112,7 @@ export function NoteSlashMenu({
           aria-label={t('slashMenu.label')}
           data-testid="note-slash-menu"
           style={buildListMaxHeightStyle(anchorPosition)}
-          className="mt-1 max-h-72 space-y-2 overflow-y-auto"
+          className="mt-1 min-h-0 max-h-72 flex-1 space-y-2 overflow-y-auto"
         >
           {grouped.map(({ category, items }) => {
             const headingId = `${listboxId}-cat-${category}`;
@@ -205,7 +209,7 @@ export function NoteWikilinkMenu({
       data-testid="note-wikilink-menu"
       data-caret-anchored={anchorPosition ? 'true' : undefined}
       data-placement={anchorPosition?.placement}
-      style={buildAnchorStyle(anchorPosition)}
+      style={buildAnchorStyle(anchorPosition, false)}
       className={cn(
         'motion-safe:transition-opacity motion-safe:duration-(--dur-fast) motion-safe:ease-out',
         anchorPosition && 'fixed z-50 max-w-[calc(100vw-1.5rem)]',
@@ -213,9 +217,10 @@ export function NoteWikilinkMenu({
     >
       <div
         data-testid="note-wiki-autocomplete"
-        className="rounded-md border border-border bg-popover p-1.5 text-xs text-popover-foreground shadow-sm [--tw-inset-shadow:var(--specular-top)]"
+        style={anchorPosition ? { maxHeight: `${anchorPosition.maxHeight}px` } : undefined}
+        className="flex flex-col overflow-hidden rounded-md border border-border bg-popover p-1.5 text-xs text-popover-foreground shadow-sm [--tw-inset-shadow:var(--specular-top)]"
       >
-        <p className="px-2 py-0.5 text-xs text-subtle-foreground">{t('wikiLinks.hint')}</p>
+        <p className="shrink-0 px-2 py-0.5 text-xs text-subtle-foreground">{t('wikiLinks.hint')}</p>
         {filtered.length === 0 ? (
           <p role="status" className="px-2 py-1 text-subtle-foreground">
             {t('wikiLinks.noMatches')}
@@ -226,7 +231,7 @@ export function NoteWikilinkMenu({
             role="listbox"
             aria-label={t('wikiLinks.suggestionsLabel')}
             style={buildListMaxHeightStyle(anchorPosition)}
-            className="mt-1 max-h-72 overflow-y-auto"
+            className="mt-1 min-h-0 max-h-72 flex-1 overflow-y-auto"
           >
             <ul role="none" className="mt-1 space-y-0.5">
               {filtered.map((item, idx) => {

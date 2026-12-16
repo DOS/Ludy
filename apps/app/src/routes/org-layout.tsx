@@ -804,7 +804,7 @@ export function OrgLayout() {
             {shellNav({ mode: 'sidebar', sidebarContentCollapsed: !sidebarPresence.mounted })}
           </div>
         </aside>
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 flex-1 overflow-x-clip">
           <NavDrawer open={menuOpen} onOpenChange={setMenuOpen}>
             {shellNav({ mode: 'drawer', onNavigate: () => setMenuOpen(false) })}
           </NavDrawer>
