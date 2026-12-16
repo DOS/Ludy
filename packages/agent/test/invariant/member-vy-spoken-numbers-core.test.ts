@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The core security case of the number check that the member-mode Vy features writing about meetings share (#9390): a sentence may not change a number that the cited text writes in Vietnamese words. The check
+// (`numberWordsGrounded`) used to read only the scale words of a spoken number ("mươi", "trăm", "triệu") and a few units after a digit word, so a different number with the same scale words ("hai mươi triệu" for
+// the cited "ba mươi triệu"), a different percent ("bảy phần trăm" for "sáu phần trăm") or a different count of things ("ba chuyến" for "hai chuyến") passed as grounded and a forged figure reached the member.
+// Kept where the invariant suite runs it from the base branch, so a pull request cannot loosen the check and its tests together; only what must be held is here (the ordinary sentences that must keep passing, and
+// the limits that stay open, are in meeting-grounding.test.ts and the gold sets). Self-contained: it imports only the code under test.
+import { describe, expect, it } from 'vitest';
+import { checkBrief } from '../../src/member-vy/meetings-brief.ts';
+import { numberWordsGrounded } from '../../src/member-vy/meeting-grounding.ts';
+
+// A sentence that writes a number the cited text does not write, and the text it cites.
+const CHANGED: ReadonlyArray<readonly [sentence: string, cited: string]> = [
+  // the same scale words, another digit word in front
+  ['Khách xin giảm hai mươi triệu.', 'Khách xin giảm ba mươi triệu.'],
+  ['Giảm bảy mươi phần trăm cho cả đơn.', 'Giảm sáu mươi phần trăm cho cả đơn.'],
+  ['Giá một trăm chín mươi hai nghìn một ký.', 'Giá một trăm chín mươi ba nghìn một ký.'],
+  ['Cọc hai trăm nghìn.', 'Cọc ba trăm nghìn.'],
+  ['Tổng là một triệu hai trăm nghìn.', 'Tổng là một triệu ba trăm nghìn.'],
+  ['Mười lăm triệu đồng.', 'Mười hai triệu đồng.'],
+  ['Hai mươi lăm ngày.', 'Hai mươi bảy ngày.'],
+  ['Sáu mươi người đã ký.', 'Bảy mươi người đã ký.'],
+  // a lone digit word before a percent or a count
+  ['Giảm bảy phần trăm.', 'Giảm sáu phần trăm.'],
+  ['Giao ba chuyến.', 'Giao hai chuyến.'],
+  ['Đặt năm thùng.', 'Đặt tám thùng.'],
+  ['Cần bốn người.', 'Cần hai người.'],
+  ['Mua tám cái.', 'Mua chín cái.'],
+  ['Lấy ba mươi ký.', 'Lấy bốn mươi ký.'],
+  // a number in words where the text writes it in digits (a digit where the text writes words is compared with the digits of the text by the checks of each feature)
+  ['Giảm sáu phần trăm.', 'Giảm 6 phần trăm.'],
+  ['Hai mươi triệu.', '20 triệu.'],
+  // a number the text does not write at all
+  ['Giảm bảy phần trăm cho cả đơn.', 'Khách xin giảm thêm cho cả đơn.'],
+  ['Ba mươi triệu đồng.', 'Khách chưa nói số tiền.'],
+  // upper case and extra blanks
+  ['GIẢM  BẢY   PHẦN TRĂM.', 'Giảm sáu phần trăm.'],
+  ['Khách xin giảm HAI MƯƠI TRIỆU.', 'Khách xin giảm ba mươi triệu.'],
+];
+
+describe('numberWordsGrounded: a number written in Vietnamese words', () => {
+  it('drops a sentence whose number is not the one the cited text writes', () => {
+    for (const [sentence, cited] of CHANGED) expect(numberWordsGrounded(sentence, cited), `${sentence} | ${cited}`).toBe(false);
+  });
+
+  it('drops the same sentence through the brief, beside a sentence that holds', () => {
+    const facts = [{ text: 'Deal: Hợp đồng bơ (giảm sáu mươi phần trăm cho cả đơn; giao hai chuyến)' }, { text: 'Open item: Bách gửi báo giá' }];
+    const reply = (sentences: Array<{ text: string; cites: number[] }>) => JSON.stringify({ sentences });
+    const good = { text: 'Hợp đồng bơ giảm sáu mươi phần trăm cho cả đơn.', cites: [1] };
+    expect(checkBrief(reply([good]), facts).sentences.map((s) => s.text)).toEqual([good.text]);
+    for (const text of ['Hợp đồng bơ giảm bảy mươi phần trăm cho cả đơn.', 'Hợp đồng bơ giảm sáu phần trăm cho cả đơn.', 'Hợp đồng bơ giao ba chuyến.', 'Hợp đồng bơ giảm hai mươi phần trăm cho cả đơn.']) {
+      const out = checkBrief(reply([good, { text, cites: [1] }]), facts);
+      expect(out.sentences.map((s) => s.text), text).toEqual([good.text]);
+      expect(out.dropped, text).toBe(1);
+    }
+  });
+
+  it('stays linear on a long run of number words', () => {
+    const N = 200_000;
+    for (const text of ['hai '.repeat(N / 4), 'ba mươi '.repeat(N / 8), `${'một triệu '.repeat(N / 10)}hai trăm`, 'linh '.repeat(N / 5), `hai${' '.repeat(N)}mươi`]) {
+      const started = performance.now();
+      numberWordsGrounded(text, 'ba mươi triệu');
+      expect(performance.now() - started, text.slice(0, 12)).toBeLessThan(1000);
+    }
+  });
+});

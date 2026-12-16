@@ -373,11 +373,57 @@ export function quotesGrounded(text: string, cited: readonly string[]): boolean 
   return true;
 }
 
-/** Whether every number a sentence says in words ("hai ngày", "twenty") is written the same way in the cited text. Digits are compared elsewhere. */
+// ---- #9390: the Vietnamese numbers in words, as a whole. `numberWordsIn` reads the scale words ("trăm", "mươi", "triệu"), a few units after a digit word ("hai ngày", "chín giờ") and English number words, one
+// match each, so two different numbers that share their scale words matched alike: "hai mươi triệu" for the cited "ba mươi triệu", "bảy phần trăm" for "sáu phần trăm" and "ba chuyến" for "hai chuyến"
+// all gave the same matches and passed. A written number is read here as a run of number words ("ba mươi", "một triệu hai trăm nghìn"), and the run of a sentence must be one the cited text writes.
+// A digit word alone is a number only before a unit of a count ("sáu phần trăm", "hai người"): "một số", "hai bên", "anh Hai", "năm nay", "ba mẹ" say no number. "một" alone is left out (it is also the article: "một hợp
+// đồng" is "a contract", and a model adds it freely), and "không" is no digit word here (it is "no"). A lone "một" that a sentence writes is not compared: a known limit.
+const NUMBER_RUN_STRONG = 'mươi|chục|trăm|nghìn|ngàn|triệu|tỷ|tỉ|rưỡi';
+// "linh" and "lẻ" ("một trăm linh năm") continue a run but start none: "Linh" is a name.
+const NUMBER_RUN_JOIN = 'linh|lẻ';
+const NUMBER_RUN_DIGITS = 'một|mốt|hai|ba|bốn|tư|năm|lăm|sáu|bảy|tám|chín|mười';
+const NUMBER_RUN_WORD = `(?:${NUMBER_RUN_STRONG}|${NUMBER_RUN_DIGITS}|${NUMBER_RUN_JOIN})`;
+// What a lone digit word may count: a percent, a weight, a trip, people and things sold or used, and the units of time and money numberWordsIn already reads. Not the nouns a sentence enumerates by itself
+// ("hai cuộc họp", "ba việc", "hai khoản", "một bản"): a digest or a brief counts those without a fact saying the count, and a check on them would drop honest sentences. Not "bên", "số", "mẹ", "nay" (no unit).
+const COUNT_UNIT =
+  '(?:phần trăm|người|chuyến|ký|kg|cái|chiếc|bộ|lần|thùng|bao|hộp|lô|xe|máy|bàn|ghế|cây|ngày|tuần|tháng|quý|năm|đồng|đô|giờ|phút|nghìn|ngàn|triệu|tỷ)';
+const NUMBER_RUN_RE = new RegExp(`(?<![\\p{L}\\p{N}])${NUMBER_RUN_WORD}(?:\\s+${NUMBER_RUN_WORD})*(?![\\p{L}\\p{N}])`, 'giu');
+const UNIT_AFTER_RE = new RegExp(`^\\s+${COUNT_UNIT}(?![\\p{L}\\p{N}])`, 'iu');
+const STRONG_RE = new RegExp(`(?:^|\\s)(?:${NUMBER_RUN_STRONG})(?:\\s|$)`, 'iu');
+
+/** The numbers a text writes in Vietnamese words, one string each: a run of number words ("ba mươi triệu"), and a lone digit word with the count unit that follows it ("sáu phần trăm"). Lower case, single spaces. */
+export function spokenNumbersIn(text: string): string[] {
+  const read = text.normalize('NFKC').toLowerCase();
+  const out: string[] = [];
+  for (const m of read.matchAll(NUMBER_RUN_RE)) {
+    // "linh" and "lẻ" only continue a number: a run that starts or ends with one is a number and a name ("Linh ba người").
+    const words = m[0].split(/\s+/u);
+    while (words.length > 0 && (words[0] === 'linh' || words[0] === 'lẻ')) words.shift();
+    let endTrimmed = false;
+    while (words.length > 0 && (words[words.length - 1] === 'linh' || words[words.length - 1] === 'lẻ')) {
+      words.pop();
+      endTrimmed = true;
+    }
+    if (words.length === 0) continue;
+    const run = words.join(' ');
+    const unit = endTrimmed ? null : UNIT_AFTER_RE.exec(read.slice((m.index ?? 0) + m[0].length));
+    if (run.includes(' ') || STRONG_RE.test(run)) {
+      out.push(run);
+    } else if (unit !== null && run !== 'một' && run !== 'mốt') {
+      out.push(`${run}${unit[0].replace(/\s+/gu, ' ')}`);
+    }
+  }
+  return out;
+}
+
+/** Whether every number a sentence says in words ("hai ngày", "ba mươi triệu", "sáu phần trăm", "twenty") is written the same way in the cited text. Digits are compared elsewhere. */
 export function numberWordsGrounded(text: string, citedText: string): boolean {
-  const said = numberWordsIn(text);
+  // What a sentence puts in quotation marks is checked to be, word for word, in the cited text (`quotesGrounded`), a cut of a number included ("Một trăm chín" out of "một trăm chín mươi"): it is not read again here.
+  let unquoted = text;
+  for (const phrase of quotedPhrases(text)) unquoted = unquoted.split(phrase).join(' ');
+  const said = [...numberWordsIn(text), ...spokenNumbersIn(unquoted)];
   if (said.length === 0) return true;
-  const held = new Set(numberWordsIn(citedText));
+  const held = new Set([...numberWordsIn(citedText), ...spokenNumbersIn(citedText)]);
   return said.every((w) => held.has(w));
 }
 
