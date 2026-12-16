@@ -121,6 +121,8 @@ describe('factsHeldBack: paragraphs and fail-closed neighbours', () => {
 });
 
 describe('factsHeldBack: size', () => {
+  // Each test here takes 1.5 to 4.5 s on a CI runner and more on a busy shard, while the unit project's default test timeout is 5 s (vitest.config.ts): a test that is slow because the shard is busy must
+  // not fail by timeout, so each has its own limit of 60 s (#9165 left the 10 s bounds below shadowed by the 5 s default). The ratio tests, not the timeout, decide whether the guard is linear.
   it('is linear: 300k characters of facts are read in well under a second', () => {
     const facts = Array.from({ length: 1500 }, (_, i) => `Khách ${i} chê giá và cần giao nhanh hơn ${'x'.repeat(180)}`);
     // The absolute bounds only catch gross slowness (#9165): the same work took 1.7 s to 4.4 s on the CI runners of one day, so a tight bound fails at random on a slow runner. Growth that is not linear is caught
@@ -133,7 +135,7 @@ describe('factsHeldBack: size', () => {
     const startedLong = Date.now();
     factsHeldBack(long);
     expect(Date.now() - startedLong).toBeLessThan(10_000);
-  });
+  }, 60_000);
 
   // Shared by the three ratio tests (#9165, #9170): `small` and `large` are timed one after the other, three times, so a slow stretch of the runner touches both, and the median of each is compared. Linear growth gives a
   // ratio equal to the size ratio; quadratic growth gives the square of it, whatever the speed of the runner.
@@ -164,7 +166,7 @@ describe('factsHeldBack: size', () => {
       () => factsHeldBack(large, { holdsLink: bare }),
     );
     expect(ratioOf(times), `${times.small.toFixed(0)} ms for 60 facts, ${times.large.toFixed(0)} ms for 480`).toBeLessThan(11);
-  });
+  }, 60_000);
 
   it('grows linearly on natural sentences that end in a full stop, which can join their neighbours (#9170)', () => {
     // The facts above end in a run of 180 letters, which cannot be the half of a contact detail, so a phase that reads the facts that can join (the sequence phase of #9150) skips them. A sentence that ends in a full stop can
@@ -178,7 +180,7 @@ describe('factsHeldBack: size', () => {
       () => factsHeldBack(large, { holdsLink: bare }),
     );
     expect(ratioOf(times), `${times.small.toFixed(0)} ms for 40 sentences, ${times.large.toFixed(0)} ms for 320`).toBeLessThan(11);
-  });
+  }, 60_000);
 
   it('grows linearly within one long fact of mixed text: four times the characters take less than six times as long (#9170)', () => {
     // One text of letters, spaces, digits, at signs, dots, slashes and amounts, so the slow paths of the digit, space and at-sign rules run at length (a text of one repeated letter runs none of them).
@@ -190,7 +192,7 @@ describe('factsHeldBack: size', () => {
       () => factsHeldBack(large, { holdsLink: bare }),
     );
     expect(ratioOf(times), `${times.small.toFixed(0)} ms for 75k characters, ${times.large.toFixed(0)} ms for 300k`).toBeLessThan(6);
-  });
+  }, 60_000);
 });
 
 describe('factsHeldBack: the form that is sent is the form that is read', () => {
