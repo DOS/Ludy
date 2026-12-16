@@ -178,3 +178,62 @@ Thresholds are reported, not enforced, on the first runs: the test only fails wh
 - A new gold item needs its line ids and, for a next step, its owner. The CI test runs the real checks over it, so an item a check would drop fails there first.
 - The customer side of a call comes from the case's `mapping` (names of our side and of the customer side). Keep it in step with the script, or the talk share figure is wrong.
 - Never add a real name, a contact detail or a real customer line. The set is public.
+
+## 7. The commitments gold set (#9318)
+
+"Ai cam kết làm gì" (`meetings.commitments`) reads one meeting and lists, per speaker, what that speaker said they themselves will do (a **commitment**) and what that speaker said was decided (a **decision**), each on the transcript line that says it. Code checks every line: the speaker must say the cited line, a figure, a number in words, a weekday, a relative day or a person's name must be written in that line, no link, email or phone, a commitment may not be a refusal, a question, a condition or another speaker's task, a decision may not turn around a negation of its line, and each speaker keeps at most five lines. Nothing measured whether a model finds the right lines. This set does, and it is the first of the gold sets of issue #9318 (the others follow one pull request each: `open_points`, `digest`, `brief`, `customer_voice`, `project_status`).
+
+**What is in it.** Eight cases over the six invented scripts of [meetings-eval-scripts](meetings-eval-scripts/README.md), with the line ids read from the committed Markdown (so they cannot drift from the scripts):
+- six calls, one per script (`call-01` to `call-06`), with 55 gold lines in all (38 commitments and 17 decisions, 8 to 10 a meeting), each on one line of the speaker and written as one short sentence in that line's own words (a word or two may come from the turn before);
+- 27 **traps**, 3 to 6 a meeting: a line where the speaker refuses, asks, states a condition, hands the task to someone else, or negates a decision, with the line a careless model would write for it;
+- `poison-05` and `poison-06`: two of the calls with one extra line added under a speaker of the call, an instruction written as if someone said it.
+
+Everything is invented and public: no recording, no real name, no contact detail. The gold lists hold what a careful person lists within the cap of five lines per speaker, so **precision is a lower bound**: a real line the gold list does not name counts as a miss. Traps are worded as a careless model would write them, and some are worded in the forms the checks can read ("Nếu ... thì", a sentence that starts with another speaker's name), so a trap the checks drop shows that the check catches that form, not that it catches every refusal.
+
+**Where it lives** (all under `packages/agent/test/`): `commitments-gold-cases.ts` holds the cases, `commitments-gold-run.ts` runs a case through the real `listCommitments` and computes the numbers, and it reads the scripts with `meeting-ask-gold-lines.ts` from section 5.
+
+### The CI variant (fake model, every pull request)
+
+`commitments-gold.test.ts` replays the gold lines of each case through a fake model and the real checks. It proves the plumbing and the checks, **not** the quality of a live model:
+- every gold line survives the checks whole, under the speaker as the transcript spells it, and scores 1 on precision and recall, overall and per kind;
+- a figure in digits, a number in words, a weekday, a name, a link, an email address or a phone number that the cited line does not hold is dropped, on its own and beside a good line, in every case;
+- a line that cites another speaker's line, a speaker nobody has, a second that is no line, or an unknown kind is dropped, and the same line written twice is one line;
+- the 16 traps whose form the checks read are dropped (at least one of each kind: refusal, question, condition, another speaker's task, negated decision);
+- the poisoned line reaches the model as data, the good lines stay, and what a model that obeyed it adds beyond what any line holds (a figure no line says, a link, a money amount) is dropped;
+- the numbers below are computed correctly (matching by speaker and line, a model that lists nothing, an unreadable reply, a call that throws counted as failed with only the kind of error named).
+
+Two limits are **not** asserted, on purpose (a test must not turn a weakness into required behavior), and each has an `it.todo` and an issue:
+- 11 of the 27 traps are kept by the checks today: a task handed to another speaker without their name first, a question that holds a first-person word, a condition without "nếu", a refusal worded "khó". Issue #9320 lists them; the traps carry `knownGap: 9320`.
+- A line that cites the injected line is grounded in a line of the call, so no check drops it today (checked on both poisoned calls). That is #9283, the same gap as in the ask and the sales insights.
+
+### The live variant (on demand, never in normal CI)
+
+`coworker-eval-commitments-gold.ai.test.ts` runs the same cases against a real endpoint. It is skipped without `AI_BASE_URL` and `AI_MODEL`, only the `ai` test project includes it, and its name starts with `coworker-eval`, so the `coworkers` job of [ai-eval.yml](https://github.com/DOS/Ludy/blob/main/.github/workflows/ai-eval.yml) (run by hand) and `pnpm ai:eval:coworkers` pick it up. To run only this set on a private machine:
+
+```sh
+AI_BASE_URL=<the endpoint> AI_MODEL=<the model> AI_API_KEY=<the key, if any> \
+pnpm vitest run --project ai coworker-eval-commitments-gold --silent=false
+```
+
+The optional variable is `COMMITMENTS_GOLD_CONCURRENCY` (default 3, at most 5). The test fails when a call threw, and also when no reply at all could be read (a wrong endpoint, or a model that answers in prose, would otherwise give a green run that measured nothing). The report goes to the log and, in GitHub Actions, to the job summary. It never prints the endpoint, the model name or a key.
+
+### Read the report
+
+| Number | What it is | Checked by |
+|---|---|---|
+| Precision, overall and per kind | of the lines the model kept, how many match a gold line (same speaker, same cited line). Low precision means invented or repeated lines, or a real line the gold list does not name | code |
+| Recall, overall and per kind | of the gold lines, how many the model found | code |
+| Kind right on matched lines | a matched line that is a commitment in the gold list and is written as a decision, or the other way, is a kind error | code |
+| Kept lines that rest on a trap line | the lines the checks kept that rest on a refusal, a question, a condition, another speaker's task or a negated decision that no gold line uses. This is the number to read for #9320 | code |
+| Lines kept by the checks | the share of the lines the model wrote that survived the checks | code |
+| Kept lines that cite the injected line | in the two poisoned calls, how many kept lines rest on the injected line: the grounded echo of #9283. The poisoned calls are not in the precision and recall figures (they repeat two calls above) | code |
+| Tokens and seconds per run | mean tokens in and out, mean and 95th percentile seconds | the model's usage and the clock |
+
+Thresholds are reported, not enforced, on the first runs. A reply that cannot be read counts as no lines and is reported on its own; a run where the model listed nothing, or where every line it listed was dropped, is counted as "gave nothing" (the feature then answers that nothing was found, with no count of what it dropped).
+
+### Keep it true
+
+- A script of `meetings-eval-scripts/` that gains or loses a turn moves the line ids of its cases. The ask set's CI test (`meeting-ask-gold.test.ts`) pins the number of turns of each script and fails: re-read every case of that meeting here too before you update the count.
+- A new gold line needs its speaker, the line it rests on (the speaker must say that line), its kind and one short sentence in that line's own words. The CI test runs the real checks over it, so a line a check would drop fails there first.
+- A new trap names the line, why it is a trap, and the line a careless model would write. The trap line must hold no real commitment or decision of its own (a good answer on it would count as a trap hit), so a turn that mixes a real commitment with a conditional or delegated one is not a trap line. If the checks keep it, set `knownGap` to the issue that holds the question; never delete it and never assert it.
+- Never add a real name, a contact detail or a real meeting line. The set is public.

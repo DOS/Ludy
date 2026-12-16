@@ -49,7 +49,7 @@ export function MeetingTitleSuggest({ meetingId, isRecorder, hasTranscript }: { 
         <Button ref={runRef} size="sm" variant="outline" loading={suggest.isPending} disabled={busy} onClick={() => suggest.mutate()} data-testid="title-suggest-run">
           {t('button')}
         </Button>
-        <span className="text-xs text-muted-foreground">{t('note')}</span>
+        <span className="text-xs text-foreground">{t('note')}</span>
       </div>
       {/* One live region that is always in the page, so the changes are announced. */}
       <div role="status" aria-live="polite" className="space-y-2 empty:hidden">
@@ -71,7 +71,7 @@ export function TitleResult({ answer, picking, onPick, onDismiss }: { answer: Ti
   const t = useTranslations('meetings.titleSuggest');
   if (answer.state === 'none') {
     return (
-      <p className="text-sm text-muted-foreground" data-testid="title-none">
+      <p className="text-sm text-foreground" data-testid="title-none">
         {t('none')}
       </p>
     );
@@ -85,20 +85,20 @@ export function TitleResult({ answer, picking, onPick, onDismiss }: { answer: Ti
   }
   return (
     <div className="space-y-2 rounded-lg border border-border bg-card p-3" data-testid="title-candidates">
-      <p className="text-sm font-semibold">{t('pickTitle')}</p>
+      <p className="text-sm font-semibold text-foreground">{t('pickTitle')}</p>
       <ul className="space-y-2">
         {answer.titles.map((title, index) => (
           <li key={title} className="flex flex-wrap items-center gap-2" data-testid="title-candidate">
             {/* Plain text: a candidate is the model's words, never markup. */}
-            <span id={`title-candidate-${index}`} className="text-sm">{title}</span>
+            <span id={`title-candidate-${index}`} className="text-sm text-foreground">{title}</span>
             {/* The same words on every row: the candidate is each button's description, so a screen reader says which title it takes (WCAG 2.4.6). */}
-            <Button size="sm" aria-describedby={`title-candidate-${index}`} loading={picking === title} disabled={picking !== null} onClick={() => onPick(title)} data-testid="title-pick">
+            <Button variant="secondary" size="sm" aria-describedby={`title-candidate-${index}`} loading={picking === title} disabled={picking !== null} onClick={() => onPick(title)} data-testid="title-pick">
               {t('use')}
             </Button>
           </li>
         ))}
       </ul>
-      {answer.dropped > 0 && <p className="text-xs text-muted-foreground">{t('dropped', { count: String(answer.dropped) })}</p>}
+      {answer.dropped > 0 && <p className="text-xs text-foreground">{t('dropped', { count: String(answer.dropped) })}</p>}
       <Button size="sm" variant="ghost" disabled={picking !== null} onClick={onDismiss} data-testid="title-dismiss">
         {t('dismiss')}
       </Button>

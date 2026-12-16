@@ -24,6 +24,7 @@ import { installedModules } from '../lib/org-modules.ts';
 import { proposalSource } from '../lib/proposed-by.ts';
 import { documentNumber, matchesDocument } from '../lib/search.ts';
 import { InvoiceCorrections } from '../components/invoice-corrections.tsx';
+import { VoucherPrintSheet } from '../components/voucher-print-sheet.tsx';
 
 type PurchaseDocument = z.infer<typeof zPurchaseDocument>;
 
@@ -718,6 +719,7 @@ export function DocumentsPage() {
                   </Button>
                 </>
               ) : null}
+              <VoucherPrintSheet id={activeDoc.id} label={t('peek.printVoucher')} />
               {fileMeta?.proposalId ? (
                 <Link
                   to="/$slug/inbox/$id"
