@@ -19,17 +19,20 @@ import {
 } from '../../ui/parts.tsx';
 import { styles, usePalette } from '../../ui/theme.ts';
 import { buildWebUrl, formatDateTimeShort, type Locale } from '../approvals/format.ts';
-import type { OrgRole } from '../conversations/model.ts';
+import { isValidUuid, type OrgRole } from '../conversations/model.ts';
 import {
   acceptCleanMeetingActionItems,
   acceptMeetingActionItem,
   loadMeetingDetail,
+  loadMeetingTranscript,
   type LoadedMeetingDetail,
   type MeetingActionFailureReason,
 } from './actions.ts';
 import type { CachedMeetingDetail } from './cache.ts';
+import { MinutesLinkCard } from './MinutesLinkCard.tsx';
 import {
   buildMeetingWebPath,
+  buildTranscriptWindow,
   formatActionItemDue,
   formatMeetingDateTime,
   formatMeetingDuration,
@@ -38,19 +41,25 @@ import {
   meetingStatusLabelKey,
   meetingVisibilityLabelKey,
   resolveActionItemAcceptState,
+  resolveFocusedSegmentId,
   resolveMeetingMinutesView,
   safeMeetingErrorKey,
   selectCleanActionItems,
+  splitMatchedSnippetParts,
+  TRANSCRIPT_WINDOW_STEP,
   type ChartPosition,
   type MeetingActionItem,
   type MeetingDetail,
   type MeetingListItem,
   type MeetingResults,
+  type MeetingTranscript,
 } from './model.ts';
 
 interface MeetingDetailScreenProps {
   meetingId: string;
   initialMeeting?: MeetingListItem | null;
+  initialSegmentId?: string | null;
+  initialSearchQuery?: string | null;
   serverUrl: string;
   orgSlug: string;
   userId: string | null;
@@ -217,6 +226,8 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   const {
     meetingId,
     initialMeeting,
+    initialSegmentId = null,
+    initialSearchQuery = null,
     serverUrl,
     orgSlug,
     userId,
@@ -238,6 +249,9 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   const [bulkFeedback, setBulkFeedback] = useState<{ tone: 'info' | 'warn' | 'danger'; text: string } | null>(null);
   const [shareFeedback, setShareFeedback] = useState<{ tone: 'info' | 'danger'; text: string } | null>(null);
   const [webFeedback, setWebFeedback] = useState<string | null>(null);
+  const [extraBefore, setExtraBefore] = useState(0);
+  const [extraAfter, setExtraAfter] = useState(0);
+  const [jumpToken, setJumpToken] = useState(0);
 
   const activeSharePort = useMemo(
     () =>
@@ -254,6 +268,11 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   const acceptingItemRef = useRef<string | null>(null);
   const scopeRef = useRef(`${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`);
   scopeRef.current = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+  const scrollViewRef = useRef<ScrollView | null>(null);
+  const transcriptCardYRef = useRef<number | null>(null);
+  const segmentListYRef = useRef<number | null>(null);
+  const focusedSegmentYRef = useRef<number | null>(null);
+  const scrolledJumpKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -265,6 +284,10 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   useEffect(() => {
     let cancelled = false;
     acceptingItemRef.current = null;
+    transcriptCardYRef.current = null;
+    segmentListYRef.current = null;
+    focusedSegmentYRef.current = null;
+    scrolledJumpKeyRef.current = null;
     setCachedDetail(null);
     setCacheLoaded(false);
     setAcceptingItemId(null);
@@ -273,6 +296,9 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     setBulkFeedback(null);
     setShareFeedback(null);
     setWebFeedback(null);
+    setExtraBefore(0);
+    setExtraAfter(0);
+    setJumpToken(0);
 
     if (!userId) {
       setCacheLoaded(true);
@@ -488,6 +514,16 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     }
   }
 
+  const targetSegmentId = isValidUuid(initialSegmentId) ? initialSegmentId : null;
+
+  useEffect(() => {
+    focusedSegmentYRef.current = null;
+    scrolledJumpKeyRef.current = null;
+    setExtraBefore(0);
+    setExtraAfter(0);
+    setJumpToken((n) => n + 1);
+  }, [targetSegmentId, meetingId]);
+
   const liveData = detailQuery.data ?? null;
   const errorReason = detailQuery.isError ? (detailQuery.error.reason ?? null) : null;
   const isModuleDisabled = errorReason === 'module-disabled';
@@ -502,6 +538,139 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   const resultsRestricted = liveData?.resultsRestricted ?? false;
   const chartPositions = liveData?.chartPositions ?? [];
   const effectiveReadOnly = isReadOnly || isOffline;
+
+  const isRecorder =
+    (meeting && 'isRecorder' in meeting ? meeting.isRecorder : undefined) ??
+    results?.isRecorder ??
+    Boolean(userId && meeting?.recorderUserId === userId);
+  const hasPublishedMinutes = Boolean(results?.published);
+
+  const transcriptQueryKey = useMemo(
+    () => ['meetings', 'transcript', serverUrl, orgSlug, userId ?? '', meetingId] as const,
+    [serverUrl, orgSlug, userId, meetingId],
+  );
+  const shouldLoadTranscript =
+    !isReadOnly &&
+    cacheLoaded &&
+    role !== 'viewer' &&
+    !isModuleDisabled &&
+    !isNotFound &&
+    !isAuthError &&
+    Boolean(liveData?.meeting.hasTranscript || initialMeeting?.hasTranscript || targetSegmentId);
+
+  // `meetings.transcript.get` is an audited read; keep staleTime long and refetchOnWindowFocus disabled.
+  const transcriptQuery = useQuery<
+    MeetingTranscript,
+    Error & { reason?: MeetingActionFailureReason; retryAfterSeconds?: number | null }
+  >({
+    queryKey: transcriptQueryKey,
+    queryFn: async ({ signal }) => {
+      const startEpoch = meetingsCache.epoch();
+      const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+      const outcome = await loadMeetingTranscript(
+        {
+          client,
+          isOffline: isReadOnly,
+          onKernelError: (err) => void session.reportKernelError(err),
+        },
+        { meetingId, role },
+      );
+
+      const cur = session.state();
+      const stillActive =
+        !signal.aborted &&
+        cur.status === 'active' &&
+        !cur.readOnly &&
+        cur.serverUrl === serverUrl &&
+        cur.orgSlug === orgSlug &&
+        meetingsCache.epoch() === startEpoch;
+
+      if (!stillActive) {
+        throw new Error('stale-session');
+      }
+
+      if (!outcome.ok) {
+        if (outcome.reason === 'auth' || outcome.reason === 'module-disabled') {
+          void meetingsCache.clearScope({ serverUrl, orgSlug, userId });
+          if (mountedRef.current && scopeRef.current === activeScope) {
+            setCachedDetail(null);
+          }
+        }
+        throw Object.assign(new Error(outcome.reason), {
+          reason: outcome.reason,
+          retryAfterSeconds: outcome.retryAfterSeconds ?? null,
+        });
+      }
+
+      return outcome.value;
+    },
+    enabled: shouldLoadTranscript,
+    retry: false,
+    staleTime: 5 * 60_000,
+    refetchOnWindowFocus: false,
+  });
+
+  const transcript = transcriptQuery.data ?? null;
+  const transcriptErrorReason = transcriptQuery.isError ? (transcriptQuery.error.reason ?? null) : null;
+  const transcriptSegments = useMemo(() => transcript?.segments ?? [], [transcript]);
+  const resolvedFocusedSegmentId = useMemo(
+    () => resolveFocusedSegmentId(transcriptSegments, targetSegmentId),
+    [transcriptSegments, targetSegmentId],
+  );
+  const transcriptJumpMissing = Boolean(targetSegmentId && transcript && !resolvedFocusedSegmentId);
+  const transcriptWindow = useMemo(
+    () =>
+      buildTranscriptWindow(transcriptSegments, {
+        focusedSegmentId: resolvedFocusedSegmentId,
+        extraBefore,
+        extraAfter,
+      }),
+    [transcriptSegments, resolvedFocusedSegmentId, extraBefore, extraAfter],
+  );
+
+  function maybeScrollToFocusedSegment() {
+    if (!resolvedFocusedSegmentId) return;
+    const cardY = transcriptCardYRef.current;
+    const listY = segmentListYRef.current;
+    const segY = focusedSegmentYRef.current;
+    if (cardY === null || listY === null || segY === null) return;
+    const jumpKey = `${meetingId}:${resolvedFocusedSegmentId}:${jumpToken}`;
+    if (scrolledJumpKeyRef.current === jumpKey) return;
+    scrolledJumpKeyRef.current = jumpKey;
+    const targetY = Math.max(0, cardY + listY + segY - 24);
+    scrollViewRef.current?.scrollTo({ y: targetY, animated: true });
+  }
+
+  useEffect(() => {
+    if (!resolvedFocusedSegmentId || jumpToken === 0) return;
+    maybeScrollToFocusedSegment();
+  }, [resolvedFocusedSegmentId, jumpToken]);
+
+  function handleJumpToFocusedSegment() {
+    if (!resolvedFocusedSegmentId) return;
+    scrolledJumpKeyRef.current = null;
+    setJumpToken((n) => n + 1);
+  }
+
+  function handleScopeRevokedFromChild() {
+    const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+    void meetingsCache.clearScope({ serverUrl, orgSlug, userId });
+    qc.removeQueries({ queryKey: ['meetings', 'detail', serverUrl, orgSlug] });
+    if (mountedRef.current && scopeRef.current === activeScope) {
+      setCachedDetail(null);
+    }
+  }
+
+  function handleRefreshAll() {
+    void detailQuery.refetch();
+    if (shouldLoadTranscript) {
+      void transcriptQuery.refetch();
+    }
+    void qc.invalidateQueries({
+      queryKey: ['meetings', 'minutes-link', serverUrl, orgSlug, userId ?? '', meetingId],
+      exact: true,
+    });
+  }
 
   const minutesView = useMemo(
     () => resolveMeetingMinutesView(results, { aiEnabled }),
@@ -663,12 +832,16 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
 
   return (
     <ScrollView
+      ref={scrollViewRef}
       style={[styles.scrollContainer, { backgroundColor: palette.background }]}
       contentContainerStyle={styles.scrollContent}
       refreshControl={
         <RefreshControl
-          refreshing={detailQuery.isFetching && !detailQuery.isPending}
-          onRefresh={() => void detailQuery.refetch()}
+          refreshing={
+            (detailQuery.isFetching && !detailQuery.isPending) ||
+            (transcriptQuery.isFetching && !transcriptQuery.isPending)
+          }
+          onRefresh={handleRefreshAll}
         />
       }
     >
@@ -682,8 +855,11 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
           {!isReadOnly ? (
             <SecondaryButton
               label={t('meetings.refresh')}
-              busy={detailQuery.isFetching && !detailQuery.isPending}
-              onPress={() => void detailQuery.refetch()}
+              busy={
+                (detailQuery.isFetching && !detailQuery.isPending) ||
+                (transcriptQuery.isFetching && !transcriptQuery.isPending)
+              }
+              onPress={handleRefreshAll}
             />
           ) : null}
           <SecondaryButton
@@ -837,6 +1013,23 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                 ) : null}
               </View>
 
+              {!resultsRestricted && hasPublishedMinutes ? (
+                <MinutesLinkCard
+                  meetingId={meetingId}
+                  meetingTitle={meeting.title}
+                  serverUrl={serverUrl}
+                  orgSlug={orgSlug}
+                  userId={userId}
+                  role={role}
+                  isRecorder={isRecorder}
+                  hasPublishedMinutes={hasPublishedMinutes}
+                  locale={locale}
+                  isReadOnly={effectiveReadOnly}
+                  sharePort={activeSharePort}
+                  onScopeRevoked={handleScopeRevokedFromChild}
+                />
+              ) : null}
+
               {minutesView.hasDraft ? (
                 <View style={[styles.card, { borderColor: palette.border, backgroundColor: palette.surface }]}>
                   <View style={styles.row}>
@@ -921,6 +1114,177 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
               <Body tone="muted">{t('meetings.detail.unpublishedNotice')}</Body>
             </Banner>
           ) : null}
+
+          <View
+            onLayout={(event) => {
+              transcriptCardYRef.current = event.nativeEvent.layout.y;
+              maybeScrollToFocusedSegment();
+            }}
+            style={[styles.card, { borderColor: palette.border, backgroundColor: palette.surface }]}
+          >
+            <View style={styles.row}>
+              <SectionHeading>{t('meetings.detail.transcriptTitle')}</SectionHeading>
+              <View style={styles.actionsRow}>
+                {transcript?.stage === 'draft' ? (
+                  <Badge label={t('meetings.detail.transcriptDraftBadge')} tone="warn" />
+                ) : null}
+                {transcriptSegments.length > 0 ? (
+                  <Badge
+                    label={t('meetings.detail.transcriptLineCount', {
+                      count: String(transcriptSegments.length),
+                    })}
+                    tone="info"
+                  />
+                ) : null}
+              </View>
+            </View>
+
+            {resolvedFocusedSegmentId ? (
+              <View style={styles.row}>
+                <Body tone="muted">{t('meetings.detail.transcriptJumpBanner')}</Body>
+                <SecondaryButton
+                  label={t('meetings.detail.transcriptJumpAction')}
+                  onPress={handleJumpToFocusedSegment}
+                />
+              </View>
+            ) : null}
+
+            {role === 'viewer' ? (
+              <Body tone="muted">{t('meetings.detail.transcriptViewerReadOnly')}</Body>
+            ) : isReadOnly || transcriptErrorReason === 'offline' ? (
+              <Body tone="muted">{t('meetings.detail.transcriptOffline')}</Body>
+            ) : transcriptQuery.isPending && shouldLoadTranscript ? (
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                <ActivityIndicator accessibilityLabel={t('meetings.detail.transcriptLoading')} />
+                <Body tone="muted">{t('meetings.detail.transcriptLoading')}</Body>
+              </View>
+            ) : transcriptQuery.isError &&
+              transcriptErrorReason !== 'module-disabled' &&
+              transcriptErrorReason !== 'auth' &&
+              transcriptErrorReason !== 'not-found' ? (
+              <View style={{ gap: 8 }}>
+                <Banner tone="danger">
+                  <Body tone="danger">
+                    {transcriptErrorReason === 'rate-limited' && transcriptQuery.error.retryAfterSeconds
+                      ? t('meetings.detail.error.rateLimitedWait', {
+                          seconds: String(transcriptQuery.error.retryAfterSeconds),
+                        })
+                      : transcriptErrorReason === 'rate-limited' || transcriptErrorReason === 'kernel-step-up'
+                        ? t(safeMeetingErrorKey(transcriptErrorReason))
+                        : t('meetings.detail.transcriptError')}
+                  </Body>
+                </Banner>
+                <SecondaryButton
+                  label={t('meetings.prep.retry')}
+                  onPress={() => void transcriptQuery.refetch()}
+                />
+              </View>
+            ) : transcriptSegments.length === 0 ? (
+              <Body tone="muted">{t('meetings.detail.transcriptEmpty')}</Body>
+            ) : (
+              <View
+                onLayout={(event) => {
+                  segmentListYRef.current = event.nativeEvent.layout.y;
+                  maybeScrollToFocusedSegment();
+                }}
+                style={{ gap: 8 }}
+              >
+                {transcriptJumpMissing ? (
+                  <Banner tone="info">
+                    <Body tone="muted">{t('meetings.detail.transcriptJumpNotFound')}</Body>
+                  </Banner>
+                ) : null}
+
+                {transcriptWindow.hiddenBefore > 0 ? (
+                  <SecondaryButton
+                    label={t('meetings.detail.transcriptShowEarlier', {
+                      count: String(Math.min(TRANSCRIPT_WINDOW_STEP, transcriptWindow.hiddenBefore)),
+                    })}
+                    onPress={() => setExtraBefore((prev) => prev + TRANSCRIPT_WINDOW_STEP)}
+                  />
+                ) : null}
+
+                {transcriptWindow.items.map((segment) => {
+                  const isFocused = resolvedFocusedSegmentId === segment.id;
+                  const timeLabel = formatTranscriptClock(segment.startSeconds) ?? '00:00';
+                  const textParts =
+                    isFocused && initialSearchQuery
+                      ? splitMatchedSnippetParts(segment.text, initialSearchQuery)
+                      : null;
+
+                  return (
+                    <View
+                      key={segment.id}
+                      onLayout={
+                        isFocused
+                          ? (event) => {
+                              focusedSegmentYRef.current = event.nativeEvent.layout.y;
+                              maybeScrollToFocusedSegment();
+                            }
+                          : undefined
+                      }
+                      accessibilityLabel={
+                        isFocused
+                          ? `${t('meetings.detail.transcriptMatchBadge')}: ${timeLabel} ${segment.speakerLabel}: ${segment.text}`
+                          : undefined
+                      }
+                      style={[
+                        styles.card,
+                        {
+                          padding: 12,
+                          borderWidth: isFocused ? 2 : 1,
+                          borderColor: isFocused ? palette.primary : palette.border,
+                          backgroundColor: isFocused ? palette.badgeBg : palette.background,
+                        },
+                      ]}
+                    >
+                      <View style={styles.actionsRow}>
+                        <Badge label={timeLabel} tone="info" />
+                        {isFocused ? (
+                          <Badge label={t('meetings.detail.transcriptMatchBadge')} tone="info" />
+                        ) : null}
+                        {segment.corrected ? (
+                          <Badge label={t('meetings.detail.transcriptCorrectedBadge')} tone="info" />
+                        ) : null}
+                      </View>
+                      <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
+                        {segment.speakerLabel}
+                      </Text>
+                      <Text style={[styles.body, { color: palette.text }]}>
+                        {textParts
+                          ? textParts.map((part, idx) =>
+                              part.mark ? (
+                                <Text
+                                  key={`${segment.id}-part-${idx}`}
+                                  style={{
+                                    backgroundColor: palette.warningBg,
+                                    color: palette.warning,
+                                    fontWeight: '700',
+                                  }}
+                                >
+                                  {part.text}
+                                </Text>
+                              ) : (
+                                <Text key={`${segment.id}-part-${idx}`}>{part.text}</Text>
+                              ),
+                            )
+                          : segment.text}
+                      </Text>
+                    </View>
+                  );
+                })}
+
+                {transcriptWindow.hiddenAfter > 0 ? (
+                  <SecondaryButton
+                    label={t('meetings.detail.transcriptShowLater', {
+                      count: String(Math.min(TRANSCRIPT_WINDOW_STEP, transcriptWindow.hiddenAfter)),
+                    })}
+                    onPress={() => setExtraAfter((prev) => prev + TRANSCRIPT_WINDOW_STEP)}
+                  />
+                ) : null}
+              </View>
+            )}
+          </View>
         </>
       ) : null}
     </ScrollView>
