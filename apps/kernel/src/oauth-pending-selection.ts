@@ -21,6 +21,10 @@ export interface SealedPendingAccount {
   grantedByHash?: string;
   placeId?: string;
   avatarUrl?: string;
+  oauthHub?: {
+    slug: string;
+    connectionId: string;
+  };
 }
 
 export interface OAuthPendingSelectionStoreOptions {

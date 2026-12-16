@@ -9,6 +9,7 @@ export const en = {
     undo: 'Undo',
     toastShortcut: 'Press {key} to reach {action}.',
     undoFailed: 'Could not undo: {reason}',
+    restoreDraft: 'Restore draft',
     datePlaceholder: 'dd/mm/yyyy',
     monthPlaceholder: 'mm/yyyy',
     openCalendar: 'Open the calendar',
@@ -20563,7 +20564,8 @@ export const en = {
   },
   memberRoles: {
     roles: {
-      finance: { chief_accountant: 'Chief accountant', accountant: 'Accountant', viewer: 'Accounting viewer', entity_chief_accountant: 'Entity chief accountant' },
+      finance: {
+      debt_offset: { candidates: 'List debt offset candidates', propose: 'Propose debt offset' }, chief_accountant: 'Chief accountant', accountant: 'Accountant', viewer: 'Accounting viewer', entity_chief_accountant: 'Entity chief accountant' },
       social: { marketer: 'Marketing' },
       crm: { sales: 'Sales' },
       desk: { agent: 'Customer support' },
@@ -20572,6 +20574,7 @@ export const en = {
     },
     hints: {
       finance: {
+      debt_offset: { candidates: 'List debt offset candidates', propose: 'Propose debt offset' },
         chief_accountant: 'Approves posting proposals, unlocks locked months and marks VAT returns filed, as an owner does.',
         accountant: 'Says the member keeps the books. Adds no permission beyond the base role yet, except working with Vy, unless an owner denies it.',
         viewer: 'Says the member only follows the accounting figures. Adds no permission beyond the base role yet.',
@@ -24105,6 +24108,7 @@ export const en = {
         session: { revoke: 'Signed out a session' },
       },
       finance: {
+      debt_offset: { candidates: 'List debt offset candidates', propose: 'Propose debt offset' },
         journal: { reverse: 'Reversed a journal entry' },
         journal_voucher: { record: 'Posted an accounting voucher' },
         voucher: { record: 'Posted a receipt or payment voucher' },
@@ -24157,6 +24161,7 @@ export const en = {
         calendar_connection: 'Calendar connection',
       },
       finance: {
+      debt_offset: { candidates: 'List debt offset candidates', propose: 'Propose debt offset' },
         document: 'Document',
         purchase_document: 'Purchase invoice',
         journal_entry: 'Journal entry',
@@ -25738,6 +25743,7 @@ export const en = {
       targetMessageMissingNotice:
         'The linked message is no longer available or was deleted. Showing the latest messages.',
       targetMessageMissingDismiss: 'Dismiss',
+      sendingLabel: 'Sending...',
     },
     calendar: {
       regionLabel: 'Project calendar',
@@ -34340,6 +34346,8 @@ export const en = {
       SEQUENCE_NOT_PAUSED: 'This sequence is not currently paused.',
       SEQUENCE_NOT_PENDING: 'This sequence is not currently awaiting approval.',
       SEQUENCE_STEP_ORDER_INVALID: 'Sequence steps must be numbered consecutively starting at 1.',
+      'AMOUNT_TOO_SMALL': 'Amount too small',
+      'AMOUNT_TOO_LARGE': 'Amount too large',
       CONTACT_NOT_FOUND: 'One or more selected email contacts do not exist or were erased.',
       MARKETING_DOMAIN_REQUIRED: 'Verify a sender domain with SPF or DKIM and DMARC before sending marketing campaigns.',
       MARKETING_GUARD_NOT_PAUSED: 'Marketing sending is not currently paused by the deliverability guard.',
@@ -36036,17 +36044,35 @@ export const en = {
       ad_invoice: {
         posting_status: 'Read the posting status of ad invoices',
       },
+      debt_offset: { candidates: 'List debt offset candidates', propose: 'Propose debt offset' },
       sales_order: {
         settlement: 'Read sales order details, payment documents, and remaining amount',
       },
+
       customer: {
         brief_summary: "Read a customer's open/overdue receivables and last 3 sales invoices",
       },
       party: {
         balance_confirmation: 'Generate a balance confirmation letter for a customer or supplier',
+
+
+
+
+
+
+
+
+
         invoice_summary: 'Read a customer\'s open invoice count, overdue amount, and latest invoice and payment dates',
+
       },
+
       supplier: {
+
+
+
+
+
         brief_summary: "Read a supplier's unpaid payables and last 3 purchase bills",
       },
       expense_variance: 'View the expense lines that moved in a month against last month and the 3-month average',
@@ -36058,6 +36084,7 @@ export const en = {
       advance: {
         list: 'View the staff advances (account 141) still open per person, with the oldest advance not settled',
         settle_candidates: 'Find eligible purchase documents to settle an open staff advance (account 141)',
+        prepare_settlement: 'Prepare employee advance settlement proposal',
       },
       intake: {
         batch_create: 'Create a universal document intake batch',
@@ -37791,6 +37818,8 @@ export const en = {
         oauth_consume: 'Finish connecting a channel by sign-in',
         refresh: "Refresh a channel's credential",
         refresh_fail: 'Record a channel credential refresh failure and backoff',
+        hub_revoke_settle: 'Settle a pending channel OAuth hub revocation',
+        hub_revoke_fail: 'Record a channel OAuth hub revocation failure and backoff',
         sync_marketplace_chat: 'Sync a buyer chat channel from an authorized marketplace connection',
         reseal: "Re-encrypt a channel's credential",
         telegram_business_allow: 'Allow or stop the chats of a Telegram Business account',

@@ -26,14 +26,19 @@ export const vi = {
     openMenu: 'Mở menu',
     closeMenu: 'Đóng menu',
     viewAllProducts: 'Xem tất cả sản phẩm',
-    products: [
-      { key: 'teamwork' as const, name: 'Cộng tác', summary: 'Việc nhóm, ghi chú và bản ghi họp chung một nơi.', coworker: N.gm },
-      { key: 'finance' as const, name: 'Tài chính - Kế toán', summary: 'Hóa đơn, thu chi, sao kê và sổ sách TT133.', coworker: N.finance },
-      { key: 'crm' as const, name: 'CRM', summary: 'Hộp thư chung, bình luận MXH, phễu cơ hội và lịch hẹn.', coworker: N.sales },
-      { key: 'marketing' as const, name: 'Marketing', summary: 'Đăng bài đa kênh, quảng cáo, Email Marketing và báo cáo.', coworker: N.marketing },
-      { key: 'hr' as const, name: 'Nhân sự', summary: 'Hồ sơ nhân viên, hợp đồng, chấm công và bảng lương.', coworker: N.finance },
-      { key: 'sign' as const, name: 'Ký số', summary: 'Ký bộ PDF/.docx qua Zalo OA, QR và thu cọc VietQR.', coworker: N.gm },
-    ],
+    mega: {
+      title: 'Hệ điều hành doanh nghiệp Ludy',
+      subtitle: 'Kế toán, cộng tác, bán hàng, marketing, nhân sự và ký số trên cùng một dữ liệu gốc.',
+      btnFree: 'Dùng thử miễn phí',
+      btnAll: 'Xem tất cả sản phẩm',
+      cta: 'Tìm hiểu thêm',
+      footer: [
+        { icon: 'ai' as const, title: 'Đội ngũ đồng nghiệp AI', desc: `${N.gm} điều phối xuyên suốt, ${N.finance}/${N.sales}/${N.marketing} xử lý nghiệp vụ nền.`, link: 'Xem đội ngũ AI', target: '#agents' },
+        { icon: 'docker' as const, title: 'Mã nguồn mở tự cài (AGPL)', desc: 'Chạy riêng trên máy chủ của bạn với 1 lệnh Docker.', link: 'Xem trên GitHub', target: '#oss' },
+        { icon: 'price' as const, title: 'Bảng giá cho OPC & SME', desc: 'Bắt đầu miễn phí, chỉ mở rộng khi đội ngũ cần.', link: 'Xem bảng giá', target: '#pricing' }
+      ]
+    },
+    
   },
   hero: {
     eyebrow: 'Dành cho doanh nghiệp nhỏ và vừa tại Việt Nam',
@@ -251,61 +256,59 @@ export const vi = {
     ],
   },
   appCards: {
-    title: 'Thay 6 phần mềm rời rạc bằng một hệ điều hành',
-    lead: 'Không còn cảnh kế toán một nơi, hộp thư một nẻo, ký hợp đồng lại nhập tay lại. Cả sáu ứng dụng chạy chung một dữ liệu và một nút duyệt.',
-    more: 'Xem chi tiết',
-    agentLabel: 'Đồng nghiệp AI',
-    aiControlLabel: 'Trung tâm kiểm soát đội AI',
-    items: [
+    title: 'Sáu ứng dụng cốt lõi. Một dữ liệu duy nhất.',
+    desc: 'Dùng riêng từng ứng dụng hoặc kết nối cả bộ mà không phải nhập lại chứng từ, khách hàng hay bảng lương.',
+    details: 'Tìm hiểu thêm',
+    coworkerPrefix: 'Đồng nghiệp AI:',
+    apps: [
       {
-        key: 'teamwork',
-        name: 'Ludy Cộng tác',
-        body: `Gom việc cá nhân, việc nhóm, ghi chú và bản ghi họp cùng một chỗ; ${N.gm} chép lời và tóm tắt nháp khi bật AI.`,
-        agent: N.gm,
-        page: 'teamwork',
+        key: 'finance' as const, name: 'Ludy Tài chính', shortLabel: 'Tài chính', coworker: N.finance,
+        short: 'Hóa đơn, chứng từ, đối soát ngân hàng và sổ kép TT133.',
+        bullets: [
+          'Đọc hóa đơn đầu vào, kiểm tra 5 bước và lập dự thảo hạch toán tự động.',
+          'Quản lý công nợ 131/331, đối soát sao kê và sổ kép chỉ ghi khi bạn duyệt.'
+        ]
       },
       {
-        key: 'finance',
-        name: 'Ludy Tài chính',
-        body: 'Hóa đơn mua bán, thu chi, sao kê ngân hàng và sổ sách Thông tư 133 chuẩn SME; chỉ ghi sổ sau khi bạn bấm duyệt.',
-        agent: N.finance,
-        page: 'finance',
+        key: 'teamwork' as const, name: 'Ludy Cộng tác', shortLabel: 'Cộng tác', coworker: N.gm,
+        short: 'Việc của tôi, dự án nhóm, ghi chú và biên bản cuộc họp.',
+        bullets: [
+          'Theo dõi việc cá nhân, tiến độ dự án và ghi chú chung trong một chỗ.',
+          `Ghi nhận cuộc họp và để ${N.gm} tự tổng hợp đầu việc cần làm tiếp theo.`
+        ]
       },
       {
-        key: 'crm',
-        name: 'Ludy CRM',
-        body: `Hộp thư chung, bình luận mạng xã hội, hồ sơ khách hàng, phễu cơ hội và đặt lịch hẹn; ${N.sales} gợi ý trả lời và đồng bộ kế toán.`,
-        agent: N.sales,
-        page: 'crm',
+        key: 'crm' as const, name: 'Ludy CRM', shortLabel: 'CRM', coworker: N.sales,
+        short: 'Hộp thư đa kênh, lịch hẹn và pipeline chốt đơn.',
+        bullets: [
+          'Gom tin nhắn khách hàng, bình luận và lịch hẹn về một hộp thư chung.',
+          'Theo dõi cơ hội bán hàng và đẩy đơn đã chốt thẳng sang Kế toán.'
+        ]
       },
       {
-        key: 'marketing',
-        name: 'Ludy Marketing',
-        body: `Đăng bài đa kênh, theo dõi quảng cáo Meta/Google/TikTok, Email Marketing và báo cáo hiệu quả; ${N.marketing} soạn nháp, bạn duyệt.`,
-        agent: N.marketing,
-        page: 'marketing',
+        key: 'marketing' as const, name: 'Ludy Marketing', shortLabel: 'Marketing', coworker: N.marketing,
+        short: 'Đăng bài đa kênh, chiến dịch Email và đo lường Ads.',
+        bullets: [
+          'Lên lịch đăng bài Facebook, Instagram, TikTok, Zalo OA và gửi Email.',
+          'Theo dõi chi phí, ROAS quảng cáo Meta, Google, TikTok theo thời gian thực.'
+        ]
       },
       {
-        key: 'hr',
-        name: 'Ludy Nhân sự',
-        body: `Quản lý hồ sơ nhân viên, hợp đồng, chấm công, bảng lương tháng và tuyển dụng gọn; ${N.finance} rà biến động trước kỳ duyệt.`,
-        agent: N.finance,
-        page: 'hr',
+        key: 'hr' as const, name: 'Ludy Nhân sự', shortLabel: 'Nhân sự', coworker: N.gm,
+        short: 'Chấm công, duyệt phép, hợp đồng và bảng lương BHXH.',
+        bullets: [
+          'Quản lý hồ sơ nhân sự, chấm công và duyệt nghỉ phép trong vài giây.',
+          'Tự động tính bảng lương, BHXH và thuế TNCN đồng bộ thẳng sang sổ chi.'
+        ]
       },
       {
-        key: 'sign',
-        name: 'Ludy eSign',
-        body: 'Ký bộ 1-5 PDF hoặc .docx, ô điều kiện và công thức VAT qua Zalo OA, quét mã QR, gợi ý khớp cọc VietQR và niêm phong xác minh ngoại tuyến.',
-        agent: N.gm,
-        page: 'sign',
-      },
-      {
-        key: 'ai',
-        name: 'Ludy AI',
-        body: `Thiết lập sơ đồ vị trí do ${N.gm} điều phối, giới hạn ngân sách tháng, nút dừng khẩn và kết nối công cụ ngoài.`,
-        agent: '',
-        page: '',
-      },
+        key: 'sign' as const, name: 'Ludy Ký số', shortLabel: 'Ký số', coworker: N.gm,
+        short: 'Hợp đồng điện tử, chữ ký số VN và dấu thời gian.',
+        bullets: [
+          'Gửi ký hợp đồng điện tử hỗ trợ chữ ký số USB Token / CA tại Việt Nam.',
+          'Lưu vết kiểm toán chống chỉnh sửa và kiểm tra tính toàn vẹn công khai.'
+        ]
+      }
     ],
     previews: {
       finance: {

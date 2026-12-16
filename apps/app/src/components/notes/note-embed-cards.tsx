@@ -2,7 +2,7 @@
 // Live Task & Project embed cards, uniform unavailable fallback, and public-note redaction placeholder (#9090, Refs #9087).
 import { useMutation } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useId, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   NOTE_EMBED_PROJECT_PREVIEW_TASKS_MAX,
@@ -19,6 +19,13 @@ import { cn } from '@ludy/ui/lib/utils';
 import { useFormat } from '../../i18n/provider.tsx';
 import { TASK_STATUSES } from '../../lib/agents.ts';
 import { clientForOrg, errorMessage, orpc, queryClient } from '../../lib/api.ts';
+import {
+  findQueryCacheEntry,
+  isSameOrgContext,
+  isSameQueryCacheEntry,
+  wasObservedCacheCleared,
+  type ObservedQueryEntry,
+} from '../../lib/notes-cache-guard.ts';
 import {
   PRIORITY_BADGE_VARIANT,
   PRIORITY_ICON_NAME,
@@ -124,6 +131,28 @@ export interface NoteTaskEmbedCardProps {
   onStatusChange?: ((taskId: string, nextStatus: NoteEmbedTaskStatus) => Promise<void> | void) | undefined;
 }
 
+interface EmbedStatusState {
+  originOrg: string;
+  taskId: string;
+  status: NoteEmbedTaskStatus;
+}
+
+interface EmbedErrorState {
+  originOrg: string;
+  taskId: string;
+  error: unknown;
+}
+
+interface EmbedStatusMutationContext {
+  originOrg: string;
+  taskId: string;
+  previousStatus: NoteEmbedTaskStatus;
+  attemptedStatus: NoteEmbedTaskStatus;
+  touchedEntries: ObservedQueryEntry[];
+  observedEntries: ObservedQueryEntry[];
+  abortedOrgSwitch: boolean;
+}
+
 export function NoteTaskEmbedCard({
   slug,
   task,
@@ -134,18 +163,24 @@ export function NoteTaskEmbedCard({
   const tTasks = useTranslations('tasks');
   const tProjects = useTranslations('projects');
   const f = useFormat();
+  const activeSlugRef = useRef(slug);
+  activeSlugRef.current = slug;
   const [statusPopoverOpen, setStatusPopoverOpen] = useState(false);
-  const [pendingStatus, setPendingStatus] = useState<NoteEmbedTaskStatus | null>(null);
-  const [mutationError, setMutationError] = useState<unknown>(null);
+  const [pendingStatus, setPendingStatus] = useState<EmbedStatusState | null>(null);
+  const [mutationError, setMutationError] = useState<EmbedErrorState | null>(null);
 
-  const invalidateRelatedEmbedQueries = () =>
-    Promise.all([
+  const invalidateRelatedEmbedQueries = (originOrg: string, observedEntries: readonly ObservedQueryEntry[]) => {
+    if (!isSameOrgContext(originOrg, activeSlugRef) || wasObservedCacheCleared(queryClient, observedEntries)) {
+      return Promise.resolve();
+    }
+    return Promise.all([
       queryClient.invalidateQueries({ queryKey: orpc.notes.resolveEmbeds.key() }),
       queryClient.invalidateQueries({ queryKey: orpc.tasks.key() }),
       queryClient.invalidateQueries({ queryKey: orpc.projects.key() }),
       queryClient.invalidateQueries({ queryKey: PROJECT_WEEKLY_STATUS_QUERY_PREFIX }),
       queryClient.invalidateQueries({ queryKey: PROJECT_CYCLE_SUMMARY_QUERY_PREFIX }),
     ]);
+  };
 
   const statusMutation = useMutation({
     mutationFn: async (nextStatus: NoteEmbedTaskStatus) => {
@@ -160,53 +195,133 @@ export function NoteTaskEmbedCard({
         idempotencyKey: crypto.randomUUID(),
       });
     },
-    onMutate: (nextStatus) => {
-      setMutationError(null);
-      setPendingStatus(nextStatus);
+    onMutate: async (nextStatus): Promise<EmbedStatusMutationContext> => {
+      const originOrg = slug;
+      const targetTaskId = task.id;
       const previousStatus = task.status;
-      if (!onStatusChange) {
-        void queryClient.cancelQueries({ queryKey: orpc.notes.resolveEmbeds.key() });
-        queryClient.setQueriesData<NoteEmbedsResolveOutput>(
-          { queryKey: orpc.notes.resolveEmbeds.key() },
-          (old) => applyOptimisticEmbedTaskStatus(old, task.id, previousStatus, nextStatus),
-        );
+      if (!isSameOrgContext(originOrg, activeSlugRef)) {
+        return {
+          originOrg,
+          taskId: targetTaskId,
+          previousStatus,
+          attemptedStatus: nextStatus,
+          touchedEntries: [],
+          observedEntries: [],
+          abortedOrgSwitch: true,
+        };
       }
-      return { previousStatus, attemptedStatus: nextStatus };
+      setMutationError(null);
+      setPendingStatus({ originOrg, taskId: targetTaskId, status: nextStatus });
+      const touchedEntries: ObservedQueryEntry[] = [];
+      const observedEntries: ObservedQueryEntry[] = [];
+      if (!onStatusChange) {
+        const embedsKey = orpc.notes.resolveEmbeds.key();
+        await queryClient.cancelQueries({ queryKey: embedsKey });
+        if (!isSameOrgContext(originOrg, activeSlugRef)) {
+          setPendingStatus((prev) =>
+            prev && prev.originOrg === originOrg && prev.taskId === targetTaskId ? null : prev,
+          );
+          return {
+            originOrg,
+            taskId: targetTaskId,
+            previousStatus,
+            attemptedStatus: nextStatus,
+            touchedEntries,
+            observedEntries,
+            abortedOrgSwitch: true,
+          };
+        }
+        for (const [key, old] of queryClient.getQueriesData<NoteEmbedsResolveOutput>({ queryKey: embedsKey })) {
+          if (!old) continue;
+          const entry = findQueryCacheEntry(queryClient, key);
+          if (entry) observedEntries.push({ key, entry });
+          const nextData = applyOptimisticEmbedTaskStatus(old, targetTaskId, previousStatus, nextStatus);
+          if (nextData === old) continue;
+          touchedEntries.push({ key, entry });
+          queryClient.setQueryData<NoteEmbedsResolveOutput>(key, (current) =>
+            current === undefined
+              ? undefined
+              : applyOptimisticEmbedTaskStatus(current, targetTaskId, previousStatus, nextStatus),
+          );
+        }
+      }
+      return {
+        originOrg,
+        taskId: targetTaskId,
+        previousStatus,
+        attemptedStatus: nextStatus,
+        touchedEntries,
+        observedEntries,
+        abortedOrgSwitch: false,
+      };
     },
     onError: (err, _nextStatus, context) => {
-      if (!onStatusChange && context) {
-        queryClient.setQueriesData<NoteEmbedsResolveOutput>(
-          { queryKey: orpc.notes.resolveEmbeds.key() },
-          (old) =>
-            applyOptimisticEmbedTaskStatus(
-              old,
-              task.id,
-              context.attemptedStatus,
-              context.previousStatus,
-            ),
-        );
-        void invalidateRelatedEmbedQueries();
+      const originOrg = context?.originOrg ?? slug;
+      const targetTaskId = context?.taskId ?? task.id;
+      setPendingStatus((prev) =>
+        prev && prev.originOrg === originOrg && prev.taskId === targetTaskId ? null : prev,
+      );
+      if (!context || context.abortedOrgSwitch || !isSameOrgContext(originOrg, activeSlugRef)) {
+        return;
       }
-      setPendingStatus(null);
-      setMutationError(err);
+      if (wasObservedCacheCleared(queryClient, context.observedEntries)) {
+        return;
+      }
+      if (!onStatusChange) {
+        for (const { key, entry } of context.touchedEntries) {
+          if (!isSameQueryCacheEntry(queryClient, key, entry)) continue;
+          queryClient.setQueryData<NoteEmbedsResolveOutput>(key, (old) =>
+            old === undefined
+              ? undefined
+              : applyOptimisticEmbedTaskStatus(
+                  old,
+                  targetTaskId,
+                  context.attemptedStatus,
+                  context.previousStatus,
+                ),
+          );
+        }
+        void invalidateRelatedEmbedQueries(originOrg, context.observedEntries);
+      }
+      setMutationError({ originOrg, taskId: targetTaskId, error: err });
       toast(errorMessage(err), 'error');
     },
-    onSuccess: async () => {
+    onSuccess: async (_data, _nextStatus, context) => {
+      const originOrg = context?.originOrg ?? slug;
+      if (!context || context.abortedOrgSwitch || !isSameOrgContext(originOrg, activeSlugRef)) {
+        return;
+      }
+      if (wasObservedCacheCleared(queryClient, context.observedEntries)) {
+        return;
+      }
       if (onStatusChange) return;
-      await invalidateRelatedEmbedQueries();
+      await invalidateRelatedEmbedQueries(originOrg, context.observedEntries);
     },
-    onSettled: () => {
-      setPendingStatus(null);
+    onSettled: (_data, _err, _nextStatus, context) => {
+      const originOrg = context?.originOrg ?? slug;
+      const targetTaskId = context?.taskId ?? task.id;
+      setPendingStatus((prev) =>
+        prev && prev.originOrg === originOrg && prev.taskId === targetTaskId ? null : prev,
+      );
     },
   });
 
-  const effectiveStatus = pendingStatus ?? task.status;
+  const isPendingThisCard =
+    statusMutation.isPending && pendingStatus?.originOrg === slug && pendingStatus?.taskId === task.id;
+  const effectiveStatus =
+    pendingStatus && pendingStatus.originOrg === slug && pendingStatus.taskId === task.id
+      ? pendingStatus.status
+      : task.status;
+  const visibleMutationError =
+    mutationError && mutationError.originOrg === slug && mutationError.taskId === task.id
+      ? mutationError.error
+      : null;
   const isDone = effectiveStatus === 'done';
   const isCrossedOut = effectiveStatus === 'done' || effectiveStatus === 'cancelled';
   const canEdit = interactive && task.canEditStatus;
 
   const handleStatusChange = (nextStatus: NoteEmbedTaskStatus) => {
-    if (!canEdit || statusMutation.isPending || nextStatus === effectiveStatus) return;
+    if (!canEdit || isPendingThisCard || nextStatus === effectiveStatus) return;
     statusMutation.mutate(nextStatus);
   };
 
@@ -226,7 +341,7 @@ export function NoteTaskEmbedCard({
           {canEdit && (
             <button
               type="button"
-              disabled={statusMutation.isPending}
+              disabled={isPendingThisCard}
               aria-pressed={isDone}
               aria-label={
                 isDone
@@ -286,13 +401,13 @@ export function NoteTaskEmbedCard({
           {canEdit ? (
             <Popover open={statusPopoverOpen} onOpenChange={setStatusPopoverOpen}>
               <PopoverTrigger
-                disabled={statusMutation.isPending}
+                disabled={isPendingThisCard}
                 render={
                   <Button
                     type="button"
                     variant="outline"
                     size="sm"
-                    disabled={statusMutation.isPending}
+                    disabled={isPendingThisCard}
                     aria-label={`${tTasks(`status.${effectiveStatus}`)}, ${t('changeStatusAria', { title: task.title })}`}
                     data-testid={`note-embed-task-status-select-${task.id}`}
                     data-status={effectiveStatus}
@@ -392,7 +507,7 @@ export function NoteTaskEmbedCard({
         </div>
       )}
 
-      {mutationError !== null && <ErrorText>{errorMessage(mutationError)}</ErrorText>}
+      {visibleMutationError !== null && <ErrorText>{errorMessage(visibleMutationError)}</ErrorText>}
     </div>
   );
 }

@@ -102,13 +102,14 @@ const PHOTO_TYPES: readonly string[] = ['image/jpeg', 'image/webp'];
 const CHUNK = 64 * 1024 * 1024;
 
 export interface TikTokAppConfig {
-  clientKey: string;
-  clientSecret: string;
+  clientKey?: string | undefined;
+  clientSecret?: string | undefined;
+  hubBacked?: boolean | undefined;
   // The app has the Display API: connections ask for video.list and posts' counts are read (#744).
-  videoList?: boolean;
+  videoList?: boolean | undefined;
   // The app is approved for video.upload (CHANNEL_TIKTOK_INBOX, #903): connections ask for it and inbox mode is sent.
   // Without it, an inbox variant is refused with TIKTOK_INBOX_NOT_ENABLED and nothing is sent.
-  inbox?: boolean;
+  inbox?: boolean | undefined;
 }
 
 // The code for a variant this deployment's TikTok app cannot send (#903): inbox mode on an app without video.upload.
@@ -134,10 +135,12 @@ export interface TikTokSecret {
   refreshToken: string;
 }
 
-export function tiktokSecretOf(secret: string): TikTokSecret | null {
+export function tiktokSecretOf(secret: string, allowAccessToken = false): TikTokSecret | null {
   try {
     const s = JSON.parse(secret) as Partial<TikTokSecret>;
-    return typeof s.accessToken === 'string' && s.accessToken && typeof s.refreshToken === 'string' && s.refreshToken ? { accessToken: s.accessToken, refreshToken: s.refreshToken } : null;
+    if (typeof s.accessToken !== 'string' || !s.accessToken) return null;
+    if (typeof s.refreshToken === 'string' && s.refreshToken) return { accessToken: s.accessToken, refreshToken: s.refreshToken };
+    return allowAccessToken ? { accessToken: s.accessToken, refreshToken: '' } : null;
   } catch {
     return null;
   }
@@ -151,18 +154,21 @@ interface TokenAnswer {
   scope?: unknown;
 }
 
-class TikTokClient {
+export class TikTokClient {
   private readonly fetch: Fetch;
   private readonly app: TikTokAppConfig;
 
   constructor(app: TikTokAppConfig, fetchImpl?: Fetch) {
-    if (!/^[A-Za-z0-9]{8,64}$/.test(app.clientKey)) throw new Error('invalid TikTok client key');
-    if (!app.clientSecret) throw new Error('missing TikTok client secret');
+    if (!app.hubBacked) {
+      if (!app.clientKey || !/^[A-Za-z0-9]{8,64}$/.test(app.clientKey)) throw new Error('invalid TikTok client key');
+      if (!app.clientSecret) throw new Error('missing TikTok client secret');
+    }
     this.app = app;
     this.fetch = allowlistedFetch(TIKTOK_HOSTS, fetchImpl, 30_000);
   }
 
   get clientKey(): string {
+    if (!this.app.clientKey) throw new Error('missing TikTok client key');
     return this.app.clientKey;
   }
 
@@ -175,6 +181,9 @@ class TikTokClient {
   }
 
   async token(form: Record<string, string>): Promise<TokenAnswer> {
+    if (!this.app.clientKey || !this.app.clientSecret) {
+      throw new Error('missing TikTok OAuth client credentials');
+    }
     const response = await this.fetch(`${API}/oauth/token/`, {
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
@@ -235,13 +244,26 @@ function connectorError(error: unknown, codeStep = false): ConnectorError {
   return new ConnectorError('provider', `TikTok could not be reached: ${error instanceof Error ? `${error.name}: ${error.message}` : typeof error}`);
 }
 
+/** Looks up the authenticated TikTok account's open_id and display name. */
+export async function discoverTikTokUser(client: TikTokClient, token: string, openIdHint?: string): Promise<{ openId: string; displayName: string }> {
+  const user = await client
+    .call<{ user?: { open_id?: unknown; display_name?: unknown } }>('GET', '/user/info/?fields=open_id,display_name', token)
+    .catch((error: unknown) => {
+      throw connectorError(error);
+    });
+  const candidate = typeof openIdHint === 'string' && OPEN_ID.test(openIdHint) ? openIdHint : typeof user.user?.open_id === 'string' ? user.user.open_id : '';
+  if (!OPEN_ID.test(candidate)) throw new ConnectorError('provider', 'TikTok answered without an account id');
+  const name = typeof user.user?.display_name === 'string' && user.user.display_name.trim() ? user.user.display_name.trim() : `TikTok ${candidate.slice(0, 8)}`;
+  return { openId: candidate, displayName: name.slice(0, 200) };
+}
+
 export class TikTokConnector implements OAuthConnector {
   readonly provider = 'tiktok' as const;
   readonly pkce = false;
   private readonly client: TikTokClient;
 
   constructor(app: TikTokAppConfig, fetchImpl?: Fetch) {
-    this.client = new TikTokClient(app, fetchImpl);
+    this.client = new TikTokClient({ ...app, hubBacked: false }, fetchImpl);
   }
 
   authorizeUrl(input: AuthorizeInput): string {
@@ -265,14 +287,9 @@ export class TikTokConnector implements OAuthConnector {
     if (!OPEN_ID.test(openId)) throw new ConnectorError('provider', 'TikTok answered without an account id');
     const granted = typeof answer.scope === 'string' ? answer.scope.split(/[ ,]+/).filter(Boolean) : [];
     if (!granted.includes('video.publish')) throw new ConnectorError('denied', 'TikTok did not grant video.publish', 'MISSING_PERMISSION');
-    const user = await this.client
-      .call<{ user?: { display_name?: unknown } }>('GET', '/user/info/?fields=open_id,display_name', answer.access_token)
-      .catch((error: unknown) => {
-        throw connectorError(error);
-      });
-    const name = typeof user.user?.display_name === 'string' && user.user.display_name.trim() ? user.user.display_name.trim() : `TikTok ${openId.slice(0, 8)}`;
+    const { displayName } = await discoverTikTokUser(this.client, answer.access_token, openId);
     const secret: TikTokSecret = { accessToken: answer.access_token, refreshToken: answer.refresh_token };
-    return [{ provider: 'tiktok', externalAccountId: openId, displayName: name.slice(0, 200), scopes: granted, expiresAt: expiryOf(answer, now), secret: JSON.stringify(secret) }];
+    return [{ provider: 'tiktok', externalAccountId: openId, displayName, scopes: granted, expiresAt: expiryOf(answer, now), secret: JSON.stringify(secret) }];
   }
 }
 
@@ -283,7 +300,7 @@ export class TikTokRefresher implements Refresher {
   private readonly client: TikTokClient;
 
   constructor(app: TikTokAppConfig, fetchImpl?: Fetch) {
-    this.client = new TikTokClient(app, fetchImpl);
+    this.client = new TikTokClient({ ...app, hubBacked: false }, fetchImpl);
   }
 
   async refresh(secret: string): Promise<{ secret: string; expiresAt: Date | null } | { refused: string } | { failed: string }> {
@@ -431,8 +448,10 @@ export class TikTokPublisher implements Publisher {
   // the job's stale limit; a chunk that runs too long is aborted here and followed by its publish_id.
   readonly callTimeoutMs = 420_000;
   private readonly client: TikTokClient;
+  private readonly allowAccessToken: boolean;
 
   constructor(app: TikTokAppConfig, fetchImpl?: Fetch) {
+    this.allowAccessToken = app.hubBacked === true;
     this.client = new TikTokClient(app, fetchImpl);
   }
 
@@ -444,7 +463,7 @@ export class TikTokPublisher implements Publisher {
   // A video's counts (#744): views, likes, comments and shares from the video query endpoint (video.list). Without
   // the scope, or for a post id TikTok has not given (a private post), no counts.
   async metrics(input: MetricsInput): Promise<MetricsResult> {
-    const s = tiktokSecretOf(input.secret);
+    const s = tiktokSecretOf(input.secret, this.allowAccessToken);
     if (!s) return { refused: 'token_expired' };
     if (!/^\d{1,32}$/.test(input.externalId)) return null;
     let answer: { videos?: { id?: unknown; view_count?: unknown; like_count?: unknown; comment_count?: unknown; share_count?: unknown }[] };
@@ -477,7 +496,7 @@ export class TikTokPublisher implements Publisher {
   // code (cannot_post), so the composer says to try later; an expired token or a missing video.publish grant is
   // refused; anything else (a rate limit, the client's daily cap, an outage) is no answer.
   async options(input: ChannelOptionsInput): Promise<ChannelOptionsResult> {
-    const s = tiktokSecretOf(input.secret);
+    const s = tiktokSecretOf(input.secret, this.allowAccessToken);
     if (!s) return { refused: 'token_expired' };
     if (input.kind !== 'tiktok_creator' || !OPEN_ID.test(input.externalAccountId)) return { refused: 'not_found' };
     try {
@@ -503,7 +522,7 @@ export class TikTokPublisher implements Publisher {
   // first page (a missing scope, which TikTok also answers with 401, is the permission, never an expired token); any
   // failure after it ends the listing with what came before it.
   async listRecentPosts(input: RecentPostsInput): Promise<RecentPostsResult> {
-    const s = tiktokSecretOf(input.secret);
+    const s = tiktokSecretOf(input.secret, this.allowAccessToken);
     if (!s) return { refused: 'token_expired' };
     if (!input.scopes?.includes(TIKTOK_METRICS_SCOPE)) return { refused: 'permission' };
     const since = recentSince(input.since);
@@ -547,7 +566,7 @@ export class TikTokPublisher implements Publisher {
   }
 
   async publish(input: PublishInput): Promise<PublishResult> {
-    const s = tiktokSecretOf(input.secret);
+    const s = tiktokSecretOf(input.secret, this.allowAccessToken);
     if (!s) return { kind: 'rejected', error: 'token_expired', code: 'NO_ACCESS_TOKEN' };
     const mode = tiktokModeOf(input.settings);
     if (!mode) return { kind: 'rejected', error: 'bad_request', code: 'TIKTOK_MODE_INVALID' };
@@ -708,7 +727,7 @@ export class TikTokPublisher implements Publisher {
   }
 
   async status(input: StatusInput): Promise<PublishResult> {
-    const s = tiktokSecretOf(input.secret);
+    const s = tiktokSecretOf(input.secret, this.allowAccessToken);
     if (!s) return { kind: 'rejected', error: 'token_expired', code: 'NO_ACCESS_TOKEN' };
     if (!PUBLISH_ID.test(input.externalRef)) return { kind: 'unknown', code: 'BAD_PUBLISH_ID' };
     let answer: StatusAnswer;
@@ -750,7 +769,7 @@ export class TikTokPublisher implements Publisher {
   // inbox draft waits at SEND_TO_USER_INBOX until the creator posts it). A refused token is the connection's; a publish_id
   // TikTok refuses for good (invalid_publish_id) will not answer again; a rate limit or an outage is asked again later.
   async lateId(input: LateIdInput): Promise<LateIdResult> {
-    const s = tiktokSecretOf(input.secret);
+    const s = tiktokSecretOf(input.secret, this.allowAccessToken);
     if (!s) return { kind: 'refused' };
     if (!PUBLISH_ID.test(input.externalRef)) return { kind: 'failed', code: 'BAD_PUBLISH_ID' };
     let answer: StatusAnswer;

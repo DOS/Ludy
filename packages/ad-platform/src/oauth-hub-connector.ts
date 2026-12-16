@@ -3,7 +3,7 @@
 // Delegates OAuth authorization and token lifecycle to a configured external OAuth hub while
 // enforcing Ludy's read/write scope separation and storing only sealed OAuthHubRef pointers
 // (zero raw provider access or refresh tokens in Ludy's database).
-import type { AuthorizeInput, ConnectedAccount, ExchangeInput, OAuthConnector, Refresher } from '@ludy/channel';
+import type { AuthorizeInput, ConnectedAccount, ExchangeInput, OAuthConnector } from '@ludy/channel';
 import { ConnectorError } from '@ludy/channel';
 import { AdPlatformError } from './index.ts';
 import { LINKEDIN_ADS_FORBIDDEN_SCOPES } from './linkedin-ads.ts';
@@ -14,7 +14,6 @@ import {
   isOAuthHubProvider,
   isOAuthHubWriteProvider,
   oauthHubSlugOf,
-  parseOAuthHubRef,
   serializeOAuthHubRef,
   type OAuthHubClient,
   type OAuthHubCredential,
@@ -230,57 +229,4 @@ export class OAuthHubConnector implements OAuthConnector {
   }
 }
 
-export type TokenRefresher = Refresher;
-
-export interface OAuthHubRefresherOptions {
-  directRefresher?: Refresher;
-  horizonSeconds?: number;
-}
-
-export class OAuthHubRefresher implements Refresher {
-  readonly provider: OAuthHubProviderId;
-  readonly horizonSeconds: number;
-  private readonly hubSlug: OAuthHubSlug;
-  private readonly client: OAuthHubClient;
-  private readonly directRefresher: Refresher | undefined;
-
-  constructor(provider: OAuthHubProviderId, client: OAuthHubClient, options: OAuthHubRefresherOptions = {}) {
-    if (!isOAuthHubProvider(provider)) throw new Error(`unsupported OAuth hub provider: ${String(provider)}`);
-    this.provider = provider;
-    this.hubSlug = oauthHubSlugOf(provider);
-    this.client = client;
-    this.directRefresher = options.directRefresher;
-    this.horizonSeconds = options.horizonSeconds ?? options.directRefresher?.horizonSeconds ?? 6 * 3600;
-  }
-
-  async refresh(secret: string): Promise<{ secret: string; expiresAt: Date | null } | { refused: string } | { failed: string } | { skipped: 'recent' }> {
-    let ref: ReturnType<typeof parseOAuthHubRef>;
-    try {
-      ref = parseOAuthHubRef(secret);
-    } catch {
-      return { refused: 'BAD_SECRET' };
-    }
-    if (ref === null) {
-      if (this.directRefresher) return this.directRefresher.refresh(secret);
-      return { skipped: 'recent' };
-    }
-    if (ref.hubSlug !== this.hubSlug) {
-      return { refused: 'PROVIDER_MISMATCH' };
-    }
-    try {
-      const cred = await this.client.resolveCredential(ref.hubSlug, ref.hubConnectionId);
-      const expiresAt = cred.expires_at ? new Date(cred.expires_at) : null;
-      const validExpiresAt = expiresAt && Number.isFinite(expiresAt.getTime()) ? expiresAt : null;
-      // Keep ONLY the sealed OAuthHubRef pointer in Ludy; never persist raw provider tokens.
-      return { secret, expiresAt: validExpiresAt };
-    } catch (error) {
-      if (error instanceof AdPlatformError) {
-        if (error.kind === 'token_expired' || error.kind === 'permission') {
-          return { refused: error.code ?? 'token_expired' };
-        }
-        return { failed: error.code ?? error.kind };
-      }
-      return { failed: 'HUB_ERROR' };
-    }
-  }
-}
+export { OAuthHubRefresher, type OAuthHubRefresherOptions, type TokenRefresher } from '@ludy/channel';

@@ -5267,6 +5267,11 @@ export interface KernelChannelConnectionTable {
   hide_uncertain_pages: ColumnType<unknown, string | undefined, string>;
   place_id: string | null;
   status_changed_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  oauth_hub_slug: string | null;
+  oauth_hub_connection_id: string | null;
+  oauth_hub_revoke_pending: Generated<boolean>;
+  oauth_hub_revoke_attempts: Generated<number>;
+  oauth_hub_revoke_next_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_kernel.contact_point */
