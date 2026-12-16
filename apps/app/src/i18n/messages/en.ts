@@ -22594,7 +22594,7 @@ export const en = {
       account: 'Account',
       debit: 'Debit',
       credit: 'Credit',
-      reversedMark: 'REVERSED',
+      reversedMark: 'Reversed',
       reversedOn: 'The entry of this voucher was reversed on {date}',
       signHint: '(Signature and full name)',
       signatures: {
@@ -47043,9 +47043,9 @@ export const en = {
   },
   voucherPrint: {
     retry: 'Retry',
-    reversed: 'REVERSED',
-    voided: 'VOIDED',
-    draft: 'DRAFT',
+    reversed: 'Reversed',
+    voided: 'Voided',
+    draft: 'Draft',
     company: 'Company',
     taxCode: 'Tax Code',
     address: 'Address',

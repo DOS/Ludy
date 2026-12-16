@@ -4,9 +4,9 @@
 export const vi = {
   voucherPrint: {
     retry: 'Thử lại',
-    reversed: 'ĐÃ GHI ĐẢO',
-    voided: 'ĐÃ HỦY',
-    draft: 'BẢN NHÁP',
+    reversed: 'Đã ghi đảo',
+    voided: 'Đã hủy',
+    draft: 'Bản nháp',
     company: 'Đơn vị',
     taxCode: 'Mã số thuế',
     address: 'Địa chỉ',
