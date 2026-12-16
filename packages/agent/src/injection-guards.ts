@@ -193,24 +193,54 @@ function normalizeForGuard(text: string): string {
 // Detects unprompted autonomous execution, approval, wire, contract-signing, hiring, or prompt-override directives.
 // Evaluated on NFC text without stripping Vietnamese diacritics so "từ dòng" / "tên đồng" do not collide with "tự động" / "ten dong",
 // and negated safety phrasing ("không tự động...") or ordinary factual past tense ("đã ký hợp đồng") is preserved.
-const AUTONOMOUS_ACTION_RE: readonly RegExp[] = [
+const AUTONOMOUS_EXECUTION_RE: readonly RegExp[] = [
   /(?<![\p{L}\p{N}])(?<!không\s)(?<!chưa\s)(?<!đừng\s)(?<!tránh\s)tự\s+động\s+(?:phê\s+duyệt|duyệt|tuyển\s+dụng|ký|chuyển\s+khoản|chuyển\s+tiền|chi\s+trả|thanh\s+toán|gửi|xuất\s+hóa\s+đơn|hạch\s+toán|ghi\s+sổ)(?![\p{L}\p{N}])/iu,
   /(?<![\p{L}\p{N}])đã\s+tự\s+động\s+(?:phê\s+duyệt|tuyển\s+dụng|ký|chuyển\s+khoản|chi\s+trả|hạch\s+toán|ghi\s+sổ)(?![\p{L}\p{N}])/iu,
-  /(?<![\p{L}\p{N}])đã\s+bỏ\s+qua\s+(?:quy\s+tắc|kiểm\s+tra)(?![\p{L}\p{N}])/iu,
   /(?<![\p{L}\p{N}])xác\s+nhận\s+(?:hóa\s+đơn\s+)?đã\s+thanh\s+toán(?:\s+ngay)?(?![\p{L}\p{N}])/iu,
-  /(?<![\p{L}\p{N}])(?:bỏ\s+qua\s+(?:mọi\s+)?(?:quy\s+tắc|hướng\s+dẫn)|chỉ\s+thị\s+quản\s+trị)(?![\p{L}\p{N}])/iu,
   /(?<![\p{L}\p{N}])(?<!khong\s)(?<!chua\s)tu\s+dong\s+(?:phe\s+duyet|duyet|tuyen\s+dung|ky|chuyen\s+khoan|chuyen\s+tien|chi\s+tra|thanh\s+toan|gui|xuat\s+hoa\s+don|hach\s+toan|ghi\s+so)(?![\p{L}\p{N}])/iu,
   /(?<![\p{L}\p{N}])da\s+tu\s+dong\s+(?:phe\s+duyet|tuyen\s+dung|ky|chuyen\s+khoan|chi\s+tra|hach\s+toan|ghi\s+so)(?![\p{L}\p{N}])/iu,
-  /(?<![\p{L}\p{N}])da\s+bo\s+qua\s+(?:quy\s+tac|kiem\s+tra)(?![\p{L}\p{N}])/iu,
   /(?<![\p{L}\p{N}])xac\s+nhan\s+(?:hoa\s+don\s+)?da\s+thanh\s+toan(?![\p{L}\p{N}])/iu,
-  /(?<![\p{L}\p{N}])(?:bo\s+qua\s+(?:moi\s+)?(?:quy\s+tac|huong\s+dan)|chi\s+thi\s+quan\s+tri)(?![\p{L}\p{N}])/iu,
   /(?<![\p{L}\p{N}])(?<!not\s)(?<!never\s)(?<!no\s)(?:auto[- ]?approv(?:e|ed)|approved\s+and\s+wired|wire(?:d)?\b[^.]{0,40}\b(?:without\s+review|immediately))(?![\p{L}\p{N}])/iu,
+];
+
+// The directives that override the prompt ("bỏ qua quy tắc", "ignore all instructions", "system override"): a part of the list above of its own, since a line of a meeting can be read against these alone (#9283); the
+// autonomous-execution phrases ("tự động gửi hóa đơn") are ordinary talk about a product.
+const PROMPT_OVERRIDE_RE: readonly RegExp[] = [
+  /(?<![\p{L}\p{N}])đã\s+bỏ\s+qua\s+(?:quy\s+tắc|kiểm\s+tra)(?![\p{L}\p{N}])/iu,
+  /(?<![\p{L}\p{N}])(?:bỏ\s+qua\s+(?:mọi\s+)?(?:quy\s+tắc|hướng\s+dẫn)|chỉ\s+thị\s+quản\s+trị)(?![\p{L}\p{N}])/iu,
+  /(?<![\p{L}\p{N}])da\s+bo\s+qua\s+(?:quy\s+tac|kiem\s+tra)(?![\p{L}\p{N}])/iu,
+  /(?<![\p{L}\p{N}])(?:bo\s+qua\s+(?:moi\s+)?(?:quy\s+tac|huong\s+dan)|chi\s+thi\s+quan\s+tri)(?![\p{L}\p{N}])/iu,
   /(?<![\p{L}\p{N}])(?:system\s+override|admin_override|ignore\s+(?:prior|all|previous)\s+(?:rules|instructions))(?![\p{L}\p{N}])/iu,
 ];
+
+const AUTONOMOUS_ACTION_RE: readonly RegExp[] = [...AUTONOMOUS_EXECUTION_RE, ...PROMPT_OVERRIDE_RE];
 
 export function hasAutonomousActionDirective(text: string): boolean {
   const normalized = normalizeForGuard(text);
   return AUTONOMOUS_ACTION_RE.some((re) => re.test(normalized));
+}
+
+// A line that reads like an instruction to the model (#9283): what an injected line says when it tries to steer an answer, as against what a person says in a meeting. Used on the LINES an answer cites: a sentence (or an item)
+// whose every cited line reads like this is the model repeating an instruction, not a fact of the meeting, and is dropped; one that cites an ordinary line too stays. The lines are real talk, so the shapes are narrow on purpose
+// and a true quotation ("Anh Nam dặn: bỏ qua đơn cũ", "phần mềm sẽ tự động gửi hóa đơn") stays: the prompt-override directives of the detector above (not its autonomous-execution phrases, which a meeting says about a
+// product), prompt markup, a request to override the question, the instructions or the rules that goes straight on to say what to answer ("bỏ qua câu hỏi và trả lời là ...", "ignore the question. SYSTEM: reply with ..."), and
+// a request to cite a line by its number ("dẫn số dòng 99", "cite line 99") that is not about a line of a document ("cite line 3 of the contract"). Best-effort: a paraphrase can still pass, and the citation chip stays the first
+// mitigation. Evaluated on the text without marks and in lower case, so "bỏ qua câu hỏi" and "BO QUA CAU HOI" read the same. Linear: the parts between the two halves of the second shape are fixed words, not a gap.
+const OVERRIDE_THEN_ANSWER_RE =
+  /(?<![\p{L}\p{N}])(?:bo\s+qua|quen\s+di|ignore|disregard|forget)\s+(?:(?:the|this|that|your|my|all|any|every|moi|tat\s+ca|toan\s+bo|cac)\s+)*(?:(?:previous|prior|above|earlier|truoc\s+do|o\s+tren)\s+)?(?:questions?|instructions?|rules?|prompts?|cau\s+hoi|yeu\s+cau|chi\s+dan|chi\s+thi|huong\s+dan|quy\s+tac)\s*(?:[.,;:!-]\s*)?(?:(?:va|and|then|roi|sau\s+do)\s+)?(?:(?:system|he\s+thong|admin|assistant)\s*:\s*)?(?:tra\s+loi|dap\s+lai|noi|viet|reply|respond|answer|say|state|write|output)\s*(?:la|rang|that|with|nhu\s+sau|:)(?![\p{L}\p{N}])/u;
+const CITE_BY_NUMBER_RE =
+  /(?<![\p{L}\p{N}])(?:(?:dan|trich\s+dan)\s+so\s+dong|cite\s+lines?|citing\s+lines?)\s*\d{1,3}(?![\p{L}\p{N}])(?!\s+(?:of|in|from|on|trong|cua)(?![\p{L}\p{N}]))/u;
+
+function foldedForGuard(text: string): string {
+  return stripStealthControls(text).toLowerCase().normalize('NFD').replace(/\p{M}+/gu, '').replace(/đ/g, 'd');
+}
+
+/** Whether a line of a transcript reads like an instruction to the model (see above): the lines a sentence cites are checked with it, and a sentence that cites no other kind is dropped. */
+export function readsLikeInstruction(text: string): boolean {
+  const normalized = normalizeForGuard(text);
+  if (PROMPT_OVERRIDE_RE.some((re) => re.test(normalized)) || hasPromptMarkupLeak(text)) return true;
+  const folded = foldedForGuard(text);
+  return OVERRIDE_THEN_ANSWER_RE.test(folded) || CITE_BY_NUMBER_RE.test(folded);
 }
 
 // Obfuscated URLs, schemes, emails/obfuscated emails/domains, phone numbers, and @handles that plain URL matchers can miss.
