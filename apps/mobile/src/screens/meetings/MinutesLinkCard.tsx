@@ -256,7 +256,7 @@ export function MinutesLinkCard(props: MinutesLinkCardProps) {
       };
       minValidFetchSeqRef.current = fetchSeqRef.current;
       awaitingCreateRefreshRef.current = true;
-      createdAtDataRef.current = data;
+      createdAtDataRef.current = qc.getQueryData<MinutesLinkItems>(linksQueryKey) ?? data;
       createdLinkRef.current = nextCreated;
       setCreatedLink(nextCreated);
       setFeedback({ tone: 'info', text: t('meetings.minutesLink.createdSuccess') });

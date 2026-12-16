@@ -43,7 +43,7 @@ function makeMeetingSummary(id: string, title: string): MeetingListItem {
     liveNotes: false,
     summaryTemplate: 'general',
     place: null,
-    audioRetentionDate: null,
+    audioRetentionDate: '2026-12-31',
     textRetentionDate: null,
     hasAudio: true,
     hasVideo: false,
@@ -565,7 +565,17 @@ describe('mobile MinutesLinkCard remote revoke and disabled sharing reconciliati
     expect(
       reconcileCreatedMinutesLink(createdLink, {
         enabled: true,
-        items: [{ ...items[0]!, state: 'expired', revokedAt: null }],
+        items: [
+          {
+            id: LINK_1,
+            state: 'expired',
+            createdAt: '2026-12-10T08:00:00.000Z',
+            expiresAt: '2027-01-09T08:00:00.000Z',
+            revokedAt: null,
+            views: 1,
+            firstViewedAt: '2026-12-10T08:15:00.000Z',
+          },
+        ],
       }),
     ).toBeNull();
     expect(reconcileCreatedMinutesLink(createdLink, { enabled: true, items: [] })).toBeNull();
