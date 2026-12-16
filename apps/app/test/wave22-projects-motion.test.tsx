@@ -2128,9 +2128,47 @@ describe('Wave 22 Slice 3 (#9216): Popover pickers, Drag-lift & Column isolation
     expect(rpcControls.toastCalls).toHaveLength(0);
     expect(invalidateSpy).not.toHaveBeenCalled();
 
-    // Also verify helper rollback functions never recreate cleared snapshots when cache was wiped directly.
+    // 4) Calendar reschedule (onRescheduleTask) must not recreate cleared cache or leak toast after enterOrg().
+    rpcControls.currentOrg = 'org-a';
+    rpcControls.toastCalls.length = 0;
+    const calTask = makeTask({ id: 'detail-c-1', title: 'Unscheduled A', due: null });
+    rpcControls.queryClient.setQueryData(boardKey, makeBoard([calTask]));
+    const setDatesDef = createDeferred<unknown>();
+    rpcControls.setTaskDatesQueue.push(() => setDatesDef.promise);
+
+    await act(async () => {
+      root.render(wrap('vi', <ProjectDetailView key="cal-org-a" initialView="calendar" />));
+    });
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="calendar-unscheduled-toggle"]')!);
+    });
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="calendar-schedule-trigger-detail-c-1"]')!);
+    });
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="calendar-quick-date-today"]')!);
+    });
+    expect(rpcControls.setTaskDatesCalls).toHaveLength(1);
+    expect(rpcControls.queryClient.getQueryData<ProjectBoard>(boardKey)?.tasks[0]?.due).not.toBeNull();
+
+    await rpcControls.queryClient.cancelQueries();
+    rpcControls.queryClient.clear();
+    rpcControls.currentOrg = 'org-b';
+    invalidateSpy.mockClear();
+
+    await act(async () => {
+      setDatesDef.reject(new Error('org-a reschedule failed'));
+      await flushAsync();
+    });
+    expect(rpcControls.queryClient.getQueryData(boardKey)).toBeUndefined();
+    expect(rpcControls.toastCalls).toHaveLength(0);
+    expect(invalidateSpy).not.toHaveBeenCalled();
+
+    // 5) Verify helper rollback functions never recreate cleared snapshots when cache was wiped directly.
+    const orgBCleanTask = makeTask({ id: 'detail-b-2', title: 'Task B Clean', priority: 'high' });
+    rpcControls.queryClient.setQueryData(boardKey, makeBoard([orgBCleanTask]));
     const fieldCtx = applyOptimisticTaskFieldPatch(rpcControls.queryClient, {
-      taskId: orgBTask.id,
+      taskId: orgBCleanTask.id,
       projectId: PROJECT_ID,
       field: 'priority',
       patch: { priority: 'urgent' },
@@ -2138,7 +2176,7 @@ describe('Wave 22 Slice 3 (#9216): Popover pickers, Drag-lift & Column isolation
     });
     const removedCtx = applyOptimisticTaskRemove(rpcControls.queryClient, {
       projectId: PROJECT_ID,
-      taskId: orgBTask.id,
+      taskId: orgBCleanTask.id,
       originOrg: 'org-b',
     });
     rpcControls.queryClient.clear();

@@ -1568,6 +1568,7 @@ export function ProjectSpreadsheetView({
         return (
           <InlineAssigneeEditor
             task={task}
+            projectId={projectId}
             seats={seats}
             canEdit={canEdit}
             variant="list"
@@ -1578,6 +1579,7 @@ export function ProjectSpreadsheetView({
         return (
           <InlineDueDateEditor
             task={task}
+            projectId={projectId}
             canEdit={canEdit}
             variant="list"
             onDueSaved={onDueSaved}

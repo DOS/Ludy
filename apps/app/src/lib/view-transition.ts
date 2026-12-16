@@ -209,10 +209,12 @@ export function runViewTransition(
       updateFailed = true;
       throw err;
     }
-    if (cardMorph) {
-      applyCardTransitionNames(resolveScopeRoot(options?.root, doc), touched);
+    if (mySeq === activeTransitionSeq) {
+      if (cardMorph) {
+        applyCardTransitionNames(resolveScopeRoot(options?.root, doc), touched);
+      }
+      applyFocusTarget(options?.focusTarget);
     }
-    applyFocusTarget(options?.focusTarget);
   };
 
   try {
