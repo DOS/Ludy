@@ -13,6 +13,7 @@ import type {
   CrmEnrichmentCandidate,
   CrmEnrichmentCoverageOutput,
   CrmEnrichmentDyHintOutput,
+  CrmEnrichmentPreviewOutput,
   CrmEnrichmentWebsiteProbeOutput,
   CrmHygieneSummaryOutput,
   EnrichmentField,
@@ -35,6 +36,7 @@ import {
 import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
+import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { SegmentedControl, SegmentedControlItem } from '@ludy/ui/components/segmented-control';
 import {
   Sheet,
@@ -45,61 +47,18 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@ludy/ui/components/sheet';
+import { Skeleton } from '@ludy/ui/components/skeleton';
 import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
+import { cn } from '@ludy/ui/lib/utils';
 import { ConfirmDialog } from './confirm-dialog.tsx';
 import { isCrmAiEnabled } from './crm-hygiene-badge.tsx';
 import { FollowupDraftAction } from './followup-draft.tsx';
-import { Empty, ErrorText, LoadError } from './ui.tsx';
+import { CoworkerAttribution, ProposalSurface } from './proposal-surface.tsx';
+import { CardSkeleton, Empty, ErrorText, ListSkeleton, LoadError, Notice } from './ui.tsx';
 import { refreshParties } from './party-edit.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
-
-function UsersIcon({ className }: { className?: string }) {
-  return (
-    <svg className={className} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <circle cx="6" cy="5.5" r="2.25" />
-      <path d="M2 13a4 4 0 0 1 8 0" />
-      <circle cx="11.5" cy="6" r="1.75" />
-      <path d="M11.5 10.5c1.4 0 2.5.9 2.5 2.5" />
-    </svg>
-  );
-}
-
-function BuildingIcon({ className }: { className?: string }) {
-  return (
-    <svg className={className} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M3 14V3.5A1.5 1.5 0 0 1 4.5 2h7A1.5 1.5 0 0 1 13 3.5V14" />
-      <path d="M1.5 14h13M6 5h1M9 5h1M6 8h1M9 8h1M6.5 14v-3h3v3" />
-    </svg>
-  );
-}
-
-function GlobeIcon({ className }: { className?: string }) {
-  return (
-    <svg className={className} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <circle cx="8" cy="8" r="6" />
-      <path d="M2 8h12M8 2a9 9 0 0 1 0 12M8 2a9 9 0 0 0 0 12" />
-    </svg>
-  );
-}
-
-function ShieldCheckIcon({ className }: { className?: string }) {
-  return (
-    <svg className={className} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M8 1.5 13 3.5V7.5c0 3.2-2.1 5.4-5 7-2.9-1.6-5-3.8-5-7V3.5L8 1.5Z" />
-      <path d="m5.75 8 1.5 1.5 3-3" />
-    </svg>
-  );
-}
-
-function SparklesIcon({ className }: { className?: string }) {
-  return (
-    <svg className={className} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M8 2 9.4 6.6 14 8l-4.6 1.4L8 14l-1.4-4.6L2 8l4.6-1.4L8 2Z" />
-    </svg>
-  );
-}
 
 function clampPct(value: number): number {
   if (!Number.isFinite(value)) return 0;
@@ -281,17 +240,30 @@ function PreviewEnrichSheet({
     onMutate: () => {
       setApplyError(null);
     },
-    onSuccess: (res) => {
+    onSuccess: (res, selected) => {
+      const selectedIdSet = new Set(selected.map((s) => s.id));
+      const previewSnapshots = queryClient.getQueriesData<CrmEnrichmentPreviewOutput>({
+        queryKey: orpc.crm.enrichment.preview.key(),
+      });
+      for (const [key, snapshot] of previewSnapshots) {
+        if (!snapshot || !Array.isArray(snapshot.items)) continue;
+        queryClient.setQueryData<CrmEnrichmentPreviewOutput>(key, {
+          ...snapshot,
+          items: snapshot.items.filter((item) => !selectedIdSet.has(item.id)),
+        });
+      }
       clearSelection();
-      void queryClient.invalidateQueries({ queryKey: orpc.crm.enrichment.coverage.key() });
-      void queryClient.invalidateQueries({ queryKey: orpc.crm.enrichment.hygiene.key() });
-      void queryClient.invalidateQueries({ queryKey: orpc.crm.enrichment.preview.key() });
       refreshParties();
       onApplied(res.appliedCount);
       onOpenChange(false);
     },
     onError: (err) => {
       setApplyError(errorMessage(err));
+    },
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: orpc.crm.enrichment.coverage.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.crm.enrichment.hygiene.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.crm.enrichment.preview.key() });
     },
   });
 
@@ -350,7 +322,7 @@ function PreviewEnrichSheet({
           )}
 
           {preview.isLoading ? (
-            <p className="text-sm text-muted-foreground">{t('loading')}</p>
+            <ListSkeleton rows={3} />
           ) : preview.error ? (
             <LoadError error={preview.error} refetch={preview.refetch} isFetching={preview.isFetching} />
           ) : items.length === 0 ? (
@@ -389,7 +361,7 @@ function PreviewEnrichSheet({
                           <Badge variant="outline">{t(`sources.${item.source}`)}</Badge>
                           {item.isHumanVerified && (
                             <Badge variant="secondary" className="gap-1">
-                              <ShieldCheckIcon className="size-3" />
+                              <NavIcon name="signVerify" className="size-3" />
                               {t('preview.verifiedBadge')}
                             </Badge>
                           )}
@@ -435,6 +407,7 @@ function PreviewEnrichSheet({
           <Button
             type="button"
             className={PHONE_TARGET}
+            loading={applyMutation.isPending}
             disabled={chosenItems.length === 0 || applyMutation.isPending}
             onClick={() => applyMutation.mutate(chosenItems)}
             data-testid="enrichment-apply-button"
@@ -609,13 +582,38 @@ function HygieneShieldCard({
     onMutate: () => {
       setShieldError(null);
     },
-    onSuccess: (res) => {
+    onSuccess: (res, { risk }) => {
       if (!res) return;
+      if (risk.registeredAddress) {
+        const hygieneSnapshots = queryClient.getQueriesData<CrmHygieneSummaryOutput>({
+          queryKey: orpc.crm.enrichment.hygiene.key(),
+        });
+        for (const [key, snapshot] of hygieneSnapshots) {
+          if (!snapshot || !Array.isArray(snapshot.mstRisks)) continue;
+          let decremented = false;
+          const nextRisks = snapshot.mstRisks.map((item) => {
+            if (item.partyId !== risk.partyId || item.cacheId !== risk.cacheId) return item;
+            if (item.addressDrifted) decremented = true;
+            return {
+              ...item,
+              storedAddress: risk.registeredAddress,
+              addressDrifted: false,
+            };
+          });
+          queryClient.setQueryData<CrmHygieneSummaryOutput>(key, {
+            ...snapshot,
+            mstRisks: nextRisks,
+            summary: {
+              ...snapshot.summary,
+              mstAddressDriftCount: decremented
+                ? Math.max(0, snapshot.summary.mstAddressDriftCount - 1)
+                : snapshot.summary.mstAddressDriftCount,
+            },
+          });
+        }
+      }
       setConfirmVerifiedMst(null);
       onApplied(res.appliedCount);
-      void queryClient.invalidateQueries({ queryKey: orpc.crm.enrichment.coverage.key() });
-      void queryClient.invalidateQueries({ queryKey: orpc.crm.enrichment.hygiene.key() });
-      void queryClient.invalidateQueries({ queryKey: orpc.crm.enrichment.preview.key() });
       refreshParties();
     },
     onError: (err, vars) => {
@@ -625,6 +623,11 @@ function HygieneShieldCard({
         return;
       }
       setShieldError(errorMessage(err));
+    },
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: orpc.crm.enrichment.coverage.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.crm.enrichment.hygiene.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.crm.enrichment.preview.key() });
     },
   });
 
@@ -640,7 +643,7 @@ function HygieneShieldCard({
       <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div className="space-y-1">
           <CardTitle className="flex items-center gap-2">
-            <ShieldCheckIcon className="size-4 text-primary" />
+            <NavIcon name="signVerify" className="size-4 text-primary" />
             <span>{t('shield.title')}</span>
           </CardTitle>
           <CardDescription>{t('shield.subtitle')}</CardDescription>
@@ -668,9 +671,7 @@ function HygieneShieldCard({
       <CardContent className="space-y-4">
         {shieldError && <ErrorText>{shieldError}</ErrorText>}
         {hygiene.isLoading ? (
-          <p className="text-xs text-muted-foreground" role="status">
-            {t('shield.loading')}
-          </p>
+          <ListSkeleton rows={2} />
         ) : hygiene.error ? (
           <LoadError error={hygiene.error} refetch={hygiene.refetch} isFetching={hygiene.isFetching} />
         ) : !data ? (
@@ -759,14 +760,18 @@ function HygieneShieldCard({
                     <ul className="space-y-2">
                       {mstRisks.map((risk) => {
                         const statusRisk = isMstRiskStatus(risk.mstStatus);
+                        const isApplyingThis =
+                          applyAddress.isPending && applyAddress.variables?.risk.partyId === risk.partyId;
                         return (
                           <li
                             key={`${risk.partyId}:${risk.cacheId}`}
-                            className={`space-y-2 rounded-lg border p-3 text-sm ${
+                            className={cn(
+                              'space-y-2 rounded-lg border p-3 text-sm motion-safe:transition-[opacity,background-color] motion-safe:duration-150',
                               statusRisk
                                 ? 'border-destructive/40 bg-destructive/10'
-                                : 'border-warning/40 bg-warning/10'
-                            }`}
+                                : 'border-warning/40 bg-warning/10',
+                              isApplyingThis && 'opacity-70',
+                            )}
                             data-testid="shield-mst-item"
                           >
                             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -906,8 +911,18 @@ export function CrmEnrichmentPanel({
 
   if (coverage.isLoading) {
     return (
-      <div className="space-y-4" data-testid="enrichment-loading">
-        <p className="text-sm text-muted-foreground">{t('loading')}</p>
+      <div className="space-y-4" data-testid="enrichment-loading" aria-busy="true">
+        <span className="sr-only">{t('loading')}</span>
+        <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+          {[0, 1, 2, 3].map((i) => (
+            <Skeleton key={i} className="h-20 rounded-xl" />
+          ))}
+        </div>
+        <div className="grid gap-4 md:grid-cols-2">
+          <CardSkeleton />
+          <CardSkeleton />
+        </div>
+        <CardSkeleton />
       </div>
     );
   }
@@ -943,11 +958,12 @@ export function CrmEnrichmentPanel({
               variant="outline"
               size="sm"
               className={PHONE_TARGET}
+              loading={askDy.isPending}
               onClick={() => askDy.mutate()}
               disabled={askDy.isPending || totalAnalyzed === 0}
               data-testid="enrichment-ask-dy"
             >
-              <SparklesIcon className="size-3.5" />
+              <NavIcon name="appAi" className="size-3.5" />
               {askDy.isPending ? t('dy.asking') : t('dy.ask')}
             </Button>
             <Button
@@ -958,7 +974,7 @@ export function CrmEnrichmentPanel({
               onClick={() => setWebsiteOpen(true)}
               data-testid="enrichment-open-website"
             >
-              <GlobeIcon className="size-3.5" />
+              <NavIcon name="search" className="size-3.5" />
               {t('actions.websiteProbe')}
             </Button>
             <Button
@@ -975,24 +991,28 @@ export function CrmEnrichmentPanel({
       </div>
 
       {statusNotice && (
-        <p className="rounded-lg border border-border bg-muted/40 px-3 py-2 text-sm text-foreground" role="status">
-          {statusNotice}
-        </p>
+        <Notice>
+          <span className="motion-safe:animate-in motion-safe:fade-in-0 duration-150">{statusNotice}</span>
+        </Notice>
       )}
 
       {dyError && <ErrorText>{dyError}</ErrorText>}
 
       {dyHint && (
-        <Card padding="sm" data-testid="enrichment-dy-card">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <SparklesIcon className="size-4 text-primary" />
-              <span className="text-sm font-medium text-foreground">{t('dy.title')}</span>
-              <Badge variant="outline">{t('dy.draftBadge')}</Badge>
-            </div>
-          </div>
+        <ProposalSurface
+          proposed={dyHint.ai === 'ok'}
+          className="space-y-2.5"
+          data-testid="enrichment-dy-card"
+        >
+          <CoworkerAttribution
+            coworker="sales"
+            title={t('dy.title')}
+            badgeLabel={t('dy.draftBadge')}
+            badgeVariant="outline"
+            tag={dyHint.ai === 'ok' ? 'ai' : null}
+          />
           {dyHint.ai !== 'ok' ? (
-            <p className="text-xs text-muted-foreground">
+            <p className="text-xs text-muted-foreground" role="status">
               {t(`dy.states.${dyHint.ai}`)}
             </p>
           ) : dyHint.summary ? (
@@ -1012,7 +1032,7 @@ export function CrmEnrichmentPanel({
           ) : (
             <p className="text-xs text-muted-foreground">{t('dy.empty')}</p>
           )}
-        </Card>
+        </ProposalSurface>
       )}
 
       {/* Attribution KPI Strip */}
@@ -1057,7 +1077,7 @@ export function CrmEnrichmentPanel({
           <CardHeader>
             <CardTitle className="flex items-center justify-between gap-2">
               <span className="inline-flex items-center gap-2">
-                <UsersIcon className="size-4 text-muted-foreground" />
+                <NavIcon name="customers" className="size-4 text-muted-foreground" />
                 {t('summary.contactsTitle')}
               </span>
               <Badge variant="secondary" className="tabular-nums">
@@ -1083,7 +1103,7 @@ export function CrmEnrichmentPanel({
           <CardHeader>
             <CardTitle className="flex items-center justify-between gap-2">
               <span className="inline-flex items-center gap-2">
-                <BuildingIcon className="size-4 text-muted-foreground" />
+                <NavIcon name="companies" className="size-4 text-muted-foreground" />
                 {t('summary.companiesTitle')}
               </span>
               <Badge variant="secondary" className="tabular-nums">

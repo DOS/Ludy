@@ -166,6 +166,8 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.template_version',
   // #542 (Email E5, step 1): subscription topics.
   'ludy_email.topic',
+  // #9174 (Cross-App Deep Linking Wave 1A-2, step 0; Refs #9093): the link of a posted ad invoice to its journal voucher (unique per invoice, freed on reversal). Lands before its table.
+  'ludy_finance.ad_invoice_posting',
   // #8168: ludy_finance.bank_line_voucher_link graduated to active RLS checks.
   // #7918 -> #7929 (Wave 65a, step 1; Refs #7892): ludy_finance.expense_budget, ludy_finance.recurring_expense_generation, and ludy_finance.recurring_expense_template graduated to active RLS checks.
   // #7986 -> #7990 (Wave 66c, step 1; Refs #7895): ludy_finance.export_template graduated to active RLS checks.
@@ -1579,6 +1581,8 @@ const openingEntries = new Map<string, string>();
 // A bank-line voucher link (#8168) requires an unlinked posted bank voucher whose journal_entry already exists (tenant roles hold no INSERT on journal_entry). The first factory call for an org (beforeAll, as admin)
 // seeds both the linked voucher and one spare unlinked posted voucher cached here; every later probe links a fresh bank_line to the cached spare voucher and rolls back.
 const bankLineLinkProbeVouchers = new Map<string, string>();
+// An ad invoice posting (#9174) names a posted journal voucher (tenant roles hold no INSERT on journal_entry) and its proposal: the first factory call for an org (beforeAll, as admin) seeds both and caches them here.
+const adInvoicePostingProbeRefs = new Map<string, { voucher: string; proposal: string }>();
 const journalEntry = (org: string, id: string): Row => ({
   table: 'ludy_finance.journal_entry',
   values: { org_id: org, id, entry_date: '2026-10-01', description: 'rls matrix', source_type: 'rls.matrix', source_id: randomUUID() },
@@ -3004,6 +3008,34 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     make: (o) => ({
       row: { org_id: o.id, id: randomUUID(), token_sha256: hex64() },
     }),
+  },
+  // #9174 (Cross-App Deep Linking Wave 1A-2, step 0; docs/plan/cross-app-deep-linking.md 4.2): the link of an ad invoice (ludy_ads.ad_invoice, by id only, no cross-schema
+  // foreign key) to the journal voucher its approved proposal posted. One row per invoice (UNIQUE (org_id, ad_invoice_id)), so every row gets an invoice id of its own; the entity is
+  // filled by b_legal_entity (the org's default). The voucher (with its balanced entry) and the proposal are real rows, so the probe stays valid whether or not the migration adds
+  // foreign keys to them. Tenant roles hold no INSERT on journal_entry or journal_line, so the first call for an org (the seed, as the database owner) writes them and every later
+  // probe names the cached voucher and proposal, which any number of links may share. Lands in PENDING_TABLES before its migration.
+  'ludy_finance.ad_invoice_posting': {
+    make: (o) => {
+      const row = (seeded: { voucher: string; proposal: string }) => ({ org_id: o.id, id: randomUUID(), ad_invoice_id: randomUUID(), journal_voucher_id: seeded.voucher, proposal_id: seeded.proposal });
+      const cached = adInvoicePostingProbeRefs.get(o.id);
+      if (cached) return { setup: [], row: row(cached) };
+      const seeded = { voucher: randomUUID(), proposal: randomUUID() };
+      const entry = randomUUID();
+      adInvoicePostingProbeRefs.set(o.id, seeded);
+      return {
+        setup: [
+          { table: 'ludy_finance.journal_voucher', values: { org_id: o.id, id: seeded.voucher, voucher_date: '2026-10-01', description: 'RLS matrix ad invoice' } },
+          { table: 'ludy_finance.journal_entry', values: { ...journalEntry(o.id, entry).values, source_type: 'finance.journal_voucher', source_id: seeded.voucher } },
+          balancingLine(o.id, entry, 1, 'debit'),
+          balancingLine(o.id, entry, 2, 'credit'),
+          {
+            table: 'ludy_kernel.proposal',
+            values: { org_id: o.id, id: seeded.proposal, kind: 'rls.matrix', command: 'rls.matrix', status: 'rejected', title: 'RLS matrix', payload: '{}' },
+          },
+        ],
+        row: row(seeded),
+      };
+    },
   },
   // The number of a bank account (#2183): the digits a statement file names, recorded on a bank account of an entity (the
   // org's default, by its trigger) so a statement matches without a bank feed. One number per org (a unique key), so every

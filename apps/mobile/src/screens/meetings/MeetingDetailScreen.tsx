@@ -473,7 +473,11 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
           .catch(() => undefined);
       }
 
-      await qc.invalidateQueries({ queryKey: detailQueryKey, exact: true });
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: detailQueryKey, exact: true }),
+        qc.invalidateQueries({ queryKey: ['meetings', 'open-actions', serverUrl, orgSlug] }),
+        qc.invalidateQueries({ queryKey: ['meetings', 'prep', serverUrl, orgSlug] }),
+      ]);
     } finally {
       if (acceptingItemRef.current === item.id) {
         acceptingItemRef.current = null;
@@ -626,7 +630,11 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       }
 
       if (accepted > 0) {
-        await qc.invalidateQueries({ queryKey: detailQueryKey, exact: true });
+        await Promise.all([
+          qc.invalidateQueries({ queryKey: detailQueryKey, exact: true }),
+          qc.invalidateQueries({ queryKey: ['meetings', 'open-actions', serverUrl, orgSlug] }),
+          qc.invalidateQueries({ queryKey: ['meetings', 'prep', serverUrl, orgSlug] }),
+        ]);
       }
     } finally {
       if (acceptingItemRef.current === '__bulk__') {

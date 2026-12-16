@@ -16,3 +16,38 @@ export function focusedSegment<T extends { startSeconds: number; speakerLabel: s
   const who = folded(focus.speaker);
   return atSecond.find((s) => folded(s.speakerLabel) === who) ?? atSecond[0];
 }
+
+/**
+ * Finds the active transcript segment for playback time `currentTimeSeconds` (the segment with the largest
+ * `startSeconds <= currentTimeSeconds` whose window contains `currentTimeSeconds`).
+ */
+export function activeTranscriptSegment<T extends { id: string; startSeconds: number; endSeconds?: number | undefined }>(
+  segments: readonly T[],
+  currentTimeSeconds: number | null | undefined,
+): T | undefined {
+  if (currentTimeSeconds === null || currentTimeSeconds === undefined || !Number.isFinite(currentTimeSeconds) || currentTimeSeconds < 0) {
+    return undefined;
+  }
+  let maxStarted = -Infinity;
+  for (const seg of segments) {
+    if (Number.isFinite(seg.startSeconds) && seg.startSeconds <= currentTimeSeconds && seg.startSeconds > maxStarted) {
+      maxStarted = seg.startSeconds;
+    }
+  }
+  if (maxStarted === -Infinity) return undefined;
+
+  let match: T | undefined;
+  for (const seg of segments) {
+    if (!Number.isFinite(seg.startSeconds) || seg.startSeconds > currentTimeSeconds) continue;
+    const hasWindow = seg.endSeconds !== undefined && Number.isFinite(seg.endSeconds) && seg.endSeconds > seg.startSeconds;
+    if (hasWindow) {
+      if (currentTimeSeconds > (seg.endSeconds as number)) continue;
+    } else if (seg.startSeconds < maxStarted) {
+      continue;
+    }
+    if (!match || seg.startSeconds >= match.startSeconds) {
+      match = seg;
+    }
+  }
+  return match;
+}

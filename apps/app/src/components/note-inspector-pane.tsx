@@ -87,6 +87,7 @@ export interface NoteInspectorPaneProps {
   onOpenHistory?: (() => void) | undefined;
   onOpenSaveTemplate?: (() => void) | undefined;
   onOpenStandardizeSop?: (() => void) | undefined;
+  onOpenProjectKickoff?: (() => void) | undefined;
 }
 
 export function NoteInspectorPaneEmpty({
@@ -194,6 +195,7 @@ export function NoteInspectorPane({
   onOpenHistory,
   onOpenSaveTemplate,
   onOpenStandardizeSop,
+  onOpenProjectKickoff,
 }: NoteInspectorPaneProps) {
   const t = useTranslations('notes');
   const f = useFormat();
@@ -521,6 +523,35 @@ export function NoteInspectorPane({
                     <span>{t('sopVy.triggerButton')}</span>
                   </Button>
                 </div>
+              )}
+              {projectsInstalled() && writer && onOpenProjectKickoff && (
+                <section
+                  className="space-y-2 rounded-lg border border-border bg-card p-3.5"
+                  aria-labelledby={`note-inspector-kickoff-heading-${note.id}`}
+                  data-testid="note-inspector-kickoff-project-card"
+                >
+                  <div className="space-y-1">
+                    <h3
+                      id={`note-inspector-kickoff-heading-${note.id}`}
+                      className="text-sm font-medium text-foreground"
+                    >
+                      {t('projectKickoff.inspectorTitle')}
+                    </h3>
+                    <p className="text-xs text-muted-foreground">{t('projectKickoff.inspectorHint')}</p>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={locked}
+                    onClick={onOpenProjectKickoff}
+                    className="w-full justify-start gap-1.5 max-md:min-h-11"
+                    data-testid="note-inspector-kickoff-project-btn"
+                  >
+                    <ProjectIcon name="board" className="size-3.5" />
+                    <span>{t('projectKickoff.triggerAction')}</span>
+                  </Button>
+                </section>
               )}
               {projectsInstalled() && writer && (
                 <NoteTaskProposals

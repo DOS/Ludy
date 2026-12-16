@@ -221,3 +221,20 @@ describe('the card of the deal board (#3648)', () => {
     expect(render(undefined, 'en', withCard({ expectedClose: '2020-01-31' }))).toContain('Overdue, expected to close 31/01/2020');
   });
 });
+
+describe('the UX upgrades of the deal board (#9225)', () => {
+  it('adds horizontal scroll fade, per-column content-visibility containment, tabular counts, 44px mobile Show all, and lifted drag card classes', () => {
+    const html = render(() => undefined);
+    expect(html).toMatch(/scroll-fade-x[^>]*data-testid="deal-board"|data-testid="deal-board"[^>]*scroll-fade-x/);
+    const col = column(html, 'Mới');
+    expect(col).toContain('[content-visibility:auto]');
+    expect(col).toContain('[contain-intrinsic-size:auto_280px_auto_520px]');
+    expect(col).toContain('not-supports-[content-visibility:auto]:[contain:layout_style_paint]');
+    expect(col).toContain('tabular-nums');
+    expect(column(html, 'Thắng')).toContain('max-md:min-h-11');
+    expect(col).toContain('data-[dragging=true]:shadow-sm');
+    expect(col).toContain('motion-safe:data-[dragging=true]:-translate-y-0.5');
+    expect(col).toContain('motion-safe:data-[dragging=true]:scale-[1.01]');
+    expect(col).toContain('motion-safe:transition-[transform,box-shadow,opacity,border-color]');
+  });
+});

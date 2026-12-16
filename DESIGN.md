@@ -1,7 +1,7 @@
 ---
 name: "Ludy"
-version: "4.6"
-date: "2026-12-09"
+version: "4.7"
+date: "2026-12-16"
 # Machine-readable tokens of the design system, for design tools and coding agents. Everything outside `rules` is copied
 # from the CSS files and checked against them by tools/test/design-tokens.test.ts, so it cannot drift: when a value here
 # and the CSS disagree, the CSS is right and this block is fixed. `rules` holds the values that DESIGN.md decides in prose
@@ -296,7 +296,7 @@ layout:
 motion:
   # The ambient loop of the hero chart (site) and what prefers-reduced-motion: reduce does (both files).
   site-travel-up: "3.6s ease-in-out infinite"
-  app-reduced-animation-duration: "0.01ms"
+  app-reduced-transition-duration: "80ms"
   site-reduced-animation-duration: "1ms"
 parity:
   # Each marketing token and the app token it equals, in both themes (DESIGN.md 3.1). The exceptions are listed.
@@ -349,9 +349,11 @@ rules:
 
 # Ludy design system and UI/UX guidelines
 
-Version 4.6 (2026-12-09). Applies to the marketing site (`apps/web`, ludy.vn), the web app (`apps/app`) and the component package (`packages/ui`). Written for engineers, designers and coding agents. The machine-readable tokens are the block at the top of this file; the research behind each rule, with sources and measurements, is summarized in [docs/design/ui-ux-research-2026-10.vi.html](docs/design/ui-ux-research-2026-10.vi.html).
+Version 4.7 (2026-12-16). Applies to the marketing site (`apps/web`, ludy.vn), the web app (`apps/app`) and the component package (`packages/ui`). Written for engineers, designers and coding agents. The machine-readable tokens are the block at the top of this file; the research behind each rule, with sources and measurements, is summarized in [docs/design/ui-ux-research-2026-10.vi.html](docs/design/ui-ux-research-2026-10.vi.html).
 
 ## What changed since 3.0 (2026-10-18)
+
+- **Zero-bloat Motion & Modern Web Guidance standards (4.7, [#9197](https://github.com/DOS/Ludy/issues/9197), [plan](docs/plan/ui-ux-modernization.md)).** Updated §3.6 and §10 to codify Ludy's UI/UX Modernization standards (owner approved Option A1 on 2026-12-16): zero heavy JS animation libraries, GPU-compositor-only motion (`transform`, `translate`, `scale`, `opacity`), inline `linear()` spring easing with `ease-out` fallback, `@starting-style` + `transition-behavior: allow-discrete` + `overlay` for top-layer overlays, per-rule `prefers-reduced-motion` (retiring global `0.01ms`/`1ms` hacks in Packages 1 and 4 while keeping essential spinners turning), progressive browser fallback policy, and mandatory `pnpx modern-web-guidance@latest search` / `retrieve` before UI changes.
 
 - **World-class SaaS visual rhythm, layout primitives, copy budgets, and CI ratchets (4.6, [#7771](https://github.com/DOS/Ludy/issues/7771)).** Added §4.7 codifying the Linear/Notion/Attio/Stripe/Rippling/Documenso visual rhythm (`PageCanvas`, `EntityHeaderBar`, `AppSidebarTree`, `InfoPopover`, `StatStrip`, `FilterBar`, `CopyField`, `DisclosureCard`), strict inline copy budgets (`<= 75 char` 1-line subtitle, `<= 140 char` inline strings, deep rules in `InfoPopover`), zero-allowlist ban on leaked issue IDs and dev jargon, and two fast CI ratchets (`tools/ci/ui-primitives-ratchet.mjs` and `tools/ci/i18n-copy-ratchet.mjs`) wired into `pnpm lint`.
 
@@ -401,6 +403,7 @@ The owner's picks and the product owner's rulings, kept with their dates. A late
 | 2026-12-06 | Owner decision ([#6747](https://github.com/DOS/Ludy/issues/6747), PO popup): the AI surfaces of Ads and Social show which coworker made the content, through the shared `<CoworkerAttribution>` header, as every other non-inbox AI surface does. | 5.6 |
 | 2026-12-12 | Owner decisions ([#1210](https://github.com/DOS/Ludy/issues/1210#issuecomment-7654122487), [#1210](https://github.com/DOS/Ludy/issues/1210#issuecomment-7654136010), popup A1): **Vy** (`gm`) is the ONLY user-facing conversational Q&A and task-dispatch interface across all Ludy apps (users ask Vy and can delegate tasks to Vy, who coordinates and dispatches work to hired operational coworkers when the org hires that add-on agent). App coworkers (`Ly`, `Uy`, `Dy`, `My`, `Ty`) are hired monthly operational workers, never chatbots: no app may add `"Hỏi Ly"`, `"Hỏi Uy"`, `"Hỏi Dy"` buttons, separate coworker chat drawers, or coworker chat switchers; operational coworkers do autonomous domain work and surface results and proposals in domain screens and the approval queue. | 1, 1.1, 5.6, 10 |
 | 2026-12-14 | Owner decision ([#8777](https://github.com/DOS/Ludy/issues/8777)): split `engage` into two top-level Apps matching the 1-to-1 AI coworker model: **CRM** (`crm`, coworker Dy: multichannel Inbox `social/inbox`, Contacts & Companies, Deals & Quotes, Bookings) and **Marketing** (`marketing`, coworker Uy: Social publishing/calendar/bio/feeds, Ads, Email Marketing, Marketing Reports). Seven Apps in switcher order: `teamwork`, `finance`, `crm`, `marketing`, `hr`, `sign`, `ai`. Technical `MODULE_IDS` (`social`, `crm`, `ads`, `email`) and existing routes stay unchanged with zero DB migration. | 1, 1.1, 3.4 |
+| 2026-12-16 | Owner decision ([#9197](https://github.com/DOS/Ludy/issues/9197), [plan](docs/plan/ui-ux-modernization.md)): adopt the four-package zero-bloat UI/UX Modernization standard (Option A1): native CSS `linear()` physics easing, `@starting-style` top-layer transitions, progressive View Transitions, `content-visibility: auto`, Vietnamese IME Enter-submit safety, Optimistic UI with rollback, pure-CSS scroll reveals on `ludy.vn`, per-rule `prefers-reduced-motion`, and mandatory `pnpx modern-web-guidance@latest` lookup before UI changes. | 3.6, 10 |
 
 The visual direction in one line: the brand violet is the single, restrained accent, and teal marks done and approved states (`ok` on the marketing site, `success` in `packages/ui`); controls use a 6px radius; the marketing site implements it in `apps/web` (tokens in `apps/web/src/app/globals.css`) and the web app's `packages/ui` tokens use the same values (3.1), with the `proposal` token for AI proposals nobody has approved yet.
 
@@ -560,14 +563,19 @@ Never more than 12px on a container, never pill on a primary action. Radius foll
 - Hairline borders define surfaces. Shadows are reserved for things that float: popovers, menus, dialogs, toasts, the command palette. One shadow style per level, neutral, never colored.
 - Never combine a hairline border or ring with a wide soft shadow on the same element: a floating element takes its hairline and at most `shadow-sm`. In the app, per component, the dialogs, command palette, toasts and pickers take the hairline alone and a deal card takes its border alone. The marketing site's product mockups (the sample command palette and the phone frame) are not covered by the test yet. `packages/ui/test/no-border-with-shadow.test.ts` fails on the combination.
 
-### 3.6 Motion
+### 3.6 Motion & Modern Web Guidance
 
-- Durations are Tailwind's defaults: 150ms for transitions, 100ms for the dialog. There are no motion tokens and no custom easing curves. No bounce or elastic on routine UI.
-- Motion answers an action or shows what changed (a row moving to "Đã duyệt", a total reconciling). Status that is not changing does not pulse or blink.
-- Marketing pages get at most one orchestrated moment (for example the invoice becoming a balanced entry). Content is fully visible at rest; nothing waits at `opacity: 0` for a scroll observer.
-- The one ambient loop allowed is the hero chart's proposal path: a small dot travels slowly up the dashed line from an agent to its manager, the way a proposal goes up for approval. Scroll-linked motion may move decoration (the pipeline's check marks), never hide text.
-- Reduced motion (#1605): when the system asks for it, nothing slides, zooms, fades or pulses. In the app's base layer every animation and transition ends at once (a near-zero duration, so the `animationend` and `transitionend` events overlays wait for still fire); the spinners keep turning, the standalone `<Spinner>` (`data-slot="spinner"`) and the one of a loading `Button` (`data-slot="button-spinner"`), being the only sign that work is running (WCAG 2.3.3 counts that as essential); `packages/ui/test/spinner-reduced-motion.test.ts` fails when a spinning element is left out of the exception, and scroll-linked fades follow the user's own scroll and keep working. On the marketing site the ambient loop is not drawn and the check marks do not animate. Any other non-essential motion sits inside `@media (prefers-reduced-motion: no-preference)`.
-- No marquees, no auto-advancing carousels, no hover zoom on images, no scale-on-hover buttons.
+Ludy targets instantaneous, tactile UI feedback (Linear/Vercel/Raycast level) using native web platform standards ([docs/plan/ui-ux-modernization.md](docs/plan/ui-ux-modernization.md), [#9197](https://github.com/DOS/Ludy/issues/9197)):
+
+- **Zero heavy JS animation libraries:** Never add Framer Motion (`motion`), GSAP, Lottie, React Spring, or `scroll-timeline-polyfill`. Use native CSS transitions, `@starting-style`, View Transitions API, and CSS scroll-driven animations.
+- **GPU compositor properties only:** Animate only `transform` (including `translate` and `scale`) and `opacity`. Never animate layout properties (`width`, `height`, `top`, `left`, `margin`, `padding`).
+- **Durations and physics easing:** Keep motion crisp and damped (100ms micro/press, 150ms controls, 220ms overlays, 280ms sheets/drawers). When using CSS `linear()` spring easing for tactile disclosures or overlays, always declare an `ease-out` fallback immediately before an inline `linear(...)` value (never through a CSS custom property, or older browsers discard the fallback too), and never apply spring overshoot to `opacity`. No cartoonish bounce or elastic motion on routine accounting UI.
+- **Top-layer and discrete transitions:** Animate `Dialog`, `Sheet`/`Drawer` (including the Vy drawer), `Popover`, `DropdownMenu`, `Tooltip`, and `Toast` with `@starting-style`, `overlay`, and a separate `transition-behavior: allow-discrete;` declaration placed after `transition` (never inside the `transition` shorthand).
+- **Purposeful motion and content at rest:** Motion answers an action or shows what changed (a row moving to "Đã duyệt", a total reconciling). Status that is not changing does not pulse or blink. Marketing pages keep content fully visible (`opacity: 1`) at rest; pure-CSS scroll reveals (`animation-timeline: view()` + `animation-range: entry`) must sit inside both `@media (prefers-reduced-motion: no-preference)` and `@supports ((animation-timeline: view()) and (animation-range: entry))`, with zero JS fallback. The one ambient loop allowed on `apps/web` is the hero chart's proposal path.
+- **Per-rule `prefers-reduced-motion` (never global `0.01ms` hacks):** New and modernized CSS must handle reduced motion per rule rather than with global `* { animation-duration: 0.01ms !important }` overrides (existing legacy overrides in `packages/ui` and `apps/web` are retired in Packages 1 and 4 of [#9197](https://github.com/DOS/Ludy/issues/9197)). Use `@media (prefers-reduced-motion: no-preference)` to opt in to spatial motion/scaling/scroll reveals, and `@media (prefers-reduced-motion: reduce)` to shorten opacity fades or disable `::view-transition-*` animations. Keep non-motion color/border feedback and essential loading spinners (`<Spinner>` `data-slot="spinner"` and `<Button loading>` `data-slot="button-spinner"`, WCAG 2.3.3; `packages/ui/test/spinner-reduced-motion.test.ts`) working under reduced motion.
+- **Browser fallback policy:** Every progressive capability (`linear()`, `@starting-style`/`allow-discrete`, `document.startViewTransition`, `content-visibility: auto`, `animation-timeline: view()`, `@view-transition`, IME `isComposing || keyCode === 229`) must degrade cleanly without JS errors, stuck `opacity: 0` elements, or lost keyboard focus.
+- **Mandatory Modern Web Guidance lookup:** Before editing HTML, CSS, or client-side DOM interactions in `packages/ui`, `apps/app`, or `apps/web`, run `pnpx modern-web-guidance@latest search "<topic>"` and `pnpx modern-web-guidance@latest retrieve "<guide-id>"` and follow the retrieved accessibility and fallback guidance.
+- **Forbidden motion:** No marquees, no auto-advancing carousels, no hover zoom on images, no scale-on-hover buttons, and nothing flashing more than three times per second (WCAG 2.3.1).
 
 ### 3.7 Icons
 
@@ -723,6 +731,25 @@ Approve, edit and reject have equal visual access (reject is not hidden in a men
 | On-demand AI suggestion | `{name} gợi ý` | `Suggested by {name}` | `proposalSurface.draftLabels.suggestedBy` |
 | Recorded AI source tag | `AI đề xuất` | `AI suggested` | `proposalSurface.sourceTags.ai` |
 
+### 5.7 Offline SHA-256 verification, proof cards and optional hash anchoring (ADR-0069)
+
+Any app that seals PDFs, audit packs, invoices, payslips, or signed minutes reuses the shared eSign verification components rather than building custom hash checkers:
+
+- **Offline SHA-256 Verification & Proof Card:** reuse `SignVerifyProofCard` and `SignVerifyStepsStrip` (`apps/app/src/components/sign/sign-verify-proof-card.tsx`) together with `apps/app/src/lib/sign-verify-visual.ts` (`splitSha256Blocks`, `compareSha256Fingerprints`, `resolveVerifyStepStatus`, `buildVerifyProofText`) and `apps/app/src/lib/sign-hash.ts` (`hashFileSha256`, `sha256Hex`). Verification runs 100% locally in the browser (`0` file bytes leave the device), displays an 8-block SHA-256 fingerprint comparison with first-mismatch highlighting, and produces a printable and 1-click copyable plain-text verification receipt.
+- **Optional Independent Hash Anchor UI ([ADR-0069](docs/adr/0069-esign-open-hash-anchor-provider.md)):** reuse `SignVerifyAnchorBlock` (`apps/app/src/components/sign/sign-verify-anchor-block.tsx`) and `apps/app/src/lib/sign-anchor-display.ts` (`SignHashAnchorReceipt`, `shouldDisplayAnchorReceipt`, `sanitizeAnchorExplorerUrl`, `truncateAnchorHex`, `formatAnchorProviderLabel`, `buildAnchorProofSummaryLines`). The block renders nothing (`null`) when `providerKind === 'none'` or no anchor receipt exists, uses calm Web2 copy with zero crypto wallets, gas prompts, or crypto jargon, allows only public `https://` explorer URLs, and always includes the honest Vietnam legal complement note (hash anchoring complements and never replaces licensed public CA digital signatures or statutory TSA timestamps under Law `20/2023/QH15`, Decree `23/2025/ND-CP`, and Decree `337/2025/ND-CP`).
+
+### 5.8 Calm workspace, Vietnamese search and reusable accessibility patterns (Waves 25 to 28)
+
+Product lines building document studios, template catalogs, or multi-step operational hubs reuse these proven calm-workspace patterns:
+
+- **3-pane full-screen document studio:** `SignPrepareStudio` (`apps/app/src/components/sign/sign-prepare-studio.tsx`) paired with `PdfPageThumbnailsRail` (`apps/app/src/components/sign/pdf-page-thumbnails-rail.tsx`) keeps the document canvas dominant with compact 2-column grouped icon tiles and zero verbose left-rail helper text.
+- **Vietnamese diacritic-folding instant search:** `foldVietnameseText` (`apps/app/src/lib/sign-template-filter.ts`) maps `đ`/`Đ` to `d`, strips Unicode NFD combining marks, lowercases, and collapses whitespace so users can search Vietnamese titles with or without marks; pair with `filterAndSortTemplates` and `computeTemplateFilterCounts` for instant client-side filtering.
+- **1-glance progress and readiness bars:** `SignSentProgressHero` (`apps/app/src/components/sign/sign-sent-progress-hero.tsx`), `SignSettingsReadinessBar` (`apps/app/src/components/sign/sign-settings-readiness-bar.tsx`), and `SignBulkProgressStrip` (`apps/app/src/components/sign/sign-bulk-progress-strip.tsx`) present multi-step status or setup completion in one compact top strip without stacking alert cards above primary lists.
+- **Mandatory reusable accessibility invariants:**
+  - Keep interactive buttons focusable while async work runs by using `aria-disabled` plus a synchronous busy `useRef` guard (never hard-disable or unmount a focused control mid-action).
+  - Mount polite `role="status"` (`aria-live="polite"`) live regions empty on initial render and populate them only after user-triggered state changes.
+  - Enforce 44px touch targets (`min-h-11` / `max-md:min-h-11`) on buttons, chips, and icon actions on mobile viewports.
+
 ## 6. Marketing site (`apps/web`)
 
 ### 6.1 Home page anatomy
@@ -819,6 +846,7 @@ SEO trade-off: with one URL per page, search engines see one language, Vietnames
 - Routing: TanStack Router. Server state: TanStack Query through the oRPC client (`apps/app/src/lib/api.ts`); realtime invalidation comes from the SSE stream (`apps/app/src/lib/stream.ts`); the screens poll only while the stream is down.
 - Every write goes through a kernel command (`Runtime.execute()`); the UI updates optimistically only where the command is idempotent and the rollback is visible.
 - Modules contribute their own apps, menu groups, items and routes through their manifests (ADR-0031, `MODULE_SCREENS`); the shell keeps only how they look (`apps/app/src/lib/apps.ts`) and does not hardcode module navigation.
+- **Open Hash Anchor Provider Port & Merkle Engine ([ADR-0069](docs/adr/0069-esign-open-hash-anchor-provider.md)):** any module storing SHA-256 evidence under [ADR-0013](docs/adr/0013-evidence-storage-and-integrity.md) reuses `packages/sign/src/anchor-port.ts` (re-exported from `@ludy/sign`: `HashAnchorProvider`, `NoopHashAnchorProvider`, `SandboxHashAnchorProvider`, `HttpHashAnchorProvider`, `buildMerkleTree`, `verifyMerkleProof`, `formatSafeExplorerUrl`). Open-source defaults to `none` with zero DOS dependencies (`docker compose up` stays 100% standalone); private Ludy Cloud plugs in the DOS Chain adapter through the composition root ([ADR-0030](docs/adr/0030-composition-root.md)). See [docs/guides/reusable-verification-and-anchor-components.md](docs/guides/reusable-verification-and-anchor-components.md) for exact imports, guardrails, and cross-app reuse examples.
 
 ## 10. Do not
 
@@ -830,6 +858,7 @@ SEO trade-off: with one URL per page, search engines see one language, Vietnames
 - Fonts without the Vietnamese subset, headings tracked tighter than -0.025em, all-caps Vietnamese sentences.
 - Hype copy ("siêu", "đột phá", "supercharge"), "not X but Y" slogans, em dashes.
 - Heavy UI kits (Material UI, Ant Design). Build on `@ludy/ui`.
+- Heavy JS animation libraries (Framer Motion, GSAP, Lottie, React Spring, `scroll-timeline-polyfill`), layout-thrashing animations (`width`/`height`/`top`/`left`), or new global `0.01ms` reduced-motion overrides.
 - A claim on a marketing page with no merged PR behind it, or a planned feature named outside the "coming soon" strip.
 - Shipping a screen that has not been checked at 360px, in both themes, and with the keyboard.
 - Raw HTML `<details>`/`<summary>` menus in persistent navigation chrome.
@@ -866,3 +895,9 @@ Sources:
 - [Designing for AI agents: 8 UX patterns that build trust in 2026](https://pub.towardsai.net/designing-for-ai-agents-8-ux-patterns-that-build-trust-in-2026-713a0c926933), Towards AI.
 - [Human-in-the-loop patterns: approval, input and escalation](https://understandingdata.com/posts/human-in-the-loop-patterns/), Understanding Data.
 - [Web typography trends 2026](https://madegooddesigns.com/web-typography-trends-2026/), Made Good Designs.
+
+Internal reuse guides and ADRs:
+
+- [Reusable Verification, Hash Anchor, and Calm Workspace Components](docs/guides/reusable-verification-and-anchor-components.md) (cross-app engineering guide for Accounting, HRM, Projects, Notes/Meetings, CRM/Marketing, and eSign).
+- [ADR-0069: Open Hash Anchor Provider Interface (OSS) and Ludy Cloud DOS Chain Adapter](docs/adr/0069-esign-open-hash-anchor-provider.md).
+- [ADR-0013: Evidence Storage and Integrity](docs/adr/0013-evidence-storage-and-integrity.md).

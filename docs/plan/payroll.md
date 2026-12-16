@@ -639,3 +639,32 @@ Each step is one issue, one worktree, and one PR targeting `dev`:
 | `S29-1` | [#9076](https://github.com/DOS/Ludy/issues/9076) | L1 Team Manager Console query (department L1 queue, 14-day coverage risk, OT cap watch) & zero-PII metered Ly coverage advisor | none |
 | `S29-2` | [#9077](https://github.com/DOS/Ludy/issues/9077) | Unified L1 Team Manager Console UI panel (`HrTeamManagerConsolePanel`) on `/hr/my` + clean-group batch approve & RTL tests | `S29-1` (#9076) |
 | `S29-3` | [#9078](https://github.com/DOS/Ludy/issues/9078) | Stage 29 Playwright E2E + desktop & `375x812` mobile WCAG 2.2 AA | `S29-1` (#9076), `S29-2` (#9077) |
+
+---
+
+## 28. Stage 30: Linear/Stripe Zero-Bloat Motion & HRM Flagship UI/UX Craft Overhaul (2-Tier Parallel Delivery)
+
+**Owner decisions:** 2026-12-16 (`ask_question` popup `A1` + `A2`, M3 Paid pilot): 2-tier overhaul combining 0 KB shared Design System motion & micro-interactions (`packages/ui` + router View Transitions) with a flagship visual & ergonomic overhaul of `/hr/my` and `/hr/payroll`, calibrated to refined Linear/Stripe/Vercel craft (`120-200ms`, zero bounce clutter, speed-first daily workflows, guided by Modern Web Guidance).
+
+### What Stage 30 delivers
+
+1. **Tier 1: Shared Design System Zero-Bloat Motion & Tactile Craft (`S30-1`, #9202):**
+   - Zero new npm dependencies, zero database migrations, zero protected-path changes, preserving `tools/test/design-tokens.test.ts`, `packages/ui/test/spinner-reduced-motion.test.ts`, `packages/ui/test/no-border-with-shadow.test.ts`, and `e2e/tests/reduced-motion.spec.ts`.
+   - `packages/ui/src/styles/globals.css`: progressive `interpolate-size: allow-keywords`, refined Linear/Stripe motion tokens (`120-220ms`), scoped View Transition crossfade (`150ms`, `pointer-events: none`, disabled under `prefers-reduced-motion: reduce`), and `ludy-cv-auto` (`content-visibility: auto` containment with `@supports not` fallback).
+   - `packages/ui/src/components/*`: compositor-safe `Button` press (`scale-[0.98]`) + `oklab` neutral hover fix (Chromium neutral tint shift), smooth CSS grid `DisclosureCard` expand/collapse, sliding `Tabs` indicator (`TabsPrimitive.Indicator`) + panel entrance fade, refined `150-200ms` trigger-origin `Popover`/`DropdownMenu`/`Tooltip` and subtle backdrop blur on `Dialog`/`Sheet`, compositor shimmer `Skeleton`, subtle `Table` hover transitions, progressive TanStack Router View Transitions in `apps/app/src/router.tsx`, smooth `Toaster` exit, and unit tests (`packages/ui/test/motion-craft.test.tsx`).
+2. **Tier 2: Flagship HRM UI/UX Craft Overhaul on `/hr/my` & `/hr/payroll` (`S30-2`, #9204, runs in parallel with `S30-1`):**
+   - Zero file overlap with `S30-1` and 100% preservation of all existing HR Playwright E2E `data-testid`s.
+   - Flattens 3-level nested card boxes in `HrSelfServiceHubPanel.tsx` and `HrPayrollCloseHubPanel.tsx` (`DESIGN.md` section 3.4), reorganizes `/hr/my` into an Action Hero + responsive 2-column Bento hierarchy with `text-wrap: balance` and below-the-fold `content-visibility: auto`, standardizes `/hr/payroll` tabs onto `<Tabs variant="line">`, and upgrades busy AI buttons to `<Button loading={...}>`.
+   - Adds immediate Optimistic UI + `toast()` feedback + error rollback on L1 single and clean-group batch approvals (`HrTeamManagerConsolePanel.tsx`), `scroll-fade-x` + `scroll-snap` on the 14-day coverage strip, `<SegmentedControl>` readiness filter, React 19 `startTransition` filtering, shape-matched zero-CLS loading skeletons, smooth payroll close progress bar + jump arrival highlight, and RTL tests (`apps/app/test/hr-stage30-craft-ui.test.tsx`).
+3. **End-to-end Playwright, Reduced-Motion & WCAG 2.2 AA Verification (`S30-3`, #9206):**
+   - Full browser E2E suite (`e2e/tests/hr-stage30-ui-craft-motion.spec.ts`) verifying optimistic L1 approval + reload persistence, `DisclosureCard`/`Tabs`/`Popover`/`Dialog` settlement under normal and `prefers-reduced-motion: reduce` modes, and `@axe-core/playwright` WCAG 2.2 AA (`0` serious/critical violations) on `1440x900` desktop and `375x812` mobile with `>= 44x44px` touch targets and zero horizontal overflow.
+
+### Stage 30 build issues
+
+Each step is one issue, one worktree, and one PR targeting `dev`:
+
+| Step | Issue | Scope | Depends on |
+| --- | --- | --- | --- |
+| `S30-1` | [#9202](https://github.com/DOS/Ludy/issues/9202) | Tier 1: Shared Design System (`packages/ui`) zero-bloat motion & tactile micro-interactions + router View Transitions | none |
+| `S30-2` | [#9204](https://github.com/DOS/Ludy/issues/9204) | Tier 2: Flagship HRM UI/UX craft overhaul on `/hr/my` and `/hr/payroll` (Bento hierarchy, optimistic L1 approvals, shape-matched skeletons, 60fps polish) | none (parallel with `S30-1`) |
+| `S30-3` | [#9206](https://github.com/DOS/Ludy/issues/9206) | Stage 30 Playwright E2E + reduced-motion + desktop & `375x812` mobile WCAG 2.2 AA | `S30-1` (#9202), `S30-2` (#9204) |

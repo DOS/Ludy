@@ -4,6 +4,7 @@
 import type { RecordedMeetingAudio } from '../../platform/audio-recorder.ts';
 import type { MeetingVisibility } from './model.ts';
 import type {
+  BuiltInSummaryTemplate,
   LiveConsentMethod,
   MeetingConsentPolicy,
   MeetingLanguage,
@@ -18,6 +19,7 @@ export interface ActiveRecordingSessionMeta {
   title: string;
   language: MeetingLanguage;
   visibility: MeetingVisibility;
+  summaryTemplate?: BuiltInSummaryTemplate;
   consentMethod: LiveConsentMethod;
   consentPolicy: MeetingConsentPolicy;
   projectId?: string | null;
