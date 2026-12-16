@@ -3,7 +3,18 @@
 
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, Clipboard, Pressable, RefreshControl, ScrollView, Share, Text, View } from 'react-native';
+import {
+  ActivityIndicator,
+  Alert,
+  Clipboard,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  type ScrollViewInstance,
+  Share,
+  Text,
+  View,
+} from 'react-native';
 import { normalizeServerUrl } from '../../config.ts';
 import { externalBrowser } from '../../platform/browser.ts';
 import { createSharePort, type SharePort } from '../../platform/share.ts';
@@ -268,7 +279,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   const acceptingItemRef = useRef<string | null>(null);
   const scopeRef = useRef(`${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`);
   scopeRef.current = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
-  const scrollViewRef = useRef<ScrollView | null>(null);
+  const scrollViewRef = useRef<ScrollViewInstance | null>(null);
   const transcriptCardYRef = useRef<number | null>(null);
   const segmentListYRef = useRef<number | null>(null);
   const focusedSegmentYRef = useRef<number | null>(null);
@@ -558,7 +569,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     !detailModuleDisabled &&
     !detailNotFound &&
     !detailAuthError &&
-    Boolean(liveData?.meeting.hasTranscript || initialMeeting?.hasTranscript || targetSegmentId);
+    Boolean(cachedOrInitialMeeting?.hasTranscript || targetSegmentId);
 
   // `meetings.transcript.get` is an audited read; keep staleTime long and refetchOnWindowFocus disabled.
   const transcriptQuery = useQuery<
@@ -1169,10 +1180,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                 <ActivityIndicator accessibilityLabel={t('meetings.detail.transcriptLoading')} />
                 <Body tone="muted">{t('meetings.detail.transcriptLoading')}</Body>
               </View>
-            ) : transcriptQuery.isError &&
-              transcriptErrorReason !== 'module-disabled' &&
-              transcriptErrorReason !== 'auth' &&
-              transcriptErrorReason !== 'not-found' ? (
+            ) : transcriptQuery.isError ? (
               <View style={{ gap: 8 }}>
                 <Banner tone="danger">
                   <Body tone="danger">

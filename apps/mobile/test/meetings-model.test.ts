@@ -962,6 +962,8 @@ describe('Slice 3e transcript search, segment jump, and shareable minutes link h
 
     expect(detailSource).toContain('initialSegmentId');
     expect(detailSource).toContain('loadMeetingTranscript');
+    expect(detailSource).toContain('cachedOrInitialMeeting?.hasTranscript');
+    expect(detailSource).toContain('ScrollViewInstance');
     expect(detailSource).toContain('resolveFocusedSegmentId');
     expect(detailSource).toContain('accessible={isFocused}');
     expect(detailSource).toContain('scrollTo(');
