@@ -498,6 +498,9 @@ async function readBoundedText(
         throw new HashAnchorError('timeout', 'anchor response read timed out or was aborted');
       }
       const { done, value } = await reader.read();
+      if (signal.aborted) {
+        throw new HashAnchorError('timeout', 'anchor response read timed out or was aborted');
+      }
       if (done) break;
       if (value) {
         total += value.byteLength;
@@ -617,9 +620,11 @@ export class HttpHashAnchorProvider implements HashAnchorProvider {
         signal: controller.signal,
       });
       if (response.status >= 300 && response.status < 400) {
+        await response.body?.cancel().catch(() => {});
         throw new HashAnchorError('unsafe_url', 'anchor HTTP redirects are forbidden');
       }
       if (!response.ok) {
+        await response.body?.cancel().catch(() => {});
         throw new HashAnchorError('unavailable', `anchor endpoint returned HTTP ${response.status}`);
       }
       rawText = await readBoundedText(response, MAX_ANCHOR_RESPONSE_BYTES, controller.signal);
