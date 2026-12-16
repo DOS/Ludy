@@ -276,6 +276,8 @@ import {
   zProjectGoalsToggleInput,
   zProjectSettingsGetInput,
   zProjectSettingsResult,
+  zProjectTaskGoalAlignmentInput,
+  zProjectTaskGoalAlignmentResult,
   zProjectTaskBulkUpdateFields,
   zProjectTaskBulkUpdateResult,
   zProjectIssueTemplatesListResult,
@@ -954,6 +956,7 @@ export const projectsContract = {
     setParent: oc
       .input(zProjectTaskSetParentInput.extend({ idempotencyKey: zId }))
       .output(zProjectTaskSetParentResult),
+    goalAlignment: oc.input(zProjectTaskGoalAlignmentInput).output(zProjectTaskGoalAlignmentResult),
     attachmentsList: oc.input(zProjectTaskAttachmentListInput).output(zProjectTaskAttachmentListResult),
     attachmentsDelete: oc
       .input(zProjectTaskAttachmentDeleteInput.extend({ idempotencyKey: zId }))

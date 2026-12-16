@@ -236,6 +236,7 @@ const zEnvelopeCreate = z.strictObject({
   sourceId: zId.nullable().optional(),
   sourceFileId: zId,
   sourceDocxSha256: z.string().regex(SIGN_SHA256_HEX_PATTERN).optional(),
+  expectedQuoteVersion: z.number().int().min(1).optional(),
   expiresAt: z.iso.datetime({ offset: true }).nullable().optional(),
   autoRemindBeforeExpiry: z.boolean().optional(),
 });
@@ -290,6 +291,34 @@ export const envelopeCreate = defineCommand({
     }
     if (input.sourceKind !== 'standalone' && sourceId === null) {
       throw new DomainError('SIGN_INVALID_SOURCE', 422, 'Linked envelopes require sourceId');
+    }
+    if (input.expectedQuoteVersion !== undefined) {
+      if (input.sourceKind !== 'crm_quote') {
+        throw new DomainError(
+          'SIGN_INVALID_SOURCE',
+          422,
+          'expectedQuoteVersion is only supported for crm_quote envelopes',
+        );
+      }
+      const quoteRes = await ctx.query<{ version: number; status: string }>('crm.quote.sign_check', {
+        quoteId: sourceId as string,
+      });
+      if (quoteRes.status === 'not_installed') {
+        throw new DomainError('MODULE_OFF', 404, 'Ứng dụng CRM chưa được bật cho công ty này', {
+          module: 'crm',
+        });
+      }
+      if (
+        quoteRes.value.status === 'declined' ||
+        quoteRes.value.status === 'superseded' ||
+        quoteRes.value.version !== input.expectedQuoteVersion
+      ) {
+        throw new DomainError(
+          'STALE_VERSION',
+          409,
+          'Báo giá này vừa được người khác sửa; hãy mở lại để xem bản mới',
+        );
+      }
     }
     assertCanCreateEnvelopeForSource(ctx, input.sourceKind);
     const reminderDefaults = await readOrgReminderDefaults(ctx.trx, ctx.orgId);

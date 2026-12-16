@@ -1344,6 +1344,7 @@ export interface CrmQuoteTable {
   actor_origin: ColumnType<string, string | undefined, NotGranted>;
   tainted: ColumnType<boolean, boolean | undefined, NotGranted>;
   accepted_envelope_id: string | null;
+  sent_pdf_sha256: string | null;
 }
 
 /** ludy_crm.sales_order_delivery */
@@ -7346,6 +7347,7 @@ export interface ProjectsProjectAutomationRuleTable {
   created_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  trigger_config: ColumnType<unknown, string | undefined, string>;
 }
 
 /** ludy_projects.project_automation_run */

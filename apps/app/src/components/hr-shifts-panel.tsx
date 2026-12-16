@@ -1912,7 +1912,7 @@ export function HrShiftsPanel({
                       type="button"
                       variant="ghost"
                       size="sm"
-                      className={PHONE_TARGET}
+                      className={`${PHONE_TARGET} max-md:min-w-11`}
                       onClick={() => openEditTemplate(tpl)}
                     >
                       {t('editBtn')}

@@ -202,4 +202,45 @@ describe('prepareProjectAutomationRuleDraft deterministic AI-off fallback (#8596
     );
     expect(usedRes).toEqual({ ai: 'used', draft: llmDraft });
   });
+
+  it('returns triggerConfig in deterministic AI-off fallback for task.due_soon and custom_field.changed (#9408)', async () => {
+    const cfId = '01900000-0000-7000-8000-000000000099';
+    const srcWithCf: ProjectAutomationDraftSource = {
+      ...BASE_SOURCE,
+      customFields: [
+        {
+          id: cfId,
+          key: 'approval_stage',
+          name: 'Hợp đồng khách hàng',
+          fieldType: 'text',
+          optionKeys: [],
+        },
+      ],
+    };
+
+    const dueSoonOff = await prepareProjectAutomationRuleDraft(
+      projectAutomationAi(null, new DraftBudget()),
+      ORG_ID,
+      USER_ID,
+      srcWithCf,
+      'Nhắc trước hạn 2 ngày cho việc ưu tiên cao thì báo người thực hiện',
+      'vi',
+    );
+    expect(dueSoonOff.ai).toBe('off');
+    expect(dueSoonOff.draft?.triggerEvent).toBe('task.due_soon');
+    expect(dueSoonOff.draft?.triggerConfig).toEqual({ daysBefore: 2 });
+    expect(dueSoonOff.draft?.conditions).toEqual([{ field: 'priority', op: 'eq', value: 'high' }]);
+
+    const cfOff = await prepareProjectAutomationRuleDraft(
+      projectAutomationAi(null, new DraftBudget()),
+      ORG_ID,
+      USER_ID,
+      srcWithCf,
+      'Khi trường Hợp đồng khách hàng thay đổi thì báo chủ dự án',
+      'vi',
+    );
+    expect(cfOff.ai).toBe('off');
+    expect(cfOff.draft?.triggerEvent).toBe('custom_field.changed');
+    expect(cfOff.draft?.triggerConfig).toEqual({ fieldId: cfId });
+  });
 });

@@ -365,6 +365,17 @@ export function HrAttendancePage() {
   const [logStatusFilter, setLogStatusFilter] = useState('');
   const mountedRef = useRef(true);
 
+  const handleTabChange = (next: 'attendance' | 'shifts' | 'approvals' | 'timesheet') => {
+    setActiveTab(next);
+    if (typeof window !== 'undefined' && window.location?.hash?.startsWith('#hr-attendance-tabpanel-')) {
+      window.history?.replaceState?.(
+        null,
+        '',
+        `${window.location.pathname ?? ''}${window.location.search ?? ''}`,
+      );
+    }
+  };
+
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -644,7 +655,7 @@ export function HrAttendancePage() {
           <PageHeader title={t('title')} subtitle={t('subtitle')} />
           <Tabs
             value={effectiveMemberTab}
-            onValueChange={(next) => setActiveTab(next as 'approvals' | 'shifts' | 'timesheet')}
+            onValueChange={(next) => handleTabChange(next as 'approvals' | 'shifts' | 'timesheet')}
             className="space-y-6"
             data-testid="hr-attendance-member-tabs"
           >
@@ -867,7 +878,7 @@ export function HrAttendancePage() {
 
       <Tabs
         value={activeTab}
-        onValueChange={(next) => setActiveTab(next as 'attendance' | 'shifts' | 'approvals' | 'timesheet')}
+        onValueChange={(next) => handleTabChange(next as 'attendance' | 'shifts' | 'approvals' | 'timesheet')}
         className="space-y-6"
         data-testid="hr-attendance-tabs"
       >
