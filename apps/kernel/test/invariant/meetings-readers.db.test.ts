@@ -7,7 +7,7 @@
 // - no non-owner role or PUBLIC has any table or column privilege on ludy_meetings.media_key;
 // - worker and admin SECURITY DEFINER functions in ludy_meetings pin search_path = pg_catalog, pg_temp, grant no EXECUTE to PUBLIC,
 //   and return only allowed metadata scalar or table column types, never meeting text. One narrow, locked exception (owner decision of 2026-11-15, A6, #3164, extended by one function
-//   the same day for B4, #3168; one for #3499, the term list of names for transcription; one for #4043, the org glossary terms for the recorder's text features, owner decision of 2026-11-20 UTC / 2026-11-21 +07:00; and one for #4822, the published minutes read through a link by a reader outside the org, owner decision of 2026-11-25): eight named functions of the minutes webhook, of the minutes posted to Slack and Teams, of the transcription names, of the recorder's glossary read and of the public minutes link, named columns of named types, executable by named roles alone
+//   the same day for B4, #3168; one for #3499, the term list of names for transcription; one for #4043, the org glossary terms for the recorder's text features, owner decision of 2026-11-20 UTC / 2026-11-21 +07:00; one for #4822, the published minutes read through a link by a reader outside the org, owner decision of 2026-11-25; and one pending for #9313, #9313#issuecomment-7773671128, owner decision of 2026-12-16): eight active plus one pending named function (of the minutes webhook, of the minutes posted to Slack and Teams, of the transcription names, of the recorder's glossary read, of the public minutes link, and pending Dy Action Bundle org-visible published deal minutes), named columns of named types, executable by named roles alone
 //   (fixtures/definer-return-types.ts).
 // While ludy_meetings tables do not exist yet (to_regclass is null), the tests pass cleanly with zero skipped tests.
 // Staged table arrival across M2 (#2576), M4 (#2578), and M6 (#2580) is tested with explicit assertions and zero skipped tests.
@@ -24,7 +24,7 @@ import { Runtime } from '@ludy/kernel-runtime';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { TEST_MANIFESTS } from './fixtures/manifests.ts';
 import { contextToken } from './fixtures/context-token.ts';
-import { BODY_FUNCTIONS, HOOK_DEFINER_EXECUTORS, HOOK_DEFINER_TEXT, validateDefinerReturnType } from './fixtures/definer-return-types.ts';
+import { BODY_FUNCTIONS, HOOK_DEFINER_EXECUTORS, HOOK_DEFINER_TEXT, PENDING_HOOK_DEFINER_TEXT, validateDefinerReturnType } from './fixtures/definer-return-types.ts';
 import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswords, type DbIdentifiers } from './fixtures/db-identifiers.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -850,9 +850,9 @@ suite('meeting notes readers and permissions on PostgreSQL (#2575, ADR-0047)', (
     }
   });
 
-  // The exception is locked to its roles: each of the eight functions that exists is executable by the roles named for it and by no other (PUBLIC, ludy_tenant, ludy_definer_tenant and
-  // the other login role included), and nothing outside the eight returns a column named body.
-  it('grants the eight definers that return text (the minutes webhook, the minutes posted to a channel, the names for transcription, the recorder glossary and the public minutes link) to their own role alone', async () => {
+  // The exception is locked to its roles: each of the eight active (and any pre-listed pending) functions that exists is executable by the roles named for it and by no other (PUBLIC, ludy_tenant, ludy_definer_tenant and
+  // the other login role included), and nothing outside BODY_FUNCTIONS returns a column named body.
+  it('grants the eight active and one pending definers that return text to their own role alone', async () => {
     const { rows } = await admin((c) =>
       c.query<{ proname: string; grantees: string[]; rettype: string }>(
         `SELECT p.proname,
@@ -866,12 +866,14 @@ suite('meeting notes readers and permissions on PostgreSQL (#2575, ADR-0047)', (
     const present = rows.filter((r) => Object.hasOwn(HOOK_DEFINER_TEXT, r.proname));
     // All eight exist as SECURITY DEFINER on main (#5033), so none may be missing from the audit below.
     expect(present.map((r) => r.proname).sort(), 'the catalog query must find all eight text-returning definers').toEqual(Object.keys(HOOK_DEFINER_TEXT).sort());
-    for (const fn of present) {
+    const pendingPresent = rows.filter((r) => Object.hasOwn(PENDING_HOOK_DEFINER_TEXT, r.proname));
+    for (const fn of [...present, ...pendingPresent]) {
       expect([...fn.grantees].sort(), `${fn.proname} is executable by ${HOOK_DEFINER_EXECUTORS[fn.proname]?.join(', ')} alone`).toEqual([...(HOOK_DEFINER_EXECUTORS[fn.proname] ?? [])].sort());
     }
     // A function that has text columns only by the exception: one that does not return `body` is not hook_delivery_get, and none other may.
     for (const fn of rows.filter((r) => /\bbody\b/i.test(r.rettype))) expect(BODY_FUNCTIONS, `only ${BODY_FUNCTIONS.join(' and ')} return a body column, not ${fn.proname}`).toContain(fn.proname);
-    // The same names in another schema or a new function of the same module do not widen the list: the allowlist has exactly these eight.
+    // The same names in another schema or a new function of the same module do not widen the list: the allowlist has exactly these eight active plus one pending.
     expect(Object.keys(HOOK_DEFINER_TEXT).sort()).toEqual(['chat_post_get', 'glossary_for_recorder', 'hook_delivery_get', 'hook_for_publish', 'hook_get', 'hook_target', 'minutes_link_view', 'terms_for_member_vy']);
+    expect(Object.keys(PENDING_HOOK_DEFINER_TEXT).sort()).toEqual(['dy_bundle_meeting_source']);
   });
 });
