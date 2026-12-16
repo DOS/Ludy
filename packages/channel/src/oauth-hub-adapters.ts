@@ -169,13 +169,10 @@ async function resolveInstagramSecret(
   const { credential: cred, externalAccountId } = fetched;
   try {
     const metaMatch = findInstagramPageMeta(cred.metadata.accounts, externalAccountId);
-    const credPageRaw =
-      typeof cred.metadata.pageId === 'string'
-        ? cred.metadata.pageId
-        : typeof cred.metadata.page_id === 'string'
-          ? cred.metadata.page_id
-          : undefined;
-    const credPageId = credPageRaw && NUMERIC_ID.test(credPageRaw.trim()) ? credPageRaw.trim() : undefined;
+    const credPageCandidates = [cred.metadata.pageId, cred.metadata.page_id];
+    const credPageId = credPageCandidates.find(
+      (candidate): candidate is string => typeof candidate === 'string' && NUMERIC_ID.test(candidate.trim()),
+    )?.trim();
     let pageId: string | undefined = metaMatch.pageId ?? credPageId;
     let pageAccessToken: string | undefined = metaMatch.pageAccessToken;
     const isPageToken = cred.metadata.token_type === 'page' || cred.metadata.is_page_token === true;
@@ -304,7 +301,7 @@ function wrapConversationWithGraph(
   const hasMedia = typeof direct?.media === 'function' || typeof hubTarget.media === 'function';
   const hasFetchLead = typeof direct?.fetchLead === 'function' || typeof hubTarget.fetchLead === 'function';
 
-  const conversationFailure = (res: SecretFailure): ConversationCallResult => ({
+  const conversationFailure = (res: SecretFailure): Extract<ConversationCallResult, { kind: 'rejected' }> => ({
     kind: 'rejected',
     error: conversationErrorKind(res.kind),
     code: res.code,

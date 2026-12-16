@@ -268,7 +268,12 @@ export function parseOAuthHubRef(raw: string): OAuthHubRef | null {
 }
 
 export function serializeOAuthHubRef(ref: OAuthHubRef): string {
-  const snapshot = JSON.parse(JSON.stringify(ref)) as unknown;
+  let snapshot: unknown;
+  try {
+    snapshot = JSON.parse(JSON.stringify(ref));
+  } catch {
+    throw new OAuthHubError('unknown', 'BAD_SECRET');
+  }
   const checked = validateOAuthHubRef(snapshot);
   if (!checked) throw new OAuthHubError('unknown', 'BAD_SECRET');
   return JSON.stringify(checked);
