@@ -1389,7 +1389,7 @@ export async function runSignVerify(
           merkleRoot: rawAnchor.merkleRoot,
           anchoredAt: rawAnchor.anchoredAt ?? null,
           explorerUrl: formatSafeExplorerUrl(rawAnchor.explorerUrlTemplate, rawAnchor.txId),
-          anchorLines: buildAuditCertificateAnchorLines({
+          anchorLines: rawAnchor.status === 'anchored' && rawAnchor.providerKind !== 'none' ? buildAuditCertificateAnchorLines({
             status: rawAnchor.status,
             providerId: rawAnchor.providerId,
             providerKind: rawAnchor.providerKind as any,
@@ -1398,7 +1398,7 @@ export async function runSignVerify(
             merkleRoot: rawAnchor.merkleRoot,
             anchoredAtIso: rawAnchor.anchoredAt ?? null,
             explorerUrl: formatSafeExplorerUrl(rawAnchor.explorerUrlTemplate, rawAnchor.txId),
-          }),
+          }) : undefined,
         }
       : undefined;
   return {

@@ -251,7 +251,7 @@ export async function runSignAnchorSweep(
             batchId,
             incrementAttempt: true,
           };
-          const res = await deps.runtime.execute('sign.anchor.record', recordInput, ctx);
+          const res = await deps.runtime.execute<{ recorded?: boolean; status?: string }>('sign.anchor.record', recordInput, ctx);
           if (res.recorded || res.status === 'pending') {
             recordedEntries.push(entry);
           }
@@ -270,7 +270,7 @@ export async function runSignAnchorSweep(
         done.batches += 1;
         done.envelopes += recordedEntries.length;
       } catch (err) {
-        deps.log.error(`Failed to prepare anchor batch for org ${orgId}`, err);
+        console.error(`Failed to prepare anchor batch for org ${orgId}`, err);
         done.failures += 1;
       }
     }
@@ -300,7 +300,7 @@ export async function runSignAnchorSweep(
             batchId,
             incrementAttempt: true,
           };
-          const res = await deps.runtime.execute('sign.anchor.record', recordInput, ctx);
+          const res = await deps.runtime.execute<{ recorded?: boolean; status?: string }>('sign.anchor.record', recordInput, ctx);
           if (res.recorded || res.status === 'pending') {
             recordedEntries.push({
               envelopeId: item.envelopeId,
@@ -323,7 +323,7 @@ export async function runSignAnchorSweep(
         done.batches += 1;
         done.envelopes += recordedEntries.length;
       } catch (err) {
-        deps.log.error(`Failed to prepare anchor retry batch ${batchId}`, err);
+        console.error(`Failed to prepare anchor retry batch ${batchId}`, err);
         done.failures += 1;
       }
     }
@@ -343,7 +343,7 @@ export async function runSignAnchorSubmit(
     return 'skipped';
   }
   if (provider.id !== job.providerId || provider.kind !== job.providerKind) {
-    deps.log.warn(`Anchor provider mismatch in submit job ${job.batchId}: active ${provider.id} (${provider.kind}) vs job ${job.providerId} (${job.providerKind})`);
+    console.warn(`Anchor provider mismatch in submit job ${job.batchId}: active ${provider.id} (${provider.kind}) vs job ${job.providerId} (${job.providerKind})`);
     
     // Mark as failed so the next sweep can cleanly re-batch under the new provider
     const ctx = { actor: ACTOR, orgId: job.orgId };
