@@ -4,7 +4,7 @@
 // - Hides silently on `not_invoiced`, `SIGNAL_PARTIAL_VIEW_CODE`, permission denials, or missing finance access with zero amount leakage.
 // - Surfaces estimate indicators (`estimated` / undated receivable balances) in both badge note and `<InfoPopover>`.
 // - Reuses `finance.payment_reminder.draft` (and optional `wording` polish) in CS Inbox for unpaid/overdue orders, keeping sending a person click.
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQueries, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useEffect, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
@@ -562,9 +562,11 @@ interface ReminderDraftBoxState {
   wordingNotice: PaymentReminderWording['ai'] | null;
   truncated?: boolean | undefined;
   listedOrderCount?: number | undefined;
+  extraOrderBatches: readonly (readonly string[])[];
   snapshotHasBaseline: boolean;
   snapshotHasOpenDebt: boolean;
   snapshotSignature: string | null;
+  staleReason: 'settled' | 'changed' | null;
 }
 
 export function canShowVerifiedSettlement(params: {
@@ -606,8 +608,9 @@ type DraftMutationOutcome =
       text: string;
       truncated: boolean;
       listedOrderCount: number;
-      page1HasOpenDebt: boolean;
-      page1Signature: string | null;
+      extraOrderBatches: string[][];
+      snapshotHasOpenDebt: boolean;
+      snapshotSignature: string | null;
     }
   | { kind: 'no_overdue' };
 
@@ -651,7 +654,7 @@ async function resolveNothingOverdueFallback(params: {
   hadCachedAggregated: boolean;
 }): Promise<DraftMutationOutcome> {
   try {
-    const { freshOrdersPage, page1SettlementItems, page1HasOpenDebt, page1Signature } = await fetchPage1SettlementBaseline(
+    const { freshOrdersPage, page1SettlementItems } = await fetchPage1SettlementBaseline(
       params.partyId,
     );
     if (freshOrdersPage.items.length === 0) {
@@ -661,6 +664,7 @@ async function resolveNothingOverdueFallback(params: {
     const allOrders: SalesOrderSummary[] = [...freshOrdersPage.items];
     const seenOrderIds = new Set<string>(allOrders.map((o) => o.id));
     const allSettlementItems: SalesOrderSettlementItem[] = [...page1SettlementItems];
+    const extraOrderBatches: string[][] = [];
     let nextCursor = freshOrdersPage.next;
     let pagesFetched = 1;
 
@@ -687,6 +691,7 @@ async function resolveNothingOverdueFallback(params: {
       }
       const { deduped: chunkIds } = dedupeCappedOrderIds(newOrders.map((o) => o.id));
       if (chunkIds.length > 0) {
+        extraOrderBatches.push(chunkIds);
         const nextSettlementOpts = orpc.financeSalesOrders.settlement.queryOptions({ input: { orderIds: chunkIds } });
         const nextSettlements = await queryClient.fetchQuery({ ...nextSettlementOpts, staleTime: 0, retry: false });
         allSettlementItems.push(...nextSettlements.items);
@@ -717,8 +722,9 @@ async function resolveNothingOverdueFallback(params: {
       kind: 'chip_fallback',
       truncated: freshAggregated.truncated,
       listedOrderCount: allOrders.length,
-      page1HasOpenDebt,
-      page1Signature,
+      extraOrderBatches,
+      snapshotHasOpenDebt: true,
+      snapshotSignature: settlementSnapshotSignature(freshAggregated),
       text: formatChipFallbackReminderText(
         {
           partyName: params.partyName,
@@ -780,65 +786,117 @@ export function ContactOrderSettlementSection({
   const ai = useAiAvailability('finance', { enabled: active && draftState !== null });
   const aiUnavailable = ai.status === 'off' || ai.status === 'budgetStop';
 
+  const extraOrderBatches = draftState?.mode === 'chip_fallback' ? draftState.extraOrderBatches : [];
+  const extraSettlementQueries = useQueries({
+    queries: extraOrderBatches.map((batchIds) => ({
+      ...orpc.financeSalesOrders.settlement.queryOptions({ input: { orderIds: [...batchIds] } }),
+      enabled: active && !hiddenPartial,
+      retry: false,
+      staleTime: 60_000,
+      refetchInterval: settlementPollInterval(active && !hiddenPartial, streamLive),
+    })),
+  });
+  const extraSilentError = extraSettlementQueries.some((q) => q.isError && isSilentSettlementError(q.error));
+  const extraTransientError = extraSettlementQueries.some((q) => q.isError && !isSilentSettlementError(q.error));
+  const extraPending = extraSettlementQueries.some((q) => q.isPending);
+
   const aggregated = aggregateOrderSettlements(settlements.items, {
     undatedAmount: draftState?.draft?.other ?? null,
     totalOrdersCount: orders.length,
     hasMoreOrders,
   });
   const hasOpenDebt = isOpenDebtState(aggregated);
-  const currentOpenAmount = aggregated?.item.openAmount ?? null;
-  const currentSignature = settlementSnapshotSignature(aggregated);
+
+  const trackedAggregated =
+    draftState?.mode === 'chip_fallback' && extraOrderBatches.length > 0
+      ? (() => {
+          const combinedById = new Map<string, SalesOrderSettlementItem>();
+          for (const item of settlements.items) combinedById.set(item.orderId, item);
+          for (const query of extraSettlementQueries) {
+            for (const item of query.data?.items ?? []) combinedById.set(item.orderId, item);
+          }
+          return aggregateOrderSettlements([...combinedById.values()], {
+            totalOrdersCount: Math.max(orders.length, draftState.listedOrderCount ?? orders.length),
+            hasMoreOrders: Boolean(draftState.truncated),
+          });
+        })()
+      : aggregated;
+  const trackedHasOpenDebt = isOpenDebtState(trackedAggregated);
+  const trackedOpenAmount = trackedAggregated?.item.openAmount ?? null;
+  const trackedSignature = settlementSnapshotSignature(trackedAggregated);
+  const trackedHasMoreOrders =
+    draftState?.mode === 'chip_fallback' && extraOrderBatches.length > 0 ? Boolean(draftState.truncated) : hasMoreOrders;
+
   const silentOrdersError = Boolean(ordersQuery.isError && isSilentSettlementError(ordersQuery.error));
-  const transientUnavailable = settlements.isError || ordersQuery.isError;
+  const transientUnavailable = settlements.isError || ordersQuery.isError || extraTransientError;
   const queriesReady =
     active &&
     !hiddenPartial &&
     !settlements.isPartialView &&
     !settlements.isSilentError &&
     !silentOrdersError &&
+    !extraSilentError &&
     !transientUnavailable &&
     !ordersQuery.isPending &&
-    !settlements.isPending;
+    !settlements.isPending &&
+    !extraPending;
   const recoveredLessThanDraft =
     draftState !== null &&
     !draftState.snapshotHasBaseline &&
     draftState.mode === 'finance_draft' &&
     draftState.draft !== null &&
-    !hasMoreOrders &&
+    !trackedHasMoreOrders &&
     (() => {
-      const openDec = parseDecimal(currentOpenAmount);
+      const openDec = parseDecimal(trackedOpenAmount);
       const draftDec = parseDecimal(draftState.draft.total);
       return openDec !== null && draftDec !== null && openDec.lessThan(draftDec);
     })();
-  const draftStaleReason: 'settled' | 'changed' | null =
+  const detectedStaleReason: 'settled' | 'changed' | null =
     draftState && queriesReady
-      ? !hasOpenDebt && (!hasMoreOrders || draftState.snapshotHasOpenDebt)
+      ? !trackedHasOpenDebt && (!trackedHasMoreOrders || draftState.snapshotHasOpenDebt)
         ? 'settled'
         : recoveredLessThanDraft ||
-            (draftState.snapshotHasBaseline && currentSignature !== draftState.snapshotSignature)
+            (draftState.snapshotHasBaseline && trackedSignature !== draftState.snapshotSignature)
           ? 'changed'
           : null
       : null;
+  const draftStaleReason = draftState?.staleReason ?? detectedStaleReason;
 
   useEffect(() => {
-    if (!draftState || !queriesReady) return;
-    if (!aggregated && !hasMoreOrders) {
+    if (!draftState) return;
+    if (queriesReady && !trackedAggregated && !trackedHasMoreOrders) {
       setDraftState(null);
       return;
     }
-    if (!draftState.snapshotHasBaseline && draftStaleReason === null) {
+    if (!draftState.staleReason && detectedStaleReason !== null) {
+      setDraftState((current) =>
+        current && !current.staleReason ? { ...current, staleReason: detectedStaleReason } : current,
+      );
+      return;
+    }
+    if (!queriesReady || draftStaleReason !== null) return;
+    if (!draftState.snapshotHasBaseline) {
       setDraftState((current) =>
         current && !current.snapshotHasBaseline
           ? {
               ...current,
               snapshotHasBaseline: true,
-              snapshotHasOpenDebt: hasOpenDebt,
-              snapshotSignature: currentSignature,
+              snapshotHasOpenDebt: trackedHasOpenDebt,
+              snapshotSignature: trackedSignature,
             }
           : current,
       );
     }
-  }, [aggregated, currentSignature, draftStaleReason, draftState, hasMoreOrders, hasOpenDebt, queriesReady]);
+  }, [
+    detectedStaleReason,
+    draftStaleReason,
+    draftState,
+    queriesReady,
+    trackedAggregated,
+    trackedHasMoreOrders,
+    trackedHasOpenDebt,
+    trackedSignature,
+  ]);
 
   const draftMutation = useMutation({
     mutationFn: async (): Promise<DraftMutationOutcome> => {
@@ -898,9 +956,11 @@ export function ContactOrderSettlementSection({
           wordingNotice: null,
           truncated: outcome.truncated,
           listedOrderCount: outcome.listedOrderCount,
+          extraOrderBatches: outcome.extraOrderBatches,
           snapshotHasBaseline: true,
-          snapshotHasOpenDebt: outcome.page1HasOpenDebt,
-          snapshotSignature: outcome.page1Signature,
+          snapshotHasOpenDebt: outcome.snapshotHasOpenDebt,
+          snapshotSignature: outcome.snapshotSignature,
+          staleReason: null,
         });
         return;
       }
@@ -912,9 +972,11 @@ export function ContactOrderSettlementSection({
         originalText: text,
         aiState: 'deterministic',
         wordingNotice: null,
+        extraOrderBatches: [],
         snapshotHasBaseline: outcome.baseline !== null,
         snapshotHasOpenDebt: outcome.baseline?.hasOpenDebt ?? false,
         snapshotSignature: outcome.baseline?.signature ?? null,
+        staleReason: null,
       });
     },
     onError: (error) => {
@@ -969,7 +1031,7 @@ export function ContactOrderSettlementSection({
     },
   });
 
-  if (!active || hiddenPartial || settlements.isPartialView || settlements.isSilentError || silentOrdersError) {
+  if (!active || hiddenPartial || settlements.isPartialView || settlements.isSilentError || silentOrdersError || extraSilentError) {
     return null;
   }
 

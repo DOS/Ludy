@@ -1188,6 +1188,28 @@ describe('OrderSettlementChip mounted DOM: finance gating, partial scope, InfoPo
     expect(pagedText).toContain('Tổng còn phải thu: 7.500.000 ₫');
     expect(pagedText).not.toContain('Tổng tạm tính');
 
+    // Paying an order on page 2 must invalidate the multi-page fallback draft even though page 1 stayed paid.
+    byId.set(page2OrderA.id, makeSettlement({ orderId: page2OrderA.id, state: 'paid', openAmount: '0', dueDate: null }));
+    await act(async () => {
+      await testState.qc.invalidateQueries({ queryKey: ['financeSalesOrders', 'settlement'] });
+    });
+    await waitUntil(
+      () => pagedFallbackContainer.querySelector('[data-testid="contact-payment-reminder-stale"]') !== null,
+      'page 2 partial payment invalidated fallback draft',
+    );
+    expect(pagedFallbackContainer.querySelector('[data-testid="contact-payment-reminder-copy"]')?.hasAttribute('disabled')).toBe(true);
+    expect(pagedFallbackContainer.querySelector('[data-testid="contact-payment-reminder-insert"]')?.hasAttribute('disabled')).toBe(true);
+
+    // Paying the last remaining order on page 2 keeps the stale lock latched after refetch.
+    const callsBeforeFinalPay = testState.settlementCalls.length;
+    byId.set(page2OrderB.id, makeSettlement({ orderId: page2OrderB.id, state: 'paid', openAmount: '0', dueDate: null }));
+    await act(async () => {
+      await testState.qc.invalidateQueries({ queryKey: ['financeSalesOrders', 'settlement'] });
+    });
+    await waitUntil(() => testState.settlementCalls.length > callsBeforeFinalPay, 'page 2 full settlement refetched');
+    expect(pagedFallbackContainer.querySelector('[data-testid="contact-payment-reminder-stale"]')).not.toBeNull();
+    expect(pagedFallbackContainer.querySelector('[data-testid="contact-payment-reminder-copy"]')?.hasAttribute('disabled')).toBe(true);
+
     // When cursor remains non-null (still truncated after page cap), fallback explicitly states partial scope.
     await domHarness.teardownScopedDom();
     testState.qc.clear();
@@ -1336,6 +1358,17 @@ describe('OrderSettlementChip mounted DOM: finance gating, partial scope, InfoPo
       expect(insertBtn()?.hasAttribute('disabled')).toBe(true);
       expect(copyBtn()?.hasAttribute('disabled')).toBe(true);
       expect(container.querySelector('[data-testid="contact-payment-reminder-draft"]')).toBeNull();
+
+      // Subsequent transient query error must keep stale lock intact rather than re-enabling Copy/Insert.
+      testState.settlementError = Object.assign(new Error('transient outage'), { code: 'INTERNAL_SERVER_ERROR', status: 500 });
+      await act(async () => {
+        await testState.qc.invalidateQueries({ queryKey: ['financeSalesOrders', 'settlement'] });
+      });
+      await waitUntil(() => container.querySelector('[data-testid="contact-order-settlement-unavailable"]') !== null, 'transient error after stale');
+      expect(container.querySelector('[data-testid="contact-payment-reminder-stale"]')).not.toBeNull();
+      expect(insertBtn()?.hasAttribute('disabled')).toBe(true);
+      expect(copyBtn()?.hasAttribute('disabled')).toBe(true);
+      testState.settlementError = null;
 
       // Overdue invoice paid when non-overdue invoice remains: openAmount drops to draft.total (10M -> 5M), must still mark stale.
       await domHarness.teardownScopedDom();
