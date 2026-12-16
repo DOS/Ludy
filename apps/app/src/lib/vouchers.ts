@@ -91,7 +91,7 @@ export function voucherCopyOf(
   let cash = 0n;
   let counter = 0n;
   const lines: Array<{ account: string; amount: string }> = [];
-  for (const line of [...entry.lines].sort((a, b) => a.lineNo - b.lineNo)) {
+  for (const line of entry.lines.toSorted((a, b) => a.lineNo - b.lineNo)) {
     const onCash = !isZeroAmount(line[cashSide]);
     const onCounter = !isZeroAmount(line[counterSide]);
     if (onCash === onCounter) return { ok: false, reason: 'complex' };

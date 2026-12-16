@@ -958,7 +958,7 @@ export function ConversationListItem({
     <li
       data-conversation-id={c.id}
       className={cn(
-        'relative flex items-stretch rounded-xl transition-colors',
+        'ludy-cv-item relative flex items-stretch rounded-xl transition-colors',
         open ? 'bg-primary/8 ring-1 ring-inset ring-primary/20' : selected ? 'bg-muted/50' : 'hover:bg-muted/60',
       )}
     >
@@ -1683,7 +1683,7 @@ export function MessageRow({ message: m, detail, members, userId, canWrite, canW
   const canHide = canWrite && detail.conversation.kind === 'comment_thread' && !mine && !m.removed && Boolean(conversationRules(detail.conversation.channel.provider)?.canHide) && detail.hideAllowed !== false;
   // Dy's suggestion that this thread is spam (read from the header's cache, no new model call): only a hint beside the button, a person clicks.
   // The suggestion is read for the thread's last customer message, so only that comment carries the hint.
-  const lastCustomer = [...detail.messages].reverse().find((x) => x.direction === 'in' && !x.removed);
+  const lastCustomer = detail.messages.findLast((x) => x.direction === 'in' && !x.removed);
   const cachedSpam = useSpamSuggested(detail.conversation);
   const spamSuggested = !aiOff && cachedSpam && (lastCustomer?.id ?? m.id) === m.id;
   const supportsPrivateReply =

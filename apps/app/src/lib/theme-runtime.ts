@@ -39,12 +39,21 @@ function apply(): void {
   if (typeof document === 'undefined') return;
   const dark = resolveTheme(current, systemQuery()?.matches ?? false) === 'dark';
   const nextScheme = dark ? 'dark' : 'light';
+  const nextMetaContent = current === 'system' ? 'light dark' : nextScheme;
   const root = document.documentElement;
-  if (root.classList?.contains?.('dark') === dark && root.style?.colorScheme === nextScheme) return;
+  const meta = document.querySelector?.<HTMLMetaElement>('meta[name="color-scheme"]') ?? null;
+  if (
+    root.classList?.contains?.('dark') === dark &&
+    root.style?.colorScheme === nextScheme &&
+    (!meta || meta.content === nextMetaContent)
+  ) {
+    return;
+  }
   applying = true;
   try {
     root.classList?.toggle?.('dark', dark);
     if (root.style) root.style.colorScheme = nextScheme;
+    if (meta) meta.content = nextMetaContent;
     activeObserver?.takeRecords?.();
   } finally {
     applying = false;

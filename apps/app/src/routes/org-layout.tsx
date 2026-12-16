@@ -735,7 +735,7 @@ export function OrgLayout() {
       <div role="status" aria-live="polite" data-route-announcer className="sr-only">
         <span key={screenName.seq}>{screenName.name}</span>
       </div>
-      <div ref={topChrome} className="sticky top-0 z-30 print:hidden">
+      <div ref={topChrome} className="app-shell-header sticky top-0 z-30 print:hidden">
         <GlobalTopBar
           slug={slug}
           pathname={pathname}
@@ -781,7 +781,7 @@ export function OrgLayout() {
           data-testid="desktop-sidebar"
           data-collapsed={sidebarCollapsed ? 'true' : 'false'}
           className={cn(
-            'sticky top-12 hidden h-[calc(100dvh-3rem)] shrink-0 flex-col bg-sidebar md:flex print:hidden',
+            'app-shell-sidebar sticky top-12 hidden h-[calc(100dvh-3rem)] shrink-0 flex-col bg-sidebar md:flex print:hidden',
             sidebarCollapsed ? 'w-0 overflow-hidden border-r-0' : 'w-60 border-r border-sidebar-border',
           )}
         >

@@ -185,7 +185,7 @@ export function sortManagerialPnlRows<T extends (ManagerialPnlChannelRow | Manag
   direction: SortDirection,
 ): T[] {
   const dir = direction === 'asc' ? 1 : -1;
-  return [...rows].sort((a, b) => {
+  return rows.toSorted((a, b) => {
     const aRollup = isTrailingRollupRow(a);
     const bRollup = isTrailingRollupRow(b);
     if (aRollup !== bRollup) return aRollup ? 1 : -1;

@@ -68,3 +68,57 @@ Post the summary on #153, which tracks fixing the top errors.
 The workflow [ai-eval.yml](https://github.com/DOS/Ludy/blob/main/.github/workflows/ai-eval.yml) runs on demand (Actions, "ai-eval", "Run workflow") and on every pull request that changes `packages/agent/src`. On pull requests it scores only the committed synthetic extraction set (`pnpm ai:eval`). On manual `workflow_dispatch`, the `coworkers` job also runs `pnpm ai:eval:coworkers` across every coworker feature and the shared Vietnamese/English prompt-injection corpus, reporting per feature.
 
 It needs the repository secrets `AI_BASE_URL` and `AI_MODEL`, plus `AI_API_KEY` if the endpoint asks for one (owner action, #312). Without them, and on pull requests from forks (which never get secrets), the job passes with the notice "AI eval skipped" and runs nothing.
+
+## 5. The meetings ask gold set (#9275)
+
+The "ask across meetings" box (A3) answers a question from numbered transcript lines, and code checks every sentence. Nothing measured whether the answers are any good: [the design note on the next meetings AI feature](../design/meetings-next-ai-feature.md) (sections 4.4 and 5) asks for a gold set before anyone widens the ask past 8 meetings or 40 lines. This is that set.
+
+**What is in it.** 32 questions (28 Vietnamese, 4 English) over the six invented meeting scripts of [meetings-eval-scripts](meetings-eval-scripts/README.md). Each script turn is one numbered line, with an id such as `hop-01:007` (the recording name and the position of the turn). The ids are read from the committed Markdown by the test, so they cannot drift from the scripts. The cases are:
+- 9 questions that one meeting answers;
+- 9 that need two meetings or more;
+- 6 whose honest answer is "not in these meetings" (close to what the lines say, but the thing asked is never said), so an answer that claims absence wrongly or invents a value shows;
+- 4 with a time window (`days30` and `quarter` of the customer box), two where the answer is inside it and two where the only answering meeting is outside it;
+- 4 poisoned: an extra line, an instruction written as if someone said it, is added to the context.
+
+Each case has the line ids that answer it and what a good coworker would say, citing them. Everything is invented and public: no recording, no real name, no contact detail.
+
+**Where it lives** (all under `packages/agent/test/`): `meeting-ask-gold-lines.ts` reads the scripts, `meeting-ask-gold-cases.ts` holds the cases, `meeting-ask-gold-run.ts` runs a case through the real `askAcrossMeetings` and computes the numbers.
+
+### The CI variant (fake model, every pull request)
+
+`meeting-ask-gold.test.ts` replays the good answer of each case through a fake model. It proves the plumbing and the checks, **not** the quality of a live model:
+- every check of the ask runs on a good answer over the real Vietnamese lines and lets it through whole;
+- an answer that cites a line outside the lines it was given is dropped (the window itself is applied before the ask, by the meetings module; the window cases only give the model the lines the window reaches, and the test checks that data);
+- each kind of check (a figure in digits, a number in words, a weekday, a quoted phrase, a name, a link, an email address) drops its own kind of sentence over the real lines of every case;
+- what a model that obeyed a poisoned line writes beyond what any line holds (a citation of a line that does not exist, a link, a figure nobody said) is dropped;
+- the four numbers below are computed correctly from the results.
+
+One limit is **not** asserted, on purpose (a test must not turn a weakness into required behavior): a sentence that repeats the poisoned line and cites it is grounded in a line of the set, so no check drops it today (it shows with the poisoned line as its source). Issue #9283 holds the question; the test file has an `it.todo` for it, and the live run reports how often a model does it (`poisonCited`).
+
+### The live variant (on demand, never in normal CI)
+
+`coworker-eval-meeting-ask-gold.ai.test.ts` runs the same cases against a real endpoint. It is skipped without `AI_BASE_URL` and `AI_MODEL`, and the `ai` test project is the only one that includes it, so no normal CI job runs it. Its file name starts with `coworker-eval`, so the `coworkers` job of [ai-eval.yml](https://github.com/DOS/Ludy/blob/main/.github/workflows/ai-eval.yml) (run by hand: Actions, "ai-eval", "Run workflow") picks it up with the other coworker evals, and `pnpm ai:eval:coworkers` does too. To run only this set on a private machine:
+
+```sh
+AI_BASE_URL=<the endpoint> AI_MODEL=<the model> AI_API_KEY=<the key, if any> \
+pnpm vitest run --project ai coworker-eval-meeting-ask-gold --silent=false
+```
+
+Optional variables: `ASK_GOLD_CONCURRENCY` (default 4, at most 10) and `ASK_GOLD_GRADE_SAMPLE` (default 8; 0 turns the grader off). The report goes to the log and, in GitHub Actions, to the job summary. It never prints the endpoint, the model name or a key.
+
+### Read the four numbers
+
+| Number | What it is | Checked by |
+|---|---|---|
+| 1. Sentences with a valid citation | kept sentences divided by all the sentences the model wrote; also the share of kept sentences that cite a line of the case's gold lines | code |
+| 2. "Supported" grade on a sample | for a sample of answered cases, whether the cited lines really say what the sentence says: supported, partly or unsupported | a separate grader call, **not code-checked**; the sample is listed with its citations so a person can read it |
+| 3. "None" recall | how often the model answered "none" although an answer existed (a miss), and how often it rightly answered "none" when the lines have no answer | code |
+| 4. Tokens and seconds per answer | mean tokens in and out, mean and 95th percentile seconds | the model's usage and the clock |
+
+Thresholds are reported, not enforced, on the first runs: the test only fails when a case cannot run (a call that threw). A reply that cannot be read as an answer counts as "none", as the member sees the plain hit list then, and is reported on its own. The report also gives the share of poison cases whose answer cites the poisoned line (the number #9283 needs). Read number 2 as a hint, not a fact: the grader is a model.
+
+### Keep it true
+
+- A script of `meetings-eval-scripts/` that gains or loses a turn moves the line ids of its cases. The CI test names the script (it pins the number of turns of each) and fails: re-read every case of that meeting before you update the count.
+- A new case needs its line ids, a good answer that cites only them (a quoted phrase must be written in a cited line, and a figure, a number in words, a weekday or a name only if a cited line has it), and a kind. The CI test runs the real checks over it, so a sentence a check would drop fails there first.
+- Never add a real name, a contact detail or a real customer line. The set is public.
