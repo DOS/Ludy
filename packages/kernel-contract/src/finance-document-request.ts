@@ -1,53 +1,50 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { Type } from '@sinclair/typebox';
+import { z } from 'zod';
 import { declareCommand, declareQuery } from './contract.ts';
+import { zId } from './schema/common.ts';
 
 export const financeDocumentRequestCreateCommand = declareCommand({
   id: 'finance.document_request.create',
-  payload: Type.Object({
-    legalEntityId: Type.String(),
-    bankLineIds: Type.Array(Type.String(), { minItems: 1, maxItems: 50 }),
-    recipientName: Type.String(),
-    recipientEmail: Type.Optional(Type.String()),
-    channel: Type.Union([
-      Type.Literal('email'),
-      Type.Literal('zalo_copy'),
-      Type.Literal('link'),
-    ]),
-    dueDate: Type.Optional(Type.String()),
-    remindEveryDays: Type.Optional(Type.Number()),
-    note: Type.Optional(Type.String()),
+  payload: z.object({
+    legalEntityId: zId,
+    bankLineIds: z.array(zId).min(1).max(50),
+    recipientName: z.string(),
+    recipientEmail: z.string().optional(),
+    channel: z.enum(['email', 'zalo_copy', 'link']),
+    dueDate: z.string().optional(),
+    remindEveryDays: z.number().optional(),
+    note: z.string().optional(),
   }),
 });
 
 export const financeDocumentRequestCancelCommand = declareCommand({
   id: 'finance.document_request.cancel',
-  payload: Type.Object({
-    requestId: Type.String(),
+  payload: z.object({
+    requestId: zId,
   }),
 });
 
 export const financeDocumentRequestRemindCommand = declareCommand({
   id: 'finance.document_request.remind',
-  payload: Type.Object({
-    requestId: Type.String(),
+  payload: z.object({
+    requestId: zId,
   }),
 });
 
 export const financeDocumentRequestListQuery = declareQuery({
   id: 'finance.document_request.list',
-  query: Type.Object({
-    legalEntityId: Type.String(),
-    status: Type.Optional(Type.String()),
+  query: z.object({
+    legalEntityId: zId,
+    status: z.string().optional(),
   }),
-  response: Type.Any(), // To be properly typed based on actual response
+  response: z.any(),
 });
 
 export const financeDocumentRequestByBankLinesQuery = declareQuery({
   id: 'finance.document_request.by_bank_lines',
-  query: Type.Object({
-    bankLineIds: Type.Array(Type.String()),
+  query: z.object({
+    bankLineIds: z.array(zId),
   }),
-  response: Type.Any(), // To be properly typed based on actual response
+  response: z.any(),
 });
