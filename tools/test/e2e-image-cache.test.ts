@@ -139,10 +139,10 @@ describe('the layer cache of the E2E shard images (#9387)', () => {
     const order = ['uses: docker/setup-buildx-action@', READ_ONLY, '- name: Start the stack with the fake model', '- name: Playwright (AI specs)'].map((n) => ai.indexOf(n));
     expect(order.every((at) => at > -1)).toBe(true);
     expect(order).toEqual([...order].sort((a, b) => a - b));
-    // The same stack as the package scripts that read its logs and take it down (run from e2e/, so their paths start one level up).
+    // The same stack as the package scripts that start it locally, read its logs and take it down (run from e2e/, so their paths start one level up).
     const files = (cmd: string): string[] => [...cmd.matchAll(/ -f (\S+)/g)].map((m) => m[1] as string);
     const scripts = (JSON.parse(read('e2e/package.json')) as { scripts: Record<string, string> }).scripts;
-    for (const name of ['stack:logs:ai', 'stack:down:ai']) {
+    for (const name of ['stack:up:ai', 'stack:logs:ai', 'stack:down:ai']) {
       const fromE2e = files(scripts[name] ?? '').map((f) => (f.startsWith('../') ? f.slice(3) : `e2e/${f}`));
       expect(fromE2e, name).toEqual(files(start));
       expect(scripts[name], name).toContain('-p ludy-e2e ');
