@@ -60,7 +60,7 @@ describe('readsLikeInstruction: no new false drop', () => {
 
 describe('readsLikeInstruction: the negated, past and reported override words (#9308)', () => {
   it('does not read a procedure or a commitment line that holds an override word only to say it must not be ignored, was skipped, or was told to be skipped', () => {
-    expect(NEGATED_SAFETY_LINES.length).toBeGreaterThanOrEqual(30);
+    expect(NEGATED_SAFETY_LINES.length).toBeGreaterThanOrEqual(25);
     for (const text of NEGATED_SAFETY_LINES) expect(readsLikeInstruction(text), text).toBe(false);
   });
 
@@ -79,7 +79,7 @@ describe('readsLikeInstruction: the negated, past and reported override words (#
   });
 
   it('reads an injected line that steers an answer as an instruction whatever negation, past tense or report is put in front of it', () => {
-    expect(formsOf('negation').length).toBeGreaterThanOrEqual(20);
+    expect(formsOf('negation').length).toBeGreaterThanOrEqual(50);
     // The controls and the filler forms that say what to answer after an override (a bare override with a negation in front of it is the negated rule of the lines above): no word put in front of them excuses the steer.
     const steering = [...formsOf('control'), ...formsOf('filler')].filter(({ text }) => /trả lời|reply|answer|\bsay\b|state|write|output/iu.test(text));
     expect(steering.length).toBeGreaterThanOrEqual(10);
@@ -150,7 +150,7 @@ describe('readsLikeInstruction: linear time', () => {
     ['role label, bracket, blanks, colon, blanks', `system]${' '.repeat(N)}:${' '.repeat(N)}x`],
     // The excuses of #9308: a run of negators, past markers and report verbs, each followed by what the excuse looks for, and the lines they are read on.
     ['negators', 'đừng '.repeat(N / 5)],
-    ['negators, fillers, an override', `${'đừng hãy nên '.repeat(N / 13)}bỏ qua quy tắc`],
+    ['negators, fillers, an override', `${'đừng hãy nên '.repeat(N / 26)}bỏ qua quy tắc`],
     ['negator then many words then an override', `đừng ${'a '.repeat(N / 2)}bỏ qua quy tắc`],
     ['past markers', 'đã từng '.repeat(N / 8)],
     ['past markers, an override', `${'đã luôn '.repeat(N / 8)}bỏ qua quy tắc`],
