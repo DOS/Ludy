@@ -183,8 +183,9 @@ export async function runSignAnchorSweep(
         }));
 
         const ctx = { actor: ACTOR, orgId };
+        const recordedEntries: SignAnchorBatchEntry[] = [];
         for (const entry of entries) {
-          await deps.runtime.execute(
+          const outcome = await deps.runtime.execute<{ recorded?: boolean }>(
             'sign.anchor.record',
             {
               envelopeId: entry.envelopeId,
@@ -197,6 +198,13 @@ export async function runSignAnchorSweep(
             },
             ctx,
           );
+          if (outcome?.recorded) {
+            recordedEntries.push(entry);
+          }
+        }
+
+        if (recordedEntries.length === 0) {
+          continue;
         }
 
         await deps.send({
@@ -205,11 +213,11 @@ export async function runSignAnchorSweep(
           providerId: provider.id,
           providerKind: provider.kind,
           merkleRoot: tree.root,
-          entries,
+          entries: recordedEntries,
         });
 
         done.batches += 1;
-        done.envelopes += entries.length;
+        done.envelopes += recordedEntries.length;
       } catch (error) {
         done.failures += 1;
         console.warn(`[sign-anchor-sweep] org ${orgId.slice(0, 8)}`, codeOf(error));

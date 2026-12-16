@@ -193,8 +193,8 @@ const signAnchorRecord = defineCommand({
       .forUpdate()
       .executeTakeFirst();
 
-    // Never downgrade an already settled anchored receipt to pending or failed.
-    if (existing?.status === 'anchored' && input.status !== 'anchored') {
+    // Once settled as 'anchored', the receipt is immutable: never downgrade or overwrite it.
+    if (existing?.status === 'anchored') {
       return { envelopeId: input.envelopeId, status: 'anchored', recorded: false };
     }
 
@@ -202,7 +202,7 @@ const signAnchorRecord = defineCommand({
     const proofJson = JSON.stringify(input.merkleProof);
 
     if (existing) {
-      let updateQuery = ctx.trx
+      const updated = await ctx.trx
         .updateTable('ludy_sign.envelope_anchor_receipt')
         .set({
           sealed_sha256: input.sealedSha256,
@@ -219,11 +219,10 @@ const signAnchorRecord = defineCommand({
           updated_at: now,
         })
         .where('org_id', '=', ctx.orgId)
-        .where('envelope_id', '=', input.envelopeId);
-      if (input.status !== 'anchored') {
-        updateQuery = updateQuery.where('status', '!=', 'anchored');
-      }
-      const updated = await updateQuery.returning('id').executeTakeFirst();
+        .where('envelope_id', '=', input.envelopeId)
+        .where('status', '!=', 'anchored')
+        .returning('id')
+        .executeTakeFirst();
       if (!updated) {
         return { envelopeId: input.envelopeId, status: 'anchored', recorded: false };
       }

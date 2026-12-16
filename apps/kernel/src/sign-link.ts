@@ -1372,9 +1372,8 @@ export async function runSignVerify(
     rawAnchor !== null &&
     rawAnchor !== undefined &&
     rawAnchor.providerKind !== 'none' &&
-    rawAnchor.status !== 'skipped' &&
-    (rawAnchor.status !== 'anchored' ||
-      verifyMerkleProof(verified.sealedSha256, rawAnchor.merkleProof ?? [], rawAnchor.merkleRoot));
+    rawAnchor.status === 'anchored' &&
+    verifyMerkleProof(verified.sealedSha256, rawAnchor.merkleProof ?? [], rawAnchor.merkleRoot);
   const anchorReceipt =
     rawAnchor && proofValid
       ? {
