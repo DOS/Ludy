@@ -57,6 +57,7 @@ vi.mock('../src/lib/api.ts', async () => {
                 }
                 return client.askStatus;
               }
+              if (route === 'meetings.digest.facts') return { days: 7, meetings: [], cut: false, empty: true };
               if (route === 'ai.meter') return client.aiMeter;
               if (route === 'meetingPlatform.recordings') return [];
               if (route === 'meetingPlatform.connections') return [];
@@ -193,12 +194,15 @@ describe('Global Home Vy meeting routing & today counting', () => {
     const generalPrompts = [
       'cuộc họp hôm nay',
       'biên bản cuộc họp',
+      'bản ghi',
       'ghi âm cuộc họp',
       'Họp giao ban đầu tuần',
       'cuộc họp cơ hội bán hàng',
       'quyết định cuộc họp',
       'action item',
       'meeting minutes',
+      'meeting transcript',
+      'upload meeting transcript',
       'upcoming meetings',
       'hop',
     ];
@@ -213,16 +217,31 @@ describe('Global Home Vy meeting routing & today counting', () => {
     }
   });
 
-  it('never false-positives on hợp đồng / hộp thư / tổng hợp and blocks viewers or disabled meetings module', () => {
+  it('never false-positives on hợp đồng / hộp thư / tổng hợp / bạn ghi chú and blocks viewers or disabled meetings module', () => {
     const ownerCtx = { modules: ALL_MODULES, role: 'owner' as const, canApproveFinance: true };
 
     for (const nonMeeting of [
       'duyệt hợp đồng dịch vụ',
+      'Có hợp đồng nào chưa ký?',
+      'co hop dong nao chua ky?',
       'hop dong chua ky',
+      'Tóm tắt hợp đồng',
+      'Nội dung hợp đồng',
+      'Sau hợp đồng',
+      'Hỏi hợp đồng',
       'kiểm tra hộp thư khách hàng',
+      'Trong hộp thư có tin nhắn mới không?',
+      'trong hop thu',
+      'Tìm hộp thư',
       'hop thu',
       'tổng hợp hóa đơn tháng 11',
+      'Báo cáo tổng hợp hôm nay',
+      'Tổng hợp tuần này',
+      'Tổng hợp dự án',
+      'Tổng hợp nhanh',
+      'Tổng hợp khách hàng',
       'tong hop cong no',
+      'Bạn ghi chú lại giúp tôi',
     ]) {
       const ids = matchHomeVyTargets(nonMeeting, ownerCtx).map((c) => c.id);
       expect(ids, `unexpected meeting route for "${nonMeeting}"`).not.toContain('meetings');
@@ -482,15 +501,117 @@ describe('MeetingsPage ?tool=ask deep-link support', () => {
       expect((document as unknown as { activeElement: unknown }).activeElement).toBe(askInput);
       expect(container.querySelector('[data-testid="meeting-ask-blocked"]')).not.toBeNull();
 
-      // Popstate navigation to ?tool=digest keeps digest behavior intact.
+      // Popstate navigation to ?tool=digest keeps digest behavior intact and settles MeetingDigest cleanly.
       loc.search = '?tool=digest';
       await act(async () => {
         for (const fn of popListeners) fn();
       });
+      for (let i = 0; i < 6; i += 1) {
+        await act(async () => {
+          await new Promise<void>((resolve) => setTimeout(resolve, 2));
+        });
+      }
       expect(container.querySelector('[data-testid="meetings-tool-digest"]')?.getAttribute('aria-expanded')).toBe('true');
       expect(container.querySelector('[data-testid="meetings-tool-ask"]')?.getAttribute('aria-expanded')).toBe('false');
+      expect(container.querySelector('[data-testid="meeting-digest"]')).not.toBeNull();
     } finally {
       globalThis.addEventListener = origAdd;
+      if (savedLocation !== undefined) (globalThis as { location?: unknown }).location = savedLocation;
+      else delete (globalThis as { location?: unknown }).location;
+    }
+  });
+
+  it('does not steal focus if user already moved focus to another Meetings control while ask.status loads, and moves focus from route-focus h1', async () => {
+    const body = domHarness.installScopedDom();
+    const savedLocation = (globalThis as { location?: unknown }).location;
+    (globalThis as unknown as { location: { pathname: string; search: string; hash: string } }).location = {
+      pathname: '/acme/meetings',
+      search: '?tool=ask',
+      hash: '',
+    };
+    client.delayAskStatus = true;
+
+    try {
+      const container = new FakeDomNode(1, 'div');
+      body.appendChild(container);
+      const root = createRoot(container as unknown as Element);
+      domHarness.setMountedRoot(root);
+
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={client.current}>
+            <IntlProvider locale="en" messages={catalog('en')} timeZone="Asia/Ho_Chi_Minh">
+              <MeetingsPage />
+            </IntlProvider>
+          </QueryClientProvider>,
+        );
+      });
+
+      const searchInput = container.querySelector('#meeting-search');
+      expect(searchInput !== null).toBe(true);
+      searchInput?.focus();
+      expect((document as unknown as { activeElement: unknown }).activeElement).toBe(searchInput);
+
+      await act(async () => {
+        client.resolveAskStatus?.(client.askStatus);
+      });
+      for (let i = 0; i < 6; i += 1) {
+        await act(async () => {
+          await new Promise<void>((resolve) => setTimeout(resolve, 2));
+        });
+      }
+
+      // Focus stays on #meeting-search instead of being stolen by #meeting-ask-input.
+      expect((document as unknown as { activeElement: unknown }).activeElement).toBe(searchInput);
+    } finally {
+      if (savedLocation !== undefined) (globalThis as { location?: unknown }).location = savedLocation;
+      else delete (globalThis as { location?: unknown }).location;
+    }
+  });
+
+  it('moves focus from route-focus h1 to #meeting-ask-input on ?tool=ask once ask.status resolves', async () => {
+    const body = domHarness.installScopedDom();
+    const savedLocation = (globalThis as { location?: unknown }).location;
+    (globalThis as unknown as { location: { pathname: string; search: string; hash: string } }).location = {
+      pathname: '/acme/meetings',
+      search: '?tool=ask',
+      hash: '',
+    };
+    client.delayAskStatus = true;
+
+    try {
+      const container = new FakeDomNode(1, 'div');
+      body.appendChild(container);
+      const root = createRoot(container as unknown as Element);
+      domHarness.setMountedRoot(root);
+
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={client.current}>
+            <IntlProvider locale="en" messages={catalog('en')} timeZone="Asia/Ho_Chi_Minh">
+              <MeetingsPage />
+            </IntlProvider>
+          </QueryClientProvider>,
+        );
+      });
+
+      const heading = container.querySelector('h1');
+      expect(heading !== null).toBe(true);
+      heading?.focus();
+      expect((document as unknown as { activeElement: unknown }).activeElement).toBe(heading);
+
+      await act(async () => {
+        client.resolveAskStatus?.(client.askStatus);
+      });
+      for (let i = 0; i < 6; i += 1) {
+        await act(async () => {
+          await new Promise<void>((resolve) => setTimeout(resolve, 2));
+        });
+      }
+
+      const askInput = container.querySelector('#meeting-ask-input');
+      expect((document as unknown as { activeElement: unknown }).activeElement).toBe(askInput);
+    } finally {
       if (savedLocation !== undefined) (globalThis as { location?: unknown }).location = savedLocation;
       else delete (globalThis as { location?: unknown }).location;
     }

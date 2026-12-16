@@ -761,7 +761,16 @@ export function MeetingsPage() {
     if (!input) return;
     const active = typeof document !== 'undefined' ? document.activeElement : null;
     const body = typeof document !== 'undefined' ? document.body : null;
-    const focusNeutral = active === null || active === body || (active instanceof HTMLElement && panel.contains(active));
+    // Allow moving focus from neutral initial targets (body, route-focus h1/main, or Vy drawer link),
+    // while never stealing focus if the user already moved into another page control or dialog.
+    const focusNeutral =
+      active === null ||
+      active === body ||
+      (active instanceof HTMLElement &&
+        (panel.contains(active) ||
+          active.tagName === 'H1' ||
+          active.tagName === 'MAIN' ||
+          active.closest('[data-testid="vy-drawer"]') !== null));
     if (focusNeutral && typeof input.focus === 'function') {
       input.focus({ preventScroll: true });
     }

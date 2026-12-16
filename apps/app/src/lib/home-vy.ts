@@ -108,17 +108,29 @@ function normalizePromptText(prompt: string): string {
 
 // Diacritic-exact Vietnamese "họp" never collides with "hộp" (inbox) or "hợp" (contract/summary).
 const MEETING_DIACRITIC_RE = /(?<![\p{L}\p{N}_])họp(?![\p{L}\p{N}_])/u;
+const NON_MEETING_HOP_DIACRITIC_RE = /(?<![\p{L}\p{N}_])h[ộợốớồờổởỗỡ]p(?![\p{L}\p{N}_])/gu;
+const NON_MEETING_BAN_DIACRITIC_RE = /(?<![\p{L}\p{N}_])bạn(?![\p{L}\p{N}_])/gu;
+const NON_MEETING_HOP_PHRASES_RE =
+  /\b(?:(?:tong|phu|ket|tap|phoi|tich|hon|truong|to)\s+hop|hop\s+(?:dong|thu|tac|le|nhat|thanh|chat|quy|ly|qua|am|mau|giay))\b/g;
 const MEETING_NORMALIZED_RE =
-  /\b(cuoc hop|buoi hop|lich hop|phong hop|hop giao ban|hop tuan|hop nhom|hop doi|hop khach|hop du an|hop sang|hop chieu|hop toi|hop hom nay|hop hom qua|hop ngay mai|hop nhanh|co hop|sau hop|trong hop|tom tat hop|noi dung hop|hoi hop|tim hop|bien ban|ghi am|ban ghi|quyet dinh cuoc hop|viec sau hop|meeting|meetings|minutes|transcript|transcripts|action item|action items|meeting decision|meeting decisions|meeting recording|recordings)\b/;
+  /\b(cuoc hop|buoi hop|lich hop|phong hop|hop giao ban|hop tuan|hop nhom|hop doi|hop khach|hop du an|hop sang|hop chieu|hop toi|hop hom nay|hop hom qua|hop ngay mai|hop nhanh|co hop|sau hop|trong hop|tom tat hop|noi dung hop|hoi hop|tim hop|bien ban|ghi am|ban ghi(?!\s+chu\b)|quyet dinh cuoc hop|viec sau hop|meeting|meetings|minutes|transcript|transcripts|action item|action items|meeting decision|meeting decisions|meeting recording|recordings)\b/;
 const BARE_HOP_RE = /^\s*hop\s*$/;
 
 // Diacritic-exact "hỏi" avoids matching "cơ hội" (deal) or "hội thoại" (conversation) in unaccented prompts.
 const ASK_DIACRITIC_RE = /(?<![\p{L}\p{N}_])hỏi(?![\p{L}\p{N}_])/u;
 const ASK_NORMALIZED_RE =
-  /\b(ask|search|find|query|lookup|look up|summarize|summary|recap|transcript|transcripts|what|who|when|where|why|how|tim|tra cuu|xem lai|doc lai|tom tat|noi gi|ban gi|chot gi|thong nhat gi|cam ket gi|quyet dinh gi|co gi|la gi|hoi ve|hoi vy|hoi cuoc hop|hoi bien ban|cau hoi|ai phu trach|ai chiu trach nhiem|bao gio|khi nao|o dau|tai sao|vi sao|nhu the nao|the nao|co nhac|co de cap)\b/;
+  /\b(ask|search|find|query|lookup|look up|summarize|summary|recap|what|who|when|where|why|how|tim|tra cuu|xem lai|doc lai|tom tat|noi gi|ban gi|chot gi|thong nhat gi|cam ket gi|quyet dinh gi|co gi|la gi|hoi ve|hoi vy|hoi cuoc hop|hoi bien ban|cau hoi|ai phu trach|ai chiu trach nhiem|bao gio|khi nao|o dau|tai sao|vi sao|nhu the nao|the nao|co nhac|co de cap)\b/;
 
-function matchesMeetingPrompt(normalized: string, rawLowerNfc: string): boolean {
-  return MEETING_DIACRITIC_RE.test(rawLowerNfc) || MEETING_NORMALIZED_RE.test(normalized) || BARE_HOP_RE.test(normalized);
+function sanitizeMeetingNormalized(rawLowerNfc: string): string {
+  const withoutAccentedNonHop = rawLowerNfc
+    .replace(NON_MEETING_HOP_DIACRITIC_RE, 'nonmeetinghop')
+    .replace(NON_MEETING_BAN_DIACRITIC_RE, 'nonmeetingban');
+  return normalizePromptText(withoutAccentedNonHop).replace(NON_MEETING_HOP_PHRASES_RE, 'nonmeetinghop');
+}
+
+function matchesMeetingPrompt(rawLowerNfc: string): boolean {
+  const safeNormalized = sanitizeMeetingNormalized(rawLowerNfc);
+  return MEETING_DIACRITIC_RE.test(rawLowerNfc) || MEETING_NORMALIZED_RE.test(safeNormalized) || BARE_HOP_RE.test(safeNormalized);
 }
 
 function matchesMeetingAskIntent(normalized: string, rawLowerNfc: string): boolean {
@@ -151,7 +163,7 @@ const TARGET_PATTERNS: ReadonlyArray<TargetPatternRule> = [
     apps: ['meetings'],
     isDomainSpecific: true,
     matches: (normalized, rawLowerNfc) =>
-      matchesMeetingPrompt(normalized, rawLowerNfc) && matchesMeetingAskIntent(normalized, rawLowerNfc),
+      matchesMeetingPrompt(rawLowerNfc) && matchesMeetingAskIntent(normalized, rawLowerNfc),
     eligible: ({ modules, role }) => role !== 'viewer' && modules.includes('meetings'),
   },
   {
@@ -159,7 +171,7 @@ const TARGET_PATTERNS: ReadonlyArray<TargetPatternRule> = [
     apps: ['meetings'],
     isDomainSpecific: true,
     matches: (normalized, rawLowerNfc) =>
-      matchesMeetingPrompt(normalized, rawLowerNfc) && !matchesMeetingAskIntent(normalized, rawLowerNfc),
+      matchesMeetingPrompt(rawLowerNfc) && !matchesMeetingAskIntent(normalized, rawLowerNfc),
     eligible: ({ modules, role }) => role !== 'viewer' && modules.includes('meetings'),
   },
   {
