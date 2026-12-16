@@ -47101,6 +47101,17 @@ export const en = {
     retry: 'Retry',
     loading: 'Loading analytics...',
   },
+  booksHealth: {
+    title: "Books Health",
+    error: "Failed to load books health.",
+    items: {
+      unmatched_bank_lines: "Bank Match",
+      missing_purchase_invoices: "Purchase Invoices",
+      pending_proposals: "Pending Proposals",
+      tax_risk_blockers: "Tax Risks",
+      month_close_readiness: "Month Close",
+    }
+  },
 } as const satisfies CatalogShape<Messages>;
 
 // Names every English message whose arguments differ from the Vietnamese one. The check runs over the sections of the catalog in five groups, by the first letter of the section's name, because one assertion over the whole
