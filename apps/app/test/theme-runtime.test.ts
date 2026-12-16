@@ -216,4 +216,30 @@ describe('theme-runtime synchronization', () => {
     stop();
     expect(disconnect).toHaveBeenCalledTimes(1);
   });
+
+  it('keeps <meta name="color-scheme"> synchronized with light, dark, and system settings', async () => {
+    const meta = { content: 'light dark' };
+    const runtime = await load({ stored: 'system', systemDark: false });
+    vi.stubGlobal('document', {
+      documentElement: root,
+      querySelector: (selector: string) => (selector === 'meta[name="color-scheme"]' ? meta : null),
+    });
+
+    const tab = new EventTarget();
+    const stop = runtime.startThemeSync(tab as unknown as Window);
+    expect(meta.content).toBe('light dark');
+
+    runtime.setThemeSetting('dark');
+    expect(meta.content).toBe('dark');
+    expect(root.style.colorScheme).toBe('dark');
+
+    runtime.setThemeSetting('light');
+    expect(meta.content).toBe('light');
+    expect(root.style.colorScheme).toBe('light');
+
+    runtime.setThemeSetting('system');
+    expect(meta.content).toBe('light dark');
+
+    stop();
+  });
 });

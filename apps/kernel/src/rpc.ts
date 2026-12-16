@@ -443,7 +443,7 @@ import {
   type SignAi,
 } from './sign-ai.ts';
 import { draftProjectAcceptanceSummary, signAcceptanceAi } from './sign-acceptance-ai.ts';
-import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeetingAdherence, assigneeStatusOf, runMeetingAssignee, briefStatusOf, digestStatusOf, followupNoteStatusOf, followupReplyStatusOf, labelSuggestStatusOf, meetingVyStatusOf, procedureStatusOf, runMeetingBrief, runMeetingFollowupNote, runMeetingFollowupReply, runMeetingTitle, runMeetingDigest, askStatusOf, plainAskLines, notesVyStatusOf, readNotesVyResults, runLiveNotes, runMeetingAsk, runMeetingDecisionsAsk, runMeetingChapters, runMeetingSummary, runMeetingTranslation, runNotesEnhance, runNotesKnowledgeQa, runNotesOrganize, runNotesStandardizeSop, runNotesAuditWiki, runNotesSuggestTodos, runNotesSummarize, runNotesTodoPlan, runNotesDailyReview, runNotesTransformSelection, runProjectsTasksFromNote, runProjectsTasksFromSource, runTranscriptTranslation, tasksFromNoteStatusOf, tasksFromSourceStatusOf, titleStatusOf, transcriptTranslationStatusOf, translationStatusOf, type ModelPort, runMeetingCommitments, runMeetingLabelSuggest, wordLookalikesStatusOf, runMeetingWordLookalikes, speakerGuessStatusOf, runMeetingSpeakerGuess, runMeetingOpenPoints, runMeetingDecisionConflict, runMeetingPayPromise, runMeetingProcedure, catchUpStatusOf, runMeetingCatchUp, chatRecapStatusOf, runMeetingChatRecap, shareCheckStatusOf, runMeetingShareCheck, notesMinutesStatusOf, runMeetingNotesMinutes, runMeetingSalesInsight, salesInsightStatusOf, runMeetingTemplateSuggest, quoteCheckStatusOf, runMeetingQuoteCheck, runMeetingOpenFocus, runMeetingCustomerVoice, customerVoiceStatusOf, runMeetingProjectStatus, projectStatusStatusOf } from './member-vy-ports.ts';
+import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeetingAdherence, assigneeStatusOf, runMeetingAssignee, briefStatusOf, digestStatusOf, followupNoteStatusOf, followupReplyStatusOf, labelSuggestStatusOf, meetingVyStatusOf, procedureStatusOf, runMeetingBrief, runMeetingFollowupNote, runMeetingFollowupReply, runMeetingTitle, runMeetingDigest, askStatusOf, plainAskLines, notesVyStatusOf, readNotesVyResults, runLiveNotes, runMeetingAsk, runMeetingDecisionsAsk, runMeetingChapters, runMeetingSummary, runMeetingTranslation, runNotesEnhance, runNotesKnowledgeQa, runNotesOrganize, runNotesStandardizeSop, runNotesAuditWiki, runNotesSuggestTodos, runNotesSummarize, runNotesTodoPlan, runNotesDailyReview, runNotesTransformSelection, runProjectsTasksFromNote, runProjectsTasksFromSource, runTranscriptTranslation, tasksFromNoteStatusOf, tasksFromSourceStatusOf, kickoffFromNoteStatusOf, runProjectsKickoffFromNote, titleStatusOf, transcriptTranslationStatusOf, translationStatusOf, type ModelPort, runMeetingCommitments, runMeetingLabelSuggest, wordLookalikesStatusOf, runMeetingWordLookalikes, speakerGuessStatusOf, runMeetingSpeakerGuess, runMeetingOpenPoints, runMeetingDecisionConflict, runMeetingPayPromise, runMeetingProcedure, catchUpStatusOf, runMeetingCatchUp, chatRecapStatusOf, runMeetingChatRecap, shareCheckStatusOf, runMeetingShareCheck, notesMinutesStatusOf, runMeetingNotesMinutes, runMeetingSalesInsight, salesInsightStatusOf, runMeetingTemplateSuggest, quoteCheckStatusOf, runMeetingQuoteCheck, runMeetingOpenFocus, runMeetingCustomerVoice, customerVoiceStatusOf, runMeetingProjectStatus, projectStatusStatusOf } from './member-vy-ports.ts';
 import { draftReorder, stockAi, suggestItems, suggestMarketplaceItems } from './stock-ai.ts';
 import { authorizeReturnText } from './marketplace-authorize-return.ts';
 import { partnerConnectSecret } from './marketplace-partner-app.ts';
@@ -4568,7 +4568,7 @@ export function createRpcHandler(
       ask: {
         status: os.meetings.ask.status.handler(({ context }) => inMeetings(context, (orgId, actor) => askStatusOf({ runtime, price: aiPrice, model: summaryModel, meter: aiMeter ?? (() => null) }, orgId, actor))),
         ask: os.meetings.ask.ask.handler(({ context, input }) =>
-          inMeetings(context, (orgId, actor) => runMeetingAsk({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: asks, price: aiPrice }, orgId, actor, input.question, input.meetingId, input.target)),
+          inMeetings(context, (orgId, actor) => runMeetingAsk({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: asks, price: aiPrice }, orgId, actor, input.question, input.meetingId, input.target, input.window)),
         ),
         // The plain list of one meeting or of one customer's meetings takes a ticket of the question's budget (plainAskLines): it makes no model call, so no AI meter stops a loop.
         lines: os.meetings.ask.lines.handler(({ context, input }) => inMeetings(context, (orgId, actor) => plainAskLines({ runtime, budget: asks }, orgId, actor, input))),
@@ -9205,6 +9205,9 @@ export function createRpcHandler(
       supplierMatches: os.bank.supplierMatches.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.bank.supplier_matches', input, { actor, orgId })),
       ),
+      multiMatchCandidates: os.bank.multiMatchCandidates.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.bank.multi_match_candidates', input, { actor, orgId })),
+      ),
       signDepositMatch: os.bank.signDepositMatch.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.bank.sign_deposit_match', input, { actor, orgId })),
       ),
@@ -10599,6 +10602,15 @@ export function createRpcHandler(
         ),
       ),
       confirmTasksFromSource: os.projects.confirmTasksFromSource.handler(projectsCommand('projects.tasks_from_source.confirm')),
+      kickoffFromNoteStatus: os.projects.kickoffFromNoteStatus.handler(({ context }) =>
+        inProjects(context, (orgId, actor) => kickoffFromNoteStatusOf({ runtime, model: summaryModel, meter: aiMeter ?? (() => null) }, orgId, actor)),
+      ),
+      proposeKickoffFromNote: os.projects.proposeKickoffFromNote.handler(({ context, input }) =>
+        inProjects(context, (orgId, actor) =>
+          runProjectsKickoffFromNote({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: noteTaskProposals }, orgId, actor, input),
+        ),
+      ),
+      confirmKickoffFromNote: os.projects.confirmKickoffFromNote.handler(projectsCommand('projects.kickoff_from_note.confirm')),
       listTemplates: os.projects.listTemplates.handler(projectsQuery('projects.template.list')),
       createTemplate: os.projects.createTemplate.handler(projectsCommand('projects.template.create')),
       archiveTemplate: os.projects.archiveTemplate.handler(projectsCommand('projects.template.archive')),

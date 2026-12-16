@@ -6,7 +6,7 @@
 // is a button a person presses, read-only, and shows nothing but the sheet when the model is off, busy, out of budget or refused.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { startTransition, useCallback, useDeferredValue, useEffect, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { money, toMoney, type PayrollBreakdown } from '@ludy/l10n-vn';
 import {
@@ -35,10 +35,13 @@ import { FilterBar } from '@ludy/ui/components/filter-bar';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Skeleton } from '@ludy/ui/components/skeleton';
 import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { Stepper } from '@ludy/ui/components/stepper';
 import { StickyActionBar } from '@ludy/ui/components/sticky-action-bar';
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
+import { scrollAndHighlightTarget } from '../components/hr/hr-scroll-arrival.ts';
 import { HrBankExportPanel } from '../components/hr-bank-export-panel.tsx';
 import { HrContractorsWorkspace } from '../components/hr-contractors-workspace.tsx';
 import { HrExecutiveDashboard } from '../components/hr-executive-dashboard.tsx';
@@ -406,6 +409,24 @@ function CoworkerNotice({ state }: { state: 'used' | 'off' | 'busy' | 'budget' |
   );
 }
 
+function HrPayrollRunsSkeleton() {
+  const tCommon = useTranslations('common');
+  return (
+    <Card className="block space-y-3 p-4" aria-busy="true" data-testid="hr-payroll-runs-skeleton">
+      <span className="sr-only">{tCommon('loading')}</span>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Skeleton className="h-9 w-52 max-w-full rounded-md" />
+        <Skeleton className="h-9 w-36 rounded-md" />
+      </div>
+      <div className="space-y-2 border-t border-border pt-3">
+        {[0, 1, 2, 3].map((idx) => (
+          <Skeleton key={idx} className="h-9 w-full rounded-md" />
+        ))}
+      </div>
+    </Card>
+  );
+}
+
 // "Explain" for one payslip: asked on a press (a model call costs), from the stored components only; its text is shown beside the payslip and never printed.
 function ExplainPayslip({ lineId }: { lineId: string }) {
   const t = useTranslations('hrPayroll');
@@ -413,16 +434,22 @@ function ExplainPayslip({ lineId }: { lineId: string }) {
   const explain = useMutation({ mutationFn: () => client.hr.payroll.coworker.explain({ lineId, lang }) });
   return (
     <div className="mt-4 print:hidden">
-      <Button variant="outline" size="sm" onClick={() => explain.mutate()} disabled={explain.isPending} data-testid="hr-explain">
+      <Button
+        variant="outline"
+        size="sm"
+        loading={explain.isPending}
+        onClick={() => explain.mutate()}
+        data-testid="hr-explain"
+      >
         {explain.isPending ? t('coworker.asking') : t('coworker.explain')}
       </Button>
       {explain.error && <ErrorText>{errorMessage(explain.error)}</ErrorText>}
       {explain.data && <CoworkerNotice state={explain.data.ai} />}
       {explain.data?.ai === 'used' && explain.data.text && (
-        <div className="mt-2 rounded-md border p-3" data-testid="hr-explanation">
+        <div className="mt-2 rounded-md bg-muted/30 p-3" data-testid="hr-explanation">
           <p className="text-xs font-medium text-muted-foreground">{t('coworker.explainTitle')}</p>
           <p className="mt-1 text-sm">{explain.data.text}</p>
-          <p className="mt-2 text-xs text-subtle-foreground">{t('coworker.note')}</p>
+          <p className="mt-2 text-xs text-muted-foreground">{t('coworker.note')}</p>
         </div>
       )}
     </div>
@@ -445,7 +472,13 @@ function MonthCoworker({ runId }: { runId: string }) {
     <Card padding="md" className="mb-4 block" data-testid="hr-coworker">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-sm font-medium">{t('coworker.title')}</p>
-        <Button variant="outline" size="sm" onClick={() => ask.mutate()} disabled={ask.isPending} data-testid="hr-coworker-ask">
+        <Button
+          variant="outline"
+          size="sm"
+          loading={ask.isPending}
+          onClick={() => ask.mutate()}
+          data-testid="hr-coworker-ask"
+        >
           {ask.isPending ? t('coworker.asking') : t('coworker.ask')}
         </Button>
       </div>
@@ -1103,10 +1136,10 @@ export function PayrollDiffPanel({
         data-testid="hr-diff-kpi"
       >
         {kpis.map((item) => (
-          <div key={item.key} className="rounded-md border border-border bg-card p-3" data-testid={`hr-diff-kpi-${item.key}`}>
+          <div key={item.key} className="rounded-md bg-muted/30 p-3" data-testid={`hr-diff-kpi-${item.key}`}>
             <p className="text-xs text-muted-foreground">{item.label}</p>
             <p className="mt-1 text-base font-semibold"><MoneyText>{item.value}</MoneyText></p>
-            <p className="mt-0.5 text-xs text-subtle-foreground"><MoneyText>{item.delta}</MoneyText></p>
+            <p className="mt-0.5 text-xs text-muted-foreground"><MoneyText>{item.delta}</MoneyText></p>
           </div>
         ))}
       </div>
@@ -1200,6 +1233,7 @@ export function Sheet({
   const [accept, setAccept] = useState(false);
   const [days, setDays] = useState('');
   const [lineSearch, setLineSearch] = useState('');
+  const deferredLineSearch = useDeferredValue(lineSearch);
   const [lineFlagFilter, setLineFlagFilter] = useState<'all' | 'flagged'>('all');
   const [stage6bSkippedCount, setStage6bSkippedCount] = useState(0);
   const recalc = useMutation({
@@ -1281,10 +1315,7 @@ export function Sheet({
       anchorRafRef.current = null;
       anchorTimerRef.current = null;
       const target = document.getElementById(anchorId) ?? document.getElementById('hr-payroll-sheet');
-      target?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
-      if (target && typeof (target as HTMLElement).focus === 'function') {
-        (target as HTMLElement).focus({ preventScroll: true });
-      }
+      scrollAndHighlightTarget(target, { focus: true });
       onAnchorHandled?.();
     };
     if (typeof requestAnimationFrame === 'function') {
@@ -1326,7 +1357,7 @@ export function Sheet({
     { id: 'approve', label: t('stepper.approve') },
     { id: 'settle', label: t('stepper.settle') },
   ] as const;
-  const normalizedLineSearch = lineSearch.trim().toLowerCase();
+  const normalizedLineSearch = deferredLineSearch.trim().toLowerCase();
   const filteredLines = s.lines.filter((l) => {
     // Keep any actively edited line mounted so filtering never discards unsaved draft edits.
     if (l.id === editing) return true;
@@ -1334,7 +1365,7 @@ export function Sheet({
     if (normalizedLineSearch !== '' && !l.employeeName.toLowerCase().includes(normalizedLineSearch)) return false;
     return true;
   });
-  const hasLineFilters = normalizedLineSearch !== '' || lineFlagFilter !== 'all';
+  const hasLineFilters = lineSearch.trim() !== '' || lineFlagFilter !== 'all';
   return (
     <div id="hr-payroll-sheet" tabIndex={-1} className="outline-none">
       <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
@@ -1489,7 +1520,10 @@ export function Sheet({
           filters={
             <NativeSelect
               value={lineFlagFilter}
-              onChange={(e) => setLineFlagFilter(e.target.value as 'all' | 'flagged')}
+              onChange={(e) => {
+                const next = e.target.value as 'all' | 'flagged';
+                startTransition(() => setLineFlagFilter(next));
+              }}
               aria-label={t('filter.flagsAll')}
               className="max-md:[&_select]:min-h-11"
               data-testid="hr-payroll-lines-flag-filter"
@@ -1501,7 +1535,7 @@ export function Sheet({
           hasActiveFilters={hasLineFilters}
           onClearAll={() => {
             setLineSearch('');
-            setLineFlagFilter('all');
+            startTransition(() => setLineFlagFilter('all'));
           }}
           clearLabel={t('filter.clearFilters')}
         />
@@ -1698,17 +1732,17 @@ export function Sheet({
         </Card>
       )}
       {s.run.status === 'approved' && (
-        <div id="hr-payroll-disbursement" tabIndex={-1} className="outline-none">
-          <div id="hr-payroll-bank-export" tabIndex={-1} className="outline-none">
+        <div id="hr-payroll-disbursement" tabIndex={-1} className="rounded-xl outline-none">
+          <div id="hr-payroll-bank-export" tabIndex={-1} className="rounded-xl outline-none">
             <HrBankExportPanel runId={runId} month={s.run.month} legalEntityId={s.run.legalEntityId} />
           </div>
-          <div id="hr-payroll-vietqr" tabIndex={-1} className="outline-none">
+          <div id="hr-payroll-vietqr" tabIndex={-1} className="rounded-xl outline-none">
             <HrPayrollVietQrPanel runId={runId} month={s.run.month} />
           </div>
         </div>
       )}
       {!draft && (
-        <div id="hr-payroll-payslips" tabIndex={-1} className="outline-none">
+        <div id="hr-payroll-payslips" tabIndex={-1} className="rounded-xl outline-none">
           <HrPayslipPublishPanel runId={runId} runStatus={s.run.status} canManage={true} />
           <HrPayslipEmailPanel runId={runId} />
         </div>
@@ -1773,22 +1807,22 @@ export function Sheet({
                 type="button"
                 variant="outline"
                 size="sm"
-                onClick={() => {
-                  const target = document.getElementById('hr-payroll-settlement');
-                  target?.scrollIntoView({ behavior: 'smooth' });
-                  target?.focus({ preventScroll: true });
-                }}
+                onClick={() =>
+                  scrollAndHighlightTarget(document.getElementById('hr-payroll-settlement'), {
+                    focus: true,
+                  })
+                }
               >
                 {t('settleTitle')}
               </Button>
               <Button
                 type="button"
                 size="sm"
-                onClick={() => {
-                  const target = document.getElementById('hr-payroll-bank-file');
-                  target?.scrollIntoView({ behavior: 'smooth' });
-                  target?.focus({ preventScroll: true });
-                }}
+                onClick={() =>
+                  scrollAndHighlightTarget(document.getElementById('hr-payroll-bank-file'), {
+                    focus: true,
+                  })
+                }
               >
                 {t('bankFileTitle')}
               </Button>
@@ -1810,6 +1844,7 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
   const [pendingAnchor, setPendingAnchor] = useState<string | null>(null);
   const [month, setMonth] = useState(() => vietnamToday().slice(0, 7));
   const [runMonthSearch, setRunMonthSearch] = useState('');
+  const deferredRunMonthSearch = useDeferredValue(runMonthSearch);
   const [runStatusFilter, setRunStatusFilter] = useState<'all' | 'draft' | 'approved'>('all');
   const create = useMutation({
     mutationFn: () => client.hr.payroll.runs.open({ month }),
@@ -1855,10 +1890,7 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
       const target =
         document.getElementById(anchorId) ??
         (anchorId !== 'hr-payroll-sheet' ? document.getElementById('hr-payroll-sheet') : null);
-      target?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
-      if (target && typeof (target as HTMLElement).focus === 'function') {
-        (target as HTMLElement).focus({ preventScroll: true });
-      }
+      scrollAndHighlightTarget(target, { focus: true });
     };
     if (typeof requestAnimationFrame === 'function') {
       jumpRafRef.current = requestAnimationFrame(run);
@@ -1916,14 +1948,14 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
     [month, open, rows, scrollIntoViewDeferred],
   );
 
-  const normalizedRunSearch = runMonthSearch.trim().toLowerCase();
+  const normalizedRunSearch = deferredRunMonthSearch.trim().toLowerCase();
   const filteredRuns = rows.filter((r) => {
     if (runStatusFilter === 'draft' && r.status !== 'draft') return false;
     if (runStatusFilter === 'approved' && r.status === 'draft') return false;
     if (normalizedRunSearch !== '' && !r.month.toLowerCase().includes(normalizedRunSearch)) return false;
     return true;
   });
-  const hasRunFilters = normalizedRunSearch !== '' || runStatusFilter !== 'all';
+  const hasRunFilters = runMonthSearch.trim() !== '' || runStatusFilter !== 'all';
   const openRunSummary = open ? rows.find((r) => r.id === open) : undefined;
   const sheetMonth = openRunSummary?.month;
   const approvedRuns = rows.filter((r) => r.status !== 'draft' && (sheetMonth === undefined || r.month < sheetMonth)).map((r) => ({ id: r.id, month: r.month }));
@@ -1933,44 +1965,44 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
   return (
     <PageCanvas>
       <PageHeader title={t('title')} subtitle={t('subtitle')} info={t('subtitleInfo')} />
-      <div className="mb-6 flex flex-wrap gap-2 print:hidden" role="tablist" aria-label={t('tabs.label')}>
-        <Button
-          id="hr-payroll-tab-payroll"
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'payroll'}
-          aria-controls="hr-payroll-tabpanel-payroll"
-          tabIndex={activeTab === 'payroll' ? 0 : -1}
-          variant={activeTab === 'payroll' ? 'default' : 'outline'}
-          size="sm"
-          className={PHONE_TARGET}
-          onClick={() => setActiveTab('payroll')}
-          data-testid="hr-payroll-tab-payroll"
+      <Tabs
+        value={activeTab}
+        onValueChange={(next) => {
+          if (next === 'payroll' || next === 'contractors') {
+            setActiveTab(next);
+          }
+        }}
+        className="space-y-6"
+        data-testid="hr-payroll-tabs"
+      >
+        <TabsList
+          variant="line"
+          className="w-full justify-start overflow-x-auto border-b border-border pb-1.5 print:hidden"
+          aria-label={t('tabs.label')}
         >
-          {t('tabs.payroll')}
-        </Button>
-        <Button
-          id="hr-payroll-tab-contractors"
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'contractors'}
-          aria-controls="hr-payroll-tabpanel-contractors"
-          tabIndex={activeTab === 'contractors' ? 0 : -1}
-          variant={activeTab === 'contractors' ? 'default' : 'outline'}
-          size="sm"
-          className={PHONE_TARGET}
-          onClick={() => setActiveTab('contractors')}
-          data-testid="hr-payroll-tab-contractors"
-        >
-          {t('tabs.contractors')}
-        </Button>
-      </div>
-      {activeTab === 'contractors' ? (
-        <div id="hr-payroll-tabpanel-contractors" role="tabpanel" aria-labelledby="hr-payroll-tab-contractors">
+          <TabsTrigger
+            id="hr-payroll-tab-payroll"
+            value="payroll"
+            className="flex-none px-3"
+            data-testid="hr-payroll-tab-payroll"
+          >
+            {t('tabs.payroll')}
+          </TabsTrigger>
+          <TabsTrigger
+            id="hr-payroll-tab-contractors"
+            value="contractors"
+            className="flex-none px-3"
+            data-testid="hr-payroll-tab-contractors"
+          >
+            {t('tabs.contractors')}
+          </TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="contractors" className="min-w-0">
           <HrContractorsWorkspace />
-        </div>
-      ) : (
-        <div id="hr-payroll-tabpanel-payroll" role="tabpanel" aria-labelledby="hr-payroll-tab-payroll" className="min-w-0">
+        </TabsContent>
+
+        <TabsContent value="payroll" className="min-w-0">
           <HrPayrollCloseHubPanel
             orgSlug={orgSlugProp}
             legalEntities={entities}
@@ -2020,7 +2052,9 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
                     active={runStatusFilter === (latestRun.status === 'draft' ? 'draft' : 'approved')}
                     onClick={() => {
                       const targetFilter = latestRun.status === 'draft' ? 'draft' : 'approved';
-                      setRunStatusFilter((cur) => (cur === targetFilter ? 'all' : targetFilter));
+                      startTransition(() =>
+                        setRunStatusFilter((cur) => (cur === targetFilter ? 'all' : targetFilter)),
+                      );
                     }}
                   />
                 </StatStrip>
@@ -2042,7 +2076,7 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
                 <PayrollDiffPanel {...(selectedMonthRunId !== undefined ? { runId: selectedMonthRunId } : { month })} />
               )}
               {list.isPending ? (
-                <TableSkeleton columns={5} />
+                <HrPayrollRunsSkeleton />
               ) : list.error ? (
                 <ErrorText>{errorMessage(list.error)}</ErrorText>
               ) : rows.length === 0 ? (
@@ -2066,7 +2100,10 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
                     filters={
                       <NativeSelect
                         value={runStatusFilter}
-                        onChange={(e) => setRunStatusFilter(e.target.value as 'all' | 'draft' | 'approved')}
+                        onChange={(e) => {
+                          const next = e.target.value as 'all' | 'draft' | 'approved';
+                          startTransition(() => setRunStatusFilter(next));
+                        }}
                         aria-label={t('statusLabel')}
                         className="max-md:[&_select]:min-h-11"
                         data-testid="hr-payroll-runs-status-filter"
@@ -2079,7 +2116,7 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
                     hasActiveFilters={hasRunFilters}
                     onClearAll={() => {
                       setRunMonthSearch('');
-                      setRunStatusFilter('all');
+                      startTransition(() => setRunStatusFilter('all'));
                     }}
                     clearLabel={t('filter.clearFilters')}
                   />
@@ -2109,6 +2146,7 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
                 </Card>
               )}
               <DisclosureCard
+                className="[content-visibility:auto] [contain-intrinsic-size:auto_180px]"
                 title={t('sections.analyticsTitle')}
                 summary={t('sections.analyticsSummary')}
                 data-testid="hr-payroll-analytics-disclosure"
@@ -2119,6 +2157,7 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
                 </div>
               </DisclosureCard>
               <DisclosureCard
+                className="[content-visibility:auto] [contain-intrinsic-size:auto_180px]"
                 title={t('sections.planningTitle')}
                 summary={t('sections.planningSummary')}
                 data-testid="hr-payroll-planning-disclosure"
@@ -2131,8 +2170,8 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
               </DisclosureCard>
             </div>
           )}
-        </div>
-      )}
+        </TabsContent>
+      </Tabs>
     </PageCanvas>
   );
 }

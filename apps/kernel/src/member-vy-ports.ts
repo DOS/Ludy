@@ -22,6 +22,7 @@ import {
   BRIEF_TIMEOUT_MS, BriefModelError, CHAPTERS_TIMEOUT_MS, ChaptersModelError,
   generateMeetingBriefText, generateMeetingChaptersText,
   SUMMARY_TIMEOUT_MS, SummaryModelError, TASKS_FROM_NOTE_TIMEOUT_MS, TasksFromNoteModelError,
+  KICKOFF_FROM_NOTE_TIMEOUT_MS, KickoffFromNoteModelError, generateKickoffFromNoteText,
   TranslationModelError, aiCost, generateMeetingAskText, generateMeetingSummaryText,
   generateMeetingTranslationText, generateNoteOrganizeText, generateNoteSummaryText,
   generateTasksFromNoteText, generateTasksFromSourceText, generateTodoPlanText,
@@ -52,7 +53,8 @@ import {
   OpenFocusError, pickOpenFocus, CustomerVoiceError, rollUpCustomerVoice, hasBareLink, inventsLink,
   ProjectStatusError, writeProjectStatus,
   BriefError, writeBrief, ChaptersError, chapterMeeting, NoteAiError, NoteAiModelError,
-  NoteOrganizeError, NoteKnowledgeQaError, NoteSelectionAiError, TodoPlanError, SummaryError, TasksFromNoteError, TasksFromSourceError,
+  NoteOrganizeError, NoteKnowledgeQaError, NoteSelectionAiError, TodoPlanError, SummaryError, TasksFromNoteError, TasksFromSourceError, KickoffFromNoteError,
+  KICKOFF_FROM_NOTE_LIMITS, parseNoteToProjectKickoffDeterministic, proposeKickoffFromNote, sanitizeKickoffDraftForFallback,
   TranslationError, askAcrossDecisions, askAcrossMeetings, bindPorts, buildDeterministicDailyReview, deterministicKnowledgeQaAnswer, deterministicNoteSelectionTransform, noKnowledge,
   organizeUnfiledNotes, planTodosForToday, privateText, proposeTasksFromNote, proposeTasksFromSource,
   revealPrivateText, reviewDayWithVy, runNoteKnowledgeQa, runNoteSelectionTransform, runNoteSopStandardize, standardizeNoteToSopDeterministic, enhanceNotes, suggestTodosFromNote, summarizeMeeting, summarizeNote,
@@ -87,7 +89,7 @@ import {
   type DigestFacts, type DigestStatus, type AssigneeAnswer, type AssigneeAsk, type AssigneeFacts,
   type AssigneeStatus, BRIEF_ESTIMATE, briefLines, type BriefAnswer, type BriefFacts, type BriefStatus,
   type BriefTarget, DEFAULT_TIME_ZONE, zNoteTodoSuggestion, zTranscriptTranslationResult, zonedDate,
-  templateSections, type AskAnswer, type AskInput, type AskLines, type AskTarget, type AskStatus,
+  templateSections, type AskAnswer, type AskInput, type AskLines, type AskTarget, type AskStatus, type AskWindow,
   type FollowupDraft, type FollowupNoteAnswer, type FollowupNoteAsk, type FollowupNoteStatus,
   type FollowupReplyCheckAnswer, type FollowupReplyFacts, type FollowupReplyStatus,
   type LiveNotesDone, type LiveNotesInput, type MeetingSummaryTemplate, type MinutesTemplateCopy,
@@ -100,6 +102,7 @@ import {
   type DailyReviewInput, type DailyReviewResult, type DailyReviewTopPriority, type DailyReviewUnfinishedItem,
   type NoteSuggestTodosInput, type NoteSuggestTodosResult, type NoteSummarizeInput, type NoteSummarizeResult,
   type NoteVyResults, type NoteVyStatus, type ProjectSeat, type ProjectTaskSourceType,
+  type ProjectKickoffFromNoteStatus, type ProjectKickoffProposeInput, type ProjectKickoffProposeResult,
   type ProjectTasksFromNoteInput, type ProjectTasksFromNoteResult, type ProjectTasksFromNoteStatus,
   type ProjectTasksFromSourceInput, type ProjectTasksFromSourceResult, type ProjectTasksFromSourceStatus,
   type Summarized, type SummaryStatus, type TodoPlanFocusItem, type TodoPlanFreeWindow, type TodoPlanInput,
@@ -310,6 +313,8 @@ export function summaryModelPort(config: AiConfig, timeoutMs: number = SUMMARY_T
           return generateTasksFromNoteText(config, prompt, Math.min(timeoutMs, TASKS_FROM_NOTE_TIMEOUT_MS));
         case 'projects.tasks_from_source':
           return generateTasksFromSourceText(config, prompt, Math.min(timeoutMs, TASKS_FROM_NOTE_TIMEOUT_MS));
+        case 'projects.kickoff_from_note':
+          return generateKickoffFromNoteText(config, prompt, Math.min(timeoutMs, KICKOFF_FROM_NOTE_TIMEOUT_MS), options?.signal);
         case 'notes.summary':
           return invokeNoteAiModel(prompt, (safePrompt, signal) => generateNoteSummaryText(config, safePrompt, signal), timeoutMs);
         case 'notes.todo_suggest':
@@ -381,6 +386,8 @@ function codeOf(error: unknown): string {
   if (error instanceof TasksFromNoteError) return error.code;
   if (error instanceof TasksFromSourceError) return error.code;
   if (error instanceof TasksFromNoteModelError) return error.kind === 'timeout' ? 'PROPOSAL_TIMEOUT' : 'PROPOSAL_FAILED';
+  if (error instanceof KickoffFromNoteError) return error.code;
+  if (error instanceof KickoffFromNoteModelError) return error.kind === 'timeout' ? 'PROPOSAL_TIMEOUT' : 'PROPOSAL_FAILED';
   if (error instanceof NoteAiError) return error.code;
   if (error instanceof TodoPlanError) return error.code;
   if (error instanceof NoteOrganizeError) return error.code;
@@ -2710,19 +2717,26 @@ async function runGroundedAsk<TLine>(
   }
 }
 
-export async function runMeetingAsk(deps: MeetingAskDeps, orgId: string, actor: UserActor, question: string, meetingId?: string, target?: AskTarget): Promise<AskAnswer> {
-  return runGroundedAsk(
+export async function runMeetingAsk(deps: MeetingAskDeps, orgId: string, actor: UserActor, question: string, meetingId?: string, target?: AskTarget, window?: AskWindow): Promise<AskAnswer> {
+  // Whether older meetings may have been left out of the window (#9189 a customer's meetings over the cap, #9236 the search's reach used up): the lines read says so, and the answer carries it as a note for the member, whatever the state.
+  const note = { meetingsCut: false };
+  const answer = await runGroundedAsk(
     deps,
     orgId,
     actor,
     'meetings-ask',
-    async () => (await deps.runtime.query<AskLines>('meetings.ask.lines', { question, ...(meetingId ? { meetingId } : {}), ...(target ? { target } : {}) }, { actor, orgId })).lines,
+    async () => {
+      const read = await deps.runtime.query<AskLines>('meetings.ask.lines', { question, ...(meetingId ? { meetingId } : {}), ...(target ? { target } : {}), ...(window && !meetingId ? { window } : {}) }, { actor, orgId });
+      note.meetingsCut = read.cut === true;
+      return read.lines;
+    },
     (lines, bound) =>
       askAcrossMeetings(
         { question, lines: lines.map((l) => ({ meetingTitle: l.meetingTitle, heldAt: l.heldAt, startSeconds: l.startSeconds, speakerLabel: l.speakerLabel, text: l.text })) },
         bound,
       ),
   );
+  return note.meetingsCut ? { ...answer, meetingsCut: true } : answer;
 }
 
 /** The member's Vy answering a question across published decisions from the register (#6257 slice 2), reusing the `meetings.ask` feature and counts-only result. */
@@ -3719,6 +3733,14 @@ export function tasksFromNoteStatusOf(
   return proposalStatusOf(deps, 'projects.tasks_from_note.status', orgId, actor);
 }
 
+export function kickoffFromNoteStatusOf(
+  deps: Pick<MeetingSummaryDeps, 'runtime' | 'model' | 'meter'>,
+  orgId: string,
+  actor: UserActor,
+): Promise<ProjectKickoffFromNoteStatus> {
+  return proposalStatusOf(deps, 'projects.kickoff_from_note.status', orgId, actor);
+}
+
 export function tasksFromSourceStatusOf(
   deps: Pick<MeetingSummaryDeps, 'runtime' | 'model' | 'meter'>,
   orgId: string,
@@ -3982,6 +4004,241 @@ export async function runProjectsTasksFromNote(
       projectName: seatInfo.projectName,
       seats: seatInfo.seats,
       noteCanLink: started.noteCanLink,
+    };
+  } finally {
+    ticket.release();
+  }
+}
+
+function kickoffFromNoteCodeOf(error: unknown): string {
+  if (error instanceof DomainError) return error.code;
+  if (error instanceof SummaryModelError && error.kind === 'timeout') return 'PROPOSAL_TIMEOUT';
+  const code = codeOf(error);
+  return code === 'SUMMARY_FAILED' ? 'PROPOSAL_FAILED' : code;
+}
+
+function clipUtf8Bytes(raw: string, maxBytes: number): string {
+  if (Buffer.byteLength(raw, 'utf8') <= maxBytes) return raw;
+  let end = Math.min(raw.length, maxBytes);
+  while (end > 0 && Buffer.byteLength(raw.slice(0, end), 'utf8') > maxBytes) {
+    const excess = Buffer.byteLength(raw.slice(0, end), 'utf8') - maxBytes;
+    end = Math.max(0, end - Math.max(1, Math.ceil(excess / 3)));
+  }
+  if (end > 0 && raw.charCodeAt(end - 1) >= 0xd800 && raw.charCodeAt(end - 1) <= 0xdbff) {
+    end -= 1;
+  }
+  return raw.slice(0, end);
+}
+
+// Member-scoped Vy project kickoff proposal from one caller-readable note (#9089, Refs #9087, ADR-0049):
+// checks status (vy.use, kill switches, budget), gracefully returns a deterministic outline parse when AI is
+// off/paused/budget-exhausted/unavailable, and when AI succeeds stores counts-only metadata in member_vy_result.
+export async function runProjectsKickoffFromNote(
+  deps: MeetingSummaryDeps,
+  orgId: string,
+  actor: UserActor,
+  input: ProjectKickoffProposeInput,
+): Promise<ProjectKickoffProposeResult> {
+  const timeoutMs = deps.timeoutMs ?? KICKOFF_FROM_NOTE_TIMEOUT_MS;
+  const as = { actor, orgId };
+  const language = input.language ?? 'vi';
+
+  const status = await kickoffFromNoteStatusOf(deps, orgId, actor);
+  if (status.reason === 'forbidden') {
+    throw new DomainError('VY_NOT_ALLOWED', 403, 'Bạn chưa được phép làm việc với Vy');
+  }
+
+  if (!deps.runtime.installed('notes')) {
+    throw new DomainError('MODULE_OFF', 404, 'Ứng dụng notes chưa được bật cho công ty này', { module: 'notes' });
+  }
+  const note = await deps.runtime.query<Note>('notes.note.get', { noteId: input.noteId }, as);
+  if (note.deletedAt !== null) {
+    throw new DomainError('NOTE_IN_TRASH', 409, 'Ghi chú đang ở thùng rác; hãy khôi phục trước');
+  }
+
+  const reverifySource = async (runIdForFailure?: string): Promise<Note> => {
+    try {
+      const latest = await deps.runtime.query<Note>('notes.note.get', { noteId: input.noteId }, as);
+      if (latest.deletedAt !== null) {
+        throw new DomainError('NOTE_IN_TRASH', 409, 'Ghi chú đang ở thùng rác; hãy khôi phục trước');
+      }
+      return latest;
+    } catch (error: unknown) {
+      if (runIdForFailure) {
+        const errorCode = kickoffFromNoteCodeOf(error);
+        try {
+          await deps.runtime.execute(
+            'kernel.member_vy.result.store',
+            { runId: runIdForFailure, outcome: { status: 'failed', errorCode } },
+            as,
+          );
+        } catch (storeError: unknown) {
+          console.error(`[projects-kickoff-from-note] failed result not stored: ${kickoffFromNoteCodeOf(storeError)}`);
+        }
+      }
+      throw error;
+    }
+  };
+
+  const deterministicFallback = async (
+    fallbackReason: string,
+    preverifiedSource?: Note,
+    sanitizeFallback = false,
+  ): Promise<ProjectKickoffProposeResult> => {
+    const liveNote = preverifiedSource ?? (await reverifySource());
+    const boundedBody = clipUtf8Bytes(liveNote.body, KICKOFF_FROM_NOTE_LIMITS.sourceBytes);
+    const rawDraft = parseNoteToProjectKickoffDeterministic(liveNote.title, boundedBody, { language });
+    return {
+      source: 'deterministic',
+      fallbackReason,
+      proposal: sanitizeFallback
+        ? sanitizeKickoffDraftForFallback(rawDraft, liveNote.title, boundedBody, language)
+        : rawDraft,
+    };
+  };
+
+  const model = deps.model;
+  const meter = deps.meter(actor);
+  if (!model || !meter || !status.available) {
+    return deterministicFallback(status.reason ?? 'off', note);
+  }
+
+  if (`${note.title}\n${note.body}`.trim().length === 0) {
+    return deterministicFallback('empty', note);
+  }
+  const sourceBytes = Buffer.byteLength(note.title, 'utf8') + Buffer.byteLength(note.body, 'utf8');
+  if (sourceBytes > KICKOFF_FROM_NOTE_LIMITS.sourceBytes) {
+    return deterministicFallback('note_too_long', note);
+  }
+
+  const ticket = deps.budget.take(orgId, actor.userId);
+  if (!ticket.allowed) {
+    return deterministicFallback('busy', note);
+  }
+
+  try {
+    let runId: string;
+    try {
+      const started = await deps.runtime.execute<{ runId: string }>(
+        'kernel.member_vy.run.start',
+        { feature: 'projects.kickoff_from_note', subjectType: 'notes.note', subjectId: input.noteId },
+        as,
+      );
+      runId = started.runId;
+    } catch (error: unknown) {
+      if (error instanceof DomainError && (error.code === 'AI_BUDGET_EXHAUSTED' || error.code === 'VY_RUN_BUSY')) {
+        return await deterministicFallback(error.code === 'VY_RUN_BUSY' ? 'busy' : 'budget', note);
+      }
+      throw error;
+    }
+
+    const ports = bindPorts({ orgId, memberUserId: actor.userId }, { model, memory: nothingToRemember, knowledge: noKnowledge });
+    let result: Awaited<ReturnType<typeof proposeKickoffFromNote>>;
+    try {
+      result = await withDeadline(
+        (signal) =>
+          withAiScope({ orgId, memberRunId: runId, meter }, () =>
+            proposeKickoffFromNote({ noteTitle: note.title, noteBody: note.body, language }, ports, { signal }),
+          ),
+        timeoutMs,
+      );
+    } catch (error: unknown) {
+      const errorCode = kickoffFromNoteCodeOf(error);
+      try {
+        await deps.runtime.execute(
+          'kernel.member_vy.result.store',
+          { runId, outcome: { status: 'failed', errorCode } },
+          as,
+        );
+      } catch (storeError: unknown) {
+        console.error(`[projects-kickoff-from-note] failed result not stored: ${kickoffFromNoteCodeOf(storeError)}`);
+      }
+      console.error(`[projects-kickoff-from-note] run failed: ${errorCode}`);
+      if (error instanceof AiBudgetExhaustedError || errorCode === 'AI_BUDGET_EXHAUSTED') {
+        return await deterministicFallback('budget');
+      }
+      const isUnsafe = error instanceof KickoffFromNoteError && error.code === 'PROPOSAL_UNSAFE';
+      return await deterministicFallback('unavailable', undefined, isUnsafe);
+    }
+
+    const latestSource = await reverifySource(runId);
+    const sourceChanged =
+      latestSource.revision !== note.revision ||
+      latestSource.visibility !== note.visibility ||
+      latestSource.title !== note.title ||
+      latestSource.body !== note.body;
+
+    if (sourceChanged) {
+      try {
+        await deps.runtime.execute(
+          'kernel.member_vy.result.store',
+          { runId, outcome: { status: 'failed', errorCode: 'NOTE_REVISION_CONFLICT' } },
+          as,
+        );
+      } catch (storeError: unknown) {
+        console.error(`[projects-kickoff-from-note] stale result not stored: ${kickoffFromNoteCodeOf(storeError)}`);
+      }
+      return await deterministicFallback('stale', latestSource);
+    }
+
+    if (result.usedFallback) {
+      try {
+        await deps.runtime.execute(
+          'kernel.member_vy.result.store',
+          { runId, outcome: { status: 'failed', errorCode: 'PROPOSAL_UNPARSABLE' } },
+          as,
+        );
+      } catch (storeError: unknown) {
+        console.error(`[projects-kickoff-from-note] malformed result not stored: ${kickoffFromNoteCodeOf(storeError)}`);
+      }
+      return {
+        source: 'deterministic',
+        fallbackReason: result.fallbackReason ?? 'malformed',
+        proposal: result.proposal,
+      };
+    }
+
+    // Store counts ONLY in member_vy_result (ADR-0049: zero note titles, zero body text, zero task titles).
+    const body = JSON.stringify({
+      v: 1,
+      kind: 'kickoff_from_note',
+      milestones: result.proposal.milestones.length,
+      tasks: result.proposal.tasks.length,
+      droppedMilestones: result.droppedMilestones,
+      droppedTasks: result.droppedTasks,
+    });
+
+    let stored: { stored: boolean; status: 'ready' | 'failed' };
+    try {
+      stored = await deps.runtime.execute<{ stored: boolean; status: 'ready' | 'failed' }>(
+        'kernel.member_vy.result.store',
+        { runId, outcome: { status: 'ready', body, sourceRevision: latestSource.revision } },
+        as,
+      );
+    } catch (error: unknown) {
+      if (error instanceof DomainError && error.code === 'VY_RUN_NOT_LIVE') {
+        return await deterministicFallback('paused', latestSource);
+      }
+      try {
+        await deps.runtime.execute(
+          'kernel.member_vy.result.store',
+          { runId, outcome: { status: 'failed', errorCode: kickoffFromNoteCodeOf(error) } },
+          as,
+        );
+      } catch {
+        // Ignore cleanup store failure.
+      }
+      return await deterministicFallback('unavailable', latestSource);
+    }
+
+    if (stored.status === 'failed') {
+      return await deterministicFallback('paused', latestSource);
+    }
+
+    return {
+      source: 'ai',
+      fallbackReason: null,
+      proposal: result.proposal,
     };
   } finally {
     ticket.release();

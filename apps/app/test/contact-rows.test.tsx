@@ -79,4 +79,12 @@ describe('a row of the contacts lists', () => {
   it('says it in English', () => {
     expect(render('people', person, 'en')).toContain('aria-label="Open Nguyễn Văn Khách"');
   });
+
+  it('applies content-visibility containment classes to table rows (#9225)', () => {
+    const html = render('people', person);
+    expect(html).toContain('[content-visibility:auto]');
+    expect(html).toContain('[contain-intrinsic-size:auto_none_auto_48px]');
+    expect(html).toContain('max-sm:[contain-intrinsic-size:auto_none_auto_160px]');
+    expect(html).toContain('not-supports-[content-visibility:auto]:[contain:layout_style_paint]');
+  });
 });

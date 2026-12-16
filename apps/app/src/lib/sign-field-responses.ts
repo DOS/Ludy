@@ -474,7 +474,7 @@ export function runFieldResponsesHygieneCheck(
     }
 
     if (positiveEntries.length >= 3) {
-      const sorted = [...positiveEntries].sort((a, b) => a.dec.cmp(b.dec));
+      const sorted = positiveEntries.toSorted((a, b) => a.dec.cmp(b.dec));
       const median = computeMedianDecimal(sorted.map((s) => s.dec));
       if (median && median.gt(0)) {
         const upperBound = median.times(OUTLIER_FACTOR);

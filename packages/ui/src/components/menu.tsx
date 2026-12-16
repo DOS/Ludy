@@ -22,7 +22,7 @@ function MenuContent({ className, align = "end", sideOffset = 6, children, ...pr
         <MenuPrimitive.Popup
           data-slot="menu-content"
           className={cn(
-            "min-w-48 max-w-[calc(100vw-2rem)] origin-(--transform-origin) rounded-lg bg-popover p-1 text-sm text-popover-foreground ring-1 ring-foreground/10 outline-none duration-100 motion-safe:data-open:animate-in motion-safe:data-open:fade-in-0 motion-safe:data-open:zoom-in-95 motion-safe:data-closed:animate-out motion-safe:data-closed:fade-out-0 motion-safe:data-closed:zoom-out-95",
+            "min-w-48 max-w-[calc(100vw-2rem)] origin-(--transform-origin) rounded-lg bg-popover p-1 text-sm text-popover-foreground ring-1 ring-foreground/10 outline-none",
             className
           )}
           {...props}
@@ -40,7 +40,7 @@ function MenuItem({ className, ...props }: MenuPrimitive.Item.Props) {
     <MenuPrimitive.Item
       data-slot="menu-item"
       className={cn(
-        "flex min-h-11 w-full cursor-default items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-sm outline-none select-none data-disabled:pointer-events-none data-disabled:opacity-50 data-highlighted:bg-accent data-highlighted:text-accent-foreground md:min-h-9",
+        "ludy-tactile flex min-h-11 w-full cursor-default items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-sm outline-none select-none motion-safe:active:scale-[0.99] data-disabled:pointer-events-none data-disabled:opacity-50 data-highlighted:bg-accent data-highlighted:text-accent-foreground md:min-h-9",
         className
       )}
       {...props}

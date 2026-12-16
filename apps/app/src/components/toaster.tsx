@@ -81,8 +81,7 @@ export function Toaster() {
             if (!e.currentTarget.matches(':hover')) resumeToast(item.id);
           }}
           className={cn(
-            'pointer-events-auto flex items-start gap-3 rounded-lg border bg-popover px-4 py-3 text-sm text-popover-foreground',
-            'motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-2',
+            'pointer-events-auto flex items-start gap-3 rounded-lg border bg-popover px-4 py-3 text-sm text-popover-foreground shadow-sm',
             item.tone === 'error' && 'border-destructive/40',
           )}
         >
@@ -96,7 +95,7 @@ export function Toaster() {
               type="button"
               onClick={() => runToastAction(item.id)}
               aria-keyshortcuts={TOAST_SHORTCUT}
-              className="-my-1 shrink-0 rounded px-2 py-1 font-medium text-primary underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+              className="ludy-tactile -my-1 shrink-0 rounded px-2 py-1 font-medium text-primary underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring motion-safe:active:scale-[0.97]"
             >
               {item.action.label}
             </button>
@@ -105,7 +104,7 @@ export function Toaster() {
             type="button"
             onClick={() => dismissToast(item.id)}
             aria-label={t('close')}
-            className="-m-1 grid size-6 shrink-0 place-items-center rounded text-muted-foreground hover:text-foreground"
+            className="ludy-tactile -m-1 grid size-6 shrink-0 place-items-center rounded text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring motion-safe:active:scale-95"
           >
             <NavIcon name="close" />
           </button>

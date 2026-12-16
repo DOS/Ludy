@@ -2,6 +2,7 @@
 // "Authorize" of a Shopee connection (#5471; PO decision of 2026-11-29: option B). Shopee's consent address has to be signed with the seller's partner key, and the API opens no credential, so the seller types the
 // partner key again here and THIS BROWSER signs the address the API answered (apps/app lib/shopee-consent.ts). The key lives only in this component's state for the length of one click: it is never put in a
 // request (the API call carries the connection's id and nothing else), a cache, a storage, a log or an address, and the field is cleared as soon as the address is signed, or has failed to be.
+import { isImeComposing } from '../lib/ime.ts';
 import { useMutation } from '@tanstack/react-query';
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import { useTranslations } from 'use-intl';
@@ -86,6 +87,7 @@ export function ShopeeAuthorize({ connectionId, orgSlug, again, highlight }: { c
           onChange={(event) => setPartnerKey(event.target.value)}
           onKeyDown={(event: KeyboardEvent) => {
             if (event.key === 'Enter') {
+              if (isImeComposing(event)) return;
               event.preventDefault();
               void go();
             }

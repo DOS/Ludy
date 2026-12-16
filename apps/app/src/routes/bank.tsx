@@ -32,6 +32,7 @@ import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { cn } from '@ludy/ui/lib/utils';
 import { BankInternalTransferLine } from '../components/bank-internal-transfer-line.tsx';
 import { BankMatchGroups } from '../components/bank-match-groups.tsx';
+import { BankMultiMatchPanel } from '../components/bank-multi-match-panel.tsx';
 import { BankPayrollLine } from '../components/bank-payroll-line.tsx';
 import { BankSignDepositLine } from '../components/bank-sign-deposit-line.tsx';
 import { BankSupplierLine } from '../components/bank-supplier-line.tsx';
@@ -733,6 +734,8 @@ export function BankPage() {
         .map((l) => l.id)
     : [];
   const openLineSet = new Set(openLineIds);
+  // Open lines a multi-invoice match may take (#9176): the panel offers the other ones of the same direction.
+  const openBankLines = canImport ? (lines.data?.lines ?? []).filter((l) => !isZeroAmount(l.amount) && l.state.status === 'open') : [];
   const internalTransferMatches = useQuery({
     ...orpc.bank.internalTransferMatches.queryOptions({ input: { bankLineIds: openLineIds } }),
     enabled: openLineIds.length > 0,
@@ -1095,6 +1098,9 @@ export function BankPage() {
                           });
                         }}
                       />
+                    )}
+                    {canImport && line.state.status === 'open' && !isZeroAmount(line.amount) && (
+                      <BankMultiMatchPanel slug={slug} line={line} otherLines={openBankLines} />
                     )}
                   </TableCell>
                   <TableCell data-label={t('columns.moneyIn')} className={NUM}>{line.amount.startsWith('-') ? '' : f.money(line.amount)}</TableCell>

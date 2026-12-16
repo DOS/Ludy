@@ -4,9 +4,13 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { createSharePort } from '../src/platform/share.ts';
 import {
+  agendaJoinHostLabel,
   buildMeetingListInput,
   buildMeetingsListWebPath,
   buildMeetingWebPath,
+  buildOpenActionsInput,
+  buildUpcomingPrepCards,
+  canDismissOpenAction,
   formatActionItemDue,
   formatMeetingDuration,
   formatPublishedMinutesForShare,
@@ -15,16 +19,23 @@ import {
   isMeetingNotFoundError,
   isMeetingsModuleUnavailableError,
   mergeMeetingPages,
+  mergeOpenActionPages,
   nextMeetingCursor,
+  nextOpenActionsOffset,
   normalizeMeetingSearchQuery,
+  openActionTaskStatusLabelKey,
   resolveActionItemAcceptState,
   resolveMeetingMinutesView,
+  resolveOpenActionAcceptState,
   safeMeetingErrorKey,
+  sanitizeAgendaNext,
+  sanitizeAgendaPrep,
   selectCleanActionItems,
   type ChartPosition,
   type MeetingActionItem,
   type MeetingListItem,
   type MeetingResults,
+  type OpenActionItemRow,
 } from '../src/screens/meetings/model.ts';
 
 const MEETING_1 = '00000000-0000-4000-8000-000000000101';
@@ -277,6 +288,7 @@ describe('error classification and safe error keys', () => {
     expect(safeMeetingErrorKey('module-disabled')).toBe('meetings.moduleDisabled');
     expect(safeMeetingErrorKey('not-found')).toBe('meetings.detail.error.notFound');
     expect(safeMeetingErrorKey('already-accepted')).toBe('meetings.detail.alreadyAccepted');
+    expect(safeMeetingErrorKey('already-dismissed')).toBe('meetings.openActions.alreadyDismissed');
     expect(safeMeetingErrorKey('stale')).toBe('meetings.detail.error.stale');
     expect(safeMeetingErrorKey('invalid-input')).toBe('meetings.detail.error.invalidInput');
     expect(safeMeetingErrorKey('rate-limited')).toBe('meetings.detail.error.rateLimited');
@@ -290,6 +302,8 @@ describe('meetings screens wiring and regression guards', () => {
   const mobileRoot = join(import.meta.dirname, '..');
   const listSource = readFileSync(join(mobileRoot, 'src', 'screens', 'meetings', 'MeetingsListScreen.tsx'), 'utf8');
   const detailSource = readFileSync(join(mobileRoot, 'src', 'screens', 'meetings', 'MeetingDetailScreen.tsx'), 'utf8');
+  const prepSource = readFileSync(join(mobileRoot, 'src', 'screens', 'meetings', 'PreMeetingPrepCard.tsx'), 'utf8');
+  const openActionsSource = readFileSync(join(mobileRoot, 'src', 'screens', 'meetings', 'OpenActionsView.tsx'), 'utf8');
   const screensSource = readFileSync(join(mobileRoot, 'src', 'ui', 'screens.tsx'), 'utf8');
 
   it('uses undefined (never null) for FlatList ListEmptyComponent/ListFooterComponent and preserves deep-link selection', () => {
@@ -417,5 +431,237 @@ describe('meetings screens wiring and regression guards', () => {
     });
     expect(await dismissedPort.shareText({ message: 'Biên bản' })).toBe('dismissed');
     expect(await dismissedPort.copyText('Biên bản')).toBe(false);
+  });
+
+  it('wires PreMeetingPrepCard and OpenActionsView safely with expandable cards, confirmation dismiss, and AI-off parity', () => {
+    expect(listSource).toContain('loadAgendaPrep');
+    expect(listSource).toContain('PreMeetingPrepCard');
+    expect(listSource).toContain('OpenActionsView');
+    expect(listSource).toContain("t('meetings.tabs.list')");
+    expect(listSource).toContain("t('meetings.tabs.openActions')");
+
+    expect(prepSource).not.toContain('aiEnabled');
+    expect(prepSource).toContain('accessibilityState={{ expanded: isExpanded }}');
+    expect(prepSource).toContain('minHeight: 48');
+    expect(prepSource).toContain("t('meetings.prep.calendarDisabled')");
+    expect(prepSource).toContain("t('meetings.prep.emptyTitle')");
+    expect(prepSource).toContain("t('meetings.prep.error')");
+
+    const openEmpty = openActionsSource.slice(
+      openActionsSource.indexOf('ListEmptyComponent={'),
+      openActionsSource.indexOf('ListFooterComponent={'),
+    );
+    const openFooter = openActionsSource.slice(
+      openActionsSource.indexOf('ListFooterComponent={'),
+      openActionsSource.indexOf('renderItem={'),
+    );
+    expect(openEmpty).toContain(': undefined');
+    expect(openEmpty).not.toMatch(/:\s*null\s*\}/);
+    expect(openFooter).toContain(': undefined');
+    expect(openFooter).not.toMatch(/:\s*null\s*\}/);
+    expect(openActionsSource).toContain('actingItemRef = useRef<string | null>(null)');
+    expect(openActionsSource).toContain('isSameTenantEpoch');
+    expect(openActionsSource).toContain('invalidateRowQueries');
+    expect(openActionsSource).toContain('minWidth: 48');
+    expect(openActionsSource).toContain('Alert.alert(');
+    expect(openActionsSource).toContain('canDismissOpenAction');
+    expect(openActionsSource).toContain('acceptOpenActionItem');
+    expect(openActionsSource).toContain('dismissMeetingActionItem');
+    expect(openActionsSource).toContain("t('meetings.openActions.viewerReadOnly')");
+  });
+});
+
+describe('Pre-Meeting Prep and Open Actions pure helpers (Slice 3d)', () => {
+  const AGENDA_1 = '00000000-0000-4000-8000-000000000601';
+  const AGENDA_2 = '00000000-0000-4000-8000-000000000602';
+
+  function makeOpenRow(overrides: Partial<OpenActionItemRow> = {}): OpenActionItemRow {
+    return {
+      id: ITEM_1,
+      meetingId: MEETING_1,
+      meetingTitle: 'Họp giao ban tuần',
+      heldAt: '2026-12-01T08:00:00.000Z',
+      title: 'Gửi hợp đồng cho khách',
+      who: 'An',
+      whoUserId: USER_1,
+      assigneeSeat: null,
+      when: '05/12/2026',
+      whenDate: '2026-12-05',
+      overdue: false,
+      assigned: false,
+      taskStatus: null,
+      flags: [],
+      clean: true,
+      links: [{ kind: 'party', id: RESULT_1, name: 'Khách hàng A' }],
+      positions: [{ id: POS_1, title: 'Chuyên viên kinh doanh' }],
+      isRecorder: true,
+      ...overrides,
+    };
+  }
+
+  it('recognizes video call hosts and sanitizes prep and next payloads safely', () => {
+    expect(agendaJoinHostLabel('meet.google.com')).toBe('Google Meet');
+    expect(agendaJoinHostLabel('us06web.zoom.us')).toBe('Zoom');
+    expect(agendaJoinHostLabel('teams.microsoft.com')).toBe('Microsoft Teams');
+    expect(agendaJoinHostLabel('teams.live.com')).toBe('Microsoft Teams');
+    expect(agendaJoinHostLabel('evil.example.com')).toBeNull();
+    expect(agendaJoinHostLabel(null)).toBeNull();
+
+    expect(sanitizeAgendaPrep(null)).toBeNull();
+    expect(sanitizeAgendaPrep({ enabled: true })).toBeNull();
+
+    const parsedPrep = sanitizeAgendaPrep({
+      enabled: true,
+      items: [
+        {
+          agendaId: AGENDA_1.toUpperCase(),
+          previousMeetingId: MEETING_1,
+          previousMeetingTitle: 'Họp\u0007 tuần\n trước',
+          previousMeetingDate: '2026-12-01T08:00:00.000Z',
+          decisions: ['  Quyết\u0000 định 1 ', 'Quyết định 2', 'Quyết định 3', 'Quyết định 4'],
+          openActions: [
+            { title: '  Việc\n\u0008 mở 1  ', dueDate: '2026-12-10' },
+            { title: '', dueDate: null },
+            { title: 'Việc mở 2', dueDate: null },
+            { title: 'Việc mở 3', dueDate: null },
+            { title: 'Việc mở 4 bị cắt', dueDate: null },
+          ],
+        },
+        // Duplicate agendaId is skipped, invalid item is skipped.
+        {
+          agendaId: AGENDA_1,
+          previousMeetingId: MEETING_2,
+          previousMeetingTitle: 'Duplicate',
+          previousMeetingDate: '2026-12-02T08:00:00.000Z',
+          decisions: ['Skip'],
+          openActions: [],
+        },
+        {
+          agendaId: 'not-a-uuid',
+          previousMeetingId: MEETING_2,
+          previousMeetingTitle: 'Invalid',
+          previousMeetingDate: '2026-12-02T08:00:00.000Z',
+          decisions: ['Skip'],
+          openActions: [],
+        },
+      ],
+    });
+    expect(parsedPrep).toEqual({
+      enabled: true,
+      items: [
+        {
+          agendaId: AGENDA_1,
+          previousMeetingId: MEETING_1,
+          previousMeetingTitle: 'Họp tuần trước',
+          previousMeetingDate: '2026-12-01T08:00:00.000Z',
+          decisions: ['Quyết định 1', 'Quyết định 2', 'Quyết định 3'],
+          openActions: [
+            { title: 'Việc mở 1', dueDate: '2026-12-10' },
+            { title: 'Việc mở 2', dueDate: null },
+            { title: 'Việc mở 3', dueDate: null },
+          ],
+        },
+      ],
+    });
+
+    const parsedNext = sanitizeAgendaNext({
+      enabled: true,
+      events: [
+        {
+          id: AGENDA_1,
+          title: 'Họp\u0007 tuần sắp tới',
+          startsAt: '2026-12-08T08:00:00.000Z',
+          endsAt: '2026-12-08T09:00:00.000Z',
+          joinHost: 'meet.google.com',
+        },
+        {
+          id: AGENDA_2,
+          title: 'Bad timestamp',
+          startsAt: 'not-a-date',
+          endsAt: '2026-12-08T09:00:00.000Z',
+          joinHost: null,
+        },
+      ],
+    });
+    expect(parsedNext?.events).toHaveLength(1);
+
+    const cards = buildUpcomingPrepCards(parsedPrep!, parsedNext);
+    expect(cards).toEqual([
+      {
+        agendaId: AGENDA_1,
+        upcomingTitle: 'Họp tuần sắp tới',
+        upcomingStartsAt: '2026-12-08T08:00:00.000Z',
+        upcomingEndsAt: '2026-12-08T09:00:00.000Z',
+        upcomingPlatform: 'Google Meet',
+        previousMeetingId: MEETING_1,
+        previousMeetingTitle: 'Họp tuần trước',
+        previousMeetingDate: '2026-12-01T08:00:00.000Z',
+        decisions: ['Quyết định 1', 'Quyết định 2', 'Quyết định 3'],
+        openActions: [
+          { title: 'Việc mở 1', dueDate: '2026-12-10' },
+          { title: 'Việc mở 2', dueDate: null },
+          { title: 'Việc mở 3', dueDate: null },
+        ],
+      },
+    ]);
+    expect(buildUpcomingPrepCards({ enabled: false, items: parsedPrep!.items }, parsedNext)).toEqual([]);
+  });
+
+  it('builds Open Actions queries, deduplicates paginated rows, resolves seats safely, and enforces recorder-only dismiss rules', () => {
+    expect(buildOpenActionsInput()).toEqual({ limit: 30 });
+    expect(buildOpenActionsInput({ ownerScope: 'mine', limit: 25, offset: 30 })).toEqual({
+      ownerScope: 'mine',
+      limit: 25,
+      offset: 30,
+    });
+    expect(buildOpenActionsInput({ limit: 999, offset: 5000 })).toEqual({ limit: 100, offset: 1000 });
+
+    const r1 = makeOpenRow({ id: ITEM_1 });
+    const r2 = makeOpenRow({ id: ITEM_2 });
+    expect(mergeOpenActionPages([[r1, r2], [r2]]).map((r) => r.id)).toEqual([ITEM_1, ITEM_2]);
+
+    expect(nextOpenActionsOffset(0, { rows: [r1, r2], hasMore: true })).toBe(2);
+    expect(nextOpenActionsOffset(0, { rows: [r1, r2], hasMore: false })).toBeUndefined();
+    expect(nextOpenActionsOffset(0, { rows: [], hasMore: true })).toBeUndefined();
+    expect(nextOpenActionsOffset(1000, { rows: [r1], hasMore: true })).toBeUndefined();
+
+    const chartPositions: ChartPosition[] = [
+      { id: POS_1, title: 'Chuyên viên kinh doanh', module: 'crm', roleKey: 'sales', status: 'active', reportsTo: null, holder: null, jobDescription: {}, leScope: ['*'] },
+      { id: POS_2, title: 'Kế toán trưởng', module: 'finance', roleKey: 'accountant', status: 'active', reportsTo: null, holder: null, jobDescription: {}, leScope: ['*'] },
+    ];
+    const oneSeat = resolveOpenActionAcceptState(makeOpenRow(), { role: 'member', chartPositions });
+    expect(oneSeat.preselectedSeatId).toBe(POS_1);
+    expect(oneSeat.requiresSeatChoice).toBe(false);
+
+    const multiSeat = resolveOpenActionAcceptState(
+      makeOpenRow({
+        positions: [
+          { id: POS_1, title: 'A' },
+          { id: POS_2, title: 'B' },
+        ],
+        flags: ['asked_aloud'],
+      }),
+      { role: 'member', chartPositions },
+    );
+    expect(multiSeat.preselectedSeatId).toBeNull();
+    expect(multiSeat.requiresSeatChoice).toBe(true);
+    expect(multiSeat.needsTaintReview).toBe(true);
+
+    const noOfferedSeat = resolveOpenActionAcceptState(
+      makeOpenRow({ positions: [], assigneeSeat: null }),
+      { role: 'member', chartPositions },
+    );
+    expect(noOfferedSeat.preselectedSeatId).toBeNull();
+    expect(noOfferedSeat.selectableSeats.map((s) => s.id)).toEqual([POS_1, POS_2]);
+
+    expect(canDismissOpenAction({ assigned: false, isRecorder: true }, 'member')).toBe(true);
+    expect(canDismissOpenAction({ assigned: false, isRecorder: true }, 'viewer')).toBe(false);
+    expect(canDismissOpenAction({ assigned: false, isRecorder: false }, 'admin')).toBe(false);
+    expect(canDismissOpenAction({ assigned: true, isRecorder: true }, 'owner')).toBe(false);
+
+    expect(openActionTaskStatusLabelKey('todo')).toBe('meetings.openActions.taskStatus.todo');
+    expect(openActionTaskStatusLabelKey('in_progress')).toBe('meetings.openActions.taskStatus.in_progress');
+    expect(openActionTaskStatusLabelKey('waiting')).toBe('meetings.openActions.taskStatus.waiting');
+    expect(openActionTaskStatusLabelKey('in_review')).toBe('meetings.openActions.taskStatus.in_review');
   });
 });

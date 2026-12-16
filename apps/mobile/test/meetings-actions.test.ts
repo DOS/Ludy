@@ -4,15 +4,20 @@ import type { LudyClient } from '@ludy/client';
 import {
   acceptCleanMeetingActionItems,
   acceptMeetingActionItem,
+  acceptOpenActionItem,
+  dismissMeetingActionItem,
   listMeetings,
+  loadAgendaPrep,
   loadMeetingDetail,
   loadMeetingLinkTargets,
+  loadOpenActionItems,
 } from '../src/screens/meetings/actions.ts';
 import type {
   MeetingActionItem,
   MeetingDetail,
   MeetingListItem,
   MeetingResults,
+  OpenActionItemRow,
 } from '../src/screens/meetings/model.ts';
 
 const MEETING_ID = '00000000-0000-4000-8000-000000000101';
@@ -577,5 +582,294 @@ describe('acceptCleanMeetingActionItems action executor', () => {
       },
     });
     expect(perItemCalls).toBe(2);
+  });
+});
+
+describe('Slice 3d Pre-Meeting Prep and Open Actions executors', () => {
+  const AGENDA_1 = '00000000-0000-4000-8000-000000000601';
+
+  function fakeOpenRow(overrides: Partial<OpenActionItemRow> = {}): OpenActionItemRow {
+    return {
+      id: ITEM_ID,
+      meetingId: MEETING_ID,
+      meetingTitle: 'Họp giao ban tuần',
+      heldAt: '2026-12-01T08:00:00.000Z',
+      title: 'Gửi báo giá cho khách',
+      who: 'An',
+      whoUserId: USER_ID,
+      assigneeSeat: null,
+      when: '04/12/2026',
+      whenDate: '2026-12-04',
+      overdue: false,
+      assigned: false,
+      taskStatus: null,
+      flags: [],
+      clean: true,
+      links: [],
+      positions: [{ id: POS_1, title: 'Chuyên viên kinh doanh' }],
+      isRecorder: true,
+      ...overrides,
+    };
+  }
+
+  it('loadAgendaPrep skips RPC for viewers/offline, pairs prep with next, and degrades when next fails', async () => {
+    let prepCalls = 0;
+    let nextCalls = 0;
+    const client = {
+      meetings: {
+        agenda: {
+          prep: async () => {
+            prepCalls += 1;
+            return {
+              enabled: true,
+              items: [
+                {
+                  agendaId: AGENDA_1,
+                  previousMeetingId: MEETING_ID,
+                  previousMeetingTitle: 'Họp tuần trước',
+                  previousMeetingDate: '2026-12-01T08:00:00.000Z',
+                  decisions: ['Chốt giá bán lẻ'],
+                  openActions: [{ title: 'Cập nhật bảng giá', dueDate: '2026-12-05' }],
+                },
+              ],
+            };
+          },
+          next: async () => {
+            nextCalls += 1;
+            return {
+              enabled: true,
+              events: [
+                {
+                  id: AGENDA_1,
+                  title: 'Họp tuần tới',
+                  startsAt: '2026-12-08T08:00:00.000Z',
+                  endsAt: '2026-12-08T09:00:00.000Z',
+                  joinHost: 'zoom.us',
+                },
+              ],
+            };
+          },
+        },
+      },
+    } as unknown as LudyClient;
+
+    expect(await loadAgendaPrep({ client, isOffline: true }, { role: 'member' })).toEqual({
+      ok: false,
+      reason: 'offline',
+    });
+    expect(await loadAgendaPrep({ client }, { role: 'viewer' })).toEqual({
+      ok: false,
+      reason: 'viewer',
+    });
+    expect(prepCalls).toBe(0);
+
+    const paired = await loadAgendaPrep({ client }, { role: 'member' });
+    expect(paired.ok).toBe(true);
+    if (paired.ok) {
+      expect(paired.value.enabled).toBe(true);
+      expect(paired.value.cards[0]?.upcomingTitle).toBe('Họp tuần tới');
+      expect(paired.value.cards[0]?.upcomingPlatform).toBe('Zoom');
+      expect(paired.value.cards[0]?.decisions).toEqual(['Chốt giá bán lẻ']);
+    }
+    expect(prepCalls).toBe(1);
+    expect(nextCalls).toBe(1);
+
+    // Empty prep items skips calling agenda.next.
+    const emptyClient = {
+      meetings: {
+        agenda: {
+          prep: async () => ({ enabled: false, items: [] }),
+          next: async () => {
+            nextCalls += 1;
+            return { enabled: false, events: [] };
+          },
+        },
+      },
+    } as unknown as LudyClient;
+    expect(await loadAgendaPrep({ client: emptyClient }, { role: 'member' })).toEqual({
+      ok: true,
+      value: { enabled: false, cards: [] },
+    });
+    expect(nextCalls).toBe(1);
+
+    // Non-fatal failure on agenda.next preserves prep card; auth error notifies kernel handler.
+    let authNotified = false;
+    const partialFailClient = {
+      meetings: {
+        agenda: {
+          prep: async () => ({
+            enabled: true,
+            items: [
+              {
+                agendaId: AGENDA_1,
+                previousMeetingId: MEETING_ID,
+                previousMeetingTitle: 'Họp tuần trước',
+                previousMeetingDate: '2026-12-01T08:00:00.000Z',
+                decisions: ['Chốt giá'],
+                openActions: [],
+              },
+            ],
+          }),
+          next: async () => {
+            throw Object.assign(new Error('Unauthorized'), { code: 'UNAUTHORIZED', status: 401 });
+          },
+        },
+      },
+    } as unknown as LudyClient;
+
+    const degraded = await loadAgendaPrep(
+      {
+        client: partialFailClient,
+        onKernelError: () => {
+          authNotified = true;
+        },
+      },
+      { role: 'member' },
+    );
+    expect(degraded.ok).toBe(true);
+    expect(authNotified).toBe(true);
+    if (degraded.ok) {
+      expect(degraded.value.cards[0]?.upcomingTitle).toBeNull();
+      expect(degraded.value.cards[0]?.decisions).toEqual(['Chốt giá']);
+    }
+  });
+
+  it('loadOpenActionItems passes All/Mine scope, fetches org chart when requested, and blocks viewers/offline', async () => {
+    const seenInputs: unknown[] = [];
+    const row = fakeOpenRow();
+    const client = {
+      meetings: {
+        actionItems: {
+          openList: async (input: unknown) => {
+            seenInputs.push(input);
+            return {
+              rows: [row],
+              hasMore: false,
+              totalOpen: 1,
+              overdueCount: 0,
+              partyOptions: [],
+              dealOptions: [],
+              projectOptions: [],
+            };
+          },
+        },
+      },
+      chart: {
+        get: async () => ({ positions: [{ id: POS_1, title: 'Chuyên viên', status: 'active' }] }),
+      },
+    } as unknown as LudyClient;
+
+    expect(await loadOpenActionItems({ client, isOffline: true }, { role: 'member' })).toEqual({
+      ok: false,
+      reason: 'offline',
+    });
+    expect(await loadOpenActionItems({ client }, { role: 'viewer' })).toEqual({
+      ok: false,
+      reason: 'viewer',
+    });
+    expect(seenInputs).toHaveLength(0);
+
+    const allRes = await loadOpenActionItems({ client }, { role: 'member', ownerScope: 'all', includeChart: true });
+    expect(allRes.ok).toBe(true);
+    if (allRes.ok) {
+      expect(allRes.value.result.rows).toHaveLength(1);
+      expect(allRes.value.chartPositions).toHaveLength(1);
+    }
+
+    await loadOpenActionItems({ client }, { role: 'admin', ownerScope: 'mine', offset: 30, limit: 30 });
+    expect(seenInputs).toEqual([
+      { limit: 30 },
+      { ownerScope: 'mine', limit: 30, offset: 30 },
+    ]);
+  });
+
+  it('acceptOpenActionItem and dismissMeetingActionItem enforce client guards and map server conflict codes', async () => {
+    const acceptCalls: unknown[] = [];
+    const dismissCalls: unknown[] = [];
+    const client = {
+      meetings: {
+        actionItems: {
+          accept: async (input: unknown) => {
+            acceptCalls.push(input);
+            return { itemId: ITEM_ID, taskId: TASK_ID };
+          },
+          dismiss: async (input: unknown) => {
+            dismissCalls.push(input);
+            return { itemId: ITEM_ID, dismissed: true as const };
+          },
+        },
+      },
+    } as unknown as LudyClient;
+
+    const stamp = '2026-12-03T10:00:00.000Z';
+    const row = fakeOpenRow({ updatedAt: stamp });
+    const accepted = await acceptOpenActionItem({ client }, { row, role: 'member', confirmed: true });
+    expect(accepted).toEqual({ ok: true, value: { itemId: ITEM_ID, taskId: TASK_ID } });
+    expect(acceptCalls[0]).toEqual({
+      itemId: ITEM_ID,
+      confirmed: true,
+      title: 'Gửi báo giá cho khách',
+      due: '2026-12-04',
+      positionId: POS_1,
+      basedOn: stamp,
+    });
+
+    expect(
+      await acceptOpenActionItem({ client }, { row: fakeOpenRow({ assigned: true }), role: 'member', confirmed: true }),
+    ).toEqual({ ok: false, reason: 'already-accepted' });
+
+    // Recorder-only dismiss guards:
+    expect(
+      await dismissMeetingActionItem({ client, isOffline: true }, { row, role: 'member', confirmed: true }),
+    ).toEqual({ ok: false, reason: 'offline' });
+    expect(
+      await dismissMeetingActionItem({ client }, { row, role: 'viewer', confirmed: true }),
+    ).toEqual({ ok: false, reason: 'viewer' });
+    expect(
+      await dismissMeetingActionItem({ client }, { row: fakeOpenRow({ isRecorder: false }), role: 'owner', confirmed: true }),
+    ).toEqual({ ok: false, reason: 'auth' });
+    expect(
+      await dismissMeetingActionItem({ client }, { row, role: 'member', confirmed: false }),
+    ).toEqual({ ok: false, reason: 'invalid-input' });
+    expect(
+      await dismissMeetingActionItem({ client }, { row: fakeOpenRow({ assigned: true }), role: 'member', confirmed: true }),
+    ).toEqual({ ok: false, reason: 'already-accepted' });
+    expect(dismissCalls).toHaveLength(0);
+
+    expect(await dismissMeetingActionItem({ client }, { row, role: 'member', confirmed: true })).toEqual({
+      ok: true,
+      value: { itemId: ITEM_ID, dismissed: true },
+    });
+    expect(dismissCalls).toEqual([{ itemId: ITEM_ID, confirmed: true }]);
+
+    const conflictClient = {
+      meetings: {
+        actionItems: {
+          dismiss: async () => {
+            throw Object.assign(new Error('Already dismissed'), { code: 'ACTION_ITEM_DISMISSED', status: 409 });
+          },
+        },
+      },
+    } as unknown as LudyClient;
+    expect(await dismissMeetingActionItem({ client: conflictClient }, { row, role: 'member', confirmed: true })).toEqual({
+      ok: false,
+      reason: 'already-dismissed',
+      code: 'ACTION_ITEM_DISMISSED',
+    });
+
+    const unpublishedClient = {
+      meetings: {
+        actionItems: {
+          dismiss: async () => {
+            throw Object.assign(new Error('Not published'), { code: 'ACTION_ITEM_NOT_PUBLISHED', status: 409 });
+          },
+        },
+      },
+    } as unknown as LudyClient;
+    expect(await dismissMeetingActionItem({ client: unpublishedClient }, { row, role: 'member', confirmed: true })).toEqual({
+      ok: false,
+      reason: 'stale',
+      code: 'ACTION_ITEM_NOT_PUBLISHED',
+    });
   });
 });

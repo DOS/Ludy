@@ -229,3 +229,45 @@ export function CheckboxRow(props: {
     </Pressable>
   );
 }
+
+export function ChoiceChip(props: {
+  label: string;
+  selected: boolean;
+  onPress: () => void;
+  disabled?: boolean;
+  accessibilityRole?: 'button' | 'tab';
+  accessibilityLabel?: string;
+}) {
+  const palette = usePalette();
+  return (
+    <Pressable
+      accessibilityRole={props.accessibilityRole ?? 'button'}
+      accessibilityLabel={props.accessibilityLabel ?? props.label}
+      accessibilityState={{ selected: props.selected, disabled: props.disabled === true }}
+      disabled={props.disabled === true}
+      onPress={props.onPress}
+      style={{
+        minHeight: 48,
+        minWidth: 48,
+        borderRadius: 10,
+        borderWidth: 1,
+        borderColor: props.selected ? palette.primary : palette.border,
+        backgroundColor: props.selected ? palette.primary : palette.background,
+        paddingHorizontal: 14,
+        alignItems: 'center',
+        justifyContent: 'center',
+        opacity: props.disabled ? 0.55 : 1,
+      }}
+    >
+      <Text
+        style={{
+          fontSize: 14,
+          fontWeight: '600',
+          color: props.selected ? palette.primaryText : palette.text,
+        }}
+      >
+        {props.label}
+      </Text>
+    </Pressable>
+  );
+}

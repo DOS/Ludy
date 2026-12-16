@@ -7,12 +7,16 @@ import { isRateLimitedError, isValidUuid, type OrgRole } from '../conversations/
 import {
   ACTION_ITEM_TITLE_MAX,
   buildMeetingListInput,
+  buildOpenActionsInput,
+  buildUpcomingPrepCards,
   isLikelyNetworkError,
   isMeetingForbiddenError,
   isMeetingNotFoundError,
   isMeetingsModuleUnavailableError,
   MAX_BULK_ACCEPT_ITEMS,
   offeredPositionsForItem,
+  sanitizeAgendaNext,
+  sanitizeAgendaPrep,
   selectCleanActionItems,
   type ChartPosition,
   type MeetingActionItem,
@@ -22,6 +26,12 @@ import {
   type MeetingLinkTargets,
   type MeetingListItem,
   type MeetingResults,
+  type MeetingSeatOption,
+  type OpenActionItemDismissed,
+  type OpenActionItemRow,
+  type OpenActionItemsResult,
+  type OpenActionOwnerScope,
+  type UpcomingPrepCard,
 } from './model.ts';
 
 export type MeetingActionFailureReason =
@@ -30,6 +40,7 @@ export type MeetingActionFailureReason =
   | 'module-disabled'
   | 'not-found'
   | 'already-accepted'
+  | 'already-dismissed'
   | 'no-clean-items'
   | 'invalid-input'
   | 'stale'
@@ -73,11 +84,14 @@ function mapMeetingError<T>(
   if (code === 'ACTION_ITEM_ACCEPTED') {
     return { ok: false, reason: 'already-accepted', code };
   }
+  if (code === 'ACTION_ITEM_DISMISSED') {
+    return { ok: false, reason: 'already-dismissed', code };
+  }
   if (code === 'NO_CLEAN_ITEMS') {
     return { ok: false, reason: 'no-clean-items', code };
   }
-  // The item changed on the server since this phone loaded it (a redaction took a name out of its title, an edit): nothing was made, and the list is read again (#5941).
-  if (code === 'DRAFT_STALE') {
+  // The item changed on the server since this phone loaded it (a redaction took a name out of its title, an edit, or unpublished): nothing was made, and the list is read again (#5941).
+  if (code === 'DRAFT_STALE' || code === 'ACTION_ITEM_NOT_PUBLISHED') {
     return { ok: false, reason: 'stale', code };
   }
   if (isMeetingNotFoundError(error)) {
@@ -119,6 +133,17 @@ export async function listMeetings(
   }
 }
 
+async function readChartPositions(client: LudyClient): Promise<ChartPosition[]> {
+  const chartHolder = client as { chart?: { get?: () => Promise<{ positions: ChartPosition[] }> } };
+  if (typeof chartHolder.chart?.get !== 'function') return [];
+  try {
+    const chart = await chartHolder.chart.get();
+    return Array.isArray(chart.positions) ? chart.positions : [];
+  } catch {
+    return [];
+  }
+}
+
 export interface LoadedMeetingDetail {
   meeting: MeetingDetail;
   results: MeetingResults | null;
@@ -152,16 +177,7 @@ export async function loadMeetingDetail(
     }
   }
 
-  let chartPositions: ChartPosition[] = [];
-  const chartGet = (deps.client as { chart?: { get?: () => Promise<{ positions: ChartPosition[] }> } }).chart?.get;
-  if (typeof chartGet === 'function') {
-    try {
-      const chart = await chartGet();
-      chartPositions = Array.isArray(chart.positions) ? chart.positions : [];
-    } catch {
-      chartPositions = [];
-    }
-  }
+  const chartPositions = await readChartPositions(deps.client);
 
   return {
     ok: true,
@@ -183,6 +199,69 @@ export interface AcceptActionItemInput {
   due?: string | null;
 }
 
+export interface AcceptOpenActionItemInput {
+  row: OpenActionItemRow;
+  role: OrgRole;
+  confirmed: boolean;
+  positionId?: string | null;
+  title?: string;
+  due?: string | null;
+}
+
+async function executeActionItemAccept(
+  deps: MeetingActionDeps,
+  params: {
+    itemId: string;
+    isAccepted: boolean;
+    offeredSeats: readonly MeetingSeatOption[];
+    rawTitle: string;
+    due: string | null;
+    updatedAt?: string;
+    role: OrgRole;
+    confirmed: boolean;
+    positionId?: string | null;
+  },
+): Promise<MeetingActionOutcome<MeetingActionItemAccepted>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (params.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!params.confirmed) return { ok: false, reason: 'invalid-input' };
+  if (params.isAccepted) return { ok: false, reason: 'already-accepted' };
+  if (!isValidUuid(params.itemId)) return { ok: false, reason: 'invalid-input' };
+
+  if (params.rawTitle.includes('\u0000')) return { ok: false, reason: 'invalid-input' };
+  const title = params.rawTitle.trim();
+  if (title.length === 0 || title.length > ACTION_ITEM_TITLE_MAX) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+
+  const explicitSeat = params.positionId?.trim() ?? '';
+  const resolvedSeat =
+    explicitSeat.length > 0
+      ? explicitSeat
+      : params.offeredSeats.length === 1 && params.offeredSeats[0]
+        ? params.offeredSeats[0].id
+        : '';
+
+  if (!isValidUuid(resolvedSeat)) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+
+  try {
+    const accepted = await deps.client.meetings.actionItems.accept({
+      itemId: params.itemId,
+      confirmed: true,
+      title,
+      due: params.due ?? null,
+      positionId: resolvedSeat,
+      // The `updatedAt` of the item as this phone loaded it: the task is made only while the item is still that one, else DRAFT_STALE, so a title a redaction has since taken out never reaches a task (#5941).
+      ...(params.updatedAt === undefined ? {} : { basedOn: params.updatedAt }),
+    });
+    return { ok: true, value: accepted };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
 /**
  * Accepts a single action item into a team task via `meetings.actionItems.accept`.
  * Requires explicit human confirmation (`confirmed === true`) and an unambiguous seat ID.
@@ -191,45 +270,173 @@ export async function acceptMeetingActionItem(
   deps: MeetingActionDeps,
   input: AcceptActionItemInput,
 ): Promise<MeetingActionOutcome<MeetingActionItemAccepted>> {
+  return executeActionItemAccept(deps, {
+    itemId: input.item.id,
+    isAccepted: input.item.status === 'accepted',
+    offeredSeats: offeredPositionsForItem(input.item),
+    rawTitle: input.title ?? input.item.title,
+    due: input.due !== undefined ? input.due : input.item.whenDate,
+    updatedAt: input.item.updatedAt,
+    role: input.role,
+    confirmed: input.confirmed,
+    positionId: input.positionId,
+  });
+}
+
+/**
+ * Accepts a single unassigned row from Open Actions into a team task via `meetings.actionItems.accept`.
+ * Requires explicit human confirmation (`confirmed === true`) and an unambiguous seat ID.
+ */
+export async function acceptOpenActionItem(
+  deps: MeetingActionDeps,
+  input: AcceptOpenActionItemInput,
+): Promise<MeetingActionOutcome<MeetingActionItemAccepted>> {
+  return executeActionItemAccept(deps, {
+    itemId: input.row.id,
+    isAccepted: input.row.assigned,
+    offeredSeats: input.row.positions ? [...input.row.positions] : [],
+    rawTitle: input.title ?? input.row.title,
+    due: input.due !== undefined ? input.due : input.row.whenDate,
+    updatedAt: input.row.updatedAt,
+    role: input.role,
+    confirmed: input.confirmed,
+    positionId: input.positionId,
+  });
+}
+
+export interface LoadedAgendaPrep {
+  enabled: boolean;
+  cards: UpcomingPrepCard[];
+}
+
+/**
+ * Loads Pre-Meeting Prep cards for upcoming series meetings within 30 minutes via `meetings.agenda.prep`,
+ * optionally paired with `meetings.agenda.next` for upcoming title, time, and call platform.
+ * Works with AI turned off; skips RPC for viewers or offline mode.
+ */
+export async function loadAgendaPrep(
+  deps: MeetingActionDeps,
+  input: { role: OrgRole },
+): Promise<MeetingActionOutcome<LoadedAgendaPrep>> {
   if (deps.isOffline) return { ok: false, reason: 'offline' };
   if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+
+  const agenda = deps.client.meetings?.agenda;
+  if (typeof agenda?.prep !== 'function') {
+    return { ok: true, value: { enabled: false, cards: [] } };
+  }
+
+  let rawPrep: unknown;
+  try {
+    rawPrep = await deps.client.meetings.agenda.prep({});
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+
+  const prep = sanitizeAgendaPrep(rawPrep);
+  if (!prep) {
+    return { ok: false, reason: 'refused' };
+  }
+
+  if (!prep.enabled || prep.items.length === 0) {
+    return { ok: true, value: { enabled: prep.enabled, cards: [] } };
+  }
+
+  let nextResult = null;
+  if (typeof agenda.next === 'function') {
+    try {
+      const rawNext = await deps.client.meetings.agenda.next({});
+      nextResult = sanitizeAgendaNext(rawNext);
+    } catch (error) {
+      if (isAuthBlockingError(error) || isStepUpRequired(error) || isMfaRequired(error)) {
+        deps.onKernelError?.(error);
+      }
+      nextResult = null;
+    }
+  }
+
+  return {
+    ok: true,
+    value: {
+      enabled: true,
+      cards: buildUpcomingPrepCards(prep, nextResult),
+    },
+  };
+}
+
+export interface LoadedOpenActionItems {
+  result: OpenActionItemsResult;
+  chartPositions: ChartPosition[];
+}
+
+/**
+ * Loads cross-meeting open action items via `meetings.actionItems.openList`, optionally loading
+ * org chart seats on initial fetch so unassigned rows can be assigned in 1 tap.
+ */
+export async function loadOpenActionItems(
+  deps: MeetingActionDeps,
+  input: {
+    role: OrgRole;
+    ownerScope?: OpenActionOwnerScope;
+    limit?: number;
+    offset?: number;
+    includeChart?: boolean;
+  },
+): Promise<MeetingActionOutcome<LoadedOpenActionItems>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+
+  const ownerScope = input.ownerScope === 'mine' ? 'mine' : 'all';
+  const requestInput = buildOpenActionsInput({
+    ownerScope,
+    ...(input.limit !== undefined ? { limit: input.limit } : {}),
+    ...(input.offset !== undefined ? { offset: input.offset } : {}),
+  });
+
+  let result: OpenActionItemsResult;
+  try {
+    result = await deps.client.meetings.actionItems.openList(requestInput);
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+
+  const chartPositions = input.includeChart ? await readChartPositions(deps.client) : [];
+  return {
+    ok: true,
+    value: {
+      result,
+      chartPositions,
+    },
+  };
+}
+
+export interface DismissActionItemInput {
+  row: Pick<OpenActionItemRow, 'id' | 'assigned' | 'isRecorder'>;
+  role: OrgRole;
+  confirmed: boolean;
+}
+
+/**
+ * Non-destructively dismisses an unassigned published action item from Open actions (recorder-only).
+ * Preserves published minutes and any existing tasks on the server.
+ */
+export async function dismissMeetingActionItem(
+  deps: MeetingActionDeps,
+  input: DismissActionItemInput,
+): Promise<MeetingActionOutcome<OpenActionItemDismissed>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.row.isRecorder) return { ok: false, reason: 'auth' };
   if (!input.confirmed) return { ok: false, reason: 'invalid-input' };
-  if (input.item.status === 'accepted') return { ok: false, reason: 'already-accepted' };
-  if (!isValidUuid(input.item.id)) return { ok: false, reason: 'invalid-input' };
-
-  const rawTitle = input.title ?? input.item.title;
-  if (rawTitle.includes('\u0000')) return { ok: false, reason: 'invalid-input' };
-  const title = rawTitle.trim();
-  if (title.length === 0 || title.length > ACTION_ITEM_TITLE_MAX) {
-    return { ok: false, reason: 'invalid-input' };
-  }
-
-  const offered = offeredPositionsForItem(input.item);
-  const explicitSeat = input.positionId?.trim() ?? '';
-  const resolvedSeat =
-    explicitSeat.length > 0
-      ? explicitSeat
-      : offered.length === 1 && offered[0]
-        ? offered[0].id
-        : '';
-
-  if (!isValidUuid(resolvedSeat)) {
-    return { ok: false, reason: 'invalid-input' };
-  }
-
-  const due = input.due !== undefined ? input.due : input.item.whenDate;
+  if (input.row.assigned) return { ok: false, reason: 'already-accepted' };
+  if (!isValidUuid(input.row.id)) return { ok: false, reason: 'invalid-input' };
 
   try {
-    const accepted = await deps.client.meetings.actionItems.accept({
-      itemId: input.item.id,
+    const dismissed = await deps.client.meetings.actionItems.dismiss({
+      itemId: input.row.id,
       confirmed: true,
-      title,
-      due: due ?? null,
-      positionId: resolvedSeat,
-      // The `updatedAt` of the item as this phone loaded it: the task is made only while the item is still that one, else DRAFT_STALE, so a title a redaction has since taken out never reaches a task (#5941).
-      ...(input.item.updatedAt === undefined ? {} : { basedOn: input.item.updatedAt }),
     });
-    return { ok: true, value: accepted };
+    return { ok: true, value: dismissed };
   } catch (error) {
     return mapMeetingError(error, deps.onKernelError);
   }

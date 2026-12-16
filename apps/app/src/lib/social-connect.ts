@@ -15,7 +15,7 @@ export function orderVietnamFirst<T extends string>(platforms: readonly T[]): T[
     const idx = VIETNAM_PRIORITY.indexOf(p);
     return idx === -1 ? VIETNAM_PRIORITY.length : idx;
   };
-  return [...platforms].sort((a, b) => rank(a) - rank(b));
+  return platforms.toSorted((a, b) => rank(a) - rank(b));
 }
 
 export function needsFocusedStep(platform: ConnectPlatformId, oauth: readonly OAuthProvider[]): boolean {

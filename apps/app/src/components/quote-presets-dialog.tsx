@@ -25,10 +25,11 @@ import {
 } from '@ludy/ui/components/dialog';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect } from '@ludy/ui/components/native-select';
+import { cn } from '@ludy/ui/lib/utils';
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { formatMoney } from '../lib/format.ts';
-import { ErrorText, Field } from './ui.tsx';
+import { Empty, ErrorText, Field, RowsSkeleton } from './ui.tsx';
 
 const VAT_RATES = ['0%', '5%', '8%', '10%', 'KCT', 'KKKNT'] as const;
 
@@ -153,6 +154,7 @@ export function QuotePresetsDialog({
   const [unitPrice, setUnitPrice] = useState('');
   const [vatRate, setVatRate] = useState('10%');
   const [validationError, setValidationError] = useState(false);
+  const [pendingArchiveIds, setPendingArchiveIds] = useState<Record<string, boolean>>({});
 
   const resetForm = () => {
     setEditingId(null);
@@ -207,7 +209,42 @@ export function QuotePresetsDialog({
 
   const archivePreset = useMutation({
     mutationFn: (input: { presetId: string; active: boolean }) => client.crm.quotes.presets.archive(input),
-    onSuccess: refreshPresets,
+    onMutate: async (input) => {
+      setPendingArchiveIds((prev) => ({ ...prev, [input.presetId]: true }));
+      await queryClient.cancelQueries({ queryKey: orpc.crm.quotes.presets.key() });
+      const snapshots = queryClient.getQueriesData<QuotePreset[]>({ queryKey: orpc.crm.quotes.presets.key() });
+      for (const [key, data] of snapshots) {
+        if (!Array.isArray(data)) continue;
+        const tail = key.at(-1) as { includeArchived?: boolean; input?: { includeArchived?: boolean } } | undefined;
+        const includeArchived = tail?.input?.includeArchived ?? tail?.includeArchived;
+        if (includeArchived === false && !input.active) {
+          queryClient.setQueryData<QuotePreset[]>(
+            key,
+            data.filter((item) => item.id !== input.presetId),
+          );
+        } else {
+          queryClient.setQueryData<QuotePreset[]>(
+            key,
+            data.map((item) => (item.id === input.presetId ? { ...item, active: input.active } : item)),
+          );
+        }
+      }
+      return { snapshots };
+    },
+    onError: (_err, _input, context) => {
+      for (const [key, data] of context?.snapshots ?? []) {
+        queryClient.setQueryData(key, data);
+      }
+    },
+    onSettled: (_data, _err, input) => {
+      setPendingArchiveIds((prev) => {
+        if (!prev[input.presetId]) return prev;
+        const next = { ...prev };
+        delete next[input.presetId];
+        return next;
+      });
+      refreshPresets();
+    },
   });
 
   const rawList = presets.data ?? [];
@@ -343,55 +380,66 @@ export function QuotePresetsDialog({
           {presets.error && <ErrorText>{errorMessage(presets.error)}</ErrorText>}
           {mutationError && <ErrorText>{errorMessage(mutationError)}</ErrorText>}
 
-          {shownPresets.length === 0 ? (
-            <p className="py-4 text-center text-sm text-subtle-foreground">{t('emptyList')}</p>
-          ) : (
+          {presets.isLoading ? (
+            <RowsSkeleton rows={3} />
+          ) : !presets.error && shownPresets.length === 0 ? (
+            <Empty compact title={t('emptyList')} hint={!trimmedSearch ? t('pickEmpty') : undefined} />
+          ) : shownPresets.length > 0 ? (
             <ul className="space-y-2" data-testid="quote-preset-list">
-              {shownPresets.map((preset) => (
-                <li
-                  key={preset.id}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border p-3 text-sm"
-                  data-testid="quote-preset-row"
-                >
-                  <div className="min-w-0 space-y-0.5">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="font-medium text-foreground">{preset.name}</span>
-                      {!preset.active && <Badge variant="secondary">{t('archivedBadge')}</Badge>}
+              {shownPresets.map((preset) => {
+                const isArchiving = Boolean(pendingArchiveIds[preset.id]);
+                return (
+                  <li
+                    key={preset.id}
+                    data-pending={isArchiving ? 'true' : undefined}
+                    className={cn(
+                      'flex flex-wrap items-center justify-between gap-2 rounded-md border border-border p-3 text-sm motion-safe:transition-[opacity,background-color] motion-safe:duration-150',
+                      !preset.active && 'bg-muted/30',
+                      isArchiving && 'opacity-70',
+                    )}
+                    data-testid="quote-preset-row"
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-medium text-foreground">{preset.name}</span>
+                        {!preset.active && <Badge variant="secondary">{t('archivedBadge')}</Badge>}
+                      </div>
+                      <p className="break-words text-xs text-muted-foreground">{preset.description}</p>
+                      <p className="text-xs text-subtle-foreground tabular-nums">
+                        {preset.unit
+                          ? t('activeMeta', { unit: preset.unit, price: formatMoney(preset.unitPrice, locale, 'VND'), vat: preset.vatRate })
+                          : t('activeMetaNoUnit', { price: formatMoney(preset.unitPrice, locale, 'VND'), vat: preset.vatRate })}
+                      </p>
                     </div>
-                    <p className="break-words text-xs text-muted-foreground">{preset.description}</p>
-                    <p className="text-xs text-subtle-foreground tabular-nums">
-                      {preset.unit
-                        ? t('activeMeta', { unit: preset.unit, price: formatMoney(preset.unitPrice, locale, 'VND'), vat: preset.vatRate })
-                        : t('activeMetaNoUnit', { price: formatMoney(preset.unitPrice, locale, 'VND'), vat: preset.vatRate })}
-                    </p>
-                  </div>
-                  {canEdit && (
-                    <div className="flex flex-wrap gap-1">
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        className="min-h-11 md:min-h-8"
-                        onClick={() => startEdit(preset)}
-                      >
-                        {t('editAction')}
-                      </Button>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="ghost"
-                        className="min-h-11 md:min-h-8"
-                        disabled={archivePreset.isPending}
-                        onClick={() => archivePreset.mutate({ presetId: preset.id, active: !preset.active })}
-                      >
-                        {preset.active ? t('archiveAction') : t('restoreAction')}
-                      </Button>
-                    </div>
-                  )}
-                </li>
-              ))}
+                    {canEdit && (
+                      <div className="flex flex-wrap gap-1">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="min-h-11 md:min-h-8"
+                          onClick={() => startEdit(preset)}
+                        >
+                          {t('editAction')}
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          className="min-h-11 md:min-h-8"
+                          loading={isArchiving}
+                          disabled={archivePreset.isPending}
+                          onClick={() => archivePreset.mutate({ presetId: preset.id, active: !preset.active })}
+                        >
+                          {preset.active ? t('archiveAction') : t('restoreAction')}
+                        </Button>
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
             </ul>
-          )}
+          ) : null}
           {(page > 0 || hasMore) && (
             <div className="flex items-center justify-between gap-2 pt-1">
               <Button
