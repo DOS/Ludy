@@ -3,7 +3,6 @@ import { useState, useEffect } from "react";
 import type { JournalCopy } from "../lib/journal-voucher.ts";
 import { JournalVoucherFormPanel } from "../routes/journal-voucher.tsx";
 import { useQuery, useMutation } from "@tanstack/react-query";
-import { useTranslations } from "use-intl";
 import { Button } from "@ludy/ui/components/button";
 import { Card } from "@ludy/ui/components/card";
 import { orpc } from "../lib/api.ts";
@@ -14,7 +13,6 @@ import { formatMoney } from "../lib/format.ts";
 import { useStreamLive } from "../lib/stream-hook.ts";
 
 export function DebtOffsetAdvancePanel({ slug, legalEntityId, ready }: { slug: string; legalEntityId?: string; ready?: boolean }) {
-  const t = useTranslations("commands");
   const locale = useLocale() as any;
   
   const [selectedDebtParty, setSelectedDebtParty] = useState<string | null>(null);
