@@ -116,6 +116,10 @@ export function VyDrawerBody({
   const chatPanelRef = useRef<import('./coworker-chat-drawer.tsx').CoworkerChatPanelHandle>(null);
   const [chatIsReady, setChatIsReady] = useState(false);
   const [chatIsStreaming, setChatIsStreaming] = useState(false);
+  const [activeTab, setActiveTab] = useState<'feed' | 'tasks'>('feed');
+  const [taskFilter, setTaskFilter] = useState<'all' | 'proposal' | 'suggested' | 'scheduled'>('all');
+  const [draftText, setDraftText] = useState(prompt ?? '');
+  const [submittedPrompt, setSubmittedPrompt] = useState<string | null>(null);
   const status = resolveVyDrawerStatus({ canUseVy, permissionsLoaded, meter: aiMeter });
 
   useEffect(() => {
