@@ -1129,6 +1129,7 @@ export function SocialCalendar({
         pendingPostsRef.current.size === 0
       ) {
         void queryClient.invalidateQueries({ queryKey: orpc.social.posts.key() });
+        void queryClient.invalidateQueries({ queryKey: orpc.social.queues.openSlots.key() });
       }
     },
   });
@@ -1184,6 +1185,7 @@ export function SocialCalendar({
         pendingPostsRef.current.size === 0
       ) {
         void queryClient.invalidateQueries({ queryKey: orpc.social.posts.key() });
+        void queryClient.invalidateQueries({ queryKey: orpc.social.queues.openSlots.key() });
       }
     },
   });
