@@ -26,6 +26,12 @@ import type {
 import { catalog } from '../src/i18n/runtime.ts';
 import { taskDueDay } from '../src/lib/agents.ts';
 import {
+  buildProjectSnapshotIcs,
+  downloadProjectCalendarIcs,
+  projectCalendarFeedHttpsUrl,
+  projectCalendarFeedWebcalUrl,
+} from '../src/lib/project-calendar-ics.ts';
+import {
   addCalendarDays,
   bucketCalendarItems,
   buildMonthGrid,
@@ -42,6 +48,17 @@ const testState = vi.hoisted(() => ({
   queryClient: null as unknown as QueryClient,
   scheduleAssistResult: null as ProjectScheduleAssistResult | null,
   scheduleAssistCalls: [] as Array<Record<string, unknown>>,
+  calendarFeed: null as {
+    id: string;
+    projectId: string;
+    privacyMasked: boolean;
+    includeMilestones: boolean;
+    includeTasks: boolean;
+    createdAt: string;
+    updatedAt: string;
+  } | null,
+  calendarFeedSeq: 0,
+  calendarFeedCalls: [] as Array<{ op: string; input: Record<string, unknown> }>,
 }));
 
 vi.mock('../src/lib/api-base.ts', () => ({
@@ -132,6 +149,31 @@ vi.mock('@ludy/ui/components/popover', () => {
   return { Popover, PopoverTrigger, PopoverContent, PopoverTitle };
 });
 
+vi.mock('@ludy/ui/components/switch', () => ({
+  Switch: ({
+    checked = false,
+    disabled = false,
+    onCheckedChange,
+    ...rest
+  }: {
+    checked?: boolean;
+    disabled?: boolean;
+    onCheckedChange?: (next: boolean) => void;
+    [key: string]: unknown;
+  }) => (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      disabled={disabled}
+      onClick={() => {
+        if (!disabled) onCheckedChange?.(!checked);
+      }}
+      {...rest}
+    />
+  ),
+}));
+
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
   testState.queryClient = new QC({
@@ -144,17 +186,84 @@ vi.mock('../src/lib/api.ts', async () => {
           return (opts?: { input?: Record<string, unknown> }) => ({
             queryKey: [...path, opts?.input ?? {}],
             queryFn: async () => {
-              if (path.join('.') === 'projects.scheduleAssist') {
+              const joined = path.join('.');
+              if (joined === 'projects.scheduleAssist') {
                 testState.scheduleAssistCalls.push(opts?.input ?? {});
                 return testState.scheduleAssistResult;
+              }
+              if (joined === 'projects.calendarFeed.get') {
+                testState.calendarFeedCalls.push({ op: 'get', input: opts?.input ?? {} });
+                return testState.calendarFeed;
               }
               return {};
             },
           });
         }
         if (prop === 'mutationOptions') return () => ({ mutationFn: () => Promise.resolve({}) });
-        if (prop === 'key') return () => path;
+        if (prop === 'key') return (opts?: { input?: Record<string, unknown> }) => [...path, ...(opts?.input ? [opts.input] : [])];
         return makeNode([...path, prop]);
+      },
+      apply: (_t, _thisArg, argArray: unknown[]) => {
+        const joined = path.join('.');
+        const input = (argArray[0] ?? {}) as Record<string, unknown>;
+        if (joined === 'projects.calendarFeed.upsert') {
+          testState.calendarFeedCalls.push({ op: 'upsert', input });
+          const created = testState.calendarFeed === null;
+          testState.calendarFeed = {
+            id: testState.calendarFeed?.id ?? '00000000-0000-4000-8000-000000000901',
+            projectId: String(input.projectId ?? ''),
+            privacyMasked:
+              typeof input.privacyMasked === 'boolean'
+                ? input.privacyMasked
+                : (testState.calendarFeed?.privacyMasked ?? true),
+            includeMilestones:
+              typeof input.includeMilestones === 'boolean'
+                ? input.includeMilestones
+                : (testState.calendarFeed?.includeMilestones ?? true),
+            includeTasks:
+              typeof input.includeTasks === 'boolean'
+                ? input.includeTasks
+                : (testState.calendarFeed?.includeTasks ?? true),
+            createdAt: testState.calendarFeed?.createdAt ?? '2026-12-15T08:00:00.000Z',
+            updatedAt: '2026-12-15T08:05:00.000Z',
+          };
+          const token = created
+            ? `${'a'.repeat(42)}${String(++testState.calendarFeedSeq).slice(-1)}`
+            : null;
+          return Promise.resolve({ feed: testState.calendarFeed, token });
+        }
+        if (joined === 'projects.calendarFeed.rotate') {
+          testState.calendarFeedCalls.push({ op: 'rotate', input });
+          testState.calendarFeed = {
+            id: '00000000-0000-4000-8000-000000000902',
+            projectId: String(input.projectId ?? ''),
+            privacyMasked:
+              typeof input.privacyMasked === 'boolean'
+                ? input.privacyMasked
+                : (testState.calendarFeed?.privacyMasked ?? true),
+            includeMilestones:
+              typeof input.includeMilestones === 'boolean'
+                ? input.includeMilestones
+                : (testState.calendarFeed?.includeMilestones ?? true),
+            includeTasks:
+              typeof input.includeTasks === 'boolean'
+                ? input.includeTasks
+                : (testState.calendarFeed?.includeTasks ?? true),
+            createdAt: '2026-12-15T08:10:00.000Z',
+            updatedAt: '2026-12-15T08:10:00.000Z',
+          };
+          return Promise.resolve({
+            feed: testState.calendarFeed,
+            token: `${'b'.repeat(42)}${String(++testState.calendarFeedSeq).slice(-1)}`,
+          });
+        }
+        if (joined === 'projects.calendarFeed.revoke') {
+          testState.calendarFeedCalls.push({ op: 'revoke', input });
+          const had = testState.calendarFeed !== null;
+          testState.calendarFeed = null;
+          return Promise.resolve({ revoked: had });
+        }
+        return Promise.resolve({});
       },
     });
   return {
@@ -450,6 +559,9 @@ describe('ProjectCalendarView mounted DOM interactions & @Vy schedule assist', (
     testState.queryClient.clear();
     testState.scheduleAssistCalls = [];
     testState.scheduleAssistResult = SAMPLE_ASSIST_RESULT;
+    testState.calendarFeed = null;
+    testState.calendarFeedSeq = 0;
+    testState.calendarFeedCalls = [];
   });
 
   afterEach(async () => {
@@ -740,5 +852,138 @@ describe('ProjectCalendarView mounted DOM interactions & @Vy schedule assist', (
     expect(container.querySelector('[data-testid="schedule-assist-summary"]')?.textContent).toBe(
       SAMPLE_ASSIST_RESULT.summary,
     );
+  });
+
+  it('derives webcal/https URLs, builds & downloads 1-click .ics snapshots, and manages Đồng bộ lịch Popover lifecycle', async () => {
+    const https = projectCalendarFeedHttpsUrl('https://app.ludy.vn/', 'abc_DEF-123');
+    expect(https).toBe('https://app.ludy.vn/cal/abc_DEF-123.ics');
+    expect(projectCalendarFeedWebcalUrl(https)).toBe('webcal://app.ludy.vn/cal/abc_DEF-123.ics');
+
+    const emptySnap = buildProjectSnapshotIcs({
+      projectId: PROJECT_ID,
+      tasks: [makeTask({ due: null }), makeTask({ id: TASK_B_ID, status: 'cancelled' })],
+      milestones: [makeMilestone({ status: 'archived' })],
+    });
+    expect(emptySnap).toEqual({ ics: null, count: 0 });
+
+    const snap = buildProjectSnapshotIcs({
+      projectId: PROJECT_ID,
+      projectName: 'Dự án Q4',
+      orgSlug: 'acme',
+      tasks: [makeTask({ title: 'Chốt hợp đồng' })],
+      milestones: [makeMilestone({ name: 'Mốc ký kết' })],
+      origin: 'https://app.ludy.vn',
+      locale: 'vi',
+    });
+    expect(snap.count).toBe(2);
+    expect(snap.ics).toContain('Chốt hợp đồng');
+    expect(snap.ics).toContain('Mốc ký kết');
+
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    const origCreateObjectUrl = URL.createObjectURL;
+    const origRevokeObjectUrl = URL.revokeObjectURL;
+    const createdBlobs: Blob[] = [];
+    URL.createObjectURL = ((obj: Blob) => {
+      createdBlobs.push(obj);
+      return 'blob:ludy-test-ics';
+    }) as typeof URL.createObjectURL;
+    URL.revokeObjectURL = vi.fn();
+
+    try {
+      await act(async () => {
+        root.render(
+          wrap(
+            'vi',
+            <ProjectCalendarView
+              projectId={PROJECT_ID}
+              projectName="Dự án Q4"
+              orgSlug="acme"
+              tasks={[makeTask()]}
+              milestones={[makeMilestone()]}
+              seats={[SEAT]}
+              displayPrefs={DEFAULT_PROJECT_DISPLAY_PREFS}
+              canWrite={false}
+              savingTaskId={null}
+              creatingTask={false}
+              onRescheduleTask={() => undefined}
+              onCreateTaskOnDate={() => undefined}
+              onEditTask={() => undefined}
+              todayOverride={TODAY}
+              timeZoneOverride={TZ}
+            />,
+          ),
+        );
+      });
+
+      // 1-click .ics snapshot download works even for read-only viewers.
+      const downloadDirect = downloadProjectCalendarIcs({
+        projectId: PROJECT_ID,
+        tasks: [makeTask()],
+        milestones: [makeMilestone()],
+      });
+      expect(downloadDirect).toEqual({ exported: true, count: 2 });
+      expect(createdBlobs.length).toBeGreaterThanOrEqual(1);
+
+      await clickNode(container.querySelector('[data-testid="calendar-export-ics-btn"]'));
+      expect(createdBlobs.length).toBeGreaterThanOrEqual(2);
+
+      // Open Đồng bộ lịch Popover -> privacy masking defaults ON.
+      await clickNode(container.querySelector('[data-testid="calendar-sync-popover-trigger"]'));
+      await act(async () => {
+        await new Promise<void>((resolve) => setTimeout(resolve, 10));
+      });
+      const privacySwitch = container.querySelector('[data-testid="calendar-sync-privacy-switch"]');
+      const milestonesSwitch = container.querySelector('[data-testid="calendar-sync-milestones-switch"]');
+      const tasksSwitch = container.querySelector('[data-testid="calendar-sync-tasks-switch"]');
+      expect(privacySwitch?.attrs.get('aria-checked')).toBe('true');
+      expect(milestonesSwitch?.attrs.get('aria-checked')).toBe('true');
+      expect(tasksSwitch?.attrs.get('aria-checked')).toBe('true');
+
+      // Toggle draft preferences -> Create webcal:// link -> verify links displayed.
+      await clickNode(milestonesSwitch);
+      await clickNode(container.querySelector('[data-testid="calendar-sync-create-btn"]'));
+      await act(async () => {
+        await new Promise<void>((resolve) => setTimeout(resolve, 10));
+      });
+
+      expect(container.querySelector('[data-testid="calendar-sync-links"]')).not.toBeNull();
+      const webcalInput = container.querySelector('[data-testid="calendar-sync-webcal-input"]');
+      expect(webcalInput?.value).toMatch(/^webcal:\/\/app\.ludy\.vn\/cal\/a{42}1\.ics$/);
+
+      // Toggle privacy masking on live feed -> calls upsert with privacyMasked=false.
+      await clickNode(container.querySelector('[data-testid="calendar-sync-privacy-switch"]'));
+      await act(async () => {
+        await new Promise<void>((resolve) => setTimeout(resolve, 10));
+      });
+
+      // Rotate with confirmation -> issues new token.
+      await clickNode(container.querySelector('[data-testid="calendar-sync-rotate-btn"]'));
+      expect(container.querySelector('[data-testid="calendar-sync-confirm-box"]')).not.toBeNull();
+      await clickNode(container.querySelector('[data-testid="calendar-sync-confirm-btn"]'));
+      await act(async () => {
+        await new Promise<void>((resolve) => setTimeout(resolve, 10));
+      });
+      expect(container.querySelector('[data-testid="calendar-sync-webcal-input"]')?.value).toMatch(
+        /^webcal:\/\/app\.ludy\.vn\/cal\/b{42}2\.ics$/,
+      );
+
+      // Revoke with confirmation -> clears live feed & returns to create state.
+      await clickNode(container.querySelector('[data-testid="calendar-sync-revoke-btn"]'));
+      await clickNode(container.querySelector('[data-testid="calendar-sync-confirm-btn"]'));
+      await act(async () => {
+        await new Promise<void>((resolve) => setTimeout(resolve, 10));
+      });
+      expect(container.querySelector('[data-testid="calendar-sync-links"]')).toBeNull();
+      expect(container.querySelector('[data-testid="calendar-sync-create-btn"]')).not.toBeNull();
+      expect(testState.calendarFeedCalls.map((c) => c.op)).toContain('revoke');
+    } finally {
+      URL.createObjectURL = origCreateObjectUrl;
+      URL.revokeObjectURL = origRevokeObjectUrl;
+    }
   });
 });

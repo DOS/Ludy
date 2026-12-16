@@ -3946,6 +3946,8 @@ export function ProjectDetailView({
       ) : view === 'calendar' ? (
         <ProjectCalendarView
           projectId={project.id}
+          projectName={project.name}
+          orgSlug={slug}
           tasks={tasks}
           milestones={board.milestones ?? []}
           seats={seats}

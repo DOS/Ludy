@@ -191,6 +191,16 @@ import {
   projectIntakeFormUpdate,
 } from './intake-forms.ts';
 import {
+  newProjectCalendarFeedToken,
+  projectCalendarFeedCommands,
+  projectCalendarFeedGet,
+  projectCalendarFeedQueries,
+  projectCalendarFeedRevoke,
+  projectCalendarFeedRotate,
+  projectCalendarFeedTokenHash,
+  projectCalendarFeedUpsert,
+} from './calendar-feed.ts';
+import {
   projectTimeDelete,
   projectTimeExportCsv,
   projectTimeInvoiceHandoff,
@@ -650,6 +660,12 @@ export {
   projectIntakeFormList,
   projectIntakeFormRevoke,
   projectIntakeFormUpdate,
+  newProjectCalendarFeedToken,
+  projectCalendarFeedGet,
+  projectCalendarFeedRevoke,
+  projectCalendarFeedRotate,
+  projectCalendarFeedTokenHash,
+  projectCalendarFeedUpsert,
   buildRetainerMonthWindow,
   computeRetainerRolloverPeriods,
   projectBudgetHealthInputs,
@@ -729,6 +745,7 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   ...projectPortalCommands,
   ...projectIntakeFormCommands,
   ...projectAutomationCommands,
+  ...projectCalendarFeedCommands,
 ] as unknown as CommandDef<unknown, unknown>[];
 
 export const projectsQueries: QueryDef<unknown, unknown>[] = [
@@ -781,4 +798,5 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectIntakeFormQueries,
   ...projectDeliveryAnalyticsQueries,
   ...projectAutomationQueries,
+  ...projectCalendarFeedQueries,
 ] as unknown as QueryDef<unknown, unknown>[];

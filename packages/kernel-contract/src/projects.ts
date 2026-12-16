@@ -3484,6 +3484,7 @@ export const zProjectPortfolioExecutiveBriefResult = z.object({
 });
 export type ProjectPortfolioExecutiveBriefResult = z.infer<typeof zProjectPortfolioExecutiveBriefResult>;
 
+export * from './projects-calendar-feed.ts';
 export * from './projects-goals.ts';
 export * from './projects-portal.ts';
 export * from './projects-custom-fields.ts';

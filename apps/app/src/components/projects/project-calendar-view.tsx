@@ -23,9 +23,11 @@ import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { SegmentedControl, SegmentedControlItem } from '@ludy/ui/components/segmented-control';
 import { cn } from '@ludy/ui/lib/utils';
 import { taskDueDay, taskDueFromDay } from '../../lib/agents.ts';
+import { serverOrigin } from '../../lib/api-base.ts';
 import { errorMessage } from '../../lib/api.ts';
 import { browserTimeZone } from '../../lib/my-work.ts';
 import { todayLocalDate } from '../../lib/note-editor-commands.ts';
+import { downloadProjectCalendarIcs } from '../../lib/project-calendar-ics.ts';
 import { isOptimisticTaskPending } from '../../lib/project-optimistic.ts';
 import {
   addCalendarDays,
@@ -46,10 +48,13 @@ import { taskTitleText } from '../../lib/task-title.ts';
 import { toast } from '../../lib/toast.ts';
 import { DateInput, datesBlockSave } from '../date-input.tsx';
 import { ErrorText } from '../ui.tsx';
+import { ProjectCalendarSyncPopover } from './project-calendar-sync-popover.tsx';
 import { ProjectScheduleAssistPanel } from './project-schedule-assist-panel.tsx';
 
 export interface ProjectCalendarViewProps {
   projectId: string;
+  projectName?: string | null | undefined;
+  orgSlug?: string | null | undefined;
   tasks: readonly ProjectTaskCard[];
   milestones: readonly ProjectMilestone[];
   seats: readonly ProjectSeat[];
@@ -416,6 +421,8 @@ function QuickCreateDatePopover({
 
 export function ProjectCalendarView({
   projectId,
+  projectName,
+  orgSlug,
   tasks,
   milestones,
   seats,
@@ -613,6 +620,27 @@ export function ProjectCalendarView({
     });
   };
 
+  const handleExportSnapshotIcs = () => {
+    const result = downloadProjectCalendarIcs({
+      projectId,
+      projectName,
+      orgSlug,
+      tasks,
+      milestones,
+      includeMilestones: displayPrefs.properties.milestone !== false,
+      includeTasks: true,
+      showCompleted: displayPrefs.showCompleted,
+      privacyMasked: false,
+      origin: serverOrigin(),
+      locale,
+    });
+    if (!result.exported) {
+      toast(t('calendar.exportIcsEmpty'), 'info');
+      return;
+    }
+    toast(t('calendar.exportIcsSuccess', { count: String(result.count) }), 'success');
+  };
+
   const renderUnscheduledPanel = (panelTestId: string, itemPrefix: string) => (
     <Card
       data-testid={panelTestId}
@@ -786,6 +814,21 @@ export function ProjectCalendarView({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={handleExportSnapshotIcs}
+            aria-label={t('calendar.exportIcsAria')}
+            data-testid="calendar-export-ics-btn"
+            className="min-h-11 gap-1.5 px-2.5 text-xs md:min-h-8"
+          >
+            <ProjectIcon name="download" className="size-3.5" />
+            <span>{t('calendar.exportIcsBtn')}</span>
+          </Button>
+
+          <ProjectCalendarSyncPopover projectId={projectId} />
+
           <Button
             type="button"
             variant={unscheduledOpen ? 'secondary' : 'outline'}
