@@ -12,6 +12,14 @@ import { TEST_MANIFESTS } from './manifests.ts';
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
 
+const createOrg = async (pool: pg.Pool) => {
+  const orgId = `org_${Math.random().toString(36).substring(2, 7)}`;
+  await pool.query(`INSERT INTO ludy_kernel.organization (id, name, slug) VALUES ($1, $1, $1)`, [orgId]);
+  await pool.query(`INSERT INTO ludy_kernel.tenant (org_id) VALUES ($1)`, [orgId]);
+  await pool.query(`INSERT INTO ludy_kernel.legal_entity (org_id, id, name, is_default) VALUES ($1, 'e1', 'E1', true)`, [orgId]);
+  return orgId;
+};
+
 describe('finance.voucher.print_payload', () => {
   
   const dbName = `ludy_test_${Math.random().toString(36).substring(2, 7)}`;
@@ -50,7 +58,73 @@ describe('finance.voucher.print_payload', () => {
     await root.end();
   });
 
-  it('prints a cash voucher (02-TT) and checks draftWatermark', async () => {
-    expect(true).toBe(true);
+  it('verifies the query is registered', async () => {
+    expect(_runtime.getQuery('finance.voucher.print_payload')).toBeDefined();
+  });
+
+  it('prints a cash voucher (02-TT)', async () => {
+    const orgId = await createOrg(pool);
+    const ctx = { orgId, userId: 'u1', memberRole: 'owner' as const };
+    
+    // Prepare test data
+    await pool.query(`INSERT INTO ludy_finance.cash_voucher (org_id, id, legal_entity_id, voucher_type, number, voucher_date, cash_account, amount) VALUES ($1, 'v1', 'e1', 'cash_payment', '001', '2023-01-01', '1111', 1000)`, [orgId]);
+    await pool.query(`INSERT INTO ludy_finance.journal_entry (org_id, id, legal_entity_id, source_type, source_id, entry_date) VALUES ($1, 'j1', 'e1', 'finance.cash_voucher', 'v1', '2023-01-01')`, [orgId]);
+    await pool.query(`INSERT INTO ludy_finance.journal_line (org_id, id, entry_id, line_no, account_code, debit, credit) VALUES ($1, 'jl1', 'j1', 1, '331', 1000, 0)`, [orgId]);
+    await pool.query(`INSERT INTO ludy_finance.journal_line (org_id, id, entry_id, line_no, account_code, debit, credit) VALUES ($1, 'jl2', 'j1', 2, '1111', 0, 1000)`, [orgId]);
+
+    const res = await _runtime.query('finance.voucher.print_payload', ctx, { id: 'v1' });
+    expect(res.template).toBe('02-TT');
+    expect(res.lines).toHaveLength(1);
+    expect(res.lines[0].debitAccount).toBe('331');
+    expect(res.lines[0].creditAccount).toBe('1111');
+    expect(res.draftWatermark).toBe(false);
+  });
+
+  it('prints a reversed cash voucher with watermark', async () => {
+    const orgId = await createOrg(pool);
+    const ctx = { orgId, userId: 'u1', memberRole: 'owner' as const };
+    
+    await pool.query(`INSERT INTO ludy_finance.cash_voucher (org_id, id, legal_entity_id, voucher_type, number, voucher_date, cash_account, amount) VALUES ($1, 'v1', 'e1', 'cash_receipt', '002', '2023-01-01', '1111', 1000)`, [orgId]);
+    await pool.query(`INSERT INTO ludy_finance.journal_entry (org_id, id, legal_entity_id, source_type, source_id, entry_date) VALUES ($1, 'j1', 'e1', 'finance.cash_voucher', 'v1', '2023-01-01')`, [orgId]);
+    // reversed entry
+    await pool.query(`INSERT INTO ludy_finance.journal_entry (org_id, id, legal_entity_id, source_type, source_id, entry_date, reverses_entry_id) VALUES ($1, 'j2', 'e1', 'finance.cash_voucher', 'v1', '2023-01-02', 'j1')`, [orgId]);
+
+    const res = await _runtime.query('finance.voucher.print_payload', ctx, { id: 'v1' });
+    expect(res.draftWatermark).toBe(true);
+    expect(res.watermarkKind).toBe('reversed');
+  });
+
+  it('prints a voided purchase document', async () => {
+    const orgId = await createOrg(pool);
+    const ctx = { orgId, userId: 'u1', memberRole: 'owner' as const };
+    
+    await pool.query(`INSERT INTO ludy_finance.purchase_document (org_id, id, legal_entity_id, direction, total, currency, invoice_date) VALUES ($1, 'pd1', 'e1', 'purchase', 2000, 'VND', '2023-01-01')`, [orgId]);
+    await pool.query(`INSERT INTO ludy_finance.purchase_document_void (org_id, document_id, created_at, created_by) VALUES ($1, 'pd1', '2023-01-01', 'u1')`, [orgId]);
+
+    const res = await _runtime.query('finance.voucher.print_payload', ctx, { id: 'pd1' });
+    expect(res.draftWatermark).toBe(true);
+    expect(res.watermarkKind).toBe('voided');
+  });
+
+  it('prints pending cash voucher proposal returns draft', async () => {
+    const orgId = await createOrg(pool);
+    const ctx = { orgId, userId: 'u1', memberRole: 'owner' as const };
+    
+    const payload = JSON.stringify({ type: 'cash_payment', date: '2023-01-01', cashAccount: '1111', total: '1000', description: 'test', lines: [{ account: '331', amount: '1000' }] });
+    await pool.query(`INSERT INTO ludy_kernel.proposal (org_id, id, legal_entity_id, kind, status, payload) VALUES ($1, 'p1', 'e1', 'finance.cash_voucher', 'pending', $2)`, [orgId, payload]);
+
+    const res = await _runtime.query('finance.voucher.print_payload', ctx, { id: 'p1' });
+    expect(res.draftWatermark).toBe(true);
+    expect(res.watermarkKind).toBe('draft');
+  });
+
+  it('cross org access returns 404', async () => {
+    const orgId = await createOrg(pool);
+    const org2 = await createOrg(pool);
+    const ctx = { orgId: org2, userId: 'u1', memberRole: 'owner' as const };
+    
+    await pool.query(`INSERT INTO ludy_finance.cash_voucher (org_id, id, legal_entity_id, voucher_type, number, voucher_date, cash_account, amount) VALUES ($1, 'v1', 'e1', 'cash_payment', '001', '2023-01-01', '1111', 1000)`, [orgId]);
+
+    await expect(_runtime.query('finance.voucher.print_payload', ctx, { id: 'v1' })).rejects.toThrow('Không tìm thấy chứng từ');
   });
 });

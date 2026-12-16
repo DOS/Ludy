@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { defineQuery, DomainError } from '@ludy/kernel-runtime';
+import { z } from 'zod';
 import {
   zFinanceVoucherPrintPayloadInput,
   type FinanceVoucherPrintPayloadResult,
@@ -27,10 +28,16 @@ export const printPayload = defineQuery({
           .on('j.source_type', '=', 'finance.cash_voucher')
           .on('j.reverses_entry_id', 'is', null)
       )
+      .leftJoin('ludy_finance.journal_entry as rev', (join) =>
+        join
+          .onRef('rev.org_id', '=', 'j.org_id')
+          .onRef('rev.reverses_entry_id', '=', 'j.id')
+      )
       .select(['v.voucher_type', 'v.number', 'v.voucher_date', 'v.cash_account', 'v.party_id'])
       .select(['p.name as party_name', 'p.tax_code as party_tax_code', 'p.address as party_address'])
       .select(['v.person_name', 'v.description', 'v.amount'])
       .select(['e.name as company_name', 'e.is_default as is_default_entity', 't.address as tenant_address', 'e.tax_code as company_tax_code', 'j.id as entry_id'])
+      .select([ctx.trx.fn.coalesce('rev.id', ctx.trx.val(null)).as('reversed_by_id')])
       .where('v.org_id', '=', ctx.orgId)
       .where('v.id', '=', input.id)
       .executeTakeFirst();
@@ -48,14 +55,13 @@ export const printPayload = defineQuery({
         
         for (const jl of jlines) {
           if (jl.account_code === cv.cash_account) continue;
-          if (money(jl.debit).greaterThan(0) || money(jl.credit).greaterThan(0)) {
-            const isPayment = cv.voucher_type === 'cash_payment' || cv.voucher_type === 'bank_debit';
+          if (money(jl.debit).greaterThan(0)) {
             lines.push({
-              debitAccount: isPayment ? jl.account_code : cv.cash_account,
-              creditAccount: !isPayment ? jl.account_code : cv.cash_account,
-              amount: money(jl.debit).greaterThan(0) ? jl.debit : jl.credit,
-              currency: 'VND',
-              memo: jl.memo ?? cv.description,
+              debitAccount: jl.account_code, creditAccount: cv.cash_account, amount: jl.debit, currency: 'VND', memo: jl.memo ?? cv.description,
+            });
+          } else if (money(jl.credit).greaterThan(0)) {
+            lines.push({
+              debitAccount: cv.cash_account, creditAccount: jl.account_code, amount: jl.credit, currency: 'VND', memo: jl.memo ?? cv.description,
             });
           }
         }
@@ -89,7 +95,8 @@ export const printPayload = defineQuery({
         amountInWords: dongInWords(cv.amount) ?? null,
         lines,
         signatures,
-        draftWatermark: !cv.entry_id,
+        draftWatermark: !cv.entry_id || !!cv.reversed_by_id,
+        watermarkKind: cv.reversed_by_id ? 'reversed' : (!cv.entry_id ? 'draft' : undefined),
       };
     }
 
@@ -105,9 +112,20 @@ export const printPayload = defineQuery({
           .on('j.source_type', '=', 'finance.purchase_document')
           .on('j.reverses_entry_id', 'is', null)
       )
+      .leftJoin('ludy_finance.journal_entry as rev', (join) =>
+        join
+          .onRef('rev.org_id', '=', 'j.org_id')
+          .onRef('rev.reverses_entry_id', '=', 'j.id')
+      )
+      .leftJoin('ludy_finance.purchase_document_void as v', (join) =>
+        join
+          .onRef('v.org_id', '=', 'd.org_id')
+          .onRef('v.document_id', '=', 'd.id')
+      )
       .select(['d.direction', 'd.invoice_series', 'd.invoice_number', 'd.invoice_date'])
-      .select(['d.currency', 'd.total', 'p.name as party_name', 'p.tax_code as party_tax_code', 'p.address as party_address'])
+      .select(['d.currency', 'd.total', 'd.foreign_total', 'd.vat_amount', 'p.name as party_name', 'p.tax_code as party_tax_code', 'p.address as party_address'])
       .select(['e.name as company_name', 'e.is_default as is_default_entity', 't.address as tenant_address', 'e.tax_code as company_tax_code', 'j.id as entry_id'])
+      .select([ctx.trx.fn.coalesce('rev.id', ctx.trx.val(null)).as('reversed_by_id'), ctx.trx.fn.coalesce('v.id', ctx.trx.val(null)).as('voided_id')])
       .where('d.org_id', '=', ctx.orgId)
       .where('d.id', '=', input.id)
       .executeTakeFirst();
@@ -124,7 +142,6 @@ export const printPayload = defineQuery({
 
       let opposingAccount: string | null = null;
       if (pd.entry_id) {
-        // Try to find the counter account (usually a single payable/receivable or cash)
         const jlines = await ctx.trx
           .selectFrom('ludy_finance.journal_line')
           .select(['account_code', 'debit', 'credit'])
@@ -133,23 +150,45 @@ export const printPayload = defineQuery({
           .execute();
         
         for (const jl of jlines) {
-          if (pd.direction === 'purchase' && money(jl.credit).greaterThan(0)) opposingAccount = jl.account_code;
-          if (pd.direction === 'sale' && money(jl.debit).greaterThan(0)) opposingAccount = jl.account_code;
+          if (money(jl.debit).greaterThan(0) && money(jl.credit).greaterThan(0)) continue;
+          if (pd.direction === 'purchase' && money(jl.credit).greaterThan(0) && !jl.account_code.startsWith('133')) opposingAccount = jl.account_code;
+          if (pd.direction === 'sale' && money(jl.debit).greaterThan(0) && !jl.account_code.startsWith('333')) opposingAccount = jl.account_code;
         }
-      }
 
-      for (const pl of plines) {
-        lines.push({
-          debitAccount: pd.direction === 'purchase' ? pl.debit_account : opposingAccount,
-          creditAccount: pd.direction === 'purchase' ? opposingAccount : pl.debit_account,
-          amount: pl.amount,
-          currency: pd.currency,
-          memo: pl.description ?? null,
-          itemName: pl.description,
-          unit: pl.unit,
-          quantity: pl.quantity ?? undefined,
-          unitPrice: pl.unit_price ?? undefined,
-        });
+        for (const jl of jlines) {
+          if (pd.direction === 'purchase') {
+            if (money(jl.debit).greaterThan(0)) {
+              lines.push({ debitAccount: jl.account_code, creditAccount: opposingAccount, amount: jl.debit, currency: 'VND', memo: null });
+            }
+          } else {
+            if (money(jl.credit).greaterThan(0)) {
+              lines.push({ debitAccount: opposingAccount, creditAccount: jl.account_code, amount: jl.credit, currency: 'VND', memo: null });
+            }
+          }
+        }
+      } else {
+        for (const pl of plines) {
+          lines.push({
+            debitAccount: pd.direction === 'purchase' ? pl.debit_account : pl.credit_account,
+            creditAccount: pd.direction === 'purchase' ? pl.credit_account : pl.debit_account,
+            amount: pd.currency !== 'VND' && pd.foreign_total ? pl.amount : pl.amount,
+            currency: pd.currency !== 'VND' && pd.foreign_total ? pd.currency : 'VND',
+            memo: pl.description ?? null,
+            itemName: pl.description,
+            unit: pl.unit,
+            quantity: pl.quantity ?? undefined,
+            unitPrice: pl.unit_price ?? undefined,
+          });
+        }
+        if (pd.vat_amount && money(pd.vat_amount).greaterThan(0)) {
+          lines.push({
+            debitAccount: pd.direction === 'purchase' ? '1331' : (lines[0]?.debitAccount ?? null),
+            creditAccount: pd.direction === 'purchase' ? (lines[0]?.creditAccount ?? null) : '33311',
+            amount: pd.vat_amount,
+            currency: 'VND',
+            memo: 'Thuế GTGT',
+          });
+        }
       }
 
       let template: '01-TT' | '02-TT' | 'UNC' | '01-VT' | '02-VT';
@@ -172,12 +211,13 @@ export const printPayload = defineQuery({
         partyName: pd.party_name ?? null,
         partyAddress: pd.party_address ?? null,
         reason: null,
-        totalAmount: pd.total,
-        currency: pd.currency,
-        amountInWords: pd.currency === 'VND' ? (dongInWords(pd.total) ?? null) : null,
+        totalAmount: pd.entry_id ? pd.total : (pd.currency !== 'VND' && pd.foreign_total ? pd.foreign_total : pd.total),
+        currency: pd.entry_id ? 'VND' : (pd.currency !== 'VND' && pd.foreign_total ? pd.currency : 'VND'),
+        amountInWords: pd.entry_id ? (dongInWords(pd.total) ?? null) : ((pd.currency === 'VND' || !pd.foreign_total) ? (dongInWords(pd.total) ?? null) : null),
         lines,
         signatures,
-        draftWatermark: !pd.entry_id,
+        draftWatermark: !pd.entry_id || !!pd.reversed_by_id || !!pd.voided_id,
+        watermarkKind: pd.voided_id ? 'voided' : (pd.reversed_by_id ? 'reversed' : (!pd.entry_id ? 'draft' : undefined)),
       };
     }
 
@@ -193,7 +233,23 @@ export const printPayload = defineQuery({
       .executeTakeFirst();
 
     if (prop && prop.kind === 'finance.cash_voucher' && prop.status === 'pending') {
-      const payload = prop.payload as any;
+      const payloadSchema = z.object({
+        type: z.enum(['cash_receipt', 'cash_payment', 'bank_credit', 'bank_debit']),
+        date: z.string(),
+        cashAccount: z.string(),
+        party: z.object({ id: z.string(), name: z.string() }).nullable().optional(),
+        personName: z.string().nullable().optional(),
+        description: z.string().nullable(),
+        total: z.string(),
+        lines: z.array(z.object({
+          account: z.string(),
+          amount: z.string(),
+          memo: z.string().nullable().optional()
+        }))
+      });
+      const parsed = payloadSchema.safeParse(prop.payload);
+      if (!parsed.success) throw new DomainError('VOUCHER_NOT_FOUND', 404, 'Không tìm thấy chứng từ');
+      const payload = parsed.data;
       const lines: FinanceVoucherPrintPayloadLine[] = [];
       if (payload.lines && Array.isArray(payload.lines)) {
         for (const line of payload.lines) {
@@ -237,6 +293,7 @@ export const printPayload = defineQuery({
         lines,
         signatures,
         draftWatermark: true,
+        watermarkKind: 'draft',
       };
     }
 
