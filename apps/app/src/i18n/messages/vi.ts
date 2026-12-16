@@ -5484,6 +5484,7 @@ export const vi = {
     },
     new: 'Thêm nhân viên',
     newTitle: 'Nhân viên mới',
+    createdToast: 'Đã thêm nhân viên {name}.',
     empty: 'Chưa có nhân viên',
     emptyHint: 'Thêm người đầu tiên với họ tên và lương cơ bản.',
     showEnded: 'Hiện cả người đã nghỉ',

@@ -5483,6 +5483,7 @@ export const en = {
     },
     new: 'Add employee',
     newTitle: 'New employee',
+    createdToast: 'Added employee {name}.',
     empty: 'No employees yet',
     emptyHint: 'Add the first person with a name and a base wage.',
     showEnded: 'Show people who left',
