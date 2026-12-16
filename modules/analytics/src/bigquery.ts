@@ -503,7 +503,7 @@ export const analyticsBigQueryReserve = defineCommand({
     // Step A: Pre-call idempotency claim/replay check before reserving daily bytes or invoking BigQuery.
     // Every reservation (idempotent or anonymous) owns a server-authoritative ledger row in idempotency_key.
     // Lock order across reserve/query/release is always (idempotency_key -> query_usage_daily) to prevent deadlocks.
-    let staleRelease: { connectionId: string; usageDate: string; reservedBytes: number } | null = null;
+    let staleRelease: { connectionId: string; usageDate: string; jobId: string; reservedBytes: number } | null = null;
     const claimed = await ctx.trx
       .insertInto('ludy_kernel.idempotency_key')
       .values({
@@ -554,6 +554,7 @@ export const analyticsBigQueryReserve = defineCommand({
         staleRelease = {
           connectionId: existing.response.connectionId,
           usageDate: existing.response.usageDate,
+          jobId: existing.response.jobId,
           reservedBytes: existing.response.reservedBytes,
         };
       } else if (!isStoredReleasedState(existing.response)) {
@@ -594,13 +595,15 @@ export const analyticsBigQueryReserve = defineCommand({
       }
     }
 
+    const effectiveUsageDate = staleRelease?.usageDate ?? usageDate;
+
     // Step B: Atomically lock and reserve daily scan-byte cap before leaving the DB transaction.
     await ctx.trx
       .insertInto('ludy_analytics.query_usage_daily')
       .values({
         org_id: ctx.orgId,
         connection_id: source.id,
-        usage_date: usageDate,
+        usage_date: effectiveUsageDate,
         query_count: 0,
         bytes_billed: '0',
         max_bytes_per_query: String(config.maxBytesPerQuery),
@@ -615,7 +618,7 @@ export const analyticsBigQueryReserve = defineCommand({
       .select(['query_count', 'bytes_billed', 'max_bytes_per_query', 'max_bytes_per_day'])
       .where('org_id', '=', ctx.orgId)
       .where('connection_id', '=', source.id)
-      .where('usage_date', '=', usageDate)
+      .where('usage_date', '=', effectiveUsageDate)
       .forUpdate()
       .executeTakeFirstOrThrow()) as QueryUsageRow;
 
@@ -655,15 +658,16 @@ export const analyticsBigQueryReserve = defineCommand({
       })
       .where('org_id', '=', ctx.orgId)
       .where('connection_id', '=', source.id)
-      .where('usage_date', '=', usageDate)
+      .where('usage_date', '=', effectiveUsageDate)
       .execute();
 
-    const jobId = buildBigQueryJobId(ctx.orgId, actorKey, source.id, usageDate, input.idempotencyKey);
+    const jobId =
+      staleRelease?.jobId ?? buildBigQueryJobId(ctx.orgId, actorKey, source.id, effectiveUsageDate, input.idempotencyKey);
     const reservedState: StoredReservedState = {
       state: 'reserved',
       reservedBytes,
       connectionId: source.id,
-      usageDate,
+      usageDate: effectiveUsageDate,
       jobId,
       reservedAt: ctx.now.toISOString(),
     };
@@ -679,7 +683,7 @@ export const analyticsBigQueryReserve = defineCommand({
 
     ctx.audit({
       connectionId: source.id,
-      usageDate,
+      usageDate: effectiveUsageDate,
       jobId,
       reservedBytes,
       maxBytesPerQuery,
@@ -694,7 +698,7 @@ export const analyticsBigQueryReserve = defineCommand({
       location: config.location,
       defaultDataset: config.defaultDataset,
       credentialId: source.credential_id,
-      usageDate,
+      usageDate: effectiveUsageDate,
       jobId,
       reservedBytes,
       maxBytesPerQuery,
@@ -1144,7 +1148,10 @@ export async function executeBigQueryLiveQuery(
       );
       break;
     } catch (error) {
-      if (error instanceof DomainError || attempt === FINALIZE_MAX_ATTEMPTS) {
+      // Runtime.execute wraps transient DB/connection errors into DomainError (5xx or 409 RETRY);
+      // retry those while failing fast on deterministic 4xx business errors.
+      const retryable = !(error instanceof DomainError) || error.status >= 500 || error.code === 'RETRY';
+      if (!retryable || attempt === FINALIZE_MAX_ATTEMPTS) {
         throw error;
       }
       lastFinalizeError = error;
