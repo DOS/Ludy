@@ -1666,6 +1666,24 @@ describe('Wave 22 Slice 2 (#9215): My Work 0ms optimistic UI, rollback & keepPre
     settleTodoTx(streamQc, streamTx2, () => undefined);
     expect(streamQc.getQueryState(orpcMyWorkKey)?.isInvalidated).toBe(true);
 
+    // Switching org / clearing cache while an optimistic tx is still in flight drops the stale stream guard immediately.
+    const txOrgA = await enqueueTodoTx(streamQc, streamKeys, {
+      dirtyTodoIds: ['todo-1'],
+      apply: () => applyOptimisticTodoReschedule(streamQc, streamKeys, ['todo-1'], TEST_TOMORROW),
+    });
+    streamQc.clear();
+    const orpcMyWorkOrgBKey = [['notes', 'todos', 'myWork'], { input: { timeZone: browserTimeZone(), org: 'b' } }];
+    streamQc.setQueryData<MyWork>(orpcMyWorkOrgBKey, {
+      todos: [],
+      tasks: [],
+      tasksTruncated: false,
+      projectsAvailable: true,
+      noSeatHint: false,
+    });
+    await invalidateHint(streamQc, { type: 'todo', id: '00000000-0000-4000-8000-000000000002' });
+    expect(streamQc.getQueryState(orpcMyWorkOrgBKey)?.isInvalidated).toBe(true);
+    settleTodoTx(streamQc, txOrgA, () => undefined);
+
     // Part 10b: Mid-flight server QueryCache update returning D+1 while tx2 (D+2) is pending keeps D+2 and updates rollback baseline to D+1.
     clearAllToasts();
     testState.calls = [];

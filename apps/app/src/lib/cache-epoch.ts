@@ -7,8 +7,10 @@ const patched = new WeakSet<object>();
 const activeReplayCheck = new WeakMap<object, (queryKey: QueryKey) => boolean>();
 
 interface ActiveStoreRegistration {
+  epoch: number;
   matchesQuery: (queryKey: QueryKey) => boolean;
   addDeferred: (fn: () => void) => void;
+  deactivate: () => void;
 }
 
 const activeClientStores = new WeakMap<object, Set<ActiveStoreRegistration>>();
@@ -24,6 +26,13 @@ function matchesQueryKeyPrefix(prefix: QueryKey, queryKey: QueryKey): boolean {
 export function bumpCacheEpoch(queryClient: QueryClient): number {
   const next = (epochs.get(queryClient) ?? 0) + 1;
   epochs.set(queryClient, next);
+  const stores = activeClientStores.get(queryClient);
+  if (stores) {
+    activeClientStores.delete(queryClient);
+    for (const store of stores) {
+      store.deactivate();
+    }
+  }
   return next;
 }
 
@@ -49,12 +58,14 @@ export function invalidateQueriesWithOptimisticGuard(
   filters: InvalidateQueryFilters = {},
 ): Promise<void> {
   if (typeof queryClient.invalidateQueries !== 'function') return Promise.resolve();
+  const currentEpoch = getCacheEpoch(queryClient);
   const stores = activeClientStores.get(queryClient);
-  if (!stores || stores.size === 0) {
+  const activeStoresSnapshot = stores ? [...stores].filter((store) => store.epoch === currentEpoch) : [];
+  if (activeStoresSnapshot.length === 0) {
     return queryClient.invalidateQueries(filters);
   }
-  const activeStoresSnapshot = [...stores];
   const originalPredicate = filters.predicate;
+  const blockedQuerySigs = new Set<string>();
   const blockingStores = new Set<ActiveStoreRegistration>();
   const promise = queryClient.invalidateQueries({
     ...filters,
@@ -67,22 +78,21 @@ export function invalidateQueriesWithOptimisticGuard(
           blocked = true;
         }
       }
+      if (blocked) blockedQuerySigs.add(JSON.stringify(query.queryKey));
       return !blocked;
     },
   });
   if (blockingStores.size > 0) {
-    const expectedEpoch = getCacheEpoch(queryClient);
     const remaining = new Set(blockingStores);
-    const blockedSnapshot = [...blockingStores];
     for (const store of blockingStores) {
       store.addDeferred(() => {
         remaining.delete(store);
-        if (remaining.size === 0 && getCacheEpoch(queryClient) === expectedEpoch) {
+        if (remaining.size === 0 && getCacheEpoch(queryClient) === currentEpoch) {
           void queryClient.invalidateQueries({
             ...filters,
             predicate: (query: Query) => {
-              if (originalPredicate && !originalPredicate(query)) return false;
-              return blockedSnapshot.some((entry) => entry.matchesQuery(query.queryKey));
+              if (!blockedQuerySigs.has(JSON.stringify(query.queryKey))) return false;
+              return originalPredicate ? originalPredicate(query) : true;
             },
           });
         }
@@ -187,9 +197,27 @@ export function createOptimisticTxStore() {
   const activateCacheHooks = (queryClient: QueryClient, state: ClientTxState): void => {
     if (!state.registration) {
       const reg: ActiveStoreRegistration = {
-        matchesQuery: (queryKey) => state.inFlightIds.size > 0 && matchesStateQueries(state, queryKey),
+        epoch: state.epoch,
+        matchesQuery: (queryKey) =>
+          state.epoch === getCacheEpoch(queryClient) &&
+          state.inFlightIds.size > 0 &&
+          matchesStateQueries(state, queryKey),
         addDeferred: (fn) => {
           state.deferredInvalidations.add(fn);
+        },
+        deactivate: () => {
+          deactivateCacheHooks(queryClient, state);
+          state.inFlightIds.clear();
+          state.baseEntries.clear();
+          state.watchedRootKeys.clear();
+          state.ops.length = 0;
+          state.dirtyCounts.clear();
+          state.dirtyKeysByTx.clear();
+          state.settledCallbacks.clear();
+          state.deferredInvalidations.clear();
+          if (states.get(queryClient) === state) {
+            states.delete(queryClient);
+          }
         },
       };
       state.registration = reg;
