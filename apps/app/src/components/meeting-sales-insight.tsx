@@ -66,7 +66,7 @@ export function MeetingSalesInsight({ meetingId, isRecorder, hasTranscript, onJu
           {run.isPending && <p className="text-xs">{t('running')}</p>}
           {answer?.state === 'ready' && !run.isPending && (
             <p className="sr-only">
-              {t('found', { needs: (answer.needs ?? []).length, concerns: answer.concerns.length, signals: answer.buyingSignals.length, steps: answer.nextSteps.length })}
+              {t('foundNeeds', { needs: (answer.needs ?? []).length })}, {t('found', { concerns: answer.concerns.length, signals: answer.buyingSignals.length, steps: answer.nextSteps.length })}
             </p>
           )}
           {answer?.state === 'none' && !run.isPending && <p className="sr-only">{t('none')}</p>}

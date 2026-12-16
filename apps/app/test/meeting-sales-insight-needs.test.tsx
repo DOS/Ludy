@@ -84,11 +84,11 @@ describe('the needs section', () => {
   });
 
   it('has the heading and the count in both languages', () => {
-    const viCard = (catalog('vi') as unknown as { meetings: { salesInsight: { sections: { needs: string }; found: string } } }).meetings.salesInsight;
-    const enCard = (catalog('en') as unknown as { meetings: { salesInsight: { sections: { needs: string }; found: string } } }).meetings.salesInsight;
+    const viCard = (catalog('vi') as unknown as { meetings: { salesInsight: { sections: { needs: string }; foundNeeds: string } } }).meetings.salesInsight;
+    const enCard = (catalog('en') as unknown as { meetings: { salesInsight: { sections: { needs: string }; foundNeeds: string } } }).meetings.salesInsight;
     expect(viCard.sections.needs).toBe('Nhu cầu của khách');
     expect(enCard.sections.needs).toBe('Customer needs');
-    expect(viCard.found).toContain('{needs');
-    expect(enCard.found).toContain('{needs');
+    expect(viCard.foundNeeds).toContain('{needs');
+    expect(enCard.foundNeeds).toContain('{needs');
   });
 });
