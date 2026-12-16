@@ -763,17 +763,33 @@ export const quoteSend = defineCommand({
   target: (input) => ({ type: 'crm.quote', id: input.quoteId }),
   handler: async (ctx, input): Promise<QuoteSent> => {
     const userId = userOf(ctx.actor);
-    const quote = await ctx.trx
+    const pre = await ctx.trx
       .selectFrom('ludy_crm.quote')
-      .select(['id', 'deal_id', 'party_id', 'status', 'valid_until', 'total', 'revises_id', 'revision'])
+      .select('status')
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.quoteId)
       .executeTakeFirst();
-    if (!quote) throw notFound();
-    if (quote.status !== 'draft') throw notDraft();
-    const locked = await lockDraft(ctx, quote.id);
-    if (!locked) throw notFound();
+    if (!pre) throw notFound();
+    if (pre.status !== 'draft') throw notDraft();
+    const locked = await lockDraft(ctx, input.quoteId);
+    if (!locked) {
+      const current = await ctx.trx
+        .selectFrom('ludy_crm.quote')
+        .select('status')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.quoteId)
+        .executeTakeFirst();
+      if (current && current.status !== 'draft') throw notDraft();
+      throw notFound();
+    }
     if (locked.version !== input.version) throw stale();
+    const quote = await ctx.trx
+      .selectFrom('ludy_crm.quote')
+      .select(['id', 'deal_id', 'party_id', 'status', 'valid_until', 'remarks', 'terms', 'subtotal', 'vat_amount', 'total', 'revises_id', 'revision'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.quoteId)
+      .executeTakeFirstOrThrow();
+    if (quote.status !== 'draft') throw notDraft();
     const items = await ctx.trx
       .selectFrom('ludy_crm.quote_line')
       .select((eb) => eb.fn.countAll<string>().as('n'))
@@ -782,7 +798,8 @@ export const quoteSend = defineCommand({
       .where('kind', '=', 'item')
       .executeTakeFirstOrThrow();
     if (Number(items.n) === 0 || money(quote.total).lessThanOrEqualTo(0)) throw new DomainError('QUOTE_NOT_SENDABLE', 422, NOT_SENDABLE);
-    const today = vietnamToday(ctx.now);
+    const sentAt = ctx.now;
+    const today = vietnamToday(sentAt);
     if (day(quote.valid_until) < today) throw new DomainError('QUOTE_VALIDITY_PAST', 422, 'Ngày hiệu lực đã qua; hãy chọn ngày hiệu lực mới rồi gửi');
     const party = await ctx.trx.selectFrom('ludy_kernel.party').select(['name', 'tax_code', 'address', 'email']).where('org_id', '=', ctx.orgId).where('id', '=', quote.party_id).executeTakeFirst();
     if (!party) throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy liên hệ hoặc công ty này');
@@ -821,12 +838,6 @@ export const quoteSend = defineCommand({
     // The logo goes with them (#2814): the id of the org's logo as it is now if it is still an image the upload checks let in, else none. The marker says the snapshot was taken, so a quote
     // sent without a logo stays without one when the org adds one later.
     const logo = await logoFileOf(ctx, letterhead?.logo_file_id ?? null);
-    const lockedFields = await ctx.trx
-      .selectFrom('ludy_crm.quote')
-      .select(['valid_until', 'remarks', 'terms', 'subtotal', 'vat_amount', 'total', 'revision'])
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', quote.id)
-      .executeTakeFirstOrThrow();
     const quoteLines = await loadLines(ctx, quote.id);
     const sellerSnapshot = {
       name: text(issuer.name, 400) ?? text(org.name, 400) ?? 'Người bán',
@@ -846,23 +857,27 @@ export const quoteSend = defineCommand({
       phone: null,
       email: buyerEmail,
     };
+    // sent_at stores sentAt (= ctx.now) verbatim (never DB now()), and loadQuoteDocument derives
+    // issuedOn from vietnamToday(sent_at), so sentPdfSha256 and rendered PDF use the exact same day.
+    // All quote fields come from the post-lock row (and day(quote.valid_until) >= today was checked post-lock).
+    const issuedOn = today;
     const sentPdfSha256 = sentQuotePdfSha256({
       quote: {
         number,
-        revision: lockedFields.revision,
-        validUntil: day(lockedFields.valid_until),
+        revision: quote.revision,
+        validUntil: day(quote.valid_until),
         expired: false,
         status: 'sent',
-        subtotal: money(lockedFields.subtotal).toFixed(),
-        vatAmount: money(lockedFields.vat_amount).toFixed(),
-        total: money(lockedFields.total).toFixed(),
-        notes: lockedFields.remarks,
-        terms: lockedFields.terms,
+        subtotal: money(quote.subtotal).toFixed(),
+        vatAmount: money(quote.vat_amount).toFixed(),
+        total: money(quote.total).toFixed(),
+        notes: quote.remarks,
+        terms: quote.terms,
         lines: quoteLines,
       },
       seller: sellerSnapshot,
       buyer: buyerSnapshot,
-      issuedOn: today,
+      issuedOn,
     });
     await ctx.trx
       .updateTable('ludy_crm.quote')
@@ -877,7 +892,7 @@ export const quoteSend = defineCommand({
         seller_logo_frozen: true,
         status: 'sent',
         number,
-        sent_at: ctx.now,
+        sent_at: sentAt,
         sent_via: input.via,
         sent_pdf_sha256: sentPdfSha256,
         issuer_entity_id: issuer.id,
@@ -887,7 +902,7 @@ export const quoteSend = defineCommand({
         buyer_email: buyerEmail,
         version: locked.version + 1,
         updated_by: userId,
-        updated_at: ctx.now,
+        updated_at: sentAt,
       })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', quote.id)
@@ -901,10 +916,10 @@ export const quoteSend = defineCommand({
     let revoked = 0;
     if (quote.revises_id) {
       // The older quote is replaced, and no link of it opens any more.
-      await ctx.trx.updateTable('ludy_crm.quote').set({ status: 'superseded', updated_by: userId, updated_at: ctx.now }).where('org_id', '=', ctx.orgId).where('id', '=', quote.revises_id).execute();
+      await ctx.trx.updateTable('ludy_crm.quote').set({ status: 'superseded', updated_by: userId, updated_at: sentAt }).where('org_id', '=', ctx.orgId).where('id', '=', quote.revises_id).execute();
       const links = await ctx.trx
         .updateTable('ludy_crm.quote_link')
-        .set({ revoked_at: ctx.now, revoked_by: userId })
+        .set({ revoked_at: sentAt, revoked_by: userId })
         .where('org_id', '=', ctx.orgId)
         .where('quote_id', '=', quote.revises_id)
         .where('revoked_at', 'is', null)
@@ -935,7 +950,7 @@ export const quoteSend = defineCommand({
     }
     ctx.audit({ quoteId: quote.id, dealId: quote.deal_id, partyId: quote.party_id, via: input.via, revision: quote.revision, supersedes: quote.revises_id, linksRevoked: revoked, messageId });
     await ctx.activity('kernel.party', quote.party_id, 'quote.sent', input.via === 'email' ? 'Gửi báo giá bằng email' : 'Gửi báo giá bằng liên kết');
-    return { quote: await loadQuote(ctx, quote.id, ctx.now), mail };
+    return { quote: await loadQuote(ctx, quote.id, sentAt), mail };
   },
 });
 
