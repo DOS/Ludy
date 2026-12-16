@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import type { PgTransaction } from '@ludy/postgres';
 import {
   zDocumentRequestCreateInput,
   zDocumentRequestCancelInput,
@@ -8,7 +7,7 @@ import {
   zDocumentRequestListInput,
   zDocumentRequestByBankLinesInput,
 } from '@ludy/kernel-contract';
-import { ApplicationError, DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
+import { ApplicationError, DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 
 export const documentRequestCreate = defineCommand({
   name: 'finance.document_request.create',
@@ -151,7 +150,7 @@ export const documentRequestQueries = [
   documentRequestByBankLines,
 ];
 
-export async function autoCloseDocumentRequestsForBankLines(trx: PgTransaction, orgId: string, bankLineIds: string[], matchedDocumentId?: string) {
+export async function autoCloseDocumentRequestsForBankLines(trx: QueryContext['trx'], orgId: string, bankLineIds: string[], matchedDocumentId?: string) {
   if (!bankLineIds.length) return;
 
   const items = await trx

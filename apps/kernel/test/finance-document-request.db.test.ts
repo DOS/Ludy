@@ -204,7 +204,7 @@ suite('finance document request', () => {
 
     // Simulate matching the first line
     await db.transaction().execute(async (trx) => {
-      const { autoCloseDocumentRequestsForBankLines } = await import('../../../modules/finance/src/document-request.ts');
+      const { autoCloseDocumentRequestsForBankLines } = await import('@ludy/mod-finance');
       await autoCloseDocumentRequestsForBankLines(trx, orgId, [bankLineIds[0]]);
     });
 
@@ -217,7 +217,7 @@ suite('finance document request', () => {
 
     // Simulate matching the second line
     await db.transaction().execute(async (trx) => {
-      const { autoCloseDocumentRequestsForBankLines } = await import('../../../modules/finance/src/document-request.ts');
+      const { autoCloseDocumentRequestsForBankLines } = await import('@ludy/mod-finance');
       await autoCloseDocumentRequestsForBankLines(trx, orgId, [bankLineIds[1]]);
     });
 

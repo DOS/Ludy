@@ -8,9 +8,9 @@ import { Input } from '@ludy/ui/components/input';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from '@ludy/ui/components/sheet';
-import { CheckIcon, CopyIcon } from 'lucide-react';
+import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { client, errorMessage, queryClient } from '../lib/api.ts';
-import { toast } from '@ludy/ui/components/toast';
+import { toast } from '../lib/toast.ts';
 import { useFormat } from '../i18n/provider.tsx';
 import { DateInput } from './date-input.tsx';
 
@@ -116,7 +116,7 @@ export function DocumentRequestDrawer({
               <div className="flex items-center justify-between mb-2">
                 <span className="font-medium text-sm">{t('preview_zalo')}</span>
                 <Button variant="outline" size="sm" onClick={handleCopyZalo} className="min-h-[44px]">
-                  {copied ? <CheckIcon className="w-4 h-4 mr-2" /> : <CopyIcon className="w-4 h-4 mr-2" />}
+                  {copied ? <ProjectIcon name="check" className="w-4 h-4 mr-2" /> : <ProjectIcon name="template" className="w-4 h-4 mr-2" />}
                   {copied ? t('copied') : t('copy')}
                 </Button>
               </div>
