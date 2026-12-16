@@ -8,17 +8,13 @@ body,
   height: 100%;
 }
 
-/* Progressive Same-Document View Transitions (#9199): pin persistent app shell chrome so only main content transitions smoothly. */
+/* Progressive Same-Document View Transitions (#9199): pin persistent app shell chrome so only the main content (:root remainder) transitions smoothly without trapping non-portaled fixed overlays inside <main>. */
 .app-shell-header {
   view-transition-name: app-shell-header;
 }
 
 .app-shell-sidebar {
   view-transition-name: app-shell-sidebar;
-}
-
-.app-shell-main {
-  view-transition-name: app-shell-main;
 }
 
 @keyframes ludy-vt-fade-out {
@@ -48,11 +44,11 @@ body,
   animation: none;
 }
 
-::view-transition-old(app-shell-main) {
+::view-transition-old(root) {
   animation: 150ms cubic-bezier(0.2, 0, 0, 1) both ludy-vt-fade-out;
 }
 
-::view-transition-new(app-shell-main) {
+::view-transition-new(root) {
   animation: 180ms cubic-bezier(0.2, 0, 0, 1) both ludy-vt-fade-in;
 }
 
@@ -115,8 +111,7 @@ body,
 }
 @media print {
   .app-shell-header,
-  .app-shell-sidebar,
-  .app-shell-main {
+  .app-shell-sidebar {
     view-transition-name: none;
   }
   .ludy-cv-item,
