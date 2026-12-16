@@ -25,8 +25,10 @@ import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
+import { Skeleton } from '@ludy/ui/components/skeleton';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { Empty, ErrorText } from './ui.tsx';
+import '../styles/meetings-ux.css';
 import { DraftRedactionDialog, RedactionNudge, useRedactCandidatesQuery } from './meeting-redaction.tsx';
 import { MarkError, useLineMarks } from './meeting-line-marks.tsx';
 import { TranscriptTranslationPanel, TranslatedLine, useTranscriptParts } from './meeting-transcript-translation.tsx';
@@ -37,7 +39,7 @@ import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { covers, ownSingleAt } from '../lib/highlights.ts';
 import { platformTranscript } from '../lib/meeting-platform.ts';
-import { focusedSegment, type TranscriptFocus } from '../lib/transcript-focus.ts';
+import { activeTranscriptSegment, focusedSegment, type TranscriptFocus } from '../lib/transcript-focus.ts';
 import { filterCounts, LINE_FILTERS, lineMatches, type LineFilter } from '../lib/transcript-filters.ts';
 import { changedWord, type WordFix } from '../lib/word-fix.ts';
 
@@ -96,6 +98,8 @@ export interface LineProps {
   editable: boolean;
   focused: boolean;
   focusToken?: number | undefined;
+  active?: boolean | undefined;
+  autoFollow?: boolean | undefined;
   markable: boolean;
   markCovered: boolean;
   markPressed: boolean;
@@ -213,6 +217,8 @@ export const TranscriptLine = memo(function Line({
   editable,
   focused,
   focusToken,
+  active = false,
+  autoFollow = false,
   markable,
   markCovered,
   markPressed,
@@ -244,14 +250,37 @@ export const TranscriptLine = memo(function Line({
     if (focused) ref.current?.scrollIntoView?.({ block: 'center' });
   }, [focused, focusToken]);
 
+  useEffect(() => {
+    if (!active || !autoFollow) return;
+    const reducedMotion =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    ref.current?.scrollIntoView?.({
+      block: 'nearest',
+      behavior: reducedMotion ? 'auto' : 'smooth',
+    });
+  }, [active, autoFollow]);
+
   const time = clock(segment.startSeconds);
 
   return (
     <li
       ref={ref}
-      className={focused ? 'space-y-1 rounded-md bg-warning/15 px-2 py-2 text-sm' : markCovered ? 'space-y-1 rounded-md bg-primary/10 px-2 py-2 text-sm' : onShow ? 'space-y-1 rounded-md bg-accent/50 px-2 py-2 text-sm' : 'space-y-1 py-2 text-sm'}
+      className={
+        focused
+          ? `meetings-transcript-line space-y-1 rounded-md border-l-2 ${active ? 'border-primary' : 'border-transparent'} bg-warning/15 px-2 py-2 text-sm`
+          : active
+            ? 'meetings-transcript-line space-y-1 rounded-md border-l-2 border-primary bg-primary/10 px-2 py-2 text-sm'
+            : markCovered
+              ? 'meetings-transcript-line space-y-1 rounded-md border-l-2 border-transparent bg-primary/10 px-2 py-2 text-sm'
+              : onShow
+                ? 'meetings-transcript-line space-y-1 rounded-md border-l-2 border-transparent bg-accent/50 px-2 py-2 text-sm'
+                : 'meetings-transcript-line space-y-1 border-l-2 border-transparent px-2 py-2 text-sm'
+      }
       data-testid="transcript-line"
       {...(focused ? { 'aria-current': 'location' as const, 'data-focused': 'true' } : {})}
+      {...(active ? { 'data-active-segment': 'true' } : {})}
       {...(markCovered ? { 'data-highlighted': 'true' } : {})}
     >
       {editing ? (
@@ -976,12 +1005,54 @@ function VyTranscribe({ meetingId, hasDraft }: { meetingId: string; hasDraft: bo
   );
 }
 
+const SKELETON_ROWS = [
+  ['w-11/12', 'w-3/4'],
+  ['w-5/6', 'w-2/3'],
+  ['w-full', 'w-1/2'],
+  ['w-4/5', 'w-2/3'],
+  ['w-11/12', null],
+  ['w-3/4', 'w-5/6'],
+] as const;
+
+function TranscriptSkeleton({ label }: { label: string }) {
+  return (
+    <Card aria-busy="true" data-testid="meeting-transcript-skeleton">
+      <span className="sr-only">{label}</span>
+      <CardHeader className="space-y-2">
+        <Skeleton className="h-5 w-40" />
+        <Skeleton className="h-3.5 w-80 max-w-full" />
+      </CardHeader>
+      <CardContent className="space-y-3">
+        <div className="flex flex-wrap gap-2" aria-hidden="true">
+          <Skeleton className="h-8 w-24 rounded-md" />
+          <Skeleton className="h-8 w-24 rounded-md" />
+          <Skeleton className="h-8 w-28 rounded-md" />
+        </div>
+        <ul className="divide-y" aria-hidden="true">
+          {SKELETON_ROWS.map(([lineOne, lineTwo], i) => (
+            <li key={i} className="space-y-2 py-2.5">
+              <div className="flex items-center gap-2">
+                <Skeleton className="h-3.5 w-10" />
+                <Skeleton className="h-3.5 w-24" />
+              </div>
+              <Skeleton className={`h-4 ${lineOne}`} />
+              {lineTwo !== null && <Skeleton className={`h-4 ${lineTwo}`} />}
+            </li>
+          ))}
+        </ul>
+      </CardContent>
+    </Card>
+  );
+}
+
 // `focusSecond`: a chapter or a cited line was clicked (#3844): the line that starts at that whole second (the named speaker's, when the click names one) is marked and scrolled to; `token` changes on each click.
 // `platformCut`: the meeting's own flag that the platform's transcript was cut on import (#3922); without it the panel can only guess from the line count.
 export function MeetingTranscript({
   meetingId,
   focusSegmentId,
   focusSecond,
+  currentTimeSeconds = null,
+  autoFollow = false,
   platformCut = false,
   onSeek,
   redaction,
@@ -991,6 +1062,8 @@ export function MeetingTranscript({
   onSeek?: ((second: number) => void) | undefined;
   focusSegmentId?: string;
   focusSecond?: TranscriptFocus | undefined;
+  currentTimeSeconds?: number | null | undefined;
+  autoFollow?: boolean | undefined;
   platformCut?: boolean;
   redaction?: {
     queryEnabled: boolean;
@@ -1002,6 +1075,7 @@ export function MeetingTranscript({
   };
 }) {
   const t = useTranslations('meetings.transcript');
+  const tc = useTranslations('common');
   const tp = useTranslations('meetings.platform');
   const th = useTranslations('meetings.highlights');
   const query = useQuery({ ...orpc.meetings.transcript.get.queryOptions({ input: { meetingId } }), ...READ_ONCE });
@@ -1118,13 +1192,19 @@ export function MeetingTranscript({
     }),
     [t, th],
   );
-  if (query.isPending) return null;
-  if (query.error) return <ErrorText>{errorMessage(query.error)}</ErrorText>;
   const transcript = query.data;
+  const focusedId = (shown && shown.since === focusSecond?.token ? shown.id : undefined) ?? (focusSecond && transcript ? focusedSegment(transcript.segments, focusSecond)?.id : focusSegmentId);
+  const visible = useMemo(
+    () => (transcript ? (lineFilter ? transcript.segments.filter((segment) => lineMatches(lineFilter, segment.text)) : transcript.segments) : []),
+    [transcript, lineFilter],
+  );
+  const activeSegmentId = useMemo(() => activeTranscriptSegment(visible, currentTimeSeconds)?.id, [visible, currentTimeSeconds]);
+  if (query.isPending) return <TranscriptSkeleton label={tc('loading')} />;
+  if (query.error) return <ErrorText>{errorMessage(query.error)}</ErrorText>;
   if (!transcript || transcript.segments.length === 0) {
     // Only the recorder is told there is none; to another reader a meeting with nothing shared simply shows no transcript.
     return transcript?.isRecorder ? (
-      <div className="space-y-3">
+      <div className="meetings-transcript-root space-y-3">
         <VyTranscribe key={`vy-transcribe-${redactedEpoch}`} meetingId={meetingId} hasDraft={false} />
         <Empty title={t('emptyRecorder')} />
         <TranscriptAttach meetingId={meetingId} />
@@ -1134,10 +1214,8 @@ export function MeetingTranscript({
   const draft = transcript.stage === 'draft';
   // Lines a meeting platform wrote (C2, #3174): said in words, with the platform's name, that they are not Ludy's (#3922: and that they may be cut at the limit of a draft).
   const platform = platformTranscript(transcript.segments);
-  const focusedId = (shown && shown.since === focusSecond?.token ? shown.id : undefined) ?? (focusSecond ? focusedSegment(transcript.segments, focusSecond)?.id : focusSegmentId);
-  const visible = lineFilter ? transcript.segments.filter((segment) => lineMatches(lineFilter, segment.text)) : transcript.segments;
   return (
-    <div className="space-y-3">
+    <div className="meetings-transcript-root space-y-3">
       {transcript.isRecorder && <VyTranscribe key={`vy-transcribe-${redactedEpoch}`} meetingId={meetingId} hasDraft={draft} />}
       <TranscriptTranslationPanel key={`tt-${redactedEpoch}`} meetingId={meetingId} target={target} onTarget={setTarget} />
       <Card>
@@ -1222,7 +1300,7 @@ export function MeetingTranscript({
         <p className="mb-1 text-xs text-muted-foreground empty:hidden" role="status" data-testid="transcript-merge-status">
           {mergeStatus}
         </p>
-        <ul className="divide-y">
+        <ul className="meetings-transcript-list divide-y">
           {visible.map((segment, index) => {
             // Only a published line can be marked: the readers read published lines, and a mark on the recorder's draft would tell them where it is.
             const markable = segment.stage === 'published';
@@ -1230,6 +1308,7 @@ export function MeetingTranscript({
             const markPressed = markable && ownSingleAt(marks.highlights, segment.startSeconds) !== undefined;
             const translationPart = translated.parts.get(segment.id);
             const prev = lineFilter === null && index > 0 ? visible[index - 1] : undefined;
+            const isActive = segment.id === activeSegmentId;
             return (
               <TranscriptLine
                 key={segment.id}
@@ -1237,6 +1316,8 @@ export function MeetingTranscript({
                 editable={transcript.isRecorder}
                 focused={segment.id === focusedId}
                 focusToken={shown?.id === segment.id ? shown.token : focusSecond?.token}
+                active={isActive}
+                autoFollow={isActive && autoFollow}
                 markable={markable}
                 markCovered={markCovered}
                 markPressed={markPressed}

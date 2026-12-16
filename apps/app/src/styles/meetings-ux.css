@@ -1,0 +1,123 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* AI Meeting Notes Web UI/UX Overhaul M1: containment, active playback sync, balanced headings, and scroll-driven tab fades. */
+
+@property --meetings-fade-start {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --meetings-fade-end {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+.meetings-page-root :is(h1, h2, h3, [role="heading"]),
+.meetings-transcript-root :is(h2, h3, [role="heading"]) {
+  text-wrap: balance;
+}
+
+.meetings-transcript-list > .meetings-transcript-line {
+  transition:
+    background-color 180ms ease-out,
+    border-color 180ms ease-out;
+}
+
+.meetings-transcript-list > .meetings-transcript-line:nth-child(n + 13) {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 4.5rem;
+}
+
+.meetings-transcript-list > .meetings-transcript-line:is([data-active-segment="true"], [data-focused="true"], :focus-within) {
+  content-visibility: visible;
+}
+
+.meetings-transcript-list > .meetings-transcript-line[data-active-segment="true"] {
+  border-inline-start-color: var(--primary);
+}
+
+.meetings-transcript-list > .meetings-transcript-line[data-active-segment="true"]:not([data-focused="true"]) {
+  border-radius: var(--radius-md);
+  background-color: color-mix(in oklab, var(--primary) 10%, transparent);
+}
+
+@supports not (content-visibility: auto) {
+  .meetings-transcript-list > .meetings-transcript-line:nth-child(n + 13) {
+    contain: layout style paint;
+  }
+}
+
+.meetings-list-row {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 3.5rem;
+}
+
+@media (width < 40rem) {
+  .meetings-list-row {
+    contain-intrinsic-block-size: auto 10rem;
+  }
+}
+
+.meetings-list-row:focus-within {
+  content-visibility: visible;
+}
+
+@supports not (content-visibility: auto) {
+  .meetings-list-row {
+    contain: layout style paint;
+  }
+}
+
+.meetings-tablist-scroll {
+  display: flex;
+  flex-wrap: nowrap;
+  justify-content: flex-start;
+  overflow-x: auto;
+  overflow-y: hidden;
+  max-width: 100%;
+  scrollbar-width: none;
+  scroll-padding-inline: 2rem;
+}
+
+.meetings-tablist-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+@supports ((animation-timeline: scroll()) and (animation-range: 0% 100%)) {
+  .meetings-tablist-scroll {
+    --meetings-fade-size: 2rem;
+    --meetings-fade-dir: right;
+    --meetings-fade-start-pos: 0;
+    --meetings-fade-end-pos: 100%;
+    mask:
+      linear-gradient(var(--foreground), var(--foreground)) no-clip subtract,
+      linear-gradient(to var(--meetings-fade-dir), var(--foreground), transparent) var(--meetings-fade-start-pos) 0 / var(--meetings-fade-start) 100% no-repeat no-clip,
+      linear-gradient(to var(--meetings-fade-dir), transparent, var(--foreground)) var(--meetings-fade-end-pos) 0 / var(--meetings-fade-end) 100% no-repeat no-clip;
+    animation:
+      meetings-reveal-fade-start linear both,
+      meetings-hide-fade-end linear both;
+    animation-timeline: scroll(self inline);
+    animation-range:
+      0 var(--meetings-fade-size),
+      calc(100% - var(--meetings-fade-size)) 100%;
+  }
+
+  .meetings-tablist-scroll:dir(rtl) {
+    --meetings-fade-dir: left;
+    --meetings-fade-start-pos: 100%;
+    --meetings-fade-end-pos: 0;
+  }
+}
+
+@keyframes meetings-reveal-fade-start {
+  to {
+    --meetings-fade-start: var(--meetings-fade-size);
+  }
+}
+
+@keyframes meetings-hide-fade-end {
+  from {
+    --meetings-fade-end: var(--meetings-fade-size);
+  }
+}

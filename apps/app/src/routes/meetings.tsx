@@ -78,12 +78,18 @@ import {
   filterAndSortMeetings,
   formatMeetingDuration,
   hasActiveMeetingFilter,
+  isMeetingsTab,
   labelChoicesOf,
   labelsByMeetingOf,
+  parseMeetingsTab,
+  sliceMeetingRowBadges,
+  syncMeetingsTabUrl,
   type MeetingListFilter,
   type MeetingMediaFilter,
   type MeetingSort,
+  type MeetingsTab,
 } from '../lib/meetings-list.ts';
+import '../styles/meetings-ux.css';
 import { toast } from '../lib/toast.ts';
 
 const STATUS_VARIANTS: Record<string, 'success' | 'secondary' | 'outline' | 'destructive'> = {
@@ -93,7 +99,6 @@ const STATUS_VARIANTS: Record<string, 'success' | 'secondary' | 'outline' | 'des
   error: 'destructive',
 };
 
-type MeetingsTab = 'recorded' | 'today' | 'upcoming' | 'decisions' | 'actions';
 type UtilityTool = 'digest' | 'customerVoice' | 'ask' | 'search' | 'load' | 'trackers';
 
 // The org's three retention periods (ADR-0047 point 7, plan section 9). Everyone who reads meetings sees them; an owner or admin changes them. A change
@@ -615,14 +620,31 @@ export function MeetingsPage() {
 
   const [activeTab, setActiveTab] = useState<MeetingsTab>(() => {
     try {
-      const params = new URLSearchParams(window.location.search);
-      const tab = params.get('meetingsTab') ?? params.get('tab');
-      if (tab === 'recorded' || tab === 'today' || tab === 'upcoming' || tab === 'decisions' || tab === 'actions') return tab;
+      return parseMeetingsTab(window.location.search);
     } catch {
-      // ignore when window is unavailable during SSR
+      return 'recorded';
     }
-    return 'recorded';
   });
+  const tabsListRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+    const onPopState = () => {
+      setActiveTab(parseMeetingsTab(window.location.search));
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+  useEffect(() => {
+    const list = tabsListRef.current;
+    if (!list || typeof list.querySelector !== 'function') return;
+    const selected = list.querySelector<HTMLElement>('[role="tab"][aria-selected="true"], [data-active]');
+    selected?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+  }, [activeTab]);
+  const handleTabChange = (value: string) => {
+    if (!isMeetingsTab(value)) return;
+    setActiveTab(value);
+    syncMeetingsTabUrl(value);
+  };
   // The weekly notice's mail and push open the page with ?tool=digest (#4967): the "this week" card is open on arrival. Any other value, or none, opens nothing.
   const [startTool] = useState<UtilityTool | null>(() => {
     try {
@@ -714,7 +736,7 @@ export function MeetingsPage() {
   useEffect(() => {
     if (activeTab !== 'recorded' || modalOpen || settingsOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.repeat || e.defaultPrevented || e.isComposing || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+      if (e.repeat || e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
       const key = e.key.toLowerCase();
       if (key !== 'j' && key !== 'k') return;
       const container = tableContainerRef.current;
@@ -836,7 +858,7 @@ export function MeetingsPage() {
   };
 
   return (
-    <div className="space-y-6">
+    <div className="meetings-page-root space-y-6">
       <PageHeader
         title={t('title')}
         subtitle={t('subtitle')}
@@ -864,9 +886,9 @@ export function MeetingsPage() {
       {/* Recordings a meeting platform finished (C1, #3173): the member's own, imported with a click; the copied audio is claimed on the next visit to any Meetings page. */}
       <ImportAutoClaim />
 
-      <Tabs value={activeTab} onValueChange={(value) => setActiveTab(value as MeetingsTab)} data-testid="meetings-tabs">
-        <TabsList className="w-full sm:w-fit flex-wrap">
-          <TabsTrigger value="recorded" data-testid="meetings-tab-recorded">
+      <Tabs value={activeTab} onValueChange={handleTabChange} data-testid="meetings-tabs">
+        <TabsList ref={tabsListRef} className="meetings-tablist-scroll w-full max-w-full justify-start sm:w-fit">
+          <TabsTrigger value="recorded" className="flex-none shrink-0" data-testid="meetings-tab-recorded">
             <span>{t('tabs.recorded')}</span>
             {meetingsQuery.data !== undefined && (
               <Badge variant="secondary" className="tabular-nums">
@@ -874,7 +896,7 @@ export function MeetingsPage() {
               </Badge>
             )}
           </TabsTrigger>
-          <TabsTrigger value="today" data-testid="meetings-tab-today">
+          <TabsTrigger value="today" className="flex-none shrink-0" data-testid="meetings-tab-today">
             <span>{t('tabs.today')}</span>
             {todayAgendaQuery.data?.enabled && todayAgendaQuery.data.items.length > 0 && (
               <Badge variant="secondary" className="tabular-nums">
@@ -882,7 +904,7 @@ export function MeetingsPage() {
               </Badge>
             )}
           </TabsTrigger>
-          <TabsTrigger value="upcoming" data-testid="meetings-tab-upcoming">
+          <TabsTrigger value="upcoming" className="flex-none shrink-0" data-testid="meetings-tab-upcoming">
             <span>{t('tabs.upcoming')}</span>
             {upcomingAgendaQuery.data?.enabled && upcomingAgendaQuery.data.events.length > 0 && (
               <Badge variant="secondary" className="tabular-nums">
@@ -890,10 +912,10 @@ export function MeetingsPage() {
               </Badge>
             )}
           </TabsTrigger>
-          <TabsTrigger value="decisions" data-testid="meetings-tab-decisions">
+          <TabsTrigger value="decisions" className="flex-none shrink-0" data-testid="meetings-tab-decisions">
             <span>{t('tabs.decisions')}</span>
           </TabsTrigger>
-          <TabsTrigger value="actions" data-testid="meetings-tab-actions">
+          <TabsTrigger value="actions" className="flex-none shrink-0" data-testid="meetings-tab-actions">
             <span>{t('tabs.actions')}</span>
             {totalOpenActions > 0 && (
               <Badge variant="secondary" className="tabular-nums">
@@ -1362,10 +1384,18 @@ export function MeetingsPage() {
                 stacked
                 head={[t('table.colMeeting'), t('table.colWhen'), t('table.colSummary'), t('table.colRetention')]}
               >
-                {filteredMeetings.map((m: MeetingListItem) => {
+                {filteredMeetings.map((m: MeetingListItem, index: number) => {
                   const duration = m.lengthSeconds === null ? null : formatMeetingDuration(m.lengthSeconds, durationLabels);
+                  const rowLabels = sliceMeetingRowBadges(labelsByMeeting.get(m.id) ?? []);
+                  const rowLinks = sliceMeetingRowBadges(m.links ?? []);
+                  const totalOverflow = rowLabels.overflowCount + rowLinks.overflowCount;
+                  const mediaLabels = [
+                    m.hasAudio ? t('badgeAudio') : null,
+                    m.hasVideo ? t('badgeVideo') : null,
+                    m.hasTranscript ? t('badgeTranscript') : null,
+                  ].filter((item): item is string => item !== null);
                   return (
-                    <TableRow key={m.id} data-testid="meeting-row">
+                    <TableRow key={m.id} data-testid="meeting-row" className={index >= 8 ? 'meetings-list-row' : undefined}>
                       <TableCell data-label={t('table.colMeeting')}>
                         <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
                           <Link
@@ -1378,12 +1408,12 @@ export function MeetingsPage() {
                           </Link>
                           <Badge variant={STATUS_VARIANTS[m.status] ?? 'outline'}>{t(`status.${m.status}`)}</Badge>
                           {m.platform && <Badge variant="outline">{t(`agenda.service.${m.platform}`)}</Badge>}
-                          {(labelsByMeeting.get(m.id) ?? []).map((label) => (
+                          {rowLabels.visible.map((label) => (
                             <Badge key={label} variant="secondary" className="h-auto max-w-full whitespace-normal break-words py-0.5" data-testid="meeting-row-label">
                               {label}
                             </Badge>
                           ))}
-                          {(m.links ?? []).map((link) => (
+                          {rowLinks.visible.map((link) => (
                             <Badge
                               key={`${link.kind}:${link.id}`}
                               variant="outline"
@@ -1395,6 +1425,50 @@ export function MeetingsPage() {
                               {link.name}
                             </Badge>
                           ))}
+                          {totalOverflow > 0 && (
+                            <Popover>
+                              <PopoverTrigger
+                                data-testid="meeting-row-more-badges"
+                                aria-label={t('table.moreBadgesAria', { count: String(totalOverflow), title: m.title })}
+                                render={<Button type="button" variant="outline" size="xs" className="max-md:min-h-11 tabular-nums" />}
+                              >
+                                {`+${totalOverflow}`}
+                              </PopoverTrigger>
+                              <PopoverContent data-testid="meeting-row-more-popover" align="start" className="w-72 space-y-3">
+                                <PopoverTitle>{t('table.moreBadgesTitle')}</PopoverTitle>
+                                {rowLabels.overflow.length > 0 && (
+                                  <div className="space-y-1.5">
+                                    <p className="text-xs font-medium text-subtle-foreground">{t('table.moreLabelsHeading')}</p>
+                                    <div className="flex flex-wrap gap-1.5">
+                                      {rowLabels.overflow.map((label) => (
+                                        <Badge key={label} variant="secondary" className="h-auto max-w-full whitespace-normal break-words py-0.5">
+                                          {label}
+                                        </Badge>
+                                      ))}
+                                    </div>
+                                  </div>
+                                )}
+                                {rowLinks.overflow.length > 0 && (
+                                  <div className="space-y-1.5">
+                                    <p className="text-xs font-medium text-subtle-foreground">{t('table.moreLinksHeading')}</p>
+                                    <div className="flex flex-wrap gap-1.5">
+                                      {rowLinks.overflow.map((link) => (
+                                        <Badge
+                                          key={`${link.kind}:${link.id}`}
+                                          variant="outline"
+                                          className="h-auto max-w-full whitespace-normal break-words py-0.5"
+                                          data-link-kind={link.kind}
+                                        >
+                                          <span className="sr-only">{t(`filters.kind.${link.kind}`)}: </span>
+                                          {link.name}
+                                        </Badge>
+                                      ))}
+                                    </div>
+                                  </div>
+                                )}
+                              </PopoverContent>
+                            </Popover>
+                          )}
                         </div>
                       </TableCell>
                       <TableCell data-label={t('table.colWhen')} className="text-xs text-muted-foreground tabular-nums">
@@ -1404,19 +1478,20 @@ export function MeetingsPage() {
                         </span>
                       </TableCell>
                       <TableCell data-label={t('table.colSummary')}>
-                        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
-                          <Badge variant="outline">{m.visibility === 'org' ? t('badgeOrg') : t('badgeAttendees')}</Badge>
-                          <span className="text-xs text-muted-foreground tabular-nums">
-                            {t('table.readersCount', { count: m.readersCount })}
-                          </span>
-                          {(m.openActionCount ?? 0) > 0 && (
-                            <Badge variant="warning" className="tabular-nums" data-testid="meeting-row-open-actions">
-                              {t('table.openActionsCount', { count: m.openActionCount ?? 0 })}
-                            </Badge>
+                        <div className="min-w-0 max-w-full space-y-1">
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                            <span className="text-xs text-muted-foreground tabular-nums">
+                              {`${m.visibility === 'org' ? t('badgeOrg') : t('badgeAttendees')} · ${t('table.readersCount', { count: m.readersCount })}`}
+                            </span>
+                            {(m.openActionCount ?? 0) > 0 && (
+                              <Badge variant="warning" className="tabular-nums" data-testid="meeting-row-open-actions">
+                                {t('table.openActionsCount', { count: m.openActionCount ?? 0 })}
+                              </Badge>
+                            )}
+                          </div>
+                          {mediaLabels.length > 0 && (
+                            <p className="text-xs text-subtle-foreground">{mediaLabels.join(' · ')}</p>
                           )}
-                          {m.hasAudio && <Badge variant="secondary">{t('badgeAudio')}</Badge>}
-                          {m.hasVideo && <Badge variant="secondary">{t('badgeVideo')}</Badge>}
-                          {m.hasTranscript && <Badge variant="secondary">{t('badgeTranscript')}</Badge>}
                         </div>
                       </TableCell>
                       <TableCell data-label={t('table.colRetention')} className="text-xs text-muted-foreground tabular-nums">
