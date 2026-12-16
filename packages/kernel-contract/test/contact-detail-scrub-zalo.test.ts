@@ -302,6 +302,7 @@ describe('scrubContactDetails: a leading 0 out of the window, a + in front of th
     for (const text of [
       'sdt 0 x 912 x 345 x 678 kg nh\u00e9 anh ch\u1ecb \u01a1i zalo.me',
       'sdt 0 912 x 345 x 678 kg nh\u00e9 anh ch\u1ecb \u01a1i zalo.me',
+      'sdt 84 x 912 x 345 x 678 kg nh\u00e9 anh ch\u1ecb \u01a1i zalo.me',
       'g\u1ecdi 0 912 x 345 x 678 mm nh\u00e9 anh ch\u1ecb \u01a1i a@example.com',
       's\u1ed1 0 x 912 x 345 x 678 h nh\u00e9 anh ch\u1ecb \u01a1i zalo.me',
     ]) {
@@ -324,5 +325,8 @@ describe('scrubContactDetails: a leading 0 out of the window, a + in front of th
   it('keeps sizes whose unit is followed by another figure, or that have a figure in front of them', () => {
     expect(scrubContactDetails('https://shop.vn m\u1eabu gi\u00e1 t\u1ee7 r\u1ebb 593 x 390 x 182 mm 36', 300)).toContain('593 x 390 x 182 mm');
     expect(scrubContactDetails('https://shop.vn xem m\u1eabu t\u1ee7 g\u1ed7 cao 5 x 800 x 600 x 180 mm', 300)).toContain('800 x 600 x 180 mm');
+    // A + between a figure or a unit and the next figure is an addition, not the sign of a number; a number that is longer than a phone number towards the link is not cut.
+    expect(scrubContactDetails('8 kg + 518 x 822 x 340 mm cao xem t\u1ea7ng www.acme.vn', 300)).toContain('518 x 822 x 340 mm');
+    expect(scrubContactDetails('zalo.me k\u1ec7 c\u00e1i 815 x 555 x 651 x 216 x 505 x 832 x 7 x 755 x 325', 300)).not.toBe('');
   });
 });
