@@ -23,6 +23,7 @@ import { OrgLeftNotice } from '../components/ui.tsx';
 import { isDesktopLgViewport, VyDrawer } from '../components/vy-drawer.tsx';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
 import { agentPermissions, aiConnectionsVisible } from '../lib/agents.ts';
+import { useAnimatedPresence } from '../lib/animated-presence.ts';
 import { orpc, errorMessage } from '../lib/api.ts';
 import { ALL_NAV, NAV_KEYWORDS, SETTINGS_ITEMS, appOfPath, installedApps, isShellItemHidden, paletteName, visibleApps } from '../lib/apps.ts';
 import { getConfig } from '../lib/auth.ts';
@@ -160,9 +161,11 @@ export function OrgLayout() {
   const [vyDrawerOpen, setVyDrawerOpen] = useState(false);
   const [vyPrompt, setVyPrompt] = useState<string | null>(null);
   const [userCollapsed, setUserCollapsed] = useSidebarCollapsed();
+  const desktopSidebarRef = useRef<HTMLElement>(null);
   const secondarySidebarRef = useRef<HTMLDivElement>(null);
   const sidebarToggleRef = useRef<HTMLButtonElement>(null);
   const sidebarCollapsed = userCollapsed;
+  const sidebarPresence = useAnimatedPresence(!sidebarCollapsed, desktopSidebarRef);
   useEffect(() => {
     setVyDrawerOpen(false);
     setVyPrompt(null);
@@ -678,7 +681,15 @@ export function OrgLayout() {
     ];
   }, [found.data, notesFound.data, commsFound.data, financeOn, notesOn, projectsOn, typed, term, slug, resolvedPathname, orgIdHere, userIdHere, tp, f, navigate]);
 
-  const shellNav = ({ mode, onNavigate }: { mode: 'sidebar' | 'drawer'; onNavigate?: () => void }) => (
+  const shellNav = ({
+    mode,
+    onNavigate,
+    sidebarContentCollapsed = sidebarCollapsed,
+  }: {
+    mode: 'sidebar' | 'drawer';
+    onNavigate?: () => void;
+    sidebarContentCollapsed?: boolean;
+  }) => (
     <ShellNav
       slug={slug}
       apps={apps}
@@ -698,7 +709,7 @@ export function OrgLayout() {
       orgs={me.data?.orgs ?? []}
       email={me.data?.email}
       mode={mode}
-      {...(mode === 'sidebar' ? { secondaryCollapsed: sidebarCollapsed, secondaryRef: secondarySidebarRef } : {})}
+      {...(mode === 'sidebar' ? { secondaryCollapsed: sidebarContentCollapsed, secondaryRef: secondarySidebarRef } : {})}
       onOpenPalette={() => {
         onNavigate?.();
         setPaletteOpen(true);
@@ -778,16 +789,22 @@ export function OrgLayout() {
       </div>
       <div className="flex min-h-0 min-w-0 flex-1">
         <aside
+          ref={desktopSidebarRef}
           data-testid="desktop-sidebar"
           data-collapsed={sidebarCollapsed ? 'true' : 'false'}
+          inert={sidebarCollapsed ? true : undefined}
           className={cn(
-            'app-shell-sidebar sticky top-12 hidden h-[calc(100dvh-3rem)] shrink-0 flex-col bg-sidebar md:flex print:hidden',
-            sidebarCollapsed ? 'w-0 overflow-hidden border-r-0' : 'w-60 border-r border-sidebar-border',
+            'app-shell-sidebar sticky top-12 hidden h-[calc(100dvh-3rem)] shrink-0 flex-col overflow-hidden bg-sidebar motion-safe:transition-[width,opacity] motion-safe:duration-(--dur-med) motion-safe:ease-(--ease-out-expo) md:flex print:hidden',
+            sidebarCollapsed
+              ? 'pointer-events-none w-0 border-r-0 opacity-0'
+              : 'w-60 border-r border-sidebar-border opacity-100',
           )}
         >
-          {shellNav({ mode: 'sidebar' })}
+          <div className="flex min-h-0 w-60 flex-1 flex-col">
+            {shellNav({ mode: 'sidebar', sidebarContentCollapsed: !sidebarPresence.mounted })}
+          </div>
         </aside>
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 flex-1 overflow-x-clip">
           <NavDrawer open={menuOpen} onOpenChange={setMenuOpen}>
             {shellNav({ mode: 'drawer', onNavigate: () => setMenuOpen(false) })}
           </NavDrawer>

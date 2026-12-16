@@ -11037,6 +11037,7 @@ export const vi = {
     pick: 'Chọn một ghi chú để xem',
     back: 'Về danh sách',
     loading: 'Đang tải ghi chú',
+    loadingBody: 'Đang tải nội dung…',
     titleLabel: 'Tiêu đề',
     bodyLabel: 'Nội dung',
     bodyPlaceholder: 'Viết bằng Markdown: **đậm**, - danh sách, - [ ] việc cần làm, [[Tên ghi chú]], [liên kết](https://...)',

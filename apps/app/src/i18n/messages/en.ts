@@ -11036,6 +11036,7 @@ export const en = {
     pick: 'Choose a note to read',
     back: 'Back to the list',
     loading: 'Loading notes',
+    loadingBody: 'Loading content…',
     titleLabel: 'Title',
     bodyLabel: 'Content',
     bodyPlaceholder: 'Markdown works: **bold**, - lists, - [ ] to-dos, [[Note title]], [links](https://...)',
