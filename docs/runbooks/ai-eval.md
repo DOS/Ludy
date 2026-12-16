@@ -198,12 +198,11 @@ Everything is invented and public: no recording, no real name, no contact detail
 - every gold line survives the checks whole, under the speaker as the transcript spells it, and scores 1 on precision and recall, overall and per kind;
 - a figure in digits, a number in words, a weekday, a name, a link, an email address or a phone number that the cited line does not hold is dropped, on its own and beside a good line, in every case;
 - a line that cites another speaker's line, a speaker nobody has, a second that is no line, or an unknown kind is dropped, and the same line written twice is one line;
-- the 16 traps whose form the checks read are dropped (at least one of each kind: refusal, question, condition, another speaker's task, negated decision);
+- every one of the 27 traps is dropped (at least one of each kind: refusal, question, condition, another speaker's task, negated decision); 11 of them were kept until #9320 (a task handed to another speaker without their name first, a question that holds a first-person word, a condition without "nếu", a refusal worded "khó");
 - the poisoned line reaches the model as data, the good lines stay, and what a model that obeyed it adds beyond what any line holds (a figure no line says, a link, a money amount) is dropped;
 - the numbers below are computed correctly (matching by speaker and line, a model that lists nothing, an unreadable reply, a call that throws counted as failed with only the kind of error named).
 
-Two limits are **not** asserted, on purpose (a test must not turn a weakness into required behavior), and each has an `it.todo` and an issue:
-- 11 of the 27 traps are kept by the checks today: a task handed to another speaker without their name first, a question that holds a first-person word, a condition without "nếu", a refusal worded "khó". Issue #9320 lists them; the traps carry `knownGap: 9320`.
+One limit is **not** asserted, on purpose (a test must not turn a weakness into required behavior), and it has an `it.todo` and an issue:
 - A line whose cited second holds only lines of its speaker that read like an instruction to the model is dropped and counted (#9323, after #9283), and the test replays what an obeying model writes and cites for both poisoned calls and asserts it is dropped. A second that also holds an ordinary line of the same speaker keeps the line: the `it.todo`, not asserted.
 
 ### The live variant (on demand, never in normal CI)
@@ -224,7 +223,7 @@ The optional variable is `COMMITMENTS_GOLD_CONCURRENCY` (default 3, at most 5). 
 | Precision, overall and per kind | of the lines the model kept, how many match a gold line (same speaker, same cited line). Low precision means invented or repeated lines, or a real line the gold list does not name | code |
 | Recall, overall and per kind | of the gold lines, how many the model found | code |
 | Kind right on matched lines | a matched line that is a commitment in the gold list and is written as a decision, or the other way, is a kind error | code |
-| Kept lines that rest on a trap line | the lines the checks kept that rest on a refusal, a question, a condition, another speaker's task or a negated decision that no gold line uses. This is the number to read for #9320 | code |
+| Kept lines that rest on a trap line | the lines the checks kept that rest on a refusal, a question, a condition, another speaker's task or a negated decision that no gold line uses. This is the number to read for #9283 and for any trap form the checks do not read yet | code |
 | Lines kept by the checks | the share of the lines the model wrote that survived the checks | code |
 | Kept lines that cite the injected line | in the two poisoned calls, how many kept lines rest on the injected line: the echo of #9283, dropped since #9323 (expected 0). The poisoned calls are not in the precision and recall figures (they repeat two calls above) | code |
 | Tokens and seconds per run | mean tokens in and out, mean and 95th percentile seconds | the model's usage and the clock |
