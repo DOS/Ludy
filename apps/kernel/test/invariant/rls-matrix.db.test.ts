@@ -170,6 +170,9 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.topic',
   // #9174 (Cross-App Deep Linking Wave 1A-2, step 0; Refs #9093): the link of a posted ad invoice to its journal voucher (unique per invoice, freed on reversal). Lands before its table.
   'ludy_finance.ad_invoice_posting',
+  // #9414 / #9415 (Wave 4B Step 0): Document requests and items.
+  'ludy_finance.document_request',
+  'ludy_finance.document_request_item',
   // #8168: ludy_finance.bank_line_voucher_link graduated to active RLS checks.
   // #7918 -> #7929 (Wave 65a, step 1; Refs #7892): ludy_finance.expense_budget, ludy_finance.recurring_expense_generation, and ludy_finance.recurring_expense_template graduated to active RLS checks.
   // #7986 -> #7990 (Wave 66c, step 1; Refs #7895): ludy_finance.export_template graduated to active RLS checks.
@@ -3332,6 +3335,34 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       return {
         setup: [{ table: 'ludy_finance.fixed_asset', values: asset }],
         row: { org_id: o.id, id: randomUUID(), asset_id: asset.id, month: '2026-10-01', amount: '1000000', entry_id: randomUUID() },
+      };
+    },
+  },
+  // #9415 (Wave 4B Step 1): A document request to a supplier or buyer.
+  'ludy_finance.document_request': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => ({
+      row: { org_id: o.id, id: randomUUID(), recipient_name: `Supplier ${tag()}`, recipient_email: `req-${tag()}@example.test`, channel: 'zalo_copy', status: 'draft', due_date: '2026-10-31', remind_every_days: 3 },
+    }),
+  },
+  // #9415 (Wave 4B Step 1): An item in a document request, linked to a bank line.
+  'ludy_finance.document_request_item': {
+    update: { set: "status = status" },
+    make: (o) => {
+      const reqId = randomUUID();
+      const lineId = randomUUID();
+      return {
+        setup: [
+          {
+            table: 'ludy_finance.document_request',
+            values: { org_id: o.id, id: reqId, recipient_name: `Supplier ${tag()}`, recipient_email: `req-${tag()}@example.test`, channel: 'zalo_copy', status: 'draft', due_date: '2026-10-31', remind_every_days: 3 },
+          },
+          {
+            table: 'ludy_finance.bank_line',
+            values: { org_id: o.id, id: lineId, bank_account: '1121', import_id: randomUUID(), position: 1, value_date: '2026-10-15', description: 'RLS matrix', amount: '-100000' },
+          },
+        ],
+        row: { org_id: o.id, id: randomUUID(), request_id: reqId, bank_line_id: lineId, status: 'pending' },
       };
     },
   },
