@@ -817,6 +817,8 @@ export const en = {
         pendingApprovals: 'Pending approvals',
         planToday: 'Plan today',
         openTasks: 'Team tasks',
+        meetings: 'Meetings & minutes',
+        askMeetings: 'Ask about meetings',
         upcomingBookings: 'Upcoming bookings',
         socialInbox: 'Customer inbox',
         pendingEnvelopes: 'Pending eSign',

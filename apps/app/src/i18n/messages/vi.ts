@@ -819,6 +819,8 @@ export const vi = {
         pendingApprovals: 'Đề xuất chờ duyệt',
         planToday: 'Lên kế hoạch hôm nay',
         openTasks: 'Việc nhóm cần làm',
+        meetings: 'Cuộc họp & biên bản',
+        askMeetings: 'Hỏi đáp cuộc họp',
         upcomingBookings: 'Lịch hẹn sắp tới',
         socialInbox: 'Hộp thư khách hàng',
         pendingEnvelopes: 'Hồ sơ chờ ký',
