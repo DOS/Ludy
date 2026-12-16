@@ -113,7 +113,9 @@ export function createOrgScopedKeepPreviousData(
           : typeof cache.find === 'function'
             ? cache.find({ queryKey: previousQuery.queryKey, exact: true })
             : undefined;
-      if (cachedQuery !== previousQuery) return undefined;
+      const previousQueryRef: object = previousQuery;
+      const cachedQueryRef: object | undefined = cachedQuery;
+      if (cachedQueryRef !== previousQueryRef) return undefined;
     }
     return previousData;
   };

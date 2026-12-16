@@ -2,8 +2,11 @@
 // Wave 22 Slice 2 (#9215, Refs #9213): Unit & mounted DOM tests for 0ms Optimistic UI + rollback,
 // keepPreviousData transition stability, TanStack Router hover preloading, and content-visibility classes
 // across My Work (/my-work, TodoQuickAddBar) and Project Comms.
+import { createORPCClient } from '@orpc/client';
+import { RPCLink } from '@orpc/client/fetch';
+import type { ContractRouterClient } from '@orpc/contract';
 import { createTanstackQueryUtils } from '@orpc/tanstack-query';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, type QueryKey } from '@tanstack/react-query';
 import { act, type ReactElement, type ReactNode } from 'react';
 import { IntlProvider } from 'use-intl';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -14,6 +17,7 @@ import {
   addTodoLocalDays,
   todoDueInstant,
   zonedDate,
+  type contract,
   type MyCalendar,
   type MyWork,
   type ProjectCommsChannelItem,
@@ -4029,16 +4033,18 @@ describe('Batch 72 (#9364): cross-org placeholderData isolation & real oRPC quer
       setCurrentOrg(nextSlug);
     };
 
+    const mePayload = {
+      userId: USER_1_ID,
+      email: 'owner@example.com',
+      displayName: 'Minh',
+      orgs: [
+        { orgId: 'org-a-id', slug: 'org-a', name: 'Org A', role: 'owner' },
+        { orgId: 'org-b-id', slug: 'org-b', name: 'Org B', role: 'owner' },
+      ],
+    };
+
     const seedOrgAMyWork = () => {
-      testState.client.setQueryData(['me', 'get'], {
-        userId: USER_1_ID,
-        email: 'owner@example.com',
-        displayName: 'Minh',
-        orgs: [
-          { orgId: 'org-a-id', slug: 'org-a', name: 'Org A', role: 'owner' },
-          { orgId: 'org-b-id', slug: 'org-b', name: 'Org B', role: 'owner' },
-        ],
-      });
+      testState.client.setQueryData(['me', 'get'], mePayload);
       testState.client.setQueryData(['notes', 'todos', 'lists', 'list', {}], { inboxCount: 1, lists: [] });
       testState.client.setQueryData(['notes', 'todos', 'filters', 'list', {}], { filters: [] });
       testState.client.setQueryData(['notes', 'todos', 'myWork', { timeZone: browserTimeZone() }], {
@@ -4056,6 +4062,9 @@ describe('Batch 72 (#9364): cross-org placeholderData isolation & real oRPC quer
     seedOrgAMyWork();
     const pendingFilteredOrgA = createDeferred<MyWork>();
     const pendingOrgB = createDeferred<MyWork>();
+    testState.queryHandlers.set('me.get', () => Promise.resolve(mePayload));
+    testState.queryHandlers.set('notes.todos.lists.list', () => Promise.resolve({ inboxCount: 1, lists: [] }));
+    testState.queryHandlers.set('notes.todos.filters.list', () => Promise.resolve({ filters: [] }));
     testState.queryHandlers.set('notes.todos.list', () => Promise.resolve([]));
     testState.queryHandlers.set('notes.todos.myWork', () =>
       testState.slug === 'org-b' ? pendingOrgB.promise : pendingFilteredOrgA.promise,
@@ -4255,6 +4264,7 @@ describe('Batch 72 (#9364): cross-org placeholderData isolation & real oRPC quer
       Promise.resolve({ projectId: PROJECT_B_ID, channels: [], unreadTotal: 0 }),
     );
     testState.queryHandlers.set('projects.comms.scheduled.list', () => Promise.resolve({ items: [] }));
+    testState.queryHandlers.set('projects.comms.bookmarks.list', () => Promise.resolve({ items: [] }));
     testState.queryHandlers.set('projects.comms.threads.list', () => pendingOrgBThreads.promise);
     testState.queryHandlers.set('projects.comms.threads.get', () => pendingOrgBThreadGet.promise);
     enterTestOrg('org-b');
@@ -4328,49 +4338,10 @@ describe('Batch 72 (#9364): cross-org placeholderData isolation & real oRPC quer
   });
 
   it('matches real @orpc/tanstack-query keys in matchesQueryKeyPrefix, invalidateQueriesWithOptimisticGuard, and matchesStateQueries', async () => {
-    const makeRealClient = (): Record<string, unknown> =>
-      new Proxy(() => Promise.resolve({}), {
-        get: (_t, prop) => (typeof prop === 'string' ? makeRealClient() : undefined),
-      });
-    const realOrpc = createTanstackQueryUtils(makeRealClient()) as unknown as {
-      notes: {
-        list: {
-          key: (opts?: { input?: unknown }) => readonly unknown[];
-          queryOptions: (opts: { input: unknown }) => { queryKey: readonly unknown[] };
-        };
-        todos: {
-          myWork: {
-            key: (opts?: { input?: unknown }) => readonly unknown[];
-            queryOptions: (opts: { input: unknown }) => { queryKey: readonly unknown[] };
-          };
-          list: {
-            key: (opts?: { input?: unknown }) => readonly unknown[];
-            queryOptions: (opts: { input: unknown }) => { queryKey: readonly unknown[] };
-          };
-          get: {
-            key: (opts?: { input?: unknown }) => readonly unknown[];
-            queryOptions: (opts: { input: unknown }) => { queryKey: readonly unknown[] };
-          };
-        };
-      };
-      projects: {
-        comms: {
-          key: (opts?: { input?: unknown }) => readonly unknown[];
-          threads: {
-            list: {
-              key: (opts?: { input?: unknown }) => readonly unknown[];
-              queryOptions: (opts: { input: unknown }) => { queryKey: readonly unknown[] };
-            };
-          };
-          channels: {
-            list: {
-              key: (opts?: { input?: unknown }) => readonly unknown[];
-              queryOptions: (opts: { input: unknown }) => { queryKey: readonly unknown[] };
-            };
-          };
-        };
-      };
-    };
+    const realClient: ContractRouterClient<typeof contract> = createORPCClient(
+      new RPCLink({ url: 'http://localhost/api/rpc' }),
+    );
+    const realOrpc = createTanstackQueryUtils(realClient);
 
     const todosOpenKey = realOrpc.notes.todos.list.queryOptions({ input: { view: 'open', limit: 100 } }).queryKey;
     const todosDoneKey = realOrpc.notes.todos.list.queryOptions({ input: { view: 'done', limit: 50 } }).queryKey;
@@ -4404,12 +4375,13 @@ describe('Batch 72 (#9364): cross-org placeholderData isolation & real oRPC quer
     const initialTodo = makeTodo({ id: 'todo-base', title: 'Việc gốc' });
     const optimisticTodo = makeTodo({ id: 'optimistic-1', title: 'Việc lạc quan' });
 
+    const notesMineRawKey: QueryKey = [...notesMineKey];
     qc.setQueryData(todosOpenKey, [initialTodo]);
     qc.setQueryData(myWorkKey, { todos: [initialTodo], tasks: [], tasksTruncated: false, projectsAvailable: true, noSeatHint: false });
-    qc.setQueryData(notesMineKey, [{ id: 'note-1', title: 'Ghi chú không liên quan' }]);
+    qc.setQueryData(notesMineRawKey, [{ id: 'note-1', title: 'Ghi chú không liên quan' }]);
 
     const applyOptimistic = () => {
-      qc.setQueryData<TodoSummary[]>(todosOpenKey, (prev) =>
+      qc.setQueryData(todosOpenKey, (prev) =>
         prev ? (prev.some((t) => t.id === optimisticTodo.id) ? prev : [optimisticTodo, ...prev]) : prev,
       );
     };
@@ -4434,7 +4406,7 @@ describe('Batch 72 (#9364): cross-org placeholderData isolation & real oRPC quer
     // while unrelated notesMineKey success update does NOT trigger replay.
     const serverRefreshedTodo = makeTodo({ id: 'todo-server-new', title: 'Việc mới từ server' });
     qc.setQueryData(todosOpenKey, [initialTodo, serverRefreshedTodo]);
-    expect(qc.getQueryData<TodoSummary[]>(todosOpenKey)?.map((t) => t.id)).toEqual([
+    expect(qc.getQueryData(todosOpenKey)?.map((t) => t.id)).toEqual([
       'optimistic-1',
       'todo-base',
       'todo-server-new',

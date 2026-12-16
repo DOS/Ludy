@@ -1936,7 +1936,7 @@ describe('Wave 22 Slice 4 (#9219): caret coordinates, transitions, zero-skeleton
     const { container, renderNext } = await mountWithIntl(<NotesPage />);
 
     // While role === undefined, Editor stays safely read-only.
-    expect(container.querySelector('#note-title')).toBeNull();
+    expect(container.querySelector('input#note-title')).toBeNull();
     expect(container.querySelector('#note-body')).toBeNull();
     expect(container.querySelector('h2#note-title')?.textContent).toContain('Ghi chú cold-load');
 
@@ -2027,7 +2027,8 @@ describe('Wave 22 Slice 4 (#9219): caret coordinates, transitions, zero-skeleton
 
     const mount2 = await mountWithIntl(<NotesPage />);
     expect(mount2.container.querySelector('[data-testid="note-body-loading"]')).not.toBeNull();
-    expect(mount2.container.querySelector('#note-title')).toBeNull();
+    expect(mount2.container.querySelector('input#note-title')).toBeNull();
+    expect(mount2.container.querySelector('h2#note-title')?.textContent).toContain('Ghi chú placeholder cold-load');
 
     await act(async () => {
       meDeferred2.resolve({
@@ -2088,7 +2089,8 @@ describe('Wave 22 Slice 4 (#9219): caret coordinates, transitions, zero-skeleton
       await flushAsyncMutation();
     });
     expect(mountViewer.container.querySelector('#note-body')).toBeNull();
-    expect(mountViewer.container.querySelector('#note-title')).toBeNull();
+    expect(mountViewer.container.querySelector('input#note-title')).toBeNull();
+    expect(mountViewer.container.querySelector('h2#note-title')?.textContent).toContain('Wiki chỉ xem với viewer');
     expect(mountViewer.container.textContent).toContain('Chỉ đọc cho viewer');
 
     // Trashed note stays locked in preview even for owner.
@@ -2104,6 +2106,7 @@ describe('Wave 22 Slice 4 (#9219): caret coordinates, transitions, zero-skeleton
     testState.client.setQueryData(['notes', 'list', { view: 'trash' }], [trashedNote]);
     const mountTrash = await mountWithIntl(<NotesPage />);
     expect(mountTrash.container.querySelector('#note-body')).toBeNull();
-    expect(mountTrash.container.querySelector('#note-title')).toBeNull();
+    expect(mountTrash.container.querySelector('input#note-title')).toBeNull();
+    expect(mountTrash.container.querySelector('h2#note-title')?.textContent).toContain('Ghi chú trong thùng rác');
   });
 });
