@@ -453,11 +453,13 @@ export function PortalListPage() {
         {data && <p className="pb-1.5 text-sm text-muted-foreground">{t('range', { from: f.date(data.period.from), to: f.date(data.period.to) })}</p>}
       </div>
 
-      {canSync && !sales && syncOpen && (
-        <div className="mb-6">
-          <PortalSyncPanel key={period} period={period} periodLabel={formatPeriod(period)} onChanged={refresh} onClose={() => setSyncOpen(false)} />
+      <div className={cn("accounting-expandable", canSync && !sales && syncOpen && "expanded")}>
+        <div className="accounting-expandable-content">
+          <div className="mb-6">
+            <PortalSyncPanel key={period} period={period} periodLabel={formatPeriod(period)} onChanged={refresh} onClose={() => setSyncOpen(false)} />
+          </div>
         </div>
-      )}
+      </div>
 
       {problem && (
         <div className="mb-4">
