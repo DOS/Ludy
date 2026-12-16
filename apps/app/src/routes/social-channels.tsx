@@ -375,8 +375,8 @@ function QueueFollow({ connectionId, followsSet, canEdit, unsaved }: { connectio
   const t = useTranslations('social');
   const sets = useQuery(orpc.social.channelSets.list.queryOptions({ input: {} }));
   const follow = useMutation({
-    mutationFn: (setId: string) => client.social.queues.followSet({ connectionId, setId }),
-    onSuccess: () => void queryClient.invalidateQueries(),
+    mutationFn: (setId: string | null) => client.social.queues.followSet({ connectionId, setId }),
+    onSuccess: () => void queryClient.invalidateQueries({ queryKey: orpc.social.key() }),
   });
   const groups = (sets.data ?? []).filter((s) => s.queue && s.connectionIds.includes(connectionId) && s.id !== followsSet?.id);
   if (!followsSet && groups.length === 0) return null;
@@ -384,6 +384,11 @@ function QueueFollow({ connectionId, followsSet, canEdit, unsaved }: { connectio
     <div className="space-y-1.5">
       <div className="flex flex-wrap items-center gap-2">
         {followsSet ? <Badge variant="secondary">{t('queueFollows', { name: followsSet.name })}</Badge> : <Badge variant="outline">{t('queueOwn')}</Badge>}
+        {canEdit && followsSet && (
+          <Button variant="ghost" size="sm" className="max-md:min-h-11" disabled={unsaved || follow.isPending} onClick={() => follow.mutate(null)}>
+            {t('queueUseOwn')}
+          </Button>
+        )}
         {canEdit &&
           groups.map((g) => (
             <Button

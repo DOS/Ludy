@@ -97,7 +97,7 @@ export function ChannelSetsCard({ channels, canEdit }: { channels: readonly Chan
   );
 }
 
-type SetRow = { id: string; name: string; connectionIds: string[]; queue?: { timeZone: string; slots: { weekday: number; minute: number }[] } | null; following?: string[] };
+type SetRow = Awaited<ReturnType<typeof orpc.social.channelSets.list.call>>[number];
 type At = { weekday: number; minute: number };
 
 // A set's shared posting queue (#9256), folded under the set: the time zone and weekly slots its channels follow, how
@@ -116,11 +116,12 @@ function SharedQueue({ set, canEdit }: { set: SetRow; canEdit: boolean }) {
   const current = draft ?? { timeZone: saved?.timeZone ?? 'Asia/Ho_Chi_Minh', slots: saved?.slots ?? [] };
   const write = useMutation({
     mutationFn: (queue: { timeZone: string; slots: At[] } | null) => client.social.channelSets.setQueue({ setId: set.id, queue }),
-    onSuccess: (out) => {
-      setDraft(null);
+    onSuccess: (out, sent) => {
+      // A change made while the save was on its way stays in the draft.
+      setDraft((d) => (d === sent ? null : d));
       setDone({ following: out.following.length, own: out.own.length });
       // The members' own queues changed too.
-      void queryClient.invalidateQueries();
+      void queryClient.invalidateQueries({ queryKey: orpc.social.key() });
     },
   });
   const following = set.following?.length ?? 0;
@@ -154,7 +155,7 @@ function SharedQueue({ set, canEdit }: { set: SetRow; canEdit: boolean }) {
             <Label className="text-xs" htmlFor={`${id}-tz`}>
               {ts('timeZone')}
             </Label>
-            <NativeSelect id={`${id}-tz`} size="sm" className="w-full" value={current.timeZone} disabled={!canEdit} onChange={(e) => setDraft({ ...current, timeZone: e.target.value })}>
+            <NativeSelect id={`${id}-tz`} size="sm" className="w-full max-md:min-h-11" value={current.timeZone} disabled={!canEdit} onChange={(e) => setDraft({ ...current, timeZone: e.target.value })}>
               {[...new Set([current.timeZone, ...QUEUE_ZONES])].map((z) => (
                 <NativeSelectOption key={z} value={z}>
                   {zoneLabel(z, locale)}
@@ -172,8 +173,8 @@ function SharedQueue({ set, canEdit }: { set: SetRow; canEdit: boolean }) {
                   {canEdit && (
                     <button
                       type="button"
-                      aria-label={ts('removeSlot')}
-                      className="inline-flex min-h-6 min-w-6 items-center justify-center rounded text-subtle-foreground hover:text-destructive focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none max-sm:min-h-11 max-sm:min-w-11"
+                      aria-label={`${ts('removeSlot')}: ${ts(`weekday.${dayKeyOf(s.weekday)}`)} ${minuteLabel(s.minute)}`}
+                      className="inline-flex min-h-6 min-w-6 items-center justify-center rounded text-subtle-foreground hover:text-destructive focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none max-md:min-h-11 max-md:min-w-11"
                       onClick={() => setDraft({ ...current, slots: current.slots.filter((x) => !(x.weekday === s.weekday && x.minute === s.minute)) })}
                     >
                       ×
@@ -186,14 +187,14 @@ function SharedQueue({ set, canEdit }: { set: SetRow; canEdit: boolean }) {
           {canEdit && (
             <>
               <div className="flex flex-wrap items-center gap-2">
-                <NativeSelect size="sm" value={String(weekday)} onChange={(e) => setWeekday(Number(e.target.value))} aria-label={ts('weekdayLabel')}>
+                <NativeSelect size="sm" className="max-md:min-h-11" value={String(weekday)} onChange={(e) => setWeekday(Number(e.target.value))} aria-label={ts('weekdayLabel')}>
                   {WEEKDAYS.map((d) => (
                     <NativeSelectOption key={d} value={String(d)}>
                       {ts(`weekday.${dayKeyOf(d)}`)}
                     </NativeSelectOption>
                   ))}
                 </NativeSelect>
-                <TimeInput value={time} onChange={setTime} className="w-28" inputClassName="h-7" aria-label={ts('timeLabel')} />
+                <TimeInput value={time} onChange={setTime} className="w-28" inputClassName="h-7 max-md:min-h-11" aria-label={ts('timeLabel')} />
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
                 <Button variant="outline" size="sm" className="max-md:min-h-11" disabled={full || minute === null} onClick={() => minute !== null && addAll([{ weekday, minute }])}>
@@ -203,7 +204,7 @@ function SharedQueue({ set, canEdit }: { set: SetRow; canEdit: boolean }) {
                   {ts('addEveryDay')}
                 </Button>
                 <GroupSuggestButton connectionIds={set.connectionIds} timeZone={current.timeZone} slots={current.slots} full={full} onSuggest={addAll} />
-                <Button size="sm" className="max-md:min-h-11" disabled={!draft || write.isPending} onClick={() => draft && write.mutate(draft)}>
+                <Button size="sm" className="max-md:min-h-11" disabled={!draft || draft.slots.length === 0 || write.isPending} onClick={() => draft && draft.slots.length > 0 && write.mutate(draft)}>
                   {t('queueSave')}
                 </Button>
                 {saved && (

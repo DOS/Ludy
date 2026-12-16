@@ -183,8 +183,17 @@ suite('social channel sets on PostgreSQL (#774)', () => {
     const back = await queueOf(o, o.owner, a);
     expect(plain(back)).toEqual([{ weekday: 4, minute: 0 }]);
     expect(back.followsSet?.id).toBe(setId);
+    // "Dùng lịch riêng": the same slots, now its own, and a group change leaves them.
+    await exec(o, o.owner, 'social.queue.follow_set', { connectionId: a, setId: null });
+    expect((await queueOf(o, o.owner, a)).followsSet).toBeNull();
+    await exec(o, o.owner, 'social.channel_set.set_queue', { setId, queue: { ...shared, slots: [{ weekday: 5, minute: 0 }] } });
+    expect(plain(await queueOf(o, o.owner, a))).toEqual([{ weekday: 4, minute: 0 }]);
+    await exec(o, o.owner, 'social.channel_set.set_queue', { setId, queue: { ...shared, slots: [{ weekday: 4, minute: 0 }] } });
+    await exec(o, o.owner, 'social.queue.follow_set', { connectionId: a, setId });
+    // A shared queue holds at least one slot; clearing is queue null.
+    expect(await code(exec(o, o.owner, 'social.channel_set.set_queue', { setId, queue: { ...shared, slots: [] } }))).toBe('VALIDATION');
     // Clearing the set's schedule leaves the slots as the channel's own.
-    await exec(o, o.owner, 'social.channel_set.set_queue', { setId, queue: null });
+    expect(await exec(o, o.owner, 'social.channel_set.set_queue', { setId, queue: null })).toMatchObject({ following: [], own: [a] });
     const after = await queueOf(o, o.owner, a);
     expect(plain(after)).toEqual([{ weekday: 4, minute: 0 }]);
     expect(after.followsSet).toBeNull();
