@@ -121,8 +121,9 @@ function phoneReading(text: string, joiners: string = JOINERS, bracketsEndNumber
   const marked = blankDates(maskGroupedAmounts(folded));
   // A closing bracket takes the space after it with it ("(090) 123 4567" is "090 123 4567", one space between the groups, as the runs of `phoneShapedRuns` need: two spaces end a run, and a figure after a full stop
   // ("(090) 123 4567. 70") made the shared rule read twelve digits, so the number was seen by neither: #9235). The match starts only at the start of a run of spaces, or a long run of them with no bracket after it would be tried again from
-  // every place in it (quadratic: the Codex review of #9239).
-  const plain = (bracketsEndNumber ? marked.replace(/(?<=[0-9])[ \t]*[([{]/g, ' ~ ') : marked).replace(/(?<![ \t])[ \t]*[)\]}][ \t]*/g, ' ').replace(/[([{]/g, ' ');
+  // every place in it (quadratic: the Codex review of #9239), and one match takes a whole run of closing brackets and spaces (the look-behind sees the text before the replacement, so a bracket right after
+  // spaces a match has taken would be left behind: ") )").
+  const plain = (bracketsEndNumber ? marked.replace(/(?<=[0-9])[ \t]*[([{]/g, ' ~ ') : marked).replace(/(?<![ \t])[ \t]*(?:[)\]}][ \t]*)+/g, ' ').replace(/[([{]/g, ' ');
   const joined = joiners === '' ? plain : plain.replace(new RegExp(`(?<=[0-9])[ \\t]*[${joiners}][ \\t]*(?=[0-9])`, 'g'), ' ');
   return joined.replace(/(?<=[0-9])[Oo]|[Oo](?=[0-9])/g, '0');
 }
