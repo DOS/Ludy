@@ -253,7 +253,7 @@ export function NoteCommentsPanel({
   const members: readonly NoteCommentMemberOption[] = useMemo(() => {
     const raw = initialMembers ?? orgQuery.data?.members ?? [];
     // Sort other members before the current user so teammates are easiest to pick while keeping self available in 1-person orgs.
-    return [...raw].sort((a, b) => {
+    return raw.toSorted((a, b) => {
       const aSelf = currentUserId && a.userId === currentUserId ? 1 : 0;
       const bSelf = currentUserId && b.userId === currentUserId ? 1 : 0;
       if (aSelf !== bSelf) return aSelf - bSelf;

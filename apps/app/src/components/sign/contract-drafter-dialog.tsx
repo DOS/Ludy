@@ -248,7 +248,7 @@ export function ContractDrafterDialog({
     : null;
   const sortedClauseSnippets = useMemo(() => {
     const items = clauseSnippetsQuery.data?.items ?? [];
-    return [...items].sort((a, b) => {
+    return items.toSorted((a, b) => {
       const aMatch = a.templateKinds.includes(templateKind) ? 1 : 0;
       const bMatch = b.templateKinds.includes(templateKind) ? 1 : 0;
       return bMatch - aMatch;

@@ -175,16 +175,16 @@
   --foreground: oklch(1 0 0);
   --card: oklch(0.19 0.01 285);
   --card-foreground: oklch(1 0 0);
-  --popover: oklch(0.19 0.01 285);
+  --popover: oklch(0.228 0.013 285);
   --popover-foreground: oklch(1 0 0);
   --primary: oklch(0.75 0.13 293);
   --primary-foreground: oklch(0.17 0.03 290);
   --secondary: oklch(0.225 0.012 285);
   --secondary-foreground: oklch(1 0 0);
-  --muted: oklch(0.225 0.012 285);
+  --muted: oklch(0.218 0.011 285);
   --muted-foreground: oklch(0.75 0.012 285);
   --subtle-foreground: oklch(0.66 0.012 285);
-  --accent: oklch(0.225 0.012 285);
+  --accent: oklch(0.252 0.015 285);
   --accent-foreground: oklch(1 0 0);
   --destructive: oklch(0.73 0.16 20);
   --success: oklch(0.8 0.1 172);
@@ -286,16 +286,61 @@
   --platform-meta: oklch(0.64 0.19 258);
 }
 
-/* GPU-compositor motion duration and easing tokens (#9198), kept in a separate :root block below the primary
+/* GPU-compositor motion duration and easing tokens (#9198, #9214), kept in a separate :root block below the primary
    DESIGN.md color palette so design-tokens.test.ts continues to read the exact color token set. Physics spring
-   linear() curves are written inline after an ease-out fallback on each rule so older browsers keep the fallback. */
+   linear() curves are written inline after an ease-out fallback on each rule (never inside custom properties). */
 :root {
+  interpolate-size: allow-keywords;
   --motion-duration-press: 120ms;
   --motion-duration-fast: 100ms;
   --motion-duration-overlay: 120ms;
   --motion-duration-sheet: 140ms;
   --motion-duration-reduced: 80ms;
   --motion-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+  --dur-fast: 130ms;
+  --dur-med: 200ms;
+  --dur-spring: 260ms;
+  --specular-top: inset 0 1px 0 oklch(1 0 0 / 0.72);
+}
+
+.dark {
+  --specular-top: inset 0 1px 0 oklch(1 0 0 / 0.08);
+}
+
+@keyframes ludy-check-draw {
+  from {
+    stroke-dashoffset: 24;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes ludy-check-pop {
+  0% {
+    transform: scale(0.82);
+  }
+  55% {
+    transform: scale(1.06);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+::view-transition {
+  pointer-events: none;
+}
+
+::view-transition-group(.vt-card) {
+  animation-duration: 240ms;
+  animation-timing-function: var(--ease-out-expo);
+}
+
+::view-transition-old(.vt-card),
+::view-transition-new(.vt-card) {
+  height: 100%;
 }
 
 @layer base {
@@ -308,6 +353,14 @@
   }
   html {
     @apply font-sans;
+  }
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
+  }
+  p {
+    text-wrap: pretty;
   }
   /* Reserve a stable scrollbar gutter on desktop viewports while letting mobile viewports and overlay sheets/dialogs use the full viewport width. */
   @media (min-width: 768px) {
@@ -337,6 +390,11 @@
     [data-slot='button-spinner'] {
       animation-duration: 1s;
       animation-iteration-count: infinite;
+    }
+    ::view-transition-group(*),
+    ::view-transition-old(*),
+    ::view-transition-new(*) {
+      animation: none !important;
     }
   }
   /* Every scroll area (page, sidebar, overlays, wide tables) gets a thin scrollbar in the theme's colors, without the

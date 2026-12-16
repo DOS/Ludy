@@ -202,7 +202,7 @@ describe('CRM and Marketing secondary sidebar collapsible trees', () => {
     // Vertical guide lines matching Ludy Cong tac.
     expect(crmHtml).toContain('border-l border-sidebar-border pl-2');
     // Mobile 44px touch targets.
-    expect(crmHtml).toContain('min-h-11 min-w-0 items-center gap-2 rounded-md px-2 py-1 text-xs');
+    expect(crmHtml).toContain('min-h-11 min-w-0 items-center gap-2 rounded-md px-2 py-1 text-[13px] leading-5 transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-8 md:py-1');
 
     // Inbox sub-items, hrefs, and live counts.
     expect(crmHtml).toContain('data-testid="sidebar-engage-inbox-new"');

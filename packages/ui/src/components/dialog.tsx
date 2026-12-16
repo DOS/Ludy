@@ -28,7 +28,7 @@ function DialogOverlay({ className, ...props }: DialogPrimitive.Backdrop.Props) 
     <DialogPrimitive.Backdrop
       data-slot="dialog-overlay"
       className={cn(
-        "fixed inset-0 isolate z-50 bg-foreground/30",
+        "fixed inset-0 isolate z-50 bg-foreground/30 data-closed:pointer-events-none",
         className
       )}
       {...props}
@@ -39,7 +39,7 @@ function DialogOverlay({ className, ...props }: DialogPrimitive.Backdrop.Props) 
 // The destructive variant is for a dialog whose confirm action cannot be taken back (rejecting, turning a safeguard
 // off): its title and frame take the destructive color, and its confirm button is a destructive Button.
 const dialogContentVariants = cva(
-  "group/dialog fixed top-1/2 left-1/2 z-50 grid max-h-[calc(100dvh-2rem)] w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 gap-4 overflow-y-auto rounded-xl bg-popover p-4 text-sm text-popover-foreground ring-1 outline-none sm:max-w-md",
+  "group/dialog fixed top-1/2 left-1/2 z-50 grid max-h-[calc(100dvh-2rem)] w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 gap-4 overflow-y-auto overscroll-contain rounded-xl bg-popover p-4 text-sm text-popover-foreground shadow-sm [--tw-inset-shadow:var(--specular-top)] ring-1 outline-none data-closed:pointer-events-none sm:max-w-md",
   {
     variants: {
       variant: {

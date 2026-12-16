@@ -99,7 +99,7 @@ export function syncStatusBadgeVariant(
 export function sortAvailableGithubRepos(
   repos: readonly GithubAvailableRepo[],
 ): GithubAvailableRepo[] {
-  return [...repos].sort((a, b) => a.repoFullName.localeCompare(b.repoFullName));
+  return repos.toSorted((a, b) => a.repoFullName.localeCompare(b.repoFullName));
 }
 
 export function ProjectGithubSettingsDialog({

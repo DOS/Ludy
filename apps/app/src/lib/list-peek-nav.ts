@@ -105,7 +105,7 @@ function isOwnerEntry(entry: RegistryEntry, active: Element | null): boolean {
 
   // When focus is outside all containers (for example on document.body), let only the first mounted
   // non-empty queue in DOM order respond so multi-queue screens never open multiple Peek Sheets at once.
-  const ordered = [...nonEmpty].sort((a, b) => {
+  const ordered = nonEmpty.toSorted((a, b) => {
     const elA = a.orderElement();
     const elB = b.orderElement();
     if (!elA || !elB || elA === elB) return 0;

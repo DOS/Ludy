@@ -5739,6 +5739,7 @@ export function createRpcHandler(
         list: os.social.channelSets.list.handler(socialQuery('social.channel_set.list')),
         save: os.social.channelSets.save.handler(socialCommand('social.channel_set.save')),
         remove: os.social.channelSets.remove.handler(socialCommand('social.channel_set.remove')),
+        setQueue: os.social.channelSets.setQueue.handler(socialCommand('social.channel_set.set_queue')),
       },
       brandVoices: {
         list: os.social.brandVoices.list.handler(socialQuery('social.brand_voice.list')),
@@ -5863,6 +5864,7 @@ export function createRpcHandler(
         set: os.social.queues.set.handler(socialCommand('social.queue.set')),
         shuffle: os.social.queues.shuffle.handler(socialCommand('social.queue.shuffle')),
         moveToFront: os.social.queues.moveToFront.handler(socialCommand('social.queue.move_to_front')),
+        followSet: os.social.queues.followSet.handler(socialCommand('social.queue.follow_set')),
       },
     },
     channels: {

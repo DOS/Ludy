@@ -200,7 +200,7 @@ export function compareBoardTasks(
 }
 
 export function sortBoardTasks<T extends Pick<ProjectTaskCard, 'due' | 'createdAt' | 'id'>>(tasks: readonly T[]): T[] {
-  return [...tasks].sort(compareBoardTasks);
+  return tasks.toSorted(compareBoardTasks);
 }
 
 export interface TaskPlacement {

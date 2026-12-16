@@ -116,7 +116,7 @@ export function ManageSection({ launch, canManage, slug }: { launch: AdsLaunchVi
     setAsked(null);
     send(next, () => setRound((n) => n + 1));
   };
-  const changes = [...manage.changes].sort((a, b) => b.requestedAt.localeCompare(a.requestedAt)).slice(0, SHOWN_CHANGES);
+  const changes = manage.changes.toSorted((a, b) => b.requestedAt.localeCompare(a.requestedAt)).slice(0, SHOWN_CHANGES);
   const error = call.error ? (manageErrorText(call.error, root, fmt, manage.currency) ?? errorMessage(call.error)) : null;
   return (
     <section className="space-y-4 rounded-lg border p-4" aria-labelledby={headingId} data-testid="campaign-manage">

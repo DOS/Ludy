@@ -2,7 +2,7 @@
 // Card, Badge, ...) from @ludy/ui directly and these composites from here.
 import { Alert } from '@ludy/ui/components/alert';
 import { Button } from '@ludy/ui/components/button';
-import { Empty as EmptyRoot, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from '@ludy/ui/components/empty';
+import { Empty as EmptyRoot, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@ludy/ui/components/empty';
 import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { Label } from '@ludy/ui/components/label';
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
@@ -94,10 +94,25 @@ export function ScreenTitle({ name }: { name: string }) {
   return null;
 }
 
-export function Empty({ title, hint, action, compact = false }: { title: string; hint?: string | undefined; action?: ReactNode; compact?: boolean }) {
+export function Empty({
+  title,
+  hint,
+  action,
+  icon,
+  compact = false,
+  className,
+}: {
+  title: string;
+  hint?: string | undefined;
+  action?: ReactNode;
+  icon?: ReactNode;
+  compact?: boolean;
+  className?: string | undefined;
+}) {
   return (
-    <EmptyRoot className={cn('border border-dashed', compact ? 'px-4 py-6' : 'px-6 py-12')}>
+    <EmptyRoot className={cn('border border-border/60 bg-muted/25', compact ? 'px-4 py-6' : 'px-6 py-12', className)}>
       <EmptyHeader>
+        {icon ? <EmptyMedia variant="icon">{icon}</EmptyMedia> : null}
         <EmptyTitle className="text-foreground">{title}</EmptyTitle>
         {hint && <EmptyDescription className="text-subtle-foreground">{hint}</EmptyDescription>}
       </EmptyHeader>
@@ -667,12 +682,11 @@ export function PeekSheet({
   const t = useTranslations('common');
   const wide = useMediaQuery(SM_UP);
   const bodyRef = useRef<HTMLDivElement>(null);
-  if (!open) return null;
   const resolvedClose = closeLabel ?? t('close');
   const resolvedPrevious = previousLabel ?? t('peek.previous');
   const resolvedNext = nextLabel ?? t('peek.next');
   return (
-    <Sheet open onOpenChange={(next) => !next && onClose()}>
+    <Sheet open={open} onOpenChange={(next) => !next && onClose()}>
       <SheetContent
         closeLabel={resolvedClose}
         data-peek-sheet={peekId}
