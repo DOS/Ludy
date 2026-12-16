@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type RefObject } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type RefObject } from 'react';
 import { useTranslations } from 'use-intl';
+import { MEETING_TITLE_MAX, cleanTemplateText, type MeetingDetail, type TranscriptRedacted } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
+import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect } from '@ludy/ui/components/native-select';
 import { Skeleton } from '@ludy/ui/components/skeleton';
@@ -54,7 +56,6 @@ import { MeetingTrackerHits } from '../components/meeting-trackers.tsx';
 import { MeetingTranscript, clock } from '../components/meeting-transcript.tsx';
 import { MeetingMiniPlayer } from '../components/meeting-mini-player.tsx';
 import { SmoothDisclosure } from '../components/smooth-disclosure.tsx';
-import type { MeetingDetail, TranscriptRedacted } from '@ludy/kernel-contract';
 import { RecordNotesPanel, notesInstalled } from '../components/notes-panel.tsx';
 import { RoadmapSignalModal } from '../components/roadmap-signal-modal.tsx';
 import { StepUpPrompt } from '../components/two-factor.tsx';
@@ -81,6 +82,216 @@ const STATUS_VARIANTS: Record<string, 'default' | 'secondary' | 'outline' | 'des
   processing: 'secondary',
   error: 'destructive',
 };
+
+export function canRenameMeeting(isRecorder: boolean, orgRole: string | undefined): boolean {
+  return isRecorder && Boolean(orgRole && orgRole !== 'viewer');
+}
+
+export function MeetingTitleRename({
+  meetingId,
+  title,
+  canRename,
+}: {
+  meetingId: string;
+  title: string;
+  canRename: boolean;
+}) {
+  const t = useTranslations('meetings.detail');
+  const [renaming, setRenaming] = useState(false);
+  const [titleDraft, setTitleDraft] = useState(title);
+  const [validationError, setValidationError] = useState<string | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const wasRenamingRef = useRef(false);
+  const wasRenamePendingRef = useRef(false);
+  const prevRef = useRef({ meetingId, title });
+  const errorId = useId();
+
+  const renameMutation = useMutation({
+    mutationFn: (nextTitle: string) => orpc.meetings.rename.call({ meetingId, title: nextTitle }),
+    onSuccess: (res) => {
+      const savedTitle = typeof res?.title === 'string' ? res.title : cleanTemplateText(titleDraft);
+      prevRef.current = { meetingId, title: savedTitle };
+      setTitleDraft(savedTitle);
+      setValidationError(null);
+      setRenaming(false);
+      queryClient.setQueryData<MeetingDetail>(
+        orpc.meetings.get.queryOptions({ input: { meetingId } }).queryKey,
+        (old) => (old ? { ...old, title: savedTitle } : old),
+      );
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.get.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.list.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.actionItems.openList.key() });
+      toast(t('renamed'), 'success');
+    },
+  });
+
+  useEffect(() => {
+    const prev = prevRef.current;
+    if (prev.meetingId !== meetingId || prev.title !== title) {
+      wasRenamingRef.current = false;
+      prevRef.current = { meetingId, title };
+      setTitleDraft(title);
+      setValidationError(null);
+      setRenaming(false);
+      renameMutation.reset();
+    }
+  }, [meetingId, title, renameMutation.reset]);
+
+  useEffect(() => {
+    if (renaming) {
+      wasRenamingRef.current = true;
+      inputRef.current?.focus();
+    } else if (wasRenamingRef.current) {
+      wasRenamingRef.current = false;
+      triggerRef.current?.focus();
+    }
+  }, [renaming]);
+
+  useEffect(() => {
+    if (renameMutation.isPending) {
+      wasRenamePendingRef.current = true;
+    } else if (wasRenamePendingRef.current) {
+      wasRenamePendingRef.current = false;
+      if (renameMutation.error && renaming) {
+        inputRef.current?.focus();
+      }
+    }
+  }, [renameMutation.isPending, renameMutation.error, renaming]);
+
+  if (!canRename) return null;
+
+  const cleaned = cleanTemplateText(titleDraft);
+  const isEmpty = cleaned === '';
+  const isTooLong = cleaned.length > MEETING_TITLE_MAX;
+  const errorText =
+    validationError ??
+    (isTooLong
+      ? t('renameTooLong', { max: String(MEETING_TITLE_MAX) })
+      : renameMutation.error
+        ? errorMessage(renameMutation.error)
+        : null);
+
+  const openRename = () => {
+    setTitleDraft(title);
+    setValidationError(null);
+    renameMutation.reset();
+    setRenaming(true);
+  };
+
+  const cancelRename = () => {
+    if (renameMutation.isPending) return;
+    setTitleDraft(title);
+    setValidationError(null);
+    renameMutation.reset();
+    setRenaming(false);
+  };
+
+  const submitRename = () => {
+    if (renameMutation.isPending) return;
+    if (isEmpty) {
+      setValidationError(t('renameEmpty'));
+      inputRef.current?.focus();
+      return;
+    }
+    if (isTooLong) {
+      setValidationError(t('renameTooLong', { max: String(MEETING_TITLE_MAX) }));
+      inputRef.current?.focus();
+      return;
+    }
+    setValidationError(null);
+    if (cleaned === cleanTemplateText(title)) {
+      setRenaming(false);
+      return;
+    }
+    renameMutation.mutate(cleaned);
+  };
+
+  if (!renaming) {
+    return (
+      <Button
+        ref={triggerRef}
+        type="button"
+        size="sm"
+        variant="ghost"
+        aria-expanded={false}
+        aria-label={t('renameAria', { title })}
+        onClick={openRename}
+        className="max-md:min-h-11"
+        data-testid="meeting-rename-button"
+      >
+        {t('renameButton')}
+      </Button>
+    );
+  }
+
+  return (
+    <form
+      className="flex min-w-0 max-w-full flex-wrap items-center gap-2"
+      data-testid="meeting-rename-form"
+      onSubmit={(e) => {
+        e.preventDefault();
+        submitRename();
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape' && !e.nativeEvent.isComposing && !renameMutation.isPending) {
+          e.preventDefault();
+          e.stopPropagation();
+          cancelRename();
+        }
+      }}
+    >
+      <Input
+        ref={inputRef}
+        aria-label={t('renameInputLabel')}
+        value={titleDraft}
+        maxLength={MEETING_TITLE_MAX + 50}
+        disabled={renameMutation.isPending}
+        aria-invalid={Boolean(errorText) || undefined}
+        {...(errorText ? { 'aria-describedby': errorId } : {})}
+        onChange={(e) => {
+          setTitleDraft(e.target.value);
+          if (validationError) setValidationError(null);
+          if (renameMutation.error) renameMutation.reset();
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+            e.preventDefault();
+            submitRename();
+          }
+        }}
+        className="min-w-44 max-w-full flex-1 sm:w-64 max-md:min-h-11"
+        data-testid="meeting-rename-input"
+      />
+      <Button
+        type="submit"
+        size="sm"
+        loading={renameMutation.isPending}
+        disabled={isEmpty || isTooLong || renameMutation.isPending}
+        className="max-md:min-h-11"
+        data-testid="meeting-rename-save"
+      >
+        {t('renameSave')}
+      </Button>
+      <Button
+        type="button"
+        size="sm"
+        variant="ghost"
+        disabled={renameMutation.isPending}
+        onClick={cancelRename}
+        className="max-md:min-h-11"
+        data-testid="meeting-rename-cancel"
+      >
+        {t('renameCancel')}
+      </Button>
+      {errorText && (
+        <div className="basis-full">
+          <ErrorText id={errorId}>{errorText}</ErrorText>
+        </div>
+      )}
+    </form>
+  );
+}
 
 export function MeetingDetailSkeleton({ label }: { label: string }) {
   return (
@@ -692,6 +903,7 @@ export function MeetingDetailPage() {
   const showLinks = activeTab === 'summary' || activeTab === 'settings';
   const hasSideWorkspace = Boolean(meeting.hasAudio || meeting.hasVideo || hasTranscript || meeting.isRecorder);
   const isTwoColumnDesktop = activeTab === 'summary' && hasSideWorkspace;
+  const allowManualRename = canRenameMeeting(meeting.isRecorder, orgQuery.data?.role);
 
   return (
     <PageCanvas variant="wide" className="min-w-0 space-y-0">
@@ -703,8 +915,9 @@ export function MeetingDetailPage() {
       </div>
       <Tabs value={activeTab} onValueChange={selectTab} className="meetings-detail-root min-w-0 gap-0">
         <EntityHeaderBar
-          className="static z-auto mb-6 max-w-full rounded-xl border border-border px-4 py-2.5 md:px-6"
+          className="static z-auto mb-6 max-w-full rounded-xl border border-border px-4 py-2.5 md:px-6 [&>div:first-child]:max-w-full [&>div:first-child]:flex-wrap [&>div:first-child>div]:min-w-0 [&>div:first-child>div]:max-w-full [&>div:first-child>div]:shrink"
           title={meeting.title}
+          {...(allowManualRename ? { badge: <MeetingTitleRename key={`title-rename-${id}`} meetingId={meeting.id} title={meeting.title} canRename={allowManualRename} /> } : {})}
           tabs={
             <TabsList variant="line" className="h-auto w-full max-w-full flex-wrap justify-start" aria-label={t('detail.tabs.label')}>
               <TabsTrigger value="summary" data-testid="meeting-detail-tab-summary" className="flex-none max-sm:whitespace-normal">
