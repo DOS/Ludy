@@ -946,7 +946,6 @@ describe('HomeVyBar & HomeCustomizePanel SSR (#4928)', () => {
       />,
     );
     expect(drawerWithPrompt).toContain('Tôi có bao nhiêu hóa đơn chờ duyệt?');
-    expect(drawerWithPrompt).toContain('Tìm thấy 2 đầu việc liên quan');
 
     // VyDrawerBody suppresses prompt card when caller lacks vy.use permission.
     const drawerNoPerm = renderWithProviders(

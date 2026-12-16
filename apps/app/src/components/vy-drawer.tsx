@@ -65,7 +65,7 @@ function useTitle() {
       const translate = items as any;
       const text = translate(item.title.key, params);
       if (typeof text === 'string') {
-        if (!text.endsWith(item.title.key)) return text;
+        if (!text.includes(item.title.key)) return text;
       }
     } catch {}
     return t(`fallback.${item.kind}`);
@@ -207,7 +207,7 @@ export function VyDrawerBody({
             
             <TodayMailSetting />
 
-            {matchedTargets.length > 0 && status !== 'ready' && (
+            {matchedTargets.length > 0 && (
                <ProposalSurface proposed={false} className="space-y-2 p-3">
                  <p className="text-sm font-medium text-foreground">{draftText}</p>
                  <div className="flex flex-wrap gap-1.5 pt-1">
@@ -267,7 +267,7 @@ export function VyDrawerBody({
                       {item.amount !== undefined && item.dueAt !== undefined ? ' · ' : ''}
                       {item.dueAt !== undefined ? f.date(item.dueAt) : ''}
                     </span>
-                    <Link to={todayItemPath(slug, item)} params={{ slug }} onClick={onClose} className="font-medium text-primary hover:underline">
+                    <Link to={todayItemPath(slug, item)} onClick={onClose} className="font-medium text-primary hover:underline">
                       {item.kind === 'proposal' ? t('actionApprove') : t('actionView')}
                     </Link>
                  </div>

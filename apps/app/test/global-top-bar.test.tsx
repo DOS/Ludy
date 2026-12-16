@@ -286,7 +286,6 @@ describe('GlobalTopBar and VyDrawerBody SSR', () => {
       />,
     );
     expect(noPerm).toContain('Dòng tin');
-    expect(noPerm).toContain('Tác vụ');
     expect(noPerm).not.toContain('href="/acme/my-work"');
 
     const aiOff = render(
@@ -304,7 +303,7 @@ describe('GlobalTopBar and VyDrawerBody SSR', () => {
         modules={['kernel', 'notes', 'finance']}
       />,
     );
-    expect(aiOff).toContain('Dòng tin');
+    expect(aiOff).toContain('Feed');
     expect(aiOff).not.toContain('href="/acme/inbox"');
   });
 

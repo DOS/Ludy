@@ -453,7 +453,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     void submitMessage();
   };
 
-  useImperativeHandle(ref, () => ({ submitMessage, isStreaming }));
+  useImperativeHandle(ref, () => ({ submitMessage, get isStreaming() { return isStreaming; } }), [submitMessage, isStreaming]);
 
   const handleComposerKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === 'Enter' && !event.shiftKey && !isImeComposing(event)) {
