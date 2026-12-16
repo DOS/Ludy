@@ -1206,6 +1206,10 @@ const notesRoute = createRoute({
     if (!safeModuleInstalled('notes')) return;
     prefetchActiveOrg(params.slug, orpc.notes.notebooks.list.queryOptions({ input: {} }));
     if (deps.view === 'governance' || deps.q) return;
+    // Wait until me.get (role) is already cached (e.g. in-app hover preload) before prefetching notes.list;
+    // on a cold load to /$slug/notes?note=..., prefetching notes.list ahead of me.get lets notes.tsx's summary
+    // placeholder mount <Editor> while role === undefined and lock editorMode to 'preview'.
+    if (!queryClient.getQueryData(orpc.me.get.queryKey())) return;
     const sopFilter = deps.list === 'trash' ? undefined : deps.sop;
     const sopQueryFilter =
       sopFilter === 'sop'
