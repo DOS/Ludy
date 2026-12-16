@@ -327,20 +327,28 @@ function canMatchOpenActionsQueryWithoutRow(input: OpenActionItemsInput | undefi
   return true;
 }
 
-function doesRowMatchOpenActionsInput(
+function doesRowMatchOpenActionsScope(
   row: OpenActionItemRow,
   input: OpenActionItemsInput | undefined,
 ): boolean {
   if (!input) return true;
-  if (input.overdueOnly && !row.overdue) return false;
-  if (input.ownerScope === 'unassigned' && row.whoUserId !== null) return false;
-  if (input.partyId !== undefined && !row.links.some((l) => l.kind === 'party' && l.id === input.partyId)) {
+  if (input.ownerScope === 'unassigned' && (row.assigned || row.whoUserId !== null)) return false;
+  if (
+    input.partyId !== undefined &&
+    !row.links.some((l) => l.kind === 'party' && l.id.toLowerCase() === input.partyId?.toLowerCase())
+  ) {
     return false;
   }
-  if (input.dealId !== undefined && !row.links.some((l) => l.kind === 'deal' && l.id === input.dealId)) {
+  if (
+    input.dealId !== undefined &&
+    !row.links.some((l) => l.kind === 'deal' && l.id.toLowerCase() === input.dealId?.toLowerCase())
+  ) {
     return false;
   }
-  if (input.projectId !== undefined && !row.links.some((l) => l.kind === 'project' && l.id === input.projectId)) {
+  if (
+    input.projectId !== undefined &&
+    !row.links.some((l) => l.kind === 'project' && l.id.toLowerCase() === input.projectId?.toLowerCase())
+  ) {
     return false;
   }
   return true;
@@ -349,7 +357,7 @@ function doesRowMatchOpenActionsInput(
 /**
  * Optimistically removes handled action item IDs from a cached `openList` response while keeping
  * `totalOpen` and `overdueCount` consistent (including across cached pages/views when `removedRows`
- * and `queryInput` are provided) and clamped at 0 (#9220).
+ * and `queryInput` are provided; `overdueOnly` filters rows only, not scope counts) and clamped at 0 (#9220).
  */
 export function removeActionItemsFromCache(
   cache: OpenActionItemsResponse | undefined,
@@ -378,7 +386,7 @@ export function removeActionItemsFromCache(
     for (const row of options.removedRows) {
       if (!ids.has(row.id) || matchedIds.has(row.id)) continue;
       matchedIds.add(row.id);
-      if (doesRowMatchOpenActionsInput(row, options.queryInput)) {
+      if (doesRowMatchOpenActionsScope(row, options.queryInput)) {
         extraCount += 1;
         if (row.overdue) extraOverdueCount += 1;
       }
@@ -426,16 +434,21 @@ export function snapshotMatchesLiveCache(
 ): boolean {
   if (!snapshot) return false;
   const expectedQueries = SNAPSHOT_QUERIES.get(snapshot);
-  if (!expectedQueries || expectedQueries.size === 0 || typeof client.getQueryCache !== 'function') {
+  if (!expectedQueries || typeof client.getQueryCache !== 'function') {
     return true;
   }
+  if (expectedQueries.size === 0) {
+    return snapshot.length === 0;
+  }
   const queryCache = client.getQueryCache();
+  let checked = 0;
   for (const [key] of snapshot) {
     const expected = expectedQueries.get(hashKey(key));
     if (expected === undefined) continue;
-    if (queryCache.find({ queryKey: key, exact: true }) === expected) return true;
+    checked += 1;
+    if (queryCache.find({ queryKey: key, exact: true }) !== expected) return false;
   }
-  return false;
+  return checked > 0;
 }
 
 export function restoreOpenActionCaches(
@@ -1301,11 +1314,17 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
   const bulkRunningRef = useRef(false);
   const activeSlugRef = useRef(slug);
   activeSlugRef.current = slug;
-  const inFlightOptimisticCountRef = useRef(0);
-  const baselineSnapshotRef = useRef<OpenActionListSnapshot | null>(null);
-  const pendingOptimisticIdsRef = useRef<Set<string>>(new Set());
-  const waveConfirmedIdsRef = useRef<Set<string>>(new Set());
-  const waveHandledRowsRef = useRef<Map<string, OpenActionItemRow>>(new Map());
+  const nextWaveIdRef = useRef(0);
+  const activeWaveRef = useRef<{
+    id: number;
+    slug: string;
+    baseline: OpenActionListSnapshot;
+    inFlight: number;
+    settled: boolean;
+    pendingIds: Set<string>;
+    confirmedIds: Set<string>;
+    handledRows: Map<string, OpenActionItemRow>;
+  } | null>(null);
   const acceptedIdsRef = useRef<Set<string>>(new Set());
   const dismissedIdsRef = useRef<Set<string>>(new Set());
   const itemDraftsRef = useRef<Map<string, OpenActionAcceptDraft>>(new Map());
@@ -1328,11 +1347,7 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
     setBulkDismissing(false);
     setPendingBulkDismissCount(0);
     setBulkError(null);
-    inFlightOptimisticCountRef.current = 0;
-    baselineSnapshotRef.current = null;
-    pendingOptimisticIdsRef.current.clear();
-    waveConfirmedIdsRef.current.clear();
-    waveHandledRowsRef.current.clear();
+    activeWaveRef.current = null;
   }, [slug]);
 
   useModulesVersion();
@@ -1426,34 +1441,53 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
     });
   }, []);
 
-  const isSameOrgSession = (snapshot: OpenActionListSnapshot | null, capturedSlug: string): boolean =>
-    activeSlugRef.current === capturedSlug && snapshotMatchesLiveCache(snapshot);
+  type OptimisticWave = NonNullable<typeof activeWaveRef.current>;
 
-  const applyOptimisticRemoval = (rowsToRemove: readonly OpenActionItemRow[]): OpenActionListSnapshot => {
+  const isWaveLive = (wave: OptimisticWave | null): wave is OptimisticWave =>
+    wave !== null && activeSlugRef.current === wave.slug && snapshotMatchesLiveCache(wave.baseline);
+
+  const applyOptimisticRemoval = (rowsToRemove: readonly OpenActionItemRow[]): OptimisticWave => {
     void queryClient.cancelQueries({ queryKey: orpc.meetings.actionItems.openList.key() });
     const currentSnapshot = snapshotOpenActionCaches();
-    if (!baselineSnapshotRef.current) {
-      baselineSnapshotRef.current = currentSnapshot;
-    } else {
-      const seenKeys = new Set(baselineSnapshotRef.current.map(([key]) => hashKey(key)));
-      const baselineQueries = SNAPSHOT_QUERIES.get(baselineSnapshotRef.current);
+    const existingWave = activeWaveRef.current;
+    const canReuseWave =
+      existingWave !== null &&
+      !existingWave.settled &&
+      existingWave.slug === activeSlugRef.current &&
+      snapshotMatchesLiveCache(existingWave.baseline);
+    const wave: OptimisticWave = canReuseWave
+      ? existingWave
+      : {
+          id: (nextWaveIdRef.current += 1),
+          slug: activeSlugRef.current,
+          baseline: currentSnapshot,
+          inFlight: 0,
+          settled: false,
+          pendingIds: new Set<string>(),
+          confirmedIds: new Set<string>(),
+          handledRows: new Map<string, OpenActionItemRow>(),
+        };
+    if (canReuseWave) {
+      const seenKeys = new Set(wave.baseline.map(([key]) => hashKey(key)));
+      const baselineQueries = SNAPSHOT_QUERIES.get(wave.baseline);
       const currentQueries = SNAPSHOT_QUERIES.get(currentSnapshot);
       for (const entry of currentSnapshot) {
         const keyHash = hashKey(entry[0]);
         if (!seenKeys.has(keyHash)) {
-          baselineSnapshotRef.current.push(entry);
+          wave.baseline.push(entry);
           const q = currentQueries?.get(keyHash);
           if (baselineQueries && q !== undefined) baselineQueries.set(keyHash, q);
         }
       }
     }
+    activeWaveRef.current = wave;
     const ids = new Set<string>();
     for (const row of rowsToRemove) {
       ids.add(row.id);
-      waveHandledRowsRef.current.set(row.id, row);
+      wave.handledRows.set(row.id, row);
+      wave.pendingIds.add(row.id);
     }
-    inFlightOptimisticCountRef.current += 1;
-    for (const id of ids) pendingOptimisticIdsRef.current.add(id);
+    wave.inFlight += 1;
     const focusTarget = findOpenActionsFocusTarget(
       sectionRef.current,
       listRef.current,
@@ -1480,47 +1514,42 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
       });
       setOptimisticTick((n) => n + 1);
     });
-    return baselineSnapshotRef.current;
+    return wave;
   };
 
   const rollbackOptimisticRemoval = (
-    snapshot: OpenActionListSnapshot,
+    wave: OptimisticWave,
     revertedIds: readonly string[],
     keepConfirmedIds: readonly string[] = [],
-    capturedSlug: string = activeSlugRef.current,
   ): void => {
+    if (!isWaveLive(wave) || wave.settled) return;
     const revertSet = new Set(revertedIds);
-    for (const id of revertSet) pendingOptimisticIdsRef.current.delete(id);
-    const restoreSource = baselineSnapshotRef.current ?? snapshot;
-    if (!isSameOrgSession(restoreSource, capturedSlug)) return;
+    for (const id of revertSet) wave.pendingIds.delete(id);
     const keepRemoved = new Set<string>();
-    for (const id of pendingOptimisticIdsRef.current) keepRemoved.add(id);
-    for (const id of waveConfirmedIdsRef.current) keepRemoved.add(id);
+    for (const id of wave.pendingIds) keepRemoved.add(id);
+    for (const id of wave.confirmedIds) keepRemoved.add(id);
     for (const id of keepConfirmedIds) keepRemoved.add(id);
     for (const id of revertSet) keepRemoved.delete(id);
-    const activeRows = [...waveHandledRowsRef.current.values()];
+    const activeRows = [...wave.handledRows.values()];
     runOpenActionsTransition(() => {
-      restoreOpenActionCaches(restoreSource, keepRemoved, queryClient, {
+      restoreOpenActionCaches(wave.baseline, keepRemoved, queryClient, {
         removedRows: activeRows,
       });
       setOptimisticTick((n) => n + 1);
     });
   };
 
-  const completeOptimisticBatch = (
-    settledIds: readonly string[],
-    snapshot: OpenActionListSnapshot,
-    capturedSlug: string,
-  ): void => {
-    for (const id of settledIds) pendingOptimisticIdsRef.current.delete(id);
-    if (activeSlugRef.current !== capturedSlug) return;
-    inFlightOptimisticCountRef.current = Math.max(0, inFlightOptimisticCountRef.current - 1);
-    if (inFlightOptimisticCountRef.current === 0) {
-      const sameOrg = snapshotMatchesLiveCache(baselineSnapshotRef.current ?? snapshot);
-      baselineSnapshotRef.current = null;
-      waveConfirmedIdsRef.current.clear();
-      waveHandledRowsRef.current.clear();
-      if (sameOrg) invalidateOpenActionQueries();
+  const completeOptimisticBatch = (wave: OptimisticWave, settledIds: readonly string[]): void => {
+    if (!isWaveLive(wave) || wave.settled) {
+      if (activeWaveRef.current === wave) activeWaveRef.current = null;
+      return;
+    }
+    for (const id of settledIds) wave.pendingIds.delete(id);
+    wave.inFlight = Math.max(0, wave.inFlight - 1);
+    if (wave.inFlight === 0) {
+      wave.settled = true;
+      if (activeWaveRef.current === wave) activeWaveRef.current = null;
+      invalidateOpenActionQueries();
     }
   };
 
@@ -1553,7 +1582,6 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
         ...(row.updatedAt === undefined ? {} : { basedOn: row.updatedAt }),
       }),
     onMutate: (vars) => {
-      const capturedSlug = activeSlugRef.current;
       if (vars.draft) itemDraftsRef.current.set(vars.row.id, vars.draft);
       if (mountedRef.current) {
         setPendingAcceptIds((prev) => {
@@ -1568,15 +1596,14 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
           return next;
         });
       }
-      const snapshot = applyOptimisticRemoval([vars.row]);
-      return { snapshot, capturedSlug };
+      const wave = applyOptimisticRemoval([vars.row]);
+      return { wave };
     },
     onSuccess: (_data, vars, context) => {
-      const capturedSlug = context?.capturedSlug ?? activeSlugRef.current;
-      const sameOrg = isSameOrgSession(context?.snapshot ?? null, capturedSlug);
+      const wave = context?.wave ?? null;
+      if (!isWaveLive(wave)) return;
       itemDraftsRef.current.delete(vars.row.id);
-      if (!sameOrg) return;
-      waveConfirmedIdsRef.current.add(vars.row.id);
+      wave.confirmedIds.add(vars.row.id);
       if (mountedRef.current) {
         markAccepted(vars.row.id);
         setOpenFormIds((prev) => {
@@ -1591,10 +1618,10 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
       toast(t('accept.created'), 'success');
     },
     onError: (error, vars, context) => {
-      const capturedSlug = context?.capturedSlug ?? activeSlugRef.current;
-      const sameOrg = isSameOrgSession(context?.snapshot ?? null, capturedSlug);
-      if (context?.snapshot) {
-        rollbackOptimisticRemoval(context.snapshot, [vars.row.id], [], capturedSlug);
+      const wave = context?.wave ?? null;
+      const sameOrg = isWaveLive(wave);
+      if (wave) {
+        rollbackOptimisticRemoval(wave, [vars.row.id]);
       }
       if (!sameOrg) return;
       if (mountedRef.current) {
@@ -1615,7 +1642,8 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
       toast(errorMessage(error), 'error');
     },
     onSettled: (_data, _error, vars, context) => {
-      if (mountedRef.current && activeSlugRef.current === (context?.capturedSlug ?? activeSlugRef.current)) {
+      const wave = context?.wave ?? null;
+      if (mountedRef.current && wave && activeSlugRef.current === wave.slug) {
         setPendingAcceptIds((prev) => {
           if (!prev.has(vars.row.id)) return prev;
           const next = new Set(prev);
@@ -1623,14 +1651,17 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
           return next;
         });
       }
-      if (context?.snapshot) {
-        completeOptimisticBatch([vars.row.id], context.snapshot, context.capturedSlug);
+      if (wave) {
+        completeOptimisticBatch(wave, [vars.row.id]);
       }
     },
   });
 
   const handleSubmitAccept = (vars: AcceptOpenActionVariables) => {
-    if (pendingOptimisticIdsRef.current.has(vars.row.id)) return;
+    const wave = activeWaveRef.current;
+    if (wave && !wave.settled && wave.slug === activeSlugRef.current && wave.pendingIds.has(vars.row.id)) {
+      return;
+    }
     singleAccept.mutate(vars);
   };
 
@@ -1645,20 +1676,19 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
 
   const runBulkAccept = async (rowsToAccept: readonly OpenActionItemRow[]) => {
     if (bulkRunningRef.current || rowsToAccept.length === 0) return;
-    const capturedSlug = activeSlugRef.current;
     bulkRunningRef.current = true;
     setBulkAccepting(true);
     setPendingBulkAcceptCount(rowsToAccept.length);
     setBulkConfirmOpen(false);
     setBulkError(null);
     const targetIds = rowsToAccept.map((r) => r.id);
-    const snapshot = applyOptimisticRemoval(rowsToAccept);
+    const wave = applyOptimisticRemoval(rowsToAccept);
     const createdIds: string[] = [];
     let skipped = 0;
     let fatalError: unknown = null;
     try {
       for (const row of rowsToAccept) {
-        if (!isSameOrgSession(snapshot, capturedSlug)) break;
+        if (!isWaveLive(wave)) break;
         const seat = row.positions?.length === 1 ? row.positions[0] : null;
         if (!seat || row.title.trim() === '') {
           skipped += 1;
@@ -1684,19 +1714,19 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
         }
       }
     } finally {
-      if (activeSlugRef.current === capturedSlug) bulkRunningRef.current = false;
-      const sameOrg = isSameOrgSession(snapshot, capturedSlug);
+      if (activeSlugRef.current === wave.slug) bulkRunningRef.current = false;
+      const sameOrg = isWaveLive(wave);
       if (sameOrg) {
         for (const id of createdIds) {
           acceptedIdsRef.current.add(id);
-          waveConfirmedIdsRef.current.add(id);
+          wave.confirmedIds.add(id);
         }
         const revertedIds = targetIds.filter((id) => !createdIds.includes(id));
         if (revertedIds.length > 0) {
-          rollbackOptimisticRemoval(snapshot, revertedIds, createdIds, capturedSlug);
+          rollbackOptimisticRemoval(wave, revertedIds, createdIds);
         }
       }
-      if (mountedRef.current && activeSlugRef.current === capturedSlug) {
+      if (mountedRef.current && activeSlugRef.current === wave.slug) {
         setBulkAccepting(false);
         setPendingBulkAcceptCount(0);
         if (sameOrg && createdIds.length > 0) {
@@ -1715,7 +1745,7 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
           setBulkError(fatalError);
         }
       }
-      completeOptimisticBatch(targetIds, snapshot, capturedSlug);
+      completeOptimisticBatch(wave, targetIds);
       if (sameOrg) {
         if (fatalError !== null) {
           if (createdIds.length > 0) {
@@ -1736,20 +1766,19 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
 
   const runBulkDismiss = async (rowsToDismiss: readonly OpenActionItemRow[]) => {
     if (bulkRunningRef.current || rowsToDismiss.length === 0) return;
-    const capturedSlug = activeSlugRef.current;
     bulkRunningRef.current = true;
     setBulkDismissing(true);
     setPendingBulkDismissCount(rowsToDismiss.length);
     setDismissConfirmOpen(false);
     setBulkError(null);
     const targetIds = rowsToDismiss.map((r) => r.id);
-    const snapshot = applyOptimisticRemoval(rowsToDismiss);
+    const wave = applyOptimisticRemoval(rowsToDismiss);
     const dismissedNow: string[] = [];
     const skippedIds: string[] = [];
     let fatalError: unknown = null;
     try {
       for (const row of rowsToDismiss) {
-        if (!isSameOrgSession(snapshot, capturedSlug)) break;
+        if (!isWaveLive(wave)) break;
         try {
           await orpc.meetings.actionItems.dismiss.call({
             itemId: row.id,
@@ -1766,19 +1795,19 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
         }
       }
     } finally {
-      if (activeSlugRef.current === capturedSlug) bulkRunningRef.current = false;
-      const sameOrg = isSameOrgSession(snapshot, capturedSlug);
+      if (activeSlugRef.current === wave.slug) bulkRunningRef.current = false;
+      const sameOrg = isWaveLive(wave);
       if (sameOrg) {
         for (const id of dismissedNow) {
           dismissedIdsRef.current.add(id);
-          waveConfirmedIdsRef.current.add(id);
+          wave.confirmedIds.add(id);
         }
         const revertedIds = targetIds.filter((id) => !dismissedNow.includes(id));
         if (revertedIds.length > 0) {
-          rollbackOptimisticRemoval(snapshot, revertedIds, dismissedNow, capturedSlug);
+          rollbackOptimisticRemoval(wave, revertedIds, dismissedNow);
         }
       }
-      if (mountedRef.current && activeSlugRef.current === capturedSlug) {
+      if (mountedRef.current && activeSlugRef.current === wave.slug) {
         setBulkDismissing(false);
         setPendingBulkDismissCount(0);
         const resolved = [...dismissedNow, ...skippedIds];
@@ -1800,7 +1829,7 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
           setBulkError(fatalError);
         }
       }
-      completeOptimisticBatch(targetIds, snapshot, capturedSlug);
+      completeOptimisticBatch(wave, targetIds);
       if (sameOrg) {
         if (fatalError !== null) {
           if (dismissedNow.length > 0) {

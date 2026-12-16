@@ -440,13 +440,16 @@ describe('MeetingOpenActions UX Overhaul M2a (#9220)', () => {
     await domHarness.teardownScopedDom();
   });
 
-  async function mountOpenActions(locale: 'vi' | 'en' = 'vi'): Promise<FakeDomNode> {
+  async function mountOpenActionsSession(locale: 'vi' | 'en' = 'vi'): Promise<{
+    container: FakeDomNode;
+    rerender: () => void;
+  }> {
     const body = domHarness.installScopedDom();
     const container = new FakeDomNode(1, 'div');
     body.appendChild(container);
     const root = createRoot(container as unknown as Element);
     domHarness.setMountedRoot(root);
-    await act(async () => {
+    const renderTree = () => {
       root.render(
         <QueryClientProvider client={state.queryClient}>
           <IntlProvider locale={locale} messages={catalog(locale)} timeZone="Asia/Ho_Chi_Minh">
@@ -454,9 +457,16 @@ describe('MeetingOpenActions UX Overhaul M2a (#9220)', () => {
           </IntlProvider>
         </QueryClientProvider>,
       );
+    };
+    await act(async () => {
+      renderTree();
       await flushAsync();
     });
-    return container;
+    return { container, rerender: renderTree };
+  }
+
+  async function mountOpenActions(locale: 'vi' | 'en' = 'vi'): Promise<FakeDomNode> {
+    return (await mountOpenActionsSession(locale)).container;
   }
 
   it('computes optimistic cache updates cleanly and clamps counts without negative values', () => {
@@ -490,8 +500,9 @@ describe('MeetingOpenActions UX Overhaul M2a (#9220)', () => {
     expect(clamped?.totalOpen).toBe(0);
     expect(clamped?.overdueCount).toBe(0);
 
-    // Cross-page count updates decrement unfiltered page-1 totals even when the removed row lives on page 2,
-    // while leaving non-matching filtered queries (e.g. overdueOnly: true for a non-overdue item) untouched.
+    // Cross-page & cross-filter count updates decrement page-1 totals even when the removed row lives on page 2,
+    // including overdueOnly: true queries for totalOpen (since backend counts use baseFilterSql without overdueOnly)
+    // while leaving overdueCount untouched for non-overdue removals and ignoring distinct entity filters.
     const page1Base = makeResponse([makeRow({ id: id1, title: 'Trang 1', overdue: true })], { totalOpen: 31, overdueCount: 2 });
     const page2Row = makeRow({ id: '00000000-0000-4000-8000-000000000099', title: 'Trang 2', overdue: true });
     const nonOverduePage2Row = makeRow({ id: '00000000-0000-4000-8000-000000000098', title: 'Trang 2 thường', overdue: false });
@@ -504,11 +515,19 @@ describe('MeetingOpenActions UX Overhaul M2a (#9220)', () => {
     expect(page1Updated?.totalOpen).toBe(30);
     expect(page1Updated?.overdueCount).toBe(1);
 
-    const overdueFilterUntouched = removeActionItemsFromCache(page1Base, [nonOverduePage2Row.id], {
+    const overdueFilterUpdated = removeActionItemsFromCache(page1Base, [nonOverduePage2Row.id], {
       removedRows: [nonOverduePage2Row],
       queryInput: { limit: 30, overdueOnly: true },
     });
-    expect(overdueFilterUntouched).toBe(page1Base);
+    expect(overdueFilterUpdated?.rows).toEqual(page1Base.rows);
+    expect(overdueFilterUpdated?.totalOpen).toBe(30);
+    expect(overdueFilterUpdated?.overdueCount).toBe(2);
+
+    const distinctPartyUntouched = removeActionItemsFromCache(page1Base, [nonOverduePage2Row.id], {
+      removedRows: [nonOverduePage2Row],
+      queryInput: { limit: 30, partyId: '99999999-9999-4999-8999-999999999999' },
+    });
+    expect(distinctPartyUntouched).toBe(page1Base);
   });
 
   it('snapshots and rolls back matching openList caches while ignoring unrelated query keys', () => {
@@ -551,9 +570,15 @@ describe('MeetingOpenActions UX Overhaul M2a (#9220)', () => {
     expect(state.queryClient.getQueryData<OpenActionItemsResponse>(filteredKey)).toEqual(filteredResp);
     expect(state.queryClient.getQueryData(otherKey)).toEqual(otherResp);
 
+    // Partial replacement guard: if even one captured query instance (mainKey) is replaced while filteredKey remains,
+    // snapshotMatchesLiveCache must return false rather than returning true on the remaining key.
+    expect(snapshotMatchesLiveCache(snapshot, state.queryClient)).toBe(true);
+    state.queryClient.removeQueries({ queryKey: mainKey, exact: true });
+    state.queryClient.setQueryData(mainKey, makeResponse([makeRow({ id: '00000000-0000-4000-8000-0000000000aa', title: 'Replaced' })]));
+    expect(snapshotMatchesLiveCache(snapshot, state.queryClient)).toBe(false);
+
     // Cross-org cache clear guard: if queryClient.clear() runs (enterOrg) and another org writes
     // the exact same openList key, restoring org A's snapshot skips the replaced Query instance.
-    expect(snapshotMatchesLiveCache(snapshot, state.queryClient)).toBe(true);
     state.queryClient.clear();
     const orgBResp = makeResponse([makeRow({ id: '00000000-0000-4000-8000-0000000000bb', title: 'Org B item' })]);
     state.queryClient.setQueryData(mainKey, orgBResp);
@@ -585,7 +610,7 @@ describe('MeetingOpenActions UX Overhaul M2a (#9220)', () => {
     expect(body).toBeDefined();
 
     const win = globalThis.window as unknown as {
-      matchMedia?: (query: string) => { matches: boolean };
+      matchMedia?: ((query: string) => { matches: boolean }) | undefined;
     };
     const hadMatchMedia = 'matchMedia' in win;
     const prevMatchMedia = win.matchMedia;
@@ -599,7 +624,7 @@ describe('MeetingOpenActions UX Overhaul M2a (#9220)', () => {
 
       // 2. Supported browser with reduced-motion off: calls startViewTransition and swallows ready rejection.
       const doc = globalThis.document as unknown as {
-        startViewTransition?: (cb: () => void) => { ready: Promise<void> };
+        startViewTransition?: ((cb: () => void) => { ready: Promise<void> }) | undefined;
       };
       const transitionsStarted: number[] = [];
       let rejectedReadyHandled = false;
@@ -862,6 +887,65 @@ describe('MeetingOpenActions UX Overhaul M2a (#9220)', () => {
     // Org B's cache must stay untouched and no Org A error toast should surface.
     expect(state.queryClient.getQueryData<OpenActionItemsResponse>(orgAKey)).toEqual(orgBResp);
     expect(currentToasts()).toHaveLength(0);
+
+    // Same-slug cache wipe while mounted (without changing slug): stale wave must NOT pollute a new wave on the replaced cache.
+    const oldId = '00000000-0000-4000-8000-000000000b23';
+    const freshId = '00000000-0000-4000-8000-000000000b24';
+    const oldResp = makeResponse([makeRow({ id: oldId, title: 'Phiên cũ' })]);
+    const freshResp = makeResponse([makeRow({ id: freshId, title: 'Phiên mới' })]);
+    const gates = new Map<string, { reject: (err: Error) => void }>();
+    let useFresh = false;
+    state.queryClient.clear();
+    state.openHandler = async () => (useFresh ? freshResp : oldResp);
+    state.acceptHandler = (payload) =>
+      new Promise((_resolve, reject) => {
+        gates.set(String(payload.itemId), { reject });
+      });
+
+    const liveSession = await mountOpenActionsSession('vi');
+    const liveContainer = liveSession.container;
+    await waitUntil(() => liveContainer.querySelectorAll('[data-testid="open-action-card"]').length === 1, 'old cache card');
+    const oldBtn = liveContainer.querySelector('[data-testid="open-action-quick-accept"]');
+    await act(async () => {
+      if (oldBtn) clickNode(oldBtn);
+      await flushAsync();
+    });
+
+    // Clear query cache under the same mounted component, re-render to mount fresh queries, and start a fresh mutation.
+    useFresh = true;
+    state.queryClient.clear();
+    await act(async () => {
+      liveSession.rerender();
+      await flushAsync();
+    });
+    await waitUntil(
+      () =>
+        liveContainer.querySelector(
+          `[data-open-action-id="${freshId}"] [data-testid="open-action-quick-accept"]`,
+        ) !== null,
+      'fresh cache card',
+    );
+    const freshBtn = liveContainer.querySelector('[data-testid="open-action-quick-accept"]');
+    await act(async () => {
+      if (freshBtn) clickNode(freshBtn);
+      await flushAsync();
+    });
+    expect(liveContainer.querySelectorAll('[data-testid="open-action-card"]')).toHaveLength(0);
+
+    // Stale failure from old wave must be ignored; fresh wave still rolls back cleanly on its own error.
+    await act(async () => {
+      gates.get(oldId)?.reject(new Error('OLD_WAVE_FAIL'));
+      await flushAsync();
+    });
+    expect(liveContainer.querySelectorAll('[data-testid="open-action-card"]')).toHaveLength(0);
+    expect(currentToasts()).toHaveLength(0);
+
+    await act(async () => {
+      gates.get(freshId)?.reject(new Error('FRESH_WAVE_FAIL'));
+      await flushAsync();
+    });
+    expect(liveContainer.querySelectorAll('[data-testid="open-action-card"]').map((c) => c.getAttribute('data-open-action-id'))).toEqual([freshId]);
+    expect(currentToasts().at(-1)).toMatchObject({ tone: 'error', message: 'FRESH_WAVE_FAIL' });
   });
 
   it('restores skipped DRAFT_STALE items during partial bulk accept success while keeping created items removed', async () => {
