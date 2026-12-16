@@ -8,6 +8,7 @@
 import { fileURLToPath } from 'node:url';
 import { expect, test } from '@playwright/test';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
+import { confirmUnverifiedSignature } from '../lib/inbox.ts';
 import { connectSandboxChannel } from '../lib/social-channels.ts';
 import { nextTotp } from '../lib/totp.ts';
 
