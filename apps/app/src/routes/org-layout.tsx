@@ -821,7 +821,7 @@ export function OrgLayout() {
             )}
           >
             <OrgLeftNotice />
-            {me.isSuccess && !org ? <p className="text-sm text-destructive">{t('notMember')}</p> : <Outlet />}
+            {me.isSuccess && !org ? <p className="text-sm text-destructive">{t('notMember')}</p> : <Outlet key={slug} />}
           </main>
           <CommandPalette
             entries={paletteEntries}
@@ -834,6 +834,7 @@ export function OrgLayout() {
           {canQuickCapture && <QuickCaptureDialog slug={slug} open={quickCaptureOpen} onOpenChange={setQuickCaptureOpen} />}
         </div>
         <VyDrawer
+          key={org?.orgId}
           orgId={org?.orgId}
           slug={slug}
           open={vyDrawerOpen}

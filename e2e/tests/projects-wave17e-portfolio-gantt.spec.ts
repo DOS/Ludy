@@ -190,6 +190,9 @@ test('Wave 17E Portfolio Table + Roadmap Gantt + @Vy Monday Executive Brief + 36
     await expect(textarea).toHaveValue(/- .+\n- .+\n- .+\n- .+\n- .+/, { timeout: 15_000 });
     await expect(dialog.getByTestId('portfolio-brief-kpi-projects')).toContainText('2');
 
+    // Toasts from earlier health updates might be fading out, which fails color contrast.
+    await expect(page.locator('[data-toast]')).toHaveCount(0, { timeout: 10_000 }).catch(() => {});
+
     // Desktop light Axe audit on Brief dialog
     expect(await runAxeAudit(page, 'desktop-light-brief-dialog', false)).toEqual([]);
 

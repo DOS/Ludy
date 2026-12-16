@@ -8062,6 +8062,8 @@ export interface SignEnvelopeAnchorReceiptTable {
   error_message: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  batch_id: string | null;
+  attempt_count: Generated<number>;
 }
 
 /** ludy_sign.envelope_approval_step */

@@ -3,7 +3,7 @@
 // deterministic anomalies + Ly narration, manual adjustment, and 1-click rollup into draft payroll.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
-import { type KeyboardEvent, useEffect, useRef, useState } from 'react';
+import { startTransition, useDeferredValue, useEffect, useRef, useState, type ComponentProps } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   HR_ATTENDANCE_METHODS,
@@ -12,6 +12,9 @@ import {
   type HrAdminAttendanceRow,
   type HrAttendanceAdjust,
   type HrAttendanceAnomaliesBrief,
+  type HrAttendanceCorrectionView,
+  type HrAttendanceExceptionDecide,
+  type HrAttendanceListResult,
   type HrAttendanceMethod,
   type HrAttendanceQrRotateResult,
   type HrAttendanceRollupResult,
@@ -26,7 +29,10 @@ import { Input } from '@ludy/ui/components/input';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Skeleton } from '@ludy/ui/components/skeleton';
+import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { formatMinutesLabel, formatVietnamTime } from '../components/hr-attendance-checkin-card.tsx';
 import { HrAttendanceImportPanel } from '../components/hr-attendance-import-panel.tsx';
 import { HrGeofencePanel } from '../components/hr-geofence-panel.tsx';
@@ -43,10 +49,12 @@ import {
   HrAnnualOvertimeCapPanel,
   HrHolidayCalendarPanel,
 } from '../components/hr-stage11a-holiday-ot-panels.tsx';
-import { DataTable, ErrorText, LoadError, PageCanvas, PageHeader, TableSkeleton } from '../components/ui.tsx';
+import { DataTable, ErrorText, LoadError, PageCanvas, PageHeader } from '../components/ui.tsx';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
-import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { getCurrentOrg } from '../lib/http-fetch.ts';
 import { encodeQrMatrix, qrSvgPath } from '../lib/qr-svg.ts';
+import { toast } from '../lib/toast.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 const VN_OFFSET_MS = 7 * 3_600_000;
@@ -203,6 +211,115 @@ export function buildAttendanceAdjustInput(args: {
   };
 }
 
+/** Optimistically applies an out-of-zone exception decision to a cached monthly attendance result. */
+export function applyOptimisticExceptionDecision(
+  current: HrAttendanceListResult | undefined,
+  logId: string,
+  decision: 'approved' | 'rejected',
+): HrAttendanceListResult | undefined {
+  if (!current) return current;
+  return {
+    ...current,
+    logs: current.logs.map((row) =>
+      row.id === logId
+        ? {
+            ...row,
+            exceptionStatus: decision,
+          }
+        : row,
+    ),
+    anomalies: current.anomalies.map((anomaly) =>
+      anomaly.logId === logId && anomaly.kind === 'out_of_zone'
+        ? {
+            ...anomaly,
+            exceptionStatus: decision,
+          }
+        : anomaly,
+    ),
+  };
+}
+
+// Preserve explicit tab id / aria-selected / active-only aria-controls ordering across SSR and client hydration (#5234).
+function renderTabTriggerButton(
+  id: string,
+  controlsId: string,
+  isActive: boolean,
+  testId: string,
+) {
+  return (props: ComponentProps<'button'>) => {
+    const {
+      id: _ignoredId,
+      'aria-selected': ariaSelected,
+      'aria-controls': _ignoredControls,
+      type: _ignoredType,
+      className,
+      ...rest
+    } = props;
+    return (
+      <button
+        {...rest}
+        type="button"
+        id={id}
+        aria-selected={ariaSelected ?? isActive}
+        aria-controls={isActive ? controlsId : undefined}
+        data-testid={testId}
+        className={className}
+      />
+    );
+  };
+}
+
+function HrAttendanceBodySkeleton() {
+  const tCommon = useTranslations('common');
+  return (
+    <div aria-busy="true" className="space-y-6" data-testid="hr-attendance-body-skeleton">
+      <span className="sr-only">{tCommon('loading')}</span>
+      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+        {[0, 1, 2, 3].map((idx) => (
+          <div key={idx} className="space-y-2 rounded-xl border border-border bg-card px-3 py-2.5">
+            <Skeleton className="h-3.5 w-24" />
+            <Skeleton className="h-6 w-16" />
+          </div>
+        ))}
+      </div>
+      <div className="divide-y divide-border overflow-hidden rounded-xl border bg-card">
+        <div className="flex h-9 items-center gap-4 bg-muted px-3">
+          <Skeleton className="h-3.5 w-32" />
+          <Skeleton className="h-3.5 w-24" />
+          <Skeleton className="h-3.5 w-16" />
+          <Skeleton className="h-3.5 w-16" />
+          <Skeleton className="h-3.5 flex-1" />
+        </div>
+        {[0, 1, 2, 3, 4].map((idx) => (
+          <div key={idx} className="flex h-9 items-center gap-4 px-3">
+            <Skeleton className="h-3.5 w-32" />
+            <Skeleton className="h-3.5 w-24" />
+            <Skeleton className="h-3.5 w-16" />
+            <Skeleton className="h-3.5 w-16" />
+            <Skeleton className="h-5 w-24 rounded-full" />
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function HrAttendanceSkeleton() {
+  const tCommon = useTranslations('common');
+  return (
+    <div aria-busy="true" className="space-y-6" data-testid="hr-attendance-skeleton">
+      <span className="sr-only">{tCommon('loading')}</span>
+      <div className="flex gap-3 border-b border-border pb-2">
+        <Skeleton className="h-7 w-24" />
+        <Skeleton className="h-7 w-24" />
+        <Skeleton className="h-7 w-28" />
+        <Skeleton className="h-7 w-28" />
+      </div>
+      <HrAttendanceBodySkeleton />
+    </div>
+  );
+}
+
 export function HrAttendancePage() {
   const { slug } = useParams({ strict: false }) as { slug?: string };
   const t = useTranslations('hrAttendance');
@@ -213,11 +330,11 @@ export function HrAttendancePage() {
   const [month, setMonth] = useState(() => vietnamMonth(new Date()));
   const [activeTab, setActiveTab] = useState<'attendance' | 'shifts' | 'approvals' | 'timesheet'>(() => {
     if (typeof window !== 'undefined') {
-      const tabParam = new URLSearchParams(window.location.search).get('tab');
+      const tabParam = new URLSearchParams(window.location?.search ?? '').get('tab');
       if (tabParam === 'attendance' || tabParam === 'shifts' || tabParam === 'approvals' || tabParam === 'timesheet') {
         return tabParam;
       }
-      const hash = window.location.hash;
+      const hash = window.location?.hash ?? '';
       if (hash === '#hr-attendance-tabpanel-approvals') return 'approvals';
       if (hash === '#hr-attendance-tabpanel-timesheet') return 'timesheet';
       if (hash === '#hr-attendance-tabpanel-shifts') return 'shifts';
@@ -244,7 +361,29 @@ export function HrAttendancePage() {
   const [adjStatus, setAdjStatus] = useState<'adjusted' | 'present' | 'half_day'>('adjusted');
   const [adjNote, setAdjNote] = useState('');
   const [logSearch, setLogSearch] = useState('');
+  const deferredLogSearch = useDeferredValue(logSearch);
   const [logStatusFilter, setLogStatusFilter] = useState('');
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onHashChange = () => {
+      const hash = window.location?.hash ?? '';
+      if (hash === '#hr-attendance-tabpanel-approvals') setActiveTab('approvals');
+      else if (hash === '#hr-attendance-tabpanel-timesheet') setActiveTab('timesheet');
+      else if (hash === '#hr-attendance-tabpanel-shifts') setActiveTab('shifts');
+      else if (hash === '#hr-attendance-tabpanel-attendance') setActiveTab('attendance');
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
 
   const meQ = useQuery(orpc.me.get.queryOptions());
   const roleHere = meQ.data?.orgs.find((o) => o.slug === slug)?.role;
@@ -302,119 +441,129 @@ export function HrAttendancePage() {
 
   const activeEntityIdRef = useRef('');
   const qrConfigRef = useRef<{ legalEntityId: string; activeConfigId: string | null } | null>(null);
-  const attendanceTabRef = useRef<HTMLButtonElement>(null);
-  const shiftsTabRef = useRef<HTMLButtonElement>(null);
-  const approvalsTabRef = useRef<HTMLButtonElement>(null);
-  const timesheetTabRef = useRef<HTMLButtonElement>(null);
-  const memberApprovalsTabRef = useRef<HTMLButtonElement>(null);
-  const memberShiftsTabRef = useRef<HTMLButtonElement>(null);
-  const memberTimesheetTabRef = useRef<HTMLButtonElement>(null);
-
-  const onTabKeyDown = (
-    e: KeyboardEvent<HTMLButtonElement>,
-    current: 'attendance' | 'shifts' | 'approvals' | 'timesheet',
-  ) => {
-    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight' && e.key !== 'Home' && e.key !== 'End') return;
-    e.preventDefault();
-    const order: readonly ('attendance' | 'shifts' | 'approvals' | 'timesheet')[] = [
-      'attendance',
-      'shifts',
-      'approvals',
-      'timesheet',
-    ];
-    const idx = order.indexOf(current);
-    const next: 'attendance' | 'shifts' | 'approvals' | 'timesheet' =
-      e.key === 'Home'
-        ? 'attendance'
-        : e.key === 'End'
-          ? 'timesheet'
-          : e.key === 'ArrowRight'
-            ? order[(idx + 1) % order.length]!
-            : order[(idx - 1 + order.length) % order.length]!;
-    setActiveTab(next);
-    const refMap = {
-      attendance: attendanceTabRef,
-      shifts: shiftsTabRef,
-      approvals: approvalsTabRef,
-      timesheet: timesheetTabRef,
-    } as const;
-    refMap[next].current?.focus();
-  };
-
-  const onMemberTabKeyDown = (
-    e: KeyboardEvent<HTMLButtonElement>,
-    current: 'approvals' | 'shifts' | 'timesheet',
-    showShifts: boolean,
-    showTimesheet: boolean,
-  ) => {
-    const order: ('approvals' | 'shifts' | 'timesheet')[] = ['approvals'];
-    if (showShifts) order.push('shifts');
-    if (showTimesheet) order.push('timesheet');
-    if (order.length <= 1) return;
-    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight' && e.key !== 'Home' && e.key !== 'End') return;
-    e.preventDefault();
-    const idx = order.indexOf(current);
-    const next =
-      e.key === 'Home'
-        ? order[0]!
-        : e.key === 'End'
-          ? order[order.length - 1]!
-          : e.key === 'ArrowRight'
-            ? order[(idx + 1) % order.length]!
-            : order[(idx - 1 + order.length) % order.length]!;
-    setActiveTab(next);
-    const refMap = {
-      approvals: memberApprovalsTabRef,
-      shifts: memberShiftsTabRef,
-      timesheet: memberTimesheetTabRef,
-    } as const;
-    refMap[next].current?.focus();
-  };
 
   const rotateQr = useMutation({
-    ...orpc.hr.attendance.qr.rotate.mutationOptions(),
-    onSuccess: async (rotated) => {
-      if (shouldApplyRotatedQr(activeEntityIdRef.current, rotated.legalEntityId)) {
-        const previousConfigId =
-          qrConfigRef.current?.legalEntityId === rotated.legalEntityId
-            ? qrConfigRef.current.activeConfigId
-            : null;
-        setRotatedQr({ ...rotated, previousConfigId });
-        setCopiedUrl(false);
+    mutationFn: (vars: Parameters<typeof client.hr.attendance.qr.rotate>[0]) =>
+      client.hr.attendance.qr.rotate(vars),
+    onMutate: () => ({ startedOrg: getCurrentOrg() }),
+    onSuccess: async (rotated, _vars, ctx) => {
+      if (ctx && ctx.startedOrg !== getCurrentOrg()) return;
+      if (mountedRef.current) {
+        if (shouldApplyRotatedQr(activeEntityIdRef.current, rotated.legalEntityId)) {
+          const previousConfigId =
+            qrConfigRef.current?.legalEntityId === rotated.legalEntityId
+              ? qrConfigRef.current.activeConfigId
+              : null;
+          setRotatedQr({ ...rotated, previousConfigId });
+          setCopiedUrl(false);
+        }
+        toast(t('toastQrRotated'), 'success');
       }
       await refreshAttendance();
+    },
+    onError: (err, _vars, ctx) => {
+      if (!mountedRef.current || (ctx && ctx.startedOrg !== getCurrentOrg())) return;
+      toast(t('toastActionFailed', { message: errorMessage(err) }), 'error');
     },
   });
 
   const askLy = useMutation({
-    ...orpc.hr.attendance.anomaliesBrief.mutationOptions(),
-    onSuccess: (data) => {
-      setLyBrief(data);
+    mutationFn: (vars: Parameters<typeof client.hr.attendance.anomaliesBrief>[0]) =>
+      client.hr.attendance.anomaliesBrief(vars),
+    onMutate: () => ({ startedOrg: getCurrentOrg() }),
+    onSuccess: (briefData, _vars, ctx) => {
+      if (!mountedRef.current || (ctx && ctx.startedOrg !== getCurrentOrg())) return;
+      setLyBrief(briefData);
+    },
+    onError: (err, _vars, ctx) => {
+      if (!mountedRef.current || (ctx && ctx.startedOrg !== getCurrentOrg())) return;
+      toast(t('toastActionFailed', { message: errorMessage(err) }), 'error');
     },
   });
 
   const saveAdjust = useMutation({
-    ...orpc.hr.attendance.adjust.mutationOptions(),
-    onSuccess: async () => {
-      setAdjustOpen(false);
-      setEditingRow(null);
-      setAdjNote('');
+    mutationFn: (vars: HrAttendanceAdjust) => client.hr.attendance.adjust(vars),
+    onMutate: () => ({ startedOrg: getCurrentOrg() }),
+    onSuccess: async (_res, _vars, ctx) => {
+      if (ctx && ctx.startedOrg !== getCurrentOrg()) return;
+      if (mountedRef.current) {
+        setAdjustOpen(false);
+        setEditingRow(null);
+        setAdjNote('');
+        toast(t('toastAdjustSaved'), 'success');
+      }
       await refreshAttendance();
+    },
+    onError: (err, _vars, ctx) => {
+      if (!mountedRef.current || (ctx && ctx.startedOrg !== getCurrentOrg())) return;
+      toast(t('toastActionFailed', { message: errorMessage(err) }), 'error');
     },
   });
 
   const decideExceptionMut = useMutation({
-    ...orpc.hr.attendance.decideException.mutationOptions(),
-    onSuccess: async () => {
+    mutationFn: (vars: HrAttendanceExceptionDecide) => client.hr.attendance.decideException(vars),
+    onMutate: async (vars) => {
+      const startedOrg = getCurrentOrg();
+      await queryClient.cancelQueries({ queryKey: orpc.hr.attendance.list.key() });
+      if (getCurrentOrg() !== startedOrg) {
+        return {
+          startedOrg,
+          previousLists: [] as Array<readonly [readonly unknown[], HrAttendanceListResult | undefined]>,
+        };
+      }
+      const previousLists = queryClient.getQueriesData<HrAttendanceListResult>({
+        queryKey: orpc.hr.attendance.list.key(),
+      });
+      queryClient.setQueriesData<HrAttendanceListResult>(
+        { queryKey: orpc.hr.attendance.list.key() },
+        (old) => applyOptimisticExceptionDecision(old, vars.logId, vars.decision),
+      );
+      return { startedOrg, previousLists };
+    },
+    onError: (err, _vars, ctx) => {
+      const sameOrg = !ctx || ctx.startedOrg === getCurrentOrg();
+      if (sameOrg && ctx) {
+        for (const [key, prev] of ctx.previousLists) {
+          queryClient.setQueryData(key, prev);
+        }
+      }
+      if (!mountedRef.current || !sameOrg) return;
+      toast(t('toastActionFailed', { message: errorMessage(err) }), 'error');
+    },
+    onSuccess: (_res, vars, ctx) => {
+      if (!mountedRef.current || (ctx && ctx.startedOrg !== getCurrentOrg())) return;
+      toast(
+        vars.decision === 'approved' ? t('toastExceptionApproved') : t('toastExceptionRejected'),
+        'success',
+      );
+    },
+    onSettled: async (_res, _err, _vars, ctx) => {
+      if (ctx && ctx.startedOrg !== getCurrentOrg()) return;
       await refreshAttendance();
     },
   });
 
   const rollupMut = useMutation({
-    ...orpc.hr.attendance.rollupToPayroll.mutationOptions(),
-    onSuccess: async (data) => {
-      setRollupResult(data);
+    mutationFn: (vars: Parameters<typeof client.hr.attendance.rollupToPayroll>[0]) =>
+      client.hr.attendance.rollupToPayroll(vars),
+    onMutate: () => ({ startedOrg: getCurrentOrg() }),
+    onSuccess: async (rollupRes, _vars, ctx) => {
+      if (ctx && ctx.startedOrg !== getCurrentOrg()) return;
+      if (mountedRef.current) {
+        setRollupResult(rollupRes);
+        toast(
+          t('rollupDone', {
+            updated: String(rollupRes.updatedCount),
+            skipped: String(rollupRes.skippedEmployeeCount),
+          }),
+          'success',
+        );
+      }
       await queryClient.invalidateQueries({ queryKey: orpc.hr.payroll.key() });
+    },
+    onError: (err, _vars, ctx) => {
+      if (!mountedRef.current || (ctx && ctx.startedOrg !== getCurrentOrg())) return;
+      toast(t('toastActionFailed', { message: errorMessage(err) }), 'error');
     },
   });
 
@@ -425,6 +574,18 @@ export function HrAttendancePage() {
   qrConfigRef.current = data
     ? { legalEntityId: data.legalEntityId, activeConfigId: data.qrConfig.activeConfigId }
     : null;
+  const correctionsSummaryQ = useQuery({
+    ...orpc.hr.attendance.corrections.list.queryOptions({
+      input: {
+        month,
+        ...(activeEntityId ? { legalEntityId: activeEntityId } : {}),
+        limit: 100,
+      },
+    }),
+    enabled: canManage && (activeTab === 'attendance' || !listQ.isPending),
+    retry: false,
+    staleTime: 15_000,
+  });
   const scopedEmployees: readonly HrEmployeeSummary[] = (employeesQ.data ?? []).filter(
     (e) => (e.status === 'active' || e.id === adjEmpId) && (!activeEntityId || e.legalEntityId === activeEntityId),
   );
@@ -448,19 +609,19 @@ export function HrAttendancePage() {
 
   if (meQ.isError || meQ.error) {
     return (
-      <div className="space-y-6">
+      <PageCanvas>
         <PageHeader title={t('title')} subtitle={t('subtitle')} />
         <LoadError error={meQ.error} refetch={meQ.refetch} isFetching={meQ.isFetching} />
-      </div>
+      </PageCanvas>
     );
   }
 
   if (meQ.isPending) {
     return (
-      <div className="space-y-6">
+      <PageCanvas>
         <PageHeader title={t('title')} subtitle={t('subtitle')} />
-        <TableSkeleton rows={5} columns={6} />
-      </div>
+        <HrAttendanceSkeleton />
+      </PageCanvas>
     );
   }
 
@@ -479,114 +640,103 @@ export function HrAttendancePage() {
             ? 'timesheet'
             : 'approvals';
       return (
-        <div className="space-y-6">
+        <PageCanvas>
           <PageHeader title={t('title')} subtitle={t('subtitle')} />
-          <div className="flex flex-wrap gap-2" role="tablist" aria-label={t('title')}>
-            <Button
-              ref={memberApprovalsTabRef}
-              id="hr-attendance-member-tab-approvals"
-              type="button"
-              role="tab"
-              aria-selected={effectiveMemberTab === 'approvals'}
-              aria-controls={effectiveMemberTab === 'approvals' ? 'hr-attendance-member-tabpanel-approvals' : undefined}
-              tabIndex={effectiveMemberTab === 'approvals' ? 0 : -1}
-              variant={effectiveMemberTab === 'approvals' ? 'default' : 'outline'}
-              size="sm"
-              className={PHONE_TARGET}
-              onClick={() => setActiveTab('approvals')}
-              onKeyDown={(e) => onMemberTabKeyDown(e, 'approvals', showShifts, showTimesheet)}
-              data-testid="hr-attendance-tab-approvals"
-            >
-              {t('approvalsTab')}
-            </Button>
-            {showShifts && (
-              <Button
-                ref={memberShiftsTabRef}
-                id="hr-attendance-member-tab-shifts"
-                type="button"
-                role="tab"
-                aria-selected={effectiveMemberTab === 'shifts'}
-                aria-controls={effectiveMemberTab === 'shifts' ? 'hr-attendance-member-tabpanel-shifts' : undefined}
-                tabIndex={effectiveMemberTab === 'shifts' ? 0 : -1}
-                variant={effectiveMemberTab === 'shifts' ? 'default' : 'outline'}
-                size="sm"
-                className={PHONE_TARGET}
-                onClick={() => setActiveTab('shifts')}
-                onKeyDown={(e) => onMemberTabKeyDown(e, 'shifts', showShifts, showTimesheet)}
-                data-testid="hr-attendance-tab-shifts"
+          <Tabs
+            value={effectiveMemberTab}
+            onValueChange={(next) => setActiveTab(next as 'approvals' | 'shifts' | 'timesheet')}
+            className="space-y-6"
+            data-testid="hr-attendance-member-tabs"
+          >
+            <div className="-mb-1 overflow-x-auto pb-1 print:hidden">
+              <TabsList
+                variant="line"
+                aria-label={t('title')}
+                className="w-max min-w-full justify-start border-b border-border"
               >
-                {t('shiftsTab')}
-              </Button>
+                <TabsTrigger
+                  id="hr-attendance-member-tab-approvals"
+                  value="approvals"
+                  className={`flex-none px-3 ${PHONE_TARGET}`}
+                  render={renderTabTriggerButton(
+                    'hr-attendance-member-tab-approvals',
+                    'hr-attendance-member-tabpanel-approvals',
+                    effectiveMemberTab === 'approvals',
+                    'hr-attendance-tab-approvals',
+                  )}
+                >
+                  {t('approvalsTab')}
+                </TabsTrigger>
+                {showShifts && (
+                  <TabsTrigger
+                    id="hr-attendance-member-tab-shifts"
+                    value="shifts"
+                    className={`flex-none px-3 ${PHONE_TARGET}`}
+                    render={renderTabTriggerButton(
+                      'hr-attendance-member-tab-shifts',
+                      'hr-attendance-member-tabpanel-shifts',
+                      effectiveMemberTab === 'shifts',
+                      'hr-attendance-tab-shifts',
+                    )}
+                  >
+                    {t('shiftsTab')}
+                  </TabsTrigger>
+                )}
+                {showTimesheet && (
+                  <TabsTrigger
+                    id="hr-attendance-member-tab-timesheet"
+                    value="timesheet"
+                    className={`flex-none px-3 ${PHONE_TARGET}`}
+                    render={renderTabTriggerButton(
+                      'hr-attendance-member-tab-timesheet',
+                      'hr-attendance-member-tabpanel-timesheet',
+                      effectiveMemberTab === 'timesheet',
+                      'hr-attendance-tab-timesheet',
+                    )}
+                  >
+                    {t('timesheetFreezeTab')}
+                  </TabsTrigger>
+                )}
+              </TabsList>
+            </div>
+            <TabsContent id="hr-attendance-member-tabpanel-approvals" value="approvals">
+              <HrApprovalHubPanel canManage={false} />
+            </TabsContent>
+            {showShifts && l1RosterQ.data && (
+              <TabsContent id="hr-attendance-member-tabpanel-shifts" value="shifts">
+                <HrShiftsPanel legalEntityId={l1RosterQ.data.legalEntityId} canManageOrgRoster={false} />
+              </TabsContent>
             )}
             {showTimesheet && (
-              <Button
-                ref={memberTimesheetTabRef}
-                id="hr-attendance-member-tab-timesheet"
-                type="button"
-                role="tab"
-                aria-selected={effectiveMemberTab === 'timesheet'}
-                aria-controls={effectiveMemberTab === 'timesheet' ? 'hr-attendance-member-tabpanel-timesheet' : undefined}
-                tabIndex={effectiveMemberTab === 'timesheet' ? 0 : -1}
-                variant={effectiveMemberTab === 'timesheet' ? 'default' : 'outline'}
-                size="sm"
-                className={PHONE_TARGET}
-                onClick={() => setActiveTab('timesheet')}
-                onKeyDown={(e) => onMemberTabKeyDown(e, 'timesheet', showShifts, showTimesheet)}
-                data-testid="hr-attendance-tab-timesheet"
-              >
-                {t('timesheetFreezeTab')}
-              </Button>
+              <TabsContent id="hr-attendance-member-tabpanel-timesheet" value="timesheet">
+                <HrTimesheetFreezePanel
+                  legalEntityId={l1TimesheetQ.data?.legalEntityId ?? l1RosterQ.data?.legalEntityId}
+                  month={month}
+                  isAdmin={false}
+                  onMonthChange={setMonth}
+                />
+              </TabsContent>
             )}
-          </div>
-          {effectiveMemberTab === 'shifts' && l1RosterQ.data ? (
-            <div
-              id="hr-attendance-member-tabpanel-shifts"
-              role="tabpanel"
-              aria-labelledby="hr-attendance-member-tab-shifts"
-            >
-              <HrShiftsPanel legalEntityId={l1RosterQ.data.legalEntityId} canManageOrgRoster={false} />
-            </div>
-          ) : effectiveMemberTab === 'timesheet' && showTimesheet ? (
-            <div
-              id="hr-attendance-member-tabpanel-timesheet"
-              role="tabpanel"
-              aria-labelledby="hr-attendance-member-tab-timesheet"
-            >
-              <HrTimesheetFreezePanel
-                legalEntityId={l1TimesheetQ.data?.legalEntityId ?? l1RosterQ.data?.legalEntityId}
-                month={month}
-                isAdmin={false}
-                onMonthChange={setMonth}
-              />
-            </div>
-          ) : (
-            <div
-              id="hr-attendance-member-tabpanel-approvals"
-              role="tabpanel"
-              aria-labelledby="hr-attendance-member-tab-approvals"
-            >
-              <HrApprovalHubPanel canManage={false} />
-            </div>
-          )}
-        </div>
+          </Tabs>
+        </PageCanvas>
       );
     }
     return (
-      <div className="space-y-6">
+      <PageCanvas>
         <PageHeader title={t('title')} subtitle={t('subtitle')} />
         <div data-testid="hr-attendance-forbidden">
           <ErrorText>{t('forbidden')}</ErrorText>
         </div>
-      </div>
+      </PageCanvas>
     );
   }
 
   if (listQ.isError && !data) {
     return (
-      <div className="space-y-6">
+      <PageCanvas>
         <PageHeader title={t('title')} subtitle={t('subtitle')} />
         <LoadError error={listQ.error} refetch={listQ.refetch} isFetching={listQ.isFetching} />
-      </div>
+      </PageCanvas>
     );
   }
 
@@ -600,7 +750,7 @@ export function HrAttendancePage() {
     : null;
 
   const checkInLink =
-    visibleRotatedQr && slug && typeof window !== 'undefined'
+    visibleRotatedQr && slug && typeof window !== 'undefined' && window.location?.origin
       ? `${window.location.origin}/${slug}/hr/my#qr=${encodeURIComponent(visibleRotatedQr.secret)}`
       : visibleRotatedQr?.secret ?? '';
 
@@ -636,6 +786,12 @@ export function HrAttendancePage() {
 
   const logs = data?.logs ?? [];
   const anomalies = data?.anomalies ?? [];
+  const correctionRows: readonly HrAttendanceCorrectionView[] = correctionsSummaryQ.data ?? [];
+  const pendingCorrectionsCount = correctionRows.filter(
+    (c) => c.status === 'pending' || c.status === 'pending_l1' || c.status === 'pending_final',
+  ).length;
+  const currentMonthRollup =
+    rollupResult && rollupResult.month === month ? rollupResult : null;
 
   return (
     <PageCanvas>
@@ -697,7 +853,7 @@ export function HrAttendancePage() {
               <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 text-sm">
                 <Checkbox
                   checked={anomaliesOnly}
-                  onCheckedChange={(checked) => setAnomaliesOnly(Boolean(checked))}
+                  onCheckedChange={(checked) => startTransition(() => setAnomaliesOnly(Boolean(checked)))}
                   data-testid="hr-attendance-anomalies-only"
                 />
                 <span>{t('anomaliesOnly')}</span>
@@ -709,120 +865,136 @@ export function HrAttendancePage() {
 
       {entitiesQ.isError && <LoadError error={entitiesQ.error} refetch={entitiesQ.refetch} isFetching={entitiesQ.isFetching} />}
 
-      <div className="flex flex-wrap gap-2 print:hidden" role="tablist" aria-label={t('title')}>
-        <Button
-          ref={attendanceTabRef}
-          id="hr-attendance-tab-attendance"
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'attendance'}
-          aria-controls={activeTab === 'attendance' ? 'hr-attendance-tabpanel-attendance' : undefined}
-          tabIndex={activeTab === 'attendance' ? 0 : -1}
-          variant={activeTab === 'attendance' ? 'default' : 'outline'}
-          size="sm"
-          className={PHONE_TARGET}
-          onClick={() => setActiveTab('attendance')}
-          onKeyDown={(e) => onTabKeyDown(e, 'attendance')}
-          data-testid="hr-attendance-tab-attendance"
-        >
-          {t('attendanceTab')}
-        </Button>
-        <Button
-          ref={shiftsTabRef}
-          id="hr-attendance-tab-shifts"
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'shifts'}
-          aria-controls={activeTab === 'shifts' ? 'hr-attendance-tabpanel-shifts' : undefined}
-          tabIndex={activeTab === 'shifts' ? 0 : -1}
-          variant={activeTab === 'shifts' ? 'default' : 'outline'}
-          size="sm"
-          className={PHONE_TARGET}
-          onClick={() => setActiveTab('shifts')}
-          onKeyDown={(e) => onTabKeyDown(e, 'shifts')}
-          data-testid="hr-attendance-tab-shifts"
-        >
-          {t('shiftsTab')}
-        </Button>
-        <Button
-          ref={approvalsTabRef}
-          id="hr-attendance-tab-approvals"
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'approvals'}
-          aria-controls={activeTab === 'approvals' ? 'hr-attendance-tabpanel-approvals' : undefined}
-          tabIndex={activeTab === 'approvals' ? 0 : -1}
-          variant={activeTab === 'approvals' ? 'default' : 'outline'}
-          size="sm"
-          className={PHONE_TARGET}
-          onClick={() => setActiveTab('approvals')}
-          onKeyDown={(e) => onTabKeyDown(e, 'approvals')}
-          data-testid="hr-attendance-tab-approvals"
-        >
-          {t('approvalsTab')}
-        </Button>
-        <Button
-          ref={timesheetTabRef}
-          id="hr-attendance-tab-timesheet"
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'timesheet'}
-          aria-controls={activeTab === 'timesheet' ? 'hr-attendance-tabpanel-timesheet' : undefined}
-          tabIndex={activeTab === 'timesheet' ? 0 : -1}
-          variant={activeTab === 'timesheet' ? 'default' : 'outline'}
-          size="sm"
-          className={PHONE_TARGET}
-          onClick={() => setActiveTab('timesheet')}
-          onKeyDown={(e) => onTabKeyDown(e, 'timesheet')}
-          data-testid="hr-attendance-tab-timesheet"
-        >
-          {t('timesheetFreezeTab')}
-        </Button>
-      </div>
+      <Tabs
+        value={activeTab}
+        onValueChange={(next) => setActiveTab(next as 'attendance' | 'shifts' | 'approvals' | 'timesheet')}
+        className="space-y-6"
+        data-testid="hr-attendance-tabs"
+      >
+        <div className="-mb-1 overflow-x-auto pb-1 print:hidden">
+          <TabsList
+            variant="line"
+            aria-label={t('title')}
+            className="w-max min-w-full justify-start border-b border-border"
+          >
+            <TabsTrigger
+              id="hr-attendance-tab-attendance"
+              value="attendance"
+              className={`flex-none px-3 ${PHONE_TARGET}`}
+              render={renderTabTriggerButton(
+                'hr-attendance-tab-attendance',
+                'hr-attendance-tabpanel-attendance',
+                activeTab === 'attendance',
+                'hr-attendance-tab-attendance',
+              )}
+            >
+              {t('attendanceTab')}
+            </TabsTrigger>
+            <TabsTrigger
+              id="hr-attendance-tab-shifts"
+              value="shifts"
+              className={`flex-none px-3 ${PHONE_TARGET}`}
+              render={renderTabTriggerButton(
+                'hr-attendance-tab-shifts',
+                'hr-attendance-tabpanel-shifts',
+                activeTab === 'shifts',
+                'hr-attendance-tab-shifts',
+              )}
+            >
+              {t('shiftsTab')}
+            </TabsTrigger>
+            <TabsTrigger
+              id="hr-attendance-tab-approvals"
+              value="approvals"
+              className={`flex-none px-3 ${PHONE_TARGET}`}
+              render={renderTabTriggerButton(
+                'hr-attendance-tab-approvals',
+                'hr-attendance-tabpanel-approvals',
+                activeTab === 'approvals',
+                'hr-attendance-tab-approvals',
+              )}
+            >
+              {t('approvalsTab')}
+            </TabsTrigger>
+            <TabsTrigger
+              id="hr-attendance-tab-timesheet"
+              value="timesheet"
+              className={`flex-none px-3 ${PHONE_TARGET}`}
+              render={renderTabTriggerButton(
+                'hr-attendance-tab-timesheet',
+                'hr-attendance-tabpanel-timesheet',
+                activeTab === 'timesheet',
+                'hr-attendance-tab-timesheet',
+              )}
+            >
+              {t('timesheetFreezeTab')}
+            </TabsTrigger>
+          </TabsList>
+        </div>
 
-      {activeTab === 'approvals' ? (
-        <div
-          id="hr-attendance-tabpanel-approvals"
-          role="tabpanel"
-          aria-labelledby="hr-attendance-tab-approvals"
-          className="space-y-6"
-        >
+        <TabsContent id="hr-attendance-tabpanel-approvals" value="approvals" className="space-y-6">
           <HrApprovalHubPanel
             legalEntityId={activeEntityId}
             canManage={true}
             onChanged={refreshAttendance}
           />
           <HrChatSettingsPanel canManage={true} />
-        </div>
-      ) : activeTab === 'shifts' ? (
-        <div
-          id="hr-attendance-tabpanel-shifts"
-          role="tabpanel"
-          aria-labelledby="hr-attendance-tab-shifts"
-        >
+        </TabsContent>
+
+        <TabsContent id="hr-attendance-tabpanel-shifts" value="shifts">
           <HrShiftsPanel legalEntityId={activeEntityId} canManageOrgRoster={true} />
-        </div>
-      ) : activeTab === 'timesheet' ? (
-        <div
-          id="hr-attendance-tabpanel-timesheet"
-          role="tabpanel"
-          aria-labelledby="hr-attendance-tab-timesheet"
-        >
+        </TabsContent>
+
+        <TabsContent id="hr-attendance-tabpanel-timesheet" value="timesheet">
           <HrTimesheetFreezePanel
             legalEntityId={activeEntityId}
             month={month}
             isAdmin={true}
             onMonthChange={setMonth}
           />
-        </div>
-      ) : (
-        <div
-          id="hr-attendance-tabpanel-attendance"
-          role="tabpanel"
-          aria-labelledby="hr-attendance-tab-attendance"
-          className="space-y-6"
-        >
-          {listQ.isLoading && <TableSkeleton rows={5} columns={6} />}
+        </TabsContent>
+
+        <TabsContent id="hr-attendance-tabpanel-attendance" value="attendance" className="space-y-6">
+          {listQ.isLoading && !data ? (
+            <HrAttendanceBodySkeleton />
+          ) : (
+            <StatStrip columns={4} className="print:hidden" data-testid="hr-attendance-stat-strip">
+              <StatCard
+                density="compact"
+                label={t('stats.logs')}
+                value={f.number(logs.length)}
+              />
+              <StatCard
+                density="compact"
+                label={t('stats.anomalies')}
+                value={f.number(anomalies.length)}
+                delta={anomalies.length > 0 ? t('stats.needsReview') : t('stats.allClear')}
+                deltaTone={anomalies.length > 0 ? 'negative' : 'positive'}
+                active={anomaliesOnly}
+                onClick={() => startTransition(() => setAnomaliesOnly((prev) => !prev))}
+              />
+              <StatCard
+                density="compact"
+                label={t('stats.pendingCorrections')}
+                value={correctionsSummaryQ.data ? f.number(pendingCorrectionsCount) : '-'}
+              />
+              <StatCard
+                density="compact"
+                label={t('stats.rollupStatus')}
+                value={
+                  draftRunsForMonth.length > 0
+                    ? t('stats.draftRunsCount', { count: draftRunsForMonth.length })
+                    : t('stats.noDraftRun')
+                }
+                delta={
+                  currentMonthRollup
+                    ? t('stats.lastRollupUpdated', { count: currentMonthRollup.updatedCount })
+                    : undefined
+                }
+                deltaTone={currentMonthRollup ? 'positive' : 'neutral'}
+              />
+            </StatStrip>
+          )}
           {listQ.isError && <LoadError error={listQ.error} refetch={listQ.refetch} isFetching={listQ.isFetching} />}
 
           {/* Office QR Management */}
@@ -855,10 +1027,10 @@ export function HrAttendancePage() {
 
         {visibleRotatedQr && qrSvg && (
           <div
-            className="flex flex-wrap items-center gap-6 rounded-lg border border-border bg-muted/20 p-4 print:border-0 print:bg-transparent print:p-0"
+            className="flex flex-wrap items-center gap-6 rounded-lg bg-muted/30 p-4 print:bg-transparent print:p-0"
             data-testid="hr-attendance-qr-poster"
           >
-            <div className="rounded-lg border border-border bg-image-surface p-3 text-foreground dark:text-background">
+            <div className="rounded-lg bg-image-surface p-3 text-foreground dark:text-background">
               <svg
                 viewBox={qrSvg.viewBox}
                 className="h-44 w-44"
@@ -892,6 +1064,7 @@ export function HrAttendancePage() {
                       try {
                         await navigator.clipboard.writeText(checkInLink);
                         setCopiedUrl(true);
+                        toast(t('toastQrCopied'), 'success');
                       } catch {
                         // Ignore denied clipboard permissions cleanly.
                       }
@@ -965,7 +1138,7 @@ export function HrAttendancePage() {
         )}
 
         {lyBrief && (
-          <div className="rounded-md border border-border bg-muted/20 p-3 text-sm space-y-1" data-testid="hr-attendance-ly-brief">
+          <div className="space-y-1 rounded-md bg-muted/30 p-3 text-sm" data-testid="hr-attendance-ly-brief">
             {lyBrief.summary && <p className="font-medium">{lyBrief.summary}</p>}
             {(lyBrief.pendingCorrections?.length ?? 0) > 0 && (
               <p className="text-xs font-medium text-foreground" data-testid="hr-attendance-ly-corrections-summary">
@@ -1023,29 +1196,39 @@ export function HrAttendancePage() {
         legalEntityId={activeEntityId}
         onChanged={refreshAttendance}
       />
-      <HrCompOffLedgerPanel
-        legalEntityId={activeEntityId}
-        employees={scopedEmployees}
-      />
+      {/* Keep layout/paint containment without content-visibility size locking so expanded forms/tables never overflow siblings at 360px (#9372). */}
+      <div className="min-w-0 [contain:layout_style_paint] print:[contain:none]">
+        <HrCompOffLedgerPanel
+          legalEntityId={activeEntityId}
+          employees={scopedEmployees}
+        />
+      </div>
 
       {/* Stage 11A: Org Holiday & Compensatory Calendar + Annual 200h/300h Overtime Cap Tracker */}
-      <HrHolidayCalendarPanel
-        key={`holiday:${activeEntityId || 'default'}`}
-        legalEntityId={activeEntityId}
-        year={Number(month.slice(0, 4))}
-        onChanged={refreshAttendance}
-      />
-      <HrAnnualOvertimeCapPanel
-        key={`otcap:${activeEntityId || 'default'}`}
-        legalEntityId={activeEntityId}
-        year={Number(month.slice(0, 4))}
-        onChanged={refreshAttendance}
-      />
+      <div className="min-w-0 [contain:layout_style_paint] print:[contain:none]">
+        <HrHolidayCalendarPanel
+          key={`holiday:${activeEntityId || 'default'}`}
+          legalEntityId={activeEntityId}
+          year={Number(month.slice(0, 4))}
+          onChanged={refreshAttendance}
+        />
+      </div>
+      <div className="min-w-0 [contain:layout_style_paint] print:[contain:none]">
+        <HrAnnualOvertimeCapPanel
+          key={`otcap:${activeEntityId || 'default'}`}
+          legalEntityId={activeEntityId}
+          year={Number(month.slice(0, 4))}
+          onChanged={refreshAttendance}
+        />
+      </div>
 
       {/* Year-End Leave Carry-Over, Q1 Expiry & Payout Settlement (Stage 11B) */}
-      <HrLeaveCarryoverPanel legalEntityId={activeEntityId || undefined} />
+      <div className="min-w-0 [contain:layout_style_paint] print:[contain:none]">
+        <HrLeaveCarryoverPanel legalEntityId={activeEntityId || undefined} />
+      </div>
 
       {/* Monthly Rollup to Draft Payroll */}
+      <div className="min-w-0 [contain:layout_style_paint] print:[contain:none]">
       <Card className="block space-y-4 p-4 print:hidden" data-testid="hr-attendance-rollup-card">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
@@ -1150,6 +1333,7 @@ export function HrAttendancePage() {
           </div>
         )}
       </Card>
+      </div>
 
       {/* Attendance Logs & Manual Adjustment */}
       {importOpen && (
@@ -1194,7 +1378,7 @@ export function HrAttendancePage() {
 
         {adjustOpen && (
           <form
-            className="rounded-lg border border-border bg-muted/20 p-4 space-y-3"
+            className="space-y-3 rounded-lg bg-muted/30 p-4"
             onSubmit={(e) => {
               e.preventDefault();
               if (!adjEmpId || !adjDate) return;
@@ -1369,7 +1553,10 @@ export function HrAttendancePage() {
               filters={
                 <NativeSelect
                   value={effectiveStatusFilter}
-                  onChange={(e) => setLogStatusFilter(e.target.value)}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    startTransition(() => setLogStatusFilter(next));
+                  }}
                   aria-label={t('colStatus')}
                   className={PHONE_SELECT_TARGET}
                   data-testid="hr-attendance-logs-status-filter"
@@ -1385,7 +1572,7 @@ export function HrAttendancePage() {
               hasActiveFilters={logSearch.trim() !== '' || effectiveStatusFilter !== ''}
               onClearAll={() => {
                 setLogSearch('');
-                setLogStatusFilter('');
+                startTransition(() => setLogStatusFilter(''));
               }}
               clearLabel={t('filter.clearFilters')}
             />
@@ -1399,7 +1586,7 @@ export function HrAttendancePage() {
           const effectiveStatusFilter = logStatusFilter !== '' && availableStatuses.includes(logStatusFilter as typeof logs[number]['status']) ? logStatusFilter : '';
           const filteredLogs = logs.filter((row) => {
             if (effectiveStatusFilter !== '' && row.status !== effectiveStatusFilter) return false;
-            const q = logSearch.trim().toLowerCase();
+            const q = deferredLogSearch.trim().toLowerCase();
             if (q !== '' && !row.employeeName.toLowerCase().includes(q)) return false;
             return true;
           });
@@ -1520,7 +1707,15 @@ export function HrAttendancePage() {
                           type="button"
                           size="sm"
                           variant="outline"
-                          loading={decideExceptionMut.isPending}
+                          loading={
+                            decideExceptionMut.isPending &&
+                            decideExceptionMut.variables?.logId === row.id &&
+                            decideExceptionMut.variables?.decision === 'approved'
+                          }
+                          disabled={
+                            decideExceptionMut.isPending &&
+                            decideExceptionMut.variables?.logId === row.id
+                          }
                           className={PHONE_TARGET}
                           aria-label={t('approveExceptionAria', { name: row.employeeName, date: row.workDate })}
                           onClick={() => decideExceptionMut.mutate({ logId: row.id, decision: 'approved' })}
@@ -1532,7 +1727,15 @@ export function HrAttendancePage() {
                           type="button"
                           size="sm"
                           variant="ghost"
-                          loading={decideExceptionMut.isPending}
+                          loading={
+                            decideExceptionMut.isPending &&
+                            decideExceptionMut.variables?.logId === row.id &&
+                            decideExceptionMut.variables?.decision === 'rejected'
+                          }
+                          disabled={
+                            decideExceptionMut.isPending &&
+                            decideExceptionMut.variables?.logId === row.id
+                          }
                           className={PHONE_TARGET}
                           aria-label={t('rejectExceptionAria', { name: row.employeeName, date: row.workDate })}
                           onClick={() => decideExceptionMut.mutate({ logId: row.id, decision: 'rejected' })}
@@ -1561,8 +1764,8 @@ export function HrAttendancePage() {
           );
         })()}
       </Card>
-        </div>
-      )}
+        </TabsContent>
+      </Tabs>
     </PageCanvas>
   );
 }

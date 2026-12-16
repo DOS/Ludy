@@ -4,7 +4,7 @@
 // only: the server, the database's policies and the menu all say so. Every read of this data is a sensitive query that leaves an audit row first, so the screen asks once and
 // never refetches by itself (no refetch on focus, no polling).
 import { useMutation, useQueries, useQuery } from '@tanstack/react-query';
-import { useEffect, useRef, useState, type FormEvent, type Ref } from 'react';
+import { startTransition, useEffect, useRef, useState, type FormEvent, type ReactNode, type Ref } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   HR_CONTRACT_FORMS,
@@ -96,7 +96,18 @@ import { HrTeamDirectoryWorkspace, HrTeammateOverlapAlert } from '../components/
 import { signEnvelopePollMs, useSignAppEnabled } from '../components/quote-sign-handoff.tsx';
 import { StepUpPrompt } from '../components/two-factor.tsx';
 import { DateInput, datesBlockSave, hasInvalidDate } from '../components/date-input.tsx';
-import { DataTable, Empty, ErrorText, fieldControl, FieldError, focusFirstInvalid, LoadError, MoneyText, PageCanvas, PageHeader, TableSkeleton, useFieldErrors } from '../components/ui.tsx';
+import {
+  handleOptimisticQueueError,
+  isSameOrgContext,
+  prepareOptimisticQueueMutation,
+  useMountedRef,
+} from '../components/hr/hr-optimistic-queue.ts';
+import {
+  EmployeeDetailSkeleton,
+  HrDataTableSkeleton,
+  QueueCardsSkeleton,
+} from '../components/hr/hr-skeletons.tsx';
+import { DataTable, Empty, ErrorText, fieldControl, FieldError, focusFirstInvalid, LoadError, MoneyText, PageCanvas, PageHeader, useFieldErrors } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
 import { useListPeekNav } from '../lib/list-peek-nav.ts';
@@ -107,6 +118,8 @@ const refresh = () => queryClient.invalidateQueries({ queryKey: orpc.hr.key() })
 // A sensitive read leaves an audit row each time: the screen reads once and again only after its own change.
 const ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
 const NUM = 'text-right font-sans tabular-nums whitespace-nowrap';
+const PHONE_TARGET = 'max-md:min-h-11';
+const PHONE_SELECT_TARGET = 'max-md:min-h-11 [&_select]:max-md:min-h-11';
 
 export interface TermsState {
   effectiveFrom: string;
@@ -451,7 +464,7 @@ export function TermsFields({
             <FieldError id={`${id}-scheduled-hours`}>
               {scheduledHoursInvalid ? t('scheduledHoursPerDayError') : null}
             </FieldError>
-            <p id={`${id}-scheduled-hours-hint`} className="text-xs text-subtle-foreground">
+            <p id={`${id}-scheduled-hours-hint`} className="text-xs text-muted-foreground">
               {t('scheduledHoursPerDayHint')}
             </p>
           </div>
@@ -487,14 +500,16 @@ export function TermsFields({
           type="button"
           variant="outline"
           size="sm"
+          className={PHONE_TARGET}
           aria-expanded={expanded}
+          aria-pressed={expanded}
           onClick={() => setExpanded((v) => !v)}
           data-testid="hr-contract-details-toggle"
         >
           {t('contractDetailsToggle')}
         </Button>
         {expanded && (
-          <div className="grid gap-3 rounded-md border p-3 sm:grid-cols-3" data-testid="hr-contract-details-panel">
+          <div className="grid gap-3 rounded-md bg-muted/30 p-3 sm:grid-cols-3" data-testid="hr-contract-details-panel">
             <div className="space-y-1">
               <Label htmlFor={`${id}-contract-form`}>{t('contractForm')}</Label>
               <NativeSelect
@@ -528,7 +543,7 @@ export function TermsFields({
                 onChange={(v) => onChange({ contractEndOn: v })}
               />
               {derivedEnd && (
-                <p className="text-xs text-subtle-foreground" data-testid="hr-contract-auto-end">
+                <p className="text-xs text-muted-foreground" data-testid="hr-contract-auto-end">
                   {t('autoContractEndHint', { date: f.date(derivedEnd) })}
                 </p>
               )}
@@ -675,7 +690,13 @@ function DepartmentManagerSelect({
   const setManager = useMutation({
     mutationFn: (managerUserId: string | null) =>
       client.hr.departments.setManager({ departmentId: department.id, managerUserId }),
-    onSuccess: refresh,
+    onSuccess: async () => {
+      await refresh();
+      toast(t('toast.departmentManagerUpdated'));
+    },
+    onError: (err) => {
+      toast(errorMessage(err), 'error');
+    },
   });
   return (
     <div className="space-y-1 sm:col-span-3">
@@ -683,6 +704,7 @@ function DepartmentManagerSelect({
       <div className="flex flex-wrap items-center gap-2">
         <NativeSelect
           id="hr-dept-edit-manager"
+          className={PHONE_SELECT_TARGET}
           value={department.managerUserId ?? ''}
           disabled={setManager.isPending}
           onChange={(e) => setManager.mutate(e.target.value || null)}
@@ -751,6 +773,10 @@ export function DepartmentsSection({
       setNewName('');
       setNewCode('');
       setNewPayFunction('admin');
+      toast(t('toast.departmentAdded'));
+    },
+    onError: (err) => {
+      toast(errorMessage(err), 'error');
     },
   });
 
@@ -768,6 +794,10 @@ export function DepartmentsSection({
     onSuccess: async (_data, draft) => {
       await refresh();
       setEditing((current) => clearEditingDepartmentOnComplete(current, draft.id));
+      toast(t('toast.departmentUpdated'));
+    },
+    onError: (err) => {
+      toast(errorMessage(err), 'error');
     },
   });
 
@@ -776,6 +806,10 @@ export function DepartmentsSection({
     onSuccess: async (_data, departmentId) => {
       await refresh();
       setEditing((current) => clearEditingDepartmentOnComplete(current, departmentId));
+      toast(t('toast.departmentArchived'));
+    },
+    onError: (err) => {
+      toast(errorMessage(err), 'error');
     },
   });
 
@@ -790,10 +824,10 @@ export function DepartmentsSection({
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 className="text-base font-medium text-foreground">{t('departments.title')}</h2>
-          <p className="text-xs text-subtle-foreground">{t('departments.subtitle')}</p>
+          <p className="text-xs text-muted-foreground">{t('departments.subtitle')}</p>
         </div>
         <div className="flex flex-wrap items-center gap-3">
-          <label className="flex min-h-11 cursor-pointer items-center gap-1.5 text-xs text-subtle-foreground">
+          <label className="flex min-h-11 cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
             <Checkbox
               checked={showArchived}
               onCheckedChange={(checked) => onShowArchivedChange(Boolean(checked))}
@@ -804,6 +838,7 @@ export function DepartmentsSection({
           <Button
             variant="outline"
             size="sm"
+            className={PHONE_TARGET}
             disabled={adding}
             onClick={() => {
               if (!updateDept.isPending) updateDept.reset();
@@ -818,7 +853,7 @@ export function DepartmentsSection({
       </div>
 
       {adding && (
-        <div className="mt-4 grid gap-3 rounded-md border p-3 sm:grid-cols-3" data-testid="hr-department-add-form">
+        <div className="mt-4 grid gap-3 rounded-md bg-muted/30 p-3 sm:grid-cols-3" data-testid="hr-department-add-form">
           {entityList.length > 1 && (
             <div className="space-y-1">
               <Label htmlFor="hr-dept-add-legal-entity">{t('legalEntity')}</Label>
@@ -855,7 +890,7 @@ export function DepartmentsSection({
               onChange={(e) => setNewCode(e.target.value)}
               data-testid="hr-dept-add-code"
             />
-            <p className="text-xs text-subtle-foreground">{t('departments.codeHint')}</p>
+            <p className="text-xs text-muted-foreground">{t('departments.codeHint')}</p>
           </div>
           <div className="space-y-1">
             <Label htmlFor="hr-dept-add-function">{t('departments.defaultPayFunction')}</Label>
@@ -880,6 +915,7 @@ export function DepartmentsSection({
           <div className="flex flex-wrap gap-2 sm:col-span-3">
             <Button
               size="sm"
+              className={PHONE_TARGET}
               loading={createDept.isPending}
               disabled={newName.trim() === '' || !deptCodeOk(newCode)}
               onClick={() => createDept.mutate()}
@@ -887,7 +923,7 @@ export function DepartmentsSection({
             >
               {t('save')}
             </Button>
-            <Button size="sm" variant="ghost" onClick={() => setAdding(false)}>
+            <Button size="sm" variant="ghost" className={PHONE_TARGET} onClick={() => setAdding(false)}>
               {t('cancel')}
             </Button>
           </div>
@@ -895,7 +931,7 @@ export function DepartmentsSection({
       )}
 
       {editing && (
-        <div className="mt-4 grid gap-3 rounded-md border p-3 sm:grid-cols-3" data-testid="hr-department-edit-form">
+        <div className="mt-4 grid gap-3 rounded-md bg-muted/30 p-3 sm:grid-cols-3" data-testid="hr-department-edit-form">
           <div className="space-y-1">
             <Label htmlFor="hr-dept-edit-name">{t('departments.name')}</Label>
             <Input
@@ -943,6 +979,7 @@ export function DepartmentsSection({
           <div className="flex flex-wrap gap-2 sm:col-span-3">
             <Button
               size="sm"
+              className={PHONE_TARGET}
               loading={updateDept.isPending && updateDept.variables?.id === editing.id}
               disabled={editing.name.trim() === '' || !deptCodeOk(editing.code) || !editChanged || updateDept.isPending}
               onClick={() => updateDept.mutate(editing)}
@@ -953,6 +990,7 @@ export function DepartmentsSection({
             <Button
               size="sm"
               variant="ghost"
+              className={PHONE_TARGET}
               onClick={() => {
                 if (!updateDept.isPending) updateDept.reset();
                 setEditing(null);
@@ -971,14 +1009,14 @@ export function DepartmentsSection({
 
       {loading ? (
         <div className="mt-3">
-          <TableSkeleton columns={5} />
+          <HrDataTableSkeleton columns={5} rows={3} testId="hr-departments-skeleton" />
         </div>
       ) : error ? (
         <div className="mt-3">
           <ErrorText>{errorMessage(error)}</ErrorText>
         </div>
       ) : departments.length === 0 ? (
-        <p className="mt-3 text-sm text-subtle-foreground" data-testid="hr-departments-empty">
+        <p className="mt-3 text-sm text-muted-foreground" data-testid="hr-departments-empty">
           {t('departments.emptyHint')}
         </p>
       ) : (
@@ -1032,6 +1070,7 @@ export function DepartmentsSection({
                       <Button
                         variant="ghost"
                         size="sm"
+                        className={PHONE_TARGET}
                         disabled={archiveDept.isPending && archiveDept.variables === d.id}
                         onClick={() => {
                           if (!updateDept.isPending) updateDept.reset();
@@ -1053,6 +1092,7 @@ export function DepartmentsSection({
                       <Button
                         variant="ghost"
                         size="sm"
+                        className={PHONE_TARGET}
                         disabled={updateDept.isPending && updateDept.variables?.id === d.id}
                         loading={archiveDept.isPending && archiveDept.variables === d.id}
                         onClick={() => archiveDept.mutate(d.id)}
@@ -1206,7 +1246,7 @@ function ClearStoredCheckbox({
   testId?: string;
 }) {
   return (
-    <label className="flex min-h-11 cursor-pointer items-center gap-1.5 text-xs text-subtle-foreground">
+    <label className="flex min-h-11 cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
       <Checkbox checked={checked} onCheckedChange={(v) => onChange(Boolean(v))} data-testid={testId} />
       {label}
     </label>
@@ -1551,12 +1591,12 @@ export function EditForm({
           </div>
         </>
       )}
-      <p className="text-xs text-subtle-foreground sm:col-span-2">{t('editHint')}</p>
+      <p className="text-xs text-muted-foreground sm:col-span-2">{t('editHint')}</p>
       <div className="flex flex-wrap gap-2 sm:col-span-2">
-        <Button type="submit" loading={pending} disabled={!hasChange} data-testid="hr-edit-save">
+        <Button type="submit" className={PHONE_TARGET} loading={pending} disabled={!hasChange} data-testid="hr-edit-save">
           {t('save')}
         </Button>
-        <Button type="button" variant="ghost" onClick={onCancel} data-testid="hr-edit-cancel">
+        <Button type="button" variant="ghost" className={PHONE_TARGET} onClick={onCancel} data-testid="hr-edit-cancel">
           {t('cancel')}
         </Button>
       </div>
@@ -1643,6 +1683,9 @@ export function AddForm({
       toast(t('createdToast', { name: createdName }));
       if (onSaved) onSaved();
       else onClose();
+    },
+    onError: (err) => {
+      toast(errorMessage(err), 'error');
     },
   });
   const id = 'hr-add';
@@ -1802,7 +1845,7 @@ export function AddForm({
           {t('isForeignWorker')}
         </label>
         {isForeign && (
-          <div className="grid gap-3 rounded-md border p-3 sm:col-span-2 sm:grid-cols-2" data-testid="hr-add-foreign-section">
+          <div className="grid gap-3 rounded-md bg-muted/30 p-3 sm:col-span-2 sm:grid-cols-2" data-testid="hr-add-foreign-section">
             <label className="flex min-h-11 cursor-pointer items-center gap-2 text-sm sm:col-span-2">
               <Checkbox
                 checked={workPermitExempt}
@@ -1854,7 +1897,7 @@ export function AddForm({
           }}
         />
       </div>
-      <p className={inSheet ? 'text-xs text-subtle-foreground' : 'mt-2 text-xs text-subtle-foreground'}>{t('sealedHint')}</p>
+      <p className={inSheet ? 'text-xs text-muted-foreground' : 'mt-2 text-xs text-muted-foreground'}>{t('sealedHint')}</p>
       {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
     </>
   );
@@ -2017,18 +2060,33 @@ export function Detail({
     }
   };
   const t8 = useTranslations('hrStage8d.offboarding');
-  const run = <V,>(fn: (v: V) => Promise<unknown>, after?: () => void) => ({
+  const run = <V,>(fn: (v: V) => Promise<unknown>, toastMessage: string, after?: () => void) => ({
     mutationFn: fn,
     onSuccess: async () => {
-      await refresh();
+      const invalidation = refresh();
+      toast(toastMessage, 'success', { holdUntil: invalidation });
+      await invalidation;
       after?.();
     },
+    onError: (err: Error) => {
+      if (!isStepUpRequired(err)) toast(errorMessage(err), 'error');
+    },
   });
-  const addTerms = useMutation(run(() => client.hr.payroll.employments.add({ employeeId, ...buildEmploymentPayload(terms) }), () => setTerms(blankTerms())));
+  const addTerms = useMutation(
+    run(
+      () => client.hr.payroll.employments.add({ employeeId, ...buildEmploymentPayload(terms) }),
+      t('toast.termsAdded'),
+      () => setTerms(blankTerms()),
+    ),
+  );
   const downloadContractPdf = useMutation({
     mutationFn: (termsId: string) => client.hr.employee.contractPdf({ employeeId, termsId }),
     onSuccess: (result) => {
       triggerContractPdfDownload(result);
+      toast(t('toast.contractPdfDownloaded'));
+    },
+    onError: (err) => {
+      toast(errorMessage(err), 'error');
     },
   });
   const contractErrors = previewContractCheck(terms).filter((item) => item.severity === 'error');
@@ -2044,10 +2102,16 @@ export function Detail({
           ...(dep.identityNumber.trim() ? { identityNumber: dep.identityNumber.trim() } : {}),
           ...(dep.taxCode.trim() ? { taxCode: dep.taxCode.trim() } : {}),
         }),
+      t('toast.dependentAdded'),
       () => setDep((s) => ({ ...s, name: '', birthDate: '', identityNumber: '', taxCode: '' })),
     ),
   );
-  const endDependent = useMutation(run((dependentId: string) => client.hr.payroll.dependents.end({ dependentId, endedOn: vietnamToday() })));
+  const endDependent = useMutation(
+    run(
+      (dependentId: string) => client.hr.payroll.dependents.end({ dependentId, endedOn: vietnamToday() }),
+      t('toast.dependentEnded'),
+    ),
+  );
   const endEmployee = useMutation(
     run(
       () =>
@@ -2056,6 +2120,7 @@ export function Detail({
           endedOn,
           ...(assetOverrideNote.trim() ? { assetOverrideNote: assetOverrideNote.trim() } : {}),
         }),
+      t('toast.employeeEnded'),
       () => setAssetOverrideNote(''),
     ),
   );
@@ -2068,26 +2133,43 @@ export function Detail({
   const saveEdit = useMutation(
     run(
       (draft: EditEmployeeDraft) => client.hr.payroll.employees.edit(buildEditPayload(employeeId, draft)),
+      t('toast.employeeUpdated'),
       () => setEdit(null),
     ),
   );
   const year = Number(vietnamToday().slice(0, 4));
-  const authorize = useMutation(run((authorized: boolean) => client.hr.payroll.employees.finalization({ employeeId, year, authorized })));
-  const linkMember = useMutation(run((userId: string | null) => client.hr.payroll.employees.linkMember({ employeeId, userId })));
+  const authorize = useMutation(
+    run(
+      (authorized: boolean) => client.hr.payroll.employees.finalization({ employeeId, year, authorized }),
+      t('toast.authorizationUpdated'),
+    ),
+  );
+  const linkMember = useMutation(
+    run(
+      (userId: string | null) => client.hr.payroll.employees.linkMember({ employeeId, userId }),
+      t('toast.memberLinkUpdated'),
+    ),
+  );
   const linkableMembers = members.filter((m) => m.role !== 'viewer');
-  const erase = useMutation(run(() => client.hr.payroll.employees.erase({ employeeId }), () => setConfirmErase(false)));
-  if (q.isPending) return <TableSkeleton columns={3} />;
+  const erase = useMutation(
+    run(
+      () => client.hr.payroll.employees.erase({ employeeId }),
+      t('toast.employeeErased'),
+      () => setConfirmErase(false),
+    ),
+  );
+  if (q.isPending) return <EmployeeDetailSkeleton />;
   if (q.error) return <LoadError error={q.error} refetch={q.refetch} isFetching={q.isFetching} />;
   const e = q.data;
   const active = e.status === 'active' && !e.erased;
-  const none = <span className="text-subtle-foreground">{t('none')}</span>;
+  const none = <span className="text-muted-foreground">{t('none')}</span>;
   return (
     <Card className="mb-6 block p-4" data-testid="hr-employee-detail">
       <div className="flex items-center justify-between gap-2">
         <h2 ref={headingRef} tabIndex={-1} className="text-base font-medium text-foreground outline-none">
           {t('detailTitle', { name: e.displayName })}
         </h2>
-        <Button variant="ghost" size="sm" onClick={onClose}>
+        <Button variant="ghost" size="sm" className={PHONE_TARGET} onClick={onClose}>
           {t('close')}
         </Button>
       </div>
@@ -2097,26 +2179,27 @@ export function Detail({
         </div>
       )}
       {e.erased ? (
-        <p className="mt-2 text-sm text-subtle-foreground" data-testid="hr-employee-erased">
+        <p className="mt-2 text-sm text-muted-foreground" data-testid="hr-employee-erased">
           {t('erasedNote')}
         </p>
       ) : (
         <dl className="mt-3 grid gap-2 text-sm sm:grid-cols-2">
           <div>
-            <dt className="text-subtle-foreground">{t('departments.field')}</dt>
+            <dt className="text-muted-foreground">{t('departments.field')}</dt>
             <dd data-testid="hr-employee-department">{e.departmentName ?? none}</dd>
           </div>
           <div>
-            <dt className="text-subtle-foreground">{t('jobTitle')}</dt>
+            <dt className="text-muted-foreground">{t('jobTitle')}</dt>
             <dd data-testid="hr-employee-job-title">{e.jobTitle ?? none}</dd>
           </div>
           <div>
-            <dt className="text-subtle-foreground">{t('linkedMember')}</dt>
+            <dt className="text-muted-foreground">{t('linkedMember')}</dt>
             <dd data-testid="hr-employee-linked-member">
               {active && linkableMembers.length > 0 ? (
                 <div className="mt-1 space-y-1">
                   <NativeSelect
                     aria-label={t('linkedMember')}
+                    className={PHONE_SELECT_TARGET}
                     value={e.linkedUserId ?? ''}
                     disabled={linkMember.isPending}
                     onChange={(ev) => linkMember.mutate(ev.target.value || null)}
@@ -2134,7 +2217,7 @@ export function Detail({
                       </NativeSelectOption>
                     ))}
                   </NativeSelect>
-                  <p className="text-xs text-subtle-foreground">{t('linkedMemberHint')}</p>
+                  <p className="text-xs text-muted-foreground">{t('linkedMemberHint')}</p>
                   {linkMember.error && <ErrorText>{errorMessage(linkMember.error)}</ErrorText>}
                 </div>
               ) : (
@@ -2143,41 +2226,41 @@ export function Detail({
             </dd>
           </div>
           <div>
-            <dt className="text-subtle-foreground">{t('address')}</dt>
+            <dt className="text-muted-foreground">{t('address')}</dt>
             <dd>{e.address ?? none}</dd>
           </div>
           <div>
-            <dt className="text-subtle-foreground">{t('identityNumber')}</dt>
+            <dt className="text-muted-foreground">{t('identityNumber')}</dt>
             <dd data-testid="hr-employee-identity">{e.identityNumber === null ? none : shown ? e.identityNumber : '••••••••'}</dd>
           </div>
           <div>
-            <dt className="text-subtle-foreground">{t('accountNumber')}</dt>
+            <dt className="text-muted-foreground">{t('accountNumber')}</dt>
             <dd data-testid="hr-employee-account">{e.accountNumber === null ? none : shown ? e.accountNumber : '••••••••'}</dd>
             {(e.identityNumber !== null || e.accountNumber !== null || e.taxCode !== null || e.insuranceNumber !== null) && (
-              <Button variant="ghost" size="sm" className="mt-1" onClick={() => setShown((v) => !v)} data-testid="hr-employee-reveal">
+              <Button variant="ghost" size="sm" className="mt-1 max-md:min-h-11" aria-pressed={shown} onClick={() => setShown((v) => !v)} data-testid="hr-employee-reveal">
                 {shown ? t('hideNumbers') : t('showNumbers')}
               </Button>
             )}
           </div>
           <div>
-            <dt className="text-subtle-foreground">{t('bankName')}</dt>
+            <dt className="text-muted-foreground">{t('bankName')}</dt>
             <dd data-testid="hr-employee-bank">{e.bankCode === null ? none : (bankByCode(e.bankCode)?.shortName ?? e.bankCode)}</dd>
           </div>
           <div>
-            <dt className="text-subtle-foreground">{t('birthDate')}</dt>
+            <dt className="text-muted-foreground">{t('birthDate')}</dt>
             <dd data-testid="hr-employee-birth">{e.birthDate === null ? none : f.date(e.birthDate)}</dd>
           </div>
           <div>
-            <dt className="text-subtle-foreground">{t('taxCode')}</dt>
+            <dt className="text-muted-foreground">{t('taxCode')}</dt>
             <dd data-testid="hr-employee-tax">{e.taxCode === null ? none : shown ? e.taxCode : '••••••••'}</dd>
           </div>
           <div>
-            <dt className="text-subtle-foreground">{t('insuranceNumber')}</dt>
+            <dt className="text-muted-foreground">{t('insuranceNumber')}</dt>
             <dd data-testid="hr-employee-insurance">{e.insuranceNumber === null ? none : shown ? e.insuranceNumber : '••••••••'}</dd>
           </div>
           {e.isForeign && (
             <div>
-              <dt className="text-subtle-foreground">{t('workPermitStatus')}</dt>
+              <dt className="text-muted-foreground">{t('workPermitStatus')}</dt>
               <dd data-testid="hr-employee-work-permit">
                 {e.workPermitExempt
                   ? t('workPermitExemptTag')
@@ -2187,7 +2270,7 @@ export function Detail({
           )}
           {e.endedOn && (
             <div>
-              <dt className="text-subtle-foreground">{t('endedOn')}</dt>
+              <dt className="text-muted-foreground">{t('endedOn')}</dt>
               <dd>{f.date(e.endedOn)}</dd>
             </div>
           )}
@@ -2209,6 +2292,7 @@ export function Detail({
               type="button"
               variant="ghost"
               size="sm"
+              className={PHONE_TARGET}
               onClick={() => setEdit(blankEditDraft())}
               data-testid="hr-employee-edit"
             >
@@ -2329,6 +2413,7 @@ export function Detail({
                     type="button"
                     variant="outline"
                     size="sm"
+                    className={PHONE_TARGET}
                     loading={downloadContractPdf.isPending && downloadContractPdf.variables === row.id}
                     onClick={() => downloadContractPdf.mutate(row.id)}
                     data-testid="hr-terms-contract-pdf"
@@ -2350,10 +2435,10 @@ export function Detail({
         <div className="mt-3 grid gap-3 sm:grid-cols-4" data-date-block>
           <TermsFields id="hr-terms" value={terms} onChange={(patch) => setTerms((s) => ({ ...s, ...patch }))} />
           <div className="sm:col-span-4">
-            <Button loading={addTerms.isPending} disabled={!termsValid(terms) || contractErrors.length > 0} onClick={(ev) => { if (!datesBlockSave(ev.currentTarget)) addTerms.mutate(); }} data-testid="hr-terms-add">
+            <Button className={PHONE_TARGET} loading={addTerms.isPending} disabled={!termsValid(terms) || contractErrors.length > 0} onClick={(ev) => { if (!datesBlockSave(ev.currentTarget)) addTerms.mutate(); }} data-testid="hr-terms-add">
               {t('addTerms')}
             </Button>
-            <span className="ml-2 text-xs text-subtle-foreground">{t('termsHint')}</span>
+            <span className="ml-2 text-xs text-muted-foreground">{t('termsHint')}</span>
           </div>
         </div>
       )}
@@ -2361,7 +2446,7 @@ export function Detail({
 
       <h3 className="mt-5 text-sm font-medium text-foreground">{t('dependentsTitle')}</h3>
       {e.dependents.length === 0 ? (
-        <p className="mt-1 text-sm text-subtle-foreground">{t('dependentsEmpty')}</p>
+        <p className="mt-1 text-sm text-muted-foreground">{t('dependentsEmpty')}</p>
       ) : (
         <DataTable stacked head={[t('name'), t('relation'), t('registeredOn'), '']}>
           {e.dependents.map((d) => {
@@ -2372,7 +2457,7 @@ export function Detail({
                   <div className="space-y-0.5">
                     <span>{d.displayName}</span>
                     <div className="flex flex-wrap gap-1 text-xs">
-                      {d.birthDate && <span className="text-subtle-foreground tabular-nums">{f.date(d.birthDate)}</span>}
+                      {d.birthDate && <span className="text-muted-foreground tabular-nums">{f.date(d.birthDate)}</span>}
                       {d.hasIdentityNumber && <Badge variant="outline">{t('dependentQueue.hasIdBadge')}</Badge>}
                       {d.hasTaxCode && <Badge variant="outline">{t('dependentQueue.hasTaxBadge')}</Badge>}
                       {ageStatus === 'turned18' && <Badge variant="destructive">{t('dependentQueue.age18Ended')}</Badge>}
@@ -2391,7 +2476,7 @@ export function Detail({
                 </TableCell>
                 <TableCell className="text-right">
                   {active && d.endedOn === null && (
-                    <Button variant="ghost" size="sm" loading={endDependent.isPending && endDependent.variables === d.id} onClick={() => endDependent.mutate(d.id)}>
+                    <Button variant="ghost" size="sm" className={PHONE_TARGET} loading={endDependent.isPending && endDependent.variables === d.id} onClick={() => endDependent.mutate(d.id)}>
                       {t('endDependent')}
                     </Button>
                   )}
@@ -2434,7 +2519,7 @@ export function Detail({
             <Input id="hr-dep-tax" value={dep.taxCode} maxLength={32} onChange={(ev) => setDep({ ...dep, taxCode: ev.target.value })} />
           </div>
           <div className="flex items-end sm:col-span-2">
-            <Button loading={addDependent.isPending} disabled={dep.name.trim() === ''} onClick={(ev) => { if (!datesBlockSave(ev.currentTarget)) addDependent.mutate(); }} data-testid="hr-dependent-add">
+            <Button className={PHONE_TARGET} loading={addDependent.isPending} disabled={dep.name.trim() === ''} onClick={(ev) => { if (!datesBlockSave(ev.currentTarget)) addDependent.mutate(); }} data-testid="hr-dependent-add">
               {t('addDependent')}
             </Button>
           </div>
@@ -2445,16 +2530,17 @@ export function Detail({
       {!e.erased && (
         <div className="mt-5 space-y-4 border-t pt-4">
           <div className="flex flex-wrap gap-2">
-            <Button variant="outline" size="sm" onClick={() => setLeaveOpen((v) => !v)} data-testid="hr-leave-toggle">
+            <Button variant="outline" size="sm" className={PHONE_TARGET} aria-pressed={leaveOpen} onClick={() => setLeaveOpen((v) => !v)} data-testid="hr-leave-toggle">
               {t('leave.toggle')}
             </Button>
-            <Button variant="outline" size="sm" onClick={() => setSeveranceOpen((v) => !v)} data-testid="hr-severance-toggle">
+            <Button variant="outline" size="sm" className={PHONE_TARGET} aria-pressed={severanceOpen} onClick={() => setSeveranceOpen((v) => !v)} data-testid="hr-severance-toggle">
               {t('severance.toggle')}
             </Button>
             <Button
               variant="outline"
               size="sm"
               className="max-md:min-h-11"
+              aria-pressed={probationOpen}
               onClick={() => setProbationOpen((v) => !v)}
               data-testid="hr-probation-toggle"
             >
@@ -2464,6 +2550,7 @@ export function Detail({
               variant="outline"
               size="sm"
               className="max-md:min-h-11"
+              aria-pressed={addendumOpen}
               onClick={() => setAddendumOpen((v) => !v)}
               data-testid="hr-addendum-toggle"
             >
@@ -2473,6 +2560,7 @@ export function Detail({
               variant="outline"
               size="sm"
               className="max-md:min-h-11"
+              aria-pressed={timelineOpen}
               onClick={() => setTimelineOpen((v) => !v)}
               data-testid="hr-timeline-toggle"
             >
@@ -2482,6 +2570,7 @@ export function Detail({
               variant="outline"
               size="sm"
               className="max-md:min-h-11"
+              aria-pressed={assetsOpen}
               onClick={() => setAssetsOpen((v) => !v)}
               data-testid="hr-assets-toggle"
             >
@@ -2531,6 +2620,7 @@ export function Detail({
               variant="outline"
               size="sm"
               className="max-md:min-h-11"
+              aria-pressed={offboardingOpen}
               onClick={() => setOffboardingOpen((v) => !v)}
               data-testid="hr-offboarding-toggle"
             >
@@ -2623,18 +2713,18 @@ export function Detail({
 
       {owner && e.status === 'ended' && !e.erased && (
         <div className="mt-5 border-t pt-4">
-          <p className="text-xs text-subtle-foreground">{t('eraseHint')}</p>
+          <p className="text-xs text-muted-foreground">{t('eraseHint')}</p>
           {confirmErase ? (
             <div className="mt-2 flex flex-wrap gap-2">
-              <Button variant="destructive" loading={erase.isPending} onClick={() => erase.mutate()} data-testid="hr-employee-erase-confirm">
+              <Button variant="destructive" className={PHONE_TARGET} loading={erase.isPending} onClick={() => erase.mutate()} data-testid="hr-employee-erase-confirm">
                 {t('eraseConfirm')}
               </Button>
-              <Button variant="ghost" onClick={() => setConfirmErase(false)}>
+              <Button variant="ghost" className={PHONE_TARGET} onClick={() => setConfirmErase(false)}>
                 {t('cancel')}
               </Button>
             </div>
           ) : (
-            <Button className="mt-2" variant="outline" onClick={() => setConfirmErase(true)} data-testid="hr-employee-erase">
+            <Button className="mt-2 max-md:min-h-11" variant="outline" onClick={() => setConfirmErase(true)} data-testid="hr-employee-erase">
               {t('erase')}
             </Button>
           )}
@@ -2670,34 +2760,143 @@ export function LeaveApprovalQueue() {
   const t = useTranslations('hrEmployees');
   const tm = useTranslations('hrMy');
   const f = useFormat();
+  const mountedRef = useMountedRef();
   const [statusFilter, setStatusFilter] = useState<HrLeaveRequestStatus | ''>('');
   const [notes, setNotes] = useState<Record<string, string>>({});
   const listRef = useRef<HTMLDivElement>(null);
 
+  const leaveListOptions = orpc.hr.leaveRequests.list.queryOptions({
+    input: {
+      limit: 100,
+      ...(statusFilter ? { status: statusFilter } : {}),
+    },
+  });
+
   const q = useQuery({
-    ...orpc.hr.leaveRequests.list.queryOptions({
-      input: {
-        limit: 100,
-        ...(statusFilter ? { status: statusFilter } : {}),
-      },
-    }),
+    ...leaveListOptions,
     ...ONCE,
   });
+
+  const restoreLeaveNote = (requestId: string, note: string) => {
+    setNotes((cur) => ({ ...cur, [requestId]: note }));
+  };
+
+  const clearLeaveNote = (requestId: string) => {
+    setNotes((cur) => {
+      if (!(requestId in cur)) return cur;
+      const next = { ...cur };
+      delete next[requestId];
+      return next;
+    });
+  };
 
   const approveL1 = useMutation({
     mutationFn: ({ requestId, note }: { requestId: string; note?: string }) =>
       client.hr.leaveRequests.approveL1({ requestId, ...(note ? { note } : {}) }),
-    onSuccess: refresh,
+    onMutate: (vars) =>
+      prepareOptimisticQueueMutation<HrLeaveRequestView>({
+        itemId: vars.requestId,
+        cancelPrefixKey: orpc.hr.leaveRequests.list.key(),
+        queryKey: leaveListOptions.queryKey,
+        statusFilter,
+        nextStatus: 'pending_final',
+        previousNote: notes[vars.requestId],
+        clearNote: () => clearLeaveNote(vars.requestId),
+        updateRow: (row) => ({
+          ...row,
+          status: 'pending_final',
+          l1ActedAt: vietnamToday(),
+          ...(vars.note ? { decisionNote: vars.note } : {}),
+        }),
+      }),
+    onError: (err, _vars, context) =>
+      handleOptimisticQueueError({
+        err,
+        context,
+        mountedRef,
+        restoreNote: restoreLeaveNote,
+        formatRollbackToast: (message) => t('toast.rollbackFailed', { message }),
+      }),
+    onSuccess: (_res, _vars, context) => {
+      if (!isSameOrgContext(context)) return;
+      toast(t('toast.leaveL1Approved'));
+    },
+    onSettled: async (_res, _err, _vars, context) => {
+      if (!isSameOrgContext(context)) return;
+      await refresh();
+    },
   });
   const approveFinal = useMutation({
     mutationFn: ({ requestId, note }: { requestId: string; note?: string }) =>
       client.hr.leaveRequests.approveFinal({ requestId, ...(note ? { note } : {}) }),
-    onSuccess: refresh,
+    onMutate: (vars) =>
+      prepareOptimisticQueueMutation<HrLeaveRequestView>({
+        itemId: vars.requestId,
+        cancelPrefixKey: orpc.hr.leaveRequests.list.key(),
+        queryKey: leaveListOptions.queryKey,
+        statusFilter,
+        nextStatus: 'approved',
+        previousNote: notes[vars.requestId],
+        clearNote: () => clearLeaveNote(vars.requestId),
+        updateRow: (row) => ({
+          ...row,
+          status: 'approved',
+          finalActedAt: vietnamToday(),
+          ...(vars.note ? { decisionNote: vars.note } : {}),
+        }),
+      }),
+    onError: (err, _vars, context) =>
+      handleOptimisticQueueError({
+        err,
+        context,
+        mountedRef,
+        restoreNote: restoreLeaveNote,
+        formatRollbackToast: (message) => t('toast.rollbackFailed', { message }),
+      }),
+    onSuccess: (_res, _vars, context) => {
+      if (!isSameOrgContext(context)) return;
+      toast(t('toast.leaveApproved'));
+    },
+    onSettled: async (_res, _err, _vars, context) => {
+      if (!isSameOrgContext(context)) return;
+      await refresh();
+    },
   });
   const reject = useMutation({
     mutationFn: ({ requestId, note }: { requestId: string; note?: string }) =>
       client.hr.leaveRequests.reject({ requestId, ...(note ? { note } : {}) }),
-    onSuccess: refresh,
+    onMutate: (vars) =>
+      prepareOptimisticQueueMutation<HrLeaveRequestView>({
+        itemId: vars.requestId,
+        cancelPrefixKey: orpc.hr.leaveRequests.list.key(),
+        queryKey: leaveListOptions.queryKey,
+        statusFilter,
+        nextStatus: 'rejected',
+        previousNote: notes[vars.requestId],
+        clearNote: () => clearLeaveNote(vars.requestId),
+        updateRow: (row) => ({
+          ...row,
+          status: 'rejected',
+          finalActedAt: vietnamToday(),
+          ...(vars.note ? { decisionNote: vars.note } : {}),
+        }),
+      }),
+    onError: (err, _vars, context) =>
+      handleOptimisticQueueError({
+        err,
+        context,
+        mountedRef,
+        restoreNote: restoreLeaveNote,
+        formatRollbackToast: (message) => t('toast.rollbackFailed', { message }),
+      }),
+    onSuccess: (_res, _vars, context) => {
+      if (!isSameOrgContext(context)) return;
+      toast(t('toast.leaveRejected'));
+    },
+    onSettled: async (_res, _err, _vars, context) => {
+      if (!isSameOrgContext(context)) return;
+      await refresh();
+    },
   });
 
   const rows: readonly HrLeaveRequestView[] = q.data ?? [];
@@ -2710,9 +2909,9 @@ export function LeaveApprovalQueue() {
   const activeRow = peek.activeItem;
 
   useEffect(() => {
-    approveL1.reset?.();
-    approveFinal.reset?.();
-    reject.reset?.();
+    if (!approveL1.isPending) approveL1.reset?.();
+    if (!approveFinal.isPending) approveFinal.reset?.();
+    if (!reject.isPending) reject.reset?.();
   }, [activeRow?.id]);
 
   return (
@@ -2720,12 +2919,16 @@ export function LeaveApprovalQueue() {
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 className="text-base font-medium text-foreground">{t('leaveQueue.title')}</h2>
-          <p className="text-xs text-subtle-foreground">{t('leaveQueue.subtitle')}</p>
+          <p className="text-xs text-muted-foreground">{t('leaveQueue.subtitle')}</p>
         </div>
         <NativeSelect
           aria-label={t('leaveQueue.filterLabel')}
+          className={PHONE_SELECT_TARGET}
           value={statusFilter}
-          onChange={(ev) => setStatusFilter((ev.target.value || '') as HrLeaveRequestStatus | '')}
+          onChange={(ev) => {
+            const next = (ev.target.value || '') as HrLeaveRequestStatus | '';
+            startTransition(() => setStatusFilter(next));
+          }}
           data-testid="hr-leave-queue-filter"
         >
           <NativeSelectOption value="">{t('leaveQueue.filterAll')}</NativeSelectOption>
@@ -2740,15 +2943,15 @@ export function LeaveApprovalQueue() {
       {approveFinal.error && <ErrorText>{errorMessage(approveFinal.error)}</ErrorText>}
       {reject.error && <ErrorText>{errorMessage(reject.error)}</ErrorText>}
       {q.isPending ? (
-        <TableSkeleton columns={5} rows={2} />
+        <QueueCardsSkeleton rows={2} testId="hr-leave-queue-skeleton" />
       ) : q.error ? (
         <ErrorText>{errorMessage(q.error)}</ErrorText>
       ) : rows.length === 0 ? (
-        <p className="text-sm text-subtle-foreground" data-testid="hr-leave-queue-empty">
+        <p className="text-sm text-muted-foreground" data-testid="hr-leave-queue-empty">
           {t('leaveQueue.empty')}
         </p>
       ) : (
-        <div ref={listRef} className="space-y-2">
+        <div ref={listRef} className="divide-y divide-border overflow-hidden rounded-md bg-muted/30">
           {rows.map((r) => {
             const note = notes[r.id]?.trim() || undefined;
             const pending = r.status === 'pending_l1' || r.status === 'pending_final';
@@ -2760,8 +2963,8 @@ export function LeaveApprovalQueue() {
                 data-selected={selected ? 'true' : undefined}
                 onClick={(event) => peek.onRowClick(r.id, event)}
                 className={cn(
-                  'cursor-pointer space-y-2 rounded-md border p-3 text-sm transition-colors',
-                  selected ? 'border-primary/50 bg-primary/5' : 'hover:bg-muted/40',
+                  'cursor-pointer space-y-2 p-3 text-sm transition-colors',
+                  selected ? 'bg-primary/10 ring-1 ring-inset ring-primary/40' : 'hover:bg-muted/50',
                 )}
                 data-testid="hr-leave-queue-row"
               >
@@ -2777,6 +2980,7 @@ export function LeaveApprovalQueue() {
                     type="button"
                     size="xs"
                     variant="ghost"
+                    className={PHONE_TARGET}
                     data-peek-trigger={r.id}
                     data-testid="hr-leave-queue-peek-btn"
                     aria-label={t('peek.inspectOf', { name: r.employeeName })}
@@ -2786,7 +2990,7 @@ export function LeaveApprovalQueue() {
                   </Button>
                 </div>
                 {(r.hospitalDischargeOn || r.bhxhCertificateNo) && (
-                  <p className="text-xs text-subtle-foreground tabular-nums">
+                  <p className="text-xs text-muted-foreground tabular-nums">
                     {[
                       r.hospitalDischargeOn ? tm('leave.hospitalDischargeMeta', { date: f.date(r.hospitalDischargeOn) }) : null,
                       r.bhxhCertificateNo ? tm('leave.bhxhCertificateMeta', { code: r.bhxhCertificateNo }) : null,
@@ -2795,7 +2999,7 @@ export function LeaveApprovalQueue() {
                       .join(' · ')}
                   </p>
                 )}
-                {r.reason && <p className="text-xs text-subtle-foreground">{r.reason}</p>}
+                {r.reason && <p className="text-xs text-muted-foreground">{r.reason}</p>}
                 <HrTeammateOverlapAlert overlaps={r.teammateOverlaps} />
                 {(r.l1ApproverName || r.finalActedByName || r.decisionNote) && (
                   <p className="text-xs text-muted-foreground">
@@ -2811,7 +3015,7 @@ export function LeaveApprovalQueue() {
                 {pending && (
                   <div className="flex flex-wrap items-center gap-2">
                     <Input
-                      className="min-w-48 flex-1"
+                      className="min-w-48 flex-1 max-md:min-h-11"
                       aria-label={t('leaveQueue.notePlaceholder')}
                       placeholder={t('leaveQueue.notePlaceholder')}
                       value={notes[r.id] ?? ''}
@@ -2823,6 +3027,7 @@ export function LeaveApprovalQueue() {
                         type="button"
                         size="sm"
                         variant="outline"
+                        className={PHONE_TARGET}
                         loading={approveL1.isPending && approveL1.variables?.requestId === r.id}
                         disabled={approveL1.isPending || approveFinal.isPending || reject.isPending}
                         onClick={() => approveL1.mutate({ requestId: r.id, ...(note ? { note } : {}) })}
@@ -2834,6 +3039,7 @@ export function LeaveApprovalQueue() {
                     <Button
                       type="button"
                       size="sm"
+                      className={PHONE_TARGET}
                       loading={approveFinal.isPending && approveFinal.variables?.requestId === r.id}
                       disabled={approveL1.isPending || approveFinal.isPending || reject.isPending}
                       onClick={() => approveFinal.mutate({ requestId: r.id, ...(note ? { note } : {}) })}
@@ -2845,6 +3051,7 @@ export function LeaveApprovalQueue() {
                       type="button"
                       size="sm"
                       variant="outline"
+                      className={PHONE_TARGET}
                       loading={reject.isPending && reject.variables?.requestId === r.id}
                       disabled={approveL1.isPending || approveFinal.isPending || reject.isPending}
                       onClick={() => reject.mutate({ requestId: r.id, ...(note ? { note } : {}) })}
@@ -2971,7 +3178,7 @@ export function LeaveApprovalQueue() {
 type HrEmployeesFocus = '' | 'probation' | 'expiring';
 
 function readInitialFocus(): HrEmployeesFocus {
-  if (typeof window === 'undefined') return '';
+  if (typeof window === 'undefined' || typeof window.location?.search !== 'string') return '';
   const focus = new URLSearchParams(window.location.search).get('focus');
   return focus === 'probation' || focus === 'expiring' ? focus : '';
 }
@@ -2982,7 +3189,7 @@ function readInitialEmployeeTarget(): {
   openOffboarding: boolean;
   openContracts: boolean;
 } {
-  if (typeof window === 'undefined') {
+  if (typeof window === 'undefined' || typeof window.location?.search !== 'string') {
     return { employeeId: null, openProbation: false, openOffboarding: false, openContracts: false };
   }
   const params = new URLSearchParams(window.location.search);
@@ -3030,6 +3237,24 @@ function matchesFocusFilter(row: HrEmployeeSummary, focus: HrEmployeesFocus): bo
         a.daysRemaining >= 0 &&
         a.daysRemaining <= 30) ||
       a.code === 'contract_expired',
+  );
+}
+
+// Isolate offscreen layout/paint while clamping skipped intrinsic height so adjacent panels never overlap (#9371).
+function BelowFoldSection({
+  minHeightPx,
+  children,
+}: {
+  minHeightPx: number;
+  children: ReactNode;
+}) {
+  return (
+    <div
+      className="ludy-cv-auto overflow-hidden [&>[data-slot=card]]:my-0 [&>[data-slot=card]]:h-full"
+      style={{ containIntrinsicSize: `auto ${minHeightPx}px` }}
+    >
+      {children}
+    </div>
   );
 }
 
@@ -3121,6 +3346,7 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
           <div className="flex flex-wrap gap-2">
             <Button
               variant="outline"
+              className={PHONE_TARGET}
               onClick={() => {
                 setBulkOpen(true);
               }}
@@ -3129,6 +3355,7 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
               {t('bulkButton')}
             </Button>
             <Button
+              className={PHONE_TARGET}
               onClick={() => {
                 setAdding(true);
               }}
@@ -3161,8 +3388,10 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
           value={f.number(expiringCount)}
           active={activeTab === 'directory' && focusFilter === 'expiring'}
           onClick={() => {
-            setActiveTab('directory');
-            setFocusFilter((cur) => (cur === 'expiring' ? '' : 'expiring'));
+            startTransition(() => {
+              setActiveTab('directory');
+              setFocusFilter((cur) => (cur === 'expiring' ? '' : 'expiring'));
+            });
           }}
         />
         <StatCard
@@ -3171,34 +3400,36 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
           value={f.number(rows.length)}
           active={activeTab === 'directory' && focusFilter === '' && visibleDepartmentFilter === ''}
           onClick={() => {
-            setActiveTab('directory');
-            setFocusFilter('');
-            setDepartmentFilter('');
+            startTransition(() => {
+              setActiveTab('directory');
+              setFocusFilter('');
+              setDepartmentFilter('');
+            });
           }}
         />
       </StatStrip>
 
       <Tabs
         value={activeTab}
-        onValueChange={(next) => setActiveTab(next as HrEmployeesTab)}
+        onValueChange={(next) => startTransition(() => setActiveTab(next as HrEmployeesTab))}
         className="space-y-6"
         data-testid="hr-employees-tabs"
       >
         <TabsList variant="line" className="w-full justify-start overflow-x-auto border-b border-border pb-1 print:hidden" aria-label={t('tabs.label')}>
-          <TabsTrigger value="directory" className="flex-none px-3" data-testid="hr-employees-tab-directory">
+          <TabsTrigger value="directory" className="flex-none px-3 max-md:min-h-11" data-testid="hr-employees-tab-directory">
             {t('tabs.directory')}
           </TabsTrigger>
           {manager && (
-            <TabsTrigger value="records" className="flex-none px-3" data-testid="hr-employees-tab-records">
+            <TabsTrigger value="records" className="flex-none px-3 max-md:min-h-11" data-testid="hr-employees-tab-records">
               {t('tabs.records')}
             </TabsTrigger>
           )}
           {manager && (
-            <TabsTrigger value="approvals" className="flex-none px-3" data-testid="hr-employees-tab-approvals">
+            <TabsTrigger value="approvals" className="flex-none px-3 max-md:min-h-11" data-testid="hr-employees-tab-approvals">
               {t('tabs.approvals')}
             </TabsTrigger>
           )}
-          <TabsTrigger value="settings" className="flex-none px-3" data-testid="hr-employees-tab-settings">
+          <TabsTrigger value="settings" className="flex-none px-3 max-md:min-h-11" data-testid="hr-employees-tab-settings">
             {t('tabs.settings')}
           </TabsTrigger>
         </TabsList>
@@ -3232,7 +3463,7 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
           )}
           {(focusFilter !== '' || lifecycleCount > 0) && (
             <div
-              className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/20 px-3 py-2 text-xs"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted/30 px-3 py-2 text-xs"
               data-testid="hr-employees-focus-banner"
             >
               <span className="text-foreground">
@@ -3247,8 +3478,9 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
                   type="button"
                   size="xs"
                   variant={focusFilter === 'probation' ? 'default' : 'outline'}
-                  className="max-md:min-h-11"
-                  onClick={() => setFocusFilter((cur) => (cur === 'probation' ? '' : 'probation'))}
+                  className={PHONE_TARGET}
+                  aria-pressed={focusFilter === 'probation'}
+                  onClick={() => startTransition(() => setFocusFilter((cur) => (cur === 'probation' ? '' : 'probation')))}
                   data-testid="hr-employees-filter-probation"
                 >
                   {t('renewal.filterProbationBtn')}
@@ -3257,8 +3489,9 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
                   type="button"
                   size="xs"
                   variant={focusFilter === 'expiring' ? 'default' : 'outline'}
-                  className="max-md:min-h-11"
-                  onClick={() => setFocusFilter((cur) => (cur === 'expiring' ? '' : 'expiring'))}
+                  className={PHONE_TARGET}
+                  aria-pressed={focusFilter === 'expiring'}
+                  onClick={() => startTransition(() => setFocusFilter((cur) => (cur === 'expiring' ? '' : 'expiring')))}
                   data-testid="hr-employees-filter-expiring"
                 >
                   {t('renewal.filterExpiringBtn')}
@@ -3268,8 +3501,8 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
                     type="button"
                     size="xs"
                     variant="ghost"
-                    className="max-md:min-h-11"
-                    onClick={() => setFocusFilter('')}
+                    className={PHONE_TARGET}
+                    onClick={() => startTransition(() => setFocusFilter(''))}
                     data-testid="hr-employees-filter-clear"
                   >
                     {t('renewal.filterClearBtn')}
@@ -3285,13 +3518,17 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
               filters={
                 <>
                   <div className="flex items-center gap-2">
-                    <Label htmlFor="hr-emp-dept-filter" className="text-xs text-subtle-foreground">
+                    <Label htmlFor="hr-emp-dept-filter" className="text-xs text-muted-foreground">
                       {t('departments.filterLabel')}
                     </Label>
                     <NativeSelect
                       id="hr-emp-dept-filter"
+                      className={PHONE_SELECT_TARGET}
                       value={visibleDepartmentFilter}
-                      onChange={(e) => setDepartmentFilter(e.target.value)}
+                      onChange={(e) => {
+                        const nextDept = e.target.value;
+                        startTransition(() => setDepartmentFilter(nextDept));
+                      }}
                       data-testid="hr-employee-dept-filter"
                     >
                       <NativeSelectOption value="">{t('departments.allDepartments')}</NativeSelectOption>
@@ -3302,23 +3539,28 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
                       ))}
                     </NativeSelect>
                   </div>
-                  <label className="flex min-h-11 cursor-pointer items-center gap-1.5 text-xs text-subtle-foreground">
-                    <Checkbox checked={showEnded} onCheckedChange={(checked) => setShowEnded(Boolean(checked))} />
+                  <label className="flex min-h-11 cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
+                    <Checkbox
+                      checked={showEnded}
+                      onCheckedChange={(checked) => setShowEnded(Boolean(checked))}
+                    />
                     {t('showEnded')}
                   </label>
                 </>
               }
               hasActiveFilters={visibleDepartmentFilter !== '' || focusFilter !== '' || showEnded}
               onClearAll={() => {
-                setDepartmentFilter('');
-                setFocusFilter('');
                 setShowEnded(false);
+                startTransition(() => {
+                  setDepartmentFilter('');
+                  setFocusFilter('');
+                });
               }}
               clearLabel={t('renewal.filterClearBtn')}
             />
             {list.isPending ? (
               <div className="p-4">
-                <TableSkeleton columns={6} />
+                <HrDataTableSkeleton columns={6} rows={5} testId="hr-employees-list-skeleton" />
               </div>
             ) : list.error ? (
               <div className="p-4">
@@ -3330,7 +3572,7 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
                   title={t('empty')}
                   hint={t('emptyHint')}
                   action={
-                    <Button type="button" onClick={() => setAdding(true)} data-testid="hr-employee-empty-new">
+                    <Button type="button" className={PHONE_TARGET} onClick={() => setAdding(true)} data-testid="hr-employee-empty-new">
                       {t('new')}
                     </Button>
                   }
@@ -3378,7 +3620,7 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
                               {t('renewal.quickBtn')}
                             </Button>
                           )}
-                          <Button variant="ghost" size="sm" onClick={() => openEmployeeDetail(r.id)} data-testid="hr-employee-open">
+                          <Button variant="ghost" size="sm" className={PHONE_TARGET} onClick={() => openEmployeeDetail(r.id)} data-testid="hr-employee-open">
                             {t('open')}
                           </Button>
                         </div>
@@ -3390,55 +3632,71 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
             )}
           </Card>
           {manager && (
-            <HrActionFeedPanel
-              entities={entities}
-              onFocusSelect={(focus) => setFocusFilter(focus)}
-            />
+            <BelowFoldSection minHeightPx={560}>
+              <HrActionFeedPanel
+                entities={entities}
+                onFocusSelect={(focus) => startTransition(() => setFocusFilter(focus))}
+              />
+            </BelowFoldSection>
           )}
           {manager && (
-            <HrProbationQueuePanel
-              entities={entities}
-              onReviewEmployee={(empId) => {
-                openEmployeeDetail(empId);
-                setProbationOpenEmployeeId(empId);
-              }}
-            />
+            <BelowFoldSection minHeightPx={480}>
+              <HrProbationQueuePanel
+                entities={entities}
+                onReviewEmployee={(empId) => {
+                  openEmployeeDetail(empId);
+                  setProbationOpenEmployeeId(empId);
+                }}
+              />
+            </BelowFoldSection>
           )}
           {manager && (
-            <HrContractLifecyclePanel
-              entities={entities}
-              onHandleEmployee={(empId) => {
-                openEmployeeDetail(empId);
-                setContractsOpenEmployeeId(empId);
-              }}
-            />
+            <BelowFoldSection minHeightPx={480}>
+              <HrContractLifecyclePanel
+                entities={entities}
+                onHandleEmployee={(empId) => {
+                  openEmployeeDetail(empId);
+                  setContractsOpenEmployeeId(empId);
+                }}
+              />
+            </BelowFoldSection>
           )}
           {manager && (
-            <HrContractConversionHubPanel
-              entities={entities}
-              focus={focusFilter}
-              onInspectEmployee={(empId) => {
-                openEmployeeDetail(empId);
-                setContractsOpenEmployeeId(empId);
-              }}
-            />
+            <BelowFoldSection minHeightPx={760}>
+              <HrContractConversionHubPanel
+                entities={entities}
+                focus={focusFilter}
+                onInspectEmployee={(empId) => {
+                  openEmployeeDetail(empId);
+                  setContractsOpenEmployeeId(empId);
+                }}
+              />
+            </BelowFoldSection>
           )}
           {manager && (
-            <HrOffboardingPackCard
-              orgSlug={org.data?.slug ?? ''}
-              onSettled={() => refresh()}
-            />
+            <BelowFoldSection minHeightPx={680}>
+              <HrOffboardingPackCard
+                orgSlug={org.data?.slug ?? ''}
+                onSettled={() => refresh()}
+              />
+            </BelowFoldSection>
           )}
           {manager && (
-            <HrOffboardingHubPanel
-              entities={entities}
-              onInspectEmployee={(empId) => {
-                openEmployeeDetail(empId);
-                setOffboardingOpenEmployeeId(empId);
-              }}
-            />
+            <BelowFoldSection minHeightPx={760}>
+              <HrOffboardingHubPanel
+                entities={entities}
+                onInspectEmployee={(empId) => {
+                  openEmployeeDetail(empId);
+                  setOffboardingOpenEmployeeId(empId);
+                }}
+              />
+            </BelowFoldSection>
           )}
-          {manager && <HrTeamDirectoryWorkspace mode="manager" entities={entities} />}
+          {manager && (
+            <BelowFoldSection minHeightPx={520}>
+              <HrTeamDirectoryWorkspace mode="manager" entities={entities} />
+            </BelowFoldSection>
+          )}
         </TabsContent>
 
         {manager && (

@@ -11,9 +11,12 @@ import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
-import { ErrorText, Notice, RowsSkeleton } from './ui.tsx';
+import { ErrorText, Notice } from './ui.tsx';
+import { Skeleton } from '@ludy/ui/components/skeleton';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { getCurrentOrg } from '../lib/http-fetch.ts';
+import { toast } from '../lib/toast.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 const PHONE_INPUT_TARGET = 'max-md:min-h-11';
@@ -34,6 +37,7 @@ export function HrChatSettingsPanel({
   canManage?: boolean;
 }) {
   const t = useTranslations('hrAttendance.chatNotifications');
+  const tCommon = useTranslations('common');
   const { dateTime } = useFormat();
 
   const [kind, setKind] = useState<HrChatChannelKind>('telegram');
@@ -90,7 +94,9 @@ export function HrChatSettingsPanel({
       }
       throw new Error(`Unsupported channel kind: ${String(kind)}`);
     },
-    onSuccess: async () => {
+    onMutate: () => ({ startedOrg: getCurrentOrg() }),
+    onSuccess: async (_res, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
       setLabel('');
       setBotToken('');
       setChatId('');
@@ -98,48 +104,81 @@ export function HrChatSettingsPanel({
       setOaAccessToken('');
       setOaId('');
       setFeedback(t('savedNotice'));
+      toast(t('savedNotice'), 'success');
       await refresh();
+    },
+    onError: (err, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      toast(errorMessage(err), 'error');
     },
   });
 
   const toggleM = useMutation({
     mutationFn: (vars: { channelId: string; enabled: boolean }) =>
       client.hr.chat.toggle(vars),
-    onSuccess: async () => {
+    onMutate: () => ({ startedOrg: getCurrentOrg() }),
+    onSuccess: async (_res, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
       setFeedback(t('updatedNotice'));
+      toast(t('updatedNotice'), 'success');
       await refresh();
+    },
+    onError: (err, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      toast(errorMessage(err), 'error');
     },
   });
 
   const removeM = useMutation({
     mutationFn: (vars: { channelId: string }) => client.hr.chat.remove(vars),
-    onSuccess: async () => {
+    onMutate: () => ({ startedOrg: getCurrentOrg() }),
+    onSuccess: async (_res, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
       setFeedback(t('removedNotice'));
+      toast(t('removedNotice'), 'success');
       await refresh();
+    },
+    onError: (err, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      toast(errorMessage(err), 'error');
     },
   });
 
   const testM = useMutation({
     mutationFn: (vars: { channelId: string }) => client.hr.chat.test(vars),
-    onSuccess: async (res) => {
-      setFeedback(res.message || t('testQueuedNotice'));
+    onMutate: () => ({ startedOrg: getCurrentOrg() }),
+    onSuccess: async (res, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      const msg = res.message || t('testQueuedNotice');
+      setFeedback(msg);
+      toast(msg, 'success');
       await refresh();
+    },
+    onError: (err, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      toast(errorMessage(err), 'error');
     },
   });
 
   const runRemindersM = useMutation({
     mutationFn: () => client.hr.chat.remindersRun({}),
-    onSuccess: async (res) => {
-      setFeedback(
-        res.quietHours
-          ? t('remindersQuietNotice')
-          : t('remindersRunResult', {
-              attendance: res.attendanceQueued,
-              approvals: res.approvalDigestQueued,
-              deduplicated: res.deduplicated,
-            }),
-      );
+    onMutate: () => ({ startedOrg: getCurrentOrg() }),
+    onSuccess: async (res, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      const msg = res.quietHours
+        ? t('remindersQuietNotice')
+        : t('remindersRunResult', {
+            attendance: res.attendanceQueued,
+            approvals: res.approvalDigestQueued,
+            deduplicated: res.deduplicated,
+          });
+      setFeedback(msg);
+      toast(msg, 'success');
       await refresh();
+    },
+    onError: (err, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      toast(errorMessage(err), 'error');
     },
   });
 
@@ -172,7 +211,30 @@ export function HrChatSettingsPanel({
       {activeError && <ErrorText>{errorMessage(activeError)}</ErrorText>}
 
       {channelsQ.isLoading ? (
-        <RowsSkeleton rows={2} />
+        <div
+          aria-busy="true"
+          className="divide-y divide-border rounded-lg bg-muted/30"
+          data-testid="hr-chat-channels-skeleton"
+        >
+          <span className="sr-only">{tCommon('loading')}</span>
+          {[0, 1].map((idx) => (
+            <div key={idx} className="flex flex-wrap items-center justify-between gap-3 p-3">
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-2">
+                  <Skeleton className="h-5 w-20 rounded-full" />
+                  <Skeleton className="h-4 w-32" />
+                  <Skeleton className="h-5 w-16 rounded-full" />
+                </div>
+                <Skeleton className="h-3 w-28" />
+              </div>
+              <div className="flex gap-2">
+                <Skeleton className="h-8 w-20 rounded-md" />
+                <Skeleton className="h-8 w-16 rounded-md" />
+                <Skeleton className="h-8 w-16 rounded-md" />
+              </div>
+            </div>
+          ))}
+        </div>
       ) : channelsQ.isError ? (
         <ErrorText>{errorMessage(channelsQ.error)}</ErrorText>
       ) : (
@@ -180,11 +242,11 @@ export function HrChatSettingsPanel({
           {channels.length === 0 ? (
             <p className="text-sm text-muted-foreground">{t('emptyChannels')}</p>
           ) : (
-            <ul className="space-y-2">
+            <ul className="divide-y divide-border rounded-lg bg-muted/30">
               {channels.map((ch) => (
                 <li
                   key={ch.id}
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border/70 p-3"
+                  className="flex flex-wrap items-center justify-between gap-3 p-3"
                 >
                   <div className="space-y-0.5">
                     <div className="flex flex-wrap items-center gap-2">
@@ -210,6 +272,7 @@ export function HrChatSettingsPanel({
                       variant="outline"
                       size="sm"
                       className={PHONE_TARGET}
+                      loading={testM.isPending && testM.variables?.channelId === ch.id}
                       disabled={!ch.enabled || testM.isPending}
                       onClick={() => {
                         setFeedback(null);
@@ -223,6 +286,7 @@ export function HrChatSettingsPanel({
                       variant="outline"
                       size="sm"
                       className={PHONE_TARGET}
+                      loading={toggleM.isPending && toggleM.variables?.channelId === ch.id}
                       disabled={toggleM.isPending}
                       onClick={() => {
                         setFeedback(null);
@@ -236,6 +300,7 @@ export function HrChatSettingsPanel({
                       variant="ghost"
                       size="sm"
                       className={`${PHONE_TARGET} text-destructive hover:text-destructive`}
+                      loading={removeM.isPending && removeM.variables?.channelId === ch.id}
                       disabled={removeM.isPending}
                       onClick={() => {
                         setFeedback(null);
@@ -274,7 +339,7 @@ export function HrChatSettingsPanel({
             variant="outline"
             size="sm"
             className={PHONE_TARGET}
-            disabled={remindersPreviewQ.isFetching}
+            loading={remindersPreviewQ.isFetching}
             onClick={() => {
               setFeedback(null);
               void remindersPreviewQ.refetch();
@@ -288,14 +353,15 @@ export function HrChatSettingsPanel({
             variant="secondary"
             size="sm"
             className={PHONE_TARGET}
-            disabled={runRemindersM.isPending || channels.every((c) => !c.enabled)}
+            loading={runRemindersM.isPending}
+            disabled={channels.every((c) => !c.enabled)}
             onClick={() => {
               setFeedback(null);
               runRemindersM.mutate();
             }}
             data-testid="hr-chat-reminders-run-btn"
           >
-            {runRemindersM.isPending ? t('remindersRunningBtn') : t('remindersRunBtn')}
+            {t('remindersRunBtn')}
           </Button>
         </div>
       </div>
@@ -408,9 +474,9 @@ export function HrChatSettingsPanel({
           <Button
             type="submit"
             className={PHONE_TARGET}
-            disabled={saveM.isPending}
+            loading={saveM.isPending}
           >
-            {saveM.isPending ? t('savingBtn') : t('saveBtn')}
+            {t('saveBtn')}
           </Button>
         </div>
       </form>

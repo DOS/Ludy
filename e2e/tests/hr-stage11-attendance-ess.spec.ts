@@ -317,9 +317,9 @@ test('Stage 11A-D, 12A/B/D & 14A (#7050): /hr/attendance, /hr/my, /hr/employees 
     await expect(actionFeed.getByTestId('hr-action-feed-zero-cost')).toBeVisible();
     await expect(actionFeed.getByTestId('hr-action-feed-brief')).toBeVisible();
     await actionFeed.getByTestId('hr-action-feed-filter-urgent').click();
-    await expect(actionFeed.getByTestId('hr-action-feed-filter-urgent')).toHaveAttribute('aria-pressed', 'true');
+    await expect(actionFeed.getByTestId('hr-action-feed-filter-urgent')).toHaveAttribute('aria-checked', 'true');
     await actionFeed.getByTestId('hr-action-feed-filter-all').click();
-    await expect(actionFeed.getByTestId('hr-action-feed-filter-all')).toHaveAttribute('aria-pressed', 'true');
+    await expect(actionFeed.getByTestId('hr-action-feed-filter-all')).toHaveAttribute('aria-checked', 'true');
 
     // S12-1 (Admin Document Vault): checklist matrix + uploaded row + approve + Ly gap summary (AI off)
     await page.getByTestId('hr-employees-tab-records').click();
