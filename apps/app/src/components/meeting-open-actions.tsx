@@ -15,6 +15,7 @@ import {
   ITEM_TITLE_MAX,
   OPEN_ACTIONS_PAGE_DEFAULT,
   OPEN_ACTIONS_WORDS_MAX,
+  vietnamToday,
   type AssigneeAnswer,
   type OpenActionItemRow,
   type OpenActionItemsInput,
@@ -287,6 +288,22 @@ function invalidateOpenActionQueries(): void {
 
 export type OpenActionListSnapshot = Array<[QueryKey, OpenActionItemsResponse | undefined]>;
 
+export interface OptimisticAcceptSpec {
+  row: OpenActionItemRow;
+  due: string | null;
+  assigneeSeat: string | null;
+  whoUserId: string | null;
+  overdue: boolean;
+  reassignedToOtherUser: boolean;
+}
+
+export interface ApplyOpenActionsCacheInput {
+  acceptById?: ReadonlyMap<string, OptimisticAcceptSpec> | undefined;
+  dismissIds?: ReadonlySet<string> | undefined;
+  dismissedRows?: readonly OpenActionItemRow[] | undefined;
+  queryInput?: OpenActionItemsInput | undefined;
+}
+
 export interface RemoveActionItemsCacheOptions {
   removedRows?: readonly OpenActionItemRow[] | undefined;
   queryInput?: OpenActionItemsInput | undefined;
@@ -294,6 +311,7 @@ export interface RemoveActionItemsCacheOptions {
 
 export interface RestoreOpenActionCachesOptions {
   removedRows?: readonly OpenActionItemRow[] | undefined;
+  acceptedSpecs?: ReadonlyMap<string, OptimisticAcceptSpec> | undefined;
 }
 
 type SnapshotClient = Pick<typeof queryClient, 'getQueriesData'> &
@@ -311,7 +329,9 @@ interface OptimisticWave {
   settled: boolean;
   pendingIds: Set<string>;
   confirmedIds: Set<string>;
-  handledRows: Map<string, OpenActionItemRow>;
+  pendingAccepts: Map<string, OptimisticAcceptSpec>;
+  confirmedAccepts: Map<string, OptimisticAcceptSpec>;
+  dismissedRows: Map<string, OpenActionItemRow>;
 }
 
 const SNAPSHOT_QUERIES = new WeakMap<OpenActionListSnapshot, Map<string, unknown>>();
@@ -368,6 +388,114 @@ function doesRowMatchOpenActionsScope(
   return true;
 }
 
+function buildAcceptedRow(row: OpenActionItemRow, spec: OptimisticAcceptSpec): OpenActionItemRow {
+  const { positions: _positions, savedTodo: _savedTodo, ...rest } = row;
+  return {
+    ...rest,
+    assigned: true,
+    taskStatus: 'todo',
+    clean: false,
+    whenDate: spec.due,
+    overdue: spec.overdue,
+    whoUserId: spec.whoUserId,
+    assigneeSeat: spec.assigneeSeat,
+  };
+}
+
+/**
+ * Applies optimistic accepts and dismissals to a cached `openList` response matching the server's
+ * exact query semantics (`modules/meetings/src/open-action-items.ts`): accepted items remain visible
+ * in `all` (and in `mine` unless reassigned to another user) with `assigned: true` and `taskStatus: 'todo'`,
+ * while being removed from `unassigned` (and `overdueOnly` when no longer overdue) with counts updated
+ * accordingly; dismissed items are removed across all scopes (#9220, #9290).
+ */
+export function applyOptimisticOpenActionsToCache(
+  cache: OpenActionItemsResponse | undefined,
+  input: ApplyOpenActionsCacheInput,
+): OpenActionItemsResponse | undefined {
+  if (!cache) return cache;
+  const acceptById = input.acceptById;
+  const dismissIds = input.dismissIds;
+  const hasAccepts = acceptById !== undefined && acceptById.size > 0;
+  const hasDismisses = dismissIds !== undefined && dismissIds.size > 0;
+  if (!hasAccepts && !hasDismisses) return cache;
+
+  const queryInput = input.queryInput;
+  const scope = queryInput?.ownerScope ?? 'all';
+  const overdueOnly = queryInput?.overdueOnly === true;
+
+  const handledInRows = new Set<string>();
+  let changedRows = false;
+  let totalDelta = 0;
+  let overdueDelta = 0;
+  const nextRows: OpenActionItemRow[] = [];
+
+  for (const row of cache.rows) {
+    if (hasDismisses && dismissIds.has(row.id)) {
+      handledInRows.add(row.id);
+      changedRows = true;
+      totalDelta -= 1;
+      if (row.overdue) overdueDelta -= 1;
+      continue;
+    }
+    const spec = hasAccepts ? acceptById.get(row.id) : undefined;
+    if (spec) {
+      handledInRows.add(row.id);
+      const leavesOwnerScope =
+        scope === 'unassigned' || (scope === 'mine' && spec.reassignedToOtherUser);
+      if (leavesOwnerScope) {
+        changedRows = true;
+        totalDelta -= 1;
+        if (row.overdue) overdueDelta -= 1;
+        continue;
+      }
+      overdueDelta += (spec.overdue ? 1 : 0) - (row.overdue ? 1 : 0);
+      if (overdueOnly && !spec.overdue) {
+        changedRows = true;
+        continue;
+      }
+      nextRows.push(buildAcceptedRow(row, spec));
+      changedRows = true;
+      continue;
+    }
+    nextRows.push(row);
+  }
+
+  if (canMatchOpenActionsQueryWithoutRow(queryInput)) {
+    if (hasDismisses && input.dismissedRows) {
+      for (const row of input.dismissedRows) {
+        if (!dismissIds.has(row.id) || handledInRows.has(row.id)) continue;
+        handledInRows.add(row.id);
+        if (doesRowMatchOpenActionsScope(row, queryInput)) {
+          totalDelta -= 1;
+          if (row.overdue) overdueDelta -= 1;
+        }
+      }
+    }
+    if (hasAccepts) {
+      for (const [id, spec] of acceptById) {
+        if (handledInRows.has(id)) continue;
+        handledInRows.add(id);
+        if (!doesRowMatchOpenActionsScope(spec.row, queryInput)) continue;
+        if (scope === 'unassigned') {
+          totalDelta -= 1;
+          if (spec.row.overdue) overdueDelta -= 1;
+        } else {
+          overdueDelta += (spec.overdue ? 1 : 0) - (spec.row.overdue ? 1 : 0);
+        }
+      }
+    }
+  }
+
+  if (!changedRows && totalDelta === 0 && overdueDelta === 0) return cache;
+  return {
+    ...cache,
+    rows: changedRows ? nextRows : cache.rows,
+    totalOpen: Math.max(0, cache.totalOpen + totalDelta),
+    overdueCount: Math.max(0, cache.overdueCount + overdueDelta),
+  };
+}
+
 /**
  * Optimistically removes handled action item IDs from a cached `openList` response while keeping
  * `totalOpen` and `overdueCount` consistent (including across cached pages/views when `removedRows`
@@ -378,43 +506,13 @@ export function removeActionItemsFromCache(
   itemIds: ReadonlySet<string> | readonly string[],
   options?: RemoveActionItemsCacheOptions,
 ): OpenActionItemsResponse | undefined {
-  if (!cache) return cache;
   const ids = itemIds instanceof Set ? itemIds : new Set(itemIds);
-  if (ids.size === 0) return cache;
-  let removedFromRowsCount = 0;
-  let removedOverdueFromRows = 0;
-  const matchedIds = new Set<string>();
-  const nextRows: OpenActionItemRow[] = [];
-  for (const row of cache.rows) {
-    if (ids.has(row.id)) {
-      removedFromRowsCount += 1;
-      matchedIds.add(row.id);
-      if (row.overdue) removedOverdueFromRows += 1;
-    } else {
-      nextRows.push(row);
-    }
-  }
-  let extraCount = 0;
-  let extraOverdueCount = 0;
-  if (options?.removedRows && canMatchOpenActionsQueryWithoutRow(options.queryInput)) {
-    for (const row of options.removedRows) {
-      if (!ids.has(row.id) || matchedIds.has(row.id)) continue;
-      matchedIds.add(row.id);
-      if (doesRowMatchOpenActionsScope(row, options.queryInput)) {
-        extraCount += 1;
-        if (row.overdue) extraOverdueCount += 1;
-      }
-    }
-  }
-  const totalDecrement = removedFromRowsCount + extraCount;
-  if (totalDecrement === 0) return cache;
-  const overdueDecrement = removedOverdueFromRows + extraOverdueCount;
-  return {
-    ...cache,
-    rows: removedFromRowsCount > 0 ? nextRows : cache.rows,
-    totalOpen: Math.max(0, cache.totalOpen - totalDecrement),
-    overdueCount: Math.max(0, cache.overdueCount - overdueDecrement),
-  };
+  if (!cache || ids.size === 0) return cache;
+  return applyOptimisticOpenActionsToCache(cache, {
+    dismissIds: ids,
+    dismissedRows: options?.removedRows,
+    queryInput: options?.queryInput,
+  });
 }
 
 function captureSnapshotQueries(
@@ -487,15 +585,19 @@ export function restoreOpenActionCaches(
 ): void {
   const expectedQueries = SNAPSHOT_QUERIES.get(snapshot);
   const queryCache = typeof client.getQueryCache === 'function' ? client.getQueryCache() : null;
+  const hasRemoved = keepRemovedIds !== undefined && keepRemovedIds.size > 0;
+  const hasAccepted = options?.acceptedSpecs !== undefined && options.acceptedSpecs.size > 0;
   for (const [key, prev] of snapshot) {
     if (prev === undefined) continue;
     if (!isSnapshotKeyLive(expectedQueries, queryCache, key)) {
       continue;
     }
     const next =
-      keepRemovedIds && keepRemovedIds.size > 0
-        ? (removeActionItemsFromCache(prev, keepRemovedIds, {
-            removedRows: options?.removedRows,
+      hasRemoved || hasAccepted
+        ? (applyOptimisticOpenActionsToCache(prev, {
+            acceptById: options?.acceptedSpecs,
+            dismissIds: keepRemovedIds,
+            dismissedRows: options?.removedRows,
             queryInput: openListInputFromQueryKey(key),
           }) ?? prev)
         : prev;
@@ -594,17 +696,47 @@ function firstFocusableInCard(card: FocusableElementLike): (FocusableElementLike
   return null;
 }
 
+function firstSurvivingInCard(
+  card: FocusableElementLike,
+  removingIds: ReadonlySet<string>,
+  acceptingInPlaceIds?: ReadonlySet<string>,
+): (FocusableElementLike & { focus: () => void }) | null {
+  const id = card.getAttribute('data-open-action-id') ?? '';
+  if (removingIds.has(id)) return null;
+  if (!acceptingInPlaceIds?.has(id)) {
+    return firstFocusableInCard(card);
+  }
+  if (typeof card.querySelectorAll !== 'function') return null;
+  const disappearing = Array.from(
+    card.querySelectorAll('[data-testid="open-action-accept-controls"], [data-testid="open-action-select"]'),
+  );
+  const candidates = card.querySelectorAll('button, [role="checkbox"], a[href], select, input');
+  for (let i = 0; i < candidates.length; i += 1) {
+    const el = candidates[i];
+    if (!isFocusableControl(el)) continue;
+    const insideDisappearing = disappearing.some(
+      (container) => container === el || (typeof container.contains === 'function' && container.contains(el)),
+    );
+    if (!insideDisappearing) return el;
+  }
+  return null;
+}
+
 /**
  * Finds the nearest surviving row control (or section control) to receive focus before removing
- * a row that currently contains `document.activeElement` (#9220).
+ * a row or replacing accept controls on an accepted card that currently contains `document.activeElement` (#9220, #9290).
  */
 export function findOpenActionsFocusTarget(
   sectionEl: FocusableElementLike | null,
   listEl: FocusableElementLike | null,
   activeEl: unknown,
   removingIds: ReadonlySet<string>,
+  acceptingInPlaceIds?: ReadonlySet<string>,
 ): { focus: () => void } | null {
-  if (!listEl || !activeEl || removingIds.size === 0) return null;
+  if (!listEl || !activeEl) return null;
+  const hasRemoving = removingIds.size > 0;
+  const hasAccepting = (acceptingInPlaceIds?.size ?? 0) > 0;
+  if (!hasRemoving && !hasAccepting) return null;
   if (typeof listEl.contains === 'function' && !listEl.contains(activeEl)) return null;
   if (typeof listEl.querySelectorAll !== 'function') return null;
 
@@ -612,24 +744,39 @@ export function findOpenActionsFocusTarget(
   const activeIndex = cards.findIndex((card) => typeof card.contains === 'function' && card.contains(activeEl));
   if (activeIndex < 0) return null;
 
-  const activeId = cards[activeIndex]?.getAttribute('data-open-action-id') ?? '';
-  if (activeId === '' || !removingIds.has(activeId)) return null;
+  const activeCard = cards[activeIndex];
+  const activeId = activeCard?.getAttribute('data-open-action-id') ?? '';
+  if (activeId === '') return null;
+
+  const isRemovingActive = removingIds.has(activeId);
+  const isAcceptingActive = Boolean(acceptingInPlaceIds?.has(activeId));
+  if (!isRemovingActive && !isAcceptingActive) return null;
+
+  if (isAcceptingActive && activeCard) {
+    if (typeof activeCard.querySelectorAll === 'function') {
+      const disappearing = Array.from(
+        activeCard.querySelectorAll('[data-testid="open-action-accept-controls"], [data-testid="open-action-select"]'),
+      );
+      const activeWillUnmount = disappearing.some(
+        (container) => container === activeEl || (typeof container.contains === 'function' && container.contains(activeEl)),
+      );
+      if (!activeWillUnmount) return null;
+    }
+    const sameCardControl = firstSurvivingInCard(activeCard, removingIds, acceptingInPlaceIds);
+    if (sameCardControl) return sameCardControl;
+  }
 
   for (let i = activeIndex + 1; i < cards.length; i += 1) {
     const card = cards[i];
     if (!card) continue;
-    const id = card.getAttribute('data-open-action-id') ?? '';
-    if (removingIds.has(id)) continue;
-    const control = firstFocusableInCard(card);
+    const control = firstSurvivingInCard(card, removingIds, acceptingInPlaceIds);
     if (control) return control;
   }
 
   for (let i = activeIndex - 1; i >= 0; i -= 1) {
     const card = cards[i];
     if (!card) continue;
-    const id = card.getAttribute('data-open-action-id') ?? '';
-    if (removingIds.has(id)) continue;
-    const control = firstFocusableInCard(card);
+    const control = firstSurvivingInCard(card, removingIds, acceptingInPlaceIds);
     if (control) return control;
   }
 
@@ -665,6 +812,8 @@ interface AcceptOpenActionVariables {
   title: string;
   due: string | null;
   positionId: string;
+  seatTitle: string | null;
+  seatHolderUserId: string | null | undefined;
   fromForm: boolean;
   draft?: OpenActionAcceptDraft;
 }
@@ -874,11 +1023,23 @@ function OpenActionAcceptForm({
     e.preventDefault();
     if (hasInvalidDate(e.currentTarget)) return;
     if (title.trim() === '' || seat === '' || acceptPending) return;
+    const chosenChartSeat = activeChartSeats.find((p) => p.id === seat);
+    const chosenOfferedSeat = offered.find((p) => p.id === seat);
+    const seatTitle = chosenChartSeat?.title ?? chosenOfferedSeat?.title ?? null;
+    const seatHolder = chosenChartSeat && 'holder' in chosenChartSeat ? chosenChartSeat.holder : undefined;
+    const seatHolderUserId =
+      seatHolder === undefined
+        ? undefined
+        : seatHolder !== null && seatHolder.type === 'user'
+          ? seatHolder.userId
+          : null;
     onSubmitAccept({
       row,
       title: title.trim(),
       due: due || null,
       positionId: seat,
+      seatTitle,
+      seatHolderUserId,
       fromForm: true,
       draft: { title, due, seat, basedOnUpdatedAt: row.updatedAt },
     });
@@ -1206,6 +1367,8 @@ function OpenActionCard({
                     title: row.title.trim(),
                     due: row.whenDate,
                     positionId: singleSeat.id,
+                    seatTitle: singleSeat.title,
+                    seatHolderUserId: row.whoUserId,
                     fromForm: false,
                   });
                 }}
@@ -1474,7 +1637,32 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
     if (isWaveLive(wave)) invalidateOpenActionQueries();
   };
 
-  const applyOptimisticRemoval = (rowsToRemove: readonly OpenActionItemRow[]): OptimisticWave => {
+  const buildAcceptSpec = (input: {
+    row: OpenActionItemRow;
+    due: string | null;
+    seatTitle: string | null;
+    seatHolderUserId: string | null | undefined;
+  }): OptimisticAcceptSpec => {
+    const { row, due, seatTitle, seatHolderUserId } = input;
+    const whoUserId = typeof seatHolderUserId === 'string' ? seatHolderUserId : row.whoUserId;
+    const reassignedToOtherUser =
+      typeof seatHolderUserId === 'string' && row.whoUserId !== null && seatHolderUserId !== row.whoUserId;
+    const overdue = due === row.whenDate ? row.overdue : due !== null && due < vietnamToday();
+    return {
+      row,
+      due,
+      assigneeSeat: seatTitle ?? row.assigneeSeat,
+      whoUserId,
+      overdue,
+      reassignedToOtherUser,
+    };
+  };
+
+  const applyOptimisticWave = (
+    op:
+      | { kind: 'accept'; specs: readonly OptimisticAcceptSpec[] }
+      | { kind: 'dismiss'; rows: readonly OpenActionItemRow[] },
+  ): OptimisticWave => {
     void queryClient.cancelQueries({ queryKey: orpc.meetings.actionItems.openList.key() });
     const currentSnapshot = snapshotOpenActionCaches();
     const existingWave = WAVE_BY_CLIENT.get(queryClient) ?? null;
@@ -1494,7 +1682,9 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
           settled: false,
           pendingIds: new Set<string>(),
           confirmedIds: new Set<string>(),
-          handledRows: new Map<string, OpenActionItemRow>(),
+          pendingAccepts: new Map<string, OptimisticAcceptSpec>(),
+          confirmedAccepts: new Map<string, OptimisticAcceptSpec>(),
+          dismissedRows: new Map<string, OpenActionItemRow>(),
         };
     if (canReuseWave) {
       const seenKeys = new Set(wave.baseline.map(([key]) => hashKey(key)));
@@ -1511,17 +1701,36 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
     }
     WAVE_BY_CLIENT.set(queryClient, wave);
     const ids = new Set<string>();
-    for (const row of rowsToRemove) {
-      ids.add(row.id);
-      wave.handledRows.set(row.id, row);
-      wave.pendingIds.add(row.id);
+    const removingIds = new Set<string>();
+    const acceptingInPlaceIds = new Set<string>();
+    if (op.kind === 'accept') {
+      for (const spec of op.specs) {
+        const id = spec.row.id;
+        ids.add(id);
+        wave.pendingIds.add(id);
+        wave.pendingAccepts.set(id, spec);
+        const leavesCurrentView =
+          filters.ownerScope === 'unassigned' ||
+          (filters.ownerScope === 'mine' && spec.reassignedToOtherUser) ||
+          (filters.overdueOnly && !spec.overdue);
+        if (leavesCurrentView) removingIds.add(id);
+        else acceptingInPlaceIds.add(id);
+      }
+    } else {
+      for (const row of op.rows) {
+        ids.add(row.id);
+        wave.pendingIds.add(row.id);
+        wave.dismissedRows.set(row.id, row);
+        removingIds.add(row.id);
+      }
     }
     wave.inFlight += 1;
     const focusTarget = findOpenActionsFocusTarget(
       sectionRef.current,
       listRef.current,
       typeof document !== 'undefined' ? document.activeElement : null,
-      ids,
+      removingIds,
+      acceptingInPlaceIds,
     );
     focusTarget?.focus();
     const expectedQueries = SNAPSHOT_QUERIES.get(currentSnapshot);
@@ -1537,11 +1746,21 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
         if (liveIds.size === 0) return;
         if (wave.restoreGeneration === queuedAtRestoreGen) {
           const queryCache = typeof queryClient.getQueryCache === 'function' ? queryClient.getQueryCache() : null;
+          const liveAcceptById =
+            op.kind === 'accept'
+              ? new Map(
+                  op.specs
+                    .filter((spec) => liveIds.has(spec.row.id))
+                    .map((spec) => [spec.row.id, spec] as const),
+                )
+              : undefined;
           for (const [key] of currentSnapshot) {
             if (!isSnapshotKeyLive(expectedQueries, queryCache, key)) continue;
             queryClient.setQueryData<OpenActionItemsResponse>(key, (old) =>
-              removeActionItemsFromCache(old, liveIds, {
-                removedRows: rowsToRemove,
+              applyOptimisticOpenActionsToCache(old, {
+                acceptById: liveAcceptById,
+                dismissIds: op.kind === 'dismiss' ? liveIds : undefined,
+                dismissedRows: op.kind === 'dismiss' ? op.rows : undefined,
                 queryInput: openListInputFromQueryKey(key),
               }),
             );
@@ -1565,6 +1784,12 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
     return wave;
   };
 
+  const applyOptimisticRemoval = (rowsToRemove: readonly OpenActionItemRow[]): OptimisticWave =>
+    applyOptimisticWave({ kind: 'dismiss', rows: rowsToRemove });
+
+  const applyOptimisticAccept = (specs: readonly OptimisticAcceptSpec[]): OptimisticWave =>
+    applyOptimisticWave({ kind: 'accept', specs });
+
   const rollbackOptimisticRemoval = (
     wave: OptimisticWave,
     revertedIds: readonly string[],
@@ -1572,18 +1797,34 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
   ): void => {
     if (!isWaveLive(wave) || wave.settled) return;
     const revertSet = new Set(revertedIds);
-    for (const id of revertSet) wave.pendingIds.delete(id);
+    for (const id of revertSet) {
+      wave.pendingIds.delete(id);
+      wave.pendingAccepts.delete(id);
+    }
     wave.pendingTransitions += 1;
     runOpenActionsTransition(() => {
       try {
         if (!isWaveLive(wave)) return;
-        const keepRemoved = new Set<string>();
-        for (const id of wave.pendingIds) keepRemoved.add(id);
-        for (const id of wave.confirmedIds) keepRemoved.add(id);
-        for (const id of keepConfirmedIds) keepRemoved.add(id);
-        for (const id of revertSet) keepRemoved.delete(id);
-        restoreOpenActionCaches(wave.baseline, keepRemoved, queryClient, {
-          removedRows: [...wave.handledRows.values()],
+        const keepConfirmedSet = new Set(keepConfirmedIds);
+        const keepDismissIds = new Set<string>();
+        for (const id of wave.dismissedRows.keys()) {
+          if (
+            (wave.pendingIds.has(id) || wave.confirmedIds.has(id) || keepConfirmedSet.has(id)) &&
+            !revertSet.has(id)
+          ) {
+            keepDismissIds.add(id);
+          }
+        }
+        const keepAcceptedSpecs = new Map<string, OptimisticAcceptSpec>();
+        for (const [id, spec] of wave.pendingAccepts) {
+          if (!revertSet.has(id)) keepAcceptedSpecs.set(id, spec);
+        }
+        for (const [id, spec] of wave.confirmedAccepts) {
+          if (!revertSet.has(id)) keepAcceptedSpecs.set(id, spec);
+        }
+        restoreOpenActionCaches(wave.baseline, keepDismissIds, queryClient, {
+          removedRows: [...wave.dismissedRows.values()],
+          acceptedSpecs: keepAcceptedSpecs,
         });
         wave.restoreGeneration += 1;
         if (mountedRef.current) {
@@ -1600,7 +1841,10 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
       if (WAVE_BY_CLIENT.get(queryClient) === wave) WAVE_BY_CLIENT.delete(queryClient);
       return;
     }
-    for (const id of settledIds) wave.pendingIds.delete(id);
+    for (const id of settledIds) {
+      wave.pendingIds.delete(id);
+      wave.pendingAccepts.delete(id);
+    }
     wave.inFlight = Math.max(0, wave.inFlight - 1);
     if (wave.inFlight === 0 && wave.pendingTransitions === 0) {
       wave.settled = true;
@@ -1652,13 +1896,25 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
           return next;
         });
       }
-      const wave = applyOptimisticRemoval([vars.row]);
+      const wave = applyOptimisticAccept([
+        buildAcceptSpec({
+          row: vars.row,
+          due: vars.due,
+          seatTitle: vars.seatTitle,
+          seatHolderUserId: vars.seatHolderUserId,
+        }),
+      ]);
       return { wave };
     },
     onSuccess: (_data, vars, context) => {
       const wave = context?.wave ?? null;
       if (!isWaveLive(wave)) return;
       itemDraftsRef.current.delete(vars.row.id);
+      const spec = wave.pendingAccepts.get(vars.row.id);
+      if (spec) {
+        wave.confirmedAccepts.set(vars.row.id, spec);
+        wave.pendingAccepts.delete(vars.row.id);
+      }
       wave.confirmedIds.add(vars.row.id);
       if (mountedRef.current) {
         markAccepted(vars.row.id);
@@ -1738,7 +1994,17 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
     setBulkConfirmOpen(false);
     setBulkError(null);
     const targetIds = rowsToAccept.map((r) => r.id);
-    const wave = applyOptimisticRemoval(rowsToAccept);
+    const wave = applyOptimisticAccept(
+      rowsToAccept.map((row) => {
+        const seat = row.positions?.length === 1 ? row.positions[0] : null;
+        return buildAcceptSpec({
+          row,
+          due: row.whenDate,
+          seatTitle: seat?.title ?? row.assigneeSeat,
+          seatHolderUserId: row.whoUserId,
+        });
+      }),
+    );
     const createdIds: string[] = [];
     let skipped = 0;
     let fatalError: unknown = null;
@@ -1776,6 +2042,11 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
         for (const id of createdIds) {
           acceptedIdsRef.current.add(id);
           wave.confirmedIds.add(id);
+          const spec = wave.pendingAccepts.get(id);
+          if (spec) {
+            wave.confirmedAccepts.set(id, spec);
+            wave.pendingAccepts.delete(id);
+          }
         }
         const revertedIds = targetIds.filter((id) => !createdIds.includes(id));
         if (revertedIds.length > 0) {

@@ -93,6 +93,34 @@
   --canvas-dot: oklch(0.3 0.012 285);
 }
 
+/* Wave 22 GPU motion, depth, intrinsic sizing & View Transitions tokens (DESIGN.md §3.6, #9214). */
+:root {
+  interpolate-size: allow-keywords;
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+  --dur-fast: 130ms;
+  --dur-med: 200ms;
+  --dur-spring: 260ms;
+  --specular-top: inset 0 1px 0 oklch(1 0 0 / 0.72);
+}
+
+:root[data-theme='dark'] {
+  --specular-top: inset 0 1px 0 oklch(1 0 0 / 0.08);
+}
+
+::view-transition {
+  pointer-events: none;
+}
+
+::view-transition-group(.vt-card) {
+  animation-duration: 240ms;
+  animation-timing-function: var(--ease-out-expo);
+}
+
+::view-transition-old(.vt-card),
+::view-transition-new(.vt-card) {
+  height: 100%;
+}
+
 @layer base {
   *,
   ::after,
@@ -144,6 +172,9 @@
   h3 {
     text-wrap: balance;
   }
+  p {
+    text-wrap: pretty;
+  }
   /* DESIGN.md 3.7: lucide icons draw at stroke 1.5. An icon that names no width gets stroke-width="2" from lucide, and a
      stylesheet rule beats that attribute, so this one rule is the default for the whole site without a client provider
      (the sections ship no client JavaScript). An icon that names its own width, the check marks at 2.5 and 3, keeps it. */
@@ -169,6 +200,11 @@
     animation-duration: 1ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 1ms !important;
+  }
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
   }
 }
 

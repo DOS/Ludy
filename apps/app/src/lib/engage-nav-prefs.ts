@@ -140,5 +140,6 @@ export function activeEngageEmailItem(
         : null;
   if (raw === 'audiences' || raw === 'contacts' || raw === 'import') return 'audiences';
   if (raw === 'templates' || raw === 'topics' || raw === 'domains' || raw === 'messages') return raw;
+  if (raw === 'campaigns' || raw === 'sequences') return 'campaigns';
   return 'campaigns';
 }

@@ -16,9 +16,12 @@ function Checkbox({ className, ...props }: CheckboxPrimitive.Root.Props) {
     >
       <CheckboxPrimitive.Indicator
         data-slot="checkbox-indicator"
-        className="group/indicator grid place-content-center text-current transition-none [&>svg]:size-3.5"
+        className="group/indicator grid place-content-center text-current [&>svg]:size-3.5 opacity-100 data-starting-style:opacity-0 data-ending-style:opacity-0 transition-opacity duration-(--motion-duration-reduced) motion-safe:scale-100 motion-safe:data-starting-style:scale-75 motion-safe:data-ending-style:scale-75 motion-safe:transition-[opacity,scale,transform] motion-safe:duration-(--dur-fast) motion-safe:ease-(--ease-out-expo) motion-safe:animate-[ludy-check-pop_var(--dur-med)_var(--ease-out-expo)_both]"
       >
-        <CheckIcon strokeWidth={HEAVY_ICON_STROKE} className="group-data-indeterminate/indicator:hidden" />
+        <CheckIcon
+          strokeWidth={HEAVY_ICON_STROKE}
+          className="group-data-indeterminate/indicator:hidden [&_path]:[stroke-dasharray:24] [&_path]:[stroke-dashoffset:0] motion-safe:[&_path]:animate-[ludy-check-draw_var(--dur-med)_var(--ease-out-expo)_both]"
+        />
         <MinusIcon strokeWidth={HEAVY_ICON_STROKE} className="hidden group-data-indeterminate/indicator:block" />
       </CheckboxPrimitive.Indicator>
     </CheckboxPrimitive.Root>

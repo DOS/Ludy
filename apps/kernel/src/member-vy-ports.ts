@@ -1279,6 +1279,7 @@ export async function runMeetingSalesInsight(deps: MeetingSummaryDeps, orgId: st
     errorCode,
     deal: status.deal,
     customerTalkShare: null,
+    needs: [],
     concerns: [],
     buyingSignals: [],
     nextSteps: [],
@@ -1354,7 +1355,8 @@ export async function runMeetingSalesInsight(deps: MeetingSummaryDeps, orgId: st
     }
 
     const { answer, customerTalkShare } = result;
-    const totalItems = answer.concerns.length + answer.buyingSignals.length + answer.nextSteps.length;
+    const needs = answer.needs ?? [];
+    const totalItems = needs.length + answer.concerns.length + answer.buyingSignals.length + answer.nextSteps.length;
     let stored: { stored: boolean; status: 'ready' | 'failed' };
     try {
       stored = await deps.runtime.execute<{ stored: boolean; status: 'ready' | 'failed' }>(
@@ -1368,6 +1370,8 @@ export async function runMeetingSalesInsight(deps: MeetingSummaryDeps, orgId: st
               concerns: answer.concerns.length,
               buyingSignals: answer.buyingSignals.length,
               nextSteps: answer.nextSteps.length,
+              // The count of the needs only when the model answered that list (#9278): a reply without it keeps the counts row exactly as before.
+              ...(answer.needs ? { needs: answer.needs.length } : {}),
               dropped: answer.dropped,
             }),
           },
@@ -1387,6 +1391,7 @@ export async function runMeetingSalesInsight(deps: MeetingSummaryDeps, orgId: st
       errorCode: null,
       deal: dealMeta,
       customerTalkShare,
+      needs,
       concerns: answer.concerns,
       buyingSignals: answer.buyingSignals,
       nextSteps: answer.nextSteps,

@@ -101,6 +101,8 @@ export function hintMatches(hint: StreamHint, query: Query, knownConversationCon
         path === 'financeOverview.explain' ||
         // The Home money tiles (#4785) read the same entries: what customers owe (131), what the org owes (331) and the bank accounts (112).
         path === 'financeHomeMoney.get' ||
+        // Wave 1B-4 (#9223) sales order settlement chips depend on 131 receivables and payments.
+        path === 'financeSalesOrders.settlement' ||
         // The cash forecast reads the same entries (cash, receivables, payables) and the coworker's note on it; the month-close checklist counts bank lines settled by vouchers, settlements and payouts recorded, and the period lock, all of which are entries.
         path === 'financeCashForecast.get' ||
         path === 'financeCashForecast.explain' ||
@@ -117,7 +119,7 @@ export function hintMatches(hint: StreamHint, query: Query, knownConversationCon
     }
     case 'document': {
       // The sales invoice number gaps (#2140) read every recorded sale, so a new or voided document changes them.
-      if (path === 'documents.list' || path === 'documents.listPage' || path === 'parties.list' || path === 'parties.vendors' || path === 'parties.pick' || path === 'parties.customers' || path === 'vat.salesNumberGaps') return true;
+      if (path === 'documents.list' || path === 'documents.listPage' || path === 'parties.list' || path === 'parties.vendors' || path === 'parties.pick' || path === 'parties.customers' || path === 'vat.salesNumberGaps' || path === 'financeSalesOrders.settlement') return true;
       const result = detail(query)?.result;
       return path === 'inbox.get' && (result?.documentId === id || result?.voidedDocumentId === id);
     }
@@ -147,9 +149,9 @@ export function hintMatches(hint: StreamHint, query: Query, knownConversationCon
     // the party, so every contact's panel reads again), the deals' next steps and the contacts list, which counts each contact's open deals.
     case 'crm_deal': {
       // today.contactAttention: Home's contact attention block (#5264) reads the deals' quotes and next steps, and names no contact in its key.
-      if (path === 'crm.deals.board' || path === 'crm.deals.list' || path === 'crm.deals.byParty' || path === 'crm.contacts.list' || path === 'crm.contacts.attention' || path === 'today.contactAttention' || path === 'parties.timeline' || path.startsWith('crm.nextSteps.')) return true;
+      if (path === 'crm.deals.board' || path === 'crm.deals.list' || path === 'crm.deals.byParty' || path === 'crm.contacts.list' || path === 'crm.contacts.attention' || path === 'crm.salesOrders.list' || path === 'today.contactAttention' || path === 'parties.timeline' || path.startsWith('crm.nextSteps.')) return true;
       const options = query.queryKey[1] as { input?: { dealId?: unknown } } | undefined;
-      return path === 'crm.deals.get' && (id === STREAM_HINT_MANY_ID || options?.input?.dealId === id);
+      return (path === 'crm.deals.get' || path === 'crm.salesOrders.byDeal') && (id === STREAM_HINT_MANY_ID || options?.input?.dealId === id);
     }
     // A party's contact details changed (#3293): the contacts list and the contact pickers, the deal cards, list and details, which show the contact's name, and that contact's own panels.
     // crm.contacts alone is the key of the people of a company and of a person's company suggestions, which sit under the contacts' own key (company-link.tsx).
@@ -157,7 +159,7 @@ export function hintMatches(hint: StreamHint, query: Query, knownConversationCon
       // today.contactAttention: Home's contact attention block (#5264) names no contact in its key, so a change to any contact (a merge included) reads it again.
       if (path === 'crm.contacts' || path === 'crm.contacts.list' || path === 'crm.contacts.hygieneBatch' || path === 'crm.enrichment.hygiene' || path === 'crm.parties.search' || path === 'crm.deals.board' || path === 'crm.deals.list' || path === 'crm.deals.get' || path === 'today.contactAttention') return true;
       const options = query.queryKey[1] as { input?: { partyId?: unknown } } | undefined;
-      return (path === 'crm.deals.byParty' || path === 'crm.contacts.attention' || path === 'crm.contacts.hygiene' || path === 'parties.timeline') && (id === STREAM_HINT_MANY_ID || options?.input?.partyId === id);
+      return (path === 'crm.deals.byParty' || path === 'crm.salesOrders.list' || path === 'crm.contacts.attention' || path === 'crm.contacts.hygiene' || path === 'parties.timeline') && (id === STREAM_HINT_MANY_ID || options?.input?.partyId === id);
     }
     // A member's Global Home layout changed on another session/device (#4925): refresh only overview.homeLayout.get.
     case 'home_layout':

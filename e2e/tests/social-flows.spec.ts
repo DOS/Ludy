@@ -951,7 +951,7 @@ test('moves a draft to review on the board and approves it with four-eyes; an il
     if (/\/api\/rpc\/social\/(posts\/submit|variants\/(decide|schedule|unschedule))/.test(r.url())) moves.push(r.url());
   });
   await page.getByRole('link', { name: 'Về Bài đăng' }).click();
-  await page.getByRole('button', { name: 'Bảng', exact: true }).click();
+  await page.getByRole('radio', { name: 'Bảng', exact: true }).click();
   await expect(page).toHaveURL(/tab=board/);
   const column = (name: string) => page.getByRole('region', { name, exact: true });
   const card = page.getByTestId('board-card').filter({ hasText: 'Bài chuyển trên bảng' });

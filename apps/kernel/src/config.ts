@@ -145,6 +145,13 @@ const schema = z.object({
   // Legal gate for live external Vietnam public CA providers (VNPT SmartCA, Viettel MySign, MISA WeSign; issue #62 and
   // #3554). false (the default) allows only the offline sandbox PAdES adapter until lawyer sign-off completes.
   SIGN_LIVE_CA_ENABLED: optional.pipe(z.enum(['true', 'false']).default('false')),
+  // Post-seal independent hash anchoring provider (ADR-0069, #9230): 'none' (default) makes zero network calls and
+  // zero DB writes so docker compose up stays 100% standalone.
+  SIGN_HASH_ANCHOR_PROVIDER: optional.pipe(z.enum(['none', 'sandbox', 'http']).default('none')),
+  SIGN_HASH_ANCHOR_PROVIDER_ID: optional,
+  SIGN_HASH_ANCHOR_ENDPOINT_URL: optional,
+  SIGN_HASH_ANCHOR_EXPLORER_URL_TEMPLATE: optional,
+  SIGN_HASH_ANCHOR_AUTH_HEADER: optional,
   DATABASE_URL: z.string().min(1),
   WORKER_DATABASE_URL: optional,
   // Reset each pooled connection's session before it goes back to the pool (#117, plan §3.3). Keep true for direct

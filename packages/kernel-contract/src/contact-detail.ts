@@ -1050,11 +1050,32 @@ function windowKind(token: string): WindowKind {
 const DIGIT_GROUP = /[0-9\uff10-\uff19]+/gu;
 const WORDY_DIGITS_MAX = 12;
 const WORDY_PHONE_SHAPE = /^(?:0\d{9,10}|[35789]\d{8}|84\d{9,10})$/u;
+// A number that starts with its 0 is a phone number whatever words stand next to it (#9192); the 9 digits of a mobile number without its 0 can be a size or a count ("800 x 600 x 180 mm"), and so can 84 and 9 or 10 digits
+// ("84 kg 3304 kg 56 kg 1982 kg"): a unit inside the window excuses both, as it did, and a unit past the window excuses the 9 digits only.
+const WORDY_PHONE_PREFIXED = /^0\d{9,10}$/u;
+const WORDY_PHONE_NINE = /^[35789]\d{8}$/u;
+// A + in front of a number ("+84 912 ...", "(+84) 912 ...", "+ 84 912 ..."): never the sign of a size or a count.
+const PLUS_IN_FRONT = /^[(["'\u201c]*[+\uff0b]/u;
+const PLUS_ALONE = /^[+\uff0b]$/u;
 const WORDY_CONNECTORS: ReadonlySet<string> = new Set(['và', 'va', 'với', 'voi', 'hay', 'đến', 'den', 'tới', 'toi', 'and', 'or', 'to']);
 // Words that count or measure what the figure before them is ("2083 cái", "15 kg", "1200 x 600 mm"): a list of figures joined by one of them is a list of quantities.
 const WORDY_UNITS: ReadonlySet<string> = new Set(['cái', 'cai', 'chiếc', 'chiec', 'hộp', 'hop', 'gói', 'goi', 'bộ', 'bo', 'con', 'ly', 'đôi', 'doi', 'ml', 'l', 'k', 'tr', 'tỷ', 'ty', 'đ', 'd', 'm', 'kg', 'g', 'cm', 'mm', 'km', 'h', 'hz', 'gb', 'mb', 'tb', 'thùng', 'thung', 'xe', 'ca', 'lô', 'lo', 'sp', 'mét', 'met']);
 // The letters of a short word, in lower case (the signs inside it left out).
 const shortWordKey = (token: string): string => trimEdges(token, '(["\'\u201c', ')]"\'\u201d:;,.').replace(/[^\p{L}]/gu, '').toLowerCase();
+// A + in front of the first group of a number, attached ("+84") or alone ("+ 84"): not when it follows a figure or a unit, where it is an addition ("8 kg + 518 x 822 x 340 mm").
+function plusPrefix(tokens: readonly string[], first: number): boolean {
+  let at = first;
+  if (!PLUS_IN_FRONT.test(tokens[at] as string)) {
+    at -= 1;
+    while (at >= 0 && tokens[at] === '') at -= 1;
+    if (at < 0 || !PLUS_ALONE.test(tokens[at] as string)) return false;
+  }
+  let before = at - 1;
+  while (before >= 0 && tokens[before] === '') before -= 1;
+  if (before < 0) return true;
+  const word = tokens[before] as string;
+  return !/[0-9\uff10-\uff19]/u.test(word) && !WORDY_UNITS.has(shortWordKey(word));
+}
 const PURE_PHONE_TOKEN = /^[0-9\uff10-\uff19+()\-.\uff0b\uff08\uff09\uff0d\uff0e]+$/u;
 // The tokens that make up the number next to the token at `at`, on one side (step 1: after it, -1: before it): their indexes and how many digits they hold. Small figures that are no number of their own ("4.204", "01-68",
 // "9:30", "3/4") and stand among the tokens of digits are a group of the number: a number is not cut short by a group that happens to look like a date, an amount or a figure with a unit. At the ends they are left out.
@@ -1066,7 +1087,7 @@ function windowNumber(
   at: number,
   step: 1 | -1,
   wordy = false,
-): { first: number; last: number; digits: number; groups: number; letters: boolean } | null {
+): { first: number; last: number; digits: number; groups: number; letters: boolean; unit: boolean; unitBeyond: boolean; cutDigits: string } | null {
   const items: { index: number; kind: WindowKind; digits: number; groups: number }[] = [];
   let ownTokens = 0;
   let letters = false;
@@ -1077,7 +1098,10 @@ function windowNumber(
   let gapWords: string[] = [];
   // The short word right in front of the first token of digits (the unit of sizes that are written before a link: "1200 x 600 x 1800 mm, xem https://...").
   let leadWord = '';
-  for (let i = at + step; i >= 0 && i < tokens.length && read < TOKENS_IN_WINDOW && scanned < 4 * TOKENS_IN_WINDOW; i += step) {
+  // The short word right behind the last group when the window ends first (#9192: "800 x 600 x 180 mm" with five words in front).
+  let beyond = '';
+  let i = at + step;
+  for (; i >= 0 && i < tokens.length && read < TOKENS_IN_WINDOW && scanned < 4 * TOKENS_IN_WINDOW; i += step) {
     if (removed[i]) break;
     const token = tokens[i] as string;
     if (token === '') continue;
@@ -1114,15 +1138,58 @@ function windowNumber(
     }
   }
   if (ownTokens === 0) return null;
+  let unit = false;
+  let unitBeyond = false;
+  // The number stands before the link and the window ended on its cap with more digits past the start of the number ("sdt 0 x 912 x 345 x 678 kg nhe anh chi oi zalo.me": the 0 is just out of the window): the digits of that token,
+  // which the caller puts in front of the ones in view to see whether the whole is a phone number, so that a unit does not excuse it (#9269). A number after the link starts at the link: more digits at its end only make it longer.
+  let cutDigits = '';
   if (wordy) {
     // Only a number with words among its groups is read here (the others are the window's), of three tokens of digits at least, and the words are the same in every gap or single letters.
     if (ownTokens < 3 || gapKeys.length === 0) return null;
     const key = gapKeys[0] as string;
-    // A list of figures joined by a conjunction ("12 và 34 và 56") is no number; nor is a list of quantities with their unit ("15 kg 20 kg 30 kg"), or sizes with a unit behind them ("1200 x 600 x 1800 mm").
-    if (gapKeys.some((other) => other.split(' ').some((word) => WORDY_CONNECTORS.has(word) || WORDY_UNITS.has(word)))) return null;
-    if (gapWords.length > 0 && WORDY_UNITS.has(gapWords[0] as string)) return null;
-    if (WORDY_UNITS.has(leadWord)) return null;
+    // A list of figures joined by a conjunction ("12 và 34 và 56") is no number.
+    if (gapKeys.some((other) => other.split(' ').some((word) => WORDY_CONNECTORS.has(word)))) return null;
     if (!gapKeys.every((other) => other === key) && !gapKeys.every((other) => other.length === 1)) return null;
+    // The window ended right behind the last group: the next word is the unit of the figures ("tủ gỗ cao 800 x 600 x 180 mm" with five words in front of the sizes, #9192).
+    if (gapWords.length === 0 && i >= 0 && i < tokens.length && (read >= TOKENS_IN_WINDOW || scanned >= 4 * TOKENS_IN_WINDOW)) {
+      let next = i;
+      let hops = 0;
+      while (next >= 0 && next < tokens.length && !removed[next] && hops < 4 * TOKENS_IN_WINDOW && (tokens[next] === '' || windowKind(tokens[next] as string) === 'filler')) {
+        next += step;
+        hops += 1;
+      }
+      if (hops < 4 * TOKENS_IN_WINDOW && next >= 0 && next < tokens.length && !removed[next]) {
+        const nextKind = windowKind(tokens[next] as string);
+        if (nextKind === 'short') beyond = shortWordKey(tokens[next] as string);
+      }
+    }
+    // A unit ends the number, so a unit word at the cap or past it is no sign that the digits go on ("593 x 390 x 182 mm 36").
+    if (step === -1 && i >= 0 && i < tokens.length && (read >= TOKENS_IN_WINDOW || scanned >= 4 * TOKENS_IN_WINDOW) && !(gapWords.length > 0 && WORDY_UNITS.has(gapWords[0] as string))) {
+      let words = gapWords.length;
+      let next = i;
+      let hops = 0;
+      while (next >= 0 && next < tokens.length && !removed[next] && hops < 4 * TOKENS_IN_WINDOW) {
+        const nextToken = tokens[next] as string;
+        if (nextToken !== '') {
+          const nextKind = kinds[next] ?? windowKind(nextToken);
+          if (nextKind === 'digits') {
+            cutDigits = (nextToken.match(DIGIT_GROUP) ?? []).join('');
+            break;
+          }
+          if (nextKind === 'short') {
+            words += 1;
+            if (words > 2 || WORDY_UNITS.has(shortWordKey(nextToken))) break;
+          } else if (nextKind !== 'filler') break;
+        }
+        next += step;
+        hops += 1;
+      }
+    }
+    // A list of quantities with their unit ("15 kg 20 kg 30 kg"), or sizes with a unit behind them or in front of them ("1200 x 600 x 1800 mm") is no number: the caller drops it when its digits are the 9 of a mobile number without its 0
+    // (or 84 and 9 or 10 digits, for a unit inside the window); a unit past the window counts for the 9 digits only.
+    unit = gapKeys.some((other) => other.split(' ').some((word) => WORDY_UNITS.has(word))) || (gapWords.length > 0 && WORDY_UNITS.has(gapWords[0] as string)) || WORDY_UNITS.has(leadWord);
+    // Past the window only the sign of a size counts: the figures are joined by an x ("800 x 600 x 180 mm"); other letters and words stay held as on dev (the independent review of #9266).
+    unitBeyond = WORDY_UNITS.has(beyond) && gapKeys.every((other) => other === 'x');
   }
   // At the ends of the number such a figure is what it looks like ("A1 L2026 12/12", "ab12cd34ef56 500k"); among the tokens of digits it is a group of the number.
   while (items.length > 0 && (items[0] as { kind: WindowKind }).kind !== 'digits') items.shift();
@@ -1135,7 +1202,8 @@ function windowNumber(
   }
   const near = (items[0] as { index: number }).index;
   const far = (items[items.length - 1] as { index: number }).index;
-  return step === 1 ? { first: near, last: far, digits, groups, letters } : { first: far, last: near, digits, groups, letters };
+  const found = { digits, groups, letters, unit, unitBeyond, cutDigits };
+  return step === 1 ? { first: near, last: far, ...found } : { first: far, last: near, ...found };
 }
 
 // The digits a run needs to be a phone number for the scrub: the same 7 as `stripPhoneRuns` (a number of 7 or 8 digits is a landline or a service number, a mobile number without its 0 has 9).
@@ -1194,7 +1262,7 @@ export function scrubContactDetails(raw: string, maxCodePoints: number): string 
           const found = windowNumber(tokens, kinds, removedAt, at, step, placed === 'wordy');
           // One group of digits is stripped by the phone runs on its own: only a number cut into groups needs the window.
           // A number with letters among its digits needs 9, a mobile number without its 0: codes of two or three small figures next to a link are no phone number.
-          if (found === null || found.groups < 2 || found.digits < (found.letters || placed === 'wordy' ? WINDOW_DIGITS_MIN + 1 : WINDOW_DIGITS_MIN)) continue;
+          if (found === null || found.groups < 2 || found.digits < (found.letters && placed !== 'wordy' ? WINDOW_DIGITS_MIN + 1 : WINDOW_DIGITS_MIN)) continue;
           // The wordy reading reads the size of a phone number only (9 to 12 digits): a list of quantities joined by the same unit ("2083 cái 13 cái 99 cái") is longer or shorter.
           if (placed === 'wordy' && found.digits > WORDY_DIGITS_MAX) continue;
           // And the shape of one: a 0 and 9 or 10 digits, a mobile number without its 0 (3, 5, 7, 8 or 9 and 8 more) or 84 and 9 or 10 digits: "1200 x 600 x 1800" (12006001800) is a size, no phone number.
@@ -1202,6 +1270,11 @@ export function scrubContactDetails(raw: string, maxCodePoints: number): string 
             let joined = '';
             for (let i = found.first; i <= found.last; i += 1) if (!removedAt[i]) joined += ((tokens[i] as string).match(DIGIT_GROUP) ?? []).join('');
             if (!WORDY_PHONE_SHAPE.test(joined)) continue;
+            // A unit next to the figures excuses the 9 digits of a mobile number without its 0 (or 84 and 9 or 10 digits) only: a number with its 0 is a phone number next to "kg" as well (#9192).
+            // A number that starts with its 0 or with a + is a phone number next to any word; so is one whose start is out of the window when that start makes it one (#9269).
+            const prefixed = WORDY_PHONE_PREFIXED.test(joined) || (found.cutDigits !== '' && WORDY_PHONE_SHAPE.test(found.cutDigits + joined)) || plusPrefix(tokens, found.first);
+            if (found.unit && !prefixed) continue;
+            if (found.unitBeyond && WORDY_PHONE_NINE.test(joined) && !prefixed) continue;
           }
           // Tokens of digits with only spaces and signs between them ("1903 4567 8901") are one run that the phone runs strip whole: nothing to read.
           let plainRun = true;
