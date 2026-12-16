@@ -261,6 +261,7 @@ export function useOrderSettlements(orderIds: readonly string[], options?: { ena
     isPending: enabled && query.isPending,
     isError: Boolean(query.isError),
     enabled,
+    dataUpdatedAt: enabled ? query.dataUpdatedAt : 0,
   };
 }
 
@@ -553,6 +554,18 @@ function settlementSnapshotSignature(aggregated: AggregatedSettlement | null): s
   return `${aggregated.item.state}|${aggregated.item.openAmount}|${aggregated.item.issuedTotal}|${aggregated.item.dueDate ?? ''}`;
 }
 
+function draftMayIncludeUnlinkedInvoices(
+  draft: PaymentReminderDraft,
+  baseline: SettlementBaseline | null,
+): boolean {
+  if (draft.invoices.some((inv) => inv.opening === true)) return true;
+  if (baseline === null) return false;
+  if (!baseline.hasOpenDebt) return true;
+  const draftDec = parseDecimal(draft.total);
+  const openDec = parseDecimal(baseline.openAmount);
+  return draftDec !== null && openDec !== null && draftDec.greaterThan(openDec);
+}
+
 interface ReminderDraftBoxState {
   mode: 'finance_draft' | 'chip_fallback';
   draft: PaymentReminderDraft | null;
@@ -563,6 +576,9 @@ interface ReminderDraftBoxState {
   truncated?: boolean | undefined;
   listedOrderCount?: number | undefined;
   extraOrderBatches: readonly (readonly string[])[];
+  includesUnlinkedInvoices: boolean;
+  lastVerifiedSignature: string | null;
+  lastVerifiedAt: number;
   snapshotHasBaseline: boolean;
   snapshotHasOpenDebt: boolean;
   snapshotSignature: string | null;
@@ -598,7 +614,9 @@ interface ContactOrderSettlementSectionProps {
 
 type SettlementBaseline = {
   hasOpenDebt: boolean;
+  openAmount: string | null;
   signature: string | null;
+  verifiedAt: number;
 };
 
 type DraftMutationOutcome =
@@ -621,19 +639,23 @@ async function fetchPage1SettlementBaseline(partyId: string) {
   await queryClient.cancelQueries({ queryKey: listOpts.queryKey, exact: true });
   await queryClient.invalidateQueries({ queryKey: listOpts.queryKey, exact: true, refetchType: 'none' });
   const freshOrdersPage = await queryClient.fetchQuery({ ...listOpts, staleTime: 0, retry: false });
+  const listUpdatedAt = queryClient.getQueryState(listOpts.queryKey)?.dataUpdatedAt ?? 0;
   const { deduped: page1OrderIds } = dedupeCappedOrderIds(freshOrdersPage.items.map((o) => o.id));
   if (page1OrderIds.length === 0) {
     return {
       freshOrdersPage,
       page1SettlementItems: [] as SalesOrderSettlementItem[],
       page1HasOpenDebt: false,
+      page1OpenAmount: null as string | null,
       page1Signature: null as string | null,
+      page1DataUpdatedAt: listUpdatedAt,
     };
   }
   const settlementOpts = orpc.financeSalesOrders.settlement.queryOptions({ input: { orderIds: page1OrderIds } });
   await queryClient.cancelQueries({ queryKey: settlementOpts.queryKey, exact: true });
   await queryClient.invalidateQueries({ queryKey: settlementOpts.queryKey, exact: true, refetchType: 'none' });
   const page1Settlements = await queryClient.fetchQuery({ ...settlementOpts, staleTime: 0, retry: false });
+  const settlementUpdatedAt = queryClient.getQueryState(settlementOpts.queryKey)?.dataUpdatedAt ?? 0;
   const page1Aggregated = aggregateOrderSettlements(page1Settlements.items, {
     totalOrdersCount: freshOrdersPage.items.length,
     hasMoreOrders: Boolean(freshOrdersPage.next),
@@ -642,7 +664,9 @@ async function fetchPage1SettlementBaseline(partyId: string) {
     freshOrdersPage,
     page1SettlementItems: page1Settlements.items,
     page1HasOpenDebt: isOpenDebtState(page1Aggregated),
+    page1OpenAmount: page1Aggregated?.item.openAmount ?? null,
     page1Signature: settlementSnapshotSignature(page1Aggregated),
+    page1DataUpdatedAt: Math.max(listUpdatedAt, settlementUpdatedAt),
   };
 }
 
@@ -852,7 +876,7 @@ export function ContactOrderSettlementSection({
       return openDec !== null && draftDec !== null && openDec.lessThan(draftDec);
     })();
   const detectedStaleReason: 'settled' | 'changed' | null =
-    draftState && queriesReady
+    draftState && queriesReady && !draftState.includesUnlinkedInvoices
       ? !trackedHasOpenDebt && (!trackedHasMoreOrders || draftState.snapshotHasOpenDebt)
         ? 'settled'
         : recoveredLessThanDraft ||
@@ -862,20 +886,101 @@ export function ContactOrderSettlementSection({
       : null;
   const draftStaleReason = draftState?.staleReason ?? detectedStaleReason;
 
+  const currentRefreshAt = Math.max(ordersQuery.dataUpdatedAt, settlements.dataUpdatedAt);
+  const hasDraftState = draftState !== null;
+  const draftIncludesUnlinked = draftState?.includesUnlinkedInvoices ?? false;
+  const draftInvoiceKey = draftState?.draft?.invoiceKey ?? null;
+  const draftTotal = draftState?.draft?.total ?? null;
+  const draftOther = draftState?.draft?.other ?? null;
+  const draftLastVerifiedSignature = draftState?.lastVerifiedSignature ?? null;
+  const draftLastVerifiedAt = draftState?.lastVerifiedAt ?? 0;
+  const draftSnapshotHasBaseline = draftState?.snapshotHasBaseline ?? false;
+  const draftLatchedStaleReason = draftState?.staleReason ?? null;
+
   useEffect(() => {
-    if (!draftState) return;
-    if (queriesReady && !trackedAggregated && !trackedHasMoreOrders) {
+    if (!hasDraftState) return;
+    if (queriesReady && !trackedAggregated && !trackedHasMoreOrders && !draftIncludesUnlinked) {
       setDraftState(null);
       return;
     }
-    if (!draftState.staleReason && detectedStaleReason !== null) {
+    if (!draftLatchedStaleReason && detectedStaleReason !== null) {
       setDraftState((current) =>
         current && !current.staleReason ? { ...current, staleReason: detectedStaleReason } : current,
       );
       return;
     }
     if (!queriesReady || draftStaleReason !== null) return;
-    if (!draftState.snapshotHasBaseline) {
+    if (
+      draftIncludesUnlinked &&
+      draftInvoiceKey !== null &&
+      (trackedSignature !== draftLastVerifiedSignature || currentRefreshAt > draftLastVerifiedAt)
+    ) {
+      let cancelled = false;
+      const expectedInvoiceKey = draftInvoiceKey;
+      const expectedTotal = draftTotal;
+      const expectedOther = draftOther;
+      const verifiedSig = trackedSignature;
+      const verifiedAt = currentRefreshAt;
+      const verifiedOpenDebt = trackedHasOpenDebt;
+      void client.paymentReminders
+        .draft({ partyId })
+        .then((nextDraft) => {
+          if (cancelled) return;
+          setDraftState((current) => {
+            if (!current || current.draft?.invoiceKey !== expectedInvoiceKey || current.staleReason) return current;
+            if (
+              nextDraft.invoiceKey !== expectedInvoiceKey ||
+              nextDraft.total !== expectedTotal ||
+              nextDraft.other !== expectedOther
+            ) {
+              return {
+                ...current,
+                staleReason: 'changed',
+                lastVerifiedSignature: verifiedSig,
+                lastVerifiedAt: verifiedAt,
+              };
+            }
+            return {
+              ...current,
+              lastVerifiedSignature: verifiedSig,
+              lastVerifiedAt: verifiedAt,
+              snapshotHasBaseline: true,
+              snapshotHasOpenDebt: verifiedOpenDebt,
+              snapshotSignature: verifiedSig,
+            };
+          });
+        })
+        .catch((err) => {
+          if (cancelled) return;
+          if (isSilentSettlementError(err)) {
+            setHiddenPartial(true);
+            setDraftState(null);
+            return;
+          }
+          const code = errorCodeOf(err);
+          if (code === 'CUSTOMER_PAUSED') {
+            setCustomerPaused(true);
+            setDraftState(null);
+            return;
+          }
+          if (code === 'NOTHING_OVERDUE') {
+            setDraftState((current) =>
+              current && current.draft?.invoiceKey === expectedInvoiceKey && !current.staleReason
+                ? {
+                    ...current,
+                    staleReason: 'settled',
+                    lastVerifiedSignature: verifiedSig,
+                    lastVerifiedAt: verifiedAt,
+                  }
+                : current,
+            );
+          }
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
+    if (!draftSnapshotHasBaseline) {
       setDraftState((current) =>
         current && !current.snapshotHasBaseline
           ? {
@@ -888,9 +993,19 @@ export function ContactOrderSettlementSection({
       );
     }
   }, [
+    currentRefreshAt,
     detectedStaleReason,
+    draftIncludesUnlinked,
+    draftInvoiceKey,
+    draftLastVerifiedAt,
+    draftLastVerifiedSignature,
+    draftLatchedStaleReason,
+    draftOther,
+    draftSnapshotHasBaseline,
     draftStaleReason,
-    draftState,
+    draftTotal,
+    hasDraftState,
+    partyId,
     queriesReady,
     trackedAggregated,
     trackedHasMoreOrders,
@@ -915,7 +1030,12 @@ export function ContactOrderSettlementSection({
         let baseline: SettlementBaseline | null = null;
         try {
           const base = await fetchPage1SettlementBaseline(partyId);
-          baseline = { hasOpenDebt: base.page1HasOpenDebt, signature: base.page1Signature };
+          baseline = {
+            hasOpenDebt: base.page1HasOpenDebt,
+            openAmount: base.page1OpenAmount,
+            signature: base.page1Signature,
+            verifiedAt: base.page1DataUpdatedAt,
+          };
         } catch (err) {
           if (isSilentSettlementError(err)) throw err;
         }
@@ -957,6 +1077,9 @@ export function ContactOrderSettlementSection({
           truncated: outcome.truncated,
           listedOrderCount: outcome.listedOrderCount,
           extraOrderBatches: outcome.extraOrderBatches,
+          includesUnlinkedInvoices: false,
+          lastVerifiedSignature: outcome.snapshotSignature,
+          lastVerifiedAt: currentRefreshAt,
           snapshotHasBaseline: true,
           snapshotHasOpenDebt: outcome.snapshotHasOpenDebt,
           snapshotSignature: outcome.snapshotSignature,
@@ -965,6 +1088,7 @@ export function ContactOrderSettlementSection({
         return;
       }
       const text = formatPaymentReminderDraftText(outcome.draft, locale, t);
+      const includesUnlinked = draftMayIncludeUnlinkedInvoices(outcome.draft, outcome.baseline);
       setDraftState({
         mode: 'finance_draft',
         draft: outcome.draft,
@@ -973,6 +1097,9 @@ export function ContactOrderSettlementSection({
         aiState: 'deterministic',
         wordingNotice: null,
         extraOrderBatches: [],
+        includesUnlinkedInvoices: includesUnlinked,
+        lastVerifiedSignature: outcome.baseline?.signature ?? null,
+        lastVerifiedAt: outcome.baseline?.verifiedAt ?? 0,
         snapshotHasBaseline: outcome.baseline !== null,
         snapshotHasOpenDebt: outcome.baseline?.hasOpenDebt ?? false,
         snapshotSignature: outcome.baseline?.signature ?? null,
@@ -1048,7 +1175,12 @@ export function ContactOrderSettlementSection({
     return null;
   }
 
-  const canDraftReminder = canWrite && (hasOpenDebt || hasMoreOrders || (transientUnavailable && (ordersQuery.isError || orders.length > 0)));
+  const canDraftReminder =
+    canWrite &&
+    (hasOpenDebt ||
+      hasMoreOrders ||
+      (draftState?.includesUnlinkedInvoices === true && draftState.staleReason !== 'settled') ||
+      (transientUnavailable && (ordersQuery.isError || orders.length > 0)));
   const publicThread = !canInsertQuoteLink(conversationKind);
   const isDraftStale = draftStaleReason !== null;
 

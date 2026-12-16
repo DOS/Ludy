@@ -1431,6 +1431,61 @@ describe('OrderSettlementChip mounted DOM: finance gating, partial scope, InfoPo
       });
       await waitUntil(() => recoverContainer.querySelector('[data-testid="contact-payment-reminder-stale"]') !== null, 'recovered partial payment marked stale');
       expect(recoverContainer.querySelector('[data-testid="contact-payment-reminder-copy"]')?.hasAttribute('disabled')).toBe(true);
+
+      // Opening-balance / non-CRM overdue draft stays valid when unrelated CRM order settles, and checks Finance on subsequent refreshes without requiring a CRM status change.
+      await domHarness.teardownScopedDom();
+      testState.qc.clear();
+      testState.settlementError = null;
+      testState.reminderDraftError = null;
+      testState.contactOrders = [makeOrder(ORDER_1, 'DH-1')];
+      testState.settlementResult = {
+        items: [makeSettlement({ orderId: ORDER_1, state: 'unpaid', openAmount: '5000000', dueDate: '2027-02-01' })],
+      };
+      const openingInv = { ...makeReminderDraft().invoices[0]!, opening: true, amountDue: '10000000' };
+      testState.reminderDraftResult = makeReminderDraft({
+        invoiceKey: 'b'.repeat(64),
+        total: '10000000',
+        invoices: [openingInv],
+      });
+      const openingContainer = await mountNode(
+        <ContactOrderSettlementSection
+          conversationId={CONVERSATION_ID}
+          partyId={PARTY_ID}
+          partyName="Công ty An Phát"
+          conversationKind="direct"
+          canWrite
+          canReply
+        />,
+      );
+      await waitUntil(() => openingContainer.querySelector('[data-testid="contact-payment-reminder-draft"]') !== null, 'opening draft btn');
+      await act(async () => {
+        click(openingContainer.querySelector('[data-testid="contact-payment-reminder-draft"]'));
+      });
+      await waitUntil(() => openingContainer.querySelector('[data-testid="contact-payment-reminder-box"]') !== null, 'opening box open');
+
+      // Settling CRM order DH-1 must NOT falsely lock the opening-balance draft when Finance still holds that draft.
+      testState.reminderDraftCalls = [];
+      testState.settlementResult = {
+        items: [makeSettlement({ orderId: ORDER_1, state: 'paid', openAmount: '0', dueDate: null })],
+      };
+      await act(async () => {
+        await testState.qc.invalidateQueries({ queryKey: ['financeSalesOrders', 'settlement'] });
+      });
+      await waitUntil(() => testState.reminderDraftCalls.length >= 1, 'finance draft re-verified on CRM settle');
+      expect(openingContainer.querySelector('[data-testid="contact-payment-reminder-stale"]')).toBeNull();
+      expect(openingContainer.querySelector('[data-testid="contact-payment-reminder-insert"]')?.hasAttribute('disabled')).toBe(false);
+      expect(openingContainer.querySelector('[data-testid="contact-payment-reminder-draft"]')).not.toBeNull();
+
+      // Subsequent poll/refresh with no CRM status change still detects Finance NOTHING_OVERDUE and latches settled.
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      testState.reminderDraftError = Object.assign(new Error('not overdue'), { code: 'NOTHING_OVERDUE', status: 409 });
+      await act(async () => {
+        await testState.qc.invalidateQueries({ queryKey: ['financeSalesOrders', 'settlement'] });
+      });
+      await waitUntil(() => openingContainer.querySelector('[data-testid="contact-payment-reminder-stale"]') !== null, 'opening draft latched settled via Finance NOTHING_OVERDUE');
+      expect(openingContainer.querySelector('[data-testid="contact-payment-reminder-copy"]')?.hasAttribute('disabled')).toBe(true);
+      expect(openingContainer.querySelector('[data-testid="contact-payment-reminder-draft"]')).toBeNull();
+      testState.reminderDraftError = null;
     } finally {
       if (previousDispatchEvent === undefined) delete globalTarget.dispatchEvent;
       else globalTarget.dispatchEvent = previousDispatchEvent;
