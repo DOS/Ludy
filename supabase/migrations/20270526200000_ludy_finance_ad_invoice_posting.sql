@@ -24,7 +24,8 @@ REVOKE UPDATE ON ludy_finance.ad_invoice_posting FROM ludy_tenant;
 
 DROP POLICY IF EXISTS le_scope ON ludy_finance.ad_invoice_posting;
 CREATE POLICY le_scope ON ludy_finance.ad_invoice_posting AS RESTRICTIVE FOR ALL TO ludy_tenant
-  USING (legal_entity_id = (pg_catalog.current_setting('ludy.legal_entity', true))::uuid);
+  USING ('*' = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[]) OR legal_entity_id::text = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[]))
+  WITH CHECK ('*' = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[]) OR legal_entity_id::text = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[]));
 
 DROP TRIGGER IF EXISTS b_legal_entity ON ludy_finance.ad_invoice_posting;
 CREATE TRIGGER b_legal_entity BEFORE INSERT ON ludy_finance.ad_invoice_posting

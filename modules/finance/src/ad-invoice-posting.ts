@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { type QueryContext, DomainError } from '@ludy/kernel-runtime';
-import { type AdInvoicePostingRequest, type JournalVoucherRequest } from '@ludy/kernel-contract';
+import { type AdInvoicePostingRequest, type JournalVoucherRequest, type AdInvoicePostingSource } from '@ludy/kernel-contract';
 import { money } from '@ludy/l10n-vn';
 import { lastDayOf } from './marketplace-settlement-months.ts';
 
@@ -8,7 +8,11 @@ export async function adInvoicePostingVoucherRequest(ctx: QueryContext, req: AdI
   const { adInvoiceId, rate } = req.adInvoicePosting;
 
   // Read ads.invoice.posting_source via ctx.query (ZERO SQL on ludy_ads!).
-  const source = await ctx.query('ads.invoice.posting_source', { adInvoiceId });
+  const lookup = await ctx.query<AdInvoicePostingSource>('ads.invoice.posting_source', { adInvoiceId });
+  if (lookup.status !== 'ok') {
+    throw new DomainError('ENTITY_NOT_FOUND', 404, 'Ads module is not installed.');
+  }
+  const source = lookup.value;
   if (!source) {
     throw new DomainError('ENTITY_NOT_FOUND', 404, 'Ad invoice not found');
   }
@@ -27,25 +31,25 @@ export async function adInvoicePostingVoucherRequest(ctx: QueryContext, req: AdI
   // I need to look up the legal entity regime to determine default account.
   const regimeRow = await ctx.trx
     .selectFrom('ludy_finance.legal_entity_books')
-    .select('accounting_regime')
+    .select('regime')
     .where('org_id', '=', ctx.orgId)
     .where('legal_entity_id', '=', source.legalEntityId)
     .executeTakeFirst();
-  const regime = regimeRow?.accounting_regime ?? 'TT133';
+  const regime = regimeRow?.regime ?? 'TT133';
   
   const defaultExpenseAccount = regime === 'TT133' ? '6421' : '6418';
-  const expenseAccount = source.adAccount.expenseAccountCode ?? defaultExpenseAccount;
+  const expenseAccount = source.expenseAccountCode ?? defaultExpenseAccount;
 
   let lines;
   if (source.invoiceType === 'credit_memo') {
     lines = [
-      { account: '331', debit: vndAmount, credit: '0', partyId: source.adAccount.partyId, memo: `Credit memo ${source.externalInvoiceId}` },
+      { account: '331', debit: vndAmount, credit: '0', memo: `Credit memo ${source.externalInvoiceId}` },
       { account: expenseAccount, debit: '0', credit: vndAmount, memo: `Credit memo ${source.externalInvoiceId}` },
     ];
   } else {
     lines = [
       { account: expenseAccount, debit: vndAmount, credit: '0', memo: `Invoice ${source.externalInvoiceId}` },
-      { account: '331', debit: '0', credit: vndAmount, partyId: source.adAccount.partyId, memo: `Invoice ${source.externalInvoiceId}` },
+      { account: '331', debit: '0', credit: vndAmount, memo: `Invoice ${source.externalInvoiceId}` },
     ];
   }
 
