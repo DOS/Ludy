@@ -86,7 +86,7 @@ export const printPayload = defineQuery({
         reason: cv.description,
         totalAmount: cv.amount,
         currency: 'VND',
-        amountInWords: true ? (dongInWords(cv.amount) ?? null) : null,
+        amountInWords: dongInWords(cv.amount) ?? null,
         lines,
         signatures,
         draftWatermark: false,
