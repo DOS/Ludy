@@ -34080,6 +34080,8 @@ export const vi = {
       ADS_DRAFT_REQUEST_NOT_FOUND: 'Không tìm thấy yêu cầu soạn nháp này.',
       ADS_DRAFT_REQUEST_OPEN: 'Bạn đang có một yêu cầu soạn nháp chờ trả lời. Chờ xong rồi nhờ tiếp.',
       ADS_OBJECTIVE_UNSUPPORTED: 'Tài khoản quảng cáo này chưa hỗ trợ mục tiêu đã chọn.',
+      ADS_INVOICE_NOT_FOUND: 'Không tìm thấy hóa đơn quảng cáo này.',
+      ADS_INVOICE_AMOUNT_ZERO: 'Hóa đơn quảng cáo này có số tiền bằng 0 nên không thể hạch toán chi phí.',
       ADS_CURRENCY_CHANGED: 'Nền tảng báo một đơn vị tiền khác với đơn vị đã ghi cho tài khoản này nên số liệu chưa được ghi',
       ACCOUNT_CODE_TAKEN: 'Mã tài khoản này đã có trong hệ thống tài khoản',
       ACCOUNT_HAS_SUB_ACCOUNTS: 'Tài khoản còn tài khoản con đang dùng; hãy ngừng dùng chúng trước',
@@ -35383,6 +35385,9 @@ export const vi = {
       spend: {
         managed: 'Xem phân bổ chi tiêu quảng cáo chạy qua Ludy và ngoài Ludy theo tháng',
         summary: 'Xem chi tiêu và kết quả quảng cáo',
+      },
+      invoice: {
+        posting_source: 'Đọc thông tin hóa đơn quảng cáo để chuẩn bị chứng từ chi phí',
       },
       invoices: {
         list: 'Xem hóa đơn định kỳ từ nền tảng quảng cáo',
