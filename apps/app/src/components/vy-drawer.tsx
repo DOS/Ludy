@@ -3,13 +3,14 @@
 // so main content reflows side-by-side without a dimmed backdrop, and falls back to a slide-over Sheet on
 // mobile/tablet (< 1024px). Grounded in `vy.use` and AI meter state, with deterministic shortcuts when AI is off.
 import { useEffect, useRef, useState } from 'react';
-import { Link } from '@tanstack/react-router';
+import { Link, useLocation } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
 import { type AiMeter as AiMeterData, type TodayItem } from '@ludy/kernel-contract';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
 import { cn } from '@ludy/ui/lib/utils';
+import { appOfPath } from '../lib/apps.ts';
 import type { Role } from '../lib/members.ts';
 import { matchHomeVyTargets } from '../lib/home-vy.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
@@ -27,6 +28,8 @@ import { Badge } from '@ludy/ui/components/badge';
 import { Skeleton } from '@ludy/ui/components/skeleton';
 import { Textarea } from '@ludy/ui/components/textarea';
 
+
+const FINANCE_QUICK_PROMPT_KEYS = ['apAr', 'cashflow30d', 'monthClose', 'marginRisk'] as const;
 
 const DESKTOP_LG_QUERY = '(min-width: 1024px)';
 
@@ -118,6 +121,9 @@ export function VyDrawerBody({
   const [chatIsStreaming, setChatIsStreaming] = useState(false);
   const [activeTab, setActiveTab] = useState<'feed' | 'tasks'>('feed');
   const [taskFilter, setTaskFilter] = useState<'all' | 'proposal' | 'suggested' | 'scheduled'>('all');
+  const { pathname } = useLocation();
+  const isFinanceScreen = modules.includes('finance') && (appOfPath(pathname) === 'finance' || pathname.includes('finance'));
+  const [selectedQuickPrompt, setSelectedQuickPrompt] = useState<string | null>(null);
   const [draftText, setDraftText] = useState(prompt ?? '');
   const [submittedPrompt, setSubmittedPrompt] = useState<string | null>(null);
   const status = resolveVyDrawerStatus({ canUseVy, permissionsLoaded, meter: aiMeter });
@@ -134,7 +140,7 @@ export function VyDrawerBody({
       }
     }
   }, [prompt, status, submittedPrompt]);
-  const effectivePrompt = draftText.trim() ? draftText : null;
+  const effectivePrompt = selectedQuickPrompt ?? (draftText.trim() ? draftText : null);
   const matchedTargets = effectivePrompt ? matchHomeVyTargets(effectivePrompt, { modules, role, canApproveFinance }) : [];
 
   const handleComposerKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -219,6 +225,36 @@ export function VyDrawerBody({
             <TodayBrief slug={slug} items={sortedItems} name={gmName} />
             
             <TodayMailSetting />
+
+            {isFinanceScreen && status !== 'noPermission' && (
+              <section
+                className="space-y-1.5"
+                aria-label={tChat('financePromptsHeading')}
+                data-testid="vy-drawer-finance-prompts"
+              >
+                <h3 className="text-xs font-medium text-subtle-foreground">{tChat('financePromptsHeading')}</h3>
+                <div className="flex flex-wrap gap-1.5">
+                  {FINANCE_QUICK_PROMPT_KEYS.map((key) => {
+                    const promptText = tChat(`financePrompts.${key}.prompt`);
+                    const active = effectivePrompt === promptText;
+                    return (
+                      <Button
+                        key={key}
+                        type="button"
+                        size="xs"
+                        variant={active ? 'secondary' : 'outline'}
+                        aria-pressed={active}
+                        onClick={() => { setSelectedQuickPrompt(promptText); setDraftText(promptText); }}
+                        data-testid={`vy-finance-prompt-${key}`}
+                        className={cn('max-md:min-w-11', PHONE_TARGET)}
+                      >
+                        {tChat(`financePrompts.${key}.label`)}
+                      </Button>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
 
             {matchedTargets.length > 0 && (
                <ProposalSurface proposed={false} className="space-y-2 p-3">
