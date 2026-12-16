@@ -16,6 +16,7 @@ import {
   hasPromptMarkupLeak,
   hasStealthControls,
   hasUngroundedMoneyOrScaleWords,
+  readsLikeInstruction,
 } from '../injection-guards.ts';
 import { privateText, revealPrivateText } from '../private-text.ts';
 import { hasBareLink } from './meeting-ask.ts';
@@ -419,7 +420,8 @@ export function checkSpeakerGuesses(
     const citedSegment = segments.find(
       (s) => s.speakerLabel === label && seconds >= Math.floor(s.startSeconds) && seconds <= Math.ceil(s.endSeconds),
     );
-    if (!citedSegment) {
+    // The cited line reads like an instruction to the model (#9323): a guess resting on it repeats an injected line.
+    if (!citedSegment || readsLikeInstruction(citedSegment.text)) {
       dropped += 1;
       continue;
     }
