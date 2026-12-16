@@ -939,6 +939,27 @@ describe('Wave 21A Slice 4 (#9091): 1-Click Project Kickoff from Notes', () => {
       language: 'vi',
     });
     expect((container.querySelector('[data-testid="note-kickoff-name-input"]') as FakeDomNode).value).toBe('Gõ nháp cuối');
+
+    // Closing, editing liveBody while closed, and reopening parses only on reopen.
+    testState.buildPreviewSpy.mockClear();
+    await renderDialog(false, latestNote);
+    await renderDialog(false, { ...note, title: 'Sau khi đóng 1', body: '## Mốc 1' });
+    await renderDialog(false, { ...note, title: 'Sau khi đóng 2', body: '## Mốc 2' });
+    expect(testState.buildPreviewSpy).not.toHaveBeenCalled();
+
+    const reopenedNote = { ...note, title: 'Mở lại', body: '## Mốc mở lại\n- [ ] Việc mở lại' };
+    await renderDialog(true, reopenedNote);
+    expect(testState.buildPreviewSpy).toHaveBeenCalledTimes(1);
+    expect(testState.buildPreviewSpy).toHaveBeenCalledWith('Mở lại', '## Mốc mở lại\n- [ ] Việc mở lại', { language: 'vi' });
+    expect((container.querySelector('[data-testid="note-kickoff-name-input"]') as FakeDomNode).value).toBe('Mở lại');
+
+    // Mounting directly with open={true} parses once without redundant useEffect re-parsing.
+    testState.buildPreviewSpy.mockClear();
+    await mountNode(
+      'vi',
+      <NoteProjectKickoffDialog open onOpenChange={() => undefined} slug="demo" note={note} editable />,
+    );
+    expect(testState.buildPreviewSpy).toHaveBeenCalledTimes(1);
   });
 
   it('enforces ADR-0037 private-note-to-org warning, validates milestones/tasks, confirms with idempotency key, and prepends embed', async () => {

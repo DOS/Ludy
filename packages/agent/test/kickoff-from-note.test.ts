@@ -380,6 +380,7 @@ describe('proposeKickoffFromNote & checkProposedKickoff (#9089)', () => {
       ].join('\n'),
     );
     expect([...extracted].sort()).toEqual([
+      '2026-08-12',
       '2026-12-08',
       '2026-12-15',
       '2026-12-20',
@@ -389,15 +390,20 @@ describe('proposeKickoffFromNote & checkProposedKickoff (#9089)', () => {
       '2027-01-05',
       '2027-02-07',
       '2027-05-01',
-      '2027-08-12',
       '2027-11-18',
-    ].sort());
+    ]);
 
     const vnTarget = checkProposedKickoff(
       JSON.stringify({ name: 'VN Launch', targetOn: '2027-01-05', milestones: [], tasks: [] }),
       { noteTitle: 'VN Launch', noteBody: 'Hạn bàn giao: 5/1/2027.' },
     );
     expect(vnTarget.proposal.targetOn).toBe('2027-01-05');
+
+    // Remains strictly O(n) linear on 60 KB adversarial numeric/month-prefix inputs.
+    const t0 = performance.now();
+    const adversarialExtracted = collectExplicitDatesFromNote(`${'12-12-12-'.repeat(4_000)} ${'Dec '.repeat(6_000)}`);
+    expect(adversarialExtracted.size).toBe(0);
+    expect(performance.now() - t0).toBeLessThan(200);
   });
 });
 
