@@ -247,7 +247,7 @@ describe('scrubContactDetails: the same short word, or a single letter, between 
   });
 
   it('stays linear on 200k characters of figures joined by short words', () => {
-    for (const unit of ['zalo.me 1 em 2 em 3 em ', '1 a 2 b 3 c zalo.me ', 'zalo.me 12 x 34 x 56 x 78 x ', 'a 1 a 2 a 3 a 4 zalo.me ', 'zalo.me xem m\u1eabu t\u1ee7 g\u1ed7 cao 800 x 600 x 180 mm ', 'zalo.me 0912 x 345 x 678 kg ', 'zalo.me 1 - - - 2 x 3 x 4 - - - kg ', 'zalo.me +84 912 x 345 x 678 kg ', 'nh\u00e9 anh ch\u1ecb \u01a1i xem 0 x 912 x 345 x 678 kg zalo.me ', 'zalo.me 0815 x 555 x 651 x 216 x 505 x 832 x 7 x 755 x 325 ', '+84 815 x 555 x 651 x 216 zalo.me ']) {
+    for (const unit of ['zalo.me 1 em 2 em 3 em ', '1 a 2 b 3 c zalo.me ', 'zalo.me 12 x 34 x 56 x 78 x ', 'a 1 a 2 a 3 a 4 zalo.me ', 'zalo.me xem m\u1eabu t\u1ee7 g\u1ed7 cao 800 x 600 x 180 mm ', 'zalo.me 0912 x 345 x 678 kg ', 'zalo.me 1 - - - 2 x 3 x 4 - - - kg ', 'zalo.me +84 912 x 345 x 678 kg ', 'nh\u00e9 anh ch\u1ecb \u01a1i xem 0 x 912 x 345 x 678 kg zalo.me ', 'zalo.me 0815 x 555 x 651 x 216 x 505 x 832 x 7 x 755 x 325 ', '+84 815 x 555 x 651 x 216 zalo.me ', '- '.repeat(39) + 'x 912 x 345 x 678 kg nh\u00e9 anh ch\u1ecb \u01a1i zalo.me ']) {
       const text = unit.repeat(Math.ceil(200_000 / unit.length)).slice(0, 200_000);
       const started = Date.now();
       scrubContactDetails(`${text}x`, 200);
@@ -339,6 +339,10 @@ describe('scrubContactDetails: a phone number followed by more groups, a bare 84
       'zalo.me +84 815 em 555 em 651 em 216 em 505 em 832',
       '0815 x 555 x 651 x 216 x 505 zalo.me',
       '+84 815 x 555 x 651 x 216 zalo.me',
+      // A long word right in front of the number ends the window on that word, not on its cap: the start of the number is known (the review of #9317).
+      'g\u1ecdi ngay 0815 x 555 x 651 x 216 x 505 zalo.me',
+      'li\u00ean 0815 x 555 x 651 x 216 x 505 zalo.me',
+      'li\u00ean +84 815 x 555 x 651 x 216 x 50 zalo.me',
     ]) {
       expect(scrubContactDetails(text, 300), text).toBe('');
     }

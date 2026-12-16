@@ -1099,7 +1099,7 @@ function windowNumber(
   at: number,
   step: 1 | -1,
   wordy = false,
-): { first: number; last: number; digits: number; groups: number; letters: boolean; unit: boolean; unitBeyond: boolean; cutDigits: string; capped: boolean } | null {
+): { first: number; last: number; digits: number; groups: number; letters: boolean; unit: boolean; unitBeyond: boolean; cutDigits: string } | null {
   const items: { index: number; kind: WindowKind; digits: number; groups: number }[] = [];
   let ownTokens = 0;
   let letters = false;
@@ -1214,9 +1214,7 @@ function windowNumber(
   }
   const near = (items[0] as { index: number }).index;
   const far = (items[items.length - 1] as { index: number }).index;
-  // The window ended on its cap with tokens left: the far end of the number may not be its end (a number before the link: its start).
-  const capped = i >= 0 && i < tokens.length && (read >= TOKENS_IN_WINDOW || scanned >= 4 * TOKENS_IN_WINDOW);
-  const found = { digits, groups, letters, unit, unitBeyond, cutDigits, capped };
+  const found = { digits, groups, letters, unit, unitBeyond, cutDigits };
   return step === 1 ? { first: near, last: far, ...found } : { first: far, last: near, ...found };
 }
 
@@ -1282,12 +1280,12 @@ export function scrubContactDetails(raw: string, maxCodePoints: number): string 
             let joined = '';
             for (let i = found.first; i <= found.last; i += 1) if (!removedAt[i]) joined += ((tokens[i] as string).match(DIGIT_GROUP) ?? []).join('');
             // The wordy reading reads the size of a phone number (9 to 12 digits): a list of quantities joined by the same unit ("2083 cái 13 cái 99 cái") is longer or shorter. A longer run is read for its start only,
-            // when the start is known (a number after the link, or one before it that the window did not cut) and marks a phone number: its 0, or 84 and 9 digits behind a + ("0815 x 555 x 651 x 216 x 505 x 832 x 7", #9305):
+            // when the start is known (a number after the link, or one before it whose start the window did not cut: no digits go on past it) and marks a phone number: its 0, or 84 and 9 digits behind a + ("0815 x 555 x 651 x 216 x 505 x 832 x 7", #9305):
             // a list of figures that goes on after a phone number does not hide it.
             const long = found.digits > WORDY_DIGITS_MAX;
             const plus = plusPrefix(tokens, found.first);
-            const marked = plus || bareCountryCode(tokens, kinds, found.first);
-            if (long ? !((step === 1 || !found.capped) && (/^0\d{9}/u.test(joined) || (/^84\d{9}/u.test(joined) && plus))) : !WORDY_PHONE_SHAPE.test(joined)) continue;
+            const marked = plus || (/^84\d{9,10}$/u.test(joined) && bareCountryCode(tokens, kinds, found.first));
+            if (long ? !((step === 1 || found.cutDigits === '') && (/^0\d{9}/u.test(joined) || (/^84\d{9}/u.test(joined) && plus))) : !WORDY_PHONE_SHAPE.test(joined)) continue;
             // A unit next to the figures excuses the 9 digits of a mobile number without its 0 (or 84 and 9 or 10 digits) only: a number with its 0 is a phone number next to "kg" as well (#9192).
             // A number that starts with its 0, with a + or with a bare 84 group is a phone number next to any word; so is one whose start is out of the window when that start makes it one (#9269).
             const prefixed = long || WORDY_PHONE_PREFIXED.test(joined) || (found.cutDigits !== '' && WORDY_PHONE_SHAPE.test(found.cutDigits + joined)) || marked;
