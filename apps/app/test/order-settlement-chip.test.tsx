@@ -44,7 +44,7 @@ const testState = vi.hoisted(() => ({
   reminderDraftResult: null as PaymentReminderDraft | null,
   reminderDraftError: null as unknown,
   reminderDraftCalls: [] as Array<{ partyId: string }>,
-  customerCollectionResult: { partyId: PARTY_ID, termsDays: null as number | null, effectiveTermsDays: 30, pausedUntil: null as string | null },
+  customerCollectionResult: { partyId: '00000000-0000-4000-8000-000000000020', termsDays: null as number | null, effectiveTermsDays: 30, pausedUntil: null as string | null },
   reminderWordingResult: { ai: 'off', words: null } as PaymentReminderWording,
   reminderWordingCalls: [] as Array<{ partyId: string; stage?: string; channel?: string }>,
   reminderSendCalls: [] as unknown[],

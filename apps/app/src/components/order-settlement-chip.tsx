@@ -31,7 +31,6 @@ import type { Locale } from '../i18n/locale.ts';
 import { useAiAvailability } from '../lib/ai-availability.ts';
 import { client, errorMessage, orpc } from '../lib/api.ts';
 import { TOUCH_BUTTON } from '../lib/conversation-touch.ts';
-import { useCoworkerNames } from '../lib/coworker-names.ts';
 import { isModuleOff } from '../lib/errors.ts';
 import { formatDate, formatMoney } from '../lib/format.ts';
 import { installedModules } from '../lib/org-modules.ts';
@@ -504,7 +503,6 @@ export function ContactOrderSettlementSection({
 }: ContactOrderSettlementSectionProps) {
   const t = useTranslations('quotes.orders.settlement');
   const locale = useLocale() as Locale;
-  const salesName = useCoworkerNames().sales;
   const { slug } = useParams({ strict: false }) as { slug?: string };
   const financeOn = financeModuleEnabled();
   const active = financeOn && !paused;
@@ -746,7 +744,7 @@ export function ContactOrderSettlementSection({
           <CoworkerAttribution
             coworker={draftState.aiState === 'used' ? 'sales' : undefined}
             showIcon={draftState.aiState === 'used'}
-            badgeLabel={draftState.aiState === 'used' ? t('dyPolishedBadge', { sales: salesName }) : t('deterministicBadge')}
+            badgeLabel={draftState.aiState === 'used' ? t('dyPolishedBadge') : t('deterministicBadge')}
             badgeVariant={draftState.aiState === 'used' ? 'proposal' : 'outline'}
             showRole={false}
             source={ai.status === 'off' ? t('aiOffHint') : ai.status === 'budgetStop' ? t('aiBudgetHint') : undefined}
@@ -814,7 +812,7 @@ export function ContactOrderSettlementSection({
           {draftState.wordingNotice && (
             <p className="text-xs text-muted-foreground" role="status" data-testid="contact-payment-reminder-wording-state">
               {draftState.wordingNotice === 'used'
-                ? t('wording.used', { sales: salesName })
+                ? t('wording.used')
                 : t(WORDING_KEYS[draftState.wordingNotice])}
             </p>
           )}
