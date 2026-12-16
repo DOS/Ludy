@@ -1648,13 +1648,20 @@ describe('Slice 3e transcript search, segment jump, and shareable minutes link h
     });
 
     const segs = [
-      { speakerLabel: 'Người nói 1' },
-      { speakerLabel: 'Người nói 2' },
-      { speakerLabel: 'Người nói 1' },
-      { speakerLabel: 'Trần Thị Lan' },
+      { speakerLabel: 'Người nói 1', stage: 'draft' as const },
+      { speakerLabel: 'Người nói 2', stage: 'draft' as const },
+      { speakerLabel: 'Người nói 1', stage: 'published' as const },
+      { speakerLabel: 'Trần Thị Lan', stage: 'draft' as const },
+      { speakerLabel: 'Đã chốt', stage: 'published' as const },
     ];
-    expect(collectDistinctSpeakerLabels(segs)).toEqual(['Người nói 1', 'Người nói 2', 'Trần Thị Lan']);
+    expect(collectDistinctSpeakerLabels(segs)).toEqual(['Người nói 1', 'Người nói 2', 'Trần Thị Lan', 'Đã chốt']);
+    expect(collectDistinctSpeakerLabels(segs, { stage: 'draft' })).toEqual([
+      'Người nói 1',
+      'Người nói 2',
+      'Trần Thị Lan',
+    ]);
     expect(countSpeakerLines(segs, 'Người nói 1')).toBe(2);
+    expect(countSpeakerLines(segs, 'Người nói 1', { stage: 'draft' })).toBe(1);
     expect(countSpeakerLines(segs, null)).toBe(0);
 
     const options = buildSpeakerSuggestionOptions({

@@ -63,6 +63,7 @@ import {
   countSpeakerLines,
   evictNotFoundMeetingQueries,
   findActiveSegmentIndex,
+  findNearestTranscriptSegmentIndex,
   formatActionItemDue,
   formatMeetingDateTime,
   formatMeetingDuration,
@@ -730,7 +731,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   const transcriptSegments = useMemo(() => transcript?.segments ?? [], [transcript]);
   const effectiveIsRecorder = transcript?.isRecorder ?? isRecorder;
   const distinctSpeakerLabels = useMemo(
-    () => collectDistinctSpeakerLabels(transcriptSegments),
+    () => collectDistinctSpeakerLabels(transcriptSegments, { stage: 'draft' }),
     [transcriptSegments],
   );
   const resolvedFocusedSegmentId = useMemo(
@@ -1957,7 +1958,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
         visible={renameTargetLabel !== null && canRenameDraftSpeakers}
         meetingId={meetingId}
         targetLabel={renameTargetLabel}
-        affectedLineCount={countSpeakerLines(transcriptSegments, renameTargetLabel)}
+        affectedLineCount={countSpeakerLines(transcriptSegments, renameTargetLabel, { stage: 'draft' })}
         existingLabels={distinctSpeakerLabels}
         recorderUserId={meeting?.recorderUserId ?? null}
         readers={meeting && 'readers' in meeting ? meeting.readers : []}

@@ -2117,11 +2117,14 @@ export interface SpeakerSuggestionOption {
 }
 
 export function collectDistinctSpeakerLabels(
-  segments: readonly Pick<MeetingTranscriptSegment, 'speakerLabel'>[],
+  segments: readonly (Pick<MeetingTranscriptSegment, 'speakerLabel'> &
+    Partial<Pick<MeetingTranscriptSegment, 'stage'>>)[],
+  options?: { stage?: MeetingTranscriptSegment['stage'] },
 ): string[] {
   const seen = new Set<string>();
   const labels: string[] = [];
   for (const seg of segments) {
+    if (options?.stage && seg.stage !== options.stage) continue;
     if (!seg.speakerLabel || seen.has(seg.speakerLabel)) continue;
     seen.add(seg.speakerLabel);
     labels.push(seg.speakerLabel);
@@ -2130,12 +2133,15 @@ export function collectDistinctSpeakerLabels(
 }
 
 export function countSpeakerLines(
-  segments: readonly Pick<MeetingTranscriptSegment, 'speakerLabel'>[],
+  segments: readonly (Pick<MeetingTranscriptSegment, 'speakerLabel'> &
+    Partial<Pick<MeetingTranscriptSegment, 'stage'>>)[],
   label: string | null | undefined,
+  options?: { stage?: MeetingTranscriptSegment['stage'] },
 ): number {
   if (!label) return 0;
   let count = 0;
   for (const seg of segments) {
+    if (options?.stage && seg.stage !== options.stage) continue;
     if (seg.speakerLabel === label) count += 1;
   }
   return count;
