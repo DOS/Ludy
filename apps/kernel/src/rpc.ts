@@ -1,4 +1,5 @@
 // oRPC implementation of @ludy/kernel-contract. Handlers only call the runtime (execute/query).
+import { type FinanceBooksHealthResult } from '@ludy/kernel-contract';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { implement, ORPCError } from '@orpc/server';
 import { RPCHandler } from '@orpc/server/fetch';
