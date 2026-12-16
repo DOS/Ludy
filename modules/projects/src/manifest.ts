@@ -254,6 +254,7 @@ export const projectsManifest = defineModule({
           'id',
           'project_id',
           'trigger_event',
+          'trigger_config',
           'conditions',
           'actions',
           'enabled',

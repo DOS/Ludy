@@ -41,6 +41,7 @@ import {
   runProjectsAutomationDispatchJob,
   runProjectsAutomationWebhookJob,
   sweepMeetingActionItemOverdue,
+  sweepProjectsAutomationDueSoon,
   sweepProjectsAutomationOverdue,
   type ProjectsAutomationDispatchJob,
   type ProjectsAutomationWebhookJob,
@@ -2891,6 +2892,12 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       if (done.applied + done.deferredLocked > 0) {
         console.log(
           `[projects-automation-overdue] checked=${done.checked} applied=${done.applied} deferredLocked=${done.deferredLocked}`,
+        );
+      }
+      const dueSoonDone = await sweepProjectsAutomationDueSoon({ runtime: deps.runtime, workerDb: deps.workerDb });
+      if (dueSoonDone.applied + dueSoonDone.deferredLocked > 0) {
+        console.log(
+          `[projects-automation-due-soon] checked=${dueSoonDone.checked} applied=${dueSoonDone.applied} deferredLocked=${dueSoonDone.deferredLocked}`,
         );
       }
       // The overdue action items of published minutes (#7090, step 2b-sweep) ride the same 15-minute job: no queue or schedule of their own. Only where Meetings is installed too.
@@ -5773,19 +5780,61 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                     taskId: row.payload.taskId,
                   };
                 } else if (
-                  row.type === 'projects.task.bulk_updated' &&
+                  row.type === 'projects.task.custom_field_updated' &&
                   typeof row.payload.projectId === 'string' &&
-                  Array.isArray(row.payload.taskIds) &&
-                  Array.isArray(row.payload.changedFields) &&
-                  row.payload.changedFields.includes('priority')
+                  typeof row.payload.taskId === 'string' &&
+                  typeof row.payload.fieldId === 'string'
                 ) {
                   dispatchJob = {
                     orgId: row.org_id,
                     eventId: row.event_id,
-                    triggerEvent: 'task.priority_changed',
+                    triggerEvent: 'custom_field.changed',
+                    projectId: row.payload.projectId,
+                    taskId: row.payload.taskId,
+                    fieldId: row.payload.fieldId,
+                  };
+                } else if (
+                  row.type === 'projects.task.bulk_updated' &&
+                  typeof row.payload.projectId === 'string' &&
+                  Array.isArray(row.payload.taskIds) &&
+                  Array.isArray(row.payload.changedFields) &&
+                  (row.payload.changedFields.includes('priority') ||
+                    (row.payload.changedFields.includes('customFieldUpdates') &&
+                      ((Array.isArray(row.payload.customFieldUpdates) && row.payload.customFieldUpdates.length > 0) ||
+                        (Array.isArray(row.payload.customFieldIds) && row.payload.customFieldIds.length > 0))))
+                ) {
+                  const changedFields = row.payload.changedFields.filter((f): f is string => typeof f === 'string');
+                  const customFieldIds = Array.isArray(row.payload.customFieldIds)
+                    ? row.payload.customFieldIds.filter((id): id is string => typeof id === 'string')
+                    : [];
+                  const customFieldTaskIds = Array.isArray(row.payload.customFieldTaskIds)
+                    ? row.payload.customFieldTaskIds.filter((id): id is string => typeof id === 'string')
+                    : undefined;
+                  const customFieldUpdates = Array.isArray(row.payload.customFieldUpdates)
+                    ? row.payload.customFieldUpdates
+                        .filter(
+                          (item): item is { fieldId: string; taskIds: string[] } =>
+                            typeof item === 'object' &&
+                            item !== null &&
+                            typeof (item as { fieldId?: unknown }).fieldId === 'string' &&
+                            Array.isArray((item as { taskIds?: unknown }).taskIds),
+                        )
+                        .map((item) => ({
+                          fieldId: item.fieldId,
+                          taskIds: item.taskIds.filter((id): id is string => typeof id === 'string'),
+                        }))
+                        .filter((item) => item.taskIds.length > 0)
+                    : undefined;
+                  dispatchJob = {
+                    orgId: row.org_id,
+                    eventId: row.event_id,
+                    triggerEvent: changedFields.includes('priority') ? 'task.priority_changed' : 'custom_field.changed',
                     projectId: row.payload.projectId,
                     taskIds: row.payload.taskIds.filter((id): id is string => typeof id === 'string'),
-                    changedFields: row.payload.changedFields.filter((f): f is string => typeof f === 'string'),
+                    changedFields,
+                    ...(customFieldIds.length > 0 ? { customFieldIds } : {}),
+                    ...(customFieldTaskIds ? { customFieldTaskIds } : {}),
+                    ...(customFieldUpdates && customFieldUpdates.length > 0 ? { customFieldUpdates } : {}),
                   };
                 } else if (
                   row.type === 'projects.triage.created' &&

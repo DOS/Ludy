@@ -7334,6 +7334,7 @@ export interface ProjectsProjectAutomationRuleTable {
   created_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  trigger_config: ColumnType<unknown, string | undefined, string>;
 }
 
 /** ludy_projects.project_automation_run */

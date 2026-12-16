@@ -32,6 +32,9 @@ export const PROJECT_AUTOMATION_COMMS_THREAD_TITLE = 'Cảnh báo tự động h
 export const PROJECT_AUTOMATION_SLA_TRIAGE_HOURS_DEFAULT = 4;
 export const PROJECT_AUTOMATION_SLA_TRIAGE_HOURS_MAX = 168;
 export const PROJECT_AUTOMATION_SLA_BREACHED_ITEMS_MAX = 5;
+export const PROJECT_AUTOMATION_DUE_SOON_DAYS_DEFAULT = 2;
+export const PROJECT_AUTOMATION_DUE_SOON_DAYS_MIN = 1;
+export const PROJECT_AUTOMATION_DUE_SOON_DAYS_MAX = 7;
 export const PROJECT_AUTOMATION_RUN_RETRY_MAX = 3;
 export const PROJECT_AUTOMATION_RECOMMENDATIONS_MAX = 3;
 export const PROJECT_AUTOMATION_GOAL_FANOUT_MAX = 50;
@@ -64,6 +67,8 @@ export const PROJECT_AUTOMATION_TRIGGER_EVENTS = [
   'triage.received',
   'cycle.completed',
   'task.overdue',
+  'task.due_soon',
+  'custom_field.changed',
   'meeting.minutes_published',
   'meeting.action_item_overdue',
   'goal.health_changed',
@@ -72,6 +77,31 @@ export const PROJECT_AUTOMATION_TRIGGER_EVENTS = [
 ] as const;
 export type ProjectAutomationTriggerEvent = (typeof PROJECT_AUTOMATION_TRIGGER_EVENTS)[number];
 export const zProjectAutomationTriggerEvent = z.enum(PROJECT_AUTOMATION_TRIGGER_EVENTS);
+
+export const zProjectAutomationTriggerConfig = z.strictObject({
+  daysBefore: z
+    .number()
+    .int()
+    .min(PROJECT_AUTOMATION_DUE_SOON_DAYS_MIN)
+    .max(PROJECT_AUTOMATION_DUE_SOON_DAYS_MAX)
+    .optional(),
+  fieldId: zId.optional(),
+});
+export type ProjectAutomationTriggerConfig = z.infer<typeof zProjectAutomationTriggerConfig>;
+
+export function projectAutomationTriggerConfigProblem(
+  triggerEvent: string,
+  triggerConfig: ProjectAutomationTriggerConfig | undefined,
+): string | null {
+  if (!triggerConfig) return null;
+  if (triggerConfig.daysBefore !== undefined && triggerEvent !== 'task.due_soon') {
+    return 'daysBefore is only supported for task.due_soon rules';
+  }
+  if (triggerConfig.fieldId !== undefined && triggerEvent !== 'custom_field.changed') {
+    return 'fieldId is only supported for custom_field.changed rules';
+  }
+  return null;
+}
 
 export const PROJECT_AUTOMATION_PROJECT_LEVEL_TRIGGER_EVENTS = [
   'goal.health_changed',
@@ -384,6 +414,7 @@ export const zProjectAutomationRule = z.object({
   name: z.string(),
   description: z.string().nullable(),
   triggerEvent: zProjectAutomationTriggerEvent,
+  triggerConfig: zProjectAutomationTriggerConfig.optional(),
   conditions: z.array(zProjectAutomationCondition),
   actions: z.array(zProjectAutomationAction),
   enabled: z.boolean(),
@@ -403,6 +434,7 @@ export const zProjectAutomationRuleCreateFields = z.strictObject({
   name: z.string().trim().min(1).max(PROJECT_AUTOMATION_RULE_NAME_MAX),
   description: z.string().trim().max(PROJECT_AUTOMATION_RULE_DESCRIPTION_MAX).nullable().optional(),
   triggerEvent: zProjectAutomationTriggerEvent,
+  triggerConfig: zProjectAutomationTriggerConfig.optional(),
   conditions: zProjectAutomationConditionsList.default([]),
   actions: zProjectAutomationActionsList,
   enabled: z.boolean().default(true),
@@ -418,6 +450,7 @@ export const zProjectAutomationRuleUpdateFields = z.strictObject({
   name: z.string().trim().min(1).max(PROJECT_AUTOMATION_RULE_NAME_MAX).optional(),
   description: z.string().trim().max(PROJECT_AUTOMATION_RULE_DESCRIPTION_MAX).nullable().optional(),
   triggerEvent: zProjectAutomationTriggerEvent.optional(),
+  triggerConfig: zProjectAutomationTriggerConfig.optional(),
   conditions: zProjectAutomationConditionsList.optional(),
   actions: zProjectAutomationActionsList.optional(),
   enabled: z.boolean().optional(),
@@ -605,6 +638,7 @@ export const zProjectAutomationRuleDraft = z.strictObject({
   name: z.string().trim().min(1).max(PROJECT_AUTOMATION_RULE_NAME_MAX),
   description: z.string().trim().max(PROJECT_AUTOMATION_RULE_DESCRIPTION_MAX).nullable(),
   triggerEvent: zProjectAutomationTriggerEvent,
+  triggerConfig: zProjectAutomationTriggerConfig.optional(),
   conditions: z.array(zProjectAutomationCondition).max(PROJECT_AUTOMATION_CONDITIONS_MAX),
   actions: z.array(zProjectAutomationAction).min(1).max(PROJECT_AUTOMATION_ACTIONS_MAX),
   reason: z.string().trim().max(PROJECT_AUTOMATION_REASON_MAX).nullable(),
@@ -679,6 +713,7 @@ export const zProjectAutomationDispatchInput = z
     // The action item an overdue meeting event is about (#7090): its id and due date (YYYY-MM-DD, #7597) only. Required/allowed only for meeting.action_item_overdue.
     actionItemId: zId.optional(),
     dueOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+    fieldId: zId.optional(),
     triggerEventId: zId,
     triggerEvent: zProjectAutomationTriggerEvent,
     depth: z.number().int().min(0).max(PROJECT_AUTOMATION_RECURSION_DEPTH_MAX).default(0),
@@ -701,8 +736,14 @@ export const zProjectAutomationDispatchInput = z
     }
     if (input.triggerEvent === 'meeting.action_item_overdue') {
       if (!input.actionItemId) ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'The overdue meeting trigger needs actionItemId' });
-    } else if (input.actionItemId || input.dueOn) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'actionItemId and dueOn are only for the overdue meeting trigger' });
+    } else if (input.actionItemId) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'actionItemId is only for the overdue meeting trigger' });
+    }
+    if (input.dueOn && input.triggerEvent !== 'meeting.action_item_overdue' && input.triggerEvent !== 'task.due_soon') {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'dueOn is only supported for overdue meeting and due_soon triggers' });
+    }
+    if (input.fieldId && input.triggerEvent !== 'custom_field.changed') {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'fieldId is only supported for custom_field.changed trigger' });
     }
   });
 export type ProjectAutomationDispatchInput = z.input<typeof zProjectAutomationDispatchInput>;
@@ -796,6 +837,7 @@ export const zProjectAutomationWebhookQueueInput = z.strictObject({
 export const zProjectAutomationSimulateInput = z.strictObject({
   projectId: zId,
   triggerEvent: zProjectAutomationTriggerEvent,
+  triggerConfig: zProjectAutomationTriggerConfig.optional(),
   conditions: zProjectAutomationConditionsList.default([]),
   actions: zProjectAutomationActionsList,
 });
