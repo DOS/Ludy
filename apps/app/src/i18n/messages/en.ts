@@ -36060,10 +36060,13 @@ export const en = {
         invoice_summary: 'Read a customer\'s open invoice count, overdue amount, and latest invoice and payment dates',
       },
       supplier: {
+        debt_offset: { candidates: 'List debt offset candidates', propose: 'Propose debt offset' },
+
         brief_summary: "Read a supplier's unpaid payables and last 3 purchase bills",
       },
+
+
       expense_variance: 'View the expense lines that moved in a month against last month and the 3-month average',
-      debt_offset: { candidates: 'Debt offset candidates', propose: 'Propose debt offset' },
 
       unusual_entries: {
         list: 'View the posted entries of a month that look unusual',

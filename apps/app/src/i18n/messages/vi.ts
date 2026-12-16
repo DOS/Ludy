@@ -36062,10 +36062,13 @@ export const vi = {
       party: {
         balance_confirmation: 'Tạo biên bản đối chiếu công nợ với một khách hàng hoặc nhà cung cấp',
         invoice_summary: 'Đọc số hóa đơn mở, số tiền quá hạn và ngày hóa đơn, thanh toán gần nhất của khách hàng',
+        debt_offset: { candidates: 'Danh sách ứng viên bù trừ công nợ', propose: 'Lập đề xuất bù trừ công nợ' },
+
       },
       supplier: {
+
+
         brief_summary: 'Đọc công nợ phải trả và 3 hóa đơn mua vào gần nhất của nhà cung cấp',
-      debt_offset: { candidates: 'Danh sách ứng viên bù trừ công nợ', propose: 'Lập đề xuất bù trừ công nợ' },
 
       },
       expense_variance: 'Xem các dòng chi phí biến động của một tháng so với tháng trước và trung bình 3 tháng',
