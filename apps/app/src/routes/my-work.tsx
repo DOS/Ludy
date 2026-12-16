@@ -1659,7 +1659,8 @@ export function MyWorkPage() {
 
   const activeSlugRef = useRef(slug);
   activeSlugRef.current = slug;
-  const quickUpdatePreFullRef = useRef<Map<string, Todo>>(new Map());
+  const quickUpdatePreFullRef = useRef<WeakMap<object, Todo>>(new WeakMap());
+  const quickUpdateChainRef = useRef<Map<string, Promise<unknown>>>(new Map());
   const todoCacheKeys = useMemo(
     () => ({
       myWorkKey: orpc.notes.todos.myWork.key(),
@@ -1957,18 +1958,31 @@ export function MyWorkPage() {
         });
       };
 
-      const preCached = quickUpdatePreFullRef.current.get(v.todoId);
-      quickUpdatePreFullRef.current.delete(v.todoId);
-      if (preCached) {
-        try {
-          return await sendUpdate(preCached);
-        } catch (err) {
-          if (!isTodoRevisionConflict(err)) throw err;
+      const prevChain = quickUpdateChainRef.current.get(v.todoId) ?? Promise.resolve();
+      const run = prevChain
+        .catch(() => undefined)
+        .then(async () => {
+          const preCached = quickUpdatePreFullRef.current.get(v);
+          quickUpdatePreFullRef.current.delete(v);
+          if (preCached) {
+            try {
+              return await sendUpdate(preCached);
+            } catch (err) {
+              if (!isTodoRevisionConflict(err)) throw err;
+            }
+          }
+
+          const fresh = await client.notes.todos.get({ todoId: v.todoId });
+          return sendUpdate(fresh);
+        });
+      quickUpdateChainRef.current.set(v.todoId, run);
+      try {
+        return await run;
+      } finally {
+        if (quickUpdateChainRef.current.get(v.todoId) === run) {
+          quickUpdateChainRef.current.delete(v.todoId);
         }
       }
-
-      const fresh = await client.notes.todos.get({ todoId: v.todoId });
-      return sendUpdate(fresh);
     },
     onMutate: async (v) => {
       const originSlug = slug;
@@ -1977,7 +1991,7 @@ export function MyWorkPage() {
       // Read before marking dirty in enqueueTodoTx so clean single-flight cache hits skip todos.get safely,
       // while overlapping edits on the same todo fall back to server-confirmed todos.get.
       const cachedFull = readFreshCachedTodoForQuickUpdate(queryClient, todoCacheKeys, v.todoId);
-      if (cachedFull) quickUpdatePreFullRef.current.set(v.todoId, cachedFull);
+      if (cachedFull) quickUpdatePreFullRef.current.set(v, cachedFull);
 
       const now = new Date();
       const handle = await enqueueTodoTx(queryClient, todoCacheKeys, {
@@ -1988,7 +2002,7 @@ export function MyWorkPage() {
       return { originEpoch, originSlug, handle };
     },
     onError: (err, v, ctx) => {
-      quickUpdatePreFullRef.current.delete(v.todoId);
+      quickUpdatePreFullRef.current.delete(v);
       rollbackTodoTx(queryClient, ctx?.handle);
       if (!ctx || (getCacheEpoch(queryClient) === ctx.originEpoch && activeSlugRef.current === ctx.originSlug)) {
         toast(errorMessage(err), 'error');

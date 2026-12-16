@@ -1065,15 +1065,38 @@ export function ProjectCommsWorkspace({
     onError: (err, variables, ctx) => {
       rollbackCommsTx(queryClient, ctx?.handle);
       if (ctx && (getCacheEpoch(queryClient) !== ctx.originEpoch || slugRef.current !== ctx.originSlug)) return;
+      let needsManualRestore = false;
       if (ctx) {
-        setReplyDrafts((prev) => {
-          const current = getCommsReplyDraft(prev, variables.threadId);
-          if (current.body !== '') return prev;
-          return setCommsReplyDraft(prev, variables.threadId, () => ctx.previousDraft);
-        });
+        const current = getCommsReplyDraft(replyDraftsRef.current, variables.threadId);
+        if (current.body === '') {
+          setReplyDrafts((prev) => {
+            const latest = getCommsReplyDraft(prev, variables.threadId);
+            if (latest.body !== '') return prev;
+            return setCommsReplyDraft(prev, variables.threadId, () => ctx.previousDraft);
+          });
+        } else {
+          needsManualRestore = true;
+        }
         if (ctx.previousScheduledForLocal) {
           setScheduledForLocal((cur) => cur || ctx.previousScheduledForLocal);
         }
+      }
+      if (needsManualRestore && ctx) {
+        const savedOriginEpoch = ctx.originEpoch;
+        const savedOriginSlug = ctx.originSlug;
+        const savedDraft = ctx.previousDraft;
+        const savedScheduled = ctx.previousScheduledForLocal;
+        toast(errorMessage(err), 'error', {
+          action: {
+            label: tc('restoreDraft'),
+            run: () => {
+              if (getCacheEpoch(queryClient) !== savedOriginEpoch || slugRef.current !== savedOriginSlug) return;
+              setReplyDrafts((prev) => setCommsReplyDraft(prev, variables.threadId, () => savedDraft));
+              if (savedScheduled) setScheduledForLocal(savedScheduled);
+            },
+          },
+        });
+        return;
       }
       toast(errorMessage(err), 'error');
     },

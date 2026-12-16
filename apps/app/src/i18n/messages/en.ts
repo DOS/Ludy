@@ -9,6 +9,7 @@ export const en = {
     undo: 'Undo',
     toastShortcut: 'Press {key} to reach {action}.',
     undoFailed: 'Could not undo: {reason}',
+    restoreDraft: 'Restore draft',
     datePlaceholder: 'dd/mm/yyyy',
     monthPlaceholder: 'mm/yyyy',
     openCalendar: 'Open the calendar',

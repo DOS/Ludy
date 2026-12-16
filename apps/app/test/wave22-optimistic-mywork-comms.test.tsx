@@ -20,6 +20,7 @@ import {
   type ProjectMemberView,
   type Todo,
   type TodoListsResponse,
+  type TodoPriority,
   type TodoSummary,
 } from '@ludy/kernel-contract';
 import { catalog } from '../src/i18n/runtime.ts';
@@ -418,6 +419,7 @@ const {
   settleTodoTx,
 } = await import('../src/lib/my-work-optimistic.ts');
 const {
+  applyOptimisticCommsMarkRead,
   enqueueCommsTx,
   rollbackCommsTx,
 } = await import('../src/lib/comms-optimistic.ts');
@@ -1116,6 +1118,104 @@ describe('Wave 22 Slice 2 (#9215): My Work 0ms optimistic UI, rollback & keepPre
     expect(finalWork?.todos.some((t) => t.id === 'real-todo-keep-1' && t.title === 'Việc thành công')).toBe(true);
     expect(finalWork?.todos.some((t) => t.title === 'Việc bị lỗi')).toBe(false);
     expect(input.value).toBe('Việc bị lỗi');
+
+    // Part 4: Failed Quick Add while user is actively typing new text preserves new text AND offers Restore draft toast action.
+    clearAllToasts();
+    const createFailMidTyping = createDeferred<{ todoId: string; revision: number }>();
+    testState.mutationHandlers.set('notes.todos.create', () => createFailMidTyping.promise);
+    await act(async () => {
+      setFakeInputValue(input, 'Việc bị rớt mạng A');
+    });
+    await act(async () => {
+      form.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+
+    await act(async () => {
+      setFakeInputValue(input, 'Đang soạn việc B');
+    });
+    await act(async () => {
+      createFailMidTyping.reject(new Error('Network offline'));
+    });
+    await flushMicrotasks();
+
+    expect(input.value).toBe('Đang soạn việc B');
+    const restoreTodoToast = currentToasts().find(
+      (toastItem) => toastItem.tone === 'error' && toastItem.action?.label === 'Khôi phục bản nháp',
+    );
+    expect(restoreTodoToast).toBeDefined();
+    await act(async () => {
+      runToastAction(restoreTodoToast!.id);
+    });
+    expect(input.value).toBe('Việc bị rớt mạng A');
+
+    // Part 5: Serializes overlapping quickUpdate mutations per todoId so the second waits for the first commit before calling todos.get.
+    clearAllToasts();
+    testState.calls = [];
+    testState.prefetchedQueries = [];
+    const detailForSerialize: Todo = {
+      ...makeTodo({ id: 'todo-1', title: 'Nộp tờ khai GTGT', priority: 1, group: 'today', dueOn: TEST_TODAY, revision: 1 }),
+      details: '',
+      checklist: [],
+      links: [],
+    };
+    testState.client.setQueryData(['notes', 'todos', 'get', { todoId: 'todo-1' }], detailForSerialize);
+    const updateA = createDeferred<{ todo: Todo }>();
+    const updateB = createDeferred<{ todo: Todo }>();
+    testState.mutationHandlers.set('notes.todos.update', (raw) => {
+      const inp = raw as { priority: TodoPriority; revision: number };
+      return inp.priority === 2 ? updateA.promise : updateB.promise;
+    });
+    testState.queryHandlers.set('notes.todos.get', () =>
+      Promise.resolve({ ...detailForSerialize, priority: 2, revision: 2 }),
+    );
+
+    const prioTrigger = container2.querySelector('[data-testid="todo-inline-priority-trigger-todo-1"]')!;
+    await act(async () => {
+      prioTrigger.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await act(async () => {
+      container2.querySelector('[data-testid="todo-inline-priority-option-2"]')!.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    await flushMicrotasks();
+
+    await act(async () => {
+      prioTrigger.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await act(async () => {
+      container2.querySelector('[data-testid="todo-inline-priority-option-3"]')!.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    await flushMicrotasks();
+
+    // While update A (rev 1 -> 2) is in flight, update B has NOT called todos.get yet!
+    expect(testState.prefetchedQueries.some((q) => q.route === 'notes.todos.get')).toBe(false);
+
+    await act(async () => {
+      updateA.resolve({ todo: { ...detailForSerialize, priority: 2, revision: 2 } });
+    });
+    await flushMicrotasks();
+
+    // After A commits rev 2, B fetches server-confirmed rev 2 via todos.get and sends update with rev 2!
+    expect(testState.prefetchedQueries.some((q) => q.route === 'notes.todos.get')).toBe(true);
+    const updateCalls = testState.calls.filter((c) => c.route === 'notes.todos.update');
+    expect(updateCalls).toHaveLength(2);
+    expect((updateCalls[1]?.input as { revision?: number; priority?: number } | undefined)?.revision).toBe(2);
+    expect((updateCalls[1]?.input as { revision?: number; priority?: number } | undefined)?.priority).toBe(3);
+
+    await act(async () => {
+      updateB.resolve({ todo: { ...detailForSerialize, priority: 3, revision: 3 } });
+    });
+    await flushMicrotasks();
   });
 });
 
@@ -1742,6 +1842,66 @@ describe('Wave 22 Slice 2 (#9215): Project Comms 0ms optimistic UI, rollback & k
     expect(container.textContent).toContain('Tin nhắn giữ lại');
     expect(container.textContent).not.toContain('Tin nhắn sẽ lỗi B');
     expect(composer.value).toBe('Tin nhắn sẽ lỗi B');
+
+    // Failed message while user is actively typing a new reply preserves active text AND provides Restore draft action on error toast.
+    clearAllToasts();
+    const sendFailMidTyping = createDeferred<{ message: ProjectCommsMessageItem; thread: ProjectCommsThreadItem }>();
+    testState.mutationHandlers.set('projects.comms.messages.create', () => sendFailMidTyping.promise);
+    await act(async () => {
+      setFakeInputValue(composer, 'Tin nhắn A sẽ rớt');
+    });
+    await act(async () => {
+      form.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+    await act(async () => {
+      setFakeInputValue(composer, 'Đang gõ tin nhắn B');
+    });
+    await act(async () => {
+      sendFailMidTyping.reject(new Error('Comms send failed mid-typing'));
+    });
+    await flushMicrotasks();
+
+    expect(composer.value).toBe('Đang gõ tin nhắn B');
+    const restoreCommsToast = currentToasts().find(
+      (toastItem) => toastItem.tone === 'error' && toastItem.action?.label === 'Khôi phục bản nháp',
+    );
+    expect(restoreCommsToast).toBeDefined();
+    await act(async () => {
+      runToastAction(restoreCommsToast!.id);
+    });
+    expect(composer.value).toBe('Tin nhắn A sẽ rớt');
+
+    // applyOptimisticCommsMarkRead clamps channel unreadTotal delta per target channel and preserves OR'd muted flag.
+    testState.client.clear();
+    const ch1 = makeCommsChannel({ id: 'ch-1', unreadCount: 3 });
+    const ch2 = makeCommsChannel({ id: 'ch-2', slug: 'ke-toan', name: 'Kế toán', isDefault: false, unreadCount: 2 });
+    const keysForClamp = {
+      channelsListKey: ['projects', 'comms', 'channels', 'list'],
+      threadsListKey: ['projects', 'comms', 'threads', 'list'],
+      threadsGetKey: ['projects', 'comms', 'threads', 'get'],
+      inboxListKey: ['projects', 'comms', 'inbox', 'list'],
+    };
+    testState.client.setQueryData(['projects', 'comms', 'channels', 'list', { projectId: PROJECT_ID }], {
+      projectId: PROJECT_ID,
+      channels: [ch1, ch2],
+      unreadTotal: 5,
+    });
+    testState.client.setQueryData(['projects', 'comms', 'threads', 'list', { projectId: PROJECT_ID, status: 'open' }], {
+      projectId: PROJECT_ID,
+      threads: [makeCommsThread({ id: THREAD_2_ID, channelId: 'ch-1', title: 'T2', unreadCount: 5, muted: false })],
+    });
+    applyOptimisticCommsMarkRead(testState.client, keysForClamp, { projectId: PROJECT_ID, threadId: THREAD_2_ID });
+    const clampedChannels = testState.client.getQueryData<{ unreadTotal: number; channels: ProjectCommsChannelItem[] }>([
+      'projects',
+      'comms',
+      'channels',
+      'list',
+      { projectId: PROJECT_ID },
+    ]);
+    // Target channel only had 3 unread, so sibling channel ch-2's 2 unread remain intact (5 - 3 = 2)!
+    expect(clampedChannels?.channels.find((c) => c.id === 'ch-1')?.unreadCount).toBe(0);
+    expect(clampedChannels?.unreadTotal).toBe(2);
   });
 });
 

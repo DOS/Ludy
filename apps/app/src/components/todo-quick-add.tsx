@@ -120,6 +120,7 @@ export function TodoQuickAddBar({
   renderFooter,
 }: TodoQuickAddBarProps) {
   const t = useTranslations('myWork');
+  const common = useTranslations('common');
   const f = useFormat();
   const formId = useId();
   const fallbackRef = useRef<HTMLInputElement>(null);
@@ -242,11 +243,24 @@ export function TodoQuickAddBar({
     onError: (err, _sent, ctx) => {
       rollbackTodoTx(queryClient, ctx?.handle);
       if (ctx && getCacheEpoch(queryClient) !== ctx.originEpoch) return;
-      if (mountedRef.current && ctx && valueRef.current === '') {
+      const restoreFailedDraft = () => {
+        if (!mountedRef.current || !ctx) return;
+        if (getCacheEpoch(queryClient) !== ctx.originEpoch) return;
         draftVersionRef.current += 1;
         valueRef.current = ctx.rawInput;
         setValue(ctx.rawInput);
         setDismissed(ctx.dismissedSnapshot);
+      };
+      if (mountedRef.current && ctx && valueRef.current === '') {
+        restoreFailedDraft();
+        toast(errorMessage(err), 'error');
+        return;
+      }
+      if (mountedRef.current && ctx) {
+        toast(errorMessage(err), 'error', {
+          action: { label: common('restoreDraft'), run: restoreFailedDraft },
+        });
+        return;
       }
       toast(errorMessage(err), 'error');
     },

@@ -7,6 +7,7 @@ export const vi = {
     undo: 'Hoàn tác',
     toastShortcut: 'Nhấn {key} để tới nút {action}.',
     undoFailed: 'Chưa hoàn tác được: {reason}',
+    restoreDraft: 'Khôi phục bản nháp',
     datePlaceholder: 'dd/mm/yyyy',
     monthPlaceholder: 'mm/yyyy',
     openCalendar: 'Mở lịch',

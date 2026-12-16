@@ -239,22 +239,23 @@ export function applyOptimisticCommsMarkRead(
 
   if (typeof queryClient.getQueriesData === 'function') {
     for (const [, data] of queryClient.getQueriesData<ProjectCommsThreadListResult>({ queryKey: keys.threadsListKey })) {
-      const th = data?.threads.find((item) => item.id === input.threadId);
+      if (data?.projectId !== input.projectId) continue;
+      const th = data.threads.find((item) => item.id === input.threadId);
       if (th) {
         clearedUnread = Math.max(clearedUnread, th.unreadCount);
-        targetChannelId = th.channelId;
-        targetMuted = th.muted;
+        targetChannelId = targetChannelId ?? th.channelId;
+        targetMuted = targetMuted || th.muted;
       }
     }
     for (const [, data] of queryClient.getQueriesData<ProjectCommsThreadGetResult>({ queryKey: keys.threadsGetKey })) {
-      if (data?.thread.id === input.threadId) {
+      if (data?.thread.id === input.threadId && data.thread.projectId === input.projectId) {
         clearedUnread = Math.max(clearedUnread, data.thread.unreadCount);
         targetChannelId = targetChannelId ?? data.thread.channelId;
         targetMuted = targetMuted || data.thread.muted || data.readCursor.muted;
       }
     }
     for (const [, data] of queryClient.getQueriesData<ProjectCommsInboxListResult>({ queryKey: keys.inboxListKey })) {
-      const item = data?.items.find((entry) => entry.threadId === input.threadId);
+      const item = data?.items.find((entry) => entry.threadId === input.threadId && entry.projectId === input.projectId);
       if (item) {
         clearedUnread = Math.max(clearedUnread, item.unreadCount);
         targetChannelId = targetChannelId ?? item.channelId;
@@ -282,7 +283,7 @@ export function applyOptimisticCommsMarkRead(
   });
 
   updateMatchingQueries<ProjectCommsThreadGetResult>(queryClient, keys.threadsGetKey, (data) => {
-    if (data.thread.id !== input.threadId) return data;
+    if (data.thread.id !== input.threadId || data.thread.projectId !== input.projectId) return data;
     return {
       ...data,
       thread: {
@@ -299,12 +300,15 @@ export function applyOptimisticCommsMarkRead(
   if (input.muted === undefined && effectiveCleared > 0) {
     updateMatchingQueries<ProjectCommsChannelListResult>(queryClient, keys.channelsListKey, (data) => {
       if (data.projectId !== input.projectId) return data;
+      const targetCh = targetChannelId ? data.channels.find((ch) => ch.id === targetChannelId) : undefined;
+      const channelDelta = targetCh ? Math.min(targetCh.unreadCount, effectiveCleared) : 0;
+      if (channelDelta <= 0) return data;
       return {
         ...data,
-        unreadTotal: Math.max(0, data.unreadTotal - effectiveCleared),
+        unreadTotal: Math.max(0, data.unreadTotal - channelDelta),
         channels: data.channels.map((ch: ProjectCommsChannelItem) =>
-          targetChannelId && ch.id === targetChannelId
-            ? { ...ch, unreadCount: Math.max(0, ch.unreadCount - effectiveCleared) }
+          ch.id === targetChannelId
+            ? { ...ch, unreadCount: Math.max(0, ch.unreadCount - channelDelta) }
             : ch,
         ),
       };
@@ -313,23 +317,32 @@ export function applyOptimisticCommsMarkRead(
 
   updateMatchingQueries<ProjectCommsInboxListResult>(queryClient, keys.inboxListKey, (data, queryKey) => {
     const filter = extractOrpcQueryInput(queryKey)?.filter;
-    const hasThread = data.items.some((item: ProjectCommsInboxItem) => item.threadId === input.threadId);
-    if (!hasThread) return data;
+    const targetItem = data.items.find(
+      (item: ProjectCommsInboxItem) => item.threadId === input.threadId && item.projectId === input.projectId,
+    );
+    if (!targetItem) return data;
     if (input.muted !== undefined) {
       return {
         ...data,
         items: data.items.map((item) =>
-          item.threadId === input.threadId ? { ...item, muted: input.muted! } : item,
+          item.threadId === input.threadId && item.projectId === input.projectId
+            ? { ...item, muted: input.muted! }
+            : item,
         ),
       };
     }
+    const inboxDelta = targetMuted || targetItem.muted ? 0 : targetItem.unreadCount;
     const nextItems =
       filter === 'unread'
-        ? data.items.filter((item) => item.threadId !== input.threadId)
-        : data.items.map((item) => (item.threadId === input.threadId ? { ...item, unreadCount: 0 } : item));
+        ? data.items.filter((item) => !(item.threadId === input.threadId && item.projectId === input.projectId))
+        : data.items.map((item) =>
+            item.threadId === input.threadId && item.projectId === input.projectId
+              ? { ...item, unreadCount: 0 }
+              : item,
+          );
     return {
       ...data,
-      unreadTotal: Math.max(0, data.unreadTotal - effectiveCleared),
+      unreadTotal: Math.max(0, data.unreadTotal - inboxDelta),
       items: nextItems,
     };
   });
