@@ -31,7 +31,7 @@ import {
   validateSignaturePngBase64,
 } from '@ludy/mod-sign';
 import { SANDBOX_CA_SECRET, createSandboxCaAdapter } from '@ludy/sign';
-import type { EmailBlock, EmailLintResult, EmailTemplateLocale, EmailTopicList, PartyChoice, ProjectAutomationProposalView, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord } from '@ludy/kernel-contract';
+import type { EmailBlock, EmailCampaignDetail, EmailLintResult, EmailTemplateLocale, EmailTopicList, PartyChoice, ProjectAutomationProposalView, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord } from '@ludy/kernel-contract';
 import type {
   ContactProfileExtractSourceOutput,
   CrmEnrichmentApplyOutput,
@@ -840,7 +840,8 @@ export interface RpcChannels {
   gitlab?: GitlabClient;
   bitbucket?: BitbucketClient;
   // Email E9 (#546) campaign AI writer; rides on channels so http.ts stays unchanged.
-  emailWriter?: Pick<EmailWriter, 'draft' | 'rewrite'> & Partial<Pick<EmailWriter, 'draftSequence' | 'suggestSignupFormCopy' | 'draftSegmentFilter'>>;
+  emailWriter?: Pick<EmailWriter, 'draft' | 'rewrite'> &
+    Partial<Pick<EmailWriter, 'draftSequence' | 'suggestSignupFormCopy' | 'draftSegmentFilter' | 'summarizeCampaign'>>;
 }
 
 function githubFailure(error: unknown): DomainError {
@@ -9783,6 +9784,12 @@ export function createRpcHandler(
           return runtime.execute('email.campaign.update', rest, { actor, orgId, idempotencyKey });
         }),
       ),
+      cloneCampaign: os.email.cloneCampaign.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.campaign.clone', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
       submitCampaign: os.email.submitCampaign.handler(({ context, input }) =>
         inEmail(context, (orgId, actor) => {
           const { idempotencyKey, ...rest } = input;
@@ -9980,6 +9987,91 @@ export function createRpcHandler(
             aiDrafted: true as const,
             lintIssues,
           };
+        }),
+      ),
+      summarizeCampaignWithAi: os.email.summarizeCampaignWithAi.handler(({ context, input }) =>
+        inEmail(context, async (orgId, actor) => {
+          const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+          if (role !== 'owner' && role !== 'admin' && role !== 'member') {
+            throw new DomainError('FORBIDDEN', 403, 'Vai trò chỉ xem không tóm tắt được kết quả chiến dịch');
+          }
+          // Fetch campaign aggregates only; zero recipient email addresses or names are ever sent to AI.
+          const detail = await runtime.query<EmailCampaignDetail>('email.campaign.get', { id: input.campaignId }, { actor, orgId });
+          const emailWriter = aiEnabled ? channels?.emailWriter : undefined;
+          if (!emailWriter?.summarizeCampaign) {
+            throw new DomainError('AI_NOT_CONFIGURED', 503, 'Máy chủ chưa cấu hình AI (AI_BASE_URL, AI_MODEL)');
+          }
+          if (detail.analytics.sentCount === 0 && detail.analytics.deliveredCount === 0) {
+            throw new DomainError('CAMPAIGN_SUMMARY_NO_DATA', 422, 'Chiến dịch chưa có lượt gửi nào để tóm tắt kết quả');
+          }
+          const ticket = emailDrafts.take(orgId, actor.userId);
+          if (!ticket.allowed) {
+            throw new DomainError(
+              'RATE_LIMITED',
+              429,
+              ticket.reason === 'busy'
+                ? 'Đang chờ AI tóm tắt chiến dịch, hãy đợi xong rồi thử tiếp'
+                : 'Đã dùng AI nhiều lần trong phút này, hãy thử lại sau ít phút',
+              { retryAfterSeconds: ticket.retryAfterSeconds },
+            );
+          }
+          let summaryResult: Awaited<ReturnType<NonNullable<Pick<EmailWriter, 'summarizeCampaign'>['summarizeCampaign']>>>;
+          try {
+            summaryResult = await emailWriter.summarizeCampaign({
+              campaignName: detail.campaign.name,
+              status: detail.campaign.status,
+              language: input.language,
+              sentCount: detail.analytics.sentCount,
+              deliveredCount: detail.analytics.deliveredCount,
+              bouncedCount: detail.analytics.bouncedCount,
+              hardBouncedCount: detail.analytics.hardBouncedCount,
+              softBouncedCount: detail.analytics.softBouncedCount,
+              complainedCount: detail.analytics.complainedCount,
+              unsubscribedCount: detail.analytics.unsubscribedCount,
+              clickTrackingEnabled: detail.analytics.clickTrackingEnabled,
+              totalClicks: detail.analytics.totalClicks,
+              openTrackingEnabled: detail.analytics.openTrackingEnabled,
+              openCount: detail.analytics.openCount,
+              ...(detail.analytics.ab
+                ? {
+                    abEnabled: detail.campaign.abEnabled,
+                    abWinner: detail.campaign.abWinner,
+                    abVariantADelivered: detail.analytics.ab.variantA.delivered,
+                    abVariantBDelivered: detail.analytics.ab.variantB.delivered,
+                    abVariantAClicks: detail.analytics.ab.variantA.clicked,
+                    abVariantBClicks: detail.analytics.ab.variantB.clicked,
+                  }
+                : { abEnabled: detail.campaign.abEnabled, abWinner: detail.campaign.abWinner }),
+            });
+          } catch (error: unknown) {
+            refuseBudget(error);
+            console.error('[email-ai] campaign summary failed', error instanceof Error ? error.name : typeof error);
+            throw new DomainError('AI_SUMMARY_FAILED', 503, `${COWORKERS.marketing} chưa tóm tắt được chiến dịch lúc này, hãy thử lại sau`);
+          } finally {
+            ticket.release();
+          }
+          if (summaryResult.kind === 'none') {
+            if (summaryResult.code === 'FIGURES') {
+              throw new DomainError(
+                'AI_SUMMARY_FIGURE_INVENTED',
+                422,
+                `${COWORKERS.marketing} đã viết một con số không có trong số liệu của chiến dịch nên bản tóm tắt bị bỏ; hãy thử lại`,
+              );
+            }
+            if (summaryResult.code === 'EMPTY') {
+              throw new DomainError(
+                'AI_SUMMARY_EMPTY',
+                422,
+                `${COWORKERS.marketing} chưa viết được tóm tắt phù hợp cho chiến dịch này, hãy thử lại`,
+              );
+            }
+            throw new DomainError(
+              'AI_SUMMARY_FAILED',
+              422,
+              `${COWORKERS.marketing} không tạo được tóm tắt hợp lệ cho chiến dịch lúc này, hãy thử lại`,
+            );
+          }
+          return summaryResult.summary;
         }),
       ),
       sequences: os.email.sequences.handler(({ context, input }) =>

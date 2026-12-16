@@ -656,6 +656,28 @@ button:disabled {
   gap: 8px;
 }
 
+.setting-card .check-row,
+.setting-card input[type='text'],
+.setting-card button {
+  min-height: 44px;
+}
+
+.setting-card button {
+  min-width: 44px;
+}
+
+.hotkey-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.hotkey-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
 .inline-row {
   display: flex;
   gap: 8px;
