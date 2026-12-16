@@ -18,6 +18,7 @@ export const PROTECTED_PATHS = [
   // CI, repository config and the agent harness.
   [/^\.github\/workflows\//, 'CI workflow'],
   [/^\.github\/actions\//, 'CI action'],
+  [/^\.github\/codeql\//, 'CodeQL scan config'],
   [/^\.github\/CODEOWNERS$/, 'code owners'],
   [/^\.githooks\//, 'git hook'],
   [/^tools\/install-git-hooks\.mjs$/, 'git hook installer'],
@@ -56,6 +57,8 @@ export const PROTECTED_PATHS = [
   // early), so they count as test runner config in any directory.
   [/(^|\/)playwright(\.[a-z]+)?\.config\.[cm]?[jt]s$/, 'test runner config'],
   [/(^|\/)global-(setup|teardown)\.[cm]?[jt]s$/, 'test runner global setup'],
+  // The db project's template database (#9386): its setup decides which test databases a migration really builds.
+  [/^tools\/test-db\//, 'test runner global setup'],
   // This gate itself: the detection script and the invariant suite.
   [/^tools\/ci\//, 'protected-path gate'],
   [/(^|\/)test\/invariant\//, 'invariant suite'],

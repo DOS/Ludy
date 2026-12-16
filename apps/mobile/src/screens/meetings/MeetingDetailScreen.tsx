@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Mobile meeting detail screen: published minutes (summary, decisions, action items), AI-off and tainted-draft notices, and explicit one-tap action-item acceptance (issue #4889, Slice 3a).
 
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { type QueryKey, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -40,11 +40,13 @@ import {
   type MeetingActionFailureReason,
 } from './actions.ts';
 import type { CachedMeetingDetail } from './cache.ts';
+import { DraftMinutesCard, type RefreshedMeetingDraftState } from './DraftMinutesCard.tsx';
 import { MinutesLinkCard } from './MinutesLinkCard.tsx';
 import {
   buildMeetingWebPath,
   buildTranscriptWindow,
   clearRevokedMeetingsQueries,
+  evictNotFoundMeetingQueries,
   formatActionItemDue,
   formatMeetingDateTime,
   formatMeetingDuration,
@@ -80,6 +82,7 @@ interface MeetingDetailScreenProps {
   aiEnabled: boolean;
   isReadOnly?: boolean;
   onBack: () => void;
+  onMeetingNotFound?: (meetingId: string) => void;
   sharePort?: SharePort;
 }
 
@@ -248,6 +251,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     aiEnabled,
     isReadOnly = false,
     onBack,
+    onMeetingNotFound,
   } = props;
   const palette = usePalette();
   const qc = useQueryClient();
@@ -376,16 +380,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
 
       if (!outcome.ok) {
         if (outcome.reason === 'not-found') {
-          void meetingsCache.evictMeeting({
-            serverUrl,
-            orgSlug,
-            userId,
-            meetingId,
-            expectedEpoch: startEpoch,
-          });
-          if (mountedRef.current && scopeRef.current === activeScope) {
-            setCachedDetail(null);
-          }
+          handleMeetingNotFoundFromQuery(detailQueryKey, startEpoch, activeScope);
         } else if (outcome.reason === 'auth' || outcome.reason === 'module-disabled') {
           void meetingsCache.clearScope({ serverUrl, orgSlug, userId });
           clearRevokedMeetingsQueries(qc, {
@@ -585,6 +580,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     queryKey: transcriptQueryKey,
     queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
+      const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
       const outcome = await loadMeetingTranscript(
         {
           client,
@@ -608,7 +604,9 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       }
 
       if (!outcome.ok) {
-        if (outcome.reason === 'auth' || outcome.reason === 'module-disabled') {
+        if (outcome.reason === 'not-found') {
+          handleMeetingNotFoundFromQuery(transcriptQueryKey, startEpoch, activeScope);
+        } else if (outcome.reason === 'auth' || outcome.reason === 'module-disabled') {
           handleScopeRevokedFromChild();
         }
         throw Object.assign(new Error(outcome.reason), {
@@ -677,6 +675,30 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     setJumpToken((n) => n + 1);
   }
 
+  function handleMeetingNotFoundFromQuery(
+    preserveQueryKey: QueryKey,
+    startEpoch: number,
+    activeScope: string,
+  ) {
+    void meetingsCache.evictMeeting({
+      serverUrl,
+      orgSlug,
+      userId,
+      meetingId,
+      expectedEpoch: startEpoch,
+    });
+    evictNotFoundMeetingQueries(qc, {
+      serverUrl,
+      orgSlug,
+      meetingId,
+      preserveQueryKey,
+    });
+    if (mountedRef.current && scopeRef.current === activeScope) {
+      setCachedDetail(null);
+      onMeetingNotFound?.(meetingId);
+    }
+  }
+
   function handleScopeRevokedFromChild() {
     const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
     void meetingsCache.clearScope({ serverUrl, orgSlug, userId });
@@ -690,6 +712,53 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     }
   }
 
+  function handleScopeRevokedFromDraft() {
+    const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+    void meetingsCache.clearScope({ serverUrl, orgSlug, userId });
+    clearRevokedMeetingsQueries(qc, {
+      serverUrl,
+      orgSlug,
+      preserveQueryKey: detailQueryKey,
+    });
+    if (mountedRef.current && scopeRef.current === activeScope) {
+      setCachedDetail(null);
+    }
+    void detailQuery.refetch();
+  }
+
+  function handleMeetingNotFoundFromDraft() {
+    const startEpoch = meetingsCache.epoch();
+    const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+    handleMeetingNotFoundFromQuery(detailQueryKey, startEpoch, activeScope);
+    void detailQuery.refetch();
+  }
+
+  async function handleRefreshMeetingResults(): Promise<RefreshedMeetingDraftState | null> {
+    const refreshed = await detailQuery.refetch();
+    if (refreshed.isError || !refreshed.data?.results) return null;
+    return {
+      results: refreshed.data.results,
+      summaryTemplate: refreshed.data.meeting.summaryTemplate,
+      minutesTemplate: refreshed.data.meeting.minutesTemplate,
+    };
+  }
+
+  async function handleAfterPublish() {
+    await detailQuery.refetch();
+    if (shouldLoadTranscript) {
+      void transcriptQuery.refetch();
+    }
+    await Promise.all([
+      qc.invalidateQueries({ queryKey: ['meetings', 'list', serverUrl, orgSlug] }),
+      qc.invalidateQueries({ queryKey: ['meetings', 'open-actions', serverUrl, orgSlug] }),
+      qc.invalidateQueries({ queryKey: ['meetings', 'prep', serverUrl, orgSlug] }),
+      qc.invalidateQueries({
+        queryKey: ['meetings', 'minutes-link', serverUrl, orgSlug, userId ?? '', meetingId],
+        exact: true,
+      }),
+    ]);
+  }
+
   function handleRefreshAll() {
     void detailQuery.refetch();
     if (shouldLoadTranscript) {
@@ -697,6 +766,10 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     }
     void qc.invalidateQueries({
       queryKey: ['meetings', 'minutes-link', serverUrl, orgSlug, userId ?? '', meetingId],
+      exact: true,
+    });
+    void qc.invalidateQueries({
+      queryKey: ['meetings', 'summary-status', serverUrl, orgSlug, userId ?? '', meetingId],
       exact: true,
     });
   }
@@ -1062,7 +1135,34 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                 />
               ) : null}
 
-              {minutesView.hasDraft ? (
+              {isRecorder && role !== 'viewer' ? (
+                <DraftMinutesCard
+                  meetingId={meetingId}
+                  serverUrl={serverUrl}
+                  orgSlug={orgSlug}
+                  userId={userId}
+                  visibility={meeting.visibility}
+                  summaryTemplate={meeting.summaryTemplate}
+                  minutesTemplate={
+                    liveData?.meeting.minutesTemplate ??
+                    (cachedOrInitialMeeting && 'minutesTemplate' in cachedOrInitialMeeting
+                      ? cachedOrInitialMeeting.minutesTemplate
+                      : null)
+                  }
+                  hasTranscript={Boolean(meeting.hasTranscript || transcriptSegments.length > 0)}
+                  results={results}
+                  isRecorder={isRecorder}
+                  role={role}
+                  aiEnabled={aiEnabled}
+                  isReadOnly={effectiveReadOnly}
+                  isDetailPending={detailQuery.isPending && !isReadOnly}
+                  hasLiveResults={Boolean(liveData?.results)}
+                  onRefreshMeeting={handleRefreshMeetingResults}
+                  onAfterPublish={handleAfterPublish}
+                  onScopeRevoked={handleScopeRevokedFromDraft}
+                  onMeetingNotFound={handleMeetingNotFoundFromDraft}
+                />
+              ) : minutesView.hasDraft ? (
                 <View style={[styles.card, { borderColor: palette.border, backgroundColor: palette.surface }]}>
                   <View style={styles.row}>
                     <SectionHeading>{t('meetings.detail.draftTitle')}</SectionHeading>

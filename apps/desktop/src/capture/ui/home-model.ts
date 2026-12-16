@@ -48,11 +48,29 @@ export interface HomeUpcomingEvent {
   prep?: HomeAgendaPrep | undefined;
 }
 
+export type HomeRecentMeetingStatus = 'uploaded' | 'processing' | 'completed' | 'error';
+
+const VALID_HOME_RECENT_STATUSES: ReadonlySet<string> = new Set<HomeRecentMeetingStatus>([
+  'uploaded',
+  'processing',
+  'completed',
+  'error',
+]);
+
 export interface HomeRecentMeeting {
   meetingId: string;
   title: string;
   recordedAtMs: number;
   lengthSeconds: number;
+  status?: HomeRecentMeetingStatus | undefined;
+}
+
+export interface HomeSanitizedRecentMeeting {
+  meetingId: string;
+  title: string;
+  recordedAtMs: number;
+  lengthSeconds: number;
+  status: HomeRecentMeetingStatus;
 }
 
 export interface HomeMacPermissions {
@@ -66,6 +84,7 @@ export interface HomeViewContext {
   upcomingEvents?: readonly HomeUpcomingEvent[] | undefined;
   agendaPrep?: readonly HomeAgendaPrep[] | undefined;
   recentMeetings?: readonly HomeRecentMeeting[] | undefined;
+  recentRefreshing?: boolean | undefined;
   macPermissions?: HomeMacPermissions | null | undefined;
   nowMs?: number | undefined;
 }
@@ -77,7 +96,8 @@ export interface HomeViewState {
   secondaryActions: HomeAction[];
   agendaEnabled: boolean;
   upcomingEvents: HomeUpcomingEvent[];
-  recentMeetings: HomeRecentMeeting[];
+  recentMeetings: HomeSanitizedRecentMeeting[];
+  recentRefreshing: boolean;
   canRecord: boolean;
   macPermissions: HomeMacPermissions | null;
 }
@@ -190,9 +210,9 @@ function sanitizeUpcomingEvents(
   return out;
 }
 
-function sanitizeRecentMeetings(meetings: readonly HomeRecentMeeting[] | undefined): HomeRecentMeeting[] {
+function sanitizeRecentMeetings(meetings: readonly HomeRecentMeeting[] | undefined): HomeSanitizedRecentMeeting[] {
   if (!meetings || meetings.length === 0) return [];
-  const out: HomeRecentMeeting[] = [];
+  const out: HomeSanitizedRecentMeeting[] = [];
   const seen = new Set<string>();
   for (const item of meetings) {
     if (out.length >= MAX_HOME_RECENT_MEETINGS) break;
@@ -210,7 +230,11 @@ function sanitizeRecentMeetings(meetings: readonly HomeRecentMeeting[] | undefin
       typeof item.lengthSeconds === 'number' && Number.isFinite(item.lengthSeconds) && item.lengthSeconds >= 0
         ? Math.round(item.lengthSeconds)
         : 0;
-    out.push({ meetingId, title, recordedAtMs, lengthSeconds });
+    const status: HomeRecentMeetingStatus =
+      typeof item.status === 'string' && VALID_HOME_RECENT_STATUSES.has(item.status)
+        ? (item.status as HomeRecentMeetingStatus)
+        : 'uploaded';
+    out.push({ meetingId, title, recordedAtMs, lengthSeconds, status });
   }
   return out;
 }
@@ -245,6 +269,7 @@ export function buildHomeViewState(spec: TraySpec, context: HomeViewContext = {}
   const prepByAgendaId = agendaEnabled ? sanitizeAgendaPrep(context.agendaPrep) : new Map<string, HomeAgendaPrep>();
   const upcomingEvents = agendaEnabled ? sanitizeUpcomingEvents(context.upcomingEvents, context.nowMs, prepByAgendaId) : [];
   const recentMeetings = spec.icon === 'signed-out' ? [] : sanitizeRecentMeetings(context.recentMeetings);
+  const recentRefreshing = spec.icon === 'signed-out' ? false : Boolean(context.recentRefreshing);
 
   return {
     icon: spec.icon,
@@ -254,6 +279,7 @@ export function buildHomeViewState(spec: TraySpec, context: HomeViewContext = {}
     agendaEnabled,
     upcomingEvents,
     recentMeetings,
+    recentRefreshing,
     canRecord,
     macPermissions: context.macPermissions ?? null,
   };

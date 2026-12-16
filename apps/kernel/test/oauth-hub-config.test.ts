@@ -2,6 +2,7 @@
 // Configuration, pilot-check, and kernel wiring tests for the optional external OAuth hub adapter (#8077, ADR-0025).
 import { describe, expect, it } from 'vitest';
 import { OAuthHubConnector, OAuthHubRefresher } from '@ludy/ad-platform';
+import { OAUTH_HUB_SOCIAL_PROVIDERS, SocialOAuthHubConnector } from '@ludy/channel';
 import { loadConfig } from '../src/config.ts';
 import {
   adActivatorsOf,
@@ -13,8 +14,10 @@ import {
   adWritersOf,
   adsWriteAppsShared,
   channelConnectors,
+  channelPublishers,
   channelRefreshers,
   oauthHubConfig,
+  oauthHubSocialConfig,
 } from '../src/kernel.ts';
 import { checkEnv } from '../src/pilot-check.ts';
 
@@ -272,5 +275,81 @@ describe('Kernel OAuth hub wiring (#8077)', () => {
     expect(Object.keys(adActivatorsOf(liveHubConfig)).sort()).toEqual(['googlewrite_ads', 'metawrite_ads', 'tiktokwrite_ads', 'xwrite_ads']);
     expect(Object.keys(adManagersOf(liveHubConfig)).sort()).toEqual(['googlewrite_ads', 'metawrite_ads', 'tiktokwrite_ads', 'xwrite_ads']);
     expect(Object.keys(adStateReadersOf(liveHubConfig)).sort()).toEqual(['googlewrite_ads', 'metawrite_ads', 'tiktokwrite_ads', 'xwrite_ads']);
+  });
+});
+
+describe('Social OAuth hub config & wiring extension (#9255)', () => {
+  it('accepts all 9 Social providers, keeps oauthHubConfig Ads-only, and allows CHANNEL_LINKEDIN_ORGANIZATIONS with hub linkedin_page', () => {
+    const socialProviders = OAUTH_HUB_SOCIAL_PROVIDERS.join(',');
+    const config = loadConfig({
+      ...BASE,
+      ...PUBLIC_DEPLOYMENT,
+      CHANNEL_OAUTH_HUB_URL: 'https://oauth-hub.example.test',
+      CHANNEL_OAUTH_HUB_API_KEY: 'hub-api-key-0123456789abcdef',
+      CHANNEL_OAUTH_HUB_PROVIDERS: socialProviders,
+      CHANNEL_LINKEDIN_ORGANIZATIONS: 'true',
+    });
+
+    expect(config.CHANNEL_OAUTH_HUB_PROVIDERS).toEqual([...OAUTH_HUB_SOCIAL_PROVIDERS]);
+    expect(oauthHubConfig(config)).toBeNull();
+    const socialHub = oauthHubSocialConfig(config);
+    expect(socialHub).not.toBeNull();
+    expect(socialHub?.providers).toEqual([...OAUTH_HUB_SOCIAL_PROVIDERS]);
+
+    // Refuses CHANNEL_LINKEDIN_ORGANIZATIONS=true when neither direct LinkedIn credentials nor hub linkedin_page are enabled.
+    expect(() =>
+      loadConfig({
+        ...BASE,
+        CHANNEL_OAUTH_HUB_URL: 'http://localhost:4100',
+        CHANNEL_OAUTH_HUB_API_KEY: 'hub-api-key-0123456789abcdef',
+        CHANNEL_OAUTH_HUB_PROVIDERS: 'linkedin',
+        CHANNEL_LINKEDIN_ORGANIZATIONS: 'true',
+      }),
+    ).toThrow(/CHANNEL_LINKEDIN_ORGANIZATIONS/);
+  });
+
+  it('wires SocialOAuthHubConnector, wrapped Social publishers, and refreshers in hub-only and hybrid modes', () => {
+    const hubOnlyConfig = loadConfig({
+      ...BASE,
+      CHANNEL_OAUTH_HUB_URL: 'http://localhost:4100',
+      CHANNEL_OAUTH_HUB_API_KEY: 'hub-api-key-0123456789abcdef',
+      CHANNEL_OAUTH_HUB_PROVIDERS: OAUTH_HUB_SOCIAL_PROVIDERS.join(','),
+    });
+
+    const connectors = channelConnectors(hubOnlyConfig);
+    const publishers = channelPublishers(hubOnlyConfig);
+    const refreshers = channelRefreshers(hubOnlyConfig);
+    for (const provider of OAUTH_HUB_SOCIAL_PROVIDERS) {
+      expect(connectors[provider]).toBeInstanceOf(SocialOAuthHubConnector);
+      expect(publishers[provider]).toBeDefined();
+      expect(refreshers[provider]).toBeInstanceOf(OAuthHubRefresher);
+    }
+    expect(refreshers.youtube?.horizonSeconds).toBe(15 * 60);
+    expect(refreshers.x?.horizonSeconds).toBe(30 * 60);
+    expect(refreshers.tiktok?.horizonSeconds).toBe(2 * 3600);
+    expect(refreshers.threads?.horizonSeconds).toBe(7 * 86_400);
+    expect(refreshers.zalo_oa?.horizonSeconds).toBe(6 * 3600);
+
+    // Hybrid mode: hub overrides connector & wraps direct publisher/refresher when both are configured.
+    const hybridConfig = loadConfig({
+      ...BASE,
+      CHANNEL_META_APP_ID: '1234567890',
+      CHANNEL_META_APP_SECRET: 'meta-direct-secret',
+      CHANNEL_ZALO_APP_ID: '4318000000000000001',
+      CHANNEL_ZALO_APP_SECRET: 'zalo-direct-secret',
+      CHANNEL_OAUTH_HUB_URL: 'http://localhost:4100',
+      CHANNEL_OAUTH_HUB_API_KEY: 'hub-api-key-0123456789abcdef',
+      CHANNEL_OAUTH_HUB_PROVIDERS: 'facebook_page,zalo_oa',
+    });
+    const hybridConnectors = channelConnectors(hybridConfig);
+    const hybridPublishers = channelPublishers(hybridConfig);
+    const hybridRefreshers = channelRefreshers(hybridConfig);
+    expect(hybridConnectors.facebook_page).toBeInstanceOf(SocialOAuthHubConnector);
+    expect(hybridConnectors.zalo_oa).toBeInstanceOf(SocialOAuthHubConnector);
+    // Instagram keeps direct connector when only facebook_page and zalo_oa use the hub.
+    expect(hybridConnectors.instagram).not.toBeInstanceOf(SocialOAuthHubConnector);
+    expect(hybridPublishers.facebook_page).toBeDefined();
+    expect(hybridPublishers.zalo_oa).toBeDefined();
+    expect(hybridRefreshers.zalo_oa).toBeInstanceOf(OAuthHubRefresher);
   });
 });

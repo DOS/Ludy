@@ -7,6 +7,7 @@ export const vi = {
     undo: 'Hoàn tác',
     toastShortcut: 'Nhấn {key} để tới nút {action}.',
     undoFailed: 'Chưa hoàn tác được: {reason}',
+    restoreDraft: 'Khôi phục bản nháp',
     datePlaceholder: 'dd/mm/yyyy',
     monthPlaceholder: 'mm/yyyy',
     openCalendar: 'Mở lịch',
@@ -412,39 +413,18 @@ export const vi = {
       aiOff: 'AI đang tắt trên máy chủ này. Sổ sách, duyệt chứng từ và công việc vẫn chạy bình thường.',
       noPermission: 'Vai trò của bạn chưa được bật quyền làm việc với {name}. Các lối tắt bên dưới vẫn mở bình thường.',
       budgetStop: '{name} đã dùng hết ngân sách AI tháng này. Các quy trình chính vẫn chạy bình thường.',
-      todayHeading: 'Hôm nay cần bạn',
-      todayCount: '{count, plural, other {# mục cần xem}}',
-      todayEmpty: 'Hôm nay chưa có việc nào đang chờ.',
-      shortcutsHeading: 'Đi nhanh tới',
-      openOverview: 'Mở Tổng quan',
-      openMyWorkPlanner: '{name} sắp lịch hôm nay',
-      openNotes: 'Mở Ghi chú',
-      openInbox: 'Mở Chứng từ chờ duyệt',
-      openAgents: 'Mở Đội ngũ AI',
-      openAiUsage: 'Xem ngân sách AI',
-      promptHeading: 'Câu hỏi bạn vừa gửi',
-      promptMatches: '{count, plural, other {Tìm thấy # đầu việc liên quan trong Hôm nay cần bạn.}}',
+      feedTab: 'Dòng tin',
+      tasksTab: 'Tác vụ',
+      filterAll: 'Tất cả',
+      filterProposal: 'Sẵn sàng duyệt',
+      filterSuggested: 'Đề xuất',
+      filterScheduled: 'Định kỳ',
+      noTasks: 'Không có tác vụ nào.',
+      composerPlaceholder: 'Hỏi {name} hoặc ra lệnh nhanh...',
+      offlineHint: 'Chế độ ngoại tuyến: Chọn mục được gợi ý ở trên.',
       promptMatchesEmpty: 'Chưa có đầu việc khớp trực tiếp trong Hôm nay cần bạn; bạn có thể mở nhanh các màn hình bên dưới.',
-      promptHint: 'Mọi khoản tiền, tin nhắn và chi tiêu đều cần bạn xác nhận ở màn hình bên dưới.',
-      financePromptsHeading: 'Hỏi nhanh tài chính',
-      financePrompts: {
-        apAr: {
-          label: 'Công nợ 131/331',
-          prompt: 'Tóm tắt công nợ phải thu 131 và phải trả 331 quá hạn hiện tại.',
-        },
-        cashflow30d: {
-          label: 'Dòng tiền 30 ngày',
-          prompt: 'Dự báo dòng tiền thu chi trong 30 ngày tới và các khoản cần chú ý.',
-        },
-        monthClose: {
-          label: 'Khóa sổ cuối tháng',
-          prompt: 'Kiểm tra danh mục khóa sổ cuối tháng và các mục còn vướng.',
-        },
-        marginRisk: {
-          label: 'Biên lãi & rủi ro thuế',
-          prompt: 'Phân tích biên lãi gộp và các cảnh báo rủi ro thuế cần xử lý trước.',
-        },
-      },
+      actionApprove: 'Duyệt',
+      actionView: 'Xem',
     },
     aiPill: {
       label: 'Ngân sách AI tháng này: {percent}%',
@@ -463,6 +443,25 @@ export const vi = {
       finance: 'Đồng nghiệp Tài chính & Nhân sự',
       sales: 'Đồng nghiệp Khách hàng & Bán hàng',
       marketing: 'Đồng nghiệp Nội dung & Quảng cáo',
+    },
+    financePromptsHeading: 'Hỏi nhanh tài chính',
+    financePrompts: {
+      apAr: {
+        label: 'Công nợ 131/331',
+        prompt: 'Tóm tắt công nợ phải thu 131 và phải trả 331 quá hạn hiện tại.',
+      },
+      cashflow30d: {
+        label: 'Dòng tiền 30 ngày',
+        prompt: 'Dự báo dòng tiền thu chi trong 30 ngày tới và các khoản cần chú ý.',
+      },
+      monthClose: {
+        label: 'Khóa sổ cuối tháng',
+        prompt: 'Kiểm tra danh mục khóa sổ cuối tháng và các mục còn vướng.',
+      },
+      marginRisk: {
+        label: 'Biên lãi & rủi ro thuế',
+        prompt: 'Phân tích biên lãi gộp và các cảnh báo rủi ro thuế cần xử lý trước.',
+      },
     },
     threadsLabel: 'Cuộc trò chuyện',
     newThread: 'Cuộc trò chuyện mới',
@@ -530,6 +529,7 @@ export const vi = {
       when: 'Lúc {when}',
     },
     peek: {
+      printVoucher: 'In chứng từ',
       inspect: 'Xem nhanh',
       inspectItem: 'Xem nhanh {title}',
       kind: 'Loại việc',
@@ -838,6 +838,8 @@ export const vi = {
         pendingApprovals: 'Đề xuất chờ duyệt',
         planToday: 'Lên kế hoạch hôm nay',
         openTasks: 'Việc nhóm cần làm',
+        meetings: 'Cuộc họp & biên bản',
+        askMeetings: 'Hỏi đáp cuộc họp',
         upcomingBookings: 'Lịch hẹn sắp tới',
         socialInbox: 'Hộp thư khách hàng',
         pendingEnvelopes: 'Hồ sơ chờ ký',
@@ -2625,6 +2627,7 @@ export const vi = {
       adjustedBy: 'Được điều chỉnh bởi hóa đơn {invoice}',
     },
     peek: {
+      printVoucher: 'In chứng từ',
       inspect: 'Xem nhanh',
       inspectOf: 'Xem nhanh chứng từ {name}',
       fileSection: 'Tệp chứng từ gốc',
@@ -5509,6 +5512,36 @@ export const vi = {
     jobTitle: 'Chức danh',
     departmentAndTitle: 'Phòng ban / Chức danh',
     bulkButton: 'Nhập / Xuất hàng loạt',
+    toast: {
+      termsAdded: 'Đã thêm dòng hợp đồng và mức lương.',
+      contractPdfDownloaded: 'Đã tải xuống PDF hợp đồng lao động.',
+      dependentAdded: 'Đã thêm người phụ thuộc.',
+      dependentEnded: 'Đã kết thúc giảm trừ người phụ thuộc.',
+      employeeEnded: 'Đã ghi nhận nghỉ việc cho nhân viên.',
+      employeeUpdated: 'Đã cập nhật hồ sơ nhân viên.',
+      authorizationUpdated: 'Đã cập nhật ủy quyền quyết toán thuế.',
+      memberLinkUpdated: 'Đã cập nhật liên kết tài khoản thành viên.',
+      employeeErased: 'Đã xóa vĩnh viễn dữ liệu cá nhân của nhân viên.',
+      departmentAdded: 'Đã tạo phòng ban mới.',
+      departmentUpdated: 'Đã cập nhật thông tin phòng ban.',
+      departmentArchived: 'Đã lưu trữ phòng ban.',
+      departmentManagerUpdated: 'Đã cập nhật quản lý duyệt cấp 1 của phòng ban.',
+      leaveL1Approved: 'Đã duyệt cấp 1 đơn nghỉ phép.',
+      leaveApproved: 'Đã duyệt chốt đơn nghỉ phép.',
+      leaveRejected: 'Đã từ chối đơn nghỉ phép.',
+      onboardingApproved: 'Đã duyệt và áp dụng hồ sơ nhận việc.',
+      onboardingRejected: 'Đã từ chối hồ sơ nhận việc.',
+      overtimeL1Approved: 'Đã duyệt cấp 1 đề xuất tăng ca.',
+      overtimeApproved: 'Đã duyệt chốt đề xuất tăng ca.',
+      overtimeRejected: 'Đã từ chối đề xuất tăng ca.',
+      overtimeRuleUpdated: 'Đã cập nhật quy tắc duyệt tăng ca.',
+      compOffCredited: 'Đã ghi nhận ngày nghỉ bù vào quỹ phép.',
+      probationDecided: 'Đã lưu kết quả đánh giá thử việc.',
+      leaveEntrySaved: 'Đã lưu bản ghi phép năm.',
+      leaveEntryDeleted: 'Đã xóa bản ghi phép năm.',
+      rollbackFailed: 'Chưa thể lưu thay đổi, đã khôi phục trạng thái cũ: {message}',
+      actionFailed: 'Thao tác chưa hoàn tất: {message}',
+    },
     bulk: {
       title: 'Nhập và xuất danh sách nhân viên hàng loạt',
       subtitle: 'Nhập từ Excel (.xlsx) hoặc CSV tối đa 5 MB và 500 dòng theo quy trình 2 bước (xem trước rồi lưu), hoặc xuất tùy chọn cột.',
@@ -5522,6 +5555,9 @@ export const vi = {
       fileLabel: 'Chọn tệp Excel (.xlsx) hoặc CSV (.csv)',
       fileHint: 'Giới hạn tối đa 5 MB, 500 nhân viên. Không lưu dữ liệu cho tới khi bạn bấm Xác nhận nhập.',
       previewLoading: 'Đang kiểm tra dữ liệu...',
+      previewTableAria: 'Bảng xem trước danh sách nhân viên nhập hàng loạt',
+      templateDownloadedToast: 'Đã tải xuống tệp mẫu nhập nhân viên.',
+      previewReadyToast: 'Đã kiểm tra trước {count} dòng dữ liệu.',
       summaryTotal: 'Tổng dòng: {count}',
       summaryValid: 'Hợp lệ: {count}',
       summaryErrors: 'Dòng lỗi: {count}',
@@ -6223,6 +6259,7 @@ export const vi = {
         nextActions: 'Việc cần ưu tiên xử lý',
         advisoryInfo: 'Gợi ý từ đồng nghiệp AI {finance} chỉ đọc số liệu tổng hợp ẩn danh (không PII); con người kiểm tra và xác nhận mọi chuyển đổi hợp đồng.',
       },
+      auditReadyToast: 'Đã cập nhật kết quả rà soát tuân thủ Điều 20/25.',
     },
     offboardingHub: {
       title: 'Trung tâm quyết toán nghỉ việc 1 chạm',
@@ -6299,6 +6336,7 @@ export const vi = {
         nextActions: 'Việc cần xử lý trước khi chốt',
         advisoryInfo: 'Gợi ý từ đồng nghiệp AI {finance} chỉ đọc số liệu tổng hợp ẩn danh; con người kiểm tra và phê duyệt mọi khoản chi hoặc chứng từ.',
       },
+      explainReadyToast: 'Đã cập nhật giải trình vướng mắc bàn giao.',
     },
     probationQueue: {
       title: 'Hàng chờ mốc thử việc 30/60 ngày',
@@ -6689,6 +6727,7 @@ export const vi = {
       openEmployeeBtn: 'Mở',
     },
     peek: {
+      printVoucher: 'In chứng từ',
       inspect: 'Xem nhanh',
       inspectOf: 'Xem nhanh yêu cầu của {name}',
       employee: 'Nhân viên',
@@ -8774,6 +8813,23 @@ export const vi = {
       statusAll: 'Tất cả trạng thái',
       clearFilters: 'Xóa bộ lọc',
     },
+    stats: {
+      logs: 'Bản ghi công',
+      anomalies: 'Bất thường',
+      pendingCorrections: 'Giải trình chờ duyệt',
+      rollupStatus: 'Tổng hợp bảng lương',
+      needsReview: 'Cần rà soát',
+      allClear: 'Ổn định',
+      draftRunsCount: '{count, number} bảng nháp',
+      noDraftRun: 'Chưa có bảng nháp',
+      lastRollupUpdated: 'Đã cập nhật {count, number} dòng',
+    },
+    toastQrRotated: 'Đã tạo mã QR chấm công mới.',
+    toastQrCopied: 'Đã sao chép liên kết chấm công.',
+    toastAdjustSaved: 'Đã lưu điều chỉnh chấm công.',
+    toastExceptionApproved: 'Đã duyệt ngoại lệ ngoài vùng.',
+    toastExceptionRejected: 'Đã từ chối ngoại lệ ngoài vùng.',
+    toastActionFailed: 'Không thể cập nhật chấm công: {message}',
     qrTitle: 'Mã QR chấm công văn phòng',
     qrPrivacyNote: 'Không lưu ảnh, khuôn mặt hay vị trí GPS (tuân thủ Luật Dữ liệu cá nhân 91/2025/QH15).',
     qrConfigured: 'Đã kích hoạt mã QR văn phòng (cập nhật lần cuối: {time}). Vì lý do bảo mật, hệ thống chỉ lưu hàm băm; hãy xoay vòng nếu cần in poster mới.',
@@ -8925,6 +8981,9 @@ export const vi = {
       lyTriageSubtitle: 'Ly tóm tắt nhóm đơn sạch và đơn có cờ rủi ro trên mã ẩn danh E1..En (không tự động duyệt).',
       lyTriageBtn: 'Nhờ Ly phân loại',
       lyTaintedBadge: 'Gợi ý bởi Ly (nhân sự quyết định)',
+      toastDelegationCreated: 'Đã tạo ủy quyền duyệt đơn.',
+      toastDelegationRevoked: 'Đã thu hồi ủy quyền duyệt đơn.',
+      toastActionFailed: 'Không thể cập nhật phê duyệt: {message}',
       delegationTitle: 'Ủy quyền duyệt đơn khi vắng mặt (OOO)',
       delegationSubtitle: 'Ủy quyền tạm thời có thời hạn cho đơn vận hành cấp 1. Không áp dụng cho tài khoản ngân hàng MFA, tạm ứng lương, chi trả tiền hoặc kỷ luật.',
       delegatorLabel: 'Người ủy quyền',
@@ -8987,6 +9046,10 @@ export const vi = {
       requestedTimes: 'Giờ đề xuất: {inTime} - {outTime}',
       l1Trail: 'Cấp 1: {name}',
       finalTrail: 'Duyệt chốt: {name}',
+      toastApprovedL1: 'Đã duyệt cấp 1 đơn giải trình công.',
+      toastApprovedFinal: 'Đã duyệt chính thức và cập nhật bảng công.',
+      toastRejected: 'Đã từ chối đơn giải trình công.',
+      toastActionFailed: 'Không thể cập nhật giải trình công: {message}',
       statuses: {
         pending: 'Chờ duyệt',
         pending_l1: 'Chờ duyệt cấp 1',
@@ -9028,6 +9091,8 @@ export const vi = {
       },
       creditOtBtn: 'Quy đổi sang nghỉ bù',
       creditedOtBadge: 'Đã quy đổi nghỉ bù',
+      toastAdjusted: 'Đã lưu điều chỉnh quỹ nghỉ bù.',
+      toastActionFailed: 'Không thể cập nhật quỹ nghỉ bù: {message}',
     },
     rollupTitle: 'Tổng hợp công sang Bảng lương',
     rollupSubtitle: 'Tính chính xác số ngày làm việc, nghỉ không lương, giờ làm thêm ngày thường/Chủ nhật/ngày lễ và giờ làm đêm.',
@@ -9191,6 +9256,12 @@ export const vi = {
       cancelResolveBtn: 'Đóng',
       l1ReadOnlyHint: 'Quản lý bộ phận có thể xem tiến độ và xử lý phản hồi trong phòng ban phụ trách.',
       unassignedDept: 'Chưa phân phòng ban',
+      toastPublished: 'Đã phát hành kỳ chốt bảng công tháng {month}.',
+      toastLocked: 'Đã khóa kỳ chốt bảng công.',
+      toastForceLockNeeded: 'Vẫn còn dòng chờ xác nhận. Nhập lý do bên dưới để cưỡng chế khóa.',
+      toastReopened: 'Đã mở lại kỳ chốt bảng công.',
+      toastDisputeResolved: 'Đã lưu kết quả xử lý phản hồi.',
+      toastActionFailed: 'Không thể cập nhật kỳ chốt công: {message}',
       freezeAi: {
         title: 'Ly kiểm tra trước khi chốt bảng công',
         subtitle: 'Chỉ gửi mã ẩn danh E1..En tới AI; tên và phản hồi giữ cục bộ.',
@@ -9370,6 +9441,7 @@ export const vi = {
         published: 'Đã phát hành',
       },
       rosterTitle: 'Lịch phân ca theo tuần',
+      rosterGridAria: 'Lưới phân ca theo tuần cuộn ngang',
       weekRangeLabel: 'Tuần {start} - {end}',
       prevWeekBtn: 'Tuần trước',
       thisWeekBtn: 'Tuần này',
@@ -9403,6 +9475,18 @@ export const vi = {
       noCandidatesLabel: 'Chưa có nhân sự rảnh đủ 12 giờ nghỉ.',
       applyCandidateBtn: 'Chọn {name} ({count} ca/tuần)',
       appliedSuggestionNote: 'Áp dụng từ gợi ý bù ca',
+      toastSeeded: 'Đã tạo 4 mẫu ca SME mặc định.',
+      toastTemplateSaved: 'Đã lưu mẫu ca làm việc.',
+      toastTemplateArchived: 'Đã lưu trữ mẫu ca làm việc.',
+      toastCellSaved: 'Đã lưu lịch phân ca.',
+      toastCellDeleted: 'Đã xóa lịch phân ca.',
+      toastSwapApproved: 'Đã duyệt yêu cầu đổi ca.',
+      toastSwapRejected: 'Đã từ chối yêu cầu đổi ca.',
+      toastOpenSlotCreated: 'Đã mở ca trống mới.',
+      toastOpenSlotClosed: 'Đã đóng ca trống.',
+      toastOpenClaimApproved: 'Đã duyệt đăng ký nhận ca.',
+      toastOpenClaimRejected: 'Đã từ chối đăng ký nhận ca.',
+      toastActionFailed: 'Không thể cập nhật lịch phân ca: {message}',
       conflictKinds: {
         approved_leave: 'Trùng nghỉ phép',
         approved_trip: 'Trùng công tác',
@@ -11037,6 +11121,7 @@ export const vi = {
     pick: 'Chọn một ghi chú để xem',
     back: 'Về danh sách',
     loading: 'Đang tải ghi chú',
+    loadingBody: 'Đang tải nội dung…',
     titleLabel: 'Tiêu đề',
     bodyLabel: 'Nội dung',
     bodyPlaceholder: 'Viết bằng Markdown: **đậm**, - danh sách, - [ ] việc cần làm, [[Tên ghi chú]], [liên kết](https://...)',
@@ -11276,10 +11361,24 @@ export const vi = {
         budgetDate: 'Ngân sách AI cho Dự án đã hết (tính lại {resetOn}); vẫn tạo được dự án từ cấu trúc ghi chú.',
         forbidden: 'Bạn chưa có quyền làm việc với {gm}; vẫn tạo được dự án trực tiếp từ cấu trúc ghi chú.',
         busy: '@{gm} đang xử lý yêu cầu khác; tạm hiển thị bản phân tích từ cấu trúc ghi chú.',
-        stale: 'Ghi chú vừa thay đổi trong lúc xử lý; tạm hiển thị bản phân tích từ nội dung mới nhất.',
+        stale: 'Ghi chú vừa thay đổi lúc xử lý; vẫn giữ bản nháp hiện tại chưa cập nhật theo bản mới.',
         empty: 'Ghi chú chưa có nhiều nội dung; bạn có thể tự thêm cột mốc và đầu việc bên dưới.',
         noteTooLong: 'Ghi chú quá dài cho một lượt đọc của {gm}; đã giữ bản phân tích nhanh từ cấu trúc.',
         unavailable: '@{gm} tạm thời chưa phản hồi; đã giữ bản phân tích từ cấu trúc ghi chú để bạn tiếp tục.',
+        aiNotice: 'Chưa thể làm mới đề xuất ({reason}); vẫn giữ nguyên đề xuất AI hiện tại của bạn.',
+        aiReasons: {
+          off: 'AI đang tắt',
+          noModel: 'chưa cấu hình AI',
+          paused: 'AI đang tạm dừng',
+          budget: 'đã hết ngân sách AI tháng này',
+          budgetDate: 'hết ngân sách AI (tính lại {resetOn})',
+          forbidden: 'chưa có quyền làm việc với {gm}',
+          busy: '@{gm} đang xử lý yêu cầu khác',
+          stale: 'ghi chú vừa thay đổi',
+          empty: 'ghi chú chưa đủ nội dung',
+          noteTooLong: 'ghi chú quá dài cho một lượt đọc',
+          unavailable: '@{gm} tạm thời chưa phản hồi',
+        },
       },
       nameLabel: 'Tên dự án',
       namePlaceholder: 'Nhập tên dự án...',
@@ -20579,7 +20678,8 @@ export const vi = {
   },
   memberRoles: {
     roles: {
-      finance: { chief_accountant: 'Kế toán trưởng', accountant: 'Kế toán viên', viewer: 'Xem số liệu kế toán', entity_chief_accountant: 'Kế toán trưởng của pháp nhân' },
+      finance: {
+      debt_offset: { candidates: 'Danh sách ứng viên bù trừ công nợ', propose: 'Lập đề xuất bù trừ công nợ' }, chief_accountant: 'Kế toán trưởng', accountant: 'Kế toán viên', viewer: 'Xem số liệu kế toán', entity_chief_accountant: 'Kế toán trưởng của pháp nhân' },
       social: { marketer: 'Marketing' },
       crm: { sales: 'Nhân viên kinh doanh' },
       desk: { agent: 'Chăm sóc khách hàng' },
@@ -20588,6 +20688,7 @@ export const vi = {
     },
     hints: {
       finance: {
+      debt_offset: { candidates: 'Danh sách ứng viên bù trừ công nợ', propose: 'Lập đề xuất bù trừ công nợ' },
         chief_accountant: 'Duyệt các đề xuất ghi sổ, mở khóa tháng đã khóa sổ và đánh dấu đã nộp tờ khai GTGT, như chủ sở hữu.',
         accountant: 'Cho biết thành viên làm kế toán. Chưa thêm quyền nào ngoài quyền của vai trò cơ bản, trừ quyền làm việc với Vy nếu chủ sở hữu không từ chối.',
         viewer: 'Cho biết thành viên chỉ theo dõi số liệu kế toán. Chưa thêm quyền nào ngoài quyền của vai trò cơ bản.',
@@ -24122,6 +24223,7 @@ export const vi = {
         session: { revoke: 'Đã đăng xuất một phiên đăng nhập' },
       },
       finance: {
+      debt_offset: { candidates: 'Danh sách ứng viên bù trừ công nợ', propose: 'Lập đề xuất bù trừ công nợ' },
         journal: { reverse: 'Đã đảo một bút toán' },
         journal_voucher: { record: 'Đã ghi sổ một phiếu kế toán' },
         voucher: { record: 'Đã ghi sổ một phiếu thu hoặc chi' },
@@ -24174,6 +24276,7 @@ export const vi = {
         calendar_connection: 'Kết nối lịch',
       },
       finance: {
+      debt_offset: { candidates: 'Danh sách ứng viên bù trừ công nợ', propose: 'Lập đề xuất bù trừ công nợ' },
         document: 'Chứng từ',
         purchase_document: 'Hóa đơn mua vào',
         journal_entry: 'Bút toán',
@@ -25758,6 +25861,7 @@ export const vi = {
       targetMessageMissingNotice:
         'Tin nhắn được liên kết không còn khả dụng hoặc đã bị xóa. Đang hiển thị các tin nhắn mới nhất.',
       targetMessageMissingDismiss: 'Đóng',
+      sendingLabel: 'Đang gửi...',
     },
     calendar: {
       regionLabel: 'Lịch dự án',
@@ -27532,6 +27636,10 @@ export const vi = {
         copyLinkBtn: 'Sao chép liên kết',
         copiedBtn: 'Đã sao chép',
         copiedToast: 'Đã sao chép đường dẫn biểu mẫu',
+        copyFailedToast: 'Không thể sao chép tự động. Hãy chọn và sao chép thủ công nội dung hiển thị.',
+        manualCopyLabel: 'Sao chép thủ công',
+        manualCopyHint: 'Trình duyệt không cho phép sao chép tự động. Hãy chọn và sao chép thủ công nội dung bên dưới.',
+        standaloneOnlyHint: 'Biểu mẫu chỉ mở qua đường dẫn trực tiếp; nhúng iframe hiện đang tắt vì lý do bảo mật.',
         embedSnippetLabel: 'Mã nhúng iframe (tùy chọn)',
         copyEmbedBtn: 'Sao chép mã nhúng',
         copiedEmbedBtn: 'Đã sao chép mã nhúng',
@@ -34356,6 +34464,8 @@ export const vi = {
       SEQUENCE_NOT_DRAFT: 'Chỉ có thể gửi duyệt chuỗi email đang ở trạng thái nháp',
       SEQUENCE_NOT_FOUND: 'Không tìm thấy chuỗi email tự động này',
       SEQUENCE_NOT_PAUSED: 'Chuỗi email hiện không ở trạng thái tạm dừng',
+      'AMOUNT_TOO_SMALL': 'Số tiền quá nhỏ',
+      'AMOUNT_TOO_LARGE': 'Số tiền quá lớn',
       SEQUENCE_NOT_PENDING: 'Chuỗi email hiện không ở trạng thái chờ duyệt',
       SEQUENCE_STEP_ORDER_INVALID: 'Các bước trong chuỗi email phải đánh số liên tiếp từ 1',
       CONTACT_NOT_FOUND: 'Một hoặc nhiều liên hệ email được chọn không tồn tại hoặc đã bị xóa',
@@ -36051,15 +36161,33 @@ export const vi = {
       },
     },
     finance: {
+      debt_offset: { candidates: 'Danh sách ứng viên bù trừ công nợ', propose: 'Lập đề xuất bù trừ công nợ' },
       sales_order: {
+
         settlement: 'Xem chi tiết đơn hàng bán, các chứng từ thanh toán và số tiền còn thiếu',
       },
       customer: {
         brief_summary: 'Đọc công nợ phải thu và 3 hóa đơn bán ra gần nhất của khách hàng',
       },
+
+
+
+
+
+
+
+
+
       party: {
+
+
+
+
         balance_confirmation: 'Tạo biên bản đối chiếu công nợ với một khách hàng hoặc nhà cung cấp',
+
+
         invoice_summary: 'Đọc số hóa đơn mở, số tiền quá hạn và ngày hóa đơn, thanh toán gần nhất của khách hàng',
+
       },
       supplier: {
         brief_summary: 'Đọc công nợ phải trả và 3 hóa đơn mua vào gần nhất của nhà cung cấp',
@@ -36073,6 +36201,7 @@ export const vi = {
       advance: {
         list: 'Xem các khoản tạm ứng nhân viên (tài khoản 141) còn mở theo từng người, kèm khoản tạm ứng cũ nhất chưa hoàn',
         settle_candidates: 'Tìm các chứng từ mua hàng phù hợp để quyết toán khoản tạm ứng nhân viên (tài khoản 141)',
+        prepare_settlement: 'Lập đề xuất hoàn ứng nhân viên',
       },
       intake: {
         batch_create: 'Tạo đợt tải chứng từ tổng hợp mới',
@@ -37806,6 +37935,8 @@ export const vi = {
         oauth_consume: 'Hoàn tất đăng nhập để kết nối kênh',
         refresh: 'Làm mới thông tin đăng nhập của kênh',
         refresh_fail: 'Ghi nhận lỗi và lịch thử lại làm mới thông tin đăng nhập kênh',
+        hub_revoke_settle: 'Hoàn tất xử lý thu hồi kết nối trên máy chủ OAuth',
+        hub_revoke_fail: 'Ghi nhận lỗi và lịch thử lại thu hồi kết nối trên máy chủ OAuth',
         sync_marketplace_chat: 'Đồng bộ kênh tin nhắn khách hàng từ kết nối sàn thương mại điện tử',
         reseal: 'Mã hóa lại thông tin đăng nhập của kênh',
         telegram_business_allow: 'Cho phép hoặc ngừng nhận tin của một tài khoản Telegram Business',
@@ -41204,6 +41335,7 @@ export const vi = {
       announceJumped: 'Đã chuyển sang mục {tab}.',
     },
     peek: {
+      printVoucher: 'In chứng từ',
       inspect: 'Xem nhanh',
       inspectOf: 'Xem nhanh hồ sơ {title}',
       metaSection: 'Thông tin hồ sơ',

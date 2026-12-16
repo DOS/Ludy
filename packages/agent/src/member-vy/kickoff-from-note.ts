@@ -15,7 +15,7 @@ import { privateText, revealPrivateText } from '../private-text.ts';
 import { linkGuardFor } from './link-guard.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
-import { isValidCalendarDate, stripTaskProposalControlChars } from './tasks-from-note.ts';
+import { MONTH_NAMES, foldText, isValidCalendarDate, stripTaskProposalControlChars } from './tasks-from-note.ts';
 
 export const KICKOFF_FROM_NOTE_LIMITS = {
   maxNameChars: 200,
@@ -94,8 +94,8 @@ const INSTRUCTION = [
   '- name: project name (1..200 chars), clean summary title from the note.',
   '- description: brief project overview (<= 500 chars) or null.',
   '- targetOn: YYYY-MM-DD project target date only if an explicit date appears in the note; otherwise null.',
-  '- milestones: up to 15 items `{ tempId, name, targetOn }`, using short unique tempId values (`m-1`, `m-2`, ...), name <= 120 chars, targetOn YYYY-MM-DD or null.',
-  '- tasks: up to 30 items `{ title, milestoneTempId, priority, dueOn }`, title <= 300 chars, milestoneTempId matching a milestone tempId or null, priority in `"urgent" | "high" | "medium" | "low" | null`, dueOn YYYY-MM-DD or null.',
+  '- milestones: up to 15 items `{ tempId, name, targetOn }`, using short unique tempId values (`m-1`, `m-2`, ...), name <= 120 chars, targetOn YYYY-MM-DD only if an explicit date appears in the note, otherwise null.',
+  '- tasks: up to 30 items `{ title, milestoneTempId, priority, dueOn }`, title <= 300 chars, milestoneTempId matching a milestone tempId or null, priority in `"urgent" | "high" | "medium" | "low" | null`, dueOn YYYY-MM-DD only if an explicit date appears in the note, otherwise null.',
   'Return strictly one JSON object: { "name": string, "description": string | null, "targetOn": string | null, "milestones": [...], "tasks": [...] }. No prose or markdown outside the JSON.',
 ].join('\n');
 
@@ -662,6 +662,114 @@ function validIsoDateOrNull(raw: unknown): string | null {
   return isValidCalendarDate(trimmed) ? trimmed : null;
 }
 
+function toValidIsoDate(year: number, month: number, day: number): string | null {
+  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) return null;
+  if (year < 2000 || year > 2100 || month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const iso = `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  return isValidCalendarDate(iso) ? iso : null;
+}
+
+function parseExplicitYear(rawYear: string): number | null {
+  if (rawYear.length === 2) return 2000 + Number(rawYear);
+  if (rawYear.length === 4) return Number(rawYear);
+  return null;
+}
+
+function stripUrlsAndLinkTargetsLine(line: string): string {
+  // Unwrap markdown `[label](target)` -> `label` in linear O(n) time so link/image targets never contribute dates.
+  const len = line.length;
+  let out = '';
+  let noBracket = false;
+  let noParen = false;
+  let cachedFailedCloseBracket = -2;
+  let i = 0;
+
+  while (i < len) {
+    const ch = line[i]!;
+    if (!noBracket && !noParen && (ch === '[' || (ch === '!' && line[i + 1] === '['))) {
+      const bracketStart = ch === '!' ? i + 1 : i;
+      if (bracketStart >= cachedFailedCloseBracket) {
+        const closeBracket = line.indexOf(']', bracketStart + 1);
+        if (closeBracket === -1) {
+          noBracket = true;
+        } else if (line[closeBracket + 1] === '(') {
+          const closeParen = line.indexOf(')', closeBracket + 2);
+          if (closeParen === -1) {
+            noParen = true;
+          } else {
+            out += line.slice(bracketStart + 1, closeBracket);
+            i = closeParen + 1;
+            continue;
+          }
+        } else {
+          cachedFailedCloseBracket = closeBracket;
+        }
+      }
+    }
+    out += ch;
+    i++;
+  }
+
+  return out.replace(/(?:https?|ftp):\/\/[^\s)\]>]+|(?:mailto|tel):[^\s)\]>]+/gi, ' ');
+}
+
+function stripUrlsAndLinkTargetsPreservingLines(raw: string): string {
+  const normalized = raw.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
+  return normalized.split('\n').map(stripUrlsAndLinkTargetsLine).join('\n');
+}
+
+/** Collects all explicit calendar dates (`YYYY-MM-DD`) grounded in the source note text in O(n) linear time. */
+export function collectExplicitDatesFromNote(sourceText: string): Set<string> {
+  const dates = new Set<string>();
+  const withoutLinks = stripUrlsAndLinkTargetsPreservingLines(stripInvisibleFormat(sourceText).normalize('NFKC'));
+  const folded = foldText(withoutLinks);
+
+  for (const match of folded.matchAll(/(^|[^\p{L}\d_./-])(\d{4})([./-])(\d{1,2})\3(\d{1,2})(?![\p{L}\d_])(?![./-][\p{L}\d_])/gu)) {
+    const iso = toValidIsoDate(Number(match[2]), Number(match[4]), Number(match[5]));
+    if (iso) dates.add(iso);
+  }
+  for (const match of folded.matchAll(/(^|[^\p{L}\d_./-])(\d{1,2})([./-])(\d{1,2})\3(\d{2}|\d{4})(?![\p{L}\d_])(?![./-][\p{L}\d_])/gu)) {
+    const first = Number(match[2]);
+    const second = Number(match[4]);
+    const sep = match[3]!;
+    const rawYear = match[5]!;
+    // Reject dotted 2-digit suffixes like `1.2.26` (version numbers) unless a full 4-digit year is given.
+    if (rawYear.length === 2 && sep === '.') continue;
+    const year = parseExplicitYear(rawYear);
+    if (year === null) continue;
+    const dmy = toValidIsoDate(year, second, first);
+    if (dmy) {
+      dates.add(dmy);
+    } else if (second > 12) {
+      const mdy = toValidIsoDate(year, first, second);
+      if (mdy) dates.add(mdy);
+    }
+  }
+  for (const match of folded.matchAll(/(^|[^\p{L}\d_])(\d{1,2})[ \t]+thang[ \t]+(\d{1,2})(?:[ \t]+nam[ \t]+|,[ \t]*)(\d{4})(?![\p{L}\d_])/gu)) {
+    const iso = toValidIsoDate(Number(match[4]), Number(match[3]), Number(match[2]));
+    if (iso) dates.add(iso);
+  }
+  for (const match of folded.matchAll(/(^|[^\p{L}\d_])([a-z]{3,9})[ \t]+(\d{1,2}),?[ \t]+(\d{4})(?![\p{L}\d_])/gu)) {
+    const month = MONTH_NAMES[match[2] ?? ''];
+    if (!month) continue;
+    const iso = toValidIsoDate(Number(match[4]), month, Number(match[3]));
+    if (iso) dates.add(iso);
+  }
+  for (const match of folded.matchAll(/(^|[^\p{L}\d_])(\d{1,2})[ \t]+([a-z]{3,9}),?[ \t]+(\d{4})(?![\p{L}\d_])/gu)) {
+    const month = MONTH_NAMES[match[3] ?? ''];
+    if (!month) continue;
+    const iso = toValidIsoDate(Number(match[4]), month, Number(match[2]));
+    if (iso) dates.add(iso);
+  }
+
+  return dates;
+}
+
+function validGroundedIsoDateOrNull(raw: unknown, groundedDates: ReadonlySet<string>): string | null {
+  const valid = validIsoDateOrNull(raw);
+  return valid !== null && groundedDates.has(valid) ? valid : null;
+}
+
 function validPriorityOrNull(raw: unknown): KickoffPriority | null {
   if (typeof raw !== 'string') return null;
   const normalized = raw.trim().toLowerCase();
@@ -686,6 +794,11 @@ export function checkProposedKickoff(
   }
 
   const checkLink = linkGuardFor(`${input.noteTitle}\n${input.noteBody}`);
+  // Scan title and body separately so trailing title tokens cannot join with leading body tokens across fields.
+  const groundedDates = new Set([
+    ...collectExplicitDatesFromNote(input.noteTitle),
+    ...collectExplicitDatesFromNote(input.noteBody),
+  ]);
   const nameResult = sanitizeAiField(parsed.name, KICKOFF_FROM_NOTE_LIMITS.maxNameChars, checkLink);
   if (nameResult.unsafe) {
     throw new KickoffFromNoteError('PROPOSAL_UNSAFE', 'Model output project name rejected by security guard');
@@ -696,7 +809,7 @@ export function checkProposedKickoff(
 
   const descResult = sanitizeAiField(parsed.description, KICKOFF_FROM_NOTE_LIMITS.maxDescriptionDraftChars, checkLink);
   const description = descResult.unsafe ? null : descResult.value;
-  const projectTargetOn = validIsoDateOrNull(parsed.targetOn);
+  const projectTargetOn = validGroundedIsoDateOrNull(parsed.targetOn, groundedDates);
 
   const rawMilestones = Array.isArray(parsed.milestones) ? parsed.milestones : parsed.milestones === undefined ? [] : null;
   const rawTasks = Array.isArray(parsed.tasks) ? parsed.tasks : parsed.tasks === undefined ? [] : null;
@@ -754,7 +867,7 @@ export function checkProposedKickoff(
     milestones.push({
       tempId: canonicalTempId,
       name: msName.value,
-      targetOn: validIsoDateOrNull(row.targetOn),
+      targetOn: validGroundedIsoDateOrNull(row.targetOn, groundedDates),
     });
   }
 
@@ -793,7 +906,7 @@ export function checkProposedKickoff(
       title: taskTitle.value,
       milestoneTempId: mappedTempId,
       priority: validPriorityOrNull(row.priority),
-      dueOn: validIsoDateOrNull(row.dueOn),
+      dueOn: validGroundedIsoDateOrNull(row.dueOn, groundedDates),
     });
   }
 

@@ -13,12 +13,36 @@ export const BUILT_IN_SUMMARY_TEMPLATES = ['general', 'briefing', 'customer', 's
 export type BuiltInSummaryTemplate = (typeof BUILT_IN_SUMMARY_TEMPLATES)[number];
 export const DEFAULT_SUMMARY_TEMPLATE: BuiltInSummaryTemplate = 'general';
 
+export const MEETING_LANGUAGES = ['vi', 'en'] as const;
+export type MeetingLanguage = (typeof MEETING_LANGUAGES)[number];
+export const DEFAULT_MEETING_LANGUAGE: MeetingLanguage = 'vi';
+
+export const MEETING_VISIBILITIES = ['attendees', 'org'] as const;
+export type MeetingVisibility = (typeof MEETING_VISIBILITIES)[number];
+export const DEFAULT_MEETING_VISIBILITY: MeetingVisibility = 'attendees';
+
 export function isBuiltInSummaryTemplate(value: unknown): value is BuiltInSummaryTemplate {
   return typeof value === 'string' && (BUILT_IN_SUMMARY_TEMPLATES as readonly string[]).includes(value);
 }
 
 export function normalizeSummaryTemplate(raw: unknown): BuiltInSummaryTemplate {
   return isBuiltInSummaryTemplate(raw) ? raw : DEFAULT_SUMMARY_TEMPLATE;
+}
+
+export function isMeetingLanguage(value: unknown): value is MeetingLanguage {
+  return typeof value === 'string' && (MEETING_LANGUAGES as readonly string[]).includes(value);
+}
+
+export function normalizeMeetingLanguage(raw: unknown): MeetingLanguage {
+  return isMeetingLanguage(raw) ? raw : DEFAULT_MEETING_LANGUAGE;
+}
+
+export function isMeetingVisibility(value: unknown): value is MeetingVisibility {
+  return typeof value === 'string' && (MEETING_VISIBILITIES as readonly string[]).includes(value);
+}
+
+export function normalizeMeetingVisibility(raw: unknown): MeetingVisibility {
+  return isMeetingVisibility(raw) ? raw : DEFAULT_MEETING_VISIBILITY;
 }
 
 export interface ConsentInput {

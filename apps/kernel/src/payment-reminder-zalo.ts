@@ -2,7 +2,7 @@
 // Zalo OA delivery for approved payment reminders (#7985, Wave 63b).
 // All outbound network calls stay in apps/kernel (never inside modules/finance, obeying #1653 job-egress).
 // Delivery routes strictly through @ludy/channel sendZaloOaCsText over an allowlisted openapi.zalo.me fetch.
-import { ZALO_REPLY_MAX, sendZaloOaCsText, zaloSecretOf, type Fetch } from '@ludy/channel';
+import { ZALO_REPLY_MAX, parseOAuthHubRef, sendZaloOaCsText, zaloSecretOf, type Fetch, type OAuthHubClient } from '@ludy/channel';
 import type { SealedChannelCredential } from '@ludy/kernel';
 import type { PaymentReminderDraft } from '@ludy/kernel-contract';
 import { egressFetch, type CredentialBroker, type EgressOptions, type Runtime } from '@ludy/kernel-runtime';
@@ -86,6 +86,7 @@ export function formatZaloReminderText(input: FormatZaloReminderInput): string {
 export interface DeliverZaloReminderDeps {
   runtime: Runtime;
   broker: CredentialBroker;
+  oauthHub?: Pick<OAuthHubClient, 'resolveCredential'>;
   fetchImpl?: Fetch;
   egress?: Partial<EgressOptions>;
 }
@@ -127,9 +128,16 @@ export async function deliverZaloPaymentReminder(
       { keyId: sealed.keyId, envelope: Buffer.from(sealed.envelope, 'base64') },
       { orgId: input.orgId, provider: sealed.provider, externalAccountId: sealed.externalAccountId },
     );
-    const secret = zaloSecretOf(opened);
-    if (!secret) return settle('failed', null);
-    accessToken = secret.accessToken;
+    const hubRef = parseOAuthHubRef(opened);
+    if (hubRef) {
+      if (hubRef.hubSlug !== 'zalo-oa' || !deps.oauthHub) return settle('failed', null);
+      const cred = await deps.oauthHub.resolveCredential('zalo-oa', hubRef.hubConnectionId);
+      accessToken = cred.access_token;
+    } else {
+      const secret = zaloSecretOf(opened);
+      if (!secret) return settle('failed', null);
+      accessToken = secret.accessToken;
+    }
   } catch {
     return settle('failed', null);
   }

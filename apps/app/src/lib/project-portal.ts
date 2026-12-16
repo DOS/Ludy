@@ -742,6 +742,22 @@ export function isSafeHttpUrlAnswer(raw: string): boolean {
   return normalizeSafeHttpUrl(trimmed) !== null;
 }
 
+export function readOwnRecordValue<T>(
+  record: Readonly<Record<string, T>>,
+  key: string,
+): T | undefined {
+  return Object.hasOwn(record, key) ? record[key] : undefined;
+}
+
+function setOwnRecordValue<T>(record: Record<string, T>, key: string, value: T): void {
+  Object.defineProperty(record, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
+
 export function validateIntakeCustomAnswers(
   questions: readonly ProjectIntakeCustomQuestion[],
   values: Readonly<Record<string, string>>,
@@ -752,32 +768,33 @@ export function validateIntakeCustomAnswers(
   const answers: ProjectIntakeCustomAnswerInput[] = [];
 
   for (const q of questions) {
-    const trimmed = (values[q.key] ?? '').trim();
+    const raw = readOwnRecordValue(values, q.key);
+    const trimmed = typeof raw === 'string' ? raw.trim() : '';
     if (!trimmed) {
       if (q.required) {
-        errors[q.key] = 'required';
+        setOwnRecordValue(errors, q.key, 'required');
       }
       continue;
     }
 
     if (trimmed.length > PROJECT_INTAKE_CUSTOM_ANSWER_VALUE_MAX) {
-      errors[q.key] = 'tooLong';
+      setOwnRecordValue(errors, q.key, 'tooLong');
       continue;
     }
 
     if (q.type === 'url') {
       if (!isSafeHttpUrlAnswer(trimmed)) {
-        errors[q.key] = 'invalidUrl';
+        setOwnRecordValue(errors, q.key, 'invalidUrl');
         continue;
       }
     } else if (q.type === 'date') {
       if (!isValidIsoCalendarDate(trimmed)) {
-        errors[q.key] = 'invalidDate';
+        setOwnRecordValue(errors, q.key, 'invalidDate');
         continue;
       }
     } else if (q.type === 'select') {
       if (!q.options || !q.options.includes(trimmed)) {
-        errors[q.key] = 'invalidOption';
+        setOwnRecordValue(errors, q.key, 'invalidOption');
         continue;
       }
     }
@@ -800,7 +817,18 @@ function escapeHtmlAttr(value: string): string {
     .replace(/>/g, '&gt;');
 }
 
-export function buildIntakeIframeEmbedSnippet(url: string, title: string): string {
+// Both kernel-served (apps/kernel/src/http.ts signCsp) and static-hosted (apps/app/vercel.json) responses
+// enforce frame-ancestors 'none' on /-/intake and /-/intake/:token, so iframe embedding stays off by default.
+export const PROJECT_INTAKE_IFRAME_EMBED_ENABLED = false;
+
+export function buildIntakeIframeEmbedSnippet(
+  url: string,
+  title: string,
+  options?: { allowEmbed?: boolean },
+): string {
+  if (!(options?.allowEmbed ?? PROJECT_INTAKE_IFRAME_EMBED_ENABLED)) {
+    return '';
+  }
   const trimmedUrl = url.trim();
   const safeUrl =
     /^\/(?![/\\])\S*$/.test(trimmedUrl) && !hasControlChar(trimmedUrl)

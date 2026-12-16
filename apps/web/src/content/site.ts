@@ -46,8 +46,8 @@ export const LEGAL_PAGES = {
 export type LegalPageKey = keyof typeof LEGAL_PAGES;
 // The version of the privacy page and the day it took effect (ISO date). The copy of both languages shows them, and
 // app-pages.test.ts checks that they do. Change them in the same commit as any change to what the page says.
-export const PRIVACY_VERSION = '1.7';
-export const PRIVACY_UPDATED = '2026-12-15';
+export const PRIVACY_VERSION = '1.8';
+export const PRIVACY_UPDATED = '2026-12-16';
 // The version of the terms page and the day it took effect (ISO date). Change them in the same commit as any change to
 // what the terms page says.
 export const TERMS_VERSION = '1.0';

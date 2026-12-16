@@ -2,22 +2,30 @@
 // Live Task & Project embed cards, uniform unavailable fallback, and public-note redaction placeholder (#9090, Refs #9087).
 import { useMutation } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useId, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   NOTE_EMBED_PROJECT_PREVIEW_TASKS_MAX,
   type NoteEmbedTaskStatus,
   type NoteEmbeddedProject,
   type NoteEmbeddedTask,
+  type NoteEmbedsResolveOutput,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
-import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Popover, PopoverContent, PopoverTrigger } from '@ludy/ui/components/popover';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { cn } from '@ludy/ui/lib/utils';
 import { useFormat } from '../../i18n/provider.tsx';
 import { TASK_STATUSES } from '../../lib/agents.ts';
 import { clientForOrg, errorMessage, orpc, queryClient } from '../../lib/api.ts';
+import {
+  findQueryCacheEntry,
+  isSameOrgContext,
+  isSameQueryCacheEntry,
+  wasObservedCacheCleared,
+  type ObservedQueryEntry,
+} from '../../lib/notes-cache-guard.ts';
 import {
   PRIORITY_BADGE_VARIANT,
   PRIORITY_ICON_NAME,
@@ -41,11 +49,108 @@ function formatIsoDateLabel(raw: string, formatDate: (iso: string) => string): s
   return formatDate(trimmed);
 }
 
+export function applyOptimisticEmbedTaskStatus(
+  current: NoteEmbedsResolveOutput | undefined,
+  taskId: string,
+  prevStatus: NoteEmbedTaskStatus,
+  nextStatus: NoteEmbedTaskStatus,
+): NoteEmbedsResolveOutput | undefined {
+  if (!current) return current;
+  const targetIdLower = taskId.toLowerCase();
+  let changed = false;
+
+  const nextTasks: Record<string, NoteEmbeddedTask | null> = { ...current.tasks };
+  let resolvedProjectId: string | null = null;
+  let baselineStatus: NoteEmbedTaskStatus | null = null;
+
+  for (const [key, entry] of Object.entries(current.tasks)) {
+    if (!entry) continue;
+    if (key.toLowerCase() === targetIdLower || entry.id.toLowerCase() === targetIdLower) {
+      resolvedProjectId = entry.projectId;
+      baselineStatus = entry.status;
+      if (entry.status !== nextStatus) {
+        nextTasks[key] = { ...entry, status: nextStatus };
+        changed = true;
+      }
+    }
+  }
+
+  if (baselineStatus === null) {
+    for (const proj of Object.values(current.projects)) {
+      const preview = proj?.previewTasks.find((item) => item.id.toLowerCase() === targetIdLower);
+      if (preview) {
+        baselineStatus = preview.status;
+        break;
+      }
+    }
+  }
+
+  const effectiveBaseline = baselineStatus ?? prevStatus;
+  if (effectiveBaseline === nextStatus) {
+    return current;
+  }
+
+  const wasOpen = effectiveBaseline !== 'done' && effectiveBaseline !== 'cancelled';
+  const isOpen = nextStatus !== 'done' && nextStatus !== 'cancelled';
+  const wasDone = effectiveBaseline === 'done';
+  const isDone = nextStatus === 'done';
+  const openDelta = (isOpen ? 1 : 0) - (wasOpen ? 1 : 0);
+  const doneDelta = (isDone ? 1 : 0) - (wasDone ? 1 : 0);
+
+  const nextProjects: Record<string, NoteEmbeddedProject | null> = { ...current.projects };
+  for (const [key, proj] of Object.entries(current.projects)) {
+    if (!proj) continue;
+    const hasPreviewMatch = proj.previewTasks.some((item) => item.id.toLowerCase() === targetIdLower);
+    const belongsToProject = resolvedProjectId !== null && proj.id.toLowerCase() === resolvedProjectId.toLowerCase();
+    if (!hasPreviewMatch && !belongsToProject) continue;
+
+    const updatedPreviewTasks = hasPreviewMatch
+      ? proj.previewTasks.map((item) =>
+          item.id.toLowerCase() === targetIdLower ? { ...item, status: nextStatus } : item,
+        )
+      : proj.previewTasks;
+    const openTaskCount = Math.max(0, proj.openTaskCount + openDelta);
+    const doneTaskCount = Math.max(0, proj.doneTaskCount + doneDelta);
+    nextProjects[key] = {
+      ...proj,
+      openTaskCount,
+      doneTaskCount,
+      totalTaskCount: openTaskCount + doneTaskCount,
+      previewTasks: updatedPreviewTasks,
+    };
+    changed = true;
+  }
+
+  return changed ? { tasks: nextTasks, projects: nextProjects } : current;
+}
+
 export interface NoteTaskEmbedCardProps {
   slug: string;
   task: NoteEmbeddedTask;
   interactive?: boolean | undefined;
   onStatusChange?: ((taskId: string, nextStatus: NoteEmbedTaskStatus) => Promise<void> | void) | undefined;
+}
+
+interface EmbedStatusState {
+  originOrg: string;
+  taskId: string;
+  status: NoteEmbedTaskStatus;
+}
+
+interface EmbedErrorState {
+  originOrg: string;
+  taskId: string;
+  error: unknown;
+}
+
+interface EmbedStatusMutationContext {
+  originOrg: string;
+  taskId: string;
+  previousStatus: NoteEmbedTaskStatus;
+  attemptedStatus: NoteEmbedTaskStatus;
+  touchedEntries: ObservedQueryEntry[];
+  observedEntries: ObservedQueryEntry[];
+  abortedOrgSwitch: boolean;
 }
 
 export function NoteTaskEmbedCard({
@@ -58,8 +163,24 @@ export function NoteTaskEmbedCard({
   const tTasks = useTranslations('tasks');
   const tProjects = useTranslations('projects');
   const f = useFormat();
-  const [pendingStatus, setPendingStatus] = useState<NoteEmbedTaskStatus | null>(null);
-  const [mutationError, setMutationError] = useState<unknown>(null);
+  const activeSlugRef = useRef(slug);
+  activeSlugRef.current = slug;
+  const [statusPopoverOpen, setStatusPopoverOpen] = useState(false);
+  const [pendingStatus, setPendingStatus] = useState<EmbedStatusState | null>(null);
+  const [mutationError, setMutationError] = useState<EmbedErrorState | null>(null);
+
+  const invalidateRelatedEmbedQueries = (originOrg: string, observedEntries: readonly ObservedQueryEntry[]) => {
+    if (!isSameOrgContext(originOrg, activeSlugRef) || wasObservedCacheCleared(queryClient, observedEntries)) {
+      return Promise.resolve();
+    }
+    return Promise.all([
+      queryClient.invalidateQueries({ queryKey: orpc.notes.resolveEmbeds.key() }),
+      queryClient.invalidateQueries({ queryKey: orpc.tasks.key() }),
+      queryClient.invalidateQueries({ queryKey: orpc.projects.key() }),
+      queryClient.invalidateQueries({ queryKey: PROJECT_WEEKLY_STATUS_QUERY_PREFIX }),
+      queryClient.invalidateQueries({ queryKey: PROJECT_CYCLE_SUMMARY_QUERY_PREFIX }),
+    ]);
+  };
 
   const statusMutation = useMutation({
     mutationFn: async (nextStatus: NoteEmbedTaskStatus) => {
@@ -74,35 +195,134 @@ export function NoteTaskEmbedCard({
         idempotencyKey: crypto.randomUUID(),
       });
     },
-    onSuccess: async () => {
+    onMutate: async (nextStatus): Promise<EmbedStatusMutationContext> => {
+      const originOrg = slug;
+      const targetTaskId = task.id;
+      const previousStatus = task.status;
+      if (!isSameOrgContext(originOrg, activeSlugRef)) {
+        return {
+          originOrg,
+          taskId: targetTaskId,
+          previousStatus,
+          attemptedStatus: nextStatus,
+          touchedEntries: [],
+          observedEntries: [],
+          abortedOrgSwitch: true,
+        };
+      }
+      setMutationError(null);
+      setPendingStatus({ originOrg, taskId: targetTaskId, status: nextStatus });
+      const touchedEntries: ObservedQueryEntry[] = [];
+      const observedEntries: ObservedQueryEntry[] = [];
+      if (!onStatusChange) {
+        const embedsKey = orpc.notes.resolveEmbeds.key();
+        await queryClient.cancelQueries({ queryKey: embedsKey });
+        if (!isSameOrgContext(originOrg, activeSlugRef)) {
+          setPendingStatus((prev) =>
+            prev && prev.originOrg === originOrg && prev.taskId === targetTaskId ? null : prev,
+          );
+          return {
+            originOrg,
+            taskId: targetTaskId,
+            previousStatus,
+            attemptedStatus: nextStatus,
+            touchedEntries,
+            observedEntries,
+            abortedOrgSwitch: true,
+          };
+        }
+        for (const [key, old] of queryClient.getQueriesData<NoteEmbedsResolveOutput>({ queryKey: embedsKey })) {
+          if (!old) continue;
+          const entry = findQueryCacheEntry(queryClient, key);
+          if (entry) observedEntries.push({ key, entry });
+          const nextData = applyOptimisticEmbedTaskStatus(old, targetTaskId, previousStatus, nextStatus);
+          if (nextData === old) continue;
+          touchedEntries.push({ key, entry });
+          queryClient.setQueryData<NoteEmbedsResolveOutput>(key, (current) =>
+            current === undefined
+              ? undefined
+              : applyOptimisticEmbedTaskStatus(current, targetTaskId, previousStatus, nextStatus),
+          );
+        }
+      }
+      return {
+        originOrg,
+        taskId: targetTaskId,
+        previousStatus,
+        attemptedStatus: nextStatus,
+        touchedEntries,
+        observedEntries,
+        abortedOrgSwitch: false,
+      };
+    },
+    onError: (err, _nextStatus, context) => {
+      const originOrg = context?.originOrg ?? slug;
+      const targetTaskId = context?.taskId ?? task.id;
+      setPendingStatus((prev) =>
+        prev && prev.originOrg === originOrg && prev.taskId === targetTaskId ? null : prev,
+      );
+      if (!context || context.abortedOrgSwitch || !isSameOrgContext(originOrg, activeSlugRef)) {
+        return;
+      }
+      if (wasObservedCacheCleared(queryClient, context.observedEntries)) {
+        return;
+      }
+      if (!onStatusChange) {
+        for (const { key, entry } of context.touchedEntries) {
+          if (!isSameQueryCacheEntry(queryClient, key, entry)) continue;
+          queryClient.setQueryData<NoteEmbedsResolveOutput>(key, (old) =>
+            old === undefined
+              ? undefined
+              : applyOptimisticEmbedTaskStatus(
+                  old,
+                  targetTaskId,
+                  context.attemptedStatus,
+                  context.previousStatus,
+                ),
+          );
+        }
+        void invalidateRelatedEmbedQueries(originOrg, context.observedEntries);
+      }
+      setMutationError({ originOrg, taskId: targetTaskId, error: err });
+      toast(errorMessage(err), 'error');
+    },
+    onSuccess: async (_data, _nextStatus, context) => {
+      const originOrg = context?.originOrg ?? slug;
+      if (!context || context.abortedOrgSwitch || !isSameOrgContext(originOrg, activeSlugRef)) {
+        return;
+      }
+      if (wasObservedCacheCleared(queryClient, context.observedEntries)) {
+        return;
+      }
       if (onStatusChange) return;
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: orpc.notes.resolveEmbeds.key() }),
-        queryClient.invalidateQueries({ queryKey: orpc.tasks.key() }),
-        queryClient.invalidateQueries({ queryKey: orpc.projects.key() }),
-        queryClient.invalidateQueries({ queryKey: PROJECT_WEEKLY_STATUS_QUERY_PREFIX }),
-        queryClient.invalidateQueries({ queryKey: PROJECT_CYCLE_SUMMARY_QUERY_PREFIX }),
-      ]);
+      await invalidateRelatedEmbedQueries(originOrg, context.observedEntries);
+    },
+    onSettled: (_data, _err, _nextStatus, context) => {
+      const originOrg = context?.originOrg ?? slug;
+      const targetTaskId = context?.taskId ?? task.id;
+      setPendingStatus((prev) =>
+        prev && prev.originOrg === originOrg && prev.taskId === targetTaskId ? null : prev,
+      );
     },
   });
 
-  const effectiveStatus = pendingStatus ?? task.status;
+  const isPendingThisCard =
+    statusMutation.isPending && pendingStatus?.originOrg === slug && pendingStatus?.taskId === task.id;
+  const effectiveStatus =
+    pendingStatus && pendingStatus.originOrg === slug && pendingStatus.taskId === task.id
+      ? pendingStatus.status
+      : task.status;
+  const visibleMutationError =
+    mutationError && mutationError.originOrg === slug && mutationError.taskId === task.id
+      ? mutationError.error
+      : null;
   const isDone = effectiveStatus === 'done';
   const isCrossedOut = effectiveStatus === 'done' || effectiveStatus === 'cancelled';
   const canEdit = interactive && task.canEditStatus;
 
-  const handleStatusChange = async (nextStatus: NoteEmbedTaskStatus) => {
-    if (!canEdit || statusMutation.isPending || nextStatus === effectiveStatus) return;
-    setMutationError(null);
-    setPendingStatus(nextStatus);
-    try {
-      await statusMutation.mutateAsync(nextStatus);
-    } catch (err) {
-      setMutationError(err);
-      toast(errorMessage(err), 'error');
-    } finally {
-      setPendingStatus(null);
-    }
+  const handleStatusChange = (nextStatus: NoteEmbedTaskStatus) => {
+    if (!canEdit || isPendingThisCard || nextStatus === effectiveStatus) return;
+    statusMutation.mutate(nextStatus);
   };
 
   const hasMeta =
@@ -121,14 +341,14 @@ export function NoteTaskEmbedCard({
           {canEdit && (
             <button
               type="button"
-              disabled={statusMutation.isPending}
+              disabled={isPendingThisCard}
               aria-pressed={isDone}
               aria-label={
                 isDone
                   ? t('reopenTaskAria', { title: task.title })
                   : t('completeTaskAria', { title: task.title })
               }
-              onClick={() => void handleStatusChange(isDone ? 'todo' : 'done')}
+              onClick={() => handleStatusChange(isDone ? 'todo' : 'done')}
               data-testid={`note-embed-task-toggle-${task.id}`}
               className="inline-flex shrink-0 items-center justify-center rounded-md p-0.5 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-50 max-md:min-h-11 max-md:min-w-11"
             >
@@ -179,21 +399,56 @@ export function NoteTaskEmbedCard({
 
         <div className="shrink-0">
           {canEdit ? (
-            <NativeSelect
-              size="sm"
-              disabled={statusMutation.isPending}
-              value={effectiveStatus}
-              aria-label={t('changeStatusAria', { title: task.title })}
-              onChange={(e) => void handleStatusChange(e.target.value as NoteEmbedTaskStatus)}
-              data-testid={`note-embed-task-status-select-${task.id}`}
-              className="text-xs"
-            >
-              {TASK_STATUSES.map((status) => (
-                <NativeSelectOption key={status} value={status}>
-                  {tTasks(`status.${status}`)}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
+            <Popover open={statusPopoverOpen} onOpenChange={setStatusPopoverOpen}>
+              <PopoverTrigger
+                disabled={isPendingThisCard}
+                render={
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={isPendingThisCard}
+                    aria-label={`${tTasks(`status.${effectiveStatus}`)}, ${t('changeStatusAria', { title: task.title })}`}
+                    data-testid={`note-embed-task-status-select-${task.id}`}
+                    data-status={effectiveStatus}
+                    className="h-7 gap-1.5 px-2.5 text-xs max-md:min-h-11"
+                  />
+                }
+              >
+                <Badge variant={taskStatusVariant(effectiveStatus)} className="pointer-events-none px-1.5 py-0 text-xs">
+                  {tTasks(`status.${effectiveStatus}`)}
+                </Badge>
+                <ProjectIcon name="arrowDown" className="size-3.5 text-muted-foreground" />
+              </PopoverTrigger>
+              <PopoverContent
+                align="end"
+                aria-label={t('changeStatusAria', { title: task.title })}
+                data-testid={`note-embed-task-status-popover-${task.id}`}
+                className="w-48 max-w-[calc(100vw-2rem)] space-y-1 p-1.5"
+              >
+                {TASK_STATUSES.map((status) => {
+                  const active = status === effectiveStatus;
+                  return (
+                    <Button
+                      key={status}
+                      type="button"
+                      variant={active ? 'secondary' : 'ghost'}
+                      size="sm"
+                      aria-pressed={active}
+                      data-testid={`note-embed-task-status-option-${status}`}
+                      onClick={() => {
+                        setStatusPopoverOpen(false);
+                        handleStatusChange(status);
+                      }}
+                      className="w-full justify-between text-xs max-md:min-h-11"
+                    >
+                      <span>{tTasks(`status.${status}`)}</span>
+                      {active && <ProjectIcon name="check" className="size-3.5" />}
+                    </Button>
+                  );
+                })}
+              </PopoverContent>
+            </Popover>
           ) : (
             <Badge
               variant={taskStatusVariant(effectiveStatus)}
@@ -252,7 +507,7 @@ export function NoteTaskEmbedCard({
         </div>
       )}
 
-      {mutationError !== null && <ErrorText>{errorMessage(mutationError)}</ErrorText>}
+      {visibleMutationError !== null && <ErrorText>{errorMessage(visibleMutationError)}</ErrorText>}
     </div>
   );
 }

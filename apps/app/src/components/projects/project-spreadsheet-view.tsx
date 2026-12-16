@@ -2,7 +2,7 @@
 // Plane/Linear/Airtable-style Project Spreadsheet (Table) view with inline cell & custom-field editing,
 // column visibility picker, sorting, grouping, bulk selection, quick-add row, and decimal.js footer rollups
 // (Wave 19C Slice 2, #8919, Refs #8915).
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   PROJECT_TASK_ISSUE_TYPES,
   PROJECT_TASK_STORY_POINTS_MAX,
@@ -49,6 +49,7 @@ import { useFormat } from '../../i18n/provider.tsx';
 import type { TaskStatus } from '../../lib/agents.ts';
 import { clientForOrg, errorMessage, orpc } from '../../lib/api.ts';
 import type { TaskGroupSeedPatch } from '../../lib/project-board-grouping.ts';
+import { isOptimisticTaskPending } from '../../lib/project-optimistic.ts';
 import {
   DEFAULT_PROJECT_DISPLAY_PREFS,
   useCollapsedListGroups,
@@ -176,10 +177,12 @@ function InlineSpreadsheetTitleCell({
   onTitleSaved?: ((taskId: string, title: string) => void) | undefined;
 }) {
   const t = useTranslations('projects');
+  const activeQueryClient = useQueryClient();
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(task.title);
   const skipBlurRef = useRef(false);
-  const editable = canEdit && !task.checkedOut;
+  const pendingCreate = isOptimisticTaskPending(activeQueryClient, task.id);
+  const editable = canEdit && !task.checkedOut && !pendingCreate;
   const displayTitle = taskTitleText(task);
   const hiddenWarning = editing ? taskTitleHidden({ title: draft, tainted: task.tainted }) : null;
 
@@ -202,7 +205,7 @@ function InlineSpreadsheetTitleCell({
   const commit = () => {
     const trimmed = draft.trim();
     setEditing(false);
-    if (!trimmed || trimmed === task.title) {
+    if (!trimmed || trimmed === task.title || isOptimisticTaskPending(activeQueryClient, task.id)) {
       setDraft(task.title);
       return;
     }
@@ -305,13 +308,14 @@ function InlineSpreadsheetTitleCell({
       )}
       <button
         type="button"
+        disabled={pendingCreate}
         onClick={(e) => {
           e.stopPropagation();
-          onEditTask(task);
+          if (!pendingCreate) onEditTask(task);
         }}
         aria-label={t('spreadsheet.openTaskAria', { title: displayTitle })}
         data-testid={`spreadsheet-open-task-${task.id}`}
-        className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-6 md:min-w-6"
+        className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:pointer-events-none disabled:opacity-40 md:min-h-6 md:min-w-6"
       >
         <ProjectIcon name="edit" className="size-3.5" />
       </button>
@@ -334,6 +338,7 @@ function InlineSpreadsheetStatusCell({
 }) {
   const t = useTranslations('projects');
   const tt = useTranslations('tasks');
+  const activeQueryClient = useQueryClient();
   const [open, setOpen] = useState(false);
 
   const hasCustomCols = columns.length > 0;
@@ -343,7 +348,8 @@ function InlineSpreadsheetStatusCell({
   const currentDotClass = currentColumn
     ? COLUMN_COLOR_DOT_CLASS[currentColumn.color]
     : STATUS_DOT_CLASS[task.status];
-  const editable = canEdit && !task.checkedOut;
+  const pendingCreate = isOptimisticTaskPending(activeQueryClient, task.id);
+  const editable = canEdit && !task.checkedOut && !pendingCreate;
 
   if (!editable) {
     return (
@@ -487,9 +493,11 @@ function InlineSpreadsheetIssueTypeCell({
   onIssueTypeSaved?: ((taskId: string, issueType: ProjectTaskIssueType) => void) | undefined;
 }) {
   const t = useTranslations('projects');
+  const activeQueryClient = useQueryClient();
   const [open, setOpen] = useState(false);
   const current: ProjectTaskIssueType = task.issueType ?? 'task';
-  const editable = canEdit && !task.checkedOut;
+  const pendingCreate = isOptimisticTaskPending(activeQueryClient, task.id);
+  const editable = canEdit && !task.checkedOut && !pendingCreate;
   const label = t(`softwareMeta.issueTypes.${current}`);
 
   const setMetadata = useMutation(
@@ -551,7 +559,7 @@ function InlineSpreadsheetIssueTypeCell({
                 data-testid={`spreadsheet-issue-type-option-${kind}`}
                 onClick={() => {
                   setOpen(false);
-                  if (active) return;
+                  if (active || isOptimisticTaskPending(activeQueryClient, task.id)) return;
                   if (onIssueTypeSaved) {
                     onIssueTypeSaved(task.id, kind);
                     return;
@@ -596,12 +604,20 @@ function InlineSpreadsheetCycleCell({
   onSetTaskCycle?: ((taskId: string, cycleId: string | null) => void) | undefined;
 }) {
   const t = useTranslations('projects');
+  const activeQueryClient = useQueryClient();
   const [open, setOpen] = useState(false);
 
   const currentCycle = task.cycleId ? cycles.find((c) => c.id === task.cycleId) : undefined;
   const currentLabel = currentCycle ? `#${currentCycle.number} ${currentCycle.name}` : t('spreadsheet.emptyCell');
   const selectableCycles = cycles.filter((c) => c.status !== 'completed' || c.id === task.cycleId);
-  const editable = cyclesEnabled && canEdit && !task.checkedOut && onSetTaskCycle !== undefined && selectableCycles.length > 0;
+  const pendingCreate = isOptimisticTaskPending(activeQueryClient, task.id);
+  const editable =
+    cyclesEnabled &&
+    canEdit &&
+    !task.checkedOut &&
+    !pendingCreate &&
+    onSetTaskCycle !== undefined &&
+    selectableCycles.length > 0;
 
   if (!editable) {
     return (
@@ -690,13 +706,15 @@ function InlineSpreadsheetPointsCell({
   onSetTaskPoints?: ((taskId: string, storyPoints: number | null) => void) | undefined;
 }) {
   const t = useTranslations('projects');
+  const activeQueryClient = useQueryClient();
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState('');
   const [invalid, setInvalid] = useState(false);
 
   const hasPoints = task.storyPoints !== null && task.storyPoints !== undefined;
   const display = hasPoints ? String(task.storyPoints) : t('spreadsheet.emptyCell');
-  const editable = pointsEnabled && canEdit && !task.checkedOut && onSetTaskPoints !== undefined;
+  const pendingCreate = isOptimisticTaskPending(activeQueryClient, task.id);
+  const editable = pointsEnabled && canEdit && !task.checkedOut && !pendingCreate && onSetTaskPoints !== undefined;
 
   if (!editable) {
     return (
@@ -708,6 +726,10 @@ function InlineSpreadsheetPointsCell({
 
   const commit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    if (isOptimisticTaskPending(activeQueryClient, task.id)) {
+      setOpen(false);
+      return;
+    }
     const trimmed = draft.trim();
     if (!trimmed) {
       setInvalid(false);
@@ -819,10 +841,12 @@ function InlineSpreadsheetLabelsCell({
   canEdit: boolean;
 }) {
   const t = useTranslations('projects');
+  const activeQueryClient = useQueryClient();
   const [open, setOpen] = useState(false);
   const taskLabels = task.labels ?? [];
   const taskLabelIds = new Set(taskLabels.map((l) => l.id));
-  const editable = canEdit && !task.checkedOut && labels.length > 0;
+  const pendingCreate = isOptimisticTaskPending(activeQueryClient, task.id);
+  const editable = canEdit && !task.checkedOut && !pendingCreate && labels.length > 0;
 
   const toggleLabel = useMutation({
     mutationFn: ({ labelId, present }: { labelId: string; present: boolean }) =>
@@ -900,7 +924,11 @@ function InlineSpreadsheetLabelsCell({
                 <Checkbox
                   checked={checked}
                   disabled={toggleLabel.isPending}
-                  onCheckedChange={() => toggleLabel.mutate({ labelId: lbl.id, present: checked })}
+                  onCheckedChange={() => {
+                    if (!isOptimisticTaskPending(activeQueryClient, task.id)) {
+                      toggleLabel.mutate({ labelId: lbl.id, present: checked });
+                    }
+                  }}
                 />
                 <span className={cn('size-2 shrink-0 rounded-full', PROJECT_LABEL_SWATCH[lbl.colorToken])} aria-hidden="true" />
                 <span className="truncate">{lbl.name}</span>
@@ -935,6 +963,7 @@ function InlineSpreadsheetCustomFieldCell({
     | undefined;
 }) {
   const t = useTranslations('projects');
+  const activeQueryClient = useQueryClient();
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<CustomFieldInputDraft>(() => draftFromTaskCustomFieldValue(value));
   const [errorKind, setErrorKind] = useState<'url' | 'money' | null>(null);
@@ -976,7 +1005,8 @@ function InlineSpreadsheetCustomFieldCell({
       )
     : null;
 
-  const editable = canEdit && !task.checkedOut;
+  const pendingCreate = isOptimisticTaskPending(activeQueryClient, task.id);
+  const editable = canEdit && !task.checkedOut && !pendingCreate;
   const titleText = taskTitleText(task);
 
   if (!editable) {
@@ -1036,6 +1066,7 @@ function InlineSpreadsheetCustomFieldCell({
         data-testid={`spreadsheet-cf-cell-${task.id}-${field.id}`}
         onClick={(e) => {
           e.stopPropagation();
+          if (isOptimisticTaskPending(activeQueryClient, task.id)) return;
           const next = !checked;
           if (onCustomFieldSaved) {
             onCustomFieldSaved(task.id, field.id, { boolValue: next });
@@ -1065,6 +1096,7 @@ function InlineSpreadsheetCustomFieldCell({
 
   const handleSave = (e?: FormEvent) => {
     e?.preventDefault();
+    if (isOptimisticTaskPending(activeQueryClient, task.id)) return;
     const kindErr = validateCustomFieldDraft(field.fieldType, draft);
     if (kindErr !== null) {
       setErrorKind(kindErr);
@@ -1216,6 +1248,7 @@ export function ProjectSpreadsheetView({
   const t = useTranslations('projects');
   const tt = useTranslations('tasks');
   const f = useFormat();
+  const activeQueryClient = useQueryClient();
 
   const [colVisibility, colVisibilityActions] = useSpreadsheetColumnPrefs(projectId);
   const [collapsedGroupKeys, toggleGroupCollapsed] = useCollapsedListGroups(projectId);
@@ -1352,11 +1385,15 @@ export function ProjectSpreadsheetView({
   );
 
   const selectedSet = useMemo(() => new Set(selectedTaskIds), [selectedTaskIds]);
+  const selectableTaskIds = useMemo(
+    () => orderedTaskIds.filter((id) => !isOptimisticTaskPending(activeQueryClient, id)),
+    [orderedTaskIds, activeQueryClient, tasks],
+  );
   const showSelection = canEdit && onToggleTaskSelect !== undefined;
   const allVisibleSelected =
-    orderedTaskIds.length > 0 && orderedTaskIds.every((id) => selectedSet.has(id));
+    selectableTaskIds.length > 0 && selectableTaskIds.every((id) => selectedSet.has(id));
   const someVisibleSelected =
-    !allVisibleSelected && orderedTaskIds.some((id) => selectedSet.has(id));
+    !allVisibleSelected && selectableTaskIds.some((id) => selectedSet.has(id));
 
   const editableGroups = useMemo(
     () =>
@@ -1378,20 +1415,20 @@ export function ProjectSpreadsheetView({
   const handleToggleSelectAll = () => {
     if (!showSelection) return;
     if (onSelectAllTasks) {
-      onSelectAllTasks(allVisibleSelected ? [] : orderedTaskIds);
+      onSelectAllTasks(allVisibleSelected ? [] : selectableTaskIds);
       return;
     }
     if (allVisibleSelected) {
-      for (const id of orderedTaskIds) {
+      for (const id of selectableTaskIds) {
         if (selectedSet.has(id)) {
-          onToggleTaskSelect(id, { shiftKey: false, orderedIds: orderedTaskIds });
+          onToggleTaskSelect(id, { shiftKey: false, orderedIds: selectableTaskIds });
         }
       }
       return;
     }
-    for (const id of orderedTaskIds) {
+    for (const id of selectableTaskIds) {
       if (!selectedSet.has(id)) {
-        onToggleTaskSelect(id, { shiftKey: false, orderedIds: orderedTaskIds });
+        onToggleTaskSelect(id, { shiftKey: false, orderedIds: selectableTaskIds });
       }
     }
   };
@@ -1401,6 +1438,7 @@ export function ProjectSpreadsheetView({
     nextStatus: TaskStatus,
     column?: ProjectColumn,
   ) => {
+    if (task.checkedOut || isOptimisticTaskPending(activeQueryClient, task.id)) return;
     if (shouldConfirmBlockedStatusMove(task.status, nextStatus, task.openBlockerCount ?? 0)) {
       setPendingBlockedMove({ task, nextStatus, column });
       return;
@@ -1530,6 +1568,7 @@ export function ProjectSpreadsheetView({
         return (
           <InlineAssigneeEditor
             task={task}
+            projectId={projectId}
             seats={seats}
             canEdit={canEdit}
             variant="list"
@@ -1540,6 +1579,7 @@ export function ProjectSpreadsheetView({
         return (
           <InlineDueDateEditor
             task={task}
+            projectId={projectId}
             canEdit={canEdit}
             variant="list"
             onDueSaved={onDueSaved}
@@ -1592,6 +1632,7 @@ export function ProjectSpreadsheetView({
   const renderTaskRow = (task: ProjectTaskCard, rowIndex: number) => {
     const selected = selectedSet.has(task.id);
     const kbdActive = activeTaskId === task.id;
+    const pendingCreate = isOptimisticTaskPending(activeQueryClient, task.id);
     const titleLabel = taskTitleText(task);
     let colIdx = 0;
 
@@ -1600,11 +1641,14 @@ export function ProjectSpreadsheetView({
         key={task.id}
         data-testid={`spreadsheet-row-${task.id}`}
         data-task-id={task.id}
+        data-pending-create={pendingCreate ? 'true' : undefined}
+        aria-busy={pendingCreate ? 'true' : undefined}
         data-task-status={task.status}
         data-state={selected ? 'selected' : undefined}
         data-kbd-active={kbdActive ? 'true' : undefined}
         className={cn(
           'border-b border-border transition-colors hover:bg-muted/40',
+          pendingCreate && 'opacity-85',
           selected && 'bg-primary/5',
           kbdActive && 'ring-1 ring-inset ring-primary/50',
         )}
@@ -1619,18 +1663,20 @@ export function ProjectSpreadsheetView({
             <button
               type="button"
               role="checkbox"
+              disabled={pendingCreate}
               aria-checked={selected}
               aria-label={t('softwareMeta.bulk.selectTaskAria', { title: titleLabel })}
               data-testid="task-bulk-select"
               data-task-id={task.id}
               onClick={(e) => {
                 e.stopPropagation();
+                if (pendingCreate) return;
                 onToggleTaskSelect(task.id, {
                   shiftKey: e.shiftKey,
-                  orderedIds: orderedTaskIds,
+                  orderedIds: selectableTaskIds,
                 });
               }}
-              className="grid size-11 shrink-0 place-items-center rounded text-muted-foreground hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-7"
+              className="grid size-11 shrink-0 place-items-center rounded text-muted-foreground hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:pointer-events-none disabled:opacity-40 md:size-7"
             >
               <span
                 aria-hidden="true"
@@ -1806,7 +1852,7 @@ export function ProjectSpreadsheetView({
                       type="button"
                       role="checkbox"
                       aria-checked={allVisibleSelected ? true : someVisibleSelected ? 'mixed' : false}
-                      disabled={orderedTaskIds.length === 0}
+                      disabled={selectableTaskIds.length === 0}
                       aria-label={t('spreadsheet.selectAllAria')}
                       data-testid="spreadsheet-select-all"
                       onClick={() => handleToggleSelectAll()}

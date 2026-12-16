@@ -5,6 +5,7 @@
 import type { Query, QueryClient } from '@tanstack/react-query';
 import { STREAM_CLOSE_REASONS, STREAM_HINT_MANY_ID, STREAM_HINT_TYPES, type StreamCloseReason, type StreamHint } from '@ludy/kernel-contract';
 import { apiUrl } from './api-base.ts';
+import { invalidateQueriesWithOptimisticGuard } from './cache-epoch.ts';
 import { markAllConversationsFullRefresh, markConversationFullRefresh } from './conversation-detail-incremental.ts';
 
 // oRPC query keys are [path, { type, input }], for example [['inbox', 'get'], { type: 'query', input: { id } }].
@@ -203,7 +204,9 @@ function prepareConversationHints(hints: readonly StreamHint[]): void {
 export function invalidateHint(queryClient: QueryClient, hint: StreamHint): Promise<void> {
   prepareConversationHints([hint]);
   const knownContacts = collectKnownConversationContacts(queryClient, [hint]);
-  return queryClient.invalidateQueries({ predicate: (query) => hintMatches(hint, query, knownContacts) });
+  return invalidateQueriesWithOptimisticGuard(queryClient, {
+    predicate: (query) => hintMatches(hint, query, knownContacts),
+  });
 }
 
 // Several hints at once: one pass over the cache and one re-fetch of what any of them makes stale.
@@ -211,7 +214,9 @@ export function invalidateHints(queryClient: QueryClient, hints: readonly Stream
   if (hints.length === 0) return Promise.resolve();
   prepareConversationHints(hints);
   const knownContacts = collectKnownConversationContacts(queryClient, hints);
-  return queryClient.invalidateQueries({ predicate: (query) => hints.some((hint) => hintMatches(hint, query, knownContacts)) });
+  return invalidateQueriesWithOptimisticGuard(queryClient, {
+    predicate: (query) => hints.some((hint) => hintMatches(hint, query, knownContacts)),
+  });
 }
 
 // A burst of hints (a batch posting many entries sends one per entry) is refreshed once instead of once per hint (#8172). Hints wait in a set, so the same record twice counts once; they flush after QUIET_MS without a

@@ -1,10 +1,23 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The manifest against the fixed permission list (meetings plan section 5.7): the Chrome Web Store package locks to
-// Ludy Cloud (`https://api.ludy.vn/*` for host_permissions, `https://app.ludy.vn/*` for web_accessible_resources, and
-// zero optional_host_permissions), and any permission added or loosened without changing the list fails.
+// The manifest against the fixed permission list (meetings plan section 5.7, owner decision 2026-12-16): the Chrome Web
+// Store package locks to Ludy Cloud (`https://api.ludy.vn/*` for host_permissions, `https://app.ludy.vn/*` for
+// web_accessible_resources, and strictly 4 pinned meeting origins in optional_host_permissions), and any permission added
+// or loosened without updating this list fails.
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_APP_MATCHES, DEFAULT_HOST_PERMISSIONS, DEFAULT_LOCALE, localeViolations, manifestViolations, OPTIONAL_PERMISSIONS, WEB_ACCESSIBLE_PAGE, WEB_CLIPPER_OPTIONAL_PERMISSIONS } from '../src/manifest-policy.ts';
+import {
+  DEFAULT_APP_MATCHES,
+  DEFAULT_HOST_PERMISSIONS,
+  DEFAULT_LOCALE,
+  localeViolations,
+  manifestViolations,
+  MEETINGS_OPTIONAL_HOST_PERMISSIONS,
+  MEETINGS_OPTIONAL_PERMISSIONS,
+  OPTIONAL_HOST_PERMISSIONS,
+  OPTIONAL_PERMISSIONS,
+  WEB_ACCESSIBLE_PAGE,
+  WEB_CLIPPER_OPTIONAL_PERMISSIONS,
+} from '../src/manifest-policy.ts';
 import { FEATURES } from '../src/features.ts';
 
 const manifest = (): Record<string, unknown> => JSON.parse(readFileSync(new URL('../manifest.json', import.meta.url), 'utf8')) as Record<string, unknown>;
@@ -27,12 +40,18 @@ describe('manifest permission list', () => {
     expect(manifestViolations(pinned)).toEqual([]);
   });
 
-  it('the base install asks for storage, identity, and api.ludy.vn only, with no optional_host_permissions', () => {
+  it('the base install asks for storage, identity, and api.ludy.vn only, with exactly the 4 pinned meeting optional_host_permissions', () => {
     const m = manifest();
     expect(DEFAULT_HOST_PERMISSIONS).toEqual(['https://api.ludy.vn/*']);
     expect(m.permissions).toEqual(['storage', 'identity']);
     expect(m.host_permissions).toEqual(['https://api.ludy.vn/*']);
-    expect('optional_host_permissions' in m).toBe(false);
+    expect([...(m.optional_host_permissions as string[])].sort()).toEqual([...MEETINGS_OPTIONAL_HOST_PERMISSIONS].sort());
+    expect([...OPTIONAL_HOST_PERMISSIONS].sort()).toEqual([
+      'https://*.zoom.us/*',
+      'https://meet.google.com/*',
+      'https://teams.live.com/*',
+      'https://teams.microsoft.com/*',
+    ]);
   });
 
   it('accepts custom app/api match patterns only when explicitly checked for a self-host build', () => {
@@ -61,10 +80,13 @@ describe('manifest permission list', () => {
     const meetings = FEATURES.find((f) => f.id === 'meetings')!;
     const notes = FEATURES.find((f) => f.id === 'notes')!;
     expect(notes.permissions).toEqual([]);
+    expect([...MEETINGS_OPTIONAL_PERMISSIONS].sort()).toEqual(['activeTab', 'offscreen', 'scripting', 'tabCapture']);
     expect([...WEB_CLIPPER_OPTIONAL_PERMISSIONS].sort()).toEqual(['activeTab', 'scripting']);
     expect([...OPTIONAL_PERMISSIONS].sort()).toEqual(['activeTab', 'offscreen', 'scripting', 'tabCapture']);
     expect([...new Set([...meetings.permissions, ...WEB_CLIPPER_OPTIONAL_PERMISSIONS])].sort()).toEqual([...(m.optional_permissions as string[])].sort());
     expect(meetings.permissions).toContain('activeTab');
+    expect(meetings.permissions).toContain('scripting');
+    expect([...(meetings.origins ?? [])].sort()).toEqual([...MEETINGS_OPTIONAL_HOST_PERMISSIONS].sort());
     expect(OPTIONAL_PERMISSIONS.some((p) => p.includes('/') || p.includes('*'))).toBe(false);
   });
 
@@ -75,9 +97,14 @@ describe('manifest permission list', () => {
     ['scripting as a required permission', { permissions: ['storage', 'identity', 'scripting'] }],
     ['history', { optional_permissions: ['tabCapture', 'offscreen', 'activeTab', 'scripting', 'history'] }],
     ['missing scripting from optional_permissions', { optional_permissions: ['tabCapture', 'offscreen', 'activeTab'] }],
+    ['missing optional_host_permissions', { optional_host_permissions: undefined }],
     ['optional_host_permissions wildcard', { optional_host_permissions: ['https://*/*'] }],
+    ['optional_host_permissions all_urls', { optional_host_permissions: ['<all_urls>'] }],
     ['optional_host_permissions localhost', { optional_host_permissions: ['http://localhost/*'] }],
     ['empty optional_host_permissions', { optional_host_permissions: [] }],
+    ['subset of optional_host_permissions', { optional_host_permissions: ['https://meet.google.com/*'] }],
+    ['extra host in optional_host_permissions', { optional_host_permissions: [...MEETINGS_OPTIONAL_HOST_PERMISSIONS, 'https://example.com/*'] }],
+    ['non-string optional_host_permissions entry', { optional_host_permissions: ['https://meet.google.com/*', 'https://*.zoom.us/*', 'https://teams.microsoft.com/*', 123] }],
     ['all_urls as a host', { host_permissions: ['https://api.ludy.vn/*', '<all_urls>'] }],
     ['app.ludy.vn instead of api.ludy.vn as host', { host_permissions: ['https://app.ludy.vn/*'] }],
     ['a meeting site', { host_permissions: ['https://api.ludy.vn/*', 'https://meet.google.com/*'] }],

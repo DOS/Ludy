@@ -6,9 +6,9 @@
 // shared. The lock and the word "Riêng tư" or "Dùng chung" are always beside the title. Owners and admins may pin,
 // archive or delete a shared note; viewers write nothing. The server and the row policies decide; the screen only
 // hides what can never succeed.
-import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   NOTE_BODY_MAX,
@@ -19,6 +19,7 @@ import {
   formatMeetingSummaryNote,
   type EnexImportResult,
   type Note,
+  type NoteLink,
   type NoteLinkTargetInput,
   type NoteListView,
   type NoteSelectionTransformMode,
@@ -90,7 +91,13 @@ import { NotesVyOrganizerPanel } from '../components/notes-vy-organizer.tsx';
 import { VisibilityBadge, refreshNotes } from '../components/notes-panel.tsx';
 import { Empty, ErrorText, ListSkeleton, LoadError, Spinner } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
+import { useAnimatedPresence } from '../lib/animated-presence.ts';
 import { client, clientForOrg, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import {
+  computeCaretPopoverPosition,
+  getTextareaCaretViewportCoords,
+  type FloatingCaretPopoverPosition,
+} from '../lib/caret-coordinates.ts';
 import {
   Markdown,
   toggleMarkdownTaskLine,
@@ -137,10 +144,23 @@ import {
 import { useScreenTitle } from '../lib/screen-title.ts';
 import { toast } from '../lib/toast.ts';
 import { useDebounced } from '../lib/use-debounced.ts';
+import { createOrgScopedKeepPreviousData } from '../lib/cache-epoch.ts';
 import {
+  findQueryCacheEntry,
+  isSameOrgContext,
+  isSameQueryCacheEntry,
+  readLiveOrgSlug,
+  wasObservedCacheCleared,
+  type ObservedQueryEntry,
+} from '../lib/notes-cache-guard.ts';
+import {
+  applyOptimisticArchiveToNoteList,
+  applyOptimisticPinToNoteList,
   buildNoteBreadcrumbs,
+  buildNotePlaceholderFromSummary,
   cleanNoteLineText,
   extractNoteEmbedIds,
+  extractNoteListFilterFromKey,
   extractNoteTodoTitle,
   findActiveWikiAutocomplete,
   insertWikiLinkAt,
@@ -157,6 +177,35 @@ import {
 const SAVE_AFTER_MS = 800;
 const isConflict = (error: unknown) => (error as { code?: string } | null)?.code === 'NOTE_REVISION_CONFLICT';
 const valuesOf = (note: Note): NoteValues => ({ title: note.title, body: note.body, tags: note.tags.join(', ') });
+
+interface ActMutationContext {
+  originOrg: string;
+  abortedOrgSwitch: boolean;
+  noteQueryKey: readonly unknown[];
+  noteQueryEntry: unknown;
+  prevNoteFlags: { pinned: boolean; archivedAt: string | null } | null;
+  snapshots: Array<{ key: readonly unknown[]; snapshot: NoteSummary[]; entry: unknown }>;
+  observedEntries: ObservedQueryEntry[];
+}
+
+interface LinkAddMutationContext {
+  originOrg: string;
+  noteQueryKey: readonly unknown[];
+  noteQueryEntry: unknown;
+  tempLinkId: string | null;
+  observedEntries: ObservedQueryEntry[];
+  abortedOrgSwitch: boolean;
+}
+
+interface LinkRemoveMutationContext {
+  originOrg: string;
+  noteQueryKey: readonly unknown[];
+  noteQueryEntry: unknown;
+  removedLink: NoteLink | undefined;
+  removedIndex: number;
+  observedEntries: ObservedQueryEntry[];
+  abortedOrgSwitch: boolean;
+}
 
 // Each format's key, and its shortcut as aria-keyshortcuts names it (Ctrl, or Cmd on a Mac).
 const FORMATS: ReadonlyArray<{ format: MarkdownFormat; key?: string | undefined; aria?: string | undefined }> = [
@@ -187,6 +236,7 @@ function searchForNotesNavSelection(selection: NotesNavSelection, currentList: N
 
 function Editor({
   note,
+  loadingBody = false,
   slug,
   role,
   currentUserId,
@@ -205,6 +255,7 @@ function Editor({
   linkableNotes = [],
 }: {
   note: Note;
+  loadingBody?: boolean | undefined;
   slug: string;
   role: string | undefined;
   currentUserId?: string | undefined;
@@ -228,14 +279,7 @@ function Editor({
   const f = useFormat();
   const navigate = useNavigate();
   const [values, setValues] = useState<NoteValues>(() => valuesOf(note));
-  const [editorMode, setEditorMode] = useState<NoteEditorMode>(
-    role !== undefined && role !== 'viewer' && (note.mine || (note.visibility === 'org' && note.editableByOrg === true))
-      ? 'write'
-      : 'preview',
-  );
-  const isPreviewOnly = editorMode === 'preview';
-  const showPreview = editorMode === 'preview' || editorMode === 'split';
-  const showEditor = editorMode !== 'preview';
+  const [userEditorMode, setUserEditorMode] = useState<NoteEditorMode | null>(null);
   const [state, setState] = useState<SaveState>('idle');
   const [saveError, setSaveError] = useState<unknown>(null);
   const [reloadingLatest, setReloadingLatest] = useState(false);
@@ -274,16 +318,32 @@ function Editor({
   const [wikiIndex, setWikiIndex] = useState(0);
   const [slashDismissedAt, setSlashDismissedAt] = useState<number | null>(null);
   const [slashIndex, setSlashIndex] = useState(0);
+  const [composing, setComposing] = useState(false);
+  const [popoverAnchor, setPopoverAnchor] = useState<FloatingCaretPopoverPosition | null>(null);
   const [embedPicker, setEmbedPicker] = useState<{
     open: boolean;
     tab: NoteEmbedPickerTab;
     range: { start: number; end: number } | null;
   }>({ open: false, tab: 'task', range: null });
-  const locked = applyingSummary || summarySyncError;
+  const locked = applyingSummary || summarySyncError || loadingBody;
   const bodyRef = useRef<HTMLTextAreaElement>(null);
+  const slashMenuRef = useRef<HTMLDivElement>(null);
+  const wikiMenuRef = useRef<HTMLDivElement>(null);
+  const inspectorElRef = useRef<HTMLElement>(null);
+  const inspectorPresence = useAnimatedPresence(!focusMode && inspectorOpen, inspectorElRef);
   const wikiListboxId = `note-wiki-listbox-${note.id}`;
   const slashListboxId = `note-slash-listbox-${note.id}`;
   // Bound to the note's org: a save that runs as the editor closes, after the user switched org, still goes to its own.
+  const activeSlugRef = useRef(slug);
+  activeSlugRef.current = slug;
+  const refreshNotesIfSameOrg = useCallback(
+    (originOrg: string, observedEntries: readonly ObservedQueryEntry[] = []) => {
+      if (!isSameOrgContext(originOrg, activeSlugRef)) return;
+      if (wasObservedCacheCleared(queryClient, observedEntries)) return;
+      void refreshNotes();
+    },
+    [],
+  );
   const api = useRef(clientForOrg(slug)).current;
   const saver = useRef(
     createAutosaver({
@@ -294,7 +354,7 @@ function Editor({
       onState: (next, error) => {
         setState(next);
         if (error !== undefined) setSaveError(error);
-        if (next === 'saved') void refreshNotes();
+        if (next === 'saved') refreshNotesIfSameOrg(slug);
       },
     }),
   ).current;
@@ -304,6 +364,11 @@ function Editor({
   const inTrash = note.deletedAt !== null;
   const isCollaborativeWiki = note.visibility === 'org' && note.editableByOrg === true;
   const editable = (note.mine || isCollaborativeWiki) && writer && !inTrash;
+  // Derive mode from live `editable` unless the member explicitly picked a mode; prevents cold-load `role === undefined` from locking the editor into preview.
+  const editorMode: NoteEditorMode = editable ? (userEditorMode ?? 'write') : 'preview';
+  const isPreviewOnly = editorMode === 'preview';
+  const showPreview = editorMode === 'preview' || editorMode === 'split';
+  const showEditor = editorMode !== 'preview';
   const canEditAuthorOnly = note.mine && writer && !inTrash;
   const canToggleWiki = note.visibility === 'org' && mayManage && !inTrash;
   const currentDepth = useMemo(() => {
@@ -326,7 +391,7 @@ function Editor({
   const embedsQuery = useQuery({
     ...orpc.notes.resolveEmbeds.queryOptions({ input: embedIds }),
     enabled: role !== undefined && hasEmbeds && (showPreview || printOpen || !editable),
-    placeholderData: keepPreviousData,
+    placeholderData: createOrgScopedKeepPreviousData(queryClient, slug, () => readLiveOrgSlug()),
     retry: false,
   });
 
@@ -398,7 +463,7 @@ function Editor({
   };
 
   const exportSingleMd = async () => {
-    if (exportingSingle) return;
+    if (loadingBody || exportingSingle) return;
     setExportingSingle(true);
     try {
       if (editable) {
@@ -430,6 +495,7 @@ function Editor({
   };
 
   const openPrintPreview = () => {
+    if (loadingBody) return;
     if (editable) {
       void saver.flush();
     }
@@ -437,13 +503,14 @@ function Editor({
   };
 
   const openShareComms = (excerpt: string, fromSelection: boolean) => {
+    if (loadingBody) return;
     setShareCommsState({ open: true, excerpt, fromSelection });
   };
   const attachmentUploader = useNoteAttachmentUploader({ noteId: note.id, slug, enabled: canEditAuthorOnly && !locked });
 
   // Focus body immediately when opening a newly created Daily Note.
   useEffect(() => {
-    if (!focusBody || !editable || isPreviewOnly) return;
+    if (!focusBody || loadingBody || !editable || isPreviewOnly) return;
     const el = bodyRef.current;
     if (!el) return;
     el.focus();
@@ -451,17 +518,21 @@ function Editor({
     el.setSelectionRange(end, end);
     setCursorPos(end);
     setSelection({ start: end, end });
-  }, [focusBody, editable, isPreviewOnly]);
+  }, [focusBody, loadingBody, editable, isPreviewOnly]);
 
-  // A change made elsewhere (another tab, the stream's refetch) replaces the text while nothing waits to save.
+  const wasLoadingBodyRef = useRef(loadingBody);
+  // A change made elsewhere (another tab, the stream's refetch) or placeholder resolution replaces the text while nothing waits to save.
   useEffect(() => {
-    if (saver.dirty() || saver.busy() || note.revision === saver.revision()) return;
+    const justResolvedPlaceholder = wasLoadingBodyRef.current && !loadingBody;
+    wasLoadingBodyRef.current = loadingBody;
+    if (saver.dirty() || saver.busy()) return;
+    if (!justResolvedPlaceholder && note.revision === saver.revision()) return;
     const nextValues = valuesOf(note);
     saver.reset(note.revision);
     latestBodyRef.current = nextValues.body;
     setValues(nextValues);
     setSummarySyncError(false);
-  }, [note, saver]);
+  }, [note, saver, loadingBody]);
   // Leaving the note (another note, the list, another screen) or the page saves what waits.
   useEffect(() => {
     const away = () => {
@@ -522,11 +593,16 @@ function Editor({
       el.setSelectionRange(next.start, next.end);
     });
   };
+  const todayIso = todayLocalDate(browserTimeZone());
+
   // The server's copy, read again whatever the cache holds, replaces the text (after a conflict).
   const reload = async () => {
+    const originOrg = slug;
+    if (!isSameOrgContext(originOrg, activeSlugRef)) return;
     setReloadingLatest(true);
     try {
       const fresh = await queryClient.fetchQuery({ ...orpc.notes.get.queryOptions({ input: { noteId: note.id } }), staleTime: 0 });
+      if (!isSameOrgContext(originOrg, activeSlugRef)) return;
       const nextValues = valuesOf(fresh);
       saver.reset(fresh.revision);
       latestBodyRef.current = nextValues.body;
@@ -549,12 +625,182 @@ function Editor({
       }
       return api.notes[action](ref);
     },
-    onSuccess: (done, action) => {
+    onMutate: async (action): Promise<ActMutationContext> => {
+      const originOrg = slug;
+      const noteQueryKey = orpc.notes.get.queryOptions({ input: { noteId: note.id } }).queryKey;
+      if (!isSameOrgContext(originOrg, activeSlugRef)) {
+        return {
+          originOrg,
+          abortedOrgSwitch: true,
+          noteQueryKey,
+          noteQueryEntry: null,
+          prevNoteFlags: null,
+          snapshots: [],
+          observedEntries: [],
+        };
+      }
+      if (action !== 'pin' && action !== 'unpin' && action !== 'archive') {
+        const noteQueryEntry = findQueryCacheEntry(queryClient, noteQueryKey);
+        const prevNote = queryClient.getQueryData<Note>(noteQueryKey);
+        return {
+          originOrg,
+          abortedOrgSwitch: false,
+          noteQueryKey,
+          noteQueryEntry,
+          prevNoteFlags: null,
+          snapshots: [],
+          observedEntries: noteQueryEntry && prevNote !== undefined ? [{ key: noteQueryKey, entry: noteQueryEntry }] : [],
+        };
+      }
+      const listKey = orpc.notes.list.key();
+      const searchKey = orpc.notes.search.key();
+      await Promise.all([
+        queryClient.cancelQueries({ queryKey: noteQueryKey, exact: true }),
+        queryClient.cancelQueries({ queryKey: listKey }),
+        queryClient.cancelQueries({ queryKey: searchKey }),
+      ]);
+      if (!isSameOrgContext(originOrg, activeSlugRef)) {
+        return {
+          originOrg,
+          abortedOrgSwitch: true,
+          noteQueryKey,
+          noteQueryEntry: null,
+          prevNoteFlags: null,
+          snapshots: [],
+          observedEntries: [],
+        };
+      }
+
+      const noteQueryEntry = findQueryCacheEntry(queryClient, noteQueryKey);
+      const prevNote = queryClient.getQueryData<Note>(noteQueryKey);
+      const prevNoteFlags =
+        prevNote && prevNote.id === note.id
+          ? { pinned: prevNote.pinned, archivedAt: prevNote.archivedAt }
+          : null;
+      const observedEntries: ObservedQueryEntry[] = [];
+      if (noteQueryEntry && prevNote !== undefined) {
+        observedEntries.push({ key: noteQueryKey, entry: noteQueryEntry });
+      }
+
+      const snapshots: Array<{ key: readonly unknown[]; snapshot: NoteSummary[]; entry: unknown }> = [];
+      const { body: _body, links, attachments: _attachments, ...noteSummaryBase } = note;
+      const filterContext = { notebooks, links, todayIso };
+
+      if (action === 'pin' || action === 'unpin') {
+        const nextPinned = action === 'pin';
+        const summaryPatch: NoteSummary = { ...noteSummaryBase, pinned: nextPinned };
+        if (prevNoteFlags) {
+          queryClient.setQueryData<Note>(noteQueryKey, (old) =>
+            old && old.id === note.id ? { ...old, pinned: nextPinned } : old,
+          );
+        }
+        for (const [key, old] of queryClient.getQueriesData<NoteSummary[]>({ queryKey: listKey })) {
+          if (!old) continue;
+          const entry = findQueryCacheEntry(queryClient, key);
+          if (entry) observedEntries.push({ key, entry });
+          const filter = extractNoteListFilterFromKey(key);
+          const next = applyOptimisticPinToNoteList(old, summaryPatch, nextPinned, filter, filterContext);
+          if (next === old) continue;
+          snapshots.push({ key, snapshot: old, entry });
+          queryClient.setQueryData<NoteSummary[]>(key, (current) =>
+            current === undefined
+              ? undefined
+              : applyOptimisticPinToNoteList(current, summaryPatch, nextPinned, filter, filterContext),
+          );
+        }
+        for (const [key, old] of queryClient.getQueriesData<NoteSummary[]>({ queryKey: searchKey })) {
+          if (!old) continue;
+          const entry = findQueryCacheEntry(queryClient, key);
+          if (entry) observedEntries.push({ key, entry });
+          const next = applyOptimisticPinToNoteList(old, summaryPatch, nextPinned);
+          if (next === old) continue;
+          snapshots.push({ key, snapshot: old, entry });
+          queryClient.setQueryData<NoteSummary[]>(key, (current) =>
+            current === undefined ? undefined : applyOptimisticPinToNoteList(current, summaryPatch, nextPinned),
+          );
+        }
+      } else {
+        const archivedAt = new Date().toISOString();
+        const summaryPatch: NoteSummary = { ...noteSummaryBase, archivedAt, pinned: false };
+        if (prevNoteFlags) {
+          queryClient.setQueryData<Note>(noteQueryKey, (old) =>
+            old && old.id === note.id ? { ...old, archivedAt, pinned: false } : old,
+          );
+        }
+        for (const [key, old] of queryClient.getQueriesData<NoteSummary[]>({ queryKey: listKey })) {
+          if (!old) continue;
+          const entry = findQueryCacheEntry(queryClient, key);
+          if (entry) observedEntries.push({ key, entry });
+          const filter = extractNoteListFilterFromKey(key);
+          const next = applyOptimisticArchiveToNoteList(old, summaryPatch, archivedAt, filter, filterContext);
+          if (next === old) continue;
+          snapshots.push({ key, snapshot: old, entry });
+          queryClient.setQueryData<NoteSummary[]>(key, (current) =>
+            current === undefined
+              ? undefined
+              : applyOptimisticArchiveToNoteList(current, summaryPatch, archivedAt, filter, filterContext),
+          );
+        }
+        for (const [key, old] of queryClient.getQueriesData<NoteSummary[]>({ queryKey: searchKey })) {
+          if (!old) continue;
+          const entry = findQueryCacheEntry(queryClient, key);
+          if (entry) observedEntries.push({ key, entry });
+          if (!old.some((item) => item.id === note.id)) continue;
+          snapshots.push({ key, snapshot: old, entry });
+          queryClient.setQueryData<NoteSummary[]>(key, (current) =>
+            current === undefined ? undefined : current.filter((item) => item.id !== note.id),
+          );
+        }
+      }
+
+      return {
+        originOrg,
+        abortedOrgSwitch: false,
+        noteQueryKey,
+        noteQueryEntry,
+        prevNoteFlags,
+        snapshots,
+        observedEntries,
+      };
+    },
+    onError: (err, _action, context) => {
+      const originOrg = context?.originOrg ?? slug;
+      if (context?.abortedOrgSwitch || !isSameOrgContext(originOrg, activeSlugRef)) {
+        return;
+      }
+      if (context && wasObservedCacheCleared(queryClient, context.observedEntries)) {
+        return;
+      }
+      if (
+        context?.noteQueryKey &&
+        context.prevNoteFlags &&
+        isSameQueryCacheEntry(queryClient, context.noteQueryKey, context.noteQueryEntry)
+      ) {
+        const { pinned, archivedAt } = context.prevNoteFlags;
+        queryClient.setQueryData<Note>(context.noteQueryKey, (old) =>
+          old && old.id === note.id ? { ...old, pinned, archivedAt } : old,
+        );
+      }
+      for (const { key, snapshot, entry } of context?.snapshots ?? []) {
+        if (!isSameQueryCacheEntry(queryClient, key, entry)) continue;
+        queryClient.setQueryData<NoteSummary[]>(key, (old) => (old === undefined ? undefined : snapshot));
+      }
+      refreshNotesIfSameOrg(originOrg, context?.observedEntries);
+      toast(errorMessage(err), 'error');
+    },
+    onSuccess: (done, action, context) => {
+      const originOrg = context?.originOrg ?? slug;
+      if (context?.abortedOrgSwitch || !isSameOrgContext(originOrg, activeSlugRef)) {
+        return;
+      }
+      if (context && wasObservedCacheCleared(queryClient, context.observedEntries)) {
+        return;
+      }
       setConfirmShare(false);
       if (action === 'share' || action === 'unshare') saver.setRevision(done.revision);
-      void refreshNotes();
+      refreshNotesIfSameOrg(originOrg, context?.observedEntries);
       if (action === 'delete' || action === 'archive') {
-        const going = navigate({ to: '/$slug/notes', params: { slug }, search: back });
+        const going = navigate({ to: '/$slug/notes', params: { slug: originOrg }, search: back });
         // Undo (DESIGN.md §4.5, #2003) reverses only the state this action set. Restore clears the archive and the trash
         // at once, so the other one, as the note has it when the undo runs, is set again: a note archived before it went
         // to the trash goes back to the archive, and one moved to the trash after it was archived stays there.
@@ -566,17 +812,25 @@ function Editor({
             keep = action === 'delete' ? (now.archivedAt !== null ? 'archive' : null) : now.deletedAt !== null ? 'delete' : null;
             await api.notes.restore(ref);
           } catch (error) {
-            toast(common('undoFailed', { reason: errorMessage(error) }), 'error');
-            void refreshNotes();
+            if (isSameOrgContext(originOrg, activeSlugRef)) {
+              toast(common('undoFailed', { reason: errorMessage(error) }), 'error');
+              void refreshNotes();
+            }
             return;
           }
           try {
             if (keep) await api.notes[keep](ref);
-            toast(t('undoneToast'));
+            if (isSameOrgContext(originOrg, activeSlugRef)) {
+              toast(t('undoneToast'));
+            }
           } catch (error) {
-            toast(t('undonePartly', { reason: errorMessage(error) }), 'error');
+            if (isSameOrgContext(originOrg, activeSlugRef)) {
+              toast(t('undonePartly', { reason: errorMessage(error) }), 'error');
+            }
           } finally {
-            void refreshNotes();
+            if (isSameOrgContext(originOrg, activeSlugRef)) {
+              void refreshNotes();
+            }
           }
         };
         toast(action === 'archive' ? t('archivedToast') : t('deletedToast'), 'success', { holdUntil: going, action: { label: common('undo'), run: () => void undo() } });
@@ -584,13 +838,18 @@ function Editor({
     },
   });
   const blocked = act.isPending || state === 'saving' || locked;
+  const showActionSpinner =
+    act.isPending && act.variables !== 'pin' && act.variables !== 'unpin' && act.variables !== 'archive';
   const wikiToggle = useMutation({
     mutationFn: async (nextEditableByOrg: boolean) => {
       if (editable) await saver.settle();
       if (saver.dirty()) throw new Error(t('conflict'));
       return api.notes.update({ noteId: note.id, revision: saver.revision(), editableByOrg: nextEditableByOrg });
     },
-    onSuccess: (done) => {
+    onMutate: () => ({ originOrg: slug }),
+    onSuccess: (done, _vars, context) => {
+      const originOrg = context?.originOrg ?? slug;
+      if (!isSameOrgContext(originOrg, activeSlugRef)) return;
       saver.setRevision(done.revision);
       void refreshNotes();
     },
@@ -607,13 +866,15 @@ function Editor({
         ...(payload.reviewDueOn !== undefined ? { reviewDueOn: payload.reviewDueOn } : {}),
       });
     },
-    onSuccess: (done) => {
+    onMutate: () => ({ originOrg: slug }),
+    onSuccess: (done, _vars, context) => {
+      const originOrg = context?.originOrg ?? slug;
+      if (!isSameOrgContext(originOrg, activeSlugRef)) return;
       saver.setRevision(done.revision);
       void refreshNotes();
     },
   });
   const headingIdPrefix = `note-heading-${note.id}`;
-  const todayIso = todayLocalDate(browserTimeZone());
   const handleJumpToHeading = (heading: NoteTocHeading) => {
     if (typeof document !== 'undefined') {
       const targetEl = document.getElementById(heading.id);
@@ -644,12 +905,15 @@ function Editor({
         parentNoteId: note.id,
         ...(note.notebookId ? { notebookId: note.notebookId } : {}),
       }),
-    onSuccess: (done) => {
+    onMutate: () => ({ originOrg: slug }),
+    onSuccess: (done, _vars, context) => {
+      const originOrg = context?.originOrg ?? slug;
+      if (!isSameOrgContext(originOrg, activeSlugRef)) return;
       void refreshNotes();
       toast(t('wiki.subpageCreatedToast'), 'success');
       const targetList: NoteListView = note.visibility === 'org' ? 'shared' : 'mine';
       if (onSubpageCreated) onSubpageCreated(done.noteId, targetList);
-      else void navigate({ to: '/$slug/notes', params: { slug }, search: { list: targetList, note: done.noteId } });
+      else void navigate({ to: '/$slug/notes', params: { slug: originOrg }, search: { list: targetList, note: done.noteId } });
     },
   });
   const reparentNote = useMutation({
@@ -660,7 +924,10 @@ function Editor({
       }
       return api.notes.update({ noteId: note.id, revision: saver.revision(), parentNoteId: nextParentNoteId });
     },
-    onSuccess: (done) => {
+    onMutate: () => ({ originOrg: slug }),
+    onSuccess: (done, _vars, context) => {
+      const originOrg = context?.originOrg ?? slug;
+      if (!isSameOrgContext(originOrg, activeSlugRef)) return;
       saver.setRevision(done.revision);
       setReparentOpen(false);
       void refreshNotes();
@@ -673,7 +940,10 @@ function Editor({
       if (saver.dirty()) throw new Error(t('conflict'));
       return api.notes.update({ noteId: note.id, revision: saver.revision(), notebookId: nextNotebookId });
     },
-    onSuccess: (done) => {
+    onMutate: () => ({ originOrg: slug }),
+    onSuccess: (done, _vars, context) => {
+      const originOrg = context?.originOrg ?? slug;
+      if (!isSameOrgContext(originOrg, activeSlugRef)) return;
       saver.setRevision(done.revision);
       void refreshNotes();
     },
@@ -830,23 +1100,32 @@ function Editor({
     const key = foldSearchText(cleanNoteLineText(rawLine));
     const linked = key ? linkedTodosByTitle.get(key) : undefined;
     if (!linked) return;
+    const originOrg = slug;
     if (nextChecked && linked.status === 'open') {
       void api.notes.todos
         .complete({ todoId: linked.id })
         .then(() => {
-          void queryClient.invalidateQueries({ queryKey: orpc.notes.todos.key() });
+          if (isSameOrgContext(originOrg, activeSlugRef)) {
+            void queryClient.invalidateQueries({ queryKey: orpc.notes.todos.key() });
+          }
         })
         .catch((err) => {
-          toast(t('syncedTodoError', { reason: errorMessage(err) }), 'error');
+          if (isSameOrgContext(originOrg, activeSlugRef)) {
+            toast(t('syncedTodoError', { reason: errorMessage(err) }), 'error');
+          }
         });
     } else if (!nextChecked && linked.status === 'done') {
       void api.notes.todos
         .reopen({ todoId: linked.id })
         .then(() => {
-          void queryClient.invalidateQueries({ queryKey: orpc.notes.todos.key() });
+          if (isSameOrgContext(originOrg, activeSlugRef)) {
+            void queryClient.invalidateQueries({ queryKey: orpc.notes.todos.key() });
+          }
         })
         .catch((err) => {
-          toast(t('syncedTodoError', { reason: errorMessage(err) }), 'error');
+          if (isSameOrgContext(originOrg, activeSlugRef)) {
+            toast(t('syncedTodoError', { reason: errorMessage(err) }), 'error');
+          }
         });
     }
   };
@@ -860,7 +1139,7 @@ function Editor({
       })),
     [t, hasProjects],
   );
-  const slashMatch = editable && showEditor && !locked ? findActiveSlashCommand(values.body, cursorPos) : null;
+  const slashMatch = editable && showEditor && !locked && !composing ? findActiveSlashCommand(values.body, cursorPos) : null;
   const slashOpen = slashMatch !== null && slashDismissedAt !== slashMatch.from ? slashMatch : null;
   const slashFiltered = useMemo(
     () => (slashOpen ? filterSlashCommands(slashOpen.query, slashCommands) : []),
@@ -917,13 +1196,79 @@ function Editor({
     }
     return counts;
   }, [autocompletePool, note]);
-  const wikiMatch = editable && showEditor && !locked ? findActiveWikiAutocomplete(values.body, cursorPos) : null;
+  const wikiMatch = editable && showEditor && !locked && !composing ? findActiveWikiAutocomplete(values.body, cursorPos) : null;
   const wikiOpen = wikiMatch !== null && wikiDismissedAt !== wikiMatch.from ? wikiMatch : null;
   const wikiFiltered = useMemo(() => {
     if (!wikiOpen) return [];
     return filterWikilinkNotes(autocompletePool, wikiOpen.query, 8);
   }, [autocompletePool, wikiOpen]);
   const safeWikiIndex = wikiFiltered.length === 0 ? 0 : Math.min(wikiIndex, wikiFiltered.length - 1);
+
+  const activeAnchorKind: 'slash' | 'wiki' | null =
+    wikiOpen !== null ? 'wiki' : slashOpen !== null ? 'slash' : null;
+  const activeAnchorFrom = wikiOpen?.from ?? slashOpen?.from ?? null;
+
+  const updatePopoverPosition = useCallback(() => {
+    if (composing || locked || !showEditor || activeAnchorKind === null || activeAnchorFrom === null) {
+      setPopoverAnchor(null);
+      return;
+    }
+    const textarea = bodyRef.current;
+    if (!textarea) {
+      setPopoverAnchor(null);
+      return;
+    }
+    const caret = getTextareaCaretViewportCoords(textarea, activeAnchorFrom);
+    if (!caret) {
+      setPopoverAnchor(null);
+      return;
+    }
+    const viewportWidth = typeof window !== 'undefined' && window.innerWidth > 0 ? window.innerWidth : 1024;
+    const viewportHeight = typeof window !== 'undefined' && window.innerHeight > 0 ? window.innerHeight : 768;
+    setPopoverAnchor(
+      computeCaretPopoverPosition({
+        caret,
+        viewportWidth,
+        viewportHeight,
+        preferredWidth: activeAnchorKind === 'slash' ? 320 : 300,
+        estimatedHeight: activeAnchorKind === 'slash' ? 300 : 240,
+      }),
+    );
+  }, [composing, locked, showEditor, activeAnchorKind, activeAnchorFrom]);
+
+  useLayoutEffect(() => {
+    updatePopoverPosition();
+  }, [updatePopoverPosition, values.body, cursorPos]);
+
+  useEffect(() => {
+    if (activeAnchorKind === null || composing) return;
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    const textarea = bodyRef.current;
+    const reposition = () => updatePopoverPosition();
+    const onPointerDown = (event: Event) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (
+        textarea?.contains(target) ||
+        slashMenuRef.current?.contains(target) ||
+        wikiMenuRef.current?.contains(target)
+      ) {
+        return;
+      }
+      if (wikiOpen) setWikiDismissedAt(wikiOpen.from);
+      if (slashOpen) setSlashDismissedAt(slashOpen.from);
+    };
+    window.addEventListener('resize', reposition);
+    window.addEventListener('scroll', reposition, { capture: true, passive: true });
+    textarea?.addEventListener('scroll', reposition, { passive: true });
+    document.addEventListener('pointerdown', onPointerDown, true);
+    return () => {
+      window.removeEventListener('resize', reposition);
+      window.removeEventListener('scroll', reposition, true);
+      textarea?.removeEventListener('scroll', reposition);
+      document.removeEventListener('pointerdown', onPointerDown, true);
+    };
+  }, [activeAnchorKind, composing, slashOpen, wikiOpen, updatePopoverPosition]);
 
   const pickWikiNote = (target: NoteSummary, duplicateTitle: boolean) => {
     if (!wikiOpen || locked) return;
@@ -981,11 +1326,179 @@ function Editor({
 
   const linkAdd = useMutation({
     mutationFn: (target: NoteLinkTargetInput) => api.notes.linkAdd({ noteId: note.id, ...target }),
-    onSuccess: () => void refreshNotes(),
+    onMutate: async (target): Promise<LinkAddMutationContext> => {
+      const originOrg = slug;
+      const noteQueryKey = orpc.notes.get.queryOptions({ input: { noteId: note.id } }).queryKey;
+      if (!isSameOrgContext(originOrg, activeSlugRef)) {
+        return {
+          originOrg,
+          noteQueryKey,
+          noteQueryEntry: null,
+          tempLinkId: null,
+          observedEntries: [],
+          abortedOrgSwitch: true,
+        };
+      }
+      await queryClient.cancelQueries({ queryKey: noteQueryKey, exact: true });
+      if (!isSameOrgContext(originOrg, activeSlugRef)) {
+        return {
+          originOrg,
+          noteQueryKey,
+          noteQueryEntry: null,
+          tempLinkId: null,
+          observedEntries: [],
+          abortedOrgSwitch: true,
+        };
+      }
+      const noteQueryEntry = findQueryCacheEntry(queryClient, noteQueryKey);
+      const prevNote = queryClient.getQueryData<Note>(noteQueryKey);
+      const observedEntries: ObservedQueryEntry[] =
+        noteQueryEntry && prevNote !== undefined ? [{ key: noteQueryKey, entry: noteQueryEntry }] : [];
+      const tempLinkId = `optimistic-${crypto.randomUUID()}`;
+      const optimisticLink: NoteLink = {
+        id: tempLinkId,
+        targetType: target.targetType,
+        targetId: target.targetId,
+        createdAt: new Date().toISOString(),
+        available: true,
+      };
+      let added = false;
+      queryClient.setQueryData<Note>(noteQueryKey, (old) => {
+        if (!old || old.id !== note.id) return old;
+        const already = old.links.some(
+          (l) => l.targetType === target.targetType && l.targetId === target.targetId,
+        );
+        if (already) return old;
+        added = true;
+        return { ...old, links: [...old.links, optimisticLink] };
+      });
+      return {
+        originOrg,
+        noteQueryKey,
+        noteQueryEntry,
+        tempLinkId: added ? tempLinkId : null,
+        observedEntries,
+        abortedOrgSwitch: false,
+      };
+    },
+    onSuccess: (done, _target, context) => {
+      const originOrg = context?.originOrg ?? slug;
+      if (context?.abortedOrgSwitch || !isSameOrgContext(originOrg, activeSlugRef)) return;
+      if (context && wasObservedCacheCleared(queryClient, context.observedEntries)) return;
+      if (
+        context?.noteQueryKey &&
+        context.tempLinkId &&
+        isSameQueryCacheEntry(queryClient, context.noteQueryKey, context.noteQueryEntry)
+      ) {
+        queryClient.setQueryData<Note>(context.noteQueryKey, (old) => {
+          if (!old || old.id !== note.id) return old;
+          return {
+            ...old,
+            links: old.links.map((l) => (l.id === context.tempLinkId ? { ...l, id: done.linkId } : l)),
+          };
+        });
+      }
+      refreshNotesIfSameOrg(originOrg, context?.observedEntries);
+    },
+    onError: (err, _target, context) => {
+      const originOrg = context?.originOrg ?? slug;
+      if (context?.abortedOrgSwitch || !isSameOrgContext(originOrg, activeSlugRef)) return;
+      if (context && wasObservedCacheCleared(queryClient, context.observedEntries)) return;
+      if (
+        context?.noteQueryKey &&
+        context.tempLinkId &&
+        isSameQueryCacheEntry(queryClient, context.noteQueryKey, context.noteQueryEntry)
+      ) {
+        const tempLinkId = context.tempLinkId;
+        queryClient.setQueryData<Note>(context.noteQueryKey, (old) =>
+          old && old.id === note.id
+            ? { ...old, links: old.links.filter((item) => item.id !== tempLinkId) }
+            : old,
+        );
+      }
+      refreshNotesIfSameOrg(originOrg, context?.observedEntries);
+      toast(errorMessage(err), 'error');
+    },
   });
   const linkRemove = useMutation({
     mutationFn: (linkId: string) => api.notes.linkRemove({ linkId }),
-    onSuccess: () => void refreshNotes(),
+    onMutate: async (linkId): Promise<LinkRemoveMutationContext> => {
+      const originOrg = slug;
+      const noteQueryKey = orpc.notes.get.queryOptions({ input: { noteId: note.id } }).queryKey;
+      if (!isSameOrgContext(originOrg, activeSlugRef)) {
+        return {
+          originOrg,
+          noteQueryKey,
+          noteQueryEntry: null,
+          removedLink: undefined,
+          removedIndex: 0,
+          observedEntries: [],
+          abortedOrgSwitch: true,
+        };
+      }
+      await queryClient.cancelQueries({ queryKey: noteQueryKey, exact: true });
+      if (!isSameOrgContext(originOrg, activeSlugRef)) {
+        return {
+          originOrg,
+          noteQueryKey,
+          noteQueryEntry: null,
+          removedLink: undefined,
+          removedIndex: 0,
+          observedEntries: [],
+          abortedOrgSwitch: true,
+        };
+      }
+      const noteQueryEntry = findQueryCacheEntry(queryClient, noteQueryKey);
+      const prevNote = queryClient.getQueryData<Note>(noteQueryKey);
+      const observedEntries: ObservedQueryEntry[] =
+        noteQueryEntry && prevNote !== undefined ? [{ key: noteQueryKey, entry: noteQueryEntry }] : [];
+      let removedLink: NoteLink | undefined;
+      let removedIndex = 0;
+      queryClient.setQueryData<Note>(noteQueryKey, (old) => {
+        if (!old || old.id !== note.id) return old;
+        const idx = old.links.findIndex((item) => item.id === linkId);
+        if (idx === -1) return old;
+        removedLink = old.links[idx];
+        removedIndex = idx;
+        return { ...old, links: old.links.filter((item) => item.id !== linkId) };
+      });
+      return {
+        originOrg,
+        noteQueryKey,
+        noteQueryEntry,
+        removedLink,
+        removedIndex,
+        observedEntries,
+        abortedOrgSwitch: false,
+      };
+    },
+    onSuccess: (_done, _linkId, context) => {
+      const originOrg = context?.originOrg ?? slug;
+      if (context?.abortedOrgSwitch || !isSameOrgContext(originOrg, activeSlugRef)) return;
+      refreshNotesIfSameOrg(originOrg, context?.observedEntries);
+    },
+    onError: (err, _linkId, context) => {
+      const originOrg = context?.originOrg ?? slug;
+      if (context?.abortedOrgSwitch || !isSameOrgContext(originOrg, activeSlugRef)) return;
+      if (context && wasObservedCacheCleared(queryClient, context.observedEntries)) return;
+      if (
+        context?.noteQueryKey &&
+        context.removedLink &&
+        isSameQueryCacheEntry(queryClient, context.noteQueryKey, context.noteQueryEntry)
+      ) {
+        const removedLink = context.removedLink;
+        const removedIndex = context.removedIndex;
+        queryClient.setQueryData<Note>(context.noteQueryKey, (old) => {
+          if (!old || old.id !== note.id) return old;
+          if (old.links.some((item) => item.id === removedLink.id)) return old;
+          const nextLinks = [...old.links];
+          nextLinks.splice(Math.min(removedIndex, nextLinks.length), 0, removedLink);
+          return { ...old, links: nextLinks };
+        });
+      }
+      refreshNotesIfSameOrg(originOrg, context?.observedEntries);
+      toast(errorMessage(err), 'error');
+    },
   });
   // Converts a note line or selection into a private personal to-do (notes plan step N7, #1676).
   const makeTodo = useMutation({
@@ -993,8 +1506,11 @@ function Editor({
     onMutate: () => {
       setTodoCreatedTitle(null);
       setTodoLineError(null);
+      return { originOrg: slug };
     },
-    onSuccess: (_done, title) => {
+    onSuccess: (_done, title, context) => {
+      const originOrg = context?.originOrg ?? slug;
+      if (!isSameOrgContext(originOrg, activeSlugRef)) return;
       setTodoCreatedTitle(title);
       void queryClient.invalidateQueries({ queryKey: orpc.notes.todos.key() });
     },
@@ -1031,10 +1547,15 @@ function Editor({
       }
       return api.notes.refreshFromMeetingSummary({ noteId: note.id });
     },
-    onSuccess: async () => {
+    onMutate: () => ({ originOrg: slug }),
+    onSuccess: async (_done, _vars, context) => {
+      const originOrg = context?.originOrg ?? slug;
+      if (!isSameOrgContext(originOrg, activeSlugRef)) return;
       setConfirmMeetingRefresh(false);
       await reload();
+      if (!isSameOrgContext(originOrg, activeSlugRef)) return;
       await refreshNotes();
+      if (!isSameOrgContext(originOrg, activeSlugRef)) return;
       toast(t('meetingOrigin.refreshedToast'));
     },
   });
@@ -1122,11 +1643,16 @@ function Editor({
       }
       return created;
     },
-    onSuccess: (created) => {
+    onMutate: () => ({ originOrg: slug }),
+    onSuccess: (created, _vars, context) => {
+      const originOrg = context?.originOrg ?? slug;
+      if (!isSameOrgContext(originOrg, activeSlugRef)) return;
       void queryClient.invalidateQueries({ queryKey: orpc.notes.todos.key() });
       toast(t('selectionVy.todosCreated', { count: String(created) }), 'success');
     },
-    onError: (err) => {
+    onError: (err, _vars, context) => {
+      const originOrg = context?.originOrg ?? slug;
+      if (!isSameOrgContext(originOrg, activeSlugRef)) return;
       toast(t('selectionVy.todosFailed', { reason: errorMessage(err) }), 'error');
     },
   });
@@ -1199,7 +1725,7 @@ function Editor({
     );
 
   return (
-    <div className="flex min-w-0 flex-1 flex-col lg:flex-row">
+    <div className="flex min-w-0 flex-1 flex-col overflow-x-clip lg:flex-row">
       <section
         data-testid="notes-editor-pane"
         aria-label={t('noteLabel')}
@@ -1331,6 +1857,7 @@ function Editor({
                           type="button"
                           size="sm"
                           variant="outline"
+                          disabled={loadingBody}
                           onClick={() => {
                             setSharePopoverOpen(false);
                             openShareComms(liveBody, false);
@@ -1550,7 +2077,7 @@ function Editor({
                           size="sm"
                           variant="ghost"
                           loading={exportingSingle}
-                          disabled={exportingSingle}
+                          disabled={loadingBody || exportingSingle}
                           onClick={() => {
                             setDocMoreOpen(false);
                             void exportSingleMd();
@@ -1565,6 +2092,7 @@ function Editor({
                           type="button"
                           size="sm"
                           variant="ghost"
+                          disabled={loadingBody}
                           onClick={() => {
                             setDocMoreOpen(false);
                             openPrintPreview();
@@ -1753,7 +2281,7 @@ function Editor({
                 )}
               </div>
             )}
-            {act.isPending && <Spinner />}
+            {showActionSpinner && <Spinner />}
             {act.error && <ErrorText>{errorMessage(act.error)}</ErrorText>}
 
             {note.tainted && (
@@ -1889,7 +2417,7 @@ function Editor({
                         variant={editorMode === 'write' ? 'outline' : 'ghost'}
                         size="sm"
                         className="max-md:min-h-11"
-                        onClick={() => setEditorMode('write')}
+                        onClick={() => setUserEditorMode('write')}
                         aria-pressed={editorMode === 'write'}
                         data-testid="note-mode-write"
                       >
@@ -1900,7 +2428,7 @@ function Editor({
                         variant={editorMode === 'split' ? 'outline' : 'ghost'}
                         size="sm"
                         className="hidden lg:inline-flex"
-                        onClick={() => setEditorMode('split')}
+                        onClick={() => setUserEditorMode('split')}
                         aria-pressed={editorMode === 'split'}
                         data-testid="note-mode-split"
                       >
@@ -1911,7 +2439,7 @@ function Editor({
                         variant={editorMode === 'preview' ? 'outline' : 'ghost'}
                         size="sm"
                         className="max-md:min-h-11"
-                        onClick={() => setEditorMode('preview')}
+                        onClick={() => setUserEditorMode('preview')}
                         aria-pressed={editorMode === 'preview'}
                         data-testid="note-mode-preview"
                       >
@@ -1968,7 +2496,11 @@ function Editor({
                     )}
                   </div>
                 )}
-                {isPreviewOnly ? (
+                {loadingBody ? (
+                  <p role="status" data-testid="note-body-loading" className="min-h-[60vh] py-2 text-sm text-subtle-foreground">
+                    {t('loadingBody')}
+                  </p>
+                ) : isPreviewOnly ? (
                   <div className="min-h-[60vh] py-1">{renderMarkdownPreview()}</div>
                 ) : (
                   <>
@@ -2054,6 +2586,11 @@ function Editor({
                                 },
                           )}
                           onPaste={attachmentUploader.onEditorPaste}
+                          onCompositionStart={() => setComposing(true)}
+                          onCompositionEnd={(e) => {
+                            setComposing(false);
+                            syncSelection(e.currentTarget);
+                          }}
                           onChange={(e) => {
                             const nextPos = e.target.selectionStart ?? e.target.value.length;
                             setCursorPos(nextPos);
@@ -2065,13 +2602,15 @@ function Editor({
                             setSlashIndex(0);
                             edit({ body: e.target.value });
                           }}
+                          onScroll={() => updatePopoverPosition()}
                           onSelect={(e) => syncSelection(e.currentTarget)}
                           onClick={(e) => syncSelection(e.currentTarget)}
                           onKeyUp={(e) => syncSelection(e.currentTarget)}
                           onMouseUp={(e) => syncSelection(e.currentTarget)}
                           onKeyDown={(e) => {
                             if (locked) return;
-                            if (wikiOpen !== null && !e.nativeEvent.isComposing) {
+                            const isIme = composing || e.nativeEvent.isComposing;
+                            if (wikiOpen !== null && !isIme) {
                               if (e.key === 'Escape') {
                                 e.preventDefault();
                                 e.stopPropagation();
@@ -2096,7 +2635,7 @@ function Editor({
                                 return;
                               }
                             }
-                            if (slashOpen !== null && !e.nativeEvent.isComposing) {
+                            if (slashOpen !== null && !isIme) {
                               if (e.key === 'Escape') {
                                 e.preventDefault();
                                 e.stopPropagation();
@@ -2120,7 +2659,7 @@ function Editor({
                                 return;
                               }
                             }
-                            const kind = shortcutFormat({ ...e, code: e.code, isComposing: e.nativeEvent.isComposing });
+                            const kind = shortcutFormat({ ...e, code: e.code, isComposing: isIme });
                             if (!kind) return;
                             e.preventDefault();
                             // Ctrl+K also opens the command palette from the window; here it is the editor's.
@@ -2136,6 +2675,8 @@ function Editor({
                             commands={slashFiltered}
                             activeIndex={safeSlashIndex}
                             onPick={pickSlashCommand}
+                            anchorPosition={popoverAnchor}
+                            menuRef={slashMenuRef}
                           />
                         )}
                         {wikiOpen !== null && (
@@ -2145,6 +2686,8 @@ function Editor({
                             candidates={autocompletePool}
                             activeIndex={safeWikiIndex}
                             onPick={pickWikiNote}
+                            anchorPosition={popoverAnchor}
+                            menuRef={wikiMenuRef}
                           />
                         )}
                       </div>
@@ -2171,7 +2714,11 @@ function Editor({
                 <h2 id="note-title" className="text-2xl font-bold tracking-tight text-foreground">
                   {note.title}
                 </h2>
-                {note.body.trim() === '' ? (
+                {loadingBody ? (
+                  <p role="status" data-testid="note-body-loading" className="py-2 text-sm text-subtle-foreground">
+                    {t('loadingBody')}
+                  </p>
+                ) : note.body.trim() === '' ? (
                   <p className="text-sm text-subtle-foreground">{t('emptyBody')}</p>
                 ) : (
                   <Markdown
@@ -2313,6 +2860,7 @@ function Editor({
               return saver.revision();
             }}
             onApplied={async (nextRevision, { suggestedReviewDays }) => {
+              const originOrg = slug;
               if ((note.docKind ?? 'note') !== 'sop' && mayManage) {
                 try {
                   const reviewDueOn = addTodoLocalDays(todayIso, suggestedReviewDays);
@@ -2327,8 +2875,11 @@ function Editor({
                   // Degrade gracefully when caller lacks SOP management permission; never fail the saved text edit.
                 }
               }
+              if (!isSameOrgContext(originOrg, activeSlugRef)) return;
               await reload();
+              if (!isSameOrgContext(originOrg, activeSlugRef)) return;
               await refreshNotes();
+              if (!isSameOrgContext(originOrg, activeSlugRef)) return;
               toast(t('sopVy.appliedToast'), 'success');
             }}
           />
@@ -2349,8 +2900,10 @@ function Editor({
             prepareRestore={beforeAction}
             getCurrentRevision={currentRevision}
             onRestored={async () => {
+              const originOrg = slug;
+              if (!isSameOrgContext(originOrg, activeSlugRef)) return;
               await reload();
-              await refreshNotes();
+              refreshNotesIfSameOrg(originOrg);
             }}
           />
         )}
@@ -2370,7 +2923,7 @@ function Editor({
           />
         )}
       </section>
-      {!focusMode && inspectorOpen && (
+      {inspectorPresence.mounted && (
         <NoteInspectorPane
           note={note}
           slug={slug}
@@ -2398,27 +2951,34 @@ function Editor({
           linkAddPending={linkAdd.isPending}
           linkAddError={linkAdd.error}
           onClearLinkAddError={() => linkAdd.reset()}
-          onRemoveLink={(linkId) => linkRemove.mutate(linkId)}
+          onRemoveLink={(linkId) => {
+            if (!linkId.startsWith('optimistic-')) linkRemove.mutate(linkId);
+          }}
           removingLinkId={linkRemove.isPending ? linkRemove.variables : undefined}
           linkRemoveError={linkRemove.error}
           currentRevision={currentRevision}
           beforeAction={beforeAction}
           beforeOpenHistory={beforeOpenHistory}
           onRestored={async () => {
+            const originOrg = slug;
+            if (!isSameOrgContext(originOrg, activeSlugRef)) return;
             await reload();
-            await refreshNotes();
+            refreshNotesIfSameOrg(originOrg);
           }}
           onSummaryApplyingChange={setApplyingSummary}
           onSummaryAccepted={async () => {
+            const originOrg = slug;
             try {
+              if (!isSameOrgContext(originOrg, activeSlugRef)) return;
               await reload();
-              await refreshNotes();
+              refreshNotesIfSameOrg(originOrg);
             } catch {
+              if (!isSameOrgContext(originOrg, activeSlugRef)) return;
               setSummarySyncError(true);
-              void refreshNotes();
+              refreshNotesIfSameOrg(originOrg);
             }
           }}
-          onTaskProposalCreated={() => void refreshNotes()}
+          onTaskProposalCreated={() => refreshNotesIfSameOrg(slug)}
           headingIdPrefix={headingIdPrefix}
           onJumpToHeading={handleJumpToHeading}
           onClose={onCloseInspector}
@@ -2429,6 +2989,9 @@ function Editor({
           onOpenSaveTemplate={() => void openSaveTemplate()}
           onOpenStandardizeSop={() => setSopVyOpen(true)}
           onOpenProjectKickoff={() => setKickoffDialogOpen(true)}
+          panelRef={inspectorElRef}
+          entering={inspectorPresence.entering}
+          closing={inspectorPresence.closing}
         />
       )}
     </div>
@@ -2461,6 +3024,8 @@ export function NotesPage() {
   useScreenTitle(t('title'));
   const navigate = useNavigate();
   const { slug } = useParams({ strict: false }) as { slug: string };
+  const activePageSlugRef = useRef(slug);
+  activePageSlugRef.current = slug;
   const search: NotesSearch = useSearch({ strict: false });
   const notesViewMode: NotesViewMode = search.view === 'governance' ? 'governance' : 'documents';
   const isGovernanceView = notesViewMode === 'governance';
@@ -2578,7 +3143,6 @@ export function NotesPage() {
     if (!bucket) return rows;
     return rows.filter((n) => matchesNotesBucket(n, bucket));
   }, [notes.data, bucket]);
-  const open = useQuery({ ...orpc.notes.get.queryOptions({ input: { noteId: search.note ?? '' } }), enabled: !isGovernanceView && Boolean(search.note) });
   const mineLinkable = useQuery({
     ...orpc.notes.list.queryOptions({ input: { view: 'mine' } }),
     enabled: !isGovernanceView && (Boolean(search.note) || bucket === 'meetings') && role !== undefined,
@@ -2613,6 +3177,31 @@ export function NotesPage() {
     for (const item of sharedLinkable.data ?? []) if (!byId.has(item.id)) byId.set(item.id, item);
     return [...byId.values()];
   }, [mineLinkable.data, sharedLinkable.data]);
+  const summaryForOpenNote = useMemo(() => {
+    const noteId = search.note;
+    if (!noteId) return undefined;
+    const liveOrg = readLiveOrgSlug();
+    if (liveOrg !== undefined && liveOrg !== null && liveOrg !== slug) return undefined;
+    for (const pool of [visibleNotes, all.data ?? [], linkableNotes]) {
+      const match = pool.find((item) => item.id === noteId);
+      if (match) return match;
+    }
+    return undefined;
+  }, [search.note, slug, visibleNotes, all.data, linkableNotes]);
+  const open = useQuery({
+    ...orpc.notes.get.queryOptions({ input: { noteId: search.note ?? '' } }),
+    enabled: !isGovernanceView && Boolean(search.note),
+    placeholderData: () => {
+      const liveOrg = readLiveOrgSlug();
+      if (liveOrg !== undefined && liveOrg !== null && liveOrg !== slug) return undefined;
+      return summaryForOpenNote ? buildNotePlaceholderFromSummary(summaryForOpenNote) : undefined;
+    },
+  });
+  const emptyInspectorElRef = useRef<HTMLElement>(null);
+  const emptyInspectorPresence = useAnimatedPresence(
+    !focusMode && inspectorOpen && !(search.note && open.data),
+    emptyInspectorElRef,
+  );
   const hubExistingNotes = useMemo(() => {
     const byId = new Map<string, NoteSummary>();
     for (const item of all.data ?? []) byId.set(item.id, item);
@@ -2648,8 +3237,10 @@ export function NotesPage() {
       const done = await client.notes.create(payload);
       return { noteId: done.noteId, created: true, list: 'mine' as NoteListView };
     },
-    onSuccess: (result) => {
-      if (!result) return;
+    onMutate: () => ({ originOrg: slug }),
+    onSuccess: (result, _vars, context) => {
+      const originOrg = context?.originOrg ?? slug;
+      if (!result || !isSameOrgContext(originOrg, activePageSlugRef)) return;
       setCreated(null);
       setFocusBodyNoteId(result.noteId);
       if (result.created) {
@@ -2671,7 +3262,10 @@ export function NotesPage() {
   const showDailyTodayAction = role !== undefined && (writer || existingTodayDailyNote !== null);
   const create = useMutation({
     mutationFn: () => client.notes.create({ title: t('newTitle'), ...(selectedNotebookObj ? { notebookId: selectedNotebookObj.id } : {}) }),
-    onSuccess: (done) => {
+    onMutate: () => ({ originOrg: slug }),
+    onSuccess: (done, _vars, context) => {
+      const originOrg = context?.originOrg ?? slug;
+      if (!isSameOrgContext(originOrg, activePageSlugRef)) return;
       void refreshNotes();
       setFocusBodyNoteId(null);
       setCreated(done.noteId);
@@ -2687,7 +3281,10 @@ export function NotesPage() {
         parentNoteId: parent.id,
         ...(parent.notebookId ? { notebookId: parent.notebookId } : {}),
       }),
-    onSuccess: (done, parent) => {
+    onMutate: () => ({ originOrg: slug }),
+    onSuccess: (done, parent, context) => {
+      const originOrg = context?.originOrg ?? slug;
+      if (!isSameOrgContext(originOrg, activePageSlugRef)) return;
       setCollapsedParents((prev) => {
         if (!prev.has(parent.id)) return prev;
         const next = new Set(prev);
@@ -2701,7 +3298,9 @@ export function NotesPage() {
       setFocusBodyNoteId(null);
       go({ list: targetList, ...backScope, note: done.noteId });
     },
-    onError: (err) => {
+    onError: (err, _parent, context) => {
+      const originOrg = context?.originOrg ?? slug;
+      if (!isSameOrgContext(originOrg, activePageSlugRef)) return;
       toast(errorMessage(err), 'error');
     },
   });
@@ -2997,7 +3596,7 @@ export function NotesPage() {
           onSwitchToDocuments={() => go({ list: view })}
         />
       ) : (
-      <div className="flex min-h-[calc(100dvh-6.5rem)] min-w-0 flex-col lg:flex-row">
+      <div className="flex min-h-[calc(100dvh-6.5rem)] min-w-0 flex-col overflow-x-clip lg:flex-row">
         {!focusMode && (
           <section
             data-testid="notes-note-list"
@@ -3349,8 +3948,9 @@ export function NotesPage() {
         )}
         {search.note && open.data ? (
           <Editor
-            key={open.data.id}
+            key={`${slug}:${open.data.id}`}
             note={open.data}
+            loadingBody={open.isPlaceholderData}
             slug={slug}
             role={role}
             currentUserId={me.data?.userId}
@@ -3373,7 +3973,7 @@ export function NotesPage() {
             linkableNotes={linkableNotes}
           />
         ) : (
-          <div className="flex min-w-0 flex-1 flex-col lg:flex-row">
+          <div className="flex min-w-0 flex-1 flex-col overflow-x-clip lg:flex-row">
             <section
               data-testid="notes-editor-pane"
               aria-label={t('noteLabel')}
@@ -3413,8 +4013,14 @@ export function NotesPage() {
                 )}
               </div>
             </section>
-            {!focusMode && inspectorOpen && (
-              <NoteInspectorPaneEmpty onClose={handleCloseInspector} hiddenBelowLg={!search.note} />
+            {emptyInspectorPresence.mounted && (
+              <NoteInspectorPaneEmpty
+                onClose={handleCloseInspector}
+                hiddenBelowLg={!search.note}
+                panelRef={emptyInspectorElRef}
+                entering={emptyInspectorPresence.entering}
+                closing={emptyInspectorPresence.closing}
+              />
             )}
           </div>
         )}
@@ -3457,6 +4063,7 @@ export function NotesPage() {
           existingNotes={existingPrivateNotesForImport}
           defaultNotebookId={selectedNotebookObj?.id ?? null}
           onImported={(result, meta) => {
+            if (!isSameOrgContext(slug, activePageSlugRef)) return;
             void refreshNotes();
             go(resolveEnexPostImportSearch(result, meta?.targetNotebookId ?? null));
           }}

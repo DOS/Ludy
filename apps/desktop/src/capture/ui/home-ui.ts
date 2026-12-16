@@ -1,6 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Ludy Desktop Home window DOM controller (ludy-desktop://ui/home.html, #8280/#8420/#8536).
-import type { HomeAction, HomeAgendaPrep, HomeMacPermissions, HomeRecentMeeting, HomeUpcomingEvent, HomeViewState } from './home-model.ts';
+import type {
+  HomeAction,
+  HomeAgendaPrep,
+  HomeMacPermissions,
+  HomeRecentMeeting,
+  HomeRecentMeetingStatus,
+  HomeUpcomingEvent,
+  HomeViewState,
+} from './home-model.ts';
 
 type MacSettingsTarget = 'microphone' | 'audio-capture';
 
@@ -8,6 +16,7 @@ interface HomeBridge {
   homeInit(): Promise<HomeViewState | null>;
   homeAction(id: string): Promise<boolean>;
   homeRefreshAgenda(): Promise<unknown>;
+  homeRefreshRecent?: () => Promise<unknown>;
   homeRecordEvent(eventId: string): Promise<boolean>;
   homeOpenPrepMeeting?(meetingId: string): Promise<boolean>;
   homeOpenRecentMeeting(meetingId: string): Promise<boolean>;
@@ -34,6 +43,7 @@ export interface HomeDomElements {
   readonly upcomingEmpty?: HTMLElement | null;
   readonly recentSection?: HTMLElement | null;
   readonly recentList?: HTMLElement | null;
+  readonly recentRefreshBtn?: HTMLButtonElement | null;
   readonly macPermsSection?: HTMLElement | null;
   readonly macPermsList?: HTMLElement | null;
 }
@@ -345,13 +355,32 @@ function renderUpcoming(
   return nextKey;
 }
 
+const RECENT_STATUS_SPECS: Record<
+  HomeRecentMeetingStatus,
+  { label: string; tone: 'neutral' | 'info' | 'ok' | 'danger' }
+> = {
+  uploaded: { label: 'Đã tải lên', tone: 'neutral' },
+  processing: { label: 'Đang xử lý', tone: 'info' },
+  completed: { label: 'Sẵn sàng', tone: 'ok' },
+  error: { label: 'Lỗi', tone: 'danger' },
+};
+
 function renderRecentMeetings(
   elements: HomeDomElements,
   items: readonly HomeRecentMeeting[],
+  recentRefreshing: boolean,
   onOpenRecentMeeting: ((meetingId: string) => void) | undefined,
   prevKey: string | null,
   doc: Pick<Document, 'createElement' | 'activeElement'>,
 ): string {
+  if (elements.recentRefreshBtn) {
+    elements.recentRefreshBtn.setAttribute?.('aria-disabled', recentRefreshing ? 'true' : 'false');
+    elements.recentRefreshBtn.setAttribute?.(
+      'aria-label',
+      recentRefreshing ? 'Đang kiểm tra trạng thái cuộc họp vừa ghi' : 'Làm mới trạng thái cuộc họp vừa ghi',
+    );
+    elements.recentRefreshBtn.textContent = recentRefreshing ? 'Đang kiểm tra...' : 'Làm mới';
+  }
   const section = elements.recentSection;
   const list = elements.recentList;
   if (!section || !list) return prevKey ?? '';
@@ -379,13 +408,28 @@ function renderRecentMeetings(
     title.textContent = item.title;
     meta.appendChild(title);
 
+    const sub = doc.createElement('div');
+    sub.className = 'home-recent-sub';
+
+    const statusKey: HomeRecentMeetingStatus =
+      item.status && Object.hasOwn(RECENT_STATUS_SPECS, item.status) ? item.status : 'uploaded';
+    const statusSpec = RECENT_STATUS_SPECS[statusKey];
+    const badge = doc.createElement('span');
+    badge.className = 'home-perm-badge home-recent-badge';
+    badge.dataset.status = statusKey;
+    badge.dataset.tone = statusSpec.tone;
+    badge.textContent = statusSpec.label;
+    sub.appendChild(badge);
+
     const detailText = formatRecentMeta(item);
     if (detailText) {
       const detail = doc.createElement('span');
-      detail.className = 'hint home-upcoming-detail';
+      detail.className = 'hint home-upcoming-detail home-recent-detail';
       detail.textContent = detailText;
-      meta.appendChild(detail);
+      sub.appendChild(detail);
     }
+
+    meta.appendChild(sub);
 
     const btn = doc.createElement('button');
     btn.type = 'button';
@@ -602,7 +646,14 @@ export function createHomeApplier(
       prevUpcomingKey,
       doc,
     );
-    prevRecentKey = renderRecentMeetings(elements, state.recentMeetings ?? [], callbacks.onOpenRecentMeeting, prevRecentKey, doc);
+    prevRecentKey = renderRecentMeetings(
+      elements,
+      state.recentMeetings ?? [],
+      Boolean(state.recentRefreshing),
+      callbacks.onOpenRecentMeeting,
+      prevRecentKey,
+      doc,
+    );
     prevMacPermsKey = renderMacPermissions(elements, state.macPermissions, callbacks, prevMacPermsKey, doc);
     prevSecondaryKey = renderButtons(elements.secondaryBox, state.secondaryActions, callbacks.onAction, prevSecondaryKey, doc);
   };
@@ -663,6 +714,7 @@ export function bootHomeUi(): void {
   const upcomingBody = document.getElementById('home-upcoming-body');
   const recentSection = document.getElementById('home-recent');
   const recentList = document.getElementById('home-recent-list');
+  const recentRefresh = document.getElementById('home-recent-refresh') as HTMLButtonElement | null;
   const recentToggle = document.getElementById('home-recent-toggle');
   const recentBody = document.getElementById('home-recent-body');
   const macPermsSection = document.getElementById('home-mac-perms');
@@ -694,6 +746,7 @@ export function bootHomeUi(): void {
       upcomingEmpty,
       recentSection,
       recentList,
+      recentRefreshBtn: recentRefresh,
       macPermsSection,
       macPermsList,
     },
@@ -723,13 +776,21 @@ export function bootHomeUi(): void {
   upcomingRefresh?.addEventListener('click', () => {
     void bridge.homeRefreshAgenda();
   });
+  recentRefresh?.addEventListener('click', () => {
+    if (recentRefresh.getAttribute('aria-disabled') === 'true') return;
+    void bridge.homeRefreshRecent?.();
+  });
   permsRefresh?.addEventListener('click', () => {
     void bridge.homeRefreshPermissions();
   });
 
-  bridge.onHomeState((state) => applyState(state));
-  void bridge.homeInit().then((state) => {
+  let receivedPushedState = false;
+  bridge.onHomeState((state) => {
+    receivedPushedState = true;
     applyState(state);
+  });
+  void bridge.homeInit().then((state) => {
+    if (!receivedPushedState) applyState(state);
     heading?.focus();
   });
 }

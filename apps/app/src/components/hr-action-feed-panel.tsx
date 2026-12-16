@@ -3,7 +3,7 @@
 // Zero AI cost (deterministic Vy weekly brief), zero PII in feed payloads, >=44 px tap targets.
 import { useQuery } from '@tanstack/react-query';
 import { useRouter } from '@tanstack/react-router';
-import { useState, type MouseEvent } from 'react';
+import { startTransition, useState, type MouseEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import type {
   HrActionFeedBriefBullet,
@@ -14,16 +14,18 @@ import type {
   LegalEntity,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
-import { Button, buttonVariants } from '@ludy/ui/components/button';
+import { buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { SegmentedControl, SegmentedControlItem } from '@ludy/ui/components/segmented-control';
 import { cn } from '@ludy/ui/lib/utils';
+import { HrActionFeedSkeleton } from './hr/hr-skeletons.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
 import { getCurrentOrg } from '../lib/http-fetch.ts';
 import { todayPath } from '../lib/today.ts';
-import { Empty, ErrorText, RowsSkeleton } from './ui.tsx';
+import { Empty, ErrorText } from './ui.tsx';
 
 const ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
 
@@ -200,20 +202,23 @@ export function HrActionFeedPanel({
               {t('zeroCostBadge')}
             </Badge>
           </div>
-          <p className="mt-1 text-xs text-subtle-foreground">
+          <p className="mt-1 text-xs text-muted-foreground">
             {t('subtitle', { days: String(data?.windowDays ?? 30) })}
           </p>
         </div>
 
         {initialData === undefined && entities && entities.length > 1 && (
           <div className="flex items-center gap-2">
-            <Label htmlFor="hr-action-feed-entity" className="text-xs text-subtle-foreground">
+            <Label htmlFor="hr-action-feed-entity" className="text-xs text-muted-foreground">
               {t('entityFilterLabel')}
             </Label>
             <NativeSelect
               id="hr-action-feed-entity"
               value={legalEntityId}
-              onChange={(e) => setLegalEntityId(e.target.value)}
+              onChange={(e) => {
+                const nextEntity = e.target.value;
+                startTransition(() => setLegalEntityId(nextEntity));
+              }}
               className="max-md:min-h-11 [&_select]:max-md:min-h-11"
               data-testid="hr-action-feed-entity-select"
             >
@@ -229,13 +234,13 @@ export function HrActionFeedPanel({
       </div>
 
       {initialData === undefined && feedQuery.isPending ? (
-        <RowsSkeleton rows={3} />
+        <HrActionFeedSkeleton />
       ) : initialData === undefined && feedQuery.error ? (
         <ErrorText>{errorMessage(feedQuery.error)}</ErrorText>
       ) : data ? (
         <>
           <div
-            className="rounded-md border bg-muted/20 p-3"
+            className="rounded-md bg-muted/30 p-3"
             data-testid="hr-action-feed-brief"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -245,7 +250,7 @@ export function HrActionFeedPanel({
               </span>
             </div>
             {data.weeklyBrief.length === 0 ? (
-              <p className="mt-1 text-xs text-subtle-foreground" data-testid="hr-action-feed-brief-empty">
+              <p className="mt-1 text-xs text-muted-foreground" data-testid="hr-action-feed-brief-empty">
                 {t('briefEmpty')}
               </p>
             ) : (
@@ -259,35 +264,31 @@ export function HrActionFeedPanel({
             )}
           </div>
 
-          <div
-            role="group"
+          <SegmentedControl
+            value={bucketFilter}
+            onValueChange={(next) =>
+              startTransition(() => setBucketFilter(next as HrActionFeedFilterBucket))
+            }
             aria-label={t('bucketFilterAria')}
-            className="flex flex-wrap gap-2"
+            className="flex h-auto max-w-full flex-wrap"
             data-testid="hr-action-feed-filters"
           >
-            {FILTER_PILLS.map((pill) => {
-              const active = bucketFilter === pill;
-              return (
-                <Button
-                  key={pill}
-                  type="button"
-                  size="sm"
-                  variant={active ? 'default' : 'outline'}
-                  className="min-h-11"
-                  aria-pressed={active}
-                  onClick={() => setBucketFilter(pill)}
-                  data-testid={`hr-action-feed-filter-${pill}`}
-                >
-                  {t(`buckets.${pill}`, { count: String(pillCount(pill)) })}
-                </Button>
-              );
-            })}
-          </div>
+            {FILTER_PILLS.map((pill) => (
+              <SegmentedControlItem
+                key={pill}
+                value={pill}
+                className="h-auto min-h-7 max-md:min-h-11 whitespace-normal py-1 text-left sm:text-center"
+                data-testid={`hr-action-feed-filter-${pill}`}
+              >
+                {t(`buckets.${pill}`, { count: String(pillCount(pill)) })}
+              </SegmentedControlItem>
+            ))}
+          </SegmentedControl>
 
           {filteredItems.length === 0 ? (
             <Empty title={t('emptyFilteredTitle')} hint={t('emptyFilteredHint')} />
           ) : (
-            <ul className="divide-y rounded-md border" data-testid="hr-action-feed-list">
+            <ul className="divide-y divide-border rounded-md bg-muted/30" data-testid="hr-action-feed-list">
               {filteredItems.map((item) => {
                 const targetHref = actionFeedTargetHref(activeSlug, item.href);
                 const daysHint = formatDaysHint(item.daysRemaining, t);
@@ -315,7 +316,7 @@ export function HrActionFeedPanel({
                           {t('itemCount', { count: item.count })}
                         </Badge>
                       </div>
-                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-subtle-foreground">
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
                         <span>{targetLabel}</span>
                         {item.dueDate !== null && (
                           <span className="tabular-nums" data-testid="hr-action-feed-due">

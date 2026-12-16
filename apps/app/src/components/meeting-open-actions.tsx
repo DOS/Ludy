@@ -2355,8 +2355,8 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
         </SmoothDisclosure>
       )}
 
-      <form className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3" onSubmit={submit} role="search">
-        <div className="space-y-1 sm:col-span-2 lg:col-span-3">
+      <form className="space-y-3" onSubmit={submit} role="search">
+        <div className="space-y-1">
           <Label htmlFor="open-actions-q">{t('searchLabel')}</Label>
           <div className="flex min-w-0 gap-2">
             <Input
@@ -2368,7 +2368,7 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
               onChange={(e) => setTyped(e.target.value)}
               className="min-w-0 flex-1 max-md:min-h-11"
             />
-            <Button type="submit" className="shrink-0 max-md:min-h-11">
+            <Button type="submit" variant="outline" className="shrink-0 max-md:min-h-11">
               {t('searchSubmit')}
             </Button>
           </div>
@@ -2379,125 +2379,125 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
           )}
         </div>
 
-        <div className="space-y-1">
-          <Label htmlFor="open-actions-owner">{t('ownerLabel')}</Label>
-          <NativeSelect
-            id="open-actions-owner"
-            value={filters.ownerScope}
-            onChange={(e) => change({ ownerScope: e.target.value as OpenActionOwnerScope })}
-            className="w-full [&_select]:max-md:min-h-11"
-          >
-            <NativeSelectOption value="all">{t('ownerAll')}</NativeSelectOption>
-            <NativeSelectOption value="mine">{t('ownerMine')}</NativeSelectOption>
-            <NativeSelectOption value="unassigned">{t('ownerUnassigned')}</NativeSelectOption>
-          </NativeSelect>
+        <div className="flex min-w-0 flex-wrap items-end gap-3" data-testid="open-actions-filters-row">
+          <div className="min-w-0 w-full space-y-1 sm:w-44">
+            <Label htmlFor="open-actions-owner">{t('ownerLabel')}</Label>
+            <NativeSelect
+              id="open-actions-owner"
+              value={filters.ownerScope}
+              onChange={(e) => change({ ownerScope: e.target.value as OpenActionOwnerScope })}
+              className="w-full [&_select]:max-md:min-h-11"
+            >
+              <NativeSelectOption value="all">{t('ownerAll')}</NativeSelectOption>
+              <NativeSelectOption value="mine">{t('ownerMine')}</NativeSelectOption>
+              <NativeSelectOption value="unassigned">{t('ownerUnassigned')}</NativeSelectOption>
+            </NativeSelect>
+          </div>
+
+          {(partyOptions.length > 0 || filters.partyId !== '') && (
+            <div className="min-w-0 w-full space-y-1 sm:w-44">
+              <Label htmlFor="open-actions-party">{t('party')}</Label>
+              <NativeSelect
+                id="open-actions-party"
+                value={filters.partyId}
+                onChange={(e) => change({ partyId: e.target.value })}
+                className="w-full [&_select]:max-md:min-h-11"
+              >
+                <NativeSelectOption value="">{t('anyParty')}</NativeSelectOption>
+                {filters.partyId !== '' && !partyOptions.some((p) => p.id === filters.partyId) && (
+                  <NativeSelectOption value={filters.partyId}>{filters.partyId}</NativeSelectOption>
+                )}
+                {partyOptions.map((p) => (
+                  <NativeSelectOption key={p.id} value={p.id}>
+                    {p.name}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </div>
+          )}
+
+          {(dealOptions.length > 0 || filters.dealId !== '') && (
+            <div className="min-w-0 w-full space-y-1 sm:w-44">
+              <Label htmlFor="open-actions-deal">{t('deal')}</Label>
+              <NativeSelect
+                id="open-actions-deal"
+                value={filters.dealId}
+                onChange={(e) => change({ dealId: e.target.value })}
+                className="w-full [&_select]:max-md:min-h-11"
+              >
+                <NativeSelectOption value="">{t('anyDeal')}</NativeSelectOption>
+                {filters.dealId !== '' && !dealOptions.some((d) => d.id === filters.dealId) && (
+                  <NativeSelectOption value={filters.dealId}>{filters.dealId}</NativeSelectOption>
+                )}
+                {dealOptions.map((d) => (
+                  <NativeSelectOption key={d.id} value={d.id}>
+                    {d.name}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </div>
+          )}
+
+          {(projectOptions.length > 0 || filters.projectId !== '') && (
+            <div className="min-w-0 w-full space-y-1 sm:w-44">
+              <Label htmlFor="open-actions-project">{t('project')}</Label>
+              <NativeSelect
+                id="open-actions-project"
+                value={filters.projectId}
+                onChange={(e) => change({ projectId: e.target.value })}
+                className="w-full [&_select]:max-md:min-h-11"
+              >
+                <NativeSelectOption value="">{t('anyProject')}</NativeSelectOption>
+                {filters.projectId !== '' && !projectOptions.some((p) => p.id === filters.projectId) && (
+                  <NativeSelectOption value={filters.projectId}>{filters.projectId}</NativeSelectOption>
+                )}
+                {projectOptions.map((p) => (
+                  <NativeSelectOption key={p.id} value={p.id}>
+                    {p.name}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </div>
+          )}
+
+          <div className="flex min-h-8 max-md:min-h-11 items-center gap-2">
+            <Checkbox
+              id="open-actions-overdue"
+              checked={filters.overdueOnly}
+              onCheckedChange={(checked) => change({ overdueOnly: Boolean(checked) })}
+            />
+            <Label htmlFor="open-actions-overdue" className="cursor-pointer max-md:min-h-11">
+              {t('overdueOnly')}
+            </Label>
+          </div>
+
+          <div className="min-w-0 w-full space-y-1 sm:w-44" data-testid="open-actions-view-controls">
+            <Label htmlFor="open-actions-group-by">{t('group.label')}</Label>
+            <NativeSelect
+              id="open-actions-group-by"
+              value={groupBy}
+              onChange={(e) => {
+                const nextMode = e.target.value as OpenActionsGroupMode;
+                runOpenActionsTransition(() => setGroupBy(nextMode));
+              }}
+              className="w-full [&_select]:max-md:min-h-11"
+              data-testid="open-actions-group-select"
+            >
+              <NativeSelectOption value="none">{t('group.none')}</NativeSelectOption>
+              <NativeSelectOption value="meeting">{t('group.meeting')}</NativeSelectOption>
+              <NativeSelectOption value="owner">{t('group.owner')}</NativeSelectOption>
+            </NativeSelect>
+          </div>
+
+          {filtered && (
+            <div className="flex items-end">
+              <Button type="button" variant="ghost" onClick={clear} className="max-md:min-h-11" data-testid="open-actions-clear">
+                {t('clear')}
+              </Button>
+            </div>
+          )}
         </div>
-
-        {(partyOptions.length > 0 || filters.partyId !== '') && (
-          <div className="space-y-1">
-            <Label htmlFor="open-actions-party">{t('party')}</Label>
-            <NativeSelect
-              id="open-actions-party"
-              value={filters.partyId}
-              onChange={(e) => change({ partyId: e.target.value })}
-              className="w-full [&_select]:max-md:min-h-11"
-            >
-              <NativeSelectOption value="">{t('anyParty')}</NativeSelectOption>
-              {filters.partyId !== '' && !partyOptions.some((p) => p.id === filters.partyId) && (
-                <NativeSelectOption value={filters.partyId}>{filters.partyId}</NativeSelectOption>
-              )}
-              {partyOptions.map((p) => (
-                <NativeSelectOption key={p.id} value={p.id}>
-                  {p.name}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
-          </div>
-        )}
-
-        {(dealOptions.length > 0 || filters.dealId !== '') && (
-          <div className="space-y-1">
-            <Label htmlFor="open-actions-deal">{t('deal')}</Label>
-            <NativeSelect
-              id="open-actions-deal"
-              value={filters.dealId}
-              onChange={(e) => change({ dealId: e.target.value })}
-              className="w-full [&_select]:max-md:min-h-11"
-            >
-              <NativeSelectOption value="">{t('anyDeal')}</NativeSelectOption>
-              {filters.dealId !== '' && !dealOptions.some((d) => d.id === filters.dealId) && (
-                <NativeSelectOption value={filters.dealId}>{filters.dealId}</NativeSelectOption>
-              )}
-              {dealOptions.map((d) => (
-                <NativeSelectOption key={d.id} value={d.id}>
-                  {d.name}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
-          </div>
-        )}
-
-        {(projectOptions.length > 0 || filters.projectId !== '') && (
-          <div className="space-y-1">
-            <Label htmlFor="open-actions-project">{t('project')}</Label>
-            <NativeSelect
-              id="open-actions-project"
-              value={filters.projectId}
-              onChange={(e) => change({ projectId: e.target.value })}
-              className="w-full [&_select]:max-md:min-h-11"
-            >
-              <NativeSelectOption value="">{t('anyProject')}</NativeSelectOption>
-              {filters.projectId !== '' && !projectOptions.some((p) => p.id === filters.projectId) && (
-                <NativeSelectOption value={filters.projectId}>{filters.projectId}</NativeSelectOption>
-              )}
-              {projectOptions.map((p) => (
-                <NativeSelectOption key={p.id} value={p.id}>
-                  {p.name}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
-          </div>
-        )}
-
-        <div className="flex max-md:min-h-11 items-center gap-2 self-end">
-          <Checkbox
-            id="open-actions-overdue"
-            checked={filters.overdueOnly}
-            onCheckedChange={(checked) => change({ overdueOnly: Boolean(checked) })}
-          />
-          <Label htmlFor="open-actions-overdue" className="cursor-pointer max-md:min-h-11">
-            {t('overdueOnly')}
-          </Label>
-        </div>
-
-        {filtered && (
-          <div className="flex items-end">
-            <Button type="button" variant="ghost" onClick={clear} className="max-md:min-h-11" data-testid="open-actions-clear">
-              {t('clear')}
-            </Button>
-          </div>
-        )}
       </form>
-
-      <div className="flex min-w-0 max-w-full flex-wrap items-end justify-between gap-2" data-testid="open-actions-view-controls">
-        <div className="min-w-0 w-full space-y-1 sm:w-56">
-          <Label htmlFor="open-actions-group-by">{t('group.label')}</Label>
-          <NativeSelect
-            id="open-actions-group-by"
-            value={groupBy}
-            onChange={(e) => {
-              const nextMode = e.target.value as OpenActionsGroupMode;
-              runOpenActionsTransition(() => setGroupBy(nextMode));
-            }}
-            className="w-full [&_select]:max-md:min-h-11"
-            data-testid="open-actions-group-select"
-          >
-            <NativeSelectOption value="none">{t('group.none')}</NativeSelectOption>
-            <NativeSelectOption value="meeting">{t('group.meeting')}</NativeSelectOption>
-            <NativeSelectOption value="owner">{t('group.owner')}</NativeSelectOption>
-          </NativeSelect>
-        </div>
-      </div>
 
       <p role="status" className="sr-only">
         {data ? t('status', { count: f.number(data.rows.length) }) : ''}

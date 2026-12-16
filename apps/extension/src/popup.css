@@ -19,6 +19,9 @@
   --danger-soft: oklch(0.96 0.03 25);
   --success: oklch(0.47 0.085 172);
   --success-soft: oklch(0.95 0.025 172);
+  --live-green: oklch(0.47 0.16 145);
+  --live-green-soft: oklch(0.95 0.04 145);
+  --live-green-border: oklch(0.68 0.14 145);
   --warning: oklch(0.52 0.12 62);
   --warning-soft: oklch(0.96 0.045 80);
   --border: oklch(0.915 0.007 290);
@@ -70,6 +73,9 @@
     --danger-soft: oklch(0.27 0.05 25);
     --success: oklch(0.8 0.1 172);
     --success-soft: oklch(0.29 0.045 172);
+    --live-green: oklch(0.78 0.15 145);
+    --live-green-soft: oklch(0.27 0.06 145);
+    --live-green-border: oklch(0.55 0.13 145);
     --warning: oklch(0.83 0.13 80);
     --warning-soft: oklch(0.31 0.05 75);
     --border: oklch(0.285 0.012 285);
@@ -100,7 +106,7 @@ body {
 }
 
 body {
-  padding: 12px;
+  padding: 6px 10px;
 }
 
 ::-webkit-scrollbar {
@@ -142,7 +148,7 @@ body {
 .shell {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 5px;
 }
 
 /* Typography & basic helpers */
@@ -190,19 +196,19 @@ p {
 .stack-xs {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 5px;
 }
 
 .stack-sm {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
 }
 
 .stack-md {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
 }
 
 /* Cards */
@@ -210,10 +216,10 @@ p {
   background: var(--card);
   border: 1px solid var(--border);
   border-radius: var(--radius-card);
-  padding: 12px;
+  padding: 8px 10px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 5px;
 }
 
 /* Signed-out welcome */
@@ -266,15 +272,15 @@ p {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 6px 8px;
+  padding: 4px 8px;
   background: var(--card);
   border: 1px solid var(--border);
   border-radius: var(--radius-card);
 }
 
 .topbar-logo {
-  width: 24px;
-  height: 24px;
+  width: 22px;
+  height: 22px;
   flex: 0 0 auto;
   border-radius: 5px;
 }
@@ -282,7 +288,7 @@ p {
 .org-select {
   flex: 1 1 auto;
   min-width: 0;
-  height: 34px;
+  height: 30px;
   padding: 0 8px;
   font: inherit;
   font-weight: 500;
@@ -464,10 +470,10 @@ button.btn-sm {
 }
 
 button.btn-icon {
-  width: 34px;
-  min-width: 34px;
-  height: 34px;
-  min-height: 34px;
+  width: 30px;
+  min-width: 30px;
+  height: 30px;
+  min-height: 30px;
   padding: 0;
   background: transparent;
   border: 1px solid var(--border);
@@ -496,8 +502,8 @@ button.btn-icon:hover:not(:disabled) {
 .segmented button,
 .tabs button {
   flex: 1;
-  min-height: 32px;
-  padding: 5px 8px;
+  min-height: 28px;
+  padding: 4px 8px;
   font-size: 12.5px;
   font-weight: 500;
   border: 1px solid transparent;
@@ -527,7 +533,7 @@ button.btn-icon:hover:not(:disabled) {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin: 0 0 4px;
+  margin: 0 0 3px;
 }
 
 .field-header label.block {
@@ -536,19 +542,19 @@ button.btn-icon:hover:not(:disabled) {
 
 .start-hint {
   margin: 0;
-  padding: 7px 10px;
+  padding: 5px 8px;
   border-radius: var(--radius-control);
   background: var(--warning-soft);
   color: var(--warning);
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 500;
-  line-height: 1.4;
+  line-height: 1.35;
 }
 
 label.block {
   display: block;
-  margin: 0 0 4px;
-  font-size: 12px;
+  margin: 0 0 3px;
+  font-size: 11.5px;
   font-weight: 500;
   color: var(--fg);
 }
@@ -564,7 +570,7 @@ textarea {
   background: var(--input-bg);
   border: 1px solid var(--field-border);
   border-radius: var(--radius-control);
-  padding: 7px 9px;
+  padding: 5px 8px;
   transition: border-color 120ms ease-out, background-color 120ms ease-out, box-shadow 120ms ease-out;
 }
 
@@ -577,12 +583,64 @@ textarea[aria-invalid='true'] {
 input[type='text'],
 input[type='date'],
 select {
-  min-height: 36px;
+  min-height: 30px;
 }
 
 textarea {
-  min-height: 68px;
+  min-height: 64px;
   resize: vertical;
+}
+
+.options-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.checks-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.note-compact {
+  font-size: 11px;
+  line-height: 1.28;
+}
+
+/* Live meeting detection banner */
+.live-call-banner {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 8px;
+  border-radius: var(--radius-card);
+  background: var(--live-green-soft);
+  border: 1px solid var(--live-green-border);
+  color: var(--live-green);
+}
+
+.live-call-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 9999px;
+  background: var(--live-green);
+  flex: 0 0 auto;
+}
+
+.live-call-text {
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.auto-detect-bar {
+  display: flex;
 }
 
 .check-row {
@@ -634,10 +692,20 @@ textarea {
   background: var(--bg);
   border: 1px solid var(--border);
   border-radius: var(--radius-card);
-  padding: 10px;
+  padding: 6px 8px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 4px;
+}
+
+.consent .note {
+  font-size: 11px;
+  line-height: 1.28;
+}
+
+.consent .check-row label {
+  font-size: 11px;
+  line-height: 1.28;
 }
 
 .consent-header {
@@ -648,7 +716,7 @@ textarea {
 }
 
 .consent-header strong {
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
   text-wrap: balance;
 }
@@ -667,7 +735,7 @@ textarea {
 }
 
 .notice-disclosure[open] {
-  padding-bottom: 8px;
+  padding-bottom: 6px;
 }
 
 .notice-disclosure summary,
@@ -682,8 +750,8 @@ textarea {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  min-height: 30px;
-  padding: 6px 8px;
+  min-height: 26px;
+  padding: 3px 8px;
   border-radius: var(--radius-control);
   transition-property: background-color, border-color, color;
   transition-duration: var(--motion-duration-press);
@@ -971,10 +1039,10 @@ textarea {
   background: var(--card);
   border: 1px solid var(--border);
   border-radius: var(--radius-card);
-  padding: 10px 12px;
+  padding: 8px 10px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
 }
 
 .agenda-header {
@@ -1350,6 +1418,7 @@ textarea {
 .card,
 .signin-card,
 .rec-card,
+.live-call-banner,
 .lost,
 .agenda {
   opacity: 1;
@@ -1372,6 +1441,7 @@ textarea {
   .card,
   .signin-card,
   .rec-card,
+  .live-call-banner,
   .lost,
   .agenda {
     opacity: 0;
@@ -1521,6 +1591,7 @@ textarea {
   .card,
   .signin-card,
   .rec-card,
+  .live-call-banner,
   .lost,
   .agenda {
     transition-duration: var(--motion-duration-reduced);

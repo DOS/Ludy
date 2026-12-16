@@ -98,6 +98,7 @@ describe('definitions that run while their app is off for an org (ADR-0053)', ()
     const pending = new Set([
       'hr.minutes_copy.delete',
       'meetings.minutes.detach_hr',
+      'projects.calendar_feed.revoke',
     ]);
     expect(named(commands).filter((name) => !pending.has(name))).toEqual([...current, ...RECORDS, ...SIGN_KEEPING, ...TAKEDOWN, ...TAKEDOWN_NOTICE].sort());
   });

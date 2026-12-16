@@ -14,6 +14,7 @@ import {
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@ludy/ui/components/collapsible';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -22,7 +23,9 @@ import {
 } from '@ludy/ui/components/dropdown-menu';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect } from '@ludy/ui/components/native-select';
+import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { VisibilityIcon } from '@ludy/ui/components/visibility-icon';
+import { cn } from '@ludy/ui/lib/utils';
 import { useFormat } from '../i18n/provider.tsx';
 import { clientForOrg, errorMessage, orpc } from '../lib/api.ts';
 import { listOfNote, normalizeWikiTitle, type NotesSearch } from '../lib/notes.ts';
@@ -389,18 +392,33 @@ export function NotebooksSidebar({
               const collapsed = collapsedStacks[group.stackName] === true;
               const stackActive = selectedStack === group.stackName && !selectedNotebook;
               return (
-                <div key={group.stackName} data-testid="notebook-stack" data-stack-name={group.stackName} className="space-y-0.5">
+                <Collapsible
+                  key={group.stackName}
+                  open={!collapsed}
+                  onOpenChange={(nextOpen) => setCollapsedStacks((prev) => ({ ...prev, [group.stackName]: !nextOpen }))}
+                  render={
+                    <div
+                      data-testid="notebook-stack"
+                      data-stack-name={group.stackName}
+                      className="space-y-0.5"
+                    />
+                  }
+                >
                   <div className="flex items-center gap-1">
-                    <button
-                      type="button"
+                    <CollapsibleTrigger
                       aria-expanded={!collapsed}
                       aria-label={t('notebooks.expandStack', { stack: group.stackName })}
-                      onClick={() => setCollapsedStacks((prev) => ({ ...prev, [group.stackName]: !collapsed }))}
                       data-testid="notebook-stack-toggle"
-                      className="rounded px-1.5 py-0.5 text-xs text-subtle-foreground hover:bg-muted/50 hover:text-foreground max-md:min-h-11 max-md:min-w-11"
+                      className="inline-flex items-center justify-center rounded px-1.5 py-0.5 text-xs text-subtle-foreground hover:bg-muted/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:min-h-11 max-md:min-w-11"
                     >
-                      {collapsed ? '+' : '-'}
-                    </button>
+                      <NavIcon
+                        name="chevronRight"
+                        className={cn(
+                          'size-3.5 motion-safe:transition-transform motion-safe:duration-(--dur-med) motion-safe:ease-(--ease-out-expo)',
+                          !collapsed && 'rotate-90',
+                        )}
+                      />
+                    </CollapsibleTrigger>
                     <button
                       type="button"
                       aria-pressed={stackActive}
@@ -417,10 +435,16 @@ export function NotebooksSidebar({
                       <span className="ml-2 shrink-0 text-xs text-subtle-foreground">{group.noteCount}</span>
                     </button>
                   </div>
-                  {!collapsed && (
-                    <ul className="space-y-0.5 border-l pl-3">{group.notebooks.map((nb) => renderNotebookRow(nb, 'stack'))}</ul>
-                  )}
-                </div>
+                  <CollapsibleContent
+                    keepMounted={false}
+                    render={(renderProps, state) => (
+                      <ul {...renderProps} inert={!state.open ? true : undefined} />
+                    )}
+                    className="space-y-0.5 border-l pl-3"
+                  >
+                    {group.notebooks.map((nb) => renderNotebookRow(nb, 'stack'))}
+                  </CollapsibleContent>
+                </Collapsible>
               );
             })}
           </div>

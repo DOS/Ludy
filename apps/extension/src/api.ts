@@ -6,7 +6,15 @@
 import { isLocalhost, ludyUrl } from './ludy-address.ts';
 import type { Me } from './features.ts';
 import { readAgendaNext, readAgendaPrep, type AgendaNext, type AgendaPrep } from './agenda.ts';
-import { normalizeSummaryTemplate, type BuiltInSummaryTemplate, type ConsentMethod } from './consent.ts';
+import {
+  normalizeMeetingLanguage,
+  normalizeMeetingVisibility,
+  normalizeSummaryTemplate,
+  type BuiltInSummaryTemplate,
+  type ConsentMethod,
+  type MeetingLanguage,
+  type MeetingVisibility,
+} from './consent.ts';
 import type { MeetingServerStatus } from './recent-meetings.ts';
 import type { RecordingStopReason } from '@ludy/meeting-recorder';
 
@@ -113,6 +121,8 @@ export function readLinkTargets(raw: unknown): MeetingLinkTargets | null {
 
 export interface MeetingCreate {
   title: string;
+  language?: MeetingLanguage;
+  visibility?: MeetingVisibility;
   keepVideo: boolean;
   consentMethod: ConsentMethod;
   // The version of the recording notice text this popup showed; the server stores it on the meeting (A1, #3159).
@@ -336,12 +346,12 @@ export function createClient(apiAddress: string, token: string | null, fetchImpl
       return { todoId: out.json.todoId, revision: out.json.revision };
     },
     async createMeeting(input) {
-      // oRPC's wire format: the input in `json`. Language and visibility take the server's defaults of the app's recorder.
+      // oRPC's wire format: the input in `json`. Language and visibility default to Vietnamese and attendees-only when omitted.
       const body = {
         json: {
           title: input.title.trim(),
-          language: 'vi',
-          visibility: 'attendees',
+          language: normalizeMeetingLanguage(input.language),
+          visibility: normalizeMeetingVisibility(input.visibility),
           keepVideo: input.keepVideo,
           consentMethod: input.consentMethod,
           ...(input.consentNoticeVersion ? { consentNoticeVersion: input.consentNoticeVersion } : {}),

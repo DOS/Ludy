@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Manage per-project shareable public intake form links dialog (#8342 Wave 17F, #8703 Wave 19A Slice 3).
-// Displays copy-once 256-bit capability URLs (/-/intake/:token), 1-click Copy Link & Copy iframe Embed snippet,
+// Displays copy-once 256-bit capability URLs (/-/intake/:token), 1-click Copy Link with clipboard fallback,
 // custom questions builder (up to 8 typed fields), in-place Edit dialog (preserving shared token),
 // expiry selector, allowlisted fields toggles, and live/expired/revoked list with revocation confirmation.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -35,11 +35,12 @@ import {
 } from './projects/project-intake-custom-questions-editor.tsx';
 import { Empty, ErrorText, ListSkeleton } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
-import { errorMessage, orpc } from '../lib/api.ts';
+import { errorMessage, getCurrentOrg, orpc } from '../lib/api.ts';
 import { copyText } from '../lib/minutes-link.ts';
 import {
   buildIntakeIframeEmbedSnippet,
   intakeShareUrl,
+  readOwnRecordValue,
   toIntakeCustomQuestionDrafts,
   validateIntakeCustomQuestionDrafts,
   type IntakeCustomQuestionDraft,
@@ -55,16 +56,27 @@ function formStateVariant(state: ProjectIntakeFormItem['state']): 'default' | 's
 type CreateExpiryOption = 'none' | '7' | '30' | '90';
 type EditExpiryOption = 'keep' | 'none' | '7' | '30' | '90';
 
+interface DialogMutationContext {
+  sessionSeq: number;
+  editSessionSeq: number;
+  revokeSessionSeq: number;
+  projectId: string;
+  orgSlug: string | null;
+  globalOrg: string | null;
+}
+
 export function ProjectIntakeFormsDialog({
   open,
   onOpenChange,
   projectId,
   canWrite,
+  orgSlug,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   projectId: string;
   canWrite: boolean;
+  orgSlug?: string | null | undefined;
 }) {
   const t = useTranslations('projects.intake.admin');
   const tq = useTranslations('projects.intake.admin.customQuestions');
@@ -72,6 +84,7 @@ export function ProjectIntakeFormsDialog({
   const f = useFormat();
   const queryClient = useQueryClient();
   const formatDay = (iso: string) => f.date(vietnamToday(new Date(iso)));
+  const activeOrgSlug = orgSlug !== undefined ? orgSlug : getCurrentOrg();
 
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
@@ -87,6 +100,12 @@ export function ProjectIntakeFormsDialog({
   const [sessionUrlsByFormId, setSessionUrlsByFormId] = useState<Record<string, string>>({});
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [copiedEmbed, setCopiedEmbed] = useState(false);
+  const [manualCopyFallback, setManualCopyFallback] = useState<{
+    formId: string;
+    kind: 'url' | 'embed';
+    value: string;
+  } | null>(null);
+  const dialogContainerRef = useRef<HTMLDivElement | null>(null);
   const urlInputRef = useRef<HTMLInputElement | null>(null);
   const embedInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -103,23 +122,66 @@ export function ProjectIntakeFormsDialog({
 
   const [revokeTarget, setRevokeTarget] = useState<ProjectIntakeFormItem | null>(null);
 
+  const mountedRef = useRef(true);
+  const sessionSeqRef = useRef(0);
+  const editSessionSeqRef = useRef(0);
+  const revokeSessionSeqRef = useRef(0);
+  const currentScopeRef = useRef({ open, projectId, orgSlug: activeOrgSlug });
+
+  useEffect(() => {
+    currentScopeRef.current = { open, projectId, orgSlug: activeOrgSlug };
+    sessionSeqRef.current += 1;
+    editSessionSeqRef.current += 1;
+    revokeSessionSeqRef.current += 1;
+  }, [open, projectId, activeOrgSlug]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      sessionSeqRef.current += 1;
+    };
+  }, []);
+
+  const captureMutationContext = (): DialogMutationContext => ({
+    sessionSeq: sessionSeqRef.current,
+    editSessionSeq: editSessionSeqRef.current,
+    revokeSessionSeq: revokeSessionSeqRef.current,
+    projectId,
+    orgSlug: activeOrgSlug,
+    globalOrg: getCurrentOrg(),
+  });
+
+  const isCurrentDialogSession = (ctx: DialogMutationContext | undefined): ctx is DialogMutationContext =>
+    Boolean(
+      ctx &&
+        mountedRef.current &&
+        currentScopeRef.current.open &&
+        ctx.sessionSeq === sessionSeqRef.current &&
+        ctx.projectId === currentScopeRef.current.projectId &&
+        ctx.orgSlug === currentScopeRef.current.orgSlug &&
+        getCurrentOrg() === ctx.globalOrg,
+    );
+
   const listQuery = useQuery({
     ...orpc.projects.intakeForms.list.queryOptions({ input: { projectId } }),
     enabled: open && projectId.length > 0,
     retry: false,
   });
 
-  const invalidate = () => {
+  const invalidate = (targetProjectId: string) => {
     void queryClient.invalidateQueries({
-      queryKey: orpc.projects.intakeForms.list.queryOptions({ input: { projectId } }).queryKey,
+      queryKey: orpc.projects.intakeForms.list.queryOptions({ input: { projectId: targetProjectId } }).queryKey,
     });
   };
 
   const createMutation = useMutation(
     orpc.projects.intakeForms.create.mutationOptions({
-      onSuccess: (res) => {
-        invalidate();
-        const origin = typeof window !== 'undefined' ? window.location.origin : '';
+      onMutate: () => captureMutationContext(),
+      onSuccess: (res, _vars, ctx) => {
+        invalidate(ctx?.projectId ?? projectId);
+        if (!isCurrentDialogSession(ctx)) return;
+        const origin = typeof window !== 'undefined' ? (window.location?.origin ?? '') : '';
         const shareUrl = intakeShareUrl(origin, res.intakePath);
         setCreatedBanner({
           formId: res.form.id,
@@ -129,6 +191,7 @@ export function ProjectIntakeFormsDialog({
         setSessionUrlsByFormId((prev) => ({ ...prev, [res.form.id]: shareUrl }));
         setCopiedUrl(false);
         setCopiedEmbed(false);
+        setManualCopyFallback(null);
         setTitle('');
         setDescription('');
         setCreateQuestions([]);
@@ -140,15 +203,19 @@ export function ProjectIntakeFormsDialog({
 
   const updateMutation = useMutation(
     orpc.projects.intakeForms.update.mutationOptions({
-      onSuccess: (_res, vars) => {
-        invalidate();
+      onMutate: () => captureMutationContext(),
+      onSuccess: (_res, vars, ctx) => {
+        invalidate(ctx?.projectId ?? projectId);
+        if (!isCurrentDialogSession(ctx)) return;
         setCreatedBanner((prev) =>
           prev && prev.formId === vars.intakeFormId && vars.title
             ? { ...prev, title: vars.title }
             : prev,
         );
-        setEditTarget(null);
-        setEditQuestionsError(null);
+        if (ctx.editSessionSeq === editSessionSeqRef.current) {
+          setEditTarget(null);
+          setEditQuestionsError(null);
+        }
         toast(t('updatedToast'), 'success');
       },
     }),
@@ -156,36 +223,50 @@ export function ProjectIntakeFormsDialog({
 
   const revokeMutation = useMutation(
     orpc.projects.intakeForms.revoke.mutationOptions({
-      onSuccess: (_res, vars) => {
-        invalidate();
+      onMutate: () => captureMutationContext(),
+      onSuccess: (_res, vars, ctx) => {
+        invalidate(ctx?.projectId ?? projectId);
+        if (!isCurrentDialogSession(ctx)) return;
         setSessionUrlsByFormId((prev) => {
-          if (!(vars.intakeFormId in prev)) return prev;
+          if (!Object.hasOwn(prev, vars.intakeFormId)) return prev;
           const next = { ...prev };
           delete next[vars.intakeFormId];
           return next;
         });
         setCreatedBanner((prev) => (prev && prev.formId === vars.intakeFormId ? null : prev));
-        setRevokeTarget(null);
+        setManualCopyFallback((prev) => (prev && prev.formId === vars.intakeFormId ? null : prev));
+        if (ctx.revokeSessionSeq === revokeSessionSeqRef.current) {
+          setRevokeTarget(null);
+        }
         toast(t('revokedToast'), 'success');
       },
     }),
   );
 
-  // Wipe one-time capability URLs and transient sub-dialogs whenever the dialog closes or project changes.
+  const resetMutationsRef = useRef(() => {});
+  resetMutationsRef.current = () => {
+    createMutation.reset();
+    updateMutation.reset();
+    revokeMutation.reset();
+  };
+
+  // Wipe one-time capability URLs and transient sub-dialogs whenever the dialog closes/reopens or project/org changes.
+  const prevEffectOpenRef = useRef(open);
   useEffect(() => {
-    if (open) return;
+    const wasOpen = prevEffectOpenRef.current;
+    prevEffectOpenRef.current = open;
+    if (open && wasOpen) return;
     setCreatedBanner(null);
     setSessionUrlsByFormId({});
     setCopiedUrl(false);
     setCopiedEmbed(false);
+    setManualCopyFallback(null);
     setEditTarget(null);
     setEditQuestions([]);
     setEditQuestionsError(null);
     setRevokeTarget(null);
     setCreateQuestionsError(null);
-    createMutation.reset();
-    updateMutation.reset();
-    revokeMutation.reset();
+    resetMutationsRef.current();
   }, [open]);
 
   useEffect(() => {
@@ -202,16 +283,16 @@ export function ProjectIntakeFormsDialog({
     setSessionUrlsByFormId({});
     setCopiedUrl(false);
     setCopiedEmbed(false);
+    setManualCopyFallback(null);
     setEditTarget(null);
     setEditQuestions([]);
     setEditQuestionsError(null);
     setRevokeTarget(null);
-    createMutation.reset();
-    updateMutation.reset();
-    revokeMutation.reset();
-  }, [projectId]);
+    resetMutationsRef.current();
+  }, [projectId, activeOrgSlug]);
 
   const openEditDialog = (form: ProjectIntakeFormItem) => {
+    editSessionSeqRef.current += 1;
     updateMutation.reset();
     setEditTarget(form);
     setEditTitle(form.title);
@@ -223,6 +304,23 @@ export function ProjectIntakeFormsDialog({
     setEditAllowContact(form.allowedFields.submitterContact);
     setEditQuestions(toIntakeCustomQuestionDrafts(form.customQuestions));
     setEditQuestionsError(null);
+  };
+
+  const closeEditDialog = () => {
+    editSessionSeqRef.current += 1;
+    setEditTarget(null);
+    setEditQuestionsError(null);
+  };
+
+  const openRevokeDialog = (form: ProjectIntakeFormItem) => {
+    revokeSessionSeqRef.current += 1;
+    revokeMutation.reset();
+    setRevokeTarget(form);
+  };
+
+  const closeRevokeDialog = () => {
+    revokeSessionSeqRef.current += 1;
+    setRevokeTarget(null);
   };
 
   const handleCreate = (e: FormEvent) => {
@@ -291,6 +389,34 @@ export function ProjectIntakeFormsDialog({
     });
   };
 
+  const copyViaTemporaryTextarea = (value: string): boolean => {
+    if (typeof document === 'undefined') return false;
+    const host = dialogContainerRef.current ?? document.body;
+    if (!host) return false;
+    const priorActive = document.activeElement as { focus?: () => void } | null;
+    const area = document.createElement('textarea');
+    area.value = value;
+    area.setAttribute('readonly', '');
+    area.style.position = 'fixed';
+    area.style.left = '-9999px';
+    area.style.top = '0';
+    host.appendChild(area);
+    let copied = false;
+    try {
+      area.focus();
+      (area as { select?: () => void }).select?.();
+      copied = typeof document.execCommand === 'function' ? document.execCommand('copy') === true : false;
+      return copied;
+    } finally {
+      if (area.parentNode) {
+        area.parentNode.removeChild(area);
+      }
+      if (copied && priorActive && typeof priorActive.focus === 'function') {
+        priorActive.focus();
+      }
+    }
+  };
+
   const copyWithFallback = async (
     value: string,
     inputRef?: React.RefObject<HTMLInputElement | null>,
@@ -299,29 +425,75 @@ export function ProjectIntakeFormsDialog({
       clipboard: typeof navigator !== 'undefined' ? navigator.clipboard : undefined,
       execCopy: () => {
         const el = inputRef?.current;
-        if (!el) return false;
-        el.focus();
-        el.select();
-        return document.execCommand('copy');
+        if (el) {
+          el.focus();
+          (el as { select?: () => void }).select?.();
+          return typeof document !== 'undefined' && typeof document.execCommand === 'function'
+            ? document.execCommand('copy') === true
+            : false;
+        }
+        return copyViaTemporaryTextarea(value);
       },
     });
 
-  const handleCopyUrl = async (url: string, fromBanner = false) => {
-    const ok = await copyWithFallback(url, fromBanner ? urlInputRef : undefined);
-    if (ok) {
-      if (fromBanner) setCopiedUrl(true);
-      toast(t('copiedToast'), 'success');
+  const handleCopyUrl = async (url: string, options?: { fromBanner?: boolean; formId?: string }) => {
+    const sessionAtStart = sessionSeqRef.current;
+    const orgAtStart = getCurrentOrg();
+    const ok = await copyWithFallback(url, options?.fromBanner ? urlInputRef : undefined);
+    if (
+      !mountedRef.current ||
+      !currentScopeRef.current.open ||
+      sessionSeqRef.current !== sessionAtStart ||
+      getCurrentOrg() !== orgAtStart
+    ) {
+      return;
     }
+    if (ok) {
+      if (options?.fromBanner) setCopiedUrl(true);
+      setManualCopyFallback(null);
+      toast(t('copiedToast'), 'success');
+      return;
+    }
+    if (options?.fromBanner) {
+      urlInputRef.current?.focus();
+      (urlInputRef.current as { select?: () => void } | null)?.select?.();
+    } else if (options?.formId) {
+      setManualCopyFallback({ formId: options.formId, kind: 'url', value: url });
+    }
+    toast(t('copyFailedToast'), 'error');
   };
 
-  const handleCopyEmbed = async (url: string, formTitle: string, fromBanner = false) => {
+  const handleCopyEmbed = async (
+    url: string,
+    formTitle: string,
+    options?: { fromBanner?: boolean; formId?: string },
+  ) => {
     const snippet = buildIntakeIframeEmbedSnippet(url, formTitle);
     if (!snippet) return;
-    const ok = await copyWithFallback(snippet, fromBanner ? embedInputRef : undefined);
-    if (ok) {
-      if (fromBanner) setCopiedEmbed(true);
-      toast(t('copiedEmbedToast'), 'success');
+    const sessionAtStart = sessionSeqRef.current;
+    const orgAtStart = getCurrentOrg();
+    const ok = await copyWithFallback(snippet, options?.fromBanner ? embedInputRef : undefined);
+    if (
+      !mountedRef.current ||
+      !currentScopeRef.current.open ||
+      sessionSeqRef.current !== sessionAtStart ||
+      getCurrentOrg() !== orgAtStart
+    ) {
+      return;
     }
+    if (ok) {
+      if (options?.fromBanner) setCopiedEmbed(true);
+      setManualCopyFallback(null);
+      toast(t('copiedEmbedToast'), 'success');
+      return;
+    }
+    if (options?.fromBanner) {
+      embedInputRef.current?.focus();
+      (embedInputRef.current as { select?: () => void } | null)?.select?.();
+    } else if (options?.formId) {
+      setManualCopyFallback({ formId: options.formId, kind: 'embed', value: snippet });
+    }
+    toast(t('copyFailedToast'), 'error');
   };
 
   const forms = listQuery.data?.forms ?? [];
@@ -343,7 +515,7 @@ export function ProjectIntakeFormsDialog({
             <DialogDescription>{t('subtitle')}</DialogDescription>
           </DialogHeader>
 
-          <div className="space-y-5">
+          <div ref={dialogContainerRef} className="space-y-5">
             {createdBanner && (
               <div
                 className="space-y-3 rounded-lg border border-border bg-muted/40 p-3"
@@ -371,13 +543,13 @@ export function ProjectIntakeFormsDialog({
                     size="sm"
                     className="min-h-11"
                     data-testid="intake-created-copy-btn"
-                    onClick={() => void handleCopyUrl(createdBanner.url, true)}
+                    onClick={() => void handleCopyUrl(createdBanner.url, { fromBanner: true })}
                   >
                     {copiedUrl ? t('copiedBtn') : t('copyLinkBtn')}
                   </Button>
                 </div>
 
-                {createdEmbedSnippet && (
+                {createdEmbedSnippet ? (
                   <div className="space-y-1.5 border-t border-border pt-2.5">
                     <p className="text-xs font-medium text-muted-foreground">{t('embedSnippetLabel')}</p>
                     <div className="flex flex-wrap items-center gap-2">
@@ -396,12 +568,21 @@ export function ProjectIntakeFormsDialog({
                         variant="outline"
                         className="min-h-11"
                         data-testid="intake-created-copy-embed-btn"
-                        onClick={() => void handleCopyEmbed(createdBanner.url, createdBanner.title, true)}
+                        onClick={() =>
+                          void handleCopyEmbed(createdBanner.url, createdBanner.title, { fromBanner: true })
+                        }
                       >
                         {copiedEmbed ? t('copiedEmbedBtn') : t('copyEmbedBtn')}
                       </Button>
                     </div>
                   </div>
+                ) : (
+                  <p
+                    className="text-xs text-muted-foreground"
+                    data-testid="intake-standalone-policy-note"
+                  >
+                    {t('standaloneOnlyHint')}
+                  </p>
                 )}
               </div>
             )}
@@ -531,7 +712,12 @@ export function ProjectIntakeFormsDialog({
                   data-testid="intake-forms-list"
                 >
                   {forms.map((form) => {
-                    const sessionUrl = sessionUrlsByFormId[form.id];
+                    const sessionUrl = readOwnRecordValue(sessionUrlsByFormId, form.id);
+                    const rowEmbedSnippet = sessionUrl ? buildIntakeIframeEmbedSnippet(sessionUrl, form.title) : '';
+                    const rowManualFallback =
+                      manualCopyFallback && manualCopyFallback.formId === form.id && form.state !== 'revoked'
+                        ? manualCopyFallback
+                        : null;
                     return (
                       <li
                         key={form.id}
@@ -563,22 +749,24 @@ export function ProjectIntakeFormsDialog({
                                 variant="outline"
                                 className="min-h-11 gap-1.5"
                                 data-testid={`intake-form-copy-link-${form.id}`}
-                                onClick={() => void handleCopyUrl(sessionUrl)}
+                                onClick={() => void handleCopyUrl(sessionUrl, { formId: form.id })}
                               >
                                 <ProjectIcon name="link" className="size-3.5" />
                                 <span>{t('copyLinkBtn')}</span>
                               </Button>
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant="outline"
-                                className="min-h-11 gap-1.5"
-                                data-testid={`intake-form-copy-embed-${form.id}`}
-                                onClick={() => void handleCopyEmbed(sessionUrl, form.title)}
-                              >
-                                <ProjectIcon name="template" className="size-3.5" />
-                                <span>{t('copyEmbedBtn')}</span>
-                              </Button>
+                              {rowEmbedSnippet && (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  className="min-h-11 gap-1.5"
+                                  data-testid={`intake-form-copy-embed-${form.id}`}
+                                  onClick={() => void handleCopyEmbed(sessionUrl, form.title, { formId: form.id })}
+                                >
+                                  <ProjectIcon name="template" className="size-3.5" />
+                                  <span>{t('copyEmbedBtn')}</span>
+                                </Button>
+                              )}
                             </>
                           )}
                           {form.canManage && form.state !== 'revoked' && (
@@ -602,13 +790,35 @@ export function ProjectIntakeFormsDialog({
                                 className="min-h-11 text-destructive hover:text-destructive"
                                 disabled={revokeMutation.isPending}
                                 data-testid={`intake-form-revoke-${form.id}`}
-                                onClick={() => setRevokeTarget(form)}
+                                onClick={() => openRevokeDialog(form)}
                               >
                                 {t('revokeBtn')}
                               </Button>
                             </>
                           )}
                         </div>
+                        {rowManualFallback && (
+                          <div
+                            className="w-full space-y-1.5 border-t border-border pt-2.5"
+                            data-testid={`intake-form-manual-copy-box-${form.id}`}
+                          >
+                            <p
+                              id={`intake-manual-copy-hint-${form.id}`}
+                              className="text-xs text-muted-foreground"
+                            >
+                              {t('manualCopyHint')}
+                            </p>
+                            <Input
+                              readOnly
+                              value={rowManualFallback.value}
+                              aria-label={t('manualCopyLabel')}
+                              aria-describedby={`intake-manual-copy-hint-${form.id}`}
+                              data-testid={`intake-form-manual-copy-${form.id}`}
+                              className="min-h-11 font-mono text-xs"
+                              onFocus={(e) => e.currentTarget.select()}
+                            />
+                          </div>
+                        )}
                       </li>
                     );
                   })}
@@ -630,8 +840,7 @@ export function ProjectIntakeFormsDialog({
           open
           onOpenChange={(next) => {
             if (!next) {
-              setEditTarget(null);
-              setEditQuestionsError(null);
+              closeEditDialog();
             }
           }}
         >
@@ -747,7 +956,7 @@ export function ProjectIntakeFormsDialog({
                   variant="outline"
                   className="min-h-11"
                   disabled={updateMutation.isPending}
-                  onClick={() => setEditTarget(null)}
+                  onClick={closeEditDialog}
                 >
                   {tc('cancel')}
                 </Button>
@@ -769,7 +978,7 @@ export function ProjectIntakeFormsDialog({
         <ConfirmDialog
           open
           onOpenChange={(next) => {
-            if (!next) setRevokeTarget(null);
+            if (!next) closeRevokeDialog();
           }}
           destructive
           title={t('revokeConfirmTitle', { title: revokeTarget.title })}

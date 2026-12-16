@@ -13,7 +13,16 @@ import {
   type ProjectTaskAttachment,
   type ProjectTaskCard,
 } from '@ludy/kernel-contract';
-import { act, type ReactNode } from 'react';
+import {
+  act,
+  cloneElement,
+  createContext,
+  isValidElement,
+  useContext,
+  useState,
+  type ReactElement,
+  type ReactNode,
+} from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -115,6 +124,74 @@ vi.mock('@ludy/ui/components/dialog', async () => {
   };
 });
 
+vi.mock('@ludy/ui/components/popover', () => {
+  const PopoverCtx = createContext<{ open: boolean; setOpen: (next: boolean) => void }>({
+    open: false,
+    setOpen: () => undefined,
+  });
+
+  function Popover({
+    open: controlledOpen,
+    onOpenChange,
+    defaultOpen = false,
+    children,
+  }: {
+    open?: boolean;
+    onOpenChange?: (next: boolean) => void;
+    defaultOpen?: boolean;
+    children?: ReactNode;
+  }) {
+    const [uncontrolledOpen, setUncontrolledOpen] = useState(defaultOpen);
+    const open = controlledOpen !== undefined ? controlledOpen : uncontrolledOpen;
+    const setOpen = (next: boolean) => {
+      if (controlledOpen === undefined) setUncontrolledOpen(next);
+      onOpenChange?.(next);
+    };
+    return <PopoverCtx.Provider value={{ open, setOpen }}>{children}</PopoverCtx.Provider>;
+  }
+
+  function PopoverTrigger({
+    render,
+    children,
+    onClick,
+    disabled,
+    ...rest
+  }: {
+    render?: ReactElement<Record<string, unknown>>;
+    children?: ReactNode;
+    onClick?: (e: unknown) => void;
+    disabled?: boolean;
+    [key: string]: unknown;
+  }) {
+    const { open, setOpen } = useContext(PopoverCtx);
+    const handleClick = (e: unknown) => {
+      if (disabled) return;
+      onClick?.(e);
+      setOpen(!open);
+    };
+    if (render && isValidElement(render)) {
+      return cloneElement(render, { ...rest, disabled, onClick: handleClick }, children);
+    }
+    return (
+      <button type="button" disabled={disabled} onClick={handleClick} {...rest}>
+        {children}
+      </button>
+    );
+  }
+
+  function PopoverContent({ children, ...rest }: { children?: ReactNode; [key: string]: unknown }) {
+    const { open } = useContext(PopoverCtx);
+    if (!open) return null;
+    return <div {...rest}>{children}</div>;
+  }
+
+  function PopoverTitle({ children, ...rest }: { children?: ReactNode; [key: string]: unknown }) {
+    return <h3 {...rest}>{children}</h3>;
+  }
+
+  return { Popover, PopoverTrigger, PopoverContent, PopoverTitle };
+});
+
 vi.mock('@tanstack/react-router', async (importOriginal) => {
   const { createElement } = await import('react');
   return {
@@ -150,13 +227,6 @@ const {
 const { EditProjectTaskDialog } = await import('../src/components/project-task-dialog.tsx');
 
 const domHarness = createScopedDomHarness();
-
-function setSelectValue(node: FakeDomNode, nextValue: string): void {
-  for (const opt of node.options) {
-    opt.selected = opt.value === nextValue;
-  }
-  node.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
-}
 
 function clickNode(node: FakeDomNode): void {
   node.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
@@ -823,7 +893,11 @@ describe('Wave 11 Slice 2 UI & SSR (#6340)', () => {
     await renderBoard(false);
     const modeSelect = container.querySelector('[data-testid="list-sub-issues-mode-select"]')!;
     await act(async () => {
-      setSelectValue(modeSelect, 'all');
+      clickNode(modeSelect);
+    });
+    const modeAllOption = container.querySelector('[data-testid="list-sub-issues-mode-option-all"]')!;
+    await act(async () => {
+      clickNode(modeAllOption);
     });
     expect(downBtn('child-a2').disabled).toBe(false);
     await act(async () => {

@@ -12,6 +12,7 @@ declare namespace chrome {
       version: string;
       permissions?: string[];
       optional_permissions?: string[];
+      optional_host_permissions?: string[];
       host_permissions?: string[];
       web_accessible_resources?: Array<{ resources?: string[]; matches?: string[] }>;
       icons?: Record<string, string>;
@@ -37,27 +38,50 @@ declare namespace chrome {
     const local: Area;
     // Kept in memory for the browser session, readable by the extension's own pages only (not by content scripts).
     const session: Area;
+    const onChanged: {
+      addListener(listener: (changes: Record<string, { oldValue?: unknown; newValue?: unknown }>, areaName: string) => void): void;
+    };
   }
   namespace identity {
     function launchWebAuthFlow(details: { url: string; interactive: boolean }): Promise<string | undefined>;
     function getRedirectURL(path?: string): string;
   }
   namespace permissions {
-    function contains(request: { permissions?: string[]; origins?: string[] }): Promise<boolean>;
-    function request(request: { permissions?: string[]; origins?: string[] }): Promise<boolean>;
-    function remove(request: { permissions?: string[]; origins?: string[] }): Promise<boolean>;
+    interface Permissions {
+      permissions?: string[];
+      origins?: string[];
+    }
+    function contains(request: Permissions): Promise<boolean>;
+    function request(request: Permissions): Promise<boolean>;
+    function remove(request: Permissions): Promise<boolean>;
+    const onAdded: { addListener(listener: (permissions: Permissions) => void): void };
+    const onRemoved: { addListener(listener: (permissions: Permissions) => void): void };
   }
   namespace tabs {
     interface Tab {
       id?: number;
       url?: string;
       title?: string;
+      active?: boolean;
+      windowId?: number;
     }
-    function query(query: { active: boolean; currentWindow: boolean }): Promise<Tab[]>;
+    function query(query: { active: boolean; currentWindow?: boolean; lastFocusedWindow?: boolean }): Promise<Tab[]>;
     function create(properties: { url: string }): Promise<Tab>;
     // The tab of the extension page that asks, and closing a tab: neither needs the `tabs` permission.
     function getCurrent(): Promise<Tab | undefined>;
     function remove(tabId: number): Promise<void>;
+    const onUpdated: {
+      addListener(listener: (tabId: number, changeInfo: { url?: string; title?: string; status?: string }, tab: Tab) => void): void;
+    };
+    const onActivated: {
+      addListener(listener: (activeInfo: { tabId: number; windowId: number }) => void): void;
+    };
+  }
+  namespace windows {
+    const WINDOW_ID_NONE: number;
+    const onFocusChanged: {
+      addListener(listener: (windowId: number) => void): void;
+    };
   }
   namespace scripting {
     interface InjectionResult<T = unknown> {
