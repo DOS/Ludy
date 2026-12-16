@@ -71,6 +71,36 @@ describe('a currency word is a word: the check looks far enough to see what foll
   });
 });
 
+describe('many amounts in one source (#9232)', () => {
+  const amounts = (n: number, sep: string): string => Array.from({ length: n }, (_, i) => `${i + 1} 050 123 456 đồng`).join(sep);
+
+  it('reads twelve different amounts with a currency word, separated by semicolons, commas or brackets, as no number', () => {
+    for (const sep of ['; ', ', ', ' (ok) ', ' / ']) {
+      for (const n of [3, 8, 9, 12, 40]) expect(phonePiecesIn([amounts(n, sep)]).size, `${n} amounts, "${sep}"`).toBe(0);
+    }
+  });
+
+  it('keeps the number that stands between many amounts, and the same run once as a number and once as an amount', () => {
+    const middle = `${amounts(10, '; ')}; Phòng 12 0901 234 567; ${amounts(10, '; ')}`;
+    expect(phonePiecesIn([middle]).has('0901234567')).toBe(true);
+    const twice = `${amounts(9, '; ')}; gọi 3 090 123 456; tổng 3 090 123 456 đồng`;
+    expect(phonePiecesIn([twice]).has('090123456')).toBe(true);
+  });
+
+  it('keeps a hotline next to each of many amounts, and drops an amount that looks like a hotline', () => {
+    const hot = Array.from({ length: 12 }, (_, i) => `Tổng đài 1900 ${6000 + i}, ${i + 1} 050 123 456 đồng`).join('; ');
+    expect(phonePiecesIn([hot]).has('19006005')).toBe(true);
+    const sums = Array.from({ length: 12 }, (_, i) => `doanh thu 1900 ${1000 + i * 1000} đồng`).join('; ');
+    expect(phonePiecesIn([`Giao hàng miễn phí; ${sums}`]).has('19001000')).toBe(false);
+  });
+
+  it('stays linear with a thousand amounts', () => {
+    const started = Date.now();
+    phonePiecesIn([amounts(2000, '; ')]);
+    expect(Date.now() - started).toBeLessThan(800);
+  });
+});
+
 describe('the work is linear in the text', () => {
   it('takes a 60 KB source of runs the reading changes (a figure, a slash, a bracket or a letter O next to them) in a moment', () => {
     for (const unit of ['5/6x ', 'O5x ', '(5)6x ', '5/6 x ', '1 050 123 456 1.500.000 đ ', '1 000 00 x 1 000 000 x ']) {
