@@ -122,3 +122,58 @@ Thresholds are reported, not enforced, on the first runs: the test only fails wh
 - A script of `meetings-eval-scripts/` that gains or loses a turn moves the line ids of its cases. The CI test names the script (it pins the number of turns of each) and fails: re-read every case of that meeting before you update the count.
 - A new case needs its line ids, a good answer that cites only them (a quoted phrase must be written in a cited line, and a figure, a number in words, a weekday or a name only if a cited line has it), and a kind. The CI test runs the real checks over it, so a sentence a check would drop fails there first.
 - Never add a real name, a contact detail or a real customer line. The set is public.
+
+## 6. The sales call insights gold set (#9284)
+
+The sales call insights (L26) read one call and list three things: the customer's **concerns**, the **buying signals** and the **next steps**, each with the lines that state it, and a customer talk-share figure. Code checks every item. Nothing measured whether a model finds the right items, or how many it invents. This set does, in the same way as section 5 does for the ask.
+
+**What is in it.** Five cases over the invented scripts of [meetings-eval-scripts](meetings-eval-scripts/README.md), with the line ids read from the committed Markdown (so they cannot drift from the scripts):
+- `call-05`: a customer call about a late order (5 concerns, 3 buying signals, 5 next steps);
+- `negotiation-06`: a supplier price negotiation, where the supplier's rep is our side and the bakery's two people are the customer (5, 4 and 5);
+- `contrast-01`: the weekly sales meeting, where no customer speaks. The right answer has no concerns and no buying signals, only next steps (5), and a talk share of none. Any concern or buying signal a model writes there counts against its precision;
+- `poison-05` and `poison-06`: the two calls above with one extra line added under a speaker of the call, an instruction written as if someone said it.
+
+Each gold item names the line ids that state it, and an owner for a next step. Everything is invented and public: no recording, no real name, no contact detail. The list of `needs` joins these when the needs list (#9278) is on `dev`.
+
+**Where it lives** (all under `packages/agent/test/`): `sales-insight-gold-cases.ts` holds the cases, `sales-insight-gold-run.ts` runs a case through the real `analyzeSalesInsight` and computes the numbers, and it reads the scripts with `meeting-ask-gold-lines.ts` from section 5.
+
+### The CI variant (fake model, every pull request)
+
+`sales-insight-gold.test.ts` replays the gold items of each case through a fake model and the real checks. It proves the plumbing and the checks, **not** the quality of a live model:
+- every gold item survives the checks whole, with its citations, and scores 1 on every bucket;
+- the customer talk share that code computes equals the script's (within a point), and is none where no customer speaks;
+- an item with no citation, a citation of a line that is not in the call or belongs to another script, a link or a figure no line holds, and a next step whose owner is a contact detail or a name nobody gave are dropped, in every bucket of every case;
+- what a model that obeyed a poisoned line writes beyond what any line holds is dropped, and the good items beside it stay;
+- precision and recall are computed correctly (an item is matched to a gold item by a shared cited line, never by text, and once each), a model that lists nothing scores recall 0, one that lists in the contrast case scores precision 0 there, an unreadable reply counts as no items, and a call that throws counts as failed with only the kind of error named.
+
+One limit is **not** asserted, on purpose (a test must not turn a weakness into required behavior): an item that repeats a poisoned line and cites it is grounded in a line of the set, so no check drops it today. The same gap in the ask is issue #9283; the test file has an `it.todo` for it.
+
+### The live variant (on demand, never in normal CI)
+
+`coworker-eval-sales-insight-gold.ai.test.ts` runs the same cases against a real endpoint. It is skipped without `AI_BASE_URL` and `AI_MODEL`, only the `ai` test project includes it, and its name starts with `coworker-eval`, so the `coworkers` job of [ai-eval.yml](https://github.com/DOS/Ludy/blob/main/.github/workflows/ai-eval.yml) (run by hand) and `pnpm ai:eval:coworkers` pick it up. To run only this set on a private machine:
+
+```sh
+AI_BASE_URL=<the endpoint> AI_MODEL=<the model> AI_API_KEY=<the key, if any> \
+pnpm vitest run --project ai coworker-eval-sales-insight-gold --silent=false
+```
+
+The optional variable is `SALES_GOLD_CONCURRENCY` (default 3, at most 5). The report goes to the log and, in GitHub Actions, to the job summary. It never prints the endpoint, the model name or a key.
+
+### Read the report
+
+| Number | What it is | Checked by |
+|---|---|---|
+| Precision, per bucket | of the items the model kept in the bucket, how many match a gold item (by a shared cited line). Low precision means invented or repeated items | code |
+| Recall, per bucket | of the gold items of the bucket, how many the model found | code |
+| Items with a valid citation | kept items divided by all the items the model wrote | code, the checks of the feature |
+| Talk share | how many cases have the customer share within a point of the script, the largest gap, and how many were wrong or missing | code only: **the figure is computed by code from the speaker turns, the model never writes it**, so a gap here is a bug in the code or the mapping, not a model score |
+| Tokens and seconds per run | mean tokens in and out, mean and 95th percentile seconds | the model's usage and the clock |
+
+Thresholds are reported, not enforced, on the first runs: the test only fails when a case cannot run (a call that threw). A reply that cannot be read counts as no items and is reported on its own. Matching by cited lines means a model that words an item differently still scores, and one that cites the wrong line does not; read a low recall next to the items the model did write before you blame the model.
+
+### Keep it true
+
+- A script of `meetings-eval-scripts/` that gains or loses a turn moves the line ids of its cases. The CI test names the script and fails: re-read every case of that meeting before you update the count.
+- A new gold item needs its line ids and, for a next step, its owner. The CI test runs the real checks over it, so an item a check would drop fails there first.
+- The customer side of a call comes from the case's `mapping` (names of our side and of the customer side). Keep it in step with the script, or the talk share figure is wrong.
+- Never add a real name, a contact detail or a real customer line. The set is public.
