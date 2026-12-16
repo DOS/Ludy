@@ -1499,7 +1499,7 @@ export function MyWorkPage() {
     refetchInterval,
     placeholderData: keepPreviousData,
   });
-  const isListTransitioning = view === 'calendar' ? calendarQuery.isPlaceholderData : list.isPlaceholderData;
+  const isListTransitioning = list.isPlaceholderData || (needsCalendarData && calendarQuery.isPlaceholderData);
   const calendarConnectionsQuery = useQuery({
     ...orpc.calendar.connections.queryOptions(),
     enabled: needsCalendarData,
@@ -1689,7 +1689,9 @@ export function MyWorkPage() {
     return activeSlugRef.current === originSlug;
   };
   const quickUpdatePreFullRef = useRef<WeakMap<object, Todo>>(new WeakMap());
-  const callMetaByVarRef = useRef<WeakMap<object, { originSlug: string; wasDirty?: boolean }>>(new WeakMap());
+  const callMetaByVarRef = useRef<
+    WeakMap<object, { originSlug: string; wasDirty?: boolean; completeRpcQueued?: boolean; onCompleteRpcQueued?: () => void }>
+  >(new WeakMap());
   const todoRpcChainRef = useRef<Map<string, Promise<unknown>>>(new Map());
   const todoCacheKeys = useMemo(
     () => ({
@@ -1717,7 +1719,7 @@ export function MyWorkPage() {
           originClient.notes.todos.reorder({ todoId: v.todoId, place: v.place, anchorId: v.anchorId }),
         );
       }
-      return runSerializedTodoBatchRpc(todoRpcChainRef.current, originSlug, [v.todoId], () => {
+      const rpcPromise = runSerializedTodoBatchRpc(todoRpcChainRef.current, originSlug, [v.todoId], () => {
         switch (v.what) {
           case 'complete':
             return originClient.notes.todos.complete({ todoId: v.todoId });
@@ -1727,6 +1729,11 @@ export function MyWorkPage() {
             return originClient.notes.todos.restore({ todoId: v.todoId });
         }
       });
+      if (meta) {
+        meta.completeRpcQueued = true;
+        meta.onCompleteRpcQueued?.();
+      }
+      return rpcPromise;
     },
     onMutate: async (v) => {
       const originSlug = slug;
@@ -1756,6 +1763,7 @@ export function MyWorkPage() {
       let resolveComplete: ((res: TodoCompleteResult | null) => void) | undefined;
 
       if (handle && v.what === 'complete') {
+        const completeMeta = callMetaByVarRef.current.get(v);
         const completeOutcome = new Promise<TodoCompleteResult | null>((resolve) => {
           resolveComplete = resolve;
         });
@@ -1770,28 +1778,44 @@ export function MyWorkPage() {
           doneLabel,
           t('undoneToast', { title: v.title }),
           async () => {
-            let undoHandle: TodoTxHandle | null | undefined;
-            if (isSameOrgSession(originEpoch, undoSlug)) {
-              const undoNow = new Date();
-              undoHandle = await enqueueTodoTx(queryClient, todoCacheKeys, {
-                detailTodoIds: [v.todoId],
-                dirtyTodoIds: [v.todoId],
-                apply: () => applyOptimisticTodoReopen(queryClient, todoCacheKeys, v.todoId, undoNow, capturedTodo),
-              });
-            }
-            try {
-              const completed = await completeOutcome;
-              if (!completed) {
-                if (isSameOrgSession(originEpoch, undoSlug)) rollbackTodoTx(queryClient, undoHandle);
-                return false;
-              }
-              await runSerializedTodoBatchRpc(todoRpcChainRef.current, undoSlug, [v.todoId], () =>
-                clientForOrg(undoSlug).notes.todos.reopen({
+            // Reserve the serialized RPC queue slot synchronously on click before enqueueTodoTx or completeOutcome awaits.
+            const enqueueReopenRpc = () =>
+              runSerializedTodoBatchRpc(todoRpcChainRef.current, undoSlug, [v.todoId], async () => {
+                const completed = await completeOutcome;
+                if (!completed) return false;
+                await clientForOrg(undoSlug).notes.todos.reopen({
                   todoId: v.todoId,
                   ...(completed.nextTodoId ? { undoNextTodoId: completed.nextTodoId } : {}),
-                }),
-              );
-              return true;
+                });
+                return true;
+              });
+            let reopenPromise: Promise<boolean>;
+            if (!completeMeta || completeMeta.completeRpcQueued) {
+              reopenPromise = enqueueReopenRpc();
+            } else {
+              reopenPromise = new Promise<boolean>((resolve, reject) => {
+                completeMeta.onCompleteRpcQueued = () => {
+                  enqueueReopenRpc().then(resolve, reject);
+                };
+              });
+            }
+            void reopenPromise.catch(() => undefined);
+
+            let undoHandle: TodoTxHandle | null | undefined;
+            try {
+              if (isSameOrgSession(originEpoch, undoSlug)) {
+                const undoNow = new Date();
+                undoHandle = await enqueueTodoTx(queryClient, todoCacheKeys, {
+                  detailTodoIds: [v.todoId],
+                  dirtyTodoIds: [v.todoId],
+                  apply: () => applyOptimisticTodoReopen(queryClient, todoCacheKeys, v.todoId, undoNow, capturedTodo),
+                });
+              }
+              const didReopen = await reopenPromise;
+              if (!didReopen && isSameOrgSession(originEpoch, undoSlug)) {
+                rollbackTodoTx(queryClient, undoHandle);
+              }
+              return didReopen;
             } catch (undoError) {
               if (isSameOrgSession(originEpoch, undoSlug)) rollbackTodoTx(queryClient, undoHandle);
               throw undoError;
@@ -3927,7 +3951,7 @@ export function MyWorkPage() {
           ) : list.error || (view === 'calendar' && calendarQuery.error) ? (
             <ErrorText>{errorMessage(list.error ?? calendarQuery.error)}</ErrorText>
           ) : view === 'calendar' ? (
-            <div className="space-y-4" data-testid="my-work-calendar-view">
+            <div className={cn('space-y-4 transition-opacity motion-reduce:transition-none', isListTransitioning && 'opacity-70')} data-testid="my-work-calendar-view">
               <MyWorkCalendarSyncBar
                 slug={slug}
                 connections={externalConnections}
@@ -3957,16 +3981,16 @@ export function MyWorkPage() {
                 teamTasks={filtered.tasks}
                 writer={writer}
                 projectsActive={projectsActive}
-                timeblockPending={timeblockMutation.isPending || focusBlockMutation.isPending || calendarQuery.isPlaceholderData}
-                untimeblockPending={untimeblockMutation.isPending || calendarQuery.isPlaceholderData}
+                timeblockPending={timeblockMutation.isPending || focusBlockMutation.isPending || isListTransitioning}
+                untimeblockPending={untimeblockMutation.isPending || isListTransitioning}
                 creatingMeetingPrepId={creatingMeetingPrepId}
                 onTimeblockTodo={(v) =>
-                  !calendarQuery.isPlaceholderData && !isOptimisticTodoId(v.todoId) && timeblockMutation.mutate(v)
+                  !isListTransitioning && !isOptimisticTodoId(v.todoId) && timeblockMutation.mutate(v)
                 }
                 onUntimeblockTodo={(v) =>
-                  !calendarQuery.isPlaceholderData && !isOptimisticTodoId(v.todoId) && untimeblockMutation.mutate(v)
+                  !isListTransitioning && !isOptimisticTodoId(v.todoId) && untimeblockMutation.mutate(v)
                 }
-                onCreateTimeblockedTodo={(v) => focusBlockMutation.mutate(v)}
+                onCreateTimeblockedTodo={(v) => !isListTransitioning && focusBlockMutation.mutate(v)}
                 onOpenEditTimeblock={(todo, fallbackDay, fallbackTime) => {
                   if (isListTransitioning || isOptimisticTodoId(todo.id)) return;
                   timeblockMutation.reset();
@@ -3978,8 +4002,14 @@ export function MyWorkPage() {
                     durationMinutes: todo.durationMinutes ?? 30,
                   });
                 }}
-                onScheduleTeamTask={(item) => openTeamTaskFocusBlock(item)}
-                onOpenMeetingPrep={(item) => meetingPrepMutation.mutate(item)}
+                onScheduleTeamTask={(item) => {
+                  if (isListTransitioning) return;
+                  openTeamTaskFocusBlock(item);
+                }}
+                onOpenMeetingPrep={(item) => {
+                  if (isListTransitioning) return;
+                  meetingPrepMutation.mutate(item);
+                }}
               />
             </div>
           ) : view === 'upcoming' && upcoming ? (
@@ -4635,6 +4665,7 @@ export function MyWorkPage() {
             items={splitRailItems}
             unscheduledTodos={unscheduledTodos}
             loading={calendarQuery.isPending}
+            transitioning={isListTransitioning}
             error={calendarQuery.error}
             writer={writer}
             vyOpen={vyOpen}
@@ -4679,8 +4710,14 @@ export function MyWorkPage() {
                 durationMinutes: todo.durationMinutes ?? 30,
               });
             }}
-            onScheduleTeamTask={openTeamTaskFocusBlock}
-            onOpenMeetingPrepNote={(item) => meetingPrepMutation.mutate(item)}
+            onScheduleTeamTask={(item) => {
+              if (isListTransitioning) return;
+              openTeamTaskFocusBlock(item);
+            }}
+            onOpenMeetingPrepNote={(item) => {
+              if (isListTransitioning) return;
+              meetingPrepMutation.mutate(item);
+            }}
             creatingMeetingPrepId={creatingMeetingPrepId}
             onOpenVyPlanner={() => setVyOpen(true)}
           />
@@ -4805,7 +4842,7 @@ export function MyWorkPage() {
       />
       <TimeblockDialog
         state={timeblockPrompt}
-        pending={timeblockMutation.isPending || untimeblockMutation.isPending || focusBlockMutation.isPending}
+        pending={isListTransitioning || timeblockMutation.isPending || untimeblockMutation.isPending || focusBlockMutation.isPending}
         error={timeblockMutation.error ?? untimeblockMutation.error ?? focusBlockMutation.error}
         onChange={(patch) =>
           setTimeblockPrompt((cur) => {
@@ -4819,9 +4856,9 @@ export function MyWorkPage() {
           untimeblockMutation.reset();
           focusBlockMutation.reset();
         }}
-        onSave={(v) => timeblockMutation.mutate(v)}
-        onCreateFocusBlock={(v) => focusBlockMutation.mutate(v)}
-        onClear={(v) => untimeblockMutation.mutate(v)}
+        onSave={(v) => !isListTransitioning && timeblockMutation.mutate(v)}
+        onCreateFocusBlock={(v) => !isListTransitioning && focusBlockMutation.mutate(v)}
+        onClear={(v) => !isListTransitioning && untimeblockMutation.mutate(v)}
       />
       {writer && (
         <TodoFeedDialog

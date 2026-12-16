@@ -1881,6 +1881,221 @@ describe('Wave 22 Slice 2 (#9215): My Work 0ms optimistic UI, rollback & keepPre
     expect(testState.client.getQueryData<MyWork>(k1Key)?.todos.map((t) => t.id)).toEqual(['iso-2']);
     expect(testState.client.getQueryData<MyWork>(k2Key)?.todos.map((t) => t.id)).toEqual(['iso-2']);
   });
+
+  it('locks Calendar controls and callbacks while list filter placeholderData transitions (#9215)', async () => {
+    const tUnsched = makeTodo({
+      id: 'todo-cal-unsched',
+      title: 'Việc chưa xếp giờ A',
+      priority: 2,
+      group: 'today',
+      dueOn: TEST_TODAY,
+    });
+    const tSched = makeTodo({
+      id: 'todo-cal-sched',
+      title: 'Việc đã xếp giờ A',
+      priority: 1,
+      group: 'today',
+      dueOn: TEST_TODAY,
+      dueTime: '09:00',
+      durationMinutes: 30,
+      calendarEventId: 'cal-evt-1',
+    });
+    seedMyWork({ todos: [tUnsched, tSched] });
+    const list1Pending = createDeferred<MyWork>();
+    testState.queryHandlers.set('notes.todos.myWork', (raw) => {
+      const inp = raw as { listId?: string } | undefined;
+      if (inp?.listId === 'list-1') return list1Pending.promise;
+      return Promise.resolve({
+        todos: [tUnsched, tSched],
+        tasks: [],
+        tasksTruncated: false,
+        projectsAvailable: true,
+        noSeatHint: false,
+      });
+    });
+    testState.queryHandlers.set('calendar.get', () => Promise.resolve({ events: [] }));
+    testState.queryHandlers.set('calendar.connections', () => Promise.resolve([]));
+    testState.queryHandlers.set('notes.todos.feed.get', () => Promise.resolve(null));
+    testState.queryHandlers.set('meetings.agenda.list', () => Promise.resolve({ events: [] }));
+
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(wrapApp(<MyWorkPage />));
+    });
+    await act(async () => {
+      container.querySelector('[data-testid="my-work-tab-calendar"]')!.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    await flushMicrotasks();
+
+    expect(container.querySelector('[data-testid="calendar-quick-preset-todo-cal-unsched-30"]')?.disabled).toBe(false);
+    expect(container.querySelector('[data-testid="calendar-open-timeblock-todo-cal-unsched"]')?.disabled).toBe(false);
+    expect(container.querySelector('[data-testid="calendar-duration-trigger-todo-cal-sched"]')?.disabled).toBe(false);
+    expect(container.querySelector('[data-testid="calendar-edit-timeblock-todo-cal-sched"]')?.disabled).toBe(false);
+    expect(container.querySelector('[data-testid="calendar-untimeblock-todo-cal-sched"]')?.disabled).toBe(false);
+
+    // Switch to uncached list-1 while calendarQuery itself stays unchanged (not placeholder): list.isPlaceholderData must lock all calendar writes.
+    const mobileListSelect = container.querySelector('[data-testid="my-work-mobile-list-select"]')!;
+    await act(async () => {
+      for (const opt of mobileListSelect.querySelectorAll('option')) opt.selected = opt.value === 'list-1';
+      mobileListSelect.value = 'list-1';
+      mobileListSelect.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+
+    expect(container.querySelector('[aria-busy="true"]')).toBeNull();
+    const quickPresetBtn = container.querySelector('[data-testid="calendar-quick-preset-todo-cal-unsched-30"]');
+    const slotOpenBtn = container.querySelector('[data-testid="calendar-open-timeblock-todo-cal-unsched"]');
+    const durationBtn = container.querySelector('[data-testid="calendar-duration-trigger-todo-cal-sched"]');
+    const editBtn = container.querySelector('[data-testid="calendar-edit-timeblock-todo-cal-sched"]');
+    const untimeBtn = container.querySelector('[data-testid="calendar-untimeblock-todo-cal-sched"]');
+    expect(quickPresetBtn?.disabled).toBe(true);
+    expect(slotOpenBtn?.disabled).toBe(true);
+    expect(durationBtn?.disabled).toBe(true);
+    expect(editBtn?.disabled).toBe(true);
+    expect(untimeBtn?.disabled).toBe(true);
+
+    await act(async () => {
+      quickPresetBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      editBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      untimeBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+    expect(testState.calls.some((c) => c.route === 'notes.todos.timeblock' || c.route === 'notes.todos.untimeblock')).toBe(false);
+
+    const list1Todo = makeTodo({
+      id: 'todo-cal-list1',
+      title: 'Việc thuộc danh sách B',
+      listId: 'list-1',
+      priority: 2,
+      group: 'today',
+      dueOn: TEST_TODAY,
+    });
+    await act(async () => {
+      list1Pending.resolve({
+        todos: [list1Todo],
+        tasks: [],
+        tasksTruncated: false,
+        projectsAvailable: true,
+        noSeatHint: false,
+      });
+    });
+    await flushMicrotasks();
+
+    expect(container.querySelector('[data-testid="calendar-quick-preset-todo-cal-unsched-30"]')).toBeNull();
+    expect(container.querySelector('[data-testid="calendar-quick-preset-todo-cal-list1-30"]')?.disabled).toBe(false);
+  });
+
+  it('reserves Undo reopen queue slot synchronously so complete -> undo -> complete keeps FIFO server order (#9215)', async () => {
+    const todo1 = makeTodo({ id: 'todo-1', title: 'Nộp tờ khai GTGT', priority: 1, group: 'today', dueOn: TEST_TODAY });
+    const todo2 = makeTodo({ id: 'todo-2', title: 'Gọi khách hàng', priority: 3, group: 'today', dueOn: TEST_TODAY });
+    seedMyWork({ todos: [todo1, todo2] });
+
+    const comp1 = createDeferred<{ status: 'done'; nextTodoId: null }>();
+    const comp2 = createDeferred<{ status: 'done'; nextTodoId: null }>();
+    const reopen1 = createDeferred<{ status: 'open' }>();
+    let completeCount = 0;
+    let serverTodo1Done = false;
+
+    testState.mutationHandlers.set('notes.todos.complete', () => {
+      completeCount += 1;
+      const defer = completeCount === 1 ? comp1 : comp2;
+      return defer.promise.then((res) => {
+        serverTodo1Done = true;
+        return res;
+      });
+    });
+    testState.mutationHandlers.set('notes.todos.reopen', () =>
+      reopen1.promise.then((res) => {
+        serverTodo1Done = false;
+        return res;
+      }),
+    );
+    testState.queryHandlers.set('notes.todos.myWork', () =>
+      Promise.resolve({
+        todos: serverTodo1Done ? [todo2] : [todo1, todo2],
+        tasks: [],
+        tasksTruncated: false,
+        projectsAvailable: true,
+        noSeatHint: false,
+      }),
+    );
+
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(wrapApp(<MyWorkPage />));
+    });
+
+    // 1) Click Complete #1 (stays in flight).
+    const chk1 = container.querySelector('[data-todo-id="todo-1"]')?.querySelector('[data-testid="todo-priority-checkbox"]');
+    expect(chk1).not.toBeNull();
+    await act(async () => {
+      chk1!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+    expect(container.querySelector('[data-todo-id="todo-1"]')).toBeNull();
+    expect(completeCount).toBe(1);
+
+    const undoToast = currentToasts().find((t) => t.action?.label === 'Hoàn tác');
+    expect(undoToast).toBeDefined();
+
+    // 2) Click Undo while Complete #1 is still in flight -> restores row optimistically and reserves reopen queue slot immediately.
+    await act(async () => {
+      runToastAction(undoToast!.id);
+    });
+    await flushMicrotasks();
+    const chk2 = container.querySelector('[data-todo-id="todo-1"]')?.querySelector('[data-testid="todo-priority-checkbox"]');
+    expect(chk2).not.toBeNull();
+
+    // 3) Click Complete #2 on the reopened row while Complete #1 is still pending -> must queue BEHIND Undo reopen!
+    await act(async () => {
+      chk2!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+    expect(container.querySelector('[data-todo-id="todo-1"]')).toBeNull();
+    expect(testState.calls.map((c) => c.route)).toEqual(['notes.todos.complete']);
+
+    // 4) Resolve Complete #1 -> Undo reopen fires next, while Complete #2 still waits behind Undo reopen!
+    await act(async () => {
+      comp1.resolve({ status: 'done', nextTodoId: null });
+    });
+    await flushMicrotasks();
+    expect(testState.calls.map((c) => c.route)).toEqual(['notes.todos.complete', 'notes.todos.reopen']);
+    expect(container.querySelector('[data-todo-id="todo-1"]')).toBeNull();
+
+    // 5) Resolve Undo reopen -> Complete #2 fires strictly last!
+    await act(async () => {
+      reopen1.resolve({ status: 'open' });
+    });
+    await flushMicrotasks();
+    expect(testState.calls.map((c) => c.route)).toEqual([
+      'notes.todos.complete',
+      'notes.todos.reopen',
+      'notes.todos.complete',
+    ]);
+
+    // 6) Resolve Complete #2 -> refresh confirms serverTodo1Done === true and todo-1 stays completed.
+    await act(async () => {
+      comp2.resolve({ status: 'done', nextTodoId: null });
+    });
+    await flushMicrotasks();
+    expect(serverTodo1Done).toBe(true);
+    expect(container.querySelector('[data-todo-id="todo-1"]')).toBeNull();
+  });
 });
 
 function makeCommsChannel(overrides: Partial<ProjectCommsChannelItem> = {}): ProjectCommsChannelItem {

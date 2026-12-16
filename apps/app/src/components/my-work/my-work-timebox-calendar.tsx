@@ -436,7 +436,7 @@ export function EmptySlotSchedulePanel({
                     disabled={pending || isOptimistic}
                     data-testid={`timebox-slot-pick-todo-${todo.id}`}
                     onClick={() => {
-                      if (!isOptimistic) onPickTodo(todo, durationMinutes);
+                      if (!pending && !isOptimistic) onPickTodo(todo, durationMinutes);
                     }}
                     className="w-full justify-start truncate text-left text-xs font-normal"
                   >
@@ -895,10 +895,11 @@ export function MyWorkTimeboxCalendar({
               type="button"
               size="sm"
               variant="outline"
+              disabled={timeblockPending}
               className="gap-1 max-md:min-h-11"
               aria-label={t('calendar.scheduleFocusBlockAria', { title: item.title ?? taskTitleText(item.task) })}
               data-testid={`calendar-focus-block-${item.task.id}`}
-              onClick={() => onScheduleTeamTask(item)}
+              onClick={() => !timeblockPending && onScheduleTeamTask(item)}
             >
               <ProjectIcon name="calendar" className="size-3.5" />
               {t('calendar.scheduleFocusBlock')}
@@ -934,7 +935,7 @@ export function MyWorkTimeboxCalendar({
                 currentDuration={item.durationMinutes}
                 pending={timeblockPending || isOptimistic}
                 onSelectDuration={(minutes) => {
-                  if (isOptimistic) return;
+                  if (timeblockPending || isOptimistic) return;
                   onTimeblockTodo({
                     todoId: item.todo!.id,
                     revision: item.todo!.revision,
@@ -948,11 +949,11 @@ export function MyWorkTimeboxCalendar({
                 type="button"
                 size="sm"
                 variant="outline"
-                disabled={isOptimistic}
+                disabled={timeblockPending || isOptimistic}
                 className="max-md:min-h-11"
                 data-testid={`calendar-edit-timeblock-${item.todo.id}`}
                 onClick={() => {
-                  if (!isOptimistic) onOpenEditTimeblock(item.todo!, day, item.startTime);
+                  if (!timeblockPending && !isOptimistic) onOpenEditTimeblock(item.todo!, day, item.startTime);
                 }}
               >
                 {t('timeblock.button')}
@@ -965,7 +966,7 @@ export function MyWorkTimeboxCalendar({
                 disabled={untimeblockPending || isOptimistic}
                 data-testid={`calendar-untimeblock-${item.todo.id}`}
                 onClick={() => {
-                  if (isOptimistic) return;
+                  if (untimeblockPending || isOptimistic) return;
                   onUntimeblockTodo({
                     todoId: item.todo!.id,
                     revision: item.todo!.revision,
@@ -1023,9 +1024,9 @@ export function MyWorkTimeboxCalendar({
         data-testid={`calendar-item-${item.source}`}
         data-block-id={item.id}
         data-conflict={conflict ? 'true' : undefined}
-        draggable={Boolean(todo && writer && !isResizingThis && !isTodoOptimistic)}
+        draggable={Boolean(todo && writer && !isResizingThis && !isTodoOptimistic && !timeblockPending)}
         onDragStart={(e) => {
-          if (!todo || !writer || resizeSessionRef.current || isTodoOptimistic) {
+          if (!todo || !writer || resizeSessionRef.current || isTodoOptimistic || timeblockPending) {
             e.preventDefault();
             return;
           }
@@ -1104,7 +1105,7 @@ export function MyWorkTimeboxCalendar({
                     currentDuration={effectiveDuration}
                     pending={timeblockPending || isTodoOptimistic}
                     onSelectDuration={(minutes) => {
-                      if (isTodoOptimistic) return;
+                      if (timeblockPending || isTodoOptimistic) return;
                       onTimeblockTodo({
                         todoId: todo.id,
                         revision: todo.revision,
@@ -1121,12 +1122,12 @@ export function MyWorkTimeboxCalendar({
                       type="button"
                       size="icon-xs"
                       variant="ghost"
-                      disabled={isTodoOptimistic}
+                      disabled={timeblockPending || isTodoOptimistic}
                       aria-label={`${t('timeblock.button')}: ${todo.title}`}
                       data-testid={`calendar-edit-timeblock-${todo.id}`}
                       onClick={(e) => {
                         e.stopPropagation();
-                        if (!isTodoOptimistic) onOpenEditTimeblock(todo, day, item.startTime);
+                        if (!timeblockPending && !isTodoOptimistic) onOpenEditTimeblock(todo, day, item.startTime);
                       }}
                       className="text-muted-foreground hover:text-foreground"
                     >
@@ -1141,7 +1142,7 @@ export function MyWorkTimeboxCalendar({
                       data-testid={`calendar-untimeblock-${todo.id}`}
                       onClick={(e) => {
                         e.stopPropagation();
-                        if (isTodoOptimistic) return;
+                        if (untimeblockPending || isTodoOptimistic) return;
                         onUntimeblockTodo({
                           todoId: todo.id,
                           revision: todo.revision,
@@ -1176,9 +1177,10 @@ export function MyWorkTimeboxCalendar({
                     type="button"
                     size="xs"
                     variant="outline"
+                    disabled={timeblockPending}
                     aria-label={t('calendar.scheduleFocusBlockAria', { title: item.title ?? taskTitleText(item.task) })}
                     data-testid={`calendar-focus-block-${item.task.id}`}
-                    onClick={() => onScheduleTeamTask(item)}
+                    onClick={() => !timeblockPending && onScheduleTeamTask(item)}
                     className="h-6 gap-1 px-1.5 text-xs"
                   >
                     <ProjectIcon name="calendar" className="size-3" />
@@ -1613,9 +1615,9 @@ export function MyWorkTimeboxCalendar({
                     <li
                       key={todo.id}
                       data-testid={`calendar-unscheduled-${todo.id}`}
-                      draggable={writer && !isOptimistic}
+                      draggable={writer && !isOptimistic && !timeblockPending}
                       onDragStart={(e) => {
-                        if (!writer || isOptimistic) return;
+                        if (!writer || isOptimistic || timeblockPending) return;
                         handleDragStartPayload(e, {
                           kind: 'todo',
                           todoId: todo.id,
@@ -1626,8 +1628,8 @@ export function MyWorkTimeboxCalendar({
                       onDragEnd={handleDragEnd}
                       className={cn(
                         'space-y-2 px-3 py-2.5',
-                        writer && !isOptimistic && 'cursor-grab active:cursor-grabbing',
-                        isOptimistic && 'opacity-70',
+                        writer && !isOptimistic && !timeblockPending && 'cursor-grab active:cursor-grabbing',
+                        (isOptimistic || timeblockPending) && 'opacity-70',
                       )}
                     >
                       <div className="flex items-start gap-2">
@@ -1665,7 +1667,7 @@ export function MyWorkTimeboxCalendar({
                               aria-label={`${t('calendar.minutesShort', { minutes })} - ${todo.title}`}
                               data-testid={`calendar-quick-preset-${todo.id}-${minutes}`}
                               onClick={() => {
-                                if (isOptimistic) return;
+                                if (timeblockPending || isOptimistic) return;
                                 onTimeblockTodo({
                                   todoId: todo.id,
                                   revision: todo.revision,
@@ -1725,8 +1727,9 @@ export function MyWorkTimeboxCalendar({
                     <li
                       key={task.id}
                       data-testid={`calendar-unscheduled-task-${task.id}`}
-                      draggable={writer}
+                      draggable={writer && !timeblockPending}
                       onDragStart={(e) => {
+                        if (!writer || timeblockPending) return;
                         handleDragStartPayload(e, {
                           kind: 'team_task',
                           taskId: task.id,
@@ -1735,7 +1738,11 @@ export function MyWorkTimeboxCalendar({
                         });
                       }}
                       onDragEnd={handleDragEnd}
-                      className="flex items-center justify-between gap-2 px-3 py-2 cursor-grab active:cursor-grabbing"
+                      className={cn(
+                        'flex items-center justify-between gap-2 px-3 py-2',
+                        writer && !timeblockPending && 'cursor-grab active:cursor-grabbing',
+                        timeblockPending && 'opacity-70',
+                      )}
                     >
                       <div className="min-w-0 flex-1 space-y-0.5">
                         <p className="truncate text-xs font-medium text-foreground">{title}</p>
@@ -1749,9 +1756,10 @@ export function MyWorkTimeboxCalendar({
                         type="button"
                         size="xs"
                         variant="outline"
+                        disabled={timeblockPending}
                         aria-label={t('calendar.scheduleTeamTaskAria', { title })}
                         data-testid={`calendar-quick-schedule-task-${task.id}`}
-                        onClick={() => onScheduleTeamTask(syntheticItem)}
+                        onClick={() => !timeblockPending && onScheduleTeamTask(syntheticItem)}
                         className="shrink-0 gap-1 max-md:min-h-11"
                       >
                         <ProjectIcon name="calendar" className="size-3" />

@@ -28,6 +28,7 @@ export interface MyWorkSplitCalendarRailProps {
   items: readonly MyWorkCalendarItem[];
   unscheduledTodos: readonly TodoSummary[];
   loading: boolean;
+  transitioning?: boolean | undefined;
   error: unknown;
   writer: boolean;
   vyOpen: boolean;
@@ -58,6 +59,7 @@ export function MyWorkSplitCalendarRail({
   items,
   unscheduledTodos,
   loading,
+  transitioning = false,
   error,
   writer,
   vyOpen,
@@ -248,8 +250,8 @@ export function MyWorkSplitCalendarRail({
                           type="button"
                           size="xs"
                           variant="ghost"
-                          disabled={isOptimisticTodoId(todo.id)}
-                          onClick={() => onOpenTimeblock(todo)}
+                          disabled={transitioning || isOptimisticTodoId(todo.id)}
+                          onClick={() => !transitioning && !isOptimisticTodoId(todo.id) && onOpenTimeblock(todo)}
                           data-testid={`split-rail-adjust-${todo.id}`}
                           className="shrink-0 max-md:min-h-11"
                         >
@@ -265,7 +267,8 @@ export function MyWorkSplitCalendarRail({
                           type="button"
                           size="xs"
                           variant="outline"
-                          onClick={() => onScheduleTeamTask(item)}
+                          disabled={transitioning}
+                          onClick={() => !transitioning && onScheduleTeamTask(item)}
                           aria-label={t('calendar.scheduleFocusBlockAria', { title: teamTaskTitle })}
                           data-testid={`split-rail-focus-block-${teamTask.id}`}
                           className="gap-1 max-md:min-h-11"
@@ -326,8 +329,8 @@ export function MyWorkSplitCalendarRail({
                     type="button"
                     size="xs"
                     variant="outline"
-                    disabled={isOptimistic}
-                    onClick={() => onQuickSchedule(todo, day)}
+                    disabled={transitioning || isOptimistic}
+                    onClick={() => !transitioning && !isOptimistic && onQuickSchedule(todo, day)}
                     data-testid={`split-rail-schedule-${todo.id}`}
                     className="shrink-0 gap-1 max-md:min-h-11"
                   >
