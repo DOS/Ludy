@@ -725,8 +725,8 @@ export function rollbackOptimisticConversationStatus(
       const statusKnown = Boolean(info?.statusKnown);
       const keyEpoch = result.keyEpochs.get(keyId);
       const canRevertDetail = applied ? isCacheInAppliedEpoch(qc, key, keyEpoch) : statusKnown && !detailIsExternal;
-      const targetPrevStatus = applied ? applied.prevStatus : info?.prevStatus;
-      const expectedNextStatus = applied ? applied.nextStatus : info?.nextStatus;
+      const targetPrevStatus = info?.statusKnown ? info.prevStatus : applied?.prevStatus;
+      const expectedNextStatus = info?.statusKnown ? info.nextStatus : applied?.nextStatus;
       const detailLive = liveById.get(c.id);
       const externalDetailOverride = Boolean(
         detailLive?.fromExternal &&
@@ -791,8 +791,8 @@ export function rollbackOptimisticConversationStatus(
         const info = result.statusMeta.get(row.id);
         const statusKnown = Boolean(info?.statusKnown);
         const canRevertRow = applied ? listInEpoch : statusKnown;
-        const targetPrevStatus = applied ? applied.prevStatus : info?.prevStatus;
-        const expectedNextStatus = applied ? applied.nextStatus : info?.nextStatus;
+        const targetPrevStatus = info?.statusKnown ? info.prevStatus : applied?.prevStatus;
+        const expectedNextStatus = info?.statusKnown ? info.nextStatus : applied?.nextStatus;
         const rowLive = liveById.get(row.id);
         const externalStatusOverrides = Boolean(
           rowLive?.fromExternal &&
