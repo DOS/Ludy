@@ -67,6 +67,8 @@ describe('serial database test files', () => {
     // Two files that set their own passwords under computed role names (codex review).
     expect(serial).toContain('apps/kernel/test/invariant/mcp-ads-attribution.db.test.ts');
     expect(serial).toContain('apps/kernel/test/invariant/mcp-ads-drafts.db.test.ts');
+    // Sets random passwords through apps/kernel/load/load-test.ts (claude-review).
+    expect(serialReasonsOf('apps/kernel/test/load-test.db.test.ts').some((r) => r.includes('apps/kernel/load/load-test.ts'))).toBe(true);
     // Time limits (security review): the p95 search check and the scan limits.
     for (const f of ['apps/kernel/test/finance-search.db.test.ts', 'apps/kernel/test/text-detect.db.test.ts', 'apps/kernel/test/finance-today.db.test.ts']) expect(serial).toContain(f);
     expect(serial.length).toBeLessThan(all.length / 2);

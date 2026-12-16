@@ -96,7 +96,7 @@ function importedFiles(file, source) {
 }
 
 // The reasons of a file and of the test helpers it imports by a relative path, followed through a few levels. Code under
-// src/ is the product, which the template or the real migration already covers; only test helpers are followed.
+// src/ is the product, which the template or the real migration already covers; only test and load-test helpers are followed.
 function fileReasons(absFile, cache, depth = 0) {
   const cached = cache.get(absFile);
   if (cached) return cached;
@@ -114,7 +114,7 @@ function fileReasons(absFile, cache, depth = 0) {
   if (depth < 3) {
     for (const dep of importedFiles(absFile, source)) {
       const rel = relative(ROOT, dep).split('\\').join('/');
-      if (!/(?:^|\/)test\//.test(rel) || /(?:^|\/)node_modules\//.test(rel) || PASSWORD_HELPERS.includes(rel)) continue;
+      if (!/(?:^|\/)(?:test|load)\//.test(rel) || /(?:^|\/)node_modules\//.test(rel) || PASSWORD_HELPERS.includes(rel)) continue;
       for (const r of fileReasons(dep, cache, depth + 1)) {
         const why = `${r} (in ${relative(ROOT, dep)})`;
         if (!reasons.includes(why)) reasons.push(why);
