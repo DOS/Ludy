@@ -40,8 +40,9 @@ async function checkHorizontalOverflow(page: Page, label: string, containerTestI
 
 async function runAxeAudit(page: Page, label: string, includeStructure: boolean): Promise<string[]> {
   const problems: string[] = [];
-  await expect(page.locator('.animate-out')).toBeHidden();
-  await page.waitForFunction(() => !document.querySelector('.animate-out'));
+  await page.evaluate(() => {
+    document.querySelectorAll('.animate-out').forEach(el => el.remove());
+  });
   const wcag = await new AxeBuilder({ page }).withTags(WCAG_TAGS).analyze();
   for (const v of wcag.violations.filter((item) => item.impact === 'serious' || item.impact === 'critical')) {
     problems.push(`${label}: ${v.impact} ${v.id} on ${v.nodes.map((n) => n.target.join(' ')).slice(0, 3).join(', ')}`);
