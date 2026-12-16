@@ -847,8 +847,6 @@ export function OrgLayout() {
           permissionsLoaded={orgDetail.isSuccess}
           aiMeter={aiMeter.data}
           todayItems={vyToday.data?.items ?? []}
-          todayLoading={vyToday.isLoading}
-          todayError={vyToday.isError !== null}
           role={roleHere}
           modules={installedModules()}
           prompt={vyPrompt}

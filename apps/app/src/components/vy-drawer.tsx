@@ -393,11 +393,6 @@ export function VyDrawer({
   const t = useTranslations('nav.vyDrawer');
   const tc = useTranslations('common');
   
-  const [activeTab, setActiveTab] = useState<'feed' | 'tasks'>('feed');
-  const [taskFilter, setTaskFilter] = useState<'all' | 'proposal' | 'suggested' | 'scheduled'>('all');
-  const [draftText, setDraftText] = useState(prompt ?? '');
-  const [submittedPrompt, setSubmittedPrompt] = useState<string | null>(null);
-
   const isDesktop = useIsDesktopLg();
   const [renderContent, setRenderContent] = useState(open);
   const showContent = open || renderContent;
@@ -505,10 +500,6 @@ export function VyDrawer({
               modules={modules}
               prompt={prompt}
               canApproveFinance={canApproveFinance}
-              activeTab={activeTab} setActiveTab={setActiveTab}
-              taskFilter={taskFilter} setTaskFilter={setTaskFilter}
-              draftText={draftText} setDraftText={setDraftText}
-              submittedPrompt={submittedPrompt} setSubmittedPrompt={setSubmittedPrompt}
             />
           </div>
         ) : null}
