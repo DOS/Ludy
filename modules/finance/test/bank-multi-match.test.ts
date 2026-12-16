@@ -6,6 +6,7 @@ import {
   ALLOCATIONS_PER_VOUCHER_MAX,
   allocationProblems,
   exactSubset,
+  fitOf,
   openInvoices,
   suggestManyToOne,
   suggestOneToMany,
@@ -29,6 +30,12 @@ describe('openInvoices', () => {
     expect(openInvoices('0.3', [inv('1', '2026-09-01', '0.1'), inv('2', '2026-09-02', '0.2')]).map((i) => i.open)).toEqual(['0.1', '0.2']);
     expect(openInvoices('0', [inv('1', '2026-09-01', '100')])).toEqual([]);
     expect(openInvoices('-5', [inv('1', '2026-09-01', '100')])).toEqual([]);
+  });
+
+  it('takes what a receipt already settled of an invoice by name off it before laying the rest', () => {
+    // Two invoices of 100 and 200; the newer one was paid by name, so the balance of 100 is the older one.
+    const open = openInvoices('100', [inv('1', '2026-09-01', '100'), { ...inv('2', '2026-09-02', '200'), settled: '200' }]);
+    expect(open.map((i) => [i.id, i.open])).toEqual([['1', '100']]);
   });
 
   it('breaks a date tie by id, so the result never depends on the read order', () => {
@@ -144,5 +151,16 @@ describe('voucherLinesFor', () => {
     expect(voucherLinesFor({ id: 'L1', amount: '2000000' }, false, open, [{ bankLineId: 'L1', invoiceId: '1', amount: '2000000' }])).toEqual([
       { account: '331', amount: '2000000', memo: 'Trả tiền hóa đơn C26T1' },
     ]);
+  });
+});
+
+describe('fitOf', () => {
+  const open = openInvoices('5000000', [inv('1', '2026-09-01', '2000000'), inv('2', '2026-09-10', '3000000')]);
+  it('is exact only when every line is used and every invoice touched is closed', () => {
+    const lines = [{ id: 'L', amount: '5000000' }];
+    expect(fitOf(lines, open, [])).toBe('none');
+    expect(fitOf(lines, open, [{ bankLineId: 'L', invoiceId: '1', amount: '2000000' }, { bankLineId: 'L', invoiceId: '2', amount: '3000000' }])).toBe('exact');
+    expect(fitOf(lines, open, [{ bankLineId: 'L', invoiceId: '1', amount: '2000000' }])).toBe('partial');
+    expect(fitOf([{ id: 'L', amount: '2500000' }], open, [{ bankLineId: 'L', invoiceId: '2', amount: '2500000' }])).toBe('partial');
   });
 });

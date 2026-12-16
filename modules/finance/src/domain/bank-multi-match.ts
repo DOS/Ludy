@@ -14,6 +14,9 @@ export interface MultiMatchInvoiceRow {
   number: string;
   date: string;
   total: string;
+  // What receipts in force already settled of this very invoice (a receipt that names it, #6770, or a foreign-currency
+  // settlement line): taken off the invoice before the oldest-first rule lays the rest of the balance, as reminders do.
+  settled?: string;
 }
 
 export interface MultiMatchOpenInvoice extends MultiMatchInvoiceRow {
@@ -39,7 +42,7 @@ export const EXACT_SUM_MAX = 4;
 export const ALLOCATIONS_PER_VOUCHER_MAX = 19;
 
 // Lay the party's open balance over its invoices newest first (the oldest are taken as paid first, as aging does): each
-// invoice is open for what the balance still covers of it. Returns the invoices with something open, oldest first.
+// invoice is open for what the balance still covers of what was not already settled by name. Returns the invoices with something open, oldest first.
 // `invoices` may be in any order; ties on date are broken by id so the result is deterministic.
 export function openInvoices(balance: string, invoices: readonly MultiMatchInvoiceRow[]): MultiMatchOpenInvoice[] {
   let left: D = Decimal.max(new Decimal(balance), 0);
@@ -47,7 +50,7 @@ export function openInvoices(balance: string, invoices: readonly MultiMatchInvoi
   const out: MultiMatchOpenInvoice[] = [];
   for (const invoice of newestFirst) {
     if (left.lessThanOrEqualTo(0)) break;
-    const total = new Decimal(invoice.total);
+    const total = new Decimal(invoice.total).minus(invoice.settled ?? '0');
     if (total.lessThanOrEqualTo(0)) continue;
     const open = Decimal.min(total, left);
     left = left.minus(open);
@@ -154,6 +157,18 @@ export function allocationProblems(
     if (invoice && sum.greaterThan(invoice.open)) problems.add('INVOICE_OVER_ALLOCATED');
   }
   return [...problems];
+}
+
+// How well an allocation fits: none without any, exact when every line is used to the dong and every invoice it touches
+// is closed, else partial. The same rule for a suggestion and for amounts a person edited.
+export function fitOf(lines: readonly MultiMatchLine[], invoices: readonly MultiMatchOpenInvoice[], allocations: readonly MultiMatchAllocation[]): 'exact' | 'partial' | 'none' {
+  if (allocations.length === 0) return 'none';
+  if (unallocatedOf(lines, allocations).some((r) => r.amount !== '0')) return 'partial';
+  for (const invoice of invoices) {
+    const used = allocations.filter((a) => a.invoiceId.toLowerCase() === invoice.id.toLowerCase()).reduce((acc, a) => acc.plus(a.amount), new Decimal(0));
+    if (used.greaterThan(0) && used.lessThan(invoice.open)) return 'partial';
+  }
+  return 'exact';
 }
 
 // What of each line no allocation takes.

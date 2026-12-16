@@ -7,7 +7,7 @@
 // approves each in the Inbox. Code decides everything here: the panel works the same with AI off.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useMemo, useState } from 'react';
+import { useId, useMemo, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import type { BankLine, BankMultiMatch, BankMultiMatchAllocation } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
@@ -22,7 +22,7 @@ import { fromUnits, toUnits } from '../lib/decimal.ts';
 import { isServerRefusal } from '../lib/errors.ts';
 import { PartyCombobox } from './party-combobox.tsx';
 
-// The most other lines the panel offers to add (the query takes ten in all).
+// The most other lines that can be added (the query takes ten in all).
 const EXTRA_LINES_MAX = 9;
 const WHOLE = /^\d{0,15}$/;
 
@@ -50,7 +50,9 @@ export function allocationsFromAmounts(match: BankMultiMatch, amounts: Readonly<
   return out;
 }
 
-// What the typed amounts leave of each line (negative when over) and whether any invoice is over its open amount.
+// What the typed amounts leave of each line (negative when over), whether any invoice is over its open amount, and the
+// fit by the same rule the server uses: none without amounts, exact when every line is used and every invoice touched is
+// closed, else partial.
 export function previewAllocation(match: BankMultiMatch, allocations: readonly BankMultiMatchAllocation[]) {
   const rest = new Map(match.lines.map((l) => [l.id.toLowerCase(), toUnits(l.amount)]));
   const used = new Map<string, bigint>();
@@ -61,7 +63,12 @@ export function previewAllocation(match: BankMultiMatch, allocations: readonly B
   }
   const lineOver = [...rest.values()].some((v) => v < 0n);
   const invoiceOver = match.invoices.some((i) => (used.get(i.id.toLowerCase()) ?? 0n) > toUnits(i.open));
-  return { rest: new Map([...rest].map(([k, v]) => [k, fromUnits(v)])), lineOver, invoiceOver };
+  const invoiceLeft = match.invoices.some((i) => {
+    const u = used.get(i.id.toLowerCase()) ?? 0n;
+    return u > 0n && u < toUnits(i.open);
+  });
+  const fit: BankMultiMatch['fit'] = allocations.length === 0 ? 'none' : [...rest.values()].some((v) => v !== 0n) || invoiceLeft ? 'partial' : 'exact';
+  return { rest: new Map([...rest].map(([k, v]) => [k, fromUnits(v)])), lineOver, invoiceOver, fit };
 }
 
 function AllocationEditor({ slug, match, onDone }: { slug: string; match: BankMultiMatch; onDone: () => void }) {
@@ -69,40 +76,75 @@ function AllocationEditor({ slug, match, onDone }: { slug: string; match: BankMu
   const f = useFormat();
   const initial = useMemo(() => Object.fromEntries(match.allocations.map((a) => [keyOf(a.bankLineId, a.invoiceId), a.amount])), [match]);
   const [amounts, setAmounts] = useState<Record<string, string>>(initial);
+  const manyToOne = match.mode === 'many_to_one';
+  const [target, setTarget] = useState(() => (manyToOne ? (match.allocations[0]?.invoiceId ?? '') : ''));
   // One idempotency key per line's request, renewed once it succeeds, so a retry never makes a second proposal.
   const [keys, setKeys] = useState<Record<string, string>>(() => Object.fromEntries(match.lines.map((l) => [l.id, crypto.randomUUID()])));
   const [asked, setAsked] = useState<Array<{ bankLineId: string; proposalId: string }>>([]);
-  const allocations = allocationsFromAmounts(match, amounts);
-  const preview = previewAllocation(match, allocations);
-  const manyToOne = match.mode === 'many_to_one';
-  const target = manyToOne ? (match.invoices.find((i) => allocations.some((a) => a.invoiceId.toLowerCase() === i.id.toLowerCase()))?.id ?? '') : '';
+  // N-1 puts every line on the one chosen invoice; 1-N puts the one line on any of them.
+  const shown = manyToOne ? match.invoices.filter((i) => i.id === target) : match.invoices;
+  const allocations = allocationsFromAmounts({ ...match, invoices: shown }, amounts);
+  const preview = previewAllocation({ ...match, invoices: shown }, allocations);
+  const pending = match.lines.filter((l) => !asked.some((a) => a.bankLineId === l.id));
 
   const send = useMutation({
+    // Only the lines not asked yet are checked and sent, so a retry after a partial failure picks up where it stopped.
     mutationFn: async () => {
-      const checked = await client.bank.multiMatchCandidates({ bankLineIds: match.lines.map((l) => l.id), partyId: match.partyId, allocations });
-      const done: Array<{ bankLineId: string; proposalId: string }> = [];
+      const ids = new Set(pending.map((l) => l.id));
+      const checked = await client.bank.multiMatchCandidates({
+        bankLineIds: pending.map((l) => l.id),
+        partyId: match.partyId,
+        allocations: allocations.filter((a) => ids.has(a.bankLineId)),
+      });
       for (const draft of checked.drafts) {
-        if (asked.some((a) => a.bankLineId === draft.bankLineId)) continue;
         const key = keys[draft.bankLineId] ?? crypto.randomUUID();
         const result = await client.inbox.request({ command: 'finance.voucher.record', idempotencyKey: key, input: draft.request });
-        done.push({ bankLineId: draft.bankLineId, proposalId: result.proposalId });
         setAsked((prev) => [...prev, { bankLineId: draft.bankLineId, proposalId: result.proposalId }]);
         setKeys((prev) => ({ ...prev, [draft.bankLineId]: crypto.randomUUID() }));
       }
-      return done;
     },
-    onSettled: (_data, error) => {
+    // A lost response may have created a proposal, so that case reconciles; a refusal changed nothing. After success the
+    // screen refreshes when the person closes the panel, so the links to the proposals stay in view until then.
+    onError: (error) => {
       if (!isServerRefusal(error)) void refresh();
     },
   });
 
   const blocked = allocations.length === 0 || preview.lineOver || preview.invoiceOver;
-  const finished = asked.length === match.lines.length;
+  const finished = pending.length === 0;
+  const close = () => {
+    if (asked.length > 0) void refresh();
+    onDone();
+  };
+  const amountInput = (bankLineId: string, invoiceId: string, label: string) => {
+    const k = keyOf(bankLineId, invoiceId);
+    const inputId = `mm-${k}`;
+    return (
+      <li key={k} className="flex flex-wrap items-center gap-2 rounded-md border border-border p-2">
+        <label htmlFor={inputId} className="min-w-0 flex-1 text-foreground">
+          {label}
+        </label>
+        <Input
+          id={inputId}
+          inputMode="numeric"
+          className="min-h-11 w-40 text-right tabular-nums"
+          value={amounts[k] ?? ''}
+          disabled={asked.some((a) => a.bankLineId === bankLineId)}
+          data-testid="bank-multi-match-amount"
+          onChange={(e) => {
+            const next = e.target.value.replace(/[^\d]/g, '').slice(0, 15);
+            setAmounts((prev) => ({ ...prev, [k]: next }));
+          }}
+        />
+      </li>
+    );
+  };
+
   return (
     <div className="mt-2 space-y-3" data-testid="bank-multi-match-editor">
       <div className="flex flex-wrap items-center gap-2">
-        <Badge variant={match.fit === 'exact' ? 'success' : 'secondary'} data-testid="bank-multi-match-fit">
-          {t(`fit.${match.fit}`)}
+        <Badge variant={preview.fit === 'exact' ? 'success' : 'secondary'} data-testid="bank-multi-match-fit">
+          {t(`fit.${preview.fit}`)}
         </Badge>
         <span className="text-muted-foreground">{t(`mode.${match.mode}`)}</span>
       </div>
@@ -111,52 +153,38 @@ function AllocationEditor({ slug, match, onDone }: { slug: string; match: BankMu
           {t('noInvoices')}
         </p>
       ) : manyToOne ? (
-        <label className="block">
-          <span className="text-subtle-foreground">{t('targetInvoice')}</span>
-          <NativeSelect
-            className="mt-1 min-h-11 w-full"
-            value={target}
-            data-testid="bank-multi-match-target"
-            onChange={(e) => {
-              const invoiceId = e.target.value;
-              setAmounts(Object.fromEntries(invoiceId ? match.lines.map((l) => [keyOf(l.id, invoiceId), l.amount]) : []));
-            }}
-          >
-            <NativeSelectOption value="">{t('noTarget')}</NativeSelectOption>
-            {match.invoices.map((i) => (
-              <NativeSelectOption key={i.id} value={i.id}>
-                {t('invoiceOption', { invoice: `${i.series}${i.number}`, date: f.date(i.date), open: f.money(i.open) })}
-              </NativeSelectOption>
-            ))}
-          </NativeSelect>
-        </label>
+        <>
+          <label className="block">
+            <span className="text-subtle-foreground">{t('targetInvoice')}</span>
+            <NativeSelect
+              className="mt-1 min-h-11 w-full"
+              value={target}
+              disabled={asked.length > 0}
+              data-testid="bank-multi-match-target"
+              onChange={(e) => {
+                const invoiceId = e.target.value;
+                setTarget(invoiceId);
+                setAmounts(Object.fromEntries(invoiceId ? match.lines.map((l) => [keyOf(l.id, invoiceId), l.amount]) : []));
+              }}
+            >
+              <NativeSelectOption value="">{t('noTarget')}</NativeSelectOption>
+              {match.invoices.map((i) => (
+                <NativeSelectOption key={i.id} value={i.id}>
+                  {t('invoiceOption', { invoice: `${i.series}${i.number}`, date: f.date(i.date), open: f.money(i.open) })}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          </label>
+          {target !== '' && (
+            <ul className="space-y-2" data-testid="bank-multi-match-lines">
+              {match.lines.map((l) => amountInput(l.id, target, t('lineAmount', { date: f.date(l.date), amount: f.money(l.amount) })))}
+            </ul>
+          )}
+        </>
       ) : (
         <ul className="space-y-2" data-testid="bank-multi-match-invoices">
-          {match.invoices.map((i) => {
-            const line = match.lines[0];
-            if (!line) return null;
-            const k = keyOf(line.id, i.id);
-            const inputId = `mm-${k}`;
-            return (
-              <li key={i.id} className="flex flex-wrap items-center gap-2 rounded-md border border-border p-2">
-                <label htmlFor={inputId} className="min-w-0 flex-1 text-foreground">
-                  {t('invoiceRow', { invoice: `${i.series}${i.number}`, date: f.date(i.date), open: f.money(i.open) })}
-                </label>
-                <Input
-                  id={inputId}
-                  inputMode="numeric"
-                  className="min-h-11 w-40 text-right tabular-nums"
-                  value={amounts[k] ?? ''}
-                  aria-label={t('amountLabel', { invoice: `${i.series}${i.number}` })}
-                  data-testid="bank-multi-match-amount"
-                  onChange={(e) => {
-                    const next = e.target.value.replace(/[^\d]/g, '').slice(0, 15);
-                    setAmounts((prev) => ({ ...prev, [k]: next }));
-                  }}
-                />
-              </li>
-            );
-          })}
+          {match.lines[0] &&
+            match.invoices.map((i) => amountInput(match.lines[0]!.id, i.id, t('invoiceRow', { invoice: `${i.series}${i.number}`, date: f.date(i.date), open: f.money(i.open) })))}
         </ul>
       )}
       {match.truncated && <p className="text-muted-foreground">{t('truncated', { count: match.invoices.length })}</p>}
@@ -178,16 +206,16 @@ function AllocationEditor({ slug, match, onDone }: { slug: string; match: BankMu
         </p>
       )}
       <p className="text-muted-foreground">{t('approvalNote')}</p>
-      {!finished && (
-        <div className="flex flex-wrap gap-2">
+      <div className="flex flex-wrap gap-2">
+        {!finished && (
           <Button type="button" className="min-h-11" loading={send.isPending} disabled={blocked} onClick={() => send.mutate()} data-testid="bank-multi-match-send">
-            {t('send', { count: match.lines.length })}
+            {t('send', { count: pending.length })}
           </Button>
-          <Button type="button" variant="ghost" className="min-h-11" onClick={onDone}>
-            {t('cancel')}
-          </Button>
-        </div>
-      )}
+        )}
+        <Button type="button" variant="ghost" className="min-h-11" onClick={close} data-testid="bank-multi-match-close">
+          {finished ? t('done') : t('cancel')}
+        </Button>
+      </div>
       {send.error && (
         <p className="text-destructive" role="alert" data-testid="bank-multi-match-refusal">
           {errorMessage(send.error)}
@@ -213,30 +241,24 @@ function AllocationEditor({ slug, match, onDone }: { slug: string; match: BankMu
   );
 }
 
-// Shown under an open statement line for owners, admins and members. `otherLines` are the page's other open lines; only
-// those in the same direction can be added.
-export function BankMultiMatchPanel({ slug, line, otherLines }: { slug: string; line: BankLine; otherLines: readonly BankLine[] }) {
+// The open panel: the party, the lines added, and the editor. Mounted only once a person opens it, so a closed panel
+// under each line costs no query and no scan of the page's lines.
+function MultiMatchBody({ slug, line, otherLines, onClose }: { slug: string; line: BankLine; otherLines: readonly BankLine[]; onClose: () => void }) {
   const t = useTranslations('bank.multiMatch');
   const f = useFormat();
-  const [open, setOpen] = useState(false);
+  const idBase = useId();
   const [partyId, setPartyId] = useState('');
   const [extra, setExtra] = useState<string[]>([]);
   const inflow = !line.amount.startsWith('-');
-  const sameSide = otherLines.filter((l) => l.id !== line.id && !l.amount.startsWith('-') === inflow).slice(0, EXTRA_LINES_MAX);
+  const sameSide = useMemo(() => otherLines.filter((l) => l.id !== line.id && !l.amount.startsWith('-') === inflow), [otherLines, line.id, inflow]);
   const bankLineIds = [line.id, ...extra];
+  // Kept as read until the party or the lines change: a background refetch must not reset amounts being edited.
   const match = useQuery({
     ...orpc.bank.multiMatchCandidates.queryOptions({ input: { bankLineIds, partyId } }),
-    enabled: open && partyId !== '',
+    enabled: partyId !== '',
+    staleTime: Number.POSITIVE_INFINITY,
+    refetchOnWindowFocus: false,
   });
-  if (!open) {
-    return (
-      <div className="mt-2">
-        <Button type="button" variant="outline" size="sm" className="min-h-11" onClick={() => setOpen(true)} data-testid="bank-multi-match-open">
-          {t('open')}
-        </Button>
-      </div>
-    );
-  }
   return (
     <section className="mt-2 rounded-md border border-border p-3 text-xs" aria-label={t('title')} data-testid="bank-multi-match-panel">
       <p className="font-medium text-foreground">{t('title')}</p>
@@ -247,16 +269,18 @@ export function BankMultiMatchPanel({ slug, line, otherLines }: { slug: string; 
       </label>
       {sameSide.length > 0 && (
         <fieldset className="mt-2">
-          <legend className="text-subtle-foreground">{t('addLines')}</legend>
-          <ul className="mt-1 space-y-1">
+          <legend className="text-subtle-foreground">{t('addLines', { max: EXTRA_LINES_MAX })}</legend>
+          <ul className="mt-1 max-h-64 space-y-1 overflow-y-auto">
             {sameSide.map((l) => {
-              const id = `mm-extra-${l.id}`;
+              const id = `${idBase}-${l.id}`;
+              const checked = extra.includes(l.id);
               return (
                 <li key={l.id} className="flex min-h-11 items-center gap-2">
                   <Checkbox
                     id={id}
-                    checked={extra.includes(l.id)}
-                    onCheckedChange={(checked) => setExtra((prev) => (checked ? [...prev, l.id] : prev.filter((x) => x !== l.id)))}
+                    checked={checked}
+                    disabled={!checked && extra.length >= EXTRA_LINES_MAX}
+                    onCheckedChange={(next) => setExtra((prev) => (next ? [...prev, l.id] : prev.filter((x) => x !== l.id)))}
                   />
                   <label htmlFor={id} className="text-foreground">
                     {t('lineOption', { date: f.date(l.date), amount: f.money(l.amount.replace(/^-/, '')), description: l.description.slice(0, 80) })}
@@ -267,22 +291,38 @@ export function BankMultiMatchPanel({ slug, line, otherLines }: { slug: string; 
           </ul>
         </fieldset>
       )}
-      {partyId === '' ? null : match.isLoading ? (
+      {partyId === '' ? (
+        <div className="mt-2">
+          <Button type="button" variant="ghost" className="min-h-11" onClick={onClose}>
+            {t('cancel')}
+          </Button>
+        </div>
+      ) : match.isLoading ? (
         <p className="mt-2 text-muted-foreground">{t('loading')}</p>
       ) : match.error ? (
         <Alert variant="destructive" className="mt-2">
           <AlertDescription>{errorMessage(match.error)}</AlertDescription>
         </Alert>
       ) : match.data ? (
-        <AllocationEditor key={`${partyId}:${bankLineIds.join(',')}:${match.dataUpdatedAt}`} slug={slug} match={match.data} onDone={() => setOpen(false)} />
+        <AllocationEditor key={`${partyId}:${bankLineIds.join(',')}`} slug={slug} match={match.data} onDone={onClose} />
       ) : null}
-      {partyId === '' && (
-        <div className="mt-2">
-          <Button type="button" variant="ghost" className="min-h-11" onClick={() => setOpen(false)}>
-            {t('cancel')}
-          </Button>
-        </div>
-      )}
     </section>
   );
+}
+
+// Shown under an open statement line for owners, admins and members. `otherLines` are the page's other open lines; only
+// those in the same direction can be added.
+export function BankMultiMatchPanel({ slug, line, otherLines }: { slug: string; line: BankLine; otherLines: readonly BankLine[] }) {
+  const t = useTranslations('bank.multiMatch');
+  const [open, setOpen] = useState(false);
+  if (!open) {
+    return (
+      <div className="mt-2">
+        <Button type="button" variant="outline" size="sm" className="min-h-11" onClick={() => setOpen(true)} data-testid="bank-multi-match-open">
+          {t('open')}
+        </Button>
+      </div>
+    );
+  }
+  return <MultiMatchBody slug={slug} line={line} otherLines={otherLines} onClose={() => setOpen(false)} />;
 }

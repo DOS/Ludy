@@ -16,10 +16,13 @@ import {
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery } from '@ludy/kernel-runtime';
-import { Decimal } from '@ludy/l10n-vn';
+import { Decimal, type DecimalValue } from '@ludy/l10n-vn';
 import { bankLineStates, findBankLines } from './bank-match.ts';
+import { settledFxAmountsByDocument } from './fx-settlement.ts';
+import { namedReceiptsByDocument } from './named-receipts.ts';
 import {
   allocationProblems,
+  fitOf,
   openInvoices,
   suggestManyToOne,
   suggestOneToMany,
@@ -69,47 +72,60 @@ export const bankMultiMatchCandidates = defineQuery({
     const party = await ctx.trx.selectFrom('ludy_kernel.party').select('id').where('org_id', '=', ctx.orgId).where('id', '=', input.partyId).executeTakeFirst();
     if (!party) throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy đối tượng đã chọn; hãy chọn lại');
 
-    // Balance and invoices as of the latest line's date.
+    // Balance and invoices as of the latest line's date, for the party and the parties marked as its duplicates (one
+    // customer or supplier, as on the reminders and the vouchers).
     const asOf = lines.reduce((max, l) => (l.date > max ? l.date : max), first.date);
+    const group = sql<boolean>`coalesce(x.duplicate_of, x.id) = coalesce((SELECT p.duplicate_of FROM ludy_kernel.party p WHERE p.org_id = ${ctx.orgId}::uuid AND p.id = ${party.id}::uuid), ${party.id}::uuid)`;
     const side = inflow ? sql<string>`coalesce(pg_catalog.sum(l.debit) - pg_catalog.sum(l.credit), 0)` : sql<string>`coalesce(pg_catalog.sum(l.credit) - pg_catalog.sum(l.debit), 0)`;
     const balanceRow = await ctx.trx
       .selectFrom('ludy_finance.journal_line as l')
       .innerJoin('ludy_finance.journal_entry as e', (join) => join.onRef('e.org_id', '=', 'l.org_id').onRef('e.id', '=', 'l.entry_id'))
+      .innerJoin('ludy_kernel.party as x', (join) => join.onRef('x.org_id', '=', 'l.org_id').onRef('x.id', '=', 'l.party_id'))
       .select(side.as('balance'))
       .where('l.org_id', '=', ctx.orgId)
       .where('l.legal_entity_id', '=', legalEntityId)
-      .where('l.party_id', '=', party.id)
+      .where(group)
       .where('l.account_code', 'like', inflow ? '131%' : '331%')
       .where('e.entry_date', '<=', asOf)
       .executeTakeFirst();
     const balance = new Decimal(balanceRow?.balance ?? '0').toFixed();
-    // VND invoices only: a foreign-currency one settles through the voucher form's FX path (515/635).
+    // Every currency is laid (the balance holds foreign-currency invoices at their book value too), and only the VND ones
+    // are offered: a foreign-currency invoice settles through the voucher form's FX path (515/635). An invoice counts once
+    // it is dated and its own entry is posted by the lines' date, the boundary the balance uses.
     const rows = await ctx.trx
       .selectFrom('ludy_finance.purchase_document as d')
-      .leftJoin('ludy_finance.purchase_document_void as x', (join) => join.onRef('x.org_id', '=', 'd.org_id').onRef('x.document_id', '=', 'd.id'))
-      .select(['d.id', 'd.invoice_series', 'd.invoice_number', 'd.invoice_date', 'd.total'])
+      .innerJoin('ludy_kernel.party as x', (join) => join.onRef('x.org_id', '=', 'd.org_id').onRef('x.id', '=', 'd.party_id'))
+      .leftJoin('ludy_finance.purchase_document_void as v', (join) => join.onRef('v.org_id', '=', 'd.org_id').onRef('v.document_id', '=', 'd.id'))
+      .select(['d.id', 'd.invoice_series', 'd.invoice_number', 'd.invoice_date', 'd.total', 'd.currency'])
       .where('d.org_id', '=', ctx.orgId)
       .where('d.legal_entity_id', '=', legalEntityId)
-      .where('d.party_id', '=', party.id)
+      .where(group)
       .where('d.direction', '=', inflow ? 'sale' : 'purchase')
-      .where('d.currency', '=', 'VND')
       .where('d.total', '>', '0')
       .where('d.invoice_date', '<=', asOf)
-      .where('x.document_id', 'is', null)
+      .where('v.document_id', 'is', null)
+      .where(
+        sql<boolean>`exists (select 1 from ludy_finance.journal_entry je where je.org_id = d.org_id and je.source_type = 'finance.purchase_document' and je.source_id = d.id and je.entry_date <= ${asOf}::date)`,
+      )
       .orderBy('d.invoice_date', 'desc')
       .orderBy('d.id', 'desc')
       .limit(INVOICE_ROWS)
       .execute();
-    const invoiceRows: MultiMatchInvoiceRow[] = rows.map((r) => ({
-      id: r.id,
-      series: r.invoice_series,
-      number: r.invoice_number,
-      date: r.invoice_date,
-      total: new Decimal(r.total).toFixed(),
-    }));
-    const allOpen = openInvoices(balance, invoiceRows);
+    const documentIds = rows.map((r) => r.id);
+    const fxSettled = await settledFxAmountsByDocument(ctx, documentIds, asOf);
+    // A receipt that names the invoice it pays (#6770) is taken off that invoice first; only sales are named that way.
+    const named = inflow ? await namedReceiptsByDocument(ctx, documentIds, asOf) : new Map<string, DecimalValue>();
+    const vnd = new Set<string>();
+    const invoiceRows: MultiMatchInvoiceRow[] = rows.map((r) => {
+      const key = r.id.toLowerCase();
+      if (r.currency.trim().toUpperCase() === 'VND') vnd.add(key);
+      const settled = new Decimal(0).plus(fxSettled.get(r.id)?.settledBookVnd ?? fxSettled.get(key)?.settledBookVnd ?? 0).plus(named.get(key) ?? 0);
+      return { id: r.id, series: r.invoice_series, number: r.invoice_number, date: r.invoice_date, total: new Decimal(r.total).toFixed(), settled: settled.toFixed() };
+    });
+    const laid = openInvoices(balance, invoiceRows);
     // The balance reaches past the rows read: older open invoices exist that were not seen.
-    const readAll = rows.length < INVOICE_ROWS || allOpen.length < invoiceRows.length;
+    const readAll = rows.length < INVOICE_ROWS || laid.length < invoiceRows.length;
+    const allOpen = laid.filter((i) => vnd.has(i.id.toLowerCase())).map((i) => ({ id: i.id, series: i.series, number: i.number, date: i.date, total: i.total, open: i.open }));
     const invoices = allOpen.slice(0, BANK_MULTI_MATCH_INVOICES_MAX);
     const truncated = !readAll || allOpen.length > BANK_MULTI_MATCH_INVOICES_MAX;
 
@@ -123,16 +139,11 @@ export const bankMultiMatchCandidates = defineQuery({
         throw new DomainError('BANK_MULTI_MATCH_INVALID', 422, 'Số phân bổ vượt quá số tiền của dòng sao kê hoặc phần còn nợ của hóa đơn; hãy sửa lại', { problems: refused });
       }
       allocations = input.allocations.map((a) => ({ bankLineId: byId.get(a.bankLineId.toLowerCase())!.id, invoiceId: a.invoiceId, amount: a.amount }));
-      const rest = unallocatedOf(matchLines, allocations);
-      const invoiceLeft = invoices.some((i) => {
-        const used = allocations.filter((a) => a.invoiceId.toLowerCase() === i.id.toLowerCase()).reduce((acc, a) => acc.plus(a.amount), new Decimal(0));
-        return used.greaterThan(0) && used.lessThan(i.open);
-      });
-      fit = allocations.length === 0 ? 'none' : rest.every((r) => r.amount === '0') && !invoiceLeft ? 'exact' : 'partial';
+      fit = fitOf(matchLines, invoices, allocations);
     } else {
       const suggestion = mode === 'one_to_many' ? suggestOneToMany(matchLines[0]!, invoices) : suggestManyToOne(matchLines, invoices);
-      fit = suggestion.fit;
       allocations = suggestion.allocations;
+      fit = fitOf(matchLines, invoices, allocations);
     }
     const unallocated = unallocatedOf(matchLines, allocations);
     const drafts =
