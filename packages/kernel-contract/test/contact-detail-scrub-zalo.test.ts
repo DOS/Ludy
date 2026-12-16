@@ -152,6 +152,23 @@ describe('scrubContactDetails: the digits next to a removed link are read as one
     }
   });
 
+  it('holds a phone number written as a date and a time of day next to a link (security review of #9172)', () => {
+    for (const text of [
+      'H\u1ecdp 09/12 3:45 678 zalo.me',
+      '09/12 3:45 678 https://zalo.me',
+      '09/12 3:45 678 a@example.com',
+      '09.12 3:45 678 zalo.me',
+      'li\u00ean h\u1ec7 09/12 34:56 78 nh\u00e9 zalo.me',
+      'zalo.me em 09/12 3:45 678',
+      'zalo.me nh\u00e9 09/12 34:56 78',
+      'zalo.me em em 09.12 3:45 678',
+      // A reminder with a date and a time of day that carries a figure after it is held too (the rule held it before the window reading). Whether such a text should be dropped is the owner question on false holds.
+      'H\u1ecdp 18/12/2026 9:30 5 ng\u01b0\u1eddi zalo.me',
+    ]) {
+      expect(scrubContactDetails(text, 300), text).toBe('');
+    }
+  });
+
   it('leaves alone an amount, an address, a version, a code or an account number next to a link', () => {
     for (const text of [
       'zalo.me h\u1ecdp l\u00fac 14h30 ng\u00e0y 18/12 ph\u00f2ng 3',
@@ -174,4 +191,16 @@ describe('scrubContactDetails: the digits next to a removed link are read as one
       expect(Date.now() - started, unit).toBeLessThan(3000);
     }
   });
+
+  it('stays linear on a long run of signs inside a token next to a link (review of #9172: the regular expressions that trimmed the signs at the ends of a token were quadratic)', () => {
+    for (const sign of ['.', ')', ',', ':']) {
+      for (const edge of ['a', '1']) {
+        const text = `zalo.me ${edge}${sign.repeat(100_000)}${edge}`;
+        const started = Date.now();
+        scrubContactDetails(text, 200);
+        expect(Date.now() - started, `${edge}${sign}`).toBeLessThan(3000);
+      }
+    }
+  });
 });
+

@@ -998,10 +998,18 @@ const READINGS: Record<'narrow' | 'wide', Reading> = {
 };
 // A token that is a date or a time of day on its own ("18/12", "18/12/2026", "9:30", "09:30:00"): a run made only of them next to a link is a meeting reminder, no phone number.
 const CALENDAR_TOKEN = /^(?:\d{1,2}[/.-]\d{1,2}|\d{1,2}:\d{2}(?::\d{2})?(?:[.,]\d{1,3})?)$/u;
+// The token without the signs at its ends, by a scan of its first and last characters: linear however many of them there are (a regular expression with `+$` is tried again from each position, so a long run of signs
+// that is not at the end of the token took quadratic time).
+function trimEdges(token: string, lead: string, trail: string): string {
+  let start = 0;
+  let end = token.length;
+  while (start < end && lead.includes(token.charAt(start))) start += 1;
+  while (end > start && trail.includes(token.charAt(end - 1))) end -= 1;
+  return token.slice(start, end);
+}
 // Brackets in front of it and a comma, a colon, a full stop or a closing bracket behind it do not change what it is ("9:30,", "(18/12/2026").
-const CALENDAR_EDGES = /^[([{]+|[)\]},;:.]+$/gu;
 const isCalendarToken = (token: string): boolean => {
-  const core = token.replace(CALENDAR_EDGES, '');
+  const core = trimEdges(token, '([{', ')]},;:.');
   return CALENDAR_TOKEN.test(core) || isDateRun(core);
 };
 // A date or a time of day as the window reads it (stricter than `isCalendarToken` above, which the older readings keep as it was): a token that is a date or a time of day on its own ("18/12", "18/12/2026", "9:30", "09:30:00"): a run made only of them next to a link is a meeting reminder, no phone number. The day and the month, the hour and the minute
@@ -1009,9 +1017,8 @@ const isCalendarToken = (token: string): boolean => {
 const CALENDAR_DAY_MONTH = /^(\d{1,2})[/.-](\d{1,2})$/u;
 const CALENDAR_TIME = /^(\d{1,2}):(\d{2})(?::\d{2})?(?:[.,]\d{1,3})?$/u;
 // Brackets in front of it and a comma, a colon, a full stop or a closing bracket behind it do not change what it is ("9:30,", "(18/12/2026").
-const WINDOW_CALENDAR_EDGES = /^[([{]+|[)\]},;:.]+$/gu;
 const isCalendarDate = (token: string): boolean => {
-  const core = token.replace(WINDOW_CALENDAR_EDGES, '');
+  const core = trimEdges(token, '([{', ')]},;:.');
   const dayMonth = CALENDAR_DAY_MONTH.exec(core);
   if (dayMonth !== null) return Number(dayMonth[1]) >= 1 && Number(dayMonth[1]) <= 31 && Number(dayMonth[2]) >= 1 && Number(dayMonth[2]) <= 12;
   const time = CALENDAR_TIME.exec(core);
@@ -1028,12 +1035,12 @@ const AMOUNT_TOKEN = /^\d{1,3}(?:[.,]\d{3})+$/u;
 // A figure with its unit or an hour written in Vietnamese: "500k", "1.5tr", "14h30". No slash: a number cut by slashes is never read as an amount.
 const UNIT_TOKEN = /^\d+(?:[.,]\d+)*(?:k|tr|tỷ|ty|đ|d|m|kg|g|cm|mm|km|h\d{0,2}|%|₫)$/iu;
 const IP_TOKEN = /^\d{1,3}(?:\.\d{1,3}){3}$/u;
-const WORD_EDGES = /^[(["'\u201c]+|[)\]"'\u201d:;,.]+$/gu;
 type WindowKind = 'filler' | 'short' | 'long' | 'neutral' | 'date' | 'stripped' | 'digits';
 function windowKind(token: string): WindowKind {
   if (token === '' || !/[\p{L}\p{N}]/u.test(token)) return 'filler';
-  const core = token.replace(WORD_EDGES, '');
-  if (!/[0-9\uff10-\uff19]/u.test(core)) return /^\p{L}{1,3}$/u.test(core) ? 'short' : 'long';
+  const core = trimEdges(token, '(["\'\u201c', ')]"\'\u201d:;,.');
+  // A word of up to 3 letters (the signs inside it, "a.b" or "x/", do not count) is a short one.
+  if (!/[0-9\uff10-\uff19]/u.test(core)) return core.replace(/[^\p{L}]/gu, '').length <= 3 ? 'short' : 'long';
   if (isCalendarDate(token)) return 'date';
   if ((AMOUNT_TOKEN.test(core) && digitCount(core) <= 8) || IP_TOKEN.test(core) || UNIT_TOKEN.test(core) || /^v\d/iu.test(core)) return 'neutral';
   // A token that the phone runs strip whole (a code such as "DH2026001245" or "ABC-2026-001245": its digits are in one run) leaves nothing to read.
@@ -1069,7 +1076,8 @@ function windowNumber(
     }
     // A sign on its own ("/", "-", "|") stands between the groups of a number without being one of the tokens that are read.
     if (kind !== 'filler') read += 1;
-    if (kind === 'long') {
+    // A word of any length between the tokens of digits ends the number ("đơn 12345 và 6789", "lô 2024 số 1234"); in front of the first one it is skipped.
+    if (kind === 'long' || kind === 'short') {
       if (ownTokens > 0) break;
       items.length = 0;
       continue;
