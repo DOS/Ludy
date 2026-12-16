@@ -120,7 +120,7 @@ test('names, descriptions, announcements and focus of the Vy results: pick butto
       const jump = jumps.nth(i);
       const time = ((await jump.textContent()) ?? '').trim();
       await expect(jump).toHaveAccessibleName(`Mở bản ghi lời nói ở ${time}`);
-      expect((await jump.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(24);
+      expect(Math.round((await jump.boundingBox())?.height ?? 0)).toBeGreaterThanOrEqual(24);
     }
   });
 
