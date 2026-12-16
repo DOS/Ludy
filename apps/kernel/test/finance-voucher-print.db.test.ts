@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -14,25 +13,32 @@ const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_UR
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
 
 describe('finance.voucher.print_payload', () => {
-  let dbName: string;
-  let adminClient: pg.Client;
+  
+  const dbName = `ludy_test_${Math.random().toString(36).substring(2, 7)}`;
+  
   let pool: pg.Pool;
   let db: Db;
   
 
   beforeAll(async () => {
-    if (!ADMIN) throw new Error('Missing LUDY_TEST_ADMIN_URL');
-    dbName = `ludy_test_${createHash('shake256', { outputLength: 4 }).update(randomUUID()).digest('hex')}`;
-    adminClient = new pg.Client({ connectionString: ADMIN });
-    await adminClient.connect();
-    await adminClient.query(`CREATE DATABASE ${dbName}`);
-    const dbUrl = new URL(ADMIN);
-    dbUrl.pathname = `/${dbName}`;
-    await setRolePasswords(adminClient);
-    await migrate(dbUrl.toString(), MIGRATIONS, console.log);
-    pool = createPool(dbUrl.toString(), 2);
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`CREATE DATABASE ${dbName}`);
+    await root.end();
+    const base = new URL(ADMIN as string);
+    base.pathname = `/${dbName}`;
+    const adminUrl = base.toString();
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    await setRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' });
+    const appUrl = new URL(adminUrl);
+    appUrl.username = 'ludy_app';
+    appUrl.password = 'test-app-pw';
+    pool = createPool({ connectionString: appUrl.toString(), max: 2 });
     db = createDb(pool);
-    new Runtime(db, [...kernelCommands, ...kernelQueries, ...financeCommands, ...financeQueries], TEST_MANIFESTS);
+    runtime = new Runtime(db, { manifests: TEST_MANIFESTS, stepUp: 'required' }).register({
+      commands: [...kernelCommands, ...financeCommands],
+      queries: [...kernelQueries, ...financeQueries]
+    });
   });
 
   afterAll(async () => {

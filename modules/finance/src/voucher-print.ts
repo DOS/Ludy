@@ -6,7 +6,7 @@ import {
   type FinanceVoucherPrintPayloadLine,
   voucherCode,
 } from '@ludy/kernel-contract';
-import type { MemberRole } from '@ludy/kernel-contract';
+import type { MemberRole } from '@ludy/db';
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 import { dongInWords, money } from '@ludy/l10n-vn';
 
@@ -95,7 +95,7 @@ export const printPayload = defineQuery({
         companyTaxCode: cv.company_tax_code ?? null,
         companyAddress: cv.is_default_entity ? (cv.tenant_address ?? null) : null,
         voucherCode: voucherCode(cv.voucher_type, cv.number),
-        voucherDate: cv.voucher_date instanceof Date ? cv.voucher_date.toISOString().slice(0, 10) : String(cv.voucher_date),
+        voucherDate: typeof cv.voucher_date === 'object' && cv.voucher_date !== null && 'toISOString' in cv.voucher_date ? (cv.voucher_date as Date).toISOString().slice(0, 10) : String(cv.voucher_date),
         partyName: (cv.party_name ? `${cv.party_name}${cv.person_name ? ` (Ng: ${cv.person_name})` : ''}` : cv.person_name) ?? null,
         partyAddress: cv.party_address ?? null,
         reason: cv.description,
@@ -122,6 +122,8 @@ export const printPayload = defineQuery({
       )
       .select([
         'd.direction',
+        
+        
         'd.invoice_series',
         'd.invoice_number',
         'd.invoice_date',
@@ -197,7 +199,7 @@ export const printPayload = defineQuery({
         companyTaxCode: pd.company_tax_code ?? null,
         companyAddress: pd.is_default_entity ? (pd.tenant_address ?? null) : null,
         voucherCode: pd.invoice_series ? `${pd.invoice_series}${pd.invoice_number}` : pd.invoice_number,
-        voucherDate: pd.invoice_date instanceof Date ? pd.invoice_date.toISOString().slice(0, 10) : String(pd.invoice_date),
+        voucherDate: typeof pd.invoice_date === 'object' && pd.invoice_date !== null && 'toISOString' in pd.invoice_date ? (pd.invoice_date as Date).toISOString().slice(0, 10) : String(pd.invoice_date),
         partyName: pd.party_name ?? null,
         partyAddress: pd.party_address ?? null,
         reason: pd.description ?? null,
@@ -216,7 +218,7 @@ export const printPayload = defineQuery({
       .leftJoin('ludy_kernel.legal_entity as e', (j) => j.onRef('e.org_id', '=', 'p.org_id').onRef('e.id', '=', 'p.legal_entity_id'))
       .select(['p.kind', 'p.payload', 'e.name as company_name',
         'e.is_default as is_default_entity',
-        't.address as tenant_address', 'e.tax_code as company_tax_code'])
+        't.address as tenant_address', 'e.tax_code as company_tax_code', 'p.status'])
       .where('p.org_id', '=', ctx.orgId)
       .where('p.id', '=', input.id)
       .executeTakeFirst();

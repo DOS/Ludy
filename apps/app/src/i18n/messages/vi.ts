@@ -36690,7 +36690,6 @@ export const vi = {
         prepare: 'Chuẩn bị đề xuất phiếu thu, phiếu chi',
         record: 'Ghi sổ phiếu thu, phiếu chi',
         get: 'Xem một phiếu thu, phiếu chi để in',
-        print_payload: 'Xem dữ liệu in chứng từ (Phiếu thu, Phiếu chi, Phiếu nhập kho, Phiếu xuất kho, UNC)',
       },
       vouchers: {
         cash: 'Xem sổ quỹ',

@@ -36686,7 +36686,6 @@ export const en = {
         prepare: 'Prepare a cash or bank voucher proposal',
         record: 'Post a cash or bank voucher',
         get: 'Read one cash or bank voucher for its print view',
-        print_payload: 'Read voucher data for printing (Receipt, Payment, Goods Receipt, Goods Issue, Bank Transfer)',
       },
       vouchers: {
         cash: 'Read the cash book',
