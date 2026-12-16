@@ -123,6 +123,7 @@ export function MeetingAskCustomer({ kind, targetId }: AskTarget) {
           <NativeSelect
             id={`ask-customer-window-${kind}`}
             value={askWindow}
+            disabled={ask.isPending || (plain !== null && lines.isFetching)}
             onChange={(e) => {
               // The answer on screen is for the window it was asked in: a new window clears it, and the question typed stays.
               setAskWindow(e.target.value as AskWindow);

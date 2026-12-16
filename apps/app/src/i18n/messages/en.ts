@@ -12254,7 +12254,7 @@ export const en = {
       none: 'Nothing found in the linked meetings you can read',
       window: 'Ask within',
       windows: { days30: 'The last 30 days', days90: 'The last 90 days', quarter: 'This quarter', all: 'All time' },
-      cutNote: 'Only the {count} newest meetings in this period were read; older ones were left out.',
+      cutNote: 'Only the {count} newest meetings were read; older ones were left out.',
     },
     askThis: {
       label: 'Ask about this meeting',

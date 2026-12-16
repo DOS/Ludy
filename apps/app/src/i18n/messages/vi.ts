@@ -12254,7 +12254,7 @@ export const vi = {
       none: 'Không thấy gì trong các cuộc họp gắn ở đây mà bạn được đọc',
       window: 'Hỏi trong',
       windows: { days30: '30 ngày qua', days90: '90 ngày qua', quarter: 'Quý này', all: 'Tất cả' },
-      cutNote: 'Chỉ đọc {count} cuộc họp mới nhất trong khoảng này; các cuộc họp cũ hơn không được đọc.',
+      cutNote: 'Chỉ đọc {count} cuộc họp mới nhất; các cuộc họp cũ hơn không được đọc.',
     },
     askThis: {
       label: 'Hỏi về cuộc họp này',

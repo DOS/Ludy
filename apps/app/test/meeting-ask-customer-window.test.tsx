@@ -87,7 +87,7 @@ describe('the cap note', () => {
   it('says that only the newest meetings of the period were read, with the cap, in both languages', () => {
     const en = render(<AskCutNote />, 'en');
     expect(en).toContain('data-testid="ask-customer-cut"');
-    expect(en).toContain('Only the 8 newest meetings in this period were read; older ones were left out.');
-    expect(render(<AskCutNote />, 'vi')).toContain('Chỉ đọc 8 cuộc họp mới nhất trong khoảng này; các cuộc họp cũ hơn không được đọc.');
+    expect(en).toContain('Only the 8 newest meetings were read; older ones were left out.');
+    expect(render(<AskCutNote />, 'vi')).toContain('Chỉ đọc 8 cuộc họp mới nhất; các cuộc họp cũ hơn không được đọc.');
   });
 });
