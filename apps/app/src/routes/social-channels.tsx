@@ -370,7 +370,7 @@ function QueueEditor({ channel, canEdit, copyTargets }: { channel: Channel; canE
                     className="inline-flex min-h-6 min-w-6 items-center justify-center rounded text-subtle-foreground hover:text-destructive focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none max-md:min-h-11 max-md:min-w-11"
                     onClick={() => setDraft({ ...current, slots: current.slots.filter((x) => !(x.weekday === s.weekday && x.minute === s.minute)) })}
                   >
-                    <X aria-hidden="true" className="size-3.5" />
+                    <ProjectIcon name="remove" className="size-3.5" />
                   </button>
                 )}
               </span>

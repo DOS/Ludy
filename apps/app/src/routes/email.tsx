@@ -20,6 +20,7 @@ import {
   type EmailSenderDomain,
   type EmailSignupForm,
   type EmailSubscriptionStatus,
+  type EmailSubscriptionSummary,
   type EmailTopic,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -436,6 +437,47 @@ function ConsentHistoryPanel({ contact, onClose }: { contact: EmailContact | nul
   );
 }
 
+function isContactListCache(data: unknown): data is { contacts: readonly EmailContact[] } {
+  return Boolean(
+    data &&
+      typeof data === 'object' &&
+      'contacts' in data &&
+      Array.isArray((data as { contacts?: unknown }).contacts),
+  );
+}
+
+function findContactSubscriptionStatus(
+  data: unknown,
+  contactPointId: string,
+  topicId: string,
+): EmailSubscriptionStatus | undefined {
+  if (!isContactListCache(data)) return undefined;
+  const contact = data.contacts.find((c: EmailContact) => c.id === contactPointId);
+  return contact?.subscriptions.find((s: EmailSubscriptionSummary) => s.topicId === topicId)?.status;
+}
+
+function patchContactSubscription(
+  data: unknown,
+  contactPointId: string,
+  topicId: string,
+  status: EmailSubscriptionStatus,
+): unknown {
+  if (!isContactListCache(data)) return data;
+  return {
+    ...data,
+    contacts: data.contacts.map((contact: EmailContact) =>
+      contact.id !== contactPointId
+        ? contact
+        : {
+            ...contact,
+            subscriptions: contact.subscriptions.map((sub: EmailSubscriptionSummary) =>
+              sub.topicId === topicId ? { ...sub, status } : sub,
+            ),
+          },
+    ),
+  };
+}
+
 function ContactsTab({ topics, orgSlug }: { topics: EmailTopic[]; orgSlug?: string | undefined }) {
   const t = useTranslations('email.contacts');
   const tCommon = useTranslations('common');
@@ -513,55 +555,22 @@ function ContactsTab({ topics, orgSlug }: { topics: EmailTopic[]; orgSlug?: stri
         await queryClient.cancelQueries({ queryKey: orpc.email.contacts.key() });
         const prevByKey = new Map<QueryKey, EmailSubscriptionStatus>();
         for (const [key, data] of queryClient.getQueriesData({ queryKey: orpc.email.contacts.key() })) {
-          if (!data || typeof data !== 'object' || !('contacts' in data)) continue;
-          const list = (data as { contacts?: readonly EmailContact[] }).contacts;
-          if (!Array.isArray(list)) continue;
-          const hit = list.find((c) => c.id === vars.contactPointId)?.subscriptions.find((s) => s.topicId === vars.topicId);
-          if (hit) prevByKey.set(key, hit.status);
+          const prevStatus = findContactSubscriptionStatus(data, vars.contactPointId, vars.topicId);
+          if (prevStatus) prevByKey.set(key, prevStatus);
         }
         const nextStatus: EmailSubscriptionStatus = vars.action === 'opt_out' ? 'unsubscribed' : 'subscribed';
-        queryClient.setQueriesData({ queryKey: orpc.email.contacts.key() }, (old: unknown) => {
-          if (!old || typeof old !== 'object' || !('contacts' in old)) return old;
-          const data = old as { contacts?: readonly EmailContact[] };
-          if (!Array.isArray(data.contacts)) return old;
-          return {
-            ...old,
-            contacts: data.contacts.map((contact) =>
-              contact.id !== vars.contactPointId
-                ? contact
-                : {
-                    ...contact,
-                    subscriptions: contact.subscriptions.map((sub) =>
-                      sub.topicId === vars.topicId ? { ...sub, status: nextStatus } : sub,
-                    ),
-                  },
-            ),
-          };
-        });
+        queryClient.setQueriesData({ queryKey: orpc.email.contacts.key() }, (old: unknown) =>
+          patchContactSubscription(old, vars.contactPointId, vars.topicId, nextStatus),
+        );
         return { subKey, sessionSlug, prevByKey };
       },
       onError: (err, vars, ctx) => {
         if (!ctx || !activeSessionRef.current.mounted || activeSessionRef.current.slug !== ctx.sessionSlug) return;
         const { prevByKey, subKey } = ctx;
         for (const [key, prevStatus] of prevByKey) {
-          queryClient.setQueryData(key, (current: unknown) => {
-            if (!current || typeof current !== 'object' || !('contacts' in current)) return current;
-            const data = current as { contacts?: readonly EmailContact[] };
-            if (!Array.isArray(data.contacts)) return current;
-            return {
-              ...current,
-              contacts: data.contacts.map((contact) =>
-                contact.id !== vars.contactPointId
-                  ? contact
-                  : {
-                      ...contact,
-                      subscriptions: contact.subscriptions.map((sub) =>
-                        sub.topicId === vars.topicId ? { ...sub, status: prevStatus } : sub,
-                      ),
-                    },
-              ),
-            };
-          });
+          queryClient.setQueryData(key, (current: unknown) =>
+            patchContactSubscription(current, vars.contactPointId, vars.topicId, prevStatus),
+          );
         }
         setSubErrors((curr) => ({ ...curr, [subKey]: errorMessage(err) }));
       },

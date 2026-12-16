@@ -819,8 +819,8 @@ export function SocialPage() {
                 tabs and three views, not ten tabs. The tabs wrap at phone width so the page never scrolls sideways (#1043);
                 the active tab's underline sits at the foot of its own tab (#1230). */}
             <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-2 border-b">
-              <div className="scroll-fade-x min-w-0 flex-1 overflow-x-auto [scroll-padding-inline:0.75rem]">
-                <TabsList variant="line" className="min-w-max flex-nowrap justify-start group-data-horizontal/tabs:h-auto">
+              <div className="max-md:w-full md:scroll-fade-x md:min-w-0 md:flex-1 md:overflow-x-auto md:[scroll-padding-inline:0.75rem]">
+                <TabsList variant="line" className="flex-wrap justify-start gap-y-2 md:min-w-max md:flex-nowrap md:gap-y-0 group-data-horizontal/tabs:h-auto">
                   {SOCIAL_STATUS_TABS.map((id) => (
                     <TabsTrigger key={id} value={id} className="h-8 flex-none px-3 whitespace-nowrap max-md:min-h-11 group-data-horizontal/tabs:after:bottom-0">
                       {t(`tabs.${id}`)}

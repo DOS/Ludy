@@ -525,7 +525,7 @@ describe('Marketing Studio UX overhaul DOM & optimistic regressions (#9226)', ()
     const audiencesHtml = renderStatic('vi', <EmailPage />);
     expect(audiencesHtml).toContain('role="tablist"');
     expect(audiencesHtml).toContain(`>${viMessages.email.tabs.audiences}<`);
-    expect(audiencesHtml).toContain(`>${viMessages.email.tabs.contacts}<`);
+    expect(audiencesHtml).toContain(`>${viMessages.email.tabs.contacts.replaceAll('&', '&amp;')}<`);
     expect(audiencesHtml).toContain(`>${viMessages.email.tabs.import}<`);
     expect(audiencesHtml).not.toContain(`>${viMessages.email.tabs.campaigns}<`);
     expect(audiencesHtml).not.toContain(`>${viMessages.email.tabs.messages}<`);
