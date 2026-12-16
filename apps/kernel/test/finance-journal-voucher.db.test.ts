@@ -222,8 +222,6 @@ suite('general journal vouchers (#888)', () => {
       }),
     ).rejects.toThrow(/must be posted as a journal entry dated 2026-10-31/);
   });
-});
-
   it('posts ad invoice and refuses duplicate (Refs #9174)', async () => {
     const adInvoiceId = randomUUID();
     adInvoiceSourceMock = {
@@ -243,6 +241,6 @@ suite('general journal vouchers (#888)', () => {
     const link = await db.query(sql`SELECT journal_voucher_id FROM ludy_finance.ad_invoice_posting WHERE org_id = ${o.orgId} AND ad_invoice_id = ${adInvoiceId}`);
     expect(link.rows[0].journal_voucher_id).toBe(approved.voucherId);
 
-    // Duplicate proposal
     await expect(request({ adInvoicePosting: { adInvoiceId } } as any)).rejects.toThrow('AD_INVOICE_ALREADY_POSTED');
   });
+});
