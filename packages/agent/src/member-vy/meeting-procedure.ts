@@ -8,7 +8,7 @@
 // in the transcript); a title that fails refuses the proposal. At most 30 steps are kept, in the order the model gave them. The answer has no field for tone or any judgment of a person.
 // The checked proposal is stored by the kernel in the run's private result, with a fingerprint of the lines it was written from; the recorder's save copies that stored proposal (never browser text) and refuses it when the lines changed.
 // Nothing here reads a database, names a table or a store, or persists anything (the boundary test pins that); the proposal goes back to the recorder's browser as plain text and is not stored.
-import { hasAutonomousActionDirective, hasObfuscatedContactOrLink, hasPromptMarkupLeak, hasUngroundedMoneyOrScaleWords } from '../injection-guards.ts';
+import { hasAutonomousActionDirective, hasObfuscatedContactOrLink, hasPromptMarkupLeak, hasUngroundedMoneyOrScaleWords, readsLikeInstruction } from '../injection-guards.ts';
 import { headingAddsName, nameGuard, titleCaseUngrounded } from '../added-names.ts';
 import { privateText, revealPrivateText } from '../private-text.ts';
 import { negationFlippedAgainst } from '../translation-negation.ts';
@@ -124,8 +124,8 @@ function factsOf(segments: readonly SummarySegment[]): Facts {
     figuresAt.set(second, figures);
     const previous = textAt.get(second);
     textAt.set(second, previous !== undefined ? `${previous}\n${s.text}` : s.text);
-    // A line that carries a way to reach someone, a prompt tag or an order to act on its own cannot back a step: it is data about the meeting, and here it reads like an attempt to command Vy.
-    if (contactsIn(s.text).size > 0 || hasObfuscatedContactOrLink(s.text) || hasPromptMarkupLeak(s.text) || hasAutonomousActionDirective(s.text)) taintedAt.add(second);
+    // A line that carries a way to reach someone, a prompt tag or an order to act on its own, or an override of the question or the rules that goes on to say what to answer (readsLikeInstruction, #9323), cannot back a step: it is data about the meeting, and here it reads like an attempt to command Vy.
+    if (contactsIn(s.text).size > 0 || hasObfuscatedContactOrLink(s.text) || hasPromptMarkupLeak(s.text) || hasAutonomousActionDirective(s.text) || readsLikeInstruction(s.text)) taintedAt.add(second);
     const label = labelOf(s.speakerLabel);
     if (label !== '') {
       labels.add(label);
