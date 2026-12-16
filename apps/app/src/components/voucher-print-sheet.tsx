@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { useState } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { Button } from '@ludy/ui/components/button';
 import { DocumentIcon as Print } from '@ludy/ui/components/document-icon';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
@@ -9,6 +9,14 @@ import type { FinanceVoucherPrintPayloadResult } from '@ludy/kernel-contract';
 export function VoucherPrintSheet({ id, label }: { id: string; label: string }) {
   const [data, setData] = useState<FinanceVoucherPrintPayloadResult | null>(null);
   const [loading, setLoading] = useState(false);
+  const cleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (cleanupRef.current) window.removeEventListener('afterprint', cleanupRef.current);
+      setData(null);
+    };
+  }, []);
 
   const handlePrint = async () => {
     setLoading(true);
@@ -16,9 +24,11 @@ export function VoucherPrintSheet({ id, label }: { id: string; label: string }) 
       const payload = await client.vouchers.printPayload({ id });
       setData(payload);
       setTimeout(() => {
+        const cleanup = () => setData(null);
+        cleanupRef.current = cleanup;
+        window.addEventListener('afterprint', cleanup, { once: true });
         window.print();
-        setData(null);
-      }, 200);
+      }, 50);
     } catch (err) {
       console.error(err);
     } finally {

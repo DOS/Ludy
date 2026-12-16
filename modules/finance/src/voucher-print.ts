@@ -19,7 +19,7 @@ export const printPayload = defineQuery({
       .selectFrom('ludy_finance.cash_voucher as v')
       .leftJoin('ludy_kernel.party as p', (j) => j.onRef('p.org_id', '=', 'v.org_id').onRef('p.id', '=', 'v.party_id'))
       .leftJoin('ludy_kernel.tenant as t', (j) => j.onRef('t.org_id', '=', 'v.org_id'))
-      .leftJoin('ludy_kernel.legal_entity as e', (j) => j.onRef('e.org_id', '=', 'v.org_id').onRef('e.id', '=', 'v.legal_entity_id'))
+      .innerJoin('ludy_kernel.legal_entity as e', (j) => j.onRef('e.org_id', '=', 'v.org_id').onRef('e.id', '=', 'v.legal_entity_id'))
       .leftJoin('ludy_finance.journal_entry as j', (join) =>
         join
           .onRef('j.org_id', '=', 'v.org_id')
@@ -89,7 +89,7 @@ export const printPayload = defineQuery({
         amountInWords: dongInWords(cv.amount) ?? null,
         lines,
         signatures,
-        draftWatermark: false,
+        draftWatermark: !cv.entry_id,
       };
     }
 
@@ -97,7 +97,7 @@ export const printPayload = defineQuery({
       .selectFrom('ludy_finance.purchase_document as d')
       .leftJoin('ludy_kernel.party as p', (j) => j.onRef('p.org_id', '=', 'd.org_id').onRef('p.id', '=', 'd.party_id'))
       .leftJoin('ludy_kernel.tenant as t', (j) => j.onRef('t.org_id', '=', 'd.org_id'))
-      .leftJoin('ludy_kernel.legal_entity as e', (j) => j.onRef('e.org_id', '=', 'd.org_id').onRef('e.id', '=', 'd.legal_entity_id'))
+      .innerJoin('ludy_kernel.legal_entity as e', (j) => j.onRef('e.org_id', '=', 'd.org_id').onRef('e.id', '=', 'd.legal_entity_id'))
       .leftJoin('ludy_finance.journal_entry as j', (join) =>
         join
           .onRef('j.org_id', '=', 'd.org_id')
@@ -177,14 +177,14 @@ export const printPayload = defineQuery({
         amountInWords: pd.currency === 'VND' ? (dongInWords(pd.total) ?? null) : null,
         lines,
         signatures,
-        draftWatermark: false,
+        draftWatermark: !pd.entry_id,
       };
     }
 
     const prop = await ctx.trx
       .selectFrom('ludy_kernel.proposal as p')
       .leftJoin('ludy_kernel.tenant as t', (j) => j.onRef('t.org_id', '=', 'p.org_id'))
-      .leftJoin('ludy_kernel.legal_entity as e', (j) => j.onRef('e.org_id', '=', 'p.org_id').onRef('e.id', '=', 'p.legal_entity_id'))
+      .innerJoin('ludy_kernel.legal_entity as e', (j) => j.onRef('e.org_id', '=', 'p.org_id').onRef('e.id', '=', 'p.legal_entity_id'))
       .select(['p.kind', 'p.payload', 'e.name as company_name',
         'e.is_default as is_default_entity',
         't.address as tenant_address', 'e.tax_code as company_tax_code', 'p.status'])
