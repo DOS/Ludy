@@ -342,6 +342,7 @@ describe('CRM UX overhaul (#9225)', () => {
 
     const input = dialog!.querySelector('input') as FakeDomNode;
     await act(async () => {
+      if (input.tagName === 'INPUT' && input.type === '') input.type = 'text';
       valueSetter.call(input, 'Khách hoãn quý sau');
       input.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
     });

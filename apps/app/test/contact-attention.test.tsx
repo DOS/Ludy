@@ -354,7 +354,7 @@ describe('ContactAttention card (#4993)', () => {
     );
     expect(pendingHtml).toContain('data-dismissing="true"');
     expect(pendingHtml).toContain('opacity-40');
-    const items = pendingHtml.split('data-testid="contact-attention-item"').slice(1);
+    const items = pendingHtml.split('<li ').slice(1);
     expect(items).toHaveLength(2);
     expect(items[0]).toContain('data-dismissing="true"');
     expect(items[0]).toContain('data-loading=""');
