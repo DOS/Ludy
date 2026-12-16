@@ -10,7 +10,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelManifest, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import { Runtime } from '@ludy/kernel-runtime';
+import { Runtime, contentGeneration } from '@ludy/kernel-runtime';
 import {
   DEFAULT_HASH_ANCHOR_PROVIDER,
   SandboxHashAnchorProvider,
@@ -101,24 +101,30 @@ suite('eSign Slice 95d two-stage post-seal anchor worker E2E on PostgreSQL 17 (#
     const srcSha = hex64('wk-src');
     sealedSha = hex64('wk-sealed');
     const certSha = hex64('wk-cert');
+    const srcGen = contentGeneration(srcSha);
+    const sealedGen = contentGeneration(sealedSha);
+    const certGen = contentGeneration(certSha);
 
     await adminPool.query(
       `INSERT INTO ludy_kernel.file (org_id, id, source, filename, content_type, size_bytes, storage_key, generation, sha256, created_by)
        VALUES
-         ($1, $2, 'sign_document', 'doc.pdf', 'application/pdf', 100, $3, 'g1', $4, $5),
-         ($1, $6, 'sign_sealed', 'sealed.pdf', 'application/pdf', 120, $7, 'g2', $8, $5),
-         ($1, $9, 'sign_certificate', 'cert.json', 'application/json', 80, $10, 'g3', $11, $5)`,
+         ($1, $2, 'sign_document', 'doc.pdf', 'application/pdf', 100, $3, $4, $5, $6),
+         ($1, $7, 'sign_sealed', 'sealed.pdf', 'application/pdf', 120, $8, $9, $10, $6),
+         ($1, $11, 'sign_certificate', 'cert.json', 'application/json', 80, $12, $13, $14, $6)`,
       [
         orgA,
         fileId,
         `org/${orgA}/sign/${fileId}.pdf`,
+        srcGen,
         srcSha,
         ownerA,
         sealedFileId,
         `org/${orgA}/sign/${sealedFileId}.pdf`,
+        sealedGen,
         sealedSha,
         certFileId,
         `org/${orgA}/sign/${certFileId}.json`,
+        certGen,
         certSha,
       ],
     );
@@ -134,23 +140,26 @@ suite('eSign Slice 95d two-stage post-seal anchor worker E2E on PostgreSQL 17 (#
        )
        VALUES (
          $1, $2, 'Worker Anchor Contract', 'completed', 'sequential', 'upload',
-         $3, $4, 'g1', $5,
+         $3, $4, $5, $6,
          'ready', 1,
-         $6, $7, 'g2', $8, 'sealed',
-         $9, $10, 'g3', $11, $12,
-         now(), $13
+         $7, $8, $9, $10, 'sealed',
+         $11, $12, $13, $14, $15,
+         now(), $16
        )`,
       [
         orgA,
         sealedEnvId,
         fileId,
         `org/${orgA}/sign/${fileId}.pdf`,
+        srcGen,
         srcSha,
         sealedFileId,
         `org/${orgA}/sign/${sealedFileId}.pdf`,
+        sealedGen,
         sealedSha,
         certFileId,
         `org/${orgA}/sign/${certFileId}.json`,
+        certGen,
         certSha,
         certCode,
         ownerA,

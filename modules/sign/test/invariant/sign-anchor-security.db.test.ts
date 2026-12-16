@@ -10,7 +10,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelManifest, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import { Runtime } from '@ludy/kernel-runtime';
+import { Runtime, contentGeneration } from '@ludy/kernel-runtime';
 import { signCommands, signManifest, signQueries } from '../../src/index.ts';
 
 type Pool = ReturnType<typeof createPool>;
@@ -74,24 +74,30 @@ suite('eSign hash anchor security invariants (ADR-0069, #9230)', () => {
     const srcSha = hex64(`${params.seed}-src`);
     const sealedSha = hex64(`${params.seed}-sealed`);
     const certSha = hex64(`${params.seed}-cert`);
+    const srcGen = contentGeneration(srcSha);
+    const sealedGen = contentGeneration(sealedSha);
+    const certGen = contentGeneration(certSha);
 
     await adminPool!.query(
       `INSERT INTO ludy_kernel.file (org_id, id, source, filename, content_type, size_bytes, storage_key, generation, sha256, created_by)
        VALUES
-         ($1, $2, 'sign_document', 'doc.pdf', 'application/pdf', 100, $3, 'g1', $4, $5),
-         ($1, $6, 'sign_sealed', 'sealed.pdf', 'application/pdf', 120, $7, 'g2', $8, $5),
-         ($1, $9, 'sign_certificate', 'cert.json', 'application/json', 80, $10, 'g3', $11, $5)`,
+         ($1, $2, 'sign_document', 'doc.pdf', 'application/pdf', 100, $3, $4, $5, $6),
+         ($1, $7, 'sign_sealed', 'sealed.pdf', 'application/pdf', 120, $8, $9, $10, $6),
+         ($1, $11, 'sign_certificate', 'cert.json', 'application/json', 80, $12, $13, $14, $6)`,
       [
         params.orgId,
         fileId,
         `org/${params.orgId}/sign/${fileId}.pdf`,
+        srcGen,
         srcSha,
         params.ownerId,
         sealedFileId,
         `org/${params.orgId}/sign/${sealedFileId}.pdf`,
+        sealedGen,
         sealedSha,
         certFileId,
         `org/${params.orgId}/sign/${certFileId}.json`,
+        certGen,
         certSha,
       ],
     );
@@ -107,11 +113,11 @@ suite('eSign hash anchor security invariants (ADR-0069, #9230)', () => {
        )
        VALUES (
          $1, $2, $3, 'completed', 'sequential', $4,
-         $5, $6, 'g1', $7,
+         $5, $6, $7, $8,
          'ready', 1,
-         $8, $9, 'g2', $10, 'sealed',
-         $11, $12, 'g3', $13, $14,
-         now(), $15
+         $9, $10, $11, $12, 'sealed',
+         $13, $14, $15, $16, $17,
+         now(), $18
        )`,
       [
         params.orgId,
@@ -120,12 +126,15 @@ suite('eSign hash anchor security invariants (ADR-0069, #9230)', () => {
         params.sourceKind,
         fileId,
         `org/${params.orgId}/sign/${fileId}.pdf`,
+        srcGen,
         srcSha,
         sealedFileId,
         `org/${params.orgId}/sign/${sealedFileId}.pdf`,
+        sealedGen,
         sealedSha,
         certFileId,
         `org/${params.orgId}/sign/${certFileId}.json`,
+        certGen,
         certSha,
         params.certCode,
         params.ownerId,

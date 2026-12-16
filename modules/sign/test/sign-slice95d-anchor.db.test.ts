@@ -19,7 +19,7 @@ import {
   upsertIdentity,
 } from '@ludy/kernel';
 import { zSignEnvelopeVerifyResult } from '@ludy/kernel-contract';
-import { Runtime, sha256Hex } from '@ludy/kernel-runtime';
+import { Runtime, contentGeneration, sha256Hex } from '@ludy/kernel-runtime';
 import {
   buildAuditCertificateAnchorLines,
   buildCanonicalCertificateArtifact,
@@ -153,24 +153,30 @@ suite('eSign Slice 95d hash anchor receipt product flow on PostgreSQL 17 (#9230)
     const srcSha = hex64(`${params.seed}-src`);
     const sealedSha = hex64(`${params.seed}-sealed`);
     const certSha = hex64(`${params.seed}-cert`);
+    const srcGen = contentGeneration(srcSha);
+    const sealedGen = contentGeneration(sealedSha);
+    const certGen = contentGeneration(certSha);
 
     await adminPool!.query(
       `INSERT INTO ludy_kernel.file (org_id, id, source, filename, content_type, size_bytes, storage_key, generation, sha256, created_by)
        VALUES
-         ($1, $2, 'sign_document', 'doc.pdf', 'application/pdf', 100, $3, 'gen-1', $4, $5),
-         ($1, $6, 'sign_sealed', 'sealed.pdf', 'application/pdf', 120, $7, 'gen-2', $8, $5),
-         ($1, $9, 'sign_certificate', 'cert.json', 'application/json', 80, $10, 'gen-3', $11, $5)`,
+         ($1, $2, 'sign_document', 'doc.pdf', 'application/pdf', 100, $3, $4, $5, $6),
+         ($1, $7, 'sign_sealed', 'sealed.pdf', 'application/pdf', 120, $8, $9, $10, $6),
+         ($1, $11, 'sign_certificate', 'cert.json', 'application/json', 80, $12, $13, $14, $6)`,
       [
         params.orgId,
         fileId,
         `org/${params.orgId}/sign/${fileId}.pdf`,
+        srcGen,
         srcSha,
         params.ownerId,
         sealedFileId,
         `org/${params.orgId}/sign/${sealedFileId}.pdf`,
+        sealedGen,
         sealedSha,
         certFileId,
         `org/${params.orgId}/sign/${certFileId}.json`,
+        certGen,
         certSha,
       ],
     );
@@ -186,11 +192,11 @@ suite('eSign Slice 95d hash anchor receipt product flow on PostgreSQL 17 (#9230)
        )
        VALUES (
          $1, $2, $3, 'completed', 'sequential', 'upload',
-         $4, $5, 'gen-1', $6,
+         $4, $5, $6, $7,
          'ready', 1,
-         $7, $8, 'gen-2', $9, 'sealed',
-         $10, $11, 'gen-3', $12, $13,
-         now(), $14
+         $8, $9, $10, $11, 'sealed',
+         $12, $13, $14, $15, $16,
+         now(), $17
        )`,
       [
         params.orgId,
@@ -198,12 +204,15 @@ suite('eSign Slice 95d hash anchor receipt product flow on PostgreSQL 17 (#9230)
         `Test Envelope ${params.seed}`,
         fileId,
         `org/${params.orgId}/sign/${fileId}.pdf`,
+        srcGen,
         srcSha,
         sealedFileId,
         `org/${params.orgId}/sign/${sealedFileId}.pdf`,
+        sealedGen,
         sealedSha,
         certFileId,
         `org/${params.orgId}/sign/${certFileId}.json`,
+        certGen,
         certSha,
         params.certCode,
         params.ownerId,
