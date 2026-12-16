@@ -36928,6 +36928,7 @@ export const vi = {
         evaluate: 'Kiểm tra điều kiện tạo gợi ý hành động của {sales} từ cuộc họp hoặc tin nhắn đến',
         expire: 'Đóng các gợi ý hành động của {sales} đã quá hạn chờ duyệt',
         generate_source: 'Đọc dữ kiện đã xác minh để {sales} soạn gợi ý hành động',
+        invalidate_republished: 'Thu hồi các gợi ý hành động cũ của {sales} khi biên bản cuộc họp được công bố lại',
         list: 'Xem danh sách gợi ý hành động của {sales} theo cơ hội',
         queue_generate: 'Xếp hàng tạo gợi ý hành động AI của {sales} sau khi qua bộ lọc',
         stage: 'Lưu gợi ý hành động chờ duyệt của {sales} (hệ thống)',

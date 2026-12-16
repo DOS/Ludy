@@ -36904,6 +36904,7 @@ export const en = {
         evaluate: 'Evaluate meeting or inbound deal events for {sales} with zero LLM calls before staging',
         expire: 'Expire pending {sales} action bundles past their TTL',
         generate_source: 'Load verified facts for {sales} action bundle generation',
+        invalidate_republished: 'Invalidate stale pending {sales} action bundles when meeting minutes are republished',
         list: 'List {sales} pre-staged action bundles for deals',
         queue_generate: 'Queue AI {sales} action bundle generation after deterministic gate',
         stage: 'Stage a pending {sales} action bundle (system)',

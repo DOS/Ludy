@@ -643,11 +643,56 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
     }>(o.owner, 'meetings.transcript.redact_candidates', { meetingId: mRedact });
     expect(scanRedact.candidates.length).toBeGreaterThanOrEqual(1);
 
+    await o.exec(o.owner, 'meetings.transcript.redact', {
+      meetingId: mRedact,
+      confirmed: true,
+      items: scanRedact.candidates.map((c) => ({
+        surface: c.surface,
+        targetId: c.targetId,
+        decisionIndex: c.decisionIndex,
+        kind: c.kind,
+        startPos: c.startPos,
+        version: c.version,
+      })),
+    });
+
     const dealGenRace = await o.deal(partyId, 'Deal Gen Race Clean');
+    const mRedactRace = randomUUID();
+    await rows(
+      `INSERT INTO ludy_meetings.meeting (
+         org_id, id, title, place, language, started_at, ended_at, length_seconds, recorder_user_id,
+         visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at,
+         consent_notice_version, audio_retention_date, text_retention_date
+       ) VALUES ($1, $2, 'Cuộc họp đua AI và che PII', 'Chi nhánh 0987 654 321', 'vi', now() - interval '2 hours', now() - interval '1 hour', 600, $3,
+                 'org', 'ready', 'told_at_start', $3, now(), '1.0', current_date + 20, current_date + 365)`,
+      [o.orgId, mRedactRace, o.owner],
+    );
     await rows(
       `INSERT INTO ludy_meetings.meeting_link (org_id, meeting_id, deal_id, created_by) VALUES ($1, $2, $3, $4)`,
-      [o.orgId, mRedact, dealGenRace.id, o.owner],
+      [o.orgId, mRedactRace, dealGenRace.id, o.owner],
     );
+    await o.exec(o.owner, 'meetings.summary.save', { meetingId: mRedactRace, summary: 'Gọi 0987 654 321 xác nhận lại.', decisions: ['Chờ xác nhận'] });
+    await o.exec(o.owner, 'meetings.result.publish', { meetingId: mRedactRace, confirmed: true });
+
+    const preRaceSource = await worker.query<DyBundleMeetingSource | null>(
+      'meetings.dy_bundle.source',
+      { meetingId: mRedactRace },
+      { actor: { type: 'system', component: 'inv-redact-race-2' }, orgId: o.orgId },
+    );
+    expect(preRaceSource?.sourceVersion).toBeTruthy();
+
+    const scanRace = await o.query<{
+      candidates: Array<{
+        surface: string;
+        targetId: string;
+        decisionIndex: number | null;
+        kind: string;
+        startPos: number;
+        version: string;
+      }>;
+    }>(o.owner, 'meetings.transcript.redact_candidates', { meetingId: mRedactRace });
+    expect(scanRace.candidates.length).toBeGreaterThanOrEqual(1);
+
     const noopMeter: AiMeter = { admit: async () => undefined, record: async () => undefined };
     const genRaceResult = await runDyBundleGenerate(
       {
@@ -656,9 +701,9 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
         dyBundleWriter: {
           generate: async (facts) => {
             await o.exec(o.owner, 'meetings.transcript.redact', {
-              meetingId: mRedact,
+              meetingId: mRedactRace,
               confirmed: true,
-              items: scanRedact.candidates.map((c) => ({
+              items: scanRace.candidates.map((c) => ({
                 surface: c.surface,
                 targetId: c.targetId,
                 decisionIndex: c.decisionIndex,
@@ -673,9 +718,9 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
       },
       {
         orgId: o.orgId,
-        bundleKey: `builtin:meeting_published:${mRedact}:${dealGenRace.id}`,
+        bundleKey: `builtin:meeting_published:${mRedactRace}:${dealGenRace.id}`,
         sourceKind: 'meeting_published',
-        sourceId: mRedact,
+        sourceId: mRedactRace,
         dealId: dealGenRace.id,
         partyId,
         conversationId: null,
@@ -709,10 +754,10 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
           partyId,
           conversationId: null,
           sourceKind: 'meeting_published',
-          sourceId: mRedact,
+          sourceId: mRedactRace,
           sourceOccurredAt: new Date().toISOString(),
           idempotencyKey: 'inv-stale-version-check',
-          expectedSourceVersion: preRedactSource!.sourceVersion,
+          expectedSourceVersion: preRaceSource!.sourceVersion,
           items: { dealNote: { summary: 'Stale pre-redaction text', nextStep: null, dueOn: null }, replyDraft: null, proposedTask: null },
         },
         { actor: { type: 'system', component: 'crm.dy_bundle.generate' }, orgId: o.orgId },
@@ -741,6 +786,7 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
     await o.exec(o.owner, 'meetings.result.publish', { meetingId: mLockRace, confirmed: true });
 
     const roVis = await o.query<{ visibleKeys: string[]; restrictedKeys: string[] }>(
+      o.member,
       'meetings.dy_bundle.visible_for_user',
       { checks: [{ meetingId: mLockRace, dealId: dealGenRace.id }], lockShare: true },
     );
@@ -1200,6 +1246,7 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
     );
     expect(directEventUnverified).toMatchObject({ outcome: 'skip', skipReason: 'unverified_sender' });
 
+    const dealDirect = await o.deal(partyId, 'Deal Direct Spam Inv');
     await o.exec(o.owner, 'kernel.conversation.set_intent', { conversationId: directConv, intent: 'spam' });
     const spamEval = await worker.query<{ outcome: string; skipReason: string | null }>(
       'crm.dy_bundle.evaluate',
@@ -1223,10 +1270,10 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
     const spamGenSource = await worker.query<{ ready: boolean; skipReason: string | null }>(
       'crm.dy_bundle.generate_source',
       {
-        bundleKey: `builtin:deal_inbound:${directMsg}:${dealEmail.id}`,
+        bundleKey: `builtin:deal_inbound:${directMsg}:${dealDirect.id}`,
         sourceKind: 'deal_inbound',
         sourceId: directMsg,
-        dealId: dealEmail.id,
+        dealId: dealDirect.id,
         partyId,
         conversationId: directConv,
         sourceOccurredAt: new Date().toISOString(),
@@ -1239,7 +1286,7 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
       rt.execute(
         'crm.mcp.dy_bundle_stage',
         {
-          dealId: dealEmail.id,
+          dealId: dealDirect.id,
           conversationId: directConv,
           sourceKind: 'deal_inbound',
           sourceId: directMsg,
@@ -1259,10 +1306,10 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
     const unverifiedDirectGen = await worker.query<{ ready: boolean; skipReason: string | null }>(
       'crm.dy_bundle.generate_source',
       {
-        bundleKey: `builtin:deal_inbound:${directMsg}:${dealEmail.id}`,
+        bundleKey: `builtin:deal_inbound:${directMsg}:${dealDirect.id}`,
         sourceKind: 'deal_inbound',
         sourceId: directMsg,
-        dealId: dealEmail.id,
+        dealId: dealDirect.id,
         partyId,
         conversationId: directConv,
         sourceOccurredAt: new Date().toISOString(),
@@ -1275,35 +1322,39 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
   it('invalidates stale bundles on customer message edit and meeting minutes republish without breaking action item acceptance', async () => {
     const o = await setupOrg();
     const partyId = await o.party('Chị Lan Sửa Nội Dung', 'lan-edit@khach.test');
-    const identId = randomUUID();
-    await rows(
-      `INSERT INTO ludy_kernel.conversation_identity (org_id, id, provider, external_user_id, display_name, party_id)
-       VALUES ($1, $2, 'email', 'lan-edit@khach.test', 'Chị Lan', $3)`,
-      [o.orgId, identId, partyId],
-    );
     await worker.execute(
       'kernel.conversation.ingest',
       {
-        connectionId: o.emailConn,
+        connectionId: o.directConn,
         events: [
           {
-            kind: 'email',
+            kind: 'direct',
             threadId: 'th-edit-9313',
             messageId: 'ext-edit-m1',
             direction: 'in',
-            contact: { id: 'lan-edit@khach.test', name: 'Chị Lan' },
+            contact: { id: 'lan-edit-fb', name: 'Chị Lan' },
             text: 'OLD_M1_PRICE báo giá gói cơ bản giúp em.',
             at: new Date(Date.now() - 120_000).toISOString(),
             verified: true,
           },
           {
-            kind: 'email',
+            kind: 'direct',
             threadId: 'th-edit-9313',
             messageId: 'ext-edit-m2',
             direction: 'in',
-            contact: { id: 'lan-edit@khach.test', name: 'Chị Lan' },
+            contact: { id: 'lan-edit-fb', name: 'Chị Lan' },
             text: 'Cập nhật giúp em sớm trong hôm nay nhé.',
             at: new Date(Date.now() - 60_000).toISOString(),
+            verified: true,
+          },
+          {
+            kind: 'direct',
+            threadId: 'th-edit-race-9313',
+            messageId: 'ext-edit-race-1',
+            direction: 'in',
+            contact: { id: 'lan-edit-race-fb', name: 'Chị Lan Race' },
+            text: 'OLD_RACE_PRICE báo giá gói cơ bản giúp em.',
+            at: new Date(Date.now() - 90_000).toISOString(),
             verified: true,
           },
         ],
@@ -1314,15 +1365,18 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
       `SELECT id, conversation_id, external_message_id
          FROM ludy_kernel.conversation_message
         WHERE org_id = $1 AND external_message_id = ANY($2::text[])`,
-      [o.orgId, ['ext-edit-m1', 'ext-edit-m2']],
+      [o.orgId, ['ext-edit-m1', 'ext-edit-m2', 'ext-edit-race-1']],
     );
     const m1 = msgs.find((r) => r.external_message_id === 'ext-edit-m1')!;
     const m2 = msgs.find((r) => r.external_message_id === 'ext-edit-m2')!;
+    const mRace = msgs.find((r) => r.external_message_id === 'ext-edit-race-1')!;
+    expect(m2.conversation_id).toBe(m1.conversation_id);
+    expect(mRace.conversation_id).not.toBe(m1.conversation_id);
     await rows(
       `UPDATE ludy_kernel.conversation
           SET id = id, party_id = $2, party_linked_by = 'person', sender_unverified = false
-        WHERE org_id = $1 AND id = $3`,
-      [o.orgId, partyId, m1.conversation_id],
+        WHERE org_id = $1 AND id = ANY($3::uuid[])`,
+      [o.orgId, partyId, [m1.conversation_id, mRace.conversation_id]],
     );
     const dealEdit = await o.deal(partyId, 'Deal Edit Race', m1.conversation_id);
 
@@ -1369,10 +1423,10 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
       { actor: o.engageActor, orgId: o.orgId },
     );
 
-    // Concurrent edit of m1 mid-AI generation rejects late stage with CONTENT_CHANGED (skip_source_changed)
-    // AND dismisses/scrubs both pending bundles while preserving the already-applied bundle.
+    // Concurrent edit of mRace mid-AI generation on its own conversation rejects late stage with CONTENT_CHANGED (skip_source_changed),
+    // and editing m1 dismisses/scrubs pending builtin/MCP bundles sharing that conversation while preserving applied bundles.
     const editMeter: AiMeter = { admit: async () => undefined, record: async () => undefined };
-    const dealGenEdit = await o.deal(partyId, 'Deal Edit Mid-AI', m1.conversation_id);
+    const dealGenEdit = await o.deal(partyId, 'Deal Edit Mid-AI', mRace.conversation_id);
     const editGenRes = await runDyBundleGenerate(
       {
         runtime: worker,
@@ -1382,15 +1436,15 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
             await worker.execute(
               'kernel.conversation.ingest',
               {
-                connectionId: o.emailConn,
+                connectionId: o.directConn,
                 events: [
                   {
-                    kind: 'email',
-                    threadId: 'th-edit-9313',
-                    messageId: 'ext-edit-m1',
+                    kind: 'direct',
+                    threadId: 'th-edit-race-9313',
+                    messageId: 'ext-edit-race-1',
                     direction: 'in',
-                    contact: { id: 'lan-edit@khach.test', name: 'Chị Lan' },
-                    text: 'EDITED_M1_ENTERPRISE đổi sang gói doanh nghiệp nhé.',
+                    contact: { id: 'lan-edit-race-fb', name: 'Chị Lan Race' },
+                    text: 'EDITED_RACE_ENTERPRISE đổi sang gói doanh nghiệp nhé.',
                     at: new Date().toISOString(),
                     edited: true,
                     verified: true,
@@ -1405,12 +1459,12 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
       },
       {
         orgId: o.orgId,
-        bundleKey: `builtin:deal_inbound:${m2.id}:${dealGenEdit.id}:race`,
+        bundleKey: `builtin:deal_inbound:${mRace.id}:${dealGenEdit.id}:race`,
         sourceKind: 'deal_inbound',
-        sourceId: m2.id,
+        sourceId: mRace.id,
         dealId: dealGenEdit.id,
         partyId,
-        conversationId: m1.conversation_id,
+        conversationId: mRace.conversation_id,
         sourceOccurredAt: new Date().toISOString(),
       },
     );
@@ -1418,6 +1472,27 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
     expect(
       (await rows<{ n: number }>(`SELECT count(*)::int AS n FROM ludy_crm.dy_action_bundle WHERE org_id = $1 AND deal_id = $2`, [o.orgId, dealGenEdit.id]))[0]?.n,
     ).toBe(0);
+
+    await worker.execute(
+      'kernel.conversation.ingest',
+      {
+        connectionId: o.directConn,
+        events: [
+          {
+            kind: 'direct',
+            threadId: 'th-edit-9313',
+            messageId: 'ext-edit-m1',
+            direction: 'in',
+            contact: { id: 'lan-edit-fb', name: 'Chị Lan' },
+            text: 'EDITED_M1_ENTERPRISE đổi sang gói doanh nghiệp nhé.',
+            at: new Date().toISOString(),
+            edited: true,
+            verified: true,
+          },
+        ],
+      },
+      { actor: { type: 'system', component: 'inv-edit-ingest-m1' }, orgId: o.orgId },
+    );
 
     const editBundleRows = await rows<{ id: string; status: string; items: unknown }>(
       `SELECT id, status, items FROM ludy_crm.dy_action_bundle WHERE org_id = $1 AND id = ANY($2::uuid[])`,
@@ -1467,7 +1542,7 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
       meetingId: mRepub,
       title: 'Gửi hợp đồng bản thảo',
       who: 'Minh',
-      whoUserId: o.member,
+      whoUserId: null,
       when: 'Thứ Hai',
       whenDate: null,
       transcriptSeconds: 45,
