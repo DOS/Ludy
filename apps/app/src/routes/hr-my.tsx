@@ -508,7 +508,7 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
   };
 
   const handleJumpToSection = (targetTab: 'pay' | 'profile', targetAnchor: string) => {
-    if (teamPeek.selectedId) {
+    if (teamPeek.open) {
       teamPeek.closePeek();
     }
     setActiveTab(targetTab);
@@ -652,7 +652,7 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
   const openPayslip = openLineId ? payslips.find((p) => p.lineId === openLineId) : undefined;
   const openReceipt = openPayslip ? (receiptsByRunId.get(openPayslip.runId) ?? null) : null;
 
-  const effectiveTab: HrMyTab = !initialTab && teamPeek.selectedId ? 'attendance' : activeTab;
+  const effectiveTab: HrMyTab = !initialTab && teamPeek.open ? 'attendance' : activeTab;
   const latestPayslip = payslips[0];
   const pendingMyLeaveCount = myRequests.filter((r) => r.status === 'pending_l1' || r.status === 'pending_final').length;
   const pendingTeamLeaveCount = teamRequests.filter((r) => r.status === 'pending_l1').length;
@@ -677,7 +677,7 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
           value={effectiveTab}
           onValueChange={(next) => {
             const targetTab = next as HrMyTab;
-            if (targetTab !== 'attendance' && teamPeek.selectedId) {
+            if (targetTab !== 'attendance' && teamPeek.open) {
               teamPeek.closePeek();
             }
             setActiveTab(targetTab);
